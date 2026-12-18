@@ -30,6 +30,7 @@ from .engine import (
     field_source_key,
     fresh_sites,
     frozen_snapshots,
+    rejudge_identity_marks,
     title_noise_patterns,
 )
 from .merge import compute_merge_updates
@@ -67,5 +68,6 @@ __all__ = [
     "merge_actor_metadata",
     "merge_actor_rows_fill_empty",
     "merge_actor_scrape_result",
+    "rejudge_identity_marks",
     "title_noise_patterns",
 ]

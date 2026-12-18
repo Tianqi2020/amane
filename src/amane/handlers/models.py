@@ -256,6 +256,7 @@ class CostarEntry(BaseModel):
             "identity_suspect",
             "identity_confirmed",
             "duplicate_suspect",
+            "previously_listed",
             "male_protected",
             "approved",
         ]
@@ -893,6 +894,8 @@ class RecomputeResult(BaseModel):
     differs: int = 0
     needs_model: int = 0
     failed: int = 0
+    no_online_source: int = 0
+    """只有旧 NFO 快照、没有任何网上来源、在线刮削也找不到的片数 (单列, 不计入 ``failed``)."""
     by_field: dict[str, int] = Field(default_factory=dict, description="差异按字段计数")
     blocked_side_effects: dict[str, int] = Field(default_factory=dict, description="沙盒里跳过的写操作及涉及的片数")
     last_id: int | None = None

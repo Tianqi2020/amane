@@ -20,6 +20,7 @@ from ..models import (
     RESULT_RETRIED_BY_KEY,
     RETAINED_TASK_TYPES,
     TASK_CANCEL_ERROR,
+    TASK_CANCEL_SYSTEM_ERROR,  # (fork)
     DuplicateReview,
     DuplicateReviewStatus,
     IdentityReview,
@@ -86,6 +87,11 @@ def phase_types(phase: TaskPhase) -> list[TaskType]:
     if phase is TaskPhase.OTHER:
         return [t for t in TaskType if t not in PHASE_OF_TYPE]
     return [t for t, p in PHASE_OF_TYPE.items() if p is phase]
+
+
+def _cancel_error_clause() -> ColumnElement[bool]:
+    """(fork) 错误文案是用户取消或系统取消 (前缀匹配, 后者可带原因); 与 ``is_cancel_error`` 同语义."""
+    return or_(col(Task.error) == TASK_CANCEL_ERROR, col(Task.error).startswith(TASK_CANCEL_SYSTEM_ERROR))
 
 
 @dataclass
@@ -290,7 +296,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                     select(col(Task.group_id), col(Task.type), count())
                     .where(
                         col(Task.group_id).in_(ids),
-                        col(Task.error) == TASK_CANCEL_ERROR,
+                        _cancel_error_clause(),  # (fork)
                         or_(retried_marker.is_(None), col(Task.status) != TaskStatus.FAILED),
                     )
                     .group_by(col(Task.group_id), col(Task.type))
@@ -537,7 +543,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 col(clone.id) == func.json_extract(col(Task.result), f"$.{RESULT_RETRIED_BY_KEY}"),
                 col(clone.status) == TaskStatus.DONE,
             )
-            status_where = or_(clearable, and_(failed_clause, or_(col(Task.error) == TASK_CANCEL_ERROR, retried_done)))
+            status_where = or_(clearable, and_(failed_clause, or_(_cancel_error_clause(), retried_done)))
         async with self._write_session() as session:
             await acquire_write_lock(session)
             # 刮削类任务的记录在「补全来源库」还没成功做过时保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.

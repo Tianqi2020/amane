@@ -357,3 +357,64 @@ class TestRomanizedFieldAcrossPhases:
         assert state.identity_frozen
         assert state.result.series == "Roman Series"
         assert state.field_notes["series"] == [f"romanized_only:{DMM}"]
+
+
+class TestOfflineRejudge:
+    """离线重算 / 离线采用 (只读快照): 旧的 ``_identity`` 标记按现行规则重判, 不直接沿用 (零请求)."""
+
+    @staticmethod
+    def _cache(data: dict[str, MediaMetadata], marked: dict[str, str]) -> dict[str, dict]:
+        from amane.aggregate.stale import identity_mark
+
+        out: dict[str, dict] = {}
+        for site, meta in data.items():
+            snap = meta.model_dump()
+            if site in marked:
+                snap["_identity"] = identity_mark(marked[site], "2026-12-11T00:00:00+00:00")
+            out[site] = snap
+        return out
+
+    @staticmethod
+    async def _run(data: dict[str, MediaMetadata], cache: dict[str, dict], *, rejudge: bool):
+        from amane.aggregate import cache_only_sites, rejudge_identity_marks
+
+        order = [DMM, R18, OFF, BUS, LIB]
+        crawlers = _crawlers(data)
+        with cache_only_sites(list(crawlers)), rejudge_identity_marks(rejudge):
+            state = await execute_graph(
+                build_graph(_priority(order), {}), crawlers, SearchQuery("MIDV-023"), db_cache=cache
+            )
+        assert all(not c.fetch_calls for c in crawlers.values())  # 零请求
+        return state
+
+    @pytest.mark.asyncio
+    async def test_old_excluded_mark_that_current_rules_would_release_is_released_offline(self) -> None:
+        """旧标记把 r18dev 排除了, 但按现行规则它与 dmm / official 同一部: 沿用旧标记时它不进聚合, 重判后放行."""
+        data = _midv()
+        cache = self._cache(data, {R18: "excluded"})
+        kept = await self._run(data, cache, rejudge=False)
+        assert R18 not in kept.usable or kept.usable[R18] is None
+        judged = await self._run(data, cache, rejudge=True)
+        assert judged.usable.get(R18) is not None
+        assert R18 not in judged.excluded
+
+    @pytest.mark.asyncio
+    async def test_old_excluded_mark_that_current_rules_still_exclude_stays_excluded_offline(self) -> None:
+        """javbus / javlibrary 与 dmm 等是另一部片: 重判后仍被排除 (标记随新结果写出), 不进聚合."""
+        data = _midv()
+        cache = self._cache(data, {BUS: "excluded", LIB: "excluded"})
+        judged = await self._run(data, cache, rejudge=True)
+        assert {BUS, LIB} <= set(judged.excluded)
+        assert judged.usable.get(BUS) is None or BUS in judged.excluded
+        assert judged.result.title is not None and judged.result.title.startswith("媚薬漬け")
+
+    @pytest.mark.asyncio
+    async def test_narrowed_exclusion_from_the_model_is_not_rejudged_offline(self) -> None:
+        """reason=nfo_narrowed 的排除来自大模型的身份裁决, 站级核对重算不出来: 离线重判不能去掉这个标记."""
+        from amane.aggregate.stale import NARROWED_REASON, identity_mark
+
+        data = _midv()
+        cache = self._cache(data, {})
+        cache[R18]["_identity"] = identity_mark("excluded", "2026-12-11T00:00:00+00:00", {"reason": NARROWED_REASON})
+        judged = await self._run(data, cache, rejudge=True)
+        assert judged.usable.get(R18) is None  # 标记还在: 不进聚合

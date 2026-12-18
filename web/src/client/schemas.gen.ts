@@ -3456,6 +3456,7 @@ export const CostarEntrySchema = {
                         'identity_suspect',
                         'identity_confirmed',
                         'duplicate_suspect',
+                        'previously_listed',
                         'male_protected',
                         'approved'
                     ]
@@ -3554,6 +3555,7 @@ export const CostarItemSchema = {
                         'identity_suspect',
                         'identity_confirmed',
                         'duplicate_suspect',
+                        'previously_listed',
                         'male_protected',
                         'approved'
                     ]
@@ -25119,6 +25121,11 @@ export const RecomputeResultSchema = {
             title: 'Failed',
             default: 0
         },
+        no_online_source: {
+            type: 'integer',
+            title: 'No Online Source',
+            default: 0
+        },
         by_field: {
             additionalProperties: {
                 type: 'integer'
@@ -25186,7 +25193,8 @@ export const RecomputeResultDetailSchema = {
                 'same',
                 'differs',
                 'needs_model',
-                'failed'
+                'failed',
+                'no_online_source'
             ],
             title: 'Status'
         },
@@ -25285,6 +25293,32 @@ export const RecomputeResultDetailSchema = {
             type: 'object',
             title: 'Detail',
             description: '字段 -> {stored, candidate}'
+        },
+        sites: {
+            additionalProperties: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'object',
+            title: 'Sites',
+            description: '站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段) / same_number (同号多部片的挑片结果: picked 或 undecided) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现'
+        },
+        rejudge_conflict: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rejudge Conflict',
+            description: '身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)'
+        },
+        would_record_costars: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Would Record Costars',
+            description: '采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库'
         }
     },
     type: 'object',
@@ -25323,7 +25357,8 @@ export const RecomputeResultItemSchema = {
                 'same',
                 'differs',
                 'needs_model',
-                'failed'
+                'failed',
+                'no_online_source'
             ],
             title: 'Status'
         },
@@ -25507,7 +25542,7 @@ export const RecomputeRunItemSchema = {
             },
             type: 'object',
             title: 'Counts',
-            description: '状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>'
+            description: '状态计数 (same / differs / needs_model / failed / no_online_source), 差异按 field:<名>, 跳过的写操作按 blocked:<名>'
         },
         last_id: {
             anyOf: [
@@ -33370,6 +33405,22 @@ export const TaskBatchRequestSchema = {
                 }
             ],
             title: 'Type'
+        },
+        by: {
+            $ref: '#/components/schemas/TaskCancelBy',
+            default: 'user'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 100
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
         }
     },
     type: 'object',
@@ -33621,6 +33672,15 @@ export const TaskBatchSubmitResponseSchema = {
         'task_ids'
     ],
     title: 'TaskBatchSubmitResponse'
+} as const;
+
+export const TaskCancelBySchema = {
+    type: 'string',
+    enum: [
+        'user',
+        'system'
+    ],
+    title: 'TaskCancelBy'
 } as const;
 
 export const TaskChildItemSchema = {

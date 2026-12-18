@@ -13,7 +13,7 @@ import structlog
 from pydantic import BaseModel, Field
 
 from ..db import MediaFile, Repository, Task, TaskStatus, TaskType
-from ..db.models import TaskGroupKind
+from ..db.models import TaskGroupKind, system_cancel_error  # (fork)
 from ..handlers import CacheKind, OrganizePayload, RefreshPayload, ScrapePayload
 from ..scheduler.worker import CANCEL_ERROR
 
@@ -79,9 +79,9 @@ async def summarize_unfinished(repo: Repository, scope: Collection[int]) -> Resu
     )
 
 
-async def _cancel(repo: Repository, tasks: Sequence[Task]) -> int:
+async def _cancel(repo: Repository, tasks: Sequence[Task], error: str = CANCEL_ERROR) -> int:
     ids = [task.id for task in tasks if task.id is not None]
-    return await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=ids)
+    return await repo.fail_queued_tasks(error=error, task_ids=ids)
 
 
 async def discard_all(repo: Repository, scope: Collection[int]) -> ResumeOutcome:
@@ -204,10 +204,15 @@ async def restart_unfinished(repo: Repository, scope: Collection[int]) -> Resume
                         task_type, payloads, priority=priority, group_id=group.id if group else None
                     )
                 )
-        cancelled = await _cancel(repo, queued)
+        cancelled = await _cancel(
+            repo, queued, system_cancel_error("恢复时重新提交")
+        )  # (fork) 旧任务被新提交的替换, 不是用户点的取消
     except BaseException:
         # 不留半批: 把本次已建的新任务取消, 旧任务仍在队列里 (取消旧任务是最后一步, 失败时多半一个也没取消).
-        await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=[task.id for task in created if task.id is not None])
+        await repo.fail_queued_tasks(
+            error=system_cancel_error("恢复时重新提交失败, 回滚"),
+            task_ids=[task.id for task in created if task.id is not None],
+        )
         raise
     outcome = ResumeOutcome(
         action="restart",
