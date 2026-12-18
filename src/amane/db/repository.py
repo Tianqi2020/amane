@@ -56,6 +56,7 @@ class Repository(
     repos.CastRosterRepoMixin,  # (fork)
     repos.RescueFailuresRepoMixin,  # (fork)
     repos.ReviewRejudgeRepoMixin,  # (fork)
+    repos.ReleaseVersionsRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

@@ -496,6 +496,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "feature_tags.favorite": (
         "tests/api/test_metadata_batch.py::TestMetadataBatchHttp::test_favorite_follows_configured_name",
     ),
+    "release_versions.categories": (
+        "tests/release_version/test_detect.py::test_registry_order_decides",
+        "tests/release_version/test_detect.py::test_manual_only_category_never_matches",
+        "tests/api/test_release_versions.py::test_invalid_requests",
+    ),
     "completeness.required": (
         "tests/api/test_completeness.py::TestHttp::test_required_setting_drives_filter_and_marks",
     ),

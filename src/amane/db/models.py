@@ -2044,5 +2044,6 @@ from . import actor_trust_models as _actor_trust_models  # noqa: E402, F401
 from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401
+from . import release_version_models as _release_version_models  # noqa: E402, F401  (fork)
 from . import rescue_failure_models as _rescue_failure_models  # noqa: E402, F401
 from . import review_rejudge_models as _review_rejudge_models  # noqa: E402, F401
