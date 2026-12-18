@@ -13063,6 +13063,56 @@ export type PerformerFlagSyncResult = {
 };
 
 /**
+ * PinnedUrlItem
+ */
+export type PinnedUrlItem = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * In Use
+     */
+    in_use: boolean;
+};
+
+/**
+ * PinnedUrlRequest
+ */
+export type PinnedUrlRequest = {
+    /**
+     * Url
+     */
+    url: string;
+};
+
+/**
+ * PinnedUrlsResponse
+ */
+export type PinnedUrlsResponse = {
+    /**
+     * Items
+     */
+    items: Array<PinnedUrlItem>;
+    /**
+     * Pinnable Sites
+     */
+    pinnable_sites: Array<string>;
+};
+
+/**
  * PlaceholderAutoUndoRequest
  */
 export type PlaceholderAutoUndoRequest = {
@@ -17848,6 +17898,12 @@ export type SiteConfig = {
      * 按需抓取站放到第三段的第二轮: 先请求别的按需站 / 兜底来源, 它们已把触发原因要补的字段补上就不再请求本站; 身份核对存疑或旧快照复查时照常请求. 只在开启「按需抓取」时有效 (javdb 默认开)
      */
     on_demand_late?: boolean;
+    /**
+     * Merge Variant Stills
+     *
+     * 合并同番号分卷 (正片编号加一个字母, 如 1sgki00013a) 的封面与剧照: 正片页只放一部分剧照时能补全; 每个分卷多一次请求
+     */
+    merge_variant_stills?: boolean;
     /**
      * Max Concurrency
      *
@@ -22757,6 +22813,104 @@ export type RevertRescueFilledResponses = {
 };
 
 export type RevertRescueFilledResponse = RevertRescueFilledResponses[keyof RevertRescueFilledResponses];
+
+export type ListPinnedUrlsData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/pinned-urls';
+};
+
+export type ListPinnedUrlsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListPinnedUrlsError = ListPinnedUrlsErrors[keyof ListPinnedUrlsErrors];
+
+export type ListPinnedUrlsResponses = {
+    /**
+     * Successful Response
+     */
+    200: PinnedUrlsResponse;
+};
+
+export type ListPinnedUrlsResponse = ListPinnedUrlsResponses[keyof ListPinnedUrlsResponses];
+
+export type DeletePinnedUrlData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/pinned-urls/{site}';
+};
+
+export type DeletePinnedUrlErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeletePinnedUrlError = DeletePinnedUrlErrors[keyof DeletePinnedUrlErrors];
+
+export type DeletePinnedUrlResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeletePinnedUrlResponse = DeletePinnedUrlResponses[keyof DeletePinnedUrlResponses];
+
+export type SetPinnedUrlData = {
+    body: PinnedUrlRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/pinned-urls/{site}';
+};
+
+export type SetPinnedUrlErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetPinnedUrlError = SetPinnedUrlErrors[keyof SetPinnedUrlErrors];
+
+export type SetPinnedUrlResponses = {
+    /**
+     * Successful Response
+     */
+    200: PinnedUrlItem;
+};
+
+export type SetPinnedUrlResponse = SetPinnedUrlResponses[keyof SetPinnedUrlResponses];
 
 export type GetPlaceholderReviewData = {
     body?: never;

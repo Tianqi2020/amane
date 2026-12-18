@@ -154,6 +154,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     fillable_trigger_fields,
     provisional_rescue_fill,
 )
+from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS
 from .release_dates import DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
@@ -1202,6 +1203,9 @@ def _check_identity_scoped(
         reopened, found, disputed = _judge_phase(graph, state, views, phase_nodes, crawlers)
     found = {**found, **forced}
     disputed = {**witness_disputed, **disputed}
+    protect_pinned(
+        found, held, disputed, (state.demoted, state.image_barred, state.held)
+    )  # (fork) 用户指定的站不处置, 改记存疑
     if forced and state.witness_report is None:
         state.witness_report = WitnessReport(
             WitnessDecision.DURATION,
@@ -2639,6 +2643,7 @@ async def _fetch_one(
 
     stored = cached or _find_snapshot(_FROZEN_RAW.get(), site, lang)
     known_url = None if site in _FRESH_SITES.get() else _known_url(stored)
+    pin = pinned_url(site)  # (fork) 用户指定的详情页: 不搜索, 直接取这一页
     if site in _CACHE_ONLY_SITES.get():
         return _reuse_frozen(stored, keep_marked=True)
     if site in on_demand and not live:
@@ -2649,7 +2654,10 @@ async def _fetch_one(
     # 带 _stale 的旧快照 (aggregate/stale.py::retry_decision): 同号分不清 / 线索对不上的不当缓存、重新请求且失败也不退回;
     # 失败类在冷却期内照常复用 (不请求), 冷却已过与非失败类 (站点回到路由里了) 先重新请求一次, 请求不到才退回旧快照 (记入 stale_fallback).
     retry_first = False
-    if cached:
+    if pin and cached:  # (fork) 用户指定的详情页: 快照不是这一页就先重新请求
+        plan, retry_first = pinned_cache_plan(cached, pin)
+        cached = dict(plan) if plan is not None else None
+    elif cached:
         decision = retry_decision(cached)
         if decision == "skip":
             # 上次判为另一部片 / 身份未定 (_identity), 又在失败冷却期内: 不请求也不复用; 任务摘要里记一笔, 说明这个站本次没数据的原因.
@@ -2739,7 +2747,11 @@ async def _fetch_one(
         try:
             with collect_details() as collector:
                 try:
-                    found = await crawler.fetch(q, _with_known_url(options, crawler, known_url, stored))
+                    found = await (
+                        fetch_pinned(crawler, pin, q, options)  # (fork) 用户指定的详情页
+                        if pin
+                        else crawler.fetch(q, _with_known_url(options, crawler, known_url, stored))
+                    )
                 finally:
                     captured.extend(collector.pages)
                     searched.extend(collector.search.pages)
@@ -2776,7 +2788,8 @@ async def _fetch_one(
             _attempt("miss")
             return None
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
-        if _contradicts_hint(site, found, query, fetched=True):
+        # (fork) 用户指定的页不在这里丢: 交身份核对记存疑.
+        if not pin and _contradicts_hint(site, found, query, fetched=True):
             if clue_mismatch is not None:
                 clue_mismatch.add(node.cache_key)
             _attempt("clue_mismatch")
