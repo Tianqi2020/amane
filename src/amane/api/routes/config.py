@@ -1,4 +1,6 @@
 import asyncio
+import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ from ...config import ConfigManager, HotSettings
 from ...config.restart_pending import pending_restart
 from ...config.secrets import (
     CONFIRM_KEY,
+    SECRET_PLACEHOLDER,
     check_cross_bindings,
     collect_submitted_secrets,
     redact_secrets,
@@ -82,6 +85,49 @@ async def fill_detected_command(req: dict[str, Any], current: dict[str, Any]) ->
     return {**req, "llm": {**llm_patch, "local_service": {**ls_patch, "command": found.best}}}
 
 
+_KEY_DEPTH = 3
+"""日志里键名最多记到第几层 (``scraping.site_config.javdb`` 为止): 再深的 (cookie 名一类用户填的名字) 不记."""
+_MISSING = object()
+_MASKED = re.compile(r"(?:\*{3})+")
+"""整个值就是遮蔽格式 (``***``) 才当没变; 值里碰巧带 ``***`` 不算."""
+
+
+def _differs(value: Any, current: Any) -> bool:
+    """补丁里的值与当前值不同 (只在内存里比, 结果以外什么也不外传). 占位 / 遮蔽过的值当没变; 补丁里的字典是合并, 逐键比."""
+    if isinstance(value, str) and (value == SECRET_PLACEHOLDER or _MASKED.fullmatch(value)):
+        return False
+    if isinstance(value, Mapping) and isinstance(current, Mapping):
+        return any(_differs(item, current.get(name, _MISSING)) for name, item in value.items())
+    return bool(value != current)
+
+
+def changed_keys(
+    patch: Mapping[str, Any], current: Mapping[str, Any] | None = None, prefix: str = "", depth: int = 1
+) -> list[str]:
+    """补丁里改动的键名 (点分路径, 如 ``forum.enabled``); **只有键名, 不含值** (凭据不能进日志).
+
+    给了 ``current`` (当前设置的内存副本) 时只留与当前值不同的键; 不给就是提交上来的全部键. 列表与标量算一个叶子."""
+    keys: list[str] = []
+    for name, value in patch.items():
+        path = f"{prefix}{name}"
+        here = current.get(name, _MISSING) if current is not None else _MISSING
+        if isinstance(value, Mapping) and value and depth < _KEY_DEPTH:
+            keys.extend(changed_keys(value, here if isinstance(here, Mapping) else None, f"{path}.", depth + 1))
+        elif current is None or _differs(value, here):
+            keys.append(path)
+    return keys
+
+
+def log_keys(patch: Mapping[str, Any], current: Mapping[str, Any] | None) -> dict[str, Any]:
+    """日志字段: 真正变了的键名 (``keys``); 比较不出来时退回提交上来的键并写明 ``keys_basis=submitted``."""
+    if current is not None:
+        try:
+            return {"keys": changed_keys(patch, current), "keys_basis": "changed"}
+        except Exception:
+            pass
+    return {"keys": changed_keys(patch), "keys_basis": "submitted"}
+
+
 async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime: AppRuntime, repo: Repository) -> None:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``.
 
@@ -98,7 +144,11 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
     def scrub(text: str) -> str:
         return scrub_with(text, submitted)
 
-    logger.info("config update requested", sections=changed_sections)
+    try:
+        before: Mapping[str, Any] | None = config.hot.model_dump(mode="json")
+    except Exception:
+        before = None
+    logger.info("config update requested", sections=changed_sections, **log_keys(req, before))
 
     try:
         # 前端把没动过的密钥原样带回占位: 换回当前原值, 占位永远不写进配置. 空串 / null 才是清除.

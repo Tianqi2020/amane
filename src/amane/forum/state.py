@@ -1,6 +1,7 @@
-"""论坛登录状态的落盘记录 (``<data_dir>/forum-state.json``): 只有登录状态与最近登录时间, 没有账号、密码与 cookie.
+"""论坛登录状态的落盘记录 (``<data_dir>/forum-state.json``): 登录状态、最近登录时间与「推迟后的重试」, 没有账号、密码与 cookie.
 
 登录态本身留在浏览器配置目录里, 这里只记「程序最后一次看到的结论」, 重启后界面仍能显示「已登录 / 未登录 / 需要重新验证」.
+推迟后的重试时刻 (``retry_at``) 与连续推迟的起点 (``deferred_since``) 也落在这里, 重启后读回; 已过期的下一次检查照常处理.
 """
 
 from __future__ import annotations
@@ -8,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,14 @@ class ForumState:
     last_login_at: float | None = None
     """最近一次在登录窗口里登录成功的时间 (unix 秒)."""
     updated_at: float | None = None
+    retry_at: float | None = None
+    """因「用户在用电脑」推迟的搜索的重试时刻 (unix 秒); 没有待重试的为 ``None``."""
+    deferred_since: float | None = None
+    """连续推迟的起点 (unix 秒)."""
+
+
+def _stamp(raw: object) -> float | None:
+    return float(raw) if isinstance(raw, int | float) and not isinstance(raw, bool) else None
 
 
 class ForumStateStore:
@@ -51,12 +60,12 @@ class ForumStateStore:
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
             status = LoginStatus(raw.get("status", LoginStatus.UNKNOWN))
-            last = raw.get("last_login_at")
-            updated = raw.get("updated_at")
             return ForumState(
                 status,
-                float(last) if isinstance(last, int | float) else None,
-                float(updated) if isinstance(updated, int | float) else None,
+                _stamp(raw.get("last_login_at")),
+                _stamp(raw.get("updated_at")),
+                _stamp(raw.get("retry_at")),
+                _stamp(raw.get("deferred_since")),
             )
         except FileNotFoundError:
             return ForumState()
@@ -66,7 +75,13 @@ class ForumStateStore:
 
     def _save(self, state: ForumState) -> None:
         self._state = state
-        payload = {"status": state.status.value, "last_login_at": state.last_login_at, "updated_at": state.updated_at}
+        payload = {
+            "status": state.status.value,
+            "last_login_at": state.last_login_at,
+            "updated_at": state.updated_at,
+            "retry_at": state.retry_at,
+            "deferred_since": state.deferred_since,
+        }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix(".tmp")
@@ -79,13 +94,23 @@ class ForumStateStore:
 
     def mark_logged_in(self, now: float | None = None) -> ForumState:
         stamp = time.time() if now is None else now
-        state = ForumState(LoginStatus.LOGGED_IN, stamp, stamp)
+        current = self.get()
+        state = replace(current, status=LoginStatus.LOGGED_IN, last_login_at=stamp, updated_at=stamp)
         self._save(state)
         return state
 
     def mark(self, status: LoginStatus, now: float | None = None) -> ForumState:
         """后台任务的结论 (登录失效 / 需要验证 / 又能用了); 保留最近登录时间."""
         current = self.get()
-        state = ForumState(status, current.last_login_at, time.time() if now is None else now)
+        state = replace(current, status=status, updated_at=time.time() if now is None else now)
+        self._save(state)
+        return state
+
+    def set_deferral(self, retry_at: float | None, deferred_since: float | None) -> ForumState:
+        """记下 (或清掉) 推迟后的重试时刻与连续推迟的起点; 登录状态不动. 没变化时不写盘."""
+        current = self.get()
+        if (current.retry_at, current.deferred_since) == (retry_at, deferred_since):
+            return current
+        state = replace(current, retry_at=retry_at, deferred_since=deferred_since)
         self._save(state)
         return state
