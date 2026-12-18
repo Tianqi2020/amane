@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, NoReturn
 
 from sqlalchemy import Column, Index, String, Text, UniqueConstraint, event, exists, func, text
@@ -35,6 +36,7 @@ from ..organize.path_templates import VIDEO_TEMPLATE_DEFAULT, ExtrafanartNameTem
 from ..organize.strm_content import StrmContentTemplate
 from ..parsing import VR_TAGS, ContentType, Mosaic, StereoFormat, is_vr
 from ..utils.name_key import match_key as compute_match_key
+from ..utils.path import path_is_under
 from ..utils.text import overview_source_hash
 
 
@@ -535,6 +537,9 @@ class Library(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(nullable=False)
     path: str = Field(nullable=False)
+    """主文件夹: 整理在本库时按模板落在这里 (相对模板的根)."""
+    extra_paths: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False, server_default="[]"))
+    """(fork) 额外的来源文件夹: 与主文件夹一样扫描、监控, 其中的片归本库; 整理时按模板落到去向库或主文件夹."""
     automation: LibraryAutomation = Field(default=LibraryAutomation.SCRAPE)
     """自动化级别: none 不监控 / watch 仅入库 / scrape 入库并自动刮削. 库本身始终有效."""
     auto_organize: bool = Field(default=False)
@@ -590,6 +595,24 @@ class Library(SQLModel, table=True):
     """非空时本库不需纠错的影片整理到该库 (libraries.id; 无外键, 删库时由应用层置空)."""
     misfit_target_id: int | None = None
     """放错库的影片整理到该库 (libraries.id; 无外键, 删库时由应用层置空)."""
+
+    @property
+    def roots(self) -> list[str]:
+        """(fork) 本库全部文件夹: 主文件夹在前, 额外文件夹按填写顺序."""
+        return [self.path, *self.extra_paths]
+
+    def root_of(self, path: str | Path) -> str | None:
+        """(fork) ``path`` 所在的本库文件夹 (各文件夹互不嵌套; 万一嵌套取最深的); 不在任何文件夹下为 None."""
+        hits = [root for root in self.roots if path_is_under(path, root)]
+        return max(hits, key=len) if hits else None
+
+    def root_for(self, path: str | Path) -> str:
+        """(fork) 同 ``root_of``, 不在任何文件夹下时退回主文件夹 (旧口径)."""
+        return self.root_of(path) or self.path
+
+    def contains(self, path: str | Path) -> bool:
+        """(fork) ``path`` 在本库任一文件夹下."""
+        return self.root_of(path) is not None
 
 
 class Schedule(SQLModel, table=True):

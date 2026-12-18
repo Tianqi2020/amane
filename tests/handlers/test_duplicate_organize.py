@@ -10,6 +10,7 @@ from amane.db.models import DuplicateResolution, DuplicateReviewStatus, MediaFil
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.media import ResourceStore
 from amane.observability.models import OrganizeConflictReason
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -21,7 +22,9 @@ NUMBER = "AIAV-001"
 async def _library(repo: Repository, tmp_path: Path, name: str = "lib") -> tuple[int, Path]:
     root = tmp_path / name
     root.mkdir()
-    lib = await repo.create_library(name=name, path=str(root), write_nfo=False, copy_resources=[])
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name=name, path=str(root), write_nfo=False, copy_resources=[]
+    )
     assert lib.id is not None
     return lib.id, root
 

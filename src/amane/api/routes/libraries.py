@@ -71,6 +71,9 @@ async def list_libraries(repo: RepoDep) -> LibraryListResponse:
 async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: RuntimeDep) -> LibraryResponse:
     # 校验路径: 须存在、是目录、位于 safe_dirs 内
     await validate_directory_path(req.path, runtime.safe_dirs)
+    for extra in req.extra_paths:
+        if extra.strip():
+            await validate_directory_path(extra, runtime.safe_dirs)
     await _check_target_paths(runtime, req.organize_target_path, req.misfit_target_path)
 
     name = req.name or Path(req.path).name
@@ -79,6 +82,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
         lib = await repo.create_library(
             name=name,
             path=req.path,
+            extra_paths=req.extra_paths,
             automation=req.automation,
             auto_organize=req.auto_organize,
             ingest=req.ingest,
@@ -130,6 +134,7 @@ async def create_library(req: LibraryCreateRequest, repo: RepoDep, runtime: Runt
     # 提交初始 Refresh 任务
     if req.scan:
         group = await repo.create_task_group(TaskGroupKind.SCAN, lib.name, {"library_id": lib.id, "path": lib.path})
+        # 额外文件夹由这次整库扫描以后继任务各扫一次 (RefreshHandler).
         await repo.create_task(
             TaskType.REFRESH,
             RefreshPayload(
@@ -169,6 +174,9 @@ async def update_library(
     # 仅 path 被显式更新时才校验
     if "path" in updates and updates["path"] is not None:
         await validate_directory_path(updates["path"], runtime.safe_dirs)
+    for extra in updates.get("extra_paths") or []:
+        if extra.strip():
+            await validate_directory_path(extra, runtime.safe_dirs)
     await _check_target_paths(runtime, updates.get("organize_target_path"), updates.get("misfit_target_path"))
 
     before = await repo.get_library(library_id)
@@ -179,7 +187,7 @@ async def update_library(
     if lib is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
     logger.info("library updated", library_id=library_id, fields=list(updates.keys()))
-    if "path" in updates:
+    if updates.keys() & {"path", "extra_paths"}:
         await refresh_library_registry(repo)
 
     watch_fields = {
@@ -187,6 +195,7 @@ async def update_library(
         "ingest",
         "cloud_path",
         "path",
+        "extra_paths",
         "recursive",
         "patterns",
         "trailer_pattern",

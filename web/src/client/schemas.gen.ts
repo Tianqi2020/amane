@@ -15140,6 +15140,14 @@ export const LibraryCreateRequestSchema = {
             type: 'string',
             title: 'Path'
         },
+        extra_paths: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Extra Paths',
+            default: []
+        },
         automation: {
             $ref: '#/components/schemas/LibraryAutomation',
             default: 'scrape'
@@ -15586,6 +15594,14 @@ export const LibraryResponseSchema = {
             type: 'string',
             title: 'Path'
         },
+        extra_paths: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Extra Paths',
+            default: []
+        },
         automation: {
             $ref: '#/components/schemas/LibraryAutomation'
         },
@@ -15877,6 +15893,20 @@ export const LibraryUpdateRequestSchema = {
                 }
             ],
             title: 'Path'
+        },
+        extra_paths: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extra Paths'
         },
         automation: {
             anyOf: [
@@ -27434,6 +27464,95 @@ export const ReviewsConfigSchema = {
     type: 'object',
     title: 'ReviewsConfig',
     description: '(fork) 冲突审核的通用设置.'
+} as const;
+
+export const RootEntrySchema = {
+    properties: {
+        path: {
+            type: 'string',
+            title: 'Path',
+            description: 'Canonical absolute path to browse (POSIX-style), e.g. `C:/`.'
+        },
+        label: {
+            type: 'string',
+            title: 'Label',
+            description: 'Display name, e.g. `C:` or `S: (\\\\host\\share)`.'
+        },
+        kind: {
+            type: 'string',
+            enum: [
+                'fixed',
+                'network',
+                'removable',
+                'optical',
+                'ram',
+                'other',
+                'folder'
+            ],
+            title: 'Kind',
+            description: 'Drive type; `folder` for an allowed folder that is not a drive root.'
+        },
+        remote: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Remote',
+            description: 'UNC target of a mapped network drive.'
+        },
+        allowed: {
+            type: 'boolean',
+            title: 'Allowed',
+            description: 'Whether browsing this path is allowed by the safe dirs.'
+        }
+    },
+    type: 'object',
+    required: [
+        'path',
+        'label',
+        'kind',
+        'allowed'
+    ],
+    title: 'RootEntry',
+    description: '(fork) 选路径弹窗左栏的一项: 盘符或放行的文件夹.'
+} as const;
+
+export const RootsResponseSchema = {
+    properties: {
+        drives: {
+            items: {
+                $ref: '#/components/schemas/RootEntry'
+            },
+            type: 'array',
+            title: 'Drives',
+            description: 'Drive letters (Windows) or `/` (POSIX).'
+        },
+        allowed_dirs: {
+            anyOf: [
+                {
+                    items: {
+                        $ref: '#/components/schemas/RootEntry'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Allowed Dirs',
+            description: 'Folders the file browser may open (safe dirs); null when unrestricted.'
+        }
+    },
+    type: 'object',
+    required: [
+        'drives',
+        'allowed_dirs'
+    ],
+    title: 'RootsResponse'
 } as const;
 
 export const RoutineTypeSchema = {

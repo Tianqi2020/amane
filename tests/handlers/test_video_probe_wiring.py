@@ -13,6 +13,7 @@ from amane.handlers.file import FileOperationsResult, PlaceOutcome, apply_file_o
 from amane.library import LibraryFileKind, LibraryHit
 from amane.media import ResourceStore
 from amane.parsing import FileInfo, VideoSize
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 
 class _Probe:
@@ -44,7 +45,7 @@ async def test_register_writes_measured_values_on_both_branches(
         }
     )
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     for name in ("A-1.mp4", "B-2.mp4", "C-3.mp4"):
         (tmp_path / name).write_bytes(b"\x00" * 10)
@@ -66,7 +67,7 @@ async def test_scan_probes_only_rows_without_measurement(
 ) -> None:
     probe = _Probe({"NEW-1.mp4": VideoSize(width=1920, height=1080), "OLD-2.mp4": VideoSize(width=3840, height=2160)})
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False)
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), write_nfo=False)
     assert lib.id is not None
     for name in ("NEW-1.mp4", "OLD-2.mp4", "DONE-3.mp4", "BAD-4.mp4"):
         (tmp_path / name).write_bytes(b"\x00" * 10)
@@ -100,7 +101,7 @@ async def test_refresh_video_info_forces_reread(
 ) -> None:
     probe = _Probe({"A-1.mp4": VideoSize(width=3840, height=2160, frame_rate=60.0)})
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     media = await repo.create_media_file(
         library_id=lib.id, path=str(tmp_path / "A-1.mp4"), video_width=640, video_height=480
@@ -151,7 +152,7 @@ async def test_scan_rereads_measurement_when_size_changed(
     """文件内容换了 (大小变了) 时, 已有实测值的行也重读; 读不出时保持原值, 不阻止大小更新."""
     probe = _Probe({"SAME-1.mp4": VideoSize(width=1920, height=1080), "CHG-2.mp4": VideoSize(width=1920, height=1080)})
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False)
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), write_nfo=False)
     assert lib.id is not None
     for name in ("SAME-1.mp4", "CHG-2.mp4"):
         (tmp_path / name).write_bytes(b"\x00" * 10)
@@ -195,7 +196,7 @@ async def test_organize_recomputes_definition_after_vr_tag_change(
         return FileOperationsResult(outcome=PlaceOutcome.FAILED, error="stub")
 
     monkeypatch.setattr("amane.handlers.file.execute_file_operations", fake_execute)
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     vr = await repo.upsert_metadata(number="ABC-001", tags=["VR"])
     assert vr.id is not None

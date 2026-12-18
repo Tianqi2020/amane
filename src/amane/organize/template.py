@@ -228,6 +228,21 @@ def _render_nodes(nodes: Sequence[_Node], variables: dict[str, str]) -> str:
     return "".join(parts)
 
 
+def _collect_unknown(
+    nodes: Sequence[_Node], variables: dict[str, str], missing: frozenset[str], found: list[str]
+) -> None:
+    """与 ``_render_nodes`` 同样的组取舍, 收集取值为 Unknown 且元数据确实为空的占位符."""
+    for node in nodes:
+        if isinstance(node, _Placeholder):
+            if node.name in missing and _resolve(node, variables) == UNKNOWN_FIELD:
+                found.append(node.name)
+        elif isinstance(node, _Group):
+            slots = _direct_placeholders(node.children)
+            if slots and all(_resolve(item, variables) == "" for item in slots):
+                continue
+            _collect_unknown(node.children, variables, missing, found)
+
+
 def _nodes_use_placeholder(nodes: Sequence[_Node], name: str) -> bool:
     for node in nodes:
         if isinstance(node, _Placeholder) and node.name == name:
@@ -317,6 +332,41 @@ def actress_names(actors: Sequence[str], genders: Mapping[str, ActorGender] | No
     return [name for name in actors if genders.get(name, ActorGender.UNKNOWN) is not ActorGender.MALE]
 
 
+# (fork) 元数据取值为空时写成 Unknown 的占位符. 整理前据此拦下会写出 Unknown 文件夹的路径.
+METADATA_FALLBACK_KEYS: tuple[str, ...] = (
+    "actor",
+    "actors",
+    "actress",
+    "actresses",
+    "studio",
+    "publisher",
+    "series",
+    "year",
+    "release",
+)
+
+
+def _metadata_values(
+    metadata: Metadata, actor_genders: Mapping[str, ActorGender] | None = None
+) -> dict[str, str | None]:
+    """``METADATA_FALLBACK_KEYS`` 各项清理后的原值; 空为 None (渲染时才换成 Unknown)."""
+    year = metadata.release[:4] if metadata.release and len(metadata.release) >= 4 else None
+    actor = metadata.actors[0] if metadata.actors else None
+    actresses = actress_names(metadata.actors, actor_genders)
+    actress = actresses[0] if actresses else None
+    return {
+        "actor": _safe(actor) or None,
+        "actors": _safe_join(metadata.actors) or None,
+        "actress": _safe(actress) or None,
+        "actresses": _safe_join(actresses) or None,
+        "studio": _safe(metadata.studio) or None,
+        "publisher": _safe(metadata.publisher) or None,
+        "series": _safe(metadata.series) or None,
+        "year": year,
+        "release": _safe(metadata.release) or None,
+    }
+
+
 def _build_variables(
     metadata: Metadata,
     ext: str = "",
@@ -326,31 +376,28 @@ def _build_variables(
     actor_genders: Mapping[str, ActorGender] | None = None,
     library_root: Path | None = None,
 ) -> TemplateVariables:
-    year = metadata.release[:4] if metadata.release and len(metadata.release) >= 4 else None
-    actor = metadata.actors[0] if metadata.actors else None
-    actresses = actress_names(metadata.actors, actor_genders)
-    actress = actresses[0] if actresses else None
     source_dir = source_path.parent if source_path else None
     raw_dir = source_dir.name if source_dir else ""
     raw_name = source_path.stem if source_path else ""
     if cd is None and file_info is not None:
         cd = file_info.cd
     prefix, suffix = split_number(metadata.number) if metadata.number else ("", "")
+    meta = _metadata_values(metadata, actor_genders)
 
     return {
         "number": metadata.number,
         "prefix": prefix,
         "suffix": suffix,
         "title": _safe(metadata.title) or metadata.number,
-        "actor": _safe(actor) or UNKNOWN_FIELD,
-        "actors": _safe_join(metadata.actors) or UNKNOWN_FIELD,
-        "actress": _safe(actress) or UNKNOWN_FIELD,
-        "actresses": _safe_join(actresses) or UNKNOWN_FIELD,
-        "studio": _safe(metadata.studio) or UNKNOWN_FIELD,
-        "publisher": _safe(metadata.publisher) or UNKNOWN_FIELD,
-        "series": _safe(metadata.series) or UNKNOWN_FIELD,
-        "year": year or UNKNOWN_FIELD,
-        "release": _safe(metadata.release) or UNKNOWN_FIELD,
+        "actor": meta["actor"] or UNKNOWN_FIELD,
+        "actors": meta["actors"] or UNKNOWN_FIELD,
+        "actress": meta["actress"] or UNKNOWN_FIELD,
+        "actresses": meta["actresses"] or UNKNOWN_FIELD,
+        "studio": meta["studio"] or UNKNOWN_FIELD,
+        "publisher": meta["publisher"] or UNKNOWN_FIELD,
+        "series": meta["series"] or UNKNOWN_FIELD,
+        "year": meta["year"] or UNKNOWN_FIELD,
+        "release": meta["release"] or UNKNOWN_FIELD,
         "ext": ext,
         "raw_dir": raw_dir,
         "raw_name": raw_name,
@@ -381,6 +428,8 @@ class TemplateContext:
     variables: dict[str, str]
     library_root: Path | None = None
     dest: Path | None = None
+    missing: frozenset[str] = frozenset()
+    """(fork) 元数据为空、渲染时会写成 Unknown 的占位符名 (``METADATA_FALLBACK_KEYS`` 的子集)."""
 
     @classmethod
     def from_mapping(cls, variables: dict[str, str]) -> TemplateContext:
@@ -402,7 +451,8 @@ class TemplateContext:
         variables = cast(dict[str, str], {**built})
         # {dir} 是 {raw_dir} 的别名, 不下发 schema.
         variables["dir"] = built["raw_dir"]
-        return cls(variables=variables, library_root=library_root)
+        missing = frozenset(k for k, v in _metadata_values(metadata, actor_genders).items() if not v)
+        return cls(variables=variables, library_root=library_root, missing=missing)
 
     def apply_video(self, dest: Path, library_root: Path) -> None:
         self.dest = dest
@@ -477,6 +527,16 @@ class TemplateEngine:
 
     def uses(self, name: str) -> bool:
         return _nodes_use_placeholder(self.tree, name)
+
+    def unknown_fields(self, ctx: TemplateContext) -> tuple[str, ...]:
+        """(fork) 渲染结果里会写成 Unknown 的占位符名 (按出现顺序, 去重).
+
+        只算 ``ctx.missing`` 里的; 被丢弃的可选组不算; 用映射把 Unknown 改写成别的值 (如 ``{series|Unknown=其它}``)
+        表示用户有意为之, 也不算.
+        """
+        found: list[str] = []
+        _collect_unknown(self.tree, ctx.variables, ctx.missing, found)
+        return tuple(dict.fromkeys(found))
 
     def fill(self, ctx: TemplateContext) -> str:
         return _render_nodes(self.tree, ctx.variables)
