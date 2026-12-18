@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -87,11 +88,13 @@ async def fill_detected_command(req: dict[str, Any], current: dict[str, Any]) ->
 _KEY_DEPTH = 3
 """日志里键名最多记到第几层 (``scraping.site_config.javdb`` 为止): 再深的 (cookie 名一类用户填的名字) 不记."""
 _MISSING = object()
+_MASKED = re.compile(r"(?:\*{3})+")
+"""整个值就是遮蔽格式 (``***``) 才当没变; 值里碰巧带 ``***`` 不算."""
 
 
 def _differs(value: Any, current: Any) -> bool:
     """补丁里的值与当前值不同 (只在内存里比, 结果以外什么也不外传). 占位 / 遮蔽过的值当没变; 补丁里的字典是合并, 逐键比."""
-    if isinstance(value, str) and (value == SECRET_PLACEHOLDER or "***" in value):
+    if isinstance(value, str) and (value == SECRET_PLACEHOLDER or _MASKED.fullmatch(value)):
         return False
     if isinstance(value, Mapping) and isinstance(current, Mapping):
         return any(_differs(item, current.get(name, _MISSING)) for name, item in value.items())

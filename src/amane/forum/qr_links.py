@@ -64,8 +64,13 @@ async def decode_pending(repo: Repository, rows: Sequence[LinkRow], data_dir: Pa
             out.append(row)
             continue
         budget -= 1
-        result = await asyncio.to_thread(_decode_file, data_dir, row.value)
-        log_not_adopted(result, link_id=row.id)
-        updated = await repo.forum_link_set_decoded(row.id, status=result.status, url=result.url, code=result.code)
+        try:
+            result = await asyncio.to_thread(_decode_file, data_dir, row.value)
+            log_not_adopted(result, link_id=row.id)
+            updated = await repo.forum_link_set_decoded(row.id, status=result.status, url=result.url, code=result.code)
+        except Exception as exc:  # 一行出错不能让清单接口报 500: 这一行原样返回, 下次再试
+            logger.info("forum qr decode skipped", link_id=row.id, error=type(exc).__name__)
+            out.append(row)
+            continue
         out.append(updated if updated is not None else row)
     return out

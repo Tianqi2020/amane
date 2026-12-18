@@ -733,3 +733,23 @@ async def test_a_decoded_qr_keeps_its_place_in_the_source_order(
     await _configure(client, source_priority=["magnet", "baidu_qr"])
     first_only = (await client.get("forum/links", params={"first_only": True})).json()["items"][0]["links"]
     assert [link["source"] for link in first_only] == ["magnet"]
+
+
+async def test_a_corrupt_qr_png_never_breaks_the_link_list(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    import io
+
+    import segno
+
+    await _qr_seed(repo, tmp_path)
+    buffer = io.BytesIO()
+    segno.make("https://pan.baidu.com/s/1abc?pwd=ab12").save(buffer, kind="png", scale=6, border=4)
+    broken = bytearray(buffer.getvalue())
+    broken[36] ^= 0x55
+    (tmp_path / "data" / "forum-downloads" / "SSIS-961" / "r1" / "qr-2.png").write_bytes(bytes(broken))
+    resp = await client.get("forum/links")
+    assert resp.status_code == 200
+    links = resp.json()["items"][0]["links"]
+    assert {link["source"] for link in links} == {"baidu_qr", "magnet"}  # 同一帖子的磁力还在
+    assert sorted(link["decoded_url"] is not None for link in links if link["source"] == "baidu_qr") == [False, True]

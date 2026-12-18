@@ -330,3 +330,12 @@ def test_config_log_falls_back_to_the_submitted_keys_when_it_cannot_compare() ->
         "keys": ["llm.api_key"],
         "keys_basis": "changed",
     }
+
+
+def test_only_a_fully_masked_value_counts_as_unchanged() -> None:
+    from amane.api.routes.config import changed_keys
+
+    current = {"net": {"proxy": "http://a", "note": "x"}}
+    assert changed_keys({"net": {"proxy": "***", "note": "a***b"}}, current) == [
+        "net.note"
+    ]  # 碰巧含 *** 的值照常算改了
