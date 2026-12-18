@@ -168,14 +168,69 @@ def test_cast_name_rules_from_the_costar_reports(raw: str, expected: list[str]) 
     assert clean_cast_names(raw) == expected
 
 
-def test_bracket_with_a_known_actor_is_a_suspected_alias_not_a_dropped_role() -> None:
-    from amane.crawlers.cast_names import parse_cast_name
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("(相葉菜乃花)", ["相葉菜乃花"]),  # 整个名字写在括号里: 括号里是完整人名
+        ("（柏木敦子）", ["柏木敦子"]),
+        ("(るみ)", []),  # 只有名: 丢掉
+        ("(OL)", []),
+        ("江本あやみ(榎本あゆみ)", ["江本あやみ"]),  # 全名不在库里: 多半是役名, 丢掉
+        ("(橋本さん)", []),
+        ("(朝比奈)", []),  # 只有姓
+        ("あおいれな(レズ相手)", ["あおいれな"]),
+        ("新名あい(やくめたろ)", ["新名あい"]),  # 没有汉字: 役名
+        ("川上ゆう(OL)", ["川上ゆう"]),
+        ("れおな[TS]", ["れおな[TS]"]),
+        ("[みづき伊織]]", ["みづき伊織"]),
+        ("[[本田瞳]", ["本田瞳"]),
+        ("(伊藤彩乃)加藤あやの", ["伊藤彩乃", "加藤あやの"]),
+        ("(削除依頼対応)", []),
+        ("紺野ひかる・(百永さりな)", ["紺野ひかる", "百永さりな"]),  # 括号是连写的第二个人
+    ],
+)
+def test_bracket_full_names_and_marks(raw: str, expected: list[str]) -> None:
+    assert clean_cast_names(raw) == expected
 
-    with cast_roster_scope([match_key("旧名まい")]):
-        [item] = parse_cast_name("新名あい(旧名まい)")
-        [role] = parse_cast_name("新名あい(役名たろ)")
-    assert (item.name, item.suspect_alias, item.dropped) == ("新名あい", "旧名まい", ())
-    assert (role.name, role.suspect_alias, role.dropped) == ("新名あい", None, ("役名たろ",))
+
+def test_bracket_with_a_known_actor_becomes_an_alias_form() -> None:
+    same = {
+        match_key("江本あやみ"): frozenset({1}),
+        match_key("榎本あゆみ"): frozenset({1}),
+        match_key("美咲かんな"): frozenset({2}),
+    }
+    with cast_roster_scope(same):
+        assert clean_cast_names("江本あやみ(榎本あゆみ)") == ["江本あやみ(榎本あゆみ)"]
+        assert clean_cast_names("江本あやみ(江本あやみ)") == ["江本あやみ"]
+        assert clean_cast_names("江本あやみ(榎本あゆみ)・宝田もなみ") == ["江本あやみ(榎本あゆみ)", "宝田もなみ"]
+        # 对上不同实体: 不当别名
+        assert clean_cast_names("美咲かんな(榎本あゆみ)") == ["美咲かんな"]
+        # 括号里的人在同片名单里另外列了: 不当别名
+        assert clean_cast_names("江本あやみ(榎本あゆみ)", known=["榎本あゆみ"]) == ["江本あやみ"]
+        # 括号前不在库里 / 只有一边在库里
+        assert clean_cast_names("新人かな(榎本あゆみ)") == ["新人かな"]
+    # 只给键、没有实体信息: 不当别名
+    with cast_roster_scope([match_key("江本あやみ"), match_key("榎本あゆみ")]):
+        assert clean_cast_names("江本あやみ(榎本あゆみ)") == ["江本あやみ"]
+    # 括号前是 2 字以内的短名: 即使同一实体也不当别名
+    short = {match_key("真央"): frozenset({3}), match_key("北条麻央"): frozenset({3})}
+    with cast_roster_scope(short):
+        assert clean_cast_names("真央(北条麻央)") == ["真央"]
+
+
+def test_three_kanji_name_in_brackets_needs_the_library() -> None:
+    assert clean_cast_names("(朝比奈)") == []
+    with cast_roster_scope([match_key("朝比奈")]):
+        assert clean_cast_names("(朝比奈)") == ["朝比奈"]
+
+
+def test_fully_dropped_names_are_logged() -> None:
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        assert clean_cast_names("(るみ)") == []
+        assert clean_cast_names("(3人目)") == []
+    assert [entry["event"] for entry in logs] == ["cast name dropped", "cast name dropped"]
 
 
 def test_costar_display_name_keeps_the_current_name_of_a_dmm_style_old_name_bracket() -> None:
