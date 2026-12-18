@@ -17,19 +17,26 @@ import pytest
 from amane.config import SiteConfig
 from amane.crawlers import registry
 from amane.crawlers.http import HttpClient
+from amane.crawlers.login_probe import LoginState, detect_login_state
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.fc2cmadb import (
+    LOGIN_FORM,
+    LOGIN_PROBE,
+    REMEMBER_COOKIE,
+    CastState,
     CommunityActress,
+    CommunityCast,
     FC2CMADBCrawler,
     InertiaPage,
     article_url,
+    is_logged_in,
     parse_actresses,
     parse_article,
     parse_duration,
     parse_inertia_page,
 )
 from amane.enums import SiteName
-from amane.net.errors import FailureKind, RequestError, RequestFailure
+from amane.net.errors import FailureKind, RequestError, RequestFailure, SourceError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "fc2cmadb"
 BASE = "https://fc2cmadb.com"
@@ -285,21 +292,29 @@ class TestFetch:
         assert pages == []
 
 
+def _logged_in(text: str) -> str:
+    """把游客首屏改成已登录: 真实的已登录页面带账号信息, 不留存; 站点只在这里不同 (``props.auth.user`` 由 null 变成对象)."""
+    assert text.count('"auth":{"user":null') == 1
+    return text.replace('"auth":{"user":null', '"auth":{"user":{"id":1}')
+
+
 class TestCommunityActresses:
     @pytest.mark.asyncio
     async def test_without_cookie_sends_nothing(self) -> None:
         crawler, pages, partials = _crawler({})
-        assert await crawler.community_actresses("FC2-1389730") is None
+        got = await crawler.community_actresses("FC2-1389730")
+        assert got == CommunityCast(CastState.NOT_LOGGED_IN, f"{BASE}/articles/1389730")
         assert (pages, partials) == ([], [])
 
     @pytest.mark.asyncio
     async def test_partial_reload_with_page_version(self) -> None:
         url = f"{BASE}/articles/1401542"
         crawler, pages, partials = _crawler(
-            {url: _text("1389730.html")}, {url: _json("1401542_actresses.json")}, cookie="x"
+            {url: _logged_in(_text("1389730.html"))}, {url: _json("1401542_actresses.json")}, cookie="x"
         )
         got = await crawler.community_actresses("FC2-PPV-1401542")
-        assert got is not None and [a.actress_id for a in got] == [3839, 3794]
+        assert got is not None and got.state is CastState.FOUND and got.url == url
+        assert [a.actress_id for a in got.actresses] == [3839, 3794]
         assert pages == [url]
         assert len(partials) == 1
         sent_url, headers = partials[0]
@@ -310,22 +325,82 @@ class TestCommunityActresses:
         assert headers["X-Inertia-Partial-Data"] == "actresses"
 
     @pytest.mark.asyncio
+    async def test_guest_page_with_cookie_is_login_expired(self) -> None:
+        url = f"{BASE}/articles/1389730"
+        crawler, pages, partials = _crawler({url: _text("1389730.html")}, cookie="x")
+        got = await crawler.community_actresses("FC2-1389730")
+        assert got == CommunityCast(CastState.LOGIN_EXPIRED, url)
+        assert pages == [url] and partials == []
+
+    @pytest.mark.asyncio
     async def test_missing_article_sends_no_partial(self) -> None:
         url = f"{BASE}/articles/1066192"
         crawler, _, partials = _crawler({url: _http_error(url, 404)}, cookie="x")
-        assert await crawler.community_actresses("FC2-1066192") is None
+        assert await crawler.community_actresses("FC2-1066192") == CommunityCast(CastState.NOT_FOUND, url)
         assert partials == []
 
     @pytest.mark.asyncio
     async def test_page_without_deferred_actresses_sends_no_partial(self) -> None:
         url = f"{BASE}/articles/1389730"
-        page = _text("1389730.html").replace('"deferredProps":{"default":["actresses"]}', '"deferredProps":{}')
+        page = _logged_in(_text("1389730.html")).replace(
+            '"deferredProps":{"default":["actresses"]}', '"deferredProps":{}'
+        )
         crawler, _, partials = _crawler({url: page}, cookie="x")
-        assert await crawler.community_actresses("FC2-1389730") is None
+        assert await crawler.community_actresses("FC2-1389730") == CommunityCast(CastState.NO_CAST_FIELD, url)
         assert partials == []
+
+    @pytest.mark.asyncio
+    async def test_server_error_propagates(self) -> None:
+        url = f"{BASE}/articles/1389730"
+        crawler, _, partials = _crawler({url: _http_error(url, 503)}, cookie="x")
+        with pytest.raises(RequestError):
+            await crawler.community_actresses("FC2-1389730")
+        assert partials == []
+
+    @pytest.mark.asyncio
+    async def test_access_gate_blocks_before_any_request(self) -> None:
+        # 账号停用 / 熔断 / 请求预算用完时与刮削同一道闸: 不发请求, 抛给调用方.
+        crawler, pages, partials = _crawler({}, cookie="x")
+        crawler.client.access_gate = MagicMock(return_value=("budget_exhausted", False))
+        with pytest.raises(SourceError):
+            await crawler.community_actresses("FC2-1389730")
+        assert (pages, partials) == ([], [])
 
     @pytest.mark.asyncio
     async def test_not_fc2_number(self) -> None:
         crawler, pages, _ = _crawler({}, cookie="x")
         assert await crawler.community_actresses("SSIS-001") is None
         assert pages == []
+
+
+# (id, auth, 期望)
+_AUTH_CASES: list[tuple[str, object, bool]] = [
+    ("用户对象", {"user": {"id": 1}}, True),
+    ("游客", {"user": None}, False),
+    ("没有 user", {}, False),
+    ("user 不是对象", {"user": "x"}, False),
+    ("auth 不是对象", "x", False),
+    ("没有 auth", None, False),
+]
+
+
+@pytest.mark.parametrize(("auth", "expected"), [c[1:] for c in _AUTH_CASES], ids=[c[0] for c in _AUTH_CASES])
+def test_is_logged_in(auth: object, expected: bool) -> None:
+    props: dict[str, Any] = {} if auth is None else {"auth": auth}
+    assert is_logged_in(InertiaPage(component="Articles/Show", version=None, props=props)) is expected
+
+
+class TestLoginDeclarations:
+    def test_profile_declares_login_window_and_probe(self) -> None:
+        profile = FC2CMADBCrawler.profile()
+        assert profile.login_form is LOGIN_FORM and profile.login_probe is LOGIN_PROBE
+        # 表单里有 Turnstile: 不替用户点登录; 成功只认「记住我」cookie (游客也有会话 cookie).
+        assert LOGIN_FORM.submit_selector is None
+        assert LOGIN_FORM.success_cookie_names == (REMEMBER_COOKIE,)
+        assert LOGIN_PROBE.login_cookie_names == (REMEMBER_COOKIE,)
+
+    def test_probe_never_reports_logged_out(self) -> None:
+        # 游客首屏判不出「已登录」, 但也不报「未登录」: 登录过期不让刮削熔断.
+        assert detect_login_state(_text("1389730.html"), LOGIN_PROBE) == (LoginState.UNKNOWN, None)
+        state, marker = detect_login_state(_logged_in(_text("1389730.html")), LOGIN_PROBE)
+        assert state is LoginState.LOGGED_IN and marker is not None
