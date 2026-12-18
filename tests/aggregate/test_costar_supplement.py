@@ -448,6 +448,37 @@ class TestGatingAndSettings:
         assert _names(added) == [A, B, C]
 
     @pytest.mark.asyncio
+    async def test_male_elsewhere_is_dropped_but_protected_goes_pending(self) -> None:
+        """别的影片里有男优证据: 直接不收; 但演员库实体带变性者标记 / 变性题材片转待审 (male_protected), 不删."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+
+        async def male(ids_by_name):
+            return {n: ("male", frozenset()) for n in ids_by_name}
+
+        dropped = await _run(crawlers, check_costar_identity=male)
+        assert _names(dropped) == [A, B] and _costars(dropped) == {}
+
+        flagged = {C: ActorEntity(ids=frozenset({9}), protected=True)}
+
+        async def load(names):
+            return {n: e for n, e in flagged.items() if n in names}
+
+        protected = await _run(crawlers, check_costar_identity=male, load_actor_identity=load)
+        assert _names(protected) == [A, B]
+        assert _costars(protected) == {C: ("pending", str(CostarReason.MALE_PROTECTED))}
+
+        tagged = _film(actors=[A, B, C]).model_copy(update={"tags": ["ニューハーフ"]})
+        trans = await _run(
+            {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(tagged), AVB: MockCrawler(_film(actors=_f(A, B, C)))},
+            check_costar_identity=male,
+        )
+        assert _costars(trans) == {C: ("pending", str(CostarReason.MALE_PROTECTED))}
+
+    @pytest.mark.asyncio
     async def test_user_approved_name_is_added_with_a_single_source(self) -> None:
         crawlers = {
             DMM: MockCrawler(_dmm(A, B)),

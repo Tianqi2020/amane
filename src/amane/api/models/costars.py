@@ -23,6 +23,7 @@ class CostarItem(BaseModel):
             "identity_confirmed",
             "duplicate_suspect",
             "previously_listed",
+            "male_protected",
             "approved",
         ]
         | None
