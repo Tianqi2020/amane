@@ -44538,7 +44538,295 @@
             },
             "type": "object",
             "title": "Site Config",
-            "x-frozen-keys": true
+            "x-frozen-keys": true,
+            "x-key-tag-groups": [
+              {
+                "group": "usage",
+                "tags": [
+                  "film",
+                  "rescue",
+                  "maker",
+                  "actor_profile",
+                  "actor_image",
+                  "local"
+                ]
+              },
+              {
+                "group": "type",
+                "tags": [
+                  "censored",
+                  "uncensored",
+                  "chinese",
+                  "western",
+                  "fc2",
+                  "amateur",
+                  "hentai"
+                ]
+              }
+            ],
+            "x-key-tags": {
+              "10musume": [
+                "film",
+                "uncensored"
+              ],
+              "1pondo": [
+                "film",
+                "uncensored"
+              ],
+              "airav": [
+                "film",
+                "chinese",
+                "fc2"
+              ],
+              "aurora": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "avbase": [
+                "rescue",
+                "actor_profile",
+                "censored"
+              ],
+              "avsox": [
+                "film",
+                "uncensored"
+              ],
+              "avwiki": [
+                "rescue",
+                "censored"
+              ],
+              "avwiki_perfect": [
+                "rescue",
+                "actor_profile",
+                "censored",
+                "amateur"
+              ],
+              "c0930": [
+                "film",
+                "uncensored"
+              ],
+              "caribbeancom": [
+                "film",
+                "uncensored"
+              ],
+              "dahlia": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "deeps": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "dmm": [
+                "film",
+                "censored",
+                "amateur",
+                "hentai"
+              ],
+              "faleno": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "fc2": [
+                "film",
+                "fc2"
+              ],
+              "fc2club": [
+                "film",
+                "fc2"
+              ],
+              "fc2ppvdb": [
+                "film",
+                "fc2"
+              ],
+              "freejavbt": [
+                "film",
+                "uncensored",
+                "chinese",
+                "western",
+                "fc2"
+              ],
+              "getchu": [
+                "film",
+                "hentai"
+              ],
+              "gfriends": [
+                "actor_image"
+              ],
+              "giga": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "gloryquest": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "h0930": [
+                "film",
+                "uncensored"
+              ],
+              "h4610": [
+                "film",
+                "uncensored"
+              ],
+              "heyzo": [
+                "film",
+                "uncensored"
+              ],
+              "hmv": [
+                "film",
+                "censored"
+              ],
+              "iqqtv": [
+                "film",
+                "chinese"
+              ],
+              "jav321": [
+                "film",
+                "censored",
+                "amateur"
+              ],
+              "javbus": [
+                "film",
+                "censored",
+                "uncensored",
+                "amateur"
+              ],
+              "javdatabase": [
+                "rescue",
+                "actor_profile",
+                "censored"
+              ],
+              "javdb": [
+                "film",
+                "actor_profile",
+                "censored",
+                "uncensored",
+                "chinese",
+                "western",
+                "fc2",
+                "amateur",
+                "hentai"
+              ],
+              "javlibrary": [
+                "film",
+                "censored"
+              ],
+              "javstash": [
+                "film",
+                "actor_profile",
+                "censored",
+                "uncensored",
+                "amateur"
+              ],
+              "javtrailers": [
+                "rescue",
+                "censored"
+              ],
+              "kin8": [
+                "film",
+                "uncensored"
+              ],
+              "local_nfo": [
+                "local"
+              ],
+              "mgstage": [
+                "film",
+                "maker",
+                "censored",
+                "amateur"
+              ],
+              "minnano": [
+                "actor_profile"
+              ],
+              "minnano_film": [
+                "rescue",
+                "censored"
+              ],
+              "mousouzoku": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "muramura": [
+                "film",
+                "uncensored"
+              ],
+              "nagae": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "official": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "pacopacomama": [
+                "film",
+                "uncensored"
+              ],
+              "prestige": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "r18dev": [
+                "film",
+                "censored"
+              ],
+              "sougouwiki": [
+                "actor_profile"
+              ],
+              "sougouwiki_film": [
+                "rescue",
+                "censored"
+              ],
+              "stashdb": [
+                "film",
+                "actor_profile",
+                "western"
+              ],
+              "surugaya": [
+                "rescue",
+                "censored"
+              ],
+              "theporndb": [
+                "film",
+                "actor_profile",
+                "western"
+              ],
+              "waap": [
+                "film",
+                "maker",
+                "censored"
+              ],
+              "wayback_dmm": [
+                "rescue",
+                "censored"
+              ],
+              "wayback_mgstage": [
+                "rescue",
+                "censored"
+              ],
+              "wayback_official": [
+                "rescue",
+                "censored"
+              ],
+              "wikipedia": [
+                "actor_profile"
+              ],
+              "xcity": [
+                "film",
+                "censored"
+              ]
+            }
           }
         },
         "additionalProperties": false,

@@ -779,6 +779,25 @@
               "non_jp": "Non-Japan exits only"
             }
           }
+        },
+        "tags": {
+          "film": "Film metadata",
+          "rescue": "Fallback",
+          "maker": "Studio site",
+          "actor_profile": "Actor profile",
+          "actor_image": "Actor photo",
+          "local": "Legacy NFO",
+          "censored": "Censored",
+          "uncensored": "Uncensored",
+          "chinese": "Chinese",
+          "western": "Western",
+          "fc2": "FC2",
+          "amateur": "Amateur",
+          "hentai": "Hentai"
+        },
+        "tag_groups": {
+          "usage": "Purpose",
+          "type": "Type"
         }
       },
       "content_routes": {

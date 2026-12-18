@@ -27,6 +27,7 @@ from ..crawlers.site_roles import (
     ACTOR_IMAGE_SITES,
     ACTOR_PROFILE_SITES,
     FILM_METADATA_SITES,
+    RESCUE_SITES,
     assert_sites_allowed,
     site_list_schema,
     site_list_value_schema,
@@ -301,6 +302,60 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
 
 #: 各类型的首选来源 (``scraping.preferred_sites``): 有码取 DMM 的写法.
 _DEFAULT_PREFERRED_SITES: dict[ContentType, list[SiteName]] = {ContentType.CENSORED: [SiteName.DMM]}
+
+
+# (fork) 站点配置按用途 / 类型分类 (界面上按标签筛选站点, 只影响显示): 标签全部由已有声明推导, 新站不用手写.
+#: 默认路由与兜底路由里都没有的站, 在这里补它的类型标签 (local_nfo 是旧 NFO, 单独一类).
+_SITE_TAG_SUPPLEMENT: dict[SiteName, tuple[str, ...]] = {
+    SiteName.FC2CLUB: (ContentType.FC2,),
+    SiteName.JAV321: (ContentType.CENSORED, ContentType.AMATEUR),
+    SiteName.KIN8: (ContentType.UNCENSORED,),
+    SiteName.XCITY: (ContentType.CENSORED,),
+    SiteName.LOCAL_NFO: ("local",),
+}
+#: 标签分组与显示顺序: 界面上每组一行, 组内多选取并集, 组与组之间取交集.
+SITE_TAG_GROUPS: dict[str, tuple[str, ...]] = {
+    "usage": ("film", "rescue", "maker", "actor_profile", "actor_image", "local"),
+    "type": tuple(str(ct) for ct in ContentType),
+}
+SITE_TAG_ORDER: tuple[str, ...] = tuple(t for group in SITE_TAG_GROUPS.values() for t in group)
+
+
+def _site_tags(site: SiteName) -> list[str]:
+    """一个站的分类标签: 用途 (影片资料 / 兜底补缺 / 片商官网 / 演员资料 / 演员头像) 加它默认负责的条目类型."""
+    from ..crawlers import registry  # 局部导入: 只在生成 schema 时用
+
+    tags: set[str] = set()
+    if site in RESCUE_SITES:
+        tags.add("rescue")
+    elif site in FILM_METADATA_SITES and site != SiteName.LOCAL_NFO:
+        tags.add("film")
+    cls = registry.get(site)
+    if site == SiteName.OFFICIAL or (cls is not None and cls.profile().number_prefixes):
+        tags.add("maker")
+    if site in ACTOR_PROFILE_SITES:
+        tags.add("actor_profile")
+    if site in ACTOR_IMAGE_SITES:
+        tags.add("actor_image")
+    for routes in (_DEFAULT_CONTENT_ROUTES, _DEFAULT_RESCUE_ROUTES):
+        tags.update(str(ct) for ct, sites in routes.items() if site in sites)
+    tags.update(str(t) for t in _SITE_TAG_SUPPLEMENT.get(site, ()))
+    return [t for t in SITE_TAG_ORDER if t in tags]
+
+
+def site_tags() -> dict[str, list[str]]:
+    """全部站点的分类标签 (``x-key-tags``), 键 = 站名."""
+    return {str(site): _site_tags(site) for site in SiteName}
+
+
+def _site_config_schema_extra() -> dict[str, Any]:
+    """``site_config`` 的 schema 扩展: 键固定, 带分类标签与标签分组 (界面按它筛选站点)."""
+    return {
+        "x-frozen-keys": True,
+        "x-key-tags": site_tags(),
+        # 列表而不是对象: 生成 schema 时对象的键会被排序, 组的先后要靠列表保住.
+        "x-key-tag-groups": [{"group": g, "tags": list(ts)} for g, ts in SITE_TAG_GROUPS.items()],
+    }
 
 
 _PG_IDENT = r"^[A-Za-z_][A-Za-z0-9_]*$"
@@ -1183,7 +1238,7 @@ class ScrapingConfig(SettingsModel):
 
     site_config: dict[str, SiteConfig] = Field(
         default_factory=lambda: {str(site): SiteConfig(**_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName},
-        json_schema_extra={"x-frozen-keys": True},
+        json_schema_extra=_site_config_schema_extra(),
     )
     """含影片站与演员站."""
 

@@ -4,7 +4,7 @@ import type { AnyFieldApi } from "@tanstack/react-form";
 import { useRef, useState, type FocusEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { isEmptyDictValue } from "../encode";
-import { useDictKeyI18n } from "../hooks";
+import { useDictKeyI18n, useDictTagI18n } from "../hooks";
 import type { DictFieldProps, JSONSchemaObject } from "../schema";
 import {
   isArray,
@@ -16,9 +16,11 @@ import {
 } from "../schema";
 import classes from "./dict-field.module.css";
 import { asDict, DictEntryScope, dictEntryForm } from "./dict-entry-form";
+import { DictKeyTagFilter, filterKeysByTags, type KeyTagSelection } from "./dict-key-tag-filter";
 import { DictTable, isTableDictValue } from "./dict-table";
 import { SiteCookiePanel } from "@/components/site-cookie/site-cookie-panel";
 import { FieldRouter } from "./field-router";
+import { EmptyState } from "@/components/common/empty-state";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 /** 站点设置字典的绑定路径: 每个站点条目下附加 Cookie 导入区. */
@@ -38,6 +40,7 @@ export function DictField({
   const frozenKeys = isFrozenKeys(schema);
   const canModifyKeys = !readonly && !frozenKeys;
   const getKeyLabel = useDictKeyI18n(i18nPath, i18nPrefix);
+  const { tagLabel, groupLabel } = useDictTagI18n(i18nPath, i18nPrefix);
   const { t: tc } = useTranslation("common"); // (fork) 占位与空态文案走 i18n
   // Simple scalar values (str/number/enum/bool/path) render as a compact KV
   // list with a scrollbar; complex values (object/array/dict/multiline)
@@ -48,6 +51,10 @@ export function DictField({
 
   const [newKey, setNewKey] = useState("");
   const [activeTab, setActiveTab] = useState("");
+  // 键固定的字典带 `x-key-tags` 时, 标签页上方按分类筛选 (如站点配置按用途 / 类型).
+  const keyTags = frozenKeys ? schema["x-key-tags"] : undefined;
+  const keyTagGroups = keyTags ? schema["x-key-tag-groups"] : undefined;
+  const [tagSelection, setTagSelection] = useState<KeyTagSelection>({});
   // 标题栏滚轮不得切换条目 (部分浏览器把 tablist 当 radio group).
   const ignoreWheelTabChange = useRef(false);
   const ignoreWheelTabTimer = useRef(0);
@@ -61,7 +68,10 @@ export function DictField({
         const dictValue = asDict(field.state.value);
         const allKeys = Object.keys(dictValue);
         const entries = allKeys.map((k) => [k, dictValue[k]] as const);
-        const resolvedTab = allKeys.includes(activeTab) ? activeTab : (allKeys[0] ?? "");
+        const tabKeys =
+          keyTags && keyTagGroups ? filterKeysByTags(allKeys, keyTags, tagSelection) : allKeys;
+        const tabEntries = entries.filter(([k]) => tabKeys.includes(k));
+        const resolvedTab = tabKeys.includes(activeTab) ? activeTab : (tabKeys[0] ?? "");
 
         /**
          * 条目失焦且值仍为空时删除该 key.
@@ -136,7 +146,10 @@ export function DictField({
                       onChange={(val) => setNewKey(val ?? "")}
                       data={keyEnum
                         .filter((k) => !(String(k) in dictValue))
-                        .map((k) => ({ value: String(k), label: getKeyLabel(String(k)) }))}
+                        .map((k) => ({
+                          value: String(k),
+                          label: getKeyLabel(String(k)),
+                        }))}
                       comboboxProps={{ withinPortal: true }}
                     />
                   ) : (
@@ -198,7 +211,9 @@ export function DictField({
                         style={
                           idx === 0
                             ? undefined
-                            : { borderTop: "1px solid var(--mantine-color-default-border)" }
+                            : {
+                                borderTop: "1px solid var(--mantine-color-default-border)",
+                              }
                         }
                       >
                         <Text size="sm" fw={500} title={getKeyLabel(key)}>
@@ -238,95 +253,116 @@ export function DictField({
                 </ScrollArea.Autosize>
               </Paper>
             ) : (
-              <Tabs
-                value={resolvedTab}
-                onChange={(val) => {
-                  if (ignoreWheelTabChange.current) return;
-                  setActiveTab(val ?? "");
-                }}
-                activateTabWithKeyboard={false}
-              >
-                <Paper withBorder radius="md" style={{ overflow: "hidden" }}>
-                  <Tabs.List
-                    onWheel={() => {
-                      ignoreWheelTabChange.current = true;
-                      const focused = document.activeElement;
-                      if (
-                        focused instanceof HTMLElement &&
-                        focused.getAttribute("role") === "tab"
-                      ) {
-                        focused.blur();
-                      }
-                      window.clearTimeout(ignoreWheelTabTimer.current);
-                      ignoreWheelTabTimer.current = window.setTimeout(() => {
-                        ignoreWheelTabChange.current = false;
-                      }, 120);
+              <Stack gap="xs">
+                {keyTags && keyTagGroups && (
+                  <DictKeyTagFilter
+                    groups={keyTagGroups}
+                    keyTags={keyTags}
+                    selection={tagSelection}
+                    onChange={setTagSelection}
+                    tagLabel={tagLabel}
+                    groupLabel={groupLabel}
+                    clearLabel={tc("emptyState.clearFilters")}
+                  />
+                )}
+                {tabEntries.length === 0 ? (
+                  <EmptyState variant="filtered" onClearFilters={() => setTagSelection({})} />
+                ) : (
+                  <Tabs
+                    value={resolvedTab}
+                    onChange={(val) => {
+                      if (ignoreWheelTabChange.current) return;
+                      setActiveTab(val ?? "");
                     }}
+                    activateTabWithKeyboard={false}
                   >
-                    {entries.map(([key]) => (
-                      <Tabs.Tab key={key} value={key}>
-                        {getKeyLabel(key)}
-                      </Tabs.Tab>
-                    ))}
-                  </Tabs.List>
+                    <Paper withBorder radius="md" style={{ overflow: "hidden" }}>
+                      <Tabs.List
+                        onWheel={() => {
+                          ignoreWheelTabChange.current = true;
+                          const focused = document.activeElement;
+                          if (
+                            focused instanceof HTMLElement &&
+                            focused.getAttribute("role") === "tab"
+                          ) {
+                            focused.blur();
+                          }
+                          window.clearTimeout(ignoreWheelTabTimer.current);
+                          ignoreWheelTabTimer.current = window.setTimeout(() => {
+                            ignoreWheelTabChange.current = false;
+                          }, 120);
+                        }}
+                      >
+                        {tabEntries.map(([key]) => (
+                          <Tabs.Tab key={key} value={key}>
+                            {getKeyLabel(key)}
+                          </Tabs.Tab>
+                        ))}
+                      </Tabs.List>
 
-                  {entries.map(([key]) => (
-                    <Tabs.Panel key={key} value={key} p="md">
-                      <Group justify="space-between" mb="sm">
-                        <Text size="sm" fw={500}>
-                          {getKeyLabel(key)}
-                        </Text>
-                        {canModifyKeys && (
-                          <HintedActionIcon
-                            label={`Remove ${key}`}
-                            variant="subtle"
-                            color="gray"
-                            size="sm"
-                            onClick={() => handleRemove(key)}
-                          >
-                            <IconTrash size={14} />
-                          </HintedActionIcon>
-                        )}
-                      </Group>
-
-                      {isObject(valueSchema) && valueSchema.properties ? (
-                        <DictEntryScope parentField={field} entryKey={key} bindEntry={false}>
-                          <Stack gap={0} pl="xs">
-                            {Object.entries(valueSchema.properties).map(
-                              ([fieldName, fieldSchema]) =>
-                                isVisibleForKey(fieldSchema, key) && (
-                                  <FieldRouter
-                                    key={fieldName}
-                                    name={fieldName}
-                                    // i18n lookup uses "$" wildcard so all dict entries share one translation set
-                                    i18nPath={`${i18nPath}.$.${fieldName}`}
-                                    i18nPrefix={i18nPrefix}
-                                    schema={fieldSchema}
-                                    form={dictEntryForm}
-                                  />
-                                ),
+                      {tabEntries.map(([key]) => (
+                        <Tabs.Panel key={key} value={key} p="md">
+                          <Group justify="space-between" mb="sm">
+                            <Text size="sm" fw={500}>
+                              {getKeyLabel(key)}
+                            </Text>
+                            {canModifyKeys && (
+                              <HintedActionIcon
+                                label={`Remove ${key}`}
+                                variant="subtle"
+                                color="gray"
+                                size="sm"
+                                onClick={() => handleRemove(key)}
+                              >
+                                <IconTrash size={14} />
+                              </HintedActionIcon>
                             )}
-                          </Stack>
-                          {name === SITE_CONFIG_PATH && <SiteCookiePanel site={key} />}
-                        </DictEntryScope>
-                      ) : (
-                        <DictEntryScope parentField={field} entryKey={key} bindEntry>
-                          <Stack gap={0} pl="xs" onBlur={(event) => handleEntryBlur(key, event)}>
-                            <FieldRouter
-                              name={`${name}:${key}`}
-                              i18nPath={`${i18nPath}.$`}
-                              i18nPrefix={i18nPrefix}
-                              schema={valueSchema}
-                              form={dictEntryForm}
-                              variant={isArray(valueSchema) ? "bare" : "default"}
-                            />
-                          </Stack>
-                        </DictEntryScope>
-                      )}
-                    </Tabs.Panel>
-                  ))}
-                </Paper>
-              </Tabs>
+                          </Group>
+
+                          {isObject(valueSchema) && valueSchema.properties ? (
+                            <DictEntryScope parentField={field} entryKey={key} bindEntry={false}>
+                              <Stack gap={0} pl="xs">
+                                {Object.entries(valueSchema.properties).map(
+                                  ([fieldName, fieldSchema]) =>
+                                    isVisibleForKey(fieldSchema, key) && (
+                                      <FieldRouter
+                                        key={fieldName}
+                                        name={fieldName}
+                                        // i18n lookup uses "$" wildcard so all dict entries share one translation set
+                                        i18nPath={`${i18nPath}.$.${fieldName}`}
+                                        i18nPrefix={i18nPrefix}
+                                        schema={fieldSchema}
+                                        form={dictEntryForm}
+                                      />
+                                    ),
+                                )}
+                              </Stack>
+                              {name === SITE_CONFIG_PATH && <SiteCookiePanel site={key} />}
+                            </DictEntryScope>
+                          ) : (
+                            <DictEntryScope parentField={field} entryKey={key} bindEntry>
+                              <Stack
+                                gap={0}
+                                pl="xs"
+                                onBlur={(event) => handleEntryBlur(key, event)}
+                              >
+                                <FieldRouter
+                                  name={`${name}:${key}`}
+                                  i18nPath={`${i18nPath}.$`}
+                                  i18nPrefix={i18nPrefix}
+                                  schema={valueSchema}
+                                  form={dictEntryForm}
+                                  variant={isArray(valueSchema) ? "bare" : "default"}
+                                />
+                              </Stack>
+                            </DictEntryScope>
+                          )}
+                        </Tabs.Panel>
+                      ))}
+                    </Paper>
+                  </Tabs>
+                )}
+              </Stack>
             )}
           </Stack>
         );
