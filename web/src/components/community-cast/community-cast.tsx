@@ -1,0 +1,304 @@
+// (fork) FC2 作品的「社区记载」出演者 (FC2CMADB / 素人系総合 wiki): 影片详情与演员页各一块, 接口见 api/routes/community_cast.py.
+// 站内出演者没有依据字段, 主名常是卖家起的噱头名: 一律标「未经核实」; 只有对上演员库的写法才链到演员.
+import { Anchor, Badge, Group, Loader, Stack, Text, Tooltip } from "@mantine/core";
+import { IconExternalLink, IconRefresh } from "@tabler/icons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useEffect, useRef, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  getActorCommunityWorksOptions,
+  getFilmCommunityCastOptions,
+  getFilmCommunityCastQueryKey,
+  refreshFilmCommunityCastMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type {
+  ActorFc2Work,
+  CommunityActressItem,
+  FilmCastRecordModel,
+  FilmCommunityCast as FilmCommunityCastData,
+} from "@/client/types.gen";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { SettingsLink } from "@/components/common/settings-link";
+import { FacetBadge } from "@/components/media/facet-badge";
+
+/** 与后端 `fc2_article_id` 同一口径的粗判: 只为不给非 FC2 片发请求, 准不准以接口的 `applicable` 为准. */
+const FC2_NUMBER = /^fc2[\s_-]*(ppv[\s_-]*)?\d{5,}$/i;
+/** 站点设置分页 (settings-layout/layout.ts 的 `sites`): 登录窗口在 fc2ppvdb 卡片里. */
+const SITES_SECTION = "sites";
+
+function localTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+}
+
+function Block({ label, children }: { label: string; children: ReactNode }) {
+  const { t } = useTranslation("metadata");
+  return (
+    <div data-community-cast>
+      <Group gap={6} wrap="nowrap" align="center" mb={4}>
+        <Text size="xs" c="dimmed">
+          {label}
+        </Text>
+        <Tooltip label={t("communityCast.unverifiedHint")} multiline w={280} withArrow>
+          <Badge size="xs" variant="outline" color="gray" style={{ textTransform: "none" }}>
+            {t("communityCast.unverified")}
+          </Badge>
+        </Tooltip>
+      </Group>
+      {children}
+    </div>
+  );
+}
+
+function SourceLine({
+  name,
+  url,
+  fetchedAt,
+}: {
+  name: string;
+  url: string | null | undefined;
+  fetchedAt?: string | null;
+}) {
+  const { t } = useTranslation("metadata");
+  return (
+    <Text size="xs" c="dimmed">
+      {url ? (
+        <Anchor href={url} target="_blank" rel="noreferrer" size="xs">
+          {name} <IconExternalLink size={10} />
+        </Anchor>
+      ) : (
+        name
+      )}
+      {fetchedAt ? ` · ${t("communityCast.fetchedAt", { time: localTime(fetchedAt) })}` : null}
+    </Text>
+  );
+}
+
+function ActressBadge({ item }: { item: CommunityActressItem }) {
+  const { t } = useTranslation("metadata");
+  const aliases = item.aliases.length > 0 ? item.aliases.join("、") : t("communityCast.noAliases");
+  if (item.matches.length > 0) {
+    return (
+      <>
+        {item.matches.map((match) => (
+          <Tooltip
+            key={match.actor_id}
+            label={t("communityCast.film.matched", {
+              written: match.written,
+              name: item.name,
+              aliases,
+            })}
+            multiline
+            w={300}
+            withArrow
+          >
+            <span>
+              <FacetBadge kind="actor" id={match.actor_id} name={match.actor_name} />
+            </span>
+          </Tooltip>
+        ))}
+      </>
+    );
+  }
+  const hint =
+    item.ambiguous.length > 0
+      ? t("communityCast.film.ambiguous", { names: item.ambiguous.join("、"), aliases })
+      : t("communityCast.film.unmatched", { aliases });
+  return (
+    <Tooltip label={hint} multiline w={300} withArrow>
+      <Badge
+        component="a"
+        href={item.url}
+        target="_blank"
+        rel="noreferrer"
+        variant="outline"
+        color="gray"
+        size="sm"
+        rightSection={<IconExternalLink size={10} />}
+        style={{ cursor: "pointer", textTransform: "none", textDecoration: "none" }}
+      >
+        {item.name}
+      </Badge>
+    </Tooltip>
+  );
+}
+
+function RecordBody({ record }: { record: FilmCastRecordModel }) {
+  const { t } = useTranslation("metadata");
+  if (record.state === "not_found")
+    return <Text size="sm">{t("communityCast.film.notFound")}</Text>;
+  if (record.state === "no_cast_field")
+    return <Text size="sm">{t("communityCast.film.noCastField")}</Text>;
+  if (record.actresses.length === 0) return <Text size="sm">{t("communityCast.film.empty")}</Text>;
+  return (
+    <Group gap={6}>
+      {record.actresses.map((item) => (
+        <ActressBadge key={item.actress_id} item={item} />
+      ))}
+    </Group>
+  );
+}
+
+function LoginHint({ text }: { text: string }) {
+  const { t } = useTranslation("metadata");
+  return (
+    <Group gap={6} wrap="nowrap">
+      <Text size="sm" c="dimmed">
+        {text}
+      </Text>
+      <SettingsLink section={SITES_SECTION} variant="text" label={t("communityCast.goLogin")} />
+    </Group>
+  );
+}
+
+/** 影片详情: FC2 番号才显示; 有登录 cookie 且没有记录 / 记录满 30 天时, 打开详情自动查一次. */
+export function FilmCommunityCast({ number }: { number: string }) {
+  const { t } = useTranslation("metadata");
+  const queryClient = useQueryClient();
+  const fc2 = FC2_NUMBER.test(number.trim());
+  const options = { path: { number } };
+  const query = useQuery({ ...getFilmCommunityCastOptions(options), enabled: fc2 });
+  const refresh = useMutation({
+    ...refreshFilmCommunityCastMutation(),
+    onSuccess: (data: FilmCommunityCastData) => {
+      queryClient.setQueryData(getFilmCommunityCastQueryKey(options), data);
+    },
+  });
+  const autoTried = useRef<string | null>(null);
+  const data = query.data;
+  const latest = refresh.data ?? data;
+
+  const { mutate } = refresh;
+  useEffect(() => {
+    if (!data || !data.applicable || !data.cookie_configured || !data.due) return;
+    if (autoTried.current === number) return; // 每部片只自动查一次, 失败了由用户点刷新
+    autoTried.current = number;
+    mutate({ path: { number } });
+  }, [data, number, mutate]);
+
+  if (!fc2 || !data || !data.applicable) return null;
+  const record = latest?.record ?? null;
+  const attempt = refresh.data?.attempt ?? null;
+  const error = refresh.data?.error ?? null;
+
+  return (
+    <Block label={t("communityCast.film.label")}>
+      <Stack gap={4}>
+        {record ? (
+          <RecordBody record={record} />
+        ) : refresh.isPending ? (
+          <Loader size="xs" />
+        ) : !data.cookie_configured ? (
+          <LoginHint text={t("communityCast.film.needLogin")} />
+        ) : (
+          <Text size="sm" c="dimmed">
+            {t("communityCast.film.none")}
+          </Text>
+        )}
+        {attempt === "login_expired" && <LoginHint text={t("communityCast.film.loginExpired")} />}
+        {error && (
+          <Text size="xs" c="red">
+            {t("communityCast.film.failed", { reason: error })}
+          </Text>
+        )}
+        <Group gap={4} wrap="nowrap">
+          {record && (
+            <SourceLine name="FC2CMADB" url={record.source_url} fetchedAt={record.fetched_at} />
+          )}
+          {data.cookie_configured && (
+            <HintedActionIcon
+              label={t("communityCast.film.refresh")}
+              size="xs"
+              variant="subtle"
+              color="gray"
+              loading={refresh.isPending}
+              onClick={() => refresh.mutate(options)}
+            >
+              <IconRefresh size={12} />
+            </HintedActionIcon>
+          )}
+        </Group>
+      </Stack>
+    </Block>
+  );
+}
+
+function WorkBadge({ work, hint }: { work: ActorFc2Work; hint?: string }) {
+  const badge =
+    work.metadata_id != null ? (
+      <Link
+        to="/meta/$metadataId"
+        params={{ metadataId: String(work.metadata_id) }}
+        style={{ textDecoration: "none" }}
+      >
+        <Badge variant="light" size="sm" style={{ cursor: "pointer", textTransform: "none" }}>
+          {work.number}
+        </Badge>
+      </Link>
+    ) : (
+      <Badge variant="outline" color="gray" size="sm" style={{ textTransform: "none" }}>
+        {work.number}
+      </Badge>
+    );
+  return hint ? (
+    <Tooltip label={hint} multiline w={280} withArrow>
+      <span>{badge}</span>
+    </Tooltip>
+  ) : (
+    badge
+  );
+}
+
+/** 演员页: wiki 记载的 FC2 作品与 FC2CMADB 记录里链到这位演员的作品; 都没有时不显示. 不请求站点. */
+export function ActorCommunityWorks({ actorId }: { actorId: number }) {
+  const { t } = useTranslation("metadata");
+  const { data } = useQuery(getActorCommunityWorksOptions({ path: { actor_id: actorId } }));
+  if (!data || (!data.wiki && data.linked.length === 0)) return null;
+  return (
+    <Block label={t("communityCast.actor.label")}>
+      <Stack gap={8}>
+        {data.wiki && (
+          <Stack gap={4}>
+            <Text size="xs">{t("communityCast.actor.wiki", { n: data.wiki.works.length })}</Text>
+            <Group gap={6}>
+              {data.wiki.works.map((work) => (
+                <WorkBadge
+                  key={work.number}
+                  work={work}
+                  hint={
+                    work.metadata_id == null ? t("communityCast.actor.notInLibrary") : undefined
+                  }
+                />
+              ))}
+            </Group>
+            <SourceLine
+              name={t("communityCast.actor.wikiSource")}
+              url={data.wiki.source_url}
+              fetchedAt={data.wiki.fetched_at}
+            />
+          </Stack>
+        )}
+        {data.linked.length > 0 && (
+          <Stack gap={4}>
+            <Text size="xs">{t("communityCast.actor.linked", { n: data.linked.length })}</Text>
+            <Group gap={6}>
+              {data.linked.map((film) => (
+                <WorkBadge
+                  key={film.number}
+                  work={{ number: film.number, metadata_id: film.metadata_id }}
+                  hint={t("communityCast.actor.linkedHint", {
+                    written: film.written,
+                    name: film.actress_name,
+                    time: localTime(film.fetched_at),
+                  })}
+                />
+              ))}
+            </Group>
+          </Stack>
+        )}
+      </Stack>
+    </Block>
+  );
+}

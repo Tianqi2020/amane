@@ -66,6 +66,7 @@ import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { CompletenessDetail } from "@/components/media/completeness-detail";
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
+import { FilmCommunityCast } from "@/components/community-cast/community-cast"; // (fork)
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
@@ -845,9 +846,7 @@ function TitleDetailPage() {
               </Group>
             )}
           </div>
-
           <PerformerFlagNotice flag={item.performer_flag} />
-
           <Group gap="lg" wrap="wrap">
             {item.studio && (
               <FieldBlock label={t("detail.fields.studio")} lock={lockProps("studio")}>
@@ -918,7 +917,6 @@ function TitleDetailPage() {
               </FieldBlock>
             )}
           </Group>
-
           {item.directors && item.directors.length > 0 && (
             <FieldBlock label={t("detail.fields.directors")} lock={lockProps("directors")}>
               <Group gap={6}>
@@ -928,7 +926,6 @@ function TitleDetailPage() {
               </Group>
             </FieldBlock>
           )}
-
           {item.actors && item.actors.length > 0 && (
             <FieldBlock label={t("detail.fields.actors")} lock={lockProps("actors")}>
               <Group gap={6}>
@@ -944,7 +941,7 @@ function TitleDetailPage() {
               </Group>
             </FieldBlock>
           )}
-
+          <FilmCommunityCast number={item.number} /> {/* (fork) FC2 社区记载出演者 */}
           {item.tags && item.tags.length > 0 && (
             <FieldBlock label={t("detail.fields.tags")} lock={lockProps("tags")}>
               <Group gap={6}>
@@ -954,7 +951,6 @@ function TitleDetailPage() {
               </Group>
             </FieldBlock>
           )}
-
           <FieldBlock label={t("detail.userTags")}>
             <Group gap={6} align="center" wrap="wrap">
               {(data.user_tags ?? []).map((tag) => (
@@ -971,13 +967,11 @@ function TitleDetailPage() {
               />
             </Group>
           </FieldBlock>
-
           {data.completeness != null && data.completeness.length > 0 && (
             <FieldBlock label={t("completeness.detailTitle")}>
               <CompletenessDetail entries={data.completeness} />
             </FieldBlock>
           )}
-
           {item.source_urls && Object.keys(item.source_urls).length > 0 && (
             <FieldBlock label={t("detail.fields.sourceUrls")}>
               <Group gap={6}>
@@ -1007,7 +1001,6 @@ function TitleDetailPage() {
               </Group>
             </FieldBlock>
           )}
-
           {item.plot && (
             <FieldBlock label={t("detail.fields.plot")} lock={lockProps("plot")}>
               <Text size="sm" style={{ whiteSpace: "pre-line" }}>
@@ -1015,7 +1008,6 @@ function TitleDetailPage() {
               </Text>
             </FieldBlock>
           )}
-
           {hasExtrafanart && (
             <FieldBlock
               label={`${t("detail.fields.extrafanart")} (${item.extrafanart?.length})`}
