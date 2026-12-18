@@ -25,6 +25,7 @@ import structlog
 from structlog.contextvars import bind_contextvars
 
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
+from ..crawlers.cast_names import clean_cast_names  # (fork)
 from ..crawlers.editions import (  # (fork)
     FORMAT_KINDS,
     EditionKind,
@@ -450,8 +451,14 @@ async def aggregate(
     # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里. 快照本身不再丢掉: 打 ``_identity`` 标记放进 identity_raw,
     # 由调用方随 raw 一起落库保留 (``current_sources`` 跳过它, 见 aggregate/stale.py).
     raw: dict[str, dict] = {
-        k: v.model_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
+        k: v.source_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
     }
+    # (fork) 演员名清洗只作用在聚合用的那份 (``_clean_cast_actors``), 第一层 raw 保留来源原样; 清洗了什么记第二层: field_notes['actors']
+    for key, data in state.fetched.items():
+        if data is not None and key not in state.excluded and data.cast_cleaned:
+            notes = state.field_notes.setdefault("actors", [])
+            if f"cast_cleaned:{key}" not in notes:
+                notes.append(f"cast_cleaned:{key}")
     stamp = datetime.now(UTC).isoformat()
     # held 的站快照留在 raw 里 (它是否同片还没定, 旧 NFO 比对要看到它), 但打 ``_identity`` 标记: 落库后不当证据、缓存模式重新请求.
     for key, exclusion in state.held.items():
@@ -483,7 +490,7 @@ async def aggregate(
                 raw[key][IDENTITY_MARK] = identity_mark(IDENTITY_DISPUTED, stamp, _mark_details(exclusion))
     identity_raw: dict[str, dict] = {
         k: {
-            **v.model_dump(),
+            **v.source_dump(),
             IDENTITY_MARK: identity_mark("excluded", stamp, _mark_details(state.excluded[k])),
         }
         for k, v in state.fetched.items()
@@ -2313,7 +2320,30 @@ def title_noise_patterns(patterns: Sequence[str]) -> Generator[None]:
         _TITLE_NOISE.reset(token)
 
 
-def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
+CAST_CLEANED_SITES = frozenset({"sougouwiki_film", "sougouwiki"})
+"""(fork) 演员名带编辑备注 / 连写 / 括号役名的来源: 进入聚合前也过一遍 ``clean_cast_names`` (快照里存的可能是旧解析结果)."""
+
+
+def _clean_cast_actors(actors: list[FilmActor]) -> list[FilmActor]:
+    """(fork) 每个演员名过 ``clean_cast_names`` (幂等): 备注去掉、连写拆开 (性别沿用)、清洗后什么都不剩的丢掉, 重复的合并. 干净名单原样返回."""
+    known = [a.name for a in actors]
+    out: list[FilmActor] = []
+    seen: set[str] = set()  # 比对键 (繁简 / 全半角 / 空白都算同一个名字)
+    changed = False
+    for actor in actors:
+        names = clean_cast_names(actor.name, known=known)
+        if names != [actor.name]:
+            changed = True
+        for name in names:
+            if (key := match_key(name)) in seen:
+                changed = True
+                continue
+            seen.add(key)
+            out.append(actor if name == actor.name else actor.model_copy(update={"name": name}))
+    return out if changed else actors
+
+
+def _normalize_source_text(meta: MediaMetadata, site: str | None = None) -> MediaMetadata:
     """长文本在进入聚合前收成纯文本并去掉宣传套话, 标题开头的本片番号也在这里剥掉 (确定性规则, 第一层快照里的标题也不带); 标题清洗词表不在这里, 见 ``_fill_scalar``.
 
     归一只有这一处, 因此字段选择、``raw`` 快照与 merge 拿到的都是同一份规范值;
@@ -2322,6 +2352,11 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
     _decode_short_fields(meta)
     meta.title = strip_number_prefix(meta.title, meta.number)
+    if site is not None and site.split(":", 1)[0] in CAST_CLEANED_SITES and meta.actors:  # (fork)
+        cleaned = _clean_cast_actors(meta.actors)
+        if cleaned is not meta.actors:
+            meta.keep_original_actors(meta.actors)
+            meta.actors = cleaned
     if meta.series:  # (fork)
         # 「(自定义)」是旧库文件夹 / 旧 NFO 的手加标记, 不是系列名的一部分
         meta.series = strip_custom_marker(meta.series)
@@ -2512,7 +2547,7 @@ async def _fetch_one(
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
             try:
                 return node, _normalize_source_text(
-                    MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK})
+                    MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK}), site
                 )
             except TypeError:
                 return node, None
@@ -2543,7 +2578,7 @@ async def _fetch_one(
             return node, None  # 对不上线索的快照不参与聚合, 也不改库里的标记
         if record_hit:
             current().note_cache_hit(node.cache_key)
-        return node, _normalize_source_text(meta)
+        return node, _normalize_source_text(meta, site)
 
     stored = cached or _find_snapshot(_FROZEN_RAW.get(), site, lang)
     known_url = None if site in _FRESH_SITES.get() else _known_url(stored)
@@ -2598,7 +2633,7 @@ async def _fetch_one(
             current().note_cache_hit(node.cache_key)
         elif stale_fallback is not None:
             stale_fallback.add(node.cache_key)
-        return node, _normalize_source_text(meta)
+        return node, _normalize_source_text(meta, site)
 
     if cached and not retry_first and (reused := _use_cached(hit=True)) is not None:
         return reused
@@ -2697,7 +2732,7 @@ async def _fetch_one(
         ):
             return reused
         return node, None
-    normalized = _normalize_source_text(fetched)
+    normalized = _normalize_source_text(fetched, site)
     if (
         query.file_duration is not None
         and getattr(crawler, "picks_by_file_evidence", False)
@@ -2717,7 +2752,7 @@ async def _fetch_one(
         observations.append(
             SiteObservation(
                 key=node.cache_key,
-                payload=normalized.model_dump(),
+                payload=normalized.source_dump(),
                 detail_url=normalized.source_url or _http_page_url(captured),
                 fetched_at=datetime.now(UTC),
                 pages=list(captured),
