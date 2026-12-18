@@ -106,6 +106,36 @@ export const ActorBatchResponseSchema = {
     description: '批量动作的结果计数, 字段按 action 解释; 未定义的结果恒为空.'
 } as const;
 
+export const ActorCommunityWorksSchema = {
+    properties: {
+        wiki: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorWikiFc2'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '素人系総合 wiki 演员页列的 FC2 作品 (社区记载)'
+        },
+        linked: {
+            items: {
+                $ref: '#/components/schemas/ActorLinkedFilm'
+            },
+            type: 'array',
+            title: 'Linked',
+            description: 'FC2CMADB 记录里出演者写法对上这位演员的作品 (社区记载)'
+        }
+    },
+    type: 'object',
+    required: [
+        'wiki',
+        'linked'
+    ],
+    title: 'ActorCommunityWorks'
+} as const;
+
 export const ActorDupGroupItemSchema = {
     properties: {
         verdict: {
@@ -308,6 +338,33 @@ export const ActorDupMergeSubmissionSchema = {
         'type'
     ],
     title: 'ActorDupMergeSubmission'
+} as const;
+
+export const ActorFc2WorkSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id',
+            description: '片库里这部片的条目; 不在库里为空'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'metadata_id'
+    ],
+    title: 'ActorFc2Work'
 } as const;
 
 export const ActorFieldSchema = {
@@ -554,6 +611,58 @@ export const ActorIdentityResponseSchema = {
         'reviews'
     ],
     title: 'ActorIdentityResponse'
+} as const;
+
+export const ActorLinkedFilmSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        written: {
+            type: 'string',
+            title: 'Written',
+            description: '站内这条出演者里与演员名字相等的写法'
+        },
+        actress_name: {
+            type: 'string',
+            title: 'Actress Name'
+        },
+        actress_url: {
+            type: 'string',
+            title: 'Actress Url'
+        },
+        source_url: {
+            type: 'string',
+            title: 'Source Url'
+        },
+        fetched_at: {
+            type: 'string',
+            title: 'Fetched At'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'metadata_id',
+        'written',
+        'actress_name',
+        'actress_url',
+        'source_url',
+        'fetched_at'
+    ],
+    title: 'ActorLinkedFilm'
 } as const;
 
 export const ActorListResponseSchema = {
@@ -1855,6 +1964,47 @@ export const ActorUserTagsRequestSchema = {
     title: 'ActorUserTagsRequest'
 } as const;
 
+export const ActorWikiFc2Schema = {
+    properties: {
+        works: {
+            items: {
+                $ref: '#/components/schemas/ActorFc2Work'
+            },
+            type: 'array',
+            title: 'Works'
+        },
+        source_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Url'
+        },
+        fetched_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fetched At'
+        }
+    },
+    type: 'object',
+    required: [
+        'works',
+        'source_url',
+        'fetched_at'
+    ],
+    title: 'ActorWikiFc2'
+} as const;
+
 export const ActorsUnknownSchema = {
     type: 'string',
     enum: [
@@ -2689,6 +2839,18 @@ export const CandidateSchema = {
     title: 'Candidate'
 } as const;
 
+export const CastStateSchema = {
+    type: 'string',
+    enum: [
+        'found',
+        'not_logged_in',
+        'login_expired',
+        'not_found',
+        'no_cast_field'
+    ],
+    title: 'CastState'
+} as const;
+
 export const CleanupResultSchema = {
     properties: {
         type: {
@@ -2857,6 +3019,82 @@ export const CommentUpdateRequestSchema = {
         'body'
     ],
     title: 'CommentUpdateRequest'
+} as const;
+
+export const CommunityActorLinkSchema = {
+    properties: {
+        written: {
+            type: 'string',
+            title: 'Written',
+            description: '站内写法 (主名或别名), 与演员库的展示名或别名精确相等'
+        },
+        actor_id: {
+            type: 'integer',
+            title: 'Actor Id'
+        },
+        actor_name: {
+            type: 'string',
+            title: 'Actor Name'
+        }
+    },
+    type: 'object',
+    required: [
+        'written',
+        'actor_id',
+        'actor_name'
+    ],
+    title: 'CommunityActorLink'
+} as const;
+
+export const CommunityActressItemSchema = {
+    properties: {
+        actress_id: {
+            type: 'integer',
+            title: 'Actress Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name',
+            description: '站内主名, 常是卖家起的噱头名'
+        },
+        aliases: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Aliases'
+        },
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        matches: {
+            items: {
+                $ref: '#/components/schemas/CommunityActorLink'
+            },
+            type: 'array',
+            title: 'Matches',
+            description: '对上演员库的写法; 只有这些算艺名'
+        },
+        ambiguous: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Ambiguous',
+            description: '对上同名多人、没有链接的写法'
+        }
+    },
+    type: 'object',
+    required: [
+        'actress_id',
+        'name',
+        'aliases',
+        'url',
+        'matches',
+        'ambiguous'
+    ],
+    title: 'CommunityActressItem'
 } as const;
 
 export const CompletenessConfigSchema = {
@@ -9290,6 +9528,109 @@ export const FilePhaseSummarySchema = {
     type: 'object',
     title: 'FilePhaseSummary',
     description: '条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.'
+} as const;
+
+export const FilmCastRecordModelSchema = {
+    properties: {
+        state: {
+            $ref: '#/components/schemas/CastState'
+        },
+        source_url: {
+            type: 'string',
+            title: 'Source Url'
+        },
+        first_seen_at: {
+            type: 'string',
+            title: 'First Seen At',
+            description: '当前内容第一次取到的时间 (UTC)'
+        },
+        fetched_at: {
+            type: 'string',
+            title: 'Fetched At',
+            description: '最近一次取得的时间 (UTC)'
+        },
+        actresses: {
+            items: {
+                $ref: '#/components/schemas/CommunityActressItem'
+            },
+            type: 'array',
+            title: 'Actresses'
+        }
+    },
+    type: 'object',
+    required: [
+        'state',
+        'source_url',
+        'first_seen_at',
+        'fetched_at',
+        'actresses'
+    ],
+    title: 'FilmCastRecordModel'
+} as const;
+
+export const FilmCommunityCastSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        applicable: {
+            type: 'boolean',
+            title: 'Applicable',
+            description: '是不是 FC2 番号; 不是时其余字段没有意义'
+        },
+        cookie_configured: {
+            type: 'boolean',
+            title: 'Cookie Configured',
+            description: 'fc2ppvdb (fc2cmadb.com) 站点设置里有 cookie'
+        },
+        due: {
+            type: 'boolean',
+            title: 'Due',
+            description: '没有记录或记录已超过 30 天, 打开详情时应再查一次'
+        },
+        attempt: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/CastState'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '本次查询的结论 (只有刷新接口给)'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error',
+            description: '本次查询请求失败的原因 (失败类别), 记录不变'
+        },
+        record: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FilmCastRecordModel'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'applicable',
+        'cookie_configured',
+        'due'
+    ],
+    title: 'FilmCommunityCast'
 } as const;
 
 export const FilmRuleSortFieldSchema = {
@@ -29772,7 +30113,295 @@ export const ScrapingConfigSchema = {
             },
             type: 'object',
             title: 'Site Config',
-            'x-frozen-keys': true
+            'x-frozen-keys': true,
+            'x-key-tag-groups': [
+                {
+                    group: 'usage',
+                    tags: [
+                        'film',
+                        'rescue',
+                        'maker',
+                        'actor_profile',
+                        'actor_image',
+                        'local'
+                    ]
+                },
+                {
+                    group: 'type',
+                    tags: [
+                        'censored',
+                        'uncensored',
+                        'chinese',
+                        'western',
+                        'fc2',
+                        'amateur',
+                        'hentai'
+                    ]
+                }
+            ],
+            'x-key-tags': {
+                '10musume': [
+                    'film',
+                    'uncensored'
+                ],
+                '1pondo': [
+                    'film',
+                    'uncensored'
+                ],
+                airav: [
+                    'film',
+                    'chinese',
+                    'fc2'
+                ],
+                aurora: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                avbase: [
+                    'rescue',
+                    'actor_profile',
+                    'censored'
+                ],
+                avsox: [
+                    'film',
+                    'uncensored'
+                ],
+                avwiki: [
+                    'rescue',
+                    'censored'
+                ],
+                avwiki_perfect: [
+                    'rescue',
+                    'actor_profile',
+                    'censored',
+                    'amateur'
+                ],
+                c0930: [
+                    'film',
+                    'uncensored'
+                ],
+                caribbeancom: [
+                    'film',
+                    'uncensored'
+                ],
+                dahlia: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                deeps: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                dmm: [
+                    'film',
+                    'censored',
+                    'amateur',
+                    'hentai'
+                ],
+                faleno: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                fc2: [
+                    'film',
+                    'fc2'
+                ],
+                fc2club: [
+                    'film',
+                    'fc2'
+                ],
+                fc2ppvdb: [
+                    'film',
+                    'fc2'
+                ],
+                freejavbt: [
+                    'film',
+                    'uncensored',
+                    'chinese',
+                    'western',
+                    'fc2'
+                ],
+                getchu: [
+                    'film',
+                    'hentai'
+                ],
+                gfriends: [
+                    'actor_image'
+                ],
+                giga: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                gloryquest: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                h0930: [
+                    'film',
+                    'uncensored'
+                ],
+                h4610: [
+                    'film',
+                    'uncensored'
+                ],
+                heyzo: [
+                    'film',
+                    'uncensored'
+                ],
+                hmv: [
+                    'film',
+                    'censored'
+                ],
+                iqqtv: [
+                    'film',
+                    'chinese'
+                ],
+                jav321: [
+                    'film',
+                    'censored',
+                    'amateur'
+                ],
+                javbus: [
+                    'film',
+                    'censored',
+                    'uncensored',
+                    'amateur'
+                ],
+                javdatabase: [
+                    'rescue',
+                    'actor_profile',
+                    'censored'
+                ],
+                javdb: [
+                    'film',
+                    'actor_profile',
+                    'censored',
+                    'uncensored',
+                    'chinese',
+                    'western',
+                    'fc2',
+                    'amateur',
+                    'hentai'
+                ],
+                javlibrary: [
+                    'film',
+                    'censored'
+                ],
+                javstash: [
+                    'film',
+                    'actor_profile',
+                    'censored',
+                    'uncensored',
+                    'amateur'
+                ],
+                javtrailers: [
+                    'rescue',
+                    'censored'
+                ],
+                kin8: [
+                    'film',
+                    'uncensored'
+                ],
+                local_nfo: [
+                    'local'
+                ],
+                mgstage: [
+                    'film',
+                    'maker',
+                    'censored',
+                    'amateur'
+                ],
+                minnano: [
+                    'actor_profile'
+                ],
+                minnano_film: [
+                    'rescue',
+                    'censored'
+                ],
+                mousouzoku: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                muramura: [
+                    'film',
+                    'uncensored'
+                ],
+                nagae: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                official: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                pacopacomama: [
+                    'film',
+                    'uncensored'
+                ],
+                prestige: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                r18dev: [
+                    'film',
+                    'censored'
+                ],
+                sougouwiki: [
+                    'actor_profile'
+                ],
+                sougouwiki_film: [
+                    'rescue',
+                    'censored'
+                ],
+                stashdb: [
+                    'film',
+                    'actor_profile',
+                    'western'
+                ],
+                surugaya: [
+                    'rescue',
+                    'censored'
+                ],
+                theporndb: [
+                    'film',
+                    'actor_profile',
+                    'western'
+                ],
+                waap: [
+                    'film',
+                    'maker',
+                    'censored'
+                ],
+                wayback_dmm: [
+                    'rescue',
+                    'censored'
+                ],
+                wayback_mgstage: [
+                    'rescue',
+                    'censored'
+                ],
+                wayback_official: [
+                    'rescue',
+                    'censored'
+                ],
+                wikipedia: [
+                    'actor_profile'
+                ],
+                xcity: [
+                    'film',
+                    'censored'
+                ]
+            }
         }
     },
     additionalProperties: false,
@@ -31934,7 +32563,8 @@ export const SiteConfigSchema = {
             ],
             'x-visible-keys': [
                 'javlibrary',
-                'javdb'
+                'javdb',
+                'fc2ppvdb'
             ]
         },
         login_password: {
@@ -31957,7 +32587,8 @@ export const SiteConfigSchema = {
             ],
             'x-visible-keys': [
                 'javlibrary',
-                'javdb'
+                'javdb',
+                'fc2ppvdb'
             ]
         },
         official_routes: {

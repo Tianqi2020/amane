@@ -17,6 +17,7 @@
 | 标签类别表 (判定纯函数 / 管线与补救任务 / 大模型答复解析) | `tests/parsing/test_genre_canon.py` · `tests/handlers/test_genre_canon.py` · `tests/llm/test_genre_judge.py` | `tests/api/test_genres.py` 改显示名联动、待审判定 |
 | 比对键 / 写库期按键归一 / 查重审核 repo | `tests/utils/test_name_key.py` · `tests/db/test_facet_key_align.py` · `tests/db/test_facet_dedup_reviews.py` | `tests/api/test_facet_dedup_reviews.py` 状态码与同步任务 |
 | 演员最新艺名 (sougouwiki 解析 / 采信门槛 / 改名并入 / 存量核对) | `tests/crawlers/test_sougouwiki.py` · `tests/db/test_actor_stage_name.py` · `tests/handlers/test_actor_stage_name.py` | — |
+| (fork) FC2 社区记载 (fc2cmadb 登录与反查 / 入库与历史 / 艺名对照) | `tests/crawlers/test_fc2cmadb.py` · `tests/community_cast/test_store_and_service.py` | `tests/api/test_community_cast.py` 读接口不请求、刷新失败不动记录 |
 | 演员字段筛选 / `ActorBrowseParams` 校验 | `tests/db/test_actor_browse.py` | `tests/api/test_actors.py` 列表剥字段、详情 / PATCH / 刮削 |
 | metadata/media/task 列表筛选、级联删除、任务链 | `tests/db/test_repository.py` / `test_task_links.py` | 空列表、422、响应里的 DTO 字段 (如 `file_phase` / `child_count`) |
 | 来源 merge (`compute_merge_updates`) | `tests/aggregate/test_merge_updates.py` | 400/404/422 与一次写库 |
