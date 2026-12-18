@@ -5,6 +5,7 @@ from .javdatabase import JavDatabaseActorCrawler  # (fork) javdatabase
 from .javdb import JavDBActorCrawler
 from .minnano import MinnanoActorCrawler
 from .sougouwiki import SougouWikiActorCrawler
+from .stashbox import JavStashActorCrawler, StashDbActorCrawler  # (fork) stash-box 来源
 from .theporndb import ThePornDBActorCrawler
 from .wikipedia import WikipediaActorCrawler
 
@@ -14,8 +15,10 @@ __all__ = [
     "GFriendsActorCrawler",
     "JavDBActorCrawler",
     "JavDatabaseActorCrawler",  # (fork) javdatabase
+    "JavStashActorCrawler",  # (fork) stash-box 来源
     "MinnanoActorCrawler",
     "SougouWikiActorCrawler",
+    "StashDbActorCrawler",  # (fork) stash-box 来源
     "ThePornDBActorCrawler",
     "WikipediaActorCrawler",
 ]

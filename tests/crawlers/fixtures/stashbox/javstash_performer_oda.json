@@ -1,0 +1,72 @@
+{
+ "data": {
+  "queryPerformers": {
+   "count": 1,
+   "performers": [
+    {
+     "id": "89d9f0c5-d3c1-4953-a06f-9eecb6e52093",
+     "name": "織田玲子",
+     "disambiguation": null,
+     "aliases": [
+      "Reiko Oda"
+     ],
+     "gender": "FEMALE",
+     "birth_date": "1970-04-06",
+     "death_date": null,
+     "country": "JP",
+     "ethnicity": "ASIAN",
+     "height": 165,
+     "cup_size": "C",
+     "band_size": 85,
+     "waist_size": 60,
+     "hip_size": 87,
+     "breast_type": null,
+     "career_start_year": 2015,
+     "career_end_year": null,
+     "deleted": false,
+     "merged_into_id": null,
+     "scene_count": 27,
+     "urls": [
+      {
+       "url": "https://r18.dev/videos/vod/movies/list/?id=1030530&type=actress",
+       "site": {
+        "name": "R18.dev"
+       }
+      },
+      {
+       "url": "https://seesaawiki.jp/w/sougouwiki/d/%bf%a5%c5%c4%ce%e8%bb%d2",
+       "site": {
+        "name": "SougouWiki"
+       }
+      },
+      {
+       "url": "https://twitter.com/oda_reiko",
+       "site": {
+        "name": "Twitter"
+       }
+      },
+      {
+       "url": "https://video.dmm.co.jp/av/list/?actress=1030530",
+       "site": {
+        "name": "DMM/FANZA"
+       }
+      },
+      {
+       "url": "https://www.minnano-av.com/actress145984.html",
+       "site": {
+        "name": "Minnano-AV"
+       }
+      }
+     ],
+     "images": [
+      {
+       "url": "https://javstash.org/images/b0d548b9-7532-47d3-9531-07df51750630",
+       "width": 229,
+       "height": 229
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
