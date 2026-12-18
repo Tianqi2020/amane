@@ -856,7 +856,10 @@ class TestConfigManagerLoad:
         assert scraping.site_config[SiteName.JAVDB].use_proxy is False
         assert scraping.site_config[SiteName.GFRIENDS].use_proxy is True
         assert set(scraping.content_routes) == set(ContentType)
-        assert scraping.content_routes[ContentType.CENSORED] == [SiteName.JAVBUS, SiteName.SOD_SELECT]  # 旧落盘路由并入新增的默认站
+        assert scraping.content_routes[ContentType.CENSORED] == [
+            SiteName.JAVBUS,
+            SiteName.SOD_SELECT,
+        ]  # 旧落盘路由并入新增的默认站
         assert scraping.content_routes[ContentType.FC2] == defaults.content_routes[ContentType.FC2]
         assert set(scraping.field_language) == set(defaults.field_language)
         assert scraping.field_language[MetadataField.TITLE] == Language.JP
