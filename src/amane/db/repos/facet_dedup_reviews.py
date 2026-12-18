@@ -467,6 +467,41 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 films.setdefault(series, []).append((number or "", title or "", list(actors or [])))
         return films
 
+    async def series_film_evidence(self, series: str) -> tuple[str | None, str | None, dict[str, str]]:
+        """系列下第一部片 (按番号) 的片商、发行商, 与各站快照 (有效的) 里给的系列名: ``站点键 -> 系列名``; 只给系列名自检用."""
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(col(Metadata.studio), col(Metadata.publisher), col(Metadata.raw))
+                    .where(col(Metadata.series) == series)
+                    .order_by(col(Metadata.number))
+                    .limit(1)
+                )
+            ).first()
+        if row is None:
+            return None, None, {}
+        studio, publisher, raw = row
+        given: dict[str, str] = {}
+        for key, snapshot in (raw or {}).items():
+            if not isinstance(snapshot, dict) or "_stale" in snapshot or "_identity" in snapshot:
+                continue
+            value = snapshot.get("series")
+            if isinstance(value, str) and value.strip():
+                given[key] = value.strip()
+        return studio, publisher, given
+
+    async def series_makers(self, series: str) -> set[tuple[str | None, str | None]]:
+        """系列下影片的 ``(片商, 发行商)`` 组合 (去重)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Metadata.studio), col(Metadata.publisher))
+                    .where(col(Metadata.series) == series)
+                    .distinct()
+                )
+            ).all()
+        return {(studio, publisher) for studio, publisher in rows}
+
     async def _name_origins(self, session: AsyncSession, kind: FacetKind, name: str) -> list[str]:
         """会被规则 (别名) 或标签译名改写成 ``name`` 的原文写法, 含 ``name`` 自己; 供到快照里逐字反查."""
         origins = {name}

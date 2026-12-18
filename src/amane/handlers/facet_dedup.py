@@ -58,6 +58,7 @@ from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from ..net.errors import FailureReason, SourceError
 from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
+from ..observability import current
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana, match_key, strip_custom_marker
 from ..utils.name_variant_key import TAIL_PUNCT, loose_key, near_pairs, variant_key
@@ -1357,6 +1358,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     and series_name_problem(entity.name, series_films, is_known_series=known, is_official=True) is None
                 ):
                     continue
+                if not official:
+                    verdict = await self._official_supplement(run, entity.name)
+                    if verdict is True:
+                        continue
+                    if isinstance(verdict, str):
+                        problem = f"{verdict}; {problem}"
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[entity.name],
@@ -1364,6 +1371,36 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 source=FacetDedupSource.RULE,
             )
             run.pending.append((draft, {entity.name: entity.count}))
+
+    async def _official_supplement(self, run: _Run, name: str) -> bool | str:
+        """官方来源漏收、别的来源补上的系列名: 官方这部片没给系列, 且同一片商 / 发行商下官方已有写法一致 (``variant_key`` 相同) 的系列 -> ``True``
+        (按真系列算, 记依据); 官方给了别的系列名 -> 冲突, 返回说明文字 (照旧提待审并带上冲突); 都不是 -> ``False``."""
+        studio, publisher, given = await self._repo.series_film_evidence(name)
+        official_given = {v for key, v in given.items() if key.split(":", 1)[0] in OFFICIAL_SERIES_SITES}
+        if official_given and variant_key(name) not in {variant_key(v) for v in official_given}:
+            return "与官方来源冲突 (官方给的系列: " + "、".join(sorted(official_given)) + ")"
+        if official_given:
+            return True  # 官方给的写法与它只差字形: 同一个系列
+        key = variant_key(name)
+        for other in await self._repo.list_facet_dedup_entities(run.kind):
+            if other.name == name or variant_key(other.name) != key:
+                continue
+            other_sites = await self._repo.facet_name_sites(FacetKind.SERIES, other.name)
+            if not any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in other_sites):
+                continue
+            if any(
+                (studio is not None and studio == s) or (publisher is not None and publisher == p)
+                for s, p in await self._repo.series_makers(other.name)
+            ):
+                current().info(
+                    "series taken from a non-official source: official lists the same series under the same maker",
+                    series=name,
+                    official_series=other.name,
+                    studio=studio,
+                    publisher=publisher,
+                )
+                return True
+        return False
 
     async def _merge_composite_makers(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
