@@ -240,6 +240,8 @@ def build_network_stack(
         bucket_stats=exit_health.extra(BUCKET_STATS_KEY, BucketStats),  # (fork) 会话级, 跨热重载保留
         rate_headers=apply_rate_settings(exit_health.extra(RATE_HEADERS_KEY, RateHeaderTracker), hot.network),  # (fork)
         host_gate_actor_first=hot.network.host_gate_actor_first,
+        challenge_rotations=hot.network.challenge_rotations,  # (fork)
+        fingerprint_state=(data_dir / "fingerprints.json") if data_dir is not None else None,  # (fork)
     )
     if browser is None:
         corner: CornerWindowBackend | None = None

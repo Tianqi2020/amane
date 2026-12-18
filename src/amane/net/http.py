@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import json
 import random
 import re
 import time
@@ -244,30 +245,109 @@ class _FingerprintPicker:
     """按 host 选 TLS 指纹: 换过的指纹对该 host 保持, 后续请求不再试探原指纹.
 
     host 比来源更精确 (同一来源的 HTML 与图片可能落在不同 host), 比 URL 更稳定 (图片 URL 各不相同).
+
+    (fork) 记住每个 host 上成功过的指纹 (``ok``) 与被拒的指纹 (带时间, ``REJECT_TTL`` 后失效), 给了 ``state_path`` 就落盘, 重启 / 热重载后沿用:
+    进程默认指纹是随机挑的, 挑到被站点质询的 (minnano-av 对 chrome124 / firefox135 返回 403 + ``cf-mitigated: challenge``)
+    就要靠运气; 有了记录, 默认指纹也优先用该 host 上次成功的.
     """
 
-    def __init__(self, options: tuple[BrowserTypeLiteral, ...]) -> None:
+    REJECT_TTL = 7 * 86400.0
+
+    def __init__(
+        self,
+        options: tuple[BrowserTypeLiteral, ...],
+        state_path: Path | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self._options = options
         self._default: BrowserTypeLiteral = random.choice(options)
         self._chosen: dict[str, BrowserTypeLiteral] = {}
-        self._rejected: dict[str, set[BrowserTypeLiteral]] = {}
+        self._rejected: dict[str, dict[BrowserTypeLiteral, float]] = {}
+        self._ok: dict[str, BrowserTypeLiteral] = {}
+        self._path = state_path
+        self._clock = clock
+        self._load()
 
     @property
     def default(self) -> BrowserTypeLiteral:
         return self._default
 
     def select(self, host: str) -> BrowserTypeLiteral:
-        return self._chosen.get(host, self._default)
+        chosen = self._chosen.get(host)
+        if chosen is not None:
+            return chosen
+        ok = self._ok.get(host)
+        if ok is not None and ok not in self._live_rejected(host):
+            return ok
+        for option in (self._default, *self._options):  # 默认指纹被该 host 拒过: 换一个没被拒的
+            if option not in self._live_rejected(host):
+                return option
+        return self._default
+
+    def _live_rejected(self, host: str) -> set[BrowserTypeLiteral]:
+        now = self._clock()
+        return {fp for fp, at in self._rejected.get(host, {}).items() if now - at < self.REJECT_TTL}
+
+    def has_next(self, host: str) -> bool:
+        """该 host 还有没被拒过的指纹可换."""
+        current = self.select(host)
+        return any(o != current and o not in self._live_rejected(host) for o in self._options)
 
     def rotate(self, host: str) -> BrowserTypeLiteral | None:
         """把该 host 当前用的指纹记为拒绝项, 返回下一个未试过的; 全部试过返回 None."""
-        rejected = self._rejected.setdefault(host, set())
-        rejected.add(self.select(host))
+        self._rejected.setdefault(host, {})[self.select(host)] = self._clock()
+        if self._ok.get(host) == self.select(host):
+            del self._ok[host]
+        rejected = self._live_rejected(host)
         for option in self._options:
             if option not in rejected:
                 self._chosen[host] = option
+                self._save()
                 return option
+        self._save()
         return None
+
+    def succeeded(self, host: str, fingerprint: BrowserTypeLiteral) -> None:
+        """该 host 用这个指纹拿到了正常应答: 记下 (变了才落盘)."""
+        if self._ok.get(host) != fingerprint:
+            self._ok[host] = fingerprint
+            self._save()
+
+    def _load(self) -> None:
+        if self._path is None:
+            return
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            return
+        now = self._clock()
+        valid = set(self._options)
+        for host, row in data.items() if isinstance(data, dict) else ():
+            if not isinstance(row, dict):
+                continue
+            ok = row.get("ok")
+            if ok in valid:
+                self._ok[host] = ok
+            rejected = {
+                fp: float(at)
+                for fp, at in (row.get("rejected") or {}).items()
+                if fp in valid and isinstance(at, int | float) and now - at < self.REJECT_TTL
+            }
+            if rejected:
+                self._rejected[host] = rejected  # type: ignore[assignment]
+
+    def _save(self) -> None:
+        if self._path is None:
+            return
+        hosts = set(self._ok) | set(self._rejected)
+        data = {h: {"ok": self._ok.get(h), "rejected": dict(self._rejected.get(h, {}))} for h in sorted(hosts)}
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(self._path)
+        except OSError:
+            logger.warning("fingerprint state not saved", path=str(self._path))
 
 
 class SpacedLimiter:
@@ -504,7 +584,10 @@ class WebClient:
         bucket_stats: BucketStats | None = None,  # (fork) 限速桶的排队数与发出数: 见 ``net/bucket_stats.py``
         rate_headers: RateHeaderTracker | None = None,  # (fork) 按站点响应头限速: 见 ``net/rate_headers.py``
         host_gate_actor_first: bool = True,  # (fork) 主机门里演员刮削的请求先于影片刮削: 见 ``crawlers/priority_lock.py``
+        challenge_rotations: int = 2,  # (fork) 收到 Cloudflare 质询时, 转交浏览器 / solver 之前先换几个没试过的指纹
+        fingerprint_state: Path | None = None,  # (fork) 各 host 成功 / 被拒的指纹落盘位置 (重启后沿用)
     ):
+        self._challenge_rotations = challenge_rotations
         self.host_gate_actor_first = host_gate_actor_first
         self.exit_router = exit_router  # (fork)
         self._buckets = bucket_stats  # (fork)
@@ -520,7 +603,7 @@ class WebClient:
         self._limiters = limiters
         self._same_origin_referer_hosts = same_origin_referer_hosts
         self._tls_insecure_hosts = frozenset(h.lower() for h in tls_insecure_hosts if h)
-        self._fingerprints = _FingerprintPicker(_IMPERSONATE_OPTIONS)
+        self._fingerprints = _FingerprintPicker(_IMPERSONATE_OPTIONS, fingerprint_state)
         self._head_405_streak: dict[str, int] = {}  # (fork) 主机 → 连续回 405 的次数 (Q221)
         self._head_skip_until: dict[str, float] = {}  # (fork) 主机 → 暂不发 HEAD 到何时 (monotonic) (Q221)
         self._session = AsyncSession(
@@ -766,6 +849,7 @@ class WebClient:
         retries = 0
         rotations = 0
         challenged = False
+        challenge_rotated = 0  # (fork) 因质询换指纹的次数
         failovers = 0  # (fork) 代理池: 换出口重发的次数, 不占重试预算
         exit_name: str | None = None  # (fork)
         while True:
@@ -851,6 +935,7 @@ class WebClient:
                 ):
                     if lease is not None:  # (fork)
                         lease.ok()
+                    self._fingerprints.succeeded(key, impersonate)  # (fork) 记住该 host 能用的指纹
                     self._record_exchange(
                         method, url, resp=resp, error=None, t0=t0, queue_s=queue_s, exit_name=exit_name
                     )
@@ -868,14 +953,27 @@ class WebClient:
                 should_retry = resp.status_code in _RETRYABLE_STATUS_CODES and not (
                     fail_fast_statuses and resp.status_code in fail_fast_statuses
                 )
+                # (fork) 质询可能只是这个 TLS 指纹被拒 (minnano-av 对 chrome124 / firefox135 返回 403 + cf-mitigated: challenge, 换指纹就过):
+                # 先换一两个没试过的指纹, 换过仍被质询才算站点真的在拦 —— 这之前不暂停出口、不转浏览器 / solver.
+                rotate_first = (
+                    challenged
+                    and rotate_on_block
+                    and resp.status_code in _IMPERSONATE_REJECTED_STATUSES
+                    and challenge_rotated < self._challenge_rotations
+                    and rotations < _MAX_IMPERSONATE_ROTATIONS
+                    and self._fingerprints.has_next(key)
+                )
                 if lease is not None:  # (fork) 429 冷却该出口 (调用方自己管 429 的不记); 多出口的质询暂停该出口并换
                     failover = lease.failed(
                         status=resp.status_code,
                         retry_after=failure.retry_after,
                         owns_429=bool(fail_fast_statuses and 429 in fail_fast_statuses),
-                        challenged=challenged,
+                        challenged=challenged and not rotate_first,
                     )
-                if (
+                if rotate_first:
+                    challenge_rotated += 1
+                    failover = False
+                elif (
                     challenged
                     and challenge_fails_fast
                     and not (failover and lease is not None and failovers < lease.plan.max_failovers)
