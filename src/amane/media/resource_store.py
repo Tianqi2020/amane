@@ -129,6 +129,9 @@ LOCAL_PRESENT = "present"
 LOCAL_MISSING = "missing"
 LOCAL_OFFLOADED = "offloaded"
 OFFLOAD_REASON_UNREFERENCED = "unreferenced"
+USER_IMPORT_OP = "user_import"
+"""``meta["op"]``: 用户手动导入的图 (本 fork). 第一层原件, 来源是用户本人: 不按占位判、不被任何清理删掉 (本机是唯一的一份)."""
+USER_IMPORT_PREFIX = "user-import:"
 ORPHAN_MIN_AGE_SECONDS = 30 * 60
 """``resources-sr`` 里修改时间不到这么久的文件一律不当孤儿 (可能是正在跑的超分刚写出、还没登记的成品)."""
 
@@ -172,6 +175,11 @@ def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
 
 def _is_link_or_junction(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
+
+
+def is_user_import(record: Resource) -> bool:
+    """用户手动导入的原件 (本 fork)."""
+    return (record.meta or {}).get("op") == USER_IMPORT_OP
 
 
 def _has_provenance(record: Resource) -> bool:
@@ -341,7 +349,9 @@ class ResourceStore:
         return self._ledger
 
     def _row_is_placeholder(self, record: Resource) -> bool:
-        """行里存的内容是已知占位图 (内置表, 或用户确认过的哈希)."""
+        """行里存的内容是已知占位图 (内置表, 或用户确认过的哈希). 用户手动导入的图不判 (本 fork)."""
+        if is_user_import(record):
+            return False
         return is_placeholder_sha256(record.content_hash, self._ledger.confirmed_placeholder()) or is_no_image_name(
             record.url
         )  # (fork) 网址文件名是「无图」(img_no / noimage ...) 的也当占位图, 缓存命中不再提供
@@ -1249,6 +1259,48 @@ class ResourceStore:
     def url_hash(url: str) -> str:
         return _url_hash(url)
 
+    async def import_user_image(self, data: bytes, *, filename: str, kind: str) -> Resource:
+        """存入用户手动导入的图 (本 fork), 返回记录; 内部 URL 用 ``RESOURCE_URL_PREFIX/{url_hash(record.url)}``.
+
+        locator 是 ``user-import:{sha256}``: 同一份字节导入多次只存一份, 导入时间与原文件名记首次的.
+        不是图片时抛 ``ValueError`` (消息可直接作 API detail)."""
+        sha = hashlib.sha256(data).hexdigest()
+        locator = f"{USER_IMPORT_PREFIX}{sha}"
+        async with self._serialized(locator):
+            existing = await self.get_by_url(locator)
+            if existing is not None and self._matches_record(self.full_path(existing), existing):
+                return existing
+            tmp_dir = self._base_dir / "_import"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp = tmp_dir / f"{uuid4().hex}.part"
+            try:
+                tmp.write_bytes(data)
+                mime = detect_media_type(tmp)
+                if not is_image_mime(mime) or probe_size(tmp) is None:
+                    raise ValueError("不是可识别的图片文件")
+                ext = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(mime or "", ".jpg")
+                dest = self._compute_path(locator, ext=ext)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                record = existing if existing is not None else Resource(url=locator, file_path="")
+                record.file_path = self._relative_path(dest)
+                record.size = len(data)
+                record.mime_type = mime
+                record.content_hash = sha
+                meta = dict(existing.meta or {}) if existing is not None else {}
+                meta.setdefault("op", USER_IMPORT_OP)
+                meta.setdefault("filename", filename)
+                meta.setdefault("kind", kind)
+                meta.setdefault("imported_at", datetime.now(UTC).isoformat())
+                record.meta = meta
+                async with self._write_session() as session:
+                    session.add(record)
+                    await session.flush()
+                    await _replace_with_retry(tmp, dest)
+                    await session.commit()
+                return record
+            finally:
+                tmp.unlink(missing_ok=True)
+
     async def acquire_derived(
         self,
         src_url: str,
@@ -1934,7 +1986,7 @@ class ResourceStore:
         """
         async with self._serialized(url), self._write_session() as session:
             record = (await session.exec(select(Resource).where(Resource.url == url))).first()
-            if record is None:
+            if record is None or is_user_import(record):  # (fork) 用户导入的原件不清
                 return 0
             if expect_hash is not None and (
                 not (record.meta or {}).get(META_PLACED) or record.content_hash != expect_hash
@@ -2027,6 +2079,8 @@ class ResourceStore:
         async with self._serialized(url), self._write_session() as session:
             record = (await session.exec(select(Resource).where(Resource.url == url))).first()
             if record is None:
+                return 0, False
+            if is_user_import(record):  # (fork) 用户导入的原件不清
                 return 0, False
             if protect_placed and (record.meta or {}).get(META_PLACED):
                 return 0, False
