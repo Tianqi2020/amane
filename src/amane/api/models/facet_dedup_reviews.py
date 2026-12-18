@@ -6,6 +6,16 @@ from ...db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ...utils.script_lang import NameScript
 
 
+class FacetNameFilmItem(BaseModel):
+    id: int
+    """影片 id, 详情页用."""
+    number: str
+    sources: list[str]
+    """给出这个写法的站点 (``local_nfo`` 是旧 NFO)."""
+    exact: bool
+    """True: 各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文); False: 来源退回该字段的主取值站."""
+
+
 class FacetNameBrief(BaseModel):
     """列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读)."""
 
@@ -19,6 +29,8 @@ class FacetNameBrief(BaseModel):
     """精确来源: 站点 → 影片数."""
     inferred_sources: dict[str, int]
     """推断来源: 快照里找不到这个写法的影片退回字段的主取值站; 站点 → 影片数."""
+    films: list[FacetNameFilmItem] = []
+    """用到这个写法的前几部影片 (按番号, 界面直接列出并链到详情); 全部在「来源」里展开."""
 
 
 class FacetDedupReviewItem(BaseModel):
@@ -76,16 +88,6 @@ class FacetDedupActionResponse(BaseModel):
     """演员撤销时, 没能建回的被并演员名 (演员库里已有同名实体)."""
 
 
-class FacetNameFilmItem(BaseModel):
-    id: int
-    """影片 id, 详情页用."""
-    number: str
-    sources: list[str]
-    """给出这个写法的站点 (``local_nfo`` 是旧 NFO)."""
-    exact: bool
-    """True: 各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文); False: 来源退回该字段的主取值站."""
-
-
 class FacetNameSourcesItem(BaseModel):
     total: int
     """用到这个写法的影片总数."""
@@ -100,3 +102,26 @@ class FacetNameSourcesItem(BaseModel):
 class FacetDedupSourcesResponse(BaseModel):
     names: dict[str, FacetNameSourcesItem]
     """各写法的来源; 按当前库里的实体现算, 已合并的组里被并掉的写法不再有影片, 全为空."""
+
+
+class FacetDedupBatchSuggestions(BaseModel):
+    """「建议批量确认」: 大模型给过建议名、把握程度达到门槛的待审组."""
+
+    threshold: float
+    total: int
+    items: list[FacetDedupReviewItem]
+    """前 200 组 (全部 ``total`` 组都会被一键确认处理)."""
+
+
+class FacetDedupBatchConfirmRequest(BaseModel):
+    kind: FacetKind | None = Field(default=None, description="只处理这一类; 空表示全部分类")
+    ids: list[int] | None = Field(default=None, description="只确认这几组 (须是当前的建议批量确认项); 空表示全部")
+    reorganize: bool = Field(default=False, description="同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)")
+
+
+class FacetDedupBatchConfirmResponse(BaseModel):
+    merged: list[int]
+    """已按建议名合并的审核行 id (每一行都可用 undo 单独撤销)."""
+    failed: dict[int, str]
+    """没有合并的审核行 id -> 原因 (名字已变、VR 固定写法冲突等), 留在待审里."""
+    sync_task_ids: list[int]

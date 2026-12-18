@@ -29,6 +29,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
+import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { UsageTable } from "@/components/data-usage/usage-table";
 import { useAppMutation } from "@/hooks/use-app-mutation";
@@ -213,6 +214,8 @@ export function DataUsagePanel() {
           </Button>
         </Tooltip>
       </Group>
+
+      <OrphanCleanupCard busy={runningTasks > 0} />
 
       {error ? (
         <Alert icon={<IconAlertCircle size={18} />} color={toneColor("danger")} variant="light">

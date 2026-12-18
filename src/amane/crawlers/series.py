@@ -12,9 +12,11 @@ from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork, R18WorkTraits
 from .series_kinds import RELEVANT_CATEGORY_IDS
+from .series_numbers import fill_gaps as _fill_gaps
+from .series_numbers import one_per_work as _one_per_work
 from .sites.dmm import DmmCrawler
 from .sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
-from .work_number import canonical_number
+from .work_number import canonical_number, repair_number
 
 logger = structlog.get_logger()
 
@@ -48,7 +50,7 @@ class SeriesCatalogSource:
         for extra in await self._r18_works(series_id):
             known = works.get(extra.number)
             works[extra.number] = extra if known is None else _fill_gaps(known, extra)
-        return [_landscape_cover(work) for work in works.values()]
+        return [_landscape_cover(work) for work in _one_per_work(works).values()]
 
     async def work_traits(self, content_ids: Sequence[str]) -> dict[str, R18WorkTraits] | None:
         """按 content_id 取 r18 镜像里的片长与种类判定用的分类; 镜像未配置或查询失败返回 None (调用方按只有标题规则处理), 不抛错."""
@@ -77,11 +79,11 @@ def _merge(works: list[SeriesWork]) -> dict[str, SeriesWork]:
     """番号规范化后去重; 同番号先出现的行为准, 缺的字段由后出现的补."""
     merged: dict[str, SeriesWork] = {}
     for work in works:
-        number = canonical_number(work.number)
+        number = canonical_number(repair_number(work.number))
         work = work.model_copy(update={"number": number})
         known = merged.get(number)
         merged[number] = work if known is None else _fill_gaps(known, work)
-    return merged
+    return _one_per_work(merged)
 
 
 def _r18_work(row: R18SeriesWork) -> SeriesWork:
@@ -90,7 +92,7 @@ def _r18_work(row: R18SeriesWork) -> SeriesWork:
         row.gallery_full_first, row.gallery_full_last, row.gallery_thumb_first, row.gallery_thumb_last
     )
     return SeriesWork(
-        number=canonical_number(number),
+        number=canonical_number(repair_number(number)),
         content_id=row.content_id,
         title=row.title_ja,
         release=row.release_date.isoformat() if row.release_date else None,
@@ -104,22 +106,6 @@ def _r18_cover(path: str | None) -> str | None:
     if not path:
         return None
     return path if path.startswith(("http://", "https://")) else f"{PICS_CDN}/{path}.jpg"
-
-
-def _fill_gaps(primary: SeriesWork, other: SeriesWork) -> SeriesWork:
-    """``primary`` 缺的字段用 ``other`` 补; 封面与剧照候选两边合并 (``primary`` 的在前), 给图片缓存逐个试."""
-    covers = [*primary.covers(), *other.covers()]
-    return primary.model_copy(
-        update={
-            "content_id": primary.content_id or other.content_id,
-            "title": primary.title or other.title,
-            "release": primary.release or other.release,
-            "cover_url": primary.cover_url or other.cover_url,
-            "actors": primary.actors or other.actors,
-            "cover_candidates": list(dict.fromkeys(covers)),
-            "still_sets": [*primary.still_sets, *(s for s in other.still_sets if s not in primary.still_sets)],
-        }
-    )
 
 
 def _landscape_cover(work: SeriesWork) -> SeriesWork:
