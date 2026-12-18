@@ -421,7 +421,7 @@ async def test_days_of_downtime_do_not_resume_the_old_retry_or_warn(repo: Reposi
     assert hub.retry_at is not None and hub.deferred_since == now + timedelta(minutes=2)
     assert not [entry for entry in logs if entry["log_level"] == "warning"]
     assert _events(logs, "retry dropped")[0]["reason"] == "superseded_by_schedule"
-    assert _events(logs, "deferral cleared")[0]["reason"] == "stale_after_restart"
+    assert _events(logs, "timer reset")[0]["reason"] == "stale_after_restart"
     assert await _tasks(repo) == []
 
 
@@ -450,3 +450,35 @@ async def test_a_short_restart_before_the_next_schedule_still_retries(repo: Repo
     assert await auto.tick(t0 + timedelta(minutes=10)) is None
     assert hub.retry_at == t0 + timedelta(minutes=15) and hub.deferred_since == t0  # 没被清掉
     assert await auto.tick(t0 + timedelta(minutes=16)) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_short_restart_keeps_both_values_after_days_of_deferral(repo: Repository, tmp_path: Path) -> None:
+    """D1 16:10 推迟、D2 16:10 定时又推迟 (retry 16:25, since 是 D1): D2 16:23 重启, 两个值都还在."""
+    d1 = datetime(2026, 12, 15, 16, 10, 30, tzinfo=UTC)
+    d2 = datetime(2026, 12, 16, 16, 10, 40, tzinfo=UTC)
+    first = ForumHub(tmp_path)
+    first.defer_retry(d1)
+    first.defer_retry(d2)
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    await auto.tick(datetime(2026, 12, 16, 16, 23, tzinfo=UTC))
+    assert hub.retry_at == d2 + timedelta(minutes=15) and hub.deferred_since == d1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_daily_restarts_do_not_hide_the_24_hour_warning(repo: Repository, tmp_path: Path) -> None:
+    """每天重启一次 (停机很短): 连续推迟的计时不被重启清掉, 过了 24 小时 warning 照常出现."""
+    t0 = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    ForumHub(tmp_path).defer_retry(t0)
+    day = timedelta(days=1)
+    for n in (1, 2):
+        # 前一天的重试 (retry_at) 刚推迟过: 重启发生在它之后不久
+        ForumHub(tmp_path).defer_retry(t0 + n * day - timedelta(minutes=5))
+        hub = ForumHub(tmp_path)
+        auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+        await auto.tick(t0 + n * day)
+        assert hub.deferred_since == t0
+    with structlog.testing.capture_logs() as logs:
+        hub.defer_retry(t0 + 2 * day + timedelta(minutes=10))
+    assert [entry for entry in logs if entry["log_level"] == "warning"]
