@@ -359,7 +359,11 @@ async def test_superseded_unmask_does_not_block(repo: Repository) -> None:
 async def test_name_only_duplicates_do_not_block_when_the_path_template_lacks_that_facet(repo: Repository) -> None:
     """路径模板里只有片商 / 系列: 演员、标签、导演重名合并只改 NFO, 不挡落盘; 片商重名挡. 模板加上演员占位符后演员重名也挡."""
     lib = await repo.create_library(
-        name="lib-t", path="/lib-t", write_nfo=False, copy_resources=[], video_template="{studio}/{series}/{number}.{ext}"
+        name="lib-t",
+        path="/lib-t",
+        write_nfo=False,
+        copy_resources=[],
+        video_template="{studio}/{series}/{number}.{ext}",
     )
     a = await _film(repo, "AAA-001", actors=["甲"], tags=["剧情", "劇情"], studio="片商一", directors=["导演甲"])
     b = await _film(repo, "AAA-002", actors=["甲甲"], studio="片商 一")
