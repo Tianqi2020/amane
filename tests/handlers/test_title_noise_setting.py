@@ -80,7 +80,7 @@ async def test_swap_compares_cleaned_candidate_title(repo: Repository, resource_
         scraping=ScrapingConfig.model_validate(
             {"content_routes": {"censored": ["dmm", "javdb"]}, "preferred_sites": {"censored": ["dmm"]}}
         ),
-        unmask=UnmaskConfig(enabled=True, minor_words=False),
+        unmask=UnmaskConfig(enabled=True).model_copy(update={"minor_words": False}),
     )
     handler = ScrapeHandler(repo=repo, factory=_TwoSites(), resource_store=resource_store, pipeline_config=hot)
     media = await repo.create_media_file(library_id=1, path="/media/ABC-123.mp4")

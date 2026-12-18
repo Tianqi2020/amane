@@ -113,7 +113,7 @@ BIRTHDAY_TIER_NAMES: tuple[str, ...] = ("official", "high", "low")
 
 def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
     """站点的档次序号 (0 官方、1 高可信、2 低可信); 不在表里按高可信."""
-    table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers
+    table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers  # 仅供 ``apply_year_only_rule`` 取档次排序
     name = table.get(site, table.get(source_group(site), "high"))
     return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 1
 
@@ -566,7 +566,7 @@ def vote_fields(
         confirmed = dict.fromkeys(range(len(reps)), Fraction(0))
         named = dict.fromkeys(range(len(reps)), Fraction(0))
         counted = by_group
-        if name == "birthday":
+        if name == "birthday" and tiers is not None:
             # 生日先比档次: 只有最高一档里有人给值的来源组计票, 低档的值只留在候选里 (供「差一年以上转待审」核对).
             lib_origin = lib.origin if lib is not None else ""
             ranks = {

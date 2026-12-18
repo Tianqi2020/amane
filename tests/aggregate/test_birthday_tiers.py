@@ -3,9 +3,9 @@
 from typing import Any
 
 from amane.aggregate.actor_identity import (
-    FieldVote,
     DEFAULT_BIRTHDAY_TIERS,
     Evidence,
+    FieldVote,
     apply_year_only_rule,
     source_group,
     tier_rank,
@@ -19,6 +19,7 @@ def _m(birthday: str) -> ActorMetadata:
 
 
 def _vote(results: dict[str, ActorMetadata], **kw: Any) -> FieldVote:
+    kw.setdefault("tiers", DEFAULT_BIRTHDAY_TIERS)
     ev = dict.fromkeys(results, Evidence.NONE)
     return vote_fields(results, ev, order=list(results), fields=["birthday"], **kw)["birthday"]
 
