@@ -25,6 +25,22 @@ def _film(number: str, title: str, *actors: str) -> SeriesFilm:
             [_film("U-1", "隣の変態大家におっぱいを揉まれ毎日犯されてます 白花のん", "白花のん")],
             "把片名当成了系列",
         ),
+        ("1", [_film("X-1", "何か")], "过短"),
+        ("２０２０", [_film("X-1", "何か"), _film("X-2", "なに")], "过短"),
+        ("・", [_film("X-1", "何か")], "过短"),
+        # 片名当系列: 片名带番号 / 演员名 / 标点, 系列名是它的主体或相反
+        (
+            "夫の目の前で犯され続けた私",
+            [_film("SSIS-001", "SSIS-001 夫の目の前で犯され続けた私 〜 鈴木 ", "鈴木")],
+            "把片名当成了系列",
+        ),
+        ("制服美少女と性交する夏", [_film("MIDV-073", "制服美少女と性交する夏休み")], "把片名当成了系列"),
+        (
+            "ひとつ屋根の下、義姉と二人きり！",
+            [_film("APGH-016", "ひとつ屋根の下 義姉と二人きり 山田花子", "山田花子")],
+            "把片名当成了系列",
+        ),
+        ("終電を逃した上司と相部屋", [_film("DLDSS-131", "終電を逃した上司と相部屋 DLDSS-131")], "把片名当成了系列"),
     ],
 )
 def test_flags_bad_series_names(series: str, films: list[SeriesFilm], expected: str) -> None:
@@ -43,3 +59,10 @@ def test_flags_bad_series_names(series: str, films: list[SeriesFilm], expected: 
 )
 def test_normal_series_names_pass(series: str, films: list[SeriesFilm]) -> None:
     assert series_name_problem(series, films) is None
+
+
+def test_title_rule_needs_one_film_and_close_length() -> None:
+    films = [_film("A-1", "同じ題名"), _film("A-2", "同じ題名")]
+    assert series_name_problem("同じ題名", films) is None  # 多部共用: 真系列
+    assert series_name_problem("題名がとても", [_film("A-1", "題名がとても長い別の作品です")]) is None  # 长度差太大
+    assert series_name_problem("同じ", [_film("A-1", "同じ題名がとても長い作品")]) is None
