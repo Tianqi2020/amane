@@ -613,7 +613,7 @@ def _loses(vote: FieldVote, site: str) -> bool:
     return site not in vote.candidates[str(vote.winner)]
 
 
-FEMALE_ONLY_SITES = frozenset({"javdatabase", "avwiki_perfect", "sougouwiki", "gfriends"})
+FEMALE_ONLY_SITES = frozenset({"javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league"})
 """只收录女演员的站: 核对通过 (含作品号跨站重合、影片侧佐证) 就视为女性证据, 性别未知的演员据此学到性别."""
 CROSS_SITE_MIN_COMMON = 3
 """别的站已核对通过时, 本站作品号与它们至少重合这么多部才放行 (``_release_by_cross_site_numbers``)."""

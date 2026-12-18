@@ -25,6 +25,7 @@ class SiteName(StrEnum):
     ONEPONDO = "1pondo"
     AIRAV = "airav"
     AURORA = "aurora"
+    AV_LEAGUE = "av_league"  # (fork) AV-LEAGUE (av-league.com): 演员资料来源 (生日 / 三围 / 出身), 独立于 minnano 与 wikipedia 系的第二个生日来源
     AVBASE = "avbase"
     AVSOX = "avsox"
     AVWIKI = "avwiki"
