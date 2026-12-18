@@ -270,6 +270,16 @@
     "playbackCommentFailed": "发送评论失败",
     "userRating": {
       "placeholder": "0-10"
+    },
+    "importImage": {
+      "action": "导入图片",
+      "success": "图片已导入并锁定",
+      "successRecropped": "封面已导入并锁定, 海报已从它重新裁出",
+      "kinds": {
+        "thumb": "导入封面 (fanart)",
+        "poster": "导入海报",
+        "extrafanart": "添加剧照"
+      }
     }
   },
   "browse": {
@@ -464,6 +474,10 @@
         "held": "页面主名无佐证,未采用",
         "unchecked": "未核对,未采用"
       }
+    },
+    "importImage": {
+      "action": "导入头像",
+      "success": "头像已导入并锁定"
     }
   },
   "notFound": "未找到影片",
@@ -769,7 +783,6 @@
     "nfoRepairDesc": "去掉旧工具生成的文件属性、片商伪标签、促销名等标签, 并同步改写 NFO; 可重复执行.",
     "leftoverDesc": "翻译库里仍含假名、译名表里没有的标签; 建议先「试跑」看清单."
   },
-
   "tagTranslation": {
     "open": "标签译名表",
     "title": "标签译名表",

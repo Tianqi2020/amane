@@ -2293,6 +2293,40 @@ export const ArchiveStateSchema = {
     description: '压缩包现在的状态. 判不出来的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失:\n缺失会让用户只清状态, 记录一丢压缩包就没人指向了.'
 } as const;
 
+export const Body_import_actor_imageSchema = {
+    properties: {
+        file: {
+            type: 'string',
+            format: 'binary',
+            contentMediaType: 'application/octet-stream',
+            title: 'File',
+            description: '图片文件'
+        }
+    },
+    type: 'object',
+    required: [
+        'file'
+    ],
+    title: 'Body_import_actor_image'
+} as const;
+
+export const Body_import_metadata_imageSchema = {
+    properties: {
+        file: {
+            type: 'string',
+            format: 'binary',
+            contentMediaType: 'application/octet-stream',
+            title: 'File',
+            description: '图片文件'
+        }
+    },
+    type: 'object',
+    required: [
+        'file'
+    ],
+    title: 'Body_import_metadata_image'
+} as const;
+
 export const Body_install_pluginSchema = {
     properties: {
         file: {
@@ -13190,6 +13224,42 @@ export const ImageGroupResolveResponseSchema = {
         'resolved'
     ],
     title: 'ImageGroupResolveResponse'
+} as const;
+
+export const ImageImportResponseSchema = {
+    properties: {
+        metadata: {
+            $ref: '#/components/schemas/MetadataResponse'
+        },
+        poster_recropped: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Poster Recropped'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata'
+    ],
+    title: 'ImageImportResponse',
+    description: '手动导入图片的结果 (本 fork). ``poster_recropped``: 导入封面时海报是否已从它重裁 (``None`` 表示不适用).'
 } as const;
 
 export const ImageReviewActionSchema = {
