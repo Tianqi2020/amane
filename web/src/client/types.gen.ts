@@ -12589,6 +12589,56 @@ export type PerformerFlagSyncResult = {
 };
 
 /**
+ * PinnedUrlItem
+ */
+export type PinnedUrlItem = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * In Use
+     */
+    in_use: boolean;
+};
+
+/**
+ * PinnedUrlRequest
+ */
+export type PinnedUrlRequest = {
+    /**
+     * Url
+     */
+    url: string;
+};
+
+/**
+ * PinnedUrlsResponse
+ */
+export type PinnedUrlsResponse = {
+    /**
+     * Items
+     */
+    items: Array<PinnedUrlItem>;
+    /**
+     * Pinnable Sites
+     */
+    pinnable_sites: Array<string>;
+};
+
+/**
  * PlaceholderAutoUndoRequest
  */
 export type PlaceholderAutoUndoRequest = {
@@ -22096,6 +22146,104 @@ export type RevertRescueFilledResponses = {
 };
 
 export type RevertRescueFilledResponse = RevertRescueFilledResponses[keyof RevertRescueFilledResponses];
+
+export type ListPinnedUrlsData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/pinned-urls';
+};
+
+export type ListPinnedUrlsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListPinnedUrlsError = ListPinnedUrlsErrors[keyof ListPinnedUrlsErrors];
+
+export type ListPinnedUrlsResponses = {
+    /**
+     * Successful Response
+     */
+    200: PinnedUrlsResponse;
+};
+
+export type ListPinnedUrlsResponse = ListPinnedUrlsResponses[keyof ListPinnedUrlsResponses];
+
+export type DeletePinnedUrlData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/pinned-urls/{site}';
+};
+
+export type DeletePinnedUrlErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeletePinnedUrlError = DeletePinnedUrlErrors[keyof DeletePinnedUrlErrors];
+
+export type DeletePinnedUrlResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeletePinnedUrlResponse = DeletePinnedUrlResponses[keyof DeletePinnedUrlResponses];
+
+export type SetPinnedUrlData = {
+    body: PinnedUrlRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/pinned-urls/{site}';
+};
+
+export type SetPinnedUrlErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetPinnedUrlError = SetPinnedUrlErrors[keyof SetPinnedUrlErrors];
+
+export type SetPinnedUrlResponses = {
+    /**
+     * Successful Response
+     */
+    200: PinnedUrlItem;
+};
+
+export type SetPinnedUrlResponse = SetPinnedUrlResponses[keyof SetPinnedUrlResponses];
 
 export type GetPlaceholderReviewData = {
     body?: never;

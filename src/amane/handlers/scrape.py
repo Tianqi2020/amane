@@ -46,6 +46,7 @@ from ..aggregate.engine import (
 from ..aggregate.identity import WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
+from ..aggregate.pinned import pinned_urls  # (fork)
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     RECONCILE_FIELDS,
@@ -250,6 +251,7 @@ from .models import (
     WitnessOutcome,
 )
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
+from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import record_rescue_report  # (fork)
@@ -605,7 +607,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             stored_raw = stored_meta.raw if stored_meta is not None else None
             fetch_sites |= set(sites_without_snapshot(stored_raw, image_sites(route, content_type, start_hot)))
-        explicit = {*fetch_sites, *payload.fresh_sites}
+        # (fork) 用户指定了详情页的站: 当点名的站, 不按需 (见 ``aggregate/pinned.py``)
+        pins = await pinned_for_scrape(self._repo, payload.number, variant, db_data, [str(s) for s in route])
+        explicit = {*fetch_sites, *payload.fresh_sites, *pins}
         on_demand = [
             str(site)
             for site in route
@@ -814,6 +818,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 frozen_snapshots(stored.raw if stored is not None else None),
                 rejudge_identity_marks(rejudge),
                 fresh_sites([str(name) for name in payload.fresh_sites]),
+                pinned_urls(pins),  # (fork)
                 title_noise_patterns(start_hot.scraping.title_noise_patterns),
                 avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
             ):

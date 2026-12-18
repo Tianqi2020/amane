@@ -130,6 +130,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 演员身份核对: 不在场站的锚按当前库里影片重算, 清空档案同时删身份判定记录 (`aggregate/actor_identity.py::prior_anchor_sites`, `db/repos/facets.py`; Q198) | 沿用上次的判定 | [crawlers.md](crawlers.md) |
 | 用户手动发起的管理类任务入队优先级高一级 (`api/support/task_resolve.py::MANAGEMENT_TASK_TYPES`; Q224) | 一律优先级 0 | [task-system.md](task-system.md) |
 | 规则变更登记表与只读接口 (`lineage/rule_changes.py`, `api/routes/lineage.py`; Q182 ③) | 无对应设计; 上游改 `lineage.db` 判定表结构时受影响 | [lineage.md](lineage.md) |
+| 按指定网址刮削: 只钉住一个站的详情页, 其余站照常搜索与互相核对 (`aggregate/pinned.py`, 表 `pinned_source_urls`) | 上游 PR #578 (未合入): 网址刮削只抓该网址所属的一个站, 番号取页面上的 | [crawlers.md](crawlers.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 
