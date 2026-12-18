@@ -2236,9 +2236,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         continue
 
                     # 放错库的影片去纠错库, 不再套本库的系列文件夹校验 (它按本库的布局判断).
-                    is_misplaced = misfit_target is not None and is_misfit(
-                        library.series_kind, metadata.series, file_path, library_root
-                    )
+                    is_misplaced = misfit_target is not None and is_misfit(library.series_kind, metadata.series)
                     dest_library = misfit_target if is_misplaced else organize_target
 
                     if (

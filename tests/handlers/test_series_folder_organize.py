@@ -11,6 +11,7 @@ from amane.db.models import MediaFile, MediaFileStatus, SeriesFolderResolution, 
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.media import ResourceStore
 from amane.observability.models import OrganizeConflictReason
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -39,7 +40,7 @@ async def _setup(
     video = root / folder / NUMBER / f"{NUMBER}.mp4"
     video.parent.mkdir(parents=True)
     video.write_bytes(b"v")
-    lib = await repo.create_library(name="t", path=str(root), write_nfo=write_nfo)
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(root), write_nfo=write_nfo)
     metadata = await repo.upsert_metadata(
         number=NUMBER, series=series, studio=studio, publisher=publisher, poster_urls=poster_urls or []
     )
@@ -191,7 +192,7 @@ async def test_not_series_layout_organizes(repo: Repository, resource_store: Res
     root.mkdir()
     video = root / f"{NUMBER}.mp4"
     video.write_bytes(b"v")
-    lib = await repo.create_library(name="t", path=str(root), write_nfo=False)
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(root), write_nfo=False)
     meta = await repo.upsert_metadata(number=NUMBER, series="新系列")
     assert lib.id is not None and meta.id is not None
     media = await repo.create_media_file(

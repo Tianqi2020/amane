@@ -44,6 +44,7 @@ from amane.library import InventoryStore
 from amane.observability.models import OrganizeConflictReason
 from amane.scheduler.service import WatcherService
 from tests.handlers.test_scrape_chain import FakeCrawler
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 from tests.schema_template import copy_schema
 
 if TYPE_CHECKING:
@@ -151,7 +152,9 @@ async def _dur(repo: Repository, media_id: int):
 async def _three_parts(repo: Repository, root: Path, **library: object) -> tuple[int, int, list[int]]:
     """标称 120 分、三段各 30 分的影片 (文件都在磁盘上): 片长不符, 审核挂在 cd1 上."""
     root.mkdir(parents=True, exist_ok=True)
-    lib = await repo.create_library(name="t", path=str(root), write_nfo=False, **library)  # type: ignore[arg-type]
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(root), write_nfo=False, **library
+    )  # type: ignore[arg-type]
     meta = await repo.upsert_metadata(number="MMM-001", runtime=120)
     assert lib.id is not None and meta.id is not None
     ids = []
@@ -265,7 +268,9 @@ async def test_organize_skips_affected_files_when_recheck_fails(
 async def _half_scraped(repo: Repository, root: Path, runtime: int) -> tuple[int, int, int]:
     """cd1 已刮削挂上影片, cd2 还没刮削 (没挂影片); 各 30 分."""
     root.mkdir(parents=True, exist_ok=True)
-    lib = await repo.create_library(name="t", path=str(root), write_nfo=False, auto_organize=True)
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(root), write_nfo=False, auto_organize=True
+    )
     meta = await repo.upsert_metadata(number="SSS-001", title="T", runtime=runtime)
     assert lib.id is not None and meta.id is not None
     ids = []
@@ -349,7 +354,7 @@ async def test_last_part_scraped_with_mismatch_holds_whole_copy(repo: Repository
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_renumber_rescrape_rechecks_previous_film(repo: Repository, tmp_path: Path) -> None:
-    lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False)
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), write_nfo=False)
     old = await repo.upsert_metadata(number="RRR-001", title="T", runtime=60)
     assert lib.id is not None and old.id is not None
     ids = []
@@ -379,7 +384,9 @@ async def test_renumber_rescrape_rechecks_previous_film(repo: Repository, tmp_pa
 @pytest.mark.asyncio(loop_scope="function")
 async def test_review_records_task_group_and_confirm_returns_to_it(repo: Repository, tmp_path: Path) -> None:
     """任务里新建的片长审核记下所在的请求分组; 补排的整理是自动整理 (skip_organized) 并回到那一组."""
-    lib = await repo.create_library(name="t", path=str(tmp_path), auto_organize=True)
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), auto_organize=True
+    )
     meta = await repo.upsert_metadata(number="GGG-001", runtime=120)
     assert lib.id is not None and meta.id is not None
     media = await repo.create_media_file(
@@ -407,7 +414,9 @@ async def test_review_records_task_group_and_confirm_returns_to_it(repo: Reposit
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unjudgeable_keeps_pending_and_ambiguous_alike(repo: Repository, tmp_path: Path) -> None:
     """任一段时长缺失 (不判) 与相符分开: 待审不撤、不补排."""
-    lib = await repo.create_library(name="t", path=str(tmp_path), auto_organize=True)
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), auto_organize=True
+    )
     meta = await repo.upsert_metadata(number="UUU-001", runtime=120)
     assert lib.id is not None and meta.id is not None
     ids = []
@@ -434,7 +443,9 @@ async def test_unjudgeable_keeps_pending_and_ambiguous_alike(repo: Repository, t
 async def test_failed_requeue_after_withdraw_is_logged_not_raised(
     repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lib = await repo.create_library(name="t", path=str(tmp_path), auto_organize=True)
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), auto_organize=True
+    )
     meta = await repo.upsert_metadata(number="WWW-001", runtime=100)
     assert lib.id is not None and meta.id is not None
     media = await repo.create_media_file(
@@ -462,7 +473,7 @@ async def test_refresh_video_info_survives_duration_check_error(
 ) -> None:
     from amane.parsing import VideoSize
 
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     meta = await repo.upsert_metadata(number="VVV-001", runtime=100)
     assert lib.id is not None and meta.id is not None
     media = await repo.create_media_file(

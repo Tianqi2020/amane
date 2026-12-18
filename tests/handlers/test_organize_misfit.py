@@ -181,7 +181,8 @@ async def test_single_library_sorts_into_staging_libraries(env: _Env) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_series_library_direction_and_custom_folder_exemption(env: _Env) -> None:
+async def test_series_library_direction_and_custom_folder_singles(env: _Env) -> None:
+    """系列库里的单集片 (含 (自定义) 文件夹里的, 用户 12-18 定按单集片处理) 都进「纠错到」库."""
     await env.build(kind=LibrarySeriesKind.SERIES, organize_to_done=False, src_template=SERIES_TEMPLATE)
     # 系列库的纠错库收单集片, 按单集布局 (原先这里沿用系列布局, 单集片落进了 Unknown 文件夹).
     async with env.repo._write_session() as session:
@@ -197,19 +198,21 @@ async def test_series_library_direction_and_custom_folder_exemption(env: _Env) -
 
     result = await env.organize()
 
-    assert (result.misfit, result.conflicted) == (1, 0)
+    assert (result.misfit, result.failed, result.conflicted) == (3, 0, 0)
     assert (env.pending_root / "N-001" / "N-001.mp4").exists()
+    assert (env.pending_root / "N-002" / "N-002.mp4").exists()
+    assert (env.pending_root / "N-004" / "N-004.mp4").exists()
     assert not (env.pending_root / "Unknown").exists() and not (env.src_root / "Unknown").exists()
     # 系列库的放错片 (单集片) 进「纠错到」库.
-    row = await env.repo.get_media_file(single_id)
-    assert row is not None and row.library_id == env.pending_id
-    for media_id in (series_id, exempt_id, full_width_id):
-        kept = await env.repo.get_media_file(media_id)
-        assert kept is not None and kept.library_id == env.src_id
+    for media_id in (single_id, exempt_id, full_width_id):
+        row = await env.repo.get_media_file(media_id)
+        assert row is not None and row.library_id == env.pending_id
+    kept = await env.repo.get_media_file(series_id)
+    assert kept is not None and kept.library_id == env.src_id
     # 没设「整理到」: 工作文件写在本库根.
     assert not (env.done_root / WORK_LOG_FILENAME).exists()
     rows = env.records(env.src_root)
-    assert [r["结果"] for r in rows].count("纠错移出") == 1 and (env.src_root / WORK_PROGRESS_FILENAME).exists()
+    assert [r["结果"] for r in rows].count("纠错移出") == 3 and (env.src_root / WORK_PROGRESS_FILENAME).exists()
 
 
 @pytest.mark.asyncio(loop_scope="function")
