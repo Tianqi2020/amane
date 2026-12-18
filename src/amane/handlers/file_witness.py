@@ -19,6 +19,7 @@ from ..aggregate.identity import (
     compare_views,
     witness_view,
 )
+from ..aggregate.product_pick import PickSettings, ProductClues, folder_names
 from ..aggregate.reconcile import NFO_NEVER_FIELDS
 from ..aggregate.stale import current_sources, released_dims
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
@@ -121,6 +122,7 @@ async def build_file_witness(
     duration_minutes: float,
     tag_rules: Sequence[Any] = (),
     allow_disk: bool = True,
+    pick: PickSettings | None = None,
 ) -> FileWitness | None:
     """从库里构建用户文件的证据; 不依赖载荷带不带文件 (按条目重刮时 ``bound`` 是条目已绑定的文件). 没有可比的值时 None.
 
@@ -168,8 +170,14 @@ async def build_file_witness(
     released = _released_sites(prior)
     if view is None and duration is None and not released:
         return None  # 既没有可比的值、也没有文件时长、也没有放行记录: 没有证据
+    clues = ProductClues(
+        folders=folder_names(bound.path, number, levels=1) if bound is not None else (),
+        nfo_cid=(nfo.source_url or None) if nfo is not None else None,
+        settings=pick or PickSettings(),
+    )
     return FileWitness(
         view=view,
+        clues=clues,
         user=user,
         user_view=user_view,
         original_view=original_view,
@@ -177,6 +185,15 @@ async def build_file_witness(
         user_note=note,
         file_duration=duration,
         nfo=nfo,
+    )
+
+
+def pick_settings_of(scraping: Any) -> PickSettings:
+    """同号撞片选边的阈值 (``scraping.product_pick_*`` 设置)."""
+    return PickSettings(
+        runtime_margin_minutes=scraping.product_pick_runtime_margin_minutes,
+        min_votes=scraping.product_pick_min_votes,
+        folder_min_ratio=scraping.product_pick_folder_min_ratio,
     )
 
 
