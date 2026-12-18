@@ -50,10 +50,10 @@ class TestDefaults:
 
     @pytest.mark.parametrize("site", WAYBACK)
     def test_existing_entry_missing_the_new_keys_is_filled_but_use_proxy_is_not_flipped(self, site: str) -> None:
-        """已有条目缺的 proxy_exits / rate_limit_scope 按站点默认补; 缺的 use_proxy 仍是类默认 (True), 不被带成 False."""
+        """已有条目缺的 proxy_exits / rate_limit_scope / 限速按站点默认补; 缺的 use_proxy 仍是类默认 (True), 不被带成 False."""
         cfg = _hot({"scraping": {"site_config": {site: {"jitter_seconds": 3}}}}).scraping.site_config[site]
         assert cfg.proxy_exits == ["direct", "@pool"] and cfg.rate_limit_scope == "exit"
-        assert cfg.use_proxy is True and cfg.rate_limit == 2 and cfg.jitter_seconds == 3
+        assert cfg.use_proxy is True and cfg.rate_limit == 0.25 and cfg.jitter_seconds == 3
 
     @pytest.mark.parametrize("site", WAYBACK)
     def test_explicit_empty_list_and_site_scope_survive_save_and_reload(self, tmp_path: Any, site: str) -> None:
