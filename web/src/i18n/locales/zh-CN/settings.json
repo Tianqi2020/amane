@@ -34,7 +34,8 @@
     "javlibrary_sync": "JavLibrary 同步",
     "forum": "论坛下载",
     "ui": "显示的功能",
-    "reviews": "审核重审"
+    "reviews": "审核重审",
+    "release_versions": "影片版本"
   },
   "layout": {
     "groups": {
@@ -102,7 +103,8 @@
     "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理",
     "performer_flag": "标记可能含变性人、伪娘或女装男性演员的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示",
     "javlibrary_sync": "把片库里有的片在 JavLibrary 账号上标成「已拥有」「看过了」(弃置的片只留「已拥有」), 并把「我想要」清单存下来. 写入经过滤服务一部一部做, 每部间隔 15~30 秒, 与刮削共用站点的请求预算. 默认关闭: 写接口的参数还需要实测核对",
-    "forum": "到论坛 (x1080x / x999x) 按番号搜帖, 下载帖子的第一个附件 (几 KB 的压缩包), 抽出里面的下载链接放进「链接清单」页. 只用你自己的账号, 请求节奏慢 (两次请求之间随机等 15~30 秒), 每个板块每天最多自动下载 55 次 (站方的次数, 北京时间 0 点重置). 默认关闭. 不下载影片本身, 也不自动打开或提交任何链接"
+    "forum": "到论坛 (x1080x / x999x) 按番号搜帖, 下载帖子的第一个附件 (几 KB 的压缩包), 抽出里面的下载链接放进「链接清单」页. 只用你自己的账号, 请求节奏慢 (两次请求之间随机等 15~30 秒), 每个板块每天最多自动下载 55 次 (站方的次数, 北京时间 0 点重置). 默认关闭. 不下载影片本身, 也不自动打开或提交任何链接",
+    "release_versions": "影片详情里显示这部片是哪个版本 (DMM 数字版、DVD、蓝光、MGSTAGE 特典版、DOD 等), 可以手动改. 只在程序内部用, 不写进 NFO. 自动识别: 先看文件实测片长与哪些来源的商品对得上, 再按下面的顺序找第一个条件都满足的版本; 片长相同分不出的列为「也可能是」. 三个条件都留空的版本 (如 DOD) 片长与普通版相同, 只能在影片详情里手动选. 手动选了有对应商品的版本时, 片长改用那件商品的片长并锁定"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -3140,6 +3142,110 @@
       "rejudge_frozen_scope": {
         "label": "重审冻结预估范围",
         "description": "重审按预估时判过的行执行, 预估之后新出现的行不让整批作废、变动的行只跳过它自己 (结果里列出); 关闭则整批核对, 有变动就要重新预估"
+      }
+    },
+    "release_versions": {
+      "categories": {
+        "label": "版本登记表",
+        "description": "按顺序匹配, 排在前面的先认. 新版本加在这里即可在影片详情里选",
+        "$": {
+          "name": {
+            "label": "名称",
+            "description": "影片详情页显示与手动选择用, 不能重名"
+          },
+          "sites": {
+            "label": "来源站",
+            "description": "商品来自这些站才算; 留空 = 不限站",
+            "$": {
+              "options": {
+                "airav": "airav",
+                "aurora": "aurora",
+                "avbase": "avbase",
+                "avsox": "avsox",
+                "c0930": "c0930",
+                "dahlia": "dahlia",
+                "deeps": "deeps",
+                "dmm": "dmm",
+                "faleno": "faleno",
+                "fc2": "fc2",
+                "fc2club": "fc2club",
+                "fc2ppvdb": "fc2ppvdb",
+                "freejavbt": "freejavbt",
+                "getchu": "getchu",
+                "gfriends": "gfriends",
+                "giga": "giga",
+                "gloryquest": "gloryquest",
+                "h0930": "h0930",
+                "h4610": "h4610",
+                "iqqtv": "iqqtv",
+                "jav321": "jav321",
+                "javbus": "javbus",
+                "javdatabase": "JAV Database",
+                "javdb": "javdb",
+                "javlibrary": "javlibrary",
+                "javtrailers": "JavTrailers",
+                "kin8": "kin8",
+                "local_nfo": "旧 NFO",
+                "mgstage": "mgstage",
+                "minnano": "minnano",
+                "mousouzoku": "mousouzoku",
+                "official": "official",
+                "prestige": "prestige",
+                "r18dev": "r18dev",
+                "sougouwiki": "sougouwiki",
+                "theporndb": "theporndb",
+                "waap": "waap",
+                "wayback_dmm": "存档：DMM",
+                "wayback_mgstage": "存档：MGS",
+                "wayback_official": "存档：官网",
+                "avwiki": "AV-wiki",
+                "avwiki_perfect": "AV女優パーフェクトWiki",
+                "sougouwiki_film": "wiki：素人系総合",
+                "surugaya": "駿河屋",
+                "minnano_film": "みんなのAV：作品",
+                "wikipedia": "wikipedia",
+                "xcity": "xcity",
+                "1pondo": "1pondo",
+                "caribbeancom": "caribbeancom",
+                "10musume": "10musume",
+                "pacopacomama": "pacopacomama",
+                "muramura": "muramura",
+                "nagae": "nagae",
+                "heyzo": "heyzo",
+                "hmv": "hmv",
+                "javstash": "javstash",
+                "stashdb": "stashdb"
+              }
+            }
+          },
+          "services": {
+            "label": "柜台",
+            "description": "DMM 一系的商品在哪个柜台卖; 留空 = 不限",
+            "$": {
+              "options": {
+                "digital": "配信",
+                "mono": "通販 (DVD / 蓝光)",
+                "rental": "租赁"
+              }
+            }
+          },
+          "kinds": {
+            "label": "版次",
+            "description": "商品是哪一版; 留空 = 不限",
+            "$": {
+              "options": {
+                "standard": "普通版",
+                "packaging": "包装版",
+                "special": "特典版",
+                "split": "分割版",
+                "remaster": "重制版",
+                "reissue": "再版",
+                "bluray": "蓝光版",
+                "rental": "租赁版"
+              }
+            }
+          }
+        }
       }
     }
   },

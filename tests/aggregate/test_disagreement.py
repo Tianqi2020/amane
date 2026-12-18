@@ -5,7 +5,7 @@ from collections import defaultdict
 import pytest
 
 from amane.aggregate import aggregate
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from tests.aggregate.test_engine import MockCrawler
 
 N = "STARS-710"
@@ -119,3 +119,39 @@ async def test_excluded_site_does_not_vote() -> None:
     result = await _run(data, ["dmm", "r18dev", "mgstage", "javbus", "javlibrary"])
     assert {i["site"] for i in result.excluded_sources} == {"javbus", "javlibrary"}
     assert result.field_disagreements == []
+
+
+def _mgs_edition(mgs_runtime: int, mgs_title: str) -> dict[str, MediaMetadata]:
+    """MGS 版比别家长 (加了おまけ映像), 其余四站是普通版 135 分."""
+    return {
+        "mgstage": _site(runtime=mgs_runtime, title=mgs_title),
+        "dmm": _site(),
+        "r18dev": _site(),
+        "javlibrary": _site(studio="SOD Create"),
+        "official": _site(studio="SOD"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("mgs_runtime", "mgs_title", "file_minutes", "source", "runtime_disagrees"),
+    [
+        # 文件就是 MGS 版: 取值与文件贴合, 普通版的 135 不算多数
+        (150, TITLE + "【MGSだけのおまけ映像付き+15分】", 150.2, "mgstage", False),
+        # MGS 版没有加长标记, 靠文件片长认出: 同样不记
+        (150, TITLE, 150.0, "mgstage", False),
+        # 文件时长未知, MGS 标题带加长标记: 按普通版取, 与普通版一致
+        (150, TITLE + "【MGSだけのおまけ映像付き+15分】", None, "dmm", False),
+        # 文件时长未知、标题也没有版次标记, 只差 5 分: 判不出版次, 照旧记录
+        (140, TITLE, None, "mgstage", True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_runtime_is_compared_within_the_same_edition(
+    mgs_runtime: int, mgs_title: str, file_minutes: float | None, source: str, runtime_disagrees: bool
+) -> None:
+    crawlers = {site: MockCrawler(meta) for site, meta in _mgs_edition(mgs_runtime, mgs_title).items()}
+    order = ["mgstage", "dmm", "r18dev", "javlibrary", "official"]
+    query = SearchQuery(N, file_duration=FileDuration(file_minutes * 60, 10, 5) if file_minutes is not None else None)
+    result = await aggregate(query, crawlers, defaultdict(lambda: list(order)))
+    assert result.field_sources["runtime"] == source
+    assert ("runtime" in [d["field"] for d in result.field_disagreements]) is runtime_disagrees

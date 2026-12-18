@@ -8,12 +8,19 @@ DMM 通贩给同一部片另开商品, 内容与基础番号相同, 只是包装
 与特典版 (``v`` / ``ex`` / ``sp`` 后缀: 内容不同的另一个商品, 见 ``docs/dev/fork-special-edition.md``) 分开: 这里一条也不碰那些后缀.
 判定要有旁证才归并, 不误伤真正不同的作品: 基础番号也在同一清单里, 或标题带这类形态的标记
 (``（BOD）`` ``（DOD）`` ``（ブルーレイディスク）`` ``【数量限定】`` ``【FANZA限定】``); 都没有时保留为独立作品.
+
+前缀与后缀不按固定表认 (``FTKTABW`` ``ZTKTABW`` ``D1GVH`` ``NHDTB-736TK1`` ``HODV-21880A`` 这类写法每个片商都不同): 番号数字相同、
+字母段以清单里另一部作品的字母段结尾 (或字母段相同而多出后缀), 并且标题相同, 或去掉【】与括号后以那部作品的标题开头且带形态标记,
+就是那部作品的其它形态 (``_affix_base``). 标题带【数量限定】【FANZA限定】的作品在 DMM 一律是附赠实物的限定版商品, 基础番号不在清单里也归并.
+重制 / 再版标记 (リマスター、アウトレット、プレイバック、再販) 的作品不在这里归并, 由 ``series_kinds`` 判为重发.
 """
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from .editions import SPECIAL_SUFFIXES, special_title
 from .work_number import canonical_number, limited_edition_numbers
 
 #: 前缀 tk / dk / k9 只在去掉后厂牌至少两个字母时才当前缀 (``TKI-005`` 的厂牌是 TKI, 不是 TK + I).
@@ -30,7 +37,19 @@ _NUMBER = re.compile(
     r"^(?P<pre>(?:TK|DK|K9)(?=[A-Z][A-Z\d]*?[A-Z]-?\d))?(?P<label>[A-Z][A-Z\d]*?)-?(?P<digits>\d{2,5})-?(?P<suf>EC|BOD|DOD|TA|TK[A-Z])?$"
 )
 
+_LIMITED_PREFIXES = ("tk", "dk", "k9")
 _TITLE_MARKERS = ("（BOD）", "（DOD）", "（ブルーレイディスク）", "【数量限定】", "【FANZA限定】", "(BOD)", "(DOD)")
+#: 番号写法拆分: 字母段 (可含数字: ``D1GVH`` ``K9PRED`` ``T38``) + 数字 + 可选后缀 (字母开头: ``TK1`` ``DL`` ``A`` ``EC``).
+_AFFIX_NUMBER = re.compile(r"^(?P<label>[A-Z][A-Z\d]*?)-?(?P<digits>\d{2,6})(?:-?(?P<suf>[A-Z][A-Z\d]*))?$")
+_LIMITED_MARK = re.compile(r"【(?:FANZA|DMM)限定】|【数量限定】")
+_BLURAY_MARK = re.compile(r"[（(](?:ブルーレイディスク|BOD|(?:Ultra\s*HD\s*)?Blu-?ray(?:\s*Disc)?)[）)]", re.IGNORECASE)
+_DOD_MARK = re.compile(r"[（(]DOD[）)]", re.IGNORECASE)
+_VERTICAL_MARK = re.compile(r"【スマホ推奨】|縦型")
+_REISSUE_MARK = re.compile(r"リマスター|【[^】]*(?:アウトレット|プレイバック|再販)[^】]*】")
+"""重制 / 再版: 不是这里的「其它形态」, 交给 ``series_kinds`` 判重发."""
+_BRACKETED = re.compile(r"【[^】]*】|［[^］]*］|\[[^\]]*\]|[（(][^）)]*[）)]")
+_MIN_TITLE_KEY = 6
+"""标题比对键短于这个字数不比: 太短的标题在系列里很容易撞上."""
 
 FORM_BLURAY = "bluray"
 FORM_DOD = "dod"
@@ -38,14 +57,29 @@ FORM_EC = "ec"
 FORM_LIMITED = "limited"
 FORM_BONUS = "bonus"
 FORM_RENTAL = "rental"
+FORM_VERTICAL = "vertical"
+"""竖屏版 (【スマホ推奨】): 同一部片另剪的竖屏商品."""
+FORM_OTHER = "other"
+"""番号与标题都对得上基础作品、但标题没有形态标记的商品."""
+FORM_LABELS = {
+    FORM_BLURAY: "蓝光版",
+    FORM_DOD: "DOD",
+    FORM_EC: "限定套装",
+    FORM_LIMITED: "限定版",
+    FORM_BONUS: "附赠品",
+    FORM_RENTAL: "租赁版",
+    FORM_VERTICAL: "竖屏版",
+    FORM_OTHER: "其它形态",
+}
+"""形态的中文名 (种类判定的理由里用)."""
 _SUFFIX_FORMS = {"bod": FORM_BLURAY, "dod": FORM_DOD, "ec": FORM_EC}
 
 
 @dataclass(frozen=True)
 class Edition:
-    """某条清单作品是 ``base`` (规范番号) 的其它发行形态 ``form``."""
+    """某条清单作品是 ``base`` (规范番号) 的其它发行形态 ``form``; 只凭【数量限定】一类标记归并、又拆不出基础番号时 ``base`` 为空."""
 
-    base: str
+    base: str | None
     form: str
 
 
@@ -89,12 +123,86 @@ def _rental_base(row: CatalogEntry) -> str | None:
     return f"{rental['label'].upper()}-{int(rental['digits']):03d}" if rental is not None else None
 
 
+def title_key(title: str | None) -> str:
+    """标题比对键: NFKC, 去掉【】［］[]（）() 括起的部分, 只留字母与数字, 统一大小写."""
+    text = _BRACKETED.sub("", unicodedata.normalize("NFKC", title or ""))
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] in "LN").casefold()
+
+
+def _affix_parts(row: CatalogEntry) -> tuple[str, int, str] | None:
+    """-> (字母段, 数字, 后缀), 都是大写; 番号拆不出时用去掉门店码的 content_id."""
+    for raw in (row.number, _STORE.sub("", (row.content_id or "").strip().lower())):
+        match = _AFFIX_NUMBER.match(raw.strip().upper().replace("_", "-"))
+        if match is not None:
+            return match["label"], int(match["digits"]), match["suf"] or ""
+    return None
+
+
+def _marker_form(title: str) -> str | None:
+    """标题里的形态标记 -> 形态; 没有标记返回 ``None``."""
+    text = unicodedata.normalize("NFKC", title)
+    if _BLURAY_MARK.search(text):
+        return FORM_BLURAY
+    if _DOD_MARK.search(text):
+        return FORM_DOD
+    if _VERTICAL_MARK.search(text):
+        return FORM_VERTICAL
+    if _LIMITED_MARK.search(text):
+        return FORM_LIMITED
+    return None
+
+
+def _affix_base(row: CatalogEntry, plain: dict[int, list[tuple[str, CatalogEntry]]]) -> tuple[str, str] | None:
+    """清单里本作品的基础作品 -> (基础规范番号, 形态); 没有返回 ``None``.
+
+    基础作品: 数字相同、没有后缀, 本作品的字母段以它的字母段结尾 (多出前缀) 或与它相同而多出后缀; 多个时取字母段最短的.
+    标题要么比对键相同 (不短于 ``_MIN_TITLE_KEY``), 要么以基础作品的比对键开头且本作品带形态标记 (赠品说明接在标题后面).
+    """
+    parts = _affix_parts(row)
+    if parts is None:
+        return None
+    label, digits, suffix = parts
+    if suffix.lower() in SPECIAL_SUFFIXES or special_title(row.title):
+        return None  # 特典版: 内容不同的另一个商品, 归特典版规则
+    bases = [
+        (base_label, base)
+        for base_label, base in plain.get(digits, [])
+        if base is not row and label.endswith(base_label) and (len(label) > len(base_label) or suffix)
+    ]
+    if not bases:
+        return None
+    base_label, base = min(bases, key=lambda item: len(item[0]))
+    mine, theirs = title_key(row.title), title_key(base.title)
+    form = _marker_form(row.title or "")
+    if len(theirs) < _MIN_TITLE_KEY or not (mine == theirs or (form is not None and mine.startswith(theirs))):
+        return None
+    prefix = label[: len(label) - len(base_label)].lower()
+    form = form or _form(prefix if prefix in _LIMITED_PREFIXES else "", suffix.lower()) or None
+    if form is None and not suffix:
+        form = FORM_OTHER
+    if form is None:
+        return None  # 只多一个不认识的后缀 (``A`` / ``B``) 又没有形态标记: 可能是分割的一部, 不当其它形态
+    return f"{base_label}-{digits:03d}", form
+
+
+def _known_label_base(label: str, digits: int, labels: set[str]) -> str | None:
+    """字母段多出前缀、基础作品又不在清单里时: 取清单里出现过的、本字母段以它结尾的最短字母段 (``FTKTABW`` 对 ``ABW``)."""
+    tails = [known for known in labels if len(known) >= 2 and len(known) < len(label) and label.endswith(known)]
+    return f"{min(tails, key=len)}-{digits:03d}" if tails else None
+
+
 def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
     """同一清单的作品 -> {规范番号: Edition}; 不是其它形态的作品不在结果里. 清单要整批传 (基础番号在不在是旁证)."""
     rows = list(entries)
     canon = {canonical_number(row.number) for row in rows}
     out: dict[str, Edition] = {}
     rentals = {canonical_number(row.number): _rental_base(row) for row in rows if _rental_base(row) is not None}
+    plain: dict[int, list[tuple[str, CatalogEntry]]] = {}
+    for row in rows:
+        parts = _affix_parts(row)
+        if parts is not None and not parts[2]:
+            plain.setdefault(parts[1], []).append((parts[0], row))
+    labels = {label for group in plain.values() for label, _ in group}
     for row in rows:
         number = canonical_number(row.number)
         base = rentals.get(number)
@@ -111,8 +219,17 @@ def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
             if base != number and (base in canon or same_title_base):
                 out[number] = Edition(base=base, form=FORM_RENTAL)
             continue
+        if _REISSUE_MARK.search(unicodedata.normalize("NFKC", row.title or "")):
+            continue
+        affix = _affix_base(row, plain)
+        if affix is not None:
+            out[number] = Edition(base=affix[0], form=affix[1])
+            continue
         parts = _split(row)
         if parts is None:
+            limited = _limited_without_base(row, labels)
+            if limited is not None:
+                out[number] = limited
             continue
         prefix, label, digits, suffix, _src = parts
         base = f"{label.upper()}-{int(digits):03d}"
@@ -121,15 +238,35 @@ def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
         form = _form(prefix, suffix)
         has_marker = any(marker in (row.title or "") for marker in _TITLE_MARKERS)
         if form and (base in canon or has_marker):
+            if prefix and base not in canon:
+                # 前缀拆法只认 tk / dk / k9 开头, ``tktabw`` 会拆成 tk + TABW; 清单里有更短的已知字母段时以它为准.
+                base = _known_label_base((prefix + label).upper(), int(digits), labels) or base
             out[canonical_number(row.number)] = Edition(base=base, form=form)
+        elif (limited := _limited_without_base(row, labels)) is not None:
+            out[canonical_number(row.number)] = limited
     return out
+
+
+def _limited_without_base(row: CatalogEntry, labels: set[str]) -> Edition | None:
+    """标题带【数量限定】【FANZA限定】、基础作品不在清单里: 照样是限定版. 有后缀时基础番号去掉后缀; 只有前缀时用清单里出现过的字母段."""
+    if not _LIMITED_MARK.search(unicodedata.normalize("NFKC", row.title or "")):
+        return None
+    parts = _affix_parts(row)
+    if parts is None:
+        return Edition(base=None, form=FORM_LIMITED)
+    label, digits, suffix = parts
+    base = f"{label}-{digits:03d}" if suffix else _known_label_base(label, digits, labels)
+    if base == canonical_number(row.number):
+        base = None
+    return Edition(base=base, form=FORM_LIMITED)
 
 
 def editions_of(found: Mapping[str, Edition]) -> dict[str, list[tuple[str, Edition]]]:
     """反查: 基础番号 -> [(其它形态的规范番号, Edition)]."""
     grouped: dict[str, list[tuple[str, Edition]]] = {}
     for number, edition in sorted(found.items()):
-        grouped.setdefault(edition.base, []).append((number, edition))
+        if edition.base is not None:
+            grouped.setdefault(edition.base, []).append((number, edition))
     return grouped
 
 

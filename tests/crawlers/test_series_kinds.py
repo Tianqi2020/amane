@@ -341,3 +341,41 @@ def test_d_label_short_title_needs_identical_raw_title_and_no_empty_titles() -> 
 def test_d_label_mask_symbols_are_normalised() -> None:
     rows = [_e("MIGD-100", "奴●隷", "2018-01-01"), _e("MIG-100", "奴○隷", "2019-01-01")]
     assert list(classify_kinds(rows, "").verdicts) == ["MIG-100"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "number", "origin"),
+    [
+        # 4K リマスター: 番号多出前缀、同号同标题的作品是原片
+        (
+            [
+                KindEntry("ABW-294", "118abw294", "作品名の例です。長めの題名の作品", "2015-01-01", None, ()),
+                KindEntry(
+                    "KABW-294", "kabw294", "作品名の例です。長めの題名の作品【4Kリマスター】", "2024-01-01", None, ()
+                ),
+            ],
+            "KABW-294",
+            "ABW-294",
+        ),
+        # 【…アウトレット…】【プレイバック】一类的再版: 清单里更早的同标题作品是原片
+        (
+            [
+                _e("AAA-001", "作品名の例です。長めの題名の作品", "2015-01-01"),
+                _e("PBA-002", "【プレイバック】作品名の例です。長めの題名の作品", "2023-01-01"),
+            ],
+            "PBA-002",
+            "AAA-001",
+        ),
+        # 再版标记但找不到原片: 仍是重发, 原片空着
+        ([_e("OUT-001", "【アウトレット】誰とも重ならない作品名です", "2023-01-01")], "OUT-001", None),
+    ],
+)
+def test_marked_reissue_variants(rows: list[KindEntry], number: str, origin: str | None) -> None:
+    verdict = classify_kinds(rows, "").verdicts[number]
+    assert (verdict.kind, verdict.of) == (SeriesWorkKind.REISSUE, origin)
+
+
+def test_reissue_marker_inside_unrelated_brackets_is_ignored() -> None:
+    """「再販」等词不在【】里时只是标题内容."""
+    out = classify_kinds([_e("ABC-001", "再販売の店で出会った女の子の作品名", "2020-01-01")], "")
+    assert "ABC-001" not in out.verdicts

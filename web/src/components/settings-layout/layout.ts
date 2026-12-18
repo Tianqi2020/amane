@@ -253,7 +253,11 @@ export const SETTINGS_LAYOUT = [
     pages: [
       {
         id: "library_view",
-        blocks: [{ section: "completeness" }, { section: "feature_tags" }],
+        blocks: [
+          { section: "completeness" },
+          { section: "feature_tags" },
+          { section: "release_versions" }, // (fork) 影片版本登记表
+        ],
       },
       {
         id: "forum", // (fork) 论坛下载 (x1080x / x999x)
