@@ -49,6 +49,8 @@ compose.yaml
 docs
 tests
 scripts
+# (fork) Dockerfile 的 openapi 阶段用它导出 schema
+!scripts/export_openapi.py
 resources
 openapi.json
 **/.npm
