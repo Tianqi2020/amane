@@ -231,6 +231,20 @@ def _same_film(digital: MediaMetadata, mono: MediaMetadata) -> bool:
     return ratio >= 0.3 and bool(studio) and studio == _norm_text(mono.studio)
 
 
+def _is_reissue_page(url: str, page: MediaMetadata) -> bool:
+    """这一页是廉价再发版: 标题带再发标记 (「【アウトレット】」「廉価版」…), 或编号本身不带后缀而封面图在带再版后缀的目录下 (``7gvg450`` 的图在 ``7gvg450so``)."""
+    if marker_kind(page.title) is EditionKind.REISSUE:
+        return True
+    cid = DmmCrawler._url_content_id(url)
+    if cid is None:
+        return False
+    if is_reissue_cid(cid):
+        return True
+    return any(
+        (image := image_cid(t)) is not None and image != cid and is_reissue_cid(image) for t in page.thumb_urls[:2]
+    )
+
+
 def _dedupe(urls: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(urls))
 
@@ -407,6 +421,7 @@ class DmmCrawler(Crawler):
         exact_ids = self._exact_ids(query.number)
         # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
         cache: dict[str, MediaMetadata | None] = {}
+        urls = await self._regular_before_reissue(urls, exact_ids, options, cache)
         # (fork) 库里已核实的商品编号在候选里: 它就是主来源, 先于 hint / 片长挑页 (版次重选 ``resolve_edition`` 照旧)
         pinned = self._pinned_url(urls, query)
         if pinned is not None:
@@ -826,6 +841,48 @@ class DmmCrawler(Crawler):
         detail = str(error) if error is not None else ""
         self.logger.warning(message, url=url, error=detail)
         current().warning(f"dmm: {message}", url=url, error=detail)
+
+    async def _regular_before_reissue(
+        self,
+        urls: list[str],
+        exact_ids: frozenset[str],
+        options: FetchOptions | None,
+        cache: dict[str, MediaMetadata | None],
+    ) -> list[str]:
+        """同号的通販页有两个以上时, 廉价再发版 (标题带「アウトレット」等, 或封面图在 ``…so`` 目录下) 排到同一部片的普通页后面.
+
+        两个商品 (``13gvg450`` 与 ``7gvg450``) 的编号去掉前缀数字后都与番号相等, 原来的选择键分不出, 靠网址字典序碰巧取了廉价版
+        (封面上带「特別価格」价格贴纸). 只在同柜台有多个精确同号候选时才多抓页 (抓过的页复用 ``cache``); 页抓不到就保持原顺序.
+        """
+        same = [
+            u
+            for u in urls[:_DURATION_PROBE_LIMIT]
+            if _parse_category(u) is Category.MONO
+            and (cid := self._url_content_id(u)) is not None
+            and _same_number_cid(cid, exact_ids)
+            and _format_edition(u) is None
+        ]
+        if len(same) < 2:
+            return urls
+        pages: dict[str, MediaMetadata] = {}
+        for url in same:
+            try:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.warning("reissue probe page failed, order kept", url=url, error=str(exc))
+                return urls
+            if page is not None:
+                pages[url] = page
+        regular = [u for u in same if u in pages and not _is_reissue_page(u, pages[u])]
+        reissue = [u for u in same if u in pages and _is_reissue_page(u, pages[u])]
+        if not regular or not reissue:
+            return urls
+        # 只把「与某个普通页是同一部片」的廉价版后移 (同号另一部片的页不动)
+        moved = [u for u in reissue if any(_same_film(pages[r], pages[u]) for r in regular)]
+        if not moved:
+            return urls
+        self.logger.info("reissue pages after regular ones", moved=[self._url_content_id(u) for u in moved])
+        return [u for u in urls if u not in moved] + [u for u in urls if u in moved]
 
     def _mono_partner(self, primary: str, urls: Sequence[str], exact_ids: frozenset[str]) -> str | None:
         """主来源之外与检索番号精确同号的通販页; 主来源本身是通販页或不适合合并时没有."""

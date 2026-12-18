@@ -87,6 +87,7 @@ from .actor_merge import (
     MaleDispute,
     MaleScreen,
     _Matcher,
+    costar_is_protected,
     costar_matcher,
     find_extra_costars,
     gender_key,
@@ -3399,6 +3400,17 @@ def _approved_missing(graph: FetchGraph, state: ExecutionState) -> bool:
     )
 
 
+def _costar_protected(state: ExecutionState, extra: ExtraCostar) -> bool:
+    """(fork) 判男的共演候选是不是受保护: 与待审重审共用 ``actor_merge.costar_is_protected`` (取全部快照的演员标记、标签与标题)."""
+    snapshots = [data for data in state.usable.values() if data is not None]
+    return costar_is_protected(
+        {extra.actor.name, *extra.written.values()},
+        state.actor_identity,
+        marks=[m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])],
+        texts=[*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)],
+    )
+
+
 async def _supplement_costars(
     graph: FetchGraph,
     state: ExecutionState,
@@ -3451,7 +3463,11 @@ async def _supplement_costars(
         results = [verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset())) for n in extra.written.values()]
         found = {str(verdict) for verdict, _ in results}
         if str(CostarIdentity.MALE) in found:  # (fork) 别的影片里有男优证据: 男优不收, 也不记待审
-            current().info("costar dropped as male actor", number=state.number, name=extra.actor.name)
+            if not _costar_protected(state, extra):
+                current().info("costar dropped as male actor", number=state.number, name=extra.actor.name)
+                continue
+            # 受保护 (变性者标记 / 名字带 [TS] / 变性题材片): 不删, 转待审, 不自动补进名单
+            state.costars.append(costar_entry(extra, CostarStatus.PENDING, CostarReason.MALE_PROTECTED))
             continue
         identity = (
             CostarIdentity.CONFIRMED

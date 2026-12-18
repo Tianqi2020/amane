@@ -855,6 +855,8 @@ class CostarReason(StrEnum):
     """``ADOPTED`` / ``SOURCE_GONE`` 的原因: 用户在待审里采纳的."""
     IDENTITY_CONFIRMED = "identity_confirmed"
     """``ADOPTED`` 的原因: 只有一个站点组列了, 但演员库里这个人在另一个站的演员页作品列表里有本片 (身份核对 accepted)."""
+    MALE_PROTECTED = "male_protected"
+    """(fork) 别的影片里有男优证据, 但他带变性者标记 (演员库 performer_flag / 名字带 ``[TS]``) 或本片是变性题材: 不当男优去掉, 转待审."""
 
 
 class CostarIdentity(StrEnum):
