@@ -138,7 +138,9 @@ def test_runtime_product(category: str, seconds: float, key: str | None) -> None
 
 
 def test_runtime_product_prefers_the_one_fitting_the_file() -> None:
-    category = ReleaseVersionCategory(name="任意 DMM", sites=[SiteName.DMM, SiteName.WAYBACK_DMM], kinds=[EditionKind.STANDARD])
+    category = ReleaseVersionCategory(
+        name="任意 DMM", sites=[SiteName.DMM, SiteName.WAYBACK_DMM], kinds=[EditionKind.STANDARD]
+    )
     raw = {"dmm": _snap(runtime=118, external_id="abc00123"), "wayback_dmm": _snap(runtime=130, external_id="abc123")}
     result = detect(raw, [category], FileFacts(seconds=130 * 60))
     product = runtime_product(result, category, 130 * 60)

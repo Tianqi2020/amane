@@ -350,7 +350,9 @@ def test_d_label_mask_symbols_are_normalised() -> None:
         (
             [
                 KindEntry("ABW-294", "118abw294", "作品名の例です。長めの題名の作品", "2015-01-01", None, ()),
-                KindEntry("KABW-294", "kabw294", "作品名の例です。長めの題名の作品【4Kリマスター】", "2024-01-01", None, ()),
+                KindEntry(
+                    "KABW-294", "kabw294", "作品名の例です。長めの題名の作品【4Kリマスター】", "2024-01-01", None, ()
+                ),
             ],
             "KABW-294",
             "ABW-294",
