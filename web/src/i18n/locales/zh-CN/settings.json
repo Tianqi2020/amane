@@ -2507,6 +2507,21 @@
           }
         }
       },
+      "birthday_source_tiers": {
+        "label": "生日来源可信度档次",
+        "options": {
+          "official": "官方",
+          "high": "高可信",
+          "low": "低可信"
+        },
+        "$": {
+          "options": {
+            "official": "官方",
+            "high": "高可信",
+            "low": "低可信"
+          }
+        }
+      },
       "image_sites": {
         "label": "头像来源优先级",
         "options": {

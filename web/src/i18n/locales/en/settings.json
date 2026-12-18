@@ -2507,6 +2507,21 @@
           }
         }
       },
+      "birthday_source_tiers": {
+        "label": "Birthday Source Tiers",
+        "options": {
+          "official": "Official",
+          "high": "High trust",
+          "low": "Low trust"
+        },
+        "$": {
+          "options": {
+            "official": "Official",
+            "high": "High trust",
+            "low": "Low trust"
+          }
+        }
+      },
       "image_sites": {
         "label": "Avatar Source Priority",
         "options": {

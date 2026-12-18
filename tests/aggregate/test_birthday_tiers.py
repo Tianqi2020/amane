@@ -1,6 +1,9 @@
 """生日表决分档、抄录站同票、只差年份规则 (用户 12-18)."""
 
+from typing import Any
+
 from amane.aggregate.actor_identity import (
+    FieldVote,
     DEFAULT_BIRTHDAY_TIERS,
     Evidence,
     apply_year_only_rule,
@@ -15,9 +18,9 @@ def _m(birthday: str) -> ActorMetadata:
     return ActorMetadata(name="某人", birthday=birthday)
 
 
-def _vote(results: dict[str, ActorMetadata], **kw):
+def _vote(results: dict[str, ActorMetadata], **kw: Any) -> FieldVote:
     ev = dict.fromkeys(results, Evidence.NONE)
-    return vote_fields(results, ev, order=list(results), fields=["birthday"], **kw).get("birthday")
+    return vote_fields(results, ev, order=list(results), fields=["birthday"], **kw)["birthday"]
 
 
 def test_copy_sites_share_one_vote_with_minnano() -> None:
@@ -33,17 +36,17 @@ def test_higher_tier_beats_low_tier_majority() -> None:
     }
     # 低档两个独立组 (avbase 与 wikipedia 同组算一票) 也压不过高档
     vote = _vote(results)
-    assert vote is not None and vote.winner == "1990-08-14" and not vote.conflict
+    assert vote.winner == "1990-08-14" and not vote.conflict
     assert "1991-08-14" in vote.candidates  # 低档取值仍留在候选里
 
 
 def test_same_tier_uses_majority_and_tiers_are_configurable() -> None:
     results = {"minnano": _m("1990-01-01"), "av_league": _m("1990-01-02"), "javdb": _m("1990-01-02")}
     vote = _vote(results)
-    assert vote is not None and vote.winner == "1990-01-02"
+    assert vote.winner == "1990-01-02"
     custom = {**DEFAULT_BIRTHDAY_TIERS, "minnano": "official"}
     vote = _vote(results, tiers=custom)
-    assert vote is not None and vote.winner == "1990-01-01"
+    assert vote.winner == "1990-01-01"
     assert tier_rank(custom, "minnano") == 0 and tier_rank(custom, "unknown_site") == 1
 
 
