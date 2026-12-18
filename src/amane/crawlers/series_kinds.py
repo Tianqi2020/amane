@@ -5,13 +5,14 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
 
 规则不按具体系列写死, 套得到任意清单:
 
-- **版本**: 复用 ``work_editions`` 的番号变体判断 (TK / DK / K9 前缀、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀、
+- **版本**: 复用 ``work_editions`` 的番号变体判断 (前缀 / 后缀与标题对得上基础作品、【数量限定】【FANZA限定】、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀、
   以及同一商品的两种写法 (号码相同、字母只差结尾的 D, 如 ``SHK-612`` 与 ``SHKD-612``); 补的这几种要基础番号也在清单里且标题相同才算 (D 后缀的标题相同也可以是原始标题完全相同, 不要求去掉系列名后够长).
 - **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
   标题带 リマスター / ノーカット 的不算.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
   标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
-- **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; AI 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター) 不要求原片在清单里, 原片番号取 cid 去掉 ``ai`` 的番号.
+- **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
+  アウトレット / プレイバック / 再販 的再版商品不要求原片在清单里, 原片番号取 cid 去掉 ``ai`` 的番号、或番号多出前缀的同号同标题作品.
 
 规范化标题去掉系列名前缀、全部标点符号与空白、【】标记和リマスター / ノーカット 字样, 统一 NFKC 与大小写.
 """
@@ -22,7 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from ..db.models import SeriesWorkKind
-from .work_editions import CatalogEntry, classify_editions
+from .work_editions import FORM_LABELS, CatalogEntry, classify_editions, title_key
 from .work_number import canonical_number, limited_edition_numbers
 
 __all__ = [
@@ -38,7 +39,7 @@ __all__ = [
     "normalize_title",
 ]
 
-RULE_VERSION = 2
+RULE_VERSION = 3
 """规则版本: 改了判定规则就加 1, 低于它的作品在下次分类时重判 (人工分类除外)."""
 
 BEST_CATEGORY_IDS = frozenset({6003, 6013, 6608})
@@ -61,7 +62,9 @@ _KEYWORDS = re.compile(
     r"|(?<![ァ-ヶー])ベスト(?:セレクション|オブ|・オブ)|(?<![ァ-ヶー])ベスト(?![ァ-ヶー\d])|(?<![A-Za-z])BEST(?![A-Za-z\d])"
 )
 _REMASTER = re.compile(r"リマスター")
-_AI_REMASTER = re.compile(r"AI\s*リマスター")
+_AI_REMASTER = re.compile(r"(?:AI|4K)\s*リマスター")
+_RESALE = re.compile(r"【[^】]*(?:アウトレット|プレイバック|再販)[^】]*】")
+"""再版商品的标注 (DMM 通販的写法)."""
 _AI_CID = re.compile(r"^(?P<base>[a-z0-9_]*\d)ai$")
 """配信 cid 末尾的 ``ai`` (``1sace00022ai`` 是 ``1sace00022`` 的 AI 重制版)."""
 _EXCLUDED = re.compile(r"リマスター|完全ノーカット|ノーカット版")
@@ -243,25 +246,54 @@ def _d_label_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dic
     return out
 
 
-def _ai_remaster(entry: KindEntry, rows: Sequence[KindEntry], norm: dict[str, str]) -> KindVerdict | None:
-    """AI 重制版: cid 以 ``ai`` 结尾, 或标题带 AI リマスター. 原片番号取 cid 去掉 ai 后的番号, 没有 cid 时找清单里更早的同标题作品."""
+def _affix_origin(entry: KindEntry, rows: Sequence[KindEntry]) -> str | None:
+    """番号多出前缀的同号作品里标题 (去掉【】与括号) 相同的那部: ``KVDD-123`` / ``PBDDHH-022`` 对 ``VDD-123`` / ``DDHH-022``."""
+    mine = _parts(entry.number)
+    key = title_key(entry.title)
+    if mine is None or len(key) < _MIN_TITLE:
+        return None
+    hits = [
+        other
+        for other in rows
+        if other is not entry
+        and (theirs := _parts(other.number)) is not None
+        and theirs[1] == mine[1]
+        and len(theirs[0]) < len(mine[0])
+        and mine[0].endswith(theirs[0])
+        and title_key(other.title) == key
+    ]
+    return min(hits, key=lambda other: len(other.number)).number if hits else None
+
+
+def _marked_reissue(entry: KindEntry, rows: Sequence[KindEntry], norm: dict[str, str]) -> KindVerdict | None:
+    """标明是重制 / 再版的商品: cid 以 ``ai`` 结尾, 标题带 AI / 4K リマスター, 或标题【】里带 アウトレット / プレイバック / 再販.
+
+    原片番号依次取: cid 去掉 ai 后的番号、番号多出前缀的同号同标题作品、清单里更早的同标题作品."""
     cid = (entry.content_id or "").lower()
     cid_match = _AI_CID.match(cid)
-    title_marked = (
-        entry.title is not None and _AI_REMASTER.search(unicodedata.normalize("NFKC", entry.title)) is not None
-    )
-    if cid_match is None and not title_marked:
+    text = unicodedata.normalize("NFKC", entry.title or "")
+    remaster = _AI_REMASTER.search(text)
+    resale = _RESALE.search(text)
+    if cid_match is None and remaster is None and resale is None:
         return None
     origin: str | None = None
     if cid_match is not None:
         candidate = canonical_number(cid_match.group("base"))
         origin = candidate if candidate != canonical_number(entry.number) else None
     if origin is None:
+        origin = _affix_origin(entry, rows)
+    if origin is None:
         earlier = _origin_of(entry, rows, norm, set(), loose=False)
         if earlier is not None and norm[earlier.number] == norm[entry.number]:
             origin = earlier.number
-    reason = "AI リマスター" + (f", 原片 {origin}" if origin else "")
-    return KindVerdict(SeriesWorkKind.REISSUE, reason, origin)
+    if remaster is not None:
+        what = remaster.group(0).replace(" ", "").replace("リマスター", " リマスター")
+    elif cid_match is not None:
+        what = "AI リマスター"
+    else:
+        assert resale is not None
+        what = f"再版 ({resale.group(0)})"
+    return KindVerdict(SeriesWorkKind.REISSUE, what + (f", 原片 {origin}" if origin else ""), origin)
 
 
 def _clearly_shorter(entry: KindEntry, origin: KindEntry) -> bool:
@@ -283,9 +315,11 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
     for canon, edition in classify_editions(catalog).items():
         entry = by_canon.get(canon)
         if entry is not None:
-            base = by_canon.get(edition.base)
+            base = by_canon.get(edition.base) if edition.base else None
             out.verdicts[entry.number] = KindVerdict(
-                SeriesWorkKind.EDITION, f"其它发行形态 ({edition.form})", base.number if base else edition.base
+                SeriesWorkKind.EDITION,
+                f"其它发行形态 ({FORM_LABELS.get(edition.form, edition.form)})",
+                base.number if base else edition.base,
             )
     for canon in limited_edition_numbers(e.number for e in rows):
         entry = by_canon.get(canon)
@@ -319,11 +353,11 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
         elif keyword:
             out.cases[entry.number] = SeriesKindCase(entry.number, "标题有合集关键词, 但没有 ベスト・総集編 分类")
 
-    # AI 重制: 再发行的新商品, 清单里往往只有重制版没有原片 (原片在别的系列), 所以不要求同标题的原片在清单里.
+    # 重制 / 再版: 再发行的新商品, 清单里往往只有它没有原片 (原片在别的系列), 所以不要求同标题的原片在清单里.
     for entry in rows:
         if entry.number in out.verdicts or entry.number in out.cases:
             continue
-        verdict = _ai_remaster(entry, rows, norm)
+        verdict = _marked_reissue(entry, rows, norm)
         if verdict is not None:
             out.verdicts[entry.number] = verdict
 
