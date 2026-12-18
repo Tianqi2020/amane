@@ -76,6 +76,7 @@ class SiteName(StrEnum):
     WAYBACK_DMM = "wayback_dmm"
     WAYBACK_MGSTAGE = "wayback_mgstage"  # (fork) 网页存档里的 MGS 旧详情页 (只补片长)
     WAYBACK_OFFICIAL = "wayback_official"
+    WIKIDATA = "wikidata"  # (fork) Wikidata 按编号查人 (各站编号对照 / 多语言别名), 低可信只填空
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
 

@@ -94,6 +94,8 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
     # avbase 的人物页带 ``meta.wikipedia`` 链接, 生日与身材很可能抄自 wikipedia: 两者一致不算两票.
     "avbase": "wikipedia",
     "wikipedia": "wikipedia",
+    # (fork) wikidata 按编号取的生日等与 wikipedia 同出自维基数据条目: 不算两票.
+    "wikidata": "wikipedia",
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
 

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
+from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
     SINGLE_SOURCE_REVIEW_FIELDS,
@@ -45,7 +46,7 @@ from ..aggregate.stale import (
     stale_sites,
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
-from ..crawlers.actor.base import film_window_start, searched_urls  # (fork, Q230)
+from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
@@ -450,6 +451,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 作品表分页的站 (minnano / javdb) 为覆盖库里最早一部影片的日期多翻页 (最多 ``MAX_EXTRA_FILM_PAGES`` 页, 见 crawlers/actor/base.py)
             own_films = await self._repo.get_actor_film_refs(actor.id or payload.actor_id)
             film_window_start.set(own_films.dates[0] if own_films.dates else None)
+        # (fork) wikidata 按编号查人: 把库里已知的 Q 号 / FANZA 女优编号交给它 (没有编号它不发请求)
+        if SiteName.WIKIDATA in (*sites, *deferred) and actor.id is not None:
+            known_site_ids.set(known_ids_for(actor.provider_ids, await self._repo.get_actor_site_ids(actor.id)))
 
         await _fetch_phase(sites)
 
@@ -1107,6 +1111,24 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 priority=-1,
             )
         ]
+
+
+def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:
+    """(fork) 这位演员已知的站点编号 (给 wikidata 查人): ``wikidata`` 的 Q 号与 ``fanza`` 女优编号.
+
+    FANZA 编号先取演员档案里记的 (取自 wikipedia 快照的 P9781), 没有再取影片署名里 DMM 给的 (只有一个编号才用: 两个以上是实体里混了同名的人);
+    r18dev 的编号对应没逐一核对, 不用."""
+    out: dict[str, str] = {}
+    qid = normalize_id("wikidata", (provider_ids or {}).get("wikidata"))
+    if qid:
+        out["wikidata"] = qid.upper()
+    fanza = normalize_id("fanza", (provider_ids or {}).get("fanza"))
+    if not fanza:
+        dmm = set(site_ids.get("dmm", ()))
+        fanza = next(iter(dmm)) if len(dmm) == 1 else None
+    if fanza:
+        out["fanza"] = fanza
+    return out
 
 
 def _any_needs_romaji(crawlers: Iterable[object]) -> bool:  # (fork) javdatabase 罗马字查找名

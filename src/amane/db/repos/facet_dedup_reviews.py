@@ -731,6 +731,21 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             out.setdefault(int(actor_id), {}).setdefault(str(site), set()).add(str(pid))
         return out
 
+    async def get_actor_site_ids(self, actor_id: int) -> dict[str, set[str]]:
+        """一位演员的站 -> 影片署名里出现过的站点人物编号 (``list_actor_site_ids`` 的单人版)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(ActorSiteId.site), col(ActorSiteId.site_person_id)).where(
+                        col(ActorSiteId.actor_id) == actor_id
+                    )
+                )
+            ).all()
+        out: dict[str, set[str]] = {}
+        for site, pid in rows:
+            out.setdefault(str(site), set()).add(str(pid))
+        return out
+
     async def list_actor_dup_inputs(self) -> list[ActorDupInput]:
         """全部演员实体里「同一人重复」核对要用的材料 (Q185): 各站给的站点 id、页面名与别名、头像来源、生日、别名、影片 id、锁定字段.
 
