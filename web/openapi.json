@@ -8717,6 +8717,99 @@
         }
       }
     },
+    "/api/release-versions/movie/{metadata_id}": {
+      "get": {
+        "tags": [
+          "release-versions"
+        ],
+        "summary": "Get Release Version",
+        "operationId": "get_release_version",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseVersionInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "release-versions"
+        ],
+        "summary": "Set Release Version",
+        "description": "手动选版本或撤销. 选的版本有对应商品时, 片长改用那件商品的片长并锁定 (``choose_field_source``); 撤销时片长保持不动.",
+        "operationId": "set_release_version",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseVersionChoiceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseVersionInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/playback/sources": {
       "get": {
         "tags": [
@@ -21706,6 +21799,20 @@
         ],
         "title": "DurationGapKind"
       },
+      "EditionKind": {
+        "type": "string",
+        "enum": [
+          "standard",
+          "special",
+          "packaging",
+          "split",
+          "remaster",
+          "reissue",
+          "bluray",
+          "rental"
+        ],
+        "title": "EditionKind"
+      },
       "EmbeddingKind": {
         "type": "string",
         "enum": [
@@ -29210,6 +29317,9 @@
           },
           "reviews": {
             "$ref": "#/components/schemas/ReviewsConfig"
+          },
+          "release_versions": {
+            "$ref": "#/components/schemas/ReleaseVersionsConfig"
           },
           "plugins": {
             "additionalProperties": {
@@ -42948,6 +43058,262 @@
           "newer"
         ],
         "title": "ReleaseResponse"
+      },
+      "ReleaseService": {
+        "type": "string",
+        "enum": [
+          "digital",
+          "mono",
+          "rental"
+        ],
+        "title": "ReleaseService",
+        "description": "(fork) 商品所在的柜台: DMM 配信 / 通販 / 租赁."
+      },
+      "ReleaseVersionCategory": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name",
+            "description": "版本名称 (影片详情页显示与手动选择用, 不能重名)",
+            "default": ""
+          },
+          "sites": {
+            "items": {
+              "$ref": "#/components/schemas/SiteName"
+            },
+            "type": "array",
+            "title": "Sites",
+            "description": "来源站: 商品来自这些站才算 (留空 = 不限站)"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseService"
+            },
+            "type": "array",
+            "title": "Services",
+            "description": "柜台: 配信 (digital) / 通販 (mono) / 租赁 (rental) (留空 = 不限)"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/EditionKind"
+            },
+            "type": "array",
+            "title": "Kinds",
+            "description": "版次: standard 普通版 / packaging 包装版 / special 特典版 / split 分割版 / remaster 重制版 / reissue 再版 / bluray 蓝光版 / rental 租赁版 (留空 = 不限)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReleaseVersionCategory",
+        "description": "(fork) 一种影片版本. 三个条件都留空 = 只能手动选; 填了的条件同时满足的来源商品才算这个版本."
+      },
+      "ReleaseVersionChoiceRequest": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "手动选的版本名; 为空时撤销手动选择, 回到自动识别"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ReleaseVersionChoiceRequest"
+      },
+      "ReleaseVersionInfo": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "detected": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detected",
+            "description": "自动识别的版本; 认不出为空"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis",
+            "description": "识别依据"
+          },
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Alternatives",
+            "description": "片长相同、分不出的其它版本"
+          },
+          "undecided": {
+            "type": "boolean",
+            "title": "Undecided",
+            "description": "原版与重制版分不出"
+          },
+          "manual": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual",
+            "description": "手动选的版本; 没选为空"
+          },
+          "manual_known": {
+            "type": "boolean",
+            "title": "Manual Known",
+            "description": "手动选的版本仍在登记表里"
+          },
+          "effective": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective",
+            "description": "生效的版本: 手动选的优先, 否则自动识别的"
+          },
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Categories",
+            "description": "登记表里的全部版本 (按顺序)"
+          },
+          "manual_only": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Manual Only",
+            "description": "只能手动选的版本 (条件都留空)"
+          },
+          "file_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Minutes",
+            "description": "文件实测时长 (分)"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseVersionProductItem"
+            },
+            "type": "array",
+            "title": "Products",
+            "description": "各来源代表的商品"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "detected",
+          "basis",
+          "alternatives",
+          "undecided",
+          "manual",
+          "manual_known",
+          "effective",
+          "categories",
+          "manual_only",
+          "file_minutes",
+          "products"
+        ],
+        "title": "ReleaseVersionInfo",
+        "description": "一部片的版本: 自动识别结果与手动选择. 版本只在程序内部用, 不写入 NFO."
+      },
+      "ReleaseVersionProductItem": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service",
+            "description": "柜台: 配信 / 通販 / 租赁; 认不出为空"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "版次 (普通版 / 特典版 / 重制版 …)"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime"
+          },
+          "matched": {
+            "type": "boolean",
+            "title": "Matched",
+            "description": "与文件时长 (或影片片长) 对得上"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "service",
+          "kind",
+          "runtime",
+          "matched"
+        ],
+        "title": "ReleaseVersionProductItem"
+      },
+      "ReleaseVersionsConfig": {
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseVersionCategory"
+            },
+            "type": "array",
+            "title": "Categories",
+            "description": "版本登记表, 按顺序匹配: 与文件片长吻合的来源商品里, 排在前面的版本先认; 片长相同分不出时取靠前的, 其余列为「也可能是」. 条件都留空的版本 (如 DOD) 只能在影片详情里手动选"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReleaseVersionsConfig",
+        "description": "(fork) 影片版本 (DMM 数字版、DVD、蓝光、MGSTAGE 特典版...): 只在影片详情显示与手动选择, 不写进 NFO."
       },
       "RequestTokenUsage": {
         "properties": {

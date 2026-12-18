@@ -3313,6 +3313,11 @@ export type DuplicateVersion = 'normal' | 'uncensored' | 'cracked' | 'leaked';
 export type DurationGapKind = 'likely_extra' | 'likely_trimmed';
 
 /**
+ * EditionKind
+ */
+export type EditionKind = 'standard' | 'special' | 'packaging' | 'split' | 'remaster' | 'reissue' | 'bluray' | 'rental';
+
+/**
  * EmbeddingKind
  */
 export type EmbeddingKind = 'cover' | 'still';
@@ -6859,6 +6864,7 @@ export type HotSettings = {
     forum?: ForumConfig;
     file_marks?: FileMarksConfig;
     reviews?: ReviewsConfig;
+    release_versions?: ReleaseVersionsConfig;
     /**
      * Plugins
      */
@@ -15140,6 +15146,181 @@ export type ReleaseResponse = {
      * Newer
      */
     newer: boolean;
+};
+
+/**
+ * ReleaseService
+ *
+ * (fork) 商品所在的柜台: DMM 配信 / 通販 / 租赁.
+ */
+export type ReleaseService = 'digital' | 'mono' | 'rental';
+
+/**
+ * ReleaseVersionCategory
+ *
+ * (fork) 一种影片版本. 三个条件都留空 = 只能手动选; 填了的条件同时满足的来源商品才算这个版本.
+ */
+export type ReleaseVersionCategory = {
+    /**
+     * Name
+     *
+     * 版本名称 (影片详情页显示与手动选择用, 不能重名)
+     */
+    name?: string;
+    /**
+     * Sites
+     *
+     * 来源站: 商品来自这些站才算 (留空 = 不限站)
+     */
+    sites?: Array<SiteName>;
+    /**
+     * Services
+     *
+     * 柜台: 配信 (digital) / 通販 (mono) / 租赁 (rental) (留空 = 不限)
+     */
+    services?: Array<ReleaseService>;
+    /**
+     * Kinds
+     *
+     * 版次: standard 普通版 / packaging 包装版 / special 特典版 / split 分割版 / remaster 重制版 / reissue 再版 / bluray 蓝光版 / rental 租赁版 (留空 = 不限)
+     */
+    kinds?: Array<EditionKind>;
+};
+
+/**
+ * ReleaseVersionChoiceRequest
+ */
+export type ReleaseVersionChoiceRequest = {
+    /**
+     * Name
+     *
+     * 手动选的版本名; 为空时撤销手动选择, 回到自动识别
+     */
+    name: string | null;
+};
+
+/**
+ * ReleaseVersionInfo
+ *
+ * 一部片的版本: 自动识别结果与手动选择. 版本只在程序内部用, 不写入 NFO.
+ */
+export type ReleaseVersionInfo = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Detected
+     *
+     * 自动识别的版本; 认不出为空
+     */
+    detected: string | null;
+    /**
+     * Basis
+     *
+     * 识别依据
+     */
+    basis: string;
+    /**
+     * Alternatives
+     *
+     * 片长相同、分不出的其它版本
+     */
+    alternatives: Array<string>;
+    /**
+     * Undecided
+     *
+     * 原版与重制版分不出
+     */
+    undecided: boolean;
+    /**
+     * Manual
+     *
+     * 手动选的版本; 没选为空
+     */
+    manual: string | null;
+    /**
+     * Manual Known
+     *
+     * 手动选的版本仍在登记表里
+     */
+    manual_known: boolean;
+    /**
+     * Effective
+     *
+     * 生效的版本: 手动选的优先, 否则自动识别的
+     */
+    effective: string | null;
+    /**
+     * Categories
+     *
+     * 登记表里的全部版本 (按顺序)
+     */
+    categories: Array<string>;
+    /**
+     * Manual Only
+     *
+     * 只能手动选的版本 (条件都留空)
+     */
+    manual_only: Array<string>;
+    /**
+     * File Minutes
+     *
+     * 文件实测时长 (分)
+     */
+    file_minutes: number | null;
+    /**
+     * Products
+     *
+     * 各来源代表的商品
+     */
+    products: Array<ReleaseVersionProductItem>;
+};
+
+/**
+ * ReleaseVersionProductItem
+ */
+export type ReleaseVersionProductItem = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Service
+     *
+     * 柜台: 配信 / 通販 / 租赁; 认不出为空
+     */
+    service: string | null;
+    /**
+     * Kind
+     *
+     * 版次 (普通版 / 特典版 / 重制版 …)
+     */
+    kind: string;
+    /**
+     * Runtime
+     */
+    runtime: number | null;
+    /**
+     * Matched
+     *
+     * 与文件时长 (或影片片长) 对得上
+     */
+    matched: boolean;
+};
+
+/**
+ * ReleaseVersionsConfig
+ *
+ * (fork) 影片版本 (DMM 数字版、DVD、蓝光、MGSTAGE 特典版...): 只在影片详情显示与手动选择, 不写进 NFO.
+ */
+export type ReleaseVersionsConfig = {
+    /**
+     * Categories
+     *
+     * 版本登记表, 按顺序匹配: 与文件片长吻合的来源商品里, 排在前面的版本先认; 片长相同分不出时取靠前的, 其余列为「也可能是」. 条件都留空的版本 (如 DOD) 只能在影片详情里手动选
+     */
+    categories?: Array<ReleaseVersionCategory>;
 };
 
 /**
@@ -26854,6 +27035,66 @@ export type GetExitStatusResponses = {
 };
 
 export type GetExitStatusResponse = GetExitStatusResponses[keyof GetExitStatusResponses];
+
+export type GetReleaseVersionData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/release-versions/movie/{metadata_id}';
+};
+
+export type GetReleaseVersionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetReleaseVersionError = GetReleaseVersionErrors[keyof GetReleaseVersionErrors];
+
+export type GetReleaseVersionResponses = {
+    /**
+     * Successful Response
+     */
+    200: ReleaseVersionInfo;
+};
+
+export type GetReleaseVersionResponse = GetReleaseVersionResponses[keyof GetReleaseVersionResponses];
+
+export type SetReleaseVersionData = {
+    body: ReleaseVersionChoiceRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/release-versions/movie/{metadata_id}';
+};
+
+export type SetReleaseVersionErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetReleaseVersionError = SetReleaseVersionErrors[keyof SetReleaseVersionErrors];
+
+export type SetReleaseVersionResponses = {
+    /**
+     * Successful Response
+     */
+    200: ReleaseVersionInfo;
+};
+
+export type SetReleaseVersionResponse = SetReleaseVersionResponses[keyof SetReleaseVersionResponses];
 
 export type ListPlaybackSourcesData = {
     body?: never;
