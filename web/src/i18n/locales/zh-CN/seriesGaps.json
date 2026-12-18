@@ -49,7 +49,11 @@
     "subscribed": "已订阅",
     "subscribeSearching": "正在查找这个系列, 找到后自动订阅",
     "onlyLimited": "这个清单只有重发、分割版、合集等非正片作品 ({{count}} 部), 已全部显示",
-    "showLimited": "显示非正片:"
+    "sort": {
+      "release": "发售日",
+      "number": "番号"
+    },
+    "showLimited": "显示非正片 ({{count}})"
   },
   "edition": {
     "bluray": "蓝光版",
@@ -121,5 +125,6 @@
     "title": "作品种类",
     "reset": "恢复自动判定",
     "done": "已更新作品种类"
-  }
+  },
+  "enlargeCover": "查看大图"
 }

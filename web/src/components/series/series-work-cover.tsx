@@ -1,17 +1,8 @@
-import {
-  AspectRatio,
-  Badge,
-  Box,
-  Image,
-  Modal,
-  SimpleGrid,
-  Stack,
-  Text,
-  UnstyledButton,
-} from "@mantine/core";
+import { AspectRatio, Badge, Box, Stack, Text, UnstyledButton } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SeriesWorkItem } from "@/client/types.gen";
+import { FanartLightbox } from "@/components/media/fanart-lightbox";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { proxyImageUrl } from "@/lib/utils";
 
@@ -29,7 +20,8 @@ export interface SeriesWorkImages {
 
 /**
  * 系列作品封面: 优先用刷新清单时缓存到本地的封面 (``cover_local``); 所有候选都是占位图时显示「未找到图片」;
- * 已入库的作品用片库里那部影片的封面; 还没缓存时才临时外链来源封面 (可能是下架后的占位图, 刷新清单后会换成本地图). 有剧照时点封面看剧照.
+ * 已入库的作品用片库里那部影片的封面; 还没缓存时才临时外链来源封面 (可能是下架后的占位图, 刷新清单后会换成本地图).
+ * 封面是横版封套大图 (``crawlers/series.py`` 把 ps 小图换成 pl), 点开与片库详情同一个全屏查看器, 剧照接在封面后面.
  */
 export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
   const { t } = useTranslation("seriesGaps");
@@ -87,36 +79,34 @@ export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
       placeholder
     );
 
-  if (stills.length === 0) {
+  // 查看器里的图: 封面 (加载失败或没有时不放) + 剧照.
+  const viewable = [...(src && !errored ? [src] : []), ...stills];
+  if (viewable.length === 0) {
     return <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>;
   }
   return (
     <>
       <UnstyledButton
         onClick={() => setOpen(true)}
-        aria-label={t("showStills", { count: stills.length })}
+        aria-label={
+          stills.length > 0 ? t("showStills", { count: stills.length }) : t("enlargeCover")
+        }
         w="100%"
-        style={{ display: "block", cursor: "pointer", position: "relative" }}
+        style={{ display: "block", cursor: "zoom-in", position: "relative" }}
       >
         <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>
-        <Badge
-          variant="filled"
-          color="dark"
-          size="sm"
-          style={{ position: "absolute", right: 6, bottom: 6, pointerEvents: "none" }}
-        >
-          {t("stillsBadge", { count: stills.length })}
-        </Badge>
+        {stills.length > 0 && (
+          <Badge
+            variant="filled"
+            color="dark"
+            size="sm"
+            style={{ position: "absolute", right: 6, bottom: 6, pointerEvents: "none" }}
+          >
+            {t("stillsBadge", { count: stills.length })}
+          </Badge>
+        )}
       </UnstyledButton>
-      <Modal opened={open} onClose={() => setOpen(false)} title={work.number} size="xl">
-        <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="xs">
-          {stills.map((url) => (
-            <a key={url} href={url} target="_blank" rel="noreferrer">
-              <Image src={url} alt={work.number} loading="lazy" radius="sm" />
-            </a>
-          ))}
-        </SimpleGrid>
-      </Modal>
+      {open && <FanartLightbox images={viewable} onClose={() => setOpen(false)} />}
     </>
   );
 }
