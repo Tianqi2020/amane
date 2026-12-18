@@ -75,6 +75,7 @@ from ..models import (
     UserTag,
 )
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
+from ..release_version_models import MetadataReleaseVersion  # (fork)
 from ..repo_types import (
     FacetBatchResult,
     FacetChange,
@@ -1622,6 +1623,9 @@ async def cascade_delete_metadata(session: AsyncSession, metadata: Metadata) -> 
     await session.exec(sqla_delete(FacetFilmRuleRemoval).where(col(FacetFilmRuleRemoval.metadata_id) == metadata_id))
     await session.exec(
         sqla_delete(MoviePerformerFlag).where(col(MoviePerformerFlag.metadata_id) == metadata_id)
+    )  # (fork)
+    await session.exec(
+        sqla_delete(MetadataReleaseVersion).where(col(MetadataReleaseVersion.metadata_id) == metadata_id)
     )  # (fork)
     await session.delete(metadata)
 

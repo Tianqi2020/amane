@@ -85,6 +85,8 @@ interface UIState {
    * 该页没有其它导航态, 排序不写地址栏, 由这里在会话之间保留; 片库排序仍以 URL 为准.
    */
   actorWorksSort: MetadataSortPreference;
+  /** (fork) 系列作品清单里显示哪几类非正片 (`lib/series/limited-categories.ts` 的类别), 默认都不显示. */
+  seriesShownLimited: string[];
   toggleNavbar: () => void;
   setNavbarCollapsed: (collapsed: boolean) => void;
   setTheme: (theme: Theme) => void;
@@ -99,6 +101,7 @@ interface UIState {
   clearListDefault: (key: NavListKey) => void;
   setActorWorksSort: (sort: MetadataSortPreference) => void;
   setBrowseFilterOpen: (page: BrowseFilterPage, open: boolean) => void;
+  setSeriesShownLimited: (categories: string[]) => void; // (fork)
 }
 
 export const useUIStore = create<UIState>()(
@@ -116,6 +119,7 @@ export const useUIStore = create<UIState>()(
       listDefaults: {},
       browseFilterOpen: {},
       actorWorksSort: { ...DEFAULT_METADATA_SORT_PREFERENCE },
+      seriesShownLimited: [], // (fork)
       toggleNavbar: () => set((s) => ({ navbarCollapsed: !s.navbarCollapsed })),
       setNavbarCollapsed: (collapsed) => set({ navbarCollapsed: collapsed }),
       setTheme: (theme) => set({ theme }),
@@ -136,6 +140,7 @@ export const useUIStore = create<UIState>()(
       setActorWorksSort: (sort) => set({ actorWorksSort: sort }),
       setBrowseFilterOpen: (page, open) =>
         set((state) => ({ browseFilterOpen: { ...state.browseFilterOpen, [page]: open } })),
+      setSeriesShownLimited: (categories) => set({ seriesShownLimited: categories }), // (fork)
     }),
     {
       name: STORAGE_KEY,
@@ -156,6 +161,9 @@ export const useUIStore = create<UIState>()(
           metaColumnWidths: p?.metaColumnWidths ?? {},
           actorColumnWidths: p?.actorColumnWidths ?? {},
           playbackSourceOrder: p?.playbackSourceOrder ?? [],
+          seriesShownLimited: Array.isArray(p?.seriesShownLimited)
+            ? p.seriesShownLimited.filter((item) => typeof item === "string")
+            : [], // (fork)
           // 持久化值未经校验: 逐项过 schema, 非法项丢弃.
           listDefaults: {
             meta: metaListDefaultsSchema.safeParse(p?.listDefaults?.meta).data,

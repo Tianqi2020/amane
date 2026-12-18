@@ -8,7 +8,6 @@ import {
   Menu,
   SimpleGrid,
   Stack,
-  Switch,
   Text,
   Title,
   Tooltip,
@@ -24,7 +23,6 @@ import {
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys, TFunction } from "i18next";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   batchSubmitTasksMutation,
@@ -42,10 +40,12 @@ import type {
   SeriesWorkKind,
   SeriesWorkStatus,
 } from "@/client/types.gen";
+import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatReleaseYearMonth } from "@/lib/format-release";
+import { useUIStore } from "@/stores/ui";
 import { SeriesCounts } from "./series-counts";
 import { invalidateSeriesQueries } from "./series-queries";
 import { SeriesWorkCover } from "./series-work-cover";
@@ -69,6 +69,54 @@ const KINDS = [
   "reissue",
   "edition",
 ] as const satisfies readonly SeriesWorkKind[];
+
+/**
+ * (fork) 非正片按类别分别开关: 分割版 / 合集 / 重发按种类, 「版本」再按发行形态 (限定版、蓝光版、DOD 版…) 细分.
+ * 类别名同时是 ui store `seriesShownLimited` 里存的值.
+ */
+const EDITION_FORMS = [
+  "limited",
+  "ec",
+  "bonus",
+  "bluray",
+  "dod",
+  "rental",
+  "vertical",
+  "other",
+] as const;
+const LIMITED_CATEGORIES = [
+  "split",
+  "compilation",
+  "reissue",
+  ...EDITION_FORMS,
+  "edition",
+] as const;
+type LimitedCategory = (typeof LIMITED_CATEGORIES)[number];
+
+function isEditionForm(form: string | null | undefined): form is (typeof EDITION_FORMS)[number] {
+  return EDITION_FORMS.some((item) => item === form);
+}
+
+function limitedCategory(work: SeriesWorkItem): LimitedCategory {
+  if (work.kind === "split" || work.kind === "compilation" || work.kind === "reissue")
+    return work.kind;
+  return isEditionForm(work.edition_form) ? work.edition_form : "edition";
+}
+
+const LIMITED_LABEL_KEYS = {
+  split: "kind.split",
+  compilation: "kind.compilation",
+  reissue: "kind.reissue",
+  edition: "kind.edition",
+  limited: "edition.limited",
+  ec: "edition.ec",
+  bonus: "edition.bonus",
+  bluray: "edition.bluray",
+  dod: "edition.dod",
+  rental: "edition.rental",
+  vertical: "edition.vertical",
+  other: "edition.other",
+} as const satisfies Record<LimitedCategory, ParseKeys<"seriesGaps">>;
 
 /** 缺片且来源仍给出的作品才允许刮削; 来源已无的与限定版不计入「缺的全部」. */
 function isScrapable(work: SeriesWorkItem): boolean {
@@ -238,7 +286,8 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   });
   const { data, isLoading } = seriesId !== null ? bySeries : byCatalog;
   const catalog = data?.catalog ?? null;
-  const [showLimited, setShowLimited] = useState(false);
+  const shownLimited = useUIStore((state) => state.seriesShownLimited);
+  const setShownLimited = useUIStore((state) => state.setSeriesShownLimited);
 
   const onError = (err: unknown) =>
     notifications.show({
@@ -315,7 +364,13 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   const allWorks = catalog?.works ?? [];
   // 清单里没有正片时 (例如全是 AI 重制) 直接显示全部, 不出现空页.
   const onlyLimited = catalog != null && catalog.counts.total === 0 && catalog.counts.limited > 0;
-  const works = showLimited || onlyLimited ? allWorks : allWorks.filter((work) => !work.limited);
+  const works = onlyLimited
+    ? allWorks
+    : allWorks.filter((work) => !work.limited || shownLimited.includes(limitedCategory(work)));
+  const limitedCounts = LIMITED_CATEGORIES.map((category) => ({
+    category,
+    count: allWorks.filter((work) => work.limited && limitedCategory(work) === category).length,
+  })).filter((entry) => entry.count > 0);
   const scrapable = allWorks.filter(isScrapable);
 
   return (
@@ -408,13 +463,29 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
           {t("section.onlyLimited", { count: catalog.counts.limited })}
         </Text>
       )}
-      {catalog && catalog.counts.limited > 0 && !onlyLimited && (
-        <Switch
-          size="xs"
-          checked={showLimited}
-          onChange={(event) => setShowLimited(event.currentTarget.checked)}
-          label={t("section.showLimited", { count: catalog.counts.limited })}
-        />
+      {limitedCounts.length > 0 && !onlyLimited && (
+        <Group gap="xs" align="center">
+          <Text size="xs" c="dimmed">
+            {t("section.showLimited")}
+          </Text>
+          <EnumToggle
+            multiple
+            options={limitedCounts.map((entry) => entry.category)}
+            getLabel={(category) =>
+              `${t(LIMITED_LABEL_KEYS[category])} ${limitedCounts.find((e) => e.category === category)?.count ?? 0}`
+            }
+            value={limitedCounts
+              .map((entry) => entry.category)
+              .filter((category) => shownLimited.includes(category))}
+            onChange={(value) =>
+              // 清单里没有的类别保留原设置, 不因这个清单缺它就被清掉.
+              setShownLimited([
+                ...shownLimited.filter((item) => !limitedCounts.some((e) => e.category === item)),
+                ...value,
+              ])
+            }
+          />
+        </Group>
       )}
 
       {isLoading && <Loader size="sm" />}
