@@ -239,3 +239,55 @@ def test_engine_inferred_edition_in_old_raw_is_not_a_source_fact() -> None:
     assert is_reissue_snapshot("dmm", _snap("タイトル", edition=own, release_physical="2012-01-01"))
     assert snapshot_kinds({"a": _snap("タイトル", edition=inferred)})["a"] is K.STANDARD
     assert snapshot_kinds({"a": _snap("タイトル", edition=own)})["a"] is K.REISSUE
+
+
+def test_sdde733_special_file_matches_the_special_snapshots_when_only_one_standard_snapshot_is_left() -> None:
+    """SDDE-733: 文件 164 分, 特典版快照 (r18dev / javdb) 都写 164, 普通版只剩 javbus 149 (javlibrary 这次没取到). 与普通版只差 10%
+    以内, 光比普通版判不出; 与特典版快照的片长吻合就是特典版."""
+    snaps = {
+        "r18dev:jp": _snap("【SP特典版】タイトル", runtime=164),
+        "r18dev:zh_cn": _snap("【SP特典版】タイトル", runtime=164),
+        "javdb": _snap("【SP特典版】タイトル", runtime=164),
+        "javbus": _snap("タイトル", runtime=149),
+    }
+    out = decide(snaps, EditionFacts(seconds=9814.8, height=2160))
+    assert out.target is K.SPECIAL and out.basis == "file_duration_kind"
+    assert out.demoted == {"javbus"}
+    # 文件与普通版吻合: 仍取普通版
+    standard = decide(snaps, EditionFacts(seconds=149 * 60, height=1080))
+    assert standard.target is K.STANDARD
+    # 文件片长两边都不吻合: 不乱判
+    neither = decide(snaps, EditionFacts(seconds=156 * 60, height=1080))
+    assert neither.target is K.STANDARD and neither.basis == ""
+
+
+def test_clipped_file_near_a_split_snapshot_is_not_judged_split_when_only_one_standard_source_is_left() -> None:
+    """普通版只剩一个来源时, 文件与分段版 / 特典版快照的片长要贴到 2 分钟内才判; 被剪短的文件恰好落在分段版片长附近 (差 3 分钟) 不判."""
+    from amane.aggregate.edition_decision import _kind_by_runtime
+
+    kinds = {"a": K.STANDARD, "b": K.SPLIT, "c": K.SPLIT}
+    snaps = {"a": _snap("T", runtime=120), "b": _snap("T", runtime=100), "c": _snap("T", runtime=100)}
+    assert _kind_by_runtime(103.0, kinds, snaps) is None  # 差 3 分钟 (在 10% 容差内, 但普通版只有一个来源): 不判
+    assert _kind_by_runtime(101.5, kinds, snaps) is K.SPLIT  # 贴到 2 分钟内才判
+    # 普通版有两个以上来源时仍按原容差
+    kinds2 = {**kinds, "d": K.STANDARD}
+    snaps2 = {**snaps, "d": _snap("T", runtime=120)}
+    assert _kind_by_runtime(103.0, kinds2, snaps2) is K.SPLIT
+
+
+def test_sole_standard_source_counts_independent_site_groups_and_ignores_the_old_nfo() -> None:
+    """「普通版只有一个来源」按独立站点组算: r18dev 的两个语言节点只算一组; 旧 NFO (local_nfo) 不算来源."""
+    from amane.aggregate.edition_decision import _kind_by_runtime
+
+    snaps = {
+        "r18dev:jp": _snap("T", runtime=120),
+        "r18dev:zh_cn": _snap("T", runtime=120),
+        "local_nfo": _snap("T", runtime=120),
+        "x": _snap("T", runtime=100),
+        "y": _snap("T", runtime=100),
+    }
+    kinds = {"r18dev:jp": K.STANDARD, "r18dev:zh_cn": K.STANDARD, "local_nfo": K.STANDARD, "x": K.SPLIT, "y": K.SPLIT}
+    assert _kind_by_runtime(103.0, kinds, snaps) is None  # 三份普通版快照其实只有一个独立来源: 收紧
+    snaps["javbus"] = _snap("T", runtime=120)
+    kinds["javbus"] = K.STANDARD
+    assert _kind_by_runtime(103.0, kinds, snaps) is K.SPLIT  # 两个独立站点组: 按原容差

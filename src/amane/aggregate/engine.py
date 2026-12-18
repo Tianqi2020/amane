@@ -858,7 +858,7 @@ async def execute_graph(
         edition_facts=EditionFacts(
             seconds=query.file_duration.seconds if query.file_duration is not None else None,
             height=query.file_height,
-            name=query.file_path,
+            name=query.file_path or query.bound_file_path,
         ),
         on_demand_sites=frozenset(str(site) for site in on_demand_sites),
         on_demand_late_sites=frozenset(str(site) for site in on_demand_late_sites)
@@ -1583,11 +1583,34 @@ PRODUCT_FIELDS: frozenset[MetadataField] = frozenset(
 
 
 def _demoted_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
-    """降级的节点排到链尾: 别的站有值就不取它, 都没有值时才用它."""
+    """降级的节点排到链尾: 别的站有值就不取它, 都没有值时才用它. 退回的旧快照 (刷新失败) 再排在降级之后, 见 ``_stale_last``."""
     demoted = state.demoted_keys
-    if not demoted:
+    ordered = (
+        [n for n in nodes if n.cache_key not in demoted] + [n for n in nodes if n.cache_key in demoted]
+        if demoted
+        else list(nodes)
+    )
+    return _stale_last(ordered, state)
+
+
+def _actors_from_stale(state: ExecutionState) -> bool:
+    """演员名单只来自刷新失败后退回的旧快照 (``stale_fallback``), 且这个站是这次点名要刷新 (``fresh_sites``) 的: 当作「这个字段没有新值」,
+    第三段兜底照常触发. 失败冷却期过后再请求失败退回的旧快照不在此列 (那是平常的重试, 不是点名重刷)."""
+    source = state.result.field_sources.get(MetadataField.ACTORS)
+    return (
+        bool(state.stale_fallback)
+        and source in state.stale_fallback
+        and str(source).split(":", 1)[0] in _FRESH_SITES.get()
+        and bool(state.result.actors)
+    )
+
+
+def _stale_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
+    """刷新失败后退回的旧快照 (``stale_fallback``) 排到链尾: 同字段这次新取到的站有值就不取它, 都没有值时才用它 (保持相对顺序)."""
+    stale = state.stale_fallback
+    if not stale:
         return list(nodes)
-    return [n for n in nodes if n.cache_key not in demoted] + [n for n in nodes if n.cache_key in demoted]
+    return [n for n in nodes if n.cache_key not in stale] + [n for n in nodes if n.cache_key in stale]
 
 
 def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
@@ -1628,6 +1651,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             chain = _runtime_chain(chain, state)
         elif field in PRODUCT_FIELDS:
             chain = _demoted_last(chain, state)
+        else:
+            chain = _stale_last(chain, state)
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
@@ -1699,6 +1724,17 @@ def _refresh_editions(state: ExecutionState) -> None:
         state.edition = None
         return
     state.edition = decide_edition(snapshots, state.edition_facts)
+    facts = state.edition_facts
+    if not facts.seconds and not facts.name and len(set(state.edition.kinds.values())) > 1:
+        # 同号有几个版次的快照、却没有文件事实可判: 按普通版取, 留一条笔记 (任务摘要 / 日志里能查到这次是「没拿到文件」才按普通版)
+        notes = state.field_notes.setdefault("edition", [])
+        if "no_file_facts" not in notes:
+            notes.append("no_file_facts")
+        current().info(
+            "edition decided without file facts",
+            number=state.number,
+            kinds=sorted({k.value for k in state.edition.kinds.values()}),
+        )
     if state.edition.undecided:
         notes = state.field_notes.setdefault("edition", [])
         if "undecided" not in notes:
@@ -1765,7 +1801,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         return
     sources = [
         (node.cache_key, data.actors)
-        for node in chain
+        for node in _stale_last(chain, state)
         if (data := state.usable.get(node.cache_key)) is not None and data.actors
     ]
     if not sources:
@@ -2631,6 +2667,12 @@ async def _fetch_one(
             current().info("site snapshot not picked by file duration, refetching", site=site, lang=lang)
             retry_first = True
 
+    if cached and site in _FRESH_SITES.get():
+        # 点名重刮 (fresh_sites) 的站: 先请求新的, 请求成功才替换旧快照; 请求失败 (取不到 / 被盾 / 超时) 退回旧快照并记
+        # stale_fallback (库里保留旧快照并打失败标记, 带时间与原因), 不让这个站在这次聚合里整票缺席.
+        # 旧快照被判成另一部片 / 身份待审 (``refetch``, 上面已置 None) 的不在此列, 照现有规则处理.
+        retry_first = True
+
     def _use_cached(*, hit: bool) -> tuple[FetchNode, MediaMetadata | None] | None:
         try:
             meta = MediaMetadata(**cached or {})
@@ -2646,6 +2688,13 @@ async def _fetch_one(
             current().note_cache_hit(node.cache_key)
         elif stale_fallback is not None:
             stale_fallback.add(node.cache_key)
+            if site in _FRESH_SITES.get():
+                current().warning(
+                    "fresh site refresh failed, falling back to the stored snapshot",
+                    site=site,
+                    lang=lang,
+                    reason=str(failures.get(node.cache_key)) if failures and node.cache_key in failures else None,
+                )
         return node, _normalize_source_text(meta, site)
 
     if cached and not retry_first and (reused := _use_cached(hit=True)) is not None:
@@ -2909,6 +2958,9 @@ async def _collect_rescue(
     chain = [(node.site, node.cache_key) for node in graph.field_chains[MetadataField.TITLE]]
     skipped = {node.cache_key for node in state.skipped_by_prefix}
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES, skipped)
+    stale_actors = _actors_from_stale(state)
+    if stale_actors and RescueTrigger.NO_ACTORS not in reasons:
+        reasons.append(RescueTrigger.NO_ACTORS)  # 名单只有退回的旧快照给的: 照没有新值算, 请兜底来源核一次
     # 按需站 (``SiteConfig.on_demand``) 的触发条件: 与兜底来源相同 (权威来源没结果 / 关键字段有空), 去掉共演缺口, 再加上本次站级身份核对有
     # disputed / held (需要第三方佐证). 评分单独不触发.
     on_demand_reasons = [*reasons, *([RescueTrigger.IDENTITY_UNSETTLED] if state.held or state.disputed else [])]
@@ -2970,7 +3022,7 @@ async def _collect_rescue(
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
-    base_empty = empty_fields(state.result)
+    base_empty = empty_fields(state.result) | ({MetadataField.ACTORS} if stale_actors else set())
     # (fork) 只为共演缺口请求兜底站时也顺带补系列: 系列不再取旧 NFO, 网上只有兜底站 (avbase 等) 给了系列时不能因为「只补演员」而空着.
     empty = frozenset({MetadataField.ACTORS} | (base_empty & {MetadataField.SERIES})) if only_costar else base_empty
     if costar_gap or approved_missing:
@@ -3787,7 +3839,8 @@ async def _adopt_rescue(
                 state.rescue_notes.append(rescue_note(RescueNoteKind.FIELD_DISAGREEMENT, str(name), choice.values, key))
             break
     _append_rescue_stills(state.result, cands)
-    if not has_non_male_actor(state.result):
+    stale_actors = _actors_from_stale(state)
+    if not has_non_male_actor(state.result) or stale_actors:
         raw_lists = [(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted]
         await _load_names_identity(load_actor_identity, state, [actors for _, actors in raw_lists])
         screened = _male_screen(state, raw_lists).sources  # 兜底候选与主合并同一套男演员规则
@@ -3798,7 +3851,40 @@ async def _adopt_rescue(
             state.rescue_notes.append(rescue_note(RescueNoteKind.ACTORS_CONTRADICT, str(MetadataField.ACTORS), listed))
             current().warning("rescue actor lists contradict each other, none adopted", sources=list(listed))
         elif consensus.adopted:
+            if stale_actors:
+                # 退回的旧名单让位给兜底取回的新名单 (新名单比旧的少也照样换, 丢掉的名字写进提示, 第二层能追查);
+                # 名单相关的状态一起清空, 兜底没有采用任何人时一起原样恢复
+                saved = (
+                    list(state.result.actors),
+                    state.result.field_sources.get(MetadataField.ACTORS),
+                    dict(state.result.item_sources.get("actors", {})),
+                    {name: list(keys) for name, keys in state.actor_sources.items()},
+                    list(state.primary_actors),
+                )
+                old_source = str(saved[1])
+                state.result.actors = []
+                state.result.field_sources.pop(MetadataField.ACTORS, None)
+                state.result.item_sources["actors"] = {}
+                state.actor_sources = {}
+                state.primary_actors = []
             keys = _apply_rescue_actors(state, consensus.adopted)
+            if stale_actors and not keys:
+                state.result.actors, source, items, state.actor_sources, state.primary_actors = saved
+                if source is not None:
+                    state.result.field_sources[MetadataField.ACTORS] = source
+                state.result.item_sources["actors"] = items
+            elif stale_actors:
+                kept = {gender_key(item.name) for item in state.result.actors}
+                dropped = [item.name for item in saved[0] if gender_key(item.name) not in kept]
+                if dropped:
+                    state.rescue_notes.append(
+                        rescue_note(
+                            RescueNoteKind.ACTORS_REPLACED,
+                            str(MetadataField.ACTORS),
+                            {old_source: dropped},
+                            keys[0],
+                        )
+                    )
             if keys:
                 contributors[str(MetadataField.ACTORS)] = keys
                 for key in keys:

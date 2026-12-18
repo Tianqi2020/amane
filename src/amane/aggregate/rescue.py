@@ -629,6 +629,8 @@ class RescueNoteKind(StrEnum):
     """这个字段 / 演员名单只有一个兜底来源给出, 没有第二个来源印证."""
     ACTORS_CONTRADICT = "actors_contradict"
     """两个以上兜底来源给了非男优名单却没有任何共同的名字: 都不采用."""
+    ACTORS_REPLACED = "actors_replaced"
+    """点名重刷失败后退回的旧演员名单被兜底取回的新名单换掉: ``values`` 是 {旧名单的来源键: 旧名单里新名单没有的名字}."""
     FIELD_DISAGREEMENT = "field_disagreement"
     """两个以上兜底来源给了这个字段的值但互相不一致: 取了 ``rescue_routes`` 里靠前的 (或多数一致的那一组)."""
 
