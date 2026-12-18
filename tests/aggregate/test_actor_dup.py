@@ -32,6 +32,7 @@ _SITE_OF = {
     "twitter": "wikipedia",
     "instagram": "wikipedia",
     "fanza": "wikipedia",
+    "dmm": "dmm",
 }
 
 
@@ -748,3 +749,25 @@ def test_alias_shared_by_other_actors_is_a_weak_name_for_different_people() -> N
     crowd = [_a(3, "路人丙", aliases=("测试乙",)), _a(4, "路人丁", aliases=("测试乙",))]
     groups = [g for g in judge_actor_duplicates([a, b, *crowd]) if set(g.members) == {1, 2}]
     assert groups and all(g.weak_kind is not WeakKind.DIFFERENT for g in groups)
+
+
+def test_dmm_actress_id_is_one_more_independent_group_for_different_people() -> None:
+    """minnano 与 DMM 女优编号两个站点组都不同、没有一个一致 -> 明确是不同的人 (同名分人)."""
+    a = _a(1, "测试甲", ids={"minnano": "100", "dmm": "1006229"}, source_urls=_IMG)
+    b = _a(2, "测试乙", ids={"minnano": "200", "dmm": "1060823"}, source_urls=dict(_IMG))
+    group = _sole(judge_actor_duplicates([a, b]))
+    assert group.verdict is Verdict.WEAK and group.weak_kind is WeakKind.DIFFERENT
+    assert any("dmm" in r for r in group.weak_reasons)
+
+
+def test_dmm_actress_id_alone_is_not_enough_for_different_people() -> None:
+    a = _a(1, "测试甲", ids={"minnano": "100", "dmm": "1"}, source_urls=_IMG)
+    b = _a(2, "测试乙", ids={"minnano": "100", "dmm": "2"}, source_urls=dict(_IMG))
+    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+
+
+def test_same_dmm_actress_id_counts_as_agreement_but_is_not_an_anchor() -> None:
+    a = _a(1, "测试甲", ids={"dmm": "1006229"}, source_urls=_IMG)
+    b = _a(2, "测试乙", ids={"dmm": "1006229"}, source_urls=dict(_IMG))
+    group = _sole(judge_actor_duplicates([a, b]))
+    assert group.verdict is Verdict.WEAK  # 只有 dmm 一组且不是锚点: 不自动合并, 进待审

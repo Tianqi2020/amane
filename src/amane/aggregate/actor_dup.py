@@ -15,6 +15,8 @@ theporndb 的 stash-box 链接会把 iafd / freeones / twitter / imdb / wikidata
 
 - ``minnano`` / ``javdb`` / ``theporndb`` / ``avbase``: 各自一组 (avbase 的资料抄自 wikipedia, 但 avbase 自己的人物 id 是它自己的; 单独成组, 且不算「锚点」).
 - ``wikipedia``: 该站快照里的 wikidata / imdb / tmdb / twitter / instagram / fanza (取自同一个 wikidata 条目), 同一组一票.
+- ``dmm``: 影片来源 (DMM / r18dev) 署名时给出的女优编号 (``actor_site_ids``, 刮影片时记): 编号相同说明 DMM 自己认为是同一人, 不同是同名分人 / 改名后不是同一人的硬依据;
+  只算一票、不算「锚点」; 实体下出现两个以上编号 (混了同名的人) 不计票.
 - ``gfriends``: 不算独立站 (只按名字找头像), 只用来发现候选.
 
 锚点: 强证据至少要有 minnano / javdb / theporndb 之一一致 (``ANCHOR_GROUPS``); 只有 avbase 加 wikipedia 系不够.
@@ -96,6 +98,7 @@ SITE_KEYS: Mapping[str, frozenset[str]] = {
     "theporndb": frozenset({"theporndb"}),
     "avbase": frozenset({"avbase"}),
     "wikipedia": frozenset({"wikidata", "imdb", "tmdb", "twitter", "instagram", "fanza"}),
+    "dmm": frozenset({"dmm"}),
 }
 """站点组 (= 给出 id 的爬虫站, ``Actor.raw`` 的键) -> 该站自己的 provider_ids 键. 不在表里的键不计票."""
 

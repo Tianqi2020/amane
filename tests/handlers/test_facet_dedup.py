@@ -2947,3 +2947,29 @@ async def test_llm_undecided_goes_pending_with_model_reason(repo: Repository) ->
     [row] = await _rows(repo, FacetDedupStatus.PENDING)
     assert row.source is FacetDedupSource.LLM_UNDECIDED
     assert "拿不准" in row.reason and "缺少系列编号证据" in row.reason
+
+
+@pytest.mark.asyncio
+async def test_actor_site_ids_are_recorded_and_feed_dup_inputs(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add(Actor(name="葵つかさ"))
+        session.add(Actor(name="蒼つかさ"))
+        await session.commit()
+
+    assert (
+        await repo.record_actor_site_ids(
+            [("葵つかさ", "dmm", "1006229"), ("蒼つかさ", "dmm", "55"), ("不存在", "dmm", "1")]
+        )
+        == 2
+    )
+    assert await repo.record_actor_site_ids([("葵つかさ", "dmm", "1006229")]) == 0  # 重复只累加影片数
+    inputs = {i.name: i for i in await repo.list_actor_dup_inputs()}
+    assert (
+        inputs["葵つかさ"].site_ids["dmm"] == {"dmm": "1006229"} and inputs["葵つかさ"].page_names["dmm"] == "葵つかさ"
+    )
+    assert inputs["蒼つかさ"].site_ids["dmm"] == {"dmm": "55"}
+
+    await repo.record_actor_site_ids([("葵つかさ", "dmm", "777")])  # 同站第二个编号 = 实体里混了人: 不计票
+    assert "dmm" not in {i.name: i for i in await repo.list_actor_dup_inputs()}["葵つかさ"].site_ids

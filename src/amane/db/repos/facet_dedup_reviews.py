@@ -18,6 +18,7 @@ from ..models import (
     Actor,
     ActorAlias,
     ActorIdentityRecord,
+    ActorSiteId,
     Director,
     FacetDedupReview,
     FacetDedupSource,
@@ -393,20 +394,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         else:
             names_col = SCALAR_FACETS[kind].meta_col
         async with self._session() as session:
-            rows: list[Any] = list(
-                (
-                    await session.exec(
-                        select(
-                            names_col,
-                            col(Metadata.studio),
-                            col(Metadata.publisher),
-                            col(Metadata.release),
-                            func.json_extract(col(Metadata.raw), '$."dmm".series_id'),
-                            func.json_extract(col(Metadata.raw), '$."r18dev:jp".series_id'),
-                        )
-                    )
-                ).all()
-            )
+            columns: list[Any] = [
+                names_col,
+                col(Metadata.studio),
+                col(Metadata.publisher),
+                col(Metadata.release),
+                func.json_extract(col(Metadata.raw), '$."dmm".series_id'),
+                func.json_extract(col(Metadata.raw), '$."r18dev:jp".series_id'),
+            ]
+            rows: list[Any] = list((await session.exec(select(*columns))).all())
         studios: dict[str, Counter[str]] = {}
         publishers: dict[str, Counter[str]] = {}
         ids: dict[str, Counter[str]] = {}
@@ -681,6 +677,60 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             total = (await session.exec(total_stmt)).one()
             return list(rows), int(total)
 
+    async def record_actor_site_ids(self, entries: Sequence[tuple[str, str, str]]) -> int:
+        """影片刮削时来源署名带的女优站点编号 ``(展示名, 站, 编号)`` 记到演员实体上; 返回新增条数.
+
+        只按展示名精确命中 (不走别名: 共用别名会记错人); 展示名不存在的跳过. 同一 (实体, 站, 编号) 已有就累加影片数 (上限 9999).
+        """
+        wanted = {(name, site, str(pid).strip()) for name, site, pid in entries if name and site and str(pid).strip()}
+        if not wanted:
+            return 0
+        added = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            by_name = {
+                a.name: a.id
+                for a in (
+                    await session.exec(select(Actor).where(col(Actor.name).in_({n for n, _s, _p in wanted})))
+                ).all()
+            }
+            now = _utcnow()
+            for name, site, pid in sorted(wanted):
+                actor_id = by_name.get(name)
+                if actor_id is None:
+                    continue
+                row = (
+                    await session.exec(
+                        select(ActorSiteId).where(
+                            col(ActorSiteId.actor_id) == actor_id,
+                            col(ActorSiteId.site) == site,
+                            col(ActorSiteId.site_person_id) == pid,
+                        )
+                    )
+                ).first()
+                if row is None:
+                    session.add(ActorSiteId(actor_id=actor_id, site=site, site_person_id=pid, name=name))
+                    added += 1
+                else:
+                    row.films = min(row.films + 1, 9999)
+                    row.last_seen_at = now
+                    session.add(row)
+            await session.commit()
+        return added
+
+    async def list_actor_site_ids(self) -> dict[int, dict[str, set[str]]]:
+        """演员 id -> 站 -> 影片署名里出现过的站点人物编号."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(ActorSiteId.actor_id), col(ActorSiteId.site), col(ActorSiteId.site_person_id))
+                )
+            ).all()
+        out: dict[int, dict[str, set[str]]] = {}
+        for actor_id, site, pid in rows:
+            out.setdefault(int(actor_id), {}).setdefault(str(site), set()).add(str(pid))
+        return out
+
     async def list_actor_dup_inputs(self) -> list[ActorDupInput]:
         """全部演员实体里「同一人重复」核对要用的材料 (Q185): 各站给的站点 id、页面名与别名、头像来源、生日、别名、影片 id、锁定字段.
 
@@ -769,6 +819,16 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 await session.exec(select(col(MetadataActor.actor_id), col(MetadataActor.metadata_id)))
             ).all():
                 films.setdefault(int(actor_id), set()).add(int(metadata_id))
+        film_site_ids = await self.list_actor_site_ids()
+        display = {int(i): str(n) for i, n, *_ in people if i is not None}
+        for actor_id, by_site in film_site_ids.items():
+            # DMM 署名里的女优编号算一个站 (``dmm``): 只有一个编号才计票 (同站两个编号 = 实体里混了同名的两个人, 不计票); 页面名取实体自己的展示名.
+            # r18dev 的编号只在 DMM 没有时顶替 (两者同属 DMM 编号体系, 但 r18dev 的对应未逐一核对).
+            ids = by_site.get("dmm") or by_site.get("r18dev")
+            name = display.get(actor_id)
+            if ids and len(ids) == 1 and name:
+                site_ids.setdefault(actor_id, {})["dmm"] = {"dmm": next(iter(ids))}
+                page.setdefault(actor_id, {})["dmm"] = name
         out: list[ActorDupInput] = []
         for actor_id, name, birthday, provider_ids in people:
             assert actor_id is not None
