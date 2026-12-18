@@ -1,0 +1,44 @@
+{
+ "data": {
+  "queryScenes": {
+   "count": 2,
+   "scenes": [
+    {
+     "id": "4350abb8-3509-4f78-8fec-9a5d45b50572",
+     "title": "有村のぞみ×SUKESUKE＃001",
+     "code": "SKSK-001",
+     "release_date": "2019-05-03",
+     "duration": null,
+     "studio": {
+      "name": "SUKESUKE"
+     },
+     "fingerprints": [
+      {
+       "hash": "ada958cf50ea7602",
+       "algorithm": "OSHASH",
+       "duration": 7600,
+       "submissions": 1
+      },
+      {
+       "hash": "ce70b5d4f101e65c",
+       "algorithm": "PHASH",
+       "duration": 7600,
+       "submissions": 1
+      }
+     ]
+    },
+    {
+     "id": "01a1e0d0-0572-7391-b3e9-3df3512508f3",
+     "title": "スケ透け挑発物語 第一話 川上ゆう",
+     "code": "SKSK-001",
+     "release_date": "2013-08-25",
+     "duration": 6240,
+     "studio": {
+      "name": "AVS Collector's"
+     },
+     "fingerprints": []
+    }
+   ]
+  }
+ }
+}
