@@ -3008,6 +3008,73 @@
         }
       }
     },
+    "/api/metadata/{metadata_id}/images/{kind}": {
+      "post": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Import Metadata Image",
+        "description": "手动导入一张图 (本 fork): 存为用户原件, 前插到该类图片并加用户锁; 原有的图保留在后面, 可在界面选回或解锁.\n\n封面: 海报没有用户锁时按设置从新封面重裁 (``crop_poster_from_cover``, 不加锁, 以后重刮也从这张封面裁).\n剧照: 加在当前首组剧照之后, 首组记为手动来源.",
+        "operationId": "import_metadata_image",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "thumb",
+                "poster",
+                "extrafanart"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_metadata_image"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageImportResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/metadata/{metadata_id}/crop-poster": {
       "post": {
         "tags": [
@@ -10116,6 +10183,59 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CropAvatarRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/actors/{actor_id}/image": {
+      "post": {
+        "tags": [
+          "actors"
+        ],
+        "summary": "Import Actor Image",
+        "description": "手动导入头像 (本 fork): 存为用户原件, 前插为主图并加用户锁, 原有的图保留在后面.",
+        "operationId": "import_actor_image",
+        "parameters": [
+          {
+            "name": "actor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Actor Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_actor_image"
               }
             }
           }
@@ -17949,6 +18069,38 @@
         ],
         "title": "ArchiveState",
         "description": "压缩包现在的状态. 判不出来的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失:\n缺失会让用户只清状态, 记录一丢压缩包就没人指向了."
+      },
+      "Body_import_actor_image": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "图片文件"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_actor_image"
+      },
+      "Body_import_metadata_image": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "图片文件"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_metadata_image"
       },
       "Body_install_plugin": {
         "properties": {
@@ -28615,6 +28767,41 @@
           "resolved"
         ],
         "title": "ImageGroupResolveResponse"
+      },
+      "ImageImportResponse": {
+        "properties": {
+          "metadata": {
+            "$ref": "#/components/schemas/MetadataResponse"
+          },
+          "poster_recropped": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Recropped"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata"
+        ],
+        "title": "ImageImportResponse",
+        "description": "手动导入图片的结果 (本 fork). ``poster_recropped``: 导入封面时海报是否已从它重裁 (``None`` 表示不适用)."
       },
       "ImageReviewAction": {
         "type": "string",

@@ -1137,3 +1137,70 @@ async def test_cover_twin_of_rejected_dmm_image_not_downloaded_again(resource_st
     assert pics not in client.downloaded
     assert aws in client.downloaded
     assert other in client.downloaded
+
+
+def _jpeg_bytes(size: tuple[int, int]) -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, "red").save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_pinned_thumb_used_as_is_and_poster_cropped_from_it(resource_store: ResourceStore, tmp_path: Path):
+    """(fork) 封面锁定: 只用首张 (用户导入), 不换成后面的来源图; 海报不用来源海报, 从这张封面裁."""
+    record = await resource_store.import_user_image(_jpeg_bytes((800, 538)), filename="a.jpg", kind="thumb")
+    user_url = f"{pipeline_mod.RESOURCE_URL_PREFIX}/{resource_store.url_hash(record.url)}"
+    client = FakeClient({"https://s/t.jpg": (800, 538), "https://s/p.jpg": (379, 538)})
+    out = await materialize_images(
+        ["https://s/p.jpg"],
+        [user_url, "https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        pin_thumb=True,
+    )
+    assert out.thumb_urls == [user_url, "https://s/t.jpg"]
+    assert "https://s/t.jpg" not in client.downloaded
+    assert out.poster_urls[0].startswith(pipeline_mod.RESOURCE_URL_PREFIX)
+    got = await resource_store.get_by_url_hash(out.poster_urls[0].rsplit("/", 1)[-1])
+    assert got is not None and got[0].meta.get("src") == record.url
+
+
+@pytest.mark.asyncio
+async def test_pinned_poster_not_cropped_or_replaced(resource_store: ResourceStore, tmp_path: Path):
+    """(fork) 海报锁定: 原样保留, 即使偏矮也不从封面裁."""
+    client = FakeClient(
+        {"https://s/t.jpg": (800, 538), "https://s/small.jpg": (100, 140), "https://s/p2.jpg": (379, 538)}
+    )
+    out = await materialize_images(
+        ["https://s/small.jpg", "https://s/p2.jpg"],
+        ["https://s/t.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        pin_poster=True,
+    )
+    assert out.poster_urls == ["https://s/small.jpg", "https://s/p2.jpg"]
+    assert "https://s/p2.jpg" not in client.downloaded
+
+
+@pytest.mark.asyncio
+async def test_user_import_protected_from_purge(resource_store: ResourceStore):
+    """(fork) 用户导入的原件: 同字节只存一份, 不被未引用清理删掉, 不是图片时拒收."""
+    data = _jpeg_bytes((300, 400))
+    first = await resource_store.import_user_image(data, filename="x.jpg", kind="poster")
+    again = await resource_store.import_user_image(data, filename="y.jpg", kind="poster")
+    assert first.url == again.url and again.meta["filename"] == "x.jpg"
+    assert first.meta["op"] == "user_import" and first.meta["imported_at"]
+    assert await resource_store.purge_unreferenced(set(), set()) == 0
+    assert resource_store.full_path(first).exists()
+    with pytest.raises(ValueError, match="图片"):
+        await resource_store.import_user_image(b"not an image", filename="z.txt", kind="poster")
