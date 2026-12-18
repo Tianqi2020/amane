@@ -43,7 +43,7 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
 
     async def _query(self, store: OutputsStore, payload: OutputsStaleCheckPayload) -> OutputQuery:
         libraries = await self._repo.list_libraries()
-        store.register_libraries([(lib.path, lib.id) for lib in libraries if lib.id is not None])
+        store.register_libraries([(root, lib.id) for lib in libraries if lib.id is not None for root in lib.roots])
         query = OutputQuery(metadata_id=payload.metadata_id)
         if payload.library_id is not None:
             library = next((lib for lib in libraries if lib.id == payload.library_id), None)

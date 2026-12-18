@@ -670,6 +670,7 @@ class MediaFileUpdates(TypedDict, total=False):
 class LibraryUpdates(TypedDict, total=False):
     name: str
     path: str
+    extra_paths: list[str] | None
     automation: LibraryAutomation
     auto_organize: bool
     ingest: LibraryIngest

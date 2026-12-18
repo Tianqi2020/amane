@@ -362,7 +362,7 @@ async def image_review_local_file(review_id: int, repo: RepoDep) -> FileResponse
     path_text = next((str(c.get("url") or "") for c in review.candidates if c.get("role") == "local"), "")
     if not path_text:
         raise HTTPException(status_code=404, detail="这条审核没有本地图片")
-    roots = [library.path for library in await repo.list_libraries()]
+    roots = [root for library in await repo.list_libraries() for root in library.roots]
     path = await asyncio.to_thread(_local_image_file, path_text, roots)
     media_type, headers = media_type_and_headers(path)
     headers["Cache-Control"] = "no-cache"

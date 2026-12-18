@@ -615,6 +615,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_clouddrive.py::TestCloudDriveIngest::test_start_clouddrive_skips_observer",
     ),
     "library.cloud_path": ("tests/scheduler/test_clouddrive.py::TestCloudDriveIngest::test_file_create_registers",),
+    "library.extra_paths": (
+        "tests/handlers/test_library_extra_paths.py::test_refresh_of_main_folder_schedules_extra_folders",
+        "tests/handlers/test_library_extra_paths.py::test_organize_moves_extra_folder_file_into_main_folder",
+    ),
     "library.recursive": (
         f"{_SCRAPER}::TestRefreshHandler::test_recursive_scan",
         f"{_SCRAPER}::TestRefreshHandler::test_non_recursive_scan",

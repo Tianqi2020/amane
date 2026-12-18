@@ -95,7 +95,7 @@ async def _nfo_mark(
                 discarded=discarded,
                 options=config.nfo,
                 trailer_pattern=library.trailer_pattern if library is not None else None,
-                library_root=Path(library.path) if library is not None else None,
+                library_root=Path(library.root_for(video)) if library is not None else None,
             )
     except Exception:
         logger.warning("discard nfo mark failed", video=str(video), exc_info=True)
@@ -177,7 +177,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             sources.append(
                 files.SourceFile(
                     library_id=library.id or media.library_id,
-                    library_root=Path(library.path),
+                    library_root=Path(library.root_for(video)),
                     video=video,
                     subtitles=tuple(subtitles),
                 )
@@ -194,7 +194,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         tool = build_tool(config)
         all_libraries = await self._repo.list_libraries()
         archive_root = await asyncio.to_thread(
-            files.check_archive_root, config.archive_root, [Path(lib.path) for lib in all_libraries]
+            files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
         )
 
         async with AsyncExitStack() as stack:
@@ -442,7 +442,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         moves: Sequence[tuple[Path, Path]],
     ) -> TaskResult[DiscardRestoreResult]:
         total = len(record.archives)
-        library_roots = [Path(lib.path) for lib in libraries.values()]
+        library_roots = [Path(root) for lib in libraries.values() for root in lib.roots]
         await asyncio.to_thread(files.place_back, moves, library_roots)
         logger.info("discard restore files placed", files=len(moves))
         restored: list[str] = []

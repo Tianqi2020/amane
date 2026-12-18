@@ -156,7 +156,7 @@ async def resolve_series_folder_review(
         raise HTTPException(status_code=404, detail="影片或文件不存在")
     if library is None:
         raise HTTPException(status_code=404, detail="媒体库不存在")
-    library_root = Path(library.path)
+    library_root = Path(library.root_for(media.path))
 
     match req.action:
         case SeriesFolderAction.KEEP_FOLDER:

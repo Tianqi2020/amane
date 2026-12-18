@@ -694,7 +694,7 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
                 file_info=file_info,
                 content_type=metadata.content_type,
                 watermark_dir=self._watermark_dir,
-                library_root=Path(library.path),
+                library_root=Path(library.root_for(target)),
                 batch=batch,
                 keep=cfg.scraping.keep_existing_images,
             )
