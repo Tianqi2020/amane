@@ -394,7 +394,9 @@ class R18Repository:
             if preferred is None:
                 logger.debug("preferred content_id not among candidates", number=number, content_id=preferred_cid)
             else:
-                heuristic = await self._pick_by_evidence(rows, number, year, file_duration, hint, file_path, report=False)
+                heuristic = await self._pick_by_evidence(
+                    rows, number, year, file_duration, hint, file_path, report=False
+                )
                 if heuristic is None or heuristic[0].get("content_id") != preferred[0].get("content_id"):
                     logger.info(
                         "verified content_id overrides the heuristic pick",
