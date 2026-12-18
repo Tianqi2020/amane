@@ -25,6 +25,7 @@ class SiteName(StrEnum):
     ONEPONDO = "1pondo"
     AIRAV = "airav"
     AURORA = "aurora"
+    AV_LEAGUE = "av_league"  # (fork) AV-LEAGUE (av-league.com): 演员资料来源 (生日 / 三围 / 出身), 独立于 minnano 与 wikipedia 系的第二个生日来源
     AVBASE = "avbase"
     AVSOX = "avsox"
     AVWIKI = "avwiki"
@@ -67,6 +68,7 @@ class SiteName(StrEnum):
     PACOPACOMAMA = "pacopacomama"
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
+    SOD_SELECT = "sod_select"  # SOD select 官网 (SOD 系自营配信站): 片商官网原文, 给打码还原当证据
     SOUGOUWIKI = "sougouwiki"
     SOUGOUWIKI_FILM = "sougouwiki_film"
     STASHDB = "stashdb"  # (fork) stash-box 来源 (StashDB)
@@ -76,6 +78,7 @@ class SiteName(StrEnum):
     WAYBACK_DMM = "wayback_dmm"
     WAYBACK_MGSTAGE = "wayback_mgstage"  # (fork) 网页存档里的 MGS 旧详情页 (只补片长)
     WAYBACK_OFFICIAL = "wayback_official"
+    WIKIDATA = "wikidata"  # (fork) Wikidata 按编号查人 (各站编号对照 / 多语言别名), 低可信只填空
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"
 

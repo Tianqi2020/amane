@@ -45,6 +45,13 @@ class _NameItem(ResponseModel):
     name: str = ""
 
 
+class _PersonItem(ResponseModel):
+    """带站点人物编号的名字 (DMM 女优编号, 同名分人与认改名的硬依据)."""
+
+    id: str | None = None
+    name: str = ""
+
+
 class _SeriesRef(ResponseModel):
     id: str | None = None
     name: str = ""
@@ -177,7 +184,7 @@ DIGITAL_QUERY = """query FetchDigitalContent($id: ID!) {
     description
     deliveryStartDate
     duration
-    actresses { name }
+    actresses { id name }
     directors { name }
     series { id name }
     maker { name }
@@ -228,7 +235,7 @@ class DigitalContent(ResponseModel):
     description: str = ""
     deliveryStartDate: str = ""
     duration: int = 0
-    actresses: list[_NameItem] = Field(default_factory=list)
+    actresses: list[_PersonItem] = Field(default_factory=list)
     directors: list[_NameItem] = Field(default_factory=list)
     series: _SeriesRef | None = None
     maker: _NameItem | None = None

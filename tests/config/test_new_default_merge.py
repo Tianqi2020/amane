@@ -1,0 +1,67 @@
+"""已落盘的列表并入此后新增的默认项, 用户删过的不加回; 生日档次表读取时与默认表合并 (审核修补 PR 308)."""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+
+from amane.config import manager as config_manager
+from amane.config.manager import ColdSettings, ConfigManager, HotSettings
+from amane.enums import SiteName
+from amane.parsing import ContentType
+
+
+def test_old_saved_profile_sites_get_new_default_sites_once() -> None:
+    hot = HotSettings.load_lenient({"actor_scraping": {"profile_sites": ["minnano", "javdb"]}})
+    sites = [str(s) for s in hot.actor_scraping.profile_sites]
+    assert "av_league" in sites and "wikidata" in sites and sites[:1] == ["minnano"]
+    # 已见过的默认站用户删掉后不再加回
+    seen = [str(s) for s in hot.actor_scraping.profile_sites_seen]
+    again = HotSettings.load_lenient(
+        {"actor_scraping": {"profile_sites": ["minnano", "javdb"], "profile_sites_seen": seen}}
+    )
+    assert [str(s) for s in again.actor_scraping.profile_sites] == ["minnano", "javdb"]
+
+
+def test_old_saved_content_routes_get_sod_select_but_removal_sticks() -> None:
+    hot = HotSettings.load_lenient({"scraping": {"content_routes": {"censored": ["dmm", "javdb"]}}})
+    assert [str(s) for s in hot.scraping.content_routes[ContentType.CENSORED]] == ["dmm", "javdb", "sod_select"]
+    seen = hot.scraping.content_routes_seen
+    again = HotSettings.load_lenient(
+        {"scraping": {"content_routes": {"censored": ["dmm", "javdb"]}, "content_routes_seen": seen}}
+    )
+    assert [str(s) for s in again.scraping.content_routes[ContentType.CENSORED]] == ["dmm", "javdb"]
+
+
+def test_old_saved_llm_auto_merge_kinds_get_director_once() -> None:
+    hot = HotSettings.load_lenient({"facet_dedup": {"llm_auto_merge_kinds": ["studio", "publisher", "actor"]}})
+    assert hot.facet_dedup.llm_auto_merge_kinds == ["studio", "publisher", "actor", "director"]
+    again = HotSettings.load_lenient(
+        {
+            "facet_dedup": {
+                "llm_auto_merge_kinds": ["studio", "publisher", "actor"],
+                "llm_auto_merge_kinds_seen": hot.facet_dedup.llm_auto_merge_kinds_seen,
+            }
+        }
+    )
+    assert again.facet_dedup.llm_auto_merge_kinds == ["studio", "publisher", "actor"]
+
+
+def test_removal_survives_save_and_reload(tmp_path: Path) -> None:
+    cold = ColdSettings(data_dir=tmp_path)
+    manager = ConfigManager.with_cold(cold)
+    kinds = ["studio", "publisher", "actor"]
+    manager.update({"facet_dedup": {"llm_auto_merge_kinds": kinds}})
+    on_disk = tomllib.loads(cold.config_path.read_text(encoding="utf-8"))["facet_dedup"]
+    assert on_disk["llm_auto_merge_kinds"] == kinds and "director" in on_disk["llm_auto_merge_kinds_seen"]
+    assert ConfigManager.with_cold(cold).hot.facet_dedup.llm_auto_merge_kinds == kinds
+
+
+def test_birthday_tiers_merge_with_defaults_and_ignore_unknown_keys() -> None:
+    hot = HotSettings.load_lenient(
+        {"actor_scraping": {"birthday_source_tiers": {"minnano": "official", "nope": "low"}}}
+    )
+    tiers = hot.actor_scraping.birthday_source_tiers
+    assert tiers["minnano"] == "official" and tiers["avbase"] == "low"  # 保存的覆盖默认, 其余取默认
+    assert "nope" not in tiers
+    assert set(config_manager.DEFAULT_BIRTHDAY_TIERS) <= {str(s) for s in SiteName}

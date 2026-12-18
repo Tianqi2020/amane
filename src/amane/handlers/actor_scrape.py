@@ -3,7 +3,7 @@ import re
 import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field  # (fork)
+from dataclasses import dataclass, field, replace  # (fork)
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
+from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查人
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
     SINGLE_SOURCE_REVIEW_FIELDS,
@@ -45,7 +46,7 @@ from ..aggregate.stale import (
     stale_sites,
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
-from ..crawlers.actor.base import film_window_start, searched_urls  # (fork, Q230)
+from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
@@ -450,6 +451,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 作品表分页的站 (minnano / javdb) 为覆盖库里最早一部影片的日期多翻页 (最多 ``MAX_EXTRA_FILM_PAGES`` 页, 见 crawlers/actor/base.py)
             own_films = await self._repo.get_actor_film_refs(actor.id or payload.actor_id)
             film_window_start.set(own_films.dates[0] if own_films.dates else None)
+        # (fork) wikidata 按编号查人: 把库里已知的 Q 号 / FANZA 女优编号交给它 (没有编号它不发请求)
+        if SiteName.WIKIDATA in (*sites, *deferred) and actor.id is not None:
+            known_site_ids.set(known_ids_for(actor.provider_ids, await self._repo.get_actor_site_ids(actor.id)))
 
         await _fetch_phase(sites)
 
@@ -865,6 +869,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             prior_anchors=prior_anchors,
             library=library,
             stored=stored,
+            tiers=self._config.actor_scraping.birthday_source_tiers,
         )
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
@@ -933,16 +938,39 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             for vote in resolution.tiebreaks
         )
+        drafts.extend(  # 生日只差年份 (月日相同): 已采用 (默认取档次高的来源; 最早作品发行时不满 18 岁则改用别的年份), 另一个年份与来源留在这一行
+            ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=_scalar_of(vote.winner),
+                reason=(
+                    f"只差年份 (月日相同): 采用 {vote.winner} ({vote.winner_site})"
+                    + (
+                        ", 按原年份算最早已知作品发行时不满 18 岁, 改用其它来源的年份"
+                        if vote.year_rule
+                        else ", 取档次最高的来源"
+                    )
+                    + "; 另一个年份: "
+                    + _alt_years_text(vote)
+                ),
+                resolution=AUTO_PRIORITY,
+            )
+            for vote in resolution.votes.values()
+            if vote.alt_years and not vote.conflict
+        )
         drafts.extend(  # (fork) 表决有胜者但少数来源差得太多
             ActorFieldReviewDraft(
                 field=vote.field,
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(getattr(actor, vote.field, None)),
-                reason="少数来源与表决结果差距过大 (生日差一年以上 / 身高差 5 厘米以上), 已按多数取值, 请核对",
+                reason="少数来源与表决结果差距过大 (生日差一年以上 / 身高差 5 厘米以上), 已按多数取值, 请核对"
+                + (f"; 另一个年份: {_alt_years_text(vote)}" if vote.alt_years else ""),
             )
-            for vote in minority_conflicts(resolution)
+            for vote in minority_conflicts(resolution, self._config.actor_scraping.birthday_source_tiers)
         )
+        drafts = _one_draft_per_field(drafts)
         drafts.extend(
             ActorFieldReviewDraft(
                 field=f"source:{site}",
@@ -1107,6 +1135,24 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 priority=-1,
             )
         ]
+
+
+def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:
+    """(fork) 这位演员已知的站点编号 (给 wikidata 查人): ``wikidata`` 的 Q 号与 ``fanza`` 女优编号.
+
+    FANZA 编号先取演员档案里记的 (取自 wikipedia 快照的 P9781), 没有再取影片署名里 DMM 给的 (只有一个编号才用: 两个以上是实体里混了同名的人);
+    r18dev 的编号对应没逐一核对, 不用."""
+    out: dict[str, str] = {}
+    qid = normalize_id("wikidata", (provider_ids or {}).get("wikidata"))
+    if qid:
+        out["wikidata"] = qid.upper()
+    fanza = normalize_id("fanza", (provider_ids or {}).get("fanza"))
+    if not fanza:
+        dmm = set(site_ids.get("dmm", ()))
+        fanza = next(iter(dmm)) if len(dmm) == 1 else None
+    if fanza:
+        out["fanza"] = fanza
+    return out
 
 
 def _any_needs_romaji(crawlers: Iterable[object]) -> bool:  # (fork) javdatabase 罗马字查找名
@@ -1361,6 +1407,25 @@ def _changed_sites(
         for site, meta in results.items()
         if meta is not None and str(site) not in cache_hits and str(site) not in stale_fallback
     ]
+
+
+def _alt_years_text(vote: FieldVote) -> str:
+    return "; ".join(f"{v} ({'、'.join(str(x) for x in sites)})" for v, sites in vote.alt_years)
+
+
+def _one_draft_per_field(drafts: Sequence[ActorFieldReviewDraft]) -> list[ActorFieldReviewDraft]:
+    """同一个字段只留一条草稿 (``actor_field_reviews`` 每个演员每个字段一行, 唯一约束): 需要人审的 (没有 ``resolution``) 压过程序已结案的,
+    同类的合成一条, 理由并在一起; 来源是 ``source:`` 的各站互不相同, 原样保留."""
+    merged: dict[str, ActorFieldReviewDraft] = {}
+    for draft in drafts:
+        prior = merged.get(draft.field)
+        if prior is None:
+            merged[draft.field] = draft
+            continue
+        keep, other = (prior, draft) if (not prior.resolution) or draft.resolution else (draft, prior)
+        reason = keep.reason if other.reason in keep.reason else f"{keep.reason}; {other.reason}"
+        merged[draft.field] = replace(keep, reason=reason)
+    return list(merged.values())
 
 
 def _scalar_of(value: object) -> str | int | None:

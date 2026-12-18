@@ -41,10 +41,12 @@ from ..crawlers.parsing import fold_number
 from ..enums import LIBRARY_SITE, SiteName
 from ..utils.name_key import has_han_or_kana, match_key
 from .actor import AggregatedActor, merge_actor_metadata
-from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
+from .actor_basis import KIND_AGE18, KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
 
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
+    "BIRTHDAY_TIER_NAMES",
+    "DEFAULT_BIRTHDAY_TIERS",
     "INDEPENDENCE_GROUPS",
     "LIBRARY_SITE",
     "MIN_ALIAS_KEY_LEN",
@@ -91,11 +93,29 @@ MIN_COUNTER_FILMS = 5
 """只给标题的站点, 窗口内库里至少几部影片一部都对不上才记为反证 (标题写法各异, 少量对不上不说明问题)."""
 
 INDEPENDENCE_GROUPS: Mapping[str, str] = {
+    # (fork) 抄 minnano 的站 (avwiki_perfect / sougouwiki / javdatabase 的生日与三围多半取自 minnano): 与 minnano 同一票.
+    "avwiki_perfect": "minnano",
+    "sougouwiki": "minnano",
+    "javdatabase": "minnano",
     # avbase 的人物页带 ``meta.wikipedia`` 链接, 生日与身材很可能抄自 wikipedia: 两者一致不算两票.
     "avbase": "wikipedia",
     "wikipedia": "wikipedia",
+    # (fork) wikidata 按编号取的生日等与 wikipedia 同出自维基数据条目: 不算两票.
+    "wikidata": "wikipedia",
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
+
+from ..config.manager import DEFAULT_BIRTHDAY_TIERS  # noqa: E402
+
+BIRTHDAY_TIER_NAMES: tuple[str, ...] = ("official", "high", "low")
+"""生日来源的可信度档次, 由高到低: 官方 (片商 / 事务所) > 高可信 > 低可信."""
+
+
+def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
+    """站点的档次序号 (0 官方、1 高可信、2 低可信); 不在表里按高可信."""
+    table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers  # 仅供 ``apply_year_only_rule`` 取档次排序
+    name = table.get(site, table.get(source_group(site), "high"))
+    return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 1
 
 
 TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
@@ -306,6 +326,10 @@ class FieldVote:
     """胜出取值有几个独立来源组支持 (含算票的库内值); 打平 / 冲突 / 没数时为 0. >= 2 才记「多源核对采用」(``aggregate.actor_basis``)."""
     single_source: bool = False
     """冲突的缘由: 新值只有一个来源、与库里没核对过的已有值差一年以上 (``SINGLE_SOURCE_REVIEW_FIELDS``), 保留库内值转人工审."""
+    alt_years: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    """生日: 与胜者月日相同、只差年份的其它取值及给出它们的站点 (默认年份取档次高的来源; 另一个年份留在第二层, 标明来源)."""
+    year_rule: str = ""
+    """非空表示胜者是按年龄硬矛盾改选的 (``age18``): 按原胜者的生日算, 最早已知作品发行时不满 18 岁."""
     tiebreak: str = ""
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
 
@@ -318,6 +342,72 @@ def _tie_gap(name: str, values: list[object]) -> float:
     """同票各取值的最大差; 不是数值字段 (取不出差) 视为无穷大."""
     numbers = [v for v in values if isinstance(v, int | float)]
     return max(numbers) - min(numbers) if len(numbers) == len(values) and numbers else float("inf")
+
+
+MIN_AGE_AT_FIRST_FILM = 18
+"""最早已知作品发行时至少要满的年龄; 按某个生日算不满这个岁数就是硬矛盾."""
+
+
+def _month_day(value: object) -> str | None:
+    day = str(value)
+    if len(day) >= 10 and day[4] == "-" and day[7] == "-":
+        return day[5:10]
+    return None
+
+
+def _adult_on(birthday: object, on: str) -> bool | None:
+    """按生日算, 在 ``on`` 这天是否已满 ``MIN_AGE_AT_FIRST_FILM`` 岁 (按日期比较, 2 月 29 日出生的算 3 月 1 日满岁); 读不出日期返回 ``None``."""
+    try:
+        born, when = date.fromisoformat(str(birthday)[:10]), date.fromisoformat(on[:10])
+        year = born.year + MIN_AGE_AT_FIRST_FILM
+        try:
+            adult = born.replace(year=year)
+        except ValueError:  # 2 月 29 日出生, 满岁那年没有 2 月 29 日
+            adult = date(year, 3, 1)
+    except ValueError:
+        return None
+    return adult <= when
+
+
+def apply_year_only_rule(
+    votes: dict[str, FieldVote],
+    *,
+    earliest_release: str | None,
+    order: Sequence[str],
+    tiers: Mapping[str, str] | None = None,
+) -> None:
+    """生日只差年份 (月日相同) 的取值: 默认年份就是表决 (已先比档次) 的胜者, 另一个年份记进 ``alt_years``;
+    但按胜者算最早已知作品发行时不满 ``MIN_AGE_AT_FIRST_FILM`` 岁、而某个替代年份不矛盾时, 改用替代年份中档次最高的 (同档按来源顺序), 写 ``year_rule``."""
+    vote = votes.get("birthday")
+    if vote is None or vote.conflict or vote.winner is None:
+        return
+    md = _month_day(vote.winner)
+    if md is None:
+        return
+    alts = [(v, sites) for v, sites in vote.candidates.items() if v != str(vote.winner) and _month_day(v) == md]
+    if not alts:
+        return
+    vote = votes["birthday"] = dataclasses.replace(vote, alt_years=tuple(alts))
+    if earliest_release is None or vote.winner_site == LIBRARY_SITE:
+        return
+    if _adult_on(vote.winner, earliest_release) is not False:
+        return
+    rank = {site: i for i, site in enumerate(order)}
+    fits = [(v, sites) for v, sites in alts if _adult_on(v, earliest_release)]
+    if not fits:
+        return
+    value, sites = min(
+        fits, key=lambda item: (min(tier_rank(tiers, x) for x in item[1]), min(rank.get(x, 999) for x in item[1]))
+    )
+    old = (str(vote.winner), tuple(vote.candidates.get(str(vote.winner), ())))
+    votes["birthday"] = dataclasses.replace(
+        vote,
+        alt_years=(*(a for a in alts if a[0] != value), old),
+        winner=value,
+        winner_site=min(sites, key=lambda x: rank.get(x, 999)),
+        year_rule="age18",
+        groups=len({source_group(x) for x in sites}),  # 按新胜者重新数 (原胜者的支持组数不能带过来)
+    )
 
 
 def _cluster_index(field_name: str, reps: list[object], value: object) -> int:
@@ -423,6 +513,7 @@ def vote_fields(
     tiebreak_fields: Collection[str] = (),
     library: Mapping[str, LibraryValue] | None = None,
     stored: Mapping[str, LibraryValue] | None = None,
+    tiers: Mapping[str, str] | None = None,
 ) -> dict[str, FieldVote]:
     """按独立来源组计票. 只返回至少有一个来源给出值的字段.
 
@@ -454,6 +545,7 @@ def vote_fields(
             by_group.setdefault(source_group(site), {}).setdefault(idx, []).append(site)
         lib = (library or {}).get(name)
         library_value = lib.value if lib is not None else None
+        excluded_library: LibraryValue | None = None
         if library_value not in (None, "") and lib is not None and reps:
             # 来源站本次又给出了这个字段的值 (同来源组也算): 库内值只是它上次的话, 不多算一票
             own_group = source_group(lib.origin)
@@ -461,7 +553,7 @@ def vote_fields(
                 source_group(site) == own_group and getattr(results.get(site), name, None) not in (None, "")
                 for site in order
             ):
-                library_value = None
+                excluded_library, library_value = lib, None
         else:
             library_value = None
         if library_value is not None and reps:
@@ -473,7 +565,28 @@ def vote_fields(
         score = dict.fromkeys(range(len(reps)), Fraction(0))
         confirmed = dict.fromkeys(range(len(reps)), Fraction(0))
         named = dict.fromkeys(range(len(reps)), Fraction(0))
-        for touched in by_group.values():
+        counted = by_group
+        if name == "birthday" and tiers is not None:
+            # 生日先比档次: 只有最高一档的来源站计票 (先在每个来源组内剔除低于最高档的站, 再分票), 低档的值只留在候选里 (供「差一年以上转待审」核对).
+            # 库内值 (核对过或人工审定的) 不按它记录的单个来源站定档, 不参与档次过滤, 照常计票.
+            site_rank = {
+                site: tier_rank(tiers, site)
+                for group, touched in by_group.items()
+                if group != LIBRARY_SITE
+                for sites in touched.values()
+                for site in sites
+            }
+            best = min(site_rank.values(), default=0)
+            counted = {}
+            for group, touched in by_group.items():
+                kept_touched = {
+                    i: kept
+                    for i, sites in touched.items()
+                    if (kept := [s for s in sites if group == LIBRARY_SITE or site_rank[s] == best])
+                }
+                if kept_touched:
+                    counted[group] = kept_touched
+        for touched in counted.values():
             share = Fraction(1, len(touched))
             for idx, sites in touched.items():
                 score[idx] += share
@@ -526,9 +639,9 @@ def vote_fields(
         votes[name] = _finish_vote(
             votes[name],
             reps,
-            by_group,
-            stored=(stored or {}).get(name),
-            library_counts=name in (library or {}),
+            counted,
+            stored=(stored or {}).get(name) or excluded_library,
+            library_counts=library_value is not None,
         )
     return votes
 
@@ -611,7 +724,7 @@ def _loses(vote: FieldVote, site: str) -> bool:
     return site not in vote.candidates[str(vote.winner)]
 
 
-FEMALE_ONLY_SITES = frozenset({"javdatabase", "avwiki_perfect", "sougouwiki", "gfriends"})
+FEMALE_ONLY_SITES = frozenset({"javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league"})
 """只收录女演员的站: 核对通过 (含作品号跨站重合、影片侧佐证) 就视为女性证据, 性别未知的演员据此学到性别."""
 CROSS_SITE_MIN_COMMON = 3
 """别的站已核对通过时, 本站作品号与它们至少重合这么多部才放行 (``_release_by_cross_site_numbers``)."""
@@ -659,6 +772,7 @@ def resolve_site_results(
     prior_anchors: Collection[str] = (),
     library: Mapping[str, LibraryValue] | None = None,
     stored: Mapping[str, LibraryValue] | None = None,
+    tiers: Mapping[str, str] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -782,7 +896,10 @@ def resolve_site_results(
         tiebreak_fields=TIEBREAK_FIELDS,
         library=library,
         stored=stored,
+        tiers=tiers,
     )
+    all_dates = [d for r in ([refs] if isinstance(refs, FilmRefs) else refs.values()) for d in r.dates]
+    apply_year_only_rule(res.votes, earliest_release=min(all_dates) if all_dates else None, order=order, tiers=tiers)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
@@ -1005,7 +1122,10 @@ def merge_actor_checked(
             setattr(out, name, vote.winner)
             if vote.winner_site:
                 out.field_sources[name] = vote.winner_site
-                if vote.groups >= 2 and not vote.tiebreak:
+                if vote.year_rule:
+                    # 按年龄硬矛盾改选的年份: 另记依据 (不算多源核对, 不当库内一票)
+                    out.field_sources[basis_key(name)] = encode_basis(KIND_AGE18, vote.winner_site, vote.winner)
+                elif vote.groups >= 2 and not vote.tiebreak:
                     # 多个独立来源给出同一个值: 记「多源核对采用」, 之后这个库内值才算一票 (aggregate.actor_basis)
                     out.field_sources[basis_key(name)] = encode_basis(
                         KIND_MULTI, vote.winner_site, vote.winner, vote.groups

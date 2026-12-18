@@ -50,7 +50,7 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..crawlers.priority_lock import fetch_as_actor
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
-from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
+from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft, FacetProfile
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
 from ..enums import Language, MetadataField, SiteName
@@ -620,7 +620,9 @@ _STATE_TWICE = "twice"
 _STATE_AUTO_OFF = "auto_off"
 _STATE_LOWCONF = "lowconf"
 _STATE_SHARED = "shared"
+_STATE_UNSURE = "unsure"
 _STATE_REASON = {
+    _STATE_UNSURE: "名字相近, 大模型表示拿不准 (模型理由: {}), 需要人工确认",
     _STATE_NOT_SENT: "名字相近, 没有送大模型 (没配大模型或这次是自动查重), 需要人工确认",
     _STATE_FAILED: "名字相近, 送大模型但这一批请求失败 / 答复无法解析, 需要人工确认",
     _STATE_SILENT: "名字相近, 大模型没给结论 (没成组也没判不同), 需要人工确认",
@@ -629,14 +631,15 @@ _STATE_REASON = {
     _STATE_LOWCONF: "名字相近, 大模型判不同但把握不足 ({}), 需要人工确认 (模型理由: {})",
     _STATE_SHARED: "名字相近, 大模型判不同, 但两边有相同的 DMM 系列编号 ({}), 需要人工确认 (模型理由: {})",
 }
-_UNDECIDED_STATES = frozenset({_STATE_SILENT, _STATE_TWICE, _STATE_LOWCONF})
+_UNDECIDED_STATES = frozenset({_STATE_SILENT, _STATE_TWICE, _STATE_LOWCONF, _STATE_UNSURE})
 """问过大模型却没有结论的状态: 进审核页 (来源 ``llm_undecided``), 但不挡落盘."""
 
 
 def _answered(group: frozenset[str], answer: Sequence[FacetGroup]) -> bool:
     """大模型对这组候选有回答: 判成同一个 (答复里有一组与它重叠两个以上名字) 或明确判不同 (``different`` 项正是这一组)."""
     return any(
-        (g.different and frozenset(g.names) == group) or (not g.different and len(group & set(g.names)) >= 2)
+        (g.different and frozenset(g.names) == group)
+        or (not g.different and len(group & set(g.names)) >= 2)  # 成组或明确拿不准 (undecided) 都算回答
         for g in answer
     )
 
@@ -666,6 +669,8 @@ class _Run:
         """(fork) 本轮判为「不同」的候选组 (编号 / 大模型), 差一两个字的步骤不再提它们."""
         self.group_state: dict[frozenset[str], str] = {}
         self.llm_reasons: dict[frozenset[str], str] = {}
+        self.profiles: dict[str, FacetProfile] = {}
+        """名字 → 手头证据 (片商 / 厂牌分布、DMM 系列编号、年份), 随名单送大模型."""
         self.group_note: dict[frozenset[str], tuple[str, tuple[str, ...]]] = {}
         """(fork) 大模型判不同却没能记下来的候选组 → (状态, 理由里要填的内容)."""
         self.llm_keep: set[frozenset[str]] = set()
@@ -1615,6 +1620,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         if self._grouper is None or run.auto_only_key:
             run.result.llm_unconfigured = self._grouper is None
         else:
+            if not run.profiles:
+                run.profiles = await self._repo.list_facet_profiles(run.kind)
             ordered = sorted(entities, key=lambda e: (e.match_key, e.id))
             for start in range(0, len(ordered), _BATCH):
                 batch = ordered[start : start + _BATCH]
@@ -1623,7 +1630,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 sent.update(hints)
                 answer = await self._grouper.group(
                     run.kind,
-                    [DedupItem(name=e.name, count=e.count, prefixes=tuple(e.prefixes)) for e in batch],
+                    [
+                        DedupItem(
+                            name=e.name, count=e.count, prefixes=tuple(e.prefixes), profile=self._profile(run, e.name)
+                        )
+                        for e in batch
+                    ],
                     [sorted(group) for group in hints],
                 )
                 if answer is None:
@@ -1650,6 +1662,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                             name=n,
                             count=by_name[n].count,
                             prefixes=tuple(by_name[n].prefixes),
+                            profile=self._profile(run, n),
                             titles=tuple(t[:40] for t in run.evidence.titles.get(n, ())[:3]),
                         )
                         for n in members
@@ -1702,7 +1715,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     consumed.update(live)
         for group in candidates:
             # 系列: 大模型看过却既没成组、也没明确判不同的候选 = 拿不准 (提示词要求拿不准的不要出现), 仍进待审; 其它分类沿用「看过没分组就不再提」
-            seen = group in evaluated and run.kind != FacetKind.SERIES
+            note_state = run.group_note.get(group)
+            seen = (
+                group in evaluated
+                and run.kind != FacetKind.SERIES
+                and not (note_state is not None and note_state[0] == _STATE_UNSURE)
+            )
             if group in run.variants or seen or group & consumed or group in run.llm_distinct:
                 continue
             members = self._ranked(run.kind, [by_name[name] for name in group])
@@ -1736,6 +1754,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 source=FacetDedupSource.LLM_UNDECIDED if undecided else FacetDedupSource.RULE,
             )
             run.pending.append((draft, counts))
+
+    @staticmethod
+    def _profile(run: _Run, name: str) -> str:
+        profile = run.profiles.get(name)
+        return profile.render() if profile is not None else ""
 
     @staticmethod
     def _group_batches(
@@ -1871,6 +1894,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             return
         run.llm_distinct[names] = f"{_LLM_DISTINCT}(把握 {group.confidence:.2f}): {group.reason}"
 
+    @staticmethod
+    def _take_llm_undecided(
+        run: _Run, group: FacetGroup, by_name: dict[str, FacetDedupEntity], hints: Sequence[frozenset[str]]
+    ) -> None:
+        """大模型明确说拿不准: 与它重叠两个以上名字的候选组都进待审, 理由里带上模型写的原因 (不挡落盘)."""
+        names = frozenset(name for name in group.names if name in by_name)
+        reason = group.reason or "(没写理由)"
+        for hint in hints:
+            if len(hint & names) >= 2:
+                run.group_note[hint] = (_STATE_UNSURE, (reason,))
+
     async def _sync_llm_distinct(self, run: _Run, entities: Sequence[FacetDedupEntity]) -> None:
         """大模型判不同的记录落库 (旧记录的依据在 ``_settle_distinct_series`` 里已核过); 本轮 DMM 编号判的记录保留."""
         if run.kind != FacetKind.SERIES:
@@ -1933,6 +1967,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     ) -> None:
         if group.different:
             self._take_llm_distinct(run, group, by_name, hints, consumed)
+            return
+        if group.undecided:
+            self._take_llm_undecided(run, group, by_name, hints)
             return
         names = [name for name in dict.fromkeys(group.names) if name in by_name]
         if (

@@ -150,7 +150,7 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
 
 
 async def test_copying_sites_do_not_outvote_an_independent_source(repo: Repository) -> None:
-    """avbase 与 wikipedia 一致只算一票, 与 minnano 打平 (库内值来源不明不算票): 按来源顺序取 minnano, 记已结案."""
+    """avbase 与 wikipedia 一致只算一票 (且都是低可信档), minnano 是高可信档: 采用 minnano, 低档的另一个年份差得远, 记一行待审."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _scrape(
         repo,
@@ -166,8 +166,8 @@ async def test_copying_sites_do_not_outvote_an_independent_source(repo: Reposito
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (review.field, review.status, review.resolution) == (
         "birthday",
-        ActorFieldReviewStatus.RESOLVED,
-        "auto_priority",
+        ActorFieldReviewStatus.PENDING,
+        None,
     )
 
 
@@ -242,7 +242,7 @@ async def test_suspect_source_is_recorded(repo: Repository) -> None:
     )
     assert await repo.get_actor_aliases(actor_id) == ["蕾"]
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.SUSPECT
+    assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.SUSPECT  # 判疑似错人的第一轮不分档
 
 
 async def test_unvouched_source_is_recorded_and_not_used(repo: Repository) -> None:
@@ -454,7 +454,7 @@ async def test_agreeing_sources_record_a_basis_and_the_value_then_counts_as_a_vo
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     agree = {
         SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1990-02-02"),
-        SiteName.JAVDATABASE: ActorMetadata(name="Alice", birthday="1990-02-02"),
+        SiteName.AV_LEAGUE: ActorMetadata(name="Alice", birthday="1990-02-02"),
     }
     await _scrape(repo, actor_id, agree)
     actor = await repo.get_actor(actor_id)
@@ -490,7 +490,7 @@ async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agr
     assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
     both = {
         SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11"),
-        SiteName.JAVDATABASE: ActorMetadata(name="Alice", birthday="1993-11-11"),
+        SiteName.AV_LEAGUE: ActorMetadata(name="Alice", birthday="1993-11-11"),
     }
     await _scrape(repo, actor_id, both)
     actor = await repo.get_actor(actor_id)
@@ -511,3 +511,32 @@ async def test_user_keeping_the_library_value_makes_it_count_as_a_vote(repo: Rep
     assert library_values({"birthday": actor.birthday}, actor.field_sources) == {
         "birthday": LibraryValue("1987-12-25", "javdb")
     }
+
+
+async def test_tie_and_year_only_make_one_birthday_review_and_nothing_is_lost(repo: Repository) -> None:
+    """minnano 1990-05-05 与 av_league 1991-05-05 (同档平票, 又只差年份): 同一字段只出一条待审草稿, 不撞唯一约束,
+    生日 / 第二层的身份记录 / 审核行都写进库, 另一个年份记在理由里."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1990-05-05"),
+            SiteName.AV_LEAGUE: ActorMetadata(name="Alice", birthday="1991-05-05"),
+        },
+    )
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1990-05-05"
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "birthday" and "1991-05-05" in review.reason
+    assert {r.site for r in await repo.list_actor_identity_records(actor_id)} == {"minnano", "av_league"}
+
+
+async def test_replace_field_reviews_tolerates_two_drafts_for_one_field(repo: Repository) -> None:
+    """仓库层兜底: 同一字段的两条草稿后一条改同一行, 不撞唯一约束."""
+    actor_id = await _actor_with_films(repo, "Bob", ["AAA-001"])
+    first = ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1990-01-01": ["minnano"]}, None, "甲")
+    second = ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1991-01-01": ["javdb"]}, None, "乙")
+    await repo.replace_actor_field_reviews(actor_id, [first, second])
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.reason == "乙"
