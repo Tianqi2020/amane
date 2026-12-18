@@ -575,6 +575,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if sb is not None and db_data is None:
             return TaskResult(success=False, error=f"番号 {payload.number} 还没有条目, 无从离线重算")
         if db_data is not None and db_data.raw and sb is None:
+            # 有意用 cache_raw (点名重刷的站已排除): 这里记的是「这次当缓存复用了哪些快照」, 点名重刷的站不是复用
             rec.write_raw_cache(cache_raw or {})
 
         # 校验 content_type 路由; 无资格站点则失败.
@@ -849,6 +850,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         rejudge_on = sb is not None or payload.offline
         result = await _aggregate(rejudge_on)
         rejudge_conflict: list[str] = []
+        # 有意用 cache_raw (点名重刷的站已排除): 重判冲突只看这次当缓存复用的快照, 点名重刷的站不是复用
         if rejudge_on and (rejudge_conflict := self._rejudge_conflict(result, cache_raw or {})):
             # 重判把作品身份字段的来源换成了原本被排除 / 搁置的站, 或重判后见证失信而旧标记带硬维度冲突: 不采信重判, 沿用旧标记重算
             # (重算结果标「身份重判冲突」, 采用时跳过, 检查脚本能看到).
@@ -1337,6 +1339,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         on_demand=on_demand,
                         start_hot=start_hot,
                         images_hot=images_hot,
+                        # 有意用 cache_raw (点名重刷的站已排除): 剧照兜底只读这次当缓存复用的快照
                         snapshots=cache_raw,
                         store=self._resource_store,
                         client=web_client,

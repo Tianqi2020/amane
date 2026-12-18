@@ -1583,11 +1583,22 @@ PRODUCT_FIELDS: frozenset[MetadataField] = frozenset(
 
 
 def _demoted_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
-    """降级的节点排到链尾: 别的站有值就不取它, 都没有值时才用它."""
+    """降级的节点排到链尾: 别的站有值就不取它, 都没有值时才用它. 退回的旧快照 (刷新失败) 再排在降级之后, 见 ``_stale_last``."""
     demoted = state.demoted_keys
-    if not demoted:
+    ordered = (
+        [n for n in nodes if n.cache_key not in demoted] + [n for n in nodes if n.cache_key in demoted]
+        if demoted
+        else list(nodes)
+    )
+    return _stale_last(ordered, state)
+
+
+def _stale_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
+    """刷新失败后退回的旧快照 (``stale_fallback``) 排到链尾: 同字段这次新取到的站有值就不取它, 都没有值时才用它 (保持相对顺序)."""
+    stale = state.stale_fallback
+    if not stale:
         return list(nodes)
-    return [n for n in nodes if n.cache_key not in demoted] + [n for n in nodes if n.cache_key in demoted]
+    return [n for n in nodes if n.cache_key not in stale] + [n for n in nodes if n.cache_key in stale]
 
 
 def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
@@ -1628,6 +1639,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             chain = _runtime_chain(chain, state)
         elif field in PRODUCT_FIELDS:
             chain = _demoted_last(chain, state)
+        else:
+            chain = _stale_last(chain, state)
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
@@ -1705,7 +1718,7 @@ def _refresh_editions(state: ExecutionState) -> None:
         notes = state.field_notes.setdefault("edition", [])
         if "no_file_facts" not in notes:
             notes.append("no_file_facts")
-        current().warning(
+        current().info(
             "edition decided without file facts",
             number=state.number,
             kinds=sorted({k.value for k in state.edition.kinds.values()}),
@@ -1776,7 +1789,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         return
     sources = [
         (node.cache_key, data.actors)
-        for node in chain
+        for node in _stale_last(chain, state)
         if (data := state.usable.get(node.cache_key)) is not None and data.actors
     ]
     if not sources:
