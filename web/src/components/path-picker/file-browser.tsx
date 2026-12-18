@@ -11,12 +11,30 @@ import {
   Tooltip,
   UnstyledButton,
 } from "@mantine/core";
-import { IconChevronRight, IconEye, IconEyeOff, IconFile, IconFolder } from "@tabler/icons-react";
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconArrowUp,
+  IconChevronRight,
+  IconDeviceDesktop,
+  IconEye,
+  IconEyeOff,
+  IconFile,
+  IconFolder,
+  IconServer2,
+} from "@tabler/icons-react";
+import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { listRootsOptions } from "@/client/@tanstack/react-query.gen";
 import type { FileItem } from "@/client/types.gen";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { useFileList } from "@/hooks/use-files";
 import { canonicalAncestor, splitCanonicalPath } from "@/lib/canonical-path";
+import { RootsSidebar } from "./roots-sidebar";
+
+/** (fork) 虚拟位置「此电脑」: 列出全部盘符, 不请求 /files. */
+const COMPUTER = "::computer";
 
 interface FileBrowserProps {
   /** 起始浏览路径 (仅作首次请求起点; 渲染由服务端规范 path 驱动). */
@@ -29,6 +47,8 @@ interface FileBrowserProps {
   selectionType?: "file" | "directory" | "mixed";
   /** Show the path input field. */
   showPathInput?: boolean;
+  /** (fork) 左栏显示盘符、放行的文件夹与媒体库文件夹. */
+  showRoots?: boolean;
 }
 
 export function FileBrowser({
@@ -37,6 +57,7 @@ export function FileBrowser({
   allowMultiple = false,
   selectionType = "mixed",
   showPathInput = true,
+  showRoots = true,
 }: FileBrowserProps) {
   const { t } = useTranslation(["fileBrowser", "common"]);
   const [path, setPath] = useState(initialPath);
@@ -46,11 +67,17 @@ export function FileBrowser({
   const [selectedPaths, setSelectedPaths] = useState(new Set<string>());
   const [showHidden, setShowHidden] = useState(false);
 
+  const atComputer = path === COMPUTER;
   const { data, error, isLoading, refetch } = useFileList({
     path,
     base: base ?? undefined,
     show_hidden: showHidden,
+    enabled: !atComputer,
   });
+  const { data: roots } = useQuery({ ...listRootsOptions(), enabled: showRoots || atComputer });
+  // (fork) 资源管理器式的后退 / 前进: 记的是导航前所在的规范位置.
+  const [backStack, setBackStack] = useState<string[]>([]);
+  const [forwardStack, setForwardStack] = useState<string[]>([]);
   const items = data?.items ?? [];
   const total = data?.total;
 
@@ -61,6 +88,49 @@ export function FileBrowser({
     setLastGoodPath(data.path);
   }
 
+  /** 当前所在位置 (规范路径或「此电脑」), 后退 / 前进 / 向上都以它为准. */
+  const here = atComputer ? COMPUTER : (data?.path ?? lastGoodPath ?? path);
+
+  /** 跳到 target, 不动历史 (后退 / 前进用). */
+  const jump = (target: string, nextBase: string | null = null) => {
+    setPath(target);
+    setPathInputValue(target === COMPUTER ? "" : target);
+    setBase(nextBase);
+  };
+
+  /** 导航到 target 并记入历史 (点目录、面包屑、左栏、地址栏、向上). */
+  const navigate = (target: string, nextBase: string | null = null) => {
+    if (target === here && nextBase === null) return;
+    setBackStack((prev) => [...prev, here]);
+    setForwardStack([]);
+    jump(target, nextBase);
+  };
+
+  const goBack = () => {
+    const prev = backStack.at(-1);
+    if (prev === undefined) return;
+    setBackStack((s) => s.slice(0, -1));
+    setForwardStack((f) => [here, ...f]);
+    jump(prev);
+  };
+
+  const goForward = () => {
+    const next = forwardStack[0];
+    if (next === undefined) return;
+    setForwardStack((f) => f.slice(1));
+    setBackStack((b) => [...b, here]);
+    jump(next);
+  };
+
+  /** 上一级: 盘符根 / UNC 共享根 / POSIX 根再往上是「此电脑」. */
+  const parentOf = (location: string): string | null => {
+    if (location === COMPUTER) return null;
+    const p = splitCanonicalPath(location);
+    if (!p.root) return null;
+    return p.segments.length > 0 ? canonicalAncestor(p, p.segments.length - 1) : COMPUTER;
+  };
+  const upTarget = parentOf(here);
+
   const isItemSelectable = (item: FileItem) => {
     if (selectionType === "mixed") return true;
     return item.type === selectionType;
@@ -68,9 +138,7 @@ export function FileBrowser({
 
   const handleItemClick = (item: FileItem) => {
     if (item.type === "directory") {
-      setPath(item.path);
-      setPathInputValue(item.path);
-      setBase(null);
+      navigate(item.path);
       return;
     }
     if (isItemSelectable(item)) {
@@ -123,26 +191,17 @@ export function FileBrowser({
     if (newPath) {
       // 相对输入以当前浏览目录 (data.path) 为基准; 绝对输入不携带 base (服务端忽略)
       const isRelative = splitCanonicalPath(newPath).root === "";
-      setBase(isRelative ? (data?.path ?? null) : null);
-      setPath(newPath);
+      navigate(newPath, isRelative && !atComputer ? (data?.path ?? null) : null);
     }
   };
 
-  const handleBreadcrumbClick = (targetPath: string) => {
-    setPath(targetPath);
-    setPathInputValue(targetPath);
-    setBase(null);
-  };
+  const handleBreadcrumbClick = (targetPath: string) => navigate(targetPath);
 
-  const handleReset = () => {
-    setPath(initialPath);
-    setPathInputValue(initialPath);
-    setBase(null);
-  };
+  const handleReset = () => navigate(initialPath);
 
   // Breadcrumb 由服务端规范路径 (根 + 段) 驱动, 三类前缀互斥, 无平台猜测.
   // load 期间 data 保留上一次响应 (keepPreviousData), 面包屑不闪烁.
-  const parts = splitCanonicalPath(data?.path ?? lastGoodPath ?? "");
+  const parts = splitCanonicalPath(atComputer ? "" : (data?.path ?? lastGoodPath ?? ""));
   const rows = parts.root ? [parts.root, ...parts.segments] : [];
   const rowLen = rows.length;
 
@@ -177,10 +236,40 @@ export function FileBrowser({
       {/* Path input */}
       {showPathInput && (
         <Group component="form" gap="xs" wrap="nowrap" onSubmit={handlePathInputSubmit}>
+          <HintedActionIcon
+            type="button"
+            variant="default"
+            size="lg"
+            label={t("nav.back")}
+            disabled={backStack.length === 0}
+            onClick={goBack}
+          >
+            <IconArrowLeft size={16} />
+          </HintedActionIcon>
+          <HintedActionIcon
+            type="button"
+            variant="default"
+            size="lg"
+            label={t("nav.forward")}
+            disabled={forwardStack.length === 0}
+            onClick={goForward}
+          >
+            <IconArrowRight size={16} />
+          </HintedActionIcon>
+          <HintedActionIcon
+            type="button"
+            variant="default"
+            size="lg"
+            label={t("nav.up")}
+            disabled={upTarget === null}
+            onClick={() => upTarget !== null && navigate(upTarget)}
+          >
+            <IconArrowUp size={16} />
+          </HintedActionIcon>
           <TextInput
             value={pathInputValue}
             onChange={(e) => setPathInputValue(e.target.value)}
-            placeholder="Enter path..."
+            placeholder={atComputer ? t("nav.computer") : t("pathPlaceholder")}
             style={{ flex: 1, minWidth: 0 }}
           />
           <Tooltip label={t("toggleHidden")}>
@@ -202,6 +291,19 @@ export function FileBrowser({
 
       {/* Breadcrumbs */}
       <Group ref={breadcrumbRef} gap={2} wrap="nowrap" style={{ overflowX: "auto" }}>
+        {/* (fork) 最上一级「此电脑」 */}
+        <UnstyledButton
+          onClick={() => navigate(COMPUTER)}
+          px={4}
+          style={{ borderRadius: "var(--mantine-radius-sm)", whiteSpace: "nowrap", flexShrink: 0 }}
+        >
+          <Group gap={4} wrap="nowrap">
+            <IconDeviceDesktop size={14} style={{ opacity: 0.7 }} />
+            <Text size="sm" c={atComputer ? undefined : "dimmed"}>
+              {t("nav.computer")}
+            </Text>
+          </Group>
+        </UnstyledButton>
         {rows.map((row, index) => {
           // Always show first MIN_FIRST + last MIN_LAST; hide middle segments on overflow
           const len = rowLen;
@@ -226,7 +328,7 @@ export function FileBrowser({
           const targetPath = canonicalAncestor(parts, index);
           return (
             <Group key={targetPath} gap={2} wrap="nowrap" style={{ flexShrink: 0 }}>
-              {index > 0 && <IconChevronRight size={12} style={{ flexShrink: 0, opacity: 0.6 }} />}
+              <IconChevronRight size={12} style={{ flexShrink: 0, opacity: 0.6 }} />
               <UnstyledButton
                 onClick={() => handleBreadcrumbClick(targetPath)}
                 px={4}
@@ -251,119 +353,195 @@ export function FileBrowser({
         </Alert>
       )}
 
-      {/* File list area - fixed height to prevent layout shift */}
-      <Stack
-        h={384}
-        style={{
-          border: "1px solid var(--mantine-color-default-border)",
-          borderRadius: "var(--mantine-radius-sm)",
-          position: "relative",
-        }}
-      >
-        {isLoading && (
-          <Group justify="center" align="center" style={{ position: "absolute", inset: 0 }}>
-            <Loader size="sm" />
-          </Group>
+      <Group align="stretch" gap="sm" wrap="nowrap" h={384}>
+        {showRoots && (
+          <div
+            style={{
+              width: 240,
+              flexShrink: 0,
+              border: "1px solid var(--mantine-color-default-border)",
+              borderRadius: "var(--mantine-radius-sm)",
+            }}
+          >
+            <RootsSidebar
+              currentPath={data?.path ?? lastGoodPath ?? undefined}
+              onNavigate={handleBreadcrumbClick}
+            />
+          </div>
         )}
+        {/* File list area - fixed height to prevent layout shift */}
+        <Stack
+          h={384}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            border: "1px solid var(--mantine-color-default-border)",
+            borderRadius: "var(--mantine-radius-sm)",
+            position: "relative",
+          }}
+        >
+          {atComputer && (
+            <ScrollArea h="100%">
+              <Stack gap={0}>
+                {(roots?.drives ?? []).map((d, idx) => (
+                  <UnstyledButton
+                    key={d.path}
+                    onClick={() => navigate(d.path)}
+                    disabled={!d.allowed}
+                    px="sm"
+                    py={6}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      borderTop:
+                        idx === 0 ? undefined : "1px solid var(--mantine-color-default-border)",
+                      opacity: d.allowed ? 1 : 0.5,
+                      cursor: d.allowed ? "pointer" : "not-allowed",
+                    }}
+                  >
+                    {d.kind === "network" ? (
+                      <IconServer2 size={16} color="var(--mantine-color-blue-6)" />
+                    ) : (
+                      <IconDeviceDesktop size={16} color="var(--mantine-color-blue-6)" />
+                    )}
+                    <Text size="sm" style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+                      {d.label}
+                    </Text>
+                    {!d.allowed && (
+                      <Text size="xs" c="dimmed">
+                        {t("roots.notAllowedShort")}
+                      </Text>
+                    )}
+                  </UnstyledButton>
+                ))}
+              </Stack>
+            </ScrollArea>
+          )}
+          {!atComputer && isLoading && (
+            <Group justify="center" align="center" style={{ position: "absolute", inset: 0 }}>
+              <Loader size="sm" />
+            </Group>
+          )}
 
-        {error && (
-          <Group justify="center" align="center" p="md" style={{ position: "absolute", inset: 0 }}>
-            <Alert color="red" variant="light">
-              <Group gap="sm" wrap="nowrap">
-                <Text size="sm">
-                  {error instanceof Error ? error.message : JSON.stringify(error)}
-                </Text>
-                <Button variant="subtle" size="compact-xs" onClick={() => refetch()}>
-                  {t("common:actions.retry")}
-                </Button>
-                <Button variant="subtle" size="compact-xs" onClick={handleReset}>
-                  {t("common:actions.reset")}
-                </Button>
-              </Group>
-            </Alert>
-          </Group>
-        )}
-
-        {!isLoading && !error && (
-          <ScrollArea h="100%">
-            <Stack gap={0}>
-              {items.length === 0 ? (
-                <Group justify="center" py="xl">
-                  <Text size="sm" c="dimmed">
-                    {t("empty")}
+          {!atComputer && error && (
+            <Group
+              justify="center"
+              align="center"
+              p="md"
+              style={{ position: "absolute", inset: 0 }}
+            >
+              <Alert color="red" variant="light">
+                <Group gap="sm" wrap="nowrap">
+                  <Text size="sm">
+                    {error instanceof Error ? error.message : JSON.stringify(error)}
                   </Text>
+                  <Button variant="subtle" size="compact-xs" onClick={() => refetch()}>
+                    {t("common:actions.retry")}
+                  </Button>
+                  <Button variant="subtle" size="compact-xs" onClick={handleReset}>
+                    {t("common:actions.reset")}
+                  </Button>
                 </Group>
-              ) : (
-                items.map((item, idx) => {
-                  const isSelected = selectedPaths.has(item.path);
-                  const selectable = isItemSelectable(item);
-                  const disabled = !selectable && item.type !== "directory";
-                  return (
-                    <UnstyledButton
-                      key={item.path}
-                      onClick={() => handleItemClick(item)}
-                      disabled={disabled}
-                      px="sm"
-                      py={6}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        borderTop:
-                          idx === 0 ? undefined : "1px solid var(--mantine-color-default-border)",
-                        backgroundColor: isSelected ? "var(--mantine-color-blue-light)" : undefined,
-                        opacity: disabled ? 0.5 : 1,
-                        cursor: disabled ? "not-allowed" : "pointer",
-                      }}
-                    >
-                      {allowMultiple && selectable && (
-                        <Checkbox
-                          checked={isSelected}
-                          onChange={() => handleToggleSelection(item.path)}
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      )}
-                      {item.type === "directory" ? (
-                        <IconFolder
-                          size={16}
-                          color="var(--mantine-color-blue-6)"
-                          style={{ flexShrink: 0 }}
-                        />
-                      ) : (
-                        <IconFile
-                          size={16}
-                          color="var(--mantine-color-dimmed)"
-                          style={{ flexShrink: 0 }}
-                        />
-                      )}
-                      <Text
-                        size="sm"
+              </Alert>
+            </Group>
+          )}
+
+          {!atComputer && !isLoading && !error && (
+            <ScrollArea h="100%">
+              <Stack gap={0}>
+                {items.length === 0 ? (
+                  <Group justify="center" py="xl">
+                    <Text size="sm" c="dimmed">
+                      {t("empty")}
+                    </Text>
+                  </Group>
+                ) : (
+                  items.map((item, idx) => {
+                    const isSelected = selectedPaths.has(item.path);
+                    const selectable = isItemSelectable(item);
+                    const disabled = !selectable && item.type !== "directory";
+                    return (
+                      <UnstyledButton
+                        key={item.path}
+                        onClick={() => handleItemClick(item)}
+                        disabled={disabled}
+                        px="sm"
+                        py={6}
                         style={{
-                          flex: 1,
-                          minWidth: 0,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                          textAlign: "left",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          borderTop:
+                            idx === 0 ? undefined : "1px solid var(--mantine-color-default-border)",
+                          backgroundColor: isSelected
+                            ? "var(--mantine-color-blue-light)"
+                            : undefined,
+                          opacity: disabled ? 0.5 : 1,
+                          cursor: disabled ? "not-allowed" : "pointer",
                         }}
                       >
-                        {item.name}
-                      </Text>
-                      {item.type === "directory" && (
-                        <IconChevronRight
-                          size={14}
-                          color="var(--mantine-color-dimmed)"
-                          style={{ flexShrink: 0 }}
-                        />
-                      )}
-                    </UnstyledButton>
-                  );
-                })
-              )}
-            </Stack>
-          </ScrollArea>
-        )}
-      </Stack>
+                        {allowMultiple && selectable && (
+                          <Checkbox
+                            checked={isSelected}
+                            onChange={() => handleToggleSelection(item.path)}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        )}
+                        {item.type === "directory" ? (
+                          <IconFolder
+                            size={16}
+                            color="var(--mantine-color-blue-6)"
+                            style={{ flexShrink: 0 }}
+                          />
+                        ) : (
+                          <IconFile
+                            size={16}
+                            color="var(--mantine-color-dimmed)"
+                            style={{ flexShrink: 0 }}
+                          />
+                        )}
+                        <Text
+                          size="sm"
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            textAlign: "left",
+                          }}
+                        >
+                          {item.name}
+                        </Text>
+                        {item.type === "directory" && (
+                          <IconChevronRight
+                            size={14}
+                            color="var(--mantine-color-dimmed)"
+                            style={{ flexShrink: 0 }}
+                          />
+                        )}
+                      </UnstyledButton>
+                    );
+                  })
+                )}
+              </Stack>
+            </ScrollArea>
+          )}
+        </Stack>
+      </Group>
+
+      {/* (fork) 所选路径预览: 选目录时未勾选就是当前所在目录. */}
+      <Text size="sm" c="dimmed" style={{ wordBreak: "break-all" }}>
+        {t("selectedPreview")}{" "}
+        <Text span size="sm" c="var(--mantine-color-text)">
+          {selectedPaths.size > 0
+            ? Array.from(selectedPaths).join("；")
+            : selectionType === "file" || atComputer
+              ? "—"
+              : (data?.path ?? lastGoodPath ?? "—")}
+        </Text>
+      </Text>
 
       {/* Actions */}
       <Group justify="space-between">
@@ -397,8 +575,7 @@ export function FileBrowser({
           size="sm"
           onClick={handleConfirm}
           disabled={
-            isLoading ||
-            !!error ||
+            (selectedPaths.size === 0 && (isLoading || !!error || atComputer)) ||
             (selectedPaths.size === 0 && (allowMultiple || selectionType === "file"))
           }
         >

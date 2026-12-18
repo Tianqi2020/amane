@@ -185,3 +185,24 @@ class TestListFilesAllowAll:
     async def test_missing_still_404(self, allow_all_client: AsyncClient, tmp_path: Path):
         resp = await allow_all_client.get("files", params={"path": str(tmp_path / "nope")})
         assert resp.status_code == 404
+
+
+class TestListRoots:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_roots_list_drives_and_allowed_dirs(self, client: AsyncClient, safe_path):
+        """(fork) 左栏: 盘符全部列出; 放行的文件夹单列; 盘符根不在放行范围内时标为不可浏览."""
+        resp = await client.get("files/roots")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["drives"], "至少有一个盘符 (POSIX 为 /)"
+        assert all({"path", "label", "kind", "allowed"} <= set(d) for d in body["drives"])
+        allowed = body["allowed_dirs"]
+        assert allowed is not None
+        assert _canonical_path(safe_path) in {d["path"] for d in allowed}
+        anchor = Path(safe_path.resolve().anchor).as_posix()
+        own_drive = next(d for d in body["drives"] if d["path"].lower() == anchor.lower())
+        assert own_drive["allowed"] is False
+
+        # 盘符根在左栏可点, 但浏览仍受安全目录约束 (与 /files 同口径).
+        denied = await client.get("files", params={"path": own_drive["path"]})
+        assert denied.status_code == 403

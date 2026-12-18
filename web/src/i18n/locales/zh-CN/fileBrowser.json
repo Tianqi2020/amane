@@ -3,5 +3,20 @@
   "empty": "空目录",
   "selectAll": "全选",
   "selectDir": "选择此目录",
-  "toggleHidden": "切换隐藏文件显示"
+  "toggleHidden": "切换隐藏文件显示",
+  "selectedPreview": "已选:",
+  "roots": {
+    "drives": "此电脑",
+    "allowed": "放行的文件夹",
+    "libraries": "媒体库",
+    "notAllowed": "这个盘没有放行, 不能浏览. 要用它, 把它加进启动设置的安全目录 (AMANE_SAFE_DIRS) 后重启.",
+    "notAllowedShort": "未放行"
+  },
+  "pathPlaceholder": "输入路径, 回车前往",
+  "nav": {
+    "back": "后退",
+    "forward": "前进",
+    "up": "上一级",
+    "computer": "此电脑"
+  }
 }
