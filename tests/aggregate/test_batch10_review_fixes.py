@@ -10,7 +10,7 @@ from amane.aggregate.release_dates import has_reissue_suffix
 from amane.aggregate.stale import IDENTITY_DEMOTED, IDENTITY_MARK, identity_mark
 from amane.crawlers.editions import EditionKind
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
-from amane.enums import SiteName
+from amane.enums import ActorGender, SiteName
 
 DMM, BUS, LIB = SiteName.DMM, SiteName.JAVBUS, SiteName.JAVLIBRARY
 
@@ -122,10 +122,37 @@ def test_r1d_dmm_list_with_only_a_role_name_is_not_the_authoritative_list() -> N
     assert [a.name for a in merged.actors] == ["浜崎真緒", "卯水咲流", "深田結梨"]
     assert merged.primary_source == "javbus" and merged.warnings == ["role_name_list:dmm:トキトメー松本"]
     assert [a.name for a in merge_actor_lists([dmm]).actors] == ["トキトメー松本"]  # 没有别的来源: 只能用它
-    known = merge_actor_lists([dmm, bus], {"トキトメー松本": ActorEntity(ids=frozenset({9}))})
-    assert known.primary_source == "dmm"
+    known = merge_actor_lists([dmm, bus], {"トキトメー松本": ActorEntity(ids=frozenset({9}), gender_confirmed=True)})
+    assert known.primary_source == "dmm"  # 演员库里是经资料站证实的真人
     both = merge_actor_lists([dmm, ("javbus", [FilmActor(name="トキトメー松本"), FilmActor(name="浜崎真緒")])])
     assert both.primary_source == "dmm" and both.warnings == []
     # 普通的单人名单 (不是角色名形态) 不动.
     plain = merge_actor_lists([("dmm", [FilmActor(name="波多野結衣")]), bus])
     assert plain.primary_source == "dmm"
+
+
+def test_sdde543_role_name_listed_by_the_official_site_does_not_remove_the_real_actresses() -> None:
+    """SDDE-543: DMM 只列了「トキトメー松本」(男主角的角色名, 之前的刮削把它建成了没有任何资料的演员), javbus 与旧 NFO 列了栄川乃亜 / 枢木あおい /
+    生田みく: 演员库查过这个名字 (空实体 / 没有资料站证实的空壳实体) 都不算查得到的真人, 官方名单不能把她们去掉."""
+    from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
+
+    dmm = ("dmm", [FilmActor(name="トキトメー松本", gender=ActorGender.FEMALE)])
+    bus = ("javbus", [FilmActor(name=n, gender=ActorGender.FEMALE) for n in ("栄川乃亜", "枢木あおい", "生田みく")])
+    nfo = ("local_nfo", [FilmActor(name=n) for n in ("栄川乃亜", "枢木あおい", "生田みく")])
+    for identity in (
+        {"トキトメー松本": ActorEntity()},  # 查过, 没命中
+        {"トキトメー松本": ActorEntity(ids=frozenset({77}))},  # 命中的是只靠影片名单建的空壳实体, 性别没有资料站证实
+    ):
+        merged = merge_actor_lists([dmm, bus, nfo], identity)
+        assert [a.name for a in merged.actors] == ["栄川乃亜", "枢木あおい", "生田みく"]
+        assert merged.warnings == ["role_name_list:dmm:トキトメー松本"]
+    # 不是角色名形态的名字也一样 (不写死「トキトメー」): 查不到、没有人重合、别的来源两个站 (旧 NFO 加 javbus) 列了同一批人
+    plain = {"某某太郎": ActorEntity()}
+    merged = merge_actor_lists([("dmm", [FilmActor(name="某某太郎")]), bus, nfo], plain)
+    assert merged.primary_source == "javbus"
+    # 只有旧 NFO 一个来源列了她们 (没有第二个站): 不够格, 官方名单照旧
+    thin = merge_actor_lists([("dmm", [FilmActor(name="某某太郎")]), nfo], plain)
+    assert thin.primary_source == "dmm"
+    # 查得到的真人 (资料站证实的) 不动
+    real = {"某某太郎": ActorEntity(ids=frozenset({5}), gender_confirmed=True)}
+    assert merge_actor_lists([("dmm", [FilmActor(name="某某太郎")]), bus, nfo], real).primary_source == "dmm"
