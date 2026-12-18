@@ -104,6 +104,8 @@
     "extractCode": "提取码",
     "unzipPassword": "解压密码",
     "qrAlt": "百度网盘二维码",
+    "qrDecodedLink": "解出的链接 (来自二维码, 仅文本)",
+    "qrDecodedCode": "二维码里的提取码",
     "empty": "还没有搜到链接. 在上面添加番号, 或到设置 > 论坛开启并立即搜索",
     "add": {
       "placeholder": "输入番号, 多个用空格或逗号隔开",

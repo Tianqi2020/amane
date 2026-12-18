@@ -308,6 +308,9 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
   const isQr = link.source === "baidu_qr";
   const isSubtitle = link.source === "subtitle";
   const alsoIn = link.also_in ?? [];
+  // 二维码链接里带的提取码; 与帖子里写的相同就不重复显示
+  const qrCode =
+    link.decoded_code && link.decoded_code !== link.extract_code ? link.decoded_code : null;
   return (
     <Stack gap={4}>
       <Group gap="xs" wrap="nowrap" align="center">
@@ -333,6 +336,19 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
             >
               {t("links.subtitleDownload")}
             </Button>
+          </>
+        ) : isQr && link.decoded_url ? (
+          <>
+            {/* 解出的链接只当文本显示、可复制, 不做成可点的链接 (二维码内容来自外部, 不自动打开) */}
+            <Text
+              size="sm"
+              style={{ minWidth: 0, flex: 1 }}
+              truncate
+              title={t("links.qrDecodedLink")}
+            >
+              {link.decoded_url}
+            </Text>
+            <CopyButton text={link.decoded_url} />
           </>
         ) : isQr ? (
           <Text size="xs" c="dimmed" style={{ minWidth: 0 }} truncate>
@@ -363,7 +379,7 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
           ))}
         </Group>
       )}
-      {(link.extract_code || link.unzip_password) && (
+      {(link.extract_code || link.unzip_password || qrCode) && (
         <Group gap="md" wrap="wrap">
           {link.extract_code && (
             <Group gap={4} wrap="nowrap">
@@ -371,6 +387,14 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
                 {t("links.extractCode")}: {link.extract_code}
               </Text>
               <CopyButton text={link.extract_code} />
+            </Group>
+          )}
+          {qrCode && (
+            <Group gap={4} wrap="nowrap">
+              <Text size="xs" c="dimmed">
+                {t("links.qrDecodedCode")}: {qrCode}
+              </Text>
+              <CopyButton text={qrCode} />
             </Group>
           )}
           {link.unzip_password && (
