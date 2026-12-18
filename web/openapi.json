@@ -19073,6 +19073,7 @@
                   "identity_suspect",
                   "identity_confirmed",
                   "duplicate_suspect",
+                  "male_protected",
                   "approved"
                 ]
               },
@@ -19169,6 +19170,7 @@
                   "identity_suspect",
                   "identity_confirmed",
                   "duplicate_suspect",
+                  "male_protected",
                   "approved"
                 ]
               },

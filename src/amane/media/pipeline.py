@@ -26,6 +26,7 @@ from .cover_ratio import (  # (fork) 来源取舍
     SizeReader,
     short_hash,
 )
+from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
 from .images import (
     CropRotation,
     allows_poster_crop,
@@ -478,6 +479,9 @@ async def _materialize_images(
     min_height = config.scraping.poster_min_height  # (fork) 海报小图下限, 0 为关
     poster_urls = clean_poster_candidates(poster_urls, min_height=min_height)  # (fork) 丢 pics 的 ps, 预览缩略图沉底
     thumb_urls = clean_cover_candidates(thumb_urls)  # (fork) 占位网址不当候选
+    first_before = thumb_urls[0] if thumb_urls else None
+    thumb_urls = clean_first(thumb_urls)  # (fork) 带水印的来源 (javdb) 排在干净候选后面, 先下干净的
+    watermark_deferred = first_before if thumb_urls and thumb_urls[0] != first_before else None
     pick_notes = PickNotes()  # (fork)
 
     # (fork) 来源取舍: 封面在 ``_acquire_cover`` 里判, 海报在确定不裁切后判 (``_judged_poster``)
@@ -782,6 +786,10 @@ async def _materialize_images(
         barred = thumb_trace.rejected_urls | {
             u for u in ordered_thumbs if sources.get(u, "").split(":", 1)[0] in demoted
         }
+        # (fork) 带水印的来源 (javdb): 有干净的图可用时提前也不提它 (见 ``cover_watermark``)
+        have = {u for u, size in sizes.items() if size is not None}
+        if any(u in have and not is_watermarked_url(u) for u in ordered_thumbs):
+            barred |= {u for u in ordered_thumbs if is_watermarked_url(u)}
         ordered_thumbs, lift = lift_landscape(ordered_thumbs, sizes, barred)
         if lift is not None:
             ratio_notes["thumb_urls"] = [
@@ -789,6 +797,12 @@ async def _materialize_images(
                 lift_note(lift, source=sources.get(lift.url), url_hash=short_hash(lift.url)),
             ]
             logger.info("cover lifted to landscape", url=lift.url, over=lift.front, size=lift.size)
+    if watermark_deferred is not None and want_thumb and ordered_thumbs and ordered_thumbs[0] != watermark_deferred:
+        sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
+        ratio_notes["thumb_urls"] = [
+            *ratio_notes.get("thumb_urls", []),
+            f"cover_watermark:deferred:{sources.get(watermark_deferred, '?')}:{short_hash(watermark_deferred)}",
+        ]
     out = MaterializedImages(
         poster_urls=result_poster_urls,
         thumb_urls=ordered_thumbs,
