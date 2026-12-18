@@ -1422,7 +1422,8 @@ class TestCloudflareChallenge:
         with pytest.raises(RequestError) as exc_info:
             await client.request("GET", self._URL, challenge_fails_fast=True)
 
-        assert len(session.calls) == 1
+        # 403 先换 ``challenge_rotations`` (默认 2) 个没试过的指纹再交出去; 429 / 503 不是「指纹被拒」的状态码, 不换
+        assert len(session.calls) == (3 if status == 403 else 1)
         assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
 
     @pytest.mark.asyncio
@@ -1434,7 +1435,7 @@ class TestCloudflareChallenge:
             await client.request("GET", self._URL, challenge_fails_fast=True)
 
         assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["info"]
-        assert not any(e["event"] == "impersonate rotated" for e in logs)
+        assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} <= {"info"}
 
     @pytest.mark.asyncio
     async def test_without_fast_fail_still_rotates_and_final_failure_is_error(self, monkeypatch: pytest.MonkeyPatch):

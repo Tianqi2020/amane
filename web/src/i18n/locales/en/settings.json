@@ -1972,6 +1972,10 @@
       "rate_header_max_wait_seconds": {
         "label": "Longest single wait from headers (seconds)",
         "description": "Even if the site asks for longer, wait at most this long"
+      },
+      "challenge_rotations": {
+        "label": "Fingerprint rotations on challenge",
+        "description": "On a Cloudflare challenge (403 + cf-mitigated), retry with this many untried TLS fingerprints before handing over to the browser / solver; 0 = none. If only the fingerprint was rejected this succeeds without pausing the proxy exit"
       }
     },
     "worker": {

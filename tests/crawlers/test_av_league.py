@@ -20,7 +20,7 @@ from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler, parse_act
 from amane.crawlers.http import HttpClient
 from amane.crawlers.site_roles import ACTOR_ONLY_SITES
 from amane.enums import ActorGender, SiteName
-from amane.net.errors import FailureKind, RequestError, RequestFailure
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from amane.plugins.models import SourceCapability
 
 FIXTURES = Path(__file__).parent / "fixtures" / "av_league"
@@ -154,6 +154,19 @@ class TestFetch:
         web, _ = _web({SEARCH_AOI: _error(SEARCH_AOI, 503)})
         with pytest.raises(RequestError):
             await AvLeagueActorCrawler(HttpClient(web=web)).fetch("葵つかさ")
+
+    @pytest.mark.asyncio
+    async def test_block_page_429_is_a_rate_limit_not_a_miss_and_cools_the_gate(self) -> None:
+        """站点自己的封锁页 (429, 没有 Retry-After): 不当「站内没有」, 门进入冷却, 冷却期内的请求不再发出."""
+        web, requested = _web({SEARCH_AOI: _error(SEARCH_AOI, 429)})
+        crawler = AvLeagueActorCrawler(HttpClient(web=web))
+        with pytest.raises(RequestError) as first:
+            await crawler.fetch("葵つかさ")
+        assert first.value.http_status == 429
+        with pytest.raises(SourceError) as second:
+            await crawler.fetch("葵つかさ")
+        assert second.value.reason is FailureReason.RATE_LIMITED
+        assert requested == [SEARCH_AOI]  # 第二次没有请求站点
 
     @pytest.mark.asyncio
     async def test_latin_name_sends_nothing(self) -> None:

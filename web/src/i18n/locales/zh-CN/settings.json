@@ -1972,6 +1972,10 @@
       "rate_header_max_wait_seconds": {
         "label": "按响应头单次最多等待 (秒)",
         "description": "站点要求等更久也只等这么久"
+      },
+      "challenge_rotations": {
+        "label": "质询时先换指纹重发的次数",
+        "description": "收到 Cloudflare 质询 (403 + cf-mitigated) 时, 转交浏览器 / 过盾服务之前先换几个没试过的 TLS 指纹重发; 0 = 不换. 只是指纹被拒时换了就能过, 也不会暂停代理出口"
       }
     },
     "worker": {

@@ -974,7 +974,9 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
     SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) av_league 直连与日本 / 非日本代理出口都可达 (无质询、无年龄确认), 每 3 秒一次 (主机门同); 一位演员 2 次请求 (搜索 + 演员页).
-    SiteName.AV_LEAGUE: {"use_proxy": False, "rate_limit": 1 / 3},
+    # (fork) av-league 搜索短时间请求太密会被站点封 IP (直连第一次请求就 429, 正文是站点自己的「ページを表示できません」页, 12-18): 与 javdb 一样慢
+    # (约每 10 到 30 秒一次、同时 1 个), 走日本出口 (use_proxy; 站点或默认出口有配置时按出口算限速桶).
+    SiteName.AV_LEAGUE: {"use_proxy": True, "rate_limit": 0.1, "jitter_seconds": 20, "max_concurrency": 1},
     # (fork) wikidata 公开 API 直连可达, 礼貌限速约每秒一次 (主机门也限相邻请求 >= 1 秒); 一位演员最多 2 次请求, 只在已知编号时才发.
     SiteName.WIKIDATA: {"use_proxy": False, "rate_limit": 1.0},
     # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 最小间隔 3 秒), 约每 5 秒一次.
@@ -1761,6 +1763,9 @@ class NetworkConfig(SettingsModel):
     host_gate_actor_first: bool = True
     """(fork) 几个来源共用一个主机门 (minnano、seesaawiki.jp、javdatabase) 时, 演员刮削的请求先于影片刮削取到下一个发出时刻;
     影片请求等满 60 秒后与演员同级, 不会饿死. 间隔、在途上限、冷却不变. 关闭 = 全部按先来后到."""
+    challenge_rotations: int = Field(default=2, ge=0, le=5)
+    """(fork) 收到 Cloudflare 质询 (403 + cf-mitigated) 时, 转交浏览器 / solver 之前先换几个没试过的 TLS 指纹重发; 0 = 不换, 直接转交.
+    换指纹也要拿限速许可. 只是指纹被拒时换了就过, 不暂停代理出口; 全部指纹都被质询的站 (JavLibrary) 换满次数就转交, 不耗尽轮换."""
     rate_header_adapt: bool = True
     """(fork) 站点响应带了 ``X-RateLimit-*`` / ``RateLimit-*`` / ``Retry-After`` 时, 限速器按它自适应 (剩余额度低时放慢、用完等到重置、429 / 503 按
     ``Retry-After`` 等); 没带这些头的站点不受影响. 见 ``net/rate_headers.py``. 关闭 = 只记录、不据此等待."""

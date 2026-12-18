@@ -487,6 +487,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.proxy": (f"{_BEHAVIOR_NEW}::test_network_proxy_reaches_requests",),
     "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),
     "network.max_retries": (f"{_BEHAVIOR_NEW}::test_network_max_retries_sets_attempt_count",),
+    "network.challenge_rotations": ("tests/net/test_fingerprint_rotation.py::test_setting_challenge_rotations",),
     "network.rate_header_adapt": ("tests/net/test_rate_headers.py::test_setting_adapt_switches_waiting",),
     "network.rate_header_slow_fraction": (
         "tests/net/test_rate_headers.py::test_setting_slow_fraction_moves_threshold",
