@@ -5,7 +5,7 @@
 之后每次刷新清单也会做同样的并条 (``apply_series_works``). 人工判定的种类原样保留; 其余作品的种类在下次重判时更新.
 
 Revision ID: c4b12e7a9d35
-Revises: c3a81f5d2e94
+Revises: e7c2a9d41b58
 Create Date: 2026-12-17 20:00:00.000000
 """
 
@@ -19,7 +19,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c4b12e7a9d35"
-down_revision: str | None = "c3a81f5d2e94"
+down_revision: str | None = "e7c2a9d41b58"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
