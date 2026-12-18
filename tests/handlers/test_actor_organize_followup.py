@@ -17,6 +17,7 @@ from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
 from amane.observability.models import OrganizeConflictReason
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -40,7 +41,12 @@ async def _setup(repo: Repository, tmp_path: Path, *, auto_organize: bool = True
     root = tmp_path / "lib"
     root.mkdir()
     lib = await repo.create_library(
-        name="lib", path=str(root), write_nfo=False, copy_resources=[], auto_organize=auto_organize
+        video_template=NUMBER_ONLY_TEMPLATE,
+        name="lib",
+        path=str(root),
+        write_nfo=False,
+        copy_resources=[],
+        auto_organize=auto_organize,
     )
     assert lib.id is not None
     meta = await repo.upsert_metadata(number="AIAV-001", actors=["甲"])
