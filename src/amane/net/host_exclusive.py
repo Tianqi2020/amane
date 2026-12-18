@@ -22,6 +22,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ..concurrency.net_activity import net_waiting
+
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
@@ -61,9 +63,10 @@ class HostExclusive:
             yield
             return
         gate = self._gate(host)
-        async with gate.cond:
-            await gate.cond.wait_for(lambda: not gate.held and gate.waiting == 0)
-            gate.inflight += 1
+        with net_waiting():  # 任务层让位: 等独占段结束也是在站点门前排队
+            async with gate.cond:
+                await gate.cond.wait_for(lambda: not gate.held and gate.waiting == 0)
+                gate.inflight += 1
         token = _held.set(_held.get() | {host})
         try:
             yield
@@ -76,14 +79,20 @@ class HostExclusive:
     @asynccontextmanager
     async def exclusive(self, host: str) -> AsyncGenerator[None]:
         gate = self._gate(host)
-        async with gate.queue:
-            async with gate.cond:
-                gate.waiting += 1
-                try:
-                    await gate.cond.wait_for(lambda: gate.inflight == 0 and not gate.held)
-                finally:
-                    gate.waiting -= 1
-                gate.held = True
+        with net_waiting():  # 任务层让位: 等别的独占段、等在途请求做完
+            await gate.queue.acquire()
+            try:
+                async with gate.cond:
+                    gate.waiting += 1
+                    try:
+                        await gate.cond.wait_for(lambda: gate.inflight == 0 and not gate.held)
+                    finally:
+                        gate.waiting -= 1
+                    gate.held = True
+            except BaseException:
+                gate.queue.release()
+                raise
+        try:
             token = _held.set(_held.get() | {host})
             try:
                 yield
@@ -92,3 +101,5 @@ class HostExclusive:
                 async with gate.cond:
                     gate.held = False
                     gate.cond.notify_all()
+        finally:
+            gate.queue.release()

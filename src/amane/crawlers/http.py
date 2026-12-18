@@ -48,6 +48,7 @@ from ..net.host_exclusive import HostExclusive
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
 from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
 from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
+from .queue_clock import queue_wait  # (fork) 任务层让位: 等名额也是排队
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping, Sequence
@@ -930,10 +931,13 @@ class HttpClient:
             manager = None
         exclusive = getattr(self._web, "host_exclusive", None)
         async with AsyncExitStack() as stack:
-            if isinstance(exclusive, HostExclusive):
-                await stack.enter_async_context(exclusive.shared(urlparse(url).hostname))
-            if manager is not None:
-                await stack.enter_async_context(manager)
+            # 等独占段、等并发名额都是在站点门前排队: 记进本任务的排队数 (任务层让位, ``concurrency/net_activity``), 否则 N 个任务挤在
+            # 同一个并发名额前时只有拿到名额、等限速许可的那一个算「排队」, 其余 N-1 个不让位、占着工作位 (12-18 开发版 JavLibrary 现场).
+            with queue_wait():
+                if isinstance(exclusive, HostExclusive):
+                    await stack.enter_async_context(exclusive.shared(urlparse(url).hostname))
+                if manager is not None:
+                    await stack.enter_async_context(manager)
             yield
 
     def _scope(self, url: str) -> str:
