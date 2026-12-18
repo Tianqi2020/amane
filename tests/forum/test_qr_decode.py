@@ -43,6 +43,18 @@ def qr_png(text: str, *, scale: int = 6) -> bytes:
         ("https://pan.baidu.com@evil.example/s/1abc", DECODE_REJECTED, None, None, "foreign_domain"),
         ("https://user:pw@pan.baidu.com/s/1abc", DECODE_REJECTED, None, None, "foreign_domain"),
         ("https://pan.baidu.com:8443/s/1abc", DECODE_REJECTED, None, None, "foreign_domain"),
+        ("https://pan.baidu.com/s/1abc\u200b?pwd=ab12", DECODE_REJECTED, None, None, "not_a_url"),  # 零宽字符
+        ("https://pan.baidu.com/s/1abc\u202e", DECODE_REJECTED, None, None, "not_a_url"),  # 双向控制符
+        (
+            "https://pan.baidu.com/share/init?surl=abc_D-1&pwd=ab12",
+            DECODE_OK,
+            "https://pan.baidu.com/share/init?surl=abc_D-1&pwd=ab12",
+            "ab12",
+            "",
+        ),
+        ("https://pan.baidu.com/share/init", DECODE_REJECTED, None, None, "unsupported_path"),
+        ("https://pan.baidu.com/disk/home", DECODE_REJECTED, None, None, "unsupported_path"),
+        ("https://pan.baidu.com/s/", DECODE_REJECTED, None, None, "unsupported_path"),
         ("javascript:alert(1)", DECODE_REJECTED, None, None, "not_a_url"),
         ("ftp://pan.baidu.com/s/1abc", DECODE_REJECTED, None, None, "not_a_url"),
         ("hello world", DECODE_REJECTED, None, None, "not_a_url"),
@@ -162,3 +174,62 @@ async def test_set_decoded_never_overwrites_an_earlier_result(repo: Repository) 
     second = await repo.forum_link_set_decoded(row.id, status=DECODE_FAILED)
     assert first == second and second is not None and second.decoded_url == "https://pan.baidu.com/s/1a"
     assert await repo.forum_link_set_decoded(99999, status=DECODE_FAILED) is None
+
+
+def broken_png() -> bytes:
+    """正常的 PNG, 把 IDAT 长度字段 (第 36 字节) 改坏: Pillow 解码时抛 ``SyntaxError: broken PNG file``."""
+    data = bytearray(qr_png("https://pan.baidu.com/s/1abc?pwd=ab12"))
+    data[36] ^= 0x55
+    return bytes(data)
+
+
+def test_a_corrupt_png_is_a_failed_decode_not_an_exception() -> None:
+    result = decode_baidu_qr(broken_png())
+    assert (result.status, result.reason) == (DECODE_FAILED, "unreadable_image")
+
+
+def test_only_png_and_jpeg_are_opened() -> None:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 64), "white").save(buffer, format="GIF")
+    assert decode_baidu_qr(buffer.getvalue()).reason == "unreadable_image"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_corrupt_qr_does_not_cost_the_attachment_its_other_links(tmp_path: Path) -> None:
+    from amane.forum.extract import ExtractedLink
+
+    dest = tmp_path / DOWNLOADS_SUBDIR
+    dest.mkdir()
+    extraction = Extraction(
+        links=[
+            ExtractedLink(ForumSource.ED2K_115_VIDEO, "ed2k://|file|a.mp4|1|" + "A" * 32 + "|/"),
+            ExtractedLink(ForumSource.MAGNET, "magnet:?xt=urn:btih:" + "c" * 40),
+        ],
+        images=[ExtractedImage("a.png", broken_png())],
+    )
+    rows = await store_extraction(extraction, number_key="SSIS-961", resource_id="r1", dest_dir=dest, data_dir=tmp_path)
+    assert [r.source for r in rows] == ["ed2k_115_video", "magnet", "baidu_qr"]
+    assert rows[2].decode_status == DECODE_FAILED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_decode_survives_a_row_that_raises(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _seed_undecoded(repo, tmp_path)
+    rows, _ = await repo.forum_links_page(number=None, sources=None, limit=10, offset=0)
+
+    def boom(_data: bytes) -> object:
+        raise SyntaxError("broken PNG file")
+
+    monkeypatch.setattr("amane.forum.qr_links.decode_baidu_qr", boom)
+    with structlog.testing.capture_logs() as logs:
+        out = await decode_pending(repo, rows, tmp_path)
+    by_name = {row.value.rsplit("/", 1)[-1]: row for row in out}
+    assert (
+        by_name["qr-1.png"].decode_status is None and by_name["qr-2.png"].decode_status is None
+    )  # 原样返回, 没标记 (下次再试)
+    skipped = [e for e in logs if e["event"] == "forum qr decode skipped"]
+    assert skipped and all(e["error"] == "SyntaxError" and e["log_level"] == "info" for e in skipped)
