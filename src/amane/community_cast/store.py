@@ -217,7 +217,8 @@ class CommunityCastStore:
                 await self._upsert_work(conn, site, actress.actress_id, work, now)
             await conn.commit()
         record = await self.works(site, actress.actress_id)
-        assert record is not None
+        if record is None:  # 同一连接刚写入并提交, 只有库文件被外部删掉才会走到这里
+            raise RuntimeError(f"actress {actress.actress_id} works vanished right after saving")
         return record
 
     @staticmethod
