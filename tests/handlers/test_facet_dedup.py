@@ -2984,6 +2984,7 @@ async def test_get_actor_site_ids_is_per_actor(repo: Repository) -> None:
         session.add(a)
         session.add(b)
         await session.commit()
+        assert a.id is not None and b.id is not None
         a_id, b_id = a.id, b.id
     await repo.record_actor_site_ids([("葵つかさ", "dmm", "1006229"), ("蒼つかさ", "dmm", "55")])
     assert await repo.get_actor_site_ids(a_id) == {"dmm": {"1006229"}}
