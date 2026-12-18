@@ -1437,6 +1437,7 @@ export type BrowserConfig = {
      * Failure Pause Threshold
      */
     failure_pause_threshold?: number;
+    corner_window?: CornerWindowConfig;
     /**
      * Failure Pause Minutes
      */
@@ -1955,6 +1956,47 @@ export type CookieTestResponse = {
      * Suspended Until
      */
     suspended_until?: number | null;
+};
+
+/**
+ * CornerAnchor
+ *
+ * (fork) 「角落小窗」(过 Cloudflare 验证时临时开的小浏览器窗口) 贴主屏工作区的哪个角.
+ */
+export type CornerAnchor = 'bottom_right' | 'bottom_left' | 'top_right' | 'top_left';
+
+/**
+ * CornerWindowConfig
+ *
+ * (fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
+ * 让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
+ */
+export type CornerWindowConfig = {
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Sites
+     */
+    sites?: Array<string>;
+    anchor?: CornerAnchor;
+    /**
+     * Width
+     */
+    width?: number;
+    /**
+     * Height
+     */
+    height?: number;
+    /**
+     * Timeout Seconds
+     */
+    timeout_seconds?: number;
+    /**
+     * Idle Minutes
+     */
+    idle_minutes?: number;
 };
 
 /**
