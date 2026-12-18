@@ -15013,6 +15013,14 @@ export const LibraryCreateRequestSchema = {
             type: 'string',
             title: 'Path'
         },
+        extra_paths: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Extra Paths',
+            default: []
+        },
         automation: {
             $ref: '#/components/schemas/LibraryAutomation',
             default: 'scrape'
@@ -15459,6 +15467,14 @@ export const LibraryResponseSchema = {
             type: 'string',
             title: 'Path'
         },
+        extra_paths: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Extra Paths',
+            default: []
+        },
         automation: {
             $ref: '#/components/schemas/LibraryAutomation'
         },
@@ -15750,6 +15766,20 @@ export const LibraryUpdateRequestSchema = {
                 }
             ],
             title: 'Path'
+        },
+        extra_paths: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extra Paths'
         },
         automation: {
             anyOf: [

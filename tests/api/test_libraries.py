@@ -986,3 +986,31 @@ class TestScanOnlyDuplicateAlerts:
         assert (await client.patch(f"libraries/{lib['id']}", json={"auto_organize": True})).status_code == 200
         await self._drain()
         assert len(calls) == 1
+
+
+class TestExtraPaths:
+    """(fork) 一个库多个文件夹."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_create_patch_and_reject(self, client: AsyncClient, safe_path: Path, tmp_path: Path) -> None:
+        main, extra = safe_path / "main", safe_path / "extra"
+        main.mkdir()
+        extra.mkdir()
+        created = await client.post(
+            "libraries", json={"path": str(main), "extra_paths": [str(extra), ""], "scan": False}
+        )
+        assert created.status_code == 201, created.text
+        body = created.json()
+        assert body["extra_paths"] == [str(extra)]
+        lib_id = body["id"]
+
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        rejected = await client.patch(f"libraries/{lib_id}", json={"extra_paths": [str(outside)]})
+        assert rejected.status_code in (403, 422)
+        nested = await client.patch(f"libraries/{lib_id}", json={"extra_paths": [str(main)]})
+        assert nested.status_code == 200 and nested.json()["extra_paths"] == []
+        (main / "inner").mkdir()
+        inner = await client.patch(f"libraries/{lib_id}", json={"extra_paths": [str(main / "inner")]})
+        assert inner.status_code == 422 and "嵌套" in inner.json()["detail"]
+        assert (await client.get(f"libraries/{lib_id}")).json()["extra_paths"] == []

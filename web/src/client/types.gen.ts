@@ -7856,6 +7856,10 @@ export type LibraryCreateRequest = {
      * Path
      */
     path: string;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string>;
     automation?: LibraryAutomation;
     /**
      * Auto Organize
@@ -8080,6 +8084,10 @@ export type LibraryResponse = {
      * Path
      */
     path: string;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string>;
     automation: LibraryAutomation;
     /**
      * Auto Organize
@@ -8206,6 +8214,10 @@ export type LibraryUpdateRequest = {
      * Path
      */
     path?: string | null;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string> | null;
     automation?: LibraryAutomation | null;
     /**
      * Auto Organize

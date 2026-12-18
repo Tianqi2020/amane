@@ -2030,7 +2030,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 if mf.id is not None:
                     mf_path = Path(mf.path)
                     missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
-                    if missing or not is_descendant(mf_path, library_root) or is_in_reserved_dir(mf_path):
+                    if missing or not library.contains(mf_path) or is_in_reserved_dir(mf_path):
                         # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
                         if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
                             removed.append(gone)

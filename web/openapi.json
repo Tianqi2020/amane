@@ -30414,6 +30414,14 @@
             "type": "string",
             "title": "Path"
           },
+          "extra_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Extra Paths",
+            "default": []
+          },
           "automation": {
             "$ref": "#/components/schemas/LibraryAutomation",
             "default": "scrape"
@@ -30855,6 +30863,14 @@
             "type": "string",
             "title": "Path"
           },
+          "extra_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Extra Paths",
+            "default": []
+          },
           "automation": {
             "$ref": "#/components/schemas/LibraryAutomation"
           },
@@ -31144,6 +31160,20 @@
               }
             ],
             "title": "Path"
+          },
+          "extra_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Paths"
           },
           "automation": {
             "anyOf": [

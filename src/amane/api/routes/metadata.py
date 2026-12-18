@@ -717,7 +717,9 @@ async def _require_discard_settings(repo: RepoDep, config: ConfigDep) -> list[st
     discard_config = config.hot.discard
     libraries = await repo.list_libraries()
     try:
-        await asyncio.to_thread(check_archive_root, discard_config.archive_root, [Path(lib.path) for lib in libraries])
+        await asyncio.to_thread(
+            check_archive_root, discard_config.archive_root, [Path(r) for lib in libraries for r in lib.roots]
+        )
         await asyncio.to_thread(locate_rar, discard_config.rar_path)
     except (DiscardError, RarError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

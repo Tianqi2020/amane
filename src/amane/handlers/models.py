@@ -43,14 +43,14 @@ class LibraryBase(BaseModel):
         lib = await repo.get_library(self.library_id)
         if lib is None:
             raise HTTPException(status_code=404, detail=f"媒体库 {self.library_id} 不存在")
-        if self.path and not is_descendant(self.path, lib.path):
+        if self.path and not any(is_descendant(self.path, root) for root in lib.roots):
             raise HTTPException(
                 status_code=HTTP_403_FORBIDDEN,
-                detail=f"路径 {self.path} 不在媒体库路径 {lib.path} 之下",
+                detail=f"路径 {self.path} 不在媒体库的文件夹 {'、'.join(lib.roots)} 之下",
             )
         # 范围路径与库路径必须同一形式 (文件选择器给的是真实路径): 索引与清理清单都按字面路径比较,
         # 两种写法会把同一个文件算成两条索引. 库路径尚未解析为真实路径的旧库保持原样, 否则范围会与既有索引分家.
-        if self.path and is_resolved_path(lib.path):
+        if self.path and is_resolved_path(lib.root_for(self.path)):
             self.path = str(resolved_path(self.path))
         self.path = self.path or lib.path
         self._apply_library(lib)
