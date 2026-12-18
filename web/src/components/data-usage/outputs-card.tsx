@@ -1,7 +1,6 @@
 import { Badge, Button, Group, Paper, Stack, Table, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   checkOutputsMutation,
@@ -12,18 +11,27 @@ import {
   staleCheckOutputsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { OutputSortField, OutputStaleSortField } from "@/client/types.gen";
+import { OriginLink } from "@/components/common/origin-link";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
-import { useLocalSort } from "@/lib/table-sort";
 import { toneColor } from "@/lib/ui-colors";
+import { useUrlPage, useUrlSort } from "@/lib/url-state";
+import { useUrlFlag } from "@/lib/url-state";
 
 const PROBLEM_PAGE_SIZE = 50;
 // (fork) 排序字段即接口的 OutputSortField; 服务端分页, 排序交给接口.
 type SortField = OutputSortField;
 // (fork) 过期明细表同理: 服务端分页, 排序交给 GET /outputs/stale 的 sort / order.
 type StaleSortField = OutputStaleSortField;
+const PROBLEM_SORT_FIELDS = [
+  "path",
+  "kind",
+  "check_status",
+  "check_detail",
+] as const satisfies readonly SortField[];
+const STALE_SORT_FIELDS = ["number", "fields", "path"] as const satisfies readonly StaleSortField[];
 
 /** 成果清单 (第三层): 总条数、没记进清单的次数、最近一次核对结果、问题明细 (分页), 以及发起只读核对. */
 export function OutputsCard() {
@@ -42,11 +50,12 @@ export function OutputsCard() {
   });
   const staleCounts = data?.stale_counts ?? {};
   const needRewrite = (staleCounts.stale_values ?? 0) + (staleCounts.stale_settings ?? 0);
-  const [staleOpen, setStaleOpen] = useState(false);
+  // (fork) 明细展开与否、页码、排序都在地址里 (点进影片再后退回来时原样还在).
+  const [staleOpen, setStaleOpen] = useUrlFlag("staleOpen");
   const last = data?.last_check?.result;
   const problems = last ? (last.missing ?? 0) + (last.modified ?? 0) + (last.replaced ?? 0) : 0;
   const unrecorded = data?.unrecorded_since_check ?? data?.unrecorded ?? 0;
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useUrlFlag("problemOpen");
 
   return (
     <Paper withBorder p="md" data-testid="outputs-card">
@@ -161,7 +170,7 @@ export function OutputsCard() {
             <Button
               size="xs"
               variant="subtle"
-              onClick={() => setStaleOpen((v) => !v)}
+              onClick={() => setStaleOpen(!staleOpen)}
               data-testid="outputs-stale-toggle"
             >
               {staleOpen
@@ -173,7 +182,7 @@ export function OutputsCard() {
             <Button
               size="xs"
               variant="subtle"
-              onClick={() => setDetailOpen((v) => !v)}
+              onClick={() => setDetailOpen(!detailOpen)}
               data-testid="outputs-problems-toggle"
             >
               {detailOpen ? t("outputs.problemsHide") : t("outputs.problemsDetail")}
@@ -188,12 +197,12 @@ export function OutputsCard() {
 /** 最近一次核对出问题的文件 (含读不到的), 走 GET /outputs?check_status=problem 分页; 任务结果里只列前 200 条, 这里是全部. */
 function ProblemDetails() {
   const { t } = useTranslation("dataUsage");
-  const [page, setPage] = useState(1);
-  const { sortBy, order, onSort: toggleSort } = useLocalSort<SortField>();
-  const onSort = (field: SortField) => {
-    toggleSort(field);
-    setPage(1);
-  };
+  const [page, setPage] = useUrlPage("problemPage");
+  const { sortBy, order, onSort } = useUrlSort(PROBLEM_SORT_FIELDS, {
+    sortKey: "problemSort",
+    orderKey: "problemOrder",
+    pageKey: "problemPage",
+  });
   const { data } = useQuery({
     ...listOutputsOptions({
       query: {
@@ -280,12 +289,12 @@ function ProblemDetails() {
 /** 过期检查里「需要重写」的 NFO (值或设置变了), 走 GET /outputs/stale 分页; 只列出来, 不会自动排整理 (整理只由你本人发起). */
 function StaleDetails() {
   const { t } = useTranslation("dataUsage");
-  const [page, setPage] = useState(1);
-  const { sortBy, order, onSort: toggleSort } = useLocalSort<StaleSortField>();
-  const onSort = (field: StaleSortField) => {
-    toggleSort(field);
-    setPage(1);
-  };
+  const [page, setPage] = useUrlPage("stalePage");
+  const { sortBy, order, onSort } = useUrlSort(STALE_SORT_FIELDS, {
+    sortKey: "staleSort",
+    orderKey: "staleOrder",
+    pageKey: "stalePage",
+  });
   const { data } = useQuery({
     ...listStaleOptions({
       query: {
@@ -338,9 +347,9 @@ function StaleDetails() {
             <Table.Tr key={item.id}>
               <Table.Td>
                 {item.metadata_id != null ? (
-                  <Link to="/meta/$metadataId" params={{ metadataId: String(item.metadata_id) }}>
+                  <OriginLink kind="meta" id={item.metadata_id}>
                     {item.number ?? "—"}
-                  </Link>
+                  </OriginLink>
                 ) : (
                   (item.number ?? "—")
                 )}

@@ -14,6 +14,7 @@ from structlog.contextvars import bind_contextvars
 from ..aggregate import first_known_gender, merge_actor_scrape_result
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
+    SINGLE_SOURCE_REVIEW_FIELDS,
     VOTE_FIELDS,
     FieldVote,
     FilmRefs,
@@ -29,6 +30,7 @@ from ..aggregate.actor_identity import (
     prior_anchor_eligible,
     prior_anchor_sites,
     resolve_site_results,
+    stored_values,
 )
 from ..aggregate.actor_vote import (
     minority_conflicts,
@@ -569,6 +571,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 actor.field_sources or {},
                 locked=locked_fields_of(actor),
             ),
+            stored=stored_values(
+                {name: getattr(actor, name, None) for name in SINGLE_SOURCE_REVIEW_FIELDS},
+                actor.field_sources or {},
+                locked=locked_fields_of(actor),
+            ),
             prior_anchors=prior_anchor_sites(
                 stored,
                 actor.name,
@@ -577,7 +584,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
-        # (fork) 库内值对平票与单一来源改生日的保护 (Q207) 已在 ``vote_fields(library=)`` 里按「库内一票」算 (来源是真实站点或手填才算)
+        # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
+        # 单一来源改生日 (差一年以上) 由 ``vote_fields(stored=)`` 转人工审
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_checked(
             by_site,
@@ -832,6 +840,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         blind_sites: Collection[str] = (),
         prior_anchors: Collection[str] = (),
         library: Mapping[str, LibraryValue] | None = None,
+        stored: Mapping[str, LibraryValue] | None = None,
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -855,6 +864,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             blind_sites=blind_sites,
             prior_anchors=prior_anchors,
             library=library,
+            stored=stored,
         )
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
@@ -904,7 +914,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(getattr(actor, vote.field, None)),
-                reason="独立来源各执一词且没有作品佐证, 保留库内原值",
+                reason=(
+                    "只有一个来源给出新值, 与库内值相差一年以上, 保留库内原值待核对"
+                    if vote.single_source
+                    else "独立来源各执一词且没有作品佐证, 保留库内原值"
+                ),
             )
             for vote in resolution.conflicts
         ]
