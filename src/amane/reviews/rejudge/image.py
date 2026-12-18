@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ...crawlers.editions import url_names_number
+from ...aggregate.actor_merge import site_group
+from ...crawlers.editions import cid_edition_kind, image_cid, url_names_number
 from ...db.models import (
     ImageReview,
     ImageReviewKind,
@@ -35,6 +36,8 @@ from ...lineage.store import VALUES
 from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
 from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift
 from ...media.cover_ratio import short_hash
+from ...media.cover_watermark import is_watermarked_url
+from ...media.dmm_dvd_cover import film_edition_suffix, names_edition_product
 from ...media.placeholders import is_placeholder_url
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -103,6 +106,7 @@ def judge_image(
     thumb_urls: Sequence[str] | None,
     keep_existing: bool,
     number: str | None = None,
+    edition_suffix: str | None = None,
     plan: LiftPlan | LiftBlocked | None = None,
 ) -> tuple[RejudgeOutcome, str]:
     """一条封面待审的离线判定: (结果, 理由). ``thumb_urls`` 为 ``None`` 表示影片已不存在.
@@ -140,8 +144,15 @@ def judge_image(
             return RejudgeOutcome.WITHDRAW, f"主选封面短边 {side} 像素, 不低于现行阈值 {LOW_RESOLUTION_SHORT_SIDE}"
         return RejudgeOutcome.KEEP, f"主选封面短边 {side} 像素, 仍低于阈值 {LOW_RESOLUTION_SHORT_SIDE}"
     # 探测来的封面身份没有依据 (刮削时标了 ``unverified``): 不自证, 照常按距离重判
+    # (与刮削时的自证同口径, 见 ``handlers/cover_review``: 封面网址带番号, 或是这部片这个版次的 DMM 商品图 ``names_edition_product``)
+    primary_url = str(primary.get("url"))
     self_identified = (
-        bool(number) and url_names_number(str(primary.get("url")), number or "") and not primary.get(UNVERIFIED_KEY)
+        bool(number)
+        and (
+            url_names_number(primary_url, number or "")
+            or names_edition_product(primary_url, number or "", edition_suffix)
+        )
+        and not primary.get(UNVERIFIED_KEY)
     )
     if self_identified and review.kind in (ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS):
         return RejudgeOutcome.WITHDRAW, SELF_IDENTIFIED_NOTE
@@ -217,6 +228,133 @@ async def lift_exclusions(meta: Metadata) -> set[str] | None:
     return out
 
 
+async def _rows_blocked(
+    head: str,
+    rows: Sequence[ImageReview],
+    lift: Lift,
+    *,
+    keep_existing: bool,
+    store: ResourceStore | None,
+    self_identified: bool,
+) -> LiftBlocked | None:
+    """把 ``lift.url`` 调为主选后, 这部片的待审行是不是都能结案; 有一行结不了就返回拦住的理由."""
+    for row in rows:
+        if row.kind is ImageReviewKind.LOW_RESOLUTION and any(c.get(POSTER_LOW_KEY) for c in row.candidates):
+            return LiftBlocked(f"{head}; 低清待审里有海报的裁切来源图, 提前主选解决不了")
+        if row.kind is ImageReviewKind.LOW_RESOLUTION and min(lift.size) < LOW_RESOLUTION_SHORT_SIDE:
+            return LiftBlocked(f"{head}; 调整后的主选短边仍低于 {LOW_RESOLUTION_SHORT_SIDE} 像素")
+        if row.kind is ImageReviewKind.LOCAL_DIFFERS and not keep_existing and not self_identified:
+            local = next((c for c in row.candidates if c.get("role") == "local"), None)
+            local_size = _size_of(local)
+            if local is None or local_size is None or not comparable(lift.size, local_size):
+                continue
+            new = await _facts_of(store, lift.url)
+            old = await asyncio.to_thread(read_cover, Path(str(local.get("url"))))
+            if new is None or old is None:
+                return LiftBlocked(f"{head}; 读不到本地图或新主选的缓存, 离线无法核对本地图")
+            if distance(new, old) >= MISMATCH_DISTANCE:
+                return LiftBlocked(f"{head}; 调整后的主选与本地图差别很大, 留给人看")
+    return None
+
+
+async def plan_majority_cover(
+    rows: Sequence[ImageReview],
+    meta: Metadata,
+    *,
+    keep_existing: bool,
+    store: ResourceStore | None,
+) -> LiftPlan | LiftBlocked | None:
+    """少数服从多数: 主选封面是孤例 (所有别的封面都与它差别很大), 而别的封面 (含本地图) 里有两张以上彼此一致时, 把多数那张调为主选.
+
+    只在能核对时才有结论 (否则 ``None``, 各行照常判): 主选是 ``thumb_urls`` 第一张且封面字段没锁、主选的商品编号不带特典 / 重制后缀
+    (特典版自己的封面本来就与普通版不同)、两方的文件缓存里都有 (不联网)、新主选在 ``thumb_urls`` 里且第二层没记它是降级 / 被换掉的图.
+    复用现有的差异阈值 ``MISMATCH_DISTANCE`` 与横竖同类规则. 票按独立站点组数 (``site_group``) 算: 本地图不是独立来源, 不单独计票, 多数一方至少要有
+    两个站点组的远端图; 多数不唯一 (两簇票数一样) 不调整; 赢家选多数里第一张干净图, 只有带水印的 javdb 图加本地副本时不调整
+    (``media.cover_watermark``)."""
+    urls = list(meta.thumb_urls)
+    if len(urls) < 2 or any(str(p.get("url")) != urls[0] for r in rows if (p := _primary(r)) is not None):
+        return None
+    mismatch_rows = [r for r in rows if r.kind in (ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS)]
+    if not mismatch_rows:
+        return None
+    front = urls[0]
+    front_cid = image_cid(front)
+    if front_cid is not None and cid_edition_kind(front_cid) is not None:
+        return None  # 特典版 / 重制版自己的封面: 与普通版不同是正常的
+    primary = next((p for r in mismatch_rows if (p := _primary(r)) is not None), None)
+    front_size = _size_of(primary)
+    if primary is None or front_size is None:
+        return None
+    # 投票的图: 别的站的封面 (去重) 与本地图; 只算与主选同类 (横 / 竖 / 方) 的. 本地图不是独立来源 (多半就是从某个站下载的), 自己不算票
+    voters: dict[str, Size] = {}
+    sites: dict[str, str] = {}
+    local_urls: set[str] = set()
+    for row in mismatch_rows:
+        for cand in row.candidates:
+            role = cand.get("role")
+            size = _size_of(cand)
+            if role not in ("other", "local") or size is None or not comparable(front_size, size):
+                continue
+            url = str(cand.get("url"))
+            if role == "other" and is_placeholder_url(url):
+                continue  # 「没有图」占位图不是封面, 不参加表决
+            voters.setdefault(url, size)
+            if role == "local":
+                local_urls.add(url)
+            else:
+                sites.setdefault(url, str(cand.get("site") or ""))
+    if len(voters) < 2:
+        return None
+    front_facts = await _facts_of(store, front)
+    if front_facts is None:
+        return None
+    facts: dict[str, CoverFacts] = {}
+    for url in voters:
+        got = await asyncio.to_thread(read_cover, Path(url)) if url in local_urls else await _facts_of(store, url)
+        if got is None:
+            return None  # 有一张读不到就不下结论 (票数不全)
+        facts[url] = got
+    if any(distance(front_facts, f) < MISMATCH_DISTANCE for f in facts.values()):
+        return None  # 主选不是孤例
+    clusters: list[list[str]] = []
+    for url, fact in facts.items():
+        for cluster in clusters:
+            if distance(facts[cluster[0]], fact) < MISMATCH_DISTANCE:
+                cluster.append(url)
+                break
+        else:
+            clusters.append([url])
+
+    def votes(cluster: list[str]) -> int:
+        """一簇的票数 = 其中远端图所在的独立站点组数 (本地图与同簇的站只算一票, 本地图自己没有票)."""
+        return len({site_group(sites[u]) for u in cluster if u not in local_urls})
+
+    clusters.sort(key=votes, reverse=True)
+    best = clusters[0]
+    if votes(best) < 2 or (len(clusters) > 1 and votes(clusters[1]) == votes(best)):
+        return None
+    # 赢家取多数里第一张干净的远端图 (javdb 的封面中央压着水印); 只有带水印的图 + 本地副本时不调整
+    winner = next((u for u in urls[1:] if u in best and u not in local_urls and not is_watermarked_url(u)), None)
+    if winner is None:
+        return None
+    excluded = await lift_exclusions(meta)
+    if excluded is None or winner in excluded:
+        return None
+    locked = {*meta.locked_fields, *meta.user_locked_fields}
+    head = f"主选封面 ({front_size[0]}x{front_size[1]}) 与别的 {len(voters)} 张封面 (含本地图) 都对不上"
+    if str(MetadataField.THUMB_URLS) in locked:
+        return LiftBlocked(f"{head}; 封面字段已锁定, 不替用户调整")
+    lift = Lift(url=winner, front=front, index=urls.index(winner), size=voters[winner], front_size=front_size)
+    blocked = await _rows_blocked(head, rows, lift, keep_existing=keep_existing, store=store, self_identified=False)
+    if blocked is not None:
+        return blocked
+    reason = (
+        f"{head}, 其中 {len(best)} 张彼此一致 (差异均小于 {MISMATCH_DISTANCE}, 来自 {votes(best)} 个独立站点组, 本地图不单独计票): "
+        f"按少数服从多数把它们当中的一张调为主选封面, 原主选保留在候选表里, 这部片的封面待审随之结案"
+    )
+    return LiftPlan(lift, reason)
+
+
 async def plan_cover_lift(
     rows: Sequence[ImageReview],
     meta: Metadata,
@@ -248,7 +386,14 @@ async def plan_cover_lift(
     head = f"主选封面是竖图 ({lift.front_size[0]}x{lift.front_size[1]}), 后面有横图"
     # 新主选与同类候选 (别站封面) 要对得上; 没有同类候选就无从比, 不拦
     unverified = {str(c.get("url")) for r in rows for c in r.candidates if c.get(UNVERIFIED_KEY)}
-    self_identified = bool(meta.number) and url_names_number(lift.url, meta.number) and lift.url not in unverified
+    self_identified = (
+        bool(meta.number)
+        and (
+            url_names_number(lift.url, meta.number)
+            or names_edition_product(lift.url, meta.number, film_edition_suffix(meta.number, meta.raw))
+        )
+        and lift.url not in unverified
+    )
     peers = {
         str(c.get("url")): size
         for r in rows
@@ -269,22 +414,11 @@ async def plan_cover_lift(
             near = near or distance(front, other) < MISMATCH_DISTANCE
         if not near:
             return LiftBlocked(f"{head}; 横图候选之间也都对不上, 留给人看")
-    for row in rows:
-        if row.kind is ImageReviewKind.LOW_RESOLUTION and any(c.get(POSTER_LOW_KEY) for c in row.candidates):
-            return LiftBlocked(f"{head}; 低清待审里有海报的裁切来源图, 提前主选解决不了")
-        if row.kind is ImageReviewKind.LOW_RESOLUTION and min(lift.size) < LOW_RESOLUTION_SHORT_SIDE:
-            return LiftBlocked(f"{head}; 调整后的主选短边仍低于 {LOW_RESOLUTION_SHORT_SIDE} 像素")
-        if row.kind is ImageReviewKind.LOCAL_DIFFERS and not keep_existing and not self_identified:
-            local = next((c for c in row.candidates if c.get("role") == "local"), None)
-            local_size = _size_of(local)
-            if local is None or local_size is None or not comparable(lift.size, local_size):
-                continue
-            new = await _facts_of(store, lift.url)
-            old = await asyncio.to_thread(read_cover, Path(str(local.get("url"))))
-            if new is None or old is None:
-                return LiftBlocked(f"{head}; 读不到本地图或新主选的缓存, 离线无法核对本地图")
-            if distance(new, old) >= MISMATCH_DISTANCE:
-                return LiftBlocked(f"{head}; 调整后的主选与本地图差别很大, 留给人看")
+    blocked = await _rows_blocked(
+        head, rows, lift, keep_existing=keep_existing, store=store, self_identified=self_identified
+    )
+    if blocked is not None:
+        return blocked
     reason = (
         f"{head}: 按横竖规则把横图 ({lift.size[0]}x{lift.size[1]}) 调为主选封面, "
         f"竖图保留在候选表里, 这部片的封面待审随之结案"
@@ -318,7 +452,10 @@ class ImageRejudger(RowRejudger):
             film_rows = await self._repo.rejudge_rows(
                 self.table, where=self.pending_where(), metadata_ids=[metadata_id]
             )
-            plans[metadata_id] = await plan_cover_lift(film_rows, meta, keep_existing=keep_existing, store=self._store)
+            plan = await plan_cover_lift(film_rows, meta, keep_existing=keep_existing, store=self._store)
+            if plan is None:
+                plan = await plan_majority_cover(film_rows, meta, keep_existing=keep_existing, store=self._store)
+            plans[metadata_id] = plan
         out: list[RejudgeVerdict] = []
         for row in rows:
             assert row.id is not None
@@ -329,6 +466,7 @@ class ImageRejudger(RowRejudger):
                 thumb_urls=list(meta.thumb_urls) if meta is not None else None,
                 keep_existing=keep_existing,
                 number=meta.number if meta is not None else None,
+                edition_suffix=film_edition_suffix(meta.number, meta.raw) if meta is not None else None,
                 plan=plan,
             )
             detail: dict[str, Any] = {"kind": row.kind.value, "metadata_id": row.metadata_id}
