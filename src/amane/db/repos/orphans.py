@@ -85,6 +85,7 @@ PROTECT_ALIASES: Final = "aliases"
 PROTECT_PUSHED: Final = "actor_push"
 PROTECT_PERSON: Final = "person_data"
 PROTECT_CATALOG: Final = "series_catalog"
+PROTECT_PERFORMER_FLAG: Final = "performer_flag"  # (fork) 变性 / 伪娘类标记的演员: 影片标记用, 不当空条目清掉
 
 
 class OrphanCleanupBusy(Exception):
@@ -105,6 +106,8 @@ class OrphanKindScan:
     items: list[OrphanEntity] = field(default_factory=list)
     unreferenced: int = 0
     protected: dict[str, int] = field(default_factory=dict)
+    archived: list[dict[str, Any]] = field(default_factory=list)
+    """真删时被删实体的整行 (JSON 友好, 含演员的别名 / 标记 / 用户标签行), 供调用方留档; 只读扫描时为空."""
 
 
 def _json_nonempty(column: Any) -> ColumnElement[bool]:
@@ -214,6 +217,7 @@ def _candidate_query(kind: FacetKind) -> Any:
             ).label("person"),
             exists(select(literal(1)).where(col(ActorUserTag.actor_id) == col(Actor.id))).label("user_tagged"),
             exists(select(literal(1)).where(col(ActorAlias.actor_id) == col(Actor.id))).label("has_alias"),
+            exists(select(literal(1)).where(col(ActorPerformerFlag.actor_id) == col(Actor.id))).label("flagged"),
         ]
     if kind is FacetKind.SERIES:
         columns.append(
@@ -296,6 +300,8 @@ async def scan_orphans(
                     reasons.append(PROTECT_PUSHED)
                 if row.person:
                     reasons.append(PROTECT_PERSON)
+                if row.flagged:
+                    reasons.append(PROTECT_PERFORMER_FLAG)
             if kind is FacetKind.SERIES and row.cataloged:
                 reasons.append(PROTECT_CATALOG)
             if reasons:
@@ -306,11 +312,29 @@ async def scan_orphans(
     return results
 
 
-async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]) -> None:
-    """删掉扫描结果里的孤儿, 连同附属行 (演员的别名 / 标记 / 用户标签, 系列的清单关联)."""
+async def _archive_rows(session: AsyncSession, scan: OrphanKindScan) -> list[dict[str, Any]]:
+    """被删实体的整行 (连同演员的别名 / 用户标签行), 删之前取, 供留档."""
+    model = _ENTITY[scan.kind]
+    rows: list[dict[str, Any]] = []
+    for chunk in chunks([item.id for item in scan.items]):
+        for entity in (await session.execute(select(model).where(col(model.id).in_(chunk)))).scalars():
+            row: dict[str, Any] = entity.model_dump(mode="json")
+            if scan.kind is FacetKind.ACTOR:
+                aliases = (await session.execute(select(ActorAlias).where(col(ActorAlias.actor_id) == entity.id))).scalars()
+                row["aliases"] = [a.model_dump(mode="json") for a in aliases]
+                tags = (await session.execute(select(ActorUserTag).where(col(ActorUserTag.actor_id) == entity.id))).scalars()
+                row["user_tags"] = [t.model_dump(mode="json") for t in tags]
+            rows.append(row)
+    return rows
+
+
+async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan], *, archive: bool = False) -> None:
+    """删掉扫描结果里的孤儿, 连同附属行 (演员的别名 / 标记 / 用户标签, 系列的清单关联); ``archive`` 时先把整行存进 ``scan.archived``."""
     for scan in scans:
         ids = [item.id for item in scan.items]
         model = _ENTITY[scan.kind]
+        if archive:
+            scan.archived = await _archive_rows(session, scan)
         for chunk in chunks(ids):
             if scan.kind is FacetKind.ACTOR:
                 await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id).in_(chunk)))
@@ -394,6 +418,6 @@ class OrphansRepoMixin(RepositoryMixinBase):
             if await _active_task_exists(session):
                 raise OrphanCleanupBusy
             scans = await scan_orphans(session, kinds)
-            await _delete_scanned(session, scans)
+            await _delete_scanned(session, scans, archive=True)
             await session.commit()
         return scans

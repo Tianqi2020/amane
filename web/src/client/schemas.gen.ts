@@ -21462,7 +21462,7 @@ export const OrphanCleanupRequestSchema = {
                 }
             ],
             title: 'Kinds',
-            description: '要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部'
+            description: '要处理的种类 (actor / director / tag / studio / publisher (发行商 / 厂牌) / series); 缺省为全部'
         }
     },
     type: 'object',
@@ -21498,6 +21498,18 @@ export const OrphanCleanupResponseSchema = {
             ],
             title: 'Backup',
             description: '删除前生成的数据库备份路径; dry_run 时为空'
+        },
+        archive: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive',
+            description: '被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空'
         }
     },
     type: 'object',
