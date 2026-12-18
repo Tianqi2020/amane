@@ -32,6 +32,7 @@ from .network import router as network_router
 from .nfo_reviews import router as nfo_reviews_router
 from .outputs import router as outputs_router
 from .performer_flag import router as performer_flag_router  # (fork)
+from .pinned_urls import router as pinned_urls_router  # (fork)
 from .placeholders import router as placeholders_router
 from .playback import router as playback_router
 from .plugins import router as plugins_router
@@ -73,6 +74,7 @@ router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(files_router)
 router.include_router(maintenance_router)
+router.include_router(pinned_urls_router)  # (fork)
 router.include_router(placeholders_router)
 router.include_router(poster_audit_router)  # (fork)
 router.include_router(media_router)

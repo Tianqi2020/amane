@@ -1301,6 +1301,154 @@
         }
       }
     },
+    "/api/metadata/{metadata_id}/pinned-urls": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "List Pinned Urls",
+        "description": "这部片指定过详情页的站, 以及路由里还能指定的站.",
+        "operationId": "list_pinned_urls",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinnedUrlsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/metadata/{metadata_id}/pinned-urls/{site}": {
+      "put": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Set Pinned Url",
+        "description": "指定 (或改) 这部片在 ``site`` 上的详情页; 网址不是该站的页面、该站不在路由里或没有详情页时 400.",
+        "operationId": "set_pinned_url",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          },
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinnedUrlRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinnedUrlItem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Delete Pinned Url",
+        "description": "取消指定; 这个站下次刮削恢复按番号搜索.",
+        "operationId": "delete_pinned_url",
+        "parameters": [
+          {
+            "name": "metadata_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Metadata Id"
+            }
+          },
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/placeholders": {
       "get": {
         "tags": [
@@ -27566,6 +27714,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27590,6 +27739,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27614,6 +27764,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27638,6 +27789,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27662,6 +27814,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27686,6 +27839,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27710,6 +27864,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27734,6 +27889,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27758,6 +27914,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27782,6 +27939,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27806,6 +27964,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27830,6 +27989,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27854,6 +28014,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27878,6 +28039,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27902,6 +28064,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27926,6 +28089,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27950,6 +28114,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27974,6 +28139,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -27998,6 +28164,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28022,6 +28189,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28046,6 +28214,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28070,6 +28239,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28094,6 +28264,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28118,6 +28289,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28142,6 +28314,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28166,6 +28339,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": true,
                   "on_demand_late": false,
@@ -28190,6 +28364,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28214,6 +28389,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28238,6 +28414,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28262,6 +28439,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28289,6 +28467,7 @@
                     "en"
                   ],
                   "max_concurrency": 1,
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": true,
                   "on_demand_late": true,
@@ -28316,6 +28495,7 @@
                     "en"
                   ],
                   "max_concurrency": 1,
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": true,
                   "on_demand_late": false,
@@ -28341,6 +28521,7 @@
                     "en"
                   ],
                   "max_concurrency": 1,
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28365,6 +28546,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28389,6 +28571,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28413,6 +28596,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28437,6 +28621,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28461,6 +28646,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28485,6 +28671,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28509,6 +28696,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28533,6 +28721,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28557,6 +28746,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28581,6 +28771,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28605,6 +28796,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28629,6 +28821,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28653,6 +28846,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28677,6 +28871,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28701,6 +28896,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28726,6 +28922,7 @@
                     "en"
                   ],
                   "max_concurrency": 1,
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28750,6 +28947,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28774,6 +28972,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28798,6 +28997,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28822,6 +29022,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28849,6 +29050,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28876,6 +29078,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28903,6 +29106,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -28927,6 +29131,7 @@
                     "ja",
                     "en"
                   ],
+                  "merge_variant_stills": false,
                   "official_routes": {},
                   "on_demand": false,
                   "on_demand_late": false,
@@ -39939,6 +40144,80 @@
         "type": "object",
         "title": "PerformerFlagSyncResult"
       },
+      "PinnedUrlItem": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "in_use": {
+            "type": "boolean",
+            "title": "In Use"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site",
+          "url",
+          "created_at",
+          "updated_at",
+          "in_use"
+        ],
+        "title": "PinnedUrlItem"
+      },
+      "PinnedUrlRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "PinnedUrlRequest"
+      },
+      "PinnedUrlsResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PinnedUrlItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "pinnable_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pinnable Sites"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "pinnable_sites"
+        ],
+        "title": "PinnedUrlsResponse"
+      },
       "PlaceholderAutoUndoRequest": {
         "properties": {
           "rule": {
@@ -48503,6 +48782,15 @@
                 "true"
               ]
             }
+          },
+          "merge_variant_stills": {
+            "type": "boolean",
+            "title": "Merge Variant Stills",
+            "description": "合并同番号分卷 (正片编号加一个字母, 如 1sgki00013a) 的封面与剧照: 正片页只放一部分剧照时能补全; 每个分卷多一次请求",
+            "default": false,
+            "x-visible-keys": [
+              "dmm"
+            ]
           },
           "max_concurrency": {
             "anyOf": [

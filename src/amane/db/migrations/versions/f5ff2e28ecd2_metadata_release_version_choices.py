@@ -3,7 +3,7 @@
 (fork) 影片版本的手动选择 (``db/release_version_models.py``); 自动识别的版本不落库.
 
 Revision ID: f5ff2e28ecd2
-Revises: c4b12e7a9d35
+Revises: 3a8063fa7e7d
 Create Date: 2026-12-18 19:03:51.713594
 """
 
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "f5ff2e28ecd2"
-down_revision: str | None = "c4b12e7a9d35"
+down_revision: str | None = "3a8063fa7e7d"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

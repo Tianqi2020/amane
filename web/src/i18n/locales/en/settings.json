@@ -756,6 +756,10 @@
             "label": "Cookie expiry",
             "description": "Written by cookie import; not edited in the UI"
           },
+          "merge_variant_stills": {
+            "label": "Merge split-volume stills",
+            "description": "When the title has split volumes (main product ID plus one letter, e.g. 1sgki00013a), append each volume's full cover and stills after the main stills, filling in when the main page shows only part of them. One extra request per volume; off by default. Not merged when file duration picked a single volume"
+          },
           "proxy_exits": {
             "label": "Exits",
             "description": "Exits used for this site's direct HTTP requests, in order: pool exit names, direct, global proxy, or every available exit in the pool. Empty = keep using Use proxy / Site proxy above. Once set, those two no longer apply to direct HTTP; browser rendering and the solver do not use the pool"

@@ -74,6 +74,7 @@ import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
+import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -1114,6 +1115,7 @@ function TitleDetailPage() {
       </SimpleGrid>
 
       <LineagePanel metadataId={id} />
+      <PinnedUrlsPanel metadataId={id} />
       <OutputsPanel metadataId={id} />
       <UnmaskEvidenceCard metadataId={id} />
 

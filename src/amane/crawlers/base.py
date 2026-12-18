@@ -196,6 +196,21 @@ class Crawler(ABC):
             if probe and client is not None:
                 client.end_probe()
 
+    async def fetch_pinned(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        """(fork) 用户指定的详情页网址 (``aggregate/pinned.py``): 不搜索, 直接取这一页; 番号对不对得上交身份核对."""
+        client = getattr(self, "client", None)
+        probe = guard_site_access(client, getattr(self, "base_url", ""))
+        seq = login_seq(client)
+        try:
+            with capture_detail():
+                return await self._scrape(url, options)
+        except SourceError as exc:
+            note_login_failure(client, exc, seq)
+            raise
+        finally:
+            if probe and client is not None:
+                client.end_probe()
+
     async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         number = query.number
         lang = options.language if options else None
