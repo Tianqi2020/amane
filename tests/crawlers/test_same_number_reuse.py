@@ -199,7 +199,9 @@ async def test_dmm_sksk003_looks_past_the_first_digital_page_and_its_mono_partne
     assert [a.name for a in meta.actors] == ["森下美怜"]
     assert "スケ透け" not in (meta.title or "")
     assert not any("33sksk" in url for url in [*meta.thumb_urls, *meta.poster_urls, *meta.extrafanart])
-    assert not any("cid=33sksk003/" in url for url in requested)  # 判为另一部片的家族不再抓来合并
+    # 判为另一部片的家族不再抓来合并. 廉价再发版探测 (``_regular_before_reissue``, PR 288) 会把同号通販页各抓一次排序,
+    # 所以 33sksk003 可能被探测抓一次 (本次抓取内缓存复用), 但不会为合并再抓, 内容也不进结果 (见上面的图片断言).
+    assert sum("cid=33sksk003/" in url for url in requested) <= 1
 
 
 @pytest.mark.asyncio
