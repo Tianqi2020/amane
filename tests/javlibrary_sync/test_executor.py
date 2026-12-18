@@ -105,7 +105,7 @@ class FakeGateway:
         self.calls.append(("search", number))
         return SearchHit(detail=self._detail(number)) if number in self.site else SearchHit()
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None:
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
         self.calls.append(("write", kind, ajax_id, add))
         error = self.fail_write(kind, ajax_id, add)
         if error is not None:

@@ -106,7 +106,12 @@ def test_bug023_without_file_evidence_does_not_pick_by_site_count() -> None:
 
 def test_sksk001_folder_and_runtime_beat_the_mirror_sites() -> None:
     """SKSK-001: dmm / r18dev / javbus 都是 AVS collector's 104 分 (同一个镜像), 文件 127 分、目录 SUKESUKE#、旧 NFO 是 SUKESUKE 127 分."""
-    site = {"title": "スケ透け挑発物語 第一話 川上ゆう", "release": "2013-08-25", "runtime": 104, "studio": "AVS collector’s"}
+    site = {
+        "title": "スケ透け挑発物語 第一話 川上ゆう",
+        "release": "2013-08-25",
+        "runtime": 104,
+        "studio": "AVS collector’s",
+    }
     sites = [
         ("dmm", _m("SKSK-001", **site)),
         ("r18dev:jp", _m("SKSK-001", **site)),
@@ -200,10 +205,15 @@ def test_settings_change_the_pick() -> None:
     assert pick_product(**kwargs, clues=clues).side == "nfo"  # 片长领先 10 分 + 目录名吻合
     wide = PickSettings(runtime_margin_minutes=15)
     assert pick_product(**kwargs, clues=ProductClues(folders=("粉奴隷",), settings=wide)).side == "undecided"
-    assert pick_product(**kwargs, clues=ProductClues(folders=("粉奴隷",), settings=PickSettings(min_votes=3))).side == "undecided"
+    assert (
+        pick_product(**kwargs, clues=ProductClues(folders=("粉奴隷",), settings=PickSettings(min_votes=3))).side
+        == "undecided"
+    )
     strict = PickSettings(folder_min_ratio=1.0)
     half = {**kwargs, "nfo_text": ["粉奴 其他"]}
-    assert pick_product(**half, clues=ProductClues(folders=("粉奴隷",), settings=PickSettings(min_votes=1))).side == "nfo"
+    assert (
+        pick_product(**half, clues=ProductClues(folders=("粉奴隷",), settings=PickSettings(min_votes=1))).side == "nfo"
+    )
     assert pick_product(**half, clues=ProductClues(folders=("粉奴隷",), settings=strict)).votes[0].kind == "runtime"
 
 
@@ -211,9 +221,7 @@ def test_pick_settings_come_from_the_scraping_config() -> None:
     scraping = SimpleNamespace(
         product_pick_runtime_margin_minutes=9.0, product_pick_min_votes=3, product_pick_folder_min_ratio=0.8
     )
-    assert pick_settings_of(scraping) == PickSettings(
-        runtime_margin_minutes=9.0, min_votes=3, folder_min_ratio=0.8
-    )
+    assert pick_settings_of(scraping) == PickSettings(runtime_margin_minutes=9.0, min_votes=3, folder_min_ratio=0.8)
 
 
 def test_pinned_cid_is_reviewed_against_the_file_evidence() -> None:

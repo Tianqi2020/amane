@@ -206,7 +206,9 @@ def verified_content_ids(
     return out
 
 
-def pin_counter_evidence(witness: FileWitness | None, raw: Mapping[str, Any]) -> tuple[WitnessDecision, str | None] | None:
+def pin_counter_evidence(
+    witness: FileWitness | None, raw: Mapping[str, Any]
+) -> tuple[WitnessDecision, str | None] | None:
     """纯函数: 用见证规则 (``judge_sites``) 重判 ``raw`` 里的站点快照, 见 ``_counter_evidence``."""
     if witness is None or witness.view is None or witness.nfo is None:
         return None

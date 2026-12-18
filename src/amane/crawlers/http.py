@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -44,12 +44,13 @@ from ..net.errors import (
     SourceError,
     classify_block,
 )
+from ..net.host_exclusive import HostExclusive
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
 from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
 from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import Response
@@ -918,15 +919,22 @@ class HttpClient:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 
-    def _render_slot(self, url: str) -> AbstractAsyncContextManager[Any]:
-        """渲染占的并发名额; 通道对象没有 ``slot`` (测试替身) 时不占."""
+    @asynccontextmanager
+    async def _render_slot(self, url: str) -> AsyncGenerator[None]:
+        """渲染占的并发名额 (先过该主机的独占段); 通道对象没有 ``slot`` / ``host_exclusive`` (测试替身) 时不占."""
         slot = getattr(self._web, "slot", None)
         manager: Any = slot(url) if callable(slot) else None
         if manager is None or not hasattr(manager, "__aenter__"):
             if asyncio.iscoroutine(manager):
                 manager.close()
-            return nullcontext()
-        return manager
+            manager = None
+        exclusive = getattr(self._web, "host_exclusive", None)
+        async with AsyncExitStack() as stack:
+            if isinstance(exclusive, HostExclusive):
+                await stack.enter_async_context(exclusive.shared(urlparse(url).hostname))
+            if manager is not None:
+                await stack.enter_async_context(manager)
+            yield
 
     def _scope(self, url: str) -> str:
         return self._source or urlparse(url).hostname or url

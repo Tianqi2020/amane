@@ -11,12 +11,13 @@ import html
 import json
 import re
 from typing import TYPE_CHECKING, Protocol
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import structlog
 
 from ..crawlers.base import guard_site_access
 from ..net.errors import FailureReason, SourceError
+from ..net.host_exclusive import HostExclusive
 from ..net.site_session import BUDGET_EXHAUSTED_DETAIL
 from .errors import ItemFailed, StopReason, SyncStopped
 from .parse import (
@@ -133,7 +134,7 @@ class SyncGateway(Protocol):
 
     async def search(self, number: str) -> SearchHit: ...
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None: ...
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None: ...
 
 
 def translate_source_error(exc: SourceError) -> SyncStopped | ItemFailed:
@@ -150,6 +151,7 @@ class HttpGateway:
     def __init__(self, client: HttpClient, base_url: str) -> None:
         self._client = client
         self._base = base_url.rstrip("/")
+        self._own_exclusive = HostExclusive()
 
     async def _guarded[T](self, url: str, call: Callable[[], Awaitable[T]]) -> T:
         probe = False
@@ -191,9 +193,44 @@ class HttpGateway:
         html = await self._guarded(url, lambda: self._client.get_html(url))
         return parse_search_result(html, number)
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None:
+    def _exclusive(self) -> HostExclusive:
+        """该账号 (站点主机) 的独占段登记处: 与刮削共用同一个出站通道的那份; 通道对象没有 (测试替身) 时用本网关自己的."""
+        shared = getattr(getattr(self._client, "web_client", None), "host_exclusive", None)
+        return shared if isinstance(shared, HostExclusive) else self._own_exclusive
+
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+        """写入一个状态. 给了 ``video_code`` 时「打开该片详情页 → 立即写入」是同账号的独占段: 段内别的 JavLibrary 请求
+        (刮削、检索、列表) 不会插进来, 写入用的是刚打开的那一页上的 ``ajax_id`` (不复用早先取到的).
+
+        依据是用户在浏览器上的观察 (同账号先开页面 A 再开页面 B, A 上的按钮就点不了), 没法在本机实测站点行为.
+        站点按业务拒绝 (``ERROR`` 不是成功值) 时重新打开详情页再写一次, 只重试一次; 仍失败按 ``ItemFailed`` 记, 不当成功.
+        没给 ``video_code`` (账本里没有站内编号) 时只写、不重开页面, 仍在独占段里."""
         if not FAVORITE_TYPE_VERIFIED:
             raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
+        host = urlparse(self._base).hostname or self._base
+        async with self._exclusive().exclusive(host):
+            current = ajax_id
+            for attempt in (1, 2):
+                if video_code is not None:
+                    current = await self._fresh_ajax_id(video_code, fallback=current)
+                try:
+                    await self._post_write(kind, current, add=add)
+                    return
+                except ItemFailed as failure:
+                    if attempt == 2 or video_code is None or not failure.category.startswith("site_error_"):
+                        raise
+                    logger.info("javlibrary write retry after reopening page", category=failure.category)
+
+    async def _fresh_ajax_id(self, video_code: str, *, fallback: str) -> str:
+        """刚打开这部片的详情页, 取页面上的 ``ajax_id``; 与传入的不同时以页面为准 (站点把写入绑在最近打开的页面上)."""
+        detail = await self.fetch_detail(video_code)
+        if detail.ajax_id is None:
+            raise ItemFailed("no_ajax_id")
+        if detail.ajax_id != fallback:
+            logger.info("javlibrary write ajax id refreshed")
+        return detail.ajax_id
+
+    async def _post_write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None:
         url = f"{self._base}{_ADD_PATH if add else _REMOVE_PATH}"
         data = {"type": str(FAVORITE_TYPE[kind.value]), "targetid": ajax_id}
         result = await self._guarded(url, lambda: self._client.post_form_via_solver(url, data=data))

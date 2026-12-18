@@ -180,7 +180,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_costar_gate.py::TestEngine::test_settled_official_list_does_not_trigger_the_third_phase",
         "tests/aggregate/test_costar_gate.py::TestEngine::test_only_full_cast_sites_are_asked_for_the_costar_gap",
     ),
-    "scraping.product_pick_runtime_margin_minutes": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
+    "scraping.product_pick_runtime_margin_minutes": (
+        "tests/aggregate/test_product_pick.py::test_settings_change_the_pick",
+    ),
     "scraping.product_pick_min_votes": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
     "scraping.product_pick_folder_min_ratio": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
     "scraping.rescue_auto_retry": (
@@ -486,7 +488,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),
     "network.max_retries": (f"{_BEHAVIOR_NEW}::test_network_max_retries_sets_attempt_count",),
     "network.rate_header_adapt": ("tests/net/test_rate_headers.py::test_setting_adapt_switches_waiting",),
-    "network.rate_header_slow_fraction": ("tests/net/test_rate_headers.py::test_setting_slow_fraction_moves_threshold",),
+    "network.rate_header_slow_fraction": (
+        "tests/net/test_rate_headers.py::test_setting_slow_fraction_moves_threshold",
+    ),
     "network.rate_header_max_wait_seconds": ("tests/net/test_rate_headers.py::test_setting_max_wait_caps_waiting",),
     "network.host_gate_actor_first": (f"{_BEHAVIOR_NEW}::test_network_host_gate_actor_first_orders_gate_queue",),
     "network.tls_insecure_hosts": (
