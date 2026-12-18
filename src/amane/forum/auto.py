@@ -18,7 +18,7 @@ import structlog
 from ..db.models import TaskType
 from ..handlers.models import ForumSearchPayload
 from ..scheduler.cron import next_run_after
-from .hub import IDLE_RETRY_DELAY, LONG_DEFERRAL
+from .hub import IDLE_RETRY_DELAY
 from .offscreen import launch_blocker
 
 if TYPE_CHECKING:
@@ -95,17 +95,19 @@ class ForumAuto:
         return await self._enqueue()
 
     def _expire_stale_deferral(self, cron: str, now: datetime) -> None:
-        """进程刚起来读回的推迟记录: 推迟之后已经到过一次定时就作废重试; 连续推迟的计时跨过了一次定时、或停机超过
-        ``LONG_DEFERRAL`` 就清零重新计 (不能一重启就把停机时间算成「连续推迟超过 24 小时」报 warning)."""
+        """进程刚起来读回的推迟记录: 推迟之后已经到过一次定时的重试作废 (``superseded_by_schedule``, 不补跑).
+
+        连续推迟的计时按「停机多久」判断: 重试时刻早于现在超过两个重试间隔, 说明停过机, 计时重新开始 (只清 ``deferred_since``, 不动重试时刻),
+        不把停机时间算成「连续推迟超过 24 小时」; 只是短暂重启 (含每天重启一次) 的计时照旧, 24 小时的 warning 仍会出现."""
         hub = self._hub
         if hub is None:
             return
         retry_at = hub.retry_at
         if retry_at is not None and next_run_at(cron, retry_at - IDLE_RETRY_DELAY) <= now:
             self._drop_retry("superseded_by_schedule")
-        since = hub.deferred_since
-        if since is not None and (now - since >= LONG_DEFERRAL or next_run_at(cron, since) <= now):
-            hub.clear_deferral("stale_after_restart")
+        if retry_at is not None and hub.deferred_since is not None and now - retry_at > 2 * IDLE_RETRY_DELAY:
+            hub.deferred_since = None
+            logger.info("forum deferral timer reset after downtime", reason="stale_after_restart")
 
     def _drop_retry(self, reason: str) -> None:
         """只作废重试时刻; ``deferred_since`` 留给处理器 (入队的任务可能又被推迟)."""

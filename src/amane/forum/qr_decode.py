@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 import zxingcpp
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 __all__ = ["DECODE_FAILED", "DECODE_OK", "DECODE_REJECTED", "QrResult", "decode_baidu_qr"]
 
@@ -26,6 +26,8 @@ MAX_IMAGE_PIXELS = 25_000_000
 """解码前先量尺寸, 超过就不解 (防解压炸弹)."""
 MAX_URL_LENGTH = 500
 _CODE = re.compile(r"[A-Za-z0-9]{4}")
+_SHORT_PATH = re.compile(r"/s/[A-Za-z0-9_-]+")
+_SURL = re.compile(r"[A-Za-z0-9_-]+")
 _UNSAFE = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
@@ -51,7 +53,9 @@ def _rejected(reason: str) -> QrResult:
 def parse_share_url(text: str) -> QrResult:
     """二维码文本 → 结果: 只认百度网盘域名的 http(s) 链接."""
     text = text.strip()
-    if not text or len(text) > MAX_URL_LENGTH or _UNSAFE.search(text):
+    if (
+        not text or len(text) > MAX_URL_LENGTH or not text.isascii() or _UNSAFE.search(text)
+    ):  # 非 ASCII: 挡零宽字符与双向控制符
         return _rejected("not_a_url")
     try:
         parts = urlsplit(text)
@@ -63,7 +67,13 @@ def parse_share_url(text: str) -> QrResult:
         return _rejected("not_a_url")
     if host not in ALLOWED_HOSTS or parts.username is not None or parts.password is not None or port is not None:
         return _rejected("foreign_domain")
-    pwd = parse_qs(parts.query).get("pwd", [""])[0]
+    query = parse_qs(parts.query)
+    if _SHORT_PATH.fullmatch(parts.path) or (
+        parts.path == "/share/init" and _SURL.fullmatch(query.get("surl", [""])[0])
+    ):
+        pwd = query.get("pwd", [""])[0]
+    else:
+        return _rejected("unsupported_path")  # 只认分享链接的两种写法, 与帖子正文里识别百度链接的口径一致
     return QrResult(DECODE_OK, url=text, code=pwd if _CODE.fullmatch(pwd) else None)
 
 
@@ -72,12 +82,12 @@ def decode_baidu_qr(data: bytes) -> QrResult:
     if not data or len(data) > MAX_IMAGE_BYTES:
         return _failed("image_size")
     try:
-        with Image.open(io.BytesIO(data)) as image:
+        with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as image:
             if image.width * image.height > MAX_IMAGE_PIXELS:
                 return _failed("image_too_large")
             image.load()
             found = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormats(zxingcpp.BarcodeFormat.QRCode))
-    except UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError:
+    except Exception:  # 图片库对损坏文件会抛各种异常 (含 SyntaxError: broken PNG file): 一律当读不出, 不能连累调用方
         return _failed("unreadable_image")
     if not found:
         return _failed("no_qr_code")
