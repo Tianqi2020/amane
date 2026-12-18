@@ -56,7 +56,12 @@
     "subscribeSearching": "Looking up this series; it will be subscribed automatically once found",
     "onlyLimited_one": "This catalog only has re-releases, splits, compilations or editions ({{count}}), showing all",
     "onlyLimited_other": "This catalog only has re-releases, splits, compilations or editions ({{count}}), showing all",
-    "showLimited": "Show non-regular works:"
+    "sort": {
+      "release": "Release date",
+      "number": "Number"
+    },
+    "showLimited_one": "Show non-regular work ({{count}})",
+    "showLimited_other": "Show non-regular works ({{count}})"
   },
   "edition": {
     "bluray": "Blu-ray",
