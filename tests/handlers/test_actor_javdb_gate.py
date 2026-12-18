@@ -239,7 +239,7 @@ def test_stored_value_must_be_one_of_the_tied_values() -> None:
             "javdb": _meta(hip=96),
             "av_league": _meta(hip=100),
             "gfriends": _meta(hip=96),
-            "sougouwiki": _meta(hip=100),
+            "avbase": _meta(hip=100),
         },
         order,
         {"hip": LibraryValue(100, "manual")},
