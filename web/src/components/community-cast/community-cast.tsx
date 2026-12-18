@@ -26,11 +26,50 @@ import type {
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { SettingsLink } from "@/components/common/settings-link";
 import { FacetBadge } from "@/components/media/facet-badge";
+import { useConfig } from "@/hooks/use-config";
 
 /** 与后端 `fc2_article_id` 同一口径的粗判: 只为不给非 FC2 片发请求, 准不准以接口的 `applicable` 为准. */
 const FC2_NUMBER = /^fc2[\s_-]*(ppv[\s_-]*)?\d{5,}$/i;
 /** 站点设置分页 (settings-layout/layout.ts 的 `sites`): 登录窗口在 fc2ppvdb 卡片里. */
 const SITES_SECTION = "sites";
+const FC2_ID = /(\d{5,})$/;
+
+/** 库内写法 `FC2-<商品号>` → FC2 官方商品页. */
+function fc2ProductUrl(number: string): string | null {
+  const id = FC2_ID.exec(number)?.[1];
+  return id ? `https://adult.contents.fc2.com/article/${id}/` : null;
+}
+
+/** 设置 `community_cast.open_fc2_page` (默认开): 片库里没有的 FC2 作品点编号是否打开 FC2 商品页. */
+function useOpenFc2Page(): boolean {
+  const { data } = useConfig();
+  return data?.community_cast?.open_fc2_page ?? true;
+}
+
+/** 片库里没有的作品: 设置开着时链到 FC2 商品页 (新标签页), 否则只显示. */
+function OutsideBadge({ number, label, color }: { number: string; label: string; color: string }) {
+  const open = useOpenFc2Page();
+  const url = open ? fc2ProductUrl(number) : null;
+  return url ? (
+    <Badge
+      component="a"
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      variant="outline"
+      color={color}
+      size="sm"
+      rightSection={<IconExternalLink size={10} />}
+      style={{ cursor: "pointer", textTransform: "none", textDecoration: "none" }}
+    >
+      {label}
+    </Badge>
+  ) : (
+    <Badge variant="outline" color={color} size="sm" style={{ textTransform: "none" }}>
+      {label}
+    </Badge>
+  );
+}
 
 function localTime(iso: string | null | undefined): string {
   if (!iso) return "";
@@ -243,9 +282,7 @@ function WorkBadge({ work, hint }: { work: ActorFc2Work; hint?: string }) {
         </Badge>
       </Link>
     ) : (
-      <Badge variant="outline" color="gray" size="sm" style={{ textTransform: "none" }}>
-        {work.number}
-      </Badge>
+      <OutsideBadge number={work.number} label={work.number} color="gray" />
     );
   return hint ? (
     <Tooltip label={hint} multiline w={280} withArrow>
@@ -278,14 +315,7 @@ function SiteWorkBadge({ work }: { work: Fc2CmadbWork }) {
         </Badge>
       </Link>
     ) : (
-      <Badge
-        variant="outline"
-        color={work.removed ? "red" : "gray"}
-        size="sm"
-        style={{ textTransform: "none" }}
-      >
-        {label}
-      </Badge>
+      <OutsideBadge number={work.number} label={label} color={work.removed ? "red" : "gray"} />
     );
   return (
     <Tooltip label={hint} multiline w={320} withArrow>
@@ -448,11 +478,11 @@ function DiscoverButton({ actorId, numbers }: { actorId: number; numbers: string
   );
 }
 
-/** 演员页: wiki 记载的 FC2 作品、FC2CMADB 记录里链到这位演员的作品与站内演员的作品列表; 都没有时不显示. */
+/** 演员页: wiki 记载的 FC2 作品与 FC2CMADB 站内演员的作品列表 (按番号反查过、对上她的作品已在列表里, 不另列); 都没有时不显示. */
 export function ActorCommunityWorks({ actorId }: { actorId: number }) {
   const { t } = useTranslation("metadata");
   const { data } = useQuery(getActorCommunityWorksOptions({ path: { actor_id: actorId } }));
-  if (!data || (!data.wiki && data.linked.length === 0 && data.actresses.length === 0)) return null;
+  if (!data || (!data.wiki && data.actresses.length === 0)) return null;
   return (
     <Block label={t("communityCast.actor.label")}>
       <Stack gap={8}>
@@ -475,24 +505,6 @@ export function ActorCommunityWorks({ actorId }: { actorId: number }) {
               url={data.wiki.source_url}
               fetchedAt={data.wiki.fetched_at}
             />
-          </Stack>
-        )}
-        {data.linked.length > 0 && (
-          <Stack gap={4}>
-            <Text size="xs">{t("communityCast.actor.linked", { n: data.linked.length })}</Text>
-            <Group gap={6}>
-              {data.linked.map((film) => (
-                <WorkBadge
-                  key={film.number}
-                  work={{ number: film.number, metadata_id: film.metadata_id }}
-                  hint={t("communityCast.actor.linkedHint", {
-                    written: film.written,
-                    name: film.actress_name,
-                    time: localTime(film.fetched_at),
-                  })}
-                />
-              ))}
-            </Group>
           </Stack>
         )}
         {data.actresses.map((actress) => (
