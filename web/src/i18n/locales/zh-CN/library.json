@@ -18,7 +18,6 @@
       "imageTrash": "旧图片回收站"
     }
   },
-
   "actionGroups": {
     "menuLabel": "更多操作",
     "scan": "扫描与刮削",
@@ -472,5 +471,12 @@
     "skipped_unbound": "未绑定条目 {{num}}",
     "skipped_no_rating": "无评分 {{num}}",
     "failed": "失败 {{num}}"
+  },
+  "extraPaths": {
+    "label": "额外文件夹",
+    "hint": "这些文件夹里的片同样归本库, 会扫描和监控; 整理时落到「整理到」或「纠错到」的库, 没设去向就落到上面的主文件夹.",
+    "add": "添加文件夹",
+    "remove": "移除这个文件夹",
+    "dialogTitle": "选择额外文件夹（可多选）"
   }
 }

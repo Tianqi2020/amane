@@ -18,7 +18,6 @@
       "imageTrash": "Old image trash"
     }
   },
-
   "actionGroups": {
     "menuLabel": "More actions",
     "scan": "Scan and scrape",
@@ -494,5 +493,12 @@
     "skipped_unbound": "{{num}} unbound",
     "skipped_no_rating": "{{num}} without rating",
     "failed": "{{num}} failed"
+  },
+  "extraPaths": {
+    "label": "Extra folders",
+    "hint": "Videos in these folders also belong to this library and are scanned and watched. Organizing moves them to the \"organize to\" / \"misfit to\" library, or into the main folder above when no target is set.",
+    "add": "Add folders",
+    "remove": "Remove this folder",
+    "dialogTitle": "Choose extra folders (multi-select)"
   }
 }

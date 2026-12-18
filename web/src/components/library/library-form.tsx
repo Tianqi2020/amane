@@ -57,6 +57,7 @@ import {
 import classes from "./library-form.module.css";
 import { templateCatalogFromPlaceholders, templateUsesPlaceholder } from "./template-highlight";
 import { TemplateInput } from "./template-input";
+import { ExtraPathsInput } from "./extra-paths-input";
 
 /** 创建/编辑共用: 宽屏两列, 窄屏仍单列. */
 export const LIBRARY_FORM_MODAL_SIZE = "min(64rem, 94vw)";
@@ -103,6 +104,8 @@ export const LIBRARY_AUTOMATION_BADGE_COLOR = {
 export interface LibraryFormState {
   name: string;
   path: string;
+  /** (fork) 额外文件夹, 按填写顺序. */
+  extra_paths: string[];
   recursive: boolean;
   patterns: string;
   move_mode: LibraryResponse["move_mode"];
@@ -148,6 +151,7 @@ export function emptyLibraryForm(
   return {
     name: "",
     path: "",
+    extra_paths: [],
     recursive: true,
     patterns: "",
     move_mode: "move",
@@ -189,6 +193,7 @@ export function libraryFormFromResponse(lib: LibraryResponse): LibraryFormState 
   return {
     name: lib.name,
     path: lib.path,
+    extra_paths: lib.extra_paths ?? [],
     recursive: lib.recursive,
     patterns: lib.patterns?.join(", ") ?? "",
     move_mode: lib.move_mode,
@@ -240,6 +245,7 @@ function libraryFormValues(form: LibraryFormState): Record<string, unknown> {
   return {
     name: form.name.trim(),
     path: form.path.trim(),
+    extra_paths: form.extra_paths.map((p) => p.trim()).filter(Boolean),
     recursive: form.recursive,
     patterns: parseLibraryPatterns(form.patterns),
     move_mode: form.move_mode,
@@ -497,6 +503,11 @@ export function LibraryFormFields({
         value={value.path}
         onChange={(path) => onChange({ ...value, path })}
         pathType="directory"
+      />
+      <ExtraPathsInput
+        value={value.extra_paths}
+        onChange={(extra_paths) => onChange({ ...value, extra_paths })}
+        initialPath={value.path || undefined}
       />
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
         <Input.Wrapper label={t("ingest.label")} description={t("ingest.hint")}>
