@@ -18,6 +18,7 @@ from amane.crawlers.editions import (
     dvd_id_suffix,
     edition_ref,
     has_special_suffix,
+    marker_kind,
     pick_by_duration,
     special_marker,
     special_title,
@@ -576,3 +577,20 @@ def test_bonus_disc_title_is_not_a_special_edition() -> None:
     assert special_title("タイトル 未公開映像収録")
     product = EditionProduct("abp576", suffix="x", same_number=False, title="タイトル3＋未公開映像DVD付き")
     assert classify(product, []) is EditionKind.PACKAGING
+
+
+@pytest.mark.parametrize(
+    ("title", "kind"),
+    [
+        # MGS 加长版的「おまけ映像」是另剪进去的内容: 特典版
+        ("タイトル【MGSだけのおまけ映像付き+15分】", EditionKind.SPECIAL),
+        # 【FANZA限定】【数量限定】是附实物赠品的包装版, 本编不变
+        ("【FANZA限定】タイトル 特典DVD付き", EditionKind.PACKAGING),
+        ("【数量限定】タイトル", EditionKind.PACKAGING),
+        ("【DMM限定】タイトル", EditionKind.PACKAGING),
+        ("タイトル", None),
+        (None, None),
+    ],
+)
+def test_marker_kind_for_store_markers(title: str | None, kind: EditionKind | None) -> None:
+    assert marker_kind(title) is kind

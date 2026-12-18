@@ -72,6 +72,7 @@ import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
+import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
@@ -894,6 +895,7 @@ function TitleDetailPage() {
                 <Text size="sm">{runtime}</Text>
               </FieldBlock>
             )}
+            <ReleaseVersionField metadataId={id} /> {/* (fork) 影片版本 */}
             <FieldBlock label={t("detail.fields.userRating")}>
               <UserRatingInput
                 value={item.user_rating ?? null}
