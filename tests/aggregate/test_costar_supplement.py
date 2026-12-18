@@ -459,6 +459,9 @@ class TestGatingAndSettings:
         result = await _run(crawlers, [SGW], costar_narrow=False)
         assert _names(result) == [A, B]
         assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
+        # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
+        assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
+        assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
 
     @pytest.mark.asyncio
     async def test_male_elsewhere_is_dropped_but_protected_goes_pending(self) -> None:
@@ -724,3 +727,13 @@ class TestTwoCharacterAliases:
         assert not _LinkedMatcher({}, [["ひな（Ａ）"], ["ゆい（Ａ）"]]).same("ひな（Ａ）", "ゆい（Ａ）")
         sources = [("javlibrary", _fa("葵司", "miru")), ("avbase", _fa("葵司", "miru"))]
         assert find_extra_costars(_fa("葵つかさ（葵司）", "miru"), sources) == []
+
+
+def test_clean_cast_actors_dedups_by_match_key() -> None:
+    """清洗拆出的名字与名单里已有的写法只差全半角 / 繁简: 算同一个人, 只留一个."""
+    from amane.aggregate.engine import _clean_cast_actors
+
+    actors = _fa("Ａ子", f"A子・{C}")
+    cleaned = _clean_cast_actors(actors)
+    assert [a.name for a in cleaned][-1] == C
+    assert len(cleaned) == 2

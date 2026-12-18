@@ -163,7 +163,7 @@ class CostarRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, f"名字带备注或连写, 拆出的 {'、'.join(cleaned)} 已在名单里或是男性", None
         return (
             RejudgeOutcome.NEEDS_RESCRAPE,
-            f"名字带备注或连写, 按缓存重算 (不联网) 后会换成 {'、'.join(cleaned)}",
+            f"名字带备注或连写, 按缓存重算后会换成 {'、'.join(cleaned)} (缓存重算不请求站点; 带 only_sites 的重刮仍会去请求)",
             None,
         )
 

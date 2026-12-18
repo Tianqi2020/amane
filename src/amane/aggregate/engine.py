@@ -451,8 +451,14 @@ async def aggregate(
     # 会把认错的片带回来; 它们的比对值已在 excluded_sources 里. 快照本身不再丢掉: 打 ``_identity`` 标记放进 identity_raw,
     # 由调用方随 raw 一起落库保留 (``current_sources`` 跳过它, 见 aggregate/stale.py).
     raw: dict[str, dict] = {
-        k: v.model_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
+        k: v.source_dump() for k, v in state.fetched.items() if v is not None and k not in state.excluded
     }
+    # (fork) 演员名清洗只作用在聚合用的那份 (``_clean_cast_actors``), 第一层 raw 保留来源原样; 清洗了什么记第二层: field_notes['actors']
+    for key, data in state.fetched.items():
+        if data is not None and key not in state.excluded and data.cast_cleaned:
+            notes = state.field_notes.setdefault("actors", [])
+            if f"cast_cleaned:{key}" not in notes:
+                notes.append(f"cast_cleaned:{key}")
     stamp = datetime.now(UTC).isoformat()
     # held 的站快照留在 raw 里 (它是否同片还没定, 旧 NFO 比对要看到它), 但打 ``_identity`` 标记: 落库后不当证据、缓存模式重新请求.
     for key, exclusion in state.held.items():
@@ -484,7 +490,7 @@ async def aggregate(
                 raw[key][IDENTITY_MARK] = identity_mark(IDENTITY_DISPUTED, stamp, _mark_details(exclusion))
     identity_raw: dict[str, dict] = {
         k: {
-            **v.model_dump(),
+            **v.source_dump(),
             IDENTITY_MARK: identity_mark("excluded", stamp, _mark_details(state.excluded[k])),
         }
         for k, v in state.fetched.items()
@@ -2322,17 +2328,17 @@ def _clean_cast_actors(actors: list[FilmActor]) -> list[FilmActor]:
     """(fork) 每个演员名过 ``clean_cast_names`` (幂等): 备注去掉、连写拆开 (性别沿用)、清洗后什么都不剩的丢掉, 重复的合并. 干净名单原样返回."""
     known = [a.name for a in actors]
     out: list[FilmActor] = []
-    seen: set[str] = set()
+    seen: set[str] = set()  # 比对键 (繁简 / 全半角 / 空白都算同一个名字)
     changed = False
     for actor in actors:
         names = clean_cast_names(actor.name, known=known)
         if names != [actor.name]:
             changed = True
         for name in names:
-            if name in seen:
+            if (key := match_key(name)) in seen:
                 changed = True
                 continue
-            seen.add(name)
+            seen.add(key)
             out.append(actor if name == actor.name else actor.model_copy(update={"name": name}))
     return out if changed else actors
 
@@ -2347,7 +2353,10 @@ def _normalize_source_text(meta: MediaMetadata, site: str | None = None) -> Medi
     _decode_short_fields(meta)
     meta.title = strip_number_prefix(meta.title, meta.number)
     if site is not None and site.split(":", 1)[0] in CAST_CLEANED_SITES and meta.actors:  # (fork)
-        meta.actors = _clean_cast_actors(meta.actors)
+        cleaned = _clean_cast_actors(meta.actors)
+        if cleaned is not meta.actors:
+            meta.keep_original_actors(meta.actors)
+            meta.actors = cleaned
     if meta.series:  # (fork)
         # 「(自定义)」是旧库文件夹 / 旧 NFO 的手加标记, 不是系列名的一部分
         meta.series = strip_custom_marker(meta.series)
@@ -2743,7 +2752,7 @@ async def _fetch_one(
         observations.append(
             SiteObservation(
                 key=node.cache_key,
-                payload=normalized.model_dump(),
+                payload=normalized.source_dump(),
                 detail_url=normalized.source_url or _http_page_url(captured),
                 fetched_at=datetime.now(UTC),
                 pages=list(captured),
