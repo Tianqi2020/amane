@@ -836,6 +836,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 films.setdefault(int(actor_id), set()).add(int(metadata_id))
         film_site_ids = await self.list_actor_site_ids()
         display = {int(i): str(n) for i, n, *_ in people if i is not None}
+        mixed: dict[int, dict[str, tuple[str, ...]]] = {}
         for actor_id, by_site in film_site_ids.items():
             # DMM 署名里的女优编号算一个站 (``dmm``): 只有一个编号才计票 (同站两个编号 = 实体里混了同名的两个人, 不计票); 页面名取实体自己的展示名.
             # r18dev 的编号只在 DMM 没有时顶替 (两者同属 DMM 编号体系, 但 r18dev 的对应未逐一核对).
@@ -844,6 +845,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             if ids and len(ids) == 1 and name:
                 site_ids.setdefault(actor_id, {})["dmm"] = {"dmm": next(iter(ids))}
                 page.setdefault(actor_id, {})["dmm"] = name
+            elif ids and len(ids) > 1 and name:
+                mixed.setdefault(actor_id, {})["dmm"] = tuple(sorted(ids))  # 同名分人: 不计票, 但要在待审里看得到
         out: list[ActorDupInput] = []
         for actor_id, name, birthday, provider_ids in people:
             assert actor_id is not None
@@ -864,6 +867,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     confirmed_sites=frozenset(confirmed.get(int(actor_id), ())),
                     locked_fields=frozenset(str(f) for f in locked),
                     name_pinned=str(name) in pinned,
+                    mixed_ids=mixed.get(int(actor_id), {}),
                 )
             )
         return out

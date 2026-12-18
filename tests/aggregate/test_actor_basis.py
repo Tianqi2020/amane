@@ -113,6 +113,12 @@ def test_two_independent_sources_agreeing_beat_the_stored_value() -> None:
     assert not vote.conflict and vote.winner == "1993-11-11" and vote.groups == 2
 
 
+def test_copying_site_agreeing_with_minnano_is_not_a_second_source() -> None:
+    """minnano 与抄它的 javdatabase 一致只算一票: 不记多源核对, 与库里没核对过的旧值差一年以上仍转审."""
+    vote = _vote({"minnano": _meta(birthday="1993-11-11"), "javdatabase": _meta(birthday="1993-11-11")}, "1990-02-02")
+    assert vote.conflict and vote.single_source
+
+
 def test_copying_sites_count_as_one_source_so_still_go_to_review() -> None:
     vote = _vote({"avbase": _meta(birthday="1993-11-11"), "wikipedia": _meta(birthday="1993-11-11")}, "1990-02-02")
     assert vote.conflict and vote.single_source  # avbase 抄 wikipedia: 同组, 只算一个来源
@@ -132,12 +138,12 @@ def test_verified_library_value_is_handled_by_the_vote_not_the_single_source_rul
     """库内值核对过 (算一票): 与单一新来源 1 : 1 平票, 生日差得多就算冲突, 原有规则; 不会被当成 single_source."""
     lib = {"birthday": LibraryValue("1990-02-02", "minnano")}
     vote = vote_fields(
-        {"javdb": _meta(birthday="1993-11-11")},
+        {"javdatabase": _meta(birthday="1993-11-11")},
         {},
         order=ORDER,
         fields=["birthday"],
         tiebreak_fields=["birthday"],
-        library=lib,
+        library={"birthday": LibraryValue("1990-02-02", "avbase")},
         stored=lib,
     )["birthday"]
     assert vote.conflict and not vote.single_source
@@ -167,4 +173,9 @@ def test_single_source_or_copying_sites_record_no_basis() -> None:
 
 def test_tie_broken_by_source_order_records_no_basis() -> None:
     out = _merged({"minnano": _meta(birthday="1990-01-01"), "javdb": _meta(birthday="1993-03-03")})
+    assert out.birthday == "1990-01-01" and basis_key("birthday") not in out.field_sources
+
+
+def test_multi_basis_not_recorded_when_minnano_and_javdatabase_agree() -> None:
+    out = _merged({"minnano": _meta(birthday="1990-01-01"), "javdatabase": _meta(birthday="1990-01-01")})
     assert out.birthday == "1990-01-01" and basis_key("birthday") not in out.field_sources

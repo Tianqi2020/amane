@@ -25,6 +25,7 @@ from ...aggregate.actor_identity import (
     Evidence,
     FieldVote,
     LibraryValue,
+    apply_year_only_rule,
     assess_film_overlap,
     library_values,
     stored_values,
@@ -59,6 +60,7 @@ def vote_for_candidates(
     library: LibraryValue | None = None,
     stored: LibraryValue | None = None,
     tiers: Mapping[str, str] | None = None,
+    earliest_release: str | None = None,
 ) -> FieldVote | None:
     """用审核行存的候选 (取值 -> 站点) 按现行计票规则重新定一次; 字段不参与计票或取值解析不了返回 ``None``.
 
@@ -83,7 +85,7 @@ def vote_for_candidates(
     full_order = [*order, *(site for site in results if site not in order)]
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
     lib = {field: library} if library is not None else None
-    return vote_fields(
+    votes = vote_fields(
         results,
         evidence,
         order=full_order,
@@ -92,7 +94,10 @@ def vote_for_candidates(
         library=lib,
         stored={field: stored} if stored is not None else None,
         tiers=tiers,
-    ).get(field)
+    )
+    # 生日只差年份 / 最早作品不满 18 岁的年份规则与刮削路径一致 (``aggregate/actor_identity.py::apply_year_only_rule``)
+    apply_year_only_rule(votes, earliest_release=earliest_release, order=full_order, tiers=tiers)
+    return votes.get(field)
 
 
 class ActorFieldRejudger(RowRejudger):
@@ -109,12 +114,15 @@ class ActorFieldRejudger(RowRejudger):
         out: list[RejudgeVerdict] = []
         actors: dict[int, Any] = {}
         records: dict[int, list[Any]] = {}
+        earliest: dict[int, str | None] = {}
         for row in rows:
             assert row.id is not None
             row_id = row.id
             if row.actor_id not in actors:
                 actors[row.actor_id] = await self._repo.get_actor(row.actor_id)
                 records[row.actor_id] = await self._repo.list_actor_identity_records(row.actor_id)
+                dates = (await self._repo.get_actor_film_refs(row.actor_id)).dates if row.field == "birthday" else ()
+                earliest[row.actor_id] = min(dates) if dates else None
             actor = actors[row.actor_id]
             subject = f"{actor.name if actor else row.actor_id} · {row.field}"
             outcome, reason, detail = RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
@@ -123,7 +131,9 @@ class ActorFieldRejudger(RowRejudger):
             else:
                 raw = actor.raw or {}
                 if row.kind is ActorFieldReviewKind.CONFLICT:
-                    outcome, reason, detail = self._judge_conflict(row, actor, records[row.actor_id], order)
+                    outcome, reason, detail = self._judge_conflict(
+                        row, actor, records[row.actor_id], order, earliest.get(row.actor_id)
+                    )
                 elif row.kind is ActorFieldReviewKind.UNVERIFIED:
                     outcome, reason = await self._judge_unverified(row, actor)
                 else:
@@ -143,7 +153,12 @@ class ActorFieldRejudger(RowRejudger):
         return out
 
     def _judge_conflict(
-        self, row: ActorFieldReview, actor: Any, records: Sequence[Any], order: Sequence[str]
+        self,
+        row: ActorFieldReview,
+        actor: Any,
+        records: Sequence[Any],
+        order: Sequence[str],
+        earliest_release: str | None = None,
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         raw = actor.raw or {}
         sites = {s for given in row.candidates.values() for s in given}
@@ -168,6 +183,7 @@ class ActorFieldRejudger(RowRejudger):
             library=library,
             stored=stored,
             tiers=self._hot.actor_scraping.birthday_source_tiers,
+            earliest_release=earliest_release,
         )
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}

@@ -148,3 +148,25 @@ def test_routes_by_number_prefix() -> None:
     assert crawler.accepts(SearchQuery(number="SDNM-534"))
     assert crawler.accepts(SearchQuery(number="start511"))
     assert not crawler.accepts(SearchQuery(number="SSIS-001"))
+
+
+@pytest.mark.asyncio
+async def test_unclaimed_detail_pages_are_capped() -> None:
+    """搜索取回却没有被 ``_scrape`` 取走的详情页最多留 ``_PAGE_CACHE_SIZE`` 份 (LRU), 不无限累积."""
+    from amane.crawlers.sites import sod_select
+
+    crawler, _ = _crawler({})
+    for i in range(sod_select._PAGE_CACHE_SIZE + 5):
+        crawler._keep(f"{BASE}/video/{i}/", "x")
+    assert len(crawler._pages) == sod_select._PAGE_CACHE_SIZE
+    assert (
+        f"{BASE}/video/0/" not in crawler._pages
+        and f"{BASE}/video/{sod_select._PAGE_CACHE_SIZE + 4}/" in crawler._pages
+    )
+
+
+def test_default_site_config_declares_rate_limit_and_japan_exit() -> None:
+    from amane.config.manager import _SITE_CONFIG_DEFAULTS
+    from amane.enums import SiteName
+
+    assert _SITE_CONFIG_DEFAULTS[SiteName.SOD_SELECT] == {"rate_limit": 0.2, "exit_region": "jp"}

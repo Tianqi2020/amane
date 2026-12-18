@@ -70,3 +70,99 @@ def test_age_contradiction_switches_to_other_year() -> None:
     votes = {"birthday": _vote({"minnano": _m("1995-08-14"), "avbase": _m("1996-08-14")})}
     apply_year_only_rule(votes, earliest_release="2010-01-01", order=["minnano", "avbase"])
     assert votes["birthday"].winner == "1995-08-14" and votes["birthday"].year_rule == ""
+
+
+# --- 审核修补 (PR 308) ---
+
+from amane.aggregate.actor_identity import LibraryValue, resolve_site_results  # noqa: E402
+from amane.aggregate.actor_vote import minority_conflicts  # noqa: E402
+
+_ORDER = ["minnano", "av_league", "javdb", "javdatabase", "sougouwiki", "avbase", "wikipedia"]
+
+
+def _lib(value: str, origin: str) -> dict[str, LibraryValue]:
+    return {"birthday": LibraryValue(value, origin)}
+
+
+def _v(
+    results: dict[str, ActorMetadata], library: dict[str, LibraryValue] | None = None, stored: bool = True
+) -> FieldVote:
+    return vote_fields(
+        results,
+        dict.fromkeys(results, Evidence.NONE),
+        order=_ORDER,
+        fields=["birthday"],
+        tiebreak_fields=["birthday"],
+        library=library,
+        stored=library if stored else None,
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    )["birthday"]
+
+
+def test_library_value_dropped_by_copy_group_still_goes_through_single_source_check() -> None:
+    """库内 1990-02-02 (minnano), 本次只有抄 minnano 的 javdatabase 给 1993-11-11: 库内值作废但不能被单一来源悄悄改掉."""
+    vote = _v({"javdatabase": _m("1993-11-11")}, _lib("1990-02-02", "minnano"))
+    assert vote.conflict and vote.single_source
+
+
+def test_library_value_from_copy_site_does_not_let_minnano_win_silently() -> None:
+    results = {"minnano": _m("1990-05-05"), "javdb": _m("1980-01-01")}
+    vote = _v(results, _lib("1980-01-01", "sougouwiki"))
+    assert vote.conflict and vote.single_source
+
+
+def test_verified_library_value_is_not_tiered_by_its_single_origin() -> None:
+    """核对过的库内值 (记录的来源是低档 avbase) 参与计票, 本次只有 minnano 给远处的值: 平票转冲突, 不被取代."""
+    vote = _v({"minnano": _m("1993-11-11")}, _lib("1990-02-02", "avbase"), stored=False)
+    assert vote.conflict and vote.winner is None
+
+
+def test_low_tier_copy_site_does_not_leak_into_the_high_tier_count() -> None:
+    """minnano 1990 / javdatabase 1992 / av_league 1992: javdatabase 是低档, 先剔除再分票, 平票按来源顺序取 minnano, 不记多源核对."""
+    vote = _v({"minnano": _m("1990-05-05"), "javdatabase": _m("1992-01-01"), "av_league": _m("1992-01-01")}, None)
+    assert vote.winner == "1990-05-05" and vote.tiebreak == "priority" and vote.groups == 1
+
+
+def test_age18_switch_recounts_groups_and_records_another_basis() -> None:
+    from amane.aggregate.actor_basis import KIND_AGE18, basis_key, parse_basis
+    from amane.aggregate.actor_identity import FilmRefs, merge_actor_checked
+
+    results: dict[str, ActorMetadata | None] = {
+        "minnano": _m("2001-05-05"),
+        "av_league": _m("2001-05-05"),
+        "wikipedia": _m("1998-05-05"),
+    }
+    res = resolve_site_results(
+        results,
+        FilmRefs(dates=("2018-06-01",)),
+        display_name="某人",
+        order=_ORDER,
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    )
+    vote = res.votes["birthday"]
+    assert vote.winner == "1998-05-05" and vote.year_rule == "age18" and vote.groups == 1
+    merged = merge_actor_checked(results, res, profile_sites=_ORDER, image_sites=[])
+    basis = parse_basis(merged.field_sources[basis_key("birthday")])
+    assert basis is not None and basis[0] == KIND_AGE18
+
+
+def test_eighteenth_birthday_is_compared_by_date() -> None:
+    votes = {"birthday": _v({"minnano": _m("2000-03-01"), "avbase": _m("1990-03-01")})}
+    apply_year_only_rule(votes, earliest_release="2018-03-01", order=_ORDER, tiers=DEFAULT_BIRTHDAY_TIERS)
+    assert votes["birthday"].winner == "2000-03-01" and votes["birthday"].year_rule == ""  # 当天恰满 18 岁
+    votes = {"birthday": _v({"minnano": _m("2000-03-02"), "avbase": _m("1990-03-02")})}
+    apply_year_only_rule(votes, earliest_release="2018-03-01", order=_ORDER, tiers=DEFAULT_BIRTHDAY_TIERS)
+    assert votes["birthday"].year_rule == "age18"
+    votes = {"birthday": _v({"minnano": _m("2000-02-29"), "avbase": _m("1992-02-29")})}
+    apply_year_only_rule(votes, earliest_release="2018-02-28", order=_ORDER, tiers=DEFAULT_BIRTHDAY_TIERS)
+    assert votes["birthday"].year_rule == "age18"  # 2 月 29 日出生的 3 月 1 日满岁, 2 月 28 日还不满
+
+
+def test_year_only_exemption_needs_an_official_tier_source() -> None:
+    """只差年份的免审只在有官方档来源参与时生效; 没有官方档来源时少数来源差一年以上照常转审."""
+    results = {"minnano": _m("1990-05-05"), "av_league": _m("1990-05-05"), "avbase": _m("1992-05-05")}
+    res = resolve_site_results(results, {}, display_name="某人", order=_ORDER, tiers=DEFAULT_BIRTHDAY_TIERS)  # type: ignore[arg-type]
+    assert [v.field for v in minority_conflicts(res, DEFAULT_BIRTHDAY_TIERS)] == ["birthday"]
+    official = {**DEFAULT_BIRTHDAY_TIERS, "av_league": "official"}
+    res2 = resolve_site_results(results, {}, display_name="某人", order=_ORDER, tiers=official)  # type: ignore[arg-type]
+    assert minority_conflicts(res2, official) == []

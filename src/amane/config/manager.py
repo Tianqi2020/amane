@@ -5,7 +5,7 @@ import re
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
@@ -235,6 +235,60 @@ def _merge_new_rescue_defaults(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "rescue_routes": merged_routes, "rescue_routes_seen": merged_seen}
 
 
+def _insert_new_defaults(current: list[str], defaults: Sequence[str], seen: Collection[str]) -> list[str]:
+    """已落盘的列表并入此后新增的默认项: 默认里有、``seen`` (用户见过的默认项) 里没有、列表里也没有的项, 插在默认顺序里它前一个已在列表里的项后面
+    (前面一个都没有就接在末尾); 用户删过的项 (``seen`` 有、列表没有) 不加回. 返回新列表."""
+    out = list(current)
+    for site in defaults:
+        if site in seen or site in out:
+            continue
+        before = defaults[: defaults.index(site)]
+        at = max((out.index(s) for s in before if s in out), default=len(out) - 1)
+        out.insert(at + 1, site)
+    return out
+
+
+def _merge_new_list_defaults(
+    data: dict[str, Any], key: str, seen_key: str, defaults: Sequence[str], legacy_seen: Sequence[str]
+) -> dict[str, Any]:
+    """平铺列表设置 (``key``) 落盘后并入新增的默认项, 机制同 ``_merge_new_rescue_defaults``; ``seen_key`` 记用户见过的默认项, 旧文件没有它时按 ``legacy_seen`` 认定.
+    列表没落盘 (用默认) 的数据原样返回."""
+    current = data.get(key)
+    if not isinstance(current, list):
+        return data
+    seen_raw = data.get(seen_key)
+    seen = [_site_value(s) for s in seen_raw] if isinstance(seen_raw, list) else list(legacy_seen)
+    merged = _insert_new_defaults([_site_value(s) for s in current], defaults, seen)
+    return {**data, key: merged, seen_key: list(dict.fromkeys([*seen, *defaults]))}
+
+
+def _merge_new_content_route_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    """已落盘的 ``content_routes`` 并入此后新增的默认站 (``content_routes_seen`` 记用户见过的默认站, 按类型); 用户删过的站不加回."""
+    routes = data.get("content_routes")
+    if not isinstance(routes, dict):
+        return data
+    seen_raw = data.get("content_routes_seen")
+    seen_in: dict[str, Any] = {_site_value(k): v for k, v in seen_raw.items()} if isinstance(seen_raw, dict) else {}
+    merged_routes = {
+        _site_value(k): ([_site_value(s) for s in v] if isinstance(v, list) else v) for k, v in routes.items()
+    }
+    merged_seen: dict[str, list[str]] = {}
+    for ct in ContentType:
+        key = str(ct)
+        defaults = [str(s) for s in _DEFAULT_CONTENT_ROUTES.get(ct, [])]
+        seen_value = seen_in.get(key)
+        seen = (
+            [_site_value(s) for s in seen_value]
+            if isinstance(seen_value, list)
+            else list(_LEGACY_SEEN_CONTENT_ROUTES.get(ct, []))
+        )
+        current = merged_routes.get(key)
+        if isinstance(current, list):
+            merged_routes[key] = _insert_new_defaults(current, defaults, seen)
+        merged_seen[key] = list(dict.fromkeys([*seen, *defaults]))
+    return {**data, "content_routes": merged_routes, "content_routes_seen": merged_seen}
+
+
 #: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级). 默认不含旧 NFO (``local_nfo``): 视频旁的 NFO 可能是 amane 自己写的,
 #: 不当来源回灌. 旧 NFO 可拖进列表调整位置, 不在列表里时排在最后; 导入旧 NFO 时它不进字段链, 而按这个位置与网上来源比先后
 #: (``nfo_import.order_fields``).
@@ -308,6 +362,12 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.DMM,
         SiteName.JAVDB,
     ],
+}
+
+#: 本机制加入前的默认 (= 当时的 ``_DEFAULT_CONTENT_ROUTES``): 有码默认路由里此后才新增的 ``sod_select`` 不在其内. 之后新增默认站只改 ``_DEFAULT_CONTENT_ROUTES``, 不要动这份.
+_LEGACY_SEEN_CONTENT_ROUTES: dict[ContentType, list[str]] = {
+    ct: [str(site) for site in sites if not (ct == ContentType.CENSORED and site == SiteName.SOD_SELECT)]
+    for ct, sites in _DEFAULT_CONTENT_ROUTES.items()
 }
 
 #: 各类型的首选来源 (``scraping.preferred_sites``): 有码取 DMM 的写法.
@@ -923,6 +983,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.JAVTRAILERS: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) surugaya 要日本出口 (直连是 Cloudflare 质询): 不设 use_proxy / proxy, 与 dmm / mgstage 一样走全局代理, 用户在站点设置里填日本 HTTP 代理; 约每 6 秒一次.
     SiteName.SURUGAYA: {"rate_limit": 1 / 6},
+    # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:25970 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 一部片最多 6 次请求).
+    SiteName.SOD_SELECT: {"rate_limit": 0.2, "exit_region": "jp"},
     # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
     SiteName.HMV: {"rate_limit": 0.5, "on_demand": True},
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
@@ -1101,6 +1163,19 @@ class ScrapingConfig(SettingsModel):
 
     表内顺序同时是取值顺序: 排在前面的先取. ``local_nfo`` (旧 NFO) 也可放入, 导入旧 NFO 时按它的位置与网上来源比先后.
     """
+
+    content_routes_seen: dict[ContentType, list[str]] = Field(
+        default_factory=lambda: {ct: [str(site) for site in _DEFAULT_CONTENT_ROUTES.get(ct, [])] for ct in ContentType},
+        json_schema_extra=kv(
+            {
+                "x-frozen-keys": True,
+                "x-hidden": True,
+                **{f"v-{k}": v for k, v in site_list_value_schema(FILM_METADATA_SITES, ordered=True).items()},
+            }
+        ),
+    )
+    """用户已见过的默认影片来源 (内部记录, 界面不显示): ``content_routes`` 落盘后, 此后新增的默认站不在这里就自动并入路由,
+    在这里而不在路由里的 (用户删过) 不加回. 见 ``_merge_new_content_route_defaults``."""
 
     preferred_sites: dict[ContentType, list[str]] = Field(
         default_factory=lambda: {
@@ -1287,8 +1362,17 @@ class ScrapingConfig(SettingsModel):
     @model_validator(mode="before")
     @classmethod
     def _merge_new_rescue_default_sites(cls, data: Any) -> Any:
-        """旧配置落盘的 ``rescue_routes`` 并入新增的默认兜底站."""
-        return _merge_new_rescue_defaults(data) if isinstance(data, dict) else data
+        """旧配置落盘的 ``rescue_routes`` 与 ``content_routes`` 并入新增的默认站."""
+        if not isinstance(data, dict):
+            return data
+        return _merge_new_content_route_defaults(_merge_new_rescue_defaults(data))
+
+    @field_validator("content_routes_seen", mode="before")
+    @classmethod
+    def _complete_content_routes_seen(cls, v: Any) -> Any:
+        return _complete_frozen_dict(
+            v, {ct: [str(site) for site in _DEFAULT_CONTENT_ROUTES.get(ct, [])] for ct in ContentType}
+        )
 
     @field_validator("rescue_routes_seen", mode="before")
     @classmethod
@@ -2568,6 +2652,10 @@ def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
     return ["studio", "publisher", "actor", "director"]
 
 
+_LEGACY_SEEN_LLM_AUTO_MERGE_KINDS: list[str] = ["studio", "publisher", "actor"]
+"""本机制加入前的默认分类 (不含 ``director``); 之后新增默认分类只改 ``_default_llm_auto_merge_kinds``, 不要动这份."""
+
+
 class UnmaskConfig(SettingsModel):
     """刮削时还原来源站打码 (和谐) 的字词 (标题、系列、简介原文); 判定规则见 ``aggregate/unmask.py``."""
 
@@ -2712,6 +2800,11 @@ class FacetDedupConfig(SettingsModel):
         default_factory=_default_llm_auto_merge_kinds,
         description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
     )
+    llm_auto_merge_kinds_seen: list[FacetDedupAutoKind] = Field(
+        default_factory=_default_llm_auto_merge_kinds,
+        json_schema_extra={"x-hidden": True},
+    )
+    """用户已见过的默认自动合并分类 (内部记录, 界面不显示): ``llm_auto_merge_kinds`` 落盘后, 此后新增的默认分类不在这里就自动并入, 用户去掉的不加回."""
     auto_after_batch: bool = Field(  # (fork)
         default=True,
         description=(
@@ -2721,6 +2814,20 @@ class FacetDedupConfig(SettingsModel):
             "自动合并后会照常排 NFO 同步 (受「合并后同步 NFO」管, 会改 NFO 文件里的名字)"
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_new_default_kinds(cls, data: Any) -> Any:
+        """旧配置落盘的 ``llm_auto_merge_kinds`` 并入新增的默认分类 (如 ``director``)."""
+        if not isinstance(data, dict):
+            return data
+        return _merge_new_list_defaults(
+            data,
+            "llm_auto_merge_kinds",
+            "llm_auto_merge_kinds_seen",
+            _default_llm_auto_merge_kinds(),
+            _LEGACY_SEEN_LLM_AUTO_MERGE_KINDS,
+        )
 
 
 class VideoInfoConfig(SettingsModel):
@@ -2890,6 +2997,11 @@ class MediaServerConfig(SettingsModel):
         return bool(self.url and self.api_key)
 
 
+_LEGACY_SEEN_PROFILE_SITES: list[str] = [
+    str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES) if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA)
+]
+"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
+
 DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     # 官方 (片商 / 事务所自己的资料): 目前没有演员资料站属于这一档, 预留给以后接入的事务所站点.
     "minnano": "high",
@@ -2916,6 +3028,12 @@ class ActorScrapingConfig(SettingsModel):
         json_schema_extra=site_list_schema(ACTOR_PROFILE_SITES, ordered=True),
         description="资料来源顺序 (单源字段填空优先级); 仅演员资料来源",
     )
+    profile_sites_seen: list[str] = Field(
+        default_factory=lambda: [str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES)],
+        json_schema_extra={"x-hidden": True},
+    )
+    """用户已见过的默认资料来源 (内部记录, 界面不显示): ``profile_sites`` 落盘后, 此后新增的默认站不在这里就自动并入,
+    在这里而不在列表里的 (用户删过) 不加回."""
     birthday_source_tiers: dict[str, Literal["official", "high", "low"]] = Field(
         default_factory=lambda: dict(DEFAULT_BIRTHDAY_TIERS),
         description=(
@@ -2991,10 +3109,40 @@ class ActorScrapingConfig(SettingsModel):
         json_schema_extra={"x-secret": "url"},
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_new_default_profile_sites(cls, data: Any) -> Any:
+        """旧配置落盘的 ``profile_sites`` 并入新增的默认资料来源 (如 ``av_league`` / ``wikidata``)."""
+        if not isinstance(data, dict):
+            return data
+        return _merge_new_list_defaults(
+            data,
+            "profile_sites",
+            "profile_sites_seen",
+            [str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES)],
+            _LEGACY_SEEN_PROFILE_SITES,
+        )
+
     @field_validator("profile_sites")
     @classmethod
     def _actor_profile_sites(cls, v: list[SiteName]) -> list[SiteName]:
         return assert_sites_allowed(v, frozenset(ACTOR_PROFILE_SITES), field="profile_sites")
+
+    @field_validator("birthday_source_tiers", mode="before")
+    @classmethod
+    def _merge_birthday_tiers(cls, v: Any) -> Any:
+        """落盘的档次表与默认表合并 (保存的值覆盖默认, 此后新增的站自动有默认档次); 键限定为演员资料站, 不认识的键记 warning 后忽略."""
+        if not isinstance(v, dict):
+            return v
+        allowed = {str(site) for site in ACTOR_PROFILE_SITES}
+        kept: dict[str, Any] = {}
+        for key, tier in v.items():
+            name = _site_value(key)
+            if name in allowed:
+                kept[name] = tier
+            else:
+                logger.warning("birthday_source_tiers: unknown site ignored", site=name)
+        return {**DEFAULT_BIRTHDAY_TIERS, **kept}
 
     @field_validator("image_sites")
     @classmethod
@@ -3685,6 +3833,16 @@ class ConfigManager:
         if isinstance(scraping_data, dict) and "rescue_routes" in scraping_data:
             # 路由落盘时 seen 必须一并落盘 (它等于当前默认时会被 exclude_defaults 略去, 之后新增默认站就分不清用户删过哪些)
             scraping_data["rescue_routes_seen"] = hot.model_dump(mode="json")["scraping"]["rescue_routes_seen"]
+        full = hot.model_dump(mode="json")
+        # 同理: 列表 / 路由落盘时「已见过的默认项」一并落盘, 之后新增的默认项才分得清用户删过哪些
+        for section, key, seen_key in (
+            ("scraping", "content_routes", "content_routes_seen"),
+            ("actor_scraping", "profile_sites", "profile_sites_seen"),
+            ("facet_dedup", "llm_auto_merge_kinds", "llm_auto_merge_kinds_seen"),
+        ):
+            part = data.get(section)
+            if isinstance(part, dict) and key in part:
+                part[seen_key] = full[section][seen_key]
         apply_site_field_omission(hot.scraping.site_config, _SITE_CONFIG_DEFAULTS, data)  # (fork) 代理池
         self._write_toml(config_path, data)
 

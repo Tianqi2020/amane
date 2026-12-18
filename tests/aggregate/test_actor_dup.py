@@ -760,10 +760,23 @@ def test_dmm_actress_id_is_one_more_independent_group_for_different_people() -> 
     assert any("dmm" in r for r in group.weak_reasons)
 
 
-def test_dmm_actress_id_alone_is_not_enough_for_different_people() -> None:
-    a = _a(1, "测试甲", ids={"minnano": "100", "dmm": "1"}, source_urls=_IMG)
-    b = _a(2, "测试乙", ids={"minnano": "100", "dmm": "2"}, source_urls=dict(_IMG))
-    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+def test_dmm_actress_id_alone_is_enough_for_different_people() -> None:
+    """DMM 女优编号不同就判不同的人 (DMM 自己的编号体系), 即使 minnano 的 id 相同也不会被 DMM 的差异盖过去: 有一致的站点 id 时不下这个结论."""
+    a = _a(1, "测试甲", ids={"dmm": "1"}, source_urls=_IMG)
+    b = _a(2, "测试乙", ids={"dmm": "2"}, source_urls=dict(_IMG))
+    group = _sole(judge_actor_duplicates([a, b]))
+    assert group.weak_kind is WeakKind.DIFFERENT and any("DMM" in r for r in group.weak_reasons)
+    c = _a(3, "测试甲", ids={"minnano": "100", "dmm": "1"}, source_urls=_IMG)
+    d = _a(4, "测试乙", ids={"minnano": "100", "dmm": "2"}, source_urls=dict(_IMG))
+    assert _sole(judge_actor_duplicates([c, d])).weak_kind is not WeakKind.DIFFERENT
+
+
+def test_entity_with_several_dmm_ids_is_listed_as_same_name_split() -> None:
+    """实体下混了两个以上 DMM 编号 (同名分人): 不计票, 也不静默: 与别的实体比对时依据里写明, 不自动合并."""
+    a = replace(_a(1, "测试甲", ids={"minnano": "100"}, source_urls=_IMG), mixed_ids={"dmm": ("1", "2")})
+    b = _a(2, "测试乙", ids={"minnano": "100"}, source_urls=dict(_IMG))
+    group = _sole(judge_actor_duplicates([a, b]))
+    assert group.verdict is Verdict.WEAK and any("同名分人" in line for line in group.evidence)
 
 
 def test_same_dmm_actress_id_counts_as_agreement_but_is_not_an_anchor() -> None:
