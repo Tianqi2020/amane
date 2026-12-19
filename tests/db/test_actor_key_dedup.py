@@ -8,7 +8,7 @@ import pytest
 from sqlmodel import select
 
 from amane.db.actor_lookup import resolve_actor_by_name
-from amane.db.models import Actor, MetadataActor, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.models import Actor, ActorAlias, MetadataActor, NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.enums import MetadataField
 
 if TYPE_CHECKING:
@@ -75,3 +75,86 @@ async def test_existing_duplicates_do_not_breed_a_third_entity(repo: Repository)
         await session.commit()
     assert actor is not None and actor.name == "北条麻妃"
     assert await _actor_names(repo) == ["x", "北条麻妃", "北條麻妃"]
+
+
+async def _two_records_of_one_person(repo: Repository, *, second_ids: dict[str, str]) -> tuple[int, int]:
+    """甲 (影片多) 与乙 (刮削新建的短名实体) 的别名里都收着「现艺名」; 甲的展示名不在乙的别名里, 只能靠站点 id 认."""
+    async with repo._write_session() as session:
+        first = Actor(
+            name="旧艺名甲",
+            provider_ids={"minnano": "https://www.minnano-av.com/actress100.html", "avbase": "45"},
+        )
+        second = Actor(name="短名", provider_ids=second_ids)
+        session.add_all([first, second])
+        await session.flush()
+        assert first.id is not None and second.id is not None
+        session.add_all(
+            [ActorAlias(actor_id=a, name="现艺名乙", position=0, match_key="现艺名乙") for a in (first.id, second.id)]
+        )
+        await session.commit()
+        return first.id, second.id
+
+
+async def test_alias_holders_sharing_site_ids_do_not_breed_a_third_entity(repo: Repository) -> None:
+    """同一个资料站页面 (minnano 与 avbase 都一致) 挂在两条实体上: 它们是同一人的重复建档, 别名命中时取影片多的那条, 不新建展示名实体."""
+    first, second = await _two_records_of_one_person(
+        repo, second_ids={"minnano": "https://www.minnano-av.com/actress100.html", "avbase": "45"}
+    )
+    film = await repo.upsert_metadata("ONE-001", actors=["x"])
+    assert film.id is not None
+    async with repo._write_session() as session:
+        session.add(MetadataActor(metadata_id=film.id, actor_id=first, position=1))
+        await session.commit()
+    async with repo._write_session() as session:
+        actor = await resolve_actor_by_name(session, "现艺名乙")
+        await session.commit()
+    assert actor is not None and actor.id == first
+    assert "现艺名乙" not in await _actor_names(repo)
+    assert second != first
+
+
+async def test_alias_holders_with_different_site_ids_stay_ambiguous(repo: Repository) -> None:
+    """站点 id 不一致的两条实体只是共用一个别名: 仍是歧义, 以该名字新建展示名实体 (不归给任何一个共享候选)."""
+    await _two_records_of_one_person(
+        repo, second_ids={"minnano": "https://www.minnano-av.com/actress999.html", "avbase": "46"}
+    )
+    async with repo._write_session() as session:
+        actor = await resolve_actor_by_name(session, "现艺名乙")
+        await session.commit()
+    assert actor is not None and actor.name == "现艺名乙"
+
+
+async def test_one_site_id_alone_does_not_link_alias_holders(repo: Repository) -> None:
+    """只有一个键的 id 一致 (可能是合集页或搜错的页面) 不够认同一人."""
+    await _two_records_of_one_person(
+        repo, second_ids={"minnano": "https://www.minnano-av.com/actress100.html", "avbase": "46"}
+    )
+    async with repo._write_session() as session:
+        actor = await resolve_actor_by_name(session, "现艺名乙")
+        await session.commit()
+    assert actor is not None and actor.name == "现艺名乙"
+
+
+async def test_ambiguous_display_name_does_not_bridge_the_alias_holders(repo: Repository) -> None:
+    """展示名「れおな」同时是两个别人的别名: 它不把这几个互不相干的人连成一个 (仍是歧义); 只是一个实体的别名时照样连."""
+    async with repo._write_session() as session:
+        bare, a, b = Actor(name="れおな"), Actor(name="甲れおな"), Actor(name="乙れおな")
+        session.add_all([bare, a, b])
+        await session.flush()
+        assert a.id is not None and b.id is not None
+        session.add_all([ActorAlias(actor_id=i, name="れおな", position=0, match_key="れおな") for i in (a.id, b.id)])
+        await session.commit()
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["れおな"]))["れおな"]
+    assert ambiguous and ids == frozenset()
+
+
+async def test_display_name_that_is_one_entitys_alias_still_links(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        bare, a = Actor(name="れおな"), Actor(name="甲れおな")
+        session.add_all([bare, a])
+        await session.flush()
+        assert a.id is not None
+        session.add(ActorAlias(actor_id=a.id, name="れおな", position=0, match_key="れおな"))
+        await session.commit()
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["れおな"]))["れおな"]
+    assert not ambiguous and len(ids) == 2
