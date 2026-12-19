@@ -888,9 +888,15 @@ class CostarIdentity(StrEnum):
     UNKNOWN = "unknown"
     PROFILED = "profiled"
     """(fork) 演员库里只有一个实体, 不是占位 (有资料 / 头像 / 作品), 身份核对没有不通过 (``costar_identity_check``)."""
+    ESTABLISHED = "established"
+    """(fork) 在 ``PROFILED`` 之上: 演员库实体有资料项, 且在库里出演 (只数网上来源列出的作品, 不含本片) 至少 ``ESTABLISHED_MIN_FILMS`` 部;
+    名字再短也不会是同名的另一个人, 不受短名规则限制 (``rescue.judge_costar``)."""
     MALE = "male"
     """(fork) 别的影片里有明确的男优证据 (``costar_male_names``): 不记待审, 直接不收."""
 
+
+ESTABLISHED_MIN_FILMS = 5
+"""演员库实体有资料、且在库里出演不少于这么多部 (不含本片、只数网上来源列出的作品) 时, 短名规则不再把她挡进待审."""
 
 MIN_COSTAR_GROUPS = 2
 """补进名单所需的独立来源 (站点组) 数."""
@@ -953,12 +959,12 @@ def judge_costar(
         and {site_group(site) for site in confirmed_by} - set(extra.groups)
     ):
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
-    if identity is CostarIdentity.PROFILED and extra.groups:
+    if identity in (CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
         if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
-        if is_short_costar_name(extra.actor.name):
+        if identity is not CostarIdentity.ESTABLISHED and is_short_costar_name(extra.actor.name):
             return CostarStatus.PENDING, CostarReason.SHORT_NAME
         return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE

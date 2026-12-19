@@ -95,6 +95,13 @@ class TestPureFunctions:
             CostarReason.IDENTITY_CONFIRMED,
         )
 
+    def test_established_actor_is_exempt_from_the_short_name_rule(self) -> None:
+        """演员库实体有资料且库里出演 >=5 部 (established): 短名单站列出也补; 参考站 (JavLibrary) 单列的限制仍在."""
+        one = ExtraCostar(FilmActor(name="ゆい"), {"javdb": "ゆい"}, ("javdb",))
+        assert judge_costar(one, CostarIdentity.ESTABLISHED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+        jl = ExtraCostar(FilmActor(name="ゆい"), {"javlibrary": "ゆい"}, ("javlibrary",))
+        assert judge_costar(jl, CostarIdentity.ESTABLISHED) == (CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+
     def test_short_names_listed_by_one_site_go_to_review(self) -> None:
         """素人常用短名 (只有假名且不超过 3 字 / 汉字单名 / 拉丁单词) 命中一个职业演员实体也不直接补; 带空格的完整姓名照补."""
         for short in ("ゆい", "あやか", "サキ", "葵", "美咲", "Yui"):

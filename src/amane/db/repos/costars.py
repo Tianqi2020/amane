@@ -5,6 +5,7 @@ from typing import Any
 from sqlmodel import col, delete, func, select
 
 from ...aggregate.actor_merge import costar_pieces
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
 from ...crawlers.parsing import fold_number
 from ...enums import SiteName
 from ...utils.name_key import match_key
@@ -342,6 +343,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         - ``profiled`` (fork): 命中且只命中一个演员实体, 他不是占位 (有资料项 / 头像 / 通过核对的站点结果 / 在库里至少 ``PROFILED_MIN_FILMS`` 部影片里出演), 也没有 suspect;
           单一来源列了他又没有冲突时可以补进名单 (``rescue.judge_costar``, 用户 12-18 #9). 「在库里出演」只数别的影片 (``exclude_metadata_id`` 是
           当前这部, 本片的名单正是被判断的对象) 且名单来自网上来源的 (旧 NFO 并进来的名单不是证据, 用户 12-15 / 12-19);
+        - ``established`` (fork): 在 ``profiled`` 之上, 实体有资料项且在库里出演 (口径同上) 至少 ``ESTABLISHED_MIN_FILMS`` 部: 不受短名规则限制;
         - ``unknown``: 演员库里没有这个人 / 只有名字没有资料 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
         实体 id 由调用方给 (聚合已按名字查过一次, 这里不再查); 同名多人没有 id, 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
         """
@@ -350,6 +352,8 @@ class CostarsRepoMixin(RepositoryMixinBase):
         records: dict[int, list[ActorIdentityRecord]] = {}
         raws: dict[int, dict[str, Any]] = {}
         profiled: set[int] = set()
+        established: set[int] = set()
+        with_profile: set[int] = set()
         async with self._session() as session:
             for batch in chunks(ids):
                 for rec in (
@@ -362,6 +366,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     raws[actor.id] = actor.raw or {}
                     if actor_has_profile(actor):
                         profiled.add(actor.id)
+                        with_profile.add(actor.id)
                 films = select(col(MetadataActor.actor_id), col(Metadata.field_sources)).join(
                     Metadata, col(Metadata.id) == col(MetadataActor.metadata_id)
                 )
@@ -374,6 +379,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         continue  # 名单是旧 NFO 并进来的: 不算网上来源列出的作品
                     counts[actor_id] = counts.get(actor_id, 0) + 1
                 profiled.update(i for i, n in counts.items() if n >= PROFILED_MIN_FILMS)
+                established.update(i for i, n in counts.items() if n >= ESTABLISHED_MIN_FILMS and i in with_profile)
         out: dict[str, tuple[str, frozenset[str]]] = {}
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]
@@ -389,7 +395,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             elif recs and not accepted:
                 verdict = "suspect"
             elif len(found) == 1 and (accepted or next(iter(found)) in profiled):
-                verdict = "profiled"
+                verdict = "established" if next(iter(found)) in established else "profiled"
             else:
                 verdict = "unknown"
             out[name] = (verdict, sites)

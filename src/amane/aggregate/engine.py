@@ -3916,6 +3916,8 @@ async def _supplement_costars(
             if CostarIdentity.CONFIRMED in found
             else CostarIdentity.SUSPECT
             if CostarIdentity.SUSPECT in found
+            else CostarIdentity.ESTABLISHED
+            if CostarIdentity.ESTABLISHED in found
             else CostarIdentity.PROFILED
             if CostarIdentity.PROFILED in found
             else CostarIdentity.UNKNOWN
