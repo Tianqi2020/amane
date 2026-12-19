@@ -1,9 +1,10 @@
 """网页存档里的 DMM 旧详情页 (兜底来源, 第三段).
 
-DMM 下架的片, 现行站点搜不到; 网页存档 (web.archive.org) 里常还留着 2017-2020 年间的旧版详情页.
+DMM 下架的片, 现行站点搜不到; 网页存档 (web.archive.org) 里常还留着 2005-2020 年间的旧版详情页.
 旧页是服务端渲染的表格 (``<td class="nw">标签：</td><td>值</td>``), 与现行页面 (``dt`` / ``dd`` 与 GraphQL) 结构不同,
-所以单独解析. 定位只靠 cid 拼出来的精确网址: 先查配信页, 没有快照再查通販 DVD 页 (每部最多 2 次可用性查询 + 1 次取页);
-页面上的品番必须与查询番号一致, 否则视为没有 (存档的 200 也可能是年龄确认页或另一部片).
+所以单独解析. 定位只靠 cid 拼出来的精确网址: 先查配信页, 没有快照再查通販 DVD 页 (每部最多 2 次可用性查询 + 1 次取页).
+cid 优先取 r18 镜像里这个番号的配信 / 通販行 (带店铺前缀的 ``55t2800530``、``24qbd00076`` 从番号推不出来), 镜像没有才按番号推导;
+页面上的品番必须与网址里的 cid 一致, 否则视为没有 (存档的 200 也可能是年龄确认页或另一部片).
 
 字段: 标题 / 简介 / 配信開始日 (``release_digital``) / 発売日 (``release_physical``) / 収録時間 / 出演者 / 監督 /
 シリーズ / メーカー / レーベル / ジャンル / 封面 / 剧照. 剧照与封面指向 ``pics.dmm.co.jp``, 可能已撤: 地址照旧交给图片下载,
@@ -25,6 +26,7 @@ from ..archive import Snapshot, attach_snapshot, fetch_snapshot_html, find_snaps
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
+from ..r18dev.repository import R18Repository
 from ..work_number import canonical_number
 from .dmm import DmmCrawler, _extrafanart_urls
 from .dmm_cdn import cid_from_detail_url, cid_image_candidates, image_candidates, poster_candidates
@@ -32,21 +34,50 @@ from .dmm_cdn import cid_from_detail_url, cid_image_candidates, image_candidates
 if TYPE_CHECKING:
     from parsel import SelectorList
 
+    from ...config import SiteConfig
+    from ..http import HttpClient
+    from ..r18dev import R18Database
+
 #: 站内「无」的占位写法.
 _EMPTY_VALUES = frozenset({"", "-", "--", "---", "----"})
 _LABEL_TAIL = re.compile(r"[：:\s]+$")
 _CID_IN_URL = re.compile(r"cid=([^/&?]+)")
+_OLD_TITLE = re.compile(r"DMM\s*アダルト\s*:\s*\[(.+)\]")
+_PLOT_TEXT = (
+    '(//div[contains(@class,"mg-b20") and contains(@class,"lh4")])[1]'
+    '//text()[not(ancestor::p[contains(@class,"tx10")]) and not(ancestor::script) and not(ancestor::style)]'
+)
+_OLD_PLOT_TEXT = (
+    '(//td[contains(concat(" ", normalize-space(@class), " "), " text ") and @colspan="3"])[1]'
+    "//text()[not(ancestor::script) and not(ancestor::style)]"
+)
 
 
 def _row_values(html: Selector) -> dict[str, SelectorList[Selector]]:
-    """详情表的 标签 → 值单元格; 同名标签取第一个 (侧栏里没有 ``class=nw`` 的单元格)."""
+    """详情表的 标签 → 值单元格; 同名标签取第一个. 标签格是 ``class=nw`` (侧栏里没有), 2005–2006 年的通販页没有这个类,
+    标签格是 ``noWrap`` 且文字以「：」结尾 (侧栏与价格格不以它结尾)."""
     rows: dict[str, SelectorList[Selector]] = {}
-    for label_cell in html.xpath('//td[contains(concat(" ", normalize-space(@class), " "), " nw ")]'):
-        label = _LABEL_TAIL.sub("", "".join(label_cell.xpath(".//text()").getall()).strip())
+    for label_cell in html.xpath('//td[contains(concat(" ", normalize-space(@class), " "), " nw ") or @nowrap]'):
+        raw = "".join(label_cell.xpath(".//text()").getall()).strip()
+        if "nw" not in label_cell.attrib.get("class", "").split() and not raw.endswith(("：", ":")):
+            continue
+        label = _LABEL_TAIL.sub("", raw)
         value = label_cell.xpath("following-sibling::td[1]")
         if label and value and label not in rows:
             rows[label] = value
     return rows
+
+
+def _old_page_title(html: Selector, actors: list[str]) -> str:
+    """2005–2006 年的通販页没有 ``h1``, 作品名在 ``<title>DMM アダルト : [作品名] DVD</title>`` 的方括号里, 末尾空格后跟着出演者名 (去掉)."""
+    found = _OLD_TITLE.search(extract_text(html, "//title/text()") or "")
+    if found is None:
+        return ""
+    title = found.group(1).strip()
+    for name in actors:
+        if title.endswith(name) and title[: -len(name)].endswith((" ", "\u3000")):
+            title = title[: -len(name)].rstrip(" \u3000")
+    return title
 
 
 def _text(cell: SelectorList[Selector] | None) -> str:
@@ -67,7 +98,9 @@ def parse_archived_dmm(text: str, url: str) -> MediaMetadata | None:
     html = Selector(text=text)
     rows = _row_values(html)
 
-    title = extract_text(html, '//h1[@id="title"]/text()', "//h1/text()")
+    title = extract_text(html, '//h1[@id="title"]/text()', "//h1/text()") or _old_page_title(
+        html, _links(rows.get("出演者"))
+    )
     page_cid = _text(rows.get("品番")).lower()
     expected = _CID_IN_URL.search(url)
     if not title or not page_cid or expected is None:
@@ -85,10 +118,16 @@ def parse_archived_dmm(text: str, url: str) -> MediaMetadata | None:
     publisher = _links(rows.get("レーベル"))
     tags = _links(rows.get("ジャンル"))
 
-    # 简介: 标题表后面的 ``div.mg-b20.lh4`` 里的文本节点; 其中的 ``p.tx10`` 是配信方式的免责声明, 不是简介.
-    plot = "\n".join(extract_all_texts(html, '//div[contains(@class,"mg-b20") and contains(@class,"lh4")][1]/text()'))
+    # 简介: 标题表后面第一个 ``div.mg-b20.lh4`` 里的全部文字; 其中的 ``p.tx10`` 是配信方式的免责声明, 不是简介.
+    # 配信页的简介是 div 的直属文本, 通販 DVD 旧页 (2011 年前后) 包在没闭合的 ``<p class="mg-b20">`` 里, 所以取后代文本;
+    # 更早的通販页 (2005–2006 年, 没有这个 div) 简介在跨三列的 ``td.text`` 里.
+    plot = "\n".join(extract_all_texts(html, _PLOT_TEXT) or extract_all_texts(html, _OLD_PLOT_TEXT))
 
-    cover = extract_text(html, '//a[@name="package-image"]/@href', '//meta[@property="og:image"]/@content')
+    cover = extract_text(html, '//a[@name="package-image"]/@href', '//meta[@property="og:image"]/@content') or next(
+        # 2005–2006 年的通販页只有本作的竖版小图 (``<cid>ps.jpg``), 没有封面链接; 侧栏的别片小图 cid 不同, 不取.
+        (src for src in html.xpath("//img/@src").getall() if src.endswith(f"/{page_cid}/{page_cid}ps.jpg")),
+        "",
+    )
     cover = cover.replace("ps.jpg", "pl.jpg")
     thumb_urls = image_candidates(cover) if cover else []
 
@@ -115,6 +154,11 @@ def parse_archived_dmm(text: str, url: str) -> MediaMetadata | None:
 
 class WaybackDmmCrawler(Crawler):
     """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
+
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, r18_db: R18Database | None = None):
+        super().__init__(client, config)
+        # 只读 r18 镜像: 取番号对应的真实 cid; 未配置时只按番号推导.
+        self._r18_db = r18_db
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -153,12 +197,51 @@ class WaybackDmmCrawler(Crawler):
     @override
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """依次查配信页、通販页有没有快照; 返回第一份快照的原始页地址."""
-        for url in DmmCrawler.archive_urls(query.number):
+        for url in await self._archive_urls(query.number):
             snapshot = await find_snapshot(self.client, url)
             if snapshot is not None:
                 return snapshot.raw_url
         # 存档里没有快照 = 站内查无此片, 不是请求出错: 抛 NOT_FOUND, 引擎不把它记成失败站.
         raise SourceError(FailureReason.NOT_FOUND, detail="没有网页存档快照")
+
+    @override
+    async def _fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
+        result = await super()._fetch(query, options)
+        if result is None or canonical_number(result.number) == canonical_number(query.number):
+            return result
+        # 带店铺前缀的 cid (55t2800530) 拆不回番号: 网址 cid 是镜像里这个番号的行时, 按镜像的对应关系记成查询番号.
+        found = _CID_IN_URL.search(result.source_url or "")
+        if found is not None and found.group(1).lower() in await self._mirror_cids(query.number):
+            return result.model_copy(update={"number": query.number})
+        return result
+
+    async def _archive_urls(self, number: str) -> list[str]:
+        """配信页、通販页各一个: 镜像里有该类行就用最早那行的 cid, 没有才用 ``DmmCrawler.archive_urls`` 推导的."""
+        guessed = DmmCrawler.archive_urls(number)
+        if not guessed:
+            return []
+        rows = await self._mirror_rows(number)
+        digital = next((str(r["content_id"]) for r in rows if r.get("service_code") == "digital"), None)
+        mono = next((str(r["content_id"]) for r in rows if r.get("service_code") == "mono"), None)
+        urls = [
+            f"https://www.dmm.co.jp/digital/videoa/-/detail/=/cid={digital}/" if digital else guessed[0],
+            f"https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={mono}/" if mono else guessed[1],
+        ]
+        return list(dict.fromkeys(urls))
+
+    async def _mirror_cids(self, number: str) -> set[str]:
+        return {str(r["content_id"]).lower() for r in await self._mirror_rows(number) if r.get("content_id")}
+
+    async def _mirror_rows(self, number: str) -> list[dict]:
+        """r18 镜像里这个番号的行 (最早发行的在前); 镜像未配置或查询失败返回空列表 (只记日志, 退回推导)."""
+        if self._r18_db is None:
+            return []
+        try:
+            async with self._r18_db.session() as session:
+                return [r for r in await R18Repository(session).find_video_rows(number) if r.get("content_id")]
+        except Exception as exc:
+            self.logger.warning("r18 cid lookup failed", number=number, error=str(exc))
+            return []
 
     @override
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:

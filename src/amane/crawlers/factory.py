@@ -16,7 +16,7 @@ from .actor import ActorFetcher, GFriendsActorCrawler, actor_registry
 from .base import Crawler
 from .registry import registry
 from .series import SeriesCatalogSource
-from .sites import DmmCrawler, LocalNfoCrawler, MinnanoFilmCrawler, R18DevCrawler
+from .sites import DmmCrawler, LocalNfoCrawler, MinnanoFilmCrawler, R18DevCrawler, WaybackDmmCrawler
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -135,6 +135,8 @@ class CrawlerFactory:
             elif cls is DmmCrawler:
                 # 检索结果里没有实体版时按 r18 镜像的 dvd_id 对应关系找通販页 (Q105).
                 instance = DmmCrawler(client=client, config=site_config, r18_db=self._r18_db)
+            elif cls is WaybackDmmCrawler:  # (fork) 存档网址的 cid 先按 r18 镜像的对应关系取
+                instance = WaybackDmmCrawler(client=client, config=site_config, r18_db=self._r18_db)
             elif cls is LocalNfoCrawler:
                 instance = LocalNfoCrawler(client=client, config=site_config, tag_rules=self._nfo_tag_rules)
             elif cls is MinnanoFilmCrawler:  # (fork)
