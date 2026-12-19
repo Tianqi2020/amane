@@ -1761,32 +1761,6 @@
         "label": "Confidence threshold",
         "description": "Rulings below this confidence (0–1) go to manual review"
       },
-      "order_fields": {
-        "label": "Fields decided by source order",
-        "description": "When a legacy NFO disagrees with scraped data, these fields are decided directly by the source order without asking an LLM. Actors and release date have dedicated rules and are not selectable",
-        "options": {
-          "title": "Title",
-          "tags": "Tags",
-          "runtime": "Runtime",
-          "directors": "Directors",
-          "series": "Series",
-          "studio": "Studio",
-          "publisher": "Publisher",
-          "plot": "Plot"
-        },
-        "$": {
-          "options": {
-            "title": "Title",
-            "tags": "Tags",
-            "runtime": "Runtime",
-            "directors": "Directors",
-            "series": "Series",
-            "studio": "Studio",
-            "publisher": "Publisher",
-            "plot": "Plot"
-          }
-        }
-      },
       "cli_path": {
         "label": "claude path",
         "description": "Leave empty to find claude on PATH"

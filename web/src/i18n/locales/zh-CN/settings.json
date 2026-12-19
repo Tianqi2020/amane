@@ -1761,32 +1761,6 @@
         "label": "转人工的把握阈值",
         "description": "大模型给出的把握程度 (0–1) 低于此值时转人工审核"
       },
-      "order_fields": {
-        "label": "按来源顺序定的字段",
-        "description": "旧 NFO 与网上不一致时, 这些字段按「来源顺序」直接定, 不问大模型; 演员与发行日期有专门规则, 不在可选范围内",
-        "options": {
-          "title": "标题",
-          "tags": "标签",
-          "runtime": "时长",
-          "directors": "导演",
-          "series": "系列",
-          "studio": "制作商",
-          "publisher": "发行商",
-          "plot": "剧情"
-        },
-        "$": {
-          "options": {
-            "title": "标题",
-            "tags": "标签",
-            "runtime": "时长",
-            "directors": "导演",
-            "series": "系列",
-            "studio": "制作商",
-            "publisher": "发行商",
-            "plot": "剧情"
-          }
-        }
-      },
       "cli_path": {
         "label": "claude 路径",
         "description": "留空则在 PATH 中查找 claude"

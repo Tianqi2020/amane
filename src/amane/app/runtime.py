@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2 as httpx
 import structlog
 
-from ..aggregate.reconcile import FieldValue, OrderRule
+from ..aggregate.reconcile import FieldValue
 from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
@@ -71,7 +71,6 @@ from ..handlers import (
     VideoInfoBackfillHandler,
 )
 from ..handlers.duration_review import check_durations
-from ..handlers.genre_canon import tag_target
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
@@ -123,7 +122,6 @@ if TYPE_CHECKING:
     from ..llm.adjudicator import ConflictAdjudicator
     from ..llm.local_service import LocalServiceManager
     from ..media import ResourceStore
-    from ..parsing import ContentType
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
     from ..scheduler.service import WatcherService
@@ -607,22 +605,7 @@ class AppRuntime:
         if self.review_retry is None:
             from ..handlers.review_retry import ReviewRetryService
 
-            def order_rule(content_type: ContentType) -> OrderRule:
-                hot = self.config.hot
-                return OrderRule(
-                    frozenset(hot.nfo_import.order_fields), tuple(hot.scraping.content_routes.get(content_type, ()))
-                )
-
-            self.review_retry = ReviewRetryService(
-                self.repo,
-                lambda: self.current_adjudicator(),
-                lambda: self.config.hot.nfo_import.min_confidence,
-                lambda field, value, number: self.translate_value(field, value, number),
-                get_tag_rules=lambda: [self.config.hot.nfo.tags, NfoConfig().tags],
-                get_order_rule=order_rule,
-                get_tag_target=lambda: tag_target(self.config.hot),
-                get_translator=lambda: self.hot_source.translator() if self.hot_source is not None else None,
-            )
+            self.review_retry = ReviewRetryService(self.repo)
         return self.review_retry
 
     def start_rescue_backoff(self) -> None:

@@ -304,15 +304,13 @@ async def resolve_unmask_record(record_id: int, req: UnmaskResolveRequest, repo:
 async def _rescrape(
     repo: RepoDep, metadata_id: int, number: str, content_type: ContentType, variant: str, raw: dict
 ) -> int | None:
-    """复用站点快照与译文缓存重刮这部. 来自旧 NFO 导入的片带着文件重走导入 (复用留存的裁决), 免得按番号重刮丢掉 NFO 定下的值."""
+    """复用站点快照与译文缓存重刮这部 (旧 NFO 只兜底, 库里存的快照照常用, 不必带文件重读: 2026-12-19)."""
     files = [m for m in await repo.get_media_by_metadata_id(metadata_id) if m.id is not None]
-    legacy = bool(files) and _NFO_SOURCE in raw
     payload = ScrapePayload(
         number=number,
         content_type=content_type,
         media_file_id=files[0].id if files else None,
         use_cache={CacheKind.metadata, CacheKind.trans},
-        legacy_nfo=legacy,
         variant="" if files else variant,
         no_organize=True,
         parts={ScrapePart.metadata},  # (fork) 只重新合并文本字段, 不为它请求来源站、不重做图片

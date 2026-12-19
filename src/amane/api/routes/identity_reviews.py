@@ -126,7 +126,6 @@ async def _after_click(
         content_type=metadata.content_type,
         variant=metadata.variant,
         media_file_id=review.media_file_id,
-        legacy_nfo=True,
         no_organize=True,
     )
     task = await repo.create_task(TaskType.SCRAPE, payload)
@@ -161,7 +160,7 @@ async def resolve_identity_review(
     """处理一条身份待审; 三个动作各管各的 (只有「只放行整理」会在库开了自动整理时补排整理; 「是网上那部」「是旧 NFO 那部」只回答「这是哪部片」, 不排整理, 返回 ``organize_ready`` 提示可以去整理).
 
     - ``same`` 只放行整理: 不改变身份判定, 不动站点快照.
-    - ``nfo`` 是旧 NFO 那部: 记为用户本人的判断, 下次刮削排除与旧 NFO 对立的站.
+    - ``nfo`` 是旧 NFO 那部: (fork, 2026-12-19) 已取消 —— 旧 NFO 不是可信来源, 不再当用户的判断去排除站, 返回 422; 以前选过的记录仍可撤销.
     - ``online`` 是网上那部: 扣着 / 被排除的站放行当支持方 (按站记内容指纹), 清掉「是旧 NFO 那部」的含义.
     - ``rejudge`` 按现规则重判: 把「只放行整理」放行过的旧 NFO 审核转回待确认, 并排一次缓存重刮 (只刮削, 不整理) 按现行规则重新判定
       (判成同一部则清掉, 否则按本次内容留在待确认); 只对 ``kind=nfo`` 且已「只放行整理」的项有效, 其余返回 409. 重刮任务 id 在 ``rescrape_task_ids``.
@@ -225,6 +224,11 @@ async def resolve_identity_review(
         )
     if review.status is not IdentityReviewStatus.PENDING:
         raise HTTPException(status_code=409, detail="该项已处理")
+    if req.action is IdentityAction.NFO:
+        raise HTTPException(
+            status_code=422,
+            detail="旧 NFO 不再参与身份判断, 已取消「是旧 NFO 那部」; 请选「是网上那部」或「只放行整理」",
+        )
     if review.kind is IdentityReviewKind.DURATION and req.action is not IdentityAction.SAME:
         raise HTTPException(status_code=422, detail="片长不符只能「只放行整理」")
     resolution = {

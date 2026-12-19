@@ -1,18 +1,16 @@
-"""演员冲突只看网上来源 (用户 2026-12-17 定: 旧 NFO 不是可靠来源, 单独不算证据, 不拿它兜底).
+"""网上演员名单的整理 (用户 2026-12-17 定: 旧 NFO 不是可靠来源, 名单只取网上).
 
-网上有名单时 (过滤占位名、去掉男演员后, 网上合并名单不为空) 演员名单一律按网上定, 不问大模型, 也不再有「保留 NFO」/「并集」:
-规则裁决 ``Ruling(rule=True)`` 选 ``ONLINE``, 理由写明依据「旧 NFO 不作依据, 按网上名单」. 同时整理网上名单本身:
+整理网上名单本身 (去占位名、男演员后不为空时):
 
 - **括号旧名**: 网上写成 ``新名（旧名）`` 的, 括号里是人名 (不是读音、年龄 / 「仮名」之类注记) 就保留这个写法交给写库层
   (``facet_helpers.resolve_actor_names``: 展示名取括号外, 旧名并入该演员的别名, 走现有别名 / 身份机制, 不另造一套); 括号里不是人名的在这里去掉.
 - **各站写法不一**: 同一个人各站写法不同 (身份已认定是同一人: 演员库实体、别名、站点把两个写法写在同一条目里) 时, 取各站点组里
   最多的写法. 同一站点组 (dmm 与 r18dev 一组) 只算一票; 旧 NFO 不计票; 平票或当前写法不在各站原写法里 (已被演员库换成规范名) 时不动.
 
-旧 NFO 独有的人不在这里处理: 筛选 (``conflict_rules.screen_legacy_actors``) 已把他们去掉并留记录, 名单只取网上. 只有一个站点组写过、
-没进合并名单的人由共演补充 (``actor_merge.find_extra_costars``, 按站点组数核实, 旧 NFO 不算来源) 接手.
+(fork, 2026-12-19) 这里不再产生任何「裁决」: 旧 NFO 里只有它写过的人不留 (``conflict_rules`` 不再有筛选), 只有一个站点组写过、没进合并名单的人由共演补充
+(``actor_merge.find_extra_costars``, 按站点组数核实, 旧 NFO 不算来源) 接手.
 """
 
-import dataclasses
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -30,19 +28,15 @@ from ..aggregate.engine import ACTORS_UNKNOWN_NOTE, FEMALE_UNKNOWN_NOTE
 from ..aggregate.reconcile import FieldComparison, base_site
 from ..crawlers.models import FilmActor
 from ..enums import MetadataField
-from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.placeholder import is_placeholder
 from ..utils.name_key import match_key
 from .conflict_rules import RuleContext, _identity_matcher
 
-ONLINE_ONLY_BASIS = "旧 NFO 不作依据, 按网上名单"
 NOTE_ALIAS_SPLIT = "actor_alias_split"
 NOTE_WRITING = "actor_writing"
 NOTE_NOT_A_NAME = "actor_bracket_ignored"
 """写进 ``field_notes["actors"]`` (第二层 ``steps``) 的前缀, 后接 ``:<说明>``."""
-ONLINE_ONLY_KEY = "_actors_online_only"
-"""判定行 ``evidence`` 里记「名单按网上定」的整理说明 (与 ``field_notes`` 里的 notes 同一份内容, 三条路径 (刮削 / 重试 / 重审) 都写); 不算站点证据."""
 
 _KANA_ONLY = re.compile(r"[぀-ゟー\s・]+")
 _HAS_KANJI = re.compile(r"[一-鿿]")
@@ -74,7 +68,6 @@ def tidy_brackets(name: str, known: Mapping[str, ActorEntity] | None = None) -> 
 
 @dataclass(frozen=True)
 class OnlineOnly:
-    ruling: Ruling
     online: list[str]
     """整理后的网上名单 (去占位名、男演员, 括号整理, 写法取多数)."""
     aliases: dict[str, list[str]] = field(default_factory=dict)
@@ -178,15 +171,12 @@ async def online_only_decision(
     site_lists: Mapping[str, Sequence[str]],
     *,
     written_lists: Mapping[str, Sequence[str]] | None = None,
-    dropped: Sequence[str] = (),
     snapshots: Mapping[str, object] | None = None,
 ) -> OnlineOnly | None:
-    """演员冲突: 按网上名单定 (见模块说明). 不适用 (不是演员、没有旧 NFO、网上一侧什么都没有) 返回 None.
+    """网上名单的整理 (见模块说明). 不适用 (不是演员、没有旧 NFO 快照、网上一侧什么都没有) 返回 None.
 
-    网上一侧整理后为空 (只有占位名 / 只有男演员) 而旧 NFO 有名单时, 照样是规则裁决: 名单留空 (旧 NFO 不作依据), ``unknown`` 记原因
-    (只有男演员 ``female_unknown``, 只有占位名 ``actors_unknown``).
-    ``snapshots`` 是各站原始快照 (重试 / 重审路径给; 刮削路径的名单聚合时已筛过男演员, 不给): 给了就按 ``screen_male_actors`` 再去网上一侧的男演员.
-    ``dropped`` 是筛选已去掉的旧 NFO 独有的人 (写进理由, 用户在审核页选「保留 NFO」能恢复).
+    网上一侧整理后为空 (只有占位名 / 只有男演员) 时名单留空, ``unknown`` 记原因 (只有男演员 ``female_unknown``, 只有占位名 ``actors_unknown``).
+    ``snapshots`` 是各站原始快照 (刮削路径的名单聚合时已筛过男演员, 不给): 给了就按 ``screen_male_actors`` 再去网上一侧的男演员.
     """
     if c.field is not MetadataField.ACTORS or not _names(c.nfo):
         return None
@@ -206,14 +196,7 @@ async def online_only_decision(
             return None
         only_males = any(not is_placeholder(split_actor_aliases(n)[0]) for n in removed)
         unknown = FEMALE_UNKNOWN_NOTE if only_males else ACTORS_UNKNOWN_NOTE
-        what = "只有男演员" if only_males else "只有占位名"
-        parts = [ONLINE_ONLY_BASIS, f"网上名单{what} ({'、'.join(removed)}), 名单留空 ({unknown})"]
-        if dropped:
-            parts.insert(1, f"旧 NFO 独有的 {'、'.join(dropped)} 已去掉")
-        ruling = Ruling(
-            choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {'; '.join(parts)}"
-        )
-        return OnlineOnly(ruling=ruling, online=[], removed=removed, unknown=unknown)
+        return OnlineOnly(online=[], removed=removed, unknown=unknown)
     tidy: list[str] = []
     aliases: dict[str, list[str]] = {}
     ignored: dict[str, list[str]] = {}
@@ -245,21 +228,4 @@ async def online_only_decision(
                     if head in ignored:
                         ignored[best] = ignored.pop(head)
         result.append(entry)
-    parts = [ONLINE_ONLY_BASIS]
-    if dropped:
-        parts.append(f"旧 NFO 独有的 {'、'.join(dropped)} 已去掉")
-    if removed:
-        parts.append(f"网上名单里的 {'、'.join(removed)} (占位名 / 男演员) 不收")
-    if aliases:
-        parts.append("括号旧名记为别名: " + "; ".join(f"{n}={'、'.join(o)}" for n, o in aliases.items()))
-    if rewritten:
-        parts.append("各站写法不一, 取多数写法: " + "; ".join(f"{o}->{n}" for o, n in rewritten.items()))
-    ruling = Ruling(choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {'; '.join(parts)}")
-    return OnlineOnly(
-        ruling=ruling, online=result, aliases=aliases, rewritten=rewritten, ignored=ignored, removed=removed
-    )
-
-
-def apply_online_only(c: FieldComparison, decision: OnlineOnly) -> FieldComparison:
-    """判定用的比对: 网上一侧换成整理后的名单 (取值与判定行的 ``online_value`` 都用它)."""
-    return dataclasses.replace(c, online=decision.online)
+    return OnlineOnly(online=result, aliases=aliases, rewritten=rewritten, ignored=ignored, removed=removed)
