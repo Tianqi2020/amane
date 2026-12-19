@@ -126,7 +126,7 @@ def _same_by_site_ids(a: Actor, b: Actor) -> bool:
 def holders_are_one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:
     """同名 (展示名或别名) 命中的几个实体是不是同一个人, 读写两条路径共用 (``actor_entities_with_ambiguity`` / ``resolve_actor_by_name``).
 
-    两条连线, 全部连成一个整体才算: 一个实体的展示名是另一个实体的别名; 两个实体的站点 id (``_ID_LINK_KEYS``) 至少两个键一致且没有不同的
+    两条连线, 全部连成一个整体才算: 一个实体的展示名恰好是另一个实体的别名 (是两个以上其它实体的别名时不连); 两个实体的站点 id (``_ID_LINK_KEYS``) 至少两个键一致且没有不同的
     (重复建档的同一人: 刮削把同一个资料站页面挂到了新建的短名实体上, 与原实体共用 minnano / avbase 页面).
     """
     ids = list(found)
@@ -139,9 +139,12 @@ def holders_are_one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, 
         return i
 
     for a in ids:
-        for b in ids:
-            if a != b and (found[a].name in aliases_of.get(b, ()) or _same_by_site_ids(found[a], found[b])):
-                parent[root(a)] = root(b)
+        # 展示名同时是两个以上其它实体的别名 (歧义名): 它连不出「是谁」, 这条连线一条都不加 (不传递); 站点 id 的连线不受影响
+        by_name = [b for b in ids if b != a and found[a].name in aliases_of.get(b, ())]
+        links = by_name if len(by_name) == 1 else []
+        links += [b for b in ids if b != a and _same_by_site_ids(found[a], found[b])]
+        for b in links:
+            parent[root(a)] = root(b)
     return len({root(i) for i in ids}) == 1
 
 
