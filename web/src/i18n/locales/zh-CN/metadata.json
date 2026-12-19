@@ -395,12 +395,6 @@
     "searchPlaceholder": "搜索姓名或别名…",
     "empty": "暂无演员",
     "hasImage": "头像",
-    "filterPerson": "人物信息",
-    "filterHasPerson": "有信息",
-    "filterNoPerson": "无信息",
-    "filterImage": "头像",
-    "filterHasImage": "有头像",
-    "filterNoImage": "无头像",
     "filterBasics": "基本条件",
     "filterProfile": "人物资料",
     "age": "年龄",
@@ -484,6 +478,10 @@
       "action": "导入头像",
       "success": "头像已导入并锁定"
     },
+    "filterNoInfo": "无信息的演员",
+    "filterNoImageTri": "无头像的演员",
+    "filterUnknownGender": "性别未知的演员",
+    "presence": { "any": "不限", "only": "只显示", "hide": "不显示" },
     "filterFilmless": "没有作品的演员",
     "filmless": {
       "show": "不限",

@@ -405,12 +405,6 @@
     "searchPlaceholder": "Search name or alias…",
     "empty": "No actors",
     "hasImage": "Photo",
-    "filterPerson": "Person info",
-    "filterHasPerson": "Has info",
-    "filterNoPerson": "No info",
-    "filterImage": "Photo",
-    "filterHasImage": "Has photo",
-    "filterNoImage": "No photo",
     "filterBasics": "Basic filters",
     "filterProfile": "Profile details",
     "age": "Age",
@@ -509,6 +503,10 @@
       "action": "Import avatar",
       "success": "Avatar imported and locked"
     },
+    "filterNoInfo": "Actors without info",
+    "filterNoImageTri": "Actors without a photo",
+    "filterUnknownGender": "Actors with unknown gender",
+    "presence": { "any": "Any", "only": "Only", "hide": "Hide" },
     "filterFilmless": "Actors without films",
     "filmless": {
       "show": "Any",

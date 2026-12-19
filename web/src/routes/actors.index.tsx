@@ -335,26 +335,26 @@ function ActorsIndexPage() {
               onRemove={() => applyFilterPatch({ gender: filters.gender.filter((x) => x !== g) })}
             />
           ))}
-          {filters.has_person != null && (
+          {/* (fork) 无信息 / 无头像 / 未知性别的已选条件 */}
+          {filters.no_info != null && (
             <BrowseFilterChip
               color="violet"
-              label={
-                filters.has_person === "true"
-                  ? t("actors.filterHasPerson")
-                  : t("actors.filterNoPerson")
-              }
-              onRemove={() => applyFilterPatch({ has_person: undefined })}
+              label={`${t("actors.filterNoInfo")}: ${t(`actors.presence.${filters.no_info}`)}`}
+              onRemove={() => applyFilterPatch({ no_info: undefined })}
             />
           )}
-          {filters.has_image != null && (
+          {filters.no_image != null && (
             <BrowseFilterChip
               color="blue"
-              label={
-                filters.has_image === "true"
-                  ? t("actors.filterHasImage")
-                  : t("actors.filterNoImage")
-              }
-              onRemove={() => applyFilterPatch({ has_image: undefined })}
+              label={`${t("actors.filterNoImageTri")}: ${t(`actors.presence.${filters.no_image}`)}`}
+              onRemove={() => applyFilterPatch({ no_image: undefined })}
+            />
+          )}
+          {filters.unknown_gender != null && (
+            <BrowseFilterChip
+              color="grape"
+              label={`${t("actors.filterUnknownGender")}: ${t(`actors.presence.${filters.unknown_gender}`)}`}
+              onRemove={() => applyFilterPatch({ unknown_gender: undefined })}
             />
           )}
           {/* (fork) 隐藏零作品演员的已选条件 */}
