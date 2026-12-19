@@ -27,6 +27,7 @@ from ..media_server import (
     match_persons,
 )
 from ..utils.collections import unique_ids
+from ..utils.dates import date_precision
 from ..utils.threads import in_thread
 from .models import ActorPushPayload, ActorPushResult
 from .protocol import TaskHandler, TaskResult
@@ -415,11 +416,15 @@ def _profile_updates(
     ):
         updates["Overview"] = text
 
-    if actor.birthday and _ISO_DATE.fullmatch(actor.birthday):
+    precision = date_precision(actor.birthday)
+    if precision == "day" and actor.birthday and _ISO_DATE.fullmatch(actor.birthday):
         if force or not person.premiere_date:
             updates["PremiereDate"] = actor.birthday
         if force or person.production_year is None:
             updates["ProductionYear"] = int(actor.birthday[:4])
+    elif precision in ("year", "month") and actor.birthday and (force or person.production_year is None):
+        # 只知道年份 / 年月: 不写假的出生日期 (PremiereDate), 只写出生年份 (人物的 ProductionYear)
+        updates["ProductionYear"] = int(actor.birthday[:4])
 
     if actor.birthplace and (force or not _has_text_list(person.production_locations)):
         updates["ProductionLocations"] = [actor.birthplace]

@@ -238,3 +238,27 @@ async def test_flagged_performer_actor_is_protected_and_deletion_archives_rows(r
     assert [r["name"] for r in scans[FacetKind.PUBLISHER].archived] == ["空厂牌"]
     async with repo._session() as session:
         assert [a.name for a in (await session.exec(select(Actor))).all()] == ["被标记的演员"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_male_actor_without_films_is_orphan_even_with_person_data(repo: Repository) -> None:
+    """没有影片引用的男演员 (NFO 只收女演员): 有人物资料也算孤儿; 女 / 未知性别、有变性标记、有别名 / 锁定的照旧保护."""
+    from amane.enums import ActorGender
+
+    await _add(
+        repo,
+        Actor(name="男有资料", gender=ActorGender.MALE, raw={"javdb": {"name": "x"}}, image_urls=["http://x/a.jpg"]),
+        Actor(name="男被标记", gender=ActorGender.MALE, raw={"javdb": {"name": "x"}}),
+        Actor(name="男有锁", gender=ActorGender.MALE, raw={"javdb": {"name": "x"}}, locked_fields=["birthday"]),
+        Actor(name="女有资料", gender=ActorGender.FEMALE, raw={"javdb": {"name": "x"}}),
+        Actor(name="未知有资料", raw={"javdb": {"name": "x"}}),
+    )
+    async with repo._session() as session:
+        flagged_id = _must((await session.exec(select(Actor).where(col(Actor.name) == "男被标记"))).one().id)
+    await _add(repo, ActorPerformerFlag(actor_id=flagged_id, level="name_only"))
+    got = await _names(repo, FacetKind.ACTOR)
+    assert got["items"] == ["男有资料"]
+    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
+    assert scan.protected["person_data"] == 3  # 女有资料 / 未知有资料 / 男被标记
+    assert scan.protected["performer_flag"] == 1
+    assert scan.protected["locked_fields"] == 1

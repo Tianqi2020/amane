@@ -37,6 +37,7 @@ from ..aggregate.actor_vote import (
     minority_conflicts,
 )  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
+from ..aggregate.birthday_precision import PlaceholderTable  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..aggregate.stale import (
     StalePlan,
@@ -88,6 +89,7 @@ from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
+from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
@@ -586,6 +588,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 verdicts,
                 await self._prior_film_refs(actor.id or payload.actor_id, stored, by_site, verdicts),
             ),
+            placeholders=await load_placeholder_table(self._repo, self._config.actor_scraping),
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
@@ -845,6 +848,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         prior_anchors: Collection[str] = (),
         library: Mapping[str, LibraryValue] | None = None,
         stored: Mapping[str, LibraryValue] | None = None,
+        placeholders: PlaceholderTable | None = None,
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -870,7 +874,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             library=library,
             stored=stored,
             tiers=self._config.actor_scraping.birthday_source_tiers,
+            placeholders=placeholders,
+            height_gap=self._config.actor_scraping.height_review_gap_cm,
         )
+        for site, (raw_value, reduced) in resolution.birthday_demoted.items():
+            rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
                 rec.warning(
@@ -965,10 +973,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(getattr(actor, vote.field, None)),
-                reason="少数来源与表决结果差距过大 (生日差一年以上 / 身高差 5 厘米以上), 已按多数取值, 请核对"
+                reason=f"少数来源与表决结果差距过大 (生日差一年以上 / 身高差 {self._config.actor_scraping.height_review_gap_cm} 厘米以上), 已按多数取值, 请核对"
                 + (f"; 另一个年份: {_alt_years_text(vote)}" if vote.alt_years else ""),
             )
-            for vote in minority_conflicts(resolution, self._config.actor_scraping.birthday_source_tiers)
+            for vote in minority_conflicts(
+                resolution,
+                self._config.actor_scraping.birthday_source_tiers,
+                self._config.actor_scraping.height_review_gap_cm,
+            )
         )
         drafts = _one_draft_per_field(drafts)
         drafts.extend(

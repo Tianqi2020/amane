@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..utils.name_key import match_key
-from .judge import Judgment, LibraryActor, LibraryFilm, R18Works, candidate_names, judge
+from .judge import FlagRules, Judgment, LibraryActor, LibraryFilm, R18Works, candidate_names, judge
 from .library import film_from_row
 from .r18 import lookup_by_names
 
@@ -101,6 +101,7 @@ async def recompute(
     *,
     r18: R18Database | None = None,
     on_locked: Callable[[], None] | None = None,
+    rules: FlagRules | None = None,
 ) -> RecomputeStats:
     """重算全部影片与演员的标记. 一律全量: 演员的判定要用到她所有的出演作品 (含只在快照里、没挂到她名下的片),
     局部重算会与全量结果来回跳, 所以不分范围 (成本由「最短间隔」限制, 见 ``auto``). 拿到锁之后才读名单与影片.
@@ -115,7 +116,7 @@ async def recompute(
         films = await _load_films(repo)
         actors = await repo.performer_flag_actors()
         r18_map = await _r18_for(r18, candidate_names(entries, actors))
-        result = await asyncio.to_thread(judge, entries, works, actors, films, r18_map)
+        result = await asyncio.to_thread(judge, entries, works, actors, films, r18_map, rules)
         return await _store(repo, result, films, actors, len(r18_map))
 
 
