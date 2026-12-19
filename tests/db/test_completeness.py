@@ -209,7 +209,7 @@ class TestSourceNoneSources:
     )
     @pytest.mark.asyncio(loop_scope="function")
     async def test_actor_source_none_in_sql_and_python(
-        self, repo: Repository, raw: dict[str, object], expected: str
+        self, repo: Repository, raw: dict[str, dict[str, object]], expected: str
     ) -> None:
         meta = await repo.upsert_metadata(number="SRC-001", actors=[], raw=raw)
         assert meta.id is not None
