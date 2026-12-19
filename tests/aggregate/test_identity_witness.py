@@ -63,6 +63,43 @@ class TestMoon003:
         assert judgement.witness is None or judgement.witness.decision is WitnessDecision.NONE
 
 
+class TestMoon001And004:
+    """MOON-001 / MOON-004 身份形状: 没有旧 NFO, 只靠文件片长 (147 分) 就判对哪边是这部片."""
+
+    def test_moon001_dmm_mgstage_javlibrary_right_r18dev_javbus_wrong(self) -> None:
+        views = _views(
+            {
+                "dmm": yonaka(),
+                "r18dev:jp": lunatics(),
+                "mgstage": yonaka(),
+                "javlibrary": yonaka(),
+                "javbus": lunatics(),
+            }
+        )
+        # 站与站之间: dmm 与 r18dev 判为不同片, 整体只记存疑.
+        assert judge_sites(views).disputed
+        judgement = judge_sites(views, witness=_witness(minutes=147))
+        assert set(judgement.excluded) == {"r18dev", "javbus"}
+        assert judgement.main == ("dmm", "mgstage", "javlibrary")
+        assert judgement.disputed == {} and judgement.witness is not None
+        assert judgement.witness.decision is WitnessDecision.DURATION and not judgement.witness.needs_review
+
+    def test_moon004_mgstage_javbus_javdb_right_dmm_r18dev_wrong(self) -> None:
+        views = _views(
+            {
+                "dmm": lunatics(),
+                "r18dev:jp": lunatics(),
+                "mgstage": yonaka(),
+                "javbus": yonaka(),
+                "javdb": yonaka(),
+            }
+        )
+        judgement = judge_sites(views, witness=_witness(minutes=147))
+        assert set(judgement.excluded) == {"dmm", "r18dev"}
+        assert judgement.main == ("mgstage", "javbus", "javdb")
+        assert judgement.disputed == {}
+
+
 class TestManualUserView:
     """用户手改锁定的字段 (强度 USER) 是用户本人的判断: 与它判为不同片的站排除, 权威站也不例外."""
 

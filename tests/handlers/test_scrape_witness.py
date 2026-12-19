@@ -217,3 +217,120 @@ async def test_build_file_witness_ignores_the_nfo_next_to_the_file(
     assert witness is not None
     assert witness.view is None and witness.released == {}
     assert witness.file_duration is not None
+
+
+# ---- 放行记录 (没有旧 NFO: 文件片长 + 用户在审核页选「是网上那部」) ----
+
+
+async def _excluded_by_duration_with_review(repo: Repository, resource_store: ResourceStore, tmp_path: Path):
+    """文件 147 分、没有旧 NFO: dmm / r18dev (总集编 2317 分) 被文件片长排除. 另记一条身份待审 (站点是否换了片的核对要靠它重开). 返回 (media_id, review_id, data)."""
+    from amane.db.models import IdentityVerdict
+    from amane.handlers.identity import _SOURCE_CONFLICT
+
+    media_id = await _bound_file(repo, tmp_path, nfo=None)
+    data = _all_sites()
+    first = await _handler(repo, resource_store, data).handle(_by_number())
+    assert first.result is not None and {e.site for e in first.result.excluded_sources} == {"dmm", "r18dev"}
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    await repo.hold_identity(
+        media_id,
+        meta.id,
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="用户要确认 dmm / r18dev 是不是这部片",
+        file_duration=147 * 60,
+        difference_reasons=[_SOURCE_CONFLICT],
+        differences=[{"site": "dmm", "field": "runtime"}, {"site": "r18dev", "field": "runtime"}],
+    )
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.id is not None
+    return media_id, review.id, data
+
+
+async def _release(repo: Repository, review_id: int) -> None:
+    from amane.db.models import IdentityResolution
+
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    await repo.resolve_identity(review_id, IdentityResolution.ONLINE)
+    await repo.release_held_snapshots(meta.id, reason="用户选了是网上那部", include_excluded=True)
+
+
+@pytest.mark.asyncio
+async def test_action_online_makes_the_next_scrape_use_the_online_sites_and_survives_a_third_scrape(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """用户选「是网上那部」放行后, 即使文件片长对不上, 下一次刮削也用这些站; 第三次刮削放行记录仍有效."""
+    media_id, review_id, data = await _excluded_by_duration_with_review(repo, resource_store, tmp_path)
+    await _release(repo, review_id)
+
+    for _ in range(2):
+        again = await _handler(repo, resource_store, data).handle(_by_number())
+        assert again.result is not None
+        assert "dmm" not in {e.site for e in again.result.excluded_sources}
+        assert "r18dev" not in {e.site for e in again.result.excluded_sources}
+        after = await repo.get_metadata_by_number(NUMBER)
+        assert after is not None
+        mark = after.raw["dmm"]["_identity"]
+        assert mark["state"] == "released" and mark["dims"]
+    assert (await repo.get_identity_review_by_media(media_id)) is not None  # 待审记录还在 (已处理)
+
+
+@pytest.mark.asyncio
+async def test_released_mark_is_dropped_when_the_site_content_changed(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """放行后站点改版 (内容指纹变了): 记录不带过去, 下一次照常按文件片长核对 (又被排除)."""
+    _media_id, review_id, data = await _excluded_by_duration_with_review(repo, resource_store, tmp_path)
+    await _release(repo, review_id)
+    changed = {
+        site: with_extras(lunatics(runtime=2000, title=str(lunatics().title) + "【改版】"), site)
+        for site in ("dmm", "r18dev")
+    }
+    data = {**data, **changed}
+
+    again = await _handler(repo, resource_store, data).handle(_by_number())
+
+    assert again.result is not None and {"dmm", "r18dev"} <= set(again.result.released_invalid)
+    after = await repo.get_metadata_by_number(NUMBER)
+    assert after is not None and after.raw["dmm"]["_identity"]["state"] == "excluded"
+
+
+@pytest.mark.asyncio
+async def test_release_invalidated_by_a_different_film_reopens_the_review(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """放行后站点换成了另一部片 (比对维度冲突): 放行失效, 「是网上那部」的选择不再成立, 待审转回待确认."""
+    from amane.db.models import IdentityReviewStatus
+
+    media_id, review_id, data = await _excluded_by_duration_with_review(repo, resource_store, tmp_path)
+    await _release(repo, review_id)
+    other_film = {site: with_extras(yonaka(), site) for site in data}
+
+    again = await _handler(repo, resource_store, other_film).handle(_by_number())
+
+    assert again.result is not None and again.result.released_invalid
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_released_mark_of_the_main_entry_is_not_carried_to_a_variant_entry(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """同号的非主条目重刮时, 取 prior 要带 variant: 主条目 raw 里的放行标记不能搬过去."""
+    _media_id, review_id, data = await _excluded_by_duration_with_review(repo, resource_store, tmp_path)
+    await _release(repo, review_id)
+    await repo.upsert_metadata(NUMBER, variant="2023", title="拆出的条目", release="2023-07-14")
+
+    result = await _handler(repo, resource_store, data).handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, use_cache=set(), variant="2023")
+    )
+
+    assert result.success, result.error
+    other = await repo.get_metadata_by_number(NUMBER, "2023")
+    assert other is not None
+    assert not any(
+        isinstance(s, dict) and s.get("_identity", {}).get("state") == "released" for s in other.raw.values()
+    )
