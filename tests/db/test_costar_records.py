@@ -172,7 +172,12 @@ async def test_hand_edited_film_table_is_not_counter_evidence(repo: Repository) 
         repo, "2012-05-01", {"sougouwiki": span}, {"sougouwiki": {"films_oldest": "2009-01-01"}}
     )
     assert verdict != "unknown"
-    # 页面解析得完整 (films_complete) 也一样: 手录站不等于收齐了作品
+
+
+@pytest.mark.asyncio
+async def test_hand_edited_film_table_marked_complete_is_still_not_counter_evidence(repo: Repository) -> None:
+    """页面解析得完整 (films_complete) 也一样: 手录站不等于收齐了作品."""
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
     verdict = await _missing_film_verdict(
         repo, "2012-05-01", {"sougouwiki": span}, {"sougouwiki": {"films_oldest": "2009-01-01", "films_complete": True}}
     )
