@@ -180,3 +180,36 @@ def test_identity_marked_snapshots_are_not_unmask_or_tag_evidence() -> None:
     plain = {"title": "同じ片", "tags": ["美少女"]}
     assert field_sources_text({"dmm": marked, "javbus": plain}, MetadataField.TITLE, None) == {"javbus": "同じ片"}
     assert set(source_tags({"dmm": marked, "javbus": plain}, None)) == {"javbus"}
+
+
+class TestRuntimeClosestToFile:
+    """(12c) 几个站的片长都在容差内但不相同 (配信 127 分、DVD 130 分, 文件 126.6 分): 取与文件对上的那个商品的片长."""
+
+    @staticmethod
+    def _sites(dvd_first: bool) -> dict[str, MediaMetadata]:
+        base = yonaka()
+        dvd = with_extras(base.model_copy(update={"runtime": 130}), DMM)
+        digital = with_extras(base.model_copy(update={"runtime": 127}), R18)
+        return {DMM: dvd, R18: digital} if dvd_first else {R18: digital, DMM: dvd}
+
+    @pytest.mark.asyncio
+    async def test_runtime_follows_the_product_closest_to_the_file(self) -> None:
+        witness = _witness(minutes=126.6)
+        result = await aggregate(
+            SearchQuery(NUMBER, file_duration=file_duration(126.6)),
+            _crawlers(self._sites(True)),
+            _priority([DMM, R18]),
+            witness=witness,
+        )
+        assert result.metadata.runtime == 127
+        assert result.metadata.field_sources["runtime"] == R18
+
+    @pytest.mark.asyncio
+    async def test_runtime_keeps_source_order_when_the_gap_is_small(self) -> None:
+        result = await aggregate(
+            SearchQuery(NUMBER, file_duration=file_duration(128.4)),
+            _crawlers(self._sites(True)),
+            _priority([DMM, R18]),
+            witness=_witness(minutes=128.4),
+        )
+        assert result.metadata.runtime == 130  # 差 1.6 与 1.4 分: 不越过取值顺序

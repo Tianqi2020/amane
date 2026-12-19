@@ -81,13 +81,13 @@ def _payload(media_id: int | None = None, **kwargs: Any) -> ScrapePayload:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_without_siblings_only_weak_hint(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+async def test_without_siblings_no_hint(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
     site = FilmSite(2015, "唯一的片")
     media_id = await _video(repo, tmp_path, "a", 2009)
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert result.success
-    # (fork) 同号没有兄弟条目时旧 NFO 也出线索, 但标 weak: 只作旁证, 不决定选片、不丢弃来源结果.
-    assert [q.hint is not None and q.hint.weak for q in site.queries] == [True]
+    # (fork) 同号没有兄弟条目时没有线索: 旧 NFO 不是线索 (用户 12-19 定), 它的年份 / 演员 / 标题不进查询.
+    assert [q.hint for q in site.queries] == [None]
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
 
 
@@ -101,7 +101,8 @@ async def test_bound_sibling_is_scraped_with_hint(
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert result.success
     hint = site.queries[0].hint
-    assert hint == SearchHint(year=2009, actors=("甲",), title="旧 NFO 2009")
+    # 线索只来自条目自己 (variant 年份与已有值), 文件旁旧 NFO 的演员 / 标题不进线索.
+    assert hint == SearchHint(year=2009, title="拆出的条目")
     # 写在文件绑定的条目上, 主条目不动.
     assert (await repo.get_metadata_by_number(NUMBER, "2009")).title == "2009 年的片"  # type: ignore[union-attr]
     assert (await repo.get_metadata_by_number(NUMBER)).title == "主条目"  # type: ignore[union-attr]
@@ -138,11 +139,16 @@ async def test_no_site_result_and_no_nfo_still_fails(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_unbound_file_binds_sibling_by_nfo_year(
+async def test_unbound_file_binds_sibling_by_path_year_not_nfo_year(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    _main, other = await _siblings(repo)
-    media_id = await _video(repo, tmp_path, "a", 2009)
+    """按文件名 / 目录名里的年份归入兄弟条目; 旁边旧 NFO 的年份不算 (用户 12-19 定)."""
+    main, other = await _siblings(repo)
+    nfo_only = await _video(repo, tmp_path, "nfo-only", 2009)  # 只有 NFO 年份 (路径里没有)
+    await _handler(repo, resource_store, FilmSite(2015, "主条目的片")).handle(_payload(nfo_only))
+    media = await repo.get_media_file(nfo_only)
+    assert media is not None and media.metadata_id == main.id
+    media_id = await _video(repo, tmp_path, "a (2009)", None)
     result = await _handler(repo, resource_store, FilmSite(2009, "2009 年的片")).handle(_payload(media_id))
     assert result.success
     media = await repo.get_media_file(media_id)
@@ -288,7 +294,7 @@ async def test_nfo_without_year_falls_back_to_entry_release_year(
     site = FilmSite(2009, "2009 年的片")
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     hint = site.queries[0].hint
-    assert hint is not None and hint.year == 2015 and hint.studio == "S1"
+    assert hint is not None and hint.year == 2015 and hint.studio is None  # 旧 NFO 的片商不进线索
     saved = await repo.get_metadata_by_number(NUMBER)
     assert saved is not None and saved.title == "标题"  # 站点结果被丢, 改用旧 NFO
     assert set(saved.raw) == {"local_nfo"}

@@ -115,7 +115,7 @@ async def _probe(
             continue
         if page is None:
             continue
-        if query.hint is not None and not query.hint.weak and (reason := hint_conflict(page, query.hint)) is not None:
+        if query.hint is not None and (reason := hint_conflict(page, query.hint)) is not None:
             hooks.logger.info("edition page conflicts with hint, skipped", url=url, reason=reason)
             continue
         pages.append((url, page))

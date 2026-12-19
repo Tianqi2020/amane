@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..aggregate.product_pick import PickSettings
 from ..aggregate.stale import current_sources, needs_refetch_mark
 from ..config.manager import VideoInfoConfig
 from ..crawlers.editions import tight_runtime
@@ -122,7 +121,7 @@ def _snapshot_ok(
         verdict.get("verdict") in _DOUBTED_VERDICTS or verdict.get("duration_relation") in _OFF_DURATION
     ):
         return False
-    if hint is not None and not hint.weak:
+    if hint is not None:
         try:
             meta = MediaMetadata(**snap)
         except TypeError:
@@ -212,7 +211,6 @@ async def library_preferred_ids(
     bound: MediaFile | None = None,
     copy_seconds: float | None = None,
     video_info: VideoInfoConfig | None = None,
-    pick: PickSettings | None = None,
 ) -> dict[str, str]:
     """库里这部片 (同一条目) 已核实的 content_id: ``{站名: 编号或地址}``, 交给 ``SearchQuery.preferred_ids``.
 

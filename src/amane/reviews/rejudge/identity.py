@@ -40,7 +40,7 @@ from ...db.models import (
 from ...db.repo_types import _utcnow
 from ...db.repos.identity_reviews import IdentityReviewsRepoMixin, _recheck_passed, mgs_probe_fresh
 from ...handlers.conflict_rules import load_actor_identity
-from ...handlers.file_witness import build_file_witness, pick_settings_of
+from ...handlers.file_witness import build_file_witness
 from ...handlers.identity import site_part_of
 from ...parsing import (
     copy_groups,
@@ -261,7 +261,6 @@ class IdentityRejudger(RowRejudger):
             duration_percent=cfg.duration_tolerance_percent,
             duration_minutes=cfg.duration_tolerance_minutes,
             allow_disk=False,
-            pick=pick_settings_of(self._hot.scraping),
         )
         views = build_views(items)
         with actor_entity_scope(await self._views_identity(views, witness)):

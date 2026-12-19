@@ -94,7 +94,7 @@ from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
-from ..crawlers.same_number import current_undecided, undecided_scope
+from ..crawlers.same_number import current_undecided, path_years, undecided_scope
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
@@ -162,7 +162,6 @@ from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
-from ..organize.duplicates import NfoSummary, nfo_summary
 from ..organize.legacy_assets import find_legacy_assets
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
@@ -206,7 +205,6 @@ from .cover_review import check_covers
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import (
     build_file_witness,
-    pick_settings_of,
 )
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
@@ -733,7 +731,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 bound=bound,
                 copy_seconds=copy_seconds,
                 video_info=start_hot.video_info,
-                pick=pick_settings_of(start_hot.scraping),
             )
             if use_metadata_cache and db_data is not None and sb is None and not ambiguous
             else {}
@@ -770,7 +767,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 duration_minutes=start_hot.video_info.duration_tolerance_minutes,
                 tag_rules=[self._config.nfo.tags, NfoConfig().tags],
                 allow_disk=sb is None,  # 沙盒不读 NAS 上的旧 NFO 文件
-                pick=pick_settings_of(start_hot.scraping),
             )
         )
 
@@ -863,7 +859,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         snapshot_import: SnapshotImport | None = None
         try:
-            if hint is not None and not hint.weak and not result.raw and file is not None and not read_legacy_nfo:
+            if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
                 # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
                 result = await self._fallback_local_nfo(q, result, field_language, collector)
                 result.adopted_costars = list(adopted_costars)
@@ -919,13 +915,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 source_hashes = {}
                 sb.block("record_sources")
 
-        # 特典版: 文件比标称长, 有特典版的证据 (文件名 / 旧 NFO / 镜像里确有特典版), 而没有来源给出片长吻合的特典版商品 (商品已下架一类):
+        # 特典版: 文件比标称长, 有特典版的证据 (文件名 / 镜像里确有特典版; 旧 NFO 不算), 而没有来源给出片长吻合的特典版商品 (商品已下架一类):
         # 片长改写文件实测分钟数 (记来源 ``file_measured``), 不进「片长不符」待审; 只是更长、没有证据的照旧进待审.
         apply_unfound_special_edition(
             result,
             q,
             bound.path if bound is not None else q.file_path,
-            None,  # (fork, A1) 旧 NFO 的标题 / 商品链接不再当特典版证据
             payload.number,
         )
 
@@ -1797,8 +1792,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """同号有多个条目 (兄弟条目) 时定下刮哪一个, 以及要的是哪一部片; 否则 ``(payload.variant, None)``.
 
         条目的选取: 载荷指明的 variant (已不存在就失败, 不新建), 其次文件已绑定的同号条目, 没有文件时就是主条目,
-        其次文件旁旧 NFO 的年份与兄弟条目对得上者, 其次主条目; 主条目已不在而同号只剩一个条目时归到它, 剩多个时无从判断.
-        hint 取自文件旁的旧 NFO (年份 / 片商 / 演员 / 标题); 无法读取时取条目自己已有的值.
+        其次文件名 / 目录名里的年份与兄弟条目对得上者 (只有一个年份时), 其次主条目; 主条目已不在而同号只剩一个条目时归到它,
+        剩多个时无从判断. 旧 NFO 不是线索 (用户 12-19 定: 不能用来反查网上数据); hint 只取 variant 年份与条目自己已有的值.
         ``ambiguous`` 为真: 有兄弟条目却拿不出区分这一部片的线索, 调用方不能采用站点结果.
         """
         siblings = await self._repo.list_metadata_by_number(payload.number)
@@ -1809,21 +1804,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     f"{payload.number} 没有 variant 为 {payload.variant!r} 的条目 (可能已被删除或合并), 未新建条目"
                 )
         elif len(siblings) < 2:
-            return _Identified(
-                siblings[0].variant if siblings else "",
-                await self._weak_hint(file, siblings[0].variant if siblings else ""),
-                False,
-            )
+            return _Identified(siblings[0].variant if siblings else "", None, False)
         else:
             chosen = None
         if len(siblings) < 2:
-            return _Identified(payload.variant, await self._weak_hint(file, payload.variant), False)
-        summary = await self._legacy_summary(file) if file is not None else None
+            return _Identified(payload.variant, None, False)
         if chosen is None and file is not None and file.metadata_id is not None:
             chosen = next((m for m in siblings if m.id == file.metadata_id), None)
         if chosen is None:
             if file is not None:
-                chosen = match_sibling(await self._attachable(siblings), summary.year if summary is not None else None)
+                years = path_years(str(file.path))  # (fork) 文件本身的年份线索, 不读旧 NFO
+                chosen = match_sibling(await self._attachable(siblings), next(iter(years))) if len(years) == 1 else None
             if chosen is None:
                 chosen = next((m for m in siblings if m.variant == ""), None)
         if chosen is None:
@@ -1831,7 +1822,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 f"{payload.number} 的主条目已不存在, 同号还有 {len(siblings)} 个条目, 无法判断这是哪一部片, 需要指定年份"
             )
         variant = chosen.variant
-        hint = self._build_hint(summary, chosen, variant)
+        hint = self._build_hint(chosen, variant)
         current().info(
             "same number siblings",
             siblings=[m.variant for m in siblings],
@@ -1839,17 +1830,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             hint_year=hint.year if hint is not None else None,
         )
         return _Identified(variant, hint, hint is None or not can_distinguish(hint))
-
-    async def _weak_hint(self, file: MediaFile | None, variant: str) -> SearchHint | None:
-        """同号没有兄弟条目时, 文件旁的旧 NFO 也生成线索, 但标 ``weak``: 旧 NFO 不是可靠来源, 来源只能拿它给文件时长 / 路径线索作旁证
-        (同号在来源里有多部片时挑哪一部), 不能单独决定选哪一部, 也不能拿它去丢弃来源结果. 没有文件或没有旧 NFO 时没有."""
-        if file is None:
-            return None
-        summary = await self._legacy_summary(file)
-        if summary is None:
-            return None
-        hint = self._build_hint(summary, None, variant)
-        return dataclasses.replace(hint, weak=True) if hint is not None else None
 
     async def _attachable(self, siblings: Sequence[Metadata]) -> list[Metadata]:
         """新文件可以自动归入的兄弟条目: 没绑任何文件的非主条目, 在同号还有未结的重复审核时不算 (拆分只在用户于
@@ -1866,37 +1846,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         skipped = {m.id for m in empty}
         return [m for m in siblings if m.id not in skipped]
 
-    async def _legacy_summary(self, file: MediaFile) -> NfoSummary | None:
-        library = await self._repo.get_library(file.library_id)
-        return await asyncio.to_thread(nfo_summary, file, library.trailer_pattern if library is not None else None)
-
     @staticmethod
-    def _build_hint(summary: NfoSummary | None, chosen: Metadata | None, variant: str) -> SearchHint | None:
-        """年份依次取: variant 是四位年份时的 variant (用户分别录入时填的), 旧 NFO 的年份, 条目已有的发行年份;
-        片商 / 发行商 / 演员 / 标题只取旧 NFO 的, 没有旧 NFO 时取条目自己已有的值."""
+    def _build_hint(chosen: Metadata, variant: str) -> SearchHint | None:
+        """同号有兄弟条目时说明这次要的是哪一部片. 年份依次取: variant 是四位年份时的 variant (用户分别录入时填的),
+        条目已有的发行年份; 片商 / 发行商 / 演员 / 标题取条目自己已有的值. 旧 NFO 不进线索 (用户 12-19 定)."""
         year: int | None = int(variant) if variant.isdigit() and len(variant) == 4 else None
-        if year is None and summary is not None:
-            year = summary.year
-        if year is None and chosen is not None:
+        if year is None:
             year = year_of(chosen.release)
-        if summary is not None:
-            hint = SearchHint(
-                year=year,
-                studio=summary.studio,
-                publisher=summary.publisher,
-                actors=tuple(summary.actors),
-                title=summary.title,
-            )
-        elif chosen is not None:
-            hint = SearchHint(
-                year=year,
-                studio=chosen.studio,
-                publisher=chosen.publisher,
-                actors=tuple(chosen.actors),
-                title=chosen.title,
-            )
-        else:
-            hint = SearchHint(year=year)
+        hint = SearchHint(
+            year=year,
+            studio=chosen.studio,
+            publisher=chosen.publisher,
+            actors=tuple(chosen.actors),
+            title=chosen.title,
+        )
         return None if hint.is_empty else hint
 
     @staticmethod

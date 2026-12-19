@@ -24,7 +24,6 @@ from ..crawlers.models import FileDuration, MediaMetadata
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .actor_merge import ActorEntity, site_group
-from .product_pick import ProductClues
 from .reconcile import norm_text
 
 DATE_AGREE_DAYS = 60
@@ -919,8 +918,6 @@ class FileWitness:
     user_note: str = ""
     file_duration: FileDuration | None = None
     """文件 (多段取合计) 的实际时长与容差."""
-    clues: ProductClues | None = None
-    """同号撞片的选片线索 (文件所在目录名、阈值), 见 ``product_pick``."""
 
 
 def view_dims(view: SiteView) -> dict[str, Any]:

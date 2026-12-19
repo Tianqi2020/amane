@@ -159,10 +159,9 @@ def test_ten_019_near_and_discredited_with_both_sources_on_one_cid() -> None:
     assert _call(_BOTH, verdicts=verdicts, judgment=_judgment(witness_decision="discredited")) == {}
 
 
-def test_strong_hint_conflict_gives_no_preference_but_a_weak_hint_is_ignored() -> None:
+def test_hint_conflict_gives_no_preference() -> None:
     clashing = SearchHint(year=2008)
     assert _call(_BOTH, hint=clashing) == {}
-    assert _call(_BOTH, hint=SearchHint(year=2008, weak=True))
     assert _call(_BOTH, hint=SearchHint(year=2021))
 
 

@@ -104,19 +104,18 @@ def test_abf076_folder_named_after_the_series_decides() -> None:
     assert selection.key == "118abf076" and selection.basis == "path_clue"
 
 
-def test_abf083_folder_and_old_nfo_beat_a_misleading_duration() -> None:
-    """ABF-083: 文件 153.3 分是 MGS 加长版, 片长反而贴近 2015 年旧片 (150 分); 目录「絶対忠実秘書」与旧 NFO 的 2024 年都指向新片."""
+def test_abf083_duration_beats_a_folder_clue_that_points_elsewhere() -> None:
+    """ABF-083: 文件 153.3 分贴近 2015 年旧片 (150 分), 目录「絶对忠実秘書」指向 2024 年新片 (120 分): 线索与片长打架时以实测片长为准
+    (旧 NFO 不再有资格压过片长, 用户 12-19 定); 条目线索 (hint) 也不能把它翻过来."""
     old = _c("436abf00083", 150, "45061", 2015)
     new = _c("118abf083", 120, "40136", 2024, clue=True, hint=True)
-    assert select_by_evidence([old, new], _file(153.25596666666667)).key == "118abf083"
-    # 只有目录名、没有旧 NFO 印证: 两种证据打架, 未定 (不写入任何一部).
-    no_hint = _c("118abf083", 120, "40136", 2024, clue=True)
-    assert select_by_evidence([old, no_hint], _file(153.25596666666667)).ambiguous
+    selection = select_by_evidence([old, new], _file(153.25596666666667))
+    assert selection.key == "436abf00083" and not selection.ambiguous
 
 
-def test_abf084_extended_file_closest_and_old_nfo_agree() -> None:
+def test_abf084_extended_file_closest_and_entry_hint_agree() -> None:
     """ABF-084: 文件 155.8 分 (MGS 加长版) 对 2024 年通販 140 分 / 2015 年旧片 120 分, 都不在容差内;
-    最接近的那部又是旧 NFO (2024 年 PRESTIGE) 指向的, 选它. 没有旧 NFO 时未定."""
+    最接近的那部又是条目线索 (2024 年) 指向的, 选它. 没有条目线索时未定."""
     old = _c("436abf00084", 120, "45061", 2015)
     new = _c("118abf084", 140, "40136", 2024, hint=True)
     selection = select_by_evidence([old, new], _file(155.8))
@@ -252,11 +251,12 @@ def test_r18dev_abf076_picks_the_2024_prestige_row_by_folder_name() -> None:
     assert select_row_film(_ABF076, _file(149.53328333333332), None).ambiguous
 
 
-def test_r18dev_abf083_needs_folder_and_old_nfo_together() -> None:
+def test_r18dev_abf083_duration_wins_over_folder_clue() -> None:
     path = _LIB + "絶対忠実秘書\\ABF-083\\ABF-083.mp4"
-    hint = SearchHint(year=2024, studio="PRESTIGE", weak=True)
-    assert select_row_film(_ABF083, _file(153.25596666666667), hint, _NAMES_ABF, path).key == "118abf083|mono"
-    assert select_row_film(_ABF083, _file(153.25596666666667), None, _NAMES_ABF, path).ambiguous
+    nearest = min(_ABF083, key=lambda r: abs((r.get("runtime_mins") or 0) * 60 - 153.25596666666667 * 60))
+    for hint in (None, SearchHint(year=2024, studio="PRESTIGE")):
+        selection = select_row_film(_ABF083, _file(153.25596666666667), hint, _NAMES_ABF, path)
+        assert selection.key == f"{nearest['content_id']}|{nearest['service_code']}"
 
 
 def test_r18dev_sksk003_picks_the_142_minute_digital_row() -> None:
@@ -363,12 +363,12 @@ async def test_known_url_of_the_other_film_falls_back_to_search() -> None:
     assert meta is not None and meta.studio == "バミューダ"
 
 
-def test_folder_and_old_nfo_do_not_beat_the_duration_when_the_clued_film_is_far_off() -> None:
+def test_folder_clue_does_not_beat_the_duration_when_the_clued_film_is_far_off() -> None:
     """目录线索与旧 NFO 线索都来自旧 MDCx, 不是独立证据: 它们指向的那部片长与文件差得很远 (总集编对单体) 时, 不能压过片长."""
     near = _c("436abc00001", 150, "45061", 2015)
     far = _c("118abc001", 20, "40136", 2024, clue=True, hint=True)  # 20 分对 153 分: 差很远
     selection = select_by_evidence([near, far], _file(153.26))
-    assert selection.key is None and selection.ambiguous
+    assert selection.key == "436abc00001"
 
 
 def test_several_films_without_any_runtime_are_undecided_unless_the_folder_or_year_decides() -> None:

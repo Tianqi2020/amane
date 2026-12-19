@@ -1257,31 +1257,6 @@ class ScrapingConfig(SettingsModel):
         ),
     )
 
-    product_pick_runtime_margin_minutes: float = Field(  # (fork)
-        default=5.0,
-        ge=0,
-        le=120,
-        description=(
-            "同一个番号在旧 NFO 与网上是商品层面不同的两部片时 (同号撞片), 用文件实测片长选边: 文件片长离一边比离另一边近至少这么多分钟才算证据 "
-            "(两边的片长都落在片长核对容差内时靠它拉开差距)"
-        ),
-    )
-    product_pick_min_votes: int = Field(  # (fork)
-        default=2,
-        ge=1,
-        le=5,
-        description=(
-            "同号撞片选边至少要有几项独立证据 (文件片长、文件所在目录名与标题 / 片商吻合、独立站点组与旧 NFO 同片) 指向同一边、另一边没有证据, "
-            "才选它; 不够或互相矛盾的进冲突审核, 不混着取值"
-        ),
-    )
-    product_pick_folder_min_ratio: float = Field(  # (fork)
-        default=0.6,
-        ge=0.1,
-        le=1.0,
-        description="同号撞片选边时, 文件所在目录名 (去掉括号装饰) 的二字组有多大比例出现在一边的标题 / 片商文字里才算吻合",
-    )
-
     rescue_auto_retry: bool = Field(  # (fork)
         default=True,
         description=(

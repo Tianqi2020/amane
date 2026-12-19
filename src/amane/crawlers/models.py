@@ -20,16 +20,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class SearchHint:
-    """同号有多个条目 (兄弟条目) 时, 说明这次要的是哪一部片; 取自本文件旁的旧 NFO, 缺项为空."""
+    """同号有多个条目 (兄弟条目) 时, 说明这次要的是哪一部片; 取自这个条目自己的 variant 年份与已有值 (旧 NFO 不是线索), 缺项为空."""
 
     year: int | None = None
     studio: str | None = None
     publisher: str | None = None
     actors: tuple[str, ...] = ()
     title: str | None = None
-    weak: bool = False
-    """线索只来自旧 NFO、同号没有兄弟条目 (旧 NFO 不是可靠来源): 只能给别的依据 (文件时长 / 路径线索) 作旁证, 不单独决定选哪一部,
-    也不拿它去丢弃来源结果."""
 
     @property
     def is_empty(self) -> bool:

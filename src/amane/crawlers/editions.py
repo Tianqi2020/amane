@@ -86,8 +86,6 @@ class EditionBasis(StrEnum):
 
     FILE_DURATION = "file_duration"
     """文件实测片长与该商品标称片长吻合."""
-    LEGACY_NFO_CID = "legacy_nfo_cid"
-    """旧 NFO 里的商品编号带特典后缀."""
     FILENAME_MARKER = "filename_marker"
     """文件名里的特典标记."""
     MIRROR_SIBLING = "mirror_sibling"

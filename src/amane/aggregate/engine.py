@@ -1628,13 +1628,39 @@ def _stale_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fetch
     return [n for n in nodes if n.cache_key not in stale] + [n for n in nodes if n.cache_key in stale]
 
 
+#: 几个与文件吻合的片长里, 离文件最近的那个领先这么多分钟以上才越过取值顺序在前的 (差在这以内的不改顺序).
+RUNTIME_CLOSER_MARGIN_MINUTES = 1.0
+
+
 def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
-    """片长按取值顺序取**第一个与文件吻合**的值 (A5): 吻合的站在前, 其余照原顺序 (降级的最后); 文件时长未知时就是原顺序."""
+    """片长按取值顺序取**第一个与文件吻合**的值 (A5): 吻合的站在前, 其余照原顺序 (降级的最后); 文件时长未知时就是原顺序.
+
+    (fork, 12c) 吻合的站里片长不止一种 (配信 127 分与 DVD 130 分, 文件 126.6 分都在容差内) 时, 取与文件对上的那个商品的片长:
+    离文件最近、且比取值顺序在前的近 ``RUNTIME_CLOSER_MARGIN_MINUTES`` 分钟以上的那个站排到最前, 其余顺序不变."""
     ordered = _demoted_last(nodes, state)
     if not state.duration:
         return ordered
     matched = [n for n in ordered if state.duration.get(n.site) is DurationRelation.MATCH]
-    return matched + [n for n in ordered if n not in matched]
+    rest = [n for n in ordered if n not in matched]
+    fd = state.witness.file_duration if state.witness is not None else None
+    if fd is not None and len(matched) > 1:
+        gaps: dict[str, float] = {}
+        for node in matched:
+            data = state.usable.get(node.cache_key)
+            if data is not None and data.runtime:
+                gaps[node.cache_key] = abs(data.runtime * 60 - fd.seconds) / 60
+        if len(gaps) > 1:
+            first = next((n for n in matched if n.cache_key in gaps), None)
+            best = min(matched, key=lambda n: gaps.get(n.cache_key, float("inf")))
+            if first is not None and gaps[first.cache_key] - gaps[best.cache_key] > RUNTIME_CLOSER_MARGIN_MINUTES:
+                current().info(
+                    "runtime taken from the product closest to the file",
+                    site=best.site,
+                    gap_minutes=round(gaps[best.cache_key], 1),
+                    over=first.site,
+                )
+                matched = [best, *(n for n in matched if n is not best)]
+    return matched + rest
 
 
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:
@@ -2459,11 +2485,11 @@ def _decode_short_fields(meta: MediaMetadata) -> None:
 
 
 def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery, *, fetched: bool = False) -> bool:
-    """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 来源本身就是 hint 的出处, 不过滤.
+    """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 站点的结果不过滤.
 
     ``fetched``: 这是刚请求到的结果 (不是库里的旧快照). 库里已核实的商品只在这时压过年份线索; 复用旧快照的几条路径照常按线索标旧."""
     hint = query.hint
-    if hint is None or hint.weak or site == SiteName.LOCAL_NFO:  # 旧 NFO 单独来的线索不能用来丢弃来源结果
+    if hint is None or site == SiteName.LOCAL_NFO:  # 旧 NFO 站点的结果不拿线索丢弃
         return False
     reason = hint_conflict(meta, hint)
     if reason is None:

@@ -1601,18 +1601,6 @@
       "placeholder_auto": {
         "label": "占位图自动规则",
         "description": "自动按数据校准图源大小、小图先和同片别站封面比对、同一网址被多个番号共用判占位; 裁决留痕并可按规则撤销。关闭后只留待审清单"
-      },
-      "product_pick_runtime_margin_minutes": {
-        "label": "同号撞片: 片长差距阈值 (分钟)",
-        "description": "同一番号对应两部不同的片时, 文件实测片长更接近其中一部并领先这么多分钟, 才把片长当作选片证据"
-      },
-      "product_pick_min_votes": {
-        "label": "同号撞片: 最少证据条数",
-        "description": "选定一部片所需的独立证据 (片长、目录名、独立站点组) 最少条数, 且另一边为 0"
-      },
-      "product_pick_folder_min_ratio": {
-        "label": "同号撞片: 目录名吻合比例",
-        "description": "文件所在目录名与某部片的标题 / 片商文字重合的比例达到它才算目录名证据"
       }
     },
     "media_server": {

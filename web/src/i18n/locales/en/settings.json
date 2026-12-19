@@ -1601,18 +1601,6 @@
       "placeholder_auto": {
         "label": "Automatic placeholder rules",
         "description": "Calibrate image-host sizes from data, compare small images with other sites' covers, and treat a URL shared by several numbers as a placeholder; verdicts are recorded and can be undone per rule. Off leaves everything in the review list"
-      },
-      "product_pick_runtime_margin_minutes": {
-        "label": "Duplicate number: runtime margin (minutes)",
-        "description": "When one number maps to two different releases, the measured file runtime counts as evidence only if it is closer to one of them by at least this many minutes"
-      },
-      "product_pick_min_votes": {
-        "label": "Duplicate number: minimum evidence",
-        "description": "Independent pieces of evidence (runtime, folder name, independent site groups) needed to pick one release, with none for the other"
-      },
-      "product_pick_folder_min_ratio": {
-        "label": "Duplicate number: folder-name match ratio",
-        "description": "The folder name counts as evidence only if this fraction of it matches one release's title / studio text"
       }
     },
     "media_server": {

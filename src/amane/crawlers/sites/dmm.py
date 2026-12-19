@@ -453,8 +453,7 @@ class DmmCrawler(Crawler):
         if pinned is not None:
             urls = [pinned, *(u for u in urls if u != pinned)]
             urls = self._only_pinned_family(pinned, urls, query.number, exact_ids)
-        # 旧 NFO 单独来的线索 (``weak``) 不决定选哪一页, 只在按文件时长挑页时作旁证.
-        strong_hint = query.hint if query.hint is not None and not query.hint.weak and pinned is None else None
+        strong_hint = query.hint if query.hint is not None and pinned is None else None
         picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
         if picked is not None:
             # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
@@ -598,7 +597,7 @@ class DmmCrawler(Crawler):
             )
             return None
         skipped = []
-        if query.hint is not None and not query.hint.weak and len(urls) > 1:
+        if query.hint is not None and len(urls) > 1:
             skipped.append("hint_pick")
         if query.file_duration is not None and len(urls) > 1:
             skipped.append("duration_pick")
@@ -643,11 +642,7 @@ class DmmCrawler(Crawler):
             partner_url, partner, derived = found
         if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
             return None
-        if (
-            query.hint is not None
-            and not query.hint.weak
-            and (reason := hint_conflict(partner, query.hint)) is not None
-        ):
+        if query.hint is not None and (reason := hint_conflict(partner, query.hint)) is not None:
             # 同号有兄弟条目: 实体页是另一部片时不采用 (它的发行日与封面会混进这一部).
             self.logger.info("mono page conflicts with hint, ignored", url=partner_url, reason=reason)
             return None
@@ -752,7 +747,7 @@ class DmmCrawler(Crawler):
         ``_FAMILY_PROBE_LIMIT`` 个家族), 里按证据挑与文件吻合的那部; 第二项是与选中者是同一部片的商品家族 (选中者自己的家族在内).
 
         规则见 ``crawlers.same_number.select_by_evidence``: 片长在容差内只有一部就选它; 有多部不同的片时看片长是否分得开、
-        文件路径线索、旧 NFO 线索 (只作旁证, 须与片长互相印证); 都挑不出返回未定. 没有任何一部吻合 (或都抓不到) 返回空选择, 调用方照原排序.
+        文件路径线索、条目线索 (只作旁证, 须与片长互相印证); 都挑不出返回未定. 没有任何一部吻合 (或都抓不到) 返回空选择, 调用方照原排序.
         分割版 / 特别版 cid (同号、数字后带字母后缀的商品, 如 ``1sdde00733v``) 也是候选, 排在后面 (与 ``_selection_key`` 同口径: 带后缀的
         不算「番号完全相等」, 但不被排除); 抓到的页复用 ``cache``.
         """

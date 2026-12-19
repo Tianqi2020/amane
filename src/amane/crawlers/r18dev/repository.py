@@ -214,7 +214,7 @@ def select_row_film(
     """同号各行 (配信 / 通販) 按文件时长等证据挑出这次要的那一部片 (键 ``content_id|service``), 见 ``select_by_evidence``.
 
     ``clue_names`` 是各行 (键同上) 在镜像里登记的片商 / 厂牌 / 系列名 (日文与英文) 与女优名, 与文件名 / 目录名对得上才算路径线索 (ABF-076 的
-    目录「全裸と日常」是 2024 年プレステージ那部的系列名). 旧 NFO 线索只用年份 (镜像里的片商是 id, 与旧 NFO 的名字对不上) 作旁证."""
+    目录「全裸と日常」是 2024 年プレステージ那部的系列名). 条目线索 (variant 年份) 只作旁证."""
     cands = _row_candidates(rows, hint, clue_names, file_path)
     if not any(is_distinct(a, b) for i, a in enumerate(cands) for b in cands[i + 1 :]):
         return Selection()  # 同号只有一部片: 没有可挑的
@@ -384,7 +384,7 @@ class R18Repository:
         (特典版、分割版, 或带店铺前缀而 ``find_video_rows`` 找不到的配信行); 没有结论时保持原来的主行.
 
         同号有多部不同的片 (片商不同或年份相差一年以上) 且片长都在容差内时, 先按证据挑片 (``same_number.select_by_evidence``:
-        片长分得开就选, 旧 NFO 线索 ``hint`` 只在与片长互相印证时才算数); 挑不出返回 None (这一来源这次不供值), 不再默认取最早发行的那部.
+        片长分得开就选, 条目线索 ``hint`` 只在与片长互相印证时才算数); 挑不出返回 None (这一来源这次不供值), 不再默认取最早发行的那部.
 
         (fork) ``preferred_cid`` 是库里这部片已核实的 content_id (``SearchQuery.preferred_ids``): 同号候选行里有它就直接选它
         (先于年份线索与片长挑片), 之后照常按片长重选版本; 候选里没有时回落到上面的选法, 只记一条 debug."""
