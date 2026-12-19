@@ -9,9 +9,12 @@ import pytest
 from amane.crawlers.http import HttpClient
 from amane.crawlers.sites.dmm import DmmCrawler
 from amane.crawlers.sites.dmm_api import SERIES_PAGE_SIZE
+from amane.crawlers.sites.dmm_mono_series import MONO_SERIES_MAX_PAGES, MONO_SERIES_PAGE_SIZE
 from amane.net.errors import FailureReason, SourceError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "dmm_series_works.json"
+MONO_FIXTURES = Path(__file__).parent / "fixtures" / "dmm"
+MONO_SERIES_URL = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=series/id=4600001/"
 
 
 def _crawler(*responses: object) -> tuple[DmmCrawler, AsyncMock]:
@@ -125,3 +128,119 @@ async def test_digital_scrape_records_series_id() -> None:
     assert with_series is not None and without_series is not None
     assert (with_series.series, with_series.series_id) == ("系列名", "4592516")
     assert (without_series.series, without_series.series_id) == (None, None)
+
+
+# --- (fork) 通販柜台的系列 ---
+
+
+def _html_crawler(*responses: str | Exception) -> tuple[DmmCrawler, AsyncMock]:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.side_effect = list(responses)
+    return DmmCrawler(client), client
+
+
+def _mono_page(first: int, count: int, total: int | None) -> str:
+    header = "" if total is None else f'<div class="list-boxcaptside list-boxpagenation"><p>{total}タイトル中</p></div>'
+    rows = "".join(
+        f'<li><p class="tmb"><a href="https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=abc{i:03d}/">'
+        f'<span class="txt">T{i}</span></a></p></li>'
+        for i in range(first, first + count)
+    )
+    return f'<html><body>{header}<ul id="list">{rows}</ul></body></html>'
+
+
+@pytest.mark.asyncio
+async def test_mono_series_works_maps_list_page() -> None:
+    """一览页的商品换成番号; 同号的 DVD 行排在蓝光 / 按需刻录行前, 标题去掉格式尾注, 截断的演员名不收."""
+    crawler, client = _html_crawler((MONO_FIXTURES / "mono_series_list.html").read_text(encoding="utf-8"))
+    works = await crawler.mono_series_works("4600001")
+
+    assert [(w.number, w.content_id) for w in works] == [
+        ("ABC-001", "abc001"),
+        ("ABC-001", "abc001bod"),
+        ("XYZ-012", "h_0066xyz012dod"),
+    ]
+    assert [w.title for w in works] == ["作品一 演员甲", "作品一 演员甲", "作品二"]
+    assert works[0].cover_url == "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001ps.jpg"
+    assert [w.actors for w in works] == [["演员甲"], ["演员甲"], ["演员乙"]]
+    # 一览页不给发售日与剧照.
+    assert {(w.release, len(w.still_sets)) for w in works} == {(None, 0)}
+    client.get_html.assert_awaited_once_with(MONO_SERIES_URL, cookies={"age_check_done": "1"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pages", "expected_works", "expected_calls"),
+    [
+        pytest.param(
+            [(1, MONO_SERIES_PAGE_SIZE, 125), (121, 5, 125)], MONO_SERIES_PAGE_SIZE + 5, 2, id="last-page-short"
+        ),
+        pytest.param([(1, MONO_SERIES_PAGE_SIZE, MONO_SERIES_PAGE_SIZE)], MONO_SERIES_PAGE_SIZE, 1, id="total-reached"),
+        pytest.param(
+            [(1, MONO_SERIES_PAGE_SIZE, None), (1, 0, None)], MONO_SERIES_PAGE_SIZE, 2, id="no-total-stops-on-empty"
+        ),
+        pytest.param([(1, 0, 0)], 0, 1, id="empty-series"),
+        pytest.param(
+            [(1, MONO_SERIES_PAGE_SIZE, None)] * MONO_SERIES_MAX_PAGES,
+            MONO_SERIES_PAGE_SIZE * MONO_SERIES_MAX_PAGES,
+            MONO_SERIES_MAX_PAGES,
+            id="page-cap",
+        ),
+    ],
+)
+async def test_mono_series_works_pages(
+    pages: list[tuple[int, int, int | None]], expected_works: int, expected_calls: int
+) -> None:
+    crawler, client = _html_crawler(*(_mono_page(*page) for page in pages))
+    works = await crawler.mono_series_works("4600001")
+
+    assert len(works) == expected_works
+    urls = [call.args[0] for call in client.get_html.await_args_list]
+    assert len(urls) == expected_calls
+    assert urls[1:] == [f"{MONO_SERIES_URL}page={n}/" for n in range(2, expected_calls + 1)]
+
+
+@pytest.mark.asyncio
+async def test_mono_series_works_request_failure_raises() -> None:
+    """请求失败要抛错, 不能当成「系列没有作品」."""
+    crawler, _ = _html_crawler(SourceError(FailureReason.NETWORK, detail="连不上"))
+    with pytest.raises(SourceError) as exc:
+        await crawler.mono_series_works("4600001")
+    assert exc.value.reason is FailureReason.NETWORK
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        pytest.param(
+            (MONO_FIXTURES / "mono_detail_series.html").read_text(encoding="utf-8"), ("4600001", "系列甲"), id="table"
+        ),
+        pytest.param(
+            '<div id="single-column"><dl><dt>シリーズ</dt><dd><span class="content-detail__text">'
+            '<a href="/monthly/premium/-/list/=/article=series/id=42/">新版系列</a></span></dd></dl></div>',
+            ("42", "新版系列"),
+            id="dl-layout",
+        ),
+        pytest.param(
+            "<table><tr><td>シリーズ：</td><td>----</td></tr></table>"
+            '<a href="https://www.dmm.co.jp/mono/dvd/-/series/=/sort=ranking/">シリーズ一覧</a>',
+            None,
+            id="no-series",
+        ),
+        pytest.param(SourceError(FailureReason.NOT_FOUND, http_status=404), None, id="not-found"),
+    ],
+)
+async def test_mono_series_of(response: str | Exception, expected: tuple[str, str] | None) -> None:
+    crawler, client = _html_crawler(response)
+    found = await crawler.mono_series_of("abc001")
+    assert (None if found is None else (found.id, found.name)) == expected
+    assert client.get_html.await_args.args[0] == "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=abc001/"
+
+
+@pytest.mark.asyncio
+async def test_mono_series_of_other_failures_raise() -> None:
+    crawler, _ = _html_crawler(SourceError(FailureReason.TIMEOUT, detail="超时"))
+    with pytest.raises(SourceError) as exc:
+        await crawler.mono_series_of("abc001")
+    assert exc.value.reason is FailureReason.TIMEOUT

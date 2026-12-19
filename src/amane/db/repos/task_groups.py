@@ -40,7 +40,6 @@ from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .rescue_failures import rescue_failed_clause  # (fork)
 from .tasks import (
     _ids_with_external_descendants,
-    done_backfill_clause,
     last_backfill_started_at,
     retained_scrapes,
     translation_failed_clause,
@@ -162,11 +161,11 @@ class GroupClearOutcome:
     kept_status: int = 0
     """状态不可清而留下的任务: 排队 / 运行中, 以及 (未勾含失败时) 失败的."""
     kept_retained: int = 0
-    """本可清除、但属于刮削类 (``RETAINED_TASK_TYPES``) 且补全来源库还没成功做过而留下的任务."""
+    """本可清除、但属于来源库启用前的刮削类记录 (``RETAINED_TASK_TYPES``, 见 ``retained_scrapes``) 且补全来源库还没成功做过而留下的任务."""
     kept_translation_failed: int = 0
     """(fork) 本可清除、但简介 / 标签译文失败 (影片仍是原文, ``translation_failed_clause``) 而留下的刮削任务: 失败记录只在任务结果里,
     清掉后补译入口 (任务页「翻译失败」筛选) 就看不见了. 同一影片之后补译成功 / 重刮后它就不再算失败, 下次清除照常清掉.
-    补全来源库还没做过、刮削类任务整体保留时 (``kept_retained``) 不重复计."""
+    已按刮削类记录保留 (``kept_retained``) 的不重复计."""
     remaining: int = 0
     """清完后组里还剩的任务数; 0 才删组行."""
 
@@ -522,11 +521,14 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 stmt = stmt.where(col(TaskGroup.id).in_(list(group_ids)))
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
 
-    async def clear_group_tasks(self, group_id: int, *, include_failed: bool = False) -> GroupClearOutcome:
+    async def clear_group_tasks(
+        self, group_id: int, *, include_failed: bool = False, live_since: datetime | None = None
+    ) -> GroupClearOutcome:
         """清掉组内已完成的任务, 绝不删排队 / 运行中的任务.
 
         可清: DONE, 用户取消的 (FAILED + ``TASK_CANCEL_ERROR``), 以及已重试且克隆任务已 DONE 的失败任务 (fork); ``include_failed`` 时加其余 FAILED.
         有集合外后裔的行 (Q38 的后裔保护) 跳过并留下. 组里剩下的任务原样保留, 组空了由调用方删组行.
+        ``live_since`` 是来源库开始实时记录刮削的时刻, 判断哪些刮削记录还要留给回填 (``retained_scrapes``).
 
         大组分两步: 先在一个写事务里算出可删集合与受保护集合 (只读, 不删), 再按 ``CLEAR_BATCH`` 条一批删,
         每批各自一个写事务并重新核对状态 (删除语句仍带状态条件), 长时间的清除不会一直占着写锁.
@@ -546,15 +548,14 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             status_where = or_(clearable, and_(failed_clause, or_(_cancel_error_clause(), retried_done)))
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            # 刮削类任务的记录在「补全来源库」还没成功做过时保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.
-            # DONE 的回填任务本身是「做过了」的依据, 批量清除一律不删 (落在 kept_status).
+            # 来源库启用前、还没补进来源库的刮削类任务记录保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.
             retained_types = list(RETAINED_TASK_TYPES)
             retained_where = (
-                retained_scrapes(retained_types, await last_backfill_started_at(session)) if retained_types else None
+                retained_scrapes(retained_types, await last_backfill_started_at(session), live_since)
+                if retained_types
+                else None
             )
-            candidates_where = and_(
-                status_where, not_(done_backfill_clause()), not_(translation_failed_clause())
-            )  # (fork)
+            candidates_where = and_(status_where, not_(translation_failed_clause()))  # (fork)
             if retained_where is not None:
                 candidates_where = and_(candidates_where, not_(retained_where))
             group = await session.get(TaskGroup, group_id)

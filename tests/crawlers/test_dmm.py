@@ -308,6 +308,29 @@ async def test_fetch_merges_digital_and_mono() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("digital_series", "expected"),
+    [
+        # 配信页没挂系列: 系列名与系列 ID 一起取通販页的.
+        (None, ("NTR性癖を植えつけられる！", "4600832")),
+        # 配信页挂了系列: 两项都以配信页为准, 不拿通販页的 ID 配配信页的名.
+        ({"id": "1", "name": "配信系列"}, ("配信系列", "1")),
+    ],
+    ids=["mono_series", "digital_series"],
+)
+async def test_fetch_merge_keeps_series_id_with_its_name(
+    digital_series: dict[str, str] | None, expected: tuple[str, str]
+) -> None:
+    content = dict(_DIGITAL_RESPONSE["data"]["ppvContent"])
+    if digital_series is not None:
+        content["series"] = digital_series
+    client = _dmm_client((_DIGITAL_URL, _MONO_URL), mono_html=_mono_html(), digital={"data": {"ppvContent": content}})
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331"))
+    assert meta is not None
+    assert (meta.series, meta.series_id) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "mono_html",
     [RequestError("u", "boom"), ""],
     ids=["mono_request_error", "mono_empty_page"],

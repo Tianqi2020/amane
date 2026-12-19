@@ -780,3 +780,35 @@ async def test_movie_actor_credits_merges_sites_with_and_without_metadata_id(sto
     await store.record_observations(**kinds, metadata_id=99, observations=[_obs(key="dmm", actors=[{"name": "别片"}])])
     credits = await store.movie_actor_credits({5: "AAA-003"})
     assert credits == {5: {"javdb": (("甲", None),), "javbus": (("乙", None),)}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("writes", "expect"),
+    [
+        ([], None),  # 空库
+        ([("snapshot", "backfill")], None),  # 只有回填写的行, 不算实时记录
+        ([("attempt", "scrape")], "attempt"),  # 只有失败尝试也算启用
+        ([("snapshot", "scrape")], "snapshot"),
+        ([("snapshot", "backfill"), ("attempt", "scrape"), ("snapshot", "scrape")], "attempt"),  # 取两表里最早的
+    ],
+)
+async def test_live_since_is_the_first_scrape_write(stores, writes: list[tuple[str, str]], expect: str | None) -> None:
+    store, _ = stores
+    stamps: dict[str, datetime] = {}
+    for i, (kind, source) in enumerate(writes):
+        if kind == "snapshot":
+            await _record(store, [_obs(f"site{i}")], source=source)
+        else:
+            await _record(store, attempts=[FetchAttempt(f"site{i}", "miss", NOW)], source=source)
+        table = "snapshots" if kind == "snapshot" else "fetch_attempts"
+        row = (await _all(store, table))[-1]
+        stamps.setdefault(kind, datetime.fromisoformat(row["created_at"]))
+    got = await store.live_since()
+    assert got == (stamps[expect] if expect else None)
+
+
+@pytest.mark.asyncio
+async def test_live_since_is_none_when_the_store_cannot_open(tmp_path: Path) -> None:
+    (tmp_path / SOURCES_DB_NAME).write_bytes(b"not a sqlite file")
+    assert await SourcesStore(tmp_path / SOURCES_DB_NAME).live_since() is None

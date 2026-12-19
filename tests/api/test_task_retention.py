@@ -1,15 +1,26 @@
-"""批量清除任务时暂时保留刮削类任务记录 (迁移要用它的各站 outcomes 补抓取时间); 单条删除不受影响."""
+"""批量清除任务时暂时保留来源库启用前的刮削类任务记录 (回填要用它的各站 outcomes 补抓取时间); 单条删除不受影响.
 
+没设置来源库 (``sources_runtime`` 为空) 的用例按「全部早于来源库启用」算; ``live_sources`` 的用例有一条实时刮削记录.
+"""
+
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import update
 from sqlmodel import col
 
+from amane.aggregate.models import SiteObservation
 from amane.db.models import RETAINED_TASK_NOTE, Task, TaskGroupKind, TaskStatus, TaskType
+from amane.sources import SOURCES_DB_NAME, SourcesStore
+from amane.sources import runtime as sources_runtime
 from tests.helpers import finish_task
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -160,24 +171,23 @@ async def _backfill(repo: Repository, status: str) -> int:
     return task.id
 
 
-async def test_batch_delete_clears_scrape_after_backfill_done_and_keeps_backfill(
+async def test_batch_delete_clears_scrape_and_backfill_after_backfill_done(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
     scrape = await _finished(repo, TaskType.SCRAPE)
     actor = await _finished(repo, TaskType.ACTOR_SCRAPE)
     other = await _finished(repo, TaskType.CLEANUP)
     backfill = await _backfill(repo, "done")
+    later = await _finished(repo, TaskType.SCRAPE)  # 回填之后才完成的也清: 它已实时写进来源库
 
     res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
 
-    assert res["affected"] == 3
+    assert res["affected"] == 5
     assert res["skipped_retained"] == 0
-    assert res["skipped_status"] == 1  # DONE 的回填记录本身留下, 算状态不可清一类
-    assert res["skipped"] == 1
+    assert res["skipped"] == 0
     assert res["note"] is None
-    for tid in (scrape, actor, other):
+    for tid in (scrape, actor, other, backfill, later):
         assert await repo.get_task(tid) is None
-    assert await repo.get_task(backfill) is not None
 
 
 @pytest.mark.parametrize("status", ["failed", "running", "queued"])
@@ -207,14 +217,13 @@ async def test_group_clear_clears_scrape_after_backfill_done(
 
     res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
 
-    assert res["deleted_tasks"] == 2
+    assert res["deleted_tasks"] == 3
     assert res["skipped_retained"] == 0
-    assert res["skipped_status"] == 1  # DONE 的回填记录
+    assert res["skipped_status"] == 0
     assert res["note"] is None
-    assert await repo.get_task(scrape) is None
-    assert await repo.get_task(actor) is None
-    assert await repo.get_task(backfill_task.id) is not None
-    assert await repo.get_task_group(gid) is not None
+    for tid in (scrape, actor, backfill_task.id):
+        assert await repo.get_task(tid) is None
+    assert await repo.get_task_group(gid) is None  # 组清空, 组行也删
 
 
 async def test_group_clear_keeps_scrape_while_backfill_failed(
@@ -257,3 +266,92 @@ async def test_only_a_full_scope_backfill_advances_the_retention_cutoff(
     assert task.id is not None
     await finish_task(repo, task.id)
     assert (await repo.last_backfill_started_at() is not None) is advances
+
+
+# --- 来源库启用之后的刮削记录不保留 ---
+
+
+@pytest_asyncio.fixture
+async def live_sources(tmp_path: Path) -> AsyncGenerator[datetime]:
+    """有一条实时刮削快照的来源库; 产出它的启用时刻 (``live_since``)."""
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME)
+    observation = SiteObservation("dmm", {"number": "AAA-001", "title": "t"}, None, datetime.now(UTC), [])
+    await store.record_observations(subject_kind="movie", subject_key="AAA-001", observations=[observation], task_id=1)
+    live = await store.live_since()
+    assert live is not None
+    sources_runtime.set_store(store)
+    yield live
+    sources_runtime.set_store(None)
+    await store.close()
+
+
+async def _finished_at(repo: Repository, task_type: TaskType, started: datetime, group_id: int | None = None) -> int:
+    """完成的任务, 开始时间改成 ``started``."""
+    task_id = await _finished(repo, task_type, group_id)
+    async with repo._session() as session:
+        await session.exec(update(Task).where(col(Task.id) == task_id).values(started_at=started))
+        await session.commit()
+    return task_id
+
+
+@pytest.mark.parametrize("by_group", [False, True])
+async def test_only_scrapes_started_before_sources_went_live_are_kept(
+    client: AsyncClient, repo: Repository, stop_worker: None, live_sources: datetime, by_group: bool
+) -> None:
+    group = await repo.create_task_group(TaskGroupKind.SCAN, "p")
+    gid = group.id if by_group else None
+    before = live_sources - timedelta(hours=1)
+    after = live_sources + timedelta(hours=1)
+    kept = [
+        await _finished_at(repo, TaskType.SCRAPE, before, gid),
+        await _finished_at(repo, TaskType.ACTOR_SCRAPE, before, gid),
+    ]
+    cleared = [
+        await _finished_at(repo, TaskType.SCRAPE, after, gid),
+        await _finished_at(repo, TaskType.ACTOR_SCRAPE, after, gid),
+        await _finished_at(repo, TaskType.SCRAPE, live_sources, gid),  # 恰在启用时刻开始: 已实时记录
+    ]
+
+    if by_group:
+        res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
+        assert res["deleted_tasks"] == len(cleared)
+    else:
+        res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+        assert res["affected"] == len(cleared)
+    assert res["skipped_retained"] == len(kept)
+    assert res["note"] == RETAINED_TASK_NOTE
+    for tid in kept:
+        assert await repo.get_task(tid) is not None
+    for tid in cleared:
+        assert await repo.get_task(tid) is None
+
+
+async def test_backfill_done_clears_scrapes_from_before_sources_went_live(
+    client: AsyncClient, repo: Repository, stop_worker: None, live_sources: datetime
+) -> None:
+    old = await _finished_at(repo, TaskType.SCRAPE, live_sources - timedelta(days=3))
+    backfill = await _backfill(repo, "done")
+
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+
+    assert res["affected"] == 2
+    assert res["skipped_retained"] == 0
+    assert await repo.get_task(old) is None
+    assert await repo.get_task(backfill) is None
+
+
+async def test_deleting_backfill_record_keeps_pre_live_scrapes_again(
+    client: AsyncClient, repo: Repository, stop_worker: None, live_sources: datetime
+) -> None:
+    """只删回填记录 (按类型筛选) 后, 还在的启用前记录重新被保留 (保守, 再跑一次回填即可)."""
+    old = await _finished_at(repo, TaskType.SCRAPE, live_sources - timedelta(days=3))
+    await _backfill(repo, "done")
+    body = {"action": "delete", "status": ["done"], "type": ["sources_backfill"]}
+    first = (await client.post("tasks/batch", json=body)).json()
+    assert first["affected"] == 1
+
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+
+    assert res["affected"] == 0
+    assert res["skipped_retained"] == 1
+    assert await repo.get_task(old) is not None

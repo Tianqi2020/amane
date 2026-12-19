@@ -83,9 +83,7 @@ def _judge(
 
 def test_fka023_file_points_at_the_nfo_film_so_the_other_films_sites_are_excluded() -> None:
     """库里 (dmm 钉的 cid=fka023) 是 2008 年那部, 文件 130 分、旧 NFO 与 javdb 都是 2018 年那部: 选旧 NFO 一边, 对立站全部排除."""
-    j, _ = _judge(
-        _fka023_sites(), _fka023_nfo(), 130.2, r"\\nas\Emby\121_示例系列\(自定义)○粉奴隷\FKA-023\FKA-023.mp4"
-    )
+    j, _ = _judge(_fka023_sites(), _fka023_nfo(), 130.2, r"\\nas\Emby\121_示例系列\(自定义)○粉奴隷\FKA-023\FKA-023.mp4")
     assert j.witness is not None
     assert j.witness.decision is WitnessDecision.FILE
     assert not j.witness.nfo_foreign
