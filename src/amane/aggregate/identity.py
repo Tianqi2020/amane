@@ -885,6 +885,16 @@ def _judge_plain(
                 rest = [v for v in views if v.site not in losers]
                 inner = _judge_plain(rest, first_site, proven, file_duration)
                 inner.excluded = {**inner.excluded, **losers}
+                # 输掉的权威站就是错片组: 没有日期的站与它们一致、与主群冲突时同样排除
+                by_view = {v.site: v for v in views}
+                taken = {*inner.main, *inner.excluded, *inner.disputed, *inner.deferred}
+                inner.excluded.update(
+                    _wrong_group_exclusions(
+                        (v for v in rest if v.site not in taken),
+                        [by_view[s] for s in inner.main if s in by_view],
+                        [by_view[s] for s in losers],
+                    )
+                )
                 return inner
             # 分不出对错: 整批不定 (main 为空), 与旧版一样只给排在后面的站记存疑 (取值不受排列影响, 只是标记落在哪一站).
             disputed = {}
@@ -950,6 +960,20 @@ def _judge_plain(
         capped = _capped_disputes(
             [v for v in views if v.site not in excluded and v.site not in AUTHORITATIVE_SITES], main_views
         )
+        excluded.update(
+            _wrong_group_exclusions(
+                (
+                    v
+                    for v in views
+                    if v.site not in main_sites
+                    and v.site not in excluded
+                    and v.site not in disputed
+                    and v.site not in capped
+                ),
+                main_views,
+                [by_site[s] for s in excluded],
+            )
+        )
         deferred: dict[str, SiteExclusion] = {}
         if single_anchor:
             # 只有一组权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
@@ -962,13 +986,6 @@ def _judge_plain(
                     continue  # (fork) 片长都落在容差里分不出谁对时, 锚的片长明显更接近文件: 扎堆的站是另一部片, 照排 (BUG-023: 2008 年旧片 115~120 分对 130 分文件)
                 deferred[site] = dataclasses.replace(excluded.pop(site))
                 disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
-        excluded.update(
-            _wrong_group_exclusions(
-                (v for v in views if v.site not in main_sites and v.site not in excluded and v.site not in disputed),
-                main_views,
-                [by_site[s] for s in excluded],
-            )
-        )
         return Judgement(
             main=tuple(m.site for m in main_views),
             excluded=excluded,
@@ -1376,6 +1393,16 @@ def judge_sites(
     )
     if screen.excluded:
         judgement.excluded = {**judgement.excluded, **screen.excluded}
+        # 文件时长排掉的站也是错片组: 没有日期的站与它们一致、与主群冲突时同样排除 (站级核对时错片组可能只有这些站)
+        by_site = {v.site: v for v in views}
+        taken = {*judgement.main, *judgement.excluded, *judgement.disputed, *judgement.held, *judgement.demoted}
+        judgement.excluded.update(
+            _wrong_group_exclusions(
+                (v for v in views if v.site not in taken),
+                [by_site[s] for s in judgement.main if s in by_site],
+                [by_site[s] for s in screen.excluded],
+            )
+        )
         if judgement.witness is None or judgement.witness.decision is WitnessDecision.NONE:
             judgement.witness = WitnessReport(
                 WitnessDecision.DURATION,
