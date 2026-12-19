@@ -240,7 +240,8 @@ class TestDisputedSources:
     async def test_reopen_when_chain_head_is_the_excluded_site(self) -> None:
         """路由 [javdb 对, dmm 错], 第二段 official 对: 撤销后标量来自链首 javdb (title / series)."""
         data = _midv()
-        wrong_dmm = data[BUS]
+        # 错片的 dmm 没给系列 (给了的话官方来源的系列名优先于链首, 与本测试要核对的链首取值无关)
+        wrong_dmm = data[BUS].model_copy(update={"series": None})
         order = ["javdb", DMM, OFF]
         graph = build_graph(_priority(order), {})
         right = data[DMM].model_copy(update={"series": "正确系列"})
