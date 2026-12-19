@@ -133,3 +133,28 @@ async def test_one_site_id_alone_does_not_link_alias_holders(repo: Repository) -
         actor = await resolve_actor_by_name(session, "现艺名乙")
         await session.commit()
     assert actor is not None and actor.name == "现艺名乙"
+
+
+async def test_ambiguous_display_name_does_not_bridge_the_alias_holders(repo: Repository) -> None:
+    """展示名「れおな」同时是两个别人的别名: 它不把这几个互不相干的人连成一个 (仍是歧义); 只是一个实体的别名时照样连."""
+    async with repo._write_session() as session:
+        bare, a, b = Actor(name="れおな"), Actor(name="甲れおな"), Actor(name="乙れおな")
+        session.add_all([bare, a, b])
+        await session.flush()
+        assert a.id is not None and b.id is not None
+        session.add_all([ActorAlias(actor_id=i, name="れおな", position=0, match_key="れおな") for i in (a.id, b.id)])
+        await session.commit()
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["れおな"]))["れおな"]
+    assert ambiguous and ids == frozenset()
+
+
+async def test_display_name_that_is_one_entitys_alias_still_links(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        bare, a = Actor(name="れおな"), Actor(name="甲れおな")
+        session.add_all([bare, a])
+        await session.flush()
+        assert a.id is not None
+        session.add(ActorAlias(actor_id=a.id, name="れおな", position=0, match_key="れおな"))
+        await session.commit()
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["れおな"]))["れおな"]
+    assert not ambiguous and len(ids) == 2

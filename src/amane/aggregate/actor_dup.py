@@ -301,6 +301,21 @@ def birthday_conflict(a: str | None, b: str | None) -> bool:
     return not (a.startswith(b) or b.startswith(a))
 
 
+def _dmm_ids(item: ActorDupInput) -> frozenset[str]:
+    """实体的 DMM 女优编号 (影片署名里的 ``dmm``、wikipedia 快照的 ``fanza``、合并后的 ``fanza``): 同一个编号体系, 身份核对没通过的站不算."""
+    found: set[str] = set()
+    for site, key in ((DMM_GROUP, "dmm"), ("wikipedia", FANZA_KEY)):
+        if site in item.identity_failed_sites:
+            continue
+        if (value := normalize_id(key, (item.site_ids.get(site) or {}).get(key))) is not None:
+            found.add(value)
+    if "wikipedia" not in item.identity_failed_sites and (
+        value := normalize_id(FANZA_KEY, item.provider_ids.get(FANZA_KEY))
+    ):
+        found.add(value)
+    return frozenset(found)
+
+
 @dataclass
 class _Votes:
     """一个实体的票: 站点组 -> {键: 归一后的值}."""
@@ -366,6 +381,8 @@ class _Pair:
     """交叉署名: (番号, 站, 署名里的对方名字)."""
     cross_required: bool = False
     """是否核交叉署名 (``judge_actor_duplicates`` 给了 ``credits``)."""
+    dmm_same: bool = False
+    """两边的 DMM 女优编号相同 (用户 12-18: 最硬的依据): 强证据, 免交叉署名与短名限制; 别的站里只有 wikipedia (按名字搜出来、未经作品核对) 给的编号不同不算矛盾."""
     single_source_min: int = 0
     """单一信息源可用所需的交叉署名条数 (0 = 不启用, 沿用至少两个站点组); 见 ``single_source``."""
 
@@ -389,7 +406,7 @@ class _Pair:
         """站 id 的强证据条件 (不含交叉署名); 单一信息源见 ``single_source``."""
         if self.conflicts or self.short_name:
             return False
-        return (len(self.agree) >= STRONG_MIN_GROUPS and self.anchored) or self.single_source
+        return self.dmm_same or (len(self.agree) >= STRONG_MIN_GROUPS and self.anchored) or self.single_source
 
     @property
     def strong(self) -> bool:
@@ -459,6 +476,7 @@ def _compare(
     credits: FilmCredits | None = None,
     alias_holders: Mapping[str, set[int]] | None = None,
     single_source_min: int = 0,
+    dmm_shared: frozenset[str] = frozenset(),
 ) -> _Pair:
     pair = _Pair(x.id, y.id, single_source_min=single_source_min)
     weak_side = {x.id: _is_weak_side(x, y, alias_holders), y.id: _is_weak_side(y, x, alias_holders)}
@@ -498,7 +516,26 @@ def _compare(
             pair.conflicts.append(
                 f"{item.name} 下有 {len(ids)} 个 {site} 编号 ({'、'.join(ids)}): 疑似同名分人, 不自动合并"
             )
-    if pair.agree and not shared_films:
+    dx, dy = _dmm_ids(x), _dmm_ids(y)
+    if dx and dy:
+        if (dx & dy) - dmm_shared or (
+            dx & dy and pair.anchored
+        ):  # 三个以上实体共用的编号 (按名字搜 wikipedia 搜错页面时常见) 要有 minnano / javdb / theporndb 一致才用
+            pair.dmm_same = True
+            soft = [c for c in pair.conflicts if c.startswith("wikipedia 的")]
+            if soft:
+                pair.conflicts = [c for c in pair.conflicts if c not in soft]
+                pair.conflict_groups = [g for g in pair.conflict_groups if g != "wikipedia"]
+                pair.notes.append(
+                    "DMM 女优编号一致, wikipedia 站给的编号不同不算矛盾 (按名字搜出来的页面, 没有作品核对): "
+                    + "; ".join(soft)
+                )
+            pair.notes.append(f"DMM 女优编号一致 ({'、'.join(sorted(dx & dy))})")
+        elif not dx & dy:
+            pair.conflicts.append(f"DMM 女优编号不同 ({'、'.join(sorted(dx))} / {'、'.join(sorted(dy))})")
+            if DMM_GROUP not in pair.conflict_groups:
+                pair.conflict_groups.append(DMM_GROUP)
+    if pair.agree and not shared_films and not pair.dmm_same:
         weak = [n for n in (x.name, y.name) if is_weak_name(n)]
         if weak:
             pair.short_name.append(f"展示名 {'、'.join(weak)} 太短或不含汉字假名, 同名的人多, 没有共同作品佐证")
@@ -510,9 +547,9 @@ def _compare(
     if credits is not None:  # 要等 agree 算出来: 它决定哪些站的署名与站 id 同源
         pair.cross_required = True
         pair.cross = _cross_credits(x, y, credits, _excluded_groups(pair))
-        if pair.id_strong and not pair.cross and (not x.films or not y.films):
+        if pair.id_strong and not pair.cross and (not x.films or not y.films or pair.dmm_same):
             pair.cross_waived = True
-            pair.notes.append(NO_COMPARABLE_FILMS_NOTE)
+            pair.notes.append(NO_COMPARABLE_FILMS_NOTE if not pair.dmm_same else "DMM 女优编号一致, 免交叉署名")
     return pair
 
 
@@ -672,13 +709,28 @@ def judge_actor_duplicates(
                 if owner != a.id:
                     candidates.add((min(owner, a.id), max(owner, a.id)))
 
+    dmm_count: dict[str, int] = defaultdict(int)
+    for a in actors:
+        for value in _dmm_ids(a):
+            dmm_count[value] += 1
+    dmm_shared = frozenset(v for v, n in dmm_count.items() if n >= COLLECTIVE_MIN_SHARERS)
+    by_dmm: dict[str, list[int]] = defaultdict(list)
+    for a in actors:
+        for value in _dmm_ids(a):
+            if value not in dmm_shared:
+                by_dmm[value].append(a.id)
+    for sharers in by_dmm.values():
+        ordered = sorted(sharers)
+        candidates.update((p, q) for n, p in enumerate(ordered) for q in ordered[n + 1 :])
     alias_holders: dict[str, set[int]] = defaultdict(set)
     for a in actors:
         for k in _name_keys(a):
             alias_holders[k].add(a.id)
     pairs: dict[tuple[int, int], _Pair] = {}
     for p, q in sorted(candidates):
-        pair = _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders, single_source_min)
+        pair = _compare(
+            by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders, single_source_min, dmm_shared
+        )
         if not pair.agree and not pair.image_only and _alias_link(by_id[p], by_id[q]):
             pair.alias_only = True
             pair.notes.append("一边的展示名写在另一边的别名里, 没有站点 id 一致")
@@ -708,7 +760,17 @@ def judge_actor_duplicates(
         ordered = sorted(members)
         inner = {
             (p, q): pairs.get((p, q))
-            or _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders, single_source_min)
+            or _compare(
+                by_id[p],
+                by_id[q],
+                votes,
+                holders,
+                collective_keys,
+                credits,
+                alias_holders,
+                single_source_min,
+                dmm_shared,
+            )
             for n, p in enumerate(ordered)
             for q in ordered[n + 1 :]
         }
