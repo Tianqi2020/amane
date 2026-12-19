@@ -1,5 +1,7 @@
 """系列取值的闸 (用户 12-19 核实报告 #5): 官方来源有系列名只认官方; 明显不是系列名的值 (单字符 / 类型标签 / 整句片名) 不取."""
 
+import pytest
+
 from amane.aggregate.series_gate import build_series_gate, not_a_series_reason
 
 TITLES = ["彼女の姉と禁断の関係を結んだ夏休みの一週間"]
@@ -12,6 +14,29 @@ def test_obviously_not_a_series() -> None:
     assert "整句片名" in (not_a_series_reason(TITLES[0], titles=TITLES, tags=TAGS) or "")
     # 系列名包含了整个片名也不是系列名
     assert "整句片名" in (not_a_series_reason(f"{TITLES[0]}!", titles=TITLES, tags=TAGS) or "")
+
+
+@pytest.mark.parametrize(
+    ("value", "truncated"),
+    [
+        ("in…", True),  # WAAP 官网登记的系列名就是这一截
+        ("in...", True),
+        ("ＩＮ‥", True),
+        ("お姉…", True),
+        ("あの日の約束…", False),  # 去掉省略号后还有好几个字: 可能是真名
+        ("in", False),  # 没有省略号
+        ("…in", False),  # 省略号不在末尾
+    ],
+)
+def test_truncated_series_fragments(value: str, truncated: bool) -> None:
+    reason = not_a_series_reason(value, titles=TITLES, tags=TAGS)
+    assert (reason is not None and "截断" in reason) is truncated
+
+
+def test_truncated_official_series_lets_another_source_fill_in() -> None:
+    gate = build_series_gate([("waap", "in…"), ("javbus", "脅迫スイートルーム")], titles=TITLES, tags=TAGS)
+    assert "截断" in gate.rejected["waap"]
+    assert gate.allowed == {"javbus"}
 
 
 def test_real_series_names_pass_even_when_the_title_contains_them() -> None:
