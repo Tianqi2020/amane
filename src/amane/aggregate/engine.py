@@ -155,7 +155,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     provisional_rescue_fill,
 )
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
-from .reconcile import NFO_NEVER_FIELDS
+from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
 from .release_dates import DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
@@ -1861,6 +1861,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     )
     checked_rules, _dropped = drop_foreign_brand_rules(all_rules, r18_ids)
     makers = normalize_makers(fetched, state.maker_lexicon)  # (fork) 片商 / 发行商的「品牌/上级」复合写法按口径拆开
+    web_found = any(data is not None and key.split(":", 1)[0] != SiteName.LOCAL_NFO for key, data in fetched.items())
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
             if field == MetadataField.ACTORS:
@@ -1888,6 +1889,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 continue
             if field in NFO_NEVER_FIELDS and node.site == SiteName.LOCAL_NFO:
                 continue  # (fork) 系列不取旧 NFO: 网上没有就留空
+            if web_found and field in NFO_ONLINE_EMPTY_FIELDS and node.site == SiteName.LOCAL_NFO:
+                continue  # (fork) 网上有这部片时厂牌 / 导演不取旧 NFO: 页面上空着就是没有
             if series_gate is not None and cache_key in series_gate.rejected:
                 current().info(
                     "series candidate rejected",

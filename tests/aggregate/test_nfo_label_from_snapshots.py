@@ -1,13 +1,17 @@
 """(fork) 厂牌 / 片商 / 系列: 聚合结果里没有、但身份通过的站快照有值时取快照, 不取旧 NFO; avbase 允许补厂牌."""
 
+from collections import defaultdict
+
 import pytest
 
+from amane.aggregate import aggregate
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.reconcile import Verdict, reconcile
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.sites.avbase import AvbaseCrawler
-from amane.enums import MetadataField
+from amane.enums import MetadataField, SiteName
 from amane.handlers.legacy_nfo import NFO_SOURCE, fill_missing
+from tests.aggregate.test_engine import MockCrawler
 
 
 def test_avbase_may_rescue_the_label() -> None:
@@ -79,9 +83,6 @@ def test_evidence_fill_only_from_allowed_chain_sites() -> None:
 @pytest.mark.asyncio
 async def test_engine_lists_only_chain_sites_with_a_usable_value() -> None:
     """聚合结果的 evidence_fill_sites: 字段链上、值不是重制版系列名的站; 不在字段链 (黑名单剔除) 的站不列."""
-    from collections import defaultdict
-
-    from amane.aggregate import aggregate
 
     class _C:
         def __init__(self, meta: MediaMetadata) -> None:
@@ -100,3 +101,29 @@ async def test_engine_lists_only_chain_sites_with_a_usable_value() -> None:
     result = await aggregate(SearchQuery("X-1"), crawlers, priority)
     assert result.evidence_fill_sites["series"] == ["javdb"]
     assert result.evidence_fill_sites["studio"] == ["javdb"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dmm", "field", "expected"),
+    [
+        # 网上有这部片、页面上厂牌 / 导演空着: 字段链末位的旧 NFO 不补
+        (MediaMetadata(number="X-1", title="t"), "publisher", None),
+        (MediaMetadata(number="X-1", title="t"), "directors", []),
+        # 别的字段不受影响
+        (MediaMetadata(number="X-1", title="t"), "plot", "旧NFOの説明"),
+        # 网上没有这部片: 旧 NFO 单站兜底
+        (None, "publisher", "旧NFOのレーベル"),
+        (None, "directors", ["旧NFO監督"]),
+    ],
+)
+async def test_engine_skips_local_nfo_label_and_director_when_web_has_the_film(
+    dmm: MediaMetadata | None, field: str, expected: object
+) -> None:
+    nfo = MediaMetadata(
+        number="X-1", title="t", publisher="旧NFOのレーベル", directors=["旧NFO監督"], plot="旧NFOの説明"
+    )
+    routes = defaultdict(lambda: [SiteName.DMM, SiteName.LOCAL_NFO])
+    crawlers = {str(SiteName.DMM): MockCrawler(dmm), str(SiteName.LOCAL_NFO): MockCrawler(nfo)}
+    result = await aggregate(SearchQuery("X-1"), crawlers, routes)
+    assert getattr(result.metadata, field) in ((expected, "") if expected is None else (expected,))
