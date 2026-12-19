@@ -110,7 +110,11 @@ class CostarRejudger(RowRejudger):
                 None,
             )
         found = {row.name: [ids[row.name]]} if row.name in ids else {}
-        checked = await self._repo.costar_identity_check(found, meta.number, exclude_metadata_id=row.metadata_id) if found else {}
+        checked = (
+            await self._repo.costar_identity_check(found, meta.number, exclude_metadata_id=row.metadata_id)
+            if found
+            else {}
+        )
         verdict, sites = checked.get(row.name, ("unknown", frozenset()))
         extra = ExtraCostar(
             actor=FilmActor(name=row.name),

@@ -4,12 +4,13 @@
 
 * 版本标记与「特典版」标签只读 **Amane 自己写的 NFO** (成果清单里这份内容是 Amane 写入的, 或带 ``movie.nfo`` 副本标记, 判断同
   ``crawlers/sites/local_nfo.py::is_own_output``); 刮削之前就有的旧 NFO、``.nfo.bak`` 备份一律不读.
-* 内容比对只用实测片长: 两个文件绑在同一个条目上, 库里网上刮到的资料对两边是同一份, 分不出差别; 演员 / 年份 / 片商不再取文件旁 NFO 的.
+* 内容比对只用实测片长和库里从网上刮到的资料 (条目里各站的标称片长, 即同号各商品的片长): 一个文件与某个商品的片长吻合、另一个都不吻合,
+  就是内容不同; 两份 Amane 自己写的 NFO 的商品编号或来源地址不同也算 (它们记的是各自刮到的商品). 演员 / 年份 / 片商不再取文件旁 NFO 的.
 """
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -151,9 +152,29 @@ class NfoSummary(BaseModel, frozen=True):
     publisher: str | None = None
     runtime: int | None = None
     """NFO 里写的时长, 分钟."""
+    product_ids: dict[str, str] = {}
+    """NFO 里的站点商品编号 (``<dmmid>`` 之类 ``<{来源}id>`` 元素: 元素名 -> 值)."""
+    source_url: str | None = None
+    """NFO 里写的来源地址 (``<website>``)."""
 
 
 _YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+_PRODUCT_ID_TAG_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*id$")
+_NOT_PRODUCT_ID = frozenset({"uniqueid", "tmdbid", "imdbid", "tvdbid"})
+
+
+def _product_ids(content: bytes) -> dict[str, str]:
+    """Amane 写的 NFO 里的 ``<{来源}id>`` 元素 (站点自己的商品编号); 通用的 ``uniqueid`` / 媒体库 ID 不算."""
+    root = _parse_xml(content)
+    if root is None:
+        return {}
+    found: dict[str, str] = {}
+    for child in root:
+        tag = child.tag.lower() if isinstance(child.tag, str) else ""
+        text = (child.text or "").strip()
+        if text and tag not in _NOT_PRODUCT_ID and _PRODUCT_ID_TAG_RE.match(tag) and tag not in found:
+            found[tag] = text
+    return found
 
 
 def own_nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSummary | None:
@@ -176,6 +197,8 @@ def _summary_of(media: MediaFile, candidates: list[Path]) -> NfoSummary | None:
                 continue
             year = _YEAR_RE.search(parsed.release or "")
             return NfoSummary(
+                product_ids=_product_ids(read[0]),
+                source_url=parsed.source_url,
                 title=parsed.title,
                 year=int(year.group(1)) if year else None,
                 actors=[actor.name for actor in parsed.actors],
@@ -189,14 +212,21 @@ def _summary_of(media: MediaFile, candidates: list[Path]) -> NfoSummary | None:
 
 
 class ContentDifference(StrEnum):
-    """两个文件内容上不符的项 (只剩实测时长: 演员 / 年份 / 片商取自文件旁 NFO, 不再比)."""
+    """两个文件内容上不符的项: 实测时长差得很多、只有一份与网上片长吻合、Amane 写的 NFO 记的商品编号 / 来源地址不同 (演员 / 年份 / 片商不再比)."""
 
     DURATION = "duration"
+    WEB_RUNTIME = "web_runtime"
+    """库里网上刮到的各商品片长里, 只有一个文件与之吻合."""
+    PRODUCT = "product"
+    """两份 Amane 写的 NFO 的商品编号或来源地址不同."""
 
 
 DURATION_GAP_MINUTES = 10
 DURATION_GAP_RATIO = 0.15
 """文件时长相差超过 ``DURATION_GAP_MINUTES`` 分钟且超过较长一方的这个比例才算不符."""
+WEB_RUNTIME_TOLERANCE_MINUTES = 5.0
+WEB_RUNTIME_TOLERANCE_RATIO = 0.05
+"""文件时长与网上标称片长相差不超过 ``max(5 分钟, 标称 5%)`` 算吻合."""
 
 
 @dataclass(frozen=True)
@@ -205,20 +235,78 @@ class ContentComparison:
 
     @property
     def looks_different(self) -> bool:
-        """实测时长差得太多: 多半是同番号的两部片 (时长是同号多部判断的依据, 本地 NFO 不能否定它)."""
-        return ContentDifference.DURATION in self.differences
+        """内容明显不同, 多半是同番号的两部片: 实测时长差得太多 / 只有一份与网上片长吻合 / 商品编号或来源地址不同 (本地旧 NFO 不能否定它)."""
+        return bool(self.differences)
 
 
-def compare_content(left_duration: float | None = None, right_duration: float | None = None) -> ContentComparison:
-    """两个文件的内容是否相符, 只看实测文件时长 (秒): 两边都已知才比, 缺一边不判.
+def web_runtimes_of(raw: Mapping[str, Mapping[str, object]] | None) -> list[int]:
+    """条目 raw 里各站快照的标称片长 (分钟, 去重升序): 同号各商品 (配信 / DVD 等) 的网上片长. 旧 NFO、过时与身份核对打了标记的站不算."""
+    from ..db.repos.identity_reviews import IdentityReviewsRepoMixin  # 局部导入: 避免 organize 与 db 互相拉起
 
-    两个文件绑在同一个条目上, 库里网上刮到的资料对两边是同一份, 比不出差别; 文件旁旧 NFO 的演员 / 年份 / 片商不是可信来源, 不比.
+    site_runtimes = IdentityReviewsRepoMixin._site_runtime_map(dict(raw or {}))  # pyright: ignore[reportPrivateUsage]
+    return sorted({rt for rt in site_runtimes.values() if rt is not None and rt > 0})
+
+
+def web_year_of(raw: Mapping[str, Mapping[str, object]] | None, duration: float | None) -> int | None:
+    """条目 raw 里各站快照中, 片长与这个文件的实测时长吻合的商品的发行年; 吻合的商品年份不一致或没有 (文件时长未知) 为 None, 不猜."""
+    from ..aggregate.stale import current_sources
+    from ..enums import SiteName
+
+    if not duration or not raw:
+        return None
+    years: set[int] = set()
+    for key, snap in current_sources(dict(raw)).items():
+        if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or not isinstance(snap, Mapping):
+            continue
+        runtime = snap.get("runtime")
+        release = snap.get("release")
+        if not isinstance(runtime, int) or isinstance(runtime, bool) or runtime <= 0 or not isinstance(release, str):
+            continue
+        year = _YEAR_RE.search(release)
+        if year is not None and _matches_web_runtime(duration, [runtime]):
+            years.add(int(year.group(1)))
+    return next(iter(years)) if len(years) == 1 else None
+
+
+def _matches_web_runtime(duration: float, runtimes: Sequence[int]) -> bool:
+    return any(
+        abs(duration - rt * 60.0) <= max(WEB_RUNTIME_TOLERANCE_MINUTES * 60.0, rt * 60.0 * WEB_RUNTIME_TOLERANCE_RATIO)
+        for rt in runtimes
+    )
+
+
+def compare_content(
+    left_duration: float | None = None,
+    right_duration: float | None = None,
+    *,
+    web_runtimes: Sequence[int] = (),
+    left_nfo: NfoSummary | None = None,
+    right_nfo: NfoSummary | None = None,
+) -> ContentComparison:
+    """两个文件的内容是否相符. 只用实测文件时长 (秒) 和库里从网上刮到的资料, 两边的数据都在才比, 缺一边不判.
+
+    - 两边实测时长差得很多 (``DURATION_GAP_*``).
+    - ``web_runtimes`` (条目里各站的标称片长, 同号各商品的网上片长) 非空: 一个文件与其中某个吻合、另一个一个都不吻合.
+    - 两份 Amane 自己写的 NFO (``left_nfo`` / ``right_nfo``) 里同名的商品编号元素值不同, 或来源地址不同.
+    文件旁旧 NFO 的演员 / 年份 / 片商不是可信来源, 不比.
     """
     found: list[ContentDifference] = []
     if left_duration is not None and right_duration is not None:
         gap = abs(left_duration - right_duration) / 60
         if gap > DURATION_GAP_MINUTES and gap > max(left_duration, right_duration) / 60 * DURATION_GAP_RATIO:
             found.append(ContentDifference.DURATION)
+        if web_runtimes and _matches_web_runtime(left_duration, web_runtimes) != _matches_web_runtime(
+            right_duration, web_runtimes
+        ):
+            found.append(ContentDifference.WEB_RUNTIME)
+    if left_nfo is not None and right_nfo is not None:
+        ids_differ = any(
+            left_nfo.product_ids[tag] != right_nfo.product_ids[tag]
+            for tag in left_nfo.product_ids.keys() & right_nfo.product_ids.keys()
+        )
+        urls_differ = bool(left_nfo.source_url and right_nfo.source_url and left_nfo.source_url != right_nfo.source_url)
+        if ids_differ or urls_differ:
+            found.append(ContentDifference.PRODUCT)
     return ContentComparison(tuple(found))
 
 
@@ -274,6 +362,7 @@ def are_duplicates(
     left_version: FileVersion | None = None,
     *,
     unbound_by_number: bool = False,
+    web_runtimes: Sequence[int] = (),
 ) -> bool:
     """两个文件是否互为重复. ``content_type`` 取自它们共同绑定的条目.
 
@@ -282,7 +371,7 @@ def are_duplicates(
     - 一边 Amane 写的 NFO 带「特典版」标签、另一边没有, 两份都不分段 (或分段号相同), 且带标签的那份比另一份长出 ``max(3 分, 3%)``:
       是不同的内容版次, 不算重复. 时长缺失、差在窗口内、带标签的更短、整片对分段时判断不了, 照下面的规则走.
     - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本, 版本标记只读 Amane 写的 NFO); 版本不同时, 实测时长差得很多
-      (``compare_content(...).looks_different``) 也算, 交给人工二次确认. 旧 NFO 与 ``.nfo.bak`` 不参与.
+      (``compare_content(...).looks_different``: 实测时长差得多、只有一份与库里网上片长 ``web_runtimes`` 吻合、两份 Amane 写的 NFO 商品编号 / 来源地址不同) 也算, 交给人工二次确认. 旧 NFO 与 ``.nfo.bak`` 不参与.
     - 分段相容: 分集相等, 或任一侧不分段 (整片与分段算重复, CD1 与 CD2 不算).
     - 同一物理文件 (硬链接 / 符号链接) 不算重复.
 
@@ -310,4 +399,8 @@ def are_duplicates(
         return False
     if left_version.version is right_version.version:
         return True
-    return compare_content(left.duration, right.duration).looks_different
+    left_nfo = own_nfo_summary(left, patterns.get(left.library_id))
+    right_nfo = own_nfo_summary(right, patterns.get(right.library_id))
+    return compare_content(
+        left.duration, right.duration, web_runtimes=web_runtimes, left_nfo=left_nfo, right_nfo=right_nfo
+    ).looks_different

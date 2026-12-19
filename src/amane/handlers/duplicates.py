@@ -3,6 +3,7 @@
 import asyncio
 import os
 import unicodedata
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,7 +13,7 @@ from ..db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, M
 from ..library import TrashBatch, fsops, move_to_trash, prune_empty_dirs, same_path, undo_trash
 from ..library.rules import is_in_reserved_dir
 from ..library.scan import LibraryFileKind, LibraryScan
-from ..organize.duplicates import are_duplicates, file_version
+from ..organize.duplicates import are_duplicates, file_version, web_runtimes_of
 from ..organize.subtitles import discover_subtitles
 from ..utils.path import path_is_under
 from ..utils.threads import existing_disk_path
@@ -38,13 +39,22 @@ async def find_duplicates(repo: Repository, media_file: MediaFile, metadata: Met
     media_version = await asyncio.to_thread(
         file_version, media_file, metadata.content_type, trailer_patterns.get(media_file.library_id)
     )
+    web_runtimes = web_runtimes_of(metadata.raw)  # 库里网上刮到的各商品片长: 内容比对的参照
     for other in await repo.list_duplicate_candidates(metadata.id, media_file.id):
         if other.id is None or is_in_reserved_dir(Path(other.path)):
             continue
         if await existing_disk_path(Path(other.path)) is None:
             continue
         if not await asyncio.to_thread(
-            are_duplicates, media_file, other, metadata.content_type, trailer_patterns, media_version
+            partial(
+                are_duplicates,
+                media_file,
+                other,
+                metadata.content_type,
+                trailer_patterns,
+                media_version,
+                web_runtimes=web_runtimes,
+            )
         ):
             continue
         approved = await repo.get_duplicate_review_by_media(other.id)

@@ -164,7 +164,7 @@
       "content_type": "Item type",
       "none": "untagged"
     },
-    "looksDifferent": "The measured durations of the two files differ a lot, so the content is clearly different; they may be two different films with the same number"
+    "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",

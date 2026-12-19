@@ -324,9 +324,7 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
             return _cast_assessment(cast_name, cast_numbers, listed, detail)
         return Assessment(Evidence.NONE, reason="页面没有作品列表", detail=detail)
     if not refs and not refs.shared_only:
-        return Assessment(
-            Evidence.NONE, listed=listed, reason="库里该演员没有影片", library_empty=True, detail=detail
-        )
+        return Assessment(Evidence.NONE, listed=listed, reason="库里该演员没有影片", library_empty=True, detail=detail)
     matched = sorted(numbers & refs.numbers)
     common = len(matched) + len(titles & refs.title_keys)
     dated = _dated_title_matches(meta, refs)

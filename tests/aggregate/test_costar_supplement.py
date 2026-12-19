@@ -88,7 +88,9 @@ class TestPureFunctions:
             assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.SHORT_NAME), short
         for full in ("ゆいかおり", "三上悠亜", "Mikami Yua", "三上 悠亜", "女優丙"):
             one = ExtraCostar(FilmActor(name=full), {"javdb": full}, ("javdb",))
-            assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED), full
+            assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED), (
+                full
+            )
 
     def test_dmm_and_r18dev_are_one_group_and_languages_of_a_site_are_one(self) -> None:
         sources = [("dmm", _f(A, C)), ("r18dev", _f(A, C)), ("javdb:ja", _f(A)), ("javdb:zh", _f(A, D))]
