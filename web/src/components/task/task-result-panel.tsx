@@ -31,6 +31,7 @@ import type {
   RescueSiteReport,
   SiteOutcomeKind,
   SiteOutcomeRecord,
+  TaskRescueFailure,
   TranslationFailure,
 } from "@/client/types.gen";
 import { formatFileSize } from "@/lib/utils";
@@ -53,13 +54,21 @@ interface TaskResultPanelProps {
   failed: boolean;
   /** 这条任务自己的编号 (重审结果的「撤销本次重审」按它撤销). */
   taskId?: number;
+  /** 这条任务记下的未解决兜底来源失败行 (固定失败 / 暂时失败与下次自动重试时间). */
+  rescueFailures?: TaskRescueFailure[];
 }
 
-export function TaskResultPanel({ result, headline, failed, taskId }: TaskResultPanelProps) {
+export function TaskResultPanel({
+  result,
+  headline,
+  failed,
+  taskId,
+  rescueFailures,
+}: TaskResultPanelProps) {
   return (
     <Stack gap="md">
       <ResultHeadline headline={headline} failed={failed} />
-      {result == null ? null : resultBranch(result, failed, taskId)}
+      {result == null ? null : resultBranch(result, failed, taskId, rescueFailures ?? [])}
     </Stack>
   );
 }
@@ -75,7 +84,12 @@ function ActorScrapeSkipped({ actorId }: { actorId: number }) {
 }
 
 /** 结果成员 → 面板分支: 新增成员时 `assertNever` 处编译报错. */
-function resultBranch(result: TaskResult, failed: boolean, taskId: number | undefined): ReactNode {
+function resultBranch(
+  result: TaskResult,
+  failed: boolean,
+  taskId: number | undefined,
+  rescueFailures: TaskRescueFailure[],
+): ReactNode {
   switch (result.type) {
     case "scrape": {
       const outcomes = result.outcomes ?? [];
@@ -89,7 +103,7 @@ function resultBranch(result: TaskResult, failed: boolean, taskId: number | unde
             fields={result.translation_failed ?? []}
             failures={result.translation_failures ?? []}
           />
-          <RescueFailedAlert report={result.rescue_report ?? []} />
+          <RescueFailedAlert report={result.rescue_report ?? []} failures={rescueFailures} />
           <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
           <StaleSites sites={result.stale_sites ?? []} />
           <ExcludedSources items={result.excluded_sources ?? []} />
@@ -2548,33 +2562,95 @@ function TranslationFailedAlert({
   );
 }
 
-/** 兜底来源请求失败 (出错 / 超时; 查无此片不算): 列出站与原因, 提示可在来源追溯的站点缺口里补抓 (站点恢复后也会自动补抓). */
-function RescueFailedAlert({ report }: { report: RescueSiteReport[] }) {
-  const { t } = useTranslation("tasks");
+/** 一条兜底来源失败的显示项: 固定失败 (不自动重试) 与暂时失败 (按退避自动重试) 分开标. */
+interface RescueFailureLine {
+  key: string;
+  site: string;
+  reason: string | null;
+  permanent: boolean;
+  /** 暂时失败的下次自动重试时刻 (ISO); 固定失败、次数用完、没开自动补抓时为空. */
+  nextRetryAt: string | null;
+}
+
+function rescueFailureLines(
+  report: RescueSiteReport[],
+  failures: TaskRescueFailure[],
+): RescueFailureLine[] {
+  // 库里这个任务还没解决的失败行最准 (带下次自动重试时间, 也含「存档页不是该作品」这类答复后转成固定失败的); 没有就用任务结果里的失败项.
+  if (failures.length > 0) {
+    return failures.map((f) => ({
+      key: f.site,
+      site: f.site,
+      reason: f.reason ?? null,
+      permanent: f.permanent === true,
+      nextRetryAt: f.next_retry_at ?? null,
+    }));
+  }
   // 只统计有失败原因的: 没有原因的 failed / timeout 后端按「查无此片」处理, 不提示.
-  const failed = report.filter(
-    (item) => (item.status === "failed" || item.status === "timeout") && Boolean(item.reason),
-  );
-  if (failed.length === 0) return null;
+  return report
+    .filter(
+      (item) => (item.status === "failed" || item.status === "timeout") && Boolean(item.reason),
+    )
+    .map((item) => ({
+      key: item.key,
+      site: item.site,
+      reason: item.reason ?? null,
+      permanent: item.permanent === true,
+      nextRetryAt: null,
+    }));
+}
+
+/**
+ * 兜底来源请求失败: 固定失败 (重试也不会变好, 不自动重试, 可手动重试) 与暂时失败 (按退避自动重试, 显示下次时间) 分开列.
+ * 暂时失败也能在来源追溯的站点缺口里一键补抓.
+ */
+function RescueFailedAlert({
+  report,
+  failures,
+}: {
+  report: RescueSiteReport[];
+  failures: TaskRescueFailure[];
+}) {
+  const { t } = useTranslation("tasks");
+  const lines = rescueFailureLines(report, failures);
+  if (lines.length === 0) return null;
+  const hasPermanent = lines.some((line) => line.permanent);
+  const hasTemporary = lines.some((line) => !line.permanent);
   return (
     <Alert
       color="yellow"
       variant="light"
       icon={<IconPlugConnectedX size={16} />}
-      title={t("result.rescueFailed.title", { count: failed.length })}
+      title={t("result.rescueFailed.title", { count: lines.length })}
     >
       <Stack gap={4}>
-        {failed.map((item) => (
-          <Text key={item.key} size="sm">
-            {t("result.rescueFailed.item", {
-              site: item.site,
-              reason: item.reason ?? t("result.rescueFailed.unknownReason"),
-            })}
+        {lines.map((line) => {
+          const reason = line.reason
+            ? t(`result.rescueFailed.reason.${line.reason}`, { defaultValue: line.reason })
+            : t("result.rescueFailed.unknownReason");
+          return (
+            <Text key={line.key} size="sm">
+              {line.permanent
+                ? t("result.rescueFailed.permanentItem", { site: line.site, reason })
+                : t("result.rescueFailed.item", { site: line.site, reason })}
+              {!line.permanent && line.nextRetryAt != null
+                ? t("result.rescueFailed.nextRetry", {
+                    time: new Date(line.nextRetryAt).toLocaleString(),
+                  })
+                : ""}
+            </Text>
+          );
+        })}
+        {hasTemporary && (
+          <Text size="xs" c="dimmed">
+            {t("result.rescueFailed.hint")}
           </Text>
-        ))}
-        <Text size="xs" c="dimmed">
-          {t("result.rescueFailed.hint")}
-        </Text>
+        )}
+        {hasPermanent && (
+          <Text size="xs" c="dimmed">
+            {t("result.rescueFailed.permanentHint")}
+          </Text>
+        )}
       </Stack>
     </Alert>
   );

@@ -22,6 +22,8 @@ class TranslationFailureKind(StrEnum):
     TIMEOUT = "timeout"
     HTTP_ERROR = "http_error"
     """服务有响应但返回错误状态 (如网关 502); 状态码见 ``status_code``."""
+    MODEL_NOT_FOUND = "model_not_found"
+    """(fork) 翻译服务返回 404 (模型 / 接口不存在): 固定失败, 重试也不会变好, 不再重试、翻译器冷却一段时间; 改设置 (重建翻译器) 或手动重试才再请求."""
     INVALID_OUTPUT = "invalid_output"
     """请求成功但没拿到可用译文 (空输出、含乱码或模型拒答)."""
     NAMES_ALTERED = "names_altered"
@@ -31,9 +33,19 @@ class TranslationFailureKind(StrEnum):
 
 
 UNAVAILABLE_KINDS = frozenset(
-    {TranslationFailureKind.UNREACHABLE, TranslationFailureKind.TIMEOUT, TranslationFailureKind.HTTP_ERROR}
+    {
+        TranslationFailureKind.UNREACHABLE,
+        TranslationFailureKind.TIMEOUT,
+        TranslationFailureKind.HTTP_ERROR,
+        TranslationFailureKind.MODEL_NOT_FOUND,
+    }
 )
 """说明翻译服务本身不可用的原因 (而不是个别文本没翻出来); 连续出现时值得汇总告警."""
+
+
+PERMANENT_KINDS = frozenset({TranslationFailureKind.MODEL_NOT_FOUND})
+"""(fork) 固定失败: 不重试 (界面标「固定失败 (原因)」), 暂时失败 (连不上 / 超时 / 5xx 等) 照旧重试一次."""
+MODEL_NOT_FOUND_STATUS = 404
 
 
 @dataclass(frozen=True)
@@ -62,6 +74,8 @@ def classify_exception(exc: BaseException) -> tuple[TranslationFailureKind, int 
         if "connect" in name or name in {"gaierror", "connectionerror", "connectionrefusederror"}:
             return TranslationFailureKind.UNREACHABLE, None
         current = current.__cause__ or current.__context__
+    if status == MODEL_NOT_FOUND_STATUS:
+        return TranslationFailureKind.MODEL_NOT_FOUND, status
     if status is not None:
         return TranslationFailureKind.HTTP_ERROR, status
     return TranslationFailureKind.OTHER, None

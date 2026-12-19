@@ -22,6 +22,7 @@ from ..enums import MetadataField, TaskType
 from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability import current
 from ..parsing import ContentType
+from ..rescue_permanent import is_permanent_row
 from .models import ScrapePayload
 
 logger = structlog.get_logger()
@@ -156,6 +157,8 @@ async def schedule_recovered_retries(
     for row in rows:
         if row.id is None or row.costar_only or row.retries >= hot.scraping.rescue_retry_max:
             continue
+        if is_permanent_row(row.status):
+            continue  # (fork) 固定失败不自动补抓
         if reason is not None and row.last_retry_at is not None and row.last_retry_at >= row.last_failed_at:
             continue  # 按原因补抓可能频繁触发: 上一次补抓排了还没跑完 (之后没有新失败) 的行不重复排
         meta = await repo.get_metadata(row.metadata_id)

@@ -74,7 +74,11 @@ def test_old_gap_is_resolved_when_stills_came_from_the_sites_this_time() -> None
     assert entry is not None
     assert (entry["site"], entry["status"]) == (ARCHIVE_SITE, "accepted")
     assert archive_gap_entry(got) is None
-    assert archive_gap_entry(ExtrafanartReport(), had_gap=True) is None
+    # 旧缺口、存档兜底这次没跑、剧照也没到手 = 本来就没有可补的: 给「查无」结果让缺口关闭 (不再反复补抓)
+    nothing = archive_gap_entry(ExtrafanartReport(), had_gap=True)
+    assert nothing is not None
+    assert (nothing["site"], nothing["status"], nothing["reason"]) == (ARCHIVE_SITE, "not_found", None)
+    assert archive_gap_entry(ExtrafanartReport()) is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -90,4 +94,20 @@ async def test_old_gap_row_is_resolved_by_that_entry(repo: Repository) -> None:
     resolved = archive_gap_entry(ExtrafanartReport(obtained=4), had_gap=True)
     assert resolved is not None
     await record_rescue_report(repo, hot, movie, 6, [resolved], _FIELDS)
+    assert await repo.unresolved_rescue_failures(ARCHIVE_SITE, metadata_ids=[movie.id]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_gap_with_nothing_to_fill_is_closed_by_a_not_found_result(repo: Repository) -> None:
+    movie = await repo.upsert_metadata(number="ABP-364")
+    assert movie.id is not None
+    hot = _hot()
+    stopped = archive_gap_entry(ExtrafanartReport(archive_ran=True, archive_stop=ast.STOP_BUDGET))
+    assert stopped is not None
+    await record_rescue_report(repo, hot, movie, 5, [stopped], _FIELDS)
+    assert len(await repo.unresolved_rescue_failures(ARCHIVE_SITE, metadata_ids=[movie.id])) == 1
+
+    closing = archive_gap_entry(ExtrafanartReport(), had_gap=True)
+    assert closing is not None
+    await record_rescue_report(repo, hot, movie, 6, [closing], _FIELDS)
     assert await repo.unresolved_rescue_failures(ARCHIVE_SITE, metadata_ids=[movie.id]) == []

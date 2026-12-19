@@ -805,7 +805,7 @@ class ActorOverviewTranslation(SQLModel, table=True):
     prompt_digest: str | None = None
     """翻译时系统提示词的摘要 (SHA-256 前 12 位); 简繁转换为 ``zhconv``."""
     error_kind: str | None = None
-    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / names_altered / other)."""
+    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / model_not_found / invalid_output / names_altered / other)."""
     error_status_code: int | None = None
     error_retry: str | None = None
     """``failed`` 时失败前重问所用的策略 (``llm/translator.py::RETRY_STRATEGY``); 没重问过为空."""

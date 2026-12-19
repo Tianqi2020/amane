@@ -178,8 +178,21 @@
     "rescueFailed": {
       "title": "兜底来源请求失败 {{count}} 个",
       "item": "{{site}}：{{reason}}",
+      "permanentItem": "{{site}}：固定失败（{{reason}}）",
+      "nextRetry": ", 下次自动重试 {{time}}",
       "unknownReason": "请求出错",
-      "hint": "这些来源这次没取到数据, 不是「查无此片」。来源追溯的站点缺口里能看到它们并一键补抓；站点之后恢复时（设置里可关）会自动补抓。"
+      "reason": {
+        "age_verification": "年龄确认拿到的是空壳页",
+        "not_found": "存档页不是该作品的详情页 / 存档里没有这部片",
+        "rate_limited": "被限速",
+        "cooldown": "存档站冷却中",
+        "network": "网络错误",
+        "cloudflare_challenge": "遇到质询",
+        "queue_timeout": "排队超时",
+        "fetch_timeout": "取回超时"
+      },
+      "hint": "暂时失败的来源这次没取到数据, 不是「查无此片」。会按退避自动重试（设置里可关）, 站点之后恢复时也会自动补抓；来源追溯的站点缺口里能看到它们并一键补抓。",
+      "permanentHint": "固定失败重试也不会变好, 不会自动重试；要重试请手动补抓（来源追溯的站点缺口里选「固定失败」）或重试这条任务。"
     },
     "rescueReport": {
       "accepted": "兜底来源 {{site}}: 已采用 ({{fields}})",
@@ -529,6 +542,7 @@
         "unreachable": "连不上翻译服务",
         "timeout": "翻译服务超时",
         "http_error": "翻译服务返回错误 {{status}}",
+        "model_not_found": "固定失败（模型不存在, 翻译服务返回 404）",
         "invalid_output": "没有得到可用译文",
         "names_altered": "译文改动了人名或专名",
         "other": "翻译出错"

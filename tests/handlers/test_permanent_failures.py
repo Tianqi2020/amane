@@ -1,0 +1,113 @@
+"""(fork) 固定失败: 重试也不会变好的兜底站失败不再自动重试, 补抓清单单列并写明原因; 暂时失败照旧自动重试并给出下次重试时间."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.aggregate.rescue import RescueSiteReport, RescueStatus
+from amane.config import HotSettings, ScrapingConfig
+from amane.db.repos import RescueOutcome
+from amane.handlers.rescue_backoff import schedule_backoff_retries
+from amane.handlers.rescue_failures import schedule_recovered_retries
+from amane.lineage.site_gaps import DEFAULT_RESCRAPE_STATES, list_site_gaps
+from amane.rescue_permanent import PERMANENT_STATUS, permanent_failure_reason
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+_T0 = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
+_ROUTES = {"censored": ["dmm"]}
+
+
+def _hot(**kw: Any) -> HotSettings:
+    return HotSettings(scraping=ScrapingConfig(**kw))
+
+
+def test_only_known_unrecoverable_failures_are_permanent() -> None:
+    assert permanent_failure_reason("hmv", "failed", "age_verification") == "age_verification"
+    assert permanent_failure_reason("wayback_official", "not_found", None) == "not_found"
+    assert permanent_failure_reason("wayback_dmm", "not_found", None) == "not_found"
+    # 暂时失败 / 别的站的同名原因 / 站里查无此片 (非存档站) 都不算
+    for site, status, reason in (
+        ("wayback_dmm", "failed", "rate_limited"),
+        ("wayback_dmm", "failed", "network"),
+        ("hmv", "failed", "cloudflare_challenge"),
+        ("minnano_film", "failed", "age_verification"),
+        ("surugaya", "not_found", None),
+        ("hmv", "timeout", "fetch_timeout"),
+    ):
+        assert permanent_failure_reason(site, status, reason) is None
+
+
+def test_report_marks_permanent_failures_only() -> None:
+    permanent = RescueSiteReport("hmv", "hmv", RescueStatus.FAILED, "age_verification").to_dict()
+    assert permanent["permanent"] is True
+    assert "permanent" not in RescueSiteReport("hmv", "hmv", RescueStatus.FAILED, "network").to_dict()
+    assert "permanent" not in RescueSiteReport("wayback_dmm", "wayback_dmm", RescueStatus.NOT_FOUND).to_dict()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_age_gate_failure_is_permanent_never_auto_retried_and_listed_with_reason(repo: Repository) -> None:
+    movie = await repo.upsert_metadata(number="MUDR-039")
+    assert movie.id is not None
+    outcome = RescueOutcome(site="hmv", status="failed", reason="age_verification", wanted=("plot",))
+    result = await repo.record_rescue_outcomes(movie.id, 1, [outcome], fault_threshold=1, now=_T0)
+    assert result.faulty_sites == ()  # 固定失败不算站点故障
+    (row,) = await repo.unresolved_rescue_failures("hmv")
+    assert row.status == PERMANENT_STATUS and row.reason == "age_verification"
+
+    later = _T0 + timedelta(days=3)
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 0
+    assert await schedule_recovered_retries(repo, _hot(), "hmv") == 0
+
+    assert DEFAULT_RESCRAPE_STATES == ("failed", "circuit_skipped")  # 默认补抓不含固定失败
+    assert await list_site_gaps(repo, None, "hmv", routes=_ROUTES, states=["failed"]) == []
+    (gap,) = await list_site_gaps(repo, None, "hmv", routes=_ROUTES, states=["permanent"])
+    assert (gap.number, gap.state, gap.reason, gap.next_retry_at) == ("MUDR-039", "permanent", "age_verification", None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_temporary_failure_shows_next_auto_retry_time(repo: Repository) -> None:
+    movie = await repo.upsert_metadata(number="ABP-001")
+    assert movie.id is not None
+    outcome = RescueOutcome(site="wayback_dmm", status="failed", reason="rate_limited", wanted=("plot",))
+    await repo.record_rescue_outcomes(movie.id, 1, [outcome], fault_threshold=99, now=_T0)
+    (gap,) = await list_site_gaps(
+        repo, None, "wayback_dmm", routes=_ROUTES, states=["failed"], auto_retry=True, retry_max=2
+    )
+    assert gap.state == "failed" and gap.next_retry_at == (_T0 + timedelta(hours=1)).isoformat()
+    (off,) = await list_site_gaps(
+        repo, None, "wayback_dmm", routes=_ROUTES, states=["failed"], auto_retry=False, retry_max=2
+    )
+    assert off.next_retry_at is None  # 关了自动补抓: 没有下次重试时间
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_archive_not_found_after_a_failure_becomes_permanent_and_a_later_answer_resolves_it(
+    repo: Repository,
+) -> None:
+    movie = await repo.upsert_metadata(number="SSIS-801")
+    assert movie.id is not None
+    failed = RescueOutcome(site="wayback_official", status="failed", reason="rate_limited", wanted=("plot",))
+    await repo.record_rescue_outcomes(movie.id, 1, [failed], fault_threshold=99, now=_T0)
+    missing = RescueOutcome(site="wayback_official", status="not_found")
+    await repo.record_rescue_outcomes(movie.id, 2, [missing], fault_threshold=99, now=_T0 + timedelta(hours=2))
+    (row,) = await repo.unresolved_rescue_failures("wayback_official")
+    assert (row.status, row.reason, row.task_id) == (PERMANENT_STATUS, "not_found", 2)
+    assert await schedule_backoff_retries(repo, _hot(), now=_T0 + timedelta(days=5)) == 0
+
+    accepted = RescueOutcome(site="wayback_official", status="accepted")
+    await repo.record_rescue_outcomes(movie.id, 3, [accepted], fault_threshold=99, now=_T0 + timedelta(days=6))
+    assert await repo.unresolved_rescue_failures("wayback_official") == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_not_found_without_an_earlier_failure_creates_no_row(repo: Repository) -> None:
+    movie = await repo.upsert_metadata(number="ABP-002")
+    assert movie.id is not None
+    missing = RescueOutcome(site="wayback_dmm", status="not_found")
+    await repo.record_rescue_outcomes(movie.id, 1, [missing], fault_threshold=99, now=_T0)
+    assert await repo.unresolved_rescue_failures() == []

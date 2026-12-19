@@ -30,6 +30,7 @@ from ..crawlers.same_number import clearly_closer
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..crawlers.work_number import canonical_number
 from ..enums import ActorGender, MetadataField, SiteName
+from ..rescue_permanent import permanent_failure_reason
 from .actor_merge import ExtraCostar, gender_key, site_group
 from .identity import (
     DATE_AGREE_DAYS,
@@ -613,7 +614,7 @@ class RescueSiteReport:
     """这个站这次为什么被请求 (``RescueTrigger`` 取值); 没请求的站留空, 原因在 ``reason`` (如 ``on_demand_not_triggered``)."""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "triggers": list(self.triggers),
             "site": self.site,
             "key": self.key,
@@ -622,6 +623,12 @@ class RescueSiteReport:
             "fields": list(self.fields),
             "queue_seconds": self.queue_seconds,
         }
+        if (
+            self.status == RescueStatus.FAILED
+            and permanent_failure_reason(self.site, "failed", self.reason) is not None
+        ):
+            out["permanent"] = True  # (fork) 固定失败: 不再自动重试 (``rescue_permanent``), 界面标「固定失败 (原因)」
+        return out
 
 
 class RescueNoteKind(StrEnum):
