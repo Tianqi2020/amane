@@ -57,13 +57,16 @@ async def test_challenged_fingerprint_is_rotated_before_handing_over(monkeypatch
 
 @pytest.mark.asyncio
 async def test_all_fingerprints_challenged_hands_over_quickly(monkeypatch: pytest.MonkeyPatch) -> None:
-    """javlibrary 这种全部指纹都被质询的站: 默认只多换 2 次就交出去, 不把轮换次数 (3) 全耗光."""
+    """javlibrary 这种全部指纹都被质询的站: 池里的指纹都试一遍就交出去; 试遍后该 host 记住, 下一次直接交出去."""
     session = _Session(all_bad=True)
     client = _client(monkeypatch, session)
     with pytest.raises(RequestError) as failure:
         await client.request("GET", _URL, challenge_fails_fast=True)
     assert failure.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
-    assert len(session.used) == 3
+    assert len(session.used) == len(_IMPERSONATE_OPTIONS)
+    with pytest.raises(RequestError):  # 试遍的 host 记住了: 不再逐个试
+        await client.request("GET", _URL, challenge_fails_fast=True)
+    assert len(session.used) == len(_IMPERSONATE_OPTIONS) + 1
 
 
 @pytest.mark.asyncio
@@ -80,11 +83,11 @@ async def test_rotation_takes_a_rate_limit_permit_each_time(monkeypatch: pytest.
     monkeypatch.setattr(client._limiters, "get", lambda _host, **_kw: Counting())
     with pytest.raises(RequestError):
         await client.request("GET", _URL, challenge_fails_fast=True)
-    assert permits == len(session.used) == 3
+    assert permits == len(session.used) == len(_IMPERSONATE_OPTIONS)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("rotations", "calls"), [(0, 1), (1, 2), (2, 3)])
+@pytest.mark.parametrize(("rotations", "calls"), [(0, 1), (1, 2), (2, 3), (5, 6)])
 async def test_challenge_rotations_count(monkeypatch: pytest.MonkeyPatch, rotations: int, calls: int) -> None:
     session = _Session(all_bad=True)
     client = _client(monkeypatch, session, challenge_rotations=rotations)
