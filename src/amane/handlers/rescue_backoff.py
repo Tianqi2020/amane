@@ -5,7 +5,8 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
 
 - 对象: 未解决、不是只为共演缺口、当时想补的字段 (``wanted``) 现在仍为空的失败行, 影片没被弃置;
 - 退避: 距上次失败 / 上次补抓满 ``BACKOFF`` (1 小时、6 小时、24 小时) 才到期, 次数上限沿用 ``scraping.rescue_retry_max``
-  (默认 2 次, 即只用前两档), 与站点恢复补抓共用 ``retries`` 计数;
+  (默认 2 次, 即只用前两档), 与站点恢复补抓共用 ``retries`` 计数; (fork) 最近一次失败是没发出请求 / 被限流的行
+  (``NO_REQUEST_REASONS`` / ``NO_REQUEST_SITE_REASONS``) 不受次数上限, 按最后一档每天重试: 这类失败不说明这个站没有这部片;
 - (fork) 固定失败的行 (``status == permanent``, 见 ``rescue_permanent``) 不排: 重试也不会变好, 界面标「固定失败 (原因)」, 要重试手动点;
 - 想补的字段已经有值的行直接结案 (``resolved_by=nothing_to_fill``), 影片按到期的行批量读取 (B12);
 - 站点此刻被判故障的不排 (等它恢复, 走恢复补抓), 避免对着挂掉的站空转;
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskStatus
+from ..db.repos.rescue_failures import NO_REQUEST_REASONS, NO_REQUEST_SITE_REASONS
 from ..enums import TaskType
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
@@ -60,9 +62,15 @@ def due_at(last_failed_at: datetime, last_retry_at: datetime | None, retries: in
     return base + BACKOFF[min(retries, len(BACKOFF) - 1)]
 
 
+def capped(row: RescueFailure, retry_max: int) -> bool:
+    """次数已用完; 最近一次失败是没发出请求 / 被限流的行不算 (见模块说明)."""
+    no_request = row.reason in NO_REQUEST_REASONS or (row.site, row.reason) in NO_REQUEST_SITE_REASONS
+    return row.retries >= retry_max and not no_request
+
+
 def next_auto_retry_at(row: RescueFailure, *, auto_retry: bool, retry_max: int) -> datetime | None:
     """(fork) 暂时失败的行下一次自动补抓的时刻 (界面「下次自动重试」); 固定失败 / 已用完次数 / 关了自动补抓 / 只因共演缺口的行没有."""
-    if not auto_retry or retry_max <= 0 or row.retries >= retry_max or row.costar_only or is_permanent_row(row.status):
+    if not auto_retry or retry_max <= 0 or capped(row, retry_max) or row.costar_only or is_permanent_row(row.status):
         return None
     return due_at(row.last_failed_at, row.last_retry_at, row.retries)
 
@@ -80,7 +88,7 @@ async def schedule_backoff_retries(
     picked: list[int] = []
     due_rows: list[RescueFailure] = []
     for row in await repo.unresolved_rescue_failures():
-        if row.id is None or row.costar_only or row.retries >= scraping.rescue_retry_max or row.site in faulty:
+        if row.id is None or row.costar_only or capped(row, scraping.rescue_retry_max) or row.site in faulty:
             continue
         if is_permanent_row(row.status):
             continue

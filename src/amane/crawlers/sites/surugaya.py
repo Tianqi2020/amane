@@ -10,7 +10,8 @@
   只有标题 / 商品 ID / 片商 / 品种, 要进详情页核对. 空结果页面写「検索結果は０件です」.
 - **状态码怪癖**: 检索页与详情页有时回 HTTP 404 但页面完整, 所以请求时 404 按成功取回 (``ok_statuses``), 靠内容判断有没有; 拦截页 (质询 403 / 封禁页) 仍冒泡 ``SourceError``.
 - **详情页** ``/product/detail/<商品ID>`` (UTF-8): ``table.tbl_product_info`` 里 th / td 成对平铺 (管理番号 / メーカー / 発売日 / 定価 / 型番 / 出演 (一人一对) / カテゴリ);
-  ``<h3>備考</h3>`` 之后的 ``p.note`` 是備考 (在表格之外); ``<title>`` 是「駿河屋 -【アダルト】<中古>标题 / 出演者（ＡＶ）」.
+  ``<h3>備考</h3>`` 之后的 ``p.note`` 是備考 (在表格之外); ``<title>`` 是「駿河屋 -【アダルト】<中古>标题 / 出演者（ＡＶ）」. 没有出演栏的商品
+  (旧片常见) 按标题末尾取出演者 (``cast_from_title``).
 
 型番核对: 站点把厂商品番加前缀区分商品. 去掉 ``R-`` (レンタル落ち) 与前导单个数字 (``9SSIS-001`` / ``7SOE-001`` / ``4CAWD-001``) 之后与查询番号 ``is_same_number`` 才收;
 其它字母前缀 (``K9`` / ``TK`` / ``SD`` / ``G`` / ``D`` / ``TS-`` 等, 是别的商品) 一律拒收. 同一作品的多个商品合并成一条 (优先无前缀、带発売日与出演的);
@@ -81,6 +82,28 @@ _REISSUE_MARKS = frozenset({"アウトレット", "廉価版", "再販", "再版
 _RELEASE = re.compile(r"^(\d{4})/(\d{1,2})/(\d{1,2})$")
 _PAREN_TAIL = re.compile(r"\s*[（(][^）)]*[）)]\s*$")
 _NAME_SEP = re.compile(r"[・、,，\s]+")
+_PERSON_NAME = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30fc\u4e00-\u9fff々ヶ]{2,10}")
+"""标题末尾取人名时一个名字的样子: 只有平假名 / 片假名 / 汉字 (含长音、々、ヶ), 2–10 字."""
+_TAIL_CAST_MAX = 6
+_NOT_NAMES = frozenset(
+    {
+        "総集編",
+        "ベスト",
+        "傑作選",
+        "完全版",
+        "特別編",
+        "前編",
+        "後編",
+        "上巻",
+        "下巻",
+        "完結編",
+        "素人",
+        "その他",
+        "ほか",
+        "他多数",
+    }
+)
+"""常见的非人名标题尾巴 (形状像名字): 有一个就整段不当出演者."""
 _ANNOTATED_TITLE = re.compile(r"数量限定|アウトレット|プレコレ|^\s*ランク[A-D]|限定版|特典付|廉価版|再販|再版")
 _VIDEO_KISHU = re.compile(r"DVD|BRD|Blu-?ray", re.IGNORECASE)
 
@@ -217,8 +240,8 @@ def search_order(items: list[SearchItem]) -> list[list[SearchItem]]:
     return sorted(ordered, key=lambda members: members[0].priority)
 
 
-def clean_title(raw: str, cast: list[str]) -> str | None:
-    """商品标题 → 作品标题: 去掉站点的商品标注 (【数量限定】【アウトレット】【プレコレ】 / ランクB) / 末尾「 / 出演者」(只在与出演栏一致时)."""
+def _strip_annotations(raw: str) -> str:
+    """去掉站点的商品标注 (【数量限定】【アウトレット】【プレコレ】 / ランクB) 与末尾「（ＡＶ）」."""
     title = _squash(_TITLE_SUFFIX.sub("", raw))
     while True:
         rank = _RANK_PREFIX.match(title)
@@ -229,7 +252,26 @@ def clean_title(raw: str, cast: list[str]) -> str | None:
         if bracket is not None and bracket.group(1).strip() in _ANNOTATIONS:
             title = title[bracket.end() :]
             continue
-        break
+        return title
+
+
+def cast_from_title(raw: str) -> list[str]:
+    """没有出演栏的商品页: 按站点「标题 / 出演者」的写法取末尾的名字; 有一段不像人名 (含数字、字母、符号, 长度不在 2–10, 或是常见的非人名词) 就整段不取.
+
+    取出的名字只用于身份核对 (与别站的演员比对), 不像人名的末尾宁可不取: 取错会被当成演员冲突.
+    """
+    head, sep, tail = _strip_annotations(raw).rpartition(" / ")
+    if not sep or not head.strip():
+        return []
+    names = [n for n in _NAME_SEP.split(tail) if n]
+    if not names or len(names) > _TAIL_CAST_MAX or any(not _PERSON_NAME.fullmatch(n) or n in _NOT_NAMES for n in names):
+        return []
+    return list(dict.fromkeys(names))
+
+
+def clean_title(raw: str, cast: list[str]) -> str | None:
+    """商品标题 → 作品标题: 去掉站点的商品标注 / 末尾「 / 出演者」(只在与出演栏一致时)."""
+    title = _strip_annotations(raw)
     head, sep, tail = title.rpartition(" / ")
     if sep and cast:
         names = [n for n in _NAME_SEP.split(tail) if n]
@@ -310,13 +352,15 @@ def parse_product(text: str, url: str) -> Product | None:
     if not model or found is None:
         return None
     cast = [name for cell in fields.get("出演", []) if (name := _cell_text(cell)) and not name.startswith("(")]
-    release = None
-    if "発売日" in fields and (m := _RELEASE.match(_cell_text(fields["発売日"][0]))):
-        release = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
     page_title = selector.css("title::text").get() or ""
     # <title> 没有「駿河屋 - 」前缀 (站点改版 / 拦截页 / 错误页) 就分不清哪部分是商品名, 不给标题 (不把站点名等当标题写进去)
     prefixed = _TITLE_PREFIX.match(page_title) is not None
     title_raw = _TITLE_PREFIX.sub("", page_title)
+    if "出演" not in fields and prefixed:
+        cast = cast_from_title(title_raw)
+    release = None
+    if "発売日" in fields and (m := _RELEASE.match(_cell_text(fields["発売日"][0]))):
+        release = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
     note = selector.xpath(
         "string(//h3[normalize-space()='備考']/following-sibling::div[1]//p[contains(@class, 'note')])"
     ).get()

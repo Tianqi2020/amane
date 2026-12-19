@@ -10,7 +10,13 @@ import pytest
 from amane.config import HotSettings, ScrapingConfig
 from amane.db.repos import RescueOutcome
 from amane.enums import TaskType
-from amane.handlers.rescue_backoff import PRIORITY, RescueBackoffScheduler, due_at, schedule_backoff_retries
+from amane.handlers.rescue_backoff import (
+    PRIORITY,
+    RescueBackoffScheduler,
+    due_at,
+    next_auto_retry_at,
+    schedule_backoff_retries,
+)
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -45,10 +51,40 @@ async def test_no_request_failures_are_retried_on_backoff_not_counted_as_health(
     (task,) = await repo.list_tasks(task_types=[TaskType.SCRAPE])
     assert task.priority == PRIORITY < -1
     assert task.payload["only_sites"] == ["wayback_dmm"] and task.payload["no_organize"] is True
-    # 第二次: 距上次补抓 6 小时; 之后到上限不再排
+    # 第二次: 距上次补抓 6 小时
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=3)) == 0
     assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=7, minutes=2)) == 1
-    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(days=9)) == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("reason", "site", "after_cap"),
+    [
+        # 没发出请求 / 被限流: 不说明这个站没有这部片, 用完次数后仍按最后一档 (24 小时) 重试
+        ("rate_limited", "wayback_dmm", True),
+        ("cooldown", "wayback_dmm", True),
+        ("fetch_timeout", "javlibrary", True),
+        # 真发了请求的失败: 到上限就停
+        ("http_error", "wayback_dmm", False),
+        ("fetch_timeout", "wayback_dmm", False),
+        (None, "wayback_dmm", False),
+    ],
+)
+async def test_retry_cap_skips_rows_whose_last_failure_sent_no_request(
+    repo: Repository, reason: str | None, site: str, after_cap: bool
+) -> None:
+    meta = await repo.upsert_metadata(number="SHKD-227")
+    assert meta.id is not None
+    await repo.record_rescue_outcomes(meta.id, 1, [_fail(site=site, reason=reason)], fault_threshold=99, now=_T0)
+    hot = _hot(rescue_retry_max=2)
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=1, minutes=1)) == 1
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=7, minutes=2)) == 1
+    # 两次用完: 第三次只排最近一次失败没发出请求的行, 间隔 24 小时
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=20)) == 0
+    assert await schedule_backoff_retries(repo, hot, now=_T0 + timedelta(hours=31, minutes=3)) == int(after_cap)
+    (row,) = await repo.unresolved_rescue_failures()
+    expected = row.last_retry_at.replace(tzinfo=UTC) + timedelta(hours=24) if after_cap and row.last_retry_at else None
+    assert next_auto_retry_at(row, auto_retry=True, retry_max=2) == expected
 
 
 @pytest.mark.asyncio(loop_scope="function")

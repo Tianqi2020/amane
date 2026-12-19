@@ -202,6 +202,35 @@ class TestJudge:
         assert set(record["conflicts_with"]) == {DB, BUS}
         assert "date" in record["dimensions"]
 
+    @pytest.mark.parametrize(
+        ("refs", "rescue", "accepted", "conflict", "conflicts_with"),
+        [
+            # 同一部片的参照之间日期本来就不一致 (DMM 只剩后来的配信日, 镜像留着实体版日期): 与实体版一致就不算日期冲突.
+            ("dates", {"release": "2018-08-19"}, True, set(), set()),
+            ("dates", {"release": "2018-09-20", "runtime": 147}, True, set(), set()),
+            # 片长同理 (DVD 与配信片长).
+            ("runtimes", {"runtime": 180}, True, set(), set()),
+            # 与所有参照都冲突的维度照旧算冲突, 冲突站只记真冲突的那些.
+            ("dates", {"release": "2013-02-01"}, False, {Dimension.DATE}, {DMM, "r18dev"}),
+            ("dates", {"runtime": 60}, False, {Dimension.RUNTIME}, {DMM, "r18dev"}),
+            # 参照本身是两部片 (日期、片长都对不上): 与其中一个一致不能抵消与另一个的冲突.
+            ("different", {}, False, {Dimension.DATE, Dimension.RUNTIME}, {"r18dev"}),
+        ],
+    )
+    def test_dimension_agreeing_with_a_corroborated_reference_is_not_a_conflict(
+        self, refs: str, rescue: dict[str, object], accepted: bool, conflict: set[Dimension], conflicts_with: set[str]
+    ) -> None:
+        dmm, mirror = {
+            "dates": (_film(release=None, release_digital="2020-02-01"), _film()),
+            "runtimes": (_film(runtime=180), _film()),
+            "different": (_film(), _film(release="2013-02-01", runtime=90)),
+        }[refs]
+        verdict = judge_rescue(WB, _archived(**rescue), build_views([(DMM, dmm), ("r18dev", mirror)]))
+        assert verdict.accepted is accepted
+        assert set(verdict.conflict) == conflict
+        assert set(verdict.conflicts_with) == conflicts_with
+        assert {d for c in verdict.comparisons.values() for d in c["conflict"]} == {str(d) for d in conflict}
+
 
 class TestEngineThirdPhase:
     @pytest.mark.asyncio
@@ -457,6 +486,40 @@ class TestEngineThirdPhase:
         # 有冲突的排除不会被重判.
         conflicting = {**legacy, "_identity": {**legacy["_identity"], "conflicts_with": [DB], "dimensions": ["date"]}}
         assert not is_rescue_rejudgeable(conflicting)
+
+    @pytest.mark.parametrize(
+        ("mark", "stale", "rejudge", "adopted"),
+        [
+            # 离线重算: 因冲突被丢的兜底结果按现行规则重判 (当时的冲突来自参照里后来清掉的占位名).
+            ({"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["actors"]}, None, True, True),
+            # 不是离线重算 (只读快照重新合并) 照旧不重判.
+            ({"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["actors"]}, None, False, False),
+            # 大模型窄化的排除重算不出来, 不动.
+            ({"reason": "nfo_narrowed", "conflicts_with": [], "dimensions": []}, None, True, False),
+            # 去掉标记后 _stale 不让用 (线索对不上) 的也不动.
+            (
+                {"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["date"]},
+                "clue_mismatch",
+                True,
+                False,
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_offline_rejudges_rescue_results_excluded_for_a_conflict(
+        self, mark: dict[str, object], stale: str | None, rejudge: bool, adopted: bool
+    ) -> None:
+        snapshot: dict[str, object] = {
+            **_archived().model_dump(),
+            "_identity": {"state": "excluded", "at": "x", "site": WB, "main_sites": [DB, BUS], **mark},
+        }
+        if stale is not None:
+            snapshot["_stale"] = {"at": "x", "reason": stale}
+        with engine.cache_only_sites([WB]), engine.rejudge_identity_marks(rejudge):
+            result = await _run(_gone_dmm_crawlers(MockCrawler(None)), cache={WB: snapshot})
+        assert (result.metadata.plot == "存档里的あらすじ") is adopted
+        if adopted:
+            assert "_identity" not in result.raw[WB]
 
     @pytest.mark.asyncio
     async def test_no_main_group_compares_with_resolved_scalars(self) -> None:

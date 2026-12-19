@@ -55,6 +55,31 @@ def test_actor_with_shared_work_is_confirmed_and_film_is_suspected() -> None:
     assert [e["kind"] for e in result.films[11].evidence] == ["actor"]
 
 
+@pytest.mark.parametrize(
+    ("actors", "flagged"),
+    [
+        # 括号里是剧中角色名: 主名是另一个人 (或不在库里), 括号名对上名单里同名的人也不算 (DVDMS-368 一类)
+        ([actor(1, "南涼", "りょうこ"), actor(2, "紗々原ゆり")], False),
+        ([actor(1, "南涼", "りょうこ")], False),
+        # 括号里是同一个人的旧艺名: 与主名是库里同一位演员, 照常算
+        ([actor(1, "紗々原ゆり", "りょうこ")], True),
+    ],
+)
+def test_bracket_name_counts_only_when_it_is_the_same_person_as_the_main_name(
+    actors: list[LibraryActor], flagged: bool
+) -> None:
+    f = LibraryFilm(
+        10,
+        "ZZZ-009",
+        key_of_number("ZZZ-009"),
+        frozenset({match_key("紗々原ゆり"), match_key("りょうこ")}),
+        web_writings={match_key("紗々原ゆり"): "紗々原ゆり", match_key("りょうこ"): "りょうこ"},
+        bracket_mains={match_key("りょうこ"): frozenset({match_key("紗々原ゆり")})},
+    )
+    result = judge([entry("a", "りょうこ", cats=(C.NEWHALF,))], [work("a", "AAA-001")], actors, [f], rules=_LOOSE)
+    assert (10 in result.films) is flagged
+
+
 def test_single_name_with_only_same_name_is_not_prompted_but_recorded() -> None:
     result = judge(
         [entry("a", "ひな")], [work("a", "AAA-001")], [actor(1, "ひな")], [film(10, "ZZZ-009", web=("ひな",))]
