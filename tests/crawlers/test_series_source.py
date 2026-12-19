@@ -16,6 +16,7 @@ from amane.crawlers.series_kinds import RELEVANT_CATEGORY_IDS
 from amane.crawlers.sites.dmm import DmmCrawler
 from amane.crawlers.sites.dmm_cdn import PICS_CDN
 from amane.crawlers.work_number import canonical_number, limited_edition_numbers
+from amane.net.errors import FailureReason, SourceError
 
 
 @asynccontextmanager
@@ -61,10 +62,50 @@ def _fake_repo(
     monkeypatch.setattr(series_module, "R18Repository", _Repo)
 
 
-def _source(dmm_works: list[SeriesWork], *, with_r18: bool = True) -> SeriesCatalogSource:
+def _dmm(dmm_works: list[SeriesWork], mono_works: list[SeriesWork] | None = None) -> AsyncMock:
     dmm = AsyncMock(spec=DmmCrawler)
     dmm.series_works.return_value = dmm_works
-    return SeriesCatalogSource(dmm, _fake_r18_database() if with_r18 else None)
+    dmm.mono_series_works.return_value = mono_works or []
+    return dmm
+
+
+def _source(dmm_works: list[SeriesWork], *, with_r18: bool = True) -> SeriesCatalogSource:
+    return SeriesCatalogSource(_dmm(dmm_works), _fake_r18_database() if with_r18 else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dmm_works", "expected", "mono_asked"),
+    [
+        # 配信柜台一部都没有: 改取通販柜台的系列一览, 同号的蓝光行并进 DVD 行.
+        pytest.param([], {"RBD-001": "通販标题"}, True, id="mono-only"),
+        # 配信柜台有作品: 不再翻通販一览 (DVD 行由 r18 镜像补).
+        pytest.param([SeriesWork(number="RBD-002", title="配信标题")], {"RBD-002": "配信标题"}, False, id="digital"),
+    ],
+)
+async def test_list_works_falls_back_to_mono_series_list(
+    monkeypatch: pytest.MonkeyPatch, dmm_works: list[SeriesWork], expected: dict[str, str], mono_asked: bool
+) -> None:
+    _fake_repo(monkeypatch, works=[])
+    mono = [
+        SeriesWork(number="RBD-001", content_id="rbd001", title="通販标题"),
+        SeriesWork(number="RBD-001", content_id="rbd001bod", title="通販标题"),
+    ]
+    dmm = _dmm(dmm_works, mono)
+
+    works = await SeriesCatalogSource(dmm, _fake_r18_database()).list_works("4600001")
+
+    assert {w.number: w.title for w in works} == expected
+    assert dmm.mono_series_works.await_count == (1 if mono_asked else 0)
+
+
+@pytest.mark.asyncio
+async def test_list_works_mono_failure_raises() -> None:
+    """通販一览请求失败与配信失败一样抛错, 由刷新记成失败, 不当成系列没有作品."""
+    dmm = _dmm([])
+    dmm.mono_series_works.side_effect = SourceError(FailureReason.NETWORK, detail="连不上")
+    with pytest.raises(SourceError):
+        await SeriesCatalogSource(dmm, None).list_works("4600001")
 
 
 @pytest.mark.asyncio

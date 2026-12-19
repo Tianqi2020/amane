@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..aggregate.stale import current_sources
+from ..crawlers.editions import image_cid
 from ..crawlers.models import SeriesRef as SourceSeries
 from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import LinkPruneReport, SeriesRef
@@ -35,6 +36,8 @@ _PROBE_FILMS = 5
 """解析一个系列时最多取名下几部影片做线索."""
 _DMM_LOOKUPS = 3
 """解析一个系列时最多为几部影片联网查 DMM; r18 镜像不联网, 不受此限."""
+_DMM_MONO_LOOKUPS = 2
+"""(fork) 配信柜台查不到时, 最多为几部影片联网看 DMM 通販商品页."""
 _MAX_CONSECUTIVE_FAILURES = 5
 """连续这么多次请求失败就中止本次任务, 免得网络不通时逐个系列等超时."""
 
@@ -100,6 +103,24 @@ def _dmm_content_id(film: Metadata) -> str | None:
         return None
     match = _DMM_CID_RE.search(url)
     return match.group(1).lower() if match else None
+
+
+def _dmm_mono_cid(film: Metadata) -> str | None:
+    """(fork) 系列名是 DMM 通販页给的 (DMM 快照有这个系列名而没有系列 ID) 时的通販商品编号; 否则返回 None.
+
+    来源链接是通販页就取它的 cid; 配信页与通販页合并的快照只留配信链接, 改取封面图所在的通販商品目录.
+    """
+    snapshot: dict[str, Any] = current_sources(film.raw).get(SiteName.DMM, {})
+    if _snapshot_series_name(snapshot) != film.series or snapshot.get("series_id"):
+        return None
+    url = film.source_urls.get(SiteName.DMM, "")
+    if "/mono/" in url and (match := _DMM_CID_RE.search(url)) is not None:
+        return match.group(1).lower()
+    thumbs = snapshot.get("thumb_urls")
+    for image in thumbs if isinstance(thumbs, list) else []:
+        if isinstance(image, str) and "/mono/" in image and (cid := image_cid(image)) is not None:
+            return cid
+    return None
 
 
 class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult]):
@@ -261,7 +282,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         return catalog.id
 
     async def _find_series(self, source: SeriesCatalogSource, ref: SeriesRef) -> SourceSeries | None:
-        """先看影片来源快照里记的系列 ID, 再查 r18 镜像 (不联网), 最后才联网问 DMM."""
+        """先看影片来源快照里记的系列 ID, 再查 r18 镜像 (不联网), 最后才联网问 DMM (配信柜台, 再通販柜台)."""
         films = await self._repo.list_series_films(ref.name, _PROBE_FILMS)
         for film in films:
             series_id = _raw_series_id(film)
@@ -281,6 +302,18 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 return found
             lookups += 1
             if lookups >= _DMM_LOOKUPS:
+                break
+        # (fork) 配信柜台没把作品挂进系列, 系列名来自通販页: 系列 ID 也从通販商品页取.
+        mono_lookups = 0
+        for film in films:
+            mono_cid = _dmm_mono_cid(film)
+            if mono_cid is None:
+                continue
+            found = await source.dmm_mono_series(mono_cid)
+            if found is not None:
+                return found
+            mono_lookups += 1
+            if mono_lookups >= _DMM_MONO_LOOKUPS:
                 break
         return None
 

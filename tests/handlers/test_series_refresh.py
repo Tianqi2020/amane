@@ -22,6 +22,7 @@ def _source() -> AsyncMock:
     source = AsyncMock(spec=SeriesCatalogSource)
     source.r18_series.return_value = None
     source.dmm_series.return_value = None
+    source.dmm_mono_series.return_value = None
     source.work_traits.return_value = None  # 没配 r18 镜像: 分类只按标题规则
     source.list_works.return_value = [SeriesWork(number="A-1"), SeriesWork(number="A-2")]
     return source
@@ -95,6 +96,72 @@ async def test_resolution_order(
     assert catalog is not None
     assert catalog.dmm_series_id == expected_id
     source.list_works.assert_awaited_once_with(expected_id)
+
+
+MONO_THUMB = "https://pics.dmm.co.jp/mono/movie/adult/ymdd454so/ymdd454sopl.jpg"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("film", "asked_cid"),
+    [
+        # 配信与通販合并的快照只留配信链接: 从封面图所在的通販商品目录取 cid.
+        pytest.param(
+            {
+                "source_urls": {"dmm": DIGITAL_URL},
+                "raw": {"dmm": {"series": "系列甲", "thumb_urls": [DIGITAL_URL, MONO_THUMB]}},
+            },
+            "ymdd454so",
+            id="mono-thumb",
+        ),
+        # 只有通販页: 取来源链接里的 cid.
+        pytest.param(
+            {"source_urls": {"dmm": MONO_URL}, "raw": {"dmm": {"series": "系列甲", "thumb_urls": [MONO_THUMB]}}},
+            "1ymdd454",
+            id="mono-url",
+        ),
+        # 系列名不是 DMM 给的 (别的站): 通販页上也不会有, 不联网.
+        pytest.param(
+            {"source_urls": {"dmm": MONO_URL}, "raw": {"dmm": {"series": "别的系列"}, "javbus": {"series": "系列甲"}}},
+            None,
+            id="named-by-other-site",
+        ),
+        # 快照没有通販商品的线索: 不联网.
+        pytest.param({"raw": {"dmm": {"series": "系列甲", "thumb_urls": [DIGITAL_URL]}}}, None, id="no-mono-clue"),
+    ],
+)
+async def test_mono_series_lookup_when_digital_has_none(repo: Repository, film: dict, asked_cid: str | None) -> None:
+    """(fork) 配信柜台没把作品挂进系列、系列名来自通販页时, 系列 ID 从通販商品页取."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", **film)
+    source = _source()
+    source.dmm_mono_series.return_value = SeriesRef(id="4600001", name="系列甲")
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.result is not None
+    if asked_cid is None:
+        source.dmm_mono_series.assert_not_awaited()
+        assert result.result.unresolved == 1
+        return
+    source.dmm_mono_series.assert_awaited_once_with(asked_cid)
+    assert result.result.resolved == 1
+    (catalog_id,) = await repo.list_series_catalog_ids()
+    catalog = await repo.get_series_catalog(catalog_id)
+    assert catalog is not None and catalog.dmm_series_id == "4600001"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mono_series_lookup_is_capped(repo: Repository) -> None:
+    for i in range(4):
+        await repo.upsert_metadata(
+            f"AAA-{i:03d}", series="系列甲", raw={"dmm": {"series": "系列甲", "thumb_urls": [MONO_THUMB]}}
+        )
+    source = _source()
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.result is not None and result.result.unresolved == 1
+    assert source.dmm_mono_series.await_count == 2
 
 
 @pytest.mark.asyncio(loop_scope="function")
