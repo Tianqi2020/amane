@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from amane.aggregate.stale import (
     IDENTITY_MARK,
     STALE_MARK,
@@ -110,6 +112,31 @@ def test_merge_keeps_identity_mark_of_snapshot_not_refetched() -> None:
     # 本次重新取到: 整份被新快照取代, 标记随之消失.
     fresh = merge_raw_keep_stale({"javbus": marked}, {"javbus": {"title": "new"}}, StalePlan(at="t2"))
     assert fresh == {"javbus": {"title": "new"}}
+
+
+@pytest.mark.parametrize(
+    ("incoming", "frozen", "expected_mark"),
+    [
+        # 缓存命中且这次重判可用 (副本没带标记): 旧的排除标记去掉
+        ({"waap": {"title": "x"}}, set(), None),
+        ({"waap": {"title": "x"}}, {"waap"}, None),  # 没发请求的站同样以这次判定为准
+        # 这次重判仍排除 / 改判降级: 用这次的新标记
+        (
+            {"waap": {"title": "x", IDENTITY_MARK: {"state": "demoted", "at": "t2"}}},
+            set(),
+            {"state": "demoted", "at": "t2"},
+        ),
+        # 这次没进聚合 (副本里没有): 旧标记原样保留
+        ({}, set(), {"state": "excluded", "at": "t"}),
+    ],
+)
+def test_cache_hit_identity_mark_follows_this_run(
+    incoming: dict[str, dict[str, object]], frozen: set[str], expected_mark: dict[str, str] | None
+) -> None:
+    old = {"waap": {"title": "x", IDENTITY_MARK: {"state": "excluded", "at": "t"}}}
+    plan = StalePlan(at="t2", untouched_sites={"waap"} if incoming else set(), frozen_sites=frozen)
+    merged = merge_raw_keep_stale(old, incoming, plan)
+    assert merged["waap"].get(IDENTITY_MARK) == expected_mark
 
 
 def test_released_identity_mark_is_a_record_not_a_filter() -> None:
