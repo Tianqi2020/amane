@@ -827,20 +827,20 @@ def test_window_start_and_end_must_be_given_together() -> None:
 async def test_overnight_window_and_dst_day_use_local_calendar(repo: Repository, resource_store: ResourceStore) -> None:
     from zoneinfo import ZoneInfo
 
-    atl_tz = ZoneInfo("Atlantic/Bermuda")
+    ny_tz = ZoneInfo("America/New_York")
     payload = PosterUpscalePayload(window_start="22:00", window_end="06:00")
     for hour, inside in ((23, True), (3, True), (6, False), (12, False), (22, True)):
-        h = _handler_at(repo, resource_store, datetime(2026, 12, 9, hour, 0, tzinfo=atl_tz), tz=atl_tz)
+        h = _handler_at(repo, resource_store, datetime(2026, 12, 9, hour, 0, tzinfo=ny_tz), tz=ny_tz)
         assert h._in_window(payload) is inside, hour
-    # 2026-03-08 02:00 本机 AST 跳到 03:00 ADT: 08:00 截止是 ADT (UTC-3) = 11:00 UTC, 不是按开跑时偏移算出的 12:00 UTC.
-    before = datetime(2026, 3, 8, 1, 30, tzinfo=atl_tz)
-    dst = _handler_at(repo, resource_store, before, tz=atl_tz)
+    # 2026-03-08 02:00 本机 EST 跳到 03:00 EDT: 08:00 截止是 EDT (UTC-4) = 12:00 UTC, 不是按开跑时偏移算出的 13:00 UTC.
+    before = datetime(2026, 3, 8, 1, 30, tzinfo=ny_tz)
+    dst = _handler_at(repo, resource_store, before, tz=ny_tz)
     end = dst._deadline(PosterUpscalePayload(window_start="01:00", window_end="08:00"))
-    assert end is not None and end.astimezone(ZoneInfo("UTC")).hour == 11
+    assert end is not None and end.astimezone(ZoneInfo("UTC")).hour == 12
     # 次日 (本机时间 08:00) 的下一个出现也按日期换算.
-    after_close = _handler_at(repo, resource_store, datetime(2026, 3, 8, 9, 0, tzinfo=atl_tz), tz=atl_tz)
+    after_close = _handler_at(repo, resource_store, datetime(2026, 3, 8, 9, 0, tzinfo=ny_tz), tz=ny_tz)
     nxt = after_close._deadline(PosterUpscalePayload(window_start="01:00", window_end="08:00"))
-    assert nxt is not None and nxt.astimezone(atl_tz).day == 9 and nxt.astimezone(atl_tz).hour == 8
+    assert nxt is not None and nxt.astimezone(ny_tz).day == 9 and nxt.astimezone(ny_tz).hour == 8
 
 
 # --- 放图: 链接模板 / 库锁内复核 / 水印分辨率 / keep / 失败重试 / 回收批次 ---
