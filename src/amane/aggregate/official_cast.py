@@ -22,6 +22,7 @@ from .actor_merge import (
     NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
     ActorEntity,
+    _Matcher,
     gender_key,
     site_group,
 )
@@ -69,6 +70,9 @@ def hold_single_site_short_names(
     库里命中多人的短名 (``ActorEntity.ambiguous``) 与只是资料不足的短名处理相同, 只是 ``HeldName.ambiguous`` 记下原因.
     被拿掉的名字返回给调用方记待审并留警告."""
     kept_keys = {gender_key(name) for name in keep}
+    matcher = _Matcher(
+        identity
+    )  # 别处列的同一人: 括号别名 (``名（别名）``) 与演员库别名 / 实体 id 都算, 不只比完全相同的写法
     out: list[tuple[str, list[FilmActor]]] = []
     held: dict[str, HeldName] = {}
     for key, actors in sources:
@@ -84,14 +88,14 @@ def hold_single_site_short_names(
         if not others:
             out.append((key, list(actors)))
             continue
-        listed_elsewhere = {gender_key(item.name) for _, a in others for item in a}
+        elsewhere = [item for _, a in others for item in a]
         kept: list[FilmActor] = []
         for item in actors:
             entity = identity.get(item.name)
             if (
                 is_short_kana(item.name)
                 and not (entity is not None and entity.established)
-                and gender_key(item.name) not in listed_elsewhere
+                and not any(matcher.same(item.name, other.name) for other in elsewhere)
                 and gender_key(item.name) not in kept_keys
             ):
                 prior = held.get(item.name)

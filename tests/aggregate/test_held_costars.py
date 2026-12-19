@@ -40,3 +40,55 @@ async def test_single_site_short_name_becomes_a_pending_costar_row() -> None:
 async def test_no_row_when_recording_is_off() -> None:
     result = await _run(costar_supplement=False, costar_record=False)
     assert all(e["name"] != SHORT for e in result.costars)
+
+
+def test_held_name_already_in_the_final_cast_gets_no_pending_row() -> None:
+    from types import SimpleNamespace
+
+    from amane.aggregate.engine import _all_costars
+
+    state = SimpleNamespace(
+        costars=[],
+        costar_record=True,
+        actor_identity={},
+        result=SimpleNamespace(actors=_f("めぐり（藤浦めぐ）")),
+        held_costars=[{"name": "めぐり"}, {"name": SHORT}],
+        replaced_costars=[],
+    )
+    assert [e["name"] for e in _all_costars(state)] == [SHORT]  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_single_site_name_is_replaced_once_the_rescue_source_completes_two_groups() -> None:
+    """DVDES-940 型: 前两段只有一个站点组 (javbus) 列了已知实体, 第三段的 avbase 又用另一个别名列了它: 换掉只有 javdb 列的写法, 被换掉的名字记待审."""
+    from amane.aggregate.actor_merge import ActorEntity
+    from amane.aggregate.rescue import CostarIdentity
+
+    lost, one, other = "月島杏奈", "舞川セナ", "川瀬麻衣"
+    entity = ActorEntity(ids=frozenset({7}))
+
+    async def identity(names):  # type: ignore[no-untyped-def]
+        return {n: entity for n in names if n in {one, other}}
+
+    async def check(wanted):  # type: ignore[no-untyped-def]
+        return {n: (CostarIdentity.UNKNOWN, frozenset()) for n in wanted}
+
+    avb = "avbase"
+    crawlers = {
+        DMM: MockCrawler(_full_dmm().model_copy(update={"actors": []})),
+        DB: MockCrawler(_film(actors=_f(A, lost))),
+        BUS: MockCrawler(_film(actors=_f(A, one))),
+        avb: MockCrawler(_film(actors=_f(A, other))),
+    }
+    result = await aggregate(
+        SearchQuery(NUMBER),
+        crawlers,
+        _priority([DMM, DB, BUS]),
+        rescue_sites=[avb],
+        load_actor_identity=identity,
+        check_costar_identity=check,
+    )
+    names = [a.name for a in result.metadata.actors]
+    assert lost not in names and A in names and (one in names or other in names)
+    row = next(e for e in result.costars if e["name"] == lost)
+    assert (row["status"], row["reason"]) == ("pending", "single_source") and row["written"] == {DB: lost}

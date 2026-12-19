@@ -4,6 +4,7 @@ import dataclasses
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -782,7 +783,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     series_census=await self._series_census(),  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
-                    load_actor_identity=self._load_actor_identity,
+                    load_actor_identity=partial(self._load_actor_identity, exclude_metadata_id=costar_meta_id),
                     costar_supplement=costar_on and costar_request,
                     costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
                     costar_record=costar_on,
@@ -2831,9 +2832,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             except Exception as error:
                 current().warning("year namesake record failed", name=original, error=str(error))
 
-    async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
+    async def _load_actor_identity(
+        self, names: Collection[str], *, exclude_metadata_id: int | None = None
+    ) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
-        return await load_actor_identity(self._repo, names)  # (fork) 与审核页重试 / 重审共用同一个加载函数
+        return await load_actor_identity(
+            self._repo, names, exclude_metadata_id=exclude_metadata_id
+        )  # (fork) 与审核页重试 / 重审共用同一个加载函数
 
     async def _maker_lexicon(self) -> MakerLexicon | None:
         """片商 / 发行商复合写法拆分的库内佐证; 读取失败只记日志 (这时只凭同片别的来源确认)."""

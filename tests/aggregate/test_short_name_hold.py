@@ -84,3 +84,21 @@ def test_names_with_kanji_or_longer_kana_are_not_short_names() -> None:
     sources = _src(prestige=["水川愛莉", "ひなのひなの"], javbus=["別人"])
     identity = {"水川愛莉": AMBIGUOUS, "ひなのひなの": AMBIGUOUS}
     assert hold_single_site_short_names(sources, identity)[1] == []
+
+
+def test_short_name_listed_elsewhere_with_a_bracket_alias_is_kept() -> None:
+    # PPPD-564 / MEYD-605 型: 官网署「めぐり」, dmm 署「めぐり（藤浦めぐ）」: 同一人, 不拿掉
+    sources = _src(official=["めぐり"], dmm=["めぐり（藤浦めぐ）"])
+    kept, held = hold_single_site_short_names(sources, {})
+    assert _names(kept) == _names(sources) and held == []
+    # SHKD-353 型: 括号里有多个别名
+    sources = _src(official=["モカ"], dmm=["ERIKA（モカ、MOKA）"])
+    assert hold_single_site_short_names(sources, {})[1] == []
+
+
+def test_short_name_that_is_a_library_alias_of_another_sources_name_is_kept() -> None:
+    # SGA 型: prestige 的短名是演员库里 javbus 全名实体的别名: 同一人
+    identity = {"はるか": ActorEntity(ids=frozenset({5})), "波木はるか": ActorEntity(ids=frozenset({5}))}
+    sources = _src(prestige=["はるか"], javbus=["波木はるか"])
+    kept, held = hold_single_site_short_names(sources, identity)
+    assert _names(kept) == _names(sources) and held == []

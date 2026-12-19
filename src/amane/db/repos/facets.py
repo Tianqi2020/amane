@@ -1144,9 +1144,11 @@ class FacetsRepoMixin(RepositoryMixinBase):
             and gender_source_confirmed((next(iter(found.values())).field_sources or {}).get(str(ActorField.GENDER)))
         )
 
-    async def established_actor_ids(self, ids: Collection[int]) -> frozenset[int]:
-        """演员实体里「资料齐、作品多」的: 有资料项或头像 (``actor_has_profile``), 且在库里出演 (只数网上来源列出名单的影片, 旧 NFO 并进来的名单不算)
-        至少 ``ESTABLISHED_MIN_FILMS`` 部. 与共演判定 (``costar_identity_check``) 的 ``established`` 同一口径, 只是这里不排除某一部影片 (名单还没定下时没有可排除的)."""
+    async def _actor_standing(
+        self, ids: Collection[int], exclude_metadata_id: int | None
+    ) -> tuple[set[int], dict[int, int]]:
+        """(有资料项或头像的演员 id, 演员 id -> 在库里出演的影片数): 只数未弃置、名单来自网上来源 (旧 NFO 并进来的名单不算) 的影片,
+        不含 ``exclude_metadata_id`` (正在判断的这一部, 与共演判定 ``costar_identity_check`` 同一口径)."""
         unique = sorted({i for i in ids if i is not None})
         profiled: set[int] = set()
         counts: dict[int, int] = {}
@@ -1155,16 +1157,33 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
                     if actor.id is not None and actor_has_profile(actor):
                         profiled.add(actor.id)
-                films = select(col(MetadataActor.actor_id), col(Metadata.field_sources)).join(
-                    Metadata, col(Metadata.id) == col(MetadataActor.metadata_id)
+                films = (
+                    select(col(MetadataActor.actor_id), col(Metadata.field_sources))
+                    .join(Metadata, col(Metadata.id) == col(MetadataActor.metadata_id))
+                    .where(col(MetadataActor.actor_id).in_(batch), col(Metadata.discarded_at).is_(None))
                 )
-                for actor_id, sources in (
-                    await session.exec(films.where(col(MetadataActor.actor_id).in_(batch)))
-                ).all():
+                if exclude_metadata_id is not None:
+                    films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)
+                for actor_id, sources in (await session.exec(films)).all():
                     if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
                         continue
                     counts[actor_id] = counts.get(actor_id, 0) + 1
+        return profiled, counts
+
+    async def established_actor_ids(
+        self, ids: Collection[int], exclude_metadata_id: int | None = None
+    ) -> frozenset[int]:
+        """演员实体里「资料齐、作品多」的: 有资料项或头像 (``actor_has_profile``), 且在库里出演至少 ``ESTABLISHED_MIN_FILMS`` 部
+        (口径见 ``_actor_standing``; ``exclude_metadata_id`` 是当前这部, 与共演判定的 ``established`` 一致)."""
+        profiled, counts = await self._actor_standing(ids, exclude_metadata_id)
         return frozenset(i for i in profiled if counts.get(i, 0) >= ESTABLISHED_MIN_FILMS)
+
+    async def placeholder_actor_ids(
+        self, ids: Collection[int], exclude_metadata_id: int | None = None
+    ) -> frozenset[int]:
+        """占位实体: 没有资料项 / 头像、除当前这部 (``exclude_metadata_id``) 外没有出演过别的影片 (只有名字, 多半是这次刮削刚建的)."""
+        profiled, counts = await self._actor_standing(ids, exclude_metadata_id)
+        return frozenset(i for i in ids if i is not None and i not in profiled and counts.get(i, 0) == 0)
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
         """只读候选, 不创建实体."""

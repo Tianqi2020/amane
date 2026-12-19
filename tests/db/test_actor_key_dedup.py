@@ -185,3 +185,19 @@ async def test_name_link_still_works_when_site_ids_do_not_conflict(repo: Reposit
         await session.commit()
     ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["丙丁"]))["丙丁"]
     assert not ambiguous and len(ids) == 2
+
+
+async def test_duplicate_entities_with_an_agreeing_site_id_stay_linked_despite_one_differing_key(
+    repo: Repository,
+) -> None:
+    """重复建档的同一人: minnano / avbase 一致、只有 javdb 页面不同: 不算冲突, 照旧连成一人 (719 / 789 型)."""
+    async with repo._write_session() as session:
+        first = Actor(name="甲乙", provider_ids={"minnano": "9", "avbase": "1", "javdb": "a"})
+        second = Actor(name="丙丁", provider_ids={"minnano": "9", "avbase": "1", "javdb": "b"})
+        session.add_all([first, second])
+        await session.flush()
+        assert first.id is not None
+        session.add(ActorAlias(actor_id=first.id, name="丙丁", position=0, match_key="丙丁"))
+        await session.commit()
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["丙丁"]))["丙丁"]
+    assert not ambiguous and len(ids) == 2
