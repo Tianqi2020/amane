@@ -1595,6 +1595,18 @@
       "placeholder_auto": {
         "label": "Automatic placeholder rules",
         "description": "Calibrate image-host sizes from data, compare small images with other sites' covers, and treat a URL shared by several numbers as a placeholder; verdicts are recorded and can be undone per rule. Off leaves everything in the review list"
+      },
+      "product_pick_runtime_margin_minutes": {
+        "label": "Duplicate number: runtime margin (minutes)",
+        "description": "When one number maps to two different releases, the measured file runtime counts as evidence only if it is closer to one of them by at least this many minutes"
+      },
+      "product_pick_min_votes": {
+        "label": "Duplicate number: minimum evidence",
+        "description": "Independent pieces of evidence (runtime, folder name, independent site groups) needed to pick one release, with none for the other"
+      },
+      "product_pick_folder_min_ratio": {
+        "label": "Duplicate number: folder-name match ratio",
+        "description": "The folder name counts as evidence only if this fraction of it matches one release's title / studio text"
       }
     },
     "media_server": {
@@ -1948,6 +1960,22 @@
       "default_exits": {
         "label": "Default exits for sites without an account",
         "description": "A site that has no exits of its own, would use the global proxy (Use proxy on, no site proxy) and has no cookie uses these exits instead: each exit (public IP) gets its own copy of the site's rate limit and each request goes to the exit that frees up first, so more exits means faster. javdb / javlibrary are not affected. Sites that need a Japanese IP (DMM etc.) also go through here, so only list exits in the same region as the global proxy. Empty = off"
+      },
+      "rate_header_adapt": {
+        "label": "Adapt to site rate-limit headers",
+        "description": "When a site answers with X-RateLimit-* / RateLimit-* / Retry-After, the limiter adapts: slows down and spreads the remaining quota before reset when it is low, waits until reset when used up, and honours Retry-After on 429 / 503. Sites without these headers are unaffected. Off = record only, never wait"
+      },
+      "rate_header_slow_fraction": {
+        "label": "Slow-down threshold (remaining fraction)",
+        "description": "Start slowing down once the remaining quota is at most this fraction of the total"
+      },
+      "rate_header_max_wait_seconds": {
+        "label": "Longest single wait from headers (seconds)",
+        "description": "Even if the site asks for longer, wait at most this long"
+      },
+      "challenge_rotations": {
+        "label": "Fingerprint rotations on challenge",
+        "description": "On a Cloudflare challenge (403 + cf-mitigated), retry with this many untried TLS fingerprints before handing over to the browser / solver; 0 = none. If only the fingerprint was rejected this succeeds without pausing the proxy exit"
       }
     },
     "worker": {

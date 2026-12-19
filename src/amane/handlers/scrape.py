@@ -218,7 +218,12 @@ from .conflict_rules import (
 )
 from .cover_review import check_covers
 from .duration_review import check_durations, release_completed_copy
-from .file_witness import apply_witness_fallback, build_file_witness, hold_values_for_pending_identity
+from .file_witness import (
+    apply_witness_fallback,
+    build_file_witness,
+    hold_values_for_pending_identity,
+    pick_settings_of,
+)
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
@@ -336,6 +341,11 @@ if TYPE_CHECKING:
 
 # 进度: 聚合按已满足标量字段计数; 其后固定两步 (物化图片 / 持久化).
 _PROGRESS_POST_STEPS = 2
+
+
+def _nfo_foreign(result: AggregateResult) -> bool:
+    """文件证据判定旧 NFO 描述的是另一部同号片 (``WitnessReport.nfo_foreign``): 旧 NFO 不供任何字段."""
+    return bool(result.witness is not None and result.witness.get("nfo_foreign"))
 
 
 class SiblingSelectionError(Exception):
@@ -744,6 +754,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 sites=crawlers,
                 fresh_sites=payload.fresh_sites,
                 hint=hint,
+                bound=bound,
+                copy_seconds=copy_seconds,
+                video_info=start_hot.video_info,
+                pick=pick_settings_of(start_hot.scraping),
             )
             if use_metadata_cache and db_data is not None and sb is None and not ambiguous
             else {}
@@ -780,6 +794,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 duration_minutes=start_hot.video_info.duration_tolerance_minutes,
                 tag_rules=[self._config.nfo.tags, NfoConfig().tags],
                 allow_disk=sb is None,  # 沙盒不读 NAS 上的旧 NFO 文件
+                pick=pick_settings_of(start_hot.scraping),
             )
         )
 
@@ -2342,6 +2357,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return None
         old_rows = [row.review for row in (await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000))[0]]
         frozen = {field for field in map(_lock_field, user_locked(prior, old_rows)) if field is not None}
+        if _nfo_foreign(result):
+            frozen |= set(RECONCILE_FIELDS)  # 旧 NFO 是另一部同号片: 一个字段也不取 (见 ``aggregate.product_pick``)
         working = copy.deepcopy(result.metadata)
         try:
             comparisons, conflicts, outcome = await self._judge_against_nfo(
@@ -3035,6 +3052,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             adopted=result.adopted_costars,
             other_film=self._other_film(result),
             fill_sites=result.evidence_fill_sites,
+            skip=set(RECONCILE_FIELDS) if _nfo_foreign(result) else (),
         )
         self._add_duplicate_costars(result, outcome)
         if memo is not None:
@@ -3141,6 +3159,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         adopted=result.adopted_costars,
                         other_film=self._other_film(result),
                         fill_sites=narrowed.evidence_fill_sites,
+                        skip=set(RECONCILE_FIELDS) if _nfo_foreign(result) else (),
                     )
                     self._add_duplicate_costars(result, outcome)
                     note = narrowed_note(consistent, others)

@@ -293,7 +293,7 @@ class SyncExecutor:
             if index:
                 await self._sleep(WRITE_GAP_S)
             try:
-                await self._gateway.write(action.kind, ajax_id, add=action.add)
+                await self._gateway.write(action.kind, ajax_id, add=action.add, video_code=current.video_code)
             except ItemFailed as failure:
                 logger.warning(
                     "javlibrary sync write failed",

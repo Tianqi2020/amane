@@ -974,7 +974,9 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
     SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) av_league 直连与日本 / 非日本代理出口都可达 (无质询、无年龄确认), 每 3 秒一次 (主机门同); 一位演员 2 次请求 (搜索 + 演员页).
-    SiteName.AV_LEAGUE: {"use_proxy": False, "rate_limit": 1 / 3},
+    # (fork) av-league 搜索短时间请求太密会被站点封 IP (直连第一次请求就 429, 正文是站点自己的「ページを表示できません」页, 12-18): 与 javdb 一样慢
+    # (约每 10 到 30 秒一次、同时 1 个), 走日本出口 (use_proxy; 站点或默认出口有配置时按出口算限速桶).
+    SiteName.AV_LEAGUE: {"use_proxy": True, "rate_limit": 0.1, "jitter_seconds": 20, "max_concurrency": 1},
     # (fork) wikidata 公开 API 直连可达, 礼貌限速约每秒一次 (主机门也限相邻请求 >= 1 秒); 一位演员最多 2 次请求, 只在已知编号时才发.
     SiteName.WIKIDATA: {"use_proxy": False, "rate_limit": 1.0},
     # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 最小间隔 3 秒), 约每 5 秒一次.
@@ -1246,6 +1248,31 @@ class ScrapingConfig(SettingsModel):
             "触发后只问能给完整演员表的来源 (sougouwiki_film、avbase、avwiki、minnano_film 等), 按路由顺序每两个一批, "
             "两个独立来源名单一致就不再问后面的. 关闭后回到旧行为 (有缺口就请求全部能补演员的兜底来源)"
         ),
+    )
+
+    product_pick_runtime_margin_minutes: float = Field(  # (fork)
+        default=5.0,
+        ge=0,
+        le=120,
+        description=(
+            "同一个番号在旧 NFO 与网上是商品层面不同的两部片时 (同号撞片), 用文件实测片长选边: 文件片长离一边比离另一边近至少这么多分钟才算证据 "
+            "(两边的片长都落在片长核对容差内时靠它拉开差距)"
+        ),
+    )
+    product_pick_min_votes: int = Field(  # (fork)
+        default=2,
+        ge=1,
+        le=5,
+        description=(
+            "同号撞片选边至少要有几项独立证据 (文件片长、文件所在目录名与标题 / 片商吻合、独立站点组与旧 NFO 同片) 指向同一边、另一边没有证据, "
+            "才选它; 不够或互相矛盾的进冲突审核, 不混着取值"
+        ),
+    )
+    product_pick_folder_min_ratio: float = Field(  # (fork)
+        default=0.6,
+        ge=0.1,
+        le=1.0,
+        description="同号撞片选边时, 文件所在目录名 (去掉括号装饰) 的二字组有多大比例出现在一边的标题 / 片商文字里才算吻合",
     )
 
     rescue_auto_retry: bool = Field(  # (fork)
@@ -1736,6 +1763,16 @@ class NetworkConfig(SettingsModel):
     host_gate_actor_first: bool = True
     """(fork) 几个来源共用一个主机门 (minnano、seesaawiki.jp、javdatabase) 时, 演员刮削的请求先于影片刮削取到下一个发出时刻;
     影片请求等满 60 秒后与演员同级, 不会饿死. 间隔、在途上限、冷却不变. 关闭 = 全部按先来后到."""
+    challenge_rotations: int = Field(default=8, ge=0, le=12)
+    """(fork) 收到 Cloudflare 质询 (403 + cf-mitigated) 时, 转交浏览器 / solver 之前先换几个没试过的 TLS 指纹重发; 0 = 不换, 直接转交.
+    换指纹也要拿限速许可. 只是指纹被拒时换了就过, 不暂停代理出口; 默认把池里没试过的指纹都试一遍; 全部指纹都被质询的站 (JavLibrary) 试遍后记住 (7 天内不再逐个试), 直接转交."""
+    rate_header_adapt: bool = True
+    """(fork) 站点响应带了 ``X-RateLimit-*`` / ``RateLimit-*`` / ``Retry-After`` 时, 限速器按它自适应 (剩余额度低时放慢、用完等到重置、429 / 503 按
+    ``Retry-After`` 等); 没带这些头的站点不受影响. 见 ``net/rate_headers.py``. 关闭 = 只记录、不据此等待."""
+    rate_header_slow_fraction: float = Field(default=0.2, ge=0.0, le=1.0)
+    """(fork) 剩余额度占总额度的比例不超过它就开始放慢 (把剩下的额度摊到重置之前)."""
+    rate_header_max_wait_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
+    """(fork) 按响应头单次最多等多久 (秒); 站点说要等更久也只等这么久."""
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
 
     rate_limits: dict[str, Annotated[float, Field(gt=0, le=100)]] = Field(default_factory=dict)
