@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -33,9 +34,25 @@ class _Session:
 
 
 class _Repo:
-    def __init__(self, queued: int = 0) -> None:
+    def __init__(self, queued: int = 0, in_queue: list[str] | None = None) -> None:
         self.queued = queued
         self.created: list[Any] = []
+        self.in_queue = in_queue or []
+        self.state: dict[tuple[str, str], tuple[int, datetime, datetime]] = {}
+
+    async def find_tasks(self, **_: Any) -> list[Any]:
+        return [SimpleNamespace(payload={"number": n}) for n in self.in_queue]
+
+    async def get_budget_retry_state(self, site: str, numbers: Any) -> dict[str, tuple[int, datetime, datetime]]:
+        return {n: self.state[(site, n)] for n in numbers if (site, n) in self.state}
+
+    async def record_budget_retry(
+        self, site: str, numbers: list[str], *, next_at: datetime, now: datetime, reset: Any = ()
+    ) -> None:
+        for n in numbers:
+            old = self.state.get((site, n))
+            attempts = 0 if (old is None or n in set(reset)) else old[0]
+            self.state[(site, n)] = (attempts + 1, now, next_at)
 
     async def count_tasks(self, *_: Any) -> int:
         return self.queued
@@ -63,13 +80,16 @@ def _scheduler(
     paused: bool = False,
     gaps: list[SiteGap] | None = None,
     ready: bool = True,
+    max_attempts: int = 5,
 ) -> BudgetRetryScheduler:
     async def fake_gaps(*_a: Any, **kw: Any) -> list[SiteGap]:
         assert kw["skip_bases"] == ("budget_exhausted",)
         return gaps if gaps is not None else _gaps(n_gaps)
 
     monkeypatch.setattr(budget_retry, "list_site_gaps", fake_gaps)
-    hot = SimpleNamespace(scraping=SimpleNamespace(content_routes={"censored": ["javlibrary"]}))
+    hot = SimpleNamespace(
+        scraping=SimpleNamespace(content_routes={"censored": ["javlibrary"]}, budget_retry_max_attempts=max_attempts)
+    )
     sessions = SimpleNamespace(sessions=lambda: {"javlibrary": session}, wall_clock=lambda: 0.0)
     return BudgetRetryScheduler(
         cast("Any", repo),
@@ -125,3 +145,36 @@ async def test_challenge_failures_wait_until_the_challenge_can_be_passed(monkeyp
     ready = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=gaps, ready=True)
     assert await ready.tick() == 5
     assert {p.number for p in repo.created[0][1]} == {f"BUG-{i:03d}" for i in range(1, 6)}
+
+
+@pytest.mark.asyncio
+async def test_attempt_limit_is_persisted_and_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """同一番号按站记次数存库: 到上限不再自动排 (换一个调度器 = 重启后也一样); 上限可配置; 超过 7 天重新计."""
+    repo = _Repo()
+    gaps = _gaps(3)
+    first = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=gaps, max_attempts=2)
+    assert await first.tick() == 3
+    assert await first.tick() == 0  # 下次最早时间没到
+    # 模拟过了 REQUEUE_AFTER: 把下次时间改到过去 -> 第二次
+    repo.state = {k: (a, last, datetime.now(UTC) - timedelta(minutes=1)) for k, (a, last, _) in repo.state.items()}
+    restarted = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=gaps, max_attempts=2)
+    assert await restarted.tick() == 3
+    assert {a for a, _, _ in repo.state.values()} == {2}
+    repo.state = {k: (a, last, datetime.now(UTC) - timedelta(minutes=1)) for k, (a, last, _) in repo.state.items()}
+    assert await restarted.tick() == 0  # 到上限 (2 次) 不再排
+    # 上限调大就继续排
+    raised = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=gaps, max_attempts=3)
+    assert await raised.tick() == 3
+    # 最近一次已过 7 天: 次数重新计
+    old = datetime.now(UTC) - timedelta(days=8)
+    repo.state = dict.fromkeys(repo.state, (9, old, old))
+    assert await raised.tick() == 3
+    assert {a for a, _, _ in repo.state.values()} == {1}
+
+
+@pytest.mark.asyncio
+async def test_numbers_already_in_the_scrape_queue_are_not_queued_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _Repo(in_queue=["bug-001", "BUG-002"])
+    scheduler = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=_gaps(4))
+    assert await scheduler.tick() == 2
+    assert {p.number for p in repo.created[0][1]} == {"BUG-003", "BUG-004"}

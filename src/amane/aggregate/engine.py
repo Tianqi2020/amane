@@ -1852,6 +1852,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
             screen.sources,
             same=_Matcher(state.actor_identity).same,
             min_groups=state.official_cast_min_groups,
+            keep=state.approved_costars,  # 用户采纳过的共演不因官方名单没有而删掉
         )
         if official.applied and (official.added or official.removed):
             merged.actors = official.actors

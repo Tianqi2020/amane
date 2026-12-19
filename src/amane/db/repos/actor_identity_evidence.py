@@ -38,11 +38,19 @@ def _listed_keys(snapshot: object) -> set[str]:
     }
 
 
+VIRTUAL_NONE = 0
+VIRTUAL_BY_TITLE = 1
+"""只有标题关键词命中 (子串匹配, 比类型标签 / 片商弱)."""
+VIRTUAL_STRONG = 2
+"""官方类型标签或片商命中."""
+
+
 def film_gender_hits(
     raw: Mapping[str, Any] | None, names: set[str], rules: IdentityRules
-) -> tuple[bool, bool, bool, bool]:
-    """一部影片的来源快照 -> ``(官方出演者栏列了她, JavLibrary 演员栏列了她, 影片带 TS 类型标签, 影片是 AI 作品)``."""
-    official = javlibrary = virtual = False
+) -> tuple[bool, bool, bool, int]:
+    """一部影片的来源快照 -> ``(官方出演者栏列了她, JavLibrary 演员栏列了她, 影片带 TS 类型标签, AI 作品的把握: VIRTUAL_NONE / VIRTUAL_BY_TITLE / VIRTUAL_STRONG)``."""
+    official = javlibrary = False
+    virtual = VIRTUAL_NONE
     tags: set[str] = set()
     for key, snapshot in current_sources(raw).items():
         base = key.split(":", 1)[0]
@@ -51,16 +59,17 @@ def film_gender_hits(
             tags.update(film_tags)
             studio = snapshot.get("studio") or snapshot.get("publisher")
             title = snapshot.get("title")
-            if (
-                not virtual
-                and is_virtual_work(
-                    genres=film_tags,
-                    maker=studio if isinstance(studio, str) else None,
-                    title=title if isinstance(title, str) else None,
-                    rules=rules,
-                )[0]
-            ):
-                virtual = True
+            if virtual < VIRTUAL_STRONG:
+                maker = studio if isinstance(studio, str) else None
+                if is_virtual_work(genres=film_tags, maker=maker, title=None, rules=rules)[0]:
+                    virtual = VIRTUAL_STRONG
+                elif (
+                    virtual == VIRTUAL_NONE
+                    and is_virtual_work(
+                        genres=film_tags, maker=maker, title=title if isinstance(title, str) else None, rules=rules
+                    )[0]
+                ):
+                    virtual = VIRTUAL_BY_TITLE
         if base in OFFICIAL_ACTOR_SITES and names & _listed_keys(snapshot):
             official = True
         elif base == "javlibrary" and names & _listed_keys(snapshot):
@@ -88,13 +97,14 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
                     .limit(_FILMS)
                 )
             ).all()
-        official = jl = ts = virtual = 0
+        official = jl = ts = virtual = strong = 0
         for raw in films:
             o, j, t, v = film_gender_hits(raw, names, rules)
             official += o
             jl += j
             ts += t
-            virtual += v
+            virtual += v > VIRTUAL_NONE
+            strong += v == VIRTUAL_STRONG
         async with self._session() as session:
             site_rows = (
                 await session.exec(
@@ -112,6 +122,7 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
             ts_genre_films=ts,
             films=len(films),
             virtual_films=virtual,
+            virtual_strong_films=strong,
         )
 
     async def collect_actor_site_birthdays(self) -> dict[int, dict[str, str]]:

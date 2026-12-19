@@ -98,3 +98,34 @@ async def test_gender_seeded_from_a_film_list_is_marked_unconfirmed(repo: Reposi
     actor = (await repo.get_actors_by_names(["Seeded"]))[0]
     assert actor.gender is ActorGender.FEMALE
     assert actor.field_sources.get("gender") == "film_cast"
+
+
+@pytest.mark.parametrize(
+    ("evidence", "confirmed"),
+    [
+        ("official_cast", False),
+        ("dmm_actress_id", False),
+        ("javlibrary_cast", False),
+        ("minnano", True),
+        ("female_only_site:minnano", True),
+    ],
+)
+async def test_film_side_gender_evidence_is_not_a_profile_site_confirmation(
+    repo: Repository, evidence: str, confirmed: bool
+) -> None:
+    """角色名实体由 DMM 建、性别未知 -> 被影片侧依据推成女 -> 下次刮片: 它不能算「资料站证实的真人」(角色名保护依赖这一点)."""
+    from amane.db.repos.facet_helpers import gender_source_label
+
+    await repo.upsert_metadata(number="GS-1", actors=["RoleName"])
+    actor = (await repo.get_actors_by_names(["RoleName"]))[0]
+    assert actor.id is not None
+    assert "RoleName" not in await repo.actor_gender_confirmed_names(["RoleName"])
+
+    label = gender_source_label(evidence)
+    assert label.startswith("film_side:") is (not confirmed)
+    await repo.update_actor(actor.id, gender=ActorGender.FEMALE, field_sources={"gender": label})
+    assert ("RoleName" in await repo.actor_gender_confirmed_names(["RoleName"])) is confirmed
+
+    # 没加前缀的存量记录也按未证实看
+    await repo.update_actor(actor.id, field_sources={"gender": evidence})
+    assert ("RoleName" in await repo.actor_gender_confirmed_names(["RoleName"])) is confirmed

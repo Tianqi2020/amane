@@ -77,6 +77,33 @@ def test_build_agent_wires_all_write_capabilities() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("1993-05-12", "1993-05-12"),
+        ("1993", "1993-00-00"),
+        ("1993-11", "1993-11-00"),
+        ("1993-00-00", "1993-00-00"),
+        ("1993-11-00", "1993-11-00"),
+    ],
+)
+async def test_update_actor_birthday_accepts_partial_dates(write_deps: AgentDeps, given: str, stored: str) -> None:
+    await write_deps.repo.upsert_metadata(number="BDAY-001", title="t", actors=["Carol"])
+    items, _ = await write_deps.repo.list_facets(FacetKind.ACTOR, limit=10)
+    actor_id = items[0].id
+    out = await tool_fn(build_actor_ops_capability(), "update_actor")(
+        ToolCallContext(write_deps), actor_id=actor_id, patch={"birthday": given}
+    )
+    assert out == TOOL_OK
+    actor = await write_deps.repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == stored
+    bad = await tool_fn(build_actor_ops_capability(), "update_actor")(
+        ToolCallContext(write_deps), actor_id=actor_id, patch={"birthday": "1993-13-45"}
+    )
+    assert isinstance(bad, dict) and "birthday" in bad["error"]
+
+
+@pytest.mark.asyncio
 async def test_update_actor_and_enqueue_scrape(write_deps: AgentDeps) -> None:
     m = await write_deps.repo.upsert_metadata(number="ACT-001", title="t", actors=["Alice"])
     assert m.id is not None

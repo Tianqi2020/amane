@@ -11,7 +11,8 @@
 - 只补抓这个站 (``only_sites``, ``fresh_sites``): 别的站只读库里的快照, 不重刮; 一律不整理, 低优先级 (``-2``);
 - 多站刮削里只是某个站预算用完的, 整部片照旧用别的站完成 (跳过的站记进缺口), 这里再补这一个站;
   整个刮削只限定了这一个站 (``only_sites``) 又被跳过的任务也一样走这条路, 任务本身照常结束, 不占着工作位等预算;
-- 已经排过、还没补上的片 ``REQUEUE_AFTER`` 内不重复排 (进程内记, 重启后重新来过);
+- 已经排过、还没补上的片 ``REQUEUE_AFTER`` 内不重复排; 按「站 + 番号」把次数与下次最早时间存库 (``budget_retry_attempts``, 重启不丢),
+  同一番号最多自动补 ``scraping.budget_retry_max_attempts`` 次 (超过留日志, 不再自动补; ``ATTEMPT_RESET_AFTER`` 之后重新计); 队列里已有同号的刮削任务 (排队或在跑) 也不再排;
 - 登录熔断 / 账号被停用的站由别的机制管 (清单里的 ``circuit_skipped`` 依据只取 ``budget_exhausted``), 队列暂停或排队的刮削很多时这一轮不排.
 """
 
@@ -21,6 +22,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
@@ -49,6 +51,9 @@ REQUESTS_PER_FILM = 8
 RESERVE_FRACTION = 0.2
 """预算剩余不足上限的这个比例时不排 (留给正常刮削)."""
 REQUEUE_AFTER = 2 * 3600.0
+ATTEMPT_RESET_AFTER = timedelta(days=7)
+"""最近一次排补抓已过这么久, 次数重新计 (之后又出现的新缺口不受很久以前那几次的牵连)."""
+DEFAULT_MAX_ATTEMPTS = 5
 PRIORITY = -2
 SKIP_BASE = "budget_exhausted"
 CHALLENGE_REASONS = frozenset({"cloudflare_challenge", "browser_paused", "corner_timeout", "corner_cooldown"})
@@ -88,7 +93,6 @@ class BudgetRetryScheduler:
         self._noticed: dict[str, float] = {}
         self._poll = poll_seconds
         self._clock = clock
-        self._queued: dict[tuple[str, int], float] = {}
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
@@ -123,7 +127,9 @@ class BudgetRetryScheduler:
         hot = self._get_hot()
         routes = {str(ct): [str(s) for s in sites] for ct, sites in hot.scraping.content_routes.items()}
         now = self._clock()
-        self._queued = {k: t for k, t in self._queued.items() if now - t < REQUEUE_AFTER}
+        wall_now = datetime.now(UTC)
+        max_attempts = int(getattr(hot.scraping, "budget_retry_max_attempts", DEFAULT_MAX_ATTEMPTS))
+        in_queue = await self._scrape_numbers_in_queue()
         total = 0
         for site, session in sessions.sessions().items():
             wall = sessions.wall_clock()
@@ -158,12 +164,32 @@ class BudgetRetryScheduler:
                         "site needs a manual challenge pass, retries are held", site=site, held=len(waiting)
                     )  # 提示: 去角落小窗点一下过盾
                 gaps = [g for g in gaps if g.state == "circuit_skipped"]
+            state = await self._repo.get_budget_retry_state(site, [g.number for g in gaps])
+            gave_up = [
+                g.number for g in gaps if (s := state.get(g.number)) and self._exhausted(s, max_attempts, wall_now)
+            ]
+            if gave_up and now - self._noticed.get(f"{site}:gave_up", float("-inf")) >= NOTICE_EVERY:
+                self._noticed[f"{site}:gave_up"] = now
+                logger.warning(
+                    "budget retry gave up on films (attempt limit reached), not queued again automatically",
+                    site=site,
+                    count=len(gave_up),
+                    max_attempts=max_attempts,
+                    sample=gave_up[:5],
+                )
             payloads: list[ScrapePayload] = []
-            keys: list[tuple[str, int]] = []
+            numbers: list[str] = []
+            reset: list[str] = []
             for gap in gaps:
-                key = (site, gap.metadata_id)
-                if key in self._queued:
-                    continue
+                if self._fold(gap.number) in in_queue:
+                    continue  # 队列里已经有同号的刮削任务 (排队或在跑)
+                if (known := state.get(gap.number)) is not None:
+                    if self._exhausted(known, max_attempts, wall_now):
+                        continue
+                    if known[2] > wall_now:
+                        continue  # 还没到下次最早时间
+                    if wall_now - known[1] >= ATTEMPT_RESET_AFTER:
+                        reset.append(gap.number)
                 payloads.append(
                     ScrapePayload(
                         number=gap.number,
@@ -174,14 +200,31 @@ class BudgetRetryScheduler:
                         no_organize=True,
                     )
                 )
-                keys.append(key)
+                numbers.append(gap.number)
                 if len(payloads) >= count:
                     break
             if not payloads:
                 continue
             await self._repo.create_tasks(TaskType.SCRAPE, payloads, priority=PRIORITY)
-            for key in keys:
-                self._queued[key] = now
+            await self._repo.record_budget_retry(
+                site, numbers, next_at=wall_now + timedelta(seconds=REQUEUE_AFTER), now=wall_now, reset=reset
+            )
             total += len(payloads)
             logger.info("budget retry queued", site=site, count=len(payloads), free_requests=free, gaps=len(gaps))
         return total
+
+    @staticmethod
+    def _fold(number: str) -> str:
+        return number.strip().upper()
+
+    @staticmethod
+    def _exhausted(state: tuple[int, datetime, datetime], max_attempts: int, wall_now: datetime) -> bool:
+        attempts, last_at, _ = state
+        return attempts >= max_attempts and wall_now - last_at < ATTEMPT_RESET_AFTER
+
+    async def _scrape_numbers_in_queue(self) -> set[str]:
+        """排队或在跑的刮削任务的番号 (折叠大小写), 补抓不和它们重复."""
+        tasks = await self._repo.find_tasks(
+            statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.SCRAPE]
+        )
+        return {self._fold(str(n)) for t in tasks if (n := (t.payload or {}).get("number"))}

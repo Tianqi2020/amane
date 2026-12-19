@@ -48,8 +48,11 @@ def reconcile_official_cast(
     *,
     same: Callable[[str, str], bool],
     min_groups: int = 3,
+    keep: Collection[str] = (),
 ) -> OfficialCastResult:
-    """规则见模块说明. ``sources`` 是各来源的名单 (已去男演员, 来源键 ``站`` 或 ``站:语言``)."""
+    """规则见模块说明. ``sources`` 是各来源的名单 (已去男演员, 来源键 ``站`` 或 ``站:语言``).
+
+    ``keep`` 是用户采纳过的共演 (``approved_costars``): 不管官方名单有没有、来源组够不够, 一律保留, 不删."""
     official = [
         (key, [a for a in actors if a.gender is not ActorGender.MALE])
         for key, actors in sources
@@ -69,7 +72,11 @@ def reconcile_official_cast(
                     result.added[item.name] = key
     official_groups = {site_group(key) for key, _ in official}
     for item in merged:
-        if item.gender is ActorGender.MALE or any(same(item.name, o.name) for o in official_names):
+        if (
+            item.gender is ActorGender.MALE
+            or any(same(item.name, o.name) for o in official_names)
+            or any(same(item.name, kept) for kept in keep)
+        ):
             result.actors.append(item)
             continue
         groups = {

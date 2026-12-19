@@ -13,10 +13,12 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
 )
 from amane.aggregate.actor_identity_rules import (
+    AUTO_VIRTUAL_SOURCE,
     GenderSignals,
     GenderVerdict,
     IdentityRules,
     SourceVerdict,
+    decide_virtual_gender,
     infer_gender,
     is_anonymous_name,
     is_virtual_actor_signals,
@@ -26,6 +28,7 @@ from amane.aggregate.actor_identity_rules import (
 from amane.aggregate.birthday_precision import KIND_DAY, KIND_MONTH_DAY, PlaceholderEntry
 from amane.aggregate.official_cast import FilmOfficialView, decide_official_name, reconcile_official_cast
 from amane.aggregate.placeholder_crosscheck import CrossCheckConfig, cross_check_placeholders
+from amane.config import ActorScrapingConfig
 from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.models import FilmActor
 from amane.db.repos.actor_identity_evidence import film_gender_hits
@@ -50,9 +53,9 @@ def test_gender_dmm_id_official_cast_and_female_only_site_each_decide_female() -
 
 
 def test_javlibrary_alone_is_female_unless_ts_signals() -> None:
-    """JL 演员栏只列女演员, 但 TS 也会列进去: 有变性标记 / TS 类型标签就不凭它判女性 (田中ねね: 库里 confirmed 的变性演员, JL 列了她 4 部)."""
+    """JL 演员栏只列女演员, 但 TS 也会列进去: 有变性标记 / TS 类型标签就不凭它判女性 (已确认的变性演员, JL 也列了她)."""
     assert infer_gender(GenderSignals(javlibrary_films=3))[:2] == (GenderVerdict.FEMALE, "javlibrary_cast")
-    confirmed = GenderSignals(javlibrary_films=4, flag_level="confirmed")  # 田中ねね
+    confirmed = GenderSignals(javlibrary_films=4, flag_level="confirmed")  # 演员甲
     assert infer_gender(confirmed)[0] is GenderVerdict.UNDECIDED
     assert infer_gender(GenderSignals(javlibrary_films=1, flag_level="suspected"))[0] is GenderVerdict.UNDECIDED
     assert infer_gender(GenderSignals(javlibrary_films=1, ts_genre_films=1))[0] is GenderVerdict.UNDECIDED
@@ -68,10 +71,10 @@ def _snapshot(site: str, names: list[str], tags: list[str] | None = None, **extr
 
 def test_film_gender_hits_reads_official_javlibrary_and_ts_tags() -> None:
     rules = IdentityRules()
-    names = {"田中ねね"}
-    raw = {**_snapshot("dmm", ["田中ねね"], ["ニューハーフ"]), **_snapshot("javlibrary", ["田中ねね", "別の人"])}
+    names = {"演员甲"}
+    raw = {**_snapshot("dmm", ["演员甲"], ["ニューハーフ"]), **_snapshot("javlibrary", ["演员甲", "別の人"])}
     assert film_gender_hits(raw, names, rules) == (True, True, True, False)
-    plain = {**_snapshot("javlibrary", ["田中ねね"])}
+    plain = {**_snapshot("javlibrary", ["演员甲"])}
     assert film_gender_hits(plain, names, rules) == (False, True, False, False)
     # 设置里的 TS 类型标签列表决定是否算 TS
     assert film_gender_hits(raw, names, IdentityRules(ts_genres=("无关",)))[2] is False
@@ -148,8 +151,7 @@ def test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_conf
         ({"listed": 0}, SourceVerdict.NO_USE),
         ({"listed": 0, "sole_info_source": True}, SourceVerdict.REVIEW),
         ({"listed": 0, "sole_info_source": True, "placeholder_entry": True}, SourceVerdict.NO_USE),
-        ({"listed": 5, "common": 2, "fields": 5}, SourceVerdict.ADOPT),
-        ({"listed": 5, "common": 2, "fields": 5, "conflicts_with_others": True}, SourceVerdict.REVIEW),
+        ({"listed": 5, "common": 2}, SourceVerdict.REVIEW),  # 防御分支: 上游已判 CONFIRMED, 不会走到这里
     ],
 )
 def test_judge_unsettled_source(kwargs: dict[str, object], verdict: SourceVerdict) -> None:
@@ -157,28 +159,12 @@ def test_judge_unsettled_source(kwargs: dict[str, object], verdict: SourceVerdic
         "listed": 0,
         "common": 0,
         "window": 0,
-        "cast_confirmed": False,
-        "fields": 0,
-        "conflicts_with_others": False,
         "sole_info_source": False,
         "placeholder_entry": False,
         "rules": IdentityRules(),
     }
     got, _ = judge_unsettled_source(**{**base, **kwargs})  # type: ignore[arg-type]
     assert got is verdict
-
-
-def test_single_source_min_fields_setting() -> None:
-    args = {"listed": 5, "common": 1, "window": 0, "cast_confirmed": False, "fields": 3}
-    rest = {"conflicts_with_others": False, "sole_info_source": True, "placeholder_entry": False}
-    assert (
-        judge_unsettled_source(**args, **rest, rules=IdentityRules(single_source_min_fields=4))[0]
-        is SourceVerdict.REVIEW
-    )  # type: ignore[arg-type]
-    assert (
-        judge_unsettled_source(**args, **rest, rules=IdentityRules(single_source_min_fields=3))[0]
-        is SourceVerdict.ADOPT
-    )  # type: ignore[arg-type]
 
 
 def test_no_works_table_page_is_unused_when_other_sources_exist_and_reviewed_when_alone() -> None:
@@ -190,6 +176,23 @@ def test_no_works_table_page_is_unused_when_other_sources_exist_and_reviewed_whe
     assert both.status["minnano"] is SiteStatus.UNUSED and both.unvouched_sites == frozenset()
     alone = resolve_site_results({"minnano": page}, FilmRefs(), display_name="つぼみ", order=["minnano"])
     assert alone.status["minnano"] is SiteStatus.HELD and alone.unvouched_sites == {"minnano"}
+
+
+def test_single_source_with_one_matching_film_is_adopted_and_reason_recorded() -> None:
+    """单一来源: 作品能对上 (哪怕 1 部)、资料项较全、没有别的来源冲突 -> 采用, 依据 (作品重合几部) 记进评估."""
+    meta = ActorMetadata(
+        name="別名義",  # 页面主名不是展示名: 不靠名字, 靠作品
+        film_numbers=["AAA-001", "ZZZ-009"],
+        birthday="1995-03-04",
+        height=160,
+        birthplace="東京都",
+        cup="D",
+    )
+    refs = build_film_refs([("AAA-001", ["x"], "2020-01-01"), ("AAA-002", ["y"], "2020-02-01")])
+    got = resolve_site_results({"minnano": meta}, refs, display_name="展示名", order=["minnano"])
+    assert got.status.get("minnano", SiteStatus.ACCEPTED) is SiteStatus.ACCEPTED
+    assert got.assessments["minnano"].common == 1 and "作品重合" in got.assessments["minnano"].reason
+    assert got.votes["birthday"].winner == "1995-03-04"
 
 
 # ---------------------------------------------------------------- 虚拟人物 / 匿名名
@@ -210,6 +213,49 @@ def test_virtual_actor_needs_every_film_to_be_ai() -> None:
     assert is_virtual_actor_signals(GenderSignals(films=3, virtual_films=3))
     assert not is_virtual_actor_signals(GenderSignals(films=3, virtual_films=2))
     assert not is_virtual_actor_signals(GenderSignals(films=0, virtual_films=0))
+
+
+def test_title_keyword_alone_needs_enough_films_to_mark_virtual() -> None:
+    """只有一部标题带 AI 字样的合集的女优不会被判成虚拟; 有类型标签 / 片商命中, 或至少 2 部都命中关键词才算 (阈值可配置)."""
+    one_compilation = GenderSignals(films=1, virtual_films=1, virtual_strong_films=0)
+    assert not is_virtual_actor_signals(one_compilation)
+    assert is_virtual_actor_signals(one_compilation, min_keyword_films=1)
+    assert is_virtual_actor_signals(GenderSignals(films=2, virtual_films=2, virtual_strong_films=0))
+    assert is_virtual_actor_signals(GenderSignals(films=1, virtual_films=1, virtual_strong_films=1))
+    assert not is_virtual_actor_signals(GenderSignals(films=3, virtual_films=2, virtual_strong_films=2))
+    assert IdentityRules.from_config(ActorScrapingConfig()).virtual_keyword_min_films == 2
+
+
+def test_film_gender_hits_tells_tag_hits_from_title_keyword_hits() -> None:
+    from amane.db.repos.actor_identity_evidence import VIRTUAL_BY_TITLE, VIRTUAL_NONE, VIRTUAL_STRONG
+
+    rules = IdentityRules()
+    titled = {"dmm": {"title": "【生成AI】新人コレクション", "tags": []}}
+    tagged = {"dmm": {"title": "普通の作品", "tags": ["AI生成"]}}
+    plain = {"dmm": {"title": "普通の作品", "tags": ["巨乳"]}}
+    assert film_gender_hits(titled, set(), rules)[3] == VIRTUAL_BY_TITLE
+    assert film_gender_hits(tagged, set(), rules)[3] == VIRTUAL_STRONG
+    assert film_gender_hits(plain, set(), rules)[3] == VIRTUAL_NONE
+
+
+def test_auto_virtual_is_set_only_from_unknown_rechecked_and_reverted() -> None:
+    ai = GenderSignals(films=2, virtual_films=2, virtual_strong_films=2)
+    mixed = GenderSignals(films=3, virtual_films=2, virtual_strong_films=2)
+
+    def decide(
+        gender: ActorGender, source: str | None, signals: GenderSignals, locked: bool = False
+    ) -> ActorGender | None:
+        return decide_virtual_gender(gender=gender, gender_source=source, gender_locked=locked, signals=signals)
+
+    assert decide(ActorGender.UNKNOWN, None, ai) is ActorGender.VIRTUAL
+    assert decide(ActorGender.FEMALE, "minnano", ai) is None  # 已知性别不改
+    assert decide(ActorGender.UNKNOWN, None, ai, locked=True) is None
+    # 自动判过的: 之后混进真人作品就回退成未知; 仍全是 AI 不变
+    assert decide(ActorGender.VIRTUAL, AUTO_VIRTUAL_SOURCE, mixed) is ActorGender.UNKNOWN
+    assert decide(ActorGender.VIRTUAL, AUTO_VIRTUAL_SOURCE, ai) is None
+    # 用户手工设的 / 锁定的虚拟不动
+    assert decide(ActorGender.VIRTUAL, "manual", mixed) is None
+    assert decide(ActorGender.VIRTUAL, AUTO_VIRTUAL_SOURCE, mixed, locked=True) is None
 
 
 def test_virtual_gender_value_is_kept_in_nfo_actor_list() -> None:
@@ -270,6 +316,17 @@ def test_extra_name_kept_only_with_enough_independent_non_official_sources() -> 
     assert "浪川梨花" in [a.name for a in kept2.actors]
     kept3 = reconcile_official_cast(merged, sources, same=_same, min_groups=3)
     assert "浪川梨花" not in [a.name for a in kept3.actors] and "君野ゆめ" in [a.name for a in kept3.actors]
+
+
+def test_user_approved_costar_is_never_removed_by_official_cast_reconcile() -> None:
+    """用户采纳过的共演 (approved_costars) 不因官方名单没有、来源组不够而删掉."""
+    merged = _fa("成宮由希", "浪川梨花")
+    sources = [("dmm", _fa("成宮由希", "君野ゆめ")), ("javbus", _fa("成宮由希", "浪川梨花"))]
+    dropped = reconcile_official_cast(merged, sources, same=_same, min_groups=3)
+    assert "浪川梨花" in dropped.removed
+    kept = reconcile_official_cast(merged, sources, same=_same, min_groups=3, keep=["浪川梨花"])
+    assert "浪川梨花" in [a.name for a in kept.actors] and "浪川梨花" not in kept.removed
+    assert "君野ゆめ" in kept.added  # 官方有而名单漏的照常补
 
 
 def test_no_official_list_or_misaligned_one_leaves_cast_alone() -> None:

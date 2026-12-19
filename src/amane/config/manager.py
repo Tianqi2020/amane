@@ -1076,6 +1076,13 @@ class ScrapingConfig(SettingsModel):
         description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原",
     )
 
+    budget_retry_max_attempts: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="预算用完 / 过盾失败的站点缺口, 同一部片自动补抓最多排几次 (按站 + 番号记在库里, 重启不丢); 超过后不再自动补, 只在日志里提示, 可在补抓清单里手动点",
+    )
+
     trailer_keep_days: int = Field(
         default=3,
         ge=0,
@@ -2837,13 +2844,26 @@ class FacetDedupConfig(SettingsModel):
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
-        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认只有标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
     )
     llm_auto_merge_kinds_seen: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
         json_schema_extra={"x-hidden": True},
     )
     """用户已见过的默认自动合并分类 (内部记录, 界面不显示): ``llm_auto_merge_kinds`` 落盘后, 此后新增的默认分类不在这里就自动并入, 用户去掉的不加回."""
+    serial_tag_exclude: list[str] = Field(  # (fork)
+        default_factory=lambda: ["Over", "Under", "Top", "Best", "Age"],
+        description=(
+            "标签末尾带前导 0 的期号 (如 StaffPicks03 / StaffPicks06) 去掉期号后合并成同一个标签; 前缀 (忽略大小写) 在这个清单里的不合并 "
+            "(这类数字多半是年龄 / 名次等不同的含义). 不带前导 0 的数字 (Over30 / Over40) 本来就不合并"
+        ),
+    )
+    serial_tag_min_variants: int = Field(  # (fork)
+        default=2,
+        ge=2,
+        le=20,
+        description="同一个前缀下至少要有几个不同期号的标签 (带前导 0 的序号标签) 才合并成不带期号的标签",
+    )
     actor_single_source_min: int = Field(  # (fork)
         default=1,
         ge=0,
@@ -3108,12 +3128,6 @@ class ActorScrapingConfig(SettingsModel):
         le=50,
         description="资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」(不进审核)",
     )
-    identity_single_source_min_fields: int = Field(
-        default=4,
-        ge=1,
-        le=12,
-        description="单一来源 (有作品证据、与别的来源不冲突) 被采用时, 页面资料至少要有几项 (生日 / 身高 / 三围 / 罩杯 / 出身 / 简介 / 头像 / 别名)",
-    )
     identity_female_only_sites: list[str] = Field(
         default_factory=lambda: ["javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league", "minnano"],
         description="只收录女演员的资料站: 性别未知的演员, 这些站用作品对上了身份, 就据此判为女性并记下依据",
@@ -3132,6 +3146,12 @@ class ActorScrapingConfig(SettingsModel):
     identity_virtual_title_keywords: list[str] = Field(
         default_factory=lambda: ["AI生成", "AIが", "AI美女", "AIグラビア", "生成AI"],
         description="影片标题含这些关键词时视为 AI 作品",
+    )
+    identity_virtual_keyword_min_films: int = Field(
+        default=2,
+        ge=1,
+        le=20,
+        description="只靠标题关键词判 AI 作品 (没有官方类型标签 / 片商命中) 时, 演员至少要有几部影片命中才判为「虚拟」; 只有 1 部标题带 AI 字样的合集不会被判成虚拟",
     )
     identity_anonymous_patterns: list[str] = Field(
         default_factory=lambda: [
@@ -3158,6 +3178,7 @@ class ActorScrapingConfig(SettingsModel):
     dmm_affiliate_api_id: str = Field(
         default="",
         description="(预留) DMM アフィリエイト API 的 api_id; 目前官方出演名单走免登录的 GraphQL, 申请到 api_id / affiliate_id 后再填 (ItemList / ActressSearch)",
+        json_schema_extra={"x-secret": True},
     )
     dmm_affiliate_id: str = Field(
         default="",

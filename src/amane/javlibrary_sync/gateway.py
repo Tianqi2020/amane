@@ -10,6 +10,9 @@ from __future__ import annotations
 import html
 import json
 import re
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote, urlparse
 
@@ -33,7 +36,8 @@ from .parse import (
 from .plan import StateKind
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
 
     from ..crawlers.http import HttpClient
 
@@ -136,6 +140,24 @@ class SyncGateway(Protocol):
 
     async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None: ...
 
+    def film_segment(self) -> AbstractAsyncContextManager[None]:
+        """一部片的独占段: 段内别的 JavLibrary 请求不会插进来; 段内取到的详情页可被这部片的各次写入复用."""
+        ...
+
+
+@dataclass(slots=True)
+class _OpenPage:
+    """独占段里最近打开的详情页 (站点把写入绑在最近打开的那一页上)."""
+
+    video_code: str | None = None
+    ajax_id: str | None = None
+
+    def remember(self, detail: DetailState) -> None:
+        self.video_code, self.ajax_id = detail.video_code, detail.ajax_id
+
+
+_SEGMENT: ContextVar[_OpenPage | None] = ContextVar("javlibrary_film_segment", default=None)
+
 
 def translate_source_error(exc: SourceError) -> SyncStopped | ItemFailed:
     """站点请求失败 → 整体停 / 单部失败. 预算用完 (没发请求) 单列一类, 其余 429 算站点限流."""
@@ -186,33 +208,56 @@ class HttpGateway:
         state = parse_detail_state(html)
         if state is None:
             raise ItemFailed("parse_error")
+        if (page := _SEGMENT.get()) is not None:
+            page.remember(state)
         return state
 
     async def search(self, number: str) -> SearchHit:
         url = f"{self._base}/cn/vl_searchbyid.php?keyword={quote(number)}"
         html = await self._guarded(url, lambda: self._client.get_html(url))
-        return parse_search_result(html, number)
+        hit = parse_search_result(html, number)
+        if hit.detail is not None and (page := _SEGMENT.get()) is not None:
+            page.remember(hit.detail)  # 唯一命中时检索结果就是详情页, 也是最近打开的一页
+        return hit
 
     def _exclusive(self) -> HostExclusive:
         """该账号 (站点主机) 的独占段登记处: 与刮削共用同一个出站通道的那份; 通道对象没有 (测试替身) 时用本网关自己的."""
         shared = getattr(getattr(self._client, "web_client", None), "host_exclusive", None)
         return shared if isinstance(shared, HostExclusive) else self._own_exclusive
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
-        """写入一个状态. 给了 ``video_code`` 时「打开该片详情页 → 立即写入」是同账号的独占段: 段内别的 JavLibrary 请求
-        (刮削、检索、列表) 不会插进来, 写入用的是刚打开的那一页上的 ``ajax_id`` (不复用早先取到的).
-
-        依据是用户在浏览器上的观察 (同账号先开页面 A 再开页面 B, A 上的按钮就点不了), 没法在本机实测站点行为.
-        站点按业务拒绝 (``ERROR`` 不是成功值) 时重新打开详情页再写一次, 只重试一次; 仍失败按 ``ItemFailed`` 记, 不当成功.
-        没给 ``video_code`` (账本里没有站内编号) 时只写、不重开页面, 仍在独占段里."""
-        if not FAVORITE_TYPE_VERIFIED:
-            raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
+    @asynccontextmanager
+    async def film_segment(self) -> AsyncGenerator[None]:
+        """一部片的独占段 (取详情页 / 检索 / 全部写入): 同账号站点主机上别的请求不能插进来. 已在段里 (同一任务嵌套) 时直接用外层的."""
+        if _SEGMENT.get() is not None:
+            yield
+            return
         host = urlparse(self._base).hostname or self._base
         async with self._exclusive().exclusive(host):
+            token = _SEGMENT.set(_OpenPage())
+            try:
+                yield
+            finally:
+                _SEGMENT.reset(token)
+
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+        """写入一个状态. 在独占段 (``film_segment``) 里完成: 段内别的 JavLibrary 请求 (刮削、检索、列表) 不会插进来,
+        写入用的是段内最近打开的那一页上的 ``ajax_id`` (不复用早先取到的).
+
+        依据是用户在浏览器上的观察 (同账号先开页面 A 再开页面 B, A 上的按钮就点不了), 没法在本机实测站点行为.
+        调用方已在同一个段里打开过这部片的详情页时 (解析 ``ajax_id`` 那一步) 直接复用那一页, 同一部片的几次写入也共用它, 不再每个写入重开;
+        站点按业务拒绝 (``ERROR`` 不是成功值) 时重新打开详情页再写一次, 只重试一次; 仍失败按 ``ItemFailed`` 记, 不当成功.
+        没给 ``video_code`` (账本里没有站内编号) 时只写、不重开页面."""
+        if not FAVORITE_TYPE_VERIFIED:
+            raise SyncStopped(StopReason.PARAMS_UNVERIFIED)
+        async with self.film_segment():
+            page = _SEGMENT.get()
             current = ajax_id
             for attempt in (1, 2):
                 if video_code is not None:
-                    current = await self._fresh_ajax_id(video_code, fallback=current)
+                    if attempt == 1 and page is not None and page.video_code == video_code and page.ajax_id:
+                        current = page.ajax_id  # 段内刚打开过这一页: 复用
+                    else:
+                        current = await self._fresh_ajax_id(video_code, fallback=current)
                 try:
                     await self._post_write(kind, current, add=add)
                     return

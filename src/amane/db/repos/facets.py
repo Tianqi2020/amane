@@ -85,7 +85,6 @@ from .actor_field_reviews import ActorCorrectionDraft, ActorCorrectionResult, ap
 from .actor_overview import delete_overview_records
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
-    FILM_CAST_GENDER_SOURCE,
     LINK_FACETS,
     SCALAR_FACETS,
     add_one_actor_alias,
@@ -95,6 +94,7 @@ from .facet_helpers import (
     delete_link_facets,
     delete_scalar_facets,
     film_ids_with_unlinked_actor_names,
+    gender_source_confirmed,
     get_facet,
     list_facets,
     list_user_tag_marked_ids,
@@ -1129,13 +1129,11 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 for alias, actor in (await session.exec(alias_stmt)).all():
                     if actor.id is not None:
                         hits.setdefault(alias, {})[actor.id] = actor
-        unconfirmed = {FILM_CAST_GENDER_SOURCE, "local_nfo", "legacy_nfo", ""}
         return frozenset(
             name
             for name, found in hits.items()
             if len(found) == 1
-            and str((next(iter(found.values())).field_sources or {}).get(str(ActorField.GENDER)) or "")
-            not in unconfirmed
+            and gender_source_confirmed((next(iter(found.values())).field_sources or {}).get(str(ActorField.GENDER)))
         )
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
