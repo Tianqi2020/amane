@@ -193,7 +193,7 @@ def _summary_of(media: MediaFile, candidates: list[Path]) -> NfoSummary | None:
         for path in candidates:
             read = _read_limited(path)
             parsed = parse_nfo(read[0], media.number or "") if read is not None else None
-            if parsed is None:
+            if read is None or parsed is None:
                 continue
             year = _YEAR_RE.search(parsed.release or "")
             return NfoSummary(
@@ -243,7 +243,9 @@ def web_runtimes_of(raw: Mapping[str, Mapping[str, object]] | None) -> list[int]
     """条目 raw 里各站快照的标称片长 (分钟, 去重升序): 同号各商品 (配信 / DVD 等) 的网上片长. 旧 NFO、过时与身份核对打了标记的站不算."""
     from ..db.repos.identity_reviews import IdentityReviewsRepoMixin  # 局部导入: 避免 organize 与 db 互相拉起
 
-    site_runtimes = IdentityReviewsRepoMixin._site_runtime_map(dict(raw or {}))  # pyright: ignore[reportPrivateUsage]
+    site_runtimes = IdentityReviewsRepoMixin._site_runtime_map(  # pyright: ignore[reportPrivateUsage]
+        {k: dict(v) for k, v in (raw or {}).items()}
+    )
     return sorted({rt for rt in site_runtimes.values() if rt is not None and rt > 0})
 
 
