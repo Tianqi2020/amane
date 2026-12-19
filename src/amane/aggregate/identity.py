@@ -709,6 +709,32 @@ def _candidate(
     return _build(view, main_views, pairs, different, needs_review=False)
 
 
+def _wrong_group_exclusions(
+    pool: Iterable[SiteView], main_views: Sequence[SiteView], wrong_views: Sequence[SiteView]
+) -> dict[str, SiteExclusion]:
+    """没有发行日期的聚合站, 日期这一项比不了, 与主群只剩 1 项冲突 (判不到「不同片」) 时, 看它站在哪一边: 与已排除的错片组里某个站判为
+    同一片、与主群里没有一个站判为同一片、且与主群至少有一项冲突 => 它是错片组的一员, 同样排除 (``basis = wrong_group``).
+    有日期的站不在此列 (日期冲突本来就进了 ``_candidate`` 的判断); 权威站永不在这里排除."""
+    out: dict[str, SiteExclusion] = {}
+    if not wrong_views or not main_views:
+        return out
+    for v in pool:
+        if v.dates or v.site in AUTHORITATIVE_SITES:
+            continue
+        if not any(compare_views(w, v).relation is Relation.SAME for w in wrong_views):
+            continue
+        pairs = [(m, compare_views(m, v)) for m in main_views]
+        if any(p.relation is Relation.SAME for _, p in pairs):
+            continue
+        conflicting = [(m, p) for m, p in pairs if p.conflict]
+        if not conflicting:
+            continue
+        cand = _build(v, main_views, pairs, conflicting, needs_review=False)
+        cand.basis = WRONG_GROUP_BASIS
+        out[v.site] = cand
+    return out
+
+
 def _as_dispute(exclusion: SiteExclusion) -> SiteExclusion:
     exclusion.needs_review = True
     return exclusion
@@ -730,6 +756,33 @@ def _support_groups(views: Sequence[SiteView], anchor: SiteView) -> int:
     return len({site_group(v.site) for v in views if v is anchor or compare_views(anchor, v).relation is Relation.SAME})
 
 
+WRONG_GROUP_BASIS = "wrong_group"
+"""没有日期的站与已排除的错片组一致、与主群冲突而被排除 (``_wrong_group_exclusions``)."""
+
+MIN_MAJORITY_GROUPS = 2
+"""没有已确认的站时, 权威站冲突按独立站点组多数裁决, 胜出的一边至少要有这么多独立站点组 (一家对一家不裁决)."""
+
+
+def _group_majority_losers(
+    views: Sequence[SiteView], by_site: Mapping[str, SiteView], conflicts: Mapping[tuple[str, str], PairComparison]
+) -> dict[str, tuple[SiteView, str]]:
+    """没有已确认的站时, 每对冲突的权威站按「与它判同片的独立站点组数」比: 严格多且至少 ``MIN_MAJORITY_GROUPS`` 组的一边胜出, 另一边输.
+    任何一对分不出, 或同一个站既赢了一对又输了另一对时返回空 (整批仍只记存疑)."""
+    lost: dict[str, tuple[SiteView, str]] = {}
+    winners: set[str] = set()
+    for sa, sb in conflicts:
+        a, b = by_site[sa], by_site[sb]
+        ca, cb = _support_groups(views, a), _support_groups(views, b)
+        if ca == cb or max(ca, cb) < MIN_MAJORITY_GROUPS:
+            return {}
+        winner, loser = (a, b) if ca > cb else (b, a)
+        winners.add(winner.site)
+        lost.setdefault(loser.site, (winner, "group_majority"))
+    if winners & set(lost):
+        return {}
+    return lost
+
+
 def _resolve_authority_conflict(
     views: Sequence[SiteView],
     auth: Sequence[SiteView],
@@ -743,7 +796,9 @@ def _resolve_authority_conflict(
       已确认的权威站彼此不冲突时不要求它们同一站点组 (dmm 与 mgstage 是两组数据, 一起作锚).
     - 两个已确认权威站互相冲突: 先看片长谁明显更接近文件 (``duration_closer``, 口径同 ``_anchors_clearly_closer``), 分不出看
       与它判同片的独立站点组数, 严格多的一边胜出 (``group_majority``); 仍打平两边都分不出.
-    - 都没有已确认的站时不裁决.
+    - 都没有已确认的站 (没有文件时长 / 时长对不上任何一边) 时只按独立站点组多数裁决: 冲突两边与它判同片的独立站点组数,
+      严格多的一边至少 2 组才胜出 (``group_majority``; 例: 官方一家对其余全部独立组); 打平、没有一边够 2 组, 或同一个站既赢又输
+      (各对的裁决互相矛盾) 都不裁决, 只记存疑.
     """
     by_site = {v.site: v for v in auth}
     losers: dict[str, SiteExclusion] = {}
@@ -778,6 +833,8 @@ def _resolve_authority_conflict(
     if unresolved:
         # 已确认的站之间分不出对错时, 不按任何一边排除, 整批存疑 (连同被它们牵连的未确认站).
         return {}
+    if not confirmed:
+        lost = _group_majority_losers(views, by_site, conflicts)
     if not lost:
         # 没有已确认的站可作依据 (或冲突只在未确认的站之间): 不排除, 冲突里的站都记存疑.
         return {}
@@ -905,6 +962,13 @@ def _judge_plain(
                     continue  # (fork) 片长都落在容差里分不出谁对时, 锚的片长明显更接近文件: 扎堆的站是另一部片, 照排 (BUG-023: 2008 年旧片 115~120 分对 130 分文件)
                 deferred[site] = dataclasses.replace(excluded.pop(site))
                 disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
+        excluded.update(
+            _wrong_group_exclusions(
+                (v for v in views if v.site not in main_sites and v.site not in excluded and v.site not in disputed),
+                main_views,
+                [by_site[s] for s in excluded],
+            )
+        )
         return Judgement(
             main=tuple(m.site for m in main_views),
             excluded=excluded,
@@ -1357,12 +1421,15 @@ def _judge_with_witness(
 
 
 def judge_new_sites(
-    new_views: Sequence[SiteView], main_views: Sequence[SiteView], first_site: str | None = None
+    new_views: Sequence[SiteView],
+    main_views: Sequence[SiteView],
+    first_site: str | None = None,
+    wrong_views: Sequence[SiteView] = (),
 ) -> tuple[dict[str, SiteExclusion], dict[str, SiteExclusion]]:
     """第二段新增的站: 各自与第一段已定的主群比, 不改主群. 返回 (确定排除, 存疑).
 
     有权威锚时与第一段同口径; 没有权威锚时只有主群不止一站且新站不是路由第一站才排除, 否则只记存疑.
-    权威来源的新站永不排除, 与主群判为不同片只记存疑.
+    权威来源的新站永不排除, 与主群判为不同片只记存疑. ``wrong_views``: 已排除的错片组 (前面各段排除的站), 没有日期的新站与它一致、与主群冲突时也排除.
     """
     if not main_views:
         j = _judge_plain(new_views, first_site)
@@ -1390,6 +1457,13 @@ def judge_new_sites(
         else:
             disputed[site] = _as_dispute(cand)
     disputed.update(_capped_disputes([v for v in new_views if v.site not in cands], main_views))
+    by_new = {v.site: v for v in new_views}
+    wrong = [*wrong_views, *(by_new[s] for s in excluded if s in by_new)]
+    excluded.update(
+        _wrong_group_exclusions(
+            (v for v in new_views if v.site not in cands and v.site not in disputed), main_views, wrong
+        )
+    )
     return excluded, disputed
 
 

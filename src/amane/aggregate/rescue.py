@@ -34,6 +34,7 @@ from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..rescue_permanent import permanent_failure_reason
 from .actor_merge import ExtraCostar, gender_key, site_group
 from .identity import (
+    AUTHORITATIVE_SITES,
     DATE_AGREE_DAYS,
     RUNTIME_TOLERANCE_MINUTES,
     RUNTIME_TOLERANCE_RATIO,
@@ -323,8 +324,8 @@ def _outlier_references(
     """与兜底结果冲突、而自己又与多数「与兜底结果一致」的参照互相冲突的参照 (站名集合).
 
     例: 兜底来源与 dmm / javbus 判同一部, 只和一个 2021 年再贩页 (日期片商都不同, 本身也与 dmm / javbus 冲突) 冲突 —— 错的是这个
-    再贩页, 不是兜底结果. 口径取多数而不取「权威锚」: 判定只拿得到参照视图, 看自洽就够, 不必另传锚的身份. 条件保守:
-    与兜底结果一致的参照要有至少两个独立站点组, 离群者要与其中严格多数的组冲突; 一票对一票不免.
+    再贩页, 不是兜底结果. 条件保守: 与兜底结果一致的参照要有至少两个独立站点组, 离群者要与其中严格多数的组冲突, 且本身与其中的
+    权威站 (``AUTHORITATIVE_SITES``) 判为不同片; 权威站自己不会被判离群 (一票对一票不免).
     """
     agreeing = [ref for ref, pair in pairs if pair.agree and not pair.conflict]
     groups = {site_group(ref.site) for ref in agreeing}
@@ -332,13 +333,16 @@ def _outlier_references(
         return frozenset()
     out: set[str] = set()
     for ref, pair in pairs:
-        if not pair.conflict:
-            continue
-        against = {
-            site_group(a.site)
+        if not pair.conflict or ref.site in AUTHORITATIVE_SITES:
+            continue  # 权威站 (dmm / r18dev / 片商官网) 不会被两个聚合站判成离群: 存疑的权威站说的是另一部片时, 兜底结果就是冲突
+        against_views = [
+            a
             for a in agreeing
             if compare_views(_non_male_view(a, known_male), _non_male_view(ref, known_male)).conflict
-        }
+        ]
+        if not any(a.site in AUTHORITATIVE_SITES for a in against_views):
+            continue  # 离群者本身要与权威锚判为不同片, 光是与几个聚合站冲突不够
+        against = {site_group(a.site) for a in against_views}
         if len(against) * 2 > len(groups):
             out.add(ref.site)
     return frozenset(out)

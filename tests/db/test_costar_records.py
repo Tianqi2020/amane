@@ -127,7 +127,8 @@ async def _missing_film_verdict(
         actor = (await session.exec(select(Actor).where(Actor.name == "老演员"))).one()
         assert actor.id
         actor.raw = {
-            site: {"film_numbers": list(works_of), **((extra or {}).get(site) or {})} for site, works_of in sites.items()
+            site: {"film_numbers": list(works_of), **((extra or {}).get(site) or {})}
+            for site, works_of in sites.items()
         }
         session.add(actor)
         session.add_all(

@@ -89,6 +89,7 @@ def provider_ids_same_person(a: Mapping[str, Any] | None, b: Mapping[str, Any] |
         return False
     return len(common) >= PROVIDER_ID_MIN_SITES
 
+
 TIME_ORDERED_FILM_SITES: frozenset[str] = frozenset({"avbase", "javdb", "javdatabase"})
 """作品表按发行日从新到旧分页取回的资料站: 取回的部分覆盖「最早日 ~ 取回日」之间的全部作品, 缺一部可作反证."""
 HAND_EDITED_FILM_SITES: frozenset[str] = frozenset({"sougouwiki", "avwiki_perfect"})
@@ -479,9 +480,13 @@ class CostarsRepoMixin(RepositoryMixinBase):
             if not lows:
                 continue
             low = min(lows)
-            fetched = snap.get("fetched_at") or rec.snapshot_fetched_at or rec.assessed_at.isoformat()  # 旧快照没记取回日时用判定日
+            fetched = (
+                snap.get("fetched_at") or rec.snapshot_fetched_at or rec.assessed_at.isoformat()
+            )  # 旧快照没记取回日时用判定日
             highs = [str(d)[:10] for d in (fetched, max(dates) if dates else None) if d]
-            if highs and low <= release <= min(highs):  # 没有任何上限依据 (无取回日、库里也对不上作品) 时不判: 不知道快照覆盖到哪天
+            if highs and low <= release <= min(
+                highs
+            ):  # 没有任何上限依据 (无取回日、库里也对不上作品) 时不判: 不知道快照覆盖到哪天
                 return True
         return False
         for rec in accepted:
