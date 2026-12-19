@@ -446,6 +446,7 @@ async def aggregate(
             stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
             stale_fallback_keys=sorted(state.stale_fallback),
             frozen_sites=sorted(state.frozen_sites),
+            rejudged_keys=sorted(state.rejudged_keys),  # (fork)
             circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
             skip_reasons=dict(state.skip_reasons),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
@@ -570,6 +571,7 @@ async def aggregate(
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         stale_fallback_keys=sorted(state.stale_fallback),
         frozen_sites=sorted(state.frozen_sites),
+        rejudged_keys=sorted(state.rejudged_keys),  # (fork)
         circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
         skip_reasons=dict(state.skip_reasons),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
@@ -772,6 +774,8 @@ class ExecutionState:
     """(fork) 放到第三段第二轮的按需站 (``SiteConfig.on_demand_late``, 是 ``on_demand_sites`` 的子集), 见 ``on_demand_gate``."""
     frozen_sites: set[str] = _f(default_factory=set)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
+    rejudged_keys: set[str] = _f(default_factory=set)
+    """(fork) 离线重判时去掉旧 ``_identity`` 标记重新核对过的快照键 (``rejudge_identity_marks``), 进 ``AggregateResult.rejudged_keys``."""
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
     clue_mismatch: set[SourceKey] = _f(default_factory=set)
     """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
@@ -1603,6 +1607,7 @@ async def _fetch_phase(
                 undecided=state.undecided,
                 stale_fallback=state.stale_fallback,
                 frozen=state.frozen_sites,
+                rejudged=state.rejudged_keys,  # (fork)
                 circuit=state.circuit_skipped,
                 skip_reasons=state.skip_reasons,
                 on_demand=state.on_demand_sites,
@@ -2857,6 +2862,7 @@ async def _fetch_one(
     undecided: set[SourceKey] | None = None,
     stale_fallback: set[SourceKey] | None = None,
     frozen: set[str] | None = None,
+    rejudged: set[str] | None = None,  # (fork) 离线重判去掉了旧身份标记的快照键 (``ExecutionState.rejudged_keys``)
     circuit: set[SourceKey] | None = None,
     skip_reasons: dict[str, str] | None = None,
     on_demand: Collection[str] = (),
@@ -2920,6 +2926,8 @@ async def _fetch_one(
         ):
             # 离线重算: 旧的身份标记按现行规则重判 (见 ``rejudge_identity_marks``), 去掉标记后 ``_stale`` 照旧决定能不能用.
             snap = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+            if rejudged is not None:
+                rejudged.add(node.cache_key)  # (fork) 写库时旧标记让位给这次的判定 (``StalePlan.rejudged_sites``)
         elif keep_marked and snap and needs_refetch_mark(snap) and not is_identity_marked(snap):
             # (只读快照的站, 不含按需站前两段) 降级 (同作品、不同商品) / 存疑的快照: 数据本来就当证据照常用, 「缓存模式重新请求」只是为了修错商品; 这次不请求, 就别把它整站丢掉
             # (作品级字段 ── 导演 / 系列 / 演员 / 评分 / 链接 ── 全靠它), 去掉标记按现行规则重新判一遍. 排除 / 身份未定的 (另一部片) 照旧不进聚合.
@@ -3447,6 +3455,7 @@ async def _collect_rescue(
                             undecided=state.undecided,
                             stale_fallback=state.stale_fallback,
                             frozen=state.frozen_sites,
+                            rejudged=state.rejudged_keys,  # (fork)
                             circuit=state.circuit_skipped,
                             skip_reasons=state.skip_reasons,
                             live=True,

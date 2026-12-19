@@ -196,6 +196,8 @@ class AggregateResult:
     """同 ``stale_fallback_sites`` 但是快照键 (带语言后缀): 第二层按键记哪些快照是复用的旧数据."""
     frozen_sites: list[str] = field(default_factory=list)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与标记原样保留, 也不记失败."""
+    rejudged_keys: list[str] = field(default_factory=list)
+    """(fork) 离线重判时去掉旧 ``_identity`` 标记、按现行规则重新核对过的快照键: 写库时旧标记让位给这次的判定 (``StalePlan.rejudged_sites``)."""
     circuit_skipped_sites: list[str] = field(default_factory=list)
     """被熔断 / 账号停用 / 请求预算用完而跳过的站名: 没发请求、不算失败; 第二层逐站结论记 ``skipped``, 补抓清单据此列为 ``circuit_skipped``.
     具体是哪一种见 ``skip_reasons``."""

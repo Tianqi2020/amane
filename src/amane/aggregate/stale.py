@@ -341,6 +341,8 @@ class StalePlan:
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照整份原样保留, 不打标记、不改 ``_stale``."""
     exempt_sites: Collection[str] = ()
     """没有明确标记时不打默认标记的站名 (如 ``local_nfo``: 不带文件的刮削没去读 NFO, 它的快照保持原样)."""
+    rejudged_sites: Collection[str] = ()
+    """(fork) 离线重判去掉旧 ``_identity`` 标记重新核对过的节点键 (``AggregateResult.rejudged_keys``): 这次判为可用 (副本没带标记) 就去掉旧标记."""
 
 
 def _pinned_or(snap: Mapping[str, Any], explicit: Mapping[str, Any], plan: StalePlan) -> dict[str, Any]:
@@ -365,9 +367,10 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
     """本次真正取到的站整份取代旧快照; 其余旧快照保留并带 ``_stale`` (本次的 ``at``):
 
     - 缓存命中 (``untouched_sites``): 以旧快照为底, 本次聚合产出的副本逐键叠上去 (``{**旧, **新}``): 旧快照的内容与 ``_`` 开头的内部键
-      (``_stale`` / ``_restored_from`` / ``_rescue``) 保留; 身份标记 ``_identity`` 以本次判定为准 (副本没带标记就去掉旧的) — 副本经 ``model_dump`` 抹掉了它们, 不能整份覆盖; 本次对快照的有意修改
+      (``_stale`` / ``_restored_from`` / ``_rescue`` / ``_identity``) 保留 — 副本经 ``model_dump`` 抹掉了它们, 不能整份覆盖; 本次对快照的有意修改
       (如演员的 ``identity_unchecked``、本次新打的 ``_rescue``) 仍生效. 选这个办法而不是「只保留内部键」, 因为字段的归一化与有意修改
       都出在副本的同名键上, 叠加既不丢旧内容也不吞本次修改; 本来就带 ``_stale`` 的只更新 ``at``;
+    - 离线重判过的 (``rejudged_sites``): 身份标记以本次判定为准, 副本没带标记就去掉旧的;
     - 退回旧快照 (``retained_sites``): 同样叠加, ``_stale`` 换成本次的明确标记;
     - 其余没取到的: 有明确标记用明确标记, 否则 (``exempt_sites`` 除外) 补默认原因; 已带标记的只更新 ``at``.
     """
@@ -376,6 +379,7 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
     untouched = set(plan.untouched_sites) | frozen_keys
     retained = set(plan.retained_sites)
     exempt = set(plan.exempt_sites)
+    rejudged = set(plan.rejudged_sites)
     merged: dict[str, Any] = {}
     for key, snap in kept.items():
         site = key.split(":", 1)[0]
@@ -387,9 +391,9 @@ def merge_raw_keep_stale(kept: Mapping[str, Any], incoming: Mapping[str, Any], p
         explicit = plan.marks.get(site)
         if key in untouched:
             base = {**snap, **(incoming.get(key) or {})}
-            if key in incoming and IDENTITY_MARK not in incoming[key]:
-                # (fork) 这次聚合用了它且没再打身份标记: 带标记的快照只有被这次重判 (去掉标记按现行规则再核对) 才会进聚合,
-                # 新判定是可用就不能留着旧的排除 / 搁置标记, 否则字段取自「被排除的站」, 来源追溯自相矛盾.
+            if key in rejudged and key in incoming and IDENTITY_MARK not in incoming[key]:
+                # (fork) 离线重判判为可用、聚合用了它: 不能留着旧的排除 / 搁置标记, 否则字段取自「被排除的站」, 来源追溯自相矛盾.
+                # 没重判的 (存疑快照照常当证据用、大模型窄化的标记) 副本同样不带标记, 旧标记得原样留着.
                 base.pop(IDENTITY_MARK, None)
             if key in frozen_keys:
                 # 没发请求: 本次身份核对叠上来的内容 (``_identity`` / ``_rescue`` 等) 照常生效, 但 ``_stale`` 连原因与时间都不动.

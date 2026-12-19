@@ -115,26 +115,35 @@ def test_merge_keeps_identity_mark_of_snapshot_not_refetched() -> None:
 
 
 @pytest.mark.parametrize(
-    ("incoming", "frozen", "expected_mark"),
+    ("incoming", "frozen", "rejudged", "expected_mark"),
     [
-        # 缓存命中且这次重判可用 (副本没带标记): 旧的排除标记去掉
-        ({"waap": {"title": "x"}}, set(), None),
-        ({"waap": {"title": "x"}}, {"waap"}, None),  # 没发请求的站同样以这次判定为准
-        # 这次重判仍排除 / 改判降级: 用这次的新标记
+        # 离线重判可用、聚合用了它 (副本没带标记): 旧的排除标记去掉
+        ({"waap": {"title": "x"}}, set(), {"waap"}, None),
+        ({"waap": {"title": "x"}}, {"waap"}, {"waap"}, None),  # 没发请求的站同样以这次判定为准
+        # 重判后改判降级: 用这次的新标记
         (
             {"waap": {"title": "x", IDENTITY_MARK: {"state": "demoted", "at": "t2"}}},
             set(),
+            {"waap"},
             {"state": "demoted", "at": "t2"},
         ),
-        # 这次没进聚合 (副本里没有): 旧标记原样保留
-        ({}, set(), {"state": "excluded", "at": "t"}),
+        # 没重判 (存疑快照照常当证据用 / 大模型窄化的标记): 副本同样不带标记, 旧标记原样保留
+        ({"waap": {"title": "x"}}, set(), set(), {"state": "excluded", "at": "t"}),
+        ({"waap": {"title": "x"}}, {"waap"}, set(), {"state": "excluded", "at": "t"}),
+        # 重判过但这次没进聚合 (副本里没有): 旧标记原样保留
+        ({}, set(), {"waap"}, {"state": "excluded", "at": "t"}),
     ],
 )
 def test_cache_hit_identity_mark_follows_this_run(
-    incoming: dict[str, dict[str, object]], frozen: set[str], expected_mark: dict[str, str] | None
+    incoming: dict[str, dict[str, object]],
+    frozen: set[str],
+    rejudged: set[str],
+    expected_mark: dict[str, str] | None,
 ) -> None:
     old = {"waap": {"title": "x", IDENTITY_MARK: {"state": "excluded", "at": "t"}}}
-    plan = StalePlan(at="t2", untouched_sites={"waap"} if incoming else set(), frozen_sites=frozen)
+    plan = StalePlan(
+        at="t2", untouched_sites={"waap"} if incoming else set(), frozen_sites=frozen, rejudged_sites=rejudged
+    )
     merged = merge_raw_keep_stale(old, incoming, plan)
     assert merged["waap"].get(IDENTITY_MARK) == expected_mark
 
