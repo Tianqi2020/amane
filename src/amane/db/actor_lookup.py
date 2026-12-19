@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from sqlalchemy import event
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Mapper, Session, SessionTransaction, object_session
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..aggregate.actor_dup import normalize_provider_ids
 from ..enums import ActorGender
 from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
@@ -109,6 +111,40 @@ async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[
     return [*names, *variants]
 
 
+_ID_LINK_KEYS = ("minnano", "javdb", "theporndb", "avbase")
+"""同名命中的几个实体按站点 id 认同一人时看的键 (人物页 id; 不看 wikidata / 社交账号: 名字搜出来的页面常有张冠李戴)."""
+_ID_LINK_MIN = 2
+"""至少这么多个键的 id 一致 (且没有任何一个键不同) 才算同一人: 单个站的 id 可能是合集页或搜错的页面."""
+
+
+def _same_by_site_ids(a: Actor, b: Actor) -> bool:
+    ids_a, ids_b = normalize_provider_ids(a.provider_ids or {}), normalize_provider_ids(b.provider_ids or {})
+    shared = [k for k in _ID_LINK_KEYS if k in ids_a and k in ids_b]
+    return len(shared) >= _ID_LINK_MIN and all(ids_a[k] == ids_b[k] for k in shared)
+
+
+def holders_are_one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:
+    """同名 (展示名或别名) 命中的几个实体是不是同一个人, 读写两条路径共用 (``actor_entities_with_ambiguity`` / ``resolve_actor_by_name``).
+
+    两条连线, 全部连成一个整体才算: 一个实体的展示名是另一个实体的别名; 两个实体的站点 id (``_ID_LINK_KEYS``) 至少两个键一致且没有不同的
+    (重复建档的同一人: 刮削把同一个资料站页面挂到了新建的短名实体上, 与原实体共用 minnano / avbase 页面).
+    """
+    ids = list(found)
+    parent = {i: i for i in ids}
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a in ids:
+        for b in ids:
+            if a != b and (found[a].name in aliases_of.get(b, ()) or _same_by_site_ids(found[a], found[b])):
+                parent[root(a)] = root(b)
+    return len({root(i) for i in ids}) == 1
+
+
 async def resolve_actor_by_name(
     session: AsyncSession, name: str, *, by_key: bool = False, create: bool = True
 ) -> Actor | None:
@@ -127,6 +163,11 @@ async def resolve_actor_by_name(
     ids = {int(i) for i in rows}
     if len(ids) == 1:
         actor = await session.get(Actor, next(iter(ids)))
+        if actor is not None:
+            return actor
+    if len(ids) > 1 and await _alias_holders_are_one_person(session, ids):
+        # 别名命中的几个实体其实是同一人的重复建档: 取影片最多的, 不再引出第三条 (与读路径 ``actor_entities_with_ambiguity`` 同一口径)
+        actor = await session.get(Actor, await _fullest_actor_id(session, ids))
         if actor is not None:
             return actor
     # 比对键唯命中 (展示名或别名只差全半角、空白、标点): 歧义同样不猜
@@ -149,6 +190,21 @@ async def resolve_actor_by_name(
     session.add(actor)
     await session.flush()
     return actor
+
+
+async def _alias_holders_are_one_person(session: AsyncSession, ids: set[int]) -> bool:
+    actors = (await session.exec(select(Actor).where(col(Actor.id).in_(sorted(ids))))).all()
+    found = {a.id: a for a in actors if a.id is not None}
+    if len(found) != len(ids):
+        return False
+    aliases_of: dict[int, set[str]] = {}
+    for actor_id, name in (
+        await session.exec(
+            select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(sorted(ids)))
+        )
+    ).all():
+        aliases_of.setdefault(int(actor_id), set()).add(name)
+    return holders_are_one_person(found, aliases_of)
 
 
 async def _fullest_actor_id(session: AsyncSession, actor_ids: set[int]) -> int:

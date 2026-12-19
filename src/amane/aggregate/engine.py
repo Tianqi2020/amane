@@ -147,7 +147,7 @@ from .identity import (
 )
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
-from .official_cast import reconcile_official_cast
+from .official_cast import SHORT_NAME_HELD_WARNING, hold_ambiguous_short_names, reconcile_official_cast
 from .on_demand_gate import (  # (fork) 按需站请求闸门
     FILLED_BY_EARLIER,
     TRIGGER_UNFILLABLE,
@@ -2062,12 +2062,15 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.actor_sources = {}
         state.actor_merge_warnings = []
         return
-    merged = merge_actor_lists(screen.sources, state.actor_identity)
+    # 只有一个来源列出的「多人共用的短名」(官方来源也一样) 不取用, 别的来源有名单就以它们为准; 留一条警告交人工 (用户 12-18「短名单站进待审」)
+    usable_sources, held_short = hold_ambiguous_short_names(screen.sources, state.actor_identity)
+    merged = merge_actor_lists(usable_sources, state.actor_identity)
+    merged.warnings.extend(f"{SHORT_NAME_HELD_WARNING}:{name}" for name in held_short)
     if state.official_cast_min_groups > 0:
         # 官方出演者栏 (DMM 等) 对名单: 官方有而名单漏的补上; 名单有而官方没有的, 非官方独立来源组不够就去掉 (官方页没有出演者栏的照旧)
         official = reconcile_official_cast(
             merged.actors,
-            screen.sources,
+            usable_sources,
             same=_Matcher(state.actor_identity).same,
             min_groups=state.official_cast_min_groups,
             keep=state.approved_costars,  # 用户采纳过的共演不因官方名单没有而删掉
