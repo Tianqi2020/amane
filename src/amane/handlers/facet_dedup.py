@@ -61,7 +61,7 @@ from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana, match_key, strip_custom_marker
-from ..utils.name_variant_key import TAIL_PUNCT, loose_key, near_pairs, variant_key
+from ..utils.name_variant_key import TAIL_PUNCT, decor_key, loose_key, near_pairs, variant_key
 from ..utils.name_variants import (
     Reading,
     ReadingSource,
@@ -69,6 +69,7 @@ from ..utils.name_variants import (
     evidence_reason,
     find_variant_groups,
     has_han,
+    has_kana,
     variant_matches,
 )
 from ..utils.series_name_check import SeriesFilm, series_name_problem
@@ -103,8 +104,10 @@ _LLM_DISTINCT = "大模型判定不同"
 _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
 """规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
-_YEAR_KINDS = frozenset({FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES})
+_YEAR_KINDS = frozenset({FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.TAG})
 _YEAR_SUFFIX = re.compile(r"^(?P<base>.+?)(?:[\s\u3000\-－‐‑–—_・/:：]+|(?<=\D))(?P<year>\d{4})年?$")
+_YEAR_MIDDLE = re.compile(r"^(?P<head>.*?\S)[\s\u3000]+(?P<year>\d{4})年?[\s\u3000]+(?P<tail>\S.*)$")
+_SERIAL_TAIL = re.compile(r"^(?P<base>.*[A-Za-z]{3,})(?P<serial>\d{1,3})$")
 _COUNT_TAIL = re.compile(r"\d+[^\d\s]{1,3}$")
 _YEAR_RANGE_TAIL = re.compile(r"\d{4}\s*[\-－‐‑–—~～]\s*\d{4}年?$")
 _MIN_YEAR_BASE = 2
@@ -124,6 +127,36 @@ def split_year_suffix(name: str, *, now_year: int | None = None) -> tuple[str, i
         return None  # ``Best 2015-2018`` / ``2015-2018`` 是区间, ``vol.2 2014`` 末尾是别的数字, ``20連発2014`` 是数量词
     return base, year
 
+
+def split_event_token(name: str, *, kind: FacetKind, now_year: int | None = None) -> tuple[str, int] | None:
+    """活动 / 评奖类名字里的期号: 去掉它剩下的是同一个名字 (``AV OPEN 2014 中级`` / ``AV OPEN 2016 中级`` 同为 ``AV OPEN 中级``).
+
+    ① 末尾年份 (``split_year_suffix``); ② 夹在中间、两侧都有空白的 4 位年份 (``AV OPEN 2015 企画部门``); ③ 只有标签才认: 紧跟在英文字母后的
+    末尾序号 (``StaffPicks03`` / ``StaffPicks06`` 同为 ``StaffPicks``, 英文部分至少 3 个字母). 返回 (去掉期号后的名字, 期号)."""
+    year_now = (now_year or datetime.now(UTC).year) + 1
+    text = name.strip()
+    suffix = split_year_suffix(text, now_year=now_year)
+    if suffix is not None:
+        return suffix
+    middle = _YEAR_MIDDLE.match(text)
+    if middle is not None:
+        year = int(middle["year"])
+        head, tail = middle["head"].strip(), middle["tail"].strip()
+        if _FIRST_YEAR <= year <= year_now and len(head) >= _MIN_YEAR_BASE and not head[-1].isdigit():
+            return f"{head} {tail}", year
+    if kind == FacetKind.TAG:
+        serial = _SERIAL_TAIL.match(text)
+        if serial is not None:
+            return serial["base"], int(serial["serial"])
+    return None
+
+
+_DECOR_KINDS = frozenset({FacetKind.DIRECTOR, FacetKind.STUDIO, FacetKind.PUBLISHER})
+"""只差装饰符号 (☆ ★ ♪ 等) 的写法直接合并的分类; 演员与标签不做 (演员同名可能是不同的人, 标签的符号有时是类别名的一部分),
+系列也不做 (带 ★ 的常是另一个系列, 归 DMM 编号 / 相近写法步骤判)."""
+_KANA_NOTE = re.compile(r"^[ぁ-ゖァ-ヺーヽヾ]+$")
+"""括号里只有假名: 读音注释 (「X（エックス）」), 不是上级厂牌."""
+_MAX_VARIANT_GROUP = 8
 
 _NEAR_KINDS = frozenset({FacetKind.SERIES, FacetKind.DIRECTOR, FacetKind.STUDIO, FacetKind.PUBLISHER})
 """最后再找只差一两个字的写法的分类; 演员与标签不做 (演员有读音与艺名核对, 标签有类别表)."""
@@ -740,6 +773,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self._merge_year_suffix(run, await self._live(run), declined)
         if payload.kind != FacetKind.TAG:
             await self._merge_variant_key(run, await self._live(run), declined)
+        if payload.kind in _DECOR_KINDS:
+            await self._merge_decor_key(run, await self._live(run), declined)
+        if payload.kind == FacetKind.DIRECTOR:
+            await self._merge_reading_note(run, await self._live(run), declined)
+        if payload.kind in self._config.variant_auto_merge_kinds:
+            await self._merge_variants_auto(run, await self._live(run), declined)
         if payload.kind == FacetKind.ACTOR:
             # 艺名核对耗时长且随时可能被取消: 第一步的待审结果先落库.
             await self._save_pending(run)
@@ -1210,14 +1249,15 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     async def _merge_year_suffix(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
     ) -> None:
-        """(fork) 去掉末尾年份后完全一致的名字 (``AV OPEN 2014`` ... ``AV OPEN 2018``) 是同一个: 合并成不带年份的名字 (用户 2026-12-17 定).
+        """(fork) 去掉期号 (年份在末尾或中间, 标签另有末尾序号, 见 ``split_event_token``) 后完全一致的名字
+        (``AV OPEN 2014`` ... ``AV OPEN 2018``、``StaffPicks03`` / ``StaffPicks06``) 是同一个: 合并成不带期号的名字 (用户 2026-12-17 定).
 
-        组里至少 2 个不同的年份; 合并后的名字可以不在库里, 库里已有不带年份的同名实体时并进同一组; 用户驳回过的、系列片商冲突的不自动."""
+        组里至少 2 个不同的期号; 合并后的名字可以不在库里, 库里已有不带年份的同名实体时并进同一组; 用户驳回过的、系列片商冲突的不自动."""
         if not self._config.auto_merge or run.auto_only_key:
             return
         groups: dict[str, list[tuple[FacetDedupEntity, int]]] = defaultdict(list)
         for entity in entities:
-            split = split_year_suffix(entity.name)
+            split = split_event_token(entity.name, kind=run.kind)
             if split is not None:
                 groups[split[0]].append((entity, split[1]))
         by_name = {entity.name: entity for entity in entities}
@@ -1238,10 +1278,91 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 kind=run.kind,
                 names=[e.name for e in ranked],
                 suggested_canonical=base,
-                reason=f"去掉末尾年份后完全一致, 合并成「{base}」: {listed}",
+                reason=f"去掉年份 / 序号后完全一致, 合并成「{base}」: {listed}",
                 source=FacetDedupSource.RULE,
             )
             await self._auto_merge(run, draft, base)
+
+    async def _merge_decor_key(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 只差装饰符号 (☆ ★ ♪ ♡ ※ 等, 见 ``decor_key``) 的写法直接合并 (用户 2026-12-18 定: 「サマンサ☆田畑」与「サマンサ★田畑」直接合并).
+
+        导演、片商、发行商做; 名字很短 (3 个字以内) 的片商 / 发行商仍进待审, 与 ``_merge_variant_key`` 同口径."""
+        groups: dict[str, list[FacetDedupEntity]] = defaultdict(list)
+        for entity in entities:
+            if not any(c in entity.name for c in MASK_CHARS):
+                groups[decor_key(entity.name)].append(entity)
+        for key in sorted(groups):
+            members = groups[key]
+            if len({e.name for e in members}) < 2:
+                continue
+            reason, auto = "写法只差装饰符号 (☆ ★ ♪ 等), 是同一个名字", True
+            if run.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER) and len(key) <= 3:
+                reason, auto = f"{reason}; 但名字很短 (3 个字以内), 需要人工确认", False
+            await self._record_group(run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=auto)
+
+    async def _merge_reading_note(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 导演名后面括号里只有假名的读音注释 (``X（エックス）`` 与 ``X``) 并进括号前的名字 (用户 2026-12-18 定: 读音注释按规则直接合并).
+
+        只做导演: 片商 / 发行商括号里多是上级厂牌 (``ゴールドバグ（バミューダ）``), 不是读音. 括号前的名字要在库里 (影片数不限)."""
+        by_key: dict[str, list[FacetDedupEntity]] = defaultdict(list)
+        for entity in entities:
+            by_key[entity.match_key].append(entity)
+        for entity in entities:
+            parsed = _PAREN.match(entity.match_key)
+            if parsed is None or not _KANA_NOTE.match(parsed.group(2)):
+                continue
+            bases = [other for other in by_key.get(parsed.group(1), []) if other.id != entity.id]
+            if not bases or entity.name in run.merged:
+                continue
+            members = [*bases, entity]
+            await self._record_group(
+                run,
+                members,
+                declined,
+                reason=f"括号里只有假名的读音注释 (「{entity.name}」), 与「{bases[0].name}」是同一个名字",
+                source=FacetDedupSource.RULE,
+                auto=True,
+                prefer=self._ranked(run.kind, bases)[0].name,
+            )
+
+    async def _merge_variants_auto(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 写法变体 (平假名 / 片假名、罗马字与假名互转、长音差异; 规则见 ``utils/name_variants.py``) 在 ``variant_auto_merge_kinds`` 里的分类自动合并
+        (用户 2026-12-18 定: 罗马字转写按规则直接合并). 只用不联网的依据: 每条依据的把握度都要不低于 ``variant_auto_min_confidence``
+        (假名互转 0.9、罗马字 0.8; 前后颠倒与外部读音配对 0.7 不够). 标准名取含汉字 / 假名的写法 (罗马字写法排后), 同类里影片多的在前.
+        自动查重 (``auto_only_key``)、关了自动合并、用户驳回过的不自动, 仍照旧进待审."""
+        if not self._config.auto_merge or run.auto_only_key:
+            return
+        by_name = {e.name: e for e in entities}
+        found = find_variant_groups([e.name for e in entities], {}, weights={e.name: e.count for e in entities})
+        for variant in found:
+            names = sorted(variant.names & by_name.keys())
+            if len(names) < 2 or len(names) > _MAX_VARIANT_GROUP or self._declined(names, declined):
+                continue
+            if self._overlaps_declined(names, declined) or self._distinct_genres(names):
+                continue
+            if any(
+                item.confidence < self._config.variant_auto_min_confidence or item.kind.startswith("READING")
+                for item in variant.evidence
+            ):
+                continue
+            members = self._ranked(run.kind, [by_name[n] for n in names])
+            members.sort(key=lambda e: not (has_han(e.name) or has_kana(e.name)))  # 稳定排序: 含汉字 / 假名的写法在前
+            reasons = "、".join(dict.fromkeys(evidence_reason(item) for item in variant.evidence))
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[e.name for e in members],
+                suggested_canonical=members[0].name,
+                confidence=min(item.confidence for item in variant.evidence),
+                reason=f"{reasons} (把握度不低于 {self._config.variant_auto_min_confidence:.2f}, 自动合并)",
+                source=FacetDedupSource.RULE,
+            )
+            await self._auto_merge(run, draft, members[0].name)
 
     async def _merge_variant_key(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]

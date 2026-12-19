@@ -300,6 +300,8 @@ class TagFilmRaw:
     number: str = ""
     genre_codes: list[tuple[str, str]] = field(default_factory=list)
     """``raw.javlibrary.genre_codes``: 作品页的 (类别代码, 名字); 老数据没有这个字段时为空."""
+    makers: list[str] = field(default_factory=list)
+    """这部片的片商与发行商 (有值的): 标签与它们同名 (站点把厂牌写进分类) 的不是影片类型, 见 ``parsing/generated_tags.is_maker_tag``."""
 
 
 @dataclass(frozen=True)

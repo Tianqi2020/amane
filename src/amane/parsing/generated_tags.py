@@ -20,6 +20,7 @@ __all__ = [
     "LABEL_FIELDS",
     "clean_imported_tags",
     "is_generated_tag",
+    "is_maker_tag",
     "is_promo_tag",
     "number_prefixes",
     "split_glued_tag",
@@ -125,6 +126,39 @@ def is_generated_tag(name: str, rule_sets: Iterable[NfoTagRules] = (), number: s
         for category, rule in rules.items()
         if category is not NfoTagCategory.GENRES
     )
+
+
+_MIN_BRAND_KEY = 4
+"""片商 / 发行商名字的比对键至少这么长才拿来判「标签是厂牌名」, 短名 (「MAX」「Red」) 与普通词撞车太多."""
+_HAS_CJK = re.compile(r"[぀-ヿ㐀-鿿豈-﫿ｦ-ﾟ]")
+
+
+def _brand_keys(maker: str) -> set[str]:
+    """片商 / 发行商名字的厂牌键: 整个名字, 与第一个空白前的部分 (「ながえSTYLE premiere」得「ながえSTYLE」, 厂牌子线名带英文后缀)."""
+    keys = {match_key(maker)}
+    first = maker.split()[0] if maker.split() else ""
+    if first:
+        keys.add(match_key(first))
+    return {key for key in keys if len(key) >= _MIN_BRAND_KEY}
+
+
+def is_maker_tag(tag: str, makers: Iterable[str | None], *, raw_names: Iterable[str] = ()) -> bool:
+    """标签其实是这部片的片商 / 发行商名 (站点官网、旧工具把厂牌写进分类 / 标签; 「长江STYLE」是发行商「ながえSTYLE」), 不是影片类型.
+
+    判定: 标签 (或它翻译前的原文 ``raw_names``) 的比对键等于片商 / 发行商的厂牌键, 或以它开头、后面只跟拉丁字母与数字
+    (「ながえSTYLE PREMIUM」属于「ながえSTYLE」). 厂牌键见 ``_brand_keys``; 太短的名字不判. 按模式判断, 不依赖具体名字."""
+    brands = {key for maker in makers if maker for key in _brand_keys(maker)}
+    if not brands:
+        return False
+    for text in (tag, *raw_names):
+        key = match_key(text)
+        for brand in brands:
+            if key == brand:
+                return True
+            rest = key[len(brand) :]
+            if key.startswith(brand) and rest.isascii() and rest.isalnum() and not _HAS_CJK.search(rest):
+                return True
+    return False
 
 
 def split_glued_tag(name: str, known_keys: Collection[str] | None = None) -> list[str] | None:

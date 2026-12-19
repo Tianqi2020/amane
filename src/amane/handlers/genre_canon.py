@@ -27,7 +27,7 @@ from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import GenreMappingAction, GenreMappingOrigin, Language, MetadataField
 from ..llm.genre_judge import GenreJudge, GenreVerdict, JudgeItem
 from ..llm.protocol import Translator
-from ..parsing.generated_tags import NfoTagRules, clean_imported_tags, split_glued_tag
+from ..parsing.generated_tags import NfoTagRules, clean_imported_tags, is_maker_tag, split_glued_tag
 from ..parsing.genre_canon import (
     LEARNED_MAPPING_REASON,
     Decision,
@@ -113,6 +113,8 @@ class _Resolved:
     """翻译后的文本 (没有翻译就是原名); 待审行记的是它."""
     final: str | None
     """最终落库的名字 (过了治理规则); ``None`` 表示丢弃."""
+    parts: tuple[str, ...] = ()
+    """复合名拆开后各部分的最终名字 (``GenreCanonicalizer.compound_parts``); 非空时 ``final`` 不用, 落库的是这几个."""
 
 
 class GenreCanonService:
@@ -154,9 +156,20 @@ class GenreCanonService:
         self.failed: set[str] = set()
         self.recorded = 0
 
-    def clean(self, tags: Sequence[str], number: str | None = None) -> list[str]:
-        """第 1 步: 生成型标签丢弃, 拼坏的 ``X·4P`` 拆开."""
-        return clean_imported_tags(tags, self._rule_sets, number)
+    def clean(
+        self,
+        tags: Sequence[str],
+        number: str | None = None,
+        makers: Sequence[str | None] = (),
+        raw_names: Mapping[str, Sequence[str]] | None = None,
+    ) -> list[str]:
+        """第 1 步: 生成型标签丢弃, 拼坏的 ``X·4P`` 拆开; 给了这部片的片商 / 发行商 (``makers``) 时, 与它们同名的标签也丢
+        (站点把厂牌写进分类, 不是影片类型, 见 ``is_maker_tag``). ``raw_names`` 是标签翻译前的原文 (库里存的是译文, 厂牌名要按原文比)."""
+        cleaned = clean_imported_tags(tags, self._rule_sets, number)
+        if not makers or not any(makers):
+            return cleaned
+        raws = raw_names or {}
+        return [tag for tag in cleaned if not is_maker_tag(tag, makers, raw_names=raws.get(genre_key(tag), ()))]
 
     async def canonicalizer(self) -> GenreCanonicalizer:
         if self._canon is None:
@@ -221,7 +234,9 @@ class GenreCanonService:
             if resolved is None:
                 continue
             source = resolved.decision.source
-            if source is not None:
+            if resolved.parts:
+                counts["table"] += 1  # 拆成了已映射的规范标签: 算类别表命中, 不算待判
+            elif source is not None:
                 counts[source.value] += 1
             elif resolved.decision.outcome in (Outcome.UNKNOWN, Outcome.REVIEW):
                 counts["pending"] += 1
@@ -269,10 +284,16 @@ class GenreCanonService:
             return
         await self._load_rows(todo)
         decided = {name: canon.decide(name) for name in todo}
+        split = self._compound_splits(canon, decided)
 
-        translations = await self._translate({d.name for d in decided.values() if d.translate and d.name})
+        translations = await self._translate(
+            {d.name for name, d in decided.items() if name not in split and d.translate and d.name}
+        )
         texts: dict[str, str] = {}
         for name, decision in decided.items():
+            if name in split:
+                texts[name] = name
+                continue
             translated = translations.get(decision.name) if decision.translate and decision.name else None
             if decision.translate and decision.name and self._translator is not None and translated is None:
                 self.failed.add(name)
@@ -283,7 +304,7 @@ class GenreCanonService:
         await self._load_rows(text for name, text in texts.items() if text != name)
         for name, decision in list(decided.items()):
             text = texts[name]
-            if text != name and decision.outcome in (Outcome.UNKNOWN, Outcome.REVIEW):
+            if name not in split and text != name and decision.outcome in (Outcome.UNKNOWN, Outcome.REVIEW):
                 again = canon.decide(text)
                 if again.outcome in (Outcome.MAPPED, Outcome.KEPT):
                     decided[name] = again
@@ -295,7 +316,7 @@ class GenreCanonService:
 
         finals: dict[str, str | None] = {}
         for name, decision in decided.items():
-            if decision.outcome is Outcome.ATTR:
+            if name in split or decision.outcome is Outcome.ATTR:
                 finals[name] = None
             elif decision.outcome is Outcome.KEPT and decision.translate:
                 finals[name] = texts[name]
@@ -303,16 +324,38 @@ class GenreCanonService:
                 finals[name] = decision.name
             else:
                 finals[name] = texts[name]
-        rules = (await self._repo.load_rules_for_names({FacetKind.TAG: [f for f in finals.values() if f]})).get(
-            FacetKind.TAG, {}
-        )
+        rules = (
+            await self._repo.load_rules_for_names(
+                {FacetKind.TAG: [f for f in (*finals.values(), *(p for ps in split.values() for p in ps)) if f]}
+            )
+        ).get(FacetKind.TAG, {})
         for name, decision in decided.items():
             final = finals[name]
+            parts = tuple(dict.fromkeys(r for p in split.get(name, ()) if (r := resolve_name(p, rules)) is not None))
             self._resolved[name] = _Resolved(
-                decision, texts[name], resolve_name(final, rules) if final is not None else None
+                decision, texts[name], resolve_name(final, rules) if final is not None else None, parts
             )
         if self._record:
+            if split:
+                # 拆成规范标签的复合名不再是待判项: 之前记下的占位行 (含译文写法) 一并清掉
+                await self._repo.delete_review_placeholders([*split, *(texts[n] for n in split if texts[n] != n)])
             self.recorded += await self._repo.add_genre_reviews(self._drafts(todo, attr_hits))
+
+    def _compound_splits(self, canon: GenreCanonicalizer, decided: Mapping[str, Decision]) -> dict[str, list[str]]:
+        """没有任何映射的复合名 (未知, 或只有刚记下的待判占位) 各部分都已是规范标签时拆开: 名字 → 各部分的规范名.
+
+        人工留下的待判行 (用户明确要保留成一个) 不拆."""
+        out: dict[str, list[str]] = {}
+        for name, decision in decided.items():
+            if decision.outcome not in (Outcome.UNKNOWN, Outcome.REVIEW):
+                continue
+            ref = self._ctx.mappings.get(genre_key(name))
+            if ref is not None and ref.origin is GenreMappingOrigin.MANUAL:
+                continue
+            parts = canon.compound_parts(name)
+            if parts is not None:
+                out[name] = [d.name for d in parts if d.name]
+        return out
 
     async def _remember_learned_translations(self, decided: Mapping[str, Decision], texts: Mapping[str, str]) -> None:
         """日 / 英目标下学到的类别翻成目标语言写法后, 把译文也记成该类别的映射 (下次收敛不再当未知标签进待审)."""
@@ -337,6 +380,8 @@ class GenreCanonService:
         for name in names:
             resolved = self._resolved[name]
             outcome = resolved.decision.outcome
+            if resolved.parts:
+                continue  # 复合名已拆成规范标签, 不记待判
             if outcome is Outcome.UNKNOWN or (outcome is Outcome.REVIEW and resolved.text != name):
                 suggested = resolved.decision.code
                 reason = "复合类别名的一部分, 建议类别仅供参考" if suggested else ""
@@ -372,7 +417,7 @@ class GenreCanonService:
         out: dict[str, int] = {}
         for name, count in names.items():
             resolved = self._resolved.get(name)
-            if resolved is None:
+            if resolved is None or resolved.parts:
                 continue
             outcome = resolved.decision.outcome
             if outcome is Outcome.REVIEW:
@@ -389,6 +434,12 @@ class GenreCanonService:
         out: dict[str, None] = {}
         for tag in cleaned:
             resolved = self._resolved[tag]
+            if resolved.parts:
+                if counts is not None:
+                    counts.split += 1
+                for part in resolved.parts:
+                    out.setdefault(part)
+                continue
             final = resolved.final
             if counts is not None:
                 if final is None and resolved.decision.outcome is Outcome.ATTR:
@@ -408,7 +459,9 @@ class GenreCanonService:
         return {
             r.text
             for name in cleaned_names
-            if (r := self._resolved.get(name)) is not None and r.decision.outcome in (Outcome.REVIEW, Outcome.UNKNOWN)
+            if (r := self._resolved.get(name)) is not None
+            and not r.parts
+            and r.decision.outcome in (Outcome.REVIEW, Outcome.UNKNOWN)
         }
 
     def texts(self, names: Iterable[str]) -> dict[str, str]:
@@ -420,11 +473,12 @@ class GenreCanonService:
         tags: Sequence[str],
         number: str | None = None,
         genre_codes: Sequence[tuple[str, str]] = (),
+        makers: Sequence[str | None] = (),
     ) -> GenreOutcome:
         """整条管线: 一部片的原始标签 → 最终标签. ``genre_codes`` 是 JavLibrary 作品页的 (类别代码, 名字)."""
         if genre_codes:
             await self.learn(genre_codes, number)
-        cleaned = self.clean(tags, number)
+        cleaned = self.clean(tags, number, makers)
         before = len(self.failed)
         await self.resolve(cleaned)
         logger.info("genre canonicalize hits", number=number, **self.hit_counts(cleaned))
@@ -500,7 +554,8 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         films = await self._scope(payload)
         for film in films:
             await service.learn(film.genre_codes, film.number)
-        cleaned = {film.metadata_id: service.clean(film.tags, film.number) for film in films}
+        raw_names = {genre_key(row.source_name): row.raw_names for row in await self._repo.list_genre_mappings()}
+        cleaned = {film.metadata_id: service.clean(film.tags, film.number, film.makers, raw_names) for film in films}
         counts_by_name = Counter(name for tags in cleaned.values() for name in set(tags))
         await service.resolve(counts_by_name)
         hits_before = service.hit_counts(counts_by_name)

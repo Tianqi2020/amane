@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlmodel import select
 
-from amane.config import ActorScrapingConfig, HotSettings
+from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.db.repo_types import FacetGroupDraft
@@ -43,10 +43,12 @@ class _Factory:
 
 
 def _hot() -> HotSettings:
+    """这个文件测旧口径 (独立作品至少两部, 其下靠第二条证据): 单一信息源关闭."""
     return HotSettings(
         actor_scraping=ActorScrapingConfig(
             profile_sites=[SiteName.SOUGOUWIKI], image_sites=[], download_images=False, auto_push=False
-        )
+        ),
+        facet_dedup=FacetDedupConfig(actor_single_source_min=0),
     )
 
 

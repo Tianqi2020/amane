@@ -49,6 +49,7 @@ from ..models import (
     FacetDedupStatus,
     FacetKind,
     FacetRule,
+    FacetRuleOrigin,
     FacetSortField,
     Metadata,
     MetadataActor,
@@ -1345,6 +1346,59 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             stmt = select(FacetRule).where(col(FacetRule.kind) == kind).order_by(asc(col(FacetRule.source_name)))
             return list((await session.exec(stmt)).all())
+
+    async def list_facet_rules_page(
+        self,
+        kind: FacetKind,
+        *,
+        origin: FacetRuleOrigin | None = None,
+        query: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[FacetRule], int]:
+        """规则分页 (服务端分页 + 搜索): 按来路过滤、来源名或目标名包含 ``query`` (不分大小写); 返回当页与总数.
+
+        r18dev 导入的对照表有几千条, 一次列全会卡死界面, 所以界面只分页取; ``list_facet_rules`` 仍给内部全量使用.
+        """
+        if kind not in SCRAPE_FACET_KINDS:
+            raise ValueError(f"facet kind {kind} 不支持规则")
+        conditions = [col(FacetRule.kind) == kind]
+        if origin is not None:
+            conditions.append(col(FacetRule.origin) == origin)
+        text = (query or "").strip()
+        if text:
+            escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            conditions.append(
+                or_(
+                    col(FacetRule.source_name).ilike(pattern, escape="\\"),
+                    col(FacetRule.target_name).ilike(pattern, escape="\\"),
+                )
+            )
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(FacetRule).where(*conditions))).one()
+            stmt = (
+                select(FacetRule)
+                .where(*conditions)
+                .order_by(asc(col(FacetRule.source_name)), asc(col(FacetRule.id)))
+                .offset(offset)
+                .limit(limit)
+            )
+            return list((await session.exec(stmt)).all()), int(total)
+
+    async def count_facet_rules_by_origin(self, kind: FacetKind) -> dict[FacetRuleOrigin, int]:
+        """这个分类各来路的规则条数 (界面分页签上的数字)."""
+        if kind not in SCRAPE_FACET_KINDS:
+            raise ValueError(f"facet kind {kind} 不支持规则")
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(FacetRule.origin), func.count())
+                    .where(col(FacetRule.kind) == kind)
+                    .group_by(col(FacetRule.origin))
+                )
+            ).all()
+        return {FacetRuleOrigin(origin): int(count) for origin, count in rows}
 
     async def batch_delete_facet_rules(self, kind: FacetKind, rule_ids: Sequence[int]) -> tuple[int, int]:
         """批量删除规则, 单次事务; 不回填历史 Metadata.

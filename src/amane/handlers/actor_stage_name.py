@@ -102,6 +102,19 @@ class StageNameUpdater:
         self._repo = repo
         self._config = hot.facet_dedup
 
+    @property
+    def merge_min_films(self) -> int:
+        """自动并入至少要有的独立作品数: 默认 ``MIN_MERGE_FILMS``; ``facet_dedup.actor_single_source_min`` 设成更小的正数时取它
+        (单一信息源有作品可对照、没有别的来源冲突就可用, 用户 2026-12-18 定; 0 = 关闭, 仍按 ``MIN_MERGE_FILMS``)."""
+        single = self._config.actor_single_source_min
+        return single if 0 < single < MIN_MERGE_FILMS else MIN_MERGE_FILMS
+
+    def single_source_note(self, evidence: int) -> str:
+        """靠单一信息源 (独立作品数低于 ``MIN_MERGE_FILMS``) 合并时写进记录的依据; 够两部的返回空串."""
+        if evidence >= MIN_MERGE_FILMS:
+            return ""
+        return f"单一信息源 sougouwiki: 独立作品 {evidence} 部可对照 (设置要求至少 {self.merge_min_films} 部), 没有别的来源矛盾 (性别 / 名单分列 / 同站 id)"
+
     async def films_match(self, actor_id: int, meta: ActorMetadata) -> bool:
         """来源页面的作品与库里该演员的独立作品是否至少有一部相同; 来源没给番号或库里该演员没有影片时无从判断, 视为一致."""
         if not meta.film_numbers:
@@ -156,7 +169,8 @@ class StageNameUpdater:
                     check = await self.pair_check(actor_id, holder.id)
                     conflict = check.hard
                     # 先看连接强弱 (与重审同口径: 弱连接不提也不并), 再看冲突
-                    skip = (
+                    need = self.merge_min_films
+                    skip = (  # 弱连接 (多人共用的短别名) 照旧不提也不并: 单一信息源放宽的只是作品数, 不是连接强弱
                         own_evidence < MIN_MERGE_FILMS
                         and await self._link_weakness(holder, meta, own_evidence, actor.name) is not None
                     )
@@ -164,11 +178,15 @@ class StageNameUpdater:
                         reason = ""
                     elif conflict:
                         reason = ""  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工
-                    elif own_evidence < MIN_MERGE_FILMS:
+                    elif own_evidence < need:
                         second = check.second
                         reason = f"{reason}; 第二条独立证据: {second.summary()}" if second.ok else ""
                     elif note := check.note:
                         reason = f"{reason}; {note}"
+                        if single := self.single_source_note(own_evidence):
+                            reason = f"{reason}; {single}"
+                    elif single := self.single_source_note(own_evidence):
+                        reason = f"{reason}; {single}"
                     if skip:
                         outcome.shared_alias_skipped += 1
                     elif reason:
@@ -209,10 +227,15 @@ class StageNameUpdater:
                         outcome.shared_alias_skipped += 1
                     continue
                 reason = (
-                    "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同" if evidence >= MIN_MERGE_FILMS else ""
+                    "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同"
+                    if evidence >= self.merge_min_films
+                    else ""
                 )
                 if reason and (note := check.note):
                     reason = f"{reason}; {note}"
+                if reason and (single := self.single_source_note(evidence)):
+                    # 单一信息源放宽的只是作品数: 多人共用的短别名连接仍不算身份连接
+                    reason = f"{reason}; {single}" if await self._link_is_sound(other, meta, evidence) else ""
                 sound = bool(reason) or await self._link_is_sound(
                     other, meta, evidence
                 )  # (fork) 多人共用的短别名单独不算身份连接

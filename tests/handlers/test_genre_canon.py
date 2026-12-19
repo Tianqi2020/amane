@@ -33,11 +33,11 @@ FILMS = {
 }
 
 
-async def _seed(repo: Repository, films: dict[str, list[str]]) -> None:
+async def _seed(repo: Repository, films: dict[str, list[str]], publishers: dict[str, str] | None = None) -> None:
     async with repo._write_session() as session:
         tags: dict[str, Tag] = {}
         for number, names in films.items():
-            meta = Metadata(number=number, tags=list(names))
+            meta = Metadata(number=number, tags=list(names), publisher=(publishers or {}).get(number))
             session.add(meta)
             await session.flush()
             assert meta.id is not None
@@ -579,3 +579,50 @@ async def test_stored_payload_with_unknown_legacy_key_still_runs(repo: Repositor
     stored = {"dry_run": True, "use_llm": False, "retired_option": 1, "payload": {"tags": ["x"]}}
     outcome = await handler.handle(handler.parse_payload(stored))
     assert outcome.success
+
+
+async def test_compound_name_whose_parts_are_all_known_tags_is_split(repo: Repository) -> None:
+    """库里与种子都没有收录的复合名 (スレンダー・美乳): 各部分都已是规范标签就拆成多个标签; 有一部分未知的、站点本来的复合分类不拆."""
+    await _seed(
+        repo,
+        {
+            "CMP-001": ["スレンダー・美乳"],
+            "CMP-002": ["完全没见过の写法・美乳", "3P・4P"],
+            "CMP-003": ["スレンダー", "美乳"],
+        },
+    )
+    handler = _handler(repo)
+
+    first = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+
+    assert first.success and first.result is not None
+    both = await _tags_of(repo, "CMP-003")
+    assert len(both) == 2
+    assert await _tags_of(repo, "CMP-001") == both  # 拆成与单独写法相同的两个规范标签
+    assert await _tags_of(repo, "CMP-002") == ["完全没见过の写法・美乳", "多P"]
+    assert first.result.split == 1
+    assert (await repo.get_genre_mappings([genre_key("スレンダー・美乳")])) == {}  # 不留待判占位
+    second = await handler.handle(GenreCanonicalizePayload(use_llm=False))
+    assert second.result is not None and second.result.films_changed == 0
+
+
+async def test_tag_equal_to_the_films_publisher_is_dropped_using_the_raw_name(repo: Repository) -> None:
+    """库里存的是译文「长江STYLE」, 它的原文「ながえSTYLE」与这部片的发行商同名: 厂牌名不是影片类型, 丢掉; 别的片上同一个标签照留."""
+    await _seed(repo, {"NSP-001": ["长江STYLE", "巨乳"], "OTH-001": ["长江STYLE"]}, {"NSP-001": "ながえSTYLE"})
+    async with repo._write_session() as session:
+        session.add(
+            GenreMapping(
+                match_key=genre_key("长江STYLE"),
+                source_name="长江STYLE",
+                action=GenreMappingAction.REVIEW,
+                origin=GenreMappingOrigin.RULE,
+                raw_names=["ながえSTYLE"],
+            )
+        )
+        await session.commit()
+
+    result = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
+
+    assert result.success
+    assert await _tags_of(repo, "NSP-001") == ["巨乳"]
+    assert await _tags_of(repo, "OTH-001") == ["长江STYLE"]

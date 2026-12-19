@@ -350,15 +350,30 @@ class _Pair:
     """交叉署名: (番号, 站, 署名里的对方名字)."""
     cross_required: bool = False
     """是否核交叉署名 (``judge_actor_duplicates`` 给了 ``credits``)."""
+    single_source_min: int = 0
+    """单一信息源可用所需的交叉署名条数 (0 = 不启用, 沿用至少两个站点组); 见 ``single_source``."""
 
     @property
     def anchored(self) -> bool:
         return bool(ANCHOR_GROUPS & self.agree.keys())
 
     @property
+    def single_source(self) -> bool:
+        """单一信息源也可用 (用户 2026-12-18 定): 只有一个站点组的 id 一致, 但有至少 ``single_source_min`` 条交叉署名 (影片站把一方的作品署在另一方名下,
+        即查得到相关作品), 且没有别的来源矛盾 / 共用 id / 短名. 一方没有作品 (占位式的实体: 只有名字, 没有作品可对照) 时没有交叉署名, 不适用."""
+        return (
+            self.single_source_min > 0
+            and len(self.agree) == 1
+            and self.cross_required
+            and len(self.cross) >= self.single_source_min
+        )
+
+    @property
     def id_strong(self) -> bool:
-        """站 id 的强证据条件 (不含交叉署名)."""
-        return not self.conflicts and not self.short_name and len(self.agree) >= STRONG_MIN_GROUPS and self.anchored
+        """站 id 的强证据条件 (不含交叉署名); 单一信息源见 ``single_source``."""
+        if self.conflicts or self.short_name:
+            return False
+        return (len(self.agree) >= STRONG_MIN_GROUPS and self.anchored) or self.single_source
 
     @property
     def strong(self) -> bool:
@@ -427,8 +442,9 @@ def _compare(
     collective_keys: set[tuple[str, str, str]],
     credits: FilmCredits | None = None,
     alias_holders: Mapping[str, set[int]] | None = None,
+    single_source_min: int = 0,
 ) -> _Pair:
-    pair = _Pair(x.id, y.id)
+    pair = _Pair(x.id, y.id, single_source_min=single_source_min)
     weak_side = {x.id: _is_weak_side(x, y, alias_holders), y.id: _is_weak_side(y, x, alias_holders)}
     vx, vy = votes[x.id], votes[y.id]
     for group in sorted(vx.seen.keys() & vy.seen.keys()):
@@ -580,10 +596,24 @@ def _alias_link(x: ActorDupInput, y: ActorDupInput) -> bool:
     )
 
 
-def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits | None = None) -> list[DupGroup]:
+def _single_source_basis(pairs: Sequence[_Pair]) -> str:
+    """强证据里有靠单一信息源判的对时, 写进审核行的依据 (其余为空, 沿用默认说明)."""
+    if not pairs:
+        return ""
+    parts = [
+        f"{p.a}/{p.b}: 单一信息源 {'、'.join(sorted(p.agree))} 的站点 id 一致, 有 {len(p.cross)} 条交叉署名佐证, 没有别的来源矛盾"
+        for p in pairs
+    ]
+    return "; ".join(parts)
+
+
+def judge_actor_duplicates(
+    actors: Sequence[ActorDupInput], credits: FilmCredits | None = None, *, single_source_min: int = 0
+) -> list[DupGroup]:
     """演员实体里的重复候选: 强证据的合并成组 (传递闭包, 组内两两无矛盾), 其余候选对记弱证据 (待审).
 
     ``credits`` 给了就核交叉署名 (站 id 判强的每一对还要有至少 1 条交叉署名, 否则降为待审); 不给 (``None``) 不核这一条.
+    ``single_source_min`` 大于 0 时只有一个站点组 id 一致的对也算强证据, 条件是有至少这么多条交叉署名且没有矛盾 (``_Pair.single_source``).
 
     返回按主实体 id 排序; 没有候选的实体不出现. 同一个实体可以同时出现在一个强组和别的弱对里.
     """
@@ -632,7 +662,7 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
             alias_holders[k].add(a.id)
     pairs: dict[tuple[int, int], _Pair] = {}
     for p, q in sorted(candidates):
-        pair = _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders)
+        pair = _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders, single_source_min)
         if not pair.agree and not pair.image_only and _alias_link(by_id[p], by_id[q]):
             pair.alias_only = True
             pair.notes.append("一边的展示名写在另一边的别名里, 没有站点 id 一致")
@@ -662,7 +692,7 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
         ordered = sorted(members)
         inner = {
             (p, q): pairs.get((p, q))
-            or _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders)
+            or _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders, single_source_min)
             for n, p in enumerate(ordered)
             for q in ordered[n + 1 :]
         }
@@ -699,6 +729,7 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
                 evidence=evidence,
                 agree_groups=sorted(agree_groups),
                 waived=any(v.cross_waived for v in inner.values() if v.strong),
+                basis=_single_source_basis([v for v in inner.values() if v.single_source and v.strong]),
             )
         )
 
