@@ -974,7 +974,9 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
     SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) av_league 直连与日本 / 非日本代理出口都可达 (无质询、无年龄确认), 每 3 秒一次 (主机门同); 一位演员 2 次请求 (搜索 + 演员页).
-    SiteName.AV_LEAGUE: {"use_proxy": False, "rate_limit": 1 / 3},
+    # (fork) av-league 搜索短时间请求太密会被站点封 IP (直连第一次请求就 429, 正文是站点自己的「ページを表示できません」页, 12-18): 与 javdb 一样慢
+    # (约每 10 到 30 秒一次、同时 1 个), 走日本出口 (use_proxy; 站点或默认出口有配置时按出口算限速桶).
+    SiteName.AV_LEAGUE: {"use_proxy": True, "rate_limit": 0.1, "jitter_seconds": 20, "max_concurrency": 1},
     # (fork) wikidata 公开 API 直连可达, 礼貌限速约每秒一次 (主机门也限相邻请求 >= 1 秒); 一位演员最多 2 次请求, 只在已知编号时才发.
     SiteName.WIKIDATA: {"use_proxy": False, "rate_limit": 1.0},
     # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 最小间隔 3 秒), 约每 5 秒一次.
@@ -1072,6 +1074,13 @@ class ScrapingConfig(SettingsModel):
     keep_existing_images: bool = Field(
         default=True,
         description="整理时库路径上已有的封面 / 海报 / 预告片 / 剧照不覆盖, 只补缺失的; 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原",
+    )
+
+    budget_retry_max_attempts: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="预算用完 / 过盾失败的站点缺口, 同一部片自动补抓最多排几次 (按站 + 番号记在库里, 重启不丢); 超过后不再自动补, 只在日志里提示, 可在补抓清单里手动点; 最近一次排补抓满 7 天后重新计数",
     )
 
     trailer_keep_days: int = Field(
@@ -1246,6 +1255,31 @@ class ScrapingConfig(SettingsModel):
             "触发后只问能给完整演员表的来源 (sougouwiki_film、avbase、avwiki、minnano_film 等), 按路由顺序每两个一批, "
             "两个独立来源名单一致就不再问后面的. 关闭后回到旧行为 (有缺口就请求全部能补演员的兜底来源)"
         ),
+    )
+
+    product_pick_runtime_margin_minutes: float = Field(  # (fork)
+        default=5.0,
+        ge=0,
+        le=120,
+        description=(
+            "同一个番号在旧 NFO 与网上是商品层面不同的两部片时 (同号撞片), 用文件实测片长选边: 文件片长离一边比离另一边近至少这么多分钟才算证据 "
+            "(两边的片长都落在片长核对容差内时靠它拉开差距)"
+        ),
+    )
+    product_pick_min_votes: int = Field(  # (fork)
+        default=2,
+        ge=1,
+        le=5,
+        description=(
+            "同号撞片选边至少要有几项独立证据 (文件片长、文件所在目录名与标题 / 片商吻合、独立站点组与旧 NFO 同片) 指向同一边、另一边没有证据, "
+            "才选它; 不够或互相矛盾的进冲突审核, 不混着取值"
+        ),
+    )
+    product_pick_folder_min_ratio: float = Field(  # (fork)
+        default=0.6,
+        ge=0.1,
+        le=1.0,
+        description="同号撞片选边时, 文件所在目录名 (去掉括号装饰) 的二字组有多大比例出现在一边的标题 / 片商文字里才算吻合",
     )
 
     rescue_auto_retry: bool = Field(  # (fork)
@@ -1736,6 +1770,16 @@ class NetworkConfig(SettingsModel):
     host_gate_actor_first: bool = True
     """(fork) 几个来源共用一个主机门 (minnano、seesaawiki.jp、javdatabase) 时, 演员刮削的请求先于影片刮削取到下一个发出时刻;
     影片请求等满 60 秒后与演员同级, 不会饿死. 间隔、在途上限、冷却不变. 关闭 = 全部按先来后到."""
+    challenge_rotations: int = Field(default=8, ge=0, le=12)
+    """(fork) 收到 Cloudflare 质询 (403 + cf-mitigated) 时, 转交浏览器 / solver 之前先换几个没试过的 TLS 指纹重发; 0 = 不换, 直接转交.
+    换指纹也要拿限速许可. 只是指纹被拒时换了就过, 不暂停代理出口; 默认把池里没试过的指纹都试一遍; 全部指纹都被质询的站 (JavLibrary) 试遍后记住 (7 天内不再逐个试), 直接转交."""
+    rate_header_adapt: bool = True
+    """(fork) 站点响应带了 ``X-RateLimit-*`` / ``RateLimit-*`` / ``Retry-After`` 时, 限速器按它自适应 (剩余额度低时放慢、用完等到重置、429 / 503 按
+    ``Retry-After`` 等); 没带这些头的站点不受影响. 见 ``net/rate_headers.py``. 关闭 = 只记录、不据此等待."""
+    rate_header_slow_fraction: float = Field(default=0.2, ge=0.0, le=1.0)
+    """(fork) 剩余额度占总额度的比例不超过它就开始放慢 (把剩下的额度摊到重置之前)."""
+    rate_header_max_wait_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
+    """(fork) 按响应头单次最多等多久 (秒); 站点说要等更久也只等这么久."""
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
 
     rate_limits: dict[str, Annotated[float, Field(gt=0, le=100)]] = Field(default_factory=dict)
@@ -2646,12 +2690,16 @@ type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
+def _default_variant_auto_merge_kinds() -> list[FacetDedupAutoKind]:
+    return ["director"]
+
+
 def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
-    return ["studio", "publisher", "actor", "director"]
+    return ["studio", "publisher", "actor", "director", "series"]
 
 
 _LEGACY_SEEN_LLM_AUTO_MERGE_KINDS: list[str] = ["studio", "publisher", "actor"]
-"""本机制加入前的默认分类 (不含 ``director``); 之后新增默认分类只改 ``_default_llm_auto_merge_kinds``, 不要动这份."""
+"""本机制加入前的默认分类 (不含 ``director`` 与 ``series``); 之后新增默认分类只改 ``_default_llm_auto_merge_kinds``, 不要动这份."""
 
 
 class UnmaskConfig(SettingsModel):
@@ -2796,13 +2844,52 @@ class FacetDedupConfig(SettingsModel):
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
-        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认只有标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
     )
     llm_auto_merge_kinds_seen: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
         json_schema_extra={"x-hidden": True},
     )
     """用户已见过的默认自动合并分类 (内部记录, 界面不显示): ``llm_auto_merge_kinds`` 落盘后, 此后新增的默认分类不在这里就自动并入, 用户去掉的不加回."""
+    serial_tag_exclude: list[str] = Field(  # (fork)
+        default_factory=lambda: ["Over", "Under", "Top", "Best", "Age"],
+        description=(
+            "标签末尾带前导 0 的期号 (如 StaffPicks03 / StaffPicks06) 去掉期号后合并成同一个标签; 前缀 (忽略大小写) 在这个清单里的不合并 "
+            "(这类数字多半是年龄 / 名次等不同的含义). 不带前导 0 的数字 (Over30 / Over40) 本来就不合并"
+        ),
+    )
+    serial_tag_min_variants: int = Field(  # (fork)
+        default=2,
+        ge=2,
+        le=20,
+        description="同一个前缀下至少要有几个不同期号的标签 (带前导 0 的序号标签) 才合并成不带期号的标签",
+    )
+    actor_single_source_min: int = Field(  # (fork)
+        default=1,
+        ge=0,
+        le=5,
+        description=(
+            "演员只有一个信息源也可以合并 / 认作同一人 (用户 2026-12-18 定): 有这么多部可对照的作品 (sougouwiki 页面的独立作品; "
+            "站点 id 核对则是交叉署名条数) 且没有别的来源冲突就用, 依据写进记录. 只有名字、没有作品可对照的占位式来源不适用, 仍进审核页. "
+            "0 = 关闭, 沿用旧口径 (sougouwiki 要 2 部独立作品; 站点 id 要至少两个站点组一致)"
+        ),
+    )
+    variant_auto_merge_kinds: list[FacetDedupAutoKind] = Field(  # (fork)
+        default_factory=_default_variant_auto_merge_kinds,
+        description=(
+            "写法变体 (平假名 / 片假名、罗马字与假名互转、长音差异) 与读音注释写法 (「X（エックス）」与「X」) "
+            "自动合并的分类; 不在其中的分类照旧进审核页. 默认只有导演: 导演名只差写法是同一个人; 演员同名可能是不同的人, 默认不开"
+        ),
+    )
+    variant_auto_min_confidence: float = Field(  # (fork)
+        default=0.8,
+        ge=0,
+        le=1,
+        description=(
+            "写法变体自动合并的最低把握度: 假名互转 0.9, 罗马字与假名对应 0.8, 前后颠倒的罗马字与靠外部读音配对的 0.7. "
+            "默认 0.8 即只自动合并前两类"
+        ),
+    )
     auto_after_batch: bool = Field(  # (fork)
         default=True,
         description=(
@@ -3026,6 +3113,115 @@ class ActorScrapingConfig(SettingsModel):
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+    height_review_gap_cm: int = Field(
+        default=10,
+        ge=1,
+        le=50,
+        description=(
+            "各站身高相差不到这么多厘米不进待审 (身高常被官方改、也会长高 / 有误差): 先按来源可信度分档 (官方 > 高可信 > 低可信), "
+            "同档按独立来源多数, 再同票按资料来源顺序取; 相差达到这么多厘米仍进待审"
+        ),
+    )
+    identity_min_foreign_films: int = Field(
+        default=1,
+        ge=1,
+        le=50,
+        description="资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」(不进审核)",
+    )
+    identity_female_only_sites: list[str] = Field(
+        default_factory=lambda: ["javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league", "minnano"],
+        description="只收录女演员的资料站: 性别未知的演员, 这些站用作品对上了身份, 就据此判为女性并记下依据",
+    )
+    identity_ts_genres: list[str] = Field(
+        default_factory=lambda: ["ニューハーフ", "男の娘", "女装", "TS", "シーメール", "変性", "人妖", "伪娘", "变性"],
+        description="官方类型标签: 演员出演的影片带这些标签 (或演员有变性 / 伪娘标记) 时, 只凭 JavLibrary 演员栏不判为女性 (该栏只列女演员, 但 TS 也会列进去)",
+    )
+    identity_virtual_genres: list[str] = Field(
+        default_factory=lambda: ["AI生成", "AI作品", "AI", "生成AI", "AI美女", "AIグラビア"],
+        description="官方类型标签: 影片带这些标签即 AI 作品, 只出演这类作品的演员判为「虚拟」(不去资料站补真人资料)",
+    )
+    identity_virtual_makers: list[str] = Field(
+        default_factory=list, description="AI 作品专门的片商 / 厂牌名 (影片的片商与它相同即视为 AI 作品)"
+    )
+    identity_virtual_title_keywords: list[str] = Field(
+        default_factory=lambda: ["AI生成", "AIが", "AI美女", "AIグラビア", "生成AI"],
+        description="影片标题含这些关键词时视为 AI 作品",
+    )
+    identity_virtual_keyword_min_films: int = Field(
+        default=2,
+        ge=1,
+        le=20,
+        description="只靠标题关键词判 AI 作品 (没有官方类型标签 / 片商命中) 时, 演员至少要有几部影片命中才判为「虚拟」; 只有 1 部标题带 AI 字样的合集不会被判成虚拟",
+    )
+    identity_anonymous_patterns: list[str] = Field(
+        default_factory=lambda: [
+            r"^[A-Za-zＡ-Ｚａ-ｚ](?:[・.．･\s]?[A-Za-zＡ-Ｚａ-ｚ]){0,3}[・.．･]?\s*(?:さん|サン|ちゃん|君|くん)$"
+        ],
+        description="匿名占位名的正则 (如「N・Yさん」「Aさん」: 首字母加敬称): 命中的不是可识别的名字, 不刮资料、不参与合并",
+    )
+    identity_official_extra_min_groups: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="影片演员名单里, 官方来源 (DMM 等) 的出演者栏没有、而库里有的演员: 至少被这么多个非官方的独立来源组列出才保留",
+    )
+    birthday_placeholder_cross_check: bool = Field(
+        default=True,
+        description="占位日期的交叉检验: 候选占位日期 (如 07-07) 只有在「同一演员在别的来源给出同年份但不同月日」的比例够高时才判为占位, 真实生日会与别的来源一致",
+    )
+    birthday_placeholder_cross_min_pairs: int = Field(
+        default=3, ge=1, le=100000, description="交叉检验里, 候选占位日期至少要有这么多位演员同时有别的来源的生日可对照"
+    )
+    birthday_placeholder_cross_min_conflict_ratio: float = Field(
+        default=0.6, ge=0.0, le=1.0, description="可对照的演员里「同年份但月日不同」的比例至少达到多少才判为占位"
+    )
+    dmm_affiliate_api_id: str = Field(
+        default="",
+        description="(预留) DMM アフィリエイト API 的 api_id; 目前官方出演名单走免登录的 GraphQL, 申请到 api_id / affiliate_id 后再填 (ItemList / ActressSearch)",
+        json_schema_extra={"x-secret": True},
+    )
+    dmm_affiliate_id: str = Field(
+        default="",
+        description="(预留) DMM アフィリエイト API 的 affiliate_id (形如 xxxx-990); 目前不使用, 留空",
+    )
+    birthday_placeholder_detect: bool = Field(
+        default=True,
+        description=(
+            "按站统计生日分布, 识别占位写法 (只知道年份时写成同一个「月-日」, 只知道年月时写成同一个「日」, 如 minnano 的 11 月 30 日): "
+            "命中占位的值降精度 (整个月日是占位 -> 只记年份; 只有日是占位 -> 只记年月), 只参与年份 / 年月的表决; "
+            "只有某个来源给出的、不是占位的确切日期且与表决出的年份一致, 才写完整日期"
+        ),
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    birthday_placeholder_md_factor: float = Field(
+        default=5.0,
+        ge=1.0,
+        le=1000.0,
+        description="某站某个「月-日」出现次数达到均匀分布期望的这么多倍 (且不少于下面的最少次数) 就判为该站的占位日期",
+    )
+    birthday_placeholder_day_factor: float = Field(
+        default=2.5,
+        ge=1.0,
+        le=1000.0,
+        description="某站某个「日」(去掉已判为占位的月-日之后) 出现次数达到均匀分布期望的这么多倍就判为该站「只知道年月」的占位写法",
+    )
+    birthday_placeholder_min_sample: int = Field(
+        default=200, ge=1, le=1_000_000, description="某站至少有这么多个完整生日才统计它的占位写法 (样本太少不判)"
+    )
+    birthday_placeholder_min_count: int = Field(
+        default=8, ge=1, le=1_000_000, description="判为占位的「月-日」或「日」至少要出现这么多次"
+    )
+    birthday_placeholder_refresh_days: int = Field(
+        default=7, ge=1, le=365, description="占位统计结果的缓存天数: 超过后演员刮削 / 重算时按全库快照重新统计一次"
+    )
+    birthday_placeholder_manual: list[str] = Field(
+        default_factory=list,
+        description=(
+            "手工补充各站的占位写法, 每项「站点:MM-DD」(整个月日是占位, 如 minnano:11-30) 或「站点:DD」(只有日是占位, 如 minnano:30); "
+            "与自动统计的结果合并生效"
+        ),
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
     image_sites: list[SiteName] = Field(
         default_factory=lambda: list(ACTOR_IMAGE_SITES),
         json_schema_extra=site_list_schema(ACTOR_IMAGE_SITES, ordered=True),
@@ -3092,6 +3288,29 @@ class ActorScrapingConfig(SettingsModel):
         description="gFriends GitHub 仓库 URL",
         json_schema_extra={"x-secret": "url"},
     )
+
+    @field_validator("birthday_placeholder_manual")
+    @classmethod
+    def _placeholder_manual(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in v:
+            site, sep, rule = item.strip().partition(":")
+            site, rule = site.strip(), rule.strip()
+            if not sep or not site:
+                raise ValueError(f"占位写法要写成「站点:MM-DD」或「站点:DD」: {item}")
+            if re.fullmatch(r"\d{1,2}-\d{1,2}", rule):
+                month, day = (int(x) for x in rule.split("-"))
+                if not (1 <= month <= 12 and 1 <= day <= 31):
+                    raise ValueError(f"无效的月-日: {item}")
+                rule = f"{month:02d}-{day:02d}"
+            elif re.fullmatch(r"\d{1,2}", rule) and 1 <= int(rule) <= 31:
+                rule = f"{int(rule):02d}"
+            else:
+                raise ValueError(f"占位写法只能是 MM-DD 或 DD: {item}")
+            entry = f"{site}:{rule}"
+            if entry not in out:
+                out.append(entry)
+        return out
 
     @field_validator("profile_sites")
     @classmethod
@@ -3275,6 +3494,30 @@ class PerformerFlagConfig(SettingsModel):
         ge=1,
         le=1440,
         description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
+    )
+    min_common_works: int = Field(
+        default=2,
+        ge=1,
+        le=20,
+        description="按作品确认演员时, 名单条目与这位演员至少要有几部共同作品 (只有 1 部多半是同台合演, 不是同一个人)",
+    )
+    min_common_ratio: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="共同作品占「名单条目所列作品数」与「库内这个名字的出演作品数」中较小者的最低比例",
+    )
+    small_entry_max_works: int = Field(
+        default=2,
+        ge=0,
+        le=10,
+        description="名单条目只列这么多部及以下作品时, 改按「主名完全一致 (不能靠别名) 且所列作品全部重合」确认",
+    )
+    short_name_max_len: int = Field(
+        default=2,
+        ge=0,
+        le=6,
+        description="只同名、没有作品证据时, 名字 (去空格后) 不超过这么多字的视为短名 / 常见名, 不提示",
     )
 
 
@@ -3686,8 +3929,9 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
     """按配置模型合并补丁, 三种字段分别处理:
 
     - 字段类型是 pydantic 子模型 (含 Optional): 递归逐键合并, 任意深度不丢同段其他键.
-    - 字段类型是 ``dict[str, 模型]`` (``plugins``、``scraping.site_config``): 按键合并, 每个条目整体替换;
-      补丁只带一个条目时其余条目保留 (PATCH 单个插件不会冲掉别的插件).
+    - 字段类型是 ``dict[str, 模型]`` (``plugins``、``scraping.site_config``): 按键合并; 条目已存在时按条目的模型递归合并
+      (规则同子模型, 同一条目里补丁没给的键保留, 条目内 ``dict[str, 标量]`` 如 cookie 仍整体替换), 条目不存在时整条新建.
+      补丁只带一个条目、或只带条目里一个字段时其余都保留 (PATCH 单个字段不会把这个站的 cookie / 限额打回默认).
     - 其余 (标量 / list / ``dict[str, 标量]`` 如 ``network.rate_limits``): 整体替换, 补丁里省略的条目即被删除.
 
     没给 model 时 (未知段) 同样整体替换. patch 中有而 base 中没有的 key 一并纳入.
@@ -3705,7 +3949,15 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
             and isinstance(base.get(key), dict)
             and isinstance(value, dict)
         ):
-            result[key] = {**base[key], **value}
+            entry_model = _unwrap(get_args(annotation)[-1])
+            merged_entries = dict(base[key])
+            for name, entry in value.items():
+                old = merged_entries.get(name)
+                if isinstance(old, dict) and isinstance(entry, dict):
+                    merged_entries[name] = _deep_merge(old, entry, entry_model)
+                else:
+                    merged_entries[name] = entry
+            result[key] = merged_entries
             continue
         result[key] = value
     return result
@@ -3748,6 +4000,8 @@ def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) 
         for name, value in new_cookie.items():
             if name in old_cookie and old_cookie[name] != value and kept.get(name) == old_expires.get(name):
                 kept.pop(name, None)
+        for name in [n for n in kept if n not in new_cookie]:  # cookie 项被删掉后, 它的过期记录不留
+            del kept[name]
         new["cookie_expires"] = kept
 
 

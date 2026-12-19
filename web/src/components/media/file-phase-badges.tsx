@@ -214,6 +214,16 @@ const CORNER_LEFT = {
   // 至少容得下最宽的一枚; 再挤就让整条横带折行, 而不是压到右角身上.
   minWidth: "min-content",
 } as const;
+/** 左上角两行: 第一行马赛克组 (有码…), 第二行追加项 (变性 / 伪娘标记), 评分等固定在右上角, 不受它影响. */
+const CORNER_LEFT_COLUMN = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: 4,
+  flex: "1 1 0",
+  minWidth: 0,
+  overflow: "hidden",
+} as const;
 const CORNER_RIGHT = {
   display: "flex",
   gap: 4,
@@ -226,6 +236,8 @@ interface FilePhaseOverlayProps {
   phase: FilePhaseLike | FilePhaseSummary | null | undefined;
   /** 左下角追加 (出演年龄), 与中字/分辨率同组. */
   bottomExtra?: ReactNode;
+  /** 左上角追加 (变性 / 伪娘标记), 放在马赛克组 (有码) 的下一行, 不挤右上角的评分. */
+  topLeftExtra?: ReactNode;
   /** 右上角追加 (VR / 评分), 与马赛克组同角. */
   topRight?: ReactNode;
   /** 右下角追加 (发行日期), 与中字/分辨率同角. */
@@ -236,6 +248,7 @@ interface FilePhaseOverlayProps {
 export function FilePhaseOverlay({
   phase,
   bottomExtra,
+  topLeftExtra,
   topRight,
   bottomRight,
 }: FilePhaseOverlayProps) {
@@ -247,12 +260,15 @@ export function FilePhaseOverlay({
 
   return (
     <>
-      {(mosaic.length > 0 || topRight != null) && (
+      {(mosaic.length > 0 || topLeftExtra != null || topRight != null) && (
         <Box style={CORNER_TOP_BAND}>
-          <Box style={CORNER_LEFT}>
-            {mosaic.map((chip) => (
-              <PhaseOverlayChip key={chip.key} chip={chip} />
-            ))}
+          <Box style={CORNER_LEFT_COLUMN}>
+            <Box style={CORNER_LEFT}>
+              {mosaic.map((chip) => (
+                <PhaseOverlayChip key={chip.key} chip={chip} />
+              ))}
+            </Box>
+            {topLeftExtra}
           </Box>
           <Box style={CORNER_RIGHT}>{topRight}</Box>
         </Box>

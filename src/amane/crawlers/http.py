@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -44,12 +44,14 @@ from ..net.errors import (
     SourceError,
     classify_block,
 )
+from ..net.host_exclusive import HostExclusive
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
 from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
 from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
+from .queue_clock import queue_wait  # (fork) 任务层让位: 等名额也是排队
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import Response
@@ -777,14 +779,17 @@ class HttpClient:
             )
         async with self._render_slot(url):
             await self._web.acquire(url)
-            result = await self._browser.post_form(
-                url,
-                data=data,
-                cookies=self._merge_cookies(url, cookies),
-                timeout=timeout,
-                proxy=self._browser_proxy,
-                scope=self._scope(url),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
-            )
+            with self._paid():
+                result = await self._browser.post_form(
+                    url,
+                    data=data,
+                    cookies=self._merge_cookies(url, cookies),
+                    timeout=timeout,
+                    proxy=self._browser_proxy,
+                    scope=self._scope(
+                        url
+                    ),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
+                )
         # 空正文不判 (写接口成功时可能就是空应答); 有正文先过一遍拦截页判定 (挑战页 / 封禁 / 登录页等).
         reason = classify_block(result.body) if result.body else None
         if reason is not None:
@@ -856,18 +861,19 @@ class HttpClient:
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
         async with self._render_slot(url):
             await self._web.acquire(url)
-            html, failure = await self._browser.get_page(
-                url,
-                scope=self._scope(url),
-                backend=self._browser_backend,
-                cookies=self._merge_cookies(url, cookies),
-                headers=headers,
-                wait_for=wait_for,
-                timeout=timeout if timeout is not None else self._browser_timeout,
-                # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
-                network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
-                proxy=self._browser_proxy,
-            )
+            with self._paid():
+                html, failure = await self._browser.get_page(
+                    url,
+                    scope=self._scope(url),
+                    backend=self._browser_backend,
+                    cookies=self._merge_cookies(url, cookies),
+                    headers=headers,
+                    wait_for=wait_for,
+                    timeout=timeout if timeout is not None else self._browser_timeout,
+                    # 有选择器时它就是就绪信号; 没有才退回到有上限的网络静默. 探测不必等静默.
+                    network_idle_timeout=None if wait_for is not None or not network_idle else _NETWORK_IDLE_TIMEOUT_MS,
+                    proxy=self._browser_proxy,
+                )
         if html is None:
             raise RequestError(
                 url, failure or RequestFailure(kind=FailureKind.UNEXPECTED, message="browser fetch failed")
@@ -918,11 +924,32 @@ class HttpClient:
             pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 
-    def _render_slot(self, url: str) -> AbstractAsyncContextManager[Any]:
-        """渲染占的并发名额; 通道对象没有 ``slot`` (测试替身) 时不占."""
+    @asynccontextmanager
+    async def _render_slot(self, url: str) -> AsyncGenerator[None]:
+        """渲染占的并发名额 (先过该主机的独占段); 通道对象没有 ``slot`` / ``host_exclusive`` (测试替身) 时不占."""
         slot = getattr(self._web, "slot", None)
         manager: Any = slot(url) if callable(slot) else None
         if manager is None or not hasattr(manager, "__aenter__"):
+            if asyncio.iscoroutine(manager):
+                manager.close()
+            manager = None
+        exclusive = getattr(self._web, "host_exclusive", None)
+        async with AsyncExitStack() as stack:
+            # 等独占段、等并发名额都是在站点门前排队: 记进本任务的排队数 (任务层让位, ``concurrency/net_activity``), 否则 N 个任务挤在
+            # 同一个并发名额前时只有拿到名额、等限速许可的那一个算「排队」, 其余 N-1 个不让位、占着工作位 (12-18 开发版 JavLibrary 现场).
+            with queue_wait():
+                if isinstance(exclusive, HostExclusive):
+                    await stack.enter_async_context(exclusive.shared(urlparse(url).hostname))
+                if manager is not None:
+                    await stack.enter_async_context(manager)
+            yield
+
+    def _paid(self) -> AbstractContextManager[None]:
+        """外层已取过限速许可的这次浏览器取回: 通道里再 ``acquire`` 一次 (带凭证的直连) 免付, 同一个页面只占一个许可、计一次预算.
+        通道对象没有 ``paid_permit`` (测试替身) 时不免."""
+        paid = getattr(self._web, "paid_permit", None)
+        manager: Any = paid() if callable(paid) else None
+        if manager is None or not hasattr(manager, "__enter__"):
             if asyncio.iscoroutine(manager):
                 manager.close()
             return nullcontext()

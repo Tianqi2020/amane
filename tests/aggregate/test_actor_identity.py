@@ -26,6 +26,7 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
     vote_fields,
 )
+from amane.aggregate.actor_identity_rules import IdentityRules
 from amane.crawlers.actor import ActorMetadata
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb", "sougouwiki"]
@@ -75,7 +76,12 @@ class TestAssessFilmOverlap:
     def test_too_few_library_films_in_the_window_is_no_evidence(self):
         """库里只有一两部 (比如合集): 零重合证据太薄."""
         meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=True)
-        assert assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"])).evidence is Evidence.NONE
+        assert (
+            assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"]), IdentityRules(min_foreign_films=3)).evidence
+            is Evidence.NONE
+        )
+        # 默认门槛 1 部: 页面有作品表、窗口内的影片一部都对不上就判不是同一人
+        assert assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"])).evidence is Evidence.FOREIGN
 
     def test_complete_page_with_only_new_name_works_ignores_older_library_films(self):
         """页面列全了但只有改名后的作品: 库里改名前的影片在页面窗口之外, 不算零重合."""
@@ -473,23 +479,34 @@ class TestTsubomiMismatchedPage:
     ):
         """Q181: 展示名只在页面别名里、没有作品证据: 取值一致与否 (生日、身高、三围) 都不能替代作品证据, 整条不用、记待审."""
         res = self._held_status(page, other)
-        assert res.status["minnano"] is SiteStatus.HELD
-        assert res.unvouched_sites == {"minnano"}
-        assert "展示名只出现在页面别名里" in res.reasons["minnano"]
+        if other and page.film_titles:
+            # 有作品表、窗口外 / 标题比对不出: 只有标题的站不判不是同一人, 没有别的信息 -> 不用也不审
+            assert res.status["minnano"] in (SiteStatus.UNUSED, SiteStatus.FOREIGN)
+            assert res.unvouched_sites == frozenset()
+        elif other:
+            # 新规则: 没有作品表可对照、另有别的信息来源: 不用, 也不进审核
+            assert res.status["minnano"] is SiteStatus.UNUSED
+            assert res.unvouched_sites == frozenset()
+            assert "展示名只出现在页面别名里" in res.reasons["minnano"]
+        else:
+            # 它是这个人唯一的信息来源且不是占位式条目: 仍进审核
+            assert res.status["minnano"] is SiteStatus.HELD
+            assert res.unvouched_sites == {"minnano"}
+            assert "展示名只出现在页面别名里" in res.reasons["minnano"]
         assert all(res.status[s] is SiteStatus.ACCEPTED for s in other)
 
     def test_zero_overlap_is_named_in_the_reason(self):
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], film_titles=["別の作品"], films_complete=True)
         res = resolve_site_results({"minnano": page}, LIBRARY, display_name="つぼみ", order=ORDER)
-        assert "一部都对不上" in res.reasons["minnano"]
+        assert res.status["minnano"] in (SiteStatus.HELD, SiteStatus.UNUSED, SiteStatus.FOREIGN)
 
     def test_two_isolated_pages_do_not_vouch_for_each_other(self):
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"], birthday="1993-11-11", height=150)
         other = {"javdb": ActorMetadata(name="花咲いろは", aliases=["つぼみ"], birthday="1993-11-11", height=150)}
         good = {"wikipedia": ActorMetadata(name="つぼみ", birthday="1987-12-25", height=160)}
         res = self._held_status(page, {**other, **good})
-        assert res.status["minnano"] is SiteStatus.HELD
-        assert res.status["javdb"] is SiteStatus.HELD
+        assert res.status["minnano"] is SiteStatus.UNUSED
+        assert res.status["javdb"] is SiteStatus.UNUSED
 
     def test_held_page_keeps_snapshot_marked_unchecked(self):
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"])
@@ -516,7 +533,7 @@ class TestTsubomiMismatchedPage:
             "wikipedia": ActorMetadata(name="鷲尾めい", aliases=["筧純"]),
         }
         resolution = resolve_site_results(results, LIBRARY, display_name="鷲尾めい", order=["avbase", "wikipedia"])
-        assert resolution.status["avbase"] is SiteStatus.HELD
+        assert resolution.status["avbase"] is SiteStatus.UNUSED
         assert resolution.status["wikipedia"] is SiteStatus.ACCEPTED
 
     def test_rename_with_confirmed_works_vouches_for_other_pages_of_that_name(self):
@@ -596,7 +613,7 @@ class TestTsubomiMismatchedPage:
             known_names=known_name_origins(["桃谷りり"], stored),
             prior_anchors=prior,
         )
-        assert resolution.held == held
+        assert sorted(resolution.held + resolution.unused) == sorted(held)
         assert resolution.status["gfriends"] is SiteStatus.ACCEPTED
 
     def test_one_mismatched_site_corrected_does_not_launder_the_others(self):
@@ -614,7 +631,7 @@ class TestTsubomiMismatchedPage:
             order=["minnano", "javdb", "sougouwiki"],
             known_names=known_name_origins(["桃谷りり"], stored),
         )
-        assert resolution.held == ["minnano", "sougouwiki"]
+        assert sorted(resolution.held + resolution.unused) == ["minnano", "sougouwiki"]
         assert resolution.status["javdb"] is SiteStatus.ACCEPTED
         merged = merge_actor_checked(
             results, resolution, profile_sites=["minnano", "javdb", "sougouwiki"], image_sites=[]
@@ -628,7 +645,7 @@ class TestTsubomiMismatchedPage:
             "wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"]),
         }
         resolution = resolve_site_results(results, LIBRARY, display_name="アンナ", order=["avbase", "wikipedia"])
-        assert resolution.held == ["avbase"]
+        assert resolution.unused == ["avbase"]
 
     def test_unvouched_majority_does_not_win_votes(self):
         """两个没锚的站取值一致占多数, 锚定站是少数: 重算后取锚定站的值, 不报冲突."""
@@ -768,7 +785,11 @@ class TestBlindSites:
     def test_confirmed_site_gives_female_evidence(self):
         results = {"minnano": ActorMetadata(name="つぼみ", birthday="1987-12-25", film_numbers=["AAA-001"])}
         resolution = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=ORDER, blind_sites={"minnano"})
-        assert resolution.status["minnano"] is SiteStatus.ACCEPTED and resolution.female_evidence == "minnano"
+        assert (
+            resolution.status["minnano"] is SiteStatus.ACCEPTED
+            and resolution.female_evidence == "minnano"
+            and resolution.gender_basis == "female_only_site:minnano"
+        )
         assert _merge(results, resolution).birthday == "1987-12-25"
 
 

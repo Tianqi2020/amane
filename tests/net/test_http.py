@@ -523,7 +523,7 @@ class TestImpersonateRotation:
 
     @pytest.mark.asyncio
     async def test_rejected_every_fingerprint_stops_rotating(self, monkeypatch: pytest.MonkeyPatch):
-        """六个指纹全被拒后不再换: 第三次起每次调用只发出一次请求."""
+        """池里的指纹全被拒后不再换: 第三次起每次调用只发出一次请求."""
         session = _StubSession(_StubResponse(status=403))
         client = _blocked_client(monkeypatch, session)
         url = "https://blocked.example/x.jpg"
@@ -532,8 +532,8 @@ class TestImpersonateRotation:
             with pytest.raises(RequestError):
                 await client.request("GET", url)
 
-        # 首次用满预算 4 次, 第二次补齐剩余 2 个, 之后退回单次
-        assert len(session.calls) == 4 + 2 + 1
+        # 每次调用最多换 3 次 (4 个请求): 第一次试 4 个、第二次再试 4 个, 池 (9 个) 试尽后退回单次
+        assert len(session.calls) == 4 + 4 + 1
         assert session.calls[-1]["impersonate"] == _IMPERSONATE_OPTIONS[-1]
 
 
@@ -1422,7 +1422,8 @@ class TestCloudflareChallenge:
         with pytest.raises(RequestError) as exc_info:
             await client.request("GET", self._URL, challenge_fails_fast=True)
 
-        assert len(session.calls) == 1
+        # 403 先换 ``challenge_rotations`` (默认 2) 个没试过的指纹再交出去; 429 / 503 不是「指纹被拒」的状态码, 不换
+        assert len(session.calls) == (len(_IMPERSONATE_OPTIONS) if status == 403 else 1)
         assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
 
     @pytest.mark.asyncio
@@ -1434,7 +1435,7 @@ class TestCloudflareChallenge:
             await client.request("GET", self._URL, challenge_fails_fast=True)
 
         assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["info"]
-        assert not any(e["event"] == "impersonate rotated" for e in logs)
+        assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} <= {"info"}
 
     @pytest.mark.asyncio
     async def test_without_fast_fail_still_rotates_and_final_failure_is_error(self, monkeypatch: pytest.MonkeyPatch):
@@ -1445,7 +1446,7 @@ class TestCloudflareChallenge:
         with structlog.testing.capture_logs() as logs, pytest.raises(RequestError) as exc_info:
             await client.request("GET", self._URL)
 
-        assert len(session.calls) == _MAX_IMPERSONATE_ROTATIONS + 1
+        assert len(session.calls) == len(_IMPERSONATE_OPTIONS)  # 质询: 池里的指纹都试一遍 (``challenge_rotations``)
         assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
         assert [e["log_level"] for e in logs if e["event"] == "request failed"] == ["error"]
         assert {e["log_level"] for e in logs if e["event"] == "impersonate rotated"} == {"info"}

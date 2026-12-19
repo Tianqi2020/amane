@@ -8,28 +8,25 @@ import {
   Loader,
   Paper,
   Stack,
-  Switch,
   Table,
   Text,
-  TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconBellMinus, IconBellPlus, IconClockPlay, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { SortableTh } from "@/components/common/sortable-th";
-import { useSortedRows, type SortAccessors } from "@/lib/table-sort";
+import { useFromHere } from "@/lib/origin";
+import { useSeriesListFilter } from "@/lib/series-list-filter";
 import { useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listSchedulesOptions,
-  listSeriesCatalogsOptions,
   setSeriesCatalogsSubscriptionMutation,
   submitTaskMutation,
   triggerScheduleMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { SeriesCatalogItem } from "@/client/types.gen";
 import { CountBadge } from "@/components/common/count-badge";
 import { EmptyState } from "@/components/common/empty-state";
 import { ListPagination } from "@/components/common/list-pagination";
@@ -37,6 +34,8 @@ import { CronSummary } from "@/components/cron-picker";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { invalidateSeriesQueries } from "./series-queries";
+import { SeriesFilterBar } from "./series-filter-bar";
+import { SERIES_PAGE_SIZE, useSeriesCatalogList } from "./use-series-catalog-list";
 
 /** 订阅页签顶部: 订阅刷新的定时任务 (周期在「定时任务」页调整); 没有时给一个立即刷新按钮. */
 /** (fork) 定时任务并入任务页的分页 (`/tasks?tab=schedules`). Anchor 的多态属性不带路由类型, 用 href + 站内导航. */
@@ -144,48 +143,26 @@ function RefreshScheduleRow() {
   );
 }
 
-const PAGE_SIZE = 50;
-
 const SORT_FIELDS = ["series", "subscribed", "refreshed", "new"] as const;
-type SortField = (typeof SORT_FIELDS)[number];
-const SORT_ACCESSORS: SortAccessors<SeriesCatalogItem, SortField> = {
-  series: (item) => item.series[0]?.name ?? item.name,
-  subscribed: (item) => item.subscribed_at,
-  refreshed: (item) => item.refreshed_at,
-  new: (item) => item.counts.new,
-};
-
-function matchesQuery(item: SeriesCatalogItem, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return true;
-  return [item.name, ...item.series.map((series) => series.name)].some((name) =>
-    name.toLowerCase().includes(needle),
-  );
-}
 
 /** 「订阅」页签: 全部清单, 批量加入 / 移出订阅. */
 export function SeriesSubscriptionsTab() {
   const { t } = useTranslation(["seriesGaps", "common"]);
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery(listSeriesCatalogsOptions());
-  const [query, setQuery] = useState("");
-  const [onlySubscribed, setOnlySubscribed] = useState(false);
+  const filter = useSeriesListFilter();
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
+  const here = useFromHere();
+  const { data, isLoading } = useSeriesCatalogList(filter, page, sortBy, order);
 
-  const filtered = useMemo(
-    () =>
-      (data?.items ?? []).filter(
-        (item) => matchesQuery(item, query) && (!onlySubscribed || item.subscribed),
-      ),
-    [data, query, onlySubscribed],
-  );
-  const visible = useSortedRows(filtered, SORT_ACCESSORS, sortBy, order);
-  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  // 筛选与分页都在接口层: items 只是当前页, filtered_ids 是满足条件的全部清单 id (跨页选择用).
+  const pageItems = data?.items ?? [];
+  const filteredIds = data?.filtered_ids ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / SERIES_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
-  const pageItems = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  const selectedVisible = visible.filter((item) => selected.has(item.id));
+  const selectedFiltered = filteredIds.filter((id) => selected.has(id));
   const selectedOnPage = pageItems.filter((item) => selected.has(item.id));
   const allChecked = pageItems.length > 0 && selectedOnPage.length === pageItems.length;
 
@@ -217,7 +194,7 @@ export function SeriesSubscriptionsTab() {
 
   function apply(subscribed: boolean) {
     setSubscribed.mutate({
-      body: { catalog_ids: selectedVisible.map((item) => item.id), subscribed },
+      body: { catalog_ids: selectedFiltered, subscribed },
     });
   }
 
@@ -227,47 +204,29 @@ export function SeriesSubscriptionsTab() {
         {t("subscriptions.description")}
       </Text>
       <RefreshScheduleRow />
+      <SeriesFilterBar filter={filter} kindCounts={data?.kind_counts} />
       <Group gap="sm" wrap="wrap">
-        <TextInput
-          placeholder={t("subscriptions.search")}
-          value={query}
-          onChange={(event) => {
-            setQuery(event.currentTarget.value);
-            setPage(1);
-          }}
-          size="sm"
-          w={260}
-          maw="100%"
-        />
-        <Switch
-          label={t("subscriptions.onlySubscribed")}
-          checked={onlySubscribed}
-          onChange={(event) => {
-            setOnlySubscribed(event.currentTarget.checked);
-            setPage(1);
-          }}
-        />
         <Group gap="xs" ml="auto" wrap="wrap">
           <Button
             size="sm"
             variant="light"
             leftSection={<IconBellPlus size={14} />}
-            disabled={selectedVisible.length === 0}
+            disabled={selectedFiltered.length === 0}
             loading={setSubscribed.isPending}
             onClick={() => apply(true)}
           >
-            {t("subscriptions.subscribe", { num: selectedVisible.length })}
+            {t("subscriptions.subscribe", { num: selectedFiltered.length })}
           </Button>
           <Button
             size="sm"
             variant="light"
             color="gray"
             leftSection={<IconBellMinus size={14} />}
-            disabled={selectedVisible.length === 0}
+            disabled={selectedFiltered.length === 0}
             loading={setSubscribed.isPending}
             onClick={() => apply(false)}
           >
-            {t("subscriptions.unsubscribe", { num: selectedVisible.length })}
+            {t("subscriptions.unsubscribe", { num: selectedFiltered.length })}
           </Button>
         </Group>
       </Group>
@@ -277,18 +236,14 @@ export function SeriesSubscriptionsTab() {
           <Loader size="sm" />
         </Center>
       )}
-      {!isLoading && visible.length === 0 && (
+      {!isLoading && total === 0 && (
         <EmptyState
-          variant={(data?.items ?? []).length > 0 ? "filtered" : "empty"}
-          message={(data?.items ?? []).length > 0 ? undefined : t("subscriptions.empty")}
-          onClearFilters={() => {
-            setQuery("");
-            setOnlySubscribed(false);
-            setPage(1);
-          }}
+          variant={(data?.all_total ?? 0) > 0 ? "filtered" : "empty"}
+          message={(data?.all_total ?? 0) > 0 ? undefined : t("subscriptions.empty")}
+          onClearFilters={filter.clear}
         />
       )}
-      {visible.length > 0 && (
+      {total > 0 && (
         <Table.ScrollContainer minWidth={720} type="native">
           <Table highlightOnHover verticalSpacing="xs">
             <Table.Thead>
@@ -356,7 +311,7 @@ export function SeriesSubscriptionsTab() {
                             key={series.id}
                             to="/series-gaps/$facetId"
                             params={{ facetId: String(series.id) }}
-                            search={{ tab: "subscriptions" }}
+                            search={{ tab: "subscriptions", ...here }}
                             style={{ textDecoration: "none" }}
                           >
                             <Anchor component="span" size="sm">
@@ -369,7 +324,7 @@ export function SeriesSubscriptionsTab() {
                       <Link
                         to="/series-gaps/catalog/$catalogId"
                         params={{ catalogId: String(item.id) }}
-                        search={{ tab: "subscriptions" }}
+                        search={{ tab: "subscriptions", ...here }}
                         style={{ textDecoration: "none" }}
                       >
                         <Anchor component="span" size="sm">
@@ -418,12 +373,12 @@ export function SeriesSubscriptionsTab() {
           </Table>
         </Table.ScrollContainer>
       )}
-      {visible.length > 0 && selectedVisible.length > 0 && (
+      {total > 0 && selectedFiltered.length > 0 && (
         <Text size="sm" data-testid="selection-hint">
-          {selectedVisible.length === visible.length
-            ? t("subscriptions.allSelected", { num: visible.length })
-            : t("subscriptions.selected", { num: selectedVisible.length })}{" "}
-          {selectedVisible.length === visible.length ? (
+          {selectedFiltered.length === total
+            ? t("subscriptions.allSelected", { num: total })
+            : t("subscriptions.selected", { num: selectedFiltered.length })}{" "}
+          {selectedFiltered.length === total ? (
             <Anchor
               component="button"
               type="button"
@@ -434,14 +389,14 @@ export function SeriesSubscriptionsTab() {
             </Anchor>
           ) : (
             allChecked &&
-            visible.length > pageItems.length && (
+            total > pageItems.length && (
               <Anchor
                 component="button"
                 type="button"
                 size="sm"
-                onClick={() => setSelected(new Set(visible.map((item) => item.id)))}
+                onClick={() => setSelected(new Set(filteredIds))}
               >
-                {t("subscriptions.selectAllFiltered", { num: visible.length })}
+                {t("subscriptions.selectAllFiltered", { num: total })}
               </Anchor>
             )
           )}

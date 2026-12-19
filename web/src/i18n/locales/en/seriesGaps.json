@@ -35,10 +35,6 @@
     "title": "Series catalog",
     "notFound": "Catalog not found"
   },
-  "overview": {
-    "showHiddenOnly_one": "Show series that only have re-releases, splits, compilations or editions ({{count}}): {{kinds}}",
-    "showHiddenOnly_other": "Show series that only have re-releases, splits, compilations or editions ({{count}}): {{kinds}}"
-  },
   "section": {
     "title": "All works",
     "refresh": "Refresh listing",
@@ -75,6 +71,8 @@
   },
   "otherEditions_one": "{{count}} other edition",
   "otherEditions_other": "{{count}} other editions",
+  "otherEditionsMore_one": "{{count}} more",
+  "otherEditionsMore_other": "{{count}} more",
   "limited": "Limited",
   "tabs": {
     "overview": "Overview",
@@ -104,8 +102,6 @@
     "disabled": "Disabled",
     "nextRun": "Next run: {{time}}",
     "never": "never",
-    "search": "Search series name",
-    "onlySubscribed": "Subscribed only",
     "subscribe": "Subscribe ({{num}})",
     "unsubscribe": "Unsubscribe ({{num}})",
     "subscribedDone": "Subscribed",
@@ -131,7 +127,8 @@
     "split": "Split",
     "compilation": "Compilation",
     "reissue": "Reissue",
-    "edition": "Edition"
+    "edition": "Edition",
+    "unsure": "Unsure"
   },
   "kindOf": "{{kind}} · original {{number}}",
   "kindMenu": {
@@ -139,5 +136,24 @@
     "reset": "Back to automatic",
     "done": "Work kind updated"
   },
-  "enlargeCover": "View full size"
+  "enlargeCover": "View full size",
+  "filters": {
+    "search": "Search name / DMM series ID",
+    "clear": "Clear filters",
+    "kinds": "Work kinds (show a series if it has this kind)",
+    "gap": "Gaps",
+    "gapOptions": {
+      "any": "Any",
+      "has_gap": "Has gaps",
+      "complete": "Complete"
+    },
+    "subscribed": "Subscription",
+    "subscribedYes": "Subscribed",
+    "subscribedNo": "Not subscribed",
+    "hasNew": "New releases",
+    "hasError": "Refresh error",
+    "any": "Any",
+    "yes": "Yes",
+    "no": "No"
+  }
 }

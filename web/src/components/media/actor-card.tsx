@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import type { ActorResponse } from "@/client/types.gen";
 import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
 import { ProxyImage } from "@/components/media/proxy-image";
-import { ageFromBirthday } from "@/lib/format-birthday";
+import { ageFromBirthday, birthdayLabel as formatBirthday } from "@/lib/format-birthday";
 import { proxyImageUrl } from "@/lib/utils";
 import { useInheritedFrom } from "@/lib/origin";
 
@@ -42,11 +42,7 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
   const imageUrl = proxyImageUrl(item.image_urls?.[0]);
   const showImage = Boolean(imageUrl) && !errored;
   const age = ageFromBirthday(item.birthday);
-  const birthdayLabel = item.birthday
-    ? age != null
-      ? t("actors.birthdayWithAge", { date: item.birthday, age })
-      : item.birthday
-    : null;
+  const birthdayLabel = formatBirthday(item.birthday, t);
   const heightLabel = item.height != null ? t("browse.person.cm", { value: item.height }) : null;
   const metaBits = [heightLabel, item.cup ? t("actors.cupShort", { cup: item.cup }) : null].filter(
     (v): v is string => Boolean(v),

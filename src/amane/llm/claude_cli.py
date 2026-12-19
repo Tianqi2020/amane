@@ -62,7 +62,7 @@ _RESET_DATED = re.compile(
     r"(?:,?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
     re.IGNORECASE,
 )
-"""带日期的重置时刻: ``resets Dec 18, 11am (Atlantic/Bermuda)`` (周限额); 没写时刻的 ``resets Dec 18`` 按当天 0 点."""
+"""带日期的重置时刻: ``resets Dec 18, 11am (America/New_York)`` (周限额); 没写时刻的 ``resets Dec 18`` 按当天 0 点."""
 _RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")
 
 _CREATE_NO_WINDOW = 0x08000000

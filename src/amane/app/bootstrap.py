@@ -595,6 +595,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
     schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
+    runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
     runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)

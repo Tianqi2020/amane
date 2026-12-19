@@ -493,3 +493,43 @@ async def test_facet_rule_batch_delete_crosses_chunk_boundary(client: AsyncClien
     assert removed.status_code == 200
     assert removed.json() == {"deleted": 3, "missing": len(filler)}
     assert (await client.get("facets/actor/rules")).json()["items"] == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_facet_rules_are_paged_searched_and_split_by_origin(client: AsyncClient, repo: Repository) -> None:
+    """r18dev 导入的对照词典有几千条: 规则列表服务端分页、可搜索、可按来路分开; 一次请求只给当页, 总数与各来路条数另给.
+
+    规模验收: 造 6000 条导入规则, 取一页的响应不随总数变大 (上限 200 条/页)."""
+    from amane.db.models import FacetKind, FacetRule, FacetRuleAction, FacetRuleOrigin
+
+    async with repo._write_session() as session:
+        session.add(FacetRule(kind=FacetKind.PUBLISHER, source_name="手动甲", action=FacetRuleAction.BLOCK))
+        session.add_all(
+            FacetRule(
+                kind=FacetKind.PUBLISHER,
+                source_name=f"Label {n:05d}",
+                action=FacetRuleAction.ALIAS,
+                target_name=f"レーベル{n}",
+                origin=FacetRuleOrigin.R18DEV,
+            )
+            for n in range(6000)
+        )
+        await session.commit()
+
+    everything = (await client.get("facets/publisher/rules", params={"limit": 50})).json()
+    assert len(everything["items"]) == 50 and everything["total"] == 6001
+    assert everything["counts"] == {"manual": 1, "r18dev": 6000}
+
+    manual = (await client.get("facets/publisher/rules", params={"origin": "manual"})).json()
+    assert [r["source_name"] for r in manual["items"]] == ["手动甲"] and manual["total"] == 1
+
+    page = (
+        await client.get("facets/publisher/rules", params={"origin": "r18dev", "offset": 5950, "limit": 200})
+    ).json()
+    assert len(page["items"]) == 50 and page["total"] == 6000 and page["counts"]["r18dev"] == 6000
+
+    found = (await client.get("facets/publisher/rules", params={"origin": "r18dev", "q": "label 0123"})).json()
+    assert found["total"] == 10 and all("Label 0123" in r["source_name"] for r in found["items"])
+    by_target = (await client.get("facets/publisher/rules", params={"q": "レーベル4999"})).json()
+    assert [r["source_name"] for r in by_target["items"]] == ["Label 04999"]
+    assert (await client.get("facets/publisher/rules", params={"limit": 201})).status_code == 422

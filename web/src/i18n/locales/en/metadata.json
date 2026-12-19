@@ -314,9 +314,11 @@
       "genderFemale": "Female",
       "genderMale": "Male",
       "genderUnknown": "Unknown",
+      "genderVirtual": "Virtual",
       "gender_female": "Female",
       "gender_male": "Male",
       "gender_unknown": "Unknown",
+      "gender_virtual": "Virtual",
       "birthday": "Birthday",
       "birthplace": "Birthplace",
       "height": "Height",
@@ -330,7 +332,7 @@
       "sourceUrl": "Source link",
       "images": "Photos",
       "cm": "{{value}} cm",
-      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日",
+      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日; use 2000-00-00 or 2000-01-00 when only the year / month is known",
       "overviewEditHint": "Saving replaces the original text and locks the overview (the translation is discarded; locked hand-written text is not translated)."
     },
     "tagFilms": "Titles",
@@ -403,7 +405,6 @@
     "empty": "No actors",
     "hasImage": "Photo",
     "filterPerson": "Person info",
-    "filterIncludeFilmless": "Show actors without films",
     "filterHasPerson": "Has info",
     "filterNoPerson": "No info",
     "filterImage": "Photo",
@@ -449,6 +450,9 @@
     "scrapeMissingOnPage": "Scrape missing on page",
     "noneMissing": "Nothing missing on this page",
     "birthdayWithAge": "{{date}} (age {{age}})",
+    "birthdayApproxAge": "{{date}} (about {{age}})",
+    "birthdayYearOnly": "{{year}}",
+    "birthdayYearMonth": "{{year}}/{{monthNumber}}",
     "ageShort": "{{age}}",
     "cupShort": "Cup {{cup}}",
     "filmography": "Filmography ({{count}})",
@@ -503,6 +507,12 @@
     "importImage": {
       "action": "Import avatar",
       "success": "Avatar imported and locked"
+    },
+    "filterFilmless": "Actors without films",
+    "filmless": {
+      "show": "Any",
+      "only": "Only",
+      "hide": "Hide"
     }
   },
   "notFound": "Film not found",
@@ -600,6 +610,11 @@
     "deleteUserTagBody": "Permanently delete user tag \"{{name}}\"? It will be removed from all titles",
     "rulesTitle": "Facet rules",
     "rulesHint": "Scrapes rename by alias and drop excluded names. Removing a rule does not change existing titles",
+    "rulesDictionaryHint": "Romaji to Japanese name dictionary imported from r18dev, used by scrapes to look names up. Each row is a translation, not a pattern, so there is no need to review them one by one; search here, and you rarely need to delete any",
+    "rulesScopeManual": "Manual rules ({{total}})",
+    "rulesScopeDictionary": "Imported dictionary ({{total}})",
+    "rulesSearch": "Search source or target",
+    "rulesNoMatch": "No matching rules",
     "rulesEmpty": "No rules yet",
     "ruleSource": "Source",
     "ruleAction": "Action",

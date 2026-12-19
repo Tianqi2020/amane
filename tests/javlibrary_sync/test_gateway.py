@@ -1,5 +1,6 @@
 """站点读写网关: 页面判定 (登录页 / 认不出)、写接口参数与状态码处理、请求失败的分类."""
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -275,3 +276,145 @@ def test_write_error_code_reads_json_from_body_wrapped_responses() -> None:
 def test_describe_write_error_is_readable_for_known_and_unknown_codes() -> None:
     assert "ERROR -1" in describe_write_error(-1) and "登录" in describe_write_error(-1)
     assert "ERROR -7" in describe_write_error(-7)
+
+
+# ---- 写入独占段: 打开详情页 → 立即写入, 中间不放别的 JavLibrary 请求 ----
+
+_DETAIL_URL = f"{BASE}/cn/?v=javmembxy4"
+
+
+class ExclusiveClient(FakeClient):
+    """带 ``web_client.host_exclusive`` 的替身: 别的 JavLibrary 请求 (刮削) 与网关请求一样要过共享入口, 记录发出顺序."""
+
+    def __init__(self) -> None:
+        from amane.net.host_exclusive import HostExclusive
+
+        super().__init__()
+        self.host_exclusive = HostExclusive()
+        self.web_client = self
+        self.events: list[str] = []
+        self.pages[_DETAIL_URL] = load_fixture("detail.html")
+        self.post_results: list[FormPostResult] = []
+
+    async def get_html(self, url: str, **_: Any) -> str:
+        async with self.host_exclusive.shared("www.javlibrary.com"):
+            self.events.append(f"get {url.rsplit('/', 1)[-1]}")
+            await asyncio.sleep(0)
+            return await super().get_html(url)
+
+    async def post_form_via_solver(self, url: str, *, data: dict[str, str], **_: Any) -> FormPostResult:
+        async with self.host_exclusive.shared("www.javlibrary.com"):
+            self.events.append("post")
+            await asyncio.sleep(0)
+            if self.post_results:
+                self.post_result = self.post_results.pop(0)
+            return await super().post_form_via_solver(url, data=data)
+
+    async def scrape_request(self, tag: str) -> None:
+        """别的任务的 JavLibrary 请求 (刮削 / 检索 / 列表)."""
+        async with self.host_exclusive.shared("www.javlibrary.com"):
+            self.events.append(tag)
+
+
+async def test_write_blocks_other_javlibrary_requests_between_open_and_post() -> None:
+    client = ExclusiveClient()
+    gateway = _gateway(client)
+    writing = asyncio.create_task(gateway.write(StateKind.OWNED, "stale-id", add=True, video_code="javmembxy4"))
+    await asyncio.sleep(0)  # 写入先占到独占段, 别的请求这时才来
+    others = [asyncio.create_task(client.scrape_request(f"scrape{i}")) for i in range(3)]
+    await writing
+    await asyncio.gather(*others)
+
+    assert client.events[:2] == ["get ?v=javmembxy4", "post"]  # 打开详情页后紧跟写入
+    assert sorted(client.events[2:]) == ["scrape0", "scrape1", "scrape2"]  # 别的请求都等到写入完成才发出
+    # 用的是刚打开的那一页上的 ajax_id, 不是传进来的旧值
+    assert client.posts == [(f"{BASE}/ajax/ajax_cv_favoriteadd.php", {"type": "2", "targetid": "585446"})]
+
+
+async def test_write_waits_for_inflight_request_then_runs_exclusively() -> None:
+    client = ExclusiveClient()
+    gateway = _gateway(client)
+    release = asyncio.Event()
+
+    async def slow_scrape() -> None:
+        async with client.host_exclusive.shared("www.javlibrary.com"):
+            client.events.append("scrape-start")
+            await release.wait()
+            client.events.append("scrape-end")
+
+    running = asyncio.create_task(slow_scrape())
+    await asyncio.sleep(0)
+    writing = asyncio.create_task(gateway.write(StateKind.OWNED, "1", add=True, video_code="javmembxy4"))
+    await asyncio.sleep(0.01)
+    assert client.events == ["scrape-start"]  # 已在途的请求先做完, 写入段还没开始
+    release.set()
+    await asyncio.gather(running, writing)
+    assert client.events == ["scrape-start", "scrape-end", "get ?v=javmembxy4", "post"]
+
+
+async def test_film_segment_resolves_once_and_all_writes_reuse_the_opened_page() -> None:
+    """一部片: 段内打开一次详情页, 拥有 + 看过两次写入都用它, 不再每个写入重开; 段内别的请求不插进来."""
+    client = ExclusiveClient()
+    gateway = _gateway(client)
+
+    async def film() -> None:
+        async with gateway.film_segment():
+            detail = await gateway.fetch_detail("javmembxy4")
+            await gateway.write(StateKind.OWNED, "stale", add=True, video_code="javmembxy4")
+            await gateway.write(StateKind.WATCHED, "stale", add=True, video_code="javmembxy4")
+            assert detail.ajax_id == "585446"
+
+    writing = asyncio.create_task(film())
+    await asyncio.sleep(0)
+    others = [asyncio.create_task(client.scrape_request(f"scrape{i}")) for i in range(2)]
+    await writing
+    await asyncio.gather(*others)
+
+    assert client.events[:3] == ["get ?v=javmembxy4", "post", "post"]  # 只开一次页面
+    assert sorted(client.events[3:]) == ["scrape0", "scrape1"]
+    assert [p[1]["targetid"] for p in client.posts] == ["585446", "585446"]  # 用的是页面上的 id, 不是传入的旧值
+
+
+async def test_business_rejection_inside_a_segment_still_reopens_once() -> None:
+    client = ExclusiveClient()
+    client.post_results = [FormPostResult(200, '{"ERROR": -1}'), FormPostResult(200, '{"ERROR": 1}')]
+    gateway = _gateway(client)
+
+    async with gateway.film_segment():
+        await gateway.fetch_detail("javmembxy4")
+        await gateway.write(StateKind.OWNED, "1", add=True, video_code="javmembxy4")
+
+    assert client.events == ["get ?v=javmembxy4", "post", "get ?v=javmembxy4", "post"]
+
+
+async def test_business_rejection_reopens_the_page_and_retries_once() -> None:
+    client = ExclusiveClient()
+    client.post_results = [FormPostResult(200, '{"ERROR": -1}'), FormPostResult(200, '{"ERROR": 1}')]
+
+    await _gateway(client).write(StateKind.OWNED, "1", add=True, video_code="javmembxy4")
+
+    assert client.events == ["get ?v=javmembxy4", "post", "get ?v=javmembxy4", "post"]
+
+
+async def test_business_rejection_twice_is_recorded_as_item_failed() -> None:
+    client = ExclusiveClient()
+    client.post_results = [FormPostResult(200, '{"ERROR": -1}'), FormPostResult(200, '{"ERROR": -1}')]
+
+    with pytest.raises(ItemFailed) as failed:
+        await _gateway(client).write(StateKind.OWNED, "1", add=True, video_code="javmembxy4")
+
+    assert failed.value.category == "site_error_-1"
+    assert client.events.count("post") == 2  # 只重试一次
+
+
+async def test_http_failure_is_not_retried_and_write_without_code_skips_reopen() -> None:
+    client = ExclusiveClient()
+    client.post_results = [FormPostResult(500, "boom")]
+    with pytest.raises(ItemFailed):
+        await _gateway(client).write(StateKind.OWNED, "1", add=True, video_code="javmembxy4")
+    assert client.events.count("post") == 1
+
+    client2 = ExclusiveClient()
+    await _gateway(client2).write(StateKind.OWNED, "9", add=True)  # 没有站内编号: 只写
+    assert client2.events == ["post"]
+    assert client2.posts[0][1]["targetid"] == "9"

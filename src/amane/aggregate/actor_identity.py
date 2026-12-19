@@ -32,6 +32,7 @@ import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from difflib import SequenceMatcher
 from enum import StrEnum
 from fractions import Fraction
 from typing import NamedTuple, cast
@@ -39,14 +40,26 @@ from typing import NamedTuple, cast
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..enums import LIBRARY_SITE, SiteName
+from ..parsing.placeholder import is_placeholder
+from ..utils.dates import date_precision
 from ..utils.name_key import has_han_or_kana, match_key
 from .actor import AggregatedActor, merge_actor_metadata
 from .actor_basis import KIND_AGE18, KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
+from .actor_identity_rules import (
+    DEFAULT_FEMALE_ONLY_SITES,
+    IdentityRules,
+    SourceVerdict,
+    is_anonymous_name,
+    judge_unsettled_source,
+    profile_field_count,
+)
+from .birthday_precision import PlaceholderTable, earliest_birth_date
 
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
     "BIRTHDAY_TIER_NAMES",
     "DEFAULT_BIRTHDAY_TIERS",
+    "DEFAULT_HEIGHT_GAP_CM",
     "INDEPENDENCE_GROUPS",
     "LIBRARY_SITE",
     "MIN_ALIAS_KEY_LEN",
@@ -133,6 +146,9 @@ BIRTHDAY_NEAR_DAYS = 365
 """生日与库内值相差不到这么多天, 算同一个人的小修正 (改日、写错月), 库内值平票时来源可以改它; 超过则转冲突待审 (Q207)."""
 
 TIEBREAK_MAX_GAP = 5
+
+DEFAULT_HEIGHT_GAP_CM = 10
+"""身高相差不到这么多厘米不进待审 (按来源可信度分档、同档多数、同票按资料来源顺序取); 设置 ``actor_scraping.height_review_gap_cm`` 可改."""
 """同票按来源顺序取值时双方允许的最大差 (取它与 2 倍容差里小的那个: 身高 4, 三围 5); 差得更大不是四舍五入或测量时间的差别,
 仍判冲突记待审, 不按顺序取."""
 
@@ -154,6 +170,8 @@ class SiteStatus(StrEnum):
     """作品零重合: 整条不用."""
     SUSPECT = "suspect"
     """无证据、名字孤立且与别的独立来源冲突: 整条不用."""
+    UNUSED = "unused"
+    """没有作品表可对照、也不是这个人唯一的信息来源 (或是占位式条目): 不用, 也不进审核 (``judge_unsettled_source``)."""
     HELD = "held"
     """没有作品证据, 页面主名也没有佐证 (展示名至多只在页面别名里): 整条不用, 只在 ``raw`` 留快照待审."""
     UNCHECKED = "unchecked"
@@ -175,6 +193,10 @@ class FilmRefs:
     """有影片, 但每一部都与页面那位出现在同一个来源快照的同一份出演名单里 (两人必是不同的人), 都已排除: 按零重合判 ``FOREIGN``."""
     excluded_ids: tuple[int, ...] = ()
     """查询时当作「页面那位」排除同片影片的演员实体 id (写进判定依据)."""
+    dated_titles: tuple[tuple[str, str], ...] = ()
+    """``(发行日, 原文标题的比对键)``: 页面只给标题加发售日、没有番号时 (AV-LEAGUE) 按标题加日期比对."""
+    dmm_ids: frozenset[str] = frozenset()
+    """库里这位演员在影片署名里出现过的 DMM 女优编号 (``actor_site_ids``): 页面给了同一个编号 (``provider_ids['fanza']``) 就是作品级的硬证据."""
     cast_hits: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """影片侧证据: ``(名字的身份比对键, 写着这个名字的影片番号)``. 库里这位演员的影片, 网上来源 (不含旧 NFO) 的出演名单里有一个
     既不是这位演员的名字 / 别名、也不是这部片挂着的别的演员的名字 (名单里只剩它一个没对上的) —— 名单写的是另一个写法 (改名前后、异写).
@@ -189,12 +211,37 @@ def build_film_refs(rows: Iterable[tuple[str, Iterable[object], str | None]]) ->
     numbers: set[str] = set()
     titles: set[str] = set()
     dates: list[str] = []
+    dated: set[tuple[str, str]] = set()
     for number, film_titles, release in rows:
         numbers.add(fold_number(number))
-        titles.update(key for title in film_titles if isinstance(title, str) and title and (key := match_key(title)))
+        keys = [key for title in film_titles if isinstance(title, str) and title and (key := match_key(title))]
+        titles.update(keys)
         if release and len(release) >= 10:
             dates.append(release[:10])
-    return FilmRefs(frozenset(numbers), frozenset(titles), tuple(sorted(dates)))
+            dated.update((release[:10], key) for key in keys)
+    return FilmRefs(frozenset(numbers), frozenset(titles), tuple(sorted(dates)), dated_titles=tuple(sorted(dated)))
+
+
+_TITLE_DATE_RATIO = 0.6
+
+
+def _dated_title_matches(meta: ActorMetadata, refs: FilmRefs) -> list[str]:
+    """页面 ``film_dates`` (标题 -> 发售日) 与库里影片按「同一天发售 + 标题相近」对上的标题 (一边包含另一边, 或相似度 >= 0.6)."""
+    if not meta.film_dates or not refs.dated_titles:
+        return []
+    by_date: dict[str, list[str]] = {}
+    for day, key in refs.dated_titles:
+        by_date.setdefault(day, []).append(key)
+    out: list[str] = []
+    for title, day in meta.film_dates.items():
+        page_key = match_key(title)
+        if not page_key:
+            continue
+        for key in by_date.get(day[:10], ()):
+            if page_key in key or key in page_key or SequenceMatcher(None, page_key, key).ratio() >= _TITLE_DATE_RATIO:
+                out.append(title)
+                break
+    return out
 
 
 _MATCHED_SAMPLE = 20
@@ -246,8 +293,9 @@ class Assessment:
     """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号 (前 20 个)."""
 
 
-def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs) -> Assessment:
-    """页面作品与库里该演员影片的重合情况; 规则见模块说明."""
+def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRules | None = None) -> Assessment:
+    """页面作品与库里该演员影片的重合情况; 规则见模块说明. ``rules.min_foreign_films`` 取代模块常量 ``MIN_FOREIGN_FILMS``."""
+    min_foreign = (rules or IdentityRules()).min_foreign_films
     numbers = {fold_number(n) for n in meta.film_numbers if n}
     titles = {key for t in meta.film_titles if t and (key := match_key(t))}
     listed = len(numbers) + len(titles)
@@ -258,6 +306,16 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs) -> Assessment:
         "excluded_actor_ids": list(refs.excluded_ids),
     }
     cast_name, cast_numbers = _cast_hit_numbers(meta, refs)
+    page_dmm = str(meta.provider_ids.get("fanza") or "").strip()
+    if page_dmm and page_dmm in refs.dmm_ids:
+        detail["dmm_actress_id"] = page_dmm
+        return Assessment(
+            Evidence.CONFIRMED,
+            0,
+            listed,
+            f"DMM 女优编号 {page_dmm} 与库里影片署名里的编号一致 (官方编号)",
+            detail=detail,
+        )
     if not listed:
         if cast_numbers:
             return _cast_assessment(cast_name, cast_numbers, listed, detail)
@@ -266,6 +324,10 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs) -> Assessment:
         return Assessment(Evidence.NONE, listed=listed, reason="库里该演员没有影片", detail=detail)
     matched = sorted(numbers & refs.numbers)
     common = len(matched) + len(titles & refs.title_keys)
+    dated = _dated_title_matches(meta, refs)
+    if dated and not common:
+        common = len(dated)
+        detail["matched_titles_by_date"] = dated[:_MATCHED_SAMPLE]
     detail["matched_numbers"] = matched[:_MATCHED_SAMPLE]
     if common >= MIN_COMMON_FILMS:
         return Assessment(Evidence.CONFIRMED, common, listed, f"作品重合 {common} 部", detail=detail)
@@ -297,12 +359,12 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs) -> Assessment:
         return Assessment(Evidence.NONE, 0, listed, "页面没列全又没有最早日期, 没有可比的窗口", detail=detail)
     window = sum(1 for date in refs.dates if oldest is None or date >= oldest)
     detail["films_in_window"] = window
-    if window < MIN_FOREIGN_FILMS:
+    if window < min_foreign:
         return Assessment(
             Evidence.NONE,
             0,
             listed,
-            f"页面窗口内库里只有 {window} 部影片 (不足 {MIN_FOREIGN_FILMS} 部), 证据不够",
+            f"页面窗口内库里只有 {window} 部影片 (不足 {min_foreign} 部), 证据不够",
             window=window,
             detail=detail,
         )
@@ -334,7 +396,9 @@ class FieldVote:
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
 
 
-def _tie_limit(name: str) -> int:
+def _tie_limit(name: str, height_gap: int = DEFAULT_HEIGHT_GAP_CM) -> int:
+    if name == "height":
+        return height_gap - 1  # 差不到「进审核」门槛的身高: 同票时按来源顺序取
     return min(TIEBREAK_MAX_GAP, 2 * NUMERIC_TOLERANCE.get(name, 0))
 
 
@@ -350,6 +414,8 @@ MIN_AGE_AT_FIRST_FILM = 18
 
 def _month_day(value: object) -> str | None:
     day = str(value)
+    if date_precision(day) != "day":
+        return None
     if len(day) >= 10 and day[4] == "-" and day[7] == "-":
         return day[5:10]
     return None
@@ -358,7 +424,12 @@ def _month_day(value: object) -> str | None:
 def _adult_on(birthday: object, on: str) -> bool | None:
     """按生日算, 在 ``on`` 这天是否已满 ``MIN_AGE_AT_FIRST_FILM`` 岁 (按日期比较, 2 月 29 日出生的算 3 月 1 日满岁); 读不出日期返回 ``None``."""
     try:
-        born, when = date.fromisoformat(str(birthday)[:10]), date.fromisoformat(on[:10])
+        born = earliest_birth_date(
+            birthday
+        )  # 只有年份 / 年月时取已知区间的最早一天: 只在最年长的可能下仍不满岁才算不满
+        if born is None:
+            return None
+        when = date.fromisoformat(on[:10])
         year = born.year + MIN_AGE_AT_FIRST_FILM
         try:
             adult = born.replace(year=year)
@@ -514,6 +585,8 @@ def vote_fields(
     library: Mapping[str, LibraryValue] | None = None,
     stored: Mapping[str, LibraryValue] | None = None,
     tiers: Mapping[str, str] | None = None,
+    partials: bool = True,
+    height_gap: int = DEFAULT_HEIGHT_GAP_CM,
 ) -> dict[str, FieldVote]:
     """按独立来源组计票. 只返回至少有一个来源给出值的字段.
 
@@ -532,6 +605,20 @@ def vote_fields(
     """
     votes: dict[str, FieldVote] = {}
     for name in fields:
+        if name == "birthday" and partials and _has_partial_birthday(results, order, library):
+            partial_vote = _vote_birthday_partial(
+                results,
+                evidence,
+                order=order,
+                preferred=preferred,
+                tiebreak_fields=tiebreak_fields,
+                library=(library or {}).get(name),
+                stored=(stored or {}).get(name),
+                tiers=tiers,
+            )
+            if partial_vote is not None:
+                votes[name] = partial_vote
+            continue
         reps: list[object] = []
         sites_of: dict[int, list[str]] = {}
         by_group: dict[str, dict[int, list[str]]] = {}
@@ -566,7 +653,7 @@ def vote_fields(
         confirmed = dict.fromkeys(range(len(reps)), Fraction(0))
         named = dict.fromkeys(range(len(reps)), Fraction(0))
         counted = by_group
-        if name == "birthday" and tiers is not None:
+        if name in ("birthday", "height") and tiers is not None:
             # 生日先比档次: 只有最高一档的来源站计票 (先在每个来源组内剔除低于最高档的站, 再分票), 低档的值只留在候选里 (供「差一年以上转待审」核对).
             # 库内值 (核对过或人工审定的) 不按它记录的单个来源站定档, 不参与档次过滤, 照常计票.
             site_rank = {
@@ -607,7 +694,7 @@ def vote_fields(
             first = LIBRARY_SITE if LIBRARY_SITE in sites_of[win] else sites_of[win][0]
             votes[name] = FieldVote(name, reps[win], False, candidates, first)
         elif name in tiebreak_fields and (
-            name == "birthday" or _tie_gap(name, [reps[i] for i in top]) <= _tie_limit(name)
+            name == "birthday" or _tie_gap(name, [reps[i] for i in top]) <= _tie_limit(name, height_gap)
         ):
             rank = {site: i for i, site in enumerate(order)}
             rank[LIBRARY_SITE] = len(order)
@@ -644,6 +731,124 @@ def vote_fields(
             library_counts=library_value is not None,
         )
     return votes
+
+
+def _has_partial_birthday(
+    results: Mapping[str, ActorMetadata], order: Sequence[str], library: Mapping[str, LibraryValue] | None
+) -> bool:
+    """有没有不完整的生日 (只有年份 / 年月: 占位日期降精度后的值) 参与表决."""
+    values = [getattr(results.get(site), "birthday", None) for site in order]
+    lib = (library or {}).get("birthday")
+    if lib is not None:
+        values.append(str(lib.value))
+    return any(v not in (None, "") and date_precision(str(v)) in ("year", "month") for v in values)
+
+
+def _birthday_meta(value: str) -> ActorMetadata:
+    return ActorMetadata.model_validate({"name": "", "birthday": value})
+
+
+def _vote_birthday_partial(
+    results: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    *,
+    order: Sequence[str],
+    preferred: Collection[str],
+    tiebreak_fields: Collection[str],
+    library: LibraryValue | None,
+    stored: LibraryValue | None,
+    tiers: Mapping[str, str] | None,
+) -> FieldVote | None:
+    """有降精度 (只有年份 / 年月) 的生日参与时的表决.
+
+    1. **年份表决**: 每个来源的生日都只取年份, 按同一套规则 (档次、独立来源组、作品佐证、平票按来源顺序) 定出年份 ``Y``.
+    2. **完整日期表决**: 只有精度为日、且年份 == ``Y`` 的取值参与 (占位日期降精度后不在其中), 规则同平时. 有结果就是最终取值 (冲突也照实记冲突).
+    3. 没有可参与的完整日期: 取值只存 ``Y`` (各来源给出的年月一致且年份 == ``Y`` 时存年月), 不编月日.
+
+    ``candidates`` 列出全部来源给出的原值 (含降精度后的与年份对不上的), 供待审与重审使用."""
+    sites = [s for s in order if getattr(results.get(s), "birthday", None) not in (None, "")]
+    raw: dict[str, str] = {s: str(results[s].birthday) for s in sites}
+    lib_value = str(library.value) if library is not None and library.value not in (None, "") else None
+
+    year_results = {s: _birthday_meta(f"{v[:4]}-00-00") for s, v in raw.items() if date_precision(v)}
+    year_library = LibraryValue(f"{lib_value[:4]}-00-00", library.origin) if library is not None and lib_value else None
+    year_vote = vote_fields(
+        year_results,
+        evidence,
+        order=order,
+        fields=["birthday"],
+        preferred=preferred,
+        tiebreak_fields=tiebreak_fields,
+        library={"birthday": year_library} if year_library is not None else None,
+        stored={"birthday": stored} if stored is not None else None,
+        tiers=tiers,
+        partials=False,
+    ).get("birthday")
+    if year_vote is None:
+        return None
+
+    candidates: dict[str, list[str]] = {}
+    for s in sites:
+        candidates.setdefault(raw[s], []).append(s)
+    if lib_value:
+        candidates.setdefault(lib_value, []).append(LIBRARY_SITE)
+    all_candidates = {value: tuple(given) for value, given in candidates.items()}
+
+    year = None if year_vote.conflict else str(year_vote.winner)[:4]
+    full_results = {
+        s: _birthday_meta(v) for s, v in raw.items() if date_precision(v) == "day" and (year is None or v[:4] == year)
+    }
+    full_library = (
+        library
+        if library is not None
+        and lib_value is not None
+        and date_precision(lib_value) == "day"
+        and (year is None or lib_value[:4] == year)
+        else None
+    )
+    if year is not None and full_results.keys() | ({LIBRARY_SITE} if full_library else set()):
+        full_vote = vote_fields(
+            full_results,
+            evidence,
+            order=order,
+            fields=["birthday"],
+            preferred=preferred,
+            tiebreak_fields=tiebreak_fields,
+            library={"birthday": full_library} if full_library is not None else None,
+            stored={"birthday": stored} if stored is not None else None,
+            tiers=tiers,
+            partials=False,
+        ).get("birthday")
+        if full_vote is not None:
+            return dataclasses.replace(full_vote, candidates=all_candidates)
+    if year is None:
+        return dataclasses.replace(year_vote, candidates=all_candidates)
+
+    # 没有可参与的完整日期: 只存年份, 年月来源一致时存年月
+    months = {
+        f"{v[:7]}-00": [s for s in sites if raw[s][:7] == v[:7]]
+        for v in raw.values()
+        if date_precision(v) == "month" and v[:4] == year
+    }
+    rank = {site: i for i, site in enumerate(order)}
+    winner: str = f"{year}-00-00"
+    winner_site = year_vote.winner_site
+    if len(months) == 1:
+        winner, given = next(iter(months.items()))
+        winner_site = min(given, key=lambda s: rank.get(s, 999))
+    elif len(months) > 1:
+        # 年月不一致: 不挑, 只存年份; 来源取支持年份的站里最先的
+        supporters = [s for s in sites if raw[s][:4] == year]
+        winner_site = min(supporters, key=lambda s: rank.get(s, 999)) if supporters else winner_site
+    return FieldVote(
+        "birthday",
+        winner,
+        False,
+        all_candidates,
+        winner_site,
+        groups=year_vote.groups,
+        tiebreak=year_vote.tiebreak,
+    )
 
 
 def _finish_vote(
@@ -689,12 +894,21 @@ class Resolution:
     reasons: dict[str, str] = field(default_factory=dict)
     unvouched_sites: frozenset[str] = frozenset()
     """没有作品证据、页面主名又没有佐证 (见 ``resolve_site_results``) 而整条不用 (HELD) 的站: 调用方记待审."""
+    birthday_demoted: dict[str, tuple[str, str]] = field(default_factory=dict)
+    """生日命中站点占位写法而降精度参与计票的站: 站点 -> (原值, 降精度后的值)."""
     female_evidence: str | None = None
     """性别未知而放行的女优站里, 作品核对通过 (``CONFIRMED``) 的第一个站: 调用方据此把性别回填为女性."""
+
+    gender_basis: str = ""
+    """``female_evidence`` 的依据说明 (写进身份记录 / 日志)."""
 
     @property
     def unchecked_sites(self) -> list[str]:
         return [site for site, status in self.status.items() if status is SiteStatus.UNCHECKED]
+
+    @property
+    def unused(self) -> list[str]:
+        return [site for site, status in self.status.items() if status is SiteStatus.UNUSED]
 
     @property
     def held(self) -> list[str]:
@@ -724,7 +938,7 @@ def _loses(vote: FieldVote, site: str) -> bool:
     return site not in vote.candidates[str(vote.winner)]
 
 
-FEMALE_ONLY_SITES = frozenset({"javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league"})
+FEMALE_ONLY_SITES = frozenset(DEFAULT_FEMALE_ONLY_SITES)
 """只收录女演员的站: 核对通过 (含作品号跨站重合、影片侧佐证) 就视为女性证据, 性别未知的演员据此学到性别."""
 CROSS_SITE_MIN_COMMON = 3
 """别的站已核对通过时, 本站作品号与它们至少重合这么多部才放行 (``_release_by_cross_site_numbers``)."""
@@ -773,6 +987,10 @@ def resolve_site_results(
     library: Mapping[str, LibraryValue] | None = None,
     stored: Mapping[str, LibraryValue] | None = None,
     tiers: Mapping[str, str] | None = None,
+    placeholders: PlaceholderTable | None = None,
+    height_gap: int = DEFAULT_HEIGHT_GAP_CM,
+    rules: IdentityRules | None = None,
+    external_female: tuple[str, str] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -781,17 +999,24 @@ def resolve_site_results(
     几个错配的站一起记录的不算. 锚: 本次在场、作品核对通过或页面主名就是展示名, **且本次页面仍列着这个别名**
     (上次错配、这次换成正确页面的站不能替旧别名作证); 本次不在场的记录站, 在 ``prior_anchors`` 里才算
     (调用方用 ``prior_anchor_sites`` 按上次的判定记录给).
+    ``external_female`` 是性别未知的演员已有的女性证据 ``(依据, 说明)`` (DMM 女优编号 / 官方出演者栏 / 作品核对通过的女演员专门站, 见
+    ``actor_identity_rules.infer_gender``): 有它时放行的站不再因性别未知整条不用 (打破「没性别 -> 不采用 -> 没性别」的循环), 按已知女性的口径核对.
+    ``rules`` 是可配置的规则 (``IdentityRules``).
     ``blind_sites`` 是演员性别未知时被放行查询的站 (没有性别证据): 它们没有作品佐证 (``NONE``) 就整条不用 (``UNCHECKED``),
     作品核对通过的站同时给出 ``female_evidence``.
     ``library`` 是库里已有的、经多源核对或人工审定的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身);
     ``stored`` 是库里已有的全部值 (``stored_values``), 用来判「新值只有一个来源又与库里值差一年以上」转人工审.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
+    ``placeholders`` 是各站的生日占位写法 (``birthday_precision``): 计票时命中占位的生日降精度 (只有年份 / 年月), 只参与年份的表决;
+    站点原始结果 (``raw``) 不改, 降精度的站记在 ``Resolution.birthday_demoted``.
     """
     res = Resolution()
+    rules = rules or IdentityRules()
+    female_only = rules.female_only_sites
     present = {site: meta for site, meta in results.items() if meta is not None}
     for site, meta in present.items():
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
-        res.assessments[site] = assess_film_overlap(meta, site_refs)
+        res.assessments[site] = assess_film_overlap(meta, site_refs, rules)
     _release_by_cross_site_numbers(present, res.assessments)
     evidence = {site: a.evidence for site, a in res.assessments.items()}
     for site, a in res.assessments.items():
@@ -799,20 +1024,23 @@ def resolve_site_results(
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = a.reason
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
+    if external_female is not None:
+        res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:
         a = res.assessments.get(site)
         if a is None:
             continue
-        if a.evidence is Evidence.NONE:
+        if a.evidence is Evidence.NONE and external_female is None:
             res.status[site] = SiteStatus.UNCHECKED
             res.reasons[site] = "性别未知时放行的站, 没有作品佐证, 无法确认是同一个人"
         elif (
             a.evidence is Evidence.CONFIRMED
             and res.female_evidence is None
-            and (a.detail.get("matched_numbers") or site in FEMALE_ONLY_SITES)
+            and (a.detail.get("matched_numbers") or a.detail.get("matched_titles_by_date") or site in female_only)
         ):
-            # 性别只认番号证据: 靠标题对上的不算.
+            # 性别认番号证据; 女演员专门站作品核对通过 (含标题加日期) 也算.
             res.female_evidence = site
+            res.gender_basis = f"female_only_site:{site}" if site in female_only else f"作品番号核对通过:{site}"
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
     # 不在场的站看 prior_anchors) 才作数:
@@ -839,7 +1067,8 @@ def resolve_site_results(
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
-    votes = vote_fields(usable, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
+    voting, library = _demote_birthdays(usable, library, res, placeholders)
+    votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
     suspects: set[str] = set()
@@ -858,6 +1087,7 @@ def resolve_site_results(
         res.status[site] = SiteStatus.SUSPECT
         res.reasons[site] = "无作品佐证, 与其它独立来源冲突, 页面名字没有别的来源提到"
     usable = {site: meta for site, meta in usable.items() if site not in suspects}
+    voting = {site: meta for site, meta in voting.items() if site not in suspects}
     # 没有作品证据时只认名字: 页面主名得是展示名、可信的已有别名, 或别的独立来源里「锚定」的页面
     # (作品核对通过, 或主名就是展示名 / 可信别名) 列着的名字. 没锚定的页面互相报同一个主名不算佐证
     # (常是按同一个搜索词搜到的同一个错人); 展示名只出现在页面别名里也不算.
@@ -867,6 +1097,7 @@ def resolve_site_results(
         if evidence[site] is Evidence.CONFIRMED or _main_name_known(site, meta, display_keys, known)
     }
     unvouched: set[str] = set()
+    removed_sites: set[str] = set()
     for site, meta in usable.items():
         # 没有主名的页面 (现有爬虫都给主名, 只在替身数据里见到) 无从按名字判断, 照旧不拦.
         if site in anchored or not meta.name:
@@ -876,20 +1107,27 @@ def resolve_site_results(
         if any(key in _identity_keys(other) for s, other in anchored.items() if source_group(s) != group):
             continue
         a = res.assessments[site]
-        zero_overlap = a.listed > 0 and a.window >= 1
         if _alias_supported(site, meta, display_keys, known):
             named = "展示名只出现在页面别名里"
         else:
             named = "页面名字里没有展示名"
-        res.status[site] = SiteStatus.HELD
-        res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据" + (
-            ", 且库里窗口内的影片一部都对不上" if zero_overlap else ""
-        )
-        unvouched.add(site)
+        verdict, why = _unsettled_verdict(site, meta, a, anchored, rules)
+        if verdict is SourceVerdict.NOT_SAME:
+            res.status[site] = SiteStatus.FOREIGN
+            res.reasons[site] = why
+        elif verdict is SourceVerdict.NO_USE:
+            res.status[site] = SiteStatus.UNUSED
+            res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
+        else:
+            res.status[site] = SiteStatus.HELD
+            res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据; {why}"
+            unvouched.add(site)
+        removed_sites.add(site)
     res.unvouched_sites = frozenset(unvouched)
-    usable = {site: meta for site, meta in usable.items() if site not in unvouched}
+    usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
+    voting = {site: meta for site, meta in voting.items() if site not in removed_sites}
     res.votes = vote_fields(
-        usable,
+        voting,
         evidence,
         order=order,
         preferred=prefer & usable.keys(),
@@ -897,6 +1135,7 @@ def resolve_site_results(
         library=library,
         stored=stored,
         tiers=tiers,
+        height_gap=height_gap,
     )
     all_dates = [d for r in ([refs] if isinstance(refs, FilmRefs) else refs.values()) for d in r.dates]
     apply_year_only_rule(res.votes, earliest_release=min(all_dates) if all_dates else None, order=order, tiers=tiers)
@@ -904,6 +1143,54 @@ def resolve_site_results(
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
     return res
+
+
+def _unsettled_verdict(
+    site: str,
+    meta: ActorMetadata,
+    a: Assessment,
+    anchored: Mapping[str, ActorMetadata],
+    rules: IdentityRules,
+) -> tuple[SourceVerdict, str]:
+    """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
+    others = [s for s, other in anchored.items() if s != site and profile_field_count(other) > 0]
+    return judge_unsettled_source(
+        listed=a.listed,
+        common=a.common,
+        window=a.window,
+        sole_info_source=not others,
+        placeholder_entry=not meta.name or is_anonymous_name(meta.name, rules) or is_placeholder(meta.name),
+        rules=rules,
+    )
+
+
+def _demote_birthdays(
+    usable: Mapping[str, ActorMetadata],
+    library: Mapping[str, LibraryValue] | None,
+    res: Resolution,
+    placeholders: PlaceholderTable | None,
+) -> tuple[dict[str, ActorMetadata], Mapping[str, LibraryValue] | None]:
+    """计票用的站点结果: 命中该站占位写法的生日降精度 (整个月日是占位 -> 年份; 只有日是占位 -> 年月); 站点原始结果不动.
+
+    库内的完整生日 (多源核对 / 人工审定采用过的) 若与某个站本次给出、且被判为占位的原值相同, 同样降精度: 它是靠几个抄占位的站「一致」采用的,
+    不能当确切日期. 降精度的站记进 ``res.birthday_demoted`` (站点 -> (原值, 降精度后的值)); 没有占位表时原样返回."""
+    voting = dict(usable)
+    if not placeholders:
+        return voting, library
+    demoted_values: dict[str, str] = {}
+    for site, meta in usable.items():
+        value = meta.birthday
+        if not value:
+            continue
+        reduced = placeholders.demote(site, value)
+        if reduced is not None and reduced != value:
+            voting[site] = meta.model_copy(update={"birthday": reduced})
+            res.birthday_demoted[site] = (value, reduced)
+            demoted_values[value] = reduced
+    lib = (library or {}).get("birthday")
+    if lib is not None and str(lib.value) in demoted_values:
+        library = {**(library or {}), "birthday": LibraryValue(demoted_values[str(lib.value)], lib.origin)}
+    return voting, library
 
 
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")

@@ -679,3 +679,43 @@ async def test_no_mark_keeps_text_that_only_starts_with_original(
     )
 
     assert client.updates == []
+
+
+@pytest.mark.parametrize(
+    ("birthday", "expected"),
+    [
+        ("1993-05-06", {"PremiereDate": "1993-05-06", "ProductionYear": 1993}),
+        ("1993-00-00", {"ProductionYear": 1993}),  # 只知道年份: 不写日期, 只写出生年份
+        ("1993-11-00", {"ProductionYear": 1993}),
+    ],
+)
+def test_birthday_precision_never_sends_zero_month_day_to_emby(birthday: str, expected: dict[str, object]) -> None:
+    from amane.db.models import Actor
+    from amane.handlers.actor_push import _profile_updates  # pyright: ignore[reportPrivateUsage]
+
+    actor = Actor(name="某人", birthday=birthday)
+    updates = _profile_updates(actor, _person("某人"), [], force=True)
+    assert {k: v for k, v in updates.items() if k in ("PremiereDate", "ProductionYear")} == expected
+    assert "-00" not in repr(updates)
+
+
+@pytest.mark.parametrize(
+    ("birthday", "server_date", "cleared"),
+    [
+        ("1993-00-00", "1993-11-30T00:00:00.0000000Z", True),  # 以前推上去的占位日期 (站点快照里就是这一天)
+        ("1993-11-00", "1993-11-30", True),
+        ("1993-00-00", "1993-05-12", False),  # 与任何站快照的生日都对不上: 别人 / 用户手填的, 不动
+        ("1993-11-00", "1993-12-30", False),  # 月份与库里现在知道的不符: 不动
+        ("1993-00-00", None, False),
+    ],
+)
+def test_degraded_birthday_clears_placeholder_premiere_date_pushed_earlier(
+    birthday: str, server_date: str | None, cleared: bool
+) -> None:
+    from amane.db.models import Actor
+    from amane.handlers.actor_push import _profile_updates  # pyright: ignore[reportPrivateUsage]
+
+    actor = Actor(name="某人", birthday=birthday, raw={"minnano": {"birthday": "1993-11-30"}})
+    updates = _profile_updates(actor, _person("某人", premiere_date=server_date, production_year=1993), [], force=False)
+    assert ("PremiereDate" in updates and updates["PremiereDate"] is None) is cleared
+    assert "-00" not in repr(updates)

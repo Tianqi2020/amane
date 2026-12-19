@@ -9,7 +9,7 @@ from ..db.models import FacetKind, TaskType
 from ..db.repo_types import ActorPersonFields, WriteMode
 from ..enums import ActorField
 from ..handlers.models import ActorScrapePayload, CacheKind
-from ..utils.dates import normalize_calendar_date
+from ..utils.dates import normalize_partial_date
 from .tools import TOOL_OK, AgentDeps, unknown_field_error
 
 _AGENT_ACTOR_PATCH_KEYS = frozenset(
@@ -138,12 +138,16 @@ def build_actor_ops_capability() -> Capability[AgentDeps]:
             if raw_bday is None or (isinstance(raw_bday, str) and not raw_bday.strip()):
                 updates["birthday"] = None
             elif isinstance(raw_bday, str):
-                normalized = normalize_calendar_date(raw_bday)
+                normalized = normalize_partial_date(raw_bday)  # 允许 YYYY / YYYY-MM / 00 写法, 统一成 00 写法
                 if normalized is None:
-                    return {"error": "birthday 须为 YYYY-MM-DD"}
+                    return {
+                        "error": "birthday 须为 YYYY-MM-DD, 或只知道年 / 年月时写 YYYY / YYYY-MM (存成 YYYY-00-00 / YYYY-MM-00)"
+                    }
                 updates["birthday"] = normalized
             else:
-                return {"error": "birthday 须为 YYYY-MM-DD"}
+                return {
+                    "error": "birthday 须为 YYYY-MM-DD, 或只知道年 / 年月时写 YYYY / YYYY-MM (存成 YYYY-00-00 / YYYY-MM-00)"
+                }
         actor = await ctx.deps.repo.update_actor(actor_id, mode=WriteMode.MANUAL, **cast(ActorPersonFields, updates))
         if actor is None:
             return {"error": f"actor {actor_id} 不存在"}

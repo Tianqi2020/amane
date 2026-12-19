@@ -101,6 +101,26 @@ logger = structlog.get_logger()
 
 FILM_CAST_GENDER_SOURCE = "film_cast"
 """``Actor.field_sources['gender']`` 的取值: 性别只来自影片出演名单 (未经演员资料站证实); 没有任何来源记录的存量按「未证实」看."""
+FILM_SIDE_GENDER_PREFIX = "film_side:"
+"""影片侧推断出的女性依据 (DMM 女优编号 / 官方出演者栏 / JavLibrary 演员栏) 写进 ``field_sources['gender']`` 时加的前缀: 它们来自影片名单,
+不是演员资料站对这个人的证实, 同样按「未证实」看 (角色名保护、官方名单对账都不能把它当成查得到的真人)."""
+FILM_SIDE_GENDER_EVIDENCE = frozenset({"dmm_actress_id", "official_cast", "javlibrary_cast"})
+"""``infer_gender`` 里影片侧依据的名字; 没加前缀的存量记录也按未证实看."""
+
+
+def gender_source_label(evidence: str) -> str:
+    """``resolution.female_evidence`` -> ``field_sources['gender']`` 的取值: 影片侧依据加 ``FILM_SIDE_GENDER_PREFIX``, 站点依据照旧."""
+    return f"{FILM_SIDE_GENDER_PREFIX}{evidence}" if evidence in FILM_SIDE_GENDER_EVIDENCE else evidence
+
+
+def gender_source_confirmed(source: str | None) -> bool:
+    """性别来源是否经演员资料站证实 (影片名单 / 旧 NFO / 影片侧推断 / 自动判成虚拟 / 没有记录都不算)."""
+    value = str(source or "")
+    return not (
+        value in {FILM_CAST_GENDER_SOURCE, "local_nfo", "legacy_nfo", "auto_virtual", ""}
+        or value.startswith(FILM_SIDE_GENDER_PREFIX)
+        or value in FILM_SIDE_GENDER_EVIDENCE
+    )
 
 
 def select_facet_link_ids(

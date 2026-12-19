@@ -27,6 +27,7 @@ from ..media_server import (
     match_persons,
 )
 from ..utils.collections import unique_ids
+from ..utils.dates import date_precision
 from ..utils.threads import in_thread
 from .models import ActorPushPayload, ActorPushResult
 from .protocol import TaskHandler, TaskResult
@@ -415,15 +416,43 @@ def _profile_updates(
     ):
         updates["Overview"] = text
 
-    if actor.birthday and _ISO_DATE.fullmatch(actor.birthday):
+    precision = date_precision(actor.birthday)
+    if precision == "day" and actor.birthday and _ISO_DATE.fullmatch(actor.birthday):
         if force or not person.premiere_date:
             updates["PremiereDate"] = actor.birthday
         if force or person.production_year is None:
             updates["ProductionYear"] = int(actor.birthday[:4])
+    elif precision in ("year", "month") and actor.birthday:
+        # 只知道年份 / 年月: 不写假的出生日期 (PremiereDate), 只写出生年份 (人物的 ProductionYear)
+        if force or person.production_year is None:
+            updates["ProductionYear"] = int(actor.birthday[:4])
+        if _is_pushed_placeholder_date(actor, person.premiere_date):
+            updates["PremiereDate"] = None  # 以前精度没降时推上去的占位日期: 清掉 (不是库里现在认可的出生日期)
 
     if actor.birthplace and (force or not _has_text_list(person.production_locations)):
         updates["ProductionLocations"] = [actor.birthplace]
     return updates
+
+
+def _snapshot_birthdays(actor: Actor) -> set[str]:
+    """演员各站快照 (``Actor.raw``) 里给过的完整生日 (``YYYY-MM-DD``): 以前精度没降时, 推上服务器的就是其中之一."""
+    raw = actor.raw if isinstance(actor.raw, dict) else {}
+    return {
+        value
+        for snap in raw.values()
+        if isinstance(snap, dict) and isinstance(value := snap.get("birthday"), str) and _ISO_DATE.fullmatch(value)
+    }
+
+
+def _is_pushed_placeholder_date(actor: Actor, server_date: str | None) -> bool:
+    """服务器上的 ``PremiereDate`` 与某个站快照给的完整生日一致、且与库里现在的 (降了精度的) 生日同年同月: 是以前推上去的占位日期."""
+    if not server_date or not actor.birthday:
+        return False
+    day = server_date[:10]
+    if not _ISO_DATE.fullmatch(day) or day not in _snapshot_birthdays(actor):
+        return False
+    known = actor.birthday.split("-00", 1)[0]  # ``YYYY`` / ``YYYY-MM``
+    return day.startswith(known)
 
 
 def _overview_text(

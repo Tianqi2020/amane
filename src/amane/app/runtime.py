@@ -92,6 +92,7 @@ from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..net.login_window import LoginWindowManager
 from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
+from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -112,6 +113,7 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.actor_retry import ActorRetryScheduler
+    from ..handlers.budget_retry import BudgetRetryScheduler
     from ..handlers.cooldown_retry import CooldownRetryScheduler
     from ..handlers.hot_source import HotSource
     from ..handlers.protocol import TaskHandler
@@ -236,7 +238,10 @@ def build_network_stack(
         tls_insecure_hosts=hot.network.tls_insecure_hosts,
         exit_router=exit_router,  # (fork)
         bucket_stats=exit_health.extra(BUCKET_STATS_KEY, BucketStats),  # (fork) 会话级, 跨热重载保留
+        rate_headers=apply_rate_settings(exit_health.extra(RATE_HEADERS_KEY, RateHeaderTracker), hot.network),  # (fork)
         host_gate_actor_first=hot.network.host_gate_actor_first,
+        challenge_rotations=hot.network.challenge_rotations,  # (fork)
+        fingerprint_state=(data_dir / "fingerprints.json") if data_dir is not None else None,  # (fork)
     )
     if browser is None:
         corner: CornerWindowBackend | None = None
@@ -501,6 +506,8 @@ class AppRuntime:
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
+    budget_retry: BudgetRetryScheduler | None = None
+    """请求预算用完被跳过的站, 预算恢复后自动补抓 (``handlers/budget_retry.py``)."""
     """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     actor_retry: ActorRetryScheduler | None = None
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
@@ -627,6 +634,21 @@ class AppRuntime:
                 self.repo, lambda: self.config.hot, lambda: self.worker.is_paused
             )
         self.rescue_backoff.start()
+
+    def start_budget_retry(self) -> None:
+        """挂上并启动「预算用完被跳过的站」的自动补抓 (幂等)."""
+        if self.budget_retry is None:
+            from ..handlers.budget_retry import BudgetRetryScheduler
+
+            self.budget_retry = BudgetRetryScheduler(
+                self.repo,
+                lambda: self.config.hot,
+                lambda: self.sessions,
+                lambda: self.lineage_store,
+                lambda: self.worker.is_paused,
+                lambda site: not (self.browser is not None and self.browser.paused(site)),
+            )
+        self.budget_retry.start()
 
     def start_actor_retry(self) -> None:
         """挂上并启动演员站点失败后的定期重排 (幂等)."""
@@ -994,6 +1016,8 @@ class AppRuntime:
                 await self.cooldown_retry.aclose()
             if self.rescue_backoff is not None:
                 await self.rescue_backoff.aclose()
+            if self.budget_retry is not None:
+                await self.budget_retry.aclose()
             if self.review_retry is not None:
                 await self.review_retry.aclose()
             # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.

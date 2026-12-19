@@ -112,7 +112,9 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             return TaskResult(
                 success=False, error="来源库不可用, 无法核对交叉署名; 不合并也不写待审 (预演仍可看), 来源库恢复后重跑"
             )
-        groups = judge_actor_duplicates(inputs, credits or FilmCredits())
+        groups = judge_actor_duplicates(
+            inputs, credits or FilmCredits(), single_source_min=self._hot.facet_dedup.actor_single_source_min
+        )
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         result = ActorDupMergeResult(
             dry_run=payload.dry_run, actors_checked=len(inputs), credits_checked=credits is not None

@@ -153,6 +153,10 @@
         "label": "Keep existing images",
         "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
       },
+      "budget_retry_max_attempts": {
+        "label": "Auto-retry attempt limit",
+        "description": "How many times a film with a budget-exhausted or challenge-failed site gap is queued for automatic retry (tracked per site and number, survives restarts); after that it is only logged and can be retried manually from the retry list; the count restarts once the latest retry was queued 7 days ago"
+      },
       "trailer_keep_days": {
         "label": "Trailer local keep days",
         "description": "After organizing, keep the local trailer cache file this many days before deleting it (the library copy is untouched; the download URL and record are kept so it can be fetched again). Skipped while test mode is on"
@@ -1597,6 +1601,18 @@
       "placeholder_auto": {
         "label": "Automatic placeholder rules",
         "description": "Calibrate image-host sizes from data, compare small images with other sites' covers, and treat a URL shared by several numbers as a placeholder; verdicts are recorded and can be undone per rule. Off leaves everything in the review list"
+      },
+      "product_pick_runtime_margin_minutes": {
+        "label": "Duplicate number: runtime margin (minutes)",
+        "description": "When one number maps to two different releases, the measured file runtime counts as evidence only if it is closer to one of them by at least this many minutes"
+      },
+      "product_pick_min_votes": {
+        "label": "Duplicate number: minimum evidence",
+        "description": "Independent pieces of evidence (runtime, folder name, independent site groups) needed to pick one release, with none for the other"
+      },
+      "product_pick_folder_min_ratio": {
+        "label": "Duplicate number: folder-name match ratio",
+        "description": "The folder name counts as evidence only if this fraction of it matches one release's title / studio text"
       }
     },
     "media_server": {
@@ -1950,6 +1966,22 @@
       "default_exits": {
         "label": "Default exits for sites without an account",
         "description": "A site that has no exits of its own, would use the global proxy (Use proxy on, no site proxy) and has no cookie uses these exits instead: each exit (public IP) gets its own copy of the site's rate limit and each request goes to the exit that frees up first, so more exits means faster. javdb / javlibrary are not affected. Sites that need a Japanese IP (DMM etc.) also go through here, so only list exits in the same region as the global proxy. Empty = off"
+      },
+      "rate_header_adapt": {
+        "label": "Adapt to site rate-limit headers",
+        "description": "When a site answers with X-RateLimit-* / RateLimit-* / Retry-After, the limiter adapts: slows down and spreads the remaining quota before reset when it is low, waits until reset when used up, and honours Retry-After on 429 / 503. Sites without these headers are unaffected. Off = record only, never wait"
+      },
+      "rate_header_slow_fraction": {
+        "label": "Slow-down threshold (remaining fraction)",
+        "description": "Start slowing down once the remaining quota is at most this fraction of the total"
+      },
+      "rate_header_max_wait_seconds": {
+        "label": "Longest single wait from headers (seconds)",
+        "description": "Even if the site asks for longer, wait at most this long"
+      },
+      "challenge_rotations": {
+        "label": "Fingerprint rotations on challenge",
+        "description": "On a Cloudflare challenge (403 + cf-mitigated), retry with this many untried TLS fingerprints before handing over to the browser / solver; 0 = none. If only the fingerprint was rejected this succeeds without pausing the proxy exit"
       }
     },
     "worker": {
@@ -2761,6 +2793,94 @@
           "on_demand": "On demand",
           "always": "Always"
         }
+      },
+      "birthday_placeholder_detect": {
+        "label": "Detect placeholder birthdays",
+        "description": "Measure each site's birthday distribution to find placeholder writings (one fixed month-day for year-only, one fixed day for year-month-only). Hits are reduced in precision and only vote on the year / month; a full date is written only when a non-placeholder exact date agrees with the voted year"
+      },
+      "birthday_placeholder_md_factor": {
+        "label": "Month-day placeholder factor",
+        "description": "A month-day that appears this many times the uniform expectation (and at least the minimum count) at a site is that site's placeholder date"
+      },
+      "birthday_placeholder_day_factor": {
+        "label": "Day placeholder factor",
+        "description": "A day-of-month (ignoring its single most concentrated date) that appears this many times the uniform expectation is that site's year-month-only placeholder"
+      },
+      "birthday_placeholder_min_sample": {
+        "label": "Placeholder minimum sample",
+        "description": "A site needs at least this many full birthdays before its placeholders are measured"
+      },
+      "birthday_placeholder_min_count": {
+        "label": "Placeholder minimum count",
+        "description": "A month-day or day must appear at least this many times to count as a placeholder"
+      },
+      "birthday_placeholder_refresh_days": {
+        "label": "Placeholder cache days",
+        "description": "How long the measured placeholders are cached before being recomputed from all stored snapshots"
+      },
+      "birthday_placeholder_manual": {
+        "label": "Manual placeholders",
+        "description": "Add placeholders by hand (site -> list): MM-DD (whole month-day, e.g. 11-30) or DD (day only, e.g. 30); merged with the measured ones"
+      },
+      "identity_min_foreign_films": {
+        "label": "Films that must mismatch to reject a page",
+        "description": "When a site page lists works and at least this many library films inside the page's date window all fail to match, the page is judged a different person without review"
+      },
+      "identity_female_only_sites": {
+        "label": "Female-only profile sites",
+        "description": "For actors of unknown gender, a work-verified match on these sites marks them female and records the basis"
+      },
+      "identity_ts_genres": {
+        "label": "Trans / crossdresser genre tags",
+        "description": "If the actor's films carry these official genre tags (or the actor has a trans flag), the JavLibrary cast column alone does not make her female"
+      },
+      "identity_virtual_genres": {
+        "label": "AI work genre tags",
+        "description": "Films with these genre tags are AI works; actors who only appear in such works become Virtual and are not enriched from profile sites"
+      },
+      "identity_virtual_makers": {
+        "label": "AI work makers",
+        "description": "Films from these makers are treated as AI works"
+      },
+      "identity_virtual_title_keywords": {
+        "label": "AI work title keywords",
+        "description": "Films whose title contains these words are treated as AI works"
+      },
+      "identity_virtual_keyword_min_films": {
+        "label": "Minimum films matched by title keyword alone",
+        "description": "When AI works are recognised only by title keyword (no official genre tag or maker match), an actor needs at least this many matching films to be marked virtual; a single compilation with an AI wording in its title never does"
+      },
+      "identity_anonymous_patterns": {
+        "label": "Anonymous name patterns",
+        "description": "Names matching these regexes (e.g. N・Yさん) are not identifiable: no profile scraping, no merging"
+      },
+      "identity_official_extra_min_groups": {
+        "label": "Source groups needed to keep a non-official cast name",
+        "description": "A cast name missing from the official cast list is kept only if at least this many independent non-official source groups list it"
+      },
+      "birthday_placeholder_cross_check": {
+        "label": "Cross-check placeholder dates",
+        "description": "A candidate placeholder date (e.g. 07-07) counts only if other sources often give the same year but a different month-day for those actors"
+      },
+      "birthday_placeholder_cross_min_pairs": {
+        "label": "Minimum comparable actors",
+        "description": "Candidate dates need at least this many actors with another independent source's birthday to be verified; otherwise the candidate is kept"
+      },
+      "birthday_placeholder_cross_min_conflict_ratio": {
+        "label": "Conflict ratio",
+        "description": "Share of comparable actors with same year but different month-day required to treat the date as a placeholder"
+      },
+      "dmm_affiliate_api_id": {
+        "label": "DMM affiliate API api_id (reserved)",
+        "description": "Not used yet: official cast comes from the login-free GraphQL; fill in once approved (ItemList / ActressSearch)"
+      },
+      "dmm_affiliate_id": {
+        "label": "DMM affiliate API affiliate_id (reserved)",
+        "description": "Not used yet; leave empty; looks like xxxx-990"
+      },
+      "height_review_gap_cm": {
+        "label": "Height review gap (cm)",
+        "description": "Heights from different sites that differ by less than this are not sent to review (heights are often revised and people grow): decided by source tier (official > high > low), then majority within the tier, then source order. A gap this large or larger still goes to review"
       }
     },
     "plugins": {
@@ -2975,9 +3095,39 @@
         "label": "Check duplicates after a scrape batch",
         "description": "After a whole scrape batch finishes, run duplicate checks for directors and actors and the actor site-ID check once; only strong evidence merges automatically (same match key, several matching site IDs), no LLM is called, masked-name restores and similar spellings always go to review; actor stage names are not checked (submit an actor duplicate check by hand for that). It needs at least 5 finished scrape/refresh tasks in the batch and no other scrape running. After an automatic merge an NFO sync is queued as usual (governed by the sync-NFO setting; it rewrites names inside NFO files)"
       },
+      "serial_tag_exclude": {
+        "label": "Serial-tag prefixes never merged",
+        "description": "Tags ending in a zero-padded issue number (StaffPicks03 / StaffPicks06) merge into the bare name; prefixes in this list (case-insensitive) are never merged, since such numbers usually mean different things (age, rank). Numbers without a leading zero (Over30 / Over40) never merge anyway"
+      },
+      "serial_tag_min_variants": {
+        "label": "Minimum issues for a serial tag",
+        "description": "How many distinct issue numbers a zero-padded serial tag prefix needs before the tags merge into the bare name"
+      },
+      "actor_single_source_min": {
+        "label": "Actor single-source minimum films",
+        "description": "An actor with only one information source may still be merged or confirmed when it has this many comparable films (independent films on the sougouwiki page; cross credits for site-id checks) and no other source disagrees; the basis is recorded. Placeholder-like sources with no films to compare still go to review. 0 = off, old rule (2 independent films; at least two site groups agreeing)"
+      },
+      "variant_auto_merge_kinds": {
+        "label": "Kinds auto-merged on spelling variants",
+        "description": "Kinds whose spelling variants (kana conversion, romaji) may merge automatically without the LLM; reading notes and swapped order never merge automatically. Other kinds go to review",
+        "$": {
+          "options": {
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "actor": "Actor",
+            "tag": "Tag",
+            "director": "Director"
+          }
+        }
+      },
+      "variant_auto_min_confidence": {
+        "label": "Minimum confidence for variant auto-merge",
+        "description": "Lowest confidence for auto-merging spelling variants (kana conversion 0.9, romaji 0.8); lower goes to review"
+      },
       "llm_auto_merge_kinds": {
         "label": "Kinds the LLM may auto-merge",
-        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
+        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
         "$": {
           "options": {
             "studio": "Studio",
@@ -3040,6 +3190,22 @@
       "recompute_min_interval_minutes": {
         "label": "Minimum recompute interval (minutes)",
         "description": "Shortest gap between flag recomputes after scrapes or alias edits: changes in between are only marked pending and merged into one full recompute (raise it for very large libraries)"
+      },
+      "min_common_works": {
+        "label": "Minimum shared works to confirm",
+        "description": "When confirming an actor by works, the list entry and the actor must share at least this many works (a single shared work is usually just a co-star)"
+      },
+      "min_common_ratio": {
+        "label": "Minimum shared-works ratio",
+        "description": "Shared works as a share of the smaller of: works listed by the entry, and works the library has under this name"
+      },
+      "small_entry_max_works": {
+        "label": "Small entry work limit",
+        "description": "Entries listing this many works or fewer are confirmed only if the main name matches exactly (not via an alias) and every listed work overlaps"
+      },
+      "short_name_max_len": {
+        "label": "Short name length",
+        "description": "With only a name match and no work evidence, names this short (spaces removed) are treated as common names and not prompted"
       }
     },
     "facet_names": {

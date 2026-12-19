@@ -275,7 +275,21 @@ class SyncExecutor:
         row: LedgerEntry | None,
         listed_code: str | None,
     ) -> Outcome:
-        """做完这部片的全部动作. 站点级中断 (``SyncStopped``) 向上抛 (已完成并核对过的动作已写账本)."""
+        """做完这部片的全部动作. 站点级中断 (``SyncStopped``) 向上抛 (已完成并核对过的动作已写账本).
+
+        取站内编号 / 写接口 id (``_resolve``) 与这部片的全部写入包在一个独占段里: 段内别的请求不插进来, 写入复用刚打开的那一页."""
+        async with self._gateway.film_segment():
+            return await self._sync_film_in_segment(key, actions, film, snapshot, row, listed_code)
+
+    async def _sync_film_in_segment(
+        self,
+        key: str,
+        actions: list[Action],
+        film: LibraryFilm | None,
+        snapshot: tuple[str | None, str | None],
+        row: LedgerEntry | None,
+        listed_code: str | None,
+    ) -> Outcome:
         current = row or LedgerEntry(number=key)
         try:
             current, fetched = await self._resolve(key, film, snapshot, current, listed_code)
@@ -293,7 +307,7 @@ class SyncExecutor:
             if index:
                 await self._sleep(WRITE_GAP_S)
             try:
-                await self._gateway.write(action.kind, ajax_id, add=action.add)
+                await self._gateway.write(action.kind, ajax_id, add=action.add, video_code=current.video_code)
             except ItemFailed as failure:
                 logger.warning(
                     "javlibrary sync write failed",

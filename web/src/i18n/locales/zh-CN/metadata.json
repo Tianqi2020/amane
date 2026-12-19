@@ -307,9 +307,11 @@
       "genderFemale": "女",
       "genderMale": "男",
       "genderUnknown": "未知",
+      "genderVirtual": "虚拟",
       "gender_female": "女",
       "gender_male": "男",
       "gender_unknown": "未知",
+      "gender_virtual": "虚拟",
       "birthday": "生日",
       "birthplace": "出生地",
       "height": "身高",
@@ -323,7 +325,7 @@
       "sourceUrl": "来源链接",
       "images": "头像",
       "cm": "{{value}} cm",
-      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日",
+      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日; 只知道年份 / 年月时填 2000-00-00 或 2000-01-00",
       "overviewEditHint": "保存会替换原文并锁定简介（译文随之作废, 锁定的手写简介不再翻译）。"
     },
     "tagFilms": "影片",
@@ -393,7 +395,6 @@
     "empty": "暂无演员",
     "hasImage": "头像",
     "filterPerson": "人物信息",
-    "filterIncludeFilmless": "显示没有作品的演员",
     "filterHasPerson": "有信息",
     "filterNoPerson": "无信息",
     "filterImage": "头像",
@@ -429,6 +430,9 @@
     "scrapeMissingOnPage": "刮削本页空缺",
     "noneMissing": "本页无空缺",
     "birthdayWithAge": "{{date}}({{age}}岁)",
+    "birthdayApproxAge": "{{date}}(约 {{age}} 岁)",
+    "birthdayYearOnly": "{{year}} 年",
+    "birthdayYearMonth": "{{year}} 年 {{monthNumber}} 月",
     "ageShort": "{{age}}岁",
     "cupShort": "{{cup}}罩杯",
     "filmography": "出演作品({{count}})",
@@ -478,6 +482,12 @@
     "importImage": {
       "action": "导入头像",
       "success": "头像已导入并锁定"
+    },
+    "filterFilmless": "没有作品的演员",
+    "filmless": {
+      "show": "不限",
+      "only": "只显示",
+      "hide": "不显示"
     }
   },
   "notFound": "未找到影片",
@@ -567,6 +577,11 @@
     "deleteUserTagBody": "确定永久删除用户标签 「{{name}}」？将从所有影片上移除该标签",
     "rulesTitle": "分类规则",
     "rulesHint": "刮削时自动按别名重命名并剔除. 移除规则不会影响现有影片",
+    "rulesDictionaryHint": "从 r18dev 导入的罗马字与日文对照词典, 刮削时查它换成日文名. 一条条都是译名, 不是规律, 不需要逐条看; 在这里可搜索, 一般无需删除",
+    "rulesScopeManual": "手动规则 ({{total}})",
+    "rulesScopeDictionary": "导入词典 ({{total}})",
+    "rulesSearch": "搜索来源名或目标",
+    "rulesNoMatch": "没有符合的规则",
     "rulesEmpty": "暂无规则",
     "ruleSource": "源名称",
     "ruleAction": "动作",

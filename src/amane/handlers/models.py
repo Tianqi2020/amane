@@ -207,6 +207,8 @@ class WitnessOutcome(BaseModel):
     opposing: list[str] = Field(default_factory=list)
     """与用户文件判为不同片的站."""
     note: str = ""
+    nfo_foreign: bool = False
+    """文件的证据 (片长 / 目录名) 判定旧 NFO 描述的是另一部同号片: 旧 NFO 的值一个字段都不取."""
     filled: dict[str, str] = Field(default_factory=dict)
     """没有站可取值的字段 → 改用的值: ``local_nfo`` 取旧 NFO 的值 / ``kept`` 保留库里原值 (定不下时, 原值不是对立站给的)."""
 

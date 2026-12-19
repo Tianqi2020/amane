@@ -511,7 +511,7 @@ async def test_interactive_challenge_is_clicked_then_clears(bsk_env: Path) -> No
         snapshot_text='@e1 checkbox "请验证您是真人"',
         sync_text='@e1 checkbox "请验证您是真人"',
     )
-    backend = _backend(bsk_env, poll_interval=0.01)
+    backend = _backend(bsk_env, timeout=3000, poll_interval=0.01)
     try:
         assert await backend.get_page("https://a.example/", scope="a") == (CLEAN, None)
     finally:

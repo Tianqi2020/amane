@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ...net.bucket_stats import BUCKET_STATS_KEY, BucketStats
+from ...net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker
 from ..deps import RuntimeDep
 
 router = APIRouter(prefix="/network/exits", tags=["network"])
@@ -38,9 +39,33 @@ class BucketStatusItem(BaseModel):
     """近 24 小时发出的请求数 (本次启动以来)."""
 
 
+class RateHeaderItem(BaseModel):
+    host: str
+    exit: str
+    limit: int | None = None
+    """站点响应头给的总额度 (``X-RateLimit-Limit``); 没给为空."""
+    remaining: int | None = None
+    """最近一次见到的剩余额度."""
+    reset_in_s: float | None = None
+    """距额度重置还有多少秒."""
+    blocked_for_s: float
+    """被 429 / 503 的 ``Retry-After`` 叫停, 还要等多少秒; 0 = 没有."""
+    seen: int
+    """带限速头的响应数 (本次启动以来)."""
+    throttled: int
+    """因此放慢 / 等待过的次数."""
+    waited_s: float
+    """因此累计等了多少秒."""
+    last_status: int | None = None
+    last_seen_ago_s: float
+    """最近一次见到限速头是多少秒前."""
+
+
 class ExitStatusResponse(BaseModel):
     exits: list[ExitStatusItem]
     buckets: list[BucketStatusItem]
+    rate_headers: list[RateHeaderItem] = []
+    """各站点最近的响应头限速数值 (只列带了这些头的桶), 最近见到的在前."""
     """排队多的在前; 24 小时内没发过、现在也没人排队的桶不列."""
 
 
@@ -49,8 +74,11 @@ async def get_exit_status(runtime: RuntimeDep) -> ExitStatusResponse:
     """当前进程里各出口的冷却与连通状态, 以及各限速桶的排队与用量; 重启后清空, 热重载 (改设置) 不清."""
     health = runtime.exit_health
     if health is None:
-        return ExitStatusResponse(exits=[], buckets=[])
+        return ExitStatusResponse(exits=[], buckets=[], rate_headers=[])
     return ExitStatusResponse(
         exits=[ExitStatusItem(**row) for row in health.snapshot()],
         buckets=[BucketStatusItem(**asdict(b)) for b in health.extra(BUCKET_STATS_KEY, BucketStats).snapshot()],
+        rate_headers=[
+            RateHeaderItem(**asdict(r)) for r in health.extra(RATE_HEADERS_KEY, RateHeaderTracker).snapshot()
+        ],
     )

@@ -153,6 +153,10 @@
         "label": "保留已有图片",
         "description": "整理时库路径上已有的封面、海报、预告片与剧照不覆盖, 只补缺失的. 关闭时被替换的旧文件挪进库内 .amane_trash, 可在「旧图片回收站」还原"
       },
+      "budget_retry_max_attempts": {
+        "label": "补抓次数上限",
+        "description": "预算用完 / 过盾失败的站点缺口, 同一部片自动补抓最多排几次 (按站 + 番号记在库里, 重启不丢); 超过后不再自动补, 只在日志里提示, 可在补抓清单里手动点; 最近一次排补抓满 7 天后重新计数"
+      },
       "trailer_keep_days": {
         "label": "预告片本机保留天数",
         "description": "整理落盘后, 预告片的本机缓存文件保留这么多天再删 (库里那份不动; 下载网址与记录保留, 之后需要时可重下). 测试模式开着时不清"
@@ -1597,6 +1601,18 @@
       "placeholder_auto": {
         "label": "占位图自动规则",
         "description": "自动按数据校准图源大小、小图先和同片别站封面比对、同一网址被多个番号共用判占位; 裁决留痕并可按规则撤销。关闭后只留待审清单"
+      },
+      "product_pick_runtime_margin_minutes": {
+        "label": "同号撞片: 片长差距阈值 (分钟)",
+        "description": "同一番号对应两部不同的片时, 文件实测片长更接近其中一部并领先这么多分钟, 才把片长当作选片证据"
+      },
+      "product_pick_min_votes": {
+        "label": "同号撞片: 最少证据条数",
+        "description": "选定一部片所需的独立证据 (片长、目录名、独立站点组) 最少条数, 且另一边为 0"
+      },
+      "product_pick_folder_min_ratio": {
+        "label": "同号撞片: 目录名吻合比例",
+        "description": "文件所在目录名与某部片的标题 / 片商文字重合的比例达到它才算目录名证据"
       }
     },
     "media_server": {
@@ -1950,6 +1966,22 @@
       "default_exits": {
         "label": "无账号站默认出口",
         "description": "站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填站点代理)、没配 cookie 时, 改走这里的出口: 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口, 出口多就快. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用"
+      },
+      "rate_header_adapt": {
+        "label": "按站点响应头自适应限速",
+        "description": "站点响应带了 X-RateLimit-* / RateLimit-* / Retry-After 时, 限速器按它自适应: 剩余额度低时放慢并摊到重置之前, 用完等到重置, 429 / 503 按 Retry-After 等. 没带这些头的站点不受影响. 关闭 = 只记录、不据此等待"
+      },
+      "rate_header_slow_fraction": {
+        "label": "开始放慢的剩余额度比例",
+        "description": "剩余额度占总额度的比例不超过它就开始放慢 (把剩下的额度摊到重置之前)"
+      },
+      "rate_header_max_wait_seconds": {
+        "label": "按响应头单次最多等待 (秒)",
+        "description": "站点要求等更久也只等这么久"
+      },
+      "challenge_rotations": {
+        "label": "质询时先换指纹重发的次数",
+        "description": "收到 Cloudflare 质询 (403 + cf-mitigated) 时, 转交浏览器 / 过盾服务之前先换几个没试过的 TLS 指纹重发; 0 = 不换. 只是指纹被拒时换了就能过, 也不会暂停代理出口"
       }
     },
     "worker": {
@@ -2761,6 +2793,94 @@
           "on_demand": "按需",
           "always": "每次"
         }
+      },
+      "birthday_placeholder_detect": {
+        "label": "识别生日占位日期",
+        "description": "按站统计生日分布, 识别占位写法 (只知道年份时写成同一个「月-日」, 只知道年月时写成同一个「日」); 命中占位的值降精度, 只参与年份 / 年月的表决; 只有非占位的确切日期且与表决出的年份一致才写完整日期"
+      },
+      "birthday_placeholder_md_factor": {
+        "label": "「月-日」占位倍数",
+        "description": "某站某个「月-日」出现次数达到均匀分布期望的这么多倍 (且不少于最少次数) 就判为该站的占位日期"
+      },
+      "birthday_placeholder_day_factor": {
+        "label": "「日」占位倍数",
+        "description": "某站某个「日」(去掉最集中的那一天之后) 出现次数达到均匀分布期望的这么多倍就判为该站「只知道年月」的占位写法"
+      },
+      "birthday_placeholder_min_sample": {
+        "label": "占位统计最少样本",
+        "description": "某站至少有这么多个完整生日才统计它的占位写法"
+      },
+      "birthday_placeholder_min_count": {
+        "label": "占位最少出现次数",
+        "description": "判为占位的「月-日」或「日」至少要出现这么多次"
+      },
+      "birthday_placeholder_refresh_days": {
+        "label": "占位统计缓存天数",
+        "description": "占位统计结果缓存多少天, 超过后演员刮削 / 重算时按全库快照重新统计一次"
+      },
+      "birthday_placeholder_manual": {
+        "label": "手工补充占位写法",
+        "description": "手工补充各站的占位写法 (站点 -> 列表): 「MM-DD」(整个月日是占位, 如 11-30) 或「DD」(只有日是占位, 如 30); 与自动统计的结果合并生效"
+      },
+      "identity_min_foreign_films": {
+        "label": "页面作品对不上几部就判不是同一人",
+        "description": "资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」, 不进审核"
+      },
+      "identity_female_only_sites": {
+        "label": "只收女演员的资料站",
+        "description": "性别未知的演员, 这些站用作品对上了身份, 就据此判为女性并记下依据"
+      },
+      "identity_ts_genres": {
+        "label": "变性 / 伪娘类型标签",
+        "description": "演员出演的影片带这些官方类型标签 (或演员有变性 / 伪娘标记) 时, 只凭 JavLibrary 演员栏不判为女性 (该栏只列女演员, 但 TS 也会列进去)"
+      },
+      "identity_virtual_genres": {
+        "label": "AI 作品类型标签",
+        "description": "影片带这些官方类型标签即视为 AI 作品; 只出演这类作品的演员判为「虚拟」, 不去资料站补真人资料"
+      },
+      "identity_virtual_makers": {
+        "label": "AI 作品片商",
+        "description": "影片的片商与这些名字相同即视为 AI 作品"
+      },
+      "identity_virtual_title_keywords": {
+        "label": "AI 作品标题关键词",
+        "description": "影片标题含这些关键词时视为 AI 作品"
+      },
+      "identity_virtual_keyword_min_films": {
+        "label": "AI 作品标题关键词至少命中几部",
+        "description": "只靠标题关键词判 AI 作品 (没有官方类型标签 / 片商命中) 时, 演员至少要有几部影片命中才判为「虚拟」; 只有 1 部标题带 AI 字样的合集不会被判成虚拟"
+      },
+      "identity_anonymous_patterns": {
+        "label": "匿名占位名正则",
+        "description": "命中的名字 (如「N・Yさん」「Aさん」) 不是可识别的名字: 不刮资料、不参与合并"
+      },
+      "identity_official_extra_min_groups": {
+        "label": "官方没有的演员保留所需来源组数",
+        "description": "影片演员名单里, 官方出演者栏没有、而库里有的演员, 至少被这么多个非官方的独立来源组列出才保留"
+      },
+      "birthday_placeholder_cross_check": {
+        "label": "占位日期交叉检验",
+        "description": "候选占位日期 (如 07-07) 只有在同一演员别的来源给出同年份但不同月日的比例够高时才判为占位; 真实生日会与别的来源一致"
+      },
+      "birthday_placeholder_cross_min_pairs": {
+        "label": "交叉检验最少可对照人数",
+        "description": "候选占位日期至少有这么多位演员同时有别的独立来源的生日可对照, 不足则无法核对 (保留候选)"
+      },
+      "birthday_placeholder_cross_min_conflict_ratio": {
+        "label": "交叉检验冲突比例",
+        "description": "可对照的演员里「同年份但月日不同」的比例至少达到多少才判为占位"
+      },
+      "dmm_affiliate_api_id": {
+        "label": "DMM アフィリエイト API 的 api_id (预留)",
+        "description": "目前官方出演名单走免登录的 GraphQL, 不使用; 申请到后再填 (ItemList / ActressSearch)"
+      },
+      "dmm_affiliate_id": {
+        "label": "DMM アフィリエイト API 的 affiliate_id (预留)",
+        "description": "目前不使用, 留空; 形如 xxxx-990"
+      },
+      "height_review_gap_cm": {
+        "label": "身高进待审的差距 (厘米)",
+        "description": "各站身高相差不到这么多厘米不进待审 (身高常被官方改、也会长高 / 有误差): 先按来源可信度分档 (官方 > 高可信 > 低可信), 同档按独立来源多数, 再同票按资料来源顺序取; 相差达到这么多厘米仍进待审"
       }
     },
     "plugins": {
@@ -2975,9 +3095,39 @@
         "label": "批量刮削后自动查重",
         "description": "一批刮削 (做完的刮削 / 刷新任务不少于 5 条, 且没有别的刮削在跑) 全部做完后, 自动跑一次导演与演员的重名查重和演员站点 id 核对; 只自动合并强证据 (比对键相同、站点 id 多处一致), 不调大模型, 打码还原与相近写法一律进审核页; 不核对演员艺名 (要核对请手动提交演员查重). 自动合并后会照常排 NFO 同步 (受「合并后同步 NFO」管, 会改 NFO 文件里的名字)"
       },
+      "serial_tag_exclude": {
+        "label": "排除合并的序号标签前缀",
+        "description": "标签末尾带前导 0 的期号 (如 StaffPicks03 / StaffPicks06) 去掉期号后合并成同一个标签; 前缀 (忽略大小写) 在这个清单里的不合并 (这类数字多半是年龄 / 名次等不同的含义). 不带前导 0 的数字 (Over30 / Over40) 本来就不合并"
+      },
+      "serial_tag_min_variants": {
+        "label": "序号标签最少期数",
+        "description": "同一个前缀下至少要有几个不同期号的标签 (带前导 0 的序号标签) 才合并成不带期号的标签"
+      },
+      "actor_single_source_min": {
+        "label": "演员单一信息源最少作品数",
+        "description": "演员只有一个信息源也可以合并 / 认作同一人: 有这么多部可对照的作品 (sougouwiki 页面的独立作品; 站点 id 核对则是交叉署名条数) 且没有别的来源冲突就用, 依据写进记录. 只有名字、没有作品可对照的占位式来源不适用, 仍进审核页. 0 = 关闭, 沿用旧口径 (sougouwiki 要 2 部独立作品; 站点 id 要至少两个站点组一致)"
+      },
+      "variant_auto_merge_kinds": {
+        "label": "写法变体自动合并的分类",
+        "description": "假名互转、罗马字等写法变体 (大模型之外的规则判断) 允许自动合并的分类; 读音注释与顺序颠倒不自动合并. 不在其中的进审核页",
+        "$": {
+          "options": {
+            "studio": "制作商",
+            "publisher": "发行商",
+            "series": "系列",
+            "actor": "演员",
+            "tag": "标签",
+            "director": "导演"
+          }
+        }
+      },
+      "variant_auto_min_confidence": {
+        "label": "写法变体自动合并的最低把握度",
+        "description": "写法变体自动合并要求的把握度下限 (假名互转 0.9、罗马字 0.8); 低于它的进审核页"
+      },
       "llm_auto_merge_kinds": {
         "label": "大模型自动合并的分类",
-        "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        "description": "大模型分出的重名组允许自动合并的分类; 不在其中的 (默认只有标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
         "$": {
           "options": {
             "studio": "制作商",
@@ -3040,6 +3190,22 @@
       "recompute_min_interval_minutes": {
         "label": "重算最短间隔 (分钟)",
         "description": "刮削或改别名之后重算标记的最短间隔: 期间的变动只记「待重算」, 到点合成一次全量重算 (片库很大时调大)"
+      },
+      "min_common_works": {
+        "label": "确认最少共同作品数",
+        "description": "按作品确认演员时, 名单条目与这位演员至少要有几部共同作品 (只有 1 部多半是同台合演, 不是同一个人)"
+      },
+      "min_common_ratio": {
+        "label": "确认最低共同作品比例",
+        "description": "共同作品占「名单条目所列作品数」与「库内这个名字的出演作品数」中较小者的最低比例"
+      },
+      "small_entry_max_works": {
+        "label": "小条目作品数上限",
+        "description": "名单条目只列这么多部及以下作品时, 改按「主名完全一致 (不能靠别名) 且所列作品全部重合」确认"
+      },
+      "short_name_max_len": {
+        "label": "短名字数上限",
+        "description": "只同名、没有作品证据时, 名字 (去空格后) 不超过这么多字的视为短名 / 常见名, 不提示"
       }
     },
     "facet_names": {

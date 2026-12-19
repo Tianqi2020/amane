@@ -15,6 +15,7 @@ from sqlmodel import col
 from sqlmodel import select as sm_select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...enums import ActorGender  # (fork)
 from ..models import (
     Actor,
     ActorAlias,
@@ -219,6 +220,7 @@ def _candidate_query(kind: FacetKind) -> Any:
             exists(select(literal(1)).where(col(ActorUserTag.actor_id) == col(Actor.id))).label("user_tagged"),
             exists(select(literal(1)).where(col(ActorAlias.actor_id) == col(Actor.id))).label("has_alias"),
             exists(select(literal(1)).where(col(ActorPerformerFlag.actor_id) == col(Actor.id))).label("flagged"),
+            (col(Actor.gender) == ActorGender.MALE).label("male"),
         ]
     if kind is FacetKind.SERIES:
         columns.append(
@@ -246,7 +248,8 @@ async def scan_orphans(
     - 出现在分类规则 (``FacetRule`` 的源名或目标名) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
     - 演员: 挂过用户标签 (``ActorUserTag``)、有锁定字段 (手动改过人物字段 / 头像都会加锁)、有别名行
       (别名行不区分来源, 手动与刮削写入无从分辨)、被明确列入某个演员推送任务、
-      有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列);
+      有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列;
+      性别为男且没有变性 / 伪娘标记的演员除外: 他们不会出现在影片上, 有资料也算孤儿);
     - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
     导演只有名字与收藏位, 没有别的资料列.
     """
@@ -299,7 +302,9 @@ async def scan_orphans(
                     reasons.append(PROTECT_ALIASES)
                 if row.id in pushed:
                     reasons.append(PROTECT_PUSHED)
-                if row.person:
+                # 男演员 (NFO 只收女演员, 没有变性 / 伪娘标记就不会再出现在影片上): 没有影片引用时, 有人物资料也不留;
+                # 有标记的男演员仍由 ``flagged`` 保护, 别名 / 锁定 / 用户标签 / 推送等保护照旧.
+                if row.person and not (row.male and not row.flagged):
                     reasons.append(PROTECT_PERSON)
                 if row.flagged:
                     reasons.append(PROTECT_PERFORMER_FLAG)

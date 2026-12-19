@@ -1,0 +1,238 @@
+"""演员身份与性别的影片侧证据 (fork): 官方出演者栏、JavLibrary 演员栏、TS 类型标签、变性标记; 以及按演员分组的各站生日 (占位交叉检验用).
+
+只读库里已有的影片来源快照 (``Metadata.raw``) 与演员资料快照 (``Actor.raw``), 不联网. 规则见 ``aggregate/actor_identity_rules``.
+"""
+
+import json
+from collections import defaultdict
+from collections.abc import Mapping
+from typing import Any
+
+from sqlalchemy import Text, type_coerce
+from sqlmodel import col, select
+
+from ...aggregate.actor_identity import identity_key
+from ...aggregate.actor_identity_rules import GenderSignals, IdentityRules, is_virtual_work
+from ...aggregate.actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES
+from ...aggregate.official_cast import FilmOfficialView
+from ...aggregate.stale import current_sources
+from ...utils.name_key import match_key
+from ..models import Actor, ActorAlias, ActorSiteId, Metadata, MetadataActor
+from ..performer_flag_models import ActorPerformerFlag
+from .base import RepositoryMixinBase
+
+_FILMS = 300
+"""最多读演员最近这么多部影片的快照."""
+_PAGE = 300
+
+
+def _listed_keys(snapshot: object) -> set[str]:
+    entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+    if not isinstance(entries, list):
+        return set()
+    return {
+        key
+        for entry in entries
+        if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+        if (key := identity_key(entry["name"]))
+    }
+
+
+VIRTUAL_NONE = 0
+VIRTUAL_BY_TITLE = 1
+"""只有标题关键词命中 (子串匹配, 比类型标签 / 片商弱)."""
+VIRTUAL_STRONG = 2
+"""官方类型标签或片商命中."""
+
+
+def film_gender_hits(
+    raw: Mapping[str, Any] | None, names: set[str], rules: IdentityRules
+) -> tuple[bool, bool, bool, int]:
+    """一部影片的来源快照 -> ``(官方出演者栏列了她, JavLibrary 演员栏列了她, 影片带 TS 类型标签, AI 作品的把握: VIRTUAL_NONE / VIRTUAL_BY_TITLE / VIRTUAL_STRONG)``."""
+    official = javlibrary = False
+    virtual = VIRTUAL_NONE
+    tags: set[str] = set()
+    for key, snapshot in current_sources(raw).items():
+        base = key.split(":", 1)[0]
+        if isinstance(snapshot, Mapping):
+            film_tags = [str(t) for t in (snapshot.get("tags") or []) if isinstance(t, str)]
+            tags.update(film_tags)
+            studio = snapshot.get("studio") or snapshot.get("publisher")
+            title = snapshot.get("title")
+            if virtual < VIRTUAL_STRONG:
+                maker = studio if isinstance(studio, str) else None
+                if is_virtual_work(genres=film_tags, maker=maker, title=None, rules=rules)[0]:
+                    virtual = VIRTUAL_STRONG
+                elif (
+                    virtual == VIRTUAL_NONE
+                    and is_virtual_work(
+                        genres=film_tags, maker=maker, title=title if isinstance(title, str) else None, rules=rules
+                    )[0]
+                ):
+                    virtual = VIRTUAL_BY_TITLE
+        if base in OFFICIAL_ACTOR_SITES and names & _listed_keys(snapshot):
+            official = True
+        elif base == "javlibrary" and names & _listed_keys(snapshot):
+            javlibrary = True
+    ts = any(word and word in tag for word in rules.ts_genres for tag in tags)
+    return official, javlibrary, ts, virtual
+
+
+class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
+    async def get_actor_gender_signals(self, actor_id: int, rules: IdentityRules) -> GenderSignals:
+        """性别推断用的信号 (``aggregate/actor_identity_rules.infer_gender``)."""
+        async with self._session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return GenderSignals()
+            aliases = (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all()
+            names = {key for n in (actor.name, *aliases) if (key := identity_key(n))}
+            flag = await session.get(ActorPerformerFlag, actor_id)
+            films = (
+                await session.exec(
+                    select(Metadata.raw)
+                    .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                    .where(col(MetadataActor.actor_id) == actor_id)
+                    .order_by(col(Metadata.release).desc())
+                    .limit(_FILMS)
+                )
+            ).all()
+        official = jl = ts = virtual = strong = 0
+        for raw in films:
+            o, j, t, v = film_gender_hits(raw, names, rules)
+            official += o
+            jl += j
+            ts += t
+            virtual += v > VIRTUAL_NONE
+            strong += v == VIRTUAL_STRONG
+        async with self._session() as session:
+            site_rows = (
+                await session.exec(
+                    select(col(ActorSiteId.site), col(ActorSiteId.site_person_id)).where(
+                        col(ActorSiteId.actor_id) == actor_id
+                    )
+                )
+            ).all()
+        dmm_ids = tuple(sorted({str(pid) for site, pid in site_rows if str(site) == "dmm"}))
+        return GenderSignals(
+            dmm_actress_ids=dmm_ids,
+            official_cast_films=official,
+            javlibrary_films=jl,
+            flag_level=flag.level if flag is not None else None,
+            ts_genre_films=ts,
+            films=len(films),
+            virtual_films=virtual,
+            virtual_strong_films=strong,
+        )
+
+    async def collect_actor_site_birthdays(self) -> dict[int, dict[str, str]]:
+        """演员 id -> 站 -> 该站快照给的生日 (只收非空; 占位交叉检验按人对照各站)."""
+        out: dict[int, dict[str, str]] = defaultdict(dict)
+        after = 0
+        while True:
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(col(Actor.id), type_coerce(col(Actor.raw), Text))
+                        .where(col(Actor.id) > after)
+                        .order_by(col(Actor.id))
+                        .limit(_PAGE)
+                    )
+                ).all()
+            if not rows:
+                return dict(out)
+            after = rows[-1][0] or after
+            for actor_id, text in rows:
+                if actor_id is None:
+                    continue
+                try:
+                    data = json.loads(text) if isinstance(text, str) else None
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                for site, snap in data.items():
+                    if isinstance(snap, dict) and isinstance(snap.get("birthday"), str) and snap["birthday"]:
+                        out[int(actor_id)][str(site)] = snap["birthday"]
+
+    async def get_actor_official_views(self, actor_id: int) -> tuple[str, list[str], list[FilmOfficialView]]:
+        """``(展示名, 别名, 各片的官方名单视图)``: 官方来源 (DMM 等) 的出演者栏 ``(名字, 女优编号)``、同片别的演员的名字、网上非官方来源剩下的名字.
+        只读最近 ``_FILMS`` 部影片的快照; 官方名单取第一个非空的官方来源 (dmm 优先于它的镜像)."""
+        async with self._session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return "", [], []
+            aliases = [
+                str(a)
+                for a in (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all()
+            ]
+            films = (
+                await session.exec(
+                    select(Metadata.id, Metadata.number, Metadata.raw)
+                    .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                    .where(col(MetadataActor.actor_id) == actor_id)
+                    .order_by(col(Metadata.release).desc())
+                    .limit(_FILMS)
+                )
+            ).all()
+            ids = [int(f[0]) for f in films if f[0] is not None]
+            linked: dict[int, set[int]] = {}
+            for film_id, other in (
+                await session.exec(
+                    select(MetadataActor.metadata_id, MetadataActor.actor_id).where(
+                        col(MetadataActor.metadata_id).in_(ids), col(MetadataActor.actor_id) != actor_id
+                    )
+                )
+            ).all():
+                linked.setdefault(int(film_id), set()).add(int(other))
+            owners = sorted(set().union(*linked.values())) if linked else []
+            names: dict[int, set[str]] = {}
+            for start in range(0, len(owners), 500):
+                chunk = owners[start : start + 500]
+                for owner, name in (
+                    await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))
+                ).all():
+                    if owner is not None:
+                        names.setdefault(int(owner), set()).add(str(name))
+                for owner, name in (
+                    await session.exec(
+                        select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
+                    )
+                ).all():
+                    if owner is not None:
+                        names.setdefault(int(owner), set()).add(str(name))
+        own = {match_key(n) for n in (actor.name, *aliases)}
+        views: list[FilmOfficialView] = []
+        for film_id, number, raw in films:
+            if film_id is None:
+                continue
+            official: tuple[tuple[str, str | None], ...] = ()
+            web: set[str] = set()
+            for key, snapshot in current_sources(raw).items():
+                entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+                if not isinstance(entries, list):
+                    continue
+                base = key.split(":", 1)[0]
+                listed = [
+                    (str(e["name"]), str(e["source_person_id"]) if e.get("source_person_id") else None)
+                    for e in entries
+                    if isinstance(e, Mapping) and isinstance(e.get("name"), str) and e.get("name")
+                ]
+                if base in OFFICIAL_ACTOR_SITES:
+                    if not official and listed:
+                        official = tuple(listed)
+                elif base not in NON_ACTOR_VOTER_SITES:
+                    web.update(n for n, _ in listed)
+            if not official:
+                continue
+            others = frozenset(n for o in linked.get(int(film_id), ()) for n in names.get(o, ()))
+            other_keys = {match_key(n) for n in others}
+            views.append(
+                FilmOfficialView(
+                    str(number),
+                    official,
+                    others,
+                    frozenset(n for n in web if match_key(n) not in own and match_key(n) not in other_keys),
+                )
+            )
+        return actor.name, aliases, views

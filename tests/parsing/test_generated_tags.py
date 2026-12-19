@@ -197,3 +197,22 @@ def test_clean_imported_tags() -> None:
     assert clean_imported_tags([], [DEFAULTS], None) == []
     # 拆出的部分也要过一遍: 中文字幕·4P 只留 3P・4P, 促销·4P 同理.
     assert clean_imported_tags(["中文字幕·4P", "50％OFFセール·4P", "OL·4P"], [DEFAULTS], None) == [GLUED_PART_TAG, "OL"]
+
+
+@pytest.mark.parametrize(
+    ("tag", "makers", "raws", "expected"),
+    [
+        pytest.param("ながえSTYLE", ["Nagae Style", "ながえSTYLE"], (), True, id="与发行商同名"),
+        pytest.param("ながえSTYLE PREMIUM", ["Nagae Style", "ながえSTYLE premiere"], (), True, id="厂牌加英文后缀"),
+        pytest.param("长江STYLE", ["ながえSTYLE"], ("ながえSTYLE",), True, id="库里是译文, 按原文比"),
+        pytest.param("长江STYLE", ["ながえSTYLE"], (), False, id="没有原文时译文对不上不判"),
+        pytest.param("巨乳", ["ながえSTYLE"], (), False, id="普通标签不受影响"),
+        pytest.param("MAX", ["MAX"], (), False, id="太短的厂牌名不判"),
+        pytest.param("ながえSTYLE人妻", ["ながえSTYLE"], (), False, id="后缀是日文的是另一个标签"),
+        pytest.param("ながえSTYLE", [None, ""], (), False, id="没有片商"),
+    ],
+)
+def test_is_maker_tag(tag: str, makers: list[str | None], raws: tuple[str, ...], expected: bool) -> None:
+    from amane.parsing.generated_tags import is_maker_tag
+
+    assert is_maker_tag(tag, makers, raw_names=raws) is expected

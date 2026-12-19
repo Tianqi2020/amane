@@ -85,6 +85,9 @@ export const SETTINGS_LAYOUT = [
               "costar_supplement",
               "costar_gap_narrow",
               "rescue_auto_retry",
+              "product_pick_runtime_margin_minutes",
+              "product_pick_min_votes",
+              "product_pick_folder_min_ratio",
               "rescue_resolve_filled",
               "avwiki_alt_slug",
               "rescue_fault_threshold",
@@ -109,8 +112,8 @@ export const SETTINGS_LAYOUT = [
           {
             section: "scraping",
             title: "sites",
-            fields: ["site_config", "minnano_film_page_reuse_days"],
-            advanced: ["minnano_film_page_reuse_days"], // (fork) minnano 已抓过的演员页不再重抓
+            fields: ["site_config", "minnano_film_page_reuse_days", "budget_retry_max_attempts"],
+            advanced: ["minnano_film_page_reuse_days", "budget_retry_max_attempts"], // (fork) minnano 已抓过的演员页不再重抓; 预算 / 过盾补抓的次数上限
           },
           {
             section: "network",
@@ -128,9 +131,21 @@ export const SETTINGS_LAYOUT = [
               "max_retries",
               "tls_insecure_hosts",
               "host_gate_actor_first",
+              "challenge_rotations",
+              "rate_header_adapt",
+              "rate_header_slow_fraction",
+              "rate_header_max_wait_seconds",
               "browser",
             ],
-            advanced: ["max_retries", "tls_insecure_hosts", "host_gate_actor_first"],
+            advanced: [
+              "max_retries",
+              "tls_insecure_hosts",
+              "host_gate_actor_first",
+              "challenge_rotations",
+              "rate_header_adapt",
+              "rate_header_slow_fraction",
+              "rate_header_max_wait_seconds",
+            ],
           },
           { section: "network", title: "proxyExits", fields: ["proxy_exits", "default_exits"] }, // (fork) 代理池
 

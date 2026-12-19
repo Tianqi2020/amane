@@ -5,7 +5,7 @@
 
 import asyncio
 from collections import Counter
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,6 +13,16 @@ from fastapi.responses import FileResponse
 
 from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
 from ...db.repos import LibraryCover, SeriesCatalogDetail, SeriesCatalogSummary
+from ...db.repos.series_catalog_query import (
+    SeriesCatalogQuery,
+    SeriesGapFilter,
+    SeriesKindFilter,
+    SeriesSortField,
+    kind_counts,
+    sort_summaries,
+)
+from ...db.repos.series_catalog_query import matches as matches_summary
+from ...db.repos.series_catalogs import is_kind_unsure
 from ...handlers import SeriesRefreshPayload
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -76,6 +86,7 @@ def _counts(
     total: int,
     limited: int,
     limited_kinds: Counter[SeriesWorkKind] | None = None,
+    unsure: int = 0,
 ) -> SeriesCatalogCounts:
     return SeriesCatalogCounts(
         owned=counts[SeriesWorkStatus.OWNED],
@@ -85,6 +96,7 @@ def _counts(
         total=total,
         limited=limited,
         limited_kinds=dict(limited_kinds or {}),
+        unsure=unsure,
     )
 
 
@@ -96,7 +108,9 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
         dmm_series_id=catalog.dmm_series_id,
         name=catalog.name,
         series=[SeriesCatalogSeries(id=s.id, name=s.name) for s in summary.series],
-        counts=_counts(summary.counts, summary.new, summary.total, summary.limited, summary.limited_kinds),
+        counts=_counts(
+            summary.counts, summary.new, summary.total, summary.limited, summary.limited_kinds, summary.unsure
+        ),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
         subscribed=catalog.subscribed_at is not None,
@@ -141,6 +155,7 @@ def _detail_response(
                 for row in detail.works
                 if row.limited
             ),
+            sum(1 for row in regular if is_kind_unsure(row.work)),
         ),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
@@ -182,11 +197,47 @@ def _detail_response(
 
 
 @router.get("")
-async def list_series_catalogs(repo: RepoDep) -> SeriesCatalogListResponse:
+async def list_series_catalogs(
+    repo: RepoDep,
+    q: Annotated[
+        str | None, Query(description="搜索: 日文系列名、本地系列名 (含中文)、DMM 系列 ID; 空白分词, 每个词都要命中")
+    ] = None,
+    kinds: Annotated[
+        list[SeriesKindFilter] | None,
+        Query(
+            description="只要清单里有这些种类 (original 正片 / edition / compilation / reissue / split / unsure 拿不准) 的作品; 不给不按种类筛"
+        ),
+    ] = None,
+    gap: Annotated[
+        SeriesGapFilter | None, Query(description="has_gap 有没有的作品; complete 全齐 (有作品且没缺口)")
+    ] = None,
+    subscribed: Annotated[bool | None, Query(description="已订阅 / 未订阅")] = None,
+    has_new: Annotated[bool | None, Query(description="有 / 没有未读的新片")] = None,
+    has_error: Annotated[bool | None, Query(description="最近一次刷新失败 / 没失败")] = None,
+    sort: Annotated[SeriesSortField, Query(description="排序列; default 为缺口多的在前")] = "default",
+    order: Annotated[Literal["asc", "desc"], Query()] = "asc",
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> SeriesCatalogListResponse:
+    query = SeriesCatalogQuery(
+        q=q,
+        kinds=frozenset(kinds) if kinds else None,
+        gap=gap,
+        subscribed=subscribed,
+        has_new=has_new,
+        has_error=has_error,
+        sort=sort,
+        descending=order == "desc",
+    )
     summaries = await repo.list_series_catalog_summaries()
     unresolved = await repo.list_unresolved_series()
+    matched = sort_summaries([s for s in summaries if matches_summary(s, query)], query)
     return SeriesCatalogListResponse(
-        items=[_summary_item(summary) for summary in summaries],
+        items=[_summary_item(summary) for summary in matched[offset : offset + limit]],
+        total=len(matched),
+        all_total=len(summaries),
+        filtered_ids=[s.catalog.id for s in matched if s.catalog.id is not None],
+        kind_counts=kind_counts(summaries, query),
         unresolved=[
             UnresolvedSeriesItem(
                 series=SeriesCatalogSeries(id=row.series.id, name=row.series.name),

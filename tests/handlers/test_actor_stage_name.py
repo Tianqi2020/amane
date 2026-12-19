@@ -44,13 +44,17 @@ class _Factory:
         return {n: self._crawlers[n] for n in names if n in self._crawlers}
 
 
-def _hot(*, sync_nfo: bool = True, push: bool = False) -> HotSettings:
+def _hot(*, sync_nfo: bool = True, push: bool = False, single_min: int | None = None) -> HotSettings:
     hot = HotSettings(
         actor_scraping=ActorScrapingConfig(
             profile_sites=[SiteName.SOUGOUWIKI], image_sites=[], download_images=False, auto_push=push
         )
     )
-    hot.facet_dedup = FacetDedupConfig(sync_nfo=sync_nfo)
+    hot.facet_dedup = (
+        FacetDedupConfig(sync_nfo=sync_nfo)
+        if single_min is None
+        else FacetDedupConfig(sync_nfo=sync_nfo, actor_single_source_min=single_min)
+    )
     return hot
 
 
@@ -326,7 +330,7 @@ async def test_other_title_name_without_listed_films_goes_pending(repo: Reposito
     ("case", "other_solo", "merged"),
     [
         ("只共演过一部不并入", [], False),
-        ("独立作品只有一部仍待审", ["B-1"], False),
+        ("独立作品只有一部 (旧口径) 仍待审", ["B-1"], False),
         ("独立作品两部并入", ["B-1", "B-2"], True),
     ],
 )
@@ -342,13 +346,35 @@ async def test_costar_films_are_not_evidence_for_merging(
     other_id = await _female(repo, "森野のぞみ")
     meta = _meta(names=["椿つぼみ", "森野のぞみ"], current=None, films=["A-1", "XXX-001", *other_solo])
 
-    await _scrape(repo, _hot(), actor_id, meta)
+    await _scrape(repo, _hot(single_min=0), actor_id, meta)  # 0 = 关闭单一信息源, 旧口径
 
     assert (await repo.get_actor(other_id) is None) is merged, case
     assert await _name(repo, actor_id) == "椿つぼみ"
     rows, _ = await repo.list_facet_dedup_reviews()
     expected = FacetDedupStatus.AUTO_MERGED if merged else FacetDedupStatus.PENDING
     assert [(r.status, r.names) for r in rows] == [(expected, ["椿つぼみ", "森野のぞみ"])], case
+
+
+@pytest.mark.asyncio
+async def test_single_source_with_one_film_merges_and_records_basis(repo: Repository) -> None:
+    """只有 sougouwiki 一个信息源、有 1 部独立作品可对照、没有别的来源冲突: 并入, 依据写进记录; 没有独立作品 (占位式) 的仍待审."""
+    await repo.upsert_metadata("A-1", actors=["演员子甲"])
+    await repo.upsert_metadata("XXX-001", actors=["演员子甲", "演员子乙"])
+    await repo.upsert_metadata("B-1", actors=["演员子乙"])
+    await repo.upsert_metadata("C-1", actors=["丙"])
+    actor_id = await _female(repo, "演员子甲")
+    other_id = await _female(repo, "演员子乙")
+    await _female(repo, "丙")
+    meta = _meta(names=["演员子甲", "演员子乙", "丙"], current=None, films=["A-1", "XXX-001", "B-1"])
+
+    await _scrape(repo, _hot(), actor_id, meta)
+
+    assert await repo.get_actor(other_id) is None
+    rows, _ = await repo.list_facet_dedup_reviews()
+    merged = [r for r in rows if r.status is FacetDedupStatus.AUTO_MERGED]
+    assert len(merged) == 1 and "单一信息源 sougouwiki" in merged[0].reason
+    pending = [r for r in rows if r.status is FacetDedupStatus.PENDING]
+    assert [r.names for r in pending] == [["演员子甲", "丙"]]  # 页面没有列出丙的作品: 没有作品可对照, 仍交人工
 
 
 @pytest.mark.asyncio
@@ -414,7 +440,7 @@ async def test_latest_name_holder_is_found_by_key_or_alias(
         await repo.add_actor_alias(holder_id, holder_alias)
     meta = _meta(names=["旧名", "河北彩伽"], current="河北彩伽", films=["OLD-1", *solo], page_name="旧名")
 
-    await _scrape(repo, _hot(), actor_id, meta)
+    await _scrape(repo, _hot(single_min=0), actor_id, meta)  # 旧口径: 独立作品至少两部
 
     rows, _ = await repo.list_facet_dedup_reviews()
     if outcome == "merged":

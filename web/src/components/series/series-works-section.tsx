@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Group,
+  HoverCard,
   Loader,
   Menu,
   SimpleGrid,
@@ -12,17 +13,20 @@ import {
   Text,
   Title,
   Tooltip,
+  UnstyledButton,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconBell,
   IconBellCheck,
   IconCheck,
+  IconCopy,
   IconDownload,
   IconRefresh,
   IconTag,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, type ReactNode } from "react";
 import type { ParseKeys, TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -177,25 +181,115 @@ function kindBadgeText(work: SeriesWorkItem, t: TFunction<"seriesGaps">): string
   return work.kind_of ? t("kindOf", { kind: name, number: work.kind_of }) : name;
 }
 
-function WorkCard({
+/** 按番号在清单里找作品 (悬浮窗里的版本作品卡用); 先精确匹配, 再忽略大小写. */
+function findWork(works: Map<string, SeriesWorkItem>, number: string): SeriesWorkItem | undefined {
+  return works.get(number) ?? works.get(number.toUpperCase());
+}
+
+/** 悬浮窗里最多显示的版本数 (清单里最多的作品也只有 5 个). */
+const EDITIONS_HOVER_MAX = 5;
+const EDITION_CARD_WIDTH = 200;
+
+/** 「含 N 个其它版本」独立一行; 鼠标移上去 (触屏点一下) 浮出各版本的作品卡. 悬浮卡只读, 不再嵌套悬浮. */
+function OtherEditionsLine({
   work,
-  onScrape,
-  scraping,
-  onSetKind,
-  kindPending,
+  worksByNumber,
 }: {
   work: SeriesWorkItem;
-  onScrape: (number: string) => void;
-  scraping: boolean;
-  onSetKind: (work: SeriesWorkItem, kind: SeriesWorkKind | null) => void;
-  kindPending: boolean;
+  worksByNumber: Map<string, SeriesWorkItem>;
+}) {
+  const { t } = useTranslation("seriesGaps");
+  const editions = work.other_editions.slice(0, EDITIONS_HOVER_MAX);
+  const cols = editions.length > 1 ? 2 : 1;
+  return (
+    <HoverCard
+      position="top"
+      withinPortal
+      shadow="md"
+      openDelay={150}
+      closeDelay={100}
+      width={cols * EDITION_CARD_WIDTH + (cols - 1) * 8 + 24}
+      events={{ hover: true, focus: true, touch: true }}
+    >
+      <HoverCard.Target>
+        <UnstyledButton
+          type="button"
+          data-testid="other-editions-line"
+          style={{ alignSelf: "flex-start" }}
+        >
+          <Group gap={4} wrap="nowrap">
+            <IconCopy size={12} color="var(--mantine-color-dimmed)" />
+            <Text
+              size="xs"
+              c="dimmed"
+              style={{ textDecoration: "underline dotted", textUnderlineOffset: 3 }}
+            >
+              {t("otherEditions", { count: work.other_editions.length })}
+            </Text>
+          </Group>
+        </UnstyledButton>
+      </HoverCard.Target>
+      <HoverCard.Dropdown
+        p="xs"
+        style={{ maxHeight: "calc(var(--amane-vh) * 0.8)", overflowY: "auto" }}
+      >
+        <SimpleGrid cols={cols} spacing={8}>
+          {editions.map((edition) => {
+            const full = findWork(worksByNumber, edition.number);
+            return full ? (
+              <WorkCardView key={edition.number} work={full} readOnly />
+            ) : (
+              <Stack key={edition.number} gap={2} p="xs">
+                <Text size="sm" fw={600} ff="monospace">
+                  {edition.number}
+                </Text>
+                {edition.title && (
+                  <Text size="xs" lineClamp={2}>
+                    {edition.title}
+                  </Text>
+                )}
+                <Text size="xs" c="dimmed">
+                  {isEditionForm(edition.form)
+                    ? t(LIMITED_LABEL_KEYS[edition.form])
+                    : t("edition.other")}
+                </Text>
+              </Stack>
+            );
+          })}
+        </SimpleGrid>
+        {work.other_editions.length > editions.length && (
+          <Text size="xs" c="dimmed" mt={6} data-testid="other-editions-more">
+            {t("otherEditionsMore", { count: work.other_editions.length - editions.length })}
+          </Text>
+        )}
+      </HoverCard.Dropdown>
+    </HoverCard>
+  );
+}
+
+/**
+ * 作品卡的纯展示部分. ``readOnly`` (悬浮窗里的版本作品卡): 没有改种类菜单、刮削按钮, 封面不能点,
+ * 也没有「含其它版本」那一行.
+ */
+function WorkCardView({
+  work,
+  readOnly = false,
+  worksByNumber,
+  kindMenu,
+  footer,
+}: {
+  work: SeriesWorkItem;
+  readOnly?: boolean;
+  worksByNumber?: Map<string, SeriesWorkItem>;
+  kindMenu?: ReactNode;
+  footer?: ReactNode;
 }) {
   const { t } = useTranslation("seriesGaps");
   const release = formatReleaseYearMonth(work.release);
   return (
     <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
       <Box pos="relative">
-        <SeriesWorkCover work={work} />
+        <SeriesWorkCover work={work} readOnly={readOnly} />
         <Group gap={4} pos="absolute" top={6} left={6}>
           <Badge size="sm" color={STATUS_COLOR[work.status]} variant="filled">
             {t(STATUS_I18N_KEY[work.status])}
@@ -203,7 +297,7 @@ function WorkCard({
           {work.kind !== "original" ? (
             <Tooltip
               label={work.kind_reason ?? ""}
-              disabled={!work.kind_reason}
+              disabled={readOnly || !work.kind_reason}
               multiline
               maw={320}
             >
@@ -228,49 +322,22 @@ function WorkCard({
         </Group>
       </Box>
       <Stack gap={4} p="xs">
-        <Group gap="xs" justify="space-between" wrap="nowrap">
+        <Group gap="xs" justify="space-between" wrap="nowrap" data-testid="work-number-row">
           <Text size="sm" fw={600} ff="monospace">
             {work.number}
           </Text>
-          {work.other_editions.length > 0 && (
-            <Text size="xs" c="dimmed" title={work.other_editions.map((e) => e.number).join(" / ")}>
-              {t("otherEditions", { count: work.other_editions.length })}
-            </Text>
-          )}
-          {release && (
-            <Text size="xs" c="dimmed">
-              {release}
-            </Text>
-          )}
-          <Menu position="bottom-end" withinPortal>
-            <Menu.Target>
-              <HintedActionIcon
-                variant="subtle"
-                size="sm"
-                color="gray"
-                loading={kindPending}
-                label={t("kindMenu.title")}
-              >
-                <IconTag size={14} />
-              </HintedActionIcon>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Label>{t("kindMenu.title")}</Menu.Label>
-              {KINDS.map((kind) => (
-                <Menu.Item
-                  key={kind}
-                  fw={work.kind === kind ? 700 : undefined}
-                  onClick={() => onSetKind(work, kind)}
-                >
-                  {t(`kind.${kind}`)}
-                </Menu.Item>
-              ))}
-              {work.kind_source === "manual" && (
-                <Menu.Item onClick={() => onSetKind(work, null)}>{t("kindMenu.reset")}</Menu.Item>
-              )}
-            </Menu.Dropdown>
-          </Menu>
+          <Group gap="xs" wrap="nowrap">
+            {release && (
+              <Text size="xs" c="dimmed">
+                {release}
+              </Text>
+            )}
+            {kindMenu}
+          </Group>
         </Group>
+        {!readOnly && work.other_editions.length > 0 && worksByNumber && (
+          <OtherEditionsLine work={work} worksByNumber={worksByNumber} />
+        )}
         {work.title && (
           <Text size="xs" lineClamp={2}>
             {work.title}
@@ -286,7 +353,64 @@ function WorkCard({
             {t("notInSource")}
           </Text>
         )}
-        {isScrapable(work) && (
+        {footer}
+      </Stack>
+    </Card>
+  );
+}
+
+export function WorkCard({
+  work,
+  worksByNumber,
+  onScrape,
+  scraping,
+  onSetKind,
+  kindPending,
+}: {
+  work: SeriesWorkItem;
+  worksByNumber: Map<string, SeriesWorkItem>;
+  onScrape: (number: string) => void;
+  scraping: boolean;
+  onSetKind: (work: SeriesWorkItem, kind: SeriesWorkKind | null) => void;
+  kindPending: boolean;
+}) {
+  const { t } = useTranslation("seriesGaps");
+  return (
+    <WorkCardView
+      work={work}
+      worksByNumber={worksByNumber}
+      kindMenu={
+        <Menu position="bottom-end" withinPortal>
+          <Menu.Target>
+            <HintedActionIcon
+              variant="subtle"
+              size="sm"
+              color="gray"
+              loading={kindPending}
+              label={t("kindMenu.title")}
+            >
+              <IconTag size={14} />
+            </HintedActionIcon>
+          </Menu.Target>
+          <Menu.Dropdown>
+            <Menu.Label>{t("kindMenu.title")}</Menu.Label>
+            {KINDS.map((kind) => (
+              <Menu.Item
+                key={kind}
+                fw={work.kind === kind ? 700 : undefined}
+                onClick={() => onSetKind(work, kind)}
+              >
+                {t(`kind.${kind}`)}
+              </Menu.Item>
+            ))}
+            {work.kind_source === "manual" && (
+              <Menu.Item onClick={() => onSetKind(work, null)}>{t("kindMenu.reset")}</Menu.Item>
+            )}
+          </Menu.Dropdown>
+        </Menu>
+      }
+      footer={
+        isScrapable(work) && (
           <Button
             size="compact-xs"
             variant="light"
@@ -296,9 +420,9 @@ function WorkCard({
           >
             {t("section.scrape")}
           </Button>
-        )}
-      </Stack>
-    </Card>
+        )
+      }
+    />
   );
 }
 
@@ -402,6 +526,11 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   }
 
   const allWorks = catalog?.works ?? [];
+  const catalogWorks = catalog?.works;
+  const worksByNumber = useMemo(
+    () => new Map((catalogWorks ?? []).map((work) => [work.number, work])),
+    [catalogWorks],
+  );
   // 清单里没有正片时 (例如全是 AI 重制) 直接显示全部, 不出现空页.
   const onlyLimited = catalog != null && catalog.counts.total === 0 && catalog.counts.limited > 0;
   const works = sortWorks(
@@ -583,6 +712,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
             <WorkCard
               key={work.number}
               work={work}
+              worksByNumber={worksByNumber}
               scraping={scrape.isPending}
               onScrape={(number) => scrapeNumbers([number])}
               onSetKind={(target, kind) =>

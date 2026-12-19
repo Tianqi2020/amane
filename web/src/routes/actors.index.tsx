@@ -72,6 +72,7 @@ const GENDER_I18N = {
   female: "browse.person.genderFemale",
   male: "browse.person.genderMale",
   unknown: "browse.person.genderUnknown",
+  virtual: "browse.person.genderVirtual",
 } as const satisfies Record<ActorGender, ParseKeys<"metadata">>;
 
 const ACTOR_RANGE_COLOR = {
@@ -357,11 +358,11 @@ function ActorsIndexPage() {
             />
           )}
           {/* (fork) 隐藏零作品演员的已选条件 */}
-          {filters.include_filmless && (
+          {filters.filmless != null && (
             <BrowseFilterChip
               color="gray"
-              label={t("actors.filterIncludeFilmless")}
-              onRemove={() => applyFilterPatch({ include_filmless: undefined })}
+              label={`${t("actors.filterFilmless")}: ${t(`actors.filmless.${filters.filmless}`)}`}
+              onRemove={() => applyFilterPatch({ filmless: undefined })}
             />
           )}
           {filters.overview_translation != null && (

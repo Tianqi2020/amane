@@ -250,6 +250,7 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
                             raw_tags=raw_tags,
                             number=meta.number,
                             genre_codes=parse_genre_codes((meta.raw.get("javlibrary") or {}).get("genre_codes")),
+                            makers=[m for m in (meta.studio, meta.publisher) if m],
                         )
                     )
             return films

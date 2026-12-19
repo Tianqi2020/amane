@@ -64,7 +64,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
 import { exhaustiveRecord } from "@/lib/exhaustive";
-import { ageFromBirthday } from "@/lib/format-birthday";
+import { birthdayLabel as formatBirthday } from "@/lib/format-birthday";
 import { proxyImageUrl } from "@/lib/utils";
 import { ClearPersonNotice } from "@/components/media/clear-person-notice";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
@@ -131,6 +131,7 @@ const GENDER_I18N_KEY = exhaustiveRecord<ActorGender>()({
   female: "browse.person.genderFemale",
   male: "browse.person.genderMale",
   unknown: "browse.person.genderUnknown",
+  virtual: "browse.person.genderVirtual",
 } as const satisfies Record<ActorGender, MetadataKey>);
 
 const SORT_COLUMN_I18N_KEY = exhaustiveRecord<SortableColumn>()({
@@ -247,11 +248,7 @@ const ActorTableRow = memo(function ActorTableRow({
       </Table.Td>
       {SORTABLE_COLUMNS.filter((f) => f !== "name").map((field) => {
         const raw = cellValue(actor, field);
-        const age = field === "birthday" && actor.birthday ? ageFromBirthday(actor.birthday) : null;
-        const value =
-          field === "birthday" && raw && age != null
-            ? t("actors.birthdayWithAge", { date: raw, age })
-            : raw;
+        const value = field === "birthday" && raw ? (formatBirthday(raw, t) ?? raw) : raw;
         return (
           <Table.Td key={field} style={CELL_OVERFLOW} visibleFrom={COLUMN_VISIBLE_FROM[field]}>
             {field === "count" ? (
@@ -785,7 +782,7 @@ export function ActorTable({
                 </Button>
               </Menu.Target>
               <Menu.Dropdown>
-                {(["female", "male", "unknown"] as const).map((g) => (
+                {(["female", "male", "unknown", "virtual"] as const).map((g) => (
                   <Menu.Item key={g} onClick={() => void handleBatchGender(g)}>
                     {t(GENDER_I18N_KEY[g])}
                   </Menu.Item>

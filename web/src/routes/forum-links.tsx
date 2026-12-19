@@ -26,6 +26,10 @@ const forumLinksSearchSchema = z.object({
   /** 追踪列表的表头排序 (字段与方向); 默认顺序不写进地址. */
   sort: z.string().optional().catch(undefined),
   order: z.enum(["asc", "desc"]).optional().catch(undefined),
+  /** 链接清单的番号筛选. 纯数字番号会被默认解析器读成数字, 一并收下. */
+  number: z.union([z.string(), z.number()]).transform(String).optional().catch(undefined),
+  /** 链接清单的来源多选, 逗号分隔. */
+  sources: z.string().optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/forum-links")({

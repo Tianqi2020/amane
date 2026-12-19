@@ -51,7 +51,7 @@ import { LOCKABLE_ACTOR_FIELDS } from "@/lib/actors/fields";
 import { extractErrorMessage } from "@/lib/api-error";
 import { ActorOverviewBody } from "@/components/media/actor-overview-body";
 import { confirm } from "@/lib/confirm";
-import { ageFromBirthday } from "@/lib/format-birthday";
+import { birthdayLabel as formatBirthday } from "@/lib/format-birthday";
 import {
   BROWSE_GC_TIME,
   flattenUniquePages,
@@ -518,12 +518,7 @@ function ActorHero({
   const measurementLocked = (["bust", "waist", "hip"] as const).some((field) =>
     lockedFields.has(field),
   );
-  const age = ageFromBirthday(actor.birthday);
-  const birthdayLabel = actor.birthday
-    ? age != null
-      ? t("actors.birthdayWithAge", { date: actor.birthday, age })
-      : actor.birthday
-    : null;
+  const birthdayLabel = formatBirthday(actor.birthday, t);
 
   return (
     <Group align="flex-start" gap="xl" wrap="wrap" style={{ minWidth: 0 }}>

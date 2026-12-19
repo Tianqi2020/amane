@@ -13,6 +13,7 @@ from amane.aggregate.actor_dup import (
     FilmCredits,
     Verdict,
     WeakKind,
+    birthday_conflict,
     is_group_name,
     judge_actor_duplicates,
     normalize_id,
@@ -243,6 +244,21 @@ def test_birthday_conflict_downgrades_but_missing_or_prefix_does_not() -> None:
     for other in (None, "1990", "1990-01-01"):
         ok = _only(judge_actor_duplicates([_a(1, ids=ids, birthday="1990-01-01"), _a(2, ids=ids, birthday=other)]))
         assert ok.verdict is Verdict.STRONG
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "conflict"),
+    [
+        ("1993-00-00", "1993-05-12", False),
+        ("1993-11-00", "1993-11-30", False),
+        ("1993-11-00", "1993-12-01", True),
+        ("1992-00-00", "1993-05-12", True),
+        ("1993-00-00", "1993-11-00", False),
+        ("1993-05-12", "1993-00-00", False),
+    ],
+)
+def test_birthday_conflict_ignores_zero_segments(a: str, b: str, conflict: bool) -> None:
+    assert birthday_conflict(a, b) is conflict
 
 
 def test_id_shared_by_three_entities_is_collective_and_not_counted() -> None:
@@ -784,3 +800,21 @@ def test_same_dmm_actress_id_counts_as_agreement_but_is_not_an_anchor() -> None:
     b = _a(2, "测试乙", ids={"dmm": "1006229"}, source_urls=dict(_IMG))
     group = _sole(judge_actor_duplicates([a, b]))
     assert group.verdict is Verdict.WEAK  # 只有 dmm 一组且不是锚点: 不自动合并, 进待审
+
+
+def test_single_source_with_cross_credit_is_strong() -> None:
+    """只有一个站点组 id 一致: 默认 (0) 仍是弱证据; 开了单一信息源且有交叉署名、没有矛盾就算强证据并写明依据; 没有交叉署名 (占位式) 不算."""
+    single = {"minnano": "https://www.minnano-av.com/actress100.html"}
+    inputs = [_a(1, "测试甲", ids=single), _a(2, "测试乙", ids=single)]
+    credits = _credits(f100={"javdb": ("测试乙",)})
+    assert _sole(judge_actor_duplicates(inputs, credits)).verdict is Verdict.WEAK
+    group = _sole(judge_actor_duplicates(inputs, credits, single_source_min=1))
+    assert group.verdict is Verdict.STRONG and "单一信息源 minnano" in group.basis
+    # 没有交叉署名 (一方只有名字、没有作品可对照): 不适用
+    assert _sole(judge_actor_duplicates(inputs, FilmCredits(), single_source_min=1)).verdict is Verdict.WEAK
+    # 有矛盾 (生日不同) 时不能用
+    conflicted = [
+        _a(1, "测试甲", ids=single, birthday="1990-01-01"),
+        _a(2, "测试乙", ids=single, birthday="1991-02-02"),
+    ]
+    assert _sole(judge_actor_duplicates(conflicted, credits, single_source_min=1)).verdict is Verdict.WEAK

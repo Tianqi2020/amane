@@ -80,6 +80,27 @@ def loose_key(name: str) -> str:
     return _fold_key(name, loose)
 
 
+_DECOR_KEEP = frozenset("●○〇◯■□◎♂♀")
+"""看着像装饰符号、实际有别的意思的字符: 打码用字 (``aggregate/unmask.py`` 的 ``MASK_CHARS``) 与性别符号, ``decor_key`` 不去掉它们."""
+
+
+def _is_decor(ch: str) -> bool:
+    """装饰符号: Unicode 「其它符号」类 (☆ ★ ♪ ♡ ♥ ◆ ※ 之类), 不含打码用字."""
+    return ch not in _DECOR_KEEP and (unicodedata.category(ch) == "So" or ch == "※")
+
+
+def decor_key(name: str) -> str:
+    """``variant_key`` 再去掉装饰符号 (☆ ★ ♪ ♡ 等): 键相同 = 两个写法只差装饰符号, 是同一个名字 (「サマンサ☆田畑」与「サマンサ★田畑」).
+
+    去掉后只剩不到 2 个字符的名字 (整个名字几乎全是装饰) 不去, 免得不同的符号名都折成空键."""
+    key = variant_key(name)
+    bare = "".join(ch for ch in key if not _is_decor(ch))
+    return bare if len(bare) >= _MIN_DECOR_BASE else key
+
+
+_MIN_DECOR_BASE = 2
+
+
 def _is_han(ch: str) -> bool:
     return "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿" or "\U00020000" <= ch <= "\U0003134f"
 

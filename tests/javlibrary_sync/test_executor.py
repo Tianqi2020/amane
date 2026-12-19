@@ -1,7 +1,8 @@
 """同步执行器: 假站点 + 真实片库 (SQLite). 间隔用可注入的睡眠与随机数, 不真等."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -105,7 +106,15 @@ class FakeGateway:
         self.calls.append(("search", number))
         return SearchHit(detail=self._detail(number)) if number in self.site else SearchHit()
 
-    async def write(self, kind: StateKind, ajax_id: str, *, add: bool) -> None:
+    @asynccontextmanager
+    async def film_segment(self) -> AsyncGenerator[None]:
+        self.calls.append(("segment", "enter"))
+        try:
+            yield
+        finally:
+            self.calls.append(("segment", "exit"))
+
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
         self.calls.append(("write", kind, ajax_id, add))
         error = self.fail_write(kind, ajax_id, add)
         if error is not None:
@@ -215,6 +224,30 @@ async def test_library_films_are_marked_discarded_lose_watched_and_wanted_is_sto
     wanted, total = await repo.javlibrary_wanted_list(limit=10)
     assert total == 1 and wanted[0].number == "WWW-009"
     assert report.ajax_sources == {"snapshot": 2}
+
+
+async def test_each_film_resolves_and_writes_inside_one_segment(repo: Repository) -> None:
+    """一部片的取页面与全部写入在同一个独占段里, 段与段不交错; 别的片的请求不会落进这部片的段."""
+    await _film(repo, "AAA-001", code=_code("AAA-001"))
+    await _film(repo, "BBB-002", code=_code("BBB-002"))
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"})
+
+    report = await _executor(repo, gateway, Clock()).run()
+
+    assert report.stopped is None and report.added == 4
+    marks = [c for c in gateway.calls if c[0] in {"segment", "detail", "write", "search"}]
+    segments: list[list[tuple[Any, ...]]] = []
+    for call in marks:
+        if call == ("segment", "enter"):
+            segments.append([])
+        elif call != ("segment", "exit"):
+            assert segments, "段外出现了站点请求"
+            segments[-1].append(call)
+    assert len(segments) == 2
+    for inside in segments:
+        # 取一次页面, 两个写入共用它 (本次运行第一部写完后还有一次核对用的重开)
+        assert [c[0] for c in inside][:3] == ["detail", "write", "write"]
+        assert [c[0] for c in inside].count("write") == 2
 
 
 async def test_second_run_is_idempotent_when_account_matches(repo: Repository) -> None:

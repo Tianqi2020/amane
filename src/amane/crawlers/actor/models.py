@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field, field_validator
 from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
 from ...parsing.alias_clean import clean_actor_alias
-from ...utils.dates import normalize_calendar_date
+from ...utils.dates import normalize_partial_date
 
 
 class ActorMetadata(BaseModel):
@@ -37,6 +37,8 @@ class ActorMetadata(BaseModel):
     """因性别未知而放行查询、页面没给作品番号 (无法核对是同一个人) 的结果; 只进 raw 待审, 不参与聚合与写入."""
     film_titles: list[str] = Field(default_factory=list)
     """来源页面列出的作品标题 (原文); 页面不给番号时与库里影片的原文标题比对 (见 ``aggregate/actor_identity.py``)."""
+    film_dates: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """页面不给番号时, 作品标题 -> 发售日 (``YYYY-MM-DD``): 标题加发售日与库里影片比对 (AV-LEAGUE); 为空时不写进快照 (其它来源与旧快照的哈希不变)."""
     films_complete: bool = False
     """页面列出的作品是否就是全部; 分页、截断或没认出分页栏时为 False (默认), 此时库里影片都比页面最早一部更早则不能据零重合判定不是同一人."""
     films_oldest: str | None = None
@@ -72,4 +74,4 @@ class ActorMetadata(BaseModel):
         if not isinstance(value, str):
             msg = "birthday must be a string"
             raise TypeError(msg)
-        return normalize_calendar_date(value)
+        return normalize_partial_date(value)  # 允许只有年份 / 年月 (占位日期降精度后的值)

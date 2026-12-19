@@ -29,9 +29,21 @@ _SAMPLE = 12
 """证据里列出的共同番号最多几个."""
 
 
-def is_single_name(name: str) -> bool:
-    """单名: 纯假名不超过 3 字, 或纯罗马字 (「ひな」「あおい」「AIKA」这类, 同名的人太多)."""
+@dataclass(frozen=True)
+class FlagRules:
+    """确认演员的阈值 (默认值与 ``PerformerFlagConfig`` 一致; 由配置传入)."""
+
+    min_common_works: int = 2
+    min_common_ratio: float = 0.3
+    small_entry_max_works: int = 2
+    short_name_max_len: int = 2
+
+
+def is_single_name(name: str, rules: FlagRules | None = None) -> bool:
+    """单名: 纯假名不超过 3 字, 纯罗马字, 或任何写法不超过 ``short_name_max_len`` 字 (「ひな」「AIKA」「杏」「美咲」这类, 同名的人太多)."""
     text = unicodedata.normalize("NFKC", name).strip()
+    if len(text.replace(" ", "")) <= (rules or FlagRules()).short_name_max_len:
+        return True
     if _KANA_ONLY.match(text):
         return len(text) <= 3
     return bool(_ROMAJI_ONLY.match(text))
@@ -167,6 +179,7 @@ def judge(
     actors: Sequence[LibraryActor],
     films: Sequence[LibraryFilm],
     r18: Mapping[str, Sequence[R18Works]] | None = None,
+    rules: FlagRules | None = None,
 ) -> Judgment:
     """``r18``: 名字比对键 -> r18dev 里叫这个名字的各位演员的署名作品 (没查到的名字不在里面); 只有与库内署名作品有交集的那几位才当证据.
 
@@ -176,7 +189,9 @@ def judge(
     """
     index = _index(entries, works)
     r18 = r18 or {}
+    rules = rules or FlagRules()
     result = Judgment()
+    primary = {match_key(a.name) for a in actors}
     name_to_actor: dict[str, LibraryActor] = {}
     for actor in actors:
         for name in actor.all_names:
@@ -188,18 +203,18 @@ def judge(
             for mk in film.web_names:
                 keys_by_name[mk].add(film.key)
     verdicts = {
-        mk: _judge_name(mk, index, keys_by_name.get(mk, set()), r18.get(mk, ()))
+        mk: _judge_name(mk, index, keys_by_name.get(mk, set()), r18.get(mk, ()), rules, mk in primary)
         for mk in name_to_actor
         if mk in index.entries_by_name
     }
 
     for actor in actors:
-        flag = _judge_actor(actor, index, verdicts)
+        flag = _judge_actor(actor, index, verdicts, rules)
         if flag is not None:
             result.actors[actor.actor_id] = flag
     actor_by_id = {actor.actor_id: actor for actor in name_to_actor.values()}
     for film in films:
-        flag = _judge_film(film, index, name_to_actor, actor_by_id, result.actors, verdicts)
+        flag = _judge_film(film, index, name_to_actor, actor_by_id, result.actors, verdicts, rules)
         if flag is not None:
             result.films[film.metadata_id] = flag
     return result
@@ -215,6 +230,8 @@ class _NameVerdict:
     """判确认用到的条目及其与这个名字出演作品的共同番号 (两源互证确认时可以没有共同番号)."""
     remote: R18Works | None
     """锚定到库内作品、且带类目比例达标的 r18dev 演员 (两源互证); 没有为 ``None``."""
+    costars: tuple[tuple[SourceActor, tuple[str, ...]], ...]
+    """有共同作品但不够确认的条目 (共同作品太少 / 比例太低 / 小条目没全部重合): 只算同台合演, 不给演员打标记; 只记进依据."""
     foreign: frozenset[str]
     """r18dev 里同名的 *别的人* 的署名番号: 库里这些番号的片即使署名是这个名字也不当疑似 (见 ``person_split``)."""
 
@@ -256,7 +273,37 @@ def person_split(same_name: Sequence[R18Works], listed: frozenset[str]) -> froze
     return _union(others) - _union(proven) - listed
 
 
-def _judge_name(mk: str, index: _Index, library_keys: set[str], same_name: Sequence[R18Works]) -> _NameVerdict:
+def _works_confirm(
+    entry: SourceActor,
+    mk: str,
+    common: tuple[str, ...],
+    listed: set[str],
+    own: set[str],
+    rules: FlagRules,
+    is_primary: bool,
+) -> bool:
+    """名单条目与这个名字的共同作品够不够确认是同一个人 (阈值见 ``FlagRules``).
+
+    - 条目所列作品不超过 ``small_entry_max_works`` 部: 主名与库内主名完全一致 (不能靠别名), 且所列作品全部重合.
+    - 否则: 共同作品 >= ``min_common_works`` 部, 且占「条目所列作品数」与「库内这个名字的出演作品数」中较小者的比例 >= ``min_common_ratio``.
+    """
+    if not common:
+        return False
+    if len(listed) <= rules.small_entry_max_works:
+        return is_primary and match_key(entry.name) == mk and set(common) >= listed
+    if len(common) < rules.min_common_works:
+        return False
+    return len(common) / max(1, min(len(listed), len(own))) >= rules.min_common_ratio
+
+
+def _judge_name(
+    mk: str,
+    index: _Index,
+    library_keys: set[str],
+    same_name: Sequence[R18Works],
+    rules: FlagRules,
+    is_primary: bool,
+) -> _NameVerdict:
     entries = tuple(index.entries_by_name[mk])
     listed = frozenset().union(*(_entry_numbers(index, e) for e in entries))
     # r18dev 同名的人很多: 只认作品与库内署名作品有交集的那几位 (锚定到同一个人), 锚定不到就不用这路证据.
@@ -264,14 +311,20 @@ def _judge_name(mk: str, index: _Index, library_keys: set[str], same_name: Seque
     own = set(library_keys).union(*(w.film_keys for w in anchored))
     remote = max((w for w in anchored if w.mutual), key=lambda w: w.flagged, default=None)
     hits: list[tuple[SourceActor, tuple[str, ...]]] = []
+    costars: list[tuple[SourceActor, tuple[str, ...]]] = []
     for entry in entries:
-        common = tuple(sorted(_entry_numbers(index, entry) & own))
-        if common or remote is not None:
+        entry_keys = _entry_numbers(index, entry)
+        common = tuple(sorted(entry_keys & own))
+        if _works_confirm(entry, mk, common, entry_keys, own, rules, is_primary) or remote is not None:
             hits.append((entry, common))
-    return _NameVerdict(entries, tuple(hits), remote, person_split(same_name, listed))
+        elif common:
+            costars.append((entry, common))
+    return _NameVerdict(entries, tuple(hits), remote, tuple(costars), person_split(same_name, listed))
 
 
-def _judge_actor(actor: LibraryActor, index: _Index, verdicts: Mapping[str, _NameVerdict]) -> Flag | None:
+def _judge_actor(
+    actor: LibraryActor, index: _Index, verdicts: Mapping[str, _NameVerdict], rules: FlagRules
+) -> Flag | None:
     names: dict[str, str] = {}
     for name in actor.all_names:
         mk = match_key(name)
@@ -305,16 +358,24 @@ def _judge_actor(actor: LibraryActor, index: _Index, verdicts: Mapping[str, _Nam
             )
             bases.extend(dmm_categories(remote.category_names))
         if not confirmed:
+            costar = {(e.source, e.key): c for e, c in verdict.costars}
             for entry in verdict.entries:
                 used_entries[(entry.source, entry.key)] = entry
+                common = costar.get((entry.source, entry.key), ())
                 evidence.append(
-                    {"kind": "source_entry", **_entry_ref(entry), "matched_name": name, "common_numbers": []}
+                    {
+                        "kind": "source_entry",
+                        **_entry_ref(entry),
+                        "matched_name": name,
+                        "common_numbers": list(common[:_SAMPLE]),
+                        "costar_only": bool(common),
+                    }
                 )
     level = FlagLevel.CONFIRMED if confirmed else FlagLevel.NAME_ONLY
     for entry in used_entries.values():
         bases.extend(entry_bases(entry, index.works_by_entry.get((entry.source, entry.key), ())))
     resolved = resolve(bases)
-    prompted = confirmed or not all(is_single_name(n) for n in names.values())
+    prompted = confirmed or not all(is_single_name(n, rules) for n in names.values())
     return Flag(level, prompted, resolved.categories, resolved.conflict, evidence, resolved.bases)
 
 
@@ -339,6 +400,7 @@ def _judge_film(
     actor_by_id: Mapping[int, LibraryActor],
     actor_flags: Mapping[int, Flag],
     verdicts: Mapping[str, _NameVerdict],
+    rules: FlagRules,
 ) -> Flag | None:
     evidence: list[dict[str, Any]] = []
     categories: list[Iterable[PerformerCategory]] = []
@@ -355,7 +417,11 @@ def _judge_film(
             entry = index.entries_by_id.get((work.source, work.actor_key))
             if entry is None:
                 continue
-            names_match = any(match_key(n) in film.web_names for n in entry.names)
+            # 影片级标记只来自确认的演员、官方类型标签、或来源记明这部片只有这一位演员; 只同台 / 只同名的不算.
+            names_match = any(
+                match_key(n) in film.web_names and (v := verdicts.get(match_key(n))) is not None and v.confirmed
+                for n in entry.names
+            )
             if names_match or work.cast_size == 1:
                 hit_works.append(work)
                 evidence.append(
@@ -407,7 +473,7 @@ def _judge_film(
             )
     # 只同名要不要提示, 只看本片真正写的那个写法是不是单名 (演员记录下别的写法 / 被并进来的别名不算).
     prompted = level is not FlagLevel.NAME_ONLY or any(
-        not is_single_name(film.web_writings.get(mk, mk)) for mk in weak_names
+        not is_single_name(film.web_writings.get(mk, mk), rules) for mk in weak_names
     )
     final = merge(*categories) if categories else (PerformerCategory.UNKNOWN,)
     return Flag(level, prompted, final, conflict, evidence, tuple(bases))

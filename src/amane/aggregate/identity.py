@@ -24,6 +24,7 @@ from ..crawlers.models import FileDuration, MediaMetadata
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .actor_merge import ActorEntity, site_group
+from .product_pick import ProductClues, pick_product
 from .reconcile import norm_text
 
 DATE_AGREE_DAYS = 60
@@ -929,6 +930,8 @@ class FileWitness:
     nfo: MediaMetadata | None = None
     """旧 NFO 的完整内容 (回退取值用, 判定本身只看 ``view``)."""
     nfo_values: Mapping[str, Any] = field(default_factory=dict)
+    clues: ProductClues | None = None
+    """同号撞片的选片线索 (文件所在目录名、旧 NFO 商品链接、阈值), 见 ``product_pick``; None 时不按商品证据选边."""
 
 
 def view_dims(view: SiteView) -> dict[str, Any]:
@@ -1019,6 +1022,8 @@ class WitnessReport:
     opposing: list[str] = field(default_factory=list)
     """与用户文件判为不同片的站."""
     note: str = ""
+    nfo_foreign: bool = False
+    """文件证据 (片长 / 目录名) 指向网上那部、旧 NFO 描述的是另一部同号片: 旧 NFO 的值一个字段都不取 (见 ``product_pick``)."""
 
     @property
     def overrides(self) -> bool:
@@ -1035,10 +1040,28 @@ class WitnessReport:
             "supporting": list(self.supporting),
             "opposing": list(self.opposing),
             "note": self.note,
+            "nfo_foreign": self.nfo_foreign,
         }
 
 
 _HARD_DIMENSIONS = frozenset({Dimension.DATE, Dimension.RUNTIME, Dimension.ACTORS})
+
+
+def product_clash(nfo: SiteView, site: SiteView) -> bool:
+    """旧 NFO 与站点在商品层面不是同一部: 标题明确对不上、片商也明确不是同一家 (``PairComparison.maker_conflict``).
+
+    ``compare_views`` 只在日期也冲突时才把片商冲突计入「不同片」; 日期、片长碰巧相近的同号撞片 (FKB-004: 同年同日的另一部) 靠这一条认出."""
+    pair = compare_views(nfo, site)
+    return pair.maker_conflict and Dimension.TITLE in pair.conflict
+
+
+def different_product(nfo: SiteView, site: SiteView) -> bool:
+    """旧 NFO 与站点描述的是不同商品 (比 ``product_clash`` 宽): 标题明确对不上, 或片商明确不是同一家.
+
+    MGS 加长版 / DMM 普通版这类「同一部片的两个商品」标题与片商都一致, 只有片长与日期不同, 不算; 同号撞片选边 (``product_pick``) 只在
+    权威站也与旧 NFO 在标题 / 片商上对不上时才动手, 免得把官方数据整个排除掉."""
+    pair = compare_views(nfo, site)
+    return pair.maker_conflict or Dimension.TITLE in pair.conflict
 
 
 def _opposing_pair_differs(a: SiteView, b: SiteView) -> bool:
@@ -1126,7 +1149,7 @@ def _plan_witness(
         def is_opposing(v: SiteView) -> bool:
             if v.site in already_excluded or v.site in released:
                 return False
-            if basis_pairs[v.site].relation is Relation.DIFFERENT:
+            if basis_pairs[v.site].relation is Relation.DIFFERENT or product_clash(w, v):
                 return True
             return (
                 fd is not None
@@ -1217,6 +1240,29 @@ def _plan_witness(
             return report(
                 WitnessDecision.DISCREDITED, base, f"用户手改的值与 {'、'.join(backed)} 一致, 旧 NFO 不作为判据"
             )
+    clashing = [v for v in opp if different_product(w, v)]
+    if (
+        witness.clues is not None
+        and fd is not None
+        and clashing
+        and all(different_product(w, v) for v in opp if v.site in AUTHORITATIVE_SITES)
+    ):
+        pick = pick_product(
+            file_minutes=fd.seconds / 60,
+            nfo_runtime=w.runtime,
+            nfo_text=(w.title_text, w.studio_text, w.publisher_text),
+            site_runtimes=[v.runtime for v in opp],
+            site_text=[t for v in opp for t in (v.title_text, v.studio_text, v.publisher_text)],
+            support_groups=len(sup_groups),
+            opposing_groups=len(opp_groups),
+            clues=witness.clues,
+        )
+        if pick.side == "nfo":
+            return report(WitnessDecision.FILE, WitnessStrength.FILE, pick.note)
+        if pick.side == "site":
+            plan = report(WitnessDecision.DISCREDITED, base, pick.note)
+            plan.report.nfo_foreign = True
+            return plan
     if len(sup_groups) >= MIN_WITNESS_SUPPORT_GROUPS and len(sup_groups) > len(opp_groups):
         return report(
             WitnessDecision.VOTE,

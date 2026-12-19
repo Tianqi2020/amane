@@ -714,10 +714,48 @@ class TestConfigManagerUpdate:
         assert mgr.hot.network.rate_limits == {}
 
     def test_site_config_cookie_entry_can_be_removed(self, mgr: ConfigManager):
-        """dict[str, 模型] 整体替换 (沿用旧语义): 站点条目内自由 dict 的键省略即删除."""
+        """站点条目内 dict[str, 标量] (cookie) 整体替换: 省略的键即删除, 它的过期记录一并去掉."""
         mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1", "b": "2"}}}}})
         mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1"}}}}})
         assert mgr.hot.scraping.site_config["javlibrary"].cookie == {"a": "1"}
+
+    def test_patch_one_site_field_keeps_the_rest_of_that_site(self, mgr: ConfigManager):
+        """dict[str, 模型] 的已有条目按模型递归合并: 只带一个字段, 同站的 cookie / 过期时间 / 限额都保留."""
+        mgr.update(
+            {
+                "scraping": {
+                    "site_config": {
+                        "javlibrary": {
+                            "cookie": {"a": "1", "b": "2"},
+                            "cookie_expires": {"a": 4102444800.0},
+                            "hourly_limit": 120,
+                        }
+                    }
+                }
+            }
+        )
+        mgr.update({"scraping": {"site_config": {"javlibrary": {"rate_limit": 0.2}}}})
+        cfg = mgr.hot.scraping.site_config["javlibrary"]
+        assert cfg.rate_limit == 0.2
+        assert cfg.cookie == {"a": "1", "b": "2"}
+        assert cfg.cookie_expires == {"a": 4102444800.0}
+        assert cfg.hourly_limit == 120
+
+    def test_patch_with_whole_site_entry_gives_the_same_result_as_before(self, mgr: ConfigManager):
+        """前端带整条回来: 结果就是带回来的那条."""
+        mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1"}, "hourly_limit": 120}}}})
+        whole = mgr.hot.scraping.site_config["javlibrary"].model_dump(mode="json")
+        whole.update(rate_limit=0.5, hourly_limit=150, cookie={"c": "3"})
+        mgr.update({"scraping": {"site_config": {"javlibrary": whole}}})
+        assert mgr.hot.scraping.site_config["javlibrary"].model_dump(mode="json") == whole
+
+    def test_patch_one_plugin_field_keeps_other_plugin_fields(self, mgr: ConfigManager):
+        mgr.update({"plugins": {"acme.a": {"enabled": True, "config": {"k": "v"}}}})
+        mgr.update({"plugins": {"acme.a": {"enabled": False}}})
+        assert mgr.hot.plugins["acme.a"].enabled is False
+        assert mgr.hot.plugins["acme.a"].config == {"k": "v"}
+        mgr.update({"plugins": {"acme.a": {"config": {}}}})  # 条目内的自由 dict 整体替换
+        assert mgr.hot.plugins["acme.a"].config == {}
 
     def test_patch_one_plugin_keeps_other_plugins(self, mgr: ConfigManager):
         """plugins 是 dict[str, 模型]: 按键合并, 只 PATCH 一个插件不冲掉其他插件."""

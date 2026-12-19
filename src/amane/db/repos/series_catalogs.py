@@ -96,6 +96,8 @@ class SeriesCatalogSummary:
     limited: int = 0
     limited_kinds: Counter[SeriesWorkKind] = field(default_factory=Counter)
     """``limited`` 按种类分开 (其它发行形态记作 ``EDITION``)."""
+    unsure: int = 0
+    """``total`` 里「拿不准」的部数: 规则判不了、暂按正片显示, 等大模型判定 (见 ``is_kind_unsure``)."""
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,14 @@ def _status_expr() -> ColumnElement[str]:
         (has_file, SeriesWorkStatus.OWNED.value),
         else_=SeriesWorkStatus.METADATA_ONLY.value,
     )
+
+
+def is_kind_unsure(work: SeriesCatalogWork) -> bool:
+    """种类「拿不准」: 暂按正片、判定来源是规则、规则版本 0 (= 待大模型判定 / 大模型也拿不准, 下次分类再问).
+
+    规则与大模型的正式结论都带当前规则版本 (>= 1), 人工分类的来源是 ``manual``, 都不算.
+    """
+    return work.kind is SeriesWorkKind.ORIGINAL and work.kind_source is SeriesKindSource.RULE and work.kind_version == 0
 
 
 _STATUS_RANK = {
@@ -455,6 +465,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             total: Counter[int] = Counter()
             limited: Counter[int] = Counter()
             limited_kinds: dict[int, Counter[SeriesWorkKind]] = {i: Counter() for i in ids}
+            unsure: Counter[int] = Counter()
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
                 if (
@@ -468,6 +479,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     continue
                 status = SeriesWorkStatus(raw_status)
                 total[catalog_id] += 1
+                if is_kind_unsure(work):
+                    unsure[catalog_id] += 1
                 if status is not SeriesWorkStatus.MISSING or work.in_source:
                     counts[catalog_id][status] += 1
                 if work.is_new:
@@ -481,6 +494,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 total=total[catalog.id],
                 limited=limited[catalog.id],
                 limited_kinds=limited_kinds[catalog.id],
+                unsure=unsure[catalog.id],
             )
             for catalog in catalogs
             if catalog.id is not None

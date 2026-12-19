@@ -132,6 +132,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
     ),
     "scraping.verify_cover": (f"{_PIPELINE}::test_cover_verified_before_crop",),
+    "scraping.budget_retry_max_attempts": (
+        "tests/handlers/test_budget_retry.py::test_attempt_limit_is_persisted_and_configurable",
+    ),
     "scraping.trailer_keep_days": ("tests/media/test_trailer_retention.py::TestSettings::test_keep_days",),
     "scraping.trailer_offload_video_threshold": (
         "tests/media/test_trailer_retention.py::TestSettings::test_video_threshold",
@@ -180,6 +183,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_costar_gate.py::TestEngine::test_settled_official_list_does_not_trigger_the_third_phase",
         "tests/aggregate/test_costar_gate.py::TestEngine::test_only_full_cast_sites_are_asked_for_the_costar_gap",
     ),
+    "scraping.product_pick_runtime_margin_minutes": (
+        "tests/aggregate/test_product_pick.py::test_settings_change_the_pick",
+    ),
+    "scraping.product_pick_min_votes": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
+    "scraping.product_pick_folder_min_ratio": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
     ),
@@ -366,6 +374,22 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_post_batch_dedup.py::test_finished_batch_queues_director_actor_dedup_and_site_id_merge",
     ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    "facet_dedup.actor_single_source_min": (
+        "tests/handlers/test_actor_stage_name.py::test_single_source_with_one_film_merges_and_records_basis",
+        "tests/aggregate/test_actor_dup.py::test_single_source_with_cross_credit_is_strong",
+    ),
+    "facet_dedup.serial_tag_exclude": (
+        f"{_FACET_DEDUP}::test_serial_tag_exclusion_list_and_min_variants_are_configurable",
+    ),
+    "facet_dedup.serial_tag_min_variants": (
+        f"{_FACET_DEDUP}::test_serial_tag_exclusion_list_and_min_variants_are_configurable",
+    ),
+    "facet_dedup.variant_auto_merge_kinds": (
+        f"{_FACET_DEDUP}::test_director_variants_merge_only_for_configured_kinds",
+    ),
+    "facet_dedup.variant_auto_min_confidence": (
+        f"{_FACET_DEDUP}::test_director_variants_merge_only_for_configured_kinds",
+    ),
     "facet_names.enabled": ("tests/handlers/test_facet_names_sync.py::test_enabled_setting_gates_the_task",),
     "facet_names.studio_order": ("tests/handlers/test_facet_names_sync.py::test_studio_order_changes_display_name",),
     "facet_names.publisher_order": (
@@ -451,6 +475,76 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/performer_flag/test_sync_and_handler.py::test_recompute_min_interval_merges_pending_marks",
     ),
     "performer_flag.nhpedia_refresh_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
+    "performer_flag.min_common_works": (
+        "tests/performer_flag/test_judge.py::test_min_common_works_and_small_entry_and_short_name_are_configurable",
+    ),
+    "performer_flag.min_common_ratio": ("tests/performer_flag/test_judge.py::test_ratio_threshold_is_configurable",),
+    "performer_flag.small_entry_max_works": (
+        "tests/performer_flag/test_judge.py::test_min_common_works_and_small_entry_and_short_name_are_configurable",
+    ),
+    "performer_flag.short_name_max_len": (
+        "tests/performer_flag/test_judge.py::test_min_common_works_and_small_entry_and_short_name_are_configurable",
+    ),
+    "actor_scraping.height_review_gap_cm": (
+        "tests/aggregate/test_birthday_precision.py::test_height_within_gap_uses_tier_then_order_and_not_review",
+    ),
+    "actor_scraping.birthday_placeholder_detect": (
+        "tests/aggregate/test_birthday_precision.py::test_load_table_respects_detect_switch_manual_and_refresh",
+    ),
+    "actor_scraping.birthday_placeholder_manual": (
+        "tests/aggregate/test_birthday_precision.py::test_load_table_respects_detect_switch_manual_and_refresh",
+    ),
+    "actor_scraping.birthday_placeholder_refresh_days": (
+        "tests/aggregate/test_birthday_precision.py::test_load_table_respects_detect_switch_manual_and_refresh",
+    ),
+    "actor_scraping.birthday_placeholder_md_factor": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
+    "actor_scraping.birthday_placeholder_day_factor": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
+    "actor_scraping.birthday_placeholder_min_sample": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
+    "actor_scraping.birthday_placeholder_min_count": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
+    "actor_scraping.identity_min_foreign_films": (
+        "tests/aggregate/test_actor_identity_rules.py::test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable",
+    ),
+    "actor_scraping.identity_female_only_sites": (
+        "tests/aggregate/test_actor_identity_rules.py::test_female_only_sites_setting_controls_female_evidence",
+    ),
+    "actor_scraping.identity_ts_genres": (
+        "tests/aggregate/test_actor_identity_rules.py::test_film_gender_hits_reads_official_javlibrary_and_ts_tags",
+    ),
+    "actor_scraping.identity_virtual_genres": (
+        "tests/aggregate/test_actor_identity_rules.py::test_virtual_work_by_genre_maker_and_title_keyword_are_configurable",
+    ),
+    "actor_scraping.identity_virtual_makers": (
+        "tests/aggregate/test_actor_identity_rules.py::test_virtual_work_by_genre_maker_and_title_keyword_are_configurable",
+    ),
+    "actor_scraping.identity_virtual_title_keywords": (
+        "tests/aggregate/test_actor_identity_rules.py::test_virtual_work_by_genre_maker_and_title_keyword_are_configurable",
+    ),
+    "actor_scraping.identity_virtual_keyword_min_films": (
+        "tests/aggregate/test_actor_identity_rules.py::test_title_keyword_alone_needs_enough_films_to_mark_virtual",
+    ),
+    "actor_scraping.identity_anonymous_patterns": (
+        "tests/aggregate/test_actor_identity_rules.py::test_anonymous_patterns_setting",
+    ),
+    "actor_scraping.identity_official_extra_min_groups": (
+        "tests/aggregate/test_actor_identity_rules.py::test_extra_name_kept_only_with_enough_independent_non_official_sources",
+    ),
+    "actor_scraping.birthday_placeholder_cross_check": (
+        "tests/handlers/test_birthday_placeholder_cross_check.py::test_cross_check_switch_controls_which_candidates_are_stored",
+    ),
+    "actor_scraping.birthday_placeholder_cross_min_pairs": (
+        "tests/aggregate/test_actor_identity_rules.py::test_cross_check_parameters_and_unverified_are_kept",
+    ),
+    "actor_scraping.birthday_placeholder_cross_min_conflict_ratio": (
+        "tests/aggregate/test_actor_identity_rules.py::test_cross_check_parameters_and_unverified_are_kept",
+    ),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",
@@ -485,6 +579,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.proxy": (f"{_BEHAVIOR_NEW}::test_network_proxy_reaches_requests",),
     "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),
     "network.max_retries": (f"{_BEHAVIOR_NEW}::test_network_max_retries_sets_attempt_count",),
+    "network.challenge_rotations": ("tests/net/test_fingerprint_rotation.py::test_setting_challenge_rotations",),
+    "network.rate_header_adapt": ("tests/net/test_rate_headers.py::test_setting_adapt_switches_waiting",),
+    "network.rate_header_slow_fraction": (
+        "tests/net/test_rate_headers.py::test_setting_slow_fraction_moves_threshold",
+    ),
+    "network.rate_header_max_wait_seconds": ("tests/net/test_rate_headers.py::test_setting_max_wait_caps_waiting",),
     "network.host_gate_actor_first": (f"{_BEHAVIOR_NEW}::test_network_host_gate_actor_first_orders_gate_queue",),
     "network.tls_insecure_hosts": (
         "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
@@ -725,6 +825,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "actor_scraping.dmm_affiliate_api_id": "(预留) DMM アフィリエイト API 的 api_id: 目前官方出演名单走免登录的 GraphQL, 没有读取它的代码分支; 以后接 ItemList / ActressSearch 时再补行为测试.",
+    "actor_scraping.dmm_affiliate_id": "(预留) DMM アフィリエイト API 的 affiliate_id: 同上, 目前没有读取它的代码分支.",
     "scraping.content_routes_seen": "内部记录 (界面隐藏): 用户见过的默认影片来源, 只决定新增默认站是否并入已落盘的 content_routes; 行为见 tests/config/test_new_default_merge.py.",
     "actor_scraping.profile_sites_seen": "内部记录 (界面隐藏): 用户见过的默认演员资料来源, 只决定新增默认站是否并入已落盘的 profile_sites; 行为见 tests/config/test_new_default_merge.py.",
     "facet_dedup.llm_auto_merge_kinds_seen": "内部记录 (界面隐藏): 用户见过的默认自动合并分类, 只决定新增默认分类是否并入已落盘的 llm_auto_merge_kinds; 行为见 tests/config/test_new_default_merge.py.",

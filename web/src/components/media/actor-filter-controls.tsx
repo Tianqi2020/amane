@@ -1,4 +1,4 @@
-import { Checkbox, Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
+import { Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
 import { IconId, IconUser } from "@tabler/icons-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,6 +9,7 @@ import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import {
   ACTOR_GENDERS,
+  type ActorFilmless,
   ACTOR_RANGE_FILTERS,
   type ActorFilterPatch,
   type ActorFilterValues,
@@ -167,6 +168,7 @@ const GENDER_I18N = {
   female: "browse.person.genderFemale",
   male: "browse.person.genderMale",
   unknown: "browse.person.genderUnknown",
+  virtual: "browse.person.genderVirtual",
 } as const;
 
 export function ActorFilterControls({ opened, filters, onChange }: ActorFilterControlsProps) {
@@ -204,15 +206,16 @@ export function ActorFilterControls({ opened, filters, onChange }: ActorFilterCo
             noLabel={t("actors.filterNoImage")}
             onChange={(has_image) => onChange({ has_image })}
           />
-          {/* (fork) 隐藏零作品演员的开关 */}
-          <div className={classes.toggle}>
-            <Checkbox
-              size="sm"
-              label={t("actors.filterIncludeFilmless")}
-              checked={filters.include_filmless === true}
-              onChange={(event) => onChange({ include_filmless: event.currentTarget.checked })}
+          {/* (fork) 没有作品的演员: 不限 / 只显示 / 不显示 (默认), 控件与同面板的头像筛选一致 */}
+          <Input.Wrapper label={t("actors.filterFilmless")} size="sm" maw="100%">
+            <EnumToggle<"hide" | ActorFilmless>
+              ariaLabel={t("actors.filterFilmless")}
+              options={["show", "only", "hide"]}
+              value={filters.filmless ?? "hide"}
+              onChange={(value) => onChange({ filmless: value === "hide" ? undefined : value })}
+              getLabel={(value) => t(`actors.filmless.${value}`)}
             />
-          </div>
+          </Input.Wrapper>
           <NativeSelect
             label={t("browse.overviewTranslation.filterLabel")}
             value={filters.overview_translation ?? ""}

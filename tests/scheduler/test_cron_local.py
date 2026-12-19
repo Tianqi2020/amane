@@ -12,34 +12,34 @@ from amane.scheduler.cron import CronScheduler, edit_updates, next_run_after
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
-ATL_TZ = ZoneInfo("Atlantic/Bermuda")
+NY_TZ = ZoneInfo("America/New_York")
 
 
 @pytest.mark.parametrize(
     ("now_utc", "expected_utc"),
     [
-        # 夏令时开始前 (UTC-4): 本地 04:00 = 08:00 UTC.
-        (datetime(2026, 3, 6, 12, 0, tzinfo=UTC), datetime(2026, 3, 7, 8, 0, tzinfo=UTC)),
-        # 2026-03-08 切换为 UTC-3: 当天及之后本地 04:00 = 07:00 UTC.
-        (datetime(2026, 3, 7, 12, 0, tzinfo=UTC), datetime(2026, 3, 8, 7, 0, tzinfo=UTC)),
-        (datetime(2026, 3, 8, 12, 0, tzinfo=UTC), datetime(2026, 3, 9, 7, 0, tzinfo=UTC)),
-        # 2026-11-01 切回 UTC-4: 当天及之后本地 04:00 = 08:00 UTC.
-        (datetime(2026, 10, 31, 12, 0, tzinfo=UTC), datetime(2026, 11, 1, 8, 0, tzinfo=UTC)),
-        (datetime(2026, 11, 1, 12, 0, tzinfo=UTC), datetime(2026, 11, 2, 8, 0, tzinfo=UTC)),
+        # 夏令时开始前 (UTC-5): 本地 04:00 = 09:00 UTC.
+        (datetime(2026, 3, 6, 12, 0, tzinfo=UTC), datetime(2026, 3, 7, 9, 0, tzinfo=UTC)),
+        # 2026-03-08 切换为 UTC-4: 当天及之后本地 04:00 = 08:00 UTC.
+        (datetime(2026, 3, 7, 12, 0, tzinfo=UTC), datetime(2026, 3, 8, 8, 0, tzinfo=UTC)),
+        (datetime(2026, 3, 8, 12, 0, tzinfo=UTC), datetime(2026, 3, 9, 8, 0, tzinfo=UTC)),
+        # 2026-11-01 切回 UTC-5: 当天及之后本地 04:00 = 09:00 UTC.
+        (datetime(2026, 10, 31, 12, 0, tzinfo=UTC), datetime(2026, 11, 1, 9, 0, tzinfo=UTC)),
+        (datetime(2026, 11, 1, 12, 0, tzinfo=UTC), datetime(2026, 11, 2, 9, 0, tzinfo=UTC)),
     ],
 )
 def test_local_cron_keeps_local_wall_clock_across_dst(now_utc: datetime, expected_utc: datetime) -> None:
-    result = next_run_after("0 4 * * *", True, now_utc, ATL_TZ)
+    result = next_run_after("0 4 * * *", True, now_utc, NY_TZ)
     assert result == expected_utc
     assert result.utcoffset() == timedelta(0)
-    local = result.astimezone(ATL_TZ)
+    local = result.astimezone(NY_TZ)
     assert (local.hour, local.minute) == (4, 0)
 
 
 def test_utc_cron_ignores_local_timezone() -> None:
     now = datetime(2026, 3, 7, 12, 0, tzinfo=UTC)
-    assert next_run_after("0 2 * * *", False, now, ATL_TZ) == datetime(2026, 3, 8, 2, 0, tzinfo=UTC)
-    assert next_run_after("0 2 * * *", False, datetime(2026, 3, 8, 12, 0, tzinfo=UTC), ATL_TZ) == datetime(
+    assert next_run_after("0 2 * * *", False, now, NY_TZ) == datetime(2026, 3, 8, 2, 0, tzinfo=UTC)
+    assert next_run_after("0 2 * * *", False, datetime(2026, 3, 8, 12, 0, tzinfo=UTC), NY_TZ) == datetime(
         2026, 3, 9, 2, 0, tzinfo=UTC
     )
 
@@ -47,8 +47,8 @@ def test_utc_cron_ignores_local_timezone() -> None:
 def test_local_cron_nonexistent_time_still_resolves() -> None:
     # 夏令时开始当天本地 02:30 不存在, 仍得到当天的某个有效时刻, 不抛错也不跳过整天.
     now = datetime(2026, 3, 7, 12, 0, tzinfo=UTC)
-    result = next_run_after("30 2 * * *", True, now, ATL_TZ)
-    assert datetime(2026, 3, 8, 5, 0, tzinfo=UTC) <= result <= datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
+    result = next_run_after("30 2 * * *", True, now, NY_TZ)
+    assert datetime(2026, 3, 8, 6, 0, tzinfo=UTC) <= result <= datetime(2026, 3, 8, 8, 30, tzinfo=UTC)
 
 
 def test_system_local_timezone_is_used_when_not_injected() -> None:
@@ -119,27 +119,27 @@ async def test_due_legacy_utc_schedule_advances_in_utc(repo: Repository) -> None
 
 
 def test_local_cron_in_repeated_fall_back_hour_is_after_now() -> None:
-    """夏令时回拨 (2026-11-01 02:00 ADT → 01:00 AST): 本地 01:00-02:00 出现两遍, 第二遍里的下次时间不得早于 now (Q59)."""
-    # 第二遍 01:10 AST = 05:10 UTC; 01:30 第一遍 (04:30 UTC) 已过.
-    now = datetime(2026, 11, 1, 5, 10, tzinfo=UTC)
-    result = next_run_after("30 1 * * *", True, now, ATL_TZ)
+    """夏令时回拨 (2026-11-01 02:00 EDT → 01:00 EST): 本地 01:00-02:00 出现两遍, 第二遍里的下次时间不得早于 now (Q59)."""
+    # 第二遍 01:10 EST = 06:10 UTC; 01:30 第一遍 (05:30 UTC) 已过.
+    now = datetime(2026, 11, 1, 6, 10, tzinfo=UTC)
+    result = next_run_after("30 1 * * *", True, now, NY_TZ)
     assert result > now
-    assert result == datetime(2026, 11, 2, 5, 30, tzinfo=UTC)  # 次日 01:30 AST
+    assert result == datetime(2026, 11, 2, 6, 30, tzinfo=UTC)  # 次日 01:30 EST
     # 第一遍里还没到的 01:30 照常触发.
-    assert next_run_after("30 1 * * *", True, datetime(2026, 11, 1, 4, 10, tzinfo=UTC), ATL_TZ) == datetime(
-        2026, 11, 1, 4, 30, tzinfo=UTC
+    assert next_run_after("30 1 * * *", True, datetime(2026, 11, 1, 5, 10, tzinfo=UTC), NY_TZ) == datetime(
+        2026, 11, 1, 5, 30, tzinfo=UTC
     )
     # 每分钟的 cron 在重复的一小时里也只往后走.
-    minutely = next_run_after("* * * * *", True, now, ATL_TZ)
+    minutely = next_run_after("* * * * *", True, now, NY_TZ)
     assert minutely > now and minutely - now <= timedelta(hours=1)
 
 
 def test_local_cron_in_spring_gap_is_deterministic() -> None:
-    """春季跳过的本地 02:00-03:00 (2026-03-08): 02:30 按跳变前偏移 (AST) 解析为 06:30 UTC, 即 ADT 03:30; 当天只触发一次."""
+    """春季跳过的本地 02:00-03:00 (2026-03-08): 02:30 按跳变前偏移 (EST) 解析为 07:30 UTC, 即 EDT 03:30; 当天只触发一次."""
     before = datetime(2026, 3, 7, 12, 0, tzinfo=UTC)
-    fired = next_run_after("30 2 * * *", True, before, ATL_TZ)
-    assert fired == datetime(2026, 3, 8, 6, 30, tzinfo=UTC)
-    assert next_run_after("30 2 * * *", True, fired, ATL_TZ) == datetime(2026, 3, 9, 5, 30, tzinfo=UTC)
+    fired = next_run_after("30 2 * * *", True, before, NY_TZ)
+    assert fired == datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
+    assert next_run_after("30 2 * * *", True, fired, NY_TZ) == datetime(2026, 3, 9, 6, 30, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
@@ -149,14 +149,14 @@ async def test_tick_fires_once_in_repeated_fall_back_hour(repo: Repository) -> N
         cron_local=True,
         task_type=RoutineType.CLEANUP,
         payload={"type": "cleanup"},
-        next_run=datetime(2026, 11, 1, 4, 30, tzinfo=UTC),
+        next_run=datetime(2026, 11, 1, 5, 30, tzinfo=UTC),
     )
     assert schedule.id is not None
-    clock = [datetime(2026, 11, 1, 4, 31, tzinfo=UTC)]  # 第一遍 01:31 ADT: 到期触发
-    scheduler = CronScheduler(repo, clock=lambda: clock[0], tz=ATL_TZ)
+    clock = [datetime(2026, 11, 1, 5, 31, tzinfo=UTC)]  # 第一遍 01:31 EDT: 到期触发
+    scheduler = CronScheduler(repo, clock=lambda: clock[0], tz=NY_TZ)
     await scheduler._tick()
     assert len(await repo.list_tasks(task_types=[TaskType.CLEANUP])) == 1
-    for minute in (10, 11, 40):  # 第二遍 01:xx AST 每分钟的检查都不再触发
-        clock[0] = datetime(2026, 11, 1, 5, minute, tzinfo=UTC)
+    for minute in (10, 11, 40):  # 第二遍 01:xx EST 每分钟的检查都不再触发
+        clock[0] = datetime(2026, 11, 1, 6, minute, tzinfo=UTC)
         await scheduler._tick()
     assert len(await repo.list_tasks(task_types=[TaskType.CLEANUP])) == 1

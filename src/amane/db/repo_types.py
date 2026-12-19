@@ -300,6 +300,8 @@ class TagFilmRaw:
     number: str = ""
     genre_codes: list[tuple[str, str]] = field(default_factory=list)
     """``raw.javlibrary.genre_codes``: 作品页的 (类别代码, 名字); 老数据没有这个字段时为空."""
+    makers: list[str] = field(default_factory=list)
+    """这部片的片商与发行商 (有值的): 标签与它们同名 (站点把厂牌写进分类) 的不是影片类型, 见 ``parsing/generated_tags.is_maker_tag``."""
 
 
 @dataclass(frozen=True)
@@ -505,6 +507,13 @@ class ActorBrowseItem(BaseModel):
 
 
 class ActorBrowseParams(BaseModel):
+    @property
+    def filmless_mode(self) -> Literal["hide", "include", "only"]:
+        """生效的三态: ``filmless`` 优先, 没给时按旧参数 ``include_filmless`` (兼容)."""
+        if self.filmless is not None:
+            return self.filmless
+        return "include" if self.include_filmless else "hide"
+
     search: str | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=1000)
@@ -515,6 +524,10 @@ class ActorBrowseParams(BaseModel):
     # (fork) 隐藏零作品演员: 后端默认保持上游行为 (列出全部), 演员列表页前端默认传 false.
     include_filmless: bool = Field(
         default=True, description="是否包含没有任何关联影片的演员; 为 false 时只返回至少关联一部影片的演员"
+    )
+    filmless: Literal["hide", "include", "only"] | None = Field(
+        default=None,
+        description="没有任何关联影片的演员: hide 不列出 / include 一并列出 / only 只列出这些; 给了就盖过 include_filmless",
     )
     gender: list[ActorGender] | None = Field(default=None, description="性别多选 (可重复)")
     birthday_min: str | None = Field(default=None, description="生日下界 YYYY-MM-DD")
