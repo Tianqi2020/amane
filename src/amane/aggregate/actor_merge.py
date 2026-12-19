@@ -108,6 +108,8 @@ class ActorEntity:
     """实体带变性者 / 伪娘标记 (``performer_flag``): 无论来源把性别标成什么, 都不当男优从名单里去掉."""
     gender_confirmed: bool = False
     """实体的性别经演员资料站证实 (不是只来自影片出演名单 ``film_cast`` / 旧 NFO): 只有这样的男性别才够用来从名单里去人."""
+    placeholder: bool = False
+    """唯一命中的实体是占位: 没有资料项 / 头像、除本片外没有出演过别的影片 (多半是这次刮削刚建的): 当作库里查不到."""
     established: bool = False
     """唯一命中的实体有资料项、且在库里出演不少于 ``rescue.ESTABLISHED_MIN_FILMS`` 部 (只数网上来源): 名字再短也不会是同名的另一个人, 单站短名可直接用."""
 
@@ -317,9 +319,10 @@ def _extend_to_superset(
 
 
 def _known_entity(matcher: _Matcher, actor: FilmActor) -> bool:
-    """名字 (含括号别名) 在演员库里命中了一个明确的实体."""
+    """名字 (含括号别名) 在演员库里命中了一个明确的实体 (占位实体 ``ActorEntity.placeholder`` 当查不到)."""
     return any(
-        (entity := matcher.identity.get(piece)) is not None and bool(entity.ids) for piece in matcher.pieces(actor.name)
+        (entity := matcher.identity.get(piece)) is not None and bool(entity.ids) and not entity.placeholder
+        for piece in matcher.pieces(actor.name)
     )
 
 
@@ -440,6 +443,14 @@ def _vote_extras(
     return pending
 
 
+def _listed_by_official(ctx: _Context, person: FilmActor) -> bool:
+    """有官方来源 (``OFFICIAL_ACTOR_SITES``) 的名单列了他: 官方名单对账 (``reconcile_official_cast``) 会把他补回来, 不能换掉."""
+    return any(
+        key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and _find(ctx.matcher, person, actors) is not None
+        for key, actors in ctx.sources
+    )
+
+
 def _replace_single_site_names(
     ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], replaced: list[ReplacedName]
 ) -> None:
@@ -482,6 +493,7 @@ def _replace_single_site_names(
             or _known_entity(matcher, lost)
             or len(ctx.groups_listing(lost.name)) > 1
             or _listed_together(ctx, cand, lost)
+            or _listed_by_official(ctx, lost)
         ):
             continue
         listed = {
@@ -494,6 +506,22 @@ def _replace_single_site_names(
         replaced.append(ReplacedName(lost.name, cand.name, listed, tuple(sorted({site_group(k) for k in listed}))))
         current[index] = cand.model_copy()
         support[cand.name] = set(ctx.keys_containing([cand.name], excluding=""))
+
+
+def replace_single_site_in_list(
+    current: Sequence[FilmActor],
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity] | None = None,
+) -> tuple[list[FilmActor], list[ReplacedName], dict[str, set[str]]]:
+    """已定名单 (``current``) 上再按全部来源 (含第三段才取到的兜底来源) 做一次单站写法换人 (``_replace_single_site_names``):
+    第三段来源补齐后, 两个独立站点组才凑得出同一个已知实体 (DVDES-940: avbase 是兜底来源). 返回 (新名单, 被换掉的, 换上者 -> 给出他的来源键)."""
+    matcher = _Matcher(identity or {})
+    ctx = _Context(sources, matcher, _Genders(sources, matcher), current)
+    out = [item.model_copy() for item in current]
+    support: dict[str, set[str]] = {}
+    replaced: list[ReplacedName] = []
+    _replace_single_site_names(ctx, out, support, replaced)
+    return out, replaced, support
 
 
 def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:

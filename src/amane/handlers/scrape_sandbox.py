@@ -70,6 +70,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "series_census",
         "actor_gender_confirmed_names",
         "established_actor_ids",
+        "placeholder_actor_ids",
         "actor_name_candidates",
         "actor_performer_flags",
         "actor_year_form_evidence",

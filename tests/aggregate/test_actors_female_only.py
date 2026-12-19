@@ -246,7 +246,10 @@ async def test_only_confirmed_performer_flags_protect() -> None:
         async def actor_gender_confirmed_names(self, names):  # type: ignore[no-untyped-def]
             return set()
 
-        async def established_actor_ids(self, ids):  # type: ignore[no-untyped-def]
+        async def established_actor_ids(self, ids, exclude_metadata_id=None):  # type: ignore[no-untyped-def]
+            return frozenset()
+
+        async def placeholder_actor_ids(self, ids, exclude_metadata_id=None):  # type: ignore[no-untyped-def]
             return frozenset()
 
         async def actor_performer_flags(self, ids):  # type: ignore[no-untyped-def]

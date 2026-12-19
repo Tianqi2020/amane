@@ -101,6 +101,7 @@ from .actor_merge import (
     lists_overlap,
     merge_actor_lists,
     protected_names_from_marks,
+    replace_single_site_in_list,
     screen_male_actors,
     site_group,
 )
@@ -609,8 +610,11 @@ def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:
     if not state.costar_record:
         return out
     matcher = _Matcher(state.actor_identity)
-    for entry in state.held_costars:
-        if not any(matcher.same(entry["name"], other["name"]) for other in out):
+    for entry in [*state.held_costars, *state.replaced_costars]:
+        # 同一人已在待审 / 补入记录里、或已在最终名单里 (别的写法列进来了): 不再记, 免得名单里已有的人还多出待审行
+        if not any(matcher.same(entry["name"], other["name"]) for other in out) and not any(
+            matcher.same(entry["name"], item.name) for item in state.result.actors
+        ):
             out.append(entry)
     return out
 
@@ -851,6 +855,8 @@ class ExecutionState:
     male_disputes: list[MaleDispute] = _f(default_factory=list)
     """一个来源标男、另一个来源列为女演员的人 (名单里保留, 转待审)."""
     costars: list[dict[str, Any]] = _f(default_factory=list)
+    replaced_costars: list[dict[str, Any]] = _f(default_factory=list)
+    """第三段补齐来源后才换掉的单站写法的待审行 (``_supplement_costars``), 与 ``held_costars`` 一起并进 ``costars``."""
     held_costars: list[dict[str, Any]] = _f(default_factory=list)
     """主合并时拿掉的单站名字 (单站短名 / 被已知实体替换的单站写法) 的待审行; ``_resolve_actors`` 每次重算, 出结果时并进 ``costars`` (``_all_costars``)."""
     """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
@@ -4123,6 +4129,14 @@ async def _supplement_costars(
     _drop_unbacked_simplified_names(state, cands)
     sources = [*_front_sources(graph, state), *((c.key, list(c.data.actors)) for c in cands)]
     await _load_names_identity(load_actor_identity, state, [state.result.actors, *(actors for _, actors in sources)])
+    # 第三段来源补齐后才凑得出两个独立站点组的单站写法换人 (主合并只有前两段来源时做不了): 换上已知实体, 被换掉的名字记待审
+    swapped, replaced, support = replace_single_site_in_list(state.result.actors, sources, state.actor_identity)
+    if replaced:
+        state.result.actors = swapped
+        for item in replaced:
+            state.actor_sources.setdefault(item.replaced_by, []).extend(sorted(support.get(item.replaced_by, ())))
+            state.replaced_costars.append(_replaced_costar_entry(item))
+        state.primary_actors = [n for n in state.primary_actors if n not in {r.name for r in replaced}]
     extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
     # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
     matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
