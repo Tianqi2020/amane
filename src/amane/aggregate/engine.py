@@ -122,6 +122,8 @@ from .identity import (
     FALLBACK_DIMENSION,
     OVERRIDE_DECISIONS,
     RESCUE_UNVERIFIED_DIMENSION,
+    USER_WITNESS_BASIS,
+    WITNESS_BASIS,
     DurationRelation,
     FileWitness,
     Relation,
@@ -762,6 +764,8 @@ class ExecutionState:
     first_site: str | None = None
     """第一段里路由顺序第一个有结果的站."""
     identity_frozen: bool = False
+    anchor_doubted: bool = False
+    """主群的锚被质疑: 第二段的权威站与锚判为不同片而撤销了已定的排除 (``_reopen_exclusions``). 与「只是有权威站降级而没定下」不同, 前者主群里的站也不可信 (系列闸)."""
     """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
     judged: bool = False
     """用户文件的证据已在第一段做过处置 (胜出或 held): 之后的新站先与它比, 权威站不撤销它定下的排除."""
@@ -855,11 +859,11 @@ class ExecutionState:
     male_disputes: list[MaleDispute] = _f(default_factory=list)
     """一个来源标男、另一个来源列为女演员的人 (名单里保留, 转待审)."""
     costars: list[dict[str, Any]] = _f(default_factory=list)
+    """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
     replaced_costars: list[dict[str, Any]] = _f(default_factory=list)
     """第三段补齐来源后才换掉的单站写法的待审行 (``_supplement_costars``), 与 ``held_costars`` 一起并进 ``costars``."""
     held_costars: list[dict[str, Any]] = _f(default_factory=list)
     """主合并时拿掉的单站名字 (单站短名 / 被已知实体替换的单站写法) 的待审行; ``_resolve_actors`` 每次重算, 出结果时并进 ``costars`` (``_all_costars``)."""
-    """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -1265,6 +1269,7 @@ async def _same_number_consensus_round(
     state.main_sites = ()
     state.first_site = None
     state.identity_frozen = False
+    state.anchor_doubted = False
     state.judged = False
     state.phase1_done = False
     state.witness_report = None
@@ -1577,6 +1582,7 @@ def _reopen_exclusions(state: ExecutionState) -> None:
     state.excluded.clear()
     state.deferred = {}
     state.identity_frozen = True
+    state.anchor_doubted = True
 
 
 def _resolve_deferred(
@@ -1911,10 +1917,15 @@ def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fe
 
 
 def _identity_unsettled_sites(state: ExecutionState) -> set[str]:
-    """身份没定下的站 (名): 第一段没能定下主群时所有站, 否则只有存疑的站. 它们的官方优先权暂不算 (系列闸)."""
+    """身份没定下的站 (名), 系列闸里不享受官方优先: 存疑的站; 没有主群、或锚被质疑 (撤销了排除 / 第一段推迟了扎堆站的排除) 时所有站;
+    身份冻结但主群已确认 (只是某个权威站降级) 时, 只有主群以外的站."""
+    sites = {key.split(":", 1)[0] for key in state.fetched}
+    if state.anchor_doubted or state.deferred or (state.identity_frozen and not state.main_sites):
+        return sites
+    out = set(state.disputed)
     if state.identity_frozen:
-        return {node_site for key in state.fetched if (node_site := key.split(":", 1)[0])}
-    return set(state.disputed)
+        out |= sites - set(state.main_sites)
+    return out
 
 
 def _series_gate_for(
@@ -2937,6 +2948,12 @@ def _with_known_url(
     return dataclasses.replace(base, known_url=known_url, known_fields=present)
 
 
+def _witness_marked(snapshot: Mapping[str, Any]) -> bool:
+    """排除标记是用户文件证据 / 用户手改值定的 (``WITNESS_BASIS`` / ``USER_WITNESS_BASIS``): 站级核对重算不出来, 离线重判兜底来源时保留."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and mark.get("basis") in (WITNESS_BASIS, USER_WITNESS_BASIS)
+
+
 def is_identity_marked_or_noted(snapshot: Mapping[str, Any]) -> bool:
     """快照带需要重判的 ``_identity`` 标记 (排除 / 搁置 / 存疑 / 降级); 放行记录 (``released``) 不算."""
     if IDENTITY_MARK not in snapshot or is_identity_released(snapshot):
@@ -3000,7 +3017,12 @@ async def _fetch_one(
             and site not in on_demand
             and (
                 is_rescue_rejudgeable(snap)
-                or (keep_marked and _REJUDGE_MARKS.get() and is_identity_marked_or_noted(snap))
+                or (
+                    keep_marked
+                    and _REJUDGE_MARKS.get()
+                    and is_identity_marked_or_noted(snap)
+                    and not _witness_marked(snap)
+                )
             )
         ):
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
