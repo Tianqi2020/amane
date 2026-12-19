@@ -58,6 +58,7 @@ from ..aggregate.same_number_consensus import (
     hint_from_dict,
     refetch_deferred_scope,
 )
+from ..aggregate.series_gate import SeriesCensus
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -778,6 +779,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
                     load_rules=self._load_rules,
                     maker_lexicon=await self._maker_lexicon(),  # (fork)
+                    series_census=await self._series_census(),  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
                     load_actor_identity=self._load_actor_identity,
@@ -1884,6 +1886,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             multi_lang_sites=self._multi_language_sources,
             load_rules=self._load_rules,
             maker_lexicon=await self._maker_lexicon(),  # (fork)
+            series_census=await self._series_census(),  # (fork)
         )
         if collector is not None:
             collector.absorb(fallback)  # 兜底没取到数据直接返回时, 这次兜底的尝试 (local_nfo 的 miss / 出错) 也要记
@@ -2838,6 +2841,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return await self._repo.maker_lexicon()
         except Exception:
             current().warning("maker lexicon unavailable, splitting by same-film evidence only")
+            return None
+
+    async def _series_census(self) -> SeriesCensus | None:
+        """系列闸的库内佐证 (同一系列值出现在几个番号上等); 读取失败只记日志 (这时只凭本片各来源判断)."""
+        try:
+            return await self._repo.series_census()
+        except Exception:
+            current().warning("series census unavailable, series gate uses this film's sources only")
             return None
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:

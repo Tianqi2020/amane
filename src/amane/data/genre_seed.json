@@ -416,6 +416,14 @@
   "reason": "比对键或译名原文与类别名一致"
  },
  {
+  "alias": "AV Debut",
+  "action": "map",
+  "code": "my",
+  "keep_name": null,
+  "confidence": 1.0,
+  "reason": "javdb 英文标签写法, 与类别名同义"
+ },
+ {
   "alias": "出道作品",
   "action": "map",
   "code": "my",

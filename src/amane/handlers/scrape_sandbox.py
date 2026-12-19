@@ -67,6 +67,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "live_metadata_ids",
         "tag_translated_names",
         "maker_lexicon",
+        "series_census",
         "actor_gender_confirmed_names",
         "actor_name_candidates",
         "actor_performer_flags",
