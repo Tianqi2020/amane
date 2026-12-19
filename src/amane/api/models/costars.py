@@ -21,6 +21,7 @@ class CostarItem(BaseModel):
             "identity_ambiguous",
             "identity_suspect",
             "identity_confirmed",
+            "profile_backed",
             "duplicate_suspect",
             "previously_listed",
             "male_protected",

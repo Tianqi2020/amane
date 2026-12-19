@@ -859,6 +859,9 @@ class CostarReason(StrEnum):
     """库里原来有她、这次的名单没有, 来源 (含兜底站) 的快照列了她: 没有无声丢掉, 记待审 (``PENDING``) 由人定要不要补回."""
     IDENTITY_CONFIRMED = "identity_confirmed"
     """``ADOPTED`` 的原因: 只有一个站点组列了, 但演员库里这个人在另一个站的演员页作品列表里有本片 (身份核对 accepted)."""
+    PROFILE_BACKED = "profile_backed"
+    """(fork) ``ADOPTED`` 的原因: 只有一个站点组列了, 但这个人在演员库里不是占位 (有资料 / 头像 / 作品), 没有同名多人、也没有身份核对不通过
+    (用户 12-18 #9: 只有一个信息源, 不是占位、不与别的来源冲突就可以用; 官方名单没列她不算反证). 依据 (来源与演员库资料) 记在共演记录里, 可撤回."""
     MALE_PROTECTED = "male_protected"
     """(fork) 别的影片里有男优证据, 但他带变性者标记 (演员库 performer_flag / 名字带 ``[TS]``) 或本片是变性题材: 不当男优去掉, 转待审."""
 
@@ -869,6 +872,8 @@ class CostarIdentity(StrEnum):
     CONFIRMED = "confirmed"
     SUSPECT = "suspect"
     UNKNOWN = "unknown"
+    PROFILED = "profiled"
+    """(fork) 演员库里只有一个实体, 不是占位 (有资料 / 头像 / 作品), 身份核对没有不通过 (``costar_identity_check``)."""
     MALE = "male"
     """(fork) 别的影片里有明确的男优证据 (``costar_male_names``): 不记待审, 直接不收."""
 
@@ -884,7 +889,8 @@ def judge_costar(
     approved: bool = False,
     confirmed_by: Collection[str] = (),
 ) -> tuple[CostarStatus, CostarReason | None]:
-    """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补, 其余进待审.
+    """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补; 只有一个站点组列了的, 演员库里这个人不是占位
+    (``PROFILED``) 就补并记依据 (``profile_backed``), 是占位 / 演员库里没有就进待审. 官方名单没列这个人不算反证.
 
     身份定不下 (同名多人、或站点结果身份核对不通过) 优先于来源数. 身份核对为 ``CONFIRMED`` 时, 演员页作品列表 (``confirmed_by``,
     站名) 里有本片的那些站, 只要不属于已列了他的站点组, 就多算一个独立来源: 一个站点组列了、另一个站的演员页也有本片, 即补入.
@@ -903,6 +909,8 @@ def judge_costar(
         and {site_group(site) for site in confirmed_by} - set(extra.groups)
     ):
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
+    if identity is CostarIdentity.PROFILED and extra.groups:
+        return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
 
 
