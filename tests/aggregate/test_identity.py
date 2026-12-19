@@ -341,9 +341,18 @@ class TestJudgeSites:
         assert judgement.excluded == {}
         assert "javdb" not in judgement.disputed
 
-    def test_authorities_disagreeing_exclude_nothing_and_flag_review(self) -> None:
+    def test_authorities_disagreeing_without_file_evidence_go_to_the_group_majority(self) -> None:
+        """没有文件时长: 官方一家对其余全部独立站点组 (dmm 与 javdb 两组同一片) => 按多数排除官方 (group_majority), 不再只记存疑."""
         results = midv023()
         judgement = judge_sites(_views({"dmm": results["dmm"], "official": results["javbus"], "javdb": results["dmm"]}))
+        assert set(judgement.excluded) == {"official"}
+        assert judgement.excluded["official"].basis == "group_majority"
+        assert judgement.disputed == {} and judgement.settled
+
+    def test_authorities_disagreeing_with_equal_groups_stay_disputed(self) -> None:
+        """没有文件时长、两边独立站点组数一样: 不排除, 记存疑."""
+        results = midv023()
+        judgement = judge_sites(_views({"dmm": results["dmm"], "official": results["javbus"]}))
         assert judgement.excluded == {}
         assert set(judgement.disputed) == {"official"}
         assert judgement.disputed["official"].needs_review
