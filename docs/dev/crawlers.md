@@ -309,7 +309,7 @@ JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawler
 
 - **回撤** (`aggregate/actor_withdraw.py` 写口径): 只撤「有证据说不是同一人」的内容。(1) 站被判 `foreign` / `suspect` (作品零重合等正面证据) 照撤; (2) 站只是 `held` / `unchecked` (身份未核实) 时, 要同时满足: ① 该站页面的名字集 (去掉展示名) 与所有可信站的名字集没有交集; ② 展示名是多人共用的短名 (≤3 个假名 / 字母, 或库里已有别的演员挂着同名别名, 复用 `alias_is_shared`), 才撤. 别名要所有列过它的站都够格才撤; 字段按来源站是否够格; 字段回退到可信来源或清空 (性别无可信来源时保留原值, 只删来源记录); 锁定不动; 撤回简介时同时清 `actor_overview_translations` 对应译文, 刮削后续 (翻译 / 写 NFO) 用撤回之后的简介. 原值记进 `actor_corrections` (`applied_by="actor_scrape.withdraw"`), 每次撤回一个批次号, 记进刮削任务结果的 `withdraw_batch_id` (及 `withdrawn_aliases` / `withdrawn_fields`), 可用 `POST /actors/withdraw-batches/{batch_id}/revert` 整批还原. **采信**: `POST /actors/{id}/trusted-sites {site}` 认定某站对这位演员可信 (表 `actor_trusted_sites`), 该站此前被撤的内容按站还原, 之后不再被撤; `DELETE /actors/{id}/trusted-sites/{site}` 取消. 设置 `actor_scraping.withdraw_untrusted` (默认开) 控制新刮削是否按此不写入. `image_urls` 不撤 (头像由图片流程另行判定, 不属本回撤口径, 验收口径里是例外). 存量不用脚本: 合入后对有不可信记录的演员重刮, 由程序按上面的口径自己撤.
 - **共演名单清洗** (`crawlers/cast_names.py`): 备注括号、人数后缀、「(6人目茶髪)」类标注先清洗再比对. 存量用 [review-rejudge.md](review-rejudge.md) 的共演类重审 (可撤销). 「・」连写只有每一段都对得上库内演员 (名字 / 别名) 或该片名单时才拆 (`clean_cast_names(raw, known=)`, 名单来自 `handlers/cast_roster.py`).
-- **补抓收窄** (`aggregate/costar_gate.py`, 设置 `scraping.costar_gap_narrow` 默认开): 共演缺口只问 `COMPLETE_CAST_SITES`, 两站一致即停; 官方名单齐全且人数一致不触发.
+- **补抓收窄** (`aggregate/costar_gate.py`, 设置 `scraping.costar_gap_narrow` 默认开): 共演缺口只问 `COMPLETE_CAST_SITES`, 两站一致即停; 官方名单与另一独立站点组人数成员一致才算齐全不触发; 第三段站有缓存快照时不受收窄限制.
 
 ## 官网空模板页判「站里没有」(fork, Q216)
 
