@@ -2152,18 +2152,13 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             source=FacetDedupSource.LLM,
         )
         consumed.update(draft.names)
-        if (
-            self._config.auto_merge
-            and not pruned
-            and run.kind in self._config.llm_auto_merge_kinds
-            and group.confidence >= self._config.min_confidence
-            and not self._overlaps_declined(draft.names, declined)
-            and not self._has_variant_evidence(run, draft.names)
-            and not (
-                run.kind == FacetKind.SERIES
-                and (self._id_conflict(run, draft.names) or self._studio_conflict(run, draft.names))
-            )  # 系列: DMM 编号 / 片商冲突的组与写法变体步骤同口径, 不凭大模型把握度自动合并
-        ):
-            await self._auto_merge(run, draft, canonical)
-        else:
-            run.pending.append((draft, {e.name: e.count for e in members}))
+        # (fork) 大模型分出的组不再按把握度直接合并 (用户 12-18 #4 / 12-19): 一律进待审; 把握度够 (>= ``min_confidence``) 且有建议名的组列进
+        # 「建议批量确认」(审核页一键确认整批, 每组可撤销), 低的逐条看. 只差装饰符号 / 比对键相同 / 读音注释这类规则判定的照旧直接合并 (``_merge_decor_key`` 等).
+        run.pending.append((draft, {e.name: e.count for e in members}))
+        if group.confidence >= self._config.min_confidence and not pruned:
+            logger.info(
+                "facet dedup group queued for batch confirm",
+                kind=str(run.kind),
+                names=list(draft.names),
+                confidence=group.confidence,
+            )

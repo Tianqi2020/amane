@@ -805,7 +805,7 @@ class ActorOverviewTranslation(SQLModel, table=True):
     prompt_digest: str | None = None
     """翻译时系统提示词的摘要 (SHA-256 前 12 位); 简繁转换为 ``zhconv``."""
     error_kind: str | None = None
-    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / invalid_output / names_altered / other)."""
+    """``failed`` 时的原因 (``TranslationFailureKind``: unreachable / timeout / http_error / model_not_found / invalid_output / names_altered / other)."""
     error_status_code: int | None = None
     error_retry: str | None = None
     """``failed`` 时失败前重问所用的策略 (``llm/translator.py::RETRY_STRATEGY``); 没重问过为空."""
@@ -1491,6 +1491,34 @@ class CostarRecord(SQLModel, table=True):
     code_version: str = Field(default="", sa_column_kwargs={"server_default": ""})
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class ReviewSuggestionKind(StrEnum):
+    COSTAR = "costar"
+    """共演待审 (``costar_records``): 主体 = (影片 id, 名字); 结论 ``adopt`` 补进名单 / ``reject`` 不补."""
+    ACTOR_SOURCE = "actor_source"
+    """演员资料来源待审 (``actor_field_reviews`` 里 ``source:<站>``): 主体 = (演员 id, 字段); 结论 ``same`` 是同一人 / ``other`` 不是 (不采用)."""
+
+
+class ReviewSuggestion(SQLModel, table=True):
+    """(fork) 大模型对一条待审的建议 (第二层): 把握度够高的进审核页的「建议批量确认」, 一键确认整批; 每条记着依据 (理由、模型、时间),
+    确认后仍走各审核页自己的决定 (共演采纳 / 撤回, 演员来源保留现值), 可照常撤回. 按待审行的自然键关联, 不按行 id (待审行整组替换时 id 会变)."""
+
+    __tablename__ = "review_suggestions"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("kind", "subject_id", "subject_key", name="uq_review_suggestions_subject"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: ReviewSuggestionKind = Field(index=True)
+    subject_id: int
+    """共演: 影片 id; 演员来源: 演员 id."""
+    subject_key: str
+    """共演: 名字; 演员来源: 字段 (``source:<站>``)."""
+    choice: str
+    confidence: float
+    reason: str = ""
+    model: str | None = None
+    created_at: datetime = Field(default_factory=_utcnow)
+    """建议的时间: 早于待审行的 ``updated_at`` (待审行之后被重算过) 的建议不再采用, 要重新问."""
 
 
 class SeriesFolderReviewStatus(StrEnum):

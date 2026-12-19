@@ -705,10 +705,10 @@ async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
 
 
 @pytest.mark.asyncio
-async def test_sandbox_reports_previously_listed_costars_it_would_record(
+async def test_sandbox_no_longer_records_previously_listed_costars(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    """R1c (处理器级): 库里原来有、这次名单里没有、快照列了她的人, 沙盒的结果里带 ``would_record_costars`` (名字、来源站), 不写库."""
+    """(fork, 用户 12-19) 库里原来有、这次名单里没有的人不再因为「库里旧值」被记成待审共演: 名单只由网上来源决定, ``would_record_costars`` 恒空."""
     _lineage, sources = layers
     metadata_id = await _scrape(repo, resource_store, _data())
     stored = await repo.get_metadata(metadata_id)
@@ -728,7 +728,7 @@ async def test_sandbox_reports_previously_listed_costars_it_would_record(
             ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
         )
     assert result.success and sb.outcome is not None
-    assert sb.outcome.would_record_costars == [{"name": "持田茜", "sources": [BUS]}]
+    assert sb.outcome.would_record_costars == []
 
 
 @pytest.mark.asyncio

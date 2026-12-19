@@ -1,12 +1,14 @@
 import { Button, Group, Paper, Skeleton, Stack, Text, ThemeIcon } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
 import { IconAlertTriangle, IconFilterOff, IconPlugOff } from "@tabler/icons-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo } from "react";
+import { useLocalEnumPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import { NetworkCheckList } from "@/components/network-check/network-check-list";
 import {
   countStatuses,
   STATUS_RANK,
+  SUMMARY_STATUSES,
   type StatusFilter,
 } from "@/components/network-check/network-check-meta";
 import { NetworkCheckSummary } from "@/components/network-check/network-check-summary";
@@ -44,7 +46,14 @@ export function NetworkCheckPanel({
   onRetry,
 }: NetworkCheckPanelProps) {
   const { t } = useTranslation("networkCheck");
-  const [filter, setFilter] = useState<StatusFilter | null>(null);
+  // (fork) 状态筛选刷新后还在 (本机偏好); "" 表示不筛
+  const [storedFilter, setStoredFilter] = useLocalEnumPref<StatusFilter | "">(
+    "network.check.filter",
+    ["", ...SUMMARY_STATUSES],
+    "",
+  );
+  const filter: StatusFilter | null = storedFilter === "" ? null : storedFilter;
+  const setFilter = (next: StatusFilter | null) => setStoredFilter(next ?? "");
 
   const counts = useMemo(() => countStatuses(report?.items ?? []), [report]);
   const sorted = useMemo(
@@ -94,7 +103,7 @@ export function NetworkCheckPanel({
         busy={busy}
         onCheck={onCheck}
         filter={filter}
-        onFilterChange={(status) => setFilter((current) => (current === status ? null : status))}
+        onFilterChange={(status) => setFilter(filter === status ? null : status)}
       />
 
       {visible.length === 0 ? (

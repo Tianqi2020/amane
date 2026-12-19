@@ -53,17 +53,22 @@ def test_gender_dmm_id_official_cast_and_female_only_site_each_decide_female() -
     assert infer_gender(GenderSignals())[0] is GenderVerdict.UNDECIDED  # 只是同名、没有作品证据: 不判
 
 
-def test_javlibrary_alone_is_female_unless_ts_signals() -> None:
-    """JL 演员栏只列女演员, 但 TS 也会列进去: 有变性标记 / TS 类型标签就不凭它判女性 (已确认的变性演员, JL 也列了她)."""
-    assert infer_gender(GenderSignals(javlibrary_films=3))[:2] == (GenderVerdict.FEMALE, "javlibrary_cast")
+def test_javlibrary_cast_is_only_a_reference_never_decides_female() -> None:
+    """JL 演员栏只作参考 (用户 12-18): TS 也会列进去, 所以单凭它不判女性; 有变性标记 / TS 类型标签时说明里点明."""
+    plain = infer_gender(GenderSignals(javlibrary_films=3))
+    assert plain[0] is GenderVerdict.UNDECIDED and plain[1] == "" and "只作参考" in plain[2]
     confirmed = GenderSignals(javlibrary_films=4, flag_level="confirmed")  # 演员甲
     assert infer_gender(confirmed)[0] is GenderVerdict.UNDECIDED
     assert infer_gender(GenderSignals(javlibrary_films=1, flag_level="suspected"))[0] is GenderVerdict.UNDECIDED
-    assert infer_gender(GenderSignals(javlibrary_films=1, ts_genre_films=1))[0] is GenderVerdict.UNDECIDED
-    # name_only 标记 (只是同名) 不挡
-    assert infer_gender(GenderSignals(javlibrary_films=1, flag_level="name_only"))[0] is GenderVerdict.FEMALE
-    # 官方出演者栏 / DMM 女优编号照样可用 (标记照旧, 由变性规则处理)
+    ts = infer_gender(GenderSignals(javlibrary_films=1, ts_genre_films=1))
+    assert ts[0] is GenderVerdict.UNDECIDED and "变性" in ts[2]
+    assert infer_gender(GenderSignals(javlibrary_films=1, flag_level="name_only"))[0] is GenderVerdict.UNDECIDED
+    # 别的证据照样可用: JL 只是多一条参考, 不影响它们 (标记照旧, 由变性规则处理)
     assert infer_gender(GenderSignals(official_cast_films=1, flag_level="confirmed"))[0] is GenderVerdict.FEMALE
+    assert infer_gender(GenderSignals(javlibrary_films=2, official_cast_films=1))[:2] == (
+        GenderVerdict.FEMALE,
+        "official_cast",
+    )
 
 
 def _snapshot(site: str, names: list[str], tags: list[str] | None = None, **extra: object) -> dict[str, object]:
@@ -150,8 +155,15 @@ def test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_conf
     [
         ({"listed": 10, "common": 0, "window": 4}, SourceVerdict.NOT_SAME),
         ({"listed": 0}, SourceVerdict.NO_USE),
-        ({"listed": 0, "sole_info_source": True}, SourceVerdict.REVIEW),
+        # (fork, 用户 12-18 #9) 占位只看资料: 只有名字没有资料 / 头像 / 作品 -> 不用; 唯一来源有资料或头像、有名字联系、没有别的没锚定页面 -> 采用
+        ({"listed": 0, "sole_info_source": True}, SourceVerdict.NO_USE),
+        ({"listed": 0, "sole_info_source": True, "has_profile": True}, SourceVerdict.USE),
+        ({"listed": 0, "sole_info_source": True, "has_profile": True, "exclusive": False}, SourceVerdict.REVIEW),
+        ({"listed": 0, "sole_info_source": True, "has_profile": True, "name_linked": False}, SourceVerdict.REVIEW),
+        ({"listed": 0, "sole_info_source": True, "has_profile": True, "placeholder_entry": True}, SourceVerdict.NO_USE),
         ({"listed": 0, "sole_info_source": True, "placeholder_entry": True}, SourceVerdict.NO_USE),
+        ({"listed": 5, "window": 0, "sole_info_source": True, "has_profile": True}, SourceVerdict.USE),
+        ({"listed": 5, "window": 0}, SourceVerdict.REVIEW),
         ({"listed": 5, "common": 2}, SourceVerdict.REVIEW),  # 防御分支: 上游已判 CONFIRMED, 不会走到这里
     ],
 )
@@ -168,15 +180,40 @@ def test_judge_unsettled_source(kwargs: dict[str, object], verdict: SourceVerdic
     assert got is verdict
 
 
-def test_no_works_table_page_is_unused_when_other_sources_exist_and_reviewed_when_alone() -> None:
+def test_no_works_table_page_is_unused_when_other_sources_exist_and_used_when_alone_with_a_profile() -> None:
     other = ActorMetadata(name="演员子", height=160, birthplace="東京都")
-    page = ActorMetadata(name="演员庚", aliases=["演员子"])
+    page = ActorMetadata(name="演员庚", aliases=["演员子"], birthday="1995-03-04", image_urls=["https://x/a.jpg"])
     both = resolve_site_results(
         {"avbase": other, "minnano": page}, FilmRefs(), display_name="演员子", order=["avbase", "minnano"]
     )
     assert both.status["minnano"] is SiteStatus.UNUSED and both.unvouched_sites == frozenset()
     alone = resolve_site_results({"minnano": page}, FilmRefs(), display_name="演员子", order=["minnano"])
-    assert alone.status["minnano"] is SiteStatus.HELD and alone.unvouched_sites == {"minnano"}
+    # 唯一的信息来源、不是占位 (有资料和头像)、展示名在页面别名里: 采用, 依据记在理由里
+    assert alone.status["minnano"] is SiteStatus.ACCEPTED and alone.unvouched_sites == frozenset()
+    assert "唯一的信息来源" in alone.reasons["minnano"]
+
+
+def test_sole_page_with_only_a_name_and_aliases_is_a_placeholder_and_unused() -> None:
+    """只有名字和别名、没有资料 / 头像 / 作品的页面是占位 (别名不算资料): 不用, 也不进审核."""
+    page = ActorMetadata(name="演员庚", aliases=["演员子"])
+    res = resolve_site_results({"minnano": page}, FilmRefs(), display_name="演员子", order=["minnano"])
+    assert res.status["minnano"] is SiteStatus.UNUSED and res.unvouched_sites == frozenset()
+
+
+def test_two_unanchored_pages_do_not_vouch_for_each_other_even_with_profiles() -> None:
+    """几个没锚定的页面互相报同一个人不算佐证 (按同一个搜索词搜到的同一个错人): 都不采用, 进审核."""
+    pages = {
+        "minnano": ActorMetadata(name="演员庚", aliases=["演员子"], birthday="1995-03-04"),
+        "avbase": ActorMetadata(name="演员庚", aliases=["演员子"], birthday="1995-03-04"),
+    }
+    res = resolve_site_results(pages, FilmRefs(), display_name="演员子", order=["minnano", "avbase"])
+    assert res.held == ["minnano", "avbase"]
+
+
+def test_sole_page_without_any_name_link_goes_to_review_not_use() -> None:
+    page = ActorMetadata(name="演员庚", birthday="1995-03-04", height=158)
+    res = resolve_site_results({"minnano": page}, FilmRefs(), display_name="演员子", order=["minnano"])
+    assert res.status["minnano"] is SiteStatus.HELD
 
 
 def test_single_source_with_one_matching_film_is_adopted_and_reason_recorded() -> None:

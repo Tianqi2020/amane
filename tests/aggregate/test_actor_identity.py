@@ -489,9 +489,9 @@ class TestTsubomiMismatchedPage:
             assert res.unvouched_sites == frozenset()
             assert "展示名只出现在页面别名里" in res.reasons["minnano"]
         else:
-            # 它是这个人唯一的信息来源且不是占位式条目: 仍进审核
-            assert res.status["minnano"] is SiteStatus.HELD
-            assert res.unvouched_sites == {"minnano"}
+            # (fork, 用户 12-18 #9) 只有名字和别名、没有资料 / 头像 / 作品: 占位, 不用也不进审核 (有资料或头像的唯一来源见 test_actor_identity_rules)
+            assert res.status["minnano"] is SiteStatus.UNUSED
+            assert res.unvouched_sites == frozenset()
             assert "展示名只出现在页面别名里" in res.reasons["minnano"]
         assert all(res.status[s] is SiteStatus.ACCEPTED for s in other)
 
@@ -510,7 +510,10 @@ class TestTsubomiMismatchedPage:
 
     def test_held_page_keeps_snapshot_marked_unchecked(self):
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"])
-        results = {"minnano": page}
+        results = {
+            "minnano": page,
+            "javdb": ActorMetadata(name="真希瀬るな"),
+        }  # 两个没锚定的页面互相报同一个人: 不算佐证, 进审核
         res = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=ORDER)
         merged = merge_actor_checked(results, res, profile_sites=ORDER, image_sites=[])
         assert merged.raw["minnano"]["identity_unchecked"] is True

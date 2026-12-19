@@ -30,6 +30,7 @@ from ..aggregate import (
 )
 from ..aggregate.actor_merge import (
     NON_INDEPENDENT_SITES,
+    OFFICIAL_ACTOR_SITES,
     ActorEntity,
     name_keys,
     site_group,
@@ -38,7 +39,6 @@ from ..aggregate.actor_site_ids import actor_site_id_entries
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
-    MALE_REMOVED_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
 )
 from ..aggregate.identity import WitnessDecision, build_views, released_status
@@ -1080,7 +1080,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
-        self._add_dropped_costars(result, stored.actors if stored is not None else (), suppressed_costars)
         if sb is not None:
             # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
             sb.block("materialize_images")
@@ -1106,11 +1105,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 same_number=same_number_states(sb.raw, current_undecided()),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
-                would_record_costars=[
-                    {"name": entry["name"], "sources": list(entry.get("sources", ()))}
-                    for entry in result.costars
-                    if entry.get("reason") == str(CostarReason.PREVIOUSLY_LISTED)
-                ],
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             )
             return TaskResult(success=True)
@@ -1328,7 +1322,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self._record_actor_site_ids(written_raw, [item.name for item in cast])
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
-            await self._repo.replace_costar_records(meta.id, result.costars, [a.name for a in result.metadata.actors])
+            held_names = [r.name for r in await self._repo.list_costar_records(meta.id)]
+            entity_ids = await self._repo.actor_ids_by_name([*held_names, *(str(e["name"]) for e in result.costars)])
+            await self._repo.replace_costar_records(meta.id, result.costars, entity_ids)
         # 封面核对 (落盘前确认): 各站封面差别太大 / 只有低清图 / 与已有本地图片不同, 记成封面待审. 封面字段锁着 (含用户选定过) 不核对.
         if (
             web_client is not None
@@ -2364,58 +2360,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             elif (reason := stale_reason(snap)) is not None:
                 out[key] = f"stale:{reason}"
         return out
-
-    @staticmethod
-    def _add_dropped_costars(result: AggregateResult, previous: Sequence[str], revoked: Sequence[str] = ()) -> None:
-        """库里原来有、这次名单里没有的人, 而来源快照 (旧 NFO 除外, 兜底站也算) 列了她: 不能无声丢掉 (RBD-853 的「持田茜」), 记进共演待审
-        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里 / 用户撤回过的 (``revoked``) 不记.
-
-        与名单聚合同一口径: 聚合时按男演员规则去掉的人 (``field_notes['actors']`` 的 ``male_removed:``; 已标变性 / 伪娘的演员、
-        ``[TS]`` 标记、变性题材片里没确认的男演员聚合时不去, 所以这里照记) 不记; 占位名与不是人名的 (``A・Mさん`` 之类匿名素人) 不记;
-        身份核对判了排除 / 搁置 / 存疑 / 降级 (带 ``_identity`` 标记) 的快照不当来源 (它可能是另一部片)."""
-        final = {key for actor in result.metadata.actors for key in name_keys(actor.name)}
-        recorded = {key for entry in result.costars for key in name_keys(entry["name"])}
-        recorded |= {key for name in revoked for key in name_keys(name)}
-        removed_male = {
-            key
-            for note in (getattr(result, "field_notes", None) or {}).get(str(MetadataField.ACTORS), ())
-            if note.startswith(MALE_REMOVED_NOTE)
-            for name in note.removeprefix(MALE_REMOVED_NOTE).split("、")
-            for key in name_keys(name)
-        }
-        for name in dict.fromkeys(previous):
-            keys = name_keys(name)
-            if not keys or keys & final or keys & recorded or keys & removed_male:
-                continue
-            if is_placeholder(name) or not scrub_actor_name(name).names:
-                continue
-            written: dict[str, str] = {}
-            for site, snapshot in result.raw.items():
-                if base_site(site) in NON_INDEPENDENT_SITES or not isinstance(snapshot, Mapping):
-                    continue
-                mark = snapshot.get(IDENTITY_MARK)
-                if isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held", "disputed"):
-                    continue  # 可能是另一部片或另一个商品; demoted (同一作品, 演员可用) 与 released 照常算
-                for item in snapshot.get("actors") or []:
-                    listed = item.get("name") if isinstance(item, Mapping) else item
-                    if isinstance(listed, str) and name_keys(listed) & keys:
-                        written[site] = listed
-                        break
-            if not written:
-                continue
-            result.costars.append(
-                {
-                    "name": name,
-                    "status": str(CostarStatus.PENDING),
-                    "reason": str(CostarReason.PREVIOUSLY_LISTED),
-                    "sources": list(written),
-                    "groups": list(dict.fromkeys(site_group(site) for site in written)),
-                    "written": written,
-                }
-            )
-            current().info(
-                "previously listed actor dropped, recorded as pending costar", name=name, sources=list(written)
-            )
 
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:

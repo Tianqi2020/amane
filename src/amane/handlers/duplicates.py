@@ -6,6 +6,8 @@ import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import structlog
+
 from ..db.models import DuplicateResolution, DuplicateReviewStatus, MediaFile, Metadata
 from ..library import TrashBatch, fsops, move_to_trash, prune_empty_dirs, same_path, undo_trash
 from ..library.rules import is_in_reserved_dir
@@ -14,6 +16,8 @@ from ..organize.duplicates import are_duplicates, file_version
 from ..organize.subtitles import discover_subtitles
 from ..utils.path import path_is_under
 from ..utils.threads import existing_disk_path
+
+logger = structlog.get_logger()
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -51,6 +55,15 @@ async def find_duplicates(repo: Repository, media_file: MediaFile, metadata: Met
         ):
             continue
         found.append(other)
+    # (fork) 查重只认 Amane 写的 NFO 与实测时长: 日志写出本文件的版本与来源 (``nfo`` = Amane 写的 NFO), 便于核对
+    logger.info(
+        "duplicate check",
+        media_file_id=media_file.id,
+        metadata_id=metadata.id,
+        version=str(media_version.version),
+        version_source=str(media_version.source),
+        duplicates=len(found),
+    )
     return found
 
 

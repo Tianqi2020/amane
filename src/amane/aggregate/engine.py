@@ -190,6 +190,7 @@ from .rescue import (
 from .same_number_cache import check_note as same_number_check_note
 from .same_number_cache import needs_recheck as needs_same_number_recheck
 from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites
+from .series_gate import SeriesGate, build_series_gate, series_candidates
 from .special_edition import apply_special_edition_tag
 from .stale import (
     IDENTITY_DEMOTED,
@@ -1755,6 +1756,21 @@ def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fe
     return matched + rest
 
 
+def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, MediaMetadata | None]) -> SeriesGate:
+    """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
+    values = {
+        node.cache_key: value
+        for node in chain
+        if (data := fetched.get(node.cache_key)) is not None
+        and (value := getattr(data, "series", None))
+        and not (is_remaster_series(value) or is_edition_label_series(value))  # 版次标记另有处理, 不进闸
+    }
+    titles = [data.title for data in fetched.values() if data is not None and data.title]
+    tags = [tag for data in fetched.values() if data is not None for tag in data.tags]
+    keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
+    return build_series_gate(series_candidates(keys, values), titles=titles, tags=tags)
+
+
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:
     """沿字段链取第一个非空值. 链上仍有未处理节点时中断该字段, 不取后面已返回的站.
 
@@ -1786,6 +1802,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             chain = _demoted_last(chain, state)
         else:
             chain = _stale_last(chain, state)
+        series_gate = _series_gate_for(chain, fetched) if field == MetadataField.SERIES else None
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
@@ -1796,6 +1813,15 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 continue
             if field in NFO_NEVER_FIELDS and node.site == SiteName.LOCAL_NFO:
                 continue  # (fork) 系列不取旧 NFO: 网上没有就留空
+            if series_gate is not None and cache_key in series_gate.rejected:
+                current().info(
+                    "series candidate rejected",
+                    number=state.number,
+                    source=cache_key,
+                    value=data.series,
+                    reason=series_gate.rejected[cache_key],
+                )
+                continue
             if field not in FACET_RULE_FIELDS:
                 value = getattr(data, field, None)
                 if not value:
@@ -3866,6 +3892,8 @@ async def _supplement_costars(
             if CostarIdentity.CONFIRMED in found
             else CostarIdentity.SUSPECT
             if CostarIdentity.SUSPECT in found
+            else CostarIdentity.PROFILED
+            if CostarIdentity.PROFILED in found
             else CostarIdentity.UNKNOWN
         )
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}

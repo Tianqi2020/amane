@@ -30,6 +30,15 @@ def _has_image_expr():
     return func.json_array_length(col(Actor.image_urls)) > 0
 
 
+def _no_image_expr():
+    """没有头像: 空列、空数组或字面量空数组."""
+    return or_(
+        col(Actor.image_urls).is_(None),
+        func.json_array_length(col(Actor.image_urls)) == 0,
+        cast(col(Actor.image_urls), String) == "[]",  # 未初始化或字面量空数组
+    )
+
+
 def _has_person_expr():
     """任一人物标量或简介非空; gender 已知亦算."""
     return or_(
@@ -134,6 +143,11 @@ def _build_browse_filters(
         filters.append(_has_person_expr())
     elif params.has_person is False:
         filters.append(~_has_person_expr())
+    # (fork) 无信息 / 无头像 / 未知性别: 不限 / 只显示 / 不显示 三态 (与「没有作品」一致)
+    if params.no_info == "only":
+        filters.append(~_has_person_expr())
+    elif params.no_info == "hide":
+        filters.append(_has_person_expr())
     user_tag_matches = select_facet_link_ids(
         col(ActorUserTag.actor_id),
         col(ActorUserTag.user_tag_id),
@@ -142,16 +156,10 @@ def _build_browse_filters(
     )
     if user_tag_matches is not None:
         filters.append(col(Actor.id).in_(user_tag_matches))
-    if params.has_image is True:
+    if params.has_image is True or params.no_image == "hide":
         filters.append(_has_image_expr())
-    elif params.has_image is False:
-        filters.append(
-            or_(
-                col(Actor.image_urls).is_(None),
-                func.json_array_length(col(Actor.image_urls)) == 0,
-                cast(col(Actor.image_urls), String) == "[]",  # 未初始化或字面量空数组
-            )
-        )
+    if params.has_image is False or params.no_image == "only":
+        filters.append(_no_image_expr())
     if params.overview_translation is not None:
         # 简介翻译状态: 译文记录的原文哈希等于演员当前原文哈希才算「对应」, 与详情同一口径; 在 SQL 里 join, 不带 id 列表.
         match = and_(
@@ -172,8 +180,13 @@ def _build_browse_filters(
                 .where(match, col(ActorOverviewTranslation.status) == wanted)
                 .exists()
             )
-    if params.gender:
-        filters.append(col(Actor.gender).in_(list(params.gender)))
+    if params.unknown_gender == "only":
+        filters.append(col(Actor.gender) == ActorGender.UNKNOWN)  # 只看未知性别: 盖过 gender 多选
+    else:
+        if params.gender:
+            filters.append(col(Actor.gender).in_(list(params.gender)))
+        if params.unknown_gender == "hide":
+            filters.append(col(Actor.gender) != ActorGender.UNKNOWN)
     _append_comparable_range(filters, col(Actor.birthday), params.birthday_min, params.birthday_max)
     _append_comparable_range(filters, col(Actor.height), params.height_min, params.height_max)
     _append_comparable_range(filters, col(Actor.bust), params.bust_min, params.bust_max)

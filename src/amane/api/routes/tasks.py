@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, TypeAdapter
 
 from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summarize_unfinished
+from ...config.manager import ConfigManager
 from ...db import MediaFile, Repository
 from ...db.models import (  # (fork)
     TASK_CANCEL_ERROR,
@@ -20,7 +21,9 @@ from ...db.models import (  # (fork)
 )
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
+from ...handlers.rescue_backoff import next_auto_retry_at  # (fork)
 from ...observability import TaskLogPage, build_record_zip, read_task_log
+from ...rescue_permanent import is_permanent_row  # (fork)
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -44,6 +47,7 @@ from ..models.tasks import (
     TaskBatchRequest,
     TaskBatchResponse,
     TaskCancelBy,  # (fork)
+    TaskRescueFailure,  # (fork)
     TaskResumeRequest,
     TaskResumeResponse,
     TaskResumeStatus,
@@ -174,9 +178,34 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
     return items
 
 
-async def _to_resp(repo: RepoDep, task: Task) -> TaskResponse:
+async def _rescue_failures_of(repo: RepoDep, task: Task, config: ConfigManager | None) -> list[TaskRescueFailure]:
+    """(fork) 任务详情的兜底来源失败行: 固定失败单标, 暂时失败带下次自动重试时间."""
+    if task.id is None or task.type is not TaskType.SCRAPE:
+        return []
+    scraping = config.hot.scraping if config is not None else None
+    out: list[TaskRescueFailure] = []
+    for row in await repo.unresolved_rescue_failures_for_task(task.id):
+        retry_at = (
+            next_auto_retry_at(row, auto_retry=scraping.rescue_auto_retry, retry_max=scraping.rescue_retry_max)
+            if scraping is not None
+            else None
+        )
+        out.append(
+            TaskRescueFailure(
+                site=row.site,
+                reason=row.reason,
+                permanent=is_permanent_row(row.status),
+                retries=row.retries,
+                next_retry_at=retry_at,
+            )
+        )
+    return out
+
+
+async def _to_resp(repo: RepoDep, task: Task, config: ConfigManager | None = None) -> TaskResponse:
     """详情: 结果按判别联合校验, 并核对成员类型与任务类型; 读不出来或不一致时置空."""
     resp = (await _decorate_tasks(repo, [task], TaskResponse))[0]
+    resp = resp.model_copy(update={"rescue_failures": await _rescue_failures_of(repo, task, config)})  # (fork)
     if task.result is None:
         return resp
     # 缺 type 的行属预期状态 (每次展开都会命中), 降到 debug; 真的写坏了要靠记录目录排查.
@@ -584,11 +613,11 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
 
 
 @router.get("/{task_id}")
-async def get_task(task_id: int, repo: RepoDep) -> TaskResponse:
+async def get_task(task_id: int, repo: RepoDep, config: ConfigDep) -> TaskResponse:
     task = await repo.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    return await _to_resp(repo, task)
+    return await _to_resp(repo, task, config)
 
 
 @router.get("/{task_id}/log")

@@ -296,6 +296,28 @@ async def test_adjudicate_unmask_one_request_and_failure() -> None:
     assert await LLMAdjudicator(FunctionModel(boom), rate_limit=100).adjudicate_unmask("A", "t", []) == {}
 
 
+@pytest.mark.asyncio
+async def test_suggest_reviews_one_request_and_failure() -> None:
+    from amane.aggregate.review_suggest import SuggestAsker, SuggestQuestion
+    from amane.db.models import ReviewSuggestionKind
+
+    questions = [SuggestQuestion(1, "ABC-123 · 甲", ("来源 javdb 写的是「甲」",))]
+    model, requests = _capture('{"rulings": [{"id": 1, "choice": "adopt", "confidence": 0.9, "reason": "r"}]}')
+    adjudicator = LLMAdjudicator(model, rate_limit=100)
+    assert isinstance(adjudicator, SuggestAsker)
+    got = await adjudicator.suggest_reviews(ReviewSuggestionKind.COSTAR, questions)
+    assert got is not None and got[1].choice == "adopt" and got[1].confidence == 0.9
+    [(system, user)] = requests
+    assert "共演" in system and "ABC-123 · 甲" in user
+
+    def boom(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise RuntimeError("down")
+
+    failing = LLMAdjudicator(FunctionModel(boom), rate_limit=100)
+    assert await failing.suggest_reviews(ReviewSuggestionKind.COSTAR, questions) is None
+    assert await failing.suggest_reviews(ReviewSuggestionKind.COSTAR, []) == {}
+
+
 def test_identity_block_lists_editions_and_same_number_candidates() -> None:
     from amane.llm.adjudicator import IdentityQuestion, build_identity_block, edition_lines, same_number_lines
 

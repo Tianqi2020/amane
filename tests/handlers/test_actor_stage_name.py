@@ -17,7 +17,7 @@ from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload
 from amane.handlers.actor_scrape import ActorScrapeHandler
-from amane.handlers.actor_stage_name import common_film_count
+from amane.handlers.actor_stage_name import StageNameUpdater, common_film_count
 from amane.handlers.models import ActorScrapePayload, ActorScrapeResult, FacetDedupResult
 from amane.handlers.protocol import TaskResult
 from amane.net.errors import SourceError
@@ -759,3 +759,16 @@ async def test_payload_name_check_false_skips_the_check(repo: Repository) -> Non
 
     assert result.success and result.result is not None
     assert (crawler.calls, result.result.name_checked) == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_profile_backs_relaxes_the_solo_film_count_only_for_non_placeholder_pages(repo: Repository) -> None:
+    """用户 12-18 #9: 单一信息源放宽开着 (``actor_single_source_min`` 在 1 与 2 之间) 时, 页面有资料项或头像 (别名不算) 就不再要求独立作品数;
+    只有名字和别名的占位页、放宽关着 (0) 时不放宽."""
+    profiled = ActorMetadata(name="甲", aliases=["乙"], birthday="1995-03-04")
+    placeholder = ActorMetadata(name="甲", aliases=["乙"])
+    with_image = ActorMetadata(name="甲", aliases=["乙"], image_urls=["https://example.invalid/a.jpg"])
+    on = StageNameUpdater(repo, _hot(single_min=1))
+    assert on.profile_backs(profiled) and on.profile_backs(with_image) and not on.profile_backs(placeholder)
+    assert not StageNameUpdater(repo, _hot(single_min=0)).profile_backs(profiled)
+    assert not StageNameUpdater(repo, _hot(single_min=2)).profile_backs(profiled)  # 2 = 默认口径, 本来就要两部

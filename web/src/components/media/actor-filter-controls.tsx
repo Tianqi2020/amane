@@ -5,11 +5,11 @@ import { useTranslation } from "react-i18next";
 import type { ActorGender, ActorOverviewFilter } from "@/client/types.gen";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { EnumToggle } from "@/components/common/enum-toggle";
-import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import {
   ACTOR_GENDERS,
   type ActorFilmless,
+  type ActorPresence,
   ACTOR_RANGE_FILTERS,
   type ActorFilterPatch,
   type ActorFilterValues,
@@ -171,6 +171,30 @@ const GENDER_I18N = {
   virtual: "browse.person.genderVirtual",
 } as const;
 
+/** 不限 (缺省) / 只显示 / 不显示 三态, 与「没有作品的演员」同一套文案. */
+function PresenceToggle({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: ActorPresence | undefined;
+  onChange: (value: ActorPresence | undefined) => void;
+}) {
+  const { t } = useTranslation("metadata");
+  return (
+    <Input.Wrapper label={label} size="sm" maw="100%">
+      <EnumToggle<"any" | ActorPresence>
+        ariaLabel={label}
+        options={["any", "only", "hide"]}
+        value={value ?? "any"}
+        onChange={(next) => onChange(next === "any" ? undefined : next)}
+        getLabel={(next) => t(`actors.presence.${next}`)}
+      />
+    </Input.Wrapper>
+  );
+}
+
 export function ActorFilterControls({ opened, filters, onChange }: ActorFilterControlsProps) {
   const { t } = useTranslation("metadata");
   const [ageInput, setAgeInput] = useState<RangeInput & { birthdays: string }>();
@@ -184,27 +208,27 @@ export function ActorFilterControls({ opened, filters, onChange }: ActorFilterCo
             <EnumToggle<ActorGender>
               multiple
               ariaLabel={t("browse.person.gender")}
-              options={ACTOR_GENDERS}
+              options={ACTOR_GENDERS.filter((gender) => gender !== "unknown")}
               value={filters.gender}
               getLabel={(gender) => t(GENDER_I18N[gender])}
               onChange={(gender) => onChange({ gender })}
             />
           </Input.Wrapper>
-          <TriStateSegment
-            label={t("actors.filterPerson")}
-            value={filters.has_person}
-            anyLabel={t("search.hasFilesAny")}
-            yesLabel={t("actors.filterHasPerson")}
-            noLabel={t("actors.filterNoPerson")}
-            onChange={(has_person) => onChange({ has_person })}
+          {/* (fork) 无信息 / 无头像 / 未知性别 / 没有作品: 同一个三态控件 (不限 / 只显示 / 不显示) */}
+          <PresenceToggle
+            label={t("actors.filterNoInfo")}
+            value={filters.no_info}
+            onChange={(no_info) => onChange({ no_info })}
           />
-          <TriStateSegment
-            label={t("actors.filterImage")}
-            value={filters.has_image}
-            anyLabel={t("search.hasFilesAny")}
-            yesLabel={t("actors.filterHasImage")}
-            noLabel={t("actors.filterNoImage")}
-            onChange={(has_image) => onChange({ has_image })}
+          <PresenceToggle
+            label={t("actors.filterNoImageTri")}
+            value={filters.no_image}
+            onChange={(no_image) => onChange({ no_image })}
+          />
+          <PresenceToggle
+            label={t("actors.filterUnknownGender")}
+            value={filters.unknown_gender}
+            onChange={(unknown_gender) => onChange({ unknown_gender })}
           />
           {/* (fork) 没有作品的演员: 不限 / 只显示 / 不显示 (默认), 控件与同面板的头像筛选一致 */}
           <Input.Wrapper label={t("actors.filterFilmless")} size="sm" maw="100%">

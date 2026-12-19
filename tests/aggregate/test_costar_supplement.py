@@ -6,7 +6,7 @@ import pytest
 
 from amane.aggregate import aggregate
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
-from amane.aggregate.rescue import CostarReason, CostarStatus, judge_costar
+from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
 from tests.aggregate.test_engine import MockCrawler
@@ -51,6 +51,15 @@ class TestPureFunctions:
         assert judge_costar(one) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
         assert judge_costar(two) == (CostarStatus.ADOPTED, None)
         assert judge_costar(amb) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
+
+    def test_single_source_is_adopted_when_the_actor_library_has_a_real_profile(self) -> None:
+        """用户 12-19: 共演只有一个站列出, 演员库里不是占位、别的来源没把她写成另一个人 -> 补进名单并记依据; 占位 / 有冲突才进待审; 官方没列不算反证."""
+        one = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",))
+        assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+        assert judge_costar(one, CostarIdentity.UNKNOWN) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+        assert judge_costar(one, CostarIdentity.SUSPECT) == (CostarStatus.PENDING, CostarReason.IDENTITY_SUSPECT)
+        amb = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",), ambiguous=True)
+        assert judge_costar(amb, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
 
     def test_dmm_and_r18dev_are_one_group_and_languages_of_a_site_are_one(self) -> None:
         sources = [("dmm", _f(A, C)), ("r18dev", _f(A, C)), ("javdb:ja", _f(A)), ("javdb:zh", _f(A, D))]

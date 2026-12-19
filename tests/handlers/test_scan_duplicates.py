@@ -11,7 +11,9 @@ from amane.db.models import LibrarySeriesKind
 from amane.handlers import RefreshHandler, RefreshPayload, ScanMode
 from amane.handlers.scan_duplicates import SCAN_ONLY_DUPLICATES_ALERT, refresh_scan_only_alerts
 from amane.handlers.scrape import set_alert_sink
+from amane.organize import duplicates as duplicates_module
 from amane.parsing import ContentType
+from amane.parsing.nfo_files import is_nfo_backup
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -24,6 +26,12 @@ if TYPE_CHECKING:
 
 NUMBER = "AIAV-001"
 UNCENSORED_NFO = "<movie><tag>无码</tag></movie>"
+
+
+@pytest.fixture(autouse=True)
+def amane_nfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """视频旁的 (非备份) NFO 当成 Amane 写的 (版本标记只读 Amane 写的 NFO)."""
+    monkeypatch.setattr(duplicates_module, "is_amane_nfo", lambda path: not is_nfo_backup(path))
 
 
 @pytest.fixture

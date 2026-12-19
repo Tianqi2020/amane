@@ -8,7 +8,16 @@ from ...aggregate.actor_merge import costar_pieces
 from ...crawlers.parsing import fold_number
 from ...utils.name_key import match_key
 from ...version import get_version
-from ..models import Actor, ActorAlias, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, SortOrder
+from ..models import (
+    Actor,
+    ActorAlias,
+    ActorIdentityRecord,
+    CostarRecord,
+    CostarStatus,
+    Metadata,
+    MetadataActor,
+    SortOrder,
+)
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
@@ -18,17 +27,25 @@ APPROVED = "approved"
 
 
 PREVIOUSLY_LISTED = "previously_listed"
-"""``reason``: 库里原来有、这次名单里没有、而来源快照列了的人 (``ScrapeHandler._add_dropped_costars``)."""
+"""``reason``: 库里原来有、这次名单里没有、而来源快照列了的人. (fork) 已停产: 库里的旧值不是证据, 名单只由网上来源决定 (``find_extra_costars`` /
+``judge_costar``); 存量行不再受保护, 下次刮削 / 共演重审时按现行规则重判 (同一人撤回, 其余按单一来源 / 多源口径)."""
 
 
 def _protected(row: CostarRecord) -> bool:
-    """用户的决定 (撤回 / 采纳, 含采纳后来源已无) 与「原来在名单里、后来被去掉」的待审行: 整组替换时保留.
+    """用户的决定 (撤回 / 采纳, 含采纳后来源已无): 整组替换时保留. (fork) 「原来在名单里、后来被去掉」的待审行不再保留: 库里的旧值不是证据."""
+    return row.status is CostarStatus.REVOKED or row.reason == APPROVED
 
-    原来在名单里的人这次被去掉后, 库里的名单已不含她, 下次刮削不会再把她算作「原来有」: 这行待审不保留就会无声消失 (R1c)."""
-    return (
-        row.status is CostarStatus.REVOKED
-        or row.reason == APPROVED
-        or (row.status is CostarStatus.PENDING and row.reason == PREVIOUSLY_LISTED)
+
+PROFILED_MIN_FILMS = 2
+"""演员库里的人在库里至少出演这么多部影片, 才算「有作品」(只出演本片的实体可能就是这次刚建的占位)."""
+
+_PROFILE_COLUMNS = ("birthday", "birthplace", "height", "bust", "waist", "hip", "cup", "overview", "tagline")
+
+
+def actor_has_profile(actor: Actor) -> bool:
+    """演员实体有资料项 (生日 / 出身 / 身高 / 三围 / 罩杯 / 简介 / 标语) 或头像: 不是只有一个名字的占位."""
+    return bool(actor.image_urls) or any(
+        getattr(actor, column, None) not in (None, "", []) for column in _PROFILE_COLUMNS
     )
 
 
@@ -36,12 +53,15 @@ def _keys(name: str) -> set[str]:
     return {key for piece in costar_pieces(name) if (key := match_key(piece))}
 
 
-def _same_person(a: str, b: str) -> bool:
-    """名字是不是同一个人的写法 (规范名与括号别名、繁简折叠): 用户决定过的行按它去重, 不因换了写法再多一行.
+def _same_person(a: str, b: str, entity_ids: Mapping[str, int] | None = None) -> bool:
+    """名字是不是同一个人 (规范名与括号别名、繁简折叠; 给了 ``entity_ids`` 时再看演员库里是不是同一个实体): 用户决定过的行按它去重, 不因换了写法再多一行.
 
     括号里的注记 (``仮名``、年龄之类, ``aggregate.actor_merge.is_alias_note``) 不算别名, 与聚合里找共演的口径一致:
-    ``ひな（仮名）`` 与 ``ゆい（仮名）`` 是两个人."""
-    return bool(_keys(a) & _keys(b))
+    ``ひな（仮名）`` 与 ``ゆい（仮名）`` 是两个人. (fork) ``entity_ids`` (名字 -> 演员 id, 展示名或唯一别名命中, ``actor_ids_by_name``):
+    两个名字命中同一个演员实体就是同一个人, 不只比写法 (一ノ瀬もも 是 百田くるみ 的别名)."""
+    if _keys(a) & _keys(b):
+        return True
+    return entity_ids is not None and a in entity_ids and b in entity_ids and entity_ids[a] == entity_ids[b]
 
 
 PROVIDER_ID_MIN_SITES = 2
@@ -74,31 +94,22 @@ class CostarRow:
 
 class CostarsRepoMixin(RepositoryMixinBase):
     async def replace_costar_records(
-        self, metadata_id: int, entries: Sequence[Mapping[str, Any]], final_names: Sequence[str] = ()
+        self, metadata_id: int, entries: Sequence[Mapping[str, Any]], entity_ids: Mapping[str, int] | None = None
     ) -> None:
-        """这部的共演处置记录整组替换 (``ScrapeHandler`` 写库之后调用): 每次刮削按当时的 raw 重算; 用户决定过的行 (撤回 / 采纳) 保留, 同名的新行不再写.
+        """这部的共演处置记录整组替换 (``ScrapeHandler`` 写库之后调用): 每次刮削按当时的 raw 重算; 用户决定过的行 (撤回 / 采纳) 保留, 同一人的新行不再写.
 
-        ``final_names`` 是这次的最终名单: 受保护的「原来在名单里、被去掉」待审行 (``previously_listed``), 她已回到名单里的就删掉 (不再待审),
-        这个人这次的新状态照常写入."""
+        (fork) 「同一人」按演员库实体 / 别名判 (``_same_person``, ``entity_ids`` 是调用方查好的名字 -> 演员 id), 不只比写法; 「库里原来有、这次被去掉」的待审行 (``previously_listed``) 不再保留或产生."""
         version = get_version()
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
-            back = [
-                r
-                for r in rows
-                if r.status is CostarStatus.PENDING
-                and r.reason == PREVIOUSLY_LISTED
-                and any(_same_person(r.name, name) for name in final_names)
-            ]
-            back_ids = {r.id for r in back}
-            kept = [r for r in rows if _protected(r) and r.id not in back_ids]
-            drop = [r.id for r in rows if (not _protected(r) or r.id in back_ids) and r.id is not None]
+            kept = [r for r in rows if _protected(r)]
+            drop = [r.id for r in rows if not _protected(r) and r.id is not None]
             if drop:
                 await session.exec(delete(CostarRecord).where(col(CostarRecord.id).in_(drop)))
             now = _utcnow()
             for entry in entries:
-                held = next((r for r in kept if _same_person(r.name, entry["name"])), None)
+                held = next((r for r in kept if _same_person(r.name, entry["name"], entity_ids)), None)
                 if held is not None:
                     if entry.get("reason") == APPROVED and held.status is not CostarStatus.REVOKED:
                         # 采纳过的行: 这次能不能补进名单 (``ADOPTED`` / ``SOURCE_GONE``) 与来源随最新一次刮削更新
@@ -324,24 +335,36 @@ class CostarsRepoMixin(RepositoryMixinBase):
 
         - ``confirmed``: 命中的演员有 ``accepted`` 的站点结果, 且那个站的作品列表里有这个番号;
         - ``suspect``: 命中的演员有判定记录, 却没有一条是 ``accepted`` (都是 suspect / foreign / held 等);
-        - ``unknown``: 演员库里没有这个人 / 没有判定记录 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
+        - ``profiled`` (fork): 命中且只命中一个演员实体, 他不是占位 (有资料项 / 头像 / 通过核对的站点结果 / 在库里至少 ``PROFILED_MIN_FILMS`` 部影片里出演), 也没有 suspect;
+          单一来源列了他又没有冲突时可以补进名单 (``rescue.judge_costar``, 用户 12-18 #9);
+        - ``unknown``: 演员库里没有这个人 / 只有名字没有资料 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
         实体 id 由调用方给 (聚合已按名字查过一次, 这里不再查); 同名多人没有 id, 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
         """
         ids = sorted({i for found in ids_by_name.values() for i in found})
         folded = fold_number(number)
         records: dict[int, list[ActorIdentityRecord]] = {}
         raws: dict[int, dict[str, Any]] = {}
+        profiled: set[int] = set()
         async with self._session() as session:
             for batch in chunks(ids):
                 for rec in (
                     await session.exec(select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(batch)))
                 ).all():
                     records.setdefault(rec.actor_id, []).append(rec)
-                for actor_id, raw in (
-                    await session.exec(select(col(Actor.id), col(Actor.raw)).where(col(Actor.id).in_(batch)))
-                ).all():
-                    if actor_id is not None:
-                        raws[actor_id] = raw or {}
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is None:
+                        continue
+                    raws[actor.id] = actor.raw or {}
+                    if actor_has_profile(actor):
+                        profiled.add(actor.id)
+                counts = (
+                    await session.exec(
+                        select(col(MetadataActor.actor_id), func.count())
+                        .where(col(MetadataActor.actor_id).in_(batch))
+                        .group_by(col(MetadataActor.actor_id))
+                    )
+                ).all()
+                profiled.update(i for i, n in counts if n >= PROFILED_MIN_FILMS)
         out: dict[str, tuple[str, frozenset[str]]] = {}
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]
@@ -352,6 +375,13 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 if folded
                 in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
             )
-            verdict = "confirmed" if sites else "suspect" if recs and not accepted else "unknown"
+            if sites:
+                verdict = "confirmed"
+            elif recs and not accepted:
+                verdict = "suspect"
+            elif len(found) == 1 and (accepted or next(iter(found)) in profiled):
+                verdict = "profiled"
+            else:
+                verdict = "unknown"
             out[name] = (verdict, sites)
         return out

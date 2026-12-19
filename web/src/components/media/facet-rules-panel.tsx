@@ -13,6 +13,7 @@ import { useDebouncedValue } from "@mantine/hooks";
 import { IconListCheck, IconSearch, IconTrash } from "@tabler/icons-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { useLocalEnumPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import { listFacetRulesOptions } from "@/client/@tanstack/react-query.gen";
 import type { FacetKind, FacetRuleResponse } from "@/client/types.gen";
@@ -25,7 +26,6 @@ import { confirm } from "@/lib/confirm";
 /** 每页条数: 规则表可能有几千条 (r18dev 导入的对照词典), 只在服务端分页取, 不一次渲染. */
 const PAGE_SIZE = 50;
 const SCOPES = ["manual", "r18dev"] as const;
-type Scope = (typeof SCOPES)[number];
 
 export interface FacetRulesPanelProps {
   kind: FacetKind;
@@ -50,7 +50,7 @@ export function FacetRulesPanel({
 }: FacetRulesPanelProps) {
   const { t } = useTranslation(["metadata", "common"]);
   const [opened, setOpened] = useState(false);
-  const [scope, setScope] = useState<Scope>("manual");
+  const [scope, setScope] = useLocalEnumPref(`facet.rules.scope.${kind}`, SCOPES, "manual"); // (fork) 刷新后还在
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(1);
   const [debouncedTerm] = useDebouncedValue(term.trim(), 250);

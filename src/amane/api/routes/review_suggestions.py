@@ -1,0 +1,79 @@
+"""(fork) 共演 / 演员资料来源待审的「大模型先判、把握高的进建议批量确认」: 出建议、看清单、一键确认整批 (``handlers/review_suggest.py``)."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query
+
+from ...aggregate.review_suggest import SuggestAsker
+from ...db.models import ReviewSuggestionKind
+from ...handlers.review_suggest import ReviewSuggestService
+from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..models.review_suggestions import (
+    ReviewSuggestionAskResponse,
+    ReviewSuggestionBatchConfirmRequest,
+    ReviewSuggestionBatchConfirmResponse,
+    ReviewSuggestionBatchList,
+    ReviewSuggestionItem,
+)
+
+router = APIRouter(prefix="/review-suggestions", tags=["review-suggestions"])
+
+ASK_LIMIT = 60
+LIST_LIMIT = 200
+
+
+def _service(repo: RepoDep, config: ConfigDep, asker: SuggestAsker | None) -> ReviewSuggestService:
+    return ReviewSuggestService(repo, asker, config.hot.facet_dedup.batch_confirm_threshold)
+
+
+@router.post("/{kind}/suggest")
+async def ask_review_suggestions(
+    kind: ReviewSuggestionKind,
+    repo: RepoDep,
+    config: ConfigDep,
+    runtime: RuntimeDep,
+    limit: Annotated[int, Query(ge=1, le=ASK_LIMIT)] = 30,
+) -> ReviewSuggestionAskResponse:
+    """让大模型对还没有有效建议的待审行出建议 (一次最多 ``limit`` 条; 把握度达到门槛的列进 ``GET /{kind}/batch``). 没配大模型时什么也不做."""
+    adjudicator = runtime.current_adjudicator()
+    asker = adjudicator if isinstance(adjudicator, SuggestAsker) else None
+    result = await _service(repo, config, asker).ask(kind, limit)
+    return ReviewSuggestionAskResponse(
+        asked=result.asked, suggested=result.suggested, failed=result.failed, unavailable=result.unavailable
+    )
+
+
+@router.get("/{kind}/batch")
+async def list_batch_suggestions(
+    kind: ReviewSuggestionKind, repo: RepoDep, config: ConfigDep
+) -> ReviewSuggestionBatchList:
+    """建议批量确认: 大模型对待审行给过结论、把握度达到门槛 (``facet_dedup.batch_confirm_threshold``) 的清单."""
+    service = _service(repo, config, None)
+    items = list(await service.suggested(kind))
+    return ReviewSuggestionBatchList(
+        threshold=config.hot.facet_dedup.batch_confirm_threshold,
+        total=sum(1 for i in items if i.applies),
+        items=[
+            ReviewSuggestionItem(
+                ref_id=i.ref_id,
+                subject=i.subject,
+                choice=i.choice,
+                confidence=i.confidence,
+                reason=i.reason,
+                applies=i.applies,
+            )
+            for i in items[:LIST_LIMIT]
+        ],
+    )
+
+
+@router.post("/{kind}/batch-confirm")
+async def batch_confirm_suggestions(
+    kind: ReviewSuggestionKind, req: ReviewSuggestionBatchConfirmRequest, repo: RepoDep, config: ConfigDep
+) -> ReviewSuggestionBatchConfirmResponse:
+    """把清单里的建议按各审核页自己的决定一次执行: 共演 ``adopt`` = 采纳、``reject`` = 撤回 (与逐条同一路径, 不改名单, 重刮才生效);
+    演员来源 ``other`` = 确认保留库里现值. 每条的依据 (理由、把握度) 记在日志与建议行里; 某条失败不影响别的."""
+    if req.ids is not None and not req.ids:
+        raise HTTPException(status_code=422, detail="ids 不能为空列表 (不给 ids 才是整批)")
+    result = await _service(repo, config, None).confirm(kind, req.ids)
+    return ReviewSuggestionBatchConfirmResponse(done=result.done, failed=result.failed)

@@ -101,9 +101,9 @@
     "resolved": "Resolved",
     "confirmReplace": "The existing file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder (NFO, images and all) goes with it. The new file will be organized. Continue?",
     "confirmKeepOld": "The new file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder goes with it. Continue?",
-    "confirmDifferentFilms": "\"{{number}}\" will be split into two entries: the file being organized is moved to the other entry (created if missing; the displayed number stays the same), and both files are scraped again, each identified by the old NFO beside it. Continue?",
+    "confirmDifferentFilms": "\"{{number}}\" will be split into two entries: the file being organized is moved to the other entry (created if missing; the displayed number stays the same), and both files are scraped again, each identified by its own file. Continue?",
     "yearLabel": "Year of this film",
-    "yearHint": "Required when the old NFO beside the held file has no year; when filled, it takes precedence and distinguishes the new entry.",
+    "yearHint": "Required when there is no Amane-written NFO beside the held file to read a year from; when filled, it takes precedence and distinguishes the new entry.",
     "yearInvalid": "The year must be empty or four digits (1900-2100); nothing was submitted",
     "scrapeQueued": "Queued {{num}} scrape tasks",
     "gone": "No longer in the library",
@@ -147,7 +147,7 @@
       "subtitle": "Subtitle",
       "version": "Version",
       "cd": "Part",
-      "nfoTitle": "NFO title",
+      "nfoTitle": "NFO title (written by Amane)",
       "year": "Year",
       "actors": "Actors",
       "studio": "Studio"
@@ -164,7 +164,7 @@
       "content_type": "Item type",
       "none": "untagged"
     },
-    "looksDifferent": "The two files look clearly different; they may be two different films with the same number"
+    "looksDifferent": "The measured durations of the two files differ a lot, so the content is clearly different; they may be two different films with the same number"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",
@@ -382,6 +382,7 @@
       "identity_suspect": "Identity check failed",
       "approved": "Adopted",
       "identity_confirmed": "Listed on an actor page",
+      "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
       "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm"
@@ -612,6 +613,19 @@
       "message": "This will undo the {{num}} changes this re-judge made and put the review rows back as they were. Rows changed again afterwards cannot be undone and are skipped. Continue?",
       "confirm": "Undo",
       "done": "Undone {{undone}}, could not undo {{failed}} (the row was changed afterwards)"
+    }
+  },
+  "reviewSuggest": {
+    "ask": "Ask the LLM first",
+    "button": "Confirm suggestions ({{total}})",
+    "unavailable": "No LLM configured, cannot make suggestions",
+    "asked": "Asked {{asked}}, {{suggested}} suggestions, {{failed}} failed requests",
+    "done": "{{done}} done, {{failed}} could not be done (left pending)",
+    "confirmTitle": "Confirm suggestions in batch",
+    "confirm": "Confirm all",
+    "confirmMessage": {
+      "costar": "Apply the {{total}} suggestions the LLM is at least {{threshold}}% sure of: adopt the ones it judged to be real co-stars and revoke the rest. Each basis is kept and every row can be undone one by one; the cast list changes at the next re-scrape.",
+      "actor_source": "Keep the library value for the {{total}} pages the LLM is at least {{threshold}}% sure belong to another person. Pages judged to be the same person are not included and are still reviewed one by one."
     }
   }
 }

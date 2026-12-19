@@ -74,12 +74,14 @@ async def test_replace_keeps_user_decisions_and_pending_listing(repo: Repository
 
 @pytest.mark.asyncio
 async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> None:
-    await repo.upsert_metadata(number="OLD-001", actors=["確認花子", "疑惑花子", "不明花子"])
+    await repo.upsert_metadata(number="OLD-001", actors=["確認花子", "疑惑花子", "不明花子", "占位花子"])
     async with repo._write_session() as session:
         actors = {a.name: a for a in (await session.exec(select(Actor))).all()}
         ok, bad, unknown = actors["確認花子"], actors["疑惑花子"], actors["不明花子"]
         assert ok.id and bad.id and unknown.id
-        ids = {"ok": ok.id, "bad": bad.id, "unknown": unknown.id}
+        blank = actors["占位花子"]
+        assert blank.id
+        ids = {"ok": ok.id, "bad": bad.id, "unknown": unknown.id, "blank": blank.id}
         ok.raw = {"avbase": {"film_numbers": ["ABC-123", "XYZ-001"]}}
         unknown.raw = {"avbase": {"film_numbers": ["XYZ-001"]}}
         session.add_all(
@@ -92,12 +94,21 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
         session.add_all([ok, unknown])
         await session.commit()
     verdicts = await repo.costar_identity_check(
-        {"確認花子": {ids["ok"]}, "疑惑花子": {ids["bad"]}, "不明花子": {ids["unknown"]}, "没有此人": set()}, "abc-123"
+        {
+            "確認花子": {ids["ok"]},
+            "疑惑花子": {ids["bad"]},
+            "不明花子": {ids["unknown"]},
+            "占位花子": {ids["blank"]},
+            "没有此人": set(),
+        },
+        "abc-123",
     )
     assert verdicts == {
         "確認花子": ("confirmed", frozenset({"avbase"})),
         "疑惑花子": ("suspect", frozenset()),
-        "不明花子": ("unknown", frozenset()),
+        # (fork, 用户 12-19) 演员库里有他、不是占位 (有通过的站点身份记录、库里出演 2 部以上或有资料 / 头像), 作品对不上也不当反证: profiled
+        "不明花子": ("profiled", frozenset()),
+        "占位花子": ("unknown", frozenset()),  # 占位 (没有资料、头像、站点记录, 库里只有这部): 仍是 unknown
         "没有此人": ("unknown", frozenset()),
     }
     _ = ActorGender  # 保持导入 (性别口径见聚合测试)

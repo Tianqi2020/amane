@@ -1,0 +1,165 @@
+"""共演待审 / 演员资料来源待审的「大模型先判、把握高的进建议批量确认」 (用户 12-18 #4)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.aggregate.review_suggest import (
+    SuggestQuestion,
+    SuggestRuling,
+    build_user_prompt,
+    parse_rulings,
+    system_prompt,
+)
+from amane.db.models import (
+    ActorFieldReviewKind,
+    ActorFieldReviewStatus,
+    CostarStatus,
+    ReviewSuggestionKind,
+)
+from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
+from amane.db.repos.review_suggestions import SuggestionDraft
+from amane.handlers.review_suggest import ReviewSuggestService
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+COSTAR = ReviewSuggestionKind.COSTAR
+SOURCE = ReviewSuggestionKind.ACTOR_SOURCE
+QS = [SuggestQuestion(1, "a", ("x",)), SuggestQuestion(2, "b", ())]
+
+
+def test_parse_rulings_accepts_only_the_two_choices_of_the_kind() -> None:
+    text = (
+        '<think>x</think>{"rulings": [{"id": 1, "choice": "adopt", "confidence": 0.9, "reason": "r"},'
+        '{"id": 2, "choice": "same", "confidence": 0.9, "reason": "不是共演的结论"},'
+        '{"id": 9, "choice": "reject", "confidence": 1, "reason": "题号不存在"}]}'
+    )
+    got = parse_rulings(text, COSTAR, QS)
+    assert got is not None and set(got) == {1, 2}
+    assert got[1].choice == "adopt" and got[1].confidence == 0.9
+    assert got[2].choice is None and got[2].confidence == 0  # 结论不在这一类的两个里: 按无法判断
+    assert parse_rulings("not json", COSTAR, QS) is None and parse_rulings(None, COSTAR, QS) is None
+
+
+def test_prompts_treat_facts_as_data_and_never_offer_the_old_nfo() -> None:
+    assert "adopt" in system_prompt(COSTAR) and "same" in system_prompt(SOURCE)
+    assert "旧 NFO 不是可靠来源" in system_prompt(COSTAR)
+    assert "NFO" not in build_user_prompt(COSTAR, [SuggestQuestion(1, "ABC-1 · 甲", ("来源 javdb 写的是「甲」",))])
+
+
+class FakeAsker:
+    def __init__(self, choice: str | None, confidence: float, *, fail: bool = False) -> None:
+        self.choice, self.confidence, self.fail = choice, confidence, fail
+        self.calls: list[Sequence[SuggestQuestion]] = []
+
+    async def suggest_reviews(
+        self, kind: ReviewSuggestionKind, questions: Sequence[SuggestQuestion]
+    ) -> dict[int, SuggestRuling] | None:
+        self.calls.append(questions)
+        if self.fail:
+            return None
+        return {
+            q.id: SuggestRuling(id=q.id, choice=self.choice, confidence=self.confidence, reason="依据")
+            for q in questions
+        }
+
+
+def _costar(name: str) -> dict:
+    return {
+        "name": name,
+        "status": "pending",
+        "reason": "single_source",
+        "sources": ["javdb"],
+        "groups": ["javdb"],
+        "written": {"javdb": name},
+    }
+
+
+async def _pending_costars(repo: Repository, number: str, names: list[str]) -> int:
+    meta = await repo.upsert_metadata(number=number, title="t", actors=["主演"])
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_costar(n) for n in names])
+    return meta.id
+
+
+@pytest.mark.asyncio
+async def test_costar_suggest_then_batch_confirm_adopts_or_revokes(repo: Repository) -> None:
+    meta_id = await _pending_costars(repo, "RS-001", ["甲", "乙"])
+    service = ReviewSuggestService(repo, FakeAsker("adopt", 0.9), 0.8)
+    asked = await service.ask(COSTAR, 10)
+    assert (asked.asked, asked.suggested, asked.failed) == (2, 2, 0)
+    items = await service.suggested(COSTAR)
+    assert {i.subject.split(" · ")[1] for i in items} == {"甲", "乙"} and all(i.applies for i in items)
+
+    done = await service.confirm(COSTAR, [items[0].ref_id])  # 只确认选中的一条
+    assert done.done == [items[0].ref_id] and done.failed == {}
+    rows = {r.name: r.status for r in await repo.list_costar_records(meta_id)}
+    assert sorted(rows.values(), key=str) == sorted([CostarStatus.ADOPTED, CostarStatus.PENDING], key=str)
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_and_stale_suggestions_are_not_listed(repo: Repository) -> None:
+    meta_id = await _pending_costars(repo, "RS-002", ["甲"])
+    assert await ReviewSuggestService(repo, FakeAsker("adopt", 0.5), 0.8).ask(COSTAR, 10)
+    service = ReviewSuggestService(repo, None, 0.8)
+    assert await service.suggested(COSTAR) == []  # 把握度低于门槛
+    again = await ReviewSuggestService(repo, FakeAsker("reject", 0.95), 0.8).ask(COSTAR, 10)
+    assert again.asked == 0  # 已有有效建议 (哪怕把握低) 不重复问
+    await repo.put_review_suggestions(COSTAR, [SuggestionDraft(meta_id, "甲", "reject", 0.95, "依据")])
+    assert len(await service.suggested(COSTAR)) == 1
+    await repo.replace_costar_records(meta_id, [_costar("甲")])  # 待审行被重算: 之前的建议作废
+    assert await service.suggested(COSTAR) == []
+
+
+@pytest.mark.asyncio
+async def test_ask_skips_rows_that_already_have_a_fresh_suggestion_and_reports_failures(repo: Repository) -> None:
+    await _pending_costars(repo, "RS-003", ["甲"])
+    first = FakeAsker("adopt", 0.9)
+    await ReviewSuggestService(repo, first, 0.8).ask(COSTAR, 10)
+    second = FakeAsker("adopt", 0.9)
+    again = await ReviewSuggestService(repo, second, 0.8).ask(COSTAR, 10)
+    assert again.asked == 0 and second.calls == []
+    await _pending_costars(repo, "RS-004", ["乙"])
+    failed = await ReviewSuggestService(repo, FakeAsker(None, 0, fail=True), 0.8).ask(COSTAR, 10)
+    assert (failed.asked, failed.failed, failed.suggested) == (1, 1, 0)
+    unavailable = await ReviewSuggestService(repo, None, 0.8).ask(COSTAR, 10)
+    assert unavailable.unavailable
+
+
+async def _unverified_source(repo: Repository, name: str) -> int:
+    await repo.upsert_metadata(f"RS-{name}", actors=[name])
+    [actor] = await repo.get_actors_by_names([name])
+    assert actor.id is not None
+    await repo.replace_actor_field_reviews(
+        actor.id,
+        [
+            ActorFieldReviewDraft(
+                "source:minnano", ActorFieldReviewKind.UNVERIFIED, {"x": ["minnano"]}, None, "没有作品证据"
+            )
+        ],
+    )
+    return actor.id
+
+
+@pytest.mark.asyncio
+async def test_actor_source_only_other_is_executed_by_the_batch(repo: Repository) -> None:
+    other_id = await _unverified_source(repo, "甲")
+    await ReviewSuggestService(repo, FakeAsker("other", 0.9), 0.8).ask(SOURCE, 10)
+    service = ReviewSuggestService(repo, None, 0.8)
+    [item] = await service.suggested(SOURCE)
+    assert item.choice == "other" and item.applies
+    assert (await service.confirm(SOURCE, None)).done == [item.ref_id]
+    [row] = await repo.list_actor_field_reviews(actor_id=other_id)
+    assert row.status is ActorFieldReviewStatus.RESOLVED
+
+    same_id = await _unverified_source(repo, "乙")
+    await ReviewSuggestService(repo, FakeAsker("same", 0.95), 0.8).ask(SOURCE, 10)
+    [only_same] = await service.suggested(SOURCE)
+    assert only_same.choice == "same" and not only_same.applies  # 「是同一人」没有批量动作, 仍逐条看
+    assert (await service.confirm(SOURCE, None)).done == []
+    [row] = await repo.list_actor_field_reviews(actor_id=same_id)
+    assert row.status is ActorFieldReviewStatus.PENDING
