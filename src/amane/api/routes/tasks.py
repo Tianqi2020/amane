@@ -315,7 +315,7 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
 async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)], repo: RepoDep) -> RetranslateResponse:
     """简介仍含假名 (译文失败留日文) 的影片只重译 (``parts=[translation]``): 复用各站快照, 不请求来源站, 只对没缓存的重新翻译.
 
-    失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.
+    失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则不读旧 NFO (只重译, 用不着).
     """
     files = await repo.list_untranslated_plot_files(library_id=req.library_id, metadata_ids=req.metadata_ids)  # (fork)
     numbers = list(dict.fromkeys(f.number for f in files))
@@ -333,7 +333,7 @@ async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)]
             content_type=f.content_type,
             media_file_id=f.media_id,
             use_cache={CacheKind.metadata, CacheKind.trans},
-            legacy_nfo=queued_legacy.get(f.media_id, True),
+            legacy_nfo=queued_legacy.get(f.media_id, False),
             no_organize=True,
             parts={ScrapePart.translation},  # (fork) 只重译: 复用各站快照, 不为它请求来源站、不重做图片
         )

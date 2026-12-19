@@ -959,7 +959,7 @@ class TestRetranslate:
         assert real.json()["submitted"] == 1
         [task] = await repo.list_tasks()
         assert task.payload["number"] == "RT-1"
-        assert task.payload["legacy_nfo"] is True
+        assert not task.payload.get("legacy_nfo")  # 只重译, 用不着读旧 NFO
         assert sorted(task.payload["use_cache"]) == ["metadata", "trans"]
 
         # 再提交一次: 覆盖既有排队任务, 沿用其 legacy_nfo.

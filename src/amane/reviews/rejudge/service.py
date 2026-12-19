@@ -191,14 +191,12 @@ async def rescrape_payload_for(repo: Repository, metadata_id: int, only_sites: S
     if meta is None:
         return None
     files = [m for m in await repo.get_media_by_metadata_id(metadata_id) if m.id is not None]
-    legacy = bool(files) and "local_nfo" in (meta.raw or {})
     content_type: ContentType = meta.content_type
     return ScrapePayload(
         number=meta.number,
         content_type=content_type,
         media_file_id=files[0].id if files else None,
         use_cache={CacheKind.metadata, CacheKind.trans},
-        legacy_nfo=legacy,
         variant="" if files else meta.variant,
         no_organize=True,
         parts={ScrapePart.metadata}

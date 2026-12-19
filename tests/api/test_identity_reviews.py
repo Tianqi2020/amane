@@ -283,7 +283,7 @@ async def test_choice_queues_one_cache_rescrape_that_does_not_organize(
     assert len(tasks) == queued
     assert not await repo.list_tasks(task_types=[TaskType.ORGANIZE])
     for task in tasks:
-        assert task.payload["legacy_nfo"] is True and set(task.payload["use_cache"]) >= {"metadata"}
+        assert not task.payload.get("legacy_nfo") and set(task.payload["use_cache"]) >= {"metadata"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -430,7 +430,7 @@ async def test_rejudge_reopens_confirmed_review_and_records_it(
     [task_id] = body["rescrape_task_ids"]
     task = await repo.get_task(task_id)
     assert task is not None and task.type is TaskType.SCRAPE
-    assert task.payload["legacy_nfo"] is True and task.payload["no_organize"] is True
+    assert not task.payload.get("legacy_nfo") and task.payload["no_organize"] is True
     assert task.payload["media_file_id"] == media_id
     current = await store.rows(JUDGMENTS, {"number": NUMBER})
     assert (current[0]["decided_by"], current[0]["witness_decision"], current[0]["review_id"]) == (

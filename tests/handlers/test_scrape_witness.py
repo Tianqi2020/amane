@@ -28,7 +28,7 @@ NFO = f"""<?xml version="1.0" encoding="UTF-8"?>
 
 
 def _hot(*, auto_nfo: bool = False) -> HotSettings:
-    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=auto_nfo, order_fields=[]))
+    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=auto_nfo))
     hot.scraping.content_routes[ContentType.CENSORED] = list(SITES)
     return hot
 

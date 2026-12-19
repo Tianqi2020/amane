@@ -1,119 +1,31 @@
-"""审核页的「重试」: 不重刮, 直接把待审条目再交给大模型判定一次.
+"""审核页的「重试」: 不重新请求来源站, 把待审条目按现行规则重新核对一次.
 
-字段冲突用判定记录里存的 NFO 值 / 网上值 / 各站原值重建 ``FieldComparison``, 一部片一次请求, 结果交给
-``apply_import`` 按刮削时同一套规则定状态 (把握度不低于门槛才采用, 否则仍待审); 取值与状态在同一个写事务里落库
-(``Repository.settle_nfo_review``). 身份审核不问大模型 (旧 NFO 不是可信来源, 不再有「旧 NFO 对网上」的身份问题): 对该文件提交不读旧 NFO 的
-缓存重刮, 由刮削路径按站与站之间的核对和文件片长重新得出结论.
-
-请求失败 (冷却、找不到命令、接口报错) 与「大模型没把握」要分开: 失败时不改任何记录, 计入失败.
-只处理仍待审的条目; 人工处理过的与已被重刮替换的不动. 同一条目已在重试中时不重复提交.
-采用了新取值或清除了身份待审后, 所在库开启自动整理的, 为受影响的文件入队整理以重写 NFO (按文件去重).
+(fork, 2026-12-19) 旧 NFO 不是可信来源 (用户 12-15 / 12-19): 字段审核里「旧 NFO 与网上不一致」的待审行不再有大模型 / 规则可判, 也不再产生新的;
+这类旧行的重试 = 提交一次不联网的缓存重刮 (只重算文本字段与图片, 复用各站快照与译文缓存): 取值按网上来源重新算 (旧 NFO 只在网上完全没有值时兜底),
+写库时旧判定行按新规则结案 (``replace_nfo_reviews``). 聚合规则转人工的待审行 (发售日单一来源、版次待定、男演员待审) 不是旧 NFO 判的, 不在这里重试, 记为跳过.
+身份审核同理: 旧 NFO 不是可信来源, 重试 = 对该文件提交不读旧 NFO 的缓存重刮, 由刮削路径按站与站之间的核对和文件片长重新得出结论.
 
 约定 (接口见 ``api/routes/nfo_reviews.py``):
-- 裁决器取自当前 worker 的刮削处理器 (``AppRuntime.current_adjudicator``), 每个单元开始前重取, 变为不可用即停止剩余单元;
-- 选定的网上值 / 合并值落库前按刮削同一条路径翻译 (``AppRuntime.translate_value``, 只翻 ``llm.translate_fields`` 里的字段),
-  翻译器不可用或没拿到译文记失败, 不落库;
-- 字段落库是一个写事务 (``settle_nfo_review``): 确认仍待审 -> 写值 (用户锁着的字段不写; 其余绕过字段锁, 锁定状态不变) -> ``field_sources`` 只改该键 -> 记录状态;
-- 身份审核存的比对完整 (``context`` 标记的项带上其余身份字段) 才直接重问, 否则 (老记录) 转重刮, 结果标 rescrape;
-- 单元 (一部片的字段冲突 / 一条身份审核) 不超过 1 个同步执行, 更多放后台协程, 进度按条目计数, 可取消.
+- 只处理仍待审的条目; 人工处理过的与已被重刮替换的不动. 同一条目已在重试中时不重复提交;
+- 单元 (一部片的字段待审 / 一条身份审核) 不超过 1 个同步执行, 更多放后台协程, 进度按条目计数, 可取消.
 """
 
 import asyncio
-import dataclasses
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from functools import partial
-from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..aggregate.actor_merge import live_official_lists
-from ..aggregate.models import AggregatedMetadata
-from ..aggregate.reconcile import (
-    NFO_NEVER_FIELDS,
-    RELEASE_GAP_REVIEW_NOTE,
-    FieldComparison,
-    FieldValue,
-    OrderRule,
-    Verdict,
-    majority_site,
-    release_gap_note,
-    rule_by_order,
-    values_agree,
-)
-from ..aggregate.rescue import evidence_raw, written_raw
-from ..aggregate.stale import current_sources
-from ..crawlers.models import FileDuration
 from ..db.models import (
-    LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
     IdentityReview,
     NfoFieldReview,
-    NfoReviewChoice,
-    NfoReviewStatus,
     TaskGroupKind,
 )
-from ..enums import (
-    Language,
-    MetadataField,
-    NfoRetryItemKind,
-    NfoRetryOutcome,
-    is_quota_failure_reason,
-    swap_quota_failure_reason,
-)
-from ..llm.adjudicator import (
-    AUTO_RULE_PREFIX,
-    CheckedAdjudicator,
-    Choice,
-    ConflictAdjudicator,
-    Ruling,
-    failure_reason,
-)
-from ..llm.protocol import Translator
-from ..llm.rulings import ruling_scope
+from ..db.repository import Repository
+from ..enums import NfoRetryItemKind, NfoRetryOutcome
 from ..parsing import ContentType
-from ..parsing.generated_tags import NfoTagRules
-from .actor_final import (
-    adopted_in_list,
-    clear_tidy_evidence,
-    merge_tidy,
-    record_adopted,
-    record_adopted_male,
-    record_online_only,
-    record_screen_evidence,
-    record_tidy_evidence,
-)
-from .actor_online import OnlineOnly, apply_online_only, online_only_decision
-from .conflict_rules import (
-    ActorTidy,
-    LegacyActorScreen,
-    RuleContext,
-    adopted_extras,
-    apply_conflict_rules,
-    apply_fallback_rules,
-    genders_from_raw,
-    load_actor_identity,
-    male_actor_names,
-    pending_ruling,
-    screen_legacy_actors,
-    tidy_actor_decision,
-)
-from .genre_canon import DEFAULT_TAG_TARGET
-from .legacy_nfo import (
-    NFO_SOURCE,
-    apply_import,
-    chosen_value,
-    clean_chosen_tags,
-    import_untouched,
-    metadata_update,
-    site_evidence,
-)
-from .models import CacheKind, OrganizePayload, ScrapePart, ScrapePayload
-from .untouched_context import build_untouched_context, user_locked
-
-if TYPE_CHECKING:
-    from ..db.models import MediaFile, Metadata
-    from ..db.repository import Repository
+from .models import CacheKind, ScrapePart, ScrapePayload
 
 logger = structlog.get_logger()
 
@@ -182,7 +94,7 @@ class _Sink:
 class _Unit:
     kind: NfoRetryItemKind
     ids: list[int]
-    run: Callable[[ConflictAdjudicator | None, list[RetryItemResult]], Awaitable[list[RetryItemResult]]]
+    run: Callable[[list[RetryItemResult]], Awaitable[list[RetryItemResult]]]
     done: list[RetryItemResult] = field(default_factory=list)
     """已经落库 (或已有定论) 的条目; 取消时据此区分「已做完」与「没做」."""
 
@@ -194,362 +106,22 @@ class _Unit:
         return [*self.done, *(RetryItemResult(self.kind, i, outcome) for i in self.ids if i not in finished)]
 
 
-def release_gap_comparison(
-    review: NfoFieldReview, file: FileDuration | None, online_runtime: int | None
-) -> FieldComparison | None:
-    """「只因旧 NFO 与网上日期相差一年以上才转人工」的发行日期待审行, 按现行规则 (``compare_release``) 重建成规则定值的比对:
-    有文件片长与网上片长可比就不转人工 (说明见 ``release_gap_note``), 否则仍转人工. 不是这类行返回 ``None``."""
-    if (
-        review.field is not MetadataField.RELEASE
-        or RELEASE_GAP_REVIEW_NOTE not in review.reason
-        or review.nfo_value is None
-        or review.online_value is None
-    ):
-        return None
-    base = review.reason.removeprefix(RULE_REASON_PREFIX).split(";")[0].strip()
-    note = release_gap_note(file, online_runtime)
-    return FieldComparison(
-        field=review.field,
-        verdict=Verdict.RULED,
-        nfo=review.nfo_value,
-        online=review.online_value,
-        evidence=site_evidence(review.evidence),
-        decided=review.online_value,
-        rule=f"{base}; {note}" if note else base,
-        needs_review=note is None,
-    )
-
-
-def comparison_from_review(review: NfoFieldReview) -> FieldComparison:
-    """用存下的两边取值与各站原值重建刮削时交给大模型的冲突比对."""
-    return FieldComparison(
-        field=review.field,
-        verdict=Verdict.CONFLICT,
-        nfo=review.nfo_value,
-        online=review.online_value,
-        evidence=site_evidence(review.evidence),
-    )
-
-
-def _online_source(review: NfoFieldReview, raw: Mapping[str, Any], order: OrderRule | None = None) -> str | None:
-    """选网上值时记的来源站点: 原值与网上值相同的站点里排位最靠前的 (没有来源顺序时取证据里第一个);
-    没有证据时取提供过数据的第一个站点."""
-    evidence = site_evidence(review.evidence)
-    same = [site for site, value in evidence.items() if value == review.online_value]
-    if same:
-        return min(same, key=order.online_rank) if order is not None else same[0]
-    for site in evidence:
-        return site
-    return next((site for site in raw if site != NFO_SOURCE), None)
-
-
-@dataclass
-class RulePass:
-    """``plan_rule_pass`` 的结果: 旧 NFO 字段冲突在「问大模型之前」的全部判定 (不写库)."""
-
-    meta: Metadata
-    raw: Mapping[str, Any]
-    order: OrderRule | None
-    ctx: RuleContext
-    usable: list[NfoFieldReview]
-    """真要判的行 (去掉了缺值的、用户锁着的、值已被用户改过的)."""
-    unusable: list[NfoFieldReview]
-    user_held: list[NfoFieldReview]
-    touched: list[NfoFieldReview]
-    comparisons: list[FieldComparison]
-    rule_rulings: dict[MetadataField, Ruling]
-    asked: list[FieldComparison]
-    """规则定不下、要问大模型的字段."""
-    ruled_fields: set[MetadataField]
-    screens: dict[MetadataField, LegacyActorScreen]
-    male_removed: dict[MetadataField, list[str]]
-    adopted: Any
-    written_lists: dict[str, list[str]]
-    official_lists: Any
-    online_only: dict[MetadataField, OnlineOnly] = field(default_factory=dict)
-    """(fork) 演员按网上名单定的字段 (``actor_online.online_only_decision``)."""
-
-
-async def _file_duration(repo: Repository, meta: Metadata, percent: float, minutes: float) -> FileDuration | None:
-    """这部片文件的实际总时长 (一份副本多段相加) 与片长核对容差; 没有文件或时长读不出来返回 ``None``."""
-    assert meta.id is not None
-    for media in await repo.get_media_by_metadata_id(meta.id):
-        if media.id is None:
-            continue
-        seconds = await repo.copy_duration(media.id)
-        if seconds:
-            return FileDuration(seconds, percent, minutes)
-    return None
-
-
-async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽出, 重试与重审共用
-    repo: Repository,
-    meta: Metadata,
-    reviews: Sequence[NfoFieldReview],
-    *,
-    order: OrderRule | None,
-    tag_rules: Sequence[NfoTagRules],
-    tag_target: Language,
-    translator: Translator | None,
-    duration_percent: float = 10.0,
-    duration_minutes: float = 5.0,
-) -> RulePass:
-    """规则层判定 (不写库、不问大模型): 过滤用户锁着 / 改过的字段, 按来源顺序、别名归一、旧 NFO 演员筛选与冲突规则定值.
-
-    ``reviews`` 是同一部片的待审字段行 (调用方已保证 ``meta`` 存在). 返回里 ``asked`` 非空表示还有字段要问大模型.
-    """
-    assert meta.id is not None
-    metadata_id = meta.id
-    # (fork) 系列不取旧 NFO (``NFO_NEVER_FIELDS``): 这类待审行不再按旧 NFO 的值重定, 当作值不全留着
-    usable = [
-        r for r in reviews if r.nfo_value is not None and r.online_value is not None and r.field not in NFO_NEVER_FIELDS
-    ]
-    unusable = [r for r in reviews if r not in usable]
-    # 用户锁着的字段 (界面设锁 / 手改 / 人工判定; 不论在不在 order_fields 里): 不改值也不解锁, 留待人工.
-    all_rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, limit=1000)
-    mine = user_locked(meta, [row.review for row in all_rows])
-    user_held = [r for r in usable if str(r.field) in mine]
-    usable = [r for r in usable if str(r.field) not in mine]
-    # 兜底站没被采用的字段不当证据 (借性别也一样).
-    raw: Mapping[str, Any] = evidence_raw(
-        current_sources(meta.raw), meta.field_sources or {}, final_actors=meta.actors or []
-    )
-    touched: list[NfoFieldReview] = []
-    # 与刮削同口径: order_fields 里的字段按该片类型当前来源顺序定值 (规则行), 不再问大模型.
-    if order is not None and usable:
-        # 值或来源已不是导入写下的样子 (用户手改过): 不按规则重定也不解锁, 留待人工.
-        uctx = await build_untouched_context(repo, meta, usable, tag_rules, tag_target, translator)
-        touched = [r for r in usable if r.field in order.fields and not import_untouched(meta, r, uctx)]
-        touched_ids = {id(r) for r in touched}
-        usable = [r for r in usable if id(r) not in touched_ids]
-    ctx = RuleContext(
-        repo.actor_ids_by_name,
-        repo.get_actor_genders,
-        genders_from_raw(raw),
-        actor_identity=partial(load_actor_identity, repo),
-        actor_key_ids=repo.actor_ids_by_match_key,
-        actor_males=repo.actor_male_names,
-        actor_links=repo.actor_strong_links,
-    )
-    plan = RulePass(
-        meta=meta,
-        raw=raw,
-        order=order,
-        ctx=ctx,
-        usable=usable,
-        unusable=unusable,
-        user_held=user_held,
-        touched=touched,
-        comparisons=[],
-        rule_rulings={},
-        asked=[],
-        ruled_fields=set(),
-        screens={},
-        male_removed={},
-        adopted=None,
-        written_lists={},
-        official_lists=None,
-    )
-    if not usable:
-        return plan
-    gap_file = (
-        await _file_duration(repo, meta, duration_percent, duration_minutes)
-        if any(RELEASE_GAP_REVIEW_NOTE in r.reason and r.field is MetadataField.RELEASE for r in usable)
-        else None
-    )
-    comparisons = [
-        gap
-        if (gap := release_gap_comparison(r, gap_file, meta.runtime)) is not None
-        else rule_by_order(comparison_from_review(r), order, _online_source(r, raw, order))
-        if order is not None and r.field in order.fields
-        else comparison_from_review(r)
-        for r in usable
-    ]
-    plan.ruled_fields = {c.field for c in comparisons if c.verdict is Verdict.RULED}
-    # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
-    written = written_raw(current_sources(meta.raw))
-    plan.written_lists = {
-        key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
-        for key, snap in written.items()
-    }
-    plan.official_lists = live_official_lists(written)
-    # 用户在共演待审里采纳过的人: 筛选不转待审 / 不去掉, 收口不去重, 取值之后补进名单 (与刮削同一套).
-    plan.adopted = await repo.approved_costar_names(metadata_id)
-    # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
-    screened: dict[MetadataField, Ruling] = {}
-    for i, (r, comparison) in enumerate(zip(usable, comparisons, strict=True)):
-        if r.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
-            continue
-        if not (isinstance(r.nfo_value, list) and isinstance(r.online_value, list)):
-            continue
-        site_lists = {
-            key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
-            for key, snap in raw.items()
-            if key != NFO_SOURCE and isinstance(snap, dict)
-        }
-        # 只收女演员: 有男性证据的先去掉 (判定行存的仍是完整名单).
-        males = await male_actor_names(r.nfo_value, ctx)
-        nfo_names = [n for n in r.nfo_value if n not in males]
-        plan.male_removed[r.field] = males
-        if males:
-            comparison = dataclasses.replace(comparison, nfo=nfo_names)
-            comparisons[i] = comparison
-            if values_agree(MetadataField.ACTORS, nfo_names, r.online_value):
-                screened[r.field] = Ruling(
-                    choice=Choice.ONLINE,
-                    confidence=1.0,
-                    rule=True,
-                    reason=f"{AUTO_RULE_PREFIX} 旧 NFO 的男演员 {'、'.join(males)} 不收",
-                )
-                continue
-        screen = await screen_legacy_actors(
-            nfo_names,
-            r.online_value,
-            site_lists,
-            ctx,
-            written_lists=plan.written_lists,
-            adopted=plan.adopted,
-            official_lists=plan.official_lists,
-        )
-        if males:
-            screen = dataclasses.replace(screen, original=list(r.nfo_value))
-        plan.screens[r.field] = screen
-        # (fork) 演员只看网上来源: 网上有名单就按网上定 (与刮削同一个函数), 旧 NFO 独有的人已由筛选去掉并留记录.
-        decision = await online_only_decision(
-            comparison,
-            ctx,
-            site_lists,
-            written_lists=plan.written_lists,
-            dropped=list(screen.unsupported) if screen.dropped else (),
-            snapshots=written,
-        )
-        if decision is not None:
-            comparisons[i] = apply_online_only(
-                dataclasses.replace(comparison, nfo=screen.kept) if screen.dropped else comparison, decision
-            )
-            screened[r.field] = decision.ruling
-            plan.online_only[r.field] = decision
-            continue
-        if screen.pending:
-            screened[r.field] = pending_ruling(screen)
-        elif screen.dropped:
-            comparisons[i] = dataclasses.replace(comparison, nfo=screen.kept)
-            if screen.covered or values_agree(MetadataField.ACTORS, screen.kept, r.online_value):
-                screened[r.field] = Ruling(
-                    choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
-                )
-    rule_rulings, asked = await apply_conflict_rules(
-        [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in screened], ctx
-    )
-    plan.rule_rulings = {**rule_rulings, **screened}
-    plan.asked = list(asked)
-    plan.comparisons = comparisons
-    return plan
-
-
-@dataclass
-class RuleOutcome:
-    """``finish_rule_pass`` 的结果: 规则与大模型答复合起来的最终判定 (仍不写库)."""
-
-    reviews: list[NfoFieldReview]
-    comparisons: list[FieldComparison]
-    decided: list[Any]
-    """与 ``reviews`` 一一对应的 ``apply_import`` 结果行."""
-    failed: list[NfoFieldReview]
-    tidies: dict[MetadataField, ActorTidy]
-    screens: dict[MetadataField, LegacyActorScreen]
-
-
-async def finish_rule_pass(  # (fork)
-    plan: RulePass,
-    asked_rulings: Mapping[MetadataField, Ruling],
-    *,
-    min_confidence: float,
-) -> RuleOutcome:
-    """把规则层结果与 (可能为空的) 大模型答复合成最终判定: 兜底规则 -> 演员名单收口 -> ``apply_import``. 不写库,
-    疑似重复的旧 NFO 演员只留在 ``tidies[...].suspects`` / 裁决证据里 (旧 NFO 不是可靠来源, 不记共演待审)."""
-    ctx, raw = plan.ctx, plan.raw
-    usable, comparisons = list(plan.usable), list(plan.comparisons)
-    screens = dict(plan.screens)
-    rulings = {
-        **plan.rule_rulings,
-        **await apply_fallback_rules(plan.asked, dict(asked_rulings), ctx, min_confidence=min_confidence),
-    }
-    # 最终名单收口 (与刮削同一套): 女演员、同一人去重、并进来的人过「写过」筛选; 用户采纳过的共演直接并进名单.
-    tidies: dict[MetadataField, ActorTidy] = {}
-    for i, comparison in enumerate(comparisons):
-        if comparison.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
-            continue
-        tidy = await tidy_actor_decision(
-            comparison,
-            rulings.get(MetadataField.ACTORS),
-            ctx,
-            {
-                key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
-                for key, snap in raw.items()
-                if key != NFO_SOURCE and isinstance(snap, dict)
-            },
-            min_confidence=min_confidence,
-            written_lists=plan.written_lists,
-            adopted=plan.adopted,
-            official_lists=plan.official_lists,
-        )
-        if tidy.ruling is not None:
-            rulings[MetadataField.ACTORS] = tidy.ruling
-        if tidy.screen is not None and not (screens.get(comparison.field) or LegacyActorScreen([])).unsupported:
-            screens[comparison.field] = tidy.screen
-        tidies[comparison.field] = tidy
-        if tidy.removed and isinstance(comparison.nfo, list):
-            comparisons[i] = dataclasses.replace(comparison, nfo=[n for n in comparison.nfo if n not in tidy.removed])
-    # 失败组 (请求失败 / 答复无法解析) 的字段不动记录, 计入失败.
-    failed_fields = {f for f, r in rulings.items() if r.failed}
-    failed = [r for r in usable if r.field in failed_fields]
-    keep = [i for i, r in enumerate(usable) if r.field not in failed_fields]
-    usable = [usable[i] for i in keep]
-    comparisons = [comparisons[i] for i in keep]
-    # 与刮削同一套规则: apply_import 按把握度门槛定状态与选择, 值再按选择取.
-    outcome = apply_import(
-        AggregatedMetadata(number=plan.meta.number), comparisons, rulings, min_confidence=min_confidence
-    )
-    return RuleOutcome(
-        reviews=usable,
-        comparisons=comparisons,
-        decided=list(outcome.reviews),
-        failed=failed,
-        tidies=tidies,
-        screens=screens,
+def is_rule_review(review: NfoFieldReview) -> bool:
+    """聚合规则直接转人工的待审行 (发售日单一来源、版次待定、男演员待审): 不是旧 NFO 判的, 重试 / 重审都不碰."""
+    return review.reason.startswith(RULE_REASON_PREFIX) and any(
+        tag in review.reason for tag in ("发售日单一来源", "版次待定", "男演员待审")
     )
 
 
 class ReviewRetryService:
-    def __init__(
-        self,
-        repo: Repository,
-        get_adjudicator: Callable[[], ConflictAdjudicator | None],
-        get_min_confidence: Callable[[], float],
-        translate: Callable[[MetadataField, FieldValue, str], Awaitable[tuple[FieldValue, bool]]] | None = None,
-        *,
-        get_tag_rules: Callable[[], Sequence[NfoTagRules]] = lambda: (),
-        get_order_rule: Callable[[ContentType], OrderRule | None] = lambda content_type: None,
-        get_tag_target: Callable[[], Language] = lambda: DEFAULT_TAG_TARGET,
-        get_translator: Callable[[], Translator | None] = lambda: None,
-        concurrency: int = DEFAULT_CONCURRENCY,
-    ) -> None:
+    def __init__(self, repo: Repository, *, concurrency: int = DEFAULT_CONCURRENCY) -> None:
         self._repo = repo
-        self._translate = translate
-        self._get_tag_rules = get_tag_rules
-        self._get_order_rule = get_order_rule
-        self._get_tag_target = get_tag_target
-        self._get_translator = get_translator
-        self._get_adjudicator = get_adjudicator
-        self._get_min_confidence = get_min_confidence
         self._semaphore = asyncio.Semaphore(concurrency)
         self._busy_fields: set[int] = set()
         self._busy_identities: set[int] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._progress = RetryProgress()
         self._stopped = False
-        """批量进行中发现裁决器不可用后置位, 剩余单元不再发请求."""
 
     @property
     def progress(self) -> RetryProgress:
@@ -605,10 +177,6 @@ class ReviewRetryService:
             if want_identities:
                 identities = await self._repo.list_pending_identity_reviews(want_identities)
             not_pending = len(want_fields) - len(fields) + len(want_identities) - len(identities)
-
-        # 没有裁决器时只能重试全部由来源顺序定值的字段冲突; 要问模型的条目照旧报不可用 (身份审核的重试不问模型).
-        if self._get_adjudicator() is None and await self._needs_model(fields):
-            raise AdjudicatorUnavailable("大模型裁决未启用或不可用")
 
         # 认领与排重之间不跨 await, 并发提交同一条目只会有一方认领到.
         in_flight = 0
@@ -667,18 +235,6 @@ class ReviewRetryService:
         task.add_done_callback(lambda _: self._settle_unstarted(unstarted))
         task.add_done_callback(self._tasks.discard)
         return submission(background=True, results=[])
-
-    async def _needs_model(self, reviews: Sequence[NfoFieldReview]) -> bool:
-        """这些待审字段里有没有要问模型的 (不在该片类型 ``order_fields`` 里的)."""
-        orders: dict[int, OrderRule | None] = {}
-        for review in reviews:
-            if review.metadata_id not in orders:
-                meta = await self._repo.get_metadata(review.metadata_id)
-                orders[review.metadata_id] = self._get_order_rule(meta.content_type) if meta is not None else None
-            order = orders[review.metadata_id]
-            if order is None or review.field not in order.fields:
-                return True
-        return False
 
     async def _run_batch(self, units: Sequence[_Unit], sink: _Sink, unstarted: dict[int, _Unit]) -> None:
         # return_exceptions=True: 批量被取消时 gather 要等所有单元都收尾. 缺省 (False) 下第一个被取消的单元一结束,
@@ -749,13 +305,8 @@ class ReviewRetryService:
     async def _run_unit(self, unit: _Unit) -> list[RetryItemResult]:
         if self._stopped:
             return unit.results(NfoRetryOutcome.SKIPPED)
-        adjudicator = self._get_adjudicator()
-        if adjudicator is None and unit.kind is not NfoRetryItemKind.FIELD:
-            self._stopped = True
-            logger.warning("review retry stopped: adjudicator unavailable")
-            return unit.results(NfoRetryOutcome.SKIPPED)
         try:
-            return await unit.run(adjudicator, unit.done)
+            return await unit.run(unit.done)
         except Exception:
             logger.exception("review retry unit failed", kind=str(unit.kind), ids=unit.ids)
             return unit.results(NfoRetryOutcome.FAILED)
@@ -763,193 +314,48 @@ class ReviewRetryService:
     def _field_unit(self, metadata_id: int, reviews: list[NfoFieldReview], sink: _Sink) -> _Unit:
         ids = [r.id for r in reviews if r.id is not None]
 
-        async def run(adjudicator: ConflictAdjudicator | None, done: list[RetryItemResult]) -> list[RetryItemResult]:
-            # 手动重试是要模型再判一次: 不复用留存的答复, 新答复追加留存 (旧的保留, 标为被取代).
-            with ruling_scope(metadata_id=metadata_id, force=True):
-                return await self._retry_fields(adjudicator, metadata_id, reviews, sink, done)
+        async def run(done: list[RetryItemResult]) -> list[RetryItemResult]:
+            return await self._retry_fields(metadata_id, reviews, sink, done)
 
         return _Unit(NfoRetryItemKind.FIELD, ids, run)
 
     def _identity_unit(self, review: IdentityReview, sink: _Sink) -> _Unit:
         assert review.id is not None
 
-        async def run(adjudicator: ConflictAdjudicator | None, done: list[RetryItemResult]) -> list[RetryItemResult]:
-            with ruling_scope(media_file_id=review.media_file_id, metadata_id=review.metadata_id, force=True):
-                return [await self._retry_identity(adjudicator, review, sink, done)]
+        async def run(done: list[RetryItemResult]) -> list[RetryItemResult]:
+            return [await self._retry_identity(review, sink, done)]
 
         return _Unit(NfoRetryItemKind.IDENTITY, [review.id], run)
 
     async def _retry_fields(
-        self,
-        adjudicator: ConflictAdjudicator | None,
-        metadata_id: int,
-        reviews: list[NfoFieldReview],
-        sink: _Sink,
-        results: list[RetryItemResult],
+        self, metadata_id: int, reviews: list[NfoFieldReview], sink: _Sink, results: list[RetryItemResult]
     ) -> list[RetryItemResult]:
+        """字段待审的重试: 旧 NFO 导入留下的行 = 提交一次不联网的缓存重刮 (取值按网上重算, 写库时旧行结案); 聚合规则转人工的行不碰 (记跳过)."""
+
         def items(rows: Sequence[NfoFieldReview], outcome: NfoRetryOutcome) -> list[RetryItemResult]:
             return [RetryItemResult(NfoRetryItemKind.FIELD, r.id, outcome) for r in rows if r.id is not None]
 
         meta = await self._repo.get_metadata(metadata_id)
-        if meta is None or not any(r.nfo_value is not None and r.online_value is not None for r in reviews):
-            return items(reviews, NfoRetryOutcome.SKIPPED)
-        # 规则层判定 (不写库) 抽在 ``plan_rule_pass`` / ``finish_rule_pass``, 重试与「重审」共用.
-        plan = await plan_rule_pass(
-            self._repo,
-            meta,
-            reviews,
-            order=self._get_order_rule(meta.content_type),
-            tag_rules=self._get_tag_rules(),
-            tag_target=self._get_tag_target(),
-            translator=self._get_translator(),
-        )
-        results.extend(items(plan.unusable, NfoRetryOutcome.SKIPPED))
-        for r in [*plan.user_held, *plan.touched]:
-            # 用户锁着 / 值已被改过的字段: 不改值也不解锁, 只记理由留待人工.
-            assert r.id is not None
-            await self._repo.settle_nfo_review(
-                r.id,
-                metadata_id=metadata_id,
-                status=r.status,
-                choice=r.choice,
-                confidence=r.confidence,
-                reason=LOCKED_FIELD_NOTE,
-            )
-        results.extend(items([*plan.user_held, *plan.touched], NfoRetryOutcome.SKIPPED))
-        usable = plan.usable
-        if not usable:
+        legacy_rows = [r for r in reviews if not is_rule_review(r)]
+        results.extend(items([r for r in reviews if is_rule_review(r)], NfoRetryOutcome.SKIPPED))
+        if meta is None or not legacy_rows:
+            results.extend(items(legacy_rows, NfoRetryOutcome.SKIPPED))
             return results
-        raw, order, adopted, male_removed, ruled_fields = (
-            plan.raw,
-            plan.order,
-            plan.adopted,
-            plan.male_removed,
-            plan.ruled_fields,
-        )
-        asked_rulings: dict[MetadataField, Ruling] | None = {}
-        if plan.asked:
-            if adjudicator is None:
-                results.extend(items(usable, NfoRetryOutcome.SKIPPED))
-                return results
-            if isinstance(adjudicator, CheckedAdjudicator):
-                asked_rulings = await adjudicator.try_adjudicate(meta.number, plan.asked)
-            else:
-                asked_rulings = await adjudicator.adjudicate(meta.number, plan.asked)
-        if asked_rulings is None:
-            # 请求失败不是「没把握」: 不动记录 (自动重裁例外: 旧理由是额度失败的, 换成这次的失败原因).
-            if sink.automatic:
-                for r in usable:
-                    if r.id is not None and is_quota_failure_reason(r.reason):
-                        await self._repo.settle_nfo_review(
-                            r.id,
-                            metadata_id=metadata_id,
-                            status=r.status,
-                            choice=r.choice,
-                            confidence=r.confidence,
-                            reason=swap_quota_failure_reason(r.reason, failure_reason()),
-                        )
-            results.extend(items(usable, NfoRetryOutcome.FAILED))
-            return results
-        done = await finish_rule_pass(plan, asked_rulings, min_confidence=self._get_min_confidence())
-        screens, tidies = done.screens, done.tidies
-        # (fork) 疑似同一人的旧 NFO 演员不再记共演待审 (旧 NFO 不是可靠来源, 用户 12-16 定)
-        results.extend(items(done.failed, NfoRetryOutcome.FAILED))
-        usable, comparisons = done.reviews, done.comparisons
-        genders = genders_from_raw(raw)
-        changed_value = False
-        for review, comparison, new in zip(usable, comparisons, done.decided, strict=True):
-            assert review.id is not None
-            updates = None
-            source = None
-            final_actors: list[str] = []
-            value_changes = new.status is NfoReviewStatus.LLM and new.choice not in (None, NfoReviewChoice.NFO)
-            if value_changes:
-                assert new.choice is not None
-                assert review.nfo_value is not None and review.online_value is not None
-                nfo_side = comparison.nfo if comparison.nfo is not None else review.nfo_value
-                online_side = (
-                    comparison.online
-                    if review.field is MetadataField.ACTORS and isinstance(comparison.online, list)
-                    else review.online_value
-                )
-                value: FieldValue = chosen_value(new.choice, nfo_side, online_side, comparison.majority)
-                value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
-                if (
-                    review.field is MetadataField.ACTORS
-                    and isinstance(value, list)
-                    and isinstance(review.nfo_value, list)
-                ):
-                    # 用户采纳过的人在任何裁决下都进名单 (与刮削同一个函数).
-                    added, _ = adopted_extras(adopted, review.nfo_value, male_removed.get(review.field, []), value)
-                    value = [*value, *added]
-                    final_actors = [str(n) for n in value]
-                if self._translate is not None:
-                    # 刮削路径在写库前翻译; 重试写的是存下的原文, 同样要翻. 没翻成不落库.
-                    value, translation_failed = await self._translate(review.field, value, meta.number)
-                    if translation_failed:
-                        results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.FAILED))
-                        continue
-                updates = metadata_update(review.field, value)
-                if new.choice is NfoReviewChoice.UNION:
-                    site: str | None = NFO_SOURCE
-                elif new.choice is NfoReviewChoice.CUSTOM:
-                    site = majority_site(site_evidence(review.evidence), value) or _online_source(review, raw, order)
-                else:
-                    site = _online_source(review, raw, order)
-                source = (str(review.field), site)
-            evidence = None
-            if review.field is MetadataField.ACTORS and review.field in screens | tidies:
-                # 与刮削写同一套留痕 (同一个函数): 筛选 / 收口去掉或疑似的人、写过情况与理由.
-                new.evidence = clear_tidy_evidence(dict(review.evidence))
-                new.nfo_value = list(review.nfo_value) if isinstance(review.nfo_value, list) else new.nfo_value
-                if (screen := screens.get(review.field)) is not None:
-                    record_screen_evidence(new, screen)
-                record_online_only(new, plan.online_only.get(review.field))
-                tidy_ = merge_tidy(tidies.get(review.field, ActorTidy()), male_removed.get(review.field, []))
-                if tidy_.removed and isinstance(review.nfo_value, list):
-                    record_tidy_evidence(new, tidy_, review.nfo_value)
-                if isinstance(review.nfo_value, list) and isinstance(review.online_value, list):
-                    blocked = adopted_extras(
-                        adopted, review.nfo_value, male_removed.get(review.field, []), review.online_value
-                    )[1]
-                    record_adopted_male(new, blocked)
-                if isinstance(review.nfo_value, list) and isinstance(review.online_value, list):
-                    kept = adopted_in_list(
-                        adopted, review.nfo_value, male_removed.get(review.field, []), review.online_value, final_actors
-                    )
-                    record_adopted(new, None, kept)
-                evidence = new.evidence
-            settled = await self._repo.settle_nfo_review(
-                review.id,
-                metadata_id=metadata_id,
-                status=new.status,
-                choice=new.choice,
-                confidence=new.confidence,
-                reason=new.reason,
-                updates=updates,
-                source=source,
-                actor_genders=genders,
-                unlock=review.field in ruled_fields,
-                evidence=evidence,
-            )
-            if settled is None:
-                results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, NfoRetryOutcome.SKIPPED))
-                continue
-            changed_value = changed_value or value_changes
-            kind = NfoRetryOutcome.DECIDED if new.status is NfoReviewStatus.LLM else NfoRetryOutcome.PENDING
-            results.append(RetryItemResult(NfoRetryItemKind.FIELD, review.id, kind))
-        if changed_value:
-            await self._enqueue_organize(await self._repo.get_media_by_metadata_id(metadata_id), sink)
+        media = await self._repo.get_media_by_metadata_id(metadata_id)
+        media_id = next((m.id for m in media if m.id is not None), None)
+        task_id = await self._submit_rescrape(meta.number, meta.content_type, media_id, sink, variant=meta.variant)
+        if task_id is not None:
+            sink.rescrape.append(task_id)
         logger.info(
-            "nfo review retry fields",
+            "field review retry: rescrape without legacy nfo judgement",
             metadata_id=metadata_id,
-            asked=len(usable),
-            decided=sum(1 for r in results if r.outcome is NfoRetryOutcome.DECIDED),
+            fields=[str(r.field) for r in legacy_rows],
         )
+        results.extend(items(legacy_rows, NfoRetryOutcome.RESCRAPE))
         return results
 
     async def _retry_identity(
-        self, adjudicator: ConflictAdjudicator | None, review: IdentityReview, sink: _Sink, done: list[RetryItemResult]
+        self, review: IdentityReview, sink: _Sink, done: list[RetryItemResult]
     ) -> RetryItemResult:
         """(fork, A1) 身份审核的重试 = 按当前规则重新核对: 提交一次不联网的重刮 (用缓存重算), 由刮削路径按站与站之间的核对和文件片长重新得出结论.
 
@@ -966,26 +372,6 @@ class ReviewRetryService:
         logger.info("identity review retry: rescrape without legacy nfo", review_id=review.id, number=meta.number)
         return RetryItemResult(NfoRetryItemKind.IDENTITY, review.id, NfoRetryOutcome.RESCRAPE)
 
-    async def _enqueue_organize(self, media_files: Sequence[MediaFile], sink: _Sink) -> None:
-        """为所在库开启自动整理的文件入队整理 (重写 NFO); 按文件去重, 同库的合成一个任务."""
-        if sink.automatic:
-            return
-        by_library: dict[int, list[int]] = {}
-        for media in media_files:
-            if media.id is None or media.id in sink.organized_media:
-                continue
-            by_library.setdefault(media.library_id, []).append(media.id)
-        for library_id, media_ids in by_library.items():
-            library = await self._repo.get_library(library_id)
-            if library is None or not library.auto_organize:
-                continue
-            tasks = await self._repo.enqueue_organize(
-                OrganizePayload(library_id=library_id, media_file_ids=media_ids),
-                group_id=await self._group_for(sink),
-            )
-            sink.organized_media.update(media_ids)
-            sink.organize.extend(t.id for t, _reused in tasks if t.id is not None and t.id not in sink.organize)
-
     async def _group_for(self, sink: _Sink) -> int | None:
         """一次重试提交 = 一个 READJUDICATE 分组 (重试派生的重刮 / 整理都归它), 首次用到时才建."""
         async with sink.group_lock:
@@ -995,7 +381,7 @@ class ReviewRetryService:
             return sink.group_id
 
     async def _submit_rescrape(
-        self, number: str, content_type: ContentType, media_file_id: int, sink: _Sink
+        self, number: str, content_type: ContentType, media_file_id: int | None, sink: _Sink, *, variant: str = ""
     ) -> int | None:
         created = await self._repo.submit_scrape_tasks(
             [
@@ -1004,6 +390,7 @@ class ReviewRetryService:
                     content_type=content_type,
                     media_file_id=media_file_id,
                     use_cache={CacheKind.metadata, CacheKind.trans},
+                    variant="" if media_file_id is not None else variant,
                     no_organize=sink.automatic,  # 自动重裁的重刮刮完也不链整理; 手动重试维持原样 (PR 249)
                     parts={
                         ScrapePart.metadata,

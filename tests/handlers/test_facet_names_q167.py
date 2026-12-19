@@ -148,8 +148,8 @@ async def test_name_level_rule_is_kept_and_the_other_brands_film_goes_per_film_w
     await repo.upsert_metadata(
         "SGKI-010",
         publisher="SHIGEKI",
-        raw={"local_nfo": {"publisher": "SHIGEKI"}},
-        field_sources={"publisher": "local_nfo"},
+        raw={"javbus": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "javbus"},
         release="2020-06-01",
     )
     r18 = FakeR18([], LABELS, [video("SGKI-001", label=20), video("SGKI-010", label=21)])
@@ -180,8 +180,8 @@ async def test_existing_name_level_rule_is_kept_and_the_other_brands_film_is_mov
     await repo.upsert_metadata(
         "SGKI-010",
         publisher="SHIGEKI",
-        raw={"local_nfo": {"publisher": "SHIGEKI"}},
-        field_sources={"publisher": "local_nfo"},
+        raw={"javbus": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "javbus"},
         release="2020-06-01",
     )
     # 旧版留下的状态: 規則 SHIGEKI→縛激 (名字级, 无 by_film), 两部片都被并成了縛激.

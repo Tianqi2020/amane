@@ -197,7 +197,7 @@ async def test_readjudicate_selects_only_unadjudicated(
     task = await repo.get_task(body["task_ids"][0])
     assert task is not None and task.type is TaskType.SCRAPE
     assert task.payload["media_file_id"] == failed
-    assert task.payload["legacy_nfo"] is True
+    assert not task.payload.get("legacy_nfo")  # 旧 NFO 不再参与判定, 不必带文件重读 (2026-12-19)
     assert set(task.payload["use_cache"]) == {"metadata", "trans"}
     assert other_lib in {(await repo.get_task(i)).payload["media_file_id"] for i in body["task_ids"]}  # type: ignore[union-attr]
 

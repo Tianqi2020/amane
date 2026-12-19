@@ -337,7 +337,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "nfo_import",
             title: "nfoImport",
-            fields: ["auto_on_scrape", "llm_enabled", "order_fields"],
+            fields: ["auto_on_scrape", "llm_enabled"],
           },
           {
             section: "nfo_import",

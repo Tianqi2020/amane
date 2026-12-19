@@ -343,14 +343,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "nfo.backup_existing": (f"{_FILE_OPS}::test_nfo_backup_before_overwrite",),
     # --- 旧 NFO 导入 ---
-    "nfo_import.auto_on_scrape": (
-        f"{_LEGACY_NFO}::test_auto_on_scrape_reads_legacy_nfo_without_payload_flag",
-        f"{_LEGACY_NFO}::test_auto_on_scrape_off_does_not_read_legacy_nfo",
+    "nfo_import.auto_on_scrape": (f"{_LEGACY_NFO}::test_auto_on_scrape_reads_the_nfo_only_to_fill_what_is_missing",),
+    "nfo_import.min_confidence": (
+        "tests/aggregate/test_unmask_llm.py::test_apply_rulings_respects_threshold_and_records_method",
     ),
     "nfo_import.llm_enabled": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
     "nfo_import.provider": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
-    "nfo_import.order_fields": (f"{_SOURCE_ORDER}::test_fields_outside_order_fields_still_go_to_adjudicator",),
-    "nfo_import.min_confidence": (f"{_BEHAVIOR_NEW}::test_nfo_import_min_confidence_gates_llm_ruling",),
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
     "facet_dedup.auto_merge": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),

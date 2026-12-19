@@ -248,7 +248,7 @@ async def test_first_layer_is_still_written_when_legacy_import_fails_or_is_cance
     sources, _ = stores
     handler, _factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
 
-    async def explode(self: Any, number: Any, path: Any, result: Any, secs: Any, **kw: Any) -> str:
+    async def explode(self: Any, number: Any, path: Any, result: Any, **kw: Any) -> str:
         raise failure
 
     monkeypatch.setattr(ScrapeHandler, "_import_legacy_nfo", explode)
