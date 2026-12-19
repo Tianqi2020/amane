@@ -372,23 +372,34 @@ async def last_backfill_started_at(session: AsyncSession) -> datetime | None:
     return row.first()
 
 
-def retained_scrapes(types: Collection[TaskType], backfilled_at: datetime | None) -> ColumnElement[bool]:
-    """批量清除时要保留的刮削类任务 (``types`` 里的类型): 按任务判断. 补全来源库还没成功做过 (``backfilled_at`` 为空) 时全部保留;
-    做过之后, 完成时间晚于最近一次回填开始时间的任务仍保留 (它们的各站结果还没被补进来源库), 更早的可以清."""
+def retained_scrapes(
+    types: Collection[TaskType], backfilled_at: datetime | None, live_since: datetime | None
+) -> ColumnElement[bool] | None:
+    """批量清除时要保留的刮削类任务 (``types`` 里的类型); ``None`` 表示一条也不留.
+
+    来源库启用 (``live_since``, 见 ``SourcesStore.live_since``) 之后的刮削每次都把真抓到的快照连同任务号与抓取时间写进来源库
+    (``handlers/scrape.py::_record_sources``), 回填遇到同内容的当前行不再写, 这些记录对回填没用. 只有开始时间早于 ``live_since``
+    的记录在全范围回填 (``backfilled_at``) 做过之前要留; 回填做过就一条不留. ``live_since`` 为空 (来源库没启用 / 读不到) 时按全部早于它算."""
+    if backfilled_at is not None:
+        return None
     in_types = col(Task.type).in_(list(types))
-    if backfilled_at is None:
+    if live_since is None:
         return in_types
-    return and_(in_types, or_(col(Task.finished_at).is_(None), col(Task.finished_at) > backfilled_at))
+    return and_(in_types, coalesce(col(Task.started_at), col(Task.created_at)) < _utc(live_since))
 
 
-def scrape_retained(finished_at: datetime | None, backfilled_at: datetime | None) -> bool:
+def scrape_retained(task: Task, backfilled_at: datetime | None, live_since: datetime | None) -> bool:
     """``retained_scrapes`` 的逐条版本 (调用方已按类型筛过): 这条刮削类任务记录是否保留."""
-    return backfilled_at is None or finished_at is None or finished_at > backfilled_at
+    if backfilled_at is not None:
+        return False
+    if live_since is None:
+        return True
+    return _utc(task.started_at or task.created_at) < _utc(live_since)
 
 
-def done_backfill_clause() -> ColumnElement[bool]:
-    """DONE 的 ``SOURCES_BACKFILL`` 任务: 它的记录是「补全做过了」的依据, 批量清除一律不删 (点名删除不受影响)."""
-    return and_(col(Task.type) == TaskType.SOURCES_BACKFILL, col(Task.status) == TaskStatus.DONE)
+def _utc(at: datetime) -> datetime:
+    """比较前统一成带时区的 UTC (任务表读回已带时区; 不带时区的按 UTC 算)."""
+    return at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
 class _PendingTask(NamedTuple):

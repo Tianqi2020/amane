@@ -11,6 +11,12 @@
   "colActions": "Actions",
   "refreshedAt": "Refreshed {{time}}",
   "neverRefreshed": "Not refreshed yet",
+  "view": {
+    "label": "View",
+    "list": "List",
+    "grid": "Posters"
+  },
+  "posterNoCover": "No cover",
   "empty": "No series listings yet. Use Refresh all to build them.",
   "unresolvedTitle": "Series ID not found",
   "unresolvedHint": "These series have films but no DMM series ID could be determined; every Refresh all retries them.",
