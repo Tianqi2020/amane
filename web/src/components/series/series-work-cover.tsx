@@ -23,7 +23,14 @@ export interface SeriesWorkImages {
  * 已入库的作品用片库里那部影片的封面; 还没缓存时才临时外链来源封面 (可能是下架后的占位图, 刷新清单后会换成本地图).
  * 封面是横版封套大图 (``crawlers/series.py`` 把 ps 小图换成 pl), 点开与片库详情同一个全屏查看器, 剧照接在封面后面.
  */
-export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
+export function SeriesWorkCover({
+  work,
+  readOnly = false,
+}: {
+  work: SeriesWorkImages;
+  /** 只读 (悬浮窗里的版本作品卡): 只显示封面, 不能点开看图. */
+  readOnly?: boolean;
+}) {
   const { t } = useTranslation("seriesGaps");
   // 记下加载失败的地址而不是布尔值: 刷新后地址变了 (例如缓存图替换外链) 会重新尝试加载.
   const [erroredSrc, setErroredSrc] = useState<string | null>(null);
@@ -81,7 +88,7 @@ export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
 
   // 查看器里的图: 封面 (加载失败或没有时不放) + 剧照.
   const viewable = [...(src && !errored ? [src] : []), ...stills];
-  if (viewable.length === 0) {
+  if (readOnly || viewable.length === 0) {
     return <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>;
   }
   return (
@@ -106,7 +113,9 @@ export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
           </Badge>
         )}
       </UnstyledButton>
-      {open && <FanartLightbox images={viewable} onClose={() => setOpen(false)} />}
+      {open && (
+        <FanartLightbox images={viewable} imageClick="close" onClose={() => setOpen(false)} />
+      )}
     </>
   );
 }
