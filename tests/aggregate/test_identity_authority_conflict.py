@@ -2,8 +2,6 @@
 
 import itertools
 
-import pytest
-
 from amane.aggregate.identity import FileWitness, Judgement, build_views, judge_sites
 from amane.crawlers.models import MediaMetadata
 from tests.aggregate.moon_data import NUMBER, file_duration
@@ -124,10 +122,79 @@ def test_proven_conflict_that_stays_tied_is_only_disputed() -> None:
         assert j.disputed, order
 
 
-@pytest.mark.parametrize("minutes", [None])
-def test_without_file_duration_nothing_is_confirmed_so_nothing_is_excluded(minutes: None) -> None:
-    """没有文件时长就没有已确认的站: 权威站冲突只记存疑 (旧行为)."""
+def test_without_file_duration_the_official_alone_against_all_other_groups_is_excluded() -> None:
+    """没有文件时长就没有已确认的站: 官方一家对其余全部独立站点组 (>= 2 组) 时按多数裁决, 排在哪都一样 (依据 group_majority)."""
     results = {"dmm": _film(ALPHA, 120), "r18dev": _film(BETA, 90), "mgstage": _film(BETA, 90)}
+    outcomes = set()
     for order in _all_orders(results):
         j = judge_sites(build_views([(s, results[s]) for s in order]), witness=FileWitness())
-        assert j.excluded == {} and not j.settled
+        assert set(j.excluded) == {"dmm"} and j.excluded["dmm"].basis == "group_majority", order
+        assert "dmm" not in j.main
+        outcomes.add(_outcome(j))
+    assert len(outcomes) == 1
+
+
+def test_without_file_duration_a_tie_between_groups_is_only_disputed() -> None:
+    """没有文件时长、两边独立站点组数一样 (一家对一家 / 二对二): 不排除, 只记存疑."""
+    results = {"dmm": _film(ALPHA, 120), "mgstage": _film(BETA, 90)}
+    for order in _all_orders(results):
+        j = judge_sites(build_views([(s, results[s]) for s in order]), witness=FileWitness())
+        assert j.excluded == {} and not j.settled and j.disputed, order
+    tied = {
+        "dmm": _film(ALPHA, 120),
+        "javbus": _film(ALPHA, 120),
+        "mgstage": _film(BETA, 90),
+        "javdb": _film(BETA, 90),
+    }
+    for order in _all_orders(tied):
+        j = judge_sites(build_views([(s, tied[s]) for s in order]), witness=FileWitness())
+        assert j.excluded == {} and not j.settled, order
+
+
+def _wrong_group_case(with_wrong_site: bool) -> dict[str, MediaMetadata]:
+    """本片组 (dmm / javlibrary, 没有演员) 与错片组 (avbase, 另一年的老片); javbus 没有日期, 写的是老片的演员与片名."""
+    old = ("指令素人娘をレズへと覚醒せよ", "老片女優", "2004-05-26")
+
+    def right(runtime: int) -> MediaMetadata:
+        return MediaMetadata.model_validate(
+            {"number": NUMBER, "title": "働く女の制服を白濁精子で汚した", "runtime": runtime, "release": "2018-10-12"}
+        )
+
+    out = {
+        "dmm": right(130),
+        "javlibrary": right(130),
+        "javbus": MediaMetadata.model_validate(
+            {"number": NUMBER, "title": old[0], "actors": [old[1]], "runtime": 120, "release": None}
+        ),
+    }
+    if with_wrong_site:
+        out["avbase"] = _film(old, 120)
+    return out
+
+
+def test_site_without_a_date_that_sides_with_the_excluded_wrong_group_is_excluded() -> None:
+    """没有日期的站: 与已排除的错片组一致、与本片组冲突 (只剩片名一项, 日期比不了) => 也排除 (basis wrong_group)."""
+    results = _wrong_group_case(True)
+    outcomes = set()
+    for order in _all_orders(results):
+        j = judge_sites(build_views([(s, results[s]) for s in order]), witness=FileWitness())
+        assert set(j.excluded) == {"avbase", "javbus"}, order
+        assert j.excluded["javbus"].basis == "wrong_group" and not j.excluded["javbus"].needs_review
+        assert set(j.main) == {"dmm", "javlibrary"}
+        outcomes.add(_outcome(j))
+    assert len(outcomes) == 1
+
+
+def test_site_without_a_date_is_kept_when_no_wrong_group_was_excluded() -> None:
+    """没有被排除的错片组可对照时, 没有日期、与本片组只有一项冲突的站照旧只是比不出 (不排除)."""
+    results = _wrong_group_case(False)
+    j = judge_sites(build_views(list(results.items())), witness=FileWitness())
+    assert "javbus" not in j.excluded
+
+
+def test_dated_site_is_not_touched_by_the_wrong_group_rule() -> None:
+    """有日期的站走原来的判定 (日期一致就不会因为跟错片组一致被排除)."""
+    results = _wrong_group_case(True)
+    results["javbus"] = results["javbus"].model_copy(update={"release": "2018-10-10"})
+    j = judge_sites(build_views(list(results.items())), witness=FileWitness())
+    assert "javbus" not in j.excluded

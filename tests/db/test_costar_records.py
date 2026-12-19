@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from alembic import command
@@ -115,7 +115,9 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
     _ = ActorGender  # 保持导入 (性别口径见聚合测试)
 
 
-async def _missing_film_verdict(repo: Repository, release: str, sites: dict[str, dict[str, str]]) -> str:
+async def _missing_film_verdict(
+    repo: Repository, release: str, sites: dict[str, dict[str, str]], extra: dict[str, dict[str, Any]] | None = None
+) -> str:
     """sites: 站 -> {库里能对上的作品番号: 发行日}; 本片 (NOW-001, 发行日 ``release``) 一律不在任何站的作品表里 (除非 sites 里写了)."""
     cur = await repo.upsert_metadata(number="NOW-001", release=release, actors=["老演员"])
     works = {n: d for site in sites.values() for n, d in site.items() if n != "NOW-001"}
@@ -124,7 +126,10 @@ async def _missing_film_verdict(repo: Repository, release: str, sites: dict[str,
     async with repo._write_session() as session:
         actor = (await session.exec(select(Actor).where(Actor.name == "老演员"))).one()
         assert actor.id
-        actor.raw = {site: {"film_numbers": list(works_of)} for site, works_of in sites.items()}
+        actor.raw = {
+            site: {"film_numbers": list(works_of), **((extra or {}).get(site) or {})}
+            for site, works_of in sites.items()
+        }
         session.add(actor)
         session.add_all(
             ActorIdentityRecord(actor_id=actor.id, site=site, evidence="confirmed", status="accepted") for site in sites
@@ -157,6 +162,45 @@ async def test_missing_film_is_not_counter_evidence_when_another_site_lists_it(r
         )
         == "confirmed"
     )
+
+
+@pytest.mark.asyncio
+async def test_hand_edited_film_table_is_not_counter_evidence(repo: Repository) -> None:
+    """编辑手录的站 (列不全、films_complete 为假) 缺一部不算反证, 即使有最早日期."""
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    verdict = await _missing_film_verdict(
+        repo, "2012-05-01", {"sougouwiki": span}, {"sougouwiki": {"films_oldest": "2009-01-01"}}
+    )
+    assert verdict != "unknown"
+
+
+@pytest.mark.asyncio
+async def test_hand_edited_film_table_marked_complete_is_still_not_counter_evidence(repo: Repository) -> None:
+    """页面解析得完整 (films_complete) 也一样: 手录站不等于收齐了作品."""
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    verdict = await _missing_film_verdict(
+        repo, "2012-05-01", {"sougouwiki": span}, {"sougouwiki": {"films_oldest": "2009-01-01", "films_complete": True}}
+    )
+    assert verdict != "unknown"
+
+
+@pytest.mark.asyncio
+async def test_complete_table_of_any_site_is_counter_evidence(repo: Repository) -> None:
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    verdict = await _missing_film_verdict(
+        repo, "2012-05-01", {"minnano": span}, {"minnano": {"films_complete": True, "films_oldest": "2009-01-01"}}
+    )
+    assert verdict == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_film_released_after_the_snapshot_is_not_counter_evidence(repo: Repository) -> None:
+    """库里对上的最晚一部是 2020 年 (之后补进的), 但快照 2015 年取回: 2018 年的片本来就不会在表里."""
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    after = await _missing_film_verdict(
+        repo, "2018-05-01", {"avbase": span}, {"avbase": {"fetched_at": "2015-01-01T00:00:00+00:00"}}
+    )
+    assert after != "unknown"
 
 
 def test_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
