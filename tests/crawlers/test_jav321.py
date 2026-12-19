@@ -1,0 +1,29 @@
+"""(fork) jav321 只当简介兜底: 声明 RESCUE 与只补简介, 默认挂在有码兜底链末尾、不进主路由."""
+
+import pytest
+
+from amane.config import ScrapingConfig
+from amane.crawlers.sites.jav321 import Jav321Crawler
+from amane.enums import MetadataField, SiteName
+from amane.parsing.file_info import ContentType
+from amane.plugins.models import SourceTrait
+
+
+def test_profile_is_a_plot_only_rescue_source() -> None:
+    profile = Jav321Crawler.profile()
+    assert SourceTrait.RESCUE in profile.traits
+    assert profile.rescue_fields == frozenset({MetadataField.PLOT})
+
+
+@pytest.mark.parametrize("content_type", list(ContentType))
+def test_default_routes(content_type: ContentType) -> None:
+    scraping = ScrapingConfig()
+    rescue = [str(s) for s in scraping.rescue_routes.get(content_type, [])]
+    assert ("jav321" in rescue) is (content_type is ContentType.CENSORED)
+    if content_type is ContentType.CENSORED:
+        assert rescue[-1] == "jav321"
+    assert "jav321" not in [str(s) for s in scraping.content_routes.get(content_type, [])]
+
+
+def test_site_default_rate() -> None:
+    assert ScrapingConfig().site_config[SiteName.JAV321].rate_limit == pytest.approx(0.2)
