@@ -189,7 +189,7 @@ async def test_startup_cleanup_cancels_followups_that_no_longer_qualify(repo: Re
 
 @pytest.mark.parametrize(
     ("field", "sides"),
-    [("hip", (92, 86)), ("waist", (92, 58)), ("hip", (108, 85)), ("height", (150, 155))],
+    [("hip", (92, 86)), ("waist", (92, 58)), ("hip", (108, 85)), ("height", (150, 165))],
 )
 def test_body_tie_with_a_big_gap_is_a_conflict(field: str, sides: tuple[int, int]) -> None:
     """吉沢明歩 hip 92/86、春菜はな waist 92/58 与 hip 108/85 型: 同票差得太多不按顺序取, 记待审 (即使库内为空)."""

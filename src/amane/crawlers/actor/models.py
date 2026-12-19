@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field, field_validator
 from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
 from ...parsing.alias_clean import clean_actor_alias
-from ...utils.dates import normalize_calendar_date
+from ...utils.dates import normalize_partial_date
 
 
 class ActorMetadata(BaseModel):
@@ -72,4 +72,4 @@ class ActorMetadata(BaseModel):
         if not isinstance(value, str):
             msg = "birthday must be a string"
             raise TypeError(msg)
-        return normalize_calendar_date(value)
+        return normalize_partial_date(value)  # 允许只有年份 / 年月 (占位日期降精度后的值)

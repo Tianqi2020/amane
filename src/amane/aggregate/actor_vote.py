@@ -16,7 +16,8 @@ from .actor_identity import FieldVote, Resolution, tier_rank
 STORED_SITE = "库内现值"
 """待审行候选里代表「库内现值」的假站点名 (不是真来源: 重审计票时要跳过)."""
 BIRTHDAY_GAP_DAYS = 365
-HEIGHT_GAP_CM = 5
+HEIGHT_GAP_CM = 10
+"""默认值; 实际由 ``actor_scraping.height_review_gap_cm`` 传入 (``minority_conflicts(height_gap=)``)."""
 
 
 def _parse(day: str) -> date | None:
@@ -26,14 +27,14 @@ def _parse(day: str) -> date | None:
         return None
 
 
-def _far(field: str, a: object, b: object, *, year_only_exempt: bool = False) -> bool:
+def _far(field: str, a: object, b: object, *, year_only_exempt: bool = False, height_gap: int = HEIGHT_GAP_CM) -> bool:
     if field == "birthday" and isinstance(a, str) and isinstance(b, str):
         da, db = _parse(a), _parse(b)
         if year_only_exempt and da is not None and db is not None and (da.month, da.day) == (db.month, db.day):
             return False  # 只差年份且有官方档来源参与: 按「默认官方年份、另一年份存第二层」处理 (``apply_year_only_rule``), 不转待审
         return da is not None and db is not None and abs((da - db).days) >= BIRTHDAY_GAP_DAYS
     if field == "height" and isinstance(a, int) and isinstance(b, int):
-        return abs(a - b) >= HEIGHT_GAP_CM
+        return abs(a - b) >= height_gap
     return False
 
 
@@ -44,7 +45,9 @@ def _has_official(vote: FieldVote, tiers: Mapping[str, str] | None) -> bool:
     )
 
 
-def minority_conflicts(resolution: Resolution, tiers: Mapping[str, str] | None = None) -> list[FieldVote]:
+def minority_conflicts(
+    resolution: Resolution, tiers: Mapping[str, str] | None = None, height_gap: int = HEIGHT_GAP_CM
+) -> list[FieldVote]:
     """表决有胜者 (不含平票后按顺序定的)、但落败的取值差得太多的字段投票 (只生日与身高).
 
     生日只差年份 (月日相同) 的取值, 只有官方档来源参与表决时才免审 (``tiers`` 为 ``None`` 按默认档次表); 否则照常按差距判."""
@@ -58,6 +61,7 @@ def minority_conflicts(resolution: Resolution, tiers: Mapping[str, str] | None =
                 vote.winner,
                 value if vote.field == "birthday" else _as_int(value),
                 year_only_exempt=_has_official(vote, tiers),
+                height_gap=height_gap,
             )
             for value, sites in vote.candidates.items()
             if any(s != LIBRARY_SITE for s in sites)  # 只有库内值给出的取值不是「少数来源」

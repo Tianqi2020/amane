@@ -451,6 +451,40 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/performer_flag/test_sync_and_handler.py::test_recompute_min_interval_merges_pending_marks",
     ),
     "performer_flag.nhpedia_refresh_days": ("tests/performer_flag/test_sync_and_handler.py::test_auto_sync_due_rules",),
+    "performer_flag.min_common_works": (
+        "tests/performer_flag/test_judge.py::test_min_common_works_and_small_entry_and_short_name_are_configurable",
+    ),
+    "performer_flag.min_common_ratio": ("tests/performer_flag/test_judge.py::test_ratio_threshold_is_configurable",),
+    "performer_flag.small_entry_max_works": (
+        "tests/performer_flag/test_judge.py::test_min_common_works_and_small_entry_and_short_name_are_configurable",
+    ),
+    "performer_flag.short_name_max_len": (
+        "tests/performer_flag/test_judge.py::test_min_common_works_and_small_entry_and_short_name_are_configurable",
+    ),
+    "actor_scraping.height_review_gap_cm": (
+        "tests/aggregate/test_birthday_precision.py::test_height_within_gap_uses_tier_then_order_and_not_review",
+    ),
+    "actor_scraping.birthday_placeholder_detect": (
+        "tests/aggregate/test_birthday_precision.py::test_load_table_respects_detect_switch_manual_and_refresh",
+    ),
+    "actor_scraping.birthday_placeholder_manual": (
+        "tests/aggregate/test_birthday_precision.py::test_load_table_respects_detect_switch_manual_and_refresh",
+    ),
+    "actor_scraping.birthday_placeholder_refresh_days": (
+        "tests/aggregate/test_birthday_precision.py::test_load_table_respects_detect_switch_manual_and_refresh",
+    ),
+    "actor_scraping.birthday_placeholder_md_factor": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
+    "actor_scraping.birthday_placeholder_day_factor": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
+    "actor_scraping.birthday_placeholder_min_sample": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
+    "actor_scraping.birthday_placeholder_min_count": (
+        "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
+    ),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",

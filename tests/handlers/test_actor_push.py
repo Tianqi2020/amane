@@ -679,3 +679,21 @@ async def test_no_mark_keeps_text_that_only_starts_with_original(
     )
 
     assert client.updates == []
+
+
+@pytest.mark.parametrize(
+    ("birthday", "expected"),
+    [
+        ("1993-05-06", {"PremiereDate": "1993-05-06", "ProductionYear": 1993}),
+        ("1993-00-00", {"ProductionYear": 1993}),  # 只知道年份: 不写日期, 只写出生年份
+        ("1993-11-00", {"ProductionYear": 1993}),
+    ],
+)
+def test_birthday_precision_never_sends_zero_month_day_to_emby(birthday: str, expected: dict[str, object]) -> None:
+    from amane.db.models import Actor
+    from amane.handlers.actor_push import _profile_updates  # pyright: ignore[reportPrivateUsage]
+
+    actor = Actor(name="某人", birthday=birthday)
+    updates = _profile_updates(actor, _person("某人"), [], force=True)
+    assert {k: v for k, v in updates.items() if k in ("PremiereDate", "ProductionYear")} == expected
+    assert "-00" not in repr(updates)

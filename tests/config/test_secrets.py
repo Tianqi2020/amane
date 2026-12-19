@@ -44,6 +44,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
         "actor_scraping.profile_sites_seen[]",  # 站点名列表 (内部记录: 用户见过的默认资料来源), 不是凭据
+        "actor_scraping.birthday_placeholder_manual[]",  # 「站点:MM-DD」占位日期写法, 不是凭据
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
         "release_versions.categories[].name",  # (fork) 版本名称
         "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据

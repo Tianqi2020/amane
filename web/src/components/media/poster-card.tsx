@@ -123,14 +123,17 @@ export const PosterCard = memo(function PosterCard({
                 </OverlayChip>
               ) : undefined
             }
+            topLeftExtra={
+              item.performer_flag != null ? (
+                <PerformerFlagOverlayChip flag={item.performer_flag} />
+              ) : undefined
+            }
             topRight={
               item.vr ||
               item.score != null ||
               item.discarded_at ||
-              item.performer_flag != null ||
               (item.missing?.length ?? 0) > 0 ? (
                 <>
-                  <PerformerFlagOverlayChip flag={item.performer_flag} />
                   <CompletenessOverlayChip marks={item} />
                   {item.discarded_at && (
                     <OverlayChip>

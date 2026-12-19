@@ -3026,6 +3026,53 @@ class ActorScrapingConfig(SettingsModel):
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+    height_review_gap_cm: int = Field(
+        default=10,
+        ge=1,
+        le=50,
+        description=(
+            "各站身高相差不到这么多厘米不进待审 (身高常被官方改、也会长高 / 有误差): 先按来源可信度分档 (官方 > 高可信 > 低可信), "
+            "同档按独立来源多数, 再同票按资料来源顺序取; 相差达到这么多厘米仍进待审"
+        ),
+    )
+    birthday_placeholder_detect: bool = Field(
+        default=True,
+        description=(
+            "按站统计生日分布, 识别占位写法 (只知道年份时写成同一个「月-日」, 只知道年月时写成同一个「日」, 如 minnano 的 11 月 30 日): "
+            "命中占位的值降精度 (整个月日是占位 -> 只记年份; 只有日是占位 -> 只记年月), 只参与年份 / 年月的表决; "
+            "只有某个来源给出的、不是占位的确切日期且与表决出的年份一致, 才写完整日期"
+        ),
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
+    birthday_placeholder_md_factor: float = Field(
+        default=5.0,
+        ge=1.0,
+        le=1000.0,
+        description="某站某个「月-日」出现次数达到均匀分布期望的这么多倍 (且不少于下面的最少次数) 就判为该站的占位日期",
+    )
+    birthday_placeholder_day_factor: float = Field(
+        default=2.5,
+        ge=1.0,
+        le=1000.0,
+        description="某站某个「日」(去掉已判为占位的月-日之后) 出现次数达到均匀分布期望的这么多倍就判为该站「只知道年月」的占位写法",
+    )
+    birthday_placeholder_min_sample: int = Field(
+        default=200, ge=1, le=1_000_000, description="某站至少有这么多个完整生日才统计它的占位写法 (样本太少不判)"
+    )
+    birthday_placeholder_min_count: int = Field(
+        default=8, ge=1, le=1_000_000, description="判为占位的「月-日」或「日」至少要出现这么多次"
+    )
+    birthday_placeholder_refresh_days: int = Field(
+        default=7, ge=1, le=365, description="占位统计结果的缓存天数: 超过后演员刮削 / 重算时按全库快照重新统计一次"
+    )
+    birthday_placeholder_manual: list[str] = Field(
+        default_factory=list,
+        description=(
+            "手工补充各站的占位写法, 每项「站点:MM-DD」(整个月日是占位, 如 minnano:11-30) 或「站点:DD」(只有日是占位, 如 minnano:30); "
+            "与自动统计的结果合并生效"
+        ),
+        json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
+    )
     image_sites: list[SiteName] = Field(
         default_factory=lambda: list(ACTOR_IMAGE_SITES),
         json_schema_extra=site_list_schema(ACTOR_IMAGE_SITES, ordered=True),
@@ -3092,6 +3139,29 @@ class ActorScrapingConfig(SettingsModel):
         description="gFriends GitHub 仓库 URL",
         json_schema_extra={"x-secret": "url"},
     )
+
+    @field_validator("birthday_placeholder_manual")
+    @classmethod
+    def _placeholder_manual(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in v:
+            site, sep, rule = item.strip().partition(":")
+            site, rule = site.strip(), rule.strip()
+            if not sep or not site:
+                raise ValueError(f"占位写法要写成「站点:MM-DD」或「站点:DD」: {item}")
+            if re.fullmatch(r"\d{1,2}-\d{1,2}", rule):
+                month, day = (int(x) for x in rule.split("-"))
+                if not (1 <= month <= 12 and 1 <= day <= 31):
+                    raise ValueError(f"无效的月-日: {item}")
+                rule = f"{month:02d}-{day:02d}"
+            elif re.fullmatch(r"\d{1,2}", rule) and 1 <= int(rule) <= 31:
+                rule = f"{int(rule):02d}"
+            else:
+                raise ValueError(f"占位写法只能是 MM-DD 或 DD: {item}")
+            entry = f"{site}:{rule}"
+            if entry not in out:
+                out.append(entry)
+        return out
 
     @field_validator("profile_sites")
     @classmethod
@@ -3266,6 +3336,30 @@ class PerformerFlagConfig(SettingsModel):
         ge=1,
         le=1440,
         description="刮削 / 改别名之后重算标记的最短间隔 (分钟): 期间的变动只记「待重算」, 到点合成一次全量重算",
+    )
+    min_common_works: int = Field(
+        default=2,
+        ge=1,
+        le=20,
+        description="按作品确认演员时, 名单条目与这位演员至少要有几部共同作品 (只有 1 部多半是同台合演, 不是同一个人)",
+    )
+    min_common_ratio: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="共同作品占「名单条目所列作品数」与「库内这个名字的出演作品数」中较小者的最低比例",
+    )
+    small_entry_max_works: int = Field(
+        default=2,
+        ge=0,
+        le=10,
+        description="名单条目只列这么多部及以下作品时, 改按「主名完全一致 (不能靠别名) 且所列作品全部重合」确认",
+    )
+    short_name_max_len: int = Field(
+        default=2,
+        ge=0,
+        le=6,
+        description="只同名、没有作品证据时, 名字 (去空格后) 不超过这么多字的视为短名 / 常见名, 不提示",
     )
 
 
