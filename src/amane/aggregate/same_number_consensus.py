@@ -15,10 +15,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
 from ..crawlers.hint import release_years
 from ..crawlers.models import FileDuration, MediaMetadata, SearchHint
@@ -134,16 +135,53 @@ def refetch_sites(consensus: Consensus, picks_by_evidence: Callable[[str], bool]
     return [site for site in consensus.losers if picks_by_evidence(site)]
 
 
-_DEFERRED: ContextVar[dict[str, list[str]] | None] = ContextVar("same_number_refetch_deferred", default=None)
+@dataclass(frozen=True)
+class DeferredRefetch:
+    """一个因只读缓存而没重取的站: 胜出的那部片里的站, 以及胜出那部片的线索 (定向重刮第一次请求就带上)."""
+
+    winner: tuple[str, ...]
+    hint: dict[str, Any] | None = None
+
+
+_DEFERRED: ContextVar[dict[str, DeferredRefetch] | None] = ContextVar("same_number_refetch_deferred", default=None)
+
+
+def hint_to_dict(hint: SearchHint) -> dict[str, Any]:
+    """线索转成可存进重算结果 / 任务载荷的字典 (只含有值的项)."""
+    out: dict[str, Any] = {}
+    if hint.year is not None:
+        out["year"] = hint.year
+    for key in ("studio", "publisher", "title"):
+        if value := getattr(hint, key):
+            out[key] = value
+    if hint.actors:
+        out["actors"] = list(hint.actors)
+    return out
+
+
+def hint_from_dict(data: Mapping[str, Any] | None) -> SearchHint | None:
+    """``hint_to_dict`` 的逆: 还原成「胜出那部片」的决定性线索; 没有可用项为 ``None``."""
+    if not data:
+        return None
+    year = data.get("year")
+    hint = SearchHint(
+        year=year if isinstance(year, int) else None,
+        studio=data.get("studio") or None,
+        publisher=data.get("publisher") or None,
+        actors=tuple(str(a) for a in data.get("actors") or ()),
+        title=data.get("title") or None,
+        decisive=True,
+    )
+    return None if hint.is_empty else hint
 
 
 @contextmanager
-def refetch_deferred_scope() -> Generator[dict[str, list[str]]]:
-    """块内 (含其中创建的任务) 因「这个站这次只读缓存、不能联网」而没做的一致性重取收进返回的表: 站名 -> 胜出的那部片里的站.
+def refetch_deferred_scope() -> Generator[dict[str, DeferredRefetch]]:
+    """块内 (含其中创建的任务) 因「这个站这次只读缓存、不能联网」而没做的一致性重取收进返回的表: 站名 -> 胜出的那部片里的站与线索.
 
     离线重算 / 离线采用 / 只补抓别的站时, 选错片的站不能带线索重取 (规矩: 离线只用缓存, 不联网); 这里记下「需要定向重刮」的站,
     由离线重算结果带出, 用户在项目里批量提交那些站的重刮 (``POST /api/recompute/rescrape``), 正常刮削时才联网重取."""
-    notes: dict[str, list[str]] = {}
+    notes: dict[str, DeferredRefetch] = {}
     token = _DEFERRED.set(notes)
     try:
         yield notes
@@ -151,22 +189,31 @@ def refetch_deferred_scope() -> Generator[dict[str, list[str]]]:
         _DEFERRED.reset(token)
 
 
-def report_refetch_deferred(site: str, winner: Sequence[str]) -> None:
-    """登记一个因只读缓存而没重取的站; 不在 ``refetch_deferred_scope`` 里时什么也不做."""
+def report_refetch_deferred(site: str, winner: Sequence[str], hint: SearchHint | None = None) -> None:
+    """登记一个因只读缓存而没重取的站 (连同胜出那部片的线索); 不在 ``refetch_deferred_scope`` 里时什么也不做."""
     notes = _DEFERRED.get()
     if notes is not None:
-        notes[site] = list(winner)
+        notes[site] = DeferredRefetch(tuple(winner), hint_to_dict(hint) if hint is not None else None)
 
 
 def current_refetch_deferred() -> dict[str, list[str]]:
     """本次刮削里因只读缓存而没做一致性重取的站 (站名 -> 胜出的片里的站)."""
-    return {site: list(winner) for site, winner in (_DEFERRED.get() or {}).items()}
+    return {site: list(note.winner) for site, note in (_DEFERRED.get() or {}).items()}
+
+
+def current_refetch_hints() -> dict[str, dict[str, Any]]:
+    """同上各站对应的胜出那部片的线索 (站名 -> ``hint_to_dict``); 没有线索的站不出现."""
+    return {site: dict(note.hint) for site, note in (_DEFERRED.get() or {}).items() if note.hint}
 
 
 __all__ = [
     "Consensus",
+    "DeferredRefetch",
     "consensus_hint",
     "current_refetch_deferred",
+    "current_refetch_hints",
+    "hint_from_dict",
+    "hint_to_dict",
     "judge_consensus",
     "refetch_deferred_scope",
     "refetch_sites",

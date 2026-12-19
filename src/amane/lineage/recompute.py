@@ -522,9 +522,16 @@ async def list_rescrape_needs(
 ) -> dict[int, list[str]]:
     """某次运行里「需要定向重刮」的影片 (影片 id -> 站名): 跨站一致性判这些站选错了片, 但离线重算只读缓存不能联网重取
     (``sites[站].same_number.status == needs_rescrape``). 只看当前结果行; 给 ``metadata_ids`` 时只看这些影片."""
+    return {mid: sites for mid, (sites, _hint) in (await list_rescrape_plan(store, run_id, metadata_ids)).items()}
+
+
+async def list_rescrape_plan(
+    store: LineageStore, run_id: str, metadata_ids: Sequence[int] | None = None
+) -> dict[int, tuple[list[str], dict[str, Any]]]:
+    """同 ``list_rescrape_needs``, 另带胜出那部片的线索 (``same_number.hint``; 没有记录时为空字典): 定向重刮第一次请求就带上."""
     conn = await store.connection()
     wanted = set(metadata_ids) if metadata_ids is not None else None
-    out: dict[int, list[str]] = {}
+    out: dict[int, tuple[list[str], dict[str, Any]]] = {}
     async with conn.execute(
         f"SELECT metadata_id, detail FROM {RESULTS} WHERE superseded_by IS NULL AND run_id = ? AND detail IS NOT NULL",
         (run_id,),
@@ -541,8 +548,16 @@ async def list_rescrape_needs(
                 if isinstance(state, Mapping) and (state.get("same_number") or {}).get("status") == "needs_rescrape"
             }
         )
+        hint: dict[str, Any] = {}
+        for state in sites.values():
+            if (
+                isinstance(state, Mapping)
+                and (note := state.get("same_number"))
+                and note.get("status") == "needs_rescrape"
+            ):
+                hint = dict(note.get("hint") or hint)
         if names:
-            out[int(metadata_id)] = names
+            out[int(metadata_id)] = (names, hint)
     return out
 
 

@@ -143,12 +143,12 @@ async def recompute_rescrape(
     store = _store(runtime)
     if await store_api.get_run(store, body.run_id) is None:
         raise HTTPException(status_code=404, detail="没有这次运行")
-    needs = await store_api.list_rescrape_needs(store, body.run_id, body.metadata_ids)
+    needs = await store_api.list_rescrape_plan(store, body.run_id, body.metadata_ids)
     payloads = []
     queued: dict[int, list[str]] = {}
     skipped: list[int] = []
-    for metadata_id, sites in needs.items():
-        payload = await rescrape_payload_for(repo, metadata_id, only_sites=sites, fresh=True)
+    for metadata_id, (sites, hint) in needs.items():
+        payload = await rescrape_payload_for(repo, metadata_id, only_sites=sites, fresh=True, hint=hint)
         if payload is None:
             skipped.append(metadata_id)
             continue

@@ -37,7 +37,7 @@ from ..crawlers.editions import (  # (fork)
 from ..crawlers.hint import hint_conflict, year_conflict_corroborated
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
-from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
+from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchHint, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.preferred_id import preferred_for, same_product
@@ -193,6 +193,7 @@ from .same_number_consensus import consensus_hint, judge_consensus, refetch_site
 from .series_gate import SeriesGate, build_series_gate, series_candidates
 from .special_edition import apply_special_edition_tag
 from .stale import (
+    CONSENSUS_MARK,
     IDENTITY_DEMOTED,
     IDENTITY_DISPUTED,
     IDENTITY_MARK,
@@ -201,6 +202,7 @@ from .stale import (
     is_identity_marked,
     is_identity_released,
     is_rescue_rejudgeable,
+    is_stale,
     needs_refetch_mark,
     retry_decision,
 )
@@ -502,6 +504,11 @@ async def aggregate(
         for k, v in state.fetched.items()
         if v is not None and k in state.excluded
     }
+    for key, note in state.consensus_notes.items():
+        if key in raw:
+            raw[key][CONSENSUS_MARK] = dict(note)
+        elif key in identity_raw:
+            identity_raw[key][CONSENSUS_MARK] = dict(note)
     # 本次实际请求过的兜底来源: 快照打标记, 下游 (证据过滤 / 旧 NFO 比对 / 审核重试) 据此判断, 不靠静态站名清单.
     # 按需站是主来源 (它的快照照常当证据用: 还原和谐字词、标签证据、和旧 NFO 比对), 不打兜底标记.
     for key in _rescue_keys(state):
@@ -747,6 +754,8 @@ class ExecutionState:
     """(fork) 各快照的版次与商品级字段该取的版次 (``_refresh_editions`` 按已取到的快照重算)."""
     release_review: ReleaseReview | None = None
     """(fork) 选定的发售日只有一个独立来源、却与别的来源相差一年以上 (``release_dates.pick_dates``): 待人工审."""
+    consensus_notes: dict[SourceKey, dict[str, Any]] = _f(default_factory=dict)
+    """(fork) 跨站一致性核对对各站做的处置 (``stale.CONSENSUS_MARK`` 的内容), 写进快照的 ``_consensus`` 标记."""
     stale_fallback: set[SourceKey] = _f(default_factory=set)
     circuit_skipped: set[SourceKey] = _f(default_factory=set)
     """被登录熔断跳过的节点键: 没发请求, 不算失败, 但任务摘要里仍列出 (outcome ``login_required`` / ``circuit_open``)."""
@@ -1043,6 +1052,18 @@ def _same_film_number(found: str | None, query: str) -> bool:
     return left is not None and left == right
 
 
+def _identity_excluded_only(snapshot: Mapping[str, Any]) -> bool:
+    """快照是因站级核对判成「另一部片」被排除 (``_identity.state == excluded``) 才要重新请求 (没有别的重取理由, 如 ``_stale`` 的失败 / 线索对不上)."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and mark.get("state") == "excluded" and not is_stale(snapshot)
+
+
+def _consensus_note(snapshot: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """快照上的 ``_consensus`` 记录 (见 ``stale.CONSENSUS_MARK``); 没有为空."""
+    note = snapshot.get(CONSENSUS_MARK) if isinstance(snapshot, Mapping) else None
+    return note if isinstance(note, Mapping) else {}
+
+
 async def _same_number_consensus_round(
     graph: FetchGraph,
     state: ExecutionState,
@@ -1076,6 +1097,17 @@ async def _same_number_consensus_round(
         in refetch_sites(consensus, lambda site: bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)))
     ]
     hint = consensus_hint([state.fetched[n.cache_key] for n in nodes if n.site in consensus.winner])  # type: ignore[misc]
+    winner_key = sorted(consensus.winner)
+    # (fork) 已经按这部片的线索重取过的站不再重取 (记在快照的 ``consensus_refetch`` 上: 缓存模式反复刮削时不再白发请求);
+    # 用户指定了详情页的站重取也只会取回那一页, 同样不重取.
+    tried = [
+        n
+        for n in redo
+        if (note := _consensus_note(snapshots.get(n.cache_key))).get("winner") == winner_key
+        and note.get("result") in ("replaced", "kept")
+    ]
+    pinned_by_user = [n for n in redo if n not in tried and pinned_url(n.site) is not None]
+    redo = [n for n in redo if n not in tried and n not in pinned_by_user]
     # (fork) 这次只读缓存的站 (离线重算 / 离线采用 / 只补抓别的站) 不能联网重取: 只记下「需要定向重刮」, 由用户批量提交那些站的重刮.
     # 只读缓存的站在 ``frozen_sites`` 里 (``_reuse_frozen`` 记的), 登录熔断跳过的站也是: 这次都没发请求.
     cache_only = _CACHE_ONLY_SITES.get() | state.frozen_sites
@@ -1089,16 +1121,37 @@ async def _same_number_consensus_round(
         groups=consensus.groups,
         refetch=[node.site for node in redo],
         needs_rescrape=[node.site for node in needs_rescrape],
+        already_tried=[node.site for node in tried],
+        pinned_by_user=[node.site for node in pinned_by_user],
     )
+    stamp = datetime.now(UTC).isoformat()
+    redo_keys = {node.cache_key for node in redo}
+    for key in {node.cache_key for node in nodes if node.site in consensus.losers} - redo_keys:
+        # 没重取的输家 (上次已重取过 / 来源不能按证据挑片 / 用户指定了详情页): 上次的记录原样留着 (同一个胜出的片), 没有就记一条
+        prior = _consensus_note(snapshots.get(key))
+        state.consensus_notes[key] = (
+            dict(prior)
+            if prior.get("winner") == winner_key
+            else {
+                "winner": winner_key,
+                "year": hint.year if hint is not None else None,
+                "result": "not_refetchable",
+                "at": stamp,
+            }
+        )
     if hint is not None:
         for node in needs_rescrape:
-            report_refetch_deferred(node.site, consensus.winner)
+            report_refetch_deferred(node.site, consensus.winner, hint)
     if hint is None or not redo:
         return rules
     before = {node.cache_key: state.fetched.get(node.cache_key) for node in redo}
     saved = (list(state.sites_queried), list(state.failed), set(state.clue_mismatch), set(state.undecided))
     pinned_query = copy.copy(query)
     pinned_query.hint = hint
+    # (fork) 输家站的库内已核实商品 (preferred_ids) 指向的就是选错的那部片 (DMM 的 pinned 页先于线索, r18.dev 的 preferred_cid 先于线索): 重取时去掉.
+    losers = {node.site for node in redo}
+    if query.preferred_ids:
+        pinned_query.preferred_ids = {k: v for k, v in query.preferred_ids.items() if k not in losers} or None
     fresh = {key: snap for key, snap in snapshots.items() if key not in before}
     await _fetch_phase(state, redo, pinned_query, crawlers, fresh, None)
     state.sites_queried, state.failed, state.clue_mismatch, state.undecided = saved
@@ -1106,8 +1159,11 @@ async def _same_number_consensus_round(
     for key, old in before.items():
         if state.fetched.get(key) is None:
             state.fetched[key] = old  # 重取没取到那部片: 保留原结果 (之后的站级核对照常处置)
+            outcome = "kept"
         else:
             changed = True
+            outcome = "replaced"
+        state.consensus_notes[key] = {"winner": winner_key, "year": hint.year, "result": outcome, "at": stamp}
     if not changed:
         return rules
     for node in redo:
@@ -2686,13 +2742,21 @@ def frozen_snapshots(raw: Mapping[str, Any] | None) -> Generator[None]:
 _FRESH_SITES: ContextVar[frozenset[str]] = ContextVar("fresh_sites", default=frozenset())
 
 
+_FRESH_HINT: ContextVar[SearchHint | None] = ContextVar("fresh_hint", default=None)
+
+
 @contextmanager
-def fresh_sites(sites: Collection[str]) -> Generator[None]:
-    """点名重刮的站 (``ScrapePayload.fresh_sites``): 不借库里旧快照记着的详情页地址, 老老实实搜索 (旧地址可能就是要纠正的错)."""
+def fresh_sites(sites: Collection[str], hint: SearchHint | None = None) -> Generator[None]:
+    """点名重刮的站 (``ScrapePayload.fresh_sites``): 不借库里旧快照记着的详情页地址, 老老实实搜索 (旧地址可能就是要纠正的错).
+
+    (fork) ``hint``: 离线重算记下的「胜出那部片」的线索 (``ScrapePayload.fresh_hint``): 点名的站第一次请求就带它 (且不带库内已核实的商品偏好,
+    那正是选错的片), 不必先取错一次、再由一致性核对重取."""
     token = _FRESH_SITES.set(frozenset(sites))
+    hint_token = _FRESH_HINT.set(hint)
     try:
         yield
     finally:
+        _FRESH_HINT.reset(hint_token)
         _FRESH_SITES.reset(token)
 
 
@@ -2774,6 +2838,10 @@ async def _fetch_one(
 
     q = copy.copy(query)
     q.partial_result = partial_result
+    if site in _FRESH_SITES.get() and (fresh_hint := _FRESH_HINT.get()) is not None and pinned_url(site) is None:
+        q.hint = fresh_hint
+        if q.preferred_ids:
+            q.preferred_ids = {k: v for k, v in q.preferred_ids.items() if k != site} or None
     options = FetchOptions(lang) if lang else None
 
     # 优先复用 db_cache 快照.
@@ -2855,7 +2923,10 @@ async def _fetch_one(
             )
             return node, None
         if decision == "refetch":
-            cached = None
+            # (fork) 一致性核对已经把这个站判成选错了片、按胜出那部片的线索处置过 (``_consensus``): 缓存模式不再为它重新请求,
+            # 胜出的片变了由一致性核对再处置 (点名重刮的站照常请求, 见下)
+            if not (_consensus_note(cached) and site not in _FRESH_SITES.get() and _identity_excluded_only(cached)):
+                cached = None
         elif decision == "retry":
             retry_first = True
         elif needs_same_number_recheck(

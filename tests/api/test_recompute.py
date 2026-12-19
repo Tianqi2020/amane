@@ -156,7 +156,13 @@ async def test_rescrape_submits_only_the_sites_marked_needs_rescrape(
         task_id=None,
     )
     sites = {
-        "dmm": {"same_number": {"status": "needs_rescrape", "winner_sites": ["mgstage"]}},
+        "dmm": {
+            "same_number": {
+                "status": "needs_rescrape",
+                "winner_sites": ["mgstage"],
+                "hint": {"year": 2024, "studio": "プレステージ"},
+            }
+        },
         "r18dev:jp": {"same_number": {"status": "needs_rescrape", "winner_sites": ["mgstage"]}},
         "javdb": {"same_number": {"status": "picked", "file_minutes": 153.3}},
     }
@@ -181,6 +187,7 @@ async def test_rescrape_submits_only_the_sites_marked_needs_rescrape(
     assert task is not None and task.type is TaskType.SCRAPE
     assert task.payload["number"] == "ABF-083"
     assert task.payload["only_sites"] == ["dmm", "r18dev"] and task.payload["fresh_sites"] == ["dmm", "r18dev"]
+    assert task.payload["fresh_hint"] == {"year": 2024, "studio": "プレステージ"}  # 第一次请求就带胜出那部片的线索
     assert not task.payload.get("offline")  # 联网只发生在这个排出来的任务里
     # 指定了没有标记的影片: 什么也不排
     none = await client.post("recompute/rescrape", json={"run_id": "r3", "metadata_ids": [plain]})

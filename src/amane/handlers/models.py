@@ -137,6 +137,9 @@ class ScrapePayload(BaseModel):
     带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
     fresh_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """不复用库里快照、强制重新请求的站 (站名, 带语言的节点按站名一并算): 来源追溯页「一键重刮」对可疑站用; 其余站照常用缓存. 默认空."""
+    fresh_hint: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 点名重刮的站 (``fresh_sites``) 第一次请求就带的线索 (胜出那部片的年份 / 片商 / 演员 / 标题, 同 ``SearchHint``): 离线重算记下的「需要定向重刮」
+    (``sites[站].same_number.hint``) 带出; 空 = 照常. 点名的站带它请求, 其余站不受影响."""
     only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
     没点名的兜底来源也不请求 (点名的兜底站照常按第三段触发条件请求). 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""

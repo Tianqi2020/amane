@@ -52,7 +52,12 @@ from ..aggregate.reconcile import (
 )
 from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, written_raw
 from ..aggregate.same_number_cache import same_number_states
-from ..aggregate.same_number_consensus import current_refetch_deferred, refetch_deferred_scope
+from ..aggregate.same_number_consensus import (
+    current_refetch_deferred,
+    current_refetch_hints,
+    hint_from_dict,
+    refetch_deferred_scope,
+)
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -750,7 +755,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 ),
                 frozen_snapshots(stored.raw if stored is not None else None),
                 rejudge_identity_marks(rejudge),
-                fresh_sites([str(name) for name in payload.fresh_sites]),
+                fresh_sites([str(name) for name in payload.fresh_sites], hint_from_dict(payload.fresh_hint)),
                 pinned_urls(pins),  # (fork)
                 title_noise_patterns(start_hot.scraping.title_noise_patterns),
                 avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
@@ -1097,7 +1102,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
-                same_number=same_number_states(sb.raw, current_undecided(), current_refetch_deferred()),
+                same_number=same_number_states(
+                    sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
+                ),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,

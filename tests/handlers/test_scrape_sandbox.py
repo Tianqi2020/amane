@@ -461,9 +461,9 @@ async def test_offline_adopt_and_recompute_read_the_same_snapshots_for_same_numb
     seen: list[bool] = []
     real = sources.current_movie_raw
 
-    async def spy(metadata_id: int, number: str, *, by_number: bool = True) -> Any:
+    async def spy(metadata_id: int, number: str, *, by_number: bool = True, **kwargs: Any) -> Any:
         seen.append(by_number)
-        return await real(metadata_id, number, by_number=by_number)
+        return await real(metadata_id, number, by_number=by_number, **kwargs)
 
     sources.current_movie_raw = spy  # type: ignore[method-assign]
     stored = await repo.get_metadata(metadata_id)

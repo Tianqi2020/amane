@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -623,3 +623,38 @@ async def test_external_cancel_stops_every_movie_in_the_batch(
     run = (await store_api.list_runs(lineage))[0]
     assert run["state"] == "interrupted" and run["counts"].get("done", 0) == 0
     assert all([await store_api.get_result(lineage, i) is None for i in ids])
+
+
+@pytest.mark.asyncio
+async def test_current_movie_raw_prefers_the_page_the_film_uses_over_the_latest_fetch(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 一致性核对把选错片的站改取了另一页后, 错的那页内容变了重新抓到 (抓取时间更新) 也不让下次离线重算又拿到错片:
+    库里 raw 现用的详情页 (``prefer_urls``) 先于抓取时间最晚的行."""
+    from amane.aggregate.models import SiteObservation
+
+    _, sources = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    base = datetime.now(UTC)
+    right, wrong = "http://x.test/right", "http://x.test/wrong"
+    for url, title, delta in ((right, "对的片", 0), (wrong, "错的片", 5), (wrong, "错的片 (页面改过)", 10)):
+        await sources.record_observations(
+            subject_kind="movie",
+            subject_key=NUMBER,
+            observations=[
+                SiteObservation(
+                    key="fakesite",
+                    payload={"title": title, "source_url": url},
+                    detail_url=url,
+                    fetched_at=base + timedelta(seconds=delta),
+                )
+            ],
+            metadata_id=metadata_id,
+            source="test",
+        )
+    assert (await sources.current_movie_raw(metadata_id, NUMBER))["fakesite"]["title"] == "错的片 (页面改过)"
+    preferred = await sources.current_movie_raw(metadata_id, NUMBER, prefer_urls={"fakesite": right})
+    assert preferred["fakesite"]["title"] == "对的片"
+    # 没有对得上的行时退回「最新」
+    other = await sources.current_movie_raw(metadata_id, NUMBER, prefer_urls={"fakesite": "http://x.test/none"})
+    assert other["fakesite"]["title"] == "错的片 (页面改过)"
