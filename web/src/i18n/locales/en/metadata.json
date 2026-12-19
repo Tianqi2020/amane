@@ -91,6 +91,11 @@
       "name_only": "Name only"
     },
     "placeholder": "Search number, title…",
+    "globalLabel": "Search films and categories",
+    "globalFilms": "Search films for “{{term}}”",
+    "globalCount_one": "{{count}} film",
+    "globalCount_other": "{{count}} films",
+    "globalNoFacet": "No matching actors, series, tags and so on",
     "advanced": "Filters",
     "appliedFilters": "Applied filters",
     "clearFilters": "Clear filters",

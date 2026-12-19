@@ -89,6 +89,10 @@
       "name_only": "只同名"
     },
     "placeholder": "搜索番号、标题…",
+    "globalLabel": "搜索影片与分类",
+    "globalFilms": "在片库搜索番号、标题「{{term}}」",
+    "globalCount": "{{count}} 部",
+    "globalNoFacet": "没有名字对得上的演员、系列、标签等",
     "advanced": "筛选",
     "appliedFilters": "已选条件",
     "clearFilters": "清空筛选",
