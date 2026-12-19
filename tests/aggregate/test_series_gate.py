@@ -32,6 +32,22 @@ def test_official_source_wins_and_others_are_rejected() -> None:
     assert "官方" in gate.rejected["javdb"]
 
 
+def test_untrusted_official_source_gets_no_priority() -> None:
+    """官方站的身份还没定下 (存疑 / 没定下主群): 不享受「只认官方」, 与别的来源一起按链顺序取."""
+    gate = build_series_gate(
+        [("javdb", "正确系列"), ("dmm:jp", "错片系列")], titles=TITLES, tags=TAGS, untrusted=["dmm:jp"]
+    )
+    # 各站说法不同、两个独立组各一票打平: 不取其一, 也不偏向官方
+    assert gate.note == "tie" and not gate.allowed
+    gate = build_series_gate(
+        [("javdb", "正确系列"), ("javbus", "正确系列"), ("dmm:jp", "错片系列")],
+        titles=TITLES,
+        tags=TAGS,
+        untrusted=["dmm:jp"],
+    )
+    assert gate.allowed == {"javdb", "javbus"}
+
+
 def test_official_without_a_series_lets_consistent_aggregators_fill_in() -> None:
     gate = build_series_gate([("javdb", "系列甲"), ("javbus", "系列甲")], titles=TITLES, tags=TAGS)
     assert gate.allowed == {"javdb", "javbus"} and gate.rejected == {}

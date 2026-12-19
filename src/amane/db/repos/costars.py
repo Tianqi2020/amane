@@ -89,6 +89,11 @@ def provider_ids_same_person(a: Mapping[str, Any] | None, b: Mapping[str, Any] |
         return False
     return len(common) >= PROVIDER_ID_MIN_SITES
 
+TIME_ORDERED_FILM_SITES: frozenset[str] = frozenset({"avbase", "javdb", "javdatabase"})
+"""作品表按发行日从新到旧分页取回的资料站: 取回的部分覆盖「最早日 ~ 取回日」之间的全部作品, 缺一部可作反证."""
+HAND_EDITED_FILM_SITES: frozenset[str] = frozenset({"sougouwiki", "avwiki_perfect"})
+"""作品表由编辑者手录的站: 页面解析得再完整 (``films_complete``) 也不等于站点收齐了这位演员的作品, 缺一部不作反证."""
+
 
 @dataclass(frozen=True)
 class CostarRow:
@@ -453,11 +458,32 @@ class CostarsRepoMixin(RepositoryMixinBase):
     ) -> bool:
         """被接受的资料站列了作品却没有本片, 且至少一个这样的站的作品表覆盖本片发行日所在的时期: 反证.
 
-        作品表常只列一部分 (例如只列最近几十部), 所以只有「最早到最晚的发行日把本片日期包在里面」才算: 最早日取站点给的 ``films_oldest`` 与库里
-        能对上的作品里最早的; 最晚日取库里能对上的作品里最晚的 (站点只给最早日、列的是到现在的作品时, 不设上限). 本片没有发行日、作品表没有任何日期时不判反证.
+        只认作品表按时间连续的站 (``TIME_ORDERED_FILM_SITES``: 分页从新到旧; 或站点自己声明列全, ``films_complete``). 编辑手录的站
+        (``HAND_EDITED_FILM_SITES``) 条目不全、也不随新片更新, 缺一部不说明什么, 不参与.
+        覆盖期: 下限取站点给的 ``films_oldest`` 与库里能对上的作品里最早的; 上限取 min(快照取回日 (旧快照没有就用判定日), 库里能对上的作品里最晚的发行日):
+        快照之后才发行的片, 表里本来就不会有. 本片没有发行日、作品表没有任何日期时不判反证.
         """
         if not release:
             return False
+        for rec in accepted:
+            snap = raws.get(rec.actor_id, {}).get(rec.site) or {}
+            if not snap.get("film_numbers"):
+                continue
+            if rec.site in HAND_EDITED_FILM_SITES or (
+                rec.site not in TIME_ORDERED_FILM_SITES and not snap.get("films_complete")
+            ):
+                continue
+            dates = [d for d in library_dates.get((rec.actor_id, rec.site), ()) if d]
+            oldest = snap.get("films_oldest")
+            lows = [d for d in (oldest, *dates) if d]
+            if not lows:
+                continue
+            low = min(lows)
+            fetched = snap.get("fetched_at") or rec.snapshot_fetched_at or rec.assessed_at.isoformat()  # 旧快照没记取回日时用判定日
+            highs = [str(d)[:10] for d in (fetched, max(dates) if dates else None) if d]
+            if highs and low <= release <= min(highs):  # 没有任何上限依据 (无取回日、库里也对不上作品) 时不判: 不知道快照覆盖到哪天
+                return True
+        return False
         for rec in accepted:
             snap = raws.get(rec.actor_id, {}).get(rec.site) or {}
             if not snap.get("film_numbers"):
