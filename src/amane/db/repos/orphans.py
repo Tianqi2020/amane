@@ -16,6 +16,7 @@ from sqlmodel import select as sm_select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...enums import ActorGender  # (fork)
+from ..actor_trust_models import ActorTrustedSite  # (fork)
 from ..models import (
     Actor,
     ActorAlias,
@@ -88,6 +89,7 @@ PROTECT_PUSHED: Final = "actor_push"
 PROTECT_PERSON: Final = "person_data"
 PROTECT_CATALOG: Final = "series_catalog"
 PROTECT_PERFORMER_FLAG: Final = "performer_flag"  # (fork) 变性 / 伪娘类标记的演员: 影片标记用, 不当空条目清掉
+PROTECT_TRUSTED_SITE: Final = "trusted_site"  # (fork) 用户在演员页认定过某站可信 (``ActorTrustedSite``)
 
 
 class OrphanCleanupBusy(Exception):
@@ -220,6 +222,9 @@ def _candidate_query(kind: FacetKind) -> Any:
             exists(select(literal(1)).where(col(ActorUserTag.actor_id) == col(Actor.id))).label("user_tagged"),
             exists(select(literal(1)).where(col(ActorAlias.actor_id) == col(Actor.id))).label("has_alias"),
             exists(select(literal(1)).where(col(ActorPerformerFlag.actor_id) == col(Actor.id))).label("flagged"),
+            exists(select(literal(1)).where(col(ActorTrustedSite.actor_id) == col(Actor.id))).label(
+                "trusted"
+            ),  # (fork)
             (col(Actor.gender) == ActorGender.MALE).label("male"),
         ]
     if kind is FacetKind.SERIES:
@@ -247,9 +252,10 @@ async def scan_orphans(
     - 收藏 (``is_favorite``): 导演 / 标签 / 制作商 / 发行商 / 系列;
     - 出现在分类规则 (``FacetRule`` 的源名或目标名) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
     - 演员: 挂过用户标签 (``ActorUserTag``)、有锁定字段 (手动改过人物字段 / 头像都会加锁)、有别名行
-      (别名行不区分来源, 手动与刮削写入无从分辨)、被明确列入某个演员推送任务、
-      有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列;
-      性别为男且没有变性 / 伪娘标记的演员除外: 他们不会出现在影片上, 有资料也算孤儿);
+      (别名行不区分来源, 手动与刮削写入无从分辨)、被明确列入某个演员推送任务、用户认定过某站可信 (fork, ``ActorTrustedSite``)、
+      有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列);
+      (fork) 性别为男且没有变性 / 伪娘标记的演员, 人物资料与别名行都不算保护: 他们不会出现在影片上 (``data-model.md`` 只收女演员),
+      资料与别名都是刮削写入的; 用户标签 / 锁定 / 推送 / 可信站这些用户自己的动作照常保护;
     - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
     导演只有名字与收藏位, 没有别的资料列.
     """
@@ -282,6 +288,10 @@ async def scan_orphans(
                     )
                 ).all():
                     alias_names.setdefault(actor_id, []).append(alias)
+            if only is not None and alias_names:
+                # (fork) 局部清理只查了被换掉的名字; 别名仍在别的影片名单里的演员不算孤儿, 别名要另查一次.
+                extra = {a for names_ in alias_names.values() for a in names_} - set(only.get(kind, ()))
+                referenced[kind] |= (await _referenced_names(session, [kind], {kind: extra}))[kind]
         for row in rows:
             if kind is FacetKind.ACTOR and any(a in referenced[kind] for a in alias_names.get(row.id, [])):
                 continue
@@ -298,16 +308,19 @@ async def scan_orphans(
                     reasons.append(PROTECT_USER_TAG)
                 if row.locked:
                     reasons.append(PROTECT_LOCKED)
-                if row.has_alias:
+                # (fork) 男演员 (NFO 只收女演员, 没有变性 / 伪娘标记就不会再出现在影片上): 没有影片引用时, 刮削写入的人物资料与别名都不留;
+                # 有标记的男演员仍由 ``flagged`` 保护, 锁定 / 用户标签 / 推送 / 可信站等用户动作照旧.
+                scraped_only = row.male and not row.flagged
+                if row.has_alias and not scraped_only:
                     reasons.append(PROTECT_ALIASES)
                 if row.id in pushed:
                     reasons.append(PROTECT_PUSHED)
-                # 男演员 (NFO 只收女演员, 没有变性 / 伪娘标记就不会再出现在影片上): 没有影片引用时, 有人物资料也不留;
-                # 有标记的男演员仍由 ``flagged`` 保护, 别名 / 锁定 / 用户标签 / 推送等保护照旧.
-                if row.person and not (row.male and not row.flagged):
+                if row.person and not scraped_only:
                     reasons.append(PROTECT_PERSON)
                 if row.flagged:
                     reasons.append(PROTECT_PERFORMER_FLAG)
+                if row.trusted:  # (fork)
+                    reasons.append(PROTECT_TRUSTED_SITE)
             if kind is FacetKind.SERIES and row.cataloged:
                 reasons.append(PROTECT_CATALOG)
             if reasons:
@@ -359,9 +372,10 @@ DROPPED_FACET_KINDS: Final[tuple[FacetKind, ...]] = (
     FacetKind.PUBLISHER,
     FacetKind.SERIES,
     FacetKind.DIRECTOR,  # (fork) 台账 Q210: 重刮换成同键写法后旧导演不留成 0 部片的空壳
+    FacetKind.ACTOR,  # (fork) 名单改掉的名字 (占位、匿名代称、写法变体、男优) 不留成 0 部片的空条目
 )
-"""影片写入后会顺手清掉旧名字的种类. 演员是一等实体, 没有影片时不自动删 (``docs/dev/data-model.md``), 留给维护接口;
-导演 (fork) 与标签等一样清: 刮削把导演名改成别的写法后旧写法不会再被用到, 且没有收藏、规则与查重记录引用时才删."""
+"""影片写入后会顺手清掉旧名字的种类. 导演与演员 (fork) 与标签等一样清, 判定同 ``scan_orphans``: 演员有资料 / 别名 / 用户动过的
+照旧保留 (男优除外, 见 ``scan_orphans``), 只删名单改掉后什么都没有的空条目."""
 
 
 def film_facet_names(meta: Metadata) -> dict[FacetKind, set[str]]:
@@ -372,6 +386,7 @@ def film_facet_names(meta: Metadata) -> dict[FacetKind, set[str]]:
         FacetKind.PUBLISHER: {meta.publisher} if meta.publisher else set(),
         FacetKind.SERIES: {meta.series} if meta.series else set(),
         FacetKind.DIRECTOR: {n for n in meta.directors or [] if n},  # (fork)
+        FacetKind.ACTOR: {n for n in meta.actors or [] if n},  # (fork)
     }
 
 

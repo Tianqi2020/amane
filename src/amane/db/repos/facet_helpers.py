@@ -90,6 +90,7 @@ from ..repo_types import (
     _facet_primary_order,
     _utcnow,
 )
+from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
@@ -1887,12 +1888,16 @@ async def clean_actor_names(
         legacy_only_names(meta.raw, [split_actor_aliases(raw)[0] for raw in raw_names]) if legacy_unlink else set()
     )
     resolved: list[tuple[str, str, list[str], Actor | None]] = []
+    merged = await merged_actor_names(session, meta.id)  # (fork)
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
-        actor = await resolve_actor_by_name(
-            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run
+        # (fork) 这部片里被演员合并并掉的写法先归给合并成的演员 (``actor_merge_memory``); 括号里的别的写法帮共用的别名定人.
+        actor = (
+            await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
+        ) or await resolve_actor_by_name(
+            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=aliases
         )
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
