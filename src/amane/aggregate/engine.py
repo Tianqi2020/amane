@@ -1126,8 +1126,13 @@ def _report_missing_snapshots(graph: FetchGraph, state: ExecutionState, query: S
         }
     )
     usable = state.usable
-    runtimes = [m.runtime for m in usable.values() if m is not None]
-    winners = sorted({n.site for n in graph.nodes if usable.get(n.cache_key) is not None})
+    # 旧 NFO 不是网上来源: 它的片长不能当「有站对得上文件」的证据, 它也不算胜出的站
+    runtimes = [
+        m.runtime for key, m in usable.items() if m is not None and key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+    ]
+    winners = sorted(
+        {n.site for n in graph.nodes if usable.get(n.cache_key) is not None and n.site not in NON_INDEPENDENT_SITES}
+    )
     for site in unproven_missing_sites(fd, runtimes, missing):
         report_refetch_deferred(site, winners)
 
@@ -1495,7 +1500,10 @@ def _judge_phase(
             )
         }
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
-        found, disputed = judge_new_sites(views, main_views, state.first_site)
+        wrong_views = build_views(
+            (node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.cache_key in state.excluded
+        )
+        found, disputed = judge_new_sites(views, main_views, state.first_site, wrong_views)
         # 第二段新增的站同第一段的口径: 权威站没有与主群的权威锚互相印证 (含前缀不同、cid 对不上) 的降级并记存疑,
         # 非权威站有硬冲突又没有印证的, 图片 / 剧照 / 预告不进候选表. 这里的存疑不撤销已有排除 (比不出不是「锚错了」的证据).
         keys = [(n.site, n.cache_key) for n in phase_nodes]
@@ -1896,12 +1904,20 @@ def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fe
     return matched + rest
 
 
+def _identity_unsettled_sites(state: ExecutionState) -> set[str]:
+    """身份没定下的站 (名): 第一段没能定下主群时所有站, 否则只有存疑的站. 它们的官方优先权暂不算 (系列闸)."""
+    if state.identity_frozen:
+        return {node_site for key in state.fetched if (node_site := key.split(":", 1)[0])}
+    return set(state.disputed)
+
+
 def _series_gate_for(
     chain: Sequence[FetchNode],
     fetched: Mapping[SourceKey, MediaMetadata | None],
     *,
     number: str = "",
     census: SeriesCensus | None = None,
+    untrusted_sites: Collection[str] = (),
 ) -> SeriesGate:
     """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
     values = {
@@ -1916,7 +1932,10 @@ def _series_gate_for(
     titles = [data.title for data in web if data.title]
     tags = [tag for data in web for tag in data.tags]
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
-    gate = build_series_gate(series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number)
+    distrust = [k for k in keys if k.split(":", 1)[0] in untrusted_sites]
+    gate = build_series_gate(
+        series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number, untrusted=distrust
+    )
     if gate.note:
         current().info(
             "series decided among unofficial sources",
@@ -1958,7 +1977,13 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         else:
             chain = _stale_last(chain, state)
         series_gate = (
-            _series_gate_for(chain, fetched, number=state.number, census=state.series_census)
+            _series_gate_for(
+                chain,
+                fetched,
+                number=state.number,
+                census=state.series_census,
+                untrusted_sites=_identity_unsettled_sites(state),
+            )
             if field == MetadataField.SERIES
             else None
         )
@@ -2963,8 +2988,17 @@ async def _fetch_one(
         snap: Mapping[str, Any] | None, *, record_hit: bool = True, keep_marked: bool = False
     ) -> tuple[FetchNode, MediaMetadata | None]:
         """这个站这次没发请求: 库里的快照 (含 ``_stale``) 原样保留, 有可用的照常参与聚合, 记缓存命中; 没有就当没取到, 什么都不记."""
-        if snap and site in RESCUE_SOURCE_IDS and site not in on_demand and is_rescue_rejudgeable(snap):
+        if (
+            snap
+            and site in RESCUE_SOURCE_IDS
+            and site not in on_demand
+            and (
+                is_rescue_rejudgeable(snap)
+                or (keep_marked and _REJUDGE_MARKS.get() and is_identity_marked_or_noted(snap))
+            )
+        ):
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
+            # 离线重算 (``rejudge_identity_marks``) 时兜底来源带冲突的旧标记也一样重判: 旧标记是旧规则 (或旧快照时的参照) 的结论, 不能让它永远留着.
             try:
                 return node, _normalize_source_text(
                     MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK}), site

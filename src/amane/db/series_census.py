@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import weakref
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlmodel import col, select
+from sqlalchemy import text
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..aggregate.series_gate import SeriesCensus
@@ -22,12 +24,27 @@ from ..parsing.genre_canon import (
     learned_genre,
 )
 from ..utils.name_key import match_key
-from .models import GenreMapping, LearnedGenre, Metadata
+from .models import GenreMapping, LearnedGenre
 
 __all__ = ["canon_key_function", "census_from_rows", "load_series_census"]
 
-_TTL = 120.0
+_TTL = 300.0
 _CACHE: weakref.WeakKeyDictionary[Any, tuple[float, SeriesCensus]] = weakref.WeakKeyDictionary()
+_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
+"""同一引擎同时只有一个载入在跑: 并发的调用等它做完直接用缓存, 不各读一遍."""
+# 只取需要的字段 (各来源快照的片名 / 系列 / 两个标记), 不把整列 raw (含剧照、简介等) 读进内存.
+_ROWS_SQL = text(
+    f"""
+    SELECT m.number, j.key,
+           json_extract(j.value, '$.title'), json_extract(j.value, '$.series'),
+           json_type(j.value, '$.{STALE_MARK}'),
+           json_type(j.value, '$.{IDENTITY_MARK}'), json_extract(j.value, '$.{IDENTITY_MARK}.state')
+    FROM metadata AS m, json_each(m.raw) AS j
+    WHERE m.discarded_at IS NULL AND m.raw IS NOT NULL
+      AND typeof(j.key) = 'text' AND j.key != :nfo AND j.key NOT LIKE :nfo_lang
+      AND j.type = 'object'
+    """
+)
 _NAME_PREFIX = "name:"
 _CODE_PREFIX = "code:"
 
@@ -78,26 +95,50 @@ def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon
     return SeriesCensus(films, {k: frozenset(v) for k, v in titles.items()}, canon)
 
 
+def _rows_from_sql(records: Sequence[Sequence[Any]]) -> list[tuple[str, dict[str, Any]]]:
+    """SQL 取回的 (番号, 来源键, 片名, 系列, 旧快照标记类型, 身份标记类型, 身份状态) 还原成 ``census_from_rows`` 吃的「番号 -> 精简快照」."""
+    films: dict[str, dict[str, Any]] = {}
+    for number, key, title, series, stale_type, identity_type, state in records:
+        snap: dict[str, Any] = {"title": title, "series": series}
+        if stale_type is not None:
+            snap[STALE_MARK] = {}
+        if identity_type == "object":
+            snap[IDENTITY_MARK] = {"state": state}
+        elif identity_type not in (None, "null"):
+            snap[IDENTITY_MARK] = identity_type  # 不是对象的标记: 按没放行处理 (``_usable``)
+        films.setdefault(number, {})[key] = snap
+    return list(films.items())
+
+
 async def load_series_census(session: AsyncSession, *, fresh: bool = False) -> SeriesCensus:
-    """库里各片 (未丢弃的) 的系列 / 片名统计, 与分类归一函数 (库里的映射行 + 学到的类别 + 内置种子); 同一引擎 120 秒内共用缓存."""
+    """库里各片 (未丢弃的) 的系列 / 片名统计, 与分类归一函数 (库里的映射行 + 学到的类别 + 内置种子); 同一引擎 5 分钟内共用缓存, 并发载入只做一次.
+
+    快照字段在库里用 JSON 函数取 (只取片名、系列与两个标记), 不读整列 ``raw``.
+    """
     engine = session.get_bind()
     cached = _CACHE.get(engine)
-    now = time.monotonic()
-    if not fresh and cached is not None and now - cached[0] < _TTL:
+    if not fresh and cached is not None and time.monotonic() - cached[0] < _TTL:
         return cached[1]
-    mappings = {
-        row.match_key: MappingRef(row.action, row.code, row.keep_name, row.origin, row.reason)
-        for row in (await session.exec(select(GenreMapping))).all()
-    }
-    canon = GenreCanonicalizer(Language.JP, mappings=mappings)
-    for learned in (await session.exec(select(LearnedGenre))).all():
-        try:
-            canon.add_learned(learned_genre(learned.code, learned.name, GenreKind(learned.kind)))
-        except ValueError:
-            continue
-    rows = (
-        await session.exec(select(col(Metadata.number), col(Metadata.raw)).where(col(Metadata.discarded_at).is_(None)))
-    ).all()
-    census = census_from_rows([(n, r) for n, r in rows], canon_key_function(canon))
-    _CACHE[engine] = (now, census)
-    return census
+    lock = _LOCKS.setdefault(engine, asyncio.Lock())
+    async with lock:
+        started = time.monotonic()
+        cached = _CACHE.get(engine)
+        if not fresh and cached is not None and started - cached[0] < _TTL:
+            return cached[1]  # 排队期间别的调用已经载好了
+        mappings = {
+            row.match_key: MappingRef(row.action, row.code, row.keep_name, row.origin, row.reason)
+            for row in (await session.exec(select(GenreMapping))).all()
+        }
+        canon = GenreCanonicalizer(Language.JP, mappings=mappings)
+        for learned in (await session.exec(select(LearnedGenre))).all():
+            try:
+                canon.add_learned(learned_genre(learned.code, learned.name, GenreKind(learned.kind)))
+            except ValueError:
+                continue
+        connection = await session.connection()
+        records = (
+            await connection.execute(_ROWS_SQL, {"nfo": str(SiteName.LOCAL_NFO), "nfo_lang": f"{SiteName.LOCAL_NFO}:%"})
+        ).all()
+        census = census_from_rows(_rows_from_sql(records), canon_key_function(canon))
+        _CACHE[engine] = (time.monotonic(), census)
+        return census

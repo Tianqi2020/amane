@@ -180,6 +180,19 @@ class TestJudge:
         assert verdict.conflict == ()
         assert verdict.discounted == (DB,)
 
+    def test_authoritative_reference_is_never_an_outlier(self) -> None:
+        # 存疑的权威站 (dmm) 说的是另一部片, 两个聚合站 (不同站点组) 与兜底结果一致: 权威站不能被两个聚合站判成离群, 冲突照算.
+        refs = build_views([(DMM, self._other_film()), (DB, _film()), (BUS, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+        assert verdict.discounted == ()
+
+    def test_outlier_must_itself_conflict_with_an_authoritative_anchor(self) -> None:
+        # 与兜底结果一致的参照里没有权威站 (两个聚合站): 再贩页与它们冲突也不算离群.
+        refs = build_views([(DB, _film()), (BUS, _film()), ("javlibrary", self._other_film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+
     def test_conflicting_reference_without_majority_against_it_still_conflicts(self) -> None:
         # 一票对一票: 没有多数, 冲突照算.
         refs = build_views([(DB, self._other_film()), (BUS, _film())])

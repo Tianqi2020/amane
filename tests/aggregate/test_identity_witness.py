@@ -76,8 +76,9 @@ class TestMoon001And004:
                 "javbus": lunatics(),
             }
         )
-        # 站与站之间: dmm 与 r18dev 判为不同片, 整体只记存疑.
-        assert judge_sites(views).disputed
+        # 站与站之间 (没有文件时长): dmm 与 r18dev 判为不同片, 与 dmm 同片的独立站点组 (dmm / mgstage / javlibrary) 多于 r18dev 一边, 按多数裁决.
+        majority = judge_sites(views)
+        assert set(majority.excluded) == {"r18dev", "javbus"} and majority.excluded["r18dev"].basis == "group_majority"
         judgement = judge_sites(views, witness=_witness(minutes=147))
         assert set(judgement.excluded) == {"r18dev", "javbus"}
         assert judgement.main == ("dmm", "mgstage", "javlibrary")
