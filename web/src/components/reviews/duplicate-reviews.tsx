@@ -173,8 +173,9 @@ export function DuplicateReviews() {
     action: "replace" | "keep_old" | "different_films",
   ) {
     if (action === "different_films") {
-      // 年份可留空 (被拦下的文件旁 Amane 写的 NFO 有年份时用它); 都没有时后端返回 409 要求补上.
-      const typed = { value: item.file?.nfo?.year != null ? String(item.file.nfo.year) : "" };
+      // 年份可留空: 预填的是后端按库里网上资料推断的值 (被拦文件的时长对上、已在库那份对不上的商品的发行年),
+      // 推断不出 (两份都吻合、没有资料) 就留空, 后端返回 409 要求补上; 不用被拦文件旁 NFO 的年份.
+      const typed = { value: item.web_year != null ? String(item.web_year) : "" };
       const ok = await confirm({
         message: (
           <Stack gap="sm">
@@ -315,6 +316,16 @@ export function DuplicateReviews() {
               {item.looks_different && (
                 <Alert color={toneColor("warning")} variant="light" py={6}>
                   {t("duplicates.looksDifferent")}
+                  {item.web_runtimes.length > 0 && (
+                    <Text size="xs" mt={4}>
+                      {t("duplicates.basisWebRuntimes", { value: item.web_runtimes.join(" / ") })}
+                    </Text>
+                  )}
+                  {item.product_differences.length > 0 && (
+                    <Text size="xs" mt={4}>
+                      {t("duplicates.basisProducts", { value: item.product_differences.join(", ") })}
+                    </Text>
+                  )}
                 </Alert>
               )}
               <Group grow align="stretch" gap="sm" wrap="wrap">

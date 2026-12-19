@@ -448,3 +448,46 @@ def test_web_runtimes_and_year_come_from_current_web_snapshots() -> None:
     assert web_year_of(raw, None) is None
     close = {**raw, "mgstage": {"runtime": 130, "release": "2005-01-01"}}
     assert web_year_of(close, 128.5 * 60) is None  # 两个商品都吻合且年份不同: 不猜
+
+
+def test_web_year_needs_the_blocked_file_to_match_and_the_library_file_not_to() -> None:
+    """条目 raw 记的是已在库那份所属的片: 两份都吻合时返回它的年份会选回原片, 所以返回 None; 只取被拦文件独有吻合的商品年份."""
+    from amane.organize.duplicates import web_year_of
+
+    raw = {
+        "dmm": {"runtime": 120, "release": "2009-05-01"},
+        "mgstage": {"runtime": 90, "release": "2005-01-01", "_identity": {"state": "demoted"}},  # 同作品不同商品
+    }
+    assert web_year_of(raw, 120 * 60.0, 120 * 60.0) is None  # 两份都吻合: 让用户补
+    assert web_year_of(raw, 90 * 60.0, 120 * 60.0) == 2005  # 被拦文件独有吻合 (被降级的站里找到另一个商品)
+    assert web_year_of(raw, 120 * 60.0, 90 * 60.0) == 2009
+    disputed = {"x": {"runtime": 90, "release": "2005-01-01", "_identity": {"state": "disputed"}}}
+    assert web_year_of(disputed, 90 * 60.0, 120 * 60.0) is None  # 存疑的站不算
+
+
+def test_web_runtimes_include_other_products_of_the_same_work() -> None:
+    from amane.organize.duplicates import web_runtimes_of
+
+    raw = {
+        "dmm": {"runtime": 120, "release": "2009-05-01"},
+        "mgstage": {"runtime": 128, "_identity": {"state": "demoted"}},  # 配信版
+        "x": {"runtime": 77, "_identity": {"state": "disputed"}},
+        "local_nfo": {"runtime": 50},
+    }
+    assert web_runtimes_of(raw) == [120, 128]
+
+
+def test_product_difference_compares_ids_or_normalized_same_site_urls_only() -> None:
+    from amane.organize.duplicates import product_differences
+
+    a = NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://www.Site.com/p/1/?x=1")
+    assert product_differences(a, NfoSummary(product_ids={"dmmid": "a2"}, source_url="https://other.com/q")) == [
+        "dmmid"
+    ]
+    # 有同名商品编号且相同: 地址写法不同不算
+    assert product_differences(a, NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://other.com/q")) == []
+    b = NfoSummary(source_url="https://site.com/p/1")
+    c = NfoSummary(source_url="https://site.com/p/1/#top")
+    assert product_differences(b, c) == []  # 规范化后相同
+    assert product_differences(b, NfoSummary(source_url="https://site.com/p/2")) == ["website"]
+    assert product_differences(b, NfoSummary(source_url="https://elsewhere.net/p/2")) == []  # 不同站只是挑了不同来源

@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
@@ -239,34 +240,52 @@ class ContentComparison:
         return bool(self.differences)
 
 
-def web_runtimes_of(raw: Mapping[str, Mapping[str, object]] | None) -> list[int]:
-    """条目 raw 里各站快照的标称片长 (分钟, 去重升序): 同号各商品 (配信 / DVD 等) 的网上片长. 旧 NFO、过时与身份核对打了标记的站不算."""
-    from ..db.repos.identity_reviews import IdentityReviewsRepoMixin  # 局部导入: 避免 organize 与 db 互相拉起
+def _product_snapshots(raw: Mapping[str, Mapping[str, object]] | None) -> list[tuple[int, int | None]]:
+    """条目 raw 里各站快照的 (标称片长 分钟, 发行年或 None): 同号各商品 (配信 / DVD 等) 的网上资料.
 
-    site_runtimes = IdentityReviewsRepoMixin._site_runtime_map(  # pyright: ignore[reportPrivateUsage]
-        {k: dict(v) for k, v in (raw or {}).items()}
-    )
-    return sorted({rt for rt in site_runtimes.values() if rt is not None and rt > 0})
-
-
-def web_year_of(raw: Mapping[str, Mapping[str, object]] | None, duration: float | None) -> int | None:
-    """条目 raw 里各站快照中, 片长与这个文件的实测时长吻合的商品的发行年; 吻合的商品年份不一致或没有 (文件时长未知) 为 None, 不猜."""
-    from ..aggregate.stale import current_sources
+    旧 NFO 与过时的快照不算; 身份核对降级的站 (同作品、不同商品: 正是另一个商品的片长与年份) 算, 定不下 (存疑) 的站不算. 同一站多个语言节点各算一条.
+    """
+    from ..aggregate.stale import IDENTITY_DISPUTED, vote_sources
     from ..enums import SiteName
 
-    if not duration or not raw:
-        return None
-    years: set[int] = set()
-    for key, snap in current_sources(dict(raw)).items():
+    found: list[tuple[int, int | None]] = []
+    for key, snap in vote_sources(dict(raw or {})).items():
         if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or not isinstance(snap, Mapping):
             continue
-        runtime = snap.get("runtime")
-        release = snap.get("release")
-        if not isinstance(runtime, int) or isinstance(runtime, bool) or runtime <= 0 or not isinstance(release, str):
+        mark = snap.get("_identity")
+        if isinstance(mark, Mapping) and mark.get("state") == IDENTITY_DISPUTED:
             continue
-        year = _YEAR_RE.search(release)
-        if year is not None and _matches_web_runtime(duration, [runtime]):
-            years.add(int(year.group(1)))
+        runtime = snap.get("runtime")
+        if not isinstance(runtime, int) or isinstance(runtime, bool) or runtime <= 0:
+            continue
+        release = snap.get("release")
+        year = _YEAR_RE.search(release) if isinstance(release, str) else None
+        found.append((runtime, int(year.group(1)) if year else None))
+    return found
+
+
+def web_runtimes_of(raw: Mapping[str, Mapping[str, object]] | None) -> list[int]:
+    """条目 raw 里各站快照的标称片长 (分钟, 去重升序): 同号各商品 (配信 / DVD 等) 的网上片长, 同作品不同商品也算在可接受集合里."""
+    return sorted({runtime for runtime, _year in _product_snapshots(raw)})
+
+
+def web_year_of(
+    raw: Mapping[str, Mapping[str, object]] | None, duration: float | None, other_duration: float | None = None
+) -> int | None:
+    """被拦文件的实测时长对上的商品的发行年: 只取「被拦文件吻合、已在库那份 (``other_duration``) 不吻合」的商品.
+
+    条目 raw 记的是已在库那份所属的片, 被拦文件与它吻合时若直接取它的年份, 新建的条目又会选回原片; 所以两份都吻合 (分不出是哪个商品)、
+    吻合的商品年份不一致、没有吻合的商品、文件时长未知, 都返回 None (不猜, 让用户补年份).
+    """
+    if not duration:
+        return None
+    years: set[int] = set()
+    for runtime, year in _product_snapshots(raw):
+        if year is None or not _matches_web_runtime(duration, [runtime]):
+            continue
+        if other_duration and _matches_web_runtime(other_duration, [runtime]):
+            continue
+        years.add(year)
     return next(iter(years)) if len(years) == 1 else None
 
 
@@ -275,6 +294,31 @@ def _matches_web_runtime(duration: float, runtimes: Sequence[int]) -> bool:
         abs(duration - rt * 60.0) <= max(WEB_RUNTIME_TOLERANCE_MINUTES * 60.0, rt * 60.0 * WEB_RUNTIME_TOLERANCE_RATIO)
         for rt in runtimes
     )
+
+
+def _normalized_url(url: str) -> tuple[str, str]:
+    """来源地址规范化为 (主机, 路径): 小写、去 ``www.``、去查询与片段、去路径尾部斜杠."""
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    return host, parts.path.rstrip("/")
+
+
+def product_differences(left: NfoSummary, right: NfoSummary) -> list[str]:
+    """两份 Amane 写的 NFO 里判「商品不同」的依据 (只看网上资料写进去的项): 同名 ``<{站}id>`` 商品编号值不同, 列出元素名.
+
+    两边没有同名商品编号时, 才看来源地址: 规范化后主机相同、路径不同才算 (原样字符串、不同主机只是挑了不同的来源, 不算), 记为 ``website``.
+    """
+    ids = sorted(
+        tag
+        for tag in left.product_ids.keys() & right.product_ids.keys()
+        if left.product_ids[tag] != right.product_ids[tag]
+    )
+    if ids:
+        return ids
+    if left.product_ids.keys() & right.product_ids.keys() or not (left.source_url and right.source_url):
+        return []
+    (lhost, lpath), (rhost, rpath) = _normalized_url(left.source_url), _normalized_url(right.source_url)
+    return ["website"] if lhost and lhost == rhost and lpath != rpath else []
 
 
 def compare_content(
@@ -301,14 +345,8 @@ def compare_content(
             right_duration, web_runtimes
         ):
             found.append(ContentDifference.WEB_RUNTIME)
-    if left_nfo is not None and right_nfo is not None:
-        ids_differ = any(
-            left_nfo.product_ids[tag] != right_nfo.product_ids[tag]
-            for tag in left_nfo.product_ids.keys() & right_nfo.product_ids.keys()
-        )
-        urls_differ = bool(left_nfo.source_url and right_nfo.source_url and left_nfo.source_url != right_nfo.source_url)
-        if ids_differ or urls_differ:
-            found.append(ContentDifference.PRODUCT)
+    if left_nfo is not None and right_nfo is not None and product_differences(left_nfo, right_nfo):
+        found.append(ContentDifference.PRODUCT)
     return ContentComparison(tuple(found))
 
 
