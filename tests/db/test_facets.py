@@ -71,6 +71,7 @@ class TestFacetSync:
     async def test_empty_actors_clears_junction(self, repo: Repository) -> None:
         meta = await repo.upsert_metadata(number="ABC-002", actors=["Alice"])
         assert meta.id is not None
+        await _give_person_data(repo, "Alice")  # (fork) 空条目写入时就清掉, 有资料的演员才留下
         await repo.update_metadata(meta.id, actors=[])
         actors, total = await repo.list_facets(FacetKind.ACTOR)
         # 孤儿 Actor 保留, 但 count 为 0
@@ -401,10 +402,20 @@ class TestFacetSort:
         assert [i.name for i in items] == ["Ann", "Amy"]
 
 
+async def _give_person_data(repo: Repository, name: str) -> None:
+    """(fork) 给演员一份人物资料 (刮削过的演员): 名单改掉后仍保留 (``orphans.scan_orphans`` 的 person_data 保护)."""
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == name))).one()
+        actor.raw = {"javdb": {"name": name}}
+        session.add(actor)
+        await session.commit()
+
+
 class TestOrphanActorRetention:
     async def test_junction_removed_but_row_remains(self, repo: Repository) -> None:
         meta = await repo.upsert_metadata(number="OR-001", actors=["Solo"])
         assert meta.id is not None
+        await _give_person_data(repo, "Solo")  # (fork) 空条目写入时就清掉, 有资料的演员才留下
         await repo.update_metadata(meta.id, actors=[])
         # 直接查 Actor 表仍在
         from sqlmodel import select

@@ -23,8 +23,11 @@ if TYPE_CHECKING:
 class TestActorsApi:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_hides_filmless_only_when_asked(self, client: AsyncClient, repo: Repository) -> None:
-        await repo.upsert_metadata(number="ACT-NF-API", actors=["ApiHasFilm", "ApiNoFilm"])
         await repo.upsert_metadata(number="ACT-NF-API", actors=["ApiHasFilm"])
+        # (fork) 名单改掉的空条目写入时就清掉; 零作品演员直接建行
+        async with repo._write_session() as session:
+            session.add(Actor(name="ApiNoFilm"))
+            await session.commit()
 
         # 后端默认与上游一致: 列出全部; 前端列表页传 include_filmless=false 才隐藏零作品演员.
         default = (await client.get("actors", params={"search": "Api"})).json()
