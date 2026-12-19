@@ -305,6 +305,11 @@ DMM_ANCHOR_GROUPS: frozenset[str] = ANCHOR_GROUPS | {"avbase"}
 """wikipedia 的 fanza 编号一致时, 至少要有其中一个站点组也一致才算数 (wikipedia 页面是按名字搜来的, 有搜错的)."""
 
 
+def _short_multi_film(item: ActorDupInput) -> bool:
+    """展示名太短 / 不含汉字假名 / 只有名的短假名, 且在库里有多部影片."""
+    return len(item.films) >= 2 and (is_weak_name(item.name) or is_short_kana(item.name))
+
+
 def _dmm_ids(item: ActorDupInput) -> frozenset[str]:
     """影片署名里的 DMM 女优编号 (官方给的, ``site_ids["dmm"]``): 单独就是硬依据. 身份核对没通过的不算."""
     if DMM_GROUP in item.identity_failed_sites:
@@ -527,6 +532,12 @@ def _compare(
     anchor_agree = bool(DMM_ANCHOR_GROUPS & pair.agree.keys())
     official_same = bool(dx & dy) and (bool((dx & dy) - dmm_shared) or pair.anchored)
     fanza_same = bool(_fanza_ids(x) & _fanza_ids(y)) and anchor_agree
+    # 名字太短 (同名的人多) 的一方在库里有多部片: DMM 署名的编号一致仍要交叉署名、或至少一个锚点站的 id 也一致才算数 (影片署名把片挂错了人时, 多部片的
+    # 实体不能只凭一个编号并走); 没有交叉署名可查 (``credits`` 没给) 时, 只有锚点站一致才算.
+    short_multi = official_same and not fanza_same and not anchor_agree and any(_short_multi_film(i) for i in (x, y))
+    if short_multi and credits is None:
+        official_same = False
+        pair.notes.append("DMM 女优编号一致, 但一方名字太短且有多部影片, 没有锚点站佐证, 不单凭编号判定")
     if official_same or fanza_same:
         pair.dmm_same = True
         soft = [c for c in pair.conflicts if c.startswith("wikipedia 的")]
@@ -556,7 +567,7 @@ def _compare(
     if credits is not None:  # 要等 agree 算出来: 它决定哪些站的署名与站 id 同源
         pair.cross_required = True
         pair.cross = _cross_credits(x, y, credits, _excluded_groups(pair))
-        if pair.id_strong and not pair.cross and (not x.films or not y.films or pair.dmm_same):
+        if pair.id_strong and not pair.cross and (not x.films or not y.films or (pair.dmm_same and not short_multi)):
             pair.cross_waived = True
             pair.notes.append(NO_COMPARABLE_FILMS_NOTE if not pair.dmm_same else "DMM 女优编号一致, 免交叉署名")
     return pair

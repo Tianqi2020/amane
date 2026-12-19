@@ -84,15 +84,69 @@ def test_two_people_listed_together_are_not_a_rename() -> None:
     assert _names(merged.actors) == ["甲子", "月島さくら", "乙アリス"]
 
 
-def test_known_entity_is_not_paired_with_a_single_site_name() -> None:
-    # 库里已知的人 (两站用不同别名写出) 与只有 javdb 一站给的陌生名字不配对.
+def test_known_entity_with_two_groups_replaces_a_single_site_name() -> None:
+    # DVDES-940: 只有 javdb 一站列了陌生名字, 库里已知的人被 javlibrary 与 avbase 两个独立站 (用不同别名) 列在同一位置: 换上已知的人,
+    # 被换掉的单站名字交人工 (记在 ``replaced``), 不留在名单里, 也不悄悄消失.
     identity = {"舞川セナ": ActorEntity(ids=frozenset({7})), "川瀬麻衣": ActorEntity(ids=frozenset({7}))}
     merged = merge_actor_lists(
         [(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ")), (AVBASE, _list("甲子", "川瀬麻衣"))],
         identity,
     )
     names = _names(merged.actors)
-    assert names[:2] == ["甲子", "月島杏奈"] and len(names) == 3 and names[2] in {"舞川セナ", "川瀬麻衣"}
+    assert len(names) == 2 and names[0] == "甲子" and names[1] in {"舞川セナ", "川瀬麻衣"}
+    assert [(r.name, r.written, r.groups) for r in merged.replaced] == [("月島杏奈", {DB: "月島杏奈"}, (DB,))]
+    assert merged.replaced[0].replaced_by in {"舞川セナ", "川瀬麻衣"}
+
+
+def test_known_entity_with_one_group_does_not_replace_a_single_site_name() -> None:
+    # 单站对单站 (库里已知的人只有一个站列了): 谁对都定不下, 不换; 名单照旧, 另一人不进名单.
+    identity = {"舞川セナ": ActorEntity(ids=frozenset({7}))}
+    merged = merge_actor_lists([(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ"))], identity)
+    assert _names(merged.actors) == ["甲子", "月島杏奈"] and merged.replaced == []
+
+
+def test_known_single_site_name_is_not_replaced() -> None:
+    # 被换的人库里查得到 (已知实体): 不当作单站误写, 不换.
+    identity = {
+        "舞川セナ": ActorEntity(ids=frozenset({7})),
+        "川瀬麻衣": ActorEntity(ids=frozenset({7})),
+        "月島杏奈": ActorEntity(ids=frozenset({9})),
+    }
+    merged = merge_actor_lists(
+        [(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ")), (AVBASE, _list("甲子", "川瀬麻衣"))],
+        identity,
+    )
+    assert merged.replaced == [] and "月島杏奈" in _names(merged.actors)
+
+
+def test_two_people_in_one_list_are_never_replaced() -> None:
+    # CLUB-656: 同一份名单同时列了「单站名字」与「库里已知的人」: 两个人, 不换.
+    identity = {"舞川セナ": ActorEntity(ids=frozenset({7})), "川瀬麻衣": ActorEntity(ids=frozenset({7}))}
+    merged = merge_actor_lists(
+        [
+            (DB, _list("甲子", "月島杏奈")),
+            (LIB, _list("甲子", "舞川セナ")),
+            (AVBASE, _list("甲子", "川瀬麻衣")),
+            (AVWIKI, _list("甲子", "月島杏奈", "舞川セナ")),
+        ],
+        identity,
+    )
+    assert merged.replaced == [] and "月島杏奈" in _names(merged.actors)
+
+
+def test_old_nfo_does_not_count_as_a_group_for_the_lost_name() -> None:
+    # 被换的名字旧 NFO 也写了: 旧 NFO 不是独立来源, 仍算单站.
+    identity = {"舞川セナ": ActorEntity(ids=frozenset({7})), "川瀬麻衣": ActorEntity(ids=frozenset({7}))}
+    merged = merge_actor_lists(
+        [
+            (DB, _list("甲子", "月島杏奈")),
+            (LIB, _list("甲子", "舞川セナ")),
+            (AVBASE, _list("甲子", "川瀬麻衣")),
+            ("local_nfo", _list("甲子", "月島杏奈")),
+        ],
+        identity,
+    )
+    assert [r.name for r in merged.replaced] == ["月島杏奈"]
 
 
 def test_known_entity_is_still_a_rename_when_the_lost_person_has_two_groups() -> None:

@@ -1,12 +1,14 @@
-"""只有一个来源列出的「多人共用的短名」不取用 (用户 12-18「短名单站进待审」): 官方来源署着只有名没有姓的短假名、演员库里有多个同名者时,
-别的来源有名单就以它们为准, 短名留警告交人工."""
+"""只有一个站点组列出的短名不取用 (用户 12-18「短名单站进待审」): 不是只有「库里多人共用」的才拿掉, 资料不足 (没有资料或作品不到 5 部) 的单站短名
+同样拿掉; 库里有资料且作品够多的 (established) 直接用. 被拿掉的名字返回给调用方记待审 (带来源站与原写法), 不会悄悄消失."""
 
 from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
-from amane.aggregate.official_cast import hold_ambiguous_short_names
+from amane.aggregate.official_cast import hold_single_site_short_names
 from amane.crawlers.models import FilmActor
 from amane.enums import ActorGender
 
 AMBIGUOUS = ActorEntity(ambiguous=True)
+KNOWN = ActorEntity(ids=frozenset({1}))
+ESTABLISHED = ActorEntity(ids=frozenset({1}), established=True)
 
 
 def _src(**sources: list[str]) -> list[tuple[str, list[FilmActor]]]:
@@ -19,30 +21,66 @@ def _names(sources: list[tuple[str, list[FilmActor]]]) -> dict[str, list[str]]:
 
 def test_official_short_name_shared_by_several_entities_is_held() -> None:
     sources = _src(prestige=["あいり"], javbus=["水河愛莉"])
-    kept, held = hold_ambiguous_short_names(sources, {"あいり": AMBIGUOUS})
-    assert _names(kept) == {"javbus": ["水河愛莉"]} and held == ["あいり"]
+    kept, held = hold_single_site_short_names(sources, {"あいり": AMBIGUOUS})
+    assert _names(kept) == {"javbus": ["水河愛莉"]}
+    assert [(h.name, h.written, h.groups, h.ambiguous) for h in held] == [
+        ("あいり", {"prestige": "あいり"}, ("prestige",), True)
+    ]
     assert [a.name for a in merge_actor_lists(kept).actors] == ["水河愛莉"]
 
 
 def test_short_name_listed_by_a_second_source_is_kept() -> None:
     sources = _src(prestige=["あいり"], javbus=["あいり", "水河愛莉"])
-    kept, held = hold_ambiguous_short_names(sources, {"あいり": AMBIGUOUS})
+    kept, held = hold_single_site_short_names(sources, {"あいり": AMBIGUOUS})
     assert _names(kept) == _names(sources) and held == []
 
 
-def test_short_name_that_is_not_ambiguous_in_the_library_is_kept() -> None:
+def test_non_ambiguous_short_name_without_enough_profile_is_held_too() -> None:
+    # 库里没有这个人 / 只命中一个资料不足的实体: 单站短名也不取用, 进待审 (原来只拿掉歧义的, 只做了一半)
     sources = _src(prestige=["あいり"], javbus=["水河愛莉"])
-    assert hold_ambiguous_short_names(sources, {"あいり": ActorEntity()})[1] == []
-    assert hold_ambiguous_short_names(sources, {})[1] == []
+    for identity in ({"あいり": ActorEntity()}, {}, {"あいり": KNOWN}):
+        kept, held = hold_single_site_short_names(sources, identity)
+        assert _names(kept) == {"javbus": ["水河愛莉"]}
+        assert [h.name for h in held] == ["あいり"] and not held[0].ambiguous
+
+
+def test_established_short_name_is_used_directly() -> None:
+    sources = _src(prestige=["あいり"], javbus=["水河愛莉"])
+    kept, held = hold_single_site_short_names(sources, {"あいり": ESTABLISHED})
+    assert _names(kept) == _names(sources) and held == []
+
+
+def test_approved_costar_is_never_held() -> None:
+    sources = _src(prestige=["あいり"], javbus=["水河愛莉"])
+    kept, held = hold_single_site_short_names(sources, {"あいり": AMBIGUOUS}, keep=["あいり"])
+    assert _names(kept) == _names(sources) and held == []
 
 
 def test_only_source_with_a_list_is_never_emptied() -> None:
     sources = _src(prestige=["あいり"])
-    kept, held = hold_ambiguous_short_names(sources, {"あいり": AMBIGUOUS})
+    kept, held = hold_single_site_short_names(sources, {"あいり": AMBIGUOUS})
     assert _names(kept) == {"prestige": ["あいり"]} and held == []
+
+
+def test_old_nfo_is_not_a_second_source() -> None:
+    # 旧 NFO 列了同一个短名不算第二个来源; 只有旧 NFO 有名单时也不算「有可对照的」
+    sources = _src(prestige=["あいり"], local_nfo=["あいり", "水河愛莉"])
+    kept, held = hold_single_site_short_names(sources, {})
+    assert _names(kept) == _names(sources) and held == []
+    sources = _src(prestige=["あいり"], javbus=["水河愛莉"], local_nfo=["あいり"])
+    kept, held = hold_single_site_short_names(sources, {})
+    assert [h.name for h in held] == ["あいり"] and "あいり" in _names(kept)["local_nfo"]
+
+
+def test_same_data_group_is_one_source() -> None:
+    # dmm 与 r18dev 同源: 两家都写的短名仍只有一个站点组, 同样拿掉 (写法记全)
+    sources = _src(dmm=["あいり"], r18dev=["あいり"], javbus=["水河愛莉"])
+    kept, held = hold_single_site_short_names(sources, {})
+    assert _names(kept) == {"javbus": ["水河愛莉"]}
+    assert held[0].written == {"dmm": "あいり", "r18dev": "あいり"} and held[0].groups == ("dmm",)
 
 
 def test_names_with_kanji_or_longer_kana_are_not_short_names() -> None:
     sources = _src(prestige=["水川愛莉", "ひなのひなの"], javbus=["別人"])
     identity = {"水川愛莉": AMBIGUOUS, "ひなのひなの": AMBIGUOUS}
-    assert hold_ambiguous_short_names(sources, identity)[1] == []
+    assert hold_single_site_short_names(sources, identity)[1] == []

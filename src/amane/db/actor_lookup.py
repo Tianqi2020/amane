@@ -123,6 +123,12 @@ def _same_by_site_ids(a: Actor, b: Actor) -> bool:
     return len(shared) >= _ID_LINK_MIN and all(ids_a[k] == ids_b[k] for k in shared)
 
 
+def _conflicting_site_ids(a: Actor, b: Actor) -> bool:
+    """两个实体在同一个人物页 id 的键 (``_ID_LINK_KEYS``) 上 id 不同: 资料站把它们当作两个人, 名字 / 别名撞上也不能连成一人."""
+    ids_a, ids_b = normalize_provider_ids(a.provider_ids or {}), normalize_provider_ids(b.provider_ids or {})
+    return any(ids_a[k] != ids_b[k] for k in _ID_LINK_KEYS if k in ids_a and k in ids_b)
+
+
 def holders_are_one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:
     """同名 (展示名或别名) 命中的几个实体是不是同一个人, 读写两条路径共用 (``actor_entities_with_ambiguity`` / ``resolve_actor_by_name``).
 
@@ -144,8 +150,14 @@ def holders_are_one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, 
         links = by_name if len(by_name) == 1 else []
         links += [b for b in ids if b != a and _same_by_site_ids(found[a], found[b])]
         for b in links:
-            parent[root(a)] = root(b)
-    return len({root(i) for i in ids}) == 1
+            if not _conflicting_site_ids(
+                found[a], found[b]
+            ):  # 站点 id 冲突的两个实体不经名字连线 (STSK-143: 别名撞名不是同一人)
+                parent[root(a)] = root(b)
+    if len({root(i) for i in ids}) != 1:
+        return False
+    # 连成一片之后里面仍有 id 冲突的一对 (经第三者传递): 也不是同一人
+    return not any(_conflicting_site_ids(found[a], found[b]) for a in ids for b in ids if a < b)
 
 
 async def resolve_actor_by_name(

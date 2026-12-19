@@ -21,6 +21,7 @@ from ...aggregate.actor_merge import (
     site_group,
 )
 from ...aggregate.actor_second_evidence import PairCast
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
 from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
 from ...parsing.actor_name import split_actor_aliases
@@ -90,6 +91,7 @@ from .actor_browse import browse_actors
 from .actor_field_reviews import ActorCorrectionDraft, ActorCorrectionResult, apply_corrections_in_session
 from .actor_overview import delete_overview_records
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .costars import NFO_SOURCE, actor_has_profile
 from .facet_helpers import (
     LINK_FACETS,
     SCALAR_FACETS,
@@ -1141,6 +1143,28 @@ class FacetsRepoMixin(RepositoryMixinBase):
             if len(found) == 1
             and gender_source_confirmed((next(iter(found.values())).field_sources or {}).get(str(ActorField.GENDER)))
         )
+
+    async def established_actor_ids(self, ids: Collection[int]) -> frozenset[int]:
+        """演员实体里「资料齐、作品多」的: 有资料项或头像 (``actor_has_profile``), 且在库里出演 (只数网上来源列出名单的影片, 旧 NFO 并进来的名单不算)
+        至少 ``ESTABLISHED_MIN_FILMS`` 部. 与共演判定 (``costar_identity_check``) 的 ``established`` 同一口径, 只是这里不排除某一部影片 (名单还没定下时没有可排除的)."""
+        unique = sorted({i for i in ids if i is not None})
+        profiled: set[int] = set()
+        counts: dict[int, int] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is not None and actor_has_profile(actor):
+                        profiled.add(actor.id)
+                films = select(col(MetadataActor.actor_id), col(Metadata.field_sources)).join(
+                    Metadata, col(Metadata.id) == col(MetadataActor.metadata_id)
+                )
+                for actor_id, sources in (
+                    await session.exec(films.where(col(MetadataActor.actor_id).in_(batch)))
+                ).all():
+                    if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
+                        continue
+                    counts[actor_id] = counts.get(actor_id, 0) + 1
+        return frozenset(i for i in profiled if counts.get(i, 0) >= ESTABLISHED_MIN_FILMS)
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
         """只读候选, 不创建实体."""
