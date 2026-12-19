@@ -482,6 +482,7 @@
     "collapse": "收起",
     "go": "去处理",
     "confirmKeep": "确认保留现值",
+    "confirmSame": "确认是同一人",
     "actorResolved": "已确认",
     "kind": {
       "nfo_field": "NFO 字段冲突",

@@ -541,7 +541,7 @@ class ActorBrowseParams(BaseModel):
     )
     no_image: Literal["hide", "include", "only"] | None = Field(
         default=None,
-        description="(fork) 没有头像的演员: include 不限 (默认) / only 只列出这些 / hide 不列出; 与 has_image 同时给时都要满足",
+        description="(fork) 没有头像的演员: include 不限 (默认) / only 只列出这些 / hide 不列出; 与 has_image 同时给时以这个新参数为准",
     )
     unknown_gender: Literal["hide", "include", "only"] | None = Field(
         default=None,

@@ -438,7 +438,7 @@ function Verdict({ item }: { item: FacetDedupReviewItem }) {
         <Tooltip label={t("facetDedup.batchHold.hint")}>
           <Badge
             size="sm"
-            color="orange"
+            color="yellow"
             variant="light"
             w="fit-content"
             style={{ height: "auto", whiteSpace: "normal", padding: "2px 8px" }}

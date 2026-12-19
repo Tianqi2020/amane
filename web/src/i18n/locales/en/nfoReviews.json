@@ -490,6 +490,7 @@
     "collapse": "Collapse",
     "go": "Handle",
     "confirmKeep": "Keep current value",
+    "confirmSame": "Same person",
     "actorResolved": "Confirmed",
     "kind": {
       "nfo_field": "NFO field conflict",

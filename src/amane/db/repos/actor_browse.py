@@ -156,9 +156,15 @@ def _build_browse_filters(
     )
     if user_tag_matches is not None:
         filters.append(col(Actor.id).in_(user_tag_matches))
-    if params.has_image is True or params.no_image == "hide":
+    # (fork) 旧参数 has_image 与三态 no_image 同时给时以新参数 no_image 为准, 不叠加成互相矛盾的条件
+    if params.no_image is None:  # 三态给了就以它为准 (include 也算: 不限); 只有没给时才看旧参数 has_image
+        if params.has_image is True:
+            filters.append(_has_image_expr())
+        elif params.has_image is False:
+            filters.append(_no_image_expr())
+    elif params.no_image == "hide":
         filters.append(_has_image_expr())
-    if params.has_image is False or params.no_image == "only":
+    elif params.no_image == "only":
         filters.append(_no_image_expr())
     if params.overview_translation is not None:
         # 简介翻译状态: 译文记录的原文哈希等于演员当前原文哈希才算「对应」, 与详情同一口径; 在 SQL 里 join, 不带 id 列表.
@@ -181,7 +187,9 @@ def _build_browse_filters(
                 .exists()
             )
     if params.unknown_gender == "only":
-        filters.append(col(Actor.gender) == ActorGender.UNKNOWN)  # 只看未知性别: 盖过 gender 多选
+        filters.append(
+            col(Actor.gender) == ActorGender.UNKNOWN
+        )  # 只看未知性别: 盖过 gender 多选 (含列表页默认带的女演员), 不叠加
     else:
         if params.gender:
             filters.append(col(Actor.gender).in_(list(params.gender)))
