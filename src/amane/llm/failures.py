@@ -6,12 +6,14 @@
 没有开收集器时 ``record_failure`` 什么也不做.
 """
 
+import ipaddress
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 from ..enums import MetadataField
 
@@ -46,6 +48,33 @@ UNAVAILABLE_KINDS = frozenset(
 PERMANENT_KINDS = frozenset({TranslationFailureKind.MODEL_NOT_FOUND})
 """(fork) 固定失败: 不重试 (界面标「固定失败 (原因)」), 暂时失败 (连不上 / 超时 / 5xx 等) 照旧重试一次."""
 MODEL_NOT_FOUND_STATUS = 404
+
+
+def endpoint_category(base_url: str | None) -> str:
+    """翻译服务地址的类别 (写日志用, 不带主机名 / 端口 / 凭据): ``<主机类别>:<路径形状>``.
+
+    主机类别 ``loopback`` (本机) / ``private`` (局域网地址) / ``named`` (内网主机名, 无点) / ``remote`` (公网域名或地址) / ``unset``;
+    路径形状 ``v1`` (以 ``/v1`` 结尾) / ``root`` (没有路径) / ``other`` (别的路径). 404 (记成「模型不存在」) 时靠它区分是模型名不对还是地址路径配错
+    (本机服务地址缺了 ``/v1``、多写了一段等)."""
+    text = (base_url or "").strip()
+    if not text:
+        return "unset:root"
+    parts = urlsplit(text if "://" in text else f"//{text}")
+    host = (parts.hostname or "").lower()
+    path = parts.path.rstrip("/")
+    shape = "root" if not path else "v1" if path.endswith("/v1") else "other"
+    if not host:
+        kind = "unset"
+    elif host == "localhost":
+        kind = "loopback"
+    else:
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            kind = "remote" if "." in host else "named"
+        else:
+            kind = "loopback" if address.is_loopback else "private" if address.is_private else "remote"
+    return f"{kind}:{shape}"
 
 
 @dataclass(frozen=True)

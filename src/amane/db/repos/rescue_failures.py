@@ -10,13 +10,15 @@ import structlog
 from sqlalchemy import ColumnElement, func, update
 from sqlmodel import col, select
 
-from ...rescue_permanent import PERMANENT_STATUS, permanent_failure_reason
+from ...rescue_permanent import PERMANENT_STATUS, permanent_failure_reason, revive_reasons
 from ..models import Task
 from ..rescue_failure_models import RescueFailure, RescueSiteHealth
 from .base import RepositoryMixinBase
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
+
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
 logger = structlog.get_logger(__name__)
 
@@ -146,14 +148,14 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                         row.wanted, row.costar_only, row.source = list(item.wanted), item.costar_only, "scrape"
                         session.add(row)
                     if permanent is not None:
-                        # (fork) 固定失败: 重试也不会变好, 不算站点故障 (不进连续失败数), 不再自动补抓
+                        # (fork) 固定失败: 这部片不再自动补抓; 但照样计站点健康 (连续失败数): 同一时段多部片同时出现、达到故障阈值就转成
+                        # 站点故障 (全站改了年龄验证机制时要能告警), 站点恢复后这些行转回暂时失败随补抓重试 (见下面的恢复分支)
                         logger.info(
                             "rescue failure marked permanent",
                             site=item.site,
                             metadata_id=metadata_id,
                             reason=permanent,
                         )
-                        continue
                     if item.reason in NO_REQUEST_REASONS or (item.site, item.reason) in NO_REQUEST_SITE_REASONS:
                         continue
                     health = health or RescueSiteHealth(site=item.site)
@@ -186,6 +188,9 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                     health.faulty_since = None
                     health.last_recovered_at = stamp
                     recovered.append(item.site)
+                    revived = await self._revive_permanent_rows(session, item.site)
+                    if revived:
+                        logger.info("rescue permanent rows revived after site recovery", site=item.site, rows=revived)
                 health.consecutive_failures = 0
                 health.last_success_at = stamp
                 session.add(health)
@@ -195,6 +200,27 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
             faulty_sites=tuple(dict.fromkeys(faulty)),
             answered_sites=tuple(dict.fromkeys(answered)),
         )
+
+    @staticmethod
+    async def _revive_permanent_rows(session: AsyncSession, site: str) -> int:
+        """站点恢复 (故障后首次有答复): 这个站「请求失败类」的固定失败行 (如 hmv 年龄确认空壳页) 转回暂时失败, 次数清零, 随恢复补抓重试."""
+        reasons = revive_reasons(site)
+        if not reasons:
+            return 0
+        rows = (
+            await session.exec(
+                select(RescueFailure).where(
+                    RescueFailure.site == site,
+                    RescueFailure.status == PERMANENT_STATUS,
+                    col(RescueFailure.resolved_at).is_(None),
+                    col(RescueFailure.reason).in_(reasons),
+                )
+            )
+        ).all()
+        for row in rows:
+            row.status, row.retries, row.last_retry_at = "failed", 0, None
+            session.add(row)
+        return len(rows)
 
     async def unresolved_rescue_failures(
         self, site: str | None = None, *, metadata_ids: Collection[int] | None = None, reason: str | None = None

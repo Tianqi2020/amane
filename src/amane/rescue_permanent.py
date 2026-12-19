@@ -5,7 +5,9 @@
 
 目前认定的固定失败:
 
-* ``hmv`` 的 ``age_verification``: 年龄确认拿到的是空壳页, 不是 cookie 过期, 重试拿到的还是同一页;
+* ``hmv`` 的 ``age_verification``: 年龄确认拿到的是空壳页, 不是 cookie 过期, 重试拿到的还是同一页. 仍按影片记固定失败 (不自动重试), 但照样计站点健康
+  (``db/repos/rescue_failures.py``): 同一时段多部片同时出现、连续失败达到故障阈值时转成站点故障 (全站改了年龄验证机制时要能告警);
+  站点之后恢复 (有答复) 时, 这类行转回暂时失败 (``revive_reasons``) 随恢复补抓重试;
 * 存档站 (``wayback_dmm`` / ``wayback_official`` / ``wayback_mgstage``) 的 ``not_found``: 存档页不是该作品的详情页 / 存档里没有这部片.
 """
 
@@ -28,6 +30,11 @@ def permanent_failure_reason(site: str, status: str, reason: str | None) -> str 
     if status == NOT_FOUND and site in ARCHIVE_NOT_FOUND_SITES:
         return NOT_FOUND
     return None
+
+
+def revive_reasons(site: str) -> list[str]:
+    """站点恢复后要从固定失败转回暂时失败的失败原因 (只有 ``_PERMANENT_REASONS`` 里的请求失败类; 存档站「查无此片」是答复, 不转)."""
+    return sorted(reason for s, reason in _PERMANENT_REASONS if s == site)
 
 
 def is_permanent_row(status: str) -> bool:

@@ -34,6 +34,7 @@ from .failures import (
     PERMANENT_KINDS,
     TranslationFailureKind,
     classify_exception,
+    endpoint_category,
     record_failure,
     record_success,
 )
@@ -259,8 +260,10 @@ class LLMTranslator:
         max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
         system_prompt: str | None = None,
         field_prompts: Mapping[MetadataField, str] | None = None,
+        endpoint: str = "",
     ) -> None:
         self._model = model
+        self._endpoint = endpoint  # (fork) 服务地址的类别 (``failures.endpoint_category``), 只写日志
         self._cache = cache
         # 热重载会重建 translator; 生产环境传入会话级实例, 使过渡期内旧、新 worker 共用请求.
         self._coalescer = coalescer if coalescer is not None else TranslationCoalescer()
@@ -626,7 +629,12 @@ class LLMTranslator:
                         # (fork) 固定失败 (模型 / 接口不存在): 重试也不会变好, 不重试; 翻译器冷却一段时间, 免得每部片都白问一遍
                         self._model_missing_until = time.monotonic() + MODEL_MISSING_COOLDOWN_SECONDS
                         logger.warning(
-                            "LLM model not found, not retrying", status_code=status_code, kind=str(kind), error=str(e)
+                            "LLM model not found, not retrying",
+                            status_code=status_code,
+                            kind=str(kind),
+                            endpoint=self._endpoint
+                            or None,  # 地址类别 (主机类别:路径形状): 区分模型名不对与地址路径配错
+                            error=str(e),
                         )
                         record_failure(field, kind, status_code, retry=retry)
                         return None
@@ -673,4 +681,5 @@ def build_translator(
         max_concurrency=max_concurrency,
         system_prompt=system_prompt,
         field_prompts=field_prompts,
+        endpoint=f"{api_type}/{endpoint_category(base_url)}",
     )
