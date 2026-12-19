@@ -443,11 +443,11 @@ def test_web_runtimes_and_year_come_from_current_web_snapshots() -> None:
         "local_nfo": {"runtime": 90, "release": "1999-01-01"},  # 旧 NFO 不是网上资料
     }
     assert web_runtimes_of(raw) == [127, 160]
-    assert web_year_of(raw, 127 * 60.0) == 2009
-    assert web_year_of(raw, 90 * 60.0) is None  # 只有旧 NFO 吻合: 不取
+    assert web_year_of(raw, 127 * 60.0, 160 * 60.0) == 2009
+    assert web_year_of(raw, 90 * 60.0, 160 * 60.0) is None  # 只有旧 NFO 吻合: 不取
     assert web_year_of(raw, None) is None
     close = {**raw, "mgstage": {"runtime": 130, "release": "2005-01-01"}}
-    assert web_year_of(close, 128.5 * 60) is None  # 两个商品都吻合且年份不同: 不猜
+    assert web_year_of(close, 128.5 * 60, 200 * 60.0) is None  # 两个商品都吻合且年份不同: 不猜
 
 
 def test_web_year_needs_the_blocked_file_to_match_and_the_library_file_not_to() -> None:
@@ -491,3 +491,25 @@ def test_product_difference_compares_ids_or_normalized_same_site_urls_only() -> 
     assert product_differences(b, c) == []  # 规范化后相同
     assert product_differences(b, NfoSummary(source_url="https://site.com/p/2")) == ["website"]
     assert product_differences(b, NfoSummary(source_url="https://elsewhere.net/p/2")) == []  # 不同站只是挑了不同来源
+
+
+def test_web_year_is_none_when_the_library_file_duration_is_unknown() -> None:
+    from amane.organize.duplicates import web_year_of
+
+    raw = {"dmm": {"runtime": 120, "release": "2019-05-01"}}
+    assert web_year_of(raw, 118 * 60.0, None) is None  # 分不出对上的是不是已在库那部: 让用户补年份
+
+
+def test_excluded_snapshots_are_not_references_but_do_give_the_other_films_year() -> None:
+    """被站级核对排除 (excluded / held) 的快照是判为另一部片的: 不是内容比对的参照片长; 但是找「另一部片的年份」的线索."""
+    from amane.organize.duplicates import web_runtimes_of, web_year_of
+
+    raw = {
+        "dmm": {"runtime": 120, "release": "2019-05-01"},
+        "javbus": {"runtime": 135, "release": "2012-03-01", "_identity": {"state": "excluded"}},
+    }
+    assert web_runtimes_of(raw) == [120]
+    assert web_year_of(raw, 135 * 60.0, 120 * 60.0) == 2012
+    # 两份文件 120 / 135: 只有 120 吻合参照 -> 内容比对判不同 (135 不是参照片长, 吻合一边不吻合另一边)
+    diff = compare_content(120 * 60.0, 135 * 60.0, web_runtimes=web_runtimes_of(raw))
+    assert ContentDifference.WEB_RUNTIME in diff.differences and diff.looks_different

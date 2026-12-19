@@ -240,16 +240,21 @@ class ContentComparison:
         return bool(self.differences)
 
 
-def _product_snapshots(raw: Mapping[str, Mapping[str, object]] | None) -> list[tuple[int, int | None]]:
+def _product_snapshots(
+    raw: Mapping[str, Mapping[str, object]] | None, *, include_excluded: bool = False
+) -> list[tuple[int, int | None]]:
     """条目 raw 里各站快照的 (标称片长 分钟, 发行年或 None): 同号各商品 (配信 / DVD 等) 的网上资料.
 
-    旧 NFO 与过时的快照不算; 身份核对降级的站 (同作品、不同商品: 正是另一个商品的片长与年份) 算, 定不下 (存疑) 的站不算. 同一站多个语言节点各算一条.
+    旧 NFO 与过时的快照不算; 身份核对降级 (``demoted``, 同作品不同商品) 与已放行 (``released``) 的站算, 存疑 (``disputed``) 的站不算.
+    被站级身份核对排除 / 身份未定而不供值的站 (``excluded`` / ``held``: 判为另一部片的快照) 默认不算: 它们的片长不是本片的参照;
+    只有找「另一部片的年份」(``web_year_of``) 才把它们算进来 (``include_excluded``). 同一站多个语言节点各算一条.
     """
-    from ..aggregate.stale import IDENTITY_DISPUTED, vote_sources
+    from ..aggregate.stale import IDENTITY_DISPUTED, current_sources, vote_sources
     from ..enums import SiteName
 
     found: list[tuple[int, int | None]] = []
-    for key, snap in vote_sources(dict(raw or {})).items():
+    snapshots = vote_sources(dict(raw or {})) if include_excluded else current_sources(dict(raw or {}))
+    for key, snap in snapshots.items():
         if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or not isinstance(snap, Mapping):
             continue
         mark = snap.get("_identity")
@@ -275,15 +280,15 @@ def web_year_of(
     """被拦文件的实测时长对上的商品的发行年: 只取「被拦文件吻合、已在库那份 (``other_duration``) 不吻合」的商品.
 
     条目 raw 记的是已在库那份所属的片, 被拦文件与它吻合时若直接取它的年份, 新建的条目又会选回原片; 所以两份都吻合 (分不出是哪个商品)、
-    吻合的商品年份不一致、没有吻合的商品、文件时长未知, 都返回 None (不猜, 让用户补年份).
+    吻合的商品年份不一致、没有吻合的商品、任一份文件时长未知, 都返回 None (不猜, 让用户补年份).
     """
-    if not duration:
-        return None
+    if not duration or not other_duration:
+        return None  # 已在库那份的时长未知: 分不出被拦文件对上的是不是同一个商品, 不猜
     years: set[int] = set()
-    for runtime, year in _product_snapshots(raw):
+    for runtime, year in _product_snapshots(raw, include_excluded=True):
         if year is None or not _matches_web_runtime(duration, [runtime]):
             continue
-        if other_duration and _matches_web_runtime(other_duration, [runtime]):
+        if _matches_web_runtime(other_duration, [runtime]):
             continue
         years.add(year)
     return next(iter(years)) if len(years) == 1 else None

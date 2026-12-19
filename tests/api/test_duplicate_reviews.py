@@ -435,6 +435,7 @@ async def test_split_year_comes_from_web_data_not_the_nfo_beside_the_file(
         "<movie><title>t</title><premiered>2001-01-01</premiered></movie>", encoding="utf-8"
     )
     await repo.update_media_file(seed.new_id, duration=7200.0)  # 120 分钟
+    await repo.update_media_file(seed.old_id, duration=5400.0)  # 已在库那份 90 分钟 (对上另一个商品)
     await repo.upsert_metadata(
         NUMBER,
         raw={
