@@ -245,7 +245,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         or page_url
     )
 
-    titles, oldest, truncated = _parse_works(html)
+    titles, oldest, truncated, film_dates = _parse_works(html)
     return ActorMetadata(
         name=name,
         aliases=aliases,
@@ -260,6 +260,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         source_url=source,
         provider_ids={"minnano": source} if source else {},
         film_titles=titles,
+        film_dates=film_dates,
         # 作品表分页 (「次へ」); 站点不给番号, 只给标题与发售日.
         films_complete=not truncated
         and not html.xpath('//div[contains(@class,"pagination")]//a[normalize-space()="次へ"]'),
@@ -267,7 +268,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
     )
 
 
-def _parse_works(html: Selector) -> tuple[list[str], str | None, bool]:
+def _parse_works(html: Selector) -> tuple[list[str], str | None, bool, dict[str, str]]:
     """出演作品表的作品标题 (原文, 去重保序, 最多 ``_MAX_TITLES`` 个)、留下的作品里最早的发售日 (``YYYY-MM-DD``)、是否被截断."""
     dated: dict[str, str | None] = {}
     for row in html.xpath('//table[contains(@class,"tbllist") and contains(@class,"av")]//tr[td]'):
@@ -284,7 +285,7 @@ def _parse_works(html: Selector) -> tuple[list[str], str | None, bool]:
             dated[title] = date
     kept = list(dated)[:_MAX_TITLES]
     dates = [d for t in kept if (d := dated[t])]
-    return kept, (min(dates) if dates else None), len(dated) > len(kept)
+    return kept, (min(dates) if dates else None), len(dated) > len(kept), {t: d for t in kept if (d := dated[t])}
 
 
 def _parse_name_line(raw: str, tags: frozenset[str]) -> tuple[str, list[str]]:

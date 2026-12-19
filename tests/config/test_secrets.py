@@ -44,6 +44,14 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
         "actor_scraping.profile_sites_seen[]",  # 站点名列表 (内部记录: 用户见过的默认资料来源), 不是凭据
+        "actor_scraping.identity_female_only_sites[]",  # 站点名列表, 不是凭据
+        "actor_scraping.identity_ts_genres[]",  # 类型标签列表, 不是凭据
+        "actor_scraping.identity_virtual_genres[]",  # 类型标签列表, 不是凭据
+        "actor_scraping.identity_virtual_makers[]",  # 片商名列表, 不是凭据
+        "actor_scraping.identity_virtual_title_keywords[]",  # 标题关键词列表, 不是凭据
+        "actor_scraping.identity_anonymous_patterns[]",  # 匿名占位名的正则, 不是凭据
+        "actor_scraping.dmm_affiliate_api_id",  # (预留) DMM アフィリエイト API 的 api_id (站点发的公开应用编号, 随请求写在网址里), 不是密钥
+        "actor_scraping.dmm_affiliate_id",  # (预留) 同上, affiliate_id
         "actor_scraping.birthday_placeholder_manual[]",  # 「站点:MM-DD」占位日期写法, 不是凭据
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
         "release_versions.categories[].name",  # (fork) 版本名称

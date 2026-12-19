@@ -10,6 +10,7 @@ import weakref
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from ..aggregate.actor_identity import source_group
 from ..aggregate.birthday_precision import (
     PlaceholderConfig,
     PlaceholderEntry,
@@ -17,6 +18,8 @@ from ..aggregate.birthday_precision import (
     detect_placeholders,
     table_from_entries,
 )
+from ..aggregate.placeholder_crosscheck import CrossCheckConfig, cross_check_placeholders
+from ..observability import current
 
 if TYPE_CHECKING:
     from ..config.manager import ActorScrapingConfig
@@ -42,10 +45,32 @@ def detection_config(cfg: ActorScrapingConfig) -> PlaceholderConfig:
     )
 
 
+def cross_check_config(cfg: ActorScrapingConfig) -> CrossCheckConfig:
+    return CrossCheckConfig(
+        min_pairs=cfg.birthday_placeholder_cross_min_pairs,
+        min_conflict_ratio=cfg.birthday_placeholder_cross_min_conflict_ratio,
+    )
+
+
 async def recompute_placeholders(repo: Repository, cfg: ActorScrapingConfig) -> list[PlaceholderEntry]:
     """按全库快照重新统计并落库; 返回统计出的占位写法 (不含手工补充的)."""
     samples = await repo.collect_site_birthdays()
     entries = await asyncio.to_thread(detect_placeholders, samples, detection_config(cfg))
+    if cfg.birthday_placeholder_cross_check and entries:
+        # 交叉检验: 候选占位日期在别的独立来源上多半年份一致、月日也一致的是真生日, 去掉 (``aggregate/placeholder_crosscheck``)
+        per_actor = await repo.collect_actor_site_birthdays()
+        entries, stats = await asyncio.to_thread(
+            cross_check_placeholders, entries, per_actor, cross_check_config(cfg), group_of=source_group
+        )
+        for stat in stats:
+            if stat.verdict == "genuine":
+                current().info(
+                    "birthday placeholder candidate dropped by cross check",
+                    site=stat.entry.site,
+                    value=stat.entry.value,
+                    agree=stat.agree,
+                    conflict=stat.conflict,
+                )
     await repo.replace_birthday_placeholders(entries)
     return entries
 
