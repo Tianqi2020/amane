@@ -1,6 +1,7 @@
 """按 ID 或与列表同形的 status/type 筛选."""
 
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 from pathlib import Path
 
 from ...db.models import (
@@ -17,6 +18,7 @@ from ...db.repository import Repository
 from ...handlers.models import CacheKind
 from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
+from ...sources import runtime as sources_runtime
 from ...utils.collections import unique_ids
 from ..models.tasks import TaskBatchAction, TaskBatchResponse, task_error_kind, task_retried_by  # (fork)
 
@@ -31,6 +33,12 @@ _ACTION_STATUSES: dict[TaskBatchAction, frozenset[TaskStatus]] = {
     TaskBatchAction.DELETE: _DELETABLE,
     TaskBatchAction.RETRY: _RETRYABLE,
 }
+
+
+async def sources_live_since() -> datetime | None:
+    """来源库开始实时记录刮削的时刻 (``SourcesStore.live_since``); 来源库没启用时为 ``None``. 批量清除判断刮削记录保留用."""
+    store = sources_runtime.get_store()
+    return await store.live_since() if store is not None else None
 
 
 def is_translation_retry(task: Task) -> bool:
@@ -156,29 +164,26 @@ async def _apply_found(
     retained = 0
     kept_translation_failed = 0  # (fork)
     if action == TaskBatchAction.DELETE and retain_scrapes:
-        # 按筛选批量清除: DONE 的补全来源库任务记录本身一律留下 (它是「补全做过了」的依据, 算进 skipped_status);
-        # 刮削类任务记录在补全还没成功做过时才保留 (补全要用各站结果补抓取时间), 做过后照常清. 点名删除不受影响.
-        eligible = [
-            task for task in eligible if not (task.type == TaskType.SOURCES_BACKFILL and task.status == TaskStatus.DONE)
-        ]
+        # 按筛选批量清除: 来源库启用前、还没补进来源库的刮削类任务记录保留 (补全要用各站结果补抓取时间), 见
+        # ``retained_scrapes``. 点名删除不受影响.
         backfilled_at = await repo.last_backfill_started_at()
+        live_since = await sources_live_since()
         held = [
             task
             for task in eligible
-            if task.type in RETAINED_TASK_TYPES and scrape_retained(task.finished_at, backfilled_at)
+            if task.type in RETAINED_TASK_TYPES and scrape_retained(task, backfilled_at, live_since)
         ]
         if held:
             held_ids = {id(task) for task in held}
             retained = len(held)
             eligible = [task for task in eligible if id(task) not in held_ids]
-        if backfilled_at is not None:
-            # (fork) 翻译失败 (影片仍是原文) 的刮削任务: 失败只记在任务结果里, 清掉后补译入口就看不见了, 留下.
-            failed = await repo.translation_failed_task_ids(
-                task.id for task in eligible if task.type == TaskType.SCRAPE and task.id is not None
-            )
-            if failed:
-                kept_translation_failed = len(failed)
-                eligible = [task for task in eligible if task.id not in failed]
+        # (fork) 翻译失败 (影片仍是原文) 的刮削任务: 失败只记在任务结果里, 清掉后补译入口就看不见了, 留下.
+        failed = await repo.translation_failed_task_ids(
+            task.id for task in eligible if task.type == TaskType.SCRAPE and task.id is not None
+        )
+        if failed:
+            kept_translation_failed = len(failed)
+            eligible = [task for task in eligible if task.id not in failed]
     skipped = len(found) - len(eligible) - retained - kept_translation_failed
 
     if action == TaskBatchAction.CANCEL:

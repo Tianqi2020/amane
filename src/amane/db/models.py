@@ -109,11 +109,9 @@ class TaskStatus(StrEnum):
 
 
 RETAINED_TASK_TYPES = frozenset({TaskType.SCRAPE, TaskType.ACTOR_SCRAPE})
-"""批量清除任务时保留的类型: 它们的结果里带各站 ``outcomes`` (抓取时间与结果), 「补全来源库」(``SOURCES_BACKFILL``)
-补各站抓取时间要用. 按任务判断 (见 ``db/repos/tasks.py`` 的 ``retained_scrapes``): 补全还没成功做过时全部保留; 做过之后,
-完成时间晚于最近一次 DONE 回填开始时间的任务仍保留 (回填之后新产生的记录在下一次回填前照样要用), 更早的照常可清. DONE 的
-``SOURCES_BACKFILL`` 记录本身是「做过了」的依据, 批量清除 (按筛选 / 按请求组) 一律不删. 单条手动 (点名) 删除不受影响."""
-RETAINED_TASK_NOTE = "刮削任务记录暂时保留 (补全来源库要用来补抓取时间), 批量清除时已跳过"
+"""批量清除任务时可能保留的类型: 它们的结果里带各站 ``outcomes`` (抓取时间与结果), 「补全来源库」(``SOURCES_BACKFILL``)
+补各站抓取时间要用. 只留来源库启用前、全范围回填还没做过时的记录 (``db/repos/tasks.py::retained_scrapes``). 单条手动 (点名) 删除不受影响."""
+RETAINED_TASK_NOTE = "来源库启用前的刮削任务记录暂时保留 (先跑一次「补全来源库」才能清), 批量清除时已跳过"
 
 
 class TaskErrorKind(StrEnum):  # (fork)

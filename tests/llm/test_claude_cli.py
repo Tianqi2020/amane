@@ -269,7 +269,9 @@ async def test_just_passed_dated_reset_gets_minimum_cooldown(fake_run: Any, tmp_
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_cooldown_logs_raw_error_head(fake_run: Any, tmp_path: Any) -> None:
-    fake_run(_done(_stdout("You've hit your limit \u00b7 resets 3pm (America/New_York) " + "x" * 800, is_error=True), 1))
+    fake_run(
+        _done(_stdout("You've hit your limit \u00b7 resets 3pm (America/New_York) " + "x" * 800, is_error=True), 1)
+    )
     with capture_logs() as logs:
         assert await _client(tmp_path).ask("A-1", "s", "u") is None
     warning = next(e for e in logs if e["log_level"] == "warning")

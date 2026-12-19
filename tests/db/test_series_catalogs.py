@@ -175,6 +175,9 @@ async def test_summaries_count_and_order_by_gap(repo: Repository) -> None:
 async def test_unresolved_listing_and_orphan_cleanup(repo: Repository) -> None:
     series_id = await _series_id(repo, "未找到")
     await repo.mark_series_unresolved(series_id, "没有线索")
+    emptied = await _series_id(repo, "已空")
+    await repo.mark_series_unresolved(emptied, "没有线索")
+    await repo.upsert_metadata(f"SEED-{abs(hash('已空')) % 1000:03d}", series="别的系列")  # 名下的片改了系列
     unresolved = await repo.list_unresolved_series()
     assert [(row.series.name, row.error) for row in unresolved] == [("未找到", "没有线索")]
 

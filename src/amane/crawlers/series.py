@@ -1,4 +1,4 @@
-"""系列补全的来源: DMM GraphQL 为主, 本机 r18.dev 镜像补 DVD 行并免联网查系列 ID.
+"""系列补全的来源: DMM GraphQL 为主, 本机 r18.dev 镜像补 DVD 行并免联网查系列 ID; 配信柜台没挂进系列的作品看通販柜台 (fork).
 
 无状态; 与本地库的关联 (哪些系列要查、结果落到哪张清单) 在 ``handlers/series_refresh.py``.
 """
@@ -44,9 +44,19 @@ class SeriesCatalogSource:
         """配信 cid 所属系列, 联网 1 个请求. 请求失败抛 ``SourceError``."""
         return await self._dmm.series_of_content(content_id)
 
+    async def dmm_mono_series(self, content_id: str) -> SeriesRef | None:
+        """(fork) 通販商品所属系列, 联网 1 个请求; 配信柜台没把作品挂进系列时用. 请求失败抛 ``SourceError``."""
+        return await self._dmm.mono_series_of(content_id)
+
     async def list_works(self, series_id: str) -> list[SeriesWork]:
-        """系列全部作品. DMM 失败抛 ``SourceError``; r18 只补充, 失败不影响结果. 同番号以 DMM 的行为准."""
-        works = _merge(await self._dmm.series_works(series_id))
+        """系列全部作品. DMM 失败抛 ``SourceError``; r18 只补充, 失败不影响结果. 同番号以 DMM 的行为准.
+
+        (fork) 配信柜台一部都没有时改取通販柜台的系列一览 (只在通販挂了系列的作品).
+        """
+        rows = await self._dmm.series_works(series_id)
+        if not rows:
+            rows = await self._dmm.mono_series_works(series_id)
+        works = _merge(rows)
         for extra in await self._r18_works(series_id):
             known = works.get(extra.number)
             works[extra.number] = extra if known is None else _fill_gaps(known, extra)

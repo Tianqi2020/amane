@@ -33,6 +33,21 @@ class SeriesCatalogCounts(BaseModel):
     """``total`` 里「拿不准」的部数: 规则判不了、暂按正片显示, 等大模型判定."""
 
 
+SeriesImageStatus = Literal["cached", "not_found", "failed", "pending"]
+"""作品图片的本地缓存状态: 已缓存 / 所有封面候选都确定没有 (占位图、4xx 等, 页面显示「未找到图片」) /
+临时下载失败 (连接、超时、5xx 等, 隔一小时再试) / 还没下 (刷新清单时下)."""
+
+
+class SeriesCatalogCover(BaseModel):
+    """(fork) 总览海报模式里清单的代表作封面, 取图口径同 ``SeriesWorkItem`` 的封面字段."""
+
+    number: str
+    cover_url: str | None
+    library_cover_url: str | None
+    image_status: SeriesImageStatus
+    cover_local: str | None
+
+
 class SeriesCatalogItem(BaseModel):
     id: int
     dmm_series_id: str
@@ -45,6 +60,8 @@ class SeriesCatalogItem(BaseModel):
     """最近一次刷新的错误; 成功则为空."""
     subscribed: bool
     subscribed_at: datetime | None
+    cover: SeriesCatalogCover | None = None
+    """(fork) 代表作封面 (见 ``SeriesCatalogSummary.cover``); 清单没有正片为空."""
 
 
 class UnresolvedSeriesItem(BaseModel):
@@ -67,11 +84,6 @@ class SeriesCatalogListResponse(BaseModel):
     kind_counts: dict[SeriesKindFilter, int]
     """每个种类选项旁的数: 满足其它条件 (搜索 / 缺口 / 订阅 / 新片 / 出错) 且有该种类作品的清单数; 不受 ``kinds`` 影响."""
     unresolved: list[UnresolvedSeriesItem]
-
-
-SeriesImageStatus = Literal["cached", "not_found", "failed", "pending"]
-"""作品图片的本地缓存状态: 已缓存 / 所有封面候选都确定没有 (占位图、4xx 等, 页面显示「未找到图片」) /
-临时下载失败 (连接、超时、5xx 等, 隔一小时再试) / 还没下 (刷新清单时下)."""
 
 
 class SeriesWorkEdition(BaseModel):

@@ -582,6 +582,28 @@ class SourcesStore:
             logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
             return {}
 
+    async def live_since(self) -> datetime | None:
+        """来源库开始实时记录刮削的时刻: 最早一条刮削写入的快照或失败尝试 (``source = 'scrape'``) 的写入时间.
+
+        批量清除任务据此判断哪些刮削记录还要留给回填 (``db/repos/tasks.py::retained_scrapes``). 按 id 取第一条, 不扫全表.
+        保留期清理删掉最早的快照后这个时刻只会变晚 (多留, 不会少留); 没有记录 / 库不可用 / 出错返回 ``None``."""
+        try:
+            conn = await self.connection()
+            found: list[datetime] = []
+            for table in (SNAPSHOTS, FETCH_ATTEMPTS):
+                async with conn.execute(
+                    f"SELECT created_at FROM {table} WHERE source = 'scrape' ORDER BY id LIMIT 1"
+                ) as cur:
+                    row = await cur.fetchone()
+                if row is not None and row[0]:
+                    found.append(datetime.fromisoformat(str(row[0])))
+            return min(found) if found else None
+        except DatabaseUnavailable:
+            return None
+        except Exception:
+            logger.error("sources live-since lookup failed", exc_info=True)
+            return None
+
     async def stored_detail_page(  # (fork) 演员详情页复用 (minnano)
         self, *, subject_kind: str, subject_key: str, site_key: str, detail_url: str
     ) -> tuple[bytes, datetime] | None:

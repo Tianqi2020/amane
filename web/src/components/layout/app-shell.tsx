@@ -9,7 +9,6 @@ import {
   NavLink,
   ScrollArea,
   Text,
-  TextInput,
   Title,
   Tooltip,
 } from "@mantine/core";
@@ -36,7 +35,6 @@ import {
   IconMovie,
   IconPuzzle,
   IconRss,
-  IconSearch,
   IconServerCog,
   IconSettings,
   IconSun,
@@ -46,11 +44,12 @@ import {
 } from "@tabler/icons-react";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_SHELL_HEADER_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { VersionMenu } from "@/components/layout/version-menu";
+import { GlobalSearch } from "@/components/layout/global-search"; // (fork)
 import { SeriesAlertBell } from "@/components/series/series-alert-badge";
 import { TranslationServiceBanner } from "@/components/llm-service/translation-service-banner";
 import { SystemAlertsBanner } from "./system-alerts-banner";
@@ -317,38 +316,15 @@ function ConnectionIndicator() {
 }
 
 function HeaderSearch() {
-  const { t } = useTranslation("metadata");
-  const navigate = useNavigate();
   const location = useLocation();
-  const [value, setValue] = useState("");
 
   // 快捷入口: 已在片库页时隐藏, 避免与页内搜索重复
   if (location.pathname === "/meta" || location.pathname.startsWith("/meta/")) {
     return <div style={{ flex: 1, minWidth: 0 }} />;
   }
 
-  return (
-    // 窄屏顶栏放不下搜索框, 入口回退到片库页内搜索.
-    <Box
-      component="form"
-      visibleFrom="sm"
-      style={{ flex: 1, minWidth: 0, maxWidth: 480, marginLeft: 24 }}
-      onSubmit={(e) => {
-        e.preventDefault();
-        const q = value.trim();
-        setValue("");
-        void navigate({ to: "/meta", search: { q: q || undefined } });
-      }}
-    >
-      <TextInput
-        value={value}
-        onChange={(e) => setValue(e.currentTarget.value)}
-        placeholder={t("search.placeholder")}
-        leftSection={<IconSearch size={16} />}
-        radius="md"
-      />
-    </Box>
-  );
+  // (fork) 搜索框带分类建议 (演员、系列、标签等), 见 global-search.tsx.
+  return <GlobalSearch />;
 }
 
 function HeaderBrand() {
