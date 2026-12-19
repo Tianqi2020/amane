@@ -194,5 +194,5 @@ def test_judge_consensus_counts_independent_site_groups() -> None:
     assert consensus is not None
     assert set(consensus.winner) == {"mgstage", "javbus", "javdb", "prestige"}
     assert set(consensus.losers) == {"dmm", "r18dev", "javlibrary"}
-    hint = consensus_hint([m for s, m in metas if s in consensus.winner])
+    hint = consensus_hint([m for s, m in metas if s in consensus.winner and m is not None])
     assert hint is not None and hint.decisive and hint.year == 2024 and hint.studio == "プレステージ"

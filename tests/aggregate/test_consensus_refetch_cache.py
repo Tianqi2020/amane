@@ -62,6 +62,7 @@ async def test_cached_reruns_do_not_request_again_once_the_consensus_was_applied
         if run:
             assert all(n == 0 for n in _calls(sites).values()), _calls(sites)
             assert all(not c.queries for c in sites.values() if hasattr(c, "queries"))
+    assert cache is not None
     assert cache["javlibrary"][CONSENSUS_MARK]["winner"]
 
 

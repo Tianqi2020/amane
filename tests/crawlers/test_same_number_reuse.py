@@ -384,8 +384,8 @@ def test_folder_clue_does_not_beat_the_duration_when_the_clued_film_is_far_off()
 def test_several_films_without_any_runtime_are_undecided_even_with_folder_or_year_clue() -> None:
     """同号几部不同的片都没有片长: 未定. 目录名 / 路径年份来自旧软件按旧刮削结果起的名 (与旧 NFO 同源), 不能单独定片."""
     a = Candidate(key="a", runtime=None, maker="m1", year=2015)
-    for clue in ({}, {"path_clue": True}, {"year_clue": True}):
-        b = Candidate(key="b", runtime=None, maker="m2", year=2024, **clue)
+    for path_clue, year_clue in ((False, False), (True, False), (False, True)):
+        b = Candidate(key="b", runtime=None, maker="m2", year=2024, path_clue=path_clue, year_clue=year_clue)
         undecided = select_by_evidence([a, b], _file(120))
         assert undecided.ambiguous and undecided.key is None and {c.key for c in undecided.candidates} == {"a", "b"}
 
