@@ -308,6 +308,18 @@ class TestIndependentVotes:
         assert resolution.unvouched_sites == {"minnano", "wikipedia"}
         assert _merge(results, resolution).aliases == []
 
+    def test_adopted_site_is_accepted_even_without_work_evidence(self):
+        """人工 / 建议批量确认过「页面就是这个演员」的站 (``adopted_sites``): 没有作品证据也按作品核对通过处理, 不再被判未采用."""
+        results = {
+            "minnano": ActorMetadata(name="甲", aliases=["a1"], birthday="1993-11-11"),
+            "wikipedia": ActorMetadata(name="乙", aliases=["共有"], birthday="1987-12-25"),
+        }
+        resolution = resolve_site_results(results, LIBRARY, display_name="X", order=ORDER, adopted_sites={"minnano"})
+        assert resolution.status["minnano"] is SiteStatus.ACCEPTED
+        assert resolution.assessments["minnano"].detail.get("adopted") is True
+        plain = resolve_site_results(results, LIBRARY, display_name="X", order=ORDER)
+        assert plain.status["minnano"] is not SiteStatus.ACCEPTED  # 不确认就是未采用
+
 
 class TestRenamedPageIsNotIsolated:
     """H1: 页面主名是新名, 别名里有库里的名字 (或反过来): 只是改名, 不是错人."""

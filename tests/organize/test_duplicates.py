@@ -284,6 +284,31 @@ def test_compare_content_uses_measured_duration_only(
     assert compare_content(right_seconds, left_seconds).differences == differences
 
 
+def test_compare_content_uses_web_runtimes_and_amane_nfo_products() -> None:
+    """内容比对还看库里网上刮到的各商品片长 (一份吻合、另一份都不吻合 -> 不同) 和两份 Amane NFO 的商品编号 / 来源地址."""
+    web = [127, 130]  # 同号两个商品: 配信 / DVD
+    assert compare_content(7620, 7800, web_runtimes=web).differences == ()  # 都吻合: 同一部
+    assert compare_content(7620, 9600, web_runtimes=web).differences == (D, ContentDifference.WEB_RUNTIME)
+    only_one = compare_content(7620, 8300, web_runtimes=web)  # 差不到 15% 的时长差: 只靠网上片长分出
+    assert only_one.differences == (ContentDifference.WEB_RUNTIME,) and only_one.looks_different
+    assert compare_content(7620, 8300).differences == ()  # 没有网上片长不判
+    assert compare_content(7620, None, web_runtimes=web).differences == ()
+    a = NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://x/1")
+    assert compare_content(left_nfo=a, right_nfo=NfoSummary(product_ids={"dmmid": "a2"})).differences == (
+        ContentDifference.PRODUCT,
+    )
+    assert compare_content(left_nfo=a, right_nfo=NfoSummary(source_url="https://x/2")).differences == (
+        ContentDifference.PRODUCT,
+    )
+    assert compare_content(left_nfo=a, right_nfo=NfoSummary(product_ids={"mgstageid": "z"})).differences == ()
+    assert (
+        compare_content(
+            left_nfo=a, right_nfo=NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://x/1")
+        ).differences
+        == ()
+    )
+
+
 def test_different_version_but_very_different_duration_is_duplicate(tmp_path: Path) -> None:
     """版本不同但实测时长差很多: 内容明显不同, 照旧交给人工确认 (算重复); 演员 / 年份 / 片商不再比."""
     left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
@@ -390,3 +415,36 @@ def test_special_edition_duration_gap_ignores_split_parts(
     b = MediaFile(id=2, path=str(right), library_id=1, metadata_id=1, duration=60 * 60)
     assert are_duplicates(a, b, ContentType.CENSORED) is expected
     assert are_duplicates(b, a, ContentType.CENSORED) is expected
+
+
+def test_amane_nfo_products_and_web_runtimes_decide_content_for_different_versions(tmp_path: Path) -> None:
+    """版本不同时: 两份 Amane NFO 商品编号不同, 或网上片长只与一份吻合, 也算内容不同 (交人工确认); 否则不算."""
+    left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
+    a, b = _mf_at(left), _mf_at(right)
+    b.id = 2
+    a.duration = b.duration = 7200
+    _write_nfo(left.with_suffix(".nfo"), "<dmmid>cid_a</dmmid>")
+    _write_nfo(right.with_suffix(".nfo"), "<dmmid>cid_a</dmmid><tag>流出</tag>")
+    assert not are_duplicates(a, b, ContentType.CENSORED)  # 版本不同, 商品相同、时长相同: 不算
+    _write_nfo(right.with_suffix(".nfo"), "<dmmid>cid_b</dmmid><tag>流出</tag>")
+    assert are_duplicates(a, b, ContentType.CENSORED)  # 商品编号不同
+    _write_nfo(right.with_suffix(".nfo"), "<dmmid>cid_a</dmmid><tag>流出</tag>")
+    b.duration = 7900  # 差 11 分多, 不到 15%: 单靠时长差分不出
+    assert not are_duplicates(a, b, ContentType.CENSORED)
+    assert are_duplicates(a, b, ContentType.CENSORED, web_runtimes=[120])  # 网上片长 120 分: 只有 a 吻合
+
+
+def test_web_runtimes_and_year_come_from_current_web_snapshots() -> None:
+    from amane.organize.duplicates import web_runtimes_of, web_year_of
+
+    raw = {
+        "dmm": {"runtime": 127, "release": "2009-05-01"},
+        "mgstage": {"runtime": 160, "release": "2005-01-01"},
+        "local_nfo": {"runtime": 90, "release": "1999-01-01"},  # 旧 NFO 不是网上资料
+    }
+    assert web_runtimes_of(raw) == [127, 160]
+    assert web_year_of(raw, 127 * 60.0) == 2009
+    assert web_year_of(raw, 90 * 60.0) is None  # 只有旧 NFO 吻合: 不取
+    assert web_year_of(raw, None) is None
+    close = {**raw, "mgstage": {"runtime": 130, "release": "2005-01-01"}}
+    assert web_year_of(close, 128.5 * 60) is None  # 两个商品都吻合且年份不同: 不猜

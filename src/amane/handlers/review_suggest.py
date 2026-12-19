@@ -2,7 +2,8 @@
 
 三步: ``ask`` 让大模型对还没有有效建议的待审行出建议 (``aggregate/review_suggest.py``), 记进 ``review_suggestions``;
 ``suggested`` 列出把握度达到门槛的建议 (批量确认的清单); ``confirm`` 把清单里的建议按各审核页自己的决定一次执行 (共演: 采纳 / 撤回;
-演员来源: 仅「不是同一人」→ 确认保留库里现值, 「是同一人」没有对应的批量动作, 仍逐条看). 每条的依据 (理由、把握度、模型) 留在建议行里.
+演员来源: 「不是同一人」→ 确认保留库里现值, 「是同一人」→ 确认页面就是这个演员 ``adopt_actor_source``, 与逐条确认同一条路径并排一次按缓存的演员刮削).
+每条的依据 (理由、把握度、模型) 留在建议行里.
 """
 
 from __future__ import annotations
@@ -21,9 +22,11 @@ from ..db.models import (
     CostarStatus,
     ReviewSuggestion,
     ReviewSuggestionKind,
+    TaskType,
 )
 from ..db.repos.review_suggestions import SuggestionDraft
 from ..db.repository import Repository
+from .models import ActorScrapePayload, CacheKind
 
 logger = structlog.get_logger()
 
@@ -39,7 +42,7 @@ class SuggestedItem:
     confidence: float
     reason: str
     applies: bool
-    """批量确认会执行它 (演员来源的「是同一人」不执行)."""
+    """批量确认会执行它 (两个方向都执行)."""
 
 
 @dataclass
@@ -193,11 +196,20 @@ class ReviewSuggestService:
                 if review.id is not None and s is not None and self._ok(s, review.updated_at):
                     actor = await self._repo.get_actor(review.actor_id)
                     label = f"{actor.name if actor else review.actor_id} · {review.field.partition(':')[2]}"
-                    out.append(SuggestedItem(review.id, label, s.choice, s.confidence, s.reason, s.choice == "other"))
+                    out.append(
+                        SuggestedItem(review.id, label, s.choice, s.confidence, s.reason, s.choice in ("same", "other"))
+                    )
         return out
 
     def _ok(self, s: ReviewSuggestion, updated_at: datetime) -> bool:
         return s.confidence >= self._threshold and self._fresh(s, updated_at)
+
+    async def _queue_actor_merge(self, actor_id: int) -> None:
+        """确认「是同一人」后排一次按缓存的演员刮削 (不请求站点): 把这个站的资料按新的身份结论并进字段."""
+        await self._repo.create_task(
+            task_type=TaskType.ACTOR_SCRAPE,
+            payload=ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}),
+        )
 
     async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int] | None) -> ConfirmResult:
         result = ConfirmResult()
@@ -210,6 +222,12 @@ class ReviewSuggestService:
                     if row is None:
                         result.failed[item.ref_id] = "记录已不存在"
                         continue
+                elif item.choice == "same":
+                    review = await self._repo.adopt_actor_source(item.ref_id)
+                    if review is None:
+                        result.failed[item.ref_id] = "记录已不存在"
+                        continue
+                    await self._queue_actor_merge(review.actor_id)
                 else:
                     review = await self._repo.resolve_actor_field_review(item.ref_id)
                     if review is None:

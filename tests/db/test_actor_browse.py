@@ -267,3 +267,7 @@ async def test_browse_actors_no_info_no_image_unknown_gender_three_states(repo: 
     # 只显示未知性别盖过性别多选; 不显示未知性别仍受性别多选限制
     assert await names(unknown_gender="only", gender=[ActorGender.FEMALE]) == {"TriBare", "TriImgOnly", "TriUnknownBio"}
     assert await names(unknown_gender="hide", gender=[ActorGender.MALE]) == set()
+    # 旧参数 has_image 与新参数 no_image 同时给时以新参数为准 (不叠加成互相矛盾的条件)
+    assert await names(has_image=False, no_image="hide") == {"TriFull", "TriImgOnly"}
+    assert await names(has_image=True, no_image="only") == {"TriBare", "TriUnknownBio"}
+    assert await names(has_image=False, no_image="include") == everyone

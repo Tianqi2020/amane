@@ -19,8 +19,9 @@ from amane.db.models import (
     ActorFieldReviewStatus,
     CostarStatus,
     ReviewSuggestionKind,
+    TaskType,
 )
-from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
+from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft, ActorIdentityDraft
 from amane.db.repos.review_suggestions import SuggestionDraft
 from amane.handlers.review_suggest import ReviewSuggestService
 
@@ -156,10 +157,30 @@ async def test_actor_source_only_other_is_executed_by_the_batch(repo: Repository
     [row] = await repo.list_actor_field_reviews(actor_id=other_id)
     assert row.status is ActorFieldReviewStatus.RESOLVED
 
+    # 「是同一人」也由批量确认执行 (与逐条确认同一条路径 adopt_actor_source): 待审结案、这个站的身份判定记为采用并带标记、排一次按缓存的演员刮削
     same_id = await _unverified_source(repo, "乙")
+    await repo.replace_actor_identity_records(
+        same_id, [ActorIdentityDraft("minnano", "none", "held", 0, 0, "未采用", {}, None)]
+    )
     await ReviewSuggestService(repo, FakeAsker("same", 0.95), 0.8).ask(SOURCE, 10)
     [only_same] = await service.suggested(SOURCE)
-    assert only_same.choice == "same" and not only_same.applies  # 「是同一人」没有批量动作, 仍逐条看
-    assert (await service.confirm(SOURCE, None)).done == []
+    assert only_same.choice == "same" and only_same.applies
+    assert (await service.confirm(SOURCE, None)).done == [only_same.ref_id]
     [row] = await repo.list_actor_field_reviews(actor_id=same_id)
-    assert row.status is ActorFieldReviewStatus.PENDING
+    assert row.status is ActorFieldReviewStatus.RESOLVED and row.resolution == "adopted"
+    [record] = await repo.list_actor_identity_records(same_id)
+    assert record.status == "accepted" and record.detail.get("adopted") is True
+    tasks = await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE])
+    assert [t.payload["actor_id"] for t in tasks] == [same_id]
+
+
+@pytest.mark.asyncio
+async def test_adopting_a_foreign_site_is_refused(repo: Repository) -> None:
+    actor_id = await _unverified_source(repo, "丙")
+    await repo.replace_actor_identity_records(
+        actor_id, [ActorIdentityDraft("minnano", "foreign", "foreign", 0, 5, "零重合", {}, None)]
+    )
+    [review] = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.id is not None
+    with pytest.raises(ValueError, match="零重合"):
+        await repo.adopt_actor_source(review.id)

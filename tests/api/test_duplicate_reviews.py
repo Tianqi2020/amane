@@ -396,6 +396,8 @@ async def test_list_compares_content(client: AsyncClient, repo: Repository, tmp_
         "studio": "S1",
         "publisher": None,
         "runtime": None,
+        "product_ids": {},
+        "source_url": None,
     }
     assert item["other"]["nfo"]["year"] == 2019
     # NFO 里年份 / 片商不同不算内容不同
@@ -423,10 +425,27 @@ async def test_old_nfo_is_ignored(
     assert resp.status_code == 409  # 年份只能手填: 旧 NFO 的 2009 不用
 
 
-def _year_nfo(video: Path, year: int) -> None:
-    video.with_suffix(".nfo").write_text(
-        f"<movie><title>t</title><premiered>{year}-01-01</premiered></movie>", encoding="utf-8"
+@pytest.mark.asyncio(loop_scope="function")
+async def test_split_year_comes_from_web_data_not_the_nfo_beside_the_file(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """请求没给 year: 取网上资料里片长与被拦文件吻合的那个商品的发行年 (旁边 Amane NFO 的年份多半按同一条目写的, 不当独立证据)."""
+    seed = await _seed(repo, tmp_path)
+    seed.new.with_suffix(".nfo").write_text(
+        "<movie><title>t</title><premiered>2001-01-01</premiered></movie>", encoding="utf-8"
     )
+    await repo.update_media_file(seed.new_id, duration=7200.0)  # 120 分钟
+    await repo.upsert_metadata(
+        NUMBER,
+        raw={
+            "dmm": {"runtime": 120, "release": "2009-05-01", "title": "a"},
+            "mgstage": {"runtime": 90, "release": "2005-01-01", "title": "a"},
+        },
+        merge_raw=False,
+    )
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["", "2009"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -434,8 +453,7 @@ async def test_different_films_creates_sibling_and_rescrapes_both(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
 ) -> None:
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
-    resp = await client.post(seed.url, json={"action": "different_films"})
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["review"]["status"], body["review"]["resolution"]) == ("resolved", "different_films")
@@ -464,7 +482,7 @@ async def test_different_films_creates_sibling_and_rescrapes_both(
     assert review is not None and review.resolution is DuplicateResolution.DIFFERENT_FILMS
 
     # 已处理的项再提交返回 409.
-    again = await client.post(seed.url, json={"action": "different_films"})
+    again = await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert again.status_code == 409
 
 
@@ -473,9 +491,8 @@ async def test_different_films_reuses_existing_sibling(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
 ) -> None:
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
     existing = await repo.upsert_metadata(NUMBER, variant="2009", title="已有的兄弟")
-    resp = await client.post(seed.url, json={"action": "different_films"})
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert resp.status_code == 200, resp.text
     assert len(await repo.list_metadata_by_number(NUMBER)) == 2
     new_media = await repo.get_media_file(seed.new_id)
@@ -505,7 +522,6 @@ async def test_different_films_uses_requested_year(
 ) -> None:
     """请求给了 year: variant 用它 (旁边的旧 NFO 年份不同时以请求为准)."""
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
     resp = await client.post(seed.url, json={"action": "different_films", "year": 2003})
     assert resp.status_code == 200, resp.text
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["", "2003"]
@@ -526,7 +542,6 @@ async def test_different_films_failure_midway_can_be_retried(
 ) -> None:
     """入队刮削中途失败: 文件绑回原条目, 审核项仍待处理; 再点一次从头做完, 兄弟条目按年份复用."""
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
     real = repo.submit_scrape_tasks
     calls = {"n": 0}
 
@@ -538,7 +553,7 @@ async def test_different_films_failure_midway_can_be_retried(
 
     monkeypatch.setattr(repo, "submit_scrape_tasks", flaky)
     with pytest.raises(RuntimeError, match="boom"):
-        await client.post(seed.url, json={"action": "different_films"})
+        await client.post(seed.url, json={"action": "different_films", "year": 2009})
     new_media = await repo.get_media_file(seed.new_id)
     assert new_media is not None and new_media.metadata_id == seed.meta_id
     review = await repo.get_duplicate_review(seed.review_id)
@@ -546,7 +561,7 @@ async def test_different_films_failure_midway_can_be_retried(
     # 这次新建的空兄弟条目也撤掉了, 之后的新文件不会被自动归进去.
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
 
-    resp = await client.post(seed.url, json={"action": "different_films"})
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert resp.status_code == 200, resp.text
     rows = await repo.list_metadata_by_number(NUMBER)
     assert [m.variant for m in rows] == ["", "2009"]
@@ -561,11 +576,10 @@ async def test_different_films_reuses_queued_scrape(
 ) -> None:
     """文件已有排队中的刮削任务时, 分别录入覆盖它的载荷, 不另建任务."""
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
     [(queued, _)] = await repo.submit_scrape_tasks(
         [ScrapePayload(number=NUMBER, media_file_id=seed.old_id, use_cache={CacheKind.metadata})]
     )
-    resp = await client.post(seed.url, json={"action": "different_films"})
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert resp.status_code == 200, resp.text
     assert queued.id is not None and queued.id in resp.json()["scrape_task_ids"]
     task = await repo.get_task(queued.id)
@@ -579,7 +593,6 @@ async def test_different_films_failure_after_queueing_revokes_tasks_and_sibling(
     """实测 D: 入队已提交后才失败 (入队调用自己抛出, 不知道做到哪一步): 按入队前后的差别认, 这次建的任务撤掉,
     被覆盖的排队任务恢复原载荷, 新建的空兄弟条目删掉, 审核项回到待处理."""
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
     [(queued, _)] = await repo.submit_scrape_tasks(
         [ScrapePayload(number=NUMBER, media_file_id=seed.old_id, use_cache={CacheKind.metadata})]
     )
@@ -594,7 +607,7 @@ async def test_different_films_failure_after_queueing_revokes_tasks_and_sibling(
 
     monkeypatch.setattr(repo, "submit_scrape_tasks", commits_then_fails)
     with pytest.raises(RuntimeError, match="boom"):
-        await client.post(seed.url, json={"action": "different_films"})
+        await client.post(seed.url, json={"action": "different_films", "year": 2009})
     tasks = await repo.find_tasks(task_types=[TaskType.SCRAPE])
     assert [t.id for t in tasks] == [queued.id]
     assert dict(tasks[0].payload) == original
@@ -612,7 +625,6 @@ async def test_different_films_tasks_exist_only_after_review_resolved(
 ) -> None:
     """排刮削任务时审核项已经标成已处理: worker 认领到任务时, 审核结论已定 (刮削侧凭「审核未结」挡空兄弟条目)."""
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
     real = repo.submit_scrape_tasks
     seen: list[object] = []
 
@@ -623,7 +635,7 @@ async def test_different_films_tasks_exist_only_after_review_resolved(
         return await real(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(repo, "submit_scrape_tasks", spy)
-    resp = await client.post(seed.url, json={"action": "different_films"})
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert resp.status_code == 200, resp.text
     assert seen == [(DuplicateReviewStatus.RESOLVED, DuplicateResolution.DIFFERENT_FILMS)]
 
@@ -634,7 +646,6 @@ async def test_different_films_review_failure_touches_nothing(
 ) -> None:
     """标记审核项本身失败: 还没建条目、没改绑定、没排任务, 什么都不用撤."""
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
 
     async def broken(*args: object, **kwargs: object):
         raise RuntimeError("boom")
@@ -645,7 +656,7 @@ async def test_different_films_review_failure_touches_nothing(
     monkeypatch.setattr(repo, "resolve_duplicate", broken)
     monkeypatch.setattr(repo, "submit_scrape_tasks", never)
     with pytest.raises(RuntimeError, match="boom"):
-        await client.post(seed.url, json={"action": "different_films"})
+        await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert await repo.find_tasks(task_types=[TaskType.SCRAPE]) == []
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
     new_media = await repo.get_media_file(seed.new_id)
@@ -666,7 +677,6 @@ async def test_different_films_undo_keeps_going_past_a_failed_step(
 ) -> None:
     """撤回的某一步自己也失败: 记日志, 后面的步骤照做, 抛出的仍是原始异常."""
     seed = await _seed(repo, tmp_path)
-    _year_nfo(seed.new, 2009)
     real_submit = repo.submit_scrape_tasks
 
     async def commits_then_fails(*args: object, **kwargs: object):
@@ -690,7 +700,7 @@ async def test_different_films_undo_keeps_going_past_a_failed_step(
         monkeypatch.setattr(repo, broken_step, undo_failure)
 
     with pytest.raises(RuntimeError, match="boom"):
-        await client.post(seed.url, json={"action": "different_films"})
+        await client.post(seed.url, json={"action": "different_films", "year": 2009})
 
     tasks = await repo.find_tasks(task_types=[TaskType.SCRAPE])
     assert (tasks != []) is (broken_step == "undo_scrape_submission")
@@ -719,7 +729,6 @@ async def test_different_films_retry_does_not_pile_up_ordinal_siblings(
 ) -> None:
     """variant 落成序号 (年份已被占用) 时, 失败重试不会再多建一个条目."""
     seed = await _seed(repo, tmp_path, variant="2009")
-    _year_nfo(seed.new, 2009)
     real = repo.submit_scrape_tasks
     calls = {"n": 0}
 
@@ -731,8 +740,8 @@ async def test_different_films_retry_does_not_pile_up_ordinal_siblings(
 
     monkeypatch.setattr(repo, "submit_scrape_tasks", flaky)
     with pytest.raises(RuntimeError, match="boom"):
-        await client.post(seed.url, json={"action": "different_films"})
+        await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["2009"]
-    resp = await client.post(seed.url, json={"action": "different_films"})
+    resp = await client.post(seed.url, json={"action": "different_films", "year": 2009})
     assert resp.status_code == 200, resp.text
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["2009", "2"]

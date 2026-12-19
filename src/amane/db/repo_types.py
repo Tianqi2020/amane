@@ -381,6 +381,10 @@ class FacetNameSources(BaseModel):
     films: list[FacetNameFilm]
 
 
+BATCH_HOLD_KEY = "batch_hold"
+"""待审行 ``affected`` 里记「不进建议批量确认」原因的键 (``FacetGroupDraft.batch_hold``)."""
+
+
 class FacetGroupDraft(BaseModel):
     """一组待记录的重名 (还没有审核行)."""
 
@@ -390,6 +394,8 @@ class FacetGroupDraft(BaseModel):
     confidence: float | None = None
     reason: str = ""
     source: FacetDedupSource
+    batch_hold: str = ""
+    """(fork) 原自动合并的护栏命中 (``pruned`` / ``variant`` / ``studio`` / ``id`` / ``declined``): 非空时这组不进「建议批量确认」, 界面显示原因; 存在待审行的 ``affected['batch_hold']``."""
 
 
 class TagTranslationSnapshot(BaseModel):
@@ -535,7 +541,7 @@ class ActorBrowseParams(BaseModel):
     )
     no_image: Literal["hide", "include", "only"] | None = Field(
         default=None,
-        description="(fork) 没有头像的演员: include 不限 (默认) / only 只列出这些 / hide 不列出; 与 has_image 同时给时都要满足",
+        description="(fork) 没有头像的演员: include 不限 (默认) / only 只列出这些 / hide 不列出; 与 has_image 同时给时以这个新参数为准",
     )
     unknown_gender: Literal["hide", "include", "only"] | None = Field(
         default=None,

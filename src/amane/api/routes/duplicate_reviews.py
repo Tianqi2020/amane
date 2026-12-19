@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
@@ -26,7 +26,14 @@ from ...handlers.duplicates import find_duplicates, trash_media_file
 from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
-from ...organize.duplicates import NfoSummary, compare_content, file_version, own_nfo_summary
+from ...organize.duplicates import (
+    NfoSummary,
+    compare_content,
+    file_version,
+    own_nfo_summary,
+    web_runtimes_of,
+    web_year_of,
+)
 from ...parsing import ContentType, parse_file_info
 from ...utils.path import existing_disk_path
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -83,6 +90,7 @@ def _item(
     media: MediaFile | None,
     other: MediaFile | None,
     libraries: dict[int, Library],
+    raw: dict[str, dict[str, Any]] | None = None,
 ) -> DuplicateReviewItem:
     assert review.id is not None
     nfos = [
@@ -91,7 +99,17 @@ def _item(
         else None
         for m in (media, other)
     ]
-    comparison = compare_content(media.duration, other.duration) if media is not None and other is not None else None
+    comparison = (
+        compare_content(
+            media.duration,
+            other.duration,
+            web_runtimes=web_runtimes_of(raw),
+            left_nfo=nfos[0],
+            right_nfo=nfos[1],
+        )
+        if media is not None and other is not None
+        else None
+    )
     return DuplicateReviewItem(
         id=review.id,
         metadata_id=review.metadata_id,
@@ -123,6 +141,7 @@ def _row_item(row: DuplicateReviewRow, libraries: dict[int, Library]) -> Duplica
         media=row.media,
         other=row.other,
         libraries=libraries,
+        raw=row.raw,
     )
 
 
@@ -154,6 +173,7 @@ async def _conflict(
         media=media,
         other=other,
         libraries=await _libraries(repo),
+        raw=metadata.raw if metadata else None,
     )
     body = DuplicateMismatchResponse(detail=detail, review=item)
     return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
@@ -168,12 +188,12 @@ async def _source_changed(
 
 
 async def _split_year(repo: RepoDep, media: MediaFile, year: int | None) -> int | None:
-    """分别录入用的年份: 请求给的 ``year`` 优先, 其次被拦下文件旁 Amane 写的 NFO 的年份 (旧 NFO 不读); 都没有返回 None, 不猜."""
+    """分别录入用的年份: 请求给的 ``year`` 优先, 其次按库里网上刮到的资料 (条目里各站快照里片长与被拦文件吻合的商品的发行年, 见
+    ``web_year_of``); 被拦文件旁 Amane 写的 NFO 的年份多半就是按同一个条目写的, 不当独立证据, 旧 NFO 更不读. 都没有返回 None, 不猜."""
     if year is not None:
         return year
-    library = await repo.get_library(media.library_id)
-    summary = await asyncio.to_thread(own_nfo_summary, media, library.trailer_pattern if library is not None else None)
-    return summary.year if summary is not None else None
+    metadata = await repo.get_metadata(media.metadata_id) if media.metadata_id is not None else None
+    return web_year_of(metadata.raw if metadata is not None else None, media.duration)
 
 
 @dataclass

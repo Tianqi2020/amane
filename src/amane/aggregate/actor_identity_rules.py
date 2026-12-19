@@ -199,6 +199,7 @@ def judge_unsettled_source(
     has_profile: bool = False,
     name_linked: bool = True,
     exclusive: bool = True,
+    library_empty: bool = False,
 ) -> tuple[SourceVerdict, str]:
     """没有被采用的来源的处置. ``listed`` 页面作品数, ``common`` 与库里影片重合数, ``window`` 页面日期窗口内库里影片数.
 
@@ -208,7 +209,8 @@ def judge_unsettled_source(
     (fork) 占位只看资料, 不只看名字 (用户 12-18 #9): 名字是占位名 / 匿名写法, 或页面没有资料项、没有头像 (别名不算) 也没有作品表, 才是占位.
     页面有作品表而库里窗口内的影片一部都对不上 -> 不是同一人; 没有作品证据但它是这个人唯一的信息来源 (``sole_info_source``: 没有锚定的别的来源;
     ``exclusive``: 也没有别的没锚定的页面; 几个没锚定的页面互相报同一个人不算佐证, 仍进审核)、有资料或头像、展示名 / 可信别名在页面别名里有名字联系 (``name_linked``) -> 采用
-    (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核; 占位不用; 有别的来源在则不用."""
+    (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核;
+    页面列了作品、库里有这位演员的影片但一部都对不上、日期窗口又无法判断 (``window`` 不足) 时保持审核, 不采用 (``USE`` 只给没列作品的页面, 或库里这位演员没有任何影片 ``library_empty``; 用户 12-19); 占位不用; 有别的来源在则不用."""
     if common >= 1:  # 防御: 上游已判 CONFIRMED, 正常走不到
         return SourceVerdict.REVIEW, f"作品对上 {common} 部但没有被采用, 请人核对"
     placeholder = placeholder_entry or (not has_profile and listed == 0)
@@ -219,10 +221,10 @@ def judge_unsettled_source(
                 SourceVerdict.NOT_SAME,
                 f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 不是同一人",
             )
-        if can_use:
+        if can_use and library_empty:  # (fork) 库里这位演员一部影片都没有, 没有可对照的作品: 才凭资料采用
             return (
                 SourceVerdict.USE,
-                "页面有作品表但库里窗口内的影片不足以比出结果; 它是这个人唯一的信息来源, 有资料或头像, 没有冲突: 采用",
+                "页面有作品表, 库里这位演员没有任何影片可对照; 它是这个人唯一的信息来源, 有资料或头像, 没有冲突: 采用",
             )
         return SourceVerdict.REVIEW, "页面有作品表, 但库里窗口内的影片不足以比出结果, 请人核对"
     if sole_info_source and placeholder and exclusive:

@@ -58,3 +58,22 @@ async def test_batch_list_and_confirm_costar_suggestions(client: AsyncClient, re
     states = {i["name"]: i["status"] for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]}
     assert states == {"甲": "adopted", "乙": "revoked", "丙": "pending"}
     assert (await client.get("review-suggestions/costar/batch")).json()["total"] == 0  # 结案后不再出现在清单里
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_threshold_is_the_same_min_as_facet_dedup(client: AsyncClient, repo: Repository) -> None:
+    """门槛口径与分类重名一致: ``min(batch_confirm_threshold, min_confidence)`` (默认 0.8), 0.85 的建议也进清单, 不留 0.8~0.9 的空档."""
+    meta = await repo.upsert_metadata(number="RSG-003", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("甲"), _entry("乙")])
+    await repo.put_review_suggestions(
+        ReviewSuggestionKind.COSTAR,
+        [
+            SuggestionDraft(meta.id, "甲", "adopt", 0.85, "有资料"),
+            SuggestionDraft(meta.id, "乙", "adopt", 0.75, "拿不准"),
+        ],
+    )
+    listed = (await client.get("review-suggestions/costar/batch")).json()
+    assert listed["threshold"] == 0.8 and [i["subject"].split(" · ")[1] for i in listed["items"]] == ["甲"]
+    facet = (await client.get("facet-dedup-reviews/batch-suggestions")).json()
+    assert facet["threshold"] == listed["threshold"]

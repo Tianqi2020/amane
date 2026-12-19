@@ -625,6 +625,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         suppressed_costars: list[str] = []
         approved_costars: list[str] = []
         costar_on = False
+        costar_meta_id: int | None = None
         costar_request = bool(rescue_sites) and start_hot.scraping.costar_supplement
         if costar_request or not start_hot.scraping.costar_supplement:
             existing = (
@@ -635,6 +636,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 or str(MetadataField.ACTORS) not in existing.locked_fields
                 or str(MetadataField.ACTORS) in releasing
             )
+            costar_meta_id = existing.id if existing is not None else None
             if costar_on and existing is not None and existing.id is not None:
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
                 if costar_request:
@@ -643,7 +645,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         async def check_costar_identity(
             ids_by_name: Mapping[str, Collection[int]],
         ) -> dict[str, tuple[str, frozenset[str]]]:
-            checked = await self._repo.costar_identity_check(ids_by_name, payload.number)
+            checked = await self._repo.costar_identity_check(
+                ids_by_name, payload.number, exclude_metadata_id=costar_meta_id
+            )
             for name in await self._repo.costar_male_names(list(ids_by_name)):  # (fork) 别的影片里有明确男优证据的不收
                 checked[name] = (CostarIdentity.MALE.value, frozenset())
             return checked
@@ -2968,12 +2972,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """
         failed: list[str] = []
         fields = hot.llm.translate_fields
-        # 标题取自旧 NFO 时是用户自己的写法: 不翻译, 落库值才与审核记录里的 NFO 值一致 (解锁与重导入按它比对).
-        if (
-            MetadataField.TITLE in fields
-            and metadata.title
-            and metadata.field_sources.get(MetadataField.TITLE) != NFO_SOURCE
-        ):
+        # (fork) 标题来源是旧 NFO (网上完全没有标题时的兜底值) 也照常按普通标题翻译: 旧 NFO 不是可靠来源, 「用户自己的写法不翻译」的前提
+        # (导入记录与落库值逐字比对) 已不存在 (比对只在网上完全没有这个字段时兜底).
+        if MetadataField.TITLE in fields and metadata.title:
             translated = await self._translate_field(
                 translator, metadata.title, field_language, MetadataField.TITLE, use_cache
             )

@@ -110,7 +110,11 @@ class CostarRejudger(RowRejudger):
                 None,
             )
         found = {row.name: [ids[row.name]]} if row.name in ids else {}
-        checked = await self._repo.costar_identity_check(found, meta.number) if found else {}
+        checked = (
+            await self._repo.costar_identity_check(found, meta.number, exclude_metadata_id=row.metadata_id)
+            if found
+            else {}
+        )
         verdict, sites = checked.get(row.name, ("unknown", frozenset()))
         extra = ExtraCostar(
             actor=FilmActor(name=row.name),
@@ -118,13 +122,27 @@ class CostarRejudger(RowRejudger):
             groups=tuple(row.groups),
             ambiguous=row.reason == CostarReason.IDENTITY_AMBIGUOUS,
         )
-        status, why = judge_costar(extra, CostarIdentity(verdict), confirmed_by=sites)
+        status, why = judge_costar(
+            extra,
+            CostarIdentity(verdict),
+            confirmed_by=sites,
+            ts_signal=await self._ts_signal(row, meta),
+        )
         if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
             return RejudgeOutcome.NEEDS_RESCRAPE, ADOPT_REASON, None
         new_reason = str(why) if why is not None else None
         if new_reason != row.reason:
             return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason
         return RejudgeOutcome.KEEP, "现行规则下仍待审", None
+
+    async def _ts_signal(self, row: CostarRecord, meta: Any) -> bool:
+        """(fork) 与刮削同一口径的变性者 (TS) 信号: 名字带标记 / 来源的演员标记 / 演员库变性者标记 / 本片是变性题材 (``costar_is_protected``)."""
+        snaps = [s for s in current_sources(getattr(meta, "raw", None)).values() if isinstance(s, Mapping)]
+        marks = [m for s in snaps for m in (s.get("placeholder_values") or {}).get("actor_marks", [])]
+        texts = [*(t for s in snaps for t in (s.get("tags") or [])), *(s.get("title") or "" for s in snaps)]
+        names = {row.name, *row.written.values()}
+        identity = await load_actor_identity(self._repo, list(names))
+        return costar_is_protected(names, identity, marks=marks, texts=texts)
 
     async def _males(self, names: Sequence[str], meta: Any) -> set[str]:
         """(fork) 名字里按刮削同一口径判为男优的 (``costar_male_names``), 去掉受保护的: 演员库实体带变性者标记 (``performer_flag``)、

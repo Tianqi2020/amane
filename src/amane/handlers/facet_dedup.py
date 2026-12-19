@@ -2089,6 +2089,24 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         )
 
     @classmethod
+    def _batch_hold(cls, run: _Run, names: Sequence[str], declined: Sequence[frozenset[str]], *, pruned: bool) -> str:
+        """(fork) 大模型成组的待审行是否带「原自动合并的护栏」: 命中的不进「建议批量确认」(逐条看), 界面显示原因. 空串 = 没有护栏命中.
+
+        ``pruned`` 剔过成员的组 (把握度不再适用) / ``variant`` 任意两个名字有写法变体依据 / ``studio`` 系列片商集合不相交 /
+        ``id`` DMM 系列编号没有相同的 / ``declined`` 与用户判过不是同一个的集合重叠两个以上."""
+        if pruned:
+            return "pruned"
+        if cls._has_variant_evidence(run, names):
+            return "variant"
+        if run.kind == FacetKind.SERIES and cls._studio_conflict(run, names):
+            return "studio"
+        if run.kind == FacetKind.SERIES and cls._id_conflict(run, names):
+            return "id"
+        if cls._overlaps_declined(names, declined):
+            return "declined"
+        return ""
+
+    @classmethod
     def _without_distinct_pairs(cls, run: _Run, names: list[str], by_name: Mapping[str, FacetDedupEntity]) -> list[str]:
         """(fork) 系列: 大模型成组的结果里剔除已按编号判成不同的对 (``_distinct_by_dmm_id``, 同 ``_settle_distinct_series`` 的口径与豁免):
         每次剔掉冲突最多的名字 (打平取影片少的), 直到组内没有这样的对."""
@@ -2151,14 +2169,23 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             reason=group.reason,
             source=FacetDedupSource.LLM,
         )
+        draft.batch_hold = self._batch_hold(run, names, declined, pruned=pruned)
         consumed.update(draft.names)
         # (fork) 大模型分出的组不再按把握度直接合并 (用户 12-18 #4 / 12-19): 一律进待审; 把握度够 (>= ``min_confidence``) 且有建议名的组列进
         # 「建议批量确认」(审核页一键确认整批, 每组可撤销), 低的逐条看. 只差装饰符号 / 比对键相同 / 读音注释这类规则判定的照旧直接合并 (``_merge_decor_key`` 等).
         run.pending.append((draft, {e.name: e.count for e in members}))
-        if group.confidence >= self._config.min_confidence and not pruned:
+        if group.confidence >= self._config.min_confidence and not draft.batch_hold:
             logger.info(
                 "facet dedup group queued for batch confirm",
                 kind=str(run.kind),
                 names=list(draft.names),
                 confidence=group.confidence,
+            )
+        elif group.confidence >= self._config.min_confidence:
+            logger.info(
+                "facet dedup group held out of batch confirm",
+                kind=str(run.kind),
+                names=list(draft.names),
+                confidence=group.confidence,
+                hold=draft.batch_hold,
             )

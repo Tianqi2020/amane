@@ -303,7 +303,8 @@ export function actorListQueryFromSearch(search: ActorsBrowseSearch): ActorListQ
                 : "hide",
         }
       : {}),
-    gender: gender.length > 0 ? gender : undefined,
+    // 只看未知性别时不再带性别多选 (含列表页默认的女演员): 两个条件叠在一起永远是空列表
+    gender: search.unknown_gender === "only" || gender.length === 0 ? undefined : gender,
     user_tag_ids: user_tag_id,
     user_tag_match,
     birthday_min: search.birthday_min,

@@ -192,6 +192,24 @@ async def test_llm_group_follows_confidence_and_switch(
         assert (result.result.auto_merged, result.result.pending) == (0, 1)
 
 
+def test_batch_hold_flags_the_guards_of_the_old_auto_merge() -> None:
+    """大模型成组的待审行入库时带上原自动合并护栏的标记 (剔过成员 / 写法变体 / 系列片商冲突 / 系列编号冲突 / 与判过不同的组重叠)."""
+    run = _series_run_state()
+    names = ["甲系列", "乙系列"]
+    hold = FacetDedupHandler._batch_hold
+    assert hold(run, names, [], pruned=False) == ""
+    assert hold(run, names, [], pruned=True) == "pruned"
+    assert hold(run, names, [frozenset(names)], pruned=False) == "declined"
+    run.series_studios = {"甲系列": frozenset({"A社"}), "乙系列": frozenset({"B社"})}
+    assert hold(run, names, [], pruned=False) == "studio"
+    run.series_studios = {}
+    run.series_ids = {"甲系列": {"1"}, "乙系列": {"2"}}
+    assert hold(run, names, [], pruned=False) == "id"
+    run.series_ids = {}
+    run.variants = [frozenset(names)]
+    assert hold(run, names, [], pruned=False) == "variant"
+
+
 @pytest.mark.asyncio
 async def test_tie_prefers_the_llm_canonical(repo: Repository) -> None:
     await _studios(repo, {"甲社": 2, "乙社": 2})

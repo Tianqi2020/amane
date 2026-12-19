@@ -4,7 +4,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlmodel import col, delete, select
+from sqlmodel import col, select
 
 from ..models import ReviewSuggestion, ReviewSuggestionKind
 from ..repo_types import _utcnow
@@ -74,17 +74,3 @@ class ReviewSuggestionsRepoMixin(RepositoryMixinBase):
                 ).all()
                 out.update({(r.subject_id, r.subject_key): r for r in rows})
         return out
-
-    async def clear_review_suggestions(self, kind: ReviewSuggestionKind, keys: Collection[tuple[int, str]]) -> None:
-        """这些主体的建议已用掉 (批量确认后): 删掉, 依据已记在各审核页自己的决定里."""
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            for subject_id, subject_key in keys:
-                await session.exec(
-                    delete(ReviewSuggestion).where(
-                        col(ReviewSuggestion.kind) == kind,
-                        col(ReviewSuggestion.subject_id) == subject_id,
-                        col(ReviewSuggestion.subject_key) == subject_key,
-                    )
-                )
-            await session.commit()

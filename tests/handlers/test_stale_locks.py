@@ -1,4 +1,4 @@
-"""刮削写库前解开确认过时的锁: 旧译文留下的中文标题、旧导入留下的配信日; 以及取自旧 NFO 的标题不翻译."""
+"""刮削写库前解开确认过时的锁: 旧译文留下的中文标题、旧导入留下的配信日; 以及取自旧 NFO 的标题照常翻译."""
 
 from __future__ import annotations
 
@@ -259,6 +259,22 @@ async def test_online_title_wins_over_a_different_legacy_nfo_title(
     assert meta.field_sources.get("title") == "javdb"
     assert meta.title != nfo_title
     assert (nfo_title, F.TITLE) not in translator.calls
+
+
+@pytest.mark.asyncio
+async def test_title_from_legacy_nfo_is_translated_like_any_title(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """网上完全没有标题时才兜底用旧 NFO 的标题; 它和别的标题一样按普通标题翻译 (「旧 NFO 标题不翻译」的前提已不存在)."""
+    from amane.aggregate.models import AggregatedMetadata
+
+    config = _config(title_language=Language.ZH_CN, translate=True)
+    meta = AggregatedMetadata(number="ABC-123", title=JA_TITLE, field_sources={"title": "local_nfo"})
+    translator = ChineseTranslator()
+    await _handler(repo, resource_store, config, Online(), translator=translator)._translate_metadata(
+        meta, config.scraping.field_language, True, translator=translator, hot=config
+    )
+    assert (JA_TITLE, F.TITLE) in translator.calls and meta.title == ZH_TITLE
 
 
 @pytest.mark.asyncio

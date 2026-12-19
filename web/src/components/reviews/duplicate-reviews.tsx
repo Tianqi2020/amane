@@ -386,7 +386,7 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
             <Field
               label={t("duplicates.field.duration")}
               value={formatRuntime(info.duration)}
-              mismatch={differs("duration")}
+              mismatch={differs("duration") || differs("web_runtime")}
             />
             <Field
               label={t("duplicates.field.subtitle")}

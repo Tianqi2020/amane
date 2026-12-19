@@ -162,7 +162,13 @@ def test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_conf
         ({"listed": 0, "sole_info_source": True, "has_profile": True, "name_linked": False}, SourceVerdict.REVIEW),
         ({"listed": 0, "sole_info_source": True, "has_profile": True, "placeholder_entry": True}, SourceVerdict.NO_USE),
         ({"listed": 0, "sole_info_source": True, "placeholder_entry": True}, SourceVerdict.NO_USE),
-        ({"listed": 5, "window": 0, "sole_info_source": True, "has_profile": True}, SourceVerdict.USE),
+        # (用户 12-19) 列了作品但一部都对不上: 库里有她的片、窗口判断不了 -> 仍审; 库里这位演员没有任何影片 -> 才凭资料采用
+        ({"listed": 5, "window": 0, "sole_info_source": True, "has_profile": True}, SourceVerdict.REVIEW),
+        (
+            {"listed": 5, "window": 0, "sole_info_source": True, "has_profile": True, "library_empty": True},
+            SourceVerdict.USE,
+        ),
+        ({"listed": 5, "window": 4, "sole_info_source": True, "has_profile": True}, SourceVerdict.NOT_SAME),
         ({"listed": 5, "window": 0}, SourceVerdict.REVIEW),
         ({"listed": 5, "common": 2}, SourceVerdict.REVIEW),  # 防御分支: 上游已判 CONFIRMED, 不会走到这里
     ],

@@ -164,7 +164,7 @@
       "content_type": "Item type",
       "none": "untagged"
     },
-    "looksDifferent": "The measured durations of the two files differ a lot, so the content is clearly different; they may be two different films with the same number"
+    "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",
@@ -316,6 +316,14 @@
       "mixed": "Mixed",
       "other": "Other"
     },
+    "batchHold": {
+      "hint": "This group hit a guard of the automatic merge, so it is kept out of Suggested batch confirm; review it one by one",
+      "pruned": "Some members were dropped; the model's confidence no longer applies",
+      "variant": "The names have variant-spelling evidence and may be different writings",
+      "studio": "The two series have disjoint studios; likely same-name series from two companies",
+      "id": "The two series have no DMM series id in common; they are two series",
+      "declined": "Overlaps a group you judged not the same"
+    },
     "unverified": {
       "badge": "Suggested from a {{site}} alias; not verified by any other source",
       "hint": "This suggestion comes only from an alias / another stage name on {{site}} with no other source backing it; a shared alias can belong to different people, so check before merging.",
@@ -385,7 +393,10 @@
       "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
-      "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm"
+      "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
+      "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
+      "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
+      "short_name": "Very short name (common among amateurs), one source only: please confirm"
     },
     "actions": {
       "adopt": "Adopt",
@@ -479,6 +490,7 @@
     "collapse": "Collapse",
     "go": "Handle",
     "confirmKeep": "Keep current value",
+    "confirmSame": "Same person",
     "actorResolved": "Confirmed",
     "kind": {
       "nfo_field": "NFO field conflict",

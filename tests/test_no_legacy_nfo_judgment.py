@@ -54,6 +54,8 @@ KEY_USERS: dict[str, str] = {
     "handlers/scrape.py": "兜底 + 导入记录: 兜底入口与 local_nfo 快照的存取",
     "handlers/sources_backfill.py": "导入记录: 补存量的 local_nfo 快照",
     "aggregate/engine.py": "兜底: 取值链最后才轮到它, 系列 / 片长 / 抓取线索都不取它",
+    "db/repos/costars.py": "被排除: 「库里出演 >=2 部」只数网上来源的名单, 旧 NFO 并进来的不算",
+    "organize/duplicates.py": "被排除: 查重内容比对只用网上资料与 Amane 自己写的 NFO, 旧 NFO 不参与",
     "aggregate/rating.py": "兜底: 评分只有它时才采用, 有别的来源不参与",
     "crawlers/sites/local_nfo.py": "导入记录: 爬虫自己的站名",
     "enums.py": "展示: 站名枚举",

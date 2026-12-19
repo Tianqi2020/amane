@@ -56,3 +56,17 @@ async def test_transient_errors_are_still_retried_once() -> None:
         assert await translator.translate(_TEXT, T, F) is None
     assert len(calls) == 2
     assert [(f.kind, f.status_code) for f in rec.failures] == [(K.HTTP_ERROR, 502)]
+
+
+def test_endpoint_category_tells_a_misconfigured_path_from_a_missing_model() -> None:
+    """404 记成「模型不存在」时日志带地址类别 (只有类别, 不含主机名 / 端口): 区分模型名不对与地址路径配错."""
+    from amane.llm.failures import endpoint_category
+
+    assert endpoint_category("http://localhost:11434/v1") == "loopback:v1"
+    assert endpoint_category("http://127.0.0.1:8000") == "loopback:root"
+    assert endpoint_category("http://192.168.1.5:8000/v1/") == "private:v1"
+    assert endpoint_category("https://api.example.com/v1") == "remote:v1"
+    assert endpoint_category("https://api.example.com/openai/api") == "remote:other"
+    assert endpoint_category("http://nas:9000") == "named:root"
+    assert endpoint_category("") == "unset:root"
+    assert endpoint_category(None) == "unset:root"

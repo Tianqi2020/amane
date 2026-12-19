@@ -4,7 +4,10 @@
 
 - 单个字符 (「B」): 站点把页面上的别的角标当成了系列;
 - 与影片的类型标签相同 (「AV Debut」): 那是类别, 不是系列;
-- 整句片名: 与任一来源的片名相同, 或包含了整个片名, 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名).
+- 整句片名: 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名).
+  比对用的片名与标签只取网上来源的, 旧 NFO 的不算 (调用方负责排除).
+
+官方都没给系列、别的来源说法不一时, 按独立站点组 (``site_group``) 多数取; 票数打平就不取 (留空), 由调用方写日志 (``SeriesGate.note``).
 """
 
 from __future__ import annotations
@@ -12,14 +15,17 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from ..utils.language import is_romanized
 from ..utils.name_key import match_key
-from .actor_merge import OFFICIAL_ACTOR_SITES
+from .actor_merge import OFFICIAL_ACTOR_SITES, site_group
 
 __all__ = ["SeriesGate", "build_series_gate", "not_a_series_reason"]
 
 _MIN_CONTAINED = 8
 """系列名包含在片名里时, 至少要有这么多个字、且占片名 ``_MIN_SHARE`` 以上才当作「整句片名」(短系列名常是片名的一部分: 「○○シリーズ」)."""
 _MIN_SHARE = 0.8
+_MIN_TITLE_KEY_FOR_CONTAINS = 3
+"""片名比对键不到这么多个字时, 不做「系列名包含整个片名」的否决 (1~2 字的片名几乎什么系列名里都包含得了)."""
 
 
 def not_a_series_reason(value: str, *, titles: Iterable[str], tags: Iterable[str]) -> str | None:
@@ -34,7 +40,7 @@ def not_a_series_reason(value: str, *, titles: Iterable[str], tags: Iterable[str
         title_key = match_key(title)
         if not title_key:
             continue
-        if key == title_key or title_key in key:
+        if key == title_key or (len(title_key) >= _MIN_TITLE_KEY_FOR_CONTAINS and title_key in key):
             return "是整句片名"
         if len(key) >= _MIN_CONTAINED and key in title_key and len(key) / len(title_key) >= _MIN_SHARE:
             return "是整句片名"
@@ -47,6 +53,8 @@ class SeriesGate:
 
     allowed: set[str] = field(default_factory=set)
     rejected: dict[str, str] = field(default_factory=dict)
+    note: str = ""
+    """(日志用) ``majority`` 非官方各站说法不同、按独立站点组多数取定 / ``tie`` 打平不取; 其余为空."""
 
 
 def build_series_gate(
@@ -67,7 +75,26 @@ def build_series_gate(
         gate.allowed = {k for k, _ in official}
         gate.rejected.update({k: "官方来源有系列名, 只认官方的" for k, _ in shaped if k not in gate.allowed})
         return gate
-    gate.allowed = {k for k, _ in shaped}  # 官方没给: 别的来源补, 它们各执一词时仍按字段链顺序取第一个 (照旧)
+    # 官方没给: 别的来源补. 各站说法不同时按独立站点组多数取, 票数打平就不取 (留空).
+    # 罗马字写法与日文写法是同一个系列的两种写法 (后面按字段语言取日文), 不参与票数
+    voters = [(k, v) for k, v in shaped if not is_romanized(v)]
+    groups: dict[str, set[str]] = {}
+    for key, value in voters:
+        groups.setdefault(match_key(value), set()).add(site_group(key))
+    if len(groups) <= 1:
+        gate.allowed = {k for k, _ in shaped}
+        return gate
+    ranked = sorted((len(g) for g in groups.values()), reverse=True)
+    if ranked[0] == ranked[1]:
+        gate.note = "tie"
+        gate.rejected.update({k: "官方没给系列, 各站说法不同且票数打平, 不取" for k, _ in voters})
+        return gate
+    winner = max(groups, key=lambda k: len(groups[k]))
+    gate.note = "majority"
+    gate.allowed = {k for k, v in voters if match_key(v) == winner}
+    gate.rejected.update(
+        {k: "官方没给系列, 各站说法不同, 按独立站点组多数取" for k, v in voters if match_key(v) != winner}
+    )
     return gate
 
 

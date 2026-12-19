@@ -162,8 +162,9 @@ function RunSummary({ run }: { run: RecomputeRunItem }) {
 export function RecomputePanel() {
   const { t } = useTranslation("lineage");
   const queryClient = useQueryClient();
-  // (fork) 范围 / 状态 / 字段筛选刷新后还在 (本机偏好, 不进地址)
-  const [scope, setScope] = useLocalEnumPref("lineage.recompute.scope", SCOPES, "all");
+  // (fork) 状态 / 字段筛选刷新后还在 (本机偏好, 不进地址). 范围不记住: 需要参数的范围 (规则编号 / 时间 / 影片 id) 的参数不记,
+  // 只记范围的话刷新后范围在、参数空, 对不上; 默认「全部」不需要参数, 刷新回到它.
+  const [scope, setScope] = useState<Scope>("all");
   const [ruleId, setRuleId] = useState("");
   const [idsText, setIdsText] = useState("");
   const [allowModel, setAllowModel] = useState(false);

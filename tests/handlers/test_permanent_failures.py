@@ -54,8 +54,8 @@ async def test_age_gate_failure_is_permanent_never_auto_retried_and_listed_with_
     movie = await repo.upsert_metadata(number="MUDR-039")
     assert movie.id is not None
     outcome = RescueOutcome(site="hmv", status="failed", reason="age_verification", wanted=("plot",))
-    result = await repo.record_rescue_outcomes(movie.id, 1, [outcome], fault_threshold=1, now=_T0)
-    assert result.faulty_sites == ()  # 固定失败不算站点故障
+    result = await repo.record_rescue_outcomes(movie.id, 1, [outcome], fault_threshold=2, now=_T0)
+    assert result.faulty_sites == ()  # 一部片的固定失败只记这部片, 没到故障阈值
     (row,) = await repo.unresolved_rescue_failures("hmv")
     assert row.status == PERMANENT_STATUS and row.reason == "age_verification"
 
@@ -111,3 +111,34 @@ async def test_not_found_without_an_earlier_failure_creates_no_row(repo: Reposit
     missing = RescueOutcome(site="wayback_dmm", status="not_found")
     await repo.record_rescue_outcomes(movie.id, 1, [missing], fault_threshold=99, now=_T0)
     assert await repo.unresolved_rescue_failures() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_many_age_gate_failures_at_once_become_a_site_fault_and_are_revived_after_recovery(
+    repo: Repository,
+) -> None:
+    """固定失败照样计站点健康: 同一时段多部片同时出现、连续失败到阈值 -> 站点故障 (告警); 站点之后有答复 -> 这些行转回暂时失败随补抓重试."""
+    ids = []
+    for i in range(3):
+        movie = await repo.upsert_metadata(number=f"MUDR-10{i}")
+        assert movie.id is not None
+        ids.append(movie.id)
+    gate = RescueOutcome(site="hmv", status="failed", reason="age_verification", wanted=("plot",))
+    results = [
+        await repo.record_rescue_outcomes(movie_id, 1, [gate], fault_threshold=3, now=_T0 + timedelta(minutes=i))
+        for i, movie_id in enumerate(ids)
+    ]
+    assert [r.faulty_sites for r in results] == [(), (), ("hmv",)]
+    rows = await repo.unresolved_rescue_failures("hmv")
+    assert {r.status for r in rows} == {PERMANENT_STATUS}  # 每部片仍是固定失败, 不自动重试
+    assert await schedule_backoff_retries(repo, _hot(), now=_T0 + timedelta(days=3)) == 0
+
+    answered = RescueOutcome(site="hmv", status="accepted", reason=None, wanted=())
+    other = await repo.upsert_metadata(number="MUDR-200")
+    assert other.id is not None
+    recovered = await repo.record_rescue_outcomes(
+        other.id, 2, [answered], fault_threshold=3, now=_T0 + timedelta(hours=2)
+    )
+    assert recovered.recovered_sites == ("hmv",)
+    assert {r.status for r in await repo.unresolved_rescue_failures("hmv")} == {"failed"}  # 修好后能补
+    assert all(r.retries == 0 for r in await repo.unresolved_rescue_failures("hmv"))

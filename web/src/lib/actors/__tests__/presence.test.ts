@@ -45,3 +45,17 @@ describe("演员页「无信息 / 无头像 / 未知性别」三态", () => {
     expect(base({ no_image: "zzz" }).no_image).toBeUndefined();
   });
 });
+
+describe("只看未知性别时不再带默认的性别筛选", () => {
+  it("unknown_gender=only 不发 gender (默认女演员不叠加), 其余照常", () => {
+    const only = actorFilterSearchSchema.parse({
+      unknown_gender: "only",
+    }) as unknown as ActorsBrowseSearch;
+    expect(actorListQueryFromSearch(only).gender).toBeUndefined();
+    expect(actorListQueryFromSearch(only).unknown_gender).toBe("only");
+    const hide = actorFilterSearchSchema.parse({
+      unknown_gender: "hide",
+    }) as unknown as ActorsBrowseSearch;
+    expect(actorListQueryFromSearch(hide).gender).toEqual(["female"]);
+  });
+});
