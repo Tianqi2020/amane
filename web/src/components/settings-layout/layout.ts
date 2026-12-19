@@ -216,6 +216,8 @@ export const SETTINGS_LAYOUT = [
           { section: "actor_scraping", advanced: ["gfriends_repo"] },
           // (fork) 原「变性/伪娘类演员标记」页
           { section: "performer_flag" },
+          // (fork) FC2 社区记载的界面选项
+          { section: "community_cast" },
         ],
       },
       {
