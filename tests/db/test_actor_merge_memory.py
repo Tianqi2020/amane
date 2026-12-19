@@ -1,0 +1,118 @@
+"""(fork) 演员名字解析的两处补充: 署名括号里的别的写法帮共用别名定人; 合并过的写法在同一部片里仍归给合并成的演员."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlmodel import col, select
+
+from amane.db.models import Actor, ActorAlias, FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, MetadataActor
+from amane.db.repo_types import FacetGroupDraft, MergeRecord, MetadataFacetChange
+from amane.db.repos.actor_merge_memory import merged_names_of
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+async def _actor(repo: Repository, name: str, aliases: Sequence[str] = ()) -> int:
+    async with repo._write_session() as session:
+        actor = Actor(name=name)
+        session.add(actor)
+        await session.flush()
+        assert actor.id is not None
+        session.add_all(ActorAlias(actor_id=actor.id, name=alias) for alias in aliases)
+        await session.commit()
+        return actor.id
+
+
+async def _actor_names(repo: Repository) -> set[str]:
+    async with repo._session() as session:
+        return set((await session.exec(select(col(Actor.name)))).all())
+
+
+async def _film(repo: Repository, number: str) -> tuple[list[str], list[str]]:
+    """(名单, 关联行的演员展示名)."""
+    async with repo._session() as session:
+        meta = (await session.exec(select(Metadata).where(col(Metadata.number) == number))).one()
+        linked = await session.exec(
+            select(col(Actor.name))
+            .join(MetadataActor, col(MetadataActor.actor_id) == col(Actor.id))
+            .where(col(MetadataActor.metadata_id) == meta.id)
+            .order_by(col(MetadataActor.position))
+        )
+        return list(meta.actors or []), list(linked.all())
+
+
+@pytest.mark.parametrize(
+    ("credit", "expected"),
+    [
+        pytest.param("くるみ（未来）", "未来", id="括号里是其中一位的展示名"),
+        pytest.param("くるみ（KURUMI-M）", "未来", id="括号里是其中一位的别名"),
+        pytest.param("くるみ（別人）", "くるみ", id="括号写法谁都没有: 不猜, 新建"),
+        pytest.param("くるみ", "くるみ", id="没有括号: 不猜, 新建"),
+        pytest.param("くるみ（河音くるみ、未来）", "くるみ", id="括号写法对上两位: 仍歧义, 新建"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bracket_spellings_settle_a_shared_alias(repo: Repository, credit: str, expected: str) -> None:
+    await _actor(repo, "未来", aliases=["くるみ", "KURUMI-M"])
+    await _actor(repo, "河音くるみ", aliases=["くるみ"])
+    await repo.upsert_metadata("SHKD-310", actors=[credit])
+    actors, linked = await _film(repo, "SHKD-310")
+    assert actors == [expected] and linked == [expected]
+
+
+async def _merge(repo: Repository, names: list[str], canonical: str) -> int:
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR, names=names, suggested_canonical=canonical, reason="r", source=FacetDedupSource.SITE_ID
+    )
+    merged = await repo.merge_facet_group(
+        FacetKind.ACTOR, names, canonical, review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    return merged.review.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merged_spelling_stays_with_the_merge_target_on_rescrape(repo: Repository) -> None:
+    """合并 ERIKA -> モカ 后重刮, 来源仍写 ERIKA (而 ERIKA 也是 水野美香 的别名): 这部片仍挂 モカ, 不再新建 ERIKA;
+    合并没改写过的新片照常解析 (共用别名歧义, 新建); 撤销合并后不再起作用."""
+    await _actor(repo, "ERIKA")
+    await _actor(repo, "モカ")
+    await _actor(repo, "水野美香", aliases=["ERIKA"])
+    await repo.upsert_metadata("SHKD-353", actors=["ERIKA"])
+    review_id = await _merge(repo, ["ERIKA", "モカ"], "モカ")
+    assert "ERIKA" not in await _actor_names(repo)
+
+    await repo.upsert_metadata("SHKD-353", actors=["ERIKA"])  # 重刮: 来源原写法
+    assert await _film(repo, "SHKD-353") == (["モカ"], ["モカ"])
+    assert "ERIKA" not in await _actor_names(repo)
+
+    await repo.upsert_metadata("NEW-001", actors=["ERIKA"])  # 合并没改写过的片: 别名歧义, 照常新建
+    assert await _film(repo, "NEW-001") == (["ERIKA"], ["ERIKA"])
+
+    await repo.undo_facet_group(review_id)
+    await repo.upsert_metadata("SHKD-353", actors=["ERIKA"])
+    assert await _film(repo, "SHKD-353") == (["ERIKA"], ["ERIKA"])
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        pytest.param(
+            [MetadataFacetChange(metadata_id=1, before=["甲", "丙"], after=["乙", "丙"])],
+            {"甲": "乙"},
+            id="这部片被并掉的写法",
+        ),
+        pytest.param([MetadataFacetChange(metadata_id=2, before=["甲"], after=["乙"])], {}, id="别的片不算"),
+        pytest.param(
+            [MetadataFacetChange(metadata_id=1, before=["丙"], after=["丙"])], {}, id="这部片没有被并掉的写法"
+        ),
+        pytest.param([], {}, id="没有改写记录"),
+    ],
+)
+def test_merged_names_of_reads_only_this_film(changes: list[MetadataFacetChange], expected: dict[str, str]) -> None:
+    record = MergeRecord(canonical="乙", sources=["甲"], changes=changes)
+    assert merged_names_of(record, 1) == expected
