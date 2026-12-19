@@ -11,7 +11,7 @@ def _setup(tmp_path: Path) -> tuple[Path, Path]:
     old_dir = tmp_path / "old"
     old_dir.mkdir()
     (old_dir / "AAA-001-leaked.mp4").write_bytes(b"v")  # 旧文件名带标记
-    (old_dir / "BBB-002.mp4").write_bytes(b"v")  # 旧文件名无标记, 旧 NFO 标破解
+    (old_dir / "BBB-002.mp4").write_bytes(b"v")  # 旧文件名无标记, 旧 NFO 标破解: 旧 NFO 不认, 不回填
     (old_dir / "BBB-002.nfo").write_text("<movie><tag>破解</tag></movie>", encoding="utf-8")
     (old_dir / "CCC-003.mp4").write_bytes(b"v")  # 什么标记都没有
     db = tmp_path / "amane.db"
@@ -47,14 +47,13 @@ def test_dry_run_then_apply_is_idempotent(tmp_path: Path) -> None:
     changes = backfill_mosaic.plan(db, journal)
     assert [(c.media_id, c.mosaic.name, c.source) for c in changes] == [
         (1, "LEAKED", "filename"),
-        (2, "CRACKED", "nfo"),
     ]
 
     before = _marks(db)
     assert backfill_mosaic.main(["--db", str(db), "--journal", str(journal)]) == 0  # 默认 dry-run
     assert _marks(db) == before
 
-    assert backfill_mosaic.apply(db, changes) == 2
-    assert _marks(db) == {1: "LEAKED", 2: "CRACKED", 3: None, 4: "UNCENSORED", 5: None}
+    assert backfill_mosaic.apply(db, changes) == 1
+    assert _marks(db) == {1: "LEAKED", 2: None, 3: None, 4: "UNCENSORED", 5: None}
     assert backfill_mosaic.plan(db, journal) == []  # 再跑没有可改的
     assert backfill_mosaic.apply(db, changes) == 0

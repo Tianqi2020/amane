@@ -12,7 +12,7 @@ from amane.config.manager import UnmaskConfig
 from amane.crawlers.models import MediaMetadata
 from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
-from amane.llm.adjudicator import Adjudication, Choice, IdentityQuestion, IdentityRuling, Ruling, SameFilm
+from amane.llm.adjudicator import Choice, Ruling
 from amane.parsing import ContentType
 
 if TYPE_CHECKING:
@@ -55,20 +55,10 @@ class _Factory:
 class _Adjudicator:
     def __init__(self) -> None:
         self.calls: list[list[MetadataField]] = []
-        self.identity_calls: list[list[MetadataField]] = []
 
     async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
         self.calls.append([c.field for c in conflicts])
         return {c.field: Ruling(choice=Choice.NFO, confidence=0.95, reason="译文") for c in conflicts}
-
-    async def adjudicate_identity(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> Adjudication:
-        self.identity_calls.append([c.field for c in conflicts])
-        rulings = {c.field: Ruling(choice=Choice.NFO, confidence=0.95, reason="译文") for c in conflicts}
-        return Adjudication(
-            rulings=rulings, identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.95, reason="x")
-        )
 
 
 def _handler(

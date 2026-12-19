@@ -17,9 +17,7 @@ from amane.handlers.models import ScrapePayload
 from amane.llm.adjudicator import (
     PROMPT_VERSION,
     Choice,
-    IdentityQuestion,
     LLMAdjudicator,
-    SameFilm,
     call_signature,
 )
 from amane.llm.claude_cli import answer_model
@@ -31,7 +29,6 @@ CONFLICTS: list[FieldComparison] = [
     compare_field(F.TITLE, "中文标题", "日本語タイトル"),
     compare_field(F.TAGS, ["巨乳"], ["巨乳", "单体作品"]),
 ]
-QUESTION = IdentityQuestion(file_duration_minutes=100, comparisons=[compare_field(F.ACTORS, ["甲"], ["乙"])])
 SIG = CallSignature(model="claude_cli/opus")
 
 
@@ -193,22 +190,6 @@ async def test_unusable_answers_are_not_kept(store: RulingStore, tmp_path: Path,
 
     assert scripted.calls >= 1
     assert not (tmp_path / "llm_rulings.db").exists() or _rows(tmp_path / "llm_rulings.db") == []
-
-
-@pytest.mark.asyncio
-async def test_identity_request_is_kept_and_reused(store: RulingStore, tmp_path: Path) -> None:
-    identity = {"same_film": "no", "confidence": 0.9, "reason": "演员不同"}
-    scripted = _Scripted(_answer(identity=identity))
-    adjudicator = _adjudicator(scripted, store)
-
-    first = await adjudicator.adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
-    second = await adjudicator.adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
-
-    assert scripted.calls == 1
-    assert first.identity.same_film is SameFilm.NO and second.identity.same_film is SameFilm.NO
-    [row] = _rows(tmp_path / "llm_rulings.db")
-    assert row["kind"] == "identity"
-    assert json.loads(row["fields"]) == ["title", "tags", "identity"]
 
 
 @pytest.mark.asyncio

@@ -20,10 +20,10 @@ from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..crawlers.sites.local_nfo import _parse_xml, _read_limited, parse_nfo
 from ..db.models import MediaFile
 from ..library import outputs
-from ..media.nfo_backup import NfoLookup, locate_beside_video
-from ..media.nfo_marks import _has_other_video, _locate_nfo
+from ..media.nfo_backup import NfoLookup
+from ..media.nfo_marks import _locate_nfo
 from ..parsing import ContentType, parse_file_info
-from ..parsing.nfo_files import NFO_SUFFIX, is_nfo_backup, mirror_source_name, nfo_backup_path
+from ..parsing.nfo_files import is_nfo_backup, mirror_source_name
 from ..sources.safeopen import DatabaseUnavailable
 from ..utils.path import existing_disk_path
 
@@ -95,20 +95,6 @@ def _nfo_marks_of(path: Path) -> tuple[DuplicateVersion | None, bool]:
     return max(found, key=_PRIORITY.__getitem__, default=None), special
 
 
-def _nfo_candidates(video: Path, trailer_pattern: str | None) -> list[Path]:
-    """视频旁的 NFO 与备份 (口径同 ``nfo_marks._locate_nfo``): amane 重写 NFO 前把旧的备份为 ``.nfo.bak``, 版本可能只在备份里."""
-    paths: list[Path] = []
-    nfo = _locate_nfo(video, None, trailer_pattern)
-    if not isinstance(nfo, NfoLookup):
-        paths.append(nfo)
-    backup = locate_beside_video(video, nfo_backup_path(video.with_suffix(NFO_SUFFIX)), is_nfo_backup)
-    if isinstance(backup, Path) and (
-        backup == nfo_backup_path(video.with_suffix(NFO_SUFFIX)) or not _has_other_video(video, trailer_pattern)
-    ):
-        paths.append(backup)
-    return paths
-
-
 def is_amane_nfo(path: Path) -> bool:
     """``path`` 这份 NFO 是不是 Amane 自己写出来的: 带 ``movie.nfo`` 副本标记, 或成果清单里该路径当前就是同哈希的 Amane 写入.
 
@@ -156,7 +142,7 @@ def nfo_version(video: Path, trailer_pattern: str | None = None) -> DuplicateVer
 
 
 class NfoSummary(BaseModel, frozen=True):
-    """一个文件旁 NFO 的摘要, 缺项为空 (只读展示用, 不参与重复判定)."""
+    """一个文件旁 Amane 自己写的 NFO 的摘要, 缺项为空 (只读展示用, 不参与重复判定)."""
 
     title: str | None = None
     year: int | None = None
@@ -168,17 +154,6 @@ class NfoSummary(BaseModel, frozen=True):
 
 
 _YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
-
-
-def nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSummary | None:
-    """视频旁第一份能解析的 ``.nfo.bak`` 或 NFO (备份优先) 的摘要; 没有 NFO、读不到或解析失败为 None, 任何失败都不抛.
-
-    这是**旧 NFO** 的摘要 (刮削选片线索用), 查重不再用它, 见 ``own_nfo_summary``. 读 NFO 是磁盘 I/O, 调用方应在线程里跑.
-    """
-    try:
-        return _summary_of(media, list(reversed(_nfo_candidates(Path(media.path), trailer_pattern))))
-    except OSError:
-        return None
 
 
 def own_nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSummary | None:

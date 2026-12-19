@@ -16,7 +16,6 @@ from amane.organize.duplicates import (
     are_duplicates,
     file_version,
     is_amane_nfo,
-    nfo_summary,
     nfo_version,
     own_nfo_summary,
 )
@@ -51,8 +50,6 @@ def test_old_nfo_and_backup_are_not_read(tmp_path: Path, store: OutputsStore) ->
     assert own_nfo_summary(MediaFile(id=1, path=str(video), library_id=1, metadata_id=1)) is None
     media = MediaFile(id=1, path=str(video), library_id=1, metadata_id=1)
     assert file_version(media, ContentType.CENSORED) == FileVersion(DuplicateVersion.NORMAL, VersionSource.NONE)
-    # 旧 NFO 的摘要 (刮削选片线索用) 不受影响
-    assert nfo_summary(media) is not None
 
 
 def test_mirror_marked_movie_nfo_counts_as_amane_written(tmp_path: Path, store: OutputsStore) -> None:
