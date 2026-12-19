@@ -941,3 +941,42 @@ async def test_batch_hold_keeps_guarded_groups_out_of_batch_suggestions(client: 
     assert pending == {"甲社": None, "乙社": "variant"}
     done = (await client.post("facet-dedup-reviews/batch-confirm", json={})).json()
     assert len(done["merged"]) == 1  # 带护栏标记的不会被一键确认带走
+
+
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [
+        pytest.param(
+            {"names": ["みゆき", "加藤みゆ紀"], "canonical": "加藤みゆ紀", "reason": "javbus 署全名"},
+            200,
+            id="合并并留记录",
+        ),
+        pytest.param({"names": ["みゆき", "不存在"], "canonical": "みゆき", "reason": "r"}, 409, id="现存不足两个"),
+        pytest.param({"names": ["みゆき", "加藤みゆ紀"], "canonical": "加藤みゆ紀", "reason": ""}, 422, id="没写依据"),
+        pytest.param({"names": ["みゆき"], "canonical": "みゆき", "reason": "r"}, 422, id="只有一个写法"),
+        pytest.param({"names": [" みゆき ", "みゆき"], "canonical": "みゆき", "reason": "r"}, 422, id="去重后只剩一个"),
+    ],
+)
+async def test_manual_merge_records_a_review(
+    client: AsyncClient, repo: Repository, stop_worker: None, payload: dict[str, Any], status: int
+) -> None:
+    """(fork) 没有待审项时人工确认的合并: 走同一条合并路径, 留 source=manual / merged 的记录 (依据在 reason), 可撤销; 重刮仍挂合并成的演员."""
+    await repo.upsert_metadata("SGA-083", actors=["みゆき"])
+    async with repo._write_session() as session:
+        session.add(Actor(name="加藤みゆ紀"))
+        await session.commit()
+
+    resp = await client.post("facet-dedup-reviews/manual-merge", json={"kind": "actor", **payload})
+
+    assert resp.status_code == status, resp.text
+    if status != 200:
+        return
+    review = resp.json()["review"]
+    assert (review["source"], review["status"], review["decided_canonical"]) == ("manual", "merged", "加藤みゆ紀")
+    assert review["reason"] == "javbus 署全名"
+    await repo.upsert_metadata("SGA-083", actors=["みゆき"])  # 重刮: 片商仍只写名
+    async with repo._session() as session:
+        meta = (await session.exec(select(Metadata).where(Metadata.number == "SGA-083"))).one()
+    assert meta.actors == ["加藤みゆ紀"]
+    undone = await client.post(f"facet-dedup-reviews/{review['id']}/undo", params={"sync_nfo": "false"})
+    assert undone.status_code == 200, undone.text

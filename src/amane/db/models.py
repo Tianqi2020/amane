@@ -1781,7 +1781,7 @@ class FacetDedupSource(StrEnum):
     SOUGOUWIKI = "sougouwiki"
     """演员刮削 / 存量核对时, sougouwiki 页面标题里同一人的其它艺名与最新艺名."""
     MANUAL = "manual"
-    """用户的手动操作留下的记录 (目前只有改演员展示名)."""
+    """用户的手动操作留下的记录: 改演员展示名 (``renamed``); (fork) 人工确认、没有待审项的合并 (``merged``, ``POST /facet-dedup-reviews/manual-merge``)."""
     UNMASK = "unmask"
     """打码写法 (●○ 等) 与库里完整写法通配一致 (``facet_dedup.mask_candidates``)."""
     SITE_ID = "site_id"

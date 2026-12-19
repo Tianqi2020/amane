@@ -33,7 +33,7 @@ from ..crawlers.work_number import canonical_number
 from ..enums import ActorGender, MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..rescue_permanent import permanent_failure_reason
-from .actor_merge import ExtraCostar, gender_key, site_group
+from .actor_merge import ActorEntity, ExtraCostar, gender_key, person_keys, site_group
 from .identity import (
     DATE_AGREE_DAYS,
     RUNTIME_TOLERANCE_MINUTES,
@@ -840,11 +840,16 @@ class ActorConsensus:
     single: bool = False
 
 
-def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorConsensus:
+def consensus_actors(
+    lists: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity] | None = None,  # (fork)
+) -> ActorConsensus:
     """通过身份核对的兜底来源里给了非男优名单的 (``lists``, 按请求顺序) 合成采用的名单.
 
-    n=1: 采用该名单 (标单一来源). n>=2: 只采用至少两个来源都有的名字 (按 ``gender_key`` 比; 顺序按第一个出现它的来源,
-    也就是先按第一个来源的顺序, 再接只在后面几个来源里共同出现的); 没有任何共同名字 → 一个都不采用, 标互相矛盾.
+    n=1: 采用该名单 (标单一来源). n>=2: 只采用至少两个来源都有的人 (顺序按第一个出现他的来源, 也就是先按第一个来源的顺序,
+    再接只在后面几个来源里共同出现的; 采用的写法取第一个给出他的来源); 没有任何共同的人 → 一个都不采用, 标互相矛盾.
+    (fork) 「同一个人」按 ``actor_merge.person_keys`` 比: 写法 (``gender_key``、括号别名) 或演员库里唯一命中的同一实体
+    (``identity``, 名字 -> 实体; 同名多人没有 id, 不算); 不给 ``identity`` 时只比写法.
     """
     given = [(key, non_male_actors(actors)) for key, actors in lists]
     given = [(key, actors) for key, actors in given if actors]
@@ -854,13 +859,19 @@ def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorC
     if len(given) == 1:
         key, actors = given[0]
         return ActorConsensus([(a, (key,)) for a in actors], sources, single=True)
-    seen: dict[str, tuple[FilmActor, list[str]]] = {}
+    keys_of = person_keys(identity or {})
+    seen: list[tuple[FilmActor, list[str], set[str]]] = []
     for key, actors in given:
         for item in actors:
-            entry = seen.setdefault(gender_key(item.name), (item, []))
+            item_keys = keys_of(item.name)
+            entry = next((e for e in seen if e[2] & item_keys), None)
+            if entry is None:
+                seen.append((item, [key], set(item_keys)))
+                continue
+            entry[2].update(item_keys)
             if key not in entry[1]:
                 entry[1].append(key)
-    adopted = [(item, tuple(keys)) for item, keys in seen.values() if len(keys) >= 2]
+    adopted = [(item, tuple(keys)) for item, keys, _ in seen if len(keys) >= 2]
     return ActorConsensus(adopted, sources, contradict=not adopted)
 
 
