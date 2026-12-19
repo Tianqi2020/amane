@@ -281,7 +281,8 @@ class FacetDedupRejudger(RowRejudger):
                 {"evidence": evidence, "contradictions": hard},
             )
         second_summary = ""
-        if evidence < need:
+        backed = updater.profile_backs(meta)  # (fork) 页面有资料 / 头像、不是占位: 不再要求独立作品数 (#9)
+        if evidence < need and not backed:
             second = check.second
             if not second.ok:
                 if second.contradictions:
@@ -300,7 +301,7 @@ class FacetDedupRejudger(RowRejudger):
             second_summary = second.summary()
         elif note := check.note:
             second_summary = note
-        single_note = updater.single_source_note(evidence)
+        single_note = updater.single_source_note(evidence, profile=backed)
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         current = (meta.current_name or "").strip()
         renames_to_current = (

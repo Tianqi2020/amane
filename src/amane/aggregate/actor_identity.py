@@ -49,6 +49,7 @@ from .actor_identity_rules import (
     DEFAULT_FEMALE_ONLY_SITES,
     IdentityRules,
     SourceVerdict,
+    has_real_profile,
     is_anonymous_name,
     judge_unsettled_source,
     profile_field_count,
@@ -125,10 +126,10 @@ BIRTHDAY_TIER_NAMES: tuple[str, ...] = ("official", "high", "low")
 
 
 def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
-    """站点的档次序号 (0 官方、1 高可信、2 低可信); 不在表里按高可信."""
+    """站点的档次序号 (0 官方、1 高可信、2 低可信); 不在表里按低可信 (其余聚合站, 用户 12-19)."""
     table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers  # 仅供 ``apply_year_only_rule`` 取档次排序
-    name = table.get(site, table.get(source_group(site), "high"))
-    return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 1
+    name = table.get(site, table.get(source_group(site), "low"))
+    return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 2
 
 
 TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
@@ -1107,11 +1108,17 @@ def resolve_site_results(
         if any(key in _identity_keys(other) for s, other in anchored.items() if source_group(s) != group):
             continue
         a = res.assessments[site]
-        if _alias_supported(site, meta, display_keys, known):
-            named = "展示名只出现在页面别名里"
-        else:
-            named = "页面名字里没有展示名"
-        verdict, why = _unsettled_verdict(site, meta, a, anchored, rules)
+        named_linked = _alias_supported(site, meta, display_keys, known)
+        named = "展示名只出现在页面别名里" if named_linked else "页面名字里没有展示名"
+        # (fork) 「唯一的信息来源」看所有还在的页面 (几个没锚定的页面互相报同一个错人时, 谁也不是唯一来源)
+        verdict, why = _unsettled_verdict(
+            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked
+        )
+        if (
+            verdict is SourceVerdict.USE
+        ):  # (fork) 单一来源、不是占位、没有冲突: 留在计票里, 依据记在身份记录 (用户 12-18 #9)
+            res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
+            continue
         if verdict is SourceVerdict.NOT_SAME:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = why
@@ -1151,9 +1158,15 @@ def _unsettled_verdict(
     a: Assessment,
     anchored: Mapping[str, ActorMetadata],
     rules: IdentityRules,
+    *,
+    others_with_profile: Mapping[str, ActorMetadata] | None = None,
+    name_linked: bool = True,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
     others = [s for s, other in anchored.items() if s != site and profile_field_count(other) > 0]
+    rivals = [
+        s for s in (others_with_profile or {}) if s != site and s not in anchored
+    ]  # 别的没锚定的页面: 互相报同一个人不算佐证
     return judge_unsettled_source(
         listed=a.listed,
         common=a.common,
@@ -1161,6 +1174,9 @@ def _unsettled_verdict(
         sole_info_source=not others,
         placeholder_entry=not meta.name or is_anonymous_name(meta.name, rules) or is_placeholder(meta.name),
         rules=rules,
+        has_profile=has_real_profile(meta),
+        name_linked=name_linked,
+        exclusive=not rivals,
     )
 
 

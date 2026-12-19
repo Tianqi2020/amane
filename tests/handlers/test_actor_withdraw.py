@@ -158,7 +158,7 @@ async def _seed(repo: Repository) -> int:
 def _hot(*, withdraw: bool) -> HotSettings:
     return HotSettings(
         actor_scraping=ActorScrapingConfig(
-            profile_sites=[SiteName.MINNANO],
+            profile_sites=[SiteName.MINNANO, SiteName.WIKIPEDIA],
             image_sites=[SiteName.GFRIENDS],
             download_images=False,
             withdraw_untrusted=withdraw,
@@ -174,6 +174,9 @@ async def test_scrape_withdraws_held_site_data_and_can_revert(repo: Repository, 
     factory = _FakeFactory(
         {
             "minnano": _FakeActorCrawler({"アンナ": _WRONG}),
+            "wikipedia": _FakeActorCrawler(
+                {"アンナ": _WRONG}
+            ),  # 两个没锚定的页面互相报同一个人不算佐证 (用户 12-18 #9 只放行唯一来源)
             "gfriends": _FakeActorCrawler({"アンナ": ActorMetadata(name="アンナ")}),
         }
     )
@@ -219,6 +222,9 @@ async def test_user_trusted_site_is_not_withdrawn_and_trusting_restores(repo: Re
     factory = _FakeFactory(
         {
             "minnano": _FakeActorCrawler({"アンナ": _WRONG}),
+            "wikipedia": _FakeActorCrawler(
+                {"アンナ": _WRONG}
+            ),  # 两个没锚定的页面互相报同一个人不算佐证 (用户 12-18 #9 只放行唯一来源)
             "gfriends": _FakeActorCrawler({"アンナ": ActorMetadata(name="アンナ")}),
         }
     )
@@ -260,6 +266,9 @@ async def test_withdrawing_overview_clears_its_translation(repo: Repository) -> 
     factory = _FakeFactory(
         {
             "minnano": _FakeActorCrawler({"アンナ": _WRONG}),
+            "wikipedia": _FakeActorCrawler(
+                {"アンナ": _WRONG}
+            ),  # 两个没锚定的页面互相报同一个人不算佐证 (用户 12-18 #9 只放行唯一来源)
             "gfriends": _FakeActorCrawler({"アンナ": ActorMetadata(name="アンナ")}),
         }
     )

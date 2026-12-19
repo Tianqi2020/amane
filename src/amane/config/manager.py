@@ -2817,15 +2817,18 @@ class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
     min_confidence: float = Field(
-        default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
+        default=0.8,
+        ge=0,
+        le=1,
+        description="大模型给出的把握程度达到此值的重名组列进审核页的「建议批量确认」(一键确认整批, 不再直接合并); 低于它的逐条看",
     )
     batch_confirm_threshold: float = Field(  # (fork)
-        default=0.9,
+        default=0.8,
         ge=0,
         le=1,
         description=(
             "冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
-            "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看"
+            "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看. 实际取它与「自动合并所需把握」(min_confidence) 里较小的一个, 两道门槛之间不留空档"
         ),
     )
     auto_merge: bool = Field(
@@ -2844,7 +2847,7 @@ class FacetDedupConfig(SettingsModel):
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
-        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认只有标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        description="(已停用: 大模型分出的重名组一律进审核页, 把握高的列进「建议批量确认」; 规则判定的 (比对键相同、只差装饰符号、读音注释) 照旧直接合并)",
     )
     llm_auto_merge_kinds_seen: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
@@ -3073,8 +3076,7 @@ _LEGACY_SEEN_PROFILE_SITES: list[str] = [
 ]
 """本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
 
-DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
-    # 官方 (片商 / 事务所自己的资料): 目前没有演员资料站属于这一档, 预留给以后接入的事务所站点.
+LEGACY_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     "minnano": "high",
     "av_league": "high",
     "javdb": "high",
@@ -3088,7 +3090,41 @@ DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     "sougouwiki": "low",
     "theporndb": "low",
 }
-"""各演员资料站的生日可信度默认表 (``actor_scraping.birthday_source_tiers`` 可改); 不在表里的站按高可信算. 生日先比档次, 同档内按独立来源组多数表决."""
+"""12-19 之前的默认档次表 (官方档是空的): 设置里存着的恰好是它就当没改过, 换成新的默认表."""
+
+DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
+    # 官方 (用户 12-19 定: 片商官网、DMM 女优页含 DMM 女优编号接口、事务所官网). 目前没有演员资料来源爬虫产出这些站的结果, 先把键写全:
+    # 接入后 (DMM 女优页 / 片商官网 / 事务所站) 直接按官方档计票, 只差年份时以官方为准.
+    "dmm": "official",
+    "wayback_dmm": "official",
+    "r18dev": "official",
+    "official": "official",
+    "wayback_official": "official",
+    "mgstage": "official",
+    "prestige": "official",
+    "deeps": "official",
+    "gloryquest": "official",
+    "nagae": "official",
+    "waap": "official",
+    "mousouzoku": "official",
+    "aurora": "official",
+    "sod_select": "official",
+    # 高可信: AV-LEAGUE、minnano-av、Wikidata、javstash
+    "av_league": "high",
+    "minnano": "high",
+    "wikidata": "high",
+    "javstash": "high",
+    # 其余聚合站低可信
+    "javdb": "low",
+    "stashdb": "low",
+    "avbase": "low",
+    "javdatabase": "low",
+    "wikipedia": "low",
+    "avwiki_perfect": "low",
+    "sougouwiki": "low",
+    "theporndb": "low",
+}
+"""各演员资料站的生日可信度默认表 (``actor_scraping.birthday_source_tiers`` 可改); 不在表里的站按低可信算 (其余聚合站). 生日先比档次, 同档内按独立来源组多数表决."""
 
 
 class ActorScrapingConfig(SettingsModel):
@@ -3109,10 +3145,19 @@ class ActorScrapingConfig(SettingsModel):
         default_factory=lambda: dict(DEFAULT_BIRTHDAY_TIERS),
         description=(
             "演员生日来源的可信度档次 (official 官方=片商 / 事务所, high 高可信, low 低可信): 先比档次, 同档内按独立来源组多数表决; "
-            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按高可信. 单一来源与别的取值差一年以上仍转人工审"
+            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按低可信. 官方档 (片商官网 / DMM 女优页 / 事务所官网) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+
+    @field_validator("birthday_source_tiers", mode="after")
+    @classmethod
+    def _refresh_legacy_birthday_tiers(
+        cls, value: dict[str, Literal["official", "high", "low"]]
+    ) -> dict[str, Literal["official", "high", "low"]]:
+        """存着的恰好是 12-19 之前的默认表 (官方档为空、javdb 算高可信) 就当没改过: 换成新的默认表 (用户 12-19 定的分档)."""
+        return dict(DEFAULT_BIRTHDAY_TIERS) if value == LEGACY_BIRTHDAY_TIERS else value
+
     height_review_gap_cm: int = Field(
         default=10,
         ge=1,
@@ -3160,10 +3205,10 @@ class ActorScrapingConfig(SettingsModel):
         description="匿名占位名的正则 (如「N・Yさん」「Aさん」: 首字母加敬称): 命中的不是可识别的名字, 不刮资料、不参与合并",
     )
     identity_official_extra_min_groups: int = Field(
-        default=3,
+        default=2,
         ge=1,
         le=10,
-        description="影片演员名单里, 官方来源 (DMM 等) 的出演者栏没有、而库里有的演员: 至少被这么多个非官方的独立来源组列出才保留",
+        description="影片演员名单里, 官方来源 (DMM 等) 的出演者栏没有、而库里有的演员: 至少被这么多个非官方的独立来源组列出才保留 (默认 2, 与不看官方名单时的口径一致: 官方常只列主演, 没列不算反证)",
     )
     birthday_placeholder_cross_check: bool = Field(
         default=True,

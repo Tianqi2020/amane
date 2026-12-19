@@ -124,7 +124,7 @@ def test_alias_from_unvouched_page_is_only_listed_for_review(tmp_path: Path) -> 
     db = tmp_path / "amane.db"
     copy_schema(db)
     with sqlite3.connect(db) as con:
-        _add_actor(con, 8, "庚", raw={"sougouwiki": {"name": "辛", "aliases": ["壬"]}})
+        _add_actor(con, 8, "庚", raw={"sougouwiki": {"name": "辛", "aliases": ["壬"], "birthday": "1990-01-01"}})
         _add_alias(con, 8, "壬")
         con.commit()
     out = tmp_path / "out"

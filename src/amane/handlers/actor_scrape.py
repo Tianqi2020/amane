@@ -73,7 +73,7 @@ from ..db.actor_person import (
 from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, FacetDedupSource, FacetKind, TaskType
 from ..db.repo_types import FacetGroupDraft
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
-from ..db.repos.actor_field_reviews import AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
+from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..db.repos.facet_helpers import gender_source_label
 from ..enums import ActorField, ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
@@ -1054,14 +1054,20 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for vote in resolution.votes.values()
             if vote.alt_years and not vote.conflict
         )
-        drafts.extend(  # (fork) 表决有胜者但少数来源差得太多
+        drafts.extend(  # (fork) 表决有胜者 (同档按独立来源多数) 但少数来源差得太多: 多数已定, 落败值记成已结案 (有依据, 可在审核页改判), 不进待审 (用户 12-19)
             ActorFieldReviewDraft(
                 field=vote.field,
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
-                kept_value=_scalar_of(getattr(actor, vote.field, None)),
-                reason=f"少数来源与表决结果差距过大 (生日差一年以上 / 身高差 {self._config.actor_scraping.height_review_gap_cm} 厘米以上), 已按多数取值, 请核对"
+                kept_value=_scalar_of(vote.winner),
+                reason=f"同档来源按独立来源多数取值: 采用 {vote.winner} ({vote.winner_site}); 落败的值 "
+                + "、".join(
+                    f"{v} ({'/'.join(str(s) for s in sites)})"
+                    for v, sites in vote.candidates.items()
+                    if v != vote.winner
+                )
                 + (f"; 另一个年份: {_alt_years_text(vote)}" if vote.alt_years else ""),
+                resolution=AUTO_MAJORITY,
             )
             for vote in minority_conflicts(
                 resolution,
