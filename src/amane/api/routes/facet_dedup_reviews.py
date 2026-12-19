@@ -8,7 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, SortOrder
-from ...db.repo_types import BATCH_HOLD_KEY
+from ...db.repo_types import BATCH_HOLD_KEY, FacetGroupDraft
 from ...db.repos.facet_dedup_reviews import FILM_LIST_LIMIT
 from ...db.review_sort import FacetDedupSortField
 from ...handlers.nfo_field_sync import reverse_sync_payloads
@@ -23,6 +23,7 @@ from ..models.facet_dedup_reviews import (
     FacetDedupBatchConfirmRequest,
     FacetDedupBatchConfirmResponse,
     FacetDedupBatchSuggestions,
+    FacetDedupManualMergeRequest,
     FacetDedupMergeRequest,
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
@@ -317,6 +318,43 @@ async def merge_facet_dedup_review(
     await follow_tag_translations(repo, review.kind, merged.change, review_id=review_id, mark_manual=False)
     task_ids = await submit_change_sync(repo, config, review.kind, merged.change, reorganize=req.reorganize)
     logger.info("facet dedup merged", review_id=review_id, kind=review.kind, canonical=canonical, sync_tasks=task_ids)
+    return FacetDedupActionResponse(review=_item(merged.review), sync_task_ids=task_ids)
+
+
+@router.post("/manual-merge")
+async def manual_merge_facets(
+    req: FacetDedupManualMergeRequest, repo: RepoDep, config: ConfigDep
+) -> FacetDedupActionResponse:
+    """(fork) 人工确认的一组写法直接合并, 留一条 ``source=manual`` 的已合并记录 (依据在 ``reason``, 可撤销).
+
+    与按待审项合并走同一条路径 (演员一律存档); 记录里的逐片改写也让之后重刮时这些片仍归合并成的演员
+    (``db/repos/actor_merge_memory.py``). 组里现存的实体不足两个时 409.
+    """
+    names = list(dict.fromkeys(n.strip() for n in req.names if n.strip()))
+    canonical = req.canonical.strip()
+    if len(names) < 2 or not canonical:
+        raise HTTPException(status_code=422, detail="至少要两个写法, 标准名不能为空")
+    draft = FacetGroupDraft(
+        kind=req.kind,
+        names=names,
+        suggested_canonical=canonical,
+        reason=req.reason.strip(),
+        source=FacetDedupSource.MANUAL,
+    )
+    _BRIEF_CACHES.pop(repo, None)
+    merged = await repo.merge_facet_group(
+        req.kind,
+        names,
+        canonical,
+        review=(draft, FacetDedupStatus.MERGED),
+        archive_actors=req.kind == FacetKind.ACTOR,
+    )
+    _BRIEF_CACHES.pop(repo, None)
+    if merged is None:
+        raise HTTPException(status_code=409, detail="这一组里现存的实体不足两个, 无法合并")
+    await follow_tag_translations(repo, req.kind, merged.change, review_id=merged.review.id, mark_manual=False)
+    task_ids = await submit_change_sync(repo, config, req.kind, merged.change, reorganize=req.reorganize)
+    logger.info("facet manual merged", kind=req.kind, canonical=canonical, names=names, sync_tasks=task_ids)
     return FacetDedupActionResponse(review=_item(merged.review), sync_task_ids=task_ids)
 
 
