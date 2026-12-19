@@ -49,7 +49,7 @@ class RescueFailure(SQLModel, table=True):
     resolved_by: str = ""
     """``answered`` (之后取到了结果) / ``not_found`` (站里查无此片) / ``backfill_superseded`` ... 空 = 未解决."""
     source: str = "scrape"
-    """``scrape`` (刮削时记的) / ``backfill`` (迁移时从历史任务结果回填的)."""
+    """``scrape`` (刮削时记的) / ``backfill`` (迁移时从历史任务结果回填的) / ``revived`` (站点恢复时从固定失败复活的)."""
 
 
 class RescueSiteHealth(SQLModel, table=True):
