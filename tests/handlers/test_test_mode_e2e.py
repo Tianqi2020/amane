@@ -232,8 +232,10 @@ async def test_undo_round_trip_moves_restores_db_path_matching_disk(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_organize_keeps_nfo_version_for_duplicate_check(world: _World, test_mode_journal: ChangeJournal) -> None:
-    """旧 NFO 标「流出」、文件名没有标记: 整理改名后旧 NFO 留在原目录, 查重仍按流出版判."""
+async def test_organize_ignores_old_nfo_version_for_duplicate_check(
+    world: _World, test_mode_journal: ChangeJournal
+) -> None:
+    """旧 NFO 标「流出」、文件名没有标记: 旧 NFO 不是可信来源 (用户 2026-12-19 定), 整理前不把它的版本记进文件, 查重按普通版判."""
     from amane.organize.duplicates import DuplicateVersion, file_version
 
     await world.build()
@@ -247,7 +249,8 @@ async def test_organize_keeps_nfo_version_for_duplicate_check(world: _World, tes
     assert media is not None and media.path == str(world.dest_dir / "MIDV-123.mp4")
     assert world.src.with_suffix(".nfo").exists()  # 旧 NFO 没动, 新位置旁只有 amane 写的 NFO
     found = file_version(media, None)
-    assert found.version is DuplicateVersion.LEAKED
+    assert found.version is DuplicateVersion.NORMAL
+    assert media.mosaic is None
 
 
 @pytest.mark.asyncio(loop_scope="function")

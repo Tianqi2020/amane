@@ -1,5 +1,13 @@
-"""重复影片的判定规则: 同一条目下, 版本相同、或版本不同但内容明显不同 (NFO 与文件时长比对) 的两个文件互为重复. 规则只在这一处."""
+"""重复影片的判定规则: 同一条目下, 版本相同、或版本不同但内容明显不同 (实测文件时长比对) 的两个文件互为重复. 规则只在这一处.
 
+数据来源 (用户 2026-12-19 定, 旧 NFO 不是可信来源):
+
+* 版本标记与「特典版」标签只读 **Amane 自己写的 NFO** (成果清单里这份内容是 Amane 写入的, 或带 ``movie.nfo`` 副本标记, 判断同
+  ``crawlers/sites/local_nfo.py::is_own_output``); 刮削之前就有的旧 NFO、``.nfo.bak`` 备份一律不读.
+* 内容比对只用实测片长: 两个文件绑在同一个条目上, 库里网上刮到的资料对两边是同一份, 分不出差别; 演员 / 年份 / 片商不再取文件旁 NFO 的.
+"""
+
+import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -8,14 +16,15 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from ..aggregate.reconcile import IDENTITY_MIN_CONFLICTING_ITEMS, norm_text
 from ..aggregate.special_edition import SPECIAL_EDITION_TAG
 from ..crawlers.sites.local_nfo import _parse_xml, _read_limited, parse_nfo
 from ..db.models import MediaFile
+from ..library import outputs
 from ..media.nfo_backup import NfoLookup, locate_beside_video
 from ..media.nfo_marks import _has_other_video, _locate_nfo
 from ..parsing import ContentType, parse_file_info
-from ..parsing.nfo_files import NFO_SUFFIX, is_nfo_backup, nfo_backup_path
+from ..parsing.nfo_files import NFO_SUFFIX, is_nfo_backup, mirror_source_name, nfo_backup_path
+from ..sources.safeopen import DatabaseUnavailable
 from ..utils.path import existing_disk_path
 
 
@@ -29,7 +38,7 @@ class DuplicateVersion(StrEnum):
 
 
 class VersionSource(StrEnum):
-    """版本是从哪里判出来的, 按优先级: NFO、文件自己的标记、条目类型; 都没有就是普通版."""
+    """版本是从哪里判出来的, 按优先级: Amane 写的 NFO、文件自己的标记、条目类型; 都没有就是普通版."""
 
     NFO = "nfo"
     FILENAME = "filename"
@@ -42,7 +51,7 @@ class FileVersion:
     version: DuplicateVersion
     source: VersionSource
     special_edition: bool = False
-    """NFO 带「特典版」标签: 内容与同号普通版不同 (多出的特典影像). 只看 NFO, 不影响 ``version`` (流出 / 破解 / 无码的优先级与水印照旧)."""
+    """Amane 写的 NFO 带「特典版」标签: 内容与同号普通版不同 (多出的特典影像). 只看 Amane 写的 NFO, 不影响 ``version`` (流出 / 破解 / 无码的优先级与水印照旧)."""
 
 
 def _same_physical_file(left: Path, right: Path) -> bool:
@@ -100,10 +109,41 @@ def _nfo_candidates(video: Path, trailer_pattern: str | None) -> list[Path]:
     return paths
 
 
-def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[DuplicateVersion | None, bool]:
-    """视频旁 NFO 与 ``.nfo.bak`` 里标出的 (版本, 是否特典版): 版本取 流出 > 破解 > 无码, 没有命中为 None; 任何读取 / 解析失败都不抛."""
+def is_amane_nfo(path: Path) -> bool:
+    """``path`` 这份 NFO 是不是 Amane 自己写出来的: 带 ``movie.nfo`` 副本标记, 或成果清单里该路径当前就是同哈希的 Amane 写入.
+
+    ``.nfo.bak`` 备份一定是整理前的用户原件, 不算; 读不到、成果清单打不开都按「不是」算 (宁可不用, 也不拿旧 NFO 当依据).
+    读文件是磁盘 I/O, 调用方应在线程里跑.
+    """
+    if is_nfo_backup(path):
+        return False
     try:
-        marks = [_nfo_marks_of(path) for path in _nfo_candidates(video, trailer_pattern)]
+        content = path.read_bytes()
+    except OSError:
+        return False
+    if mirror_source_name(content) is not None:
+        return True
+    try:
+        return outputs.is_recorded_file(path, hashlib.sha256(content).hexdigest())
+    except DatabaseUnavailable:
+        return False
+
+
+def _amane_nfo_candidates(video: Path, trailer_pattern: str | None) -> list[Path]:
+    """视频旁 Amane 自己写的 NFO (定位口径同 ``nfo_marks._locate_nfo``); 旧 NFO 与 ``.nfo.bak`` 不在其中."""
+    nfo = _locate_nfo(video, None, trailer_pattern)
+    if isinstance(nfo, NfoLookup) or not is_amane_nfo(nfo):
+        return []
+    return [nfo]
+
+
+def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[DuplicateVersion | None, bool]:
+    """视频旁 **Amane 写的** NFO 里标出的 (版本, 是否特典版): 版本取 流出 > 破解 > 无码, 没有命中为 None; 任何读取 / 解析失败都不抛.
+
+    旧 NFO 和 ``.nfo.bak`` 不读 (刮削之前生成的 NFO 不是可信来源).
+    """
+    try:
+        marks = [_nfo_marks_of(path) for path in _amane_nfo_candidates(video, trailer_pattern)]
     except OSError:
         return None, False
     found = [v for v, _ in marks if v is not None]
@@ -111,12 +151,12 @@ def nfo_marks(video: Path, trailer_pattern: str | None = None) -> tuple[Duplicat
 
 
 def nfo_version(video: Path, trailer_pattern: str | None = None) -> DuplicateVersion | None:
-    """视频旁 NFO 与 ``.nfo.bak`` 里标出的版本 (流出 > 破解 > 无码); 没有命中为 None, 任何读取 / 解析失败都不抛."""
+    """视频旁 Amane 写的 NFO 里标出的版本 (流出 > 破解 > 无码); 没有命中为 None, 任何读取 / 解析失败都不抛."""
     return nfo_marks(video, trailer_pattern)[0]
 
 
 class NfoSummary(BaseModel, frozen=True):
-    """一个文件旁 NFO 的摘要, 缺项为空."""
+    """一个文件旁 NFO 的摘要, 缺项为空 (只读展示用, 不参与重复判定)."""
 
     title: str | None = None
     year: int | None = None
@@ -133,11 +173,28 @@ _YEAR_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
 def nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSummary | None:
     """视频旁第一份能解析的 ``.nfo.bak`` 或 NFO (备份优先) 的摘要; 没有 NFO、读不到或解析失败为 None, 任何失败都不抛.
 
-    读 NFO 是磁盘 I/O, 调用方应在线程里跑.
+    这是**旧 NFO** 的摘要 (刮削选片线索用), 查重不再用它, 见 ``own_nfo_summary``. 读 NFO 是磁盘 I/O, 调用方应在线程里跑.
     """
     try:
-        # 备份 (.nfo.bak) 是整理前的旧 NFO, 反映文件本身是哪部片; amane 重写的 NFO 是网上数据, 放后面.
-        for path in reversed(_nfo_candidates(Path(media.path), trailer_pattern)):
+        return _summary_of(media, list(reversed(_nfo_candidates(Path(media.path), trailer_pattern))))
+    except OSError:
+        return None
+
+
+def own_nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSummary | None:
+    """视频旁 Amane 自己写的 NFO 的摘要 (重复审核页展示、分别录入取年份); 没有、读不到或解析失败为 None, 任何失败都不抛.
+
+    旧 NFO 与 ``.nfo.bak`` 不读. 读 NFO 是磁盘 I/O, 调用方应在线程里跑.
+    """
+    try:
+        return _summary_of(media, _amane_nfo_candidates(Path(media.path), trailer_pattern))
+    except OSError:
+        return None
+
+
+def _summary_of(media: MediaFile, candidates: list[Path]) -> NfoSummary | None:
+    try:
+        for path in candidates:
             read = _read_limited(path)
             parsed = parse_nfo(read[0], media.number or "") if read is not None else None
             if parsed is None:
@@ -157,12 +214,9 @@ def nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSumm
 
 
 class ContentDifference(StrEnum):
-    """两个文件内容上不符的项."""
+    """两个文件内容上不符的项 (只剩实测时长: 演员 / 年份 / 片商取自文件旁 NFO, 不再比)."""
 
-    ACTORS = "actors"
-    YEAR = "year"
     DURATION = "duration"
-    STUDIO = "studio"
 
 
 DURATION_GAP_MINUTES = 10
@@ -176,45 +230,25 @@ class ContentComparison:
 
     @property
     def looks_different(self) -> bool:
-        """演员无交集, 或年份 / 时长 / 片商至少 ``IDENTITY_MIN_CONFLICTING_ITEMS`` 项不符. 标题只展示, 不参与判定."""
-        if ContentDifference.ACTORS in self.differences:
-            return True
-        return len([d for d in self.differences if d is not ContentDifference.ACTORS]) >= IDENTITY_MIN_CONFLICTING_ITEMS
+        """实测时长差得太多: 多半是同番号的两部片 (时长是同号多部判断的依据, 本地 NFO 不能否定它)."""
+        return ContentDifference.DURATION in self.differences
 
 
-def _norm_names(values: list[str | None]) -> set[str]:
-    return {n for value in values if value and (n := norm_text(value))}
+def compare_content(left_duration: float | None = None, right_duration: float | None = None) -> ContentComparison:
+    """两个文件的内容是否相符, 只看实测文件时长 (秒): 两边都已知才比, 缺一边不判.
 
-
-def compare_content(
-    left: NfoSummary | None,
-    right: NfoSummary | None,
-    left_duration: float | None = None,
-    right_duration: float | None = None,
-) -> ContentComparison:
-    """两个文件的内容是否相符. 比对口径同 ``aggregate/reconcile.py::assess_difference`` (规范化与项数门槛复用它的).
-
-    NFO 摘要为 None 或缺项的那一项不比; 时长取文件实际时长 (秒), 两边都已知才比.
+    两个文件绑在同一个条目上, 库里网上刮到的资料对两边是同一份, 比不出差别; 文件旁旧 NFO 的演员 / 年份 / 片商不是可信来源, 不比.
     """
     found: list[ContentDifference] = []
-    if left is not None and right is not None:
-        if (a := _norm_names(list(left.actors))) and (b := _norm_names(list(right.actors))) and not a & b:
-            found.append(ContentDifference.ACTORS)
-        if left.year is not None and right.year is not None and left.year != right.year:
-            found.append(ContentDifference.YEAR)
     if left_duration is not None and right_duration is not None:
         gap = abs(left_duration - right_duration) / 60
         if gap > DURATION_GAP_MINUTES and gap > max(left_duration, right_duration) / 60 * DURATION_GAP_RATIO:
             found.append(ContentDifference.DURATION)
-    if left is not None and right is not None:
-        a, b = _norm_names([left.studio, left.publisher]), _norm_names([right.studio, right.publisher])
-        if a and b and not a & b:
-            found.append(ContentDifference.STUDIO)
     return ContentComparison(tuple(found))
 
 
 def file_version(media: MediaFile, content_type: ContentType | None, trailer_pattern: str | None = None) -> FileVersion:
-    """文件的版本, 取第一个命中的: NFO、文件自己的标记 (文件名 / 目录名, 与水印同源)、条目类型 (无码); 都没有为普通版.
+    """文件的版本, 取第一个命中的: Amane 写的 NFO、文件自己的标记 (文件名 / 目录名, 与水印同源)、条目类型 (无码); 都没有为普通版.
 
     读 NFO 是磁盘 I/O, 调用方应在线程里跑.
     """
@@ -240,7 +274,7 @@ def _different_editions(
     *,
     both_whole_or_same_part: bool,
 ) -> bool:
-    """两份文件是不同的内容版次: 一边 NFO 带「特典版」标签, 且带标签的那份比另一份长出 ``max(3 分, 3%)`` (较短的一份算 3%).
+    """两份文件是不同的内容版次: 一边 (Amane 写的) NFO 带「特典版」标签, 且带标签的那份比另一份长出 ``max(3 分, 3%)`` (较短的一份算 3%).
 
     NFO 没有标签不说明什么 (别的工具写的 NFO 可能本来就是特典版的内容), 所以用文件自己的事实: 特典版比同号普通版多出特典影像.
     只在两份都不分段 (或分段号相同) 时比时长: 整片对 CD1 的时长差来自分段, 不是版次, 照原规则算重复.
@@ -270,10 +304,10 @@ def are_duplicates(
 
     - 绑定同一个条目. ``unbound_by_number`` 为真时 (扫描阶段的提醒, 文件多半还没刮削): 两边都已绑定仍须同一条目,
       任一边还没绑定则按 ``number`` 相同 (忽略大小写) 算.
-    - 一边的 NFO 带「特典版」标签、另一边没有, 两份都不分段 (或分段号相同), 且带标签的那份比另一份长出 ``max(3 分, 3%)``:
+    - 一边 Amane 写的 NFO 带「特典版」标签、另一边没有, 两份都不分段 (或分段号相同), 且带标签的那份比另一份长出 ``max(3 分, 3%)``:
       是不同的内容版次, 不算重复. 时长缺失、差在窗口内、带标签的更短、整片对分段时判断不了, 照下面的规则走.
-    - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本); 版本不同时, 内容明显不同
-      (``compare_content(...).looks_different``) 也算, 交给人工二次确认.
+    - 版本相同 (``file_version``: 普通 / 无码 / 破解 / 流出各算一个版本, 版本标记只读 Amane 写的 NFO); 版本不同时, 实测时长差得很多
+      (``compare_content(...).looks_different``) 也算, 交给人工二次确认. 旧 NFO 与 ``.nfo.bak`` 不参与.
     - 分段相容: 分集相等, 或任一侧不分段 (整片与分段算重复, CD1 与 CD2 不算).
     - 同一物理文件 (硬链接 / 符号链接) 不算重复.
 
@@ -301,10 +335,4 @@ def are_duplicates(
         return False
     if left_version.version is right_version.version:
         return True
-    comparison = compare_content(
-        nfo_summary(left, patterns.get(left.library_id)),
-        nfo_summary(right, patterns.get(right.library_id)),
-        left.duration,
-        right.duration,
-    )
-    return comparison.looks_different
+    return compare_content(left.duration, right.duration).looks_different

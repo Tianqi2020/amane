@@ -9,6 +9,9 @@ import pytest
 from amane.api.routes import duplicate_reviews as duplicate_reviews_route
 from amane.db.models import DuplicateResolution, DuplicateReviewStatus, TaskType
 from amane.handlers.models import CacheKind, ScrapePayload
+from amane.organize import duplicates as duplicates_module
+from amane.organize.duplicates import is_amane_nfo as real_is_amane_nfo
+from amane.parsing.nfo_files import is_nfo_backup
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -17,6 +20,12 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 NUMBER = "AIAV-001"
+
+
+@pytest.fixture(autouse=True)
+def amane_nfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """视频旁的 (非备份) NFO 当成 Amane 写的: 本文件用例读 NFO 的版本 / 摘要 / 年份; 旧 NFO 不读的行为在 ``test_old_nfo_is_ignored`` 里单测."""
+    monkeypatch.setattr(duplicates_module, "is_amane_nfo", lambda path: not is_nfo_backup(path))
 
 
 class Seed:
@@ -99,7 +108,7 @@ async def test_list_has_both_files(client: AsyncClient, repo: Repository, tmp_pa
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_list_shows_nfo_version(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
-    """版本取自 NFO, 并标明来源; 两份同为流出版时仍重复, 处理不报 409."""
+    """版本取自 Amane 写的 NFO, 并标明来源; 两份同为流出版时仍重复, 处理不报 409."""
     seed = await _seed(repo, tmp_path)
     for video in (seed.new, seed.old):
         video.with_suffix(".nfo").write_text("<movie><genre>流出</genre></movie>", encoding="utf-8")
@@ -364,7 +373,7 @@ async def test_resolve_rejects_invalid(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_list_compares_content(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
-    """NFO 摘要随文件给出; 不符的项与「内容明显不同」按两边比对."""
+    """Amane 写的 NFO 的摘要随文件给出 (只展示); 不符的项只看实测时长, 「内容明显不同」按两边时长比对."""
     seed = await _seed(repo, tmp_path)
     item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
     assert (item["file"]["nfo"], item["other"]["nfo"]) == (None, None)
@@ -389,7 +398,29 @@ async def test_list_compares_content(client: AsyncClient, repo: Repository, tmp_
         "runtime": None,
     }
     assert item["other"]["nfo"]["year"] == 2019
-    assert (item["differences"], item["looks_different"]) == (["year", "studio"], True)
+    # NFO 里年份 / 片商不同不算内容不同
+    assert (item["differences"], item["looks_different"]) == ([], False)
+    await repo.update_media_file(seed.new_id, duration=7200.0)
+    await repo.update_media_file(seed.old_id, duration=3000.0)
+    item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
+    assert (item["differences"], item["looks_different"]) == (["duration"], True)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_old_nfo_is_ignored(
+    client: AsyncClient, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧 NFO (成果清单里没有的) 与 .nfo.bak 不读: 版本、摘要都不取, 分别录入也不用它的年份."""
+    monkeypatch.setattr(duplicates_module, "is_amane_nfo", real_is_amane_nfo)
+    seed = await _seed(repo, tmp_path)
+    seed.new.with_suffix(".nfo").write_text(
+        "<movie><genre>流出</genre><premiered>2009-01-01</premiered></movie>", encoding="utf-8"
+    )
+    (seed.new.parent / f"{NUMBER} a.nfo.bak").write_text("<movie><genre>破解</genre></movie>", encoding="utf-8")
+    item = (await client.get("duplicate-reviews", params={"status": "pending"})).json()["items"][0]
+    assert (item["file"]["version"], item["file"]["version_source"], item["file"]["nfo"]) == ("normal", "none", None)
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 409  # 年份只能手填: 旧 NFO 的 2009 不用
 
 
 def _year_nfo(video: Path, year: int) -> None:

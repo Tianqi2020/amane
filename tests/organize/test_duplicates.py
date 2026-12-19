@@ -1,4 +1,8 @@
-"""重复影片的版本规则: 同条目 + 版本相同 (NFO > 文件标记 > 条目类型) + 分段相容 + 不是同一物理文件."""
+"""重复影片的版本规则: 同条目 + 版本相同 (Amane 写的 NFO > 文件标记 > 条目类型) + 分段相容 + 不是同一物理文件.
+
+版本标记只读 Amane 自己写的 NFO (用户 2026-12-19 定): 本文件的多数用例用 ``amane_nfo`` 夹具把视频旁的 NFO 当成 Amane 写的;
+旧 NFO 与 ``.nfo.bak`` 不读的行为单独在文末用例里测, 不用夹具.
+"""
 
 import os
 from pathlib import Path
@@ -6,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from amane.db.models import MediaFile
+from amane.organize import duplicates as duplicates_module
 from amane.organize.duplicates import (
     ContentDifference,
     DuplicateVersion,
@@ -19,6 +24,15 @@ from amane.organize.duplicates import (
     nfo_version,
 )
 from amane.parsing import ContentType, Mosaic
+from amane.parsing.nfo_files import is_nfo_backup
+
+pytestmark = pytest.mark.usefixtures("amane_nfo")
+
+
+@pytest.fixture
+def amane_nfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """视频旁的 (非备份) NFO 都当成 Amane 写的; 判断「是不是 Amane 写的」本身在文末单独测."""
+    monkeypatch.setattr(duplicates_module, "is_amane_nfo", lambda path: not is_nfo_backup(path))
 
 
 def _mf(
@@ -141,19 +155,6 @@ def test_nfo_version_table(tmp_path: Path, body: str, expected: DuplicateVersion
     video = _video(tmp_path)
     _write_nfo(video.with_suffix(".nfo"), body)
     assert nfo_version(video) is expected
-
-
-def test_nfo_backup_counts(tmp_path: Path) -> None:
-    """amane 重写 NFO 时旧 NFO 备份为 .nfo.bak, 新 NFO 不带版本; 两者任一命中, 不同时取优先级高的."""
-    video = _video(tmp_path)
-    _write_nfo(video.with_suffix(".nfo"), "")
-    _write_nfo(tmp_path / "ABC-123.nfo.bak", "<tag>无码</tag>")
-    assert nfo_version(video) is DuplicateVersion.UNCENSORED
-    _write_nfo(video.with_suffix(".nfo"), "<tag>流出</tag>")
-    assert nfo_version(video) is DuplicateVersion.LEAKED
-    other = _video(tmp_path, "XYZ-001.mp4")
-    _write_nfo(tmp_path / "XYZ-001.nfo.bak", "<tag>破解</tag>")
-    assert nfo_version(other) is DuplicateVersion.CRACKED
 
 
 def test_nfo_locating(tmp_path: Path) -> None:
@@ -294,82 +295,51 @@ def _mf_at(path: Path) -> MediaFile:
     return MediaFile(id=1, path=str(path), library_id=1, metadata_id=1)
 
 
-A = ContentDifference.ACTORS
-Y = ContentDifference.YEAR
 D = ContentDifference.DURATION
-S = ContentDifference.STUDIO
 
 
 @pytest.mark.parametrize(
-    ("left", "right", "left_seconds", "right_seconds", "differences", "looks_different"),
+    ("left_seconds", "right_seconds", "differences"),
     [
-        # 演员: 无交集即明显不同; 有交集、任一侧为空不算; 全半角与大小写不计.
-        (_summary(actors=["甲"]), _summary(actors=["乙"]), None, None, (A,), True),
-        (_summary(actors=["甲", "乙"]), _summary(actors=["乙", "丙"]), None, None, (), False),
-        (_summary(actors=["甲"]), _summary(), None, None, (), False),
-        (_summary(actors=["Ａbc"]), _summary(actors=["ABC"]), None, None, (), False),
-        # 年份: 单项不足以明显不同.
-        (_summary(year=2020), _summary(year=2021), None, None, (Y,), False),
-        (_summary(year=2020), _summary(year=2020), None, None, (), False),
-        (_summary(year=2020), _summary(), None, None, (), False),
         # 时长: 超过 10 分钟且超过较长一方的 15%.
-        (None, None, 7200, 5400, (D,), False),
-        (None, None, 7200, 6700, (), False),  # 差 8 分多, 不到 10 分钟
-        (None, None, 8000, 7300, (), False),  # 差 11 分多, 但不到较长一方的 15% (20 分钟)
-        (None, None, 7200, None, (), False),
-        # 片商: 片商与发行商取并集, 无交集才算.
-        (_summary(studio="S1"), _summary(studio="S2"), None, None, (S,), False),
-        (_summary(studio="S1"), _summary(publisher="s1"), None, None, (), False),
-        (_summary(studio="S1", publisher="P"), _summary(studio="S2", publisher="P"), None, None, (), False),
-        (_summary(studio="S1"), _summary(), None, None, (), False),
-        # 两项以上 (年份 / 时长 / 片商) 才明显不同.
-        (_summary(year=2020, studio="S1"), _summary(year=2021, studio="S2"), None, None, (Y, S), True),
-        (_summary(year=2020), _summary(year=2021), 7200, 5400, (Y, D), True),
-        # 演员无交集与其它项同在时, 差异全列出.
-        (_summary(actors=["甲"], year=2020), _summary(actors=["乙"], year=2021), None, None, (A, Y), True),
-        # 读不到 NFO: 只比时长.
-        (None, _summary(actors=["乙"]), 7200, 5400, (D,), False),
-        (None, None, None, None, (), False),
+        (7200, 5400, (D,)),
+        (7200, 6700, ()),  # 差 8 分多, 不到 10 分钟
+        (8000, 7300, ()),  # 差 11 分多, 但不到较长一方的 15% (20 分钟)
+        (7200, None, ()),  # 缺一边不判
+        (None, None, ()),
     ],
 )
-def test_compare_content_rules(
-    left: NfoSummary | None,
-    right: NfoSummary | None,
-    left_seconds: float | None,
-    right_seconds: float | None,
-    differences: tuple[ContentDifference, ...],
-    looks_different: bool,
+def test_compare_content_uses_measured_duration_only(
+    left_seconds: float | None, right_seconds: float | None, differences: tuple[ContentDifference, ...]
 ) -> None:
-    result = compare_content(left, right, left_seconds, right_seconds)
+    result = compare_content(left_seconds, right_seconds)
     assert result.differences == differences
-    assert result.looks_different is looks_different
-    mirrored = compare_content(right, left, right_seconds, left_seconds)
-    assert set(mirrored.differences) == set(differences)
+    assert result.looks_different is bool(differences)
+    assert compare_content(right_seconds, left_seconds).differences == differences
 
 
-def test_different_version_but_different_content_is_duplicate(tmp_path: Path) -> None:
+def test_different_version_but_very_different_duration_is_duplicate(tmp_path: Path) -> None:
+    """版本不同但实测时长差很多: 内容明显不同, 照旧交给人工确认 (算重复); 演员 / 年份 / 片商不再比."""
     left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
     a, b = _mf_at(left), _mf_at(right)
     b.id = 2
+    # NFO 里演员完全不同也不算内容不同 (NFO 内容不参与比对)
     _full_nfo(left.with_suffix(".nfo"), actors=("甲",))
     _write_nfo(right.with_suffix(".nfo"), "<actor><name>乙</name></actor><tag>流出</tag>")
+    assert not are_duplicates(a, b, ContentType.CENSORED)
+    assert not are_duplicates(b, a, ContentType.CENSORED)
+    # 时长差得很多: 内容不同, 算重复 (人工确认)
+    a.duration, b.duration = 7200, 3000
     assert are_duplicates(a, b, ContentType.CENSORED)
     assert are_duplicates(b, a, ContentType.CENSORED)
-    # 内容相同 (演员有交集) 版本不同: 不算.
-    _write_nfo(right.with_suffix(".nfo"), "<actor><name>甲</name></actor><tag>流出</tag>")
+    # 时长差在窗口内: 不算
+    b.duration = 6900
     assert not are_duplicates(a, b, ContentType.CENSORED)
-    # 无 NFO 只有时长: 一项不足.
-    right.with_suffix(".nfo").unlink()
-    left.with_suffix(".nfo").unlink()
-    b.mosaic, a.duration, b.duration = Mosaic.LEAKED, 7200, 3000
-    assert not are_duplicates(a, b, ContentType.CENSORED)
-    # 同一物理文件、分段不相容时, 内容再不同也不算.
-    _write_nfo(left.with_suffix(".nfo"), "<actor><name>甲</name></actor>")
-    _write_nfo(right.with_suffix(".nfo"), "<actor><name>乙</name></actor>")
-    assert are_duplicates(a, b, ContentType.CENSORED)
+    # 分段不相容时, 内容再不同也不算.
     cd1, cd2 = _video(tmp_path, "ABC-123-CD1.mp4"), _video(tmp_path, "ABC-123-CD2.mp4")
     c, d = _mf_at(cd1), _mf_at(cd2)
     d.id, d.mosaic = 3, Mosaic.LEAKED
+    c.duration, d.duration = 7200, 3000
     assert not are_duplicates(c, d, ContentType.CENSORED)
 
 

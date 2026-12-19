@@ -26,7 +26,7 @@ from ...handlers.duplicates import find_duplicates, trash_media_file
 from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
-from ...organize.duplicates import NfoSummary, compare_content, file_version, nfo_summary
+from ...organize.duplicates import NfoSummary, compare_content, file_version, own_nfo_summary
 from ...parsing import ContentType, parse_file_info
 from ...utils.path import existing_disk_path
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -86,14 +86,12 @@ def _item(
 ) -> DuplicateReviewItem:
     assert review.id is not None
     nfos = [
-        nfo_summary(m, libraries[m.library_id].trailer_pattern if m.library_id in libraries else None) if m else None
+        own_nfo_summary(m, libraries[m.library_id].trailer_pattern if m.library_id in libraries else None)
+        if m
+        else None
         for m in (media, other)
     ]
-    comparison = (
-        compare_content(nfos[0], nfos[1], media.duration, other.duration)
-        if media is not None and other is not None
-        else None
-    )
+    comparison = compare_content(media.duration, other.duration) if media is not None and other is not None else None
     return DuplicateReviewItem(
         id=review.id,
         metadata_id=review.metadata_id,
@@ -170,11 +168,11 @@ async def _source_changed(
 
 
 async def _split_year(repo: RepoDep, media: MediaFile, year: int | None) -> int | None:
-    """分别录入用的年份: 请求给的 ``year`` 优先, 其次被拦下文件旧 NFO 的年份; 都没有返回 None, 不猜."""
+    """分别录入用的年份: 请求给的 ``year`` 优先, 其次被拦下文件旁 Amane 写的 NFO 的年份 (旧 NFO 不读); 都没有返回 None, 不猜."""
     if year is not None:
         return year
     library = await repo.get_library(media.library_id)
-    summary = await asyncio.to_thread(nfo_summary, media, library.trailer_pattern if library is not None else None)
+    summary = await asyncio.to_thread(own_nfo_summary, media, library.trailer_pattern if library is not None else None)
     return summary.year if summary is not None else None
 
 
@@ -451,7 +449,7 @@ async def resolve_duplicate_review(
 
     ``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入
     它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理; ``different_films`` 认定两个文件是同号的两部片:
-    被拦下的文件重新绑定同号的另一个条目 (没有就新建; 年份取请求的 ``year``, 没给取它旁边旧 NFO 的年份, 都没有返回 409), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
+    被拦下的文件重新绑定同号的另一个条目 (没有就新建; 年份取请求的 ``year``, 没给取它旁边 Amane 写的 NFO 的年份, 都没有返回 409), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
     视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,
     其父目录因此变空则一并删除.
     入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.

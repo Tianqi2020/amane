@@ -173,7 +173,7 @@ export function DuplicateReviews() {
     action: "replace" | "keep_old" | "different_films",
   ) {
     if (action === "different_films") {
-      // 年份可留空 (被拦下的文件旁的旧 NFO 有年份时用它); 都没有时后端返回 409 要求补上.
+      // 年份可留空 (被拦下的文件旁 Amane 写的 NFO 有年份时用它); 都没有时后端返回 409 要求补上.
       const typed = { value: item.file?.nfo?.year != null ? String(item.file.nfo.year) : "" };
       const ok = await confirm({
         message: (
@@ -404,17 +404,14 @@ function FileCard({ item, side }: { item: DuplicateReviewItem; side: FileSide })
             <Field
               label={t("duplicates.field.year")}
               value={info.nfo?.year != null ? String(info.nfo.year) : DASH}
-              mismatch={differs("year")}
             />
             <Field
               label={t("duplicates.field.actors")}
               value={info.nfo?.actors?.join(", ") || DASH}
-              mismatch={differs("actors")}
             />
             <Field
               label={t("duplicates.field.studio")}
               value={[info.nfo?.studio, info.nfo?.publisher].filter(Boolean).join(" / ") || DASH}
-              mismatch={differs("studio")}
             />
           </Stack>
         )}
