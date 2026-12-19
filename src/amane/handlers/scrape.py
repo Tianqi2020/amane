@@ -98,9 +98,11 @@ from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
+    RULE_REASON_PREFIX,
     FacetDedupSource,
     FacetKind,
     IdentityResolution,
+    IdentityReviewStatus,
     Metadata,
     NfoFieldReview,
     NfoReviewStatus,
@@ -184,7 +186,7 @@ from .file_witness import (
 )
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
-from .identity import source_identity_finding, update_identity
+from .identity import merge_site_findings, site_part_of, source_identity_finding, update_identity
 from .legacy_nfo import (
     NFO_SOURCE,
     ImportOutcome,
@@ -1371,7 +1373,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (fork) 按部分重刮: 范围外字段的值没动, 它们的旧判定行也原样留着 (只重译时不改别的字段的旧 NFO 判定).
         out_of_scope_reviews: set[MetadataField] = (
             set(scope.keep_fields) & set(RECONCILE_FIELDS) if scope.active else set()
-        ) | (set(adopt_kept) & set(RECONCILE_FIELDS))
+        )
+        # 离线采用时要模型的 / 离线不联网的字段值保持库里现值, 但旧 NFO 判定行的结案与字段值无关 (旧 NFO 不再参与判断), 照样结案 (否则离线重算
+        # 反复数到它们、采用也不收敛); 只有聚合规则转人工的行 (``规则:`` 开头, 值没重算时它的依据也没重算) 随字段保留.
+        if adopt_kept:
+            kept_here = set(adopt_kept) & set(RECONCILE_FIELDS)
+            rows_here = [r.review for r in (await self._repo.list_nfo_reviews(metadata_id=meta.id, limit=1000))[0]]
+            out_of_scope_reviews |= {
+                r.field for r in rows_here if r.field in kept_here and r.reason.startswith(RULE_REASON_PREFIX)
+            }
         if legacy is not None:
             # (fork, 2026-12-19) 旧 NFO 不再产生字段判定行: 以前留下的旧行 (冲突待审 / 大模型 / 规则定值) 在这里按新规则结案 (清掉, 取值已按网上重算);
             # 用户亲手定过的 (MANUAL) 与用户锁着的字段、范围外的字段原样保留. 聚合规则转人工的行 (发售日单一来源等) 由下面重新同步.
@@ -1837,7 +1847,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     fd,
                 )
                 finding = source_identity_finding(current_undecided(), seconds)
-            await update_identity(self._repo, bound.id, meta.id, site_finding=finding, unverified_sites=())
+            # 这次没有查询任何站: 这个文件原有的站级待审原样保留, 只追加同号未定的结论 (不换掉它们).
+            pending = await self._repo.get_identity_review_by_media(bound.id)
+            kept = (
+                site_part_of(pending)
+                if pending is not None and pending.status is IdentityReviewStatus.PENDING
+                else None
+            )
+            await update_identity(
+                self._repo,
+                bound.id,
+                meta.id,
+                site_finding=merge_site_findings(kept, finding),
+                unverified_sites={str(row["site"]) for row in kept.differences if "site" in row} if kept else (),
+            )
         return TaskResult(success=False, error=message)
 
     async def _fallback_local_nfo(

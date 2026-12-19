@@ -109,7 +109,7 @@ class TestManualUserView:
         assert set(judgement.excluded) == {"dmm", "r18dev"}
         assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.USER
         assert judgement.witness.strength is WitnessStrength.USER
-        assert judgement.excluded["dmm"].basis == "file_witness"
+        assert judgement.excluded["dmm"].basis == "user_witness"  # 用户本人的判断, 不是旧 NFO 时期的 file_witness
 
     def test_manual_title_matching_the_sites_opposes_nobody(self) -> None:
         """用户只把标题手改成了 LUNATICS 的: 与 dmm 组一致, 不排除它们 (也没有旧 NFO 的演员 / 片长去排除)."""

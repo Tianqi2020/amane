@@ -1,5 +1,6 @@
 """身份待审: 旧 NFO 导入没能确认视频就是刮到的这部片时, 整理前搁置该文件, 直到人工确认."""
 
+import dataclasses
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -193,6 +194,23 @@ def site_part_of(review: IdentityReview, only_sites: Collection[str] | None = No
         file_duration=review.file_duration,
         difference_reasons=reasons,
         differences=rows,
+    )
+
+
+def merge_site_findings(old: IdentityFinding | None, new: IdentityFinding | None) -> IdentityFinding | None:
+    """原有的站级待审与这次追加的结论合成一份 (差异行与理由取并集, 说明依次写出); 任何一方为空就是另一方."""
+    if old is None or new is None:
+        return new if old is None else old
+    rows = [dict(r) for r in old.differences]
+    seen = {(r.get("site"), r.get("field")) for r in rows}
+    rows.extend(dict(r) for r in new.differences if (r.get("site"), r.get("field")) not in seen)
+    reasons = list(dict.fromkeys([*old.difference_reasons, *new.difference_reasons]))
+    return dataclasses.replace(
+        new,
+        reason=new.reason if new.reason in old.reason else f"{old.reason}; {new.reason}",
+        difference_reasons=reasons,
+        differences=rows,
+        file_duration=new.file_duration if new.file_duration is not None else old.file_duration,
     )
 
 

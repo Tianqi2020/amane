@@ -731,3 +731,50 @@ async def test_old_nfo_review_rows_show_as_differs_and_adopting_closes_them(
     assert adopted.success is True
     rows = [r.review for r in (await repo.list_nfo_reviews(metadata_id=metadata_id, limit=100))[0]]
     assert [(r.field, r.status) for r in rows] == [(MetadataField.TITLE, NfoReviewStatus.MANUAL)]
+
+
+@pytest.mark.asyncio
+async def test_old_review_on_a_field_blocked_by_the_model_is_still_closed_and_recompute_converges(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """要模型才能算的字段 (离线采用时保持库里现值) 上的旧判定行照样结案: 采用一次后再重算不再标 differs; 聚合规则转人工的行随字段保留."""
+    from amane.db.models import NfoFieldReview, NfoReviewStatus
+    from amane.enums import MetadataField
+    from amane.llm.offline import OfflineGate, offline_gate
+
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    await repo.replace_nfo_reviews(
+        metadata_id,
+        [
+            NfoFieldReview(
+                metadata_id=metadata_id,
+                field=MetadataField.TITLE,
+                status=NfoReviewStatus.PENDING,
+                reason="旧版留下的待审",
+            ),
+            NfoFieldReview(
+                metadata_id=metadata_id,
+                field=MetadataField.RELEASE,
+                status=NfoReviewStatus.PENDING,
+                reason="规则: 发售日单一来源: 取值来自 dmm",
+            ),
+        ],
+    )
+    adopt, _ = _handler(repo, resource_store)
+    gate = OfflineGate(needs_model=["translate:title", "translate:release"])
+    with offline_gate(gate):
+        adopted = await adopt.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+        )
+    assert adopted.success is True
+    rows = {r.review.field: r.review for r in (await repo.list_nfo_reviews(metadata_id=metadata_id, limit=100))[0]}
+    assert MetadataField.TITLE not in rows  # 要模型的字段上的旧判定行也结案了
+    assert rows[MetadataField.RELEASE].reason.startswith("规则:")  # 规则转人工的行随字段保留
+
+    handler, _ = _recompute(repo, resource_store)
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+    )
+    assert outcome.result is not None and outcome.result.legacy_reviews == 0
+    assert outcome.result.differs == 0

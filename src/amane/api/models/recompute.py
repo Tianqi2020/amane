@@ -88,7 +88,7 @@ class RecomputeResultDetail(RecomputeResultItem):
     )
     voided_witness_marks: list[str] = Field(
         default_factory=list,
-        description="旧证人标记已作废的站键: 以前用旧 NFO 当证人判出来的排除 / 搁置 (basis=file_witness), 离线重判时不再算数, 也不再挡住重判结果",
+        description="旧证人标记已作废的站键: 以前用旧 NFO 当证人判出来的排除 / 搁置 (basis=file_witness; 用户手改锁判出的排除 basis=user_witness 不在此列), 离线重判时不再算数, 也不再挡住重判结果",
     )
     source_changes: dict[str, dict[str, str | None]] = Field(
         default_factory=dict,

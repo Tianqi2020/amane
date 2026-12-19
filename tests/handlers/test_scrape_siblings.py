@@ -362,6 +362,11 @@ async def test_ambiguous_scrape_replaces_old_review_with_the_ambiguity_reason(
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.PENDING
     assert "同一个番号有多部不同的片" in review.reason
+    # 原有的站级待审保留 (javdb 的差异行与理由), 同号未定的结论只是追加
+    assert {"site": "javdb", "field": "title"} in review.differences
+    assert any(row.get("site") == "same_number" or "same_number" in str(row) for row in review.differences)
+    assert _SOURCE_CONFLICT in review.difference_reasons
+    assert "网上来源之间认成了不同的片" in review.reason
 
 
 @pytest.mark.asyncio(loop_scope="function")
