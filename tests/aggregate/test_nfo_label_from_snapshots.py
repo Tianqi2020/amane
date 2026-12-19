@@ -7,7 +7,7 @@ from amane.aggregate.reconcile import Verdict, reconcile
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.sites.avbase import AvbaseCrawler
 from amane.enums import MetadataField
-from amane.handlers.legacy_nfo import fill_missing
+from amane.handlers.legacy_nfo import NFO_SOURCE, fill_missing
 
 
 def test_avbase_may_rescue_the_label() -> None:
@@ -29,10 +29,32 @@ def test_label_taken_from_a_passing_snapshot_before_the_old_nfo() -> None:
     assert meta.field_sources[str(MetadataField.PUBLISHER)] == "avbase"
 
 
-def test_label_falls_back_to_the_old_nfo_only_when_no_site_has_it() -> None:
-    nfo = MediaMetadata(number="X-1", publisher="旧NFOのレーベル")
-    comparisons = reconcile(nfo, AggregatedMetadata(number="X-1"), {})
-    assert {c.field: c for c in comparisons}[MetadataField.PUBLISHER].verdict is Verdict.NFO_ONLY
+@pytest.mark.parametrize(
+    ("online", "field", "expected"),
+    [
+        # 网上有这部片、厂牌 / 导演空着: 页面上空着就是没有, 不拿旧 NFO 补
+        (AggregatedMetadata(number="X-1"), MetadataField.PUBLISHER, Verdict.EMPTY),
+        (AggregatedMetadata(number="X-1"), MetadataField.DIRECTORS, Verdict.EMPTY),
+        # 其余字段不受影响
+        (AggregatedMetadata(number="X-1"), MetadataField.PLOT, Verdict.NFO_ONLY),
+        # 网上有值: 以网上为准, 照常比对
+        (AggregatedMetadata(number="X-1", publisher="網上"), MetadataField.PUBLISHER, Verdict.CONFLICT),
+        (AggregatedMetadata(number="X-1", directors=["旧NFO監督"]), MetadataField.DIRECTORS, Verdict.AGREE),
+        # 网上一个来源都没有: 旧 NFO 兜底
+        (None, MetadataField.PUBLISHER, Verdict.NFO_ONLY),
+        (None, MetadataField.DIRECTORS, Verdict.NFO_ONLY),
+    ],
+)
+def test_old_nfo_fills_label_and_director_only_when_no_site_has_the_film(
+    online: AggregatedMetadata | None, field: MetadataField, expected: Verdict
+) -> None:
+    nfo = MediaMetadata(number="X-1", publisher="旧NFOのレーベル", directors=["旧NFO監督"], plot="旧NFOの説明")
+    comparisons = reconcile(nfo, online, {})
+    by_field = {c.field: c for c in comparisons}
+    assert by_field[field].verdict is expected
+    meta = AggregatedMetadata(number="X-1")
+    fill_missing(meta, comparisons)
+    assert (meta.field_sources.get(str(field)) == NFO_SOURCE) is (expected is Verdict.NFO_ONLY)
 
 
 def test_evidence_fill_only_from_allowed_chain_sites() -> None:
