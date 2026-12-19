@@ -10,21 +10,61 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
 from ..utils.name_key import match_key
-from .actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES, site_group
+from .actor_dup import is_short_kana
+from .actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES, ActorEntity, gender_key, site_group
 
 __all__ = [
+    "SHORT_NAME_HELD_WARNING",
     "FilmOfficialView",
     "OfficialCastResult",
     "OfficialName",
     "decide_official_name",
+    "hold_ambiguous_short_names",
     "reconcile_official_cast",
 ]
+
+
+SHORT_NAME_HELD_WARNING = "short_name_held"
+"""写进演员合并警告 (``short_name_held:<名字>``): 只有一个来源列出、且是演员库里多人共用的短名, 没有取用, 交人工 (用户 12-18「短名单站进待审」)."""
+
+
+def hold_ambiguous_short_names(
+    sources: Sequence[tuple[str, Sequence[FilmActor]]], identity: Mapping[str, ActorEntity]
+) -> tuple[list[tuple[str, list[FilmActor]]], list[str]]:
+    """只有一个来源列出的「多人共用的短名」不取用 (官方来源也一样): 短名 (``is_short_kana``, 只有名没有姓的短假名) 在演员库里命中多个互不相干的实体
+    (``ActorEntity.ambiguous``), 没有任何别的来源列出同一个名字, 而别的来源有名单时, 把它从这个来源的名单里拿掉, 返回 (剩下的来源, 被拿掉的名字).
+
+    取用它等于把这部片的演员定成「库里六个同名者之一」, 单凭一个站的署名定不下是谁; 别的来源有名单就以它们为准, 被拿掉的名字由调用方记警告留痕.
+    所有来源只有这一个来源有名单、或有别的来源也列了它时不动 (没有可对照的, 或有第二个来源作证)."""
+    out: list[tuple[str, list[FilmActor]]] = []
+    held: list[str] = []
+    for key, actors in sources:
+        others = [(k, a) for k, a in sources if k != key and a]
+        if not others:
+            out.append((key, list(actors)))
+            continue
+        listed_elsewhere = {gender_key(item.name) for _, a in others for item in a}
+        kept: list[FilmActor] = []
+        for item in actors:
+            entity = identity.get(item.name)
+            if (
+                is_short_kana(item.name)
+                and entity is not None
+                and entity.ambiguous
+                and gender_key(item.name) not in listed_elsewhere
+            ):
+                held.append(item.name)
+                continue
+            kept.append(item)
+        if kept:
+            out.append((key, kept))
+    return out, list(dict.fromkeys(held))
 
 
 @dataclass

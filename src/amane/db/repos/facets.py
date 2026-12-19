@@ -28,7 +28,13 @@ from ...parsing.placeholder import is_placeholder
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
-from ..actor_lookup import build_actor_lookup_names, find_actors_like_name, list_actor_aliases, lookup_actors_by_name
+from ..actor_lookup import (
+    build_actor_lookup_names,
+    find_actors_like_name,
+    holders_are_one_person,
+    list_actor_aliases,
+    lookup_actors_by_name,
+)
 from ..actor_person import (
     actor_to_aggregated,
     apply_aggregated_to_actor,
@@ -1098,7 +1104,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 continue
             genders = {a.gender for a in found.values()}
             male = genders == {ActorGender.MALE}
-            if _one_person(found, aliases_of):
+            if holders_are_one_person(found, aliases_of):
                 gender = (
                     ActorGender.MALE
                     if male
@@ -1613,21 +1619,3 @@ def _json_strings(value: object) -> list[object]:
     except ValueError:
         return []
     return parsed if isinstance(parsed, list) else []
-
-
-def _one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:
-    """同名命中的几个实体是不是同一个人: 一个实体的展示名是另一个实体的别名就连在一起, 全部连成一个整体才算."""
-    ids = list(found)
-    parent = {i: i for i in ids}
-
-    def root(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for a in ids:
-        for b in ids:
-            if a != b and found[a].name in aliases_of.get(b, ()):
-                parent[root(a)] = root(b)
-    return len({root(i) for i in ids}) == 1
