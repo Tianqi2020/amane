@@ -925,6 +925,7 @@ def judge_costar(
     approved: bool = False,
     confirmed_by: Collection[str] = (),
     ts_signal: bool = False,
+    ts_film: bool = False,
 ) -> tuple[CostarStatus, CostarReason | None]:
     """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补; 只有一个站点组列了的, 演员库里这个人不是占位
     (``PROFILED``) 就补并记依据 (``profile_backed``), 是占位 / 演员库里没有就进待审. 官方名单没列这个人不算反证.
@@ -933,8 +934,8 @@ def judge_costar(
     站名) 里有本片的那些站, 只要不属于已列了他的站点组, 就多算一个独立来源: 一个站点组列了、另一个站的演员页也有本片, 即补入.
 
     (fork) 单一来源补入 (``PROFILE_BACKED``) 三条限制: 只有 JavLibrary 列了不算 (``REFERENCE_ONLY``, 它的演员栏只作参考); 名字很短的
-    (``SHORT_NAME``, 素人常见短名会挂到同名职业演员上) 进待审; ``ts_signal`` (来源标记 / 演员库变性者标记 / 变性题材) 为真时一律不自动补
-    (``TS_SIGNAL``, 用户采纳的除外).
+    (``SHORT_NAME``, 素人常见短名会挂到同名职业演员上) 进待审; 个人级信号 ``ts_signal`` (名字标记 / 来源演员标记 / 演员库变性者标记) 为真时一律不自动补
+    (``TS_SIGNAL``, 用户采纳的除外); 片级信号 ``ts_film`` (本片是变性题材) 只挡单一来源补入, 两个站点组都列了、或身份核对确认的不受它影响.
     """
     if approved:
         return CostarStatus.ADOPTED, CostarReason.APPROVED
@@ -953,6 +954,8 @@ def judge_costar(
     ):
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
     if identity is CostarIdentity.PROFILED and extra.groups:
+        if ts_film:
+            return CostarStatus.PENDING, CostarReason.TS_SIGNAL
         if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
         if is_short_costar_name(extra.actor.name):

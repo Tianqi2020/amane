@@ -3834,14 +3834,21 @@ def _drop_unbacked_simplified_names(state: ExecutionState, cands: Sequence[Rescu
     current().info("dropped javlibrary simplified actor names", number=state.number, names=sorted(gone))
 
 
-def _costar_protected(state: ExecutionState, extra: ExtraCostar) -> bool:
-    """(fork) 判男的共演候选是不是受保护: 与待审重审共用 ``actor_merge.costar_is_protected`` (取全部快照的演员标记、标签与标题)."""
+def _costar_texts(state: ExecutionState) -> list[str]:
+    snapshots = [data for data in state.usable.values() if data is not None]
+    return [*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)]
+
+
+def _costar_protected(state: ExecutionState, extra: ExtraCostar, *, film: bool = True) -> bool:
+    """(fork) 共演候选是不是受保护: 与待审重审共用 ``actor_merge.costar_is_protected`` (取全部快照的演员标记、标签与标题).
+
+    ``film`` 为假时只看个人级信号 (名字标记 / 来源演员标记 / 演员库变性者标记), 不看「本片是变性题材」."""
     snapshots = [data for data in state.usable.values() if data is not None]
     return costar_is_protected(
         {extra.actor.name, *extra.written.values()},
         state.actor_identity,
         marks=[m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])],
-        texts=[*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)],
+        texts=_costar_texts(state) if film else [],
     )
 
 
@@ -3915,7 +3922,12 @@ async def _supplement_costars(
         )
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
         status, reason = judge_costar(
-            extra, identity, approved=approved, confirmed_by=confirmed_by, ts_signal=_costar_protected(state, extra)
+            extra,
+            identity,
+            approved=approved,
+            confirmed_by=confirmed_by,
+            ts_signal=_costar_protected(state, extra, film=False),
+            ts_film=is_trans_film(_costar_texts(state)),
         )
         state.costars.append(costar_entry(extra, status, reason))
         if status is CostarStatus.ADOPTED:
