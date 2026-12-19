@@ -344,7 +344,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
           单一来源列了他又没有冲突时可以补进名单 (``rescue.judge_costar``, 用户 12-18 #9). 「在库里出演」只数别的影片 (``exclude_metadata_id`` 是
           当前这部, 本片的名单正是被判断的对象) 且名单来自网上来源的 (旧 NFO 并进来的名单不是证据, 用户 12-15 / 12-19);
         - ``established`` (fork): 在 ``profiled`` 之上, 实体有资料项且在库里出演 (口径同上) 至少 ``ESTABLISHED_MIN_FILMS`` 部: 不受短名规则限制;
-        - ``unknown``: 演员库里没有这个人 / 只有名字没有资料 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
+        - ``unknown``: 演员库里没有这个人 / 只有名字没有资料 / 有 accepted 且站点列了作品、但作品列表里没有这个番号 (反证, 不算 profiled).
         实体 id 由调用方给 (聚合已按名字查过一次, 这里不再查); 同名多人没有 id, 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
         """
         ids = sorted({i for found in ids_by_name.values() for i in found})
@@ -390,10 +390,18 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 if folded
                 in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
             )
+            # 被接受的资料站列了作品却没有本片 = 反证 (用户「作品一部都对不上判不是同一人」): 不算 profiled
+            contradicted = (
+                bool(accepted)
+                and not sites
+                and any((raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers") for r in accepted)
+            )
             if sites:
                 verdict = "confirmed"
             elif recs and not accepted:
                 verdict = "suspect"
+            elif contradicted:
+                verdict = "unknown"
             elif len(found) == 1 and (accepted or next(iter(found)) in profiled):
                 verdict = "established" if next(iter(found)) in established else "profiled"
             else:

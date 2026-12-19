@@ -106,8 +106,8 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
     assert verdicts == {
         "確認花子": ("confirmed", frozenset({"avbase"})),
         "疑惑花子": ("suspect", frozenset()),
-        # (fork, 用户 12-19) 演员库里有他、不是占位 (有通过的站点身份记录、库里出演 2 部以上或有资料 / 头像), 作品对不上也不当反证: profiled
-        "不明花子": ("profiled", frozenset()),
+        # (fork, 用户 12-19) 被接受的资料站列了作品、却没有本片: 反证 (「作品一部都对不上判不是同一人」), 不算 profiled
+        "不明花子": ("unknown", frozenset()),
         "占位花子": ("unknown", frozenset()),  # 占位 (没有资料、头像、站点记录, 库里只有这部): 仍是 unknown
         "没有此人": ("unknown", frozenset()),
     }
