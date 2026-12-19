@@ -58,6 +58,7 @@ KEY_USERS: dict[str, str] = {
     "crawlers/sites/local_nfo.py": "导入记录: 爬虫自己的站名",
     "enums.py": "展示: 站名枚举",
     "lineage/recorder.py": "展示: 来源类别标注 (取自旧 NFO)",
+    "lineage/recompute.py": "只读比对: 库里字段来源记着旧 NFO 的, 重算后改成了网上来源就算差异 (不参与任何取值判断)",
     "sources/backfill.py": "展示: 来源时间记录",
     "api/routes/unmask_records.py": "展示: 打码还原记录里把旧 NFO 标成不算来源",
     "api/routes/sources.py": "展示: 补存量接口的说明文字",

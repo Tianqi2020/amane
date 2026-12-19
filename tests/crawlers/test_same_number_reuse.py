@@ -392,8 +392,8 @@ def test_several_films_without_any_runtime_are_undecided_even_with_folder_or_yea
 
 def test_folder_clue_cannot_decide_when_no_candidate_is_within_tolerance() -> None:
     """没有任何候选在片长容差内时, 目录名 / 年份线索不能单独定片; 两部都差得不远、分不出就未定."""
-    a = Candidate(key="a", runtime=110, maker="m1", year=2015)
-    b = Candidate(key="b", runtime=108, maker="m2", year=2024, path_clue=True, year_clue=True)
+    a = Candidate(key="a", runtime=88, maker="m1", year=2015)
+    b = Candidate(key="b", runtime=84, maker="m2", year=2024, path_clue=True, year_clue=True)
     selection = select_by_evidence([a, b], _file(120))
     assert selection.key is None and selection.ambiguous
 
