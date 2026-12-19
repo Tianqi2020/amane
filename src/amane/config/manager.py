@@ -3460,6 +3460,15 @@ class UiConfig(SettingsModel):
         return list(dict.fromkeys(value))
 
 
+class CommunityCastConfig(SettingsModel):
+    """(fork) FC2 社区记载 (``community_cast/``) 的界面选项."""
+
+    open_fc2_page: bool = Field(
+        default=True,
+        description="演员页的 FC2 作品编号, 片库里没有的点击时在新标签页打开 FC2 官方商品页; 片库里有的仍进影片页",
+    )
+
+
 class PerformerFlagConfig(SettingsModel):
     """(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置."""
 
@@ -3779,6 +3788,7 @@ class HotSettings(SettingsModel):
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
+    community_cast: CommunityCastConfig = Field(default_factory=CommunityCastConfig)  # (fork)
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)

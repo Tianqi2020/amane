@@ -960,8 +960,6 @@
       "wiki": "素人系総合 wiki 演员页列了 {{n}} 部",
       "wikiSource": "素人系総合 wiki",
       "notInLibrary": "片库里没有这部",
-      "linked": "FC2CMADB 记在她名下、片库里有的 {{n}} 部",
-      "linkedHint": "站内写作「{{written}}」(站内主名: {{name}}), 取于 {{time}}",
       "siteActress": "FC2CMADB 站内演员「{{name}}」: 共 {{total}} 部, 已取 {{shown}} 部",
       "siteActressUnfetched": "FC2CMADB 站内演员「{{name}}」: 作品列表还没取",
       "siteActressHint": "站内别名: {{aliases}}. 由这些作品的记录对上她: {{numbers}}",
