@@ -434,6 +434,19 @@ function Verdict({ item }: { item: FacetDedupReviewItem }) {
           </Badge>
         </Tooltip>
       )}
+      {item.batch_hold != null && (
+        <Tooltip label={t("facetDedup.batchHold.hint")}>
+          <Badge
+            size="sm"
+            color="orange"
+            variant="light"
+            w="fit-content"
+            style={{ height: "auto", whiteSpace: "normal", padding: "2px 8px" }}
+          >
+            {t(`facetDedup.batchHold.${item.batch_hold}`)}
+          </Badge>
+        </Tooltip>
+      )}
       <Badge size="sm" variant="light" w="fit-content">
         {t(SOURCE_I18N_KEY[item.source])}
       </Badge>

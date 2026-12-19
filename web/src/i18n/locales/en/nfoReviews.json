@@ -316,6 +316,14 @@
       "mixed": "Mixed",
       "other": "Other"
     },
+    "batchHold": {
+      "hint": "This group hit a guard of the automatic merge, so it is kept out of Suggested batch confirm; review it one by one",
+      "pruned": "Some members were dropped; the model's confidence no longer applies",
+      "variant": "The names have variant-spelling evidence and may be different writings",
+      "studio": "The two series have disjoint studios; likely same-name series from two companies",
+      "id": "The two series have no DMM series id in common; they are two series",
+      "declined": "Overlaps a group you judged not the same"
+    },
     "unverified": {
       "badge": "Suggested from a {{site}} alias; not verified by any other source",
       "hint": "This suggestion comes only from an alias / another stage name on {{site}} with no other source backing it; a shared alias can belong to different people, so check before merging.",

@@ -904,3 +904,40 @@ async def test_batch_suggestions_list_only_high_confidence_llm_groups_and_confir
     assert (
         await client.post(f"facet-dedup-reviews/{done['merged'][0]}/undo", params={"sync_nfo": False})
     ).status_code == 200
+
+
+async def test_batch_hold_keeps_guarded_groups_out_of_batch_suggestions(client: AsyncClient, repo: Repository) -> None:
+    """入待审时记了护栏标记的大模型组: 不进「建议批量确认」, 列表里带原因 (逐条看); 没标记的照常进."""
+    async with repo._write_session() as session:
+        for name in ("甲社", "甲社 ", "乙社", "乙 社"):
+            session.add(Studio(name=name))
+        await session.commit()
+
+    def draft(names: list[str], hold: str) -> FacetGroupDraft:
+        return FacetGroupDraft(
+            kind=FacetKind.STUDIO,
+            names=names,
+            suggested_canonical=names[0],
+            confidence=0.95,
+            reason="r",
+            source=FacetDedupSource.LLM,
+            batch_hold=hold,
+        )
+
+    await repo.replace_pending_facet_dedup(
+        FacetKind.STUDIO,
+        [
+            (draft(["甲社", "甲社 "], ""), {"甲社": 0, "甲社 ": 0}),
+            (draft(["乙社", "乙 社"], "variant"), {"乙社": 0, "乙 社": 0}),
+        ],
+    )
+    listed = (await client.get("facet-dedup-reviews/batch-suggestions")).json()
+    assert listed["total"] == 1 and listed["items"][0]["names"] == ["甲社", "甲社 "]
+    assert listed["items"][0]["batch_hold"] is None
+    pending = {
+        i["names"][0]: i["batch_hold"]
+        for i in (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"]
+    }
+    assert pending == {"甲社": None, "乙社": "variant"}
+    done = (await client.post("facet-dedup-reviews/batch-confirm", json={})).json()
+    assert len(done["merged"]) == 1  # 带护栏标记的不会被一键确认带走

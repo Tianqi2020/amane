@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -56,6 +57,8 @@ class FacetDedupReviewItem(BaseModel):
     """待审项里每个写法的概要; 只有列表接口 (``with_sources`` 开着) 会带."""
     unverified_site: str | None = None
     """待审项的建议只靠这一个站的别名 / 另一艺名得出、没有别的佐证 (身份没核实) 时, 这个站的名字; 界面要醒目提示."""
+    batch_hold: Literal["pruned", "variant", "studio", "id", "declined"] | None = None
+    """大模型成组的待审项命中了原自动合并的护栏 (剔过成员 / 写法变体 / 片商冲突 / 系列编号冲突 / 与判过不同的组重叠): 不进「建议批量确认」, 逐条看."""
 
 
 class FacetDedupReviewListResponse(BaseModel):
