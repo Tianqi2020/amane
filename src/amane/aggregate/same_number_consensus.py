@@ -112,6 +112,24 @@ def judge_consensus(views: Sequence[SiteView], fd: FileDuration) -> Consensus | 
     )
 
 
+#: 缓存里的片长与文件差不超过这么多分钟就算「能证明」文件是这个版本 (超出时, 文件可能是别的版本, 如 MGS 限定特典 / 加长版).
+RUNTIME_PROOF_MINUTES = 5
+
+
+def unproven_missing_sites(
+    fd: FileDuration | None, runtimes: Sequence[int | None], missing: Sequence[str]
+) -> list[str]:
+    """缓存里没有快照的权威站里, 哪些要列入「需要定向重刮」: 有文件时长、缓存里已取到的站的片长都与文件差了 ``RUNTIME_PROOF_MINUTES``
+    分钟以上 (没有任何站能证明文件的版本), 而这些权威站的快照缺着 — 文件的版本只有它们 (MGS 加长版 / 限定特典等商品) 才可能证明.
+    缓存里一个片长都没有时不判 (那是整部没取到, 不是这里的事)."""
+    if fd is None or fd.seconds <= 0 or not missing:
+        return []
+    known = [r for r in runtimes if r and r > 0]
+    if not known or any(abs(r * 60 - fd.seconds) <= RUNTIME_PROOF_MINUTES * 60 for r in known):
+        return []
+    return list(missing)
+
+
 def consensus_hint(metas: Sequence[MediaMetadata]) -> SearchHint | None:
     """胜出的片在各站的结果合成的线索 (年份、片商、演员、标题取多数 / 并集), ``decisive`` 为真."""
     years = Counter(min(ys) for m in metas if (ys := release_years(m)))
@@ -218,4 +236,5 @@ __all__ = [
     "refetch_deferred_scope",
     "refetch_sites",
     "report_refetch_deferred",
+    "unproven_missing_sites",
 ]
