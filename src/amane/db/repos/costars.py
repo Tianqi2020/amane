@@ -470,29 +470,6 @@ class CostarsRepoMixin(RepositoryMixinBase):
             snap = raws.get(rec.actor_id, {}).get(rec.site) or {}
             if not snap.get("film_numbers"):
                 continue
-            if rec.site in HAND_EDITED_FILM_SITES or (
-                rec.site not in TIME_ORDERED_FILM_SITES and not snap.get("films_complete")
-            ):
-                continue
-            dates = [d for d in library_dates.get((rec.actor_id, rec.site), ()) if d]
-            oldest = snap.get("films_oldest")
-            lows = [d for d in (oldest, *dates) if d]
-            if not lows:
-                continue
-            low = min(lows)
-            fetched = (
-                snap.get("fetched_at") or rec.snapshot_fetched_at or rec.assessed_at.isoformat()
-            )  # 旧快照没记取回日时用判定日
-            highs = [str(d)[:10] for d in (fetched, max(dates) if dates else None) if d]
-            if highs and low <= release <= min(
-                highs
-            ):  # 没有任何上限依据 (无取回日、库里也对不上作品) 时不判: 不知道快照覆盖到哪天
-                return True
-        return False
-        for rec in accepted:
-            snap = raws.get(rec.actor_id, {}).get(rec.site) or {}
-            if not snap.get("film_numbers"):
-                continue
             dates = [d for d in library_dates.get((rec.actor_id, rec.site), ()) if d]
             oldest = snap.get("films_oldest")
             lows = [d for d in (oldest, *dates) if d]
