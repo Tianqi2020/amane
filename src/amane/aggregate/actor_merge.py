@@ -108,6 +108,8 @@ class ActorEntity:
     """实体带变性者 / 伪娘标记 (``performer_flag``): 无论来源把性别标成什么, 都不当男优从名单里去掉."""
     gender_confirmed: bool = False
     """实体的性别经演员资料站证实 (不是只来自影片出演名单 ``film_cast`` / 旧 NFO): 只有这样的男性别才够用来从名单里去人."""
+    established: bool = False
+    """唯一命中的实体有资料项、且在库里出演不少于 ``rescue.ESTABLISHED_MIN_FILMS`` 部 (只数网上来源): 名字再短也不会是同名的另一个人, 单站短名可直接用."""
 
 
 def site_group(key: str) -> str:
@@ -192,6 +194,19 @@ def _shares_person(matcher: _Matcher, base: Sequence[FilmActor], other: Sequence
     return any(_find(matcher, item, other) is not None for item in base)
 
 
+@dataclass(frozen=True)
+class ReplacedName:
+    """主选名单里被演员库已知实体换掉的单站写法 (``_replace_single_site_names``)."""
+
+    name: str
+    """被换掉的写法."""
+    replaced_by: str
+    """换上的写法."""
+    written: dict[str, str]
+    """来源键 -> 该来源里的写法 (只有给出被换掉那个名字的来源)."""
+    groups: tuple[str, ...]
+
+
 @dataclass
 class ActorMerge:
     source: str
@@ -202,6 +217,8 @@ class ActorMerge:
     """补入的人 (展示名) → 给出他的来源 (排序后的来源键)."""
     warnings: list[str] = field(default_factory=list)
     """合并时遇到分不清的情形 (如平票分不出谁是改名), 不猜而记下的提示."""
+    replaced: list[ReplacedName] = field(default_factory=list)
+    """被演员库已知实体换掉的单站写法: 名字不进名单, 由调用方记待审."""
 
 
 @dataclass
@@ -243,7 +260,9 @@ class _Context:
         return {
             site_group(key)
             for key, actors in self.sources
-            if self.eligible(actors) and _find(self.matcher, person, actors) is not None
+            if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+            and self.eligible(actors)
+            and _find(self.matcher, person, actors) is not None
         }
 
     def enough_groups(self, groups: Collection[str]) -> bool:
@@ -304,17 +323,23 @@ def _known_entity(matcher: _Matcher, actor: FilmActor) -> bool:
     )
 
 
+def _listed_together(ctx: _Context, a: FilmActor, b: FilmActor) -> bool:
+    """有任一来源的同一份名单同时列了两人."""
+    return any(
+        _find(ctx.matcher, a, actors) is not None and _find(ctx.matcher, b, actors) is not None
+        for _, actors in ctx.sources
+    )
+
+
 def _could_be_rename(ctx: _Context, candidate: FilmActor, lost: FilmActor) -> bool:
     """多出的 ``candidate`` 有没有可能是没对上的 ``lost`` 的改名 / 别名差异. 不可能的情形:
 
     - 有任一来源同时列出两人: 同一份名单里的两个人是两个人, 不是一个人的两种写法;
-    - 候选在演员库里是已知实体, 而 ``lost`` 只有一个站点组给出 (库里没有它的其它佐证): 单站的名字不足以说明库里已知的人是它的改名,
-      更可能是该站自己多列 / 误配 (CLUB-656、DVDES-940 这类).
+    - 候选在演员库里是已知实体, 而 ``lost`` 只有一个站点组给出 (库里没有它的其它佐证), 且候选也没有至少两个独立站点组作证: 单站对单站, 谁对都
+      定不下, 更可能是该站自己多列 / 误配 (CLUB-656 这类). 候选有两个以上独立组作证、``lost`` 库里又查不到时是改名: 由 ``_replace_single_site_names``
+      在名单里换上候选 (DVDES-940), 不走这里.
     """
-    if any(
-        _find(ctx.matcher, candidate, actors) is not None and _find(ctx.matcher, lost, actors) is not None
-        for _, actors in ctx.sources
-    ):
+    if _listed_together(ctx, candidate, lost):
         return False
     return not (_known_entity(ctx.matcher, candidate) and len(ctx.groups_listing(lost.name)) <= 1)
 
@@ -413,6 +438,62 @@ def _vote_extras(
             else:
                 pending.append((item, {group}, set(keys)))
     return pending
+
+
+def _replace_single_site_names(
+    ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], replaced: list[ReplacedName]
+) -> None:
+    """单站的写法换成演员库已知实体 (DVDES-940: 只有 javdb 列「月島杏奈」, javlibrary 与 avbase 用同一实体的两种写法列了另一人).
+
+    条件缺一不可: 名单里某人只有一个独立站点组列了、演员库里查不到; 至少两个独立站点组各用名单里没有的一个人替下她 (每个组里「没对上的当前名单人」
+    与「多出的人」都恰好一人, 一一对应), 而且那个人是演员库里唯一命中的已知实体、没有任何来源把两人列在同一份名单里 (同一份名单里的是两个人).
+    成立时在原位置换上后者 (取第一个给出的来源里的写法), 被换掉的名字进 ``replaced`` 交人工; 不成立的配对照旧由 ``_pick_renamed`` 处理."""
+    matcher = ctx.matcher
+    per_group: dict[str, list[FilmActor]] = {}
+    for key, actors in ctx.sources:
+        if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES and ctx.eligible(actors):
+            per_group.setdefault(site_group(key), []).extend(item for item in actors if item.name)
+    votes: dict[int, dict[str, tuple[FilmActor, set[str]]]] = {}
+    for group, actors in per_group.items():
+        unmatched = [
+            i for i, item in enumerate(current) if not ctx.is_male(item) and _find(matcher, item, actors) is None
+        ]
+        extras: list[FilmActor] = []
+        for item in actors:
+            if ctx.is_male(item) or _find(matcher, item, current) is not None:
+                continue
+            if not any(matcher.same(item.name, seen.name) for seen in extras):
+                extras.append(item)
+        if len(unmatched) != 1 or len(extras) != 1:
+            continue
+        slot = votes.setdefault(unmatched[0], {})
+        # 同一人的不同写法 (演员库别名) 并成一票
+        name = next((n for n, (seen, _) in slot.items() if matcher.same(seen.name, extras[0].name)), extras[0].name)
+        entry = slot.setdefault(name, (extras[0], set()))
+        entry[1].add(group)
+    for index, candidates in votes.items():
+        if len(candidates) != 1:
+            continue
+        ((cand, groups),) = candidates.values()
+        lost = current[index]
+        if (
+            len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES
+            or not _known_entity(matcher, cand)
+            or _known_entity(matcher, lost)
+            or len(ctx.groups_listing(lost.name)) > 1
+            or _listed_together(ctx, cand, lost)
+        ):
+            continue
+        listed = {
+            key: next(item.name for item in actors if matcher.same(item.name, lost.name))
+            for key, actors in ctx.sources
+            if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+            and ctx.eligible(actors)
+            and _find(matcher, lost, actors) is not None
+        }
+        replaced.append(ReplacedName(lost.name, cand.name, listed, tuple(sorted({site_group(k) for k in listed}))))
+        current[index] = cand.model_copy()
+        support[cand.name] = set(ctx.keys_containing([cand.name], excluding=""))
 
 
 def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:
@@ -594,6 +675,8 @@ def merge_actor_lists(
     support: dict[str, set[str]] = {}
     warnings: list[str] = []
     source, _ = _extend_to_superset(ctx, current, primary_key, support)
+    replaced: list[ReplacedName] = []
+    _replace_single_site_names(ctx, current, support, replaced)
     _cross_validate(ctx, current, support, warnings)
     primary_actors = [item.model_copy() for item in primary_list]
     renames = _japanese_spellings(matcher, sources, [*current, *primary_actors])
@@ -620,6 +703,7 @@ def merge_actor_lists(
         primary_actors=primary_actors,
         added_by={name: sorted(keys) for name, keys in support.items()},
         warnings=warnings,
+        replaced=replaced,
     )
 
 

@@ -8,7 +8,7 @@ import pytest
 from sqlmodel import select
 
 from amane.aggregate.actor_dup import ActorDupInput, Verdict, judge_actor_duplicates
-from amane.db.models import Actor, ActorIdentityRecord
+from amane.db.models import Actor, ActorIdentityRecord, ActorSiteId
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -107,3 +107,16 @@ async def test_entity_alias_does_not_make_the_page_name_match(repo: Repository) 
             session.add(actor)
         await session.commit()
     assert await _verdict(repo) is Verdict.STRONG
+
+
+async def test_only_dmm_own_actress_ids_count_as_dmm_ids(repo: Repository) -> None:
+    """影片署名里的女优编号只认 dmm 自己给的; r18dev 的编号不在 dmm 缺时顶替 (两者对应未逐一核对)."""
+    first = await _actor(repo, "测试甲", {})
+    second = await _actor(repo, "测试乙", {})
+    async with repo._write_session() as session:
+        session.add(ActorSiteId(actor_id=first, site="dmm", site_person_id="1001", name="x"))
+        session.add(ActorSiteId(actor_id=second, site="r18dev", site_person_id="1001", name="x"))
+        await session.commit()
+    items = await _inputs(repo)
+    assert items["测试甲"].site_ids == {"dmm": {"dmm": "1001"}}
+    assert items["测试乙"].site_ids == {}

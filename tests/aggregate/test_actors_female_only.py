@@ -246,6 +246,9 @@ async def test_only_confirmed_performer_flags_protect() -> None:
         async def actor_gender_confirmed_names(self, names):  # type: ignore[no-untyped-def]
             return set()
 
+        async def established_actor_ids(self, ids):  # type: ignore[no-untyped-def]
+            return frozenset()
+
         async def actor_performer_flags(self, ids):  # type: ignore[no-untyped-def]
             return {1: SimpleNamespace(level="confirmed"), 2: SimpleNamespace(level="name_only")}
 

@@ -158,3 +158,30 @@ async def test_display_name_that_is_one_entitys_alias_still_links(repo: Reposito
         await session.commit()
     ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["れおな"]))["れおな"]
     assert not ambiguous and len(ids) == 2
+
+
+async def test_entities_with_different_site_ids_are_not_linked_by_name(repo: Repository) -> None:
+    """展示名恰好是另一实体的别名, 但两边的资料站人物页 id 不同 (资料站当作两个人): 不连成一人, 读路径按歧义处理."""
+    async with repo._write_session() as session:
+        first = Actor(name="甲乙", provider_ids={"avbase": "1"})
+        second = Actor(name="丙丁", provider_ids={"avbase": "2"})
+        session.add_all([first, second])
+        await session.flush()
+        assert first.id is not None
+        session.add(ActorAlias(actor_id=first.id, name="丙丁", position=0, match_key="丙丁"))
+        await session.commit()
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["丙丁"]))["丙丁"]
+    assert ambiguous and ids == frozenset()
+
+
+async def test_name_link_still_works_when_site_ids_do_not_conflict(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        first = Actor(name="甲乙", provider_ids={"avbase": "1"})
+        second = Actor(name="丙丁", provider_ids={"minnano": "9"})
+        session.add_all([first, second])
+        await session.flush()
+        assert first.id is not None
+        session.add(ActorAlias(actor_id=first.id, name="丙丁", position=0, match_key="丙丁"))
+        await session.commit()
+    ids, _, ambiguous = (await repo.actor_entities_with_ambiguity(["丙丁"]))["丙丁"]
+    assert not ambiguous and len(ids) == 2
