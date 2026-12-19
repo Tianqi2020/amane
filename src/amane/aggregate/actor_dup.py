@@ -301,18 +301,25 @@ def birthday_conflict(a: str | None, b: str | None) -> bool:
     return not (a.startswith(b) or b.startswith(a))
 
 
+DMM_ANCHOR_GROUPS: frozenset[str] = ANCHOR_GROUPS | {"avbase"}
+"""wikipedia 的 fanza 编号一致时, 至少要有其中一个站点组也一致才算数 (wikipedia 页面是按名字搜来的, 有搜错的)."""
+
+
 def _dmm_ids(item: ActorDupInput) -> frozenset[str]:
-    """实体的 DMM 女优编号 (影片署名里的 ``dmm``、wikipedia 快照的 ``fanza``、合并后的 ``fanza``): 同一个编号体系, 身份核对没通过的站不算."""
+    """影片署名里的 DMM 女优编号 (官方给的, ``site_ids["dmm"]``): 单独就是硬依据. 身份核对没通过的不算."""
+    if DMM_GROUP in item.identity_failed_sites:
+        return frozenset()
+    value = normalize_id("dmm", (item.site_ids.get(DMM_GROUP) or {}).get("dmm"))
+    return frozenset({value}) if value else frozenset()
+
+
+def _fanza_ids(item: ActorDupInput) -> frozenset[str]:
+    """wikipedia 快照 (按名字搜页面得来) 与合并后 provider_ids 里的 fanza 编号: 只有锚点站也一致才算数."""
     found: set[str] = set()
-    for site, key in ((DMM_GROUP, "dmm"), ("wikipedia", FANZA_KEY)):
-        if site in item.identity_failed_sites:
-            continue
-        if (value := normalize_id(key, (item.site_ids.get(site) or {}).get(key))) is not None:
-            found.add(value)
-    if "wikipedia" not in item.identity_failed_sites and (
-        value := normalize_id(FANZA_KEY, item.provider_ids.get(FANZA_KEY))
-    ):
-        found.add(value)
+    if "wikipedia" not in item.identity_failed_sites:
+        for raw in ((item.site_ids.get("wikipedia") or {}).get(FANZA_KEY), item.provider_ids.get(FANZA_KEY)):
+            if value := normalize_id(FANZA_KEY, raw):
+                found.add(value)
     return frozenset(found)
 
 
@@ -517,24 +524,26 @@ def _compare(
                 f"{item.name} 下有 {len(ids)} 个 {site} 编号 ({'、'.join(ids)}): 疑似同名分人, 不自动合并"
             )
     dx, dy = _dmm_ids(x), _dmm_ids(y)
-    if dx and dy:
-        if (dx & dy) - dmm_shared or (
-            dx & dy and pair.anchored
-        ):  # 三个以上实体共用的编号 (按名字搜 wikipedia 搜错页面时常见) 要有 minnano / javdb / theporndb 一致才用
-            pair.dmm_same = True
-            soft = [c for c in pair.conflicts if c.startswith("wikipedia 的")]
-            if soft:
-                pair.conflicts = [c for c in pair.conflicts if c not in soft]
-                pair.conflict_groups = [g for g in pair.conflict_groups if g != "wikipedia"]
-                pair.notes.append(
-                    "DMM 女优编号一致, wikipedia 站给的编号不同不算矛盾 (按名字搜出来的页面, 没有作品核对): "
-                    + "; ".join(soft)
-                )
-            pair.notes.append(f"DMM 女优编号一致 ({'、'.join(sorted(dx & dy))})")
-        elif not dx & dy:
-            pair.conflicts.append(f"DMM 女优编号不同 ({'、'.join(sorted(dx))} / {'、'.join(sorted(dy))})")
-            if DMM_GROUP not in pair.conflict_groups:
-                pair.conflict_groups.append(DMM_GROUP)
+    anchor_agree = bool(DMM_ANCHOR_GROUPS & pair.agree.keys())
+    official_same = bool(dx & dy) and (bool((dx & dy) - dmm_shared) or pair.anchored)
+    fanza_same = bool(_fanza_ids(x) & _fanza_ids(y)) and anchor_agree
+    if official_same or fanza_same:
+        pair.dmm_same = True
+        soft = [c for c in pair.conflicts if c.startswith("wikipedia 的")]
+        if soft:
+            pair.conflicts = [c for c in pair.conflicts if c not in soft]
+            pair.conflict_groups = [g for g in pair.conflict_groups if g != "wikipedia"]
+            pair.notes.append(
+                "DMM 女优编号一致, wikipedia 站给的编号不同不算矛盾 (按名字搜出来的页面): " + "; ".join(soft)
+            )
+        shown = sorted(dx & dy) if official_same else sorted(_fanza_ids(x) & _fanza_ids(y))
+        pair.notes.append(
+            f"DMM 女优编号一致 ({'、'.join(shown)}; {'影片署名' if official_same else 'wikipedia 的 fanza, 另有站点组一致'})"
+        )
+    elif dx and dy and not dx & dy:
+        pair.conflicts.append(f"DMM 女优编号不同 ({'、'.join(sorted(dx))} / {'、'.join(sorted(dy))})")
+        if DMM_GROUP not in pair.conflict_groups:
+            pair.conflict_groups.append(DMM_GROUP)
     if pair.agree and not shared_films and not pair.dmm_same:
         weak = [n for n in (x.name, y.name) if is_weak_name(n)]
         if weak:
