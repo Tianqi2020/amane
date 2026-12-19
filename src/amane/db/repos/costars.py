@@ -380,6 +380,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     counts[actor_id] = counts.get(actor_id, 0) + 1
                 profiled.update(i for i, n in counts.items() if n >= PROFILED_MIN_FILMS)
                 established.update(i for i, n in counts.items() if n >= ESTABLISHED_MIN_FILMS and i in with_profile)
+        release, library_dates = await self._costar_release_context(number, exclude_metadata_id, ids, raws, records)
         out: dict[str, tuple[str, frozenset[str]]] = {}
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]
@@ -390,11 +391,10 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 if folded
                 in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
             )
-            # 被接受的资料站列了作品却没有本片 = 反证 (用户「作品一部都对不上判不是同一人」): 不算 profiled
             contradicted = (
                 bool(accepted)
                 and not sites
-                and any((raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers") for r in accepted)
+                and self._film_missing_in_covered_period(accepted, raws, release, library_dates)
             )
             if sites:
                 verdict = "confirmed"
@@ -408,3 +408,67 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 verdict = "unknown"
             out[name] = (verdict, sites)
         return out
+
+    async def _costar_release_context(
+        self,
+        number: str,
+        exclude_metadata_id: int | None,
+        ids: Sequence[int],
+        raws: Mapping[int, dict[str, Any]],
+        records: Mapping[int, Sequence[ActorIdentityRecord]],
+    ) -> tuple[str | None, dict[tuple[int, str], list[str]]]:
+        """本片的发行日 (``YYYY-MM-DD``, 没有则 ``None``), 与被接受的资料站作品表里「库里能对上的作品」的发行日 (按 (演员, 站) 分), 供反证的覆盖期判断."""
+        library: dict[tuple[int, str], list[str]] = {}
+        async with self._session() as session:
+            if exclude_metadata_id is not None:
+                row = (await session.exec(select(Metadata.release).where(Metadata.id == exclude_metadata_id))).first()
+            else:
+                row = (await session.exec(select(Metadata.release).where(Metadata.number == number))).first()
+            release = str(row)[:10] if row else None
+            if release is None:
+                return None, library
+            for actor_id in ids:
+                for rec in records.get(actor_id, ()):
+                    if rec.status != "accepted":
+                        continue
+                    numbers = list((raws.get(actor_id, {}).get(rec.site) or {}).get("film_numbers") or [])
+                    dates: list[str] = []
+                    for batch in chunks(numbers):
+                        dates += [
+                            str(r)[:10]
+                            for r in (
+                                await session.exec(select(Metadata.release).where(col(Metadata.number).in_(batch)))
+                            ).all()
+                            if r
+                        ]
+                    library[(actor_id, rec.site)] = dates
+        return release, library
+
+    @staticmethod
+    def _film_missing_in_covered_period(
+        accepted: Sequence[ActorIdentityRecord],
+        raws: Mapping[int, dict[str, Any]],
+        release: str | None,
+        library_dates: Mapping[tuple[int, str], Sequence[str]],
+    ) -> bool:
+        """被接受的资料站列了作品却没有本片, 且至少一个这样的站的作品表覆盖本片发行日所在的时期: 反证.
+
+        作品表常只列一部分 (例如只列最近几十部), 所以只有「最早到最晚的发行日把本片日期包在里面」才算: 最早日取站点给的 ``films_oldest`` 与库里
+        能对上的作品里最早的; 最晚日取库里能对上的作品里最晚的 (站点只给最早日、列的是到现在的作品时, 不设上限). 本片没有发行日、作品表没有任何日期时不判反证.
+        """
+        if not release:
+            return False
+        for rec in accepted:
+            snap = raws.get(rec.actor_id, {}).get(rec.site) or {}
+            if not snap.get("film_numbers"):
+                continue
+            dates = [d for d in library_dates.get((rec.actor_id, rec.site), ()) if d]
+            oldest = snap.get("films_oldest")
+            lows = [d for d in (oldest, *dates) if d]
+            if not lows:
+                continue
+            low = min(lows)
+            high = max(dates) if dates and not (oldest or snap.get("films_complete")) else None
+            if low <= release and (high is None or release <= high):
+                return True
+        return False
