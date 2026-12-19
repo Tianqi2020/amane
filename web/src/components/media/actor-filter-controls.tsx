@@ -168,6 +168,7 @@ const GENDER_I18N = {
   female: "browse.person.genderFemale",
   male: "browse.person.genderMale",
   unknown: "browse.person.genderUnknown",
+  virtual: "browse.person.genderVirtual",
 } as const;
 
 export function ActorFilterControls({ opened, filters, onChange }: ActorFilterControlsProps) {

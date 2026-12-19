@@ -2816,6 +2816,62 @@
         "label": "手工补充占位写法",
         "description": "手工补充各站的占位写法 (站点 -> 列表): 「MM-DD」(整个月日是占位, 如 11-30) 或「DD」(只有日是占位, 如 30); 与自动统计的结果合并生效"
       },
+      "identity_min_foreign_films": {
+        "label": "页面作品对不上几部就判不是同一人",
+        "description": "资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」, 不进审核"
+      },
+      "identity_single_source_min_fields": {
+        "label": "单一来源采用的最少资料项",
+        "description": "单一来源 (有作品证据、与别的来源不冲突) 被采用时, 页面资料至少要有几项 (生日 / 身高 / 三围 / 罩杯 / 出身 / 简介 / 头像 / 别名)"
+      },
+      "identity_female_only_sites": {
+        "label": "只收女演员的资料站",
+        "description": "性别未知的演员, 这些站用作品对上了身份, 就据此判为女性并记下依据"
+      },
+      "identity_ts_genres": {
+        "label": "变性 / 伪娘类型标签",
+        "description": "演员出演的影片带这些官方类型标签 (或演员有变性 / 伪娘标记) 时, 只凭 JavLibrary 演员栏不判为女性 (该栏只列女演员, 但 TS 也会列进去)"
+      },
+      "identity_virtual_genres": {
+        "label": "AI 作品类型标签",
+        "description": "影片带这些官方类型标签即视为 AI 作品; 只出演这类作品的演员判为「虚拟」, 不去资料站补真人资料"
+      },
+      "identity_virtual_makers": {
+        "label": "AI 作品片商",
+        "description": "影片的片商与这些名字相同即视为 AI 作品"
+      },
+      "identity_virtual_title_keywords": {
+        "label": "AI 作品标题关键词",
+        "description": "影片标题含这些关键词时视为 AI 作品"
+      },
+      "identity_anonymous_patterns": {
+        "label": "匿名占位名正则",
+        "description": "命中的名字 (如「N・Yさん」「Aさん」) 不是可识别的名字: 不刮资料、不参与合并"
+      },
+      "identity_official_extra_min_groups": {
+        "label": "官方没有的演员保留所需来源组数",
+        "description": "影片演员名单里, 官方出演者栏没有、而库里有的演员, 至少被这么多个非官方的独立来源组列出才保留"
+      },
+      "birthday_placeholder_cross_check": {
+        "label": "占位日期交叉检验",
+        "description": "候选占位日期 (如 07-07) 只有在同一演员别的来源给出同年份但不同月日的比例够高时才判为占位; 真实生日会与别的来源一致"
+      },
+      "birthday_placeholder_cross_min_pairs": {
+        "label": "交叉检验最少可对照人数",
+        "description": "候选占位日期至少有这么多位演员同时有别的独立来源的生日可对照, 不足则无法核对 (保留候选)"
+      },
+      "birthday_placeholder_cross_min_conflict_ratio": {
+        "label": "交叉检验冲突比例",
+        "description": "可对照的演员里「同年份但月日不同」的比例至少达到多少才判为占位"
+      },
+      "dmm_affiliate_api_id": {
+        "label": "DMM アフィリエイト API 的 api_id (预留)",
+        "description": "目前官方出演名单走免登录的 GraphQL, 不使用; 申请到后再填 (ItemList / ActressSearch)"
+      },
+      "dmm_affiliate_id": {
+        "label": "DMM アフィリエイト API 的 affiliate_id (预留)",
+        "description": "目前不使用, 留空; 形如 xxxx-990"
+      },
       "height_review_gap_cm": {
         "label": "身高进待审的差距 (厘米)",
         "description": "各站身高相差不到这么多厘米不进待审 (身高常被官方改、也会长高 / 有误差): 先按来源可信度分档 (官方 > 高可信 > 低可信), 同档按独立来源多数, 再同票按资料来源顺序取; 相差达到这么多厘米仍进待审"

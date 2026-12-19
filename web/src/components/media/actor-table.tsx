@@ -131,6 +131,7 @@ const GENDER_I18N_KEY = exhaustiveRecord<ActorGender>()({
   female: "browse.person.genderFemale",
   male: "browse.person.genderMale",
   unknown: "browse.person.genderUnknown",
+  virtual: "browse.person.genderVirtual",
 } as const satisfies Record<ActorGender, MetadataKey>);
 
 const SORT_COLUMN_I18N_KEY = exhaustiveRecord<SortableColumn>()({
@@ -781,7 +782,7 @@ export function ActorTable({
                 </Button>
               </Menu.Target>
               <Menu.Dropdown>
-                {(["female", "male", "unknown"] as const).map((g) => (
+                {(["female", "male", "unknown", "virtual"] as const).map((g) => (
                   <Menu.Item key={g} onClick={() => void handleBatchGender(g)}>
                     {t(GENDER_I18N_KEY[g])}
                   </Menu.Item>

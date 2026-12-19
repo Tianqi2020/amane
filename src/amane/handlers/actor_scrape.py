@@ -33,6 +33,13 @@ from ..aggregate.actor_identity import (
     resolve_site_results,
     stored_values,
 )
+from ..aggregate.actor_identity_rules import (  # (fork)
+    GenderVerdict,
+    IdentityRules,
+    infer_gender,
+    is_anonymous_name,
+    is_virtual_actor_signals,
+)
 from ..aggregate.actor_vote import (
     minority_conflicts,
 )  # (fork)
@@ -84,6 +91,7 @@ from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
+from .actor_official_name import unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
@@ -257,6 +265,56 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         configured = _unique_sites([*all_profile_sites, *all_image_sites])
         if not configured:
             return TaskResult(success=False, error="尚未配置演员刮削站点")
+
+        rules = IdentityRules.from_config(self._config.actor_scraping)
+        try:  # 展示名统一成官方现名 (有官方署名作品证据才改); 改了名后下面按新名继续
+            if await unify_official_name(self._repo, payload.actor_id) is not None:
+                actor = await self._repo.get_actor(payload.actor_id) or actor
+        except Exception:
+            rec.warning("actor official name unify failed", actor_id=payload.actor_id, exc_info=True)
+        if is_anonymous_name(actor.name, rules):
+            # 匿名占位名 (「N・Yさん」首字母加敬称) 不是可识别的名字: 不刮资料, 不参与合并; NFO 里仍按影片署名原样写出
+            rec.info("actor name is anonymous, skipped", actor_id=payload.actor_id, name=actor.name)
+            return TaskResult(
+                True,
+                result=ActorScrapeResult(
+                    actor_id=payload.actor_id,
+                    field_sources={},
+                    failed_sites=[],
+                    image_count=0,
+                    skipped=f"演员名「{actor.name}」是匿名占位写法, 不是可识别的名字, 不刮削",
+                ),
+            )
+        signals = (
+            await self._repo.get_actor_gender_signals(payload.actor_id, rules)
+            if actor.gender is not ActorGender.MALE
+            else None
+        )
+        if signals is not None and actor.gender is not ActorGender.VIRTUAL and is_virtual_actor_signals(signals):
+            await self._repo.update_actor(payload.actor_id, gender=ActorGender.VIRTUAL)
+            actor.gender = ActorGender.VIRTUAL
+            rec.info(
+                "actor marked virtual", actor_id=payload.actor_id, films=signals.films, virtual=signals.virtual_films
+            )
+        if actor.gender is ActorGender.VIRTUAL:
+            # 虚拟人物 (AI 作品的人设) 没有真人资料: 不去资料站查, 免得把站点推断的真人资料补到人设上
+            rec.info("actor is virtual, skipped", actor_id=payload.actor_id, name=actor.name)
+            return TaskResult(
+                True,
+                result=ActorScrapeResult(
+                    actor_id=payload.actor_id,
+                    field_sources={},
+                    failed_sites=[],
+                    image_count=0,
+                    skipped=f"演员「{actor.name}」是虚拟人物, 没有真人资料, 不刮削",
+                ),
+            )
+        external_female: tuple[str, str] | None = None
+        if signals is not None and actor.gender is ActorGender.UNKNOWN:
+            verdict, basis, why = infer_gender(signals)
+            if verdict is GenderVerdict.FEMALE:
+                external_female = (basis, why)
+                rec.info("actor gender inferred", actor_id=payload.actor_id, basis=basis, why=why)
 
         gender = actor.gender
         # 性别已知时按该性别裁站; unknown 时其余站暂缓, 第一段学到性别则按性别补查, 没学到则照常补查.
@@ -589,6 +647,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 await self._prior_film_refs(actor.id or payload.actor_id, stored, by_site, verdicts),
             ),
             placeholders=await load_placeholder_table(self._repo, self._config.actor_scraping),
+            rules=rules,
+            external_female=external_female,
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
@@ -608,6 +668,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 女优站命中且作品核对通过: 回填女性, 依据 (来源站) 记在 field_sources, 快照与番号留在 raw.
             site_agg.gender = ActorGender.FEMALE
             site_agg.field_sources["gender"] = resolution.female_evidence
+            rec.info("actor gender set female", basis=resolution.female_evidence, why=resolution.gender_basis)
         if resolution.unchecked_sites or resolution.held:
             rec.update_summary(identity_unchecked_sites=sorted({*resolution.unchecked_sites, *resolution.held}))
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
@@ -849,19 +910,22 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         library: Mapping[str, LibraryValue] | None = None,
         stored: Mapping[str, LibraryValue] | None = None,
         placeholders: PlaceholderTable | None = None,
+        rules: IdentityRules | None = None,
+        external_female: tuple[str, str] | None = None,
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
         refs: dict[str, FilmRefs] = {}
         present = [meta for meta in results.values() if meta is not None]
         by_others: dict[frozenset[int], FilmRefs] = {}
+        dmm_ids = frozenset((await self._repo.get_actor_site_ids(actor_id)).get("dmm", ()))
         for site, meta in results.items():
             if meta is None:
                 continue
             # 页面没有作品表的站也要查: 影片侧证据 (库里影片的网上出演名单写着页面上的名字) 不需要页面列出作品
             others = frozenset(await self._stage_names.entity_ids_named(page_entity_names(meta, present)))
             if others not in by_others:
-                by_others[others] = await self._repo.get_actor_film_refs(actor_id, [*others])
+                by_others[others] = replace(await self._repo.get_actor_film_refs(actor_id, [*others]), dmm_ids=dmm_ids)
             refs[site] = by_others[others]
         resolution = resolve_site_results(
             results,
@@ -876,6 +940,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             tiers=self._config.actor_scraping.birthday_source_tiers,
             placeholders=placeholders,
             height_gap=self._config.actor_scraping.height_review_gap_cm,
+            rules=rules,
+            external_female=external_female,
         )
         for site, (raw_value, reduced) in resolution.birthday_demoted.items():
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)

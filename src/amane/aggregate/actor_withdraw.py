@@ -36,7 +36,13 @@ __all__ = [
 ]
 
 UNTRUSTED_STATUSES: frozenset[str] = frozenset(
-    {SiteStatus.HELD.value, SiteStatus.SUSPECT.value, SiteStatus.FOREIGN.value, SiteStatus.UNCHECKED.value}
+    {
+        SiteStatus.HELD.value,
+        SiteStatus.SUSPECT.value,
+        SiteStatus.FOREIGN.value,
+        SiteStatus.UNCHECKED.value,
+        SiteStatus.UNUSED.value,
+    }
 )
 """整条不用的处置; 这些站此前写进库里的内容才可能撤回 (撤不撤还要看下面的证据口径)."""
 

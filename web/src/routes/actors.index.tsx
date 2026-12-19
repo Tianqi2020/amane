@@ -72,6 +72,7 @@ const GENDER_I18N = {
   female: "browse.person.genderFemale",
   male: "browse.person.genderMale",
   unknown: "browse.person.genderUnknown",
+  virtual: "browse.person.genderVirtual",
 } as const satisfies Record<ActorGender, ParseKeys<"metadata">>;
 
 const ACTOR_RANGE_COLOR = {

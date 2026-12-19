@@ -1,0 +1,48 @@
+"""演员展示名统一成官方现名 (用户 12-16 定「署名用现艺名」): 官方出演者栏 (DMM 带女优编号) 的署名与库里的展示名写法不同时, 改成官方现名, 旧名留作别名.
+
+只在有作品证据时改, 不靠名字相似 (规则见 ``aggregate/official_cast.decide_official_name``). 改名走 ``rename_actor_with_review``: 影片出演者批量改写、
+旧名进别名、记一条已自动合并的审核行 (可在审核页撤销). 新名已是另一个演员的展示名时不动, 记一条待审 (可能是同一人的两个实体).
+演员的别名被锁、名字被钉住时不动. 存量: 演员刮削任务每次都会过一遍; 全库补跑用 ``重算演员 (离线)`` 任务.
+"""
+
+from __future__ import annotations
+
+import structlog
+
+from ..aggregate.official_cast import OfficialName, decide_official_name
+from ..db.actor_person import locked_fields_of
+from ..db.models import FacetDedupSource, FacetKind
+from ..db.repo_types import FacetGroupDraft
+from ..db.repository import Repository
+from ..enums import ActorField
+
+logger = structlog.get_logger()
+
+__all__ = ["unify_official_name"]
+
+
+async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
+    """返回已改成的官方现名 (没改返回 ``None``)."""
+    actor = await repo.get_actor(actor_id)
+    if actor is None or ActorField.ALIASES in locked_fields_of(actor):
+        return None
+    name, aliases, views = await repo.get_actor_official_views(actor_id)
+    known_ids = (await repo.get_actor_site_ids(actor_id)).get("dmm", set())
+    decision = decide_official_name(name, aliases, views, min_films=min_films, known_ids=known_ids)
+    if decision is None or await repo.facet_name_pinned(FacetKind.ACTOR, name):
+        return None
+    reason = f"官方出演者栏署名为「{decision.name}」({decision.basis}; 影片 {', '.join(decision.films[:5])})"
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[name, decision.name],
+        suggested_canonical=decision.name,
+        reason=reason,
+        source=FacetDedupSource.RULE,
+    )
+    renamed = await repo.rename_actor_with_review(actor_id, decision.name, draft)
+    if renamed is None:
+        await repo.add_pending_facet_dedup(draft)
+        logger.info("official name held for review", actor_id=actor_id, old=name, new=decision.name)
+        return None
+    logger.info("actor renamed to official name", actor_id=actor_id, old=name, new=decision.name, basis=decision.basis)
+    return decision

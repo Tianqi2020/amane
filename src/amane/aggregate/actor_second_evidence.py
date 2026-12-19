@@ -41,7 +41,7 @@ __all__ = [
     "trusted_snapshots",
 ]
 
-UNTRUSTED_STATUSES: frozenset[str] = frozenset({"held", "suspect", "foreign", "unchecked"})
+UNTRUSTED_STATUSES: frozenset[str] = frozenset({"held", "suspect", "foreign", "unchecked", "unused"})
 """身份核对记录里不可信的状态 (与 ``reviews/rejudge/facet_dedup.py`` 同一口径)."""
 
 EXCLUDED_SITES: frozenset[str] = frozenset({str(SiteName.SOUGOUWIKI), str(SiteName.GFRIENDS), "local_nfo"})

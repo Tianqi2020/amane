@@ -2816,6 +2816,62 @@
         "label": "Manual placeholders",
         "description": "Add placeholders by hand (site -> list): MM-DD (whole month-day, e.g. 11-30) or DD (day only, e.g. 30); merged with the measured ones"
       },
+      "identity_min_foreign_films": {
+        "label": "Films that must mismatch to reject a page",
+        "description": "When a site page lists works and at least this many library films inside the page's date window all fail to match, the page is judged a different person without review"
+      },
+      "identity_single_source_min_fields": {
+        "label": "Minimum fields to adopt a single source",
+        "description": "A single source (with work evidence and no conflict) is adopted only if its page has at least this many profile fields"
+      },
+      "identity_female_only_sites": {
+        "label": "Female-only profile sites",
+        "description": "For actors of unknown gender, a work-verified match on these sites marks them female and records the basis"
+      },
+      "identity_ts_genres": {
+        "label": "Trans / crossdresser genre tags",
+        "description": "If the actor's films carry these official genre tags (or the actor has a trans flag), the JavLibrary cast column alone does not make her female"
+      },
+      "identity_virtual_genres": {
+        "label": "AI work genre tags",
+        "description": "Films with these genre tags are AI works; actors who only appear in such works become Virtual and are not enriched from profile sites"
+      },
+      "identity_virtual_makers": {
+        "label": "AI work makers",
+        "description": "Films from these makers are treated as AI works"
+      },
+      "identity_virtual_title_keywords": {
+        "label": "AI work title keywords",
+        "description": "Films whose title contains these words are treated as AI works"
+      },
+      "identity_anonymous_patterns": {
+        "label": "Anonymous name patterns",
+        "description": "Names matching these regexes (e.g. N・Yさん) are not identifiable: no profile scraping, no merging"
+      },
+      "identity_official_extra_min_groups": {
+        "label": "Source groups needed to keep a non-official cast name",
+        "description": "A cast name missing from the official cast list is kept only if at least this many independent non-official source groups list it"
+      },
+      "birthday_placeholder_cross_check": {
+        "label": "Cross-check placeholder dates",
+        "description": "A candidate placeholder date (e.g. 07-07) counts only if other sources often give the same year but a different month-day for those actors"
+      },
+      "birthday_placeholder_cross_min_pairs": {
+        "label": "Minimum comparable actors",
+        "description": "Candidate dates need at least this many actors with another independent source's birthday to be verified; otherwise the candidate is kept"
+      },
+      "birthday_placeholder_cross_min_conflict_ratio": {
+        "label": "Conflict ratio",
+        "description": "Share of comparable actors with same year but different month-day required to treat the date as a placeholder"
+      },
+      "dmm_affiliate_api_id": {
+        "label": "DMM affiliate API api_id (reserved)",
+        "description": "Not used yet: official cast comes from the login-free GraphQL; fill in once approved (ItemList / ActressSearch)"
+      },
+      "dmm_affiliate_id": {
+        "label": "DMM affiliate API affiliate_id (reserved)",
+        "description": "Not used yet; leave empty; looks like xxxx-990"
+      },
       "height_review_gap_cm": {
         "label": "Height review gap (cm)",
         "description": "Heights from different sites that differ by less than this are not sent to review (heights are often revised and people grow): decided by source tier (official > high > low), then majority within the tier, then source order. A gap this large or larger still goes to review"

@@ -9,7 +9,7 @@
   保留了旧版面 (metatube-sdk-go 的 av-league 提供者) 的两处写法, 出现时才取.
 - 不存在的编号返回 **410** (不是 404), 按「站内没有」处理 (``None``, 不算来源失败).
 
-页面没有作品番号列表 (作品区是无番号的卡片), 所以不给 ``film_numbers``, 身份核对靠名字与影片侧证据; 找法:
+页面没有作品番号列表 (作品区是无番号的卡片, 只有标题与发售日), 所以不给 ``film_numbers``, 给 ``film_titles`` 与 ``film_dates`` (标题加发售日对库里影片, 页面只列一部分作品, 不当作全部), 身份核对靠它们与影片侧证据; 找法:
 搜索结果里名字与查找名 (NFKC 折叠、忽略大小写) 相同的卡片恰好一张才取演员页, 同名多人不猜、不回退首条; 取到的页面名字 / 别名必须仍含查找名.
 
 头像不做 (只声明 ``ACTOR_PROFILE``). 出道日 (``デビュー``) ``ActorMetadata`` 没有对应字段, 不取; 推特 / Instagram 用户名不取 (不是本站自己的编号).
@@ -99,6 +99,17 @@ def _aliases(html: Selector, rows: dict[str, str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def work_cards(html: Selector) -> dict[str, str]:
+    """演员页作品卡片 (``a.detail-work-card``): 标题 -> 发售日. 页面不给番号, 只有标题与发售日 (只列一部分作品)."""
+    out: dict[str, str] = {}
+    for card in html.xpath('//a[contains(@class,"detail-work-card")]'):
+        title = _squash(card.attrib.get("title", ""))
+        stamp = card.xpath(".//time/@datetime").get() or ""
+        if title and re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp):
+            out.setdefault(title, stamp)
+    return out
+
+
 def parse_actress_page(text: str, url: str, actress_id: str) -> ActorMetadata | None:
     """演员页 → 档案; 没有名字 (不是演员页) 返回 ``None``. 生日只收完整的年月日."""
     html = Selector(text=text)
@@ -111,7 +122,10 @@ def parse_actress_page(text: str, url: str, actress_id: str) -> ActorMetadata | 
     height = _HEIGHT.search(rows.get("身長", ""))
     birthday = _BIRTHDAY.search(rows.get("生年月日", ""))
     place = rows.get("出身", "")
+    cards = work_cards(html)
     return ActorMetadata(
+        film_titles=list(cards),
+        film_dates=cards,
         name=name,
         aliases=[a for a in _aliases(html, rows) if a != name],
         gender=ActorGender.FEMALE,
