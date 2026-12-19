@@ -23,6 +23,7 @@ from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageRe
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
+from ...handlers.models import ActorScrapePayload, CacheKind
 from ...handlers.unresolved import enabled_kinds
 from ...media.file_type import detect_media_type, is_image_mime
 from ...media.pipeline import crop_poster_from_cover
@@ -172,6 +173,25 @@ async def resolve_actor_field_review(review_id: int, repo: RepoDep) -> ActorFiel
         raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
     if row is None:
         raise HTTPException(status_code=404, detail="没有这条演员字段待审")
+    return ActorFieldResolveResponse(id=review_id, status=row.status.value)
+
+
+@router.post("/actor-field/{review_id}/adopt")
+async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldResolveResponse:
+    """确认演员资料来源待审「页面就是这个演员」: 结案, 这个站的身份判定记为采用 (之后每次演员刮削按它认), 并排一次按缓存的演员刮削把它并进字段.
+    与「建议批量确认」里的「是同一人」同一条路径 (``ReviewSuggestService.confirm``)."""
+    try:
+        row = await repo.adopt_actor_source(review_id)
+    except ActorFieldAlreadyResolved as e:
+        raise HTTPException(status_code=409, detail="这条演员字段待审已处理") from e
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if row is None:
+        raise HTTPException(status_code=404, detail="没有这条演员字段待审")
+    await repo.create_task(
+        task_type=TaskType.ACTOR_SCRAPE,
+        payload=ActorScrapePayload(actor_id=row.actor_id, use_cache={CacheKind.metadata, CacheKind.trans}),
+    )
     return ActorFieldResolveResponse(id=review_id, status=row.status.value)
 
 

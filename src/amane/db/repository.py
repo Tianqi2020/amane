@@ -70,6 +70,7 @@ class Repository(
     repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
     repos.CostarsRepoMixin,
+    repos.ReviewSuggestionsRepoMixin,  # (fork)
     repos.UnmaskRepoMixin,
     repos.UnresolvedRepoMixin,
 ):

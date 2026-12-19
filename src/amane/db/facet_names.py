@@ -859,14 +859,15 @@ class SitedName:
 def classify_sited(row: SitedName, name: str, target: str | None) -> str | None:
     """一部片某个站快照里的写法 (名字 ``name`` 的某个写法) 当哪种证据:
 
-    - ``"evidence"``: 它是这部片这个字段实际取值的站 (旧 NFO 只有它就是取值来源时才算), 而且规则会改到这部片 (现值还是这个来源名, 或已被规则改成目标), 能挡规则;
+    - ``"evidence"``: 它是这部片这个字段实际取值的站 (旧 NFO 不算: 它只当旁证), 而且规则会改到这部片 (现值还是这个来源名, 或已被规则改成目标), 能挡规则;
     - ``"conflict"``: 取值站是 dmm / r18dev: 它和 r18dev 的牌子编号对不上是数据冲突, 列出来交人看, 不挡规则也不改片;
     - ``"side"``: 不是取值的站 (母公司、发行方、没被采用的旧 NFO): 只是旁证, 不挡规则, 单独列出;
     - ``None``: 快照里的值就是规则目标 (显示名) 本身, 不算证据.
     """
     if target is not None and row.spelling == target:
         return None
-    if not row.sourced:
+    if not row.sourced or row.site.split(":", 1)[0] == "local_nfo":
+        # (fork, 2026-12-19) 旧 NFO 不是可信来源: 即使它恰是取值站 (兜底取的) 也只算旁证, 不挡规则也不当数据冲突.
         return "side"
     if row.site.split(":", 1)[0] in PRIMARY_NAME_SITES:
         return "conflict"

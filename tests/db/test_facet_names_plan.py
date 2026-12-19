@@ -291,7 +291,7 @@ def test_classify_sited_only_the_value_source_can_be_evidence_dmm_and_r18dev_are
     def row(site: str, source: str | None, spelling: str = "SHIGEKI", current: str = "SHIGEKI") -> SitedName:
         return SitedName(ref=ref, current=current, spelling=spelling, site=site, source=source)
 
-    assert classify_sited(row("local_nfo", "local_nfo"), "SHIGEKI", "縛激") == "evidence"  # 旧 NFO 恰是取值站
+    assert classify_sited(row("local_nfo", "local_nfo"), "SHIGEKI", "縛激") == "side"  # 旧 NFO 即使是取值站也只算旁证
     assert classify_sited(row("local_nfo", "javlibrary"), "SHIGEKI", "縛激") == "side"  # 旧 NFO 写错, 不是取值站
     assert classify_sited(row("javlibrary", "dmm"), "SHIGEKI", "縛激") == "side"  # 母公司名
     assert classify_sited(row("mgstage", None), "SHIGEKI", "縛激") == "side"  # 没有取值记录: 不算证据

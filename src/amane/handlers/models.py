@@ -137,6 +137,9 @@ class ScrapePayload(BaseModel):
     带 ``media_file_id`` 的刮削不需要它: 文件绑定到哪个条目就刮哪个."""
     fresh_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """不复用库里快照、强制重新请求的站 (站名, 带语言的节点按站名一并算): 来源追溯页「一键重刮」对可疑站用; 其余站照常用缓存. 默认空."""
+    fresh_hint: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 点名重刮的站 (``fresh_sites``) 第一次请求就带的线索 (胜出那部片的年份 / 片商 / 演员 / 标题, 同 ``SearchHint``): 离线重算记下的「需要定向重刮」
+    (``sites[站].same_number.hint``) 带出; 空 = 照常. 点名的站带它请求, 其余站不受影响."""
     only_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """只补抓这些站 (站名): 只有它们发请求 (不复用冷却期内的失败快照, 同 ``fresh_sites``), 其余站只用库里的快照, 没有快照的不请求、不记失败,
     没点名的兜底来源也不请求 (点名的兜底站照常按第三段触发条件请求). 「补抓某个站没拿到的影片」(``POST /api/lineage/site-gaps/rescrape``) 用; 默认空 = 照常刮削所有站."""
@@ -229,6 +232,8 @@ class RescueSiteReport(BaseModel):
     """在共享主机门 (存档门) 前排队的秒数 (不计入每站 180 秒取回时限); 没排过队时不出现."""
     triggers: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """这个站这次为什么被请求 (触发原因, 如 ``primary_missing`` / ``no_thumb`` / ``identity_unsettled``); 没请求的站在 ``reason`` 里 (如 ``on_demand_not_triggered``)."""
+    permanent: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) ``failed`` 且是固定失败 (如 hmv 年龄确认拿到空壳页): 重试也不会变好, 不自动重试, 界面标「固定失败 (原因)」; 暂时失败不出现."""
 
 
 class RescueNote(BaseModel):
@@ -257,9 +262,13 @@ class CostarEntry(BaseModel):
             "identity_ambiguous",
             "identity_suspect",
             "identity_confirmed",
+            "profile_backed",
             "duplicate_suspect",
             "previously_listed",
             "male_protected",
+            "reference_only",
+            "ts_signal",
+            "short_name",
             "approved",
         ]
         | None
@@ -900,6 +909,14 @@ class RecomputeResult(BaseModel):
     """只有旧 NFO 快照、没有任何网上来源、在线刮削也找不到的片数 (单列, 不计入 ``failed``)."""
     by_field: dict[str, int] = Field(default_factory=dict, description="差异按字段计数")
     blocked_side_effects: dict[str, int] = Field(default_factory=dict, description="沙盒里跳过的写操作及涉及的片数")
+    needs_model_fields: dict[str, int] = Field(
+        default_factory=dict,
+        description="因为要模型 (离线又没开模型) 而没法重算的字段 -> 涉及的片数 (简介 plot 等), 不计入差异",
+    )
+    legacy_reviews: int = 0
+    """库里还留着旧 NFO 判定行、采用后会结案的片数 (这些片算 ``differs``)."""
+    source_changed: int = 0
+    """值没变但来源从旧 NFO 改成网上来源的片数 (这些片算 ``differs``)."""
     last_id: int | None = None
     complete: bool = False
     """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""

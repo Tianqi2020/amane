@@ -1,13 +1,14 @@
 """分类重名审核: 查重没有把握的组等人确认, 以及已合并的组可以撤销."""
 
 import time
-from typing import Annotated
+from typing import Annotated, Any
 from weakref import WeakKeyDictionary
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, SortOrder
+from ...db.repo_types import BATCH_HOLD_KEY
 from ...db.repos.facet_dedup_reviews import FILM_LIST_LIMIT
 from ...db.review_sort import FacetDedupSortField
 from ...handlers.nfo_field_sync import reverse_sync_payloads
@@ -41,6 +42,13 @@ _UNVERIFIED_SITE: dict[FacetDedupSource, str] = {FacetDedupSource.SOUGOUWIKI: "s
 """建议只靠单个站点的别名 / 另一艺名得出的来源 → 站点名. 演员别名来源核对修好之前, 这类待审建议都按「未核实」提示."""
 
 
+def _batch_hold(review: FacetDedupReview) -> Any:
+    """待审行里记的「不进建议批量确认」原因 (没有或不是待审为 ``None``)."""
+    if review.status is not FacetDedupStatus.PENDING:
+        return None
+    return review.affected.get(BATCH_HOLD_KEY) or None
+
+
 def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None = None) -> FacetDedupReviewItem:
     assert review.id is not None
     sources = review.affected.get("sources", [])
@@ -60,6 +68,7 @@ def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None 
         decided_at=review.decided_at,
         name_info=name_info or {},
         unverified_site=(_UNVERIFIED_SITE.get(review.source) if review.status is FacetDedupStatus.PENDING else None),
+        batch_hold=_batch_hold(review),
     )
 
 
@@ -157,10 +166,16 @@ BATCH_LIST_LIMIT = 200
 BATCH_SCAN_PAGE = 200
 
 
+def batch_threshold(config: ConfigDep) -> float:
+    """「建议批量确认」实际用的门槛 (分类重名、共演、演员来源三处共用): ``batch_confirm_threshold`` 与 ``min_confidence`` 里较小的一个 (大模型组不再直接合并, 两道门槛之间不留空档)."""
+    facet = config.hot.facet_dedup
+    return min(facet.batch_confirm_threshold, facet.min_confidence)
+
+
 async def _batch_suggested(repo: RepoDep, config: ConfigDep, kind: FacetKind | None) -> list[FacetDedupReview]:
     """「建议批量确认」的待审组: 大模型给的组 (``source=llm``), 有建议名且在组内, 把握程度达到 ``facet_dedup.batch_confirm_threshold``,
-    没有「身份未核实」提示. 把握低、没有建议名、规则给的都不在里面 (逐条看)."""
-    threshold = config.hot.facet_dedup.batch_confirm_threshold
+    没有护栏命中 (``batch_hold``: 剔过成员 / 写法变体依据 / 系列片商或编号冲突 / 与判过不同的组重叠, 入待审时记下). 把握低、没有建议名、规则给的都不在里面 (逐条看)."""
+    threshold = batch_threshold(config)
     found: list[FacetDedupReview] = []
     offset = 0
     while True:
@@ -175,7 +190,7 @@ async def _batch_suggested(repo: RepoDep, config: ConfigDep, kind: FacetKind | N
             and r.confidence >= threshold
             and r.suggested_canonical in r.names
             and len(r.names) >= 2
-            and r.source not in _UNVERIFIED_SITE
+            and _batch_hold(r) is None
         )
         offset += BATCH_SCAN_PAGE
         if offset >= total:
@@ -189,7 +204,7 @@ async def get_batch_suggestions(
     """建议批量确认: 已有大模型裁决、把握度达到门槛 (``facet_dedup.batch_confirm_threshold``, 默认 0.9) 的待审组, 单独列出; 一键确认见 ``POST /batch-confirm``."""
     rows = await _batch_suggested(repo, config, kind)
     return FacetDedupBatchSuggestions(
-        threshold=config.hot.facet_dedup.batch_confirm_threshold,
+        threshold=batch_threshold(config),
         total=len(rows),
         items=[_item(r) for r in rows[:BATCH_LIST_LIMIT]],
     )

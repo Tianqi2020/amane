@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from ..aggregate.rescue import RESCUE_MARK
-from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
+from ..aggregate.stale import CONSENSUS_MARK, IDENTITY_MARK, STALE_MARK
 from ..llm.offline import OfflineGate
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ __all__ = [
     "sandbox",
 ]
 
-MARK_KEYS: tuple[str, ...] = (STALE_MARK, IDENTITY_MARK, RESCUE_MARK, "_restored_from")
+MARK_KEYS: tuple[str, ...] = (STALE_MARK, IDENTITY_MARK, CONSENSUS_MARK, RESCUE_MARK, "_restored_from")
 """库里 ``raw`` 的快照上的内部标记: 来源库的快照内容里没有它们 (入库时去掉), 重算时从 ``metadata.raw`` 叠加回来, 用户的放行 / 排除判断仍然生效."""
 
 READ_PREFIXES: tuple[str, ...] = ("get_", "list_", "has_", "count_", "find_", "load_")
@@ -105,6 +105,8 @@ class SandboxOutcome:
     """各站同号多部片的挑片结果 (``aggregate.same_number_cache.same_number_states``): 选了哪个商品 / 同号分不清."""
     not_aggregated: dict[str, str] = field(default_factory=dict)
     """沙盒里有快照、却没进聚合的站 → 原因 (``identity:<state>`` / ``stale:<reason>``): 被 ``_identity`` / ``_stale`` 标记挡在外面的站."""
+    voided_witness_marks: list[str] = field(default_factory=list)
+    """离线重判时作废的旧标记 (``basis == file_witness``: 以前用旧 NFO 当证人判出来的排除 / 搁置) 的站键; 它们不再挡住重判结果."""
     rejudge_conflict: list[str] = field(default_factory=list)
     """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了旧的身份标记, 重算结果不可采用."""
     would_record_costars: list[dict[str, Any]] = field(default_factory=list)
@@ -207,7 +209,14 @@ class SandboxRaw:
 async def current_snapshots(store: Any, repo: Any, metadata_id: int, number: str) -> dict[str, dict[str, Any]]:
     """来源库里这部片的当前快照 (离线重算与离线采用共用): 同号有多个条目时只认明确归属这部片的快照行 (没有 metadata_id 的按番号行可能是兄弟条目的)."""
     by_number = len(await repo.list_metadata_by_number(number)) < 2
-    return await store.current_movie_raw(metadata_id, number, by_number=by_number)
+    # (fork) 库里 raw 记着这部片各站现用的详情页: 同站有几页 (一致性核对改取过另一部片) 时先取现用的那页, 不让错的那页因重新抓到而变成「最新」
+    meta = await repo.get_metadata(metadata_id)
+    prefer = {
+        key: str(snap["source_url"])
+        for key, snap in ((meta.raw if meta is not None else None) or {}).items()
+        if isinstance(snap, Mapping) and snap.get("source_url")
+    }
+    return await store.current_movie_raw(metadata_id, number, by_number=by_number, prefer_urls=prefer)
 
 
 def build_sandbox_raw(db_raw: Mapping[str, Any] | None, sources: Mapping[str, Mapping[str, Any]]) -> SandboxRaw:

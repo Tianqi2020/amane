@@ -22,6 +22,7 @@ import {
   listUnresolvedQueryKey,
   releaseUnresolvedMutation,
   requeueOrganizeMutation,
+  adoptActorFieldReviewMutation,
   resolveActorFieldReviewMutation,
   unreleaseUnresolvedMutation,
 } from "@/client/@tanstack/react-query.gen";
@@ -34,6 +35,7 @@ import type {
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -85,6 +87,7 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
       }),
   };
   const resolveActor = useMutation({ ...resolveActorFieldReviewMutation(), ...options });
+  const adoptActor = useMutation({ ...adoptActorFieldReviewMutation(), ...options });
   const target = jumpTab(item.tab);
   return (
     <Group gap="sm" wrap="nowrap" align="flex-start">
@@ -116,14 +119,26 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
           {t("unresolved.go")}
         </Button>
       ) : item.ref_id != null && item.kind !== "actor_unscraped" ? (
-        <Button
-          size="compact-xs"
-          variant="light"
-          loading={resolveActor.isPending}
-          onClick={() => resolveActor.mutate({ path: { review_id: item.ref_id as number } })}
-        >
-          {t("unresolved.confirmKeep")}
-        </Button>
+        <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
+          {item.kind === "actor_unverified" && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              loading={adoptActor.isPending}
+              onClick={() => adoptActor.mutate({ path: { review_id: item.ref_id as number } })}
+            >
+              {t("unresolved.confirmSame")}
+            </Button>
+          )}
+          <Button
+            size="compact-xs"
+            variant="light"
+            loading={resolveActor.isPending}
+            onClick={() => resolveActor.mutate({ path: { review_id: item.ref_id as number } })}
+          >
+            {t("unresolved.confirmKeep")}
+          </Button>
+        </Group>
       ) : null}
     </Group>
   );
@@ -394,6 +409,7 @@ export function UnresolvedReviews() {
               scope={selected.size > 0 ? "selected" : "all"}
             />
             <RejudgeButton kind="actor_field" size="sm" label={t("rejudge.buttonActorField")} />
+            <ReviewSuggestButtons kind="actor_source" size="sm" onChanged={refresh} />
           </Group>
         }
         belowToolbar={

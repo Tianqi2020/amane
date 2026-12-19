@@ -10,13 +10,12 @@ from amane.aggregate import aggregate, compile_priority
 from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
 from amane.aggregate.engine import JAVLIBRARY_ACTOR_DISPLAY_CAP, actor_completeness_warnings
 from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.reconcile import FieldComparison, Verdict, assess_difference
+from amane.aggregate.reconcile import FieldComparison, Verdict
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.dmm import _performer_fragment_names, _performer_fragment_url
 from amane.crawlers.sites.local_nfo import parse_nfo
 from amane.enums import ActorGender, MetadataField
-from amane.handlers.legacy_nfo import NFO_SOURCE, apply_import
-from amane.llm.adjudicator import Choice, Ruling
+from amane.handlers.legacy_nfo import fill_missing
 from amane.parsing.actor_name import drop_ui_labels
 
 OFF, DMM, R18, LIB, BUS = "official", "dmm", "r18dev", "javlibrary", "javbus"
@@ -104,17 +103,16 @@ async def test_alias_in_brackets_matches_same_person() -> None:
     assert [a.name for a in res.metadata.actors] == ["Miu Aikawa", "乙"]
 
 
-def test_legacy_nfo_choice_overrides_superset_result() -> None:
-    """旧 NFO 比对在聚合之后: 选 NFO 的裁决写回自己的名单与来源, 不被超集步骤改动."""
+def test_legacy_nfo_never_overrides_the_online_cast() -> None:
+    """旧 NFO 不是可信来源 (2026-12-19): 网上有名单时兜底不动它, 名单与来源仍是网上的."""
     meta = AggregatedMetadata(number="X-1", actors=[FilmActor(name="甲"), FilmActor(name="乙")])
     meta.field_sources["actors"] = R18
     comparison = FieldComparison(
         field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["丙"], online=["甲", "乙"], evidence={}
     )
-    ruling = {MetadataField.ACTORS: Ruling(choice=Choice.NFO, confidence=0.9)}
-    apply_import(meta, [comparison], ruling, min_confidence=0.5)
-    assert [a.name for a in meta.actors] == ["丙"]
-    assert meta.field_sources["actors"] == NFO_SOURCE
+    fill_missing(meta, [comparison])
+    assert [a.name for a in meta.actors] == ["甲", "乙"]
+    assert meta.field_sources["actors"] == R18
 
 
 class TestIncompleteMarker:
@@ -351,13 +349,6 @@ async def test_aggregate_exposes_primary_actors_and_sources() -> None:
     assert res.actor_sources == {"乙": [BUS, LIB]}
 
 
-def test_identity_check_uses_primary_actors_not_merged_list() -> None:
-    """HIGH-2: 旧 NFO 与「主选来源原始名单」零交集即为演员无交集, 即使合并名单里有交集."""
-    cmp = FieldComparison(field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["甲"], online=["乙", "甲"])
-    assert assess_difference([cmp]).reasons == ()
-    assert [r.value for r in assess_difference([cmp], primary_actors=["乙"]).reasons] == ["actors_disjoint"]
-
-
 @pytest.mark.asyncio
 async def test_javlibrary_ten_as_final_source_also_warns() -> None:
     names = [f"演员{i}" for i in range(10)]
@@ -414,16 +405,6 @@ async def test_alias_bracket_forms_vote_as_one_person() -> None:
     names = [a.name for a in res.metadata.actors]
     assert len(names) == 4
     assert names[:2] == ["a", "b"]
-
-
-def test_alias_bracket_names_are_not_identity_disjoint() -> None:
-    """M-C: 旧 NFO 的 ``木下ひまり`` 与网上 ``木下ひまり（花沢ひまり）`` 是同一人, 不算演员无交集 (REAL-923)."""
-    cmp = FieldComparison(
-        field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["木下ひまり"], online=["木下ひまり（花沢ひまり）"]
-    )
-    assert assess_difference([cmp]).reasons == ()
-    other = FieldComparison(field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["甲"], online=["乙"])
-    assert [r.value for r in assess_difference([other]).reasons] == ["actors_disjoint"]
 
 
 def test_actor_sources_include_backing_sites() -> None:

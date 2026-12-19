@@ -10,6 +10,9 @@ from amane.db.models import DuplicateResolution, DuplicateReviewStatus, MediaFil
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.media import ResourceStore
 from amane.observability.models import OrganizeConflictReason
+from amane.organize import duplicates as duplicates_module
+from amane.organize.duplicates import is_amane_nfo as real_is_amane_nfo
+from amane.parsing.nfo_files import is_nfo_backup
 from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
@@ -17,6 +20,12 @@ if TYPE_CHECKING:
     from amane.net.http import WebClient
 
 NUMBER = "AIAV-001"
+
+
+@pytest.fixture(autouse=True)
+def amane_nfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """视频旁的 (非备份) NFO 当成 Amane 写的 (版本标记只读 Amane 写的 NFO); 旧 NFO 不读的用例自己还原."""
+    monkeypatch.setattr(duplicates_module, "is_amane_nfo", lambda path: not is_nfo_backup(path))
 
 
 async def _library(repo: Repository, tmp_path: Path, name: str = "lib") -> tuple[int, Path]:
@@ -237,26 +246,38 @@ async def test_version_from_nfo_across_libraries(
     assert (await repo.get_duplicate_review_by_media(new_id) is not None) is held
 
 
-def _nfo_with_actor(video: Path, actor: str, tag: str | None = None) -> None:
-    extra = f"<tag>{tag}</tag>" if tag else ""
-    video.with_suffix(".nfo").write_text(f"<movie><actor><name>{actor}</name></actor>{extra}</movie>", encoding="utf-8")
-
-
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize(("new_actor", "held"), [("乙", True), ("甲", False)])
-async def test_different_version_held_only_when_content_differs(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, new_actor: str, held: bool
+@pytest.mark.parametrize(("new_minutes", "held"), [(50, True), (118, False)])
+async def test_different_version_held_only_when_duration_differs(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, new_minutes: int, held: bool
 ) -> None:
-    """版本不同: 内容明显不同 (演员无交集) 才拦, 内容相同不拦."""
+    """版本不同: 实测时长差得很多 (内容明显不同) 才拦, 时长相近不拦; NFO 里的演员不参与比对."""
     lib_id, root = await _library(repo, tmp_path)
     meta_id = await _metadata(repo)
-    _, old_video = await _file(repo, lib_id, root, meta_id, f"old/{NUMBER}.mp4")
-    _nfo_with_actor(old_video, "甲", "流出")
+    old_id, old_video = await _file(repo, lib_id, root, meta_id, f"old/{NUMBER}.mp4")
+    _nfo(old_video, "流出")
+    await repo.update_media_file(old_id, duration=120 * 60.0)
     new_id, new_video = await _file(repo, lib_id, root, meta_id, f"inbox/{NUMBER} a.mp4")
-    _nfo_with_actor(new_video, new_actor)
+    new_video.with_suffix(".nfo").write_text("<movie><actor><name>乙</name></actor></movie>", encoding="utf-8")
+    await repo.update_media_file(new_id, duration=new_minutes * 60.0)
     result = await _run(repo, resource_store, lib_id, new_id)
     assert result.conflicted == int(held)
     assert (await repo.get_duplicate_review_by_media(new_id) is not None) is held
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_old_nfo_version_mark_does_not_split_versions(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库里已有文件旁是旧 NFO (不是 Amane 写的) 标了「流出」: 不算版本, 两份仍是同一版本, 照常拦成重复."""
+    monkeypatch.setattr(duplicates_module, "is_amane_nfo", real_is_amane_nfo)  # 还原成真判断 (成果清单里没有这份 NFO)
+    lib_id, root = await _library(repo, tmp_path)
+    meta_id = await _metadata(repo)
+    _, old_video = await _file(repo, lib_id, root, meta_id, f"old/{NUMBER}.mp4")
+    _nfo(old_video, "流出")
+    new_id, _ = await _file(repo, lib_id, root, meta_id, f"inbox/{NUMBER} a.mp4")
+    result = await _run(repo, resource_store, lib_id, new_id)
+    assert result.conflicted == 1
 
 
 @pytest.mark.asyncio(loop_scope="function")

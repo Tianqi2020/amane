@@ -163,13 +163,25 @@ async def lineage_site_gaps(
     site: str,
     repo: RepoDep,
     runtime: RuntimeDep,
+    config: ConfigDep,
     states: Annotated[list[GapState] | None, Query()] = None,
     limit: int = 5000,
 ) -> SiteGapsResponse:
-    """列出「这个站这次没拿到新数据」的影片 (请求失败过 / 没有快照); 只读. 依据见 ``lineage.site_gaps``."""
+    """列出「这个站这次没拿到新数据」的影片 (请求失败过 / 没有快照); 只读. 依据见 ``lineage.site_gaps``.
+
+    (fork) 固定失败 (``state=permanent``, 重试也不会变好) 单列并写明原因; 暂时失败的兜底站失败行带下次自动重试时间 (``next_retry_at``).
+    """
     wanted = states or list(GAP_STATES)
+    scraping = config.hot.scraping
     gaps = await list_site_gaps(
-        repo, runtime.lineage_store, site, routes=_site_routes(runtime), states=wanted, limit=limit + 1
+        repo,
+        runtime.lineage_store,
+        site,
+        routes=_site_routes(runtime),
+        states=wanted,
+        limit=limit + 1,
+        auto_retry=scraping.rescue_auto_retry,
+        retry_max=scraping.rescue_retry_max,
     )
     truncated = len(gaps) > limit
     gaps = gaps[:limit]

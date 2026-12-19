@@ -5,7 +5,7 @@ import re
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
@@ -290,8 +290,7 @@ def _merge_new_content_route_defaults(data: dict[str, Any]) -> dict[str, Any]:
 
 
 #: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级). 默认不含旧 NFO (``local_nfo``): 视频旁的 NFO 可能是 amane 自己写的,
-#: 不当来源回灌. 旧 NFO 可拖进列表调整位置, 不在列表里时排在最后; 导入旧 NFO 时它不进字段链, 而按这个位置与网上来源比先后
-#: (``nfo_import.order_fields``).
+#: 不当来源回灌. (fork, 2026-12-19) 旧 NFO 不是可信来源, 只在网上完全没有值时兜底: 写进路由也一律排到最后 (``_film_content_routes``).
 _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.CENSORED: [
         SiteName.OFFICIAL,
@@ -1170,7 +1169,7 @@ class ScrapingConfig(SettingsModel):
     )
     """该类型实际请求的站点 ⊆ 此表; field_priority 只在表内重排.
 
-    表内顺序同时是取值顺序: 排在前面的先取. ``local_nfo`` (旧 NFO) 也可放入, 导入旧 NFO 时按它的位置与网上来源比先后.
+    表内顺序同时是取值顺序: 排在前面的先取. ``local_nfo`` (旧 NFO) 不是可信来源, 只作兜底: 放在哪里都会被排到最后, 不能排在任何网上来源之前.
     """
 
     content_routes_seen: dict[ContentType, list[str]] = Field(
@@ -1255,31 +1254,6 @@ class ScrapingConfig(SettingsModel):
             "触发后只问能给完整演员表的来源 (sougouwiki_film、avbase、avwiki、minnano_film 等), 按路由顺序每两个一批, "
             "两个独立来源名单一致就不再问后面的. 关闭后回到旧行为 (有缺口就请求全部能补演员的兜底来源)"
         ),
-    )
-
-    product_pick_runtime_margin_minutes: float = Field(  # (fork)
-        default=5.0,
-        ge=0,
-        le=120,
-        description=(
-            "同一个番号在旧 NFO 与网上是商品层面不同的两部片时 (同号撞片), 用文件实测片长选边: 文件片长离一边比离另一边近至少这么多分钟才算证据 "
-            "(两边的片长都落在片长核对容差内时靠它拉开差距)"
-        ),
-    )
-    product_pick_min_votes: int = Field(  # (fork)
-        default=2,
-        ge=1,
-        le=5,
-        description=(
-            "同号撞片选边至少要有几项独立证据 (文件片长、文件所在目录名与标题 / 片商吻合、独立站点组与旧 NFO 同片) 指向同一边、另一边没有证据, "
-            "才选它; 不够或互相矛盾的进冲突审核, 不混着取值"
-        ),
-    )
-    product_pick_folder_min_ratio: float = Field(  # (fork)
-        default=0.6,
-        ge=0.1,
-        le=1.0,
-        description="同号撞片选边时, 文件所在目录名 (去掉括号装饰) 的二字组有多大比例出现在一边的标题 / 片商文字里才算吻合",
     )
 
     rescue_auto_retry: bool = Field(  # (fork)
@@ -1444,9 +1418,12 @@ class ScrapingConfig(SettingsModel):
     @classmethod
     def _film_content_routes(cls, v: dict[ContentType, list[str]]) -> dict[ContentType, list[str]]:
         allowed = frozenset(FILM_METADATA_SITES)
+        out: dict[ContentType, list[str]] = {}
         for ct, sites in v.items():
             assert_sites_allowed(sites, allowed, field=f"content_routes.{ct}", allow_external=True)
-        return v
+            # (fork, 2026-12-19) 旧 NFO 只在网上完全没有值时兜底: 排到路由最后, 不能排在任何网上来源前面 (V15).
+            out[ct] = [*(s for s in sites if s != LOCAL_NFO_SITE), *(s for s in sites if s == LOCAL_NFO_SITE)]
+        return out
 
     @field_validator("preferred_fields")
     @classmethod
@@ -1545,6 +1522,10 @@ class ScrapingConfig(SettingsModel):
         return data
 
 
+LOCAL_NFO_SITE = str(SiteName.LOCAL_NFO)
+"""旧 NFO 的来源名 (只作兜底, 见 ``_film_content_routes``)."""
+
+
 def _validate_film_field_map(v: dict[MetadataField, list[str]], *, prefix: str) -> dict[MetadataField, list[str]]:
     allowed = frozenset(FILM_METADATA_SITES)
     out: dict[MetadataField, list[str]] = {}
@@ -1552,6 +1533,11 @@ def _validate_film_field_map(v: dict[MetadataField, list[str]], *, prefix: str) 
         if not sites:
             continue
         assert_sites_allowed(sites, allowed, field=f"{prefix}.{field}", allow_external=True)
+        if prefix == "field_priority":
+            # (fork, 2026-12-19) 旧 NFO 只作兜底, 不能被提前到任何网上来源之前.
+            sites = [s for s in sites if s != LOCAL_NFO_SITE]
+            if not sites:
+                continue
         out[field] = sites
     return out
 
@@ -2578,43 +2564,11 @@ class NfoLlmProvider(StrEnum):
     """调用本机已登录订阅的 Claude Code 无界面模式 (``claude -p``), 不需要 api_key."""
 
 
-ORDERABLE_FIELDS: tuple[MetadataField, ...] = (
-    MetadataField.TITLE,
-    MetadataField.TAGS,
-    MetadataField.RUNTIME,
-    MetadataField.DIRECTORS,
-    MetadataField.SERIES,
-    MetadataField.STUDIO,
-    MetadataField.PUBLISHER,
-    MetadataField.PLOT,
-)
-"""可以按来源顺序定值的字段: 旧 NFO 比对的字段 (``aggregate.reconcile.RECONCILE_FIELDS``) 去掉发行日期与演员 (各有专门规则).
-聚合包依赖本模块, 故清单写在这里, 由测试核对与比对字段一致."""
-
-
-def validate_order_fields(fields: Iterable[MetadataField]) -> list[MetadataField]:
-    """校验并去重 (保序); 含不可按来源顺序定值的字段时抛 ``ValueError``, 信息写明字段与允许的取值."""
-    out: list[MetadataField] = []
-    for item in fields:
-        if item not in ORDERABLE_FIELDS:
-            allowed = ", ".join(str(f) for f in ORDERABLE_FIELDS)
-            reason = (
-                "发行日期有自己的规则"
-                if item is MetadataField.RELEASE
-                else "演员有专门规则"
-                if item is MetadataField.ACTORS
-                else "不参与旧 NFO 比对"
-            )
-            raise ValueError(f"字段 {item} 不能按来源顺序定值 ({reason}); 允许的字段: {allowed}")
-        if item not in out:
-            out.append(item)
-    return out
-
-
 class NfoImportConfig(SettingsModel):
-    """旧 NFO 导入时, 与网上数据冲突的字段先按 ``order_fields`` 与发行日期规则定值, 其余交给大模型裁决; 凭据与翻译 (llm) 分开配置.
+    """旧 NFO 导入与大模型裁决的设置; 凭据与翻译 (llm) 分开配置.
 
-    未启用 (provider=api 时含缺密钥) 时不调用大模型, 冲突字段全部转人工审核.
+    (fork, 2026-12-19) 旧 NFO 不是可信来源: 导入只在网上完全没有某个字段的值时兜底 (来源记 ``local_nfo``), 不再与网上值比谁对,
+    也不再问大模型 / 转人工, 所以「按来源顺序定值的字段」(``order_fields``) 已删除. 大模型裁决仍供别处 (分类去重等) 使用.
     """
 
     auto_on_scrape: bool = Field(
@@ -2633,21 +2587,6 @@ class NfoImportConfig(SettingsModel):
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
     """大模型给出的把握程度低于此值时转人工审核."""
-    order_fields: list[MetadataField] = Field(
-        default_factory=lambda: [
-            MetadataField.TITLE,
-            MetadataField.PLOT,
-            MetadataField.TAGS,
-            MetadataField.SERIES,
-            MetadataField.DIRECTORS,
-            MetadataField.STUDIO,
-            MetadataField.PUBLISHER,
-            MetadataField.RUNTIME,
-        ],
-        description="旧 NFO 与网上不一致时按「来源顺序」定值的字段 (不交给大模型)",
-        json_schema_extra=_field_choices_schema(ORDERABLE_FIELDS),
-    )
-    """旧 NFO 与网上不一致时, 这些字段按 ``scraping.content_routes`` 的来源顺序取排在前面的一方. 发行日期与演员有各自的规则, 不可加入."""
     cli_path: str | None = Field(
         default=None,
         description="claude 可执行文件路径; 留空则在 PATH 中查找",
@@ -2679,11 +2618,6 @@ class NfoImportConfig(SettingsModel):
         if value is None:
             return None
         return value.strip() or None
-
-    @field_validator("order_fields")
-    @classmethod
-    def _orderable_fields(cls, value: list[MetadataField]) -> list[MetadataField]:
-        return validate_order_fields(value)
 
 
 type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag", "director"]
@@ -2817,15 +2751,18 @@ class FacetDedupConfig(SettingsModel):
     """分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设."""
 
     min_confidence: float = Field(
-        default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
+        default=0.8,
+        ge=0,
+        le=1,
+        description="大模型给出的把握程度达到此值的重名组列进审核页的「建议批量确认」(一键确认整批, 不再直接合并); 低于它的逐条看",
     )
     batch_confirm_threshold: float = Field(  # (fork)
-        default=0.9,
+        default=0.8,
         ge=0,
         le=1,
         description=(
             "冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
-            "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看"
+            "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看. 实际取它与「自动合并所需把握」(min_confidence) 里较小的一个, 两道门槛之间不留空档"
         ),
     )
     auto_merge: bool = Field(
@@ -2844,7 +2781,7 @@ class FacetDedupConfig(SettingsModel):
     )
     llm_auto_merge_kinds: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
-        description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认只有标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
+        description="(已停用: 大模型分出的重名组一律进审核页, 把握高的列进「建议批量确认」; 规则判定的 (比对键相同、只差装饰符号、读音注释) 照旧直接合并)",
     )
     llm_auto_merge_kinds_seen: list[FacetDedupAutoKind] = Field(
         default_factory=_default_llm_auto_merge_kinds,
@@ -3073,8 +3010,7 @@ _LEGACY_SEEN_PROFILE_SITES: list[str] = [
 ]
 """本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
 
-DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
-    # 官方 (片商 / 事务所自己的资料): 目前没有演员资料站属于这一档, 预留给以后接入的事务所站点.
+LEGACY_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     "minnano": "high",
     "av_league": "high",
     "javdb": "high",
@@ -3088,7 +3024,41 @@ DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     "sougouwiki": "low",
     "theporndb": "low",
 }
-"""各演员资料站的生日可信度默认表 (``actor_scraping.birthday_source_tiers`` 可改); 不在表里的站按高可信算. 生日先比档次, 同档内按独立来源组多数表决."""
+"""12-19 之前的默认档次表 (官方档是空的): 设置里存着的恰好是它就当没改过, 换成新的默认表."""
+
+DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
+    # 官方 (用户 12-19 定: 片商官网、DMM 女优页含 DMM 女优编号接口、事务所官网). 目前没有演员资料来源爬虫产出这些站的结果, 先把键写全:
+    # 接入后 (DMM 女优页 / 片商官网 / 事务所站) 直接按官方档计票, 只差年份时以官方为准.
+    "dmm": "official",
+    "wayback_dmm": "official",
+    "r18dev": "official",
+    "official": "official",
+    "wayback_official": "official",
+    "mgstage": "official",
+    "prestige": "official",
+    "deeps": "official",
+    "gloryquest": "official",
+    "nagae": "official",
+    "waap": "official",
+    "mousouzoku": "official",
+    "aurora": "official",
+    "sod_select": "official",
+    # 高可信: AV-LEAGUE、minnano-av、Wikidata、javstash
+    "av_league": "high",
+    "minnano": "high",
+    "wikidata": "high",
+    "javstash": "high",
+    # 其余聚合站低可信
+    "javdb": "low",
+    "stashdb": "low",
+    "avbase": "low",
+    "javdatabase": "low",
+    "wikipedia": "low",
+    "avwiki_perfect": "low",
+    "sougouwiki": "low",
+    "theporndb": "low",
+}
+"""各演员资料站的生日可信度默认表 (``actor_scraping.birthday_source_tiers`` 可改); 不在表里的站按低可信算 (其余聚合站). 生日先比档次, 同档内按独立来源组多数表决."""
 
 
 class ActorScrapingConfig(SettingsModel):
@@ -3109,10 +3079,19 @@ class ActorScrapingConfig(SettingsModel):
         default_factory=lambda: dict(DEFAULT_BIRTHDAY_TIERS),
         description=(
             "演员生日来源的可信度档次 (official 官方=片商 / 事务所, high 高可信, low 低可信): 先比档次, 同档内按独立来源组多数表决; "
-            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按高可信. 单一来源与别的取值差一年以上仍转人工审"
+            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按低可信. 官方档 (片商官网 / DMM 女优页 / 事务所官网) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+
+    @field_validator("birthday_source_tiers", mode="after")
+    @classmethod
+    def _refresh_legacy_birthday_tiers(
+        cls, value: dict[str, Literal["official", "high", "low"]]
+    ) -> dict[str, Literal["official", "high", "low"]]:
+        """存着的恰好是 12-19 之前的默认表 (官方档为空、javdb 算高可信) 就当没改过: 换成新的默认表 (用户 12-19 定的分档)."""
+        return dict(DEFAULT_BIRTHDAY_TIERS) if value == LEGACY_BIRTHDAY_TIERS else value
+
     height_review_gap_cm: int = Field(
         default=10,
         ge=1,
@@ -3160,10 +3139,10 @@ class ActorScrapingConfig(SettingsModel):
         description="匿名占位名的正则 (如「N・Yさん」「Aさん」: 首字母加敬称): 命中的不是可识别的名字, 不刮资料、不参与合并",
     )
     identity_official_extra_min_groups: int = Field(
-        default=3,
+        default=2,
         ge=1,
         le=10,
-        description="影片演员名单里, 官方来源 (DMM 等) 的出演者栏没有、而库里有的演员: 至少被这么多个非官方的独立来源组列出才保留",
+        description="影片演员名单里, 官方来源 (DMM 等) 的出演者栏没有、而库里有的演员: 至少被这么多个非官方的独立来源组列出才保留 (默认 2, 与不看官方名单时的口径一致: 官方常只列主演, 没列不算反证)",
     )
     birthday_placeholder_cross_check: bool = Field(
         default=True,

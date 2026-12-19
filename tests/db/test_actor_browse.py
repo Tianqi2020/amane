@@ -227,3 +227,47 @@ async def test_browse_actors_filmless_combines_with_other_filters(repo: Reposito
         ActorBrowseParams(search="Film", has_image=False, include_filmless=False)
     )
     assert [i.name for i in no_image] == ["FilmA"] and total == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_browse_actors_no_info_no_image_unknown_gender_three_states(repo: Repository) -> None:
+    """无信息 / 无头像 / 未知性别: include 不限 / only 只显示 / hide 不显示, 与「没有作品」同一套三态."""
+    await repo.upsert_metadata(number="ACT-TRI-1", actors=["TriFull", "TriBare", "TriImgOnly", "TriUnknownBio"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    by_name = {a.name: a.id for a in actors if a.id is not None and a.name.startswith("Tri")}
+    layout = {
+        "TriFull": (ActorGender.FEMALE, "2000-01-02", ["https://x/a.jpg"]),  # 有信息、有头像、性别已知
+        "TriBare": (ActorGender.UNKNOWN, None, []),  # 什么都没有
+        "TriImgOnly": (ActorGender.UNKNOWN, None, ["https://x/b.jpg"]),  # 只有头像 (头像不算人物信息)
+        "TriUnknownBio": (ActorGender.UNKNOWN, "1999-05-06", []),  # 性别未知但有生日
+    }
+    for name, (gender, birthday, images) in layout.items():
+        actor = await repo.get_actor(by_name[name])
+        assert actor is not None
+        actor.gender, actor.birthday, actor.image_urls = gender, birthday, images
+        await repo.save_actor(actor)
+
+    async def names(**kw: object) -> set[str]:
+        items, _ = await repo.browse_actors(ActorBrowseParams(search="Tri", filmless="include", limit=200, **kw))  # type: ignore[arg-type]
+        return {i.name for i in items}
+
+    everyone = {"TriFull", "TriBare", "TriImgOnly", "TriUnknownBio"}
+    assert await names() == everyone
+    assert await names(no_info="include", no_image="include", unknown_gender="include") == everyone
+    assert await names(no_info="only") == {"TriBare", "TriImgOnly"}
+    assert await names(no_info="hide") == {"TriFull", "TriUnknownBio"}
+    assert await names(no_image="only") == {"TriBare", "TriUnknownBio"}
+    assert await names(no_image="hide") == {"TriFull", "TriImgOnly"}
+    assert await names(unknown_gender="only") == {"TriBare", "TriImgOnly", "TriUnknownBio"}
+    assert await names(unknown_gender="hide") == {"TriFull"}
+    # 三态之间与旧参数叠加都是「且」
+    assert await names(no_info="only", no_image="only") == {"TriBare"}
+    assert await names(no_info="hide", unknown_gender="only") == {"TriUnknownBio"}
+    assert await names(has_image=False, no_info="only") == {"TriBare"}
+    # 只显示未知性别盖过性别多选; 不显示未知性别仍受性别多选限制
+    assert await names(unknown_gender="only", gender=[ActorGender.FEMALE]) == {"TriBare", "TriImgOnly", "TriUnknownBio"}
+    assert await names(unknown_gender="hide", gender=[ActorGender.MALE]) == set()
+    # 旧参数 has_image 与新参数 no_image 同时给时以新参数为准 (不叠加成互相矛盾的条件)
+    assert await names(has_image=False, no_image="hide") == {"TriFull", "TriImgOnly"}
+    assert await names(has_image=True, no_image="only") == {"TriBare", "TriUnknownBio"}
+    assert await names(has_image=False, no_image="include") == everyone

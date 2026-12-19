@@ -42,13 +42,13 @@ def test_higher_tier_beats_low_tier_majority() -> None:
 
 
 def test_same_tier_uses_majority_and_tiers_are_configurable() -> None:
-    results = {"minnano": _m("1990-01-01"), "av_league": _m("1990-01-02"), "javdb": _m("1990-01-02")}
+    results = {"minnano": _m("1990-01-01"), "av_league": _m("1990-01-02"), "javstash": _m("1990-01-02")}
     vote = _vote(results)
     assert vote.winner == "1990-01-02"
     custom = {**DEFAULT_BIRTHDAY_TIERS, "minnano": "official"}
     vote = _vote(results, tiers=custom)
     assert vote.winner == "1990-01-01"
-    assert tier_rank(custom, "minnano") == 0 and tier_rank(custom, "unknown_site") == 1
+    assert tier_rank(custom, "minnano") == 0 and tier_rank(custom, "unknown_site") == 2  # 表里没有的站按低可信
 
 
 def test_year_only_difference_keeps_default_year_and_records_the_other() -> None:
@@ -166,3 +166,22 @@ def test_year_only_exemption_needs_an_official_tier_source() -> None:
     official = {**DEFAULT_BIRTHDAY_TIERS, "av_league": "official"}
     res2 = resolve_site_results(results, {}, display_name="某人", order=_ORDER, tiers=official)  # type: ignore[arg-type]
     assert minority_conflicts(res2, official) == []
+
+
+def test_user_tier_table_official_high_low_and_default_low() -> None:
+    """用户 12-19 定的分档: 官方 = 片商官网 / DMM 女优页 / 事务所; 高可信 = AV-LEAGUE、minnano、Wikidata、javstash; 其余聚合站 (javdb、sougouwiki 等) 低可信."""
+    for site in ("dmm", "wayback_dmm", "official", "prestige", "mgstage"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 0, site
+    for site in ("av_league", "minnano", "wikidata", "javstash"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 1, site
+    for site in ("javdb", "sougouwiki", "avbase", "wikipedia", "stashdb", "some_new_aggregator"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 2, site
+
+
+def test_official_source_wins_year_only_difference_over_high_tier() -> None:
+    """只差年份以官方为准: 官方档来源参与时取它的年份 (官方档此前一个站都没有, 这条永远用不上)."""
+    vote = _vote({"dmm": _m("1992-08-14"), "minnano": _m("1990-08-14"), "av_league": _m("1990-08-14")})
+    votes = {"birthday": vote}
+    apply_year_only_rule(votes, earliest_release="2015-01-01", order=["minnano", "av_league", "dmm"])
+    assert votes["birthday"].winner == "1992-08-14"
+    assert votes["birthday"].alt_years == (("1990-08-14", ("minnano", "av_league")),)

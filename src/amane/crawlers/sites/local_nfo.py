@@ -370,6 +370,10 @@ class LocalNfoCrawler(Crawler):
             self.logger.info("miss", duration_s=elapsed)
             return None
         path = found.path
+        if await is_own_output(found):
+            # (fork, 2026-12-19) 视频旁的 NFO 是 Amane 自己写出来的 (成果清单里同哈希): 拿自己写的结果当来源会回灌, 整份不读.
+            self.logger.info("skip own output", path=str(path), duration_s=elapsed)
+            return None
         self._record_file(found)
         result = parse_nfo(found.content, query.number, tag_rules=self._tag_rules)
         if result is None:

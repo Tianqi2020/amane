@@ -47,6 +47,20 @@ class TestActorsApi:
         ).json()
         assert hidden["total"] == 1
         assert (await client.get("actors", params={"filmless": "nope"})).status_code == 422
+        # (fork) 无信息 / 无头像 / 未知性别三态参数: 非法值 422, 合法值能叠加 (这两位演员都是无头像、性别未知)
+        for key in ("no_info", "no_image", "unknown_gender"):
+            assert (await client.get("actors", params={key: "nope"})).status_code == 422
+        tri = (
+            await client.get(
+                "actors",
+                params={"search": "Api", "no_image": "only", "unknown_gender": "only", "filmless": "include"},
+            )
+        ).json()
+        assert tri["total"] == 2
+        none_left = (
+            await client.get("actors", params={"search": "Api", "unknown_gender": "hide", "filmless": "include"})
+        ).json()
+        assert none_left["total"] == 0
 
         # 与别的筛选叠加: 性别 unknown 两者都满足, 无头像也都满足, 总数跟着开关走.
         combo = (

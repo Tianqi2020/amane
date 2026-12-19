@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -181,24 +181,31 @@ class RescrapeNeeds:
         return ids, task_ids
 
 
-async def rescrape_payload_for(repo: Repository, metadata_id: int, only_sites: Sequence[str] = ()) -> Any | None:
+async def rescrape_payload_for(
+    repo: Repository,
+    metadata_id: int,
+    only_sites: Sequence[str] = (),
+    *,
+    fresh: bool = False,
+    hint: Mapping[str, Any] | None = None,
+) -> Any | None:
     """按部分重刮这部的文本字段 (只用库里已有快照与译文缓存, 不联网请求来源站; 不整理). 影片不存在返回 None.
 
-    ``only_sites`` 非空时只补抓这些站 (它们发请求, 其余站仍只读快照), 且只重做元数据一块 (不动图片)."""
+    ``only_sites`` 非空时只补抓这些站 (它们发请求, 其余站仍只读快照), 且只重做元数据一块 (不动图片).
+    ``fresh`` 为真时这些站强制重新请求 (``fresh_sites``: 不借库里旧快照记着的详情页地址), 离线重算「选错片的站」定向重刮用;
+    ``hint`` 是离线重算记下的胜出那部片的线索, 点名的站第一次请求就带上."""
     from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
 
     meta = await repo.get_metadata(metadata_id)
     if meta is None:
         return None
     files = [m for m in await repo.get_media_by_metadata_id(metadata_id) if m.id is not None]
-    legacy = bool(files) and "local_nfo" in (meta.raw or {})
     content_type: ContentType = meta.content_type
     return ScrapePayload(
         number=meta.number,
         content_type=content_type,
         media_file_id=files[0].id if files else None,
         use_cache={CacheKind.metadata, CacheKind.trans},
-        legacy_nfo=legacy,
         variant="" if files else meta.variant,
         no_organize=True,
         parts={ScrapePart.metadata}
@@ -208,6 +215,8 @@ async def rescrape_payload_for(repo: Repository, metadata_id: int, only_sites: S
             ScrapePart.images,
         },  # (fork) 复核重判字段后连带重选图片 (身份判定会改封面来源); 都按快照, 不请求来源站
         only_sites=list(only_sites),
+        fresh_sites=list(only_sites) if fresh else [],
+        fresh_hint=dict(hint) if hint and fresh else {},
     )
 
 

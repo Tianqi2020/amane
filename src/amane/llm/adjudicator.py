@@ -27,6 +27,13 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, U
 from pydantic_ai.models import Model
 
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
+from ..aggregate.review_suggest import (
+    SuggestQuestion,
+    SuggestRuling,
+)
+from ..aggregate.review_suggest import build_user_prompt as build_review_prompt
+from ..aggregate.review_suggest import parse_rulings as parse_review_rulings
+from ..aggregate.review_suggest import system_prompt as review_system_prompt
 from ..aggregate.unmask_llm import (
     SYSTEM_PROMPT as UNMASK_SYSTEM_PROMPT,
 )
@@ -38,6 +45,7 @@ from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
+from ..db.models import ReviewSuggestionKind
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
 from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
@@ -128,49 +136,6 @@ def plot_rule_ruling() -> Ruling:
     return Ruling(choice=Choice.NFO, confidence=1.0, reason=PLOT_REFUSAL_REASON, rule=True)
 
 
-class SameFilm(StrEnum):
-    YES = "yes"
-    NO = "no"
-    UNDECIDED = "undecided"
-
-
-class IdentityRuling(BaseModel):
-    """「视频是不是这部片」的判断."""
-
-    same_film: SameFilm
-    confidence: float = Field(ge=0, le=1)
-    reason: str = ""
-    failed: bool = False
-    """请求失败或答复无法解析 (``same_film`` 为 undecided, ``reason`` 写失败类别): 身份审核记为 ``UNAVAILABLE``, 不是「模型判不了」."""
-
-
-UNDECIDED_IDENTITY = IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason="")
-
-
-def failed_identity(category: str = "") -> IdentityRuling:
-    """请求失败的身份结论; ``category`` 是身份请求自己的失败类别, 空表示请求成功但答复无法解析."""
-    reason = FAILURE_REASON_PREFIX + (category or "答复无法解析")
-    return IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason=reason, failed=True)
-
-
-@dataclass(frozen=True)
-class IdentityQuestion:
-    """附在裁决请求里的身份问题: 文件实际时长与两边在身份上有参考价值的字段."""
-
-    file_duration_minutes: float | None
-    comparisons: Sequence[FieldComparison]
-    editions: Sequence[str] = ()
-    """DMM 各版本 (普通版 / 特典版 / 分割版) 的商品编号与片长, 每行一个; 视频时长与哪一版吻合是身份的关键证据."""
-    same_number: Sequence[str] = ()
-    """同一番号下别的片商 / 年代的候选 (来源挑不出是哪一部时登记的), 每行一个."""
-
-
-@dataclass(frozen=True)
-class Adjudication:
-    rulings: dict[MetadataField, Ruling]
-    identity: IdentityRuling
-
-
 class _FieldAnswer(BaseModel):
     field: MetadataField
     choice: Choice
@@ -189,29 +154,18 @@ class ConflictAdjudicator(Protocol):
 
 
 @runtime_checkable
-class IdentityAdjudicator(ConflictAdjudicator, Protocol):
-    async def adjudicate_identity(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> Adjudication:
-        """同一次请求里除逐字段裁决外再判断「视频是不是这部片」; 冲突可以为空."""
-        ...
-
-
-@runtime_checkable
-class CheckedAdjudicator(IdentityAdjudicator, Protocol):
+class CheckedAdjudicator(ConflictAdjudicator, Protocol):
     """能区分「请求失败」与「大模型没把握」的裁决器: 请求失败 (冷却、找不到命令、接口报错) 或答复不是约定的 JSON 返回 None.
 
-    刮削路径不区分, 沿用把失败当作无法判断的 ``adjudicate`` / ``adjudicate_identity``;
-    手动重试要区分: 失败时不改任何记录.
+    刮削路径不区分, 沿用把失败当作无法判断的 ``adjudicate``; 手动重试要区分: 失败时不改任何记录.
+
+    (fork, 2026-12-19) 身份不再问大模型 (身份只看文件片长与站和站之间), 原来的 ``adjudicate_identity`` /
+    ``try_adjudicate_identity``、``IdentityQuestion`` / ``IdentityRuling`` / ``Adjudication`` 已删除.
     """
 
     async def try_adjudicate(
         self, number: str, conflicts: Sequence[FieldComparison]
     ) -> dict[MetadataField, Ruling] | None: ...
-
-    async def try_adjudicate_identity(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> Adjudication | None: ...
 
 
 _FIELD_LABEL: dict[MetadataField, str] = {
@@ -249,66 +203,6 @@ confidence 是 0 到 1 的把握程度, 拿不准时如实给低分.
 {"rulings": [{"field": "<字段名>", "choice": "nfo|online|union|majority|undecided", "confidence": 0.0, "reason": "<一句话理由>"}]}
 """
 
-IDENTITY_SYSTEM_PROMPT = """
-
-另外, 这次旧 NFO 与网上数据差别很大, 请先判断: 用户的视频文件, 是不是网上刮削到的这部片 (而不是别的片被错认成了这个番号).
-依据: 视频文件的实际时长、演员名单、发行日期、时长、片商与发行商是否对得上; 标题只作参考 (nfo 常是译文).
-若给出「DMM 各版本」, 视频时长与某一版片长吻合就是那一版 (同一部片的特典版 / 分割版不算别的片); 若给出「同一番号下的其它候选」, 先判断视频更像哪一部.
-- "yes": 视频就是这部片;
-- "no": 视频明显不是网上这部片 (例如 nfo 与视频文件时长相符、而与网上数据矛盾, 或演员完全不同);
-- "undecided": 证据不足.
-confidence 是 0 到 1 的把握程度, 拿不准时如实给低分. 在 JSON 里加一个 identity 对象:
-{"rulings": [...], "identity": {"same_film": "yes|no|undecided", "confidence": 0.0, "reason": "<一句话理由>"}}
-没有冲突字段时 rulings 给空数组.
-"""
-
-_IDENTITY_FIELDS: tuple[MetadataField, ...] = (
-    MetadataField.TITLE,
-    MetadataField.ACTORS,
-    MetadataField.RELEASE,
-    MetadataField.RUNTIME,
-    MetadataField.STUDIO,
-    MetadataField.PUBLISHER,
-)
-
-
-def _field(obj: object, name: str) -> object:
-    return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
-
-
-def edition_lines(snapshots: Mapping[str, object]) -> list[str]:
-    """各来源快照里的版本信息 (选中的商品与同号候选: 版次、商品编号、品番、标称片长), 每个商品一行; 没有就空."""
-    rows: list[str] = []
-    seen: set[tuple[str, str]] = set()
-    for site, snap in snapshots.items():
-        refs: list[object] = []
-        for key in ("edition", "edition_candidates"):
-            value = _field(snap, key)
-            refs.extend(value if isinstance(value, list) else [value] if value else [])
-        for ref in refs:
-            product = _field(ref, "product_id")
-            if not product or (site, str(product)) in seen:
-                continue
-            seen.add((site, str(product)))
-            kind = _field(ref, "kind")
-            runtime = _field(ref, "runtime")
-            dvd_id = _field(ref, "dvd_id")
-            rows.append(
-                f"{site}: {getattr(kind, 'value', kind)} {product}"
-                + (f" ({dvd_id})" if dvd_id else "")
-                + (f" 片长 {runtime} 分" if runtime else " 片长未知")
-            )
-    return rows[:12]
-
-
-def same_number_lines(differences: Sequence[Mapping[str, object]]) -> list[str]:
-    """身份待审差异里「同号多部未定」登记的候选 (带 site 的标题行): ``站点: 候选摘要``."""
-    return [
-        f"{d['site']}: {d.get('online')}"
-        for d in differences
-        if d.get("site") and d.get("field") == "title" and d.get("online")
-    ][:8]
-
 
 def _render(value: FieldValue | None) -> str:
     if value is None:
@@ -332,55 +226,6 @@ def build_user_prompt(number: str, conflicts: Sequence[FieldComparison]) -> str:
             lines.append(f"    evidence {site}: {_render(value)}")
         lines.append("")
     return "\n".join(lines)
-
-
-def build_identity_block(number: str, question: IdentityQuestion) -> str:
-    lines = ["身份核对", f"番号: {number}"]
-    if question.file_duration_minutes is not None:
-        lines.append(f"视频文件实际时长: {question.file_duration_minutes:.0f} 分钟")
-    else:
-        lines.append("视频文件实际时长: (未知)")
-    by_field = {c.field: c for c in question.comparisons}
-    for name in _IDENTITY_FIELDS:
-        c = by_field.get(name)
-        if c is None:
-            continue
-        label = _FIELD_LABEL.get(name, str(name))
-        lines.append(f"{label}: nfo = {_render(c.nfo)}; online = {_render(c.online)}")
-    if question.editions:
-        lines.append("DMM 各版本 (视频时长与哪一版的片长吻合, 就说明是哪一版):")
-        lines.extend(f"  {row}" for row in question.editions)
-    if question.same_number:
-        lines.append("同一番号下的其它候选 (不同片商 / 年代的另一部片):")
-        lines.extend(f"  {row}" for row in question.same_number)
-    return "\n".join(lines)
-
-
-class _IdentityAnswer(BaseModel):
-    same_film: SameFilm
-    confidence: float = Field(ge=0, le=1)
-    reason: str = ""
-
-
-def parse_identity_strict(text: str | None) -> IdentityRuling | None:
-    """解析正文里的 ``identity`` 段; 没有正文、不是约定的 JSON 或缺该段返回 None."""
-    if not text:
-        return None
-    match = _JSON_BLOCK.search(_THINK.sub("", text))
-    if match is None:
-        return None
-    try:
-        raw = json.loads(match.group())
-        part = _IdentityAnswer.model_validate(raw["identity"])
-    except (ValueError, KeyError, TypeError, ValidationError) as e:
-        logger.warning("adjudicator identity invalid", error=str(e)[:300])
-        return None
-    return IdentityRuling(same_film=part.same_film, confidence=part.confidence, reason=part.reason)
-
-
-def parse_identity(text: str | None) -> IdentityRuling:
-    """解析正文里的 ``identity`` 段. 缺答、格式不对、请求失败一律判「无法判断」."""
-    return parse_identity_strict(text) or UNDECIDED_IDENTITY
 
 
 def parse_rulings_strict(text: str | None, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling] | None:
@@ -456,8 +301,8 @@ def split_groups(conflicts: Sequence[FieldComparison]) -> list[list[FieldCompari
     return [g for g in (rest, plot) if g]
 
 
-PROMPT_VERSION = hashlib.sha256((SYSTEM_PROMPT + "\x00" + IDENTITY_SYSTEM_PROMPT).encode("utf-8")).hexdigest()[:12]
-"""提示词模板版本 (两段 system 提示词的摘要). 只记进留存; 复用与否看包含完整提示词的键."""
+PROMPT_VERSION = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
+"""提示词模板版本 (system 提示词的摘要). 只记进留存; 复用与否看包含完整提示词的键."""
 
 
 @functools.cache
@@ -652,85 +497,21 @@ class _BaseAdjudicator:
         )
         return parse_unmask_rulings(text, questions)
 
-    async def _ask_identity(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> str | None:
-        head = build_user_prompt(number, conflicts) if conflicts else f"番号: {number}\n"
-        user = f"{head}\n{build_identity_block(number, question)}\n"
-        return await self._ask_kept(
-            number,
-            SYSTEM_PROMPT + IDENTITY_SYSTEM_PROMPT,
-            user,
-            fields=[*_field_names(conflicts), "identity"],
-            kind="identity",
-            accept=lambda t: parse_identity_strict(t) is not None,
-        )
-
-    async def _identity_rulings(
-        self, number: str, conflicts: Sequence[FieldComparison], text: str | None
-    ) -> dict[MetadataField, Ruling] | None:
-        """身份请求的字段裁决: 合并请求答得好就用它; 无法解析或含拒答时, 字段另按组重问 (不带身份问题)."""
-        if not conflicts:
+    async def suggest_reviews(
+        self, kind: ReviewSuggestionKind, questions: Sequence[SuggestQuestion]
+    ) -> dict[int, SuggestRuling] | None:
+        """(fork) 共演 / 演员资料来源待审的建议 (``aggregate/review_suggest.py``): 每题在两个结论里选一个并给把握度; 请求失败或答复不是约定的 JSON 返回 None."""
+        if not questions:
             return {}
-        parsed = parse_rulings_strict(text, conflicts)
-        if text is not None and (parsed is None or _refused(parsed)):
-            return await self._split(number, conflicts, None)
-        return parsed
-
-    async def _identity_answer(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> tuple[dict[MetadataField, Ruling] | None, IdentityRuling | None, str]:
-        """合并的身份请求; 拿不到身份结论而冲突里有简介时, 去掉简介重问一次 (简介常是拒答的原因), 简介另按组处理.
-
-        请求被内容审核拦截 (没有正文) 同样去掉简介重问一次, 重问拿到的身份结论在理由里记一笔.
-        返回 (字段裁决, 身份结论, 身份请求的失败类别); 字段全部失败时裁决为 None, 身份拿不到时为 None.
-        失败类别在身份请求返回时立刻取出, 不被后面的字段请求覆盖; 请求成功但解析不了时为空.
-        """
-        text = await self._ask_identity(number, conflicts, question)
-        failure = _last_failure.get() if text is None else ""
-        identity = parse_identity_strict(text)
-        plot = [c for c in conflicts if c.field in PLOT_GROUP]
-        blocked = text is None and failure == BLOCKED_CATEGORY
-        if identity is not None or not plot or (text is None and not blocked):
-            return await self._identity_rulings(number, conflicts, text), identity, failure
-        rest = [c for c in conflicts if c.field not in PLOT_GROUP]
-        retry_text = await self._ask_identity(number, rest, question)
-        failure = _last_failure.get() if retry_text is None else ""
-        identity = parse_identity_strict(retry_text)
-        if blocked and identity is not None:
-            identity = identity.model_copy(
-                update={"reason": f"{identity.reason} (首次请求被内容审核拦截, 去掉简介重问)".strip()}
-            )
-        rest_rulings = await self._identity_rulings(number, rest, retry_text)
-        if blocked:
-            plot_rulings: dict[MetadataField, Ruling] | None = None  # 带简介的请求被拦, 简介不再单独问
-        elif is_refusal(text):
-            plot_rulings = {c.field: plot_rule_ruling() for c in plot}
-        else:
-            plot_rulings = await self._split(number, plot, None)
-        if rest_rulings is None and plot_rulings is None:
-            return None, identity, failure
-        merged = {**(rest_rulings if rest_rulings is not None else _failed(rest))}
-        merged.update(plot_rulings if plot_rulings is not None else _failed(plot, BLOCKED_CATEGORY if blocked else ""))
-        return merged, identity, failure
-
-    async def try_adjudicate_identity(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> Adjudication | None:
-        rulings, identity, _ = await self._identity_answer(number, conflicts, question)
-        if identity is None or rulings is None:
-            return None
-        return Adjudication(rulings=rulings, identity=identity)
-
-    async def adjudicate_identity(
-        self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
-    ) -> Adjudication:
-        # 刮削路径: 字段裁决与身份判断各算各的, 一边漏答不拖累另一边.
-        rulings, identity, failure = await self._identity_answer(number, conflicts, question)
-        return Adjudication(
-            rulings=rulings if rulings is not None else _failed(conflicts),
-            identity=identity or failed_identity(failure),
+        text = await self._ask_kept(
+            f"review:{kind}",
+            review_system_prompt(kind),
+            build_review_prompt(kind, questions),
+            fields=["review_suggest"],
+            kind="review_suggest",
+            accept=lambda t: parse_review_rulings(t, kind, questions) is not None,
         )
+        return parse_review_rulings(text, kind, questions)
 
 
 def _api_failure(exc: BaseException) -> str:

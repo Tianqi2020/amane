@@ -6,7 +6,7 @@ import pytest
 
 from amane.aggregate import aggregate
 from amane.aggregate.actor_merge import ActorEntity, ExtraCostar, find_extra_costars
-from amane.aggregate.rescue import CostarReason, CostarStatus, judge_costar
+from amane.aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, judge_costar
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
 from tests.aggregate.test_engine import MockCrawler
@@ -51,6 +51,67 @@ class TestPureFunctions:
         assert judge_costar(one) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
         assert judge_costar(two) == (CostarStatus.ADOPTED, None)
         assert judge_costar(amb) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
+
+    def test_single_source_is_adopted_when_the_actor_library_has_a_real_profile(self) -> None:
+        """用户 12-19: 共演只有一个站列出, 演员库里不是占位、别的来源没把她写成另一个人 -> 补进名单并记依据; 占位 / 有冲突才进待审; 官方没列不算反证."""
+        one = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",))
+        assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+        assert judge_costar(one, CostarIdentity.UNKNOWN) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+        assert judge_costar(one, CostarIdentity.SUSPECT) == (CostarStatus.PENDING, CostarReason.IDENTITY_SUSPECT)
+        amb = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",), ambiguous=True)
+        assert judge_costar(amb, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
+
+    def test_javlibrary_alone_is_reference_only_and_ts_signal_blocks_auto_adoption(self) -> None:
+        """用户 12-18: JavLibrary 演员栏只作参考、可能有 TS. 只有它一个站点组 -> 待审; 别的站也列出才补; 带 TS 信号一律不自动补 (采纳过的除外)."""
+        jl = ExtraCostar(FilmActor(name=C), {"javlibrary": C}, ("javlibrary",))
+        assert judge_costar(jl, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+        both = ExtraCostar(FilmActor(name=C), {"javlibrary": C, "javdb": C}, ("javlibrary", "javdb"))
+        assert judge_costar(both, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, None)
+        other = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",))
+        assert judge_costar(other, CostarIdentity.PROFILED, ts_signal=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        assert judge_costar(both, CostarIdentity.PROFILED, ts_signal=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        assert judge_costar(other, CostarIdentity.PROFILED, approved=True, ts_signal=True) == (
+            CostarStatus.ADOPTED,
+            CostarReason.APPROVED,
+        )
+
+    def test_trans_film_only_blocks_single_source_adoption(self) -> None:
+        """片级「变性题材片」只挡单一来源补入; 两站补入、身份核对确认的只看个人级信号."""
+        one = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",))
+        two = ExtraCostar(FilmActor(name=C), {"javlibrary": C, "javdb": C}, ("javlibrary", "javdb"))
+        assert judge_costar(one, CostarIdentity.PROFILED, ts_film=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        assert judge_costar(two, CostarIdentity.PROFILED, ts_film=True) == (CostarStatus.ADOPTED, None)
+        assert judge_costar(one, CostarIdentity.CONFIRMED, ts_film=True, confirmed_by={"minnano"}) == (
+            CostarStatus.ADOPTED,
+            CostarReason.IDENTITY_CONFIRMED,
+        )
+
+    def test_established_actor_is_exempt_from_the_short_name_rule(self) -> None:
+        """演员库实体有资料且库里出演 >=5 部 (established): 短名单站列出也补; 参考站 (JavLibrary) 单列的限制仍在."""
+        one = ExtraCostar(FilmActor(name="ゆい"), {"javdb": "ゆい"}, ("javdb",))
+        assert judge_costar(one, CostarIdentity.ESTABLISHED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED)
+        jl = ExtraCostar(FilmActor(name="ゆい"), {"javlibrary": "ゆい"}, ("javlibrary",))
+        assert judge_costar(jl, CostarIdentity.ESTABLISHED) == (CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+
+    def test_short_names_listed_by_one_site_go_to_review(self) -> None:
+        """素人常用短名 (只有假名且不超过 3 字 / 汉字单名 / 拉丁单词) 命中一个职业演员实体也不直接补; 带空格的完整姓名照补."""
+        for short in ("ゆい", "あやか", "サキ", "葵", "美咲", "Yui"):
+            one = ExtraCostar(FilmActor(name=short), {"javdb": short}, ("javdb",))
+            assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.SHORT_NAME), short
+        for full in ("ゆいかおり", "三上悠亜", "Mikami Yua", "三上 悠亜", "女優丙"):
+            one = ExtraCostar(FilmActor(name=full), {"javdb": full}, ("javdb",))
+            assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED), (
+                full
+            )
 
     def test_dmm_and_r18dev_are_one_group_and_languages_of_a_site_are_one(self) -> None:
         sources = [("dmm", _f(A, C)), ("r18dev", _f(A, C)), ("javdb:ja", _f(A)), ("javdb:zh", _f(A, D))]
@@ -737,3 +798,18 @@ def test_clean_cast_actors_dedups_by_match_key() -> None:
     cleaned = _clean_cast_actors(actors)
     assert [a.name for a in cleaned][-1] == C
     assert len(cleaned) == 2
+
+
+def test_scrape_side_trans_film_judgement_ignores_the_legacy_nfo_snapshot() -> None:
+    """刮削端的片级变性题材判断只取网上来源快照, 与待审重审一致: 旧 NFO 的标签不算."""
+    from types import SimpleNamespace
+
+    from amane.aggregate.engine import _costar_texts
+    from amane.crawlers.models import MediaMetadata
+
+    usable = {
+        "local_nfo": MediaMetadata.model_validate({"number": "X-1", "title": "旧", "tags": ["ニューハーフ"]}),
+        "javdb:ja": MediaMetadata.model_validate({"number": "X-1", "title": "題", "tags": ["単体作品"]}),
+    }
+    texts = _costar_texts(SimpleNamespace(usable=usable))  # type: ignore[arg-type]
+    assert "ニューハーフ" not in texts and "旧" not in texts and "単体作品" in texts

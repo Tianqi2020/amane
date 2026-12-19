@@ -131,18 +131,18 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="manual")
     a = ActorMetadata(name="Alice", birthday="1993-11-11", aliases=["a-only"])
     b = ActorMetadata(name="Alice", birthday="1990-02-02")
-    await _scrape(repo, actor_id, {SiteName.MINNANO: a, SiteName.JAVDB: b})
+    await _scrape(repo, actor_id, {SiteName.MINNANO: a, SiteName.AV_LEAGUE: b})
 
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.birthday == "1987-12-25"
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert review.field == "birthday" and review.kind is ActorFieldReviewKind.CONFLICT
     assert review.status is ActorFieldReviewStatus.PENDING and review.kept_value == "1987-12-25"
-    assert review.candidates == {"1993-11-11": ["minnano"], "1990-02-02": ["javdb"], "1987-12-25": ["库内"]}
+    assert review.candidates == {"1993-11-11": ["minnano"], "1990-02-02": ["av_league"], "1987-12-25": ["库内"]}
 
     # 下一次刮削没有冲突了: 待审行随之清掉.
     await _scrape(
-        repo, actor_id, {SiteName.MINNANO: a, SiteName.JAVDB: ActorMetadata(name="Alice", birthday="1993-11-11")}
+        repo, actor_id, {SiteName.MINNANO: a, SiteName.AV_LEAGUE: ActorMetadata(name="Alice", birthday="1993-11-11")}
     )
     assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
     saved = await repo.get_actor(actor_id)
@@ -150,7 +150,7 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
 
 
 async def test_copying_sites_do_not_outvote_an_independent_source(repo: Repository) -> None:
-    """avbase 与 wikipedia 一致只算一票 (且都是低可信档), minnano 是高可信档: 采用 minnano, 低档的另一个年份差得远, 记一行待审."""
+    """avbase 与 wikipedia 一致只算一票 (且都是低可信档), minnano 是高可信档: 采用 minnano; 低档落败的值记成已结案 (有依据、能撤销), 不进待审 (用户 12-19)."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _scrape(
         repo,
@@ -166,9 +166,10 @@ async def test_copying_sites_do_not_outvote_an_independent_source(repo: Reposito
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (review.field, review.status, review.resolution) == (
         "birthday",
-        ActorFieldReviewStatus.PENDING,
-        None,
+        ActorFieldReviewStatus.RESOLVED,
+        "auto_majority",
     )
+    assert review.kept_value == "1993-11-11" and "1990-02-02" in review.candidates
 
 
 async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(repo: Repository) -> None:

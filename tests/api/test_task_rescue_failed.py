@@ -85,3 +85,22 @@ async def test_filter_returns_chain_root_when_a_child_has_the_failure(
     roots = (await client.get("tasks", params={"rescue_failed": True})).json()
     assert [i["id"] for i in roots["items"]] == [parent.id]
     assert await repo.count_tasks(roots_only=True, rescue_failed=True) == 1
+
+
+async def test_task_detail_lists_permanent_and_temporary_rescue_failures(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 详情把固定失败 (不自动重试) 与暂时失败 (带下次自动重试时间) 分开标."""
+    task_id = await _scrape(repo, "RES-010")
+    movie = await repo.upsert_metadata(number="RES-010")
+    assert movie.id is not None
+    outcomes = [
+        RescueOutcome(site="hmv", status="failed", reason="age_verification", wanted=("plot",)),
+        RescueOutcome(site="wayback_dmm", status="failed", reason="rate_limited", wanted=("plot",)),
+    ]
+    await repo.record_rescue_outcomes(movie.id, task_id, outcomes, fault_threshold=99)
+    body = (await client.get(f"tasks/{task_id}")).json()
+    by_site = {f["site"]: f for f in body["rescue_failures"]}
+    assert by_site["hmv"]["permanent"] is True and by_site["hmv"]["next_retry_at"] is None
+    assert by_site["hmv"]["reason"] == "age_verification"
+    assert by_site["wayback_dmm"]["permanent"] is False and by_site["wayback_dmm"]["next_retry_at"] is not None

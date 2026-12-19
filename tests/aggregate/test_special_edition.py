@@ -1,5 +1,6 @@
 """特典版进入聚合: 标签、站级身份核对不因版次误判、第二层记录里带版次与商品编号."""
 
+import inspect
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from amane.aggregate.special_edition import (
     SPECIAL_EDITION_TAG,
     SPECIAL_EDITION_VARIANT_TAGS,
     apply_special_edition_tag,
+    apply_unfound_special_edition,
     is_compilation,
     special_edition_variant,
     unfound_special_edition,
@@ -190,47 +192,32 @@ _MIRROR_SPECIAL = {"kind": "special", "product_id": "1sdde00733v", "basis": "mir
 
 
 @pytest.mark.parametrize(
-    ("seconds", "file_name", "nfo_title", "nfo_url", "raw_extra", "expected"),
+    ("seconds", "file_name", "raw_extra", "expected"),
     [
         # 文件名带特典标记
-        (180 * 60, "D:/v/SDDE-733-V.mp4", None, None, {}, (180, EditionBasis.FILENAME_MARKER)),
-        # 旧 NFO 标题带特典标记
-        (180 * 60, "D:/v/SDDE-733.mp4", "【特典版】サンプル", None, {}, (180, EditionBasis.LEGACY_NFO_CID)),
-        # 旧 NFO 的商品编号带特典后缀
-        (
-            180 * 60,
-            "D:/v/SDDE-733.mp4",
-            None,
-            "https://video.dmm.co.jp/av/content/?id=1sdde00733v",
-            {},
-            (180, EditionBasis.LEGACY_NFO_CID),
-        ),
+        (180 * 60, "D:/v/SDDE-733-V.mp4", {}, (180, EditionBasis.FILENAME_MARKER)),
         # 镜像里确有特典版商品
         (
             180 * 60,
             "D:/v/SDDE-733.mp4",
-            None,
-            None,
             {"edition_candidates": [_MIRROR_SPECIAL]},
             (180, EditionBasis.MIRROR_SIBLING),
         ),
         # 只是更长, 没有任何证据: 照旧待审
-        (180 * 60, "D:/v/SDDE-733.mp4", "サンプル", "https://x/?id=1sdde00733", {}, None),
+        (180 * 60, "D:/v/SDDE-733.mp4", {}, None),
         # 镜像里只有分割版: 不算特典版证据
-        (180 * 60, "D:/v/SDDE-733.mp4", None, None, {"edition_candidates": [{"kind": "split"}]}, None),
+        (180 * 60, "D:/v/SDDE-733.mp4", {"edition_candidates": [{"kind": "split"}]}, None),
         # 文件比标称短 (有标记也不改: 特典版只会更长)
-        (100 * 60, "D:/v/SDDE-733-V.mp4", None, None, {}, None),
+        (100 * 60, "D:/v/SDDE-733-V.mp4", {}, None),
         # 文件与标称吻合: 不改
-        (150 * 60, "D:/v/SDDE-733-V.mp4", None, None, {}, None),
+        (150 * 60, "D:/v/SDDE-733-V.mp4", {}, None),
         # 文件名里的 V 不是特典标记
-        (180 * 60, "D:/v/SDDE-733-VR.mp4", None, None, {}, None),
+        (180 * 60, "D:/v/SDDE-733-VR.mp4", {}, None),
     ],
 )
 def test_unfound_special_edition_cases(
     seconds: float,
     file_name: str,
-    nfo_title: str | None,
-    nfo_url: str | None,
     raw_extra: dict[str, Any],
     expected: tuple[int, EditionBasis] | None,
 ) -> None:
@@ -239,28 +226,28 @@ def test_unfound_special_edition_cases(
         result,
         FileDuration(seconds, tolerance_percent=10.0, tolerance_minutes=5.0),
         file_name=file_name,
-        nfo_title=nfo_title,
-        nfo_source_url=nfo_url,
     )
     assert (None if found is None else (found.minutes, found.basis)) == expected
 
 
+def test_legacy_nfo_is_not_special_edition_evidence() -> None:
+    """旧 NFO 的标题标记与商品编号后缀不再是特典版证据 (用户 12-19 定): 函数签名里没有 NFO 入参, 也没有对应依据."""
+    assert "LEGACY_NFO_CID" not in EditionBasis.__members__
+    assert "nfo_title" not in inspect.signature(unfound_special_edition).parameters
+    assert "nfo" not in inspect.signature(apply_unfound_special_edition).parameters
+
+
 def test_unfound_special_edition_needs_file_duration_and_runtime() -> None:
     fd = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
-    assert (
-        unfound_special_edition(_agg(149), None, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None)
-        is None
-    )
-    assert (
-        unfound_special_edition(_agg(None), fd, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
-    )
-    assert unfound_special_edition(_agg(0), fd, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+    assert unfound_special_edition(_agg(149), None, file_name="SDDE-733-V.mp4") is None
+    assert unfound_special_edition(_agg(None), fd, file_name="SDDE-733-V.mp4") is None
+    assert unfound_special_edition(_agg(0), fd, file_name="SDDE-733-V.mp4") is None
 
 
 def test_unfound_special_edition_skips_when_a_special_site_already_gave_the_values() -> None:
     fd = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
     result = _agg(149, {"dmm": {"edition": {"kind": "special"}}})
-    assert unfound_special_edition(result, fd, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+    assert unfound_special_edition(result, fd, file_name="SDDE-733-V.mp4") is None
 
 
 _FD = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
@@ -283,23 +270,23 @@ _FD = FileDuration(180 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
 def test_unfound_special_edition_ignores_untrusted_snapshots(raw: dict[str, dict], kind: str) -> None:
     result = _agg(149, raw)
     assert kind
-    assert unfound_special_edition(result, _FD, file_name="SDDE-733.mp4", nfo_title=None, nfo_source_url=None) is None
+    assert unfound_special_edition(result, _FD, file_name="SDDE-733.mp4") is None
 
 
 def test_unfound_special_edition_does_not_change_runtime_when_identity_is_held() -> None:
     """身份存疑 (有被搁置的站): 即使文件名带特典标记也不改片长."""
     result = _agg(149)
     result.held_sources = [object()]  # type: ignore[list-item]
-    assert unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+    assert unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4") is None
 
 
 def test_unfound_special_edition_does_not_change_runtime_when_the_witness_is_undecided() -> None:
     """文件证据没有定论 (``witness.decision == held``): 身份还没定, 不改片长; 有定论时照常."""
     result = _agg(149)
     result.witness = {"decision": WitnessDecision.HELD}
-    assert unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None) is None
+    assert unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4") is None
     result.witness = {"decision": WitnessDecision.FILE}
-    found = unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4", nfo_title=None, nfo_source_url=None)
+    found = unfound_special_edition(result, _FD, file_name="SDDE-733-V.mp4")
     assert found is not None and found.minutes == 180
 
 

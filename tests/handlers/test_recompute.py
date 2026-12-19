@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -623,3 +623,158 @@ async def test_external_cancel_stops_every_movie_in_the_batch(
     run = (await store_api.list_runs(lineage))[0]
     assert run["state"] == "interrupted" and run["counts"].get("done", 0) == 0
     assert all([await store_api.get_result(lineage, i) is None for i in ids])
+
+
+@pytest.mark.asyncio
+async def test_current_movie_raw_prefers_the_page_the_film_uses_over_the_latest_fetch(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 一致性核对把选错片的站改取了另一页后, 错的那页内容变了重新抓到 (抓取时间更新) 也不让下次离线重算又拿到错片:
+    库里 raw 现用的详情页 (``prefer_urls``) 先于抓取时间最晚的行."""
+    from amane.aggregate.models import SiteObservation
+
+    _, sources = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    base = datetime.now(UTC)
+    right, wrong = "http://x.test/right", "http://x.test/wrong"
+    for url, title, delta in ((right, "对的片", 0), (wrong, "错的片", 5), (wrong, "错的片 (页面改过)", 10)):
+        await sources.record_observations(
+            subject_kind="movie",
+            subject_key=NUMBER,
+            observations=[
+                SiteObservation(
+                    key="fakesite",
+                    payload={"title": title, "source_url": url},
+                    detail_url=url,
+                    fetched_at=base + timedelta(seconds=delta),
+                )
+            ],
+            metadata_id=metadata_id,
+            source="test",
+        )
+    assert (await sources.current_movie_raw(metadata_id, NUMBER))["fakesite"]["title"] == "错的片 (页面改过)"
+    preferred = await sources.current_movie_raw(metadata_id, NUMBER, prefer_urls={"fakesite": right})
+    assert preferred["fakesite"]["title"] == "对的片"
+    # 没有对得上的行时退回「最新」
+    other = await sources.current_movie_raw(metadata_id, NUMBER, prefer_urls={"fakesite": "http://x.test/none"})
+    assert other["fakesite"]["title"] == "错的片 (页面改过)"
+
+
+def test_compare_counts_a_source_change_and_old_nfo_reviews_as_differs() -> None:
+    """值没变、来源从旧 NFO 改成网上来源, 或库里还留着旧 NFO 判定行: 算 differs (采用后写库刮削才会改来源 / 结案); 锁着的字段不算."""
+    from amane.db.models import Metadata
+
+    stored = Metadata(number="X-1", title="T", studio="S", field_sources={"title": "local_nfo", "studio": "dmm"})
+    _, outcome = _outcome(title="T", studio="S")
+    outcome.field_sources = {"title": "dmm", "studio": "dmm"}
+    cmp = store_api.compare(stored, outcome, HotSettings().rating)
+    assert cmp.status == "differs" and cmp.changed == []
+    assert cmp.source_changes == {"title": {"stored": "local_nfo", "candidate": "dmm"}}
+    assert store_api.candidate_digest(cmp) != store_api.candidate_digest(
+        store_api.compare(Metadata(number="X-1", title="T", studio="S"), outcome, HotSettings().rating)
+    )
+    # 只有旧判定行 (值与来源都没变)
+    plain = Metadata(number="X-1", title="T", studio="S", field_sources={"title": "dmm"})
+    cmp2 = store_api.compare(plain, outcome, HotSettings().rating, legacy_review_fields=["plot", "title"])
+    assert cmp2.status == "differs" and cmp2.legacy_reviews == ["plot", "title"] and cmp2.changed == []
+    # 字段被锁: 采用也改不了, 不算
+    locked = Metadata(
+        number="X-1", title="T", studio="S", locked_fields=["title"], field_sources={"title": "local_nfo"}
+    )
+    cmp3 = store_api.compare(locked, outcome, HotSettings().rating, legacy_review_fields=["title"])
+    assert cmp3.status == "same" and cmp3.source_changes == {} and cmp3.legacy_reviews == []
+
+
+@pytest.mark.asyncio
+async def test_old_nfo_review_rows_show_as_differs_and_adopting_closes_them(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """存量: 库里留着以前的旧 NFO 判定行时, 离线重算判 differs (带 legacy_reviews), 采用的离线刮削把它们结案; 用户亲手定过的行不动."""
+    from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+    from amane.enums import MetadataField
+
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    await repo.replace_nfo_reviews(
+        metadata_id,
+        [
+            NfoFieldReview(
+                metadata_id=metadata_id,
+                field=MetadataField.PLOT,
+                status=NfoReviewStatus.PENDING,
+                reason="旧版留下的待审",
+            ),
+            NfoFieldReview(
+                metadata_id=metadata_id,
+                field=MetadataField.TITLE,
+                status=NfoReviewStatus.MANUAL,
+                choice=NfoReviewChoice.ONLINE,
+                reason="用户选的",
+            ),
+        ],
+    )
+    handler, _ = _recompute(repo, resource_store)
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+    )
+
+    assert outcome.result is not None and (outcome.result.differs, outcome.result.legacy_reviews) == (1, 1)
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "differs" and row["legacy_reviews"] == ["plot"]
+    assert row["digest"]
+
+    adopt, _ = _handler(repo, resource_store)
+    adopted = await adopt.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+    assert adopted.success is True
+    rows = [r.review for r in (await repo.list_nfo_reviews(metadata_id=metadata_id, limit=100))[0]]
+    assert [(r.field, r.status) for r in rows] == [(MetadataField.TITLE, NfoReviewStatus.MANUAL)]
+
+
+@pytest.mark.asyncio
+async def test_old_review_on_a_field_blocked_by_the_model_is_still_closed_and_recompute_converges(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """要模型才能算的字段 (离线采用时保持库里现值) 上的旧判定行照样结案: 采用一次后再重算不再标 differs; 聚合规则转人工的行随字段保留."""
+    from amane.db.models import NfoFieldReview, NfoReviewStatus
+    from amane.enums import MetadataField
+    from amane.llm.offline import OfflineGate, offline_gate
+
+    _lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    await repo.replace_nfo_reviews(
+        metadata_id,
+        [
+            NfoFieldReview(
+                metadata_id=metadata_id,
+                field=MetadataField.TITLE,
+                status=NfoReviewStatus.PENDING,
+                reason="旧版留下的待审",
+            ),
+            NfoFieldReview(
+                metadata_id=metadata_id,
+                field=MetadataField.RELEASE,
+                status=NfoReviewStatus.PENDING,
+                reason="规则: 发售日单一来源: 取值来自 dmm",
+            ),
+        ],
+    )
+    adopt, _ = _handler(repo, resource_store)
+    gate = OfflineGate(needs_model=["translate:title", "translate:release"])
+    with offline_gate(gate):
+        adopted = await adopt.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+        )
+    assert adopted.success is True
+    rows = {r.review.field: r.review for r in (await repo.list_nfo_reviews(metadata_id=metadata_id, limit=100))[0]}
+    assert MetadataField.TITLE not in rows  # 要模型的字段上的旧判定行也结案了
+    assert rows[MetadataField.RELEASE].reason.startswith("规则:")  # 规则转人工的行随字段保留
+
+    handler, _ = _recompute(repo, resource_store)
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+    )
+    assert outcome.result is not None and outcome.result.legacy_reviews == 0
+    assert outcome.result.differs == 0

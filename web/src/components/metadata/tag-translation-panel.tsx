@@ -12,6 +12,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { useLocalPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
   listTagTranslationsOptions,
@@ -271,7 +272,7 @@ export function LeftoverButtons() {
 /** 译名表本体 (标签管理的「译名」页签). 维护动作在「维护」页签. */
 export function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useLocalPref("tag.translation.search", ""); // (fork) 搜索词刷新后还在
   const [page, setPage] = useState(1);
   const { sortBy, order, onSort: toggleSort } = useLocalSort<SortField>();
   const onSort = (field: SortField) => {

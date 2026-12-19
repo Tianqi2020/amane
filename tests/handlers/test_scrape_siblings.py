@@ -81,13 +81,13 @@ def _payload(media_id: int | None = None, **kwargs: Any) -> ScrapePayload:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_without_siblings_only_weak_hint(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+async def test_without_siblings_no_hint(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
     site = FilmSite(2015, "唯一的片")
     media_id = await _video(repo, tmp_path, "a", 2009)
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert result.success
-    # (fork) 同号没有兄弟条目时旧 NFO 也出线索, 但标 weak: 只作旁证, 不决定选片、不丢弃来源结果.
-    assert [q.hint is not None and q.hint.weak for q in site.queries] == [True]
+    # (fork) 同号没有兄弟条目时没有线索: 旧 NFO 不是线索 (用户 12-19 定), 它的年份 / 演员 / 标题不进查询.
+    assert [q.hint for q in site.queries] == [None]
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
 
 
@@ -101,7 +101,8 @@ async def test_bound_sibling_is_scraped_with_hint(
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert result.success
     hint = site.queries[0].hint
-    assert hint == SearchHint(year=2009, actors=("甲",), title="旧 NFO 2009")
+    # 线索只来自条目自己 (variant 年份与已有值), 文件旁旧 NFO 的演员 / 标题不进线索.
+    assert hint == SearchHint(year=2009, title="拆出的条目")
     # 写在文件绑定的条目上, 主条目不动.
     assert (await repo.get_metadata_by_number(NUMBER, "2009")).title == "2009 年的片"  # type: ignore[union-attr]
     assert (await repo.get_metadata_by_number(NUMBER)).title == "主条目"  # type: ignore[union-attr]
@@ -138,11 +139,16 @@ async def test_no_site_result_and_no_nfo_still_fails(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_unbound_file_binds_sibling_by_nfo_year(
+async def test_unbound_file_binds_sibling_by_path_year_not_nfo_year(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    _main, other = await _siblings(repo)
-    media_id = await _video(repo, tmp_path, "a", 2009)
+    """按文件名 / 目录名里的年份归入兄弟条目; 旁边旧 NFO 的年份不算 (用户 12-19 定)."""
+    main, other = await _siblings(repo)
+    nfo_only = await _video(repo, tmp_path, "nfo-only", 2009)  # 只有 NFO 年份 (路径里没有)
+    await _handler(repo, resource_store, FilmSite(2015, "主条目的片")).handle(_payload(nfo_only))
+    media = await repo.get_media_file(nfo_only)
+    assert media is not None and media.metadata_id == main.id
+    media_id = await _video(repo, tmp_path, "a (2009)", None)
     result = await _handler(repo, resource_store, FilmSite(2009, "2009 年的片")).handle(_payload(media_id))
     assert result.success
     media = await repo.get_media_file(media_id)
@@ -212,10 +218,13 @@ async def test_main_rescrape_without_file_uses_own_hint(repo: Repository, resour
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_ambiguous_without_hint_uses_legacy_nfo_only(
+async def test_ambiguous_without_hint_does_not_fall_back_to_legacy_nfo(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """同号有兄弟条目、条目没有任何可比信息 (variant 是序号, 无 NFO 年份): 不采用站点结果, 只用旧 NFO."""
+    """同号有兄弟条目、条目没有任何可比信息: 网上有候选只是分不出哪部, 不算「网上完全没有值」, 不整份用旧 NFO;
+    不请求站点、不写新取值, 进身份冲突审核写明原因."""
+    from amane.db.models import IdentityReviewStatus
+
     await repo.upsert_metadata(NUMBER)
     other = await repo.upsert_metadata(NUMBER, variant="2")
     media_id = await _video(repo, tmp_path, "a", None, meta_id=other.id)
@@ -224,9 +233,12 @@ async def test_ambiguous_without_hint_uses_legacy_nfo_only(
     site = FilmSite(2015, "主条目那部片")
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert site.queries == []
+    assert not result.success and result.error is not None and "身份冲突审核" in result.error
     saved = await repo.get_metadata_by_number(NUMBER, "2")
-    assert result.success and saved is not None and saved.title == "只有标题的 NFO"
-    assert set(saved.raw) == {"local_nfo"}
+    assert saved is not None and saved.title is None and not saved.raw
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+    assert "同一个番号有多部不同的片" in review.reason
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -288,7 +300,7 @@ async def test_nfo_without_year_falls_back_to_entry_release_year(
     site = FilmSite(2009, "2009 年的片")
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     hint = site.queries[0].hint
-    assert hint is not None and hint.year == 2015 and hint.studio == "S1"
+    assert hint is not None and hint.year == 2015 and hint.studio is None  # 旧 NFO 的片商不进线索
     saved = await repo.get_metadata_by_number(NUMBER)
     assert saved is not None and saved.title == "标题"  # 站点结果被丢, 改用旧 NFO
     assert set(saved.raw) == {"local_nfo"}
@@ -312,7 +324,7 @@ async def test_year_variant_beats_nfo_year(repo: Repository, resource_store: Res
 async def test_no_year_and_no_cjk_actor_is_ambiguous(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, nfo: str
 ) -> None:
-    """条目也没有年份, NFO 只有片商或只有罗马音演员: 区分不了, 不采用站点结果, 只用旧 NFO."""
+    """条目也没有年份, NFO 只有片商或只有罗马音演员: 区分不了, 不采用站点结果, 也不用旧 NFO 顶替, 进身份冲突审核."""
     await repo.upsert_metadata(NUMBER)
     other = await repo.upsert_metadata(NUMBER, variant="2")
     media_id = await _nfo_video(repo, tmp_path, f"<title>只有 NFO</title>{nfo}", other.id)
@@ -320,14 +332,14 @@ async def test_no_year_and_no_cjk_actor_is_ambiguous(
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert site.queries == []
     saved = await repo.get_metadata_by_number(NUMBER, "2")
-    assert result.success and saved is not None and saved.title == "只有 NFO"
+    assert not result.success and saved is not None and saved.title is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_ambiguous_scrape_keeps_existing_identity_review(
+async def test_ambiguous_scrape_replaces_old_review_with_the_ambiguity_reason(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """区分不了时没有核对任何站点: 文件已有的站级身份待审不能被当作「没被查询」清掉."""
+    """区分不了时没有核对任何站点, 已有的待审不会被清成「没被查询」: 仍是待审, 原因改写成同号分不出哪一部."""
     from amane.db.models import IdentityReviewStatus, IdentityVerdict
     from amane.handlers.identity import _SOURCE_CONFLICT
 
@@ -346,9 +358,15 @@ async def test_ambiguous_scrape_keeps_existing_identity_review(
         differences=[{"site": "javdb", "field": "title"}],
     )
     result = await _handler(repo, resource_store, FilmSite(2015, "主条目那部片")).handle(_payload(media_id))
-    assert result.success
+    assert not result.success
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.PENDING
+    assert "同一个番号有多部不同的片" in review.reason
+    # 原有的站级待审保留 (javdb 的差异行与理由), 同号未定的结论只是追加
+    assert {"site": "javdb", "field": "title"} in review.differences
+    assert any(row.get("site") == "same_number" or "same_number" in str(row) for row in review.differences)
+    assert _SOURCE_CONFLICT in review.difference_reasons
+    assert "网上来源之间认成了不同的片" in review.reason
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -369,3 +387,22 @@ async def test_empty_sibling_with_unresolved_review_is_not_an_attach_target(
     media = await repo.get_media_file(media_id)
     assert media is not None and media.metadata_id == main.id
     assert other.id is not None
+
+
+def test_build_hint_skips_values_that_came_from_the_legacy_nfo() -> None:
+    """兄弟条目的线索只取网上来源的已有值: 来源是旧 NFO 的片商 / 年份 / 演员 / 标题不当线索."""
+    from amane.db.models import Metadata
+    from amane.handlers.scrape import ScrapeHandler
+
+    chosen = Metadata(
+        number=NUMBER,
+        title="旧 NFO 的标题",
+        studio="旧片商",
+        release="2011-01-01",
+        field_sources={"title": "local_nfo", "studio": "local_nfo", "release": "local_nfo", "publisher": "dmm"},
+        publisher="网上厂牌",
+    )
+    hint = ScrapeHandler._build_hint(chosen, "")
+    assert hint is not None
+    assert hint.year is None and hint.studio is None and hint.title is None
+    assert hint.publisher == "网上厂牌"

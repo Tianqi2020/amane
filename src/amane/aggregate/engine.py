@@ -37,7 +37,7 @@ from ..crawlers.editions import (  # (fork)
 from ..crawlers.hint import hint_conflict, year_conflict_corroborated
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
-from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
+from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchHint, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.preferred_id import preferred_for, same_product
@@ -143,7 +143,6 @@ from .identity import (
     released_status,
     unverified_authorities,
     witness_excludes_new_sites,
-    witness_may_act_on,
     witness_relation,
 )
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
@@ -190,8 +189,11 @@ from .rescue import (
 )
 from .same_number_cache import check_note as same_number_check_note
 from .same_number_cache import needs_recheck as needs_same_number_recheck
+from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites, report_refetch_deferred
+from .series_gate import SeriesGate, build_series_gate, series_candidates
 from .special_edition import apply_special_edition_tag
 from .stale import (
+    CONSENSUS_MARK,
     IDENTITY_DEMOTED,
     IDENTITY_DISPUTED,
     IDENTITY_MARK,
@@ -200,6 +202,7 @@ from .stale import (
     is_identity_marked,
     is_identity_released,
     is_rescue_rejudgeable,
+    is_stale,
     needs_refetch_mark,
     retry_decision,
 )
@@ -501,6 +504,11 @@ async def aggregate(
         for k, v in state.fetched.items()
         if v is not None and k in state.excluded
     }
+    for key, note in state.consensus_notes.items():
+        if key in raw:
+            raw[key][CONSENSUS_MARK] = dict(note)
+        elif key in identity_raw:
+            identity_raw[key][CONSENSUS_MARK] = dict(note)
     # 本次实际请求过的兜底来源: 快照打标记, 下游 (证据过滤 / 旧 NFO 比对 / 审核重试) 据此判断, 不靠静态站名清单.
     # 按需站是主来源 (它的快照照常当证据用: 还原和谐字词、标签证据、和旧 NFO 比对), 不打兜底标记.
     for key in _rescue_keys(state):
@@ -746,6 +754,8 @@ class ExecutionState:
     """(fork) 各快照的版次与商品级字段该取的版次 (``_refresh_editions`` 按已取到的快照重算)."""
     release_review: ReleaseReview | None = None
     """(fork) 选定的发售日只有一个独立来源、却与别的来源相差一年以上 (``release_dates.pick_dates``): 待人工审."""
+    consensus_notes: dict[SourceKey, dict[str, Any]] = _f(default_factory=dict)
+    """(fork) 跨站一致性核对对各站做的处置 (``stale.CONSENSUS_MARK`` 的内容), 写进快照的 ``_consensus`` 标记."""
     stale_fallback: set[SourceKey] = _f(default_factory=set)
     circuit_skipped: set[SourceKey] = _f(default_factory=set)
     """被登录熔断跳过的节点键: 没发请求, 不算失败, 但任务摘要里仍列出 (outcome ``login_required`` / ``circuit_open``)."""
@@ -819,10 +829,8 @@ class ExecutionState:
 
     @property
     def witness_decided(self) -> bool:
-        """用户文件的证据已经对第一段做过处置 (胜出或 held): 第二段新站按它处置, 第二段权威站不撤销已定的排除."""
-        return self.witness_report is not None and (
-            self.witness_report.decision in OVERRIDE_DECISIONS or self.witness_report.decision is WitnessDecision.HELD
-        )
+        """用户文件的证据已经对第一段做过处置 (胜出): 第二段新站按它处置, 第二段权威站不撤销已定的排除."""
+        return self.witness_report is not None and self.witness_report.decision in OVERRIDE_DECISIONS
 
     def __post_init__(self):
         if not self.result.number:
@@ -923,6 +931,10 @@ async def execute_graph(
         await _load_actor_identity(load_actor_identity, graph, state)
         _resolve_scalars(graph, state, rules)
         await _report_progress(on_progress, state, second, field_total)
+
+    rules = await _same_number_consensus_round(
+        graph, state, query, crawlers, snapshots, first, second, load_rules, load_actor_identity, queried, rules
+    )
 
     fallback_nodes = _fallback_candidates(state, query, crawlers)
     if fallback_nodes:
@@ -1040,6 +1052,150 @@ def _same_film_number(found: str | None, query: str) -> bool:
     return left is not None and left == right
 
 
+def _identity_excluded_only(snapshot: Mapping[str, Any]) -> bool:
+    """快照是因站级核对判成「另一部片」被排除 (``_identity.state == excluded``) 才要重新请求 (没有别的重取理由, 如 ``_stale`` 的失败 / 线索对不上)."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and mark.get("state") == "excluded" and not is_stale(snapshot)
+
+
+def _consensus_note(snapshot: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """快照上的 ``_consensus`` 记录 (见 ``stale.CONSENSUS_MARK``); 没有为空."""
+    note = snapshot.get(CONSENSUS_MARK) if isinstance(snapshot, Mapping) else None
+    return note if isinstance(note, Mapping) else {}
+
+
+async def _same_number_consensus_round(
+    graph: FetchGraph,
+    state: ExecutionState,
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    first: Sequence[FetchNode],
+    second: Sequence[FetchNode],
+    load_rules: LoadRules | None,
+    load_actor_identity: LoadActorIdentity | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> RulesByKind | None:
+    """(fork) 同号多部片: 几部片的片长都与文件对得上 (各站的版本合起来看) 时按独立站点组的多数定是哪一部, 选错片的站按它重取 (一轮).
+
+    规则与理由见 ``same_number_consensus``. 重取只发给输的一边里能按证据挑片的来源, 用户手改过身份字段 (证据里有用户值) 时不做;
+    重取到的结果取代原来的, 取不到 (或仍不是那部片) 就保留原结果. 有站换了结果后重做站级身份核对并重新取值."""
+    fd = query.file_duration
+    if fd is None or fd.seconds <= 0 or (state.witness is not None and state.witness.view is not None):
+        return rules
+    nodes = [node for node in graph.nodes if state.fetched.get(node.cache_key) is not None]
+    with actor_entity_scope(state.actor_identity):
+        views = build_views((node.site, state.fetched[node.cache_key]) for node in nodes)
+        consensus = judge_consensus(views, fd)
+    if consensus is None:
+        return rules
+    redo = [
+        node
+        for node in nodes
+        if node.site
+        in refetch_sites(consensus, lambda site: bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)))
+    ]
+    hint = consensus_hint(
+        [m for n in nodes if n.site in consensus.winner and (m := state.fetched[n.cache_key]) is not None]
+    )
+    winner_key = sorted(consensus.winner)
+    # (fork) 已经按这部片的线索重取过的站不再重取 (记在快照的 ``consensus_refetch`` 上: 缓存模式反复刮削时不再白发请求);
+    # 用户指定了详情页的站重取也只会取回那一页, 同样不重取.
+    tried = [
+        n
+        for n in redo
+        if (note := _consensus_note(snapshots.get(n.cache_key))).get("winner") == winner_key
+        and note.get("result") in ("replaced", "kept")
+    ]
+    pinned_by_user = [n for n in redo if n not in tried and pinned_url(n.site) is not None]
+    redo = [n for n in redo if n not in tried and n not in pinned_by_user]
+    # (fork) 这次只读缓存的站 (离线重算 / 离线采用 / 只补抓别的站) 不能联网重取: 只记下「需要定向重刮」, 由用户批量提交那些站的重刮.
+    # 只读缓存的站在 ``frozen_sites`` 里 (``_reuse_frozen`` 记的), 登录熔断跳过的站也是: 这次都没发请求.
+    cache_only = _CACHE_ONLY_SITES.get() | state.frozen_sites
+    needs_rescrape = [node for node in redo if node.site in cache_only]
+    redo = [node for node in redo if node.site not in cache_only]
+    current().info(
+        "same number consensus",
+        number=state.number,
+        winner=list(consensus.winner),
+        losers=list(consensus.losers),
+        groups=consensus.groups,
+        refetch=[node.site for node in redo],
+        needs_rescrape=[node.site for node in needs_rescrape],
+        already_tried=[node.site for node in tried],
+        pinned_by_user=[node.site for node in pinned_by_user],
+    )
+    stamp = datetime.now(UTC).isoformat()
+    redo_keys = {node.cache_key for node in redo}
+    for key in {node.cache_key for node in nodes if node.site in consensus.losers} - redo_keys:
+        # 没重取的输家 (上次已重取过 / 来源不能按证据挑片 / 用户指定了详情页): 上次的记录原样留着 (同一个胜出的片), 没有就记一条
+        prior = _consensus_note(snapshots.get(key))
+        state.consensus_notes[key] = (
+            dict(prior)
+            if prior.get("winner") == winner_key
+            else {
+                "winner": winner_key,
+                "year": hint.year if hint is not None else None,
+                "result": "not_refetchable",
+                "at": stamp,
+            }
+        )
+    if hint is not None:
+        for node in needs_rescrape:
+            report_refetch_deferred(node.site, consensus.winner, hint)
+    if hint is None or not redo:
+        return rules
+    before = {node.cache_key: state.fetched.get(node.cache_key) for node in redo}
+    saved = (list(state.sites_queried), list(state.failed), set(state.clue_mismatch), set(state.undecided))
+    pinned_query = copy.copy(query)
+    pinned_query.hint = hint
+    # (fork) 输家站的库内已核实商品 (preferred_ids) 指向的就是选错的那部片 (DMM 的 pinned 页先于线索, r18.dev 的 preferred_cid 先于线索): 重取时去掉.
+    losers = {node.site for node in redo}
+    if query.preferred_ids:
+        pinned_query.preferred_ids = {k: v for k, v in query.preferred_ids.items() if k not in losers} or None
+    fresh = {key: snap for key, snap in snapshots.items() if key not in before}
+    await _fetch_phase(state, redo, pinned_query, crawlers, fresh, None)
+    state.sites_queried, state.failed, state.clue_mismatch, state.undecided = saved
+    changed = False
+    for key, old in before.items():
+        if state.fetched.get(key) is None:
+            state.fetched[key] = old  # 重取没取到那部片: 保留原结果 (之后的站级核对照常处置)
+            outcome = "kept"
+        else:
+            changed = True
+            outcome = "replaced"
+        state.consensus_notes[key] = {"winner": winner_key, "year": hint.year, "result": outcome, "at": stamp}
+    if not changed:
+        return rules
+    for node in redo:
+        if state.fetched.get(node.cache_key) is not before[node.cache_key]:
+            current().info("same number consensus refetched", number=state.number, site=node.site)
+    state.excluded.clear()
+    state.disputed.clear()
+    state.held.clear()
+    state.demoted.clear()
+    state.image_barred.clear()
+    state.deferred = {}
+    state.main_sites = ()
+    state.first_site = None
+    state.identity_frozen = False
+    state.judged = False
+    state.phase1_done = False
+    state.witness_report = None
+    state.duration.clear()
+    state.released_invalid.clear()
+    _check_identity(graph, state, first, crawlers)
+    if second:
+        _check_identity(graph, state, second, crawlers)
+    state.result = AggregatedMetadata(number=state.number)
+    state.field_notes.clear()
+    rules = await _load_rules(load_rules, graph, state, queried, base=rules)
+    await _load_actor_identity(load_actor_identity, graph, state)
+    _resolve_scalars(graph, state, rules)
+    return rules
+
+
 async def _fallback_round(
     state: ExecutionState,
     nodes: list[FetchNode],
@@ -1141,11 +1297,12 @@ def _prefix_routed(crawler: object) -> bool:
 async def _load_identity_names(
     load: LoadActorIdentity | None, state: ExecutionState, phase_nodes: Sequence[FetchNode]
 ) -> None:
-    """(fork, A1) 站级身份核对前把这一段各站与旧 NFO 的演员名交给演员库查实体, 演员比对才能认出旧艺名 / 现艺名是同一人.
+    """(fork, A1) 站级身份核对前把这一段各站与用户手改锁定的演员名交给演员库查实体, 演员比对才能认出旧艺名 / 现艺名是同一人.
     只有 2 个以上来源有演员时才查 (同 ``_load_actor_identity``); 已查过的名字不重复查."""
     lists = [data.actors for node in phase_nodes if (data := state.fetched.get(node.cache_key)) and data.actors]
-    if state.witness is not None and state.witness.nfo is not None and state.witness.nfo.actors:
-        lists.append(state.witness.nfo.actors)
+    if state.witness is not None and state.witness.view is not None and state.witness.view.actors:
+        # 用户手改锁定的演员 (比对键即归一后的名字), 不是旧 NFO.
+        lists.append([FilmActor(name=key) for key in sorted(state.witness.view.actors)])
     if len(lists) < MIN_SOURCES_FOR_ACTOR_LOOKUP:
         return
     await _load_names_identity(load, state, lists)
@@ -1191,21 +1348,12 @@ def _check_identity_scoped(
         for view in views:
             if witness_relation(state.witness, view, decision) is not Relation.DIFFERENT:
                 rest.append(view)
-            elif witness_may_act_on(
-                view, state.witness_report, state.witness, [v for v in all_views if v.site in state.main_sites]
-            ):
-                (held if decision is WitnessDecision.HELD else forced)[view.site] = exclude_by_witness(
-                    view, state.witness, state.main_sites, decision
-                )
             else:
-                # (fork, A1) 只有旧 NFO 时不处置权威站: 记存疑, 照站与站之间的口径核对.
-                witness_disputed[view.site] = exclude_by_witness(view, state.witness, state.main_sites, decision)
-                witness_disputed[view.site].needs_review = True
-                rest.append(view)
+                forced[view.site] = exclude_by_witness(view, state.witness, state.main_sites, decision)
         views = rest
     elif state.witness is not None and state.main_sites:
         # 第一段没有对立站 (证据没出过手): 第二段新站里用户本人的判断 / 文件时长足以排除的, 照排.
-        forced = witness_excludes_new_sites(views, state.witness, state.main_sites)
+        forced.update(witness_excludes_new_sites(views, state.witness, state.main_sites))
         views = [v for v in views if v.site not in forced]
     found: dict[str, SiteExclusion] = {}
     disputed: dict[str, SiteExclusion] = {}
@@ -1304,6 +1452,16 @@ def _judge_phase(
         state.first_site = first
         state.deferred = dict(judgement.deferred)
         state.witness_report = judgement.witness
+        if judgement.witness is not None and judgement.witness.decision is not WitnessDecision.NONE:
+            # (fork, A1) 旧 NFO 不进证据: 只有用户手改的字段 / 文件片长会排除站.
+            current().info(
+                "identity file evidence applied",
+                number=state.number,
+                decision=str(judgement.witness.decision),
+                supporting=judgement.witness.supporting,
+                opposing=judgement.witness.opposing,
+                legacy_nfo_used=False,
+            )
         state.phase1_done = True
         state.duration.update(judgement.duration)
         state.demoted.update(exclusions_by_key(judgement.demoted, [(n.site, n.cache_key) for n in phase_nodes]))
@@ -1629,13 +1787,63 @@ def _stale_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fetch
     return [n for n in nodes if n.cache_key not in stale] + [n for n in nodes if n.cache_key in stale]
 
 
+#: 几个与文件吻合的片长里, 离文件最近的那个领先这么多分钟以上才越过取值顺序在前的 (差在这以内的不改顺序).
+RUNTIME_CLOSER_MARGIN_MINUTES = 1.0
+
+
 def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
-    """片长按取值顺序取**第一个与文件吻合**的值 (A5): 吻合的站在前, 其余照原顺序 (降级的最后); 文件时长未知时就是原顺序."""
+    """片长按取值顺序取**第一个与文件吻合**的值 (A5): 吻合的站在前, 其余照原顺序 (降级的最后); 文件时长未知时就是原顺序.
+
+    (fork, 12c) 吻合的站里片长不止一种 (配信 127 分与 DVD 130 分, 文件 126.6 分都在容差内) 时, 取与文件对上的那个商品的片长:
+    离文件最近、且比取值顺序在前的近 ``RUNTIME_CLOSER_MARGIN_MINUTES`` 分钟以上的那个站排到最前, 其余顺序不变."""
     ordered = _demoted_last(nodes, state)
     if not state.duration:
         return ordered
     matched = [n for n in ordered if state.duration.get(n.site) is DurationRelation.MATCH]
-    return matched + [n for n in ordered if n not in matched]
+    rest = [n for n in ordered if n not in matched]
+    fd = state.witness.file_duration if state.witness is not None else None
+    if fd is not None and len(matched) > 1:
+        gaps: dict[str, float] = {}
+        for node in matched:
+            data = state.usable.get(node.cache_key)
+            if data is not None and data.runtime:
+                gaps[node.cache_key] = abs(data.runtime * 60 - fd.seconds) / 60
+        if len(gaps) > 1:
+            first = next((n for n in matched if n.cache_key in gaps), None)
+            best = min(matched, key=lambda n: gaps.get(n.cache_key, float("inf")))
+            if first is not None and gaps[first.cache_key] - gaps[best.cache_key] > RUNTIME_CLOSER_MARGIN_MINUTES:
+                current().info(
+                    "runtime taken from the product closest to the file",
+                    site=best.site,
+                    gap_minutes=round(gaps[best.cache_key], 1),
+                    over=first.site,
+                )
+                matched = [best, *(n for n in matched if n is not best)]
+    return matched + rest
+
+
+def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, MediaMetadata | None]) -> SeriesGate:
+    """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
+    values = {
+        node.cache_key: value
+        for node in chain
+        if (data := fetched.get(node.cache_key)) is not None
+        and (value := getattr(data, "series", None))
+        and not (is_remaster_series(value) or is_edition_label_series(value))  # 版次标记另有处理, 不进闸
+    }
+    # 比对整句片名 / 类型标签的片名与标签只取网上来源的: 旧 NFO 的片名与标签不是可信来源, 不当否决的依据
+    web = [data for key, data in fetched.items() if data is not None and key.split(":", 1)[0] != SiteName.LOCAL_NFO]
+    titles = [data.title for data in web if data.title]
+    tags = [tag for data in web for tag in data.tags]
+    keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
+    gate = build_series_gate(series_candidates(keys, values), titles=titles, tags=tags)
+    if gate.note:
+        current().info(
+            "series decided among unofficial sources",
+            outcome=gate.note,
+            sources=sorted(k for k in values if k in gate.allowed or k in gate.rejected),
+        )
+    return gate
 
 
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:
@@ -1669,6 +1877,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             chain = _demoted_last(chain, state)
         else:
             chain = _stale_last(chain, state)
+        series_gate = _series_gate_for(chain, fetched) if field == MetadataField.SERIES else None
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
@@ -1679,6 +1888,15 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 continue
             if field in NFO_NEVER_FIELDS and node.site == SiteName.LOCAL_NFO:
                 continue  # (fork) 系列不取旧 NFO: 网上没有就留空
+            if series_gate is not None and cache_key in series_gate.rejected:
+                current().info(
+                    "series candidate rejected",
+                    number=state.number,
+                    source=cache_key,
+                    value=data.series,
+                    reason=series_gate.rejected[cache_key],
+                )
+                continue
             if field not in FACET_RULE_FIELDS:
                 value = getattr(data, field, None)
                 if not value:
@@ -2460,11 +2678,11 @@ def _decode_short_fields(meta: MediaMetadata) -> None:
 
 
 def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery, *, fetched: bool = False) -> bool:
-    """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 来源本身就是 hint 的出处, 不过滤.
+    """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 站点的结果不过滤.
 
     ``fetched``: 这是刚请求到的结果 (不是库里的旧快照). 库里已核实的商品只在这时压过年份线索; 复用旧快照的几条路径照常按线索标旧."""
     hint = query.hint
-    if hint is None or hint.weak or site == SiteName.LOCAL_NFO:  # 旧 NFO 单独来的线索不能用来丢弃来源结果
+    if hint is None or site == SiteName.LOCAL_NFO:  # 旧 NFO 站点的结果不拿线索丢弃
         return False
     reason = hint_conflict(meta, hint)
     if reason is None:
@@ -2535,13 +2753,21 @@ def frozen_snapshots(raw: Mapping[str, Any] | None) -> Generator[None]:
 _FRESH_SITES: ContextVar[frozenset[str]] = ContextVar("fresh_sites", default=frozenset())
 
 
+_FRESH_HINT: ContextVar[SearchHint | None] = ContextVar("fresh_hint", default=None)
+
+
 @contextmanager
-def fresh_sites(sites: Collection[str]) -> Generator[None]:
-    """点名重刮的站 (``ScrapePayload.fresh_sites``): 不借库里旧快照记着的详情页地址, 老老实实搜索 (旧地址可能就是要纠正的错)."""
+def fresh_sites(sites: Collection[str], hint: SearchHint | None = None) -> Generator[None]:
+    """点名重刮的站 (``ScrapePayload.fresh_sites``): 不借库里旧快照记着的详情页地址, 老老实实搜索 (旧地址可能就是要纠正的错).
+
+    (fork) ``hint``: 离线重算记下的「胜出那部片」的线索 (``ScrapePayload.fresh_hint``): 点名的站第一次请求就带它 (且不带库内已核实的商品偏好,
+    那正是选错的片), 不必先取错一次、再由一致性核对重取."""
     token = _FRESH_SITES.set(frozenset(sites))
+    hint_token = _FRESH_HINT.set(hint)
     try:
         yield
     finally:
+        _FRESH_HINT.reset(hint_token)
         _FRESH_SITES.reset(token)
 
 
@@ -2623,6 +2849,10 @@ async def _fetch_one(
 
     q = copy.copy(query)
     q.partial_result = partial_result
+    if site in _FRESH_SITES.get() and (fresh_hint := _FRESH_HINT.get()) is not None and pinned_url(site) is None:
+        q.hint = fresh_hint
+        if q.preferred_ids:
+            q.preferred_ids = {k: v for k, v in q.preferred_ids.items() if k != site} or None
     options = FetchOptions(lang) if lang else None
 
     # 优先复用 db_cache 快照.
@@ -2704,14 +2934,22 @@ async def _fetch_one(
             )
             return node, None
         if decision == "refetch":
-            cached = None
+            # (fork) 一致性核对已经把这个站判成选错了片、按胜出那部片的线索处置过 (``_consensus``): 缓存模式不再为它重新请求,
+            # 胜出的片变了由一致性核对再处置 (点名重刮的站照常请求, 见下)
+            if not (_consensus_note(cached) and site not in _FRESH_SITES.get() and _identity_excluded_only(cached)):
+                cached = None
         elif decision == "retry":
             retry_first = True
         elif needs_same_number_recheck(
             cached,
             query.file_duration,
             bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)),
-            [snap for snap in db_cache.values() if isinstance(snap, Mapping)],
+            # (fork) 旧 NFO 的快照不是网上来源, 不参与判断 (用户 12-19 定)
+            [
+                snap
+                for key, snap in db_cache.items()
+                if isinstance(snap, Mapping) and key.split(":", 1)[0] != SiteName.LOCAL_NFO
+            ],
             local=bool(getattr(crawlers.get(site), "local_mirror", False)),
         ):
             # (fork) 旧代码只取第一条留下的快照, 有可能是同号另一部片的迹象: 先重新请求一次按证据挑 (请求不到才退回旧快照).
@@ -3674,14 +3912,30 @@ def _drop_unbacked_simplified_names(state: ExecutionState, cands: Sequence[Rescu
     current().info("dropped javlibrary simplified actor names", number=state.number, names=sorted(gone))
 
 
-def _costar_protected(state: ExecutionState, extra: ExtraCostar) -> bool:
-    """(fork) 判男的共演候选是不是受保护: 与待审重审共用 ``actor_merge.costar_is_protected`` (取全部快照的演员标记、标签与标题)."""
-    snapshots = [data for data in state.usable.values() if data is not None]
+def _web_snapshots(state: ExecutionState) -> list[MediaMetadata]:
+    """共演保护判断取的网上来源快照: 旧 NFO (``local_nfo``) 的标签 / 标题 / 演员标记不是证据, 与待审重审同一口径."""
+    return [
+        data
+        for key, data in state.usable.items()
+        if data is not None and key.split(":", 1)[0] != str(SiteName.LOCAL_NFO)
+    ]
+
+
+def _costar_texts(state: ExecutionState) -> list[str]:
+    snapshots = _web_snapshots(state)
+    return [*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)]
+
+
+def _costar_protected(state: ExecutionState, extra: ExtraCostar, *, film: bool = True) -> bool:
+    """(fork) 共演候选是不是受保护: 与待审重审共用 ``actor_merge.costar_is_protected`` (取全部快照的演员标记、标签与标题).
+
+    ``film`` 为假时只看个人级信号 (名字标记 / 来源演员标记 / 演员库变性者标记), 不看「本片是变性题材」. 旧 NFO 的快照不算."""
+    snapshots = _web_snapshots(state)
     return costar_is_protected(
         {extra.actor.name, *extra.written.values()},
         state.actor_identity,
         marks=[m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])],
-        texts=[*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)],
+        texts=_costar_texts(state) if film else [],
     )
 
 
@@ -3749,10 +4003,21 @@ async def _supplement_costars(
             if CostarIdentity.CONFIRMED in found
             else CostarIdentity.SUSPECT
             if CostarIdentity.SUSPECT in found
+            else CostarIdentity.ESTABLISHED
+            if CostarIdentity.ESTABLISHED in found
+            else CostarIdentity.PROFILED
+            if CostarIdentity.PROFILED in found
             else CostarIdentity.UNKNOWN
         )
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
-        status, reason = judge_costar(extra, identity, approved=approved, confirmed_by=confirmed_by)
+        status, reason = judge_costar(
+            extra,
+            identity,
+            approved=approved,
+            confirmed_by=confirmed_by,
+            ts_signal=_costar_protected(state, extra, film=False),
+            ts_film=is_trans_film(_costar_texts(state)),
+        )
         state.costars.append(costar_entry(extra, status, reason))
         if status is CostarStatus.ADOPTED:
             adopted.append((extra.actor, extra.sources))
@@ -3815,7 +4080,7 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
         for view in build_views((c.node.site, c.data) for c in state.rescue_candidates)
     ]
     # 用户文件的证据胜出时它也是参照 (对立站已被排除, 兜底结果不能又是对立那部).
-    # 参照取该判定所依据的视图: USER 档只用手改的字段 (``user_view``), 不把旧 NFO 里用户没碰过的字段也当参照.
+    # 参照取该判定所依据的视图: USER 档只用用户手改的字段.
     basis = (
         decision_basis(state.witness, state.witness_report.decision)
         if state.witness is not None

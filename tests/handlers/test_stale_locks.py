@@ -1,4 +1,4 @@
-"""刮削写库前解开确认过时的锁: 旧译文留下的中文标题、旧导入留下的配信日; 以及取自旧 NFO 的标题不翻译."""
+"""刮削写库前解开确认过时的锁: 旧译文留下的中文标题、旧导入留下的配信日; 以及取自旧 NFO 的标题照常翻译."""
 
 from __future__ import annotations
 
@@ -9,18 +9,30 @@ import pytest
 
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import MediaMetadata
+from amane.db.models import Metadata
 from amane.db.repo_types import WriteMode
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
-from amane.llm.adjudicator import Choice, Ruling
 from amane.parsing import ContentType
-from tests.handlers.test_reimport_reset import legacy_lock
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from amane.db.repository import Repository
     from amane.media import ResourceStore
+
+
+async def legacy_lock(repo: Repository, metadata_id: int, *fields: str, sources: dict[str, str] | None = None) -> None:
+    """模拟升级前旧版本导入留下的锁: 直接写锁集合与来源, 不留用户记录 (``user_locked_fields`` 为空)."""
+    async with repo._session() as session:
+        row = await session.get(Metadata, metadata_id)
+        assert row is not None
+        row.locked_fields = sorted({*row.locked_fields, *fields})
+        row.user_locked_fields = [f for f in row.user_locked_fields if f in row.locked_fields]
+        if sources:
+            row.field_sources = {**(row.field_sources or {}), **sources}
+        await session.commit()
+
 
 F = MetadataField
 JA_TITLE = "テスト作品の題名"
@@ -69,13 +81,8 @@ class CachedOutputs:
         return field is F.TITLE and text in self.outputs
 
 
-class PreferNfo:
-    async def adjudicate(self, number, conflicts):
-        return {c.field: Ruling(choice=Choice.NFO, confidence=0.95, reason="取旧 NFO") for c in conflicts}
-
-
 def _config(*, title_language: Language, translate: bool = False) -> HotSettings:
-    config = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=True, order_fields=[]))
+    config = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=True))
     config.scraping.field_language = {F.TITLE: title_language}
     config.llm.translate_fields = [F.TITLE] if translate else []
     return config
@@ -222,10 +229,10 @@ async def test_locked_release_with_other_date_stays(
 
 
 @pytest.mark.asyncio
-async def test_title_taken_from_legacy_nfo_is_not_translated(
+async def test_online_title_wins_over_a_different_legacy_nfo_title(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """网上标题与 NFO 写法有差别时取 NFO 的; 取自 NFO 的标题不送翻译, 落库值与 NFO 一致."""
+    """网上标题与旧 NFO 写法有差别时取网上的 (旧 NFO 不是可信来源, 2026-12-19); 旧 NFO 的标题不送翻译."""
     nfo_title = JA_TITLE + "（完全版）"
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
@@ -243,16 +250,31 @@ async def test_title_taken_from_legacy_nfo_is_not_translated(
         _config(title_language=Language.ZH_CN, translate=True),
         Online(),
         translator=translator,
-        adjudicator=PreferNfo(),
     )
 
     await handler.handle(_payload(media.id))
 
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
-    assert meta.field_sources.get("title") == "local_nfo"
-    assert meta.title == nfo_title
+    assert meta.field_sources.get("title") == "javdb"
+    assert meta.title != nfo_title
     assert (nfo_title, F.TITLE) not in translator.calls
+
+
+@pytest.mark.asyncio
+async def test_title_from_legacy_nfo_is_translated_like_any_title(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """网上完全没有标题时才兜底用旧 NFO 的标题; 它和别的标题一样按普通标题翻译 (「旧 NFO 标题不翻译」的前提已不存在)."""
+    from amane.aggregate.models import AggregatedMetadata
+
+    config = _config(title_language=Language.ZH_CN, translate=True)
+    meta = AggregatedMetadata(number="ABC-123", title=JA_TITLE, field_sources={"title": "local_nfo"})
+    translator = ChineseTranslator()
+    await _handler(repo, resource_store, config, Online(), translator=translator)._translate_metadata(
+        meta, config.scraping.field_language, True, translator=translator, hot=config
+    )
+    assert (JA_TITLE, F.TITLE) in translator.calls and meta.title == ZH_TITLE
 
 
 @pytest.mark.asyncio

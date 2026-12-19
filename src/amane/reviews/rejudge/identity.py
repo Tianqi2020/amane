@@ -3,16 +3,11 @@
 - 片长不符 (``kind=duration``): 只读复刻 ``sync_duration_review`` 的判定 (``copy_groups`` / ``judge_duration_group``), 用库里现在的
   标称片长与文件时长. 相符或副本已不成立 -> 撤回 (按「重新核对通过」结案, 旧结论进 ``prior_findings``); 数字变了 -> 改写;
   缺数据 / 同目录分段没凑齐 -> 不动. 不调 ``check_durations`` (它会新建待审、也能补排整理); 这里只改已有的待审行.
-- 旧 NFO 部分: 用审核行里存的比对 (``identity_inputs``) 加上**当前**演员库重跑 ``assess_difference`` (旧艺名 / 新艺名在演员库里
-  现在是同一实体, 就不再算「演员无交集」). 结果为空 -> 自动按「重新核对通过」结案; 仍有差别 -> 不动 (没做过大模型判定的计入需大模型).
-  离线拿不到判定时的聚合前主选来源名单 (``primary_actors``), 这里用库里存的网上名单近似, 所以只有「演员无交集」这一项靠别名佐证放行
-  (``alias_matches`` 非空) 才自动.
-- 旧 NFO 部分判不了、记「不可用」(``UNAVAILABLE``: 大模型没配 / 请求失败 / 内容审核拦截 / 答复无法解析) 的: 先按规则判 (``rule_same_film``:
-  标题吻合、发行日相差不超过两周、时长相符、文件时长相符), 判得出就按「重新核对通过」结案, 理由写明是规则认定; 判不出才计入需大模型.
-- 站级的 ``witness_override`` (旧 NFO 与至少两个独立站点组同片、多于对立组, 没有文件时长印证): 现在按多数认定, 不再待审. 离线从待审理由里读出
-  两边的组数核对 (同片组数 >= 2 且多于对立组数), 且文件时长不站在对立站一边 (与对立站的时长相符而与旧 NFO 不符) 才结案; 否则仍要重刮核对.
-- 其余站级存疑 (带 ``site`` 的差异行): 先用库里存着的各站快照、旧 NFO 快照、文件时长和当前演员库, 按现行规则离线重跑一次站级身份核对
-  (``aggregate.identity.judge_sites``, 与刮削同一个判定: 文件时长先行、站点别名 / 假名归一、旧 NFO 只作旁证): 点名的站现在已在主群或已确定排除
+- (fork, A1) 旧 NFO 不是可信来源 (用户 2026-12-19), 不再有「旧 NFO 对网上」的身份待审: 以前由旧 NFO 触发的待审 (演员无交集 / 多项冲突 /
+  文件片长与旧 NFO 吻合 / 证据定不下 / 证据多数推翻) 没有站级差异行的, 按新规则不成立, 自动按「重新核对通过」结案 (理由写明); 带站级差异行的
+  只看站与站之间的核对加文件片长 (见下).
+- 站级存疑 (带 ``site`` 的差异行): 先用库里存着的各站快照、文件时长和当前演员库, 按现行规则离线重跑一次站级身份核对
+  (``aggregate.identity.judge_sites``, 与刮削同一个判定: 文件时长先行、站点别名 / 假名归一): 点名的站现在已在主群或已确定排除
   -> 自动按「重新核对通过」结案; 仍存疑 / 被扣住: 点名的站在库里没有可用快照 (没取过、或是 ``_stale`` 旧快照) 才要重刮 (重刮能拿到新的); 快照在 (含带 ``_identity`` 标记的) 而仍存疑, 不论缺不缺判据, 重刮读缓存结果不会变,
   留给人 (``KEEP``, 理由写明站、冲突的维度与缺什么), 不再标需重刮 (那会反复重刮而永远结不掉). 离线判成确定排除、库里却只记着存疑 (值可能已被采用) 的不自动结案.
 - 存的比对不完整的老记录 (没有可重建的差异): 要重刮才能判 (计入需重刮).
@@ -23,19 +18,16 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
+import structlog
+
 from ...aggregate.identity import (
+    WITNESS_BASIS,
     FileWitness,
     SiteView,
     actor_entity_scope,
     build_views,
     judge_sites,
     protected_first_site,
-)
-from ...aggregate.reconcile import (
-    SAME_FILM_RUNTIME_GAP_MINUTES,
-    DifferenceReason,
-    assess_difference,
-    rule_same_film,
 )
 from ...aggregate.rescue import is_rescue_snapshot
 from ...aggregate.stale import IDENTITY_MARK, vote_sources
@@ -45,15 +37,12 @@ from ...db.models import (
     IdentityReview,
     IdentityReviewKind,
     IdentityReviewStatus,
-    IdentityVerdict,
 )
 from ...db.repo_types import _utcnow
 from ...db.repos.identity_reviews import IdentityReviewsRepoMixin, _recheck_passed, mgs_probe_fresh
-from ...enums import MetadataField
 from ...handlers.conflict_rules import load_actor_identity
-from ...handlers.file_witness import build_file_witness, pick_settings_of
-from ...handlers.identity import nfo_part_of, site_part_of, witness_vote_majority
-from ...handlers.review_retry import identity_inputs
+from ...handlers.file_witness import build_file_witness
+from ...handlers.identity import site_part_of
 from ...parsing import (
     copy_groups,
     duration_judgeable,
@@ -64,6 +53,8 @@ from ...parsing import (
 from ...parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
+
+logger = structlog.get_logger()
 
 WITHDRAW_PREFIX = "重审: "
 
@@ -216,43 +207,19 @@ class IdentityRejudger(RowRejudger):
 
     async def _judge_nfo(self, row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         if site_part_of(row) is not None:
-            if (verdict := self._judge_witness_vote(row)) is not None:
-                return verdict
             site_verdict = await self._judge_site_doubt(row)
             if site_verdict is not None:
                 return site_verdict
-            # 站级存疑已不存在, 旧 NFO 部分 (若有) 照下面判
-        inputs = identity_inputs(row)
-        if inputs is None:
-            return RejudgeOutcome.NEEDS_RESCRAPE, "存的比对不完整 (老记录), 要重刮才能判", {}
-        _assessment, comparisons = inputs
-        assessment = assess_difference(comparisons, row.file_duration)
-        if DifferenceReason.ACTORS_DISJOINT in assessment.reasons:
-            identity = await self._actor_identity(comparisons)
-            assessment = assess_difference(comparisons, row.file_duration, actor_identity=identity)
-        if not assessment.reasons:
-            was_alias = str(DifferenceReason.ACTORS_DISJOINT) in row.difference_reasons
-            if was_alias and not assessment.alias_matches:
-                return RejudgeOutcome.KEEP, "差别规则不再触发, 但不是靠演员库别名佐证放行的, 离线不敢自动结案", {}
-            return (
-                RejudgeOutcome.AUTO,
-                "按现行规则与当前演员库重判, 旧 NFO 与网上已无明显差别"
-                + ("(演员靠演员库别名对上)" if was_alias else ""),
-                {"alias_matches": len(assessment.alias_matches)},
-            )
-        if row.verdict is IdentityVerdict.UNAVAILABLE and (basis := rule_same_film(comparisons, row.file_duration)):
-            return (
-                RejudgeOutcome.AUTO,
-                f"大模型没能作答 ({row.reason or '未配置'}), 按规则判定是同一部: {basis}",
-                {"rule": "same_film"},
-            )
-        if row.verdict in (IdentityVerdict.UNAVAILABLE, IdentityVerdict.UNDECIDED):
-            return RejudgeOutcome.NEEDS_MODEL, "差别仍然很大, 之前没有大模型明确判定, 要大模型裁决", {}
-        return RejudgeOutcome.KEEP, "差别仍然很大, 大模型已有判定", {}
+        # 没有站级存疑 (或已不成立): 旧 NFO 对网上的差别不再是身份问题, 待审不成立.
+        logger.info("identity review rejudged: legacy nfo no longer judges identity", review_id=row.id)
+        return (
+            RejudgeOutcome.AUTO,
+            "旧 NFO 不是可信来源, 不再参与「是不是这部片」的判断; 按现行规则 (站与站之间的核对 + 文件片长) 这条待审不成立",
+            {"rule": "nfo_not_judged"},
+        )
 
     async def _judge_site_doubt(self, row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]] | None:
-        """站级存疑 (带 ``site`` 的差异行) 的离线重判; 点名的站都已无存疑且没有旧 NFO 部分 -> 自动结案, 有旧 NFO 部分返回 ``None``
-        (交给下面按旧 NFO 部分判). 仍存疑返回要重刮 (快照缺东西) 或留给人 (快照已齐, 重刮不会变)."""
+        """站级存疑 (带 ``site`` 的差异行) 的离线重判; 点名的站都已无存疑 -> 自动结案. 仍存疑返回要重刮 (快照缺东西) 或留给人 (快照已齐, 重刮不会变)."""
         meta = await self._repo.get_metadata(row.metadata_id)
         doubted = sorted({str(d["site"]) for d in row.differences if d.get("site")})
         if meta is None or not doubted:
@@ -295,7 +262,6 @@ class IdentityRejudger(RowRejudger):
             duration_percent=cfg.duration_tolerance_percent,
             duration_minutes=cfg.duration_tolerance_minutes,
             allow_disk=False,
-            pick=pick_settings_of(self._hot.scraping),
         )
         views = build_views(items)
         with actor_entity_scope(await self._views_identity(views, witness)):
@@ -313,6 +279,8 @@ class IdentityRejudger(RowRejudger):
                 and isinstance(snap, dict)
                 and isinstance(snap.get(IDENTITY_MARK), dict)
                 and snap[IDENTITY_MARK].get("state") in ("disputed", "held")
+                # (fork) 以前用旧 NFO 当证人判出来的标记 (basis=file_witness) 已作废, 与离线重算 (``_rejudge_conflict``) 一致: 不拿它挡重判
+                and snap[IDENTITY_MARK].get("basis") != WITNESS_BASIS
                 for key, snap in raw.items()
             )
         ]
@@ -323,11 +291,9 @@ class IdentityRejudger(RowRejudger):
                 {"rule": "site_rejudge_exclusion_unapplied", "sites": risky},
             )
         if not still:
-            if nfo_part_of(row) is not None:
-                return None
             return (
                 RejudgeOutcome.AUTO,
-                "按现行规则离线重判 (文件时长先行、站点别名 / 假名归一、旧 NFO 只作旁证): "
+                "按现行规则离线重判 (文件时长先行、站点别名 / 假名归一): "
                 + "、".join(f"{site}{'已在主群' if site in judgement.main else '已确定排除'}" for site in doubted)
                 + ", 站级存疑不再成立",
                 {"rule": "site_rejudge", "main": list(judgement.main), "excluded": sorted(judgement.excluded)},
@@ -377,48 +343,6 @@ class IdentityRejudger(RowRejudger):
             canonical, aliases = split_actor_aliases(normalize_actor_name(name))
             pieces.update(piece for piece in (name, canonical, *aliases) if piece)
         return await load_actor_identity(self._repo, pieces) if pieces else {}
-
-    @staticmethod
-    def _judge_witness_vote(row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]] | None:
-        """只剩 ``witness_override`` 的站级待审: 网上多数 (同片组数 >= 2 且多于对立组数) 本来就站在旧 NFO 一边, 按多数认定结案.
-
-        不是这种行 (还有别的原因 / 旧 NFO 部分、读不出组数、组数不够) 返回 None, 走原来的「要重刮」. 文件时长站在对立站一边
-        (与对立站的时长相符、与旧 NFO 的不符) 时不自动认定 (这是 ``DISCREDITED`` 的情形, 该由重刮重新判).
-        """
-        if set(row.difference_reasons) != {str(DifferenceReason.WITNESS_OVERRIDE)} or nfo_part_of(row) is not None:
-            return None
-        counts = witness_vote_majority(row.reason)
-        if counts is None or counts[0] < 2 or counts[0] <= counts[1]:
-            return None
-        gap = SAME_FILM_RUNTIME_GAP_MINUTES
-        if row.file_duration:
-            minutes = row.file_duration / 60
-            for diff in row.differences:
-                nfo_rt, online_rt = diff.get("nfo"), diff.get("online")
-                if (
-                    diff.get("field") == "runtime"
-                    and isinstance(nfo_rt, int)
-                    and isinstance(online_rt, int)
-                    and abs(minutes - online_rt) <= gap < abs(minutes - nfo_rt)
-                ):
-                    return None
-        return (
-            RejudgeOutcome.AUTO,
-            f"旧 NFO 与 {counts[0]} 个独立站点组同片, 对立只有 {counts[1]} 组: 网上多数本来就站在旧 NFO 一边, 按多数认定",
-            {"rule": "witness_vote", "support_groups": counts[0], "oppose_groups": counts[1]},
-        )
-
-    async def _actor_identity(self, comparisons: Sequence[Any]) -> Any:
-        names: set[str] = set()
-        for c in comparisons:
-            if c.field is MetadataField.ACTORS:
-                for side in (c.nfo, c.online):
-                    for item in side if isinstance(side, Sequence) and not isinstance(side, str) else []:
-                        canonical, aliases = split_actor_aliases(normalize_actor_name(item))
-                        names.update(piece for piece in (item, canonical, *aliases) if piece)
-        if not names:
-            return {}
-        return await load_actor_identity(self._repo, names)
 
     # --- 写 ---
 

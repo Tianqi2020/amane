@@ -85,9 +85,6 @@ export const SETTINGS_LAYOUT = [
               "costar_supplement",
               "costar_gap_narrow",
               "rescue_auto_retry",
-              "product_pick_runtime_margin_minutes",
-              "product_pick_min_votes",
-              "product_pick_folder_min_ratio",
               "rescue_resolve_filled",
               "avwiki_alt_slug",
               "rescue_fault_threshold",
@@ -340,7 +337,7 @@ export const SETTINGS_LAYOUT = [
           {
             section: "nfo_import",
             title: "nfoImport",
-            fields: ["auto_on_scrape", "llm_enabled", "order_fields"],
+            fields: ["auto_on_scrape", "llm_enabled"],
           },
           {
             section: "nfo_import",

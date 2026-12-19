@@ -7,7 +7,7 @@ from amane.aggregate.reconcile import Verdict, reconcile
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.sites.avbase import AvbaseCrawler
 from amane.enums import MetadataField
-from amane.handlers.legacy_nfo import apply_import
+from amane.handlers.legacy_nfo import fill_missing
 
 
 def test_avbase_may_rescue_the_label() -> None:
@@ -24,7 +24,7 @@ def test_label_taken_from_a_passing_snapshot_before_the_old_nfo() -> None:
     by_field = {c.field: c for c in comparisons}
     assert by_field[MetadataField.PUBLISHER].verdict is Verdict.ONLINE_ONLY
     meta = AggregatedMetadata(number="X-1")
-    apply_import(meta, comparisons, {}, min_confidence=0.5)
+    fill_missing(meta, comparisons)
     assert meta.publisher == "網上のレーベル"
     assert meta.field_sources[str(MetadataField.PUBLISHER)] == "avbase"
 

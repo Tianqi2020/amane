@@ -2,10 +2,12 @@
 
 背景: 旧版本整理改名后按新文件名重算 mosaic, 模板里没有版本标记就清成空, 查重从此把流出版当普通版.
 本脚本对 mosaic 为空、且在测试模式账本里有 MEDIA_PATH 条目的行, 用最早一条的旧路径重算:
-1. ``file_phase_from_path(旧路径)`` 的 mosaic (文件名 / 目录名里的标记);
-2. 没有的话, 旧路径所在目录里的 NFO (及 .nfo.bak) 标的版本 (``nfo_version``, 与查重同一口径).
+``file_phase_from_path(旧路径)`` 的 mosaic (文件名 / 目录名里的标记).
 
-只读文件系统 (S: 盘上的旧目录只做存在性检查与读取 NFO), 默认 dry-run 只打印将改的行; 加 ``--apply`` 才写库,
+(fork, 2026-12-19) 不再读旧路径旁的 NFO / .nfo.bak: 整理前的 NFO 是刮削之前生成的旧 NFO, 版本标记不按旧 NFO 来
+(用户 12-19), 查重也只认 Amane 自己写的 NFO.
+
+不碰文件系统, 默认 dry-run 只打印将改的行; 加 ``--apply`` 才写库,
 写库只改 mosaic 仍为空的行, 可重复执行. 请先停掉 amane (SQLite 单写者) 并备份数据库.
 
 用法::
@@ -21,7 +23,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from amane.library.journal import ChangeJournal, JournalOp, journal_path_for
-from amane.organize.duplicates import nfo_version
 from amane.parsing import Mosaic, file_phase_from_path
 
 
@@ -31,7 +32,7 @@ class Change:
     path: str
     old_path: str
     mosaic: Mosaic
-    source: str  # "filename" | "nfo"
+    source: str  # "filename"
 
 
 def first_old_paths(journal_path: Path) -> dict[int, str]:
@@ -55,13 +56,9 @@ def plan(db_path: Path, journal_path: Path) -> list[Change]:
         if old is None:
             continue
         mosaic = file_phase_from_path(old)["mosaic"]
-        source = "filename"
         if mosaic is None:
-            version = nfo_version(Path(old))
-            if version is None:
-                continue
-            mosaic, source = Mosaic(version.value), "nfo"
-        changes.append(Change(media_id, path, old, mosaic, source))
+            continue
+        changes.append(Change(media_id, path, old, mosaic, "filename"))
     return changes
 
 

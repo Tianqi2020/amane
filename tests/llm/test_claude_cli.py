@@ -21,9 +21,7 @@ from amane.llm import facet_dedup as facet_dedup_llm
 from amane.llm.adjudicator import (
     Choice,
     ClaudeCliAdjudicator,
-    IdentityQuestion,
     LLMAdjudicator,
-    SameFilm,
     build_adjudicator,
 )
 from amane.llm.claude_cli import ClaudeCliClient, parse_reset_time, parse_result
@@ -35,7 +33,6 @@ CONFLICTS = [compare_field(F.TITLE, "中文标题", "日本語タイトル", {"d
 ANSWER = json.dumps(
     {
         "rulings": [{"field": "title", "choice": "nfo", "confidence": 0.9, "reason": "中文是译文"}],
-        "identity": {"same_film": "yes", "confidence": 0.95, "reason": "演员一致"},
     },
     ensure_ascii=False,
 )
@@ -348,10 +345,7 @@ async def test_adjudicator_uses_cli(fake_run: Any, tmp_path: Any) -> None:
     adjudicator = ClaudeCliAdjudicator(_client(tmp_path))
     rulings = await adjudicator.adjudicate("ABC-1", CONFLICTS)
     assert rulings[F.TITLE].choice is Choice.NFO
-    result = await adjudicator.adjudicate_identity("ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS))
-    assert result.identity.same_film is SameFilm.YES
     assert "中文标题" in fake.calls[0]["input"].decode("utf-8")
-    assert "identity" in fake.calls[1]["args"][fake.calls[1]["args"].index("--system-prompt") + 1]
 
 
 def test_build_adjudicator_provider_switch() -> None:
@@ -512,25 +506,13 @@ async def test_cli_failure_has_category_without_raw_error(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_failed_request_is_failure_not_undecided(fake_run: Any, tmp_path: Any) -> None:
-    """请求失败 (内容审核拦截) 的裁决带失败理由, 且与「模型判定定不下」(IdentityRuling.failed 为假) 分开."""
+    """请求失败 (内容审核拦截) 的裁决带失败理由, 且与「模型判定定不下」(``Ruling.failed`` 为假) 分开."""
     fake_run(_done(_stdout(BLOCKED, is_error=True)))
     adjudicator = ClaudeCliAdjudicator(_client(tmp_path))
-    result = await adjudicator.adjudicate_identity("ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS))
-    assert result.identity.failed and result.identity.same_film is SameFilm.UNDECIDED
-    assert result.identity.reason == "裁决请求失败：内容审核拦截"
-    ruling = result.rulings[F.TITLE]
+    ruling = (await adjudicator.adjudicate("ABC-1", CONFLICTS))[F.TITLE]
     assert ruling.failed and ruling.reason == "裁决请求失败：内容审核拦截"
-    assert "safeguards" not in result.identity.reason
-    assert await adjudicator.try_adjudicate_identity("ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS)) is None
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_unparsable_answer_reason(fake_run: Any, tmp_path: Any) -> None:
-    fake_run(_done(_stdout("not json")))
-    result = await ClaudeCliAdjudicator(_client(tmp_path)).adjudicate_identity(
-        "ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS)
-    )
-    assert result.identity.failed and result.identity.reason == "裁决请求失败：答复无法解析"
+    assert "safeguards" not in ruling.reason
+    assert await adjudicator.try_adjudicate("ABC-1", CONFLICTS) is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -543,9 +525,8 @@ async def test_failure_category_recorded_through_kept_path(fake_run: Any, tmp_pa
         fake_run(_done(_stdout(BLOCKED, is_error=True)))
         adjudicator = ClaudeCliAdjudicator(_client(tmp_path))
         adjudicator.keep_rulings(store, CallSignature(model="claude_cli/sonnet"))
-        result = await adjudicator.adjudicate_identity("ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS))
-        assert result.identity.failed and result.identity.reason == "裁决请求失败：内容审核拦截"
-        assert result.rulings[F.TITLE].reason == "裁决请求失败：内容审核拦截"
+        result = await adjudicator.adjudicate("ABC-1", CONFLICTS)
+        assert result[F.TITLE].reason == "裁决请求失败：内容审核拦截"
     finally:
         await store.close()
 
@@ -561,44 +542,6 @@ def test_api_failure_400_with_safeguard_is_content_blocked() -> None:
     assert _api_failure(RuntimeError("x")) == "接口异常"
 
 
-PLOT_CONFLICTS = [*CONFLICTS, compare_field(F.PLOT, "旧简介", "新简介", {"dmm": "新简介"})]
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_blocked_identity_retries_without_plot_and_notes_it(fake_run: Any, tmp_path: Any) -> None:
-    """身份请求被内容审核拦截: 去掉简介重问一次, 身份结论的理由记一笔; 简介不再单独问."""
-    fake = fake_run(_done(_stdout(BLOCKED, is_error=True)), _done(_stdout(ANSWER)))
-    adjudicator = ClaudeCliAdjudicator(_client(tmp_path))
-    result = await adjudicator.adjudicate_identity("ABC-1", PLOT_CONFLICTS, IdentityQuestion(120, PLOT_CONFLICTS))
-    assert result.identity.same_film is SameFilm.YES and not result.identity.failed
-    assert "内容审核拦截" in result.identity.reason
-    assert result.rulings[F.TITLE].choice is Choice.NFO
-    assert result.rulings[F.PLOT].failed
-    assert result.rulings[F.PLOT].reason == "裁决请求失败：内容审核拦截"
-    inputs = [c["input"].decode("utf-8") for c in fake.calls]
-    assert "旧简介" in inputs[0] and "旧简介" not in inputs[-1]
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_other_failure_does_not_retry_without_plot(fake_run: Any, tmp_path: Any) -> None:
-    fake = fake_run(subprocess.TimeoutExpired("claude", 1))
-    result = await ClaudeCliAdjudicator(_client(tmp_path)).adjudicate_identity(
-        "ABC-1", PLOT_CONFLICTS, IdentityQuestion(120, PLOT_CONFLICTS)
-    )
-    assert result.identity.reason == "裁决请求失败：超时"
-    assert len(fake.calls) == 2  # 一次请求 (含 CLI 自己的一次重试), 没有去掉简介重问
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_identity_failure_category_is_not_overwritten_by_later_requests(fake_run: Any, tmp_path: Any) -> None:
-    """重问也失败时, 身份结论的失败类别是身份请求自己的 (超时), 不被后面的请求覆盖."""
-    fake_run(_done(_stdout(BLOCKED, is_error=True)), subprocess.TimeoutExpired("claude", 1))
-    result = await ClaudeCliAdjudicator(_client(tmp_path)).adjudicate_identity(
-        "ABC-1", PLOT_CONFLICTS, IdentityQuestion(120, PLOT_CONFLICTS)
-    )
-    assert result.identity.failed and result.identity.reason == "裁决请求失败：超时"
-
-
 @pytest.mark.asyncio(loop_scope="function")
 async def test_blocked_request_is_not_retried_by_the_cli(fake_run: Any, tmp_path: Any) -> None:
     """内容审核拦截: 重试必定还会被拦, 子进程只调用一次 (其他失败仍重试一次)."""
@@ -606,17 +549,6 @@ async def test_blocked_request_is_not_retried_by_the_cli(fake_run: Any, tmp_path
     answer = await _client(tmp_path).ask_answer("A-1", "s", "u")
     assert answer.text is None and answer.failure == "内容审核拦截"
     assert len(fake.calls) == 1
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_unparsable_identity_then_timed_out_group_keeps_parse_reason(fake_run: Any, tmp_path: Any) -> None:
-    """身份请求答复解析不了, 接着拆组的字段请求超时: 身份理由仍是「答复无法解析」, 不被字段请求的超时覆盖."""
-    fake_run(_done(_stdout("not json")), subprocess.TimeoutExpired("claude", 1))
-    result = await ClaudeCliAdjudicator(_client(tmp_path)).adjudicate_identity(
-        "ABC-1", CONFLICTS, IdentityQuestion(120, CONFLICTS)
-    )
-    assert result.identity.failed and result.identity.reason == "裁决请求失败：答复无法解析"
-    assert result.rulings[F.TITLE].failed
 
 
 def test_env_strips_inherited_claude_session_vars(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1196,12 +1196,12 @@ class TestFacetRuleFallback:
                 K2,
             ),
             (
-                "未被剔除时仍取首个来源",
+                "未被剔除时只认官方来源 (K2 是 dmm) 给的系列, 不再取链上排前面的非官方来源",
                 BLOCKED_SERIES,
                 "正しい系列",
                 None,
-                BLOCKED_SERIES,
-                K1,
+                "正しい系列",
+                K2,
             ),
             (
                 "全部来源都被剔除 → 字段为空",
@@ -1212,12 +1212,12 @@ class TestFacetRuleFallback:
                 None,
             ),
             (
-                "别名改写后采用改写值",
+                "官方来源的系列没有别名规则, 非官方来源的别名系列不取",
                 "别名系列",
                 "正しい系列",
                 {("series", "别名系列"): RuleEntry(FacetRuleAction.ALIAS, target_name="正式系列")},
-                "正式系列",
-                K1,
+                "正しい系列",
+                K2,
             ),
             (
                 "别名目标被剔除 → 视同剔除并回退",
@@ -1230,8 +1230,23 @@ class TestFacetRuleFallback:
                 "正しい系列",
                 K2,
             ),
+            (
+                "别名改写后采用改写值 (官方来源给的系列)",
+                None,
+                "别名系列",
+                {("series", "别名系列"): RuleEntry(FacetRuleAction.ALIAS, target_name="正式系列")},
+                "正式系列",
+                K2,
+            ),
         ],
-        ids=["block_falls_back", "no_rule_keeps_first", "all_blocked_empty", "alias_applied", "alias_to_blocked"],
+        ids=[
+            "block_falls_back",
+            "no_rule_keeps_first",
+            "all_blocked_empty",
+            "alias_applied",
+            "alias_to_blocked",
+            "alias_applied_official",
+        ],
     )
     async def test_scalar_field_falls_back(
         self,

@@ -24,6 +24,7 @@ async def _withdrawn(repo: Repository) -> tuple[int, str]:
     factory = _FakeFactory(
         {
             "minnano": _FakeActorCrawler({"アンナ": _WRONG}),
+            "wikipedia": _FakeActorCrawler({"アンナ": _WRONG}),  # 两个没锚定的页面互相报同一个人不算佐证
             "gfriends": _FakeActorCrawler({"アンナ": ActorMetadata(name="アンナ")}),
         }
     )

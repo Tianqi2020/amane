@@ -12,6 +12,7 @@ const FAILURE_KINDS = [
   "unreachable",
   "timeout",
   "http_error",
+  "model_not_found",
   "invalid_output",
   "names_altered",
   "other",

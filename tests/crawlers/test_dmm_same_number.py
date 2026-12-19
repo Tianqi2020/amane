@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
+from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from amane.crawlers.sites.dmm import DmmCrawler, _is_split_cid
 
 _BUGSERIES = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=bug00023/"  # 奉行 2008, 120 分
@@ -82,35 +82,11 @@ async def test_two_films_in_tolerance_without_evidence_is_undecided_and_not_writ
 
 
 @pytest.mark.asyncio
-async def test_old_nfo_alone_does_not_decide() -> None:
-    """旧 NFO (弱线索) 指向ゴールドバグ, 但片长上更接近奉行: 旧 NFO 单独不算数, 不选."""
-    crawler, _ = _crawler([_BUGSERIES, _GOLDBUG])
-    hint = SearchHint(year=2018, studio="ゴールドバグ", weak=True)
-    assert await crawler.fetch(SearchQuery("BUG-023", file_duration=_file(124.0), hint=hint)) is None
-
-
-@pytest.mark.asyncio
-async def test_old_nfo_corroborated_by_closest_duration_is_accepted() -> None:
-    """文件 126.5 分: 131 分的片长最接近 (4.5 对 6.5), 旧 NFO 也指向它: 互相印证, 选它."""
-    crawler, _ = _crawler([_BUGSERIES, _GOLDBUG])
-    hint = SearchHint(year=2018, studio="ゴールドバグ", weak=True)
-    meta = await crawler.fetch(SearchQuery("BUG-023", file_duration=_file(126.5), hint=hint))
-    assert meta is not None and meta.runtime == 131
-
-
-@pytest.mark.asyncio
 async def test_path_clue_decides_between_close_films() -> None:
     crawler, _ = _crawler([_BUGSERIES, _GOLDBUG])
     query = SearchQuery("BUG-023", file_path="S:/ゴールドバグ/BUG-023.mp4", file_duration=_file(125.5))
     meta = await crawler.fetch(query)
     assert meta is not None and meta.studio == "ゴールドバグ"
-
-
-@pytest.mark.asyncio
-async def test_weak_hint_is_not_used_to_pick_a_page_without_file_duration() -> None:
-    crawler, _ = _crawler([_BUGSERIES, _GOLDBUG])
-    meta = await crawler.fetch(SearchQuery("BUG-023", hint=SearchHint(year=2018, weak=True)))
-    assert meta is not None and meta.studio == "奉行"  # 照搜索排序, 旧 NFO 单独不决定
 
 
 _SPECIAL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1bug00023v/"  # 同号特典版, 170 分

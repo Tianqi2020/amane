@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, source_edition, special_marker, url_cid
+from ..crawlers.editions import EditionBasis, EditionKind, source_edition, special_marker
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..enums import MetadataField
 from ..observability import current
@@ -176,12 +176,10 @@ def unfound_special_edition(
     file_duration: FileDuration | None,
     *,
     file_name: str | None,
-    nfo_title: str | None,
-    nfo_source_url: str | None,
 ) -> UnfoundSpecial | None:
     """文件比标称片长长 (超出容差), 且有特典版证据、而没有来源给出吻合的特典版商品时, 返回改写后的片长; 否则 ``None`` (照旧进「片长不符」待审).
 
-    证据三选一: 文件名里的特典标记, 旧 NFO 的标题带特典标记或 ``source_url`` 的商品编号带 ``v`` / ``ex`` / ``sp`` 后缀, 来源记下了镜像里
+    证据二选一: 文件名里的特典标记, 来源记下了镜像里
     这部片确有特典版商品 (``edition_candidates``; 只认标称片长为空或与文件吻合的, 片长对不上的特典版不是这个文件). 证据只看正常的来源快照:
     身份存疑的 (``held_sources`` 非空, 或文件证据没有定论) 不改, 带降级 / 存疑标记的快照与兜底来源的快照不作证据.
     只是更长、没有任何证据的不改.
@@ -196,11 +194,6 @@ def unfound_special_edition(
     minutes = round(file_duration.seconds / 60)
     if (marker := special_marker(Path(file_name).name if file_name else None)) is not None:
         return UnfoundSpecial(minutes, EditionBasis.FILENAME_MARKER, marker)
-    if (marker := special_marker(nfo_title)) is not None:
-        return UnfoundSpecial(minutes, EditionBasis.LEGACY_NFO_CID, marker)
-    cid = url_cid(nfo_source_url or "")
-    if cid is not None and has_special_suffix(cid):
-        return UnfoundSpecial(minutes, EditionBasis.LEGACY_NFO_CID, cid)
     for snapshot in _usable_snapshots(result):
         for candidate in snapshot.get("edition_candidates") or []:
             if (
@@ -216,19 +209,16 @@ def apply_unfound_special_edition(
     result: AggregateResult,
     query: SearchQuery,
     file_name: str | None,
-    nfo: MediaMetadata | None,
     number: str,
 ) -> UnfoundSpecial | None:
     """找不到商品的特典版: 把片长改写成文件实测分钟数, 来源记 ``file_measured``, 依据写进 ``field_notes`` (判定见 ``unfound_special_edition``).
 
-    ``file_name`` 是文件路径 (绑定的文件优先), ``nfo`` 是旧 NFO 的内容. 返回判定结果, 没有改动返回 ``None``.
+    ``file_name`` 是文件路径 (绑定的文件优先). 旧 NFO 的标题 / 商品链接不是证据 (用户 12-19 定). 返回判定结果, 没有改动返回 ``None``.
     """
     found = unfound_special_edition(
         result,
         query.file_duration,
         file_name=file_name,
-        nfo_title=nfo.title if nfo is not None else None,
-        nfo_source_url=nfo.source_url if nfo is not None else None,
     )
     if found is None:
         return None
