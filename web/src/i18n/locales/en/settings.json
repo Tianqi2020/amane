@@ -151,6 +151,10 @@
         "label": "Keep existing images",
         "description": "When organizing, leave existing cover, poster, trailer and stills at the library path untouched; only fill in missing ones. When off, replaced files are moved into .amane_trash in the library and can be restored from \"Replaced images trash\""
       },
+      "budget_retry_max_attempts": {
+        "label": "Auto-retry attempt limit",
+        "description": "How many times a film with a budget-exhausted or challenge-failed site gap is queued for automatic retry (tracked per site and number, survives restarts); after that it is only logged and can be retried manually from the retry list"
+      },
       "trailer_keep_days": {
         "label": "Trailer local keep days",
         "description": "After organizing, keep the local trailer cache file this many days before deleting it (the library copy is untouched; the download URL and record are kept so it can be fetched again). Skipped while test mode is on"
@@ -2820,10 +2824,6 @@
         "label": "Films that must mismatch to reject a page",
         "description": "When a site page lists works and at least this many library films inside the page's date window all fail to match, the page is judged a different person without review"
       },
-      "identity_single_source_min_fields": {
-        "label": "Minimum fields to adopt a single source",
-        "description": "A single source (with work evidence and no conflict) is adopted only if its page has at least this many profile fields"
-      },
       "identity_female_only_sites": {
         "label": "Female-only profile sites",
         "description": "For actors of unknown gender, a work-verified match on these sites marks them female and records the basis"
@@ -2843,6 +2843,10 @@
       "identity_virtual_title_keywords": {
         "label": "AI work title keywords",
         "description": "Films whose title contains these words are treated as AI works"
+      },
+      "identity_virtual_keyword_min_films": {
+        "label": "Minimum films matched by title keyword alone",
+        "description": "When AI works are recognised only by title keyword (no official genre tag or maker match), an actor needs at least this many matching films to be marked virtual; a single compilation with an AI wording in its title never does"
       },
       "identity_anonymous_patterns": {
         "label": "Anonymous name patterns",
@@ -3088,6 +3092,14 @@
       "auto_after_batch": {
         "label": "Check duplicates after a scrape batch",
         "description": "After a whole scrape batch finishes, run duplicate checks for directors and actors and the actor site-ID check once; only strong evidence merges automatically (same match key, several matching site IDs), no LLM is called, masked-name restores and similar spellings always go to review; actor stage names are not checked (submit an actor duplicate check by hand for that). It needs at least 5 finished scrape/refresh tasks in the batch and no other scrape running. After an automatic merge an NFO sync is queued as usual (governed by the sync-NFO setting; it rewrites names inside NFO files)"
+      },
+      "serial_tag_exclude": {
+        "label": "Serial-tag prefixes never merged",
+        "description": "Tags ending in a zero-padded issue number (StaffPicks03 / StaffPicks06) merge into the bare name; prefixes in this list (case-insensitive) are never merged, since such numbers usually mean different things (age, rank). Numbers without a leading zero (Over30 / Over40) never merge anyway"
+      },
+      "serial_tag_min_variants": {
+        "label": "Minimum issues for a serial tag",
+        "description": "How many distinct issue numbers a zero-padded serial tag prefix needs before the tags merge into the bare name"
       },
       "actor_single_source_min": {
         "label": "Actor single-source minimum films",

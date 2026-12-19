@@ -112,8 +112,8 @@ export const SETTINGS_LAYOUT = [
           {
             section: "scraping",
             title: "sites",
-            fields: ["site_config", "minnano_film_page_reuse_days"],
-            advanced: ["minnano_film_page_reuse_days"], // (fork) minnano 已抓过的演员页不再重抓
+            fields: ["site_config", "minnano_film_page_reuse_days", "budget_retry_max_attempts"],
+            advanced: ["minnano_film_page_reuse_days", "budget_retry_max_attempts"], // (fork) minnano 已抓过的演员页不再重抓; 预算 / 过盾补抓的次数上限
           },
           {
             section: "network",

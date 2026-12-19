@@ -272,7 +272,7 @@ def _extend_to_superset(
             if any(_find(matcher, item, actors) is None for item in current if not ctx.is_male(item)):
                 continue
             # 多出来的人 = 候选里没有任何当前名单成员与之同一人的. 不能按「候选里的下标是否被当前成员首个命中」算: 候选把同一个人列了两种
-            # 写法 (如「みほの」「坂口みほの」) 时, 补入后第二种写法的下标永远没被命中, 会一直当作「多出来的」补下去 (开发版 24ID-017 全库扫描卡死).
+            # 写法 (如「みほの」「坂口みほの」) 时, 补入后第二种写法的下标永远没被命中, 会一直当作「多出来的」补下去.
             extras = [
                 item for item in actors if item.name and not ctx.is_male(item) and _find(matcher, item, current) is None
             ]

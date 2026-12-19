@@ -132,6 +132,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
     ),
     "scraping.verify_cover": (f"{_PIPELINE}::test_cover_verified_before_crop",),
+    "scraping.budget_retry_max_attempts": (
+        "tests/handlers/test_budget_retry.py::test_attempt_limit_is_persisted_and_configurable",
+    ),
     "scraping.trailer_keep_days": ("tests/media/test_trailer_retention.py::TestSettings::test_keep_days",),
     "scraping.trailer_offload_video_threshold": (
         "tests/media/test_trailer_retention.py::TestSettings::test_video_threshold",
@@ -375,6 +378,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_stage_name.py::test_single_source_with_one_film_merges_and_records_basis",
         "tests/aggregate/test_actor_dup.py::test_single_source_with_cross_credit_is_strong",
     ),
+    "facet_dedup.serial_tag_exclude": (
+        f"{_FACET_DEDUP}::test_serial_tags_merge_only_zero_padded_issue_numbers_and_respect_exclusions",
+    ),
+    "facet_dedup.serial_tag_min_variants": (
+        f"{_FACET_DEDUP}::test_serial_tags_merge_only_zero_padded_issue_numbers_and_respect_exclusions",
+    ),
     "facet_dedup.variant_auto_merge_kinds": (
         f"{_FACET_DEDUP}::test_director_variants_merge_only_for_configured_kinds",
     ),
@@ -503,9 +512,6 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "actor_scraping.identity_min_foreign_films": (
         "tests/aggregate/test_actor_identity_rules.py::test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable",
     ),
-    "actor_scraping.identity_single_source_min_fields": (
-        "tests/aggregate/test_actor_identity_rules.py::test_single_source_min_fields_setting",
-    ),
     "actor_scraping.identity_female_only_sites": (
         "tests/aggregate/test_actor_identity_rules.py::test_female_only_sites_setting_controls_female_evidence",
     ),
@@ -520,6 +526,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "actor_scraping.identity_virtual_title_keywords": (
         "tests/aggregate/test_actor_identity_rules.py::test_virtual_work_by_genre_maker_and_title_keyword_are_configurable",
+    ),
+    "actor_scraping.identity_virtual_keyword_min_films": (
+        "tests/aggregate/test_actor_identity_rules.py::test_title_keyword_alone_needs_enough_films_to_mark_virtual",
     ),
     "actor_scraping.identity_anonymous_patterns": (
         "tests/aggregate/test_actor_identity_rules.py::test_anonymous_patterns_setting",

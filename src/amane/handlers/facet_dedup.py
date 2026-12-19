@@ -26,7 +26,7 @@
 import asyncio
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
@@ -107,7 +107,8 @@ _MAX_CANDIDATE = 8
 _YEAR_KINDS = frozenset({FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.TAG})
 _YEAR_SUFFIX = re.compile(r"^(?P<base>.+?)(?:[\s\u3000\-－‐‑–—_・/:：]+|(?<=\D))(?P<year>\d{4})年?$")
 _YEAR_MIDDLE = re.compile(r"^(?P<head>.*?\S)[\s\u3000]+(?P<year>\d{4})年?[\s\u3000]+(?P<tail>\S.*)$")
-_SERIAL_TAIL = re.compile(r"^(?P<base>.*[A-Za-z]{3,})(?P<serial>\d{1,3})$")
+_SERIAL_TAIL = re.compile(r"^(?P<base>.*[A-Za-z]{3,})(?P<serial>0\d{1,2})$")
+"""标签末尾的期号: 英文部分至少 3 个字母, 序号带前导 0 (``StaffPicks03``). 不带前导 0 的数字 (``Over30`` / ``Over40`` 的年龄) 多半是不同的含义, 不并."""
 _COUNT_TAIL = re.compile(r"\d+[^\d\s]{1,3}$")
 _YEAR_RANGE_TAIL = re.compile(r"\d{4}\s*[\-－‐‑–—~～]\s*\d{4}年?$")
 _MIN_YEAR_BASE = 2
@@ -128,11 +129,25 @@ def split_year_suffix(name: str, *, now_year: int | None = None) -> tuple[str, i
     return base, year
 
 
-def split_event_token(name: str, *, kind: FacetKind, now_year: int | None = None) -> tuple[str, int] | None:
+def split_serial_tag(name: str, exclude: Collection[str] = ()) -> tuple[str, int] | None:
+    """标签末尾带前导 0 的期号: ``StaffPicks03`` -> (``StaffPicks``, 3). 前缀 (比对时忽略大小写) 在 ``exclude`` 里的不拆."""
+    match = _SERIAL_TAIL.match(name.strip())
+    if match is None:
+        return None
+    base = match["base"]
+    if base.casefold() in {e.casefold() for e in exclude}:
+        return None
+    return base, int(match["serial"])
+
+
+def split_event_token(
+    name: str, *, kind: FacetKind, now_year: int | None = None, serial_exclude: Collection[str] = ()
+) -> tuple[str, int] | None:
     """活动 / 评奖类名字里的期号: 去掉它剩下的是同一个名字 (``AV OPEN 2014 中级`` / ``AV OPEN 2016 中级`` 同为 ``AV OPEN 中级``).
 
     ① 末尾年份 (``split_year_suffix``); ② 夹在中间、两侧都有空白的 4 位年份 (``AV OPEN 2015 企画部门``); ③ 只有标签才认: 紧跟在英文字母后的
-    末尾序号 (``StaffPicks03`` / ``StaffPicks06`` 同为 ``StaffPicks``, 英文部分至少 3 个字母). 返回 (去掉期号后的名字, 期号)."""
+    带前导 0 的末尾序号 (``StaffPicks03`` / ``StaffPicks06`` 同为 ``StaffPicks``, 英文部分至少 3 个字母; ``Over30`` / ``Over40`` 不带前导 0, 不并;
+    前缀在 ``serial_exclude`` 里的也不并, 见 ``split_serial_tag``). 返回 (去掉期号后的名字, 期号)."""
     year_now = (now_year or datetime.now(UTC).year) + 1
     text = name.strip()
     suffix = split_year_suffix(text, now_year=now_year)
@@ -145,9 +160,7 @@ def split_event_token(name: str, *, kind: FacetKind, now_year: int | None = None
         if _FIRST_YEAR <= year <= year_now and len(head) >= _MIN_YEAR_BASE and not head[-1].isdigit():
             return f"{head} {tail}", year
     if kind == FacetKind.TAG:
-        serial = _SERIAL_TAIL.match(text)
-        if serial is not None:
-            return serial["base"], int(serial["serial"])
+        return split_serial_tag(text, serial_exclude)
     return None
 
 
@@ -1256,13 +1269,18 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         if not self._config.auto_merge or run.auto_only_key:
             return
         groups: dict[str, list[tuple[FacetDedupEntity, int]]] = defaultdict(list)
+        serial_bases: set[str] = set()
+        exclude = self._config.serial_tag_exclude
         for entity in entities:
-            split = split_event_token(entity.name, kind=run.kind)
+            split = split_event_token(entity.name, kind=run.kind, serial_exclude=exclude)
             if split is not None:
                 groups[split[0]].append((entity, split[1]))
+                if run.kind == FacetKind.TAG and split == split_serial_tag(entity.name, exclude):
+                    serial_bases.add(split[0])
         by_name = {entity.name: entity for entity in entities}
         for base, members in sorted(groups.items()):
-            if len({year for _e, year in members}) < 2:
+            needed = max(2, self._config.serial_tag_min_variants) if base in serial_bases else 2
+            if len({year for _e, year in members}) < needed:
                 continue
             group = [e for e, _y in members] + ([by_name[base]] if base in by_name else [])
             names = [e.name for e in group]

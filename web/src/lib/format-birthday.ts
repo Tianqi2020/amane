@@ -30,8 +30,10 @@ export function ageFromBirthday(
   const match = /^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?/.exec(trimmed);
   if (!match) return null;
   const year = Number(match[1]);
-  const month = match[2] ? Number(match[2]) || 1 : 1; // 00 = 不知道, 按最早一天算
-  const day = match[3] ? Number(match[3]) || 1 : 1;
+  // 00 = 不知道: 按已知区间里最早的一天算 (月份不知道时日也不知道)
+  const knownMonth = match[2] ? Number(match[2]) : 0;
+  const month = knownMonth || 1;
+  const day = knownMonth && match[3] ? Number(match[3]) || 1 : 1;
   if (!Number.isFinite(year) || year < 1900 || year > asOf.getFullYear() + 1) return null;
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
 
@@ -70,7 +72,8 @@ export function ageAtRelease(
 type BirthdayT = TFunction<"metadata">;
 
 /**
- * 生日展示: 完整日期 `1991-01-01(34岁)`; 只有年月 `1991 年 1 月(约 34 岁)`; 只有年份 `1991 年(约 34 岁)`; 不显示假的月日.
+ * 生日展示: 完整日期 `1991-01-01(34岁)`; 只有年月 `1991 年 1 月(约 34 岁)` (英文 `1991/1 (about 34)`);
+ * 只有年份 `1991 年(约 34 岁)` (英文 `1991 (about 34)`); 不显示 `-00` 的假月日.
  * 列表卡片、表格、详情页共用. `translate` 是 metadata 命名空间的 `t`.
  */
 export function birthdayLabel(
@@ -82,9 +85,15 @@ export function birthdayLabel(
   if (!text) return null;
   const precision = birthdayPrecision(text);
   const age = ageFromBirthday(text, asOf);
-  // 项目里用 00 表示「不知道」(1993-00-00 只知道年份, 1993-11-00 只知道年月), 原样显示; 年龄只能是「约」
+  // 项目里用 00 表示「不知道」(1993-00-00 只知道年份, 1993-11-00 只知道年月): 显示成「年」/「年 月」, 年龄只能是「约」
   if (precision === "year" || precision === "month") {
-    return age != null ? translate("actors.birthdayApproxAge", { date: text, age }) : text;
+    const year = text.slice(0, 4);
+    const month = text.slice(5, 7);
+    const date =
+      precision === "year"
+        ? translate("actors.birthdayYearOnly", { year })
+        : translate("actors.birthdayYearMonth", { year, month, monthNumber: Number(month) });
+    return age != null ? translate("actors.birthdayApproxAge", { date, age }) : date;
   }
   return age != null ? translate("actors.birthdayWithAge", { date: text, age }) : text;
 }

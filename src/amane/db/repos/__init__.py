@@ -15,6 +15,7 @@ from .actor_trust import ActorTrustRepoMixin  # (fork)
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
 from .birthday_placeholders import BirthdayPlaceholdersRepoMixin  # (fork)
+from .budget_retry import BudgetRetryRepoMixin  # (fork)
 from .cast_roster import CastRosterRepoMixin  # (fork)
 from .costars import CostarsRepoMixin
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
@@ -92,6 +93,7 @@ __all__ = [
     "BackfillMetadataRow",
     "BackfillTaskRow",
     "BirthdayPlaceholdersRepoMixin",  # (fork)
+    "BudgetRetryRepoMixin",  # (fork)
     "CastRosterRepoMixin",  # (fork)
     "CostarsRepoMixin",
     "DuplicateReviewRow",

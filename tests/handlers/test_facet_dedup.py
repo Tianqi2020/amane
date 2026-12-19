@@ -3056,3 +3056,52 @@ async def test_director_variants_merge_only_for_configured_kinds(
     if not merged:
         rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
         assert [sorted(r.names) for r in rows] == [["SamoAri", "さもあり"]]
+
+
+def test_split_serial_tag_needs_a_leading_zero_and_respects_the_exclusion_list() -> None:
+    from amane.handlers.facet_dedup import split_event_token, split_serial_tag
+
+    assert split_serial_tag("StaffPicks03") == ("StaffPicks", 3)
+    assert split_serial_tag("StaffPicks06") == ("StaffPicks", 6)
+    assert split_serial_tag("Over30") is None and split_serial_tag("Over40") is None  # 年龄不是期号
+    assert split_serial_tag("Top05", exclude=["top"]) is None  # 排除表忽略大小写
+    assert split_serial_tag("AB03") is None  # 英文部分不足 3 个字母
+    assert split_event_token("Over30", kind=FacetKind.TAG) is None
+    assert split_event_token("StaffPicks03", kind=FacetKind.STUDIO) is None  # 只有标签认序号
+    assert split_event_token("AV OPEN 2014", kind=FacetKind.TAG, serial_exclude=["AV OPEN"]) == ("AV OPEN", 2014)
+
+
+@pytest.mark.asyncio
+async def test_serial_tags_merge_only_zero_padded_issue_numbers_and_respect_exclusions(repo: Repository) -> None:
+    await _tags(
+        repo,
+        {
+            "StaffPicks03": 2,
+            "StaffPicks06": 1,
+            "Over30": 1,
+            "Over40": 1,
+            "Top05": 1,
+            "Top06": 1,
+            "Solo02": 1,
+        },
+    )
+    await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=True))).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    names = await _entity_names(repo, FacetKind.TAG)
+    assert "StaffPicks" in names and "StaffPicks03" not in names and "StaffPicks06" not in names
+    assert {"Over30", "Over40", "Top05", "Top06", "Solo02"} <= set(names)  # 年龄 / 排除表 / 只有一个期号: 都不并
+
+
+@pytest.mark.asyncio
+async def test_serial_tag_exclusion_list_and_min_variants_are_configurable(repo: Repository) -> None:
+    await _tags(repo, {"Top05": 1, "Top06": 1, "StaffPicks03": 1, "StaffPicks06": 1})
+    config = FacetDedupConfig(auto_merge=True, serial_tag_exclude=[], serial_tag_min_variants=3)
+    await FacetDedupHandler(repo, _hot(config)).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    assert set(await _entity_names(repo, FacetKind.TAG)) == {
+        "Top05",
+        "Top06",
+        "StaffPicks03",
+        "StaffPicks06",
+    }  # 只有 2 期, 不到 3
+    config = FacetDedupConfig(auto_merge=True, serial_tag_exclude=[], serial_tag_min_variants=2)
+    await FacetDedupHandler(repo, _hot(config)).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    assert set(await _entity_names(repo, FacetKind.TAG)) == {"Top", "StaffPicks"}  # 排除表清空后 Top 也并

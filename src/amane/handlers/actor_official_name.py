@@ -2,7 +2,7 @@
 
 只在有作品证据时改, 不靠名字相似 (规则见 ``aggregate/official_cast.decide_official_name``). 改名走 ``rename_actor_with_review``: 影片出演者批量改写、
 旧名进别名、记一条已自动合并的审核行 (可在审核页撤销). 新名已是另一个演员的展示名时不动, 记一条待审 (可能是同一人的两个实体).
-演员的别名被锁、名字被钉住时不动. 存量: 演员刮削任务每次都会过一遍; 全库补跑用 ``重算演员 (离线)`` 任务.
+演员的别名被锁、名字被钉住、用户驳回或撤销过这一组名字时不动. 存量: 演员刮削任务每次都会过一遍; 全库补跑用 ``重算演员 (离线)`` 任务.
 """
 
 from __future__ import annotations
@@ -30,6 +30,11 @@ async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int
     known_ids = (await repo.get_actor_site_ids(actor_id)).get("dmm", set())
     decision = decide_official_name(name, aliases, views, min_films=min_films, known_ids=known_ids)
     if decision is None or await repo.facet_name_pinned(FacetKind.ACTOR, name):
+        return None
+    # 用户驳回过、或合并后又撤销的「旧名 + 新名」: 不再改回去 (与 ``add_pending_facet_dedup`` 同一口径)
+    wanted = frozenset({name, decision.name})
+    if any(wanted <= known for known in await repo.list_facet_dedup_declined(FacetKind.ACTOR)):
+        logger.info("official name skipped: declined by user", actor_id=actor_id, old=name, new=decision.name)
         return None
     reason = f"官方出演者栏署名为「{decision.name}」({decision.basis}; 影片 {', '.join(decision.films[:5])})"
     draft = FacetGroupDraft(

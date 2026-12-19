@@ -451,6 +451,8 @@
     "noneMissing": "Nothing missing on this page",
     "birthdayWithAge": "{{date}} (age {{age}})",
     "birthdayApproxAge": "{{date}} (about {{age}})",
+    "birthdayYearOnly": "{{year}}",
+    "birthdayYearMonth": "{{year}}/{{monthNumber}}",
     "ageShort": "{{age}}",
     "cupShort": "Cup {{cup}}",
     "filmography": "Filmography ({{count}})",

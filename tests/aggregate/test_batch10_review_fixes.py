@@ -155,7 +155,7 @@ def test_sdde543_role_name_listed_by_the_official_site_does_not_remove_the_real_
 
 
 def test_superset_step_terminates_when_a_source_lists_one_person_under_two_spellings() -> None:
-    """候选名单把同一个人列了两种写法时, 超集步骤补入后不能把第二种写法一直当作「多出来的」补下去 (24ID-017 全库扫描卡死)."""
+    """候选名单把同一个人列了两种写法时, 超集步骤补入后不能把第二种写法一直当作「多出来的」补下去."""
     from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
     from amane.crawlers.models import FilmActor
 

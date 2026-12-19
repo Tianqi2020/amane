@@ -4,11 +4,12 @@
 
 1. **性别推断** (``infer_gender``): 性别未知时, 不能因为「站点没被采用 -> 没有性别 -> 站点不被采用」一直卡住. 下列任一成立就判为女性并记依据:
    DMM 女优编号对得上 (``dmm_actress_id``); 官方影片页的出演者栏列了她 (``official_cast``); 只收女演员的资料站用作品对上身份 (``female_only_site``).
-   只是同名、没有作品证据的不算. JavLibrary 的演员栏只列女演员 (库里 N 份快照 2894 个署名全是女性), 但 TS / 伪娘也会列进去, 所以它只算
+   只是同名、没有作品证据的不算. JavLibrary 的演员栏只列女演员, 但 TS / 伪娘也会列进去, 所以它只算
    「不是男演员」的证据 (``javlibrary_cast``): 演员有变性 / 伪娘标记 (confirmed / suspected) 或影片带官方类型标签 (``ts_genres``) 时, 不凭它判女性.
 2. **单一来源的处置** (``judge_unsettled_source``): 作用于没有作品证据、本来要进审核的来源.
    页面有作品表而库里窗口内的影片一部都对不上 -> 不是同一人 (不进审核); 没有作品表可对照 -> 不用也不进审核, 只有它是这个人唯一的信息来源、
-   且不是占位式条目时才进审核; 有作品证据且资料较全且不与别的来源冲突 -> 采用, 依据记进身份记录.
+   且不是占位式条目时才进审核. 单一来源有作品对得上 (哪怕 1 部) 就已是作品证据 ``CONFIRMED``, 在 ``resolve_site_results`` 里直接采用
+   (依据记进身份记录; 与别的来源冲突由逐字段计票转人工审), 不经过这里.
 3. **虚拟人物** (``is_virtual_work`` / ``is_virtual_actor``): AI 作品的虚拟人设. 依据是官方类型标签、片商 / 厂牌、标题关键词 (都可配置, 不写死番号).
 4. **匿名占位名** (``is_anonymous_name``): 「N・Yさん」「Aさん」这类首字母加「さん」的写法不是可识别的名字.
 """
@@ -22,15 +23,19 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from ..enums import ActorGender
+
 if TYPE_CHECKING:
     from ..config.manager import ActorScrapingConfig
 
 __all__ = [
+    "AUTO_VIRTUAL_SOURCE",
     "DEFAULT_FEMALE_ONLY_SITES",
     "GenderSignals",
     "GenderVerdict",
     "IdentityRules",
     "SourceVerdict",
+    "decide_virtual_gender",
     "infer_gender",
     "is_anonymous_name",
     "is_virtual_actor",
@@ -73,14 +78,14 @@ class IdentityRules:
 
     min_foreign_films: int = 1
     """页面有作品表、库里窗口内至少这么多部影片却一部都对不上, 就判不是同一人 (原为 3)."""
-    single_source_min_fields: int = 4
-    """单一来源采用时资料至少有几个字段 (生日 / 身高 / 三围 / 罩杯 / 出身 / 简介 / 头像等)."""
     female_only_sites: frozenset[str] = frozenset(DEFAULT_FEMALE_ONLY_SITES)
     ts_genres: tuple[str, ...] = DEFAULT_TS_GENRES
     """官方类型标签: 影片带这些标签时, 只凭 JavLibrary 演员栏不判女性."""
     virtual_genres: tuple[str, ...] = DEFAULT_VIRTUAL_GENRES
     virtual_makers: tuple[str, ...] = ()
     virtual_title_keywords: tuple[str, ...] = ("AI生成", "AIが", "AI美女", "AIグラビア", "生成AI")
+    virtual_keyword_min_films: int = 2
+    """只靠标题关键词判 AI 作品时, 至少要有几部影片命中 (有官方类型标签 / 片商命中的影片不受此限)."""
     anonymous_patterns: tuple[str, ...] = DEFAULT_ANONYMOUS_PATTERNS
     official_extra_min_groups: int = 3
     """库里有、官方名单没有的演员, 至少被这么多个非官方独立来源组列出才保留."""
@@ -89,12 +94,12 @@ class IdentityRules:
     def from_config(cls, cfg: ActorScrapingConfig) -> IdentityRules:
         return cls(
             min_foreign_films=cfg.identity_min_foreign_films,
-            single_source_min_fields=cfg.identity_single_source_min_fields,
             female_only_sites=frozenset(cfg.identity_female_only_sites),
             ts_genres=tuple(cfg.identity_ts_genres),
             virtual_genres=tuple(cfg.identity_virtual_genres),
             virtual_makers=tuple(cfg.identity_virtual_makers),
             virtual_title_keywords=tuple(cfg.identity_virtual_title_keywords),
+            virtual_keyword_min_films=cfg.identity_virtual_keyword_min_films,
             anonymous_patterns=tuple(cfg.identity_anonymous_patterns),
             official_extra_min_groups=cfg.identity_official_extra_min_groups,
         )
@@ -125,6 +130,8 @@ class GenderSignals:
     """读到的她出演的影片数 (最近若干部)."""
     virtual_films: int = 0
     """其中是 AI 作品 (官方类型标签 / 片商 / 标题关键词, 见 ``is_virtual_work``) 的影片数."""
+    virtual_strong_films: int = 0
+    """``virtual_films`` 里由官方类型标签或片商命中的 (不只是标题关键词) 影片数."""
 
 
 def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
@@ -155,7 +162,6 @@ def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
 
 
 class SourceVerdict(StrEnum):
-    ADOPT = "adopt"
     NOT_SAME = "not_same"
     NO_USE = "no_use"
     REVIEW = "review"
@@ -177,23 +183,16 @@ def judge_unsettled_source(
     listed: int,
     common: int,
     window: int,
-    cast_confirmed: bool,
-    fields: int,
-    conflicts_with_others: bool,
     sole_info_source: bool,
     placeholder_entry: bool,
     rules: IdentityRules,
 ) -> tuple[SourceVerdict, str]:
-    """没有被采用的来源的处置. ``listed`` 页面作品数, ``common`` 与库里影片重合数, ``window`` 页面日期窗口内库里影片数."""
-    if common >= 1 or cast_confirmed:
-        if conflicts_with_others:
-            return SourceVerdict.REVIEW, "有作品证据, 但与别的来源冲突"
-        if fields < rules.single_source_min_fields:
-            return (
-                SourceVerdict.REVIEW,
-                f"有作品证据, 但资料只有 {fields} 项 (不足 {rules.single_source_min_fields} 项)",
-            )
-        return SourceVerdict.ADOPT, f"单一来源采用: 作品对上 {common} 部, 资料 {fields} 项, 与别的来源不冲突"
+    """没有被采用的来源的处置. ``listed`` 页面作品数, ``common`` 与库里影片重合数, ``window`` 页面日期窗口内库里影片数.
+
+    单一来源「有作品能对上、资料较全、没有别的来源冲突就采用」在上游已经成立: 作品对上 (哪怕 1 部) 就是 ``Evidence.CONFIRMED``,
+    来源被当作锚点采用, 依据 (作品重合几部) 写进身份记录, 冲突由逐字段计票转人工审; 所以走到这里的来源一定没有作品对得上, 不再有「采用」一档."""
+    if common >= 1:  # 防御: 上游已判 CONFIRMED, 正常走不到
+        return SourceVerdict.REVIEW, f"作品对上 {common} 部但没有被采用, 请人核对"
     if listed > 0:
         if window >= rules.min_foreign_films:
             return (
@@ -235,9 +234,40 @@ def is_virtual_actor(film_flags: Collection[bool], *, min_films: int = 1) -> boo
     return len(film_flags) >= min_films and all(film_flags)
 
 
-def is_virtual_actor_signals(signals: GenderSignals, *, min_films: int = 1) -> bool:
-    """影片全是 AI 作品的演员 (读到的影片都是 AI 作品) 才算虚拟人物."""
-    return signals.films >= min_films and signals.virtual_films >= signals.films
+def is_virtual_actor_signals(signals: GenderSignals, *, min_films: int = 1, min_keyword_films: int = 2) -> bool:
+    """影片全是 AI 作品的演员 (读到的影片都是 AI 作品) 才算虚拟人物.
+
+    标题关键词是子串匹配, 只有 1 部片时不可靠 (「AI」字样的合集不等于 AI 作品): 要么有影片经官方类型标签 / 片商命中,
+    要么至少 ``min_keyword_films`` 部影片都命中关键词."""
+    if signals.films < min_films or signals.virtual_films < signals.films:
+        return False
+    return signals.virtual_strong_films >= 1 or signals.virtual_films >= max(min_keyword_films, 1)
+
+
+AUTO_VIRTUAL_SOURCE = "auto_virtual"
+"""``Actor.field_sources['gender']`` 的取值: 性别「虚拟」是按 AI 作品自动判的 (不是用户手工设的): 每次刮削复查, 不再成立就回退成未知."""
+
+
+def decide_virtual_gender(
+    *,
+    gender: ActorGender,
+    gender_source: str | None,
+    gender_locked: bool,
+    signals: GenderSignals,
+    min_keyword_films: int = 2,
+) -> ActorGender | None:
+    """自动判虚拟的结论: 返回新的性别, ``None`` 表示不改.
+
+    只从「未知」自动判成「虚拟」; 自动判过的 (``AUTO_VIRTUAL_SOURCE``) 每次复查, 不再全是 AI 作品就回退成「未知」;
+    用户锁定 / 手工设的值、其它性别一律不动."""
+    if gender_locked:
+        return None
+    virtual = is_virtual_actor_signals(signals, min_keyword_films=min_keyword_films)
+    if gender is ActorGender.UNKNOWN and virtual:
+        return ActorGender.VIRTUAL
+    if gender is ActorGender.VIRTUAL and gender_source == AUTO_VIRTUAL_SOURCE and not virtual:
+        return ActorGender.UNKNOWN
+    return None
 
 
 def is_anonymous_name(name: str, rules: IdentityRules | None = None) -> bool:

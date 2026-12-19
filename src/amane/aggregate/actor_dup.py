@@ -277,11 +277,27 @@ def _gfriends_key(source_urls: Mapping[str, str]) -> str | None:
     return unquote(url.rsplit("/", 1)[-1]).casefold() or None
 
 
+def _known_prefix(value: str) -> str:
+    """去掉 ``-00`` 占位段, 只留已知的 ``YYYY`` / ``YYYY-MM`` / ``YYYY-MM-DD``."""
+    parts = value.strip().split("-")
+    known: list[str] = []
+    for part in parts:
+        if part.strip("0") == "" and known:
+            break
+        known.append(part)
+    return "-".join(known)
+
+
 def birthday_conflict(a: str | None, b: str | None) -> bool:
-    """两边都有生日且不兼容 (一边是另一边的前缀, 如只有年份, 算兼容)."""
+    """两边都有生日且不兼容 (按共同已知精度比较: 一边只有年份或年月, 另一边是完整日期, 算兼容).
+
+    ``YYYY-00-00`` / ``YYYY-MM-00`` 的 00 表示不知道, 先去掉再比前缀.
+    """
     if not a or not b:
         return False
-    a, b = a.strip(), b.strip()
+    a, b = _known_prefix(a), _known_prefix(b)
+    if not a or not b:
+        return False
     return not (a.startswith(b) or b.startswith(a))
 
 

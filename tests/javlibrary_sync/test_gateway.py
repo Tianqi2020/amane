@@ -352,6 +352,41 @@ async def test_write_waits_for_inflight_request_then_runs_exclusively() -> None:
     assert client.events == ["scrape-start", "scrape-end", "get ?v=javmembxy4", "post"]
 
 
+async def test_film_segment_resolves_once_and_all_writes_reuse_the_opened_page() -> None:
+    """一部片: 段内打开一次详情页, 拥有 + 看过两次写入都用它, 不再每个写入重开; 段内别的请求不插进来."""
+    client = ExclusiveClient()
+    gateway = _gateway(client)
+
+    async def film() -> None:
+        async with gateway.film_segment():
+            detail = await gateway.fetch_detail("javmembxy4")
+            await gateway.write(StateKind.OWNED, "stale", add=True, video_code="javmembxy4")
+            await gateway.write(StateKind.WATCHED, "stale", add=True, video_code="javmembxy4")
+            assert detail.ajax_id == "585446"
+
+    writing = asyncio.create_task(film())
+    await asyncio.sleep(0)
+    others = [asyncio.create_task(client.scrape_request(f"scrape{i}")) for i in range(2)]
+    await writing
+    await asyncio.gather(*others)
+
+    assert client.events[:3] == ["get ?v=javmembxy4", "post", "post"]  # 只开一次页面
+    assert sorted(client.events[3:]) == ["scrape0", "scrape1"]
+    assert [p[1]["targetid"] for p in client.posts] == ["585446", "585446"]  # 用的是页面上的 id, 不是传入的旧值
+
+
+async def test_business_rejection_inside_a_segment_still_reopens_once() -> None:
+    client = ExclusiveClient()
+    client.post_results = [FormPostResult(200, '{"ERROR": -1}'), FormPostResult(200, '{"ERROR": 1}')]
+    gateway = _gateway(client)
+
+    async with gateway.film_segment():
+        await gateway.fetch_detail("javmembxy4")
+        await gateway.write(StateKind.OWNED, "1", add=True, video_code="javmembxy4")
+
+    assert client.events == ["get ?v=javmembxy4", "post", "get ?v=javmembxy4", "post"]
+
+
 async def test_business_rejection_reopens_the_page_and_retries_once() -> None:
     client = ExclusiveClient()
     client.post_results = [FormPostResult(200, '{"ERROR": -1}'), FormPostResult(200, '{"ERROR": 1}')]

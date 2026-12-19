@@ -901,8 +901,6 @@ class Resolution:
 
     gender_basis: str = ""
     """``female_evidence`` 的依据说明 (写进身份记录 / 日志)."""
-    adopted_single: dict[str, str] = field(default_factory=dict)
-    """单一来源采用的站 -> 依据 (``judge_unsettled_source``), 调用方写进身份记录."""
 
     @property
     def unchecked_sites(self) -> list[str]:
@@ -1113,7 +1111,7 @@ def resolve_site_results(
             named = "展示名只出现在页面别名里"
         else:
             named = "页面名字里没有展示名"
-        verdict, why = _unsettled_verdict(site, meta, a, anchored, votes, rules)
+        verdict, why = _unsettled_verdict(site, meta, a, anchored, rules)
         if verdict is SourceVerdict.NOT_SAME:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = why
@@ -1152,7 +1150,6 @@ def _unsettled_verdict(
     meta: ActorMetadata,
     a: Assessment,
     anchored: Mapping[str, ActorMetadata],
-    votes: Mapping[str, FieldVote],
     rules: IdentityRules,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
@@ -1161,9 +1158,6 @@ def _unsettled_verdict(
         listed=a.listed,
         common=a.common,
         window=a.window,
-        cast_confirmed=False,
-        fields=profile_field_count(meta),
-        conflicts_with_others=any(_loses(vote, site) for vote in votes.values()),
         sole_info_source=not others,
         placeholder_entry=not meta.name or is_anonymous_name(meta.name, rules) or is_placeholder(meta.name),
         rules=rules,

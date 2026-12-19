@@ -34,11 +34,12 @@ from ..aggregate.actor_identity import (
     stored_values,
 )
 from ..aggregate.actor_identity_rules import (  # (fork)
+    AUTO_VIRTUAL_SOURCE,
     GenderVerdict,
     IdentityRules,
+    decide_virtual_gender,
     infer_gender,
     is_anonymous_name,
-    is_virtual_actor_signals,
 )
 from ..aggregate.actor_vote import (
     minority_conflicts,
@@ -73,6 +74,7 @@ from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, Fac
 from ..db.repo_types import FacetGroupDraft
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
+from ..db.repos.facet_helpers import gender_source_label
 from ..enums import ActorField, ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason, SourceError
@@ -290,12 +292,31 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if actor.gender is not ActorGender.MALE
             else None
         )
-        if signals is not None and actor.gender is not ActorGender.VIRTUAL and is_virtual_actor_signals(signals):
-            await self._repo.update_actor(payload.actor_id, gender=ActorGender.VIRTUAL)
-            actor.gender = ActorGender.VIRTUAL
-            rec.info(
-                "actor marked virtual", actor_id=payload.actor_id, films=signals.films, virtual=signals.virtual_films
+        if signals is not None:
+            # 只从「未知」自动判虚拟, 每次复查; 自动判过的在不再全是 AI 作品时回退成「未知」 (用户锁定 / 手工设的不动)
+            gender_source = (actor.field_sources or {}).get(str(ActorField.GENDER))
+            new_gender = decide_virtual_gender(
+                gender=actor.gender,
+                gender_source=gender_source,
+                gender_locked=ActorField.GENDER in locked_fields_of(actor),
+                signals=signals,
+                min_keyword_films=rules.virtual_keyword_min_films,
             )
+            if new_gender is not None:
+                sources = dict(actor.field_sources or {})
+                if new_gender is ActorGender.VIRTUAL:
+                    sources[str(ActorField.GENDER)] = AUTO_VIRTUAL_SOURCE
+                else:
+                    sources.pop(str(ActorField.GENDER), None)
+                await self._repo.update_actor(payload.actor_id, gender=new_gender, field_sources=sources)
+                actor.gender = new_gender
+                rec.info(
+                    "actor virtual gender changed",
+                    actor_id=payload.actor_id,
+                    to=str(new_gender),
+                    films=signals.films,
+                    virtual=signals.virtual_films,
+                )
         if actor.gender is ActorGender.VIRTUAL:
             # 虚拟人物 (AI 作品的人设) 没有真人资料: 不去资料站查, 免得把站点推断的真人资料补到人设上
             rec.info("actor is virtual, skipped", actor_id=payload.actor_id, name=actor.name)
@@ -667,7 +688,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         ):
             # 女优站命中且作品核对通过: 回填女性, 依据 (来源站) 记在 field_sources, 快照与番号留在 raw.
             site_agg.gender = ActorGender.FEMALE
-            site_agg.field_sources["gender"] = resolution.female_evidence
+            site_agg.field_sources["gender"] = gender_source_label(resolution.female_evidence)
             rec.info("actor gender set female", basis=resolution.female_evidence, why=resolution.gender_basis)
         if resolution.unchecked_sites or resolution.held:
             rec.update_summary(identity_unchecked_sites=sorted({*resolution.unchecked_sites, *resolution.held}))

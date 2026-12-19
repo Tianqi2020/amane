@@ -2067,6 +2067,7 @@ _install_lineage_guard()
 # (fork) 论坛下载的三张表 (帖子、链接、追踪): 同上.
 from . import actor_trust_models as _actor_trust_models  # noqa: E402, F401
 from . import birthday_placeholder_models as _birthday_placeholder_models  # noqa: E402, F401  (fork)
+from . import budget_retry_models as _budget_retry_models  # noqa: E402, F401  (fork)
 from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401

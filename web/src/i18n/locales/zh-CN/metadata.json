@@ -431,6 +431,8 @@
     "noneMissing": "本页无空缺",
     "birthdayWithAge": "{{date}}({{age}}岁)",
     "birthdayApproxAge": "{{date}}(约 {{age}} 岁)",
+    "birthdayYearOnly": "{{year}} 年",
+    "birthdayYearMonth": "{{year}} 年 {{monthNumber}} 月",
     "ageShort": "{{age}}岁",
     "cupShort": "{{cup}}罩杯",
     "filmography": "出演作品({{count}})",
