@@ -218,10 +218,13 @@ async def test_main_rescrape_without_file_uses_own_hint(repo: Repository, resour
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_ambiguous_without_hint_uses_legacy_nfo_only(
+async def test_ambiguous_without_hint_does_not_fall_back_to_legacy_nfo(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """同号有兄弟条目、条目没有任何可比信息 (variant 是序号, 无 NFO 年份): 不采用站点结果, 只用旧 NFO."""
+    """同号有兄弟条目、条目没有任何可比信息: 网上有候选只是分不出哪部, 不算「网上完全没有值」, 不整份用旧 NFO;
+    不请求站点、不写新取值, 进身份冲突审核写明原因."""
+    from amane.db.models import IdentityReviewStatus
+
     await repo.upsert_metadata(NUMBER)
     other = await repo.upsert_metadata(NUMBER, variant="2")
     media_id = await _video(repo, tmp_path, "a", None, meta_id=other.id)
@@ -230,9 +233,12 @@ async def test_ambiguous_without_hint_uses_legacy_nfo_only(
     site = FilmSite(2015, "主条目那部片")
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert site.queries == []
+    assert not result.success and result.error is not None and "身份冲突审核" in result.error
     saved = await repo.get_metadata_by_number(NUMBER, "2")
-    assert result.success and saved is not None and saved.title == "只有标题的 NFO"
-    assert set(saved.raw) == {"local_nfo"}
+    assert saved is not None and saved.title is None and not saved.raw
+    review = await repo.get_identity_review_by_media(media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+    assert "同一个番号有多部不同的片" in review.reason
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -318,7 +324,7 @@ async def test_year_variant_beats_nfo_year(repo: Repository, resource_store: Res
 async def test_no_year_and_no_cjk_actor_is_ambiguous(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, nfo: str
 ) -> None:
-    """条目也没有年份, NFO 只有片商或只有罗马音演员: 区分不了, 不采用站点结果, 只用旧 NFO."""
+    """条目也没有年份, NFO 只有片商或只有罗马音演员: 区分不了, 不采用站点结果, 也不用旧 NFO 顶替, 进身份冲突审核."""
     await repo.upsert_metadata(NUMBER)
     other = await repo.upsert_metadata(NUMBER, variant="2")
     media_id = await _nfo_video(repo, tmp_path, f"<title>只有 NFO</title>{nfo}", other.id)
@@ -326,14 +332,14 @@ async def test_no_year_and_no_cjk_actor_is_ambiguous(
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert site.queries == []
     saved = await repo.get_metadata_by_number(NUMBER, "2")
-    assert result.success and saved is not None and saved.title == "只有 NFO"
+    assert not result.success and saved is not None and saved.title is None
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_ambiguous_scrape_keeps_existing_identity_review(
+async def test_ambiguous_scrape_replaces_old_review_with_the_ambiguity_reason(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """区分不了时没有核对任何站点: 文件已有的站级身份待审不能被当作「没被查询」清掉."""
+    """区分不了时没有核对任何站点, 已有的待审不会被清成「没被查询」: 仍是待审, 原因改写成同号分不出哪一部."""
     from amane.db.models import IdentityReviewStatus, IdentityVerdict
     from amane.handlers.identity import _SOURCE_CONFLICT
 
@@ -352,9 +358,10 @@ async def test_ambiguous_scrape_keeps_existing_identity_review(
         differences=[{"site": "javdb", "field": "title"}],
     )
     result = await _handler(repo, resource_store, FilmSite(2015, "主条目那部片")).handle(_payload(media_id))
-    assert result.success
+    assert not result.success
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.PENDING
+    assert "同一个番号有多部不同的片" in review.reason
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -375,3 +382,22 @@ async def test_empty_sibling_with_unresolved_review_is_not_an_attach_target(
     media = await repo.get_media_file(media_id)
     assert media is not None and media.metadata_id == main.id
     assert other.id is not None
+
+
+def test_build_hint_skips_values_that_came_from_the_legacy_nfo() -> None:
+    """兄弟条目的线索只取网上来源的已有值: 来源是旧 NFO 的片商 / 年份 / 演员 / 标题不当线索."""
+    from amane.db.models import Metadata
+    from amane.handlers.scrape import ScrapeHandler
+
+    chosen = Metadata(
+        number=NUMBER,
+        title="旧 NFO 的标题",
+        studio="旧片商",
+        release="2011-01-01",
+        field_sources={"title": "local_nfo", "studio": "local_nfo", "release": "local_nfo", "publisher": "dmm"},
+        publisher="网上厂牌",
+    )
+    hint = ScrapeHandler._build_hint(chosen, "")
+    assert hint is not None
+    assert hint.year is None and hint.studio is None and hint.title is None
+    assert hint.publisher == "网上厂牌"

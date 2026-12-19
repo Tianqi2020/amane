@@ -87,7 +87,7 @@ from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
-from ..crawlers.same_number import current_undecided, path_years, undecided_scope
+from ..crawlers.same_number import Candidate, current_undecided, path_years, report_undecided, undecided_scope
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
@@ -492,6 +492,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("sibling selection failed", error=str(exc))
             return TaskResult(success=False, error=str(exc))
         variant, hint, ambiguous = ident.variant, ident.hint, ident.ambiguous
+        if ambiguous:
+            return await self._unresolved_siblings(payload, file, variant, sb)
 
         scope = PartsScope.of(payload)  # (fork) 按部分重刮: 一律用库里的快照, 不看 use_cache 的 metadata
         # 启用 metadata 缓存时读取 raw 快照.
@@ -571,12 +573,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 不发请求); 整条丢掉会让这些站给过的演员 / 简介 / 实体发售日 / source_urls / external_ids 全部消失 (B10 C1).
             # 按需站只用库里的旧快照 (与没有触发条件时一样), 不登告警.
             rescue = [site for site in rescue if site not in on_demand]
-            on_demand = []
-        if ambiguous:
-            # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
-            route = [SiteName.LOCAL_NFO]
-            read_legacy_nfo = False
-            rescue = []
             on_demand = []
         nfo_attempted = read_legacy_nfo and file is not None
         if not route:
@@ -1750,15 +1746,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _build_hint(chosen: Metadata, variant: str) -> SearchHint | None:
         """同号有兄弟条目时说明这次要的是哪一部片. 年份依次取: variant 是四位年份时的 variant (用户分别录入时填的),
         条目已有的发行年份; 片商 / 发行商 / 演员 / 标题取条目自己已有的值. 旧 NFO 不进线索 (用户 12-19 定)."""
+        sources = chosen.field_sources or {}
+
+        def own(name: str) -> bool:
+            # (fork) 来源是旧 NFO 的已有值不是网上取到的, 不当线索 (用户 12-19 定: 本地 NFO 不能反查网上数据)
+            return str(sources.get(name)) != str(SiteName.LOCAL_NFO)
+
         year: int | None = int(variant) if variant.isdigit() and len(variant) == 4 else None
-        if year is None:
+        if year is None and own("release"):
             year = year_of(chosen.release)
         hint = SearchHint(
             year=year,
-            studio=chosen.studio,
-            publisher=chosen.publisher,
-            actors=tuple(chosen.actors),
-            title=chosen.title,
+            studio=chosen.studio if own("studio") else None,
+            publisher=chosen.publisher if own("publisher") else None,
+            actors=tuple(chosen.actors) if own("actors") else (),
+            title=chosen.title if own("title") else None,
         )
         return None if hint.is_empty else hint
 
@@ -1778,6 +1780,50 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         notes = result.field_notes.setdefault(name, [])
         if FEMALE_UNKNOWN_NOTE not in notes and ACTORS_UNKNOWN_NOTE not in notes:
             notes.append(ACTORS_UNKNOWN_NOTE)
+
+    async def _unresolved_siblings(
+        self, payload: ScrapePayload, file: MediaFile | None, variant: str, sb: Any
+    ) -> TaskResult[ScrapeResult]:
+        """(fork) 同号有兄弟条目、却拿不出区分这一部片的线索: 网上有候选, 只是分不出是哪一部, 不算「网上完全没有值」, 不能整份用旧 NFO
+        (用户 12-19 定: 旧 NFO 不能代替网上的判断). 不请求任何来源、不写新取值 (库里已有的资料原样保留), 记一条身份冲突审核写明原因."""
+        current().warning(
+            "same number siblings can not be told apart, nothing written, identity review recorded",
+            number=payload.number,
+            variant=variant,
+        )
+        message = f"番号 {payload.number} 同号有多个条目, 无法确定这是哪一部片, 需要指定这部片的年份; 没有写入新取值, 已进身份冲突审核"
+        bound = file if file is not None else await self._bound_file(payload.number, variant)
+        meta = await self._repo.get_metadata_by_number(payload.number, variant)
+        if sb is not None:
+            sb.block("identity_review")
+        elif bound is not None and bound.id is not None and meta is not None and meta.id is not None:
+            seconds = await self._repo.copy_duration(bound.id)
+            fd = (
+                FileDuration(
+                    seconds,
+                    self._config.video_info.duration_tolerance_percent,
+                    self._config.video_info.duration_tolerance_minutes,
+                )
+                if seconds
+                else None
+            )
+            siblings = await self._repo.list_metadata_by_number(payload.number)
+            with undecided_scope():
+                report_undecided(
+                    "same_number",
+                    [
+                        Candidate(
+                            key=m.variant or "main",
+                            runtime=None,
+                            detail=f"{m.variant or '主条目'} / {m.release or '-'} / {m.title or '-'}",
+                        )
+                        for m in siblings
+                    ],
+                    fd,
+                )
+                finding = source_identity_finding(current_undecided(), seconds)
+            await update_identity(self._repo, bound.id, meta.id, site_finding=finding, unverified_sites=())
+        return TaskResult(success=False, error=message)
 
     async def _fallback_local_nfo(
         self,

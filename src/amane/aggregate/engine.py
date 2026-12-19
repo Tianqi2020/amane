@@ -2862,7 +2862,12 @@ async def _fetch_one(
             cached,
             query.file_duration,
             bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)),
-            [snap for snap in db_cache.values() if isinstance(snap, Mapping)],
+            # (fork) 旧 NFO 的快照不是网上来源, 不参与判断 (用户 12-19 定)
+            [
+                snap
+                for key, snap in db_cache.items()
+                if isinstance(snap, Mapping) and key.split(":", 1)[0] != SiteName.LOCAL_NFO
+            ],
             local=bool(getattr(crawlers.get(site), "local_mirror", False)),
         ):
             # (fork) 旧代码只取第一条留下的快照, 有可能是同号另一部片的迹象: 先重新请求一次按证据挑 (请求不到才退回旧快照).

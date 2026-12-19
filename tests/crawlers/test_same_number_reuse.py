@@ -381,20 +381,21 @@ def test_folder_clue_does_not_beat_the_duration_when_the_clued_film_is_far_off()
     assert selection.key == "436abc00001"
 
 
-def test_several_films_without_any_runtime_are_undecided_unless_the_folder_or_year_decides() -> None:
-    """同号几部不同的片都没有片长: 没有目录线索 / 路径年份就未定 (以前返回空选择, 调用方取了第一个); 有线索照选."""
+def test_several_films_without_any_runtime_are_undecided_even_with_folder_or_year_clue() -> None:
+    """同号几部不同的片都没有片长: 未定. 目录名 / 路径年份来自旧软件按旧刮削结果起的名 (与旧 NFO 同源), 不能单独定片."""
     a = Candidate(key="a", runtime=None, maker="m1", year=2015)
-    b = Candidate(key="b", runtime=None, maker="m2", year=2024)
-    undecided = select_by_evidence([a, b], _file(120))
-    assert undecided.ambiguous and undecided.key is None and {c.key for c in undecided.candidates} == {"a", "b"}
-    assert (
-        select_by_evidence([a, Candidate(key="b", runtime=None, maker="m2", year=2024, path_clue=True)], _file(120)).key
-        == "b"
-    )
-    assert (
-        select_by_evidence([a, Candidate(key="b", runtime=None, maker="m2", year=2024, year_clue=True)], _file(120)).key
-        == "b"
-    )
+    for clue in ({}, {"path_clue": True}, {"year_clue": True}):
+        b = Candidate(key="b", runtime=None, maker="m2", year=2024, **clue)
+        undecided = select_by_evidence([a, b], _file(120))
+        assert undecided.ambiguous and undecided.key is None and {c.key for c in undecided.candidates} == {"a", "b"}
+
+
+def test_folder_clue_cannot_decide_when_no_candidate_is_within_tolerance() -> None:
+    """没有任何候选在片长容差内时, 目录名 / 年份线索不能单独定片; 两部都差得不远、分不出就未定."""
+    a = Candidate(key="a", runtime=110, maker="m1", year=2015)
+    b = Candidate(key="b", runtime=108, maker="m2", year=2024, path_clue=True, year_clue=True)
+    selection = select_by_evidence([a, b], _file(120))
+    assert selection.key is None and selection.ambiguous
 
 
 def test_path_clue_matches_one_folder_name_not_the_joined_path() -> None:

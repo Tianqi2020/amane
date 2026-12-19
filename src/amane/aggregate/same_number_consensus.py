@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 from ..crawlers.hint import release_years
 from ..crawlers.models import FileDuration, MediaMetadata, SearchHint
+from ..crawlers.same_number import clearly_closer
 from .actor_merge import site_group
 from .identity import Dimension, DurationRelation, Relation, SiteView, compare_views, duration_relation
 
@@ -76,14 +77,27 @@ def _different(a: Sequence[SiteView], b: Sequence[SiteView]) -> bool:
     return Relation.DIFFERENT in relations and Relation.SAME not in relations
 
 
+def _best_runtime(cluster: Sequence[SiteView], fd: FileDuration) -> int | None:
+    """这部片在各站的片长里与文件最接近的那个 (分钟)."""
+    runtimes = [v.runtime for v in cluster if v.runtime and v.runtime > 0]
+    return min(runtimes, key=lambda r: abs(r * 60 - fd.seconds), default=None)
+
+
 def judge_consensus(views: Sequence[SiteView], fd: FileDuration) -> Consensus | None:
-    """片长打平的几部片里按独立站点组数选出胜出的那部; 没有打平、或平票、或没有严格多数时为 ``None``."""
+    """片长打平的几部片里按独立站点组数选出胜出的那部; 没有打平、片长分得开、或平票、或没有严格多数时为 ``None``."""
     clusters = _clusters(views)
     if len(clusters) < 2:
         return None
     matched = [c for c in clusters if any(duration_relation(fd, v.runtime) is DurationRelation.MATCH for v in c)]
     if len(matched) < 2:
         return None
+    # (fork) 片长分得开就不按站点数定 (BUG-022 / BUG-023 / MDTM-003): 某部片的最佳片长比其余的明显更近 (口径同 ``clearly_closer``)
+    # 时, 文件时长已经指向它, 交原有的片长初筛; 只有各部片的最佳片长彼此分不开时才看独立站点组数.
+    best_runtime = {id(c): _best_runtime(c, fd) for c in matched}
+    for c in matched:
+        others = [best_runtime[id(o)] for o in matched if o is not c]
+        if clearly_closer(fd, best_runtime[id(c)], others):
+            return None
     count = {id(c): len({site_group(v.site) for v in c}) for c in matched}
     best = max(matched, key=lambda c: count[id(c)])
     rivals = [c for c in matched if c is not best and _different(best, c)]
