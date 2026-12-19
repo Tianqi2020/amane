@@ -798,3 +798,18 @@ def test_clean_cast_actors_dedups_by_match_key() -> None:
     cleaned = _clean_cast_actors(actors)
     assert [a.name for a in cleaned][-1] == C
     assert len(cleaned) == 2
+
+
+def test_scrape_side_trans_film_judgement_ignores_the_legacy_nfo_snapshot() -> None:
+    """刮削端的片级变性题材判断只取网上来源快照, 与待审重审一致: 旧 NFO 的标签不算."""
+    from types import SimpleNamespace
+
+    from amane.aggregate.engine import _costar_texts
+    from amane.crawlers.models import MediaMetadata
+
+    usable = {
+        "local_nfo": MediaMetadata.model_validate({"number": "X-1", "title": "旧", "tags": ["ニューハーフ"]}),
+        "javdb:ja": MediaMetadata.model_validate({"number": "X-1", "title": "題", "tags": ["単体作品"]}),
+    }
+    texts = _costar_texts(SimpleNamespace(usable=usable))  # type: ignore[arg-type]
+    assert "ニューハーフ" not in texts and "旧" not in texts and "単体作品" in texts

@@ -209,5 +209,14 @@ async def test_adoption_records_the_page_fingerprint_and_lapses_when_the_page_ch
     same_page = ActorMetadata(name="丁", height=160, fetched_at="2026-02-01T00:00:00+00:00")
     assert _adoption_still_valid(record.detail, same_page, "minnano")
     assert not _adoption_still_valid(record.detail, ActorMetadata(name="丁", height=170), "minnano")
+    # 只看身份相关字段: 作品列表 / 头像 / 简介变了确认仍有效; 名字或生日变了失效
+    busier = ActorMetadata(
+        name="丁", height=160, overview="新简介", image_urls=["https://x/new.jpg"], film_numbers=["A-1"]
+    )
+    assert _adoption_still_valid(record.detail, busier, "minnano")
+    assert not _adoption_still_valid(record.detail, ActorMetadata(name="丙", height=160), "minnano")
+    assert not _adoption_still_valid(
+        record.detail, ActorMetadata(name="丁", height=160, birthday="1999-01-01"), "minnano"
+    )
     assert _adoption_still_valid(record.detail, None, "minnano")  # 这次没取到这个站: 照旧认
     assert _adoption_still_valid({"adopted": True}, ActorMetadata(name="丁"), "minnano")  # 没记指纹的旧记录照旧认
