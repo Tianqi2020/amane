@@ -1201,6 +1201,13 @@ class SolverBackend:
         if not isinstance(html, str):
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="solver solution has no response")
         self._record_clearance(url, scope, solution)
+        if cookies and classify_block(html) is FailureReason.AGE_VERIFICATION:
+            # solver 的 ``request.get`` 不转发请求里的 cookie (12-15 实测): 带年龄确认 cookie 的站 (minnano 的 ``age_verified``) 第一次经 solver
+            # 取到的是年龄确认页. 过盾后 clearance 已记下, 马上用它连同 cookie 直连重取一次 (之后的请求本来就走直连复用), 不把确认页当结果返回.
+            again, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, retry_429=False)
+            if again is not None:
+                logger.debug("solver age gate page replaced by direct fetch with cookies", scope=scope)
+                return again, None
         return html, None
 
     async def post_form(

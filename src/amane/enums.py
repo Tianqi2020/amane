@@ -120,6 +120,8 @@ class ActorGender(StrEnum):
     FEMALE = "female"
     MALE = "male"
     UNKNOWN = "unknown"
+    VIRTUAL = "virtual"
+    """虚拟人物 (AI 生成作品的虚拟人设): 作品署名的主角, 但没有真人资料, 不去资料站补; 写进 NFO (只有男演员才被 NFO 去掉)."""
 
 
 class MoveMode(StrEnum):

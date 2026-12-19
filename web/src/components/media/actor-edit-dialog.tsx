@@ -150,12 +150,14 @@ export function ActorEditDialog({
             description={t("actors.genderHint")}
             value={draft.gender}
             onChange={(v) => {
-              if (v === "female" || v === "male" || v === "unknown") patchDraft({ gender: v });
+              if (v === "female" || v === "male" || v === "unknown" || v === "virtual")
+                patchDraft({ gender: v });
             }}
             data={[
               { value: "female", label: t("browse.person.genderFemale") },
               { value: "male", label: t("browse.person.genderMale") },
               { value: "unknown", label: t("browse.person.genderUnknown") },
+              { value: "virtual", label: t("browse.person.genderVirtual") },
             ]}
             allowDeselect={false}
           />

@@ -7,6 +7,7 @@ from .actor_field_reviews import (
     ActorFieldReviewsRepoMixin,
     ActorIdentityDraft,
 )
+from .actor_identity_evidence import ActorIdentityEvidenceRepoMixin  # (fork)
 from .actor_overview import ActorOverviewRepoMixin
 from .actor_refresh import ActorRefreshRepoMixin  # (fork)
 from .actor_retry import ActorRetryRepoMixin  # (fork)
@@ -82,6 +83,7 @@ __all__ = [
     "ActorFieldReviewDraft",
     "ActorFieldReviewsRepoMixin",
     "ActorIdentityDraft",
+    "ActorIdentityEvidenceRepoMixin",  # (fork)
     "ActorOverviewRepoMixin",
     "ActorRefreshRepoMixin",  # (fork)
     "ActorRetryRepoMixin",  # (fork)
