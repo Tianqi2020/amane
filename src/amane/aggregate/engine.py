@@ -145,6 +145,7 @@ from .identity import (
     witness_excludes_new_sites,
     witness_relation,
 )
+from .label_guard import LABEL_IS_MAKER_NOTE, label_copies_maker  # (fork)
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .official_cast import reconcile_official_cast
@@ -586,9 +587,10 @@ _EVIDENCE_FILL_FIELDS = (MetadataField.STUDIO, MetadataField.PUBLISHER, Metadata
 
 def _evidence_fill_sites(graph: FetchGraph, state: ExecutionState) -> dict[str, list[str]]:
     """(fork) 旧 NFO 比对里「聚合结果为空、取证据里某站的值」只能取这里列的站: 字段链上 (已受字段黑名单与来源顺序约束)、没被排除 / held /
-    降级 / 身份存疑, 值不是重制版系列名."""
+    降级 / 身份存疑, 值不是重制版系列名, 厂牌不是抄的片商名 (``label_guard``)."""
     blocked = set(state.excluded) | set(state.held) | state.demoted_keys
     disputed_sites = {exclusion.site for exclusion in state.disputed.values()}
+    usable = state.usable
     out: dict[str, list[str]] = {}
     for name in _EVIDENCE_FILL_FIELDS:
         keys: list[str] = []
@@ -601,6 +603,8 @@ def _evidence_fill_sites(graph: FetchGraph, state: ExecutionState) -> dict[str, 
             if not value:
                 continue
             if name is MetadataField.SERIES and (is_remaster_series(value) or is_edition_label_series(value)):
+                continue
+            if name is MetadataField.PUBLISHER and label_copies_maker(key, data, usable):  # (fork)
                 continue
             keys.append(key)
         out[str(name)] = keys
@@ -1914,6 +1918,11 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     break
                 if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
+                continue
+            if field == MetadataField.PUBLISHER and label_copies_maker(cache_key, data, fetched):  # (fork)
+                notes = state.field_notes.setdefault(str(field), [])
+                if f"{LABEL_IS_MAKER_NOTE}:{cache_key}" not in notes:
+                    notes.append(f"{LABEL_IS_MAKER_NOTE}:{cache_key}")
                 continue
             if field == MetadataField.SERIES and is_remaster_series(data.series):
                 # (fork) 重制版归入原版的系列: 「AIリマスター（片商）」这类重制版自带的系列名不当系列, 取链上原版给的系列.

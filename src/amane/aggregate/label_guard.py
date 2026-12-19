@@ -1,0 +1,35 @@
+"""(fork) 厂牌栏抄的是片商名时不采用 (用户 2026-12-19 定).
+
+DMM / r18dev 对没有厂牌的片留空. 这时别的站把自己的片商名填进厂牌栏 (同一个站的厂牌与片商同名), 多是该站页面
+没有厂牌、拿片商顶上, 不是这部片的厂牌: 不进聚合取值, 也不进旧 NFO 比对的证据补位.
+
+只看同一个站自己的两栏; DMM / r18dev 自己给出与片商同名的厂牌是网站原值, 照常采用.
+DMM / r18dev 一个快照都没有 (没收录这部片) 时不适用: 没有「明确没有厂牌」的依据.
+"""
+
+from collections.abc import Mapping
+
+from ..crawlers.models import MediaMetadata
+from ..db.facet_rules import PRIMARY_NAME_SITES
+from ..utils.name_key import match_key
+
+LABEL_IS_MAKER_NOTE = "label_is_maker"
+"""字段笔记前缀: ``label_is_maker:<来源键>`` 记下哪个站的厂牌因抄了片商名没被采用."""
+
+
+def primary_sites_have_no_label(snapshots: Mapping[str, MediaMetadata | None]) -> bool:
+    """DMM / r18dev 至少有一个可用快照, 且这些快照的厂牌都是空的."""
+    primary = [
+        data for key, data in snapshots.items() if data is not None and key.split(":", 1)[0] in PRIMARY_NAME_SITES
+    ]
+    return bool(primary) and all(not (data.publisher or "").strip() for data in primary)
+
+
+def label_copies_maker(source_key: str, data: MediaMetadata, snapshots: Mapping[str, MediaMetadata | None]) -> bool:
+    """``source_key`` 这个站的厂牌与它自己的片商是同一个名字 (比对键相同), 且 DMM / r18dev 明确没有厂牌."""
+    if source_key.split(":", 1)[0] in PRIMARY_NAME_SITES:
+        return False
+    label, maker = (data.publisher or "").strip(), (data.studio or "").strip()
+    if not label or not maker or match_key(label) != match_key(maker):
+        return False
+    return primary_sites_have_no_label(snapshots)
