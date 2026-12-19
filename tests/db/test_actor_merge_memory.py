@@ -64,6 +64,27 @@ async def test_bracket_spellings_settle_a_shared_alias(repo: Repository, credit:
     assert actors == [expected] and linked == [expected]
 
 
+@pytest.mark.parametrize(
+    ("credit", "same_name_aliases", "expected"),
+    [
+        pytest.param("くるみ（未来）", [], "未来", id="同名条目没有括号写法: 归同时有两个写法的那位"),
+        pytest.param("くるみ（未来）", ["未来"], "くるみ", id="同名条目也有括号写法: 展示名优先"),
+        pytest.param("くるみ（別人）", [], "くるみ", id="括号写法谁都没有: 展示名优先"),
+        pytest.param("くるみ", [], "くるみ", id="没有括号: 展示名优先"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bracket_spellings_prefer_the_actor_holding_both(
+    repo: Repository, credit: str, same_name_aliases: list[str], expected: str
+) -> None:
+    """同名的泛称条目 (只叫 くるみ) 已经存在时, 署名「くるみ（未来）」仍归同时有 くるみ 与 未来 两个写法的演员."""
+    await _actor(repo, "くるみ", aliases=same_name_aliases)
+    await _actor(repo, "未来", aliases=["くるみ"])
+    await repo.upsert_metadata("SHKD-310", actors=[credit])
+    actors, linked = await _film(repo, "SHKD-310")
+    assert actors == [expected] and linked == [expected]
+
+
 async def _merge(repo: Repository, names: list[str], canonical: str) -> int:
     draft = FacetGroupDraft(
         kind=FacetKind.ACTOR, names=names, suggested_canonical=canonical, reason="r", source=FacetDedupSource.SITE_ID
