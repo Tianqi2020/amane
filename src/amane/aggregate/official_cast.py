@@ -1,0 +1,151 @@
+"""官方出演名单的两种用法 (纯函数, 无 I/O).
+
+1. **影片演员名单对官方名单** (``reconcile_official_cast``): 合并后的名单与官方来源 (``OFFICIAL_ACTOR_SITES``, DMM 的 ``ppvContent.actresses``
+   带女优编号) 的出演者栏比对. 官方列了而名单里漏的补上; 名单里有、官方没有的, 只有被至少 ``min_groups`` 个非官方的独立来源组列出才保留
+   (旧 NFO 不算独立来源), 否则去掉. 官方页没有出演者栏 (没有官方名单, 或与现名单零交集 = 误配) 的影片照旧按多来源, 不动.
+2. **展示名统一成官方现名** (``decide_official_name``): 演员出演的影片里, 官方名单去掉演员自己与同片别的演员之后恰好剩一个名字 (位置上就是她),
+   而她自己的名字不在官方名单里: 官方署名就是她的现名. 影片侧作品证据, 不靠名字相似; 各片一致才改. 例外: 与现名比对键相同的写法
+   (``match_key`` 折叠简繁与异体: 叶月可恋 / 葉月可恋) 是 JavLibrary 简体页转换出来的错写, 一部片即改.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass, field
+
+from ..crawlers.models import FilmActor
+from ..enums import ActorGender
+from ..utils.name_key import match_key
+from .actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES, site_group
+
+__all__ = [
+    "FilmOfficialView",
+    "OfficialCastResult",
+    "OfficialName",
+    "decide_official_name",
+    "reconcile_official_cast",
+]
+
+
+@dataclass
+class OfficialCastResult:
+    actors: list[FilmActor]
+    added: dict[str, str] = field(default_factory=dict)
+    """补入的名字 -> 给出它的官方来源键."""
+    removed: dict[str, str] = field(default_factory=dict)
+    """去掉的名字 -> 原因."""
+    applied: bool = False
+    """是否有官方名单参与 (没有就原样返回)."""
+
+
+def _is_official(key: str) -> bool:
+    return key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+
+
+def reconcile_official_cast(
+    merged: Sequence[FilmActor],
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    *,
+    same: Callable[[str, str], bool],
+    min_groups: int = 3,
+) -> OfficialCastResult:
+    """规则见模块说明. ``sources`` 是各来源的名单 (已去男演员, 来源键 ``站`` 或 ``站:语言``)."""
+    official = [
+        (key, [a for a in actors if a.gender is not ActorGender.MALE])
+        for key, actors in sources
+        if _is_official(key) and actors
+    ]
+    # 有资格的官方名单: 与现名单至少一人相同 (零交集当误配)
+    official = [(key, actors) for key, actors in official if any(same(a.name, m.name) for a in actors for m in merged)]
+    if not official:
+        return OfficialCastResult(list(merged))
+    result = OfficialCastResult([], applied=True)
+    official_names: list[FilmActor] = []
+    for key, actors in official:
+        for item in actors:
+            if not any(same(item.name, seen.name) for seen in official_names):
+                official_names.append(item)
+                if not any(same(item.name, m.name) for m in merged):
+                    result.added[item.name] = key
+    official_groups = {site_group(key) for key, _ in official}
+    for item in merged:
+        if item.gender is ActorGender.MALE or any(same(item.name, o.name) for o in official_names):
+            result.actors.append(item)
+            continue
+        groups = {
+            site_group(key)
+            for key, actors in sources
+            if not _is_official(key)
+            and site_group(key) not in NON_ACTOR_VOTER_SITES
+            and site_group(key) not in official_groups
+            and any(same(item.name, a.name) for a in actors)
+        }
+        if len(groups) >= min_groups:
+            result.actors.append(item)
+        else:
+            result.removed[item.name] = (
+                f"官方出演者栏没有, 只有 {len(groups)} 个非官方独立来源组列出 (不足 {min_groups})"
+            )
+    # 官方列了而名单漏的: 按官方顺序接在后面 (带女优编号)
+    for item in official_names:
+        if item.name in result.added:
+            result.actors.append(item.model_copy())
+    return result
+
+
+@dataclass(frozen=True)
+class FilmOfficialView:
+    """演员的一部影片: 官方名单 ``(名字, 女优编号)`` 与同片别的演员的名字 (展示名与别名)."""
+
+    number: str
+    official: tuple[tuple[str, str | None], ...]
+    others: frozenset[str] = frozenset()
+    web_names: frozenset[str] = frozenset()
+    """网上非官方来源 (不含旧 NFO) 的名单里, 去掉演员自己与同片别的演员之后剩下的名字: 官方署名若也在这里, 就有独立来源作证."""
+
+
+@dataclass(frozen=True)
+class OfficialName:
+    name: str
+    person_id: str | None
+    films: tuple[str, ...]
+    basis: str
+
+
+def decide_official_name(
+    current: str,
+    aliases: Collection[str],
+    views: Iterable[FilmOfficialView],
+    *,
+    min_films: int = 2,
+    known_ids: Collection[str] = (),
+) -> OfficialName | None:
+    """规则见模块说明. 返回要改成的官方现名; 不用改 / 证据不足 / 各片不一致返回 ``None``."""
+    exact = {current, *aliases}
+    votes: dict[str, list[tuple[str, str | None]]] = {}
+    corroborated: set[str] = set()
+    for view in views:
+        names = [(n, pid) for n, pid in view.official if n]
+        if any(n in exact for n, _ in names):
+            continue  # 官方名单里已经是她自己 (现名或别名): 这部片说明不了改名
+        left = [(n, pid) for n, pid in names if match_key(n) not in {match_key(o) for o in view.others}]
+        if len(left) == 1:
+            votes.setdefault(left[0][0], []).append((view.number, left[0][1]))
+            if any(match_key(left[0][0]) == match_key(w) for w in view.web_names):
+                corroborated.add(left[0][0])
+    if len(votes) != 1:
+        return None
+    name, entries = next(iter(votes.items()))
+    if match_key(name) == match_key(current) and name != current:
+        return OfficialName(name, entries[0][1], tuple(n for n, _ in entries), "spelling_variant")
+    ids = {pid for _, pid in entries if pid}
+    if len(entries) < min_films and name not in corroborated and not (ids & set(known_ids)):
+        return None  # 只有一部片、又没有独立来源或已知女优编号作证: 不改 (可能只是名单里漏了别的人)
+    basis = (
+        "dmm_actress_id"
+        if ids & set(known_ids)
+        else "official_cast_corroborated"
+        if name in corroborated
+        else "official_cast_position"
+    )
+    return OfficialName(name, next(iter(ids), None), tuple(n for n, _ in entries), basis)

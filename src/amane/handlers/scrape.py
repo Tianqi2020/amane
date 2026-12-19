@@ -843,6 +843,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
                     costar_record=costar_on,
                     suppressed_costars=suppressed_costars,
+                    official_cast_min_groups=start_hot.actor_scraping.identity_official_extra_min_groups,
                     approved_costars=approved_costars,
                     check_costar_identity=check_costar_identity,
                     witness=witness,

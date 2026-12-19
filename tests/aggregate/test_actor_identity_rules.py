@@ -1,0 +1,360 @@
+"""演员身份核对的补充规则 (B15 第二路): 性别推断、单一来源处置、虚拟人物、匿名名、官方出演者栏、官方现名、占位日期交叉检验."""
+
+from __future__ import annotations
+
+import pytest
+
+from amane.aggregate.actor_identity import (
+    Evidence,
+    FilmRefs,
+    SiteStatus,
+    assess_film_overlap,
+    build_film_refs,
+    resolve_site_results,
+)
+from amane.aggregate.actor_identity_rules import (
+    GenderSignals,
+    GenderVerdict,
+    IdentityRules,
+    SourceVerdict,
+    infer_gender,
+    is_anonymous_name,
+    is_virtual_actor_signals,
+    is_virtual_work,
+    judge_unsettled_source,
+)
+from amane.aggregate.birthday_precision import KIND_DAY, KIND_MONTH_DAY, PlaceholderEntry
+from amane.aggregate.official_cast import FilmOfficialView, decide_official_name, reconcile_official_cast
+from amane.aggregate.placeholder_crosscheck import CrossCheckConfig, cross_check_placeholders
+from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.models import FilmActor
+from amane.db.repos.actor_identity_evidence import film_gender_hits
+from amane.enums import ActorGender
+
+
+def _refs(rows: list[tuple[str, str]]) -> FilmRefs:
+    return build_film_refs((number, [title], release) for number, title, release in [(*r, "2020-03-01") for r in rows])
+
+
+# ---------------------------------------------------------------- 性别
+
+
+def test_gender_dmm_id_official_cast_and_female_only_site_each_decide_female() -> None:
+    assert infer_gender(GenderSignals(dmm_actress_ids=("1092207",)))[:2] == (GenderVerdict.FEMALE, "dmm_actress_id")
+    assert infer_gender(GenderSignals(official_cast_films=2))[:2] == (GenderVerdict.FEMALE, "official_cast")
+    assert infer_gender(GenderSignals(female_only_site="minnano"))[:2] == (
+        GenderVerdict.FEMALE,
+        "female_only_site:minnano",
+    )
+    assert infer_gender(GenderSignals())[0] is GenderVerdict.UNDECIDED  # 只是同名、没有作品证据: 不判
+
+
+def test_javlibrary_alone_is_female_unless_ts_signals() -> None:
+    """JL 演员栏只列女演员, 但 TS 也会列进去: 有变性标记 / TS 类型标签就不凭它判女性 (田中ねね: 库里 confirmed 的变性演员, JL 列了她 4 部)."""
+    assert infer_gender(GenderSignals(javlibrary_films=3))[:2] == (GenderVerdict.FEMALE, "javlibrary_cast")
+    confirmed = GenderSignals(javlibrary_films=4, flag_level="confirmed")  # 田中ねね
+    assert infer_gender(confirmed)[0] is GenderVerdict.UNDECIDED
+    assert infer_gender(GenderSignals(javlibrary_films=1, flag_level="suspected"))[0] is GenderVerdict.UNDECIDED
+    assert infer_gender(GenderSignals(javlibrary_films=1, ts_genre_films=1))[0] is GenderVerdict.UNDECIDED
+    # name_only 标记 (只是同名) 不挡
+    assert infer_gender(GenderSignals(javlibrary_films=1, flag_level="name_only"))[0] is GenderVerdict.FEMALE
+    # 官方出演者栏 / DMM 女优编号照样可用 (标记照旧, 由变性规则处理)
+    assert infer_gender(GenderSignals(official_cast_films=1, flag_level="confirmed"))[0] is GenderVerdict.FEMALE
+
+
+def _snapshot(site: str, names: list[str], tags: list[str] | None = None, **extra: object) -> dict[str, object]:
+    return {site: {"actors": [{"name": n, "gender": "female"} for n in names], "tags": tags or [], **extra}}
+
+
+def test_film_gender_hits_reads_official_javlibrary_and_ts_tags() -> None:
+    rules = IdentityRules()
+    names = {"田中ねね"}
+    raw = {**_snapshot("dmm", ["田中ねね"], ["ニューハーフ"]), **_snapshot("javlibrary", ["田中ねね", "別の人"])}
+    assert film_gender_hits(raw, names, rules) == (True, True, True, False)
+    plain = {**_snapshot("javlibrary", ["田中ねね"])}
+    assert film_gender_hits(plain, names, rules) == (False, True, False, False)
+    # 设置里的 TS 类型标签列表决定是否算 TS
+    assert film_gender_hits(raw, names, IdentityRules(ts_genres=("无关",)))[2] is False
+
+
+def test_female_only_sites_setting_controls_female_evidence() -> None:
+    results = {"minnano": ActorMetadata(name="つぼみ", film_titles=["作品A"], film_dates={"作品A": "2020-03-01"})}
+    refs = _refs([("AAA-001", "作品A")])
+    on = resolve_site_results(results, refs, display_name="つぼみ", order=["minnano"], blind_sites={"minnano"})
+    assert on.female_evidence == "minnano"
+    off = resolve_site_results(
+        results,
+        refs,
+        display_name="つぼみ",
+        order=["minnano"],
+        blind_sites={"minnano"},
+        rules=IdentityRules(female_only_sites=frozenset()),
+    )
+    assert off.female_evidence is None  # 站不在女演员专门站里, 标题加日期对上也不够判性别 (只认番号)
+
+
+def test_external_female_evidence_unblocks_unchecked_sites() -> None:
+    """打破死循环: 性别未知、站点只给资料没有作品佐证 -> 原来整条不用; 有外部女性证据 (DMM 女优编号等) 后按已知女性口径核对."""
+    page = {"minnano": ActorMetadata(name="本多恵", birthday="1993-11-30", height=160, birthplace="東京都", cup="D")}
+    base = resolve_site_results(page, FilmRefs(), display_name="本多恵", order=["minnano"], blind_sites={"minnano"})
+    assert base.status["minnano"] is SiteStatus.UNCHECKED
+    freed = resolve_site_results(
+        page,
+        FilmRefs(),
+        display_name="本多恵",
+        order=["minnano"],
+        blind_sites={"minnano"},
+        external_female=("dmm_actress_id", "DMM 女优编号 1"),
+    )
+    assert freed.status["minnano"] is SiteStatus.ACCEPTED
+    assert freed.female_evidence == "dmm_actress_id"
+
+
+# ---------------------------------------------------------------- 作品证据
+
+
+def test_av_league_title_plus_release_date_confirms_without_number() -> None:
+    """AV-LEAGUE 的作品表没有品番: 标题加发售日对上库里影片 (斉藤あかり / MOGI-122)."""
+    title = "【初撮り】就活を機に上京してきたボイストレーナー 声楽科出身の彼女は…あかり・23歳 斉藤あかり"
+    meta = ActorMetadata(name="斉藤あかり", film_titles=[title], film_dates={title: "2024-01-09"})
+    refs = build_film_refs(
+        [("MOGI-122", ["【初撮り】就活を機に上京してきたボイストレーナー 声楽科出身の彼女は 斉藤あかり"], "2024-01-09")]
+    )
+    got = assess_film_overlap(meta, refs)
+    assert got.evidence is Evidence.CONFIRMED and got.detail["matched_titles_by_date"]
+    shorter = "【初撮り】就活を機に上京してきたボイストレーナー 声楽科出身の彼女は 斉藤あかり"
+    other_day = build_film_refs([("MOGI-122", [shorter], "2023-05-01")])
+    assert assess_film_overlap(meta, other_day).evidence is not Evidence.CONFIRMED  # 发售日不同: 不算
+
+
+def test_dmm_actress_id_is_work_evidence() -> None:
+    meta = ActorMetadata(name="寺山ちあき", provider_ids={"fanza": "1092207"})
+    got = assess_film_overlap(meta, FilmRefs(dmm_ids=frozenset({"1092207"})))
+    assert got.evidence is Evidence.CONFIRMED and got.detail["dmm_actress_id"] == "1092207"
+    assert assess_film_overlap(meta, FilmRefs(dmm_ids=frozenset({"9"}))).evidence is Evidence.NONE
+
+
+def test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable() -> None:
+    meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=True)
+    refs = build_film_refs([("AAA-001", ["a"], "2020-01-01")])
+    assert assess_film_overlap(meta, refs).evidence is Evidence.FOREIGN
+    assert assess_film_overlap(meta, refs, IdentityRules(min_foreign_films=2)).evidence is Evidence.NONE
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "verdict"),
+    [
+        ({"listed": 10, "common": 0, "window": 4}, SourceVerdict.NOT_SAME),
+        ({"listed": 0}, SourceVerdict.NO_USE),
+        ({"listed": 0, "sole_info_source": True}, SourceVerdict.REVIEW),
+        ({"listed": 0, "sole_info_source": True, "placeholder_entry": True}, SourceVerdict.NO_USE),
+        ({"listed": 5, "common": 2, "fields": 5}, SourceVerdict.ADOPT),
+        ({"listed": 5, "common": 2, "fields": 5, "conflicts_with_others": True}, SourceVerdict.REVIEW),
+    ],
+)
+def test_judge_unsettled_source(kwargs: dict[str, object], verdict: SourceVerdict) -> None:
+    base: dict[str, object] = {
+        "listed": 0,
+        "common": 0,
+        "window": 0,
+        "cast_confirmed": False,
+        "fields": 0,
+        "conflicts_with_others": False,
+        "sole_info_source": False,
+        "placeholder_entry": False,
+        "rules": IdentityRules(),
+    }
+    got, _ = judge_unsettled_source(**{**base, **kwargs})  # type: ignore[arg-type]
+    assert got is verdict
+
+
+def test_single_source_min_fields_setting() -> None:
+    args = {"listed": 5, "common": 1, "window": 0, "cast_confirmed": False, "fields": 3}
+    rest = {"conflicts_with_others": False, "sole_info_source": True, "placeholder_entry": False}
+    assert (
+        judge_unsettled_source(**args, **rest, rules=IdentityRules(single_source_min_fields=4))[0]
+        is SourceVerdict.REVIEW
+    )  # type: ignore[arg-type]
+    assert (
+        judge_unsettled_source(**args, **rest, rules=IdentityRules(single_source_min_fields=3))[0]
+        is SourceVerdict.ADOPT
+    )  # type: ignore[arg-type]
+
+
+def test_no_works_table_page_is_unused_when_other_sources_exist_and_reviewed_when_alone() -> None:
+    other = ActorMetadata(name="つぼみ", height=160, birthplace="東京都")
+    page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"])
+    both = resolve_site_results(
+        {"avbase": other, "minnano": page}, FilmRefs(), display_name="つぼみ", order=["avbase", "minnano"]
+    )
+    assert both.status["minnano"] is SiteStatus.UNUSED and both.unvouched_sites == frozenset()
+    alone = resolve_site_results({"minnano": page}, FilmRefs(), display_name="つぼみ", order=["minnano"])
+    assert alone.status["minnano"] is SiteStatus.HELD and alone.unvouched_sites == {"minnano"}
+
+
+# ---------------------------------------------------------------- 虚拟人物 / 匿名名
+
+
+def test_virtual_work_by_genre_maker_and_title_keyword_are_configurable() -> None:
+    rules = IdentityRules(virtual_makers=("AIメーカー",))
+    assert is_virtual_work(genres=["AI生成"], maker=None, title="x", rules=rules)[0]
+    assert is_virtual_work(genres=[], maker="AIメーカー", title="x", rules=rules)[0]
+    assert is_virtual_work(genres=[], maker=None, title="【生成AI】新人", rules=rules)[0]
+    assert not is_virtual_work(genres=["巨乳"], maker="S1", title="普通の作品", rules=rules)[0]
+    # 设置可改: 去掉类型标签与关键词后不再识别
+    empty = IdentityRules(virtual_genres=(), virtual_makers=(), virtual_title_keywords=())
+    assert not is_virtual_work(genres=["AI生成"], maker="AIメーカー", title="【生成AI】", rules=empty)[0]
+
+
+def test_virtual_actor_needs_every_film_to_be_ai() -> None:
+    assert is_virtual_actor_signals(GenderSignals(films=3, virtual_films=3))
+    assert not is_virtual_actor_signals(GenderSignals(films=3, virtual_films=2))
+    assert not is_virtual_actor_signals(GenderSignals(films=0, virtual_films=0))
+
+
+def test_virtual_gender_value_is_kept_in_nfo_actor_list() -> None:
+    """NFO 只去掉男演员: 虚拟人物是作品署名的主角, 照写."""
+    from amane.media.nfo import actress_names
+
+    names = actress_names(["叶ライラ", "男優A"], {"叶ライラ": ActorGender.VIRTUAL, "男優A": ActorGender.MALE})
+    assert list(names) == ["叶ライラ"]
+
+
+@pytest.mark.parametrize("name", ["N・Yさん", "Aさん", "Ｋさん", "T・Mちゃん"])
+def test_anonymous_names(name: str) -> None:
+    assert is_anonymous_name(name)
+
+
+@pytest.mark.parametrize("name", ["さくらさん", "松本メイ", "Tiny Lu", "あかり"])
+def test_real_names_are_not_anonymous(name: str) -> None:
+    assert not is_anonymous_name(name)
+
+
+def test_anonymous_patterns_setting() -> None:
+    assert not is_anonymous_name("N・Yさん", IdentityRules(anonymous_patterns=()))
+    assert is_anonymous_name("匿名希望", IdentityRules(anonymous_patterns=("^匿名",)))
+
+
+# ---------------------------------------------------------------- 官方出演者栏
+
+
+def _fa(*names: str) -> list[FilmActor]:
+    return [FilmActor(name=n, gender=ActorGender.FEMALE) for n in names]
+
+
+def _same(a: str, b: str) -> bool:
+    return a == b
+
+
+def test_sdjs_286_official_cast_replaces_wrong_names_and_fills_missing() -> None:
+    """SDJS-286: 库里混进 5 个官方没有的名字、缺官方的 5 人 (报告第四节)."""
+    official = ["菱沼萌咲", "吉井彩葉", "菅野弥", "北村海智", "酒巻十和美", "三ツ木柑奈", "新田好実", "河添梓"]
+    wrong = ["相月菜緒", "海野いくら", "天野花乃", "羽月果音", "若月もあ"]
+    merged = _fa("北村海智", "新田好実", "河添梓", *wrong)
+    sources = [("dmm", _fa(*official)), ("javbus", _fa(*merged_names(merged))), ("local_nfo", _fa(*wrong))]
+    out = reconcile_official_cast(merged, sources, same=_same, min_groups=3)
+    assert out.applied
+    assert sorted(a.name for a in out.actors) == sorted(official)
+    assert set(out.removed) == set(wrong) and set(out.added) == set(official) - {"北村海智", "新田好実", "河添梓"}
+
+
+def merged_names(actors: list[FilmActor]) -> list[str]:
+    return [a.name for a in actors]
+
+
+def test_extra_name_kept_only_with_enough_independent_non_official_sources() -> None:
+    merged = _fa("成宮由希", "浪川梨花")
+    official = _fa("成宮由希", "君野ゆめ")
+    sources = [("dmm", official), ("javbus", _fa("成宮由希", "浪川梨花")), ("avbase", _fa("成宮由希", "浪川梨花"))]
+    kept2 = reconcile_official_cast(merged, sources, same=_same, min_groups=2)
+    assert "浪川梨花" in [a.name for a in kept2.actors]
+    kept3 = reconcile_official_cast(merged, sources, same=_same, min_groups=3)
+    assert "浪川梨花" not in [a.name for a in kept3.actors] and "君野ゆめ" in [a.name for a in kept3.actors]
+
+
+def test_no_official_list_or_misaligned_one_leaves_cast_alone() -> None:
+    merged = _fa("甲", "乙")
+    assert not reconcile_official_cast(merged, [("javbus", _fa("甲", "乙"))], same=_same).applied
+    assert not reconcile_official_cast(merged, [("dmm", _fa("丙", "丁"))], same=_same).applied  # 零交集 = 误配
+
+
+# ---------------------------------------------------------------- 官方现名
+
+
+def _view(
+    number: str, official: list[tuple[str, str | None]], others: tuple[str, ...] = (), web: tuple[str, ...] = ()
+) -> FilmOfficialView:
+    return FilmOfficialView(number, tuple(official), frozenset(others), frozenset(web))
+
+
+def test_official_name_from_position_with_corroboration_or_two_films() -> None:
+    one = [_view("SGA-126", [("楠乃木ゆいか", None)], web=("楠乃木ゆいか",))]
+    got = decide_official_name("ゆいか", [], one)
+    assert got is not None and got.name == "楠乃木ゆいか" and got.basis == "official_cast_corroborated"
+    lone = [_view("SGA-126", [("楠乃木ゆいか", None)])]
+    assert decide_official_name("ゆいか", [], lone) is None  # 一部片、没有独立来源: 不改
+    two = [_view("A-1", [("鈴木ありす", "555")]), _view("A-2", [("鈴木ありす", "555")])]
+    assert decide_official_name("Alice", [], two) is not None
+    assert decide_official_name("Alice", [], lone[:0] + two[:1], known_ids=("555",)) is not None  # 已知女优编号
+    assert decide_official_name("Alice", [], two[:1]) is None
+
+
+def test_official_name_ignores_when_already_official_or_ambiguous() -> None:
+    assert decide_official_name("Tiny Lu", [], [_view("W-1", [("Tiny Lu", "7")])]) is None
+    assert decide_official_name("Tiny", ["Tiny Lu"], [_view("W-1", [("Tiny Lu", "7")])]) is None  # 官方名已是别名
+    many = [_view("X-1", [("甲", None), ("乙", None)])]
+    assert decide_official_name("丙", [], many) is None  # 剩两个: 不知道是哪个
+    other_actor = [_view("X-1", [("甲", None), ("乙", None)], others=("乙",), web=("甲",))]
+    assert decide_official_name("丙", [], other_actor) is not None
+
+
+def test_simplified_spelling_variant_is_fixed_with_one_film() -> None:
+    """叶月可恋 (JavLibrary 简体页转出来的) -> 葉月可恋: 比对键相同的写法, 官方名单一部片即改."""
+    got = decide_official_name("叶月可恋", [], [_view("NHDTA-491", [("葉月可恋", None)])])
+    assert got is not None and got.name == "葉月可恋" and got.basis == "spelling_variant"
+
+
+# ---------------------------------------------------------------- 占位日期交叉检验
+
+
+def _entry(site: str, value: str, kind: str = KIND_MONTH_DAY) -> PlaceholderEntry:
+    return PlaceholderEntry(site, kind, value, 30, 500, 1.0)
+
+
+def test_cross_check_drops_genuine_dates_and_keeps_placeholders() -> None:
+    entries = [_entry("minnano", "07-07"), _entry("minnano", "11-30")]
+    per: dict[int, dict[str, str]] = {}
+    for i in range(6):  # 07-07: 别的独立来源给同一天 -> 真生日
+        per[i] = {"minnano": f"199{i}-07-07", "javdb": f"199{i}-07-07"}
+    for i in range(6, 12):  # 11-30: 别的来源同年份、月日不同 -> 占位
+        per[i] = {"minnano": f"199{i - 6}-11-30", "javdb": f"199{i - 6}-04-02"}
+    kept, stats = cross_check_placeholders(entries, per)
+    assert [(e.site, e.value) for e in kept] == [("minnano", "11-30")]
+    assert {s.label: s.verdict for s in stats} == {"minnano:07-07": "genuine", "minnano:11-30": "placeholder"}
+
+
+def test_cross_check_parameters_and_unverified_are_kept() -> None:
+    entries = [_entry("minnano", "11-30")]
+    per = {i: {"minnano": f"199{i}-11-30", "javdb": f"199{i}-04-02" if i < 3 else f"199{i}-11-30"} for i in range(6)}
+    # 3 冲突 / 3 一致: 比例 0.5
+    assert cross_check_placeholders(entries, per, CrossCheckConfig(min_conflict_ratio=0.6))[0] == []
+    assert cross_check_placeholders(entries, per, CrossCheckConfig(min_conflict_ratio=0.4))[0] == entries
+    # 可比的演员不足 min_pairs: 没法核对, 保留
+    assert cross_check_placeholders(entries, per, CrossCheckConfig(min_pairs=10))[1][0].verdict == "unverified"
+    assert cross_check_placeholders(entries, per, CrossCheckConfig(min_pairs=10))[0] == entries
+
+
+def test_cross_check_ignores_copying_group_and_other_years() -> None:
+    entries = [_entry("minnano", "11-30")]
+    per = {
+        i: {"minnano": f"199{i}-11-30", "avwiki_perfect": f"199{i}-04-02", "javdb": f"198{i}-04-02"} for i in range(6)
+    }
+    group = {"avwiki_perfect": "minnano"}.get
+    kept, stats = cross_check_placeholders(entries, per, group_of=lambda s: group(s, s))
+    assert stats[0].pairs == 0 and kept == entries  # 抄录组不算独立来源, 年份不同不可比
+
+
+def test_cross_check_day_kind_compares_year_month() -> None:
+    entries = [_entry("minnano", "30", KIND_DAY)]
+    per = {i: {"minnano": f"199{i}-06-30", "javdb": f"199{i}-06-12"} for i in range(5)}
+    assert cross_check_placeholders(entries, per)[0] == entries

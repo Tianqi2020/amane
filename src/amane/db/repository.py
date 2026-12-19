@@ -53,6 +53,7 @@ class Repository(
     repos.ForumRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
     repos.BirthdayPlaceholdersRepoMixin,  # (fork)
+    repos.ActorIdentityEvidenceRepoMixin,  # (fork)
     repos.PinnedUrlsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
     repos.CastRosterRepoMixin,  # (fork)

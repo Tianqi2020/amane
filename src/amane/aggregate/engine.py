@@ -148,6 +148,7 @@ from .identity import (
 )
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
+from .official_cast import reconcile_official_cast
 from .on_demand_gate import (  # (fork) 按需站请求闸门
     FILLED_BY_EARLIER,
     TRIGGER_UNFILLABLE,
@@ -378,6 +379,7 @@ async def aggregate(
     costar_supplement: bool = True,
     costar_record: bool = True,
     suppressed_costars: Collection[str] = (),
+    official_cast_min_groups: int = 0,
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
     witness: FileWitness | None = None,
@@ -412,6 +414,7 @@ async def aggregate(
         costar_supplement=costar_supplement,
         costar_record=costar_record,
         suppressed_costars=suppressed_costars,
+        official_cast_min_groups=official_cast_min_groups,
         approved_costars=approved_costars,
         check_costar_identity=check_costar_identity,
         witness=witness,
@@ -787,6 +790,8 @@ class ExecutionState:
     costar_record: bool = True
     """前两段只有单个站点组列了的共演是否记成待审 (``state.costars``). 与 ``costar_supplement`` 分开: 设置关闭时也记 (不请求兜底站),
     只有演员字段被用户锁定时才不记, 不让多出来的人无声消失 (Q178)."""
+    official_cast_min_groups: int = 0
+    """官方出演者栏对影片演员名单的核对 (``official_cast.reconcile_official_cast``): 库里有、官方没有的演员至少被几个非官方独立来源组列出才保留; 0 = 不核对 (设置 ``identity_official_extra_min_groups``)."""
     suppressed_costars: tuple[str, ...] = ()
     """用户撤回过的补入共演 (名字): 不再补, 也不再进待审."""
     approved_costars: tuple[str, ...] = ()
@@ -838,6 +843,7 @@ async def execute_graph(
     costar_supplement: bool = True,
     costar_record: bool = True,
     suppressed_costars: Collection[str] = (),
+    official_cast_min_groups: int = 0,
     approved_costars: Collection[str] = (),
     check_costar_identity: CheckCostarIdentity | None = None,
     witness: FileWitness | None = None,
@@ -855,6 +861,7 @@ async def execute_graph(
         maker_lexicon=maker_lexicon,
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
+        official_cast_min_groups=official_cast_min_groups,
         approved_costars=tuple(approved_costars),
         witness=witness,
         edition_facts=EditionFacts(
@@ -1838,6 +1845,29 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.actor_merge_warnings = []
         return
     merged = merge_actor_lists(screen.sources, state.actor_identity)
+    if state.official_cast_min_groups > 0:
+        # 官方出演者栏 (DMM 等) 对名单: 官方有而名单漏的补上; 名单有而官方没有的, 非官方独立来源组不够就去掉 (官方页没有出演者栏的照旧)
+        official = reconcile_official_cast(
+            merged.actors,
+            screen.sources,
+            same=_Matcher(state.actor_identity).same,
+            min_groups=state.official_cast_min_groups,
+        )
+        if official.applied and (official.added or official.removed):
+            merged.actors = official.actors
+            for name, key in official.added.items():
+                merged.added_by[name] = [key]
+            for name in official.removed:
+                merged.added_by.pop(name, None)
+            merged.warnings.extend(
+                [
+                    *(f"official_cast_added:{n}" for n in official.added),
+                    *(f"official_cast_removed:{n}" for n in official.removed),
+                ]
+            )
+            if official.removed:
+                dropped = set(official.removed)
+                merged.primary_actors = [a for a in merged.primary_actors if a.name not in dropped]
     if state.suppressed_costars:
         # 用户撤回过的补入共演: 主选名单里的人不动, 合并补进来的这些人去掉 (按演员库同一人比对, 不只比名字).
         matcher = _Matcher(state.actor_identity)

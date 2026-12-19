@@ -3035,6 +3035,67 @@ class ActorScrapingConfig(SettingsModel):
             "同档按独立来源多数, 再同票按资料来源顺序取; 相差达到这么多厘米仍进待审"
         ),
     )
+    identity_min_foreign_films: int = Field(
+        default=1,
+        ge=1,
+        le=50,
+        description="资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」(不进审核)",
+    )
+    identity_single_source_min_fields: int = Field(
+        default=4,
+        ge=1,
+        le=12,
+        description="单一来源 (有作品证据、与别的来源不冲突) 被采用时, 页面资料至少要有几项 (生日 / 身高 / 三围 / 罩杯 / 出身 / 简介 / 头像 / 别名)",
+    )
+    identity_female_only_sites: list[str] = Field(
+        default_factory=lambda: ["javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league", "minnano"],
+        description="只收录女演员的资料站: 性别未知的演员, 这些站用作品对上了身份, 就据此判为女性并记下依据",
+    )
+    identity_ts_genres: list[str] = Field(
+        default_factory=lambda: ["ニューハーフ", "男の娘", "女装", "TS", "シーメール", "変性", "人妖", "伪娘", "变性"],
+        description="官方类型标签: 演员出演的影片带这些标签 (或演员有变性 / 伪娘标记) 时, 只凭 JavLibrary 演员栏不判为女性 (该栏只列女演员, 但 TS 也会列进去)",
+    )
+    identity_virtual_genres: list[str] = Field(
+        default_factory=lambda: ["AI生成", "AI作品", "AI", "生成AI", "AI美女", "AIグラビア"],
+        description="官方类型标签: 影片带这些标签即 AI 作品, 只出演这类作品的演员判为「虚拟」(不去资料站补真人资料)",
+    )
+    identity_virtual_makers: list[str] = Field(
+        default_factory=list, description="AI 作品专门的片商 / 厂牌名 (影片的片商与它相同即视为 AI 作品)"
+    )
+    identity_virtual_title_keywords: list[str] = Field(
+        default_factory=lambda: ["AI生成", "AIが", "AI美女", "AIグラビア", "生成AI"],
+        description="影片标题含这些关键词时视为 AI 作品",
+    )
+    identity_anonymous_patterns: list[str] = Field(
+        default_factory=lambda: [
+            r"^[A-Za-zＡ-Ｚａ-ｚ](?:[・.．･\s]?[A-Za-zＡ-Ｚａ-ｚ]){0,3}[・.．･]?\s*(?:さん|サン|ちゃん|君|くん)$"
+        ],
+        description="匿名占位名的正则 (如「N・Yさん」「Aさん」: 首字母加敬称): 命中的不是可识别的名字, 不刮资料、不参与合并",
+    )
+    identity_official_extra_min_groups: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="影片演员名单里, 官方来源 (DMM 等) 的出演者栏没有、而库里有的演员: 至少被这么多个非官方的独立来源组列出才保留",
+    )
+    birthday_placeholder_cross_check: bool = Field(
+        default=True,
+        description="占位日期的交叉检验: 候选占位日期 (如 07-07) 只有在「同一演员在别的来源给出同年份但不同月日」的比例够高时才判为占位, 真实生日会与别的来源一致",
+    )
+    birthday_placeholder_cross_min_pairs: int = Field(
+        default=3, ge=1, le=100000, description="交叉检验里, 候选占位日期至少要有这么多位演员同时有别的来源的生日可对照"
+    )
+    birthday_placeholder_cross_min_conflict_ratio: float = Field(
+        default=0.6, ge=0.0, le=1.0, description="可对照的演员里「同年份但月日不同」的比例至少达到多少才判为占位"
+    )
+    dmm_affiliate_api_id: str = Field(
+        default="",
+        description="(预留) DMM アフィリエイト API 的 api_id; 目前官方出演名单走免登录的 GraphQL, 申请到 api_id / affiliate_id 后再填 (ItemList / ActressSearch)",
+    )
+    dmm_affiliate_id: str = Field(
+        default="",
+        description="(预留) DMM アフィリエイト API 的 affiliate_id (形如 xxxx-990); 目前不使用, 留空",
+    )
     birthday_placeholder_detect: bool = Field(
         default=True,
         description=(

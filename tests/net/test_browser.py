@@ -1989,3 +1989,31 @@ async def test_successful_user_check_clears_the_pause_but_a_failed_one_does_not_
         pause_bypass.reset(token)
     assert not pool.paused("a")
     assert pool.pause_remaining("a") == 0.0
+
+
+@pytest.mark.asyncio
+async def test_solver_age_gate_page_is_refetched_directly_with_cookies():
+    """solver 的 request.get 不转发 cookie: 带年龄确认 cookie 的站第一次经 solver 拿到确认页时, 用刚记下的 clearance 带 cookie 直连重取 (minnano 的 age_verification)."""
+    age_page = "<html><body><div>年齢認証</div><p>あなたは18歳以上ですか?</p></body></html>"
+
+    def handler(payload: dict[str, Any]) -> object:
+        if payload["cmd"] == "sessions.create":
+            return (400, {"status": "error", "message": "unsupported"})
+        data = _clearance_ok(payload["url"])
+        data["solution"]["response"] = age_page  # type: ignore[index]
+        data["solution"]["cookies"] = [{"name": "cf_clearance", "value": "abc", "domain": ".minnano-av.com"}]  # type: ignore[index]
+        return data
+
+    web = _SolverWeb(handler)
+    fetcher = _FakeFetcher([(200, "<html>real page</html>")])
+    solver = _clearance_solver(web, fetcher)
+    page = await solver.get_page(
+        "https://www.minnano-av.com/search_result.php", scope="minnano", cookies={"age_verified": "1"}
+    )
+    assert page == ("<html>real page</html>", None)
+    assert fetcher.calls[0][2]["age_verified"] == "1"
+    # 没带 cookie 的请求不重取: 确认页照原样交回
+    web2 = _SolverWeb(handler)
+    fetcher2 = _FakeFetcher([])
+    plain = await _clearance_solver(web2, fetcher2).get_page("https://www.minnano-av.com/x", scope="minnano")
+    assert plain[0] == age_page and fetcher2.calls == []

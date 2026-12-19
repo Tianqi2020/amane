@@ -482,6 +482,42 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "actor_scraping.birthday_placeholder_min_count": (
         "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
     ),
+    "actor_scraping.identity_min_foreign_films": (
+        "tests/aggregate/test_actor_identity_rules.py::test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable",
+    ),
+    "actor_scraping.identity_single_source_min_fields": (
+        "tests/aggregate/test_actor_identity_rules.py::test_single_source_min_fields_setting",
+    ),
+    "actor_scraping.identity_female_only_sites": (
+        "tests/aggregate/test_actor_identity_rules.py::test_female_only_sites_setting_controls_female_evidence",
+    ),
+    "actor_scraping.identity_ts_genres": (
+        "tests/aggregate/test_actor_identity_rules.py::test_film_gender_hits_reads_official_javlibrary_and_ts_tags",
+    ),
+    "actor_scraping.identity_virtual_genres": (
+        "tests/aggregate/test_actor_identity_rules.py::test_virtual_work_by_genre_maker_and_title_keyword_are_configurable",
+    ),
+    "actor_scraping.identity_virtual_makers": (
+        "tests/aggregate/test_actor_identity_rules.py::test_virtual_work_by_genre_maker_and_title_keyword_are_configurable",
+    ),
+    "actor_scraping.identity_virtual_title_keywords": (
+        "tests/aggregate/test_actor_identity_rules.py::test_virtual_work_by_genre_maker_and_title_keyword_are_configurable",
+    ),
+    "actor_scraping.identity_anonymous_patterns": (
+        "tests/aggregate/test_actor_identity_rules.py::test_anonymous_patterns_setting",
+    ),
+    "actor_scraping.identity_official_extra_min_groups": (
+        "tests/aggregate/test_actor_identity_rules.py::test_extra_name_kept_only_with_enough_independent_non_official_sources",
+    ),
+    "actor_scraping.birthday_placeholder_cross_check": (
+        "tests/handlers/test_birthday_placeholder_cross_check.py::test_cross_check_switch_controls_which_candidates_are_stored",
+    ),
+    "actor_scraping.birthday_placeholder_cross_min_pairs": (
+        "tests/aggregate/test_actor_identity_rules.py::test_cross_check_parameters_and_unverified_are_kept",
+    ),
+    "actor_scraping.birthday_placeholder_cross_min_conflict_ratio": (
+        "tests/aggregate/test_actor_identity_rules.py::test_cross_check_parameters_and_unverified_are_kept",
+    ),
     # --- 演员刮削 ---
     "actor_scraping.auto_scrape": (
         "tests/handlers/test_scrape_chain.py::test_scrape_enqueues_actor_tasks_for_unscraped_actors",
@@ -756,6 +792,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "actor_scraping.dmm_affiliate_api_id": "(预留) DMM アフィリエイト API 的 api_id: 目前官方出演名单走免登录的 GraphQL, 没有读取它的代码分支; 以后接 ItemList / ActressSearch 时再补行为测试.",
+    "actor_scraping.dmm_affiliate_id": "(预留) DMM アフィリエイト API 的 affiliate_id: 同上, 目前没有读取它的代码分支.",
     "scraping.content_routes_seen": "内部记录 (界面隐藏): 用户见过的默认影片来源, 只决定新增默认站是否并入已落盘的 content_routes; 行为见 tests/config/test_new_default_merge.py.",
     "actor_scraping.profile_sites_seen": "内部记录 (界面隐藏): 用户见过的默认演员资料来源, 只决定新增默认站是否并入已落盘的 profile_sites; 行为见 tests/config/test_new_default_merge.py.",
     "facet_dedup.llm_auto_merge_kinds_seen": "内部记录 (界面隐藏): 用户见过的默认自动合并分类, 只决定新增默认分类是否并入已落盘的 llm_auto_merge_kinds; 行为见 tests/config/test_new_default_merge.py.",

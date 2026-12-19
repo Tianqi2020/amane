@@ -15,6 +15,7 @@ export const ACTOR_GENDERS = [
   "female",
   "male",
   "unknown",
+  "virtual",
 ] as const satisfies readonly ActorGender[];
 
 /** `/actors` 未带 gender 时的默认筛选; 从 URL 剥掉. 显式清空写入 `[]` 表示不限. */
