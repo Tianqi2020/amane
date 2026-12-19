@@ -223,3 +223,21 @@ async def test_identity_check_film_count_ignores_this_film_and_nfo_lists(repo: R
     assert (await repo.costar_identity_check(ids, "NEW-001", exclude_metadata_id=cur.id))["常客花子"][0] == "unknown"
     await repo.upsert_metadata(number="WEB-002", actors=["常客花子"], field_sources={"actors": "avbase"})
     assert (await repo.costar_identity_check(ids, "NEW-001", exclude_metadata_id=cur.id))["常客花子"][0] == "profiled"
+
+
+@pytest.mark.asyncio
+async def test_identity_check_established_needs_a_profile_and_five_web_films(repo: Repository) -> None:
+    """有资料的演员库实体、库里网上来源列出的出演 (不含本片) 至少 5 部 -> established (短名规则不适用); 没资料只有出演 -> 仍 profiled."""
+    cur = await repo.upsert_metadata(number="EST-000", actors=["ゆい"])
+    for i in range(1, 6):
+        await repo.upsert_metadata(number=f"EST-00{i}", actors=["ゆい"], field_sources={"actors": "javdb"})
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "ゆい"))).one()
+    assert actor.id and cur.id
+    ids = {"ゆい": {actor.id}}
+    assert (await repo.costar_identity_check(ids, "EST-000", exclude_metadata_id=cur.id))["ゆい"][0] == "profiled"
+    actor.height = 160
+    async with repo._session() as session:
+        session.add(actor)
+        await session.commit()
+    assert (await repo.costar_identity_check(ids, "EST-000", exclude_metadata_id=cur.id))["ゆい"][0] == "established"

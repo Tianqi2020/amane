@@ -87,13 +87,19 @@ def build_series_gate(
     ranked = sorted((len(g) for g in groups.values()), reverse=True)
     if ranked[0] == ranked[1]:
         gate.note = "tie"
-        gate.rejected.update({k: "官方没给系列, 各站说法不同且票数打平, 不取" for k, _ in voters})
+        # 打平: 所有候选 (含不参与票数的罗马字写法) 一起拒掉, 否则 engine 的罗马字退路会采用其中一个落败的写法
+        gate.rejected.update({k: "官方没给系列, 各站说法不同且票数打平, 不取" for k, _ in shaped})
         return gate
     winner = max(groups, key=lambda k: len(groups[k]))
     gate.note = "majority"
     gate.allowed = {k for k, v in voters if match_key(v) == winner}
+    # 罗马字写法不能与胜者逐字对上, 各站说法已不同时一并拒掉 (只放行写法与胜者对得上的)
     gate.rejected.update(
-        {k: "官方没给系列, 各站说法不同, 按独立站点组多数取" for k, v in voters if match_key(v) != winner}
+        {
+            k: "官方没给系列, 各站说法不同, 按独立站点组多数取"
+            for k, v in shaped
+            if is_romanized(v) or match_key(v) != winner
+        }
     )
     return gate
 

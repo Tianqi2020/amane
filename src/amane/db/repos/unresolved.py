@@ -5,6 +5,7 @@
 分类待审只有 1 个名字的 (系列名自检: 片名 / 番号当系列、过短系列名) 只是提示, 不挡落盘; 这类单名提示的处理动作 (清空 / 改名) 以后由界面补.
 """
 
+import contextlib
 import hashlib
 import json
 import re
@@ -14,12 +15,15 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from pydantic import ValidationError
 from sqlalchemy import bindparam, text
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_basis import KIND_MANUAL, VOTE_FIELDS, basis_key, encode_basis
+from ...aggregate.actor_identity import snapshot_fingerprint
+from ...crawlers.actor import ActorMetadata
 from ..models import (
     Actor,
     ActorFieldReview,
@@ -889,7 +893,14 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             if record is not None:
                 record.status = "accepted"
                 record.reason = "人工确认页面就是这个演员"
-                record.detail = {**record.detail, "adopted": True}
+                detail = {**record.detail, "adopted": True}
+                actor = await session.get(Actor, row.actor_id)
+                snapshot = (actor.raw or {}).get(site) if actor is not None else None
+                if isinstance(snapshot, dict):
+                    # 记下确认时的页面快照指纹: 之后页面内容变了, 这次确认失效 (见 handlers.actor_scrape)
+                    with contextlib.suppress(ValidationError):
+                        detail["adopted_fingerprint"] = snapshot_fingerprint(ActorMetadata.model_validate(snapshot))
+                record.detail = detail
                 record.assessed_at = now
                 session.add(record)
             if not row.fingerprint:

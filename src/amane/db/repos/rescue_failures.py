@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
+REVIVED_SOURCE = "revived"
+"""``RescueFailure.source``: 站点恢复时从固定失败复活的行."""
 FAILED_STATUSES = frozenset({"failed", "timeout"})
 """``RescueSiteReport.status`` 里算「站点没答复」的取值."""
 ANSWERED_STATUSES = frozenset({"accepted", "unused", "discarded", "not_found"})
@@ -110,6 +112,8 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                 ).first()
                 health = await session.get(RescueSiteHealth, item.site)
                 permanent = permanent_failure_reason(item.site, item.status, item.reason)  # (fork) 固定失败
+                # 站点恢复时复活过的固定失败行 (``source == "revived"``): 补抓后再失败直接回到固定失败, 不再计站点健康, 否则会反复进出故障
+                revived_before = row is not None and row.source == REVIVED_SOURCE
                 if failed:
                     stored_status = PERMANENT_STATUS if permanent is not None else item.status
                     if row is None:
@@ -145,7 +149,9 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                             task_id,
                             stamp,
                         )
-                        row.wanted, row.costar_only, row.source = list(item.wanted), item.costar_only, "scrape"
+                        row.wanted, row.costar_only = list(item.wanted), item.costar_only
+                        if not (revived_before and permanent is not None):
+                            row.source = "scrape"
                         session.add(row)
                     if permanent is not None:
                         # (fork) 固定失败: 这部片不再自动补抓; 但照样计站点健康 (连续失败数): 同一时段多部片同时出现、达到故障阈值就转成
@@ -158,6 +164,8 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                         )
                     if item.reason in NO_REQUEST_REASONS or (item.site, item.reason) in NO_REQUEST_SITE_REASONS:
                         continue
+                    if revived_before and permanent is not None:
+                        continue  # 复活后补抓又失败: 回到固定失败, 不计站点健康 (次数也不清零)
                     health = health or RescueSiteHealth(site=item.site)
                     health.consecutive_failures += 1
                     health.last_failure_at = stamp
@@ -185,10 +193,11 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                     session.add(row)
                 health = health or RescueSiteHealth(site=item.site)
                 if health.faulty_since is not None:
+                    streak_start = health.last_success_at  # 这一串连续失败从上次答复之后算起 (从没答复过 = 不设下限)
                     health.faulty_since = None
                     health.last_recovered_at = stamp
                     recovered.append(item.site)
-                    revived = await self._revive_permanent_rows(session, item.site)
+                    revived = await self._revive_permanent_rows(session, item.site, streak_start)
                     if revived:
                         logger.info("rescue permanent rows revived after site recovery", site=item.site, rows=revived)
                 health.consecutive_failures = 0
@@ -202,23 +211,25 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
         )
 
     @staticmethod
-    async def _revive_permanent_rows(session: AsyncSession, site: str) -> int:
-        """站点恢复 (故障后首次有答复): 这个站「请求失败类」的固定失败行 (如 hmv 年龄确认空壳页) 转回暂时失败, 次数清零, 随恢复补抓重试."""
+    async def _revive_permanent_rows(session: AsyncSession, site: str, streak_start: datetime | None) -> int:
+        """站点恢复 (故障后首次有答复): 这个站「请求失败类」的固定失败行 (如 hmv 年龄确认空壳页) 转回暂时失败, 次数清零, 随恢复补抓重试.
+
+        只复活这次故障期间失败的行 (``last_failed_at`` 晚于上次答复, 即连续失败这一串里的): 更早就固定下来的是单片自己的问题, 不是这次故障造成的.
+        复活的行记 ``source = "revived"``: 补抓后再失败直接回到固定失败、不计站点健康 (见 ``record_rescue_outcomes``)."""
         reasons = revive_reasons(site)
         if not reasons:
             return 0
-        rows = (
-            await session.exec(
-                select(RescueFailure).where(
-                    RescueFailure.site == site,
-                    RescueFailure.status == PERMANENT_STATUS,
-                    col(RescueFailure.resolved_at).is_(None),
-                    col(RescueFailure.reason).in_(reasons),
-                )
-            )
-        ).all()
+        stmt = select(RescueFailure).where(
+            RescueFailure.site == site,
+            RescueFailure.status == PERMANENT_STATUS,
+            col(RescueFailure.resolved_at).is_(None),
+            col(RescueFailure.reason).in_(reasons),
+        )
+        if streak_start is not None:
+            stmt = stmt.where(RescueFailure.last_failed_at > streak_start)
+        rows = (await session.exec(stmt)).all()
         for row in rows:
-            row.status, row.retries, row.last_retry_at = "failed", 0, None
+            row.status, row.retries, row.last_retry_at, row.source = "failed", 0, None, REVIVED_SOURCE
             session.add(row)
         return len(rows)
 

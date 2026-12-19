@@ -71,3 +71,19 @@ def test_legacy_nfo_title_and_tags_do_not_veto_a_series() -> None:
     chain = [FetchNode("javdb", None)]
     gate = _series_gate_for(chain, {"javdb": web, "local_nfo": nfo})
     assert gate.allowed == {"javdb"} and gate.rejected == {}
+
+
+def test_tie_rejects_romanized_candidates_too_and_majority_only_lets_matching_ones_through() -> None:
+    """打平时所有候选都拒 (罗马字写法不参与票数, 但也不能被 engine 的罗马字退路捡回来); 多数时罗马字写法一并拒掉."""
+    tied = build_series_gate(
+        [("javbus", "シリーズA"), ("avbase", "シリーズB"), ("javdatabase", "Series A")], titles=[], tags=[]
+    )
+    assert tied.allowed == set() and tied.note == "tie"
+    assert set(tied.rejected) == {"javbus", "avbase", "javdatabase"}
+    majority = build_series_gate(
+        [("javdatabase", "Series B"), ("javbus", "シリーズA"), ("avbase", "シリーズA"), ("javdb", "シリーズB")],
+        titles=[],
+        tags=[],
+    )
+    assert majority.allowed == {"javbus", "avbase"}
+    assert "javdatabase" in majority.rejected and "javdb" in majority.rejected

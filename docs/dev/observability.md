@@ -119,3 +119,13 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 - `same number consensus`: 同号多部片按独立站点组多数定片 (`winner`, `losers`, `groups`, `refetch` = 这次带线索重取的站, `needs_rescrape` = 选错片但这次只读缓存、没联网重取的站). 离线重算 / 离线采用 / 只补抓别的站时 `refetch` 恒为空, 站名进 `needs_rescrape`.
 - `same number consensus refetched`: 重取后换了结果的站 (`site`).
 - `recompute rescrape submitted`: `POST /api/recompute/rescrape` 把离线重算标了「需要定向重刮」的影片排成只重刮那些站的刮削 (`run_id`, `matched`, `submitted`, `skipped`); 联网只发生在这些排出来的任务里.
+
+## 整批审核修补的日志事件 (2026-12-19)
+
+- `series decided among unofficial sources` (INFO, 聚合): 官方没给系列、非官方各站说法不同时按独立站点组多数取 (`outcome` = `majority` / `tie`, `sources` = 参与判断的来源键); 打平时所有候选 (含罗马字写法) 都拒掉, 系列留空.
+- `series candidate rejected` (INFO): 系列闸拒掉的某个来源的值 (`source`, `value`, `reason`).
+- `facet dedup group held out of batch confirm` (INFO, 分类重名查重): 大模型判同的组带了原自动合并的护栏标记, 进待审但「建议批量确认」排除 (`kind`, `names`, `confidence`, `hold` = `pruned` / `variant` / `studio` / `id` / `declined`).
+- `rescue failure marked permanent` (INFO): 兜底站失败按固定失败记 (hmv 年龄确认空壳页 / 存档站查无此片) (`site`, `metadata_id`, `reason`); hmv 这类请求失败照样计站点健康, 连续失败到阈值转站点故障.
+- `rescue permanent rows revived after site recovery` (INFO): 站点恢复时把这次连续失败期间固定下来的请求失败类行转回暂时失败随补抓重试 (`site`, `rows`); 复活的行 (`rescue_failures.source = revived`) 补抓再失败直接回到固定失败, 不计站点健康.
+- `LLM model not found, not retrying` (WARNING, 翻译): 404 记成模型不存在; 新增 `endpoint` 字段 = `<api_type>/<主机类别>:<路径形状>` (主机类别 loopback / private / named / remote / unset, 路径形状 v1 / root / other), 不含主机名、端口、密钥.
+- `actor source adoption invalidated: page changed` (INFO, 演员刮削): 人工 / 批量「确认是同一人」时记下的页面快照指纹与这次取到的页面对不上, 确认失效, 该站回到按作品核对判定 (`site`).

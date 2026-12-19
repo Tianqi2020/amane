@@ -142,3 +142,39 @@ async def test_many_age_gate_failures_at_once_become_a_site_fault_and_are_revive
     assert recovered.recovered_sites == ("hmv",)
     assert {r.status for r in await repo.unresolved_rescue_failures("hmv")} == {"failed"}  # 修好后能补
     assert all(r.retries == 0 for r in await repo.unresolved_rescue_failures("hmv"))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_revival_only_covers_the_failing_streak_and_a_revived_row_that_fails_again_stays_permanent(
+    repo: Repository,
+) -> None:
+    """复活只涉及这次连续失败的行 (更早固定下来的不动); 复活行补抓后再失败回到固定失败, 不计站点健康 (不来回进出故障)."""
+    answered = RescueOutcome(site="hmv", status="accepted", reason=None, wanted=())
+    gate = RescueOutcome(site="hmv", status="failed", reason="age_verification", wanted=("plot",))
+    old = await repo.upsert_metadata(number="MUDR-300")
+    assert old.id is not None
+    await repo.record_rescue_outcomes(old.id, 1, [gate], fault_threshold=9, now=_T0)  # 单片自己的固定失败
+    ok = await repo.upsert_metadata(number="MUDR-301")
+    assert ok.id is not None
+    await repo.record_rescue_outcomes(ok.id, 2, [answered], fault_threshold=9, now=_T0 + timedelta(hours=1))
+    streak = []
+    for i in range(2):
+        movie = await repo.upsert_metadata(number=f"MUDR-31{i}")
+        assert movie.id is not None
+        streak.append(movie.id)
+        await repo.record_rescue_outcomes(
+            movie.id, 3, [gate], fault_threshold=2, now=_T0 + timedelta(hours=2, minutes=i)
+        )
+    heal = await repo.upsert_metadata(number="MUDR-320")
+    assert heal.id is not None
+    result = await repo.record_rescue_outcomes(heal.id, 4, [answered], fault_threshold=2, now=_T0 + timedelta(hours=5))
+    assert result.recovered_sites == ("hmv",)
+    by_id = {r.metadata_id: r for r in await repo.unresolved_rescue_failures("hmv")}
+    assert by_id[old.id].status == PERMANENT_STATUS  # 故障之前就固定了: 不复活
+    assert {by_id[i].status for i in streak} == {"failed"} and {by_id[i].source for i in streak} == {"revived"}
+
+    # 复活行补抓又失败: 回到固定失败, 站点健康不再增加
+    again = await repo.record_rescue_outcomes(streak[0], 5, [gate], fault_threshold=1, now=_T0 + timedelta(hours=6))
+    assert again.faulty_sites == ()
+    row = {r.metadata_id: r for r in await repo.unresolved_rescue_failures("hmv")}[streak[0]]
+    assert row.status == PERMANENT_STATUS and row.source == "revived"

@@ -426,3 +426,25 @@ async def test_noted_name_already_settled_after_cleaning_is_withdrawn(repo: Repo
     rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
     verdicts = {v.detail["name"]: v.outcome for v in await CostarRejudger(repo, HotSettings()).judge_rows(rows)}
     assert verdicts == {"甲ほか計5名": RejudgeOutcome.WITHDRAW, "丁ほか計5名": RejudgeOutcome.NEEDS_RESCRAPE}
+
+
+async def test_rejudge_ts_signals_ignore_legacy_nfo_and_split_person_from_film(repo: Repository) -> None:
+    """个人级信号不含「本片是变性题材」; 片级信号只看网上来源快照, 旧 NFO 的标签 / 标题 / 演员标记都不算."""
+    from types import SimpleNamespace
+
+    from amane.config import HotSettings
+    from amane.db.models import CostarRecord
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    judger = CostarRejudger(repo, HotSettings())
+    row = CostarRecord(
+        metadata_id=1, name="大沢真司", status="pending", reason="single_source", groups=["javdb"], written={}
+    )
+    from_nfo = SimpleNamespace(
+        raw={"local_nfo": {"tags": ["ニューハーフ"], "placeholder_values": {"actor_marks": ["大沢真司:TS"]}}}
+    )
+    assert judger._ts_film(from_nfo) is False
+    assert await judger._ts_signal(row, from_nfo) is False
+    web = SimpleNamespace(raw={"avbase": {"tags": ["ニューハーフ"], "title": "題"}})
+    assert judger._ts_film(web) is True
+    assert await judger._ts_signal(row, web) is False  # 题材不是个人级信号

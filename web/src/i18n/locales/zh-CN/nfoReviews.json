@@ -164,7 +164,9 @@
       "content_type": "条目类型",
       "none": "未标记"
     },
-    "looksDifferent": "两个文件内容明显不同 (实测时长差得很多、只有一份与网上片长吻合, 或两份 Amane 写的 NFO 商品编号 / 来源地址不同), 可能是同番号的两部片"
+    "looksDifferent": "两个文件内容明显不同 (实测时长差得很多、只有一份与网上片长吻合, 或两份 Amane 写的 NFO 商品编号 / 来源地址不同), 可能是同番号的两部片",
+    "basisWebRuntimes": "依据 (网上资料): 各商品的网上片长 {{value}} 分钟",
+    "basisProducts": "依据 (Amane NFO): 商品编号 / 来源地址不同的项 {{value}}"
   },
   "identity": {
     "empty": "没有待确认的视频身份",

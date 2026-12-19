@@ -31,6 +31,7 @@ from ...organize.duplicates import (
     compare_content,
     file_version,
     own_nfo_summary,
+    product_differences,
     web_runtimes_of,
     web_year_of,
 )
@@ -99,11 +100,12 @@ def _item(
         else None
         for m in (media, other)
     ]
+    refs = web_runtimes_of(raw)
     comparison = (
         compare_content(
             media.duration,
             other.duration,
-            web_runtimes=web_runtimes_of(raw),
+            web_runtimes=refs,
             left_nfo=nfos[0],
             right_nfo=nfos[1],
         )
@@ -123,6 +125,9 @@ def _item(
         other=_file_info(other, content_type, libraries, nfos[1]),
         differences=list(comparison.differences) if comparison else [],
         looks_different=comparison.looks_different if comparison else False,
+        web_runtimes=refs if comparison and comparison.looks_different else [],
+        product_differences=product_differences(nfos[0], nfos[1]) if nfos[0] and nfos[1] else [],
+        web_year=web_year_of(raw, media.duration, other.duration) if media is not None and other is not None else None,
         created_at=review.created_at,
         updated_at=review.updated_at,
     )
@@ -187,13 +192,15 @@ async def _source_changed(
     return await _conflict(detail, repo, resolved or review, media, other)
 
 
-async def _split_year(repo: RepoDep, media: MediaFile, year: int | None) -> int | None:
+async def _split_year(repo: RepoDep, media: MediaFile, other: MediaFile | None, year: int | None) -> int | None:
     """分别录入用的年份: 请求给的 ``year`` 优先, 其次按库里网上刮到的资料 (条目里各站快照里片长与被拦文件吻合的商品的发行年, 见
-    ``web_year_of``); 被拦文件旁 Amane 写的 NFO 的年份多半就是按同一个条目写的, 不当独立证据, 旧 NFO 更不读. 都没有返回 None, 不猜."""
+    ``web_year_of``); 只取「被拦文件吻合、已在库那份不吻合」的商品年份 (条目记的是已在库那份所属的片, 两份都吻合时返回它的年份会选回原片); 被拦文件旁 Amane 写的 NFO 的年份多半就是按同一个条目写的, 不当独立证据, 旧 NFO 更不读. 都没有返回 None, 不猜."""
     if year is not None:
         return year
     metadata = await repo.get_metadata(media.metadata_id) if media.metadata_id is not None else None
-    return web_year_of(metadata.raw if metadata is not None else None, media.duration)
+    return web_year_of(
+        metadata.raw if metadata is not None else None, media.duration, other.duration if other is not None else None
+    )
 
 
 @dataclass
@@ -406,7 +413,7 @@ async def _resolve_locked(
             approved = [d.id for d in duplicates if d.id is not None]
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
         case DuplicateAction.DIFFERENT_FILMS:
-            year = await _split_year(repo, media, req_year)
+            year = await _split_year(repo, media, other, req_year)
             if year is None:
                 return await _conflict(_NEED_YEAR, repo, review, media, other)
             # 先定审核结论, 再建兄弟条目、改绑定、排任务: 任务只在结论定下之后才存在 (worker 可能立刻认领).

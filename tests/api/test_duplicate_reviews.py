@@ -449,6 +449,33 @@ async def test_split_year_comes_from_web_data_not_the_nfo_beside_the_file(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_split_year_is_not_taken_from_the_product_the_library_file_matches(
+    client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
+) -> None:
+    """被拦文件与已在库文件都对上同一个商品: 不返回它的年份 (会选回原片), 409 让用户补年份; 被拦文件独有吻合的商品才给年份."""
+    seed = await _seed(repo, tmp_path)
+    await repo.update_media_file(seed.new_id, duration=7200.0)
+    await repo.update_media_file(seed.old_id, duration=7260.0)
+    await repo.upsert_metadata(
+        NUMBER, raw={"dmm": {"runtime": 120, "release": "2009-05-01", "title": "a"}}, merge_raw=False
+    )
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 409
+    await repo.update_media_file(seed.old_id, duration=5400.0)  # 已在库那份是另一个商品的片长
+    await repo.upsert_metadata(
+        NUMBER,
+        raw={
+            "dmm": {"runtime": 90, "release": "2005-01-01", "title": "a"},
+            "mgstage": {"runtime": 120, "release": "2009-05-01", "title": "a", "_identity": {"state": "demoted"}},
+        },
+        merge_raw=False,
+    )
+    resp = await client.post(seed.url, json={"action": "different_films"})
+    assert resp.status_code == 200, resp.text
+    assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == ["", "2009"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_different_films_creates_sibling_and_rescrapes_both(
     client: AsyncClient, repo: Repository, tmp_path: Path, stop_worker: None
 ) -> None:

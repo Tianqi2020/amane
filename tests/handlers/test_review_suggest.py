@@ -184,3 +184,30 @@ async def test_adopting_a_foreign_site_is_refused(repo: Repository) -> None:
     assert review.id is not None
     with pytest.raises(ValueError, match="零重合"):
         await repo.adopt_actor_source(review.id)
+
+
+@pytest.mark.asyncio
+async def test_adoption_records_the_page_fingerprint_and_lapses_when_the_page_changes(repo: Repository) -> None:
+    """「确认是同一人」只认确认时看到的那份页面: 记下页面快照指纹, 之后页面内容变了确认失效 (回到按作品核对判定); 取得时间不同不算变."""
+    from amane.crawlers.actor import ActorMetadata
+    from amane.handlers.actor_scrape import _adoption_still_valid
+
+    actor_id = await _unverified_source(repo, "丁")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"minnano": {"name": "丁", "height": 160, "fetched_at": "2026-01-01T00:00:00+00:00"}}
+    await repo.save_actor(actor)
+    await repo.replace_actor_identity_records(
+        actor_id, [ActorIdentityDraft("minnano", "none", "held", 0, 0, "未采用", {}, None)]
+    )
+    [review] = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.id is not None
+    await repo.adopt_actor_source(review.id)
+    [record] = await repo.list_actor_identity_records(actor_id)
+    assert record.detail.get("adopted") is True and record.detail.get("adopted_fingerprint")
+
+    same_page = ActorMetadata(name="丁", height=160, fetched_at="2026-02-01T00:00:00+00:00")
+    assert _adoption_still_valid(record.detail, same_page, "minnano")
+    assert not _adoption_still_valid(record.detail, ActorMetadata(name="丁", height=170), "minnano")
+    assert _adoption_still_valid(record.detail, None, "minnano")  # 这次没取到这个站: 照旧认
+    assert _adoption_still_valid({"adopted": True}, ActorMetadata(name="丁"), "minnano")  # 没记指纹的旧记录照旧认

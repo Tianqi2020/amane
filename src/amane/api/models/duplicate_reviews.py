@@ -46,6 +46,12 @@ class DuplicateReviewItem(BaseModel):
     """两个文件内容上不符的项 (只看实测时长); 任一侧文件行已不在库里时为空."""
     looks_different: bool
     """内容明显不同, 可能是同番号的两部片."""
+    web_runtimes: list[int]
+    """判「内容不同」时参照的网上片长 (分钟, 只有网上资料; 同作品不同商品的片长也在内); 没判内容不同时为空."""
+    product_differences: list[str]
+    """两份 Amane 写的 NFO 里商品编号不同的元素名 (或 ``website``: 来源地址同站不同页)."""
+    web_year: int | None
+    """按网上资料推断的「分别录入」年份 (被拦文件吻合、已在库那份不吻合的商品的发行年); 推断不出为空."""
     created_at: datetime
     updated_at: datetime
 

@@ -164,7 +164,9 @@
       "content_type": "Item type",
       "none": "untagged"
     },
-    "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number"
+    "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number",
+    "basisWebRuntimes": "Basis (web data): web runtimes {{value}} min",
+    "basisProducts": "Basis (Amane NFOs): differing product ids / source URL: {{value}}"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",
