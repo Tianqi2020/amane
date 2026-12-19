@@ -385,7 +385,10 @@
       "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
-      "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm"
+      "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
+      "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
+      "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
+      "short_name": "Very short name (common among amateurs), one source only: please confirm"
     },
     "actions": {
       "adopt": "Adopt",

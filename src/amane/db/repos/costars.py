@@ -6,6 +6,7 @@ from sqlmodel import col, delete, func, select
 
 from ...aggregate.actor_merge import costar_pieces
 from ...crawlers.parsing import fold_number
+from ...enums import SiteName
 from ...utils.name_key import match_key
 from ...version import get_version
 from ..models import (
@@ -21,6 +22,9 @@ from ..models import (
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+
+NFO_SOURCE = str(SiteName.LOCAL_NFO)
+"""``field_sources`` 里旧 NFO 的来源名."""
 
 APPROVED = "approved"
 """``ADOPTED`` 行的 ``reason``: 用户在待审里采纳的 (之后重刮必补, 不随整组替换删掉); 机器按规则补入的 ``reason`` 为空."""
@@ -329,14 +333,15 @@ class CostarsRepoMixin(RepositoryMixinBase):
             return True
 
     async def costar_identity_check(
-        self, ids_by_name: Mapping[str, Collection[int]], number: str
+        self, ids_by_name: Mapping[str, Collection[int]], number: str, *, exclude_metadata_id: int | None = None
     ) -> dict[str, tuple[str, frozenset[str]]]:
         """候选共演在演员库里的身份核对结果 (Q108 的 ``actor_identity_records`` 与演员页作品列表), 每个名字一项 (结果, 判 accepted 且作品列表里有本片的站):
 
         - ``confirmed``: 命中的演员有 ``accepted`` 的站点结果, 且那个站的作品列表里有这个番号;
         - ``suspect``: 命中的演员有判定记录, 却没有一条是 ``accepted`` (都是 suspect / foreign / held 等);
         - ``profiled`` (fork): 命中且只命中一个演员实体, 他不是占位 (有资料项 / 头像 / 通过核对的站点结果 / 在库里至少 ``PROFILED_MIN_FILMS`` 部影片里出演), 也没有 suspect;
-          单一来源列了他又没有冲突时可以补进名单 (``rescue.judge_costar``, 用户 12-18 #9);
+          单一来源列了他又没有冲突时可以补进名单 (``rescue.judge_costar``, 用户 12-18 #9). 「在库里出演」只数别的影片 (``exclude_metadata_id`` 是
+          当前这部, 本片的名单正是被判断的对象) 且名单来自网上来源的 (旧 NFO 并进来的名单不是证据, 用户 12-15 / 12-19);
         - ``unknown``: 演员库里没有这个人 / 只有名字没有资料 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
         实体 id 由调用方给 (聚合已按名字查过一次, 这里不再查); 同名多人没有 id, 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
         """
@@ -357,14 +362,18 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     raws[actor.id] = actor.raw or {}
                     if actor_has_profile(actor):
                         profiled.add(actor.id)
-                counts = (
-                    await session.exec(
-                        select(col(MetadataActor.actor_id), func.count())
-                        .where(col(MetadataActor.actor_id).in_(batch))
-                        .group_by(col(MetadataActor.actor_id))
-                    )
-                ).all()
-                profiled.update(i for i, n in counts if n >= PROFILED_MIN_FILMS)
+                films = select(col(MetadataActor.actor_id), col(Metadata.field_sources)).join(
+                    Metadata, col(Metadata.id) == col(MetadataActor.metadata_id)
+                )
+                films = films.where(col(MetadataActor.actor_id).in_(batch))
+                if exclude_metadata_id is not None:
+                    films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)
+                counts: dict[int, int] = {}
+                for actor_id, sources in (await session.exec(films)).all():
+                    if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
+                        continue  # 名单是旧 NFO 并进来的: 不算网上来源列出的作品
+                    counts[actor_id] = counts.get(actor_id, 0) + 1
+                profiled.update(i for i, n in counts.items() if n >= PROFILED_MIN_FILMS)
         out: dict[str, tuple[str, frozenset[str]]] = {}
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]

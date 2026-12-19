@@ -61,6 +61,35 @@ class TestPureFunctions:
         amb = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",), ambiguous=True)
         assert judge_costar(amb, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
 
+    def test_javlibrary_alone_is_reference_only_and_ts_signal_blocks_auto_adoption(self) -> None:
+        """用户 12-18: JavLibrary 演员栏只作参考、可能有 TS. 只有它一个站点组 -> 待审; 别的站也列出才补; 带 TS 信号一律不自动补 (采纳过的除外)."""
+        jl = ExtraCostar(FilmActor(name=C), {"javlibrary": C}, ("javlibrary",))
+        assert judge_costar(jl, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+        both = ExtraCostar(FilmActor(name=C), {"javlibrary": C, "javdb": C}, ("javlibrary", "javdb"))
+        assert judge_costar(both, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, None)
+        other = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",))
+        assert judge_costar(other, CostarIdentity.PROFILED, ts_signal=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        assert judge_costar(both, CostarIdentity.PROFILED, ts_signal=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        assert judge_costar(other, CostarIdentity.PROFILED, approved=True, ts_signal=True) == (
+            CostarStatus.ADOPTED,
+            CostarReason.APPROVED,
+        )
+
+    def test_short_names_listed_by_one_site_go_to_review(self) -> None:
+        """素人常用短名 (只有假名且不超过 3 字 / 汉字单名 / 拉丁单词) 命中一个职业演员实体也不直接补; 带空格的完整姓名照补."""
+        for short in ("ゆい", "あやか", "サキ", "葵", "美咲", "Yui"):
+            one = ExtraCostar(FilmActor(name=short), {"javdb": short}, ("javdb",))
+            assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.PENDING, CostarReason.SHORT_NAME), short
+        for full in ("ゆいかおり", "三上悠亜", "Mikami Yua", "三上 悠亜", "女優丙"):
+            one = ExtraCostar(FilmActor(name=full), {"javdb": full}, ("javdb",))
+            assert judge_costar(one, CostarIdentity.PROFILED) == (CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED), full
+
     def test_dmm_and_r18dev_are_one_group_and_languages_of_a_site_are_one(self) -> None:
         sources = [("dmm", _f(A, C)), ("r18dev", _f(A, C)), ("javdb:ja", _f(A)), ("javdb:zh", _f(A, D))]
         found = {e.actor.name: e for e in find_extra_costars(_f(A), sources)}

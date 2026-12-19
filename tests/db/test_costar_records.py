@@ -207,3 +207,19 @@ async def test_source_gone_row_can_be_revoked_and_unrevoked(repo: Repository) ->
     assert [(r.status, r.reason) for r in await repo.list_costar_records(meta.id)] == [
         (CostarStatus.PENDING, "single_source")
     ]
+
+
+@pytest.mark.asyncio
+async def test_identity_check_film_count_ignores_this_film_and_nfo_lists(repo: Repository) -> None:
+    """「库里出演 >=2 部」不数本片, 也不数名单是旧 NFO 并进来的影片 (只数网上来源列出的作品)."""
+    cur = await repo.upsert_metadata(number="NEW-001", actors=["常客花子"])
+    await repo.upsert_metadata(number="WEB-001", actors=["常客花子"], field_sources={"actors": "javdb"})
+    await repo.upsert_metadata(number="OLD-001", actors=["常客花子"], field_sources={"actors": "local_nfo"})
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "常客花子"))).one()
+    assert actor.id and cur.id
+    ids = {"常客花子": {actor.id}}
+    # 含本片也含旧 NFO: 3 部; 排除本片、旧 NFO 并进来的不算 -> 只剩 1 部网上来源的, 不够
+    assert (await repo.costar_identity_check(ids, "NEW-001", exclude_metadata_id=cur.id))["常客花子"][0] == "unknown"
+    await repo.upsert_metadata(number="WEB-002", actors=["常客花子"], field_sources={"actors": "avbase"})
+    assert (await repo.costar_identity_check(ids, "NEW-001", exclude_metadata_id=cur.id))["常客花子"][0] == "profiled"

@@ -263,6 +263,9 @@ class CostarEntry(BaseModel):
             "duplicate_suspect",
             "previously_listed",
             "male_protected",
+            "reference_only",
+            "ts_signal",
+            "short_name",
             "approved",
         ]
         | None

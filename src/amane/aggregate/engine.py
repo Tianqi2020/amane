@@ -3905,7 +3905,9 @@ async def _supplement_costars(
             else CostarIdentity.UNKNOWN
         )
         confirmed_by = {site for verdict, sites in results if verdict == CostarIdentity.CONFIRMED for site in sites}
-        status, reason = judge_costar(extra, identity, approved=approved, confirmed_by=confirmed_by)
+        status, reason = judge_costar(
+            extra, identity, approved=approved, confirmed_by=confirmed_by, ts_signal=_costar_protected(state, extra)
+        )
         state.costars.append(costar_entry(extra, status, reason))
         if status is CostarStatus.ADOPTED:
             adopted.append((extra.actor, extra.sources))
