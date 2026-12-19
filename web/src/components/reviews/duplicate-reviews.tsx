@@ -323,7 +323,9 @@ export function DuplicateReviews() {
                   )}
                   {item.product_differences.length > 0 && (
                     <Text size="xs" mt={4}>
-                      {t("duplicates.basisProducts", { value: item.product_differences.join(", ") })}
+                      {t("duplicates.basisProducts", {
+                        value: item.product_differences.join(", "),
+                      })}
                     </Text>
                   )}
                 </Alert>
