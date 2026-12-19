@@ -994,6 +994,7 @@ def resolve_site_results(
     height_gap: int = DEFAULT_HEIGHT_GAP_CM,
     rules: IdentityRules | None = None,
     external_female: tuple[str, str] | None = None,
+    adopted_sites: Collection[str] = (),
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -1005,6 +1006,8 @@ def resolve_site_results(
     ``external_female`` 是性别未知的演员已有的女性证据 ``(依据, 说明)`` (DMM 女优编号 / 官方出演者栏 / 作品核对通过的女演员专门站, 见
     ``actor_identity_rules.infer_gender``): 有它时放行的站不再因性别未知整条不用 (打破「没性别 -> 不采用 -> 没性别」的循环), 按已知女性的口径核对.
     ``rules`` 是可配置的规则 (``IdentityRules``).
+    ``adopted_sites`` (fork) 是人工 / 建议批量确认过「页面就是这个演员」的站: 页面作品表没有零重合 (``FOREIGN``) 时, 按作品核对通过
+    (``CONFIRMED``, 依据记「人工确认」) 处理, 之后每次刮削不再把它重判成未采用.
     ``blind_sites`` 是演员性别未知时被放行查询的站 (没有性别证据): 它们没有作品佐证 (``NONE``) 就整条不用 (``UNCHECKED``),
     作品核对通过的站同时给出 ``female_evidence``.
     ``library`` 是库里已有的、经多源核对或人工审定的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身);
@@ -1020,6 +1023,16 @@ def resolve_site_results(
     for site, meta in present.items():
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         res.assessments[site] = assess_film_overlap(meta, site_refs, rules)
+        assessed = res.assessments[site]
+        if site in adopted_sites and assessed.evidence is Evidence.NONE:
+            res.assessments[site] = Assessment(
+                Evidence.CONFIRMED,
+                assessed.common,
+                assessed.listed,
+                "人工确认页面就是这个演员",
+                window=assessed.window,
+                detail={**assessed.detail, "adopted": True},
+            )
     _release_by_cross_site_numbers(present, res.assessments)
     evidence = {site: a.evidence for site, a in res.assessments.items()}
     for site, a in res.assessments.items():

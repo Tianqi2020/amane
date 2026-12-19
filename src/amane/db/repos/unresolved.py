@@ -25,6 +25,7 @@ from ..models import (
     ActorFieldReview,
     ActorFieldReviewKind,
     ActorFieldReviewStatus,
+    ActorIdentityRecord,
     CostarRecord,
     CostarStatus,
     Director,
@@ -855,6 +856,51 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 )
                 actor.field_sources = sources
                 session.add(actor)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def adopt_actor_source(self, review_id: int) -> ActorFieldReview | None:
+        """(fork) 人工 / 建议批量确认「这个站点页面就是这个演员」(演员资料来源待审的「是同一人」): 与 ``resolve_actor_field_review`` 对称的另一个方向.
+
+        待审行结案 (``resolution='adopted'``); 这个站的身份判定记 ``accepted`` 并带 ``detail['adopted']`` 标记 (之后每次演员刮削按它认, 不会被
+        重判成未采用, 见 ``resolve_site_results`` 的 ``adopted_sites``), 页面作品表对库里影片零重合 (``foreign``) 的判定不能靠它翻过来.
+        不是来源待审 (``source:`` 开头) 抛 ``ValueError``; 不存在返回 ``None``; 已处理抛 ``ActorFieldAlreadyResolved``. 之后要排一次演员刮削 (按缓存) 才会并进字段."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(ActorFieldReview, review_id)
+            if row is None:
+                return None
+            if row.status is not ActorFieldReviewStatus.PENDING:
+                raise ActorFieldAlreadyResolved(review_id)
+            if not row.field.startswith("source:"):
+                raise ValueError("只有演员资料来源待审可以确认是同一人")
+            site = row.field.partition(":")[2]
+            record = (
+                await session.exec(
+                    select(ActorIdentityRecord).where(
+                        col(ActorIdentityRecord.actor_id) == row.actor_id, col(ActorIdentityRecord.site) == site
+                    )
+                )
+            ).first()
+            if record is not None and record.status == "foreign":
+                raise ValueError("这个站的页面作品与库里影片零重合, 不能确认是同一人")
+            now = _utcnow()
+            if record is not None:
+                record.status = "accepted"
+                record.reason = "人工确认页面就是这个演员"
+                record.detail = {**record.detail, "adopted": True}
+                record.assessed_at = now
+                session.add(record)
+            if not row.fingerprint:
+                row.fingerprint = draft_fingerprint(
+                    ActorFieldReviewDraft(row.field, row.kind, row.candidates, row.kept_value, row.reason)
+                )
+            row.status = ActorFieldReviewStatus.RESOLVED
+            row.resolution = "adopted"
+            row.resolved_at = now
+            row.updated_at = now
+            session.add(row)
             await session.commit()
             await session.refresh(row)
             return row

@@ -15,6 +15,7 @@ from ..models.review_suggestions import (
     ReviewSuggestionBatchList,
     ReviewSuggestionItem,
 )
+from .facet_dedup_reviews import batch_threshold
 
 router = APIRouter(prefix="/review-suggestions", tags=["review-suggestions"])
 
@@ -23,7 +24,7 @@ LIST_LIMIT = 200
 
 
 def _service(repo: RepoDep, config: ConfigDep, asker: SuggestAsker | None) -> ReviewSuggestService:
-    return ReviewSuggestService(repo, asker, config.hot.facet_dedup.batch_confirm_threshold)
+    return ReviewSuggestService(repo, asker, batch_threshold(config))
 
 
 @router.post("/{kind}/suggest")
@@ -47,11 +48,11 @@ async def ask_review_suggestions(
 async def list_batch_suggestions(
     kind: ReviewSuggestionKind, repo: RepoDep, config: ConfigDep
 ) -> ReviewSuggestionBatchList:
-    """建议批量确认: 大模型对待审行给过结论、把握度达到门槛 (``facet_dedup.batch_confirm_threshold``) 的清单."""
+    """建议批量确认: 大模型对待审行给过结论、把握度达到门槛 (``min(batch_confirm_threshold, min_confidence)``, 与分类重名同一个) 的清单."""
     service = _service(repo, config, None)
     items = list(await service.suggested(kind))
     return ReviewSuggestionBatchList(
-        threshold=config.hot.facet_dedup.batch_confirm_threshold,
+        threshold=batch_threshold(config),
         total=sum(1 for i in items if i.applies),
         items=[
             ReviewSuggestionItem(
@@ -72,7 +73,7 @@ async def batch_confirm_suggestions(
     kind: ReviewSuggestionKind, req: ReviewSuggestionBatchConfirmRequest, repo: RepoDep, config: ConfigDep
 ) -> ReviewSuggestionBatchConfirmResponse:
     """把清单里的建议按各审核页自己的决定一次执行: 共演 ``adopt`` = 采纳、``reject`` = 撤回 (与逐条同一路径, 不改名单, 重刮才生效);
-    演员来源 ``other`` = 确认保留库里现值. 每条的依据 (理由、把握度) 记在日志与建议行里; 某条失败不影响别的."""
+    演员来源 ``other`` = 确认保留库里现值、``same`` = 确认页面就是这个演员 (与逐条确认同一条路径, 并排一次按缓存的演员刮削). 每条的依据 (理由、把握度) 记在日志与建议行里; 某条失败不影响别的."""
     if req.ids is not None and not req.ids:
         raise HTTPException(status_code=422, detail="ids 不能为空列表 (不给 ids 才是整批)")
     result = await _service(repo, config, None).confirm(kind, req.ids)

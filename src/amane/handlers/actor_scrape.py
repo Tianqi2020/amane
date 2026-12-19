@@ -640,10 +640,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # 先核对每个站点的结果是不是这个人 (作品重合、独立来源计票), 通不过的整条不用.
         by_site: dict[str, ActorMetadata | None] = {str(site): meta for site, meta in results.items()}
         stored = _recorded_snapshots(actor.raw)
-        verdicts = {
-            row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at)
-            for row in await self._repo.list_actor_identity_records(payload.actor_id)
-        }
+        records = await self._repo.list_actor_identity_records(payload.actor_id)
+        verdicts = {row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at) for row in records}
+        adopted_sites = {row.site for row in records if (row.detail or {}).get("adopted")}  # 人工确认过是同一人的站
         resolution = await self._resolve_identity(
             actor.id or payload.actor_id,
             actor.name,
@@ -670,6 +669,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             placeholders=await load_placeholder_table(self._repo, self._config.actor_scraping),
             rules=rules,
             external_female=external_female,
+            adopted_sites=adopted_sites,
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
@@ -933,6 +933,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         placeholders: PlaceholderTable | None = None,
         rules: IdentityRules | None = None,
         external_female: tuple[str, str] | None = None,
+        adopted_sites: Collection[str] = (),
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -963,6 +964,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             height_gap=self._config.actor_scraping.height_review_gap_cm,
             rules=rules,
             external_female=external_female,
+            adopted_sites=adopted_sites,
         )
         for site, (raw_value, reduced) in resolution.birthday_demoted.items():
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)

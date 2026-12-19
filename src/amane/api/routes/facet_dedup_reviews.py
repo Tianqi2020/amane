@@ -166,8 +166,8 @@ BATCH_LIST_LIMIT = 200
 BATCH_SCAN_PAGE = 200
 
 
-def _batch_threshold(config: ConfigDep) -> float:
-    """「建议批量确认」实际用的门槛: ``batch_confirm_threshold`` 与 ``min_confidence`` 里较小的一个 (大模型组不再直接合并, 两道门槛之间不留空档)."""
+def batch_threshold(config: ConfigDep) -> float:
+    """「建议批量确认」实际用的门槛 (分类重名、共演、演员来源三处共用): ``batch_confirm_threshold`` 与 ``min_confidence`` 里较小的一个 (大模型组不再直接合并, 两道门槛之间不留空档)."""
     facet = config.hot.facet_dedup
     return min(facet.batch_confirm_threshold, facet.min_confidence)
 
@@ -175,7 +175,7 @@ def _batch_threshold(config: ConfigDep) -> float:
 async def _batch_suggested(repo: RepoDep, config: ConfigDep, kind: FacetKind | None) -> list[FacetDedupReview]:
     """「建议批量确认」的待审组: 大模型给的组 (``source=llm``), 有建议名且在组内, 把握程度达到 ``facet_dedup.batch_confirm_threshold``,
     没有护栏命中 (``batch_hold``: 剔过成员 / 写法变体依据 / 系列片商或编号冲突 / 与判过不同的组重叠, 入待审时记下). 把握低、没有建议名、规则给的都不在里面 (逐条看)."""
-    threshold = _batch_threshold(config)
+    threshold = batch_threshold(config)
     found: list[FacetDedupReview] = []
     offset = 0
     while True:
@@ -204,7 +204,7 @@ async def get_batch_suggestions(
     """建议批量确认: 已有大模型裁决、把握度达到门槛 (``facet_dedup.batch_confirm_threshold``, 默认 0.9) 的待审组, 单独列出; 一键确认见 ``POST /batch-confirm``."""
     rows = await _batch_suggested(repo, config, kind)
     return FacetDedupBatchSuggestions(
-        threshold=_batch_threshold(config),
+        threshold=batch_threshold(config),
         total=len(rows),
         items=[_item(r) for r in rows[:BATCH_LIST_LIMIT]],
     )
