@@ -15,6 +15,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { useLocalEnumPref, useLocalPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
   recomputeAdoptMutation,
@@ -43,7 +44,6 @@ import { notificationColor, toneColor } from "@/lib/ui-colors";
 const SCOPES = ["all", "rule_change_id", "stale_since", "metadata_ids"] as const;
 type Scope = (typeof SCOPES)[number];
 const STATUSES = ["differs", "needs_model", "failed", "no_online_source", "same"] as const;
-type Status = (typeof STATUSES)[number];
 const PAGE_SIZE = 50;
 
 // (fork) 运行记录表一次取全 (最多 50 条), 前端排序; 状态徽标与计数合在「进度」列, 按完成比例排.
@@ -162,14 +162,15 @@ function RunSummary({ run }: { run: RecomputeRunItem }) {
 export function RecomputePanel() {
   const { t } = useTranslation("lineage");
   const queryClient = useQueryClient();
-  const [scope, setScope] = useState<Scope>("all");
+  // (fork) 范围 / 状态 / 字段筛选刷新后还在 (本机偏好, 不进地址)
+  const [scope, setScope] = useLocalEnumPref("lineage.recompute.scope", SCOPES, "all");
   const [ruleId, setRuleId] = useState("");
   const [idsText, setIdsText] = useState("");
   const [allowModel, setAllowModel] = useState(false);
   const [rate, setRate] = useState<number | string>(10);
   const [runId, setRunId] = useState<string | null>(null);
-  const [status, setStatus] = useState<Status>("differs");
-  const [fieldFilter, setFieldFilter] = useState("");
+  const [status, setStatus] = useLocalEnumPref("lineage.recompute.status", STATUSES, "differs");
+  const [fieldFilter, setFieldFilter] = useLocalPref("lineage.recompute.field", "");
   const [page, setPage] = useState(1);
   const [staleSince, setStaleSince] = useState("");
   const [open, setOpen] = useState<number | null>(null);
