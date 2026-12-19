@@ -15,7 +15,7 @@ from sqlmodel import col
 from sqlmodel import select as sm_select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...enums import ActorGender  # (fork)
+from ...enums import ActorField, ActorGender  # (fork)
 from ..actor_trust_models import ActorTrustedSite  # (fork)
 from ..models import (
     Actor,
@@ -120,6 +120,14 @@ def _json_nonempty(column: Any) -> ColumnElement[bool]:
     return and_(func.json_type(column).in_(("object", "array")), exists(select(literal(1)).select_from(items)))
 
 
+def _json_has_key_besides(column: Any, key: str) -> ColumnElement[bool]:
+    """(fork) JSON 对象列有 ``key`` 之外的键."""
+    items = func.json_each(column).table_valued("key")
+    return and_(
+        func.json_type(column) == "object", exists(select(literal(1)).select_from(items).where(items.c.key != key))
+    )
+
+
 async def _referenced_names(
     session: AsyncSession, kinds: Iterable[FacetKind], only: Mapping[FacetKind, Collection[str]] | None = None
 ) -> dict[FacetKind, set[str]]:
@@ -215,7 +223,8 @@ def _candidate_query(kind: FacetKind) -> Any:
             _json_nonempty(Actor.locked_fields).label("locked"),
             or_(
                 _json_nonempty(Actor.raw),
-                _json_nonempty(Actor.field_sources),
+                # (fork) 只记了性别来源 (多是影片名单推断的 film_cast) 不算人物资料: 资料站证实的性别同时会有 raw / provider_ids
+                _json_has_key_besides(Actor.field_sources, str(ActorField.GENDER)),
                 _json_nonempty(Actor.provider_ids),
                 _json_nonempty(Actor.image_urls),
             ).label("person"),
