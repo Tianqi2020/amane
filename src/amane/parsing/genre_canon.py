@@ -8,7 +8,7 @@
 import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -19,6 +19,7 @@ from ..utils.glyphs import SHINJITAI_FOLD, to_target_glyphs
 from ..utils.language import has_kana, is_chinese_target
 from ..utils.name_key import match_key
 from .file_info import is_protected_vr_spelling
+from .generated_tags import is_generated_tag
 
 __all__ = [
     "LEARNED_MAPPING_REASON",
@@ -35,6 +36,7 @@ __all__ = [
     "learned_kind",
     "load_genres",
     "load_seed",
+    "only_attribute_tags",
 ]
 
 
@@ -143,6 +145,15 @@ def learned_kind(name: str) -> GenreKind:
     """学到的类别默认内容类; 只有写法 (NFKC 后的比对键) 与内置表里的属性类名字 / 属性别名相同才算属性类."""
     return (
         GenreKind.ATTR if genre_key(unicodedata.normalize("NFKC", name)) in _builtin_attr_keys() else GenreKind.CONTENT
+    )
+
+
+def only_attribute_tags(tags: Iterable[str], number: str | None = None) -> bool:
+    """(fork) 一个来源的标签全是属性类 (``learned_kind``) 或生成型 (``generated_tags.is_generated_tag``): 收敛后一个分类都不剩.
+    聚合取标签时跳过这样的来源 (``engine._resolve_scalars``). 只看内置类别表与种子, 库里的映射行不在这里; 空列表为否."""
+    names = [name for name in tags if name and name.strip()]
+    return bool(names) and all(
+        learned_kind(name) is GenreKind.ATTR or is_generated_tag(name, number=number) for name in names
     )
 
 

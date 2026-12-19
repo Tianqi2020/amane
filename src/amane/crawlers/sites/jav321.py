@@ -3,7 +3,8 @@ from urllib.parse import urljoin, urlparse
 
 from parsel import Selector
 
-from ...enums import SiteName
+from ...enums import MetadataField, SiteName
+from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text, is_same_number
@@ -12,7 +13,13 @@ from ..parsing import extract_all_texts, extract_text, is_same_number
 class Jav321Crawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.JAV321, base_url="https://www.jav321.com")
+        # (fork) 兜底来源, 只补简介: 下架片 DMM 简介没了时它常还留着 (站内数据抄自 DMM); 别的字段主链与其它兜底站已覆盖.
+        return CrawlerProfile(
+            name=SiteName.JAV321,
+            base_url="https://www.jav321.com",
+            traits=frozenset({SourceTrait.RESCUE}),
+            rescue_fields=frozenset({MetadataField.PLOT}),
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         """番号检索走站点的 POST ``sn`` 表单; 命中时站点 301 到详情页, 未命中停留在检索页.

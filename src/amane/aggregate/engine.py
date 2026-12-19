@@ -70,6 +70,7 @@ from ..observability import SiteOutcomeKind, current, get_recorder, invoke_sourc
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.duration import MGS_RUNTIME_SITES
+from ..parsing.genre_canon import only_attribute_tags  # (fork)
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name, match_key, strip_custom_marker  # (fork)
 from ..utils.text import (
@@ -1918,6 +1919,10 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 if f"edition_label:{cache_key}" not in notes:
                     notes.append(f"edition_label:{cache_key}")
                 continue
+            if field == MetadataField.TAGS and only_attribute_tags(data.tags, state.number):
+                # (fork) 标签全是属性类 / 生成型 (単体作品、サンプル動画...): 收敛后为空, 不算命中, 取下一个站.
+                state.field_notes.setdefault(str(field), []).append(f"attribute_only:{cache_key}")
+                continue
             # 取值站是 dmm / r18dev 的 (数据冲突交人看) 照常套规则; 别的站的值才按 r18dev 的牌子编号核对.
             applicable = all_rules if cache_key.split(":", 1)[0] in PRIMARY_NAME_SITES else checked_rules
             resolved = resolve_field_value(field, data, applicable)
@@ -2726,7 +2731,7 @@ def rejudge_identity_marks(enabled: bool = True) -> Generator[None]:
     去掉标记让快照照常进聚合, 由现行规则的站级身份核对重判, 新的标记随结果写出; 否则放宽后的规则在离线时永远看不到这些站.
 
     只用快照里的数据与文件信息, 零请求. 站级核对本身不调模型 (大模型只在字段对不上时由处理器另问); 放行记录 (``released``)、
-    ``_stale`` 标记与兜底来源 (自带重判路径) 照旧."""
+    ``_stale`` 标记照旧. 兜底来源去掉标记后交第三段的身份核对重判 (``_rescue_rejudge_offline``)."""
     token = _REJUDGE_MARKS.set(enabled)
     try:
         yield
@@ -2820,6 +2825,15 @@ def is_identity_marked_or_noted(snapshot: Mapping[str, Any]) -> bool:
     return not (isinstance(mark, Mapping) and mark.get("reason") == NARROWED_REASON)
 
 
+def _rescue_rejudge_offline(snapshot: Mapping[str, Any]) -> bool:
+    """(fork) 离线重算 (``rejudge_identity_marks``) 时这份兜底快照要不要去掉旧的 ``_identity`` 标记重判: 标记要重判
+    (``is_identity_marked_or_noted``, 大模型窄化的不算), 且去掉标记后 ``_stale`` 仍允许使用 (同号分不清 / 线索对不上 / 冷却中的身份标记不用)."""
+    if not is_identity_marked_or_noted(snapshot):
+        return False
+    bare = {k: v for k, v in snapshot.items() if k != IDENTITY_MARK}
+    return retry_decision(bare) not in ("skip", "refetch")
+
+
 async def _fetch_one(
     node: FetchNode,
     query: SearchQuery,
@@ -2869,8 +2883,14 @@ async def _fetch_one(
         snap: Mapping[str, Any] | None, *, record_hit: bool = True, keep_marked: bool = False
     ) -> tuple[FetchNode, MediaMetadata | None]:
         """这个站这次没发请求: 库里的快照 (含 ``_stale``) 原样保留, 有可用的照常参与聚合, 记缓存命中; 没有就当没取到, 什么都不记."""
-        if snap and site in RESCUE_SOURCE_IDS and site not in on_demand and is_rescue_rejudgeable(snap):
+        if (
+            snap
+            and site in RESCUE_SOURCE_IDS
+            and site not in on_demand
+            and (is_rescue_rejudgeable(snap) or (_REJUDGE_MARKS.get() and _rescue_rejudge_offline(snap)))  # (fork)
+        ):
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
+            # (fork) 离线重算时因冲突被丢的也重判: 参照这次可能变了 (占位名清掉、日期口径放宽), 与前两段的站同样对待 (``rejudge_identity_marks``).
             try:
                 return node, _normalize_source_text(
                     MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK}), site
