@@ -1763,9 +1763,9 @@ class NetworkConfig(SettingsModel):
     host_gate_actor_first: bool = True
     """(fork) 几个来源共用一个主机门 (minnano、seesaawiki.jp、javdatabase) 时, 演员刮削的请求先于影片刮削取到下一个发出时刻;
     影片请求等满 60 秒后与演员同级, 不会饿死. 间隔、在途上限、冷却不变. 关闭 = 全部按先来后到."""
-    challenge_rotations: int = Field(default=2, ge=0, le=5)
+    challenge_rotations: int = Field(default=8, ge=0, le=12)
     """(fork) 收到 Cloudflare 质询 (403 + cf-mitigated) 时, 转交浏览器 / solver 之前先换几个没试过的 TLS 指纹重发; 0 = 不换, 直接转交.
-    换指纹也要拿限速许可. 只是指纹被拒时换了就过, 不暂停代理出口; 全部指纹都被质询的站 (JavLibrary) 换满次数就转交, 不耗尽轮换."""
+    换指纹也要拿限速许可. 只是指纹被拒时换了就过, 不暂停代理出口; 默认把池里没试过的指纹都试一遍; 全部指纹都被质询的站 (JavLibrary) 试遍后记住 (7 天内不再逐个试), 直接转交."""
     rate_header_adapt: bool = True
     """(fork) 站点响应带了 ``X-RateLimit-*`` / ``RateLimit-*`` / ``Retry-After`` 时, 限速器按它自适应 (剩余额度低时放慢、用完等到重置、429 / 503 按
     ``Retry-After`` 等); 没带这些头的站点不受影响. 见 ``net/rate_headers.py``. 关闭 = 只记录、不据此等待."""

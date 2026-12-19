@@ -54,6 +54,9 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
     "chrome136",
     "firefox133",
     "firefox135",
+    "safari184",  # (fork) 实测能过 minnano-av 的指纹 (chrome124 / firefox135 被它质询)
+    "safari17_0",
+    "edge101",
 )
 """进程内可用的指纹; 轮换按此顺序取下一个."""
 
@@ -584,7 +587,7 @@ class WebClient:
         bucket_stats: BucketStats | None = None,  # (fork) 限速桶的排队数与发出数: 见 ``net/bucket_stats.py``
         rate_headers: RateHeaderTracker | None = None,  # (fork) 按站点响应头限速: 见 ``net/rate_headers.py``
         host_gate_actor_first: bool = True,  # (fork) 主机门里演员刮削的请求先于影片刮削: 见 ``crawlers/priority_lock.py``
-        challenge_rotations: int = 2,  # (fork) 收到 Cloudflare 质询时, 转交浏览器 / solver 之前先换几个没试过的指纹
+        challenge_rotations: int = 8,  # (fork) 收到 Cloudflare 质询时, 转交浏览器 / solver 之前先换几个没试过的指纹
         fingerprint_state: Path | None = None,  # (fork) 各 host 成功 / 被拒的指纹落盘位置 (重启后沿用)
     ):
         self._challenge_rotations = challenge_rotations
@@ -960,7 +963,6 @@ class WebClient:
                     and rotate_on_block
                     and resp.status_code in _IMPERSONATE_REJECTED_STATUSES
                     and challenge_rotated < self._challenge_rotations
-                    and rotations < _MAX_IMPERSONATE_ROTATIONS
                     and self._fingerprints.has_next(key)
                 )
                 if lease is not None:  # (fork) 429 冷却该出口 (调用方自己管 429 的不记); 多出口的质询暂停该出口并换
@@ -1035,7 +1037,11 @@ class WebClient:
                 rotated = self._fingerprints.rotate(key)
                 if rotated is None:
                     logger.warning("host rejected every fingerprint", url=url, status=resp.status_code)
-                elif rotations < _MAX_IMPERSONATE_ROTATIONS:
+                elif rotations < (
+                    max(_MAX_IMPERSONATE_ROTATIONS, self._challenge_rotations)
+                    if challenged
+                    else _MAX_IMPERSONATE_ROTATIONS
+                ):
                     rotations += 1
                     (logger.info if challenged else logger.warning)(
                         "impersonate rotated",

@@ -151,7 +151,7 @@ def _client(
     limiters = RateLimiters(default_rate=1000)
     router = ExitRouter.from_config(hot, SITES, {}, health, limiters)
     stats = BucketStats(clock or FakeClock())
-    client = WebClient(limiters=limiters, exit_router=router, bucket_stats=stats, max_retries=0)
+    client = WebClient(limiters=limiters, exit_router=router, bucket_stats=stats, max_retries=0, challenge_rotations=0)
     stub_web_session(monkeypatch, client, session)
 
     async def no_sleep(_seconds: float, *_a: Any) -> None:
