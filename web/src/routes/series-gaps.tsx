@@ -41,6 +41,9 @@ import { invalidateSeriesQueries } from "@/components/series/series-queries";
 import { SeriesSubscriptionsTab } from "@/components/series/series-subscriptions-tab";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
+import { EnumToggle } from "@/components/common/enum-toggle"; // (fork)
+import { SeriesPosterGrid } from "@/components/series/series-poster-grid"; // (fork)
+import { SERIES_OVERVIEW_VIEWS, useUIStore } from "@/stores/ui"; // (fork)
 
 const seriesGapsSearchSchema = z.object({
   tab: z.enum(["overview", "subscriptions", "new"]).optional(),
@@ -127,6 +130,9 @@ function OverviewTab() {
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / SERIES_PAGE_SIZE));
   const unresolved = data?.unresolved ?? [];
+  // (fork) 海报 / 列表切换, 记在浏览器本地.
+  const view = useUIStore((s) => s.seriesOverviewView);
+  const setView = useUIStore((s) => s.setSeriesOverviewView);
 
   const onError = (err: unknown) =>
     notifications.show({
@@ -173,6 +179,13 @@ function OverviewTab() {
   return (
     <Stack gap="md">
       <Group justify="flex-end">
+        <EnumToggle
+          options={SERIES_OVERVIEW_VIEWS}
+          value={view}
+          onChange={setView}
+          getLabel={(v) => t(`view.${v}`)}
+          ariaLabel={t("view.label")}
+        />
         <Button
           size="sm"
           leftSection={<IconRefresh size={16} />}
@@ -197,7 +210,8 @@ function OverviewTab() {
           onClearFilters={filter.clear}
         />
       )}
-      {items.length > 0 && (
+      {items.length > 0 && view === "grid" && <SeriesPosterGrid items={items} tab="overview" />}
+      {items.length > 0 && view === "list" && (
         <Table.ScrollContainer minWidth={640} type="native">
           <Table highlightOnHover verticalSpacing="xs">
             <Table.Thead>

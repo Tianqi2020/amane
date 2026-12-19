@@ -98,7 +98,7 @@ class TaskGroupClearGroup(BaseModel):
     skipped_other_group_descendants: int = 0
     """后续任务都已完成但在组外 (如被别的组共享), 为保住链根而留下; 不算失败."""
     skipped_retained: int = 0
-    """刮削类任务暂时保留 (补全来源库还没做过时, 要用它的各站结果补抓取时间), 批量清除时留下."""
+    """来源库启用前的刮削类任务记录暂时保留 (补全来源库还没做过时, 要用它的各站结果补抓取时间), 批量清除时留下."""
     skipped_translation_failed: int = 0  # (fork)
     """翻译失败 (影片仍是原文) 的刮削任务, 批量清除时留下 (补译成功后它不再算失败, 才可清)."""
     removed: bool = False

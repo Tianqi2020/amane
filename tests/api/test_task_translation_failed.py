@@ -264,8 +264,8 @@ async def test_batch_delete_by_filter_keeps_translation_failed_scrapes(
     res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
 
     assert res["skipped_translation_failed"] == 1
-    assert res["skipped_status"] == 1  # 补全来源库的完成记录本身一律不清 (原有规则)
-    assert res["skipped"] == 2
+    assert res["skipped_status"] == 0  # 补全来源库的完成记录跟着清掉, 不再挡下
+    assert res["skipped"] == 1
     assert await repo.get_task(bad) is not None
     assert await repo.get_task(good) is None
     # 点名删除是用户手动指认的, 不拦.

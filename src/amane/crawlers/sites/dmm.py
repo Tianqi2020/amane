@@ -64,6 +64,7 @@ from ..same_number import (
     year_clue,
 )
 from ..work_number import split_cid_number, split_digital_cid
+from . import dmm_mono_series  # (fork) 通販柜台的系列
 from .dmm_api import (
     SERIES_PAGE_SIZE,
     DigitalResponse,
@@ -296,6 +297,8 @@ def merge_digital_mono(digital: MediaMetadata, mono: MediaMetadata) -> MediaMeta
             "runtime": digital.runtime or mono.runtime,
             "tags": digital.tags or mono.tags,
             "series": digital.series or mono.series,
+            # (fork) 系列 ID 跟着系列名走: 配信页没有系列时取通販页的
+            "series_id": digital.series_id if digital.series else mono.series_id,
             "plot": digital.plot or mono.plot,
             "directors": digital.directors or mono.directors,
             "extrafanart": digital.extrafanart or mono.extrafanart,
@@ -1368,6 +1371,7 @@ class DmmCrawler(Crawler):
             runtime=runtime,
             tags=tags,
             series=series or None,
+            series_id=dmm_mono_series.detail_series_id(html) if series else None,  # (fork)
             plot=plot or None,
             thumb_urls=thumb_urls,
             poster_urls=poster_urls,
@@ -1427,6 +1431,7 @@ class DmmCrawler(Crawler):
             runtime=runtime,
             tags=tags,
             series=series or None,
+            series_id=dmm_mono_series.detail_series_id(html) if series else None,  # (fork)
             plot=plot or None,
             thumb_urls=thumb_urls,
             poster_urls=poster_urls,
@@ -1597,6 +1602,39 @@ class DmmCrawler(Crawler):
             offset += SERIES_PAGE_SIZE
             if not page.result.contents or offset >= page.result.pageInfo.totalCount:
                 return works
+
+    async def mono_series_works(self, series_id: str) -> list[SeriesWork]:
+        """(fork) 通販柜台系列一览里的全部商品, 按页翻到声明的总数; 同号的 DVD 行排在蓝光 / 按需刻录行前面 (调用方按番号合并时以它为准)."""
+        items: list[dmm_mono_series.MonoSeriesItem] = []
+        for page_no in range(1, dmm_mono_series.MONO_SERIES_MAX_PAGES + 1):
+            text = await self.client.get_html(dmm_mono_series.mono_series_url(series_id, page_no), cookies=self.cookies)
+            page = dmm_mono_series.parse_series_page(text)
+            items.extend(page.items)
+            if not page.items or len(page.items) < dmm_mono_series.MONO_SERIES_PAGE_SIZE:
+                break
+            if page.total is not None and len(items) >= page.total:
+                break
+        items.sort(key=lambda item: item.format_variant)
+        return [
+            SeriesWork(
+                number=self._cid_to_number(item.content_id, retail=True),
+                content_id=item.content_id,
+                title=item.title,
+                cover_url=item.cover_url,
+                actors=item.actors,
+            )
+            for item in items
+        ]
+
+    async def mono_series_of(self, content_id: str) -> SeriesRef | None:
+        """(fork) 通販商品页上的系列; 商品不存在 (404) 或没有系列返回 None, 其余请求失败抛 ``SourceError``."""
+        try:
+            text = await self.client.get_html(dmm_mono_series.mono_detail_url(content_id), cookies=self.cookies)
+        except SourceError as e:
+            if e.reason is FailureReason.NOT_FOUND:
+                return None
+            raise
+        return dmm_mono_series.detail_series(text)
 
     @staticmethod
     def _strip_store_prefix(cid: str) -> str:

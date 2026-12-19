@@ -288,7 +288,7 @@ class TaskBatchResponse(BaseModel):
     skipped_other_descendants: int = 0
     """仅 delete: 后续任务都已完成, 但不在本次清除范围内 (如被保留的刮削类任务、别的任务共享), 为保住链根而跳过; 不算失败."""
     skipped_retained: int = 0
-    """仅 delete: 刮削类任务暂时保留 (补全来源库要用各站结果补抓取时间; 补全做过后不再保留), 批量删除时留下."""
+    """仅 delete: 来源库启用前的刮削类任务记录暂时保留 (补全来源库要用各站结果补抓取时间; 补全做过后不再保留), 批量删除时留下."""
     skipped_translation_failed: int = 0  # (fork)
     """仅 delete (按筛选批量): 翻译失败 (影片仍是原文) 的刮削任务留下, 已含在 skipped 里; 补译成功后它不再算失败, 才可清."""
     note: str | None = None

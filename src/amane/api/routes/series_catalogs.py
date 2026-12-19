@@ -32,6 +32,7 @@ from ..models.series_catalogs import (
     SeriesAlertItem,
     SeriesAlertsResponse,
     SeriesCatalogCounts,
+    SeriesCatalogCover,
     SeriesCatalogDetailResponse,
     SeriesCatalogItem,
     SeriesCatalogListResponse,
@@ -100,7 +101,7 @@ def _counts(
     )
 
 
-def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
+def _summary_item(summary: SeriesCatalogSummary, cover: SeriesCatalogCover | None = None) -> SeriesCatalogItem:
     catalog = summary.catalog
     assert catalog.id is not None
     return SeriesCatalogItem(
@@ -115,7 +116,30 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
         error=catalog.refresh_error,
         subscribed=catalog.subscribed_at is not None,
         subscribed_at=catalog.subscribed_at,
+        cover=cover,
     )
+
+
+async def _page_covers(
+    repo: RepoDep, images: SeriesCatalogImageCache, page: list[SeriesCatalogSummary]
+) -> dict[int, SeriesCatalogCover]:
+    """(fork) 当前页各清单代表作的封面: 片库有同号影片用它的封面, 否则读刷新时缓存的图 (同作品清单的取图口径)."""
+    works = {s.catalog.id: s.cover for s in page if s.catalog.id is not None and s.cover is not None}
+    library = await repo.library_covers_by_number([w.number for w in works.values()])
+    uncached = [w.number for w in works.values() if (o := library.get(w.number.upper())) is None or o.cover_url is None]
+    fields = await asyncio.to_thread(_image_fields_batch, images, uncached)
+    out: dict[int, SeriesCatalogCover] = {}
+    for catalog_id, work in works.items():
+        owned = library.get(work.number.upper())
+        image = fields.get(work.number) or _no_images()
+        out[catalog_id] = SeriesCatalogCover(
+            number=work.number,
+            cover_url=work.cover_url,
+            library_cover_url=owned.cover_url if owned else None,
+            image_status=image["image_status"],
+            cover_local=image["cover_local"],
+        )
+    return out
 
 
 def _image_fields_batch(images: SeriesCatalogImageCache, numbers: list[str]) -> dict[str, _ImageFields]:
@@ -199,6 +223,7 @@ def _detail_response(
 @router.get("")
 async def list_series_catalogs(
     repo: RepoDep,
+    images: ImagesDep,
     q: Annotated[
         str | None, Query(description="搜索: 日文系列名、本地系列名 (含中文)、DMM 系列 ID; 空白分词, 每个词都要命中")
     ] = None,
@@ -232,8 +257,13 @@ async def list_series_catalogs(
     summaries = await repo.list_series_catalog_summaries()
     unresolved = await repo.list_unresolved_series()
     matched = sort_summaries([s for s in summaries if matches_summary(s, query)], query)
+    page = matched[offset : offset + limit]
+    covers = await _page_covers(repo, images, page)
     return SeriesCatalogListResponse(
-        items=[_summary_item(summary) for summary in matched[offset : offset + limit]],
+        items=[
+            _summary_item(summary, covers.get(summary.catalog.id) if summary.catalog.id is not None else None)
+            for summary in page
+        ],
         total=len(matched),
         all_total=len(summaries),
         filtered_ids=[s.catalog.id for s in matched if s.catalog.id is not None],
