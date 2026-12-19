@@ -266,6 +266,54 @@ def test_reissue_by_title_needs_remaster_and_an_earlier_same_title() -> None:
     assert "NEW-002" not in out.cases
 
 
+REPUBLISHED = "夫の部下たちに朝昼晩と何度も中出しされた妻 夫婦人質事件"
+
+
+def _a(number: str, release: str, actors: tuple[str, ...] = (), runtime: int | None = None, title: str = REPUBLISHED):
+    return KindEntry(number, None, title, release, runtime, (), actors)
+
+
+@pytest.mark.parametrize(
+    ("later", "earlier", "kind"),
+    [
+        # 换厂牌 / 番号再发同一部片: 标题相同, 出演者有交集 (写法差全角空格也算) 或片长几乎相同
+        (_a("SBNR-964", "2020-12-01", ("みひな",)), _a("NSPS-946", "2020-11-01", ("みひな",)), SeriesWorkKind.REISSUE),
+        (
+            _a("SBNR-964", "2020-12-01", ("みひな 　",)),
+            _a("NSPS-946", "2020-11-01", ("みひな",)),
+            SeriesWorkKind.REISSUE,
+        ),
+        (_a("NEW-002", "2021-01-01", runtime=118), _a("OLD-002", "2020-01-01", runtime=120), SeriesWorkKind.REISSUE),
+        (_a("NEW-003", "2021-01-01", runtime=230), _a("OLD-003", "2020-01-01", runtime=219), SeriesWorkKind.REISSUE),
+        # 没有佐证: 出演者不同、片长差得多、一边不明, 只能交大模型
+        (_a("NEW-004", "2021-01-01", ("別人",)), _a("OLD-004", "2020-01-01", ("みひな",)), None),
+        (_a("NEW-005", "2021-01-01", runtime=60), _a("OLD-005", "2020-01-01", runtime=120), None),
+        (_a("NEW-006", "2021-01-01", runtime=120), _a("OLD-006", "2020-01-01"), None),
+        (_a("NEW-007", "2021-01-01", ("",)), _a("OLD-007", "2020-01-01", ("",)), None),
+        # 标题不同 (续作只差编号) 不比
+        (
+            _a("NEW-008", "2021-01-01", ("みひな",), title=REPUBLISHED + "2"),
+            _a("OLD-008", "2020-01-01", ("みひな",)),
+            "different",
+        ),
+    ],
+)
+def test_same_title_republished_needs_shared_actor_or_runtime(
+    later: KindEntry, earlier: KindEntry, kind: SeriesWorkKind | str | None
+) -> None:
+    out = classify_kinds([later, earlier], "")
+    assert earlier.number not in out.verdicts and earlier.number not in out.cases  # 更早的那部是原片
+    if kind == "different":
+        assert later.number not in out.verdicts and later.number not in out.cases
+    elif kind is None:
+        assert later.number not in out.verdicts
+        assert out.cases[later.number].origin == earlier.number
+    else:
+        verdict = out.verdicts[later.number]
+        assert (verdict.kind, verdict.of) == (kind, earlier.number)
+        assert "换番号再发" in verdict.reason
+
+
 def test_classification_is_deterministic_and_independent_of_input_order() -> None:
     rows = [
         _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),

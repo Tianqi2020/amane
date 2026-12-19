@@ -11,7 +11,8 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
   标题带 リマスター / ノーカット 的不算.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
   标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
-- **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
+- **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; 或规范化标题与更早的作品完全相同 (不是连号分割), 并且出演者有交集或片长相差不超过
+  ``_SAME_RUNTIME_MINS`` 分钟 / ``_SAME_RUNTIME_RATIO`` (厂商换个番号或厂牌再发同一部片); 只有标题相同、没有这两样佐证的交大模型. AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
   アウトレット / プレイバック / 再販 的再版商品不要求原片在清单里, 原片番号取 cid 去掉 ``ai`` 的番号、或番号多出前缀的同号同标题作品.
 
 规范化标题去掉系列名前缀、全部标点符号与空白、【】标记和リマスター / ノーカット 字样, 统一 NFKC 与大小写.
@@ -55,6 +56,9 @@ _MIN_SHARED = 16
 """分割版比对: 两个规范化标题开头相同的字数至少这么多, 且占较短标题的比例不低于 ``_SHARED_RATIO`` (续集只在编号处分叉, 占比不够)."""
 _SHARED_RATIO = 0.7
 _SPLIT_MAX_RATIO = 0.7
+_SAME_RUNTIME_MINS = 5
+_SAME_RUNTIME_RATIO = 0.05
+"""同标题再发的片长佐证: 两边片长都知道, 相差不超过 5 分钟或较长一部的 5% (取大); 片头预告与特典会让片长略有出入."""
 """拆出的一部不超过原片片长的这个比例才算「明显更短」: 拆成两三部时每部约一半到三分之二; 续作与原片长度相近, 片长不明的更不能由规则定."""
 
 _KEYWORDS = re.compile(
@@ -85,6 +89,7 @@ class KindEntry:
     release: str | None = None
     runtime_mins: int | None = None
     category_ids: tuple[int, ...] = ()
+    actors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -296,6 +301,22 @@ def _marked_reissue(entry: KindEntry, rows: Sequence[KindEntry], norm: dict[str,
     return KindVerdict(SeriesWorkKind.REISSUE, what + (f", 原片 {origin}" if origin else ""), origin)
 
 
+def _actor_key(name: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", name).split()).casefold()
+
+
+def _same_content(entry: KindEntry, origin: KindEntry) -> str | None:
+    """同标题两部作品是同一部片的佐证: 出演者有交集, 或片长几乎相同; 都没有返回 None."""
+    shared = {_actor_key(a) for a in entry.actors if a.strip()} & {_actor_key(a) for a in origin.actors if a.strip()}
+    if shared:
+        return "出演者相同"
+    if entry.runtime_mins and origin.runtime_mins:
+        longer = max(entry.runtime_mins, origin.runtime_mins)
+        if abs(entry.runtime_mins - origin.runtime_mins) <= max(_SAME_RUNTIME_MINS, longer * _SAME_RUNTIME_RATIO):
+            return "片长相同"
+    return None
+
+
 def _clearly_shorter(entry: KindEntry, origin: KindEntry) -> bool:
     """两边片长都知道, 且 ``entry`` 不超过原片的 ``_SPLIT_MAX_RATIO``."""
     if entry.runtime_mins is None or origin.runtime_mins is None or origin.runtime_mins <= 0:
@@ -423,6 +444,10 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
         if _REMASTER.search(unicodedata.normalize("NFKC", entry.title)):
             out.verdicts[entry.number] = KindVerdict(
                 SeriesWorkKind.REISSUE, f"AI リマスター, 与 {origin.number} 同标题", origin.number
+            )
+        elif (evidence := _same_content(entry, origin)) is not None:
+            out.verdicts[entry.number] = KindVerdict(
+                SeriesWorkKind.REISSUE, f"与更早的 {origin.number} 标题相同、{evidence}, 换番号再发", origin.number
             )
         else:
             out.cases[entry.number] = SeriesKindCase(

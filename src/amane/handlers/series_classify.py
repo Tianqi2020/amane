@@ -175,7 +175,15 @@ class SeriesKindClassifier:
         pending: list[_Pending],
     ) -> None:
         entries = [
-            KindEntry(r.number, r.content_id, r.title, r.release, r.runtime_mins, tuple(r.category_ids or ()))
+            KindEntry(
+                r.number,
+                r.content_id,
+                r.title,
+                r.release,
+                r.runtime_mins,
+                tuple(r.category_ids or ()),
+                tuple(r.actors or ()),
+            )
             for r in rows
         ]
         by_number = {e.number: e for e in entries}
