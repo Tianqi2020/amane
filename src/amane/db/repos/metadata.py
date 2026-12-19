@@ -14,6 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.maker_composite import MakerLexicon  # (fork)
 from ...aggregate.rating import compute_rating, score_counts_from_raw
+from ...aggregate.series_gate import SeriesCensus  # (fork)
 from ...aggregate.stale import (
     IDENTITY_MARK,
     StalePlan,
@@ -80,6 +81,7 @@ from ..repo_types import (
     user_evidence_fields,
 )
 from ..review_rejudge_models import RejudgeSettleHook  # (fork)
+from ..series_census import load_series_census  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     apply_facet_rules_in_memory,
@@ -738,6 +740,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """库里已有的片商 / 发行商写法, 判定复合写法「品牌/上级」能不能拆用 (``aggregate/maker_composite``); 只读, 短时间内共用缓存."""
         async with self._session() as session:
             return await load_maker_lexicon(session, fresh=fresh)
+
+    async def series_census(self, *, fresh: bool = False) -> SeriesCensus:  # (fork)
+        """库里各片网上来源快照的系列 / 片名统计, 系列闸的跨片佐证 (``aggregate/series_gate``); 只读, 短时间内共用缓存."""
+        async with self._session() as session:
+            return await load_series_census(session, fresh=fresh)
 
     async def maker_origins(self, kind: FacetKind, names: Collection[str]) -> dict[str, set[str]]:  # (fork)
         """复合名的原值 (指向它的别名规则的来源名、挂着它的影片的 DMM 原始写法), 见 ``db/maker_lexicon.maker_origins``."""

@@ -1,5 +1,7 @@
 """系列取值的闸 (用户 12-19 核实报告 #5): 官方来源有系列名只认官方; 明显不是系列名的值 (单字符 / 类型标签 / 整句片名) 不取."""
 
+import pytest
+
 from amane.aggregate.series_gate import build_series_gate, not_a_series_reason
 
 TITLES = ["彼女の姉と禁断の関係を結んだ夏休みの一週間"]
@@ -87,3 +89,129 @@ def test_tie_rejects_romanized_candidates_too_and_majority_only_lets_matching_on
     )
     assert majority.allowed == {"javbus", "avbase"}
     assert "javdatabase" in majority.rejected and "javdb" in majority.rejected
+
+
+# ---- 官方来源免整句片名 / 类型标签检查; 非官方的跨片豁免与分类归一 ----
+
+
+def _canon():
+    from amane.db.series_census import canon_key_function
+    from amane.enums import Language
+    from amane.parsing.genre_canon import GenreCanonicalizer
+
+    return canon_key_function(GenreCanonicalizer(Language.JP))
+
+
+def _census(films: dict[str, dict[str, list[str]]], titles: dict[str, set[str]] | None = None):
+    from amane.aggregate.series_gate import SeriesCensus
+    from amane.utils.name_key import match_key
+
+    return SeriesCensus(
+        {match_key(s): {n: tuple(match_key(t) for t in ts) for n, ts in by.items()} for s, by in films.items()},
+        {match_key(t): frozenset(ns) for t, ns in (titles or {}).items()},
+        _canon(),
+    )
+
+
+def test_official_series_equal_to_a_source_title_passes() -> None:
+    """DMM / 片商官网常把首部片名当系列名 (去掉演员名 / 卷号): 官方来源给的不做整句片名检查."""
+    gate = build_series_gate([("dmm", "制服美少女と性交")], titles=["制服美少女と性交"], tags=[])
+    assert gate.allowed == {"dmm"} and gate.rejected == {}
+
+
+def test_official_series_that_is_most_of_the_title_passes() -> None:
+    title = "本番オーケー！？噂の裏ピンサロ 23"
+    gate = build_series_gate([("prestige", "本番オーケー！？噂の裏ピンサロ")], titles=[title], tags=[])
+    assert gate.allowed == {"prestige"}
+
+
+def test_official_series_also_listed_as_a_tag_passes() -> None:
+    """片商官网把系列也列成标签: 官方来源给的不做类型标签检查."""
+    gate = build_series_gate([("nagae", "投稿実話")], titles=["別の片名"], tags=["投稿実話", "熟女"])
+    assert gate.allowed == {"nagae"}
+
+
+def test_official_single_character_is_still_rejected() -> None:
+    gate = build_series_gate([("dmm", "B"), ("javdb", "真系列")], titles=["別の片名"], tags=[])
+    assert gate.rejected["dmm"] == "单个字符" and gate.allowed == {"javdb"}
+
+
+def test_unofficial_whole_title_series_used_by_other_films_passes() -> None:
+    """非官方来源的系列值与本片片名相同, 但库里别的番号也用它做系列、且那部片的片名不同: 是真系列."""
+    census = _census({"上司と部下の妻": {"AAA-001": ["上司と部下の妻 2"], "AAA-002": ["別の片名"]}})
+    gate = build_series_gate(
+        [("javdb", "上司と部下の妻")], titles=["上司と部下の妻"], tags=[], census=census, number="AAA-001"
+    )
+    assert gate.allowed == {"javdb"}
+    # 本片还没进库 (census 里只有别的番号) 也一样
+    gate = build_series_gate(
+        [("javdb", "上司と部下の妻")], titles=["上司と部下の妻"], tags=[], census=census, number="AAA-009"
+    )
+    assert gate.allowed == {"javdb"}
+
+
+def test_unofficial_whole_title_series_shared_only_with_another_number_of_the_same_film_is_rejected() -> None:
+    """另一个番号的片名也等于系列值 (同一部片的两个番号): 不算跨片佐证, 仍挡."""
+    census = _census({"まさか私の妻が": {"AAA-001": ["まさか私の妻が"], "AAA-002": ["まさか私の妻が"]}})
+    gate = build_series_gate(
+        [("javdb", "まさか私の妻が")], titles=["まさか私の妻が"], tags=[], census=census, number="AAA-001"
+    )
+    assert gate.allowed == set() and "整句片名" in gate.rejected["javdb"]
+
+
+def test_unofficial_series_equal_to_another_film_title_is_rejected() -> None:
+    """本片片名与它不同, 但它恰好是库里另一部片的整句片名, 且没有别的片拿它当系列: 是别片的片名."""
+    census = _census({}, titles={"別の片の整句片名です": {"AAA-002"}})
+    gate = build_series_gate(
+        [("javdb", "別の片の整句片名です")], titles=["本片の片名"], tags=[], census=census, number="AAA-001"
+    )
+    assert gate.allowed == set() and "另一部片" in gate.rejected["javdb"]
+
+
+def test_genre_spelling_is_compared_by_canonical_genre() -> None:
+    """「AV Debut」与标签「デビュー作品」「出道作品」是同一个类别 (分类归一词表): 是类别不是系列."""
+    census = _census({})
+    for tag in ("デビュー作品", "出道作品"):
+        gate = build_series_gate([("javdb", "AV Debut")], titles=["別の片名"], tags=[tag], census=census, number="X-1")
+        assert gate.allowed == set() and "类型标签" in gate.rejected["javdb"]
+    ok = build_series_gate([("javdb", "AV Debut")], titles=["別の片名"], tags=["熟女"], census=census, number="X-1")
+    assert ok.allowed == {"javdb"}
+
+
+def test_unofficial_single_character_is_rejected_even_with_census() -> None:
+    census = _census({"b": {"AAA-002": ["x"], "AAA-003": ["y"]}})
+    gate = build_series_gate([("javbus", "B")], titles=["別の片名"], tags=[], census=census, number="AAA-001")
+    assert gate.rejected["javbus"] == "单个字符"
+
+
+def test_census_ignores_nfo_stale_and_unreleased_snapshots() -> None:
+    from amane.db.series_census import census_from_rows
+    from amane.utils.name_key import match_key
+
+    rows = [
+        (
+            "AAA-001",
+            {
+                "javdb": {"series": "系列甲", "title": "片名一"},
+                "local_nfo": {"series": "系列乙", "title": "旧NFO片名"},
+                "javbus": {"series": "系列丙", "title": "旧", "_stale": {"reason": "x"}},
+                "avbase": {"series": "系列丁", "title": "疑", "_identity": {"state": "held"}},
+                "dmm": {"series": "系列戊", "title": "放行", "_identity": {"state": "released"}},
+            },
+        )
+    ]
+    census = census_from_rows(rows, None)
+    assert set(census.films) == {match_key("系列甲"), match_key("系列戊")}
+    assert match_key("旧NFO片名") not in census.titles and match_key("片名一") in census.titles
+
+
+@pytest.mark.asyncio
+async def test_repository_series_census_counts_numbers_per_series(repo) -> None:
+    from amane.utils.name_key import match_key
+
+    await repo.upsert_metadata("AAA-001", raw={"javdb": {"series": "系列甲", "title": "片名一"}})
+    await repo.upsert_metadata("AAA-002", raw={"javdb": {"series": "系列甲", "title": "片名二"}})
+    census = await repo.series_census(fresh=True)
+    assert set(census.films[match_key("系列甲")]) == {"AAA-001", "AAA-002"}
+    assert set(census.other_films("系列甲", "AAA-001")) == {"AAA-002"}
+    assert census.canon is not None and census.canon("AV Debut") == census.canon("デビュー作品") is not None
