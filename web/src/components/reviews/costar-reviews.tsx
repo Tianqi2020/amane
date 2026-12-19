@@ -18,6 +18,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
+import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { OriginLink } from "@/components/common/origin-link";
@@ -235,11 +236,20 @@ export function CostarReviews({ film }: { film?: number }) {
       }
       toolbar={
         status === "pending" ? (
-          <RejudgeButton
-            kind="costar"
-            metadataIds={film != null ? [film] : undefined}
-            scope={film != null ? "film" : "all"}
-          />
+          <Group gap="xs">
+            <ReviewSuggestButtons
+              kind="costar"
+              onChanged={() => {
+                void queryClient.invalidateQueries({ queryKey: listCostarGroupsQueryKey() });
+                void queryClient.invalidateQueries({ queryKey: listCostarRecordsQueryKey() });
+              }}
+            />
+            <RejudgeButton
+              kind="costar"
+              metadataIds={film != null ? [film] : undefined}
+              scope={film != null ? "film" : "all"}
+            />
+          </Group>
         ) : undefined
       }
       empty={items.length === 0 && !isLoading}

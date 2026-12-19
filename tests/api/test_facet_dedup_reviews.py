@@ -865,7 +865,7 @@ async def test_brief_films_are_capped_and_sources_limit_is_adjustable(client: As
 async def test_batch_suggestions_list_only_high_confidence_llm_groups_and_confirm_merges_them(
     client: AsyncClient, repo: Repository
 ) -> None:
-    """建议批量确认: 大模型给过建议名、把握度 >= 0.9 (facet_dedup.batch_confirm_threshold) 的组单独列出, 一键按建议名合并; 低把握和规则给的不在其中."""
+    """建议批量确认: 大模型给过建议名、把握度达到门槛 (默认 0.8, 取 min(batch_confirm_threshold, min_confidence)) 的组单独列出, 一键按建议名合并; 低把握和规则给的不在其中."""
     async with repo._write_session() as session:
         for name in ("甲社", "甲社 ", "乙社", "乙 社", "丙社", "丙 社"):
             session.add(Studio(name=name))
@@ -892,7 +892,7 @@ async def test_batch_suggestions_list_only_high_confidence_llm_groups_and_confir
         ],
     )
     listed = (await client.get("facet-dedup-reviews/batch-suggestions")).json()
-    assert listed["threshold"] == 0.9 and listed["total"] == 1
+    assert listed["threshold"] == 0.8 and listed["total"] == 1
     assert listed["items"][0]["names"] == ["甲社", "甲社 "]
 
     done = (await client.post("facet-dedup-reviews/batch-confirm", json={})).json()

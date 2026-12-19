@@ -27,6 +27,13 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, U
 from pydantic_ai.models import Model
 
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
+from ..aggregate.review_suggest import (
+    SuggestQuestion,
+    SuggestRuling,
+)
+from ..aggregate.review_suggest import build_user_prompt as build_review_prompt
+from ..aggregate.review_suggest import parse_rulings as parse_review_rulings
+from ..aggregate.review_suggest import system_prompt as review_system_prompt
 from ..aggregate.unmask_llm import (
     SYSTEM_PROMPT as UNMASK_SYSTEM_PROMPT,
 )
@@ -38,6 +45,7 @@ from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
+from ..db.models import ReviewSuggestionKind
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
 from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
@@ -651,6 +659,22 @@ class _BaseAdjudicator:
             accept=lambda t: parse_unmask_rulings(t, questions) is not None,
         )
         return parse_unmask_rulings(text, questions)
+
+    async def suggest_reviews(
+        self, kind: ReviewSuggestionKind, questions: Sequence[SuggestQuestion]
+    ) -> dict[int, SuggestRuling] | None:
+        """(fork) 共演 / 演员资料来源待审的建议 (``aggregate/review_suggest.py``): 每题在两个结论里选一个并给把握度; 请求失败或答复不是约定的 JSON 返回 None."""
+        if not questions:
+            return {}
+        text = await self._ask_kept(
+            f"review:{kind}",
+            review_system_prompt(kind),
+            build_review_prompt(kind, questions),
+            fields=["review_suggest"],
+            kind="review_suggest",
+            accept=lambda t: parse_review_rulings(t, kind, questions) is not None,
+        )
+        return parse_review_rulings(text, kind, questions)
 
     async def _ask_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion

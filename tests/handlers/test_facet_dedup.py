@@ -158,7 +158,7 @@ async def test_rerun_replaces_pending_rows(repo: Repository) -> None:
 @pytest.mark.parametrize(
     ("config", "confidence", "status"),
     [
-        pytest.param(FacetDedupConfig(), 0.9, FacetDedupStatus.AUTO_MERGED, id="够把握自动合并"),
+        pytest.param(FacetDedupConfig(), 0.9, FacetDedupStatus.PENDING, id="够把握也不自动合并 (进建议批量确认)"),
         pytest.param(FacetDedupConfig(), 0.5, FacetDedupStatus.PENDING, id="把握低进审核"),
         pytest.param(FacetDedupConfig(auto_merge=False), 0.99, FacetDedupStatus.PENDING, id="关掉自动合并"),
         pytest.param(FacetDedupConfig(min_confidence=0.95), 0.9, FacetDedupStatus.PENDING, id="门槛调高"),
@@ -426,10 +426,12 @@ async def test_tag_vr_spelling_is_always_the_canonical_name(repo: Repository) ->
         repo, _hot(FacetDedupConfig(llm_auto_merge_kinds=["tag"])), grouper=grouper
     ).handle(FacetDedupPayload(kind=FacetKind.TAG))
 
-    assert result.result is not None and result.result.auto_merged == 2
-    assert await _entity_names(repo, FacetKind.TAG) == ["VR", "VR専用"]
+    assert result.result is not None and result.result.auto_merged == 1  # 只有比对键相同的那一组自动合并
+    assert await _entity_names(repo, FacetKind.TAG) == ["VR", "VR専用", "高清VR"]
     rows, _ = await repo.list_facet_dedup_reviews()
-    assert sorted((r.source.value, r.decided_canonical) for r in rows) == [("key", "VR"), ("llm", "VR専用")]
+    by_source = {r.source.value: r for r in rows}
+    assert by_source["key"].decided_canonical == "VR"
+    assert by_source["llm"].status is FacetDedupStatus.PENDING and by_source["llm"].suggested_canonical == "VR専用"
 
 
 async def _series(repo: Repository, spec: dict[str, int]) -> None:
@@ -448,15 +450,22 @@ async def _series(repo: Repository, spec: dict[str, int]) -> None:
 @pytest.mark.parametrize(
     ("kind", "kinds", "status"),
     [
-        pytest.param(FacetKind.STUDIO, None, FacetDedupStatus.AUTO_MERGED, id="片商默认自动"),
-        pytest.param(FacetKind.SERIES, None, FacetDedupStatus.AUTO_MERGED, id="系列默认自动 (用户 12-18 定)"),
+        pytest.param(
+            FacetKind.STUDIO, None, FacetDedupStatus.PENDING, id="片商默认也进审核 (用户 12-19: 大模型不再自动合并)"
+        ),
+        pytest.param(FacetKind.SERIES, None, FacetDedupStatus.PENDING, id="系列默认也进审核"),
         pytest.param(FacetKind.TAG, None, FacetDedupStatus.PENDING, id="标签默认进审核"),
-        pytest.param(FacetKind.SERIES, ["studio"], FacetDedupStatus.PENDING, id="配置里去掉系列就进审核"),
+        pytest.param(
+            FacetKind.SERIES,
+            ["series", "studio"],
+            FacetDedupStatus.PENDING,
+            id="配置里写着系列也不自动合并 (设置已停用)",
+        ),
         pytest.param(FacetKind.STUDIO, [], FacetDedupStatus.PENDING, id="清空后全部进审核"),
     ],
 )
 @pytest.mark.asyncio
-async def test_llm_auto_merge_only_for_configured_kinds(
+async def test_llm_groups_never_auto_merge_whatever_kinds_are_configured(
     repo: Repository, kind: FacetDedupKind, kinds: list[str] | None, status: FacetDedupStatus
 ) -> None:
     if kind == FacetKind.STUDIO:
@@ -644,13 +653,14 @@ async def test_director_llm_groups_go_pending_when_kind_not_auto(repo: Repositor
 
 
 @pytest.mark.asyncio
-async def test_director_llm_groups_auto_merge_by_default(repo: Repository) -> None:
+async def test_director_llm_groups_go_pending_by_default(repo: Repository) -> None:
     await _directors(repo, {"宝瀬博教": 19, "宮瀬博教": 1, "TODO": 2})
     grouper = FakeGrouper([[_group(["宝瀬博教", "宮瀬博教"], confidence=0.99)]])
 
     result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.DIRECTOR))
 
-    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (1, 0)
+    # 大模型分出的组不再自动合并 (用户 12-19): 进待审, 够把握的进「建议批量确认」, 由用户一键确认
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
 
 
 @pytest.mark.asyncio
@@ -779,16 +789,17 @@ async def test_variant_group_survives_when_llm_saw_it_and_declined_to_group(repo
 @pytest.mark.asyncio
 async def test_remaining_variant_members_stay_pending_when_llm_takes_one_member_away(repo: Repository) -> None:
     await _studios(repo, {"あいか": 3, "アイカ": 2, "Aika": 1, "Unrelated Corp": 4})
-    # 大模型把其中一个成员与不相干的名字分成一组, 且把握度高: 那一对自动合并, 剩下的变体成员仍要进审核.
+    # 大模型把其中一个成员与不相干的名字分成一组, 且把握度高: 大模型分出的组不再自动合并 (用户 12-19), 进审核 (够把握的进「建议批量确认」);
+    # 变体组 (这时 Aika 还没被拿走) 照样进审核.
     grouper = FakeGrouper([[_group(["Aika", "Unrelated Corp"], confidence=0.99)]])
 
     result = await FacetDedupHandler(repo, _hot(_ALL_AUTO), grouper=grouper).handle(
         FacetDedupPayload(kind=FacetKind.STUDIO)
     )
 
-    assert result.result is not None and result.result.auto_merged == 1
+    assert result.result is not None and result.result.auto_merged == 0
     rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
-    assert [sorted(r.names) for r in rows] == [["あいか", "アイカ"]]
+    assert sorted(sorted(r.names) for r in rows) == [["Aika", "Unrelated Corp"], ["Aika", "あいか", "アイカ"]]
 
 
 @pytest.mark.asyncio
@@ -2177,10 +2188,13 @@ async def test_llm_same_answer_for_unsent_group_auto_merges_and_different_answer
     config = FacetDedupConfig(llm_auto_merge_kinds=["series"])
     await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.SERIES))
 
-    assert "新冬の旅館" not in await _entity_names(repo, FacetKind.SERIES)  # 判同一个且 >=0.8: 自动合并
+    assert "新冬の旅館" in await _entity_names(
+        repo, FacetKind.SERIES
+    )  # 判同一个也不自动合并 (用户 12-19): 进待审, 够把握的进建议批量确认
     [distinct] = await _rows(repo, FacetDedupStatus.REJECTED)
     assert distinct.source is FacetDedupSource.AUTO_DISTINCT and "大模型判定不同" in distinct.reason
-    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+    [same_row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert sorted(same_row.names) == sorted(["冬の旅館", "新冬の旅館"]) and same_row.source is FacetDedupSource.LLM
 
     pair = sorted(["夏祭りの記憶", "新夏祭りの記憶"])
     asked_before = sum(pair in hints for hints in grouper.hints)
@@ -2188,7 +2202,7 @@ async def test_llm_same_answer_for_unsent_group_auto_merges_and_different_answer
     await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.SERIES))
     assert len(await _rows(repo, FacetDedupStatus.REJECTED)) == 1  # 记录沿用, 不重复记
     assert sum(pair in hints for hints in grouper.hints) == asked_before  # 判不同的组第二轮不再送大模型
-    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+    assert len(await _rows(repo, FacetDedupStatus.PENDING)) == 1  # 待审行沿用, 不重复记
 
 
 @pytest.mark.asyncio
@@ -2290,7 +2304,7 @@ async def test_llm_different_goes_pending_with_the_model_reason_when_auto_merge_
 
 
 @pytest.mark.asyncio
-async def test_series_group_silent_in_main_batch_is_asked_again_and_can_merge(repo: Repository) -> None:
+async def test_series_group_silent_in_main_batch_is_asked_again_and_goes_pending_when_same(repo: Repository) -> None:
     await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
     pair = sorted(["夏祭りの記憶", "新夏祭りの記憶"])
     same = _group(pair, canonical="夏祭りの記憶", confidence=0.95)
@@ -2301,8 +2315,11 @@ async def test_series_group_silent_in_main_batch_is_asked_again_and_can_merge(re
     )
 
     assert len(grouper.calls) == 2 and grouper.calls[1][1] == [pair]
-    assert "新夏祭りの記憶" not in await _entity_names(repo, FacetKind.SERIES)
-    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+    assert "新夏祭りの記憶" in await _entity_names(
+        repo, FacetKind.SERIES
+    )  # 补送这轮判同一个: 也不自动合并, 进待审 (用户 12-19)
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert sorted(row.names) == pair and row.source is FacetDedupSource.LLM
 
 
 @pytest.mark.asyncio

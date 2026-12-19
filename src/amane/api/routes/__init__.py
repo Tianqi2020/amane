@@ -43,6 +43,7 @@ from .recompute import router as recompute_router
 from .release_versions import router as release_versions_router  # (fork)
 from .resources import router as resources_router
 from .review_rejudge import router as review_rejudge_router  # (fork)
+from .review_suggestions import router as review_suggestions_router  # (fork)
 from .saved_queries import router as saved_queries_router
 from .schedules import router as schedules_router
 from .semantic import router as semantic_router
@@ -85,6 +86,7 @@ router.include_router(series_folder_reviews_router)
 router.include_router(duplicate_reviews_router)
 router.include_router(facet_dedup_reviews_router)
 router.include_router(costars_router)
+router.include_router(review_suggestions_router)
 router.include_router(identity_reviews_router)
 router.include_router(lineage_router)
 router.include_router(sources_router)

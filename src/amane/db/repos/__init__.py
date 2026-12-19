@@ -53,6 +53,7 @@ from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, Stag
 from .release_versions import ReleaseVersionsRepoMixin  # (fork)
 from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
+from .review_suggestions import ReviewSuggestionsRepoMixin, SuggestionDraft  # (fork)
 from .schedules import SchedulesRepoMixin
 from .series_catalog_links import FilmCatalogMatch, LinkPruneReport
 from .series_catalogs import (
@@ -146,6 +147,7 @@ __all__ = [
     "RescueRecordResult",  # (fork)
     "ResourceRow",
     "ReviewRejudgeRepoMixin",  # (fork)
+    "ReviewSuggestionsRepoMixin",
     "SchedulesRepoMixin",
     "SeriesAlert",
     "SeriesCatalogDetail",
@@ -159,6 +161,7 @@ __all__ = [
     "StageCounts",
     "StageEntry",
     "StaleRow",
+    "SuggestionDraft",
     "TagReviewCandidates",
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",

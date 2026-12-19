@@ -34,6 +34,7 @@ import type {
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { ReviewSuggestButtons } from "@/components/reviews/review-suggest-buttons";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -394,6 +395,7 @@ export function UnresolvedReviews() {
               scope={selected.size > 0 ? "selected" : "all"}
             />
             <RejudgeButton kind="actor_field" size="sm" label={t("rejudge.buttonActorField")} />
+            <ReviewSuggestButtons kind="actor_source" size="sm" onChanged={refresh} />
           </Group>
         }
         belowToolbar={

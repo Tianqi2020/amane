@@ -380,6 +380,7 @@
       "identity_suspect": "身份核对未通过",
       "approved": "已采纳",
       "identity_confirmed": "演员页作品列表里有本片",
+      "profile_backed": "只有一个来源列了, 演员库里这个人有资料 / 头像 / 作品",
       "duplicate_suspect": "疑似与网上写法是同一人",
       "previously_listed": "库里原有、这次名单没有",
       "male_protected": "别的片标男, 但带变性者标记或本片是变性题材, 请确认"
@@ -593,6 +594,19 @@
       "message": "将撤销这次重审留下的 {{num}} 条改动, 审核行回到重审前的样子. 之后又被改动过的行撤不了, 会跳过. 确定吗?",
       "confirm": "撤销",
       "done": "已撤销 {{undone}} 条, 没能撤销 {{failed}} 条 (审核行之后又被改动过)"
+    }
+  },
+  "reviewSuggest": {
+    "ask": "让大模型先判",
+    "button": "一键确认建议 ({{total}} 条)",
+    "unavailable": "没有配置大模型, 无法出建议",
+    "asked": "问了 {{asked}} 条, 给出建议 {{suggested}} 条, {{failed}} 条请求失败",
+    "done": "已处理 {{done}} 条, {{failed}} 条没能处理 (留在待审)",
+    "confirmTitle": "批量确认建议",
+    "confirm": "全部确认",
+    "confirmMessage": {
+      "costar": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 条按各自的建议处理: 判是共演的采纳, 判不是的撤回。每条依据都留着, 可逐条撤回; 名单在下次重刮时才变。",
+      "actor_source": "把大模型把握度不低于 {{threshold}}% 判定「页面是另一个人」的 {{total}} 条确认保留库里现值。判定「是同一人」的不在这里, 仍逐条看。"
     }
   }
 }

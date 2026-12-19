@@ -373,7 +373,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_post_batch_dedup.py::test_switch_off_does_not_trigger",
         "tests/scheduler/test_post_batch_dedup.py::test_finished_batch_queues_director_actor_dedup_and_site_id_merge",
     ),
-    "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    "facet_dedup.llm_auto_merge_kinds": (
+        f"{_FACET_DEDUP}::test_llm_groups_never_auto_merge_whatever_kinds_are_configured",
+    ),
     "facet_dedup.actor_single_source_min": (
         "tests/handlers/test_actor_stage_name.py::test_single_source_with_one_film_merges_and_records_basis",
         "tests/aggregate/test_actor_dup.py::test_single_source_with_cross_credit_is_strong",
