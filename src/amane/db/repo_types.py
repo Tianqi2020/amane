@@ -529,6 +529,18 @@ class ActorBrowseParams(BaseModel):
         default=None,
         description="没有任何关联影片的演员: hide 不列出 / include 一并列出 / only 只列出这些; 给了就盖过 include_filmless",
     )
+    no_info: Literal["hide", "include", "only"] | None = Field(
+        default=None,
+        description="(fork) 没有任何人物信息 (人物标量 / 简介都空, 性别也未知) 的演员: include 不限 (默认) / only 只列出这些 / hide 不列出; 与 has_person 同时给时都要满足",
+    )
+    no_image: Literal["hide", "include", "only"] | None = Field(
+        default=None,
+        description="(fork) 没有头像的演员: include 不限 (默认) / only 只列出这些 / hide 不列出; 与 has_image 同时给时都要满足",
+    )
+    unknown_gender: Literal["hide", "include", "only"] | None = Field(
+        default=None,
+        description="(fork) 性别未知的演员: include 不限 (默认, 仍受 gender 多选限制) / only 只列出性别未知的 (盖过 gender 多选) / hide 不列出",
+    )
     gender: list[ActorGender] | None = Field(default=None, description="性别多选 (可重复)")
     birthday_min: str | None = Field(default=None, description="生日下界 YYYY-MM-DD")
     birthday_max: str | None = Field(default=None, description="生日上界 YYYY-MM-DD")

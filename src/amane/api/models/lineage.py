@@ -148,7 +148,7 @@ class LineageChooseSourceResponse(BaseModel):
     value: Any
 
 
-GapState = Literal["failed", "missing", "circuit_skipped"]
+GapState = Literal["failed", "missing", "circuit_skipped", "permanent"]
 
 
 def _default_gap_states() -> list[GapState]:
@@ -161,12 +161,14 @@ class SiteGapItem(BaseModel):
     variant: str
     content_type: str
     state: GapState
-    """``failed`` = 请求失败过 (原因见 ``reason``); ``missing`` = 没有快照或没查."""
+    """``failed`` = 请求失败过 (原因见 ``reason``); ``missing`` = 没有快照或没查; ``permanent`` = 固定失败 (原因见 ``reason``, 不自动重试, 可手动补抓)."""
     reason: str | None
     """快照 ``_stale.reason`` (失败原因, 如 ``login_required``)."""
     tried_at: str | None
     source: Literal["raw", "lineage", "rescue"]
     """判定依据: 库里的快照状态 / 第二层逐站结论."""
+    next_retry_at: str | None = None
+    """(fork) 暂时失败的兜底站失败行下次自动重试的时刻 (ISO); 固定失败 (``state=permanent``) 不会自动重试, 此项为空."""
 
 
 class SiteGapsResponse(BaseModel):

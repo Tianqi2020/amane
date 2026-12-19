@@ -200,8 +200,21 @@
       "title_one": "{{count}} fallback source request failed",
       "title_other": "{{count}} fallback source requests failed",
       "item": "{{site}}: {{reason}}",
+      "permanentItem": "{{site}}: permanent failure ({{reason}})",
+      "nextRetry": ", next automatic retry {{time}}",
       "unknownReason": "request error",
-      "hint": "These sources returned no data this time (this is not \"not found\"). They are listed in the site gaps of source lineage for one-click retry; when a site recovers they are retried automatically (can be turned off in settings)."
+      "reason": {
+        "age_verification": "age check returned an empty shell page",
+        "not_found": "archived page is not this work's detail page / no archive for this title",
+        "rate_limited": "rate limited",
+        "cooldown": "archive site cooling down",
+        "network": "network error",
+        "cloudflare_challenge": "challenge page",
+        "queue_timeout": "queue timeout",
+        "fetch_timeout": "fetch timeout"
+      },
+      "hint": "Temporarily failed sources returned no data this time (this is not \"not found\"). They are retried automatically with backoff (can be turned off in settings), retried when a site recovers, and listed in the site gaps of source lineage for one-click retry.",
+      "permanentHint": "Permanent failures will not get better on retry, so they are not retried automatically. Retry them manually (choose \"permanent\" in the site gaps of source lineage) or retry this task."
     },
     "rescueReport": {
       "accepted": "Rescue source {{site}}: used ({{fields}})",
@@ -596,6 +609,7 @@
         "unreachable": "translation service unreachable",
         "timeout": "translation service timed out",
         "http_error": "translation service returned error {{status}}",
+        "model_not_found": "permanent failure (model not found, translation service returned 404)",
         "invalid_output": "no usable translation returned",
         "names_altered": "translation altered names or proper nouns",
         "other": "translation error"

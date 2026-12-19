@@ -30,6 +30,7 @@ from ..aggregate.stale import (
     is_failure_reason,
     stale_reason,
 )
+from ..rescue_permanent import is_permanent_row
 from .store import JUDGMENTS, VERDICTS
 
 if TYPE_CHECKING:
@@ -38,9 +39,9 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from .store import LineageStore
 
-GAP_STATES = ("failed", "missing", "circuit_skipped")
+GAP_STATES = ("failed", "missing", "circuit_skipped", "permanent")
 DEFAULT_RESCRAPE_STATES = ("failed", "circuit_skipped")
-"""补抓默认只补这两类: ``missing`` 含「站里本来就没有这部片」, 要显式传."""
+"""补抓默认只补这两类: ``missing`` 含「站里本来就没有这部片」, ``permanent`` (固定失败, 重试也不会变好) 都要显式传."""
 _DEFINITE = PINNED_REASONS | {REASON_SKIPPED_BY_PREFIX, REASON_NFO_NOT_FOUND}
 """确定的结论 (这个站对这部片没有可取的数据): 不算「没拿到」."""
 _PAGE = 200
@@ -60,12 +61,15 @@ class SiteGap:
     variant: str
     content_type: str
     state: str
-    """``failed`` (请求失败过) / ``missing`` (没有快照或没查) / ``circuit_skipped`` (上次刮削因站点登录失效熔断被跳过, 没发请求)."""
+    """``failed`` (请求失败过) / ``missing`` (没有快照或没查) / ``circuit_skipped`` (上次刮削因站点登录失效熔断被跳过, 没发请求) /
+    ``permanent`` (固定失败, 原因见 ``reason``: 重试也不会变好, 不自动重试, 要重试手动补抓, ``rescue_permanent``)."""
     reason: str | None
     """快照 ``_stale.reason`` (失败原因); 只靠第二层结论判出时为 ``failed``, 没有快照时为 ``None``."""
     tried_at: str | None
     source: str
     """``raw`` (库里的快照状态) / ``lineage`` (第二层逐站结论) / ``rescue`` (兜底站失败记录)."""
+    next_retry_at: str | None = None
+    """(fork) 暂时失败的兜底站失败行下一次自动补抓的时刻 (ISO); 固定失败 / 次数用完 / 没开自动补抓 / 不是兜底站失败行时为 ``None``."""
 
 
 def classify_snapshots(snapshots: Mapping[str, Any], site: str) -> tuple[str, str | None, str | None] | None:
@@ -124,8 +128,13 @@ async def list_site_gaps(
     states: Sequence[str] = GAP_STATES,
     limit: int | None = None,
     skip_bases: Sequence[str] = SKIP_BASES,
+    auto_retry: bool = False,
+    retry_max: int = 0,
 ) -> list[SiteGap]:
-    """``routes``: 内容类型 -> 该类型路由里的站名 (``hot.scraping.content_routes``); 站不在路由里的影片不列."""
+    """``routes``: 内容类型 -> 该类型路由里的站名 (``hot.scraping.content_routes``); 站不在路由里的影片不列.
+    ``auto_retry`` / ``retry_max``: 自动补抓设置 (``scraping.rescue_auto_retry`` / ``rescue_retry_max``), 用来算兜底失败行的下次自动重试时间."""
+    from ..handlers.rescue_backoff import next_auto_retry_at  # 延迟导入: handlers 反过来用本模块
+
     lineage_failed = await _by_lineage(store, site, "v.verdict = 'failed'")
     bases = ", ".join(f"'{b}'" for b in skip_bases if b in SKIP_BASES)  # 只收已知的几个常量, 不拼用户输入
     lineage_circuit = await _by_lineage(store, site, f"v.verdict = 'skipped' AND v.basis IN ({bases})")
@@ -142,17 +151,20 @@ async def list_site_gaps(
                 failure = rescue_rows.get(row["id"])
                 if failure is not None and not await _still_wanted(repo, row["id"], failure.wanted):
                     failure = None  # 当时想补的字段现在都有了: 不再算缺口
-                if failure is not None and "failed" in states:
+                gap_state = "permanent" if failure is not None and is_permanent_row(failure.status) else "failed"
+                if failure is not None and gap_state in states:
+                    retry_at = next_auto_retry_at(failure, auto_retry=auto_retry, retry_max=retry_max)
                     out.append(
                         SiteGap(
                             metadata_id=row["id"],
                             number=row["number"],
                             variant=row["variant"] or "",
                             content_type=str(row["content_type"]),
-                            state="failed",
+                            state=gap_state,
                             reason=failure.reason or failure.status,
                             tried_at=failure.last_failed_at.isoformat(),
                             source="rescue",
+                            next_retry_at=retry_at.isoformat() if retry_at is not None else None,
                         )
                     )
                     if limit is not None and len(out) >= limit:

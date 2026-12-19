@@ -152,6 +152,7 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
           headline={task.error}
           failed={task.status === "failed"}
           taskId={task.id}
+          rescueFailures={detail.rescue_failures ?? []}
         />
       ) : null}
 

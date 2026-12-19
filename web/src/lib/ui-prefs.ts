@@ -54,3 +54,18 @@ export function useLocalPref<T extends string | number | boolean>(
   );
   return [value, setValue];
 }
+
+/**
+ * 取值限定在 `allowed` 里的字符串偏好 (筛选下拉、分段控件); 存的值不在名单里 (版本升级去掉了选项) 当作没存过.
+ * 用于「刷新 / 下次打开还停在上次选的筛选」的面板内筛选, 不进地址.
+ */
+export function useLocalEnumPref<T extends string>(
+  key: string,
+  allowed: readonly T[],
+  fallback: T,
+): [T, (value: T) => void] {
+  const [raw, setRaw] = useLocalPref<string>(key, fallback);
+  const value = (allowed as readonly string[]).includes(raw) ? (raw as T) : fallback;
+  const setValue = useCallback((next: T) => setRaw(next), [setRaw]);
+  return [value, setValue];
+}

@@ -229,6 +229,8 @@ class RescueSiteReport(BaseModel):
     """在共享主机门 (存档门) 前排队的秒数 (不计入每站 180 秒取回时限); 没排过队时不出现."""
     triggers: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """这个站这次为什么被请求 (触发原因, 如 ``primary_missing`` / ``no_thumb`` / ``identity_unsettled``); 没请求的站在 ``reason`` 里 (如 ``on_demand_not_triggered``)."""
+    permanent: bool = Field(default=False, exclude_if=lambda v: not v)
+    """(fork) ``failed`` 且是固定失败 (如 hmv 年龄确认拿到空壳页): 重试也不会变好, 不自动重试, 界面标「固定失败 (原因)」; 暂时失败不出现."""
 
 
 class RescueNote(BaseModel):

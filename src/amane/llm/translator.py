@@ -6,6 +6,7 @@
 import asyncio
 import hashlib
 import re
+import time
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -28,7 +29,14 @@ from . import offline
 from .adjudicator import is_refusal
 from .cache import BASELINE_MODEL, BASIS_BASELINE, BASIS_INFERRED, BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
 from .coalescer import TranslationCoalescer
-from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
+from .failures import (
+    MODEL_NOT_FOUND_STATUS,
+    PERMANENT_KINDS,
+    TranslationFailureKind,
+    classify_exception,
+    record_failure,
+    record_success,
+)
 from .model import build_model
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
@@ -40,6 +48,8 @@ DEFAULT_TIMEOUT = 60.0
 
 DEFAULT_MAX_CONCURRENCY = 2
 """同时在途翻译请求数的默认上限."""
+MODEL_MISSING_COOLDOWN_SECONDS = 600.0
+"""(fork) 确认模型不存在 (404) 后翻译器不再发请求的时长; 改翻译设置会重建翻译器, 冷却随之清零."""
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 """去除提供商写进正文的思维链, 仅保留最终答案. ``ModelResponse.text`` 已排除 ``ThinkingPart``."""
@@ -263,6 +273,9 @@ class LLMTranslator:
         self._slots = asyncio.Semaphore(max(1, max_concurrency))
         self._system_prompt = system_prompt
         self._field_prompts: Mapping[MetadataField, str] = field_prompts or {}
+        self._model_missing_until = (
+            0.0  # (fork) 模型不存在 (404) 的冷却截止 (``time.monotonic``); 重建翻译器 (改设置) 即清零
+        )
 
     async def translate(
         self,
@@ -593,6 +606,10 @@ class LLMTranslator:
     ) -> str | None:
         """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常 (离线重算的闸门拦下时抛 ``ModelCallSkipped``, 由 ``_translate_llm`` 收住)."""
         offline.check(f"translate:{field}")
+        if time.monotonic() < self._model_missing_until:
+            # (fork) 刚确认过模型不存在 (404): 冷却期内不再发请求, 直接记同一个固定失败
+            record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
+            return None
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system_prompt), UserPromptPart(content=user_prompt)])
         ]
@@ -604,11 +621,19 @@ class LLMTranslator:
                     response = await model_request(self._model, messages, model_settings=settings)
                     break
                 except Exception as e:
+                    kind, status_code = classify_exception(e)
+                    if kind in PERMANENT_KINDS:
+                        # (fork) 固定失败 (模型 / 接口不存在): 重试也不会变好, 不重试; 翻译器冷却一段时间, 免得每部片都白问一遍
+                        self._model_missing_until = time.monotonic() + MODEL_MISSING_COOLDOWN_SECONDS
+                        logger.warning(
+                            "LLM model not found, not retrying", status_code=status_code, kind=str(kind), error=str(e)
+                        )
+                        record_failure(field, kind, status_code, retry=retry)
+                        return None
                     if attempt == 1:
                         logger.info("LLM request failed, retrying once", error=str(e))
                         continue
                     logger.warning("LLM request failed, retries exhausted", error=str(e))
-                    kind, status_code = classify_exception(e)
                     record_failure(field, kind, status_code, retry=retry)
                     return None
         assert response is not None

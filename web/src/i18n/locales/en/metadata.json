@@ -366,6 +366,7 @@
         "unreachable": "Translation service unreachable",
         "timeout": "Request timed out",
         "http_error": "Translation service returned an error",
+        "model_not_found": "Permanent failure (model not found, translation service returned 404)",
         "invalid_output": "Unusable model output (empty, same as source, or still in the source language)",
         "names_altered": "Translation altered names or proper nouns (still failed after one retry)",
         "other": "Unknown error"
@@ -404,12 +405,6 @@
     "searchPlaceholder": "Search name or alias…",
     "empty": "No actors",
     "hasImage": "Photo",
-    "filterPerson": "Person info",
-    "filterHasPerson": "Has info",
-    "filterNoPerson": "No info",
-    "filterImage": "Photo",
-    "filterHasImage": "Has photo",
-    "filterNoImage": "No photo",
     "filterBasics": "Basic filters",
     "filterProfile": "Profile details",
     "age": "Age",
@@ -508,6 +503,10 @@
       "action": "Import avatar",
       "success": "Avatar imported and locked"
     },
+    "filterNoInfo": "Actors without info",
+    "filterNoImageTri": "Actors without a photo",
+    "filterUnknownGender": "Actors with unknown gender",
+    "presence": { "any": "Any", "only": "Only", "hide": "Hide" },
     "filterFilmless": "Actors without films",
     "filmless": {
       "show": "Any",
