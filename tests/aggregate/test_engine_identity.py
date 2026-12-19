@@ -418,3 +418,35 @@ class TestOfflineRejudge:
         cache[R18]["_identity"] = identity_mark("excluded", "2026-12-11T00:00:00+00:00", {"reason": NARROWED_REASON})
         judged = await self._run(data, cache, rejudge=True)
         assert judged.usable.get(R18) is None  # 标记还在: 不进聚合
+
+
+class TestOfflineRejudgeRescueSites:
+    @pytest.mark.asyncio
+    async def test_rescue_site_with_an_old_conflicting_exclusion_is_rejudged_offline(self) -> None:
+        """兜底来源 (avwiki 等) 旧标记带冲突维度: 离线重算也按现行规则重判, 不让旧规则的结论永远留着; 不重算时仍是排除."""
+        from amane.aggregate import cache_only_sites, rejudge_identity_marks
+        from amane.aggregate.stale import identity_mark
+
+        data = _midv()
+        data["avwiki"] = data[DMM].model_copy(update={"series": None})
+        mark = identity_mark(
+            "excluded",
+            "2026-12-11T00:00:00+00:00",
+            {"conflicts_with": [DMM], "dimensions": ["actors"], "main_sites": [DMM]},
+        )
+        cache = {site: meta.model_dump() for site, meta in data.items()}
+        cache["avwiki"]["_identity"] = mark
+
+        async def run(rejudge: bool):
+            crawlers = _crawlers(data)
+            with cache_only_sites(list(crawlers)), rejudge_identity_marks(rejudge):
+                return await execute_graph(
+                    build_graph(_priority([DMM, R18, OFF, "avwiki"]), {}),
+                    crawlers,
+                    SearchQuery("MIDV-023"),
+                    db_cache=cache,
+                )
+
+        assert (await run(False)).usable.get("avwiki") is None
+        judged = await run(True)
+        assert judged.usable.get("avwiki") is not None and "avwiki" not in judged.excluded

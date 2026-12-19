@@ -231,3 +231,45 @@ async def test_repository_series_census_counts_numbers_per_series(repo) -> None:
     assert set(census.films[match_key("系列甲")]) == {"AAA-001", "AAA-002"}
     assert set(census.other_films("系列甲", "AAA-001")) == {"AAA-002"}
     assert census.canon is not None and census.canon("AV Debut") == census.canon("デビュー作品") is not None
+
+
+@pytest.mark.asyncio
+async def test_repository_series_census_reads_only_needed_fields_with_the_same_filters(repo) -> None:
+    """SQL 取字段的口径与 ``census_from_rows`` 一致: 跳过旧 NFO (含带语言的键)、旧快照与没放行的; 丢弃的片不数."""
+    from amane.utils.name_key import match_key
+
+    await repo.upsert_metadata(
+        "AAA-001",
+        raw={
+            "javdb": {"series": "系列甲", "title": "片名一", "plot": "很长的简介" * 50},
+            "local_nfo": {"series": "系列乙", "title": "旧NFO片名"},
+            "javbus": {"series": "系列丙", "title": "旧", "_stale": {"reason": "x"}},
+            "avbase": {"series": "系列丁", "title": "疑", "_identity": {"state": "held"}},
+            "dmm:ja": {"series": "系列戊", "title": "放行", "_identity": {"state": "released"}},
+        },
+    )
+    census = await repo.series_census(fresh=True)
+    assert set(census.films) == {match_key("系列甲"), match_key("系列戊")}
+    assert match_key("旧NFO片名") not in census.titles
+
+
+@pytest.mark.asyncio
+async def test_concurrent_series_census_loads_run_once(repo, monkeypatch) -> None:
+    import asyncio
+
+    from amane.db import series_census as module
+
+    await repo.upsert_metadata("AAA-001", raw={"javdb": {"series": "系列甲", "title": "片名一"}})
+    calls: list[int] = []
+    real = module.census_from_rows
+
+    def counting(rows, canon):
+        calls.append(1)
+        return real(rows, canon)
+
+    monkeypatch.setattr(module, "census_from_rows", counting)
+    await repo.series_census(fresh=True)
+    calls.clear()
+    module._CACHE.clear()
+    results = await asyncio.gather(*(repo.series_census() for _ in range(5)))
+    assert len(calls) == 1 and all(r is results[0] for r in results)

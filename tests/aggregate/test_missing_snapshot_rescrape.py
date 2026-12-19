@@ -63,3 +63,10 @@ async def test_missing_mgstage_snapshot_is_flagged_when_nothing_proves_the_file(
 @pytest.mark.asyncio
 async def test_not_flagged_when_a_cached_site_already_proves_the_file() -> None:
     assert await _offline(140.5, {"dmm": 140, "javbus": 140}) == {}
+
+
+@pytest.mark.asyncio
+async def test_legacy_nfo_runtime_does_not_count_as_proving_the_file() -> None:
+    """旧 NFO 的片长恰与文件吻合也不算「有站证明了文件」: 网上来源都对不上时, 缺快照的站照样记待重刮."""
+    deferred = await _offline(154.8, {"dmm": 140, "javbus": 140, "local_nfo": 155})
+    assert set(deferred) == {"mgstage"}
