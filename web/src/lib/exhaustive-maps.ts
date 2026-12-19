@@ -332,6 +332,7 @@ export const TRANSLATION_FAILURE_KINDS = exhaustiveTuple<TranslationFailureKind>
   "unreachable",
   "timeout",
   "http_error",
+  "model_not_found",
   "invalid_output",
   "names_altered",
   "other",

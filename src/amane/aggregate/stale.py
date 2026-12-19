@@ -35,6 +35,11 @@ IDENTITY_MARK = "_identity"
 """站级身份核对留下的标记 ``{state: excluded | held, at, conflicts_with, dimensions, ...}``: 快照属于另一部片 (excluded) 或
 身份尚未判定、不供值 (held). 不是 ``MediaMetadata`` 字段, 反序列化时被忽略; 站点下次取到时整份快照被新的取代, 标记随之消失."""
 
+CONSENSUS_MARK = "_consensus"
+"""(fork) 跨站一致性核对把这个站判成选错了片 (同号另一部) 后留的记录 ``{winner: [站...], year, result, at}``: ``result`` 是 ``replaced`` (按胜出那部片的线索
+重取到了另一部) / ``kept`` (重取仍不是 / 取不到, 保留原结果) / ``not_refetchable`` (这个站不能按证据挑片, 没有重取). 胜出的片没变时下次核对不再重取;
+被判排除的快照 (``_identity``) 带着它时缓存模式也不再为它发请求 (点名重刮除外). 不是 ``MediaMetadata`` 字段, 与 ``_identity`` 同类, 站点下次取到时随整份快照被取代."""
+
 REASON_SKIPPED_BY_PREFIX = "skipped_by_prefix"
 REASON_NOT_IN_ROUTE = "not_in_route"
 REASON_NOT_FETCHED = "not_fetched"

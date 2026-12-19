@@ -15,18 +15,16 @@ from PIL import Image
 
 from amane.aggregate.rating import compute_rating
 from amane.app.runtime import build_network_stack
-from amane.config import HotSettings, NfoImportConfig, RatingConfig, ScrapingConfig, SiteConfig
+from amane.config import HotSettings, RatingConfig, ScrapingConfig, SiteConfig
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import MediaFileStatus, NfoReviewStatus, RoutineType, TaskType
+from amane.db.models import MediaFileStatus, RoutineType, TaskType
 from amane.enums import Language, MetadataField
 from amane.handlers import OrganizeHandler, OrganizePayload, ScrapeHandler, ScrapePayload
-from amane.llm.adjudicator import Choice
 from amane.media import materialize_images
 from amane.net.errors import RequestError
 from amane.net.http import RateLimiters
 from amane.parsing import ContentType
 from amane.scheduler.cron import CronScheduler
-from tests.handlers import test_legacy_nfo_import as legacy
 from tests.helpers import stub_web_session
 from tests.media.test_pipeline import FakeClient
 from tests.net.test_http import _no_sleep, _StubResponse, _StubSession
@@ -114,36 +112,6 @@ async def test_translate_fields_selects_translated_fields(repo: Repository, reso
         "title": ("[zh_cn]Mock Title", [MetadataField.TITLE]),
         "none": ("Mock Title", []),
     }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("min_confidence", "status"),
-    [(0.5, NfoReviewStatus.LLM), (0.99, NfoReviewStatus.PENDING)],
-)
-async def test_nfo_import_min_confidence_gates_llm_ruling(
-    repo: Repository,
-    resource_store: ResourceStore,
-    tmp_path: Path,
-    min_confidence: float,
-    status: NfoReviewStatus,
-) -> None:
-    """nfo_import.min_confidence: 大模型把握 0.95 的裁决, 门槛 0.5 时采纳, 门槛 0.99 时转人工待审."""
-    adjudicator = legacy.FakeAdjudicator(Choice.NFO)
-    handler = ScrapeHandler(
-        repo=repo,
-        factory=legacy.Factory(legacy.OnlineCrawler()),  # type: ignore[arg-type]
-        resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(min_confidence=min_confidence, order_fields=[])),
-        adjudicator=adjudicator,  # type: ignore[arg-type]
-    )
-    media_id = await legacy._media(repo, tmp_path)
-
-    result = await handler.handle(legacy._payload(media_id))
-
-    assert result.success is True
-    rows, _ = await repo.list_nfo_reviews()
-    assert [r.review.status for r in rows] == [status]
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,8 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -36,6 +38,7 @@ from difflib import SequenceMatcher
 from enum import StrEnum
 from fractions import Fraction
 from typing import NamedTuple, cast
+from urllib.parse import urlsplit
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -49,6 +52,7 @@ from .actor_identity_rules import (
     DEFAULT_FEMALE_ONLY_SITES,
     IdentityRules,
     SourceVerdict,
+    has_real_profile,
     is_anonymous_name,
     judge_unsettled_source,
     profile_field_count,
@@ -125,10 +129,10 @@ BIRTHDAY_TIER_NAMES: tuple[str, ...] = ("official", "high", "low")
 
 
 def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
-    """站点的档次序号 (0 官方、1 高可信、2 低可信); 不在表里按高可信."""
+    """站点的档次序号 (0 官方、1 高可信、2 低可信); 不在表里按低可信 (其余聚合站, 用户 12-19)."""
     table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers  # 仅供 ``apply_year_only_rule`` 取档次排序
-    name = table.get(site, table.get(source_group(site), "high"))
-    return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 1
+    name = table.get(site, table.get(source_group(site), "low"))
+    return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 2
 
 
 TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
@@ -289,6 +293,8 @@ class Assessment:
     """页面日期窗口内库里的影片数 (页面有作品列表、零重合、窗口已知时才有值, 否则 0)."""
     counter: bool = False
     """反证: 只给标题的站点, 窗口内库里有足够多的影片却一部都对不上 (不够判 ``FOREIGN``)."""
+    library_empty: bool = False
+    """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 此时才允许单一来源凭资料采用 (``judge_unsettled_source``)."""
     detail: Mapping[str, object] = field(default_factory=dict)
     """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号 (前 20 个)."""
 
@@ -321,7 +327,7 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
             return _cast_assessment(cast_name, cast_numbers, listed, detail)
         return Assessment(Evidence.NONE, reason="页面没有作品列表", detail=detail)
     if not refs and not refs.shared_only:
-        return Assessment(Evidence.NONE, listed=listed, reason="库里该演员没有影片", detail=detail)
+        return Assessment(Evidence.NONE, listed=listed, reason="库里该演员没有影片", library_empty=True, detail=detail)
     matched = sorted(numbers & refs.numbers)
     common = len(matched) + len(titles & refs.title_keys)
     dated = _dated_title_matches(meta, refs)
@@ -975,6 +981,32 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
             )
 
 
+_FINGERPRINT_FIELDS = (
+    "name",
+    "current_name",
+    "birthday",
+    "birthplace",
+    "height",
+    "bust",
+    "waist",
+    "hip",
+    "cup",
+    "provider_ids",
+)
+
+
+def snapshot_fingerprint(meta: ActorMetadata) -> str:
+    """站点页面快照里「身份相关」字段的指纹: 人工确认「页面就是这个演员」时记下, 之后这些字段变了 (指纹对不上) 确认即失效, 回到待审.
+
+    只取名字、现名、生日、出身地、三围身高、杯、站点人物编号与来源地址的路径; 作品列表、头像、简介、备注、别名、取得时间都不算
+    (页面多几部作品、换头像、改简介不是换了一个人; 别名入库前还会按演员页原文剔过作品名, 两边口径不同)."""
+    dumped = meta.model_dump(mode="json")
+    payload: dict[str, object] = {name: dumped.get(name) for name in _FINGERPRINT_FIELDS}
+    url = meta.source_url
+    payload["source_path"] = urlsplit(url).path.rstrip("/") if url else None
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
 def resolve_site_results(
     results: Mapping[str, ActorMetadata | None],
     refs: FilmRefs | Mapping[str, FilmRefs],
@@ -991,6 +1023,7 @@ def resolve_site_results(
     height_gap: int = DEFAULT_HEIGHT_GAP_CM,
     rules: IdentityRules | None = None,
     external_female: tuple[str, str] | None = None,
+    adopted_sites: Collection[str] = (),
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -1002,6 +1035,8 @@ def resolve_site_results(
     ``external_female`` 是性别未知的演员已有的女性证据 ``(依据, 说明)`` (DMM 女优编号 / 官方出演者栏 / 作品核对通过的女演员专门站, 见
     ``actor_identity_rules.infer_gender``): 有它时放行的站不再因性别未知整条不用 (打破「没性别 -> 不采用 -> 没性别」的循环), 按已知女性的口径核对.
     ``rules`` 是可配置的规则 (``IdentityRules``).
+    ``adopted_sites`` (fork) 是人工 / 建议批量确认过「页面就是这个演员」的站: 页面作品表没有零重合 (``FOREIGN``) 时, 按作品核对通过
+    (``CONFIRMED``, 依据记「人工确认」) 处理, 之后每次刮削不再把它重判成未采用.
     ``blind_sites`` 是演员性别未知时被放行查询的站 (没有性别证据): 它们没有作品佐证 (``NONE``) 就整条不用 (``UNCHECKED``),
     作品核对通过的站同时给出 ``female_evidence``.
     ``library`` 是库里已有的、经多源核对或人工审定的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身);
@@ -1017,6 +1052,16 @@ def resolve_site_results(
     for site, meta in present.items():
         site_refs = refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())
         res.assessments[site] = assess_film_overlap(meta, site_refs, rules)
+        assessed = res.assessments[site]
+        if site in adopted_sites and assessed.evidence is Evidence.NONE:
+            res.assessments[site] = Assessment(
+                Evidence.CONFIRMED,
+                assessed.common,
+                assessed.listed,
+                "人工确认页面就是这个演员",
+                window=assessed.window,
+                detail={**assessed.detail, "adopted": True},
+            )
     _release_by_cross_site_numbers(present, res.assessments)
     evidence = {site: a.evidence for site, a in res.assessments.items()}
     for site, a in res.assessments.items():
@@ -1107,11 +1152,17 @@ def resolve_site_results(
         if any(key in _identity_keys(other) for s, other in anchored.items() if source_group(s) != group):
             continue
         a = res.assessments[site]
-        if _alias_supported(site, meta, display_keys, known):
-            named = "展示名只出现在页面别名里"
-        else:
-            named = "页面名字里没有展示名"
-        verdict, why = _unsettled_verdict(site, meta, a, anchored, rules)
+        named_linked = _alias_supported(site, meta, display_keys, known)
+        named = "展示名只出现在页面别名里" if named_linked else "页面名字里没有展示名"
+        # (fork) 「唯一的信息来源」看所有还在的页面 (几个没锚定的页面互相报同一个错人时, 谁也不是唯一来源)
+        verdict, why = _unsettled_verdict(
+            site, meta, a, anchored, rules, others_with_profile=usable, name_linked=named_linked
+        )
+        if (
+            verdict is SourceVerdict.USE
+        ):  # (fork) 单一来源、不是占位、没有冲突: 留在计票里, 依据记在身份记录 (用户 12-18 #9)
+            res.reasons[site] = f"页面主名不是这个演员, {named}; {why}"
+            continue
         if verdict is SourceVerdict.NOT_SAME:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = why
@@ -1151,16 +1202,26 @@ def _unsettled_verdict(
     a: Assessment,
     anchored: Mapping[str, ActorMetadata],
     rules: IdentityRules,
+    *,
+    others_with_profile: Mapping[str, ActorMetadata] | None = None,
+    name_linked: bool = True,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
     others = [s for s, other in anchored.items() if s != site and profile_field_count(other) > 0]
+    rivals = [
+        s for s in (others_with_profile or {}) if s != site and s not in anchored
+    ]  # 别的没锚定的页面: 互相报同一个人不算佐证
     return judge_unsettled_source(
         listed=a.listed,
         common=a.common,
         window=a.window,
+        library_empty=a.library_empty,
         sole_info_source=not others,
         placeholder_entry=not meta.name or is_anonymous_name(meta.name, rules) or is_placeholder(meta.name),
         rules=rules,
+        has_profile=has_real_profile(meta),
+        name_linked=name_linked,
+        exclusive=not rivals,
     )
 
 

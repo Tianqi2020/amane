@@ -197,11 +197,25 @@ class TaskChildItem(TaskListItem):
     """父节点内后继语义键 (如 scrape:{media_file_id})."""
 
 
+class TaskRescueFailure(BaseModel):
+    """(fork) 刮削任务记下的、还没解决的兜底来源失败行 (任务详情用)."""
+
+    site: str
+    reason: str | None = None
+    permanent: bool = False
+    """固定失败 (重试也不会变好, 不自动重试, 可在任务上手动重试); 否则是暂时失败, 按退避自动重试."""
+    retries: int = 0
+    next_retry_at: datetime | None = None
+    """暂时失败的下次自动重试时刻; 固定失败 / 次数用完 / 没开自动补抓时为空."""
+
+
 class TaskResponse(TaskListItem):
     """详情: 额外带 payload 与按类型的 result."""
 
     payload: dict = Field(default_factory=dict)
     result: TaskResultPayload | None = None
+    rescue_failures: list[TaskRescueFailure] = Field(default_factory=list)  # (fork)
+    """这个任务记下的未解决兜底来源失败行 (只在详情里给); 固定失败与暂时失败分开标, 暂时失败带下次自动重试时间."""
 
     @field_validator("result", mode="before")
     @classmethod

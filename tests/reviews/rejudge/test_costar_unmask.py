@@ -228,30 +228,11 @@ async def test_drop_listed_costars_after_legacy_import() -> None:
     ]
 
 
-async def test_previously_listed_actor_dropped_from_the_list_is_recorded_as_pending_costar() -> None:
-    """R1c (RBD-853 的「持田茜」): 库里原来有、这次名单没有, 兜底站快照列了她: 记待审 ``previously_listed``, 不无声丢掉;
-    只有旧 NFO 列了她、已在名单里的、已记过的不记."""
-    from types import SimpleNamespace
-
-    from amane.crawlers.models import FilmActor
+async def test_handler_no_longer_has_the_previously_listed_producer() -> None:
+    """(fork, 用户 12-19) 「库里原来有、这次名单没有」不再记待审: 库里旧值不是证据, 名单只由网上来源决定; 存量行靠共演重审按现行规则重判."""
     from amane.handlers.scrape import ScrapeHandler
 
-    result = SimpleNamespace(
-        metadata=SimpleNamespace(actors=[FilmActor(name="光井ひかり"), FilmActor(name="月島ななこ")]),
-        costars=[{"name": "已记过", "status": "pending", "reason": "single_source"}],
-        raw={
-            "r18dev:jp": {"actors": [{"name": "光井ひかり"}, {"name": "月島ななこ"}]},
-            "avbase": {"actors": [{"name": "持田茜"}, {"name": "光井ひかり"}, {"name": "撤回过"}]},
-            "sougouwiki_film": {"actors": [{"name": "持田茜"}]},
-            "local_nfo": {"actors": [{"name": "只有旧NFO"}, {"name": "持田茜"}]},
-        },
-    )
-    ScrapeHandler._add_dropped_costars(result, ["持田茜", "光井ひかり", "只有旧NFO", "已记过", "撤回过"], ["撤回过"])  # type: ignore[arg-type]
-    assert [e["name"] for e in result.costars] == ["已记过", "持田茜"]
-    added = result.costars[1]
-    assert (added["status"], added["reason"]) == ("pending", "previously_listed")
-    assert added["written"] == {"avbase": "持田茜", "sougouwiki_film": "持田茜"}
-    assert added["groups"] == ["avbase", "sougouwiki_film"]
+    assert not hasattr(ScrapeHandler, "_add_dropped_costars")
 
 
 async def test_actor_scrape_rechecks_pending_costars(repo: Repository) -> None:
@@ -392,59 +373,6 @@ async def test_actor_scrape_costar_recheck_ignores_noted_name_rescrape(repo: Rep
     assert verdicts[0].detail["adopts"] is False
 
 
-def _dropped(result_actors: list[str], raw: dict, previous: list[str], notes: list[str] | None = None) -> list[dict]:
-    from types import SimpleNamespace
-
-    from amane.crawlers.models import FilmActor
-    from amane.handlers.scrape import ScrapeHandler
-
-    result = SimpleNamespace(
-        metadata=SimpleNamespace(actors=[FilmActor(name=n) for n in result_actors]),
-        costars=[],
-        raw=raw,
-        field_notes={"actors": notes} if notes else {},
-    )
-    ScrapeHandler._add_dropped_costars(result, previous)  # type: ignore[arg-type]
-    return result.costars
-
-
-async def test_previously_listed_skips_males_removed_by_the_aggregation() -> None:
-    """R1c (a): 名单聚合按男演员规则去掉的人 (``male_removed:``) 不记待审; 没被去掉的 (变性 / 伪娘受保护的) 照记."""
-    raw = {"avbase": {"actors": [{"name": "男优甲"}, {"name": "伪娘乙[TS]"}, {"name": "伪娘乙"}]}}
-    got = _dropped(["女优"], raw, ["男优甲", "伪娘乙"], ["male_removed:男优甲"])
-    assert [e["name"] for e in got] == ["伪娘乙"]
-
-
-async def test_previously_listed_skips_placeholder_and_anonymous_names() -> None:
-    """R1c (b): 占位名与匿名素人 (prestige 的「A・Mさん」) 不记."""
-    raw = {"prestige": {"actors": [{"name": "A・Mさん"}, {"name": "不明"}, {"name": "持田茜"}]}}
-    got = _dropped(["光井ひかり"], raw, ["A・Mさん", "不明", "持田茜"])
-    assert [e["name"] for e in got] == ["持田茜"]
-
-
-async def test_previously_listed_ignores_snapshots_marked_by_the_identity_check() -> None:
-    """R1c (d): 身份核对判了 held / disputed / excluded 的快照可能是另一部片, 不当来源."""
-    raw = {
-        "avbase": {"actors": [{"name": "持田茜"}], "_identity": {"state": "held"}},
-        "javdb": {"actors": [{"name": "持田茜"}], "_identity": {"state": "disputed"}},
-        "dmm": {"actors": [{"name": "月島"}], "_identity": {"state": "excluded"}},
-    }
-    assert _dropped(["光井ひかり"], raw, ["持田茜", "月島"]) == []
-    raw["sougouwiki_film"] = {"actors": [{"name": "持田茜"}]}
-    assert [e["written"] for e in _dropped(["光井ひかり"], raw, ["持田茜"])] == [{"sougouwiki_film": "持田茜"}]
-
-
-async def test_previously_listed_skips_only_excluded_held_disputed_snapshots() -> None:
-    """R1c (E): 只有 excluded / held / disputed 的快照不当来源; demoted (同一作品, 演员可用) 与 released 照常算."""
-    raw = {
-        "avbase": {"actors": [{"name": "持田茜"}], "_identity": {"state": "demoted"}},
-        "javdb": {"actors": [{"name": "月島"}], "_identity": {"state": "released"}},
-        "dmm": {"actors": [{"name": "青山"}], "_identity": {"state": "excluded"}},
-    }
-    got = _dropped(["光井ひかり"], raw, ["持田茜", "月島", "青山"])
-    assert sorted(e["name"] for e in got) == ["持田茜", "月島"]
-
-
 async def test_pending_costar_known_male_from_other_films_is_withdrawn(repo: Repository) -> None:
     """别的影片里分得出性别的来源明确标男的 (wayback_dmm 默认标女不算), 待审重审撤回."""
     from amane.config import HotSettings
@@ -498,3 +426,30 @@ async def test_noted_name_already_settled_after_cleaning_is_withdrawn(repo: Repo
     rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
     verdicts = {v.detail["name"]: v.outcome for v in await CostarRejudger(repo, HotSettings()).judge_rows(rows)}
     assert verdicts == {"甲ほか計5名": RejudgeOutcome.WITHDRAW, "丁ほか計5名": RejudgeOutcome.NEEDS_RESCRAPE}
+
+
+async def test_rejudge_ts_signals_ignore_legacy_nfo_and_split_person_from_film(repo: Repository) -> None:
+    """个人级信号不含「本片是变性题材」; 片级信号只看网上来源快照, 旧 NFO 的标签 / 标题 / 演员标记都不算."""
+    from types import SimpleNamespace
+
+    from amane.config import HotSettings
+    from amane.db.models import CostarRecord
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    judger = CostarRejudger(repo, HotSettings())
+    row = CostarRecord(
+        metadata_id=1,
+        name="大沢真司",
+        status=CostarStatus.PENDING,
+        reason="single_source",
+        groups=["javdb"],
+        written={},
+    )
+    from_nfo = SimpleNamespace(
+        raw={"local_nfo": {"tags": ["ニューハーフ"], "placeholder_values": {"actor_marks": ["大沢真司:TS"]}}}
+    )
+    assert judger._ts_film(from_nfo) is False
+    assert await judger._ts_signal(row, from_nfo) is False
+    web = SimpleNamespace(raw={"avbase": {"tags": ["ニューハーフ"], "title": "題"}})
+    assert judger._ts_film(web) is True
+    assert await judger._ts_signal(row, web) is False  # 题材不是个人级信号

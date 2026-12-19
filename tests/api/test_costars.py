@@ -75,35 +75,35 @@ async def test_cross_film_pending_list_adopt_revoke_and_unrevoke(repo: Repositor
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_previously_listed_pending_rows_survive_the_next_replace(repo: Repository, client: AsyncClient) -> None:
-    """R1c: 「原来在名单里、被去掉」的待审行下次刮削时名单里已没有她, 整组替换不能把它删掉 (其它待审行照旧被替换)."""
+async def test_previously_listed_pending_rows_are_no_longer_kept_by_the_next_replace(
+    repo: Repository, client: AsyncClient
+) -> None:
+    """(fork, 用户 12-19 「旧NFO / 库里旧值不是证据」) 存量里的 ``previously_listed`` 待审行不再受保护: 下次刮削整组替换, 名单只由网上来源决定."""
     meta = await repo.upsert_metadata(number="ABC-124", title="t")
     assert meta.id is not None
     await repo.replace_costar_records(
         meta.id, [_entry("甲", "pending", "previously_listed"), _entry("乙", "pending", "single_source")]
     )
     await repo.replace_costar_records(meta.id, [])
-    after = {
-        i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
-    }
-    assert after == {"甲": ("pending", "previously_listed")}
+    items = (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
+    assert items == []
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_previously_listed_row_is_removed_when_she_is_back_in_the_final_list(
+async def test_replace_keeps_user_decisions_and_skips_the_same_person_by_actor_entity(
     repo: Repository, client: AsyncClient
 ) -> None:
-    """R1c: 受保护的待审行, 这个人已回到最终名单里就删掉 (不再待审), 她这次的新状态照常写入; 还不在名单里的仍保留."""
+    """用户采纳过的行保留; 新行与它是演员库里同一个实体 (写法不同) 就不再写第二行."""
     meta = await repo.upsert_metadata(number="ABC-125", title="t")
     assert meta.id is not None
-    await repo.replace_costar_records(
-        meta.id, [_entry("甲", "pending", "previously_listed"), _entry("乙", "pending", "previously_listed")]
-    )
-    await repo.replace_costar_records(meta.id, [_entry("甲", "adopted")], ["甲"])
+    await repo.replace_costar_records(meta.id, [_entry("甲", "pending", "single_source")])
+    rows = (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
+    assert (await client.post(f"costars/{rows[0]['id']}/adopt")).status_code == 200
+    await repo.replace_costar_records(meta.id, [_entry("甲别名", "pending", "single_source")], {"甲": 7, "甲别名": 7})
     after = {
         i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
     }
-    assert after == {"甲": ("adopted", None), "乙": ("pending", "previously_listed")}
+    assert list(after) == ["甲"]
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
-from amane.aggregate.reconcile import split_sites_by_nfo
 from amane.aggregate.rescue import evidence_raw
 from amane.aggregate.unmask import field_sources_text
 from amane.aggregate.unmask_tags import source_tags
 from amane.crawlers.site_roles import RESCUE_SOURCE_IDS
 from amane.enums import MetadataField
-from amane.handlers import review_retry
 
 WB = "wayback_dmm"
 AVB = "avbase"
@@ -96,30 +91,3 @@ def test_unmask_ignores_rescue_snapshots_as_comparison_text() -> None:
 def test_censored_tag_evidence_ignores_rescue_snapshots() -> None:
     raw = {"dmm": {"tags": ["a"]}, "javdb": {"tags": ["b"]}, WB: {"tags": ["c"]}}
     assert set(source_tags(raw, own="dmm")) == {"javdb"}
-
-
-def test_rescue_sites_do_not_vote_in_split_sites_by_nfo() -> None:
-    nfo = {"title": "同一部影片的标题", "actors": [{"name": "甲"}], "runtime": 100}
-    consistent = {"number": "TST-123", **nfo}
-    raw = {"dmm": {"title": "别的", "actors": [{"name": "乙"}], "runtime": 900}, "javdb": consistent, WB: consistent}
-    # 不过滤时, 兜底站凑够了「两个站与 NFO 一致」(CONSISTENT_MIN_SITES).
-    assert split_sites_by_nfo(nfo, raw)[0] == {"javdb", WB}
-    # 调用方过滤之后只剩 javdb.
-    voters = {k: v for k, v in raw.items() if k.split(":", 1)[0] not in RESCUE_SOURCE_IDS}
-    assert split_sites_by_nfo(nfo, voters)[0] == {"javdb"}
-
-
-@pytest.mark.asyncio
-async def test_review_retry_consistent_sites_exclude_rescue_snapshots() -> None:
-    nfo = {"title": "同一部影片的标题", "actors": [{"name": "甲"}], "runtime": 100}
-    consistent = dict(nfo)
-    other = {"title": "别的", "actors": [{"name": "乙"}], "runtime": 900}
-
-    async def ids(names):
-        return {}
-
-    repo = SimpleNamespace(actor_ids_by_name=ids)
-    with_rescue = {"dmm": other, "javdb": consistent, WB: consistent, "local_nfo": nfo}
-    assert not await review_retry._nfo_consistent_sites(repo, with_rescue, None)  # type: ignore[arg-type]
-    two_real = {"dmm": other, "javdb": consistent, "javbus": consistent, "local_nfo": nfo}
-    assert await review_retry._nfo_consistent_sites(repo, two_real, None)  # type: ignore[arg-type]

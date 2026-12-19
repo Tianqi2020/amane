@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
@@ -26,7 +26,15 @@ from ...handlers.duplicates import find_duplicates, trash_media_file
 from ...handlers.duration_review import recheck_after_removal
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
 from ...library import MEDIA_EXTENSIONS, TrashBatch, TrashBatchKind
-from ...organize.duplicates import NfoSummary, compare_content, file_version, nfo_summary
+from ...organize.duplicates import (
+    NfoSummary,
+    compare_content,
+    file_version,
+    own_nfo_summary,
+    product_differences,
+    web_runtimes_of,
+    web_year_of,
+)
 from ...parsing import ContentType, parse_file_info
 from ...utils.path import existing_disk_path
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -83,14 +91,24 @@ def _item(
     media: MediaFile | None,
     other: MediaFile | None,
     libraries: dict[int, Library],
+    raw: dict[str, dict[str, Any]] | None = None,
 ) -> DuplicateReviewItem:
     assert review.id is not None
     nfos = [
-        nfo_summary(m, libraries[m.library_id].trailer_pattern if m.library_id in libraries else None) if m else None
+        own_nfo_summary(m, libraries[m.library_id].trailer_pattern if m.library_id in libraries else None)
+        if m
+        else None
         for m in (media, other)
     ]
+    refs = web_runtimes_of(raw)
     comparison = (
-        compare_content(nfos[0], nfos[1], media.duration, other.duration)
+        compare_content(
+            media.duration,
+            other.duration,
+            web_runtimes=refs,
+            left_nfo=nfos[0],
+            right_nfo=nfos[1],
+        )
         if media is not None and other is not None
         else None
     )
@@ -107,6 +125,9 @@ def _item(
         other=_file_info(other, content_type, libraries, nfos[1]),
         differences=list(comparison.differences) if comparison else [],
         looks_different=comparison.looks_different if comparison else False,
+        web_runtimes=refs if comparison and comparison.looks_different else [],
+        product_differences=product_differences(nfos[0], nfos[1]) if nfos[0] and nfos[1] else [],
+        web_year=web_year_of(raw, media.duration, other.duration) if media is not None and other is not None else None,
         created_at=review.created_at,
         updated_at=review.updated_at,
     )
@@ -125,6 +146,7 @@ def _row_item(row: DuplicateReviewRow, libraries: dict[int, Library]) -> Duplica
         media=row.media,
         other=row.other,
         libraries=libraries,
+        raw=row.raw,
     )
 
 
@@ -156,6 +178,7 @@ async def _conflict(
         media=media,
         other=other,
         libraries=await _libraries(repo),
+        raw=metadata.raw if metadata else None,
     )
     body = DuplicateMismatchResponse(detail=detail, review=item)
     return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
@@ -169,13 +192,15 @@ async def _source_changed(
     return await _conflict(detail, repo, resolved or review, media, other)
 
 
-async def _split_year(repo: RepoDep, media: MediaFile, year: int | None) -> int | None:
-    """分别录入用的年份: 请求给的 ``year`` 优先, 其次被拦下文件旧 NFO 的年份; 都没有返回 None, 不猜."""
+async def _split_year(repo: RepoDep, media: MediaFile, other: MediaFile | None, year: int | None) -> int | None:
+    """分别录入用的年份: 请求给的 ``year`` 优先, 其次按库里网上刮到的资料 (条目里各站快照里片长与被拦文件吻合的商品的发行年, 见
+    ``web_year_of``); 只取「被拦文件吻合、已在库那份不吻合」的商品年份 (条目记的是已在库那份所属的片, 两份都吻合时返回它的年份会选回原片); 被拦文件旁 Amane 写的 NFO 的年份多半就是按同一个条目写的, 不当独立证据, 旧 NFO 更不读. 都没有返回 None, 不猜."""
     if year is not None:
         return year
-    library = await repo.get_library(media.library_id)
-    summary = await asyncio.to_thread(nfo_summary, media, library.trailer_pattern if library is not None else None)
-    return summary.year if summary is not None else None
+    metadata = await repo.get_metadata(media.metadata_id) if media.metadata_id is not None else None
+    return web_year_of(
+        metadata.raw if metadata is not None else None, media.duration, other.duration if other is not None else None
+    )
 
 
 @dataclass
@@ -388,7 +413,7 @@ async def _resolve_locked(
             approved = [d.id for d in duplicates if d.id is not None]
             resolved = await repo.resolve_duplicate(review_id, DuplicateResolution.KEEP_BOTH, approved)
         case DuplicateAction.DIFFERENT_FILMS:
-            year = await _split_year(repo, media, req_year)
+            year = await _split_year(repo, media, other, req_year)
             if year is None:
                 return await _conflict(_NEED_YEAR, repo, review, media, other)
             # 先定审核结论, 再建兄弟条目、改绑定、排任务: 任务只在结论定下之后才存在 (worker 可能立刻认领).
@@ -451,7 +476,7 @@ async def resolve_duplicate_review(
 
     ``replace`` 把已有文件移入其库根的 ``.amane_trash``, 被拦下的文件入队整理; ``keep_old`` 把被拦下的文件移入
     它的库根的 ``.amane_trash``; ``keep_both`` 记下批准并入队整理; ``different_films`` 认定两个文件是同号的两部片:
-    被拦下的文件重新绑定同号的另一个条目 (没有就新建; 年份取请求的 ``year``, 没给取它旁边旧 NFO 的年份, 都没有返回 409), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
+    被拦下的文件重新绑定同号的另一个条目 (没有就新建; 年份取请求的 ``year``, 没给取它旁边 Amane 写的 NFO 的年份, 都没有返回 409), 两个文件都入队重新刮削, 被拦下的文件的整理由刮削成功后的自动整理接上. 移入回收目录的视频带配套的外挂字幕, 文件行随之删除;
     视频所在的番号文件夹 (目录名以番号开头, 且其中没有别的视频与文件行) 连同其中的 NFO、图片等整个移入回收目录,
     其父目录因此变空则一并删除.
     入队的整理不看库的自动整理开关: 这份文件本来就是整理时被拦下的.

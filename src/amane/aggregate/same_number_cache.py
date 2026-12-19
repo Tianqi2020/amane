@@ -89,11 +89,15 @@ def needs_recheck(
 
 
 def same_number_states(
-    raw: Mapping[str, Any], undecided: Sequence[Mapping[str, Any]] = ()
+    raw: Mapping[str, Any],
+    undecided: Sequence[Mapping[str, Any]] = (),
+    rescrape: Mapping[str, Sequence[str]] | None = None,
+    rescrape_hints: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """各站同号多部片的挑片结果 (站键 -> 状态), 离线重算导出各站状态用: ``picked`` 按文件时长挑过 (快照带 ``same_number_check``,
     ``file_minutes`` 是当时的文件时长, ``url`` 是选中的商品页) / ``undecided`` 同号分不清 (快照标了 ``_stale.reason = ambiguous``,
-    或本次来源报告了「未定」). 挑片依据 (``Selection.basis``) 只写日志, 不留在快照里."""
+    或本次来源报告了「未定」) / ``needs_rescrape`` 跨站一致性判定这个站选错了片, 但这次只读缓存不能联网重取 (``rescrape``: 站名 ->
+    胜出的片里的站; ``rescrape_hints``: 站名 -> 胜出那部片的线索, 记在 ``hint``), 要定向重刮才能纠正 (``POST /api/recompute/rescrape``). 挑片依据 (``Selection.basis``) 只写日志, 不留在快照里."""
     out: dict[str, dict[str, Any]] = {}
     for key, snap in raw.items():
         if not isinstance(snap, Mapping):
@@ -112,4 +116,10 @@ def same_number_states(
             "status": "undecided",
             "candidates": [str(d.get("online")) for d in item.get("differences", ()) if d.get("online")],
         }
+    for site, winner in (rescrape or {}).items():
+        keys = [key for key in raw if key.split(":", 1)[0] == site] or [site]
+        for key in keys:
+            out[key] = {"status": "needs_rescrape", "winner_sites": list(winner)}
+            if hint := (rescrape_hints or {}).get(site):
+                out[key]["hint"] = dict(hint)  # 胜出那部片的线索: 定向重刮第一次请求就带上, 不用先取错再重取一次
     return out

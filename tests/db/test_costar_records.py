@@ -74,12 +74,14 @@ async def test_replace_keeps_user_decisions_and_pending_listing(repo: Repository
 
 @pytest.mark.asyncio
 async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> None:
-    await repo.upsert_metadata(number="OLD-001", actors=["確認花子", "疑惑花子", "不明花子"])
+    await repo.upsert_metadata(number="OLD-001", actors=["確認花子", "疑惑花子", "不明花子", "占位花子"])
     async with repo._write_session() as session:
         actors = {a.name: a for a in (await session.exec(select(Actor))).all()}
         ok, bad, unknown = actors["確認花子"], actors["疑惑花子"], actors["不明花子"]
         assert ok.id and bad.id and unknown.id
-        ids = {"ok": ok.id, "bad": bad.id, "unknown": unknown.id}
+        blank = actors["占位花子"]
+        assert blank.id
+        ids = {"ok": ok.id, "bad": bad.id, "unknown": unknown.id, "blank": blank.id}
         ok.raw = {"avbase": {"film_numbers": ["ABC-123", "XYZ-001"]}}
         unknown.raw = {"avbase": {"film_numbers": ["XYZ-001"]}}
         session.add_all(
@@ -92,12 +94,21 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
         session.add_all([ok, unknown])
         await session.commit()
     verdicts = await repo.costar_identity_check(
-        {"確認花子": {ids["ok"]}, "疑惑花子": {ids["bad"]}, "不明花子": {ids["unknown"]}, "没有此人": set()}, "abc-123"
+        {
+            "確認花子": {ids["ok"]},
+            "疑惑花子": {ids["bad"]},
+            "不明花子": {ids["unknown"]},
+            "占位花子": {ids["blank"]},
+            "没有此人": set(),
+        },
+        "abc-123",
     )
     assert verdicts == {
         "確認花子": ("confirmed", frozenset({"avbase"})),
         "疑惑花子": ("suspect", frozenset()),
-        "不明花子": ("unknown", frozenset()),
+        # (fork, 用户 12-19) 演员库里有他、不是占位 (有通过的站点身份记录、库里出演 2 部以上或有资料 / 头像), 作品对不上也不当反证: profiled
+        "不明花子": ("profiled", frozenset()),
+        "占位花子": ("unknown", frozenset()),  # 占位 (没有资料、头像、站点记录, 库里只有这部): 仍是 unknown
         "没有此人": ("unknown", frozenset()),
     }
     _ = ActorGender  # 保持导入 (性别口径见聚合测试)
@@ -196,3 +207,37 @@ async def test_source_gone_row_can_be_revoked_and_unrevoked(repo: Repository) ->
     assert [(r.status, r.reason) for r in await repo.list_costar_records(meta.id)] == [
         (CostarStatus.PENDING, "single_source")
     ]
+
+
+@pytest.mark.asyncio
+async def test_identity_check_film_count_ignores_this_film_and_nfo_lists(repo: Repository) -> None:
+    """「库里出演 >=2 部」不数本片, 也不数名单是旧 NFO 并进来的影片 (只数网上来源列出的作品)."""
+    cur = await repo.upsert_metadata(number="NEW-001", actors=["常客花子"])
+    await repo.upsert_metadata(number="WEB-001", actors=["常客花子"], field_sources={"actors": "javdb"})
+    await repo.upsert_metadata(number="OLD-001", actors=["常客花子"], field_sources={"actors": "local_nfo"})
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "常客花子"))).one()
+    assert actor.id and cur.id
+    ids = {"常客花子": {actor.id}}
+    # 含本片也含旧 NFO: 3 部; 排除本片、旧 NFO 并进来的不算 -> 只剩 1 部网上来源的, 不够
+    assert (await repo.costar_identity_check(ids, "NEW-001", exclude_metadata_id=cur.id))["常客花子"][0] == "unknown"
+    await repo.upsert_metadata(number="WEB-002", actors=["常客花子"], field_sources={"actors": "avbase"})
+    assert (await repo.costar_identity_check(ids, "NEW-001", exclude_metadata_id=cur.id))["常客花子"][0] == "profiled"
+
+
+@pytest.mark.asyncio
+async def test_identity_check_established_needs_a_profile_and_five_web_films(repo: Repository) -> None:
+    """有资料的演员库实体、库里网上来源列出的出演 (不含本片) 至少 5 部 -> established (短名规则不适用); 没资料只有出演 -> 仍 profiled."""
+    cur = await repo.upsert_metadata(number="EST-000", actors=["ゆい"])
+    for i in range(1, 6):
+        await repo.upsert_metadata(number=f"EST-00{i}", actors=["ゆい"], field_sources={"actors": "javdb"})
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "ゆい"))).one()
+    assert actor.id and cur.id
+    ids = {"ゆい": {actor.id}}
+    assert (await repo.costar_identity_check(ids, "EST-000", exclude_metadata_id=cur.id))["ゆい"][0] == "profiled"
+    actor.height = 160
+    async with repo._session() as session:
+        session.add(actor)
+        await session.commit()
+    assert (await repo.costar_identity_check(ids, "EST-000", exclude_metadata_id=cur.id))["ゆい"][0] == "established"

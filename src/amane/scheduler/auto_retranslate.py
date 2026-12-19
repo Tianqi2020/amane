@@ -82,7 +82,7 @@ class AutoRetranslate:
                 content_type=f.content_type,
                 media_file_id=f.media_id,
                 use_cache={CacheKind.metadata, CacheKind.trans},
-                legacy_nfo=queued_legacy.get(f.media_id, True),
+                legacy_nfo=queued_legacy.get(f.media_id, False),
                 no_organize=True,
                 parts={ScrapePart.translation},
             )

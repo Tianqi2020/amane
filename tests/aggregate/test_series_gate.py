@@ -1,0 +1,89 @@
+"""系列取值的闸 (用户 12-19 核实报告 #5): 官方来源有系列名只认官方; 明显不是系列名的值 (单字符 / 类型标签 / 整句片名) 不取."""
+
+from amane.aggregate.series_gate import build_series_gate, not_a_series_reason
+
+TITLES = ["彼女の姉と禁断の関係を結んだ夏休みの一週間"]
+TAGS = ["AV Debut", "单体作品"]
+
+
+def test_obviously_not_a_series() -> None:
+    assert not_a_series_reason("B", titles=TITLES, tags=TAGS) == "单个字符"
+    assert "类型标签" in (not_a_series_reason("AV Debut", titles=TITLES, tags=TAGS) or "")
+    assert "整句片名" in (not_a_series_reason(TITLES[0], titles=TITLES, tags=TAGS) or "")
+    # 系列名包含了整个片名也不是系列名
+    assert "整句片名" in (not_a_series_reason(f"{TITLES[0]}!", titles=TITLES, tags=TAGS) or "")
+
+
+def test_real_series_names_pass_even_when_the_title_contains_them() -> None:
+    title = ["AngelKiss 星空ありすの初体験"]
+    assert not_a_series_reason("AngelKiss", titles=title, tags=[]) is None
+    assert not_a_series_reason("○○シリーズ", titles=["○○シリーズ 第3弾 夏の思い出"], tags=[]) is None
+
+
+def test_official_source_wins_and_others_are_rejected() -> None:
+    gate = build_series_gate(
+        [("javdb", "別の系列"), ("dmm:jp", "公式系列")],
+        titles=TITLES,
+        tags=TAGS,
+    )
+    assert gate.allowed == {"dmm:jp"}
+    assert "官方" in gate.rejected["javdb"]
+
+
+def test_official_without_a_series_lets_consistent_aggregators_fill_in() -> None:
+    gate = build_series_gate([("javdb", "系列甲"), ("javbus", "系列甲")], titles=TITLES, tags=TAGS)
+    assert gate.allowed == {"javdb", "javbus"} and gate.rejected == {}
+
+
+def test_shape_check_applies_before_official_choice() -> None:
+    gate = build_series_gate([("dmm:jp", "B"), ("javdb", "真系列")], titles=TITLES, tags=TAGS)
+    assert gate.rejected["dmm:jp"] == "单个字符"
+    assert gate.allowed == {"javdb"}  # 官方给的是「B」被挡下后, 官方等于没给, 别的来源可补
+
+
+def test_short_titles_do_not_veto_by_containment() -> None:
+    """片名只有 1~2 字时几乎什么系列名里都包含得了: 不做「包含片名」否决 (相同才算整句片名)."""
+    assert not_a_series_reason("真系列名", titles=["系"], tags=[]) is None
+    assert not_a_series_reason("真系列名", titles=["系列"], tags=[]) is None
+    assert "整句片名" in (not_a_series_reason("系列", titles=["系列"], tags=[]) or "")
+    assert "整句片名" in (not_a_series_reason("真系列名", titles=["系列名"], tags=[]) or "")  # 3 字起照旧
+
+
+def test_unofficial_disagreement_goes_by_independent_site_group_majority() -> None:
+    """官方没给、非官方各站说法不同: 按独立站点组多数取 (同站不同语言只算一票), 打平不取."""
+    cands = [("javdb:ja", "系列甲"), ("javdb:zh", "系列甲"), ("javbus", "系列乙"), ("avbase", "系列乙")]
+    gate = build_series_gate(cands, titles=[], tags=[])
+    assert gate.allowed == {"javbus", "avbase"} and gate.note == "majority"
+    assert set(gate.rejected) == {"javdb:ja", "javdb:zh"}
+    tied = build_series_gate([("javdb", "系列甲"), ("javbus", "系列乙")], titles=[], tags=[])
+    assert tied.allowed == set() and tied.note == "tie" and set(tied.rejected) == {"javdb", "javbus"}
+    # 一致时没有备注; 官方给了仍只认官方
+    assert build_series_gate([("javdb", "系列甲"), ("javbus", "系列甲")], titles=[], tags=[]).note == ""
+
+
+def test_legacy_nfo_title_and_tags_do_not_veto_a_series() -> None:
+    """判「整句片名 / 类型标签」用的片名与标签只取网上来源: 旧 NFO 的片名恰好等于网上系列名时, 不能拿它否决."""
+    from amane.aggregate.engine import FetchNode, _series_gate_for
+    from amane.crawlers.models import MediaMetadata
+
+    web = MediaMetadata(number="ABC-001", title="別の片名", series="本物の系列")
+    nfo = MediaMetadata(number="ABC-001", title="本物の系列", tags=["本物の系列"])
+    chain = [FetchNode("javdb", None)]
+    gate = _series_gate_for(chain, {"javdb": web, "local_nfo": nfo})
+    assert gate.allowed == {"javdb"} and gate.rejected == {}
+
+
+def test_tie_rejects_romanized_candidates_too_and_majority_only_lets_matching_ones_through() -> None:
+    """打平时所有候选都拒 (罗马字写法不参与票数, 但也不能被 engine 的罗马字退路捡回来); 多数时罗马字写法一并拒掉."""
+    tied = build_series_gate(
+        [("javbus", "シリーズA"), ("avbase", "シリーズB"), ("javdatabase", "Series A")], titles=[], tags=[]
+    )
+    assert tied.allowed == set() and tied.note == "tie"
+    assert set(tied.rejected) == {"javbus", "avbase", "javdatabase"}
+    majority = build_series_gate(
+        [("javdatabase", "Series B"), ("javbus", "シリーズA"), ("avbase", "シリーズA"), ("javdb", "シリーズB")],
+        titles=[],
+        tags=[],
+    )
+    assert majority.allowed == {"javbus", "avbase"}
+    assert "javdatabase" in majority.rejected and "javdb" in majority.rejected

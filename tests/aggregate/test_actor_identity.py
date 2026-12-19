@@ -308,6 +308,18 @@ class TestIndependentVotes:
         assert resolution.unvouched_sites == {"minnano", "wikipedia"}
         assert _merge(results, resolution).aliases == []
 
+    def test_adopted_site_is_accepted_even_without_work_evidence(self):
+        """人工 / 建议批量确认过「页面就是这个演员」的站 (``adopted_sites``): 没有作品证据也按作品核对通过处理, 不再被判未采用."""
+        results = {
+            "minnano": ActorMetadata(name="甲", aliases=["a1"], birthday="1993-11-11"),
+            "wikipedia": ActorMetadata(name="乙", aliases=["共有"], birthday="1987-12-25"),
+        }
+        resolution = resolve_site_results(results, LIBRARY, display_name="X", order=ORDER, adopted_sites={"minnano"})
+        assert resolution.status["minnano"] is SiteStatus.ACCEPTED
+        assert resolution.assessments["minnano"].detail.get("adopted") is True
+        plain = resolve_site_results(results, LIBRARY, display_name="X", order=ORDER)
+        assert plain.status["minnano"] is not SiteStatus.ACCEPTED  # 不确认就是未采用
+
 
 class TestRenamedPageIsNotIsolated:
     """H1: 页面主名是新名, 别名里有库里的名字 (或反过来): 只是改名, 不是错人."""
@@ -489,9 +501,9 @@ class TestTsubomiMismatchedPage:
             assert res.unvouched_sites == frozenset()
             assert "展示名只出现在页面别名里" in res.reasons["minnano"]
         else:
-            # 它是这个人唯一的信息来源且不是占位式条目: 仍进审核
-            assert res.status["minnano"] is SiteStatus.HELD
-            assert res.unvouched_sites == {"minnano"}
+            # (fork, 用户 12-18 #9) 只有名字和别名、没有资料 / 头像 / 作品: 占位, 不用也不进审核 (有资料或头像的唯一来源见 test_actor_identity_rules)
+            assert res.status["minnano"] is SiteStatus.UNUSED
+            assert res.unvouched_sites == frozenset()
             assert "展示名只出现在页面别名里" in res.reasons["minnano"]
         assert all(res.status[s] is SiteStatus.ACCEPTED for s in other)
 
@@ -510,7 +522,10 @@ class TestTsubomiMismatchedPage:
 
     def test_held_page_keeps_snapshot_marked_unchecked(self):
         page = ActorMetadata(name="真希瀬るな", aliases=["つぼみ"])
-        results = {"minnano": page}
+        results = {
+            "minnano": page,
+            "javdb": ActorMetadata(name="真希瀬るな"),
+        }  # 两个没锚定的页面互相报同一个人: 不算佐证, 进审核
         res = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=ORDER)
         merged = merge_actor_checked(results, res, profile_sites=ORDER, image_sites=[])
         assert merged.raw["minnano"]["identity_unchecked"] is True

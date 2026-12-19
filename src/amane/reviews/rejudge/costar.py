@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, costar_is_protected, name_keys
+from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, costar_is_protected, is_trans_film, name_keys
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
 from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
@@ -110,7 +110,11 @@ class CostarRejudger(RowRejudger):
                 None,
             )
         found = {row.name: [ids[row.name]]} if row.name in ids else {}
-        checked = await self._repo.costar_identity_check(found, meta.number) if found else {}
+        checked = (
+            await self._repo.costar_identity_check(found, meta.number, exclude_metadata_id=row.metadata_id)
+            if found
+            else {}
+        )
         verdict, sites = checked.get(row.name, ("unknown", frozenset()))
         extra = ExtraCostar(
             actor=FilmActor(name=row.name),
@@ -118,13 +122,44 @@ class CostarRejudger(RowRejudger):
             groups=tuple(row.groups),
             ambiguous=row.reason == CostarReason.IDENTITY_AMBIGUOUS,
         )
-        status, why = judge_costar(extra, CostarIdentity(verdict), confirmed_by=sites)
+        status, why = judge_costar(
+            extra,
+            CostarIdentity(verdict),
+            confirmed_by=sites,
+            ts_signal=await self._ts_signal(row, meta),
+            ts_film=self._ts_film(meta),
+        )
         if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
             return RejudgeOutcome.NEEDS_RESCRAPE, ADOPT_REASON, None
         new_reason = str(why) if why is not None else None
         if new_reason != row.reason:
             return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason
         return RejudgeOutcome.KEEP, "现行规则下仍待审", None
+
+    @staticmethod
+    def _web_snapshots(meta: Any) -> list[Mapping[str, Any]]:
+        """现行的网上来源快照 (旧 NFO 不算: 它的标签与标题不是可信证据)."""
+        return [
+            s
+            for key, s in current_sources(getattr(meta, "raw", None)).items()
+            if isinstance(s, Mapping) and key.split(":", 1)[0] != NFO_SOURCE
+        ]
+
+    async def _ts_signal(self, row: CostarRecord, meta: Any) -> bool:
+        """(fork) 与刮削同一口径的个人级变性者 (TS) 信号: 名字带标记 / 来源的演员标记 / 演员库变性者标记 (不含「本片是变性题材」, 见 ``_ts_film``)."""
+        marks = [
+            m for s in self._web_snapshots(meta) for m in (s.get("placeholder_values") or {}).get("actor_marks", [])
+        ]
+        names = {row.name, *row.written.values()}
+        identity = await load_actor_identity(self._repo, list(names))
+        return costar_is_protected(names, identity, marks=marks, texts=[])
+
+    def _ts_film(self, meta: Any) -> bool:
+        """(fork) 片级信号: 本片是变性题材 (标签与标题取自网上来源快照); 只挡单一来源补入."""
+        snaps = self._web_snapshots(meta)
+        return is_trans_film(
+            [*(t for s in snaps for t in (s.get("tags") or [])), *(s.get("title") or "" for s in snaps)]
+        )
 
     async def _males(self, names: Sequence[str], meta: Any) -> set[str]:
         """(fork) 名字里按刮削同一口径判为男优的 (``costar_male_names``), 去掉受保护的: 演员库实体带变性者标记 (``performer_flag``)、

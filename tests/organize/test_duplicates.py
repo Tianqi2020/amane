@@ -1,4 +1,8 @@
-"""重复影片的版本规则: 同条目 + 版本相同 (NFO > 文件标记 > 条目类型) + 分段相容 + 不是同一物理文件."""
+"""重复影片的版本规则: 同条目 + 版本相同 (Amane 写的 NFO > 文件标记 > 条目类型) + 分段相容 + 不是同一物理文件.
+
+版本标记只读 Amane 自己写的 NFO (用户 2026-12-19 定): 本文件的多数用例用 ``amane_nfo`` 夹具把视频旁的 NFO 当成 Amane 写的;
+旧 NFO 与 ``.nfo.bak`` 不读的行为单独在文末用例里测, 不用夹具.
+"""
 
 import os
 from pathlib import Path
@@ -6,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from amane.db.models import MediaFile
+from amane.organize import duplicates as duplicates_module
 from amane.organize.duplicates import (
     ContentDifference,
     DuplicateVersion,
@@ -15,10 +20,18 @@ from amane.organize.duplicates import (
     are_duplicates,
     compare_content,
     file_version,
-    nfo_summary,
     nfo_version,
 )
 from amane.parsing import ContentType, Mosaic
+from amane.parsing.nfo_files import is_nfo_backup
+
+pytestmark = pytest.mark.usefixtures("amane_nfo")
+
+
+@pytest.fixture
+def amane_nfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """视频旁的 (非备份) NFO 都当成 Amane 写的; 判断「是不是 Amane 写的」本身在文末单独测."""
+    monkeypatch.setattr(duplicates_module, "is_amane_nfo", lambda path: not is_nfo_backup(path))
 
 
 def _mf(
@@ -143,19 +156,6 @@ def test_nfo_version_table(tmp_path: Path, body: str, expected: DuplicateVersion
     assert nfo_version(video) is expected
 
 
-def test_nfo_backup_counts(tmp_path: Path) -> None:
-    """amane 重写 NFO 时旧 NFO 备份为 .nfo.bak, 新 NFO 不带版本; 两者任一命中, 不同时取优先级高的."""
-    video = _video(tmp_path)
-    _write_nfo(video.with_suffix(".nfo"), "")
-    _write_nfo(tmp_path / "ABC-123.nfo.bak", "<tag>无码</tag>")
-    assert nfo_version(video) is DuplicateVersion.UNCENSORED
-    _write_nfo(video.with_suffix(".nfo"), "<tag>流出</tag>")
-    assert nfo_version(video) is DuplicateVersion.LEAKED
-    other = _video(tmp_path, "XYZ-001.mp4")
-    _write_nfo(tmp_path / "XYZ-001.nfo.bak", "<tag>破解</tag>")
-    assert nfo_version(other) is DuplicateVersion.CRACKED
-
-
 def test_nfo_locating(tmp_path: Path) -> None:
     """目录里只有一个视频时认唯一的 .nfo (movie.nfo); 平铺目录里别人的 NFO 不算; 预告片不算视频."""
     folder = tmp_path / "ABC-123"
@@ -257,119 +257,80 @@ def _full_nfo(
     _write_nfo(path, body + "<runtime>120</runtime>")
 
 
-def test_nfo_summary_reads_fields(tmp_path: Path) -> None:
-    video = _video(tmp_path)
-    _full_nfo(video.with_suffix(".nfo"), actors=("甲", "乙"), premiered="2021-03-04", studio="S1", publisher="P1")
-    summary = nfo_summary(_mf_at(video))
-    assert summary == NfoSummary(title="t", year=2021, actors=["甲", "乙"], studio="S1", publisher="P1", runtime=120)
-
-
-def test_nfo_summary_falls_back_to_backup_and_skips_broken(tmp_path: Path) -> None:
-    video = _video(tmp_path)
-    video.with_suffix(".nfo").write_bytes(b"<movie><title>")
-    _full_nfo(tmp_path / "ABC-123.nfo.bak", premiered="1999-05-06")
-    summary = nfo_summary(_mf_at(video))
-    assert summary is not None and summary.year == 1999
-
-
-def test_nfo_summary_prefers_backup(tmp_path: Path) -> None:
-    """整理前的旧 NFO (.nfo.bak) 反映文件本身是哪部片, 优先于 amane 按网上数据重写的 NFO."""
-    video = _video(tmp_path)
-    _full_nfo(video.with_suffix(".nfo"), premiered="2009-01-01")
-    _full_nfo(tmp_path / "ABC-123.nfo.bak", premiered="2004-01-01")
-    summary = nfo_summary(_mf_at(video))
-    assert summary is not None and summary.year == 2004
-
-
-@pytest.mark.parametrize("raw", [None, b"", b"\xff\xfe not xml", b"<other/>"])
-def test_nfo_summary_unreadable_is_none(tmp_path: Path, raw: bytes | None) -> None:
-    video = _video(tmp_path)
-    if raw is not None:
-        video.with_suffix(".nfo").write_bytes(raw)
-    assert nfo_summary(_mf_at(video)) is None
-    assert nfo_summary(_mf_at(tmp_path / "missing.mp4")) is None
-
-
 def _mf_at(path: Path) -> MediaFile:
     return MediaFile(id=1, path=str(path), library_id=1, metadata_id=1)
 
 
-A = ContentDifference.ACTORS
-Y = ContentDifference.YEAR
 D = ContentDifference.DURATION
-S = ContentDifference.STUDIO
 
 
 @pytest.mark.parametrize(
-    ("left", "right", "left_seconds", "right_seconds", "differences", "looks_different"),
+    ("left_seconds", "right_seconds", "differences"),
     [
-        # 演员: 无交集即明显不同; 有交集、任一侧为空不算; 全半角与大小写不计.
-        (_summary(actors=["甲"]), _summary(actors=["乙"]), None, None, (A,), True),
-        (_summary(actors=["甲", "乙"]), _summary(actors=["乙", "丙"]), None, None, (), False),
-        (_summary(actors=["甲"]), _summary(), None, None, (), False),
-        (_summary(actors=["Ａbc"]), _summary(actors=["ABC"]), None, None, (), False),
-        # 年份: 单项不足以明显不同.
-        (_summary(year=2020), _summary(year=2021), None, None, (Y,), False),
-        (_summary(year=2020), _summary(year=2020), None, None, (), False),
-        (_summary(year=2020), _summary(), None, None, (), False),
         # 时长: 超过 10 分钟且超过较长一方的 15%.
-        (None, None, 7200, 5400, (D,), False),
-        (None, None, 7200, 6700, (), False),  # 差 8 分多, 不到 10 分钟
-        (None, None, 8000, 7300, (), False),  # 差 11 分多, 但不到较长一方的 15% (20 分钟)
-        (None, None, 7200, None, (), False),
-        # 片商: 片商与发行商取并集, 无交集才算.
-        (_summary(studio="S1"), _summary(studio="S2"), None, None, (S,), False),
-        (_summary(studio="S1"), _summary(publisher="s1"), None, None, (), False),
-        (_summary(studio="S1", publisher="P"), _summary(studio="S2", publisher="P"), None, None, (), False),
-        (_summary(studio="S1"), _summary(), None, None, (), False),
-        # 两项以上 (年份 / 时长 / 片商) 才明显不同.
-        (_summary(year=2020, studio="S1"), _summary(year=2021, studio="S2"), None, None, (Y, S), True),
-        (_summary(year=2020), _summary(year=2021), 7200, 5400, (Y, D), True),
-        # 演员无交集与其它项同在时, 差异全列出.
-        (_summary(actors=["甲"], year=2020), _summary(actors=["乙"], year=2021), None, None, (A, Y), True),
-        # 读不到 NFO: 只比时长.
-        (None, _summary(actors=["乙"]), 7200, 5400, (D,), False),
-        (None, None, None, None, (), False),
+        (7200, 5400, (D,)),
+        (7200, 6700, ()),  # 差 8 分多, 不到 10 分钟
+        (8000, 7300, ()),  # 差 11 分多, 但不到较长一方的 15% (20 分钟)
+        (7200, None, ()),  # 缺一边不判
+        (None, None, ()),
     ],
 )
-def test_compare_content_rules(
-    left: NfoSummary | None,
-    right: NfoSummary | None,
-    left_seconds: float | None,
-    right_seconds: float | None,
-    differences: tuple[ContentDifference, ...],
-    looks_different: bool,
+def test_compare_content_uses_measured_duration_only(
+    left_seconds: float | None, right_seconds: float | None, differences: tuple[ContentDifference, ...]
 ) -> None:
-    result = compare_content(left, right, left_seconds, right_seconds)
+    result = compare_content(left_seconds, right_seconds)
     assert result.differences == differences
-    assert result.looks_different is looks_different
-    mirrored = compare_content(right, left, right_seconds, left_seconds)
-    assert set(mirrored.differences) == set(differences)
+    assert result.looks_different is bool(differences)
+    assert compare_content(right_seconds, left_seconds).differences == differences
 
 
-def test_different_version_but_different_content_is_duplicate(tmp_path: Path) -> None:
+def test_compare_content_uses_web_runtimes_and_amane_nfo_products() -> None:
+    """内容比对还看库里网上刮到的各商品片长 (一份吻合、另一份都不吻合 -> 不同) 和两份 Amane NFO 的商品编号 / 来源地址."""
+    web = [127, 130]  # 同号两个商品: 配信 / DVD
+    assert compare_content(7620, 7800, web_runtimes=web).differences == ()  # 都吻合: 同一部
+    assert compare_content(7620, 9600, web_runtimes=web).differences == (D, ContentDifference.WEB_RUNTIME)
+    only_one = compare_content(7620, 8300, web_runtimes=web)  # 差不到 15% 的时长差: 只靠网上片长分出
+    assert only_one.differences == (ContentDifference.WEB_RUNTIME,) and only_one.looks_different
+    assert compare_content(7620, 8300).differences == ()  # 没有网上片长不判
+    assert compare_content(7620, None, web_runtimes=web).differences == ()
+    a = NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://x/1")
+    assert compare_content(left_nfo=a, right_nfo=NfoSummary(product_ids={"dmmid": "a2"})).differences == (
+        ContentDifference.PRODUCT,
+    )
+    assert compare_content(left_nfo=a, right_nfo=NfoSummary(source_url="https://x/2")).differences == (
+        ContentDifference.PRODUCT,
+    )
+    assert compare_content(left_nfo=a, right_nfo=NfoSummary(product_ids={"mgstageid": "z"})).differences == ()
+    assert (
+        compare_content(
+            left_nfo=a, right_nfo=NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://x/1")
+        ).differences
+        == ()
+    )
+
+
+def test_different_version_but_very_different_duration_is_duplicate(tmp_path: Path) -> None:
+    """版本不同但实测时长差很多: 内容明显不同, 照旧交给人工确认 (算重复); 演员 / 年份 / 片商不再比."""
     left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
     a, b = _mf_at(left), _mf_at(right)
     b.id = 2
+    # NFO 里演员完全不同也不算内容不同 (NFO 内容不参与比对)
     _full_nfo(left.with_suffix(".nfo"), actors=("甲",))
     _write_nfo(right.with_suffix(".nfo"), "<actor><name>乙</name></actor><tag>流出</tag>")
+    assert not are_duplicates(a, b, ContentType.CENSORED)
+    assert not are_duplicates(b, a, ContentType.CENSORED)
+    # 时长差得很多: 内容不同, 算重复 (人工确认)
+    a.duration, b.duration = 7200, 3000
     assert are_duplicates(a, b, ContentType.CENSORED)
     assert are_duplicates(b, a, ContentType.CENSORED)
-    # 内容相同 (演员有交集) 版本不同: 不算.
-    _write_nfo(right.with_suffix(".nfo"), "<actor><name>甲</name></actor><tag>流出</tag>")
+    # 时长差在窗口内: 不算
+    b.duration = 6900
     assert not are_duplicates(a, b, ContentType.CENSORED)
-    # 无 NFO 只有时长: 一项不足.
-    right.with_suffix(".nfo").unlink()
-    left.with_suffix(".nfo").unlink()
-    b.mosaic, a.duration, b.duration = Mosaic.LEAKED, 7200, 3000
-    assert not are_duplicates(a, b, ContentType.CENSORED)
-    # 同一物理文件、分段不相容时, 内容再不同也不算.
-    _write_nfo(left.with_suffix(".nfo"), "<actor><name>甲</name></actor>")
-    _write_nfo(right.with_suffix(".nfo"), "<actor><name>乙</name></actor>")
-    assert are_duplicates(a, b, ContentType.CENSORED)
+    # 分段不相容时, 内容再不同也不算.
     cd1, cd2 = _video(tmp_path, "ABC-123-CD1.mp4"), _video(tmp_path, "ABC-123-CD2.mp4")
     c, d = _mf_at(cd1), _mf_at(cd2)
     d.id, d.mosaic = 3, Mosaic.LEAKED
+    c.duration, d.duration = 7200, 3000
     assert not are_duplicates(c, d, ContentType.CENSORED)
 
 
@@ -454,3 +415,101 @@ def test_special_edition_duration_gap_ignores_split_parts(
     b = MediaFile(id=2, path=str(right), library_id=1, metadata_id=1, duration=60 * 60)
     assert are_duplicates(a, b, ContentType.CENSORED) is expected
     assert are_duplicates(b, a, ContentType.CENSORED) is expected
+
+
+def test_amane_nfo_products_and_web_runtimes_decide_content_for_different_versions(tmp_path: Path) -> None:
+    """版本不同时: 两份 Amane NFO 商品编号不同, 或网上片长只与一份吻合, 也算内容不同 (交人工确认); 否则不算."""
+    left, right = _video(tmp_path, "ABC-123.mp4"), _video(tmp_path, "ABC-123 b.mp4")
+    a, b = _mf_at(left), _mf_at(right)
+    b.id = 2
+    a.duration = b.duration = 7200
+    _write_nfo(left.with_suffix(".nfo"), "<dmmid>cid_a</dmmid>")
+    _write_nfo(right.with_suffix(".nfo"), "<dmmid>cid_a</dmmid><tag>流出</tag>")
+    assert not are_duplicates(a, b, ContentType.CENSORED)  # 版本不同, 商品相同、时长相同: 不算
+    _write_nfo(right.with_suffix(".nfo"), "<dmmid>cid_b</dmmid><tag>流出</tag>")
+    assert are_duplicates(a, b, ContentType.CENSORED)  # 商品编号不同
+    _write_nfo(right.with_suffix(".nfo"), "<dmmid>cid_a</dmmid><tag>流出</tag>")
+    b.duration = 7900  # 差 11 分多, 不到 15%: 单靠时长差分不出
+    assert not are_duplicates(a, b, ContentType.CENSORED)
+    assert are_duplicates(a, b, ContentType.CENSORED, web_runtimes=[120])  # 网上片长 120 分: 只有 a 吻合
+
+
+def test_web_runtimes_and_year_come_from_current_web_snapshots() -> None:
+    from amane.organize.duplicates import web_runtimes_of, web_year_of
+
+    raw = {
+        "dmm": {"runtime": 127, "release": "2009-05-01"},
+        "mgstage": {"runtime": 160, "release": "2005-01-01"},
+        "local_nfo": {"runtime": 90, "release": "1999-01-01"},  # 旧 NFO 不是网上资料
+    }
+    assert web_runtimes_of(raw) == [127, 160]
+    assert web_year_of(raw, 127 * 60.0, 160 * 60.0) == 2009
+    assert web_year_of(raw, 90 * 60.0, 160 * 60.0) is None  # 只有旧 NFO 吻合: 不取
+    assert web_year_of(raw, None) is None
+    close = {**raw, "mgstage": {"runtime": 130, "release": "2005-01-01"}}
+    assert web_year_of(close, 128.5 * 60, 200 * 60.0) is None  # 两个商品都吻合且年份不同: 不猜
+
+
+def test_web_year_needs_the_blocked_file_to_match_and_the_library_file_not_to() -> None:
+    """条目 raw 记的是已在库那份所属的片: 两份都吻合时返回它的年份会选回原片, 所以返回 None; 只取被拦文件独有吻合的商品年份."""
+    from amane.organize.duplicates import web_year_of
+
+    raw = {
+        "dmm": {"runtime": 120, "release": "2009-05-01"},
+        "mgstage": {"runtime": 90, "release": "2005-01-01", "_identity": {"state": "demoted"}},  # 同作品不同商品
+    }
+    assert web_year_of(raw, 120 * 60.0, 120 * 60.0) is None  # 两份都吻合: 让用户补
+    assert web_year_of(raw, 90 * 60.0, 120 * 60.0) == 2005  # 被拦文件独有吻合 (被降级的站里找到另一个商品)
+    assert web_year_of(raw, 120 * 60.0, 90 * 60.0) == 2009
+    disputed = {"x": {"runtime": 90, "release": "2005-01-01", "_identity": {"state": "disputed"}}}
+    assert web_year_of(disputed, 90 * 60.0, 120 * 60.0) is None  # 存疑的站不算
+
+
+def test_web_runtimes_include_other_products_of_the_same_work() -> None:
+    from amane.organize.duplicates import web_runtimes_of
+
+    raw = {
+        "dmm": {"runtime": 120, "release": "2009-05-01"},
+        "mgstage": {"runtime": 128, "_identity": {"state": "demoted"}},  # 配信版
+        "x": {"runtime": 77, "_identity": {"state": "disputed"}},
+        "local_nfo": {"runtime": 50},
+    }
+    assert web_runtimes_of(raw) == [120, 128]
+
+
+def test_product_difference_compares_ids_or_normalized_same_site_urls_only() -> None:
+    from amane.organize.duplicates import product_differences
+
+    a = NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://www.Site.com/p/1/?x=1")
+    assert product_differences(a, NfoSummary(product_ids={"dmmid": "a2"}, source_url="https://other.com/q")) == [
+        "dmmid"
+    ]
+    # 有同名商品编号且相同: 地址写法不同不算
+    assert product_differences(a, NfoSummary(product_ids={"dmmid": "a1"}, source_url="https://other.com/q")) == []
+    b = NfoSummary(source_url="https://site.com/p/1")
+    c = NfoSummary(source_url="https://site.com/p/1/#top")
+    assert product_differences(b, c) == []  # 规范化后相同
+    assert product_differences(b, NfoSummary(source_url="https://site.com/p/2")) == ["website"]
+    assert product_differences(b, NfoSummary(source_url="https://elsewhere.net/p/2")) == []  # 不同站只是挑了不同来源
+
+
+def test_web_year_is_none_when_the_library_file_duration_is_unknown() -> None:
+    from amane.organize.duplicates import web_year_of
+
+    raw = {"dmm": {"runtime": 120, "release": "2019-05-01"}}
+    assert web_year_of(raw, 118 * 60.0, None) is None  # 分不出对上的是不是已在库那部: 让用户补年份
+
+
+def test_excluded_snapshots_are_not_references_but_do_give_the_other_films_year() -> None:
+    """被站级核对排除 (excluded / held) 的快照是判为另一部片的: 不是内容比对的参照片长; 但是找「另一部片的年份」的线索."""
+    from amane.organize.duplicates import web_runtimes_of, web_year_of
+
+    raw = {
+        "dmm": {"runtime": 120, "release": "2019-05-01"},
+        "javbus": {"runtime": 135, "release": "2012-03-01", "_identity": {"state": "excluded"}},
+    }
+    assert web_runtimes_of(raw) == [120]
+    assert web_year_of(raw, 135 * 60.0, 120 * 60.0) == 2012
+    # 两份文件 120 / 135: 只有 120 吻合参照 -> 内容比对判不同 (135 不是参照片长, 吻合一边不吻合另一边)
+    diff = compare_content(120 * 60.0, 135 * 60.0, web_runtimes=web_runtimes_of(raw))
+    assert ContentDifference.WEB_RUNTIME in diff.differences and diff.looks_different

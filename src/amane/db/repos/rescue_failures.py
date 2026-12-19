@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+import structlog
 from sqlalchemy import ColumnElement, func, update
 from sqlmodel import col, select
 
+from ...rescue_permanent import PERMANENT_STATUS, permanent_failure_reason, revive_reasons
 from ..models import Task
 from ..rescue_failure_models import RescueFailure, RescueSiteHealth
 from .base import RepositoryMixinBase
@@ -16,6 +18,12 @@ from .base import RepositoryMixinBase
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+logger = structlog.get_logger(__name__)
+
+REVIVED_SOURCE = "revived"
+"""``RescueFailure.source``: 站点恢复时从固定失败复活的行."""
 FAILED_STATUSES = frozenset({"failed", "timeout"})
 """``RescueSiteReport.status`` 里算「站点没答复」的取值."""
 ANSWERED_STATUSES = frozenset({"accepted", "unused", "discarded", "not_found"})
@@ -103,13 +111,17 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                     )
                 ).first()
                 health = await session.get(RescueSiteHealth, item.site)
+                permanent = permanent_failure_reason(item.site, item.status, item.reason)  # (fork) 固定失败
+                # 站点恢复时复活过的固定失败行 (``source == "revived"``): 补抓后再失败直接回到固定失败, 不再计站点健康, 否则会反复进出故障
+                revived_before = row is not None and row.source == REVIVED_SOURCE
                 if failed:
+                    stored_status = PERMANENT_STATUS if permanent is not None else item.status
                     if row is None:
                         session.add(
                             RescueFailure(
                                 metadata_id=metadata_id,
                                 site=item.site,
-                                status=item.status,
+                                status=stored_status,
                                 reason=item.reason,
                                 wanted=list(item.wanted),
                                 costar_only=item.costar_only,
@@ -132,15 +144,28 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                             # 记完 ``last_failed_at`` 就晚于 ``last_retry_at``, 同一次补抓不会重复退.
                             row.retries -= 1
                         row.status, row.reason, row.task_id, row.last_failed_at = (
-                            item.status,
+                            stored_status,
                             item.reason,
                             task_id,
                             stamp,
                         )
-                        row.wanted, row.costar_only, row.source = list(item.wanted), item.costar_only, "scrape"
+                        row.wanted, row.costar_only = list(item.wanted), item.costar_only
+                        if not (revived_before and permanent is not None):
+                            row.source = "scrape"
                         session.add(row)
+                    if permanent is not None:
+                        # (fork) 固定失败: 这部片不再自动补抓; 但照样计站点健康 (连续失败数): 同一时段多部片同时出现、达到故障阈值就转成
+                        # 站点故障 (全站改了年龄验证机制时要能告警), 站点恢复后这些行转回暂时失败随补抓重试 (见下面的恢复分支)
+                        logger.info(
+                            "rescue failure marked permanent",
+                            site=item.site,
+                            metadata_id=metadata_id,
+                            reason=permanent,
+                        )
                     if item.reason in NO_REQUEST_REASONS or (item.site, item.reason) in NO_REQUEST_SITE_REASONS:
                         continue
+                    if revived_before and permanent is not None:
+                        continue  # 复活后补抓又失败: 回到固定失败, 不计站点健康 (次数也不清零)
                     health = health or RescueSiteHealth(site=item.site)
                     health.consecutive_failures += 1
                     health.last_failure_at = stamp
@@ -150,15 +175,31 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                     session.add(health)
                     continue
                 answered.append(item.site)
-                if row is not None and row.resolved_at is None:
+                if permanent is not None and row is not None and row.resolved_at is None:
+                    # (fork) 之前请求失败过的片, 存档站答复「存档页不是该作品 / 没有这部片」: 记成固定失败 (不结案), 界面提示、不再自动补抓
+                    row.status, row.reason, row.task_id, row.last_failed_at = (
+                        PERMANENT_STATUS,
+                        permanent,
+                        task_id,
+                        stamp,
+                    )
+                    session.add(row)
+                    logger.info(
+                        "rescue failure marked permanent", site=item.site, metadata_id=metadata_id, reason=permanent
+                    )
+                elif row is not None and row.resolved_at is None:
                     row.resolved_at = stamp
                     row.resolved_by = "not_found" if item.status == "not_found" else "answered"
                     session.add(row)
                 health = health or RescueSiteHealth(site=item.site)
                 if health.faulty_since is not None:
+                    streak_start = health.last_success_at  # 这一串连续失败从上次答复之后算起 (从没答复过 = 不设下限)
                     health.faulty_since = None
                     health.last_recovered_at = stamp
                     recovered.append(item.site)
+                    revived = await self._revive_permanent_rows(session, item.site, streak_start)
+                    if revived:
+                        logger.info("rescue permanent rows revived after site recovery", site=item.site, rows=revived)
                 health.consecutive_failures = 0
                 health.last_success_at = stamp
                 session.add(health)
@@ -168,6 +209,29 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
             faulty_sites=tuple(dict.fromkeys(faulty)),
             answered_sites=tuple(dict.fromkeys(answered)),
         )
+
+    @staticmethod
+    async def _revive_permanent_rows(session: AsyncSession, site: str, streak_start: datetime | None) -> int:
+        """站点恢复 (故障后首次有答复): 这个站「请求失败类」的固定失败行 (如 hmv 年龄确认空壳页) 转回暂时失败, 次数清零, 随恢复补抓重试.
+
+        只复活这次故障期间失败的行 (``last_failed_at`` 晚于上次答复, 即连续失败这一串里的): 更早就固定下来的是单片自己的问题, 不是这次故障造成的.
+        复活的行记 ``source = "revived"``: 补抓后再失败直接回到固定失败、不计站点健康 (见 ``record_rescue_outcomes``)."""
+        reasons = revive_reasons(site)
+        if not reasons:
+            return 0
+        stmt = select(RescueFailure).where(
+            RescueFailure.site == site,
+            RescueFailure.status == PERMANENT_STATUS,
+            col(RescueFailure.resolved_at).is_(None),
+            col(RescueFailure.reason).in_(reasons),
+        )
+        if streak_start is not None:
+            stmt = stmt.where(RescueFailure.last_failed_at > streak_start)
+        rows = (await session.exec(stmt)).all()
+        for row in rows:
+            row.status, row.retries, row.last_retry_at, row.source = "failed", 0, None, REVIVED_SOURCE
+            session.add(row)
+        return len(rows)
 
     async def unresolved_rescue_failures(
         self, site: str | None = None, *, metadata_ids: Collection[int] | None = None, reason: str | None = None
@@ -181,6 +245,16 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
             stmt = stmt.where(col(RescueFailure.metadata_id).in_(list(metadata_ids)))
         async with self._session() as session:
             return list((await session.exec(stmt.order_by(col(RescueFailure.last_failed_at)))).all())
+
+    async def unresolved_rescue_failures_for_task(self, task_id: int) -> list[RescueFailure]:
+        """(fork) 这个任务记下的未解决失败行 (任务详情列「固定失败 / 下次自动重试」)."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(RescueFailure)
+                .where(RescueFailure.task_id == task_id, col(RescueFailure.resolved_at).is_(None))
+                .order_by(col(RescueFailure.site))
+            )
+            return list(rows.all())
 
     async def rescue_failed_task_ids(self, task_ids: Collection[int]) -> set[int]:
         """``task_ids`` 里记过未解决的兜底失败行的任务 id (任务列表的「兜底站失败」徽标)."""

@@ -79,12 +79,24 @@ class RecomputeResultDetail(RecomputeResultItem):
         description=(
             "站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / "
             "rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段) / same_number (同号多部片的挑片结果: "
-            "picked 或 undecided) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现"
+            "picked / undecided / needs_rescrape: 跨站一致性判这个站选错了片, 离线只读缓存不能联网重取, 要定向重刮) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现"
         ),
     )
     rejudge_conflict: list[str] = Field(
         default_factory=list,
         description="身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)",
+    )
+    voided_witness_marks: list[str] = Field(
+        default_factory=list,
+        description="旧证人标记已作废的站键: 以前用旧 NFO 当证人判出来的排除 / 搁置 (basis=file_witness; 用户手改锁判出的排除 basis=user_witness 不在此列), 离线重判时不再算数, 也不再挡住重判结果",
+    )
+    source_changes: dict[str, dict[str, str | None]] = Field(
+        default_factory=dict,
+        description="值没变、来源变了的字段 (库里记着旧 NFO, 重算后取自网上来源) -> {stored, candidate} 来源名; 采用后改记来源",
+    )
+    legacy_reviews: list[str] = Field(
+        default_factory=list,
+        description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
     )
     would_record_costars: list[dict[str, Any]] = Field(
         default_factory=list,
@@ -106,4 +118,21 @@ class RecomputeAdoptResponse(BaseModel):
     stale: list[int] = Field(
         default_factory=list, description="审过之后又重算过、候选摘要对不上的影片 id (没排任务, 请重新审)"
     )
+    task_ids: list[int] = Field(default_factory=list)
+
+
+class RecomputeRescrapeRequest(BaseModel):
+    run_id: str = Field(description="离线重算的运行编号")
+    metadata_ids: list[int] | None = Field(
+        default=None,
+        max_length=5000,
+        description="只提交这些影片 (必须是这次运行里标了「需要定向重刮」的); 不给 = 这次运行里标了的全部",
+    )
+
+
+class RecomputeRescrapeResponse(BaseModel):
+    matched: int = Field(description="这次运行里标了「需要定向重刮」的影片数 (范围内)")
+    submitted: int
+    skipped: list[int] = Field(default_factory=list, description="影片已不存在、没排任务的影片 id")
+    sites: dict[int, list[str]] = Field(default_factory=dict, description="影片 id -> 要重刮的站")
     task_ids: list[int] = Field(default_factory=list)

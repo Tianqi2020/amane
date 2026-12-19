@@ -183,11 +183,6 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_costar_gate.py::TestEngine::test_settled_official_list_does_not_trigger_the_third_phase",
         "tests/aggregate/test_costar_gate.py::TestEngine::test_only_full_cast_sites_are_asked_for_the_costar_gap",
     ),
-    "scraping.product_pick_runtime_margin_minutes": (
-        "tests/aggregate/test_product_pick.py::test_settings_change_the_pick",
-    ),
-    "scraping.product_pick_min_votes": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
-    "scraping.product_pick_folder_min_ratio": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
     ),
@@ -348,14 +343,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "nfo.backup_existing": (f"{_FILE_OPS}::test_nfo_backup_before_overwrite",),
     # --- 旧 NFO 导入 ---
-    "nfo_import.auto_on_scrape": (
-        f"{_LEGACY_NFO}::test_auto_on_scrape_reads_legacy_nfo_without_payload_flag",
-        f"{_LEGACY_NFO}::test_auto_on_scrape_off_does_not_read_legacy_nfo",
+    "nfo_import.auto_on_scrape": (f"{_LEGACY_NFO}::test_auto_on_scrape_reads_the_nfo_only_to_fill_what_is_missing",),
+    "nfo_import.min_confidence": (
+        "tests/aggregate/test_unmask_llm.py::test_apply_rulings_respects_threshold_and_records_method",
     ),
     "nfo_import.llm_enabled": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
     "nfo_import.provider": ("tests/llm/test_claude_cli.py::test_build_adjudicator_provider_switch",),
-    "nfo_import.order_fields": (f"{_SOURCE_ORDER}::test_fields_outside_order_fields_still_go_to_adjudicator",),
-    "nfo_import.min_confidence": (f"{_BEHAVIOR_NEW}::test_nfo_import_min_confidence_gates_llm_ruling",),
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
     "facet_dedup.auto_merge": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
@@ -373,7 +366,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_post_batch_dedup.py::test_switch_off_does_not_trigger",
         "tests/scheduler/test_post_batch_dedup.py::test_finished_batch_queues_director_actor_dedup_and_site_id_merge",
     ),
-    "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    "facet_dedup.llm_auto_merge_kinds": (
+        f"{_FACET_DEDUP}::test_llm_groups_never_auto_merge_whatever_kinds_are_configured",
+    ),
     "facet_dedup.actor_single_source_min": (
         "tests/handlers/test_actor_stage_name.py::test_single_source_with_one_film_merges_and_records_basis",
         "tests/aggregate/test_actor_dup.py::test_single_source_with_cross_credit_is_strong",

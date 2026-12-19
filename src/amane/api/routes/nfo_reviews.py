@@ -151,7 +151,6 @@ async def readjudicate_nfo_reviews(
             content_type=f.content_type,
             media_file_id=f.media_id,
             use_cache={CacheKind.metadata, CacheKind.trans},
-            legacy_nfo=True,
             no_organize=True,
             parts={ScrapePart.metadata, ScrapePart.images},  # (fork) 按快照重判文本并重选图片, 不为它请求来源站
         )

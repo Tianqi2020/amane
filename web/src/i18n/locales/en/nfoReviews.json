@@ -101,9 +101,9 @@
     "resolved": "Resolved",
     "confirmReplace": "The existing file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder (NFO, images and all) goes with it. The new file will be organized. Continue?",
     "confirmKeepOld": "The new file \"{{path}}\" will be moved into the .amane_trash folder of its library (restorable by hand); if its number folder holds no other video, the whole folder goes with it. Continue?",
-    "confirmDifferentFilms": "\"{{number}}\" will be split into two entries: the file being organized is moved to the other entry (created if missing; the displayed number stays the same), and both files are scraped again, each identified by the old NFO beside it. Continue?",
+    "confirmDifferentFilms": "\"{{number}}\" will be split into two entries: the file being organized is moved to the other entry (created if missing; the displayed number stays the same), and both files are scraped again, each identified by its own file. Continue?",
     "yearLabel": "Year of this film",
-    "yearHint": "Required when the old NFO beside the held file has no year; when filled, it takes precedence and distinguishes the new entry.",
+    "yearHint": "Required when there is no Amane-written NFO beside the held file to read a year from; when filled, it takes precedence and distinguishes the new entry.",
     "yearInvalid": "The year must be empty or four digits (1900-2100); nothing was submitted",
     "scrapeQueued": "Queued {{num}} scrape tasks",
     "gone": "No longer in the library",
@@ -147,7 +147,7 @@
       "subtitle": "Subtitle",
       "version": "Version",
       "cd": "Part",
-      "nfoTitle": "NFO title",
+      "nfoTitle": "NFO title (written by Amane)",
       "year": "Year",
       "actors": "Actors",
       "studio": "Studio"
@@ -164,7 +164,9 @@
       "content_type": "Item type",
       "none": "untagged"
     },
-    "looksDifferent": "The two files look clearly different; they may be two different films with the same number"
+    "looksDifferent": "The two files are clearly different in content (measured durations far apart, only one matches a web runtime, or the two Amane NFOs name different products / source URLs); they may be two different films with the same number",
+    "basisWebRuntimes": "Basis (web data): web runtimes {{value}} min",
+    "basisProducts": "Basis (Amane NFOs): differing product ids / source URL: {{value}}"
   },
   "identity": {
     "empty": "No videos awaiting identity confirmation",
@@ -215,7 +217,6 @@
     },
     "actions": {
       "same": "Same film",
-      "nfo": "It's the old NFO's film",
       "online": "It's the online film",
       "release": "Release for organizing only",
       "undo": "Undo release",
@@ -223,7 +224,6 @@
       "different": "Not the same"
     },
     "actionHints": {
-      "nfo": "Trust the old NFO: later scrapes exclude the online sources that disagree with it and stop using their data. A rescrape is queued automatically; this review no longer blocks organizing, but you still start organizing yourself.",
       "online": "Trust the online sources: sources held back or excluded are marked released, and later scrapes use their data as usual (they are re-checked if their content changes). A rescrape is queued automatically; this review no longer blocks organizing, but you still start organizing yourself.",
       "release": "Only lets this file past this review so it can be organized. No identity decision changes; the next scrape checks as before.",
       "undo": "Undo \"the online film\": removes the release records on the sources and returns the review to pending; the next scrape checks again.",
@@ -318,6 +318,14 @@
       "mixed": "Mixed",
       "other": "Other"
     },
+    "batchHold": {
+      "hint": "This group hit a guard of the automatic merge, so it is kept out of Suggested batch confirm; review it one by one",
+      "pruned": "Some members were dropped; the model's confidence no longer applies",
+      "variant": "The names have variant-spelling evidence and may be different writings",
+      "studio": "The two series have disjoint studios; likely same-name series from two companies",
+      "id": "The two series have no DMM series id in common; they are two series",
+      "declined": "Overlaps a group you judged not the same"
+    },
     "unverified": {
       "badge": "Suggested from a {{site}} alias; not verified by any other source",
       "hint": "This suggestion comes only from an alias / another stage name on {{site}} with no other source backing it; a shared alias can belong to different people, so check before merging.",
@@ -384,9 +392,13 @@
       "identity_suspect": "Identity check failed",
       "approved": "Adopted",
       "identity_confirmed": "Listed on an actor page",
+      "profile_backed": "Listed by one source; the actor has a profile, photo or credits in the library",
       "duplicate_suspect": "Possibly the same person as an online name",
       "previously_listed": "In the library before, missing from this list",
-      "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm"
+      "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
+      "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
+      "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
+      "short_name": "Very short name (common among amateurs), one source only: please confirm"
     },
     "actions": {
       "adopt": "Adopt",
@@ -480,6 +492,7 @@
     "collapse": "Collapse",
     "go": "Handle",
     "confirmKeep": "Keep current value",
+    "confirmSame": "Same person",
     "actorResolved": "Confirmed",
     "kind": {
       "nfo_field": "NFO field conflict",
@@ -614,6 +627,19 @@
       "message": "This will undo the {{num}} changes this re-judge made and put the review rows back as they were. Rows changed again afterwards cannot be undone and are skipped. Continue?",
       "confirm": "Undo",
       "done": "Undone {{undone}}, could not undo {{failed}} (the row was changed afterwards)"
+    }
+  },
+  "reviewSuggest": {
+    "ask": "Ask the LLM first",
+    "button": "Confirm suggestions ({{total}})",
+    "unavailable": "No LLM configured, cannot make suggestions",
+    "asked": "Asked {{asked}}, {{suggested}} suggestions, {{failed}} failed requests",
+    "done": "{{done}} done, {{failed}} could not be done (left pending)",
+    "confirmTitle": "Confirm suggestions in batch",
+    "confirm": "Confirm all",
+    "confirmMessage": {
+      "costar": "Apply the {{total}} suggestions the LLM is at least {{threshold}}% sure of: adopt the ones it judged to be real co-stars and revoke the rest. Each basis is kept and every row can be undone one by one; the cast list changes at the next re-scrape.",
+      "actor_source": "Keep the library value for the {{total}} pages the LLM is at least {{threshold}}% sure belong to another person. Pages judged to be the same person are not included and are still reviewed one by one."
     }
   }
 }

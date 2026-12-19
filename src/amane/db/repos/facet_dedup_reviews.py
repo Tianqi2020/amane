@@ -36,6 +36,7 @@ from ..models import (
     TagTranslation,
 )
 from ..repo_types import (
+    BATCH_HOLD_KEY,
     FacetChange,
     FacetDedupEntity,
     FacetGroupDraft,
@@ -1019,6 +1020,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     reason=draft.reason,
                     source=draft.source,
                     status=FacetDedupStatus.PENDING,
+                    affected={BATCH_HOLD_KEY: draft.batch_hold} if draft.batch_hold else {},
                 )
                 for draft, counts in drafts
             ]
@@ -1076,6 +1078,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 reason=draft.reason,
                 source=draft.source,
                 status=FacetDedupStatus.PENDING,
+                affected={BATCH_HOLD_KEY: draft.batch_hold} if draft.batch_hold else {},
             )
             session.add(row)
             await session.commit()

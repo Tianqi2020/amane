@@ -102,7 +102,6 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "nfo_import.base_url",
         "nfo_import.model",
         "nfo_import.min_confidence",
-        "nfo_import.order_fields",
     ),
     ProvenanceStage.NFO_WRITE: (
         "nfo.tags",

@@ -25,7 +25,7 @@ MINUTES = 164
 
 
 def _hot() -> HotSettings:
-    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]))
+    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False))
     hot.scraping.content_routes[ContentType.CENSORED] = ["dmm", "r18dev"]
     return hot
 
@@ -76,7 +76,6 @@ async def _scrape(
     ("file_name", "nfo_title", "r18dev_extra"),
     [
         pytest.param("SDDE-733-V.mp4", None, None, id="filename-marker"),
-        pytest.param("SDDE-733.mp4", "【特典版】サンプル", None, id="old-nfo-title"),
         pytest.param(
             "SDDE-733.mp4",
             None,
@@ -114,6 +113,21 @@ async def test_longer_file_without_any_evidence_still_goes_to_the_duration_revie
     assert meta.field_sources["runtime"] != "file_measured"
     review = await repo.get_pending_duration_review_for_file(media_id)
     assert review is not None
+
+
+@pytest.mark.asyncio
+async def test_legacy_nfo_special_title_is_not_evidence(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """旧 NFO 标题带特典标记也不免掉「片长不符」待审 (用户 12-19 定: 旧 NFO 不是依据)."""
+    result, media_id = await _scrape(
+        repo, resource_store, tmp_path, file_name="SDDE-733.mp4", nfo_title="【特典版】サンプル"
+    )
+    assert result.success
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.runtime == 149
+    assert meta.field_sources["runtime"] != "file_measured"
+    assert await repo.get_pending_duration_review_for_file(media_id) is not None
 
 
 @pytest.mark.asyncio

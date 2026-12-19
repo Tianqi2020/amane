@@ -30,6 +30,8 @@ from ..crawlers.same_number import clearly_closer
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..crawlers.work_number import canonical_number
 from ..enums import ActorGender, MetadataField, SiteName
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..rescue_permanent import permanent_failure_reason
 from .actor_merge import ExtraCostar, gender_key, site_group
 from .identity import (
     DATE_AGREE_DAYS,
@@ -613,7 +615,7 @@ class RescueSiteReport:
     """这个站这次为什么被请求 (``RescueTrigger`` 取值); 没请求的站留空, 原因在 ``reason`` (如 ``on_demand_not_triggered``)."""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "triggers": list(self.triggers),
             "site": self.site,
             "key": self.key,
@@ -622,6 +624,12 @@ class RescueSiteReport:
             "fields": list(self.fields),
             "queue_seconds": self.queue_seconds,
         }
+        if (
+            self.status == RescueStatus.FAILED
+            and permanent_failure_reason(self.site, "failed", self.reason) is not None
+        ):
+            out["permanent"] = True  # (fork) 固定失败: 不再自动重试 (``rescue_permanent``), 界面标「固定失败 (原因)」
+        return out
 
 
 class RescueNoteKind(StrEnum):
@@ -859,8 +867,17 @@ class CostarReason(StrEnum):
     """库里原来有她、这次的名单没有, 来源 (含兜底站) 的快照列了她: 没有无声丢掉, 记待审 (``PENDING``) 由人定要不要补回."""
     IDENTITY_CONFIRMED = "identity_confirmed"
     """``ADOPTED`` 的原因: 只有一个站点组列了, 但演员库里这个人在另一个站的演员页作品列表里有本片 (身份核对 accepted)."""
+    PROFILE_BACKED = "profile_backed"
+    """(fork) ``ADOPTED`` 的原因: 只有一个站点组列了, 但这个人在演员库里不是占位 (有资料 / 头像 / 作品), 没有同名多人、也没有身份核对不通过
+    (用户 12-18 #9: 只有一个信息源, 不是占位、不与别的来源冲突就可以用; 官方名单没列她不算反证). 依据 (来源与演员库资料) 记在共演记录里, 可撤回."""
     MALE_PROTECTED = "male_protected"
     """(fork) 别的影片里有男优证据, 但他带变性者标记 (演员库 performer_flag / 名字带 ``[TS]``) 或本片是变性题材: 不当男优去掉, 转待审."""
+    REFERENCE_ONLY = "reference_only"
+    """(fork) 只有 JavLibrary 一个站点组列了他: 它的演员栏只作参考 (用户 12-18: 「可以做一个参考」), 不算独立来源, 另一个站也列出才补."""
+    TS_SIGNAL = "ts_signal"
+    """(fork) 来源 / 演员库 / 题材里带变性者 (TS) 信号: 不自动补进名单 (用户 12-18: 「有可能有TS, 需要注意」), 由人确认."""
+    SHORT_NAME = "short_name"
+    """(fork) 只有一个站点组列了、名字很短 (只有假名且不超过 3 字, 或只有一个单名): 演员库按名字只命中一个实体也可能是素人同名, 不直接补."""
 
 
 class CostarIdentity(StrEnum):
@@ -869,12 +886,42 @@ class CostarIdentity(StrEnum):
     CONFIRMED = "confirmed"
     SUSPECT = "suspect"
     UNKNOWN = "unknown"
+    PROFILED = "profiled"
+    """(fork) 演员库里只有一个实体, 不是占位 (有资料 / 头像 / 作品), 身份核对没有不通过 (``costar_identity_check``)."""
+    ESTABLISHED = "established"
+    """(fork) 在 ``PROFILED`` 之上: 演员库实体有资料项, 且在库里出演 (只数网上来源列出的作品, 不含本片) 至少 ``ESTABLISHED_MIN_FILMS`` 部;
+    名字再短也不会是同名的另一个人, 不受短名规则限制 (``rescue.judge_costar``)."""
     MALE = "male"
     """(fork) 别的影片里有明确的男优证据 (``costar_male_names``): 不记待审, 直接不收."""
 
 
+ESTABLISHED_MIN_FILMS = 5
+"""演员库实体有资料、且在库里出演不少于这么多部 (不含本片、只数网上来源列出的作品) 时, 短名规则不再把她挡进待审."""
+
 MIN_COSTAR_GROUPS = 2
 """补进名单所需的独立来源 (站点组) 数."""
+
+REFERENCE_ONLY_GROUPS = frozenset({"javlibrary"})
+"""(fork) 只作参考的站点组: 单独列出一个人不构成补进名单的来源 (``CostarReason.REFERENCE_ONLY``); 别的站点组也列了才算数."""
+
+_KANA = re.compile(r"^[\u3040-\u309f\u30a0-\u30ffー]+$")
+_CJK = re.compile(r"^[\u3400-\u9fff]+$")
+_LATIN_WORD = re.compile(r"^[A-Za-z][A-Za-z'.-]*$")
+
+
+def is_short_costar_name(name: str) -> bool:
+    """(fork) 名字太短、素人常见: 只有假名且不超过 3 字, 或汉字不超过 2 字的单名, 或一个拉丁单词. 带空格 / 分隔点的完整姓名不算.
+
+    括号别名、``[TS]`` 之类标记先去掉再判; 只比规范名, 不看别名."""
+    canonical, _ = split_actor_aliases(normalize_actor_name(costar_display_name(name)))
+    core = canonical.strip()
+    if not core:
+        return False
+    if _KANA.fullmatch(core):
+        return len(core) <= 3
+    if _CJK.fullmatch(core):
+        return len(core) <= 2
+    return bool(_LATIN_WORD.fullmatch(core))
 
 
 def judge_costar(
@@ -883,11 +930,18 @@ def judge_costar(
     *,
     approved: bool = False,
     confirmed_by: Collection[str] = (),
+    ts_signal: bool = False,
+    ts_film: bool = False,
 ) -> tuple[CostarStatus, CostarReason | None]:
-    """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补, 其余进待审.
+    """一个主名单之外的非男共演: 用户采纳过的直接补; 否则身份对得上且至少两个站点组都列了才补; 只有一个站点组列了的, 演员库里这个人不是占位
+    (``PROFILED``) 就补并记依据 (``profile_backed``), 是占位 / 演员库里没有就进待审. 官方名单没列这个人不算反证.
 
     身份定不下 (同名多人、或站点结果身份核对不通过) 优先于来源数. 身份核对为 ``CONFIRMED`` 时, 演员页作品列表 (``confirmed_by``,
     站名) 里有本片的那些站, 只要不属于已列了他的站点组, 就多算一个独立来源: 一个站点组列了、另一个站的演员页也有本片, 即补入.
+
+    (fork) 单一来源补入 (``PROFILE_BACKED``) 三条限制: 只有 JavLibrary 列了不算 (``REFERENCE_ONLY``, 它的演员栏只作参考); 名字很短的
+    (``SHORT_NAME``, 素人常见短名会挂到同名职业演员上) 进待审; 个人级信号 ``ts_signal`` (名字标记 / 来源演员标记 / 演员库变性者标记) 为真时一律不自动补
+    (``TS_SIGNAL``, 用户采纳的除外); 片级信号 ``ts_film`` (本片是变性题材) 只挡单一来源补入, 两个站点组都列了、或身份核对确认的不受它影响.
     """
     if approved:
         return CostarStatus.ADOPTED, CostarReason.APPROVED
@@ -895,6 +949,8 @@ def judge_costar(
         return CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS
     if identity is CostarIdentity.SUSPECT:
         return CostarStatus.PENDING, CostarReason.IDENTITY_SUSPECT
+    if ts_signal:
+        return CostarStatus.PENDING, CostarReason.TS_SIGNAL
     if len(extra.groups) >= MIN_COSTAR_GROUPS:
         return CostarStatus.ADOPTED, None
     if (
@@ -903,6 +959,14 @@ def judge_costar(
         and {site_group(site) for site in confirmed_by} - set(extra.groups)
     ):
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
+    if identity in (CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED) and extra.groups:
+        if ts_film:
+            return CostarStatus.PENDING, CostarReason.TS_SIGNAL
+        if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
+            return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
+        if identity is not CostarIdentity.ESTABLISHED and is_short_costar_name(extra.actor.name):
+            return CostarStatus.PENDING, CostarReason.SHORT_NAME
+        return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE
 
 

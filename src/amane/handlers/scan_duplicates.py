@@ -13,6 +13,7 @@ import weakref
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -20,7 +21,7 @@ import structlog
 
 from ..db.models import Library, MediaFile
 from ..library.rules import is_in_reserved_dir
-from ..organize.duplicates import FileVersion, are_duplicates, file_version
+from ..organize.duplicates import FileVersion, are_duplicates, file_version, web_runtimes_of
 from ..parsing import ContentType, parse_file_info
 from ..utils.threads import existing_disk_path
 
@@ -106,7 +107,9 @@ async def find_scan_only_duplicates(
         if len(members) > 1 and any(m.library_id in targets for m in members)
     }
     metadata_ids = {m.metadata_id for members in candidates.values() for m in members if m.metadata_id is not None}
-    content_types = {md.id: md.content_type for md in await repo.get_metadata_by_ids(sorted(metadata_ids))}
+    entries = await repo.get_metadata_by_ids(sorted(metadata_ids))
+    content_types = {md.id: md.content_type for md in entries}
+    web_runtimes = {md.id: web_runtimes_of(md.raw) for md in entries}  # 库里网上刮到的各商品片长: 内容比对的参照
     versions: dict[int, FileVersion] = {}
 
     def content_type_of(media: MediaFile) -> ContentType | None:
@@ -137,13 +140,16 @@ async def find_scan_only_duplicates(
                 if other.id == media.id or not await on_disk(other):
                     continue
                 if await asyncio.to_thread(
-                    are_duplicates,
-                    media,
-                    other,
-                    content_type_of(media),
-                    trailer_patterns,
-                    await version_of(media),
-                    unbound_by_number=True,
+                    partial(
+                        are_duplicates,
+                        media,
+                        other,
+                        content_type_of(media),
+                        trailer_patterns,
+                        await version_of(media),
+                        unbound_by_number=True,
+                        web_runtimes=web_runtimes.get(media.metadata_id, ()),
+                    )
                 ):
                     assert media.id is not None and other.id is not None
                     grouped[media.id] = media

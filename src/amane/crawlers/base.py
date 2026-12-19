@@ -282,7 +282,7 @@ class Crawler(ABC):
             )
             for url, page in pages.items()
         ]
-        selection = select_by_evidence(cands, fd)
+        selection = select_by_evidence(cands, fd, decisive=bool(query.hint and query.hint.decisive))
         if selection.ambiguous:
             report_undecided(str(self.name), selection.candidates, fd)
             self.logger.warning("same number, several films, undecided", number=query.number, urls=list(pages))

@@ -87,8 +87,8 @@ async def test_m1_raw_check_finds_other_spellings_of_the_source_name_by_match_ke
     await repo.upsert_metadata(
         "NPJ-009",
         studio="Tameike",
-        raw={"local_nfo": {"studio": "Tameike"}},
-        field_sources={"studio": "local_nfo"},
+        raw={"javbus": {"studio": "Tameike"}},
+        field_sources={"studio": "javbus"},
         release="2020-06-01",
     )
     assert await _names(repo, FacetKind.STUDIO) == {"Tameike Goro": 3}  # 刮削把它并进了目标
@@ -119,9 +119,9 @@ async def test_s2_name_proven_shared_by_the_raw_snapshots_is_not_merged_again_by
     handler = _handler(repo, r18, tmp_path)
     await _run(handler)
     assert (await _rules(repo, FacetKind.STUDIO))["WANZ"] == ("WANZ FACTORY", "r18dev")
-    raw: dict[str, dict[str, object]] = {"local_nfo": {"studio": "WANZ"}}
+    raw: dict[str, dict[str, object]] = {"javbus": {"studio": "WANZ"}}
     await repo.upsert_metadata(
-        "WANZ-009", studio="WANZ", raw=raw, field_sources={"studio": "local_nfo"}, release="2020-06-01"
+        "WANZ-009", studio="WANZ", raw=raw, field_sources={"studio": "javbus"}, release="2020-06-01"
     )
 
     second = await _run(handler)
@@ -133,7 +133,7 @@ async def test_s2_name_proven_shared_by_the_raw_snapshots_is_not_merged_again_by
     assert not removed.rule_removed and removed.moved == 1  # 规则保留、1 部已改回自己牌子的名字, 接口要说清
 
     await repo.upsert_metadata(
-        "WANZ-009", studio="WANZ", raw=raw, field_sources={"studio": "local_nfo"}, release="2020-06-01"
+        "WANZ-009", studio="WANZ", raw=raw, field_sources={"studio": "javbus"}, release="2020-06-01"
     )  # 再刮一次
     assert await _names(repo, FacetKind.STUDIO) == {
         "WANZ FACTORY": 3,
@@ -155,8 +155,8 @@ async def test_s2_name_rule_is_not_written_when_raw_snapshots_of_other_films_poi
     await repo.upsert_metadata(
         "NPJ-009",
         studio="WANZ",
-        raw={"local_nfo": {"studio": "WANZ"}},
-        field_sources={"studio": "local_nfo"},
+        raw={"javbus": {"studio": "WANZ"}},
+        field_sources={"studio": "javbus"},
         release="2020-06-01",
     )
     r18 = FakeR18(MAKERS, LABELS, [video("WANZ-001", maker=1), video("WANZ-002", maker=1), video("NPJ-009", maker=2)])
@@ -355,9 +355,9 @@ async def test_r5_s1_rule_kept_against_a_raw_conflict_keeps_the_contested_brand_
     await _run(handler)
     first_rules = await _rules(repo, FacetKind.PUBLISHER)
     assert "旧共有" in first_rules and "Own Name" in first_rules
-    raw: dict[str, dict[str, object]] = {"local_nfo": {"publisher": "旧共有"}}
+    raw: dict[str, dict[str, object]] = {"javbus": {"publisher": "旧共有"}}
     await repo.upsert_metadata(
-        "PUB-009", publisher="旧共有", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+        "PUB-009", publisher="旧共有", raw=raw, field_sources={"publisher": "javbus"}, release="2020-06-01"
     )
 
     second = await _run(handler)

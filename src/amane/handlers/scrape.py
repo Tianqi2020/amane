@@ -2,7 +2,7 @@ import asyncio
 import copy
 import dataclasses
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -29,41 +29,35 @@ from ..aggregate import (
     title_noise_patterns,
 )
 from ..aggregate.actor_merge import (
-    NON_INDEPENDENT_SITES,
-    OFFICIAL_ACTOR_SITES,
     ActorEntity,
-    independent_count,
-    live_official_lists,
     name_keys,
-    site_group,
 )
 from ..aggregate.actor_site_ids import actor_site_id_entries
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
-    MALE_REMOVED_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
 )
-from ..aggregate.identity import WitnessDecision, build_views, released_status
+from ..aggregate.identity import WITNESS_BASIS, WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.pinned import pinned_urls  # (fork)
 from ..aggregate.reconcile import (
-    CONSISTENT_MIN_SITES,
     RECONCILE_FIELDS,
-    DifferenceReason,
     FieldComparison,
     FieldValue,
-    OrderRule,
     Verdict,
-    assess_difference,
     base_site,
     reconcile,
-    snapshot_actor_names,
-    split_sites_by_nfo,
 )
-from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
+from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, written_raw
 from ..aggregate.same_number_cache import same_number_states
+from ..aggregate.same_number_consensus import (
+    current_refetch_deferred,
+    current_refetch_hints,
+    hint_from_dict,
+    refetch_deferred_scope,
+)
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -72,9 +66,7 @@ from ..aggregate.stale import (
     REASON_NFO_NOT_FOUND,
     StalePlan,
     current_sources,
-    identity_mark,
     is_identity_marked,
-    release_identity_marks,
     released_dims,
     stale_marks,
     stale_reason,
@@ -84,7 +76,6 @@ from ..aggregate.unmask import (
     SWAP_FIELDS,
     Decisions,
     FieldUnmask,
-    SourceSwap,
     SpanDecision,
     UnmaskOptions,
     UnmaskSpan,
@@ -93,7 +84,6 @@ from ..aggregate.unmask import (
     set_field_value,
     swap_masked_sources,
     unmask_metadata,
-    unresolved_masks,
 )
 from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
@@ -102,21 +92,19 @@ from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
-from ..crawlers.same_number import current_undecided, undecided_scope
+from ..crawlers.same_number import Candidate, current_undecided, path_years, report_undecided, undecided_scope
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
-    LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
     FacetDedupSource,
     FacetKind,
     IdentityResolution,
-    IdentityVerdict,
+    IdentityReviewStatus,
     Metadata,
     NfoFieldReview,
-    NfoReviewChoice,
     NfoReviewStatus,
     TaskStatus,
     TaskType,
@@ -134,13 +122,6 @@ from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprin
 from ..lineage.store import TRANSLATIONS
 from ..llm import offline
 from ..llm.adjudicator import (
-    AUTO_RULE_PREFIX,
-    Choice,
-    IdentityAdjudicator,
-    IdentityQuestion,
-    Ruling,
-    SameFilm,
-    edition_lines,
     is_refusal,
 )
 from ..llm.failures import (
@@ -175,9 +156,7 @@ from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 from ..observability.provenance import ProvenanceStage
 from ..observability.recorder import get_task_id
-from ..organize.duplicates import NfoSummary, nfo_summary
 from ..organize.legacy_assets import find_legacy_assets
-from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
@@ -187,59 +166,34 @@ from ..utils.language import has_kana, is_garbled, looks_chinese_not_japanese, n
 from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_noise
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
-from .actor_final import (
-    NOTE_ADOPTED,
-    adopted_in_list,
-    merge_tidy,
-    record_adopted,
-    record_adopted_male,
-    record_online_only,
-    record_screen_evidence,
-    record_tidy_evidence,
-)
-from .actor_online import OnlineOnly, apply_online_only, online_only_decision
+from .actor_online import online_only_decision
 from .archive_gap import ARCHIVE_SITE, INCOMPLETE, archive_gap_entry  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .conflict_rules import (
-    NOTE_MALE,
-    ActorTidy,
-    LegacyActorScreen,
+    NOTE_ADOPTED,
+    NOTE_ADOPTED_MALE,
     RuleContext,
     adopted_extras,
-    apply_conflict_rules,
-    apply_fallback_rules,
     genders_from_raw,
     is_adopted,
     load_actor_identity,
     male_actor_names,
-    pending_ruling,
-    screen_legacy_actors,
-    tidy_actor_decision,
 )
 from .cover_review import check_covers
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import (
-    apply_witness_fallback,
     build_file_witness,
-    hold_values_for_pending_identity,
-    pick_settings_of,
 )
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
-from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
+from .identity import merge_site_findings, site_part_of, source_identity_finding, update_identity
 from .legacy_nfo import (
-    DROPPED_ACTORS_KEY,
     NFO_SOURCE,
-    WRITTEN_BY_KEY,
     ImportOutcome,
-    JudgeMemo,
     SnapshotImport,
-    apply_import,
     fill_from_nfo,
-    judge_identity,
-    memo_from_reviews,
-    narrowed_note,
-    rule_identity_note,
+    fill_missing,
+    set_field,
 )
 from .models import (
     ActorScrapePayload,
@@ -335,17 +289,12 @@ if TYPE_CHECKING:
     from ..db.models import MediaFile
     from ..db.repository import Repository
     from ..llm import Translator
-    from ..llm.adjudicator import ConflictAdjudicator, IdentityRuling, Ruling
+    from ..llm.adjudicator import ConflictAdjudicator
     from ..media import ResourceStore
     from ..net.http import WebClient
 
 # 进度: 聚合按已满足标量字段计数; 其后固定两步 (物化图片 / 持久化).
 _PROGRESS_POST_STEPS = 2
-
-
-def _nfo_foreign(result: AggregateResult) -> bool:
-    """文件证据判定旧 NFO 描述的是另一部同号片 (``WitnessReport.nfo_foreign``): 旧 NFO 不供任何字段."""
-    return bool(result.witness is not None and result.witness.get("nfo_foreign"))
 
 
 class SiblingSelectionError(Exception):
@@ -364,31 +313,12 @@ class CrawlerFactoryLike(Protocol):
     async def get_crawlers(self, names: Iterable[str]) -> dict[str, CrawlerLike]: ...
 
 
-def _note_rewritten_in_review(outcome: ImportOutcome, item: FieldUnmask) -> None:
-    """换成旧 NFO 的值又被打码还原改写: 判定行的 nfo_value 仍是旧 NFO 原文, 理由注明库里写入的是还原后的值."""
-    for review in outcome.reviews:
-        if review.field is item.field:
-            review.reason = f"{review.reason}; 已按打码还原改写".strip("; ")
-
-
 def _unmask_options(hot: HotSettings) -> UnmaskOptions:
     return UnmaskOptions(
         lexicon_auto=hot.unmask.lexicon_auto,
         maker_masks=hot.unmask.maker_masks,
         minor_words=hot.unmask.minor_words,
     )
-
-
-def _note_swap_in_review(outcome: ImportOutcome, swap: SourceSwap) -> None:
-    """打码换来源后改写本次该字段的判定行, 使记录与库一致: 换成网上别的站时 ``online_value`` 记换来的值, 换成旧 NFO 时选择改记旧 NFO."""
-    for review in outcome.reviews:
-        if review.field is not swap.field:
-            continue
-        if swap.replacement == NFO_SOURCE:
-            review.choice = NfoReviewChoice.NFO
-        else:
-            review.online_value = swap.value
-        review.reason = f"{review.reason}; 打码还原不了, 改用 {swap.replacement}".strip("; ")
 
 
 RELEASE_MIN_CONFIDENCE = 0.8
@@ -535,6 +465,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             cast_roster_scope(roster),
             edition_rows_scope(),
             undecided_scope(),
+            refetch_deferred_scope(),
         ):
             if payload.offline and offline.current_gate() is None:
                 with offline.offline_gate(
@@ -568,6 +499,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("sibling selection failed", error=str(exc))
             return TaskResult(success=False, error=str(exc))
         variant, hint, ambiguous = ident.variant, ident.hint, ident.ambiguous
+        if ambiguous:
+            return await self._unresolved_siblings(payload, file, variant, sb)
 
         scope = PartsScope.of(payload)  # (fork) 按部分重刮: 一律用库里的快照, 不看 use_cache 的 metadata
         # 启用 metadata 缓存时读取 raw 快照.
@@ -602,10 +535,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             read_legacy_nfo = (
                 False  # 沙盒不读磁盘上的旧 NFO: 走库里 raw 里的 ``local_nfo`` 快照比对 (``_import_nfo_snapshot``)
             )
-        # 旧 NFO 与网上比先后用剔除 ``local_nfo`` 之前的来源顺序.
-        order = OrderRule(frozenset(start_hot.nfo_import.order_fields), tuple(route or ()))
         if read_legacy_nfo and route:
-            # 旧 NFO 导入时 NFO 不进字段链, 而是与网上结果逐字段比对.
+            # 旧 NFO 导入时 NFO 不进字段链, 而是只在网上完全没有值时兜底 (``legacy_nfo.fill_missing``).
             route = [site for site in route if site != SiteName.LOCAL_NFO]
         # 兜底来源 (第三段): 该类型的 rescue_routes, 再接上路由里声明了 RESCUE 特性的站 (去重保序); 它们不进主路由与字段链.
         route = list(route or ())
@@ -649,12 +580,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 不发请求); 整条丢掉会让这些站给过的演员 / 简介 / 实体发售日 / source_urls / external_ids 全部消失 (B10 C1).
             # 按需站只用库里的旧快照 (与没有触发条件时一样), 不登告警.
             rescue = [site for site in rescue if site not in on_demand]
-            on_demand = []
-        if ambiguous:
-            # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
-            route = [SiteName.LOCAL_NFO]
-            read_legacy_nfo = False
-            rescue = []
             on_demand = []
         nfo_attempted = read_legacy_nfo and file is not None
         if not route:
@@ -702,6 +627,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         suppressed_costars: list[str] = []
         approved_costars: list[str] = []
         costar_on = False
+        costar_meta_id: int | None = None
         costar_request = bool(rescue_sites) and start_hot.scraping.costar_supplement
         if costar_request or not start_hot.scraping.costar_supplement:
             existing = (
@@ -712,6 +638,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 or str(MetadataField.ACTORS) not in existing.locked_fields
                 or str(MetadataField.ACTORS) in releasing
             )
+            costar_meta_id = existing.id if existing is not None else None
             if costar_on and existing is not None and existing.id is not None:
                 suppressed_costars = await self._repo.revoked_costar_names(existing.id)
                 if costar_request:
@@ -720,7 +647,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         async def check_costar_identity(
             ids_by_name: Mapping[str, Collection[int]],
         ) -> dict[str, tuple[str, frozenset[str]]]:
-            checked = await self._repo.costar_identity_check(ids_by_name, payload.number)
+            checked = await self._repo.costar_identity_check(
+                ids_by_name, payload.number, exclude_metadata_id=costar_meta_id
+            )
             for name in await self._repo.costar_male_names(list(ids_by_name)):  # (fork) 别的影片里有明确男优证据的不收
                 checked[name] = (CostarIdentity.MALE.value, frozenset())
             return checked
@@ -757,7 +686,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 bound=bound,
                 copy_seconds=copy_seconds,
                 video_info=start_hot.video_info,
-                pick=pick_settings_of(start_hot.scraping),
             )
             if use_metadata_cache and db_data is not None and sb is None and not ambiguous
             else {}
@@ -780,7 +708,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             bound_file_path=(bound.path if bound is not None else None),  # (fork) 版次判定看文件名里的特典标记
         )
 
-        # 用户文件的证据 (旧 NFO / 锁定值 / 用户确认 / 文件时长): 先于站与站之间的身份核对, 只回答「哪些站是这部片」.
+        # 用户文件的证据 (用户手改锁定的值 / 放行记录 / 文件时长; 旧 NFO 不是证据): 先于站与站之间的身份核对, 只回答「哪些站是这部片」.
         witness = (
             None
             if ambiguous
@@ -794,7 +722,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 duration_minutes=start_hot.video_info.duration_tolerance_minutes,
                 tag_rules=[self._config.nfo.tags, NfoConfig().tags],
                 allow_disk=sb is None,  # 沙盒不读 NAS 上的旧 NFO 文件
-                pick=pick_settings_of(start_hot.scraping),
             )
         )
 
@@ -834,7 +761,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 ),
                 frozen_snapshots(stored.raw if stored is not None else None),
                 rejudge_identity_marks(rejudge),
-                fresh_sites([str(name) for name in payload.fresh_sites]),
+                fresh_sites([str(name) for name in payload.fresh_sites], hint_from_dict(payload.fresh_hint)),
                 pinned_urls(pins),  # (fork)
                 title_noise_patterns(start_hot.scraping.title_noise_patterns),
                 avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
@@ -887,7 +814,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         snapshot_import: SnapshotImport | None = None
         try:
-            if hint is not None and not hint.weak and not result.raw and file is not None and not read_legacy_nfo:
+            if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
                 # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
                 result = await self._fallback_local_nfo(q, result, field_language, collector)
                 result.adopted_costars = list(adopted_costars)
@@ -904,64 +831,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             legacy: tuple[LegacyNfoSummary, ImportOutcome] | None = None
             legacy_failure: str | None = None
             if read_legacy_nfo and file is not None:
-
-                async def narrow(sites: set[str], raw: dict[str, dict]) -> AggregateResult:
-                    """只用 ``sites`` 里的站点重新聚合 (快照优先取自缓存, 缓存里没有的站点仍可能联网)."""
-                    kept = {name: crawler for name, crawler in crawlers.items() if name in sites}
-                    narrowed = await aggregate(
-                        q,
-                        kept,
-                        field_priority,
-                        field_language,
-                        {key: value for key, value in raw.items() if base_site(key) in sites},
-                        multi_lang_sites=self._multi_language_sources,
-                        deferred_sites=frozenset(name for name in kept if name in self._partial_sources),
-                        load_rules=self._load_rules,
-                        maker_lexicon=await self._maker_lexicon(),  # (fork)
-                        on_demand_sites=on_demand,
-                    )
-                    collector.absorb(narrowed)
-                    return narrowed
-
                 assert file.id is not None
-                # 证据定不下 (对立站 held) 时, 旧 NFO 导入的「是不是这部」判定是第二个证据: 先在不带证据的重聚合 (全部站) 上跑一遍,
-                # 只有对立组就是重聚合的主群、大模型明确答「是同一部」且把握够才解除 held (见 ``_try_release_held``);
-                # 否则保持 held, 带着这次的身份结论再导入一次 (不再问身份).
-                held_released = False
-                trial_imported: tuple[LegacyNfoSummary, ImportOutcome] | str | None = None
-                if result.held_sources:
-                    held_released, trial_imported = await self._try_release_held(
-                        payload.number,
-                        file.path,
-                        result,
-                        copy_seconds,
-                        start_hot.nfo_import.min_confidence,
-                        order,
-                        narrow,
-                        unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
-                        collector=collector,
-                    )
-                # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
-                imported: tuple[LegacyNfoSummary, ImportOutcome] | str
-                if held_released and isinstance(trial_imported, tuple):
-                    imported = trial_imported
-                else:
-                    # 保持 held: 在扣掉 held 站的结果上导入字段; 试判问过的身份不再问 (沿用它的结论), 字段裁决能复用的复用.
-                    imported = await self._import_legacy_nfo(
-                        payload.number,
-                        file.path,
-                        result,
-                        copy_seconds,
-                        min_confidence=start_hot.nfo_import.min_confidence,
-                        order=order,
-                        narrow=narrow,
-                        unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
-                        memo=trial_imported[1].memo if isinstance(trial_imported, tuple) else None,
-                        collector=collector,
-                    )
-                    if not isinstance(imported, str) and result.held_sources:
-                        # 仍 held (没走窄化): 站级的 witness_conflict 待审照出, 旧 NFO 这边也标「身份搁置」.
-                        imported = (imported[0].model_copy(update={"identity_held": True}), imported[1])
+                # (fork, A1) 旧 NFO 不参与身份判断 (用户 2026-12-19): 不再用它试判 held、不再按它窄化站点; 导入只补网上没有的值 / 比对字段.
+                imported: tuple[LegacyNfoSummary, ImportOutcome] | str = await self._import_legacy_nfo(
+                    payload.number,
+                    file.path,
+                    result,
+                    collector=collector,
+                )
                 if isinstance(imported, str):
                     # 自动读取只是顺带: 没有 / 读不了旧 NFO 时按普通刮削处理, 失败原因不进错误信息.
                     legacy_failure = imported if payload.legacy_nfo else None
@@ -970,15 +847,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if legacy is None and not ambiguous and result.raw and NFO_SOURCE not in result.raw and scope.reads_text:
                 # 这次没读到旧 NFO 文件 (没带文件、没开自动读取、读不到): 旧 NFO 仍是排在最后的第一层来源,
                 # 用库里存的快照走同一套比对, 网上没有的值与已判过的冲突不因这次没读文件而丢掉.
-                snapshot_import = await self._import_nfo_snapshot(
-                    payload.number,
-                    variant,
-                    result,
-                    copy_seconds,
-                    min_confidence=start_hot.nfo_import.min_confidence,
-                    order=order,
-                    unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
-                )
+                snapshot_import = await self._import_nfo_snapshot(payload.number, variant, result)
         finally:
             # 第一层 (来源库): 聚合全部做完 (主聚合 / 兜底 / 窄化 / 试判), 在任何提前返回、翻译、取图、写库之前写 (全部站失败也记尝试).
             # 兜底 / 旧 NFO 导入 / 试判途中出异常或被取消时, 已收集的观测与尝试也照写 (shield: 取消时写入不被打断).
@@ -989,34 +858,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 source_hashes = {}
                 sb.block("record_sources")
 
-        # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
-        result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
-        # 身份定不下 (HELD) 而大模型明确答「不是同一部」: 站点的影片字段不写入, 保留库里现值等人工审 (见 ``hold_values_for_pending_identity``).
-        if (
-            legacy is not None
-            and result.held_sources
-            and result.witness is not None
-            and result.witness.get("decision") == str(WitnessDecision.HELD)
-            and legacy[1].identity is not None
-            and legacy[1].identity.verdict is IdentityVerdict.NO
-            and (legacy[1].identity.confidence or 0) >= start_hot.nfo_import.min_confidence
-        ):
-            held_values = await hold_values_for_pending_identity(self._repo, result, payload.number, variant)
-            result.witness_filled = {**result.witness_filled, **held_values}
-            if held_values:
-                current().warning(
-                    "identity held and model says not the same film: site values not written, kept current",
-                    number=payload.number,
-                    fields=sorted(held_values),
-                )
-
-        # 特典版: 文件比标称长, 有特典版的证据 (文件名 / 旧 NFO / 镜像里确有特典版), 而没有来源给出片长吻合的特典版商品 (商品已下架一类):
+        # 特典版: 文件比标称长, 有特典版的证据 (文件名 / 镜像里确有特典版; 旧 NFO 不算), 而没有来源给出片长吻合的特典版商品 (商品已下架一类):
         # 片长改写文件实测分钟数 (记来源 ``file_measured``), 不进「片长不符」待审; 只是更长、没有证据的照旧进待审.
         apply_unfound_special_edition(
             result,
             q,
             bound.path if bound is not None else q.file_path,
-            witness.nfo if witness is not None else None,
             payload.number,
         )
 
@@ -1090,7 +937,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     kept=sorted(map(str, held_by_lock)),
                 )
 
-        # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出. 人工判定 (第二层) 优先.
+        # 还原来源站打码的字词: 旧 NFO 兜底之后、翻译之前, 译文因此按还原后的原文出. 人工判定 (第二层) 优先.
         text_decisions, tag_decisions = decisions_by_field(
             await self._repo.list_unmask_decisions(prior.id)
             if scope.reads_text and start_hot.unmask.enabled and prior is not None and prior.id is not None
@@ -1107,11 +954,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 field_language,
                 start_hot,
                 locked=locked_now,
-                legacy=(order, legacy[1])
-                if legacy is not None
-                else (order, snapshot_import.outcome)
-                if snapshot_import is not None and snapshot_import.outcome is not None
-                else None,
                 decisions=text_decisions,
             )
             unmasked = await self._llm_unmask(
@@ -1244,7 +1086,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
-        self._add_dropped_costars(result, stored.actors if stored is not None else (), suppressed_costars)
         if sb is not None:
             # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
             sb.block("materialize_images")
@@ -1267,14 +1108,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
-                same_number=same_number_states(sb.raw, current_undecided()),
+                same_number=same_number_states(
+                    sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
+                ),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
-                would_record_costars=[
-                    {"name": entry["name"], "sources": list(entry.get("sources", ()))}
-                    for entry in result.costars
-                    if entry.get("reason") == str(CostarReason.PREVIOUSLY_LISTED)
-                ],
+                voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             )
             return TaskResult(success=True)
@@ -1492,7 +1331,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self._record_actor_site_ids(written_raw, [item.name for item in cast])
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
-            await self._repo.replace_costar_records(meta.id, result.costars, [a.name for a in result.metadata.actors])
+            held_names = [r.name for r in await self._repo.list_costar_records(meta.id)]
+            entity_ids = await self._repo.actor_ids_by_name([*held_names, *(str(e["name"]) for e in result.costars)])
+            await self._repo.replace_costar_records(meta.id, result.costars, entity_ids)
         # 封面核对 (落盘前确认): 各站封面差别太大 / 只有低清图 / 与已有本地图片不同, 记成封面待审. 封面字段锁着 (含用户选定过) 不核对.
         if (
             web_client is not None
@@ -1518,15 +1359,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 [item for item in unmasked if item.field not in locked],
                 tags=None if str(MetadataField.TAGS) in locked else restored_tags,
             )
-        # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
-        site_finding = merge_identity_findings(
-            source_identity_finding(
-                [*result.identity_disputes, *current_undecided()],
-                bound.duration if bound else None,
-            ),
-            witness_identity_finding(
-                result.witness, result.held_sources, result.excluded_sources, bound.duration if bound else None
-            ),
+        # 身份待审: 只看站级身份核对「存疑」的结论 (旧 NFO 不参与), 有就搁置, 没有就清掉 (见 ``update_identity``).
+        site_finding = source_identity_finding(
+            [*result.identity_disputes, *current_undecided()],
+            bound.duration if bound else None,
         )
         unverified_sites = _unverified_sites(
             result.sites_queried,
@@ -1537,51 +1373,49 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (fork) 按部分重刮: 范围外字段的值没动, 它们的旧判定行也原样留着 (只重译时不改别的字段的旧 NFO 判定).
         out_of_scope_reviews: set[MetadataField] = (
             set(scope.keep_fields) & set(RECONCILE_FIELDS) if scope.active else set()
-        ) | (set(adopt_kept) & set(RECONCILE_FIELDS))
+        )
+        # 离线采用时要模型的 / 离线不联网的字段值保持库里现值, 但旧 NFO 判定行的结案与字段值无关 (旧 NFO 不再参与判断), 照样结案 (否则离线重算
+        # 反复数到它们、采用也不收敛); 只有聚合规则转人工的行 (``规则:`` 开头, 值没重算时它的依据也没重算) 随字段保留.
+        if adopt_kept:
+            kept_here = set(adopt_kept) & set(RECONCILE_FIELDS)
+            rows_here = [r.review for r in (await self._repo.list_nfo_reviews(metadata_id=meta.id, limit=1000))[0]]
+            out_of_scope_reviews |= {
+                r.field for r in rows_here if r.field in kept_here and r.reason.startswith(RULE_REASON_PREFIX)
+            }
         if legacy is not None:
-            _, outcome = legacy
+            # (fork, 2026-12-19) 旧 NFO 不再产生字段判定行: 以前留下的旧行 (冲突待审 / 大模型 / 规则定值) 在这里按新规则结案 (清掉, 取值已按网上重算);
+            # 用户亲手定过的 (MANUAL) 与用户锁着的字段、范围外的字段原样保留. 聚合规则转人工的行 (发售日单一来源等) 由下面重新同步.
             # 写库事务里核对后仍锁着的 (规划之后被改过) 与规划时就保持的字段一样, 保留原判定行.
             still_locked = {name for name in released_locks if str(name) in meta.locked_fields}
             await self._repo.replace_nfo_reviews(
                 meta.id,
-                outcome.reviews,
+                [],
                 keep={*held_by_lock, *still_locked},
                 preserve=preserved_by_scope | out_of_scope_reviews,
             )
-        elif snapshot_import is not None and snapshot_import.outcome is not None:
-            outcome, old_rows = snapshot_import.outcome, snapshot_import.old_rows
-            # 锁着的字段这次都没动: 用户锁着的 (有用户证据) 保留原判定行, 并给没写原因的待审行补「已锁定」说明;
-            # 旧版本留下的锁 (没有用户证据) 只保留原行、不改、不插新行 (判定行与锁是两回事, 没有「字段被手改」).
-            # 判定没变的字段原行原样保留, 其余替换为这次重算的. 盖着「字段被手改」的行字段已解锁 (还锁着的走 keep), 说明已不成立, 换成新行.
+        elif not ambiguous:
+            # 没读旧 NFO 文件 (用库里的快照兜底、兜底出错退回普通刮削、或库里根本没有快照): 同样把旧判定行按新规则结案 (旧 NFO 不参与判断, 这些行
+            # 不会再有人处理); 用户锁着的字段 (有用户证据) 保留原行, 旧版本留下的锁 (没有用户证据) 只保留原行、不改 (判定行与锁是两回事, 没有「字段被手改」).
+            # 兜底出错 (``outcome`` 为空) 时只是没补上旧 NFO 才有的值, 结案照做并记一条日志说明原因.
+            if snapshot_import is not None and snapshot_import.outcome is None:
+                current().info("legacy nfo snapshot fallback unavailable, closing old field reviews anyway")
             locked_here = {field for field in map(_lock_field, meta.locked_fields) if field is not None}
-            mine = {
-                field for field in map(_lock_field, user_locked(meta, list(old_rows.values()))) if field is not None
-            }
-            unchanged = {
-                review.field
-                for review in outcome.reviews
-                if (old := old_rows.get(review.field)) is not None
-                and old.status is not NfoReviewStatus.MANUAL
-                and old.reason != LOCKED_FIELD_NOTE
-                and (old.status, old.choice, old.nfo_value, old.online_value)
-                == (review.status, review.choice, review.nfo_value, review.online_value)
-            }
+            old_rows = [row.review for row in (await self._repo.list_nfo_reviews(metadata_id=meta.id, limit=1000))[0]]
+            mine = {field for field in map(_lock_field, user_locked(meta, old_rows)) if field is not None}
             await self._repo.replace_nfo_reviews(
                 meta.id,
-                outcome.reviews,
+                [],
                 keep=locked_here & mine,
-                preserve=unchanged | (locked_here - mine) | out_of_scope_reviews,
+                preserve=(locked_here - mine) | out_of_scope_reviews,
             )
         await self._sync_rule_reviews(meta, result, held_by_lock, {*preserved_by_scope, *adopt_kept}, scope)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
-            # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
+            # 按条目重刮时记在条目已绑定的文件上 (``bound``).
             await update_identity(
                 self._repo,
                 bound.id,
                 meta.id,
-                has_legacy=legacy is not None,
-                nfo_finding=legacy[1].identity if legacy is not None else None,
                 site_finding=site_finding,
                 unverified_sites=unverified_sites,
             )
@@ -1728,26 +1562,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         hot: HotSettings,
         *,
         locked: Collection[str] = (),
-        legacy: tuple[OrderRule, ImportOutcome] | None = None,
         decisions: Decisions | None = None,
     ) -> list[FieldUnmask]:
         """标题或简介的打码还原不了时, 沿该字段的站点链换到第一个干净的来源 (见 ``swap_masked_sources``); 换了的记警告.
 
-        锁定的字段不换 (库值不变). 旧 NFO 导入时只换 ``order_fields`` 里的字段 (其余由大模型裁决), 候选按旧 NFO 在来源顺序里的
-        位置截断, 走到它就改取旧 NFO 的值; 换了来源的字段同步改写本次的判定行, 记录与库一致.
+        锁定的字段不换 (库值不变). (fork, 2026-12-19) 旧 NFO 不是可信来源: 候选只有网上来源, 不再「改用旧 NFO 的无码值」, 取值来自旧 NFO
+        (兜底) 的字段也不再受保护 (网上有干净写法就换); 还原不了就保留打码原文 / 进打码待审.
         """
         if not hot.unmask.enabled:
             return unmasked
-        order, outcome = legacy if legacy is not None else (None, None)
-        fields = [
-            field for field in SWAP_FIELDS if str(field) not in locked and (order is None or field in order.fields)
-        ]
+        fields = [field for field in SWAP_FIELDS if str(field) not in locked]
         excluded = {item["site"] for item in [*result.excluded_sources, *result.held_sources]}
         candidates = {
             field: [
                 field_source_key(site, field, field_language, self._multi_language_sources)
                 for site in field_priority[field]
-                if site not in excluded and (order is None or order.online_rank(site) < order.nfo_rank)
+                if site not in excluded
             ]
             for field in fields
         }
@@ -1758,12 +1588,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             candidates,
             lambda field, text: acceptable_text(field, text, field_language, strict=True),
             fields=fields,
-            nfo_fallback=order is not None,
             clean_title=lambda title: strip_title_noise(title, hot.scraping.title_noise_patterns) or title,
         )
         for swap in swaps:
-            if outcome is not None:
-                _note_swap_in_review(outcome, swap)
             message = (
                 f"{swap.field} 的打码还原不了, 由 {swap.original or '原来源'} 改用 {swap.replacement} 的无打码写法"
             )
@@ -1771,15 +1598,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().info(
                 "masked field source swapped", field=str(swap.field), **{"from": swap.original, "to": swap.replacement}
             )
-        # 换成旧 NFO 的值要按旧 NFO 的规矩再还原一遍 (MDCx 按字典猜补的字), 判定记录 (自动还原 / 待审) 照常留下.
-        to_nfo = [swap.field for swap in swaps if swap.replacement == NFO_SOURCE]
-        if to_nfo:
-            rejudged = unmask_metadata(result.metadata, result.raw, _unmask_options(hot), to_nfo, decisions)
-            remaining = [*remaining, *rejudged]
-            if outcome is not None:
-                for item in rejudged:
-                    if item.restored != item.original:
-                        _note_rewritten_in_review(outcome, item)
         result.field_sources.update(result.metadata.field_sources)
         return remaining
 
@@ -1895,8 +1713,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """同号有多个条目 (兄弟条目) 时定下刮哪一个, 以及要的是哪一部片; 否则 ``(payload.variant, None)``.
 
         条目的选取: 载荷指明的 variant (已不存在就失败, 不新建), 其次文件已绑定的同号条目, 没有文件时就是主条目,
-        其次文件旁旧 NFO 的年份与兄弟条目对得上者, 其次主条目; 主条目已不在而同号只剩一个条目时归到它, 剩多个时无从判断.
-        hint 取自文件旁的旧 NFO (年份 / 片商 / 演员 / 标题); 无法读取时取条目自己已有的值.
+        其次文件名 / 目录名里的年份与兄弟条目对得上者 (只有一个年份时), 其次主条目; 主条目已不在而同号只剩一个条目时归到它,
+        剩多个时无从判断. 旧 NFO 不是线索 (用户 12-19 定: 不能用来反查网上数据); hint 只取 variant 年份与条目自己已有的值.
         ``ambiguous`` 为真: 有兄弟条目却拿不出区分这一部片的线索, 调用方不能采用站点结果.
         """
         siblings = await self._repo.list_metadata_by_number(payload.number)
@@ -1907,21 +1725,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     f"{payload.number} 没有 variant 为 {payload.variant!r} 的条目 (可能已被删除或合并), 未新建条目"
                 )
         elif len(siblings) < 2:
-            return _Identified(
-                siblings[0].variant if siblings else "",
-                await self._weak_hint(file, siblings[0].variant if siblings else ""),
-                False,
-            )
+            return _Identified(siblings[0].variant if siblings else "", None, False)
         else:
             chosen = None
         if len(siblings) < 2:
-            return _Identified(payload.variant, await self._weak_hint(file, payload.variant), False)
-        summary = await self._legacy_summary(file) if file is not None else None
+            return _Identified(payload.variant, None, False)
         if chosen is None and file is not None and file.metadata_id is not None:
             chosen = next((m for m in siblings if m.id == file.metadata_id), None)
         if chosen is None:
             if file is not None:
-                chosen = match_sibling(await self._attachable(siblings), summary.year if summary is not None else None)
+                years = path_years(str(file.path))  # (fork) 文件本身的年份线索, 不读旧 NFO
+                chosen = match_sibling(await self._attachable(siblings), next(iter(years))) if len(years) == 1 else None
             if chosen is None:
                 chosen = next((m for m in siblings if m.variant == ""), None)
         if chosen is None:
@@ -1929,7 +1743,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 f"{payload.number} 的主条目已不存在, 同号还有 {len(siblings)} 个条目, 无法判断这是哪一部片, 需要指定年份"
             )
         variant = chosen.variant
-        hint = self._build_hint(summary, chosen, variant)
+        hint = self._build_hint(chosen, variant)
         current().info(
             "same number siblings",
             siblings=[m.variant for m in siblings],
@@ -1937,17 +1751,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             hint_year=hint.year if hint is not None else None,
         )
         return _Identified(variant, hint, hint is None or not can_distinguish(hint))
-
-    async def _weak_hint(self, file: MediaFile | None, variant: str) -> SearchHint | None:
-        """同号没有兄弟条目时, 文件旁的旧 NFO 也生成线索, 但标 ``weak``: 旧 NFO 不是可靠来源, 来源只能拿它给文件时长 / 路径线索作旁证
-        (同号在来源里有多部片时挑哪一部), 不能单独决定选哪一部, 也不能拿它去丢弃来源结果. 没有文件或没有旧 NFO 时没有."""
-        if file is None:
-            return None
-        summary = await self._legacy_summary(file)
-        if summary is None:
-            return None
-        hint = self._build_hint(summary, None, variant)
-        return dataclasses.replace(hint, weak=True) if hint is not None else None
 
     async def _attachable(self, siblings: Sequence[Metadata]) -> list[Metadata]:
         """新文件可以自动归入的兄弟条目: 没绑任何文件的非主条目, 在同号还有未结的重复审核时不算 (拆分只在用户于
@@ -1964,37 +1767,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         skipped = {m.id for m in empty}
         return [m for m in siblings if m.id not in skipped]
 
-    async def _legacy_summary(self, file: MediaFile) -> NfoSummary | None:
-        library = await self._repo.get_library(file.library_id)
-        return await asyncio.to_thread(nfo_summary, file, library.trailer_pattern if library is not None else None)
-
     @staticmethod
-    def _build_hint(summary: NfoSummary | None, chosen: Metadata | None, variant: str) -> SearchHint | None:
-        """年份依次取: variant 是四位年份时的 variant (用户分别录入时填的), 旧 NFO 的年份, 条目已有的发行年份;
-        片商 / 发行商 / 演员 / 标题只取旧 NFO 的, 没有旧 NFO 时取条目自己已有的值."""
+    def _build_hint(chosen: Metadata, variant: str) -> SearchHint | None:
+        """同号有兄弟条目时说明这次要的是哪一部片. 年份依次取: variant 是四位年份时的 variant (用户分别录入时填的),
+        条目已有的发行年份; 片商 / 发行商 / 演员 / 标题取条目自己已有的值. 旧 NFO 不进线索 (用户 12-19 定)."""
+        sources = chosen.field_sources or {}
+
+        def own(name: str) -> bool:
+            # (fork) 来源是旧 NFO 的已有值不是网上取到的, 不当线索 (用户 12-19 定: 本地 NFO 不能反查网上数据)
+            return str(sources.get(name)) != str(SiteName.LOCAL_NFO)
+
         year: int | None = int(variant) if variant.isdigit() and len(variant) == 4 else None
-        if year is None and summary is not None:
-            year = summary.year
-        if year is None and chosen is not None:
+        if year is None and own("release"):
             year = year_of(chosen.release)
-        if summary is not None:
-            hint = SearchHint(
-                year=year,
-                studio=summary.studio,
-                publisher=summary.publisher,
-                actors=tuple(summary.actors),
-                title=summary.title,
-            )
-        elif chosen is not None:
-            hint = SearchHint(
-                year=year,
-                studio=chosen.studio,
-                publisher=chosen.publisher,
-                actors=tuple(chosen.actors),
-                title=chosen.title,
-            )
-        else:
-            hint = SearchHint(year=year)
+        hint = SearchHint(
+            year=year,
+            studio=chosen.studio if own("studio") else None,
+            publisher=chosen.publisher if own("publisher") else None,
+            actors=tuple(chosen.actors) if own("actors") else (),
+            title=chosen.title if own("title") else None,
+        )
         return None if hint.is_empty else hint
 
     @staticmethod
@@ -2013,6 +1805,63 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         notes = result.field_notes.setdefault(name, [])
         if FEMALE_UNKNOWN_NOTE not in notes and ACTORS_UNKNOWN_NOTE not in notes:
             notes.append(ACTORS_UNKNOWN_NOTE)
+
+    async def _unresolved_siblings(
+        self, payload: ScrapePayload, file: MediaFile | None, variant: str, sb: Any
+    ) -> TaskResult[ScrapeResult]:
+        """(fork) 同号有兄弟条目、却拿不出区分这一部片的线索: 网上有候选, 只是分不出是哪一部, 不算「网上完全没有值」, 不能整份用旧 NFO
+        (用户 12-19 定: 旧 NFO 不能代替网上的判断). 不请求任何来源、不写新取值 (库里已有的资料原样保留), 记一条身份冲突审核写明原因."""
+        current().warning(
+            "same number siblings can not be told apart, nothing written, identity review recorded",
+            number=payload.number,
+            variant=variant,
+        )
+        message = f"番号 {payload.number} 同号有多个条目, 无法确定这是哪一部片, 需要指定这部片的年份; 没有写入新取值, 已进身份冲突审核"
+        bound = file if file is not None else await self._bound_file(payload.number, variant)
+        meta = await self._repo.get_metadata_by_number(payload.number, variant)
+        if sb is not None:
+            sb.block("identity_review")
+        elif bound is not None and bound.id is not None and meta is not None and meta.id is not None:
+            seconds = await self._repo.copy_duration(bound.id)
+            fd = (
+                FileDuration(
+                    seconds,
+                    self._config.video_info.duration_tolerance_percent,
+                    self._config.video_info.duration_tolerance_minutes,
+                )
+                if seconds
+                else None
+            )
+            siblings = await self._repo.list_metadata_by_number(payload.number)
+            with undecided_scope():
+                report_undecided(
+                    "same_number",
+                    [
+                        Candidate(
+                            key=m.variant or "main",
+                            runtime=None,
+                            detail=f"{m.variant or '主条目'} / {m.release or '-'} / {m.title or '-'}",
+                        )
+                        for m in siblings
+                    ],
+                    fd,
+                )
+                finding = source_identity_finding(current_undecided(), seconds)
+            # 这次没有查询任何站: 这个文件原有的站级待审原样保留, 只追加同号未定的结论 (不换掉它们).
+            pending = await self._repo.get_identity_review_by_media(bound.id)
+            kept = (
+                site_part_of(pending)
+                if pending is not None and pending.status is IdentityReviewStatus.PENDING
+                else None
+            )
+            await update_identity(
+                self._repo,
+                bound.id,
+                meta.id,
+                site_finding=merge_site_findings(kept, finding),
+                unverified_sites={str(row["site"]) for row in kept.differences if "site" in row} if kept else (),
+            )
+        return TaskResult(success=False, error=message)
 
     async def _fallback_local_nfo(
         self,
@@ -2330,20 +2179,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         number: str,
         variant: str,
         result: AggregateResult,
-        file_duration: float | None = None,
-        *,
-        min_confidence: float,
-        order: OrderRule | None = None,
-        unmask: UnmaskOptions | None = None,
     ) -> SnapshotImport | None:
-        """没读旧 NFO 文件的刮削: 用库里这部片存下的旧 NFO 快照 (``raw["local_nfo"]``) 走与带文件导入同一套比对, 改写 ``result``.
+        """没读旧 NFO 文件的刮削: 用库里这部片存下的旧 NFO 快照 (``raw["local_nfo"]``) 走与带文件导入同一套兜底, 改写 ``result``.
 
-        网上没有值的字段取快照的值; 冲突字段按来源顺序规则定值, 或沿用已有判定行的裁决 (旧 NFO 与网上两边的值都没变就不再问大模型),
-        只有新出现的冲突才问大模型. 用户锁着的字段不进比对 (值写不进去, 也没有可问的); 身份不问 (没有读文件, 不更新身份待审).
+        (fork, 2026-12-19) 旧 NFO 不是可信来源: 只有网上完全没有值的字段取快照的值 (来源记旧 NFO), 两边都有值一律取网上的, 不比对、不问大模型、
+        不留判定行; 库里已有的旧判定行在写库时按新规则结案 (``replace_nfo_reviews``). 用户锁着的字段不进兜底 (值写不进去).
         快照里的内部标记 (``_stale`` 等) 不进比对; 快照原样留在库里, 不因这次没读文件而丢. 没有快照返回 ``None``.
 
-        比对在 ``result.metadata`` 的深拷贝上做, 成功才换回去; 比对出错 (``outcome`` 为 ``None`` 的返回) 时 ``result`` 保持原样,
-        只补上网上没有值、只有旧 NFO 有值的字段 (来源记旧 NFO), 不留改了一半的结果, 也没有判定可写.
+        兜底在 ``result.metadata`` 的深拷贝上做, 成功才换回去; 出错 (``outcome`` 为 ``None`` 的返回) 时 ``result`` 保持原样,
+        只补上网上没有值、只有旧 NFO 有值的字段 (来源记旧 NFO).
         """
         prior = await self._repo.get_metadata_by_number(number, variant)
         snapshot = (prior.raw or {}).get(NFO_SOURCE) if prior is not None else None
@@ -2358,21 +2202,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return None
         old_rows = [row.review for row in (await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000))[0]]
         frozen = {field for field in map(_lock_field, user_locked(prior, old_rows)) if field is not None}
-        if _nfo_foreign(result):
-            frozen |= set(RECONCILE_FIELDS)  # 旧 NFO 是另一部同号片: 一个字段也不取 (见 ``aggregate.product_pick``)
         working = copy.deepcopy(result.metadata)
         try:
-            comparisons, conflicts, outcome = await self._judge_against_nfo(
-                number,
+            comparisons, outcome = await self._fallback_from_nfo(
                 nfo,
                 working,
                 self._evidence(result),
-                file_duration,
-                min_confidence,
-                primary_actors=result.primary_actors or None,
-                order=order,
-                memo=memo_from_reviews(old_rows),
-                unmask=unmask,
                 skip=frozen,
                 written=written_raw(result.raw),
                 adopted=await self._repo.approved_costar_names(prior.id),
@@ -2380,7 +2215,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 fill_sites=result.evidence_fill_sites,
             )
         except Exception:
-            current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
+            current().warning("legacy nfo snapshot fallback failed, plain scrape", number=number, exc_info=True)
             try:
                 self._fill_from_snapshot(result, nfo, frozen)
             except Exception:
@@ -2392,30 +2227,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             setattr(result.metadata, column.name, getattr(working, column.name))
         result.raw[NFO_SOURCE] = nfo.model_dump()
         result.field_sources.update(result.metadata.field_sources)
-        self._add_duplicate_costars(result, outcome)
         current().info(
             "legacy nfo snapshot applied",
             filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
-            conflicts=len(conflicts),
-            pending=outcome.pending,
+            old_reviews=len(old_rows),
         )
-        return SnapshotImport(outcome=outcome, old_rows={row.field: row for row in old_rows})
+        return SnapshotImport(outcome=outcome)
 
     def _fill_from_snapshot(self, result: AggregateResult, nfo: MediaMetadata, skip: Collection[MetadataField]) -> None:
-        """比对出错时的退路: 不问大模型、不定冲突, 只把网上没有值、只有旧 NFO 有值的字段补上 (用户锁着的字段不碰)."""
+        """兜底出错时的退路: 只把网上没有值、只有旧 NFO 有值的字段补上 (用户锁着的字段不碰)."""
         site_raw = self._evidence(result)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
-        for c in reconcile(
+        comparisons = reconcile(
             nfo,
             result.metadata if site_raw else None,
             site_results,
-            None,
             self._other_film(result),
             result.evidence_fill_sites,
-        ):
+        )
+        for c in comparisons:
             if c.verdict is Verdict.NFO_ONLY and c.field not in skip:
                 if c.field is MetadataField.ACTORS:
-                    # 旧 NFO 的演员不采用 (与 ``apply_import`` 同一处理): 名单留空, 标「演员不详」.
+                    # 旧 NFO 的演员不采用 (与 ``fill_missing`` 同一处理): 名单留空, 标「演员不详」.
                     notes = result.field_notes.setdefault(str(MetadataField.ACTORS), [])
                     if ACTORS_UNKNOWN_NOTE not in notes and FEMALE_UNKNOWN_NOTE not in notes:
                         notes.append(ACTORS_UNKNOWN_NOTE)
@@ -2423,47 +2256,36 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 fill_from_nfo(result.metadata, c)
         result.field_sources.update(result.metadata.field_sources)
 
-    async def _judge_against_nfo(
+    async def _fallback_from_nfo(
         self,
-        number: str,
         nfo: MediaMetadata,
         metadata: AggregatedMetadata,
         site_raw: dict[str, dict],
-        file_duration: float | None,
-        min_confidence: float,
         *,
-        primary_actors: Sequence[str] | None = None,
-        order: OrderRule | None = None,
-        memo: JudgeMemo | None = None,
-        reuse_identity: bool = True,
-        unmask: UnmaskOptions | None = None,
         skip: Collection[MetadataField] = (),
         written: Mapping[str, Mapping[str, Any]] | None = None,
         adopted: Collection[str] = (),
         other_film: Mapping[str, MediaMetadata] | None = None,
         fill_sites: Mapping[str, Sequence[str]] | None = None,
-    ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
-        """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
+    ) -> tuple[list[FieldComparison], ImportOutcome]:
+        """旧 NFO 兜底 (只在网上完全没有值时取旧 NFO, 见 ``legacy_nfo.fill_missing``), 并改写 ``metadata``; 返回 (比对, 结果).
 
-        ``order`` 指定的字段与发行日期在比对时由规则定值 (``Verdict.RULED``), 不进入 ``asked``; 剩下的冲突才交大模型.
-        ``memo`` 是同一次刮削里前一次比对的答复: 两边值都没变的字段沿用它的裁决, 其余字段才问; 身份答复默认也沿用 (不再问),
-        ``reuse_identity=False`` (窄化后站点集合变了, 比的是另一批站) 时差别大就重新问身份.
-        ``unmask`` 为 None (没开打码还原) 时不套「带打码的旧 NFO 简介」规则.
-        ``skip`` 里的字段 (用户锁着, 值写不进去) 照常参与差别评估, 但不裁决、不改 ``metadata``、不产生判定行.
-        ``adopted`` 是用户在共演待审里采纳过的名字: 旧 NFO 里的这些人直接并进名单 (不算疑似、不按强证据去重).
-        ``written`` 是各站快照的原始写法 (``written_raw``, 含兜底站没被采用的), 旧 NFO 演员筛选数「谁写过」用; 缺省退回 ``site_raw``.
+        (fork, 2026-12-19) 旧 NFO 不是可信来源: 这里没有「比谁对」: 不问大模型、不转人工、不留判定行; 身份也不看它 (``aggregate.identity`` 只看站与站之间
+        和文件片长). 两边都有演员名单时名单只取网上的 (只在旧 NFO 里的人不留), 网上名单按 ``actor_online.online_only_decision`` 整理 (括号旧名、各站写法取多数).
+        ``skip`` 里的字段 (用户锁着, 值写不进去) 不碰. ``adopted`` 是用户在共演待审里采纳过的名字: 用户的决定, 旧 NFO 里写着的这些人并进名单
+        (有男性证据的不补, 留说明). ``written`` 是各站快照的原始写法 (``written_raw``, 含兜底站没被采用的), 缺省退回 ``site_raw``.
         """
         online_found = bool(site_raw)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results, other_film, fill_sites)
+        outcome = fill_missing(metadata, comparisons, skip)
+        if MetadataField.ACTORS in skip or not online_found:
+            return comparisons, outcome
         ctx = RuleContext(
-            self._repo.actor_ids_by_name,
-            self._repo.get_actor_genders,
             genders_from_raw(site_raw),
-            plot_unresolved=unresolved_masks(metadata, site_raw, MetadataField.PLOT, unmask) if unmask else None,
-            actor_identity=self._load_actor_identity,
             actor_key_ids=self._repo.actor_ids_by_match_key,
+            actor_identity=self._load_actor_identity,
             actor_males=self._repo.actor_male_names,
-            actor_links=self._repo.actor_strong_links,
         )
         site_lists = {key: [a.name for a in item.actors] for key, item in site_results.items() if key != NFO_SOURCE}
         written_lists = (
@@ -2475,223 +2297,32 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if written is not None
             else None
         )
-        # 活的官方名单 (选「去掉 / 转待审」策略用): 身份未定 / 降级 / 过期的快照不算; 没有原始快照时用各站结果里官方站的名单.
-        official_lists = (
-            live_official_lists(written)
-            if written is not None
-            else {k: v for k, v in site_lists.items() if k.split(":", 1)[0] in OFFICIAL_ACTOR_SITES}
+        notes = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
+        actor_c = next(
+            (
+                c
+                for c in comparisons
+                if c.field is MetadataField.ACTORS and c.verdict in (Verdict.CONFLICT, Verdict.AGREE)
+            ),
+            None,
         )
-        # 旧 NFO 独有的演员 (网上有名单却没有这个人) 进比对前先筛 (Q178); 用户锁着的演员字段不碰.
-        screen: LegacyActorScreen | None = None
-        # 只收女演员: 旧 NFO 里有男性证据的人先去掉, 不进筛选也不进比对 (去掉的留痕在判定行证据里).
-        full_nfo_names = [a.name for a in nfo.actors]
-        male_removed: list[str] = []
-        if MetadataField.ACTORS not in skip and nfo.actors and online_found:
-            male_removed = await male_actor_names(full_nfo_names, ctx)
-            if male_removed:
-                nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name not in male_removed]})
-        if MetadataField.ACTORS not in skip and nfo.actors:
-            screen = await screen_legacy_actors(
-                [a.name for a in nfo.actors],
-                [a.name for a in metadata.actors] if online_found else [],
-                site_lists,
-                ctx,
-                written_lists=written_lists,
-                adopted=adopted,
-                official_lists=official_lists,
-            )
-            if male_removed:
-                screen = dataclasses.replace(screen, original=full_nfo_names)
-            if screen.dropped:
-                nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
-        video_info = self._hot().video_info
-        comparisons = reconcile(
-            nfo,
-            metadata if online_found else None,
-            site_results,
-            order,
-            other_film,
-            fill_sites,
-            FileDuration(file_duration, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes)
-            if file_duration
-            else None,
-        )
-        conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
-        # (fork) 演员只看网上来源: 网上有名单就按网上定 (不问大模型, 旧 NFO 不作依据); 其余字段规则 1 先定, 余下的交给大模型, 大模型没定下的演员再套兜底规则.
-        online_only: OnlineOnly | None = None
-        actor_c = next((c for c in conflicts if c.field is MetadataField.ACTORS), None)
         if actor_c is not None:
-            online_only = await online_only_decision(
-                actor_c,
-                ctx,
-                site_lists,
-                written_lists=written_lists,
-                dropped=list(screen.unsupported) if screen is not None and screen.dropped else (),
-            )
-        if online_only is not None and actor_c is not None:
-            tidied = apply_online_only(actor_c, online_only)
-            conflicts = [tidied if c is actor_c else c for c in conflicts]
-            comparisons = [tidied if c is actor_c else c for c in comparisons]
-        rulings, asked = await apply_conflict_rules(
-            [c for c in conflicts if online_only is None or c.field is not MetadataField.ACTORS], ctx
-        )
-        if online_only is not None:
-            rulings[MetadataField.ACTORS] = online_only.ruling
-        if screen is not None and screen.dropped and screen.covered:
-            # 去掉旧 NFO 独有的人之后, 剩下的都在网上名单里: 网上名单就是全部取舍, 不问模型 (旧 NFO 单独不算证据).
-            actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
-            if actor_conflict is not None:
-                asked = [c for c in asked if c is not actor_conflict]
-                rulings[MetadataField.ACTORS] = Ruling(
-                    choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
-                )
-        if screen is not None and screen.pending:
-            # 转待审: 演员冲突不交模型也不套规则, 留待人工 (期间沿用旧 NFO).
-            actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
-            if actor_conflict is not None:
-                asked = [c for c in asked if c is not actor_conflict]
-            if actor_conflict is not None:
-                rulings[MetadataField.ACTORS] = pending_ruling(screen)
-        # 差别很大时同一次请求里再问「视频是不是这部片」; 否则请求与只裁决字段时完全一样.
-        assessment = assess_difference(comparisons, file_duration, primary_actors=primary_actors)
-        if DifferenceReason.ACTORS_DISJOINT in assessment.reasons:
-            # 名字写法没有交集时再查演员库: 旧 NFO 写旧艺名、网上写新艺名, 库里是同一个实体 (正名与别名) 就不算无交集.
-            assessment = assess_difference(
-                comparisons,
-                file_duration,
-                primary_actors=primary_actors,
-                actor_identity=await self._actor_identity_for_difference(comparisons, primary_actors),
-            )
-        identity: IdentityRuling | None = None
-        asked_rulings: dict[MetadataField, Ruling]
-        adjudicator = self._adjudicator
-        if memo is not None:
-            identity = memo.identity if assessment.large else None
-            asked_rulings = {}
-            fresh: list[FieldComparison] = []
-            for c in asked:
-                prev = memo.rulings.get(c.field)
-                # 沿用「多数站的值」的判定要这次还算得出多数站的值 (少了站就算不出): 算不出就是新冲突.
-                if (
-                    prev is not None
-                    and prev[0] == c.nfo
-                    and prev[1] == c.online
-                    and not (prev[2].choice is Choice.MAJORITY and c.majority is None)
-                ):
-                    asked_rulings[c.field] = prev[2]
-                else:
-                    fresh.append(c)
-            if not reuse_identity and assessment.large and isinstance(adjudicator, IdentityAdjudicator):
-                question = IdentityQuestion(
-                    file_duration_minutes=file_duration / 60 if file_duration is not None else None,
-                    comparisons=comparisons,
-                    editions=edition_lines(site_results),
-                )
-                answer = await adjudicator.adjudicate_identity(number, fresh, question)
-                asked_rulings.update(answer.rulings)
-                identity = answer.identity
-            elif fresh and adjudicator is not None:
-                asked_rulings.update(await adjudicator.adjudicate(number, fresh))
-        elif assessment.large and isinstance(adjudicator, IdentityAdjudicator):
-            question = IdentityQuestion(
-                file_duration_minutes=file_duration / 60 if file_duration is not None else None,
-                comparisons=comparisons,
-                editions=edition_lines(site_results),
-            )
-            answer = await adjudicator.adjudicate_identity(number, asked, question)
-            asked_rulings, identity = answer.rulings, answer.identity
-        elif asked and adjudicator is not None:
-            asked_rulings = await adjudicator.adjudicate(number, asked)
-        else:
-            asked_rulings = {}
-        rulings = {**rulings, **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence)}
-        # 最终名单收口: 不管谁判的 (大模型 / 规则 / 兜底规则), 并进来的旧 NFO 演员都要过女演员、同一人去重与「写过」筛选.
-        tidy = ActorTidy()
-        actor_conflict = next((c for c in conflicts if c.field is MetadataField.ACTORS), None)
-        if actor_conflict is not None:
-            tidy = await tidy_actor_decision(
-                actor_conflict,
-                rulings.get(MetadataField.ACTORS),
-                ctx,
-                site_lists,
-                min_confidence=min_confidence,
-                written_lists=written_lists,
-                adopted=adopted,
-                official_lists=official_lists,
-            )
-            if tidy.ruling is not None:
-                rulings[MetadataField.ACTORS] = tidy.ruling
-        applied = comparisons
-        if tidy.removed and actor_conflict is not None:
-            nfo_now = actor_conflict.nfo if isinstance(actor_conflict.nfo, list) else []
-            trimmed = dataclasses.replace(actor_conflict, nfo=[n for n in nfo_now if n not in tidy.removed])
-            applied = [trimmed if c is actor_conflict else c for c in comparisons]
-        outcome = apply_import(
-            metadata, [c for c in applied if c.field not in skip], rulings, min_confidence=min_confidence
-        )
-        if tidy.screen is not None:
-            screen = tidy.screen if screen is None or not screen.unsupported else screen
-        if screen is not None:
-            self._record_actor_screen(outcome, comparisons, screen)
-        if male_removed or tidy.removed:
-            tidy = merge_tidy(tidy, male_removed)
-            self._record_actor_tidy(outcome, tidy, full_nfo_names)
-        if online_only is not None:
-            # 名单按网上定: 括号旧名 / 写法取多数的依据进第二层 steps; 旧 NFO 独有的人已去掉并留记录, 不再转待审 (用户 12-16 第六批定去掉).
-            outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(online_only.notes)
-            if (
-                online_review := next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
-            ) is not None:
-                record_online_only(online_review, online_only)
-        if MetadataField.ACTORS not in skip and online_found and adopted:
-            # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
+            online_only = await online_only_decision(actor_c, ctx, site_lists, written_lists=written_lists)
+            if online_only is not None:
+                # 名单按网上定 (整理括号旧名与各站写法); 旧 NFO 里只有它写过的人不留. 取值沿用网上同名项的性别.
+                set_field(metadata, MetadataField.ACTORS, online_only.online)
+                notes.extend(online_only.notes)
+        if adopted:
+            full_nfo_names = [a.name for a in nfo.actors]
+            males = await male_actor_names(full_nfo_names, ctx)
             before = [a.name for a in metadata.actors]
-            extra, blocked = adopted_extras(adopted, full_nfo_names, male_removed, before)
+            extra, blocked = adopted_extras(adopted, full_nfo_names, males, before)
             metadata.actors = [*metadata.actors, *(FilmActor(name=n) for n in extra)]
-            online_names = actor_conflict.online if actor_conflict is not None else None
-            kept = adopted_in_list(
-                adopted,
-                full_nfo_names,
-                male_removed,
-                online_names if isinstance(online_names, list) else before,
-                [*before, *extra],
-            )
-            record_adopted(
-                next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None),
-                outcome.field_notes.setdefault(str(MetadataField.ACTORS), []) if kept else None,
-                kept,
-            )
-            if blocked:
-                outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(
-                    f"adopted_male:{n}" for n in blocked
-                )
-                if review := next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None):
-                    record_adopted_male(review, blocked)
-        if assessment.alias_matches:
-            # 演员只靠演员库别名交上、片子另有佐证而放行: 留痕, 演员库别名污染清掉后可据此查出这些片 (台账 Q181).
-            outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(
-                match.note() for match in assessment.alias_matches
-            )
-        outcome.identity = judge_identity(
-            assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
-        )
-        if outcome.identity is None and (
-            note := rule_identity_note(assessment, comparisons, identity, file_duration=file_duration)
-        ):  # 大模型答不了、规则判同一部: 依据留在第二层, 用户查得到
-            outcome.field_notes.setdefault(str(MetadataField.TITLE), []).append(note)
-        outcome.identity_confirmed = (
-            assessment.large
-            and identity is not None
-            and identity.same_film is SameFilm.YES
-            and identity.confidence >= min_confidence
-        )
-        by_field = {c.field: c for c in asked}
-        outcome.memo = JudgeMemo(
-            identity=identity,
-            finding=outcome.identity,
-            rulings={f: (by_field[f].nfo, by_field[f].online, r) for f, r in asked_rulings.items() if f in by_field},
-        )
-        return comparisons, conflicts, outcome
+            notes.extend(f"{NOTE_ADOPTED}:{n}" for n in extra)
+            notes.extend(f"{NOTE_ADOPTED_MALE}:{n}" for n in blocked)
+        if not notes:
+            outcome.field_notes.pop(str(MetadataField.ACTORS), None)
+        return comparisons, outcome
 
     async def _adopted_costars(self, number: str, variant: str, db_data: Any) -> list[str]:
         """用户在共演待审里采纳过的名字 (这部片还没入库时没有)."""
@@ -2770,12 +2401,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
         """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
+        # (fork) 旧标记里 ``basis == file_witness`` 的是以前用旧 NFO 当证人判出来的 (用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
+        # 重判后不再被它挡回; 只保留站与站之间核对得出的标记. 作废了哪些站见 ``_voided_witness_marks``.
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
             if isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
+            and snap[IDENTITY_MARK].get("basis") != WITNESS_BASIS
         }
         if not marked:
             return []
@@ -2790,6 +2424,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ):
             reasons.append("见证失信, 而旧标记带日期 / 片长冲突")
         return reasons
+
+    @staticmethod
+    def _voided_witness_marks(old_raw: Mapping[str, Any]) -> list[str]:
+        """旧标记里「用旧 NFO 当证人判出来的」(``basis == file_witness``, 排除 / 搁置) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
+        return sorted(
+            key
+            for key, snap in old_raw.items()
+            if isinstance(snap, Mapping)
+            and isinstance(snap.get(IDENTITY_MARK), Mapping)
+            and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
+            and snap[IDENTITY_MARK].get("basis") == WITNESS_BASIS
+        )
 
     @staticmethod
     def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult, *, rejudged: bool = False) -> dict[str, str]:
@@ -2814,58 +2460,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return out
 
     @staticmethod
-    def _add_dropped_costars(result: AggregateResult, previous: Sequence[str], revoked: Sequence[str] = ()) -> None:
-        """库里原来有、这次名单里没有的人, 而来源快照 (旧 NFO 除外, 兜底站也算) 列了她: 不能无声丢掉 (RBD-853 的「持田茜」), 记进共演待审
-        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里 / 用户撤回过的 (``revoked``) 不记.
-
-        与名单聚合同一口径: 聚合时按男演员规则去掉的人 (``field_notes['actors']`` 的 ``male_removed:``; 已标变性 / 伪娘的演员、
-        ``[TS]`` 标记、变性题材片里没确认的男演员聚合时不去, 所以这里照记) 不记; 占位名与不是人名的 (``A・Mさん`` 之类匿名素人) 不记;
-        身份核对判了排除 / 搁置 / 存疑 / 降级 (带 ``_identity`` 标记) 的快照不当来源 (它可能是另一部片)."""
-        final = {key for actor in result.metadata.actors for key in name_keys(actor.name)}
-        recorded = {key for entry in result.costars for key in name_keys(entry["name"])}
-        recorded |= {key for name in revoked for key in name_keys(name)}
-        removed_male = {
-            key
-            for note in (getattr(result, "field_notes", None) or {}).get(str(MetadataField.ACTORS), ())
-            if note.startswith(MALE_REMOVED_NOTE)
-            for name in note.removeprefix(MALE_REMOVED_NOTE).split("、")
-            for key in name_keys(name)
-        }
-        for name in dict.fromkeys(previous):
-            keys = name_keys(name)
-            if not keys or keys & final or keys & recorded or keys & removed_male:
-                continue
-            if is_placeholder(name) or not scrub_actor_name(name).names:
-                continue
-            written: dict[str, str] = {}
-            for site, snapshot in result.raw.items():
-                if base_site(site) in NON_INDEPENDENT_SITES or not isinstance(snapshot, Mapping):
-                    continue
-                mark = snapshot.get(IDENTITY_MARK)
-                if isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held", "disputed"):
-                    continue  # 可能是另一部片或另一个商品; demoted (同一作品, 演员可用) 与 released 照常算
-                for item in snapshot.get("actors") or []:
-                    listed = item.get("name") if isinstance(item, Mapping) else item
-                    if isinstance(listed, str) and name_keys(listed) & keys:
-                        written[site] = listed
-                        break
-            if not written:
-                continue
-            result.costars.append(
-                {
-                    "name": name,
-                    "status": str(CostarStatus.PENDING),
-                    "reason": str(CostarReason.PREVIOUSLY_LISTED),
-                    "sources": list(written),
-                    "groups": list(dict.fromkeys(site_group(site) for site in written)),
-                    "written": written,
-                }
-            )
-            current().info(
-                "previously listed actor dropped, recorded as pending costar", name=name, sources=list(written)
-            )
-
-    @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
         """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响)."""
         listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
@@ -2881,57 +2475,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and name_keys(entry["name"]) & known
             )
         ]
-
-    @staticmethod
-    def _record_actor_tidy(outcome: ImportOutcome, tidy: ActorTidy, original: Sequence[str]) -> None:
-        """最终名单收口去掉的旧 NFO 演员 (男演员 / 同一人的另一种写法 / 没过筛选被去掉的) 留痕: 判定行存旧 NFO 的完整名单,
-        被去掉的人记在证据里 (与旧 NFO 独有演员被去掉同一套, 重算时按它还原比对值, 审核选「保留 NFO」整份恢复)."""
-        if tidy.males:
-            notes_ = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
-            notes_.extend(f"{NOTE_MALE}:{n}" for n in tidy.males)
-        review = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
-        if review is not None:
-            record_tidy_evidence(review, tidy, original)
-
-    @staticmethod
-    def _record_actor_screen(
-        outcome: ImportOutcome,
-        comparisons: Sequence[FieldComparison],
-        screen: LegacyActorScreen,
-    ) -> None:
-        """旧 NFO 演员筛选的留痕 (只在演员字段没被锁时调用).
-
-        说明写进 ``outcome.field_notes`` (第二层 ``steps``). 去掉了人时, 判定行的 ``nfo_value`` 存旧 NFO 的完整名单、
-        ``evidence`` 记被去掉的人 (``DROPPED_ACTORS_KEY``), 没有别的判定行就补一行规则判定. 理由字段只在原本就有理由时追加:
-        理由为空的待审行 (没有大模型) 一旦有了理由, 重算时会被当成「模型答过无法判断」沿用, 与带文件导入分叉.
-        """
-        if screen.notes:
-            notes = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
-            notes.extend(n for n in screen.notes if n not in notes)
-        if not screen.unsupported:
-            return
-        dropped = list(screen.unsupported)
-        written = [f"{name}: {note}" for name, note in screen.written_notes.items()]
-        existing = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
-        if existing is not None:
-            record_screen_evidence(existing, screen)
-            return
-        c = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
-        if not screen.dropped or c is None or c.nfo is None or c.online is None:
-            return
-        outcome.reviews.append(
-            NfoFieldReview(
-                metadata_id=0,
-                field=MetadataField.ACTORS,
-                status=NfoReviewStatus.LLM,
-                choice=NfoReviewChoice.ONLINE,
-                nfo_value=list(screen.original),
-                online_value=c.online,
-                evidence={**c.evidence, DROPPED_ACTORS_KEY: dropped, WRITTEN_BY_KEY: written},
-                confidence=None,
-                reason=f"{RULE_REASON_PREFIX} {screen.reason}",
-            )
-        )
 
     @staticmethod
     def _stale_plan(
@@ -2974,28 +2517,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         number: str,
         video_path: str,
         result: AggregateResult,
-        file_duration: float | None = None,
         *,
-        min_confidence: float,
-        order: OrderRule | None = None,
-        narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]] | None = None,
-        memo: JudgeMemo | None = None,
-        unmask: UnmaskOptions | None = None,
         collector: ObservationCollector | None = None,
     ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
-        """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
+        """读旧 NFO 并就地改写 ``result``: 只补网上完全没有值的字段 (来源记旧 NFO), NFO 快照并入 ``raw``.
 
-        ``memo`` 是同一次刮削里前一次 (解除 held 的试判) 比对的答复: 不再问身份, 身份结论沿用它的 (窄化重做后的除外);
-        窄化与否也按它的结论定.
+        (fork, 2026-12-19) 旧 NFO 不是可信来源 (用户): 只兜底, 不与网上值比谁对、不问大模型、不转人工; 也不参与身份判断 (A1).
+        视频旁的 NFO 是 Amane 自己写的 (``is_own_output``, 成果清单里同哈希) 时整份不读、不比对、不导入 (拿自己写的结果当来源会回灌).
 
         找不到或解析失败时返回原因, 本次按普通刮削处理. 网上没有任何结果时全部字段取 NFO.
-        大模型判定「视频不是聚合出的这部片」且把握够高, 而 ``result.raw`` 里至少 ``CONSISTENT_MIN_SITES`` 个站点仍与 NFO 一致时
-        (例如 dmm 与 r18dev 把同番号的合集当成了这部片, 其余站点与 NFO 吻合), 由 ``narrow`` 只用与 NFO 一致的站点重新聚合
-        (这些站点的快照优先取自缓存, 缓存里没有的站点仍可能联网), 再比对一次; 被丢的站记入 ``excluded_sources`` (落库时快照保留并打 ``_identity`` 标记); 只重做一次.
-        重做后在字段审核理由与仍存的身份待审理由里写明改用与丢弃的站点, 身份待审另标 ``DifferenceReason.NARROWED``.
 
         ``collector`` 给出时把这次读文件记进第一层: 解析成功追加 ``local_nfo`` 观测 (载荷与写进 ``raw`` 的同一份, 带文件页),
-        找不到 / 解析失败追加一条尝试 (``nfo_not_found`` / ``nfo_unparsable``).
+        找不到 / 解析失败 / 自己写的追加一条尝试 (``nfo_not_found`` / ``nfo_unparsable`` / ``own_output``).
         """
         rec = current()
         read_at = datetime.now(UTC)
@@ -3008,6 +2541,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             return "视频旁没有找到旧 NFO"
         nfo_path = found.path
+        if await is_own_output(found):
+            rec.info("legacy nfo skipped: own output", path=str(nfo_path))
+            if collector is not None:
+                collector.add_attempt(
+                    FetchAttempt(key=NFO_SOURCE, outcome="miss", fetched_at=read_at, reason="own_output")
+                )
+            return "视频旁的 NFO 是 Amane 自己写的, 不当旧 NFO 读取"
         nfo = parse_nfo(found.content, number, tag_rules=[self._config.nfo.tags, NfoConfig().tags])
         if nfo is None:
             rec.warning("legacy nfo unparsable", path=str(nfo_path))
@@ -3023,10 +2563,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             return f"旧 NFO 无法解析: {nfo_path}"
         nfo_payload = nfo.model_dump()
-        if collector is not None and await is_own_output(found):
-            # Amane 自己写的 NFO 不是外部来源: 不记旧 NFO 快照, 只留一条尝试 (比对 / 导入照常用它)
-            collector.add_attempt(FetchAttempt(key=NFO_SOURCE, outcome="miss", fetched_at=read_at, reason="own_output"))
-        elif collector is not None:
+        if collector is not None:
             collector.add_observation(
                 SiteObservation(
                     key=NFO_SOURCE,
@@ -3038,141 +2575,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
 
         online_found = bool(result.raw)
-        comparisons, conflicts, outcome = await self._judge_against_nfo(
-            number,
+        comparisons, outcome = await self._fallback_from_nfo(
             nfo,
             result.metadata,
             self._evidence(result),
-            file_duration,
-            min_confidence,
-            primary_actors=result.primary_actors or None,
-            order=order,
-            memo=memo,
-            unmask=unmask,
             written=written_raw(result.raw),
             adopted=result.adopted_costars,
             other_film=self._other_film(result),
             fill_sites=result.evidence_fill_sites,
-            skip=set(RECONCILE_FIELDS) if _nfo_foreign(result) else (),
         )
-        self._add_duplicate_costars(result, outcome)
-        if memo is not None:
-            # 第一次比对的结论原样保留: 第二次比的是扣掉 held 站后的结果, 不能用它推翻 / 抹掉前一次的结论.
-            outcome.identity = memo.finding
-            outcome.identity_confirmed = False
-        finding = outcome.identity
-        if (
-            narrow is not None
-            and finding is not None
-            and finding.verdict is IdentityVerdict.NO
-            and (finding.confidence or 0) >= min_confidence
-        ):
-            nfo_snapshot = nfo_payload
-            # 兜底站不计票 (否则它们能凑够「几个站与 NFO 一致」触发窄化), 也不在被丢弃的名单里.
-            # 投票用全部快照: 被身份核对排除 (identity_raw) 与定不下 (raw 里带 _identity) 的站也计, 它们正是「不一致」的那一票.
-            voters = {
-                k: v
-                for k, v in {**result.raw, **result.identity_raw}.items()
-                if not is_rescue_snapshot(k, v, self._rescue_sources)
-            }
-            names = snapshot_actor_names(nfo_snapshot).union(*(snapshot_actor_names(v) for v in voters.values()))
-            ids = await self._repo.actor_ids_by_name(names)
-            consistent, others = split_sites_by_nfo(nfo_snapshot, voters, actor_ids=ids, file_duration=file_duration)
-            if independent_count(consistent) >= CONSISTENT_MIN_SITES and others:
-                rec.info(
-                    "identity no: re-aggregate with nfo-consistent sites",
-                    kept=sorted(consistent),
-                    dropped=sorted(others),
-                )
-                # 一致的站里可能有被站级核对排除 / 定不下的 (它们的快照在 identity_raw 或带标记): 去掉标记当缓存交给重聚合.
-                cached = {
-                    key: {k: v for k, v in snap.items() if k != IDENTITY_MARK}
-                    for key, snap in {**result.raw, **result.identity_raw}.items()
-                }
-                narrowed = await narrow(consistent, cached)
-                if narrowed.raw:
-                    # 被丢的站记入排除名单 (落库时快照保留并打 ``_identity`` 标记, 与站级排除一致).
-                    dropped: dict[str, dict[str, Any]] = {
-                        site: {
-                            "site": site,
-                            "cache_keys": sorted(k for k in result.raw if base_site(k) == site),
-                            "main_sites": sorted(consistent),
-                            "conflicts_with": sorted(consistent),
-                            "dimensions": [],
-                            "comparisons": {},
-                            "differences": [],
-                            "needs_review": False,
-                            "reason": NARROWED_REASON,
-                        }
-                        for site in sorted(others)
-                    }
-                    merged: dict[str, dict[str, Any]] = {}
-                    for item in [*result.excluded_sources, *narrowed.excluded_sources, *dropped.values()]:
-                        merged.setdefault(item["site"], item)
-                    # 被丢站的快照留在库里 (打 ``_identity`` 标记), 不再随窄化清掉.
-                    stamp = datetime.now(UTC).isoformat()
-                    for key, snap in list(result.raw.items()):
-                        mark = snap.get(IDENTITY_MARK)
-                        # held 的站 (带 held 标记) 也在这里转为排除: 窄化重聚合不带证据, 之前的 held 不再适用.
-                        if base_site(key) in others and (not isinstance(mark, dict) or mark.get("state") == "held"):
-                            result.identity_raw[key] = {
-                                **snap,
-                                IDENTITY_MARK: identity_mark(
-                                    "excluded",
-                                    stamp,
-                                    {
-                                        "site": base_site(key),
-                                        "conflicts_with": sorted(consistent),
-                                        "dimensions": [],
-                                        "reason": NARROWED_REASON,
-                                    },
-                                ),
-                            }
-                    result.identity_raw.update(narrowed.identity_raw)
-                    result.raw = dict(narrowed.raw)
-                    result.metadata, result.field_sources = narrowed.metadata, narrowed.field_sources
-                    result.excluded_sources = list(merged.values())
-                    # 窄化重聚合不带用户文件的证据: 之前的 held 与证据判定一并作废 (held 的站已按上面转为排除或并入一致的站).
-                    result.held_sources, result.witness = list(narrowed.held_sources), narrowed.witness
-                    result.identity_disputes = narrowed.identity_disputes
-                    result.field_disagreements = narrowed.field_disagreements
-                    # 窄化重聚合不跑第三段: 原先靠兜底来源补上的字段随之消失, 任务结果不能再显示它们被采用.
-                    result.actor_sources = dict(narrowed.actor_sources)
-                    result.evidence_fill_sites = dict(narrowed.evidence_fill_sites)
-                    result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
-                    result.costars = []
-                    for entry in result.rescue_report:
-                        if entry.get("status") == "accepted":
-                            entry.update(status="unused", reason="narrowed", fields=[])
-                    comparisons, conflicts, outcome = await self._judge_against_nfo(
-                        number,
-                        nfo,
-                        result.metadata,
-                        self._evidence(result),
-                        file_duration,
-                        min_confidence,
-                        primary_actors=narrowed.primary_actors or None,
-                        order=order,
-                        memo=memo,
-                        reuse_identity=False,
-                        unmask=unmask,
-                        written=written_raw(result.raw),
-                        adopted=result.adopted_costars,
-                        other_film=self._other_film(result),
-                        fill_sites=narrowed.evidence_fill_sites,
-                        skip=set(RECONCILE_FIELDS) if _nfo_foreign(result) else (),
-                    )
-                    self._add_duplicate_costars(result, outcome)
-                    note = narrowed_note(consistent, others)
-                    for review in outcome.reviews:
-                        if review.reason:
-                            review.reason = f"{review.reason} [{note}]"
-                    if outcome.identity is not None:
-                        outcome.identity = dataclasses.replace(
-                            outcome.identity,
-                            reason=f"{outcome.identity.reason}\n{note}".strip(),
-                            difference_reasons=[*outcome.identity.difference_reasons, str(DifferenceReason.NARROWED)],
-                        )
         result.raw[NFO_SOURCE] = nfo_payload
         result.field_sources.update(result.metadata.field_sources)
 
@@ -3180,18 +2591,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             nfo_path=str(nfo_path),
             online_found=online_found,
             filled_from_nfo=[str(c.field) for c in comparisons if c.verdict is Verdict.NFO_ONLY],
-            decided_by_llm=[
-                str(r.field) for r in outcome.reviews if r.status is NfoReviewStatus.LLM and r.confidence is not None
-            ],
-            pending_review=[str(r.field) for r in outcome.reviews if r.status is NfoReviewStatus.PENDING],
-            identity_held=outcome.identity is not None,
         )
         rec.info(
             "legacy nfo imported",
             path=str(nfo_path),
-            conflicts=len(conflicts),
-            pending=outcome.pending,
-            identity=outcome.identity.verdict.value if outcome.identity is not None else None,
+            filled_from_nfo=[str(f) for f in outcome.filled],
             online_found=online_found,
         )
         return summary, outcome
@@ -3370,88 +2774,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 out[key] = {**raw[key], IDENTITY_MARK: old[key][IDENTITY_MARK]}
         return out
 
-    async def _try_release_held(
-        self,
-        number: str,
-        video_path: str,
-        result: AggregateResult,
-        file_duration: float | None,
-        min_confidence: float,
-        order: OrderRule | None,
-        narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]],
-        unmask: UnmaskOptions | None = None,
-        collector: ObservationCollector | None = None,
-    ) -> tuple[bool, tuple[LegacyNfoSummary, ImportOutcome] | str | None]:
-        """用户文件证据定不下、对立站 held: 在不带证据的全站重聚合上做一遍旧 NFO 导入的身份判定 (试判, 不窄化).
-
-        返回 (是否解除, 试判结果). 只有同时满足这几条才解除 held、采用这次重聚合:
-
-        - held 的站在重聚合里没有被站与站之间的核对排除或记存疑;
-        - 重聚合的标题 (没有标题时演员) 取自 held 的站点组: 大模型比的就是对立组那部片, 不是别的站;
-        - 差别很大、大模型明确答了「是同一部」且把握够 (``identity_confirmed``); 差别不大没问的不算.
-
-        否则 ``result`` 不动, 调用方带着试判的答复 (``ImportOutcome.memo``) 在 held 后的结果上再导入一次, 不再问身份.
-        重聚合只用库里的快照 (全部在本次聚合刚拿到, 缓存命中), 失败时按保持 held 处理.
-        """
-        held_sites = {str(item["site"]) for item in result.held_sources}
-        cached = {
-            key: {k: v for k, v in snap.items() if k != IDENTITY_MARK}
-            for key, snap in {**result.raw, **result.identity_raw}.items()
-            if key != NFO_SOURCE
-        }
-        sites = {base_site(key) for key in cached}
-        try:
-            trial = await narrow(sites, cached)
-            trial.adopted_costars = list(result.adopted_costars)
-        except Exception:
-            current().warning("held release re-aggregation failed, staying held", number=number)
-            return False, None
-        flagged = {str(item.get("site")) for item in [*trial.excluded_sources, *trial.identity_disputes]}
-        held_groups = {site_group(site) for site in held_sites}
-        lead = trial.field_sources.get(str(MetadataField.TITLE)) or trial.field_sources.get(str(MetadataField.ACTORS))
-        from_held = isinstance(lead, str) and site_group(base_site(lead)) in held_groups
-        outcome = await self._import_legacy_nfo(
-            number,
-            video_path,
-            trial,
-            file_duration,
-            min_confidence=min_confidence,
-            order=order,
-            unmask=unmask,
-            collector=collector,
-        )
-        if isinstance(outcome, str):
-            return False, outcome
-        answer = outcome[1].memo.identity if outcome[1].memo is not None else None
-        sure = (
-            outcome[1].identity_confirmed
-            and answer is not None
-            and answer.confidence >= max(min_confidence, RELEASE_MIN_CONFIDENCE)
-        )
-        if held_sites & flagged or not from_held or not sure:
-            current().info(
-                "held sources kept",
-                number=number,
-                held=sorted(held_sites),
-                lead_source=lead,
-                confirmed=sure,
-            )
-            return False, outcome
-        current().info("held sources released by identity check", number=number, sites=sorted(sites))
-        # 持久记录: 这些站被判为同一部 (下次按条目重刮时 ``build_file_witness`` 读到 released, 不再 held).
-        reason = (
-            f"旧 NFO 导入的身份判定: 视频就是这些站的那部 (把握 {answer.confidence:.2f})" if answer is not None else ""
-        )
-        result.raw = release_identity_marks(trial.raw, held_sites, datetime.now(UTC).isoformat(), reason)
-        result.identity_raw = dict(trial.identity_raw)
-        result.metadata, result.field_sources = trial.metadata, trial.field_sources
-        result.excluded_sources, result.held_sources, result.witness = list(trial.excluded_sources), [], None
-        result.identity_disputes, result.field_disagreements = trial.identity_disputes, trial.field_disagreements
-        result.actor_sources = dict(trial.actor_sources)
-        result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
-        result.costars = []
-        return True, outcome
-
     async def _record_year_namesakes(self, result: AggregateResult, number: str) -> None:
         """来源给的同名区分年份 (``高瀬りな2020``, 入口已去年份, 原写法在 ``field_notes["actor_years"]``) 的落点:
 
@@ -3509,25 +2831,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
         return await load_actor_identity(self._repo, names)  # (fork) 与审核页重试 / 重审共用同一个加载函数
-
-    async def _actor_identity_for_difference(
-        self, comparisons: Sequence[FieldComparison], primary_actors: Sequence[str] | None
-    ) -> dict[str, ActorEntity]:
-        """身份核对判「演员无交集」前, 查旧 NFO 与网上两边演员名 (含括号里的别名) 在演员库里的实体. 查不到只记日志, 退回按名字比."""
-        names: set[str] = set()
-        for c in comparisons:
-            if c.field is MetadataField.ACTORS:
-                for side in (c.nfo, primary_actors or c.online):
-                    for item in side if isinstance(side, Sequence) and not isinstance(side, str) else []:
-                        canonical, aliases = split_actor_aliases(normalize_actor_name(item))
-                        names.update(piece for piece in (item, canonical, *aliases) if piece)
-        if not names:
-            return {}
-        try:
-            return await self._load_actor_identity(names)
-        except Exception as error:
-            current().warning("actor identity lookup failed, comparing by name only", error=str(error), exc_info=True)
-            return {}
 
     async def _maker_lexicon(self) -> MakerLexicon | None:
         """片商 / 发行商复合写法拆分的库内佐证; 读取失败只记日志 (这时只凭同片别的来源确认)."""
@@ -3692,12 +2995,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """
         failed: list[str] = []
         fields = hot.llm.translate_fields
-        # 标题取自旧 NFO 时是用户自己的写法: 不翻译, 落库值才与审核记录里的 NFO 值一致 (解锁与重导入按它比对).
-        if (
-            MetadataField.TITLE in fields
-            and metadata.title
-            and metadata.field_sources.get(MetadataField.TITLE) != NFO_SOURCE
-        ):
+        # (fork) 标题来源是旧 NFO (网上完全没有标题时的兜底值) 也照常按普通标题翻译: 旧 NFO 不是可靠来源, 「用户自己的写法不翻译」的前提
+        # (导入记录与落库值逐字比对) 已不存在 (比对只在网上完全没有这个字段时兜底).
+        if MetadataField.TITLE in fields and metadata.title:
             translated = await self._translate_field(
                 translator, metadata.title, field_language, MetadataField.TITLE, use_cache
             )
@@ -3735,6 +3035,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translated is None
                 and names_altered
                 and existing_plot
+                and plot_source
+                != NFO_SOURCE  # (fork, 2026-12-19) 来自旧 NFO 的库内译文不顶替网上原文 (旧 NFO 不是可信来源)
                 and target is not None
                 and self._usable_existing_plot(existing_plot, target, terms)
             ):
@@ -3856,7 +3158,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """库里这部片现有的简介 (出错当没有).
 
         旧简介要看它的来源: 来源站在这次判定里被排除 / 定不下 / 存疑 (``barred``), 或库里该站的快照已带这类标记时, 旧简介
-        可能就是另一部片的, 不能当「已有的目标语言简介」保留. 手改 / 旧 NFO 来源的简介不受影响.
+        可能就是另一部片的, 不能当「已有的目标语言简介」保留. 手改的简介不受影响; (fork, 2026-12-19) 来源是旧 NFO 的简介不是可信来源, 不当已有简介保留
+        (译文被改了人名时保留网上原文并进翻译待重试, 不用旧 NFO 译文顶替).
         """
         try:
             existing = await self._repo.get_metadata_by_number(number, variant)
@@ -3866,6 +3169,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if existing is None or not existing.plot:
             return None
         source = (existing.field_sources or {}).get(str(MetadataField.PLOT))
+        if source == NFO_SOURCE:
+            return None
         if source:
             site = source.split(":", 1)[0]
             snapshot = (existing.raw or {}).get(source) or (existing.raw or {}).get(site)
@@ -4141,13 +3446,13 @@ def _lock_field(name: str) -> MetadataField | None:
 
 
 def _nfo_summary(snapshot_import: SnapshotImport | None) -> dict[str, Any] | None:
-    """离线重算: 旧 NFO 快照比对的摘要 (判定行数与待审数); 没有旧 NFO 快照时 ``None``."""
+    """离线重算: 旧 NFO 快照兜底的摘要 (兜底取了旧 NFO 的字段); 没有旧 NFO 快照时 ``None``."""
     if snapshot_import is None:
         return None
     outcome = snapshot_import.outcome
     if outcome is None:
         return {"compared": False}
-    return {"compared": True, "reviews": len(outcome.reviews), "pending": outcome.pending}
+    return {"compared": True, "filled": [str(f) for f in outcome.filled]}
 
 
 def _unverified_sites(

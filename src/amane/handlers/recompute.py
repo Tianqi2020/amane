@@ -133,6 +133,10 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 for row in rows:
                     pending[row["status"]] += 1
                     pending["done"] += 1
+                    for name in row.pop("_needs_model_fields", ()):
+                        pending[f"model:{name}"] += 1
+                    pending["legacy_reviews"] += int(row.pop("_legacy_reviews", 0))
+                    pending["source_changed"] += int(row.pop("_source_changed", 0))
                     for name in _loads(row["changed_fields"]):
                         pending[f"field:{name}"] += 1
                     for name in _loads(row["blocked_side_effects"]):
@@ -163,11 +167,17 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             no_online_source=int(counts["no_online_source"]),
             by_field={k[6:]: v for k, v in counts.items() if k.startswith("field:")},
             blocked_side_effects={k[8:]: v for k, v in counts.items() if k.startswith("blocked:")},
+            needs_model_fields={k[6:]: v for k, v in counts.items() if k.startswith("model:")},
+            legacy_reviews=int(counts["legacy_reviews"]),
+            source_changed=int(counts["source_changed"]),
             last_id=last_id,
             complete=True,
             duration_s=round(time.monotonic() - started, 2),
         )
         return TaskResult(success=True, result=result)
+
+    async def _legacy_review_fields(self, metadata_id: int) -> list[str]:
+        return await _legacy_review_fields_of(self._repo, metadata_id)
 
     async def _one(
         self,
@@ -237,10 +247,17 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 tag_glyph_target=sb.outcome.tag_glyph_target,
                 rules_by_kind=rules,
             )
+            legacy = await self._legacy_review_fields(metadata_id)
             cmp = store_api.compare(
-                meta, sb.outcome, rating_cfg, labels=sb.needs_model, raw=sb.raw, facet_preview=facet_preview
+                meta,
+                sb.outcome,
+                rating_cfg,
+                labels=sb.needs_model,
+                raw=sb.raw,
+                facet_preview=facet_preview,
+                legacy_review_fields=legacy,
             )
-            return store_api.result_row(
+            row = store_api.result_row(
                 run_id=run_id,
                 metadata_id=metadata_id,
                 number=number,
@@ -254,7 +271,14 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 sites=store_api.site_states(sb.outcome),
                 would_record_costars=sb.outcome.would_record_costars,
                 rejudge_conflict=sb.outcome.rejudge_conflict,
+                voided_witness_marks=sb.outcome.voided_witness_marks,
             )
+            # 逐片的附加计数 (运行汇总用, 落表前由调用方取走, 不是结果表的列)
+            row["_needs_model_fields"] = list(cmp.needs_model) if cmp.labels else []
+            if cmp.status == "differs":
+                row["_legacy_reviews"] = int(bool(cmp.legacy_reviews))
+                row["_source_changed"] = int(bool(cmp.source_changes))
+            return row
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -267,6 +291,18 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 status="failed",
                 error=f"{type(exc).__name__}: {exc}"[:500],
             )
+
+
+async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:
+    """库里这部片留着的旧 NFO 判定行所在的字段: 非人工处理 (``MANUAL`` 是用户选的, 不动)、不是聚合规则待审 (``规则:`` 开头, 由聚合规则自己维护)."""
+    from ..db.models import RULE_REASON_PREFIX, NfoReviewStatus
+
+    rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, limit=1000)
+    return [
+        str(row.review.field)
+        for row in rows
+        if row.review.status is not NfoReviewStatus.MANUAL and not row.review.reason.startswith(RULE_REASON_PREFIX)
+    ]
 
 
 class _Pacer:

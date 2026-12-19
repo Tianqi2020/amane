@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 def _hot(**on_demand: bool) -> HotSettings:
-    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]))
+    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False))
     hot.scraping.content_routes[ContentType.CENSORED] = ["dmm", "javdb", "javbus"]
     for site, flag in on_demand.items():
         hot.scraping.site_config[site].on_demand = flag

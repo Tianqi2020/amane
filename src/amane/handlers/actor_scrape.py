@@ -31,6 +31,7 @@ from ..aggregate.actor_identity import (
     prior_anchor_eligible,
     prior_anchor_sites,
     resolve_site_results,
+    snapshot_fingerprint,
     stored_values,
 )
 from ..aggregate.actor_identity_rules import (  # (fork)
@@ -73,7 +74,7 @@ from ..db.actor_person import (
 from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, FacetDedupSource, FacetKind, TaskType
 from ..db.repo_types import FacetGroupDraft
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
-from ..db.repos.actor_field_reviews import AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
+from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..db.repos.facet_helpers import gender_source_label
 from ..enums import ActorField, ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
@@ -640,10 +641,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # 先核对每个站点的结果是不是这个人 (作品重合、独立来源计票), 通不过的整条不用.
         by_site: dict[str, ActorMetadata | None] = {str(site): meta for site, meta in results.items()}
         stored = _recorded_snapshots(actor.raw)
-        verdicts = {
-            row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at)
-            for row in await self._repo.list_actor_identity_records(payload.actor_id)
-        }
+        records = await self._repo.list_actor_identity_records(payload.actor_id)
+        verdicts = {row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at) for row in records}
+        adopted_sites = {
+            row.site
+            for row in records
+            if (row.detail or {}).get("adopted") and _adoption_still_valid(row.detail, by_site.get(row.site), row.site)
+        }  # 人工确认过是同一人的站 (页面内容变了的失效, 回到待审)
         resolution = await self._resolve_identity(
             actor.id or payload.actor_id,
             actor.name,
@@ -670,6 +674,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             placeholders=await load_placeholder_table(self._repo, self._config.actor_scraping),
             rules=rules,
             external_female=external_female,
+            adopted_sites=adopted_sites,
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
         # (fork) 库内值对平票的保护 (Q207) 在 ``vote_fields(library=)`` 里按「库内一票」算 (只有多源核对或人工审定采用的值才算);
@@ -933,6 +938,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         placeholders: PlaceholderTable | None = None,
         rules: IdentityRules | None = None,
         external_female: tuple[str, str] | None = None,
+        adopted_sites: Collection[str] = (),
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -963,6 +969,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             height_gap=self._config.actor_scraping.height_review_gap_cm,
             rules=rules,
             external_female=external_female,
+            adopted_sites=adopted_sites,
         )
         for site, (raw_value, reduced) in resolution.birthday_demoted.items():
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)
@@ -1054,14 +1061,20 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for vote in resolution.votes.values()
             if vote.alt_years and not vote.conflict
         )
-        drafts.extend(  # (fork) 表决有胜者但少数来源差得太多
+        drafts.extend(  # (fork) 表决有胜者 (同档按独立来源多数) 但少数来源差得太多: 多数已定, 落败值记成已结案 (有依据, 可在审核页改判), 不进待审 (用户 12-19)
             ActorFieldReviewDraft(
                 field=vote.field,
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
-                kept_value=_scalar_of(getattr(actor, vote.field, None)),
-                reason=f"少数来源与表决结果差距过大 (生日差一年以上 / 身高差 {self._config.actor_scraping.height_review_gap_cm} 厘米以上), 已按多数取值, 请核对"
+                kept_value=_scalar_of(vote.winner),
+                reason=f"同档来源按独立来源多数取值: 采用 {vote.winner} ({vote.winner_site}); 落败的值 "
+                + "、".join(
+                    f"{v} ({'/'.join(str(s) for s in sites)})"
+                    for v, sites in vote.candidates.items()
+                    if v != vote.winner
+                )
                 + (f"; 另一个年份: {_alt_years_text(vote)}" if vote.alt_years else ""),
+                resolution=AUTO_MAJORITY,
             )
             for vote in minority_conflicts(
                 resolution,
@@ -1550,6 +1563,18 @@ def _unique_sites(sites: list[SiteName]) -> list[SiteName]:
         seen.add(site)
         out.append(site)
     return out
+
+
+def _adoption_still_valid(detail: Mapping[str, object], meta: ActorMetadata | None, site: str) -> bool:
+    """人工确认「页面就是这个演员」只认确认时看到的那份页面: 这次取到 / 读到的快照指纹与确认时记的不同就失效 (回到按作品核对判定).
+    这次没有这个站的结果、或确认时没记指纹 (旧记录) 时照旧认."""
+    recorded = detail.get("adopted_fingerprint")
+    if meta is None or not isinstance(recorded, str):
+        return True
+    if snapshot_fingerprint(meta) == recorded:
+        return True
+    current().info("actor source adoption invalidated: page changed", site=site)
+    return False
 
 
 def _recorded_snapshots(raw: Mapping[str, object] | None) -> dict[str, ActorMetadata]:

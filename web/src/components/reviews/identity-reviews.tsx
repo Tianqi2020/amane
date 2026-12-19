@@ -457,18 +457,6 @@ function ReviewRow({
             <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
               {item.kind !== "duration" && (
                 <>
-                  <Tooltip label={t("identity.actionHints.nfo")}>
-                    <span style={{ display: "inline-flex" }}>
-                      <Button
-                        size="compact-xs"
-                        variant="light"
-                        disabled={busy}
-                        onClick={() => onAction("nfo")}
-                      >
-                        {t("identity.actions.nfo")}
-                      </Button>
-                    </span>
-                  </Tooltip>
                   <Tooltip label={t("identity.actionHints.online")}>
                     <span style={{ display: "inline-flex" }}>
                       <Button

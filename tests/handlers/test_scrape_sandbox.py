@@ -461,9 +461,9 @@ async def test_offline_adopt_and_recompute_read_the_same_snapshots_for_same_numb
     seen: list[bool] = []
     real = sources.current_movie_raw
 
-    async def spy(metadata_id: int, number: str, *, by_number: bool = True) -> Any:
+    async def spy(metadata_id: int, number: str, *, by_number: bool = True, **kwargs: Any) -> Any:
         seen.append(by_number)
-        return await real(metadata_id, number, by_number=by_number)
+        return await real(metadata_id, number, by_number=by_number, **kwargs)
 
     sources.current_movie_raw = spy  # type: ignore[method-assign]
     stored = await repo.get_metadata(metadata_id)
@@ -633,6 +633,66 @@ async def test_sandbox_keeps_old_marks_and_flags_conflict_when_rejudge_changes_t
     assert DMM in {item["site"] for item in sb.outcome.excluded} or DMM in sb.outcome.not_aggregated
 
 
+@pytest.mark.asyncio
+async def test_sandbox_voids_old_file_witness_marks_and_does_not_report_a_conflict(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """TEN-026 形状: 旧标记是以前用旧 NFO 当证人排除的 (basis=file_witness), 作废: 重判把站放回主群, 不报「身份重判冲突」,
+    离线重算结果里单列这个站 (voided_witness_marks)."""
+    data = {DMM: yonaka(directors=["マサルパンサー"]), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-16T07:09:59+00:00",
+        "site": DMM,
+        "conflicts_with": [BUS],
+        "basis": "file_witness",
+    }
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None
+    assert sb.outcome.rejudge_conflict == []
+    assert sb.outcome.voided_witness_marks == [DMM]
+    assert sb.outcome.metadata.directors == ["マサルパンサー"]  # dmm 放回主群
+
+
+def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
+    from types import SimpleNamespace
+
+    old = {
+        "dmm": {"_identity": {"state": "excluded", "dimensions": ["date"], "basis": "file_witness"}},
+        "javbus": {"_identity": {"state": "held", "dimensions": ["date"]}},
+    }
+    check: Any = ScrapeHandler._rejudge_conflict
+    assert check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old) == []  # 作废的标记不挡
+    assert check(SimpleNamespace(field_sources={"title": "javbus"}, witness=None), old)  # 站与站核对得出的标记仍挡
+    assert ScrapeHandler._voided_witness_marks(old) == ["dmm"]
+
+
+def test_user_witness_marks_are_not_voided() -> None:
+    """用户手改锁判出的排除 (basis=user_witness) 是用户本人的判断: 不算作废, 仍挡着重判结果; 旧的 file_witness 照旧作废."""
+    from types import SimpleNamespace
+
+    old = {
+        "dmm": {"_identity": {"state": "excluded", "dimensions": ["date"], "basis": "user_witness"}},
+        "javdb": {"_identity": {"state": "excluded", "dimensions": ["date"], "basis": "file_witness"}},
+    }
+    check: Any = ScrapeHandler._rejudge_conflict
+    assert ScrapeHandler._voided_witness_marks(old) == ["javdb"]
+    assert check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old)
+    assert check(SimpleNamespace(field_sources={"title": "javdb"}, witness=None), old) == []
+
+
 def test_rejudge_conflict_rules() -> None:
     from types import SimpleNamespace
 
@@ -705,10 +765,10 @@ async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
 
 
 @pytest.mark.asyncio
-async def test_sandbox_reports_previously_listed_costars_it_would_record(
+async def test_sandbox_no_longer_records_previously_listed_costars(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    """R1c (处理器级): 库里原来有、这次名单里没有、快照列了她的人, 沙盒的结果里带 ``would_record_costars`` (名字、来源站), 不写库."""
+    """(fork, 用户 12-19) 库里原来有、这次名单里没有的人不再因为「库里旧值」被记成待审共演: 名单只由网上来源决定, ``would_record_costars`` 恒空."""
     _lineage, sources = layers
     metadata_id = await _scrape(repo, resource_store, _data())
     stored = await repo.get_metadata(metadata_id)
@@ -728,7 +788,7 @@ async def test_sandbox_reports_previously_listed_costars_it_would_record(
             ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
         )
     assert result.success and sb.outcome is not None
-    assert sb.outcome.would_record_costars == [{"name": "持田茜", "sources": [BUS]}]
+    assert sb.outcome.would_record_costars == []
 
 
 @pytest.mark.asyncio

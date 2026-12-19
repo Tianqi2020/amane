@@ -24,6 +24,9 @@ export const DEFAULT_ACTOR_GENDER_FILTER = ["female"] as const satisfies readonl
 export const ACTOR_FILTER_KEYS = [
   "has_person",
   "has_image",
+  "no_info", // (fork) 没有人物信息的演员: 缺省不限 / only 只显示 / hide 不显示
+  "no_image", // (fork) 没有头像的演员, 同上
+  "unknown_gender", // (fork) 性别未知的演员, 同上 (only 盖过性别多选)
   "filmless", // (fork) 没有作品的演员: 缺省不显示 / show 显示 / only 只显示
   "user_tag_id",
   "user_tag_match",
@@ -48,6 +51,10 @@ export type ActorFilterKey = (typeof ACTOR_FILTER_KEYS)[number];
 
 export type ActorTriBool = "true" | "false";
 
+/** 无信息 / 无头像 / 未知性别的三态 (缺省 = 不限). */
+export const ACTOR_PRESENCE = ["only", "hide"] as const;
+export type ActorPresence = (typeof ACTOR_PRESENCE)[number];
+
 /** 没有作品的演员的三态 (缺省 = 不显示). */
 export const ACTOR_FILMLESS = ["show", "only"] as const;
 export type ActorFilmless = (typeof ACTOR_FILMLESS)[number];
@@ -57,6 +64,10 @@ export type ActorFilterValues = ActorUserTagFilter & {
   gender: ActorGender[];
   has_person?: ActorTriBool;
   has_image?: ActorTriBool;
+  /** (fork) 无信息 / 无头像 / 未知性别: 缺省不限; only 只显示这些; hide 不显示这些. */
+  no_info?: ActorPresence;
+  no_image?: ActorPresence;
+  unknown_gender?: ActorPresence;
   /** (fork) 没有作品的演员: 缺省不显示 (前端默认, 后端默认列出全部); show 一并显示; only 只显示这些. */
   filmless?: ActorFilmless;
   birthday_min?: string;
@@ -175,6 +186,9 @@ const optionalStrSchema = z.preprocess(coerceOptionalStr, z.string().optional())
 export const actorFilterSearchSchema = z.object({
   has_person: z.enum(["true", "false"]).optional(),
   has_image: z.enum(["true", "false"]).optional(),
+  no_info: z.enum(ACTOR_PRESENCE).optional().catch(undefined), // (fork) 无信息的演员三态
+  no_image: z.enum(ACTOR_PRESENCE).optional().catch(undefined), // (fork) 无头像的演员三态
+  unknown_gender: z.enum(ACTOR_PRESENCE).optional().catch(undefined), // (fork) 未知性别的演员三态
   filmless: z.enum(ACTOR_FILMLESS).optional().catch(undefined), // (fork) 没有作品的演员三态
   include_filmless: z.boolean().optional().catch(undefined), // 旧地址 (等同 filmless=show), 读时并入 filmless
   user_tag_id: facetIdListSchema,
@@ -223,22 +237,31 @@ function resolvedActorGenders(search: Pick<ActorsBrowseSearch, "gender">): Actor
   return search.gender ?? [...DEFAULT_ACTOR_GENDER_FILTER];
 }
 
-function parseTriBool(value: ActorTriBool | undefined): boolean | undefined {
-  if (value === "true") return true;
-  if (value === "false") return false;
-  return undefined;
-}
-
 /** 三态取值: 新参数 `filmless`, 旧地址里的 `include_filmless=true` 当作 show. */
 function resolvedFilmless(search: ActorsBrowseSearch): ActorFilmless | undefined {
   return search.filmless ?? (search.include_filmless === true ? "show" : undefined);
 }
 
+/**
+ * 旧地址里的 `has_person` / `has_image` 并入三态: `false` (无信息 / 无头像) 当作只显示, `true` 当作不显示无信息 / 无头像的.
+ * 新参数优先.
+ */
+function resolvedPresence(
+  presence: ActorPresence | undefined,
+  legacy: ActorTriBool | undefined,
+): ActorPresence | undefined {
+  if (presence != null) return presence;
+  if (legacy === "false") return "only";
+  if (legacy === "true") return "hide";
+  return undefined;
+}
+
 export function actorFilterValuesFromSearch(search: ActorsBrowseSearch): ActorFilterValues {
   return {
     gender: resolvedActorGenders(search),
-    has_person: search.has_person,
-    has_image: search.has_image,
+    no_info: resolvedPresence(search.no_info, search.has_person),
+    no_image: resolvedPresence(search.no_image, search.has_image),
+    unknown_gender: search.unknown_gender,
     filmless: resolvedFilmless(search), // (fork)
     user_tag_id: search.user_tag_id,
     user_tag_match: search.user_tag_match,
@@ -266,8 +289,9 @@ export function actorListQueryFromSearch(search: ActorsBrowseSearch): ActorListQ
     search: search.q || undefined,
     sort_by: search.sort_by,
     order: search.order,
-    has_person: parseTriBool(search.has_person),
-    has_image: parseTriBool(search.has_image),
+    no_info: resolvedPresence(search.no_info, search.has_person) ?? "include",
+    no_image: resolvedPresence(search.no_image, search.has_image) ?? "include",
+    unknown_gender: search.unknown_gender ?? "include",
     // (fork) 隐藏零作品演员: 后端默认列出全部 (上游行为), 列表页默认传 false; 按已存查询 (saved_query_id) 浏览时不套这个过滤.
     ...(search.saved_query_id == null
       ? {
@@ -279,7 +303,8 @@ export function actorListQueryFromSearch(search: ActorsBrowseSearch): ActorListQ
                 : "hide",
         }
       : {}),
-    gender: gender.length > 0 ? gender : undefined,
+    // 只看未知性别时不再带性别多选 (含列表页默认的女演员): 两个条件叠在一起永远是空列表
+    gender: search.unknown_gender === "only" || gender.length === 0 ? undefined : gender,
     user_tag_ids: user_tag_id,
     user_tag_match,
     birthday_min: search.birthday_min,
@@ -308,8 +333,15 @@ export function mergeActorFilterPatch(
   if ("gender" in patch) {
     next.gender = patch.gender ?? [];
   }
-  if ("has_person" in patch) next.has_person = patch.has_person;
-  if ("has_image" in patch) next.has_image = patch.has_image;
+  if ("no_info" in patch) {
+    next.no_info = patch.no_info;
+    next.has_person = undefined; // 旧参数让位给三态
+  }
+  if ("no_image" in patch) {
+    next.no_image = patch.no_image;
+    next.has_image = undefined;
+  }
+  if ("unknown_gender" in patch) next.unknown_gender = patch.unknown_gender;
   if ("filmless" in patch) {
     next.filmless = patch.filmless;
     next.include_filmless = undefined; // 旧参数让位给三态
@@ -426,7 +458,8 @@ function actorGenderFilterIsDefault(gender: readonly ActorGender[]): boolean {
 }
 
 function hasNonGenderActorFilters(filters: ActorFilterValues): boolean {
-  if (filters.has_person != null || filters.has_image != null) return true;
+  if (filters.no_info != null || filters.no_image != null || filters.unknown_gender != null)
+    return true;
   if (filters.filmless != null) return true; // (fork) 没有作品的演员
   if (filters.user_tag_id?.length) return true;
   if (filters.birthplace != null || filters.overview_translation != null) return true;
@@ -466,6 +499,9 @@ export function rangeValue(
     key === "gender" ||
     key === "has_person" ||
     key === "has_image" ||
+    key === "no_info" ||
+    key === "no_image" ||
+    key === "unknown_gender" ||
     key === "filmless" || // (fork)
     key === "overview_translation"
   )

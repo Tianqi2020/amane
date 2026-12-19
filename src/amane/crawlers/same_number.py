@@ -1,7 +1,8 @@
 """同号多部片 (同一番号在来源里对应不同年代 / 不同片商的作品) 时, 按证据挑这次要的那一部.
 
-证据只有三类: 文件时长、文件名 / 目录名里的线索 (片商、系列、演员名)、别的独立来源 (聚合层核对, 不在这里).
-旧 NFO 的线索 (``SearchHint``) 只作旁证: 必须与文件时长互相印证才算数, 单独指向某一部时不选.
+证据只有三类: 文件时长、文件名 / 目录名里的线索 (片商、系列、演员名、年份)、别的独立来源 (聚合层核对, 不在这里).
+文件时长为准: 文件名 / 目录名线索与片长打架时选片长指向的那部. 旧 NFO 不是线索 (用户 12-19 定: 本地 NFO 不能否定片长的判断,
+也不能拿它反查网上数据); ``SearchHint`` 只取条目自己的 variant 年份与已有值, 且只在片长分不开时作旁证.
 挑不准时返回「未定」, 调用方不写入这一来源的结果, 不猜.
 """
 
@@ -39,7 +40,7 @@ class Candidate:
     detail: str = ""
     """展示用的一行 (cid / 片商 / 日期 / 片长 / 标题), 写进身份待审的差异行."""
     hint_match: bool = False
-    """旧 NFO 线索 (年份 / 片商 / 演员) 与这个候选吻合. 只作旁证."""
+    """条目线索 (variant 年份 / 条目已有的片商 / 演员, 不含旧 NFO) 与这个候选吻合. 只作旁证."""
     year_clue: bool = False
     """文件名 / 目录名里有一个年份 (前后不是数字的 4 位年份), 与这个候选的发行年份相同."""
     film: str = ""
@@ -98,42 +99,38 @@ def _separated(best: Candidate, cands: Sequence[Candidate], fd: FileDuration) ->
     return best_gap <= CLOSEST_MAX_MINUTES or not any(fd.matches(c.runtime) is True for c in others)
 
 
-def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration) -> Selection:
+def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration, *, decisive: bool = False) -> Selection:
     """候选 (保持调用方给的优先顺序) 里选与文件吻合的那部. 候选要尽量是这个番号在来源里的全部条目 (不只前一两个).
 
     - 候选都是同一部片 (片商相同、年份相近; 只是几个商品): 片长在容差内的取排在最前的, 没有就不下结论
       (``key`` 为空且不算未定, 调用方照原排序).
     - 有不同的片时, 依次看:
-      1. 片长: 最接近文件的那部在容差内, 且与其余每部不同的片都分得开 (``_separated``) 时选它; 但文件名 / 目录名线索
-         只指向另一部片时, 两种证据打架: 旧 NFO 线索也指向目录名那部 (而不指向片长那部) 时选目录名那部, 否则未定.
+      1. 片长: 最接近文件的那部在容差内, 且与其余每部不同的片都分得开 (``_separated``) 时选它; 文件名 / 目录名线索
+         只指向另一部片时两种证据打架, 以片长为准 (线索来自文件名 / 目录名, 不能否定实测片长).
       2. 片长分不开的几部 (容差内的, 加上差距与最接近者相近的): 文件名 / 目录名线索 (片商 / 厂牌 / 系列 / 演员名) 只指向其中一部片时选它;
-         其次是路径里的年份只对得上其中一部片; 再次是旧 NFO 线索, 它必须指向的恰好是片长最接近、且在容差内的那部才算数.
-      3. 没有一部的片长在容差内: 文件名 / 目录名线索唯一指向的那部片; 其次是「最接近的不算差很远、其余不同的片都差很远」时的最接近者;
-         再次是最接近、不算差很远、又是旧 NFO 线索唯一指向的那部; 再次是路径年份唯一对得上的那部; 否则未定.
+         其次是路径里的年份只对得上其中一部片; 再次是条目线索, 它必须指向的恰好是片长最接近、且在容差内的那部才算数.
+      3. 没有一部的片长在容差内: 文件名 / 目录名与路径年份线索不能单独定片 (旧软件按旧刮削结果起的名, 与旧 NFO 同源);
+         只有「最接近的不算差很远、其余不同的片都差很远」时的最接近者, 或最接近、不算差很远、又是条目线索唯一指向的那部; 否则未定.
+    0. ``decisive`` (聚合层按多个独立站点组的一致结论定下了是哪一部, 见 ``SearchHint.decisive``) 且候选里有与它吻合的一部: 直接选它.
       都挑不出: 未定 (调用方不写入这一来源的任何一部, 交身份待审).
     """
     in_tol = [c for c in cands if fd.matches(c.runtime) is True]
+    if decisive and _one_film(cands) is None and (agreed := _one_film([c for c in cands if c.hint_match])) is not None:
+        # (fork) 聚合层核对出的多数一致的那部片 (``SearchHint.decisive``): 先于片长与路径线索. 同一部片的几个商品里取片长在容差内排最前的.
+        same = [c for c in cands if not is_distinct(agreed, c)]
+        return Selection(next((c for c in same if c in in_tol), agreed).key, basis="consensus")
     if _one_film(cands) is not None:
         return Selection(in_tol[0].key, basis="single" if len(in_tol) == 1 else "same_film") if in_tol else Selection()
     timed = sorted((c for c in cands if c.runtime and c.runtime > 0), key=lambda c: _gap_minutes(c, fd))
     clue = _one_film([c for c in cands if c.path_clue])
-    year_clue = _one_film([c for c in cands if c.year_clue])
+    year_clue = _one_film([c for c in cands if c.year_clue])  # 只在片长已打平 (下面 contenders) 时作参考
     if not timed:
-        # 都没有片长, 有不同的片: 片长无从比对, 只看目录名线索、其次路径年份, 都没有就未定 (不能返回空选择让调用方取第一个).
-        if clue is not None:
-            return Selection(clue.key, basis="path_clue")
-        if year_clue is not None:
-            return Selection(year_clue.key, basis="path_year")
+        # 都没有片长, 有不同的片: 片长无从比对. 目录名 / 年份线索来自旧软件按旧刮削结果起的名, 与旧 NFO 同源, 不能单独定片 (用户 12-19 定), 未定.
         return Selection(ambiguous=True, candidates=tuple(cands))
     best = timed[0]
     if fd.matches(best.runtime) is True and _separated(best, cands, fd):
-        if clue is not None and is_distinct(clue, best):
-            # 片长指向一部、目录名指向另一部 (ABF-083: 文件是 MGS 加长版, 片长反而贴近同号的 2015 年旧片): 旧 NFO 线索也指向目录名那部时
-            # 两条线索互相印证, 选它; 否则未定. 目录名线索与旧 NFO 线索都来自旧 MDCx, 不是独立证据: 目录名那部的片长与文件差得很远
-            # (``far_from``) 时, 不能靠它们互相印证压过片长.
-            if clue.hint_match and not best.hint_match and fd.far_from(clue.runtime) is not True:
-                return Selection(clue.key, basis="path_clue_with_hint")
-            return Selection(ambiguous=True, candidates=(best, clue))
+        # 片长指向一部、目录名 / 文件名线索指向另一部 (ABF-083: 文件是 MGS 加长版, 片长反而贴近同号的 2015 年旧片): 线索与片长
+        # 打架时以实测片长为准 (旧 NFO 不再有资格否定片长, 用户 12-19 定).
         others_in_tol = any(is_distinct(best, c) for c in in_tol)
         return Selection(best.key, basis="duration" if others_in_tol else "single")
     if not in_tol:
@@ -144,10 +141,6 @@ def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration) -> Selectio
             and all(fd.far_from(c.runtime) is True for c in timed if is_distinct(best, c))
             else None
         )
-        if clue is not None:
-            if closest is not None and is_distinct(clue, closest) and not (clue.hint_match and not closest.hint_match):
-                return Selection(ambiguous=True, candidates=(closest, clue))
-            return Selection(clue.key, basis="path_clue")
         if closest is not None:
             return Selection(closest.key, basis="closest")
         hinted = _one_film([c for c in timed if c.hint_match])
@@ -157,11 +150,9 @@ def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration) -> Selectio
             and fd.far_from(best.runtime) is False
             and all(_gap_minutes(best, fd) < _gap_minutes(c, fd) for c in timed if is_distinct(best, c))
         ):
-            # 片长最接近、又是旧 NFO 线索唯一指向的那部 (ABF-084: 文件 155.8 分是 MGS 加长版, 2024 年通販 140 分对 2015 年旧片 120 分):
+            # 片长最接近、又是条目线索唯一指向的那部 (ABF-084: 文件 155.8 分是 MGS 加长版, 2024 年通販 140 分对 2015 年旧片 120 分):
             # 两条独立证据一致, 选它.
             return Selection(best.key, basis="hint_with_duration")
-        if year_clue is not None:
-            return Selection(year_clue.key, basis="path_year")
         return Selection(ambiguous=True, candidates=tuple(timed))
     window = max(RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO * _gap_minutes(best, fd))
     contenders = [c for c in cands if c in in_tol or (c in timed and _gap_minutes(c, fd) < window)]

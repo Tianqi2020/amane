@@ -5,10 +5,10 @@
 1. **性别推断** (``infer_gender``): 性别未知时, 不能因为「站点没被采用 -> 没有性别 -> 站点不被采用」一直卡住. 下列任一成立就判为女性并记依据:
    DMM 女优编号对得上 (``dmm_actress_id``); 官方影片页的出演者栏列了她 (``official_cast``); 只收女演员的资料站用作品对上身份 (``female_only_site``).
    只是同名、没有作品证据的不算. JavLibrary 的演员栏只列女演员, 但 TS / 伪娘也会列进去, 所以它只算
-   「不是男演员」的证据 (``javlibrary_cast``): 演员有变性 / 伪娘标记 (confirmed / suspected) 或影片带官方类型标签 (``ts_genres``) 时, 不凭它判女性.
+   参考 (``javlibrary_cast``), (fork) 不再单凭它判女性; 有变性 / 伪娘标记 (confirmed / suspected) 或影片带官方类型标签 (``ts_genres``) 时说明里点明.
 2. **单一来源的处置** (``judge_unsettled_source``): 作用于没有作品证据、本来要进审核的来源.
    页面有作品表而库里窗口内的影片一部都对不上 -> 不是同一人 (不进审核); 没有作品表可对照 -> 不用也不进审核, 只有它是这个人唯一的信息来源、
-   且不是占位式条目时才进审核. 单一来源有作品对得上 (哪怕 1 部) 就已是作品证据 ``CONFIRMED``, 在 ``resolve_site_results`` 里直接采用
+   且不是占位 (占位 = 名字是占位名, 或没有资料项、没有头像、也没有作品表) 时才采用 (``USE``, 依据记进身份记录, 与别的来源冲突由逐字段计票处理). 单一来源有作品对得上 (哪怕 1 部) 就已是作品证据 ``CONFIRMED``, 在 ``resolve_site_results`` 里直接采用
    (依据记进身份记录; 与别的来源冲突由逐字段计票转人工审), 不经过这里.
 3. **虚拟人物** (``is_virtual_work`` / ``is_virtual_actor``): AI 作品的虚拟人设. 依据是官方类型标签、片商 / 厂牌、标题关键词 (都可配置, 不写死番号).
 4. **匿名占位名** (``is_anonymous_name``): 「N・Yさん」「Aさん」这类首字母加「さん」的写法不是可识别的名字.
@@ -36,6 +36,7 @@ __all__ = [
     "IdentityRules",
     "SourceVerdict",
     "decide_virtual_gender",
+    "has_real_profile",
     "infer_gender",
     "is_anonymous_name",
     "is_virtual_actor",
@@ -87,7 +88,7 @@ class IdentityRules:
     virtual_keyword_min_films: int = 2
     """只靠标题关键词判 AI 作品时, 至少要有几部影片命中 (有官方类型标签 / 片商命中的影片不受此限)."""
     anonymous_patterns: tuple[str, ...] = DEFAULT_ANONYMOUS_PATTERNS
-    official_extra_min_groups: int = 3
+    official_extra_min_groups: int = 2
     """库里有、官方名单没有的演员, 至少被这么多个非官方独立来源组列出才保留."""
 
     @classmethod
@@ -148,12 +149,14 @@ def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
             "只收女演员的资料站用作品对上了身份",
         )
     if signals.javlibrary_films > 0:
+        # (fork) JavLibrary 演员栏只作参考 (用户 12-18: 「可以做一个参考」「有可能有 TS」): 它不单独把人判成女性 (栏里可能列着 TS / 伪娘),
+        # 性别要靠官方出演者栏 / DMM 女优编号 / 女演员专门站的作品核对; 有变性 / 伪娘信号时说明里点明.
         if ts_signal:
-            return GenderVerdict.UNDECIDED, "", "JavLibrary 演员栏列了她, 但有变性 / 伪娘信号, 只算不是男演员, 不判女性"
+            return GenderVerdict.UNDECIDED, "", "JavLibrary 演员栏列了她, 但有变性 / 伪娘信号, 只作参考, 不判女性"
         return (
-            GenderVerdict.FEMALE,
-            "javlibrary_cast",
-            f"{signals.javlibrary_films} 部影片的 JavLibrary 演员栏列了她 (该栏只列女演员)",
+            GenderVerdict.UNDECIDED,
+            "",
+            f"{signals.javlibrary_films} 部影片的 JavLibrary 演员栏列了她, 只作参考, 不单凭它判女性",
         )
     return GenderVerdict.UNDECIDED, "", "没有性别证据"
 
@@ -162,6 +165,8 @@ def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
 
 
 class SourceVerdict(StrEnum):
+    USE = "use"
+    """(fork) 采用: 唯一的信息来源、不是占位 (有资料 / 头像), 没有作品证据也没有作品对不上 (用户 12-18 #9); 与别的来源冲突由逐字段计票处理."""
     NOT_SAME = "not_same"
     NO_USE = "no_use"
     REVIEW = "review"
@@ -178,6 +183,11 @@ def profile_field_count(meta: object) -> int:
     return count
 
 
+def has_real_profile(meta: object) -> bool:
+    """页面有真正的资料项 (生日 / 出身 / 身高 / 三围 / 罩杯 / 简介 / 标语) 或头像; 只有名字和别名的不算 (用户 12-18 #9: 占位 = 只有名字、没资料没头像)."""
+    return profile_field_count(meta) - (1 if getattr(meta, "aliases", None) else 0) > 0
+
+
 def judge_unsettled_source(
     *,
     listed: int,
@@ -186,22 +196,43 @@ def judge_unsettled_source(
     sole_info_source: bool,
     placeholder_entry: bool,
     rules: IdentityRules,
+    has_profile: bool = False,
+    name_linked: bool = True,
+    exclusive: bool = True,
+    library_empty: bool = False,
 ) -> tuple[SourceVerdict, str]:
     """没有被采用的来源的处置. ``listed`` 页面作品数, ``common`` 与库里影片重合数, ``window`` 页面日期窗口内库里影片数.
 
     单一来源「有作品能对上、没有别的来源冲突就采用」(不看资料项数) 在上游已经成立: 作品对上 (哪怕 1 部) 就是 ``Evidence.CONFIRMED``,
-    来源被当作锚点采用, 依据 (作品重合几部) 写进身份记录, 冲突由逐字段计票转人工审; 所以走到这里的来源一定没有作品对得上, 不再有「采用」一档."""
+    来源被当作锚点采用, 依据 (作品重合几部) 写进身份记录, 冲突由逐字段计票转人工审; 所以走到这里的来源一定没有作品对得上.
+
+    (fork) 占位只看资料, 不只看名字 (用户 12-18 #9): 名字是占位名 / 匿名写法, 或页面没有资料项、没有头像 (别名不算) 也没有作品表, 才是占位.
+    页面有作品表而库里窗口内的影片一部都对不上 -> 不是同一人; 没有作品证据但它是这个人唯一的信息来源 (``sole_info_source``: 没有锚定的别的来源;
+    ``exclusive``: 也没有别的没锚定的页面; 几个没锚定的页面互相报同一个人不算佐证, 仍进审核)、有资料或头像、展示名 / 可信别名在页面别名里有名字联系 (``name_linked``) -> 采用
+    (``USE``, 之后与别的来源冲突由逐字段计票处理); 唯一来源但不满足这些 -> 进审核;
+    页面列了作品、库里有这位演员的影片但一部都对不上、日期窗口又无法判断 (``window`` 不足) 时保持审核, 不采用 (``USE`` 只给没列作品的页面, 或库里这位演员没有任何影片 ``library_empty``; 用户 12-19); 占位不用; 有别的来源在则不用."""
     if common >= 1:  # 防御: 上游已判 CONFIRMED, 正常走不到
         return SourceVerdict.REVIEW, f"作品对上 {common} 部但没有被采用, 请人核对"
+    placeholder = placeholder_entry or (not has_profile and listed == 0)
+    can_use = sole_info_source and exclusive and has_profile and name_linked and not placeholder_entry
     if listed > 0:
         if window >= rules.min_foreign_films:
             return (
                 SourceVerdict.NOT_SAME,
                 f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 不是同一人",
             )
+        if can_use and library_empty:  # (fork) 库里这位演员一部影片都没有, 没有可对照的作品: 才凭资料采用
+            return (
+                SourceVerdict.USE,
+                "页面有作品表, 库里这位演员没有任何影片可对照; 它是这个人唯一的信息来源, 有资料或头像, 没有冲突: 采用",
+            )
         return SourceVerdict.REVIEW, "页面有作品表, 但库里窗口内的影片不足以比出结果, 请人核对"
-    if sole_info_source and not placeholder_entry:
-        return SourceVerdict.REVIEW, "没有作品表可对照, 但它是这个人唯一的信息来源"
+    if sole_info_source and placeholder and exclusive:
+        return SourceVerdict.NO_USE, "占位式条目 (只有名字, 没有资料、头像和作品), 不用也不进审核"
+    if can_use:
+        return SourceVerdict.USE, "没有作品表可对照, 但它是这个人唯一的信息来源, 有资料或头像, 不是占位: 采用"
+    if sole_info_source:
+        return SourceVerdict.REVIEW, "没有作品表可对照, 它是这个人唯一的信息来源, 请人核对"
     return SourceVerdict.NO_USE, "没有作品表可对照, 不用也不进审核"
 
 

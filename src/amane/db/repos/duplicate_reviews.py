@@ -1,5 +1,6 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from sqlmodel import col, func, select
 
@@ -25,6 +26,8 @@ class DuplicateReviewRow:
     media: MediaFile | None
     other: MediaFile | None
     """文件行已删除 (处理后移走, 或另一份被删) 时为 None, 显示用 ``review`` 里的路径快照."""
+    raw: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """条目里各站的原始快照: 内容比对取其中的网上片长."""
 
 
 class DuplicateReviewsRepoMixin(RepositoryMixinBase):
@@ -175,6 +178,7 @@ class DuplicateReviewsRepoMixin(RepositoryMixinBase):
                     number=meta.number,
                     title=meta.title,
                     content_type=meta.content_type,
+                    raw=meta.raw or {},
                     media=files.get(review.media_file_id) if review.media_file_id is not None else None,
                     other=files.get(review.other_media_file_id) if review.other_media_file_id is not None else None,
                 )

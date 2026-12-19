@@ -90,14 +90,14 @@ def _raw(*sites: str) -> dict[str, dict[str, object]]:
 
 
 async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> None:
-    actor_id = await _actor(repo, "甲", birthday="1980-01-01", raw=_raw("minnano", "javdb", "av_league"))
+    actor_id = await _actor(repo, "甲", birthday="1980-01-01", raw=_raw("minnano", "wikidata", "av_league"))
     await repo.replace_actor_field_reviews(
         actor_id,
         [
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "av_league"]},
+                {"1980-01-01": ["minnano"], "1990-05-05": ["wikidata", "av_league"]},
                 "1980-01-01",
                 "冲突",
             )
@@ -109,11 +109,11 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
     assert result.applied == {"auto": 1}
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
-    assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "av_league"]}  # 各方候选保留
+    assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["wikidata", "av_league"]}  # 各方候选保留
     actor = await repo.get_actor(actor_id)
     assert (
         actor is not None and actor.birthday == "1990-05-05" and actor.field_sources["birthday"] == "av_league"
-    )  # 默认资料来源顺序里 av_league 在 javdb 前
+    )  # 同在高可信档 (用户 12-19): 2 票对 1 票取多数; 同值的站里按资料来源顺序取第一个
     await assert_no_forbidden_tasks(repo)
 
 
@@ -135,13 +135,14 @@ async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Reposit
         ],
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
-    assert _nz(p.counts) == {"auto": 2}  # 库内值没有来源记录, 不算一票: 生日平票也按来源顺序取
+    assert _nz(p.counts) == {"auto": 2}  # 库内值没有来源记录, 不算一票
     await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
     rows = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
     assert (rows["hip"].status, rows["hip"].resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
+    # 生日按可信度分档 (用户 12-19): minnano 高可信、javdb 低可信, 高档的取值直接胜出 (不是平票)
     assert (rows["birthday"].status, rows["birthday"].resolution) == (
         ActorFieldReviewStatus.RESOLVED,
-        "auto_priority",
+        "auto_majority",
     )
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.hip == 92 and actor.birthday == "1981-01-01"
@@ -264,9 +265,9 @@ async def _birthday_row(
 
 
 async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kept(repo: Repository) -> None:
-    """库内值 (来源 av_league、多源核对采用过, 本次不在场) 与 javdb 一致: 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
+    """库内值 (来源 av_league、多源核对采用过, 本次不在场) 与 wikidata 一致 (同在高可信档): 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
     actor_id = await _birthday_row(
-        repo, "戊", "av_league", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]}, verified=True
+        repo, "戊", "av_league", {"1980-01-01": ["wikidata"], "1990-05-05": ["minnano"]}, verified=True
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"auto": 1}
@@ -413,3 +414,39 @@ async def test_auto_write_rolls_back_after_the_correction_row_was_written(
         assert (await session.exec(select(ActorCorrection))).all() == []
     logs, _ = await repo.list_rejudge_log(kind=RejudgeKind.ACTOR_FIELD.value)
     assert logs == []
+
+
+async def test_height_gap_under_10cm_from_the_old_threshold_is_cleared_by_rejudge(repo: Repository) -> None:
+    """用户 12-18 #7: 身高差 10cm 以上才进审核. 旧规则留下的 5cm 差待审行, 重审后按来源可信度取值并结案 (记依据、能撤销), 不再待审."""
+    actor_id = await _actor(repo, "辛", height=160, raw=_raw("minnano", "javdb"))
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [
+            ActorFieldReviewDraft(
+                "height", ActorFieldReviewKind.CONFLICT, {"160": ["minnano"], "165": ["javdb"]}, 160, "冲突"
+            )
+        ],
+    )
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"auto": 1}
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.RESOLVED
+    assert row.candidates == {"160": ["minnano"], "165": ["javdb"]}  # 各方候选保留, 依据可查
+
+
+async def test_height_gap_of_10cm_or_more_is_resolved_by_source_tier(repo: Repository) -> None:
+    actor_id = await _actor(repo, "壬", height=150, raw=_raw("minnano", "avbase"))
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [
+            ActorFieldReviewDraft(
+                "height", ActorFieldReviewKind.CONFLICT, {"150": ["minnano"], "165": ["avbase"]}, 150, "冲突"
+            )
+        ],
+    )
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"auto": 1}  # 差 15cm 但高低可信度不同 (minnano 高、avbase 低): 取高档, 结案
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.RESOLVED

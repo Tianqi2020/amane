@@ -26,7 +26,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
 def _hot(**nfo: Any) -> HotSettings:
-    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]), nfo=NfoConfig(**nfo))
+    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False), nfo=NfoConfig(**nfo))
     hot.scraping.content_routes[ContentType.CENSORED] = ["javbus"]
     return hot
 

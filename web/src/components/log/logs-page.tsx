@@ -2,7 +2,8 @@ import { Badge, Button, Group, Stack, Switch, Text, TextInput, Tooltip } from "@
 import { IconAlertCircle, IconInfoCircle, IconSearch, IconTrash } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
 import { filter, LiqeError, parse } from "liqe";
-import { useMemo, useRef, useState, type RefObject } from "react";
+import { useMemo, useRef, type RefObject } from "react";
+import { useLocalPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { TabToolbar } from "@/components/common/tab-toolbar";
@@ -147,7 +148,7 @@ export function LogsPage() {
   const levelFilter = useUIStore((s) => s.logLevelFilter);
   const setLevelFilter = useUIStore((s) => s.setLogLevelFilter);
 
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useLocalPref("log.query", ""); // (fork) 搜索词刷新后还在
   const virtuosoRef = useRef<VirtuosoHandle>(null);
 
   function toggleLevel(level: LogLevel) {
