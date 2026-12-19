@@ -38,6 +38,7 @@ from difflib import SequenceMatcher
 from enum import StrEnum
 from fractions import Fraction
 from typing import NamedTuple, cast
+from urllib.parse import urlsplit
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -980,9 +981,29 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
             )
 
 
+_FINGERPRINT_FIELDS = (
+    "name",
+    "current_name",
+    "birthday",
+    "birthplace",
+    "height",
+    "bust",
+    "waist",
+    "hip",
+    "cup",
+    "provider_ids",
+)
+
+
 def snapshot_fingerprint(meta: ActorMetadata) -> str:
-    """站点页面快照的指纹 (内容哈希, 不含取得时间与别名: 别名在入库前会按演员页原文剔过作品名, 两边口径不同): 人工确认「页面就是这个演员」时记下, 之后页面内容变了 (指纹对不上) 确认即失效, 回到待审."""
-    payload = meta.model_dump(mode="json", exclude={"fetched_at", "aliases"})
+    """站点页面快照里「身份相关」字段的指纹: 人工确认「页面就是这个演员」时记下, 之后这些字段变了 (指纹对不上) 确认即失效, 回到待审.
+
+    只取名字、现名、生日、出身地、三围身高、杯、站点人物编号与来源地址的路径; 作品列表、头像、简介、备注、别名、取得时间都不算
+    (页面多几部作品、换头像、改简介不是换了一个人; 别名入库前还会按演员页原文剔过作品名, 两边口径不同)."""
+    dumped = meta.model_dump(mode="json")
+    payload: dict[str, object] = {name: dumped.get(name) for name in _FINGERPRINT_FIELDS}
+    url = meta.source_url
+    payload["source_path"] = urlsplit(url).path.rstrip("/") if url else None
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 

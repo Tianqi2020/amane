@@ -3910,16 +3910,25 @@ def _drop_unbacked_simplified_names(state: ExecutionState, cands: Sequence[Rescu
     current().info("dropped javlibrary simplified actor names", number=state.number, names=sorted(gone))
 
 
+def _web_snapshots(state: ExecutionState) -> list[MediaMetadata]:
+    """共演保护判断取的网上来源快照: 旧 NFO (``local_nfo``) 的标签 / 标题 / 演员标记不是证据, 与待审重审同一口径."""
+    return [
+        data
+        for key, data in state.usable.items()
+        if data is not None and key.split(":", 1)[0] != str(SiteName.LOCAL_NFO)
+    ]
+
+
 def _costar_texts(state: ExecutionState) -> list[str]:
-    snapshots = [data for data in state.usable.values() if data is not None]
+    snapshots = _web_snapshots(state)
     return [*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)]
 
 
 def _costar_protected(state: ExecutionState, extra: ExtraCostar, *, film: bool = True) -> bool:
     """(fork) 共演候选是不是受保护: 与待审重审共用 ``actor_merge.costar_is_protected`` (取全部快照的演员标记、标签与标题).
 
-    ``film`` 为假时只看个人级信号 (名字标记 / 来源演员标记 / 演员库变性者标记), 不看「本片是变性题材」."""
-    snapshots = [data for data in state.usable.values() if data is not None]
+    ``film`` 为假时只看个人级信号 (名字标记 / 来源演员标记 / 演员库变性者标记), 不看「本片是变性题材」. 旧 NFO 的快照不算."""
+    snapshots = _web_snapshots(state)
     return costar_is_protected(
         {extra.actor.name, *extra.written.values()},
         state.actor_identity,
