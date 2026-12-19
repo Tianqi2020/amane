@@ -201,18 +201,18 @@ def test_parse_dated_weekly_reset() -> None:
 
     from amane.llm.claude_cli import is_usage_limited
 
-    text = "You've hit your weekly limit \u00b7 resets Dec 18, 11am (Atlantic/Bermuda)"
+    text = "You've hit your weekly limit \u00b7 resets Dec 18, 11am (America/New_York)"
     assert is_usage_limited(text)
     now = datetime(2026, 12, 16, 5, 0, tzinfo=ZoneInfo("America/Toronto"))
     at = parse_reset_time(text, now)
-    assert at == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("Atlantic/Bermuda"))
+    assert at == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("America/New_York"))
     # 刚过 (早不到半年): 仍是那个时刻, 调用方按最小冷却; 早了半年以上才是明年
-    late = datetime(2026, 12, 20, 5, 0, tzinfo=ZoneInfo("Atlantic/Bermuda"))
-    assert parse_reset_time(text, late) == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("Atlantic/Bermuda"))
-    far = datetime(2027, 8, 1, 5, 0, tzinfo=ZoneInfo("Atlantic/Bermuda"))
-    assert parse_reset_time(text, far) == datetime(2027, 12, 18, 11, 0, tzinfo=ZoneInfo("Atlantic/Bermuda"))
-    assert parse_reset_time("resets Dec 18 (Atlantic/Bermuda)", now) == datetime(
-        2026, 12, 18, 0, 0, tzinfo=ZoneInfo("Atlantic/Bermuda")
+    late = datetime(2026, 12, 20, 5, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert parse_reset_time(text, late) == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("America/New_York"))
+    far = datetime(2027, 8, 1, 5, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert parse_reset_time(text, far) == datetime(2027, 12, 18, 11, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert parse_reset_time("resets Dec 18 (America/New_York)", now) == datetime(
+        2026, 12, 18, 0, 0, tzinfo=ZoneInfo("America/New_York")
     )
     assert parse_reset_time("resets Dec 18, 11:30pm", now) is not None
 
@@ -223,13 +223,13 @@ async def test_429_status_enters_cooldown_until_dated_reset(fake_run: Any, tmp_p
     from zoneinfo import ZoneInfo
 
     # 重置日取 3 天后: 写死日期的话, 过了那一刻这条测试就会失败.
-    reset_day = datetime.now(ZoneInfo("Atlantic/Bermuda")) + timedelta(days=3)
+    reset_day = datetime.now(ZoneInfo("America/New_York")) + timedelta(days=3)
     body = json.dumps(
         {
             "type": "result",
             "is_error": True,
             "api_error_status": 429,
-            "result": f"You've hit your weekly limit \u00b7 resets {reset_day:%b} {reset_day.day}, 11am (Atlantic/Bermuda)",
+            "result": f"You've hit your weekly limit \u00b7 resets {reset_day:%b} {reset_day.day}, 11am (America/New_York)",
         }
     ).encode()
     fake_run(_done(body, 1))
