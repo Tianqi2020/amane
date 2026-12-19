@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..utils.language import is_romanized
@@ -126,17 +126,25 @@ def build_series_gate(
     tags: Iterable[str],
     census: SeriesCensus | None = None,
     number: str = "",
+    untrusted: Collection[str] = (),
 ) -> SeriesGate:
-    """``candidates``: 链上各来源 (来源键, 系列名), 按链顺序. 官方来源给的 (过形状关) 一律可取; 官方都没给时, 别的来源给的都可取 (各执一词时由字段链顺序定)."""
+    """``candidates``: 链上各来源 (来源键, 系列名), 按链顺序. 官方来源给的 (过形状关) 一律可取; 官方都没给时, 别的来源给的都可取 (各执一词时由字段链顺序定).
+
+    ``untrusted``: 身份还没定下的来源键 (存疑的站, 或第一段没能定下主群): 即使是官方站也不享受「只认官方」的优先, 与别的来源一样按链顺序 / 多数取."""
     gate = SeriesGate()
     title_list, tag_list = list(titles), list(tags)
+    distrust = set(untrusted)
+
+    def is_official(key: str) -> bool:
+        return key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and key not in distrust
+
     shaped: list[tuple[str, str]] = []
     for key, value in candidates:
         why = not_a_series_reason(
             value,
             titles=title_list,
             tags=tag_list,
-            official=key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES,
+            official=is_official(key),
             census=census,
             number=number,
         )
@@ -144,7 +152,7 @@ def build_series_gate(
             gate.rejected[key] = why
         else:
             shaped.append((key, value))
-    official = [(k, v) for k, v in shaped if k.split(":", 1)[0] in OFFICIAL_ACTOR_SITES]
+    official = [(k, v) for k, v in shaped if is_official(k)]
     if official:
         gate.allowed = {k for k, _ in official}
         gate.rejected.update({k: "官方来源有系列名, 只认官方的" for k, _ in shaped if k not in gate.allowed})

@@ -1868,12 +1868,20 @@ def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fe
     return matched + rest
 
 
+def _identity_unsettled_sites(state: ExecutionState) -> set[str]:
+    """身份没定下的站 (名): 第一段没能定下主群时所有站, 否则只有存疑的站. 它们的官方优先权暂不算 (系列闸)."""
+    if state.identity_frozen:
+        return {node_site for key in state.fetched if (node_site := key.split(":", 1)[0])}
+    return set(state.disputed)
+
+
 def _series_gate_for(
     chain: Sequence[FetchNode],
     fetched: Mapping[SourceKey, MediaMetadata | None],
     *,
     number: str = "",
     census: SeriesCensus | None = None,
+    untrusted_sites: Collection[str] = (),
 ) -> SeriesGate:
     """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
     values = {
@@ -1888,7 +1896,10 @@ def _series_gate_for(
     titles = [data.title for data in web if data.title]
     tags = [tag for data in web for tag in data.tags]
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
-    gate = build_series_gate(series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number)
+    distrust = [k for k in keys if k.split(":", 1)[0] in untrusted_sites]
+    gate = build_series_gate(
+        series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number, untrusted=distrust
+    )
     if gate.note:
         current().info(
             "series decided among unofficial sources",
@@ -1930,7 +1941,13 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         else:
             chain = _stale_last(chain, state)
         series_gate = (
-            _series_gate_for(chain, fetched, number=state.number, census=state.series_census)
+            _series_gate_for(
+                chain,
+                fetched,
+                number=state.number,
+                census=state.series_census,
+                untrusted_sites=_identity_unsettled_sites(state),
+            )
             if field == MetadataField.SERIES
             else None
         )
