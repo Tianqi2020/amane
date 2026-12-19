@@ -90,6 +90,14 @@ class RecomputeResultDetail(RecomputeResultItem):
         default_factory=list,
         description="旧证人标记已作废的站键: 以前用旧 NFO 当证人判出来的排除 / 搁置 (basis=file_witness), 离线重判时不再算数, 也不再挡住重判结果",
     )
+    source_changes: dict[str, dict[str, str | None]] = Field(
+        default_factory=dict,
+        description="值没变、来源变了的字段 (库里记着旧 NFO, 重算后取自网上来源) -> {stored, candidate} 来源名; 采用后改记来源",
+    )
+    legacy_reviews: list[str] = Field(
+        default_factory=list,
+        description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
+    )
     would_record_costars: list[dict[str, Any]] = Field(
         default_factory=list,
         description="采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库",

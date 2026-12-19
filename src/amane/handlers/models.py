@@ -906,6 +906,14 @@ class RecomputeResult(BaseModel):
     """只有旧 NFO 快照、没有任何网上来源、在线刮削也找不到的片数 (单列, 不计入 ``failed``)."""
     by_field: dict[str, int] = Field(default_factory=dict, description="差异按字段计数")
     blocked_side_effects: dict[str, int] = Field(default_factory=dict, description="沙盒里跳过的写操作及涉及的片数")
+    needs_model_fields: dict[str, int] = Field(
+        default_factory=dict,
+        description="因为要模型 (离线又没开模型) 而没法重算的字段 -> 涉及的片数 (简介 plot 等), 不计入差异",
+    )
+    legacy_reviews: int = 0
+    """库里还留着旧 NFO 判定行、采用后会结案的片数 (这些片算 ``differs``)."""
+    source_changed: int = 0
+    """值没变但来源从旧 NFO 改成网上来源的片数 (这些片算 ``differs``)."""
     last_id: int | None = None
     complete: bool = False
     """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""

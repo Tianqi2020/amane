@@ -1379,9 +1379,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep={*held_by_lock, *still_locked},
                 preserve=preserved_by_scope | out_of_scope_reviews,
             )
-        elif snapshot_import is not None and snapshot_import.outcome is not None:
-            # 没读旧 NFO 文件、用库里的快照兜底: 同样把旧判定行按新规则结案; 用户锁着的字段 (有用户证据) 保留原行, 旧版本留下的锁 (没有用户证据)
-            # 只保留原行、不改 (判定行与锁是两回事, 没有「字段被手改」).
+        elif not ambiguous:
+            # 没读旧 NFO 文件 (用库里的快照兜底、兜底出错退回普通刮削、或库里根本没有快照): 同样把旧判定行按新规则结案 (旧 NFO 不参与判断, 这些行
+            # 不会再有人处理); 用户锁着的字段 (有用户证据) 保留原行, 旧版本留下的锁 (没有用户证据) 只保留原行、不改 (判定行与锁是两回事, 没有「字段被手改」).
+            # 兜底出错 (``outcome`` 为空) 时只是没补上旧 NFO 才有的值, 结案照做并记一条日志说明原因.
+            if snapshot_import is not None and snapshot_import.outcome is None:
+                current().info("legacy nfo snapshot fallback unavailable, closing old field reviews anyway")
             locked_here = {field for field in map(_lock_field, meta.locked_fields) if field is not None}
             old_rows = [row.review for row in (await self._repo.list_nfo_reviews(metadata_id=meta.id, limit=1000))[0]]
             mine = {field for field in map(_lock_field, user_locked(meta, old_rows)) if field is not None}

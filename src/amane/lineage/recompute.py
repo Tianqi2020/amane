@@ -57,6 +57,9 @@ Status = Literal["same", "differs", "needs_model", "failed", "no_online_source"]
 STATUSES: tuple[Status, ...] = ("same", "differs", "needs_model", "failed", "no_online_source")
 """``no_online_source``: 来源库里只有旧 NFO 快照 (``local_nfo``), 没有任何网上来源, 在线刮削也找不到 (「未找到元数据」); 不是程序出错, 不计 ``failed``."""
 
+LEGACY_SOURCE = "local_nfo"
+"""字段来源记旧 NFO 的写法 (``Metadata.field_sources`` 里的值)."""
+
 NAME_FIELDS = ("studio", "publisher", "series")
 NAME_LIST_FIELDS = ("actors", "tags", "directors")
 PLAIN_FIELDS = ("title", "release", "release_physical", "release_digital", "runtime", "plot")
@@ -217,6 +220,10 @@ class Comparison:
     """``changed`` 里只有写法不同 (``match_key`` 相同) 的字段, 界面单独标出."""
     detail: dict[str, dict[str, Any]] = field(default_factory=dict)
     """``changed`` 与 ``locked`` 字段的 ``{stored, candidate}``."""
+    source_changes: dict[str, dict[str, str | None]] = field(default_factory=dict)
+    """值没变、来源变了的字段 (库里记着取自旧 NFO, 重算后取自网上来源): 字段 -> ``{stored, candidate}`` 来源名. 采用后写库刮削把来源改记成网上来源, 所以也算 ``differs``."""
+    legacy_reviews: list[str] = field(default_factory=list)
+    """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
 
 
 def compare(
@@ -227,8 +234,10 @@ def compare(
     labels: Sequence[str] = (),
     raw: Mapping[str, Any] | None = None,
     facet_preview: Mapping[str, Any] | None = None,
+    legacy_review_fields: Sequence[str] = (),
 ) -> Comparison:
-    """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异) > ``needs_model`` (只剩要模型才能算的) > ``same``."""
+    """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 改成网上来源、或有按新规则要结案的旧 NFO 判定行, 也算) >
+    ``needs_model`` (只剩要模型才能算的) > ``same``."""
     have = stored_values(stored)
     want = candidate_values(outcome, stored, rating_cfg, raw)
     if facet_preview:
@@ -254,7 +263,16 @@ def compare(
         result.changed.append(name)
         if spelling:
             result.spelling_only.append(name)
-    if result.changed:
+    stored_sources = dict(getattr(stored, "field_sources", None) or {})
+    new_sources = dict(getattr(outcome, "field_sources", None) or {})
+    for name, was in stored_sources.items():
+        now = new_sources.get(name)
+        if was == LEGACY_SOURCE and now != was and name not in result.changed and name not in blocked:
+            if lock_name(name) in locked_now:
+                continue
+            result.source_changes[name] = {"stored": was, "candidate": now}
+    result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
+    if result.changed or result.source_changes or result.legacy_reviews:
         result.status = "differs"
     elif labels:
         result.status = "needs_model"
@@ -307,8 +325,9 @@ def pack_detail(
     would_record_costars: Sequence[Mapping[str, Any]] = (),
     rejudge_conflict: Sequence[str] = (),
     voided_witness_marks: Sequence[str] = (),
+    extra: Mapping[str, Any] | None = None,
 ) -> bytes:
-    body: dict[str, Any] = {"fields": detail}
+    body: dict[str, Any] = {"fields": detail, **(extra or {})}
     if sites:
         body["sites"] = sites
     if would_record_costars:
@@ -379,9 +398,12 @@ async def save_results(store: LineageStore, rows: Sequence[Mapping[str, Any]]) -
 
 def candidate_digest(cmp: Comparison) -> str:
     """可采用的候选摘要: 可改字段 (``changed``) 的候选值哈希. 采用时核对它还等于审过的那份, 不等 (之后又重算过) 就拒绝."""
-    text = json.dumps(
-        {n: cmp.detail[n]["candidate"] for n in sorted(cmp.changed)}, ensure_ascii=False, default=str, sort_keys=True
-    )
+    body: dict[str, Any] = {n: cmp.detail[n]["candidate"] for n in sorted(cmp.changed)}
+    if cmp.source_changes:
+        body["_sources"] = cmp.source_changes
+    if cmp.legacy_reviews:
+        body["_legacy_reviews"] = cmp.legacy_reviews
+    text = json.dumps(body, ensure_ascii=False, default=str, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -405,6 +427,11 @@ def result_row(
 ) -> dict[str, Any]:
     cmp = comparison
     fields = cmp.detail if cmp is not None and cmp.status == "differs" else {}
+    extra = (
+        {"source_changes": cmp.source_changes, "legacy_reviews": cmp.legacy_reviews}
+        if cmp is not None and cmp.status == "differs" and (cmp.source_changes or cmp.legacy_reviews)
+        else {}
+    )
     return {
         "run_id": run_id,
         "metadata_id": metadata_id,
@@ -420,8 +447,8 @@ def result_row(
         "changed_sites": _j(list(changed_sites)),
         "spelling_only": _j(cmp.spelling_only) if cmp else "[]",
         "digest": candidate_digest(cmp) if cmp is not None and cmp.status == "differs" else None,
-        "detail": pack_detail(fields, sites, would_record_costars, rejudge_conflict, voided_witness_marks)
-        if fields or sites or would_record_costars or rejudge_conflict or voided_witness_marks
+        "detail": pack_detail(fields, sites, would_record_costars, rejudge_conflict, voided_witness_marks, extra)
+        if fields or sites or would_record_costars or rejudge_conflict or voided_witness_marks or extra
         else None,
         "error": error,
     }
@@ -447,6 +474,8 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["would_record_costars"] = unpacked.get("would_record_costars", [])
         out["rejudge_conflict"] = unpacked.get("rejudge_conflict", [])
         out["voided_witness_marks"] = unpacked.get("voided_witness_marks", [])
+        out["source_changes"] = unpacked.get("source_changes", {})
+        out["legacy_reviews"] = unpacked.get("legacy_reviews", [])
     return out
 
 
