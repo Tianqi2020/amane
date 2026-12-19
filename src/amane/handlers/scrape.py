@@ -29,11 +29,8 @@ from ..aggregate import (
     title_noise_patterns,
 )
 from ..aggregate.actor_merge import (
-    NON_INDEPENDENT_SITES,
-    OFFICIAL_ACTOR_SITES,
     ActorEntity,
     name_keys,
-    site_group,
 )
 from ..aggregate.actor_site_ids import actor_site_id_entries
 from ..aggregate.engine import (
