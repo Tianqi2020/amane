@@ -155,7 +155,7 @@ class TestEngine:
         )
         assert archived.fetch_calls == []
         assert result.metadata.runtime == dmm_runtime
-        assert RescueTrigger.RUNTIME_UNMATCHED not in {r.get("triggers") for r in result.rescue_report}
+        assert RescueTrigger.RUNTIME_UNMATCHED not in {t for r in result.rescue_report for t in r.get("triggers") or []}
 
     @pytest.mark.asyncio
     async def test_archive_with_other_number_is_not_adopted(self) -> None:

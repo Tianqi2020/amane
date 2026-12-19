@@ -98,10 +98,6 @@ class RecomputeResultDetail(RecomputeResultItem):
         default_factory=list,
         description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
     )
-    would_record_costars: list[dict[str, Any]] = Field(
-        default_factory=list,
-        description="采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库",
-    )
 
 
 class RecomputeAdoptRequest(BaseModel):

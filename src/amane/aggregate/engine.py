@@ -3328,14 +3328,24 @@ async def _collect_rescue(
     if runtime_probe:
         reasons.append(RescueTrigger.RUNTIME_UNMATCHED)
     # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
-    costar_gap = approved_missing = False
+    costar_gap = approved_missing = cache_only = cached_full_cast = False
     try:
-        costar_gap = state.costar_supplement and has_non_male_actor(state.result) and _costar_gap(graph, state)
+        cached_full_cast = any(
+            name in COMPLETE_CAST_SITES and _find_snapshot(snapshots, name, None) is not None for name in names
+        )
+        costar_gap = (
+            state.costar_supplement
+            and has_non_male_actor(state.result)
+            and _costar_gap(graph, state, cached_full_cast=cached_full_cast)
+        )
         approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(graph, state))
     except Exception:
         # 共演核实出错只影响共演: 当作没有缺口, 第三段按别的触发原因照常进行.
         current().exception("costar gap check failed", number=query.number)
         costar_gap = approved_missing = False
+    if costar_gap and cached_full_cast and state.costar_narrow:
+        # 官方名单已齐全、只因站点已有缓存快照才进第三段: 只用有缓存的站, 没缓存的不联网
+        cache_only = official_cast_settled(_front_sources(graph, state), state.result.actors, state.actor_identity)
     if costar_gap or approved_missing:
         reasons.append(RescueTrigger.COSTAR_GAP)
         state.costar_triggered = True
@@ -3397,7 +3407,15 @@ async def _collect_rescue(
                 node.site, node.cache_key, RescueStatus.SKIPPED, "costar_archive"
             )
             continue
-        if only_costar and state.costar_narrow and node.site not in COMPLETE_CAST_SITES and node.site not in on_demand:
+        if (
+            only_costar
+            and state.costar_narrow
+            and node.site not in on_demand
+            and (
+                node.site not in COMPLETE_CAST_SITES
+                or (cache_only and _find_snapshot(snapshots, node.site, None) is None)
+            )
+        ):
             # (fork) 只因共演缺口触发时, 给不出完整演员表的站不请求 (``costar_gate``)
             state.fetched[node.cache_key] = None
             state.rescue_reports[node.cache_key] = RescueSiteReport(
@@ -3924,12 +3942,13 @@ def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[Sourc
     ]
 
 
-def _costar_gap(graph: FetchGraph, state: ExecutionState) -> bool:
+def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: bool = False) -> bool:
     """名单可能漏人, 值得请第三段核实: 前两段有来源列了不在最终名单里的非男共演 (``find_extra_costars``),
     或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人)."""
     front = _front_sources(graph, state)
     if state.costar_narrow and official_cast_settled(front, state.result.actors, state.actor_identity):  # (fork)
-        return False
+        # 第三段有齐全演员表的站已有缓存快照时不受收窄限制 (缓存优先, 不联网; 见 ``costar_gate``)
+        return cached_full_cast
     groups = {site_group(key) for key, _ in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
     if len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
         return True
