@@ -2900,12 +2900,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """
         failed: list[str] = []
         fields = hot.llm.translate_fields
-        # 标题取自旧 NFO 时是用户自己的写法: 不翻译, 落库值才与审核记录里的 NFO 值一致 (解锁与重导入按它比对).
-        if (
-            MetadataField.TITLE in fields
-            and metadata.title
-            and metadata.field_sources.get(MetadataField.TITLE) != NFO_SOURCE
-        ):
+        # (fork) 标题来源是旧 NFO (网上完全没有标题时的兜底值) 也照常按普通标题翻译: 旧 NFO 不是可靠来源, 「用户自己的写法不翻译」的前提
+        # (导入记录与落库值逐字比对) 已不存在 (比对只在网上完全没有这个字段时兜底).
+        if MetadataField.TITLE in fields and metadata.title:
             translated = await self._translate_field(
                 translator, metadata.title, field_language, MetadataField.TITLE, use_cache
             )
