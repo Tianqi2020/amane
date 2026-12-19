@@ -177,12 +177,24 @@ def test_site_without_a_date_that_sides_with_the_excluded_wrong_group_is_exclude
     results = _wrong_group_case(True)
     outcomes = set()
     for order in _all_orders(results):
-        j = judge_sites(build_views([(s, results[s]) for s in order]), witness=FileWitness())
+        j = judge_sites(
+            build_views([(s, results[s]) for s in order]), witness=FileWitness(file_duration=file_duration(130))
+        )
         assert set(j.excluded) == {"avbase", "javbus"}, order
         assert j.excluded["javbus"].basis == "wrong_group" and not j.excluded["javbus"].needs_review
         assert set(j.main) == {"dmm", "javlibrary"}
         outcomes.add(_outcome(j))
     assert len(outcomes) == 1
+
+
+def test_wrong_group_sites_without_file_duration_are_only_disputed_under_a_single_anchor() -> None:
+    """单锚 (只有 dmm 一组权威站)、没有文件时长: 扎堆的两个站 (avbase 与 javbus 同一片) 不排除, 都转存疑 (锚可能自己认错了)."""
+    results = _wrong_group_case(True)
+    for order in _all_orders(results):
+        j = judge_sites(build_views([(s, results[s]) for s in order]), witness=FileWitness())
+        assert j.excluded == {}, order
+        assert {"avbase", "javbus"} <= set(j.disputed), order
+        assert not j.settled
 
 
 def test_site_without_a_date_is_kept_when_no_wrong_group_was_excluded() -> None:

@@ -950,6 +950,20 @@ def _judge_plain(
         capped = _capped_disputes(
             [v for v in views if v.site not in excluded and v.site not in AUTHORITATIVE_SITES], main_views
         )
+        excluded.update(
+            _wrong_group_exclusions(
+                (
+                    v
+                    for v in views
+                    if v.site not in main_sites
+                    and v.site not in excluded
+                    and v.site not in disputed
+                    and v.site not in capped
+                ),
+                main_views,
+                [by_site[s] for s in excluded],
+            )
+        )
         deferred: dict[str, SiteExclusion] = {}
         if single_anchor:
             # 只有一组权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
@@ -962,13 +976,6 @@ def _judge_plain(
                     continue  # (fork) 片长都落在容差里分不出谁对时, 锚的片长明显更接近文件: 扎堆的站是另一部片, 照排 (BUG-023: 2008 年旧片 115~120 分对 130 分文件)
                 deferred[site] = dataclasses.replace(excluded.pop(site))
                 disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
-        excluded.update(
-            _wrong_group_exclusions(
-                (v for v in views if v.site not in main_sites and v.site not in excluded and v.site not in disputed),
-                main_views,
-                [by_site[s] for s in excluded],
-            )
-        )
         return Judgement(
             main=tuple(m.site for m in main_views),
             excluded=excluded,
