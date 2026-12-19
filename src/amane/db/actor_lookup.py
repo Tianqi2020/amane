@@ -124,9 +124,11 @@ def _same_by_site_ids(a: Actor, b: Actor) -> bool:
 
 
 def _conflicting_site_ids(a: Actor, b: Actor) -> bool:
-    """两个实体在同一个人物页 id 的键 (``_ID_LINK_KEYS``) 上 id 不同: 资料站把它们当作两个人, 名字 / 别名撞上也不能连成一人."""
+    """两个实体在人物页 id 的键 (``_ID_LINK_KEYS``) 上有不同的、且没有任何一个键一致: 资料站把它们当作两个人, 名字 / 别名撞上也不能连成一人.
+    有键不同但另有键一致的 (重复建档的同一人, 只有个别站的页面不同), 不算冲突."""
     ids_a, ids_b = normalize_provider_ids(a.provider_ids or {}), normalize_provider_ids(b.provider_ids or {})
-    return any(ids_a[k] != ids_b[k] for k in _ID_LINK_KEYS if k in ids_a and k in ids_b)
+    shared = [k for k in _ID_LINK_KEYS if k in ids_a and k in ids_b]
+    return any(ids_a[k] != ids_b[k] for k in shared) and not any(ids_a[k] == ids_b[k] for k in shared)
 
 
 def holders_are_one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:

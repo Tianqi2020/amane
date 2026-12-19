@@ -161,3 +161,38 @@ def test_known_entity_is_still_a_rename_when_the_lost_person_has_two_groups() ->
         identity,
     )
     assert _names(merged.actors) == ["甲子", "旧名乙"]
+
+
+_REPLACE_IDENTITY = {"舞川セナ": ActorEntity(ids=frozenset({7})), "川瀬麻衣": ActorEntity(ids=frozenset({7}))}
+
+
+def test_name_listed_by_an_official_source_is_not_replaced() -> None:
+    # 被换的人官方名单列了: 官方名单对账会把他补回来, 不换 (免得两人都在又多一条待审)
+    merged = merge_actor_lists(
+        [
+            (PRESTIGE, _list("甲子", "月島杏奈")),
+            (LIB, _list("甲子", "舞川セナ")),
+            (AVBASE, _list("甲子", "川瀬麻衣")),
+        ],
+        _REPLACE_IDENTITY,
+    )
+    assert merged.replaced == [] and "月島杏奈" in _names(merged.actors)
+
+
+def test_placeholder_entity_of_the_lost_name_still_counts_as_unknown() -> None:
+    # 被换的名字写进库后有占位实体 (没资料、只出演本片): 当作查不到, 仍换
+    identity = {**_REPLACE_IDENTITY, "月島杏奈": ActorEntity(ids=frozenset({9}), placeholder=True)}
+    merged = merge_actor_lists(
+        [(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ")), (AVBASE, _list("甲子", "川瀬麻衣"))],
+        identity,
+    )
+    assert [r.name for r in merged.replaced] == ["月島杏奈"]
+
+
+def test_placeholder_candidate_is_not_a_known_entity() -> None:
+    identity = {k: ActorEntity(ids=frozenset({7}), placeholder=True) for k in _REPLACE_IDENTITY}
+    merged = merge_actor_lists(
+        [(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ")), (AVBASE, _list("甲子", "川瀬麻衣"))],
+        identity,
+    )
+    assert merged.replaced == []
