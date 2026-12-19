@@ -167,6 +167,38 @@ class TestJudge:
         assert {Dimension.DATE, Dimension.RUNTIME, Dimension.ACTORS} <= set(verdict.conflict)
         assert set(verdict.conflicts_with) == {DB, BUS}
 
+    def _other_film(self, **kw: object) -> MediaMetadata:
+        base: dict[str, object] = {"release": "2021-03-01", "runtime": 90, "actors": ["別人"]}
+        base.update(kw)
+        return _film(**base)
+
+    def test_reference_that_conflicts_with_the_other_references_is_not_a_conflict(self) -> None:
+        # 一个参照 (再贩页) 与别的参照互相冲突、只有它与兜底结果冲突: 它是离群的, 不算冲突 (多数口径).
+        refs = build_views([(DB, self._other_film()), (BUS, _film()), (DMM, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert verdict.accepted and verdict.reason is None
+        assert verdict.conflict == ()
+        assert verdict.discounted == (DB,)
+
+    def test_conflicting_reference_without_majority_against_it_still_conflicts(self) -> None:
+        # 一票对一票: 没有多数, 冲突照算.
+        refs = build_views([(DB, self._other_film()), (BUS, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+        assert verdict.discounted == ()
+
+    def test_conflicting_references_of_one_group_do_not_outvote(self) -> None:
+        # 与兜底结果一致的参照只有一个站点组 (dmm 与 r18dev 同源) 算不上多数.
+        refs = build_views([(DB, self._other_film()), (DMM, _film()), ("r18dev", _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+
+    def test_reference_conflicting_only_with_the_candidate_keeps_the_conflict(self) -> None:
+        # 与兜底结果冲突的参照, 与一致的那几个参照并不冲突: 是兜底结果自己不对, 不能免.
+        refs = build_views([(DB, _film()), (BUS, _film()), (DMM, _film())])
+        verdict = judge_rescue(WB, _archived(release="2013-02-01", runtime=90, actors=["別人"]), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+
     def test_single_conflicting_dimension_is_rejected_too(self) -> None:
         verdict = judge_rescue(WB, _archived(runtime=60), self._refs())
         assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT

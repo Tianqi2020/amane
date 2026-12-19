@@ -3579,6 +3579,13 @@ async def _collect_rescue(
                     supported_by=list(verdict.supported_by),
                     conflicts_with=list(verdict.conflicts_with),
                 )
+            if verdict.discounted:
+                current().info(
+                    "rescue conflict ignored: the conflicting references disagree with most other references",
+                    site=node.site,
+                    number=query.number,
+                    discounted=list(verdict.discounted),
+                )
             if not verdict.accepted:
                 exclusion = verdict.to_exclusion()
                 exclusion.cache_keys.append(key)
