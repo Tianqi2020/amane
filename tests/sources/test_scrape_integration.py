@@ -236,28 +236,6 @@ async def test_m2_local_nfo_fallback_keeps_the_failed_sites_attempts(
 
 
 @pytest.mark.asyncio
-async def test_m2_narrowed_reaggregation_adds_its_observations(
-    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore], monkeypatch
-) -> None:
-    sources, _ = stores
-    handler, factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
-    factory.crawlers[DMM] = _TitleShifter(DMM, with_extras(yonaka(), DMM))
-    seen: list[Any] = []
-
-    async def fake_import(self: Any, number: Any, path: Any, result: Any, secs: Any, *, narrow: Any, **kw: Any) -> str:
-        seen.append(await narrow({DMM}, {}))  # 窄化重聚合: 重新请求 dmm, 得到不同标题的快照
-        return "试验: 不导入"
-
-    monkeypatch.setattr(ScrapeHandler, "_import_legacy_nfo", fake_import)
-    await handler.handle(
-        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, legacy_nfo=True)
-    )
-    assert seen and factory.crawlers[DMM].calls == 2
-    rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
-    assert len(rows) == 2 and sum(r["superseded_by"] is None for r in rows) == 1  # 窄化那份也进了来源库
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [RuntimeError("legacy import exploded"), asyncio.CancelledError()])
 async def test_first_layer_is_still_written_when_legacy_import_fails_or_is_cancelled(
     failure: BaseException,
@@ -266,13 +244,11 @@ async def test_first_layer_is_still_written_when_legacy_import_fails_or_is_cance
     stores: tuple[SourcesStore, LineageStore],
     monkeypatch,
 ) -> None:
-    """第 2 轮建议 1: 主聚合之后、第一层写入之前 (旧 NFO 导入 / 试判) 出异常或被取消, 已收集的观测 (含窄化那份) 照写."""
+    """第 2 轮建议 1: 主聚合之后、第一层写入之前 (旧 NFO 导入) 出异常或被取消, 已收集的观测照写."""
     sources, _ = stores
-    handler, factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
-    factory.crawlers[DMM] = _TitleShifter(DMM, with_extras(yonaka(), DMM))
+    handler, _factory, media = await _handler(repo, resource_store, {DMM: with_extras(yonaka(), DMM)})
 
-    async def explode(self: Any, number: Any, path: Any, result: Any, secs: Any, *, narrow: Any, **kw: Any) -> str:
-        await narrow({DMM}, {})
+    async def explode(self: Any, number: Any, path: Any, result: Any, secs: Any, **kw: Any) -> str:
         raise failure
 
     monkeypatch.setattr(ScrapeHandler, "_import_legacy_nfo", explode)
@@ -281,7 +257,7 @@ async def test_first_layer_is_still_written_when_legacy_import_fails_or_is_cance
             ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, legacy_nfo=True)
         )
     rows = await ao.history_rows(await sources.connection(), "snapshots", {"site_key": DMM})
-    assert len(rows) == 2  # 主聚合一份、窄化一份, 都写进来了
+    assert len(rows) == 1  # (A1) 窄化已删: 只有主聚合那一份, 照写
 
 
 @pytest.mark.asyncio

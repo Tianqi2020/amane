@@ -143,7 +143,6 @@ from .identity import (
     released_status,
     unverified_authorities,
     witness_excludes_new_sites,
-    witness_may_act_on,
     witness_relation,
 )
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
@@ -819,10 +818,8 @@ class ExecutionState:
 
     @property
     def witness_decided(self) -> bool:
-        """用户文件的证据已经对第一段做过处置 (胜出或 held): 第二段新站按它处置, 第二段权威站不撤销已定的排除."""
-        return self.witness_report is not None and (
-            self.witness_report.decision in OVERRIDE_DECISIONS or self.witness_report.decision is WitnessDecision.HELD
-        )
+        """用户文件的证据已经对第一段做过处置 (胜出): 第二段新站按它处置, 第二段权威站不撤销已定的排除."""
+        return self.witness_report is not None and self.witness_report.decision in OVERRIDE_DECISIONS
 
     def __post_init__(self):
         if not self.result.number:
@@ -1141,11 +1138,12 @@ def _prefix_routed(crawler: object) -> bool:
 async def _load_identity_names(
     load: LoadActorIdentity | None, state: ExecutionState, phase_nodes: Sequence[FetchNode]
 ) -> None:
-    """(fork, A1) 站级身份核对前把这一段各站与旧 NFO 的演员名交给演员库查实体, 演员比对才能认出旧艺名 / 现艺名是同一人.
+    """(fork, A1) 站级身份核对前把这一段各站与用户手改锁定的演员名交给演员库查实体, 演员比对才能认出旧艺名 / 现艺名是同一人.
     只有 2 个以上来源有演员时才查 (同 ``_load_actor_identity``); 已查过的名字不重复查."""
     lists = [data.actors for node in phase_nodes if (data := state.fetched.get(node.cache_key)) and data.actors]
-    if state.witness is not None and state.witness.nfo is not None and state.witness.nfo.actors:
-        lists.append(state.witness.nfo.actors)
+    if state.witness is not None and state.witness.view is not None and state.witness.view.actors:
+        # 用户手改锁定的演员 (比对键即归一后的名字), 不是旧 NFO.
+        lists.append([FilmActor(name=key) for key in sorted(state.witness.view.actors)])
     if len(lists) < MIN_SOURCES_FOR_ACTOR_LOOKUP:
         return
     await _load_names_identity(load, state, lists)
@@ -1191,21 +1189,12 @@ def _check_identity_scoped(
         for view in views:
             if witness_relation(state.witness, view, decision) is not Relation.DIFFERENT:
                 rest.append(view)
-            elif witness_may_act_on(
-                view, state.witness_report, state.witness, [v for v in all_views if v.site in state.main_sites]
-            ):
-                (held if decision is WitnessDecision.HELD else forced)[view.site] = exclude_by_witness(
-                    view, state.witness, state.main_sites, decision
-                )
             else:
-                # (fork, A1) 只有旧 NFO 时不处置权威站: 记存疑, 照站与站之间的口径核对.
-                witness_disputed[view.site] = exclude_by_witness(view, state.witness, state.main_sites, decision)
-                witness_disputed[view.site].needs_review = True
-                rest.append(view)
+                forced[view.site] = exclude_by_witness(view, state.witness, state.main_sites, decision)
         views = rest
     elif state.witness is not None and state.main_sites:
         # 第一段没有对立站 (证据没出过手): 第二段新站里用户本人的判断 / 文件时长足以排除的, 照排.
-        forced = witness_excludes_new_sites(views, state.witness, state.main_sites)
+        forced.update(witness_excludes_new_sites(views, state.witness, state.main_sites))
         views = [v for v in views if v.site not in forced]
     found: dict[str, SiteExclusion] = {}
     disputed: dict[str, SiteExclusion] = {}
@@ -1304,6 +1293,16 @@ def _judge_phase(
         state.first_site = first
         state.deferred = dict(judgement.deferred)
         state.witness_report = judgement.witness
+        if judgement.witness is not None and judgement.witness.decision is not WitnessDecision.NONE:
+            # (fork, A1) 旧 NFO 不进证据: 只有用户手改的字段 / 文件片长会排除站.
+            current().info(
+                "identity file evidence applied",
+                number=state.number,
+                decision=str(judgement.witness.decision),
+                supporting=judgement.witness.supporting,
+                opposing=judgement.witness.opposing,
+                legacy_nfo_used=False,
+            )
         state.phase1_done = True
         state.duration.update(judgement.duration)
         state.demoted.update(exclusions_by_key(judgement.demoted, [(n.site, n.cache_key) for n in phase_nodes]))
@@ -3815,7 +3814,7 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
         for view in build_views((c.node.site, c.data) for c in state.rescue_candidates)
     ]
     # 用户文件的证据胜出时它也是参照 (对立站已被排除, 兜底结果不能又是对立那部).
-    # 参照取该判定所依据的视图: USER 档只用手改的字段 (``user_view``), 不把旧 NFO 里用户没碰过的字段也当参照.
+    # 参照取该判定所依据的视图: USER 档只用用户手改的字段.
     basis = (
         decision_basis(state.witness, state.witness_report.decision)
         if state.witness is not None

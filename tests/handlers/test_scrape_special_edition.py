@@ -76,7 +76,6 @@ async def _scrape(
     ("file_name", "nfo_title", "r18dev_extra"),
     [
         pytest.param("SDDE-733-V.mp4", None, None, id="filename-marker"),
-        pytest.param("SDDE-733.mp4", "【特典版】サンプル", None, id="old-nfo-title"),
         pytest.param(
             "SDDE-733.mp4",
             None,

@@ -14,14 +14,12 @@ from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
     ALIAS_SAME_REASON,
     RELEASE_GAP_REVIEW_NOTE,
-    DifferenceAssessment,
     FieldComparison,
     FieldValue,
     Verdict,
     majority_site,
     majority_value,
     norm_text,
-    rule_same_film,
 )
 from ..crawlers.models import FilmActor
 from ..db.models import (
@@ -36,21 +34,13 @@ from ..db.models import (
 )
 from ..db.repo_types import MANUAL_FIELD_SOURCE, MetadataFields
 from ..enums import MetadataField, SiteName
-from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm, is_failure_reason
+from ..llm.adjudicator import Choice, Ruling, is_failure_reason
 from ..parsing.actor_name import split_actor_aliases
 from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
 from ..parsing.placeholder import is_placeholder
 from ..utils.name_key import is_placeholder_name, strip_custom_marker
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
-
-NARROWED_NOTE_PREFIX = "已改用 "
-"""按与 NFO 一致的站点重新聚合后, 写进审核理由的那一行的开头 (``narrowed_note``); 重试据此认出「真的重新聚合过」."""
-
-
-def narrowed_note(kept: Iterable[str], dropped: Iterable[str]) -> str:
-    return f"{NARROWED_NOTE_PREFIX}{'、'.join(sorted(kept))} 的数据, 丢弃 {'、'.join(sorted(dropped))}"
-
 
 DROPPED_ACTORS_KEY = "_legacy_actors_dropped"
 """判定行 ``evidence`` 里记旧 NFO 独有、已被筛掉的演员 (Q178). ``nfo_value`` 存旧 NFO 的完整名单, 用户选「保留 NFO」时整份恢复;
@@ -90,10 +80,6 @@ def effective_nfo_value(review: NfoFieldReview) -> FieldValue | None:
 class JudgeMemo:
     """一次旧 NFO 比对里大模型给过的答复, 供同一次刮削里的第二次比对复用 (不再问身份, 字段裁决能复用的不再问)."""
 
-    identity: IdentityRuling | None = None
-    """「是不是这部片」的答复; 没问 (差别不大) 或没有能回答的裁决器时 None."""
-    finding: IdentityFinding | None = None
-    """那次比对得出的身份结论 (``ImportOutcome.identity``)."""
     rulings: dict[MetadataField, tuple[FieldValue | None, FieldValue | None, Ruling]] = field(default_factory=dict)
     """字段 → (旧 NFO 值, 网上值, 大模型的裁决): 两边的值都没变才复用."""
 
@@ -169,10 +155,6 @@ def memo_from_reviews(reviews: Iterable[NfoFieldReview]) -> JudgeMemo:
 @dataclass
 class ImportOutcome:
     reviews: list[NfoFieldReview] = field(default_factory=list)
-    identity: IdentityFinding | None = None
-    """差别很大且没能确认是同一部片时有值; 其余为 None."""
-    identity_confirmed: bool = False
-    """差别很大、大模型明确答了「是同一部」且把握够 (不是因为差别不大没问). 解除 held 只认这一种."""
     memo: JudgeMemo | None = None
     """这次比对里大模型的答复 (见 ``JudgeMemo``)."""
     field_notes: dict[str, list[str]] = field(default_factory=dict)
@@ -541,15 +523,7 @@ def metadata_update(name: MetadataField, value: FieldValue) -> MetadataFields:
             raise ValueError(f"字段 {name} 不接受 {type(value).__name__} 类型的值")
 
 
-# --- 身份核对: 旧 NFO 与网上差别很大时, 视频是不是刮到的这部片 ---
-
-_IDENTITY_SHOWN: tuple[MetadataField, ...] = (
-    MetadataField.ACTORS,
-    MetadataField.RELEASE,
-    MetadataField.RUNTIME,
-    MetadataField.STUDIO,
-    MetadataField.PUBLISHER,
-)
+# --- 身份待审的结论内容 (fork, A1: 旧 NFO 不再触发身份判断, 只留站级存疑用的数据类) ---
 
 
 @dataclass(frozen=True)
@@ -562,95 +536,3 @@ class IdentityFinding:
     file_duration: float | None
     difference_reasons: list[str]
     differences: list[dict[str, Any]]
-
-
-def difference_summary(comparisons: Sequence[FieldComparison]) -> list[dict[str, Any]]:
-    """差异摘要: 标题 (两边都有时, 仅供参考) 与身份相关字段里两边不一致的项."""
-    by_field = {c.field: c for c in comparisons}
-    out: list[dict[str, Any]] = []
-    title = by_field.get(MetadataField.TITLE)
-    if title is not None and title.nfo is not None and title.online is not None:
-        out.append({"field": str(MetadataField.TITLE), "nfo": title.nfo, "online": title.online})
-    for name in _IDENTITY_SHOWN:
-        c = by_field.get(name)
-        if c is not None and c.verdict in (Verdict.CONFLICT, Verdict.RULED):
-            out.append({"field": str(name), "nfo": c.nfo, "online": c.online})
-    return out
-
-
-IDENTITY_QUESTION_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, *_IDENTITY_SHOWN)
-"""交给大模型的身份问题涉及的字段 (``adjudicator.build_identity_block`` 取同一组)."""
-
-
-def identity_context(comparisons: Sequence[FieldComparison], shown: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """身份问题涉及、却没进差异摘要的字段 (两边一致或只有一边有值) 的两边取值, 带 ``context`` 标记.
-
-    与差异摘要存在同一列里, 让手动重试能原样重建当时的身份问题; 界面只显示没有标记的项.
-    """
-    listed = {str(item["field"]) for item in shown}
-    by_field = {c.field: c for c in comparisons}
-    return [
-        {"field": str(name), "nfo": c.nfo, "online": c.online, "context": True}
-        for name in IDENTITY_QUESTION_FIELDS
-        if str(name) not in listed and (c := by_field.get(name)) is not None
-    ]
-
-
-RULE_SAME_FILM_NOTE = "identity_rule_same_film"
-"""写进 ``field_notes["title"]`` (第二层 ``steps``) 的前缀, 后接规则依据: 大模型答不了、按规则认定同一部而没留待审时, 依据留在这里."""
-
-
-def rule_identity_note(
-    assessment: DifferenceAssessment,
-    comparisons: Sequence[FieldComparison],
-    identity: IdentityRuling | None,
-    *,
-    file_duration: float | None,
-) -> str | None:
-    """``judge_identity`` 因大模型答不了、规则判同一部而返回 ``None`` 时, 返回要留痕的说明 (否则 ``None``); 条件与 ``judge_identity`` 一致."""
-    if not assessment.large or not (identity is None or identity.failed):
-        return None
-    basis = rule_same_film(comparisons, file_duration)
-    return f"{RULE_SAME_FILM_NOTE}:{basis}" if basis is not None else None
-
-
-def judge_identity(
-    assessment: DifferenceAssessment,
-    comparisons: Sequence[FieldComparison],
-    identity: IdentityRuling | None,
-    *,
-    file_duration: float | None,
-    min_confidence: float,
-) -> IdentityFinding | None:
-    """``None`` 表示可以照常: 差别不大, 或大模型判定是同一部且把握够高.
-
-    ``identity`` 为 None 表示没有能回答身份问题的裁决器.
-    """
-    if not assessment.large:
-        return None
-    if (identity is None or identity.failed) and rule_same_film(comparisons, file_duration) is not None:
-        # 大模型答不了 (没配 / 请求失败 / 内容审核拦截 / 答复无法解析): 标题、发行日、时长都对得上的, 按规则认定是同一部, 不留待审
-        # (用户 2026-12-16 第六批; 规则判不了的才记「不可用」待审). 大模型明确答了的 (是 / 不是 / 判不了) 不动.
-        return None
-    if identity is None:
-        verdict, confidence, reason = IdentityVerdict.UNAVAILABLE, None, ""
-    elif identity.failed:
-        # 请求失败 (超时、CLI 报错、内容审核拦截) 不是「模型判不了」: 记为不可用, 重试与重刮会重新裁决.
-        verdict, confidence, reason = IdentityVerdict.UNAVAILABLE, None, identity.reason
-    elif identity.same_film is SameFilm.UNDECIDED:
-        verdict, confidence, reason = IdentityVerdict.UNDECIDED, None, identity.reason
-    elif identity.same_film is SameFilm.NO:
-        verdict, confidence, reason = IdentityVerdict.NO, identity.confidence, identity.reason
-    elif identity.confidence >= min_confidence:
-        return None
-    else:
-        verdict, confidence, reason = IdentityVerdict.LOW_CONFIDENCE, identity.confidence, identity.reason
-    shown = difference_summary(comparisons)
-    return IdentityFinding(
-        verdict=verdict,
-        confidence=confidence,
-        reason=reason,
-        file_duration=file_duration,
-        difference_reasons=[str(r) for r in assessment.reasons],
-        differences=[*shown, *identity_context(comparisons, shown)],
-    )

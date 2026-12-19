@@ -1211,63 +1211,6 @@ async def _prepared_film(repo: Repository, tmp_path: Path, nfo: str, adopted: st
     return media.id
 
 
-@pytest.mark.asyncio
-async def test_held_release_trial_keeps_the_adopted_name(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """L4「_try_release_held 不带 adopted」: held 被试判解除、采用试判的结果时, 采纳过的人照样补进名单."""
-    from amane.llm.adjudicator import SameFilm
-    from tests.handlers.test_legacy_nfo_import import BIG_NFO, IdentityFake, OtherFilmCrawler
-
-    media_id = await _prepared_film(repo, tmp_path, BIG_NFO, "演员甲")
-    handler = _handler(repo, resource_store, OtherFilmCrawler(), IdentityFake(SameFilm.YES))
-    result = await handler.handle(_payload(media_id))
-    assert result.result is not None and result.result.held_sources == []
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.raw["javdb"]["_identity"]["state"] == "released"
-    assert meta.actors == ["别人", "演员甲"]
-
-
-@pytest.mark.asyncio
-async def test_narrowed_redo_keeps_the_adopted_name(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """L4「窄化重做不带 adopted」: 按与旧 NFO 一致的站窄化后重新比对, 采纳过的人照样补进名单 (去掉策略: 不认采纳就会被筛掉)."""
-    from amane.config import HotSettings, NfoImportConfig
-    from amane.llm.adjudicator import SameFilm
-    from tests.handlers.test_legacy_nfo_import import (
-        BundleCrawler,
-        FirstNoThenYes,
-        MultiFactory,
-        SameFilmCrawler,
-        _force_assessment,
-    )
-
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.DROP)
-    _force_assessment(monkeypatch, large=True)
-    adjudicator = FirstNoThenYes(SameFilm.NO)
-    handler = ScrapeHandler(
-        repo=repo,
-        factory=MultiFactory(
-            {
-                "dmm": BundleCrawler(),
-                "mgstage": BundleCrawler(),
-                "javdb": SameFilmCrawler(),
-                "javbus": SameFilmCrawler(),
-            }
-        ),
-        resource_store=resource_store,
-        pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
-        adjudicator=adjudicator,
-    )
-    media_id = await _prepared_film(repo, tmp_path, BIG_NFO_TWO, "采纳者")
-    result = await handler.handle(_payload(media_id))
-    assert result.result is not None and {"dmm", "mgstage"} <= {e.site for e in result.result.excluded_sources}
-    assert len(adjudicator.questions) == 2  # 窄化后重做了一次比对
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.actors == ["演员甲", "采纳者"]
-
-
 def test_source_gone_adopted_costar_becomes_adopted_when_the_legacy_nfo_put_him_in_the_list() -> None:
     """聚合时 (旧 NFO 导入之前) 来源里找不到用户采纳过的人 -> ``source_gone``; 导入已把他从旧 NFO 补进最终名单 (``adopted:<名字>``) 就改回
     ``adopted``. 有兜底 / 按需来源可请求时 (如 HMV 进了默认路由) 会走到这一步, 没有时聚合根本不会记 ``source_gone``."""

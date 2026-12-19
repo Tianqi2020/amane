@@ -10,7 +10,6 @@ from amane.aggregate.reconcile import (
     FieldValue,
     OrderRule,
     Verdict,
-    assess_difference,
     compare_field,
     compare_release,
     reconcile,
@@ -86,72 +85,7 @@ def test_reconcile_attaches_per_site_evidence() -> None:
 # --- 差别很大 ---
 
 
-def _cmps(**fields: tuple[FieldValue | None, FieldValue | None]) -> list:
-    return [compare_field(MetadataField(name), nfo, online) for name, (nfo, online) in fields.items()]
-
-
 R = DifferenceReason
-
-
-@pytest.mark.parametrize(
-    ("fields", "file_seconds", "reasons"),
-    [
-        # 标题不一致不计.
-        ({"title": ("中文标题", "日本語タイトル")}, None, []),
-        # 没有网上数据 / 只有一边有值: 不算.
-        ({"actors": (["甲"], None), "release": ("2020-01-01", None)}, None, []),
-        # 演员两边非空且无交集.
-        ({"actors": (["甲", "乙"], ["丙"])}, None, [R.ACTORS_DISJOINT]),
-        # 有交集 (含全半角归一后) 不算.
-        ({"actors": (["甲", "ＡＢＣ"], ["abc", "丙"])}, None, []),
-        # 一边为空不算.
-        ({"actors": ([], ["丙"])}, None, []),
-        # 日期 / 时长 / 片商三项里只有一项冲突: 不算.
-        ({"release": ("2020-01-01", "2021-01-01")}, None, []),
-        ({"runtime": (100, 130)}, None, []),
-        ({"studio": ("甲社", "乙社"), "publisher": ("甲发", "乙发")}, None, []),
-        # 两项冲突.
-        ({"release": ("2020-01-01", "2021-01-01"), "runtime": (100, 130)}, None, [R.MULTIPLE_FIELDS]),
-        ({"release": ("2020-01-01", "2021-01-01"), "studio": ("甲社", "乙社")}, None, [R.MULTIPLE_FIELDS]),
-        ({"runtime": (100, 130), "publisher": ("甲发", "乙发")}, None, [R.MULTIPLE_FIELDS]),
-        # 片商与发行商合并为一项: NFO 的片商等于网上的发行商 (写法互换) 就不冲突.
-        (
-            {"release": ("2020-01-01", "2021-01-01"), "studio": ("甲社", "乙社"), "publisher": ("乙社", "甲社")},
-            None,
-            [],
-        ),
-        # 日期写法差异、时长相差在容差内不算冲突.
-        ({"release": ("2020-01-01", "2020/01/01"), "runtime": (100, 101)}, None, []),
-        # 文件时长站在 NFO 一边: 与网上差 >5 分钟、与 NFO 差 <=5 分钟.
-        ({"runtime": (100, 130)}, 100 * 60, [R.FILE_RUNTIME]),
-        ({"runtime": (100, 130)}, 104 * 60, [R.FILE_RUNTIME]),
-        # 文件时长与网上相近, 或两边都不近, 或与 NFO 差 >5 分钟: 不算.
-        ({"runtime": (100, 130)}, 129 * 60, []),
-        ({"runtime": (100, 130)}, 115 * 60, []),
-        ({"runtime": (100, 130)}, 94 * 60, []),
-        # 文件时长未知, 或一边没有时长: 不算.
-        ({"runtime": (100, 130)}, None, []),
-        ({"runtime": (None, 130)}, 100 * 60, []),
-        ({"runtime": (100, None)}, 100 * 60, []),
-        # 多条规则同时命中.
-        (
-            {"actors": (["甲"], ["乙"]), "release": ("2020-01-01", "2021-01-01"), "runtime": (100, 130)},
-            100 * 60,
-            [R.ACTORS_DISJOINT, R.MULTIPLE_FIELDS, R.FILE_RUNTIME],
-        ),
-    ],
-)
-def test_assess_difference(
-    fields: dict[str, tuple[FieldValue | None, FieldValue | None]], file_seconds: float | None, reasons: list
-) -> None:
-    result = assess_difference(_cmps(**fields), file_seconds)
-    assert list(result.reasons) == reasons
-    assert result.large is bool(reasons)
-
-
-def test_assess_difference_reports_conflicting_fields() -> None:
-    result = assess_difference(_cmps(release=("2020-01-01", "2021-01-01"), runtime=(100, 130)))
-    assert set(result.conflicting_fields) == {MetadataField.RELEASE, MetadataField.RUNTIME}
 
 
 # --- 发行日期: 按规则定值, 不进大模型 ---
@@ -238,16 +172,6 @@ def test_reconcile_release_is_ruled_not_conflict() -> None:
     assert {c.field: c for c in reconcile(nfo, None)}[F.RELEASE].verdict is Verdict.NFO_ONLY
 
 
-def test_ruled_release_counts_as_conflict_in_identity_assessment() -> None:
-    """日期与网上实体日 / 配信日都不等才算冲突; 等于任一就不算."""
-    runtime = compare_field(F.RUNTIME, 100, 130)
-    online = _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17")
-    far = compare_release("2020-01-01", online)
-    near = compare_release("2025-06-17", online)
-    assert assess_difference([far, runtime]).reasons == (R.MULTIPLE_FIELDS,)
-    assert assess_difference([near, runtime]).reasons == ()
-
-
 @pytest.mark.parametrize(
     ("nfo", "online", "review"),
     [
@@ -262,29 +186,6 @@ def test_release_far_from_nfo_goes_to_review_not_nfo(nfo: str, online: Aggregate
     assert result.verdict is Verdict.RULED
     assert result.decided == online.release
     assert result.needs_review is review
-
-
-def test_dvd_date_vs_digital_only_is_explainable_not_conflict() -> None:
-    """NFO 是 DVD 日、网上只有配信日: 日期不同但可解释, 不计入身份差异; 网上有实体日且不符才计入."""
-    runtime = compare_field(F.RUNTIME, 100, 130)
-    digital_only = _online(release="2025-06-17", release_digital="2025-06-17")
-    explained = compare_release("2025-07-24", digital_only)  # 相差 37 天
-    assert explained.verdict is Verdict.RULED
-    assert assess_difference([explained, runtime]).reasons == ()
-    with_physical = _online(release="2025-07-24", release_physical="2025-07-24", release_digital="2025-06-17")
-    real_conflict = compare_release("2020-01-01", with_physical)
-    assert assess_difference([real_conflict, runtime]).conflicting_fields == (F.RELEASE, F.RUNTIME)
-
-
-def test_digital_only_date_far_from_nfo_still_conflicts() -> None:
-    """只有配信日时, NFO 日期与之相差好几年 (DVD 日不可能差这么多) 照常计入冲突."""
-    runtime = compare_field(F.RUNTIME, 100, 130)
-    digital_only = _online(release="2025-06-17", release_digital="2025-06-17")
-    far = compare_release("2011-03-01", digital_only)
-    assert far.verdict is Verdict.RULED
-    assert assess_difference([far, runtime]).conflicting_fields == (F.RELEASE, F.RUNTIME)
-    edge = compare_release("2024-12-19", digital_only)  # 180 天
-    assert assess_difference([edge, runtime]).reasons == ()
 
 
 # --- 按来源顺序定值 ---
@@ -361,18 +262,6 @@ def test_order_rule_list_field_takes_one_side_whole() -> None:
     by_field = {c.field: c for c in reconcile(nfo, online, None, order)}
     assert by_field[F.TAGS].decided == ["甲", "乙"]
     assert by_field[F.DIRECTORS].decided == ["导乙"]
-
-
-def test_order_rule_ruled_still_counts_as_identity_conflict() -> None:
-    """按顺序定值的字段在「是不是这部片」的判定里仍按冲突计 (发行日期与时长两项冲突)."""
-    nfo = MediaMetadata(number="ABC-123", runtime=100, release="2020-01-01")
-    online = AggregatedMetadata(number="ABC-123", runtime=130, release="2021-01-01", release_physical="2021-01-01")
-    online.field_sources["runtime"] = "dmm"
-    comparisons = reconcile(nfo, online, None, _order(F.RUNTIME, route=("dmm", "local_nfo")))
-    assert {c.field: c.verdict for c in comparisons}[F.RUNTIME] is Verdict.RULED
-    assessment = assess_difference(comparisons)
-    assert R.MULTIPLE_FIELDS in assessment.reasons
-    assert F.RUNTIME in assessment.conflicting_fields
 
 
 @pytest.mark.parametrize("bad", [F.RELEASE, F.POSTER_URLS, F.SCORE])

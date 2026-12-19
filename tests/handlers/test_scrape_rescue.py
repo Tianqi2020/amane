@@ -383,32 +383,6 @@ def _aggregate_result(field_sources: dict[str, str]):
 
 
 @pytest.mark.asyncio
-async def test_rescue_site_does_not_vote_for_narrowing(
-    repo: Repository, resource_store: ResourceStore, tmp_path
-) -> None:
-    """dmm 是合集, javdb 与 NFO 一致; 兜底站 wayback_dmm 也「与 NFO 一致」但不计票: 不凑数触发按一致站点重新聚合."""
-    from tests.handlers.test_legacy_nfo_import import IdentityFake, SameFilm, _big_media
-
-    adjudicator = IdentityFake(SameFilm.NO)
-    handler = _legacy_handler(repo, resource_store, adjudicator)
-    media_id = await _big_media(repo, tmp_path)
-    media = await repo.get_media_file(media_id)
-    assert media is not None
-    called: list[set[str]] = []
-
-    async def narrow(sites: set[str], raw: dict[str, dict]):
-        called.append(sites)
-        raise AssertionError("兜底站不该让窄化重聚合被触发")
-
-    result = _aggregate_result({})
-    summary = await handler._import_legacy_nfo(
-        "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, narrow=narrow
-    )
-    assert not isinstance(summary, str)
-    assert called == []
-
-
-@pytest.mark.asyncio
 async def test_judge_against_nfo_gets_evidence_without_unadopted_rescue_fields(
     repo: Repository, resource_store: ResourceStore, tmp_path
 ) -> None:

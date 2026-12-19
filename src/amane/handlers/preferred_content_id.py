@@ -28,7 +28,6 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..aggregate.identity import FileWitness, WitnessDecision, build_views, judge_sites, protected_first_site
 from ..aggregate.product_pick import PickSettings
 from ..aggregate.stale import current_sources, needs_refetch_mark
 from ..config.manager import VideoInfoConfig
@@ -42,14 +41,11 @@ from ..crawlers.preferred_id import (
     cid_of,
     edition_compatible,
     is_physical_page,
-    same_cid,
 )
 from ..db.models import IdentityResolution, IdentityReviewStatus
 from ..db.raw_archive import payload_sha256
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import JUDGMENTS, VALUES, VERDICTS
-from .file_witness import build_file_witness
-from .legacy_nfo import NFO_SOURCE
 
 if TYPE_CHECKING:
     from ..crawlers.models import SearchHint
@@ -206,57 +202,6 @@ def verified_content_ids(
     return out
 
 
-def pin_counter_evidence(
-    witness: FileWitness | None, raw: Mapping[str, Any]
-) -> tuple[WitnessDecision, str | None] | None:
-    """纯函数: 用见证规则 (``judge_sites``) 重判 ``raw`` 里的站点快照, 见 ``_counter_evidence``."""
-    if witness is None or witness.view is None or witness.nfo is None:
-        return None
-    items: list[tuple[str, MediaMetadata]] = []
-    for key, snap in current_sources(raw).items():
-        if _base(key) == NFO_SOURCE or not isinstance(snap, Mapping):
-            continue
-        try:
-            items.append((key, MediaMetadata.model_validate({k: v for k, v in snap.items() if not k.startswith("_")})))
-        except ValueError:
-            continue
-    views = build_views(items)
-    if not views:
-        return None
-    judgement = judge_sites(views, protected_first_site(views, lambda _site: False), witness)
-    report = judgement.witness
-    if report is None or report.decision in (WitnessDecision.NONE, WitnessDecision.DISCREDITED):
-        return None
-    return report.decision, cid_of(witness.nfo.source_url)
-
-
-async def _counter_evidence(
-    repo: Repository,
-    meta: Metadata,
-    *,
-    bound: MediaFile,
-    copy_seconds: float,
-    video_info: VideoInfoConfig,
-    pick: PickSettings | None,
-) -> tuple[WitnessDecision, str | None] | None:
-    """已核实的 cid 的反证复核 (同号撞片): 文件片长 / 所在目录名 / 旧 NFO 商品链接与独立站点组互相印证地指向另一部商品时, 钉住的 cid 不再可信.
-
-    用与刮削同一套见证规则 (``judge_sites``) 重判库里这部片现有的站点快照: 返回 (判定, 旧 NFO 商品链接的 cid); 没有旧 NFO / 没有可比的站 /
-    没有对立站时为 ``None`` (没有反证, 照常用钉住的 cid). 判定是 ``FILE`` / ``USER`` / ``VOTE`` / ``DURATION`` 为旧 NFO 那部胜出, ``HELD`` 为定不下 (证据矛盾)."""
-    witness = await build_file_witness(
-        repo,
-        number=meta.number,
-        variant=meta.variant or "",
-        bound=bound,
-        copy_seconds=copy_seconds,
-        duration_percent=video_info.duration_tolerance_percent,
-        duration_minutes=video_info.duration_tolerance_minutes,
-        allow_disk=False,
-        pick=pick,
-    )
-    return pin_counter_evidence(witness, meta.raw)
-
-
 async def library_preferred_ids(
     repo: Repository,
     meta: Metadata | None,
@@ -305,32 +250,6 @@ async def library_preferred_ids(
         judgment=judgment,
         hint=hint,
     )
-    ids = {site: verified.content_id for site, verified in found_ids.items()}
-    if bound is None or not copy_seconds or video_info is None:
-        return ids
-    # 反证复核: 钉住的 cid 本身可能就是错的 (多源一致只说明镜像站抄了同一个商品, 不说明它是这个文件). 已核实 / 钉选也要接受复核.
-    try:
-        counter = await _counter_evidence(
-            repo, meta, bound=bound, copy_seconds=copy_seconds, video_info=video_info, pick=pick
-        )
-    except Exception:  # 复核是旁路, 出错就照原样
-        logger.warning("preferred content_id: counter evidence failed, skipped", metadata_id=meta.id, exc_info=True)
-        return ids
-    if counter is None:
-        return ids
-    decision, nfo_cid = counter
-    if decision is WitnessDecision.HELD:
-        logger.info("preferred content_id dropped: file evidence conflicts", metadata_id=meta.id, number=meta.number)
-        return {}
-    pinned = {site: cid for site, cid in ids.items() if cid_of(cid) is not None}
-    if nfo_cid is None or (pinned and all(same_cid(cid_of(v), nfo_cid) for v in pinned.values())):
-        return ids
-    logger.info(
-        "preferred content_id replaced by the film the file evidence points to",
-        metadata_id=meta.id,
-        number=meta.number,
-        dropped=sorted(pinned),
-        content_id=nfo_cid,
-    )
-    # 钉的是另一个商品: 换成旧 NFO 商品链接的 cid (r18dev 按 cid 挑; DMM 通販页不钉, 由来源按文件片长在候选里挑)
-    return {"r18dev": nfo_cid} if "r18dev" in {_base(s) for s in sites} else {}
+    # (fork, A1) 以前这里还有「反证复核」: 用旧 NFO 的商品链接当另一方, 判定旧 NFO 那部胜出时把钉住的 cid 换成 NFO 链接里的编号.
+    # 旧 NFO 不是可信来源 (用户 2026-12-19), 这段已删; 钉住的编号只由已核实的网上证据决定.
+    return {site: verified.content_id for site, verified in found_ids.items()}

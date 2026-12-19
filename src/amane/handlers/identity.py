@@ -1,6 +1,5 @@
 """身份待审: 旧 NFO 导入没能确认视频就是刮到的这部片时, 整理前搁置该文件, 直到人工确认."""
 
-import re
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -8,6 +7,7 @@ from ..aggregate.identity import FALLBACK_DIMENSION, RESCUE_UNVERIFIED_DIMENSION
 from ..aggregate.reconcile import DifferenceReason
 from ..crawlers.same_number import UNDECIDED_DIMENSION
 from ..db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, IdentityVerdict
+from ..observability import current
 from .legacy_nfo import IdentityFinding
 
 if TYPE_CHECKING:
@@ -53,7 +53,7 @@ FALLBACK_REASON_PREFIX = "只有兜底放行的"
 """兜底放行取得的结果记成待审时理由的开头 (站级部分的一行, 与 ``SOURCE_REASON_PREFIX`` 一样不属于旧 NFO 部分)."""
 WITNESS_CONFLICT_PREFIX = "用户文件与一部分网上来源不是同一部"
 WITNESS_OVERRIDE_PREFIX = "用户文件的证据推翻了网上来源的多数"
-"""用户文件证据 (旧 NFO / 锁定值 / 文件时长) 参与站级核对留下的待审理由的开头 (站级部分的一行)."""
+"""(旧记录) 用户文件证据参与站级核对留下的待审理由的开头 (站级部分的一行); 现在不再产生, 只为认得旧待审行."""
 UNVERIFIED_REASON_PREFIX = "兜底来源"
 """主链全部落空、兜底结果没有参照也没凑够独立佐证时的待审理由开头 (站级部分的一行)."""
 _SITE_REASON_PREFIXES = (
@@ -140,50 +140,6 @@ def source_identity_finding(
     )
 
 
-def witness_identity_finding(
-    witness: Mapping[str, Any] | None,
-    held: Sequence[Mapping[str, Any]],
-    excluded: Sequence[Mapping[str, Any]],
-    file_duration: float | None,
-) -> IdentityFinding | None:
-    """用户文件的证据 (``AggregateResult.witness``) 留下的待审: 只有定不下 (``held``) => ``witness_conflict``, 对立站不供值.
-    其余情形 (用户定的 / 文件印证 / 失信 / 无对立站 / 旧 NFO 加至少两个独立站点组且多于对立方的多数 ``vote``) 不进待审.
-
-    ``vote`` 原先留一条 ``witness_override`` 待审 (「没有文件时长印证, 请确认」), 但它的前提就是网上多数 (至少两个独立站点组, 且多于对立方)
-    本来站在旧 NFO 一边, 被排除的只是少数派 (用户 2026-12-16 第六批改成按多数认定); ``excluded`` 参数保留给调用方, 不再用.
-    ``witness_conflict`` 待审挡住整理 (身份待审未处理就不可整理). 差异行带 ``site``: ``nfo`` 是用户文件 (旧 NFO / 锁定值) 的取值, ``online`` 是对立站的取值.
-    """
-    if not witness or witness.get("decision") != "held":
-        return None
-    rows = held
-    sites = [str(item["site"]) for item in rows]
-    if not sites:
-        return None
-    differences = [dict(row) for item in rows for row in item.get("differences", [])]
-    note = str(witness.get("note") or "")
-    return IdentityFinding(
-        verdict=IdentityVerdict.UNDECIDED,
-        confidence=None,
-        reason=(
-            f"{WITNESS_CONFLICT_PREFIX} ({'、'.join(sites)}), "
-            "定不下哪边对: 对立站没有排除, 但它们的值不进任何字段 (没有站可取的字段改用旧 NFO 的值或保留原值)"
-        )
-        + (f"; {note}" if note else ""),
-        file_duration=file_duration,
-        difference_reasons=[str(DifferenceReason.WITNESS_CONFLICT)],
-        differences=differences,
-    )
-
-
-_VOTE_NOTE = re.compile(r"旧 NFO 与 (?P<sites>[^\s(（;]+?) \((?P<sup>\d+) 组\) 同片, 对立 (?P<opp>\d+) 组")
-
-
-def witness_vote_majority(reason: str) -> tuple[int, int] | None:
-    """老的 ``witness_override`` 待审理由里记着的 (同片组数, 对立组数); 读不出返回 None. 离线重审按它认定多数 (见 ``rejudge.identity``)."""
-    m = _VOTE_NOTE.search(reason or "")
-    return (int(m["sup"]), int(m["opp"])) if m else None
-
-
 def merge_identity_findings(*findings: IdentityFinding | None) -> IdentityFinding | None:
     """旧 NFO 的结论与站级核对的结论合并: 任一有就保留, 都没有才是 None. 先给出的结论决定判定与把握."""
     present = [f for f in findings if f is not None]
@@ -212,25 +168,6 @@ _SITE_LEVEL_REASONS = frozenset(
 
 def _site_rows(review: IdentityReview) -> list[dict[str, Any]]:
     return [dict(row) for row in review.differences if "site" in row]
-
-
-def nfo_part_of(review: IdentityReview) -> IdentityFinding | None:
-    """待审里旧 NFO 的那部分 (去掉站级的原因与带 site 的差异行), 判定与把握保留旧值; 没有旧 NFO 的原因时 None."""
-    reasons = [r for r in review.difference_reasons if r not in _SITE_LEVEL_REASONS]
-    if not reasons:
-        return None
-    # 合并待审的理由是按行分开存的: 站级那一行不属于旧 NFO 部分.
-    nfo_reason = "\n".join(
-        line for line in review.reason.split("\n") if line and not line.startswith(_SITE_REASON_PREFIXES)
-    )
-    return IdentityFinding(
-        verdict=review.verdict or IdentityVerdict.UNDECIDED,  # 待确认的行必有判定; 结案行清空了, 不会走到这里
-        confidence=review.confidence,
-        reason=nfo_reason,
-        file_duration=review.file_duration,
-        difference_reasons=reasons,
-        differences=[dict(row) for row in review.differences if "site" not in row],
-    )
 
 
 def site_part_of(review: IdentityReview, only_sites: Collection[str] | None = None) -> IdentityFinding | None:
@@ -264,17 +201,16 @@ async def update_identity(
     media_file_id: int,
     metadata_id: int,
     *,
-    has_legacy: bool,
-    nfo_finding: IdentityFinding | None,
     site_finding: IdentityFinding | None,
     unverified_sites: Collection[str],
 ) -> None:
-    """按本次刮削更新身份待审: 旧 NFO 的结论与站级存疑的结论合并, 任一有就搁置, 都没有才清掉.
+    """按本次刮削更新身份待审: 只看站与站之间的核对 (站级存疑) 与文件片长; 有就搁置, 没有就清掉.
 
-    - 有旧 NFO 的刮削: 旧 NFO 部分整体按本次结论替换.
-    - 没有旧 NFO 的刮削: 不重新判断旧 NFO, 已有待审里旧 NFO 的原因与差异行、判定与把握保留, 只替换站级部分.
-    - 站级部分本次没有结论时, 上次标出的站只有这次核对成了才算清掉: 抓到了、或站点明确回答没有这部片 (not_found)
-      都算核对过, 本次不在路由里 / 没被查询的站也可以清; 因网络错误 / 过盾失败等没抓到的站 (``unverified_sites``) 沿用上次的差异行.
+    (fork, A1) 旧 NFO 不是可信来源 (用户 2026-12-19), 不再产生、也不再保留「旧 NFO 与网上差别很大」类的待审: 以前的 NFO 类待审
+    (没有站级差异行的) 在下一次刮削 / 重算 / 重判时按新规则重新得出结果, 不存在站级存疑就清掉 (结案记 ``recheck_passed``).
+
+    站级部分本次没有结论时, 上次标出的站只有这次核对成了才算清掉: 抓到了、或站点明确回答没有这部片 (not_found)
+    都算核对过, 本次不在路由里 / 没被查询的站也可以清; 因网络错误 / 过盾失败等没抓到的站 (``unverified_sites``) 沿用上次的差异行.
     """
     review = await repo.get_identity_review_by_media(media_file_id)
     pending = review if review is not None and review.status is IdentityReviewStatus.PENDING else None
@@ -284,14 +220,14 @@ async def update_identity(
         unfetched = {row["site"] for row in old_rows} & set(unverified_sites)
         if unfetched:
             site_part = site_part_of(pending, unfetched)
-    nfo_part = nfo_finding if has_legacy else (nfo_part_of(pending) if pending is not None else None)
-    final = merge_identity_findings(nfo_part, site_part)
-    if has_legacy:
-        await record_identity(repo, media_file_id, metadata_id, final)
-        return
-    if final is None:
-        if pending is not None and old_rows:
+    if site_part is None:
+        if pending is not None:
+            if not old_rows:
+                current().info(
+                    "legacy nfo identity review cleared: old nfo no longer judges identity",
+                    media_file_id=media_file_id,
+                    reasons=list(pending.difference_reasons),
+                )
             await repo.clear_pending_identity(media_file_id, IdentityResolution.RECHECKED)
         return
-    if site_part is not None or old_rows:
-        await record_identity(repo, media_file_id, metadata_id, final)
+    await record_identity(repo, media_file_id, metadata_id, site_part)

@@ -210,37 +210,6 @@ async def test_fields_outside_order_fields_still_go_to_adjudicator(
 
 
 @pytest.mark.asyncio
-async def test_identity_question_still_asked_when_no_field_is_asked(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """全部冲突字段都按顺序定值 (没有要问的字段) 时, 差别很大仍发出「是不是这部片」的身份问题."""
-    nfo = NFO.replace(
-        "<actor><name>演员甲</name></actor>",
-        "<runtime>100</runtime><premiered>2020-01-01</premiered><actor><name>演员甲</name></actor>",
-    )
-    online = {**_ONLINE, "runtime": 130, "release": "2021-05-05"}
-    adjudicator = _Adjudicator()
-    handler = _handler(
-        repo,
-        resource_store,
-        {DMM: _Crawler(**online)},
-        adjudicator=adjudicator,
-        routes=[DMM, NFO_SITE],
-        order_fields=[F.TITLE, F.PLOT, F.STUDIO, F.RUNTIME],
-    )
-    media_id = await _media(repo, tmp_path, nfo)
-
-    result = await handler.handle(_payload(media_id))
-
-    assert result.result is not None and result.result.legacy_nfo is not None
-    assert adjudicator.calls == []
-    assert adjudicator.identity_calls == [[]]
-    assert result.result.legacy_nfo.identity_held is True
-    review = await repo.get_identity_review_by_media(media_id)
-    assert review is not None and "multiple_fields" in review.difference_reasons
-
-
-@pytest.mark.asyncio
 async def test_ruled_rows_are_not_retried_or_readjudicated(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:

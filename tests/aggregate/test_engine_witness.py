@@ -1,11 +1,10 @@
-"""引擎里的用户文件证据: 排除与 held 的站不进任何取值路径, 第二段权威站不撤销证据定下的排除, held 的站不进共演补充."""
+"""引擎里的用户文件证据 (文件片长 / 用户手改): 排除的站不进任何取值路径, 第二段与文件对立的站同样排除."""
 
 from collections import defaultdict
 
 import pytest
 
 from amane.aggregate import aggregate, build_graph, execute_graph
-from amane.aggregate.engine import _front_sources
 from amane.aggregate.identity import FileWitness, witness_view
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from tests.aggregate.moon_data import NUMBER, file_duration, lunatics, with_extras, yonaka
@@ -15,11 +14,10 @@ DMM, R18, LIB, BUS, DB, OFF = "dmm", "r18dev", "javlibrary", "javbus", "javdb", 
 SCALAR = ("title", "release", "runtime", "series", "studio", "plot")
 
 
-def _witness(nfo: MediaMetadata | None = None, *, minutes: float | None = 147, user: bool = False) -> FileWitness:
-    nfo = nfo or yonaka()
-    return FileWitness(
-        view=witness_view(nfo), user=user, file_duration=file_duration(minutes) if minutes else None, nfo=nfo
-    )
+def _witness(*, minutes: float | None = 147, user: bool = False) -> FileWitness:
+    """(A1) 旧 NFO 不进证据: 证据只有文件片长, 和 (user=True 时) 用户手改锁定的字段."""
+    view = witness_view(yonaka()) if user else None
+    return FileWitness(view=view, file_duration=file_duration(minutes) if minutes else None)
 
 
 def _crawlers(data: dict[str, MediaMetadata]) -> dict[str, MockCrawler]:
@@ -62,11 +60,11 @@ class TestExcludedByWitness:
         assert set(meta.extrafanart_urls) == {LIB, BUS, DB}
         assert not any(DMM in u or R18 in u for u in [*meta.poster_urls, *meta.thumb_urls])
         assert {item["site"] for item in result.excluded_sources} == {DMM, R18}
-        assert all(item["basis"] == "file_witness" for item in result.excluded_sources)
+        assert all(item["basis"] == "file_duration" for item in result.excluded_sources)
         assert set(result.raw) == {LIB, BUS, DB}
         # 快照不丢: 带 _identity 标记.
         assert set(result.identity_raw) == {DMM, R18}
-        assert result.witness is not None and result.witness["decision"] == "file"
+        assert result.witness is not None and result.witness["decision"] == "duration"
 
     @pytest.mark.asyncio
     async def test_user_decision_excludes_even_the_authoritative_anchor_group(self) -> None:
@@ -85,76 +83,14 @@ class TestExcludedByWitness:
         assert result.excluded_sources == []
 
     @pytest.mark.asyncio
-    async def test_cache_only_everything_excluded_leaves_fields_empty_for_the_fallback(self) -> None:
+    async def test_cache_only_with_no_site_matching_the_file_excludes_nothing(self) -> None:
+        """(A1) 库里只剩与文件片长都对不上的站、又没有旧 NFO 可比: 没有吻合组, 谁也不排除 (文件可能是截断 / 特典版)."""
         data = {k: v for k, v in _moon003().items() if k in (DMM, R18)}
         result = await aggregate(SearchQuery(NUMBER), _crawlers(data), _priority([DMM, R18]), witness=_witness())
-        assert result.raw == {} and set(result.identity_raw) == {DMM, R18}
-        meta = result.metadata
-        assert meta.title is None and meta.release is None and not meta.scores and not meta.poster_urls
-        assert meta.external_ids == {} and meta.source_urls == {}
-
-
-class TestHeld:
-    @pytest.mark.asyncio
-    async def test_held_sites_supply_nothing_but_keep_their_snapshots(self) -> None:
-        data = {k: v for k, v in _moon003().items() if k in (DMM, R18)}
-        result = await aggregate(
-            SearchQuery(NUMBER), _crawlers(data), _priority([DMM, R18]), witness=_witness(minutes=None)
-        )
-        assert result.excluded_sources == []
-        assert {item["site"] for item in result.held_sources} == {DMM, R18}
-        assert result.witness is not None and result.witness["decision"] == "held"
-        meta = result.metadata
-        assert meta.title is None and meta.release is None and meta.release_digital is None
-        assert not meta.scores and not meta.poster_urls and not meta.extrafanart_urls
-        assert meta.external_ids == {} and meta.source_urls == {}
-        assert meta.field_sources == {}
-        # 快照还在 raw 里, 带 held 标记.
-        assert set(result.raw) == {DMM, R18}
-        assert result.raw[DMM]["_identity"]["state"] == "held"
-
-    @pytest.mark.asyncio
-    async def test_held_sites_are_not_costar_sources(self) -> None:
-        data = {
-            DMM: with_extras(lunatics(), DMM),
-            R18: with_extras(lunatics(), R18),
-            LIB: with_extras(yonaka(actors=["松本いちか"]), LIB),
-        }
-        graph = build_graph(_priority([DMM, R18, LIB]), {})
-        state = await execute_graph(
-            graph,
-            _crawlers(data),
-            SearchQuery(NUMBER),
-            witness=_witness(minutes=None, nfo=yonaka(actors=["松本いちか"])),
-        )
-        assert set(state.held) == {DMM, R18} and state.excluded == {}
-        keys = {key for key, _ in _front_sources(graph, state)}
-        assert keys == {LIB}
+        assert result.excluded_sources == [] and set(result.raw) == {DMM, R18}
 
 
 class TestSecondPhase:
-    @pytest.mark.asyncio
-    async def test_second_phase_authority_does_not_undo_the_witness_decision(self) -> None:
-        """第一段: 证据排除了 dmm; 第二段 official 与 javbus 判为不同片、与旧 NFO 却比不出结论: 不撤销已定的排除."""
-        nfo = yonaka(actors=[])  # 旧 NFO 没写演员: 与 official 只有片长一维冲突 (比不出结论)
-        official = lunatics(
-            release="2021-12-10", release_digital=None, title=yonaka().title
-        )  # 与 javbus 在片长 / 演员两维冲突
-        data = {DMM: lunatics(), BUS: yonaka(), OFF: official}
-        graph = build_graph(_priority([DMM, BUS, OFF]), {})
-        state = await execute_graph(
-            graph,
-            _crawlers(data),
-            SearchQuery(NUMBER),
-            deferred_sites=frozenset({OFF}),
-            witness=_witness(nfo, minutes=147),
-        )
-        assert DMM in state.excluded
-        assert state.disputed.keys() <= {OFF}
-        assert state.result.field_sources["title"] == BUS
-        assert state.result.release == "2021-12-10"
-        assert set(state.disputed) == {OFF}  # 与 javbus 判为不同片的权威站只记存疑, 不撤销排除
-
     @pytest.mark.asyncio
     async def test_second_phase_site_opposing_the_witness_is_excluded(self) -> None:
         data = {LIB: yonaka(), BUS: yonaka(), OFF: lunatics()}
@@ -167,7 +103,7 @@ class TestSecondPhase:
             witness=_witness(minutes=147),
         )
         assert OFF in state.excluded
-        assert state.excluded[OFF].basis == "file_witness"
+        assert state.excluded[OFF].basis == "file_duration"
 
 
 class TestIdentityMarkedCache:

@@ -318,20 +318,6 @@ async def test_automatic_identity_rescrape_never_chains_organize(repo: Repositor
     assert task is not None and task.type is TaskType.SCRAPE and not task.payload.get("no_organize")
 
 
-async def test_automatic_identity_narrowed_rescrape_never_chains_organize(
-    repo: Repository, resource_store: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from amane.llm.adjudicator import IdentityRuling, SameFilm
-    from tests.api.test_nfo_review_retry import FakeAdjudicator as RetryFake
-    from tests.api.test_nfo_review_retry import complete_differences
-
-    monkeypatch.setattr("amane.handlers.review_retry._nfo_consistent_sites", _true)
-    fake = RetryFake(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.95, reason="不是这部"))
-    _, media_id, review_id = await _held_identity(repo, "R-3", COOLING, complete_differences())
-    submission = await _service(repo, fake).submit(identity_review_ids=[review_id], automatic=True)
-    await _assert_no_organize_even_after_rescrape(repo, resource_store, submission, media_id)
-
-
 async def _true(*args: object, **kwargs: object) -> bool:
     return True
 
@@ -353,28 +339,6 @@ async def test_quota_reasons_with_suffix_are_picked_and_the_suffix_survives(repo
     row = await repo.get_nfo_review(field_id)
     assert row is not None and row.reason.endswith(" [采纳过的 男優 有男性证据, 不补入]")
     assert not row.reason.startswith(COOLING)
-
-
-async def test_automatic_identity_failure_swaps_the_reason_but_keeps_the_rest(repo: Repository) -> None:
-    from tests.api.test_nfo_review_retry import FakeAdjudicator as RetryFake
-    from tests.api.test_nfo_review_retry import complete_differences
-
-    fake = RetryFake()
-    fake.fail = True
-    diffs = complete_differences()
-    _, _, review_id = await _held_identity(repo, "F-1", COOLING + "\n补充说明", diffs, auto_organize=False)
-
-    await _service(repo, fake).submit(identity_review_ids=[review_id], automatic=True)
-
-    row = await repo.get_identity_review(review_id)
-    assert row is not None and row.status is IdentityReviewStatus.PENDING
-    assert row.verdict is IdentityVerdict.UNAVAILABLE and row.differences == diffs
-    assert row.reason == FAILURE_REASON_PREFIX + "答复无法解析\n补充说明"
-    # 手动重试: 请求失败不动记录 (旧行为).
-    _, _, manual_id = await _held_identity(repo, "F-2", COOLING, diffs, auto_organize=False)
-    await _service(repo, fake).submit(identity_review_ids=[manual_id])
-    manual = await repo.get_identity_review(manual_id)
-    assert manual is not None and manual.reason == COOLING
 
 
 async def test_paused_worker_skips_the_round(repo: Repository) -> None:

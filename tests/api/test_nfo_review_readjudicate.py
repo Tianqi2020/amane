@@ -4,12 +4,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import IdentityReviewStatus, IdentityVerdict, NfoReviewChoice, NfoReviewStatus, TaskType
+from amane.db.models import NfoReviewChoice, NfoReviewStatus
 from amane.enums import MetadataField
-from amane.handlers.review_retry import NARROW_REQUESTED_NOTE, NARROW_UNFINISHED_HELD_NOTE, NARROWED_HELD_NOTE
-from amane.llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm
+from amane.llm.adjudicator import Choice, Ruling
 
-from .test_nfo_review_retry import FakeAdjudicator, complete_differences, install, review
+from .test_nfo_review_retry import FakeAdjudicator, install, review
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -156,132 +155,3 @@ async def test_retry_actor_alias_is_ruled_and_other_fields_still_asked(
     assert got is not None and got.studio == "プレステージ"
     assert got.field_sources["studio"] == "r18dev"
     assert "studio" not in got.locked_fields  # 重试按判定改值, 不加锁
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_retry_identity_no_with_nfo_consistent_sites_rescrapes(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    title = "見つめられると恥ずかしいのでバックでハメてくれませんか？ 倉多まお"
-    nfo = {"title": title, "actors": [{"name": "倉多まお"}], "runtime": 166}
-    raw = {
-        "dmm": {
-            "title": "【福袋】LUNATICS新春スペシャルボーナス福袋",
-            "actors": [{"name": "森日向子"}],
-            "runtime": 2389,
-        },
-        "mgstage": {**nfo, "runtime": 170},
-        "javbus": {**nfo, "runtime": 170},
-        "local_nfo": nfo,
-    }
-    meta = await repo.upsert_metadata("MOON-004", title=title, raw=raw)
-    library = await repo.create_library(name="lib-moon", path="/lib-moon", auto_organize=False)
-    assert meta.id is not None and library.id is not None
-    media = await repo.create_media_file(library_id=library.id, path="/lib/MOON-004.mp4", metadata_id=meta.id)
-    assert media.id is not None
-    held = await repo.hold_identity(
-        media.id,
-        meta.id,
-        verdict=IdentityVerdict.NO,
-        confidence=0.85,
-        reason="演员不同",
-        file_duration=None,
-        difference_reasons=["actors_disjoint", "multiple_fields"],
-        differences=complete_differences(),
-    )
-    assert held.id is not None
-    fake = FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="合集"))
-    install(app, fake)
-
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
-
-    assert body["items"] == [{"kind": "identity", "id": held.id, "outcome": "rescrape"}]
-    [task_id] = body["rescrape_task_ids"]
-    task = await repo.get_task(task_id)
-    assert task is not None and task.type is TaskType.SCRAPE and task.payload["legacy_nfo"] is True
-    # 重刮之前待审记录原样保留.
-    still = await repo.get_identity_review(held.id)
-    assert still is not None and still.status is IdentityReviewStatus.PENDING
-    # 提交重刮时就已记 NARROWED: 不管重刮成不成, 再点一次重试不会重复重刮.
-    assert "narrowed" in still.difference_reasons and NARROW_REQUESTED_NOTE in still.reason
-    again = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
-    assert again["items"][0]["outcome"] == "pending" and again["rescrape_task_ids"] == []
-    # 重刮还没完成 (这里根本没跑): 不能说「已重新聚合过」.
-    after = await repo.get_identity_review(held.id)
-    assert after is not None
-    assert NARROW_UNFINISHED_HELD_NOTE in after.reason and NARROWED_HELD_NOTE not in after.reason
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_retry_identity_no_without_consistent_sites_stays_pending(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    """只有一个站点与 NFO 一致不足为凭: 照旧判 NO 待审, 不重刮."""
-    nfo = {"title": "A" * 20, "actors": [{"name": "甲"}], "runtime": 100}
-    raw = {"dmm": {"title": "别的", "actors": [{"name": "乙"}], "runtime": 900}, "javbus": nfo, "local_nfo": nfo}
-    meta = await repo.upsert_metadata("MOON-009", raw=raw)
-    library = await repo.create_library(name="lib-m9", path="/lib-m9", auto_organize=False)
-    assert meta.id is not None and library.id is not None
-    media = await repo.create_media_file(library_id=library.id, path="/lib/MOON-009.mp4", metadata_id=meta.id)
-    assert media.id is not None
-    held = await repo.hold_identity(
-        media.id,
-        meta.id,
-        verdict=IdentityVerdict.NO,
-        confidence=0.85,
-        reason="",
-        file_duration=None,
-        difference_reasons=["actors_disjoint"],
-        differences=complete_differences(),
-    )
-    assert held.id is not None
-    install(app, FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="x")))
-
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
-
-    assert body["items"][0]["outcome"] == "pending" and body["rescrape_task_ids"] == []
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_retry_identity_already_narrowed_is_not_rescraped_again(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    title = "見つめられると恥ずかしいのでバックでハメてくれませんか？ 倉多まお"
-    nfo = {"title": title, "actors": [{"name": "倉多まお"}], "runtime": 166}
-    raw = {
-        "dmm": {
-            "title": "【福袋】LUNATICS新春スペシャルボーナス福袋",
-            "actors": [{"name": "森日向子"}],
-            "runtime": 2389,
-        },
-        "mgstage": {**nfo, "runtime": 170},
-        "javbus": {**nfo, "runtime": 170},
-        "local_nfo": nfo,
-    }
-    meta = await repo.upsert_metadata("MOON-005", title=title, raw=raw)
-    library = await repo.create_library(name="lib-m5", path="/lib-m5", auto_organize=False)
-    assert meta.id is not None and library.id is not None
-    media = await repo.create_media_file(library_id=library.id, path="/lib/MOON-005.mp4", metadata_id=meta.id)
-    assert media.id is not None
-    held = await repo.hold_identity(
-        media.id,
-        meta.id,
-        verdict=IdentityVerdict.NO,
-        confidence=0.85,
-        reason="演员不同\n已改用 javbus、mgstage 的数据, 丢弃 dmm",
-        file_duration=None,
-        difference_reasons=["actors_disjoint", "multiple_fields", "narrowed"],
-        differences=complete_differences(),
-    )
-    assert held.id is not None
-    install(app, FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="x")))
-
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [held.id]})).json()
-
-    assert body["items"][0]["outcome"] == "pending" and body["rescrape_task_ids"] == []
-    still = await repo.get_identity_review(held.id)
-    assert still is not None and still.status is IdentityReviewStatus.PENDING
-    assert "narrowed" in still.difference_reasons and NARROWED_HELD_NOTE in still.reason
-    # 重刮时写下的改用 / 丢弃站点那一行随重判保留.
-    assert "已改用 javbus、mgstage 的数据, 丢弃 dmm" in still.reason
-    assert NARROW_UNFINISHED_HELD_NOTE not in still.reason

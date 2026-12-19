@@ -220,19 +220,18 @@ async def test_legacy_nfo_without_finding_does_not_clear_source_conflict(
 
 
 @pytest.mark.asyncio
-async def test_legacy_nfo_finding_merges_with_source_conflict(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+async def test_legacy_nfo_disagreement_adds_no_identity_review_part(
+    no_file_witness: None, repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
+    """(A1) 旧 NFO 的演员与网上不交集 (以前会并进一条「演员不交集」待审): 现在旧 NFO 不判身份, 待审只有站级存疑这一部分."""
     media_id = await _media(repo, tmp_path, BIG_NFO)
 
     await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id, legacy=True))
 
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.PENDING
-    assert str(DifferenceReason.SOURCE_CONFLICT) in review.difference_reasons
-    assert "actors_disjoint" in review.difference_reasons
-    sites = {d.get("site") for d in review.differences}
-    assert sites == {None, "javbus"}
+    assert review.difference_reasons == [str(DifferenceReason.SOURCE_CONFLICT)]
+    assert {d.get("site") for d in review.differences} == {"javbus"}
 
 
 @pytest.mark.asyncio
@@ -262,22 +261,6 @@ async def test_no_conclusion_with_legacy_nfo_clears_review(
 
     review = await repo.get_identity_review_by_media(media_id)
     assert review is not None and review.status is IdentityReviewStatus.RESOLVED
-
-
-@pytest.mark.asyncio
-async def test_plain_rescrape_keeps_nfo_based_pending_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """没有旧 NFO 的重刮不判断旧 NFO 的身份结论: 旧 NFO 留下的待审保持不动."""
-    media_id = await _media(repo, tmp_path, BIG_NFO)
-    await _handler(repo, resource_store, {"dmm": right()}).handle(_payload(media_id, legacy=True))
-    before = await repo.get_identity_review_by_media(media_id)
-    assert before is not None and before.status is IdentityReviewStatus.PENDING
-
-    await _handler(repo, resource_store, {"dmm": right()}).handle(_payload(media_id))
-
-    after = await repo.get_identity_review_by_media(media_id)
-    assert after is not None and after.status is IdentityReviewStatus.PENDING
 
 
 @pytest.mark.asyncio
@@ -330,39 +313,6 @@ async def test_legacy_nfo_reconcile_evidence_excludes_excluded_site(
     assert rows
     for row in rows:
         assert "javbus" not in row.review.evidence
-
-
-@pytest.mark.asyncio
-async def test_plain_rescrape_merges_site_dispute_into_nfo_pending_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """没有旧 NFO 的重刮: 旧 NFO 留下的待审保留 (原因、判定), 站级存疑合并进去, 之后站级清除也只去掉那一部分."""
-    media_id = await _media(repo, tmp_path, BIG_NFO)
-    await _handler(repo, resource_store, {"dmm": right()}).handle(_payload(media_id, legacy=True))
-    before = await repo.get_identity_review_by_media(media_id)
-    assert before is not None and before.status is IdentityReviewStatus.PENDING
-    nfo_reasons = list(before.difference_reasons)
-    assert str(DifferenceReason.SOURCE_CONFLICT) not in nfo_reasons
-
-    await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
-    merged = await repo.get_identity_review_by_media(media_id)
-    assert merged is not None and merged.status is IdentityReviewStatus.PENDING
-    assert merged.difference_reasons == [*nfo_reasons, str(DifferenceReason.SOURCE_CONFLICT)]
-    assert merged.verdict is before.verdict
-    assert {d.get("site") for d in merged.differences} == {None, "javbus"}
-
-    # 再刮一次仍存疑: 站级差异行被替换, 不累积.
-    await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
-    again = await repo.get_identity_review_by_media(media_id)
-    assert again is not None
-    assert sum(1 for d in again.differences if d.get("site")) == sum(1 for d in merged.differences if d.get("site"))
-
-    # 站级存疑没有了: 只去掉站级那部分, 旧 NFO 的原因继续搁置.
-    await _handler(repo, resource_store, {"javdb": right(), "javbus": right()}).handle(_payload(media_id))
-    cleared = await repo.get_identity_review_by_media(media_id)
-    assert cleared is not None and cleared.status is IdentityReviewStatus.PENDING
-    assert cleared.difference_reasons == nfo_reasons
-    assert all("site" not in d for d in cleared.differences)
 
 
 class FailingCrawler:
@@ -439,81 +389,6 @@ def test_unverified_sites_distinguishes_not_found_from_network_errors() -> None:
     )
     # 只有 not_found 算核对过 (no_usable_metadata 可能是解析问题); 一个节点成功的站 (r18dev:jp) 算核对过; 查不出原因的失败 (jav321) 按没核对成算.
     assert unverified == {"javdb", "jav321", "airav"}
-
-
-def test_nfo_part_of_strips_the_site_line_from_merged_reason() -> None:
-    from amane.db.models import IdentityReview
-    from amane.handlers.identity import merge_identity_findings, nfo_part_of, site_part_of, source_identity_finding
-    from amane.handlers.legacy_nfo import IdentityFinding
-
-    nfo = IdentityFinding(
-        verdict=IdentityVerdict.NO,
-        confidence=0.9,
-        reason="演员完全不同",
-        file_duration=None,
-        difference_reasons=["actors_disjoint"],
-        differences=[{"field": "actors", "nfo": ["甲"], "online": ["乙"]}],
-    )
-    site = source_identity_finding(
-        [{"site": "javbus", "dimensions": ["date"], "conflicts_with": ["javdb"], "differences": []}], None
-    )
-    merged = merge_identity_findings(nfo, site)
-    assert merged is not None
-    review = IdentityReview(
-        media_file_id=1,
-        metadata_id=1,
-        status=IdentityReviewStatus.PENDING,
-        verdict=merged.verdict,
-        confidence=merged.confidence,
-        reason=merged.reason,
-        difference_reasons=merged.difference_reasons,
-        differences=[*merged.differences, {"field": "runtime", "nfo": 1, "online": 2, "site": "javbus"}],
-    )
-    part = nfo_part_of(review)
-    assert part is not None and part.reason == "演员完全不同"
-    assert (part.verdict, part.confidence) == (IdentityVerdict.NO, 0.9)
-    site_only = site_part_of(review)
-    assert site_only is not None and site_only.reason.startswith("网上来源之间认成了不同的片")
-    assert "演员完全不同" not in site_only.reason
-
-
-def test_identity_inputs_rebuilds_nfo_part_and_site_part_is_preserved() -> None:
-    from amane.db.models import IdentityReview
-    from amane.handlers.identity import site_part_of
-    from amane.handlers.review_retry import identity_inputs
-
-    context = [
-        {"field": name, "nfo": None, "online": None, "context": True}
-        for name in ("title", "actors", "release", "runtime", "studio", "publisher")
-    ]
-    review = IdentityReview(
-        media_file_id=1,
-        metadata_id=1,
-        status=IdentityReviewStatus.PENDING,
-        verdict=IdentityVerdict.UNAVAILABLE,
-        difference_reasons=["actors_disjoint", "source_conflict"],
-        differences=[
-            *context,
-            {"field": "runtime", "nfo": 123, "online": 89, "site": "javbus"},
-        ],
-    )
-    inputs = identity_inputs(review)
-    assert inputs is not None
-    assessment, comparisons = inputs
-    assert [str(r) for r in assessment.reasons] == ["actors_disjoint"]
-    assert len(comparisons) == 6
-    part = site_part_of(review)
-    assert part is not None and [d["site"] for d in part.differences] == ["javbus"]
-
-    only_site = IdentityReview(
-        media_file_id=1,
-        metadata_id=1,
-        status=IdentityReviewStatus.PENDING,
-        verdict=IdentityVerdict.UNDECIDED,
-        difference_reasons=["source_conflict"],
-        differences=[{"field": "runtime", "nfo": 123, "online": 89, "site": "javbus"}],
-    )
-    assert identity_inputs(only_site) is None
 
 
 class _DeepsLike:

@@ -992,18 +992,6 @@ async def test_copy_duration_for_legacy_nfo_uses_copy_total(repo: Repository, tm
     assert await repo.copy_duration(99999) is None
 
 
-def test_assess_difference_file_runtime_not_misjudged_for_multi_part() -> None:
-    """FILE_RUNTIME 判据: 单段时长对照整片标称会误判, 按副本合计则不会."""
-    from amane.aggregate.reconcile import DifferenceReason, FieldComparison, Verdict, assess_difference
-    from amane.enums import MetadataField
-
-    runtime = FieldComparison(field=MetadataField.RUNTIME, verdict=Verdict.CONFLICT, nfo=120, online=90)
-    single_part = assess_difference([runtime], 60 * 60.0)  # 只拿一段 (60 分) 去比: 与 NFO 的 120 相差超过门槛, 不触发
-    whole_copy = assess_difference([runtime], 120 * 60.0)  # 整份副本合计 120 分: 与 NFO 吻合, 与网上不符 -> 触发
-    assert DifferenceReason.FILE_RUNTIME not in single_part.reasons
-    assert DifferenceReason.FILE_RUNTIME in whole_copy.reasons
-
-
 async def _film_with_raw(
     repo: Repository, tmp_path: Path, number: str, runtime: int, duration: float, site_runtimes: dict[str, int | None]
 ):

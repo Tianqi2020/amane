@@ -6,12 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from amane.aggregate.reconcile import DifferenceAssessment, DifferenceReason, FieldComparison, Verdict
+from amane.aggregate.reconcile import FieldComparison, Verdict
 from amane.db.models import (
     LOCKED_FIELD_NOTE,
-    IdentityResolution,
-    IdentityReview,
-    IdentityReviewStatus,
     IdentityVerdict,
     NfoFieldReview,
     NfoReviewChoice,
@@ -21,8 +18,7 @@ from amane.db.models import (
 from amane.db.repo_types import WriteMode
 from amane.enums import ActorGender, MetadataField
 from amane.handlers.conflict_rules import genders_from_raw
-from amane.handlers.legacy_nfo import judge_identity, ruling_from_review
-from amane.handlers.review_retry import identity_inputs
+from amane.handlers.legacy_nfo import ruling_from_review
 from amane.llm.adjudicator import (
     Adjudication,
     Choice,
@@ -583,184 +579,10 @@ async def seed_identity(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_retry_identity_rebuilds_question(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    diffs = complete_differences()
-    _, media_id, review_id = await seed_identity(
-        repo, "IDE-001", differences=diffs, reasons=["file_runtime"], auto_organize=True
-    )
-    fake = FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.YES, confidence=0.3, reason="拿不准"))
-    install(app, fake)
-
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]})).json()
-    assert body["items"] == [{"kind": "identity", "id": review_id, "outcome": "pending"}]
-    assert body["rescrape_task_ids"] == [] and body["organize_task_ids"] == []
-    question = fake.questions[0]
-    assert question.file_duration_minutes == 120
-    # 六个字段都带上, 含两边一致、没进差异摘要的.
-    assert {c.field for c in question.comparisons} == {F.TITLE, F.RUNTIME, *CONTEXT_FIELDS}
-    held = await repo.get_identity_review(review_id)
-    assert held is not None and held.status is IdentityReviewStatus.PENDING
-    assert held.verdict is IdentityVerdict.LOW_CONFIDENCE and held.confidence == 0.3
-    assert held.differences == diffs and held.reason == "拿不准"  # 完整比对随判定保留, 可以再次重问
-
-    # 判「不是」: 仍待审, 判定改为 NO.
-    fake.identity = IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="演员不同")
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]})).json()
-    assert body["items"][0]["outcome"] == "pending"
-    held = await repo.get_identity_review(review_id)
-    assert held is not None and held.verdict is IdentityVerdict.NO and held.status is IdentityReviewStatus.PENDING
-
-    # 这次把握够: 判为同一部, 待审随之清掉, 并为该文件入队整理.
-    fake.identity = IdentityRuling(same_film=SameFilm.YES, confidence=0.95, reason="对上了")
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]})).json()
-    assert body["items"][0]["outcome"] == "decided"
-    done = await repo.get_identity_review_by_media(media_id)
-    assert done is not None and done.status is IdentityReviewStatus.RESOLVED
-    assert done.resolution is IdentityResolution.RECHECKED
-    assert len(body["organize_task_ids"]) == 1
-    task = await repo.get_task(body["organize_task_ids"][0])
-    assert task is not None and task.payload["media_file_ids"] == [media_id]
-
-    # 已处理的不再重问.
-    n = len(fake.questions)
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]})).json()
-    assert body["accepted_identities"] == 0 and body["skipped_not_pending"] == 1
-    assert len(fake.questions) == n
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_retry_identity_snapshot_changed_is_skipped(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    meta_id, media_id, review_id = await seed_identity(
-        repo, "IDE-004", differences=complete_differences(), reasons=["file_runtime"]
-    )
-    fake = FakeAdjudicator()
-    fake.gate = asyncio.Event()
-    install(app, fake)
-    task = asyncio.create_task(client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]}))
-    await asyncio.wait_for(fake.entered.wait(), 10)
-    # 请求挂起期间重刮刷新了这条待审 (更新时间变了).
-    await repo.hold_identity(
-        media_id,
-        meta_id,
-        verdict=IdentityVerdict.NO,
-        confidence=0.8,
-        reason="重刮的判定",
-        file_duration=7200.0,
-        difference_reasons=["file_runtime"],
-        differences=complete_differences(),
-    )
-    fake.gate.set()
-    body = (await task).json()
-    assert body["items"] == [{"kind": "identity", "id": review_id, "outcome": "skipped"}]
-    held = await repo.get_identity_review(review_id)
-    assert held is not None and held.reason == "重刮的判定" and held.verdict is IdentityVerdict.NO
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_retry_identity_request_failure_changes_nothing(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    _, _, review_id = await seed_identity(repo, "IDE-005", differences=complete_differences(), reasons=["file_runtime"])
-    fake = FakeAdjudicator()
-    fake.fail = True
-    install(app, fake)
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]})).json()
-    assert body["items"][0]["outcome"] == "failed"
-    held = await repo.get_identity_review(review_id)
-    assert held is not None and held.verdict is IdentityVerdict.UNAVAILABLE
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_retry_identity_without_complete_snapshot_rescrapes(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    """老记录只存了差异摘要 (没有两边一致的字段): 重建不了完整问题, 改为提交刮削."""
-    old = [{"field": "runtime", "nfo": 120, "online": 90}]
-    _, media_id, review_id = await seed_identity(repo, "IDE-002", differences=old, reasons=["file_runtime"])
-    fake = FakeAdjudicator()
-    install(app, fake)
-
-    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]})).json()
-    assert body["items"] == [{"kind": "identity", "id": review_id, "outcome": "rescrape"}]
-    assert fake.questions == [] and fake.calls == []
-    assert len(body["rescrape_task_ids"]) == 1
-    task = await repo.get_task(body["rescrape_task_ids"][0])
-    assert task is not None and task.type is TaskType.SCRAPE
-    assert task.payload["media_file_id"] == media_id
-    assert task.payload["legacy_nfo"] is True
-    assert sorted(task.payload["use_cache"]) == ["metadata", "trans"]
-
-
-@pytest.mark.asyncio(loop_scope="function")
-async def test_retry_all_pending_kind_limits_scope(
-    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
-) -> None:
-    _, ids = await seed_fields(repo)
-    _, _, identity_id = await seed_identity(
-        repo, "IDE-003", differences=complete_differences(), reasons=["file_runtime"]
-    )
-    fake = FakeAdjudicator(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="不是"))
-    install(app, fake)
-
-    body = (await client.post("nfo-reviews/retry", json={"all_pending": True, "kind": "identity"})).json()
-    assert body["accepted_fields"] == 0 and body["accepted_identities"] == 1
-    assert fake.calls == [] and len(fake.questions) == 1
-    assert body["items"] == [{"kind": "identity", "id": identity_id, "outcome": "pending"}]
-    row = await repo.get_nfo_review(ids[F.TITLE])
-    assert row is not None and row.confidence is None and row.reason == ""
-
-    body = (await client.post("nfo-reviews/retry", json={"all_pending": True, "kind": "field"})).json()
-    assert body["accepted_fields"] == 2 and body["accepted_identities"] == 0
-    assert len(fake.questions) == 1
-
-
-@pytest.mark.asyncio(loop_scope="function")
 async def test_identity_list_hides_context_items(client: AsyncClient, repo: Repository) -> None:
     await seed_identity(repo, "IDE-006", differences=complete_differences(), reasons=["file_runtime"])
     items = (await client.get("identity-reviews", params={"status": "pending"})).json()["items"]
     assert [d["field"] for d in items[0]["differences"]] == ["title", "runtime"]
-
-
-def test_judge_identity_stores_full_comparison_and_is_stable() -> None:
-    """刮削 hold 身份时把六个字段的比对一并存下; 用存下的内容重建后再判定得到同样的记录."""
-    comparisons = [
-        FieldComparison(F.TITLE, Verdict.CONFLICT, "译名", "原名"),
-        FieldComparison(F.RUNTIME, Verdict.CONFLICT, 120, 90),
-        FieldComparison(F.ACTORS, Verdict.AGREE, ["甲"], ["甲"]),
-        FieldComparison(F.RELEASE, Verdict.ONLINE_ONLY, None, "2020-01-01"),
-        FieldComparison(F.STUDIO, Verdict.EMPTY, None, None),
-        FieldComparison(F.PUBLISHER, Verdict.AGREE, "乙", "乙"),
-        FieldComparison(F.PLOT, Verdict.CONFLICT, "a", "b"),
-    ]
-    assessment = DifferenceAssessment(reasons=(DifferenceReason.FILE_RUNTIME,))
-    finding = judge_identity(assessment, comparisons, None, file_duration=7200.0, min_confidence=0.5)
-    assert finding is not None
-    shown = [d for d in finding.differences if not d.get("context")]
-    assert [d["field"] for d in shown] == ["title", "runtime"]
-    context = {d["field"]: d for d in finding.differences if d.get("context")}
-    assert set(context) == {"actors", "release", "studio", "publisher"}
-    assert context["release"]["nfo"] is None and context["release"]["online"] == "2020-01-01"
-
-    stored = IdentityReview(
-        media_file_id=1,
-        metadata_id=1,
-        verdict=finding.verdict,
-        file_duration=7200.0,
-        difference_reasons=finding.difference_reasons,
-        differences=finding.differences,
-        status=IdentityReviewStatus.PENDING,
-    )
-    inputs = identity_inputs(stored)
-    assert inputs is not None
-    again = judge_identity(inputs[0], inputs[1], None, file_duration=7200.0, min_confidence=0.5)
-    assert again is not None and again.differences == finding.differences
-    # 老记录 (只有差异摘要) 重建不了.
-    stored.differences = shown
-    assert identity_inputs(stored) is None
 
 
 def test_genders_from_raw_snapshots() -> None:
@@ -879,18 +701,6 @@ async def test_retry_does_not_overwrite_hand_edited_field_outside_order_fields(
     assert meta.field_sources["actors"] == "manual" and "actors" in meta.locked_fields
 
 
-def test_judge_identity_failed_request_is_unavailable_with_reason() -> None:
-    """请求失败 (identity.failed) 记 UNAVAILABLE 并带失败理由; 模型自己判不了仍是 UNDECIDED."""
-    assessment = DifferenceAssessment(reasons=(DifferenceReason.FILE_RUNTIME,))
-    failed = IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason="裁决请求失败：超时", failed=True)
-    finding = judge_identity(assessment, [], failed, file_duration=7200.0, min_confidence=0.5)
-    assert finding is not None
-    assert (finding.verdict, finding.reason) == (IdentityVerdict.UNAVAILABLE, "裁决请求失败：超时")
-    undecided = IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason="证据不足")
-    finding = judge_identity(assessment, [], undecided, file_duration=7200.0, min_confidence=0.5)
-    assert finding is not None and finding.verdict is IdentityVerdict.UNDECIDED
-
-
 @pytest.mark.asyncio(loop_scope="function")
 async def test_failed_field_review_is_unadjudicated_and_retry_redecides(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
@@ -932,3 +742,25 @@ async def test_replace_keep_marks_locked_pending_rows_whatever_the_unadjudicated
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
     assert [r.review.reason for r in rows] == [LOCKED_FIELD_NOTE]
     assert await repo.list_unadjudicated_files() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_identity_rescrapes_from_cache_without_the_old_nfo_and_asks_no_model(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """(A1) 身份待审的重试: 旧 NFO 不判身份, 不问大模型, 提交不带旧 NFO 的缓存重刮 (按新规则重判)."""
+    _, media_id, review_id = await seed_identity(
+        repo, "IDE-002", differences=complete_differences(), reasons=["file_runtime"]
+    )
+    fake = FakeAdjudicator()
+    install(app, fake)
+
+    body = (await client.post("nfo-reviews/retry", json={"identity_review_ids": [review_id]})).json()
+
+    assert body["items"] == [{"kind": "identity", "id": review_id, "outcome": "rescrape"}]
+    assert fake.questions == [] and fake.calls == []
+    task = await repo.get_task(body["rescrape_task_ids"][0])
+    assert task is not None and task.type is TaskType.SCRAPE
+    assert task.payload["media_file_id"] == media_id
+    assert not task.payload.get("legacy_nfo")
+    assert sorted(task.payload["use_cache"]) == ["metadata", "trans"]
