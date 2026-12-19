@@ -27,6 +27,9 @@ import type { LogLevel } from "./logs";
 type Theme = "light" | "dark" | "auto";
 type Language = "zh-CN" | "en";
 type BrowseFilterPage = "meta" | "actors" | "tasks";
+/** (fork) 系列补全总览的显示方式. */
+export const SERIES_OVERVIEW_VIEWS = ["list", "grid"] as const;
+export type SeriesOverviewView = (typeof SERIES_OVERVIEW_VIEWS)[number];
 
 const STORAGE_KEY = "amane-web";
 
@@ -91,6 +94,8 @@ interface UIState {
   seriesHiddenLimited: string[];
   /** (fork) 系列作品清单的排序 (`series-works-section.tsx` 的排序键), 默认发售日倒序. */
   seriesWorksSort: { sort_by: string; order: "asc" | "desc" };
+  /** (fork) 系列补全总览的显示方式: 列表 (表格) 或海报墙, 默认列表. */
+  seriesOverviewView: SeriesOverviewView;
   toggleNavbar: () => void;
   setNavbarCollapsed: (collapsed: boolean) => void;
   setTheme: (theme: Theme) => void;
@@ -108,6 +113,7 @@ interface UIState {
   setSeriesShowLimited: (show: boolean) => void; // (fork)
   setSeriesHiddenLimited: (categories: string[]) => void; // (fork)
   setSeriesWorksSort: (sort: { sort_by: string; order: "asc" | "desc" }) => void; // (fork)
+  setSeriesOverviewView: (view: SeriesOverviewView) => void; // (fork)
 }
 
 export const useUIStore = create<UIState>()(
@@ -128,6 +134,7 @@ export const useUIStore = create<UIState>()(
       seriesShowLimited: false, // (fork)
       seriesHiddenLimited: [], // (fork)
       seriesWorksSort: { sort_by: "release", order: "desc" }, // (fork)
+      seriesOverviewView: "list", // (fork)
       toggleNavbar: () => set((s) => ({ navbarCollapsed: !s.navbarCollapsed })),
       setNavbarCollapsed: (collapsed) => set({ navbarCollapsed: collapsed }),
       setTheme: (theme) => set({ theme }),
@@ -151,6 +158,7 @@ export const useUIStore = create<UIState>()(
       setSeriesShowLimited: (show) => set({ seriesShowLimited: show }), // (fork)
       setSeriesHiddenLimited: (categories) => set({ seriesHiddenLimited: categories }), // (fork)
       setSeriesWorksSort: (sort) => set({ seriesWorksSort: sort }), // (fork)
+      setSeriesOverviewView: (view) => set({ seriesOverviewView: view }), // (fork)
     }),
     {
       name: STORAGE_KEY,
@@ -180,6 +188,7 @@ export const useUIStore = create<UIState>()(
             (p.seriesWorksSort.order === "asc" || p.seriesWorksSort.order === "desc")
               ? { sort_by: p.seriesWorksSort.sort_by, order: p.seriesWorksSort.order }
               : { sort_by: "release", order: "desc" }, // (fork)
+          seriesOverviewView: p?.seriesOverviewView === "grid" ? "grid" : "list", // (fork)
           // 持久化值未经校验: 逐项过 schema, 非法项丢弃.
           listDefaults: {
             meta: metaListDefaultsSchema.safeParse(p?.listDefaults?.meta).data,

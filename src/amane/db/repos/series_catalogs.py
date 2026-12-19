@@ -98,6 +98,8 @@ class SeriesCatalogSummary:
     """``limited`` 按种类分开 (其它发行形态记作 ``EDITION``)."""
     unsure: int = 0
     """``total`` 里「拿不准」的部数: 规则判不了、暂按正片显示, 等大模型判定 (见 ``is_kind_unsure``)."""
+    cover: SeriesCatalogWork | None = None
+    """(fork) 总览海报用的代表作: 正片里片库有的最新一部, 片库一部都没有时取最新一部; 清单没有正片为空."""
 
 
 @dataclass(frozen=True)
@@ -466,6 +468,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             limited: Counter[int] = Counter()
             limited_kinds: dict[int, Counter[SeriesWorkKind]] = {i: Counter() for i in ids}
             unsure: Counter[int] = Counter()
+            covers: dict[int, tuple[tuple[bool, str, str], SeriesCatalogWork]] = {}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
                 if (
@@ -478,6 +481,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     ] += 1
                     continue
                 status = SeriesWorkStatus(raw_status)
+                cover_key = (status is not SeriesWorkStatus.MISSING, work.release or "", work.number)
+                if catalog_id not in covers or cover_key > covers[catalog_id][0]:
+                    covers[catalog_id] = (cover_key, work)
                 total[catalog_id] += 1
                 if is_kind_unsure(work):
                     unsure[catalog_id] += 1
@@ -495,6 +501,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 limited=limited[catalog.id],
                 limited_kinds=limited_kinds[catalog.id],
                 unsure=unsure[catalog.id],
+                cover=covers[catalog.id][1] if catalog.id in covers else None,
             )
             for catalog in catalogs
             if catalog.id is not None

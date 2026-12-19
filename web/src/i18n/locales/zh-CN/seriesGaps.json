@@ -11,6 +11,12 @@
   "colActions": "操作",
   "refreshedAt": "刷新于 {{time}}",
   "neverRefreshed": "尚未刷新",
+  "view": {
+    "label": "显示方式",
+    "list": "列表",
+    "grid": "海报"
+  },
+  "posterNoCover": "没有正片封面",
   "empty": "还没有系列清单, 点「刷新全部」生成.",
   "unresolvedTitle": "未找到系列 ID",
   "unresolvedHint": "这些系列名下有影片, 但没能确定 DMM 系列 ID; 每次刷新全部都会重新尝试.",
