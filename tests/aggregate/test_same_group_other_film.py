@@ -7,7 +7,7 @@ import pytest
 
 from amane.aggregate import aggregate
 from amane.aggregate.identity import FileWitness, build_views, judge_sites
-from amane.crawlers.models import SearchQuery
+from amane.crawlers.models import MediaMetadata, SearchQuery
 from tests.aggregate.test_engine import MockCrawler
 from tests.aggregate.test_same_number_cross_site import NEW, NUMBER, OLD, _fd, _film
 
@@ -23,8 +23,13 @@ SPEC = {
 }
 
 
+def _spec_film(site: str) -> MediaMetadata:
+    year, runtime, (title, actor, studio) = SPEC[site]
+    return _film(year, runtime, title, actor, studio, site)
+
+
 def _sites() -> dict[str, MockCrawler]:
-    return {s: MockCrawler(_film(year, runtime, *who, s)) for s, (year, runtime, who) in SPEC.items()}
+    return {s: MockCrawler(_spec_film(s)) for s in SPEC}
 
 
 @pytest.mark.asyncio
@@ -46,7 +51,7 @@ async def test_wrong_film_sites_neither_join_the_main_group_nor_supply_values(ol
 
 
 def test_same_group_site_with_a_hard_conflict_does_not_join_the_main_group() -> None:
-    views = build_views((s, _film(y, r, *w, s)) for s, (y, r, w) in SPEC.items())
+    views = build_views((s, _spec_film(s)) for s in SPEC)
     judgement = judge_sites(views, "dmm", FileWitness(file_duration=_fd(130.2)))
     assert set(judgement.main) == {"dmm", "r18dev", "javdb"}
     assert "wayback_dmm" not in judgement.main

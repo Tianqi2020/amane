@@ -1096,7 +1096,9 @@ async def _same_number_consensus_round(
         if node.site
         in refetch_sites(consensus, lambda site: bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)))
     ]
-    hint = consensus_hint([state.fetched[n.cache_key] for n in nodes if n.site in consensus.winner])  # type: ignore[misc]
+    hint = consensus_hint(
+        [m for n in nodes if n.site in consensus.winner and (m := state.fetched[n.cache_key]) is not None]
+    )
     winner_key = sorted(consensus.winner)
     # (fork) 已经按这部片的线索重取过的站不再重取 (记在快照的 ``consensus_refetch`` 上: 缓存模式反复刮削时不再白发请求);
     # 用户指定了详情页的站重取也只会取回那一页, 同样不重取.

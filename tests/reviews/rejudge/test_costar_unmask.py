@@ -438,7 +438,12 @@ async def test_rejudge_ts_signals_ignore_legacy_nfo_and_split_person_from_film(r
 
     judger = CostarRejudger(repo, HotSettings())
     row = CostarRecord(
-        metadata_id=1, name="大沢真司", status="pending", reason="single_source", groups=["javdb"], written={}
+        metadata_id=1,
+        name="大沢真司",
+        status=CostarStatus.PENDING,
+        reason="single_source",
+        groups=["javdb"],
+        written={},
     )
     from_nfo = SimpleNamespace(
         raw={"local_nfo": {"tags": ["ニューハーフ"], "placeholder_values": {"actor_marks": ["大沢真司:TS"]}}}
