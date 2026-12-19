@@ -842,8 +842,8 @@ def test_same_dmm_id_beats_a_different_wikipedia_wikidata() -> None:
 
 
 def test_different_dmm_ids_are_not_the_same_person() -> None:
-    a = _a(1, "测试甲", ids={**MINNANO, "fanza": "1"})
-    b = _a(2, "测试乙", ids={**MINNANO, "fanza": "2"})
+    a = _a(1, "测试甲", ids=MINNANO, site_ids={"dmm": {"dmm": "1"}})
+    b = _a(2, "测试乙", ids=MINNANO, site_ids={"dmm": {"dmm": "2"}})
     group = _sole(judge_actor_duplicates([a, b], FilmCredits()))
     assert group.verdict is Verdict.WEAK and any("DMM 女优编号不同" in r for r in group.weak_reasons)
 
@@ -862,3 +862,17 @@ def test_shared_dmm_id_needs_an_anchor_site_to_agree() -> None:
     groups = judge_actor_duplicates([a, b, stray], FilmCredits())
     strong = [g for g in groups if g.verdict is Verdict.STRONG]
     assert [sorted(g.members) for g in strong] == [[1, 2]]
+
+
+def test_wikipedia_fanza_alone_is_not_strong() -> None:
+    """wikipedia 的 fanza 是按名字搜页面得来的: 没有锚点站 (minnano / avbase / javdb / theporndb) 也一致时不升强证据."""
+    a = _a(1, "测试甲", ids={"fanza": "5"})
+    b = _a(2, "测试乙", ids={"fanza": "5"})
+    assert _sole(judge_actor_duplicates([a, b], FilmCredits())).verdict is Verdict.WEAK
+
+
+def test_different_wikipedia_fanza_is_not_a_conflict() -> None:
+    a = _a(1, "测试甲", ids={**MINNANO, "avbase": "9", "fanza": "1"})
+    b = _a(2, "测试乙", ids={**MINNANO, "avbase": "9", "fanza": "2"})
+    group = _sole(judge_actor_duplicates([a, b], FilmCredits(), single_source_min=0))
+    assert group.verdict is Verdict.STRONG or not any("DMM" in r for r in group.weak_reasons)
