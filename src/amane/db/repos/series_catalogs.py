@@ -558,11 +558,13 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             return len(await self._alert_rows(session))
 
     async def list_unresolved_series(self) -> list[UnresolvedSeries]:
+        """没能确定 DMM 系列 ID 的本地系列; 名下已经没有影片的不列 (刷新也不再解析它, 见 ``list_series_without_catalog``)."""
         async with self._session() as session:
+            has_films = exists(select(col(Metadata.id)).where(col(Metadata.series) == col(Series.name)))
             stmt = (
                 select(Series, SeriesCatalogLink)
                 .join(SeriesCatalogLink, col(SeriesCatalogLink.series_id) == col(Series.id))
-                .where(col(SeriesCatalogLink.catalog_id).is_(None))
+                .where(col(SeriesCatalogLink.catalog_id).is_(None), has_films)
                 .order_by(col(Series.name))
             )
             return [
