@@ -218,7 +218,7 @@ def select_row_film(
     cands = _row_candidates(rows, hint, clue_names, file_path)
     if not any(is_distinct(a, b) for i, a in enumerate(cands) for b in cands[i + 1 :]):
         return Selection()  # 同号只有一部片: 没有可挑的
-    return select_by_evidence(cands, file_duration)
+    return select_by_evidence(cands, file_duration, decisive=bool(hint and hint.decisive))
 
 
 def rows_of_same_film(rows: Sequence[dict], key: str) -> list[dict]:

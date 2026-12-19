@@ -788,7 +788,7 @@ class DmmCrawler(Crawler):
                     year_clue=year_clue(years, query.file_path),
                 )
             )
-        selection = select_by_evidence(cands, query.file_duration)
+        selection = select_by_evidence(cands, query.file_duration, decisive=bool(query.hint and query.hint.decisive))
         chosen = next((c for c in cands if c.key == selection.key), None)
         if chosen is None:
             return selection, frozenset(self._url_family(u) for u in urls)

@@ -189,6 +189,7 @@ from .rescue import (
 )
 from .same_number_cache import check_note as same_number_check_note
 from .same_number_cache import needs_recheck as needs_same_number_recheck
+from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites
 from .special_edition import apply_special_edition_tag
 from .stale import (
     IDENTITY_DEMOTED,
@@ -921,6 +922,10 @@ async def execute_graph(
         _resolve_scalars(graph, state, rules)
         await _report_progress(on_progress, state, second, field_total)
 
+    rules = await _same_number_consensus_round(
+        graph, state, query, crawlers, snapshots, first, second, load_rules, load_actor_identity, queried, rules
+    )
+
     fallback_nodes = _fallback_candidates(state, query, crawlers)
     if fallback_nodes:
         rules = await _fallback_round(
@@ -1035,6 +1040,93 @@ def _same_film_number(found: str | None, query: str) -> bool:
         return True
     left, right = prefix_digits(found), prefix_digits(query)
     return left is not None and left == right
+
+
+async def _same_number_consensus_round(
+    graph: FetchGraph,
+    state: ExecutionState,
+    query: SearchQuery,
+    crawlers: Mapping[str, CrawlerLike],
+    snapshots: Mapping[SourceKey, dict],
+    first: Sequence[FetchNode],
+    second: Sequence[FetchNode],
+    load_rules: LoadRules | None,
+    load_actor_identity: LoadActorIdentity | None,
+    queried: set[tuple[FacetKind, str]],
+    rules: RulesByKind | None,
+) -> RulesByKind | None:
+    """(fork) 同号多部片: 几部片的片长都与文件对得上 (各站的版本合起来看) 时按独立站点组的多数定是哪一部, 选错片的站按它重取 (一轮).
+
+    规则与理由见 ``same_number_consensus``. 重取只发给输的一边里能按证据挑片的来源, 用户手改过身份字段 (证据里有用户值) 时不做;
+    重取到的结果取代原来的, 取不到 (或仍不是那部片) 就保留原结果. 有站换了结果后重做站级身份核对并重新取值."""
+    fd = query.file_duration
+    if fd is None or fd.seconds <= 0 or (state.witness is not None and state.witness.view is not None):
+        return rules
+    nodes = [node for node in graph.nodes if state.fetched.get(node.cache_key) is not None]
+    with actor_entity_scope(state.actor_identity):
+        views = build_views((node.site, state.fetched[node.cache_key]) for node in nodes)
+        consensus = judge_consensus(views, fd)
+    if consensus is None:
+        return rules
+    redo = [
+        node
+        for node in nodes
+        if node.site
+        in refetch_sites(consensus, lambda site: bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)))
+        and node.site not in state.frozen_sites
+    ]
+    hint = consensus_hint([state.fetched[n.cache_key] for n in nodes if n.site in consensus.winner])  # type: ignore[misc]
+    current().info(
+        "same number consensus",
+        number=state.number,
+        winner=list(consensus.winner),
+        losers=list(consensus.losers),
+        groups=consensus.groups,
+        refetch=[node.site for node in redo],
+    )
+    if hint is None or not redo:
+        return rules
+    before = {node.cache_key: state.fetched.get(node.cache_key) for node in redo}
+    saved = (list(state.sites_queried), list(state.failed), set(state.clue_mismatch), set(state.undecided))
+    pinned_query = copy.copy(query)
+    pinned_query.hint = hint
+    fresh = {key: snap for key, snap in snapshots.items() if key not in before}
+    await _fetch_phase(state, redo, pinned_query, crawlers, fresh, None)
+    state.sites_queried, state.failed, state.clue_mismatch, state.undecided = saved
+    changed = False
+    for key, old in before.items():
+        if state.fetched.get(key) is None:
+            state.fetched[key] = old  # 重取没取到那部片: 保留原结果 (之后的站级核对照常处置)
+        else:
+            changed = True
+    if not changed:
+        return rules
+    for node in redo:
+        if state.fetched.get(node.cache_key) is not before[node.cache_key]:
+            current().info("same number consensus refetched", number=state.number, site=node.site)
+    state.excluded.clear()
+    state.disputed.clear()
+    state.held.clear()
+    state.demoted.clear()
+    state.image_barred.clear()
+    state.deferred = {}
+    state.main_sites = ()
+    state.first_site = None
+    state.identity_frozen = False
+    state.judged = False
+    state.phase1_done = False
+    state.witness_report = None
+    state.duration.clear()
+    state.released_invalid.clear()
+    _check_identity(graph, state, first, crawlers)
+    if second:
+        _check_identity(graph, state, second, crawlers)
+    state.result = AggregatedMetadata(number=state.number)
+    state.field_notes.clear()
+    rules = await _load_rules(load_rules, graph, state, queried, base=rules)
+    await _load_actor_identity(load_actor_identity, graph, state)
+    _resolve_scalars(graph, state, rules)
+    return rules
 
 
 async def _fallback_round(

@@ -28,6 +28,10 @@ class SearchHint:
     actors: tuple[str, ...] = ()
     title: str | None = None
 
+    decisive: bool = False
+    """(fork) 聚合层按跨站一致性定下的那部片 (多个独立站点组指向它、片长也对得上): 能按证据挑片的来源在同号几部里先选与它吻合的,
+    压过片长与文件名 / 目录名线索 (来源自己看不到别的站里这部片的其它版本, 片长会指向另一部)."""
+
     @property
     def is_empty(self) -> bool:
         return self.year is None and not self.studio and not self.publisher and not self.actors

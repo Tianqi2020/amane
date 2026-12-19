@@ -99,7 +99,7 @@ def _separated(best: Candidate, cands: Sequence[Candidate], fd: FileDuration) ->
     return best_gap <= CLOSEST_MAX_MINUTES or not any(fd.matches(c.runtime) is True for c in others)
 
 
-def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration) -> Selection:
+def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration, *, decisive: bool = False) -> Selection:
     """候选 (保持调用方给的优先顺序) 里选与文件吻合的那部. 候选要尽量是这个番号在来源里的全部条目 (不只前一两个).
 
     - 候选都是同一部片 (片商相同、年份相近; 只是几个商品): 片长在容差内的取排在最前的, 没有就不下结论
@@ -111,9 +111,14 @@ def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration) -> Selectio
          其次是路径里的年份只对得上其中一部片; 再次是条目线索, 它必须指向的恰好是片长最接近、且在容差内的那部才算数.
       3. 没有一部的片长在容差内: 文件名 / 目录名线索唯一指向的那部片; 其次是「最接近的不算差很远、其余不同的片都差很远」时的最接近者;
          再次是最接近、不算差很远、又是条目线索唯一指向的那部; 再次是路径年份唯一对得上的那部; 否则未定.
+    0. ``decisive`` (聚合层按多个独立站点组的一致结论定下了是哪一部, 见 ``SearchHint.decisive``) 且候选里有与它吻合的一部: 直接选它.
       都挑不出: 未定 (调用方不写入这一来源的任何一部, 交身份待审).
     """
     in_tol = [c for c in cands if fd.matches(c.runtime) is True]
+    if decisive and _one_film(cands) is None and (agreed := _one_film([c for c in cands if c.hint_match])) is not None:
+        # (fork) 聚合层核对出的多数一致的那部片 (``SearchHint.decisive``): 先于片长与路径线索. 同一部片的几个商品里取片长在容差内排最前的.
+        same = [c for c in cands if not is_distinct(agreed, c)]
+        return Selection(next((c for c in same if c in in_tol), agreed).key, basis="consensus")
     if _one_film(cands) is not None:
         return Selection(in_tol[0].key, basis="single" if len(in_tol) == 1 else "same_film") if in_tol else Selection()
     timed = sorted((c for c in cands if c.runtime and c.runtime > 0), key=lambda c: _gap_minutes(c, fd))

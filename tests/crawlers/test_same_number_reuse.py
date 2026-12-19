@@ -259,6 +259,16 @@ def test_r18dev_abf083_duration_wins_over_folder_clue() -> None:
         assert selection.key == f"{nearest['content_id']}|{nearest['service_code']}"
 
 
+def test_r18dev_abf083_decisive_hint_from_the_cross_site_majority_picks_the_2024_row() -> None:
+    """其它站的多数一致指向 2024 年那部 (它在 MGS 有 150 分的加长版, 本站只有 120 分): 带 ``decisive`` 线索时压过片长."""
+    hint = SearchHint(year=2024, studio="PRESTIGE", decisive=True)
+    selection = select_row_film(_ABF083, _file(153.25596666666667), hint)
+    assert selection.key == "118abf083|mono" and selection.basis == "consensus"
+    # 线索不是 decisive 时仍按片长
+    plain = select_row_film(_ABF083, _file(153.25596666666667), SearchHint(year=2024))
+    assert plain.key == "436abf00083|digital"
+
+
 def test_r18dev_sksk003_picks_the_142_minute_digital_row() -> None:
     rows = [
         _row("33sksk003", "mono", 115, "2013-10-25", 40077, 208317),

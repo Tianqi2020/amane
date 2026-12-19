@@ -1,0 +1,121 @@
+"""(fork) 同号多部片的跨站一致性核对.
+
+站点自己挑同号的哪一部时只看得到本站的商品: ABF-083 的 2024 年那部在 DMM 与 r18.dev 只有 120 分的版本, 在 MGS 却有 150 分的加长版
+(文件 153.3 分就是它), 两站按片长只会选 150 分的 2015 年旧片. 这里在各站都取到之后, 把「这部片在各站的版本」合起来看:
+
+- 按站与站之间的比对 (``compare_views``) 把各站的结果聚成片 (同一部片的几个商品在一起);
+- 片里任何一个站的片长与文件吻合, 这部片就与文件对得上 (片长看整部片, 不只看某个站的商品);
+- 对得上文件的片只有一部: 不动 (文件时长初筛与站级核对已能处理);
+- 对得上的不止一部 (片长打平): 看谁被更多**独立站点组** (``site_group``) 列出, 严格多的那部胜出, 站点按它重取; 同样多就不定,
+  交给原有的冲突审核, 不硬选. 文件名 / 目录名线索与旧 NFO 都不参与 (它们是旧软件按旧刮削结果起的名).
+
+纯函数, 只做判定; 重取与重判在 ``engine`` 里.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from ..crawlers.hint import release_years
+from ..crawlers.models import FileDuration, MediaMetadata, SearchHint
+from .actor_merge import site_group
+from .identity import Dimension, DurationRelation, Relation, SiteView, compare_views, duration_relation
+
+
+@dataclass(frozen=True)
+class Consensus:
+    """一次一致性核对的结论."""
+
+    winner: tuple[str, ...]
+    """胜出的那部片里的站."""
+    losers: tuple[str, ...]
+    """与胜出的片判为不同片的站 (没有任何一个站与胜出的片同一部)."""
+    groups: dict[str, int]
+    """每部对得上文件的片 (用它排最前的站标记) 的独立站点组数."""
+
+
+def _same_film(a: SiteView, b: SiteView) -> bool:
+    """同一部片: 站与站之间判为同一部; 或只有片长不同 (同一部片的配信 / 通販 / MGS 加长版片长本来就不一样), 日期与演员都对得上."""
+    pair = compare_views(a, b)
+    if pair.relation is Relation.SAME:
+        return True
+    return (
+        pair.relation is Relation.UNSURE
+        and pair.conflict == (Dimension.RUNTIME,)
+        and Dimension.DATE in pair.agree
+        and Dimension.ACTORS in pair.agree
+    )
+
+
+def _clusters(views: Sequence[SiteView]) -> list[list[SiteView]]:
+    parent = {v.site: v.site for v in views}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, a in enumerate(views):
+        for b in views[i + 1 :]:
+            if _same_film(a, b):
+                parent[find(a.site)] = find(b.site)
+    out: dict[str, list[SiteView]] = {}
+    for v in views:
+        out.setdefault(find(v.site), []).append(v)
+    return list(out.values())
+
+
+def _different(a: Sequence[SiteView], b: Sequence[SiteView]) -> bool:
+    """两部片的站之间至少有一对判为不同片、且没有一对判为同一部."""
+    relations = {compare_views(x, y).relation for x in a for y in b}
+    return Relation.DIFFERENT in relations and Relation.SAME not in relations
+
+
+def judge_consensus(views: Sequence[SiteView], fd: FileDuration) -> Consensus | None:
+    """片长打平的几部片里按独立站点组数选出胜出的那部; 没有打平、或平票、或没有严格多数时为 ``None``."""
+    clusters = _clusters(views)
+    if len(clusters) < 2:
+        return None
+    matched = [c for c in clusters if any(duration_relation(fd, v.runtime) is DurationRelation.MATCH for v in c)]
+    if len(matched) < 2:
+        return None
+    count = {id(c): len({site_group(v.site) for v in c}) for c in matched}
+    best = max(matched, key=lambda c: count[id(c)])
+    rivals = [c for c in matched if c is not best and _different(best, c)]
+    if not rivals or any(count[id(c)] >= count[id(best)] for c in rivals):
+        return None
+    losers = [v.site for c in clusters if c is not best and _different(best, c) for v in c]
+    return Consensus(
+        winner=tuple(v.site for v in best),
+        losers=tuple(losers),
+        groups={",".join(v.site for v in c): count[id(c)] for c in matched},
+    )
+
+
+def consensus_hint(metas: Sequence[MediaMetadata]) -> SearchHint | None:
+    """胜出的片在各站的结果合成的线索 (年份、片商、演员、标题取多数 / 并集), ``decisive`` 为真."""
+    years = Counter(min(ys) for m in metas if (ys := release_years(m)))
+    studios = Counter(m.studio for m in metas if m.studio)
+    publishers = Counter(m.publisher for m in metas if m.publisher)
+    actors = tuple(dict.fromkeys(a.name for m in metas for a in m.actors if a.name))
+    title = next((m.title for m in metas if m.title), None)
+    hint = SearchHint(
+        year=years.most_common(1)[0][0] if years else None,
+        studio=studios.most_common(1)[0][0] if studios else None,
+        publisher=publishers.most_common(1)[0][0] if publishers else None,
+        actors=actors,
+        title=title,
+        decisive=True,
+    )
+    return None if hint.is_empty else hint
+
+
+def refetch_sites(consensus: Consensus, picks_by_evidence: Callable[[str], bool]) -> list[str]:
+    """要按胜出的片重取的站: 输的一边里能按证据挑同号哪一部的来源."""
+    return [site for site in consensus.losers if picks_by_evidence(site)]
+
+
+__all__ = ["Consensus", "consensus_hint", "judge_consensus", "refetch_sites"]
