@@ -742,7 +742,7 @@ async def test_old_review_on_a_field_blocked_by_the_model_is_still_closed_and_re
     from amane.enums import MetadataField
     from amane.llm.offline import OfflineGate, offline_gate
 
-    lineage, _ = layers
+    _lineage, _ = layers
     metadata_id = await _first_scrape(repo, resource_store)
     await repo.replace_nfo_reviews(
         metadata_id,
