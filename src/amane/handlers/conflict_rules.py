@@ -144,6 +144,9 @@ async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, Ac
         ).items()
         if flag.level == FlagLevel.CONFIRMED
     }
+    established = await repo.established_actor_ids(
+        sorted({i for ids, _, ambiguous in found.values() if not ambiguous for i in ids})
+    )
     return {
         name: ActorEntity(
             ids=ids,
@@ -151,6 +154,7 @@ async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, Ac
             ambiguous=ambiguous,
             gender_confirmed=name in confirmed,
             protected=bool(ids & flagged),
+            established=not ambiguous and bool(ids) and ids <= established,
         )
         for name, (ids, gender, ambiguous) in found.items()
     }
