@@ -290,6 +290,8 @@ class Assessment:
     """页面日期窗口内库里的影片数 (页面有作品列表、零重合、窗口已知时才有值, 否则 0)."""
     counter: bool = False
     """反证: 只给标题的站点, 窗口内库里有足够多的影片却一部都对不上 (不够判 ``FOREIGN``)."""
+    library_empty: bool = False
+    """(fork) 页面有作品列表, 但库里这位演员没有任何影片 (没有可对照的作品): 此时才允许单一来源凭资料采用 (``judge_unsettled_source``)."""
     detail: Mapping[str, object] = field(default_factory=dict)
     """判定依据 (存进 ``actor_identity_records.detail``): 页面是否列全、最早日期、窗口内库里影片数、排除的实体、命中的番号 (前 20 个)."""
 
@@ -322,7 +324,9 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
             return _cast_assessment(cast_name, cast_numbers, listed, detail)
         return Assessment(Evidence.NONE, reason="页面没有作品列表", detail=detail)
     if not refs and not refs.shared_only:
-        return Assessment(Evidence.NONE, listed=listed, reason="库里该演员没有影片", detail=detail)
+        return Assessment(
+            Evidence.NONE, listed=listed, reason="库里该演员没有影片", library_empty=True, detail=detail
+        )
     matched = sorted(numbers & refs.numbers)
     common = len(matched) + len(titles & refs.title_keys)
     dated = _dated_title_matches(meta, refs)
@@ -1171,6 +1175,7 @@ def _unsettled_verdict(
         listed=a.listed,
         common=a.common,
         window=a.window,
+        library_empty=a.library_empty,
         sole_info_source=not others,
         placeholder_entry=not meta.name or is_anonymous_name(meta.name, rules) or is_placeholder(meta.name),
         rules=rules,
