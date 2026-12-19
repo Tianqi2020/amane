@@ -237,6 +237,20 @@ async def test_without_r18_only_title_rules_apply(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_llm_answer_is_dropped_once_its_case_is_gone(repo: Repository) -> None:
+    """大模型的回答只对当时的疑例有效: 来源改了标题、不再与更早的作品同标题时, 回到正片, 不沿用旧回答."""
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.9)})
+    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source())
+    assert (await _kinds(repo, catalog_id))["DUP-010"] is SeriesWorkKind.REISSUE
+
+    await repo.apply_series_works(catalog_id, [_w("DUP-010", "別の作品になった題名です", "2018-01-01")])
+    await SeriesKindClassifier(repo, _Judge()).classify([catalog_id], _source())
+    row = await _work(repo, catalog_id, "DUP-010")
+    assert (row.kind, row.kind_source) == (SeriesWorkKind.ORIGINAL, None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_rule_verdict_that_no_longer_holds_goes_back_to_original(repo: Repository) -> None:
     catalog_id = await _catalog(repo, _mixed())
     await SeriesKindClassifier(repo).classify([catalog_id], _source())

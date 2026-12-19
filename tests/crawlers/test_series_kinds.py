@@ -277,10 +277,10 @@ def _a(number: str, release: str, actors: tuple[str, ...] = (), runtime: int | N
     ("later", "earlier", "kind"),
     [
         # 换厂牌 / 番号再发同一部片: 标题相同, 出演者有交集 (写法差全角空格也算) 或片长几乎相同
-        (_a("SBNR-964", "2020-12-01", ("みひな",)), _a("NSPS-946", "2020-11-01", ("みひな",)), SeriesWorkKind.REISSUE),
+        (_a("NEW-001", "2020-12-01", ("みひな",)), _a("OLD-001", "2020-11-01", ("みひな",)), SeriesWorkKind.REISSUE),
         (
-            _a("SBNR-964", "2020-12-01", ("みひな 　",)),
-            _a("NSPS-946", "2020-11-01", ("みひな",)),
+            _a("NEW-001", "2020-12-01", ("みひな 　",)),
+            _a("OLD-001", "2020-11-01", ("みひな",)),
             SeriesWorkKind.REISSUE,
         ),
         (_a("NEW-002", "2021-01-01", runtime=118), _a("OLD-002", "2020-01-01", runtime=120), SeriesWorkKind.REISSUE),
@@ -290,6 +290,10 @@ def _a(number: str, release: str, actors: tuple[str, ...] = (), runtime: int | N
         (_a("NEW-005", "2021-01-01", runtime=60), _a("OLD-005", "2020-01-01", runtime=120), None),
         (_a("NEW-006", "2021-01-01", runtime=120), _a("OLD-006", "2020-01-01"), None),
         (_a("NEW-007", "2021-01-01", ("",)), _a("OLD-007", "2020-01-01", ("",)), None),
+        # 两边都列了出演者却没交集: 【】里换了角色名的续作, 片长再接近也不算
+        (_a("NEW-009", "2021-01-01", ("別人",), 135), _a("OLD-009", "2020-01-01", ("みひな",), 131), None),
+        # 号码相同 (特典版、同一商品的另一种编号): 归版本判断, 不按同标题当重发
+        (_a("OLD-010-V", "2021-01-01", runtime=180), _a("OLD-010", "2020-01-01", runtime=180), None),
         # 标题不同 (续作只差编号) 不比
         (
             _a("NEW-008", "2021-01-01", ("みひな",), title=REPUBLISHED + "2"),
@@ -312,6 +316,60 @@ def test_same_title_republished_needs_shared_actor_or_runtime(
         verdict = out.verdicts[later.number]
         assert (verdict.kind, verdict.of) == (kind, earlier.number)
         assert "换番号再发" in verdict.reason
+
+
+def _r(number: str, cid: str, release: str, runtime: int = 120, actors: tuple[str, ...] = ()) -> KindEntry:
+    return KindEntry(number, cid, REPUBLISHED, release, runtime, (), actors)
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        # 厂商把同一部片换个番号出租赁版 (cid 尾带 r): 租赁版晚出、先出都是它算版本, 通常版是正片
+        pytest.param(
+            [_r("REN-964", "164ren964r", "2020-12-24", 128), _r("SEL-946", "sel00946", "2020-11-23", 129)],
+            {"REN-964": "SEL-946"},
+            id="rental-later",
+        ),
+        pytest.param(
+            [_r("REN-507", "164ren507r", "2016-03-25", 96), _r("SEL-455", "sel00455", "2016-04-24", 95)],
+            {"REN-507": "SEL-455"},
+            id="rental-earlier",
+        ),
+        # 同标题的通常版有几部: 配发售日最近的那部
+        pytest.param(
+            [
+                _r("REN-100", "1ren100r", "2020-06-01"),
+                _r("SEL-001", "sel00001", "2019-01-01"),
+                _r("SEL-099", "sel00099", "2020-05-01"),
+            ],
+            {"REN-100": "SEL-099", "SEL-099": "SEL-001"},
+            id="nearest-release",
+        ),
+        # 出演者不同: 不是同一部片, 不配对 (交大模型)
+        pytest.param(
+            [
+                _r("REN-200", "1ren200r", "2020-06-01", actors=("甲",)),
+                _r("SEL-200", "sel00200", "2020-05-01", actors=("乙",)),
+            ],
+            {},
+            id="different-actors",
+        ),
+        # 两部都是租赁版: 没有通常版可配, 按先后判重发
+        pytest.param(
+            [_r("REN-310", "1ren310r", "2020-06-01"), _r("REN-300", "1ren300r", "2020-05-01")],
+            {"REN-310": "REN-300"},
+            id="both-rental",
+        ),
+    ],
+)
+def test_rental_twin_with_another_number_is_an_edition(rows: list[KindEntry], expected: dict[str, str]) -> None:
+    out = classify_kinds(rows, "")
+    assert {number: verdict.of for number, verdict in out.verdicts.items()} == expected
+    for number, verdict in out.verdicts.items():
+        rental = number.startswith("REN-") and not expected.get(number, "").startswith("REN-")
+        assert verdict.kind is (SeriesWorkKind.EDITION if rental else SeriesWorkKind.REISSUE)
+        assert ("租赁版" in verdict.reason) is rental
 
 
 def test_classification_is_deterministic_and_independent_of_input_order() -> None:

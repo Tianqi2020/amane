@@ -197,7 +197,8 @@ class SeriesKindClassifier:
                 continue
             verdict = outcome.verdicts.get(row.number)
             case = outcome.cases.get(row.number)
-            kept_llm = row.kind_source is SeriesKindSource.LLM and row.kind_version == RULE_VERSION
+            # 大模型的回答只对它回答的那个疑例有效: 规则改判后疑例不在了 (比如对方被认成租赁版), 旧回答作废.
+            kept_llm = case is not None and row.kind_source is SeriesKindSource.LLM and row.kind_version == RULE_VERSION
             if verdict is not None:
                 report.rule += 1
                 target = WorkKindUpdate(

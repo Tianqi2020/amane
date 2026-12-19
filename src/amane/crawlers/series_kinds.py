@@ -7,12 +7,13 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
 
 - **版本**: 复用 ``work_editions`` 的番号变体判断 (前缀 / 后缀与标题对得上基础作品、【数量限定】【FANZA限定】、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀、
   以及同一商品的两种写法 (号码相同、字母只差结尾的 D, 如 ``SHK-612`` 与 ``SHKD-612``); 补的这几种要基础番号也在清单里且标题相同才算 (D 后缀的标题相同也可以是原始标题完全相同, 不要求去掉系列名后够长).
+  租赁 cid 的作品与另一个番号的同标题非租赁作品有同一部片的佐证 (见「重发」) 时也是版本 (租赁版), 不论先后, 配发售日最近的那部.
 - **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
   标题带 リマスター / ノーカット 的不算.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
   标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
 - **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; 或规范化标题与更早的作品完全相同 (不是连号分割), 并且出演者有交集或片长相差不超过
-  ``_SAME_RUNTIME_MINS`` 分钟 / ``_SAME_RUNTIME_RATIO`` (厂商换个番号或厂牌再发同一部片); 只有标题相同、没有这两样佐证的交大模型. AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
+  ``_SAME_RUNTIME_MINS`` 分钟 / ``_SAME_RUNTIME_RATIO`` (厂商换个番号或厂牌再发同一部片; 两边都列了出演者却没交集的不算); 号码相同的 (特典版等) 与只有标题相同、没有佐证的交大模型. AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
   アウトレット / プレイバック / 再販 的再版商品不要求原片在清单里, 原片番号取 cid 去掉 ``ai`` 的番号、或番号多出前缀的同号同标题作品.
 
 规范化标题去掉系列名前缀、全部标点符号与空白、【】标记和リマスター / ノーカット 字样, 统一 NFKC 与大小写.
@@ -22,9 +23,11 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import date
 
 from ..db.models import SeriesWorkKind
-from .work_editions import FORM_LABELS, CatalogEntry, classify_editions, title_key
+from .editions import EditionKind, cid_format_kind
+from .work_editions import FORM_LABELS, FORM_RENTAL, CatalogEntry, classify_editions, title_key
 from .work_number import canonical_number, limited_edition_numbers
 
 __all__ = [
@@ -56,10 +59,10 @@ _MIN_SHARED = 16
 """分割版比对: 两个规范化标题开头相同的字数至少这么多, 且占较短标题的比例不低于 ``_SHARED_RATIO`` (续集只在编号处分叉, 占比不够)."""
 _SHARED_RATIO = 0.7
 _SPLIT_MAX_RATIO = 0.7
+"""拆出的一部不超过原片片长的这个比例才算「明显更短」: 拆成两三部时每部约一半到三分之二; 续作与原片长度相近, 片长不明的更不能由规则定."""
 _SAME_RUNTIME_MINS = 5
 _SAME_RUNTIME_RATIO = 0.05
 """同标题再发的片长佐证: 两边片长都知道, 相差不超过 5 分钟或较长一部的 5% (取大); 片头预告与特典会让片长略有出入."""
-"""拆出的一部不超过原片片长的这个比例才算「明显更短」: 拆成两三部时每部约一半到三分之二; 续作与原片长度相近, 片长不明的更不能由规则定."""
 
 _KEYWORDS = re.compile(
     r"総集編|総集篇|傑作選|永久保存|コレクション|\d+枚組|(?<!\d)(?:[2-9]|\d{2,})タイトル"
@@ -138,6 +141,15 @@ def raw_title_key(title: str | None) -> str:
         return ""
     text = _MASK_CHARS.sub("●", unicodedata.normalize("NFKC", title))
     return "".join(text.split()).casefold()
+
+
+_NUMBER_CORE = re.compile(r"\d*(?P<letters>[A-Z]+)-?(?P<digits>\d+)")
+
+
+def _number_core(number: str) -> tuple[str, int] | None:
+    """番号开头的字母与号码 (去掉数字前缀与号码后的后缀): ``SDDE-744-V`` 与 ``SDDE-744`` 同为 ``(SDDE, 744)``."""
+    match = _NUMBER_CORE.match(unicodedata.normalize("NFKC", number).strip().upper())
+    return (match["letters"], int(match["digits"])) if match else None
 
 
 def _parts(number: str) -> tuple[str, int] | None:
@@ -306,15 +318,55 @@ def _actor_key(name: str) -> str:
 
 
 def _same_content(entry: KindEntry, origin: KindEntry) -> str | None:
-    """同标题两部作品是同一部片的佐证: 出演者有交集, 或片长几乎相同; 都没有返回 None."""
-    shared = {_actor_key(a) for a in entry.actors if a.strip()} & {_actor_key(a) for a in origin.actors if a.strip()}
-    if shared:
+    """同标题两部作品是同一部片的佐证: 出演者有交集, 或片长几乎相同; 都没有返回 None.
+
+    两边都列了出演者却没有交集时不是同一部片 (【】里换了角色名的续作, 规范化后标题相同), 片长再接近也不算.
+    """
+    mine = {_actor_key(a) for a in entry.actors if a.strip()}
+    theirs = {_actor_key(a) for a in origin.actors if a.strip()}
+    if mine & theirs:
         return "出演者相同"
+    if mine and theirs:
+        return None
     if entry.runtime_mins and origin.runtime_mins:
         longer = max(entry.runtime_mins, origin.runtime_mins)
         if abs(entry.runtime_mins - origin.runtime_mins) <= max(_SAME_RUNTIME_MINS, longer * _SAME_RUNTIME_RATIO):
             return "片长相同"
     return None
+
+
+def _same_content_twin(
+    entry: KindEntry, others: Sequence[KindEntry], norm: dict[str, str], exclude: set[str]
+) -> tuple[KindEntry, str] | None:
+    """规范化标题与 ``entry`` 相同、有同一部片佐证 (``_same_content``) 的另一个番号的作品, 不论发售先后; 有几部时取发售日最近的.
+
+    号码相同的 (``SDDE-744`` 与 ``SDDE-744-V`` 这类) 归版本判断, 不在这里配对.
+    """
+    mine = norm[entry.number]
+    core = _number_core(entry.number)
+    if len(mine) < _MIN_TITLE:
+        return None
+    best: tuple[tuple[int, str], KindEntry, str] | None = None
+    for other in others:
+        if other.number == entry.number or other.number in exclude or norm[other.number] != mine:
+            continue
+        if core is not None and _number_core(other.number) == core:
+            continue
+        evidence = _same_content(entry, other)
+        if evidence is None:
+            continue
+        key = (_day_gap(entry.release, other.release), other.number)
+        if best is None or key < best[0]:
+            best = (key, other, evidence)
+    return (best[1], best[2]) if best else None
+
+
+def _day_gap(first: str | None, second: str | None) -> int:
+    """两个发售日相隔的天数; 有一边不知道时排在最后."""
+    try:
+        return abs((date.fromisoformat(first or "") - date.fromisoformat(second or "")).days)
+    except ValueError:
+        return 1 << 30
 
 
 def _clearly_shorter(entry: KindEntry, origin: KindEntry) -> bool:
@@ -434,6 +486,20 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
                     ),
                 )
 
+    # 租赁版: 租赁 cid 的作品与另一个番号的同标题、同一部片的非租赁作品配对 (厂商把同一部片换个番号再出租赁版, 先后不定).
+    rentals = {e.number for e in rows if e.content_id and cid_format_kind(e.content_id) is EditionKind.RENTAL}
+    for entry in rows:
+        if entry.number not in rentals or entry.number in out.verdicts or entry.number in out.cases:
+            continue
+        twin = _same_content_twin(entry, rows, norm, set(out.verdicts) | rentals)
+        if twin is not None:
+            partner, evidence = twin
+            out.verdicts[entry.number] = KindVerdict(
+                SeriesWorkKind.EDITION,
+                f"其它发行形态 ({FORM_LABELS[FORM_RENTAL]}), 与 {partner.number} 标题相同、{evidence}",
+                partner.number,
+            )
+
     # 重发 / 同标题但不合分割版规则的: 前者规则定, 后者交大模型.
     for entry in rows:
         if entry.number in out.verdicts or entry.number in out.cases or not entry.title:
@@ -441,11 +507,13 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
         origin = _origin_of(entry, rows, norm, set(out.verdicts), loose=False)
         if origin is None or norm[origin.number] != norm[entry.number]:
             continue
+        # 号码相同的 (同一商品的另一种编号写法、特典版) 不按同标题当重发, 交大模型.
+        same_number = (core := _number_core(entry.number)) is not None and core == _number_core(origin.number)
         if _REMASTER.search(unicodedata.normalize("NFKC", entry.title)):
             out.verdicts[entry.number] = KindVerdict(
                 SeriesWorkKind.REISSUE, f"AI リマスター, 与 {origin.number} 同标题", origin.number
             )
-        elif (evidence := _same_content(entry, origin)) is not None:
+        elif not same_number and (evidence := _same_content(entry, origin)) is not None:
             out.verdicts[entry.number] = KindVerdict(
                 SeriesWorkKind.REISSUE, f"与更早的 {origin.number} 标题相同、{evidence}, 换番号再发", origin.number
             )
