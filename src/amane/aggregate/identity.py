@@ -1050,7 +1050,7 @@ _HARD_DIMENSIONS = frozenset({Dimension.DATE, Dimension.RUNTIME, Dimension.ACTOR
 def product_clash(nfo: SiteView, site: SiteView) -> bool:
     """旧 NFO 与站点在商品层面不是同一部: 标题明确对不上、片商也明确不是同一家 (``PairComparison.maker_conflict``).
 
-    ``compare_views`` 只在日期也冲突时才把片商冲突计入「不同片」; 日期、片长碰巧相近的同号撞片 (NIN-004: 同年同日的另一部) 靠这一条认出."""
+    ``compare_views`` 只在日期也冲突时才把片商冲突计入「不同片」; 日期、片长碰巧相近的同号撞片 (FKB-004: 同年同日的另一部) 靠这一条认出."""
     pair = compare_views(nfo, site)
     return pair.maker_conflict and Dimension.TITLE in pair.conflict
 

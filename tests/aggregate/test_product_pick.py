@@ -1,6 +1,6 @@
 """同号撞片的选边 (``aggregate.product_pick``): 旧 NFO 与网上是商品层面不同的两部片时, 按文件的独立证据选一边, 不按站点数投票.
 
-取值取自开发库快照 (BUG-023 / BUG-004 / SKSK-001 / SKSK-003 库里错、旧 NFO 对; NIN-004 / TEN-019 库里对、旧 NFO 错).
+取值取自开发库快照 (FKA-023 / FKA-004 / FKC-001 / FKC-003 库里错、旧 NFO 对; FKB-004 / FKD-019 库里对、旧 NFO 错).
 """
 
 from __future__ import annotations
@@ -21,45 +21,45 @@ from amane.crawlers.models import FileDuration, FilmActor, MediaMetadata
 from amane.handlers.file_witness import pick_settings_of
 from amane.handlers.preferred_content_id import pin_counter_evidence
 
-DMM_BUG023 = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=bug023/"
-NFO_BUG023 = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=h_918bug023/"
+DMM_FKA023 = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=fka023/"
+NFO_FKA023 = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=h_918fka023/"
 
 
 def _m(number: str, **kw: object) -> MediaMetadata:
     return MediaMetadata(number=number, **kw)  # type: ignore[arg-type]
 
 
-def _bug023_sites() -> list[tuple[str, MediaMetadata]]:
+def _fka023_sites() -> list[tuple[str, MediaMetadata]]:
     """2008 年奉行 (BRAVO) 的合集 120 分: dmm / r18dev / javlibrary / wayback_dmm 都是它; javdb 是 2018 年バミューダ 131 分."""
     old = {"title": "SHEMALES FUCK×4", "release": "2008-08-13", "runtime": 120}
     return [
-        ("dmm", _m("BUG-023", **old, studio="奉行", source_url=DMM_BUG023)),
-        ("r18dev:jp", _m("BUG-023", **old, studio="奉行", external_id="bug023")),
-        ("javlibrary", _m("BUG-023", **old, studio="BRAVO")),
-        ("javbus", _m("BUG-023", **{**old, "runtime": 115}, studio="BRAVO")),
+        ("dmm", _m("FKA-023", **old, studio="奉行", source_url=DMM_FKA023)),
+        ("r18dev:jp", _m("FKA-023", **old, studio="奉行", external_id="fka023")),
+        ("javlibrary", _m("FKA-023", **old, studio="BRAVO")),
+        ("javbus", _m("FKA-023", **{**old, "runtime": 115}, studio="BRAVO")),
         (
             "javdb",
             _m(
-                "BUG-023",
+                "FKA-023",
                 title="金粉令嬢 光輝美少女的變態交尾 日向澪",
                 release="2018-12-21",
                 runtime=131,
                 studio="バミューダ",
-                actors=[FilmActor(name="ひなた澪")],
+                actors=[FilmActor(name="演员日")],
             ),
         ),
     ]
 
 
-def _bug023_nfo() -> MediaMetadata:
+def _fka023_nfo() -> MediaMetadata:
     return _m(
-        "BUG-023",
-        title="金粉令嬢 輝く美少女の変態交尾 ひなた澪",
+        "FKA-023",
+        title="金粉令嬢 輝く美少女の変態交尾 演员日",
         release="2018-12-21",
         runtime=130,
         studio="バミューダ",
-        actors=[FilmActor(name="ひなた澪")],
-        source_url=NFO_BUG023,
+        actors=[FilmActor(name="演员日")],
+        source_url=NFO_FKA023,
         series="(自定义)○粉奴隷",
     )
 
@@ -81,10 +81,10 @@ def _judge(
     return judge_sites(views, "dmm", witness), witness
 
 
-def test_bug023_file_points_at_the_nfo_film_so_the_other_films_sites_are_excluded() -> None:
-    """库里 (dmm 钉的 cid=bug023) 是 2008 年那部, 文件 130 分、旧 NFO 与 javdb 都是 2018 年那部: 选旧 NFO 一边, 对立站全部排除."""
+def test_fka023_file_points_at_the_nfo_film_so_the_other_films_sites_are_excluded() -> None:
+    """库里 (dmm 钉的 cid=fka023) 是 2008 年那部, 文件 130 分、旧 NFO 与 javdb 都是 2018 年那部: 选旧 NFO 一边, 对立站全部排除."""
     j, _ = _judge(
-        _bug023_sites(), _bug023_nfo(), 130.2, r"\\nas\Emby\121_2DAV DMM系列作品\(自定义)○粉奴隷\BUG-023\BUG-023.mp4"
+        _fka023_sites(), _fka023_nfo(), 130.2, r"\\nas\Emby\121_2DAV DMM系列作品\(自定义)○粉奴隷\FKA-023\FKA-023.mp4"
     )
     assert j.witness is not None
     assert j.witness.decision is WitnessDecision.FILE
@@ -94,9 +94,9 @@ def test_bug023_file_points_at_the_nfo_film_so_the_other_films_sites_are_exclude
     assert "runtime" in j.witness.note
 
 
-def test_bug023_without_file_evidence_does_not_pick_by_site_count() -> None:
+def test_fka023_without_file_evidence_does_not_pick_by_site_count() -> None:
     """文件片长不明 (没读到) 时没有独立证据: 不选边, 照原有规则 (不再把镜像站的票当证据)."""
-    sites, nfo = _bug023_sites(), _bug023_nfo()
+    sites, nfo = _fka023_sites(), _fka023_nfo()
     clues = ProductClues(folders=())
     witness = FileWitness(view=witness_view(nfo), file_duration=None, nfo=nfo, clues=clues)
     j = judge_sites(build_views(sites), "dmm", witness)
@@ -105,53 +105,53 @@ def test_bug023_without_file_evidence_does_not_pick_by_site_count() -> None:
 
 
 def test_sksk001_folder_and_runtime_beat_the_mirror_sites() -> None:
-    """SKSK-001: dmm / r18dev / javbus 都是 AVS collector's 104 分 (同一个镜像), 文件 127 分、目录 SUKESUKE#、旧 NFO 是 SUKESUKE 127 分."""
+    """FKC-001: dmm / r18dev / javbus 都是 AVS collector's 104 分 (同一个镜像), 文件 127 分、目录 SUKESUKE#、旧 NFO 是 SUKESUKE 127 分."""
     site = {
-        "title": "スケ透け挑発物語 第一話 川上ゆう",
+        "title": "スケ透け挑発物語 第一話 演员川",
         "release": "2013-08-25",
         "runtime": 104,
         "studio": "AVS collector’s",
     }
     sites = [
-        ("dmm", _m("SKSK-001", **site)),
-        ("r18dev:jp", _m("SKSK-001", **site)),
-        ("javbus", _m("SKSK-001", **{**site, "release": "2013-08-24"})),
+        ("dmm", _m("FKC-001", **site)),
+        ("r18dev:jp", _m("FKC-001", **site)),
+        ("javbus", _m("FKC-001", **{**site, "release": "2013-08-24"})),
     ]
     nfo = _m(
-        "SKSK-001",
-        title="有村のぞみ×SUKESUKE＃001",
+        "FKC-001",
+        title="演员有×SUKESUKE＃001",
         release="2019-05-03",
         runtime=127,
         studio="SUKESUKE",
         source_url="https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118sksk001",
     )
-    j, _ = _judge(sites, nfo, 126.6, r"\\nas\Emby\121_2DAV DMM系列作品\SUKESUKE#\SKSK-001\SKSK-001.mp4")
+    j, _ = _judge(sites, nfo, 126.6, r"\\nas\Emby\121_2DAV DMM系列作品\SUKESUKE#\FKC-001\FKC-001.mp4")
     assert j.witness is not None and j.witness.decision is WitnessDecision.FILE
     assert set(j.excluded) == {"dmm", "r18dev:jp", "javbus"}
 
 
 def test_nin004_library_is_right_and_the_nfo_is_another_film() -> None:
-    """NIN-004: 文件夹「ロリ人形」与库里 (dmm) 一致, 旧 NFO 是 ファーストショット 的另一部: 选网上一边, 旧 NFO 不供任何字段."""
+    """FKB-004: 文件夹「ロリ人形」与库里 (dmm) 一致, 旧 NFO 是 ファーストショット 的另一部: 选网上一边, 旧 NFO 不供任何字段."""
     site = {
-        "title": "ロリ専科 ロリ人形 手足が長く美しい土手の盛り上がった無毛ワレメ中出し人形 矢部ひまり",
+        "title": "ロリ専科 ロリ人形 手足が長く美しい土手の盛り上がった無毛ワレメ中出し人形 演员矢",
         "release": "2013-04-26",
         "runtime": 118,
         "studio": "グレイズ",
     }
     sites = [
-        ("dmm", _m("NIN-004", **site)),
-        ("r18dev:jp", _m("NIN-004", **{**site, "release": "2013-05-03"})),
-        ("javbus", _m("NIN-004", **site)),
+        ("dmm", _m("FKB-004", **site)),
+        ("r18dev:jp", _m("FKB-004", **{**site, "release": "2013-05-03"})),
+        ("javbus", _m("FKB-004", **site)),
     ]
     nfo = _m(
-        "NIN-004",
+        "FKB-004",
         title="保守的な妻を内緒でセクシーDVDモデルに 美脚ストッキングモデル編＋水着モデル編",
         release="2013-05-03",
         runtime=119,
         studio="ファーストショット",
         source_url="https://www.javlibrary.com/ja/?v=javlipqjye",
     )
-    j, _ = _judge(sites, nfo, 118.5, r"\\nas\Emby\121_2DAV DMM系列作品\ロリ人形\NIN-004\NIN-004.mp4")
+    j, _ = _judge(sites, nfo, 118.5, r"\\nas\Emby\121_2DAV DMM系列作品\ロリ人形\FKB-004\FKB-004.mp4")
     assert j.witness is not None
     assert j.witness.decision is WitnessDecision.DISCREDITED
     assert j.witness.nfo_foreign
@@ -160,9 +160,9 @@ def test_nin004_library_is_right_and_the_nfo_is_another_film() -> None:
 
 def test_a_matching_nfo_is_never_foreign() -> None:
     """旧 NFO 与网上是同一部 (只是日期差一天): 没有撞片, 不选边也不标 foreign."""
-    site = {"title": "ロリ専科 ロリ人形 矢部ひまり", "release": "2013-04-26", "runtime": 118, "studio": "グレイズ"}
-    nfo = _m("NIN-004", title="ロリ専科 ロリ人形 矢部ひまり", release="2013-04-27", runtime=118, studio="グレイズ")
-    j, _ = _judge([("dmm", _m("NIN-004", **site))], nfo, 118.0, r"\\nas\ロリ人形\NIN-004\NIN-004.mp4")
+    site = {"title": "ロリ専科 ロリ人形 演员矢", "release": "2013-04-26", "runtime": 118, "studio": "グレイズ"}
+    nfo = _m("FKB-004", title="ロリ専科 ロリ人形 演员矢", release="2013-04-27", runtime=118, studio="グレイズ")
+    j, _ = _judge([("dmm", _m("FKB-004", **site))], nfo, 118.0, r"\\nas\ロリ人形\FKB-004\FKB-004.mp4")
     assert j.witness is not None and not j.witness.nfo_foreign
     assert j.witness.decision is WitnessDecision.NONE
 
@@ -184,7 +184,7 @@ def test_contradicting_evidence_is_undecided() -> None:
 
 
 def test_folder_names_skip_the_number_folder_and_decorations() -> None:
-    assert folder_names(r"\\nas\Emby\121_2DAV DMM系列作品\(自定义)○粉奴隷\BUG-023\BUG-023.mp4", "BUG-023") == (
+    assert folder_names(r"\\nas\Emby\121_2DAV DMM系列作品\(自定义)○粉奴隷\FKA-023\FKA-023.mp4", "FKA-023") == (
         "(自定义)○粉奴隷",
     )
     assert folder_names("/lib/ABC-123/ABC-123.mp4", "ABC-123", levels=2) == ("lib",)
@@ -225,9 +225,9 @@ def test_pick_settings_come_from_the_scraping_config() -> None:
 
 
 def test_pinned_cid_is_reviewed_against_the_file_evidence() -> None:
-    """BUG-023: 库里钉的是 dmm 的 cid=bug023 (多源一致), 文件 / 旧 NFO / javdb 指向 h_918bug023: 反证复核给出旧 NFO 那部的 cid."""
-    nfo = _bug023_nfo()
-    raw = {key: meta.model_dump() for key, meta in _bug023_sites()}
+    """FKA-023: 库里钉的是 dmm 的 cid=fka023 (多源一致), 文件 / 旧 NFO / javdb 指向 h_918fka023: 反证复核给出旧 NFO 那部的 cid."""
+    nfo = _fka023_nfo()
+    raw = {key: meta.model_dump() for key, meta in _fka023_sites()}
     clues = ProductClues(folders=("(自定义)○粉奴隷",), nfo_cid=nfo.source_url)
     witness = FileWitness(
         view=witness_view(nfo), file_duration=FileDuration(130.2 * 60, 10.0, 5.0), nfo=nfo, clues=clues
@@ -236,7 +236,7 @@ def test_pinned_cid_is_reviewed_against_the_file_evidence() -> None:
     assert found is not None
     decision, cid = found
     assert decision is WitnessDecision.FILE
-    assert cid == "h_918bug023"
+    assert cid == "h_918fka023"
     # 没有旧 NFO 的片没有反证, 照常用钉住的 cid
     assert pin_counter_evidence(FileWitness(view=None, file_duration=witness.file_duration), raw) is None
 
@@ -244,8 +244,8 @@ def test_pinned_cid_is_reviewed_against_the_file_evidence() -> None:
 @pytest.mark.parametrize("minutes", [120.0, 119.0])
 def test_a_file_that_fits_the_pinned_film_has_no_counter_evidence(minutes: float) -> None:
     """文件 120 分 (与钉的 2008 年那部吻合) 而旧 NFO 130 分: 片长指向网上, 没有反证不换 cid."""
-    nfo = _bug023_nfo()
-    raw = {key: meta.model_dump() for key, meta in _bug023_sites()}
+    nfo = _fka023_nfo()
+    raw = {key: meta.model_dump() for key, meta in _fka023_sites()}
     witness = FileWitness(
         view=witness_view(nfo),
         file_duration=FileDuration(minutes * 60, 10.0, 5.0),

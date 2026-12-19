@@ -257,6 +257,11 @@ function OtherEditionsLine({
             );
           })}
         </SimpleGrid>
+        {work.other_editions.length > editions.length && (
+          <Text size="xs" c="dimmed" mt={6} data-testid="other-editions-more">
+            {t("otherEditionsMore", { count: work.other_editions.length - editions.length })}
+          </Text>
+        )}
       </HoverCard.Dropdown>
     </HoverCard>
   );
@@ -292,7 +297,7 @@ function WorkCardView({
           {work.kind !== "original" ? (
             <Tooltip
               label={work.kind_reason ?? ""}
-              disabled={!work.kind_reason}
+              disabled={readOnly || !work.kind_reason}
               multiline
               maw={320}
             >

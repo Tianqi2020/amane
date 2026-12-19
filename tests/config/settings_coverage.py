@@ -379,10 +379,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_actor_dup.py::test_single_source_with_cross_credit_is_strong",
     ),
     "facet_dedup.serial_tag_exclude": (
-        f"{_FACET_DEDUP}::test_serial_tags_merge_only_zero_padded_issue_numbers_and_respect_exclusions",
+        f"{_FACET_DEDUP}::test_serial_tag_exclusion_list_and_min_variants_are_configurable",
     ),
     "facet_dedup.serial_tag_min_variants": (
-        f"{_FACET_DEDUP}::test_serial_tags_merge_only_zero_padded_issue_numbers_and_respect_exclusions",
+        f"{_FACET_DEDUP}::test_serial_tag_exclusion_list_and_min_variants_are_configurable",
     ),
     "facet_dedup.variant_auto_merge_kinds": (
         f"{_FACET_DEDUP}::test_director_variants_merge_only_for_configured_kinds",

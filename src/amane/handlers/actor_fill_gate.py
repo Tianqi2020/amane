@@ -1,7 +1,7 @@
 """(fork) 只填空来源按需: avwiki_perfect 与 sougouwiki 同在 seesaawiki.jp, 主机门串行限速, 每位演员各占一次请求.
 
-avwiki_perfect 声明 ``fill_only`` (只填库里和别的来源都没有的空), 开发版里 1091 位有它快照的演员有 1062 位 (97%) 别的来源已经给全了
-生日 / 身高 / 三围 / 罩杯, 它真正补上空位的只有 2 位. 所以 ``actor_scraping.fill_only_mode`` 为 ``on_demand`` (默认) 时先不请求它,
+avwiki_perfect 声明 ``fill_only`` (只填库里和别的来源都没有的空), 实测绝大多数有它快照的演员别的来源已经给全了
+生日 / 身高 / 三围 / 罩杯, 它真正补上空位的只是极少数. 所以 ``actor_scraping.fill_only_mode`` 为 ``on_demand`` (默认) 时先不请求它,
 等其它站出结果后只在下面几种情况才请求 (旧快照照常参与合并, 当缓存用):
 
 - 档案字段 (生日 / 身高 / 三围 / 罩杯) 库里和其它站结果合起来仍有空;

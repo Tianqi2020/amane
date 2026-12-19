@@ -114,10 +114,10 @@ def gender_source_label(evidence: str) -> str:
 
 
 def gender_source_confirmed(source: str | None) -> bool:
-    """性别来源是否经演员资料站证实 (影片名单 / 旧 NFO / 影片侧推断 / 没有记录都不算)."""
+    """性别来源是否经演员资料站证实 (影片名单 / 旧 NFO / 影片侧推断 / 自动判成虚拟 / 没有记录都不算)."""
     value = str(source or "")
     return not (
-        value in {FILM_CAST_GENDER_SOURCE, "local_nfo", "legacy_nfo", ""}
+        value in {FILM_CAST_GENDER_SOURCE, "local_nfo", "legacy_nfo", "auto_virtual", ""}
         or value.startswith(FILM_SIDE_GENDER_PREFIX)
         or value in FILM_SIDE_GENDER_EVIDENCE
     )

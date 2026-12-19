@@ -71,6 +71,8 @@
   },
   "otherEditions_one": "{{count}} other edition",
   "otherEditions_other": "{{count}} other editions",
+  "otherEditionsMore_one": "{{count}} more",
+  "otherEditionsMore_other": "{{count}} more",
   "limited": "Limited",
   "tabs": {
     "overview": "Overview",

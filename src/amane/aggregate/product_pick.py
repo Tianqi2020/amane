@@ -1,6 +1,6 @@
 """同号撞片 (同一个番号在商品层面对应不同的两部片) 的选片证据.
 
-旧 NFO 与网上站点对同一个番号描述的是两部不同的片时 (BUG-023: 奉行 2008 年的合集 / バミューダ 2018 年的单体; SKSK-001: AVS collector's / SUKESUKE),
+旧 NFO 与网上站点对同一个番号描述的是两部不同的片时 (FKA-023: 奉行 2008 年的合集 / バミューダ 2018 年的单体; FKC-001: AVS collector's / SUKESUKE),
 按站点数投票会被「同一错片的镜像站」压倒 (r18dev、javbus、javlibrary 都抄 DMM). 这里改按「这个文件是哪一部」的独立证据选边, 选定一边后商品级字段
 只从这一边取:
 
@@ -85,7 +85,7 @@ def _norm(text: str) -> str:
 
 
 def folder_names(path: str, number: str, *, levels: int = 1) -> tuple[str, ...]:
-    """文件路径里能说明「这是哪一部」的上级目录名: 跳过番号目录 (``BUG-023``) 与盘符 / 共享名, 取最近的 ``levels`` 个, 最近的在前."""
+    """文件路径里能说明「这是哪一部」的上级目录名: 跳过番号目录 (``FKA-023``) 与盘符 / 共享名, 取最近的 ``levels`` 个, 最近的在前."""
     parts = [p for p in re.split(r"[\\/]+", path) if p]
     dirs = parts[:-1]
     key = _norm(number)
