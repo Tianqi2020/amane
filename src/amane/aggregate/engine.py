@@ -189,7 +189,13 @@ from .rescue import (
 )
 from .same_number_cache import check_note as same_number_check_note
 from .same_number_cache import needs_recheck as needs_same_number_recheck
-from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites, report_refetch_deferred
+from .same_number_consensus import (
+    consensus_hint,
+    judge_consensus,
+    refetch_sites,
+    report_refetch_deferred,
+    unproven_missing_sites,
+)
 from .series_gate import SeriesCensus, SeriesGate, build_series_gate, series_candidates
 from .special_edition import apply_special_edition_tag
 from .stale import (
@@ -941,6 +947,7 @@ async def execute_graph(
     rules = await _same_number_consensus_round(
         graph, state, query, crawlers, snapshots, first, second, load_rules, load_actor_identity, queried, rules
     )
+    _report_missing_snapshots(graph, state, query)
 
     fallback_nodes = _fallback_candidates(state, query, crawlers)
     if fallback_nodes:
@@ -1070,6 +1077,39 @@ def _consensus_note(snapshot: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return note if isinstance(note, Mapping) else {}
 
 
+def _report_missing_snapshots(graph: FetchGraph, state: ExecutionState, query: SearchQuery) -> None:
+    """只读缓存的权威站没有快照、而缓存里已取到的站没有一个能证明文件的版本 (片长都差很远): 把缺快照的站记成「需要定向重刮」.
+
+    文件是别的商品 (MGS 限定特典 / 加长版) 时, 只有这些站联网重取才可能证明; 离线重算不联网, 只留一条待重刮的记录 (规则见
+    ``same_number_consensus.unproven_missing_sites``). 没有胜出的片, 线索为空."""
+    fd = query.file_duration
+    if fd is None or (state.witness is not None and state.witness.view is not None):
+        return
+    cache_only = _CACHE_ONLY_SITES.get() | state.frozen_sites
+    missing = sorted(
+        {
+            node.site
+            for node in graph.nodes
+            if node.site in cache_only
+            and node.site in AUTHORITATIVE_SITES
+            and node.site not in state.on_demand_sites
+            and state.fetched.get(node.cache_key) is None
+            and not any(state.fetched.get(n.cache_key) is not None for n in graph.nodes if n.site == node.site)
+        }
+    )
+    usable = state.usable
+    runtimes = [m.runtime for m in usable.values() if m is not None]
+    winners = sorted({n.site for n in graph.nodes if usable.get(n.cache_key) is not None})
+    for site in unproven_missing_sites(fd, runtimes, missing):
+        report_refetch_deferred(site, winners)
+
+
+def _same_winner(note: Mapping[str, Any], winner_key: Sequence[str]) -> bool:
+    """上次记录的胜出那部片的站, 都还在这次胜出的站里 (同一部片; 重取过的站后来也加入了胜出一边时不算换了片)."""
+    previous = note.get("winner")
+    return isinstance(previous, list) and bool(previous) and set(previous) <= set(winner_key)
+
+
 async def _same_number_consensus_round(
     graph: FetchGraph,
     state: ExecutionState,
@@ -1111,7 +1151,7 @@ async def _same_number_consensus_round(
     tried = [
         n
         for n in redo
-        if (note := _consensus_note(snapshots.get(n.cache_key))).get("winner") == winner_key
+        if _same_winner(note := _consensus_note(snapshots.get(n.cache_key)), winner_key)
         and note.get("result") in ("replaced", "kept")
     ]
     pinned_by_user = [n for n in redo if n not in tried and pinned_url(n.site) is not None]
@@ -1139,7 +1179,7 @@ async def _same_number_consensus_round(
         prior = _consensus_note(snapshots.get(key))
         state.consensus_notes[key] = (
             dict(prior)
-            if prior.get("winner") == winner_key
+            if _same_winner(prior, winner_key)
             else {
                 "winner": winner_key,
                 "year": hint.year if hint is not None else None,
