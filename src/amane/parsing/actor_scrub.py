@@ -7,7 +7,8 @@
 - 装饰符号: 名字结尾的 ``♪ ★ ☆ ♡ ♥`` 去掉; 名字本身的标点保留 (``るるちゃ。`` 是真实艺名);
 - 同名区分年份: ``高瀬りな2020`` / ``松嶋葵（2014）`` / ``佐々木玲奈(2013)`` 是 javdb 等站为区分同名的人加的, 展示名去掉年份,
   原写法记进 ``ScrubResult.years``; 库里另有同名不同人时由聚合恢复带年份的写法 (``aggregate/engine.py``);
-- 人数描述: ``総勢3人`` ``3名`` ``他5名``;
+- 人数描述: ``総勢3人`` ``3名`` ``他5名``, 以及描述词加人数 (``素人4名`` ``女優 3名`` ``素人女性4名`` ``ほか計5名``);
+- 名字加人数备注: ``星空もあほか計6名`` ``名字他3名`` ``名字他多数`` 拆出名字、丢掉人数;
 - 描述词: ``黒人`` ``白人`` ``外国人`` ``汁男優`` ``汁系`` ``男優`` ``女優`` ``男性`` ``女性``, 以及标为男性的 ``ザーメン○○``;
 - 匿名素人: 名字里有单个拉丁字母且以ちゃん / さん结尾 (``A・Mさん`` ``池袋Rちゃん``); ``さくらちゃん`` 没有拉丁字母, 保留;
 - 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` 拆成两个名字 (两边各至少 2 字、没有数字、不是占位词才拆); 外国名字里的 ``・`` 不拆.
@@ -34,6 +35,13 @@ DESCRIPTOR_WORDS: frozenset[str] = frozenset(
         "女优",
         "男性",
         "女性",
+        "素人女性",
+        "素人男性",
+        "素人娘",
+        "素人女優",
+        "素人女优",
+        "他多数",
+        "ほか多数",
     }
 )
 """描述词 (含「男優」「女優」「男性」「女性」这类泛称). 测试夹具里原先把「男優」当男演员名用的, 已改成「男優甲」."""
@@ -43,7 +51,15 @@ _TAG = re.compile(r"\s*[\[［]\s*([A-Za-zＡ-Ｚ]{1,3}|ニューハーフ|男の
 _DECORATION = re.compile(r"[\s♪♫♬★☆♡♥❤❣☆]+$")
 _YEAR_PAREN = re.compile(r"\s*[（(]\s*((?:19|20)\d{2})\s*[）)]\s*$")
 _YEAR_BARE = re.compile(r"(?<=[^\d\s])((?:19|20)\d{2})$")
-_COUNT = re.compile(r"^(?:総勢|総勢で|他|ほか)?\s*[0-9０-９一二三四五六七八九十]+\s*[人名]$")
+_NUM = r"[0-9０-９一二三四五六七八九十]+"
+_COUNT_PREFIXES = "|".join(
+    re.escape(word)
+    for word in sorted(
+        {*DESCRIPTOR_WORDS, "素人", "総勢で", "総勢", "ほか計", "他計", "ほか", "他", "計"}, key=len, reverse=True
+    )
+)
+_COUNT = re.compile(rf"^(?:{_COUNT_PREFIXES})?\s*{_NUM}\s*[人名]$")
+_COUNT_TAIL = re.compile(rf"^(?P<head>.+?)\s*(?:ほか|他)\s*(?:計?\s*{_NUM}\s*[人名]|多数)$")
 _LATIN_SINGLE = re.compile(r"(?<![A-Za-z])[A-ZＡ-Ｚ](?![A-Za-z])")
 _ANON_SUFFIX = ("ちゃん", "さん")
 _JOIN = re.compile(r"\s*[＆&]\s*")
@@ -88,6 +104,9 @@ def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> Sc
     if _COUNT.match(text):
         result.reason = "head_count"
         return result
+    tail = _COUNT_TAIL.match(text)
+    if tail is not None and _is_person_like(tail.group("head").strip()):
+        text = tail.group("head").strip()  # 「名字ほか計N名」: 人数是编辑备注, 名字留下
     if text in DESCRIPTOR_WORDS or (gender is ActorGender.MALE and text.startswith(_MALE_DESCRIPTOR_PREFIXES)):
         result.reason = "descriptor"
         return result
