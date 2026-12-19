@@ -23,6 +23,7 @@ from ..models.task_groups import (
     TaskOverviewResponse,
 )
 from ..models.tasks import TaskListItem
+from ..support.task_batch import sources_live_since
 from .tasks import _decorate_tasks
 
 logger = structlog.get_logger()
@@ -139,8 +140,9 @@ async def _clear_groups(
     response = TaskGroupClearResponse()
     emptied: list[int] = []
     archivable: list[int] = []  # (fork)
+    live_since = await sources_live_since()  # (fork) 来源库启用前的刮削记录才留给回填
     for group_id in await repo.groups_with_tasks(group_ids):
-        outcome = await repo.clear_group_tasks(group_id, include_failed=include_failed)
+        outcome = await repo.clear_group_tasks(group_id, include_failed=include_failed, live_since=live_since)
         # 记录目录按任务号清: 批量放到线程里做, 不阻塞事件循环.
         await asyncio.to_thread(_remove_task_dirs, config.cold.log_dir, outcome.deleted_ids)
         # 被后裔保护留下的行: 有排队 / 运行中后裔的算「后续未完成」, 有失败后裔的算「后续有失败」, 其余
