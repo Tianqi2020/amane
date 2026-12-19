@@ -128,7 +128,9 @@ def adopted_extras(
     return extra, blocked
 
 
-async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, ActorEntity]:
+async def load_actor_identity(
+    repo: Any, names: Collection[str], *, exclude_metadata_id: int | None = None
+) -> dict[str, ActorEntity]:
     """名字 -> 演员库实体 (id、已知性别、资料站是否确认是男、是否受保护), 与聚合同一口径; 刮削 (``ScrapeHandler._load_actor_identity``) 与审核页重试 / 重审共用.
 
     只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 无歧义的再查资料站是否确认性别 (男演员去人要它, 官方名单里的人查不查得到也看它)."""
@@ -144,9 +146,10 @@ async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, Ac
         ).items()
         if flag.level == FlagLevel.CONFIRMED
     }
-    established = await repo.established_actor_ids(
-        sorted({i for ids, _, ambiguous in found.values() if not ambiguous for i in ids})
-    )
+    single_ids = sorted({i for ids, _, ambiguous in found.values() if not ambiguous for i in ids})
+    # 「出演部数」不含正在判断的这一部 (``exclude_metadata_id``), 也不数已弃置的影片
+    established = await repo.established_actor_ids(single_ids, exclude_metadata_id)
+    placeholders = await repo.placeholder_actor_ids(single_ids, exclude_metadata_id)
     return {
         name: ActorEntity(
             ids=ids,
@@ -155,6 +158,7 @@ async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, Ac
             gender_confirmed=name in confirmed,
             protected=bool(ids & flagged),
             established=not ambiguous and bool(ids) and ids <= established,
+            placeholder=not ambiguous and bool(ids) and ids <= placeholders,
         )
         for name, (ids, gender, ambiguous) in found.items()
     }
