@@ -15,7 +15,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ..crawlers.hint import release_years
@@ -118,4 +120,41 @@ def refetch_sites(consensus: Consensus, picks_by_evidence: Callable[[str], bool]
     return [site for site in consensus.losers if picks_by_evidence(site)]
 
 
-__all__ = ["Consensus", "consensus_hint", "judge_consensus", "refetch_sites"]
+_DEFERRED: ContextVar[dict[str, list[str]] | None] = ContextVar("same_number_refetch_deferred", default=None)
+
+
+@contextmanager
+def refetch_deferred_scope() -> Generator[dict[str, list[str]]]:
+    """块内 (含其中创建的任务) 因「这个站这次只读缓存、不能联网」而没做的一致性重取收进返回的表: 站名 -> 胜出的那部片里的站.
+
+    离线重算 / 离线采用 / 只补抓别的站时, 选错片的站不能带线索重取 (规矩: 离线只用缓存, 不联网); 这里记下「需要定向重刮」的站,
+    由离线重算结果带出, 用户在项目里批量提交那些站的重刮 (``POST /api/recompute/rescrape``), 正常刮削时才联网重取."""
+    notes: dict[str, list[str]] = {}
+    token = _DEFERRED.set(notes)
+    try:
+        yield notes
+    finally:
+        _DEFERRED.reset(token)
+
+
+def report_refetch_deferred(site: str, winner: Sequence[str]) -> None:
+    """登记一个因只读缓存而没重取的站; 不在 ``refetch_deferred_scope`` 里时什么也不做."""
+    notes = _DEFERRED.get()
+    if notes is not None:
+        notes[site] = list(winner)
+
+
+def current_refetch_deferred() -> dict[str, list[str]]:
+    """本次刮削里因只读缓存而没做一致性重取的站 (站名 -> 胜出的片里的站)."""
+    return {site: list(winner) for site, winner in (_DEFERRED.get() or {}).items()}
+
+
+__all__ = [
+    "Consensus",
+    "consensus_hint",
+    "current_refetch_deferred",
+    "judge_consensus",
+    "refetch_deferred_scope",
+    "refetch_sites",
+    "report_refetch_deferred",
+]

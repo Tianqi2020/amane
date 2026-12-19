@@ -181,10 +181,13 @@ class RescrapeNeeds:
         return ids, task_ids
 
 
-async def rescrape_payload_for(repo: Repository, metadata_id: int, only_sites: Sequence[str] = ()) -> Any | None:
+async def rescrape_payload_for(
+    repo: Repository, metadata_id: int, only_sites: Sequence[str] = (), *, fresh: bool = False
+) -> Any | None:
     """按部分重刮这部的文本字段 (只用库里已有快照与译文缓存, 不联网请求来源站; 不整理). 影片不存在返回 None.
 
-    ``only_sites`` 非空时只补抓这些站 (它们发请求, 其余站仍只读快照), 且只重做元数据一块 (不动图片)."""
+    ``only_sites`` 非空时只补抓这些站 (它们发请求, 其余站仍只读快照), 且只重做元数据一块 (不动图片).
+    ``fresh`` 为真时这些站强制重新请求 (``fresh_sites``: 不借库里旧快照记着的详情页地址), 离线重算「选错片的站」定向重刮用."""
     from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
 
     meta = await repo.get_metadata(metadata_id)
@@ -206,6 +209,7 @@ async def rescrape_payload_for(repo: Repository, metadata_id: int, only_sites: S
             ScrapePart.images,
         },  # (fork) 复核重判字段后连带重选图片 (身份判定会改封面来源); 都按快照, 不请求来源站
         only_sites=list(only_sites),
+        fresh_sites=list(only_sites) if fresh else [],
     )
 
 

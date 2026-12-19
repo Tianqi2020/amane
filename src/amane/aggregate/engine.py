@@ -189,7 +189,7 @@ from .rescue import (
 )
 from .same_number_cache import check_note as same_number_check_note
 from .same_number_cache import needs_recheck as needs_same_number_recheck
-from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites
+from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites, report_refetch_deferred
 from .series_gate import SeriesGate, build_series_gate, series_candidates
 from .special_edition import apply_special_edition_tag
 from .stale import (
@@ -1074,9 +1074,13 @@ async def _same_number_consensus_round(
         for node in nodes
         if node.site
         in refetch_sites(consensus, lambda site: bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)))
-        and node.site not in state.frozen_sites
     ]
     hint = consensus_hint([state.fetched[n.cache_key] for n in nodes if n.site in consensus.winner])  # type: ignore[misc]
+    # (fork) 这次只读缓存的站 (离线重算 / 离线采用 / 只补抓别的站) 不能联网重取: 只记下「需要定向重刮」, 由用户批量提交那些站的重刮.
+    # 只读缓存的站在 ``frozen_sites`` 里 (``_reuse_frozen`` 记的), 登录熔断跳过的站也是: 这次都没发请求.
+    cache_only = _CACHE_ONLY_SITES.get() | state.frozen_sites
+    needs_rescrape = [node for node in redo if node.site in cache_only]
+    redo = [node for node in redo if node.site not in cache_only]
     current().info(
         "same number consensus",
         number=state.number,
@@ -1084,7 +1088,11 @@ async def _same_number_consensus_round(
         losers=list(consensus.losers),
         groups=consensus.groups,
         refetch=[node.site for node in redo],
+        needs_rescrape=[node.site for node in needs_rescrape],
     )
+    if hint is not None:
+        for node in needs_rescrape:
+            report_refetch_deferred(node.site, consensus.winner)
     if hint is None or not redo:
         return rules
     before = {node.cache_key: state.fetched.get(node.cache_key) for node in redo}

@@ -113,3 +113,9 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 - `legacy nfo snapshot fallback failed, plain scrape` / `legacy nfo snapshot fill failed, plain scrape` / `stored legacy nfo snapshot unusable` (WARNING): 兜底出错, 退回普通刮削.
 - `masked field source swapped`: 打码还原不了, 换成网上干净写法的来源 (`field`, `from`, `to`).
 - `field review retry: rescrape without legacy nfo judgement`: 审核页「重试」对旧 NFO 字段待审提交了不联网的缓存重刮 (`metadata_id`, `fields`).
+
+## 跨站一致性重取的日志事件 (2026-12-19)
+
+- `same number consensus`: 同号多部片按独立站点组多数定片 (`winner`, `losers`, `groups`, `refetch` = 这次带线索重取的站, `needs_rescrape` = 选错片但这次只读缓存、没联网重取的站). 离线重算 / 离线采用 / 只补抓别的站时 `refetch` 恒为空, 站名进 `needs_rescrape`.
+- `same number consensus refetched`: 重取后换了结果的站 (`site`).
+- `recompute rescrape submitted`: `POST /api/recompute/rescrape` 把离线重算标了「需要定向重刮」的影片排成只重刮那些站的刮削 (`run_id`, `matched`, `submitted`, `skipped`); 联网只发生在这些排出来的任务里.

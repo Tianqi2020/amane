@@ -12,11 +12,14 @@ from ...db.models import SortOrder, TaskType
 from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
 from ...lineage import recompute as store_api
+from ...reviews.rejudge.service import rescrape_payload_for
 from ...scheduler.interactive import interactive_priority
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.recompute import (
     RecomputeAdoptRequest,
     RecomputeAdoptResponse,
+    RecomputeRescrapeRequest,
+    RecomputeRescrapeResponse,
     RecomputeResultDetail,
     RecomputeResultItem,
     RecomputeResultsResponse,
@@ -128,3 +131,38 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped), stale=len(stale))
     return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, stale=stale, task_ids=task_ids)
+
+
+@router.post("/rescrape", status_code=202)
+async def recompute_rescrape(
+    body: RecomputeRescrapeRequest, repo: RepoDep, runtime: RuntimeDep
+) -> RecomputeRescrapeResponse:
+    """(fork) 批量提交「需要定向重刮」的站: 离线重算只读缓存, 跨站一致性判出选错片的站不能当场联网重取, 结果里记成
+    ``sites[站].same_number.status = needs_rescrape``; 这里把那些影片按「只重刮那些站」排成普通刮削 (点名的站强制重新请求并带
+    胜出那部片的线索, 其余站只读缓存; 不整理). 联网只发生在这些排出来的任务里, 不在离线重算里."""
+    store = _store(runtime)
+    if await store_api.get_run(store, body.run_id) is None:
+        raise HTTPException(status_code=404, detail="没有这次运行")
+    needs = await store_api.list_rescrape_needs(store, body.run_id, body.metadata_ids)
+    payloads = []
+    queued: dict[int, list[str]] = {}
+    skipped: list[int] = []
+    for metadata_id, sites in needs.items():
+        payload = await rescrape_payload_for(repo, metadata_id, only_sites=sites, fresh=True)
+        if payload is None:
+            skipped.append(metadata_id)
+            continue
+        payloads.append(payload)
+        queued[metadata_id] = sites
+    created = await repo.submit_scrape_tasks(payloads) if payloads else []
+    task_ids = [task.id for task, _ in created if task.id is not None]
+    logger.info(
+        "recompute rescrape submitted",
+        run_id=body.run_id,
+        matched=len(needs),
+        submitted=len(task_ids),
+        skipped=len(skipped),
+    )
+    return RecomputeRescrapeResponse(
+        matched=len(needs), submitted=len(task_ids), skipped=skipped, sites=queued, task_ids=task_ids
+    )

@@ -4,9 +4,15 @@ from collections import defaultdict
 
 import pytest
 
-from amane.aggregate import aggregate
+from amane.aggregate import aggregate, cache_only_sites, frozen_snapshots, rejudge_identity_marks
 from amane.aggregate.identity import FileWitness
-from amane.aggregate.same_number_consensus import consensus_hint, judge_consensus
+from amane.aggregate.same_number_cache import same_number_states
+from amane.aggregate.same_number_consensus import (
+    consensus_hint,
+    current_refetch_deferred,
+    judge_consensus,
+    refetch_deferred_scope,
+)
 from amane.crawlers.hint import hint_matches
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from tests.aggregate.test_engine import MockCrawler
@@ -88,6 +94,44 @@ async def test_abf083_takes_the_2024_film_and_the_mgs_runtime() -> None:
     # 选错片的 DMM / r18dev 带着多数站的线索重取了一次
     for site in ("dmm", "r18dev"):
         assert sites[site].queries[-1].hint is not None and sites[site].queries[-1].hint.decisive
+
+
+@pytest.mark.asyncio
+async def test_offline_recompute_never_refetches_and_marks_needs_rescrape() -> None:
+    """离线重算 (所有站只读缓存): 选错片的站不能带线索重取 (不联网), 只记成「需要定向重刮」并带出站名单."""
+    # 库里已有的快照: DMM / r18dev 是旧片, 其余站是 2024 年那部 (旧代码刮出来的状态)
+    first = await _run(
+        {
+            **{s: MockCrawler(_film(2015, 150, *OLD, s)) for s in ("dmm", "r18dev", "javlibrary")},
+            **{s: MockCrawler(_film(2024, 150, *NEW, s)) for s in ("mgstage", "javbus", "javdb")},
+            "prestige": MockCrawler(_film(2024, 120, *NEW, "prestige")),
+        },
+        153.3,
+    )
+    stored = {**first.raw, **first.identity_raw}  # 被排除的站的快照带 _identity 标记, 一并留在库里
+    sites = _abf083_sites()
+    order = list(sites)
+    with (
+        refetch_deferred_scope(),
+        cache_only_sites(list(sites)),
+        frozen_snapshots(stored),
+        rejudge_identity_marks(True),
+    ):
+        await aggregate(
+            SearchQuery(NUMBER, file_duration=_fd(153.3)),
+            sites,
+            defaultdict(lambda: order),
+            cache=stored,
+            witness=FileWitness(file_duration=_fd(153.3)),
+        )
+        deferred = current_refetch_deferred()
+    for site in ("dmm", "r18dev"):
+        assert sites[site].queries == []  # 没有发任何请求, 连带线索的重取也没有
+    assert set(deferred) == {"dmm", "r18dev"}
+    assert "mgstage" in deferred["dmm"]
+    states = same_number_states({"dmm": {}, "r18dev:jp": {}, "mgstage": {}}, [], deferred)
+    assert states["dmm"] == {"status": "needs_rescrape", "winner_sites": deferred["dmm"]}
+    assert states["r18dev:jp"]["status"] == "needs_rescrape" and "mgstage" not in states
 
 
 @pytest.mark.asyncio

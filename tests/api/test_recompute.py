@@ -134,3 +134,54 @@ async def test_results_are_paged_and_filtered_in_sql_and_adopt_checks_the_review
     adopted = await client.post("recompute/adopt", json={"metadata_ids": list(reviewed), "digests": reviewed})
     body = adopted.json()
     assert body["submitted"] == 1 and body["stale"] == [first[1]["metadata_id"]]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rescrape_submits_only_the_sites_marked_needs_rescrape(
+    client: AsyncClient, app: FastAPI, repo: Repository, stop_worker: None
+) -> None:
+    """离线重算只读缓存、不能联网重取: 跨站一致性判选错片的站记成 needs_rescrape; 批量提交时才排「只重刮这些站」的刮削."""
+    store = app.state.runtime.lineage_store
+    marked, plain = await _movie(app, "ABF-083"), await _movie(app, "AAA-002")
+    await store_api.save_run(
+        store,
+        run_id="r3",
+        scope="all",
+        params={},
+        state="done",
+        total=2,
+        done=2,
+        counts={},
+        last_id=plain,
+        task_id=None,
+    )
+    sites = {
+        "dmm": {"same_number": {"status": "needs_rescrape", "winner_sites": ["mgstage"]}},
+        "r18dev:jp": {"same_number": {"status": "needs_rescrape", "winner_sites": ["mgstage"]}},
+        "javdb": {"same_number": {"status": "picked", "file_minutes": 153.3}},
+    }
+    await store_api.save_results(
+        store,
+        [
+            {
+                **store_api.result_row(run_id="r3", metadata_id=marked, number="ABF-083", variant="", status="same"),
+                "detail": store_api.pack_detail({}, sites),
+            },
+            store_api.result_row(run_id="r3", metadata_id=plain, number="AAA-002", variant="", status="same"),
+        ],
+    )
+    assert await store_api.list_rescrape_needs(store, "r3") == {marked: ["dmm", "r18dev"]}
+
+    assert (await client.post("recompute/rescrape", json={"run_id": "nope"})).status_code == 404
+    done = await client.post("recompute/rescrape", json={"run_id": "r3"})
+    assert done.status_code == 202
+    body = done.json()
+    assert body["matched"] == 1 and body["submitted"] == 1 and body["sites"] == {str(marked): ["dmm", "r18dev"]}
+    task = await repo.get_task(body["task_ids"][0])
+    assert task is not None and task.type is TaskType.SCRAPE
+    assert task.payload["number"] == "ABF-083"
+    assert task.payload["only_sites"] == ["dmm", "r18dev"] and task.payload["fresh_sites"] == ["dmm", "r18dev"]
+    assert not task.payload.get("offline")  # 联网只发生在这个排出来的任务里
+    # 指定了没有标记的影片: 什么也不排
+    none = await client.post("recompute/rescrape", json={"run_id": "r3", "metadata_ids": [plain]})
+    assert none.json()["matched"] == 0 and none.json()["submitted"] == 0

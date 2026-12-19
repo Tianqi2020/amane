@@ -52,6 +52,7 @@ from ..aggregate.reconcile import (
 )
 from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, written_raw
 from ..aggregate.same_number_cache import same_number_states
+from ..aggregate.same_number_consensus import current_refetch_deferred, refetch_deferred_scope
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -457,6 +458,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             cast_roster_scope(roster),
             edition_rows_scope(),
             undecided_scope(),
+            refetch_deferred_scope(),
         ):
             if payload.offline and offline.current_gate() is None:
                 with offline.offline_gate(
@@ -1099,7 +1101,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
-                same_number=same_number_states(sb.raw, current_undecided()),
+                same_number=same_number_states(sb.raw, current_undecided(), current_refetch_deferred()),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
