@@ -78,6 +78,9 @@ export function FanartLightbox({
     [images.length],
   );
 
+  // 刚结束的滑动不算点击: 横向拖动之后浏览器可能仍补一次 click.
+  const justSwiped = () => Date.now() - swipeHandledAtRef.current < SWIPE_CLICK_SUPPRESS_MS;
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     // 鼠标的按钮与方向键原样保留, 只接管触摸.
     swipeStartRef.current =
@@ -192,8 +195,7 @@ export function FanartLightbox({
         }}
         onClick={(e) => {
           e.stopPropagation();
-          // 刚结束的滑动不算点击: 横向拖动之后浏览器可能仍补一次 click.
-          if (Date.now() - swipeHandledAtRef.current < SWIPE_CLICK_SUPPRESS_MS) return;
+          if (justSwiped()) return;
           onClose();
         }}
       >
@@ -300,6 +302,7 @@ export function FanartLightbox({
                 multi
                   ? (e) => {
                       e.stopPropagation();
+                      if (justSwiped()) return;
                       goTo(-1);
                     }
                   : undefined
@@ -309,7 +312,14 @@ export function FanartLightbox({
           {loading && (
             <Loader
               color="gray"
-              style={{ position: "absolute", zIndex: 1, pointerEvents: "none" }}
+              style={{
+                position: "absolute",
+                top: "50%",
+                left: "50%",
+                transform: "translate(-50%, -50%)",
+                zIndex: 1,
+                pointerEvents: "none",
+              }}
             />
           )}
           <div
@@ -354,6 +364,7 @@ export function FanartLightbox({
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.stopPropagation();
+                if (justSwiped()) return;
                 if (closeOnImageClick) onClose();
                 else if (canZoom) setZoomed((z) => !z);
               }}
@@ -386,6 +397,7 @@ export function FanartLightbox({
                 multi
                   ? (e) => {
                       e.stopPropagation();
+                      if (justSwiped()) return;
                       goTo(1);
                     }
                   : undefined

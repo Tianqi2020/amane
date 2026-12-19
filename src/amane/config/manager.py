@@ -1080,7 +1080,7 @@ class ScrapingConfig(SettingsModel):
         default=5,
         ge=1,
         le=50,
-        description="预算用完 / 过盾失败的站点缺口, 同一部片自动补抓最多排几次 (按站 + 番号记在库里, 重启不丢); 超过后不再自动补, 只在日志里提示, 可在补抓清单里手动点",
+        description="预算用完 / 过盾失败的站点缺口, 同一部片自动补抓最多排几次 (按站 + 番号记在库里, 重启不丢); 超过后不再自动补, 只在日志里提示, 可在补抓清单里手动点; 最近一次排补抓满 7 天后重新计数",
     )
 
     trailer_keep_days: int = Field(
@@ -3919,8 +3919,9 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
     """按配置模型合并补丁, 三种字段分别处理:
 
     - 字段类型是 pydantic 子模型 (含 Optional): 递归逐键合并, 任意深度不丢同段其他键.
-    - 字段类型是 ``dict[str, 模型]`` (``plugins``、``scraping.site_config``): 按键合并, 每个条目整体替换;
-      补丁只带一个条目时其余条目保留 (PATCH 单个插件不会冲掉别的插件).
+    - 字段类型是 ``dict[str, 模型]`` (``plugins``、``scraping.site_config``): 按键合并; 条目已存在时按条目的模型递归合并
+      (规则同子模型, 同一条目里补丁没给的键保留, 条目内 ``dict[str, 标量]`` 如 cookie 仍整体替换), 条目不存在时整条新建.
+      补丁只带一个条目、或只带条目里一个字段时其余都保留 (PATCH 单个字段不会把这个站的 cookie / 限额打回默认).
     - 其余 (标量 / list / ``dict[str, 标量]`` 如 ``network.rate_limits``): 整体替换, 补丁里省略的条目即被删除.
 
     没给 model 时 (未知段) 同样整体替换. patch 中有而 base 中没有的 key 一并纳入.
@@ -3938,7 +3939,15 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
             and isinstance(base.get(key), dict)
             and isinstance(value, dict)
         ):
-            result[key] = {**base[key], **value}
+            entry_model = _unwrap(get_args(annotation)[-1])
+            merged_entries = dict(base[key])
+            for name, entry in value.items():
+                old = merged_entries.get(name)
+                if isinstance(old, dict) and isinstance(entry, dict):
+                    merged_entries[name] = _deep_merge(old, entry, entry_model)
+                else:
+                    merged_entries[name] = entry
+            result[key] = merged_entries
             continue
         result[key] = value
     return result
@@ -3981,6 +3990,8 @@ def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) 
         for name, value in new_cookie.items():
             if name in old_cookie and old_cookie[name] != value and kept.get(name) == old_expires.get(name):
                 kept.pop(name, None)
+        for name in [n for n in kept if n not in new_cookie]:  # cookie 项被删掉后, 它的过期记录不留
+            del kept[name]
         new["cookie_expires"] = kept
 
 

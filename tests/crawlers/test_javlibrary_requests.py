@@ -11,8 +11,8 @@ from amane.crawlers.sites.javlibrary import JavLibraryCrawler
 from amane.net.http import RateLimiters, WebClient
 
 _DETAIL = """<html><head><link rel="canonical" href="/cn/?v=javme4jety"/></head><body>
-<div id="video_id"><table><tr><td class="text">SSIS-961</td></tr></table></div>
-<h3 class="post-title text"><a>SSIS-961 title</a></h3>
+<div id="video_id"><table><tr><td class="text">FKE-961</td></tr></table></div>
+<h3 class="post-title text"><a>FKE-961 title</a></h3>
 <div id="video_date"><table><tr><td class="text">2021-10-01</td></tr></table></div>
 <div id="video_favorite_edit"></div></body></html>"""
 
@@ -31,10 +31,10 @@ async def test_single_hit_search_page_is_reused_for_the_detail() -> None:
     crawler = JavLibraryCrawler.__new__(JavLibraryCrawler)
     crawler.client = _Client()  # type: ignore[assignment]
     crawler.base_url = "https://www.javlibrary.com"  # type: ignore[misc]
-    urls = await crawler._search_all(SearchQuery(number="SSIS-961"))
+    urls = await crawler._search_all(SearchQuery(number="FKE-961"))
     assert len(urls) == 1
     meta = await crawler._scrape(urls[0])
-    assert meta is not None and meta.number == "SSIS-961"
+    assert meta is not None and meta.number == "FKE-961"
     assert len(crawler.client.gets) == 1  # type: ignore[attr-defined]  # 检索 1 次就够, 详情页不再请求
 
 

@@ -90,6 +90,43 @@ describe("作品卡: 其它版本", () => {
     // 只读: 悬浮卡里没有改种类菜单按钮、刮削按钮, 封面不能点.
     expect(screen.getAllByLabelText("kindMenu.title")).toHaveLength(1);
     expect(screen.getAllByText("section.scrape")).toHaveLength(1);
+    expect(screen.queryByTestId("other-editions-more")).toBeNull(); // 不超过 5 个: 没有「还有 N 个」
+  });
+
+  it("版本超过 5 个时悬浮窗末尾提示还有几个", async () => {
+    const many = work("TEST-010", {
+      other_editions: Array.from({ length: 7 }, (_, i) => ({
+        number: `TEST-010-${i}`,
+        content_id: null,
+        title: null,
+        form: "dod",
+      })),
+    });
+    await renderCard(many, [many]);
+    fireEvent.mouseEnter(screen.getByTestId("other-editions-line"));
+    await waitFor(() => expect(screen.getByTestId("other-editions-more")).toBeTruthy());
+    expect(screen.getByTestId("other-editions-more").textContent).toContain("otherEditionsMore");
+    expect(screen.queryByText("TEST-010-5")).toBeNull();
+  });
+
+  it("悬浮卡里的种类徽标没有提示框", async () => {
+    const kinded = work("TEST-020-B", {
+      id: 3,
+      kind: "edition",
+      kind_reason: "判定理由",
+      edition_form: "bluray",
+      limited: true,
+    });
+    const host = work("TEST-020", {
+      other_editions: [{ number: "TEST-020-B", content_id: null, title: null, form: "bluray" }],
+    });
+    await renderCard(host, [host, kinded]);
+    fireEvent.mouseEnter(screen.getByTestId("other-editions-line"));
+    await waitFor(() => expect(screen.getAllByText("TEST-020-B").length).toBeGreaterThan(0));
+    const badge = screen.getByText("kind.edition");
+    fireEvent.mouseEnter(badge);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("判定理由")).toBeNull();
   });
 
   it("没有其它版本时不渲染这一行", async () => {
@@ -153,6 +190,20 @@ describe("看图: FanartLightbox", () => {
     fireEvent.click(screen.getByTestId("lightbox-prev-zone"));
     expect(shown()).toBe("fanart-2");
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("刚滑动完补来的 click 不关闭、不翻页 (图、两侧区都一样)", () => {
+    const onClose = vi.fn();
+    render(<FanartLightbox images={images} imageClick="close" onClose={onClose} />);
+    const root = screen.getByRole("img").closest("[tabindex='-1']") as HTMLElement;
+    fireEvent.pointerDown(root, { pointerType: "touch", pointerId: 1, clientX: 300, clientY: 100 });
+    fireEvent.pointerUp(root, { pointerType: "touch", pointerId: 1, clientX: 100, clientY: 100 });
+    expect(shown()).toBe("fanart-1");
+    fireEvent.click(screen.getByRole("img"));
+    fireEvent.click(screen.getByTestId("lightbox-next-zone"));
+    fireEvent.click(screen.getByTestId("lightbox-prev-zone"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(shown()).toBe("fanart-1");
   });
 
   it("防选中: 根节点 user-select none, img 不可拖, 按钮 mousedown 被阻止", () => {

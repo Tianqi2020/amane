@@ -63,6 +63,7 @@
     "other": "其它版本"
   },
   "otherEditions": "含 {{count}} 个其它版本",
+  "otherEditionsMore": "还有 {{count}} 个",
   "limited": "限定版",
   "tabs": {
     "overview": "总览",

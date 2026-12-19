@@ -272,7 +272,7 @@ def _extend_to_superset(
             if any(_find(matcher, item, actors) is None for item in current if not ctx.is_male(item)):
                 continue
             # 多出来的人 = 候选里没有任何当前名单成员与之同一人的. 不能按「候选里的下标是否被当前成员首个命中」算: 候选把同一个人列了两种
-            # 写法 (如「みほの」「坂口みほの」) 时, 补入后第二种写法的下标永远没被命中, 会一直当作「多出来的」补下去.
+            # 写法 (如「短名坂」「演员坂甲」) 时, 补入后第二种写法的下标永远没被命中, 会一直当作「多出来的」补下去.
             extras = [
                 item for item in actors if item.name and not ctx.is_male(item) and _find(matcher, item, current) is None
             ]
@@ -440,7 +440,7 @@ def _verified_person(matcher: _Matcher, name: str) -> bool:
     """演员库里有这个人、且性别经演员资料站证实 (不是只来自影片出演名单 / 旧 NFO): 才算「查得到的真人」.
 
     查过但没命中的名字在 ``identity`` 里是空实体 (``ActorEntity()``), 命中过却没有资料站证实的 (只靠影片名单建的实体, 没有头像 / 资料)
-    同样不算: SDDE-457 的「トキトメー松本」就是这样, 之前的刮削把它建成了演员, 实体里什么资料都没有."""
+    同样不算: FKN-457 的「テストー甲」就是这样, 之前的刮削把它建成了演员, 实体里什么资料都没有."""
     return any(
         (entity := matcher.identity.get(piece)) is not None and bool(entity.ids) and entity.gender_confirmed
         for piece in matcher.pieces(name)
@@ -451,7 +451,7 @@ def _role_name_lists(
     matcher: _Matcher, sources: Sequence[tuple[str, Sequence[FilmActor]]]
 ) -> list[tuple[str, FilmActor]]:
     """只有一个人、名字是角色名形态 (``_ROLE_NAME``)、演员库里查不到 (没有、或只有没有资料站证实的空壳实体, ``_verified_person``)、
-    与别的独立来源的名单一个人都不重合时, 这份名单不是演员名单 (R1d: SDDE-457 / 543 的 DMM 只列了角色名「トキトメー松本」, javbus 与旧 NFO
+    与别的独立来源的名单一个人都不重合时, 这份名单不是演员名单 (R1d: FKN-457 / 543 的 DMM 只列了角色名「テストー甲」, javbus 与旧 NFO
     列了真正的女优). 返回 (来源键, 那个人). 旧 NFO 自己的名单不在此列; 非角色名形态的名单不动 (见下)."""
     out: list[tuple[str, FilmActor]] = []
     for key, actors in sources:

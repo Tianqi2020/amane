@@ -17,7 +17,7 @@
 - 读: `mv_owned.php` / `mv_watched.php` / `mv_wanted.php`, 每页 20 条, 走 `HttpClient.get_html`, 翻页间隔 `list_interval_*`. 清单页是登录页时停 (`login_lost`). JavLibrary 没声明 `login_cookie_names`, 登录熔断对它不一定生效 (不去猜 cookie 名), 可靠的提示只有任务结果里的「登录已失效, 请点登录」; `release_login` / `trip_login_circuit` 的调用保留, 无害.
 - 写: `POST /ajax/ajax_cv_favoriteadd.php` / `ajax_cv_favoriteremove.php`, 表单 `type`、`targetid` (详情页脚本里的 `$ajaxid`). 站点有 Cloudflare, 必须经过滤服务. **登录 cookie 不能经 solver 发** (12-15 查明: 12-15 协调者对真实账号写一次, 应答 `<html><head></head><body>{"ERROR":-1,"ID":""}</body></html>`, 账号没变; 用假 cookie 对公共回显站点实测, solver 的 `request.get` / `request.post` 都不转发 `cookies` 字段, 加 domain、放 Cookie 头也一样, 所以经它发的写请求是未登录状态; 读页面能带上登录态, 是因为 `get_page` 先走「复用 solver 的 cf_clearance 直连」, cookie 放在直连请求里). 因此 `SolverBackend.post_form` 带 cookie 时同样复用 clearance 直连 (curl_cffi, UA / TLS 指纹与 clearance 同族, 带 `X-Requested-With`、`Origin`、`Referer`): 没有 clearance 先让 solver 打开站点首页拿一个; 直连被拦 (403 / 503 / 挑战页) 作废后重新拿一次; 拿不到 (复用被关、熔断、过不了盾) 抛 `CRAWLER_UNAVAILABLE` (停止原因 `solver_unavailable`), 不会发出没有登录态的写请求. 不带 cookie 才用 `request.post` (不用会话). 服务端下发的 Set-Cookie 与读路径一致, 不回写会话. 12-15 已对真实账号验证通过 (见上), 入口 `HttpClient.post_form_via_solver` (返回前对非空正文跑 `classify_block`, 挑战页 / 封禁页抛 `SourceError`); 没配 `network.browser.solver_url` 报 `CRAWLER_UNAVAILABLE`.
 - 请求预算与刮削共用 (每小时 / 每天的站点上限, 经 `web.acquire`); 预算用完停在当前位置, 下次接着做.
-- 每部片写入前随机等 `interval_min_s`~`interval_max_s`, 同一部的两次写入间隔固定 3 秒. 连续 5 部失败即停 (只数 HTTP / 站点类错误; 「没找到」「站内编号取不到」「番号对不上」不计也不清零). 总开关每部片之间重读, 运行中被关掉就停 (`disabled`).
+- 每部片写入前随机等 `interval_min_s`~`interval_max_s`, 同一部的两次写入间隔固定 3 秒. 一部片占一个主机独占段, 覆盖整部片 (取详情页和全部写入); 段内写入间隔会让同站的刮削等 6~12 秒, 这是站点要求写入紧跟自己打开的那一页. 连续 5 部失败即停 (只数 HTTP / 站点类错误; 「没找到」「站内编号取不到」「番号对不上」不计也不清零). 总开关每部片之间重读, 运行中被关掉就停 (`disabled`).
 
 ## ajaxid 的来源
 

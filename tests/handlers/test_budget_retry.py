@@ -63,12 +63,12 @@ class _Repo:
 
 
 def _failed(n: int, reason: str) -> list[SiteGap]:
-    return [SiteGap(i, f"BUG-{i:03d}", "", "censored", "failed", reason, None, "raw") for i in range(1, n + 1)]
+    return [SiteGap(i, f"FKF-{i:03d}", "", "censored", "failed", reason, None, "raw") for i in range(1, n + 1)]
 
 
 def _gaps(n: int) -> list[SiteGap]:
     return [
-        SiteGap(i, f"BUG-{i:03d}", "", "censored", "circuit_skipped", None, None, "lineage") for i in range(1, n + 1)
+        SiteGap(i, f"FKF-{i:03d}", "", "censored", "circuit_skipped", None, None, "lineage") for i in range(1, n + 1)
     ]
 
 
@@ -144,7 +144,7 @@ async def test_challenge_failures_wait_until_the_challenge_can_be_passed(monkeyp
     repo = _Repo()
     ready = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=gaps, ready=True)
     assert await ready.tick() == 5
-    assert {p.number for p in repo.created[0][1]} == {f"BUG-{i:03d}" for i in range(1, 6)}
+    assert {p.number for p in repo.created[0][1]} == {f"FKF-{i:03d}" for i in range(1, 6)}
 
 
 @pytest.mark.asyncio
@@ -174,7 +174,7 @@ async def test_attempt_limit_is_persisted_and_configurable(monkeypatch: pytest.M
 
 @pytest.mark.asyncio
 async def test_numbers_already_in_the_scrape_queue_are_not_queued_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    repo = _Repo(in_queue=["bug-001", "BUG-002"])
+    repo = _Repo(in_queue=["fkf-001", "FKF-002"])
     scheduler = _scheduler(repo, _Session(None, None, (0, 0)), monkeypatch, gaps=_gaps(4))
     assert await scheduler.tick() == 2
-    assert {p.number for p in repo.created[0][1]} == {"BUG-003", "BUG-004"}
+    assert {p.number for p in repo.created[0][1]} == {"FKF-003", "FKF-004"}

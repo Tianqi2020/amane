@@ -180,11 +180,11 @@ def test_library_value_backed_only_by_placeholder_sites_is_demoted() -> None:
 
 
 def test_resolve_site_results_keeps_raw_untouched_and_records_demotion() -> None:
-    results: dict[str, ActorMetadata | None] = {"minnano": _m("1993-11-30", "木下ひまり")}
+    results: dict[str, ActorMetadata | None] = {"minnano": _m("1993-11-30", "演员木")}
     res = resolve_site_results(
         results,
         {},
-        display_name="木下ひまり",
+        display_name="演员木",
         order=["minnano"],
         tiers=DEFAULT_BIRTHDAY_TIERS,
         placeholders=TABLE,

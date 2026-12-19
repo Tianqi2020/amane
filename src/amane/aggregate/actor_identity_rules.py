@@ -189,7 +189,7 @@ def judge_unsettled_source(
 ) -> tuple[SourceVerdict, str]:
     """没有被采用的来源的处置. ``listed`` 页面作品数, ``common`` 与库里影片重合数, ``window`` 页面日期窗口内库里影片数.
 
-    单一来源「有作品能对上、资料较全、没有别的来源冲突就采用」在上游已经成立: 作品对上 (哪怕 1 部) 就是 ``Evidence.CONFIRMED``,
+    单一来源「有作品能对上、没有别的来源冲突就采用」(不看资料项数) 在上游已经成立: 作品对上 (哪怕 1 部) 就是 ``Evidence.CONFIRMED``,
     来源被当作锚点采用, 依据 (作品重合几部) 写进身份记录, 冲突由逐字段计票转人工审; 所以走到这里的来源一定没有作品对得上, 不再有「采用」一档."""
     if common >= 1:  # 防御: 上游已判 CONFIRMED, 正常走不到
         return SourceVerdict.REVIEW, f"作品对上 {common} 部但没有被采用, 请人核对"

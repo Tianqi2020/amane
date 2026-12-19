@@ -358,14 +358,14 @@ async def test_costar_films_are_not_evidence_for_merging(
 @pytest.mark.asyncio
 async def test_single_source_with_one_film_merges_and_records_basis(repo: Repository) -> None:
     """只有 sougouwiki 一个信息源、有 1 部独立作品可对照、没有别的来源冲突: 并入, 依据写进记录; 没有独立作品 (占位式) 的仍待审."""
-    await repo.upsert_metadata("A-1", actors=["椿つぼみ"])
-    await repo.upsert_metadata("XXX-001", actors=["椿つぼみ", "森野のぞみ"])
-    await repo.upsert_metadata("B-1", actors=["森野のぞみ"])
+    await repo.upsert_metadata("A-1", actors=["演员子甲"])
+    await repo.upsert_metadata("XXX-001", actors=["演员子甲", "演员子乙"])
+    await repo.upsert_metadata("B-1", actors=["演员子乙"])
     await repo.upsert_metadata("C-1", actors=["丙"])
-    actor_id = await _female(repo, "椿つぼみ")
-    other_id = await _female(repo, "森野のぞみ")
+    actor_id = await _female(repo, "演员子甲")
+    other_id = await _female(repo, "演员子乙")
     await _female(repo, "丙")
-    meta = _meta(names=["椿つぼみ", "森野のぞみ", "丙"], current=None, films=["A-1", "XXX-001", "B-1"])
+    meta = _meta(names=["演员子甲", "演员子乙", "丙"], current=None, films=["A-1", "XXX-001", "B-1"])
 
     await _scrape(repo, _hot(), actor_id, meta)
 
@@ -374,7 +374,7 @@ async def test_single_source_with_one_film_merges_and_records_basis(repo: Reposi
     merged = [r for r in rows if r.status is FacetDedupStatus.AUTO_MERGED]
     assert len(merged) == 1 and "单一信息源 sougouwiki" in merged[0].reason
     pending = [r for r in rows if r.status is FacetDedupStatus.PENDING]
-    assert [r.names for r in pending] == [["椿つぼみ", "丙"]]  # 页面没有列出丙的作品: 没有作品可对照, 仍交人工
+    assert [r.names for r in pending] == [["演员子甲", "丙"]]  # 页面没有列出丙的作品: 没有作品可对照, 仍交人工
 
 
 @pytest.mark.asyncio

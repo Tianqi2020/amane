@@ -435,13 +435,13 @@ def _works(key: str, numbers: list[str]) -> list[SourceWork]:
 
 
 def test_single_common_work_with_long_entry_is_only_costar_not_confirmed() -> None:
-    # 田中ねね: 名录里叫「寧々」(别名对上), 只有 1 部共同作品 (cmc:112) -> 不给演员打标记
-    numbers = ["CMC-112", "AAA-001", "AAA-002", "AAA-003", "AAA-004"]
+    # 演员田一: 名录里叫「寧々」(别名对上), 只有 1 部共同作品 (fkg:112) -> 不给演员打标记
+    numbers = ["FKG-112", "AAA-001", "AAA-002", "AAA-003", "AAA-004"]
     result = judge(
         [entry("n", "寧々")],
         _works("n", numbers),
-        [actor(1, "田中ねね", "寧々")],
-        [film(10, "CMC-112", web=("寧々",)), film(11, "ZZZ-001", web=("寧々",))],
+        [actor(1, "演员田一", "寧々")],
+        [film(10, "FKG-112", web=("寧々",)), film(11, "ZZZ-001", web=("寧々",))],
     )
     assert result.actors[1].level is FlagLevel.NAME_ONLY
     assert not result.actors[1].prompted  # 「寧々」是短名, 且没有作品证据
@@ -451,45 +451,45 @@ def test_single_common_work_with_long_entry_is_only_costar_not_confirmed() -> No
 
 
 def test_single_listed_work_via_alias_is_not_confirmed() -> None:
-    # 志保: 条目只列 1 部 (mdjb:2) 且库里这个名字只是别名 -> 不能靠别名确认
+    # 志保: 条目只列 1 部 (fkh:2) 且库里这个名字只是别名 -> 不能靠别名确认
     result = judge(
         [entry("s", "志保")],
-        _works("s", ["MDJB-002"]),
+        _works("s", ["FKH-002"]),
         [actor(1, "七海", "志保")],
-        [film(10, "MDJB-002", web=("志保",))],
+        [film(10, "FKH-002", web=("志保",))],
     )
     assert result.actors[1].level is FlagLevel.NAME_ONLY
 
 
 def test_small_entry_needs_exact_primary_name_and_all_works() -> None:
     entries = [entry("m", "みはる")]
-    works = _works("m", ["TCD-261"])
+    works = _works("m", ["FKI-261"])
     # 主名一致且全部重合 -> 确认 (条目只列 1 部)
-    ok = judge(entries, works, [actor(1, "みはる")], [film(10, "TCD-261", web=("みはる",))])
+    ok = judge(entries, works, [actor(1, "みはる")], [film(10, "FKI-261", web=("みはる",))])
     assert ok.actors[1].level is FlagLevel.CONFIRMED
-    # 市橋えりな 的别名「みはる」对上同一条目 -> 不确认
-    bad = judge(entries, works, [actor(2, "市橋えりな", "みはる")], [film(10, "TCD-261", web=("みはる",))])
+    # 演员市 的别名「みはる」对上同一条目 -> 不确认
+    bad = judge(entries, works, [actor(2, "演员市", "みはる")], [film(10, "FKI-261", web=("みはる",))])
     assert bad.actors[2].level is FlagLevel.NAME_ONLY
 
 
 def test_many_common_works_confirm_like_nanase_rui() -> None:
     numbers = [f"RUI-{i:03d}" for i in range(1, 21)]
-    films = [film(i, n, web=("七瀬るい",)) for i, n in enumerate(numbers[:12], start=1)]
-    result = judge([entry("r", "七瀬るい")], _works("r", numbers), [actor(1, "七瀬るい")], films)
+    films = [film(i, n, web=("演员七",)) for i, n in enumerate(numbers[:12], start=1)]
+    result = judge([entry("r", "演员七")], _works("r", numbers), [actor(1, "演员七")], films)
     assert result.actors[1].level is FlagLevel.CONFIRMED
     assert result.films[1].level is FlagLevel.CONFIRMED
 
 
 def test_ratio_threshold_is_configurable() -> None:
     numbers = [f"RUI-{i:03d}" for i in range(1, 41)]
-    films = [film(i, n, web=("七瀬るい",)) for i, n in enumerate(numbers[:2], start=1)] + [
-        film(9, "ZZZ-001", web=("七瀬るい",)),
-        film(8, "ZZZ-002", web=("七瀬るい",)),
-        film(7, "ZZZ-003", web=("七瀬るい",)),
-        film(6, "ZZZ-004", web=("七瀬るい",)),
+    films = [film(i, n, web=("演员七",)) for i, n in enumerate(numbers[:2], start=1)] + [
+        film(9, "ZZZ-001", web=("演员七",)),
+        film(8, "ZZZ-002", web=("演员七",)),
+        film(7, "ZZZ-003", web=("演员七",)),
+        film(6, "ZZZ-004", web=("演员七",)),
     ]
-    entries = [entry("r", "七瀬るい")]
-    args = (entries, _works("r", numbers), [actor(1, "七瀬るい")], films)
+    entries = [entry("r", "演员七")]
+    args = (entries, _works("r", numbers), [actor(1, "演员七")], films)
     assert judge(*args, rules=FlagRules(min_common_ratio=0.5)).actors[1].level is FlagLevel.NAME_ONLY
     assert judge(*args, rules=FlagRules(min_common_ratio=0.3)).actors[1].level is FlagLevel.CONFIRMED
 
@@ -504,8 +504,8 @@ def test_short_or_common_names_are_not_prompted_when_name_only() -> None:
 
 def test_min_common_works_and_small_entry_and_short_name_are_configurable() -> None:
     numbers = [f"RUI-{i:03d}" for i in range(1, 6)]
-    films = [film(1, "RUI-001", web=("七瀬るい",)), film(2, "RUI-002", web=("七瀬るい",))]
-    args = ([entry("r", "七瀬るい")], _works("r", numbers), [actor(1, "七瀬るい")], films)
+    films = [film(1, "RUI-001", web=("演员七",)), film(2, "RUI-002", web=("演员七",))]
+    args = ([entry("r", "演员七")], _works("r", numbers), [actor(1, "演员七")], films)
     # min_common_works: 2 部共同作品 -> 要求 2 确认, 要求 3 不确认
     assert (
         judge(*args, rules=FlagRules(min_common_works=2, min_common_ratio=0.1)).actors[1].level is FlagLevel.CONFIRMED
@@ -516,9 +516,9 @@ def test_min_common_works_and_small_entry_and_short_name_are_configurable() -> N
     # small_entry_max_works: 条目只列 1 部, 靠别名: 阈值 0 (不当小条目) 且 min_common_works=1 时确认, 阈值 2 时不确认
     one = (
         [entry("s", "志保")],
-        _works("s", ["MDJB-002"]),
+        _works("s", ["FKH-002"]),
         [actor(2, "七海", "志保")],
-        [film(9, "MDJB-002", web=("志保",))],
+        [film(9, "FKH-002", web=("志保",))],
     )
     assert (
         judge(*one, rules=FlagRules(min_common_works=1, small_entry_max_works=0)).actors[2].level is FlagLevel.CONFIRMED
@@ -527,6 +527,6 @@ def test_min_common_works_and_small_entry_and_short_name_are_configurable() -> N
         judge(*one, rules=FlagRules(min_common_works=1, small_entry_max_works=2)).actors[2].level is FlagLevel.NAME_ONLY
     )
     # short_name_max_len: 「杏」同名无作品证据时, 阈值 1 不提示 / 阈值 0 且非短假名... 用 3 字汉字名对比
-    name = [entry("a", "田中美久")], [], [actor(3, "田中美久")], [film(8, "ZZZ-009", web=("田中美久",))]
+    name = [entry("a", "演员田二")], [], [actor(3, "演员田二")], [film(8, "ZZZ-009", web=("演员田二",))]
     assert not judge(*name, rules=FlagRules(short_name_max_len=4)).actors[3].prompted
     assert judge(*name, rules=FlagRules(short_name_max_len=2)).actors[3].prompted

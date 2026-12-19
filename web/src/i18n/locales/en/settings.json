@@ -153,7 +153,7 @@
       },
       "budget_retry_max_attempts": {
         "label": "Auto-retry attempt limit",
-        "description": "How many times a film with a budget-exhausted or challenge-failed site gap is queued for automatic retry (tracked per site and number, survives restarts); after that it is only logged and can be retried manually from the retry list"
+        "description": "How many times a film with a budget-exhausted or challenge-failed site gap is queued for automatic retry (tracked per site and number, survives restarts); after that it is only logged and can be retried manually from the retry list; the count restarts once the latest retry was queued 7 days ago"
       },
       "trailer_keep_days": {
         "label": "Trailer local keep days",
