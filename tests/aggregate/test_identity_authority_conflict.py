@@ -210,3 +210,15 @@ def test_dated_site_is_not_touched_by_the_wrong_group_rule() -> None:
     results["javbus"] = results["javbus"].model_copy(update={"release": "2018-10-10"})
     j = judge_sites(build_views(list(results.items())), witness=FileWitness())
     assert "javbus" not in j.excluded
+
+
+def test_wrong_group_formed_by_the_file_duration_screen_also_takes_the_dateless_site() -> None:
+    """错片组 (r18dev) 是被文件时长排掉的, 站级核对里没有它: 没有日期的 javbus 与它一致、与本片组冲突 => 同样排除."""
+    results = _wrong_group_case(False)
+    results["r18dev"] = _film(("指令素人娘をレズへと覚醒せよ", "老片女優", "2004-05-26"), 120)
+    for order in _all_orders(results):
+        j = judge_sites(
+            build_views([(s, results[s]) for s in order]), witness=FileWitness(file_duration=file_duration(132.5))
+        )
+        assert set(j.excluded) == {"r18dev", "javbus"}, order
+        assert j.excluded["javbus"].basis == "wrong_group"
