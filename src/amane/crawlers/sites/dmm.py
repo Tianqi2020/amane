@@ -90,6 +90,8 @@ if TYPE_CHECKING:
 
 #: 同号有兄弟条目时, 为找到与 hint 吻合的页面最多抓取的候选页数.
 _HINT_PROBE_LIMIT = 4
+#: (fork) 检索没有结果时按 r18 镜像试开的通販页数上限.
+_MIRROR_MONO_PROBES = 2
 
 #: 各分类页面与接口给出的评分都是五分制.
 _SCORE_MAX = 5.0
@@ -443,13 +445,15 @@ class DmmCrawler(Crawler):
         通販页只补充, 抓取失败不影响配信页结果. 邻号不合并: 通販页的 cid 去掉厂商前缀后必须与检索番号精确相等.
         """
         t0 = time.monotonic()
+        # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
+        cache: dict[str, MediaMetadata | None] = {}
         urls = await self._search_urls(query)
+        if not urls:
+            urls = await self._mirror_mono_fallback(query.number, options, cache)  # (fork)
         if not urls:
             self.logger.warning("search miss", number=query.number)
             return None
         exact_ids = self._exact_ids(query.number)
-        # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
-        cache: dict[str, MediaMetadata | None] = {}
         urls = await self._regular_before_reissue(urls, exact_ids, options, cache)
         # (fork) 库里已核实的商品编号在候选里: 它就是主来源, 先于 hint / 片长挑页 (版次重选 ``resolve_edition`` 照旧)
         pinned = self._pinned_url(urls, query)
@@ -689,6 +693,25 @@ class DmmCrawler(Crawler):
             if isinstance(page, MediaMetadata) and file_duration.matches(page.runtime) is True:
                 return url, page, derived
         return None
+
+    async def _mirror_mono_fallback(
+        self, number: str, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]
+    ) -> list[str]:
+        """(fork) 检索没有结果时按 r18 镜像的 dvd_id 对应关系直接打开通販页: 老片 (店铺前缀 cid, 如 ``24qbd001``) 的通販页常检索不到、详情页还在.
+
+        至多试 ``_MIRROR_MONO_PROBES`` 个 cid, 返回第一个取得到页面的地址 (页面留在 ``cache`` 里不重抓); 都取不到返回空列表 (仍算检索未命中).
+        """
+        for cid in (await self._r18_mono_cids(number))[:_MIRROR_MONO_PROBES]:
+            url = _mono_url(cid)
+            try:
+                page = await self._scrape_cached(url, options, cache)
+            except Exception as exc:
+                self.logger.info("mirror mono page unavailable", number=number, url=url, error=str(exc))
+                continue
+            if isinstance(page, MediaMetadata) and page.title:
+                self.logger.info("search miss, mono page from r18 mirror", number=number, url=url)
+                return [url]
+        return []
 
     async def _r18_mono_cids(self, number: str) -> list[str]:
         """r18 镜像里这个番号的通販 cid; 镜像未配置或查询失败返回空列表 (只记日志, 不影响刮削)."""

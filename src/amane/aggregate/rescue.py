@@ -10,6 +10,7 @@
 - 按站: 某兜底站只有在它的允许字段里至少有一个当前为空 (``empty_fields``) 时才请求.
 - 采用: 兜底结果与前两段主群 (``state.main_sites``; 没有主群时与已有标量) 逐站比对, 至少两个维度 (日期 / 时长 /
   演员 / 标题) 一致且没有任何维度冲突才算同一片; 比不出或有冲突一律丢弃, 记日志与任务结果 (不进审核).
+  某个维度与一个参照冲突、却与另一个互相印证过的参照一致 (实体版与后来的配信日、DVD 与配信片长) 不算冲突.
   比对沿用站级身份核对的维度与容差 (``identity``), 这里只给出「兜底站对一组参照」的判定.
 - 兜底来源不是权威来源, 不参与权威锚, 不会导致排除别的站.
 - 兜底站没被采用的字段不当证据: ``evidence_raw`` 把兜底站的快照裁成只剩被采用的字段, 凡是「拿各站快照互相印证」的比对
@@ -315,6 +316,31 @@ def _mgs_edition_conflict(
     return clearly_closer(file_duration, view.runtime, [r.runtime for r in conflicting])
 
 
+def _forgive_split_references(
+    pairs: Sequence[tuple[SiteView, PairComparison]], known_male: Collection[str]
+) -> list[tuple[SiteView, PairComparison]]:
+    """(fork) 参照之间本来就不一致的维度 (同一部片: DMM 只剩后来的配信日、镜像留着实体版日期; DVD 与配信片长): 兜底结果在这一维上与参照 A 一致、
+    与参照 B 冲突, 且 A、B 互相印证过 (至少一维一致、不是「不同片」) 时, 不算与 B 冲突. A、B 本身是两部片 (权威站互相对不上) 时照旧算冲突.
+    冲突站、冲突维度与比对明细都按去掉之后的记."""
+    out: list[tuple[SiteView, PairComparison]] = []
+    for ref, pair in pairs:
+        kept = tuple(
+            dim
+            for dim in pair.conflict
+            if not any(
+                other is not ref and dim in other_pair.agree and _same_film(ref, other, known_male)
+                for other, other_pair in pairs
+            )
+        )
+        out.append((ref, pair if kept == pair.conflict else dataclasses.replace(pair, conflict=kept)))
+    return out
+
+
+def _same_film(a: SiteView, b: SiteView, known_male: Collection[str]) -> bool:
+    pair = compare_views(_non_male_view(a, known_male), _non_male_view(b, known_male))
+    return bool(pair.agree) and pair.relation is not Relation.DIFFERENT
+
+
 def judge_rescue(
     site: str,
     meta: MediaMetadata,
@@ -334,6 +360,7 @@ def judge_rescue(
         return RescueVerdict(site, accepted=False, reason=RescueReason.NO_REFERENCE)
     view = _non_male_view(views[0], known_male)
     pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
+    pairs = _forgive_split_references(pairs, known_male)  # (fork)
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
     conflict = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.conflict))
     ref_sites = tuple(ref.site for ref in references)

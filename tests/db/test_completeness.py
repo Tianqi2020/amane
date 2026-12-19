@@ -182,6 +182,55 @@ class TestPlaceholderActors:
         assert actors_unknown(meta) is ActorsUnknown.NO_SITE_LIST  # 只有占位名的快照不是「只有男演员」
 
 
+class TestSourceNoneSources:
+    """「来源没有」只看网上来源: 旧 NFO 快照不算来源; 演员只算非男演员的真名. SQL 与 Python 同一口径."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            # 网上来源都没给女演员, 只有旧 NFO 有名字: 来源没有.
+            ({"dmm": {"actors": []}, "local_nfo": {"actors": [{"name": "花子", "gender": "unknown"}]}}, "none"),
+            # 只有男演员 / 只有占位名: 来源没有.
+            ({"javdb": {"actors": [{"name": "太郎", "gender": "male"}]}}, "none"),
+            ({"dmm": {"actors": [{"name": "-"}, "＊＊＊"]}}, "none"),
+            # 有一位非男演员 (性别未知也算): 没刮到.
+            (
+                {"dmm": {"actors": [{"name": "太郎", "gender": "male"}, {"name": "花子", "gender": "unknown"}]}},
+                "missing",
+            ),
+            ({"dmm": {"actors": ["花子"]}}, "missing"),
+            # 名字不是字符串的项不算真名.
+            ({"dmm": {"actors": [{"name": 7, "gender": "female"}, 7]}}, "none"),
+            # 只有旧 NFO 的快照 (没刮过网上): 无从判断, 算没刮到.
+            ({"local_nfo": {"actors": []}}, "missing"),
+            # 带 _stale 的网上快照照旧不算来源.
+            ({"dmm": {"actors": []}, "avwiki": {"actors": ["花子"], "_stale": {"reason": "not_fetched"}}}, "none"),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_actor_source_none_in_sql_and_python(
+        self, repo: Repository, raw: dict[str, dict[str, object]], expected: str
+    ) -> None:
+        meta = await repo.upsert_metadata(number="SRC-001", actors=[], raw=raw)
+        assert meta.id is not None
+        state = evaluate(meta)[CompletenessItem.ACTORS]
+        assert state is (CompletenessState.SOURCE_NONE if expected == "none" else CompletenessState.MISSING)
+        unscraped, _ = await repo.list_metadata(missing_items=[CompletenessItem.ACTORS], missing_unscraped=True)
+        assert ({m.id for m in unscraped} == {meta.id}) is (expected == "missing")
+        _, stats = await repo.completeness_stats()
+        assert stats[CompletenessItem.ACTORS] == (1, 1 if expected == "none" else 0)
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_old_nfo_snapshot_is_not_a_source_for_other_items(self, repo: Repository) -> None:
+        meta = await repo.upsert_metadata(
+            number="SRC-002", title="t", raw={"dmm": {"title": "t"}, "local_nfo": {"title": "t", "series": "旧系列"}}
+        )
+        assert meta.id is not None
+        assert evaluate(meta)[CompletenessItem.SERIES] is CompletenessState.SOURCE_NONE
+        unscraped, _ = await repo.list_metadata(missing_items=[CompletenessItem.SERIES], missing_unscraped=True)
+        assert unscraped == []
+
+
 class TestListFilter:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_any_of_items_combines_with_search_and_paging(self, repo: Repository):
