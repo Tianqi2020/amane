@@ -70,6 +70,7 @@ from ..observability import SiteOutcomeKind, current, get_recorder, invoke_sourc
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.duration import MGS_RUNTIME_SITES
+from ..parsing.genre_canon import only_attribute_tags  # (fork)
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name, match_key, strip_custom_marker  # (fork)
 from ..utils.text import (
@@ -1917,6 +1918,10 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 notes = state.field_notes.setdefault(str(field), [])
                 if f"edition_label:{cache_key}" not in notes:
                     notes.append(f"edition_label:{cache_key}")
+                continue
+            if field == MetadataField.TAGS and only_attribute_tags(data.tags, state.number):
+                # (fork) 标签全是属性类 / 生成型 (単体作品、サンプル動画...): 收敛后为空, 不算命中, 取下一个站.
+                state.field_notes.setdefault(str(field), []).append(f"attribute_only:{cache_key}")
                 continue
             # 取值站是 dmm / r18dev 的 (数据冲突交人看) 照常套规则; 别的站的值才按 r18dev 的牌子编号核对.
             applicable = all_rules if cache_key.split(":", 1)[0] in PRIMARY_NAME_SITES else checked_rules
