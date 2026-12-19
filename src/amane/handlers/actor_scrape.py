@@ -31,6 +31,7 @@ from ..aggregate.actor_identity import (
     prior_anchor_eligible,
     prior_anchor_sites,
     resolve_site_results,
+    snapshot_fingerprint,
     stored_values,
 )
 from ..aggregate.actor_identity_rules import (  # (fork)
@@ -642,7 +643,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         stored = _recorded_snapshots(actor.raw)
         records = await self._repo.list_actor_identity_records(payload.actor_id)
         verdicts = {row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at) for row in records}
-        adopted_sites = {row.site for row in records if (row.detail or {}).get("adopted")}  # 人工确认过是同一人的站
+        adopted_sites = {
+            row.site
+            for row in records
+            if (row.detail or {}).get("adopted") and _adoption_still_valid(row.detail, by_site.get(row.site), row.site)
+        }  # 人工确认过是同一人的站 (页面内容变了的失效, 回到待审)
         resolution = await self._resolve_identity(
             actor.id or payload.actor_id,
             actor.name,
@@ -1558,6 +1563,18 @@ def _unique_sites(sites: list[SiteName]) -> list[SiteName]:
         seen.add(site)
         out.append(site)
     return out
+
+
+def _adoption_still_valid(detail: Mapping[str, object], meta: ActorMetadata | None, site: str) -> bool:
+    """人工确认「页面就是这个演员」只认确认时看到的那份页面: 这次取到 / 读到的快照指纹与确认时记的不同就失效 (回到按作品核对判定).
+    这次没有这个站的结果、或确认时没记指纹 (旧记录) 时照旧认."""
+    recorded = detail.get("adopted_fingerprint")
+    if meta is None or not isinstance(recorded, str):
+        return True
+    if snapshot_fingerprint(meta) == recorded:
+        return True
+    current().info("actor source adoption invalidated: page changed", site=site)
+    return False
 
 
 def _recorded_snapshots(raw: Mapping[str, object] | None) -> dict[str, ActorMetadata]:

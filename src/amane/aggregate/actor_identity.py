@@ -27,6 +27,8 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -976,6 +978,12 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
                 reason=f"与已核对通过的 {best[1]} 作品号重合 {best[0]} 部",
                 detail={**a.detail, "cross_site_numbers": shared, "cross_site_with": best[1]},
             )
+
+
+def snapshot_fingerprint(meta: ActorMetadata) -> str:
+    """站点页面快照的指纹 (内容哈希, 不含取得时间与别名: 别名在入库前会按演员页原文剔过作品名, 两边口径不同): 人工确认「页面就是这个演员」时记下, 之后页面内容变了 (指纹对不上) 确认即失效, 回到待审."""
+    payload = meta.model_dump(mode="json", exclude={"fetched_at", "aliases"})
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def resolve_site_results(
