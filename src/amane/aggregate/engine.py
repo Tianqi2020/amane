@@ -90,6 +90,7 @@ from .actor_merge import (
     ExtraCostar,
     MaleDispute,
     MaleScreen,
+    ReplacedName,
     _Matcher,
     costar_is_protected,
     costar_matcher,
@@ -147,7 +148,7 @@ from .identity import (
 )
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
-from .official_cast import SHORT_NAME_HELD_WARNING, hold_ambiguous_short_names, reconcile_official_cast
+from .official_cast import SHORT_NAME_HELD_WARNING, HeldName, hold_single_site_short_names, reconcile_official_cast
 from .on_demand_gate import (  # (fork) 按需站请求闸门
     FILLED_BY_EARLIER,
     TRIGGER_UNFILLABLE,
@@ -585,8 +586,33 @@ async def aggregate(
         rescue_report=[r.to_dict() for r in state.rescue_reports.values()],
         rescue_notes=list(state.rescue_notes),
         rescue_fields={k: list(v) for k, v in state.rescue_field_sources.items()},
-        costars=list(state.costars),
+        costars=_all_costars(state),
     )
+
+
+def _held_costar_entry(held: HeldName) -> dict[str, Any]:
+    """被拿掉的单站短名的待审行 (来源站与原写法在 ``sources`` / ``written``)."""
+    extra = ExtraCostar(actor=FilmActor(name=held.name), written=dict(held.written), groups=held.groups)
+    reason = CostarReason.IDENTITY_AMBIGUOUS if held.ambiguous else CostarReason.SHORT_NAME
+    return costar_entry(extra, CostarStatus.PENDING, reason)
+
+
+def _replaced_costar_entry(replaced: ReplacedName) -> dict[str, Any]:
+    """主合并里被演员库已知实体换掉的单站写法的待审行: 名字没有悄悄消失, 采纳 = 她另是一人, 撤回 = 确是被换上的那一位."""
+    extra = ExtraCostar(actor=FilmActor(name=replaced.name), written=dict(replaced.written), groups=replaced.groups)
+    return costar_entry(extra, CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+
+
+def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:
+    """第二层的共演记录: 补入判定 (``state.costars``) 加上主合并拿掉的单站名字 (``state.held_costars``, 只在记待审开着时, 同名的以补入判定为准)."""
+    out = list(state.costars)
+    if not state.costar_record:
+        return out
+    matcher = _Matcher(state.actor_identity)
+    for entry in state.held_costars:
+        if not any(matcher.same(entry["name"], other["name"]) for other in out):
+            out.append(entry)
+    return out
 
 
 _EVIDENCE_FILL_FIELDS = (MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES)
@@ -825,6 +851,8 @@ class ExecutionState:
     male_disputes: list[MaleDispute] = _f(default_factory=list)
     """一个来源标男、另一个来源列为女演员的人 (名单里保留, 转待审)."""
     costars: list[dict[str, Any]] = _f(default_factory=list)
+    held_costars: list[dict[str, Any]] = _f(default_factory=list)
+    """主合并时拿掉的单站名字 (单站短名 / 被已知实体替换的单站写法) 的待审行; ``_resolve_actors`` 每次重算, 出结果时并进 ``costars`` (``_all_costars``)."""
     """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
 
     @property
@@ -2117,11 +2145,18 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.primary_actors = []
         state.actor_sources = {}
         state.actor_merge_warnings = []
+        state.held_costars = []
         return
     # 只有一个来源列出的「多人共用的短名」(官方来源也一样) 不取用, 别的来源有名单就以它们为准; 留一条警告交人工 (用户 12-18「短名单站进待审」)
-    usable_sources, held_short = hold_ambiguous_short_names(screen.sources, state.actor_identity)
+    usable_sources, held_short = hold_single_site_short_names(
+        screen.sources, state.actor_identity, keep=state.approved_costars
+    )
     merged = merge_actor_lists(usable_sources, state.actor_identity)
-    merged.warnings.extend(f"{SHORT_NAME_HELD_WARNING}:{name}" for name in held_short)
+    merged.warnings.extend(f"{SHORT_NAME_HELD_WARNING}:{held.name}" for held in held_short)
+    state.held_costars = [
+        *(_held_costar_entry(held) for held in held_short),
+        *(_replaced_costar_entry(item) for item in merged.replaced),
+    ]
     if state.official_cast_min_groups > 0:
         # 官方出演者栏 (DMM 等) 对名单: 官方有而名单漏的补上; 名单有而官方没有的, 非官方独立来源组不够就去掉 (官方页没有出演者栏的照旧)
         official = reconcile_official_cast(
