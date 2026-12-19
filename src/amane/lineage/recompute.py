@@ -306,6 +306,7 @@ def pack_detail(
     sites: Mapping[str, Any] | None = None,
     would_record_costars: Sequence[Mapping[str, Any]] = (),
     rejudge_conflict: Sequence[str] = (),
+    voided_witness_marks: Sequence[str] = (),
 ) -> bytes:
     body: dict[str, Any] = {"fields": detail}
     if sites:
@@ -314,6 +315,8 @@ def pack_detail(
         body["would_record_costars"] = [dict(item) for item in would_record_costars]
     if rejudge_conflict:
         body["rejudge_conflict"] = list(rejudge_conflict)
+    if voided_witness_marks:
+        body["voided_witness_marks"] = list(voided_witness_marks)
     return zstd.compress(json.dumps(body, ensure_ascii=False, default=str, sort_keys=True).encode())
 
 
@@ -397,6 +400,7 @@ def result_row(
     sites: Mapping[str, Any] | None = None,
     would_record_costars: Sequence[Mapping[str, Any]] = (),
     rejudge_conflict: Sequence[str] = (),
+    voided_witness_marks: Sequence[str] = (),
     error: str | None = None,
 ) -> dict[str, Any]:
     cmp = comparison
@@ -416,8 +420,8 @@ def result_row(
         "changed_sites": _j(list(changed_sites)),
         "spelling_only": _j(cmp.spelling_only) if cmp else "[]",
         "digest": candidate_digest(cmp) if cmp is not None and cmp.status == "differs" else None,
-        "detail": pack_detail(fields, sites, would_record_costars, rejudge_conflict)
-        if fields or sites or would_record_costars or rejudge_conflict
+        "detail": pack_detail(fields, sites, would_record_costars, rejudge_conflict, voided_witness_marks)
+        if fields or sites or would_record_costars or rejudge_conflict or voided_witness_marks
         else None,
         "error": error,
     }
@@ -442,6 +446,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["sites"] = unpacked.get("sites", {})
         out["would_record_costars"] = unpacked.get("would_record_costars", [])
         out["rejudge_conflict"] = unpacked.get("rejudge_conflict", [])
+        out["voided_witness_marks"] = unpacked.get("voided_witness_marks", [])
     return out
 
 

@@ -254,6 +254,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 sites=store_api.site_states(sb.outcome),
                 would_record_costars=sb.outcome.would_record_costars,
                 rejudge_conflict=sb.outcome.rejudge_conflict,
+                voided_witness_marks=sb.outcome.voided_witness_marks,
             )
         except asyncio.CancelledError:
             raise

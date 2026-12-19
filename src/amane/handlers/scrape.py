@@ -38,7 +38,7 @@ from ..aggregate.engine import (
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
 )
-from ..aggregate.identity import WitnessDecision, build_views, released_status
+from ..aggregate.identity import WITNESS_BASIS, WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.pinned import pinned_urls  # (fork)
@@ -1107,6 +1107,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 ),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
+                voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             )
             return TaskResult(success=True)
@@ -2370,12 +2371,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
         """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
+        # (fork) 旧标记里 ``basis == file_witness`` 的是以前用旧 NFO 当证人判出来的 (用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
+        # 重判后不再被它挡回; 只保留站与站之间核对得出的标记. 作废了哪些站见 ``_voided_witness_marks``.
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
             if isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
+            and snap[IDENTITY_MARK].get("basis") != WITNESS_BASIS
         }
         if not marked:
             return []
@@ -2390,6 +2394,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ):
             reasons.append("见证失信, 而旧标记带日期 / 片长冲突")
         return reasons
+
+    @staticmethod
+    def _voided_witness_marks(old_raw: Mapping[str, Any]) -> list[str]:
+        """旧标记里「用旧 NFO 当证人判出来的」(``basis == file_witness``, 排除 / 搁置) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
+        return sorted(
+            key
+            for key, snap in old_raw.items()
+            if isinstance(snap, Mapping)
+            and isinstance(snap.get(IDENTITY_MARK), Mapping)
+            and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
+            and snap[IDENTITY_MARK].get("basis") == WITNESS_BASIS
+        )
 
     @staticmethod
     def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult, *, rejudged: bool = False) -> dict[str, str]:

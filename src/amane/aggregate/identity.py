@@ -866,6 +866,8 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
 # --- 用户文件的证据 ---
 
 WITNESS_SITE = "file_witness"
+WITNESS_BASIS = "file_witness"
+"""``SiteExclusion.basis`` / ``_identity.basis`` 的取值: 用户文件的证据判出来的排除. 旧版本里证人包含旧 NFO, 离线重判时这类旧标记作废."""
 """用户文件证据在比对里的站名 (``conflicts_with`` / 差异行的 ``nfo`` 一侧); 不是真实来源, 不进 raw."""
 
 

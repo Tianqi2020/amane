@@ -633,6 +633,52 @@ async def test_sandbox_keeps_old_marks_and_flags_conflict_when_rejudge_changes_t
     assert DMM in {item["site"] for item in sb.outcome.excluded} or DMM in sb.outcome.not_aggregated
 
 
+@pytest.mark.asyncio
+async def test_sandbox_voids_old_file_witness_marks_and_does_not_report_a_conflict(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """TEN-026 形状: 旧标记是以前用旧 NFO 当证人排除的 (basis=file_witness), 作废: 重判把站放回主群, 不报「身份重判冲突」,
+    离线重算结果里单列这个站 (voided_witness_marks)."""
+    data = {DMM: yonaka(directors=["マサルパンサー"]), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-16T07:09:59+00:00",
+        "site": DMM,
+        "conflicts_with": [BUS],
+        "basis": "file_witness",
+    }
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None
+    assert sb.outcome.rejudge_conflict == []
+    assert sb.outcome.voided_witness_marks == [DMM]
+    assert sb.outcome.metadata.directors == ["マサルパンサー"]  # dmm 放回主群
+
+
+def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
+    from types import SimpleNamespace
+
+    old = {
+        "dmm": {"_identity": {"state": "excluded", "dimensions": ["date"], "basis": "file_witness"}},
+        "javbus": {"_identity": {"state": "held", "dimensions": ["date"]}},
+    }
+    check: Any = ScrapeHandler._rejudge_conflict
+    assert check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old) == []  # 作废的标记不挡
+    assert check(SimpleNamespace(field_sources={"title": "javbus"}, witness=None), old)  # 站与站核对得出的标记仍挡
+    assert ScrapeHandler._voided_witness_marks(old) == ["dmm"]
+
+
 def test_rejudge_conflict_rules() -> None:
     from types import SimpleNamespace
 

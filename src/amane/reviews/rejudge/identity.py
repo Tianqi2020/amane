@@ -21,6 +21,7 @@ from typing import Any
 import structlog
 
 from ...aggregate.identity import (
+    WITNESS_BASIS,
     FileWitness,
     SiteView,
     actor_entity_scope,
@@ -278,6 +279,8 @@ class IdentityRejudger(RowRejudger):
                 and isinstance(snap, dict)
                 and isinstance(snap.get(IDENTITY_MARK), dict)
                 and snap[IDENTITY_MARK].get("state") in ("disputed", "held")
+                # (fork) 以前用旧 NFO 当证人判出来的标记 (basis=file_witness) 已作废, 与离线重算 (``_rejudge_conflict``) 一致: 不拿它挡重判
+                and snap[IDENTITY_MARK].get("basis") != WITNESS_BASIS
                 for key, snap in raw.items()
             )
         ]

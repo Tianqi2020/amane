@@ -105,6 +105,8 @@ class SandboxOutcome:
     """各站同号多部片的挑片结果 (``aggregate.same_number_cache.same_number_states``): 选了哪个商品 / 同号分不清."""
     not_aggregated: dict[str, str] = field(default_factory=dict)
     """沙盒里有快照、却没进聚合的站 → 原因 (``identity:<state>`` / ``stale:<reason>``): 被 ``_identity`` / ``_stale`` 标记挡在外面的站."""
+    voided_witness_marks: list[str] = field(default_factory=list)
+    """离线重判时作废的旧标记 (``basis == file_witness``: 以前用旧 NFO 当证人判出来的排除 / 搁置) 的站键; 它们不再挡住重判结果."""
     rejudge_conflict: list[str] = field(default_factory=list)
     """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了旧的身份标记, 重算结果不可采用."""
     would_record_costars: list[dict[str, Any]] = field(default_factory=list)
