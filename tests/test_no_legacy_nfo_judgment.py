@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from amane.crawlers.models import MediaMetadata
+
 SRC = Path(__file__).resolve().parents[1] / "src" / "amane"
 
 RULE = (
@@ -165,3 +167,185 @@ def test_judgment_modules_never_parse_nfo_files() -> None:
     judging = ("aggregate/", "reviews/", "db/", "release_version/", "performer_flag/")
     bad = sorted(f for f in _scan(_DISK) if f.startswith(judging) and f not in DISK_READERS)
     assert not bad, f"判断模块读了 NFO 文件: {bad}\n{RULE}"
+
+
+# ---------------------------------------------------------------- 判断模块: 函数级 / AST 级
+
+import ast  # noqa: E402
+
+# 判断模块: 站与站身份核对、同号选片、跨站一致性、文件时长初筛; engine.py 只放行下面登记的函数 (选片 / 一致性段不在其中).
+JUDGMENT_MODULES = (
+    "aggregate/identity*.py",
+    "crawlers/same_number*.py",
+    "aggregate/same_number_consensus.py",
+    "aggregate/same_number_cache.py",
+    "aggregate/engine.py",
+)
+_NFO_NAMES = frozenset(
+    {
+        "local_nfo",
+        "NFO_SOURCE",
+        "LEGACY_NFO_KEY",
+        "LEGACY_NFO_SOURCE",
+        "NFO_SITE",
+        "_NFO_SITE",
+        "_NFO_SOURCE",
+        "_LOCAL_SITE",
+        "LOCAL_NFO",
+    }
+)
+# (文件, 函数限定名) -> 理由. ``<module>`` 是模块顶层. 只能是「排除它」或「网上完全没有值时才取」, 不能是比对 / 投票 / 线索.
+JUDGMENT_ALLOWED: dict[tuple[str, str], str] = {
+    ("aggregate/identity.py", "<module>"): "排除: 常量 LOCAL_NFO, 用来在比对前去掉旧 NFO",
+    ("aggregate/identity.py", "build_views"): "排除: 旧 NFO 的快照不生成比对视图",
+    ("aggregate/engine.py", "_series_gate_for"): "排除: 系列闸的候选不含旧 NFO",
+    ("aggregate/engine.py", "_resolve_scalars"): "排除: 系列不取旧 NFO, 网上没有就留空",
+    ("aggregate/engine.py", "_contradicts_hint"): "排除: 旧 NFO 站点的结果不拿线索丢弃 (它不参与判断)",
+    ("aggregate/engine.py", "_fetch_one"): "排除: 同号复查只看网上快照 / 旧 NFO 快照不规范化网址",
+    ("aggregate/engine.py", "_collect_rescue"): "排除: 兜底来源参照的片长不含旧 NFO",
+    ("aggregate/engine.py", "<module>"): "排除: 常量 (MGS 片长站或旧 NFO 都不当文件片长的反证)",
+}
+
+
+def _references_legacy_nfo(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and node.value in _NFO_NAMES
+    if isinstance(node, ast.Name):
+        return node.id in _NFO_NAMES
+    if isinstance(node, ast.Attribute):
+        return node.attr in _NFO_NAMES
+    if isinstance(node, ast.ImportFrom):
+        return bool(node.module and "local_nfo" in node.module) or any(
+            a.name in _NFO_NAMES or "local_nfo" in a.name for a in node.names
+        )
+    if isinstance(node, ast.Import):
+        return any("local_nfo" in a.name for a in node.names)
+    return False
+
+
+def _nfo_references(path: Path) -> list[tuple[str, int]]:
+    """文件里每处碰旧 NFO 的写法 -> (所在函数限定名, 行号); 含 ``from ..crawlers.sites import local_nfo`` 这类导入写法."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    out: list[tuple[str, int]] = []
+
+    def walk(node: ast.AST, stack: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = (
+                (*stack, child.name)
+                if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                else stack
+            )
+            if _references_legacy_nfo(child) and not (isinstance(child, ast.Constant) and _is_docstring(node, child)):
+                out.append((".".join(stack) or "<module>", child.lineno))
+            walk(child, inner)
+
+    walk(tree, ())
+    return out
+
+
+def _is_docstring(parent: ast.AST, child: ast.Constant) -> bool:
+    body = getattr(parent, "body", None)
+    return bool(body) and isinstance(body[0], ast.Expr) and body[0].value is child
+
+
+def _judgment_files() -> list[Path]:
+    files: set[Path] = set()
+    for pattern in JUDGMENT_MODULES:
+        files.update(SRC.glob(pattern))
+    return sorted(files)
+
+
+def test_judgment_functions_reference_legacy_nfo_only_where_whitelisted() -> None:
+    """判断模块里碰旧 NFO (含 ``from ..crawlers.sites import local_nfo`` 这类导入) 的函数必须在白名单里 (函数级); 名单里的登记过期也报错."""
+    found: set[tuple[str, str]] = set()
+    for path in _judgment_files():
+        rel = path.relative_to(SRC).as_posix()
+        for qualname, _line in _nfo_references(path):
+            found.add(
+                (rel, qualname.split(".")[0] if rel == "aggregate/engine.py" and qualname != "<module>" else qualname)
+            )
+    extra = sorted(found - JUDGMENT_ALLOWED.keys())
+    assert not extra, f"判断模块里这些函数新出现了旧 NFO 写法, 不在白名单里: {extra}\n{RULE}"
+    stale = sorted(JUDGMENT_ALLOWED.keys() - found)
+    assert not stale, f"判断模块白名单里这些函数已不再碰旧 NFO, 请从名单里删掉: {stale}"
+
+
+def test_no_module_imports_the_legacy_nfo_crawler_module_outside_the_whitelist() -> None:
+    """导入写法也算 (正则只认 ``crawlers.sites.local_nfo import``, 认不出 ``from ..crawlers.sites import local_nfo``): 全仓库按 AST 查."""
+    importers: set[str] = set()
+    for path in SRC.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if any(isinstance(n, ast.ImportFrom | ast.Import) and _references_legacy_nfo(n) for n in ast.walk(tree)):
+            importers.add(path.relative_to(SRC).as_posix())
+    allowed = (
+        DISK_READERS.keys() | KEY_USERS.keys() | FLAG_PLUMBING.keys() | {"crawlers/sites/__init__.py"}
+    )  # 站点注册表
+    extra = sorted(importers - allowed)
+    assert not extra, f"这些模块导入了旧 NFO 的来源模块 / 常量, 不在白名单里: {extra}\n{RULE}"
+    judging = ("aggregate/", "reviews/", "db/", "release_version/", "performer_flag/", "crawlers/same_number")
+    leaking = sorted(f for f in importers if f.startswith(judging) and f not in KEY_USERS)
+    assert not leaking, f"判断模块导入了旧 NFO 的来源模块: {leaking}\n{RULE}"
+
+
+# ---------------------------------------------------------------- 行为: 判断函数收到含 local_nfo 的输入, 结果不变
+
+
+def _nfo_snapshot_meta() -> MediaMetadata:
+    return MediaMetadata.model_validate(
+        {
+            "number": "ABF-083",
+            "title": "旧 NFO 的标题",
+            "release": "2001-01-01",
+            "runtime": 130,
+            "actors": ["旧 NFO 的演员"],
+            "studio": "旧片商",
+            "source_url": "file:///x.nfo",
+        }
+    )
+
+
+def test_identity_judgement_ignores_legacy_nfo_input() -> None:
+    from amane.aggregate.identity import FileWitness, build_views, duration_screen, judge_sites
+    from amane.aggregate.same_number_consensus import judge_consensus
+    from amane.crawlers.models import FileDuration
+    from tests.aggregate.test_same_number_cross_site import NEW, OLD, _film
+
+    fd = FileDuration(153.3 * 60, 15.0, 10.0)
+    witness = FileWitness(file_duration=fd)
+    base = [
+        ("dmm", _film(2015, 150, *OLD, "dmm")),
+        ("javlibrary", _film(2015, 150, *OLD, "javlibrary")),
+        ("mgstage", _film(2024, 150, *NEW, "mgstage")),
+        ("javbus", _film(2024, 150, *NEW, "javbus")),
+        ("javdb", _film(2024, 150, *NEW, "javdb")),
+    ]
+    with_nfo = [*base, ("local_nfo", _nfo_snapshot_meta())]
+    assert build_views(with_nfo) == build_views(base)
+    views = build_views(with_nfo)
+    assert judge_sites(views, "dmm", witness) == judge_sites(build_views(base), "dmm", witness)
+    assert duration_screen(views, witness) == duration_screen(build_views(base), witness)
+    assert judge_consensus(views, fd) == judge_consensus(build_views(base), fd)
+
+
+@pytest.mark.asyncio
+async def test_same_number_recheck_ignores_the_legacy_nfo_snapshot() -> None:
+    """旧 NFO 的快照 (片长贴合、年份差一年以上) 不能让网上站点的缓存快照被判成「可能是另一部片」而重新请求."""
+    from collections import defaultdict
+
+    from amane.aggregate import aggregate
+    from amane.crawlers.models import FileDuration, SearchQuery
+    from tests.aggregate.test_engine import MockCrawler
+    from tests.aggregate.test_same_number_cross_site import OLD, PickingCrawler, _film
+
+    fd = FileDuration(130 * 60, 15.0, 10.0)
+    dmm_snapshot = _film(2015, 135, *OLD, "dmm").model_dump()  # 在容差内、但不贴合, 没有「按文件挑过」的记号
+    nfo_snapshot = _nfo_snapshot_meta().model_dump()
+    for cache, expected in (({"dmm": dmm_snapshot, "local_nfo": nfo_snapshot}, 0), ({"dmm": dmm_snapshot}, 0)):
+        crawler = PickingCrawler(_film(2015, 135, *OLD, "dmm"), [])
+        await aggregate(
+            SearchQuery("ABF-083", file_duration=fd),
+            {"dmm": crawler, "local_nfo": MockCrawler(None)},
+            defaultdict(lambda: ["dmm"]),
+            cache=cache,
+        )
+        assert len(crawler.fetch_calls) == expected

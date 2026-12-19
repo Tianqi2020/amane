@@ -21,6 +21,7 @@ from enum import StrEnum
 from typing import Any
 
 from ..crawlers.models import FileDuration, MediaMetadata
+from ..crawlers.same_number import clearly_closer
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .actor_merge import ActorEntity, site_group
@@ -468,7 +469,10 @@ def same_family(a: SiteView, b: SiteView) -> bool:
     不算同源, 要像别的站一样核对."""
     if site_group(a.site) != site_group(b.site):
         return False
-    return not (a.product and b.product and a.product != b.product)
+    if a.product and b.product and a.product != b.product:
+        return False
+    # (fork) 同组站各自的片也要核对: 两边的值已硬冲突 (日期差半年以上等, 判为不同片) 时, 选错片的站 (存档里的另一年旧页、没有商品编号可比) 不借同组进主群 (BUG-023).
+    return compare_views(a, b).relation is not Relation.DIFFERENT
 
 
 def is_verified(v: SiteView, confirmed: Sequence[SiteView]) -> bool:
@@ -710,7 +714,23 @@ def _as_dispute(exclusion: SiteExclusion) -> SiteExclusion:
     return exclusion
 
 
-def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, proven: Collection[str] = ()) -> Judgement:
+def _anchors_clearly_closer(fd: FileDuration | None, anchors: Sequence[SiteView], other: SiteView) -> bool:
+    """锚站里与文件最接近的片长, 比 ``other`` 的片长明显更接近文件 (口径同 ``crawlers.same_number.clearly_closer``: 差不超过 3 分钟, 对方至少差 5 分钟且 2 倍)."""
+    if fd is None or other.runtime is None:
+        return False
+    runtimes = [a.runtime for a in anchors if a.runtime and a.runtime > 0]
+    if not runtimes:
+        return False
+    best = min(runtimes, key=lambda r: abs(r * 60 - fd.seconds))
+    return clearly_closer(fd, best, [other.runtime])
+
+
+def _judge_plain(
+    views: Sequence[SiteView],
+    first_site: str | None = None,
+    proven: Collection[str] = (),
+    file_duration: FileDuration | None = None,
+) -> Judgement:
     """对一批站做完整核对 (站与站之间, 不看用户文件).
 
     - 有权威来源: 权威之间彼此一致 (或比不出) 时它们 (加上与之同一片的聚合站) 为主群, 与权威判为不同片的聚合站
@@ -744,7 +764,7 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
                 and all(site_group(a.site) == site_group(proven_auth[0].site) for a in proven_auth)
             ):
                 rest = [v for v in views if v.site not in loser]
-                inner = _judge_plain(rest, first_site, proven)
+                inner = _judge_plain(rest, first_site, proven, file_duration)
                 for ex in loser.values():
                     ex.needs_review = False
                     ex.basis = "confirmed_anchor"
@@ -814,6 +834,8 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             for site in _same_film_clusters(excluded, by_site):
                 if anchors_proven and site not in proven_set:
                     continue
+                if _anchors_clearly_closer(file_duration, [by_site[a] for a in anchors], by_site[site]):
+                    continue  # (fork) 片长都落在容差里分不出谁对时, 锚的片长明显更接近文件: 扎堆的站是另一部片, 照排 (BUG-023: 2008 年旧片 115~120 分对 130 分文件)
                 deferred[site] = dataclasses.replace(excluded.pop(site))
                 disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
         return Judgement(
@@ -1241,9 +1263,10 @@ def _judge_with_witness(
     views = [v for v in views if v.site not in screen.excluded]
     if not views:
         return Judgement(main=(), excluded={})
+    fd = witness.file_duration if witness is not None else None
     if witness is None or witness.view is None:
-        return _judge_plain(views, first_site, proven)
-    plain = _judge_plain(views, first_site, proven)
+        return _judge_plain(views, first_site, proven, fd)
+    plain = _judge_plain(views, first_site, proven, fd)
     plan = _plan_witness(views, witness, plain.excluded)
     report = plan.report
     if report.decision is WitnessDecision.NONE:

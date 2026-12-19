@@ -75,6 +75,7 @@ WRITER_PREFIXES = {
 """来源库 / 第二层 / 资源库等仓库以外的存储: 调用它们也要挂 ``sb is None`` 保护 (只读入口列在值里)."""
 HELPER_EXEMPT: dict[str, str] = {
     "self._canonicalize_tags": "内部按 current_sandbox() 决定 record_unknown / persist_translations, 沙盒与离线采用都不写",
+    "self._unresolved_siblings": "内部按传入的 sb 决定: 沙盒里只登记 ``identity_review`` 被拦, 不写身份待审",
 }
 """``_handle`` 里不受保护地调用、但自己会在内部区分沙盒的同类辅助方法 (给出理由)."""
 
