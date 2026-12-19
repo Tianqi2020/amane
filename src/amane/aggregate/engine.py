@@ -190,7 +190,7 @@ from .rescue import (
 from .same_number_cache import check_note as same_number_check_note
 from .same_number_cache import needs_recheck as needs_same_number_recheck
 from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites, report_refetch_deferred
-from .series_gate import SeriesGate, build_series_gate, series_candidates
+from .series_gate import SeriesCensus, SeriesGate, build_series_gate, series_candidates
 from .special_edition import apply_special_edition_tag
 from .stale import (
     CONSENSUS_MARK,
@@ -390,6 +390,7 @@ async def aggregate(
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
+    series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -425,6 +426,7 @@ async def aggregate(
         on_demand_late_sites=on_demand_late_sites,
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
+        series_census=series_census,
     )
 
     if not state.fetched:
@@ -795,6 +797,8 @@ class ExecutionState:
     """名单不空时是否也请第三段核实并补充漏掉的共演 (``scraping.costar_supplement``); 关闭时不为共演请求兜底站."""
     costar_narrow: bool = True
     """(fork) 共演缺口触发的第三段少走一次 (``scraping.costar_gap_narrow``, 见 ``costar_gate``)."""
+    series_census: SeriesCensus | None = None
+    """(fork) 库里的系列 / 片名统计 (``series_gate.SeriesCensus``): 系列闸的跨片佐证."""
     maker_lexicon: MakerLexicon | None = None
     """(fork) 库里已有的片商 / 发行商写法 (``maker_composite``): 复合写法「品牌/上级」拆分时确认后段是一家片商用."""
     costar_record: bool = True
@@ -859,6 +863,7 @@ async def execute_graph(
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork)
+    series_census: SeriesCensus | None = None,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -867,6 +872,7 @@ async def execute_graph(
         costar_supplement=costar_supplement,
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
+        series_census=series_census,
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
         official_cast_min_groups=official_cast_min_groups,
@@ -1822,7 +1828,13 @@ def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fe
     return matched + rest
 
 
-def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, MediaMetadata | None]) -> SeriesGate:
+def _series_gate_for(
+    chain: Sequence[FetchNode],
+    fetched: Mapping[SourceKey, MediaMetadata | None],
+    *,
+    number: str = "",
+    census: SeriesCensus | None = None,
+) -> SeriesGate:
     """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
     values = {
         node.cache_key: value
@@ -1836,7 +1848,7 @@ def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, Med
     titles = [data.title for data in web if data.title]
     tags = [tag for data in web for tag in data.tags]
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
-    gate = build_series_gate(series_candidates(keys, values), titles=titles, tags=tags)
+    gate = build_series_gate(series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number)
     if gate.note:
         current().info(
             "series decided among unofficial sources",
@@ -1877,7 +1889,11 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             chain = _demoted_last(chain, state)
         else:
             chain = _stale_last(chain, state)
-        series_gate = _series_gate_for(chain, fetched) if field == MetadataField.SERIES else None
+        series_gate = (
+            _series_gate_for(chain, fetched, number=state.number, census=state.series_census)
+            if field == MetadataField.SERIES
+            else None
+        )
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:

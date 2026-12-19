@@ -32,6 +32,7 @@ READ_METHODS = {
     "copy_duration",
     "unresolved_rescue_failures",
     "maker_lexicon",  # 只读: 读库里已有的片商写法词表 (短时间共用缓存), 不写库
+    "series_census",  # 只读: 读库里各片网上来源快照的系列 / 片名统计 (短时间共用缓存), 不写库
 }
 READ_ONLY_CALLEES = {
     "apply_witness_fallback",
