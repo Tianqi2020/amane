@@ -3,9 +3,23 @@
 import pytest
 from sqlmodel import col, select
 
-from amane.db.models import Actor, Director, Publisher, Series, SeriesCatalog, SeriesCatalogLink, Studio, Tag
+from amane.db.actor_trust_models import ActorTrustedSite
+from amane.db.models import (
+    Actor,
+    ActorAlias,
+    ActorUserTag,
+    Director,
+    Publisher,
+    Series,
+    SeriesCatalog,
+    SeriesCatalogLink,
+    Studio,
+    Tag,
+    UserTag,
+)
 from amane.db.repo_types import WriteMode
 from amane.db.repository import Repository
+from amane.enums import ActorGender
 
 MASKED = "業務中にレ●プされても当然"
 FULL = "業務中にレイプされても当然"
@@ -31,7 +45,7 @@ async def test_rescrape_drops_the_replaced_series_entity(repo: Repository) -> No
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_tag_studio_publisher_director_are_pruned_but_not_actor(repo: Repository) -> None:
+async def test_tag_studio_publisher_director_actor_are_pruned(repo: Repository) -> None:
     await repo.upsert_metadata(
         "AAA-001", tags=["旧标签", "留"], directors=["旧导演"], studio="旧商", publisher="旧发", actors=["甲"]
     )
@@ -42,7 +56,7 @@ async def test_tag_studio_publisher_director_are_pruned_but_not_actor(repo: Repo
     assert await _names(repo, Director) == {"新导演"}  # 导演 (fork Q210) 与标签等同样顺手清
     assert await _names(repo, Studio) == {"新商"}
     assert await _names(repo, Publisher) == {"新发"}
-    assert "甲" in await _names(repo, Actor)  # 演员不在顺手清理范围内
+    assert await _names(repo, Actor) == {"乙"}  # 演员 (fork): 名单改掉的名字没有资料、别名、用户动过就不留空条目
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -100,3 +114,54 @@ async def test_director_used_elsewhere_or_favorited_is_kept(repo: Repository) ->
         await session.commit()
     await repo.upsert_metadata("AAA-001", directors=["新导演"])
     assert await _names(repo, Director) == {"共用", "收藏的", "新导演"}
+
+
+# 演员 (fork): 写入后被换掉的演员名, 判定同孤儿清理 (scan_orphans). 每行: 演员的附加状态 -> 换掉后还在不在.
+_ACTOR_CASES = [
+    pytest.param({}, False, id="只有名字的空条目删掉"),
+    pytest.param({"raw": {"javdb": {"name": "x"}}}, True, id="刮到过资料的女演员保留"),
+    pytest.param({"image_urls": ["http://x/a.jpg"]}, True, id="有头像保留"),
+    pytest.param({"alias": "另一个艺名"}, True, id="有别名保留"),
+    pytest.param({"locked_fields": ["birthday"]}, True, id="手动改过保留"),
+    pytest.param({"user_tag": True}, True, id="挂了用户标签保留"),
+    pytest.param({"trusted": True}, True, id="认定过可信站保留"),
+    pytest.param(
+        {"gender": ActorGender.MALE, "raw": {"javdb": {"name": "x"}}, "alias": "男别名"},
+        False,
+        id="男优有资料有别名也删",
+    ),
+    pytest.param({"gender": ActorGender.MALE, "locked_fields": ["birthday"]}, True, id="男优手动改过保留"),
+    pytest.param({"elsewhere": True}, True, id="别的片还在用保留"),
+    pytest.param({"alias": "别处写法", "alias_elsewhere": True}, True, id="别名还在别的片名单里保留"),
+]
+
+
+@pytest.mark.parametrize(("state", "kept"), _ACTOR_CASES)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_dropped_actor_follows_orphan_rules(repo: Repository, state: dict[str, object], kept: bool) -> None:
+    await repo.upsert_metadata("AAA-001", actors=["换掉的人", "留下的人"])
+    if state.get("elsewhere"):
+        await repo.upsert_metadata("AAA-002", actors=["换掉的人"])
+    if state.get("alias_elsewhere"):
+        await repo.upsert_metadata("AAA-003", actors=[str(state["alias"])])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(col(Actor.name) == "换掉的人"))).one()
+        assert actor.id is not None
+        for column in ("raw", "image_urls", "locked_fields", "gender"):
+            if column in state:
+                setattr(actor, column, state[column])
+        session.add(actor)
+        if "alias" in state:
+            session.add(ActorAlias(actor_id=actor.id, name=str(state["alias"])))
+        if state.get("trusted"):
+            session.add(ActorTrustedSite(actor_id=actor.id, site="javdb"))
+        if state.get("user_tag"):
+            tag = UserTag(name="我的")
+            session.add(tag)
+            await session.flush()
+            assert tag.id is not None
+            session.add(ActorUserTag(actor_id=actor.id, user_tag_id=tag.id))
+        await session.commit()
+    await repo.upsert_metadata("AAA-001", actors=["留下的人"])
+    assert ("换掉的人" in await _names(repo, Actor)) is kept
+    assert "留下的人" in await _names(repo, Actor)

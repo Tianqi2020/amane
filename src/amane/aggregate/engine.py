@@ -4165,7 +4165,7 @@ async def _adopt_rescue(
         raw_lists = [(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted]
         await _load_names_identity(load_actor_identity, state, [actors for _, actors in raw_lists])
         screened = _male_screen(state, raw_lists).sources  # 兜底候选与主合并同一套男演员规则
-        consensus = consensus_actors(screened)
+        consensus = consensus_actors(screened, state.actor_identity)  # (fork) 按演员库实体认同一人
         listed = {key: [a.name for a in non_male_actors(actors)] for key, actors in screened}
         listed = {key: names for key, names in listed.items() if names}
         if consensus.contradict:

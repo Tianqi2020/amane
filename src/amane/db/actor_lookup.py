@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from sqlalchemy import event
@@ -110,21 +111,39 @@ async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[
 
 
 async def resolve_actor_by_name(
-    session: AsyncSession, name: str, *, by_key: bool = False, create: bool = True
+    session: AsyncSession,
+    name: str,
+    *,
+    by_key: bool = False,
+    create: bool = True,
+    co_names: Collection[str] = (),  # (fork)
 ) -> Actor | None:
     """空名返回 None. 歧义或无命中时以该名字新建展示名实体; ``create=False`` 时不建 (返回 ``None``).
 
     ``by_key`` 只在刮削 (自动写入) 路径打开; 名字没有汉字或假名时也不按比对键解析 (``AIKA`` 与 ``Aika`` 不自动认成同一人).
+    ``co_names`` (fork): 同一个署名里括号给出的别的写法 (``ERIKA（モカ、MOKA）`` 的 ``モカ`` ``MOKA``); 一个署名里的几个写法是同一个人,
+    所以同时拥有名字与其中某个写法 (展示名或别名) 的演员优先: 展示名命中的演员没有任何一个括号写法、而别名拥有者里恰有一位有时归她;
+    名字是多个演员共用的别名时, 拥有者里恰有一位有括号写法时归她. 其余情况不变.
     """
     if not name:
         return None
+    holders = await _actor_ids_holding(session, co_names) if co_names else set()  # (fork)
     # 展示名精确命中
     existing = (await session.exec(select(Actor).where(Actor.name == name))).first()
     if existing is not None:
+        if (
+            holders and existing.id not in holders
+        ):  # (fork) 同名的另一条没有括号写法: 看别名拥有者里有没有同时有两个写法的
+            owners = (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()
+            both = {int(i) for i in owners} & holders
+            if len(both) == 1 and (better := await session.get(Actor, next(iter(both)))) is not None:
+                return better
         return existing
     # 别名唯命中
     rows = (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()
     ids = {int(i) for i in rows}
+    if len(ids) > 1 and holders:  # (fork) 共用别名: 用署名里括号的别的写法缩小
+        ids = ids & holders or ids
     if len(ids) == 1:
         actor = await session.get(Actor, next(iter(ids)))
         if actor is not None:
@@ -149,6 +168,16 @@ async def resolve_actor_by_name(
     session.add(actor)
     await session.flush()
     return actor
+
+
+async def _actor_ids_holding(session: AsyncSession, names: Collection[str]) -> set[int]:
+    """(fork) 展示名或别名是 ``names`` 之一的演员 id."""
+    wanted = sorted({n for n in names if n})
+    if not wanted:
+        return set()
+    by_name = (await session.exec(select(Actor.id).where(col(Actor.name).in_(wanted)))).all()
+    by_alias = (await session.exec(select(ActorAlias.actor_id).where(col(ActorAlias.name).in_(wanted)))).all()
+    return {int(i) for i in by_name if i is not None} | {int(i) for i in by_alias}
 
 
 async def _fullest_actor_id(session: AsyncSession, actor_ids: set[int]) -> int:

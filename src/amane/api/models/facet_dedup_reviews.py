@@ -75,6 +75,16 @@ class FacetDedupMergeRequest(BaseModel):
     )
 
 
+class FacetDedupManualMergeRequest(BaseModel):
+    """(fork) 没有待审项时, 人工确认的一组写法直接合并并留一条审核记录 (``source=manual``, ``merged``): 依据写在 ``reason``, 审核页可撤销."""
+
+    kind: FacetKind
+    names: list[str] = Field(min_length=2, description="要合并的写法 (库里现存的实体名), 至少两个")
+    canonical: str = Field(min_length=1, description="标准名: 组内某个写法, 或自己填的新名字")
+    reason: str = Field(min_length=1, description="判定依据 (哪些来源、哪几部片), 记进审核记录")
+    reorganize: bool = Field(default=False, description="同步 NFO 后按模板整理受影响的文件 (会挪动文件夹)")
+
+
 class FacetDedupActionResponse(BaseModel):
     review: FacetDedupReviewItem
     sync_task_ids: list[int]
