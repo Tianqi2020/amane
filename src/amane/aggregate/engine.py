@@ -1773,10 +1773,19 @@ def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, Med
         and (value := getattr(data, "series", None))
         and not (is_remaster_series(value) or is_edition_label_series(value))  # 版次标记另有处理, 不进闸
     }
-    titles = [data.title for data in fetched.values() if data is not None and data.title]
-    tags = [tag for data in fetched.values() if data is not None for tag in data.tags]
+    # 比对整句片名 / 类型标签的片名与标签只取网上来源的: 旧 NFO 的片名与标签不是可信来源, 不当否决的依据
+    web = [data for key, data in fetched.items() if data is not None and key.split(":", 1)[0] != SiteName.LOCAL_NFO]
+    titles = [data.title for data in web if data.title]
+    tags = [tag for data in web for tag in data.tags]
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
-    return build_series_gate(series_candidates(keys, values), titles=titles, tags=tags)
+    gate = build_series_gate(series_candidates(keys, values), titles=titles, tags=tags)
+    if gate.note:
+        current().info(
+            "series decided among unofficial sources",
+            outcome=gate.note,
+            sources=sorted(k for k in values if k in gate.allowed or k in gate.rejected),
+        )
+    return gate
 
 
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:
