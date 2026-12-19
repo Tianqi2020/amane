@@ -243,6 +243,8 @@ class RescueVerdict:
     comparisons: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     supported_by: tuple[str, ...] = ()
     """与参照有冲突、但因文件时长吻合且有别的独立来源支持而采用时, 给出支持它的来源 (见 ``judge_rescue``)."""
+    discounted: tuple[str, ...] = ()
+    """不计入冲突的离群参照: 它自己与多数参照互相冲突 (见 ``judge_rescue``)."""
 
     def to_exclusion(self) -> RescueExclusion:
         """被丢弃的兜底结果记入任务结果的排除清单 (不是审核项: ``needs_review`` 恒为假)."""
@@ -315,6 +317,33 @@ def _mgs_edition_conflict(
     return clearly_closer(file_duration, view.runtime, [r.runtime for r in conflicting])
 
 
+def _outlier_references(
+    pairs: Sequence[tuple[SiteView, PairComparison]], known_male: Collection[str]
+) -> frozenset[str]:
+    """与兜底结果冲突、而自己又与多数「与兜底结果一致」的参照互相冲突的参照 (站名集合).
+
+    例: 兜底来源与 dmm / javbus 判同一部, 只和一个 2021 年再贩页 (日期片商都不同, 本身也与 dmm / javbus 冲突) 冲突 —— 错的是这个
+    再贩页, 不是兜底结果. 口径取多数而不取「权威锚」: 判定只拿得到参照视图, 看自洽就够, 不必另传锚的身份. 条件保守:
+    与兜底结果一致的参照要有至少两个独立站点组, 离群者要与其中严格多数的组冲突; 一票对一票不免.
+    """
+    agreeing = [ref for ref, pair in pairs if pair.agree and not pair.conflict]
+    groups = {site_group(ref.site) for ref in agreeing}
+    if len(groups) < 2:
+        return frozenset()
+    out: set[str] = set()
+    for ref, pair in pairs:
+        if not pair.conflict:
+            continue
+        against = {
+            site_group(a.site)
+            for a in agreeing
+            if compare_views(_non_male_view(a, known_male), _non_male_view(ref, known_male)).conflict
+        }
+        if len(against) * 2 > len(groups):
+            out.add(ref.site)
+    return frozenset(out)
+
+
 def judge_rescue(
     site: str,
     meta: MediaMetadata,
@@ -333,15 +362,19 @@ def judge_rescue(
     if not references or not views:
         return RescueVerdict(site, accepted=False, reason=RescueReason.NO_REFERENCE)
     view = _non_male_view(views[0], known_male)
-    pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
+    all_pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
+    outliers = _outlier_references(all_pairs, known_male)
+    pairs = [(ref, pair) for ref, pair in all_pairs if ref.site not in outliers]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
     conflict = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.conflict))
     ref_sites = tuple(ref.site for ref in references)
     comparisons: dict[str, dict[str, list[str]]] = {
         ref.site: {"agree": [str(d) for d in pair.agree], "conflict": [str(d) for d in pair.conflict]}
-        for ref, pair in pairs
+        for ref, pair in all_pairs
         if pair.agree or pair.conflict
     }
+    discounted = tuple(ref.site for ref, _ in all_pairs if ref.site in outliers)
+    references = [ref for ref in references if ref.site not in outliers]
     if conflict and _mgs_edition_conflict(site, view, references, agree, conflict, file_duration, known_male):
         # MGS 配信版比 DMM 的 DVD 版长 (带特典): 唯一冲突是片长, 其余维度印证足够 (``identity.corroborated``), 且这份存档旧页的片长与文件吻合、
         # 与它冲突的参照片长都不吻合 (``clearly_closer``): 不按冲突丢弃. 片长之外的任何冲突仍丢弃.
@@ -354,6 +387,7 @@ def judge_rescue(
             references=ref_sites,
             conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
             comparisons=comparisons,
+            discounted=discounted,
         )
     if conflict:
         supported = _independent_support(site, view, references, file_duration, supporters, known_male)
@@ -368,6 +402,7 @@ def judge_rescue(
                 references=ref_sites,
                 conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
                 comparisons=comparisons,
+                discounted=discounted,
                 supported_by=supported,
             )
         return RescueVerdict(
@@ -379,13 +414,28 @@ def judge_rescue(
             conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
             references=ref_sites,
             comparisons=comparisons,
+            discounted=discounted,
         )
     if len(agree) < MIN_AGREE_DIMENSIONS:
         reason = RescueReason.UNSURE if comparisons else RescueReason.NO_REFERENCE
         return RescueVerdict(
-            site, accepted=False, reason=reason, agree=agree, references=ref_sites, comparisons=comparisons
+            site,
+            accepted=False,
+            reason=reason,
+            agree=agree,
+            references=ref_sites,
+            comparisons=comparisons,
+            discounted=discounted,
         )
-    return RescueVerdict(site, accepted=True, reason=None, agree=agree, references=ref_sites, comparisons=comparisons)
+    return RescueVerdict(
+        site,
+        accepted=True,
+        reason=None,
+        agree=agree,
+        references=ref_sites,
+        comparisons=comparisons,
+        discounted=discounted,
+    )
 
 
 @dataclass(frozen=True)

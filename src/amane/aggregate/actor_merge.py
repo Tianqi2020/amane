@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..parsing.actor_scrub import scrub_actor_name
 from ..utils.name_key import match_key
+from .actor_identity_rules import is_anonymous_name
 
 # javlibrary 每部最多只列 10 位演员 (实测 DAZD-323 实际 53 人、KWBD-446 实际 64 人, 页面没有「更多」); 恰为这个数时名单可能被截断.
 JAVLIBRARY_ACTOR_DISPLAY_CAP = 10
@@ -295,6 +297,28 @@ def _extend_to_superset(
             return source, support
 
 
+def _known_entity(matcher: _Matcher, actor: FilmActor) -> bool:
+    """名字 (含括号别名) 在演员库里命中了一个明确的实体."""
+    return any(
+        (entity := matcher.identity.get(piece)) is not None and bool(entity.ids) for piece in matcher.pieces(actor.name)
+    )
+
+
+def _could_be_rename(ctx: _Context, candidate: FilmActor, lost: FilmActor) -> bool:
+    """多出的 ``candidate`` 有没有可能是没对上的 ``lost`` 的改名 / 别名差异. 不可能的情形:
+
+    - 有任一来源同时列出两人: 同一份名单里的两个人是两个人, 不是一个人的两种写法;
+    - 候选在演员库里是已知实体, 而 ``lost`` 只有一个站点组给出 (库里没有它的其它佐证): 单站的名字不足以说明库里已知的人是它的改名,
+      更可能是该站自己多列 / 误配 (CLUB-656、DVDES-940 这类).
+    """
+    if any(
+        _find(ctx.matcher, candidate, actors) is not None and _find(ctx.matcher, lost, actors) is not None
+        for _, actors in ctx.sources
+    ):
+        return False
+    return not (_known_entity(ctx.matcher, candidate) and len(ctx.groups_listing(lost.name)) <= 1)
+
+
 def _pick_renamed(
     ctx: _Context,
     group: str,
@@ -305,15 +329,18 @@ def _pick_renamed(
 ) -> set[int]:
     """从该组的多出者里挑出与没对上的当前名单人 (``unmatched``) 一一对应的改名者, 返回下标集合.
 
-    先取被别的组佐证最少的; 平票时看有没有任何来源 (不限组) 同时列出「没对上的人」和候选人 ——
+    只有「可能是改名」的配对才算 (``_could_be_rename``): 没有任何没对上的人可配的多出者不是改名, 照常投票; 没有任何多出者可配的
+    没对上的人不占名额. 其余的先取被别的组佐证最少的; 平票时看有没有任何来源 (不限组) 同时列出「没对上的人」和候选人 ——
     同时出现过就不可能是改名, 排除; 仍分不出谁是改名就整批平票者都不投票并记一条 warning (不猜).
     """
+    pool = [i for i, (item, _) in enumerate(extras) if any(_could_be_rename(ctx, item, lost) for lost in unmatched)]
+    unmatched = [lost for lost in unmatched if any(_could_be_rename(ctx, extras[i][0], lost) for i in pool)]
     k = len(unmatched)
-    if k >= len(extras):
-        return set(range(len(extras)))
+    if k >= len(pool):
+        return set(pool)
     if k == 0:
         return set()
-    ranked = sorted(range(len(extras)), key=lambda i: (backing(extras[i][0]), i))
+    ranked = sorted(pool, key=lambda i: (backing(extras[i][0]), i))
     cutoff = backing(extras[ranked[k - 1]][0])
     sure = [i for i in ranked if backing(extras[i][0]) < cutoff]
     tie = [i for i in ranked if backing(extras[i][0]) == cutoff]
@@ -515,11 +542,17 @@ def _drop_unbacked_simplified(
     return kept, [item for item in primary if item.name not in bad]
 
 
+def _nameless_list(actors: Sequence[FilmActor]) -> bool:
+    """名单里没有一个能当人名的写法: 全是占位词、人数 (``素人4名``)、描述词或首字母匿名 (``N・Yさん``)."""
+    return all(not scrub_actor_name(item.name, item.gender).names or is_anonymous_name(item.name) for item in actors)
+
+
 def merge_actor_lists(
     sources: Sequence[tuple[str, Sequence[FilmActor]]], identity: Mapping[str, ActorEntity] | None = None
 ) -> ActorMerge:
     """按链序给出的各来源演员名单 (非空) 合成最终名单. 规则按顺序:
 
+        0. 名单全是占位 / 人数 / 匿名写法 (``_nameless_list``) 的来源当作没有名单.
         1. 主选: 链上第一个非空来源. javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单, 链上有别的来源给出演员就以别的为准.
         2. 有资格的来源: 名单与主选名单至少一人相同; 零交集的当误配, 既不投票也不能当超集 (资格只看主选名单, 不随补入传递).
         3. 超集 (``_extend_to_superset``): 别的站点组 (不同于当前名单来源所在的组) 的名单把当前名单 (已知男优不计)
@@ -540,6 +573,10 @@ def merge_actor_lists(
     """
     if not sources:
         raise ValueError("no actor sources")
+    # 名单里全是占位 / 人数 / 匿名写法 (「素人4名」「N・Yさん」) 的来源等于没有名单: 不当主选、不参与投票 (全都是这种写法时照旧).
+    named = [(key, actors) for key, actors in sources if not _nameless_list(actors)]
+    if named:
+        sources = named
     matcher = _Matcher(identity or {})
     roles = _role_name_lists(matcher, sources)
     if roles and len(roles) < len(sources):

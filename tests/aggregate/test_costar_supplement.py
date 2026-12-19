@@ -521,7 +521,8 @@ class TestGatingAndSettings:
         assert _names(result) == [A, B]
         assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
         # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
-        assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
+        # (「名字ほか計N名」在构造 MediaMetadata 时已按人数备注拆掉, 其余写法原样)
+        assert [a["name"] for a in result.raw[SGW]["actors"]] == [A, B, f"{C}・{D}", A, "(3人目)"]
         assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
 
     @pytest.mark.asyncio
