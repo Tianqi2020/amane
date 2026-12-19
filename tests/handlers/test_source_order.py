@@ -10,13 +10,10 @@ import pytest
 from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
 from amane.config.manager import UnmaskConfig
 from amane.crawlers.models import MediaMetadata
-from amane.db.models import LOCKED_FIELD_NOTE, NfoReviewChoice, NfoReviewStatus
-from amane.db.repo_types import WriteMode
 from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.llm.adjudicator import Adjudication, Choice, IdentityQuestion, IdentityRuling, Ruling, SameFilm
 from amane.parsing import ContentType
-from tests.handlers.test_reimport_reset import legacy_lock
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -81,7 +78,6 @@ def _handler(
     *,
     adjudicator: _Adjudicator | None = None,
     routes: list[str] | None = None,
-    order_fields: list[MetadataField] | None = None,
     anchors: dict[ContentType, list[str]] | None = None,
     preferred_fields: list[MetadataField] | None = None,
     unmask: bool = True,
@@ -94,10 +90,9 @@ def _handler(
         scraping["preferred_sites"] = anchors
     if preferred_fields is not None:
         scraping["preferred_fields"] = preferred_fields
-    nfo_import = {} if order_fields is None else {"order_fields": order_fields}
     hot = HotSettings(
         scraping=ScrapingConfig.model_validate(scraping),
-        nfo_import=NfoImportConfig.model_validate(nfo_import),
+        nfo_import=NfoImportConfig(),
         unmask=UnmaskConfig(enabled=unmask).model_copy(
             update={"minor_words": minor_words}
         ),  # 设置层已恒为开, 测试直接改字段造「还原不了」,
@@ -132,250 +127,7 @@ _CLEAN = "女子高生とJK"
 _ONLINE = {"title": "日本語タイトル", "plot": "日本語のあらすじ", "studio": "新片商", "actors": ["演员甲"]}
 
 
-# --- 旧 NFO 冲突按来源顺序定值 ---
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("routes", "title", "plot", "studio", "source"),
-    [
-        # 旧 NFO 在链尾: 网上来源排在它之前, 取网上值.
-        ([DMM, NFO_SITE], "日本語タイトル", "日本語のあらすじ", "新片商", DMM),
-        # 旧 NFO 在中间 / 最前: 它之后的网上来源不敌.
-        ([NFO_SITE, DMM], "中文标题", "旧简介", "旧片商", NFO_SITE),
-        # 路由里没有旧 NFO: 排最后, 网上值胜.
-        ([DMM], "日本語タイトル", "日本語のあらすじ", "新片商", DMM),
-    ],
-)
-async def test_order_fields_decide_by_route_position(
-    repo: Repository,
-    resource_store: ResourceStore,
-    tmp_path: Path,
-    routes: list[str],
-    title: str,
-    plot: str,
-    studio: str,
-    source: str,
-) -> None:
-    adjudicator = _Adjudicator()
-    handler = _handler(repo, resource_store, {DMM: _Crawler(**_ONLINE)}, adjudicator=adjudicator, routes=routes)
-
-    result = await handler.handle(_payload(await _media(repo, tmp_path)))
-
-    assert result.success is True
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    assert (meta.title, meta.plot, meta.studio) == (title, plot, studio)
-    assert meta.field_sources["title"] == source
-    # 不问大模型; 规则定值的字段不加锁.
-    assert adjudicator.calls == []
-    assert not {"title", "plot", "studio"} & set(meta.locked_fields)
-    rows, total = await repo.list_nfo_reviews(metadata_id=meta.id)
-    assert total == 3
-    assert {r.review.field for r in rows} == {F.TITLE, F.PLOT, F.STUDIO}
-    for row in rows:
-        assert row.review.status is NfoReviewStatus.LLM and row.review.confidence is None
-        assert row.review.reason.startswith("规则: 按来源顺序")
-
-
-@pytest.mark.asyncio
-async def test_fields_outside_order_fields_still_go_to_adjudicator(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """不在 order_fields 里的字段照旧交大模型 (设为空表则标题也交): 改动该设置得到不同的流程."""
-    for order_fields, expected_calls, title in (
-        ([F.PLOT, F.STUDIO], [[F.TITLE]], "中文标题"),
-        ([], [[F.TITLE, F.STUDIO, F.PLOT]], "中文标题"),
-    ):
-        adjudicator = _Adjudicator()
-        handler = _handler(
-            repo,
-            resource_store,
-            {DMM: _Crawler(**_ONLINE)},
-            adjudicator=adjudicator,
-            routes=[DMM, NFO_SITE],
-            order_fields=order_fields,
-        )
-        media_dir = tmp_path / str(len(order_fields))
-        media_dir.mkdir()
-        media_id = await _media(repo, media_dir)
-
-        await handler.handle(_payload(media_id))
-
-        assert adjudicator.calls == expected_calls
-        meta = await repo.get_metadata_by_number("ABC-123")
-        assert meta is not None and meta.title == title
-        # 大模型选 NFO 的字段也不加锁.
-        assert meta.locked_fields == []
-
-
-@pytest.mark.asyncio
-async def test_ruled_rows_are_not_retried_or_readjudicated(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """按顺序定值的行是「自动裁决」状态: 审核页重试 (只取待审行) 与 readjudicate (只选没经过大模型的待审行) 都不会选中;
-    强制重新裁决的重刮同样不把这些字段交给大模型."""
-    adjudicator = _Adjudicator()
-    handler = _handler(
-        repo, resource_store, {DMM: _Crawler(**_ONLINE)}, adjudicator=adjudicator, routes=[DMM, NFO_SITE]
-    )
-    media_id = await _media(repo, tmp_path)
-
-    await handler.handle(_payload(media_id))
-    assert await repo.list_pending_nfo_reviews() == []
-    assert await repo.list_unadjudicated_files() == []
-
-    forced = _payload(media_id).model_copy(update={"readjudicate": True})
-    result = await handler.handle(forced)
-
-    assert result.success is True
-    assert adjudicator.calls == [] and adjudicator.identity_calls == []
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    rows, total = await repo.list_nfo_reviews(metadata_id=meta.id)
-    assert total == 3 and all(r.review.status is NfoReviewStatus.LLM for r in rows)
-
-
-# --- 旧状态 -> 新规则: 先前导入留下的锁 ---
-
-
-async def _legacy_import_with_old_rules(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> int:
-    """旧设置 (order_fields 为空): 大模型选旧 NFO、判定行为大模型判定; 再补上旧版本导入会留下的三个锁 (现在导入不加锁)."""
-    media_id = await _media(repo, tmp_path)
-    handler = _handler(
-        repo,
-        resource_store,
-        {DMM: _Crawler(**_ONLINE)},
-        adjudicator=_Adjudicator(),
-        routes=[DMM, NFO_SITE],
-        order_fields=[],
-    )
-    await handler.handle(_payload(media_id))
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.title == "中文标题"
-    assert meta.id is not None and meta.locked_fields == []
-    await legacy_lock(repo, meta.id, "title", "plot", "studio")
-    return media_id
-
-
-@pytest.mark.asyncio
-async def test_rescrape_under_new_rules_releases_locks_from_old_import(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    media_id = await _legacy_import_with_old_rules(repo, resource_store, tmp_path)
-    adjudicator = _Adjudicator()
-    handler = _handler(
-        repo, resource_store, {DMM: _Crawler(**_ONLINE)}, adjudicator=adjudicator, routes=[DMM, NFO_SITE]
-    )
-
-    await handler.handle(_payload(media_id))
-
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    # 值变成网上的, 锁解开, 判定行是与库一致的规则行.
-    assert (meta.title, meta.plot, meta.studio) == ("日本語タイトル", "日本語のあらすじ", "新片商")
-    assert not {"title", "plot", "studio"} & set(meta.locked_fields)
-    assert meta.field_sources["title"] == DMM
-    rows, total = await repo.list_nfo_reviews(metadata_id=meta.id)
-    assert total == 3 and adjudicator.calls == []
-    for row in rows:
-        assert row.review.choice is NfoReviewChoice.ONLINE
-        assert row.review.reason.startswith("规则: 按来源顺序")
-    assert {r.review.field: r.review.online_value for r in rows} == {
-        F.TITLE: meta.title,
-        F.PLOT: meta.plot,
-        F.STUDIO: meta.studio,
-    }
-
-
-@pytest.mark.asyncio
-async def test_rescrape_releases_tag_lock_although_import_rewrote_the_tags(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """导入把旧 NFO 的标签收敛成类别显示名, 库里与判定行存的写法不同: 这不是手改, 新规则重刮照样解锁."""
-    nfo = NFO.replace("<studio>", "<genre>単体作品</genre><genre>巨乳</genre><genre>中出し</genre><studio>")
-    online = {**_ONLINE, "tags": ["美少女", "巨乳"]}
-    media_id = await _media(repo, tmp_path, nfo)
-    old = _handler(
-        repo,
-        resource_store,
-        {DMM: _Crawler(**online)},
-        adjudicator=_Adjudicator(),
-        routes=[DMM, NFO_SITE],
-        order_fields=[],
-    )
-    await old.handle(_payload(media_id))
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None and meta.field_sources["tags"] == NFO_SITE
-    await legacy_lock(repo, meta.id, "tags")
-
-    new = _handler(repo, resource_store, {DMM: _Crawler(**online)}, adjudicator=_Adjudicator(), routes=[DMM, NFO_SITE])
-    await new.handle(_payload(media_id))
-
-    after = await repo.get_metadata_by_number("ABC-123")
-    assert after is not None and after.id is not None
-    assert "tags" not in after.locked_fields and after.field_sources["tags"] == DMM
-    rows, _ = await repo.list_nfo_reviews(metadata_id=after.id)
-    tags_row = next(r.review for r in rows if r.review.field is F.TAGS)
-    assert tags_row.reason.startswith("规则:") and tags_row.choice is NfoReviewChoice.ONLINE
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("touch", ["hand_edit", "manual_row"])
-async def test_rescrape_under_new_rules_keeps_user_touched_fields(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, touch: str
-) -> None:
-    media_id = await _legacy_import_with_old_rules(repo, resource_store, tmp_path)
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
-    title_row = next(r.review for r in rows if r.review.field is F.TITLE)
-    assert title_row.id is not None
-    if touch == "hand_edit":
-        await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="手改标题")
-        expected = "手改标题"
-    else:
-        await repo.resolve_nfo_review(title_row.id, NfoReviewChoice.NFO, {"title": "中文标题"})
-        expected = "中文标题"
-    handler = _handler(
-        repo, resource_store, {DMM: _Crawler(**_ONLINE)}, adjudicator=_Adjudicator(), routes=[DMM, NFO_SITE]
-    )
-
-    await handler.handle(_payload(media_id))
-
-    after = await repo.get_metadata_by_number("ABC-123")
-    assert after is not None
-    # 用户动过的字段: 锁与值都不变, 原判定行不被规则行取代; 其余字段照新规则.
-    assert after.title == expected and "title" in after.locked_fields
-    assert (after.plot, after.studio) == ("日本語のあらすじ", "新片商")
-    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
-    by_field = {r.review.field: r.review for r in rows}
-    kept = by_field[F.TITLE]
-    assert not kept.reason.startswith("规则:")
-    assert kept.status is (NfoReviewStatus.MANUAL if touch == "manual_row" else NfoReviewStatus.LLM)
-    assert by_field[F.PLOT].reason.startswith("规则:")
-
-
-@pytest.mark.asyncio
-async def test_kept_pending_row_is_not_picked_by_readjudicate(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """先前没有大模型留下待审行 (无理由), 用户手改后按新规则重刮: 锁与手改的值保留, 待审行写明原因, 不被「重新裁决」反复选中."""
-    media_id = await _media(repo, tmp_path)
-    await _handler(repo, resource_store, {DMM: _Crawler(**_ONLINE)}, routes=[DMM, NFO_SITE], order_fields=[]).handle(
-        _payload(media_id)
-    )
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    assert media_id in {f.media_id for f in await repo.list_unadjudicated_files()}
-    await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, title="手改标题")
-
-    await _handler(repo, resource_store, {DMM: _Crawler(**_ONLINE)}, routes=[DMM, NFO_SITE]).handle(_payload(media_id))
-
-    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
-    title_row = next(r.review for r in rows if r.review.field is F.TITLE)
-    assert title_row.status is NfoReviewStatus.PENDING and title_row.reason == LOCKED_FIELD_NOTE
-    assert await repo.list_unadjudicated_files() == []
+# --- 解锁 ---
 
 
 @pytest.mark.asyncio
@@ -396,100 +148,6 @@ async def test_upsert_releases_locks_in_the_same_write(repo: Repository) -> None
 
 _NFO_CLEAN = "女子校生とJK"
 _NFO_JP = NFO.replace("<title>ABC-123 中文标题</title>", f"<title>{_NFO_CLEAN}</title>")
-
-
-@pytest.mark.asyncio
-async def test_import_swap_stops_at_nfo_position_and_syncs_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """路由 dmm > 旧 NFO > javdb: dmm 打码还原不了, javdb 在旧 NFO 之后不当候选, 走到旧 NFO 的位置取旧 NFO 的值."""
-    crawlers = {DMM: _Crawler(title=_MASKED, studio="新片商"), JAVDB: _Crawler(title=_CLEAN, studio="新片商")}
-    handler = _handler(
-        repo,
-        resource_store,
-        crawlers,
-        adjudicator=_Adjudicator(),
-        routes=[DMM, NFO_SITE, JAVDB],
-        unmask=True,
-        minor_words=False,
-    )
-
-    result = await handler.handle(_payload(await _media(repo, tmp_path, _NFO_JP)))
-
-    assert result.success is True and result.result is not None
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    assert (meta.title, meta.field_sources["title"]) == (_NFO_CLEAN, NFO_SITE)
-    assert any("打码还原不了" in w and NFO_SITE in w for w in result.result.warnings)
-    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
-    title_row = next(r.review for r in rows if r.review.field is F.TITLE)
-    # 判定行与库一致: 选的是旧 NFO, 理由写明换源.
-    assert title_row.choice is NfoReviewChoice.NFO and "改用" in title_row.reason
-
-
-@pytest.mark.asyncio
-async def test_import_swap_to_nfo_rejudges_mdcx_guesses_and_keeps_records(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """换成旧 NFO 的值仍要按旧 NFO 的规矩重判 MDCx 按字典猜补的字, 还原记录照常留下."""
-    nfo = NFO.replace("<title>ABC-123 中文标题</title>", "<title>無理やり犯さ猟奇的</title>")
-    handler = _handler(
-        repo,
-        resource_store,
-        {DMM: _Crawler(title="無理やり犯●猟奇的")},
-        adjudicator=_Adjudicator(),
-        routes=[DMM, NFO_SITE],
-    )
-
-    await handler.handle(_payload(await _media(repo, tmp_path, nfo)))
-
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    assert (meta.title, meta.field_sources["title"]) == ("無理やり犯さ猟奇的", NFO_SITE)
-    records = [r for r in await repo.list_unmask_records(meta.id) if r.field == F.TITLE]
-    # 旧 NFO 补的「さ」定不了: 沿用并留待审记录 (换来源不能把记录丢掉).
-    assert len(records) == 1 and records[0].pending
-
-
-@pytest.mark.asyncio
-async def test_import_swap_takes_clean_source_before_nfo_and_updates_online_value(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=_CLEAN)}
-    handler = _handler(
-        repo, resource_store, crawlers, adjudicator=_Adjudicator(), routes=[DMM, JAVDB, NFO_SITE], minor_words=False
-    )
-
-    await handler.handle(_payload(await _media(repo, tmp_path, _NFO_JP)))
-
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None
-    assert (meta.title, meta.field_sources["title"]) == (_CLEAN, JAVDB)
-    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
-    title_row = next(r.review for r in rows if r.review.field is F.TITLE)
-    assert title_row.choice is NfoReviewChoice.ONLINE and title_row.online_value == _CLEAN
-
-
-@pytest.mark.asyncio
-async def test_import_swap_skips_fields_outside_order_fields(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
-) -> None:
-    """不在 order_fields 里的字段 (由大模型裁决) 不换来源."""
-    nfo = NFO.replace("<title>ABC-123 中文标题</title>", "")
-    crawlers = {DMM: _Crawler(title=_MASKED), JAVDB: _Crawler(title=_CLEAN)}
-    handler = _handler(
-        repo,
-        resource_store,
-        crawlers,
-        routes=[DMM, JAVDB, NFO_SITE],
-        order_fields=[F.PLOT, F.STUDIO],
-        minor_words=False,
-    )
-
-    await handler.handle(_payload(await _media(repo, tmp_path, nfo)))
-
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.title == _MASKED
 
 
 @pytest.mark.asyncio

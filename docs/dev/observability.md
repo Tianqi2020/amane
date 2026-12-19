@@ -102,3 +102,14 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 | 日志串任务 | `create_task` 是否传播 context |
 | 前端 Logs 不更新 | WS / EventBus 启动顺序 |
 | 离线回放 | 导出后 `just repro <path>` |
+
+## 旧 NFO 兜底的日志事件 (2026-12-19)
+
+均为刮削日志里的 INFO / WARNING 事件 (字段名为日志上下文):
+
+- `legacy nfo imported`: 读了视频旁的旧 NFO 并按「只补网上没有的」兜底 (`path`, `filled_from_nfo`, `online_found`).
+- `legacy nfo skipped: own output`: 视频旁的 NFO 是 Amane 自己写的, 整份不读 (`path`); 第一层记一条 `own_output` 尝试.
+- `legacy nfo snapshot applied`: 没读文件、用库里 `local_nfo` 快照做同样的兜底 (`filled_from_nfo`, `old_reviews`).
+- `legacy nfo snapshot fallback failed, plain scrape` / `legacy nfo snapshot fill failed, plain scrape` / `stored legacy nfo snapshot unusable` (WARNING): 兜底出错, 退回普通刮削.
+- `masked field source swapped`: 打码还原不了, 换成网上干净写法的来源 (`field`, `from`, `to`).
+- `field review retry: rescrape without legacy nfo judgement`: 审核页「重试」对旧 NFO 字段待审提交了不联网的缓存重刮 (`metadata_id`, `fields`).

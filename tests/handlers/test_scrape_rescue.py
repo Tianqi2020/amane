@@ -386,23 +386,23 @@ def _aggregate_result(field_sources: dict[str, str]):
 async def test_judge_against_nfo_gets_evidence_without_unadopted_rescue_fields(
     repo: Repository, resource_store: ResourceStore, tmp_path
 ) -> None:
-    from tests.handlers.test_legacy_nfo_import import Choice, FakeAdjudicator, _big_media
+    from tests.handlers.test_legacy_nfo_import import _media
 
-    handler = _legacy_handler(repo, resource_store, FakeAdjudicator(Choice.NFO))
-    media_id = await _big_media(repo, tmp_path)
+    handler = _legacy_handler(repo, resource_store, None)
+    media_id = await _media(repo, tmp_path)
     media = await repo.get_media_file(media_id)
     assert media is not None
     seen: list[dict[str, dict]] = []
-    original = handler._judge_against_nfo
+    original = handler._fallback_from_nfo
 
-    async def spy(number, nfo, metadata, site_raw, *args, **kwargs):
+    async def spy(nfo, metadata, site_raw, *args, **kwargs):
         seen.append(site_raw)
-        return await original(number, nfo, metadata, site_raw, *args, **kwargs)
+        return await original(nfo, metadata, site_raw, *args, **kwargs)
 
-    handler._judge_against_nfo = spy  # type: ignore[method-assign]
+    handler._fallback_from_nfo = spy  # type: ignore[method-assign]
     # 兜底站只被采用了简介: 它的标题 / 演员 / 时长 / 片商不能当「各站一致」的证据.
     result = _aggregate_result({"plot": "wayback_dmm"})
-    summary = await handler._import_legacy_nfo("ABC-123", media.path, result, 100 * 60, min_confidence=0.8)
+    summary = await handler._import_legacy_nfo("ABC-123", media.path, result)
     assert not isinstance(summary, str)
     [site_raw] = seen
     assert set(site_raw) == {"dmm", "javdb", "wayback_dmm"}

@@ -29,7 +29,7 @@ OTHER_TITLE = "Angel Kiss ビアンたちの愛情物語"
 
 def _hot() -> HotSettings:
     """旧 NFO 走大模型 / 人工 (order_fields 为空); 来源顺序固定 dmm > javdb > javbus (与站级核对的权威与平票判定对应)."""
-    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]))
+    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False))
     hot.scraping.content_routes[ContentType.CENSORED] = [
         *("dmm", "javdb", "javbus", "official", "faleno", "dahlia", "deeps"),
         *("gloryquest", "nagae", "waap", "mousouzoku", "aurora"),
@@ -82,7 +82,7 @@ class Factory:
 
 def _default_routes_hot() -> HotSettings:
     """新默认路由 (不钉顺序): 站级核对按它的顺序找受保护的第一站."""
-    return HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]))
+    return HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False))
 
 
 def _handler(
@@ -302,17 +302,16 @@ async def test_stale_excluded_snapshot_is_dropped_on_rescrape(
 
 
 @pytest.mark.asyncio
-async def test_legacy_nfo_reconcile_evidence_excludes_excluded_site(
+async def test_legacy_nfo_leaves_no_field_reviews_even_with_an_excluded_site(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _media(repo, tmp_path, BIG_NFO)
 
     await _handler(repo, resource_store, TWO_SITES).handle(_payload(media_id, legacy=True))
 
+    # (fork, 2026-12-19) 旧 NFO 不再产生字段待审行, 排除的站更不会进证据.
     rows, _ = await repo.list_nfo_reviews()
-    assert rows
-    for row in rows:
-        assert "javbus" not in row.review.evidence
+    assert rows == []
 
 
 class FailingCrawler:

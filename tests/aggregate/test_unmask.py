@@ -480,7 +480,7 @@ def test_swap_skips_unclean_empty_missing_and_rejected_candidates() -> None:
 
 
 def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
-    """候选里的旧 NFO 不当来源 (也不当还原依据); 只有 ``nfo_fallback`` 才在候选走完后看旧 NFO."""
+    """候选里的旧 NFO 不当来源 (也不当还原依据), 候选走完后也不再回头看旧 NFO (2026-12-19)."""
     raw = {"official": {"title": "女子●生とJ●"}, "local_nfo": {"title": "女子高生とJK"}}
     meta = _masked_meta()
     _, remaining, swaps = _swap(meta, raw, {_TITLE: ["official", "local_nfo"]})
@@ -488,23 +488,16 @@ def test_swap_never_uses_local_nfo_as_a_chain_candidate() -> None:
 
     meta = _masked_meta()
     unmasked = unmask_metadata(meta, raw, MINOR_OFF)
-    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
-    assert [(s.replacement, s.value) for s in swaps] == [("local_nfo", "女子高生とJK")]
-    assert meta.field_sources["title"] == "local_nfo"
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True)
+    assert swaps == [] and meta.title == "女子●生とJ●"
 
 
-def test_swap_limits_fields_and_needs_clean_nfo_value() -> None:
-    raw = {"official": {"title": "女子●生とJ●"}, "local_nfo": {"title": "女子●生とJ●"}}
+def test_swap_limits_fields() -> None:
+    raw = {"official": {"title": "女子●生とJ●"}, "javbus": {"title": "女子高生とJK"}}
     meta = _masked_meta()
     unmasked = unmask_metadata(meta, raw, MINOR_OFF)
-    # 旧 NFO 的值也有打码: 不取.
-    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["official"]}, lambda f, t: True, nfo_fallback=True)
-    assert swaps == []
     # fields 不含标题: 不换.
-    raw["local_nfo"]["title"] = "女子高生とJK"
-    _, swaps = swap_masked_sources(
-        meta, raw, unmasked, {_TITLE: []}, lambda f, t: True, fields=[_PLOT], nfo_fallback=True
-    )
+    _, swaps = swap_masked_sources(meta, raw, unmasked, {_TITLE: ["javbus"]}, lambda f, t: True, fields=[_PLOT])
     assert swaps == [] and meta.title == "女子●生とJ●"
 
 
@@ -558,11 +551,13 @@ def test_swap_rejects_truncated_translation_but_prefers_aligned_same_language() 
     assert [s.replacement for s in swaps] == ["javdb"]
 
 
-def test_swap_does_not_replace_values_taken_from_legacy_nfo() -> None:
+def test_swap_replaces_a_masked_value_taken_from_legacy_nfo_with_a_clean_online_one() -> None:
+    """兜底取的旧 NFO 值不受保护: 网上有干净写法就换 (例: DMM 标题打码时换成 javdb 的完整写法)."""
     meta = _masked_meta(source="local_nfo")
     raw = {"dmm": {"title": "女子高生とJK"}}
     _, _, swaps = _swap(meta, raw, {_TITLE: ["dmm"]})
-    assert swaps == [] and meta.title == "女子●生とJ●" and meta.field_sources["title"] == "local_nfo"
+    assert [(s.replacement, s.value) for s in swaps] == [("dmm", "女子高生とJK")]
+    assert meta.title == "女子高生とJK" and meta.field_sources["title"] == "dmm"
 
 
 def test_swap_ignores_series() -> None:

@@ -25,7 +25,7 @@ MINUTES = 164
 
 
 def _hot() -> HotSettings:
-    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False, order_fields=[]))
+    hot = HotSettings(nfo_import=NfoImportConfig(auto_on_scrape=False))
     hot.scraping.content_routes[ContentType.CENSORED] = ["dmm", "r18dev"]
     return hot
 

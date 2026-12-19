@@ -501,27 +501,20 @@ _DEFAULT_ORDER_FIELDS = [
 
 class TestSourceOrderSettings:
     def test_field_lists_default(self):
-        assert NfoImportConfig().order_fields == _DEFAULT_ORDER_FIELDS
+        assert not hasattr(NfoImportConfig(), "order_fields")  # (fork, 2026-12-19) 旧 NFO 不再按来源顺序定值
         # 首选来源 (有码 DMM) 不管简介与标签: 它们按路由顺序取, 片商官网在 DMM 之前.
         assert ScrapingConfig().preferred_fields == [
             f for f in _DEFAULT_ORDER_FIELDS if f not in (MetadataField.PLOT, MetadataField.TAGS)
         ]
 
-    @pytest.mark.parametrize("model", [NfoImportConfig, ScrapingConfig])
-    def test_field_lists_dedup_keep_order_and_allow_empty(self, model):
-        key = "order_fields" if model is NfoImportConfig else "preferred_fields"
-        cfg = model.model_validate({key: ["studio", "title", "studio"]})
-        assert getattr(cfg, key) == [MetadataField.STUDIO, MetadataField.TITLE]
-        assert getattr(model.model_validate({key: []}), key) == []
+    def test_field_lists_dedup_keep_order_and_allow_empty(self):
+        cfg = ScrapingConfig.model_validate({"preferred_fields": ["studio", "title", "studio"]})
+        assert cfg.preferred_fields == [MetadataField.STUDIO, MetadataField.TITLE]
+        assert ScrapingConfig.model_validate({"preferred_fields": []}).preferred_fields == []
 
     @pytest.mark.parametrize(
         ("model", "key", "bad", "message"),
         [
-            (NfoImportConfig, "order_fields", "actors", "字段 actors 不能按来源顺序定值 \(演员有专门规则"),
-            (NfoImportConfig, "order_fields", "release", "字段 release 不能按来源顺序定值 \(发行日期"),
-            (NfoImportConfig, "order_fields", "poster_urls", "字段 poster_urls 不能按来源顺序定值"),
-            (NfoImportConfig, "order_fields", "score", "字段 score 不能按来源顺序定值"),
-            (NfoImportConfig, "order_fields", "not_a_field", "order_fields"),
             (ScrapingConfig, "preferred_fields", "actors", "字段 actors 不能设首选来源"),
             (ScrapingConfig, "preferred_fields", "release", "字段 release 不能设首选来源"),
             (ScrapingConfig, "preferred_fields", "poster_urls", "字段 poster_urls 不能设首选来源"),
@@ -553,6 +546,11 @@ class TestSourceOrderSettings:
     def test_local_nfo_is_valid_route_member(self):
         cfg = ScrapingConfig.model_validate({"content_routes": {"fc2": ["javdb", "local_nfo"]}})
         assert cfg.content_routes[ContentType.FC2] == [SiteName.JAVDB, SiteName.LOCAL_NFO]
+
+    def test_local_nfo_is_always_last_in_a_route(self):
+        """旧 NFO 只兜底: 排在任何网上来源前面的写法, 校验时被挪到最后."""
+        cfg = ScrapingConfig.model_validate({"content_routes": {"fc2": ["local_nfo", "javdb", "dmm"]}})
+        assert cfg.content_routes[ContentType.FC2] == [SiteName.JAVDB, SiteName.DMM, SiteName.LOCAL_NFO]
 
     def test_default_routes_only_use_film_sites(self):
         # 默认表里每个站都是合法的影片来源 (含 local_nfo), 校验不抛错.

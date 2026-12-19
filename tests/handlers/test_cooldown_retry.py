@@ -1,4 +1,6 @@
-"""额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目: 只挑额度失败的、不排整理、节流与每轮上限、重启后接得上."""
+"""额度冷却结束后自动重试因额度失败的审核条目: 只挑额度失败的、不排整理、节流与每轮上限、重启后接得上.
+
+(fork, 2026-12-19) 旧 NFO 字段待审的重试 = 提交一次不联网的缓存重刮 (不再问大模型), 所以这里看提交的任务, 不看条目状态."""
 
 from __future__ import annotations
 
@@ -13,14 +15,11 @@ from amane.db.models import (
     IdentityReviewStatus,
     IdentityVerdict,
     NfoFieldReview,
-    NfoReviewChoice,
     NfoReviewStatus,
 )
 from amane.enums import FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
 from amane.handlers.cooldown_retry import CooldownRetryScheduler
 from amane.handlers.review_retry import ReviewRetryService
-from amane.llm.adjudicator import Choice, Ruling
-from tests.api.test_nfo_review_retry import FakeAdjudicator
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -101,48 +100,33 @@ async def test_only_quota_failures_are_picked(repo: Repository) -> None:
     assert identities == [ident]
 
 
-def _service(repo: Repository, fake: FakeAdjudicator) -> ReviewRetryService:
-    return ReviewRetryService(repo, lambda: fake, lambda: 0.5)
+def _service(repo: Repository) -> ReviewRetryService:
+    return ReviewRetryService(repo)
 
 
-async def test_automatic_retry_settles_without_queueing_organize(repo: Repository) -> None:
+async def _scrape_tasks(repo: Repository) -> list:
+    from amane.db.models import TaskType
+
+    return await repo.list_tasks(task_types=[TaskType.SCRAPE])
+
+
+async def test_automatic_retry_rescrapes_without_queueing_organize(repo: Repository) -> None:
     row_id = await _title_row(repo, "A-1", COOLING, auto_organize=True)
-    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="多站一致")})
 
-    submission = await _service(repo, fake).submit(field_review_ids=[row_id], automatic=True)
+    submission = await _service(repo).submit(field_review_ids=[row_id], automatic=True)
 
-    row = await repo.get_nfo_review(row_id)
-    assert row is not None and row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
-    assert row.reason == "多站一致"  # 旧失败理由被覆盖
-    assert submission.organize_task_ids == []  # 库开着自动整理, 自动重裁也不排整理
-    assert await repo.list_quota_failed_reviews() == ([], [])
+    assert submission.organize_task_ids == []  # 库开着自动整理, 自动重试也不排整理
+    [task] = await _scrape_tasks(repo)
+    assert task.payload["no_organize"] is True and not task.payload.get("legacy_nfo")
 
 
-async def test_manual_retry_still_queues_organize(repo: Repository) -> None:
+async def test_manual_retry_rescrape_is_not_marked_no_organize(repo: Repository) -> None:
     row_id = await _title_row(repo, "A-2", COOLING, auto_organize=True)
-    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="多站一致")})
 
-    submission = await _service(repo, fake).submit(field_review_ids=[row_id])
+    await _service(repo).submit(field_review_ids=[row_id])
 
-    assert len(submission.organize_task_ids) == 1
-
-
-async def test_still_failing_field_gets_the_new_failure_reason(repo: Repository) -> None:
-    row_id = await _title_row(repo, "A-3", COOLING)
-    fake = FakeAdjudicator()
-    fake.fail = True  # 请求失败 (try_adjudicate 返回 None)
-
-    await _service(repo, fake).submit(field_review_ids=[row_id], automatic=True)
-
-    row = await repo.get_nfo_review(row_id)
-    assert row is not None and row.status is NfoReviewStatus.PENDING
-    assert row.reason.startswith(FAILURE_REASON_PREFIX)
-    assert row.reason != COOLING  # 换成这次的失败理由
-    # 手动重试的老行为不变: 请求失败不动记录.
-    manual_id = await _title_row(repo, "A-4", COOLING)
-    await _service(repo, fake).submit(field_review_ids=[manual_id])
-    manual = await repo.get_nfo_review(manual_id)
-    assert manual is not None and manual.reason == COOLING
+    [task] = await _scrape_tasks(repo)
+    assert not task.payload.get("no_organize")
 
 
 class _Clock:
@@ -163,56 +147,49 @@ class _Cooldown:
 
 def _scheduler(
     repo: Repository,
-    fake: FakeAdjudicator,
     cooldown: _Cooldown,
     clock: _Clock,
     *,
     batch_limit: int = 50,
     ready: bool = True,
 ) -> CooldownRetryScheduler:
-    service = _service(repo, fake)
+    service = _service(repo)
     return CooldownRetryScheduler(
         repo, lambda: service, cooldown, lambda: ready, min_interval=60.0, batch_limit=batch_limit, clock=clock
     )
 
 
 async def test_startup_check_retries_once_then_goes_quiet(repo: Repository) -> None:
-    row_id = await _title_row(repo, "S-1", COOLING)
-    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
-    scheduler = _scheduler(repo, fake, _Cooldown(), _Clock())
+    await _title_row(repo, "S-1", COOLING)
+    scheduler = _scheduler(repo, _Cooldown(), _Clock())
 
     first = await scheduler.tick()  # 启动后的第一次检查 (没有冷却)
     assert first is not None and first.submitted_fields == 1
-    row = await repo.get_nfo_review(row_id)
-    assert row is not None and row.status is NfoReviewStatus.LLM
+    assert len(await _scrape_tasks(repo)) == 1
     assert await scheduler.tick() is None  # 没有冷却、也没有余下的: 不再查
-    assert len(fake.calls) == 1
 
 
 async def test_waits_for_the_cooldown_to_end_then_checks_again(repo: Repository) -> None:
-    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
     cooldown, clock = _Cooldown(), _Clock()
-    scheduler = _scheduler(repo, fake, cooldown, clock)
+    scheduler = _scheduler(repo, cooldown, clock)
     assert await scheduler.tick() is None  # 启动检查: 没有条目
 
     cooldown.until = datetime.now().astimezone() + timedelta(minutes=30)
-    row_id = await _title_row(repo, "S-2", COOLING)  # 冷却期间失败的条目
+    await _title_row(repo, "S-2", COOLING)  # 冷却期间失败的条目
     assert await scheduler.tick() is None  # 冷却中: 不动
-    assert fake.calls == []
+    assert await _scrape_tasks(repo) == []
 
     cooldown.until = None  # 冷却结束
     clock.now += 600
     result = await scheduler.tick()
     assert result is not None and result.submitted_fields == 1
-    row = await repo.get_nfo_review(row_id)
-    assert row is not None and row.status is NfoReviewStatus.LLM
 
 
 async def test_throttle_and_batch_limit(repo: Repository) -> None:
-    ids = [await _title_row(repo, f"B-{i}", COOLING) for i in range(3)]
-    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
+    for i in range(3):
+        await _title_row(repo, f"B-{i}", COOLING)
     clock = _Clock()
-    scheduler = _scheduler(repo, fake, _Cooldown(), clock, batch_limit=2)
+    scheduler = _scheduler(repo, _Cooldown(), clock, batch_limit=2)
 
     first = await scheduler.tick()
     assert first is not None and first.submitted_fields == 2 and first.remaining == 1
@@ -221,34 +198,28 @@ async def test_throttle_and_batch_limit(repo: Repository) -> None:
     clock.now += 61
     second = await scheduler.tick()
     assert second is not None and second.submitted_fields == 1 and second.remaining == 0
-    for row_id in ids:
-        row = await repo.get_nfo_review(row_id)
-        assert row is not None and row.status is NfoReviewStatus.LLM
 
 
 async def test_tried_rows_are_not_resubmitted_within_a_round(repo: Repository) -> None:
     await _title_row(repo, "T-1", COOLING)
     await _title_row(repo, "T-2", COOLING)
-    fake = FakeAdjudicator()
-    fake.fail = True  # 重问仍失败 (理由换了, 但不是模型答的)
     clock = _Clock()
-    scheduler = _scheduler(repo, fake, _Cooldown(), clock, batch_limit=1)
+    scheduler = _scheduler(repo, _Cooldown(), clock, batch_limit=1)
 
     assert (first := await scheduler.tick()) is not None and first.remaining == 1
     clock.now += 61
     assert (second := await scheduler.tick()) is not None and second.remaining == 0
     clock.now += 61
     assert await scheduler.tick() is None
-    assert len(fake.calls) == 2  # 每条只问一次
+    assert len(await _scrape_tasks(repo)) == 2  # 每条只提交一次
 
 
 async def test_no_adjudicator_means_no_attempt(repo: Repository) -> None:
     await _title_row(repo, "N-1", COOLING)
-    fake = FakeAdjudicator()
-    scheduler = _scheduler(repo, fake, _Cooldown(), _Clock(), ready=False)
+    scheduler = _scheduler(repo, _Cooldown(), _Clock(), ready=False)
 
     assert await scheduler.tick() is None
-    assert fake.calls == []
+    assert await _scrape_tasks(repo) == []
 
 
 # --- 审核修补第 1 轮 ---
@@ -301,12 +272,11 @@ async def _assert_no_organize_even_after_rescrape(
 
 async def test_automatic_identity_rescrape_never_chains_organize(repo: Repository, resource_store: object) -> None:
     from amane.db.models import TaskType
-    from tests.api.test_nfo_review_retry import FakeAdjudicator as RetryFake
 
     # 摘要不足: 重建不了问题, 退回带旧 NFO 的重刮.
     old = [{"field": "runtime", "nfo": 120, "online": 90}]
     _, media_id, review_id = await _held_identity(repo, "R-1", COOLING, old)
-    service = _service(repo, RetryFake())
+    service = _service(repo)
     submission = await service.submit(identity_review_ids=[review_id], automatic=True)
     await _assert_no_organize_even_after_rescrape(repo, resource_store, submission, media_id)
 
@@ -322,9 +292,7 @@ async def _true(*args: object, **kwargs: object) -> bool:
     return True
 
 
-async def test_quota_reasons_with_suffix_are_picked_and_the_suffix_survives(repo: Repository) -> None:
-    from amane.db.models import LOCKED_FIELD_NOTE  # noqa: F401  (带后缀的理由形如「前缀 [说明]」)
-
+async def test_quota_reasons_with_suffix_are_picked(repo: Repository) -> None:
     field_id = await _title_row(repo, "X-1", COOLING + " [采纳过的 男優 有男性证据, 不补入]")
     _, _, ident = await _held_identity(repo, "X-2", EXHAUSTED + "\n另一段说明", [], auto_organize=False)
     await _title_row(repo, "X-3", "裁决请求失败：额度没了之类的别的话")
@@ -332,25 +300,17 @@ async def test_quota_reasons_with_suffix_are_picked_and_the_suffix_survives(repo
     fields, identities = await repo.list_quota_failed_reviews()
 
     assert fields == [field_id] and identities == [ident]
-    # 仍请求失败: 只换开头那段, 后缀保留.
-    fake = FakeAdjudicator()
-    fake.fail = True
-    await _service(repo, fake).submit(field_review_ids=[field_id], automatic=True)
-    row = await repo.get_nfo_review(field_id)
-    assert row is not None and row.reason.endswith(" [采纳过的 男優 有男性证据, 不补入]")
-    assert not row.reason.startswith(COOLING)
 
 
 async def test_paused_worker_skips_the_round(repo: Repository) -> None:
     await _title_row(repo, "P-1", COOLING)
-    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
-    service = _service(repo, fake)
+    service = _service(repo)
     paused = [True]
     scheduler = CooldownRetryScheduler(
         repo, lambda: service, _Cooldown(), lambda: True, lambda: paused[0], min_interval=60.0, clock=_Clock()
     )
 
-    assert await scheduler.tick() is None and fake.calls == []
+    assert await scheduler.tick() is None and await _scrape_tasks(repo) == []
     paused[0] = False  # 恢复后接着查 (保持待查)
     result = await scheduler.tick()
     assert result is not None and result.submitted_fields == 1

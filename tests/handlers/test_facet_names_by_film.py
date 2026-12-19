@@ -773,8 +773,8 @@ async def test_m3_rule_is_checked_against_the_raw_snapshots_of_films_that_arrive
     await repo.upsert_metadata(
         "WANZ-009",
         studio="WANZ",
-        raw={"local_nfo": {"studio": "WANZ"}},
-        field_sources={"studio": "local_nfo"},
+        raw={"javbus": {"studio": "WANZ"}},
+        field_sources={"studio": "javbus"},
         release="2020-06-01",
     )
     assert (await _names(repo, FacetKind.STUDIO)) == {"WANZ FACTORY": 4}  # 规则把它改成了目标

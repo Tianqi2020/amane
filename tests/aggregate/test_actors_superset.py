@@ -15,8 +15,7 @@ from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.dmm import _performer_fragment_names, _performer_fragment_url
 from amane.crawlers.sites.local_nfo import parse_nfo
 from amane.enums import ActorGender, MetadataField
-from amane.handlers.legacy_nfo import NFO_SOURCE, apply_import
-from amane.llm.adjudicator import Choice, Ruling
+from amane.handlers.legacy_nfo import fill_missing
 from amane.parsing.actor_name import drop_ui_labels
 
 OFF, DMM, R18, LIB, BUS = "official", "dmm", "r18dev", "javlibrary", "javbus"
@@ -104,17 +103,16 @@ async def test_alias_in_brackets_matches_same_person() -> None:
     assert [a.name for a in res.metadata.actors] == ["Miu Aikawa", "乙"]
 
 
-def test_legacy_nfo_choice_overrides_superset_result() -> None:
-    """旧 NFO 比对在聚合之后: 选 NFO 的裁决写回自己的名单与来源, 不被超集步骤改动."""
+def test_legacy_nfo_never_overrides_the_online_cast() -> None:
+    """旧 NFO 不是可信来源 (2026-12-19): 网上有名单时兜底不动它, 名单与来源仍是网上的."""
     meta = AggregatedMetadata(number="X-1", actors=[FilmActor(name="甲"), FilmActor(name="乙")])
     meta.field_sources["actors"] = R18
     comparison = FieldComparison(
         field=MetadataField.ACTORS, verdict=Verdict.CONFLICT, nfo=["丙"], online=["甲", "乙"], evidence={}
     )
-    ruling = {MetadataField.ACTORS: Ruling(choice=Choice.NFO, confidence=0.9)}
-    apply_import(meta, [comparison], ruling, min_confidence=0.5)
-    assert [a.name for a in meta.actors] == ["丙"]
-    assert meta.field_sources["actors"] == NFO_SOURCE
+    fill_missing(meta, [comparison])
+    assert [a.name for a in meta.actors] == ["甲", "乙"]
+    assert meta.field_sources["actors"] == R18
 
 
 class TestIncompleteMarker:

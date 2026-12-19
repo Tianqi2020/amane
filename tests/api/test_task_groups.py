@@ -209,20 +209,6 @@ class TestFeedAndReviewRetryGroups:
         group = await _group_of(repo, tasks[0].id or 0)
         assert group.kind is TaskGroupKind.SCHEDULE and group.title == "rss" and group.params["feed_id"] == feed.id
 
-    async def test_review_retry_organize_goes_to_a_readjudicate_group(self, repo: Repository) -> None:
-        from amane.handlers.review_retry import ReviewRetryService, _Sink
-
-        service = ReviewRetryService(repo, lambda: None, lambda: 0.5)
-        sink = _Sink()
-        library = await repo.create_library(name="lib", path="/lib", auto_organize=True)
-        meta = await repo.upsert_metadata("RTY-001", title="x")
-        assert library.id is not None and meta.id is not None
-        media = await repo.create_media_file(library.id, path="/lib/RTY-001.mp4", metadata_id=meta.id, number="RTY-001")
-        await service._enqueue_organize([media], sink)
-        assert len(sink.organize) == 1
-        group = await _group_of(repo, sink.organize[0])
-        assert group.kind is TaskGroupKind.READJUDICATE and group.params["source"] == "review_retry"
-
 
 class TestReviewWaiting:
     async def test_pending_reviews_are_counted_per_group_and_release_returns_to_the_group(

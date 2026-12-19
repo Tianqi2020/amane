@@ -190,7 +190,7 @@ async def test_tag_sources_counts_single_archive_restores(client: AsyncClient, r
 async def test_resolve_rescrapes_legacy_import_with_its_file(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
-    """来自旧 NFO 导入的片 (raw 里有 local_nfo 且有文件): 带着文件重走导入, 不按番号重刮丢掉 NFO 定下的值."""
+    """来自旧 NFO 兜底的片 (raw 里有 local_nfo 且有文件): 重刮绑定到文件, 不读旧 NFO (库里的快照照常用), 只重新合并文本字段."""
     metadata_id, ids = await _seed(repo)
     await repo.upsert_metadata("ABC-123", raw={"local_nfo": {"title": "旧标题"}}, merge_raw=True)
     library = await repo.create_library(name="lib", path="/lib")
@@ -206,9 +206,9 @@ async def test_resolve_rescrapes_legacy_import_with_its_file(
 
     task = await repo.get_task(body["rescrape_task_id"])
     assert task is not None
-    assert (task.payload["media_file_id"], task.payload["legacy_nfo"], task.payload["no_organize"]) == (
+    assert (task.payload["media_file_id"], task.payload.get("legacy_nfo", False), task.payload["no_organize"]) == (
         media.id,
-        True,
+        False,
         True,
     )
 

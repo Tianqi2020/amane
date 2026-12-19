@@ -153,8 +153,8 @@ async def test_film_level_rule_keeps_the_changed_name_after_rescraping_and_leave
     await repo.upsert_metadata(
         "PRED-008",
         publisher="SHIGEKI",
-        raw={"local_nfo": {"publisher": "SHIGEKI"}},
-        field_sources={"publisher": "local_nfo"},
+        raw={"javbus": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "javbus"},
         release="2020-06-01",
     )
     assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 4}
@@ -173,8 +173,8 @@ async def test_film_level_rule_keeps_the_changed_name_after_rescraping_and_leave
     pred = await repo.upsert_metadata(
         "PRED-008",
         publisher="SHIGEKI",
-        raw={"local_nfo": {"publisher": "SHIGEKI"}},
-        field_sources={"publisher": "local_nfo"},
+        raw={"javbus": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "javbus"},
         release="2020-06-01",
     )
     stranger = await repo.upsert_metadata("PRED-099", publisher="SHIGEKI", release="2020-06-01")
@@ -307,8 +307,8 @@ async def test_revert_removes_the_film_level_rules_the_sync_created(repo: Reposi
     await repo.upsert_metadata(
         "PRED-008",
         publisher="SHIGEKI",
-        raw={"local_nfo": {"publisher": "SHIGEKI"}},
-        field_sources={"publisher": "local_nfo"},
+        raw={"javbus": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "javbus"},
         release="2020-06-01",
     )
     sync_id, _r, ok, _e = await _task(repo, handler)
@@ -338,8 +338,8 @@ async def _setup_film_rules(repo: Repository, tmp_path: Path) -> tuple[Any, int]
     pred = await repo.upsert_metadata(
         "PRED-008",
         publisher="SHIGEKI",
-        raw={"local_nfo": {"publisher": "SHIGEKI"}},
-        field_sources={"publisher": "local_nfo"},
+        raw={"javbus": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "javbus"},
         release="2020-06-01",
     )
     await _run(handler)
@@ -432,9 +432,9 @@ async def test_film_rules_are_rechecked_when_r18dev_corrects_the_films_brand(rep
     r18 = FakeR18([], LABELS, [*(video(f"SGKI-00{i}", label=20) for i in range(1, 4)), video("PRED-008", label=21)])
     handler = _handler(repo, r18, tmp_path)
     await _run(handler)
-    raw: dict[str, dict[str, object]] = {"local_nfo": {"publisher": "SHIGEKI"}}
+    raw: dict[str, dict[str, object]] = {"javbus": {"publisher": "SHIGEKI"}}
     pred = await repo.upsert_metadata(
-        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "javbus"}, release="2020-06-01"
     )
     await _run(handler)
     assert (await _names(repo, FacetKind.PUBLISHER)) == {"縛激": 3, "職業女子": 1}
@@ -446,6 +446,6 @@ async def test_film_rules_are_rechecked_when_r18dev_corrects_the_films_brand(rep
 
     assert await _names(repo, FacetKind.PUBLISHER) == {"縛激": 4}
     again = await repo.upsert_metadata(
-        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "javbus"}, release="2020-06-01"
     )
     assert pred.id == again.id and again.publisher == "縛激"

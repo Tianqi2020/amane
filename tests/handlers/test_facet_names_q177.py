@@ -156,9 +156,9 @@ async def _setup_siblings(repo: Repository, tmp_path: Path) -> tuple[Any, FakeR1
     r18 = FakeR18([], LABELS, [video(f"SGKI-00{i}", label=20) for i in range(1, 4)] + [video("PRED-008", label=21)])
     handler = _handler(repo, r18, tmp_path)
     await _task(repo, handler)
-    raw: dict[str, dict[str, object]] = {"local_nfo": {"publisher": "SHIGEKI"}, "javlibrary": {"publisher": "縛激"}}
+    raw: dict[str, dict[str, object]] = {"javbus": {"publisher": "SHIGEKI"}, "javlibrary": {"publisher": "縛激"}}
     pred = await repo.upsert_metadata(
-        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "javbus"}, release="2020-06-01"
     )
     assert pred.id is not None
     await _task(repo, handler)
@@ -278,8 +278,8 @@ async def test_film_rule_review_respects_the_exclude_list(repo: Repository, tmp_
     pred = await repo.upsert_metadata(
         "PRED-008",
         publisher="SHIGEKI",
-        raw={"local_nfo": {"publisher": "SHIGEKI"}},
-        field_sources={"publisher": "local_nfo"},
+        raw={"javbus": {"publisher": "SHIGEKI"}},
+        field_sources={"publisher": "javbus"},
         release="2020-06-01",
     )
     await _run(handler)
@@ -353,9 +353,9 @@ async def test_film_rules_counts_the_rows_written_not_the_films(repo: Repository
     r18 = FakeR18([], LABELS, [video(f"SGKI-00{i}", label=20) for i in range(1, 4)] + [video("PRED-008", label=21)])
     handler = _handler(repo, r18, tmp_path)
     await _run(handler)
-    raw: dict[str, dict[str, object]] = {"local_nfo": {"publisher": "SHIGEKI"}, "javlibrary": {"publisher": "縛激"}}
+    raw: dict[str, dict[str, object]] = {"javbus": {"publisher": "SHIGEKI"}, "javlibrary": {"publisher": "縛激"}}
     pred = await repo.upsert_metadata(
-        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "local_nfo"}, release="2020-06-01"
+        "PRED-008", publisher="SHIGEKI", raw=raw, field_sources={"publisher": "javbus"}, release="2020-06-01"
     )
     assert pred.id is not None
 
