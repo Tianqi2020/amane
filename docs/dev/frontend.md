@@ -23,7 +23,7 @@
 | **Manage** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
 | **Browse** | `/forum-links` | `routes/forum-links.tsx` | `components/forum/` (见 [forum-download.md](forum-download.md)) |
 | **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`); 旧地址 `/schedules` 重定向到这里 |
-| **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览; 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
+| **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览 / 订阅 (共用 `series-filter-bar.tsx` 与 `lib/series-list-filter.ts`: 搜索、种类多选、缺口 / 订阅 / 新片 / 出错筛选都存进地址, 查询、排序、分页在 `GET /series-catalogs` 接口层, 详情页靠 `from` 返回原状态); 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
 | **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页 (`?tab=`): NFO 冲突、系列文件夹、重复影片、视频身份、分类重名 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
 | **Ops** | `/system` | `routes/system.tsx` | 分页 (`?tab=logs\|network\|data`): 日志 (`components/log/logs-page.tsx`, `stores/logs.ts`)、网络检测 (`components/network-check/`, `hooks/use-network-check.ts`)、数据管理 (`components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求); 旧地址 `/logs` `/network` `/data` 重定向到这里 |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |

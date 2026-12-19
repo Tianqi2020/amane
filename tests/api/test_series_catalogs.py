@@ -2,7 +2,7 @@
 
 import io
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from PIL import Image
@@ -42,7 +42,8 @@ async def _seed(repo: Repository) -> tuple[int, int]:
 @pytest.mark.asyncio(loop_scope="function")
 async def test_overview_and_by_series(client: AsyncClient, repo: Repository) -> None:
     empty = (await client.get("series-catalogs")).json()
-    assert empty == {"items": [], "unresolved": []}
+    assert empty["items"] == [] and empty["unresolved"] == []
+    assert (empty["total"], empty["all_total"], empty["filtered_ids"]) == (0, 0, [])
 
     series_id, unresolved_id = await _seed(repo)
 
@@ -60,6 +61,7 @@ async def test_overview_and_by_series(client: AsyncClient, repo: Repository) -> 
         "total": 5,
         "limited": 0,
         "limited_kinds": {},
+        "unsure": 0,
     }
     assert item["error"] is None and item["refreshed_at"] is not None
     assert [(u["series"]["name"], u["error"]) for u in overview["unresolved"]] == [("乙", "没有线索")]
@@ -171,6 +173,7 @@ async def test_limited_editions_are_flagged_and_not_counted(client: AsyncClient,
         "total": 4,
         "limited": 2,
         "limited_kinds": {"edition": 2},
+        "unsure": 0,
     }
     item = (await client.get("series-catalogs")).json()["items"][0]
     assert item["counts"] == body["counts"]
@@ -436,3 +439,165 @@ async def test_overview_counts_limited_by_kind(client: AsyncClient, repo: Reposi
 
     counts = (await client.get("series-catalogs")).json()["items"][0]["counts"]
     assert (counts["total"], counts["limited"], counts["limited_kinds"]) == (0, 2, {"reissue": 2})
+
+
+async def _catalog_with_kinds(
+    repo: Repository, local_name: str, dmm_id: str, dmm_name: str, kinds: dict[str, tuple[SeriesWorkKind, int]]
+) -> int:
+    """建一个清单, 作品按 ``{番号: (种类, 规则版本)}`` 分类; 版本 0 的正片 = 拿不准. 返回清单 id."""
+    await repo.upsert_metadata(f"S-{dmm_id}", series=local_name)
+    ref = next(r for r in await repo.list_series_without_catalog() if r.name == local_name)
+    catalog = await repo.link_series_catalog(ref.id, dmm_id, dmm_name)
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number=n, title=f"T-{n}") for n in kinds])
+    by_number = {w.number: w.id or 0 for w in await repo.list_series_catalog_works(catalog.id)}
+    await repo.apply_series_work_kinds(
+        [
+            WorkKindUpdate(by_number[n], kind, SeriesKindSource.RULE, "测试", None, version)
+            for n, (kind, version) in kinds.items()
+        ]
+    )
+    return catalog.id
+
+
+async def _filter_seed(repo: Repository) -> dict[str, int]:
+    """五个清单: 正片 / 只有重发 / 只有合集 + 分割版 / 拿不准 + 版本 / 全齐 (有视频)."""
+    ids = {
+        "orig": await _catalog_with_kinds(
+            repo,
+            "正片系列",
+            "201",
+            "ノーマル",
+            {"N-1": (SeriesWorkKind.ORIGINAL, 3), "N-2": (SeriesWorkKind.ORIGINAL, 3)},
+        ),
+        "reissue": await _catalog_with_kinds(
+            repo,
+            "重发系列",
+            "202",
+            "リイシュー",
+            {"R-1": (SeriesWorkKind.REISSUE, 3), "R-2": (SeriesWorkKind.REISSUE, 3)},
+        ),
+        "comp": await _catalog_with_kinds(
+            repo,
+            "合集系列",
+            "203",
+            "コンピ",
+            {"C-1": (SeriesWorkKind.COMPILATION, 3), "C-2": (SeriesWorkKind.SPLIT, 3)},
+        ),
+        "unsure": await _catalog_with_kinds(
+            repo,
+            "拿不准系列",
+            "204",
+            "アンシュア",
+            {"U-1": (SeriesWorkKind.ORIGINAL, 0), "U-2": (SeriesWorkKind.EDITION, 3)},
+        ),
+        "full": await _catalog_with_kinds(
+            repo, "全齐系列", "205", "コンプリート", {"F-1": (SeriesWorkKind.ORIGINAL, 3)}
+        ),
+    }
+    film = await repo.upsert_metadata("F-1", series="全齐系列")
+    library = await repo.create_library(name="lib", path="/lib")
+    assert library.id is not None and film.id is not None
+    await repo.create_media_file(library.id, path="/lib/F-1.mp4", metadata_id=film.id)
+    return ids
+
+
+async def _list(client: AsyncClient, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    resp = await client.get("series-catalogs", params=params)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _names(body: dict[str, Any]) -> list[str]:
+    return sorted(item["name"] for item in body["items"])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_kind_filter_multi_select_and_counts(client: AsyncClient, repo: Repository) -> None:
+    """种类多选: 清单里有所选种类的作品就出现; 每个选项带数; 拿不准是正片的子集, 单独成项."""
+    await _filter_seed(repo)
+    everything = await _list(client)
+    assert everything["total"] == everything["all_total"] == 5
+    assert everything["kind_counts"] == {
+        "original": 2,  # 正片 + 全齐 (拿不准的 U-1 不算正片)
+        "edition": 1,
+        "compilation": 1,
+        "reissue": 1,
+        "split": 1,
+        "unsure": 1,
+    }
+    # 默认勾选 (正片 + 版本 + 拿不准): 只有重发的清单、只有合集 / 分割版的清单被藏.
+    default = await _list(client, {"kinds": ["original", "edition", "unsure"]})
+    assert _names(default) == ["アンシュア", "コンプリート", "ノーマル"]
+    assert default["total"] == 3 and default["all_total"] == 5
+    only_reissue = await _list(client, {"kinds": ["reissue"]})
+    assert _names(only_reissue) == ["リイシュー"]
+    union = await _list(client, {"kinds": ["split", "reissue"]})
+    assert _names(union) == ["コンピ", "リイシュー"]
+    only_unsure = await _list(client, {"kinds": "unsure"})
+    assert _names(only_unsure) == ["アンシュア"]
+    # 计数不受 kinds 影响.
+    assert default["kind_counts"] == everything["kind_counts"]
+    assert (await client.get("series-catalogs", params={"kinds": "nope"})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_search_japanese_local_name_and_dmm_id(client: AsyncClient, repo: Repository) -> None:
+    await _filter_seed(repo)
+    assert _names(await _list(client, {"q": "リイシュー"})) == ["リイシュー"]  # 日文名
+    assert _names(await _list(client, {"q": "合集"})) == ["コンピ"]  # 本地 (中文) 系列名
+    assert _names(await _list(client, {"q": "204"})) == ["アンシュア"]  # DMM 系列 ID
+    # 每个词都要命中同一个清单 (名字可以分属日文名与本地名)
+    assert _names(await _list(client, {"q": "正片 リイシュー"})) == []
+    assert _names(await _list(client, {"q": "正片 ノーマル"})) == ["ノーマル"]
+    assert (await _list(client, {"q": "不存在"}))["total"] == 0
+    # 搜索也改变各种类的计数.
+    searched = await _list(client, {"q": "205"})
+    assert searched["kind_counts"]["original"] == 1 and searched["kind_counts"]["reissue"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_gap_subscribed_new_error_filters(client: AsyncClient, repo: Repository) -> None:
+    seed = await _filter_seed(repo)
+    # F-1 有视频: 全齐; 其余清单都有「没有」的作品 (非正片不算缺口, 所以只有 正片 / 拿不准 清单有缺口).
+    assert _names(await _list(client, {"gap": "complete"})) == ["コンプリート"]
+    assert _names(await _list(client, {"gap": "has_gap"})) == ["アンシュア", "ノーマル"]
+    await client.post("series-catalogs/subscription", json={"catalog_ids": [seed["orig"]], "subscribed": True})
+    assert _names(await _list(client, {"subscribed": True})) == ["ノーマル"]
+    assert len((await _list(client, {"subscribed": False}))["items"]) == 4
+    await repo.record_series_refresh_error(seed["reissue"], "boom")
+    assert _names(await _list(client, {"has_error": True})) == ["リイシュー"]
+    assert (await _list(client, {"has_new": True}))["total"] == 0
+    both = await _list(client, {"subscribed": False, "gap": "has_gap"})
+    assert _names(both) == ["アンシュア"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pagination_and_sorting(client: AsyncClient, repo: Repository) -> None:
+    await _filter_seed(repo)
+    page1 = await _list(client, {"limit": 2, "offset": 0})
+    page2 = await _list(client, {"limit": 2, "offset": 2})
+    page3 = await _list(client, {"limit": 2, "offset": 4})
+    assert [len(p["items"]) for p in (page1, page2, page3)] == [2, 2, 1]
+    assert page1["total"] == page2["total"] == 5
+    ids = [i["id"] for p in (page1, page2, page3) for i in p["items"]]
+    assert ids == page1["filtered_ids"]
+    assert len(set(ids)) == 5
+    asc = await _list(client, {"sort": "series", "order": "asc"})
+    desc = await _list(client, {"sort": "series", "order": "desc"})
+    assert [i["id"] for i in desc["items"]] == [i["id"] for i in reversed(asc["items"])]
+    assert (await client.get("series-catalogs", params={"limit": 0})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unsure_counts_only_pending_rule_results(client: AsyncClient, repo: Repository) -> None:
+    """人工分类与带当前规则版本的结果都不算拿不准; 版本 0 的规则结果才算."""
+    catalog_id = await _catalog_with_kinds(
+        repo, "混合", "300", "ミックス", {"M-1": (SeriesWorkKind.ORIGINAL, 0), "M-2": (SeriesWorkKind.ORIGINAL, 3)}
+    )
+    works = {w.number: w.id or 0 for w in await repo.list_series_catalog_works(catalog_id)}
+    await repo.apply_series_work_kinds(
+        [WorkKindUpdate(works["M-2"], SeriesWorkKind.ORIGINAL, SeriesKindSource.MANUAL, None, None, 0)]
+    )
+    counts = (await _list(client))["items"][0]["counts"]
+    assert (counts["total"], counts["unsure"]) == (2, 1)
