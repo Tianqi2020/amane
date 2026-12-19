@@ -111,6 +111,10 @@ async def _still_wanted(repo: Repository, metadata_id: int, wanted: Sequence[str
     return meta is not None and bool(empty_wanted_fields(meta, list(wanted)))
 
 
+SKIP_BASES = ("circuit_open", "account_suspended", "budget_exhausted")
+"""「没发请求」的跳过原因 (``circuit_skipped`` 缺口的依据)."""
+
+
 async def list_site_gaps(
     repo: Repository,
     store: LineageStore | None,
@@ -119,12 +123,12 @@ async def list_site_gaps(
     routes: Mapping[str, Collection[str]],
     states: Sequence[str] = GAP_STATES,
     limit: int | None = None,
+    skip_bases: Sequence[str] = SKIP_BASES,
 ) -> list[SiteGap]:
     """``routes``: 内容类型 -> 该类型路由里的站名 (``hot.scraping.content_routes``); 站不在路由里的影片不列."""
     lineage_failed = await _by_lineage(store, site, "v.verdict = 'failed'")
-    lineage_circuit = await _by_lineage(
-        store, site, "v.verdict = 'skipped' AND v.basis IN ('circuit_open', 'account_suspended', 'budget_exhausted')"
-    )
+    bases = ", ".join(f"'{b}'" for b in skip_bases if b in SKIP_BASES)  # 只收已知的几个常量, 不拼用户输入
+    lineage_circuit = await _by_lineage(store, site, f"v.verdict = 'skipped' AND v.basis IN ({bases})")
     rescue_rows = {row.metadata_id: row for row in await repo.unresolved_rescue_failures(site)}
     out: list[SiteGap] = []
     offset = 0

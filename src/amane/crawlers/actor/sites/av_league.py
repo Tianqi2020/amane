@@ -28,8 +28,9 @@ from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
+from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
 from ...base import CrawlerProfile
-from ...host_gate import paced
+from ...host_gate import gate_for, paced
 from ...parsing import is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -153,6 +154,13 @@ class AvLeagueActorCrawler(ActorCrawler):
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND or exc.http_status == _GONE:
                 return None
+            if exc.http_status == 429:
+                # 站点自己的「ページを表示できません」封锁页 (不是 Cloudflare, 没有 Retry-After): 按限速处理 —— 门冷却, 冷却期内排队的和新来的
+                # 请求直接以 rate_limited 失败, 不当「站内没有」、不马上重试 (出口层已把这个出口记入冷却并换了另一个出口).
+                retry_after = exc.failure.retry_after if exc.failure else None
+                gate_for(self.client, HOST).cool_down(
+                    min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX)
+                )
             raise
 
     async def _fetch(self, name: str) -> ActorMetadata | None:

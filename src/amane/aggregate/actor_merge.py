@@ -271,8 +271,11 @@ def _extend_to_superset(
             # 当前名单里已知男优不要求在候选里找到.
             if any(_find(matcher, item, actors) is None for item in current if not ctx.is_male(item)):
                 continue
-            matched = {_find(matcher, item, actors) for item in current}
-            extras = [item for i, item in enumerate(actors) if i not in matched and item.name and not ctx.is_male(item)]
+            # 多出来的人 = 候选里没有任何当前名单成员与之同一人的. 不能按「候选里的下标是否被当前成员首个命中」算: 候选把同一个人列了两种
+            # 写法 (如「みほの」「坂口みほの」) 时, 补入后第二种写法的下标永远没被命中, 会一直当作「多出来的」补下去 (开发版 24ID-017 全库扫描卡死).
+            extras = [
+                item for item in actors if item.name and not ctx.is_male(item) and _find(matcher, item, current) is None
+            ]
             if not extras:
                 continue
             # 多出来的人必须有第二个独立站点组也列了他才并进来: 单站的超集可能是误配或站点自己的错 (REAL-923: javbus 多列了一位
@@ -433,25 +436,42 @@ ROLE_NAME_WARNING = "role_name_list"
 """某来源的名单只有一个角色名形态、对不上演员库的名字, 没有当权威名单 (warnings 里 ``前缀:来源键:名字``)."""
 
 
+def _verified_person(matcher: _Matcher, name: str) -> bool:
+    """演员库里有这个人、且性别经演员资料站证实 (不是只来自影片出演名单 / 旧 NFO): 才算「查得到的真人」.
+
+    查过但没命中的名字在 ``identity`` 里是空实体 (``ActorEntity()``), 命中过却没有资料站证实的 (只靠影片名单建的实体, 没有头像 / 资料)
+    同样不算: SDDE-457 的「トキトメー松本」就是这样, 之前的刮削把它建成了演员, 实体里什么资料都没有."""
+    return any(
+        (entity := matcher.identity.get(piece)) is not None and bool(entity.ids) and entity.gender_confirmed
+        for piece in matcher.pieces(name)
+    )
+
+
 def _role_name_lists(
     matcher: _Matcher, sources: Sequence[tuple[str, Sequence[FilmActor]]]
 ) -> list[tuple[str, FilmActor]]:
-    """名单里只有一个人、这个人对不上演员库、是角色名形态、而且别的来源有名单但没有一个人和它重合的来源 (R1d: SDDE-457 / SDDE-543 的 DMM
-    只列了「トキトメー松本」, javbus 列了 3 名女优): 这份名单不是演员名单. 返回 (来源键, 那个人)."""
+    """只有一个人、名字是角色名形态 (``_ROLE_NAME``)、演员库里查不到 (没有、或只有没有资料站证实的空壳实体, ``_verified_person``)、
+    与别的独立来源的名单一个人都不重合时, 这份名单不是演员名单 (R1d: SDDE-457 / 543 的 DMM 只列了角色名「トキトメー松本」, javbus 与旧 NFO
+    列了真正的女优). 返回 (来源键, 那个人). 旧 NFO 自己的名单不在此列; 非角色名形态的名单不动 (见下)."""
     out: list[tuple[str, FilmActor]] = []
     for key, actors in sources:
-        if len(actors) != 1 or not _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", actors[0].name).strip()):
+        named = [item for item in actors if item.name]
+        if not named or key.split(":", 1)[0] in NON_INDEPENDENT_SITES:
             continue
-        sole = actors[0]
-        if any(piece in matcher.identity for piece in matcher.pieces(sole.name)):
-            continue  # 演员库里有这个名字: 是个真艺名
+        if any(_verified_person(matcher, item.name) for item in named):
+            continue  # 演员库里查得到这个人: 是个真艺名
         others = [
             other
             for other_key, other in sources
             if other_key != key and other and other_key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
         ]
-        if others and not any(_find(matcher, sole, other) is not None for other in others):
-            out.append((key, sole))
+        if not others or any(_find(matcher, item, other) is not None for item in named for other in others):
+            continue
+        shaped = len(named) == 1 and _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", named[0].name).strip())
+        # 只认角色名形态: 不是角色名形态的名单 (如合集 / 同号别片给的另一批人) 查不到时, 不能单凭别的来源的多数去掉官方名单 ——
+        # 那样会把「官方与别的站演员对不上」这条真冲突 (同号撞片、合集) 一并抹掉, 身份核对问不出来. 这类交给站点对照与审核.
+        if shaped:
+            out.append((key, named[0].model_copy(update={"name": "、".join(item.name for item in named)})))
     return out
 
 

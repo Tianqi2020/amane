@@ -276,7 +276,7 @@ def _real_web(monkeypatch: pytest.MonkeyPatch, session: _Session) -> WebClient:
         return None
 
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
-    web = WebClient(limiters=RateLimiters(default_rate=100))
+    web = WebClient(limiters=RateLimiters(default_rate=100), challenge_rotations=0)
     stub_web_session(monkeypatch, web, session)
     return web
 
