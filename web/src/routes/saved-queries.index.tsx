@@ -13,6 +13,7 @@ import { notifications } from "@mantine/notifications";
 import { IconPlus, IconSearch, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { z } from "zod";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -47,14 +48,34 @@ type EntityFilter = SavedQueryEntity | "all";
 
 const ENTITY_FILTERS: readonly EntityFilter[] = ["all", ...SAVED_QUERY_ENTITIES];
 
-export const Route = createFileRoute("/saved-queries/")({ component: SavedQueriesPage });
+const savedQueriesSearchSchema = z.object({
+  /** (fork) 搜索词与实体筛选存进地址: 刷新 / 返回后还在. */
+  q: z.union([z.string(), z.number()]).transform(String).optional().catch(undefined),
+  entity: z.string().optional().catch(undefined),
+});
+
+export const Route = createFileRoute("/saved-queries/")({
+  validateSearch: savedQueriesSearchSchema,
+  component: SavedQueriesPage,
+});
 
 function SavedQueriesPage() {
   const { t } = useTranslation(["savedQueries", "common"]);
   const queryClient = useQueryClient();
   const navigate = Route.useNavigate();
-  const [search, setSearch] = useState("");
-  const [entityFilter, setEntityFilter] = useState<EntityFilter>("all");
+  const urlSearch = Route.useSearch();
+  const search = urlSearch.q ?? "";
+  const entityFilter: EntityFilter = ENTITY_FILTERS.find((e) => e === urlSearch.entity) ?? "all";
+  const setSearch = (value: string) =>
+    void navigate({
+      search: (prev) => ({ ...prev, q: value === "" ? undefined : value }),
+      replace: true,
+    });
+  const setEntityFilter = (value: EntityFilter) =>
+    void navigate({
+      search: (prev) => ({ ...prev, entity: value === "all" ? undefined : value }),
+      replace: true,
+    });
   // 本页是纯前端过滤: 可见集合由搜索词与实体筛选决定, 变化时清空多选.
   const selection = useIdSelection(JSON.stringify({ search, entityFilter }));
   const [createOpen, setCreateOpen] = useState(false);

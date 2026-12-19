@@ -39,6 +39,7 @@ import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sent
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { nextOffsetPageParam } from "@/lib/infinite-list";
+import { useLocalPref } from "@/lib/ui-prefs";
 import { formatFileSize } from "@/lib/utils";
 import classes from "./inventory-tree.module.css";
 
@@ -129,7 +130,7 @@ export function InventoryTree({
   const queryClient = useQueryClient();
   const [rules, setRules] = useState<SelectionRule[]>([]);
   // 系统与同步工具的产物默认折叠: 它们同样会被删除, 但多数时候不需要逐条核对; 用户可展开查看.
-  const [showNoise, setShowNoise] = useState(false);
+  const [showNoise, setShowNoise] = useLocalPref("library.inventory.showNoise", false);
   // 展开状态提在树上: 全局展开是模式, 逐个收起记进 collapsed, 因此新挂载的行也跟着展开.
   const [expandAll, setExpandAll] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
