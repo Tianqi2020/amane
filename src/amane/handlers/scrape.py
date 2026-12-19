@@ -3782,7 +3782,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 record_unknown=writes,
                 persist_translations=writes,
             )
-            outcome = await service.canonicalize(metadata.tags, metadata.number, genre_codes)
+            outcome = await service.canonicalize(
+                metadata.tags, metadata.number, genre_codes, makers=[metadata.studio, metadata.publisher]
+            )
         except Exception as e:
             current().warning("tag canonicalization failed, keeping original", error=str(e))
             return True

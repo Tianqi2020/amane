@@ -1,23 +1,31 @@
-import { Badge, Button, Checkbox, Group, Modal, Stack, Table, Text } from "@mantine/core";
-import { IconListCheck, IconTrash } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Group,
+  Modal,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { useDebouncedValue } from "@mantine/hooks";
+import { IconListCheck, IconSearch, IconTrash } from "@tabler/icons-react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listFacetRulesOptions } from "@/client/@tanstack/react-query.gen";
 import type { FacetKind, FacetRuleResponse } from "@/client/types.gen";
+import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
-import { SortableTh } from "@/components/common/sortable-th";
+import { ListPagination } from "@/components/common/list-pagination";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { confirm } from "@/lib/confirm";
-import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 
-const SORT_FIELDS = ["source", "action", "target"] as const;
-type SortField = (typeof SORT_FIELDS)[number];
-const SORT_ACCESSORS: SortAccessors<FacetRuleResponse, SortField> = {
-  source: (rule) => rule.source_name,
-  action: (rule) => rule.action,
-  target: (rule) => rule.target_name,
-};
+/** 每页条数: 规则表可能有几千条 (r18dev 导入的对照词典), 只在服务端分页取, 不一次渲染. */
+const PAGE_SIZE = 50;
+const SCOPES = ["manual", "r18dev"] as const;
+type Scope = (typeof SCOPES)[number];
 
 export interface FacetRulesPanelProps {
   kind: FacetKind;
@@ -42,13 +50,38 @@ export function FacetRulesPanel({
 }: FacetRulesPanelProps) {
   const { t } = useTranslation(["metadata", "common"]);
   const [opened, setOpened] = useState(false);
-  const { data: rulesData } = useQuery(listFacetRulesOptions({ path: { kind } }));
-  const rules = rulesData?.items ?? [];
+  const [scope, setScope] = useState<Scope>("manual");
+  const [term, setTerm] = useState("");
+  const [page, setPage] = useState(1);
+  const [debouncedTerm] = useDebouncedValue(term.trim(), 250);
+  const { data: rulesData } = useQuery({
+    ...listFacetRulesOptions({
+      path: { kind },
+      query: {
+        origin: scope,
+        q: debouncedTerm || undefined,
+        offset: (page - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      },
+    }),
+    enabled: opened,
+    placeholderData: keepPreviousData,
+  });
+  // 按钮上的条数只要人手建的 (导入词典不算「规则」): 弹窗没打开时只取一条拿总数.
+  const { data: countData } = useQuery({
+    ...listFacetRulesOptions({ path: { kind }, query: { origin: "manual", limit: 1 } }),
+    enabled: !opened,
+  });
+  const rules: FacetRuleResponse[] = rulesData?.items ?? [];
+  const counts = rulesData?.counts ?? countData?.counts ?? {};
+  const manualCount = counts.manual ?? 0;
+  const dictionaryCount = counts.r18dev ?? 0;
+  const totalPages = Math.max(1, Math.ceil((rulesData?.total ?? 0) / PAGE_SIZE));
   const ruleIds = rules.map((rule) => rule.id);
-  const { sortBy, order, onSort } = useLocalSort<SortField>();
-  const sortedRules = useSortedRows(rules, SORT_ACCESSORS, sortBy, order);
-  // 不传 scope: 规则表无筛选与排序, 可见集合恒等于全集; 也因此不会被父表的筛选动作清空.
+  // 选择只作用于当前页; 换页签、搜索、翻页都清空, 避免勾着看不见的行去批量删除.
   const { selected, selectedIds, toggleOne, toggleAll, isAllSelected, clear } = useIdSelection();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 这些变化时才清空勾选
+  useEffect(() => clear(), [scope, debouncedTerm, page, clear]);
 
   // 删除成功才清空勾选; 失败时保留, 用户不必重挑.
   useEffect(() => {
@@ -82,7 +115,9 @@ export function FacetRulesPanel({
         onClick={() => setOpened(true)}
       >
         {t("manage.rulesTitle")}
-        {rules.length > 0 ? ` (${rules.length})` : ""}
+        {manualCount + dictionaryCount > 0
+          ? ` (${manualCount}${dictionaryCount > 0 ? ` + ${dictionaryCount}` : ""})`
+          : ""}
       </Button>
 
       <Modal
@@ -97,11 +132,38 @@ export function FacetRulesPanel({
       >
         <Stack gap="sm">
           <Text size="sm" c="dimmed">
-            {t("manage.rulesHint")}
+            {scope === "manual" ? t("manage.rulesHint") : t("manage.rulesDictionaryHint")}
           </Text>
+          <Group gap="sm" wrap="wrap">
+            <EnumToggle
+              options={SCOPES}
+              value={scope}
+              onChange={(next) => {
+                setScope(next);
+                setPage(1);
+              }}
+              getLabel={(opt) =>
+                opt === "manual"
+                  ? t("manage.rulesScopeManual", { total: manualCount })
+                  : t("manage.rulesScopeDictionary", { total: dictionaryCount })
+              }
+            />
+            <TextInput
+              size="sm"
+              flex={1}
+              miw={160}
+              value={term}
+              onChange={(event) => {
+                setTerm(event.currentTarget.value);
+                setPage(1);
+              }}
+              placeholder={t("manage.rulesSearch")}
+              leftSection={<IconSearch size={16} />}
+            />
+          </Group>
           {rules.length === 0 ? (
             <Text size="sm" c="dimmed">
-              {t("manage.rulesEmpty")}
+              {debouncedTerm ? t("manage.rulesNoMatch") : t("manage.rulesEmpty")}
             </Text>
           ) : (
             <>
@@ -129,34 +191,16 @@ export function FacetRulesPanel({
                           onChange={() => toggleAll(ruleIds)}
                         />
                       </Table.Th>
-                      <SortableTh
-                        field="source"
-                        label={t("manage.ruleSource")}
-                        sortBy={sortBy}
-                        order={order}
-                        onSort={onSort}
-                      />
-                      <SortableTh
-                        field="action"
-                        label={t("manage.ruleAction")}
-                        sortBy={sortBy}
-                        order={order}
-                        onSort={onSort}
-                      />
-                      <SortableTh
-                        field="target"
-                        label={t("manage.ruleTarget")}
-                        sortBy={sortBy}
-                        order={order}
-                        onSort={onSort}
-                      />
+                      <Table.Th>{t("manage.ruleSource")}</Table.Th>
+                      <Table.Th>{t("manage.ruleAction")}</Table.Th>
+                      <Table.Th>{t("manage.ruleTarget")}</Table.Th>
                       <Table.Th ta="right" w={80}>
                         {t("columns.actions")}
                       </Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
-                    {sortedRules.map((rule) => (
+                    {rules.map((rule) => (
                       <Table.Tr key={rule.id}>
                         <Table.Td>
                           <Checkbox
@@ -191,6 +235,7 @@ export function FacetRulesPanel({
                   </Table.Tbody>
                 </Table>
               </Table.ScrollContainer>
+              <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
             </>
           )}
         </Stack>

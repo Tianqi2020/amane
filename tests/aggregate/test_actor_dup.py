@@ -784,3 +784,21 @@ def test_same_dmm_actress_id_counts_as_agreement_but_is_not_an_anchor() -> None:
     b = _a(2, "测试乙", ids={"dmm": "1006229"}, source_urls=dict(_IMG))
     group = _sole(judge_actor_duplicates([a, b]))
     assert group.verdict is Verdict.WEAK  # 只有 dmm 一组且不是锚点: 不自动合并, 进待审
+
+
+def test_single_source_with_cross_credit_is_strong() -> None:
+    """只有一个站点组 id 一致: 默认 (0) 仍是弱证据; 开了单一信息源且有交叉署名、没有矛盾就算强证据并写明依据; 没有交叉署名 (占位式) 不算."""
+    single = {"minnano": "https://www.minnano-av.com/actress100.html"}
+    inputs = [_a(1, "测试甲", ids=single), _a(2, "测试乙", ids=single)]
+    credits = _credits(f100={"javdb": ("测试乙",)})
+    assert _sole(judge_actor_duplicates(inputs, credits)).verdict is Verdict.WEAK
+    group = _sole(judge_actor_duplicates(inputs, credits, single_source_min=1))
+    assert group.verdict is Verdict.STRONG and "单一信息源 minnano" in group.basis
+    # 没有交叉署名 (一方只有名字、没有作品可对照): 不适用
+    assert _sole(judge_actor_duplicates(inputs, FilmCredits(), single_source_min=1)).verdict is Verdict.WEAK
+    # 有矛盾 (生日不同) 时不能用
+    conflicted = [
+        _a(1, "测试甲", ids=single, birthday="1990-01-01"),
+        _a(2, "测试乙", ids=single, birthday="1991-02-02"),
+    ]
+    assert _sole(judge_actor_duplicates(conflicted, credits, single_source_min=1)).verdict is Verdict.WEAK

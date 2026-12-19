@@ -129,6 +129,10 @@ class FacetRuleResponse(BaseModel):
 
 class FacetRuleListResponse(BaseModel):
     items: list[FacetRuleResponse]
+    total: int = Field(default=0, description="符合筛选 (来路、搜索) 的规则总数; items 只有当页")
+    counts: dict[str, int] = Field(
+        default_factory=dict, description="这个分类各来路 (manual / r18dev) 的规则总条数, 不受搜索影响"
+    )
 
 
 class UnmappedByFilmBrand(BaseModel):

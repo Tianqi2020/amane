@@ -265,6 +265,7 @@ class FacetDedupRejudger(RowRejudger):
         page_ids = await updater.page_entity_ids(meta)
         evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
         # 独立作品够多 (>= MIN_MERGE_FILMS) 时生成待审的路径本来就直接合并, 不看连接强弱; 这里同口径.
+        need = updater.merge_min_films
         weak = await updater.link_weakness(other, meta, evidence, owner.name) if evidence < MIN_MERGE_FILMS else None
         if weak is not None:
             return RejudgeOutcome.WITHDRAW, weak, {"evidence": evidence}
@@ -280,7 +281,7 @@ class FacetDedupRejudger(RowRejudger):
                 {"evidence": evidence, "contradictions": hard},
             )
         second_summary = ""
-        if evidence < MIN_MERGE_FILMS:
+        if evidence < need:
             second = check.second
             if not second.ok:
                 if second.contradictions:
@@ -293,12 +294,13 @@ class FacetDedupRejudger(RowRejudger):
                     why = "库里没有其它站的快照能再佐证 (要等演员刮削补快照)"
                 return (
                     RejudgeOutcome.KEEP,
-                    f"独立作品佐证 {evidence} 部, 不足 {MIN_MERGE_FILMS} 部, {why}, 仍交人工",
+                    f"独立作品佐证 {evidence} 部, 不足 {need} 部, {why}, 仍交人工",
                     {"evidence": evidence, "contradictions": list(second.contradictions)},
                 )
             second_summary = second.summary()
         elif note := check.note:
             second_summary = note
+        single_note = updater.single_source_note(evidence)
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         current = (meta.current_name or "").strip()
         renames_to_current = (
@@ -309,6 +311,8 @@ class FacetDedupRejudger(RowRejudger):
         )
         canonical = current if renames_to_current else owner.name
         basis = f"另有第二条独立证据 ({second_summary})" if second_summary else ""
+        if single_note:
+            basis = f"{basis}; {single_note}" if basis else single_note
         return (
             RejudgeOutcome.AUTO,
             f"按现行规则: 页面结果已采信, 独立作品佐证 {evidence} 部{', ' + basis if basis else ''}, 合并成 {canonical}",
@@ -320,7 +324,9 @@ class FacetDedupRejudger(RowRejudger):
         inputs = await self._repo.list_actor_dup_inputs()
         by_id = {a.id: a for a in inputs}
         groups: dict[frozenset[str], DupGroup] = {}
-        for group in judge_actor_duplicates(inputs, FilmCredits()):
+        for group in judge_actor_duplicates(
+            inputs, FilmCredits(), single_source_min=self._hot.facet_dedup.actor_single_source_min
+        ):
             members = [by_id[m].name for m in group.members if m in by_id]
             for i, a in enumerate(members):
                 for b in members[i + 1 :]:
