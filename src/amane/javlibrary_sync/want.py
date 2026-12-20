@@ -145,7 +145,7 @@ class WantExecutor:
 
     async def _one(self, row: DownloadRow, known_code: str | None) -> bool:
         """处理一部; 返回是否成功 (软失败 / 站上没有不算失败). 站点级中断向上抛 (这部先回到原状态并等一会儿)."""
-        adding = row.jl_state == JL_PENDING_ADD
+        adding = row.jl_state in {JL_PENDING_ADD, JL_NOT_ON_SITE}  # 站上没有的到复查时间当待加
         now = self._now()
         attempt = _Attempt(resumed=adding and row.jl_intent == INTENT_ADD_RESUME)
         intent = INTENT_ADD_RESUME if attempt.resumed else (INTENT_ADD if adding else INTENT_REMOVE)

@@ -141,6 +141,42 @@ async def test_film_not_on_the_site_is_not_on_site_and_retried_in_a_week(repo: R
     assert row.jl_state == "not_on_site" and row.jl_next_at == NOW + timedelta(days=7) and report.not_on_site == 1
 
 
+async def test_not_on_site_is_checked_again_after_a_week_and_written_once_the_film_appears(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    clock = [NOW]
+    site = FakeSite({})
+
+    def executor() -> WantExecutor:
+        return WantExecutor(
+            repo,
+            site,  # type: ignore[arg-type]
+            JavlibrarySyncConfig(interval_min_s=15, interval_max_s=30),
+            sleep=Clock().sleep,
+            uniform=Clock().uniform,
+            now=lambda: clock[0],
+        )
+
+    await executor().run()
+    assert (await _state(repo, "ABC-001")).jl_state == "not_on_site"
+
+    clock[0] = NOW + timedelta(days=6)  # 还没到复查时间: 不动
+    assert (await executor().run()).due == 0
+    assert (await _state(repo, "ABC-001")).jl_state == "not_on_site"
+
+    site.films["ABC-001"] = False  # 一周后站上有这部片了
+    clock[0] = NOW + timedelta(days=7, minutes=1)
+    assert await repo.download_jl_due({"pending_add", "pending_remove"}, clock[0])  # 自动排任务的判断也看得见它
+    report = await executor().run()
+
+    assert site.writes == [("ABC-001", True)] and report.added == 1
+    assert (await _state(repo, "ABC-001")).jl_state == "added"
+
+
+async def test_not_on_site_of_a_canceled_request_is_not_checked_again(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", "not_on_site", status="canceled", jl_next_at=NOW - timedelta(days=1))
+    assert await repo.download_jl_due({"pending_add", "pending_remove"}, NOW) == []
+
+
 async def test_page_number_mismatch_is_recorded_and_never_written(repo: Repository) -> None:
     await _pending(repo, "ABC-001")
     site = FakeSite({"ABC-001": False})

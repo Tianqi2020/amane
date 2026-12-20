@@ -36,9 +36,7 @@ def _runtime(paused: bool, crawler: object | None = None) -> Any:
 
     return cast(
         "Any",
-        SimpleNamespace(
-            sessions=None, browser=_Browser(paused), config=SimpleNamespace(hot=hot), factory=_Factory()
-        ),
+        SimpleNamespace(sessions=None, browser=_Browser(paused), config=SimpleNamespace(hot=hot), factory=_Factory()),
     )
 
 

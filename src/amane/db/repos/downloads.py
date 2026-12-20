@@ -180,14 +180,23 @@ class DownloadsRepoMixin(RepositoryMixinBase):
             return _row(row)
 
     async def download_jl_due(self, states: Collection[str], now: datetime, limit: int = 50) -> list[DownloadRow]:
-        """到期要处理的 JavLibrary 写入项 (``jl_next_at`` 为空或已到点)."""
+        """到期要处理的 JavLibrary 写入项 (``jl_next_at`` 为空或已到点); 进行中的「站上没有」(``not_on_site``) 到了复查时间也算, 当待加处理."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(DownloadRequest)
                     .where(
-                        col(DownloadRequest.jl_state).in_(sorted(states)),
-                        (col(DownloadRequest.jl_next_at).is_(None)) | (col(DownloadRequest.jl_next_at) <= now),
+                        (
+                            col(DownloadRequest.jl_state).in_(sorted(states))
+                            & ((col(DownloadRequest.jl_next_at).is_(None)) | (col(DownloadRequest.jl_next_at) <= now))
+                        )
+                        # 「站上没有」隔一段时间 (``jl_next_at``) 再查: JavLibrary 后来上架的片, 想要才写得上; 请求还在进行中才查
+                        | (
+                            (col(DownloadRequest.jl_state) == JL_NOT_ON_SITE)
+                            & (col(DownloadRequest.status) == STATUS_ACTIVE)
+                            & col(DownloadRequest.jl_next_at).is_not(None)
+                            & (col(DownloadRequest.jl_next_at) <= now)
+                        )
                     )
                     .order_by(col(DownloadRequest.updated_at), col(DownloadRequest.number))
                     .limit(limit)
