@@ -129,7 +129,7 @@
     "cloudflare_challenge": "Cloudflare 人机验证",
     "cloudflare_blocked": "Cloudflare 拦截",
     "ip_banned": "IP 被封禁",
-    "geo_restricted": "地域受限",
+    "geo_restricted": "地域受限 (出口所在地区被站点封锁, 请在站点设置里给它换出口)",
     "age_verification": "年龄验证拦截",
     "login_required": "需要登录",
     "account_suspended": "账号已被停用",

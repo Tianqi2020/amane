@@ -141,6 +141,7 @@
 | avwiki | av-wiki.net | 有码 | | 兜底来源「AV-wiki」: 按番号取的作品页, 见下方说明 |
 | sougouwiki_film | seesaawiki.jp | 有码 | | 兜底来源「wiki：素人系総合」: 素人系総合 wiki 的演员页 / 厂牌号段表, 见下方说明 |
 | minnano_film | minnano-av.com | 有码 | | 兜底来源「みんなのAV：作品」: 经演员页找到的作品页, 见下方说明 |
+| jptt | jptt.tv | 有码 | | 兜底来源, 只补封面: 其它站的封面都下不到时才请求, 番号与女优要与其它站一致才采用 |
 
 giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora / sod_select 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录或离线片商库), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
 

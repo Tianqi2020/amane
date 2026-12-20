@@ -6,12 +6,13 @@
 做法:
 
 * 候选: 各站地址里的 DMM 剧照大图 (``extrafanart_kind`` 为 ``fanart``, 即 ``jp-N``; 小样图不要), 统一转成存档里实际存在的
-  ``pics.dmm.co.jp`` 原址形态 (aws 副本按 ``dmm_cdn`` 的规则反推), 去重后只取前 ``ARCHIVE_STILL_MAX`` 张.
+  ``pics.dmm.co.jp`` 原址形态 (aws 副本按 ``dmm_cdn`` 的规则反推), 去重后全部要 (站点列了几张就取几张, ``ARCHIVE_STILL_MAX`` 只防异常长的列表).
 * 逐张: 先查缓存 (资源键见 ``archive_key``, 下过就不再发请求); 没有则用本模块的 ``find_snapshot_200`` (CDX 接口按状态码过滤, 见其说明) 查该地址有没有 HTTP 200 的快照
   (没有就跳过, 连续 ``ARCHIVE_STILL_MAX_MISSES`` 张都没有就整体放弃), 有则经 ``ResourceStore.acquire`` 下载快照的原始字节
   (``<时间戳>id_/<原址>``), 写盘、占位图判定、长边与大小校验都沿用 ``acquire``.
 * 限速: 查询与下载都走 ``crawlers.archive`` 的存档门 (同一出站通道串行、间隔不小于 ``ARCHIVE_MIN_INTERVAL``、429 按 ``Retry-After`` 退避、
-  二次 429 冷却); 门在冷却中、排队超限或存档不可达时, 放弃这次兜底 (已下到的保留). 整个兜底另有 ``ARCHIVE_STILL_BUDGET`` 秒的总时限.
+  二次 429 冷却); 门在冷却中、排队超限或存档不可达时, 放弃这次兜底 (已下到的保留). 整个兜底另有总时限 (``budget_for``: 每
+  ``ARCHIVE_STILL_BUDGET_STILLS`` 张候选 ``ARCHIVE_STILL_BUDGET`` 秒).
 * 按部放行: 门是串行的, 多部片同时兜底时请求交错进门, 每部都在排别人的队, 总时限按墙钟算会全部耗在排队上. 所以同一出站通道上同时只放
   ``_admission_capacity`` 部片发存档请求 (要发第一个请求时才排, 全部命中缓存 / 负缓存的不排), 一部做完或停下再放下一部; 等放行时让出工作位.
   总时限从放行起算, 且不含在存档门前排队、等出口恢复的时间 (记在本次兜底自己的 ``QueueClock`` 里, 累计排队另由 ``archive.QUEUE_TOTAL_LIMIT`` 封顶).
@@ -56,12 +57,14 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-ARCHIVE_STILL_MAX = 6
-"""每部片最多从存档取几张剧照 (每张要两次存档请求, 各间隔不小于 4 秒); 审计里 jp-1 起的前几张都有快照."""
+ARCHIVE_STILL_MAX = 60
+"""每部片最多从存档取几张剧照: 只是防异常长列表的安全上限, 远大于站点实际列出的张数 (开发库最多 40), 正常是列了几张就取几张."""
 ARCHIVE_STILL_MAX_MISSES = 2
 """连续这么多张都没有快照就整体放弃 (同一部片的 jp-N 要么都被存过、要么都没有)."""
 ARCHIVE_STILL_BUDGET = 300.0
-"""一部片的存档兜底总时限 (秒), 从放行起算, 不含等放行、在存档门前排队与等出口恢复的时间; 超时放弃, 已下到的保留."""
+"""每 ``ARCHIVE_STILL_BUDGET_STILLS`` 张候选给的存档兜底时限 (秒); 一部片的总时限见 ``budget_for``."""
+ARCHIVE_STILL_BUDGET_STILLS = 10
+"""时限按候选张数分档的档宽: 每张两次存档请求 (各间隔不小于 4 秒), 一档 10 张实测远用不满 300 秒."""
 
 _FAIL_FAST_429 = frozenset({429})
 
@@ -195,12 +198,19 @@ async def _admitted(client: WebClient, http: HttpClient) -> AsyncGenerator[None]
         gate.release()
 
 
+def budget_for(candidates: int) -> float:
+    """一部片的存档兜底总时限 (秒): 按候选张数每 ``ARCHIVE_STILL_BUDGET_STILLS`` 张一档、每档 ``ARCHIVE_STILL_BUDGET`` 秒, 至少一档.
+    从放行起算, 不含等放行、在存档门前排队与等出口恢复的时间; 超时放弃, 已下到的保留."""
+    return ARCHIVE_STILL_BUDGET * max(1, -(-candidates // ARCHIVE_STILL_BUDGET_STILLS))
+
+
 class _Budget:
     """一部片的总时限计时: 放行时开始; 截止时刻随本次兜底的排队时间钟顺延, 只算自己在做事的时间."""
 
-    def __init__(self) -> None:
+    def __init__(self, total: float) -> None:
         self.clock = QueueClock()
         self.admitted = asyncio.Event()
+        self.total = total
         self._started = 0.0
 
     def start(self) -> None:
@@ -210,9 +220,9 @@ class _Budget:
     def left(self, now: float | None = None) -> float:
         """还剩几秒 (放行前是整个预算)."""
         if not self.admitted.is_set():
-            return ARCHIVE_STILL_BUDGET
+            return self.total
         current = time.monotonic() if now is None else now
-        return self._started + ARCHIVE_STILL_BUDGET + self.clock.waited(current) - current
+        return self._started + self.total + self.clock.waited(current) - current
 
     async def watch(self, limit: asyncio.Timeout) -> None:
         """看门: 放行后自己在做事的时间用完就让 ``limit`` 立刻到期 (兜底在当前那一步收到 ``TimeoutError``)."""
@@ -228,7 +238,7 @@ STOP_RATE_LIMITED = "rate_limited"
 STOP_QUEUE = "queue_timeout"
 """停下的原因: 在存档门前排队超过上限."""
 STOP_BUDGET = "budget"
-"""停下的原因: ``ARCHIVE_STILL_BUDGET`` 用完."""
+"""停下的原因: 总时限 (``budget_for``) 用完."""
 STOP_FAILED = "failed"
 """停下的原因: 存档不可达或其它请求错误."""
 ARCHIVE_COOLDOWN_RETRIES = 6
@@ -278,7 +288,7 @@ async def acquire_archived_stills(
     if not originals:
         return []
     http = HttpClient(web=client)
-    budget = _Budget()
+    budget = _Budget(budget_for(len(originals)))
     paths: list[Path] = []
     misses = 0
     stopped_at: int | None = None

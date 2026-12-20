@@ -91,6 +91,36 @@ async def test_tiny_cover_not_adopted_and_chain_continues(resource_store: Resour
     assert "https://s/a.jpg" in resource_store.ledger.snapshot()["suspects"]
 
 
+@pytest.mark.parametrize(
+    ("thumbs", "kinds", "pin", "missing"),
+    [
+        (["https://s/a.jpg"], [DownloadableResource.thumb], False, True),  # 唯一的候选不采用
+        (["https://s/a.jpg", "https://s/b.jpg"], [DownloadableResource.thumb], False, False),
+        ([], [DownloadableResource.thumb], False, True),  # 没有候选
+        (["https://s/a.jpg"], [], False, False),  # 不下封面: 谈不上没下到
+        (["https://s/a.jpg"], [DownloadableResource.thumb], True, False),  # 封面锁着: 原样保留, 不找替代
+    ],
+)
+@pytest.mark.asyncio
+async def test_cover_missing_flag(
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    thumbs: list[str],
+    kinds: list[DownloadableResource],
+    pin: bool,
+    missing: bool,
+) -> None:
+    """(fork) 封面兜底回合的触发: 要下封面、没锁定, 却一张也没下到."""
+    cfg = HotSettings(scraping=ScrapingConfig(download_resources=kinds, crop_poster=False, verify_cover=False))
+    cfg.scraping.placeholder_min_bytes.cover = 2000
+    client = FakeClient({"https://s/a.jpg": (8, 8), "https://s/b.jpg": (400, 300)})
+    out = await materialize_images(
+        [], thumbs, [], resource_store, cast("WebClient", client), cfg, tmp_path,
+        content_type=ContentType.CENSORED, pin_thumb=pin,
+    )  # fmt: skip
+    assert out.cover_missing is missing
+
+
 def test_defaults_and_validation() -> None:
     s = ScrapingConfig()
     assert s.placeholder_min_bytes.model_dump() == {

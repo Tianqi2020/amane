@@ -6,14 +6,16 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlmodel import select
 
 from amane.aggregate.stale import IDENTITY_MARK
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
+from amane.db.models import Resource
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.models import CacheKind, ScrapePart
-from amane.handlers.scrape_parts import PartsScope, covers_missing, sites_without_snapshot
+from amane.handlers.scrape_parts import PartsScope, covers_missing, sites_without_snapshot, stills_round_sites
 from amane.media.pipeline import MaterializedImages
 from amane.observability.recorder import Recorder, _recorder_ctx
 from amane.parsing import ContentType
@@ -93,6 +95,8 @@ class _Env:
     def __init__(self, handler: ScrapeHandler, factory: _Factory, translator: _Translator, repo: Repository) -> None:
         self.handler, self.factory, self.translator, self.repo = handler, factory, translator, repo
         self.materialized = 0
+        self.gone: set[str] = set()
+        """下不到的封面地址 (已下架): 物化照样把它留在候选里, 但资源表没有行."""
 
     async def run(self, **payload: Any) -> Any:
         _new_task()
@@ -132,7 +136,14 @@ def _env(repo: Repository, store: ResourceStore, monkeypatch: pytest.MonkeyPatch
 
     async def fake_materialize(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **__: Any) -> Any:
         env.materialized += 1
-        return MaterializedImages(poster_urls=posters, thumb_urls=[f"local:{u}" for u in thumbs], trailer_urls=trailers)
+        local = [f"local:{u}" for u in thumbs]
+        async with repo._session() as session:  # 下到的图在资源表有行 (完整度据此判封面真下到了没有)
+            for url in local:
+                exists = (await session.exec(select(Resource).where(Resource.url == url))).first()
+                if url.removeprefix("local:") not in env.gone and exists is None:
+                    session.add(Resource(url=url, file_path=f"aa/{abs(hash(url)):x}.jpg"))
+            await session.commit()
+        return MaterializedImages(poster_urls=posters, thumb_urls=local, trailer_urls=trailers)
 
     monkeypatch.setattr("amane.handlers.scrape.materialize_images", fake_materialize)
     return env
@@ -216,6 +227,23 @@ async def test_images_part_without_cover_candidates_fetches_only_sites_without_s
 
     assert env.calls() == {"javdb": 0, "dmm": 1}
     assert (await _meta(repo)).thumb_urls == ["local:http://b/1.jpg"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_images_part_with_only_gone_cover_candidates_fetches_sites_without_snapshot(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """有封面候选但一个都没下到 (全部失效): 和没有候选一样, 请求图片字段链上还没有快照的站."""
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title", thumb="http://a/1.jpg"))
+    env.gone.add("http://a/1.jpg")
+    await env.run()
+    env.factory.sites["dmm"] = _Site("dmm title", thumb="http://b/1.jpg")
+    env.reset()
+
+    await env.run(parts={P.images})
+
+    assert env.calls() == {"javdb": 0, "dmm": 1}
+    assert (await _meta(repo)).thumb_urls == ["local:http://b/1.jpg", "local:http://a/1.jpg"]  # 字段链里 dmm 在前
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -316,6 +344,23 @@ def test_scope_table() -> None:
 )
 def test_covers_missing(raw: Any, missing: bool) -> None:
     assert covers_missing(raw) is missing
+
+
+@pytest.mark.parametrize(
+    ("named", "images_part", "expected"),
+    [
+        # 只重做图片: 点名的站加库里没有快照的站, 保持回合顺序
+        (set(), True, ["avbase", "javdb"]),
+        ({"wayback_dmm"}, True, ["wayback_dmm", "avbase", "javdb"]),
+        # 别的限定范围 (点名重刮 / 离线 / 沙盒): 只有点名的站
+        ({"wayback_dmm"}, False, ["wayback_dmm"]),
+        (set(), False, []),
+    ],
+)
+def test_stills_round_sites(named: set[str], images_part: bool, expected: list[str]) -> None:
+    raw = {"wayback_dmm": {"title": "t"}, "javtrailers:ja": {"title": "t"}}
+    sites = ["wayback_dmm", "javtrailers", "avbase", "javdb"]
+    assert stills_round_sites(sites, named, raw, images_part=images_part) == expected
 
 
 def test_sites_without_snapshot_counts_language_nodes() -> None:

@@ -18,7 +18,7 @@ from ..aggregate.stills_rescue import STILLS_GONE_TRIGGER, is_dmm_url, rescue_st
 from ..enums import MetadataField
 from ..media.pipeline import winner_site_first
 from ..media.placeholders import size_policy_from_config
-from ..media.stills_round import acquire_probe_first
+from ..media.stills_round import acquire_probe_first, drop_stamped
 from ..sources.resource_context import ResourceSites, resource_context
 
 if TYPE_CHECKING:
@@ -131,6 +131,7 @@ async def _run(
     )
     recheck = images_hot.scraping.resource_recheck_hours if revalidate_remote else None
     policy = size_policy_from_config(images_hot.scraping)
+    stamped: list[str] = []  # 带水印不采用的剧照 (javdb): 回合结束后从分组里去掉
 
     async def download(key: str, urls: list[str]) -> list[Path]:
         with resource_context(
@@ -140,7 +141,9 @@ async def _run(
             task_id=task_id,
             sites=ResourceSites.build({}, {}, {key: urls}),
         ):
-            return await acquire_probe_first(store, urls, client, recheck_hours=recheck, size_policy=policy)
+            return await acquire_probe_first(
+                store, urls, client, recheck_hours=recheck, size_policy=policy, stamped_out=stamped
+            )
 
     outcome = await rescue_stills(
         query,
@@ -156,6 +159,8 @@ async def _run(
     # 兜底补到的站排在分组最前: 显示与 NFO 取首组, 不能让失效的原分组继续排在前面 (与物化阶段的 winner_site_first 同一规则).
     if (reordered := winner_site_first(result.metadata.extrafanart_urls, outcome.winner)) is not None:
         result.metadata.extrafanart_urls = reordered
+    if (kept := drop_stamped(result.metadata.extrafanart_urls, stamped)) is not None:
+        result.metadata.extrafanart_urls = kept
     hashes: dict[str, str] = {}
     if outcome.observations or outcome.attempts:
         collector = ObservationCollector()

@@ -105,11 +105,37 @@ class TestRoundSources:
         sites, _ = sr.round_sources([JT], self.FIELDS, rescue_ids=RESCUE_IDS)
         assert sites == [JT]
 
-    def test_on_demand_and_main_sources_are_not_round_sources(self) -> None:
-        sites, _ = sr.round_sources([DB, AVBASE], self.FIELDS, rescue_ids=RESCUE_IDS | {DB}, on_demand={DB})
-        assert sites == [AVBASE]
-        sites, _ = sr.round_sources([DB, AVBASE], self.FIELDS, rescue_ids=RESCUE_IDS)
-        assert sites == [AVBASE]
+    @pytest.mark.parametrize(
+        ("fields", "on_demand", "rescue_ids", "expected"),
+        [
+            (
+                {DB: frozenset({MetadataField.EXTRAFANART})},
+                {DB},
+                RESCUE_IDS,
+                [AVBASE, DB],
+            ),  # 按需站能补剧照: 排在兜底站之后
+            ({DB: frozenset({MetadataField.TITLE})}, {DB}, RESCUE_IDS, [AVBASE]),  # 剧照被黑名单 / 锁定减掉: 不请求
+            (
+                {DB: frozenset({MetadataField.EXTRAFANART})},
+                set(),
+                RESCUE_IDS,
+                [AVBASE],
+            ),  # 主路由的站 (不按需) 不在本回合
+        ],
+        ids=["on-demand-with-stills", "on-demand-without-stills", "main-route-site"],
+    )
+    def test_on_demand_sources_come_after_rescue_sources(
+        self,
+        fields: dict[str, frozenset[MetadataField]],
+        on_demand: set[str],
+        rescue_ids: frozenset[str],
+        expected: list[str],
+    ) -> None:
+        sites, skipped = sr.round_sources(
+            [DB, AVBASE], {**self.FIELDS, **fields}, rescue_ids=rescue_ids, on_demand=on_demand
+        )
+        assert sites == expected
+        assert skipped == {}
 
     def test_blacklisted_or_locked_extrafanart(self) -> None:
         """字段黑名单里剧照列了 avbase: 不用; rescue_fields 里减掉了剧照 (黑名单 / 锁定) 的兜底站也不用."""

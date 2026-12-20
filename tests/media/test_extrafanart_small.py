@@ -61,7 +61,7 @@ def stills(n: int) -> list[str]:
 
 
 class TestSmallStills:
-    URL = "https://c0.jdbstatic.com/samples/ab/abcd_l_0.jpg"
+    URL = "https://img.example.test/samples/ab/abcd_l_0.jpg"  # 不用 javdb 图床: 它的图另过水印检查
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
