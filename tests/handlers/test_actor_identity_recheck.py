@@ -13,6 +13,7 @@ from sqlmodel import col, select
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import (
+    Actor,
     ActorFieldReviewKind,
     FacetDedupReview,
     FacetDedupSource,
@@ -165,6 +166,59 @@ async def test_page_name_that_is_another_actor_goes_to_merge_review(repo: Reposi
     [row] = [r for r in rows if r.source is FacetDedupSource.CAST_NAME]
     assert row.kind is FacetKind.ACTOR and set(row.names) == {"元木小夜", "有本紗世"}
     assert row.suggested_canonical == "有本紗世" and row.status.value == "pending"  # 现艺名, 不自动合并
+
+
+@pytest.mark.parametrize(
+    ("page", "others", "proposed"),
+    [
+        pytest.param(
+            ActorMetadata(name="乙葉ののか", aliases=["えりか"], film_numbers=["ZZZ-001"]),
+            {"えりか": ("X-1", []), "上坂めい": ("X-2", ["えりか"]), "葉山めい": ("X-3", ["えりか"])},
+            set[str](),
+            id="只靠只写名的共用别名连到别人: 不提",
+        ),
+        pytest.param(
+            ActorMetadata(name="有本紗世", current_name="有本紗世", film_numbers=["ZZZ-001"]),
+            {"有本紗世": (None, [])},
+            set[str](),
+            id="对方在库里一部作品都没有: 不提",
+        ),
+        pytest.param(
+            ActorMetadata(name="有本紗世", current_name="有本紗世", film_numbers=["ZZZ-001"]),
+            {"有本紗世": ("X-4", [])},
+            {"有本紗世"},
+            id="全名互列且对方有作品: 照常提",
+        ),
+    ],
+)
+async def test_cast_name_merge_needs_a_sound_link_and_films(
+    repo: Repository, page: ActorMetadata, others: dict[str, tuple[str | None, list[str]]], proposed: set[str]
+) -> None:
+    """(fork) javstash 别名里的「えりか」挂在十几位演员身上: 和 sougouwiki 艺名合并同一口径, 只靠共用别名 / 短假名连上的不提待审,
+    对方没有作品的也不提."""
+    cast_name = page.aliases[0] if page.aliases else page.name
+    assert cast_name is not None
+    cast = {"javbus": {"actors": [{"name": cast_name, "gender": "female"}]}}
+    actor_id = await _actor(repo, "元木小夜", "HUNT-783", gender=ActorGender.FEMALE, raw=cast)
+    for name, (number, aliases) in others.items():
+        if number is not None:
+            await _actor(repo, name, number, gender=ActorGender.FEMALE)
+        else:
+            async with repo._write_session() as session:
+                session.add(Actor(name=name, gender=ActorGender.FEMALE))
+                await session.commit()
+        [other] = await repo.get_actors_by_names([name])
+        assert other.id is not None
+        for alias in aliases:
+            await repo.add_actor_alias(other.id, alias)
+    factory = _Factory({"minnano": _Crawler(page)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    [record] = await repo.list_actor_identity_records(actor_id)
+    assert record.detail.get("cast_matched_numbers") == ["hunt783"]  # 靠影片侧证据采信, 才会走到提待审
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview))).all()
+    got = {n for r in rows if r.source is FacetDedupSource.CAST_NAME for n in r.names} - {"元木小夜"}
+    assert got == proposed
 
 
 async def test_no_cast_evidence_still_holds_a_page_with_a_different_name(repo: Repository) -> None:

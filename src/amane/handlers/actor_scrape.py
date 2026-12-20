@@ -1192,7 +1192,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     ) -> None:
         """影片侧证据 (库里影片的网上出演名单写着页面上的名字) 采信了某个站, 而页面上的名字又是库里**另一位**演员的展示名或别名:
         两条实体很可能是同一个人 (改名前后). 只记一条待审 (``FacetDedupSource.CAST_NAME``), 不自动合并; 合并时按 12-16 的决定
-        用现艺名、旧署名存为别名 (``suggested_canonical``: 页面主名 / 现名就是哪一方的名字就用哪一方). 用户判过不是同一个的组不再提."""
+        用现艺名、旧署名存为别名 (``suggested_canonical``: 页面主名 / 现名就是哪一方的名字就用哪一方). 用户判过不是同一个的组不再提.
+        (fork) 与 sougouwiki 艺名合并同一口径: 只靠多人共用的别名或只有名没有姓的短假名连到对方 (``StageNameUpdater.link_weakness``)、
+        或对方在库里一部作品都没有时不提."""
         present = [meta for meta in results.values() if meta is not None]
         for site, assessment in resolution.assessments.items():
             meta = results.get(site)
@@ -1205,6 +1207,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for other_id in sorted(await self._stage_names.entity_ids_named(page_entity_names(meta, present))):
                 other = await self._repo.get_actor(other_id)
                 if other is None or other.id == actor.id:
+                    continue
+                if await self._stage_names.link_weakness(other, meta, 0, actor.name) is not None:  # (fork)
+                    continue
+                if await self._stage_names.has_no_films([other.name]):  # (fork) 合并不影响片库, 不值得请人看
                     continue
                 canonical = other.name if identity_key(other.name) in current_keys else actor.name
                 draft = FacetGroupDraft(

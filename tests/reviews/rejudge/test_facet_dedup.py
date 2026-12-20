@@ -516,3 +516,49 @@ async def test_cast_list_apart_overridden_by_two_sites_auto_merges(repo: Reposit
     await _give_snapshot(repo, a, "javdb", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
     p = await preview(repo, RejudgeKind.FACET_DEDUP, hot)
     assert outcome_of(p, row) is RejudgeOutcome.AUTO and "别名推翻" in p.samples["auto"][0].reason
+
+
+@pytest.mark.parametrize(
+    ("change", "outcome"),
+    [
+        pytest.param("none", RejudgeOutcome.KEEP, id="页面名字仍是对方展示名: 保持待审"),
+        pytest.param("shared", RejudgeOutcome.WITHDRAW, id="页面名字后来成了多人共用的别名: 撤回"),
+        pytest.param("no_films", RejudgeOutcome.WITHDRAW, id="对方没有作品了: 撤回"),
+        pytest.param("gone", RejudgeOutcome.WITHDRAW, id="对方名字已不存在: 撤回"),
+    ],
+)
+async def test_cast_name_pending_is_rejudged_with_the_stage_name_rules(
+    repo: Repository, change: str, outcome: RejudgeOutcome
+) -> None:
+    """(fork) 影片侧证据提出的 ``cast_name`` 待审: 与生成时同一口径重判, 只撤回不合并."""
+    cast = {"javbus": {"actors": [{"name": "有本紗世", "gender": "female"}]}}
+    await repo.upsert_metadata("HUNT-783", actors=["元木小夜"], release="2020-03-01", raw=cast)
+    await repo.upsert_metadata("OTHER-1", actors=["有本紗世"], release="2020-03-01")
+    a = await _female(repo, "元木小夜")
+    b = await _female(repo, "有本紗世")
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.MINNANO], image_sites=[], download_images=False, auto_push=False
+        )
+    )
+    page = ActorMetadata(name="有本紗世", current_name="有本紗世", film_numbers=["ZZZ-001"])
+    handler = ActorScrapeHandler(repo, _Factory({"minnano": _Crawler(page)}), AsyncMock(), hot, web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=a, use_cache=set()))).success
+    [row] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.CAST_NAME]
+    assert row.id is not None
+    if change == "shared":
+        for name, number in (("丙野花子", "C-1"), ("丁野花子", "D-1")):
+            await repo.upsert_metadata(number, actors=[name])
+            await repo.add_actor_alias(await _female(repo, name), "有本紗世")
+    elif change == "no_films":
+        await repo.upsert_metadata("OTHER-1", actors=["別人"])
+    elif change == "gone":
+        async with repo._write_session() as session:
+            other = await session.get(Actor, b)
+            assert other is not None
+            other.name = "有本紗世改"
+            session.add(other)
+            await session.commit()
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, hot)
+    assert outcome_of(p, row.id) is outcome
+    await assert_no_forbidden_tasks(repo)

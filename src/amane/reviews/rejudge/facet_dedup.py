@@ -11,6 +11,9 @@
 - ``unmask`` (非演员, 打码 / 通配写法并入完整写法): 按 ``mask_candidates`` + ``mask_auto_verdict`` 现行规则对组内名字重算; 现行规则下能自动合并的 (和谐打码只对上一个完整写法、占位符 / 数字有同 DMM 系列编号或共同片商, 且无编号 / 片商冲突) -> 自动合并 (可撤销);
   通配对上多个不同完整写法且词表定不了 (多种意思) -> 旧的整组待审撤回, 改成逐个完整写法各提一条、不给建议名 (重跑分类查重生成).
 - ``site_id`` (资料站 id 核对): 用 ``judge_actor_duplicates`` 对全库重判 (不核交叉署名, 所以不会自动合并); 这两个演员已不在任何候选组里 -> 撤回.
+- (fork) ``cast_name`` (演员刮削: 靠影片侧证据采信的页面名字是另一位演员的名字): 只撤回不合并. 名字已不存在 / 用户判过 / 一方没有作品 -> 撤回;
+  任一方靠影片侧证据采信的站点快照仍命中对方时, 连接按 ``StageNameUpdater.link_weakness`` 判: 有一条可靠就保持待审, 命中的全是多人共用别名 /
+  短假名 -> 撤回; 找不到命中对方的快照时不离线判, 保持.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from ...aggregate.actor_dup import (
     Verdict,
     judge_actor_duplicates,
 )
+from ...aggregate.actor_identity import SiteStatus, page_entity_names  # (fork)
 from ...aggregate.actor_second_evidence import UNTRUSTED_STATUSES
 from ...aggregate.unmask import MASK_CHARS, UnmaskOptions
 from ...crawlers.actor import ActorMetadata
@@ -73,6 +77,18 @@ def _meta_of(actor: Actor) -> ActorMetadata | None:
         return None
 
 
+def _metas_of(actor: Actor) -> dict[str, ActorMetadata]:
+    """(fork) 演员 ``raw`` 里能解析成档案的各站快照."""
+    out: dict[str, ActorMetadata] = {}
+    for site, payload in (actor.raw or {}).items():
+        if isinstance(payload, dict):
+            try:
+                out[site] = ActorMetadata.model_validate(payload)
+            except ValidationError:
+                continue
+    return out
+
+
 @dataclass
 class _DupIndex:
     by_id: dict[int, ActorDupInput]
@@ -103,6 +119,8 @@ class FacetDedupRejudger(RowRejudger):
                 if dup_index is None:
                     dup_index = await self._dup_index(updater)
                 outcome, reason, detail = await self._judge_site_id(row, dup_index, declined)
+            elif row.source is FacetDedupSource.CAST_NAME and row.kind is FacetKind.ACTOR:  # (fork)
+                outcome, reason, detail = await self._judge_cast_name(row, updater, declined)
             elif row.source is FacetDedupSource.UNMASK and row.kind is not FacetKind.ACTOR:
                 if series_ctx is None:
                     series_ctx = await self._series_context()
@@ -204,6 +222,52 @@ class FacetDedupRejudger(RowRejudger):
                 {},
             )
         return RejudgeOutcome.WITHDRAW, "现行规则下这组打码 / 通配写法已对不上这些完整写法", {}
+
+    async def _judge_cast_name(
+        self, row: FacetDedupReview, updater: StageNameUpdater, declined: Sequence[frozenset[str]]
+    ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
+        """(fork) ``cast_name`` 待审: 与生成时同一口径 (``ActorScrapeHandler._propose_cast_name_merges``), 只撤回不合并."""
+        names = list(dict.fromkeys(row.names))
+        if len(names) != 2:
+            return RejudgeOutcome.KEEP, "名字组不是两个名字, 离线不重判", {}
+        actors = {a.name: a for a in await self._repo.get_actors_by_names(names)}
+        missing = [n for n in names if n not in actors]
+        if missing:
+            return RejudgeOutcome.WITHDRAW, f"名字已不存在: {'、'.join(missing)} (被合并 / 改名)", {}
+        if updater.is_declined(names, declined):
+            return RejudgeOutcome.WITHDRAW, "用户已判过这两个名字不是同一个 (或合并后撤销过)", {}
+        if empty := await updater.has_no_films(names):
+            return (
+                RejudgeOutcome.WITHDRAW,
+                f"{'、'.join(empty)} 在库里没有作品, 合并对片库没有影响, 不值得请人看",
+                {},
+            )
+        first, second = actors[names[0]], actors[names[1]]
+        weak: list[str] = []
+        for owner, other in ((first, second), (second, first)):
+            assert owner.id is not None
+            metas = _metas_of(owner)
+            for record in await self._repo.list_actor_identity_records(owner.id):
+                meta = metas.get(record.site)
+                if (
+                    meta is None
+                    or record.status != SiteStatus.ACCEPTED
+                    or not record.detail.get("cast_matched_numbers")
+                ):
+                    continue
+                if other.id not in await updater.entity_ids_named(page_entity_names(meta, metas.values())):
+                    continue
+                why = await updater.link_weakness(other, meta, 0, owner.name)
+                if why is None:
+                    return (
+                        RejudgeOutcome.KEEP,
+                        f"{owner.name} 的 {record.site} 页面名字仍可靠地连到 {other.name}, 仍交人工",
+                        {},
+                    )
+                weak.append(why)
+        if weak:
+            return RejudgeOutcome.WITHDRAW, weak[0], {}
+        return RejudgeOutcome.KEEP, "找不到命中对方的已采信页面快照, 离线不重判", {}
 
     async def _judge_sougouwiki(
         self, row: FacetDedupReview, updater: StageNameUpdater, declined: Sequence[frozenset[str]]
