@@ -1065,6 +1065,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if isinstance(translator, OverviewTranslator):
                 notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
 
+        # (fork) 网上来源一个都没给值的字段保持库里现值 (旧 NFO 不供值, 也不因此清空库里已有的值); 放在翻译之后, 库里的译文不再进翻译.
+        # 字段链是 defaultdict (没单独配置的字段用路由), 先按字段取出来.
+        unsupplied_kept = _unsupplied_kept_fields(
+            result,
+            prior,
+            {field: field_priority[field] for field in UNSUPPLIED_KEEP_FIELDS},
+            skip=locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope, *scope.keep_fields)},
+        )
+
         # 离线采用 (不允许调模型): 要调模型才算得出来的字段 (译文缓存 / 留存答复里没有) 保留库里现值 —— 不清空、也不写没译的原文, 其余字段照常写入.
         # 判断放在任何写库之前 (解锁、翻译健康记录、标签收敛登记都在它之后或被跳过).
         model_kept: frozenset[MetadataField] = frozenset()
@@ -1333,7 +1342,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     *scope.keep_fields,
                     *adopt_kept,
                     *_legacy_nfo_fields(result.field_sources),
-                ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持; 取自旧 NFO 的字段保持现值
+                    *unsupplied_kept,
+                ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持; 取自旧 NFO 的字段、网上没给值的字段保持现值
                 keep_links=scope.keep_links or model_kept_links,
             )
 
@@ -1345,7 +1355,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             bound,
             payload,
             translation_events,
-            kept=adopt_kept,
+            kept=adopt_kept | set(unsupplied_kept),
             kept_links=model_kept_links,
             no_translator=translator is None,
         )
@@ -3633,6 +3643,69 @@ def _legacy_nfo_fields(field_sources: Mapping[Any, str]) -> list[MetadataField]:
         if field in KEEPABLE_FIELDS:
             out.append(field)
     return out
+
+
+UNSUPPLIED_KEEP_FIELDS: tuple[MetadataField, ...] = (
+    MetadataField.TITLE,
+    MetadataField.PLOT,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.RELEASE,
+    MetadataField.RUNTIME,
+    MetadataField.DIRECTORS,
+    MetadataField.TAGS,
+)
+"""(fork) 网上来源一个都没给值时保持库里现值的字段 (``_unsupplied_kept_fields``). 演员 (网上没有名单时标「演员不详」, 用户 12-17 定) 与
+系列 (网上没有就留空, 用户 12-16 定) 有自己的口径, 不在其内."""
+
+
+def _unsupplied_kept_fields(
+    result: AggregateResult,
+    prior: Metadata | None,
+    chains: Mapping[MetadataField, Sequence[str]],
+    skip: Collection[str] = (),
+) -> list[MetadataField]:
+    """(fork) 已有条目里网上来源一个都没给值的字段: 保持库里现值 (不覆盖、不清空、不改记来源), 就地把库里的值与来源填回 ``result``, 返回这些字段
+    (写库时列入 ``keep_fields``). 旧 NFO 不是可信来源 (用户 2026-12-19 定): 不拿它供值, 也不因为它不算数就把库里已有的值清掉; 只有网上来源给了值
+    才替换. 「给了值」看这次聚合用的网上快照里该字段链 (``chains``) 上的站 (不含旧 NFO 与这次被排除 / 搁置的站): 有站给了值却被规则挡下
+    (属性类标签、厂牌抄片商之类) 算给了值, 照规则的结果写; 链外的兜底站 / 存档站只补它被允许补的字段 (例如只补片长), 它快照里别的字段不算.
+    库里值的来源站这次被排除 / 搁置 (另一部片) 时不保持. ``skip`` 是锁着 / 范围外的字段 (锁名), 它们本来就不动."""
+    if prior is None or prior.id is None:
+        return []
+    barred = {str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)}
+    online = [
+        (key.split(":", 1)[0], snapshot)
+        for key, snapshot in result.raw.items()
+        if key.split(":", 1)[0] != NFO_SOURCE
+        and key.split(":", 1)[0] not in barred
+        and key not in barred
+        and site_state(snapshot) not in BARRED_STATES
+    ]
+    stored_sources = prior.field_sources or {}
+    kept: list[MetadataField] = []
+    for field in UNSUPPLIED_KEEP_FIELDS:
+        name = str(field)
+        if name in skip or getattr(result.metadata, name, None) not in (None, "", []):
+            continue
+        stored = getattr(prior, name, None)
+        if stored in (None, "", []):
+            continue
+        chain = set(chains.get(field, ()))
+        if any(site in chain and snapshot.get(name) not in (None, "", []) for site, snapshot in online):
+            continue
+        source = stored_sources.get(name)
+        if source:
+            site = source.split(",")[0].split(":", 1)[0]
+            snapshot = (prior.raw or {}).get(source) or (prior.raw or {}).get(site)
+            if site in barred or source in barred or site_state(snapshot) in BARRED_STATES:
+                continue  # 库里的值取自这次判为另一部片的站: 不保持
+            result.field_sources[name] = source
+        setattr(result.metadata, name, list(stored) if isinstance(stored, list) else stored)
+        if field is MetadataField.RELEASE:  # 实体日 / 配信日跟着发售日一起保持 (它们没有单独的锁, 写库照写这里的值)
+            result.metadata.release_physical = result.metadata.release_physical or prior.release_physical
+            result.metadata.release_digital = result.metadata.release_digital or prior.release_digital
+        kept.append(field)
+    return kept
 
 
 def _nfo_summary(snapshot_import: SnapshotImport | None) -> dict[str, Any] | None:
