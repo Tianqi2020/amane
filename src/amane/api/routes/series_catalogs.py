@@ -11,7 +11,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from ...crawlers.work_formats import WorkFormat
+from ...crawlers.series_facets import WorkFormat, WorkSource
 from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
 from ...db.repos import LibraryCover, SeriesCatalogDetail, SeriesCatalogSummary
 from ...db.repos.series_catalog_query import (
@@ -23,7 +23,7 @@ from ...db.repos.series_catalog_query import (
     sort_summaries,
 )
 from ...db.repos.series_catalog_query import matches as matches_summary
-from ...db.repos.series_catalogs import CatalogFormats, is_kind_unsure
+from ...db.repos.series_catalogs import CatalogView, is_kind_unsure
 from ...handlers import SeriesRefreshPayload
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -39,12 +39,14 @@ from ..models.series_catalogs import (
     SeriesCatalogItem,
     SeriesCatalogListResponse,
     SeriesCatalogSeries,
+    SeriesCatalogSources,
     SeriesFormatsRequest,
     SeriesGapsResponse,
     SeriesImageStatus,
     SeriesSeenRequest,
     SeriesSeenResponse,
     SeriesSeriesSubscriptionRequest,
+    SeriesSourcesRequest,
     SeriesSubscriptionRequest,
     SeriesSubscriptionResponse,
     SeriesWorkEdition,
@@ -104,11 +106,17 @@ def _counts(
     )
 
 
-def _formats(formats: CatalogFormats) -> SeriesCatalogFormats:
+def _formats(view: CatalogView) -> SeriesCatalogFormats:
+    facet = view.formats
     return SeriesCatalogFormats(
-        counts=formats.counts,
-        shown=[kind for kind in WorkFormat if kind in formats.shown],
-        chosen=formats.chosen,
+        counts=facet.counts, shown=[kind for kind in WorkFormat if kind in facet.shown], chosen=facet.chosen
+    )
+
+
+def _sources(view: CatalogView) -> SeriesCatalogSources:
+    facet = view.sources
+    return SeriesCatalogSources(
+        counts=facet.counts, shown=[kind for kind in WorkSource if kind in facet.shown], chosen=facet.chosen
     )
 
 
@@ -128,7 +136,9 @@ def _summary_item(summary: SeriesCatalogSummary, cover: SeriesCatalogCover | Non
         subscribed=catalog.subscribed_at is not None,
         subscribed_at=catalog.subscribed_at,
         cover=cover,
-        formats=_formats(summary.formats),
+        formats=_formats(summary.view),
+        sources=_sources(summary.view),
+        mgstage_series=catalog.mgstage_series,
     )
 
 
@@ -172,8 +182,8 @@ def _detail_response(
 ) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
-    # (fork) 计数只算显示的画面形态; works 仍全给, 页面按 formats.shown 过滤
-    counted = [row for row in detail.works if row.format in detail.formats.shown]
+    # (fork) 计数只算显示的画面形态与来源网站; works 仍全给, 页面按 formats.shown / sources.shown 过滤
+    counted = [row for row in detail.works if detail.view.visible(row.work.title, row.work.listed_on)]
     regular = [row for row in counted if not row.limited]
     counts: Counter[SeriesWorkStatus] = Counter(
         row.status for row in regular if row.status is not SeriesWorkStatus.MISSING or row.work.in_source
@@ -199,7 +209,9 @@ def _detail_response(
         error=catalog.refresh_error,
         subscribed=catalog.subscribed_at is not None,
         subscribed_at=catalog.subscribed_at,
-        formats=_formats(detail.formats),
+        formats=_formats(detail.view),
+        sources=_sources(detail.view),
+        mgstage_series=catalog.mgstage_series,
         works=[
             SeriesWorkItem(
                 id=row.work.id or 0,
@@ -229,6 +241,7 @@ def _detail_response(
                     for other, edition in row.other_editions
                 ],
                 format=row.format,
+                sources=[source for source in WorkSource if source in row.sources],
             )
             for row in detail.works
             if include_hidden or not row.limited
@@ -359,6 +372,13 @@ async def set_series_work_kind(work_id: int, req: SeriesWorkKindRequest, repo: R
 async def set_series_catalog_formats(catalog_id: int, req: SeriesFormatsRequest, repo: RepoDep) -> None:
     """(fork) 记住这个清单显示哪些画面形态 (2D / VR); ``formats`` 为 null 撤销, 回到每次打开时显示部数多的一种."""
     if not await repo.set_series_catalog_formats(catalog_id, req.formats):
+        raise HTTPException(status_code=404, detail="清单不存在")
+
+
+@router.put("/{catalog_id}/sources")
+async def set_series_catalog_sources(catalog_id: int, req: SeriesSourcesRequest, repo: RepoDep) -> None:
+    """(fork) 记住这个清单显示哪些来源网站 (DMM / MGSTAGE); ``sources`` 为 null 撤销, 回到每次打开时显示部数多的一个."""
+    if not await repo.set_series_catalog_sources(catalog_id, req.sources):
         raise HTTPException(status_code=404, detail="清单不存在")
 
 

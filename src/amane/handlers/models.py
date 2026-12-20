@@ -1783,6 +1783,10 @@ class SeriesRefreshResult(BaseModel):
     """刷新失败的清单数; 原因记在清单上."""
     new_works: int
     """本次新出现在清单里的作品数 (含首次刷新带入的)."""
+    mgstage_merged: int = 0
+    """(fork) 并入了 MGStage 系列一览的清单数."""
+    mgstage_failed: int = 0
+    """(fork) 请求 MGStage 失败的清单数 (不影响 DMM 部分)."""
     images_cached: int = 0
     """本次下到封面 (连同剧照) 并缓存到本地的作品数."""
     images_not_found: int = 0
