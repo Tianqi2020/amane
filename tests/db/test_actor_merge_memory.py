@@ -120,6 +120,147 @@ async def test_bracket_spelling_settles_a_shared_alias_nobody_holds_together(rep
     assert await _film(repo, "SHKD-310") == (["未来"], ["未来"])
 
 
+async def _aliases(repo: Repository, name: str) -> set[str]:
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(col(Actor.name) == name))).one()
+        return set((await session.exec(select(col(ActorAlias.name)).where(col(ActorAlias.actor_id) == actor.id))).all())
+
+
+@pytest.mark.parametrize(
+    ("sharers", "own_alias", "credit", "expected"),
+    [
+        pytest.param(2, True, "くるみ（未来）", "未来", id="泛称实体自己也挂着括号写法: 仍归展示名是它的那一位"),
+        pytest.param(2, False, "くるみ（未来）", "未来", id="泛称实体没有括号写法"),
+        pytest.param(1, True, "くるみ（未来）", "くるみ", id="只有一位别人共用: 不算泛称, 实体自己有括号写法就归它"),
+        pytest.param(2, True, "くるみ（ゆう）", "くるみ", id="括号写法不是谁的展示名: 不动"),
+        pytest.param(2, True, "くるみ", "くるみ", id="没有括号: 不动"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_generic_name_follows_the_actor_named_in_brackets(
+    repo: Repository, sharers: int, own_alias: bool, credit: str, expected: str
+) -> None:
+    """以前的署名「くるみ（未来）」把 未来 并成了泛称实体「くるみ」的别名, 实体自己就像同时有两个写法; 泛称 (至少两位别的演员当别名用)
+    说明不了是谁, 括号写法恰是另一位演员的展示名时归她, 括号外的名字一并进她的别名."""
+    await _actor(repo, "くるみ", aliases=["未来", "ゆう"] if own_alias else ["ゆう"])
+    await _actor(repo, "未来")
+    for index in range(sharers):
+        await _actor(repo, f"くるみ{index}号", aliases=["くるみ"])
+    await repo.upsert_metadata("SHKD-310", actors=[credit])
+    assert await _film(repo, "SHKD-310") == ([expected], [expected])
+    if expected == "未来":
+        assert "くるみ" in await _aliases(repo, "未来")
+
+
+@pytest.mark.parametrize(
+    ("generic_entity", "sharers", "others", "expected"),
+    [
+        pytest.param(True, 2, {"javbus": {"actors": ["紗々原ゆり"]}}, "紗々原ゆり", id="别的站写了全名: 归她"),
+        pytest.param(
+            False, 2, {"javbus": {"actors": ["紗々原ゆり"]}}, "紗々原ゆり", id="库里没有泛称实体: 也归她, 不新建"
+        ),
+        pytest.param(True, 2, {"javbus": {"actors": ["SARAYURI"]}}, "紗々原ゆり", id="别的站写的是她的别名"),
+        pytest.param(True, 2, {"local_nfo": {"actors": ["紗々原ゆり"]}}, "ゆり", id="只有旧 NFO 写了全名: 不算"),
+        pytest.param(
+            True, 2, {"javbus": {"actors": ["紗々原ゆり"], "_stale": {"reason": "x"}}}, "ゆり", id="过期快照不算"
+        ),
+        pytest.param(
+            True,
+            0,
+            {"javbus": {"actors": ["紗々原ゆり"]}},
+            "紗々原ゆり",
+            id="写法是一条的展示名、另一位当别名: 别的站写了另一位, 归她",
+        ),
+        pytest.param(
+            False, 0, {"javbus": {"actors": ["誰か"]}}, "紗々原ゆり", id="只有她一位当别名: 别名唯一命中, 照旧归她"
+        ),
+        pytest.param(
+            True,
+            2,
+            {"javbus": {"actors": ["紗々原ゆり", "桜木ゆり0号"]}},
+            "ゆり",
+            id="别的站名单里两位都把它当别名: 不猜",
+        ),
+        pytest.param(True, 2, {"javbus": {"actors": ["誰か"]}}, "ゆり", id="别的站的名字谁都不把它当别名: 不动"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_generic_credit_follows_the_full_name_from_other_sites(
+    repo: Repository, generic_entity: bool, sharers: int, others: dict[str, dict[str, object]], expected: str
+) -> None:
+    """SGA 一类: 官方站只写名「ゆり」, 别的站同一部片写全名「紗々原ゆり」(她的别名里有 ゆり); ゆり 是几位演员共用的写法, 按全名认人."""
+    if generic_entity:
+        await _actor(repo, "ゆり")
+    await _actor(repo, "紗々原ゆり", aliases=["ゆり", "SARAYURI"])
+    for index in range(sharers):
+        await _actor(repo, f"桜木ゆり{index}号", aliases=["ゆり"])
+    await repo.upsert_metadata("SGA-073", actors=["ゆり"], raw={"prestige": {"actors": ["ゆり"]}, **others})
+    assert await _film(repo, "SGA-073") == ([expected], [expected])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_shared_credit_ignores_a_witness_already_credited_in_the_film(repo: Repository) -> None:
+    """名单里另有她的署名 (展示名): 别的站写的她的别名不能再把共用的写法也拉到她身上, 两个人照旧是两个人."""
+    await _actor(repo, "ゆり")
+    await _actor(repo, "紗々原ゆり", aliases=["ゆり", "SARAYURI"])
+    cast = ["ゆり", "紗々原ゆり"]
+    await repo.upsert_metadata(
+        "SGA-074", actors=cast, raw={"prestige": {"actors": cast}, "javbus": {"actors": ["SARAYURI"]}}
+    )
+    assert await _film(repo, "SGA-074") == (cast, cast)
+
+
+@pytest.mark.parametrize(
+    ("credit", "expected", "note_alias"),
+    [
+        pytest.param("るり（仮）", "紺野るり", False, id="括号里是「仮」: 不当写法, 照样按别的站的全名认人"),
+        pytest.param("るり（20歳）", "紺野るり", False, id="括号里是年龄: 同上"),
+        pytest.param("るり（瑠璃）", "るり", True, id="括号里是另一个写法: 照旧按括号写法定人 (谁都没有就新建)"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bracket_note_is_not_a_spelling(repo: Repository, credit: str, expected: str, note_alias: bool) -> None:
+    """MGOLD-020 的形状: 官网写「るり（仮）」, るり 是几位演员共用的写法, DMM 同一部片写全名 紺野るり."""
+    await _actor(repo, "るり")
+    await _actor(repo, "紺野るり", aliases=["るり"])
+    for index in range(2):
+        await _actor(repo, f"桜木るり{index}号", aliases=["るり"])
+    await repo.upsert_metadata(
+        "MGOLD-020", actors=[credit], raw={"faleno": {"actors": [credit]}, "dmm": {"actors": ["紺野るり"]}}
+    )
+    assert await _film(repo, "MGOLD-020") == ([expected], [expected])
+    bracket = credit.split("（")[1].rstrip("）")
+    assert (bracket in await _aliases(repo, expected)) is note_alias
+
+
+@pytest.mark.parametrize(
+    ("existing", "credit", "expected"),
+    [
+        pytest.param("ASUKA", "ＡＳＵＫＡ", "ASUKA", id="全角写法归到半角的那一位"),
+        pytest.param("ＡＳＵＫＡ", "ASUKA", "ＡＳＵＫＡ", id="反过来也一样"),
+        pytest.param("AIKA", "Aika", "Aika", id="大小写不同: 不认, 新建"),
+        pytest.param("ＡＩＫＡ", "Aika", "Aika", id="全角加大小写不同: 不认, 新建"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_latin_name_matches_across_widths_only(
+    repo: Repository, existing: str, credit: str, expected: str
+) -> None:
+    await _actor(repo, existing)
+    await repo.upsert_metadata("ABC-001", actors=[credit])
+    assert await _film(repo, "ABC-001") == ([expected], [expected])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_latin_width_twins_that_are_ambiguous_are_not_guessed(repo: Repository) -> None:
+    """两位演员都只差全角半角 (一位展示名、一位别名): 不猜, 新建; 小写的不算 (大小写照算)."""
+    await _actor(repo, "ASUKA")
+    await _actor(repo, "飛鳥", aliases=["ASUKA"])
+    await _actor(repo, "明日香", aliases=["ａｓｕｋａ"])
+    await repo.upsert_metadata("ABC-001", actors=["ＡＳＵＫＡ"])
+    assert await _film(repo, "ABC-001") == (["ＡＳＵＫＡ"], ["ＡＳＵＫＡ"])
+
+
 async def _merge(repo: Repository, names: list[str], canonical: str) -> int:
     draft = FacetGroupDraft(
         kind=FacetKind.ACTOR, names=names, suggested_canonical=canonical, reason="r", source=FacetDedupSource.SITE_ID
