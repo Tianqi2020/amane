@@ -34,6 +34,8 @@ function work(number: string, extra: Partial<SeriesWorkItem> = {}): SeriesWorkIt
     edition_of: null,
     edition_form: null,
     other_editions: [],
+    format: "2d",
+    sources: ["dmm"],
     ...extra,
   };
 }
@@ -136,6 +138,18 @@ describe("作品卡: 其它版本", () => {
 });
 
 const shown = () => screen.getByRole("img").getAttribute("alt");
+
+describe("作品卡: 来源网站徽标", () => {
+  it.each([
+    { sources: ["dmm"] as const, badge: false },
+    { sources: ["dmm", "mgstage"] as const, badge: false },
+    { sources: ["mgstage"] as const, badge: true },
+  ])("一览来源 $sources → MGSTAGE 徽标 $badge", async ({ sources, badge }) => {
+    const target = work("TEST-002", { sources: [...sources] });
+    await renderCard(target, [target]);
+    expect(screen.queryByText("source.mgstage") !== null).toBe(badge);
+  });
+});
 
 describe("看图: FanartLightbox", () => {
   const images = ["/a.jpg", "/b.jpg", "/c.jpg"];

@@ -16,7 +16,7 @@ from .actor import ActorFetcher, GFriendsActorCrawler, actor_registry
 from .base import Crawler
 from .registry import registry
 from .series import SeriesCatalogSource
-from .sites import DmmCrawler, LocalNfoCrawler, MinnanoFilmCrawler, R18DevCrawler, WaybackDmmCrawler
+from .sites import DmmCrawler, LocalNfoCrawler, MGStageCrawler, MinnanoFilmCrawler, R18DevCrawler, WaybackDmmCrawler
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -185,7 +185,8 @@ class CrawlerFactory:
         dmm = await self.get(SiteName.DMM)
         if not isinstance(dmm, DmmCrawler):
             raise RuntimeError("DMM 爬虫不可用")
-        return SeriesCatalogSource(dmm, self._r18_db)
+        mgstage = await self.get(SiteName.MGSTAGE)  # (fork) 系列一览也并入 MGStage 的
+        return SeriesCatalogSource(dmm, self._r18_db, mgstage if isinstance(mgstage, MGStageCrawler) else None)
 
     async def get_crawlers(self, names: Iterable[str]) -> dict[str, CrawlerLike]:
         result: dict[str, CrawlerLike] = {}

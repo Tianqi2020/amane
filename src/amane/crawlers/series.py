@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 import structlog
 
-from .models import SeriesRef, SeriesWork
+from .models import MediaMetadata, SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork, R18WorkTraits
@@ -16,15 +16,33 @@ from .series_numbers import fill_gaps as _fill_gaps
 from .series_numbers import one_per_work as _one_per_work
 from .sites.dmm import DmmCrawler
 from .sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
+from .sites.mgstage import MGStageCrawler
+from .sites.mgstage_series import fetch_series_works, fetch_work_detail
 from .work_number import canonical_number, repair_number
 
 logger = structlog.get_logger()
 
 
 class SeriesCatalogSource:
-    def __init__(self, dmm: DmmCrawler, r18_db: R18Database | None = None) -> None:
+    def __init__(
+        self, dmm: DmmCrawler, r18_db: R18Database | None = None, mgstage: MGStageCrawler | None = None
+    ) -> None:
         self._dmm = dmm
         self._r18_db = r18_db
+        self._mgstage = mgstage
+
+    @property
+    def has_mgstage(self) -> bool:
+        """(fork) 有 MGStage 爬虫实例."""
+        return self._mgstage is not None
+
+    async def mgstage_works(self, key: str) -> list[SeriesWork]:
+        """(fork) MGStage 按检索键的系列一览 (站点番号写法); 爬虫不可用时为空. 请求失败抛 ``SourceError``."""
+        return [] if self._mgstage is None else await fetch_series_works(self._mgstage, key)
+
+    async def mgstage_detail(self, site_number: str) -> MediaMetadata | None:
+        """(fork) MGStage 详情页 (取发售日与片长用); 爬虫不可用时为 None. 请求失败抛 ``SourceError``."""
+        return None if self._mgstage is None else await fetch_work_detail(self._mgstage, site_number)
 
     async def r18_series(self, number: str) -> SeriesRef | None:
         """按番号在 r18 镜像里查系列; 镜像未配置、查询失败或没有系列时返回 None, 不抛错."""

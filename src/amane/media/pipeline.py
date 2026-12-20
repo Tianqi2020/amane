@@ -15,7 +15,7 @@ from ..config import DownloadableResource
 from ..crawlers.sites.dmm_cdn import same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
-from .cover_check import CoverKind, assess_cover, is_front_shape
+from .cover_check import JACKET_RATIO_MAX, CoverKind, assess_cover, is_front_shape
 from .cover_orient import cached_sizes, lift_landscape, lift_note  # (fork) 封面横竖
 from .cover_ratio import (  # (fork) 来源取舍
     BASIS_USED_REJECTED_FALLBACK,
@@ -166,9 +166,12 @@ async def _acquire_cover(
     只有首张不合格才会继续下载后面的候选, 合格的封面不多花请求.
     ``judge`` 给定时 (本 fork), 封套扫描图还要过宽高比取舍 (``cover_ratio``): 被拒的排在后续回退里非封套图之前、合格候选之后,
     合格候选都没下到才用它 (留痕 ``used_rejected_fallback``); 判定与最终采用的记进 ``trace``.
+    例外: 有比封套更宽、且与 DMM 同种图比例一致的非封套图时 (DMM 自己给的就是 16:9 宣传图, 只在流媒体上架的片), 它排在被拒的封套图前面:
+    与 DMM 比例不符的「封套」此时多半是别站拼出来的 (MGSTAGE 在正面图左边补标志凑成封套比例) 或别的商品 (DOD 光盘) 的封套.
     """
     fallback: tuple[str, Path, CoverKind] | None = None
     ratio_rejected: tuple[str, Path, tuple[int, int] | None] | None = None
+    wide_matching: tuple[str, Path, tuple[int, int], str] | None = None  # (fork) 与 DMM 比例一致的宽图, 见上
     judged_images: set[str] = set()  # (fork) 已判不合格的 DMM 图的共同键: 另一个图床上的同一张图不再下载
     for url in urls:
         twin = same_image_key(url)
@@ -207,8 +210,20 @@ async def _acquire_cover(
             verdict = await judge.judge(url, size)
             if not verdict.accept:
                 trace.reject(judge, url, size, verdict)
+            elif (
+                wide_matching is None
+                and kind is CoverKind.NOT_JACKET
+                and size is not None
+                and size[0] / size[1] > JACKET_RATIO_MAX
+            ):
+                wide_matching = (url, local, size, verdict.basis or "")
         if fallback is None or _COVER_FALLBACK_ORDER.index(kind) < _COVER_FALLBACK_ORDER.index(fallback[2]):
             fallback = (url, local, kind)
+    if ratio_rejected is not None and wide_matching is not None and judge is not None and trace is not None:
+        url, local, size, basis = wide_matching
+        logger.info("rejected jacket loses to a wide cover matching dmm", rejected=ratio_rejected[0], chosen=url)
+        trace.use(judge, url, size, basis)
+        return url, local, CoverKind.NOT_JACKET
     if ratio_rejected is not None and judge is not None and trace is not None:
         url, local, size = ratio_rejected
         trace.use(judge, url, size, BASIS_USED_REJECTED_FALLBACK)

@@ -11,7 +11,7 @@ DMM 通贩给同一部片另开商品, 内容与基础番号相同, 只是包装
 
 前缀与后缀不按固定表认 (``FTKTABW`` ``ZTKTABW`` ``D1GVH`` ``NHDTB-736TK1`` ``HODV-21880A`` 这类写法每个片商都不同): 番号数字相同、
 字母段以清单里另一部作品的字母段结尾 (或字母段相同而多出后缀), 并且标题相同, 或去掉【】与括号后以那部作品的标题开头且带形态标记,
-就是那部作品的其它形态 (``_affix_base``). 标题带【数量限定】【FANZA限定】的作品在 DMM 一律是附赠实物的限定版商品, 基础番号不在清单里也归并.
+就是那部作品的其它形态 (``_affix_base``; 带形态标记时基础作品标题以本作品标题开头也算: 基础作品末尾多出演者名). 标题带【数量限定】【FANZA限定】的作品在 DMM 一律是附赠实物的限定版商品, 基础番号不在清单里也归并.
 重制 / 再版标记 (リマスター、アウトレット、プレイバック、再販) 的作品不在这里归并, 由 ``series_kinds`` 判为重发.
 """
 
@@ -156,7 +156,8 @@ def _affix_base(row: CatalogEntry, plain: dict[int, list[tuple[str, CatalogEntry
     """清单里本作品的基础作品 -> (基础规范番号, 形态); 没有返回 ``None``.
 
     基础作品: 数字相同、没有后缀, 本作品的字母段以它的字母段结尾 (多出前缀) 或与它相同而多出后缀; 多个时取字母段最短的.
-    标题要么比对键相同 (不短于 ``_MIN_TITLE_KEY``), 要么以基础作品的比对键开头且本作品带形态标记 (赠品说明接在标题后面).
+    标题要么比对键相同 (不短于 ``_MIN_TITLE_KEY``), 要么本作品带形态标记、且一方的比对键以另一方开头: 赠品说明接在本作品标题后面,
+    或基础作品标题末尾多出演者名 (实体版商品名常不带演员). 番号的数字与字母段已对上, 标题只是旁证, 所以两个方向都认.
     """
     parts = _affix_parts(row)
     if parts is None:
@@ -174,7 +175,8 @@ def _affix_base(row: CatalogEntry, plain: dict[int, list[tuple[str, CatalogEntry
     base_label, base = min(bases, key=lambda item: len(item[0]))
     mine, theirs = title_key(row.title), title_key(base.title)
     form = _marker_form(row.title or "")
-    if len(theirs) < _MIN_TITLE_KEY or not (mine == theirs or (form is not None and mine.startswith(theirs))):
+    prefixed = mine.startswith(theirs) or (len(mine) >= _MIN_TITLE_KEY and theirs.startswith(mine))
+    if len(theirs) < _MIN_TITLE_KEY or not (mine == theirs or (form is not None and prefixed)):
         return None
     prefix = label[: len(label) - len(base_label)].lower()
     form = form or _form(prefix if prefix in _LIMITED_PREFIXES else "", suffix.lower()) or None
