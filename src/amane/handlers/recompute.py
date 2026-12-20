@@ -5,6 +5,7 @@
 
 按影片 id 升序分批; 每批结束写一次结果与进度 (含 ``last_id``), 取消 / 中断后用 ``run_id`` 续跑; 单部片失败只记 ``failed``, 不影响其它.
 (fork) 批内同时跑 ``concurrency`` 部 (沙盒、模型闸门、记录器都是 ContextVar, 各部互不串); 结果按 id 顺序落表, 游标仍只在整批落表后推进.
+(fork) 不调模型时可分给几个子进程算 (``recompute_pool``, 本进程只分发与落表); 子进程起不来时退回本进程计算.
 """
 
 from __future__ import annotations
@@ -27,10 +28,12 @@ from ..observability.recorder import get_task_id, suppress_recorder
 from ..sources import runtime as sources_runtime
 from .models import RecomputePayload, RecomputeResult, ScrapePayload
 from .protocol import TaskHandler, TaskResult
+from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
 from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandbox
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
+    from pathlib import Path
 
     from ..config import RatingConfig
     from ..db.facet_rules import RulesByKind
@@ -51,12 +54,17 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         scrape: ScrapeHandler,
         rating_config: Callable[[], RatingConfig],
         llm_concurrency: Callable[[], int] = lambda: 2,
+        *,
+        worker: tuple[WorkerEntry, Path] | None = None,
     ) -> None:
         super().__init__(payload_t=RecomputePayload, result_t=RecomputeResult)
         self._repo = repo
         self._scrape = scrape
         self._rating_config = rating_config
-        self._llm_concurrency = llm_concurrency  # (fork) 调模型时同时重算几部的上限: 跟翻译器的并发名额 (llm.max_concurrency)
+        self._llm_concurrency = (
+            llm_concurrency  # (fork) 调模型时同时重算几部的上限: 跟翻译器的并发名额 (llm.max_concurrency)
+        )
+        self._worker = worker  # (fork) 子进程入口与数据目录; 不给 (精简构造、测试) 时只在本进程计算
 
     async def _select(self, payload: RecomputePayload, lineage: LineageStore) -> list[int]:
         if payload.scope == "metadata_ids":
@@ -118,25 +126,25 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         await save("running", last_id)
         await self.report_progress(int(counts["done"]), total, "recompute")
         state = "done"
+        pool: RecomputePool | None = None
         try:
             # 调模型时同时重算的部数不超过翻译器的并发名额, 免得排队的请求在服务端撞上超时
             limit = min(payload.concurrency, max(1, self._llm_concurrency())) if payload.allow_model_calls else None
             gate = asyncio.Semaphore(limit or payload.concurrency)
             pacer = _Pacer(payload.max_per_second)
-            for start in range(0, len(ids), payload.batch):
-                rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次
+            processes = auto_processes(len(ids), payload.processes, allow_model_calls=payload.allow_model_calls)
+            if processes > 1:
+                pool = await self._open_pool(processes, run_id, payload, rating_cfg)
+            params["processes_used"] = pool.size if pool is not None else 1
+            for batch_no, start in enumerate(range(0, len(ids), payload.batch)):
                 chunk = ids[start : start + payload.batch]
-
-                async def run_one(metadata_id: int, rules: RulesByKind | None = rules) -> dict[str, Any]:
-                    async with gate:
-                        await pacer.wait()
-                        return await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
-
-                # 等同批每一部都结束再处理异常: 不让某一部自己抛出时其余几部留在后台接着跑
-                results = await asyncio.gather(*(run_one(i) for i in chunk), return_exceptions=True)
-                if errors := [r for r in results if isinstance(r, BaseException)]:
-                    raise next((e for e in errors if isinstance(e, asyncio.CancelledError)), errors[0])
-                rows: list[dict[str, Any]] = [r for r in results if not isinstance(r, BaseException)]
+                if pool is not None:
+                    rows = await pool.rows(batch_no, chunk, pacer.wait)
+                else:
+                    rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次
+                    rows = await self.compute(
+                        chunk, payload, sources, rating_cfg, run_id, rules, gate=gate, pacer=pacer
+                    )
                 pending: Counter[str] = Counter()
                 for row in rows:
                     pending[row["status"]] += 1
@@ -162,6 +170,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             state = "failed"
             raise
         finally:
+            if pool is not None:
+                await asyncio.shield(pool.close(force=state != "done"))
             await asyncio.shield(save(state, last_id))
         result = RecomputeResult(
             run_id=run_id,
@@ -181,8 +191,56 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             last_id=last_id,
             complete=True,
             duration_s=round(time.monotonic() - started, 2),
+            processes=int(params["processes_used"]),
         )
         return TaskResult(success=True, result=result)
+
+    async def _open_pool(
+        self, processes: int, run_id: str, payload: RecomputePayload, rating_cfg: RatingConfig
+    ) -> RecomputePool | None:
+        """(fork) 起子进程; 没配入口或起不来时返回 ``None`` (退回本进程计算), 原因记 warning."""
+        if self._worker is None:
+            return None
+        entry, data_dir = self._worker
+        job = WorkerJob(
+            data_dir=str(data_dir),
+            run_id=run_id,
+            payload=payload.model_dump_json(),
+            rating=rating_cfg.model_dump_json(),
+        )
+        pool = RecomputePool(entry, job, processes, piece=payload.concurrency * 2)
+        try:
+            await pool.start()
+        except PoolUnavailable as exc:
+            logger.warning("recompute worker processes unavailable, computing in-process", error=str(exc))
+            return None
+        return pool
+
+    async def compute(
+        self,
+        ids: Sequence[int],
+        payload: RecomputePayload,
+        sources: SourcesStore,
+        rating_cfg: RatingConfig,
+        run_id: str,
+        rules: RulesByKind | None,
+        *,
+        gate: asyncio.Semaphore,
+        pacer: _Pacer | None = None,
+    ) -> list[dict[str, Any]]:
+        """算一批影片的结果行 (按 ``ids`` 的顺序), 不落表; 同时在算的不超过 ``gate``. 本进程计算与子进程 (``app/recompute_worker.py``) 共用."""
+
+        async def run_one(metadata_id: int) -> dict[str, Any]:
+            async with gate:
+                if pacer is not None:
+                    await pacer.wait()
+                return await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
+
+        # 等同批每一部都结束再处理异常: 不让某一部自己抛出时其余几部留在后台接着跑
+        results = await asyncio.gather(*(run_one(i) for i in ids), return_exceptions=True)
+        if errors := [r for r in results if isinstance(r, BaseException)]:
+            raise next((e for e in errors if isinstance(e, asyncio.CancelledError)), errors[0])
+        return [r for r in results if not isinstance(r, BaseException)]
 
     async def _legacy_review_fields(self, metadata_id: int) -> list[str]:
         return await _legacy_review_fields_of(self._repo, metadata_id)

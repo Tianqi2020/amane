@@ -889,6 +889,13 @@ class RecomputePayload(BaseModel):
         le=16,
         description="(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时不超过 llm.max_concurrency",
     )
+    processes: int | None = Field(
+        default=None,
+        ge=1,
+        le=16,
+        description="(fork) 分给几个子进程算 (一个进程只用得上一个 CPU 核); 空 = 自动 (影片够多时取逻辑核数的四分之一, 最多 4), "
+        "1 = 只在本进程算. 允许调模型时一律只在本进程算",
+    )
     batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
     run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")
     after_id: int | None = Field(default=None, description="只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)")
@@ -921,6 +928,8 @@ class RecomputeResult(BaseModel):
     complete: bool = False
     """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""
     duration_s: float = 0.0
+    processes: int = 1
+    """(fork) 实际用了几个进程算 (1 = 本进程; 子进程起不来退回本进程时也是 1)."""
 
 
 # --- OUTPUTS CHECK ---
