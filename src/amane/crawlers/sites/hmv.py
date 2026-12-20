@@ -54,9 +54,24 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
 
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+#: 商品下架后商品页 302 到 ``/product/soldout.asp``, 页面标题就是这句 (``品切れなどの理由により、販売されておりません``).
+_SOLD_OUT_TEXT = "品切れなどの理由により、販売されておりません"
+
+
+class _SoldOutError(Exception):
+    """商品页已下架 (302 到下架页): 该站没有这部片, 不是故障."""
+
+
+def _page_title(text: str) -> str:
+    """页面 ``<title>`` 的文字. 不走 XPath: 下架页等带 ``<?xml ... ?>`` 声明与 ``xmlns`` 的页面会被 parsel 按 XML 解析, ``//title`` 取不到."""
+    match = _TITLE.search(text)
+    return _clean(match.group(1)) if match else ""
+
+
 def _is_shell(text: str) -> bool:
     """未通过年龄确认的空壳页: 能正常打开的页面 ``<title>`` 都有内容."""
-    return not _clean(Selector(text=text).xpath("string(//title)").get() or "")
+    return not _page_title(text)
 
 
 def _product(html: Selector) -> dict[str, object] | None:
@@ -139,6 +154,8 @@ class HmvCrawler(Crawler):
 
     async def _get(self, url: str) -> str:
         text = await self.client.get_html(url, cookies=self.cookies, encoding=_ENCODING)
+        if _SOLD_OUT_TEXT in _page_title(text):
+            raise _SoldOutError(url)
         if _is_shell(text):
             raise SourceError(FailureReason.AGE_VERIFICATION, url=url, detail="age gate: empty shell page")
         return text
@@ -148,7 +165,10 @@ class HmvCrawler(Crawler):
         key = fold_number(query.number).upper().replace("_", "")
         if not key:
             return []
-        text = await self._get(f"{self.base_url}/search/keyword_{quote(key)}/target_ALL/type_sr/")
+        try:
+            text = await self._get(f"{self.base_url}/search/keyword_{quote(key)}/target_ALL/type_sr/")
+        except _SoldOutError:
+            return []
         if _NOT_FOUND_TEXT in text:
             return []
         html = Selector(text=text)
@@ -178,7 +198,11 @@ class HmvCrawler(Crawler):
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         """解析商品页; 番号取自カタログNo (补短横线), 是否就是要找的那部由调用方核对."""
-        html = Selector(text=await self._get(url))
+        try:
+            html = Selector(text=await self._get(url))
+        except _SoldOutError:
+            self.logger.info("product sold out", url=url)
+            return None
         product = _product(html)
         if product is None:
             return None

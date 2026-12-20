@@ -188,6 +188,33 @@ async def test_age_gate_shell_detail_page_is_an_error() -> None:
     assert info.value.reason is FailureReason.AGE_VERIFICATION
 
 
+@pytest.mark.asyncio
+async def test_sold_out_redirect_page_is_not_found_not_an_age_gate() -> None:
+    """已下架的商品页 302 到 ``/product/soldout.asp``: 页面带 XML 声明与 xmlns, 按 XML 解析时取不到 ``<title>`` 曾被当成空壳页 (实测
+    2026-12-20, 年龄 cookie 有效). 认成「该站没有」(返回 None), 不抛年龄确认失败."""
+    crawler, _ = _crawler({MXGS_SEARCH: _page("search_mxgs1151.html"), MXGS_ITEM: _page("soldout.html")})
+
+    assert await crawler.fetch(SearchQuery(number="MXGS-1151")) is None
+
+
+@pytest.mark.asyncio
+async def test_sold_out_candidate_does_not_stop_the_next_candidate() -> None:
+    hrefs = [f"{BASE}/product/detail/{i}" for i in range(2)]
+    search = (
+        "<html><head><title>MXGS1151｜検索｜HMV&amp;BOOKS online</title></head><body>"
+        + "".join(_item(h) for h in hrefs)
+        + "</body></html>"
+    )
+    crawler, requested = _crawler(
+        {MXGS_SEARCH: search, hrefs[0]: _page("soldout.html"), hrefs[1]: _page("item_mxgs1151.html")}
+    )
+
+    result = await crawler.fetch(SearchQuery(number="MXGS-1151"))
+
+    assert result is not None and result.number == "MXGS-1151"
+    assert [url for url, _, _ in requested] == [MXGS_SEARCH, *hrefs]
+
+
 def test_blu_ray_suffix_and_unknown_tail_names() -> None:
     assert _title("最強トリプルヒロイン共演解禁 瀬戸環奈 三澄寧々 (ブルーレイディスク)", ["瀬戸環奈", "三澄寧々"]) == (
         "最強トリプルヒロイン共演解禁"

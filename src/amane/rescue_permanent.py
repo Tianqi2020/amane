@@ -5,9 +5,9 @@
 
 目前认定的固定失败:
 
-* ``hmv`` 的 ``age_verification``: 年龄确认拿到的是空壳页, 不是 cookie 过期, 重试拿到的还是同一页. 仍按影片记固定失败 (不自动重试), 但照样计站点健康
-  (``db/repos/rescue_failures.py``): 同一时段多部片同时出现、连续失败达到故障阈值时转成站点故障 (全站改了年龄验证机制时要能告警);
-  站点之后恢复 (有答复) 时, 这类行转回暂时失败 (``revive_reasons``) 随恢复补抓重试;
+* 请求失败类的固定失败 (``_PERMANENT_REASONS``) 目前没有: hmv 的 ``age_verification`` 曾列在这里, 12-20 实测是误判 (年龄 cookie 有效, 商品页下架时
+  302 到 ``/product/soldout.asp`` 被当成空壳页, 现已认成「该站没有」), 真正的年龄空壳页是站点故障 (按暂时失败退避重试, 连续多部片出现时转成站点故障告警,
+  站点恢复后随恢复补抓重试), 不再按影片记固定失败. 机制 (固定失败照计站点健康、站点恢复时转回暂时失败) 保留给以后确认过的请求失败类原因用;
 * 存档站 (``wayback_dmm`` / ``wayback_official`` / ``wayback_mgstage``) 的 ``not_found``: 存档页不是该作品的详情页 / 存档里没有这部片.
 """
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 PERMANENT_STATUS = "permanent"
 """``RescueFailure.status`` 里表示固定失败的取值 (请求出错用 ``failed`` / ``timeout``)."""
 
-_PERMANENT_REASONS: frozenset[tuple[str, str]] = frozenset({("hmv", "age_verification")})
+_PERMANENT_REASONS: frozenset[tuple[str, str]] = frozenset()
 """(站, 失败原因): 请求失败 (``failed``) 且是这个原因时算固定失败."""
 ARCHIVE_NOT_FOUND_SITES = frozenset({"wayback_dmm", "wayback_official", "wayback_mgstage"})
 """存档站: 答复「查无此片 / 存档页不是该作品」对一部之前记过失败的片算固定失败 (重试存档也不会多出这一页)."""
