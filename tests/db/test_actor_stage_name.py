@@ -146,9 +146,49 @@ async def test_rename_withdraws_pending_rows_of_the_old_name_and_keeps_them(repo
     rows = {row.id: row for row in (await repo.list_facet_dedup_reviews())[0]}
     assert rows[old.id].status == FacetDedupStatus.WITHDRAWN
     assert rows[old.id].decided_at is not None
-    assert rows[old.id].reason.startswith("改名 / 合并后作废: 涉及的名字「甲」已不存在 | ")
+    assert rows[old.id].reason.startswith("改名 / 合并 / 撤销后作废: 涉及的名字「甲」已不存在 | ")
     assert rows[other.id].status == FacetDedupStatus.PENDING
     assert frozenset(["乙", "甲"]) not in await repo.list_facet_dedup_declined(FacetKind.ACTOR)
+
+
+async def test_undoing_a_rename_withdraws_pending_rows_of_the_undone_name(repo: Repository) -> None:
+    """撤销改名后新名不存在了: 涉及它的逐条待审记撤回, 免得和撤销后按原名重新提出的同组待审重复; 别的待审照旧."""
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙"])
+    await repo.upsert_metadata("ACT-2", actors=["丙", "丁"])
+    renamed = await repo.rename_actor_with_review(await _actor_id(repo, "甲"), "甲（乙）", _draft(["甲", "甲（乙）"]))
+    assert renamed is not None and renamed.review.id is not None
+    stale = await repo.add_pending_facet_dedup(_draft(["丙", "甲（乙）"], source=FacetDedupSource.SITE_ID))
+    other = await repo.add_pending_facet_dedup(_draft(["丙", "丁"], source=FacetDedupSource.SITE_ID))
+    assert stale is not None and other is not None
+
+    await repo.undo_facet_group(renamed.review.id)
+
+    rows = {row.id: row for row in (await repo.list_facet_dedup_reviews())[0]}
+    assert rows[stale.id].status == FacetDedupStatus.WITHDRAWN and "「甲（乙）」已不存在" in rows[stale.id].reason
+    assert rows[other.id].status == FacetDedupStatus.PENDING
+    assert rows[renamed.review.id].status == FacetDedupStatus.UNDONE
+
+
+@pytest.mark.parametrize(
+    "source",
+    [FacetDedupSource.SITE_ID, FacetDedupSource.KEY, FacetDedupSource.LLM],
+)
+async def test_withdraw_stale_pending_covers_every_source(repo: Repository, source: FacetDedupSource) -> None:
+    await repo.upsert_metadata("ACT-1", actors=["甲", "乙", "丙"])
+    stale = await repo.add_pending_facet_dedup(_draft(["甲", "乙"], source=source))
+    live = await repo.add_pending_facet_dedup(_draft(["乙", "丙"], source=source))
+    assert stale is not None and live is not None
+    await repo.rename_actor_with_review(
+        await _actor_id(repo, "甲"), "甲新", _draft(["甲", "甲新"], source=FacetDedupSource.RULE)
+    )
+
+    assert await repo.withdraw_stale_pending_facet_dedup(FacetKind.ACTOR) == (
+        0 if source is FacetDedupSource.SITE_ID else 1
+    )
+    rows = {row.id: row for row in (await repo.list_facet_dedup_reviews())[0]}
+    assert rows[stale.id].status == FacetDedupStatus.WITHDRAWN  # SITE_ID 那条改名时已撤回
+    assert rows[live.id].status == FacetDedupStatus.PENDING
+    assert await repo.withdraw_stale_pending_facet_dedup(FacetKind.ACTOR) == 0
 
 
 async def test_manual_actor_rename_leaves_a_pin_marker(repo: Repository) -> None:

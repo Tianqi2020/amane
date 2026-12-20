@@ -144,6 +144,11 @@ async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, Ac
         ).items()
         if flag.level == FlagLevel.CONFIRMED
     }
+    candidates = {  # (fork) 同名异人命中的全部实体, 见 ``ActorEntity.candidates``
+        name: frozenset(i for i, _ in await repo.actor_name_candidates(name))
+        for name, (_, _, ambiguous) in found.items()
+        if ambiguous
+    }
     return {
         name: ActorEntity(
             ids=ids,
@@ -151,6 +156,7 @@ async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, Ac
             ambiguous=ambiguous,
             gender_confirmed=name in confirmed,
             protected=bool(ids & flagged),
+            candidates=candidates.get(name, frozenset()),  # (fork)
         )
         for name, (ids, gender, ambiguous) in found.items()
     }

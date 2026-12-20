@@ -94,7 +94,7 @@ from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
-from .actor_official_name import unify_official_name  # (fork)
+from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
@@ -272,6 +272,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         rules = IdentityRules.from_config(self._config.actor_scraping)
         try:  # 展示名统一成官方现名 (有官方署名作品证据才改); 改了名后下面按新名继续
             if await unify_official_name(self._repo, payload.actor_id) is not None:
+                actor = await self._repo.get_actor(payload.actor_id) or actor
+            if await drop_year_marker(self._repo, payload.actor_id) is not None:  # (fork)
                 actor = await self._repo.get_actor(payload.actor_id) or actor
         except Exception:
             rec.warning("actor official name unify failed", actor_id=payload.actor_id, exc_info=True)
@@ -1228,6 +1230,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 档案已经写好; 改名与合并遇到并发的名字冲突时不让整个刮削失败, 留给下一次.
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
             return actor_id, 0
+        if outcome.renamed or outcome.merged:  # (fork) 最新艺名是带年份的页面名时, 库里没有同名的另一位就当场去掉年份
+            await drop_year_marker(self._repo, outcome.actor_id or actor_id)
         return outcome.actor_id or actor_id, outcome.shared_alias_skipped
 
     def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:

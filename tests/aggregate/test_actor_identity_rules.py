@@ -378,6 +378,56 @@ def test_user_approved_costar_is_never_removed_by_official_cast_reconcile() -> N
     assert "演员丙" in kept.added  # 官方有而名单漏的照常补
 
 
+_SBNS = ("白坂ゆり", "白坂百合")
+
+
+@pytest.mark.parametrize(
+    ("merged", "official", "links", "keep", "expected", "renamed"),
+    [
+        # SBNS-012: 名单里的歧义名与官方写法连得上、各剩一人 -> 官方写法顶替这个位置
+        (
+            ["甲", "白坂ゆり", "乙"],
+            ["甲", "乙", "白坂百合"],
+            [_SBNS],
+            [],
+            ["甲", "白坂百合", "乙"],
+            {"白坂ゆり": "白坂百合"},
+        ),
+        # 连不上: 照旧 (官方补入, 名单那位按来源组留着)
+        (["甲", "白坂ゆり"], ["甲", "白坂百合"], [], [], ["甲", "白坂ゆり", "白坂百合"], {}),
+        # 官方剩两人 / 名单剩两人: 位置对不上, 不猜
+        (["甲", "白坂ゆり"], ["甲", "白坂百合", "丙"], [_SBNS], [], ["甲", "白坂ゆり", "白坂百合", "丙"], {}),
+        (["甲", "白坂ゆり", "丁"], ["甲", "白坂百合"], [_SBNS], [], ["甲", "白坂ゆり", "丁", "白坂百合"], {}),
+        # 用户采纳过的共演不被顶替
+        (["甲", "白坂ゆり"], ["甲", "白坂百合"], [_SBNS], ["白坂ゆり"], ["甲", "白坂ゆり", "白坂百合"], {}),
+    ],
+)
+def test_linked_leftover_takes_the_official_spelling(
+    merged: list[str],
+    official: list[str],
+    links: list[tuple[str, str]],
+    keep: list[str],
+    expected: list[str],
+    renamed: dict[str, str],
+) -> None:
+    """(fork) 官方与名单各剩恰好一人、经演员库连得上: 同一个位置上的同一人, 用官方写法, 不当成两个人."""
+    pairs = {frozenset(p) for p in links}
+    sources = [("dmm", _fa(*official)), ("javbus", _fa(*merged))]
+    out = reconcile_official_cast(
+        _fa(*merged),
+        sources,
+        same=_same,
+        min_groups=1,
+        keep=keep,
+        linked=lambda a, b: frozenset((a, b)) in pairs,
+    )
+    assert [a.name for a in out.actors] == expected
+    assert {old: new for old, (new, _) in out.renamed.items()} == renamed
+    assert not set(renamed.values()) & set(out.added)
+    plain = reconcile_official_cast(_fa(*merged), sources, same=_same, min_groups=1, keep=keep)
+    assert not plain.renamed  # 不给 linked 就不顶替
+
+
 def test_no_official_list_or_misaligned_one_leaves_cast_alone() -> None:
     merged = _fa("甲", "乙")
     assert not reconcile_official_cast(merged, [("javbus", _fa("甲", "乙"))], same=_same).applied
