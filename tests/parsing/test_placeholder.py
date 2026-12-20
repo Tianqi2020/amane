@@ -180,6 +180,19 @@ def test_sougouwiki_title_sections() -> None:
     [
         ("総勢3人", ActorGender.FEMALE, []),
         ("他5名", ActorGender.FEMALE, []),
+        ("素人4名", ActorGender.FEMALE, []),
+        (
+            "立花彩ほか計10名",
+            ActorGender.FEMALE,
+            ["立花彩ほか計10名"],
+        ),  # 聚合读来源时由 cast_names 清洗, 第一层保留原样
+        ("ほか計5名", ActorGender.FEMALE, []),
+        ("素人ほか計4名", ActorGender.FEMALE, []),
+        ("美女七人", ActorGender.FEMALE, ["美女七人"]),
+        ("女優 10人", ActorGender.FEMALE, []),
+        ("人妻１２名", ActorGender.FEMALE, []),
+        ("椎名", ActorGender.FEMALE, ["椎名"]),
+        ("あおい2号", ActorGender.FEMALE, ["あおい2号"]),
         ("黒人", ActorGender.MALE, []),
         ("男優", ActorGender.MALE, []),
         ("女優", ActorGender.FEMALE, []),
@@ -220,12 +233,12 @@ def test_sougouwiki_title_sections() -> None:
         ("他多数", ActorGender.UNKNOWN, []),
         ("ほか多数", ActorGender.UNKNOWN, []),
         ("素人女性", ActorGender.UNKNOWN, []),
-        # 名字加「ほか計N名」: 拆出名字, 丢掉人数
-        ("星空もあほか計6名", ActorGender.FEMALE, ["星空もあ"]),
-        ("星空もあ ほか計6名", ActorGender.FEMALE, ["星空もあ"]),
-        ("星空もあ他3名", ActorGender.FEMALE, ["星空もあ"]),
-        ("星空もあほか3人", ActorGender.FEMALE, ["星空もあ"]),
-        ("星空もあ他多数", ActorGender.FEMALE, ["星空もあ"]),
+        # 名字加「ほか計N名」(wiki 的署名写法): 第一层保留原样, 聚合读来源时由 cast_names 拆出名字 (见 tests/crawlers/test_cast_names.py)
+        ("星空もあほか計6名", ActorGender.FEMALE, ["星空もあほか計6名"]),
+        ("星空もあ他3名", ActorGender.FEMALE, ["星空もあ他3名"]),
+        ("星空もあほか3人", ActorGender.FEMALE, ["星空もあほか3人"]),
+        ("星空もあ他多数", ActorGender.FEMALE, ["星空もあ他多数"]),
+        ("素人ほか計4名", ActorGender.FEMALE, []),  # 前面不是人名: 整个是人数描述
         # 真名不受影响
         ("素人娘ほのか", ActorGender.FEMALE, ["素人娘ほのか"]),
         ("他人", ActorGender.FEMALE, ["他人"]),

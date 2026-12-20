@@ -14,7 +14,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..utils.name_key import match_key
@@ -76,6 +76,8 @@ class LibraryFilm:
     """``unofficial_names`` 各名字的原写法 (依据里显示原写法, 不显示比对键)."""
     dmm_names: tuple[str, ...] = ()
     """DMM 系站快照里的原始类目名 (``categories.DMM_CATEGORIES`` 命中的才有用)."""
+    bracket_mains: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """``web_names`` 里只在括号里出现过的名字 -> 它跟的主名 (比对键). 括号里可能是剧中角色名, 见 ``_credited_names``."""
 
 
 @dataclass(frozen=True)
@@ -196,6 +198,7 @@ def judge(
     for actor in actors:
         for name in actor.all_names:
             name_to_actor.setdefault(match_key(name), actor)
+    films = [replace(film, web_names=_credited_names(film, name_to_actor)) for film in films]
     # 每个署名在库里的出演番号 (只算有网上署名的片).
     keys_by_name: dict[str, set[str]] = defaultdict(set)
     for film in films:
@@ -218,6 +221,20 @@ def judge(
         if flag is not None:
             result.films[film.metadata_id] = flag
     return result
+
+
+def _credited_names(film: LibraryFilm, name_to_actor: Mapping[str, LibraryActor]) -> frozenset[str]:
+    """本片真正算作署名的名字: 只在括号里出现过的名字, 要与它跟的主名在演员库里是同一个人 (旧艺名 / 别名) 才算;
+    否则多半是剧中角色名 (``紗々原ゆり(りょうこ)``), 对上名单里同名的人也不当证据."""
+    if not film.bracket_mains:
+        return film.web_names
+    kept: set[str] = set()
+    for mk in film.web_names:
+        mains = film.bracket_mains.get(mk)
+        actor = name_to_actor.get(mk)
+        if mains is None or (actor is not None and any(name_to_actor.get(main) is actor for main in mains)):
+            kept.add(mk)
+    return frozenset(kept)
 
 
 @dataclass(frozen=True)

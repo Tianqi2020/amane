@@ -51,6 +51,27 @@ def test_bracketed_credit_is_split_into_main_name_and_alias() -> None:
     assert film.web_writings[match_key("木下ひまり")] == "木下ひまり"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # 括号里的名字只在括号里出现: 记下它跟的主名
+        ({"sougouwiki_film": snapshot("紗々原ゆり(りょうこ)")}, {"りょうこ": {"紗々原ゆり"}}),
+        ({"dmm": snapshot("木下ひまり（花沢ひまり）")}, {"花沢ひまり": {"木下ひまり"}}),
+        # 同一名字在别的站当主名署过: 不算只在括号里
+        ({"dmm": snapshot("木下ひまり（花沢ひまり）"), "wayback_dmm": snapshot("花沢ひまり")}, {}),
+        # 没有括号: 没有
+        ({"javbus": snapshot("那々未")}, {}),
+        # 只看用到的那一类来源: 有官方署名时, 众包站的括号写法不记
+        ({"dmm": snapshot("木下ひまり"), "javbus": snapshot("那々未(ななみ)")}, {}),
+    ],
+)
+def test_bracket_only_names_remember_their_main_name(raw: dict[str, Any], expected: dict[str, set[str]]) -> None:
+    film = film_from_row(1, "ABC-001", raw)
+    assert film.bracket_mains == {
+        match_key(name): frozenset(match_key(m) for m in mains) for name, mains in expected.items()
+    }
+
+
 def test_without_official_credits_any_non_nfo_site_counts() -> None:
     film = film_from_row(1, "ABC-001", {"javbus": snapshot("那々未"), "local_nfo": snapshot("別人")})
     assert film.web_names == frozenset({match_key("那々未")})

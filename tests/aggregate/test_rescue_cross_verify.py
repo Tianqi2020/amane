@@ -8,6 +8,7 @@ import asyncio
 import pytest
 
 from amane.aggregate import aggregate, engine
+from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.identity import Dimension, build_views
 from amane.aggregate.rescue import (
     RescueReason,
@@ -216,6 +217,35 @@ class TestChoose:
         assert one.single and [a.name for a, _ in one.adopted] == ["甲"]
         assert consensus_actors([]).adopted == []
 
+    # (fork) 同一个人按写法 / 括号别名 / 演员库唯一命中的实体认: 一个站写艺名、另一个站写她的另一个艺名不算矛盾.
+    @pytest.mark.parametrize(
+        ("first", "second", "identity", "adopted"),
+        [
+            pytest.param(
+                ["高梨りの"],
+                ["倉野遥"],
+                {"高梨りの": [1], "倉野遥": [1]},
+                [("高梨りの", (WB, WBO))],
+                id="同一实体的两个艺名",
+            ),
+            pytest.param(["甲"], ["乙"], {"甲": [1], "乙": [2]}, [], id="不同实体仍矛盾"),
+            pytest.param(["甲"], ["乙"], {"甲": [], "乙": []}, [], id="同名多人没有id不算同一人"),
+            pytest.param(["甲"], ["乙（甲）"], {}, [("甲", (WB, WBO))], id="括号别名按写法认"),
+            pytest.param(["高梨りの"], ["倉野遥"], {}, [], id="不给演员库只比写法"),
+        ],
+    )
+    def test_actor_consensus_uses_actor_identity(
+        self,
+        first: list[str],
+        second: list[str],
+        identity: dict[str, list[int]],
+        adopted: list[tuple[str, tuple[str, ...]]],
+    ) -> None:
+        entities = {name: ActorEntity(ids=frozenset(ids)) for name, ids in identity.items()}
+        out = consensus_actors([(WB, _unknown(*first)), (WBO, _unknown(*second))], entities)
+        assert [(a.name, keys) for a, keys in out.adopted] == adopted
+        assert out.contradict is (not adopted)
+
     def test_actor_order_follows_the_first_source_then_later_shared_ones(self) -> None:
         out = consensus_actors(
             [(WB, _unknown("甲", "乙", "丙")), (WBO, _unknown("丁", "丙", "乙")), (AVB, _unknown("丁", "丙"))]
@@ -235,6 +265,22 @@ class TestEngineCrossVerification:
         assert [a.name for a in result.metadata.actors] == ["女優丙"]
         assert result.actor_sources == {"女優丙": [WBO]}  # wayback_dmm 只列男优 = 没有演员
         assert result.rescue_fields["actors"] == [WB, WBO]
+        assert not [n for n in result.rescue_notes if n["field"] == "actors"]
+
+    @pytest.mark.asyncio
+    async def test_actors_two_sources_naming_one_person_differently_are_adopted(self) -> None:
+        """(fork) 两个兜底站各写同一位演员的不同艺名 (演员库里是同一实体): 算两个来源一致, 采用第一个站的写法."""
+        crawlers = {
+            **_male_only_main(),
+            WB: MockCrawler(_rescue(actors=_unknown("女優乙"))),
+            WBO: MockCrawler(_rescue(actors=_unknown("女優乙の旧名"))),
+        }
+
+        async def lookup(names: object) -> dict[str, ActorEntity]:
+            return {"女優乙": ActorEntity(ids=frozenset({7})), "女優乙の旧名": ActorEntity(ids=frozenset({7}))}
+
+        result = await _run(crawlers, [WB, WBO], load_actor_identity=lookup)
+        assert [a.name for a in result.metadata.actors] == ["女優乙"]
         assert not [n for n in result.rescue_notes if n["field"] == "actors"]
 
     @pytest.mark.asyncio

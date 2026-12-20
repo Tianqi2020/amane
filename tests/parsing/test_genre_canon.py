@@ -13,6 +13,7 @@ from amane.parsing.genre_canon import (
     genre_key,
     load_genres,
     load_seed,
+    only_attribute_tags,
 )
 
 
@@ -336,3 +337,20 @@ def test_vr_variant_spellings_map_to_vr(name: str) -> None:
 def test_q131_user_decided_mappings(name: str, expected: str) -> None:
     decision = GenreCanonicalizer(Language.ZH_CN).decide(name)
     assert (decision.outcome, decision.name) == (Outcome.MAPPED, expected)
+
+
+@pytest.mark.parametrize(
+    ("tags", "number", "expected"),
+    [
+        (["単体作品", "サンプル動画"], None, True),
+        (["單體作品", " サンプル動画 "], None, True),
+        (["4K", "単体作品"], None, True),
+        (["ABC", "単体作品"], "ABC-123", True),
+        (["単体作品", "巨乳"], None, False),
+        (["巨乳"], None, False),
+        ([], None, False),
+        (["", "  "], None, False),
+    ],
+)
+def test_only_attribute_tags(tags: list[str], number: str | None, expected: bool) -> None:
+    assert only_attribute_tags(tags, number) is expected

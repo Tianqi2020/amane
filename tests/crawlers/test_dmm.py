@@ -17,7 +17,7 @@ from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
 from amane.crawlers.same_number import undecided_scope
 from amane.crawlers.sites import dmm_api, dmm_editions
-from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls, _strip_cid_prefix
+from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls, _mono_url, _strip_cid_prefix
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
 
 
@@ -1097,6 +1097,48 @@ async def test_fetch_falls_back_to_derived_cid_when_r18_pages_do_not_match(monke
     assert meta is not None and meta.runtime == 140
     mono_requests = [c.args[0] for c in client.get_html.await_args_list if "/mono/" in c.args[0]]
     assert mono_requests == [_R18_MONO_URL, _MOON_MONO_URL]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mirror_cids", "expected_number", "expected_requests"),
+    [
+        # 检索没有结果: 按镜像的通販 cid 依次打开, 第一个取不到 (404) 就试下一个
+        (["24start331", "1start331"], "START-331", ["24start331", "1start331"]),
+        # 至多试两个
+        (["24start331", "9start331", "1start331"], None, ["24start331", "9start331"]),
+        # 镜像没有这部: 仍是检索未命中, 不发通販页请求
+        ([], None, []),
+    ],
+)
+async def test_search_miss_opens_mono_pages_from_r18_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+    mirror_cids: list[str],
+    expected_number: str | None,
+    expected_requests: list[str],
+) -> None:
+    client = AsyncMock(spec=HttpClient)
+    served = _mono_url("1start331")
+
+    async def get_html(url: str, **_: object) -> str:
+        if "/search/" in url:
+            return "<html>検索結果なし</html>"
+        if url == served:
+            return _mono_html()
+        raise RequestError(url, "not found")
+
+    client.get_html.side_effect = get_html
+    crawler = DmmCrawler(client)
+
+    async def r18_cids(number: str) -> list[str]:
+        assert number == "START-331"
+        return mirror_cids
+
+    monkeypatch.setattr(crawler, "_r18_mono_cids", r18_cids)
+    meta = await crawler.fetch(SearchQuery("START-331"))
+    assert (meta.number if meta is not None else None) == expected_number
+    mono_requests = [c.args[0] for c in client.get_html.await_args_list if "/mono/" in c.args[0]]
+    assert mono_requests == [_mono_url(cid) for cid in expected_requests]
 
 
 @pytest.mark.asyncio

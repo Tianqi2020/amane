@@ -242,12 +242,13 @@ async def test_flagged_performer_actor_is_protected_and_deletion_archives_rows(r
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_male_actor_without_films_is_orphan_even_with_person_data(repo: Repository) -> None:
-    """没有影片引用的男演员 (NFO 只收女演员): 有人物资料也算孤儿; 女 / 未知性别、有变性标记、有别名 / 锁定的照旧保护."""
+    """没有影片引用的男演员 (NFO 只收女演员): 有人物资料、有 (刮削写入的) 别名也算孤儿; 女 / 未知性别、有变性标记、有锁定的照旧保护."""
     from amane.enums import ActorGender
 
     await _add(
         repo,
         Actor(name="男有资料", gender=ActorGender.MALE, raw={"javdb": {"name": "x"}}, image_urls=["http://x/a.jpg"]),
+        Actor(name="男有别名", gender=ActorGender.MALE),
         Actor(name="男被标记", gender=ActorGender.MALE, raw={"javdb": {"name": "x"}}),
         Actor(name="男有锁", gender=ActorGender.MALE, raw={"javdb": {"name": "x"}}, locked_fields=["birthday"]),
         Actor(name="女有资料", gender=ActorGender.FEMALE, raw={"javdb": {"name": "x"}}),
@@ -255,10 +256,33 @@ async def test_male_actor_without_films_is_orphan_even_with_person_data(repo: Re
     )
     async with repo._session() as session:
         flagged_id = _must((await session.exec(select(Actor).where(col(Actor.name) == "男被标记"))).one().id)
-    await _add(repo, ActorPerformerFlag(actor_id=flagged_id, level="name_only"))
+        aliased_id = _must((await session.exec(select(Actor).where(col(Actor.name) == "男有别名"))).one().id)
+    await _add(
+        repo, ActorPerformerFlag(actor_id=flagged_id, level="name_only"), ActorAlias(actor_id=aliased_id, name="x")
+    )
     got = await _names(repo, FacetKind.ACTOR)
-    assert got["items"] == ["男有资料"]
+    assert got["items"] == ["男有别名", "男有资料"]
     scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
     assert scan.protected["person_data"] == 3  # 女有资料 / 未知有资料 / 男被标记
     assert scan.protected["performer_flag"] == 1
     assert scan.protected["locked_fields"] == 1
+
+
+@pytest.mark.parametrize(
+    ("field_sources", "orphan"),
+    [
+        pytest.param({"gender": "film_cast"}, True, id="只记了影片名单推断的性别: 不算人物资料"),
+        pytest.param({"gender": "minnano"}, True, id="只有性别来源一项: 不算 (资料站证实时另有 raw / provider_ids)"),
+        pytest.param({"gender": "film_cast", "birthday": "minnano"}, False, id="还有别的资料项来源: 算"),
+        pytest.param({}, True, id="空"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_gender_only_field_source_is_not_person_data(
+    repo: Repository, field_sources: dict[str, str], orphan: bool
+) -> None:
+    """N・Yさん 的形状: 影片名单里出现过、性别按名单推断记了 film_cast, 之后名单把它清掉了; 没有别的资料, 应当随影片清掉."""
+    await _add(repo, Actor(name="N・Yさん", field_sources=field_sources))
+    got = await _names(repo, FacetKind.ACTOR)
+    assert (got["items"] == ["N・Yさん"]) is orphan
+    assert ("person_data" in got["protected"]) is not orphan

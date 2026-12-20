@@ -6,6 +6,8 @@
 2. **展示名统一成官方现名** (``decide_official_name``): 演员出演的影片里, 官方名单去掉演员自己与同片别的演员之后恰好剩一个名字 (位置上就是她),
    而她自己的名字不在官方名单里: 官方署名就是她的现名. 影片侧作品证据, 不靠名字相似; 各片一致才改. 例外: 与现名比对键相同的写法
    (``match_key`` 折叠简繁与异体: 叶月甲 / 葉月甲) 是 JavLibrary 简体页转换出来的错写, 一部片即改.
+   (fork) 官方署名 ``名（别名、…）`` 按 ``split_actor_aliases`` 拆开: 括号外或括号里任一写法是她自己, 这部片就已经写着她 (不投票);
+   投票、比对与改成的名字只用括号外的名字, 展示名不会变成带括号的整串.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
+from ..parsing.actor_name import split_actor_aliases
 from ..utils.name_key import match_key
 from .actor_dup import is_short_kana
 from .actor_merge import (
@@ -200,6 +203,12 @@ class OfficialName:
     basis: str
 
 
+def _credit(name: str) -> tuple[str, tuple[str, ...]]:
+    """(fork) 官方署名拆成括号外的名字与括号里的写法; 拆不出名字的照原写法."""
+    head, aliases = split_actor_aliases(name)
+    return (head or name), tuple(aliases)
+
+
 def decide_official_name(
     current: str,
     aliases: Collection[str],
@@ -213,13 +222,16 @@ def decide_official_name(
     votes: dict[str, list[tuple[str, str | None]]] = {}
     corroborated: set[str] = set()
     for view in views:
-        names = [(n, pid) for n, pid in view.official if n]
-        if any(n in exact for n, _ in names):
-            continue  # 官方名单里已经是她自己 (现名或别名): 这部片说明不了改名
-        left = [(n, pid) for n, pid in names if match_key(n) not in {match_key(o) for o in view.others}]
+        credits = [(_credit(n), pid) for n, pid in view.official if n]
+        if any(name in exact for (head, olds), _ in credits for name in (head, *olds)):
+            continue  # 官方名单里已经是她自己 (现名或别名, 含括号里的写法): 这部片说明不了改名
+        others = {match_key(o) for o in view.others}
+        left = [
+            (head, pid) for (head, olds), pid in credits if not {match_key(name) for name in (head, *olds)} & others
+        ]
         if len(left) == 1:
             votes.setdefault(left[0][0], []).append((view.number, left[0][1]))
-            if any(match_key(left[0][0]) == match_key(w) for w in view.web_names):
+            if any(match_key(left[0][0]) == match_key(_credit(w)[0]) for w in view.web_names):
                 corroborated.add(left[0][0])
     if len(votes) != 1:
         return None
