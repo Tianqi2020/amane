@@ -70,8 +70,8 @@ def test_settle_by_film_pages_needs_a_strict_lead() -> None:
 
 def test_duplicate_entities_of_one_person_count_as_one_candidate() -> None:
     """STSK-112 型: 「れおな」是四个实体的展示名 / 别名, 其中两个 (站点 id 一致) 是同一人的重复建档; 只有其中一个的资料站列了本片."""
-    pages = {268: ["sougouwiki"]}
-    assert settle_by_film_pages({268, 3214, 232, 2942}, pages, [{268, 3214}]) == {268, 3214}
+    pages = {11: ["sougouwiki"]}
+    assert settle_by_film_pages({11, 12, 13, 14}, pages, [{11, 12}]) == {11, 12}
     # 两个重复实体各有一个站: 合起来两组, 仍严格多于别人
     assert settle_by_film_pages({1, 2, 3}, {1: ["avbase"], 2: ["sougouwiki"], 3: ["javdb"]}, [{1, 2}]) == {1, 2}
 
