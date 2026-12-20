@@ -14,6 +14,7 @@ from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from urllib.parse import SplitResult, urlsplit
 
 from .errors import EgressRejected, FailureKind, RequestError, RequestFailure
+from .tcp_dns import resolve_tcp  # (fork)
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
@@ -86,7 +87,12 @@ def is_internal_address(address: str) -> bool:
 
 
 async def resolve_addresses(host: str, port: int) -> set[str]:
-    """解析 host 的全部地址. 模块级函数便于测试替换, 策略对象自身不发起 I/O."""
+    """解析 host 的全部地址. 模块级函数便于测试替换, 策略对象自身不发起 I/O.
+
+    (fork) 先经 TCP 向系统 DNS 查询 (``net/tcp_dns.py``), 查不到再交给系统解析器."""
+    found = await resolve_tcp(host)  # (fork)
+    if found:
+        return found
     infos = await asyncio.to_thread(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
     return {str(info[4][0]) for info in infos}
 
