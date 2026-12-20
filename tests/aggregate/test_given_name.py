@@ -115,8 +115,9 @@ def test_compare_actors_with_given_names(
 @pytest.mark.parametrize(
     ("front", "expected"),
     [
-        pytest.param([("prestige", _f(GIVEN))], False, id="官网只写名: 不算齐全"),
-        pytest.param([("prestige", _f(FULL))], True, id="官网写全名: 齐全"),
+        pytest.param([("prestige", _f(GIVEN)), ("javdb", _f(GIVEN))], False, id="官网只写名: 不算齐全"),
+        pytest.param([("prestige", _f(FULL)), ("javdb", _f(FULL))], True, id="官网写全名且另一组印证: 齐全"),
+        pytest.param([("prestige", _f(FULL))], False, id="只有官网一份名单: 不算齐全"),
     ],
 )
 def test_official_given_names_are_not_settled(front: list[tuple[str, list[FilmActor]]], expected: bool) -> None:
