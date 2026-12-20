@@ -124,6 +124,7 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 
 - `series decided among unofficial sources` (INFO, 聚合): 官方没给系列、非官方各站说法不同时按独立站点组多数取 (`outcome` = `majority` / `tie`, `sources` = 参与判断的来源键); 打平时所有候选 (含罗马字写法) 都拒掉, 系列留空.
 - `series candidate rejected` (INFO): 系列闸拒掉的某个来源的值 (`source`, `value`, `reason`).
+- `given-name cast replaced by full names` (INFO, 聚合): 只写名的名单换成两个完整演员表来源一致给出的全名 (`names`, `sources`).
 - `series reopened` (INFO, 聚合): 第二段到的来源让已取的系列过不了闸 (多是截断写法遇到官网完整写法), 清掉本轮重取 (`source` = 原取值站, `reason`).
 - `facet dedup group held out of batch confirm` (INFO, 分类重名查重): 大模型判同的组带了原自动合并的护栏标记, 进待审但「建议批量确认」排除 (`kind`, `names`, `confidence`, `hold` = `pruned` / `variant` / `studio` / `id` / `declined`).
 - `rescue failure marked permanent` (INFO): 兜底站失败按固定失败记 (hmv 年龄确认空壳页 / 存档站查无此片) (`site`, `metadata_id`, `reason`); hmv 这类请求失败照样计站点健康, 连续失败到阈值转站点故障.
