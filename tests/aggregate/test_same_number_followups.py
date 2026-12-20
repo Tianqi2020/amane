@@ -145,6 +145,7 @@ async def test_images_of_a_conflicting_unsupported_site_stay_out_of_the_candidat
     javbus = _meta(
         title="",
         release="2015-01-01",
+        runtime=85,  # 片长正面一致 (同一片): 日期冲突只让它的图片出局, 文字照常
         plot="javbus 的简介",
         poster_urls=["http://bus/big.jpg"],
         thumb_urls=["http://bus/bigl.jpg"],
