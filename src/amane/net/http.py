@@ -29,6 +29,8 @@ from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .exit_errors import ExitsUnavailable  # (fork) 代理池
 from .host_exclusive import HostExclusive  # (fork) 独占段
+from .proxied_egress import ensure_allowed as ensure_site_egress  # (fork) 经代理的站点域名不按本机解析判内网
+from .proxied_egress import resolves_remotely  # (fork)
 from .rate_headers import RateHeaderTracker, parse_retry_after
 from .recording import emit_response, get_bound_http_recorder, skip_body_recording
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
@@ -589,7 +591,9 @@ class WebClient:
         host_gate_actor_first: bool = True,  # (fork) 主机门里演员刮削的请求先于影片刮削: 见 ``crawlers/priority_lock.py``
         challenge_rotations: int = 8,  # (fork) 收到 Cloudflare 质询时, 转交浏览器 / solver 之前先换几个没试过的指纹
         fingerprint_state: Path | None = None,  # (fork) 各 host 成功 / 被拒的指纹落盘位置 (重启后沿用)
+        site_domains: frozenset[str] = frozenset(),  # (fork) 已登记站点的域名: 见 ``net/proxied_egress.py``
     ):
+        self._site_domains = site_domains  # (fork)
         self._challenge_rotations = challenge_rotations
         self.host_gate_actor_first = host_gate_actor_first
         self.exit_router = exit_router  # (fork)
@@ -692,6 +696,25 @@ class WebClient:
                 return proxy
         return self._proxy
 
+    async def ensure_egress(self, egress: EgressPolicy, url: str, *, use_proxy: bool = True) -> None:  # (fork)
+        """``egress`` 的地址判定, 但经代理发出的站点域名不按本机解析判内网 (见 ``net/proxied_egress.py``).
+        ``request`` 逐跳用它; 先判定再决定是否发请求的调用方 (图片代理) 也用它, 与实际发出时同一口径."""
+        await ensure_site_egress(
+            egress,
+            url,
+            domains=self._site_domains,
+            proxied=lambda host: self._resolved_by_proxy(host, use_proxy),
+        )
+
+    def _resolved_by_proxy(self, host: str, use_proxy: bool) -> bool:  # (fork) 见 ``net/proxied_egress.py``
+        """这个 host 的请求一定经由代理解析主机名的代理发出: 在代理池里时池中每个出口都是, 否则站点级 / 全局代理是."""
+        if not use_proxy:
+            return False
+        plan = self.exit_router.plan_for(host) if self.exit_router is not None else None
+        if plan is not None:
+            return all(resolves_remotely(spec.proxy) for spec in plan.exits)
+        return resolves_remotely(self._proxy_for(host))
+
     def _exit_label(self, host: str | None, use_proxy: bool) -> str | None:  # (fork) 记进 http exchange 的出口标签
         """没走代理池时的出口标签: ``direct`` (直连) / ``site`` (站点专用代理) / ``global`` (全局代理); 只有标签, 没有地址."""
         if not use_proxy:
@@ -775,7 +798,7 @@ class WebClient:
         current_url = url
         for _ in range(egress.max_redirects + 1):
             # 逐跳复查: curl 自带的跟随只看首跳, 一个公网 URL 可以 302 到内网.
-            await egress.ensure_allowed(current_url)
+            await self.ensure_egress(egress, current_url, use_proxy=use_proxy)  # (fork) 原为 egress.ensure_allowed
             resp = await self._send(
                 current_method,
                 current_url,

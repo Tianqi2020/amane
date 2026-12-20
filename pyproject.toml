@@ -38,6 +38,7 @@ dependencies = [
     "pymediainfo>=7,<8",
     "psutil>=7.2.2",
     "zxing-cpp>=3.2.2",
+    "dnspython>=2.7.0",  # (fork) 出站地址判定用 TCP 查 DNS: net/tcp_dns.py
 ]
 
 [project.optional-dependencies]

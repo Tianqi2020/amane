@@ -92,6 +92,7 @@ from ..net.cookie_import import registered_domain
 from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..net.login_window import LoginWindowManager
+from ..net.proxied_egress import site_domains  # (fork) 经代理的站点域名不按本机解析判内网
 from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
 from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
@@ -242,6 +243,7 @@ def build_network_stack(
         host_gate_actor_first=hot.network.host_gate_actor_first,
         challenge_rotations=hot.network.challenge_rotations,  # (fork)
         fingerprint_state=(data_dir / "fingerprints.json") if data_dir is not None else None,  # (fork)
+        site_domains=site_domains(site_urls, site_asset_domains),  # (fork) 经代理时不按本机解析判内网的站点域名
     )
     if browser is None:
         corner: CornerWindowBackend | None = None
