@@ -624,12 +624,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         rescue_fields = await self._rescue_fields(
             payload.number, variant, rescue_sites, start_hot, db_data, released=releasing
         )
-        if rescue_sites:
-            rec.info(
-                "rescue sources",
-                sites=rescue_sites,
-                fields={name: sorted(str(f) for f in fields) for name, fields in rescue_fields.items()},
-            )
+        # 兜底站与它们要补的字段随每部片的 ``fetch plan`` 汇总 (``aggregate/engine.py``) 一起记, 不再单写一条.
 
         # 共演补充 (Q142): 演员字段锁定时不补人也不记录 (同 ``record_unmask``); 否则带上用户撤回 / 采纳过的名字.
         suppressed_costars: list[str] = []

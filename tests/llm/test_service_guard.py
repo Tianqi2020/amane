@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
@@ -54,7 +55,7 @@ class _FakeBackend:
         return True
 
 
-def _guard(backend: _FakeBackend, gate: TranslationGate, **kw: float) -> TranslationServiceGuard:
+def _guard(backend: _FakeBackend, gate: TranslationGate, **kw: Any) -> TranslationServiceGuard:
     guard = TranslationServiceGuard(backend, gate, poll_seconds=0.01, **kw)
     gate.supervised = True
     return guard

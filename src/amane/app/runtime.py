@@ -87,6 +87,7 @@ from ..llm.rulings import RulingStore
 from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..media.watermarks import user_watermark_dir
+from ..net.anon_wall import anon_walls
 from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.cookie_import import registered_domain
@@ -96,6 +97,7 @@ from ..net.login_window import LoginWindowManager
 from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
 from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
+from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
@@ -685,6 +687,8 @@ class AppRuntime:
     def _apply_instant_settings(self) -> None:
         hot = self.config.hot
         logging.getLogger("amane").setLevel(hot.logging.level)
+        apply_debug_modules(hot.logging.debug_modules)
+        anon_walls().configure(hot.scraping.anon_wall_threshold, hot.scraping.anon_wall_cooldown_minutes)
         get_journal().set_active(hot.test_mode.enabled)
 
     def _rebuild(self) -> None:

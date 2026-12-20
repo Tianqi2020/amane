@@ -11,7 +11,7 @@ from amane.enums import ActorGender, SiteName
 from amane.parsing.actor_name import strip_uncensored_marker
 from amane.plugins.models import SourceCapability
 
-from ...base import CrawlerProfile
+from ...base import CrawlerProfile, note_search_page_ok
 from ...parsing import extract_text, is_same_name, normalize_name
 from ...sites.javdb import JAVDB_LOGIN_PROBE, reject_login_page
 from ..base import ActorCrawler
@@ -54,7 +54,8 @@ class JavDBActorCrawler(ActorCrawler):
         search_url = f"{self.base_url}/search?q={q}&f=actor&locale=zh"
         text = await self.client.get_html(search_url, cookies=self.cookies)
         html = Selector(text=text)
-        reject_login_page(html, url=search_url)
+        reject_login_page(html, url=search_url, page="search")
+        note_search_page_ok(self.client)
         # 精确命中偶发落到详情页.
         if html.css("span.actor-section-name").get():
             detail = extract_text(html, '//link[@rel="canonical"]/@href')

@@ -64,6 +64,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .audit import log_settings_change  # (fork) 设置改动审计
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
@@ -1087,6 +1088,19 @@ class ScrapingConfig(SettingsModel):
         description="预算用完 / 过盾失败的站点缺口, 同一部片自动补抓最多排几次 (按站 + 番号记在库里, 重启不丢); 超过后不再自动补, 只在日志里提示, 可在补抓清单里手动点; 最近一次排补抓满 7 天后重新计数",
     )
 
+    anon_wall_threshold: int = Field(
+        default=3,
+        ge=1,
+        le=50,
+        description="没配登录 Cookie 的站 (如 javdb 游客) 在搜索页连续撞到登录墙这么多次, 就暂停整站一段冷却时间 (见下一项); 中间有一次搜索页正常就重新数. 无码条目的详情页游客本来就是登录页, 不计入",
+    )
+    anon_wall_cooldown_minutes: int = Field(
+        default=30,
+        ge=1,
+        le=1440,
+        description="匿名登录墙暂停整站的冷却分钟数; 到期后放一个请求探测, 探测又撞墙立刻重新暂停, 取回正常页面则恢复",
+    )
+
     trailer_keep_days: int = Field(
         default=3,
         ge=0,
@@ -1908,8 +1922,18 @@ def size_bytes(value: float, unit: SizeUnit) -> int:
     return int(value * _UNIT_BYTES[unit])
 
 
+_DEBUG_MODULE_RE = re.compile(r"amane(\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
 class LoggingConfig(SettingsModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(default="INFO")
+    debug_modules: list[str] = Field(
+        default_factory=list,
+        description=(
+            "按模块临时开 DEBUG: 填模块名 (如 amane.aggregate.engine, 包含它下面的子模块), 这些模块的 DEBUG 日志照记, 其余仍按上面的日志级别. "
+            "排查完删掉即可; 即时生效, 不用重启"
+        ),
+    )
     debug_capture: bool = False
     """打开时每个任务始终落盘 HTTP 请求/响应日志与文本类正文; 关闭时仅任务失败才落盘.
 
@@ -1940,6 +1964,20 @@ class LoggingConfig(SettingsModel):
         description="日志总量的上限: 超过时从最旧的开始删, 直到不超过它 (不管天数; 单位见下一项)",
     )
     max_total_unit: SizeUnit = "GB"
+
+    @field_validator("debug_modules")
+    @classmethod
+    def _debug_modules_shape(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in value:
+            name = item.strip()
+            if not name:
+                continue
+            if not _DEBUG_MODULE_RE.fullmatch(name):
+                raise ValueError(f"模块名必须是 amane 开头的点分写法 (如 amane.aggregate.engine): {item!r}")
+            if name not in out:
+                out.append(name)
+        return out
 
     @property
     def keep_below_bytes(self) -> int:
@@ -4140,7 +4178,11 @@ class ConfigManager:
         new_hot = self.preview(patch)
 
         self._persist(new_hot)
+        old_hot = self._hot
         self._set_hot(new_hot)
+        log_settings_change(
+            old_hot.model_dump(mode="json"), new_hot.model_dump(mode="json")
+        )  # (fork) 审计: 只记字段路径
 
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""

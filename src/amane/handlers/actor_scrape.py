@@ -78,8 +78,8 @@ from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_f
 from ..db.repos.facet_helpers import gender_source_label
 from ..enums import ActorField, ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
+from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import FailureReason, SourceError
-from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind

@@ -88,9 +88,13 @@ async def test_filter_returns_chain_root_when_a_child_has_the_failure(
 
 
 async def test_task_detail_lists_permanent_and_temporary_rescue_failures(
-    client: AsyncClient, repo: Repository, stop_worker: None
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """(fork) 详情把固定失败 (不自动重试) 与暂时失败 (带下次自动重试时间) 分开标."""
+    from amane import rescue_permanent
+
+    # 请求失败类的固定失败目前真实配置里没有登记, 机制本身仍在: 临时登记一个
+    monkeypatch.setattr(rescue_permanent, "_PERMANENT_REASONS", frozenset({("hmv", "age_verification")}))
     task_id = await _scrape(repo, "RES-010")
     movie = await repo.upsert_metadata(number="RES-010")
     assert movie.id is not None

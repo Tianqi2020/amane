@@ -127,7 +127,21 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 - `given-name cast replaced by full names` (INFO, 聚合): 只写名的名单换成两个完整演员表来源一致给出的全名 (`credits` 原署名, `names`, `sources`).
 - `series reopened` (INFO, 聚合): 第二段到的来源让已取的系列过不了闸 (多是截断写法遇到官网完整写法), 清掉本轮重取 (`source` = 原取值站, `reason`).
 - `facet dedup group held out of batch confirm` (INFO, 分类重名查重): 大模型判同的组带了原自动合并的护栏标记, 进待审但「建议批量确认」排除 (`kind`, `names`, `confidence`, `hold` = `pruned` / `variant` / `studio` / `id` / `declined`).
-- `rescue failure marked permanent` (INFO): 兜底站失败按固定失败记 (hmv 年龄确认空壳页 / 存档站查无此片) (`site`, `metadata_id`, `reason`); hmv 这类请求失败照样计站点健康, 连续失败到阈值转站点故障.
+- `rescue failure marked permanent` (INFO): 兜底站失败按固定失败记 (目前只有存档站查无此片) (`site`, `metadata_id`, `reason`); 请求失败类的固定失败机制保留 (照样计站点健康, 连续失败到阈值转站点故障), 但 hmv 年龄空壳页已改为站点故障、不再按影片记固定失败 (见下).
 - `rescue permanent rows revived after site recovery` (INFO): 站点恢复时把这次连续失败期间固定下来的请求失败类行转回暂时失败随补抓重试 (`site`, `rows`); 复活的行 (`rescue_failures.source = revived`) 补抓再失败直接回到固定失败, 不计站点健康.
 - `LLM model not found, not retrying` (WARNING, 翻译): 404 记成模型不存在; 新增 `endpoint` 字段 = `<api_type>/<主机类别>:<路径形状>` (主机类别 loopback / private / named / remote / unset, 路径形状 v1 / root / other), 不含主机名、端口、密钥.
 - `actor source adoption invalidated: page changed` (INFO, 演员刮削): 人工 / 批量「确认是同一人」时记下的页面快照指纹与这次取到的页面对不上, 确认失效, 该站回到按作品核对判定 (`site`).
+
+## 第十六批 A2 的日志事件 (2026-12-20)
+
+日志默认级别 INFO; 原来占日志一半的三种 DEBUG 记录合成每部片一行 INFO. `logging.debug_modules` 可按模块临时开 DEBUG (叙事日志的 `logger` 字段现在是产生它的模块, 不再一律是 `amane.observability.recorder`).
+
+- `fetch graph defined` (INFO, 聚合): 一张抓取图第一次出现时完整写一次 (`graph_id`, `graph`); 同一张图之后不再重复写.
+- `fetch plan` (INFO, 聚合): 每部片一行汇总, 取代 `fetch graph built` / `fetch phases` / `source skipped by number routing` / `rescue sources` (`graph_id`, `first` / `second` = 两段取的节点, `routed_out` = 被番号路由剔除的站, `rescue_sites`, `rescue_fields`).
+- `settings changed` (INFO, 设置): 每次落盘的设置改动 (`paths` = 改动的叶子字段路径, `count`, `truncated`, `source`); 只记路径, 不记任何值 (密钥 / cookie / 地址一律不进日志).
+- `debug modules changed` (INFO): `logging.debug_modules` 变了 (`modules`).
+- `recompute finished` (INFO, 离线重算): 一次离线重算跑完的汇总 (`run_id`, `scope`, `total`, `done`, `same`, `differs`, `needs_model`, `failed`, `no_online_source`, `top_fields`, `duration_s`, `processes`).
+- `translation backend paused` / `translation backend ready` (INFO, 翻译看守): 翻译连不上 / 模型不存在时合闸 (`reason` = `service_down` / `model_missing`), 条件满足开闸 (`why`, `paused_seconds`); `translation service start requested` / `translation service restarted with models directory` (`ok`) 是软件起 / 按正确环境重启本机翻译服务; `translation service auto start rejected` / `auto restart rejected` (WARNING) 是被拒 (没交给软件管理等); `local translation service starts without a models directory` (WARNING): 起服务时设置与环境里都没有 `OLLAMA_MODELS`.
+- `auto retranslate waiting for translation backend` (INFO): 翻译后端在等条件, 自动重译这一轮不排 (不耗重译次数).
+- `product sold out` (INFO, hmv): 商品页 302 到下架页, 认成该站没有 (不是失败, 不计站点健康).
+- `site paused: anonymous login wall` (WARNING) / `site resumed: anonymous login wall cleared` (INFO): 没配登录 Cookie 的站 (如 javdb 游客) 在搜索页连续撞登录墙到 `scraping.anon_wall_threshold` 次, 整站暂停 `scraping.anon_wall_cooldown_minutes` 分钟 (`site`, `reason` = `anonymous_login_wall`, `streak`, `cooldown_minutes`, `until`, `probe` = 是否是冷却到期后的探测又撞墙); 暂停期间请求在发出前被拦 (outcome `login_required`, detail `anonymous_login_wall`, 不算失败、快照冻结). 只读状态 `GET /api/sites/pauses`. 无码条目详情页游客本来就是登录页, 不计入.

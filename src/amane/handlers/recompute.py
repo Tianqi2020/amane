@@ -193,6 +193,22 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             duration_s=round(time.monotonic() - started, 2),
             processes=int(params["processes_used"]),
         )
+        # 离线重算跑完的汇总 (逐片的结果在结果表里, 日志里只留这一条: 范围、各状态数、改动最多的字段、耗时)
+        logger.info(
+            "recompute finished",
+            run_id=run_id,
+            scope=str(payload.scope),
+            total=result.total,
+            done=result.done,
+            same=result.same,
+            differs=result.differs,
+            needs_model=result.needs_model,
+            failed=result.failed,
+            no_online_source=result.no_online_source,
+            top_fields=dict(sorted(result.by_field.items(), key=lambda kv: (-kv[1], kv[0]))[:10]),
+            duration_s=result.duration_s,
+            processes=result.processes,
+        )
         return TaskResult(success=True, result=result)
 
     async def _open_pool(

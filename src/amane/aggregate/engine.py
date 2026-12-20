@@ -11,6 +11,7 @@
 import asyncio
 import copy
 import dataclasses
+import hashlib
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
@@ -59,12 +60,12 @@ from ..db.facet_rules import (
 )
 from ..db.models import RULE_REASON_PREFIX, RULE_REVIEW_EDITION, RULE_REVIEW_MALE, RULE_REVIEW_RELEASE, FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
+from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
     FailureReason,
     SourceError,
 )
-from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
@@ -422,7 +423,6 @@ async def aggregate(
         fl,
         multi_lang_sites=multi_lang_sites,
     )
-    current().debug("fetch graph built", graph=str(graph))
     state = await execute_graph(
         graph,
         crawlers,
@@ -846,6 +846,8 @@ class ExecutionState:
     undecided: set[SourceKey] = _f(default_factory=set)
     """同号有几部片、来源挑不出这次要的哪一部 (``crawlers.same_number.report_undecided``) 的节点: 这次不供值, 也不退回旧快照 (它可能是
     另一部片); 库里它们的旧快照保留并标 ``_stale.reason = ambiguous``."""
+    routed_out: list[str] = _f(default_factory=list)
+    """被番号路由剔除的来源 (站名, 每次判定一条): 每部片的 ``fetch plan`` 汇总里列出."""
     skipped_by_prefix: list[FetchNode] = _f(default_factory=list)
     """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
     fallback_sites: list[SourceKey] = _f(default_factory=list)
@@ -922,6 +924,35 @@ class ExecutionState:
             self.result = AggregatedMetadata(number=self.number)
 
 
+_SEEN_GRAPHS: set[str] = set()
+"""已经完整写进日志的抓取图 (按内容指纹): 同一张图只写一次, 之后每部片的汇总只带指纹."""
+
+
+def _log_fetch_plan(
+    graph: FetchGraph,
+    state: ExecutionState,
+    plan: Mapping[str, list[str]],
+    rescue_sites: Collection[SourceName],
+    rescue_fields: Mapping[str, Collection[MetadataField]] | None,
+) -> None:
+    """每部片一行 INFO 汇总 (原来是 ``fetch graph built`` / ``fetch phases`` / ``source skipped by number routing`` 三种 DEBUG 记录, 约占日志一半):
+    抓取图的指纹 (完整的图在第一次出现时单写一条 ``fetch graph defined``)、两段各取哪些节点、被番号路由剔除的站、兜底站与它们要补的字段."""
+    text = str(graph)
+    graph_id = hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:10]
+    if graph_id not in _SEEN_GRAPHS:
+        _SEEN_GRAPHS.add(graph_id)
+        current().info("fetch graph defined", graph_id=graph_id, graph=text)
+    current().info(
+        "fetch plan",
+        graph_id=graph_id,
+        first=plan["first"],
+        second=plan["second"],
+        routed_out=sorted(set(state.routed_out)),
+        rescue_sites=[str(site) for site in rescue_sites],
+        rescue_fields={name: sorted(str(f) for f in fields) for name, fields in (rescue_fields or {}).items()},
+    )
+
+
 async def execute_graph(
     graph: FetchGraph,
     crawlers: Mapping[str, CrawlerLike],
@@ -980,11 +1011,7 @@ async def execute_graph(
     available = [node for node in graph.nodes if node.site in crawlers]
     first = [node for node in available if node.site not in deferred]
     second = [node for node in available if node.site in deferred]
-    current().debug(
-        "fetch phases",
-        first=[node.cache_key for node in first],
-        second=[node.cache_key for node in second],
-    )
+    plan = {"first": [node.cache_key for node in first], "second": [node.cache_key for node in second]}
 
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
@@ -1041,6 +1068,7 @@ async def execute_graph(
         )
         await _report_progress(on_progress, state, fallback_nodes, field_total)
 
+    _log_fetch_plan(graph, state, plan, rescue_sites, rescue_fields)
     _assemble_aggregate_fields(graph, state)
     # 按需站前两段只用了旧快照 (记成冻结); 第三段可能请求它, 先解冻, 没请求的由 ``_freeze_unrequested_on_demand`` 重新冻结.
     state.frozen_sites -= state.on_demand_sites
@@ -1712,7 +1740,7 @@ def _drop_unrouted(
         state.fetched[node.cache_key] = None
         if _prefix_routed(crawler):
             state.skipped_by_prefix.append(node)
-        current().debug("source skipped by number routing", site=node.site, number=query.number)
+        state.routed_out.append(node.site)
     return kept
 
 

@@ -165,6 +165,14 @@
         "label": "Auto-retry attempt limit",
         "description": "How many times a film with a budget-exhausted or challenge-failed site gap is queued for automatic retry (tracked per site and number, survives restarts); after that it is only logged and can be retried manually from the retry list; the count restarts once the latest retry was queued 7 days ago"
       },
+      "anon_wall_threshold": {
+        "label": "Anonymous login wall: strikes",
+        "description": "A site without login cookies (e.g. javdb as a guest) is paused after this many consecutive login walls on search pages; one normal search page resets the count. Detail pages of uncensored titles are login pages for guests by design and are not counted"
+      },
+      "anon_wall_cooldown_minutes": {
+        "label": "Anonymous login wall: cooldown (minutes)",
+        "description": "How long the whole site stays paused; afterwards one probe request is let through - another wall pauses it again at once, a normal page resumes it"
+      },
       "trailer_keep_days": {
         "label": "Trailer local keep days",
         "description": "After organizing, keep the local trailer cache file this many days before deleting it (the library copy is untouched; the download URL and record are kept so it can be fetched again). Skipped while test mode is on"
@@ -2328,6 +2336,10 @@
           "CRITICAL": "Critical"
         },
         "description": "Log verbosity; switch to DEBUG temporarily when troubleshooting"
+      },
+      "debug_modules": {
+        "label": "Debug logging for modules",
+        "description": "Module names (e.g. amane.aggregate.engine, including its submodules) whose DEBUG logs are kept while everything else follows the log level above. Remove them when done; applies immediately, no restart"
       },
       "debug_capture": {
         "label": "Debug Capture",
