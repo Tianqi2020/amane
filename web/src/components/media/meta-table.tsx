@@ -68,6 +68,7 @@ import {
 import { PerformerFlagBadge } from "./performer-flag-hint";
 import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
+import { useShownNames, useShownTitle } from "@/lib/localized-names"; // (fork)
 import { useInheritedFrom } from "@/lib/origin";
 
 const SORTABLE_COLUMNS = [
@@ -150,13 +151,18 @@ const MetaTableRow = memo(function MetaTableRow({
   const { t } = useTranslation(["metadata", "common"]);
   // (fork) 详情页内嵌的列表: 把详情页收到的来处原样带下去.
   const inheritedFrom = useInheritedFrom();
+  // (fork) 名称中文版: 片名、片商列按显示设置.
+  const shownNames = useShownNames();
+  const shownTitle = useShownTitle(item.title).text;
+  const localizeCell = (field: SortableColumn, value: string) =>
+    field === "title" ? shownTitle : field === "studio" ? shownNames("studio", value).text : value;
   return (
     <Table.Tr bg={selected ? "var(--mantine-color-blue-light)" : undefined}>
       <Table.Td>
         <Checkbox checked={selected} onChange={() => onToggleOne(item.id)} />
       </Table.Td>
       {SORTABLE_COLUMNS.map((field) => {
-        const value = cellValue(item, field);
+        const value = localizeCell(field, cellValue(item, field)); // (fork) 名称中文版
         return (
           <Table.Td key={field} style={CELL_OVERFLOW} visibleFrom={COLUMN_VISIBLE_FROM[field]}>
             {field === "number" ? (

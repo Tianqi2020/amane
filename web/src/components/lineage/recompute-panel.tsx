@@ -45,6 +45,8 @@ const SCOPES = ["all", "rule_change_id", "stale_since", "metadata_ids"] as const
 type Scope = (typeof SCOPES)[number];
 const STATUSES = ["differs", "needs_model", "failed", "no_online_source", "same"] as const;
 const PAGE_SIZE = 50;
+/** 每秒几部的默认值, 与 `RecomputePayload.max_per_second` 一致. */
+const DEFAULT_RATE = 30;
 
 // (fork) 运行记录表一次取全 (最多 50 条), 前端排序; 状态徽标与计数合在「进度」列, 按完成比例排.
 const RUN_COLUMNS = ["run", "scope", "progress", "updated"] as const;
@@ -168,7 +170,7 @@ export function RecomputePanel() {
   const [ruleId, setRuleId] = useState("");
   const [idsText, setIdsText] = useState("");
   const [allowModel, setAllowModel] = useState(false);
-  const [rate, setRate] = useState<number | string>(10);
+  const [rate, setRate] = useState<number | string>(DEFAULT_RATE);
   const [runId, setRunId] = useState<string | null>(null);
   const [status, setStatus] = useLocalEnumPref("lineage.recompute.status", STATUSES, "differs");
   const [fieldFilter, setFieldFilter] = useLocalPref("lineage.recompute.field", "");
@@ -260,7 +262,7 @@ export function RecomputePanel() {
           scope === "stale_since" && staleSince ? new Date(staleSince).toISOString() : null,
         metadata_ids: scope === "metadata_ids" ? ids : [],
         allow_model_calls: allowModel,
-        max_per_second: typeof rate === "number" ? rate : 10,
+        max_per_second: typeof rate === "number" ? rate : DEFAULT_RATE,
       },
     });
   };
@@ -289,7 +291,8 @@ export function RecomputePanel() {
         rule_change_id: (params.rule_change_id as string | null | undefined) ?? null,
         stale_since: (params.stale_since as string | null | undefined) ?? null,
         allow_model_calls: Boolean(params.allow_model_calls),
-        max_per_second: typeof params.max_per_second === "number" ? params.max_per_second : 10,
+        max_per_second:
+          typeof params.max_per_second === "number" ? params.max_per_second : DEFAULT_RATE,
         run_id: run.run_id,
       },
     });

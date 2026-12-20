@@ -1,5 +1,6 @@
 """第二层记录与追溯查询: 通用构造的数据 (不针对具体番号 / 片商)."""
 
+import sqlite3
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from types import SimpleNamespace
@@ -320,7 +321,7 @@ async def test_child_rows_carry_metadata_id(store: LineageStore) -> None:
 
 @pytest.mark.asyncio
 async def test_child_metadata_id_backfilled_on_open(tmp_path: Path) -> None:
-    """Q154 存量: 旧版写下的子表空 metadata_id 在打开时按判定补上, 已有值不动."""
+    """Q154 存量: 旧版写下的子表空 metadata_id 在打开时按判定补上, 已有值不动; 只读打开 (重算子进程) 不补、也写不进."""
     path = tmp_path / "lineage.db"
     s = LineageStore(path)
     jid = await s.record_judgment(
@@ -334,6 +335,15 @@ async def test_child_metadata_id_backfilled_on_open(tmp_path: Path) -> None:
     await conn.execute("UPDATE field_values SET metadata_id = NULL")
     await conn.commit()
     await s.close()
+    ro = LineageStore(path, read_only=True)
+    conn_ro = await ro.connection()
+    for table in ("identity_site_verdicts", "field_values"):
+        cur = await conn_ro.execute(f"SELECT metadata_id FROM {table} WHERE judgment_id = ?", (jid,))
+        values = [r[0] for r in await cur.fetchall()]
+        assert values and all(v is None for v in values), table
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        await ro.record_changes("ABC-002", "", [], fields=["title"], source="test")
+    await ro.close()
     s2 = LineageStore(path)
     conn2 = await s2.connection()
     for table in ("identity_site_verdicts", "field_values"):

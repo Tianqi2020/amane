@@ -297,6 +297,7 @@ async def write_nfo(
     format3d: str | None = None,
     library_root: Path | None = None,
     actor_genders: Mapping[str, ActorGender] | None = None,
+    original_title: str | None = None,  # (fork) 片名写中文版时的日文原名, 写进 <originaltitle>
 ) -> bool:
     """``options`` 为 None 时按 ``NfoConfig`` 默认值写出.
 
@@ -335,7 +336,10 @@ async def write_nfo(
         if metadata.title:
             title = _escape_xml(_title_with_number(metadata.number, metadata.title))
             code.write(f"  <title>{title}</title>\n")
-            code.write(f"  <originaltitle>{title}</originaltitle>\n")
+            original = (
+                _escape_xml(_title_with_number(metadata.number, original_title)) if original_title else title
+            )  # (fork)
+            code.write(f"  <originaltitle>{original}</originaltitle>\n")
             code.write(f"  <sorttitle>{title}</sorttitle>\n")
 
         if opts.mpaa:

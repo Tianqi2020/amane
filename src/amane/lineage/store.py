@@ -39,6 +39,7 @@ VERDICTS = "identity_site_verdicts"
 VALUES = "field_values"
 DISAGREEMENTS = "field_disagreements"
 TRANSLATIONS = "translation_records"
+LOCALIZED_NAMES = "localized_name_records"
 
 _JUDGMENT_COLUMNS = (
     "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
@@ -66,6 +67,11 @@ _TRANSLATION_COLUMNS = (
     "source_key TEXT, payload_sha256 TEXT, prompt_sha256 TEXT, model TEXT, model_basis TEXT, output TEXT, "
     "output_sha256 TEXT, cache_hit INTEGER, translated_at TEXT, retry_strategy TEXT"
 )
+_LOCALIZED_NAME_COLUMNS = (
+    "kind TEXT NOT NULL, source_key TEXT NOT NULL, source_text TEXT NOT NULL, target TEXT NOT NULL, "
+    "value TEXT, origin TEXT NOT NULL, status TEXT NOT NULL, evidence TEXT, attempts INTEGER"
+)
+"""名称中文版每次值变化一行 (取代键 ``(kind, source_key, target)``); 主库 ``localized_names`` 只存当前值 (``amane.localized_names``)."""
 _REPAIRS_DDL = (
     "CREATE TABLE IF NOT EXISTS lineage_repairs ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, applied_at TEXT NOT NULL, rows INTEGER NOT NULL, "
@@ -137,10 +143,15 @@ def _not_in(column: str, values: Collection[str]) -> tuple[str, list[str]]:
 
 
 class LineageStore:
-    """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件."""
+    """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件.
 
-    def __init__(self, db_path: Path | str) -> None:
+    ``read_only`` (离线重算子进程用): 连接开 ``query_only``, 不建表、不补列、不回填 — 表由服务进程建好;
+    回填要扫整张 ``field_values`` 并在这期间拿着写锁, 几个子进程同时打开会互相等到超时, 也会挡住服务进程的刮削写入.
+    """
+
+    def __init__(self, db_path: Path | str, *, read_only: bool = False) -> None:
         self._db_path = str(db_path)
+        self._read_only = read_only
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
 
@@ -151,6 +162,10 @@ class LineageStore:
     async def connection(self) -> aiosqlite.Connection:
         if self._conn is None:
             async with self._lock:
+                if self._conn is None and self._read_only:
+                    conn = await aiosqlite.connect(self._db_path)
+                    await conn.execute("PRAGMA query_only=ON")
+                    self._conn = conn
                 if self._conn is None:
                     conn = await aiosqlite.connect(self._db_path)
                     await conn.execute("PRAGMA journal_mode=WAL")
@@ -187,6 +202,14 @@ class LineageStore:
                         indexes=(
                             f"CREATE INDEX IF NOT EXISTS ix_{TRANSLATIONS}_number ON {TRANSLATIONS}(number, variant, field)",
                             f"CREATE INDEX IF NOT EXISTS ix_{TRANSLATIONS}_judgment ON {TRANSLATIONS}(judgment_id)",
+                        ),
+                    )
+                    await ao.ensure_table(
+                        conn,
+                        LOCALIZED_NAMES,
+                        _LOCALIZED_NAME_COLUMNS,
+                        indexes=(
+                            f"CREATE INDEX IF NOT EXISTS ix_{LOCALIZED_NAMES}_key ON {LOCALIZED_NAMES}(kind, source_key, target)",
                         ),
                     )
                     await ao.ensure_table(conn, RUNS, RUN_COLUMNS, indexes=RUN_INDEXES)  # 离线重算 (RECOMPUTE)
@@ -348,6 +371,31 @@ class LineageStore:
                 await conn.rollback()
                 raise
         return written
+
+    async def record_localized_names(
+        self, rows: Sequence[Mapping[str, Any]], *, source: str, decided_by: str | None = None
+    ) -> int:
+        """名称中文版的变化留痕: 每行取代同 ``(kind, source_key, target)`` 的旧行 (值删掉时 ``value`` 为空). 一个事务提交, 返回写入行数."""
+        if not rows:
+            return 0
+        conn = await self.connection()
+        async with self._lock:
+            try:
+                for row in rows:
+                    await ao.append_row(
+                        conn,
+                        LOCALIZED_NAMES,
+                        row,
+                        key={"kind": row["kind"], "source_key": row["source_key"], "target": row["target"]},
+                        source=source,
+                        decided_by=decided_by,
+                        commit=False,
+                    )
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
+        return len(rows)
 
     async def repair_group_payload_sha(self) -> int:
         """W15 存量: 按组记的字段 (``item_group`` 形如 ``r18dev:jp``) 来源行的快照哈希漏写了: 取同一判定里 ``site_key = item_group`` 的逐站结论上的哈希补回.

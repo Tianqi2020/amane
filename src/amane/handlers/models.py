@@ -12,7 +12,7 @@ from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
-from ..enums import DownloadableResource, MetadataField
+from ..enums import DownloadableResource, MetadataField, NameKind
 from ..llm.failures import TranslationFailureKind
 from ..media.movie_nfo import MirrorOutcome
 from ..media.nfo_marks import FileMarksNfoOutcome
@@ -882,12 +882,21 @@ class RecomputePayload(BaseModel):
     allow_model_calls: bool = Field(
         default=False, description="允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」"
     )
-    max_per_second: int = Field(default=10, ge=1, le=200, description="每秒最多重算这么多部")
+    max_per_second: int = Field(
+        default=30, ge=1, le=200, description="每秒最多重算这么多部 (几个子进程合计; 4 个子进程约 17 部/秒)"
+    )
     concurrency: int = Field(
         default=4,
         ge=1,
         le=16,
-        description="(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时最多 2",
+        description="(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时不超过 llm.max_concurrency",
+    )
+    processes: int | None = Field(
+        default=None,
+        ge=1,
+        le=16,
+        description="(fork) 分给几个子进程算 (一个进程只用得上一个 CPU 核); 空 = 自动 (影片够多时取逻辑核数的四分之一, 最多 4), "
+        "1 = 只在本进程算. 允许调模型时一律只在本进程算",
     )
     batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
     run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")
@@ -921,6 +930,8 @@ class RecomputeResult(BaseModel):
     complete: bool = False
     """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""
     duration_s: float = 0.0
+    processes: int = 1
+    """(fork) 实际用了几个进程算 (1 = 本进程; 子进程起不来退回本进程时也是 1)."""
 
 
 # --- OUTPUTS CHECK ---
@@ -2474,3 +2485,47 @@ class ReviewRejudgeResult(BaseModel):
     """预估摘要与现状不一致, 没有写任何东西."""
     preview: RejudgePreviewSnapshot | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """``dry_run`` 任务的预估结果; 真执行的任务没有."""
+
+
+# --- NAME LOCALIZE (fork) ---
+
+
+class NameLocalizePayload(BaseModel):
+    """生成名称中文版. 新名字入库后排一条不机翻的 (只算手动 / 公认 / 字形); 定时与手动「生成」带 ``machine``."""
+
+    kinds: list[NameKind] = Field(default_factory=list, description="只处理这些种类; 为空时按设置处理全部开着的种类")
+    names: list[str] = Field(
+        default_factory=list, description="只处理这些原名 (须同时只给一个种类); 为空时处理该种类现在用着的全部名字"
+    )
+    machine: bool = Field(default=False, description="没有公认中文名、也不能按字形转换的名字送本机大模型翻译")
+    retry_failed: bool = Field(default=True, description="机翻时重试上次失败的名字")
+    max_minutes: int | None = Field(
+        default=None, ge=1, le=1440, description="机翻最多跑多少分钟; 为空时按设置 machine_minutes"
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.names and len(self.kinds) != 1:
+            raise ValueError("指定原名时必须且只能指定一个种类")
+        return self
+
+
+class NameLocalizeKindCounts(BaseModel):
+    names: int = 0
+    """处理的原名数."""
+    changed: int = 0
+    """中文版有变化 (新生成 / 改写) 的个数."""
+    machine_ok: int = 0
+    machine_failed: int = 0
+    pending_machine: int = 0
+    """需要机翻但这次没翻 (没带机翻 / 到了时限 / 翻译器不可用) 的个数."""
+
+
+class NameLocalizeResult(BaseModel):
+    type: Literal[TaskType.NAME_LOCALIZE] = TaskType.NAME_LOCALIZE
+    kinds: dict[NameKind, NameLocalizeKindCounts] = Field(default_factory=dict)
+    stopped_early: bool = False
+    """机翻到了时限, 剩下的留到下一次."""
+    note: str | None = None
+    failures: list[str] = Field(default_factory=list)
+    """机翻失败明细 (原名: 原因), 有上限."""

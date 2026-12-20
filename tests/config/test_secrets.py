@@ -66,6 +66,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "feature_tags.favorite",
         "javlibrary_sync.cron",  # 定时表达式, 不是凭据
         "forum.cron",  # 定时表达式, 不是凭据
+        "name_zh.cron",  # 定时表达式, 不是凭据
+        "name_zh.mdcx_actor_url",  # 公开对照表的下载地址, 不是凭据
         "library_defaults.extrafanart_name_template",
         "library_defaults.extrafanart_template",
         "library_defaults.fanart_template",

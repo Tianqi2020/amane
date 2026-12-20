@@ -14,6 +14,7 @@ import { OriginCrumb } from "@/components/common/origin-crumb";
 import { useTranslation } from "react-i18next";
 import type { ActorField, ActorResponse, CacheKind } from "@/client/types.gen";
 import { PageHeader } from "@/components/common/page-header";
+import { LocalizedHeadingName } from "@/components/localized-names/localized-name-editor"; // (fork)
 import { SplitButton } from "@/components/common/split-button";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
 import { LockToggle, type LockProps } from "@/components/media/field-lock";
@@ -72,7 +73,7 @@ export function ActorDetailHeader({
       ]}
       title={
         <Group component="span" gap="xs" align="center" wrap="nowrap">
-          <span>{actor.name}</span>
+          <LocalizedHeadingName kind="actor" original={actor.name} /> {/* (fork) 名称中文版 */}
           <FavoriteStarButton
             isFavorite={actor.is_favorite}
             loading={favoritePending}

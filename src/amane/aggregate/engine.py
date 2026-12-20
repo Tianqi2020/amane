@@ -120,6 +120,7 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     batches,
     official_cast_settled,
     two_lists_agree,
+    upgrade_given_cast,
 )
 from .disagreement import find_field_disagreements
 from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts
@@ -3603,6 +3604,10 @@ async def _guarded_rescue(
         await _supplement_costars(graph, state, load_actor_identity, check_costar_identity)
     except Exception:
         current().exception("costar supplement failed", number=query.number)
+    try:
+        _upgrade_given_cast(state)  # (fork)
+    except Exception:
+        current().exception("given-name cast upgrade failed", number=query.number)
 
 
 def _ref_actors(view: SiteView) -> list[FilmActor]:
@@ -4130,6 +4135,32 @@ def _judge_without_reference(
             conflicts_with=list(verdict.conflicts_with),
         )
     return {node.cache_key for node, _ in pending}
+
+
+def _upgrade_given_cast(state: ExecutionState) -> None:
+    """(fork) 名单只有只写名的署名时换成两个独立完整演员表来源一致给出的全名 (``costar_gate.upgrade_given_cast``); 演员字段锁定时不动."""
+    if not state.costar_record:
+        return
+    lists = [(c.key, list(c.data.actors)) for c in state.rescue_candidates if c.node.site in COMPLETE_CAST_SITES]
+    upgraded = upgrade_given_cast(state.result.actors, lists, state.actor_identity)
+    if upgraded is None:
+        return
+    actors, keys = upgraded
+    before = [item.name for item in state.result.actors]
+    state.result.actors = actors
+    items = state.result.item_sources.setdefault("actors", {})
+    for old, item in zip(before, actors, strict=True):
+        if item.name != old:
+            items.pop(old, None)
+            items[item.name] = keys[0]
+            state.actor_sources[item.name] = list(keys)
+    current().info(
+        "given-name cast replaced by full names",
+        number=state.number,
+        credits=before,
+        names=[item.name for item in actors],
+        sources=list(keys),
+    )
 
 
 def _agreed(graph: FetchGraph, state: ExecutionState) -> bool:

@@ -25,6 +25,7 @@ from ..crawlers.same_number import clearly_closer
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .actor_merge import ActorEntity, site_group
+from .given_name import given_fits, given_only  # (fork)
 from .reconcile import norm_text
 
 DATE_AGREE_DAYS = 60
@@ -427,12 +428,21 @@ def _entity_ids(names: Iterable[str]) -> frozenset[int]:
 
 
 def _compare_actors(a: SiteView, b: SiteView) -> bool | None:
-    """演员: 比较键 (署名与括号别名, 假名归一) 有交集为一致; 没有时再按演员库实体认人 (旧艺名 / 改名后的现艺名是同一实体), 仍没有才算冲突."""
+    """演员: 比较键 (署名与括号别名, 假名归一) 有交集为一致; 没有时再按演员库实体认人 (旧艺名 / 改名后的现艺名是同一实体), 仍没有才算冲突.
+
+    (fork) 一方只写名不写姓 (``given_name``): 与对方的全名对得上算一致, 对不上不算冲突 (只写名说明不了是谁)."""
     if not a.actors or not b.actors:
         return None
     if a.actors & b.actors:
         return True
-    return bool(_entity_ids(a.actor_names) & _entity_ids(b.actor_names))
+    ids_a, ids_b = _entity_ids(a.actor_names), _entity_ids(b.actor_names)
+    if ids_a & ids_b:
+        return True
+    entities = _ACTOR_ENTITIES.get()  # (fork)
+    for given, (other, other_ids) in ((a, (b, ids_b)), (b, (a, ids_a))):
+        if given_only(given.actor_names):
+            return True if given_fits(given.actor_names, given.actors, other.actors, other_ids, entities) else None
+    return False
 
 
 def _compare_title(a: SiteView, b: SiteView) -> bool | None:

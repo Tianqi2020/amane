@@ -13,6 +13,7 @@ import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { FeatureVisibilityCard } from "@/components/ui-features/feature-visibility-card"; // (fork)
+import { NameZhCard } from "@/components/localized-names/name-zh-card"; // (fork)
 import { SettingsActionLinks } from "./settings-action-links";
 import { OTHER_PAGE_ID, type ResolvedGroup, type ResolvedPage } from "./resolve";
 
@@ -22,6 +23,7 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   llm: () => <LlmServiceCard />,
   performer_flag: () => <PerformerFlagCard />,
   forum: () => <ForumCard />, // (fork)
+  name_zh: () => <NameZhCard />, // (fork)
 };
 
 const blockDomId = (anchor: string) => `settings-block-${anchor}`;
