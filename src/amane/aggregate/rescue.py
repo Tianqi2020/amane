@@ -248,6 +248,27 @@ class RescueVerdict:
     """不计入冲突的离群参照: 它自己与多数参照互相冲突 (见 ``judge_rescue``)."""
     soft_conflict: tuple[Dimension, ...] = ()
     """没有按冲突排除的「软冲突」: 只有演员维度不一致、其余维度都一致 (见 ``_soften_pair``); 共演由共演判定另行处置 (单站的进待审)."""
+    softened: dict[str, list[str]] = field(default_factory=dict)
+    """各参照比对里没算作冲突的维度与原因 (参照站 -> ``维度:原因``): 再贩 / 再发日期 (``date:reissue``, 片商随之 ``maker:reissue``)、
+    参照名单比兜底来源短或只写了名 (``actors:incomplete_list`` / ``actors:short_names``). 留痕用, 不影响判定."""
+    outvoted: tuple[str, ...] = ()
+    """与兜底结果冲突、但被多数一致的参照压过的参照站 (``_majority_excludes``: 冲突方的独立站点组少于一致方, 或相等而冲突方没有权威锚)."""
+
+    def basis(self) -> dict[str, Any]:
+        """判定依据里值得留痕的部分 (任务结果的兜底站报告与日志用); 没有就是空字典."""
+        out: dict[str, Any] = {}
+        if self.soft_conflict:
+            out["soft_conflict"] = [str(d) for d in self.soft_conflict]
+        if self.softened:
+            out["softened"] = {k: list(v) for k, v in self.softened.items()}
+        if self.outvoted:
+            out["outvoted"] = list(self.outvoted)
+            out["conflicts_with"] = list(self.conflicts_with)
+        if self.discounted:
+            out["discounted"] = list(self.discounted)
+        if self.supported_by:
+            out["supported_by"] = list(self.supported_by)
+        return out
 
     def to_exclusion(self) -> RescueExclusion:
         """被丢弃的兜底结果记入任务结果的排除清单 (不是审核项: ``needs_review`` 恒为假)."""
@@ -355,9 +376,13 @@ SOFT_ACTOR_MIN_OTHER_DIMENSIONS = 2
 
 
 def _without_date_conflict(pair: PairComparison) -> PairComparison:
-    return PairComparison(
-        pair.a, pair.b, pair.agree, tuple(d for d in pair.conflict if d is not Dimension.DATE), pair.maker_conflict
-    )
+    """再贩 / 再发日期的参照: 日期冲突不算. 片商冲突按 ``identity.compare_views`` 同一规则重算 —— 片商只给日期冲突作佐证, 日期冲突去掉后,
+    日期 / 片长有一项一致 (或片商是唯一剩下的冲突) 时片商冲突也不算 (再发常换另一个厂牌发行)."""
+    conflict = [d for d in pair.conflict if d is not Dimension.DATE]
+    corroborated = bool({Dimension.DATE, Dimension.RUNTIME} & set(pair.agree))
+    if Dimension.MAKER in conflict and (corroborated or len(conflict) == 1):
+        conflict.remove(Dimension.MAKER)
+    return PairComparison(pair.a, pair.b, pair.agree, tuple(conflict), pair.maker_conflict)
 
 
 def _short_names_of(ref_actors: Iterable[str], own_actors: Iterable[str]) -> bool:
@@ -369,20 +394,49 @@ def _short_names_of(ref_actors: Iterable[str], own_actors: Iterable[str]) -> boo
     return bool(refs) and all(is_short_kana(r) and any(r in o and r != o for o in owns) for r in refs)
 
 
-def _soften_pair(ref: SiteView, view: SiteView, pair: PairComparison, known_male: Collection[str]) -> PairComparison:
-    """把「不算数的冲突」从一个参照的比对里去掉:
+def _soften_pair(
+    ref: SiteView, view: SiteView, pair: PairComparison, known_male: Collection[str]
+) -> tuple[PairComparison, str | None]:
+    """把「不算数的演员冲突」从一个参照的比对里去掉: 参照的名单比兜底来源的短 (只列主演 / 合集、素人 / 官方只写一部分人), 名单不完整,
+    不相交不说明是另一部片; 或参照只写了名 (``_short_names_of``). 返回 (去掉后的比对, 去掉的原因 ``actors:incomplete_list`` / ``actors:short_names``;
+    没去掉为 ``None``). 再贩 / 再发日期另由 ``_without_date_conflict`` 处理."""
+    if Dimension.ACTORS not in pair.conflict:
+        return pair, None
+    ref_actors = _non_male_view(ref, known_male).actors
+    own_actors = _non_male_view(view, known_male).actors
+    if len(ref_actors) < len(own_actors):
+        why = "actors:incomplete_list"
+    elif _short_names_of(ref_actors, own_actors):
+        why = "actors:short_names"
+    else:
+        return pair, None
+    conflict = tuple(d for d in pair.conflict if d is not Dimension.ACTORS)
+    return PairComparison(pair.a, pair.b, pair.agree, conflict, pair.maker_conflict), why
 
-    - 演员: 参照的名单比兜底来源的短 (只列主演 / 合集、素人 / 官方只写一部分人), 名单不完整, 不相交不说明是另一部片;
-    - 日期: 参照的日期整体比兜底来源的晚 (再发 / 再贩日期, 同片不同发行), 不是另一部片 —— 再由 ``judge_rescue`` 要求至少两个别的独立组与兜底来源的日期一致才用.
-    """
-    conflict = list(pair.conflict)
-    agree = list(pair.agree)
-    if Dimension.ACTORS in conflict:
-        ref_actors = _non_male_view(ref, known_male).actors
-        own_actors = _non_male_view(view, known_male).actors
-        if len(ref_actors) < len(own_actors) or _short_names_of(ref_actors, own_actors):
-            conflict.remove(Dimension.ACTORS)
-    return PairComparison(pair.a, pair.b, tuple(agree), tuple(conflict), pair.maker_conflict)
+
+def _majority_excludes(pairs: Sequence[tuple[SiteView, PairComparison]]) -> bool:
+    """有冲突的参照够不够排除兜底结果, 逐个冲突维度数独立站点组: 在这一维上与兜底结果冲突的组 (冲突方), 对在这一维上与它一致、且整体没有冲突的组
+    (一致方; 这一维没有数据的参照不算支持). 任一维满足其一即排除:
+
+    - 冲突方多于一致方;
+    - 两边一样多, 而冲突方里有权威站 (``AUTHORITATIVE_SITES``);
+    - 冲突方里有权威站、一致方里没有 (权威锚说是另一部片时, 几个聚合站的一致压不过它, 与 ``_outlier_references`` 同一口径).
+
+    其余 (一致方更多, 或一样多而冲突方只有聚合站) 时冲突不算数: 一个非权威参照的一票不能否决, 冲突站记进 ``RescueVerdict.outvoted``."""
+    for dim in dict.fromkeys(d for _, pair in pairs for d in pair.conflict):
+        against = [ref for ref, pair in pairs if dim in pair.conflict]
+        backing = [ref for ref, pair in pairs if dim in pair.agree and not pair.conflict]
+        conflicting = {site_group(ref.site) for ref in against}
+        agreeing = {site_group(ref.site) for ref in backing} - conflicting
+        auth_against = any(ref.site in AUTHORITATIVE_SITES for ref in against)
+        auth_backing = any(ref.site in AUTHORITATIVE_SITES for ref in backing)
+        if (
+            len(conflicting) > len(agreeing)
+            or (len(conflicting) == len(agreeing) and auth_against)
+            or (auth_against and not auth_backing)
+        ):
+            return True
+    return False
 
 
 def _reissue_date_refs(
@@ -411,8 +465,10 @@ def judge_rescue(
     """兜底结果 (站 ``site``) 对一组参照站视图的判定.
 
     各参照分别与它比对 (``identity.compare_views``): 一致维度取并集, 冲突维度取并集. 并集里没有冲突且至少
-    ``MIN_AGREE_DIMENSIONS`` 个一致维度才算同一片; 有任一冲突丢弃 (哪怕只有一个维度 — 兜底来源是旧页, 宁缺毋滥);
-    一致维度不足是「比不出」, 同样丢弃.
+    ``MIN_AGREE_DIMENSIONS`` 个一致维度才算同一片; 一致维度不足是「比不出」, 丢弃.
+
+    有冲突时不再是「任一参照冲突就丢弃」: 冲突方的独立站点组要多于一致方, 或一样多而冲突方里有权威锚 (``_majority_excludes``) 才丢弃;
+    冲突方是少数时按一致方的一致维度判, 被压过的冲突站记 ``outvoted``. 再贩日期 / 名单不完整等不算数的冲突记 ``softened`` 留痕.
     """
     views = build_views([(site, meta)])
     if not references or not views:
@@ -420,13 +476,22 @@ def judge_rescue(
     view = _non_male_view(views[0], known_male)
     all_pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
     reissue = _reissue_date_refs(view, all_pairs, known_male)
-    all_pairs = [
-        (
-            ref,
-            _soften_pair(ref, view, _without_date_conflict(pair) if ref.site in reissue else pair, known_male),
-        )
-        for ref, pair in all_pairs
-    ]
+    softened: dict[str, list[str]] = {}
+    adjusted: list[tuple[SiteView, PairComparison]] = []
+    for ref, pair in all_pairs:
+        if ref.site in reissue:
+            dated = _without_date_conflict(pair)
+            softened.setdefault(ref.site, []).extend(
+                f"{d}:reissue"
+                for d in pair.conflict
+                if d in (Dimension.DATE, Dimension.MAKER) and d not in dated.conflict
+            )
+            pair = dated
+        pair, why = _soften_pair(ref, view, pair, known_male)
+        if why is not None:
+            softened.setdefault(ref.site, []).append(why)
+        adjusted.append((ref, pair))
+    all_pairs = adjusted
     outliers = _outlier_references(all_pairs, known_male)
     pairs = [(ref, pair) for ref, pair in all_pairs if ref.site not in outliers]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
@@ -460,7 +525,25 @@ def judge_rescue(
             conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
             comparisons=comparisons,
             discounted=discounted,
+            softened=softened,
         )
+    if conflict and not _majority_excludes(pairs):
+        # 冲突的参照是少数 (一致方的独立站点组更多, 或一样多而冲突方没有权威锚): 一个非权威参照的一票不否决; 一致维度只数一致方的
+        majority_agree = tuple(dict.fromkeys(d for _, pair in pairs if not pair.conflict for d in pair.agree))
+        if len(majority_agree) >= MIN_AGREE_DIMENSIONS:
+            return RescueVerdict(
+                site,
+                accepted=True,
+                reason=None,
+                agree=majority_agree,
+                conflict=conflict,
+                references=ref_sites,
+                conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
+                comparisons=comparisons,
+                discounted=discounted,
+                softened=softened,
+                outvoted=tuple(ref.site for ref, pair in pairs if pair.conflict),
+            )
     if conflict:
         supported = _independent_support(site, view, references, file_duration, supporters, known_male)
         if supported:
@@ -475,6 +558,7 @@ def judge_rescue(
                 conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
                 comparisons=comparisons,
                 discounted=discounted,
+                softened=softened,
                 supported_by=supported,
             )
         return RescueVerdict(
@@ -487,6 +571,7 @@ def judge_rescue(
             references=ref_sites,
             comparisons=comparisons,
             discounted=discounted,
+            softened=softened,
         )
     if len(agree) < MIN_AGREE_DIMENSIONS:
         reason = RescueReason.UNSURE if comparisons else RescueReason.NO_REFERENCE
@@ -498,6 +583,7 @@ def judge_rescue(
             references=ref_sites,
             comparisons=comparisons,
             discounted=discounted,
+            softened=softened,
         )
     return RescueVerdict(
         site,
@@ -507,6 +593,7 @@ def judge_rescue(
         references=ref_sites,
         comparisons=comparisons,
         discounted=discounted,
+        softened=softened,
         soft_conflict=soft,
     )
 
@@ -736,6 +823,8 @@ class RescueSiteReport:
     """在共享主机门 (存档门等) 前排队的秒数; 没排过队为 ``None``. 不计入取回时限."""
     triggers: list[str] = field(default_factory=list)
     """这个站这次为什么被请求 (``RescueTrigger`` 取值); 没请求的站留空, 原因在 ``reason`` (如 ``on_demand_not_triggered``)."""
+    basis: dict[str, Any] = field(default_factory=dict)
+    """身份核对里值得留痕的依据 (``RescueVerdict.basis``: 软冲突、没算作冲突的维度、被多数压过的冲突站等); 没有为空, 空时不写进结果."""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -747,6 +836,8 @@ class RescueSiteReport:
             "fields": list(self.fields),
             "queue_seconds": self.queue_seconds,
         }
+        if self.basis:
+            out["basis"] = dict(self.basis)
         if (
             self.status == RescueStatus.FAILED
             and permanent_failure_reason(self.site, "failed", self.reason) is not None
@@ -978,8 +1069,10 @@ class CostarReason(StrEnum):
     SINGLE_SOURCE = "single_source"
     """只有一个独立来源列了他."""
     IDENTITY_AMBIGUOUS = "identity_ambiguous"
-    """名字在演员库里对应多个互不相干的实体 (同名异人), 定不下是谁. 只有一个站点组列了时进待审 (``PENDING``); 两个以上独立站点组都列了时名字照补
-    (``ADOPTED``), 只是挂到哪个实体要人指认."""
+    """名字在演员库里对应多个互不相干的实体 (同名异人), 本片证据 (演员页作品列表, ``actor_merge.settle_by_film_pages``) 也定不下是谁.
+    只有一个站点组列了时不补、进待审; 两个以上独立站点组都列了时 ``judge_costar`` 判补入 (``ADOPTED``), 名字照补进名单, 引擎另记一条
+    ``PENDING`` 的指认待审 (人已在名单里, 问的是挂哪个实体: 采纳 = 认可落库挂到的实体, 撤回 = 不是这个人、之后不再补). 主名单里各站写法不同、
+    又定不出实体的人 (``ActorMerge.unsettled``) 同样记这条指认待审."""
     IDENTITY_SUSPECT = "identity_suspect"
     """演员库里这个人的站点结果身份核对 (Q108) 都不通过 (suspect / foreign), 不能当作是这个人."""
     DUPLICATE_SUSPECT = "duplicate_suspect"
@@ -1077,7 +1170,7 @@ def judge_costar(
         return CostarStatus.PENDING, CostarReason.TS_SIGNAL
     if len(extra.groups) >= MIN_COSTAR_GROUPS:
         # 两个以上独立站点组都列了这个名字: 名单里要有它. 名字在演员库里对应多个实体 (同名异人) 只是「挂到哪个实体」定不下, 不是「补不补」
-        # 定不下: 补入并留 ``IDENTITY_AMBIGUOUS`` 的原因, 实体由人在待审里指认 (不自动挂到任何一个)
+        # 定不下: 补入并留 ``IDENTITY_AMBIGUOUS`` 的原因, 引擎据此另记指认待审 (``PENDING``), 实体由人在待审里指认
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_AMBIGUOUS if extra.ambiguous else None
     if (
         identity is CostarIdentity.CONFIRMED
