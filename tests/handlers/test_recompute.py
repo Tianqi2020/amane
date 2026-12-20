@@ -561,16 +561,28 @@ async def _async(value: dict) -> dict:
     return value
 
 
+@pytest.mark.parametrize(
+    ("concurrency", "allow_model_calls", "llm_concurrency", "expected_peak"),
+    [(3, False, 1, 3), (4, True, 2, 2), (4, True, 3, 3), (2, True, 8, 2)],
+)
 @pytest.mark.asyncio
 async def test_concurrency_overlaps_movies_and_keeps_results_in_id_order(
-    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    concurrency: int,
+    allow_model_calls: bool,
+    llm_concurrency: int,
+    expected_peak: int,
 ) -> None:
-    """(fork) 批内同时跑 ``concurrency`` 部: 同时在跑的不超过上限、确实叠起来了; 结果与游标仍按 id 顺序, 和一部接一部一样."""
+    """(fork) 批内同时跑 ``concurrency`` 部: 同时在跑的不超过上限、确实叠起来了; 允许调模型时再不超过 llm.max_concurrency;
+    结果与游标仍按 id 顺序, 和一部接一部一样."""
     import asyncio
 
     lineage, _ = layers
     first = await _first_scrape(repo, resource_store)
-    handler, _ = _recompute(repo, resource_store)
+    scrape, _ = _handler(repo, resource_store, spy=True)
+    handler = RecomputeHandler(repo, scrape, lambda: HotSettings().rating, lambda: llm_concurrency)
     real = handler._one
     running = peak = 0
 
@@ -587,9 +599,16 @@ async def test_concurrency_overlaps_movies_and_keeps_results_in_id_order(
     handler._one = tracked  # type: ignore[method-assign]
     ids = [first, first + 500, first + 501, first + 502, first + 503]
     done = await handler.handle(
-        RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=5, concurrency=3, max_per_second=200)
+        RecomputePayload(
+            scope="metadata_ids",
+            metadata_ids=ids,
+            batch=5,
+            concurrency=concurrency,
+            max_per_second=200,
+            allow_model_calls=allow_model_calls,
+        )
     )
-    assert peak == 3
+    assert peak == expected_peak
     assert done.result is not None and done.result.done == 5 and done.result.last_id == ids[-1]
     assert done.result.failed == 4  # 后 4 个 id 不存在: 只记失败, 不影响第一部
     row = await store_api.get_result(lineage, first)

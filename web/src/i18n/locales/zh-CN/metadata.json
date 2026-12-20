@@ -485,7 +485,11 @@
     "filterNoInfo": "无信息的演员",
     "filterNoImageTri": "无头像的演员",
     "filterUnknownGender": "性别未知的演员",
-    "presence": { "any": "不限", "only": "只显示", "hide": "不显示" },
+    "presence": {
+      "any": "不限",
+      "only": "只显示",
+      "hide": "不显示"
+    },
     "filterFilmless": "没有作品的演员",
     "filmless": {
       "show": "不限",
@@ -990,5 +994,58 @@
     "manual": "手动",
     "saved": "已改为「{{name}}」",
     "cleared": "已改回自动识别"
+  },
+  "localizedNames": {
+    "edit": "改中文名",
+    "editTitle": "中文版",
+    "originalLabel": "原名: {{name}}",
+    "placeholder": "填写中文名",
+    "editHint": "手动填的最优先, 自动生成不会改它; 撤销后按规则或机翻重新生成. 只影响显示和 NFO, 搜索与匹配仍用原名.",
+    "revert": "撤销手动",
+    "saved": "中文名已保存",
+    "reverted": "已撤销手动中文名, 正在重新生成",
+    "none": "还没有中文版",
+    "failed": "机翻失败",
+    "machineHint": "本机大模型翻译, 未经核对",
+    "origin": {
+      "manual": "手动",
+      "recognized": "公认",
+      "rule": "字形转换",
+      "machine": "机翻"
+    },
+    "kinds": {
+      "actor": "演员",
+      "series": "系列",
+      "studio": "片商",
+      "publisher": "厂牌",
+      "title": "片名"
+    },
+    "card": {
+      "disabled": "名称中文版还没启用. 打开下面的「启用名称中文版」并保存后, 这里会显示各类名字的覆盖情况.",
+      "coverage": "覆盖情况",
+      "kind": "种类",
+      "names": "名字数",
+      "columns": {
+        "manual": "手动",
+        "recognized": "公认",
+        "rule": "字形转换",
+        "machine": "机翻",
+        "failed": "机翻失败",
+        "missing": "未生成"
+      },
+      "hint": "新名字入库后几分钟内按 手动 > 公认 > 字形转换 生成; 机翻在定时时段里分批跑. 「立即生成」现在就跑一轮 (含机翻, 跑满时限就停). 「补抓维基中文名」给还没有按语言记录维基名字的演员重新抓维基两站, 公认中文名要用.",
+      "generate": "立即生成",
+      "generateQueued": "已排入生成任务",
+      "wiki": "补抓维基中文名",
+      "wikiQueued": "已为 {{num}} 位演员排入维基重抓"
+    },
+    "result": {
+      "changed": "更新 {{value}}",
+      "machineOk": "机翻成功 {{value}}",
+      "machineFailed": "机翻失败 {{value}}",
+      "pending": "待机翻 {{value}}",
+      "stoppedEarly": "跑满本次时限, 没翻完的留到下一次",
+      "moreFailures": "另有 {{num}} 条失败"
+    }
   }
 }

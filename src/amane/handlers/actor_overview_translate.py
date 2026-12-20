@@ -6,8 +6,8 @@
 
 来源语言以来源为主: 维基快照的网址主机名就是语言版本 (zh 版不翻译, 只做简繁转换, 其中夹的假名不是日文简介),
 网址没有语言时才看字符证据; 判不出的不送翻译. 手动指定 (``force_lang``) 可覆盖.
-走影片简介同一个翻译器实例 (并发上限、限速、请求超时与失败重试一次都是它的), 任务内按演员串行,
-任务类型另受 ``worker.type_concurrency`` 限制为 1, 本机模型的显存按整个应用算.
+走影片简介同一个翻译器实例 (并发上限、限速、请求超时与失败重试一次都是它的). (fork) 任务内同时处理 ``llm.max_concurrency`` 个演员,
+在途请求数仍由翻译器的并发名额把关 (本机模型的显存按整个应用算); 任务类型另受 ``worker.type_concurrency`` 限制为 1.
 
 专名保护 (Q139/Q136③): 模型会把假名人名改成编造的汉字. 翻译前建术语表 (本人展示名与全部别名, 简介里出现的库内其他演员名 /
 别名与片商、系列名), 把原文里的这些名字换成占位符送翻译, 译后还原并核对; 占位符丢失或术语表名字没有原样出现在译文里,
@@ -16,9 +16,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import asyncio
+from collections.abc import Coroutine, Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -139,22 +140,20 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         result = ActorOverviewTranslateResult(requested=len(ids))
         changed: list[int] = []
         known = await self._repo.list_protected_names() if ids else ([], [], [])
-        for done, actor_id in enumerate(ids, start=1):
-            # 每个演员前重取设置与翻译器: 任务跑得久, 期间可能改了模型或提示词.
-            hot, translator = self._settings()
-            if translator is None or not isinstance(translator, OverviewTranslator):
-                result.failed += 1
-                self._note(result, str(actor_id), "翻译器不可用")
-                continue
-            target = hot.scraping.field_language.get(MetadataField.PLOT)
-            if target is None:
-                result.unchanged += 1
-                continue
-            if await self._one(
-                actor_id, translator, target, result, force=force, force_lang=payload.force_lang, known=known
-            ):
-                changed.append(actor_id)
-            await self.report_progress(done, len(ids), f"actor {actor_id}")
+        # (fork) 同时处理几个演员: 一个一个来时翻译器的并发名额只用到 1 个; 上限取任务开始时的 llm.max_concurrency.
+        slots = asyncio.Semaphore(max(1, hot.llm.max_concurrency))
+        done = 0
+
+        async def one(actor_id: int) -> None:
+            nonlocal done
+            async with slots:
+                if await self._step(actor_id, result, force=force, force_lang=payload.force_lang, known=known):
+                    changed.append(actor_id)
+                done += 1
+                await self.report_progress(done, len(ids), f"actor {actor_id}")
+
+        await _all_or_cancel([one(actor_id) for actor_id in ids])
+        changed.sort()
         logger.info(
             "actor overview translate done",
             requested=result.requested,
@@ -165,6 +164,27 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
         )
         push_ids = sorted(set(payload.actor_ids) if payload.push_after else set(changed))
         return TaskResult(success=True, result=result, followups=self._push_followups(hot, push_ids))
+
+    async def _step(
+        self,
+        actor_id: int,
+        result: ActorOverviewTranslateResult,
+        *,
+        force: bool,
+        force_lang: str | None,
+        known: tuple[Sequence[str], Sequence[str], Sequence[str]],
+    ) -> bool:
+        """处理一个演员 (重取设置与翻译器: 任务跑得久, 期间可能改了模型或提示词), 返回显示值是否变了."""
+        hot, translator = self._settings()
+        if translator is None or not isinstance(translator, OverviewTranslator):
+            result.failed += 1
+            self._note(result, str(actor_id), "翻译器不可用")
+            return False
+        target = hot.scraping.field_language.get(MetadataField.PLOT)
+        if target is None:
+            result.unchanged += 1
+            return False
+        return await self._one(actor_id, translator, target, result, force=force, force_lang=force_lang, known=known)
 
     @staticmethod
     def _push_followups(hot: HotSettings, actor_ids: list[int]) -> list[FollowupTask]:
@@ -334,3 +354,14 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
     def _note(result: ActorOverviewTranslateResult, name: str, reason: str) -> None:
         if len(result.failures) < _FAILURES_LIMIT:
             result.failures.append(f"{name}: {reason}")
+
+
+async def _all_or_cancel(jobs: Sequence[Coroutine[Any, Any, None]]) -> None:
+    """(fork) 并发跑完全部; 任何一个抛出 (含任务被取消) 时取消其余的并等它们结束, 再把原异常抛出, 不留后台残留."""
+    tasks = [asyncio.create_task(job) for job in jobs]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

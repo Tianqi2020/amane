@@ -17,6 +17,7 @@ from .javlibrary_sync import *  # (fork)
 from .legacy_cleanup import *
 from .lineage_backfill import *
 from .models import *
+from .name_localize import *  # (fork)
 from .nfo_field_sync import *
 from .nfo_tag_repair import *
 from .outputs_check import *

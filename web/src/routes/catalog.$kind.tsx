@@ -31,6 +31,7 @@ import {
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useUIStore } from "@/stores/ui";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 
 const CATALOG_VIEWS = ["cloud", "list"] as const;
 
@@ -90,7 +91,7 @@ function FacetChip({
             <FacetFavoriteMark />
           </Text>
         )}
-        {facet.name}
+        <ShownName kind={kind} name={facet.name} /> {/* (fork) 名称中文版 */}
         <Text span c="dimmed" size="xs" ml={6} style={{ fontSize: Math.max(10, size - 3) }}>
           ({facet.count})
         </Text>

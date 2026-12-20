@@ -45,6 +45,9 @@ class ActorMetadata(BaseModel):
     """页面列出的作品里最早的日期 (``YYYY-MM-DD``); 无日期时为空."""
     source_gender: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """(fork) 来源给的原始性别标签 (stash-box 的 ``TRANSGENDER_FEMALE`` 等); 为空时不写进快照 (其它来源与旧快照的哈希不变), 供变性类演员标记读取."""
+    name_labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    """(fork) 来源按语言给的名字标签 (维基数据的 ``labels``: 语言代码 -> 写法); 只进 raw, 供名称中文版判定公认中文名
+    (``localized_names.sources.wiki_labels``). 为空时不写进快照 (其它来源与旧快照的哈希不变)."""
     fetched_at: str | None = None
     """取到该快照的 UTC 时间 (ISO 8601), 存量核对据此判断快照是否过期."""
 
