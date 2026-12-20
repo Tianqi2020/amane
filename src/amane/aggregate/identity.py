@@ -465,11 +465,30 @@ def _plain_title_key(view: SiteView) -> str:
     return norm_text(text)
 
 
+PLAIN_TITLE_CONTAIN_MIN_CHARS = 6
+PLAIN_TITLE_CONTAIN_RATIO = 0.6
+
+
 def titles_identical(a: SiteView, b: SiteView) -> bool:
-    """两站的标题 (去掉发行标记与番号后) 完全相同且不短于 ``TITLE_CONTAINMENT_MIN_CHARS``: 正面一致. 汉字为主、假名不够比的标题
-    (``全国裏風俗紀行VOL.1``) 在 ``_compare_title`` 里不参与比对, 这里仍能认出同一个标题; 卷号不同 (VOL.1 对 VOL.4) 不相等."""
+    """两站是同一个标题 (正面一致): 去掉发行标记与番号后完全相同 (不短于 ``TITLE_CONTAINMENT_MIN_CHARS``), 或较短的一个被较长的完整包含
+    (不短于 ``PLAIN_TITLE_CONTAIN_MIN_CHARS`` 且占较长的 ``PLAIN_TITLE_CONTAIN_RATIO`` 以上, 包含处两端不是被截断的数字: VOL.1 不算包含于
+    VOL.11). 汉字为主、假名不够比的标题 (``全国裏風俗紀行VOL.1``) 在 ``_compare_title`` 里不参与比对, 这里仍能认出同一个标题
+    (``日本全国裏風俗紀行VOL.11`` 对 ``全国裏風俗紀行 VOL.11``); 卷号不同 (VOL.1 对 VOL.4) 不算."""
     ka, kb = _plain_title_key(a), _plain_title_key(b)
-    return len(ka) >= TITLE_CONTAINMENT_MIN_CHARS and ka == kb
+    if len(ka) >= TITLE_CONTAINMENT_MIN_CHARS and ka == kb:
+        return True
+    short, long_ = sorted((ka, kb), key=len)
+    if len(short) < PLAIN_TITLE_CONTAIN_MIN_CHARS or len(short) < len(long_) * PLAIN_TITLE_CONTAIN_RATIO:
+        return False
+    pos = long_.find(short)
+    while pos >= 0:
+        end = pos + len(short)
+        cut_before = pos > 0 and long_[pos - 1].isdigit() and short[0].isdigit()
+        cut_after = end < len(long_) and long_[end].isdigit() and short[-1].isdigit()
+        if not cut_before and not cut_after:
+            return True
+        pos = long_.find(short, pos + 1)
+    return False
 
 
 def same_film_strict(a: SiteView, b: SiteView) -> bool:

@@ -425,3 +425,33 @@ def test_edition_review_reason_follows_cause() -> None:
         state(UNDECIDED_REMASTER, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.REMASTER})
     )
     assert "重制版" in remaster["reason"]
+
+
+def test_titles_match_by_containment_but_not_across_volume_digits() -> None:
+    """URFD-011: dmm「日本全国裏風俗紀行VOL.11」对 prestige「全国裏風俗紀行 VOL.11」(多了「日本」): 同一个标题; VOL.1 不算包含于 VOL.11."""
+    views = {
+        v.site: v
+        for v in build_views(
+            [
+                ("a", _m("X-1", title="日本全国裏風俗紀行VOL.11")),
+                ("b", _m("X-1", title="全国裏風俗紀行 VOL.11")),
+                ("c", _m("X-1", title="全国裏風俗紀行VOL.1")),
+            ]
+        )
+    }
+    assert titles_identical(views["a"], views["b"])
+    assert not titles_identical(views["b"], views["c"])
+    assert not titles_identical(views["a"], views["c"])
+
+
+def test_reissue_page_with_contained_title_is_reissue() -> None:
+    n = "URFD-011"
+    results = {
+        "dmm": _m(n, title="日本全国裏風俗紀行VOL.11", release="2020-01-24", runtime=264, studio="黒船"),
+        "mgstage": _m(
+            "326URFD-011", title="日本全国裏風俗紀行 VOL.11", release="2020-01-24", runtime=264, studio="黒船"
+        ),
+        "prestige": _m(n, title="全国裏風俗紀行 VOL.11", release="2021-11-03", runtime=264, studio="プレステージ"),
+    }
+    j = judge_sites(build_views(list(results.items())))
+    assert "prestige" in j.reissue
