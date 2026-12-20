@@ -44,7 +44,7 @@ from ..parsing.genre_canon import (
 )
 from ..utils.name_key import match_key
 from .hot_source import HotSource
-from .models import GenreCanonicalizePayload, GenreCanonicalizeResult
+from .models import GenreCanonicalizePayload, GenreCanonicalizeResult, ScrapePayload
 from .protocol import TaskHandler, TaskResult
 from .tag_translation import TagTranslator
 
@@ -91,6 +91,14 @@ class GenreCounts:
     kept: int = 0
     split: int = 0
     blocked: int = 0
+
+    def add(self, other: GenreCounts) -> None:
+        """(fork) 把一部片的计数并进来."""
+        self.mapped += other.mapped
+        self.attr_dropped += other.attr_dropped
+        self.kept += other.kept
+        self.split += other.split
+        self.blocked += other.blocked
 
 
 @dataclass
@@ -568,20 +576,29 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         before = {name for film in films for name in film.tags}
         after: set[str] = set()
         counts = GenreCounts()
+        emptied: list[int] = []
         for start in range(0, len(films), _BATCH):
             batch = films[start : start + _BATCH]
             changes: list[MetadataFacetChange] = []
             for film in batch:
                 kept_raw = set(cleaned[film.metadata_id])
+                film_counts = GenreCounts()  # (fork) 一部一算, 不写的片不计入
                 for tag in film.tags:
                     if tag in kept_raw:
                         continue
                     # 生成型标签丢弃; 拼坏的 X·4P 是拆开, 不算丢弃.
                     if split_glued_tag(tag) is not None:
-                        counts.split += 1
+                        film_counts.split += 1
                     else:
-                        counts.attr_dropped += 1
-                final = service.apply(cleaned[film.metadata_id], counts)
+                        film_counts.attr_dropped += 1
+                final = service.apply(cleaned[film.metadata_id], film_counts)
+                if not final:
+                    # (fork) 一个不剩 (全是属性词或被治理规则屏蔽): 库里的标签不改成空, 交离线刮削按字段链换站
+                    # (``aggregate/tag_fallback.py``); 这里只有库里的标签, 拿不到别的站的快照.
+                    emptied.append(film.metadata_id)
+                    after.update(film.tags)
+                    continue
+                counts.add(film_counts)
                 after.update(final)
                 if final != film.tags:
                     changes.append(MetadataFacetChange(metadata_id=film.metadata_id, before=final, after=film.tags))
@@ -608,9 +625,33 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         total = len(counts_by_name)
         result.miss_rate = round(((result.new_llm or 0) + (result.pending or 0)) / total, 4) if total else 0.0
         result.translation_failed = len(service.failed)
+        result.rescrape_queued = await self._queue_rescrapes(emptied, dry_run=payload.dry_run)  # (fork)
         logger.info("genre canonicalize done", **result.model_dump(exclude={"type"}))
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=result)
+
+    async def _queue_rescrapes(self, metadata_ids: Sequence[int], *, dry_run: bool) -> int:
+        """(fork) 收敛后一个不剩的片排离线刮削 (``offline=True``: 来源库快照、不请求、不调模型; 不整理), 由刮削按字段链换站.
+        dry_run 只计数."""
+        if dry_run or not metadata_ids:
+            return len(metadata_ids)
+        payloads: list[ScrapePayload] = []
+        for metadata_id in metadata_ids:
+            meta = await self._repo.get_metadata(metadata_id)
+            if meta is None:
+                continue
+            payloads.append(
+                ScrapePayload(
+                    number=meta.number,
+                    content_type=meta.content_type,
+                    variant=meta.variant or "",
+                    offline=True,
+                    no_organize=True,
+                )
+            )
+        tasks = await self._repo.create_tasks(TaskType.SCRAPE, payloads) if payloads else []
+        logger.info("genre canonicalize left films without tags, queued offline rescrape", queued=len(tasks))
+        return len(tasks)
 
     async def _backup(self) -> Path | bool | None:
         """做数据库在线备份. 没有数据目录时跳过返回 ``None``; 做了返回路径; 失败返回 ``False``."""

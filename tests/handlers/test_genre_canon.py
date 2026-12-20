@@ -478,10 +478,11 @@ async def test_blocked_names_are_counted_apart_from_dropped_attributes(repo: Rep
     async with repo._write_session() as session:
         session.add(FacetRule(kind=FacetKind.TAG, source_name="NTR", action=FacetRuleAction.BLOCK))
         await session.commit()
-    await _seed(repo, {"AAA-001": ["寝取", "高清"]})
+    await _seed(repo, {"AAA-001": ["寝取", "高清", "潮吹き"]})
     outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
     assert outcome.result is not None
     assert (outcome.result.blocked, outcome.result.attr_dropped) == (1, 1)
+    assert await _tags_of(repo, "AAA-001") == ["潮吹"]
 
 
 async def test_real_run_backs_up_before_writing_and_dry_run_does_not(repo: Repository, tmp_path: Path) -> None:
@@ -626,3 +627,37 @@ async def test_tag_equal_to_the_films_publisher_is_dropped_using_the_raw_name(re
     assert result.success
     assert await _tags_of(repo, "NSP-001") == ["巨乳"]
     assert await _tags_of(repo, "OTH-001") == ["长江STYLE"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_film_left_without_tags_keeps_them_and_is_queued_for_offline_rescrape(
+    repo: Repository, dry_run: bool
+) -> None:
+    films = {"AAA-001": FILMS["AAA-001"], "ATT-001": ["高清", "4K", "单体作品"]}
+    await _seed(repo, films)
+
+    outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False, dry_run=dry_run))
+
+    assert outcome.success and outcome.result is not None
+    result = outcome.result
+    # 全是属性词的片: 库里的标签不改成空, 也不计入丢弃数; 另一部照常收敛.
+    assert await _tags_of(repo, "ATT-001") == ["高清", "4K", "单体作品"]
+    assert result.rescrape_queued == 1
+    assert result.attr_dropped == 4  # 只有 AAA-001 的 中文字幕 / 高清 / 单体作品 / 50％OFF…
+    assert result.films_changed == 1
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    if dry_run:
+        assert tasks == []
+        assert await _tags_of(repo, "AAA-001") == FILMS["AAA-001"]
+    else:
+        (task,) = tasks
+        assert task.payload["number"] == "ATT-001"
+        assert task.payload["offline"] is True and task.payload["no_organize"] is True
+        assert await _tags_of(repo, "AAA-001") == ["NTR", "多P", "潮吹"]
+
+
+async def test_no_film_left_without_tags_queues_nothing(repo: Repository) -> None:
+    await _seed(repo, FILMS)
+    outcome = await _handler(repo).handle(GenreCanonicalizePayload(use_llm=False))
+    assert outcome.result is not None and outcome.result.rescrape_queued == 0
+    assert await repo.list_tasks(task_types=[TaskType.SCRAPE]) == []
