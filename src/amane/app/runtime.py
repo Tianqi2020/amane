@@ -73,6 +73,7 @@ from ..handlers import (
 )
 from ..handlers.duration_review import check_durations
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
+from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.store import LineageStore
@@ -498,6 +499,8 @@ class AppRuntime:
     """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
     forum: ForumHub | None = None
     """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
+    recompute_worker: WorkerEntry | None = None
+    """(fork) 离线重算子进程入口 (``app/recompute_worker.py::worker_main``), 由 bootstrap 注入, 热重载重建处理器时传回."""
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
@@ -749,6 +752,7 @@ class AppRuntime:
                 sources_store=self.sources_store,
                 raw_page_store=self.raw_page_store,
                 forum=self.forum,
+                recompute_worker=self.recompute_worker,  # (fork)
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -1069,6 +1073,7 @@ def build_handlers(
     sources_store: SourcesStore | None = None,
     raw_page_store: RawPageStore | None = None,
     forum: ForumHub | None = None,
+    recompute_worker: WorkerEntry | None = None,  # (fork) 离线重算的子进程入口; 不给时只在本进程算
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -1255,7 +1260,13 @@ def build_handlers(
     assert isinstance(scrape_handler, ScrapeHandler)
     # (fork) 离线重算复用刮削处理器 (同一套管线, 沙盒里只算不写); 评分设置每次现取
     handlers[TaskType.RECOMPUTE] = RecomputeHandler(
-        repo, scrape_handler, lambda: (hot_source.hot() if hot_source is not None else hot).rating
+        repo,
+        scrape_handler,
+        lambda: (hot_source.hot() if hot_source is not None else hot).rating,
+        lambda: (hot_source.hot() if hot_source is not None else hot).llm.max_concurrency,
+        worker=(recompute_worker, state_dir)
+        if recompute_worker is not None and state_dir is not None
+        else None,  # (fork)
     )
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
         config=hot.r18,
