@@ -285,7 +285,9 @@ class DownloadService:
                     )
                     report.stopped_by_library += 1
                 elif links_meet_target(facts.get(number, []), cfg):
-                    await self._repo.forum_tracking_update(number, found=True, next_search_at=None, last_result=RESULT_FOUND)
+                    await self._repo.forum_tracking_update(
+                        number, found=True, next_search_at=None, last_result=RESULT_FOUND
+                    )
                     report.stopped_by_links += 1
             elif (
                 row.found

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from ..db.models import TaskStatus, TaskType
 from ..db.repos.downloads import STATUS_ACTIVE
@@ -13,7 +13,7 @@ from .states import describe
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from ..api.models.downloads import DownloadBrief
+    from ..api.models.downloads import DownloadBrief, DownloadKind, DownloadStatus, JlWantState
     from ..config import ForumConfig
     from ..db.repos import DownloadRow, LibraryInfo
     from ..db.repository import Repository
@@ -30,8 +30,8 @@ def to_brief(row: DownloadRow, view) -> DownloadBrief:  # type: ignore[no-untype
 
     active = row.status == STATUS_ACTIVE
     return DownloadBrief(
-        status=row.status,  # type: ignore[arg-type]
-        kind=row.kind,  # type: ignore[arg-type]
+        status=cast("DownloadStatus", row.status),
+        kind=cast("DownloadKind", row.kind),
         state=view.state.value if active and view is not None else None,
         phase=view.phase.value if active and view is not None else None,
         link_count=view.link_count if view is not None else 0,
@@ -40,7 +40,7 @@ def to_brief(row: DownloadRow, view) -> DownloadBrief:  # type: ignore[no-untype
         target_met=view.target_met if view is not None else False,
         next_search_at=view.next_search_at if view is not None else None,
         last_searched_at=view.last_searched_at if view is not None else None,
-        jl_state=row.jl_state,  # type: ignore[arg-type]
+        jl_state=cast("JlWantState", row.jl_state),
         jl_error=row.jl_error,
         jl_next_at=row.jl_next_at,
     )
