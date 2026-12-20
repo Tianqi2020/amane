@@ -221,6 +221,12 @@ def _kind_by_runtime(
     return next(iter(hits)) if len(hits) == 1 else None
 
 
+def _matches_no_snapshot(minutes: float, snapshots: Mapping[str, MediaMetadata]) -> bool:
+    """有快照给了不止一种片长、而文件的片长与其中每一个都差出容差: 文件不像任何一个商品."""
+    runtimes = {d.runtime for k, d in _evidence(snapshots).items() if d.runtime}
+    return len(runtimes) >= 2 and all(abs(minutes - r) > _tolerance(r) for r in runtimes)
+
+
 def file_kind(
     facts: EditionFacts, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
 ) -> tuple[EditionKind | None, str]:
@@ -234,6 +240,11 @@ def file_kind(
         reference = median(standards)
         gap = minutes - reference
         if gap > max(_tolerance(reference), reference * 0.1):
+            if _matches_no_snapshot(minutes, snapshots):
+                return (
+                    None,
+                    "",
+                )  # 文件与任何一个快照的片长都对不上 (ABP-539: 236 分, 普通版 204、特典版 270): 不凭「比普通版长」断定特典版
             return EditionKind.SPECIAL, "file_duration"
         if gap < -max(_tolerance(reference), reference * 0.1):
             return EditionKind.SPLIT, "file_duration"
@@ -269,7 +280,7 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
     kind, basis = file_kind(facts or EditionFacts(), decision.kinds, snapshots)
     if kind is None:
         decision.target = EditionKind.STANDARD
-        decision.undecided = EditionKind.REMASTER in present
+        decision.undecided = EditionKind.REMASTER in present or _file_matches_no_product(facts, snapshots)
     else:
         decision.target = kind
         decision.basis = basis
@@ -278,6 +289,11 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
         return decision  # 没有同版次的快照: 不降级 (总得有值), 标题由调用方去掉版次标记
     decision.demoted = {k for k in decision.kinds if k not in same}
     return decision
+
+
+def _file_matches_no_product(facts: EditionFacts | None, snapshots: Mapping[str, MediaMetadata]) -> bool:
+    seconds = facts.seconds if facts is not None else None
+    return bool(seconds) and _matches_no_snapshot((seconds or 0) / 60, snapshots)
 
 
 def _same_product(kind: EditionKind, target: EditionKind) -> bool:

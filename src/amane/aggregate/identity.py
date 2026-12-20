@@ -642,6 +642,9 @@ class Judgement:
     """同作品、不同商品的站 (片长与文件差很远, 其余维度对得上或比不出): 不排除, 但商品字段不取它 (除非别的站都没有值)."""
     duration: dict[str, DurationRelation] = field(default_factory=dict)
     """每个站的片长与文件时长的关系 (文件时长未知时为空)."""
+    reissue: dict[str, SiteExclusion] = field(default_factory=dict)
+    """再贩页: 与主群只差日期 / 片商、片长一致的站 (同片、不同发行). 留在主群里 (演员 / 简介 / 评分 / 链接 / 外部编号照用), 由引擎标成再版
+    (``EditionKind.REISSUE``), 发售日等商品级字段让位."""
 
 
 def _title_key(view: SiteView) -> str:
@@ -783,6 +786,23 @@ def _group_majority_losers(
     return lost
 
 
+def _is_reissue_page(
+    view: SiteView, views: Sequence[SiteView], conflicts: Mapping[tuple[str, str], PairComparison]
+) -> bool:
+    """输掉的权威站其实是再贩页: 与它冲突的每一站都只差日期 (连带片商), 片长一致, 标题 / 演员没有冲突 -> 同一部片的另一次发行."""
+    by_site = {v.site: v for v in views}
+    rivals = [by_site[o] for pair in conflicts for o in pair if view.site in pair and o != view.site]
+    if not rivals:
+        return False
+    for rival in rivals:
+        p = compare_views(rival, view)
+        if Dimension.DATE not in p.conflict or not set(p.conflict) <= {Dimension.DATE, Dimension.MAKER}:
+            return False
+        if Dimension.RUNTIME not in p.agree:
+            return False
+    return True
+
+
 def _resolve_authority_conflict(
     views: Sequence[SiteView],
     auth: Sequence[SiteView],
@@ -882,11 +902,16 @@ def _judge_plain(
             # 权威站之间判为不同片: 结果只看站与站的关系和文件时长, 与站点排列顺序无关 (见 ``_resolve_authority_conflict``).
             losers = _resolve_authority_conflict(views, auth, conflicts, proven_set, file_duration)
             if losers:
-                rest = [v for v in views if v.site not in losers]
+                by_view = {v.site: v for v in views}
+                reissue = {s_: e for s_, e in losers.items() if _is_reissue_page(by_view[s_], views, conflicts)}
+                losers = {s_: e for s_, e in losers.items() if s_ not in reissue}
+                rest = [v for v in views if v.site not in losers and v.site not in reissue]
                 inner = _judge_plain(rest, first_site, proven, file_duration)
                 inner.excluded = {**inner.excluded, **losers}
+                if reissue and inner.main:
+                    inner.main = tuple(sorted({*inner.main, *reissue}, key=lambda s_: order[s_]))
+                    inner.reissue = reissue
                 # 输掉的权威站就是错片组: 没有日期的站与它们一致、与主群冲突时同样排除
-                by_view = {v.site: v for v in views}
                 taken = {*inner.main, *inner.excluded, *inner.disputed, *inner.deferred}
                 inner.excluded.update(
                     _wrong_group_exclusions(
@@ -1411,7 +1436,57 @@ def judge_sites(
                 sorted(screen.excluded),
                 f"文件时长与 {'、'.join(sorted(screen.matched))} 吻合, 与 {'、'.join(sorted(screen.excluded))} 差很远且判为不同片",
             )
+    judgement.held.update(_unconfirmed_holds(views, judgement, witness.file_duration if witness is not None else None))
     return judgement
+
+
+NO_POSITIVE_DIMENSION = "no_positive_match"
+"""没有任何一个维度正面印证 (``SiteExclusion.dimensions``): 不冲突不等于同一片."""
+POSITIVE_RUNTIME_MINUTES = 3
+"""片长只在差不超过这么多分钟时才算正面一致 (``RUNTIME_TOLERANCE_*`` 的容差只用来判不冲突)."""
+
+
+def _positive_agreement(pair: PairComparison, a: SiteView, b: SiteView) -> bool:
+    """两站之间有正面一致的维度: 日期 / 标题 / 演员 / 片商任一一致, 或片长相差不超过 ``POSITIVE_RUNTIME_MINUTES`` 分钟."""
+    if any(dim is not Dimension.RUNTIME for dim in pair.agree):
+        return True
+    return (
+        Dimension.RUNTIME in pair.agree
+        and a.runtime is not None
+        and b.runtime is not None
+        and abs(a.runtime - b.runtime) <= POSITIVE_RUNTIME_MINUTES
+    )
+
+
+def _unconfirmed_holds(
+    views: Sequence[SiteView], judgement: Judgement, file_duration: FileDuration | None
+) -> dict[str, SiteExclusion]:
+    """没被排除、也不在主群里的非权威站, 与主群没有任何一个正面一致的维度 (只是没有冲突): 不能当本片的来源 -> held (不供值, 记身份待审).
+
+    片长与文件时长只差 3 分钟内的站 (文件本身就是正面印证)、已有别的处置 (排除 / 存疑 / 降级 / held) 的站、主群为空时不处理."""
+    by_site = {v.site: v for v in views}
+    main_views = [by_site[s] for s in judgement.main if s in by_site]
+    if not main_views:
+        return {}
+    taken = {*judgement.main, *judgement.excluded, *judgement.disputed, *judgement.held, *judgement.demoted}
+    out: dict[str, SiteExclusion] = {}
+    for v in views:
+        if v.site in taken or v.site in AUTHORITATIVE_SITES:
+            continue
+        if (
+            file_duration is not None
+            and v.runtime
+            and abs(v.runtime * 60 - file_duration.seconds) <= POSITIVE_RUNTIME_MINUTES * 60
+        ):
+            continue
+        pairs = [(m, compare_views(m, v)) for m in main_views]
+        if any(_positive_agreement(p, m, v) for m, p in pairs):
+            continue
+        ex = _build(v, main_views, pairs, [], needs_review=True)
+        ex.dimensions = [NO_POSITIVE_DIMENSION]
+        ex.basis = NO_POSITIVE_DIMENSION
+        out[v.site] = ex
+    return out
 
 
 def _judge_with_witness(

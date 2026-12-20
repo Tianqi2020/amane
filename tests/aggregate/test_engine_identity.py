@@ -165,7 +165,7 @@ class TestDisputedSources:
         assert result.excluded_sources == []
         assert [item["site"] for item in result.identity_disputes] == [BUS]
         assert set(result.raw) == {"javdb", BUS}
-        assert set(result.metadata.source_urls) == {"javdb", BUS}
+        assert set(result.metadata.source_urls) == {"javdb"}  # 存疑站可能是另一部片: 不当本片的链接
 
     @pytest.mark.asyncio
     async def test_two_authorities_exclude_aggregators_on_the_wrong_film(self) -> None:
