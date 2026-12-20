@@ -96,6 +96,10 @@ class MediaServerError(Exception):
     """服务器不可达 / 认证失败 / 响应不可解析; 说明面向日志与结果明细."""
 
 
+class MediaServerAuthError(MediaServerError):
+    """服务器拒绝了密钥 (HTTP 401 / 403): 状态页据此区分「密钥有问题」与「连不上」."""
+
+
 class MediaServerClientLike(Protocol):
     """handler 使用的最小客户端契约; 测试以替身实现."""
 
@@ -292,6 +296,10 @@ class MediaServerClient:
             headers={"Content-Type": content_type},
         )
 
+    async def ping(self) -> None:
+        """连通性与密钥检查 (状态页用): 取一次服务器信息; 连不上抛 ``MediaServerError``, 密钥被拒抛 ``MediaServerAuthError``."""
+        await self._get_json("/System/Info", {})
+
     async def _get_json(self, path: str, params: Mapping[str, str | int]) -> dict[str, Any]:
         try:
             response = await self._client.get(self._base + path, params=dict(params), headers=self._headers())
@@ -337,7 +345,7 @@ class MediaServerClient:
         if status < 300:
             return
         if status == 401:
-            raise MediaServerError("认证失败 (HTTP 401): media_server.api_key 无效")
+            raise MediaServerAuthError("认证失败 (HTTP 401): media_server.api_key 无效")
         if status == 403:
-            raise MediaServerError("权限不足 (HTTP 403): media_server.api_key 需要管理员权限")
+            raise MediaServerAuthError("权限不足 (HTTP 403): media_server.api_key 需要管理员权限")
         raise MediaServerError(f"HTTP {status}: {body[:200]}")

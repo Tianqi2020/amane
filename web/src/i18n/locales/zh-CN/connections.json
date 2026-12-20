@@ -1,0 +1,181 @@
+{
+  "description": "需要账号或密钥的网站、以及本机服务的连接情况; 每 30 分钟自动检查一次, 刮削时发现登录失效也会立即更新。",
+  "loadError": "读取登录与连接状态失败",
+  "justNow": "刚刚",
+  "expand": "展开最近检查",
+  "collapse": "收起",
+  "daysLeft_other": "{{count}} 天后",
+  "counts": {
+    "ok": "正常",
+    "warn": "需要注意",
+    "error": "出错, 需要处理",
+    "off": "未启用"
+  },
+  "legend": {
+    "sep": ": ",
+    "ok": {
+      "title": "绿色 正常",
+      "body": "最近一次检查已登录 / 密钥有效"
+    },
+    "warn": {
+      "title": "黄色 需要注意",
+      "body": "还能用, 但快出问题了 (Cookie 7 天内到期、超过 24 小时没验证、今日额度用了 90% 以上、账号被站点临时限制、没填密钥、游客模式)"
+    },
+    "error": {
+      "title": "红色 出错",
+      "body": "现在用不了, 该站刮削已暂停 (未登录 / Cookie 丢失 / 密钥无效 / 要人机验证 / 服务连不上)"
+    }
+  },
+  "sections": {
+    "login": {
+      "title": "需要登录的网站",
+      "note": "Cookie / 账号"
+    },
+    "key": {
+      "title": "需要密钥的来源",
+      "note": "API Key"
+    },
+    "local": {
+      "title": "本机服务"
+    }
+  },
+  "columns": {
+    "status": "状态",
+    "site": "网站与账号",
+    "source": "来源",
+    "service": "服务",
+    "lastVerified": "上次验证",
+    "lastChecked": "上次检查",
+    "cookieExpires": "Cookie 到期",
+    "requests": "今日请求",
+    "note": "说明",
+    "actions": "操作"
+  },
+  "name": {
+    "javdb": "JavDB",
+    "javlibrary": "JavLibrary",
+    "fc2ppvdb": "FC2 CM-ADB",
+    "x999x": "x999x 论坛",
+    "javstash": "JAVStash",
+    "stashdb": "StashDB",
+    "theporndb": "ThePornDB",
+    "dmm_affiliate": "DMM 联盟接口",
+    "llm": "本地翻译",
+    "r18dev": "r18dev 数据库",
+    "media_server": "Emby / Jellyfin"
+  },
+  "sub": {
+    "accountSet": "账号已设置",
+    "cookieSet": "Cookie 已设置",
+    "accountUnset": "没有设置账号",
+    "llm": "模型 {{model}}",
+    "r18dev": "PostgreSQL 镜像库",
+    "media_server": "媒体服务器",
+    "llmNone": "本机翻译服务"
+  },
+  "missing": {
+    "api_token": "API Key",
+    "api_user": "用户名"
+  },
+  "badge": {
+    "logged_in": "已登录",
+    "key_valid": "密钥有效",
+    "key_set": "密钥已设置",
+    "ready": "已就绪",
+    "connected": "已连接",
+    "guest_mode": "游客模式",
+    "anon_wall_cooldown": "冷却中",
+    "account_suspended": "临时限制",
+    "cookie_expiring": "快到期",
+    "budget_high": "额度将满",
+    "not_verified": "未验证",
+    "stale_check": "久未验证",
+    "check_inconclusive": "久未验证",
+    "key_missing": "没填密钥",
+    "no_import_record": "无导入记录",
+    "cookie_missing": "Cookie 丢失",
+    "cookie_expired": "Cookie 过期",
+    "logged_out": "未登录",
+    "login_required": "需要登录",
+    "needs_verify": "要人机验证",
+    "key_invalid": "密钥无效",
+    "model_missing": "模型不存在",
+    "model_missing_no_dir": "模型目录没设",
+    "service_down": "服务未运行",
+    "unreachable": "连不上",
+    "auth_failed": "密钥被拒",
+    "disabled": "未启用",
+    "reserved": "暂不接入"
+  },
+  "reason": {
+    "guest_mode": "没配登录 Cookie, 以游客身份访问, 站点会限次。",
+    "anon_wall_cooldown": "游客访问撞到登录墙, 该站暂停到 {{until}}, 之后自动放一个请求探测。",
+    "account_suspended": "账号被站点临时限制, {{until}} 前不发请求。",
+    "cookie_expiring": "Cookie {{days}} 天内到期, 到期后该站刮削会暂停。",
+    "budget_high": "今日请求额度用了 90% 以上。",
+    "not_verified": "还没验证过, 稍后自动检查, 也可以点「测试登录」。",
+    "stale_check": "超过 24 小时没验证登录状态。",
+    "check_inconclusive": "上次检查没有结论 ({{reason}}), 超过 24 小时没验证。",
+    "cookie_missing": "设置里的登录 Cookie 没有了 (可能被网站清除)。该站刮削已暂停, 请重新登录或导入 Cookie。",
+    "cookie_expired": "Cookie 已过期, 该站刮削已暂停。请重新登录或导入 Cookie。",
+    "logged_out": "页面显示「未登录」, Cookie 可能被网站清除或失效。该站刮削已暂停。",
+    "login_required": "站点要求登录, 登录已失效。该站刮削已暂停, 重新登录或导入 Cookie 后自动恢复。",
+    "needs_verify": "论坛搜索遇到人机验证, 追踪已暂停 ({{tracking}} 部在追踪中)。点「打开验证窗口」过一次验证。",
+    "key_missing": "已启用但没填 {{missing}}, 这个来源现在不会用到。",
+    "key_invalid": "站点拒绝了这个密钥 (HTTP 401 / 403), 该来源已暂停。请检查 API Key 和用户名。",
+    "key_valid": "最近一次请求, 密钥被站点接受。",
+    "key_set": "密钥已设置, 还没有请求记录。",
+    "reserved": "预留接口, 暂不接入。",
+    "model_missing": "翻译模型 {{model}} 不在服务的模型列表里, 翻译任务停在队列, 模型出现后自动继续。请检查模型目录与模型名。",
+    "model_missing_no_dir": "翻译模型 {{model}} 不在服务的模型列表里, 而且服务启动时没有模型目录: 去设置里填模型目录并重启服务, 翻译任务会自动继续。",
+    "service_down": "翻译服务没在运行, 新刮削的日文不会被翻译。去设置里启动或重启服务。",
+    "ready": "服务在运行, 模型可用。",
+    "unreachable": "连不上, 请检查服务是否在运行、地址与网络是否正常。",
+    "no_import_record": "库能连上, 但没有导入记录。",
+    "connected": "连接正常。",
+    "auth_failed": "服务器拒绝了 API Key (HTTP 401 / 403), 请检查密钥和权限。"
+  },
+  "action": {
+    "login": "登录",
+    "open_verify": "打开验证窗口",
+    "import_cookie": "导入 Cookie",
+    "test": "测试登录",
+    "recheck": "重新检查",
+    "fill_key": "去填写",
+    "settings": "去设置"
+  },
+  "checks": {
+    "title_other": "最近 {{count}} 次检查",
+    "empty": "还没有检查记录。",
+    "title": "最近 {{count}} 次检查"
+  },
+  "trigger": {
+    "page": "刮削取到的页面",
+    "scheduled": "定时检查",
+    "manual": "手动测试",
+    "request": "请求结果"
+  },
+  "state": {
+    "logged_in": "已登录",
+    "logged_out": "未登录",
+    "unknown": "无结论",
+    "key_ok": "密钥被接受",
+    "key_invalid": "密钥被拒绝"
+  },
+  "toast": {
+    "checkFailed": "检查失败",
+    "loginFailed": "打开登录窗口失败",
+    "missingCredentials": "先在设置里填账号和密码",
+    "suspended": "账号正被站点临时限制, 期间不能登录",
+    "browserBusy": "浏览器正被占用, 稍后再试",
+    "loginOpened": "登录窗口已打开, 在窗口里完成登录 / 验证"
+  },
+  "alert": {
+    "topbar_other": "有 {{count}} 项需要处理",
+    "tasksHint": "{{names}} 现在用不了, 相关任务会停在队列里, 恢复后自动继续。",
+    "tasksHintOpen": "去处理",
+    "separator": "、",
+    "topbar": "有 {{count}} 项需要处理"
+  },
+  "daysLeft": "{{count}} 天后"
+}

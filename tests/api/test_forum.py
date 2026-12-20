@@ -90,7 +90,7 @@ def _fake_browser(app: FastAPI) -> list[Any]:
     from amane.net.login_window import LoginWindowManager
 
     app.state.runtime.login_windows = LoginWindowManager(
-        timeout=5, poll_interval=0.01, form_wait=1, display_check=lambda: True
+        timeout=5, poll_interval=0.01, form_wait=1, close_delay=0, display_check=lambda: True
     )
     return launched
 

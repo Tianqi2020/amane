@@ -15,6 +15,7 @@ from ..agent import AgentService, ResultCache
 from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
+from ..connections.log import connection_log
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
@@ -281,6 +282,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 被覆盖 / 被移除前的快照与字段改动记录 (追加 jsonl), 在数据目录下.
     set_archive_dir(cold.data_dir / ARCHIVE_DIRNAME)
+    connection_log().bind(cold.data_dir)  # 登录与连接状态页的观察记录 (读回上次的)
 
     plugin_manager = PluginManager.discover(cold.data_dir)
     for failure in plugin_manager.failures:
@@ -623,6 +625,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起
+    runtime.start_connection_checker()  # 每 30 分钟检查一次需要登录的站 (状态页的「上次验证」)
     runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
     retranslate_task = asyncio.create_task(AutoRetranslate(repo, lambda: config.hot).run())  # (fork) 翻译失败的自动重译

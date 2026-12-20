@@ -191,7 +191,7 @@ def _fake_windows(app: FastAPI, **kw: Any) -> Any:
 
     launcher = FakeLauncher(FakePage(**kw))
     app.state.runtime.login_windows = LoginWindowManager(
-        launcher=launcher, timeout=5, poll_interval=0.01, form_wait=1, display_check=lambda: True
+        launcher=launcher, timeout=5, poll_interval=0.01, form_wait=1, close_delay=0, display_check=lambda: True
     )
     return launcher
 

@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 import structlog
 
+from ..connections.log import TRIGGER_PAGE, connection_log
 from ..enums import BrowserMode
 from ..net.challenge import ChallengeMemory, cookie_signature, pause_bypass
 from ..net.connectivity import ConnectivityOutcome, probe_get
@@ -562,6 +563,10 @@ class HttpClient:
         if probe is None or not self._default_cookies or not self._covers(url):
             return
         state, marker = detect_login_state(html, probe)
+        if self._source is not None and state is not LoginState.UNKNOWN:
+            connection_log().observe(
+                self._source, TRIGGER_PAGE, str(state), marker
+            )  # 状态页: 刮削取到的页面里认出的登录标记
         if state is LoginState.LOGGED_IN:
             self.note_logged_in(seq)
             return

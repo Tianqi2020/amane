@@ -51,6 +51,7 @@
     "pages": {
       "sources": "来源与取值",
       "sites": "网站与网络",
+      "connections": "登录与连接",
       "images": "图片与水印",
       "actor_scraping": "演员",
       "names": "名称",

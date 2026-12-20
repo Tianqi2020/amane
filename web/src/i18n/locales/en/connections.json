@@ -1,0 +1,181 @@
+{
+  "description": "Connection state of sites that need an account or key, and of local services. Checked every 30 minutes; scraping also updates it the moment a login turns out to be lost.",
+  "loadError": "Failed to load login and connection status",
+  "justNow": "just now",
+  "expand": "Show recent checks",
+  "collapse": "Collapse",
+  "daysLeft_other": "in {{count}} days",
+  "daysLeft_one": "in {{count}} day",
+  "counts": {
+    "ok": "OK",
+    "warn": "Needs attention",
+    "error": "Failing, action needed",
+    "off": "Not in use"
+  },
+  "legend": {
+    "sep": ": ",
+    "ok": {
+      "title": "Green, OK",
+      "body": "last check found the login / key valid"
+    },
+    "warn": {
+      "title": "Yellow, needs attention",
+      "body": "still usable but about to break (cookie expires within 7 days, not verified for over 24 hours, 90% or more of today's quota used, account temporarily limited by the site, key missing, guest mode)"
+    },
+    "error": {
+      "title": "Red, failing",
+      "body": "unusable right now and scraping of that site is paused (logged out / cookie lost / key invalid / human verification needed / service unreachable)"
+    }
+  },
+  "sections": {
+    "login": {
+      "title": "Sites that need a login",
+      "note": "Cookie / account"
+    },
+    "key": {
+      "title": "Sources that need a key",
+      "note": "API key"
+    },
+    "local": {
+      "title": "Local services"
+    }
+  },
+  "columns": {
+    "status": "Status",
+    "site": "Site and account",
+    "source": "Source",
+    "service": "Service",
+    "lastVerified": "Last verified",
+    "lastChecked": "Last checked",
+    "cookieExpires": "Cookie expires",
+    "requests": "Requests today",
+    "note": "Details",
+    "actions": "Actions"
+  },
+  "name": {
+    "javdb": "JavDB",
+    "javlibrary": "JavLibrary",
+    "fc2ppvdb": "FC2 CM-ADB",
+    "x999x": "x999x forum",
+    "javstash": "JAVStash",
+    "stashdb": "StashDB",
+    "theporndb": "ThePornDB",
+    "dmm_affiliate": "DMM affiliate API",
+    "llm": "Local translation",
+    "r18dev": "r18dev database",
+    "media_server": "Emby / Jellyfin"
+  },
+  "sub": {
+    "accountSet": "Account set",
+    "cookieSet": "Cookie set",
+    "accountUnset": "No account set",
+    "llm": "Model {{model}}",
+    "r18dev": "PostgreSQL mirror",
+    "media_server": "Media server",
+    "llmNone": "Local translation service"
+  },
+  "missing": {
+    "api_token": "API key",
+    "api_user": "user name"
+  },
+  "badge": {
+    "logged_in": "Logged in",
+    "key_valid": "Key valid",
+    "key_set": "Key set",
+    "ready": "Ready",
+    "connected": "Connected",
+    "guest_mode": "Guest mode",
+    "anon_wall_cooldown": "Cooling down",
+    "account_suspended": "Limited",
+    "cookie_expiring": "Expiring",
+    "budget_high": "Quota nearly used",
+    "not_verified": "Not verified",
+    "stale_check": "Stale",
+    "check_inconclusive": "Stale",
+    "key_missing": "No key",
+    "no_import_record": "No import record",
+    "cookie_missing": "Cookie lost",
+    "cookie_expired": "Cookie expired",
+    "logged_out": "Logged out",
+    "login_required": "Login required",
+    "needs_verify": "Verification needed",
+    "key_invalid": "Key invalid",
+    "model_missing": "Model missing",
+    "model_missing_no_dir": "No model dir",
+    "service_down": "Not running",
+    "unreachable": "Unreachable",
+    "auth_failed": "Key rejected",
+    "disabled": "Not in use",
+    "reserved": "Not wired"
+  },
+  "reason": {
+    "guest_mode": "No login cookie set; visiting as a guest, which the site rate-limits.",
+    "anon_wall_cooldown": "The guest visit hit the login wall; the site is paused until {{until}}, then one request probes again.",
+    "account_suspended": "The account is temporarily limited by the site; no requests until {{until}}.",
+    "cookie_expiring": "The cookie expires within {{days}} days; scraping of this site pauses once it does.",
+    "budget_high": "90% or more of today's request quota is used.",
+    "not_verified": "Not verified yet; it is checked automatically soon, or press Test login.",
+    "stale_check": "The login has not been verified for over 24 hours.",
+    "check_inconclusive": "The last check was inconclusive ({{reason}}) and nothing was verified for over 24 hours.",
+    "cookie_missing": "The login cookie is gone from settings (the site may have cleared it). Scraping of this site is paused; log in again or import a cookie.",
+    "cookie_expired": "The cookie has expired and scraping of this site is paused. Log in again or import a cookie.",
+    "logged_out": "The page shows logged out; the site may have cleared or invalidated the cookie. Scraping of this site is paused.",
+    "login_required": "The site asks for a login; the saved login is no longer valid. Scraping of this site is paused until you log in or import a cookie.",
+    "needs_verify": "The forum search hit a human verification and tracking is paused ({{tracking}} being tracked). Press Open verification window and pass it once.",
+    "key_missing": "Enabled but {{missing}} is not filled in, so this source is not used.",
+    "key_invalid": "The site rejected this key (HTTP 401 / 403) and the source is paused. Check the API key and user name.",
+    "key_valid": "The site accepted the key on the last request.",
+    "key_set": "Key is set; no request recorded yet.",
+    "reserved": "Reserved interface, not wired in.",
+    "model_missing": "Translation model {{model}} is not in the service's model list. Translation tasks wait in the queue and continue once it appears. Check the model directory and model name.",
+    "model_missing_no_dir": "Translation model {{model}} is not in the service's model list and the service started without a model directory. Set the model directory in settings and restart the service; translation resumes by itself.",
+    "service_down": "The translation service is not running, so newly scraped Japanese text is not translated. Start or restart it in settings.",
+    "ready": "The service is running and the model is available.",
+    "unreachable": "Cannot connect. Check that the service is running and that the address and network are fine.",
+    "no_import_record": "The database is reachable but has no import record.",
+    "connected": "Connection is fine.",
+    "auth_failed": "The server rejected the API key (HTTP 401 / 403). Check the key and its permissions."
+  },
+  "action": {
+    "login": "Log in",
+    "open_verify": "Open verification window",
+    "import_cookie": "Import cookie",
+    "test": "Test login",
+    "recheck": "Check again",
+    "fill_key": "Fill in",
+    "settings": "Settings"
+  },
+  "checks": {
+    "title_one": "Last {{count}} check",
+    "title_other": "Last {{count}} checks",
+    "empty": "No checks recorded yet."
+  },
+  "trigger": {
+    "page": "Scraped page",
+    "scheduled": "Scheduled check",
+    "manual": "Manual test",
+    "request": "Request result"
+  },
+  "state": {
+    "logged_in": "Logged in",
+    "logged_out": "Logged out",
+    "unknown": "Inconclusive",
+    "key_ok": "Key accepted",
+    "key_invalid": "Key rejected"
+  },
+  "toast": {
+    "checkFailed": "Check failed",
+    "loginFailed": "Could not open the login window",
+    "missingCredentials": "Fill in the account and password in settings first",
+    "suspended": "The account is temporarily limited by the site; logging in is not possible meanwhile",
+    "browserBusy": "The browser is busy; try again later",
+    "loginOpened": "Login window opened; finish the login / verification in it"
+  },
+  "alert": {
+    "topbar_one": "{{count}} item needs action",
+    "topbar_other": "{{count}} items need action",
+    "tasksHint": "{{names}} cannot be used right now; related tasks wait in the queue and continue once it recovers.",
+    "tasksHintOpen": "Fix it",
+    "separator": ", "
+  }
+}
