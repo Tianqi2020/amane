@@ -14,6 +14,7 @@ from ..aggregate.actor_dup import is_short_kana
 from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, settle_by_film_pages
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
+from ..parsing.actor_name import year_marked_base
 from ..performer_flag.kinds import FlagLevel
 from ..utils.name_key import match_key
 
@@ -159,6 +160,7 @@ async def load_actor_identity(
             if winner is not None:
                 basis = tuple(sorted({site for i in winner for site in pages.get(i, ())}))
                 settled[name] = (winner, basis, _current_name({i: by_id[i] for i in winner}))
+    await _settle_year_marked_names(repo, found, settled)
     for name, (winner, _, _) in settled.items():
         _, gender, _ = found[name]
         found[name] = (winner, gender, False)
@@ -199,6 +201,34 @@ async def load_actor_identity(
         # 名单会改写成定出的实体的展示名: 它也要认得出是这个实体 (没在这批名字里查过时补一条; 查过的不动)
         out.setdefault(display, ActorEntity(ids=winner, gender=found[name][1], candidates=winner))
     return out
+
+
+YEAR_MARKER_BASIS = ("year_marker",)
+"""``ActorEntity.settled_by`` 的依据: 带年份括号的署名只指向一个实体, 名单改写成它的展示名."""
+
+
+async def _settle_year_marked_names(
+    repo: Any,
+    found: Mapping[str, tuple[frozenset[int], ActorGender, bool]],
+    settled: dict[str, tuple[frozenset[int], tuple[str, ...], str]],
+) -> None:
+    """(fork, 用户 12-20 第 18 条) 带年份括号的署名 (``佐々木玲奈(2013)``, sougouwiki 用出道年份区分同名的人) 在演员库里只指向一个实体、而实体的展示名不带年份 (已按
+    ``drop_year_marker`` 去掉, 旧写法留作别名) 时, 名单里写实体的展示名, 别名只用来认人, 不进名单. 指向多个实体、没命中的不动."""
+    marked = [
+        name
+        for name, (ids, _, ambiguous) in found.items()
+        if name not in settled and not ambiguous and len(ids) == 1 and year_marked_base(name) is not None
+    ]
+    if not marked:
+        return
+    holders = await repo.get_actor_name_holders(marked)
+    for name in marked:
+        by_id = holders.get(name, {})
+        if len(by_id) == 1:
+            ids = frozenset(by_id)
+            display = next(iter(by_id.values()))
+            if display != name and year_marked_base(display) is None:
+                settled[name] = (ids, YEAR_MARKER_BASIS, display)
 
 
 def _current_name(displays: Mapping[int, str]) -> str:

@@ -662,7 +662,9 @@ class AppRuntime:
         if self.actor_retry is None:
             from ..handlers.actor_retry import ActorRetryScheduler
 
-            self.actor_retry = ActorRetryScheduler(self.repo, lambda: self.config.hot, lambda: self.worker.is_paused)
+            self.actor_retry = ActorRetryScheduler(
+                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused, crawlers=self.factory
+            )
         self.actor_retry.start()
 
     def start_translation_guard(self) -> None:

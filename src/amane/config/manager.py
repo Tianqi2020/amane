@@ -3133,12 +3133,17 @@ class MediaServerConfig(SettingsModel):
         return bool(self.url and self.api_key)
 
 
-_LEGACY_SEEN_PROFILE_SITES: list[str] = [
-    str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES) if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA)
+LEGACY_SEEN_PROFILE_SITES: list[str] = [
+    str(s)
+    for s in default_profile_sites(ACTOR_PROFILE_SITES)
+    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM)
 ]
-"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
+"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
 
-LEGACY_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
+BirthdayTier = Literal["official", "personal", "agency", "dmm_profile", "high", "low", "wiki"]
+"""生日来源档次名, 由高到低 (顺序与说明见 ``aggregate.actor_identity.BIRTHDAY_TIER_NAMES``)."""
+
+LEGACY_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
     "minnano": "high",
     "av_league": "high",
     "javdb": "high",
@@ -3154,12 +3159,35 @@ LEGACY_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
 }
 """12-19 之前的默认档次表 (官方档是空的): 设置里存着的恰好是它就当没改过, 换成新的默认表."""
 
-DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
-    # 官方 (用户 12-19 定: 片商官网、DMM 女优页含 DMM 女优编号接口、事务所官网). 目前没有演员资料来源爬虫产出这些站的结果, 先把键写全:
-    # 接入后 (DMM 女优页 / 片商官网 / 事务所站) 直接按官方档计票, 只差年份时以官方为准.
-    "dmm": "official",
-    "wayback_dmm": "official",
-    "r18dev": "official",
+PREV_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
+    **dict.fromkeys(
+        (
+            "dmm",
+            "wayback_dmm",
+            "r18dev",
+            "official",
+            "wayback_official",
+            "mgstage",
+            "prestige",
+            "deeps",
+            "gloryquest",
+            "nagae",
+            "waap",
+            "mousouzoku",
+            "aurora",
+            "sod_select",
+        ),
+        "official",
+    ),
+    **dict.fromkeys(("av_league", "minnano", "wikidata", "javstash"), "high"),
+    **dict.fromkeys(
+        ("javdb", "stashdb", "avbase", "javdatabase", "wikipedia", "avwiki_perfect", "sougouwiki", "theporndb"), "low"
+    ),
+}
+"""12-19 的默认档次表 (官方 / 高可信 / 低可信三档): 设置里存着的恰好是它就当没改过, 换成 12-20 的五档表 (用户 12-20 定)."""
+
+DEFAULT_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
+    # 1 片商官方页面 (作品页 / 女优介绍页; 用户 12-20 定). 目前没有演员资料来源爬虫产出这些站的结果, 先把键写全, 接入后直接按官方档计票.
     "official": "official",
     "wayback_official": "official",
     "mgstage": "official",
@@ -3171,20 +3199,25 @@ DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     "mousouzoku": "official",
     "aurora": "official",
     "sod_select": "official",
-    # 高可信: AV-LEAGUE、minnano-av、Wikidata、javstash
+    # 2 女优本人 X / Instagram (personal 档)、3 事务所官网模特介绍页 (agency 档): 还没有爬虫, 表键必须是已有的站名, 先只在档次名里留位置
+    # 4 FANZA / DMM 女优档案 (r18dev 的女优资料取自 DMM)
+    "dmm": "dmm_profile",
+    "wayback_dmm": "dmm_profile",
+    "r18dev": "dmm_profile",
+    # 用户没列的聚合站: 高可信 AV-LEAGUE、minnano-av、javstash; 其余低可信
     "av_league": "high",
     "minnano": "high",
-    "wikidata": "high",
     "javstash": "high",
-    # 其余聚合站低可信
     "javdb": "low",
     "stashdb": "low",
     "avbase": "low",
     "javdatabase": "low",
-    "wikipedia": "low",
     "avwiki_perfect": "low",
     "sougouwiki": "low",
     "theporndb": "low",
+    # 5 Wikipedia / Wikidata (最低)
+    "wikipedia": "wiki",
+    "wikidata": "wiki",
 }
 """各演员资料站的生日可信度默认表 (``actor_scraping.birthday_source_tiers`` 可改); 不在表里的站按低可信算 (其余聚合站). 生日先比档次, 同档内按独立来源组多数表决."""
 
@@ -3203,22 +3236,21 @@ class ActorScrapingConfig(SettingsModel):
     )
     """用户已见过的默认资料来源 (内部记录, 界面不显示): ``profile_sites`` 落盘后, 此后新增的默认站不在这里就自动并入,
     在这里而不在列表里的 (用户删过) 不加回."""
-    birthday_source_tiers: dict[str, Literal["official", "high", "low"]] = Field(
+    birthday_source_tiers: dict[str, BirthdayTier] = Field(
         default_factory=lambda: dict(DEFAULT_BIRTHDAY_TIERS),
         description=(
-            "演员生日来源的可信度档次 (official 官方=片商 / 事务所, high 高可信, low 低可信): 先比档次, 同档内按独立来源组多数表决; "
-            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按低可信. 官方档 (片商官网 / DMM 女优页 / 事务所官网) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
+            "演员生日来源的可信度档次, 由高到低: official 片商官方页面 > personal 女优本人 X / Instagram > agency 事务所官网 > dmm_profile FANZA / DMM 女优档案 > "
+            "high 高可信聚合站 > low 低可信聚合站 > wiki Wikipedia / Wikidata. 先比档次, 同档内按独立来源组多数表决; "
+            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按低可信. 前四档 (官方档) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
 
     @field_validator("birthday_source_tiers", mode="after")
     @classmethod
-    def _refresh_legacy_birthday_tiers(
-        cls, value: dict[str, Literal["official", "high", "low"]]
-    ) -> dict[str, Literal["official", "high", "low"]]:
+    def _refresh_legacy_birthday_tiers(cls, value: dict[str, BirthdayTier]) -> dict[str, BirthdayTier]:
         """存着的恰好是 12-19 之前的默认表 (官方档为空、javdb 算高可信) 就当没改过: 换成新的默认表 (用户 12-19 定的分档)."""
-        return dict(DEFAULT_BIRTHDAY_TIERS) if value == LEGACY_BIRTHDAY_TIERS else value
+        return dict(DEFAULT_BIRTHDAY_TIERS) if value in (LEGACY_BIRTHDAY_TIERS, PREV_BIRTHDAY_TIERS) else value
 
     height_review_gap_cm: int = Field(
         default=10,
@@ -3438,6 +3470,8 @@ class ActorScrapingConfig(SettingsModel):
                 kept[name] = tier
             else:
                 logger.warning("birthday_source_tiers: unknown site ignored", site=name)
+        if {_site_value(key): tier for key, tier in v.items()} in (LEGACY_BIRTHDAY_TIERS, PREV_BIRTHDAY_TIERS):
+            return dict(DEFAULT_BIRTHDAY_TIERS)  # 存着的恰好是旧默认表: 当没改过, 用新的默认表
         return {**DEFAULT_BIRTHDAY_TIERS, **kept}
 
     @field_validator("image_sites")
@@ -3947,7 +3981,7 @@ def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
             "profile_sites",
             "profile_sites_seen",
             [str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES)],
-            _LEGACY_SEEN_PROFILE_SITES,
+            LEGACY_SEEN_PROFILE_SITES,
         )
     dedup = data.get("facet_dedup")
     if isinstance(dedup, dict):

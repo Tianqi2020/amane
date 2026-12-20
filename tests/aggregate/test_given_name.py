@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import pytest
 
 from amane.aggregate.actor_merge import ActorEntity
@@ -215,3 +217,30 @@ def test_given_official_credit_does_not_rename_without_actress_id(pid: str | Non
     views = [FilmOfficialView(number, ((PSEUDONYM, pid),), frozenset(), frozenset()) for number in ("A-1", "A-2")]
     got = decide_official_name(REAL, [], views)
     assert (got.name if got is not None else None) == expected
+
+
+class TestCrossEntityUpgrade:
+    """用户 12-20 第 18 条 (SGA-157 一类): 只写名的署名换成两站写的全名时, 不能跨到另一个已确认的人."""
+
+    GIVEN, FULL = "みやび", "広瀬みやび"
+    LISTS: ClassVar = [("avwiki", _f(FULL)), ("avbase", _f(FULL))]
+
+    def _upgrade(self, given: ActorEntity, target: ActorEntity) -> list[str] | None:
+        result = upgrade_given_cast(_f(self.GIVEN), self.LISTS, {self.GIVEN: given, self.FULL: target})
+        return None if result is None else [a.name for a in result[0]]
+
+    def test_given_name_held_by_another_established_person_is_not_swapped(self) -> None:
+        other = ActorEntity(ids=frozenset({2666}), established=True)
+        target = ActorEntity(ids=frozenset({3242}), established=True)
+        assert self._upgrade(other, target) is None
+
+    def test_given_name_alias_of_a_thin_entity_is_still_swapped(self) -> None:
+        """署名只是某个并不确切的别名 (实体没有足够出演、不是已确认的人): 两站一致的全名照换."""
+        thin = ActorEntity(ids=frozenset({2666}), lone=True)
+        target = ActorEntity(ids=frozenset({3242}), established=True)
+        assert self._upgrade(thin, target) == [self.FULL]
+
+    def test_same_entity_or_unknown_target_is_swapped(self) -> None:
+        same = ActorEntity(ids=frozenset({3242}), established=True)
+        assert self._upgrade(same, same) == [self.FULL]
+        assert self._upgrade(ActorEntity(ids=frozenset({2666}), established=True), ActorEntity()) == [self.FULL]

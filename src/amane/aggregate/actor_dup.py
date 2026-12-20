@@ -58,6 +58,8 @@ from .actor_merge import site_group
 
 __all__ = [
     "ANCHOR_GROUPS",
+    "BODY_FAR_CM",
+    "BODY_TOLERANCE_CM",
     "COLLECTIVE_MIN_SHARERS",
     "CROSS_CREDIT_EXCLUDED_GROUPS",
     "CROSS_CREDIT_SHOWN",
@@ -81,6 +83,7 @@ __all__ = [
     "judge_actor_duplicates",
     "normalize_id",
     "normalize_provider_ids",
+    "profile_evidence",
 ]
 
 STRONG_MIN_GROUPS = 2
@@ -201,6 +204,8 @@ class ActorDupInput:
     """被用户锁定的人物字段; 有任何锁定的实体不自动合并 (合并会改它的字段)."""
     name_pinned: bool = False
     """展示名是用户亲手改的 (``facet_name_pinned``): 自动来源不改它."""
+    body: Mapping[str, int] = field(default_factory=dict)
+    """(fork) 人物资料里的身高 / 三围 (``height`` / ``bust`` / ``waist`` / ``hip``, 有值的才给): 名字之外的内容证据, 两边一致或相差很大都写进判定依据 (``_content_notes``)."""
     mixed_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     """站点 -> 影片署名里出现的两个以上站点人物编号 (如 ``dmm``): 同名的两个人混在这一个实体下, 该站编号不计票, 也不自动合并 (转待审, 依据里写明「同名分人」)."""
 
@@ -519,7 +524,8 @@ def _compare(
         pair.conflicts.append(f"生日不同 ({x.birthday} / {y.birthday})")
     shared_films = sorted(x.films & y.films)
     if shared_films:
-        pair.notes.append(f"{len(shared_films)} 部影片同时挂着两边 (旧 NFO 里新旧写法并列时常见)")
+        pair.notes.append(f"作品重叠: {len(shared_films)} 部影片同时挂着两边 (旧 NFO 里新旧写法并列时常见)")
+    pair.notes.extend(_content_notes(x, y))
     pair.notes.extend(vx.dropped)
     pair.notes.extend(vy.dropped)
     for item in (x, y):
@@ -571,6 +577,47 @@ def _compare(
             pair.cross_waived = True
             pair.notes.append(NO_COMPARABLE_FILMS_NOTE if not pair.dmm_same else "DMM 女优编号一致, 免交叉署名")
     return pair
+
+
+BODY_LABELS: Mapping[str, str] = {"height": "身高", "bust": "胸围", "waist": "腰围", "hip": "臀围"}
+BODY_TOLERANCE_CM = 2
+"""身高 / 三围相差不超过这个值算一致 (各站四舍五入与测量口径不同)."""
+BODY_FAR_CM = 8
+"""相差超过这个值写成「内容不一致」的提示 (只写进依据, 不改判定: 各站的三围常有出入)."""
+
+
+def profile_evidence(
+    birthday_a: str | None, body_a: Mapping[str, int], birthday_b: str | None, body_b: Mapping[str, int]
+) -> tuple[list[str], list[str]]:
+    """(fork, 用户 12-20) 两个人物资料里名字之外的内容证据: (一致的字段, 差别很大的字段). 两边都有值才比; 身高 / 三围相差不超过 ``BODY_TOLERANCE_CM`` 算一致,
+    超过 ``BODY_FAR_CM`` 算差别很大, 之间不说话; 生日按共同已知精度比 (``birthday_conflict``: 不兼容算差别很大)."""
+    same: list[str] = []
+    far: list[str] = []
+    if birthday_a and birthday_b:
+        (far if birthday_conflict(birthday_a, birthday_b) else same).append(f"生日 {birthday_a}/{birthday_b}")
+    for key, label in BODY_LABELS.items():
+        a, b = body_a.get(key), body_b.get(key)
+        if a is None or b is None:
+            continue
+        gap = abs(a - b)
+        if gap <= BODY_TOLERANCE_CM:
+            same.append(f"{label} {a}/{b}")
+        elif gap > BODY_FAR_CM:
+            far.append(f"{label} {a}/{b}")
+    return same, far
+
+
+def _content_notes(x: ActorDupInput, y: ActorDupInput) -> list[str]:
+    """名字之外的内容证据写进判定依据 (``profile_evidence``); 只当依据给人看 (强弱仍按站点 id 判), 不改判定. 作品重叠即同时挂着两边的影片, 见 ``shared_films``.
+    生日不兼容已在 ``conflicts`` 里, 这里只补一致与身高三围差别很大的提示 (可能是同名分人)."""
+    same, far = profile_evidence(x.birthday, x.body, y.birthday, y.body)
+    far = [item for item in far if not item.startswith("生日")]
+    notes: list[str] = []
+    if same:
+        notes.append("资料字段一致: " + "、".join(same))
+    if far:
+        notes.append("资料字段差别很大 (可能是同名分人): " + "、".join(far))
+    return notes
 
 
 def _is_weak_side(item: ActorDupInput, other: ActorDupInput, alias_holders: Mapping[str, set[int]] | None) -> bool:

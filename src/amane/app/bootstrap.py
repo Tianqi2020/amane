@@ -26,6 +26,7 @@ from ..forum.hub import ForumHub  # (fork)
 from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
+from ..handlers.actor_site_backfill import sync_new_profile_sites
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
@@ -504,6 +505,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await sweep_unscraped_actors(repo, hot)
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
+    try:  # 新增 / 新启用的资料站对存量演员补抓一次 (之后的变化由演员站点重排调度每轮检查)
+        await sync_new_profile_sites(repo, hot, factory)
+    except Exception:
+        logger.warning("actor site backfill failed", exc_info=True)
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
 

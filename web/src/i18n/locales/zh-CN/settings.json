@@ -2637,6 +2637,7 @@
           "av_league": "AV-LEAGUE",
           "avbase": "avbase",
           "avwiki_perfect": "AV女優パーフェクトWiki",
+          "dmm": "DMM 女优档案",
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javstash": "javstash",
@@ -2654,6 +2655,7 @@
             "av_league": "AV-LEAGUE",
             "avbase": "avbase",
             "avwiki_perfect": "AV女優パーフェクトWiki",
+            "dmm": "DMM 女优档案",
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javstash": "javstash",
@@ -2674,6 +2676,7 @@
           "av_league": "AV-LEAGUE",
           "avbase": "avbase",
           "avwiki_perfect": "AV女優パーフェクトWiki",
+          "dmm": "DMM 女优档案",
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javstash": "javstash",
@@ -2691,6 +2694,7 @@
             "av_league": "AV-LEAGUE",
             "avbase": "avbase",
             "avwiki_perfect": "AV女優パーフェクトWiki",
+            "dmm": "DMM 女优档案",
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javstash": "javstash",
@@ -2709,15 +2713,23 @@
       "birthday_source_tiers": {
         "label": "生日来源可信度档次",
         "options": {
-          "official": "官方",
+          "official": "片商官方",
+          "personal": "本人 X / Instagram",
+          "agency": "事务所官网",
+          "dmm_profile": "DMM 女优档案",
           "high": "高可信",
-          "low": "低可信"
+          "low": "低可信",
+          "wiki": "Wikipedia / Wikidata"
         },
         "$": {
           "options": {
-            "official": "官方",
+            "official": "片商官方",
+            "personal": "本人 X / Instagram",
+            "agency": "事务所官网",
+            "dmm_profile": "DMM 女优档案",
             "high": "高可信",
-            "low": "低可信"
+            "low": "低可信",
+            "wiki": "Wikipedia / Wikidata"
           }
         }
       },

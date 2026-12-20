@@ -891,3 +891,36 @@ def test_short_name_with_several_films_needs_cross_credit_or_anchor_for_dmm_id()
     # 没有影片 (占位式) 的短名: 照旧强证据
     bare = _a(3, "れお", ids={}, site_ids=_DMM)
     assert _sole(judge_actor_duplicates([a, bare], FilmCredits())).verdict is Verdict.STRONG
+
+
+def test_content_evidence_is_written_into_the_basis_without_changing_the_verdict() -> None:
+    """用户 12-20: 查重在名字之外比对内容; 身高三围 / 生日一致写进依据, 差别很大写成同名分人提示, 判定仍按站点 id."""
+    ids = {"minnano": "https://www.minnano-av.com/actress100.html", "javdb": "abc"}
+    same = [
+        replace(_a(1, "同名演員", ids=ids, films=2), body={"height": 160, "bust": 85}, birthday="1990-05-05"),
+        replace(_a(2, "同名演員", ids=ids, films=1), body={"height": 161, "bust": 85}, birthday="1990-05-05"),
+    ]
+    (group,) = judge_actor_duplicates(same)
+    assert group.verdict is Verdict.STRONG
+    assert any("资料字段一致" in e and "身高 160/161" in e and "生日 1990-05-05" in e for e in group.evidence)
+    far = [
+        replace(_a(1, "同名演員", ids=ids, films=2), body={"height": 150}),
+        replace(_a(2, "同名演員", ids=ids, films=1), body={"height": 168}),
+    ]
+    (group,) = judge_actor_duplicates(far)
+    assert group.verdict is Verdict.STRONG
+    assert any("差别很大" in e and "身高 150/168" in e for e in group.evidence)
+    (plain,) = judge_actor_duplicates([_a(1, "同名演員", ids=ids), _a(2, "同名演員", ids=ids)])
+    assert not any("资料字段" in e for e in plain.evidence)
+
+
+def test_full_width_and_half_width_spellings_are_compared_by_their_match_key() -> None:
+    """用户 12-20 第 19 条 (PGD-619): ASUKA / ＡＳＵＫＡ 只差全角半角, 展示名互认为别名; 站点 id 一致时同样判成同一人."""
+    ids = {**MINNANO, "avbase": "9"}
+    shared = frozenset({7})  # 纯拉丁短名同名的人多: 要有共同作品佐证才判强
+    a = replace(_a(1, "ASUKA", ids=ids, aliases=("ＡＳＵＫＡ",)), films=shared)
+    b = replace(_a(2, "ＡＳＵＫＡ", ids=ids), films=shared)
+    group = _only(judge_actor_duplicates([a, b]))
+    assert group.verdict is Verdict.STRONG and set(group.members) == {1, 2}
+    alone = _only(judge_actor_duplicates([_a(1, "ASUKA", ids=ids), _a(2, "ＡＳＵＫＡ", ids=ids)]))
+    assert alone.verdict is Verdict.WEAK  # 没有共同作品: 仍待审, 但两个写法认成同一个名字

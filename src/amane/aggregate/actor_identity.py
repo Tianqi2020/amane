@@ -71,8 +71,10 @@ __all__ = [
     "MIN_COUNTER_FILMS",
     "MIN_FOREIGN_FILMS",
     "NUMERIC_TOLERANCE",
+    "OFFICIAL_RANK_MAX",
     "SINGLE_SOURCE_REVIEW_FIELDS",
     "TIEBREAK_FIELDS",
+    "TIERED_FIELDS",
     "VOTE_FIELDS",
     "Assessment",
     "Evidence",
@@ -124,15 +126,25 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
 
 from ..config.manager import DEFAULT_BIRTHDAY_TIERS  # noqa: E402
 
-BIRTHDAY_TIER_NAMES: tuple[str, ...] = ("official", "high", "low")
-"""生日来源的可信度档次, 由高到低: 官方 (片商 / 事务所) > 高可信 > 低可信."""
+BIRTHDAY_TIER_NAMES: tuple[str, ...] = ("official", "personal", "agency", "dmm_profile", "high", "low", "wiki")
+"""生日来源的可信度档次, 由高到低 (用户 12-20 定的五档加两档聚合站): 片商官方页面 (official) > 女优本人 X / Instagram (personal) > 事务所官网 (agency) >
+FANZA / DMM 女优档案 (dmm_profile) > 其余资料聚合站里的高可信 (high: minnano / AV-LEAGUE / javstash) > 低可信 (low) > Wikipedia / Wikidata (wiki).
+``high`` / ``low`` 不在用户列的五档里, 保持它们原来相对「官方」与「维基」的位置 (在 DMM 档案之下、维基之上); 个人账号与事务所档目前没有爬虫, 只在表里留位置."""
+
+OFFICIAL_RANK_MAX = BIRTHDAY_TIER_NAMES.index("dmm_profile")
+"""序号不大于它的档次都算「官方档」(片商 / 本人 / 事务所 / DMM 女优档案): 只差年份时以它们为准 (``apply_year_only_rule``)."""
+
+_LOW_RANK = BIRTHDAY_TIER_NAMES.index("low")
+
+TIERED_FIELDS: tuple[str, ...] = ("birthday", "height")
+"""先比来源档次再计票的字段 (沿用原范围): 官方档 (片商 / DMM 女优档案) 给了值就只有最高档计票. 三围仍按一站一票 (各站口径不一, 平票按资料来源顺序), 没有扩进来."""
 
 
 def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
-    """站点的档次序号 (0 官方、1 高可信、2 低可信); 不在表里按低可信 (其余聚合站, 用户 12-19)."""
+    """站点的档次序号 (``BIRTHDAY_TIER_NAMES`` 下标, 0 最高); 不在表里按低可信 (其余聚合站, 用户 12-19)."""
     table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers  # 仅供 ``apply_year_only_rule`` 取档次排序
     name = table.get(site, table.get(source_group(site), "low"))
-    return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 2
+    return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else _LOW_RANK
 
 
 TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
@@ -659,8 +671,8 @@ def vote_fields(
         confirmed = dict.fromkeys(range(len(reps)), Fraction(0))
         named = dict.fromkeys(range(len(reps)), Fraction(0))
         counted = by_group
-        if name in ("birthday", "height") and tiers is not None:
-            # 生日先比档次: 只有最高一档的来源站计票 (先在每个来源组内剔除低于最高档的站, 再分票), 低档的值只留在候选里 (供「差一年以上转待审」核对).
+        if name in TIERED_FIELDS and tiers is not None:
+            # 生日与身高三围先比档次: 只有最高一档的来源站计票 (先在每个来源组内剔除低于最高档的站, 再分票), 低档的值只留在候选里 (供「差一年以上转待审」核对).
             # 库内值 (核对过或人工审定的) 不按它记录的单个来源站定档, 不参与档次过滤, 照常计票.
             site_rank = {
                 site: tier_rank(tiers, site)

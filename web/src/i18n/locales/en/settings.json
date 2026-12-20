@@ -2637,6 +2637,7 @@
           "av_league": "AV-LEAGUE",
           "avbase": "avbase",
           "avwiki_perfect": "AV女優パーフェクトWiki",
+          "dmm": "DMM actress profile",
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javstash": "javstash",
@@ -2654,6 +2655,7 @@
             "av_league": "AV-LEAGUE",
             "avbase": "avbase",
             "avwiki_perfect": "AV女優パーフェクトWiki",
+            "dmm": "DMM actress profile",
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javstash": "javstash",
@@ -2674,6 +2676,7 @@
           "av_league": "AV-LEAGUE",
           "avbase": "avbase",
           "avwiki_perfect": "AV女優パーフェクトWiki",
+          "dmm": "DMM actress profile",
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javstash": "javstash",
@@ -2691,6 +2694,7 @@
             "av_league": "AV-LEAGUE",
             "avbase": "avbase",
             "avwiki_perfect": "AV女優パーフェクトWiki",
+            "dmm": "DMM actress profile",
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javstash": "javstash",
@@ -2709,15 +2713,23 @@
       "birthday_source_tiers": {
         "label": "Birthday Source Tiers",
         "options": {
-          "official": "Official",
+          "official": "Maker official",
+          "personal": "Performer's own X / Instagram",
+          "agency": "Agency site",
+          "dmm_profile": "DMM actress profile",
           "high": "High trust",
-          "low": "Low trust"
+          "low": "Low trust",
+          "wiki": "Wikipedia / Wikidata"
         },
         "$": {
           "options": {
-            "official": "Official",
+            "official": "Maker official",
+            "personal": "Performer's own X / Instagram",
+            "agency": "Agency site",
+            "dmm_profile": "DMM actress profile",
             "high": "High trust",
-            "low": "Low trust"
+            "low": "Low trust",
+            "wiki": "Wikipedia / Wikidata"
           }
         }
       },

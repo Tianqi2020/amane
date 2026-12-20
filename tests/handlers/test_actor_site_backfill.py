@@ -1,0 +1,153 @@
+"""新增 / 新启用的演员资料站对存量演员补抓: 只排还没有该站快照的演员, 每站只自动补一次, 老站只记基线, 没配置好的站先不记."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+import pytest
+from sqlmodel import col, select
+
+from amane.config import HotSettings
+from amane.db.models import Actor, Task, TaskType
+from amane.handlers.actor_site_backfill import BASELINE_SITES, queue_site_backfill, sync_new_profile_sites
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+async def _actor(repo: Repository, name: str, raw: dict[str, dict[str, object]], *, works: bool = True) -> int:
+    if works:
+        await repo.upsert_metadata(number=f"BF-{name}", actors=[name])
+        [actor] = await repo.get_actors_by_names([name])
+    else:
+        async with repo._write_session() as session:  # 没有作品的演员
+            session.add(Actor(name=name))
+            await session.commit()
+        [actor] = await repo.get_actors_by_names([name])
+    actor.raw = raw
+    saved = await repo.save_actor(actor)
+    assert saved is not None and saved.id is not None
+    return saved.id
+
+
+async def _queued(repo: Repository) -> list[Task]:
+    async with repo._session() as session:
+        return list((await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all())
+
+
+class _Crawlers:
+    def __init__(self, missing_config: set[str] = frozenset()) -> None:  # type: ignore[assignment]
+        self.missing_config = missing_config
+
+    async def get_actor_crawlers(self, names: object) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for name in names:  # type: ignore[attr-defined]
+            reason = "缺密钥" if name in self.missing_config else None
+            out[name] = type("C", (), {"not_configured_reason": lambda self, reason=reason: reason})()
+        return out
+
+
+async def test_queue_only_actors_without_the_site_snapshot(repo: Repository) -> None:
+    missing = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    await _actor(repo, "乙", {"av_league": {"name": "乙"}})  # 已有这个站的快照 (哪怕是没找到的空快照): 不排
+    result = await queue_site_backfill(repo, ["av_league"])
+    assert result == {"av_league": 1}
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == missing and task.payload["only_sites"] == ["av_league"]
+    assert task.payload["no_organize"] is True and task.priority == -2
+
+
+async def test_actors_without_works_are_skipped_by_default(repo: Repository) -> None:
+    await _actor(repo, "丙", {}, works=False)
+    assert await queue_site_backfill(repo, ["av_league"]) == {"av_league": 0}
+    assert await queue_site_backfill(repo, ["av_league"], only_with_works=False) == {"av_league": 1}
+
+
+async def test_new_site_is_backfilled_once_and_baseline_sites_are_not(repo: Repository) -> None:
+    await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    hot = HotSettings()
+    first = await sync_new_profile_sites(repo, hot)
+    assert "av_league" in first and first["av_league"] == 1 and not (set(first) & BASELINE_SITES)
+    # 同一演员的几个站由入队层并成一条 (only_sites 取并集)
+    assert {site for t in await _queued(repo) for site in t.payload["only_sites"]} == {
+        site for site, count in first.items() if count
+    }  # dmm 只补记过女优编号的演员, 这里没有
+    assert first["dmm"] == 0
+    # 第二次: 都已记录, 不再排
+    before = len(await _queued(repo))
+    assert await sync_new_profile_sites(repo, hot) == {}
+    assert len(await _queued(repo)) == before
+
+
+async def test_disabled_site_is_backfilled_when_it_gets_enabled_later(repo: Repository) -> None:
+    await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    hot = HotSettings()
+    without = HotSettings.model_validate(
+        {"actor_scraping": {"profile_sites": [s for s in hot.actor_scraping.profile_sites if str(s) != "av_league"]}}
+    )
+    first = await sync_new_profile_sites(repo, without)
+    assert "av_league" not in first
+    assert "av_league" in await sync_new_profile_sites(repo, hot)  # 启用后补一次
+
+
+async def test_site_missing_its_config_waits_and_is_not_recorded(repo: Repository) -> None:
+    await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    hot = HotSettings()
+    first = await sync_new_profile_sites(repo, hot, _Crawlers({"av_league"}))  # type: ignore[arg-type]
+    assert "av_league" not in first
+    assert "av_league" not in await repo.list_backfilled_sites()
+    later = await sync_new_profile_sites(repo, hot, _Crawlers())  # type: ignore[arg-type]
+    assert "av_league" in later  # 配好之后补
+
+
+async def test_auto_scrape_off_does_nothing(repo: Repository) -> None:
+    await _actor(repo, "甲", {})
+    off = HotSettings.model_validate({"actor_scraping": {"auto_scrape": False}})
+    assert await sync_new_profile_sites(repo, off) == {}
+    assert await repo.list_backfilled_sites() == set()
+
+
+async def test_one_actor_missing_two_sites_gets_one_task_with_both(repo: Repository) -> None:
+    await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    assert await queue_site_backfill(repo, ["av_league", "wikidata"]) == {"av_league": 1, "wikidata": 1}
+    [task] = await _queued(repo)
+    assert task.payload["only_sites"] == ["av_league", "wikidata"]
+
+
+async def test_second_named_site_task_for_a_queued_actor_is_merged_not_dropped(repo: Repository) -> None:
+    """已排队的点名站任务 (例如失败重试) 再来一条点名别的站的补抓: 站取并集."""
+    actor_id = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    from amane.handlers.models import ActorScrapePayload
+
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [ActorScrapePayload(actor_id=actor_id, only_sites=["javdb"])])
+    await queue_site_backfill(repo, ["av_league"])
+    [task] = await _queued(repo)
+    assert task.payload["only_sites"] == ["javdb", "av_league"]
+
+
+async def test_id_only_site_backfills_only_actors_with_a_recorded_site_id(repo: Repository) -> None:
+    from amane.db.models import ActorSiteId
+
+    with_id = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    await _actor(repo, "乙", {"minnano": {"name": "乙"}})
+    async with repo._write_session() as session:
+        now = datetime.now(UTC)
+        session.add(
+            ActorSiteId(
+                actor_id=with_id,
+                site="dmm",
+                site_person_id="1001",
+                name="甲",
+                films=1,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+        )
+        await session.commit()
+
+    assert await queue_site_backfill(repo, ["dmm"]) == {"dmm": 1}
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == with_id and task.payload["only_sites"] == ["dmm"]

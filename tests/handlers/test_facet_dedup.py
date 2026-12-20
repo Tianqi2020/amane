@@ -3208,3 +3208,44 @@ async def test_serial_tag_exclusion_list_and_min_variants_are_configurable(repo:
     config = FacetDedupConfig(auto_merge=True, serial_tag_exclude=[], serial_tag_min_variants=2)
     await FacetDedupHandler(repo, _hot(config)).handle(FacetDedupPayload(kind=FacetKind.TAG))
     assert set(await _entity_names(repo, FacetKind.TAG)) == {"Top", "StaffPicks"}  # 排除表清空后 Top 也并
+
+
+@pytest.mark.asyncio
+async def test_same_key_actors_with_clearly_different_profiles_go_to_review(repo: Repository) -> None:
+    """用户 12-20: 查重在名字之外比对内容. 写法只差空格的两条实体, 身高相差很大 / 生日不兼容就不自动合并, 依据里写出差别."""
+    async with repo._write_session() as session:
+        session.add_all(
+            [
+                Actor(name="三上悠亜", height=150, birthday="1990-05-05"),
+                Actor(name="三上 悠亜", height=168, birthday="1990-05-05"),
+            ]
+        )
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False))
+
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert (
+        "资料字段差别很大" in row.reason
+        and ("身高 168/150" in row.reason or "身高 150/168" in row.reason)
+        and "生日 1990-05-05" in row.reason
+    )
+
+
+@pytest.mark.asyncio
+async def test_same_key_actors_with_matching_profiles_merge_and_record_the_content_evidence(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        session.add_all(
+            [
+                Actor(name="三上悠亜", height=160, bust=85, birthday="1990-05-05"),
+                Actor(name="三上 悠亜", height=161, bust=85, birthday="1990-05-05"),
+            ]
+        )
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False))
+
+    assert result.result is not None and result.result.auto_merged == 1
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert "资料字段一致" in row.reason and ("身高 161/160" in row.reason or "身高 160/161" in row.reason)

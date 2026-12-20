@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from datetime import date
 
 from ..enums import LIBRARY_SITE
-from .actor_identity import FieldVote, Resolution, tier_rank
+from .actor_identity import OFFICIAL_RANK_MAX, FieldVote, Resolution, tier_rank
 
 STORED_SITE = "库内现值"
 """待审行候选里代表「库内现值」的假站点名 (不是真来源: 重审计票时要跳过)."""
@@ -41,7 +41,10 @@ def _far(field: str, a: object, b: object, *, year_only_exempt: bool = False, he
 def _has_official(vote: FieldVote, tiers: Mapping[str, str] | None) -> bool:
     """给出取值的来源里有没有官方档的站 (库内值不算); 没有时只差年份也照常按分档多数表决、少数差一年以上转审."""
     return any(
-        tier_rank(tiers, site) == 0 for sites in vote.candidates.values() for site in sites if site != LIBRARY_SITE
+        tier_rank(tiers, site) <= OFFICIAL_RANK_MAX
+        for sites in vote.candidates.values()
+        for site in sites
+        if site != LIBRARY_SITE
     )
 
 

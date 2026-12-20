@@ -90,14 +90,14 @@ def _raw(*sites: str) -> dict[str, dict[str, object]]:
 
 
 async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> None:
-    actor_id = await _actor(repo, "甲", birthday="1980-01-01", raw=_raw("minnano", "wikidata", "av_league"))
+    actor_id = await _actor(repo, "甲", birthday="1980-01-01", raw=_raw("minnano", "javstash", "av_league"))
     await repo.replace_actor_field_reviews(
         actor_id,
         [
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["minnano"], "1990-05-05": ["wikidata", "av_league"]},
+                {"1980-01-01": ["minnano"], "1990-05-05": ["javstash", "av_league"]},
                 "1980-01-01",
                 "冲突",
             )
@@ -109,11 +109,11 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
     assert result.applied == {"auto": 1}
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
-    assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["wikidata", "av_league"]}  # 各方候选保留
+    assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["javstash", "av_league"]}  # 各方候选保留
     actor = await repo.get_actor(actor_id)
     assert (
         actor is not None and actor.birthday == "1990-05-05" and actor.field_sources["birthday"] == "av_league"
-    )  # 同在高可信档 (用户 12-19): 2 票对 1 票取多数; 同值的站里按资料来源顺序取第一个
+    )  # 同在高可信档 (用户 12-19; Wikidata 12-20 起在最低档, 不再同档): 2 票对 1 票取多数; 同值的站里按资料来源顺序取第一个
     await assert_no_forbidden_tasks(repo)
 
 
@@ -265,9 +265,9 @@ async def _birthday_row(
 
 
 async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kept(repo: Repository) -> None:
-    """库内值 (来源 av_league、多源核对采用过, 本次不在场) 与 wikidata 一致 (同在高可信档): 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
+    """库内值 (来源 av_league、多源核对采用过, 本次不在场) 与 javstash 一致 (同在高可信档): 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
     actor_id = await _birthday_row(
-        repo, "戊", "av_league", {"1980-01-01": ["wikidata"], "1990-05-05": ["minnano"]}, verified=True
+        repo, "戊", "av_league", {"1980-01-01": ["javstash"], "1990-05-05": ["minnano"]}, verified=True
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"auto": 1}

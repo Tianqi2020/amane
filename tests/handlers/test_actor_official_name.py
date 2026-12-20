@@ -69,3 +69,38 @@ async def test_declined_superset_group_also_blocks() -> None:
     repo = _Repo([frozenset({"旧名字", "新名字", "第三个名字"})])
     assert await unify_official_name(cast("Any", repo), 1) is None
     assert repo.renamed == []
+
+
+async def test_unify_current_name_renames_a_stale_stage_name_in_a_real_library(repo) -> None:
+    """用户 12-20 第 16 条: 展示名是旧艺名, minnano / avbase 页面都写着现名且身份核对通过 -> 改名并留别名与可撤销的审核行."""
+    from amane.db.models import Actor, ActorIdentityRecord
+    from amane.handlers.actor_official_name import unify_current_name
+
+    raw = {
+        "minnano": {"name": "新艺名", "aliases": ["別名"]},
+        "avbase": {"name": "新艺名", "aliases": ["旧艺名"]},
+        "sougouwiki": {"name": "旧艺名", "aliases": ["旧艺名", "新艺名"]},
+    }
+    async with repo._write_session() as session:
+        actor = Actor(name="旧艺名", raw=raw)
+        session.add(actor)
+        await session.commit()
+        await session.refresh(actor)
+        assert actor.id is not None
+        actor_id = actor.id
+        session.add_all(
+            [
+                ActorIdentityRecord(actor_id=actor_id, site=site, evidence="confirmed", status="accepted")
+                for site in ("minnano", "avbase")
+            ]
+        )
+        await session.commit()
+
+    decision = await unify_current_name(repo, actor_id)
+
+    assert decision is not None and decision.name == "新艺名"
+    renamed = await repo.get_actor(actor_id)
+    assert renamed is not None and renamed.name == "新艺名"
+    reviews, _ = await repo.list_facet_dedup_reviews()
+    assert [row.names for row in reviews] == [["旧艺名", "新艺名"]]
+    assert await unify_current_name(repo, actor_id) is None  # 已是现名: 再跑不动

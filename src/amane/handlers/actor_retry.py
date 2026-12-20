@@ -27,6 +27,7 @@ from ..aggregate.stale import is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
+from .actor_site_backfill import CrawlerSource, sync_new_profile_sites
 from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
@@ -112,7 +113,9 @@ class ActorRetryScheduler:
         worker_paused: Callable[[], bool] = lambda: False,
         *,
         poll_seconds: float = POLL_SECONDS,
+        crawlers: CrawlerSource | None = None,
     ) -> None:
+        self._crawlers = crawlers
         self._repo = repo
         self._get_hot = get_hot
         self._worker_paused = worker_paused
@@ -142,11 +145,17 @@ class ActorRetryScheduler:
             await asyncio.sleep(self._poll)
 
     async def tick(self) -> int:
-        """查一次: 队列暂停 / 正忙时不排, 否则排到期的重试; 返回排了几个."""
+        """查一次: 队列暂停 / 正忙时不排, 否则排到期的重试; 返回排了几个.
+
+        (fork) 顺带检查新增 / 新启用的资料站有没有对存量演员补抓过 (``actor_site_backfill``): 没有就排一次."""
         if self._worker_paused():
             return 0
         if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.ACTOR_SCRAPE]) > BUSY_QUEUED:
             return 0
+        try:
+            await sync_new_profile_sites(self._repo, self._get_hot(), self._crawlers)
+        except Exception:
+            logger.warning("actor site backfill failed", exc_info=True)
         queued = await schedule_actor_retries(self._repo, self._get_hot())
         if queued:
             logger.info("actor site retries queued", count=queued)

@@ -1,0 +1,106 @@
+"""新增 / 新启用的演员资料来源对存量演员补抓 (fork).
+
+演员刮过一次就不再自动入队 (``actor_enqueue.actors_needing_scrape``: 已有站点快照的不排), 所以后来新增的资料站只对之后才建的演员跑过,
+存量演员永远没有它的数据. 这里补这个洞, 复用 ``ACTOR_SCRAPE`` 的 ``only_sites`` (只请求点名的站, 其余站只读库里快照) 与各站已有的限速:
+
+- ``queue_site_backfill``: 给库里 ``Actor.raw`` 还没有该站快照的演员 (默认只取有作品的) 各排一条 ``only_sites=[站]`` 的演员刮削, 手动与自动共用;
+- ``sync_new_profile_sites``: 对「已启用 (``actor_scraping.profile_sites``)、已配置好、又没记录过」的站自动触发一次并记录 (``actor_site_backfills``),
+  之后不再自动重排. 本机制之前就有的老站 (``BASELINE_SITES``) 只记基线、不补 (存量早刮过); 以后新增的资料站什么都不用做, 第一次启用就会补一遍.
+
+任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级与失败重试同级 (低于演员刮削后继).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Protocol
+
+import structlog
+
+from ..config.manager import LEGACY_SEEN_PROFILE_SITES
+from ..enums import TaskType
+from .models import ActorScrapePayload
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from ..config import HotSettings
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+__all__ = ["BACKFILL_PRIORITY", "BASELINE_SITES", "queue_site_backfill", "sync_new_profile_sites"]
+
+BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES)
+"""本机制之前就有的资料站: 存量演员早已对它们刮过, 只记基线、不补."""
+
+BACKFILL_PRIORITY = -2
+"""与失败重试 (``actor_retry.PRIORITY``) 同级, 低于演员刮削后继."""
+
+
+SITE_ID_ONLY: dict[str, str] = {"dmm": "dmm"}
+"""只按已知编号查的站 -> 影片署名里记该编号的来源站 (``actor_site_ids``): 补抓只排记过编号的演员."""
+
+
+class CrawlerSource(Protocol):
+    async def get_actor_crawlers(self, names: Iterable[str]) -> Mapping[str, object]: ...
+
+
+async def queue_site_backfill(
+    repo: Repository, sites: Iterable[str], *, group_id: int | None = None, only_with_works: bool = True
+) -> dict[str, int]:
+    """给每个站排存量补抓: 库里还没有这个站快照的演员各一条 ``only_sites=[站]`` 的演员刮削; 返回站 → 排了几位演员.
+
+    同一演员已有排队 / 运行中的演员刮削时由入队层并入 (``db/repos/tasks.py``: 点名站的并进已有任务的 ``only_sites``), 不重复建."""
+    queued: dict[str, int] = {}
+    wanted: dict[int, list[str]] = {}
+    for site in dict.fromkeys(sites):
+        ids = await repo.list_actor_ids_missing_site(
+            site, only_with_works=only_with_works, only_with_site_id=SITE_ID_ONLY.get(site)
+        )
+        for actor_id in ids:
+            wanted.setdefault(actor_id, []).append(site)
+        queued[site] = len(ids)
+        logger.info("actor site backfill queued", site=site, actors=len(ids))
+    if wanted:
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, only_sites=found, no_organize=True) for i, found in wanted.items()],
+            priority=BACKFILL_PRIORITY,
+            group_id=group_id,
+        )
+    return queued
+
+
+async def sync_new_profile_sites(
+    repo: Repository, hot: HotSettings, crawlers: CrawlerSource | None = None
+) -> dict[str, int]:
+    """已启用、已配置好 (``not_configured_reason`` 为空)、又没记录过的资料站自动补抓一次并记录; 返回站 → 排了几位演员 (基线记录不在内).
+
+    ``actor_scraping.auto_scrape`` 关着时什么都不做、也不记录 (之后打开再补). 缺必需设置的站 (stash-box 没填密钥等) 不记录: 配好之后的下一轮再补."""
+    cfg = hot.actor_scraping
+    if not cfg.auto_scrape:
+        return {}
+    now = datetime.now(UTC)
+    known = await repo.list_backfilled_sites()
+    enabled = [str(site) for site in cfg.profile_sites]
+    for site in sorted(BASELINE_SITES - known):
+        await repo.record_site_backfill(site, origin="baseline", actors=0, now=now)
+        known.add(site)
+    todo = [site for site in enabled if site not in known]
+    if crawlers is not None and todo:
+        ready: list[str] = []
+        for site in todo:
+            fetcher = (await crawlers.get_actor_crawlers([site])).get(site)
+            check = getattr(fetcher, "not_configured_reason", None)
+            if fetcher is None or (callable(check) and isinstance(check(), str)):
+                logger.info("actor site backfill waits: site not configured", site=site)
+                continue
+            ready.append(site)
+        todo = ready
+    if not todo:
+        return {}
+    queued = await queue_site_backfill(repo, todo)
+    for site, count in queued.items():
+        await repo.record_site_backfill(site, origin="backfill", actors=count, now=now)
+    return queued

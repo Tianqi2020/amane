@@ -1191,6 +1191,8 @@ class CostarReason(StrEnum):
     """(fork) 只有 JavLibrary 一个站点组列了他: 它的演员栏只作参考 (用户 12-18: 「可以做一个参考」), 不算独立来源, 另一个站也列出才补."""
     TS_SIGNAL = "ts_signal"
     """(fork) 来源 / 演员库 / 题材里带变性者 (TS) 信号: 不自动补进名单 (用户 12-18: 「有可能有TS, 需要注意」), 由人确认."""
+    COUNT_MISMATCH = "count_mismatch"
+    """(fork) 只有一个站点组列了、本可补入, 但片名写了出演人数, 补入后名单的人数与片名对不上 (用户 12-20): 不补, 待审; 人数对上才补."""
     SHORT_NAME = "short_name"
     """(fork) 只有一个站点组列了、名字很短 (只有假名且不超过 3 字, 或只有一个单名): 演员库按名字只命中一个实体也可能是素人同名, 不直接补."""
 
@@ -1215,6 +1217,9 @@ ESTABLISHED_MIN_FILMS = 5
 
 MIN_COSTAR_GROUPS = 2
 """补进名单所需的独立来源 (站点组) 数."""
+
+SINGLE_SOURCE_ADOPTIONS = frozenset({CostarReason.IDENTITY_CONFIRMED, CostarReason.PROFILE_BACKED})
+"""``ADOPTED`` 的原因里「只有一个站点组列了」的两种 (演员页作品列表有本片 / 演员库资料撑着): 片名写了人数时补入后名单人数必须对上 (``aggregate/cast_count.py``)."""
 
 REFERENCE_ONLY_GROUPS = frozenset({"javlibrary"})
 """(fork) 只作参考的站点组: 单独列出一个人不构成补进名单的来源 (``CostarReason.REFERENCE_ONLY``); 别的站点组也列了才算数."""

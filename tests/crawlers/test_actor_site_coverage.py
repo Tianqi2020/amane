@@ -20,7 +20,7 @@ from amane.enums import ActorGender, SiteName
         (SiteName.JAVDB, ActorGender.MALE, True),
         (SiteName.JAVDB, ActorGender.UNKNOWN, True),
         (SiteName.WIKIPEDIA, ActorGender.UNKNOWN, True),
-        (SiteName.DMM, ActorGender.FEMALE, False),
+        (SiteName.DMM, ActorGender.FEMALE, True),  # (fork) dmm 女优档案只有女优
         (SiteName.DMM, ActorGender.UNKNOWN, False),
     ],
 )
@@ -29,7 +29,7 @@ def test_site_allows_actor_gender(site: SiteName, gender: ActorGender, allowed: 
 
 
 def test_filter_sites_preserves_order_and_splits() -> None:
-    configured = [SiteName.MINNANO, SiteName.JAVDB, SiteName.GFRIENDS, SiteName.DMM]
+    configured = [SiteName.MINNANO, SiteName.JAVDB, SiteName.GFRIENDS, SiteName.DMM, SiteName.JAVBUS]
     allowed, skipped = filter_sites_for_gender(configured, ActorGender.MALE)
     assert allowed == [SiteName.JAVDB]
-    assert skipped == [SiteName.MINNANO, SiteName.GFRIENDS, SiteName.DMM]
+    assert skipped == [SiteName.MINNANO, SiteName.GFRIENDS, SiteName.DMM, SiteName.JAVBUS]

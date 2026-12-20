@@ -269,6 +269,7 @@ class CostarEntry(BaseModel):
             "reference_only",
             "ts_signal",
             "short_name",
+            "count_mismatch",
             "approved",
         ]
         | None
