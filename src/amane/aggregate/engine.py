@@ -83,6 +83,7 @@ from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
     NON_INDEPENDENT_SITES,
+    SHORT_DUPLICATE_WARNING,
     SIMPLIFIED_NAME_WARNING,
     SIMPLIFIED_SINGLE_WARNING,
     TRANS_REVIEW_REASON,
@@ -93,6 +94,7 @@ from .actor_merge import (
     ReplacedName,
     UnsettledName,
     _Matcher,
+    collapse_short_duplicates,
     costar_is_protected,
     costar_matcher,
     find_extra_costars,
@@ -4327,6 +4329,15 @@ async def _supplement_costars(
         current().info("costars pending review", number=state.number, names=[e["name"] for e in state.costars])
         return
     keys = _apply_rescue_actors(state, adopted)
+    # 补入的全名与名单里已有的短名是同一人 (演员库认得出; 短名同名多人时 find_extra_costars 认不出): 只留全名
+    collapsed_list, collapsed = collapse_short_duplicates(state.result.actors, sources, state.actor_identity)
+    if collapsed:
+        state.result.actors = collapsed_list
+        for short, full in collapsed.items():
+            state.result.item_sources.get("actors", {}).pop(short, None)
+            state.actor_sources.pop(short, None)
+            state.actor_merge_warnings.append(f"{SHORT_DUPLICATE_WARNING}:{short}:{full}")
+        state.primary_actors = list(dict.fromkeys(collapsed.get(n, n) for n in state.primary_actors))
     rescue_keys = [key for key in keys if key in by_key]
     if rescue_keys:
         state.rescue_field_sources[str(MetadataField.ACTORS)] = rescue_keys

@@ -122,14 +122,26 @@ class ActorEntity:
     不会因为名字仍是几个实体共用的别名而另建一个实体."""
 
 
-def settle_by_film_pages(candidates: Collection[int], pages: Mapping[int, Collection[str]]) -> int | None:
+def settle_by_film_pages(
+    candidates: Collection[int], pages: Mapping[int, Collection[str]], persons: Sequence[Collection[int]] = ()
+) -> frozenset[int] | None:
     """同名异人的候选实体里定出本片是谁: 演员页作品列表列了本片 (``pages``: 实体 id -> 这样的站, 身份核对已采用) 的独立站点组数最多、
-    且严格多于其余每个候选的那一个 (STSK-143: 一个候选有三个资料站的作品列表列了本片, 另一个只有一个站). 都没有、或并列时定不下, 返回 ``None``."""
-    counts = {i: len({site_group(site) for site in pages.get(i, ())}) for i in candidates}
-    best = max(counts.values(), default=0)
+    且严格多于其余每个候选的那一个 (STSK-143: 一个候选有三个资料站的作品列表列了本片, 另一个只有一个站). ``persons`` 是重复建档的同一人分组
+    (站点 id 一致, ``Repository.get_actor_person_groups``): 同一人的几个实体合起来算一个候选 (STSK-112: 「れおな」与「冨安れおな」两个实体是同一人).
+    返回定出的那个人的实体 id (同一人的几个实体都在里面); 都没有、或并列时定不下, 返回 ``None``."""
+    wanted = set(candidates)
+    groups: list[frozenset[int]] = []
+    for person in persons:
+        members = frozenset(person) & wanted
+        if members:
+            groups.append(members)
+    grouped = {i for g in groups for i in g}
+    groups.extend(frozenset({i}) for i in sorted(wanted - grouped))
+    counts = [(g, len({site_group(site) for i in g for site in pages.get(i, ())})) for g in groups]
+    best = max((n for _, n in counts), default=0)
     if best < 1:
         return None
-    winners = [i for i, n in counts.items() if n == best]
+    winners = [g for g, n in counts if n == best]
     return winners[0] if len(winners) == 1 else None
 
 
@@ -616,6 +628,60 @@ def _settle_resolved_names(matcher: _Matcher, current: list[FilmActor], support:
             support.setdefault(display, set()).update(support.pop(item.name))
 
 
+def collapse_short_duplicates(
+    actors: Sequence[FilmActor],
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity],
+) -> tuple[list[FilmActor], dict[str, str]]:
+    """名单里同一人的两种写法同时在: 只留认得出唯一实体的那个 (现艺名), 放在两者里靠前的位置. 返回 (新名单, 去掉的写法 -> 留下的写法).
+
+    去掉的一方是短名 (只有假名的名, STSK-112 的「れおな」与「冨安れおな」), 或本片证据定不出是谁的同名异人写法 (SBNS-012 的「白坂ゆり」:
+    是另一个实体的展示名、又是「白坂百合」的别名). 认同一人看演员库, 不只看写法: 这一方命中的实体 (``ActorEntity.candidates``;
+    本片证据定出了是谁时只看定出的 ``ids``) 包含留下一方的实体, 且没有任何来源的同一份名单把两者同时列出 (同一份名单里的是两个人).
+    在演员库里查不到、或留下一方的实体不在候选里的不动."""
+    from .actor_dup import is_short_kana  # actor_dup 反过来引用本模块: 延迟导入避免循环
+
+    matcher = _Matcher(identity)
+    out = [item.model_copy() for item in actors]
+    dropped: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for i, short in enumerate(out):
+            if not (is_short_kana(short.name) or _ambiguous(matcher, short.name)):
+                continue
+            settled = _entity_ids(matcher, short.name)
+            allowed = settled or _candidates(matcher, short.name)
+            if not allowed:
+                continue
+            j = next(
+                (
+                    j
+                    for j, full in enumerate(out)
+                    if j != i
+                    and not is_short_kana(full.name)
+                    and not _ambiguous(matcher, full.name)
+                    and (fids := _entity_ids(matcher, full.name))
+                    and fids <= allowed
+                    and not any(
+                        any(item.name == short.name for item in listed) and _find(matcher, full, listed) is not None
+                        for _, listed in sources
+                    )
+                ),
+                None,
+            )
+            if j is None:
+                continue
+            full = out[j]
+            dropped[short.name] = full.name
+            keep = min(i, j)
+            out = [item for k, item in enumerate(out) if k not in (i, j)]
+            out.insert(keep, full)
+            changed = True
+            break
+    return out, dropped
+
+
 @dataclass(frozen=True)
 class UnsettledName:
     """名单里同名异人、本片证据定不出是谁、而别的站点组对同一人写了另一个同样指向这些候选实体的名字 (``_unsettled_names``): 交人指认."""
@@ -777,6 +843,8 @@ def _role_name_lists(
     return out
 
 
+SHORT_DUPLICATE_WARNING = "short_name_duplicate"
+"""名单里同一人的短名与全名同时在, 去掉了短名 (warnings 里 ``前缀:短名:全名``, 见 ``collapse_short_duplicates``)."""
 SIMPLIFIED_NAME_WARNING = "javlibrary_simplified"
 """javlibrary 的简体写法没有别的来源也没有演员库作证, 没有进名单 (warnings 里 ``前缀:名字``)."""
 SIMPLIFIED_SINGLE_WARNING = "single_source"
@@ -890,6 +958,13 @@ def merge_actor_lists(
     _settle_resolved_names(matcher, current, support)
     _settle_resolved_names(matcher, primary_actors, {})
     current, primary_actors = _dedup_names(current), _dedup_names(primary_actors)
+    # 同一人的短名与全名同时在名单里 (演员库认得出是同一实体): 只留全名
+    current, collapsed = collapse_short_duplicates(current, sources, matcher.identity)
+    primary_actors, _ = collapse_short_duplicates(primary_actors, sources, matcher.identity)
+    for short, full in collapsed.items():
+        if short in support:
+            support.setdefault(full, set()).update(support.pop(short))
+        warnings.append(f"{SHORT_DUPLICATE_WARNING}:{short}:{full}")
     current, primary_actors = _drop_unbacked_simplified(matcher, sources, current, primary_actors, support, warnings)
     # 佐证站: 同样列了补入者的其他来源也记进去 (超集来源之外的站点).
     for name, keys in support.items():

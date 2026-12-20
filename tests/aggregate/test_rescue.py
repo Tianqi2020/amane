@@ -216,7 +216,7 @@ class TestJudge:
         # 参照只在演员上与兜底结果一致、没有日期: 日期上与兜底结果冲突的那一个参照无人反驳, 照样排除.
         refs = build_views(
             [
-                (DB, MediaMetadata(number=NUMBER, actors=[ACTRESS], title=TITLE)),
+                (DB, MediaMetadata(number=NUMBER, actors=[FilmActor(name=ACTRESS)], title=TITLE)),
                 ("javlibrary", _film(release="2013-02-01")),
             ]
         )
