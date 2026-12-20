@@ -13,33 +13,72 @@ export interface SeriesWorkImages {
   cover_url: string | null;
   /** 片库里已有同号影片时它的封面; 有它就用它, 不用缓存图 (已入库的作品不下图). */
   library_cover_url?: string | null;
+  /** (fork) 片库里那部影片的剧照, 有片库封面时代替缓存剧照. */
+  library_still_urls?: Array<string>;
   image_status: SeriesWorkItem["image_status"];
   cover_local: string | null;
-  still_urls: Array<string>;
+  still_urls?: Array<string>;
+}
+
+/**
+ * (fork) 卡片是 3:2 的横框: 宽高比低于这个值的图 (只配信作品的竖版封面、方图) 铺满后只剩中间一段,
+ * 改用下一个候选 (剧照, 海报墙再换下一部代表作); 候选全是竖图时整张缩进框里显示.
+ */
+const LANDSCAPE_MIN_RATIO = 1.2;
+
+function coverSrc(work: SeriesWorkImages): string | null {
+  return (
+    proxyImageUrl(work.library_cover_url) ??
+    work.cover_local ??
+    (work.image_status === "pending" ? work.cover_url : null)
+  );
+}
+
+function stillSrcs(work: SeriesWorkImages): string[] {
+  if (work.library_cover_url) {
+    return (work.library_still_urls ?? []).flatMap((url) => proxyImageUrl(url) ?? []);
+  }
+  return work.still_urls ?? [];
+}
+
+/** 一部作品的取图候选: 封面在前, 剧照按序接在后面. */
+function workCandidates(work: SeriesWorkImages): string[] {
+  const cover = coverSrc(work);
+  return [...(cover ? [cover] : []), ...stillSrcs(work)];
 }
 
 /**
  * 系列作品封面: 优先用刷新清单时缓存到本地的封面 (``cover_local``); 所有候选都是占位图时显示「未找到图片」;
- * 已入库的作品用片库里那部影片的封面; 还没缓存时才临时外链来源封面 (可能是下架后的占位图, 刷新清单后会换成本地图).
- * 封面是横版封套大图 (``crawlers/series.py`` 把 ps 小图换成 pl), 点开与片库详情同一个全屏查看器, 剧照接在封面后面.
+ * 已入库的作品用片库里那部影片的封面与剧照; 还没缓存时才临时外链来源封面 (可能是下架后的占位图, 刷新清单后会换成本地图).
+ * 封面一般是横版封套大图 (``crawlers/series.py`` 把 ps 小图换成 pl), 是竖图时卡片改显示第一张横版剧照;
+ * 点开与片库详情同一个全屏查看器, 封面原样在前, 剧照接在后面.
  */
 export function SeriesWorkCover({
   work,
+  alternates = [],
   readOnly = false,
 }: {
   work: SeriesWorkImages;
-  /** 只读 (悬浮窗里的版本作品卡): 只显示封面, 不能点开看图. */
+  /** (fork) 海报墙的其它代表作候选: 这部作品的封面与剧照都不是横版时依次换用. */
+  alternates?: SeriesWorkImages[];
+  /** 只读 (悬浮窗里的版本作品卡、海报墙): 只显示封面, 不能点开看图. */
   readOnly?: boolean;
 }) {
   const { t } = useTranslation("seriesGaps");
-  // 记下加载失败的地址而不是布尔值: 刷新后地址变了 (例如缓存图替换外链) 会重新尝试加载.
-  const [erroredSrc, setErroredSrc] = useState<string | null>(null);
+  // 按地址记加载后的宽高比 (失败记 0), 而不是记一个布尔值: 刷新后地址变了 (例如缓存图替换外链) 会重新判.
+  const [ratios, setRatios] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [open, setOpen] = useState(false);
-  const libraryCover = proxyImageUrl(work.library_cover_url) ?? null;
-  const src =
-    libraryCover ?? work.cover_local ?? (work.image_status === "pending" ? work.cover_url : null);
-  const errored = erroredSrc === src;
-  const stills = work.still_urls;
+  const record = (src: string, ratio: number) =>
+    setRatios((prev) => (prev.get(src) === ratio ? prev : new Map(prev).set(src, ratio)));
+  const candidates = [...new Set([work, ...alternates].flatMap(workCandidates))];
+  // 当前候选: 第一个还没判过或判为横版的; 都判过且没有横版时退回第一张加载成功的竖图.
+  const landscape = candidates.find(
+    (src) => (ratios.get(src) ?? LANDSCAPE_MIN_RATIO) >= LANDSCAPE_MIN_RATIO,
+  );
+  const shown = landscape ?? candidates.find((src) => (ratios.get(src) ?? 0) > 0);
+  const shownRatio = shown === undefined ? undefined : ratios.get(shown);
+  const cover = coverSrc(work);
+  const stills = stillSrcs(work);
 
   const placeholder = (
     <Box bg="var(--mantine-color-default-hover)" style={{ display: "grid" }}>
@@ -62,32 +101,32 @@ export function SeriesWorkCover({
   );
 
   const image =
-    src && !errored ? (
-      libraryCover ? (
-        <ProxyImage
-          src={src}
-          alt={work.number}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          style={{ objectFit: "cover" }}
-          onError={() => setErroredSrc(src)}
-        />
-      ) : (
-        <img
-          src={src}
-          alt={work.number}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          style={{ objectFit: "cover" }}
-          onError={() => setErroredSrc(src)}
-        />
-      )
-    ) : (
+    shown === undefined ? (
       placeholder
+    ) : (
+      <ProxyImage
+        key={shown}
+        src={shown}
+        alt={work.number}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        data-testid="series-work-image"
+        style={{
+          objectFit:
+            shownRatio !== undefined && shownRatio < LANDSCAPE_MIN_RATIO ? "contain" : "cover",
+          // 判出宽高比之前不显示, 免得竖图先露一下再换掉.
+          opacity: shownRatio === undefined ? 0 : 1,
+        }}
+        onLoad={(e) => {
+          const { naturalWidth, naturalHeight } = e.currentTarget;
+          record(shown, naturalHeight > 0 ? naturalWidth / naturalHeight : 0);
+        }}
+        onError={() => record(shown, 0)}
+      />
     );
 
   // 查看器里的图: 封面 (加载失败或没有时不放) + 剧照.
-  const viewable = [...(src && !errored ? [src] : []), ...stills];
+  const viewable = [...(cover && ratios.get(cover) !== 0 ? [cover] : []), ...stills];
   if (readOnly || viewable.length === 0) {
     return <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>;
   }
