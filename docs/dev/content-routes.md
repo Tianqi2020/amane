@@ -11,7 +11,7 @@
 - 厂牌站若对不匹配的番号仍发 HTTP, 不纳入默认表 (用户可按前缀自行加); giga / prestige / mgstage 与片商官网按番号前缀路由, 前缀不符不发请求, 因此在默认表内.
 - 未配置即立即返回 `None` 的源 (theporndb 无 token、r18dev 无 PG、official 前缀未命中) 可以排在链尾.
 - 会把无关番号拼成「看起来像详情页」的站不纳入默认表.
-- **日文口径字段不取罗马字**: `field_language` 为 jp 的导演 / 系列 (`aggregate/engine.py::JP_PREFERRED_FIELDS`), 沿字段链取值时纯拉丁字母的候选 (`utils/language.py::is_romanized`) 排到所有含日文的候选之后; 链上没有含日文的写法时才用它, 并在 `field_notes` 记 `romanized_only:<来源>`. 判据是同一字段有没有别的来源给含日文的写法, 不是候选自己是不是拉丁字母. 演员走名单合并、片商 / 发行商按中 > 英 > 日取, 都不在此列.
+- **日文口径字段不取罗马字**: `field_language` 为 jp 的导演 / 系列 (`aggregate/engine.py::JP_PREFERRED_FIELDS`), 沿字段链取值时纯拉丁字母的候选 (`utils/language.py::is_romanized`) 排到所有含日文的候选之后; 链上没有含日文的写法时才用它, 并在 `field_notes` 记 `romanized_only:<来源>`. 判据是同一字段有没有别的来源给含日文的写法, 不是候选自己是不是拉丁字母. 演员走名单合并、片商 / 发行商按中 > 英 > 日取, 都不在此列. 简介目标语言为日文或中文时, 纯拉丁字母的简介不算合格候选 (`acceptable_text`), 第三段兜底之后仍为空才用它 (`_fill_foreign_only_plot`, `field_notes` 记 `foreign_language_only:<来源>`, 兜底站只在允许补简介时参与).
 
 ## 类型取舍
 

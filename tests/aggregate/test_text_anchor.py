@@ -258,3 +258,109 @@ def test_legacy_nfo_series_marker_is_stripped() -> None:
     from amane.handlers.legacy_nfo import metadata_update
 
     assert metadata_update(MetadataField.SERIES, "(自定义)優等生調教") == {"series": "優等生調教"}
+
+
+ENGLISH_PLOT = "A newlywed wife is attacked while her husband is away."
+
+
+@pytest.mark.parametrize(
+    ("desc", "language", "sources", "expected_plot", "expected_source", "expected_note"),
+    [
+        (
+            "中文口径: 前面来源只有英文, 后面来源有日文原文, 取日文 (之后翻译)",
+            Language.ZH_CN,
+            [(DMM, ENGLISH_PLOT), (BUS, "夫の留守に襲われた新妻。")],
+            "夫の留守に襲われた新妻。",
+            BUS,
+            None,
+        ),
+        (
+            "繁体口径同样排后英文",
+            Language.ZH_TW,
+            [(DMM, ENGLISH_PLOT), (BUS, "夫の留守に襲われた新妻。")],
+            "夫の留守に襲われた新妻。",
+            BUS,
+            None,
+        ),
+        (
+            "日文口径同样排后英文",
+            Language.JP,
+            [(DMM, ENGLISH_PLOT), (BUS, "夫の留守に襲われた新妻。")],
+            "夫の留守に襲われた新妻。",
+            BUS,
+            None,
+        ),
+        (
+            "英文口径: 英文就是目标语言, 按链序取第一个",
+            Language.EN,
+            [(DMM, ENGLISH_PLOT), (BUS, "夫の留守に襲われた新妻。")],
+            ENGLISH_PLOT,
+            DMM,
+            None,
+        ),
+        (
+            "整条链只有英文: 仍取英文并记备注, 不让简介为空",
+            Language.ZH_CN,
+            [(DMM, ENGLISH_PLOT), (BUS, None)],
+            ENGLISH_PLOT,
+            DMM,
+            f"foreign_language_only:{DMM}",
+        ),
+        (
+            "整条链只有英文且有多个: 取链上第一个",
+            Language.ZH_CN,
+            [(DMM, None), (BUS, ENGLISH_PLOT), (DB, "Another English description.")],
+            ENGLISH_PLOT,
+            BUS,
+            f"foreign_language_only:{BUS}",
+        ),
+        (
+            "中文简介本身不算罗马字: 照常按链序取",
+            Language.ZH_CN,
+            [(DMM, "新婚妻子在丈夫不在时遭遇袭击。"), (BUS, "夫の留守に襲われた新妻。")],
+            "新婚妻子在丈夫不在时遭遇袭击。",
+            DMM,
+            None,
+        ),
+        (
+            "夹着假名或汉字的英文简介不算罗马字",
+            Language.ZH_CN,
+            [(DMM, "Yuu (ゆう) meets a stranger."), (BUS, "夫の留守に襲われた新妻。")],
+            "Yuu (ゆう) meets a stranger.",
+            DMM,
+            None,
+        ),
+        (
+            "乱码与英文: 两者都不合格时乱码永不采用, 取英文",
+            Language.ZH_CN,
+            [(DMM, "あらすじ��"), (BUS, ENGLISH_PLOT)],
+            ENGLISH_PLOT,
+            BUS,
+            f"foreign_language_only:{BUS}",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_plot_romanized_yields_to_cjk_source(
+    desc: str,
+    language: Language,
+    sources: list[tuple[SiteName, str | None]],
+    expected_plot: str,
+    expected_source: SiteName,
+    expected_note: str | None,
+) -> None:
+    result = await _run_chain([(site, _meta(plot=plot)) for site, plot in sources], field_language={PLOT: language})
+    assert result.metadata.plot == expected_plot, desc
+    assert result.field_sources["plot"] == str(expected_source), desc
+    assert result.field_notes.get("plot", []) == ([expected_note] if expected_note else []), desc
+
+
+@pytest.mark.asyncio
+async def test_plot_romanized_never_takes_local_nfo() -> None:
+    """链上只有旧 NFO 有日文简介、网上来源只有英文: 旧 NFO 不是可信来源, 取英文."""
+    result = await _run_chain(
+        [(DMM, _meta(plot=ENGLISH_PLOT)), (SiteName.LOCAL_NFO, _meta(plot="旧 NFO のあらすじ"))],
+        field_language={PLOT: Language.ZH_CN},
+    )
+    assert result.metadata.plot == ENGLISH_PLOT
+    assert result.field_sources["plot"] == str(DMM)

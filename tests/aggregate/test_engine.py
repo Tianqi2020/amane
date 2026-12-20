@@ -20,6 +20,7 @@ from amane.crawlers.models import FetchOptions, FilmActor, MediaMetadata, Search
 from amane.db.facet_rules import RuleEntry
 from amane.db.models import SCRAPE_FACET_KINDS, FacetKind, FacetRuleAction
 from amane.enums import ActorGender, Language, MetadataField, SiteName
+from amane.utils.text import normalize_long_text
 
 # --- 辅助工具 ---
 
@@ -741,15 +742,34 @@ class TestAggregate:
         assert result.raw["javdb"]["plot"] == result.metadata.plot
 
     @pytest.mark.asyncio
-    async def test_plot_promo_boilerplate_stripped_before_aggregation(self):
-        """宣传套话在进入聚合时去掉 (翻译之前), 快照与字段值一致."""
-        plot = "あらすじです。<br>特集「ベスト」はこちら！<br>※配信方法によって収録内容が異なる場合があります。"
+    async def test_plot_promo_boilerplate_stripped_at_value_selection(self):
+        """宣传套话与注意书き在取值时去掉 (翻译之前), 第一层快照留网站原文."""
+        plot = (
+            "あらすじです。<br>特集「ベスト」はこちら！<br>※配信方法によって収録内容が異なる場合があります。"
+            "<br>【※画像・音声に乱れがある場合がございますが、ご了承ください】"
+        )
         crawler = MockCrawler(result=MediaMetadata(number="X", title="T", plot=plot))
 
         result = await aggregate(SearchQuery("X"), {K1: crawler}, defaultdict(lambda: [DB]))
 
         assert result.metadata.plot == "あらすじです。"
-        assert result.raw["javdb"]["plot"] == "あらすじです。"
+        assert result.raw["javdb"]["plot"] == normalize_long_text(plot)
+        assert result.observations[0].payload["plot"] == normalize_long_text(plot)
+
+    @pytest.mark.asyncio
+    async def test_plot_only_boilerplate_falls_through_to_next_source(self):
+        """简介只有套话的站不算有值, 字段链往下取."""
+        crawlers = {
+            K1: MockCrawler(
+                result=MediaMetadata(number="X", title="T", plot="※この作品の出演者は全て18歳以上の成人です。")
+            ),
+            K2: MockCrawler(result=MediaMetadata(number="X", title="T", plot="本当のあらすじ。")),
+        }
+
+        result = await aggregate(SearchQuery("X"), crawlers, defaultdict(lambda: [DB, DMM]))
+
+        assert result.metadata.plot == "本当のあらすじ。"
+        assert result.metadata.field_sources[MetadataField.PLOT] == "dmm"
 
     @pytest.mark.asyncio
     async def test_plot_normalized_on_cache_hit(self):

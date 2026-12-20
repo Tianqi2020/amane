@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 
 from ..enums import MetadataField, SiteName, UnmaskDecisionAction
 from ..utils.language import has_kana, looks_chinese_not_japanese
+from ..utils.text import strip_promo_boilerplate
 from .models import AggregatedMetadata
 from .reconcile import base_site
 from .rescue import is_rescue_snapshot
@@ -1195,6 +1196,8 @@ def swap_masked_sources(
             for key in keys:
                 snapshot = raw.get(key)
                 text = snapshot.get(str(field)) if snapshot is not None else None
+                if field is MetadataField.PLOT and isinstance(text, str):
+                    text = strip_promo_boilerplate(text)  # (fork) 快照里是原文, 与取值同口径
                 if key == own or not isinstance(text, str) or not text.strip():
                     continue
                 if field is MetadataField.TITLE:
