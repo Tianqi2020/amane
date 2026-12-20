@@ -29,6 +29,7 @@ from ..siblings import year_of
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_dedup_reviews import SNAPSHOT_LIVE_SQL, _snapshot_match_sql
 from .facet_helpers import SCALAR_FACETS, _get_or_create_named
+from .manual_rules import redirect_through_manual  # (fork)
 from .orphans import scan_orphans
 
 NAME_KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER)
@@ -588,7 +589,7 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
     ) -> RuleDiff:
         """把这一类的自动规则整批换成 ``desired`` (来源名 → (目标 alias, 依据)); 只动 origin=r18dev 的行.
 
-        来源名已有手动规则的不写 (手动行一律不动). 目标与依据里的表 / id 都没变的行原样保留 (依据里的导入时间不刷新, 只有原来是空而现在取得到时补上),
+        来源名已有手动规则的不写 (手动行一律不动), 目标是手动别名来源名的改指到手动别名的目标. 目标与依据里的表 / id 都没变的行原样保留 (依据里的导入时间不刷新, 只有原来是空而现在取得到时补上),
         所以同样的输入再跑一次没有任何改动. 新增 / 修改 / 删除的前后值记进 ``facet_rule_changes`` (带任务号), 撤回那次同步时按它恢复.
         """
         _check_kind(kind)
@@ -596,8 +597,10 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(session)
             rows = list((await session.exec(select(FacetRule).where(col(FacetRule.kind) == kind))).all())
             by_name = {r.source_name: r for r in rows}
-            manual = {n for n, r in by_name.items() if r.origin == FacetRuleOrigin.MANUAL}
-            usable = {n: v for n, v in desired.items() if n not in manual}
+            manual_rows = {n: r for n, r in by_name.items() if r.origin == FacetRuleOrigin.MANUAL}
+            manual = set(manual_rows)
+            # (fork) 目标恰是手动别名来源名的改指到手动别名的目标, 规则保持一跳 (db/repos/manual_rules.py)
+            usable = redirect_through_manual({n: v for n, v in desired.items() if n not in manual}, manual_rows)
             existing = {
                 n: (r.target_name, r.evidence) for n, r in by_name.items() if r.origin == FacetRuleOrigin.R18DEV
             }

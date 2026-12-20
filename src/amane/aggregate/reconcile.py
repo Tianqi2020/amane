@@ -39,6 +39,10 @@ NFO_NEVER_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.SERIES})
 """(fork) 不取旧 NFO 的值的字段 (用户 2026-12-16 定): 旧 NFO 里的系列多是旧库文件夹名 / 手加的「(自定义)…」, 网上没有就留空, 不凭旧 NFO 造系列.
 原始快照里的 ``local_nfo`` 照留 (数据三层), 只是不取值; 用户手动改过 / 锁定的系列不受影响 (锁定字段不参与聚合取值)."""
 
+NFO_ONLINE_EMPTY_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.PUBLISHER, MetadataField.DIRECTORS})
+"""(fork) 网上有这部片 (``online`` 不为 None) 时不拿旧 NFO 补的字段: 页面上空着就是没有 (DMM / r18dev 对无厂牌、无导演的片留空),
+旧 NFO 里的值多是旧刮削工具把片商抄进厂牌或别处来的, 不是可靠来源. 网上一个来源都没有时仍按 ``NFO_ONLY`` 兜底."""
+
 LIST_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.ACTORS, MetadataField.TAGS, MetadataField.DIRECTORS})
 
 # 时长在各站常差一两分钟 (片头片尾 / 取整), 不算冲突.
@@ -271,14 +275,10 @@ def reconcile(
             # 证据里有值、却没有一个站能合规地给出它: 留空, 不拿旧 NFO 的值顶 (旧 NFO 不是可靠来源).
             out.append(compare_field(name, None, None, evidence))
             continue
-        out.append(
-            compare_field(
-                name,
-                nfo_value,
-                _field_value(online, name) if online is not None else None,
-                evidence,
-            )
-        )
+        if online is not None and online_value is None and name in NFO_ONLINE_EMPTY_FIELDS:  # (fork)
+            out.append(compare_field(name, None, None, evidence))
+            continue
+        out.append(compare_field(name, nfo_value, online_value, evidence))
     return out
 
 
