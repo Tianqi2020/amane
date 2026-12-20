@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -129,8 +130,9 @@ async def test_rules_then_machine(repo: Repository, lineage: LineageStore, data_
     # 维基的日文标签不是这个展示名: 只剩 MDCx 一个来源, 不算公认.
     assert "涼森れむ" not in actors and "あおいれな" not in actors
     assert rules.result.kinds[NameKind.ACTOR].pending_machine == 2
-    assert (await _values(repo, NameKind.PUBLISHER))["BAZOOKA（バズーカ）"][0] == "BAZOOKA"
-    # 片商默认不机翻.
+    # 括号里有假名的厂牌名不按字形转 (括号多是所属公司), 留给机翻; 片商默认不机翻.
+    assert "BAZOOKA（バズーカ）" not in await _values(repo, NameKind.PUBLISHER)
+    assert rules.result.kinds[NameKind.PUBLISHER].pending_machine == 1
     assert rules.result.kinds[NameKind.STUDIO].pending_machine == 0
 
     machine = await _handler(repo, hot, translator, data_dir).handle(NameLocalizePayload(machine=True))
@@ -153,6 +155,39 @@ async def test_rules_then_machine(repo: Repository, lineage: LineageStore, data_
     conn = await lineage.connection()
     history = await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "actor", "source_text": "葵つかさ"})
     assert [(r["value"], r["origin"], r["source"]) for r in history] == [("葵司", "recognized", "rules")]
+
+
+@pytest.mark.asyncio
+async def test_stale_rule_row_dropped(repo: Repository, lineage: LineageStore, data_dir: Path) -> None:
+    """规则不再给值的字形行 (规则改过) 删掉并留痕; 公认的行不因这一轮缺来源而删."""
+    await _seed(repo)
+    stale = LocalizedName(
+        kind=NameKind.PUBLISHER,
+        source_key="",
+        source_text="BAZOOKA（バズーカ）",
+        target=ZH,
+        value="BAZOOKA",
+        origin=NameOrigin.RULE,
+        status=LocalizedNameStatus.OK,
+    )
+    kept = LocalizedName(
+        kind=NameKind.ACTOR,
+        source_key="",
+        source_text="涼森れむ",
+        target=ZH,
+        value="凉森玲梦",
+        origin=NameOrigin.RECOGNIZED,
+        status=LocalizedNameStatus.OK,
+    )
+    await repo.save_localized_names([stale, kept])
+    result = await _handler(repo, _hot(), None, data_dir).handle(NameLocalizePayload())
+    assert result.result is not None
+    assert "BAZOOKA（バズーカ）" not in await _values(repo, NameKind.PUBLISHER)
+    assert result.result.kinds[NameKind.PUBLISHER].pending_machine == 1
+    assert (await _values(repo, NameKind.ACTOR))["涼森れむ"][1] is NameOrigin.RECOGNIZED
+    conn = await lineage.connection()
+    history = await ao.history_rows(conn, LOCALIZED_NAMES, {"kind": "publisher", "source_text": "BAZOOKA（バズーカ）"})
+    assert [(r["status"], r["source"]) for r in history] == [("removed", "rules")]
 
 
 @pytest.mark.asyncio
@@ -194,9 +229,10 @@ def test_payload_names_need_one_kind() -> None:
         NameLocalizePayload(names=["a"])
     with pytest.raises(ValueError, match="一个种类"):
         NameLocalizePayload(names=["a"], kinds=[NameKind.ACTOR, NameKind.SERIES])
-    with pytest.raises(ValueError, match="片名"):
+    # 片名的机翻由 translate_title 控制; 中文版只有简体 / 繁体.
+    with pytest.raises(ValueError, match="machine_kinds"):
         _hot(machine_kinds=["title"])
-    with pytest.raises(ValueError, match="简体"):
+    with pytest.raises(ValueError, match="target"):
         _hot(target="jp")
 
 
@@ -381,6 +417,43 @@ async def test_machine_minutes_limit(repo: Repository, data_dir: Path, minutes: 
     got = await handler.handle(NameLocalizePayload(kinds=[NameKind.ACTOR], machine=True))
     assert got.result is not None and got.result.stopped_early is stopped
     assert (got.result.kinds[NameKind.ACTOR].pending_machine > 0) is stopped
+
+
+class SlowTranslator(FakeTranslator):
+    """每次请求让出事件循环几轮, 记下同时在途的最大请求数."""
+
+    def __init__(self, table: dict[str, str]) -> None:
+        super().__init__(table)
+        self.in_flight = 0
+        self.peak = 0
+
+    async def translate_name(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+    ) -> str | None:
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.in_flight -= 1
+        return await super().translate_name(text, target, field, use_cache=use_cache)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("concurrency", "peak"), [(1, 1), (3, 3), (64, 5)])
+async def test_machine_runs_concurrently(repo: Repository, data_dir: Path, concurrency: int, peak: int) -> None:
+    """机翻按 llm.max_concurrency 路同时请求 (不多于待翻条数), 每条都写库."""
+    names = ["あいうえお", "かきくけこ", "さしすせそ", "たちつてと", "なにぬねの"]
+    await repo.upsert_metadata("ABC-010", title="X", actors=names)
+    translator = SlowTranslator({n: f"译{i}" for i, n in enumerate(names)})
+    hot = HotSettings.model_validate(
+        {"name_zh": {"enabled": True, "machine_kinds": ["actor"]}, "llm": {"max_concurrency": concurrency}}
+    )
+    got = await _handler(repo, hot, translator, data_dir).handle(
+        NameLocalizePayload(kinds=[NameKind.ACTOR], machine=True)
+    )
+    assert got.result is not None and got.result.kinds[NameKind.ACTOR].machine_ok == len(names)
+    assert translator.peak == peak
+    assert {v[0] for v in (await _values(repo, NameKind.ACTOR)).values()} == {f"译{i}" for i in range(len(names))}
 
 
 class FakeWeb:

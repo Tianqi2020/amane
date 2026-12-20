@@ -22,13 +22,10 @@ __all__ = [
     "fold",
     "rule_value",
     "source_key",
-    "strip_reading",
     "to_variant",
     "usable_candidate",
 ]
 
-_READING = re.compile(r"^(?P<base>.+?)\s*[（(](?P<inner>[^()（）]+)[)）]$")
-_KANA_READING = re.compile(r"^[\u3041-\u309f\u30a0-\u30ff\uff66-\uff9f\s・ー]+$")
 _SPACES = re.compile(r"[\s\u3000]+")
 _ZH_LOCALE = {Language.ZH_CN: "zh-cn", Language.ZH_TW: "zh-tw"}
 
@@ -36,14 +33,6 @@ _ZH_LOCALE = {Language.ZH_CN: "zh-cn", Language.ZH_TW: "zh-tw"}
 def source_key(text: str) -> str:
     """原名的定位键: 去掉首尾空白后的 SHA-256 前 32 位 (片名长, 各种类统一按摘要定位)."""
     return hashlib.sha256(text.strip().encode()).hexdigest()[:32]
-
-
-def strip_reading(text: str) -> str:
-    """「英文或汉字 (假名读音)」去掉括号里的读音; 括号里不全是假名、或括号前本身含假名时原样返回."""
-    match = _READING.match(text.strip())
-    if match is None or not _KANA_READING.match(match["inner"]) or has_kana(match["base"]):
-        return text.strip()
-    return match["base"].strip()
 
 
 def expand_iteration_mark(text: str) -> str:
@@ -55,8 +44,11 @@ def expand_iteration_mark(text: str) -> str:
 
 
 def rule_value(text: str, target: Language) -> str | None:
-    """不含假名的名字按字形转成目标中文 (英文、数字原样), 去掉括号里的假名读音; 含假名的要公认或机翻, 返回 ``None``."""
-    base = strip_reading(text)
+    """不含假名的名字按字形转成目标中文 (英文、数字原样); 含假名的要公认或机翻, 返回 ``None``.
+
+    括号里的假名不当读音去掉: 厂牌、系列名的括号多是所属公司 (人妻（ホットエンターテイメント）), 去掉会让不同厂牌同名.
+    """
+    base = text.strip()
     if not base or has_kana(base):
         return None
     if not has_han(base):

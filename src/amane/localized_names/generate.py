@@ -16,7 +16,7 @@ from ..db.localized_name_models import LocalizedName, LocalizedNameStatus, NameO
 from ..enums import Language, NameKind
 from ..utils import zhconv
 from ..utils.language import has_kana
-from .rules import Agreement, agree, rule_value, strip_reading
+from .rules import Agreement, agree, rule_value
 from .sources import SOURCE_MDCX, SOURCE_WIKI
 
 __all__ = ["Decision", "check_machine_output", "decide", "recognized_for_actor"]
@@ -30,6 +30,8 @@ class Decision:
     draft: LocalizedName | None
     """要写入的行; ``None`` 表示保持现有的行 (手动的、已有的机翻)."""
     needs_machine: bool = False
+    drop: bool = False
+    """现有的字形转换行已不合规则 (规则改过), 删掉; 有机翻就等机翻补上."""
 
 
 def recognized_for_actor(
@@ -79,13 +81,16 @@ def decide(
             _draft(kind, text, target, recognized.value, NameOrigin.RECOGNIZED, {"sources": recognized.sources})
         )
     if rule is not None:
-        evidence: dict[str, Any] = {"rule": "reading" if strip_reading(text) != text.strip() else "glyph"}
+        evidence: dict[str, Any] = {"rule": "glyph"}
         if recognized is not None and recognized.value != rule:
             evidence["recognized_other"] = recognized.sources
         return Decision(_draft(kind, text, target, rule, NameOrigin.RULE, evidence))
     if existing is not None and existing.origin is NameOrigin.MACHINE and existing.status is LocalizedNameStatus.OK:
         return Decision(None)
-    return Decision(None, needs_machine=machine_allowed)
+    # 公认的行不因这一轮缺来源 (对照表没下到) 而删; 字形行只由规则决定, 规则不再给值就删.
+    return Decision(
+        None, needs_machine=machine_allowed, drop=existing is not None and existing.origin is NameOrigin.RULE
+    )
 
 
 def check_machine_output(

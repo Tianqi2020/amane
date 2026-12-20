@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -18,7 +20,7 @@ import structlog
 from ..db.localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ..enums import Language, MetadataField, NameKind
 from ..localized_names.generate import check_machine_output, decide, recognized_for_actor
-from ..localized_names.records import record_changes
+from ..localized_names.records import record_changes, record_removed
 from ..localized_names.rules import to_variant
 from ..localized_names.sources import MdcxMapping, load_mdcx, wiki_labels
 from .models import NameLocalizeKindCounts, NameLocalizePayload, NameLocalizeResult
@@ -136,33 +138,15 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
             result.note = "翻译器不可用: 大模型翻译未启用, 或当前翻译器不支持名称翻译"
             return TaskResult(success=True, result=result)
         deadline = self._clock() + 60 * (payload.max_minutes or cfg.machine_minutes)
-        total = sum(len(items) for items in pending.values())
-        done = 0
+        progress = _Progress(total=sum(len(items) for items in pending.values()))
         for kind, items in pending.items():
-            counts = result.kinds[kind]
-            batch: list[LocalizedName] = []
-            for index, (text, existing) in enumerate(items):
-                if self._clock() >= deadline:
-                    result.stopped_early = True
-                    counts.pending_machine += len(items) - index
-                    break
-                if _skip_failed(existing, payload):
-                    continue
-                draft = await self._machine(kind, text, existing, translator, target)
-                if draft.status is LocalizedNameStatus.OK:
-                    counts.machine_ok += 1
-                else:
-                    counts.machine_failed += 1
-                    if len(result.failures) < _FAILURES_LIMIT:
-                        result.failures.append(f"{text}: {draft.evidence.get('error')}")
-                batch.append(draft)
-                done += 1
-                if len(batch) >= _SAVE_EVERY:
-                    counts.changed += await self._save(batch, source="machine")
-                    batch = []
-                await self.report_progress(done, total, f"{kind}: {text[:30]}")
-            counts.changed += await self._save(batch, source="machine")
-            if result.stopped_early:
+            queue = [item for item in items if not _skip_failed(item[1], payload)]
+            processed = await self._machine_kind(
+                kind, queue, translator, target, deadline, max(1, hot.llm.max_concurrency), result, progress
+            )
+            if processed < len(queue):
+                result.stopped_early = True
+                result.kinds[kind].pending_machine += len(queue) - processed
                 for later in list(pending)[list(pending).index(kind) + 1 :]:
                     result.kinds[later].pending_machine += len(pending[later])
                 break
@@ -192,6 +176,7 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
         evidence = await self._repo.actor_name_evidence(names) if kind is NameKind.ACTOR else {}
         drafts: list[LocalizedName] = []
         need: list[tuple[str, LocalizedName | None]] = []
+        stale: list[str] = []
         allowed = _machine_allowed(cfg, kind)
         for name in names:
             row = existing.get(name)
@@ -215,10 +200,66 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
                 if row is not None:
                     decision.draft.attempts = row.attempts if row.origin is decision.draft.origin else 0
                 drafts.append(decision.draft)
-            elif decision.needs_machine:
-                need.append((name, row))
+            else:
+                if decision.drop:
+                    stale.append(name)
+                if decision.needs_machine:
+                    need.append((name, None if decision.drop else row))
         counts.changed += await self._save(drafts, source="rules")
+        for name in stale:
+            removed = await self._repo.delete_localized_name(kind, name, str(target))
+            if removed is not None:
+                await record_removed(removed, source="rules", decided_by="system")
+                counts.changed += 1
         return need
+
+    async def _machine_kind(
+        self,
+        kind: NameKind,
+        queue: list[tuple[str, LocalizedName | None]],
+        translator: NameTranslator,
+        target: Language,
+        deadline: float,
+        concurrency: int,
+        result: NameLocalizeResult,
+        progress: _Progress,
+    ) -> int:
+        """一个种类的机翻: ``concurrency`` 路同时请求 (跟随 ``llm.max_concurrency``, 翻译器内部另有并发与限速闸),
+        每路取下一条前看时限. 返回翻完的条数 (少于 ``len(queue)`` 即到了时限)."""
+        counts = result.kinds[kind]
+        pending = iter(queue)
+        batch: list[LocalizedName] = []
+        processed = 0
+
+        async def flush() -> None:
+            drafts = batch[:]
+            batch.clear()
+            counts.changed += await self._save(drafts, source="machine")
+
+        async def worker() -> None:
+            nonlocal processed
+            while self._clock() < deadline:
+                item = next(pending, None)
+                if item is None:
+                    return
+                text, existing = item
+                draft = await self._machine(kind, text, existing, translator, target)
+                processed += 1
+                if draft.status is LocalizedNameStatus.OK:
+                    counts.machine_ok += 1
+                else:
+                    counts.machine_failed += 1
+                    if len(result.failures) < _FAILURES_LIMIT:
+                        result.failures.append(f"{text}: {draft.evidence.get('error')}")
+                batch.append(draft)
+                if len(batch) >= _SAVE_EVERY:
+                    await flush()
+                progress.done += 1
+                await self.report_progress(progress.done, progress.total, f"{kind}: {text[:30]}")
+
+        await asyncio.gather(*(worker() for _ in range(min(concurrency, len(queue)))))
+        await flush()
+        return processed
 
     async def _machine(
         self, kind: NameKind, text: str, existing: LocalizedName | None, translator: NameTranslator, target: Language
@@ -269,6 +310,12 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
         changed = await self._repo.save_localized_names(drafts)
         await record_changes(changed, source=source)
         return len(changed)
+
+
+@dataclass(slots=True)
+class _Progress:
+    total: int
+    done: int = 0
 
 
 def _digest(text: str) -> str:

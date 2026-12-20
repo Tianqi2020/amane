@@ -7,7 +7,7 @@ import pytest
 from amane.db.localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from amane.enums import Language, NameKind
 from amane.localized_names.generate import check_machine_output, decide, recognized_for_actor
-from amane.localized_names.rules import agree, fold, rule_value, source_key, strip_reading
+from amane.localized_names.rules import agree, fold, rule_value, source_key
 from amane.localized_names.sources import parse_mdcx_actor_xml, wiki_labels
 
 ZH = Language.ZH_CN
@@ -21,7 +21,13 @@ TW = Language.ZH_TW
         ("三上悠亜", TW, "三上悠亞"),
         ("佐々木明", ZH, "佐佐木明"),
         ("斎藤 架乃由羅", ZH, "斋藤 架乃由罗"),
-        ("BAZOOKA（バズーカ）", ZH, "BAZOOKA"),
+        # 括号里的假名不当读音去掉 (多是所属公司), 整个名字走公认 / 机翻
+        ("BAZOOKA（バズーカ）", ZH, None),
+        ("人妻（ホットエンターテイメント）", ZH, None),
+        ("撃（MAD）", ZH, "击（MAD）"),
+        ("変態紳士倶楽部", ZH, "变态绅士俱乐部"),
+        ("伊東美姫", ZH, "伊东美姬"),
+        ("三浜唯", ZH, "三浜唯"),  # 浜 也是中文字 (沙家浜), 不折
         ("S1 NO.1 STYLE", ZH, "S1 NO.1 STYLE"),
         ("美人妻 痴漢電車", ZH, "美人妻 痴汉电车"),
         ("佐々木あき", ZH, None),
@@ -33,20 +39,6 @@ TW = Language.ZH_TW
 )
 def test_rule_value(text: str, target: Language, expected: str | None) -> None:
     assert rule_value(text, target) == expected
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("BAZOOKA（バズーカ）", "BAZOOKA"),
-        ("妄想族(もうそうぞく)", "妄想族"),
-        ("BAZOOKA（Bazooka）", "BAZOOKA（Bazooka）"),
-        ("ナンパ（なんぱ）", "ナンパ（なんぱ）"),
-        ("（バズーカ）", "（バズーカ）"),
-    ],
-)
-def test_strip_reading(text: str, expected: str) -> None:
-    assert strip_reading(text) == expected
 
 
 def test_source_key_ignores_outer_spaces_only() -> None:

@@ -2949,7 +2949,8 @@ MDCX_ACTOR_MAPPING_URL = (
 )
 """(fork) MDCx 社区维护的演员中文名对照表 (GPL-3.0): 只按日文名一列精确匹配, 是公认中文名的一个来源."""
 
-_NAME_ZH_TARGETS = frozenset({Language.ZH_CN, Language.ZH_TW})
+# 片名是否机翻由 translate_title 控制, 不在这里选.
+MachineNameKind = Literal[NameKind.ACTOR, NameKind.SERIES, NameKind.STUDIO, NameKind.PUBLISHER]
 
 
 class NameZhConfig(SettingsModel):
@@ -2965,12 +2966,12 @@ class NameZhConfig(SettingsModel):
             "关闭时界面与 NFO 只用原名, 已生成的中文版保留"
         ),
     )
-    target: Language = Field(default=Language.ZH_CN, description="中文版用简体还是繁体")
+    target: Literal[Language.ZH_CN, Language.ZH_TW] = Field(default=Language.ZH_CN, description="中文版用简体还是繁体")
     translate_title: bool = Field(
         default=False,
         description="片名也生成中文版 (机翻, 全库耗时长, 在定时时段里分批跑); 只是多一个选项, 片库默认仍显示日文 (见「片名显示」)",
     )
-    machine_kinds: list[NameKind] = Field(
+    machine_kinds: list[MachineNameKind] = Field(
         default_factory=lambda: [NameKind.ACTOR, NameKind.SERIES, NameKind.PUBLISHER],
         description=(
             "没有公认中文名、也不能按字形转换的名字, 用本机大模型翻译的种类 (界面标「机翻」); "
@@ -3009,18 +3010,9 @@ class NameZhConfig(SettingsModel):
     )
     display_title: NameDisplay = Field(default=NameDisplay.ORIGINAL, description="片名的显示方式, 默认只显示日文原名")
 
-    @field_validator("target")
-    @classmethod
-    def _chinese_target(cls, value: Language) -> Language:
-        if value not in _NAME_ZH_TARGETS:
-            raise ValueError("中文版只能是简体 (zh_cn) 或繁体 (zh_tw)")
-        return value
-
     @field_validator("machine_kinds")
     @classmethod
-    def _no_title(cls, value: list[NameKind]) -> list[NameKind]:
-        if NameKind.TITLE in value:
-            raise ValueError("片名是否翻译由 translate_title 控制, 不放在 machine_kinds 里")
+    def _dedup_kinds(cls, value: list[MachineNameKind]) -> list[MachineNameKind]:
         return list(dict.fromkeys(value))
 
     @field_validator("cron")
