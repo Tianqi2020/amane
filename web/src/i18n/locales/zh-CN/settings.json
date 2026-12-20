@@ -216,7 +216,7 @@
       },
       "extrafanart_archive_fallback": {
         "label": "剧照取存档副本",
-        "description": "剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图), 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 每部片最多取前 6 张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却). 关闭则不请求存档"
+        "description": "剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图), 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 站点列了几张就取几张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却). 关闭则不请求存档"
       },
       "minnano_film_page_reuse_days": {
         "label": "复用已存的 minnano 演员页 (天)",
@@ -295,6 +295,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -358,6 +359,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
@@ -448,6 +450,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -511,6 +514,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
@@ -608,6 +612,7 @@
           "javdb": "javdb",
           "javlibrary": "javlibrary",
           "javtrailers": "JavTrailers",
+          "jptt": "JPTT",
           "kin8": "kin8",
           "local_nfo": "旧 NFO",
           "mgstage": "mgstage",
@@ -885,6 +890,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -948,6 +954,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
@@ -1026,6 +1033,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -1089,6 +1097,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
@@ -1199,6 +1208,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -1262,6 +1272,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
@@ -1340,6 +1351,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -1403,6 +1415,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
@@ -1481,6 +1494,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -1544,6 +1558,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "旧 NFO",
               "mgstage": "mgstage",
@@ -2422,7 +2437,7 @@
       },
       "max_concurrency": {
         "label": "最大并发请求数",
-        "description": "同时在途的翻译请求数, 超出的排队等候. 本地模型 (如 Ollama) 建议 1-2"
+        "description": "同时在途的翻译请求数, 超出的排队等候. 本机 Ollama 设成与它的槽位数 (环境变量 OLLAMA_NUM_PARALLEL) 相同"
       },
       "timeout": {
         "label": "请求超时 (秒)",
@@ -2484,7 +2499,7 @@
         },
         "env": {
           "label": "环境变量",
-          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线). 如果模型放在非默认目录, 必须填 OLLAMA_MODELS (模型所在目录), 否则启动后看不到已下载的模型; 并发等可填 OLLAMA_MAX_LOADED_MODELS. Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
+          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线). 如果模型放在非默认目录, 必须填 OLLAMA_MODELS (模型所在目录), 否则启动后看不到已下载的模型; 同时处理的请求数填 OLLAMA_NUM_PARALLEL (与上面的最大并发请求数一致), 同时载入的模型数填 OLLAMA_MAX_LOADED_MODELS. Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
           "$": {
             "label": "环境变量"
           }
@@ -3310,6 +3325,7 @@
           "javdb": "javdb",
           "javlibrary": "javlibrary",
           "javtrailers": "JavTrailers",
+          "jptt": "JPTT",
           "kin8": "kin8",
           "local_nfo": "旧 NFO",
           "mgstage": "mgstage",
@@ -3373,6 +3389,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "旧 NFO",
             "mgstage": "mgstage",
@@ -3655,6 +3672,7 @@
                 "javlibrary": "javlibrary",
                 "javstash": "javstash",
                 "javtrailers": "JavTrailers",
+                "jptt": "JPTT",
                 "kin8": "kin8",
                 "local_nfo": "旧 NFO",
                 "mgstage": "mgstage",
@@ -3864,6 +3882,12 @@
     "new_items": "只影响之后新处理的影片, 已处理的不会重做"
   },
   "saveNote": "保存后, 之后开始的任务使用新设置; 正在运行的任务接下来的步骤也使用新设置, 已经完成的步骤仍是旧设置.",
+  "clearConfirm": {
+    "title": "确认清空已保存的设置",
+    "body": "这次保存会把下面这些已保存的登录凭据或站点出口清空 (程序不会自己清空它们). 确实要清空才继续.",
+    "confirm": "确认清空并保存",
+    "cancel": "取消"
+  },
   "rebindConfirm": {
     "title": "确认更改地址",
     "body": "改了下面的地址后, 已保存的站点 Cookie、站点 token 与代理密码会发往新地址 (solver 或代理). 请确认新地址是你自己的服务.",

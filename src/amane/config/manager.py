@@ -65,6 +65,7 @@ from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
 from .audit import log_settings_change  # (fork) 设置改动审计
+from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
@@ -189,6 +190,7 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVTRAILERS,  # (fork) javtrailers: 日文标题 / 发售日 / 片长 / 演员 / 封面 / 剧照兜底, 追加在 avwiki_perfect 之后
         SiteName.SURUGAYA,  # (fork) surugaya: 标题 / 片商 / 发售日 / 演员 / 简介 / 竖版封面兜底 (要日本出口), 追加在 javtrailers 之后
         SiteName.JAV321,  # (fork) jav321: 只补简介, 追加在 surugaya 之后
+        SiteName.JPTT,  # (fork) jptt: 只补封面 (各站封面都没下到时), 追加在 jav321 之后
     ],
     # (fork) 素人 (``ContentType.AMATEUR``) 之前没有兜底链: 只放 avwiki_perfect (按厂牌页查 MGS 素人品番的女优).
     ContentType.AMATEUR: [SiteName.AVWIKI_PERFECT],
@@ -990,6 +992,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.SURUGAYA: {"rate_limit": 1 / 6},
     # (fork) jav321 只当简介兜底 (第三段, 缺简介时才请求), 约每 5 秒一次; 一部片 2 次请求 (检索表单 + 详情页).
     SiteName.JAV321: {"rate_limit": 0.2},
+    # (fork) jptt 直连可达 (无质询、无年龄确认、不用登录), 只在封面都没下到时请求, 一部片 1 次请求, 约每 5 秒一次.
+    SiteName.JPTT: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:1082 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 一部片最多 6 次请求).
     SiteName.SOD_SELECT: {"rate_limit": 0.2, "exit_region": "jp"},
     # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
@@ -1131,7 +1135,7 @@ class ScrapingConfig(SettingsModel):
 
     extrafanart_archive_fallback: bool = Field(  # (fork) 下架片剧照存档兜底
         default=True,
-        description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 每部片最多取前 6 张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
+        description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 站点列了几张就取几张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
     )
 
     minnano_film_page_reuse_days: int = Field(  # (fork) minnano 已抓过的演员页不再重抓
@@ -2350,7 +2354,7 @@ class LLMConfig(SettingsModel):
     """与站点限速隔离."""
 
     max_concurrency: int = Field(default=2, ge=1, le=64)
-    """同时在途的翻译请求数上限. 本地模型 (如 Ollama) 一次只能处理很少的并发, 超出的请求排队等候, 不会因排队超时."""
+    """同时在途的翻译请求数上限, 超出的请求排队等候, 不会因排队超时. 本机 Ollama 设成与它的槽位数 (``OLLAMA_NUM_PARALLEL``) 相同: 多了只在服务那边排队, 少了槽位空着."""
 
     timeout: float = Field(default=60.0, gt=0, le=3600)
     """单次请求超时秒数, 约为正常用时的数倍余量; 排队等并发名额的时间不计入; 超时自动重试一次.
@@ -4210,14 +4214,16 @@ class ConfigManager:
 
         return cls(cold=cold, hot=hot)
 
-    def update(self, patch: HotSettings | dict) -> None:
-        """校验通过后持久化并交换引用. 校验失败不改动当前配置."""
+    def update(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> None:
+        """校验通过后持久化并交换引用. 校验失败不改动当前配置. ``confirm_clear`` 见 ``preview``."""
         if isinstance(patch, HotSettings):
             patch = patch.model_dump(exclude_unset=True)
         if not patch:
             return
 
-        new_hot = self.preview(patch)
+        new_hot = self.preview(patch, confirm_clear=confirm_clear)
+        # (fork) 确认过的清空也记下来 (只有路径): 以后查「谁把登录清了」有据可查.
+        cleared = check_clears(HotSettings, self._hot.model_dump(), new_hot.model_dump(), confirm_clear)
 
         self._persist(new_hot)
         old_hot = self._hot
@@ -4225,6 +4231,8 @@ class ConfigManager:
         log_settings_change(
             old_hot.model_dump(mode="json"), new_hot.model_dump(mode="json")
         )  # (fork) 审计: 只记字段路径
+        if cleared:
+            logger.warning("saved settings cleared", paths=cleared)
 
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
@@ -4243,8 +4251,10 @@ class ConfigManager:
             Path(tmp_path).replace(path)
         self._set_hot(snapshot.hot)
 
-    def preview(self, patch: HotSettings | dict) -> HotSettings:
-        """校验补丁但不持久化, 也不改动当前配置."""
+    def preview(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> HotSettings:
+        """校验补丁但不持久化, 也不改动当前配置.
+
+        (fork) 会清空已保存的凭据 / 出口、而路径不在 ``confirm_clear`` 里时抛 ``ClearConfirmRequired`` (``config/clear_guard.py``)."""
         if isinstance(patch, HotSettings):
             patch = patch.model_dump(exclude_unset=True)
         if not patch:
@@ -4253,7 +4263,9 @@ class ConfigManager:
         merged = _deep_merge(current, patch, HotSettings)
         _remember_replaced_password(current, merged)
         _drop_stale_cookie_expires(current, merged)
-        return HotSettings(**merged)
+        result = HotSettings(**merged)
+        check_clears(HotSettings, current, result.model_dump(), confirm_clear)  # (fork)
+        return result
 
     def _persist(self, hot: HotSettings) -> None:
         """临时文件 + os.replace."""

@@ -712,9 +712,12 @@ class TestConfigManagerUpdate:
         assert mgr.hot.network.rate_limits == {}
 
     def test_site_config_cookie_entry_can_be_removed(self, mgr: ConfigManager):
-        """站点条目内 dict[str, 标量] (cookie) 整体替换: 省略的键即删除, 它的过期记录一并去掉."""
+        """站点条目内 dict[str, 标量] (cookie) 整体替换: 省略的键即删除 (要确认, 见 test_clear_guard.py), 它的过期记录一并去掉."""
         mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1", "b": "2"}}}}})
-        mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1"}}}}})
+        mgr.update(
+            {"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1"}}}}},
+            confirm_clear=["scraping.site_config.javlibrary.cookie"],
+        )
         assert mgr.hot.scraping.site_config["javlibrary"].cookie == {"a": "1"}
 
     def test_patch_one_site_field_keeps_the_rest_of_that_site(self, mgr: ConfigManager):
@@ -744,7 +747,10 @@ class TestConfigManagerUpdate:
         mgr.update({"scraping": {"site_config": {"javlibrary": {"cookie": {"a": "1"}, "hourly_limit": 120}}}})
         whole = mgr.hot.scraping.site_config["javlibrary"].model_dump(mode="json")
         whole.update(rate_limit=0.5, hourly_limit=150, cookie={"c": "3"})
-        mgr.update({"scraping": {"site_config": {"javlibrary": whole}}})
+        mgr.update(
+            {"scraping": {"site_config": {"javlibrary": whole}}},
+            confirm_clear=["scraping.site_config.javlibrary.cookie"],
+        )
         assert mgr.hot.scraping.site_config["javlibrary"].model_dump(mode="json") == whole
 
     def test_patch_one_plugin_field_keeps_other_plugin_fields(self, mgr: ConfigManager):
@@ -792,7 +798,7 @@ class TestConfigManagerUpdate:
         """设置 None 可清除 optional 字段"""
         mgr.update({"network": {"proxy": "http://x"}})
         assert mgr.hot.network.proxy == "http://x"
-        mgr.update({"network": {"proxy": None}})
+        mgr.update({"network": {"proxy": None}}, confirm_clear=["network.proxy"])
         assert mgr.hot.network.proxy is None
 
     def test_empty_section_noop(self, mgr: ConfigManager):
@@ -1140,7 +1146,7 @@ def test_discard_password_change_keeps_old_one(mgr: ConfigManager) -> None:
 
 def test_discard_password_cleared_keeps_old_one_and_survives_reload(mgr: ConfigManager) -> None:
     mgr.update({"discard": {"password": "A"}})
-    mgr.update({"discard": {"password": ""}})
+    mgr.update({"discard": {"password": ""}}, confirm_clear=["discard.password"])
 
     assert mgr.hot.discard.previous_passwords == ["A"]
     reloaded = ConfigManager.with_cold(mgr.cold)

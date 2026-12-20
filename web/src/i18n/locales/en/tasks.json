@@ -151,7 +151,7 @@
     "cloudflare_challenge": "Cloudflare challenge",
     "cloudflare_blocked": "Blocked by Cloudflare",
     "ip_banned": "IP banned",
-    "geo_restricted": "Not available in your region",
+    "geo_restricted": "Not available in your region (the exit's region is blocked by the site; pick another exit in its site settings)",
     "age_verification": "Age verification required",
     "login_required": "Login required",
     "account_suspended": "Account suspended",

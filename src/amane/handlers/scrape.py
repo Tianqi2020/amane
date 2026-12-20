@@ -145,7 +145,7 @@ from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
-from ..media import RatioGate, materialize_images
+from ..media import MaterializedImages, RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.cover_orient import poster_crop_origin
 from ..media.dmm_dvd_cover import (
@@ -224,12 +224,15 @@ from .pinned_urls import pinned_for_scrape  # (fork)
 from .preferred_content_id import library_preferred_ids  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import record_rescue_report  # (fork)
+from .scrape_cover import run_cover_round, with_thumb_sources  # (fork) 封面兜底
 from .scrape_parts import (  # (fork) 按部分重刮
     IMAGE_FIELDS,
     PartsScope,
+    cover_not_obtained,
     covers_missing,
     image_sites,
     sites_without_snapshot,
+    stills_round_sites,
 )
 from .scrape_sandbox import (
     SandboxOutcome,
@@ -577,13 +580,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 按需站 (``SiteConfig.on_demand``): 仍留在主路由的原位置 (有库里旧快照就照常参与字段聚合, 但前两段不为它发请求),
         # 第三段按触发条件决定要不要请求新数据; 点名补抓 / 点名重刮的站是用户要它请求, 不按需.
         fetch_sites = set(payload.only_sites)
-        if scope.active and scope.images and covers_missing(db_data.raw if db_data is not None else None):  # (fork)
-            # 图片部分: 库里没有任何封面候选, 只补抓图片字段链上还没有快照的站 (有快照的站即使没给图也不再请求, 要补它们由用户点名).
+        if scope.active and scope.images:  # (fork)
+            # 图片部分: 库里没有任何封面候选, 或候选一个都没真下到 (全部失效), 只补抓图片字段链上还没有快照的站
+            # (有快照的站即使没给图也不再请求, 要补它们由用户点名).
             stored_meta = (
                 db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
             )
-            stored_raw = stored_meta.raw if stored_meta is not None else None
-            fetch_sites |= set(sites_without_snapshot(stored_raw, image_sites(route, content_type, start_hot)))
+            if covers_missing(db_data.raw if db_data is not None else None) or await cover_not_obtained(
+                self._repo, stored_meta, start_hot.scraping.download_resources
+            ):
+                stored_raw = stored_meta.raw if stored_meta is not None else None
+                fetch_sites |= set(sites_without_snapshot(stored_raw, image_sites(route, content_type, start_hot)))
         # (fork) 用户指定了详情页的站: 当点名的站, 不按需 (见 ``aggregate/pinned.py``)
         pins = await pinned_for_scrape(self._repo, payload.number, variant, db_data, [str(s) for s in route])
         explicit = {*fetch_sites, *payload.fresh_sites, *pins}
@@ -1184,68 +1191,82 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
             await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
-                # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
-                with resource_context(
-                    subject_kind="movie",
-                    subject_key=payload.number,
-                    metadata_id=prior.id if prior is not None else None,
-                    task_id=get_task_id(),
-                    sites=ResourceSites.build(
-                        result.metadata.item_sources,
-                        result.metadata.item_origins,
-                        result.metadata.extrafanart_urls,
-                        extra=result.metadata.poster_fallback,
-                    ),
-                ):
-                    # 封面字段锁着 (用户选定过) 时库里那张才是封面: 用它来裁海报、核对, 不用这次刮到的主图 (可能就是被换掉的错图).
-                    materialize_thumbs = (
-                        list(prior.thumb_urls)
-                        if prior is not None and prior.thumb_urls and str(MetadataField.THUMB_URLS) in locked_now
-                        else result.metadata.thumb_urls
-                    )
-                    # (fork) 海报锁着时同理: 库里那张就是海报, 不裁不换
-                    pin_thumb = bool(
-                        prior is not None and prior.thumb_urls and str(MetadataField.THUMB_URLS) in locked_now
-                    )
-                    pin_poster = bool(
-                        prior is not None and prior.poster_urls and str(MetadataField.POSTER_URLS) in locked_now
-                    )
-                    materialized = await materialize_images(
-                        list(prior.poster_urls) if pin_poster and prior is not None else result.metadata.poster_urls,
-                        materialize_thumbs,
-                        result.metadata.trailer_urls,
-                        self._resource_store,
-                        web_client,
-                        images_hot,
-                        self._resource_store.data_dir,
-                        content_type=content_type,
-                        extrafanart_urls=result.metadata.extrafanart_urls,
-                        fallback_poster_urls=list(result.metadata.poster_fallback),
-                        revalidate_remote=revalidate_images,
-                        pin_thumb=pin_thumb,
-                        pin_poster=pin_poster,
-                        ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
-                            thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
-                            poster_sources=result.metadata.item_sources.get("poster_urls", {}),
-                            demoted_sites=frozenset(
-                                str(item.get("site")).split(":", 1)[0] for item in result.demoted_sources
-                            ),
-                            jacket_tolerance=images_hot.scraping.cover_ratio_tolerance,
-                            poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
+                # 封面字段锁着 (用户选定过) 时库里那张才是封面: 用它来裁海报、核对, 不用这次刮到的主图 (可能就是被换掉的错图).
+                materialize_thumbs = (
+                    list(prior.thumb_urls)
+                    if prior is not None and prior.thumb_urls and str(MetadataField.THUMB_URLS) in locked_now
+                    else result.metadata.thumb_urls
+                )
+                # (fork) 海报锁着时同理: 库里那张就是海报, 不裁不换
+                pin_thumb = bool(prior is not None and prior.thumb_urls and str(MetadataField.THUMB_URLS) in locked_now)
+                pin_poster = bool(
+                    prior is not None and prior.poster_urls and str(MetadataField.POSTER_URLS) in locked_now
+                )
+
+                image_client = web_client  # 闭包里不保留上面 ``is not None`` 的收窄
+
+                async def materialize(
+                    thumbs: list[str], thumb_sources: Mapping[str, str] | None = None
+                ) -> MaterializedImages:
+                    # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
+                    # (fork) 封面兜底回合再物化时 ``thumb_sources`` 是新封面候选出自的站
+                    item_sources = with_thumb_sources(result.metadata.item_sources, thumb_sources)
+                    with resource_context(
+                        subject_kind="movie",
+                        subject_key=payload.number,
+                        metadata_id=prior.id if prior is not None else None,
+                        task_id=get_task_id(),
+                        sites=ResourceSites.build(
+                            item_sources,
+                            result.metadata.item_origins,
+                            result.metadata.extrafanart_urls,
+                            extra=result.metadata.poster_fallback,
                         ),
-                    )
+                    ):
+                        return await materialize_images(
+                            list(prior.poster_urls)
+                            if pin_poster and prior is not None
+                            else result.metadata.poster_urls,
+                            thumbs,
+                            result.metadata.trailer_urls,
+                            self._resource_store,
+                            image_client,
+                            images_hot,
+                            self._resource_store.data_dir,
+                            content_type=content_type,
+                            extrafanart_urls=result.metadata.extrafanart_urls,
+                            fallback_poster_urls=list(result.metadata.poster_fallback),
+                            revalidate_remote=revalidate_images,
+                            pin_thumb=pin_thumb,
+                            pin_poster=pin_poster,
+                            ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
+                                thumb_sources=item_sources.get("thumb_urls", {}),
+                                poster_sources=item_sources.get("poster_urls", {}),
+                                demoted_sites=frozenset(
+                                    str(item.get("site")).split(":", 1)[0] for item in result.demoted_sources
+                                ),
+                                jacket_tolerance=images_hot.scraping.cover_ratio_tolerance,
+                                poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
+                            ),
+                        )
+
+                materialized = await materialize(materialize_thumbs)
                 # 锁定的字段值不换 (库里原值保留), 取舍留痕就不并入: 它描述的不是库里的值.
                 kept_locked = locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)}
-                for note_field, notes in materialized.ratio_notes.items():
-                    if note_field not in kept_locked:
-                        result.field_notes.setdefault(note_field, []).extend(notes)
-                poster_out = materialized.poster_urls
-                thumb_out = materialized.thumb_urls
-                trailer_out = materialized.trailer_urls
-                self._note_materialized_origins(result.metadata, materialized.origins)
                 if materialized.extrafanart_urls is not None:  # (fork) 剧照取实际下到图的那一组 (显示与 NFO 取首组)
                     result.metadata.extrafanart_urls = materialized.extrafanart_urls
-                images_materialized = True
+                # (fork) 带 parts / only_sites 时兜底回合在只读快照的范围外: 没点名的兜底站不请求,
+                # 只重做图片时库里没有快照的站例外 (``scrape_parts.stills_round_sites``)
+                round_sites = (
+                    stills_round_sites(
+                        rescue_sites,
+                        only,
+                        stored.raw if stored is not None else None,
+                        images_part=scope.active and scope.images and sb is None and not payload.offline,
+                    )
+                    if limited
+                    else rescue_sites
+                )
                 source_hashes = {  # (fork) 下架片剧照兜底: 剧照全部失效时再请求只补剧照的兜底来源并重下
                     **source_hashes,
                     **await run_stills_round(
@@ -1254,8 +1275,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         query=q,
                         crawlers={**crawlers, **rescue_crawlers},
                         result=result,
-                        # (fork) 带 parts / only_sites 时剧照兜底回合在只读快照的范围外: 没点名的兜底站不请求
-                        rescue_sites=[site for site in rescue_sites if site in only] if limited else rescue_sites,
+                        rescue_sites=round_sites,
                         rescue_fields=rescue_fields,
                         rescue_ids=self._rescue_sources,
                         on_demand=on_demand,
@@ -1271,6 +1291,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         revalidate_remote=revalidate_images,
                     ),
                 }
+                cover_round = (
+                    await run_cover_round(  # (fork) 封面兜底: 封面一张也没下到时请求只补封面的兜底来源并重新物化
+                        missing=materialized.cover_missing,
+                        locked=kept_locked,
+                        query=q,
+                        crawlers={**crawlers, **rescue_crawlers},
+                        result=result,
+                        rescue_sites=round_sites,
+                        rescue_fields=rescue_fields,
+                        rescue_ids=self._rescue_sources,
+                        on_demand=on_demand,
+                        snapshots=cache_raw,
+                        rematerialize=materialize,
+                        record_sources=lambda c: self._record_sources(c, payload, variant),
+                    )
+                )
+                source_hashes = {**source_hashes, **cover_round.hashes}
                 had_archive_gap = (
                     prior is not None
                     and prior.id is not None
@@ -1281,6 +1318,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 ) is not None:  # (fork) 存档剧照没做完 = 可补抓; 旧缺口这次已由站点补齐 = 解决
                     result.rescue_report.append(gap)
                     rescue_fields = {**rescue_fields, ARCHIVE_SITE: (INCOMPLETE,)}
+                if cover_round.images is not None:
+                    materialized = cover_round.images
+                    if materialized.extrafanart_urls is not None:
+                        result.metadata.extrafanart_urls = materialized.extrafanart_urls
+                for note_field, notes in materialized.ratio_notes.items():
+                    if note_field not in kept_locked:
+                        result.field_notes.setdefault(note_field, []).extend(notes)
+                poster_out = materialized.poster_urls
+                thumb_out = materialized.thumb_urls
+                trailer_out = materialized.trailer_urls
+                self._note_materialized_origins(result.metadata, materialized.origins)
+                images_materialized = True
             except Exception:
                 current().warning(
                     "image materialization failed, keeping raw urls", number=payload.number, exc_info=True

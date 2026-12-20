@@ -678,6 +678,11 @@ _UNDECIDED_STATES = frozenset({_STATE_SILENT, _STATE_TWICE, _STATE_LOWCONF, _STA
 """问过大模型却没有结论的状态: 进审核页 (来源 ``llm_undecided``), 但不挡落盘."""
 
 
+def _names_empty(names: Sequence[str], counts: Mapping[str, int]) -> bool:
+    """(fork) 待审里有名字记着 0 部影片 (没记数的不算)."""
+    return any(counts.get(name) == 0 for name in names)
+
+
 def _answered(group: frozenset[str], answer: Sequence[FacetGroup]) -> bool:
     """大模型对这组候选有回答: 判成同一个 (答复里有一组与它重叠两个以上名字) 或明确判不同 (``different`` 项正是这一组)."""
     return any(
@@ -863,7 +868,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         return changed
 
     async def _save_pending(self, run: _Run) -> None:
-        """待审结果落库. 自动查重 (``auto_only_key``) 只追加, 不整体替换: 手动查重里大模型分出的待审组不能被没调大模型的这次冲掉."""
+        """待审结果落库. 自动查重 (``auto_only_key``) 只追加, 不整体替换: 手动查重里大模型分出的待审组不能被没调大模型的这次冲掉.
+
+        (fork) 涉及 0 部影片的名字的待审不出 (演员除外: 没有影片的演员可能有资料): 空条目没有可合并、可判的, 由空条目清理删掉
+        (``db/repos/orphans.py``); 出了卡反倒让它一直留着."""
+        if run.kind is not FacetKind.ACTOR:
+            run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
         if not run.auto_only_key:
             await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
             return

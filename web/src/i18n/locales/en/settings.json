@@ -216,7 +216,7 @@
       },
       "extrafanart_archive_fallback": {
         "label": "Restore stills from web archive",
-        "description": "When no source yields any still (e.g. DMM replaced taken-down stills with a placeholder), fetch the original DMM stills from the Wayback Machine: at most the first 6 per title, two archive requests each (at least 4 seconds apart, with automatic backoff and cooldown on rate limits). Off means the archive is never requested"
+        "description": "When no source yields any still (e.g. DMM replaced taken-down stills with a placeholder), fetch the original DMM stills from the Wayback Machine: as many as the source lists, two archive requests each (at least 4 seconds apart, with automatic backoff and cooldown on rate limits). Off means the archive is never requested"
       },
       "minnano_film_page_reuse_days": {
         "label": "Reuse stored minnano actress pages (days)",
@@ -295,6 +295,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -358,6 +359,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
@@ -448,6 +450,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -511,6 +514,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
@@ -608,6 +612,7 @@
           "javdb": "javdb",
           "javlibrary": "javlibrary",
           "javtrailers": "JavTrailers",
+          "jptt": "JPTT",
           "kin8": "kin8",
           "local_nfo": "Legacy NFO",
           "mgstage": "mgstage",
@@ -885,6 +890,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -948,6 +954,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
@@ -1026,6 +1033,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -1089,6 +1097,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
@@ -1199,6 +1208,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -1262,6 +1272,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
@@ -1340,6 +1351,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -1403,6 +1415,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
@@ -1481,6 +1494,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -1544,6 +1558,7 @@
               "javdb": "javdb",
               "javlibrary": "javlibrary",
               "javtrailers": "JavTrailers",
+              "jptt": "JPTT",
               "kin8": "kin8",
               "local_nfo": "Legacy NFO",
               "mgstage": "mgstage",
@@ -2422,7 +2437,7 @@
       },
       "max_concurrency": {
         "label": "Max concurrent requests",
-        "description": "Translation requests in flight at once; the rest queue. Keep it low (1-2) for a local model such as Ollama"
+        "description": "Translation requests in flight at once; the rest queue. For a local Ollama, match its slot count (env OLLAMA_NUM_PARALLEL)"
       },
       "timeout": {
         "label": "Request timeout (seconds)",
@@ -2484,7 +2499,7 @@
         },
         "env": {
           "label": "Environment variables",
-          "description": "Extra or overriding environment variables (names: letters, digits, underscore). If your models live outside the default directory you must set OLLAMA_MODELS (the models folder), or the downloaded models will not show up after start; OLLAMA_MAX_LOADED_MODELS limits loaded models. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables), not variables set only inside the Amane process (such as a proxy); put anything it needs here. On Linux / macOS it inherits Amane's environment plus these.",
+          "description": "Extra or overriding environment variables (names: letters, digits, underscore). If your models live outside the default directory you must set OLLAMA_MODELS (the models folder), or the downloaded models will not show up after start; OLLAMA_NUM_PARALLEL sets how many requests run at once (match Max concurrent requests above), OLLAMA_MAX_LOADED_MODELS limits loaded models. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables), not variables set only inside the Amane process (such as a proxy); put anything it needs here. On Linux / macOS it inherits Amane's environment plus these.",
           "$": {
             "label": "Environment variables"
           }
@@ -3310,6 +3325,7 @@
           "javdb": "javdb",
           "javlibrary": "javlibrary",
           "javtrailers": "JavTrailers",
+          "jptt": "JPTT",
           "kin8": "kin8",
           "local_nfo": "Legacy NFO",
           "mgstage": "mgstage",
@@ -3373,6 +3389,7 @@
             "javdb": "javdb",
             "javlibrary": "javlibrary",
             "javtrailers": "JavTrailers",
+            "jptt": "JPTT",
             "kin8": "kin8",
             "local_nfo": "Legacy NFO",
             "mgstage": "mgstage",
@@ -3655,6 +3672,7 @@
                 "javlibrary": "javlibrary",
                 "javstash": "javstash",
                 "javtrailers": "JavTrailers",
+                "jptt": "JPTT",
                 "kin8": "kin8",
                 "local_nfo": "Legacy NFO",
                 "mgstage": "mgstage",
@@ -3872,6 +3890,12 @@
     "new_items": "Only affects items processed afterwards; items already processed are not redone"
   },
   "saveNote": "After saving, tasks that start later use the new settings; the remaining steps of running tasks also use them, while steps already finished keep the old settings.",
+  "clearConfirm": {
+    "title": "Confirm clearing saved settings",
+    "body": "Saving will clear the saved login credentials or site exits below (the app never clears them on its own). Continue only if you mean to clear them.",
+    "confirm": "Clear and save",
+    "cancel": "Cancel"
+  },
   "rebindConfirm": {
     "title": "Confirm address change",
     "body": "After changing the address(es) below, saved site cookies, site tokens and proxy passwords are sent to the new address (solver or proxy). Confirm it is a service you control.",

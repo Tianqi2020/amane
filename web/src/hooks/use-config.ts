@@ -8,7 +8,7 @@ import {
 import { getConfigSchema } from "@/client/sdk.gen";
 import type { JSONSchemaObject } from "@/components/schema-form/schema";
 import { useAppMutation } from "@/hooks/use-app-mutation";
-import { extractFieldErrors } from "@/lib/api-error";
+import { extractClearConfirm, extractFieldErrors } from "@/lib/api-error";
 
 export function useConfigSchema() {
   return useQuery({
@@ -25,7 +25,10 @@ export function useConfig() {
   return useQuery(getConfigOptions());
 }
 
-export function useUpdateConfig() {
+/** @param handlesClearConfirm (fork) 调用方自己弹窗处理「要清空已保存的凭据 / 出口」的 409 (设置页), 不再弹失败提示. */
+export function useUpdateConfig({
+  handlesClearConfirm = false,
+}: { handlesClearConfirm?: boolean } = {}) {
   const { t } = useTranslation("common");
   return useAppMutation({
     mutationOptions: updateConfigMutation(),
@@ -33,6 +36,7 @@ export function useUpdateConfig() {
     successToast: t("toast.configSaved"),
     // 逐字段错误显示在对应字段下; 弹窗只放第一条中文说明和条数, 不放整段原文.
     errorMessage: (error) => {
+      if (handlesClearConfirm && extractClearConfirm(error).length > 0) return null;
       const fields = extractFieldErrors(error);
       if (fields.length === 0) return undefined;
       return fields.length === 1

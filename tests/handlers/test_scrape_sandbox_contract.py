@@ -40,6 +40,7 @@ READ_ONLY_CALLEES = {
     "hold_values_for_pending_identity",
     "library_preferred_ids",
     "pinned_for_scrape",  # (fork) 只读用户指定的详情页
+    "cover_not_obtained",  # (fork) 只读资源记录, 判封面候选有没有真下到
 }
 """把 ``self._repo`` 交进去、但只读库 (查证据、回退取值只改内存里的结果) 的函数."""
 WRITERS = {
@@ -64,6 +65,7 @@ WRITERS = {
     "attach_scope_metadata",
     "materialize_images",
     "run_stills_round",
+    "run_cover_round",  # (fork) 封面兜底回合: 请求兜底站、下载、写第一层
 }
 
 

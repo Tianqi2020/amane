@@ -60,7 +60,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 写 TOML 必须用临时文件 + `os.replace` 原子化 — 直接覆盖时写入中途进程中止会留下空文件. `tomli_w` 不接受 `None` / `set`, 持久化前须按 JSON 模式导出并剔除 `None` 与默认值.
 
-`PATCH /api/config` 的 `_deep_merge` 只合并两层: 顶层 section 及其直接子对象. 更深的嵌套对象 (如 `network.browser`) 由 patch 整体替换, 未列出的子字段回退默认值. `site_config` / `rate_limits` 等字典依赖整体替换删除 key, 不允许改为递归合并.
+`PATCH /api/config` 的合并规则见 `config/manager.py::_deep_merge` (`site_config` / `plugins` 条目内逐键, `rate_limits` 这类标量字典整体替换以便删除 key). (fork) 合并结果把已保存的凭据、站点 / 全局代理或代理池出口地址清空时, 调用方须确认 (`config/clear_guard.py`; 接口回 409, 请求体带 `_confirm_clear` 重交, 设置页弹窗), 程序内部写设置同样受管, 不得绕过; 保存日志记来源地址与 User-Agent (`api/routes/config.py::request_origin`).
 
 ## 校验与加载
 

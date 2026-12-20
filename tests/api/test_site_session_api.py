@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.app.runtime import make_cookie_persister
+from amane.config.clear_guard import ClearConfirmRequired
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -39,9 +40,13 @@ async def test_persist_writes_settings_and_stays_masked(client: HttpxClient, app
     )
     assert resp.status_code == 200, resp.text
     other_before = runtime.config.hot.scraping.site_config["javlibrary"].model_dump()
-    make_cookie_persister(runtime.config)("javdb", {"sid": NEW}, {"sid": 4_000_000_000.0}, None)
+    persist = make_cookie_persister(runtime.config)
+    # (fork) 回写不能悄悄去掉设置里已存的项 (会话那边保留它们, 见 net/site_session.py::_keep_saved_cookies)
+    with pytest.raises(ClearConfirmRequired):
+        persist("javdb", {"sid": NEW}, {"sid": 4_000_000_000.0}, None)
+    persist("javdb", {"remember_me_token": OLD, "sid": NEW}, {"sid": 4_000_000_000.0}, None)
     cfg = runtime.config.hot.scraping.site_config["javdb"]
-    assert cfg.cookie == {"sid": NEW} and cfg.cookie_expires == {"sid": 4_000_000_000.0}
+    assert cfg.cookie == {"remember_me_token": OLD, "sid": NEW} and cfg.cookie_expires == {"sid": 4_000_000_000.0}
     assert runtime.config.hot.scraping.site_config["javlibrary"].model_dump() == other_before  # 不碰别的站
     shown = await client.get("config")
     assert NEW not in shown.text and OLD not in shown.text  # 接口返回设置时 cookie 值仍遮蔽

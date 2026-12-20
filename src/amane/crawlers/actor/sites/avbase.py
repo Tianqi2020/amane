@@ -17,6 +17,7 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
 from ...parsing import next_data_props
+from ..avbase_credits import latest_original_credit  # (fork)
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
@@ -74,6 +75,7 @@ def build_metadata(
     info = _basic_info(talent)
     note = _text(primary.get("note"))
     numbers, oldest, truncated = _film_numbers(works)
+    credit = latest_original_credit(works, talent.get("id"))  # (fork) 最新艺名按原创作品的署名
     return ActorMetadata(
         name=name,
         aliases=[n for actor in _actors(talent) if (n := _text(actor.get("name"))) and n != name],
@@ -93,6 +95,8 @@ def build_metadata(
         # 页面只给一页作品; 总数缺失时也按没列全处理.
         films_complete=not truncated and isinstance(total, int) and len(numbers) >= total,
         films_oldest=oldest,
+        current_name=credit.name if credit is not None else None,
+        current_name_basis=credit.basis if credit is not None else None,
     )
 
 

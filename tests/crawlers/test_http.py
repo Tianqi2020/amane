@@ -51,6 +51,13 @@ async def test_get_html_passes_through_normal_page(client, mock_web):
         ("", FailureReason.EMPTY_RESPONSE),
         ("just a moment... cloudflare challenge", FailureReason.CLOUDFLARE_CHALLENGE),
         ("This content is not available in your region", FailureReason.GEO_RESTRICTED),
+        # (fork) javdb 的国家封锁页 (HTTP 200): 英文与繁体中文各自都能认出
+        (
+            "<html><body><p>Due to copyright restrictions, access to this site is prohibited in the country where "
+            "your internet is located.</p></body></html>",
+            FailureReason.GEO_RESTRICTED,
+        ),
+        ("<p>由於版權限制，本站禁止了你的網路所在國家的訪問。</p>", FailureReason.GEO_RESTRICTED),
     ],
 )
 async def test_get_html_raises_source_error_on_block(client, mock_web, html: str, reason: FailureReason):
