@@ -532,6 +532,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     session.add(existing)
                 # (fork) 排队中的月度核对 (only_changed) 被一次普通刮削请求复用时, 以新请求的载荷为准, 去掉 only_changed,
                 # 免得用户要的完整流程被核对模式「全部没变就跳过」吞掉. 反方向不动: 完整任务不降级成核对.
+                # 新来的是点名站的补抓 (only_sites) 时不替换: 月度核对本来就逐站先请求 (没有快照的站也请求), 已经覆盖补抓,
+                # 换成补抓会让这位演员本月的核对丢掉; 点名先联网的站 (refresh_sites) 由下面并进去.
                 # (fork, B2) 新来的是离线重算 (只用快照) 时只复用已有任务、不改它的载荷: 已有任务本来就会做更多的事, 换成 offline 会让它不联网.
                 incoming_offline = row.payload.get("offline") is True
                 # (fork) 点名先联网请求的站 (``refresh_sites``) 两边取并集, 不论下面哪条分支替换载荷都要并回去
@@ -550,6 +552,7 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     and existing.status == TaskStatus.QUEUED
                     and existing.payload.get("only_changed") is True
                     and not row.payload.get("only_changed")
+                    and not _str_list(row.payload.get("only_sites"))
                 ):
                     existing.payload = dict(row.payload)
                     session.add(existing)

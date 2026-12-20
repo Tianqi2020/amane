@@ -620,6 +620,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 核对模式: 每个取到的站内容都与库里快照相同, 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
             # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._record_sources(actor, observations, attempts)
+            await self._mark_avbase_credit(payload, observations, attempts)  # (fork) 取到的 avbase 页与库里相同也算补过
             rec.info("actor scrape unchanged", unchanged_sites=sorted(cache_hits), failed_sites=failed_sites)
             return TaskResult(
                 success=True,
@@ -798,16 +799,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     outcomes=current().site_outcomes(),
                 ),
             )
-        # (fork) avbase 署名补齐: 这次真请求到了 avbase 页 (署名依据补上了, 或页面本来就没有) 才记该演员已补; 请求不到的下次启动再排
-        if (
-            SiteName.AVBASE.value in payload.refresh_sites
-            and results.get(SiteName.AVBASE) is not None
-            and SiteName.AVBASE.value not in cache_hits
-            and SiteName.AVBASE.value not in stale_fallback
-        ):
-            await self._repo.record_site_backfill(
-                avbase_credit_mark(payload.actor_id), origin="backfill", actors=1, now=datetime.now(UTC)
-            )
+        # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
+        await self._mark_avbase_credit(payload, observations, attempts)
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
         exhausted = (
             not failed_sites
@@ -898,6 +891,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         unsettled = {SiteStatus.HELD, SiteStatus.SUSPECT, SiteStatus.UNCHECKED}
         records = await self._repo.list_actor_identity_records(actor.id)
         return any(row.status in unsettled for row in records)
+
+    async def _mark_avbase_credit(
+        self, payload: ActorScrapePayload, observations: Sequence[SiteObservation], attempts: Sequence[FetchAttempt]
+    ) -> None:
+        """(fork) avbase 署名补齐 (``refresh_sites`` 点了 avbase) 的完成标记: 这次真请求了 avbase 并得到确定的结果 (``avbase_credit_settled``)
+        才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记."""
+        if avbase_credit_settled(payload.refresh_sites, observations, attempts):
+            await self._repo.record_site_backfill(
+                avbase_credit_mark(payload.actor_id), origin="backfill", actors=1, now=datetime.now(UTC)
+            )
 
     @staticmethod
     async def _record_sources(actor: Actor, observations: list[SiteObservation], attempts: list[FetchAttempt]) -> None:
@@ -1533,6 +1536,20 @@ async def _fetch_site(
         rec.info("actor site unchanged", site=site)
         return cached, True
     return fetched, False
+
+
+def avbase_credit_settled(
+    refresh_sites: Collection[str], observations: Sequence[SiteObservation], attempts: Sequence[FetchAttempt]
+) -> bool:
+    """(fork) 这次真请求了 avbase 并得到确定的结果: 取到了演员页 (署名依据补上了, 或页面上本来就没有原创作品; 内容与库里相同也算),
+    或各查找名都确定查无此人 (``miss``: 演员页已经 404, 再请求也一样, 审核第 3 轮 S2). 出错、限速、被放一边、只用了缓存的都不算."""
+    site = SiteName.AVBASE.value
+    if site not in refresh_sites:
+        return False
+    if any(item.key == site for item in observations):
+        return True
+    tried = [item for item in attempts if item.key == site]
+    return bool(tried) and all(item.outcome == "miss" for item in tried)
 
 
 def _changed_sites(

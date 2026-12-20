@@ -106,6 +106,44 @@ async def test_refresh_failure_falls_back_to_the_old_snapshot_and_is_not_marked(
     assert avbase_credit_mark(actor_id) not in await repo.list_backfilled_sites()  # 失败的下次启动还会再排
 
 
+class _Missing(_Crawler):
+    """演员页已经 404: 各查找名都确定查无此人 (抛 NOT_FOUND, 或直接返回空)."""
+
+    def __init__(self, *, raise_not_found: bool) -> None:
+        super().__init__(None)
+        self._raise = raise_not_found
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.calls.append(name)
+        if self._raise:
+            raise SourceError(FailureReason.NOT_FOUND, detail="scripted")
+        return None
+
+
+@pytest.mark.parametrize("raise_not_found", [True, False], ids=["not-found-error", "empty-result"])
+async def test_refresh_definite_miss_keeps_the_old_snapshot_and_is_marked(
+    repo: Repository, raise_not_found: bool
+) -> None:
+    """审核第 3 轮 S2: avbase 演员页已经 404 (确定查无此人, 不是网络或限速错误): 旧快照留着, 但记已补, 下次启动不再排 (再请求也一样)."""
+    actor_id = await _actor(repo)
+    crawler = _Missing(raise_not_found=raise_not_found)
+    await _run(repo, crawler, ActorScrapePayload(actor_id=actor_id, only_sites=["avbase"], refresh_sites=["avbase"]))
+    assert crawler.calls
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.raw["avbase"]["name"] == "甲"  # 旧快照没丢
+    assert avbase_credit_mark(actor_id) in await repo.list_backfilled_sites()
+
+
+async def test_refresh_merged_into_a_monthly_check_is_marked_even_when_nothing_changed(repo: Repository) -> None:
+    """S1 之后 avbase 补齐会并进排队中的月度核对: 取到的 avbase 页与库里相同 (核对模式提前返回) 也记已补, 不再每次启动重排."""
+    actor_id = await _actor(repo)
+    crawler = _Crawler(ActorMetadata(name=_OLD["name"], aliases=list(_OLD["aliases"])))
+    await _run(repo, crawler, ActorScrapePayload(actor_id=actor_id, only_changed=True, refresh_sites=["avbase"]))
+    assert crawler.calls
+    assert avbase_credit_mark(actor_id) in await repo.list_backfilled_sites()
+
+
 async def _queued(repo: Repository) -> list[Task]:
     async with repo._session() as session:
         return list((await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all())
@@ -137,7 +175,9 @@ async def test_refresh_sites_are_added_to_a_queued_full_scrape(repo: Repository)
     assert task.payload["refresh_sites"] == ["avbase"]
 
 
-async def test_refresh_sites_survive_a_monthly_check_being_replaced(repo: Repository) -> None:
+async def test_point_site_backfill_does_not_replace_a_queued_monthly_check(repo: Repository) -> None:
+    """审核第 3 轮 S1: 排队中的月度核对遇上点名站的补抓 (avbase 署名补齐 / 新站补抓) 不被整个替换 (否则这位演员本月的核对丢了);
+    月度核对本来就逐站先请求, refresh_sites 并进去, avbase 照样先联网."""
     actor_id = await _actor(repo)
     await repo.create_tasks(TaskType.ACTOR_SCRAPE, [ActorScrapePayload(actor_id=actor_id, only_changed=True)])
     await repo.create_tasks(
@@ -146,7 +186,17 @@ async def test_refresh_sites_survive_a_monthly_check_being_replaced(repo: Reposi
     )
     [task] = await _queued(repo)
     assert task.payload["refresh_sites"] == ["avbase"]
-    assert "avbase" in (task.payload.get("only_sites") or ["avbase"])
+    assert task.payload["only_changed"] is True
+    assert not task.payload.get("only_sites")
+
+
+async def test_full_scrape_still_replaces_a_queued_monthly_check(repo: Repository) -> None:
+    """反方向不变: 不点名站的完整刮削 (用户手动) 仍以新载荷为准, 去掉 only_changed."""
+    actor_id = await _actor(repo)
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [ActorScrapePayload(actor_id=actor_id, only_changed=True)])
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [ActorScrapePayload(actor_id=actor_id)])
+    [task] = await _queued(repo)
+    assert not task.payload.get("only_changed")
 
 
 async def test_credit_backfill_queues_refresh_and_skips_done_and_single_name_actors(repo: Repository) -> None:

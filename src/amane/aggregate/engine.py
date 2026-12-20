@@ -114,7 +114,15 @@ from .actor_merge import (
     settle_display_names,
     site_group,
 )
-from .cast_count import count_matches, official_list_is_complete, stated_cast_size  # (fork)
+from .cast_count import (  # (fork) 片名人数核对
+    Seat,
+    SeatKind,
+    SeatVerdict,
+    count_matches,
+    headcount_verdicts,
+    official_list_is_complete,
+    stated_cast_size,
+)
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     COMPLETE_CAST_SITES,
     COSTAR_AGREED,
@@ -906,6 +914,9 @@ class ExecutionState:
     unsettled_costars: list[dict[str, Any]] = _f(default_factory=list)
     """名单里同名异人、本片证据定不出实体、各站写法又不同的人 (``ActorMerge.unsettled``) 的指认待审行: 名字留在名单里, 待审行照记
     (``_all_costars`` 不因「已在名单里」去掉它); ``_resolve_actors`` 每次重算."""
+    official_held: list[str] = _f(default_factory=list)
+    """(fork) 主合并后按片名人数与完整官方名单转待审的名字 (``_hold_merged_by_official_count``): 待审行在 ``held_costars``;
+    找共演缺口与补入候选时不再列他们 (结果不会变, 不为他们请求第三段). ``_resolve_actors`` 每次重算."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -2357,6 +2368,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.actor_merge_warnings = []
         state.held_costars = []
         state.unsettled_costars = []
+        state.official_held = []
         return
     # 只有一个来源列出的「多人共用的短名」(官方来源也一样) 不取用, 别的来源有名单就以它们为准; 留一条警告交人工 (用户 12-18「短名单站进待审」)
     usable_sources, held_short = hold_single_site_short_names(
@@ -2416,6 +2428,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         ]
         kept = {item.name for item in merged.actors}
         merged.added_by = {name: keys for name, keys in merged.added_by.items() if name in kept}
+    _hold_merged_by_official_count(state, merged, usable_sources)  # (fork) 片名人数与官方名单一致: 官方没列的人转待审
     if notes:
         state.field_notes[str(field)] = notes
     else:
@@ -2431,6 +2444,110 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     state.actor_merge_warnings = merged.warnings
     if merged.added_by:
         current().debug("actors merged across sources", source=merged.source, added=merged.added_by)
+
+
+OFFICIAL_COUNT_HELD_WARNING = "official_count_held"
+"""(fork) 写进演员合并警告 (``official_count_held:<名字>``): 片名人数与官方名单的人数一致, 主合并定的名单里官方没列的人不写入、转待审
+(``cast_count`` 第 1 条, 待审原因 ``official_count_matched``)."""
+
+
+def _stated_headcount(state: ExecutionState) -> int | None:
+    """(fork) 网上来源 (旧 NFO 不算) 的片名里写的出演人数 (``cast_count.stated_cast_size``)."""
+    return stated_cast_size(data.title for data in _web_snapshots(state) if data.title)
+
+
+def _complete_official_lists(
+    stated: int | None, sources: Sequence[tuple[str, Sequence[FilmActor]]]
+) -> list[Sequence[FilmActor]]:
+    """(fork) 非男人数正好等于片名人数的官方名单 (``official_list_is_complete``): 就是完整的出演名单."""
+    return [
+        actors
+        for key, actors in sources
+        if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and official_list_is_complete(stated, actors)
+    ]
+
+
+def _listed_seats(
+    actors: Sequence[FilmActor],
+    official: Sequence[Sequence[FilmActor]],
+    same: Callable[[str, str], bool],
+    approved_names: Collection[str],
+) -> list[Seat]:
+    """(fork) 名单上的非男演员 (``actors`` 已去男) 在人数核对里的位置: 完整官方名单列没列、用户采纳过没有."""
+    return [
+        Seat(
+            SeatKind.LISTED,
+            official=any(same(item.name, other.name) for names in official for other in names),
+            approved=any(same(item.name, name) for name in approved_names),
+        )
+        for item in actors
+    ]
+
+
+def _listed_extra(
+    item: FilmActor, sources: Sequence[tuple[str, Sequence[FilmActor]]], same: Callable[[str, str], bool]
+) -> ExtraCostar:
+    """(fork) 名单上要转待审的人的共演记录素材: 各来源 (旧 NFO 不算) 里他的写法与站点组, 与 ``find_extra_costars`` 同一口径."""
+    written = {
+        key: next(a.name for a in actors if same(a.name, item.name))
+        for key, actors in sources
+        if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES and any(same(a.name, item.name) for a in actors)
+    }
+    return ExtraCostar(
+        actor=item.model_copy(), written=written, groups=tuple(dict.fromkeys(site_group(key) for key in written))
+    )
+
+
+def _hold_merged_by_official_count(
+    state: ExecutionState, merged: ActorMerge, sources: Sequence[tuple[str, Sequence[FilmActor]]]
+) -> None:
+    """(fork) 片名有人数、某份官方名单的非男人数正好等于它 (官方名单完整): 主合并定的名单里官方没列的人 (两个站点组补进的也一样) 不写入,
+    转待审 ``official_count_matched`` (用户 12-20「总人数对上就按官方的来」). 判定是 ``cast_count.headcount_verdicts``: 用户采纳过的不动;
+    拿掉之后少于片名人数 (官方的人在名单里换了写法没认出来) 就不动."""
+    state.official_held = []
+    stated = _stated_headcount(state)
+    official = _complete_official_lists(stated, sources)
+    if not official:
+        return
+    matcher = costar_matcher(state.actor_identity, _costar_lists_of(merged.actors, sources))
+    non_male = [item for item in merged.actors if item.gender != ActorGender.MALE]
+    verdicts = headcount_verdicts(
+        stated,
+        _listed_seats(non_male, official, matcher.same, state.approved_costars),
+        official_complete=True,
+        males=len(merged.actors) - len(non_male),
+    )
+    gone = [
+        item for item, verdict in zip(non_male, verdicts, strict=True) if verdict is SeatVerdict.OFFICIAL_COUNT_MATCHED
+    ]
+    if not gone:
+        return
+    names = {item.name for item in gone}
+    merged.actors = [item for item in merged.actors if item.name not in names]
+    merged.primary_actors = [item for item in merged.primary_actors if item.name not in names]
+    merged.added_by = {name: keys for name, keys in merged.added_by.items() if name not in names}
+    merged.warnings.extend(f"{OFFICIAL_COUNT_HELD_WARNING}:{item.name}" for item in gone)
+    state.held_costars.extend(
+        costar_entry(
+            _listed_extra(item, sources, matcher.same), CostarStatus.PENDING, CostarReason.OFFICIAL_COUNT_MATCHED
+        )
+        for item in gone
+    )
+    state.official_held = [item.name for item in gone]
+    current().info(
+        "costar held: official cast is complete by the stated headcount",
+        number=state.number,
+        names=state.official_held,
+        stated=stated,
+        stage="merge",
+    )
+
+
+def _costar_lists_of(
+    actors: Sequence[FilmActor], sources: Sequence[tuple[str, Sequence[FilmActor]]]
+) -> list[Sequence[FilmActor]]:
+    """(fork) 共演比对用的各份名单: 当前名单与各来源 (旧 NFO 不算)."""
+    return [actors, *(a for key, a in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES)]
 
 
 def acceptable_text(
@@ -4359,17 +4476,16 @@ def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: b
     groups = {site_group(key) for key, _ in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
     if len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
         return True
-    return bool(find_extra_costars(state.result.actors, front, state.actor_identity, state.suppressed_costars))
+    # (fork) 主合并后按官方名单转了待审的人不算缺口: 补不补已由官方名单定了, 不为他们请求第三段
+    ignore = [*state.suppressed_costars, *state.official_held]
+    return bool(find_extra_costars(state.result.actors, front, state.actor_identity, ignore))
 
 
 def _costar_lists(
     state: ExecutionState, sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]]
 ) -> list[Sequence[FilmActor]]:
     """共演比对用的各份名单: 当前名单与各来源 (旧 NFO 不算, 与 ``find_extra_costars`` 一致)."""
-    return [
-        state.result.actors,
-        *(actors for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES),
-    ]
+    return _costar_lists_of(state.result.actors, sources)
 
 
 def _approved_missing(graph: FetchGraph, state: ExecutionState) -> bool:
@@ -4462,27 +4578,36 @@ def _adds_no_person(extra: ExtraCostar, state: ExecutionState) -> bool:
     return any(match_key(item.name) == match_key(shown) for item in state.result.actors)
 
 
-def _official_drop_applies(
-    state: ExecutionState,
-    extras: Sequence[ExtraCostar],
-    official: Sequence[FilmActor],
-    same: Callable[[str, str], bool],
-    approved_names: Collection[str],
-    stated: int | None,
-) -> bool:
-    """官方名单人数与片名一致时「官方没列的候选不写入」要成立, 还得: 不写入之后名单人数真的等于片名人数 (对不上就不动).
+def _seat_kind(status: CostarStatus, reason: CostarReason | None) -> SeatKind:
+    """(fork) 共演候选按现行规则的判定在人数核对里算哪一类 (``cast_count.SeatKind``)."""
+    if status is not CostarStatus.ADOPTED:
+        return SeatKind.PENDING
+    if reason is CostarReason.IDENTITY_CONFIRMED:
+        return SeatKind.CONFIRMED
+    if reason in SINGLE_SOURCE_ADOPTIONS:
+        return SeatKind.LOOSE
+    return SeatKind.FIRM
 
-    留下的只有用户采纳过的、官方也列了的、补入后只是名单里已有的人的另一种写法的; 身份确认的候选也不算留下的 (按官方名单, 转待审)."""
+
+def _drop_listed(state: ExecutionState, names: Collection[str]) -> None:
+    """(fork) 从名单上拿掉这些人 (转待审): 主选名单、补入来源与逐人来源一起改."""
+    state.result.actors = [item for item in state.result.actors if item.name not in names]
+    state.primary_actors = [name for name in state.primary_actors if name not in names]
+    for name in names:
+        state.result.item_sources.get("actors", {}).pop(name, None)
+        state.actor_sources.pop(name, None)
+
+
+def _log_headcount_mismatch(state: ExecutionState, stated: int | None, adopted: Sequence[str]) -> None:
+    """(fork) 片名写了人数、补完之后名单人数仍对不上 (多站名单本来就多 / 身份确认的人让人数超过或仍不够): 不留沉默分支, 方便事后按番号找出来复核."""
     if stated is None:
-        return False
-    kept = 0
-    for extra in extras:
-        approved = any(same(extra.actor.name, name) for name in approved_names)
-        listed = any(same(extra.actor.name, item.name) for item in official)
-        if approved or listed or _adds_no_person(extra, state):
-            kept += 1
-    non_male = sum(1 for item in state.result.actors if item.gender != ActorGender.MALE) + kept
-    return count_matches(stated, non_male=non_male, total=len(state.result.actors) + kept)
+        return
+    final = sum(1 for item in state.result.actors if item.gender != ActorGender.MALE)
+    if count_matches(stated, non_male=final, total=len(state.result.actors)):
+        return
+    current().info(
+        "costar headcount mismatch kept", number=state.number, stated=stated, final=final, adopted=list(adopted)
+    )
 
 
 async def _supplement_costars(
@@ -4526,7 +4651,10 @@ async def _supplement_costars(
                 state.actor_sources.setdefault(name, []).extend(sorted(support[name]))
         state.replaced_costars.extend(_replaced_costar_entry(item) for item in replaced)
         state.primary_actors = [n for n in state.primary_actors if n not in before - {a.name for a in swapped}]
-    extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
+    # (fork) 主合并后已按官方名单转了待审的人 (``state.official_held``) 不再当候选: 待审行已记, 补不补已由官方名单定了
+    extras = find_extra_costars(
+        state.result.actors, sources, state.actor_identity, [*state.suppressed_costars, *state.official_held]
+    )
     # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
     matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
     verdicts: Mapping[str, tuple[str, frozenset[str]]] = {}
@@ -4541,58 +4669,23 @@ async def _supplement_costars(
         except Exception as error:
             current().warning("costar identity check failed, continuing without it", error=str(error))
     adopted: list[tuple[FilmActor, tuple[SourceKey, ...]]] = []
-    singles: list[
-        tuple[ExtraCostar, CostarReason]
-    ] = []  # (fork) 只有一个站点组列了、本可补入的: 片名写了人数时要人数对上才补
-    stated = stated_cast_size(data.title for data in _web_snapshots(state) if data.title)  # (fork) 片名里的出演人数
-    official_full = next(  # (fork) 非男人数与片名一致的官方名单: 就是完整的名单, 官方没列的人不留 (要同时满足 ``_official_drop_applies``)
-        (
-            actors
-            for key, actors in sources
-            if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and official_list_is_complete(stated, actors)
-        ),
-        None,
-    )
-    drop_by_official = official_full is not None and _official_drop_applies(
-        state, extras, official_full, matcher.same, approved_names, stated
-    )
-    adopted_at: dict[str, int] = {}
-    position: dict[
-        int, int
-    ] = {}  # (fork) 候选在 ``extras`` 里的顺序: 单源补入要等整批判完才落名单, 落名单时仍按这个顺序, 不排到最后
-    for index, extra in enumerate(extras):
-        position[id(extra)] = index
+    # (fork) 先逐个按现行规则判 (``judge_costar``), 片名人数核对要等整批判完 (同批别的补入也算进名单人数), 之后按候选原来的顺序落名单
+    judged: list[tuple[ExtraCostar, CostarStatus, CostarReason | None, Seat | None]] = []
+    stated = _stated_headcount(state)  # (fork) 片名里的出演人数
+    official = _complete_official_lists(stated, sources)  # (fork) 非男人数与片名一致的官方名单 (完整的出演名单)
+    for extra in extras:
         approved = any(matcher.same(extra.actor.name, name) for name in approved_names)
-        if (
-            not approved
-            and drop_by_official
-            and official_full is not None
-            and not any(matcher.same(extra.actor.name, item.name) for item in official_full)
-            and not _adds_no_person(extra, state)
-            and str(CostarIdentity.MALE)
-            not in {str(verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset()))[0]) for n in extra.written.values()}
-        ):
-            # 官方名单人数与片名一致: 按官方, 官方没列的人 (身份确认的也一样) 不写入, 转待审 (可撤回), 依据记官方名单与片名人数
-            current().info(
-                "costar held: official cast is complete by the stated headcount",
-                number=state.number,
-                name=extra.actor.name,
-                stated=stated,
-                groups=list(extra.groups),
-            )
-            state.costars.append(costar_entry(extra, CostarStatus.PENDING, CostarReason.OFFICIAL_COUNT_MATCHED))
-            continue
         via_rescue = any(key in by_key for key in extra.sources)
         if not via_rescue and not approved and len(extra.groups) >= MIN_COSTAR_GROUPS:
-            continue  # 前两段自己够票却没补上: 主合并有它的理由 (改名 / 小超集等), 这里不重判
+            continue  # 前两段自己够票却没补上: 主合并有它的理由 (改名 / 小超集等), 这里不重判, 也不记待审
         results = [verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset())) for n in extra.written.values()]
         found = {str(verdict) for verdict, _ in results}
         if str(CostarIdentity.MALE) in found:  # (fork) 别的影片里有男优证据: 男优不收, 也不记待审
             if not _costar_protected(state, extra):
                 current().info("costar dropped as male actor", number=state.number, name=extra.actor.name)
                 continue
-            # 受保护 (变性者标记 / 名字带 [TS] / 变性题材片): 不删, 转待审, 不自动补进名单
-            state.costars.append(costar_entry(extra, CostarStatus.PENDING, CostarReason.MALE_PROTECTED))
+            # 受保护 (变性者标记 / 名字带 [TS] / 变性题材片): 不删, 转待审, 不自动补进名单 (不进人数核对)
+            judged.append((extra, CostarStatus.PENDING, CostarReason.MALE_PROTECTED, None))
             continue
         identity = (
             CostarIdentity.CONFIRMED
@@ -4614,13 +4707,59 @@ async def _supplement_costars(
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
         )
-        if (
-            status is CostarStatus.ADOPTED
-            and reason is not None
-            and reason in SINGLE_SOURCE_ADOPTIONS
-            and stated is not None
-        ):
-            singles.append((extra, reason))  # 人数核对在整批判完之后 (同批别的补入也算进名单人数)
+        seat = Seat(
+            _seat_kind(status, reason),
+            official=any(matcher.same(extra.actor.name, other.name) for names in official for other in names),
+            approved=approved,
+            same_person=_adds_no_person(extra, state),
+        )
+        judged.append((extra, status, reason, seat))
+    # (fork) 片名人数核对 (``cast_count.headcount_verdicts``, 用户 12-20): 名单上的人与候选一起判. 官方名单完整时官方没列的都转待审
+    # (名单上的也一样, 主合并后多数已转); 否则没确认的单源补入要人数对上才写入.
+    on_list = [item for item in state.result.actors if item.gender != ActorGender.MALE]
+    headcount = headcount_verdicts(
+        stated,
+        [
+            *_listed_seats(on_list, official, matcher.same, state.approved_costars),
+            *(seat for *_, seat in judged if seat is not None),
+        ],
+        official_complete=bool(official),
+        males=len(state.result.actors) - len(on_list),
+    )
+    dropped = [
+        item
+        for item, verdict in zip(on_list, headcount[: len(on_list)], strict=True)
+        if verdict is SeatVerdict.OFFICIAL_COUNT_MATCHED
+    ]
+    if dropped:
+        _drop_listed(state, {item.name for item in dropped})
+        for item in dropped:
+            entry = costar_entry(
+                _listed_extra(item, sources, matcher.same), CostarStatus.PENDING, CostarReason.OFFICIAL_COUNT_MATCHED
+            )
+            state.costars.append(entry)
+        current().info(
+            "costar held: official cast is complete by the stated headcount",
+            number=state.number,
+            names=[item.name for item in dropped],
+            stated=stated,
+            stage="supplement",
+        )
+    held = iter(headcount[len(on_list) :])
+    for extra, status, reason, seat in judged:
+        verdict = next(held) if seat is not None else SeatVerdict.KEEP
+        if verdict is not SeatVerdict.KEEP:
+            why = CostarReason(verdict.value)
+            current().info(
+                "costar held: official cast is complete by the stated headcount"
+                if why is CostarReason.OFFICIAL_COUNT_MATCHED
+                else "single-source costar held: headcount in the title does not match",
+                number=state.number,
+                name=extra.actor.name,
+                stated=stated,
+                groups=list(extra.groups),
+            )
+            state.costars.append(costar_entry(extra, CostarStatus.PENDING, why))
             continue
         if status is CostarStatus.ADOPTED and reason is CostarReason.IDENTITY_AMBIGUOUS:
             # 两个以上站点组都列了、名字照补, 但演员库几个实体都有这个名字、本片证据也定不出是谁: 待审交人指认挂哪个实体 (名字留在名单里)
@@ -4631,32 +4770,6 @@ async def _supplement_costars(
             # 同名异人按本片证据定出了实体的: 名单里写那个实体的展示名, 落库才挂得准
             shown = settle_display_names([extra.actor], state.actor_identity)[0]
             adopted.append((shown, extra.sources))
-            adopted_at[shown.name] = index
-    if singles:
-        late: set[str] = set()
-        base = sum(1 for item in state.result.actors if item.gender != ActorGender.MALE) + len(adopted)
-        total = len(state.result.actors) + len(adopted)
-        fits = count_matches(stated, non_male=base + len(singles), total=total + len(singles))
-        # 身份确认的一律照补 (不删已确认存在的人); 没有确认 (资料撑着, ``profile_backed``) 的单源补入, 只有补入后人数正好等于片名人数才写入, 否则转待审.
-        # 例外: 名单本来就已经多于片名人数 (多站名单对得上, 片名数的可能只是一部分人 / 把别的人也数进去了), 片名人数不可靠, 不拿它拦.
-        hold_loose = stated is not None and base <= stated and not fits
-        for extra, reason in singles:
-            if not hold_loose or reason is CostarReason.IDENTITY_CONFIRMED:
-                state.costars.append(costar_entry(extra, CostarStatus.ADOPTED, reason))
-                shown = settle_display_names([extra.actor], state.actor_identity)[0]
-                adopted.append((shown, extra.sources))
-                adopted_at[shown.name] = position[id(extra)]
-                late.add(shown.name)
-            else:
-                current().info(
-                    "single-source costar held: headcount in the title does not match",
-                    number=state.number,
-                    name=extra.actor.name,
-                    stated=stated,
-                )
-                state.costars.append(costar_entry(extra, CostarStatus.PENDING, CostarReason.COUNT_MISMATCH))
-        if late:
-            adopted.sort(key=lambda pair: adopted_at.get(pair[0].name, 0))
     # 用户采纳过、这次来源里却找不到的人: 记「来源已无」, 不能写成已补入; 已经在名单里的 (别的来源也列了) 仍记已补入.
     covered = [e.actor.name for e in extras]
     for name in approved_names:
@@ -4668,6 +4781,7 @@ async def _supplement_costars(
             costar_entry(gone, CostarStatus.ADOPTED if listed else CostarStatus.SOURCE_GONE, CostarReason.APPROVED)
         )
     if not adopted:
+        _log_headcount_mismatch(state, stated, [])
         current().info("costars pending review", number=state.number, names=[e["name"] for e in state.costars])
         return
     keys = _apply_rescue_actors(state, adopted)
@@ -4680,16 +4794,7 @@ async def _supplement_costars(
             state.actor_sources.pop(short, None)
             state.actor_merge_warnings.append(f"{SHORT_DUPLICATE_WARNING}:{short}:{full}")
         state.primary_actors = list(dict.fromkeys(collapsed.get(n, n) for n in state.primary_actors))
-    final_non_male = sum(1 for item in state.result.actors if item.gender != ActorGender.MALE)
-    if stated is not None and not count_matches(stated, non_male=final_non_male, total=len(state.result.actors)):
-        # 人数对不上而仍有补入 (多站名单本来就多于片名人数, 或身份确认的人让人数超过 / 仍不够): 不留沉默分支, 方便事后按番号找出来复核
-        current().info(
-            "costar headcount mismatch kept",
-            number=state.number,
-            stated=stated,
-            final=final_non_male,
-            adopted=[item.name for item, _ in adopted],
-        )
+    _log_headcount_mismatch(state, stated, [item.name for item, _ in adopted])
     rescue_keys = [key for key in keys if key in by_key]
     if rescue_keys:
         earlier = state.rescue_field_sources.get(str(MetadataField.ACTORS), [])  # (fork) 兜底补上的名单: 来源接在后面
