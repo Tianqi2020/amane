@@ -267,16 +267,77 @@ async def test_first_write_is_verified_on_the_detail_page_and_unchanged_stops(re
     assert row.jl_state == "pending_add"  # 没落成 added
 
 
-async def test_leftover_writing_is_recovered_and_a_page_already_wanted_counts_as_preexisting_or_added(
-    repo: Repository,
-) -> None:
-    await _pending(repo, "ABC-001", "writing", jl_video_code=_code("ABC-001"))
+async def test_add_interrupted_after_the_write_was_sent_counts_the_page_want_as_ours(repo: Repository) -> None:
+    """加到一半重启: 写请求已发出 (intent add_sent) -> 恢复后页面已是想要算我们写的 (added), 取消下载时要撤."""
+    await _pending(repo, "ABC-001", "writing", jl_intent="add_sent", jl_video_code=_code("ABC-001"))
     site = FakeSite({"ABC-001": True})  # 上次写成功了但进程挂了
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert site.writes == [] and report.added == 1 and report.preexisting == 0
+    row = await _state(repo, "ABC-001")
+    assert (row.jl_state, row.jl_intent) == ("added", None)
+
+
+async def test_add_interrupted_before_the_write_was_sent_is_a_plain_pending_add(repo: Repository) -> None:
+    """页面本来就有想要 (写请求没发出过): 不是我们写的, 取消时不撤."""
+    await _pending(repo, "ABC-001", "writing", jl_intent="add", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": True})
 
     await _executor(repo, site, Clock()).run()
 
     assert site.writes == []
-    assert (await _state(repo, "ABC-001")).jl_state in {"preexisting", "added"}
+    assert (await _state(repo, "ABC-001")).jl_state == "preexisting"
+
+
+async def test_remove_interrupted_resumes_as_a_removal_and_never_rewrites_the_want(repo: Repository) -> None:
+    """撤到一半重启: 恢复成 pending_remove (不是 pending_add): 页面仍想要就撤掉, 页面已撤掉就记 removed, 不会多写一次又撤."""
+    await _pending(repo, "ABC-001", "writing", jl_intent="remove", status="canceled", jl_video_code=_code("ABC-001"))
+    await _pending(repo, "ABC-002", "writing", jl_intent="remove", status="canceled", jl_video_code=_code("ABC-002"))
+    site = FakeSite({"ABC-001": True, "ABC-002": False})
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert site.writes == [("ABC-001", False)]  # 只撤页面仍想要的那部; 没有任何「加」
+    assert report.removed == 2 and report.added == 0
+    assert (await _state(repo, "ABC-001")).jl_state == "removed"
+    assert (await _state(repo, "ABC-002")).jl_state == "removed"
+
+
+async def test_task_cancelled_mid_write_does_not_leave_the_row_in_writing(repo: Repository) -> None:
+    """任务被取消 (关停): 行退回待办, 写请求已发出的加标 add_resume, 下一轮页面已想要就算我们写的."""
+    import asyncio
+
+    await _pending(repo, "ABC-001", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": False})
+
+    async def stall(_: str) -> None:
+        raise asyncio.CancelledError
+
+    site.on_write = stall
+    with pytest.raises(asyncio.CancelledError):
+        await _executor(repo, site, Clock()).run()
+    row = await _state(repo, "ABC-001")
+    assert (row.jl_state, row.jl_intent) == ("pending_add", "add_resume")
+
+    site.on_write = None
+    site.films["ABC-001"] = True  # 写请求其实已经生效
+    await _executor(repo, site, Clock()).run()
+    assert (await _state(repo, "ABC-001")).jl_state == "added"
+
+
+async def test_resumed_add_that_cancels_before_settling_is_removed(repo: Repository) -> None:
+    """恢复出来的待加 (add_resume) 在用户取消下载时要撤; 本来就想要的 (preexisting) 取消时不撤."""
+    from amane.config import ForumConfig
+    from amane.downloads.service import DownloadService
+
+    await _pending(repo, "ABC-001", "pending_add", jl_intent="add_resume")
+    await _pending(repo, "ABC-002", "preexisting")
+    service = DownloadService(repo, lambda: ForumConfig())
+    await service.cancel(["ABC-001", "ABC-002"])
+
+    assert (await _state(repo, "ABC-001")).jl_state == "pending_remove"
+    assert (await _state(repo, "ABC-002")).jl_state == "preexisting"
 
 
 async def test_films_are_paced_with_the_configured_interval_and_first_does_not_wait(repo: Repository) -> None:

@@ -6,7 +6,9 @@
   ``number_mismatch`` 不写) -> 页面已是目标状态就不写 -> 否则 POST 写入 (``type=3``, 与同步共用 ``HttpGateway.write``). 每次运行的第一次写入后重开详情页核对按钮真的变了, 变不了就停 (写接口或应答判定有问题).
 - 请求状态机 (``DownloadRow.jl_state``): ``pending_add`` -> ``writing`` -> ``added`` (我们写的) / ``preexisting`` (页面上本来就想要, 不写, 取消时也不撤) / ``not_on_site``;
   ``pending_remove`` -> ``writing`` -> ``removed``. ``writing`` 是租约: 写入前先条件更新成它, 写完用「状态还是 writing」条件落终态, 中途被取消 / 重新加入则按请求当时的状态改判
-  (请求已取消 -> 刚写的想要要撤 ``pending_remove``; 撤想要时又被重新加入 -> 回 ``pending_add``). 进程中途挂掉遗留的 ``writing`` 启动时回 ``pending_add``, 重写时页面已是想要算 ``added``.
+  (请求已取消 -> 刚写的想要要撤 ``pending_remove``; 撤想要时又被重新加入 -> 回 ``pending_add``). 进入 ``writing`` 时记下写入意图 (``jl_intent``: 加 / 撤), 写请求发出前再记 ``add_sent``;
+  进程挂掉 / 任务被取消遗留的 ``writing`` 按意图恢复 (见 ``download_jl_reset_writing``): 撤 -> ``pending_remove``; 加且写请求已发出 -> ``pending_add`` 并标 ``add_resume``,
+  重写时页面已是想要算我们写的 (``added``, 取消下载时要撤), 没发出过的当普通待加 (页面已是想要仍记 ``preexisting``, 取消时不撤).
 - 站点级停止 (被拦 / 过盾不可用 / 预算用完 / 登录失效 / 账号停用 / 写被拒) 不计这一部的失败, 整个任务停在当前位置并让这部等一会儿再来 (``STOP_BACKOFF``);
   单部失败按 1 小时 -> 6 小时 -> 24 小时退避, 连续 ``MAX_ATTEMPTS`` 次记 ``failed`` (界面「再找一次」/ 重新加入可重置).
 - 不受 JavLibrary 同步总开关限制 (用户 12-18); 每部之间随机间隔 ``javlibrary_sync.interval_min_s``..``interval_max_s``; 日志只写番号与类别, 不写页面原文与 cookie.
@@ -15,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import random
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -24,6 +27,10 @@ import structlog
 
 from ..crawlers.parsing import is_same_number
 from ..db.repos.downloads import (
+    INTENT_ADD,
+    INTENT_ADD_RESUME,
+    INTENT_ADD_SENT,
+    INTENT_REMOVE,
     JL_ADDED,
     JL_FAILED,
     JL_NOT_ON_SITE,
@@ -140,24 +147,35 @@ class WantExecutor:
         """处理一部; 返回是否成功 (软失败 / 站上没有不算失败). 站点级中断向上抛 (这部先回到原状态并等一会儿)."""
         adding = row.jl_state == JL_PENDING_ADD
         now = self._now()
-        claimed = await self._repo.download_update(row.number, now, expect_jl={row.jl_state}, jl_state=JL_WRITING)
+        attempt = _Attempt(resumed=adding and row.jl_intent == INTENT_ADD_RESUME)
+        intent = INTENT_ADD_RESUME if attempt.resumed else (INTENT_ADD if adding else INTENT_REMOVE)
+        claimed = await self._repo.download_update(
+            row.number, now, expect_jl={row.jl_state}, jl_state=JL_WRITING, jl_intent=intent
+        )
         if claimed is None:
             return True  # 被取消 / 重新加入抢先改了状态: 这轮不碰
         try:
             async with self._gateway.film_segment():
-                outcome = await self._write(claimed, adding=adding, known_code=known_code)
+                outcome = await self._write(claimed, adding=adding, known_code=known_code, attempt=attempt)
         except SyncStopped as stop:
-            await self._back_off(claimed, adding, stop.reason.value, STOP_BACKOFF, count=False)
+            await self._back_off(claimed, adding, stop.reason.value, STOP_BACKOFF, count=False, resume=attempt.ours)
             raise
         except ItemFailed as failure:
             self.report.fail(failure.category)
-            await self._item_failed(claimed, adding, failure.category)
+            await self._item_failed(claimed, adding, failure.category, resume=attempt.ours)
             logger.warning("javlibrary want failed", number=row.number, add=adding, result=failure.category)
             return failure.category in {NOT_FOUND, NUMBER_MISMATCH}
+        except BaseException:
+            # 被取消 / 关停 / 别的异常: 不能把行丢在 writing, 按意图退回待办 (写请求可能已发出的加, 标 add_resume); 本轮的计数不动.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(
+                    self._back_off(claimed, adding, "interrupted", timedelta(0), count=False, resume=attempt.ours)
+                )
+            raise
         await self._settle(claimed, adding, outcome)
         return True
 
-    async def _write(self, row: DownloadRow, *, adding: bool, known_code: str | None) -> _Outcome:
+    async def _write(self, row: DownloadRow, *, adding: bool, known_code: str | None, attempt: _Attempt) -> _Outcome:
         number = row.number
         code = row.jl_video_code or known_code
         detail: DetailState | None = None
@@ -182,8 +200,17 @@ class WantExecutor:
         if detail.ajax_id is None:
             raise ItemFailed("no_ajax_id")
         if detail.subscribed == adding:
-            return _Outcome(code=code, wrote=False, was_wanted=detail.subscribed)  # 页面已是目标状态: 不写
+            # 页面已是目标状态: 不写. 恢复出来的待加 (上次写请求可能已发出) 页面已想要, 算我们写的
+            return _Outcome(code=code, wrote=False, was_wanted=detail.subscribed, ours=adding and attempt.resumed)
         await self._sleep(WRITE_GAP_S)
+        if adding:
+            attempt.sent = True  # 写请求发出前先记下: 这之后任何中断, 恢复时页面已想要都算我们写的
+            await self._repo.download_update(
+                row.number,
+                self._now(),
+                expect_jl={JL_WRITING},
+                jl_intent=INTENT_ADD_RESUME if attempt.resumed else INTENT_ADD_SENT,
+            )
         await self._gateway.write(StateKind.WANTED, detail.ajax_id, add=adding, video_code=code)
         if not self._verified:
             await self._verify(code, number, adding)
@@ -211,7 +238,7 @@ class WantExecutor:
         now = self._now()
         current = await self._repo.download_get(row.number)
         active = current is not None and current.status == STATUS_ACTIVE
-        common: dict[str, Any] = {"jl_error": None, "jl_attempts": 0, "jl_next_at": None}
+        common: dict[str, Any] = {"jl_error": None, "jl_attempts": 0, "jl_next_at": None, "jl_intent": None}
         if outcome.code:
             common["jl_video_code"] = outcome.code
         if outcome.missing and adding:
@@ -219,7 +246,7 @@ class WantExecutor:
             common["jl_next_at"] = now + NOT_ON_SITE_RETRY
             self.report.not_on_site += 1
         elif adding:
-            if outcome.wrote:
+            if outcome.wrote or outcome.ours:
                 target = JL_ADDED if active else JL_PENDING_REMOVE  # 写的过程中被取消: 刚写的想要要撤
                 self.report.added += 1
             else:
@@ -233,7 +260,7 @@ class WantExecutor:
         if updated is not None and target == JL_REMOVED:
             await self._repo.javlibrary_wanted_drop([row.number])
 
-    async def _item_failed(self, row: DownloadRow, adding: bool, category: str) -> None:
+    async def _item_failed(self, row: DownloadRow, adding: bool, category: str, *, resume: bool = False) -> None:
         attempts = row.jl_attempts + 1
         delay = ITEM_BACKOFF[min(attempts - 1, len(ITEM_BACKOFF) - 1)]
         if attempts >= MAX_ATTEMPTS:
@@ -244,22 +271,41 @@ class WantExecutor:
                 jl_state=JL_FAILED,
                 jl_error=category,
                 jl_attempts=attempts,
+                jl_intent=None,
             )
             return
-        await self._back_off(row, adding, category, delay, count=True)
+        await self._back_off(row, adding, category, delay, count=True, resume=resume)
 
-    async def _back_off(self, row: DownloadRow, adding: bool, category: str, delay: timedelta, *, count: bool) -> None:
-        """回到原来的待办状态, 等一会儿再来. ``count`` 假 (站点级停止) 不计这一部的失败次数."""
+    async def _back_off(
+        self, row: DownloadRow, adding: bool, category: str, delay: timedelta, *, count: bool, resume: bool = False
+    ) -> None:
+        """回到原来的待办状态, 等一会儿再来. ``count`` 假 (站点级停止) 不计这一部的失败次数. ``resume``: 加的写请求可能已发出, 下次页面已想要算我们写的."""
         now = self._now()
         await self._repo.download_update(
             row.number,
             now,
             expect_jl={JL_WRITING},
             jl_state=JL_PENDING_ADD if adding else JL_PENDING_REMOVE,
+            jl_intent=INTENT_ADD_RESUME if adding and resume else None,
             jl_error=category,
             jl_next_at=now + delay,
             jl_attempts=row.jl_attempts + 1 if count else row.jl_attempts,
         )
+
+
+@dataclass(slots=True)
+class _Attempt:
+    """一部这次写入的进展 (只在内存里; 持久的意图在 ``jl_intent``)."""
+
+    resumed: bool = False
+    """这次是中断后恢复出来的待加."""
+    sent: bool = False
+    """加的写请求已经 (或正在) 发出."""
+
+    @property
+    def ours(self) -> bool:
+        """页面上的想要可能是我们写的."""
+        return self.resumed or self.sent
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +314,8 @@ class _Outcome:
     wrote: bool = False
     was_wanted: bool = False
     missing: bool = False
+    ours: bool = False
+    """没写 (页面已是想要), 但这是恢复出来的待加: 算我们写的."""
 
 
 def _matches(detail: DetailState, number: str) -> bool:

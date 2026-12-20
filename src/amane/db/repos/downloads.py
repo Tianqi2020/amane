@@ -32,6 +32,12 @@ JL_REMOVED = "removed"
 JL_NOT_ON_SITE = "not_on_site"
 JL_FAILED = "failed"
 
+#: 写入意图 (``DownloadRequest.jl_intent``).
+INTENT_ADD = "add"
+INTENT_ADD_SENT = "add_sent"
+INTENT_REMOVE = "remove"
+INTENT_ADD_RESUME = "add_resume"
+
 
 @dataclass(frozen=True, slots=True)
 class DownloadRow:
@@ -43,6 +49,7 @@ class DownloadRow:
     source: str = "series"
     prev_origin: str | None = None
     jl_state: str = JL_NONE
+    jl_intent: str | None = None
     jl_video_code: str | None = None
     jl_error: str | None = None
     jl_attempts: int = 0
@@ -77,6 +84,7 @@ def _row(row: DownloadRequest) -> DownloadRow:
         source=row.source,
         prev_origin=row.prev_origin,
         jl_state=row.jl_state,
+        jl_intent=row.jl_intent,
         jl_video_code=row.jl_video_code,
         jl_error=row.jl_error,
         jl_attempts=row.jl_attempts,
@@ -96,6 +104,7 @@ _FIELDS = (
     "source",
     "prev_origin",
     "jl_state",
+    "jl_intent",
     "jl_video_code",
     "jl_error",
     "jl_attempts",
@@ -187,13 +196,19 @@ class DownloadsRepoMixin(RepositoryMixinBase):
         return [_row(r) for r in rows]
 
     async def download_jl_reset_writing(self, now: datetime) -> int:
-        """启动时遗留在 ``writing`` (上次写到一半进程没了) 的回 ``pending_add``; 页面上若已是想要, 重写时判定 (见 ``downloads.jl_want``)."""
+        """启动时遗留在 ``writing`` (上次写到一半进程没了) 的按写入意图恢复: 撤 -> ``pending_remove``; 加且写请求已发出 -> ``pending_add`` 并标 ``add_resume``
+        (重写时页面已是想要算我们写的, 取消下载时要撤); 加但还没发出 (或老行没记意图) -> 普通 ``pending_add``."""
         async with self._write_session() as session:
             rows = (
                 await session.exec(select(DownloadRequest).where(col(DownloadRequest.jl_state) == JL_WRITING))
             ).all()
             for row in rows:
-                row.jl_state = JL_PENDING_ADD
+                if row.jl_intent == INTENT_REMOVE:
+                    row.jl_state, row.jl_intent = JL_PENDING_REMOVE, None
+                elif row.jl_intent in {INTENT_ADD_SENT, INTENT_ADD_RESUME}:
+                    row.jl_state, row.jl_intent = JL_PENDING_ADD, INTENT_ADD_RESUME
+                else:
+                    row.jl_state, row.jl_intent = JL_PENDING_ADD, None
                 row.updated_at = now
                 session.add(row)
             await session.commit()

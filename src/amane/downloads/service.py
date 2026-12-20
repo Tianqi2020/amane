@@ -19,6 +19,7 @@ import structlog
 
 from ..db.repos import TrackingRow
 from ..db.repos.downloads import (
+    INTENT_ADD_RESUME,
     JL_ADDED,
     JL_FAILED,
     JL_NONE,
@@ -85,13 +86,15 @@ def jl_state_on_add(previous: str) -> str:
     return JL_PENDING_ADD
 
 
-def jl_state_on_release(previous: str, *, library: bool) -> str:
+def jl_state_on_release(previous: str, *, library: bool, resumed: bool = False) -> str:
     """取消 (``library`` 假) 或入库 (``library`` 真) 时 JavLibrary 写入状态怎么走.
 
     - 我们写的想要 (``added``) -> 撤 (``pending_remove``); 写入中 (``writing``) 保持, 写入端写完发现请求已结束会转 ``pending_remove``;
     - 本来就想要 (``preexisting``): 取消时不动 (只撤我们加的); **入库后撤**, 不论是不是用户原本标的 (用户 12-18: 撤掉想要, 就变成拥有);
-    - 还没写 (``pending_add``) 直接作废; 其余回 ``none``.
+    - 还没写 (``pending_add``) 直接作废; 但中断后恢复出来的待加 (``resumed``, 写请求可能已发出, 页面上的想要算我们写的) 要撤; 其余回 ``none``.
     """
+    if previous == JL_PENDING_ADD and resumed:
+        return JL_PENDING_REMOVE
     if previous in {JL_ADDED, JL_PENDING_REMOVE}:
         return JL_PENDING_REMOVE
     if previous == JL_WRITING:
@@ -135,6 +138,7 @@ class DownloadService:
                 out.append(ActionResult(key, ALREADY))
                 continue
             kind = KIND_REDOWNLOAD if info is not None and info.discarded else KIND_DOWNLOAD
+            new_state = jl_state_on_add(old.jl_state if old is not None else JL_NONE)
             row = DownloadRow(
                 number=key,
                 kind=kind,
@@ -142,7 +146,8 @@ class DownloadService:
                 search_mode=MODE_LISTED,
                 metadata_id=info.metadata_id if info is not None else None,
                 source=source,
-                jl_state=jl_state_on_add(old.jl_state if old is not None else JL_NONE),
+                jl_state=new_state,
+                jl_intent=old.jl_intent if old is not None and new_state in {JL_WRITING, JL_PENDING_ADD} else None,
                 jl_video_code=old.jl_video_code if old is not None else None,
                 created_at=now,
             )
@@ -169,9 +174,11 @@ class DownloadService:
     async def _finish(self, row: DownloadRow, status: str, now: datetime, *, library: bool) -> None:
         """结束一个请求 (取消 / 入库): 请求置终态, 追踪项还原, JL 想要按状态撤."""
         await self._release_tracking(row)
+        released = jl_state_on_release(row.jl_state, library=library, resumed=row.jl_intent == INTENT_ADD_RESUME)
         changes: dict[str, Any] = {
             "status": status,
-            "jl_state": jl_state_on_release(row.jl_state, library=library),
+            "jl_state": released,
+            "jl_intent": row.jl_intent if released == JL_WRITING else None,
             "jl_next_at": None,
             "prev_origin": None,
             "search_mode": MODE_LISTED,
@@ -248,7 +255,7 @@ class DownloadService:
             await self._release_tracking(row)
             changes: dict[str, Any] = {"search_mode": MODE_LISTED, "prev_origin": None}
             if row.jl_state in {JL_FAILED, JL_NOT_ON_SITE}:
-                changes.update(jl_state=JL_PENDING_ADD, jl_attempts=0, jl_error=None, jl_next_at=None)
+                changes.update(jl_state=JL_PENDING_ADD, jl_intent=None, jl_attempts=0, jl_error=None, jl_next_at=None)
             await self._repo.download_update(key, now, **changes)
             out.append(ActionResult(key, MODE_LISTED))
         return out

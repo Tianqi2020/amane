@@ -38,3 +38,21 @@ def test_upgrade_creates_the_table_with_defaults_and_downgrade_drops_it(tmp_path
     command.downgrade(cfg, _PREVIOUS)
 
     assert "download_requests" not in inspect(create_engine(f"sqlite:///{db_path}")).get_table_names()
+
+
+def test_jl_intent_column_is_added_and_dropped(tmp_path: Path) -> None:
+    db_path = tmp_path / "migrate.db"
+    cfg = alembic_config(db_path)
+    command.upgrade(cfg, _REVISION)
+    engine = create_engine(f"sqlite:///{db_path}")
+    assert "jl_intent" not in {c["name"] for c in inspect(engine).get_columns("download_requests")}
+
+    command.upgrade(cfg, "d3b8f1a6c9e2")
+    assert "jl_intent" in {
+        c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("download_requests")
+    }
+
+    command.downgrade(cfg, _REVISION)
+    assert "jl_intent" not in {
+        c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("download_requests")
+    }

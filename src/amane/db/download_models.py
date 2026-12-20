@@ -38,6 +38,9 @@ class DownloadRequest(SQLModel, table=True):
     jl_state: str = "none"
     """JavLibrary「我想要」的写入状态: ``none`` 不写 / ``pending_add`` / ``writing`` / ``added`` 我们写入的 / ``preexisting`` 本来就想要 /
     ``pending_remove`` / ``removed`` / ``not_on_site`` 站上没有 / ``failed`` 连续失败."""
+    jl_intent: str | None = None
+    """写入意图 (``writing`` 时记着是加还是撤, 进程中断后据此恢复): ``add`` 加 (还没发出) / ``add_sent`` 加 (写请求已发出或正在发) / ``remove`` 撤;
+    ``add_resume`` 是中断后恢复出来的待加: 重写时页面已是想要, 算我们写的 (取消下载时要撤). 其余状态为空."""
     jl_video_code: str | None = None
     jl_error: str | None = None
     """最近一次失败的类别名 (不含页面原文)."""
