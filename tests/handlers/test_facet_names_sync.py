@@ -482,14 +482,22 @@ async def test_same_key_variant_scraped_after_the_sync_lands_on_the_display_name
     assert await _names(repo, FacetKind.STUDIO) == {"S1 NO.1 STYLE": 3}
 
 
-async def test_same_key_lookup_ignores_manual_rules_and_ambiguous_targets(repo: Repository) -> None:
-    """按键找规则只认 origin=r18dev 且目标唯一的行."""
+@pytest.mark.parametrize(
+    ("with_manual", "expected"),
+    [
+        # (fork) 同键的手动别名按比对键套用 (db/repos/manual_rules.py), 在按键找自动规则之前
+        (True, "T1"),
+        # 按键找自动规则只认目标唯一的行: 两条自动规则目标不同 (T2 / T3), 不用
+        (False, "エス-ワン"),
+    ],
+)
+async def test_same_key_lookup_ignores_ambiguous_targets(repo: Repository, with_manual: bool, expected: str) -> None:
+    """按键找规则只认 origin=r18dev 且目标唯一的行; 手动别名另按比对键先套."""
+    rows = [("エス・ワン", "T2", FacetRuleOrigin.R18DEV), ("エス ワン", "T3", FacetRuleOrigin.R18DEV)]
+    if with_manual:
+        rows.append(("エスワン", "T1", FacetRuleOrigin.MANUAL))
     async with repo._write_session() as session:
-        for name, target, origin in (
-            ("エスワン", "T1", FacetRuleOrigin.MANUAL),
-            ("エス・ワン", "T2", FacetRuleOrigin.R18DEV),
-            ("エス ワン", "T3", FacetRuleOrigin.R18DEV),
-        ):
+        for name, target, origin in rows:
             session.add(
                 FacetRule(
                     kind=FacetKind.STUDIO,
@@ -502,7 +510,7 @@ async def test_same_key_lookup_ignores_manual_rules_and_ambiguous_targets(repo: 
             )
         await session.commit()
     created = await repo.upsert_metadata("X-1", studio="エス-ワン")
-    assert created.studio == "エス-ワン"  # 两条自动规则目标不同 (T2 / T3): 不唯一, 不用
+    assert created.studio == expected
 
 
 async def test_rename_collision_with_a_concurrently_created_entity_becomes_a_merge(

@@ -2507,6 +2507,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             retained_sites=set(result.stale_fallback_sites),
             frozen_sites=set(result.frozen_sites),
             exempt_sites=() if nfo_attempted else (NFO_SOURCE,),
+            rejudged_sites=set(result.rejudged_keys),  # (fork)
             default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
             routed_sites=None if ambiguous else {str(site).split(":", 1)[0] for site in (*route, *rescue)},
             untouched_sites={row.site for row in outcomes if row.outcome is SiteOutcomeKind.CACHE_HIT},

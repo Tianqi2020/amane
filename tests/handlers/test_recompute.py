@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
+from amane.aggregate.stale import IDENTITY_MARK, identity_mark
 from amane.config import HotSettings
 from amane.enums import GenreMappingAction, GenreMappingOrigin
 from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler, ScrapePayload
@@ -146,6 +147,34 @@ async def test_rule_change_shows_up_as_a_tags_difference_and_adopting_writes_the
     assert factory.total_fetches() == 0
     written = await repo.get_metadata(metadata_id)
     assert written is not None and written.tags == candidate
+
+
+@pytest.mark.asyncio
+async def test_offline_rejudge_drops_the_old_exclusion_of_a_site_judged_usable(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """离线重判去掉旧标记按现行规则再核对, 判为可用、字段取自它时库里不再留着旧的排除标记 (没重判的标记见 test_scrape_frozen_sites)."""
+    # 片商取自 dmm: 被排除的 javbus 只供系列, 重判不触发「身份字段取自原本被排除的站」的保险
+    factory = Factory({DMM: yonaka(studio="Studio A"), BUS: yonaka(studio="Studio A", series="シリーズB")})
+    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS]))
+    first = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    meta = await repo.get_metadata(first.result.metadata_id)
+    assert meta is not None and BUS in meta.raw
+    marked = {**meta.raw[BUS], IDENTITY_MARK: identity_mark("excluded", "2026-12-01T00:00:00+00:00")}
+    await repo.upsert_metadata(number=NUMBER, raw={**meta.raw, BUS: marked})
+    fetched = factory.total_fetches()
+
+    outcome = await handler.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+
+    assert outcome.success is True
+    assert factory.total_fetches() == fetched
+    written = await repo.get_metadata(first.result.metadata_id)
+    assert written is not None
+    assert written.series == "シリーズB" and written.field_sources.get("series") == BUS
+    assert IDENTITY_MARK not in written.raw[BUS] and IDENTITY_MARK not in written.raw[DMM]
 
 
 @pytest.mark.asyncio
