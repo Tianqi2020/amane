@@ -25,6 +25,7 @@
 
 import asyncio
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -871,6 +872,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             return
         for draft, _counts in run.pending:
             await self._repo.add_pending_facet_dedup(draft)
+        await self._repo.withdraw_stale_pending_facet_dedup(
+            run.kind
+        )  # (fork) 只追加不替换: 名字已不存在的旧待审在这里清掉
 
     async def _readings(self, kind: FacetKind, entities: Sequence[FacetDedupEntity]) -> Mapping[str, Sequence[Reading]]:
         """含汉字的名字的外部读音 (只有人名分类有); 来源缺失或查不到返回空表. 导演先查导演表, 演员先查演员表."""
@@ -1037,8 +1041,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 reason="写法只差空格、全半角、大小写或标点",
                 source=FacetDedupSource.KEY,
             )
-            # 纯拉丁字母的演员名 (AIKA / Aika) 写法差异可能是不同的人, 不自动合并.
-            latin_actors = run.kind == FacetKind.ACTOR and not any(has_han_or_kana(name) for name in names)
+            # 纯拉丁字母的演员名 (AIKA / Aika) 写法差异可能是不同的人, 不自动合并; (fork) 只差全角 / 半角 (ＡＳＵＫＡ / ASUKA) 是同一个写法, 照常合并.
+            latin_actors = (
+                run.kind == FacetKind.ACTOR
+                and not any(has_han_or_kana(name) for name in names)
+                and len({unicodedata.normalize("NFKC", name) for name in names}) > 1
+            )
             # (fork) 自动查重: 人名的比对键带繁简转换 (葉山/叶山、乾/幹 在日文里可能是不同的人), 字形不同的交人工.
             glyph_variant = (
                 run.auto_only_key

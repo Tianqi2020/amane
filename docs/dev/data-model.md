@@ -201,7 +201,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Metadata` 上的 `actors` / `tags` / `directors` (JSON list) 与 `studio` / `publisher` / `series` (标量) **仍是刮削聚合、NFO、路径模板的真值来源**. 分类实体表 + 关联表是**查询投影**: `upsert_metadata` / `update_metadata` 写入后重建 (按 name get-or-create; list 字段带 `position` 保序, 值等于真值列表下标).
 
-写入时先清洗 `Metadata.actors` 的 `name(alias1, alias2)` 形式: 展示名留真值, 别名并入对应演员的 `ActorAlias` 行. 名字已在爬虫侧收成落库取值 (见 [crawlers.md](crawlers.md) 影片出演者), 聚合与落库拿到的是同一份规范名. 每个名字经 `resolve_actor_by_name` 解析 (展示名精确命中 → 别名唯一命中 → 歧义 / 无命中以名字本身为展示名新建实体), 因此站点给的**裸别名**会折到已认定演员, 不再另建重复实体; (fork) 两处补充, 都为了合并过的人重刮后不再分出一条: 这部片被演员合并改写过的写法先归给合并成的演员 (`db/repos/actor_merge_memory.py`, 按合并记录逐片记, 撤销的不算), 共用别名或几位演员共用的泛称时, 署名括号里的别的写法 (`co_names`) 恰好只指向一位就归她; block 判定在解析前后各执行一次. 影片名单顺序由第一成功源锁定, 其后已抓源按展示名填空性别. 写入时若带 `FilmActor.gender`, 只对 `Actor.gender == unknown` 且 gender 未锁的行填空, 不覆盖已有值, 不写入 `field_sources`. `Metadata.actors` 存库始终是展示名, 站点 `raw` 快照保留原始带括号形式.
+写入时先清洗 `Metadata.actors` 的 `name(alias1, alias2)` 形式: 展示名留真值, 别名并入对应演员的 `ActorAlias` 行. 名字已在爬虫侧收成落库取值 (见 [crawlers.md](crawlers.md) 影片出演者), 聚合与落库拿到的是同一份规范名. 每个名字经 `resolve_actor_by_name` 解析 (展示名精确命中 → 别名唯一命中 → 歧义 / 无命中以名字本身为展示名新建实体), 因此站点给的**裸别名**会折到已认定演员, 不再另建重复实体; (fork) 两处补充, 都为了合并过的人重刮后不再分出一条: 这部片被演员合并改写过的写法先归给合并成的演员 (`db/repos/actor_merge_memory.py`, 按合并记录逐片记, 撤销的不算), 共用别名或几位演员共用的泛称时, 署名括号里的别的写法 (`co_names`) 恰好只指向一位就归她 (泛称实体自己挂着括号写法也不算数, 括号写法恰是另一位的展示名就归那一位, 括号外的名字随之进她的别名); 拉丁字母名只差全角 / 半角也按同一人解析; block 判定在解析前后各执行一次. 影片名单顺序由第一成功源锁定, 其后已抓源按展示名填空性别. 写入时若带 `FilmActor.gender`, 只对 `Actor.gender == unknown` 且 gender 未锁的行填空, 不覆盖已有值, 不写入 `field_sources`. `Metadata.actors` 存库始终是展示名, 站点 `raw` 快照保留原始带括号形式.
 
 用户对爬取侧分类的改名 / 合并 / 删除意图落在 `FacetRule` (按 `(kind, source_name)` 唯一), **不**修改投影表本身:
 
@@ -247,7 +247,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Actor` 另存人物元数据 (`gender` / 生日 / 身材 / 简介 / `image_urls` / `provider_ids` / `source_urls` / `raw`). `gender` 的 `unknown` 视为标量空位, 可被刮削填空或手动修改覆盖; `birthday` 与 `Metadata.release` 同为 `YYYY-MM-DD`; `image_urls[0]` 是主图 (详情 / 头像墙), 用户可编辑次序; 头像裁切以其为源, 结果前插并保留原图.
 
-档案刮削**不修改** `Actor.name` (唯一例外是 sougouwiki 的最新艺名, 见 [task-system.md](task-system.md) ACTOR_SCRAPE): 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
+档案刮削**不修改** `Actor.name` (例外: sougouwiki 的最新艺名, 见 [task-system.md](task-system.md) ACTOR_SCRAPE; (fork) 官方现名与去掉年份括号, 见 `handlers/actor_official_name.py`: 带年份的旧写法进别名, 查找名里排最前 (`build_actor_lookup_names`), sougouwiki 跳转回带年份的页面时不改回去): 各站 `ActorMetadata.name` 与 `aliases` 并入别名行并集, 写回时排除与展示名相同的项, 因此站点的中文显示名不会盖掉已认定的展示名; 别名已锁则整段不写. 并集只增不减: 站点给过的名字删掉后会被下一次带缓存的刮削写回, 冻结靠别名锁. 多站 `source_url` 聚合为 `source_urls` (site→url, 先到先得). 实体 merge 保留 target id: 先把源演员的名字并入 target 别名行, 再把人物字段填空并入. 实体 delete 对展示名与其**独有**别名写 block 行 (被其它演员引用的共享名不写, 避免误伤), 别名行随实体显式删除, 不依赖 SQLite FK pragma.
 
 ## 用户注解 (与爬取隔离)
 
