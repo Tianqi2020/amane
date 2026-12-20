@@ -250,11 +250,20 @@ async def test_scrape_handler_wires_the_round(repo: Repository, resource_store: 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("update", [{"parts": {"images"}}, {"only_sites": ["javbus"]}])
-async def test_partial_rescrape_stills_round_does_not_request_unnamed_rescue_site(
-    repo: Repository, resource_store: ResourceStore, update: dict[str, Any]
+@pytest.mark.parametrize(
+    ("update", "requested"),
+    [
+        # 只重做图片: 库里没有快照的兜底站照常请求 (与缺封面时补候选同一口径)
+        ({"parts": {"images"}}, True),
+        # 点名补抓别的站: 没点名的兜底站不请求
+        ({"only_sites": ["javbus"]}, False),
+        ({"parts": {"images"}, "only_sites": ["javbus"]}, True),
+    ],
+)
+async def test_partial_rescrape_stills_round_requests_unnamed_rescue_site_only_for_images_part(
+    repo: Repository, resource_store: ResourceStore, update: dict[str, Any], requested: bool
 ) -> None:
-    """(fork) 按部分重刮 / 点名补抓: 剧照全部失效、兜底站又没有快照, 剧照兜底回合也不请求没点名的兜底站."""
+    """(fork) 按部分重刮 / 点名补抓, 剧照全部失效、兜底站又没有快照: 只有重做图片部分时回合才请求没点名的兜底站."""
     from amane.config import NfoImportConfig
     from amane.enums import DownloadableResource
     from amane.handlers import ScrapeHandler, ScrapePayload
@@ -291,4 +300,4 @@ async def test_partial_rescrape_stills_round_does_not_request_unnamed_rescue_sit
     )
 
     assert again.success, again.error
-    assert avbase.fetch_calls == []
+    assert bool(avbase.fetch_calls) is requested

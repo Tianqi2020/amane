@@ -34,6 +34,7 @@ from ..db.shielded import new_session
 from ..net.egress import EgressPolicy
 from ..net.http import RemoteInfo, _replace_with_retry
 from ..sources import resource_context as rc
+from .cover_watermark import carries_stamp, is_watermarked_url  # (fork) javdb 水印
 from .file_type import detect_media_type, is_image_mime
 from .images import probe_size
 from .placeholders import (
@@ -50,6 +51,7 @@ from .placeholders import (
 )
 from .placeholders import is_placeholder_url as _is_placeholder_url
 from .stills_round import (  # (fork) 下架片剧照兜底
+    VERDICT_STAMPED,
     VERDICT_TRANSIENT,
     ExtrafanartReport,
     acquire_site_extrafanart,
@@ -118,6 +120,10 @@ META_PLACEHOLDER = "placeholder"
 但 ``resolve`` / ``acquire`` 当它不存在 (候选链继续往下找); ``checked_at`` 是上次重试下载的时间, 按重刮核对间隔节流.
 下载到正常图换掉它时这一项随旧值进 history 并移除."""
 PLACEHOLDER_RETRY_HOURS = 24
+META_STAMP = "stamp"
+"""(fork) javdb 水印: 带水印来源 (``cover_watermark.is_watermarked_url``) 的行核对过没有水印时记 ``meta["stamp"] = {"score"}``, 不再重算;
+核出带水印 (或判断不了) 时改记进 ``meta["placeholder"]`` (``{"stamp": 得分, "detected_at"}``), 与占位图一样当作没有这张图
+(完整度、``resolve`` / ``acquire`` 都不认, 按占位行的核对间隔重下, 重下仍带水印就不采用)."""
 """调用方没给 ``recheck_hours`` 时, 占位行隔多久再试一次下载."""
 REASON_PLACEHOLDER_REPLACED = "placeholder_replaced"
 REASON_LOCAL_SIZE_MISMATCH = "local_size_mismatch"
@@ -180,6 +186,12 @@ def _is_link_or_junction(path: Path) -> bool:
 def is_user_import(record: Resource) -> bool:
     """用户手动导入的原件 (本 fork)."""
     return (record.meta or {}).get("op") == USER_IMPORT_OP
+
+
+def _stamp_flagged(record: Resource) -> bool:
+    """(fork) javdb 水印: 这行核出过带水印 (``META_STAMP``)."""
+    placeholder = (record.meta or {}).get(META_PLACEHOLDER)
+    return isinstance(placeholder, dict) and META_STAMP in placeholder
 
 
 def _has_provenance(record: Resource) -> bool:
@@ -352,9 +364,13 @@ class ResourceStore:
         """行里存的内容是已知占位图 (内置表, 或用户确认过的哈希). 用户手动导入的图不判 (本 fork)."""
         if is_user_import(record):
             return False
-        return is_placeholder_sha256(record.content_hash, self._ledger.confirmed_placeholder()) or is_no_image_name(
-            record.url
-        )  # (fork) 网址文件名是「无图」(img_no / noimage ...) 的也当占位图, 缓存命中不再提供
+        return (
+            is_placeholder_sha256(record.content_hash, self._ledger.confirmed_placeholder())
+            or is_no_image_name(
+                record.url
+            )  # (fork) 网址文件名是「无图」(img_no / noimage ...) 的也当占位图, 缓存命中不再提供
+            or _stamp_flagged(record)  # (fork) javdb 水印
+        )
 
     async def _mark_placeholder_locked(self, record: Resource) -> None:
         """给占位行打 ``meta["placeholder"]`` (只追加: 不删行、不删文件); 已打过不再写."""
@@ -484,9 +500,15 @@ class ResourceStore:
                 if not self._placeholder_retry_due(record, recheck_hours):
                     if verdict_out is not None:
                         verdict_out.append(CHECK_SOURCE_GONE)  # (fork) 已知占位图的行: 与刚下到占位图同义
+                        if _stamp_flagged(record):
+                            verdict_out.append(VERDICT_STAMPED)
                     return None
             else:
                 cached = await self._existing_path_locked(record)
+                if cached is not None and await self._stamp_row_locked(record, cached):  # (fork) javdb 水印
+                    if verdict_out is not None:
+                        verdict_out.extend((CHECK_CHANGED_UNFETCHED, VERDICT_STAMPED))
+                    return None
         reason: str | None = None
         detail: dict[str, object] | None = None
         if cached is not None and record is not None:
@@ -641,6 +663,21 @@ class ResourceStore:
                     if record is not None and not placeholder_row and not self.has_legacy_marker(record)
                     else None
                 )
+                if (
+                    is_watermarked_url(url) and (stamp := carries_stamp(tmp))[0]
+                ):  # (fork) javdb 水印: 带水印或判断不了都不采用
+                    logger.warning("image carries the source watermark, not adopted", url=url, score=stamp[1])
+                    if verdict_out is not None:
+                        verdict_out.append(VERDICT_STAMPED)
+                    return await rejected(
+                        CHECK_CHANGED_UNFETCHED,
+                        {"suspect": META_STAMP, "score": stamp[1]},
+                        rc.OUTCOME_SUSPECT_REJECTED,
+                        status=seen_status,
+                        content_type=seen_type,
+                        size=new_size,
+                        sha256=new_hash,
+                    )
                 if (small := self._too_small_fanart(tmp, kind, size_policy)) is not None:  # (fork) 剧照小图过滤
                     logger.warning("fanart too small, not adopted", url=url, dimensions=small)
                     return await rejected(
@@ -766,6 +803,19 @@ class ResourceStore:
             return dest
         finally:
             tmp.unlink(missing_ok=True)
+
+    async def _stamp_row_locked(self, record: Resource, path: Path) -> bool:
+        """(fork) javdb 水印: 带水印来源的行第一次命中缓存时核一次水印 (``META_STAMP``); 返回这行是不是带水印 (之后当作没有)."""
+        if not is_watermarked_url(record.url) or is_user_import(record) or META_STAMP in (record.meta or {}):
+            return False
+        stamped, score = carries_stamp(path)
+        now = datetime.now(UTC).isoformat()
+        if stamped:
+            logger.warning("cached image carries the source watermark, no longer served", url=record.url, score=score)
+            await self._patch_meta_locked(record.url, {META_PLACEHOLDER: {META_STAMP: score, "detected_at": now}}, ())
+        else:
+            await self._patch_meta_locked(record.url, {META_STAMP: {"score": score, "checked_at": now}}, ())
+        return stamped
 
     @staticmethod
     def _too_small_fanart(

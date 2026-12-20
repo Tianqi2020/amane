@@ -43,6 +43,10 @@
   },
   "imageNotFound": "Image not found",
   "fanartThumb": "Fanart {{index}}",
+  "lightbox": {
+    "actualSize": "Actual size",
+    "fitWindow": "Fit to window"
+  },
   "copyName": "{{name}} (copy)",
   "status": {
     "loading": "Loading...",

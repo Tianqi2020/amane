@@ -189,6 +189,7 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVTRAILERS,  # (fork) javtrailers: 日文标题 / 发售日 / 片长 / 演员 / 封面 / 剧照兜底, 追加在 avwiki_perfect 之后
         SiteName.SURUGAYA,  # (fork) surugaya: 标题 / 片商 / 发售日 / 演员 / 简介 / 竖版封面兜底 (要日本出口), 追加在 javtrailers 之后
         SiteName.JAV321,  # (fork) jav321: 只补简介, 追加在 surugaya 之后
+        SiteName.JPTT,  # (fork) jptt: 只补封面 (各站封面都没下到时), 追加在 jav321 之后
     ],
     # (fork) 素人 (``ContentType.AMATEUR``) 之前没有兜底链: 只放 avwiki_perfect (按厂牌页查 MGS 素人品番的女优).
     ContentType.AMATEUR: [SiteName.AVWIKI_PERFECT],
@@ -990,6 +991,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.SURUGAYA: {"rate_limit": 1 / 6},
     # (fork) jav321 只当简介兜底 (第三段, 缺简介时才请求), 约每 5 秒一次; 一部片 2 次请求 (检索表单 + 详情页).
     SiteName.JAV321: {"rate_limit": 0.2},
+    # (fork) jptt 直连可达 (无质询、无年龄确认、不用登录), 只在封面都没下到时请求, 一部片 1 次请求, 约每 5 秒一次.
+    SiteName.JPTT: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) sod_select 要日本出口 (2026-12-18 实测走 127.0.0.1:1082 日本出口返回 200): 不设 use_proxy / proxy, 与 dmm / surugaya 一样走全局代理; 站点配了出口列表时只用日本出口; 约每 5 秒一次 (详情页逐个核对品番, 一部片最多 6 次请求).
     SiteName.SOD_SELECT: {"rate_limit": 0.2, "exit_region": "jp"},
     # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
@@ -1118,7 +1121,7 @@ class ScrapingConfig(SettingsModel):
 
     extrafanart_archive_fallback: bool = Field(  # (fork) 下架片剧照存档兜底
         default=True,
-        description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 每部片最多取前 6 张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
+        description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 站点列了几张就取几张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
     )
 
     minnano_film_page_reuse_days: int = Field(  # (fork) minnano 已抓过的演员页不再重抓

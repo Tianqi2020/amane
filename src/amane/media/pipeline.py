@@ -50,7 +50,7 @@ from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封
     lift_to_min_height,
 )
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, is_user_import, unscaled_size
-from .stills_round import ExtrafanartReport  # (fork) 下架片剧照兜底
+from .stills_round import ExtrafanartReport, drop_stamped  # (fork) 下架片剧照兜底 + javdb 水印
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -78,6 +78,8 @@ class MaterializedImages:
     """实际下到剧照的站排到最前的分组 (与海报的 ``_winner_first`` 同理: 显示与写 NFO 取首组); 没下载剧照或没有站下到时为 ``None``, 调用方保持原样."""
     extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
     """这次剧照下载的逐张结果 (没下载剧照时为 ``None``); 刮削按 ``all_gone`` 决定要不要请求只补剧照的兜底来源."""
+    cover_missing: bool = False  # (fork) 封面兜底
+    """要下封面、封面没锁定, 却一张也没下到 (候选全部失效 / 占位 / 带水印 / 下载失败, 或没有候选); 刮削据此跑只补封面的回合."""
 
 
 async def _is_user_import_url(store: ResourceStore, url: str) -> bool:
@@ -103,6 +105,14 @@ def winner_site_first(groups: dict[str, list[str]] | None, winner: str | None) -
     if not groups or winner is None or winner not in groups or next(iter(groups)) == winner:
         return None
     return {winner: groups[winner], **{k: v for k, v in groups.items() if k != winner}}
+
+
+def _stills_groups(
+    groups: dict[str, list[str]] | None, report: ExtrafanartReport | None
+) -> dict[str, list[str]] | None:
+    """(fork) 物化后的剧照分组: 实际下到图的站前置, 去掉带水印不采用的地址 (``stills_round.drop_stamped``); 都不用改时为 ``None``."""
+    ordered = winner_site_first(groups, report.winner if report else None)
+    return drop_stamped(ordered or groups, report.stamped if report else ()) or ordered
 
 
 TRAILER_MAX_BYTES = 2 * 1024**3
@@ -872,10 +882,11 @@ async def _materialize_images(
         poster_urls=result_poster_urls,
         thumb_urls=ordered_thumbs,
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
-        extrafanart_urls=winner_site_first(extrafanart_urls, extrafanart_report.winner if extrafanart_report else None),
+        extrafanart_urls=_stills_groups(extrafanart_urls, extrafanart_report),
         origins=origins,
         ratio_notes=ratio_notes,
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
+        cover_missing=want_thumb and pinned_thumbs is None and thumb_winner is None,  # (fork) 封面兜底
     )
     logger.debug(
         "images materialized",

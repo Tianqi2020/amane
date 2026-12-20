@@ -152,9 +152,7 @@ export function SeriesWorkCover({
           </Badge>
         )}
       </UnstyledButton>
-      {open && (
-        <FanartLightbox images={viewable} imageClick="close" onClose={() => setOpen(false)} />
-      )}
+      {open && <FanartLightbox images={viewable} onClose={() => setOpen(false)} />}
     </>
   );
 }

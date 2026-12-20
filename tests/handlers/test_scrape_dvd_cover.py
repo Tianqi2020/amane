@@ -128,5 +128,5 @@ def test_offline_scrapes_never_reach_the_probe() -> None:
     assert (
         source.index(guard)
         < source.index("await self._add_dvd_cover(")
-        < source.index("materialized = await materialize_images(")
+        < source.index("materialized = await materialize(materialize_thumbs)")
     )

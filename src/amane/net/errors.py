@@ -175,9 +175,18 @@ def _visible_text(text: str) -> str:
     return _HTML_HIDDEN.sub("", _HTML_COMMENT.sub("", text))
 
 
+_GEO_PHRASES = (
+    "not available in your region",
+    "お住まいの地域からはご利用になれません",
+    # (fork) javdb: 出口所在国家被封时 HTTP 200 回一张英文 + 繁体中文的提示页 (不是挑战页, 换浏览器也一样), 不认出来会被当成「搜不到」
+    "access to this site is prohibited in the country where your internet is located",
+    "禁止了你的網路所在國家的訪問",
+)
+
+
 def _classify_text(text: str) -> FailureReason | None:
     lower = text.lower()
-    if "not available in your region" in lower or "お住まいの地域からはご利用になれません" in text:
+    if any(phrase in lower for phrase in _GEO_PHRASES):
         return FailureReason.GEO_RESTRICTED
     if "banned your access" in lower:
         return FailureReason.IP_BANNED

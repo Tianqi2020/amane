@@ -1,6 +1,12 @@
 import { Box, Group, Loader, Portal, Text } from "@mantine/core";
 import { useDisclosure, useHotkeys } from "@mantine/hooks";
-import { IconChevronLeft, IconChevronRight, IconX } from "@tabler/icons-react";
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconZoomIn,
+  IconZoomOut,
+  IconX,
+} from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import {
   useCallback,
@@ -23,30 +29,20 @@ const SWIPE_MIN_DISTANCE_PX = 48;
 /** 滑动结束后这段时间内的 click 视为该次滑动带来的, 不当作点击遮罩关闭. */
 const SWIPE_CLICK_SUPPRESS_MS = 500;
 
-/** 看图时点图的行为: zoom = 切换原尺寸 (默认); close = 点图关闭, 图外两侧黑底点击翻页. */
-export type LightboxImageClick = "zoom" | "close";
-
-/** close 模式下图外两侧翻页区的最小宽度 (窄窗口里图再宽也要留出可点的位置). */
-const SIDE_ZONE_MIN_PX = 64;
-
 interface FanartLightboxProps {
   images: string[];
   initialIndex?: number;
   onClose: () => void;
-  imageClick?: LightboxImageClick;
 }
 
 /** 按钮按下时不让它拿走焦点 (否则点完再按方向键会出焦点框); 键盘 Tab 到按钮仍有焦点框. */
 const keepFocus = (e: MouseEvent) => e.preventDefault();
 
-/** Fullscreen image viewer with keyboard prev/next/escape and intrinsic resolution. */
-export function FanartLightbox({
-  images,
-  initialIndex = 0,
-  onClose,
-  imageClick = "zoom",
-}: FanartLightboxProps) {
-  const closeOnImageClick = imageClick === "close";
+/**
+ * 全屏看图: 点图本身没有反应, 点图外 (翻页与关闭按钮除外) 关闭; 方向键 / 按钮 / 横向滑动翻页, 首尾循环.
+ * 原尺寸查看由顶栏按钮切换.
+ */
+export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLightboxProps) {
   // Portal 的内容晚一拍才挂上, 所以用回调 ref 在节点出现时取焦点.
   const rootRef = useCallback((node: HTMLDivElement | null) => {
     node?.focus({ preventScroll: true });
@@ -57,7 +53,7 @@ export function FanartLightbox({
   );
   const [loading, setLoading] = useState(true);
   const [resolution, setResolution] = useState<{ w: number; h: number } | null>(null);
-  // 原尺寸查看: 纵向长图 / 大图缩进视口后看不清, 点图切到原尺寸并可滚动, 再点回到适应窗口.
+  // 原尺寸查看: 纵向长图 / 大图缩进视口后看不清, 切到原尺寸并可滚动, 再切回适应窗口.
   const [zoomed, setZoomed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
 
@@ -135,36 +131,49 @@ export function FanartLightbox({
   }, [onClose]);
 
   // 打开时清掉页面上已有的选区, 并把焦点放到看图层上; 关闭后焦点还给点开它的元素.
+  // 看图期间整页不允许出现选区: user-select 挡不住的途径 (连点穿到下层、全选等) 也会把图盖蓝, 一出现就清掉.
   const [opener] = useState(() => document.activeElement);
   useEffect(() => {
-    window.getSelection()?.removeAllRanges();
+    const clearSelection = () => {
+      const selection = window.getSelection();
+      if (selection != null && selection.type === "Range") selection.removeAllRanges();
+    };
+    const blockSelectStart = (event: Event) => event.preventDefault();
+    clearSelection();
+    document.addEventListener("selectstart", blockSelectStart, true);
+    document.addEventListener("selectionchange", clearSelection);
     return () => {
+      document.removeEventListener("selectstart", blockSelectStart, true);
+      document.removeEventListener("selectionchange", clearSelection);
       if (opener instanceof HTMLElement && opener.isConnected) {
         opener.focus({ preventScroll: true });
       }
     };
   }, [opener]);
 
-  useHotkeys(
-    closeOnImageClick
-      ? [
-          ["ArrowLeft", () => goTo(-1)],
-          ["ArrowUp", () => goTo(-1)],
-          ["ArrowRight", () => goTo(1)],
-          ["ArrowDown", () => goTo(1)],
-        ]
-      : [
-          ["ArrowLeft", () => goTo(-1)],
-          ["ArrowRight", () => goTo(1)],
-        ],
-  );
+  // 上下键在原尺寸下留给滚动.
+  useHotkeys([
+    ["ArrowLeft", () => goTo(-1)],
+    ["ArrowRight", () => goTo(1)],
+    [
+      "ArrowUp",
+      () => {
+        if (!zoomed) goTo(-1);
+      },
+    ],
+    [
+      "ArrowDown",
+      () => {
+        if (!zoomed) goTo(1);
+      },
+    ],
+  ]);
 
   if (images.length === 0 || !src) return null;
 
   const multi = images.length > 1;
   // 与下方适应窗口的上限 (90% 视口) 同一口径: 原图比它大才有放大的意义.
   const canZoom =
-    !closeOnImageClick &&
     resolution != null &&
     (resolution.w > window.innerWidth * 0.9 || resolution.h > window.innerHeight * 0.9);
 
@@ -209,7 +218,10 @@ export function FanartLightbox({
           right={16}
           style={{ zIndex: 1 }}
           onMouseDown={keepFocus}
-          onClick={onClose}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
         >
           <IconX size={20} />
         </HintedActionIcon>
@@ -229,6 +241,21 @@ export function FanartLightbox({
             <Text size="sm" c="gray.5">
               {resolution.w} × {resolution.h}
             </Text>
+          )}
+          {canZoom && (
+            <HintedActionIcon
+              label={zoomed ? t("lightbox.fitWindow") : t("lightbox.actualSize")}
+              variant="subtle"
+              color="gray"
+              size="md"
+              onMouseDown={keepFocus}
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomed((z) => !z);
+              }}
+            >
+              {zoomed ? <IconZoomOut size={18} /> : <IconZoomIn size={18} />}
+            </HintedActionIcon>
           )}
         </Group>
 
@@ -274,41 +301,19 @@ export function FanartLightbox({
 
         <Box
           h="100%"
-          py="xl"
-          px={closeOnImageClick ? 0 : "xl"}
+          p="xl"
           style={
             zoomed
               ? { display: "flex", overflow: "auto" }
-              : closeOnImageClick
-                ? { display: "flex", alignItems: "stretch", justifyContent: "center" }
-                : {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    pointerEvents: "none",
-                  }
+              : {
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  // 图外的黑底不接点击, 落到根节点关闭.
+                  pointerEvents: "none",
+                }
           }
         >
-          {closeOnImageClick && (
-            // 图外两侧的黑底: 多张时点击翻页 (不盖住图片本身); 只有一张时点击落到根节点关闭.
-            <div
-              data-testid="lightbox-prev-zone"
-              style={{
-                flex: "1 1 0",
-                minWidth: SIDE_ZONE_MIN_PX,
-                cursor: multi ? "pointer" : undefined,
-              }}
-              onClick={
-                multi
-                  ? (e) => {
-                      e.stopPropagation();
-                      if (justSwiped()) return;
-                      goTo(-1);
-                    }
-                  : undefined
-              }
-            />
-          )}
           {loading && (
             <Loader
               color="gray"
@@ -322,88 +327,48 @@ export function FanartLightbox({
               }}
             />
           )}
-          <div
-            style={
-              closeOnImageClick
-                ? { display: "flex", alignItems: "center", minWidth: 0, flex: "0 1 auto" }
-                : { display: "contents" }
-            }
-          >
-            <img
-              ref={imgRef}
-              key={queuedSrc}
-              src={queuedSrc ?? undefined}
-              alt={`fanart-${index}`}
-              referrerPolicy="no-referrer"
-              draggable={false}
-              style={{
-                // 原尺寸时用 margin:auto 居中: flex 居中在内容超出时会裁掉起始一侧, 滚不到.
-                ...(zoomed
-                  ? { margin: "auto", flexShrink: 0 }
-                  : {
-                      maxHeight: "calc(var(--amane-vh) * 0.9)",
-                      maxWidth: closeOnImageClick
-                        ? `calc(100vw - ${2 * SIDE_ZONE_MIN_PX}px)`
-                        : "90vw",
-                      objectFit: "contain",
-                    }),
-                pointerEvents: "auto",
-                cursor: closeOnImageClick
-                  ? "zoom-out"
-                  : canZoom
-                    ? zoomed
-                      ? "zoom-out"
-                      : "zoom-in"
-                    : undefined,
-                opacity: loading ? 0 : 1,
-                transition: "opacity 150ms ease",
-                userSelect: "none",
-                WebkitUserSelect: "none",
-              }}
-              onDragStart={(e) => e.preventDefault()}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (justSwiped()) return;
-                if (closeOnImageClick) onClose();
-                else if (canZoom) setZoomed((z) => !z);
-              }}
-              onLoad={(e) => {
-                release();
-                const img = e.currentTarget;
-                setResolution(
-                  img.naturalWidth > 0 && img.naturalHeight > 0
-                    ? { w: img.naturalWidth, h: img.naturalHeight }
-                    : null,
-                );
-                setLoading(false);
-              }}
-              onError={() => {
-                release();
-                setResolution(null);
-                setLoading(false);
-              }}
-            />
-          </div>
-          {closeOnImageClick && (
-            <div
-              data-testid="lightbox-next-zone"
-              style={{
-                flex: "1 1 0",
-                minWidth: SIDE_ZONE_MIN_PX,
-                cursor: multi ? "pointer" : undefined,
-              }}
-              onClick={
-                multi
-                  ? (e) => {
-                      e.stopPropagation();
-                      if (justSwiped()) return;
-                      goTo(1);
-                    }
-                  : undefined
-              }
-            />
-          )}
+          <img
+            ref={imgRef}
+            key={queuedSrc}
+            src={queuedSrc ?? undefined}
+            alt={`fanart-${index}`}
+            referrerPolicy="no-referrer"
+            draggable={false}
+            style={{
+              // 原尺寸时用 margin:auto 居中: flex 居中在内容超出时会裁掉起始一侧, 滚不到.
+              ...(zoomed
+                ? { margin: "auto", flexShrink: 0 }
+                : {
+                    maxHeight: "calc(var(--amane-vh) * 0.9)",
+                    maxWidth: "90vw",
+                    objectFit: "contain",
+                  }),
+              pointerEvents: "auto",
+              opacity: loading ? 0 : 1,
+              transition: "opacity 150ms ease",
+              userSelect: "none",
+              WebkitUserSelect: "none",
+            }}
+            onDragStart={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            // 点图本身不关闭也不做别的, 只有图外才关闭.
+            onClick={(e) => e.stopPropagation()}
+            onLoad={(e) => {
+              release();
+              const img = e.currentTarget;
+              setResolution(
+                img.naturalWidth > 0 && img.naturalHeight > 0
+                  ? { w: img.naturalWidth, h: img.naturalHeight }
+                  : null,
+              );
+              setLoading(false);
+            }}
+            onError={() => {
+              release();
+              setResolution(null);
+              setLoading(false);
+            }}
+          />
         </Box>
       </Box>
     </Portal>

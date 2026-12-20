@@ -6,9 +6,9 @@
 
 规则 (都沿用第三段现有的口径, 不另立一套):
 
-* **来源**: 只在用户这一类型的 ``rescue_routes`` 里的真兜底来源 (按需站不算, 它是主来源) 中挑, 按路由顺序:
-  ``rescue_fields`` 允许补剧照的站 (调用方已减去字段黑名单与锁定字段), 以及 ``STILLS_ONLY_SOURCES`` (avbase: 常规第三段只补演员,
-  剧照只在本回合用; 字段黑名单里剧照列了它就不用). 失效的地址里有 DMM 主机的图时, 剧照只有 DMM 地址的兜底站
+* **来源**: 先是用户这一类型的 ``rescue_routes`` 里的真兜底来源, 按路由顺序: ``rescue_fields`` 允许补剧照的站 (调用方已减去字段黑名单与锁定字段),
+  以及 ``STILLS_ONLY_SOURCES`` (avbase: 常规第三段只补演员, 剧照只在本回合用; 字段黑名单里剧照列了它就不用); 再接上 ``rescue_fields`` 允许补剧照的
+  按需站 (javdb: 剧照存在自己的图床上, 不随 DMM 下架). 剧照全部失效等同第三段的「缺剧照」触发, 按需站本来就该在这时请求, 排在最后是让免费的兜底站先试. 失效的地址里有 DMM 主机的图时, 剧照只有 DMM 地址的兜底站
   (``DMM_STILLS_SOURCES``: 网页存档里的 DMM 旧页、javtrailers) 不请求 —— 它们给的还是同一批已失效的 DMM 图 (DMM 图的存档副本由
   ``media/archive_still`` 处理).
 * **主路由里的官网场景图** (``SCENE_IMAGE_SOURCES``, D): aurora 的场景图在快照的独立字段 ``scene_images`` 里 (不进聚合, 不改主路由的剧照顺序),
@@ -33,7 +33,7 @@ import dataclasses
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 import structlog
@@ -152,27 +152,39 @@ def round_sources(
     blacklist: Mapping[Any, Collection[Any]] | None = None,
     dmm_gone: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
-    """本回合可以请求的兜底站 (按 ``rescue_sites`` 的顺序) 与不请求的站及原因."""
+    """本回合可以请求的站与不请求的站及原因: 真兜底站按 ``rescue_sites`` 的顺序在前, 能补剧照的按需站在后."""
     banned = {str(s) for name, sites in (blacklist or {}).items() if str(name) == _EXTRAFANART for s in sites}
     picked: list[str] = []
+    late: list[str] = []
     skipped: dict[str, str] = {}
     for site in dict.fromkeys(str(s) for s in rescue_sites):
-        if site in on_demand or site not in rescue_ids:
-            continue  # 按需站是主来源, 不在本回合
         allowed = MetadataField.EXTRAFANART in rescue_fields.get(site, ())
+        if site in on_demand:
+            if allowed:
+                late.append(site)
+            continue
+        if site not in rescue_ids:
+            continue  # 主路由的站不在本回合
         if not allowed and not (site in STILLS_ONLY_SOURCES and site not in banned):
             continue  # 不提供剧照的兜底站, 不进报告
         if dmm_gone and site in DMM_STILLS_SOURCES:
             skipped[site] = "dmm_stills_only"
             continue
         picked.append(site)
-    return picked, skipped
+    return [*picked, *late], skipped
 
 
 def scene_sources(blacklist: Mapping[Any, Collection[Any]] | None = None) -> list[str]:
     """本回合可以取场景图的主路由站 (字段黑名单里剧照列了的除外)."""
     banned = {str(s) for name, sites in (blacklist or {}).items() if str(name) == _EXTRAFANART for s in sites}
     return [site for site in SCENE_IMAGE_SOURCES if site not in banned]
+
+
+class RoundTrail(Protocol):
+    """回合里真请求到的观测与尝试 (之后另写一次第一层); 剧照与封面两种回合的结果都带这两项."""
+
+    observations: list[SiteObservation]
+    attempts: list[FetchAttempt]
 
 
 @dataclass
@@ -324,11 +336,17 @@ def _site_stills(site: str, data: MediaMetadata) -> list[str]:
 
 
 def _report(
-    site: str, key: str, status: RescueStatus, reason: str | None, *, triggered: bool = True
+    site: str,
+    key: str,
+    status: RescueStatus,
+    reason: str | None,
+    *,
+    triggered: bool = True,
+    trigger: str = STILLS_GONE_TRIGGER,
 ) -> RescueSiteReport:
     report = RescueSiteReport(site, key, status, reason)
     if triggered:
-        report.triggers = [STILLS_GONE_TRIGGER]
+        report.triggers = [trigger]
     return report
 
 
@@ -360,10 +378,12 @@ async def _fetch(
     query: SearchQuery,
     crawlers: Mapping[str, CrawlerLike],
     snapshots: Mapping[str, dict],
-    out: StillsRound,
+    out: RoundTrail,
     result: AggregateResult,
+    trigger: str = STILLS_GONE_TRIGGER,
 ) -> tuple[RescueSiteReport, MediaMetadata | None]:
-    """请求一个兜底站 (``engine._fetch_one``, 与第三段同口径), 限时 ``RESCUE_TIMEOUT`` 秒 (不含共享门前排队); 返回报告与数据."""
+    """请求一个兜底站 (``engine._fetch_one``, 与第三段同口径), 限时 ``RESCUE_TIMEOUT`` 秒 (不含共享门前排队); 返回报告与数据.
+    ``trigger`` 是报告里的触发原因 (封面回合 ``cover_rescue`` 也用它)."""
     site, key = node.site, node.cache_key
     failures: dict[str, FailureReason] = {}
     circuit: set[str] = set()
@@ -402,12 +422,12 @@ async def _fetch(
         await asyncio.gather(task, return_exceptions=True)
     queued = round(clock.waited(), 1) or None
     if task.cancelled():
-        report = _report(site, key, RescueStatus.TIMEOUT, "fetch_timeout")
+        report = _report(site, key, RescueStatus.TIMEOUT, "fetch_timeout", trigger=trigger)
         report.queue_seconds = queued
         return report, None
     if key in circuit:
         result.sites_queried.append(key)
-        return _report(site, key, RescueStatus.SKIPPED, skip_reasons.get(site)), None
+        return _report(site, key, RescueStatus.SKIPPED, skip_reasons.get(site), trigger=trigger), None
     result.sites_queried.append(key)
     if key not in result.rescue_sources:
         result.rescue_sources.append(key)
@@ -416,7 +436,7 @@ async def _fetch(
     if error is not None:
         logger.warning("stills rescue source raised", site=site, number=query.number, error=repr(error))
     if data is not None:
-        report = _report(site, key, RescueStatus.UNUSED, None)
+        report = _report(site, key, RescueStatus.UNUSED, None, trigger=trigger)
         report.queue_seconds = queued
         return report, data
     missing = failures.get(key) is FailureReason.NOT_FOUND
@@ -424,15 +444,16 @@ async def _fetch(
         result.failed_sites.append(key)
     gate = _gate_abort_reason(clock, failures.get(key))
     if gate == "queue_timeout":
-        report = _report(site, key, RescueStatus.TIMEOUT, "queue_timeout")
+        report = _report(site, key, RescueStatus.TIMEOUT, "queue_timeout", trigger=trigger)
     elif gate in ("cooldown", BROWSER_PAUSED_DETAIL):
-        report = _report(site, key, RescueStatus.FAILED, gate)
+        report = _report(site, key, RescueStatus.FAILED, gate, trigger=trigger)
     else:
         report = _report(
             site,
             key,
             RescueStatus.NOT_FOUND if missing else RescueStatus.FAILED,
             None if missing else (str(failures[key]) if key in failures else None),
+            trigger=trigger,
         )
     report.queue_seconds = queued
     return report, None
