@@ -98,6 +98,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | FC2 社区记载出演者 (`community_cast/`, 独立 sidecar 库 `community-cast.db`; 影片详情与演员页各一个界面接入点) | 无对应设计; 上游改 `meta.$metadataId.tsx` / `actors.$actorId.tsx` 的信息列时注意接入点 | [community-cast.md](community-cast.md) |
 | 每月更新演员资料 (`handlers/actor_refresh.py`, `RoutineType.ACTOR_REFRESH`, `ActorScrapePayload.only_changed`, `_fetch_site` 核对分支与 `_scrape` 的未变化提前返回) | 无对应设计; 上游改 `ActorScrapeHandler._scrape` / `_fetch_site` 的缓存与快照保留、`RoutineSubmission` 联合、`cron._execute_task` 时受影响 | [task-system.md](task-system.md) |
 | JavLibrary 状态同步 (`javlibrary_sync/`, 两张主库表, `SolverBackend.post_form` 与 `HttpClient.post_form_via_solver`, `MediaMetadata.ajax_id`) | 无对应设计; 上游改 `BrowserClient` 协议、`javlibrary` 详情页解析、`TaskType` 与 worker 并发表时受影响 | [javlibrary-sync.md](javlibrary-sync.md) |
+| 名称中文版 (`localized_names/`, 主库表 `localized_names`; NFO 写盘、NFO 名称同步、过期检查、头像推送与列表搜索各一个接入点; 界面 `FacetBadge`、海报卡片、片库 / 演员 / 分类的列表与详情页头) | 无对应设计; 上游改 `write_nfo` 签名、`execute_file_operations`、关键词 / 演员 / 分类搜索条件或上述组件的名字渲染时受影响 | [localized-names.md](localized-names.md) |
 | 演员列表前端默认隐藏零作品演员 (`web/src/lib/actors/browse.ts` 默认传 `include_filmless=false`, 列表页可勾选包含; 后端 `include_filmless` 默认仍是 `true`) | 演员列表默认列出全部演员 | [api.md](api.md) |
 | HMV 来源 (`crawlers/sites/hmv.py`, 有码默认路由末位、默认按需抓取) | 无对应来源; 上游改默认路由、`on_demand` 默认值机制或 `SiteName` 时受影响 | [content-routes.md](content-routes.md), [crawlers.md](crawlers.md) |
 | 徽标 `Badge` 全局不转大写 (`theme.ts`) | 沿用 Mantine 默认大写 | [frontend.md](frontend.md) |
