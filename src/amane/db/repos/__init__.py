@@ -65,6 +65,7 @@ from .series_catalogs import (
     SeriesRef,
     SeriesWorkRow,
     UnresolvedSeries,
+    WorkDetailUpdate,
     WorkKindUpdate,
     WorkTraitsUpdate,
 )
@@ -176,6 +177,7 @@ __all__ = [
     "UnresolvedSeries",
     "UnresolvedSummary",
     "WantedRow",
+    "WorkDetailUpdate",
     "WorkKindUpdate",
     "WorkTraitsUpdate",
     "decisions_by_field",
