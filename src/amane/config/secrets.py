@@ -68,6 +68,8 @@ SAFE_ENV_NAMES: frozenset[str] = frozenset(
         "OLLAMA_NUM_PARALLEL",
         "OLLAMA_MAX_LOADED_MODELS",
         "OLLAMA_FLASH_ATTENTION",
+        "OLLAMA_KV_CACHE_TYPE",
+        "OLLAMA_CONTEXT_LENGTH",
         "OLLAMA_DEBUG",
         "CUDA_VISIBLE_DEVICES",
         "HIP_VISIBLE_DEVICES",

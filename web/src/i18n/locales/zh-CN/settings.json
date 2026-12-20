@@ -2404,7 +2404,7 @@
       },
       "max_concurrency": {
         "label": "最大并发请求数",
-        "description": "同时在途的翻译请求数, 超出的排队等候. 本地模型 (如 Ollama) 建议 1-2"
+        "description": "同时在途的翻译请求数, 超出的排队等候. 本机 Ollama 设成与它的槽位数 (环境变量 OLLAMA_NUM_PARALLEL) 相同"
       },
       "timeout": {
         "label": "请求超时 (秒)",

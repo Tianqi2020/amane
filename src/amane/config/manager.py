@@ -2312,7 +2312,7 @@ class LLMConfig(SettingsModel):
     """与站点限速隔离."""
 
     max_concurrency: int = Field(default=2, ge=1, le=64)
-    """同时在途的翻译请求数上限. 本地模型 (如 Ollama) 一次只能处理很少的并发, 超出的请求排队等候, 不会因排队超时."""
+    """同时在途的翻译请求数上限, 超出的请求排队等候, 不会因排队超时. 本机 Ollama 设成与它的槽位数 (``OLLAMA_NUM_PARALLEL``) 相同: 多了只在服务那边排队, 少了槽位空着."""
 
     timeout: float = Field(default=60.0, gt=0, le=3600)
     """单次请求超时秒数, 约为正常用时的数倍余量; 排队等并发名额的时间不计入; 超时自动重试一次.
