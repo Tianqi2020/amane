@@ -673,7 +673,9 @@ class Judgement:
     image_barred: dict[str, SiteExclusion] = field(default_factory=dict)
     """非权威站与主群有硬冲突又没有任何正面印证: 它的图片 / 剧照 / 预告不进候选表, 文字字段照常 (见 ``image_barred_sites``)."""
     held: dict[str, SiteExclusion] = field(default_factory=dict)
-    """用户文件的证据定不下来时, 与它判为不同片的站: 不排除 (快照留着), 但不给任何影片字段供值, 也不进共演补充; 记身份待审."""
+    """身份没定死、但不能供值的站 (用户文件的证据定不下来时与它判为不同片的站, 与主群没有任何正面一致的非权威站 ``no_positive_match``):
+    不排除 (快照留着), 但不给任何影片字段供值, 也不进共演补充; 记身份待审. 权威站之间分歧按时长 / 独立站点组多数定下的输家是确定排除
+    (``_resolve_authority_conflict``), 不在这里."""
     witness: WitnessReport | None = None
     """用户文件证据参与判定的记录 (没有证据或没有对立站时也带着, ``decision`` 为 ``none``)."""
     demoted: dict[str, SiteExclusion] = field(default_factory=dict)
@@ -964,9 +966,10 @@ def _judge_plain(
     """对一批站做完整核对 (站与站之间, 不看用户文件).
 
     - 有权威来源: 权威之间彼此一致 (或比不出) 时它们 (加上与之同一片的聚合站) 为主群, 与权威判为不同片的聚合站
-      确定排除; 权威之间判为不同片时不排除任何站, 只记存疑.
+      确定排除; 权威之间判为不同片时按 ``_resolve_authority_conflict`` 裁决 (与站点排列顺序无关: 已确认锚、片长明显更接近文件、
+      独立站点组多数), 输家确定排除 (其中的再贩页并入主群, 记 ``reissue``); 裁决不了就不排除任何站, 只记存疑.
     - ``proven``: 已确认的站 (时长与文件吻合的站, 或放行记录仍有效的站): 其中的权威站直接算已确认锚, 不走单锚的扎堆保险
-      (扎堆的站自己也在 ``proven`` 里时, 时长分不出谁对, 保险照旧); 权威站之间判为不同片时以已确认的一边为准, 另一边排除.
+      (扎堆的站自己也在 ``proven`` 里时, 时长分不出谁对, 保险照旧).
     - 没有权威来源: 多数群严格大于其它群、且不会排掉受保护的站 (``first_site``, 见 ``protected_first_site``; 默认
       ``views`` 的第一个; ``NO_PROTECTED_SITE`` 表示没有) 才排除少数站; 平票或会排掉受保护的站时不排除, 只记存疑.
     """

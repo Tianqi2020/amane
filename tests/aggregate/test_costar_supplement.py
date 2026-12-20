@@ -541,8 +541,7 @@ class TestGatingAndSettings:
         assert _names(result) == [A, B]
         assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
         # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
-        # (「名字ほか計N名」在构造 MediaMetadata 时已按人数备注拆掉, 其余写法原样)
-        assert [a["name"] for a in result.raw[SGW]["actors"]] == [A, B, f"{C}・{D}", A, "(3人目)"]
+        assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
         assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
 
     @pytest.mark.asyncio
@@ -649,6 +648,61 @@ class TestApprovedAndConfirmed:
         same_site = await _run(crawlers, check_costar_identity=await by("javdb"))  # 与已列他的 javdb 是同一组, 不独立
         assert _names(same_site) == [A, B]
         assert _costars(same_site) == {C: ("pending", "single_source")}
+
+
+class TestRescueFilledList:
+    """(fork) 名单整份由兜底来源按多数补上 (DVDMS-795 的形状: 主来源都没有名单, avbase 列了三人、avwiki 只列两人):
+    只有一份名单列了的人不能无声消失, 照前两段名单的口径判 (待审或按演员页作品表补入)."""
+
+    @staticmethod
+    def _crawlers() -> dict:
+        return {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(_film(actors=[])),
+            AVB: MockCrawler(_film(actors=_f(A, C, B))),
+            SGW: MockCrawler(_film(actors=_f(A, B))),
+        }
+
+    @staticmethod
+    def _identity(verdict: str, site: str):
+        async def check(ids_by_name):
+            return {n: (verdict, frozenset({site}) if verdict == "confirmed" else frozenset()) for n in ids_by_name}
+
+        return check
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("verdict", "site", "names", "costars"),
+        [
+            pytest.param(
+                "confirmed",
+                "minnano",
+                [A, B, C],
+                {C: ("adopted", "identity_confirmed")},
+                id="别的站的演员页列着本片: 补入",
+            ),
+            pytest.param(
+                "confirmed", "avbase", [A, B], {C: ("pending", "single_source")}, id="同一站的演员页不独立: 待审"
+            ),
+            pytest.param(
+                "unknown", "", [A, B], {C: ("pending", "single_source")}, id="没有别的证据: 待审, 不再无声消失"
+            ),
+        ],
+    )
+    async def test_names_only_one_rescue_list_gives_are_judged(
+        self, verdict: str, site: str, names: list[str], costars: dict[str, tuple[str, str | None]]
+    ) -> None:
+        result = await _run(self._crawlers(), check_costar_identity=self._identity(verdict, site))
+        assert _names(result) == names
+        assert _costars(result) == costars
+        assert result.rescue_fields["actors"][:2] == [AVB, SGW]
+
+    @pytest.mark.asyncio
+    async def test_a_single_rescue_list_is_still_adopted_whole_without_a_costar_round(self) -> None:
+        crawlers = {**self._crawlers(), SGW: MockCrawler(None)}
+        result = await _run(crawlers, check_costar_identity=self._identity("unknown", ""))
+        assert _names(result) == [A, C, B]
+        assert result.costars == []
 
 
 class TestNotesAreNotAliases:

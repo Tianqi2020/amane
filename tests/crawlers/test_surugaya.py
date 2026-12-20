@@ -32,6 +32,8 @@ from amane.crawlers.site_roles import FILM_METADATA_SITES, MULTI_LANGUAGE_SITES
 from amane.crawlers.sites.surugaya import (
     MAX_DETAILS,
     SurugayaCrawler,
+    cast_from_title,
+    clean_title,
     cover_available,
     cover_urls,
     is_reissue,
@@ -129,7 +131,7 @@ class TestProfile:
     def test_default_route_site_config_and_no_hard_coded_proxy(self) -> None:
         scraping = ScrapingConfig()
         rescue = [str(s) for s in scraping.rescue_routes[ContentType.CENSORED]]
-        assert rescue[-2:] == ["javtrailers", "surugaya"]
+        assert rescue[rescue.index("surugaya") - 1] == "javtrailers"
         assert "surugaya" not in {str(s) for site_list in scraping.content_routes.values() for s in site_list}
         config = scraping.site_config[SiteName.SURUGAYA]
         # 需要日本出口, 与 dmm / mgstage 一样走全局代理 (默认值里不写死代理地址, 也不强制直连), 用户在站点设置里填日本代理.
@@ -237,10 +239,40 @@ class TestParseProduct:
         rank_b = _product("SOE-001_detail_331007499", "331007499")
         assert rank_b.title == "ハイパー×ギリモザ ディープスロート"  # ランクB) を除く
 
-    def test_title_suffix_not_stripped_without_matching_cast(self) -> None:
-        # ABP-001 の商品ページは出演欄がなく、タイトル末尾の「 / 水咲ローラ」は出演者と照合できないので残す.
+    def test_cast_comes_from_the_title_tail_without_a_cast_row(self) -> None:
+        # ABP-001 の商品ページは出演欄がない: タイトル末尾「 / 水咲ローラ」を出演者として取り, タイトルからは除く.
         product = _product("ABP-001_detail_131764093", "131764093")
-        assert product.actors == [] and product.title is not None and product.title.endswith("/ 水咲ローラ")
+        assert product.actors == ["水咲ローラ"]
+        assert product.title == "水咲ローラがご奉仕しちゃう超最新やみつきエステ"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("制服美少女と性交 / 大島美緒（ＡＶ）", ["大島美緒"]),
+            ("【アウトレット】タイトル / 葵つかさ・乙白さやか（ＡＶ）", ["葵つかさ", "乙白さやか"]),
+            ("タイトル / 小倉ありす 小倉ありす（ＡＶ）", ["小倉ありす"]),
+            ("ランクB)タイトル / みひろ（ＡＶ）", ["みひろ"]),
+            # 「 / 」がない・前半が空・人名らしくない末尾は取らない
+            ("令嬢市場 女体に群がる獣たち…（ＡＶ）", []),
+            (" / 水咲ローラ（ＡＶ）", []),
+            ("タイトル / 総集編（ＡＶ）", []),
+            ("タイトル / 水咲ローラ・総集編（ＡＶ）", []),
+            ("タイトル / VOL.2（ＡＶ）", []),
+            ("タイトル / 4時間（ＡＶ）", []),
+            ("タイトル / 嬢（ＡＶ）", []),
+            ("タイトル / あいうえおかきくけこさ（ＡＶ）", []),
+            ("タイトル / あい・いう・うえ・えお・おか・かき・きく（ＡＶ）", []),
+            ("タイトル / !?（ＡＶ）", []),
+        ],
+    )
+    def test_cast_from_title(self, raw: str, expected: list[str]) -> None:
+        assert cast_from_title(raw) == expected
+
+    def test_title_suffix_not_stripped_when_it_does_not_look_like_names(self) -> None:
+        assert (
+            clean_title("タイトル / 総集編（ＡＶ）", cast_from_title("タイトル / 総集編（ＡＶ）"))
+            == "タイトル / 総集編"
+        )
 
     def test_missing_release_and_cast_stay_empty(self) -> None:
         rental = _product("RCTD-072_detail_rental_R-prefix_731387366", "731387366")

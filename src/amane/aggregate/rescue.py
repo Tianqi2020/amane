@@ -10,6 +10,7 @@
 - 按站: 某兜底站只有在它的允许字段里至少有一个当前为空 (``empty_fields``) 时才请求.
 - 采用: 兜底结果与前两段主群 (``state.main_sites``; 没有主群时与已有标量) 逐站比对, 至少两个维度 (日期 / 时长 /
   演员 / 标题) 一致且没有任何维度冲突才算同一片; 比不出或有冲突一律丢弃, 记日志与任务结果 (不进审核).
+  某个维度与一个参照冲突、却与另一个互相印证过的参照一致 (实体版与后来的配信日、DVD 与配信片长) 不算冲突.
   比对沿用站级身份核对的维度与容差 (``identity``), 这里只给出「兜底站对一组参照」的判定.
 - 兜底来源不是权威来源, 不参与权威锚, 不会导致排除别的站.
 - 兜底站没被采用的字段不当证据: ``evidence_raw`` 把兜底站的快照裁成只剩被采用的字段, 凡是「拿各站快照互相印证」的比对
@@ -32,7 +33,7 @@ from ..crawlers.work_number import canonical_number
 from ..enums import ActorGender, MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..rescue_permanent import permanent_failure_reason
-from .actor_merge import ExtraCostar, gender_key, site_group
+from .actor_merge import ActorEntity, ExtraCostar, gender_key, person_keys, site_group
 from .identity import (
     AUTHORITATIVE_SITES,
     DATE_AGREE_DAYS,
@@ -454,6 +455,45 @@ def _reissue_date_refs(
     )
 
 
+def _forgive_split_references(
+    view: SiteView,
+    pairs: Sequence[tuple[SiteView, PairComparison]],
+    known_male: Collection[str],
+    softened: dict[str, list[str]] | None = None,
+) -> list[tuple[SiteView, PairComparison]]:
+    """(fork) 参照之间本来就不一致的维度 (同一部片: DMM 只剩后来的配信日、镜像留着实体版日期; DVD 与配信片长): 兜底结果 ``view`` 在这一维上与参照 A 一致、
+    与参照 B 冲突, 且 A、B 互相印证过 (至少一维一致、不是「不同片」) 时, 不算与 B 冲突. A、B 本身是两部片 (权威站互相对不上) 时照旧算冲突.
+    日期一维只原谅 B 的日期都晚于兜底结果的 (B 写的是后来的配信 / 再发日, 口径同 ``_reissue_date_refs``); 兜底结果的日期比 B 晚时照旧算冲突.
+    冲突站、冲突维度与比对明细都按去掉之后的记; 去掉的维度记进 ``softened`` (``<维度>:split_reference``) 留痕.
+
+    与 ``_majority_excludes`` 互补: 那里按独立站点组数票, dmm 与 r18dev 同组只算一票, 「DMM 配信日对镜像实体版日期」数不出多数; 这里看的是
+    参照之间互相印证过的同一部片各自写了哪种日期 / 片长."""
+
+    def later_date(ref: SiteView) -> bool:
+        return bool(ref.dates) and bool(view.dates) and min(ref.dates) > min(view.dates)
+
+    out: list[tuple[SiteView, PairComparison]] = []
+    for ref, pair in pairs:
+        kept = tuple(
+            dim
+            for dim in pair.conflict
+            if (dim is Dimension.DATE and not later_date(ref))
+            or not any(
+                other is not ref and dim in other_pair.agree and _same_film(ref, other, known_male)
+                for other, other_pair in pairs
+            )
+        )
+        if kept != pair.conflict and softened is not None:
+            softened.setdefault(ref.site, []).extend(f"{d}:split_reference" for d in pair.conflict if d not in kept)
+        out.append((ref, pair if kept == pair.conflict else dataclasses.replace(pair, conflict=kept)))
+    return out
+
+
+def _same_film(a: SiteView, b: SiteView, known_male: Collection[str]) -> bool:
+    pair = compare_views(_non_male_view(a, known_male), _non_male_view(b, known_male))
+    return bool(pair.agree) and pair.relation is not Relation.DIFFERENT
+
+
 def judge_rescue(
     site: str,
     meta: MediaMetadata,
@@ -491,7 +531,7 @@ def judge_rescue(
         if why is not None:
             softened.setdefault(ref.site, []).append(why)
         adjusted.append((ref, pair))
-    all_pairs = adjusted
+    all_pairs = _forgive_split_references(view, adjusted, known_male, softened)  # (fork)
     outliers = _outlier_references(all_pairs, known_male)
     pairs = [(ref, pair) for ref, pair in all_pairs if ref.site not in outliers]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
@@ -1027,11 +1067,16 @@ class ActorConsensus:
     single: bool = False
 
 
-def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorConsensus:
+def consensus_actors(
+    lists: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity] | None = None,  # (fork)
+) -> ActorConsensus:
     """通过身份核对的兜底来源里给了非男优名单的 (``lists``, 按请求顺序) 合成采用的名单.
 
-    n=1: 采用该名单 (标单一来源). n>=2: 只采用至少两个来源都有的名字 (按 ``gender_key`` 比; 顺序按第一个出现它的来源,
-    也就是先按第一个来源的顺序, 再接只在后面几个来源里共同出现的); 没有任何共同名字 → 一个都不采用, 标互相矛盾.
+    n=1: 采用该名单 (标单一来源). n>=2: 只采用至少两个来源都有的人 (顺序按第一个出现他的来源, 也就是先按第一个来源的顺序,
+    再接只在后面几个来源里共同出现的; 采用的写法取第一个给出他的来源); 没有任何共同的人 → 一个都不采用, 标互相矛盾.
+    (fork) 「同一个人」按 ``actor_merge.person_keys`` 比: 写法 (``gender_key``、括号别名) 或演员库里唯一命中的同一实体
+    (``identity``, 名字 -> 实体; 同名多人没有 id, 不算); 不给 ``identity`` 时只比写法.
     """
     given = [(key, non_male_actors(actors)) for key, actors in lists]
     given = [(key, actors) for key, actors in given if actors]
@@ -1041,13 +1086,19 @@ def consensus_actors(lists: Sequence[tuple[str, Sequence[FilmActor]]]) -> ActorC
     if len(given) == 1:
         key, actors = given[0]
         return ActorConsensus([(a, (key,)) for a in actors], sources, single=True)
-    seen: dict[str, tuple[FilmActor, list[str]]] = {}
+    keys_of = person_keys(identity or {})
+    seen: list[tuple[FilmActor, list[str], set[str]]] = []
     for key, actors in given:
         for item in actors:
-            entry = seen.setdefault(gender_key(item.name), (item, []))
+            item_keys = keys_of(item.name)
+            entry = next((e for e in seen if e[2] & item_keys), None)
+            if entry is None:
+                seen.append((item, [key], set(item_keys)))
+                continue
+            entry[2].update(item_keys)
             if key not in entry[1]:
                 entry[1].append(key)
-    adopted = [(item, tuple(keys)) for item, keys in seen.values() if len(keys) >= 2]
+    adopted = [(item, tuple(keys)) for item, keys, _ in seen if len(keys) >= 2]
     return ActorConsensus(adopted, sources, contradict=not adopted)
 
 

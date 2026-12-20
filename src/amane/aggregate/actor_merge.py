@@ -194,6 +194,13 @@ class _Matcher:
         return bool(self.keys(a) & self.keys(b))
 
 
+def person_keys(identity: Mapping[str, ActorEntity]) -> Callable[[str], frozenset[str]]:
+    """(fork) 名字 -> 同一人比较键 (写法、括号别名与演员库实体 ``#id``), 与主名单合并同一口径: 两个名字有共同的键即同一人.
+
+    兜底来源之间的一致性 (``rescue.consensus_actors``) 也按它比, 一个站写艺名、另一个站写她的另一个艺名时不判成互相矛盾."""
+    return _Matcher(identity).keys
+
+
 class _Genders:
     """名字 → 已知性别: 跨所有来源与演员库建表, 任一处标男即按男; 没有男的标记时有女即女; 否则未知."""
 

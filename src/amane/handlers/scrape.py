@@ -76,6 +76,7 @@ from ..aggregate.stale import (
     stale_reason,
     stale_sites,
 )
+from ..aggregate.tag_fallback import fallback_tag_sources  # (fork) 标签收敛后一个不剩时按字段链换站
 from ..aggregate.unmask import (
     SWAP_FIELDS,
     Decisions,
@@ -1034,7 +1035,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 scope.translates
                 and result.metadata.tags
                 and await self._canonicalize_tags(
-                    result.metadata, translate_hot, translator, CacheKind.trans in payload.use_cache, result.raw
+                    result.metadata,
+                    translate_hot,
+                    translator,
+                    CacheKind.trans in payload.use_cache,
+                    result.raw,
+                    tag_chain=field_priority[MetadataField.TAGS],  # (fork)
                 )
             ):
                 translation_failed.append(str(MetadataField.TAGS))
@@ -2521,6 +2527,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             retained_sites=set(result.stale_fallback_sites),
             frozen_sites=set(result.frozen_sites),
             exempt_sites=() if nfo_attempted else (NFO_SOURCE,),
+            rejudged_sites=set(result.rejudged_keys),  # (fork)
             default_reason=REASON_AMBIGUOUS if ambiguous else "not_fetched",
             routed_sites=None if ambiguous else {str(site).split(":", 1)[0] for site in (*route, *rescue)},
             untouched_sites={row.site for row in outcomes if row.outcome is SiteOutcomeKind.CACHE_HIT},
@@ -3118,9 +3125,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translator: Translator | None,
         use_cache: bool,
         raw: Mapping[str, Mapping[str, Any]] | None = None,
+        tag_chain: Sequence[str] = (),
     ) -> bool:
         """标签收敛 (见 ``handlers/genre_canon.py``): 生成型丢弃与类别映射不依赖翻译, 剩余标签仅在有翻译器且
-        ``llm.translate_fields`` 含标签时按译名表翻译. 返回是否有标签翻译失败. 异常忽略, 保留原标签."""
+        ``llm.translate_fields`` 含标签时按译名表翻译. 返回是否有标签翻译失败. 异常忽略, 保留原标签.
+
+        (fork) 选中的站收敛后一个不剩时, 按 ``tag_chain`` (标签字段链) 换下一个站的标签再收敛, 来源记成换到的快照键
+        (``aggregate/tag_fallback.py``)."""
         target = hot.scraping.field_language.get(MetadataField.TAGS) or DEFAULT_TAG_TARGET
         # JavLibrary 作品页的类别代码 (只在 raw 快照里): 类别表没有的隐藏类别据此认出.
         genre_codes = parse_genre_codes(((raw or {}).get(SiteName.JAVLIBRARY.value) or {}).get("genre_codes"))
@@ -3139,9 +3150,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 record_unknown=writes,
                 persist_translations=writes,
             )
-            outcome = await service.canonicalize(
-                metadata.tags, metadata.number, genre_codes, makers=[metadata.studio, metadata.publisher]
-            )
+            makers = [metadata.studio, metadata.publisher]
+            outcome = await service.canonicalize(metadata.tags, metadata.number, genre_codes, makers=makers)
+            if not outcome.tags and raw:  # (fork) 选中的站只给了属性词: 按字段链换站
+                tags_key = str(MetadataField.TAGS)
+                for key, tags in fallback_tag_sources(raw, tag_chain, metadata.field_sources.get(tags_key)):
+                    alt = await service.canonicalize(tags, metadata.number, genre_codes, makers=makers)
+                    if alt.tags:
+                        outcome = alt
+                        metadata.field_sources[tags_key] = key
+                        break
         except Exception as e:
             current().warning("tag canonicalization failed, keeping original", error=str(e))
             return True

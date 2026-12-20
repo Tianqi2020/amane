@@ -1,0 +1,49 @@
+"""(fork) 演员合并在影片上的记忆: 合并过的写法再次出现在同一部片的名单里时, 仍归给合并成的那位演员.
+
+演员合并 (``FacetDedupReview``, 人工 ``MERGED`` 或按证据 ``AUTO_MERGED``) 只把被并掉的名字记成标准演员的别名, 不写分类规则.
+名字解析 (``actor_lookup.resolve_actor_by_name``) 遇到多位演员共用的别名 (``ERIKA`` ``MAYA`` ``みゆき`` 这类常见名) 不猜,
+重刮后名单里又是来源的原写法, 于是新建一条同名演员, 合并等于白做. 合并记录里有每部被改写的影片
+(``MergeRecord.changes``), 所以按片记住结论: 这部片当时被并掉的写法, 以后仍归给标准名的演员; 别的影片里同样的写法不受影响
+(那里可能是另一个人). 撤销 (``UNDONE``) 的合并不算; 标准名的演员已不存在时不起作用, 照常解析.
+"""
+
+from sqlalchemy import exists
+from sqlmodel import col, func, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..models import FacetDedupReview, FacetDedupStatus, FacetKind
+from ..repo_types import MergeRecord
+
+_MERGED = (FacetDedupStatus.MERGED, FacetDedupStatus.AUTO_MERGED)
+
+
+def merged_names_of(record: MergeRecord, metadata_id: int) -> dict[str, str]:
+    """一条合并记录在这部片上并掉的写法 -> 标准名: 这部片改写前名单里有、属于被并掉的名字 (``sources``) 的那些."""
+    sources = set(record.sources)
+    out: dict[str, str] = {}
+    for change in record.changes:
+        if change.metadata_id == metadata_id:
+            out.update({name: record.canonical for name in change.before if name in sources})
+    return out
+
+
+async def merged_actor_names(session: AsyncSession, metadata_id: int | None) -> dict[str, str]:
+    """这部片里被演员合并并掉的写法 -> 合并成的标准名 (只读; 没有合并改写过这部片时为空). 后做的合并覆盖先做的."""
+    if metadata_id is None:
+        return {}
+    changes = func.json_each(col(FacetDedupReview.affected), "$.changes").table_valued("value")
+    stmt = (
+        select(col(FacetDedupReview.affected))
+        .where(
+            col(FacetDedupReview.kind) == FacetKind.ACTOR,
+            col(FacetDedupReview.status).in_(_MERGED),
+            exists()
+            .where(func.json_extract(changes.c.value, "$.metadata_id") == metadata_id)
+            .correlate(FacetDedupReview),
+        )
+        .order_by(col(FacetDedupReview.decided_at), col(FacetDedupReview.id))
+    )
+    out: dict[str, str] = {}
+    for affected in (await session.exec(stmt)).all():
+        out.update(merged_names_of(MergeRecord.model_validate(affected), metadata_id))
+    return out

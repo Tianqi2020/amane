@@ -3,8 +3,10 @@
 系列名只认官方来源 (``actor_merge.OFFICIAL_ACTOR_SITES``: DMM 及其镜像、片商官网) 给的; 官方没给系列的, 别的来源给的可以补 (前提是它不是明显不是系列名的值; 这些来源各执一词时照旧按字段链顺序取第一个). 明显不是系列名的值一律不取, 按规则判, 不写死番号:
 
 - 单个字符 (「B」): 站点把页面上的别的角标当成了系列 (官方来源也检查);
+- 省略号截断的残片 (「in…」): 站点只登记了系列名的一小截, 不是完整的系列名 (官方来源也检查); 更长的截断写法在别的来源给了以它开头的完整写法时也不取;
 - 与影片的类型标签相同 (「AV Debut」对「デビュー作品」: 按分类归一词表比, 见 ``SeriesCensus.canon``): 那是类别, 不是系列;
-- 整句片名: 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名).
+- 整句片名: 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名);
+  片名在系列名后面紧接独立的卷号 (``○○ 14``、``○○ VOL.3``、``○○ 第5弾``) 时是「系列名 + 卷号」的标准写法, 不算整句片名.
   比对用的片名与标签只取网上来源的, 旧 NFO 的不算 (调用方负责排除).
 - 后两项只对非官方来源做: 官方系列名常常就是第一部片名去掉演员名 / 卷号 (DMM 用首部片名命名系列), 官方站自己的类别也可能与系列同名.
   非官方来源还有两条库内佐证 (``SeriesCensus``, 只读): 同一系列值出现在库里别的番号上、且那部片的片名不是整句片名 → 它是真系列, 不做整句片名否决
@@ -15,6 +17,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -27,8 +30,15 @@ __all__ = ["SeriesCensus", "SeriesGate", "build_series_gate", "not_a_series_reas
 _MIN_CONTAINED = 8
 """系列名包含在片名里时, 至少要有这么多个字、且占片名 ``_MIN_SHARE`` 以上才当作「整句片名」(短系列名常是片名的一部分: 「○○シリーズ」)."""
 _MIN_SHARE = 0.8
+_ELLIPSES = ("…", "...", "‥", "・・・", "．．．")
+_MAX_TRUNCATED_KEY = 3
+"""以省略号结尾、去掉省略号后比对键不超过这么多个字的系列名是截断的残片 (「in…」); 更长的 (「あの日…」) 可能是真名, 不挡."""
 _MIN_TITLE_KEY_FOR_CONTAINS = 3
 """片名比对键不到这么多个字时, 不做「系列名包含整个片名」的否决 (1~2 字的片名几乎什么系列名里都包含得了)."""
+_VOLUME_AFTER = re.compile(
+    r"^\W*(?:vol|no|part|第)?\W*(?:\d+|[Ⅰ-Ⅻⅰ-ⅻ]+)(?:st|nd|rd|th|弾|巻|章|話|集|作|部)?(?!\w)", re.IGNORECASE
+)
+"""片名里系列名后面紧接的独立卷号; 数字后面直接跟字 (``4時間``、``14人``) 的是片长 / 人数, 不算卷号."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +71,12 @@ def title_reason(key: str, titles: Iterable[str]) -> str | None:
             continue
         if key == title_key or (len(title_key) >= _MIN_TITLE_KEY_FOR_CONTAINS and title_key in key):
             return "是整句片名"
-        if len(key) >= _MIN_CONTAINED and key in title_key and len(key) / len(title_key) >= _MIN_SHARE:
+        if (
+            len(key) >= _MIN_CONTAINED
+            and key in title_key
+            and len(key) / len(title_key) >= _MIN_SHARE
+            and not _volume_follows(key, title)
+        ):
             return "是整句片名"
     return None
 
@@ -85,11 +100,13 @@ def not_a_series_reason(
     census: SeriesCensus | None = None,
     number: str = "",
 ) -> str | None:
-    """明显不是系列名的理由 (是系列名则为 ``None``). ``official``: 官方来源只查单个字符."""
+    """明显不是系列名的理由 (是系列名则为 ``None``). ``official``: 官方来源只查单个字符与截断残片."""
     text = value.strip()
     key = match_key(text)
     if len(key) <= 1:
         return "单个字符"
+    if text.endswith(_ELLIPSES) and len(key) <= _MAX_TRUNCATED_KEY:
+        return "省略号截断的残片, 不是完整的系列名"
     if official:
         return None
     title_list, tag_list = list(titles), list(tags)
@@ -107,6 +124,23 @@ def not_a_series_reason(
     if not others and census.other_title_numbers(text, number):
         return "与库内另一部片的整句片名相同"
     return None
+
+
+def _volume_follows(key: str, title: str) -> bool:
+    """片名里比对键 ``key`` 那一段 (系列名) 后面紧接独立的卷号."""
+    for end in range(1, len(title) + 1):
+        if key in match_key(title[:end]):
+            return _VOLUME_AFTER.match(title[end:]) is not None
+    return False
+
+
+def _truncated(value: str, others: Iterable[str]) -> bool:
+    """以省略号结尾, 且别的写法以它 (去掉省略号) 开头而更长: 站点截短了的系列名."""
+    text = value.strip()
+    if not text.endswith(_ELLIPSES):
+        return False
+    stem = match_key(text)
+    return bool(stem) and any((k := match_key(o)) != stem and k.startswith(stem) for o in others)
 
 
 @dataclass
@@ -148,6 +182,8 @@ def build_series_gate(
             census=census,
             number=number,
         )
+        if why is None and _truncated(value, (v for k, v in candidates if k != key)):
+            why = "被截断的写法, 别的来源有完整写法"
         if why is not None:
             gate.rejected[key] = why
         else:
@@ -184,6 +220,10 @@ def build_series_gate(
         }
     )
     return gate
+
+
+def _is_official(source_key: str) -> bool:
+    return source_key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
 
 
 def series_candidates(chain_keys: Sequence[str], values: Mapping[str, str | None]) -> list[tuple[str, str]]:

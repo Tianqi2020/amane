@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import ValidationError
 
-from amane.db.models import ActorSortField, FacetKind, SortOrder
+from amane.db.models import Actor, ActorSortField, FacetKind, SortOrder
 from amane.db.repo_types import ActorBrowseParams
 from amane.enums import ActorGender
 
@@ -151,12 +151,16 @@ async def test_browse_actors_has_person_and_sort(repo: Repository) -> None:
 
 
 async def _seed_filmless(repo: Repository) -> dict[str, int]:
-    """FilmA 有作品 (女)、FilmlessF 零作品 (女)、FilmlessM 零作品 (男): 重刮后从名单里去掉的演员仍留在库里."""
-    await repo.upsert_metadata(number="ACT-NF-1", actors=["FilmA", "FilmlessF", "FilmlessM"])
+    """FilmA 有作品 (女)、FilmlessF 零作品 (女)、FilmlessM 零作品 (男).
+
+    (fork) 名单改掉的空条目写入时就清掉 (``orphans.DROPPED_FACET_KINDS``), 零作品演员直接建行 (有资料、手动改过的才会留下来)."""
     await repo.upsert_metadata(number="ACT-NF-1", actors=["FilmA"])
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="FilmlessF"), Actor(name="FilmlessM")])
+        await session.commit()
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
     by_name = {a.name: a.id for a in actors if a.id is not None and a.name.startswith("Film")}
-    assert set(by_name) == {"FilmA", "FilmlessF", "FilmlessM"}  # 演员是一等实体, 不随名单变动被删
+    assert set(by_name) == {"FilmA", "FilmlessF", "FilmlessM"}
     for name, gender in (
         ("FilmA", ActorGender.FEMALE),
         ("FilmlessF", ActorGender.FEMALE),

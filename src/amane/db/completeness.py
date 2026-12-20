@@ -6,8 +6,9 @@
 - Python (``evaluate``): 列表卡片与详情逐条标注用.
 
 「缺」只看条目本身的取值 (空串 / NULL / 空列表 / 空映射).
-「来源没有」: 条目有至少一份各站原始快照 (``Metadata.raw``), 且所有快照里该项都没有取值.
-没有任何快照 (手工建的条目) 无从判断, 不算「来源没有」.
+「来源没有」: 条目有至少一份网上来源的原始快照 (``Metadata.raw``, 旧 NFO 的 ``local_nfo`` 不算来源), 且所有这些快照里该项都没有取值;
+演员只算非男演员的真名 (与条目「缺」同口径: 只有男演员 / 占位名的名单等于没有).
+没有任何网上快照 (手工建的条目、只读过旧 NFO 的条目) 无从判断, 不算「来源没有」.
 """
 
 from collections.abc import Collection, Mapping
@@ -20,7 +21,7 @@ from sqlmodel import col
 
 from ..aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ..aggregate.stale import current_sources
-from ..enums import CompletenessItem
+from ..enums import ActorGender, CompletenessItem
 from ..parsing.placeholder import PLACEHOLDER_WORDS, is_placeholder
 from .models import Metadata
 
@@ -118,16 +119,28 @@ def _real_actors_py(value: object) -> bool:
     return isinstance(value, list) and any(_real_actor_name(v) for v in value)
 
 
+def _real_name_sql(name: Any) -> ColumnElement[bool]:
+    text = func.trim(name, _BLANKS)
+    return and_(text != "", func.lower(text).not_in(_WORDS_LOWER), text.op("GLOB")(f"*[^{_NOISE_CLASS}]*"))
+
+
 def _real_actors_sql(expr: Any) -> ColumnElement[bool]:
     entries = func.json_each(expr).table_valued("value", "type")
-    text = func.trim(entries.c.value, _BLANKS)
-    real = and_(
-        entries.c.type == "text",
-        text != "",
-        func.lower(text).not_in(_WORDS_LOWER),
-        text.op("GLOB")(f"*[^{_NOISE_CLASS}]*"),
-    )
+    real = and_(entries.c.type == "text", _real_name_sql(entries.c.value))
     return exists(select(1).select_from(entries).where(or_(entries.c.type != "text", real)))
+
+
+def _source_actor_sql(snapshot: Any) -> ColumnElement[bool]:
+    """快照的演员名单里有非男演员的真名 (``_source_actor_py`` 的 SQL 版): 字符串项看名字, 对象项看 ``name`` 与 ``gender``."""
+    entries = func.json_each(snapshot, "$.actors").table_valued("value", "type")
+    text_item = and_(entries.c.type == "text", _real_name_sql(entries.c.value))
+    object_item = and_(
+        entries.c.type == "object",
+        func.coalesce(func.json_extract(entries.c.value, "$.gender"), "") != str(ActorGender.MALE),
+        func.json_type(entries.c.value, "$.name") == "text",
+        _real_name_sql(func.json_extract(entries.c.value, "$.name")),
+    )
+    return exists(select(1).select_from(entries).where(or_(text_item, object_item)))
 
 
 def missing_predicate(item: CompletenessItem) -> ColumnElement[bool]:
@@ -169,12 +182,16 @@ def _raw_value_present(snapshot: ColumnElement[Any], kind: _Kind, key: str) -> C
 
 
 def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
-    """有快照, 且每份快照里这一项都没有取值 (不含「条目本身是否缺」)."""
+    """有网上快照, 且每份网上快照里这一项都没有取值 (不含「条目本身是否缺」)."""
     spec = _SPECS[item]
-    snapshots = func.json_each(col(Metadata.raw)).table_valued("value")
-    any_key = or_(*(_raw_value_present(snapshots.c.value, spec.kind, key) for key in spec.raw_keys))
-    # 带 _stale 的旧快照 (本次没取到、沿用的) 不算「来源」: 见 aggregate/stale.py::current_sources.
+    snapshots = func.json_each(col(Metadata.raw)).table_valued("key", "value")
+    if item is CompletenessItem.ACTORS:
+        any_key = _source_actor_sql(snapshots.c.value)
+    else:
+        any_key = or_(*(_raw_value_present(snapshots.c.value, spec.kind, key) for key in spec.raw_keys))
+    # 带 _stale 的旧快照 (本次没取到、沿用的) 不算「来源」: 见 aggregate/stale.py::current_sources. 旧 NFO 不是网上来源.
     live = and_(
+        *(and_(snapshots.c.key != site, not_(snapshots.c.key.like(f"{site}:%"))) for site in NON_INDEPENDENT_SITES),
         func.json_extract(snapshots.c.value, "$._stale").is_(None),
         or_(
             func.json_extract(snapshots.c.value, "$._identity").is_(None),
@@ -252,11 +269,31 @@ def _entry_missing(meta: Metadata, item: CompletenessItem) -> bool:
             return not _value_present(spec.kind, value)
 
 
+def _source_actor_py(value: object) -> bool:
+    """快照的演员名单里有非男演员的真名: 字符串项看名字, 对象项看 ``name`` (须是字符串) 与 ``gender``."""
+    if not isinstance(value, list):
+        return False
+    for entry in value:
+        if isinstance(entry, Mapping):
+            if entry.get("gender") == ActorGender.MALE:
+                continue
+            entry = entry.get("name")
+        if isinstance(entry, str) and not is_placeholder(entry):
+            return True
+    return False
+
+
 def _source_none(raw: Mapping[str, Any], item: CompletenessItem) -> bool:
     spec = _SPECS[item]
-    snapshots = [snapshot for snapshot in current_sources(raw).values() if isinstance(snapshot, Mapping)]
+    snapshots = [
+        snapshot
+        for key, snapshot in current_sources(raw).items()
+        if isinstance(snapshot, Mapping) and key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+    ]
     if not snapshots:
         return False
+    if item is CompletenessItem.ACTORS:
+        return not any(_source_actor_py(snapshot.get("actors")) for snapshot in snapshots)
     return not any(_value_present(spec.kind, snapshot.get(key)) for snapshot in snapshots for key in spec.raw_keys)
 
 

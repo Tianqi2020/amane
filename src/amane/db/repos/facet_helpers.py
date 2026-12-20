@@ -90,10 +90,12 @@ from ..repo_types import (
     _facet_primary_order,
     _utcnow,
 )
+from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
+from .manual_rules import KEY_MATCH_KINDS, add_manual_key_rules  # (fork)
 from .media import sync_definition
 from .series_catalog_links import carry_links_on_merge  # (fork)
 
@@ -987,7 +989,7 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
         for rule, _target_action in hits:
             if ids := _brand_ids_of(rule):
                 _attach_brand_ids(out, rule.kind, rule.source_name, ids)
-    return out
+    return await add_manual_key_rules(session, out, names)  # (fork) 手动规则按比对键也认 (db/repos/manual_rules.py)
 
 
 async def _existing_entity_name(
@@ -1201,6 +1203,10 @@ async def apply_facet_rules_in_memory(
         if str(sources.get(str(kind), "")).split(":", 1)[0] not in PRIMARY_NAME_SITES  # 取值站是 dmm / r18dev 的照常套
     }
     rules_by_kind, dropped = drop_foreign_brand_rules(rules_by_kind, r18_ids)
+    current_names = facet_field_values(meta)
+    rules_by_kind = await add_manual_key_rules(  # (fork) 手动规则按比对键也认 (db/repos/manual_rules.py)
+        session, rules_by_kind, {kind: current_names.names(kind) for kind in KEY_MATCH_KINDS}
+    )
     for dropped_kind, source, target in dropped:
         if getattr(meta, str(dropped_kind), None) == source:
             logger.info(
@@ -1887,12 +1893,16 @@ async def clean_actor_names(
         legacy_only_names(meta.raw, [split_actor_aliases(raw)[0] for raw in raw_names]) if legacy_unlink else set()
     )
     resolved: list[tuple[str, str, list[str], Actor | None]] = []
+    merged = await merged_actor_names(session, meta.id)  # (fork)
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
-        actor = await resolve_actor_by_name(
-            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run
+        # (fork) 这部片里被演员合并并掉的写法先归给合并成的演员 (``actor_merge_memory``); 括号里的别的写法帮共用的别名定人.
+        actor = (
+            await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
+        ) or await resolve_actor_by_name(
+            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=aliases
         )
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}

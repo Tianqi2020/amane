@@ -69,6 +69,9 @@ def _same_person(a: str, b: str, entity_ids: Mapping[str, int] | None = None) ->
     return entity_ids is not None and a in entity_ids and b in entity_ids and entity_ids[a] == entity_ids[b]
 
 
+_DENIED = frozenset({"suspect", "foreign"})
+"""(fork) 站点结果判成「不是这个人」的处置: 有这样的结果时, 放行未核对 (``unchecked``) 的站的作品列表不当证据."""
+
 PROVIDER_ID_MIN_SITES = 2
 """``provider_ids`` 当强证据至少要有几个独立站的 id 相同."""
 _NAME_KEYED_PROVIDERS = frozenset({"gfriends"})
@@ -377,7 +380,9 @@ class CostarsRepoMixin(RepositoryMixinBase):
     ) -> dict[str, tuple[str, frozenset[str]]]:
         """候选共演在演员库里的身份核对结果 (Q108 的 ``actor_identity_records`` 与演员页作品列表), 每个名字一项 (结果, 判 accepted 且作品列表里有本片的站):
 
-        - ``confirmed``: 命中的演员有 ``accepted`` 的站点结果, 且那个站的作品列表里有这个番号;
+        - ``confirmed``: 命中的演员有 ``accepted`` 的站点结果, 且那个站的作品列表里有这个番号; (fork) ``unchecked`` (性别未知放行、库里还没有
+          她的片可对作品) 的站点结果, 作品列表里有这个番号也算: 演员页上列着本片本身就是这一部的作品证据 (用户 12-19 定「演员本人作品表里有这部片
+          算另一个独立来源」), 只是这个人有 ``suspect`` / ``foreign`` 的站点结果时不算;
         - ``suspect``: 命中的演员有判定记录, 却没有一条是 ``accepted`` (都是 suspect / foreign / held 等);
         - ``profiled`` (fork): 命中且只命中一个演员实体, 他不是占位 (有资料项 / 头像 / 通过核对的站点结果 / 在库里至少 ``PROFILED_MIN_FILMS`` 部影片里出演), 也没有 suspect;
           单一来源列了他又没有冲突时可以补进名单 (``rescue.judge_costar``, 用户 12-18 #9). 「在库里出演」只数别的影片 (``exclude_metadata_id`` 是
@@ -424,9 +429,12 @@ class CostarsRepoMixin(RepositoryMixinBase):
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]
             accepted = [r for r in recs if r.status == "accepted"]
+            # (fork) 放行未核对的站也看作品列表; 这个人有被判不是他的站点结果时不看
+            denied = any(r.status in _DENIED for r in recs)
+            usable = accepted if denied else [r for r in recs if r.status in ("accepted", "unchecked")]
             sites = frozenset(
                 r.site
-                for r in accepted
+                for r in usable
                 if folded
                 in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
             )

@@ -161,7 +161,8 @@ async def _void_sougouwiki_pending(
 ) -> None:
     """改名或并掉之后, 涉及已不存在的名字 (``gone``) 的 sougouwiki 待审行作废; ``keep_id`` 那一行不动.
 
-    ``withdraw_log`` 给出时 (重审的合并) 不删行: 记 ``WITHDRAWN`` 并写重审日志, 可在日志页撤销.
+    (fork) 作废不删行: 记 ``WITHDRAWN`` 并写明原因, 留着能追查 (撤回不算用户判过不同, 之后查重仍可再提出).
+    ``withdraw_log`` 给出时 (重审的合并) 另写重审日志, 可在日志页撤销.
     """
     if not gone:
         return
@@ -173,7 +174,10 @@ async def _void_sougouwiki_pending(
     for row in (await session.exec(stmt)).all():
         if row.id != keep_id and not set(row.names).isdisjoint(gone):
             if withdraw_log is None:
-                await session.delete(row)
+                row.status = FacetDedupStatus.WITHDRAWN
+                row.reason = f"改名 / 合并后作废: 涉及的名字「{'、'.join(sorted(set(row.names) & set(gone)))}」已不存在 | {row.reason}"
+                row.decided_at = _utcnow()
+                session.add(row)
                 continue
             before = {"status": row.status.value, "reason": row.reason, "decided_at": None}
             row.status = FacetDedupStatus.WITHDRAWN

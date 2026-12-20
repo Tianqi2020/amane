@@ -414,6 +414,49 @@ def test_official_name_ignores_when_already_official_or_ambiguous() -> None:
     assert decide_official_name("丙", [], other_actor) is not None
 
 
+_BRACKET_TWO = [_view("A-1", [("新名甲（别名乙）", None)]), _view("A-2", [("新名甲（别名乙）", None)])]
+
+
+@pytest.mark.parametrize(
+    ("current", "aliases", "views", "want"),
+    [
+        # 官方署名「名（别名）」的括号外就是她: 已经写着她, 不改名, 更不改成带括号的整串
+        ("七海甲", [], [_view("M-1", [("七海甲（七瀬甲）", None)]), _view("M-2", [("七海甲（七瀬甲）", None)])], None),
+        # 括号里是她的现名 (DMM 把别的写法放在括号外): 这部片也已经写着她
+        ("モカ", [], [_view("S-353", [("ERIKA（モカ、MOKA）", None)], web=("ERIKA（モカ、MOKA）",))], None),
+        (
+            "大沢甲",
+            [],
+            [_view("J-1", [("晶甲（新井甲、大沢甲）", None)]), _view("J-2", [("晶甲（新井甲、大沢甲）", None)])],
+            None,
+        ),
+        # 括号里是她的别名: 同上
+        ("现名丁", ["别名乙"], _BRACKET_TWO, None),
+        # 她不在括号里: 按括号外的名字投票, 改成的名字不带括号
+        ("旧名丙", [], _BRACKET_TWO, ("新名甲", "official_cast_position")),
+        # 网上来源写的也是带括号的整串: 按括号外的名字算作证
+        (
+            "旧名丙",
+            [],
+            [_view("A-1", [("新名甲（别名乙）", None)], web=("新名甲（别名乙）",))],
+            ("新名甲", "official_cast_corroborated"),
+        ),
+        # 同片别的演员占了括号里的写法: 剩下的就不是她
+        (
+            "旧名丙",
+            [],
+            [_view("A-1", [("新名甲（别名乙）", None), ("戊", None)], others=("别名乙",), web=("戊",))],
+            ("戊", "official_cast_corroborated"),
+        ),
+    ],
+)
+def test_official_name_splits_bracketed_credits(
+    current: str, aliases: list[str], views: list[FilmOfficialView], want: tuple[str, str] | None
+) -> None:
+    got = decide_official_name(current, aliases, views)
+    assert (None if got is None else (got.name, got.basis)) == want
+
+
 def test_simplified_spelling_variant_is_fixed_with_one_film() -> None:
     """叶月甲 (JavLibrary 简体页转出来的) -> 葉月甲: 比对键相同的写法, 官方名单一部片即改."""
     got = decide_official_name("叶月甲", [], [_view("FKK-491", [("葉月甲", None)])])

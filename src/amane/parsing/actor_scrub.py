@@ -7,8 +7,9 @@
 - 装饰符号: 名字结尾的 ``♪ ★ ☆ ♡ ♥`` 去掉; 名字本身的标点保留 (``るるちゃ。`` 是真实艺名);
 - 同名区分年份: ``高瀬りな2020`` / ``松嶋葵（2014）`` / ``佐々木玲奈(2013)`` 是 javdb 等站为区分同名的人加的, 展示名去掉年份,
   原写法记进 ``ScrubResult.years``; 库里另有同名不同人时由聚合恢复带年份的写法 (``aggregate/engine.py``);
-- 人数描述: ``総勢3人`` ``3名`` ``他5名``, 以及描述词加人数 (``素人4名`` ``女優 3名`` ``素人女性4名`` ``ほか計5名``);
-- 名字加人数备注: ``星空もあほか計6名`` ``名字他3名`` ``名字他多数`` 拆出名字、丢掉人数;
+- 人数描述: ``総勢3人`` ``3名`` ``他5名`` ``ほか計5名``, 描述词加人数 (``素人4名`` ``女優 3名`` ``素人女性4名`` ``素人四名``),
+  以及以阿拉伯数字 + 人 / 名结尾的 (``人妻１２名`` ``女優10人``: 片商官网的占位署名);
+  前面是人名的「○○ほか計N名」「○○他多数」(wiki 的署名写法) 不在这里动, 由聚合读来源时的 ``crawlers/cast_names.py`` 清洗 (第一层保留原样);
 - 描述词: ``黒人`` ``白人`` ``外国人`` ``汁男優`` ``汁系`` ``男優`` ``女優`` ``男性`` ``女性``, 以及标为男性的 ``ザーメン○○``;
 - 匿名素人: 名字里有单个拉丁字母且以ちゃん / さん结尾 (``A・Mさん`` ``池袋Rちゃん``); ``さくらちゃん`` 没有拉丁字母, 保留;
 - 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` 拆成两个名字 (两边各至少 2 字、没有数字、不是占位词才拆); 外国名字里的 ``・`` 不拆.
@@ -59,7 +60,11 @@ _COUNT_PREFIXES = "|".join(
     )
 )
 _COUNT = re.compile(rf"^(?:{_COUNT_PREFIXES})?\s*{_NUM}\s*[人名]$")
-_COUNT_TAIL = re.compile(rf"^(?P<head>.+?)\s*(?:ほか|他)\s*(?:計?\s*{_NUM}\s*[人名]|多数)$")
+"""整个名字就是人数描述 (可带描述词前缀, 汉数字也算)."""
+_COUNT_TAIL = re.compile(
+    r"\s*(?P<others>(?:ほか|他)?\s*(?:計|合計|総勢)?)\s*(?P<n>[0-9０-９]+|[一二三四五六七八九十]+)\s*[人名]$"
+)
+"""结尾是人数: 前面不是人名的 (「素人ほか計4名」) 或以阿拉伯数字结尾的 (「人妻１２名」) 整个是人数描述; 前面是人名加「ほか / 他」的留给 ``cast_names``."""
 _LATIN_SINGLE = re.compile(r"(?<![A-Za-z])[A-ZＡ-Ｚ](?![A-Za-z])")
 _ANON_SUFFIX = ("ちゃん", "さん")
 _JOIN = re.compile(r"\s*[＆&]\s*")
@@ -104,9 +109,14 @@ def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> Sc
     if _COUNT.match(text):
         result.reason = "head_count"
         return result
-    tail = _COUNT_TAIL.match(text)
-    if tail is not None and _is_person_like(tail.group("head").strip()):
-        text = tail.group("head").strip()  # 「名字ほか計N名」: 人数是编辑备注, 名字留下
+    if (tail := _COUNT_TAIL.search(text)) is not None:
+        prefix = text[: tail.start()].strip()
+        others = bool(tail.group("others").strip())
+        if not (others and _is_person_like(prefix)) and (
+            others or tail.group("n")[0] in "0123456789０１２３４５６７８９"
+        ):
+            result.reason = "head_count"
+            return result
     if text in DESCRIPTOR_WORDS or (gender is ActorGender.MALE and text.startswith(_MALE_DESCRIPTOR_PREFIXES)):
         result.reason = "descriptor"
         return result
