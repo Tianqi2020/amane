@@ -788,6 +788,8 @@ class ExecutionState:
     witness_report: WitnessReport | None = None
     """第一段核对时用户文件证据的判定; 第二段新站按它处置 (胜出 => 对立的新站排除; 定不下 => 对立的新站 held)."""
     held: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    reissue: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """再贩页 (同片、不同发行, 见 ``Judgement.reissue``): 留在主群, 版次按再版处理 (发售日等商品级字段让位)."""
     """用户文件证据定不下时与它判为不同片的节点: 不排除 (快照与 raw 照留), 但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
     edition_facts: EditionFacts = _f(default_factory=EditionFacts)
@@ -1263,6 +1265,7 @@ async def _same_number_consensus_round(
     state.excluded.clear()
     state.disputed.clear()
     state.held.clear()
+    state.reissue.clear()
     state.demoted.clear()
     state.image_barred.clear()
     state.deferred = {}
@@ -1560,6 +1563,7 @@ def _judge_phase(
         state.demoted.update(exclusions_by_key(judgement.demoted, [(n.site, n.cache_key) for n in phase_nodes]))
         state.judged = state.witness_decided
         state.held.update(exclusions_by_key(judgement.held, [(n.site, n.cache_key) for n in phase_nodes]))
+        state.reissue.update(exclusions_by_key(judgement.reissue, [(n.site, n.cache_key) for n in phase_nodes]))
         state.image_barred.update(
             exclusions_by_key(judgement.image_barred, [(n.site, n.cache_key) for n in phase_nodes])
         )
@@ -2077,6 +2081,15 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             _strip_foreign_edition(state, field, fallback[0])
 
 
+def _apply_reissue_pages(edition: EditionDecision, reissue: Mapping[SourceKey, SiteExclusion]) -> None:
+    """身份核对认出的再贩页 (``Judgement.reissue``) 记成再版: 发售日等商品级字段让位 (除非文件本身就是再版), 链接 / 评分 / 演员照用."""
+    for key in reissue:
+        if key in edition.kinds and edition.kinds[key] is not EditionKind.REISSUE:
+            edition.kinds[key] = EditionKind.REISSUE
+        if key in edition.kinds and edition.target is not EditionKind.REISSUE:
+            edition.demoted.add(key)
+
+
 def _refresh_editions(state: ExecutionState) -> None:
     """(fork) 按已取到的、身份通过的快照重算版次: 各快照是哪个版次、文件是哪个版次、商品级字段该取哪个版次."""
     snapshots = {key: data for key, data in state.usable.items() if data is not None}
@@ -2084,6 +2097,7 @@ def _refresh_editions(state: ExecutionState) -> None:
         state.edition = None
         return
     state.edition = decide_edition(snapshots, state.edition_facts)
+    _apply_reissue_pages(state.edition, state.reissue)
     facts = state.edition_facts
     if not facts.seconds and not facts.name and len(set(state.edition.kinds.values())) > 1:
         # 同号有几个版次的快照、却没有文件事实可判: 按普通版取, 留一条笔记 (任务摘要 / 日志里能查到这次是「没拿到文件」才按普通版)
@@ -2708,6 +2722,35 @@ def _without_demoted(
     return kept or values
 
 
+def _foreign_remaster_keys(state: ExecutionState) -> set[SourceKey]:
+    """文件不是重制版时, AI 重制版 (``EditionKind.REMASTER``) 的快照: 只作同片参考, 不进外部编号 / 评分 / 来源链接 (有原版的快照时)."""
+    edition = state.edition
+    if edition is None or edition.target is EditionKind.REMASTER:
+        return set()
+    return {key for key, kind in edition.kinds.items() if kind is EditionKind.REMASTER}
+
+
+def _disputed_site_names(state: ExecutionState) -> set[str]:
+    """来源链接 / 外部编号 / 评分里要让位的存疑站 (名): 锚被质疑 (撤销了排除 / 推迟了扎堆站的排除) 时存疑是双向的, 谁对谁错不知道,
+    不让位; 否则存疑站可能是另一部片, 不当本片的引用."""
+    if state.anchor_doubted or state.deferred:
+        return set()
+    return set(state.disputed)
+
+
+def _without_keys(values: dict[str, Any], drop: Collection[str]) -> dict[str, Any]:
+    """去掉 ``drop`` 里的站给的值; 去掉后一个都不剩时才保留."""
+    kept = {k: v for k, v in values.items() if k not in drop}
+    return kept or values
+
+
+def _without_disputed(values: dict[str, Any], state: ExecutionState) -> dict[str, Any]:
+    """去掉身份存疑的站给的按站存放的值 (来源链接 / 外部编号); 去掉后一个都不剩时才保留."""
+    names = _disputed_site_names(state)
+    kept = {k: v for k, v in values.items() if k.split(":", 1)[0] not in names}
+    return kept or values
+
+
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
     _refresh_editions(state)
@@ -2730,6 +2773,11 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         if data is not None and data.score is not None:
             scores.append(SourcedScore(site=ck, score=normalize_score(data.score, data.score_max)))
     kept = [sc for sc in scores if sc.site not in set(state.demoted)]
+    kept = [
+        sc for sc in kept if sc.site.split(":", 1)[0] not in _disputed_site_names(state)
+    ] or kept  # 身份存疑的站的评分也不用
+    remaster = _foreign_remaster_keys(state)
+    kept = [sc for sc in kept if sc.site not in remaster] or kept
     state.result.scores = kept or scores  # 降级站的评分是另一件商品的: 别的站都没有评分时才用
 
     external_ids: dict[str, str] = {}
@@ -2741,8 +2789,14 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
             external_ids[ck] = data.external_id
         if data.source_url and ck not in state.result.source_urls:
             source_urls[ck] = data.source_url
-    state.result.external_ids.update(_without_demoted(external_ids, state, keys=set(state.demoted)))
-    state.result.source_urls.update(_without_demoted(source_urls, state, keys=set(state.demoted)))
+    state.result.external_ids.update(
+        _without_keys(
+            _without_disputed(_without_demoted(external_ids, state, keys=set(state.demoted)), state), remaster
+        )
+    )
+    state.result.source_urls.update(
+        _without_keys(_without_disputed(_without_demoted(source_urls, state, keys=set(state.demoted)), state), remaster)
+    )
 
 
 _TITLE_NOISE: ContextVar[Sequence[str]] = ContextVar("title_noise", default=DEFAULT_TITLE_NOISE_PATTERNS)
@@ -4269,7 +4323,9 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
     兜底结果与其中任何一个有冲突就会被丢弃 (``judge_rescue`` 取各参照冲突的并集).
     """
     # 按需站前两段只带着它的旧快照: 它不是这次取到的独立来源, 更不能拿旧快照去核对它自己的新结果.
-    main = set(state.main_sites) - state.on_demand_sites
+    # 再贩页 (同片、不同发行) 的日期是另一次发行的, 不当兜底结果的日期参照 (它仍在主群里供演员 / 简介等)
+    reissue = {key.split(":", 1)[0] for key in state.reissue}
+    main = set(state.main_sites) - state.on_demand_sites - reissue
     views = build_views((node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in main)
     doubtful = {
         site
