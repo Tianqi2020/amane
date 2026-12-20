@@ -5,8 +5,9 @@
 - 单个字符 (「B」): 站点把页面上的别的角标当成了系列;
 - 省略号截断的残片 (「in…」): 站点只登记了系列名的一小截, 不是完整的系列名; 更长的截断写法在别的来源给了以它开头的完整写法时也不取;
 - 与影片的类型标签相同 (「AV Debut」): 那是类别, 不是系列;
-- 整句片名: 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名);
+- 整句片名 (只查非官方来源): 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分;
   片名在系列名后面紧接独立的卷号 (``○○ 14``、``○○ VOL.3``、``○○ 第5弾``) 时是「系列名 + 卷号」的标准写法, 不算整句片名.
+  官方来源的系列名是站点登记的系列, 以片名命名的系列 (首卷片名就是系列名、片名是系列名加女优名) 很常见, 片商官网与 DMM 各自登记的也对得上, 不查这一条.
   比对用的片名与标签只取网上来源的, 旧 NFO 的不算 (调用方负责排除).
 
 官方都没给系列、别的来源说法不一时, 按独立站点组 (``site_group``) 多数取; 票数打平就不取 (留空), 由调用方写日志 (``SeriesGate.note``).
@@ -39,7 +40,7 @@ _VOLUME_AFTER = re.compile(
 
 
 def not_a_series_reason(value: str, *, titles: Iterable[str], tags: Iterable[str]) -> str | None:
-    """明显不是系列名的理由 (是系列名则为 ``None``)."""
+    """明显不是系列名的理由 (是系列名则为 ``None``). ``titles`` 为空即不查整句片名."""
     text = value.strip()
     key = match_key(text)
     if len(key) <= 1:
@@ -99,14 +100,14 @@ def build_series_gate(
     title_list, tag_list = list(titles), list(tags)
     shaped: list[tuple[str, str]] = []
     for key, value in candidates:
-        why = not_a_series_reason(value, titles=title_list, tags=tag_list)
+        why = not_a_series_reason(value, titles=() if _is_official(key) else title_list, tags=tag_list)
         if why is None and _truncated(value, (v for k, v in candidates if k != key)):
             why = "被截断的写法, 别的来源有完整写法"
         if why is not None:
             gate.rejected[key] = why
         else:
             shaped.append((key, value))
-    official = [(k, v) for k, v in shaped if k.split(":", 1)[0] in OFFICIAL_ACTOR_SITES]
+    official = [(k, v) for k, v in shaped if _is_official(k)]
     if official:
         gate.allowed = {k for k, _ in official}
         gate.rejected.update({k: "官方来源有系列名, 只认官方的" for k, _ in shaped if k not in gate.allowed})
@@ -138,6 +139,10 @@ def build_series_gate(
         }
     )
     return gate
+
+
+def _is_official(source_key: str) -> bool:
+    return source_key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
 
 
 def series_candidates(chain_keys: Sequence[str], values: Mapping[str, str | None]) -> list[tuple[str, str]]:

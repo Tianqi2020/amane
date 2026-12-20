@@ -4,7 +4,7 @@ import pytest
 
 from amane.aggregate.series_gate import build_series_gate, not_a_series_reason
 
-TITLES = ["彼女の姉と禁断の関係を結んだ夏休みの一週間"]
+TITLES = ["夏休みに古い灯台を訪ねた一週間の記録"]
 TAGS = ["AV Debut", "单体作品"]
 
 
@@ -146,3 +146,33 @@ def test_truncated_series_gives_way_to_the_complete_spelling() -> None:
     assert alone.allowed == {"javbus"} and alone.rejected == {}
     unrelated = build_series_gate([("javbus", "別の系列…"), ("javdb", _LONG)], titles=[], tags=[])
     assert "截断" not in unrelated.rejected.get("javbus", "")  # 不是别人的开头: 不算截断 (照多数 / 打平的规则处理)
+
+
+@pytest.mark.parametrize(
+    ("titles", "official_allowed"),
+    [
+        pytest.param([_LONG], True, id="首卷片名就是系列名"),
+        pytest.param([f"{_LONG} 花子"], True, id="片名是系列名加女优名"),
+        pytest.param([f"{_LONG} 架空花子", _LONG[:6]], True, id="别站登记的短片名"),
+        pytest.param([f"{_LONG} 架空花子", f"{_LONG[:9]}…"], True, id="别站截断的片名"),
+    ],
+)
+def test_official_series_named_after_the_title_is_kept(titles: list[str], official_allowed: bool) -> None:
+    """官方来源的系列名不查整句片名 (以片名命名的系列是站点登记的); 同样的值来自非官方来源仍按整句片名拒."""
+    official = build_series_gate([("dmm", _LONG), ("javbus", "別の系列")], titles=titles, tags=[])
+    assert ("dmm" in official.allowed) is official_allowed and "官方" in official.rejected["javbus"]
+    unofficial = build_series_gate([("javbus", _LONG)], titles=titles, tags=[])
+    assert unofficial.rejected == {"javbus": "是整句片名"}
+
+
+def test_official_series_still_goes_through_the_shape_checks() -> None:
+    """官方来源只免整句片名一条: 单个字符、截断残片、与类型标签相同照旧拒."""
+    gate = build_series_gate(
+        [("dmm", "B"), ("official", "in…"), ("mgstage", "AV Debut")], titles=["B"], tags=["AV Debut"]
+    )
+    assert gate.allowed == set()
+    assert gate.rejected == {
+        "dmm": "单个字符",
+        "official": "省略号截断的残片, 不是完整的系列名",
+        "mgstage": "与影片的类型标签相同, 是类别不是系列",
+    }
