@@ -7,13 +7,14 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.config import ForumConfig
 from amane.db.javlibrary_sync_models import JavlibraryWantedEntry
 from amane.db.repos import ResourceRow, TrackingRow
+from amane.enums import ForumQuality
 from amane.forum.errors import ForumStopped, ItemFailed, StopReason
 from amane.forum.executor import MAX_CONSECUTIVE_FAILURES, ForumExecutor
 from amane.forum.gateway import Downloaded
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from amane.db.repository import Repository
+
+LENIENT: dict[str, Any] = {"stop_min_quality": ForumQuality.UNKNOWN, "stop_require_subtitle": False}
+"""旧用例只关心「找到链接就停」: 停止条件放到最宽 (任何清晰度、不要字幕); 停止条件本身见 test_target.py 与下面的用例."""
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -112,7 +116,7 @@ def make(
     executor = ForumExecutor(
         repo,
         gateway,
-        cfg or ForumConfig(enabled=True),
+        cfg or ForumConfig(enabled=True, **LENIENT),
         data_dir=tmp_path,
         sleep=sleep,
         uniform=lambda low, high: low if pick_low else high,
@@ -192,14 +196,14 @@ async def test_board_quota_exhausted_skips_and_retries_after_beijing_midnight(re
 async def test_daily_limit_setting_caps_below_site_limit(repo: Repository, tmp_path: Path) -> None:
     gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))], "AAA-002": [("r2", Post("AAA-002"))]})
     await add_manual(repo, "AAA-001", "AAA-002")
-    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, daily_limit_per_board=1))
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=1))
     report = await executor.run()
     assert gateway.downloads == ["r1"] and report.skipped_quota == 1
     zero, _ = make(
         repo,
         FakeGateway({"AAA-003": [("r3", Post("AAA-003"))]}),
         tmp_path,
-        ForumConfig(enabled=True, daily_limit_per_board=0),
+        ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=0),
     )
     await add_manual(repo, "AAA-003")
     assert (await zero.run()).downloaded == 0
@@ -266,7 +270,7 @@ async def test_malicious_attachment_is_rejected_but_post_is_remembered(repo: Rep
 async def test_gaps_between_requests_use_configured_range(repo: Repository, tmp_path: Path) -> None:
     gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
     await add_manual(repo, "AAA-001")
-    cfg = ForumConfig(enabled=True, request_gap_min_s=7, request_gap_max_s=9)
+    cfg = ForumConfig(enabled=True, **LENIENT, request_gap_min_s=7, request_gap_max_s=9)
     executor, sleeps = make(repo, gateway, tmp_path, cfg)
     await executor.run()
     # 请求: 次数页 (不等) -> 搜索 -> 帖子页: 后两次各等一次, 取区间上限
@@ -352,14 +356,14 @@ async def test_unexpected_error_fails_only_that_number(
 ) -> None:
     gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))], "AAA-002": [("r2", Post("AAA-002"))]})
     await add_manual(repo, "AAA-001", "AAA-002")
-    original = repo.forum_number_has_links
+    original = repo.forum_link_facts
 
-    async def boom(number: str) -> bool:
-        if number == "AAA-001":
+    async def boom(numbers: Any) -> Any:
+        if "AAA-001" in numbers:
             raise RuntimeError("db exploded")
-        return await original(number)
+        return await original(numbers)
 
-    monkeypatch.setattr(repo, "forum_number_has_links", boom)
+    monkeypatch.setattr(repo, "forum_link_facts", boom)
     executor, _ = make(repo, gateway, tmp_path)
     report = await executor.run()
     assert report.stopped is None and report.failures == {"unexpected_error": 1}
@@ -379,7 +383,7 @@ async def test_login_stop_is_not_swallowed_by_the_per_number_guard(repo: Reposit
 async def test_zero_daily_limit_does_not_search_at_all(repo: Repository, tmp_path: Path) -> None:
     gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
     await add_manual(repo, "AAA-001")
-    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, daily_limit_per_board=0))
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=0))
     report = await executor.run()
     assert report.skipped and gateway.searches == [] and report.numbers_total == 0
     row = await repo.forum_tracking_get("AAA-001")
@@ -638,7 +642,7 @@ async def test_run_backfills_before_anything_else_and_marks_found(repo: Reposito
     )
     await add_manual(repo, "AAA-001")
     gateway = FakeGateway()
-    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, daily_limit_per_board=0))
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=0))
     report = await executor.run()
     assert report.links == 1 and gateway.searches == []  # 没联网
     tracking = await repo.forum_tracking_get("AAA-001")
@@ -827,7 +831,71 @@ async def test_backfill_keeps_last_searched_at(repo: Repository, tmp_path: Path)
     await repo.forum_tracking_save(
         [TrackingRow("AAA-001", ORIGIN_MANUAL, None, NOW, NOW, searched, NOW + timedelta(days=90))]
     )
-    executor, _ = make(repo, FakeGateway(), tmp_path, ForumConfig(enabled=True, daily_limit_per_board=0))
+    executor, _ = make(repo, FakeGateway(), tmp_path, ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=0))
     await executor.run()
     row = await repo.forum_tracking_get("AAA-001")
     assert row is not None and row.found and row.last_searched_at == searched
+
+
+# ---- 停止条件 (默认 1080P + 中文字幕, 可改) ----
+
+
+async def _first_result(repo: Repository, tmp_path: Path, cfg: ForumConfig, title: str) -> TrackingRow:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post(title))]})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path, cfg)
+    await executor.run()
+    row = await repo.forum_tracking_get("SSIS-961")
+    assert row is not None
+    return row
+
+
+async def test_stop_min_quality_decides_whether_a_found_post_stops_tracking(repo: Repository, tmp_path: Path) -> None:
+    strict = ForumConfig(enabled=True, stop_min_quality=ForumQuality.Q1080P, stop_require_subtitle=False)
+    lenient = ForumConfig(enabled=True, stop_min_quality=ForumQuality.Q720P, stop_require_subtitle=False)
+
+    below = await _first_result(repo, tmp_path, strict, "[SSIS-961] 720P")
+    assert not below.found and below.last_result == "below_target" and below.next_search_at is not None
+
+    enough = await _first_result(repo, tmp_path / "b", lenient, "[SSIS-961] 720P")
+    assert enough.found and enough.last_result == "found" and enough.next_search_at is None
+
+
+async def test_stop_require_subtitle_decides_whether_a_found_post_stops_tracking(
+    repo: Repository, tmp_path: Path
+) -> None:
+    need = ForumConfig(enabled=True, stop_min_quality=ForumQuality.Q1080P, stop_require_subtitle=True)
+    skip = ForumConfig(enabled=True, stop_min_quality=ForumQuality.Q1080P, stop_require_subtitle=False)
+
+    keep_going = await _first_result(repo, tmp_path, need, "[SSIS-961] 1080P")
+    assert not keep_going.found and keep_going.last_result == "below_target"
+
+    stop = await _first_result(repo, tmp_path / "b", skip, "[SSIS-961] 1080P")
+    assert stop.found
+
+
+async def test_found_posts_keep_their_links_even_when_below_target(repo: Repository, tmp_path: Path) -> None:
+    await _first_result(repo, tmp_path, ForumConfig(enabled=True), "[SSIS-961] 720P")
+
+    _, total = await repo.forum_links_page(number=None, sources=None, limit=10, offset=0)
+
+    assert total == 1  # 链接照存, 只是继续追更好的版本
+
+
+async def test_save_tracking_does_not_rewrite_origin_or_resurrect_a_deleted_row(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """任务期间用户取消了下载 (追踪项被删): 论坛任务收尾只更新排期字段, 不把行建回来."""
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("[SSIS-961] 1080P 中文字幕"))]})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, **LENIENT))
+    original = repo.forum_tracking_update
+
+    async def deleting(number: str, *args: Any, **kw: Any) -> Any:
+        await repo.forum_tracking_delete([number])
+        return await original(number, *args, **kw)
+
+    repo.forum_tracking_update = deleting  # type: ignore[method-assign]
+    await executor.run()
+
+    assert await repo.forum_tracking_get("SSIS-961") is None

@@ -2370,6 +2370,31 @@ class JavlibrarySyncResult(BaseModel):
     """删除刹车拦下的「删掉的片」部数 (本次没处理, 等用户确认); 没触发为 0."""
 
 
+# --- JAVLIBRARY WANT (fork) ---
+
+
+class JavlibraryWantPayload(BaseModel):
+    """把「加入下载」里到期的片在 JavLibrary 上标成「我想要」 / 撤掉 (没有参数: 要写的片从请求表里取)."""
+
+
+class JavlibraryWantResult(BaseModel):
+    type: Literal[TaskType.JAVLIBRARY_WANT] = TaskType.JAVLIBRARY_WANT
+    skipped: str | None = None
+    stopped: str | None = None
+    """中途停下的原因类别 (登录失效 / 被拦 / 预算用完 / 过盾不可用 ...); 做完为空. 站点级原因不计单部失败, 稍后自动再来."""
+    due: int = 0
+    """本次到期要处理的片数."""
+    added: int = 0
+    """新写入「我想要」的部数."""
+    preexisting: int = 0
+    """页面上本来就是「我想要」、没有写的部数."""
+    removed: int = 0
+    not_on_site: int = 0
+    """JavLibrary 上找不到的部数 (不挡论坛搜索, 7 天后再查)."""
+    failed: int = 0
+    failures: dict[str, int] = Field(default_factory=dict)
+
+
 # --- FORUM SEARCH (fork) ---
 
 

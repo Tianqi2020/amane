@@ -23,7 +23,7 @@ from ...forum.codes import content_disposition, number_key, subtitle_download_na
 from ...forum.extract import SUBTITLE_SUFFIXES
 from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
-from ...forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
+from ...forum.plan import ORIGIN_DOWNLOAD, ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
 from ...forum.qr_decode import DECODE_OK
 from ...forum.qr_links import decode_pending
 from ...forum.quality import parse_quality
@@ -227,6 +227,13 @@ async def add_forum_tracking(
     now = datetime.now(UTC)
     releases = await repo.forum_release_dates(numbers)
     schedule = initial_schedule(ORIGIN_MANUAL, None, now)
+    existing = await repo.forum_tracking_get_many(numbers)
+    for number in numbers:
+        if (current := existing.get(number)) is not None and current.origin == ORIGIN_DOWNLOAD:
+            # 下载列表接管的番号: 来源不能改成手动 (取消下载时要还原), 只让它立即到期
+            await repo.forum_tracking_update(
+                number, found=False, next_search_at=schedule.next_search_at, stop_after=schedule.stop_after
+            )
     await repo.forum_tracking_save(
         [
             TrackingRow(
@@ -238,6 +245,7 @@ async def add_forum_tracking(
                 stop_after=schedule.stop_after,
             )
             for number in numbers
+            if number not in existing or existing[number].origin != ORIGIN_DOWNLOAD
         ]
     )
     task_id: int | None = None
@@ -261,6 +269,8 @@ async def delete_forum_tracking(number: str, repo: RepoDep) -> dict[str, int]:
         raise HTTPException(
             status_code=409, detail="这个番号来自 JavLibrary 的「想要」清单, 请在 JavLibrary 上取消想要"
         )
+    if row is not None and row.origin == ORIGIN_DOWNLOAD:
+        raise HTTPException(status_code=409, detail="这个番号在下载列表里, 请在下载列表里取消下载")
     removed = await repo.forum_tracking_delete([number_key(number)])
     if not removed:
         raise HTTPException(status_code=404, detail="没有这个追踪项")

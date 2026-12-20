@@ -442,6 +442,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.login_password": ("tests/api/test_forum.py::test_login_requires_credentials_and_runs_with_visible_window",),
     "forum.cron": ("tests/forum/test_handler_auto.py::test_auto_follows_the_cron_setting_in_utc",),
     "forum.daily_limit_per_board": ("tests/forum/test_executor.py::test_daily_limit_setting_caps_below_site_limit",),
+    "forum.stop_min_quality": (
+        "tests/forum/test_executor.py::test_stop_min_quality_decides_whether_a_found_post_stops_tracking",
+    ),
+    "forum.stop_require_subtitle": (
+        "tests/forum/test_executor.py::test_stop_require_subtitle_decides_whether_a_found_post_stops_tracking",
+    ),
     "forum.request_gap_min_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
     "forum.request_gap_max_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
     "forum.search_min_interval_s": ("tests/forum/test_browser.py::test_min_interval_between_searches",),

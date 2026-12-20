@@ -14,6 +14,7 @@ from .file_marks_auto import *  # (fork)
 from .forum_search import *  # (fork)
 from .genre_canon import *
 from .javlibrary_sync import *  # (fork)
+from .javlibrary_want import *  # (fork)
 from .legacy_cleanup import *
 from .lineage_backfill import *
 from .models import *

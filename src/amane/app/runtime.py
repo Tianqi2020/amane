@@ -39,6 +39,7 @@ from ..handlers import (
     ForumSearchHandler,  # (fork)
     GenreCanonicalizeHandler,
     JavlibrarySyncHandler,  # (fork)
+    JavlibraryWantHandler,  # (fork)
     LegacyCleanupHandler,
     LegacyCleanupStore,
     LibraryTaskLocks,
@@ -1221,6 +1222,7 @@ def build_handlers(
         TaskType.JAVLIBRARY_SYNC: JavlibrarySyncHandler(  # (fork)
             repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
         ),
+        TaskType.JAVLIBRARY_WANT: JavlibraryWantHandler(repo, hot, factory, hot_source=hot_source),  # (fork)
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,
             hot,

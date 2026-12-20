@@ -33,6 +33,7 @@ from amane.handlers.models import (
     ForumSearchResult,
     GenreCanonicalizeResult,
     JavlibrarySyncResult,
+    JavlibraryWantResult,
     LegacyCleanupResult,
     LineageBackfillResult,
     NameLocalizeKindCounts,
@@ -215,6 +216,10 @@ RESULT_CASES = [
     pytest.param(
         JavlibrarySyncResult(added=2, removed=1, failures={"http_500": 1}, wanted_added=3),
         id="javlibrary_sync",
+    ),
+    pytest.param(
+        JavlibraryWantResult(due=3, added=2, preexisting=1, failures={"http_500": 1}),
+        id="javlibrary_want",
     ),
     pytest.param(
         ForumSearchResult(numbers_total=3, searched=2, downloaded=1, links=4, found_numbers=["SSIS-001"]),

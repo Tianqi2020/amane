@@ -11,6 +11,7 @@ import asyncio
 import threading
 from contextlib import AsyncExitStack
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ from pydantic import ValidationError
 from ..config import DiscardConfig, HotSettings
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
+from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
 from ..library.outputs import output_owner
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
@@ -353,6 +355,14 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 return await self._clear_only(payload, record, libraries)
             return await self._extract_and_place(payload, record, libraries)
 
+    async def _has_video(self, metadata_id: int) -> bool:
+        """这部片在库里有视频文件 (重新下载到手)."""
+        meta = await self._repo.get_metadata(metadata_id)
+        if meta is None:
+            return False
+        info = (await self._repo.download_library_info([meta.number])).get(number_key(meta.number))
+        return info is not None and info.has_video
+
     async def _clear_only(
         self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library]
     ) -> TaskResult[DiscardRestoreResult]:
@@ -360,8 +370,12 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         # 否则会清掉记录而留下没人指向的压缩包.
         archive_root = self._hot.discard.archive_root
         probe = files.RootProbe()
+        # (fork) 重新下载到手 (这部片在库里又有视频了): 压缩包还在也允许只清状态, 压缩包不碰, 指向另记在下载请求表里
+        redownloaded = await self._has_video(payload.metadata_id)
         for archive in record.archives:
             check = await asyncio.to_thread(files.check_archive, archive.archive_path, archive_root, probe)
+            if check.state is files.ArchiveState.PRESENT and redownloaded:
+                continue
             if check.state is files.ArchiveState.PRESENT:
                 raise files.DiscardError(
                     f"压缩包仍在原位置, 不能只清除弃置状态, 请直接撤销弃置放回: {archive.archive_path}"
@@ -377,6 +391,12 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             await _nfo_mark(Path(archive.video.path), libraries.get(archive.library_id), self._hot, discarded=False)
             for archive in present
         ]
+        if redownloaded and record.archives:
+            meta = await self._repo.get_metadata(payload.metadata_id)
+            if meta is not None:
+                await self._repo.download_keep_archives(
+                    meta.number, [a.model_dump(mode="json") for a in record.archives], datetime.now(UTC)
+                )
         await self._repo.clear_metadata_discard(payload.metadata_id)
         logger.info("discard state cleared without restoring files", metadata_id=payload.metadata_id)
         return TaskResult(

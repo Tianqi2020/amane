@@ -50,6 +50,7 @@ class Repository(
     repos.ActorRefreshRepoMixin,  # (fork)
     repos.ActorRetryRepoMixin,  # (fork)
     repos.JavlibrarySyncRepoMixin,  # (fork)
+    repos.DownloadsRepoMixin,  # (fork)
     repos.ForumRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
     repos.BirthdayPlaceholdersRepoMixin,  # (fork)

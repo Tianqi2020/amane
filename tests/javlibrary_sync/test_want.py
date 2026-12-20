@@ -1,0 +1,299 @@
+"""「加入下载」的 JavLibrary 想要写入: 假站点 + 真实片库. 间隔用可注入的睡眠与随机数, 不真等."""
+
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from amane.config import JavlibrarySyncConfig
+from amane.db.repos import DownloadRow
+from amane.db.repository import Repository
+from amane.javlibrary_sync.errors import ItemFailed, StopReason, SyncStopped
+from amane.javlibrary_sync.parse import DetailState, SearchHit
+from amane.javlibrary_sync.plan import StateKind
+from amane.javlibrary_sync.want import ITEM_BACKOFF, MAX_ATTEMPTS, STOP_BACKOFF, WantExecutor
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+
+
+def _code(number: str) -> str:
+    return f"jav{number.lower().replace('-', '')}"
+
+
+class FakeSite:
+    """站点上有的片 (番号 -> 是否已想要); ``write`` 改状态. ``wrong_page`` 让某个番号的详情页显示成别的番号."""
+
+    def __init__(self, films: dict[str, bool] | None = None) -> None:
+        self.films = dict(films or {})
+        self.wrong_page: set[str] = set()
+        self.calls: list[tuple[Any, ...]] = []
+        self.writes: list[tuple[str, bool]] = []
+        self.ignore_writes = False
+        self.stop_on_write: SyncStopped | None = None
+        self.fail_detail: ItemFailed | None = None
+        self.on_write: Any = None
+
+    def _detail(self, number: str) -> DetailState:
+        shown = "ZZZ-999" if number in self.wrong_page else number
+        return DetailState(_code(number), f"aj-{number}", shown, self.films[number], False, False)
+
+    async def fetch_detail(self, video_code: str) -> DetailState:
+        self.calls.append(("detail", video_code))
+        if self.fail_detail is not None:
+            raise self.fail_detail
+        number = next((n for n in self.films if _code(n) == video_code), None)
+        if number is None:
+            raise ItemFailed("parse_error")
+        return self._detail(number)
+
+    async def search(self, number: str) -> SearchHit:
+        self.calls.append(("search", number))
+        if number not in self.films:
+            return SearchHit()
+        return SearchHit(detail=self._detail(number))
+
+    async def write(self, kind: StateKind, ajax_id: str, *, add: bool, video_code: str | None = None) -> None:
+        assert kind is StateKind.WANTED
+        number = ajax_id.removeprefix("aj-")
+        self.calls.append(("write", number, add))
+        if self.stop_on_write is not None:
+            raise self.stop_on_write
+        if self.on_write is not None:
+            await self.on_write(number)
+        self.writes.append((number, add))
+        if not self.ignore_writes:
+            self.films[number] = add
+
+    @asynccontextmanager
+    async def film_segment(self) -> AsyncGenerator[None]:
+        self.calls.append(("segment-open",))
+        yield
+        self.calls.append(("segment-close",))
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.slept: list[float] = []
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+
+    def uniform(self, low: float, high: float) -> float:
+        return high
+
+
+async def _pending(repo: Repository, number: str, state: str = "pending_add", **kw: Any) -> None:
+    status = kw.pop("status", "active")
+    await repo.download_save(DownloadRow(number=number, status=status, jl_state=state, **kw), NOW)
+
+
+def _executor(repo: Repository, site: FakeSite, clock: Clock, **kw: Any) -> WantExecutor:
+    return WantExecutor(
+        repo,
+        site,  # type: ignore[arg-type]
+        JavlibrarySyncConfig(interval_min_s=15, interval_max_s=30),
+        sleep=clock.sleep,
+        uniform=clock.uniform,
+        now=lambda: NOW,
+        **kw,
+    )
+
+
+async def _state(repo: Repository, number: str) -> DownloadRow:
+    row = await repo.download_get(number)
+    assert row is not None
+    return row
+
+
+async def test_add_searches_then_writes_want_and_records_added(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": False})
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert site.writes == [("ABC-001", True)]
+    row = await _state(repo, "ABC-001")
+    assert (row.jl_state, row.jl_video_code, row.jl_attempts) == ("added", _code("ABC-001"), 0)
+    assert (report.added, report.failed) == (1, 0)
+    assert site.calls[0] == ("segment-open",) and site.calls[-1] == ("segment-close",)  # 一部片在同一个独占段里
+
+
+async def test_page_already_wanted_is_preexisting_and_nothing_is_written(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": True})
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert site.writes == []
+    assert (await _state(repo, "ABC-001")).jl_state == "preexisting" and report.preexisting == 1
+
+
+async def test_film_not_on_the_site_is_not_on_site_and_retried_in_a_week(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+
+    report = await _executor(repo, FakeSite({}), Clock()).run()
+
+    row = await _state(repo, "ABC-001")
+    assert row.jl_state == "not_on_site" and row.jl_next_at == NOW + timedelta(days=7) and report.not_on_site == 1
+
+
+async def test_page_number_mismatch_is_recorded_and_never_written(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": False})
+    site.wrong_page.add("ABC-001")
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert site.writes == []
+    row = await _state(repo, "ABC-001")
+    assert row.jl_state == "pending_add" and row.jl_error == "number_mismatch" and row.jl_attempts == 1
+    assert row.jl_next_at == NOW + ITEM_BACKOFF[0] and report.failures == {"number_mismatch": 1}
+
+
+async def test_known_video_code_from_the_ledger_skips_the_search(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": False})
+
+    await _executor(repo, site, Clock()).run()
+
+    assert not [c for c in site.calls if c[0] == "search"]
+
+
+async def test_item_failure_backs_off_1h_6h_24h_then_fails_after_five(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": False})
+    site.fail_detail = ItemFailed("http_500")
+    expected = [ITEM_BACKOFF[0], ITEM_BACKOFF[1], ITEM_BACKOFF[2], ITEM_BACKOFF[2]]
+    for attempt in range(1, MAX_ATTEMPTS):
+        await _executor(repo, site, Clock()).run()
+        row = await _state(repo, "ABC-001")
+        assert (
+            row.jl_state == "pending_add"
+            and row.jl_attempts == attempt
+            and row.jl_next_at == NOW + expected[attempt - 1]
+        )
+        await repo.download_update("ABC-001", NOW, jl_next_at=None)  # 让它再到期
+
+    await _executor(repo, site, Clock()).run()
+
+    row = await _state(repo, "ABC-001")
+    assert row.jl_state == "failed" and row.jl_error == "http_500" and row.jl_attempts == MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "stop", [StopReason.LOGIN_LOST, StopReason.SITE_BLOCKED, StopReason.BUDGET_EXHAUSTED, StopReason.SOLVER_UNAVAILABLE]
+)
+async def test_site_level_stop_does_not_count_against_the_film(repo: Repository, stop: StopReason) -> None:
+    await _pending(repo, "ABC-001", jl_video_code=_code("ABC-001"))
+    await _pending(repo, "ABC-002", jl_video_code=_code("ABC-002"))
+    site = FakeSite({"ABC-001": False, "ABC-002": False})
+    site.stop_on_write = SyncStopped(stop)
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert report.stopped is stop
+    first = await _state(repo, "ABC-001")
+    assert (first.jl_state, first.jl_attempts, first.jl_error) == ("pending_add", 0, stop.value)
+    assert first.jl_next_at == NOW + STOP_BACKOFF
+    assert (await _state(repo, "ABC-002")).jl_state == "pending_add"  # 整个任务停在当前位置, 后面的没动
+    assert site.calls.count(("write", "ABC-002", True)) == 0
+
+
+async def test_cancelled_while_writing_turns_into_a_removal(repo: Repository) -> None:
+    await _pending(repo, "ABC-001")
+    site = FakeSite({"ABC-001": False})
+
+    async def cancel_mid_write(number: str) -> None:
+        await repo.download_update(number, NOW, status="canceled")  # 写入过程中用户取消 (jl_state 仍是 writing)
+
+    site.on_write = cancel_mid_write
+
+    await _executor(repo, site, Clock()).run()
+
+    row = await _state(repo, "ABC-001")
+    assert site.writes == [("ABC-001", True)]
+    assert (row.status, row.jl_state) == ("canceled", "pending_remove")  # 刚写的想要要撤
+
+
+async def test_removal_writes_off_and_drops_the_local_wanted_row(repo: Repository) -> None:
+    await repo.javlibrary_wanted_replace([("ABC-001", _code("ABC-001"))])
+    await _pending(repo, "ABC-001", "pending_remove", status="canceled", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": True})
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert site.writes == [("ABC-001", False)] and report.removed == 1
+    assert (await _state(repo, "ABC-001")).jl_state == "removed"
+    _, total = await repo.javlibrary_wanted_list(limit=10)
+    assert total == 0
+
+
+async def test_removal_when_the_want_is_already_gone_writes_nothing(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", "pending_remove", status="canceled", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": False})
+
+    await _executor(repo, site, Clock()).run()
+
+    assert site.writes == [] and (await _state(repo, "ABC-001")).jl_state == "removed"
+
+
+async def test_readded_while_removing_goes_back_to_pending_add(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", "pending_remove", status="canceled", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": True})
+
+    async def readd(number: str) -> None:
+        await repo.download_update(number, NOW, status="active")  # 撤的过程中又被加回来
+
+    site.on_write = readd
+
+    await _executor(repo, site, Clock()).run()
+
+    assert (await _state(repo, "ABC-001")).jl_state == "pending_add"  # 想要没了, 重新写
+
+
+async def test_first_write_is_verified_on_the_detail_page_and_unchanged_stops(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": False})
+    site.ignore_writes = True  # 写接口「成功」, 页面按钮却没变
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert report.stopped is StopReason.WRITE_UNVERIFIED
+    row = await _state(repo, "ABC-001")
+    assert row.jl_state == "pending_add"  # 没落成 added
+
+
+async def test_leftover_writing_is_recovered_and_a_page_already_wanted_counts_as_preexisting_or_added(
+    repo: Repository,
+) -> None:
+    await _pending(repo, "ABC-001", "writing", jl_video_code=_code("ABC-001"))
+    site = FakeSite({"ABC-001": True})  # 上次写成功了但进程挂了
+
+    await _executor(repo, site, Clock()).run()
+
+    assert site.writes == []
+    assert (await _state(repo, "ABC-001")).jl_state in {"preexisting", "added"}
+
+
+async def test_films_are_paced_with_the_configured_interval_and_first_does_not_wait(repo: Repository) -> None:
+    for number in ("ABC-001", "ABC-002", "ABC-003"):
+        await _pending(repo, number, jl_video_code=_code(number))
+    site = FakeSite({"ABC-001": False, "ABC-002": False, "ABC-003": False})
+    clock = Clock()
+
+    await _executor(repo, site, clock).run()
+
+    assert clock.slept.count(30) == 2  # 三部之间两次间隔 (取上限 30)
+
+
+async def test_not_yet_due_items_are_left_alone(repo: Repository) -> None:
+    await _pending(repo, "ABC-001", jl_next_at=NOW + timedelta(hours=1))
+    site = FakeSite({"ABC-001": False})
+
+    report = await _executor(repo, site, Clock()).run()
+
+    assert report.due == 0 and site.calls == []

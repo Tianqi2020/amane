@@ -19,7 +19,7 @@ from amane.forum.plan import BEIJING, ORIGIN_MANUAL
 from amane.forum.state import LoginStatus
 from amane.handlers.forum_search import ForumSearchHandler
 from amane.handlers.models import ForumSearchPayload
-from tests.forum.test_executor import BOARD, FakeGateway, Post
+from tests.forum.test_executor import BOARD, LENIENT, FakeGateway, Post
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,7 +34,7 @@ class _Config:
 
 def _hot(*, enabled: bool = True) -> HotSettings:
     hot = HotSettings()
-    hot.forum = ForumConfig(enabled=enabled)
+    hot.forum = ForumConfig(enabled=enabled, **LENIENT)
     return hot
 
 
@@ -193,7 +193,7 @@ async def test_browser_busy_result_shows_skipped_and_stopped_reason(repo: Reposi
 async def test_zero_daily_limit_skips_without_any_request(repo: Repository, tmp_path: Path) -> None:
     gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
     hot = HotSettings()
-    hot.forum = ForumConfig(enabled=True, daily_limit_per_board=0)
+    hot.forum = ForumConfig(enabled=True, **LENIENT, daily_limit_per_board=0)
     hub = ForumHub(tmp_path)
     handler = ForumSearchHandler(repo, hot, hub, data_dir=tmp_path, gateway_factory=lambda _cfg: gateway)
     await _add(repo, "AAA-001")

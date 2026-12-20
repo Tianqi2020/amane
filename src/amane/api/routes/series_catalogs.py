@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 
 from ...crawlers.series_facets import WorkFormat, WorkSource
 from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
-from ...db.repos import LibraryCover, SeriesCatalogDetail, SeriesCatalogSummary
+from ...db.repos import LibraryCover, LibraryInfo, SeriesCatalogDetail, SeriesCatalogSummary
 from ...db.repos.series_catalog_query import (
     SeriesCatalogQuery,
     SeriesGapFilter,
@@ -24,10 +24,13 @@ from ...db.repos.series_catalog_query import (
 )
 from ...db.repos.series_catalog_query import matches as matches_summary
 from ...db.repos.series_catalogs import CatalogView, is_kind_unsure
+from ...downloads.briefs import build_briefs
+from ...forum.codes import number_key
 from ...handlers import SeriesRefreshPayload
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..models.downloads import DownloadBrief
 from ..models.series_catalogs import (
     SeriesAlertCountResponse,
     SeriesAlertItem,
@@ -186,6 +189,8 @@ def _detail_response(
     library: dict[str, LibraryCover],
     *,
     include_hidden: bool = True,
+    briefs: dict[str, DownloadBrief] | None = None,
+    flags: dict[str, LibraryInfo] | None = None,
 ) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
@@ -250,6 +255,8 @@ def _detail_response(
                 ],
                 format=row.format,
                 sources=[source for source in WorkSource if source in row.sources],
+                discarded=bool((info := (flags or {}).get(number_key(row.work.number))) and info.discarded),
+                download=(briefs or {}).get(number_key(row.work.number)),
             )
             for row in detail.works
             if include_hidden or not row.limited
@@ -317,7 +324,7 @@ async def list_series_catalogs(
 
 
 async def _catalog_response(
-    catalog_id: int, repo: RepoDep, images: ImagesDep, *, include_hidden: bool
+    catalog_id: int, repo: RepoDep, images: ImagesDep, config: ConfigDep, *, include_hidden: bool
 ) -> SeriesGapsResponse:
     detail = await repo.get_series_catalog_detail(catalog_id)
     if detail is None:
@@ -330,8 +337,11 @@ async def _catalog_response(
         if (owned := library.get(row.work.number.upper())) is None or owned.cover_url is None
     ]
     fields = await asyncio.to_thread(_image_fields_batch, images, cached_numbers)
+    # (fork) 加入下载: 每部作品的弃置标记与下载请求摘要 (卡片角标 / 按钮用)
+    briefs, flags = await build_briefs(repo, [row.work.number for row in detail.works], config.hot.forum)
     return SeriesGapsResponse(
-        catalog=_detail_response(detail, fields, library, include_hidden=include_hidden), unresolved_reason=None
+        catalog=_detail_response(detail, fields, library, include_hidden=include_hidden, briefs=briefs, flags=flags),
+        unresolved_reason=None,
     )
 
 
@@ -340,12 +350,13 @@ async def get_series_catalog(
     catalog_id: int,
     repo: RepoDep,
     images: ImagesDep,
+    config: ConfigDep,
     include_hidden: Annotated[bool, Query(description="同 by-series")] = True,
 ) -> SeriesGapsResponse:
     """按清单取详情 (fork): 没有本地系列关联的清单 (孤儿清单) 也能进详情页."""
     if await repo.get_series_catalog(catalog_id) is None:
         raise HTTPException(status_code=404, detail="清单不存在")
-    return await _catalog_response(catalog_id, repo, images, include_hidden=include_hidden)
+    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden)
 
 
 @router.get("/by-series/{series_id}")
@@ -353,6 +364,7 @@ async def get_series_catalog_by_series(
     series_id: int,
     repo: RepoDep,
     images: ImagesDep,
+    config: ConfigDep,
     include_hidden: Annotated[
         bool, Query(description="是否带上非正片 (分割版、合集、重发、各种版本); 不带时 works 只有正片, counts 不变")
     ] = True,
@@ -362,7 +374,7 @@ async def get_series_catalog_by_series(
     catalog_id = await repo.get_series_catalog_id(series_id)
     if catalog_id is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
-    return await _catalog_response(catalog_id, repo, images, include_hidden=include_hidden)
+    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden)
 
 
 @router.put("/works/{work_id}/kind")
@@ -438,12 +450,14 @@ async def set_series_subscription(
 async def list_series_alerts(
     repo: RepoDep,
     images: ImagesDep,
+    config: ConfigDep,
     limit: Annotated[int, Query(ge=1, le=1000)] = 200,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> SeriesAlertsResponse:
     """订阅的系列里新出现、本地还没有的作品."""
     alerts, total = await repo.list_series_alerts(limit=limit, offset=offset)
     fields = await asyncio.to_thread(_image_fields_batch, images, [a.work.number for a in alerts])
+    briefs, _flags = await build_briefs(repo, [a.work.number for a in alerts], config.hot.forum)
     return SeriesAlertsResponse(
         items=[
             SeriesAlertItem(
@@ -457,6 +471,7 @@ async def list_series_alerts(
                 cover_url=a.work.cover_url,
                 **fields[a.work.number],
                 first_seen_at=a.work.first_seen_at,
+                download=briefs.get(number_key(a.work.number)),
             )
             for a in alerts
         ],

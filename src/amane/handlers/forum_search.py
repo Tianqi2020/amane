@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..downloads.service import DownloadService
 from ..forum.browser import ForumBrowser
 from ..forum.errors import StopReason
 from ..forum.executor import ForumExecutor, ForumReport
@@ -138,6 +139,7 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
             data_dir=self._data_dir,
             is_enabled=self._still_enabled,
             progress=self.report_progress,
+            reconcile=DownloadService(self._repo, lambda: self._current().forum).reconcile,
         )
         self._report = executor.report
         try:

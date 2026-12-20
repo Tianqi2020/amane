@@ -20,6 +20,7 @@ from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
+from ..downloads.auto import DownloadsAuto  # (fork)
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
 from ..forum.hub import ForumHub  # (fork)
@@ -149,6 +150,7 @@ class AppSession:
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _downloads_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
@@ -172,6 +174,10 @@ class AppSession:
             self._forum_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._forum_task
+        if self._downloads_task is not None:  # (fork)
+            self._downloads_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._downloads_task
         if self._retranslate_task is not None:  # (fork)
             self._retranslate_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -525,6 +531,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     javlibrary_sync_task = asyncio.create_task(JavlibrarySyncAuto(repo, config).run_forever())  # (fork)
     forum_task = asyncio.create_task(ForumAuto(repo, config, forum_hub).run_forever())  # (fork)
+    downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
 
     watcher_service = None
@@ -626,6 +633,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _performer_flag_task=performer_flag_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
         _forum_task=forum_task,  # (fork)
+        _downloads_task=downloads_task,  # (fork)
         _retranslate_task=retranslate_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
     )
