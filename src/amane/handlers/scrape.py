@@ -1270,16 +1270,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         revalidate_remote=revalidate_images,
                     ),
                 }
-                had_archive_gap = (
-                    prior is not None
-                    and prior.id is not None
-                    and bool(await self._repo.unresolved_rescue_failures(ARCHIVE_SITE, metadata_ids=[prior.id]))
-                )  # (fork)
-                if (
-                    gap := archive_gap_entry(materialized.extrafanart_report, had_gap=had_archive_gap)
-                ) is not None:  # (fork) 存档剧照没做完 = 可补抓; 旧缺口这次已由站点补齐 = 解决
-                    result.rescue_report.append(gap)
-                    rescue_fields = {**rescue_fields, ARCHIVE_SITE: (INCOMPLETE,)}
                 cover_round = (
                     await run_cover_round(  # (fork) 封面兜底: 封面一张也没下到时请求只补封面的兜底来源并重新物化
                         missing=materialized.cover_missing,
@@ -1297,6 +1287,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     )
                 )
                 source_hashes = {**source_hashes, **cover_round.hashes}
+                had_archive_gap = (
+                    prior is not None
+                    and prior.id is not None
+                    and bool(await self._repo.unresolved_rescue_failures(ARCHIVE_SITE, metadata_ids=[prior.id]))
+                )  # (fork)
+                if (
+                    gap := archive_gap_entry(materialized.extrafanart_report, had_gap=had_archive_gap)
+                ) is not None:  # (fork) 存档剧照没做完 = 可补抓; 旧缺口这次已由站点补齐 = 解决
+                    result.rescue_report.append(gap)
+                    rescue_fields = {**rescue_fields, ARCHIVE_SITE: (INCOMPLETE,)}
                 if cover_round.images is not None:
                     materialized = cover_round.images
                     if materialized.extrafanart_urls is not None:
