@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from structlog.testing import capture_logs
 
+from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.cast_count import (
     Seat,
     SeatKind,
@@ -372,6 +373,30 @@ class TestEngine:
         assert _names(result) == [A, B]
         assert _costars(result) == {E: ("pending", "official_count_matched")}
         assert avbase.fetch_calls == []
+
+    @pytest.mark.asyncio
+    async def test_another_writing_of_an_official_name_is_not_held(self) -> None:
+        """副本核对 (MIRD-163 型): 片名 2 名、官方名单 A B (完整); javbus 把 B 的两种写法 B 与 B2 都列了 (同一份名单里的两个写法,
+        比对时不连成一人), 兜底站也写 B2. 演员库里 B2 是 B 的别名 (同一个实体): 写进去不多一个人, 不是「官方没列的人」,
+        照旧补入并记兜底来源, 不转 official_count_matched."""
+        title = "花の宴 2名"
+        b2 = "女優乙乙"
+
+        async def lookup(names):
+            return {n: ActorEntity(ids=frozenset({7})) for n in names if n in {B, b2}}
+
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B).model_copy(update={"title": title})),
+            DB: MockCrawler(None),
+            BUS: MockCrawler(_film(actors=_f(A, B, b2), title=title)),
+            AVB: MockCrawler(_film(actors=_f(A, b2), title=title)),
+        }
+        with capture_logs() as logs:
+            result = await _run(crawlers, [AVB], check_costar_identity=_profiled, load_actor_identity=lookup)
+        assert _costars(result).get(b2) == ("adopted", None)
+        assert AVB in result.rescue_accepted  # 兜底来源记进来源 (不因转待审而丢)
+        # 同一实体的两种写法算一人: 名单人数与片名相符, 不记「人数对不上」
+        assert not any(entry["event"] == "costar headcount mismatch kept" for entry in logs)
 
     @pytest.mark.asyncio
     async def test_user_approved_costar_is_kept_against_a_complete_official_list(self) -> None:

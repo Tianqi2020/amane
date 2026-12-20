@@ -4573,9 +4573,35 @@ def _identity_of(extra: ExtraCostar, verdicts: Mapping[str, tuple[str, frozenset
 
 
 def _adds_no_person(extra: ExtraCostar, state: ExecutionState) -> bool:
-    """补入后换成的展示名已经在名单里 (同一人的另一种写法): 不新增一个人, 也就谈不上「多出来」."""
+    """补入后换成的展示名已经在名单里 (同一人的另一种写法): 不新增一个人, 也就谈不上「多出来」.
+
+    (fork) 演员库里他的写法与名单里某人命中同一个实体 (各自只命中一个、不是同名多人) 也算: 落库按实体挂人, 写进去不会多一个人.
+    共演比对 (``costar_matcher``) 不把同一份名单里的两个写法连成一人 (javbus 有时把同一人的两种写法都列上), 所以要在这里另看实体."""
     shown = settle_display_names([extra.actor], state.actor_identity)[0].name
-    return any(match_key(item.name) == match_key(shown) for item in state.result.actors)
+    if any(match_key(item.name) == match_key(shown) for item in state.result.actors):
+        return True
+    mine = _sole_entities([extra.actor.name, *extra.written.values()], state.actor_identity)
+    return bool(mine) and any(_sole_entities([item.name], state.actor_identity) & mine for item in state.result.actors)
+
+
+def _head_count(actors: Sequence[FilmActor], identity: Mapping[str, ActorEntity]) -> int:
+    """(fork) 名单人数: 演员库里命中同一个实体的几种写法算一人 (落库按实体挂人)."""
+    seen: set[int] = set()
+    count = 0
+    for item in actors:
+        ids = _sole_entities([item.name], identity)
+        if ids & seen:
+            continue
+        seen |= ids
+        count += 1
+    return count
+
+
+def _sole_entities(names: Iterable[str], identity: Mapping[str, ActorEntity]) -> frozenset[int]:
+    """(fork) 这些写法在演员库里各自唯一命中的实体 id (没命中 / 同名多人的不算)."""
+    return frozenset(
+        i for name in names if (entity := identity.get(name)) is not None and not entity.ambiguous for i in entity.ids
+    )
 
 
 def _seat_kind(status: CostarStatus, reason: CostarReason | None) -> SeatKind:
@@ -4602,8 +4628,8 @@ def _log_headcount_mismatch(state: ExecutionState, stated: int | None, adopted: 
     """(fork) 片名写了人数、补完之后名单人数仍对不上 (多站名单本来就多 / 身份确认的人让人数超过或仍不够): 不留沉默分支, 方便事后按番号找出来复核."""
     if stated is None:
         return
-    final = sum(1 for item in state.result.actors if item.gender != ActorGender.MALE)
-    if count_matches(stated, non_male=final, total=len(state.result.actors)):
+    final = _head_count([item for item in state.result.actors if item.gender != ActorGender.MALE], state.actor_identity)
+    if count_matches(stated, non_male=final, total=_head_count(state.result.actors, state.actor_identity)):
         return
     current().info(
         "costar headcount mismatch kept", number=state.number, stated=stated, final=final, adopted=list(adopted)
