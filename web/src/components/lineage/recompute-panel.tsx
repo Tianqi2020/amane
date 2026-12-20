@@ -291,7 +291,8 @@ export function RecomputePanel() {
         rule_change_id: (params.rule_change_id as string | null | undefined) ?? null,
         stale_since: (params.stale_since as string | null | undefined) ?? null,
         allow_model_calls: Boolean(params.allow_model_calls),
-        max_per_second: typeof params.max_per_second === "number" ? params.max_per_second : DEFAULT_RATE,
+        max_per_second:
+          typeof params.max_per_second === "number" ? params.max_per_second : DEFAULT_RATE,
         run_id: run.run_id,
       },
     });
