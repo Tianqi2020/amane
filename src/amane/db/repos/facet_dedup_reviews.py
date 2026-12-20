@@ -151,6 +151,25 @@ _CASE_BY_CASE_SOURCES = (FacetDedupSource.SOUGOUWIKI, FacetDedupSource.SITE_ID, 
 """逐条追加的待审行来源 (演员刮削 / 存量核对、演员重复核对任务): 分类查重不整体重算它们, 只清掉过时的; 并掉 / 改名后涉及已不存在的名字的行作废."""
 
 
+def _withdraw_gone(row: FacetDedupReview, gone: Collection[str]) -> None:
+    """(fork) 待审行记撤回并写明哪些名字已不存在; 不删行, 留着能追查 (撤回不算用户判过不同, 之后查重仍可再提出)."""
+    row.status = FacetDedupStatus.WITHDRAWN
+    row.reason = f"改名 / 合并 / 撤销后作废: 涉及的名字「{'、'.join(sorted(gone))}」已不存在 | {row.reason}"
+    row.decided_at = _utcnow()
+
+
+async def _withdraw_stale_rows(session: AsyncSession, kind: FacetKind, rows: Sequence[FacetDedupReview]) -> int:
+    """(fork) ``rows`` 里名字已对不上现存实体的待审行记撤回, 返回条数."""
+    withdrawn = 0
+    for row in rows:
+        gone = set(row.names) - set(await _entities_by_name(session, kind, list(row.names)))
+        if gone:
+            _withdraw_gone(row, gone)
+            session.add(row)
+            withdrawn += 1
+    return withdrawn
+
+
 async def _void_sougouwiki_pending(
     session: AsyncSession,
     kind: FacetKind,
@@ -159,10 +178,10 @@ async def _void_sougouwiki_pending(
     keep_id: int | None = None,
     withdraw_log: dict[str, Any] | None = None,  # (fork) 重审: 不删行, 改记已撤回并写日志
 ) -> None:
-    """改名或并掉之后, 涉及已不存在的名字 (``gone``) 的 sougouwiki 待审行作废; ``keep_id`` 那一行不动.
+    """改名或并掉 ((fork) 或撤销) 之后, 涉及已不存在的名字 (``gone``) 的 sougouwiki 待审行作废; ``keep_id`` 那一行不动.
 
-    (fork) 作废不删行: 记 ``WITHDRAWN`` 并写明原因, 留着能追查 (撤回不算用户判过不同, 之后查重仍可再提出).
-    ``withdraw_log`` 给出时 (重审的合并) 另写重审日志, 可在日志页撤销.
+    (fork) 作废不删行, 记 ``WITHDRAWN`` 并写明原因 (``_withdraw_gone``). ``withdraw_log`` 给出时 (重审的合并) 另写重审日志, 可在日志页撤销.
+    别的来源的过时待审由查重清掉 (``replace_pending_facet_dedup`` / ``withdraw_stale_pending_facet_dedup``).
     """
     if not gone:
         return
@@ -174,9 +193,7 @@ async def _void_sougouwiki_pending(
     for row in (await session.exec(stmt)).all():
         if row.id != keep_id and not set(row.names).isdisjoint(gone):
             if withdraw_log is None:
-                row.status = FacetDedupStatus.WITHDRAWN
-                row.reason = f"改名 / 合并后作废: 涉及的名字「{'、'.join(sorted(set(row.names) & set(gone)))}」已不存在 | {row.reason}"
-                row.decided_at = _utcnow()
+                _withdraw_gone(row, set(row.names) & set(gone))
                 session.add(row)
                 continue
             before = {"status": row.status.value, "reason": row.reason, "decided_at": None}
@@ -1007,12 +1024,13 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
                 col(FacetDedupReview.source).in_(_CASE_BY_CASE_SOURCES),
             )
+            kept: list[FacetDedupReview] = []
             for row in (await session.exec(stmt)).all():
-                wanted = set(row.names)
-                if frozenset(wanted) in fresh or len(await _entities_by_name(session, kind, list(wanted))) < len(
-                    wanted
-                ):
+                if frozenset(row.names) in fresh:
                     await session.delete(row)
+                else:
+                    kept.append(row)
+            await _withdraw_stale_rows(session, kind, kept)  # (fork) 名字已对不上现存实体的记撤回, 不删
             await session.flush()
             rows = [
                 FacetDedupReview(
@@ -1042,6 +1060,17 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
             )
             return next((row for row in (await session.exec(stmt)).all() if frozenset(row.names) == wanted), None)
+
+    async def withdraw_stale_pending_facet_dedup(self, kind: FacetKind) -> int:
+        """(fork) 该分类名字已对不上现存实体的待审行 (各来源) 记撤回, 返回条数. 自动查重只追加待审、不整体替换, 由它清掉过时的."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+            )
+            withdrawn = await _withdraw_stale_rows(session, kind, list((await session.exec(stmt)).all()))
+            await session.commit()
+            return withdrawn
 
     async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
         """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
@@ -1348,6 +1377,9 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 if record.actor_archive is not None and isinstance(canonical_entity, Actor):
                     target_restore = await restore_target_fields(session, record.actor_archive, canonical_entity)
             restored = await restore_facet_values(session, kind, record.changes, adopt_aliases=kind == FacetKind.ACTOR)
+            # (fork) 撤销后标准名已不存在 (改名撤回): 涉及它的待审行作废, 免得和撤回后重新提出的同组待审重复
+            if record.canonical not in await _entities_by_name(session, kind, [record.canonical]):
+                await _void_sougouwiki_pending(session, kind, [record.canonical], keep_id=review.id)
             if kind == FacetKind.TAG:
                 await _restore_translation_rows(session, record)
             if kind != FacetKind.ACTOR:

@@ -21,12 +21,18 @@
    括号里是读音的不算) 丢弃, 开头的括号注记 (``（旧）佐藤遥希``) 去掉后重新清洗; 带假名或汉字、去掉末尾读音括号与「・」后超过 ``_MAX_KANJI_NAME`` 字的丢弃 (最长的真名写法约 16 字,
    如「祐天寺ドレミファ千歳可愛衣夏菜子」; 纯假名不按长度算, 那多半是读音或外国人名的片假名写法).
 
-保留: 单字艺名、``@LISA`` 这类带符号的名字、``神乃るな（かみのるな）`` 这类成对括号的写法 (由 ``split_actor_aliases`` 拆读音)、
+7. (fork, 2026-12-20 按开发库 120 条带括号的别名核过) 名字末尾括号里只是读音 (含汉字或拉丁字母的名字后接假名, 含汉字或假名的名字后接拉丁字母:
+   ``神乃るな（かみのるな）``)、职业说明 (``ASUKA (AV女優)``, 百科同名消歧) 或【】里的编辑标记 (``平沢すず【登録重複】``) 时去掉,
+   留下名字后重新清洗; 末尾悬着的「-」「、」等去掉; 括号里是「旧名」「デビュー時の名称」「仮」这类说明的去掉; 开头的【】标记 (``【重複】松下紗世``) 去掉. 读音不是别名: 别处单写读音的署名由读音所在页面另列, 与 sougouwiki 标题去读音同一口径.
+   假名名字后的假名 (``ゆり（ゆりあ）``)、拉丁字母后的拉丁字母不当读音, 那多半是另一个写法.
+
+保留: 单字艺名、``@LISA`` 这类带符号的名字、``あかね麗（二階堂麗）`` 这类括号里是另一个艺名的写法 (由 ``split_actor_aliases`` 拆)、
 ``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
 数字在第 5 条只认紧挨「vol / file / # / TV / 発禁」之类系列词的, 第 6 条再认「三个字以上的名字之后紧跟编号」.
 """
 
 import re
+import unicodedata
 
 from .actor_name import _EAST_ASIAN_NAME_CHAR
 from .placeholder import is_placeholder
@@ -58,6 +64,19 @@ _TEXT_AFTER_GROUP = re.compile(r"[（(](?P<inner>[^（）()]*)[）)](?P<after>[^
 _READING_ONLY = re.compile(r"[\u3040-\u30ffー\uff66-\uff9d\s/／・]*|[A-Za-z\s.'\-/／]*")
 _KANA_ONLY = re.compile(r"[\u3040-\u30ffー\uff66-\uff9d\s/／]*")
 _MAX_KANJI_NAME = 16
+# (fork) 第 7 条
+_DANGLING_PUNCT = re.compile(r"^(?P<head>.*[^\s\-‐－–—,，、])\s*[\-‐－–—,，、]+$")
+_EDITOR_TAIL = re.compile(r"^(?P<head>.+?)\s*【[^【】]*】$")
+_TAIL_GROUP = re.compile(r"^(?P<head>[^（）()]+?)\s*[（(]\s*(?P<inner>[^（）()]+?)\s*[）)]$")
+_DESCRIPTOR = re.compile(r"(?:AV|セクシー|グラビア|元)?(?:女優|タレント|アイドル|モデル|歌手|声優|ストリッパー)")
+_HAN = re.compile(r"[\u3005\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_LATIN_ONLY = re.compile(r"[A-Za-z][A-Za-z\s.'\-/／]*")
+_LATIN_NAME = re.compile(r"@?[A-Za-z][A-Za-z0-9\s.'\-@]*")
+_NOTE_GROUP = re.compile(
+    r"^(?P<head>[^（）()\[\]［］]+?)\s*[（(\[［]"
+    r"(?:\s*仮名?\s*|[^（）()\[\]［］]*(?:名称|名義|旧名|別名|本名|芸名|表記))[）)\]］]$"
+)
+_LEADING_EDITOR = re.compile(r"^【[^【】]*】\s*(?P<rest>.+)$")
 
 
 def _balance(text: str) -> str:
@@ -96,6 +115,9 @@ RULE_PLACEHOLDER = "4 占位值"
 RULE_TITLE = "5 作品标题"
 RULE_ANNOTATION = "6 注记"
 RULE_TITLE_MARKS = "6 作品名 / 伏字 / 留言"
+RULE_BRACKET_NOTE = "7 读音 / 说明 / 编辑标记"
+#: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
+REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE})
 #: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
 
 
@@ -128,6 +150,9 @@ def _clean(value: str, rules: list[str]) -> str | None:
     if has_section_label(text):
         rules.append(RULE_SECTION)
         return None
+    if (head := _bracket_note_head(text)) is not None:  # (fork) 第 7 条
+        rules.append(RULE_BRACKET_NOTE)
+        return _clean(head, rules)
     if (balanced := _balance(text)) != text:
         rules.append(RULE_BRACKETS)
         text = balanced
@@ -141,6 +166,27 @@ def _clean(value: str, rules: list[str]) -> str | None:
         rules.append(RULE_TITLE_MARKS)
         return None
     return text
+
+
+def _bracket_note_head(text: str) -> str | None:
+    """(fork) 第 7 条: 末尾悬着的标点、【】编辑标记、只是读音或职业说明的末尾括号去掉后的名字; 都不是时 ``None``."""
+    if (leading := _LEADING_EDITOR.match(text)) is not None:
+        return leading.group("rest").strip()
+    for pattern in (_DANGLING_PUNCT, _EDITOR_TAIL, _NOTE_GROUP):
+        if (match := pattern.match(text)) is not None:
+            return match.group("head").strip()
+    match = _TAIL_GROUP.match(text)
+    if match is None:
+        return None
+    head, inner = match.group("head").strip(), match.group("inner")
+    if _DESCRIPTOR.fullmatch(unicodedata.normalize("NFKC", inner).replace(" ", "")):
+        return head
+    latin_head = _LATIN_NAME.fullmatch(unicodedata.normalize("NFKC", head)) is not None
+    if _KANA_ONLY.fullmatch(inner) and (_HAN.search(head) or latin_head):
+        return head  # 汉字 / 拉丁字母名字后的假名读音
+    if _LATIN_ONLY.fullmatch(inner) and _EAST_ASIAN_NAME_CHAR.search(head):
+        return head  # 假名 / 汉字名字后的罗马字
+    return None
 
 
 def _split_top_level_slash(text: str) -> list[str]:

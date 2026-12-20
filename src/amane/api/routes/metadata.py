@@ -1,14 +1,15 @@
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
 import structlog
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
-from ...db.completeness import CompletenessState, actors_unknown
+from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
@@ -106,10 +107,11 @@ async def build_metadata_responses(
     summaries = await repo.summarize_media_by_metadata(items)
     favorites = await favorited_ids(repo, config.hot, [m.id for m in items if m.id is not None])
     flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])  # (fork)
+    obtained = await _ObtainedImages.load(repo, config, items)  # (fork)
     responses: list[MetadataListItem] = []
     for m in items:
         summary = summaries.get(m.id) if m.id is not None else None
-        missing, missing_source_none = _completeness_marks(m, config.hot.completeness.required)
+        missing, missing_source_none = _completeness_marks(m, config.hot.completeness.required, obtained)
         response = to_resp(MetadataListItem, m).model_copy(
             update={
                 "is_favorite": m.id is not None and m.id in favorites,
@@ -137,11 +139,28 @@ async def _performer_flag_of(repo: RepoDep, metadata_id: int) -> PerformerFlagIn
     return flag_info(flag) if flag is not None else None
 
 
+@dataclass(frozen=True)
+class _ObtainedImages:
+    """(fork) 完整度判图片项要的两样: 开着下载的检查项, 与这批影片的图片地址里真下到的资源键."""
+
+    downloaded: frozenset[CompletenessItem]
+    usable: frozenset[str]
+
+    @classmethod
+    async def load(cls, repo: RepoDep, config: ConfigDep, items: Sequence[Metadata]) -> Self:
+        downloaded = downloaded_items(config.hot.scraping.download_resources)
+        keys = {key for m in items for key in resource_keys(m, downloaded)}
+        return cls(downloaded, frozenset(await repo.usable_resource_keys(keys)) if keys else frozenset())
+
+    def states(self, meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
+        return completeness_states(meta, downloaded=self.downloaded, usable=self.usable)
+
+
 def _completeness_marks(
-    meta: Metadata, required: Sequence[CompletenessItem]
+    meta: Metadata, required: Sequence[CompletenessItem], obtained: _ObtainedImages
 ) -> tuple[list[CompletenessItem], list[CompletenessItem]]:
     """必需项里缺的项, 以及其中来源本来就没有的项."""
-    states = completeness_states(meta)
+    states = obtained.states(meta)
     missing = [item for item in required if states[item] is not CompletenessState.PRESENT]
     return missing, [item for item in missing if states[item] is CompletenessState.SOURCE_NONE]
 
@@ -164,7 +183,7 @@ async def get_metadata_schema() -> dict:
 @router.get("/completeness")
 async def get_completeness_stats(repo: RepoDep, config: ConfigDep) -> CompletenessStatsResponse:
     """每个检查项缺多少部; 口径是全库 (不含已弃置), 不随列表筛选变化."""
-    total, stats = await repo.completeness_stats()
+    total, stats = await repo.completeness_stats(downloaded_items(config.hot.scraping.download_resources))
     required = set(config.hot.completeness.required)
     return CompletenessStatsResponse(
         total=total,
@@ -245,6 +264,7 @@ async def list_metadata(
         random_seed=seed,
         missing_items=missing_items,
         missing_unscraped=filters.missing_unscraped,
+        missing_downloaded=downloaded_items(config.hot.scraping.download_resources),  # (fork)
         performer_flag=filters.performer_flag,  # (fork)
         plot_translation=filters.plot_translation,  # (fork)
     )
@@ -301,6 +321,7 @@ async def _semantic_list(
             id_subquery_sql=id_subquery_sql,
             missing_items=filters.missing_items(config.hot.completeness.required),
             missing_unscraped=filters.missing_unscraped,
+            missing_downloaded=downloaded_items(config.hot.scraping.download_resources),  # (fork)
             performer_flag=filters.performer_flag,  # (fork)
             plot_translation=filters.plot_translation,  # (fork)
         )
@@ -513,8 +534,9 @@ async def get_metadata(
         series_id,
     ) = await repo.resolve_metadata_facet_ids(metadata)
     required = config.hot.completeness.required
-    states = completeness_states(metadata)
-    missing, missing_source_none = _completeness_marks(metadata, required)
+    obtained = await _ObtainedImages.load(repo, config, [metadata])  # (fork)
+    states = obtained.states(metadata)
+    missing, missing_source_none = _completeness_marks(metadata, required, obtained)
     unknown = actors_unknown(metadata)  # (fork)
     return MetadataDetailResponse(
         completeness=[

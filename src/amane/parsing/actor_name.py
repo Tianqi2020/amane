@@ -116,6 +116,14 @@ def split_actor_aliases(name: str) -> tuple[str, list[str]]:
     return canonical, [a for a in aliases if a != canonical]
 
 
+def year_marked_base(name: str) -> str | None:
+    """(fork) 末尾括号里只有年份的写法 (``佐々木玲奈(2013)``: sougouwiki 用出道年份区分同名的人) → 括号外的名字; 不是这种写法返回 ``None``."""
+    match = _TRAILING_ALIAS_GROUP.match((name or "").strip())
+    if match is None or not _YEAR_GROUP.match(match.group("aliases").strip()):
+        return None
+    return match.group("name").strip() or None
+
+
 # 演员栏折叠按钮的文字 (「▼すべて表示する」「▲閉じる」), 旧版 DMM 页与旧 NFO 里都会夹带, 不是演员名.
 _ACTOR_UI_LABELS = ("すべて表示", "全て表示", "閉じる", "表示する")
 

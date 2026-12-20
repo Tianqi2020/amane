@@ -381,6 +381,18 @@ def has_mask(text: str) -> bool:
     return bool(mask_runs(_compact(text).text))
 
 
+def wildcard_equal(masked: str, full: str) -> bool:
+    """等长, 打码位上是任意非空白字, 其余逐字相同. 两边先取同一种比对键 (如 ``match_key``)."""
+    return len(masked) == len(full) and all(
+        (m in MASK_CHARS and not f.isspace()) or m == f for m, f in zip(masked, full, strict=True)
+    )
+
+
+def wildcard_either(first: str, second: str) -> bool:
+    """任一方是另一方的通配写法 (两边先取同一种比对键)."""
+    return wildcard_equal(first, second) or wildcard_equal(second, first)
+
+
 def is_plain_fill(fill: str) -> bool:
     """人工填的字能不能用: 不空、不含打码字与空白."""
     return bool(fill) and not any(ch in MASK_CHARS or ch.isspace() for ch in unicodedata.normalize("NFKC", fill))

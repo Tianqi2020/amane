@@ -35,6 +35,7 @@ from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, Ta
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
+from ..parsing.actor_name import year_marked_base
 from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .nfo_field_sync import nfo_sync_payload
@@ -149,6 +150,10 @@ class StageNameUpdater:
         handled: set[int] = set()
 
         current = (meta.current_name or "").strip()
+        if (
+            year_marked_base(current) == actor.name
+        ):  # (fork) 跳转到带年份的页面: 年份已在展示名上去掉 (``drop_year_marker``), 不改回去
+            current = actor.name
         if (
             current
             and current != actor.name

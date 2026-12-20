@@ -103,6 +103,7 @@ from .actor_merge import (
     gender_key,
     is_capped_javlibrary,
     is_trans_film,
+    library_linked,
     lists_overlap,
     merge_actor_lists,
     protected_names_from_marks,
@@ -2164,14 +2165,23 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
 
 
 def _same_or_unsettled(
-    same: Callable[[str, str], bool], unsettled: Sequence[UnsettledName]
+    same: Callable[[str, str], bool],
+    unsettled: Sequence[UnsettledName],
+    linked: Callable[[str, str], bool] | None = None,
 ) -> Callable[[str, str], bool]:
-    """同一人比较, 另把指认待审的人 (``UnsettledName``) 各站的写法都算作名单里那一位: 官方写法对应的实体还没定 (SBNS-012 DMM「白坂百合」),
-    不能因为官方名单写了它就补成另一个人、再把名单里那一位并掉."""
+    """同一人比较, 另把指认待审的人 (``UnsettledName``) 各站的写法都算作名单里那一位: 官方写法对应的实体还没定,
+    不能因为官方名单写了它就补成另一个人、再把名单里那一位并掉.
+
+    例外: 两个写法经演员库连得上 (``linked``, 即 ``actor_merge.library_linked``: 歧义名命中的实体里有官方写法的实体) 时, 官方署名就是
+    认人的证据, 这里不算同一位置, 交官方名单核对按「各剩一人且连得上」用官方写法顶替 (SBNS-012: DMM「白坂百合」顶替「白坂ゆり」)."""
     spellings = [frozenset({item.name, *item.written.values()}) for item in unsettled]
 
     def check(a: str, b: str) -> bool:
-        return same(a, b) or any(a in names and b in names for names in spellings)
+        if same(a, b):
+            return True
+        if linked is not None and linked(a, b):
+            return False
+        return any(a in names and b in names for names in spellings)
 
     return check
 
@@ -2328,24 +2338,34 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     ]
     state.unsettled_costars = [_unsettled_costar_entry(item) for item in merged.unsettled]
     if state.official_cast_min_groups > 0:
+        linked = library_linked(state.actor_identity)
         # 官方出演者栏 (DMM 等) 对名单: 官方有而名单漏的补上; 名单有而官方没有的, 非官方独立来源组不够就去掉 (官方页没有出演者栏的照旧)
         official = reconcile_official_cast(
             merged.actors,
             usable_sources,
-            same=_same_or_unsettled(_Matcher(state.actor_identity).same, merged.unsettled),
+            same=_same_or_unsettled(_Matcher(state.actor_identity).same, merged.unsettled, linked),
             min_groups=state.official_cast_min_groups,
             keep=state.approved_costars,  # 用户采纳过的共演不因官方名单没有而删掉
+            linked=linked,  # (fork) 各剩一人且连得上时用官方写法顶替
         )
-        if official.applied and (official.added or official.removed):
+        if official.applied and (official.added or official.removed or official.renamed):
             merged.actors = official.actors
             for name, key in official.added.items():
                 merged.added_by[name] = [key]
             for name in official.removed:
                 merged.added_by.pop(name, None)
+            if official.renamed:  # 官方写法顶替了待审的歧义名: 人已认定, 撤掉那条指认待审
+                state.unsettled_costars = [e for e in state.unsettled_costars if e.get("name") not in official.renamed]
+            for old, (new, key) in official.renamed.items():  # (fork)
+                merged.added_by.pop(old, None)
+                merged.added_by[new] = [key]
+                for item in merged.primary_actors:
+                    item.name = new if item.name == old else item.name
             merged.warnings.extend(
                 [
                     *(f"official_cast_added:{n}" for n in official.added),
                     *(f"official_cast_removed:{n}" for n in official.removed),
+                    *(f"official_cast_renamed:{old}->{new}" for old, (new, _) in official.renamed.items()),  # (fork)
                 ]
             )
             if official.removed:
