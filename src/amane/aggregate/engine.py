@@ -84,14 +84,19 @@ from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
     NON_INDEPENDENT_SITES,
+    SHORT_DUPLICATE_WARNING,
     SIMPLIFIED_NAME_WARNING,
     SIMPLIFIED_SINGLE_WARNING,
     TRANS_REVIEW_REASON,
     ActorEntity,
+    ActorMerge,
     ExtraCostar,
     MaleDispute,
     MaleScreen,
+    ReplacedName,
+    UnsettledName,
     _Matcher,
+    collapse_short_duplicates,
     costar_is_protected,
     costar_matcher,
     find_extra_costars,
@@ -102,7 +107,9 @@ from .actor_merge import (
     lists_overlap,
     merge_actor_lists,
     protected_names_from_marks,
+    replace_single_site_in_list,
     screen_male_actors,
+    settle_display_names,
     site_group,
 )
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
@@ -116,13 +123,15 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     upgrade_given_cast,
 )
 from .disagreement import find_field_disagreements
-from .edition_decision import EditionDecision, EditionFacts
+from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts
 from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
     OVERRIDE_DECISIONS,
     RESCUE_UNVERIFIED_DIMENSION,
+    USER_WITNESS_BASIS,
+    WITNESS_BASIS,
     DurationRelation,
     FileWitness,
     Relation,
@@ -151,7 +160,7 @@ from .identity import (
 from .label_guard import LABEL_IS_MAKER_NOTE, label_copies_maker  # (fork)
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
-from .official_cast import reconcile_official_cast
+from .official_cast import SHORT_NAME_HELD_WARNING, HeldName, hold_single_site_short_names, reconcile_official_cast
 from .on_demand_gate import (  # (fork) 按需站请求闸门
     FILLED_BY_EARLIER,
     TRIGGER_UNFILLABLE,
@@ -193,8 +202,14 @@ from .rescue import (
 )
 from .same_number_cache import check_note as same_number_check_note
 from .same_number_cache import needs_recheck as needs_same_number_recheck
-from .same_number_consensus import consensus_hint, judge_consensus, refetch_sites, report_refetch_deferred
-from .series_gate import SeriesGate, build_series_gate, series_candidates
+from .same_number_consensus import (
+    consensus_hint,
+    judge_consensus,
+    refetch_sites,
+    report_refetch_deferred,
+    unproven_missing_sites,
+)
+from .series_gate import SeriesCensus, SeriesGate, build_series_gate, series_candidates
 from .special_edition import apply_special_edition_tag
 from .stale import (
     CONSENSUS_MARK,
@@ -394,6 +409,7 @@ async def aggregate(
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
+    series_census: SeriesCensus | None = None,  # (fork) 系列闸的库内佐证 (``series_gate``)
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -429,6 +445,7 @@ async def aggregate(
         on_demand_late_sites=on_demand_late_sites,
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
+        series_census=series_census,
     )
 
     if not state.fetched:
@@ -583,8 +600,48 @@ async def aggregate(
         rescue_report=[r.to_dict() for r in state.rescue_reports.values()],
         rescue_notes=list(state.rescue_notes),
         rescue_fields={k: list(v) for k, v in state.rescue_field_sources.items()},
-        costars=list(state.costars),
+        costars=_all_costars(state),
     )
+
+
+def _held_costar_entry(held: HeldName) -> dict[str, Any]:
+    """被拿掉的单站短名的待审行 (来源站与原写法在 ``sources`` / ``written``)."""
+    extra = ExtraCostar(actor=FilmActor(name=held.name), written=dict(held.written), groups=held.groups)
+    reason = CostarReason.IDENTITY_AMBIGUOUS if held.ambiguous else CostarReason.SHORT_NAME
+    return costar_entry(extra, CostarStatus.PENDING, reason)
+
+
+def _replaced_costar_entry(replaced: ReplacedName) -> dict[str, Any]:
+    """主合并里被演员库已知实体换掉的单站写法的待审行: 名字没有悄悄消失, 采纳 = 她另是一人, 撤回 = 确是被换上的那一位."""
+    extra = ExtraCostar(actor=FilmActor(name=replaced.name), written=dict(replaced.written), groups=replaced.groups)
+    return costar_entry(extra, CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
+
+
+def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:
+    """第二层的共演记录: 补入判定 (``state.costars``) 加上主合并拿掉的单站名字 (``state.held_costars``, 只在记待审开着时, 同名的以补入判定为准)."""
+    out = list(state.costars)
+    if not state.costar_record:
+        return out
+    matcher = _Matcher(state.actor_identity)
+    for entry in [*state.held_costars, *state.replaced_costars]:
+        # 同一人已在待审 / 补入记录里、或已在最终名单里 (别的写法列进来了): 不再记, 免得名单里已有的人还多出待审行
+        if not any(matcher.same(entry["name"], other["name"]) for other in out) and not any(
+            matcher.same(entry["name"], item.name) for item in state.result.actors
+        ):
+            out.append(entry)
+    listed = {item.name for item in state.result.actors}
+    for entry in state.unsettled_costars:
+        # 指认待审: 人就在名单里, 待审问的是「挂哪个实体」; 名字后来被换掉 (不在名单里了) 的不记
+        if entry["name"] in listed and not any(entry["name"] == other["name"] for other in out):
+            out.append(entry)
+    return out
+
+
+def _unsettled_costar_entry(item: UnsettledName) -> dict[str, Any]:
+    """名单里同名异人、定不出实体的人的指认待审行 (``IDENTITY_AMBIGUOUS``): 名字已在名单里; 采纳 = 认可落库挂到的实体 (展示名就是这个名字的那个),
+    撤回 = 不是这个人, 之后不再补他."""
+    extra = ExtraCostar(actor=FilmActor(name=item.name), written=dict(item.written), groups=item.groups, ambiguous=True)
+    return costar_entry(extra, CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
 
 
 _EVIDENCE_FILL_FIELDS = (MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES)
@@ -734,6 +791,8 @@ class ExecutionState:
     """第一段里路由顺序第一个有结果的站."""
     identity_frozen: bool = False
     """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
+    anchor_doubted: bool = False
+    """主群的锚被质疑: 第二段的权威站与锚判为不同片而撤销了已定的排除 (``_reopen_exclusions``). 与「只是有权威站降级而没定下」不同, 前者主群里的站也不可信 (系列闸)."""
     judged: bool = False
     """用户文件的证据已在第一段做过处置 (胜出或 held): 之后的新站先与它比, 权威站不撤销它定下的排除."""
     deferred: dict[str, SiteExclusion] = _f(default_factory=dict)
@@ -755,7 +814,10 @@ class ExecutionState:
     witness_report: WitnessReport | None = None
     """第一段核对时用户文件证据的判定; 第二段新站按它处置 (胜出 => 对立的新站排除; 定不下 => 对立的新站 held)."""
     held: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
-    """用户文件证据定不下时与它判为不同片的节点: 不排除 (快照与 raw 照留), 但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
+    """用户文件证据定不下时与它判为不同片的节点, 以及与主群没有任何正面一致的非权威站 (``no_positive_match``): 不排除 (快照与 raw 照留),
+    但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
+    reissue: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """再贩页 (同片、不同发行, 见 ``Judgement.reissue`` / ``NewSites.reissue``): 版次按再版处理 (发售日等商品级字段让位)."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
     edition_facts: EditionFacts = _f(default_factory=EditionFacts)
     """(fork) 用户文件的版次事实 (片长 / 分辨率 / 文件名), 见 ``edition_decision``."""
@@ -806,6 +868,8 @@ class ExecutionState:
     """名单不空时是否也请第三段核实并补充漏掉的共演 (``scraping.costar_supplement``); 关闭时不为共演请求兜底站."""
     costar_narrow: bool = True
     """(fork) 共演缺口触发的第三段少走一次 (``scraping.costar_gap_narrow``, 见 ``costar_gate``)."""
+    series_census: SeriesCensus | None = None
+    """(fork) 库里的系列 / 片名统计 (``series_gate.SeriesCensus``): 系列闸的跨片佐证."""
     maker_lexicon: MakerLexicon | None = None
     """(fork) 库里已有的片商 / 发行商写法 (``maker_composite``): 复合写法「品牌/上级」拆分时确认后段是一家片商用."""
     costar_record: bool = True
@@ -830,6 +894,13 @@ class ExecutionState:
     """一个来源标男、另一个来源列为女演员的人 (名单里保留, 转待审)."""
     costars: list[dict[str, Any]] = _f(default_factory=list)
     """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
+    replaced_costars: list[dict[str, Any]] = _f(default_factory=list)
+    """第三段补齐来源后才换掉的单站写法的待审行 (``_supplement_costars``), 与 ``held_costars`` 一起并进 ``costars``."""
+    held_costars: list[dict[str, Any]] = _f(default_factory=list)
+    """主合并时拿掉的单站名字 (单站短名 / 被已知实体替换的单站写法) 的待审行; ``_resolve_actors`` 每次重算, 出结果时并进 ``costars`` (``_all_costars``)."""
+    unsettled_costars: list[dict[str, Any]] = _f(default_factory=list)
+    """名单里同名异人、本片证据定不出实体、各站写法又不同的人 (``ActorMerge.unsettled``) 的指认待审行: 名字留在名单里, 待审行照记
+    (``_all_costars`` 不因「已在名单里」去掉它); ``_resolve_actors`` 每次重算."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -873,6 +944,7 @@ async def execute_graph(
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
     maker_lexicon: MakerLexicon | None = None,  # (fork)
+    series_census: SeriesCensus | None = None,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -881,6 +953,7 @@ async def execute_graph(
         costar_supplement=costar_supplement,
         costar_narrow=costar_narrow,  # (fork)
         maker_lexicon=maker_lexicon,
+        series_census=series_census,
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
         official_cast_min_groups=official_cast_min_groups,
@@ -949,6 +1022,7 @@ async def execute_graph(
     rules = await _same_number_consensus_round(
         graph, state, query, crawlers, snapshots, first, second, load_rules, load_actor_identity, queried, rules
     )
+    _report_missing_snapshots(graph, state, query)
 
     fallback_nodes = _fallback_candidates(state, query, crawlers)
     if fallback_nodes:
@@ -1067,7 +1141,7 @@ def _same_film_number(found: str | None, query: str) -> bool:
 
 
 def _identity_excluded_only(snapshot: Mapping[str, Any]) -> bool:
-    """快照是因站级核对判成「另一部片」被排除或搁置 (``_identity.state`` 为 ``excluded`` / ``held``, 后者如权威站分歧按多数定主群时的少数一方)
+    """快照是因站级核对判成「另一部片」被排除或搁置 (``_identity.state`` 为 ``excluded`` / ``held``, 后者如与主群没有正面一致的站)
     才要重新请求 (没有别的重取理由, 如 ``_stale`` 的失败 / 线索对不上)."""
     mark = snapshot.get(IDENTITY_MARK)
     return isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and not is_stale(snapshot)
@@ -1079,10 +1153,42 @@ def _consensus_note(snapshot: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return note if isinstance(note, Mapping) else {}
 
 
+def _report_missing_snapshots(graph: FetchGraph, state: ExecutionState, query: SearchQuery) -> None:
+    """只读缓存的权威站没有快照、而缓存里已取到的站没有一个能证明文件的版本 (片长都差很远): 把缺快照的站记成「需要定向重刮」.
+
+    文件是别的商品 (MGS 限定特典 / 加长版) 时, 只有这些站联网重取才可能证明; 离线重算不联网, 只留一条待重刮的记录 (规则见
+    ``same_number_consensus.unproven_missing_sites``). 没有胜出的片, 线索为空."""
+    fd = query.file_duration
+    if fd is None or (state.witness is not None and state.witness.view is not None):
+        return
+    cache_only = _CACHE_ONLY_SITES.get() | state.frozen_sites
+    missing = sorted(
+        {
+            node.site
+            for node in graph.nodes
+            if node.site in cache_only
+            and node.site in AUTHORITATIVE_SITES
+            and node.site not in state.on_demand_sites
+            and state.fetched.get(node.cache_key) is None
+            and not any(state.fetched.get(n.cache_key) is not None for n in graph.nodes if n.site == node.site)
+        }
+    )
+    usable = state.usable
+    # 旧 NFO 不是网上来源: 它的片长不能当「有站对得上文件」的证据, 它也不算胜出的站
+    runtimes = [
+        m.runtime for key, m in usable.items() if m is not None and key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+    ]
+    winners = sorted(
+        {n.site for n in graph.nodes if usable.get(n.cache_key) is not None and n.site not in NON_INDEPENDENT_SITES}
+    )
+    for site in unproven_missing_sites(fd, runtimes, missing):
+        report_refetch_deferred(site, winners)
+
+
 def _same_winner(note: Mapping[str, Any], winner_key: Sequence[str]) -> bool:
-    """(fork) ``_consensus`` 记录里的胜出片就是这次的: 胜出站相同, 或这次的胜出站包含了记录里的 (上次重取换成这部片的站加入了胜方)."""
-    prior = note.get("winner")
-    return isinstance(prior, list) and bool(prior) and set(prior) <= set(winner_key)
+    """上次记录的胜出那部片的站, 都还在这次胜出的站里 (同一部片; 重取过的站后来也加入了胜出一边时不算换了片)."""
+    previous = note.get("winner")
+    return isinstance(previous, list) and bool(previous) and set(previous) <= set(winner_key)
 
 
 async def _same_number_consensus_round(
@@ -1195,12 +1301,14 @@ async def _same_number_consensus_round(
     state.excluded.clear()
     state.disputed.clear()
     state.held.clear()
+    state.reissue.clear()
     state.demoted.clear()
     state.image_barred.clear()
     state.deferred = {}
     state.main_sites = ()
     state.first_site = None
     state.identity_frozen = False
+    state.anchor_doubted = False
     state.judged = False
     state.phase1_done = False
     state.witness_report = None
@@ -1442,13 +1550,26 @@ def _judge_phase(
             )
         }
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
-        found, disputed = judge_new_sites(views, main_views, state.first_site)
+        wrong_views = build_views(
+            (node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.cache_key in state.excluded
+        )
+        fd = state.witness.file_duration if state.witness is not None else None
+        new_sites = judge_new_sites(views, main_views, state.first_site, wrong_views, fd)
+        found, disputed = new_sites.excluded, new_sites.disputed
         # 第二段新增的站同第一段的口径: 权威站没有与主群的权威锚互相印证 (含前缀不同、cid 对不上) 的降级并记存疑,
         # 非权威站有硬冲突又没有印证的, 图片 / 剧照 / 预告不进候选表. 这里的存疑不撤销已有排除 (比不出不是「锚错了」的证据).
+        # 非权威站与主群没有任何正面一致的 held (不供值); 权威站与锚只差日期 / 片商的是再贩页 (同片不同发行, 版次按再版).
         keys = [(n.site, n.cache_key) for n in phase_nodes]
         demoted_sites = {n.site for n in graph.nodes if n.cache_key in state.demoted}
+        held = {s: e for s, e in new_sites.held.items() if s not in demoted_sites}  # 降级的站已有处置 (同第一段)
+        state.held.update(exclusions_by_key(held, keys))
+        state.reissue.update(exclusions_by_key(new_sites.reissue, keys))
+        for exclusion in held.values():
+            current().warning("source held: no positive identity match", site=exclusion.site, number=state.number)
         unverified = {
-            s: e for s, e in unverified_authorities(views, main_views).items() if s not in found and s not in disputed
+            s: e
+            for s, e in unverified_authorities(views, main_views).items()
+            if s not in found and s not in disputed and s not in new_sites.reissue
         }
         state.demoted.update(exclusions_by_key(unverified, keys))
         for site, exclusion in unverified.items():
@@ -1488,6 +1609,7 @@ def _judge_phase(
         state.demoted.update(exclusions_by_key(judgement.demoted, [(n.site, n.cache_key) for n in phase_nodes]))
         state.judged = state.witness_decided
         state.held.update(exclusions_by_key(judgement.held, [(n.site, n.cache_key) for n in phase_nodes]))
+        state.reissue.update(exclusions_by_key(judgement.reissue, [(n.site, n.cache_key) for n in phase_nodes]))
         state.image_barred.update(
             exclusions_by_key(judgement.image_barred, [(n.site, n.cache_key) for n in phase_nodes])
         )
@@ -1510,6 +1632,7 @@ def _reopen_exclusions(state: ExecutionState) -> None:
     state.excluded.clear()
     state.deferred = {}
     state.identity_frozen = True
+    state.anchor_doubted = True
 
 
 def _resolve_deferred(
@@ -1535,7 +1658,7 @@ def _resolve_deferred(
         compare_views(a, v).relation for a in anchors for v in new_auth if site_group(a.site) != site_group(v.site)
     ]
     if Relation.DIFFERENT in relations:
-        _, disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site)
+        disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site).disputed
         state.disputed.update(disputed)
         for exclusion in disputed.values():
             current().warning(
@@ -1682,6 +1805,8 @@ async def _load_names_identity(
         current().warning("actor identity lookup failed, comparing by name only", error=str(error))
         return
     state.actor_identity.update({name: found.get(name, ActorEntity()) for name in pending})
+    # 同名异人按本片证据定出实体时, 加载函数顺带给出定出的实体的展示名 (名单会改写成它): 没查过的才收, 已有的不覆盖
+    state.actor_identity.update({name: entity for name, entity in found.items() if name not in state.actor_identity})
 
 
 async def _load_rules(
@@ -1844,7 +1969,26 @@ def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fe
     return matched + rest
 
 
-def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, MediaMetadata | None]) -> SeriesGate:
+def _identity_unsettled_sites(state: ExecutionState) -> set[str]:
+    """身份没定下的站 (名), 系列闸里不享受官方优先: 存疑的站; 没有主群、或锚被质疑 (撤销了排除 / 第一段推迟了扎堆站的排除) 时所有站;
+    身份冻结但主群已确认 (只是某个权威站降级) 时, 只有主群以外的站."""
+    sites = {key.split(":", 1)[0] for key in state.fetched}
+    if state.anchor_doubted or state.deferred or (state.identity_frozen and not state.main_sites):
+        return sites
+    out = set(state.disputed)
+    if state.identity_frozen:
+        out |= sites - set(state.main_sites)
+    return out
+
+
+def _series_gate_for(
+    chain: Sequence[FetchNode],
+    fetched: Mapping[SourceKey, MediaMetadata | None],
+    *,
+    number: str = "",
+    census: SeriesCensus | None = None,
+    untrusted_sites: Collection[str] = (),
+) -> SeriesGate:
     """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
     values = {
         node.cache_key: value
@@ -1858,7 +2002,10 @@ def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, Med
     titles = [data.title for data in web if data.title]
     tags = [tag for data in web for tag in data.tags]
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
-    gate = build_series_gate(series_candidates(keys, values), titles=titles, tags=tags)
+    distrust = [k for k in keys if k.split(":", 1)[0] in untrusted_sites]
+    gate = build_series_gate(
+        series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number, untrusted=distrust
+    )
     if gate.note:
         current().info(
             "series decided among unofficial sources",
@@ -1921,7 +2068,17 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             chain = _demoted_last(chain, state)
         else:
             chain = _stale_last(chain, state)
-        series_gate = _series_gate_for(chain, fetched) if field == MetadataField.SERIES else None
+        series_gate = (
+            _series_gate_for(
+                chain,
+                fetched,
+                number=state.number,
+                census=state.series_census,
+                untrusted_sites=_identity_unsettled_sites(state),
+            )
+            if field == MetadataField.SERIES
+            else None
+        )
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
@@ -1933,7 +2090,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             if field in NFO_NEVER_FIELDS and node.site == SiteName.LOCAL_NFO:
                 continue  # (fork) 系列不取旧 NFO: 网上没有就留空
             if web_found and field in NFO_ONLINE_EMPTY_FIELDS and node.site == SiteName.LOCAL_NFO:
-                continue  # (fork) 网上有这部片时厂牌 / 导演不取旧 NFO: 页面上空着就是没有
+                continue  # (fork) 网上有这部片时任何字段都不取旧 NFO: 页面上空着就是没有 (旧 NFO 不是可信来源)
             if series_gate is not None and cache_key in series_gate.rejected:
                 current().info(
                     "series candidate rejected",
@@ -2004,6 +2161,56 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         if field not in state.result.field_sources and fallback is not None and not interrupted:
             _fill_scalar(state.result, field, fallback[1], fallback[0])
             _strip_foreign_edition(state, field, fallback[0])
+        if field == MetadataField.SERIES:
+            _complete_truncated_series(state)
+
+
+def _same_or_unsettled(
+    same: Callable[[str, str], bool],
+    unsettled: Sequence[UnsettledName],
+    linked: Callable[[str, str], bool] | None = None,
+) -> Callable[[str, str], bool]:
+    """同一人比较, 另把指认待审的人 (``UnsettledName``) 各站的写法都算作名单里那一位: 官方写法对应的实体还没定,
+    不能因为官方名单写了它就补成另一个人、再把名单里那一位并掉.
+
+    例外: 两个写法经演员库连得上 (``linked``, 即 ``actor_merge.library_linked``: 歧义名命中的实体里有官方写法的实体) 时, 官方署名就是
+    认人的证据, 这里不算同一位置, 交官方名单核对按「各剩一人且连得上」用官方写法顶替 (SBNS-012: DMM「白坂百合」顶替「白坂ゆり」)."""
+    spellings = [frozenset({item.name, *item.written.values()}) for item in unsettled]
+
+    def check(a: str, b: str) -> bool:
+        if same(a, b):
+            return True
+        if linked is not None and linked(a, b):
+            return False
+        return any(a in names and b in names for names in spellings)
+
+    return check
+
+
+def _complete_truncated_series(state: ExecutionState) -> None:
+    """(fork) 取到的系列是站点截短的写法 (以省略号结尾), 本片来源里又没有完整写法时, 按库里同一厂牌番号的片换成完整写法
+    (``SeriesCensus.full_writing``: 别的片上同一部片的来源同时写了截断写法和唯一一个以它开头的完整写法). 来源键不变, 记一条笔记."""
+    series = state.result.series
+    census = state.series_census
+    if not series or census is None:
+        return
+    full = census.full_writing(series, state.number)
+    if not full or full == series:
+        return
+    state.result.series = full
+    notes = state.field_notes.setdefault(str(MetadataField.SERIES), [])
+    if "truncated_completed" not in notes:
+        notes.append("truncated_completed")
+    current().info("series truncation completed from library", number=state.number, value=series, full=full)
+
+
+def _apply_reissue_pages(edition: EditionDecision, reissue: Mapping[SourceKey, SiteExclusion]) -> None:
+    """身份核对认出的再贩页 (``Judgement.reissue``) 记成再版: 发售日等商品级字段让位 (除非文件本身就是再版), 链接 / 评分 / 演员照用."""
+    for key in reissue:
+        if key in edition.kinds and edition.kinds[key] is not EditionKind.REISSUE:
+            edition.kinds[key] = EditionKind.REISSUE
+        if key in edition.kinds and edition.target is not EditionKind.REISSUE:
+            edition.demoted.add(key)
 
 
 def _refresh_editions(state: ExecutionState) -> None:
@@ -2013,6 +2220,7 @@ def _refresh_editions(state: ExecutionState) -> None:
         state.edition = None
         return
     state.edition = decide_edition(snapshots, state.edition_facts)
+    _apply_reissue_pages(state.edition, state.reissue)
     facts = state.edition_facts
     if not facts.seconds and not facts.name and len(set(state.edition.kinds.values())) > 1:
         # 同号有几个版次的快照、却没有文件事实可判: 按普通版取, 留一条笔记 (任务摘要 / 日志里能查到这次是「没拿到文件」才按普通版)
@@ -2116,17 +2324,30 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.primary_actors = []
         state.actor_sources = {}
         state.actor_merge_warnings = []
+        state.held_costars = []
+        state.unsettled_costars = []
         return
-    merged = merge_actor_lists(screen.sources, state.actor_identity)
+    # 只有一个来源列出的「多人共用的短名」(官方来源也一样) 不取用, 别的来源有名单就以它们为准; 留一条警告交人工 (用户 12-18「短名单站进待审」)
+    usable_sources, held_short = hold_single_site_short_names(
+        screen.sources, state.actor_identity, keep=state.approved_costars
+    )
+    merged = merge_actor_lists(usable_sources, state.actor_identity)
+    merged.warnings.extend(f"{SHORT_NAME_HELD_WARNING}:{held.name}" for held in held_short)
+    state.held_costars = [
+        *(_held_costar_entry(held) for held in held_short),
+        *(_replaced_costar_entry(item) for item in merged.replaced),
+    ]
+    state.unsettled_costars = [_unsettled_costar_entry(item) for item in merged.unsettled]
     if state.official_cast_min_groups > 0:
+        linked = library_linked(state.actor_identity)
         # 官方出演者栏 (DMM 等) 对名单: 官方有而名单漏的补上; 名单有而官方没有的, 非官方独立来源组不够就去掉 (官方页没有出演者栏的照旧)
         official = reconcile_official_cast(
             merged.actors,
-            screen.sources,
-            same=_Matcher(state.actor_identity).same,
+            usable_sources,
+            same=_same_or_unsettled(_Matcher(state.actor_identity).same, merged.unsettled, linked),
             min_groups=state.official_cast_min_groups,
             keep=state.approved_costars,  # 用户采纳过的共演不因官方名单没有而删掉
-            linked=library_linked(state.actor_identity),  # (fork) 各剩一人且连得上时用官方写法顶替
+            linked=linked,  # (fork) 各剩一人且连得上时用官方写法顶替
         )
         if official.applied and (official.added or official.removed or official.renamed):
             merged.actors = official.actors
@@ -2134,6 +2355,8 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
                 merged.added_by[name] = [key]
             for name in official.removed:
                 merged.added_by.pop(name, None)
+            if official.renamed:  # 官方写法顶替了待审的歧义名: 人已认定, 撤掉那条指认待审
+                state.unsettled_costars = [e for e in state.unsettled_costars if e.get("name") not in official.renamed]
             for old, (new, key) in official.renamed.items():  # (fork)
                 merged.added_by.pop(old, None)
                 merged.added_by[new] = [key]
@@ -2149,6 +2372,8 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
             if official.removed:
                 dropped = set(official.removed)
                 merged.primary_actors = [a for a in merged.primary_actors if a.name not in dropped]
+            # 官方补上的人与名单里已有的另一种写法是同一人 (SBNS-012: 官方「白坂百合」, 别的站「白坂ゆり」是同名异人写法): 只留一个
+            _collapse_merged_duplicates(merged, usable_sources, state.actor_identity)
     if state.suppressed_costars:
         # 用户撤回过的补入共演: 主选名单里的人不动, 合并补进来的这些人去掉 (按演员库同一人比对, 不只比名字).
         matcher = _Matcher(state.actor_identity)
@@ -2483,6 +2708,11 @@ def _release_date_sources(graph: FetchGraph, state: ExecutionState) -> list[Date
         if cand.key not in seen and MetadataField.RELEASE in cand.allowed:
             keys.append(cand.key)
             seen.add(cand.key)
+    # 日期是商品级的: 版次与文件不完全相同的商品 (包装版 / 附赠盘版、蓝光、租赁、再版) 内容虽与普通版相同, 发售日 / 配信日却是那件商品自己的
+    # (ABP-539: prestige 的「＋未公開映像DVD付き」页配信日比 DMM 普通版早三周). 排到同版次的站后面: 片长、版本标签、配信日来自同一个版本.
+    edition = state.edition
+    if edition is not None:
+        keys.sort(key=lambda k: edition.kinds.get(k, edition.target) is not edition.target)
     out: list[DateSource] = []
     for key in keys:
         data = fetched.get(key)
@@ -2604,6 +2834,25 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             key.split(":", 1)[0] if ":" in key else key: f"{kind.value}: {title_by_key.get(key, '')}".strip()
             for key, kind in edition.kinds.items()
         }
+        kinds_text = ", ".join(f"{k}={v.value}" for k, v in edition.kinds.items())
+        if edition.undecided_reason == UNDECIDED_NO_MATCH:
+            runtimes = {
+                key: data.runtime
+                for key, data in state.usable.items()
+                if data is not None and key in edition.kinds and data.runtime
+            }
+            seconds = state.edition_facts.seconds
+            file_text = f"{seconds / 60:.1f} 分" if seconds else "未知"
+            cause = (
+                f"文件片长 ({file_text}) 比普通版长出一截, 又与特典版等其它版本的片长都对不上 "
+                f"(各来源片长: {', '.join(f'{k}={v}' for k, v in runtimes.items())}), 判不出文件是哪个版本; "
+                "片长 / 版本标签 / 配信日暂按普通版取, 不加版本标签"
+            )
+        else:
+            cause = (
+                "文件是普通版还是重制版 (AI リマスター) 判不准 (依据: 文件名 / 片长 / 分辨率都没有定论), "
+                "商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取"
+            )
         out.append(
             {
                 "field": str(MetadataField.TITLE),
@@ -2611,11 +2860,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "value": state.result.title,
                 "alternative": title_by_key.get(remaster or "", "") or state.result.title,
                 "evidence": evidence,
-                "reason": (
-                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: 文件是普通版还是重制版 (AI リマスター) 判不准 "
-                    f"(依据: 文件名 / 片长 / 分辨率都没有定论), 商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取; "
-                    f"各来源的版次: {', '.join(f'{k}={v.value}' for k, v in edition.kinds.items())}"
-                ),
+                "reason": f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: {cause}; 各来源的版次: {kinds_text}",
             }
         )
     return out
@@ -2631,6 +2876,36 @@ def _without_demoted(
     DMM / 官网的普通版链接整条消失); 只有身份层降级的站 (另一件商品) 才去掉."""
     drop = state.demoted_keys if keys is None else keys
     kept = {k: v for k, v in values.items() if k not in drop}
+    return kept or values
+
+
+def _foreign_remaster_keys(state: ExecutionState) -> set[SourceKey]:
+    """文件不是重制版时, AI 重制版 (``EditionKind.REMASTER``) 的快照: 只作同片参考, 不进外部编号 / 评分 / 来源链接 (有原版的快照时)."""
+    edition = state.edition
+    if edition is None or edition.target is EditionKind.REMASTER:
+        return set()
+    return {key for key, kind in edition.kinds.items() if kind is EditionKind.REMASTER}
+
+
+def _disputed_site_names(state: ExecutionState) -> set[str]:
+    """来源链接 / 外部编号 / 评分里要让位的存疑站 (名): 锚被质疑 (撤销了排除 / 推迟了扎堆站的排除) 或第一段没定下主群 (平票 / 权威站
+    之间分不出对错, ``identity_frozen`` 且主群为空) 时存疑是双向的, 谁对谁错不知道, 不让位 (存疑标记只落在排列靠后的站, 让位会让结果随站点
+    顺序变); 否则 (主群已定, 存疑站是没能与锚互相印证的站) 存疑站可能是另一部片, 不当本片的引用."""
+    if state.anchor_doubted or state.deferred or (state.identity_frozen and not state.main_sites):
+        return set()
+    return set(state.disputed)
+
+
+def _without_keys(values: dict[str, Any], drop: Collection[str]) -> dict[str, Any]:
+    """去掉 ``drop`` 里的站给的值; 去掉后一个都不剩时才保留."""
+    kept = {k: v for k, v in values.items() if k not in drop}
+    return kept or values
+
+
+def _without_disputed(values: dict[str, Any], state: ExecutionState) -> dict[str, Any]:
+    """去掉身份存疑的站给的按站存放的值 (来源链接 / 外部编号); 去掉后一个都不剩时才保留."""
+    names = _disputed_site_names(state)
+    kept = {k: v for k, v in values.items() if k.split(":", 1)[0] not in names}
     return kept or values
 
 
@@ -2656,6 +2931,11 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         if data is not None and data.score is not None:
             scores.append(SourcedScore(site=ck, score=normalize_score(data.score, data.score_max)))
     kept = [sc for sc in scores if sc.site not in set(state.demoted)]
+    kept = [
+        sc for sc in kept if sc.site.split(":", 1)[0] not in _disputed_site_names(state)
+    ] or kept  # 身份存疑的站的评分也不用
+    remaster = _foreign_remaster_keys(state)
+    kept = [sc for sc in kept if sc.site not in remaster] or kept
     state.result.scores = kept or scores  # 降级站的评分是另一件商品的: 别的站都没有评分时才用
 
     external_ids: dict[str, str] = {}
@@ -2667,8 +2947,14 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
             external_ids[ck] = data.external_id
         if data.source_url and ck not in state.result.source_urls:
             source_urls[ck] = data.source_url
-    state.result.external_ids.update(_without_demoted(external_ids, state, keys=set(state.demoted)))
-    state.result.source_urls.update(_without_demoted(source_urls, state, keys=set(state.demoted)))
+    state.result.external_ids.update(
+        _without_keys(
+            _without_disputed(_without_demoted(external_ids, state, keys=set(state.demoted)), state), remaster
+        )
+    )
+    state.result.source_urls.update(
+        _without_keys(_without_disputed(_without_demoted(source_urls, state, keys=set(state.demoted)), state), remaster)
+    )
 
 
 _TITLE_NOISE: ContextVar[Sequence[str]] = ContextVar("title_noise", default=DEFAULT_TITLE_NOISE_PATTERNS)
@@ -2874,6 +3160,12 @@ def _with_known_url(
     return dataclasses.replace(base, known_url=known_url, known_fields=present)
 
 
+def _witness_marked(snapshot: Mapping[str, Any]) -> bool:
+    """排除标记是用户文件证据 / 用户手改值定的 (``WITNESS_BASIS`` / ``USER_WITNESS_BASIS``): 站级核对重算不出来, 离线重判兜底来源时保留."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and mark.get("basis") in (WITNESS_BASIS, USER_WITNESS_BASIS)
+
+
 def is_identity_marked_or_noted(snapshot: Mapping[str, Any]) -> bool:
     """快照带需要重判的 ``_identity`` 标记 (排除 / 搁置 / 存疑 / 降级); 放行记录 (``released``) 不算."""
     if IDENTITY_MARK not in snapshot or is_identity_released(snapshot):
@@ -2945,10 +3237,16 @@ async def _fetch_one(
             snap
             and site in RESCUE_SOURCE_IDS
             and site not in on_demand
-            and (is_rescue_rejudgeable(snap) or (_REJUDGE_MARKS.get() and _rescue_rejudge_offline(snap)))  # (fork)
+            and (
+                is_rescue_rejudgeable(snap)
+                or (
+                    keep_marked and _REJUDGE_MARKS.get() and _rescue_rejudge_offline(snap) and not _witness_marked(snap)
+                )
+            )
         ):
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
-            # (fork) 离线重算时因冲突被丢的也重判: 参照这次可能变了 (占位名清掉、日期口径放宽), 与前两段的站同样对待 (``rejudge_identity_marks``).
+            # (fork) 离线重算 (``rejudge_identity_marks``) 时因冲突被丢的也重判: 旧标记是旧规则 (或旧快照时的参照) 的结论, 参照这次可能变了
+            # (占位名清掉、日期口径放宽); 去掉标记后 ``_stale`` 不让用的 (``_rescue_rejudge_offline``) 与用户文件证据定的排除 (``_witness_marked``) 照旧.
             try:
                 return node, _normalize_source_text(
                     MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK}), site
@@ -3284,6 +3582,7 @@ async def _guarded_rescue(
             unavailable,
             on_progress,
             field_total,
+            load_actor_identity,
         )
     except Exception:
         current().exception("rescue phase failed", number=query.number, sites=names)
@@ -3311,6 +3610,11 @@ async def _guarded_rescue(
         current().exception("given-name cast upgrade failed", number=query.number)
 
 
+def _ref_actors(view: SiteView) -> list[FilmActor]:
+    """参照站视图里的演员名 (查演员库用)."""
+    return [FilmActor(name=name) for name in view.actor_names]
+
+
 async def _collect_rescue(
     graph: FetchGraph,
     state: ExecutionState,
@@ -3325,6 +3629,7 @@ async def _collect_rescue(
     unavailable: Mapping[str, str],
     on_progress: ProgressCallback | None,
     field_total: int,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> None:
     """第三段请求阶段: 前两段结束后, 缺关键字段 (或权威站无结果) 时把允许字段里有空的兜底来源**全部**请求, 逐个做身份核对.
 
@@ -3356,14 +3661,24 @@ async def _collect_rescue(
     if runtime_probe:
         reasons.append(RescueTrigger.RUNTIME_UNMATCHED)
     # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
-    costar_gap = approved_missing = False
+    costar_gap = approved_missing = cache_only = cached_full_cast = False
     try:
-        costar_gap = state.costar_supplement and has_non_male_actor(state.result) and _costar_gap(graph, state)
+        cached_full_cast = any(
+            name in COMPLETE_CAST_SITES and _find_snapshot(snapshots, name, None) is not None for name in names
+        )
+        costar_gap = (
+            state.costar_supplement
+            and has_non_male_actor(state.result)
+            and _costar_gap(graph, state, cached_full_cast=cached_full_cast)
+        )
         approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(graph, state))
     except Exception:
         # 共演核实出错只影响共演: 当作没有缺口, 第三段按别的触发原因照常进行.
         current().exception("costar gap check failed", number=query.number)
         costar_gap = approved_missing = False
+    if costar_gap and cached_full_cast and state.costar_narrow:
+        # 官方名单已齐全、只因站点已有缓存快照才进第三段: 只用有缓存的站, 没缓存的不联网
+        cache_only = official_cast_settled(_front_sources(graph, state), state.result.actors, state.actor_identity)
     if costar_gap or approved_missing:
         reasons.append(RescueTrigger.COSTAR_GAP)
         state.costar_triggered = True
@@ -3425,7 +3740,15 @@ async def _collect_rescue(
                 node.site, node.cache_key, RescueStatus.SKIPPED, "costar_archive"
             )
             continue
-        if only_costar and state.costar_narrow and node.site not in COMPLETE_CAST_SITES and node.site not in on_demand:
+        if (
+            only_costar
+            and state.costar_narrow
+            and node.site not in on_demand
+            and (
+                node.site not in COMPLETE_CAST_SITES
+                or (cache_only and _find_snapshot(snapshots, node.site, None) is None)
+            )
+        ):
             # (fork) 只因共演缺口触发时, 给不出完整演员表的站不请求 (``costar_gate``)
             state.fetched[node.cache_key] = None
             state.rescue_reports[node.cache_key] = RescueSiteReport(
@@ -3632,14 +3955,18 @@ async def _collect_rescue(
                 *(m.actors for k, m in _gender_sources(state).items() if m is not None and k != key),
                 data.actors,
             )
-            verdict = judge_rescue(
-                node.site,
-                data,
-                _rescue_references(graph, state),
-                known_male,
-                state.witness.file_duration if state.witness is not None else None,
-                _rescue_supporters(graph, state, key),
-            )
+            references = _rescue_references(graph, state)
+            # 演员维度按演员库认人 (括号别名、别名、实体 id): 先把这个兜底结果与参照名单里的名字查过
+            await _load_names_identity(load_actor_identity, state, [data.actors, *(_ref_actors(r) for r in references)])
+            with actor_entity_scope(state.actor_identity):
+                verdict = judge_rescue(
+                    node.site,
+                    data,
+                    references,
+                    known_male,
+                    state.witness.file_duration if state.witness is not None else None,
+                    _rescue_supporters(graph, state, key),
+                )
             if verdict.supported_by:
                 current().info(
                     "rescue result kept despite conflict: matches file duration, supported by independent sources",
@@ -3648,12 +3975,27 @@ async def _collect_rescue(
                     supported_by=list(verdict.supported_by),
                     conflicts_with=list(verdict.conflicts_with),
                 )
+            if verdict.discounted:
+                current().info(
+                    "rescue conflict ignored: the conflicting references disagree with most other references",
+                    site=node.site,
+                    number=query.number,
+                    discounted=list(verdict.discounted),
+                )
+            if verdict.outvoted or verdict.softened or verdict.soft_conflict:
+                current().info(
+                    "rescue conflicts not counted",
+                    site=node.site,
+                    number=query.number,
+                    accepted=verdict.accepted,
+                    **verdict.basis(),
+                )
             if not verdict.accepted:
                 exclusion = verdict.to_exclusion()
                 exclusion.cache_keys.append(key)
                 state.excluded[key] = exclusion
                 state.rescue_reports[key] = RescueSiteReport(
-                    node.site, key, RescueStatus.DISCARDED, str(verdict.reason)
+                    node.site, key, RescueStatus.DISCARDED, str(verdict.reason), basis=verdict.basis()
                 )
                 if is_on_demand:
                     reassemble.add(key)  # 排除这个站: 它在聚合里给过的字段要重新取
@@ -3667,8 +4009,12 @@ async def _collect_rescue(
                     references=list(verdict.references),
                 )
                 continue
-            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
-            state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
+            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED, basis=verdict.basis())
+            # 写的是本片后来的发行日 (再发 / 再上架): 照样采用, 但发售日 / 配信日不取它 (同再贩页)
+            no_dates = frozenset({MetadataField.RELEASE}) if verdict.withhold_dates else frozenset()
+            state.rescue_candidates.append(
+                RescueCandidate(node, data, wanted_by_key[key] - no_dates, allowed_by_key[key] - no_dates)
+            )
             if is_on_demand:
                 reassemble.add(key)  # 新数据替换旧快照: 来源是这个站的字段要用新数据重新取
             current().info(
@@ -3972,12 +4318,13 @@ def _front_sources(graph: FetchGraph, state: ExecutionState) -> list[tuple[Sourc
     ]
 
 
-def _costar_gap(graph: FetchGraph, state: ExecutionState) -> bool:
+def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: bool = False) -> bool:
     """名单可能漏人, 值得请第三段核实: 前两段有来源列了不在最终名单里的非男共演 (``find_extra_costars``),
     或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人)."""
     front = _front_sources(graph, state)
     if state.costar_narrow and official_cast_settled(front, state.result.actors, state.actor_identity):  # (fork)
-        return False
+        # 第三段有齐全演员表的站已有缓存快照时不受收窄限制 (缓存优先, 不联网; 见 ``costar_gate``)
+        return cached_full_cast
     groups = {site_group(key) for key, _ in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
     if len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
         return True
@@ -4050,6 +4397,28 @@ def _costar_protected(state: ExecutionState, extra: ExtraCostar, *, film: bool =
     )
 
 
+def _collapse_merged_duplicates(
+    merged: ActorMerge, sources: Sequence[tuple[str, Sequence[FilmActor]]], identity: Mapping[str, ActorEntity]
+) -> None:
+    """名单里同一人的两种写法同时在时只留一个 (``collapse_short_duplicates``), 主选名单与补入来源跟着改."""
+    actors, collapsed = collapse_short_duplicates(merged.actors, sources, identity)
+    if not collapsed:
+        return
+    merged.actors = actors
+    by_name = {item.name: item for item in actors}
+    primary: list[FilmActor] = []
+    for item in merged.primary_actors:
+        kept = by_name.get(collapsed.get(item.name, item.name), item)
+        if all(other.name != kept.name for other in primary):
+            primary.append(kept)
+    merged.primary_actors = primary
+    for short, full in collapsed.items():
+        keys = merged.added_by.pop(short, None)
+        if keys and full in merged.added_by:
+            merged.added_by[full] = list(dict.fromkeys([*merged.added_by[full], *keys]))
+        merged.warnings.append(f"{SHORT_DUPLICATE_WARNING}:{short}:{full}")
+
+
 async def _supplement_costars(
     graph: FetchGraph,
     state: ExecutionState,
@@ -4080,6 +4449,17 @@ async def _supplement_costars(
     _drop_unbacked_simplified_names(state, cands)
     sources = [*_front_sources(graph, state), *((c.key, list(c.data.actors)) for c in cands)]
     await _load_names_identity(load_actor_identity, state, [state.result.actors, *(actors for _, actors in sources)])
+    # 第三段来源补齐后才凑得出两个独立站点组的单站写法换人 (主合并只有前两段来源时做不了): 换上已知实体, 被换掉的名字记待审
+    swapped, replaced, support = replace_single_site_in_list(state.result.actors, sources, state.actor_identity)
+    if replaced or [a.name for a in swapped] != [a.name for a in state.result.actors]:
+        # 换人 (记待审) 与短名换成全名写法 (同一人的另一种写法, 不记待审) 都在这里落到名单上
+        before = {a.name for a in state.result.actors}
+        state.result.actors = swapped
+        for name in sorted(support):
+            if name not in before:
+                state.actor_sources.setdefault(name, []).extend(sorted(support[name]))
+        state.replaced_costars.extend(_replaced_costar_entry(item) for item in replaced)
+        state.primary_actors = [n for n in state.primary_actors if n not in before - {a.name for a in swapped}]
     extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
     # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
     matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
@@ -4129,9 +4509,14 @@ async def _supplement_costars(
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
         )
-        state.costars.append(costar_entry(extra, status, reason))
+        if status is CostarStatus.ADOPTED and reason is CostarReason.IDENTITY_AMBIGUOUS:
+            # 两个以上站点组都列了、名字照补, 但演员库几个实体都有这个名字、本片证据也定不出是谁: 待审交人指认挂哪个实体 (名字留在名单里)
+            state.costars.append(costar_entry(extra, CostarStatus.PENDING, reason))
+        else:
+            state.costars.append(costar_entry(extra, status, reason))
         if status is CostarStatus.ADOPTED:
-            adopted.append((extra.actor, extra.sources))
+            # 同名异人按本片证据定出了实体的: 名单里写那个实体的展示名, 落库才挂得准
+            adopted.append((settle_display_names([extra.actor], state.actor_identity)[0], extra.sources))
     # 用户采纳过、这次来源里却找不到的人: 记「来源已无」, 不能写成已补入; 已经在名单里的 (别的来源也列了) 仍记已补入.
     covered = [e.actor.name for e in extras]
     for name in approved_names:
@@ -4146,6 +4531,15 @@ async def _supplement_costars(
         current().info("costars pending review", number=state.number, names=[e["name"] for e in state.costars])
         return
     keys = _apply_rescue_actors(state, adopted)
+    # 补入的全名与名单里已有的短名是同一人 (演员库认得出; 短名同名多人时 find_extra_costars 认不出): 只留全名
+    collapsed_list, collapsed = collapse_short_duplicates(state.result.actors, sources, state.actor_identity)
+    if collapsed:
+        state.result.actors = collapsed_list
+        for short, full in collapsed.items():
+            state.result.item_sources.get("actors", {}).pop(short, None)
+            state.actor_sources.pop(short, None)
+            state.actor_merge_warnings.append(f"{SHORT_DUPLICATE_WARNING}:{short}:{full}")
+        state.primary_actors = list(dict.fromkeys(collapsed.get(n, n) for n in state.primary_actors))
     rescue_keys = [key for key in keys if key in by_key]
     if rescue_keys:
         earlier = state.rescue_field_sources.get(str(MetadataField.ACTORS), [])  # (fork) 兜底补上的名单: 来源接在后面
@@ -4177,7 +4571,9 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
     兜底结果与其中任何一个有冲突就会被丢弃 (``judge_rescue`` 取各参照冲突的并集).
     """
     # 按需站前两段只带着它的旧快照: 它不是这次取到的独立来源, 更不能拿旧快照去核对它自己的新结果.
-    main = set(state.main_sites) - state.on_demand_sites
+    # 再贩页 (同片、不同发行) 的日期是另一次发行的, 不当兜底结果的日期参照 (它仍在主群里供演员 / 简介等)
+    reissue = {key.split(":", 1)[0] for key in state.reissue}
+    main = set(state.main_sites) - state.on_demand_sites - reissue
     views = build_views((node.site, state.usable.get(node.cache_key)) for node in graph.nodes if node.site in main)
     doubtful = {
         site

@@ -861,8 +861,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         mixed: dict[int, dict[str, tuple[str, ...]]] = {}
         for actor_id, by_site in film_site_ids.items():
             # DMM 署名里的女优编号算一个站 (``dmm``): 只有一个编号才计票 (同站两个编号 = 实体里混了同名的两个人, 不计票); 页面名取实体自己的展示名.
-            # r18dev 的编号只在 DMM 没有时顶替 (两者同属 DMM 编号体系, 但 r18dev 的对应未逐一核对).
-            ids = by_site.get("dmm") or by_site.get("r18dev")
+            # 只认 DMM 自己署名的编号: r18dev 的编号体系对应未逐一核对, 不顶替.
+            ids = by_site.get("dmm")
             name = display.get(actor_id)
             if ids and len(ids) == 1 and name:
                 site_ids.setdefault(actor_id, {})["dmm"] = {"dmm": next(iter(ids))}

@@ -93,6 +93,12 @@ def provider_ids_same_person(a: Mapping[str, Any] | None, b: Mapping[str, Any] |
     return len(common) >= PROVIDER_ID_MIN_SITES
 
 
+TIME_ORDERED_FILM_SITES: frozenset[str] = frozenset({"avbase", "javdb", "javdatabase"})
+"""作品表按发行日从新到旧分页取回的资料站: 取回的部分覆盖「最早日 ~ 取回日」之间的全部作品, 缺一部可作反证."""
+HAND_EDITED_FILM_SITES: frozenset[str] = frozenset({"sougouwiki", "avwiki_perfect"})
+"""作品表由编辑者手录的站: 页面解析得再完整 (``films_complete``) 也不等于站点收齐了这位演员的作品, 缺一部不作反证."""
+
+
 @dataclass(frozen=True)
 class CostarRow:
     record: CostarRecord
@@ -336,6 +342,39 @@ class CostarsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
+    async def get_actor_page_film_sites(self, actor_ids: Collection[int], number: str) -> dict[int, frozenset[str]]:
+        """演员 id -> 演员资料站里页面作品列表 (``Actor.raw[站].film_numbers``) 列了这个番号、且该站身份核对已采用 (``actor_identity_records``
+        的 ``accepted``) 的站名; 没有这样的站的演员不出现. 与 ``costar_identity_check`` 的 ``confirmed`` 同一口径, 只读."""
+        ids = sorted({i for i in actor_ids if i is not None})
+        folded = fold_number(number)
+        if not ids or not folded:
+            return {}
+        accepted: dict[int, set[str]] = {}
+        raws: dict[int, dict[str, Any]] = {}
+        async with self._session() as session:
+            for batch in chunks(ids):
+                rows = await session.exec(
+                    select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                        col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted"
+                    )
+                )
+                for actor_id, site in rows.all():
+                    accepted.setdefault(actor_id, set()).add(site)
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is not None:
+                        raws[actor.id] = actor.raw or {}
+        out: dict[int, frozenset[str]] = {}
+        for actor_id, sites in accepted.items():
+            listed = frozenset(
+                site
+                for site in sites
+                if folded
+                in {fold_number(n) for n in (raws.get(actor_id, {}).get(site) or {}).get("film_numbers") or [] if n}
+            )
+            if listed:
+                out[actor_id] = listed
+        return out
+
     async def costar_identity_check(
         self, ids_by_name: Mapping[str, Collection[int]], number: str, *, exclude_metadata_id: int | None = None
     ) -> dict[str, tuple[str, frozenset[str]]]:
@@ -349,7 +388,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
           单一来源列了他又没有冲突时可以补进名单 (``rescue.judge_costar``, 用户 12-18 #9). 「在库里出演」只数别的影片 (``exclude_metadata_id`` 是
           当前这部, 本片的名单正是被判断的对象) 且名单来自网上来源的 (旧 NFO 并进来的名单不是证据, 用户 12-15 / 12-19);
         - ``established`` (fork): 在 ``profiled`` 之上, 实体有资料项且在库里出演 (口径同上) 至少 ``ESTABLISHED_MIN_FILMS`` 部: 不受短名规则限制;
-        - ``unknown``: 演员库里没有这个人 / 只有名字没有资料 / 有 accepted 但作品列表里没有这个番号 (不构成证据).
+        - ``unknown``: 演员库里没有这个人 / 只有名字没有资料 / 有 accepted 且站点列了作品、但作品列表里没有这个番号 (反证, 不算 profiled).
         实体 id 由调用方给 (聚合已按名字查过一次, 这里不再查); 同名多人没有 id, 也是 ``unknown``, 由聚合另按 ``ambiguous`` 处理.
         """
         ids = sorted({i for found in ids_by_name.values() for i in found})
@@ -385,6 +424,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                     counts[actor_id] = counts.get(actor_id, 0) + 1
                 profiled.update(i for i, n in counts.items() if n >= PROFILED_MIN_FILMS)
                 established.update(i for i, n in counts.items() if n >= ESTABLISHED_MIN_FILMS and i in with_profile)
+        release, library_dates = await self._costar_release_context(number, exclude_metadata_id, ids, raws, records)
         out: dict[str, tuple[str, frozenset[str]]] = {}
         for name, found in ids_by_name.items():
             recs = [r for i in found for r in records.get(i, ())]
@@ -398,13 +438,93 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 if folded
                 in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
             )
+            contradicted = (
+                bool(accepted)
+                and not sites
+                and self._film_missing_in_covered_period(accepted, raws, release, library_dates)
+            )
             if sites:
                 verdict = "confirmed"
             elif recs and not accepted:
                 verdict = "suspect"
+            elif contradicted:
+                verdict = "unknown"
             elif len(found) == 1 and (accepted or next(iter(found)) in profiled):
                 verdict = "established" if next(iter(found)) in established else "profiled"
             else:
                 verdict = "unknown"
             out[name] = (verdict, sites)
         return out
+
+    async def _costar_release_context(
+        self,
+        number: str,
+        exclude_metadata_id: int | None,
+        ids: Sequence[int],
+        raws: Mapping[int, dict[str, Any]],
+        records: Mapping[int, Sequence[ActorIdentityRecord]],
+    ) -> tuple[str | None, dict[tuple[int, str], list[str]]]:
+        """本片的发行日 (``YYYY-MM-DD``, 没有则 ``None``), 与被接受的资料站作品表里「库里能对上的作品」的发行日 (按 (演员, 站) 分), 供反证的覆盖期判断."""
+        library: dict[tuple[int, str], list[str]] = {}
+        async with self._session() as session:
+            if exclude_metadata_id is not None:
+                row = (await session.exec(select(Metadata.release).where(Metadata.id == exclude_metadata_id))).first()
+            else:
+                row = (await session.exec(select(Metadata.release).where(Metadata.number == number))).first()
+            release = str(row)[:10] if row else None
+            if release is None:
+                return None, library
+            for actor_id in ids:
+                for rec in records.get(actor_id, ()):
+                    if rec.status != "accepted":
+                        continue
+                    numbers = list((raws.get(actor_id, {}).get(rec.site) or {}).get("film_numbers") or [])
+                    dates: list[str] = []
+                    for batch in chunks(numbers):
+                        dates += [
+                            str(r)[:10]
+                            for r in (
+                                await session.exec(select(Metadata.release).where(col(Metadata.number).in_(batch)))
+                            ).all()
+                            if r
+                        ]
+                    library[(actor_id, rec.site)] = dates
+        return release, library
+
+    @staticmethod
+    def _film_missing_in_covered_period(
+        accepted: Sequence[ActorIdentityRecord],
+        raws: Mapping[int, dict[str, Any]],
+        release: str | None,
+        library_dates: Mapping[tuple[int, str], Sequence[str]],
+    ) -> bool:
+        """被接受的资料站列了作品却没有本片, 且至少一个这样的站的作品表覆盖本片发行日所在的时期: 反证.
+
+        只认作品表按时间连续的站 (``TIME_ORDERED_FILM_SITES``: 分页从新到旧; 或站点自己声明列全, ``films_complete``). 编辑手录的站
+        (``HAND_EDITED_FILM_SITES``) 条目不全、也不随新片更新, 缺一部不说明什么, 不参与.
+        覆盖期: 下限取站点给的 ``films_oldest`` 与库里能对上的作品里最早的; 上限取 min(快照取回日 (旧快照没有就用判定日), 库里能对上的作品里最晚的发行日):
+        快照之后才发行的片, 表里本来就不会有. 本片没有发行日、作品表没有任何日期时不判反证.
+        """
+        if not release:
+            return False
+        for rec in accepted:
+            snap = raws.get(rec.actor_id, {}).get(rec.site) or {}
+            if not snap.get("film_numbers"):
+                continue
+            if rec.site in HAND_EDITED_FILM_SITES or (
+                rec.site not in TIME_ORDERED_FILM_SITES and not snap.get("films_complete")
+            ):
+                continue
+            dates = [d for d in library_dates.get((rec.actor_id, rec.site), ()) if d]
+            oldest = snap.get("films_oldest")
+            lows = [d for d in (oldest, *dates) if d]
+            if not lows:
+                continue
+            low = min(lows)
+            fetched = (
+                snap.get("fetched_at") or rec.snapshot_fetched_at or rec.assessed_at.isoformat()
+            )  # 旧快照没记取回日时用判定日
+            highs = [str(d)[:10] for d in (fetched, max(dates) if dates else None) if d]
+            if highs and low <= release <= min(highs):  # 没有任何上限依据时不判: 不知道快照覆盖到哪天
+                return True
+        return False

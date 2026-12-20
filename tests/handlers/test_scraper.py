@@ -390,11 +390,12 @@ class TestScrapeHandler:
                 self.partials.append(query.partial_result)
                 return self._metadata
 
+        # 两段同一部片 (发售日一致): 第二段新站与主群没有任何正面一致时会 held (不供值), 这里要它供图.
         declared = RecordingFetcher(
-            MediaMetadata(number="PHASE-001", title="FromDeclared", poster_urls=["http://p2.jpg"])
+            MediaMetadata(number="PHASE-001", title="FromDeclared", release="2020-01-01", poster_urls=["http://p2.jpg"])
         )
         first_phase = RecordingFetcher(
-            MediaMetadata(number="PHASE-001", title="FromPhase1", poster_urls=["http://p1.jpg"])
+            MediaMetadata(number="PHASE-001", title="FromPhase1", release="2020-01-01", poster_urls=["http://p1.jpg"])
         )
         catalog = (SourceDescriptor(id="javdb", name="javdb", traits=frozenset({"needs_partial"})),)
         h = ScrapeHandler(

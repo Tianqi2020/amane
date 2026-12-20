@@ -137,7 +137,7 @@ _REISSUE = _REAL.model_copy(update={"release": "2021-11-03", "studio": "片商�
             132.8,
             {"r18dev"},
             set(),
-            "file_duration",
+            "duration_closer",
             id="两群片长都在容差里-明显更接近文件的一群为准",
         ),
         pytest.param(
@@ -151,17 +151,17 @@ _REISSUE = _REAL.model_copy(update={"release": "2021-11-03", "studio": "片商�
         pytest.param(
             {"dmm": _REAL, "mgstage": _REAL, "official": _REISSUE},
             130.0,
-            set(),
             {"official"},
-            "majority",
-            id="时长分不出-独立站点组多数为准-少数只搁置",
+            set(),
+            "group_majority",
+            id="时长分不出-独立站点组多数为准-少数排除",
         ),
         pytest.param(
             {"dmm": _REAL, "mgstage": _REAL, "official": _REISSUE},
             None,
-            set(),
             {"official"},
-            "majority",
+            set(),
+            "group_majority",
             id="文件时长未知也按多数",
         ),
         pytest.param(
@@ -185,7 +185,8 @@ _REISSUE = _REAL.model_copy(update={"release": "2021-11-03", "studio": "片商�
 def test_authority_dispute_is_settled_by_duration_then_by_independent_groups(
     results: dict[str, MediaMetadata], minutes: float | None, excluded: set[str], held: set[str], basis: str
 ) -> None:
-    """权威站之间判为不同片: 先按文件时长 (吻合的锚 / 片长明显更接近), 再按独立站点组多数; 都定不下时整批存疑, 不排除."""
+    """权威站之间判为不同片: 先按文件时长 (吻合的锚 / 片长明显更接近), 再按独立站点组多数 (至少两组且严格多, 输家确定排除,
+    口径见 ``identity._resolve_authority_conflict``); 都定不下时整批存疑, 不排除."""
     judgement = judge_sites(_views(results), witness=_witness(minutes))
     assert set(judgement.excluded) == excluded
     assert set(judgement.held) == held

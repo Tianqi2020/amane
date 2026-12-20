@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from alembic import command
@@ -106,12 +106,101 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
     assert verdicts == {
         "確認花子": ("confirmed", frozenset({"avbase"})),
         "疑惑花子": ("suspect", frozenset()),
-        # (fork, 用户 12-19) 演员库里有他、不是占位 (有通过的站点身份记录、库里出演 2 部以上或有资料 / 头像), 作品对不上也不当反证: profiled
+        # (fork, 用户 12-19) 被接受的资料站列了作品、却没有本片, 且本片没有发行日期: 不判反证 (覆盖期无从比), 退回「有资料不是占位」: profiled.
+        # 有发行日期时的反证条件 (所有被接受并列了作品表的站都没有本片, 且至少一站的作品表覆盖本片发行日所在时期) 见下面 test_missing_film_*
         "不明花子": ("profiled", frozenset()),
         "占位花子": ("unknown", frozenset()),  # 占位 (没有资料、头像、站点记录, 库里只有这部): 仍是 unknown
         "没有此人": ("unknown", frozenset()),
     }
     _ = ActorGender  # 保持导入 (性别口径见聚合测试)
+
+
+async def _missing_film_verdict(
+    repo: Repository, release: str, sites: dict[str, dict[str, str]], extra: dict[str, dict[str, Any]] | None = None
+) -> str:
+    """sites: 站 -> {库里能对上的作品番号: 发行日}; 本片 (NOW-001, 发行日 ``release``) 一律不在任何站的作品表里 (除非 sites 里写了)."""
+    cur = await repo.upsert_metadata(number="NOW-001", release=release, actors=["老演员"])
+    works = {n: d for site in sites.values() for n, d in site.items() if n != "NOW-001"}
+    for n, d in works.items():
+        await repo.upsert_metadata(number=n, release=d, actors=["老演员"])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "老演员"))).one()
+        assert actor.id
+        actor.raw = {
+            site: {"film_numbers": list(works_of), **((extra or {}).get(site) or {})}
+            for site, works_of in sites.items()
+        }
+        session.add(actor)
+        session.add_all(
+            ActorIdentityRecord(actor_id=actor.id, site=site, evidence="confirmed", status="accepted") for site in sites
+        )
+        await session.commit()
+        actor_id = actor.id
+    verdicts = await repo.costar_identity_check({"老演员": {actor_id}}, "NOW-001", exclude_metadata_id=cur.id)
+    return verdicts["老演员"][0]
+
+
+@pytest.mark.asyncio
+async def test_missing_film_is_counter_evidence_only_when_the_list_covers_the_period(repo: Repository) -> None:
+    # 作品表只有 2013~2015 年的作品, 本片 2010 年没列: 覆盖不到本片的时期, 不算反证 (老演员的作品表常只列一部分)
+    late = {"LATE-001": "2013-01-01", "LATE-002": "2015-01-01"}
+    assert await _missing_film_verdict(repo, "2010-05-01", {"avbase": late}) != "unknown"
+
+
+@pytest.mark.asyncio
+async def test_missing_film_inside_the_covered_period_is_counter_evidence(repo: Repository) -> None:
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    assert await _missing_film_verdict(repo, "2012-05-01", {"avbase": span}) == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_missing_film_is_not_counter_evidence_when_another_site_lists_it(repo: Repository) -> None:
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    assert (
+        await _missing_film_verdict(
+            repo, "2012-05-01", {"avbase": span, "sougouwiki": {**span, "NOW-001": "2012-05-01"}}
+        )
+        == "confirmed"
+    )
+
+
+@pytest.mark.asyncio
+async def test_hand_edited_film_table_is_not_counter_evidence(repo: Repository) -> None:
+    """编辑手录的站 (列不全、films_complete 为假) 缺一部不算反证, 即使有最早日期."""
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    verdict = await _missing_film_verdict(
+        repo, "2012-05-01", {"sougouwiki": span}, {"sougouwiki": {"films_oldest": "2009-01-01"}}
+    )
+    assert verdict != "unknown"
+
+
+@pytest.mark.asyncio
+async def test_hand_edited_film_table_marked_complete_is_still_not_counter_evidence(repo: Repository) -> None:
+    """页面解析得完整 (films_complete) 也一样: 手录站不等于收齐了作品."""
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    verdict = await _missing_film_verdict(
+        repo, "2012-05-01", {"sougouwiki": span}, {"sougouwiki": {"films_oldest": "2009-01-01", "films_complete": True}}
+    )
+    assert verdict != "unknown"
+
+
+@pytest.mark.asyncio
+async def test_complete_table_of_any_site_is_counter_evidence(repo: Repository) -> None:
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    verdict = await _missing_film_verdict(
+        repo, "2012-05-01", {"minnano": span}, {"minnano": {"films_complete": True, "films_oldest": "2009-01-01"}}
+    )
+    assert verdict == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_film_released_after_the_snapshot_is_not_counter_evidence(repo: Repository) -> None:
+    """库里对上的最晚一部是 2020 年 (之后补进的), 但快照 2015 年取回: 2018 年的片本来就不会在表里."""
+    span = {"SPAN-001": "2009-01-01", "SPAN-002": "2020-01-01"}
+    after = await _missing_film_verdict(
+        repo, "2018-05-01", {"avbase": span}, {"avbase": {"fetched_at": "2015-01-01T00:00:00+00:00"}}
+    )
+    assert after != "unknown"
 
 
 @pytest.mark.parametrize(

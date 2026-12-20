@@ -4,7 +4,8 @@
 三处收窄, 设置 ``scraping.costar_gap_narrow`` 关闭即回到旧行为:
 
 1. **官方名单齐全就不触发** (``official_cast_settled``): 前两段有官方来源 (DMM / 片商官网等, ``OFFICIAL_ACTOR_SITES``) 给了与当前名单有交集的名单,
-   且每个列了名单的来源 (旧 NFO 不算) 的非男人数都与当前名单一致: 官方名单是出演者的依据, 人数对得上说明没有漏人, 不为「只有一个站点组」请求兜底.
+   且每个列了名单的来源 (旧 NFO 不算) 的非男人数都与当前名单一致, 并且官方名单与至少一个非官方独立站点组人数和成员都一致 (``two_lists_agree``):
+   只有官方一份名单时不算齐全 (官方没列某人不算反证), 另有一个独立站点组印证才不触发. 第三段站已有缓存快照时不受收窄限制 (``cached_full_cast``, 缓存优先, 不联网).
    官方名单只写名不写姓 (``given_name.given_only``) 时不算: 说明不了是谁, 全名要靠完整演员表的来源.
 2. **只问能给完整演员表的站** (``COMPLETE_CAST_SITES``): 只因共演缺口触发时, 其余兜底站 (存档站本来就跳过; javtrailers / surugaya 的演员栏只是商品页上的摘录) 不请求.
 3. **两站一致即停** (``batches`` + ``two_lists_agree``): 这些站按路由顺序每两个一批请求; 一批请求完后, 通过身份核对的结果里已有两个独立站点组给出一致的
@@ -66,8 +67,8 @@ def official_cast_settled(
     current: Sequence[FilmActor],
     identity: Mapping[str, ActorEntity],
 ) -> bool:
-    """官方来源名单齐全且各来源人数一致: 前两段有官方来源的名单与当前名单有交集, 且每个列了名单的来源 (旧 NFO 不算) 非男人数都等于当前名单的.
-    非男署名全是只写名的官方名单不算 (``given_only``)."""
+    """官方来源名单齐全且被另一个独立站点组印证: 前两段有官方来源的名单与当前名单有交集, 每个列了名单的来源 (旧 NFO 不算) 非男人数都等于当前名单的,
+    且官方名单与至少一个非官方站点组人数和成员都一致. 非男署名全是只写名的官方名单不算 (``given_only``)."""
     usable = [(key, actors) for key, actors in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
     want = len(_non_male(current))
     if not want:
@@ -82,7 +83,21 @@ def official_cast_settled(
     ]
     if not official:
         return False
-    return all(len(_non_male(actors)) == want for _, actors in usable if _non_male(actors))
+    if not all(len(_non_male(actors)) == want for _, actors in usable if _non_male(actors)):
+        return False
+    official_keys = [
+        (key, actors)
+        for key, actors in usable
+        if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and not given_only(_non_male(actors))
+    ]
+    others = [(key, actors) for key, actors in usable if key.split(":", 1)[0] not in OFFICIAL_ACTOR_SITES]
+    return any(
+        two_lists_agree([(off_key, off_actors), (key, actors)], current, identity)
+        for off_key, off_actors in official_keys
+        if any(matcher.same(a.name, b.name) for a in off_actors for b in current)
+        for key, actors in others
+        if site_group(key) != site_group(off_key)
+    )
 
 
 def two_lists_agree(

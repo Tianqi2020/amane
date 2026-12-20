@@ -245,6 +245,28 @@ def test_sougouwiki_title_sections() -> None:
         ("杏", ActorGender.FEMALE, ["杏"]),
         ("雫", ActorGender.FEMALE, ["雫"]),
         ("ザーメン", ActorGender.FEMALE, ["ザーメン"]),
+        # 描述词加人数 (官方站把「出演者不公开」写成人数)
+        ("素人4名", ActorGender.UNKNOWN, []),
+        ("素人 4名", ActorGender.UNKNOWN, []),
+        ("女優 3名", ActorGender.UNKNOWN, []),
+        ("女優3名", ActorGender.UNKNOWN, []),
+        ("素人女性4名", ActorGender.UNKNOWN, []),
+        ("素人女性４人", ActorGender.UNKNOWN, []),
+        ("男優2名", ActorGender.UNKNOWN, []),
+        ("計5名", ActorGender.UNKNOWN, []),
+        ("ほか計5名", ActorGender.UNKNOWN, []),
+        ("他多数", ActorGender.UNKNOWN, []),
+        ("ほか多数", ActorGender.UNKNOWN, []),
+        ("素人女性", ActorGender.UNKNOWN, []),
+        # 名字加「ほか計N名」(wiki 的署名写法): 第一层保留原样, 聚合读来源时由 cast_names 拆出名字 (见 tests/crawlers/test_cast_names.py)
+        ("星空もあほか計6名", ActorGender.FEMALE, ["星空もあほか計6名"]),
+        ("星空もあ他3名", ActorGender.FEMALE, ["星空もあ他3名"]),
+        ("星空もあほか3人", ActorGender.FEMALE, ["星空もあほか3人"]),
+        ("星空もあ他多数", ActorGender.FEMALE, ["星空もあ他多数"]),
+        ("素人ほか計4名", ActorGender.FEMALE, []),  # 前面不是人名: 整个是人数描述
+        # 真名不受影响
+        ("素人娘ほのか", ActorGender.FEMALE, ["素人娘ほのか"]),
+        ("他人", ActorGender.FEMALE, ["他人"]),
     ],
 )
 def test_scrub_actor_name(raw: str, gender: ActorGender, names: list[str]) -> None:

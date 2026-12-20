@@ -165,7 +165,18 @@ class TestDisputedSources:
         assert result.excluded_sources == []
         assert [item["site"] for item in result.identity_disputes] == [BUS]
         assert set(result.raw) == {"javdb", BUS}
+        # 平票: 存疑标记只落在排后的站, 谁对谁错不知道 -> 不让位 (否则结果随站点顺序变)
         assert set(result.metadata.source_urls) == {"javdb", BUS}
+
+    @pytest.mark.asyncio
+    async def test_tie_result_does_not_depend_on_site_order(self) -> None:
+        data = _midv()
+        crawlers = _crawlers({"javdb": data[DMM], "javbus": data[BUS]})
+        a = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS]))
+        b = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority([BUS, "javdb"]))
+        assert set(a.metadata.source_urls) == set(b.metadata.source_urls) == {"javdb", BUS}
+        assert set(a.metadata.external_ids) == set(b.metadata.external_ids)
+        assert {s.site for s in a.metadata.scores} == {s.site for s in b.metadata.scores}
 
     @pytest.mark.asyncio
     async def test_two_authorities_exclude_aggregators_on_the_wrong_film(self) -> None:
@@ -419,3 +430,94 @@ class TestOfflineRejudge:
         cache[R18]["_identity"] = identity_mark("excluded", "2026-12-11T00:00:00+00:00", {"reason": NARROWED_REASON})
         judged = await self._run(data, cache, rejudge=True)
         assert judged.usable.get(R18) is None  # 标记还在: 不进聚合
+
+
+class TestOfflineRejudgeRescueSites:
+    @pytest.mark.asyncio
+    async def test_rescue_site_with_an_old_conflicting_exclusion_is_rejudged_offline(self) -> None:
+        """兜底来源 (avwiki 等) 旧标记带冲突维度: 离线重算也按现行规则重判, 不让旧规则的结论永远留着; 不重算时仍是排除."""
+        from amane.aggregate import cache_only_sites, rejudge_identity_marks
+        from amane.aggregate.stale import identity_mark
+
+        data = _midv()
+        data["avwiki"] = data[DMM].model_copy(update={"series": None})
+        mark = identity_mark(
+            "excluded",
+            "2026-12-11T00:00:00+00:00",
+            {"conflicts_with": [DMM], "dimensions": ["actors"], "main_sites": [DMM]},
+        )
+        cache = {site: meta.model_dump() for site, meta in data.items()}
+        cache["avwiki"]["_identity"] = mark
+
+        async def run(rejudge: bool):
+            crawlers = _crawlers(data)
+            with cache_only_sites(list(crawlers)), rejudge_identity_marks(rejudge):
+                return await execute_graph(
+                    build_graph(_priority([DMM, R18, OFF, "avwiki"]), {}),
+                    crawlers,
+                    SearchQuery("MIDV-023"),
+                    db_cache=cache,
+                )
+
+        assert (await run(False)).usable.get("avwiki") is None
+        judged = await run(True)
+        assert judged.usable.get("avwiki") is not None and "avwiki" not in judged.excluded
+
+
+class TestSeriesGateTrust:
+    """系列闸里「身份没定下的站」: 只降级时主群的官方站照旧优先, 锚被质疑才全部不可信."""
+
+    @staticmethod
+    def _state(**kw):
+        from amane.aggregate.engine import ExecutionState
+
+        state = ExecutionState(number="MIDV-023")
+        state.fetched = {DMM: None, "r18dev": None, "javdb": None}
+        for key, value in kw.items():
+            setattr(state, key, value)
+        return state
+
+    def test_only_a_demoted_authority_keeps_the_confirmed_main_group_official(self) -> None:
+        from amane.aggregate.engine import _identity_unsettled_sites
+
+        state = self._state(identity_frozen=True, main_sites=(DMM, "javdb"), disputed={"r18dev": object()})
+        assert _identity_unsettled_sites(state) == {"r18dev"}  # dmm 照旧官方优先
+
+    def test_frozen_without_a_main_group_or_with_a_doubted_anchor_trusts_nobody(self) -> None:
+        from amane.aggregate.engine import _identity_unsettled_sites
+
+        everything = {DMM, "r18dev", "javdb"}
+        assert _identity_unsettled_sites(self._state(identity_frozen=True, main_sites=())) == everything
+        assert (
+            _identity_unsettled_sites(self._state(identity_frozen=True, main_sites=(DMM,), anchor_doubted=True))
+            == everything
+        )
+
+    def test_settled_identity_only_distrusts_disputed_sites(self) -> None:
+        from amane.aggregate.engine import _identity_unsettled_sites
+
+        assert _identity_unsettled_sites(self._state(main_sites=(DMM,), disputed={"javdb": object()})) == {"javdb"}
+
+
+class TestOfflineRejudgeKeepsWitnessMarks:
+    @pytest.mark.asyncio
+    async def test_rescue_site_excluded_by_the_user_witness_stays_excluded_offline(self) -> None:
+        """用户文件证据 / 手改值定的排除 (basis user_witness) 站级核对重算不出来: 兜底来源离线重判时保留标记, 不进聚合."""
+        from amane.aggregate import cache_only_sites, rejudge_identity_marks
+        from amane.aggregate.identity import USER_WITNESS_BASIS
+        from amane.aggregate.stale import identity_mark
+
+        data = _midv()
+        data["avwiki"] = data[DMM].model_copy(update={"series": None})
+        cache = {site: meta.model_dump() for site, meta in data.items()}
+        cache["avwiki"]["_identity"] = identity_mark(
+            "excluded",
+            "2026-12-11T00:00:00+00:00",
+            {"conflicts_with": [DMM], "dimensions": ["title"], "basis": USER_WITNESS_BASIS},
+        )
+        crawlers = _crawlers(data)
+        with cache_only_sites(list(crawlers)), rejudge_identity_marks(True):
+            state = await execute_graph(
+                build_graph(_priority([DMM, R18, OFF, "avwiki"]), {}), crawlers, SearchQuery("MIDV-023"), db_cache=cache
+            )
+        assert state.usable.get("avwiki") is None

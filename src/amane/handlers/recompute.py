@@ -335,7 +335,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 sources_only_sites=built.sources_only_sites,
                 changed_sites=built.changed_sites,
                 sites=store_api.site_states(sb.outcome),
-                would_record_costars=sb.outcome.would_record_costars,
                 rejudge_conflict=sb.outcome.rejudge_conflict,
                 voided_witness_marks=sb.outcome.voided_witness_marks,
             )

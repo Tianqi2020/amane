@@ -167,6 +167,74 @@ class TestJudge:
         assert {Dimension.DATE, Dimension.RUNTIME, Dimension.ACTORS} <= set(verdict.conflict)
         assert set(verdict.conflicts_with) == {DB, BUS}
 
+    def _other_film(self, **kw: object) -> MediaMetadata:
+        base: dict[str, object] = {"release": "2021-03-01", "runtime": 90, "actors": ["別人"]}
+        base.update(kw)
+        return _film(**base)
+
+    def test_reference_that_conflicts_with_the_other_references_is_not_a_conflict(self) -> None:
+        # 一个参照 (再贩页) 与别的参照互相冲突、只有它与兜底结果冲突: 它是离群的, 不算冲突 (多数口径).
+        refs = build_views([(DB, self._other_film()), (BUS, _film()), (DMM, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert verdict.accepted and verdict.reason is None
+        assert verdict.conflict == ()
+        assert verdict.discounted == (DB,)
+
+    def test_authoritative_reference_is_never_an_outlier(self) -> None:
+        # 存疑的权威站 (dmm) 说的是另一部片, 两个聚合站 (不同站点组) 与兜底结果一致: 权威站不能被两个聚合站判成离群, 冲突照算.
+        refs = build_views([(DMM, self._other_film()), (DB, _film()), (BUS, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+        assert verdict.discounted == ()
+
+    def test_outlier_must_itself_conflict_with_an_authoritative_anchor(self) -> None:
+        # 与兜底结果一致的参照里没有权威站 (两个聚合站): 再贩页与它们冲突也不算离群; 但它只是一个非权威站, 少数的一票不否决 (记 outvoted).
+        refs = build_views([(DB, _film()), (BUS, _film()), ("javlibrary", self._other_film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert verdict.discounted == ()
+        assert verdict.accepted and verdict.outvoted == ("javlibrary",)
+        assert verdict.basis()["outvoted"] == ["javlibrary"]
+
+    def test_conflicting_reference_without_majority_against_it_still_conflicts(self) -> None:
+        # 一票对一票、冲突方不是权威站: 一个非权威参照不能否决 (不是离群, 是被压过).
+        refs = build_views([(DB, self._other_film()), (BUS, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert verdict.accepted and verdict.outvoted == (DB,)
+        assert verdict.discounted == ()
+
+    def test_tie_with_an_authoritative_reference_on_the_conflict_side_excludes(self) -> None:
+        refs = build_views([(DMM, self._other_film()), (BUS, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+
+    def test_more_conflicting_groups_than_agreeing_groups_exclude(self) -> None:
+        refs = build_views([(DB, self._other_film()), ("javlibrary", self._other_film()), (BUS, _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+
+    def test_reference_without_data_on_the_conflicting_dimension_does_not_back_the_candidate(self) -> None:
+        # 参照只在演员上与兜底结果一致、没有日期: 日期上与兜底结果冲突的那一个参照无人反驳, 照样排除.
+        refs = build_views(
+            [
+                (DB, MediaMetadata(number=NUMBER, actors=[FilmActor(name=ACTRESS)], title=TITLE)),
+                ("javlibrary", _film(release="2013-02-01")),
+            ]
+        )
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+
+    def test_conflicting_references_of_one_group_do_not_outvote(self) -> None:
+        # 与兜底结果一致的参照只有一个站点组 (dmm 与 r18dev 同源): 一组对一组, 冲突方 (javdb) 不是权威站, 不否决.
+        refs = build_views([(DB, self._other_film()), (DMM, _film()), ("r18dev", _film())])
+        verdict = judge_rescue(WB, _archived(), refs)
+        assert verdict.accepted and verdict.outvoted == (DB,)
+
+    def test_reference_conflicting_only_with_the_candidate_keeps_the_conflict(self) -> None:
+        # 与兜底结果冲突的参照, 与一致的那几个参照并不冲突: 是兜底结果自己不对, 不能免.
+        refs = build_views([(DB, _film()), (BUS, _film()), (DMM, _film())])
+        verdict = judge_rescue(WB, _archived(release="2013-02-01", runtime=90, actors=["別人"]), refs)
+        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
+
     def test_single_conflicting_dimension_is_rejected_too(self) -> None:
         verdict = judge_rescue(WB, _archived(runtime=60), self._refs())
         assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT

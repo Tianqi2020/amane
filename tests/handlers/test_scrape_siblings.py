@@ -114,14 +114,14 @@ async def test_bound_sibling_is_scraped_with_hint(
 async def test_wrong_film_dropped_and_falls_back_to_legacy_nfo(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """站点给的是另一部片 (年份不符): 当作没找到, 改用文件旁的旧 NFO, 不报失败."""
+    """站点给的是另一部片 (年份不符): 当作没找到, 读文件旁的旧 NFO, 不报失败; 条目已有的值保持不动 (旧 NFO 不是可信来源, 不覆盖库里现值)."""
     _main, other = await _siblings(repo)
     media_id = await _video(repo, tmp_path, "a", 2009, meta_id=other.id)
     site = FilmSite(2015, "另一部片")
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert result.success, result.error
     saved = await repo.get_metadata_by_number(NUMBER, "2009")
-    assert saved is not None and saved.title == "旧 NFO 2009"
+    assert saved is not None and saved.title == "拆出的条目"
     assert set(saved.raw) == {"local_nfo"}
     assert (await repo.get_metadata_by_number(NUMBER)).title == "主条目"  # type: ignore[union-attr]
 
@@ -302,7 +302,7 @@ async def test_nfo_without_year_falls_back_to_entry_release_year(
     hint = site.queries[0].hint
     assert hint is not None and hint.year == 2015 and hint.studio is None  # 旧 NFO 的片商不进线索
     saved = await repo.get_metadata_by_number(NUMBER)
-    assert saved is not None and saved.title == "标题"  # 站点结果被丢, 改用旧 NFO
+    assert saved is not None and saved.title == "主条目"  # 站点结果被丢; 旧 NFO 不覆盖库里现值
     assert set(saved.raw) == {"local_nfo"}
     assert result.success
     assert (await repo.get_metadata_by_number(NUMBER, "2009")).title == "拆出的条目"  # type: ignore[union-attr]

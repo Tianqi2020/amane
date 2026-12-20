@@ -210,6 +210,39 @@ async def test_shared_credit_ignores_a_witness_already_credited_in_the_film(repo
     assert await _film(repo, "SGA-074") == (cast, cast)
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_shared_credit_witness_that_the_display_entity_also_holds_does_not_settle(repo: Repository) -> None:
+    """STSK-143 的形状: 「菜月れな」是一位演员的展示名、另一位的别名; 别的站写的「香月みお」两位都有, 说明不了是谁 —— 照旧归展示名那一位."""
+    await _actor(repo, "菜月れな", aliases=["香月みお"])
+    await _actor(repo, "栗畑なずな", aliases=["香月みお", "菜月れな"])
+    await repo.upsert_metadata(
+        "STSK-143", actors=["菜月れな"], raw={"avbase": {"actors": ["菜月れな"]}, "javdb": {"actors": ["香月みお"]}}
+    )
+    assert await _film(repo, "STSK-143") == (["菜月れな"], ["菜月れな"])
+
+
+@pytest.mark.parametrize(
+    ("other", "aliases", "credit", "witness"),
+    [
+        pytest.param("ＡＳＵＫＡ", ["ASUKA"], "ASUKA", "ＡＳＵＫＡ", id="别的站只是全角写法: 说的还是这个写法"),
+        pytest.param("竹内紗里奈", ["Risa", "RISA"], "RISA", "Risa", id="别的站只是大小写不同"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_shared_credit_witness_with_the_same_key_does_not_settle(
+    repo: Repository, other: str, aliases: list[str], credit: str, witness: str
+) -> None:
+    """PGD-619 / CLUB-508 的形状: 写法是一位演员的展示名, 另有几位当别名; 别的站写的只是同一个写法的全角 / 大小写变体 (恰是其中一位共用者
+    的展示名或别名), 不能拿来认成别人."""
+    await _actor(repo, credit)
+    await _actor(repo, other, aliases=aliases)
+    await _actor(repo, "別人乙", aliases=[credit])
+    await repo.upsert_metadata(
+        "PGD-619", actors=[credit], raw={"dmm": {"actors": [credit]}, "official": {"actors": [witness]}}
+    )
+    assert await _film(repo, "PGD-619") == ([credit], [credit])
+
+
 @pytest.mark.parametrize(
     ("credit", "expected", "note_alias"),
     [

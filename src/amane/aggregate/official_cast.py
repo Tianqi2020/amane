@@ -22,16 +22,97 @@ from ..crawlers.models import FilmActor
 from ..enums import ActorGender
 from ..parsing.actor_name import split_actor_aliases
 from ..utils.name_key import match_key
-from .actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES, site_group
+from .actor_dup import is_short_kana
+from .actor_merge import (
+    NON_ACTOR_VOTER_SITES,
+    NON_INDEPENDENT_SITES,
+    OFFICIAL_ACTOR_SITES,
+    ActorEntity,
+    _Matcher,
+    gender_key,
+    site_group,
+)
 from .given_name import is_given_name
 
 __all__ = [
+    "SHORT_NAME_HELD_WARNING",
     "FilmOfficialView",
+    "HeldName",
     "OfficialCastResult",
     "OfficialName",
     "decide_official_name",
+    "hold_single_site_short_names",
     "reconcile_official_cast",
 ]
+
+
+SHORT_NAME_HELD_WARNING = "short_name_held"
+"""写进演员合并警告 (``short_name_held:<名字>``): 只有一个站点组列出的短名, 没有取用, 交人工 (用户 12-18「短名单站进待审」); 同时每个被拿掉的名字
+由引擎记一条待审共演 (``HeldName``), 名字不会悄悄消失."""
+
+
+@dataclass(frozen=True)
+class HeldName:
+    """被拿掉、交人工的单站短名."""
+
+    name: str
+    written: dict[str, str]
+    """来源键 -> 该来源里的写法 (按来源顺序)."""
+    groups: tuple[str, ...]
+    """给出它的站点组 (只有一个)."""
+    ambiguous: bool = False
+    """名字在演员库里命中多个互不相干的实体 (同名异人)."""
+
+
+def hold_single_site_short_names(
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity],
+    keep: Collection[str] = (),
+) -> tuple[list[tuple[str, list[FilmActor]]], list[HeldName]]:
+    """只有一个站点组列出的短名 (``is_short_kana``: 只有名没有姓、不超过 3 字的假名) 不取用, 交人工; 官方来源也一样 (用户 12-18「短名单站进待审」).
+
+    例外 (取用): 演员库里这个名字唯一对应一个实体、有资料且在库里出演不少于 ``ESTABLISHED_MIN_FILMS`` 部 (``ActorEntity.established``, 与共演判定同一口径,
+    名字再短也不会是同名的另一个人); 别的独立站点组 (旧 NFO 不算, 同源的 dmm / r18dev 算一组) 也列了它; 用户采纳过的共演 (``keep``);
+    没有别的独立来源有名单 (没有可对照的, 全拿掉名单会空).
+    库里命中多人的短名 (``ActorEntity.ambiguous``) 与只是资料不足的短名处理相同, 只是 ``HeldName.ambiguous`` 记下原因.
+    被拿掉的名字返回给调用方记待审并留警告."""
+    kept_keys = {gender_key(name) for name in keep}
+    matcher = _Matcher(
+        identity
+    )  # 别处列的同一人: 括号别名 (``名（别名）``) 与演员库别名 / 实体 id 都算, 不只比完全相同的写法
+    out: list[tuple[str, list[FilmActor]]] = []
+    held: dict[str, HeldName] = {}
+    for key, actors in sources:
+        group = site_group(key)
+        if key.split(":", 1)[0] in NON_INDEPENDENT_SITES:
+            out.append((key, list(actors)))
+            continue
+        others = [
+            (k, a)
+            for k, a in sources
+            if site_group(k) != group and k.split(":", 1)[0] not in NON_INDEPENDENT_SITES and a
+        ]
+        if not others:
+            out.append((key, list(actors)))
+            continue
+        elsewhere = [item for _, a in others for item in a]
+        kept: list[FilmActor] = []
+        for item in actors:
+            entity = identity.get(item.name)
+            if (
+                is_short_kana(item.name)
+                and not (entity is not None and entity.established)
+                and not any(matcher.same(item.name, other.name) for other in elsewhere)
+                and gender_key(item.name) not in kept_keys
+            ):
+                prior = held.get(item.name)
+                written = {**(prior.written if prior else {}), key: item.name}
+                held[item.name] = HeldName(item.name, written, (group,), bool(entity is not None and entity.ambiguous))
+                continue
+            kept.append(item)
+        if kept:
+            out.append((key, kept))
+    return out, list(held.values())
 
 
 @dataclass

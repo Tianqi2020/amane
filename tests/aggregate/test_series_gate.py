@@ -1,8 +1,13 @@
 """系列取值的闸 (用户 12-19 核实报告 #5): 官方来源有系列名只认官方; 明显不是系列名的值 (单字符 / 类型标签 / 整句片名) 不取."""
 
+from collections import defaultdict
+
 import pytest
 
+from amane.aggregate import aggregate
 from amane.aggregate.series_gate import build_series_gate, not_a_series_reason
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from tests.aggregate.test_engine import MockCrawler
 
 TITLES = ["夏休みに古い灯台を訪ねた一週間の記録"]
 TAGS = ["AV Debut", "单体作品"]
@@ -53,6 +58,22 @@ def test_official_source_wins_and_others_are_rejected() -> None:
     )
     assert gate.allowed == {"dmm:jp"}
     assert "官方" in gate.rejected["javdb"]
+
+
+def test_untrusted_official_source_gets_no_priority() -> None:
+    """官方站的身份还没定下 (存疑 / 没定下主群): 不享受「只认官方」, 与别的来源一起按链顺序取."""
+    gate = build_series_gate(
+        [("javdb", "正确系列"), ("dmm:jp", "错片系列")], titles=TITLES, tags=TAGS, untrusted=["dmm:jp"]
+    )
+    # 各站说法不同、两个独立组各一票打平: 不取其一, 也不偏向官方
+    assert gate.note == "tie" and not gate.allowed
+    gate = build_series_gate(
+        [("javdb", "正确系列"), ("javbus", "正确系列"), ("dmm:jp", "错片系列")],
+        titles=TITLES,
+        tags=TAGS,
+        untrusted=["dmm:jp"],
+    )
+    assert gate.allowed == {"javdb", "javbus"}
 
 
 def test_official_without_a_series_lets_consistent_aggregators_fill_in() -> None:
@@ -114,6 +135,174 @@ def test_tie_rejects_romanized_candidates_too_and_majority_only_lets_matching_on
     assert "javdatabase" in majority.rejected and "javdb" in majority.rejected
 
 
+# ---- 官方来源免整句片名 / 类型标签检查; 非官方的跨片豁免与分类归一 ----
+
+
+def _canon():
+    from amane.db.series_census import canon_key_function
+    from amane.enums import Language
+    from amane.parsing.genre_canon import GenreCanonicalizer
+
+    return canon_key_function(GenreCanonicalizer(Language.JP))
+
+
+def _census(films: dict[str, dict[str, list[str]]], titles: dict[str, set[str]] | None = None):
+    from amane.aggregate.series_gate import SeriesCensus
+    from amane.utils.name_key import match_key
+
+    return SeriesCensus(
+        {match_key(s): {n: tuple(match_key(t) for t in ts) for n, ts in by.items()} for s, by in films.items()},
+        {match_key(t): frozenset(ns) for t, ns in (titles or {}).items()},
+        _canon(),
+    )
+
+
+def test_official_series_equal_to_a_source_title_passes() -> None:
+    """DMM / 片商官网常把首部片名当系列名 (去掉演员名 / 卷号): 官方来源给的不做整句片名检查."""
+    gate = build_series_gate([("dmm", "制服美少女と性交")], titles=["制服美少女と性交"], tags=[])
+    assert gate.allowed == {"dmm"} and gate.rejected == {}
+
+
+def test_official_series_that_is_most_of_the_title_passes() -> None:
+    title = "本番オーケー！？噂の裏ピンサロ 23"
+    gate = build_series_gate([("prestige", "本番オーケー！？噂の裏ピンサロ")], titles=[title], tags=[])
+    assert gate.allowed == {"prestige"}
+
+
+def test_official_series_also_listed_as_a_tag_passes() -> None:
+    """片商官网把系列也列成标签: 官方来源给的不做类型标签检查."""
+    gate = build_series_gate([("nagae", "投稿実話")], titles=["別の片名"], tags=["投稿実話", "熟女"])
+    assert gate.allowed == {"nagae"}
+
+
+def test_official_single_character_is_still_rejected() -> None:
+    gate = build_series_gate([("dmm", "B"), ("javdb", "真系列")], titles=["別の片名"], tags=[])
+    assert gate.rejected["dmm"] == "单个字符" and gate.allowed == {"javdb"}
+
+
+def test_unofficial_whole_title_series_used_by_other_films_passes() -> None:
+    """非官方来源的系列值与本片片名相同, 但库里别的番号也用它做系列、且那部片的片名不同: 是真系列."""
+    census = _census({"上司と部下の妻": {"AAA-001": ["上司と部下の妻 2"], "AAA-002": ["別の片名"]}})
+    gate = build_series_gate(
+        [("javdb", "上司と部下の妻")], titles=["上司と部下の妻"], tags=[], census=census, number="AAA-001"
+    )
+    assert gate.allowed == {"javdb"}
+    # 本片还没进库 (census 里只有别的番号) 也一样
+    gate = build_series_gate(
+        [("javdb", "上司と部下の妻")], titles=["上司と部下の妻"], tags=[], census=census, number="AAA-009"
+    )
+    assert gate.allowed == {"javdb"}
+
+
+def test_unofficial_whole_title_series_shared_only_with_another_number_of_the_same_film_is_rejected() -> None:
+    """另一个番号的片名也等于系列值 (同一部片的两个番号): 不算跨片佐证, 仍挡."""
+    census = _census({"まさか私の妻が": {"AAA-001": ["まさか私の妻が"], "AAA-002": ["まさか私の妻が"]}})
+    gate = build_series_gate(
+        [("javdb", "まさか私の妻が")], titles=["まさか私の妻が"], tags=[], census=census, number="AAA-001"
+    )
+    assert gate.allowed == set() and "整句片名" in gate.rejected["javdb"]
+
+
+def test_unofficial_series_equal_to_another_film_title_is_rejected() -> None:
+    """本片片名与它不同, 但它恰好是库里另一部片的整句片名, 且没有别的片拿它当系列: 是别片的片名."""
+    census = _census({}, titles={"別の片の整句片名です": {"AAA-002"}})
+    gate = build_series_gate(
+        [("javdb", "別の片の整句片名です")], titles=["本片の片名"], tags=[], census=census, number="AAA-001"
+    )
+    assert gate.allowed == set() and "另一部片" in gate.rejected["javdb"]
+
+
+def test_genre_spelling_is_compared_by_canonical_genre() -> None:
+    """「AV Debut」与标签「デビュー作品」「出道作品」是同一个类别 (分类归一词表): 是类别不是系列."""
+    census = _census({})
+    for tag in ("デビュー作品", "出道作品"):
+        gate = build_series_gate([("javdb", "AV Debut")], titles=["別の片名"], tags=[tag], census=census, number="X-1")
+        assert gate.allowed == set() and "类型标签" in gate.rejected["javdb"]
+    ok = build_series_gate([("javdb", "AV Debut")], titles=["別の片名"], tags=["熟女"], census=census, number="X-1")
+    assert ok.allowed == {"javdb"}
+
+
+def test_unofficial_single_character_is_rejected_even_with_census() -> None:
+    census = _census({"b": {"AAA-002": ["x"], "AAA-003": ["y"]}})
+    gate = build_series_gate([("javbus", "B")], titles=["別の片名"], tags=[], census=census, number="AAA-001")
+    assert gate.rejected["javbus"] == "单个字符"
+
+
+def test_census_ignores_nfo_stale_and_unreleased_snapshots() -> None:
+    from amane.db.series_census import census_from_rows
+    from amane.utils.name_key import match_key
+
+    rows = [
+        (
+            "AAA-001",
+            {
+                "javdb": {"series": "系列甲", "title": "片名一"},
+                "local_nfo": {"series": "系列乙", "title": "旧NFO片名"},
+                "javbus": {"series": "系列丙", "title": "旧", "_stale": {"reason": "x"}},
+                "avbase": {"series": "系列丁", "title": "疑", "_identity": {"state": "held"}},
+                "dmm": {"series": "系列戊", "title": "放行", "_identity": {"state": "released"}},
+            },
+        )
+    ]
+    census = census_from_rows(rows, None)
+    assert set(census.films) == {match_key("系列甲"), match_key("系列戊")}
+    assert match_key("旧NFO片名") not in census.titles and match_key("片名一") in census.titles
+
+
+@pytest.mark.asyncio
+async def test_repository_series_census_counts_numbers_per_series(repo) -> None:
+    from amane.utils.name_key import match_key
+
+    await repo.upsert_metadata("AAA-001", raw={"javdb": {"series": "系列甲", "title": "片名一"}})
+    await repo.upsert_metadata("AAA-002", raw={"javdb": {"series": "系列甲", "title": "片名二"}})
+    census = await repo.series_census(fresh=True)
+    assert set(census.films[match_key("系列甲")]) == {"AAA-001", "AAA-002"}
+    assert set(census.other_films("系列甲", "AAA-001")) == {"AAA-002"}
+    assert census.canon is not None and census.canon("AV Debut") == census.canon("デビュー作品") is not None
+
+
+@pytest.mark.asyncio
+async def test_repository_series_census_reads_only_needed_fields_with_the_same_filters(repo) -> None:
+    """SQL 取字段的口径与 ``census_from_rows`` 一致: 跳过旧 NFO (含带语言的键)、旧快照与没放行的; 丢弃的片不数."""
+    from amane.utils.name_key import match_key
+
+    await repo.upsert_metadata(
+        "AAA-001",
+        raw={
+            "javdb": {"series": "系列甲", "title": "片名一", "plot": "很长的简介" * 50},
+            "local_nfo": {"series": "系列乙", "title": "旧NFO片名"},
+            "javbus": {"series": "系列丙", "title": "旧", "_stale": {"reason": "x"}},
+            "avbase": {"series": "系列丁", "title": "疑", "_identity": {"state": "held"}},
+            "dmm:ja": {"series": "系列戊", "title": "放行", "_identity": {"state": "released"}},
+        },
+    )
+    census = await repo.series_census(fresh=True)
+    assert set(census.films) == {match_key("系列甲"), match_key("系列戊")}
+    assert match_key("旧NFO片名") not in census.titles
+
+
+@pytest.mark.asyncio
+async def test_concurrent_series_census_loads_run_once(repo, monkeypatch) -> None:
+    import asyncio
+
+    from amane.db import series_census as module
+
+    await repo.upsert_metadata("AAA-001", raw={"javdb": {"series": "系列甲", "title": "片名一"}})
+    calls: list[int] = []
+    real = module.census_from_rows
+
+    def counting(rows, canon):
+        calls.append(1)
+        return real(rows, canon)
+
+    monkeypatch.setattr(module, "census_from_rows", counting)
+    await repo.series_census(fresh=True)
+    calls.clear()
+    module._CACHE.clear()
+    results = await asyncio.gather(*(repo.series_census() for _ in range(5)))
+    assert len(calls) == 1 and all(r is results[0] for r in results)
+
+
 _LONG = "とても長い架空の系列名ここまで"
 
 
@@ -166,13 +355,66 @@ def test_official_series_named_after_the_title_is_kept(titles: list[str], offici
 
 
 def test_official_series_still_goes_through_the_shape_checks() -> None:
-    """官方来源只免整句片名一条: 单个字符、截断残片、与类型标签相同照旧拒."""
+    """官方来源免整句片名与类型标签两条 (片商官网把系列也列成标签, 见 ``test_official_series_also_listed_as_a_tag_passes``):
+    单个字符、截断残片照旧拒."""
     gate = build_series_gate(
         [("dmm", "B"), ("official", "in…"), ("mgstage", "AV Debut")], titles=["B"], tags=["AV Debut"]
     )
-    assert gate.allowed == set()
+    assert gate.allowed == {"mgstage"}
     assert gate.rejected == {
         "dmm": "单个字符",
         "official": "省略号截断的残片, 不是完整的系列名",
-        "mgstage": "与影片的类型标签相同, 是类别不是系列",
     }
+
+
+# --- 截断写法按库内完整写法补全 (MEYD-115 一类) ---
+
+_CUT = "本番なしのマットヘルスに行って出てきたのは…"
+_FULL = "本番なしのマットヘルスに行って出てきたのは隣家の高慢な美人妻。"
+
+
+def _cut_rows():
+    return [
+        ("MEYD-156", {"dmm": {"title": "a", "series": _FULL}, "javbus": {"title": "a", "series": _CUT}}),
+        ("MEYD-175", {"dmm": {"title": "b", "series": _FULL}, "r18dev:jp": {"title": "b", "series": _CUT}}),
+        ("MEYD-115", {"dmm": {"title": "c", "series": _CUT}}),
+    ]
+
+
+def test_truncated_series_completed_from_same_label_films() -> None:
+    from amane.db.series_census import census_from_rows
+
+    census = census_from_rows(_cut_rows(), None)
+    assert census.full_writing(_CUT, "MEYD-115") == _FULL
+    assert census.full_writing(_FULL, "MEYD-115") is None  # 不是截断写法
+
+
+def test_truncated_series_not_completed_across_labels_or_when_ambiguous() -> None:
+    from amane.db.series_census import census_from_rows
+
+    census = census_from_rows(_cut_rows(), None)
+    assert census.full_writing(_CUT, "ABC-001") is None  # 别的厂牌番号: 不借
+    rows = [
+        *_cut_rows(),
+        (
+            "MEYD-200",
+            {"dmm": {"title": "d", "series": _CUT[:-1] + "別の続き"}, "javbus": {"title": "d", "series": _CUT}},
+        ),
+    ]
+    assert census_from_rows(rows, None).full_writing(_CUT, "MEYD-115") is None  # 两种完整写法: 定不了
+
+
+@pytest.mark.asyncio
+async def test_engine_completes_truncated_series_from_census() -> None:
+    from amane.db.series_census import census_from_rows
+
+    census = census_from_rows(_cut_rows(), None)
+    meta = MediaMetadata.model_validate({"number": "MEYD-115", "title": "片名", "series": _CUT})
+    result = await aggregate(
+        SearchQuery("MEYD-115"),
+        {"dmm": MockCrawler(meta)},
+        defaultdict(lambda: ["dmm"]),
+        series_census=census,
+    )
+    assert result.metadata.series == _FULL
+    assert "truncated_completed" in result.field_notes.get("series", [])

@@ -21,6 +21,7 @@ from ...aggregate.actor_merge import (
     site_group,
 )
 from ...aggregate.actor_second_evidence import PairCast
+from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
 from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
 from ...parsing.actor_name import split_actor_aliases
@@ -28,7 +29,14 @@ from ...parsing.placeholder import is_placeholder
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
-from ..actor_lookup import build_actor_lookup_names, find_actors_like_name, list_actor_aliases, lookup_actors_by_name
+from ..actor_lookup import (
+    build_actor_lookup_names,
+    find_actors_like_name,
+    holders_are_one_person,
+    list_actor_aliases,
+    lookup_actors_by_name,
+    same_person_by_site_ids,
+)
 from ..actor_person import (
     actor_to_aggregated,
     apply_aggregated_to_actor,
@@ -84,6 +92,7 @@ from .actor_browse import browse_actors
 from .actor_field_reviews import ActorCorrectionDraft, ActorCorrectionResult, apply_corrections_in_session
 from .actor_overview import delete_overview_records
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .costars import NFO_SOURCE, actor_has_profile
 from .facet_helpers import (
     LINK_FACETS,
     SCALAR_FACETS,
@@ -1098,7 +1107,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 continue
             genders = {a.gender for a in found.values()}
             male = genders == {ActorGender.MALE}
-            if _one_person(found, aliases_of):
+            if holders_are_one_person(found, aliases_of):
                 gender = (
                     ActorGender.MALE
                     if male
@@ -1110,6 +1119,54 @@ class FacetsRepoMixin(RepositoryMixinBase):
             else:
                 out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN, True)
         return out
+
+    async def get_actor_name_holders(self, names: Collection[str]) -> dict[str, dict[int, str]]:
+        """名字 -> 展示名或别名是这个名字的演员 (id -> 展示名); 只读. ``actor_entities_with_ambiguity`` 判为同名异人时不给 id,
+        这里给出候选实体, 供按本片证据 (演员页作品列表) 定是谁 (``handlers.conflict_rules.load_actor_identity``)."""
+        unique = list(dict.fromkeys(n for n in names if n))
+        out: dict[str, dict[int, str]] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
+                    if actor.id is not None:
+                        out.setdefault(actor.name, {})[actor.id] = actor.name
+                alias_stmt = (
+                    select(ActorAlias.name, Actor.id, Actor.name)
+                    .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
+                    .where(col(ActorAlias.name).in_(batch))
+                )
+                for alias, actor_id, display in (await session.exec(alias_stmt)).all():
+                    if actor_id is not None:
+                        out.setdefault(alias, {})[actor_id] = display
+        return out
+
+    async def get_actor_person_groups(self, actor_ids: Collection[int]) -> list[frozenset[int]]:
+        """把这些实体按「重复建档的同一人」分组 (人物页 id 至少两个键一致、没有不同的, ``same_person_by_site_ids``; 经第三者传递也算); 只读.
+        只看站点 id, 不看名字 / 别名: 同名异人的候选两两之间常互为别名 (「れおな」是好几个人的别名), 按名字连会把不同的人连成一个."""
+        ids = sorted({i for i in actor_ids if i is not None})
+        actors: dict[int, Actor] = {}
+        async with self._session() as session:
+            for batch in chunks(ids):
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is not None:
+                        actors[actor.id] = actor
+        parent = {i: i for i in ids}
+
+        def root(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        known = sorted(actors)
+        for x, a in enumerate(known):
+            for b in known[x + 1 :]:
+                if same_person_by_site_ids(actors[a], actors[b]):
+                    parent[root(a)] = root(b)
+        groups: dict[int, set[int]] = {}
+        for i in ids:
+            groups.setdefault(root(i), set()).add(i)
+        return [frozenset(g) for g in groups.values()]
 
     async def actor_gender_confirmed_names(self, names: Collection[str]) -> frozenset[str]:
         """这些名字 (展示名或别名) 里, 唯一对应一个实体、且该实体的性别经演员资料站证实 (``Actor.field_sources['gender']`` 有值, 不是
@@ -1135,6 +1192,53 @@ class FacetsRepoMixin(RepositoryMixinBase):
             if len(found) == 1
             and gender_source_confirmed((next(iter(found.values())).field_sources or {}).get(str(ActorField.GENDER)))
         )
+
+    async def _actor_standing(
+        self, ids: Collection[int], exclude_metadata_id: int | None
+    ) -> tuple[set[int], dict[int, int]]:
+        """(有资料项或头像的演员 id, 演员 id -> 在库里出演的影片数): 只数未弃置、名单来自网上来源 (旧 NFO 并进来的名单不算) 的影片,
+        不含 ``exclude_metadata_id`` (正在判断的这一部, 与共演判定 ``costar_identity_check`` 同一口径)."""
+        unique = sorted({i for i in ids if i is not None})
+        profiled: set[int] = set()
+        counts: dict[int, int] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is not None and actor_has_profile(actor):
+                        profiled.add(actor.id)
+                films = (
+                    select(col(MetadataActor.actor_id), col(Metadata.field_sources))
+                    .join(Metadata, col(Metadata.id) == col(MetadataActor.metadata_id))
+                    .where(col(MetadataActor.actor_id).in_(batch), col(Metadata.discarded_at).is_(None))
+                )
+                if exclude_metadata_id is not None:
+                    films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)
+                for actor_id, sources in (await session.exec(films)).all():
+                    if str((sources or {}).get("actors", "")).split(",")[0].split(":", 1)[0] == NFO_SOURCE:
+                        continue
+                    counts[actor_id] = counts.get(actor_id, 0) + 1
+        return profiled, counts
+
+    async def established_actor_ids(
+        self, ids: Collection[int], exclude_metadata_id: int | None = None
+    ) -> frozenset[int]:
+        """演员实体里「资料齐、作品多」的: 有资料项或头像 (``actor_has_profile``), 且在库里出演至少 ``ESTABLISHED_MIN_FILMS`` 部
+        (口径见 ``_actor_standing``; ``exclude_metadata_id`` 是当前这部, 与共演判定的 ``established`` 一致)."""
+        profiled, counts = await self._actor_standing(ids, exclude_metadata_id)
+        return frozenset(i for i in profiled if counts.get(i, 0) >= ESTABLISHED_MIN_FILMS)
+
+    async def placeholder_actor_ids(
+        self, ids: Collection[int], exclude_metadata_id: int | None = None
+    ) -> frozenset[int]:
+        """占位实体: 没有资料项 / 头像、除当前这部 (``exclude_metadata_id``) 外没有出演过别的影片 (只有名字, 多半是这次刮削刚建的)."""
+        profiled, counts = await self._actor_standing(ids, exclude_metadata_id)
+        return frozenset(i for i in ids if i is not None and i not in profiled and counts.get(i, 0) == 0)
+
+    async def lone_actor_ids(self, ids: Collection[int], exclude_metadata_id: int | None = None) -> frozenset[int]:
+        """除当前这部 (``exclude_metadata_id``) 外, 库里没有别的影片 (口径见 ``_actor_standing``: 只数名单来自网上来源的) 列了他的演员实体,
+        不论资料齐不齐: 资料可能就是系统按本片的错名单刮来的, 不能当「出演过本片」的证据 (``ActorEntity.lone``)."""
+        _, counts = await self._actor_standing(ids, exclude_metadata_id)
+        return frozenset(i for i in ids if i is not None and counts.get(i, 0) == 0)
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
         """只读候选, 不创建实体."""
@@ -1613,21 +1717,3 @@ def _json_strings(value: object) -> list[object]:
     except ValueError:
         return []
     return parsed if isinstance(parsed, list) else []
-
-
-def _one_person(found: Mapping[int, Actor], aliases_of: Mapping[int, set[str]]) -> bool:
-    """同名命中的几个实体是不是同一个人: 一个实体的展示名是另一个实体的别名就连在一起, 全部连成一个整体才算."""
-    ids = list(found)
-    parent = {i: i for i in ids}
-
-    def root(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for a in ids:
-        for b in ids:
-            if a != b and found[a].name in aliases_of.get(b, ()):
-                parent[root(a)] = root(b)
-    return len({root(i) for i in ids}) == 1

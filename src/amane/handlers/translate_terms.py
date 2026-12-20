@@ -11,7 +11,7 @@ from collections.abc import Iterable, Sequence
 from ..llm.term_guard import compiled_term, is_katakana_name, squash
 from ..utils.language import has_han
 
-__all__ = ["actor_terms", "film_terms", "known_names_in", "split_parenthetical", "usable_term"]
+__all__ = ["actor_terms", "film_terms", "given_name_tokens", "known_names_in", "split_parenthetical", "usable_term"]
 
 _MIN_GLOBAL_LEN = 3
 _MAX_SHORT_KATAKANA = 3
@@ -82,6 +82,113 @@ def actor_terms(
     )
 
 
+_NON_WORD = re.compile(r"[^぀-ヿ一-鿿々A-Za-z0-9]")
+_PARTICLES = (
+    "から",
+    "まで",
+    "より",
+    "って",
+    "ちゃん",
+    "さん",
+    "くん",
+    "は",
+    "が",
+    "を",
+    "に",
+    "の",
+    "と",
+    "も",
+    "へ",
+    "で",
+    "や",
+    "ね",
+    "よ",
+)
+"""名后面常跟的助词 / 称呼 (「はるかは」「さりちゃん」): 平假名名与它们连写成一串, 去掉后才是名."""
+_MIN_TOKEN = 2
+_MAX_TOKEN = 8
+
+
+def _script(ch: str) -> str:
+    """假名的文字类型: ``h`` 平假名、``k`` 片假名, 长音符随前一个字 (单独时空串); 不是假名为空串."""
+    if "ぁ" <= ch <= "ゟ":
+        return "h"
+    if "ァ" <= ch <= "ヺ":
+        return "k"
+    return "-" if ch == "ー" else ""
+
+
+def _kana_runs(text: str) -> list[tuple[int, int, str]]:
+    """文本里同一种文字类型的连续假名串 ``(起, 止, 类型)``: 平假名与片假名在交界处切开 (「サリは」是「サリ」+「は」), 长音符跟着前面的串."""
+    runs: list[tuple[int, int, str]] = []
+    start, kind = -1, ""
+    for i, ch in enumerate(text):
+        script = _script(ch)
+        if script == "-" and kind:
+            continue
+        if script in ("h", "k") and script == kind:
+            continue
+        if kind:
+            runs.append((start, i, kind))
+        start, kind = (i, script) if script in ("h", "k") else (-1, "")
+    if kind:
+        runs.append((start, len(text), kind))
+    return runs
+
+
+def _boundary(ch: str, kind: str) -> bool:
+    """串边上的字算不算词界: 没有字、不是字 (括号、标点)、或另一种假名 (文字类型交界)."""
+    return not ch or bool(_NON_WORD.match(ch)) or _script(ch) not in ("", "-", kind)
+
+
+def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
+    """简介里单独写出的名 (不带姓的假名, 如『さり』): 文本里同一种文字类型的假名串 (平假名与片假名交界处切开), 前面是词界 (括号、标点、首尾、
+    另一种假名), 后面是词界或常见助词 / 称呼 (「はるかは」「さりちゃん」), 且是本片演员某个写法 (展示名、别名) 的结尾 (比整名短、至少 2 字).
+    这样的词是这位演员的名, 译文必须原样保留 (模型会把它意译成汉字); 不是名字的假名词不会是演员写法的结尾.
+
+    平假名串前面也可能连着助词 (「元モデルのひかるの」): 去掉开头一个助词的写法也算候选. 几个候选都是某个写法的结尾时, 取在那个写法里
+    前面正好是汉字 / 另一种文字的 (「紺野ひかる」的「ひかる」), 胜过只是全假名读音的结尾 (「こんのひかる」的「のひかる」); 都一样时取靠前 (长) 的."""
+    pool = [n.strip() for n in names if n and n.strip()]
+    found: list[str] = []
+    for start, end, kind in _kana_runs(text):
+        before = text[start - 1] if start > 0 else ""
+        after = text[end] if end < len(text) else ""
+        if not _boundary(before, kind):
+            continue
+        run = text[start:end]
+        ends = [run] if _boundary(after, kind) else []
+        if kind == "h":  # 名与助词同是平假名时连成一串: 去掉结尾的助词 / 称呼再看
+            ends += [run[: -len(p)] for p in _PARTICLES if run.endswith(p) and len(run) > len(p)]
+            ends += [t[1:] for t in list(ends) if len(t) > 1 and t[0] in _LEADING_PARTICLES]
+        best, level = "", 0
+        for token in ends:
+            if not _MIN_TOKEN <= len(token) <= _MAX_TOKEN or token in found:
+                continue
+            score = _tail_score(pool, token, kind)
+            if score > level:
+                best, level = token, score
+        if best:
+            found.append(best)
+    return found
+
+
+_LEADING_PARTICLES = frozenset("のはがをにともへでや")
+"""平假名串开头可能连着的单字助词 (「…のひかる」)."""
+
+
+def _tail_score(pool: Sequence[str], token: str, kind: str) -> int:
+    """``token`` 是不是某个演员写法的结尾 (比整名短): 2 = 在那个写法里前面是汉字 / 另一种文字 (名的完整写法); 1 = 只是全假名写法的尾巴; 0 = 不是."""
+    score = 0
+    for name in pool:
+        if name == token or not name.endswith(token):
+            continue
+        prev = name[-len(token) - 1]
+        if _script(prev) not in (kind, "-"):
+            return 2
+        score = 1
+    return score
+
+
 def film_terms(
     actors: Iterable[str],
     directors: Iterable[str],
@@ -91,8 +198,13 @@ def film_terms(
 ) -> tuple[list[str], list[str], list[str]]:
     """影片简介的术语表 ``(必需, 可省略, 参考表)``: 必需 = 该片演员与导演 (带括号的拆开, 括号里的写法算别名);
     可省略 = 这些演员在库里的别名 (全库口径, 过短的不要); 参考表 = 简介里出现的片商 / 发行商 / 系列名."""
+    actors = list(actors)
+    aliases = list(aliases)
     required: list[str] = []
     optional: list[str] = []
+    # 本片演员的名 (不带姓) 单独出现在简介里时当必需名字: 展示名与别名都当来源, 别名只在这里按「本片演员的」口径用, 不进全库匹配.
+    own_names = [split_parenthetical(a)[0] for a in actors] + aliases
+    required += given_name_tokens(own_names, text)
     for raw in (*actors, *directors):
         base, inner = split_parenthetical(raw)
         if usable_term(base, own=True):

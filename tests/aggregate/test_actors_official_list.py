@@ -166,9 +166,22 @@ class _IdentityRepo:
     async def actor_name_candidates(self, name: str) -> list[tuple[int, str]]:
         return [(2043, "白坂ゆり"), (3215, "白坂百合")] if name == "白坂ゆり" else []
 
+    async def get_actor_name_holders(self, names: Collection[str]) -> dict[str, dict[int, str]]:
+        return {"白坂ゆり": {2043: "白坂ゆり", 3215: "白坂百合"}} if "白坂ゆり" in names else {}
+
+    async def established_actor_ids(self, ids: Collection[int], exclude: int | None) -> set[int]:
+        return set()
+
+    async def placeholder_actor_ids(self, ids: Collection[int], exclude: int | None) -> set[int]:
+        return set()
+
+    async def lone_actor_ids(self, ids: Collection[int], exclude: int | None) -> set[int]:
+        return set()
+
 
 @pytest.mark.asyncio
-async def test_identity_loader_keeps_the_candidates_of_an_ambiguous_name_only() -> None:
+async def test_identity_loader_keeps_the_candidates_of_an_ambiguous_name() -> None:
+    """同名异人给全部候选实体、不给 ids; 只命中一个实体的, 候选就是它自己 (``ActorEntity.candidates``)."""
     found = await load_actor_identity(_IdentityRepo(), ["白坂ゆり", "白坂百合"])
     assert found["白坂ゆり"].ids == frozenset() and found["白坂ゆり"].candidates == {2043, 3215}
-    assert found["白坂百合"].ids == {3215} and found["白坂百合"].candidates == frozenset()
+    assert found["白坂百合"].ids == {3215} and found["白坂百合"].candidates == {3215}

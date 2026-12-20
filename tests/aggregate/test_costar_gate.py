@@ -28,11 +28,14 @@ def _male(name: str) -> FilmActor:
 @pytest.mark.parametrize(
     ("front", "current", "expected"),
     [
-        pytest.param([("dmm", _f(A, B))], _f(A, B), True, id="只有官方名单, 与当前一致"),
-        pytest.param([("dmm", _f(A, B)), ("javdb", _f(A, B))], _f(A, B), True, id="各站人数一致"),
+        pytest.param([("dmm", _f(A, B))], _f(A, B), False, id="只有官方名单: 没有第二个站点组印证"),
+        pytest.param([("dmm", _f(A, B)), ("javdb", _f(A, B))], _f(A, B), True, id="官方与另一组人数成员一致"),
+        pytest.param([("dmm", _f(A, B)), ("javdb", _f(B, A))], _f(A, B), True, id="成员一致与顺序无关"),
+        pytest.param([("dmm", _f(A, B)), ("javdb", _f(A, C))], _f(A, B), False, id="人数同但成员不同"),
+        pytest.param([("dmm", _f(A, B)), ("r18dev", _f(A, B))], _f(A, B), False, id="dmm 与 r18dev 同源不算两组"),
         pytest.param([("dmm", _f(A, B)), ("javdb", _f(A, B, C))], _f(A, B), False, id="别的站多出一人"),
         pytest.param([("javdb", _f(A, B))], _f(A, B), False, id="没有官方来源"),
-        pytest.param([("dmm", _f(A, B)), ("local_nfo", _f(A, B, C))], _f(A, B), True, id="旧 NFO 不算来源"),
+        pytest.param([("dmm", _f(A, B)), ("local_nfo", _f(A, B, C))], _f(A, B), False, id="旧 NFO 不算来源也不算印证"),
         pytest.param([("dmm", [*_f(A, B), _male("男優甲")]), ("javdb", _f(A, B))], _f(A, B), True, id="男优不计人数"),
         pytest.param([("dmm", _f("別人甲", "別人乙"))], _f(A, B), False, id="官方名单与当前零交集 (误配)"),
         pytest.param([("dmm", [])], [], False, id="当前没有非男演员"),
@@ -70,22 +73,89 @@ def _report(result) -> dict[str, tuple[str, str | None]]:
     return {r["site"]: (r["status"], r["reason"]) for r in result.rescue_report}
 
 
-async def _run(crawlers: dict, rescue: list[str], *, narrow: bool = True):
+async def _run(crawlers: dict, rescue: list[str], *, narrow: bool = True, **kw: object):
     return await aggregate(
-        SearchQuery(NUMBER), crawlers, _priority([DMM, DB, BUS]), rescue_sites=rescue, costar_narrow=narrow
+        SearchQuery(NUMBER),
+        crawlers,
+        _priority([DMM, DB, BUS]),
+        rescue_sites=rescue,
+        costar_narrow=narrow,
+        **kw,  # type: ignore[arg-type]
     )
 
 
 class TestEngine:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("narrow", "asked"), [(True, 0), (False, 1)])
-    async def test_settled_official_list_does_not_trigger_the_third_phase(self, narrow: bool, asked: int) -> None:
-        """DMM 名单与别的站人数一致: 收窄开着不请求兜底站; 关掉 (旧行为) 只有一个站点组仍触发."""
+    @pytest.mark.parametrize("narrow", [True, False])
+    async def test_settled_official_list_does_not_trigger_the_third_phase(self, narrow: bool) -> None:
+        """DMM 名单与另一个独立站人数成员一致: 两个独立站点组一致, 没有缺口, 不请求兜底站 (收窄开关与否都一样)."""
         avb = MockCrawler(_film(actors=_f(A, B)))
-        crawlers = {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(None), BUS: MockCrawler(None), AVB: avb}
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B))),
+            BUS: MockCrawler(None),
+            AVB: avb,
+        }
         result = await _run(crawlers, [AVB], narrow=narrow)
-        assert len(avb.fetch_calls) == asked
+        assert not avb.fetch_calls
         assert _names(result) == [A, B]
+
+    @pytest.mark.asyncio
+    async def test_official_list_alone_still_asks_and_adds_a_profiled_costar(self) -> None:
+        """官方 2 人、没有第二个独立站点组: 不算齐全, 请求 avbase; 多出的人在演员库有资料就补入 (官方没列不算反证)."""
+        avb = MockCrawler(_film(actors=_f(A, B, C)))
+        crawlers = {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(None), BUS: MockCrawler(None), AVB: avb}
+
+        async def profiled(ids_by_name):
+            return {n: ("profiled", frozenset()) for n in ids_by_name}
+
+        result = await _run(crawlers, [AVB], check_costar_identity=profiled)
+        assert len(avb.fetch_calls) == 1
+        assert _names(result) == [A, B, C]
+
+    @pytest.mark.asyncio
+    async def test_unprofiled_extra_is_not_added(self) -> None:
+        """身份核对给 unknown (资料站列了作品却没有本片等) 时不补, 只记待审."""
+        avb = MockCrawler(_film(actors=_f(A, B, C)))
+        crawlers = {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(None), BUS: MockCrawler(None), AVB: avb}
+
+        async def unknown(ids_by_name):
+            return {n: ("unknown", frozenset()) for n in ids_by_name}
+
+        result = await _run(crawlers, [AVB], check_costar_identity=unknown)
+        assert _names(result) == [A, B]
+
+    @pytest.mark.asyncio
+    async def test_cached_full_cast_snapshot_bypasses_the_narrowing_without_network(self) -> None:
+        """官方与另一组都是 2 人且一致, 但 avbase 已有 3 人的缓存快照: 用缓存补入, 不联网请求; 没缓存的站不请求."""
+        avb = MockCrawler(_film(actors=_f(A, B, C)))
+        sgw = MockCrawler(_film(actors=_f(A, B, C)))
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B))),
+            BUS: MockCrawler(None),
+            AVB: avb,
+            SGW: sgw,
+        }
+
+        async def profiled(ids_by_name):
+            return {n: ("profiled", frozenset()) for n in ids_by_name}
+
+        cached = _film(actors=_f(A, B, C)).model_dump()
+        from amane.aggregate import frozen_snapshots
+
+        with frozen_snapshots({AVB: cached}):
+            result = await aggregate(
+                SearchQuery(NUMBER),
+                crawlers,
+                _priority([DMM, DB, BUS]),
+                rescue_sites=[AVB, SGW],
+                cache={AVB: cached},
+                check_costar_identity=profiled,
+            )
+        assert not sgw.fetch_calls
+        assert _names(result) == [A, B, C]
+        assert _report(result)[SGW][0] == "skipped"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("narrow", "asked"), [(True, 0), (False, 1)])

@@ -258,11 +258,6 @@ def test_site_states_export_demotion_identity_and_rescue_and_survive_the_detail_
     assert sites["sougouwiki_film"]["rescue_adopted"] is False and sites["sougouwiki_film"]["rescue_fields"] == []
     row = store_api.result_row(run_id="r", metadata_id=1, number="X-1", variant="", status="same", sites=sites)
     assert store_api.unpack_detail(row["detail"])["sites"] == sites
-    costars = [{"name": "持田茜", "sources": ["avbase"]}]
-    row = store_api.result_row(
-        run_id="r", metadata_id=1, number="X-1", variant="", status="same", would_record_costars=costars
-    )
-    assert store_api.unpack_detail(row["detail"])["would_record_costars"] == costars
 
 
 @pytest.mark.asyncio

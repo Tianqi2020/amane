@@ -592,10 +592,10 @@ class LineageStore:
             await conn.commit()
 
     async def current_translations(self, number: str, variant: str) -> list[dict[str, Any]]:
-        """这部片现行的译文记录 (只读): 字段、输入哈希、输出、模型、译文时间. 判断「原文有没有变」用, 见 ``llm/translator.py::prior_translations``."""
+        """这部片现行的译文记录 (只读): 字段、输入哈希、输出、模型、译文时间. 判断「原文有没有变」用 (``model_basis`` 是译文等级), 见 ``llm/translator.py::prior_translations``."""
         conn = await self.connection()
         async with conn.execute(
-            f"SELECT field, input_sha256, output, model, translated_at FROM {TRANSLATIONS}"
+            f"SELECT field, input_sha256, output, model, model_basis, translated_at FROM {TRANSLATIONS}"
             " WHERE number = ? AND variant = ? AND superseded_by IS NULL AND input_sha256 IS NOT NULL AND output IS NOT NULL"
             " ORDER BY id",
             (number, variant),
