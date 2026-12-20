@@ -301,3 +301,53 @@ async def test_partial_rescrape_stills_round_requests_unnamed_rescue_site_only_f
 
     assert again.success, again.error
     assert bool(avbase.fetch_calls) is requested
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update", [{"only_sites": ["javbus"]}, {"parts": {"images"}}])
+async def test_limited_rescrape_keeps_rescued_stills(
+    repo: Repository, resource_store: ResourceStore, update: dict[str, Any]
+) -> None:
+    """(fork) 限定范围的重刮不请求没点名的兜底站, 但读它在库里的快照: 以前补到的剧照不因这次没点名而丢掉."""
+    from amane.config import NfoImportConfig
+    from amane.enums import DownloadableResource
+    from amane.handlers import ScrapeHandler, ScrapePayload
+    from amane.parsing import ContentType
+
+    avbase = MockCrawler(_film(verified_stills=DUGA, actors=["試験花子"]))
+    factory = _Factory(
+        {
+            "dmm": MockCrawler(_film(extrafanart=GONE, actors=["試験花子"])),
+            "javbus": MockCrawler(_film(actors=["試験花子"])),
+            AVBASE: avbase,
+        }
+    )
+    hot = HotSettings(
+        nfo_import=NfoImportConfig(auto_on_scrape=False),
+        scraping=ScrapingConfig(
+            download_resources=[DownloadableResource.extrafanart],
+            extrafanart_archive_fallback=False,
+            content_routes={ContentType.CENSORED: ["dmm", "javbus"]},
+            rescue_routes={ContentType.CENSORED: [AVBASE]},
+        ),
+    )
+    handler = ScrapeHandler(
+        repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot, adjudicator=None,
+        web_client=web_of(_HandlerWeb(first_gone=False)),
+    )  # fmt: skip
+    first = await handler.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=None, use_cache=set())
+    )
+    assert first.success
+    calls = len(avbase.fetch_calls)
+
+    again = await handler.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=None, **update)
+    )
+
+    assert again.success, again.error
+    assert len(avbase.fetch_calls) == calls  # 没再请求
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None
+    assert meta.extrafanart_urls.get(AVBASE) == DUGA
+    assert meta.raw[AVBASE][RESCUE_MARK] is True

@@ -18,6 +18,7 @@ from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import DownloadableResource, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.models import CacheKind, ScrapePart
 from amane.handlers.scrape_cover import run_cover_round, with_thumb_sources
 from amane.media import MaterializedImages, ResourceStore
 from amane.parsing import ContentType
@@ -160,7 +161,7 @@ class _CoverWeb:
         return None
 
 
-async def _scrape(repo: Repository, store: ResourceStore, jptt: MockCrawler, web: _CoverWeb) -> Any:
+async def _scrape(repo: Repository, store: ResourceStore, jptt: MockCrawler, web: _CoverWeb, **payload: Any) -> Any:
     factory = _Factory({"dmm": MockCrawler(_film(thumb_urls=[GONE])), "javbus": MockCrawler(_film()), JPTT: jptt})
     hot = HotSettings(
         nfo_import=NfoImportConfig(auto_on_scrape=False),
@@ -174,7 +175,15 @@ async def _scrape(repo: Repository, store: ResourceStore, jptt: MockCrawler, web
         repo=repo, factory=factory, resource_store=store, pipeline_config=hot, adjudicator=None, web_client=web_of(web)  # type: ignore[arg-type]
     )  # fmt: skip
     return await handler.handle(
-        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=None, use_cache=set())
+        ScrapePayload.model_validate(
+            {
+                "number": NUMBER,
+                "content_type": ContentType.CENSORED,
+                "media_file_id": None,
+                "use_cache": set(),
+                **payload,
+            }
+        )
     )
 
 
@@ -212,3 +221,32 @@ async def test_scrape_handler_discards_a_cover_of_another_film(repo: Repository,
     assert outcome.result is not None
     report = next(r for r in outcome.result.rescue_report if r.key == JPTT)
     assert report.status == "discarded"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"only_sites": ["javbus"]},  # 只补抓别的站, 不用缓存: 兜底站的快照只在库里
+        {"parts": {ScrapePart.images}, "use_cache": {CacheKind.metadata, CacheKind.trans}},  # 只重做图片
+    ],
+)
+@pytest.mark.asyncio
+async def test_limited_rescrape_keeps_the_rescued_cover(
+    repo: Repository, resource_store: ResourceStore, payload: dict[str, Any]
+) -> None:
+    """限定范围的重刮不请求没点名的兜底站, 但读它在库里的快照: 以前补到的封面不被下不到的地址顶掉."""
+    jptt = MockCrawler(_cover_only(["試験花子"]))
+    assert (await _scrape(repo, resource_store, jptt, _CoverWeb())).success
+    assert jptt.fetch_calls == [NUMBER]
+
+    outcome = await _scrape(repo, resource_store, jptt, _CoverWeb(), **payload)
+
+    assert outcome.success
+    assert jptt.fetch_calls == [NUMBER]  # 没再请求
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None
+    assert meta.thumb_urls[0] == COVER
+    assert meta.raw[JPTT][RESCUE_MARK] is True
+    assert outcome.result is not None
+    report = next(r for r in outcome.result.rescue_report if r.key == JPTT)
+    assert report.status == "accepted"

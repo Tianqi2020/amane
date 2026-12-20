@@ -14,6 +14,7 @@ from amane.aggregate.cover_rescue import COVER_GONE_TRIGGER, cover_sources, resc
 from amane.aggregate.identity import Dimension, build_views
 from amane.aggregate.models import AggregateResult
 from amane.aggregate.rescue import RESCUE_MARK, RescueReason, judge_rescue
+from amane.aggregate.stale import IDENTITY_MARK, identity_mark
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import MetadataField
 from tests.aggregate.test_engine import MockCrawler
@@ -188,3 +189,56 @@ async def test_no_comparable_reference_skips_the_round() -> None:
 
     assert outcome.winner is None and jptt.fetch_calls == []
     assert any(r["key"] == JPTT and r["reason"] == "no_reference" for r in result.rescue_report)
+
+
+def _stored(actors: list[str], **marks: object) -> dict[str, object]:
+    return {**_cover_only(actors).model_dump(), **marks}
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "winner"),
+    [
+        ({JPTT: _stored(["試験花子"])}, JPTT),  # 库里的快照照常过核对: 用它, 不请求
+        ({}, None),  # 库里没有快照: 不请求, 也不记报告
+        ({JPTT: _stored(["別人"])}, None),  # 按这次的参照对不上: 不用, 也不改标记
+        (
+            {
+                JPTT: _stored(
+                    ["試験花子"], **{IDENTITY_MARK: identity_mark("excluded", "2026-01-01T00:00:00+00:00", {})}
+                )
+            },
+            None,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stored_only_site_reads_its_snapshot_without_request(
+    snapshots: dict[str, dict], winner: str | None
+) -> None:
+    result = await _result()
+    jptt = MockCrawler(_cover_only(["試験花子"]))
+    excluded_before = list(result.excluded_sources)
+
+    outcome = await rescue_cover(
+        SearchQuery(NUMBER),
+        {JPTT: jptt},  # type: ignore[dict-item]
+        result,
+        sites=[JPTT],
+        snapshots=snapshots,
+        attempted=[GONE],
+        retry=Retry({COVER}),
+        stored_only={JPTT},
+    )
+
+    assert jptt.fetch_calls == []
+    assert outcome.winner == winner
+    assert outcome.observations == [] and outcome.attempts == []
+    reports = [r for r in result.rescue_report if r["key"] == JPTT]
+    if winner is None:
+        assert reports == []
+        assert result.metadata.thumb_urls == [GONE]
+        assert JPTT not in result.identity_raw and result.excluded_sources == excluded_before
+        return
+    assert result.metadata.thumb_urls == [COVER, GONE]
+    assert result.raw[JPTT][RESCUE_MARK] is True
+    assert [r["status"] for r in reports] == ["accepted"]
