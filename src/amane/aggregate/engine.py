@@ -1866,6 +1866,25 @@ def _series_gate_for(chain: Sequence[FetchNode], fetched: Mapping[SourceKey, Med
     return gate
 
 
+def _reopen_rejected_series(
+    chain: Sequence[FetchNode], state: ExecutionState, fetched: Mapping[SourceKey, MediaMetadata | None]
+) -> None:
+    """(fork) 已取的系列被后到的来源推翻时清掉, 本轮按现有候选重取.
+
+    片商官网等第二段的站到得晚: 第一段链首 (DMM) 的截断写法先过了闸、字段就定了, 官网的完整写法到了也不再回头.
+    每轮取值前按当前已取到的快照重算一次闸, 取值站已被拒就让位.
+    """
+    holder = state.result.field_sources.get(MetadataField.SERIES)
+    if holder is None:
+        return
+    gate = _series_gate_for(chain, fetched)
+    if holder not in gate.rejected:
+        return
+    current().info("series reopened", number=state.number, source=holder, reason=gate.rejected[holder])
+    state.result.series = None
+    del state.result.field_sources[MetadataField.SERIES]
+
+
 def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKind | None = None) -> None:
     """沿字段链取第一个非空值. 链上仍有未处理节点时中断该字段, 不取后面已返回的站.
 
@@ -1883,6 +1902,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     makers = normalize_makers(fetched, state.maker_lexicon)  # (fork) 片商 / 发行商的「品牌/上级」复合写法按口径拆开
     web_found = any(data is not None and key.split(":", 1)[0] != SiteName.LOCAL_NFO for key, data in fetched.items())
     for field in SCALAR_FIELDS:
+        if field == MetadataField.SERIES:
+            _reopen_rejected_series(_stale_last(graph.field_chains[field], state), state, fetched)  # (fork)
         if field in state.result.field_sources:
             if field == MetadataField.ACTORS:
                 _resolve_actors(graph, state)
