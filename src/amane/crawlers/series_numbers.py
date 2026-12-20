@@ -95,7 +95,7 @@ _MANUAL = "MANUAL"
 def merge_columns(rows: Sequence[Mapping[str, Any]], keep: int) -> dict[str, Any]:
     """把同一部作品的几行并成 ``rows[keep]`` 一行, 返回这一行要写的列.
 
-    留下的行缺的字段由其余行补 (不覆盖已有的); 首见时间取最早, ``is_new`` / ``in_source`` 有一条为真就为真;
+    留下的行缺的字段由其余行补 (不覆盖已有的); 首见时间取最早, ``is_new`` / ``in_source`` 有一条为真就为真, ``listed_on`` 逐网站取并;
     种类: 有人工判定的那条原样带过来 (人工判定不动), 否则沿用留下的行 (其余交下次分类重判).
     """
     base = rows[keep]
@@ -107,6 +107,12 @@ def merge_columns(rows: Sequence[Mapping[str, Any]], keep: int) -> dict[str, Any
     out["first_seen_at"] = min((r["first_seen_at"] for r in rows if r.get("first_seen_at") is not None), default=None)
     out["is_new"] = any(r.get("is_new") for r in rows)
     out["in_source"] = any(r.get("in_source") for r in rows)
+    if any("listed_on" in r for r in rows):  # (fork) 各网站是否仍列出: 有一条列出就算列出
+        listed: dict[str, bool] = {}
+        for row in rows:
+            for site, flag in (row.get("listed_on") or {}).items():
+                listed[site] = listed.get(site, False) or bool(flag)
+        out["listed_on"] = listed
     manual = next(
         (r for r in rows if str(getattr(r.get("kind_source"), "value", r.get("kind_source"))).upper() == _MANUAL), None
     )

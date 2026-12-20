@@ -129,6 +129,29 @@ def test_prefix_and_suffix_variants_with_matching_title(variant: CatalogEntry, b
     assert {number: (e.base, e.form) for number, e in found.items()} == {variant.number: (base, form)}
 
 
+SERIES_TITLE = "シリーズ名サンプル 記念特別盤 全4時間"
+
+
+@pytest.mark.parametrize(
+    ("variant", "folded"),
+    [
+        # 基础作品标题末尾多演员名、实体版不带: 带形态标记时按「基础作品标题以它开头」归并
+        (_e("BDXYZ-050", "24bdxyz050", f"{SERIES_TITLE} （ブルーレイディスク）"), True),
+        (_e("XYZ-050BOD", "24xyz050bod", f"{SERIES_TITLE} （BOD）"), True),
+        # 没有形态标记: 只差演员名不够, 保留独立
+        (_e("BDXYZ-050", "24bdxyz050", SERIES_TITLE), False),
+        # 带标记但实体版的标题太短 (只剩一个词), 不拿来比
+        (_e("BDXYZ-050", "24bdxyz050", "シリーズ （ブルーレイディスク）"), False),
+        # 数字对不上: 标题再像也不归并
+        (_e("BDXYZ-051", "24bdxyz051", f"{SERIES_TITLE} （ブルーレイディスク）"), False),
+    ],
+)
+def test_marked_variant_folds_when_base_title_adds_performer(variant: CatalogEntry, folded: bool) -> None:
+    found = classify_editions([_e("XYZ-050", "24xyz00050", f"{SERIES_TITLE} 演員名"), variant])
+    expected = {variant.number: ("XYZ-050", FORM_BLURAY)} if folded else {}
+    assert {number: (e.base, e.form) for number, e in found.items()} == expected
+
+
 @pytest.mark.parametrize(
     "variant",
     [

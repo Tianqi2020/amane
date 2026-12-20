@@ -1783,6 +1783,10 @@ class SeriesRefreshResult(BaseModel):
     """刷新失败的清单数; 原因记在清单上."""
     new_works: int
     """本次新出现在清单里的作品数 (含首次刷新带入的)."""
+    mgstage_merged: int = 0
+    """(fork) 并入了 MGStage 系列一览的清单数."""
+    mgstage_failed: int = 0
+    """(fork) 请求 MGStage 失败的清单数 (不影响 DMM 部分)."""
     images_cached: int = 0
     """本次下到封面 (连同剧照) 并缓存到本地的作品数."""
     images_not_found: int = 0
@@ -2045,6 +2049,8 @@ class GenreCanonicalizeResult(BaseModel):
     """被治理规则屏蔽而没写的标签数 (关联数); 不算属性丢弃."""
     split: int = 0
     """拼坏的 ``X·4P`` 拆开的标签数 (关联数): 不算丢弃, 拆出的 ``X`` 与 ``3P・4P`` 照常判定."""
+    rescrape_queued: int = 0
+    """(fork) 收敛后一个不剩、改排离线刮削按字段链换站的影片数 (库里的标签不改成空; dry_run 时是将会排的数)."""
     hit_table: int | None = None
     """判定命中来源计数 (按清洗后去重的标签名): 类别表名字比对."""
     hit_seed: int | None = None

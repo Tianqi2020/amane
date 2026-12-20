@@ -43,7 +43,7 @@ __all__ = [
     "normalize_title",
 ]
 
-RULE_VERSION = 3
+RULE_VERSION = 4
 """规则版本: 改了判定规则就加 1, 低于它的作品在下次分类时重判 (人工分类除外)."""
 
 BEST_CATEGORY_IDS = frozenset({6003, 6013, 6608})

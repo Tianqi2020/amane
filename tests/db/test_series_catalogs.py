@@ -5,8 +5,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.crawlers.models import SeriesWork
+from amane.crawlers.series_facets import WorkSource
 from amane.db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
-from amane.db.repos import WorkTraitsUpdate
+from amane.db.repos import WorkDetailUpdate, WorkTraitsUpdate
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -408,3 +409,111 @@ async def test_refresh_keeps_the_kind_columns(repo: Repository) -> None:
         [6003],
         True,
     )
+
+
+# --- (fork) MGStage 一览并入与来源网站筛选 ---
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mgstage_listing_merges_by_site(repo: Repository) -> None:
+    """MGStage 一览按网站记 ``listed_on``: 只补 DMM 行缺的字段, 首次并入不算新片, 之后新出现的算; 下架只改自己网站的标记."""
+    _, catalog_id = await _link(repo, "系列甲")
+    await repo.apply_series_works(catalog_id, [SeriesWork(number="AB-001", title="DMM 标题"), *_works("AB-002")])
+    mgs = [
+        SeriesWork(number="224AB-001", title="MGS 标题", release="2020-01-01", cover_url="https://img/mgs1.jpg"),
+        SeriesWork(number="AB-003", title="只在 MGS"),
+    ]
+
+    assert await repo.apply_series_works(catalog_id, mgs, site=WorkSource.MGSTAGE) == 1
+    rows = {w.number: w for w in await repo.list_series_catalog_works(catalog_id)}
+    assert rows["AB-001"].listed_on == {"dmm": True, "mgstage": True}
+    assert (rows["AB-001"].title, rows["AB-001"].release, rows["AB-001"].cover_url) == (
+        "DMM 标题",
+        "2020-01-01",
+        "https://img/mgs1.jpg",
+    )
+    assert rows["AB-002"].listed_on == {"dmm": True}
+    assert (rows["AB-003"].listed_on, rows["AB-003"].is_new) == ({"mgstage": True}, False)
+    catalog = await repo.get_series_catalog(catalog_id)
+    assert catalog is not None and catalog.mgstage_initialized and catalog.initialized
+
+    # 第二次: AB-003 从 MGStage 下架, 新出现 AB-004.
+    await repo.apply_series_works(catalog_id, [mgs[0], SeriesWork(number="AB-004")], site=WorkSource.MGSTAGE)
+    rows = {w.number: w for w in await repo.list_series_catalog_works(catalog_id)}
+    assert (rows["AB-003"].listed_on, rows["AB-003"].in_source) == ({"mgstage": False}, False)
+    assert (rows["AB-004"].listed_on, rows["AB-004"].is_new) == ({"mgstage": True}, True)
+
+    # DMM 再刷新: 不动 MGStage 的标记, 只在 MGStage 有的作品照旧在源; DMM 下架 AB-002.
+    await repo.apply_series_works(catalog_id, [SeriesWork(number="AB-001", title="DMM 新标题")])
+    rows = {w.number: w for w in await repo.list_series_catalog_works(catalog_id)}
+    assert (rows["AB-001"].title, rows["AB-001"].listed_on) == ("DMM 新标题", {"dmm": True, "mgstage": True})
+    assert (rows["AB-002"].listed_on, rows["AB-002"].in_source) == ({"dmm": False}, False)
+    assert (rows["AB-004"].listed_on, rows["AB-004"].in_source) == ({"mgstage": True}, True)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_source_view_counts_default_and_choice(repo: Repository) -> None:
+    """来源网站与画面形态各自计数; 没选过显示正片部数多的网站, 选过就记在清单上; 没显示的不计数也不提醒."""
+    _, catalog_id = await _link(repo, "系列甲")
+    await repo.apply_series_works(catalog_id, _works("AB-001"))
+    await repo.apply_series_works(
+        catalog_id, [SeriesWork(number=n) for n in ("AB-001", "CD-001", "CD-002")], site=WorkSource.MGSTAGE
+    )
+    await repo.set_series_catalogs_subscribed([catalog_id], True)
+    await repo.apply_series_works(
+        catalog_id, [SeriesWork(number=n) for n in ("AB-001", "CD-001", "CD-002", "CD-003")], site=WorkSource.MGSTAGE
+    )
+
+    [summary] = await repo.list_series_catalog_summaries()
+    assert summary.view.sources.counts == {WorkSource.DMM: 1, WorkSource.MGSTAGE: 4}
+    assert (summary.view.sources.shown, summary.view.sources.chosen) == (frozenset({WorkSource.MGSTAGE}), False)
+    assert (summary.total, summary.new, await repo.count_series_alerts()) == (4, 1, 1)
+
+    assert await repo.set_series_catalog_sources(catalog_id, [WorkSource.DMM])
+    [summary] = await repo.list_series_catalog_summaries()
+    assert (summary.view.sources.shown, summary.view.sources.chosen) == (frozenset({WorkSource.DMM}), True)
+    assert (summary.total, summary.new, await repo.count_series_alerts()) == (1, 0, 0)  # 新片 CD-003 只在 MGStage
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    assert {row.work.number: row.sources for row in detail.works}["AB-001"] == {WorkSource.DMM, WorkSource.MGSTAGE}
+
+    assert await repo.set_series_catalog_sources(catalog_id, None)
+    assert not await repo.set_series_catalog_sources(999, [WorkSource.DMM])
+    [summary] = await repo.list_series_catalog_summaries()
+    assert summary.view.sources.shown == frozenset({WorkSource.MGSTAGE})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_mgstage_hints_and_details(repo: Repository) -> None:
+    """检索键线索取关联系列名下影片的 MGStage 快照系列名 (多的在前); 详情只补只在 MGStage 有、没有发售日的作品, 不覆盖已有值."""
+    _, catalog_id = await _link(repo, "系列甲")
+    await repo.upsert_metadata("224AB-001", series="系列甲", raw={"mgstage": {"series": "系列甲 MGS"}})
+    await repo.upsert_metadata("AB-002", series="系列甲", raw={"mgstage": {"series": "系列甲 MGS"}})
+    await repo.upsert_metadata("AB-003", series="系列甲", raw={"mgstage": {"series": "别名"}, "dmm": {"series": "x"}})
+    await repo.upsert_metadata("XY-001", series="别的系列", raw={"mgstage": {"series": "无关"}})
+
+    hints = await repo.series_catalog_mgstage_hints(catalog_id)
+    assert hints.names == ["系列甲 MGS", "别名"]
+    assert {"AB-001", "AB-002", "AB-003"} <= hints.numbers and "XY-001" not in hints.numbers
+    assert (await repo.series_catalog_mgstage_hints(999)).names == []
+
+    await repo.apply_series_works(catalog_id, _works("AB-001"))
+    await repo.apply_series_works(
+        catalog_id,
+        [SeriesWork(number="AB-001"), SeriesWork(number="CD-001"), SeriesWork(number="CD-002", release="2021-01-01")],
+        site=WorkSource.MGSTAGE,
+    )
+    todo = await repo.list_mgstage_only_without_release(catalog_id, 10)
+    assert [w.number for w in todo] == ["CD-001"]
+    assert todo[0].id is not None
+    await repo.save_series_work_details(
+        [WorkDetailUpdate(todo[0].id, "2022-02-02", 120), WorkDetailUpdate(9999, "x", 1)]
+    )
+    await repo.save_series_work_details([WorkDetailUpdate(todo[0].id, "2030-01-01", 60)])  # 已有值不覆盖
+    rows = {w.number: w for w in await repo.list_series_catalog_works(catalog_id)}
+    assert (rows["CD-001"].release, rows["CD-001"].runtime_mins) == ("2022-02-02", 120)
+    assert await repo.list_mgstage_only_without_release(catalog_id, 10) == []
+
+    await repo.set_series_catalog_mgstage(catalog_id, "系列甲 MGS_0")
+    catalog = await repo.get_series_catalog(catalog_id)
+    assert catalog is not None and catalog.mgstage_series == "系列甲 MGS_0"

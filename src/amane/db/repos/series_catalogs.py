@@ -1,9 +1,10 @@
 """系列补全清单: 清单与作品的读写, 以及按番号现算的「有视频 / 只有资料 / 没有」状态."""
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 
 from sqlalchemy import case
 from sqlalchemy.sql.elements import ColumnElement
@@ -11,9 +12,20 @@ from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...crawlers.models import SeriesWork
+from ...crawlers.series_facets import (
+    WorkFormat,
+    WorkSource,
+    chosen,
+    format_counts,
+    shown,
+    source_counts,
+    work_format,
+    work_sources,
+)
 from ...crawlers.series_numbers import group_same_work, merge_columns, normalize_works, pick_primary
 from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
 from ...crawlers.work_number import canonical_number
+from ...enums import SiteName
 from ..models import (
     MediaFile,
     Metadata,
@@ -54,6 +66,58 @@ class SeriesWorkRow:
     """是 ``edition.base`` 的其它发行形态时给出; 基础番号也在清单里时页面把它归到基础作品名下."""
     other_editions: tuple[tuple[SeriesCatalogWork, Edition], ...] = ()
     """本作品 (作为基础番号) 的其它发行形态, 供展示."""
+    format: WorkFormat = WorkFormat.FLAT
+    """(fork) 画面形态 (``crawlers/series_facets.py``)."""
+    sources: frozenset[WorkSource] = frozenset({WorkSource.DMM})
+    """(fork) 出现过这部作品的网站系列一览."""
+
+
+@dataclass(frozen=True)
+class CatalogFacet[E: StrEnum]:
+    """(fork) 清单的一个筛选维度 (画面形态或来源网站) 与这次显示哪些项."""
+
+    counts: dict[E, int]
+    """各项的正片部数 (清单只有非正片时按全部作品数), 只列出现过的项."""
+    shown: frozenset[E]
+    chosen: bool
+    """用户为这个清单选过 (且选的项仍在清单里); 否则 ``shown`` 是部数最多的一项."""
+
+
+def _facet[E: StrEnum](kinds: type[E], stored: Sequence[str] | None, counts: dict[E, int]) -> CatalogFacet[E]:
+    return CatalogFacet(
+        counts=counts, shown=shown(kinds, stored, counts), chosen=chosen(kinds, stored, counts) is not None
+    )
+
+
+@dataclass(frozen=True)
+class CatalogView:
+    """(fork) 清单这次显示的画面形态与来源网站: 没显示的作品不计入计数、新片提醒、代表作与「刮削缺的全部」."""
+
+    formats: CatalogFacet[WorkFormat]
+    sources: CatalogFacet[WorkSource]
+
+    def visible(self, title: str | None, listed_on: Mapping[str, bool] | None) -> bool:
+        """形态在显示之列, 且出现过它的网站里至少有一个在显示之列."""
+        return work_format(title) in self.formats.shown and not work_sources(listed_on).isdisjoint(self.sources.shown)
+
+
+def catalog_view(
+    catalog: SeriesCatalog, works: Sequence[tuple[str | None, Mapping[str, bool] | None, bool]]
+) -> CatalogView:
+    """``works``: 清单全部作品的 (标题, 出现过的网站, 是否非正片); 两个维度各自按正片计数, 互不过滤."""
+    picked = [(title, listed_on) for title, listed_on, limited in works if not limited]
+    if not picked:
+        picked = [(title, listed_on) for title, listed_on, _ in works]
+    return CatalogView(
+        formats=_facet(WorkFormat, catalog.shown_formats, format_counts(title for title, _ in picked)),
+        sources=_facet(WorkSource, catalog.shown_sources, source_counts(listed_on for _, listed_on in picked)),
+    )
+
+
+DEFAULT_VIEW = CatalogView(
+    formats=CatalogFacet({}, frozenset({WorkFormat.FLAT}), False),
+    sources=CatalogFacet({}, frozenset({WorkSource.DMM}), False),
+)
 
 
 @dataclass(frozen=True)
@@ -63,6 +127,24 @@ class WorkTraitsUpdate:
     work_id: int
     runtime_mins: int | None
     category_ids: list[int]
+
+
+@dataclass(frozen=True)
+class MgstageHints:
+    """(fork) 找 MGStage 检索键的线索: 清单关联的本地系列名下影片里, MGStage 快照写的系列名 (多的在前) 与这些影片的番号."""
+
+    names: list[str]
+    numbers: set[str]
+    """规范化后的番号 (``canonical_number``)."""
+
+
+@dataclass(frozen=True)
+class WorkDetailUpdate:
+    """(fork) 从 MGStage 详情页补来的发售日与片长 (只给 DMM 一览里没有的作品)."""
+
+    work_id: int
+    release: str | None
+    runtime_mins: int | None
 
 
 @dataclass(frozen=True)
@@ -100,6 +182,8 @@ class SeriesCatalogSummary:
     """``total`` 里「拿不准」的部数: 规则判不了、暂按正片显示, 等大模型判定 (见 ``is_kind_unsure``)."""
     cover: SeriesCatalogWork | None = None
     """(fork) 总览海报用的代表作: 正片里片库有的最新一部, 片库一部都没有时取最新一部; 清单没有正片为空."""
+    view: CatalogView = DEFAULT_VIEW
+    """(fork) 以上各项只算显示的画面形态与来源网站 (``CatalogView``)."""
 
 
 @dataclass(frozen=True)
@@ -107,6 +191,7 @@ class SeriesCatalogDetail:
     catalog: SeriesCatalog
     series: list[SeriesRef]
     works: list[SeriesWorkRow]
+    view: CatalogView
 
 
 @dataclass(frozen=True)
@@ -124,6 +209,19 @@ class UnresolvedSeries:
     series: SeriesRef
     error: str
     checked_at: datetime
+
+
+def _listings(row: SeriesCatalogWork) -> dict[str, bool]:
+    """(fork) 作品的 ``listed_on``; 迁移前的旧行为空时按「来自 DMM」补上."""
+    return dict(row.listed_on) if row.listed_on else {WorkSource.DMM.value: row.in_source}
+
+
+def _set_listed(row: SeriesCatalogWork, site: WorkSource, *, listed: bool) -> None:
+    """(fork) 记下网站 ``site`` 是否仍列出这部作品, 并据此更新 ``in_source`` (JSON 列要整个换掉才会写库)."""
+    listings = _listings(row)
+    listings[site.value] = listed
+    row.listed_on = listings
+    row.in_source = any(listings.values())
 
 
 def _status_expr() -> ColumnElement[str]:
@@ -278,10 +376,18 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(SeriesCatalog, catalog_id)
 
-    async def apply_series_works(self, catalog_id: int, works: Sequence[SeriesWork], name: str | None = None) -> int:
+    async def apply_series_works(
+        self,
+        catalog_id: int,
+        works: Sequence[SeriesWork],
+        name: str | None = None,
+        site: WorkSource = WorkSource.DMM,
+    ) -> int:
         """合并一次刷新的结果, 返回新出现的作品数. 只增不删: 来源不再给出的作品保留并标 ``in_source = False``.
 
         首次刷新带入的作品不算新; 之后新出现的标 ``is_new``, 直到用户标为已看.
+        (fork) ``site`` 是这份一览来自哪个网站: 作品的 ``listed_on`` 按网站记是否仍列出, 任一网站列出即 ``in_source``;
+        MGStage 的一览只补 DMM 行缺的字段, 首次并入 MGStage 一览 (``mgstage_initialized``) 带入的作品同样不算新.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -289,6 +395,8 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             if catalog is None:
                 return 0
             now = _utcnow()
+            primary = site is WorkSource.DMM
+            initialized = catalog.initialized if primary else catalog.mgstage_initialized
             works = normalize_works(works)  # 同一部作品只留一条
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id) == catalog_id)
             existing_rows = list((await session.exec(stmt)).all())
@@ -320,27 +428,37 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                             cover_url=work.cover_url,
                             actors=work.actors,
                             first_seen_at=now,
-                            is_new=catalog.initialized,
+                            is_new=initialized,
+                            listed_on={site.value: True},
                         )
                     )
                     added += 1
                     continue
-                row.content_id = work.content_id or row.content_id
-                row.title = work.title or row.title
-                row.release = work.release or row.release
-                row.cover_url = work.cover_url or row.cover_url
-                row.actors = work.actors or row.actors
-                row.in_source = True
+                if primary:
+                    row.content_id = work.content_id or row.content_id
+                    row.title = work.title or row.title
+                    row.release = work.release or row.release
+                    row.cover_url = work.cover_url or row.cover_url
+                    row.actors = work.actors or row.actors
+                else:  # 只补 DMM 行缺的字段
+                    row.title = row.title or work.title
+                    row.release = row.release or work.release
+                    row.cover_url = row.cover_url or work.cover_url
+                    row.actors = row.actors or work.actors
+                _set_listed(row, site, listed=True)
                 session.add(row)
             for number, row in existing.items():
-                if number not in seen and row.in_source:
-                    row.in_source = False
+                if number not in seen and _listings(row).get(site.value):
+                    _set_listed(row, site, listed=False)
                     session.add(row)
-            catalog.initialized = True
-            catalog.refreshed_at = now
-            catalog.refresh_error = None
-            if name:
-                catalog.name = name
+            if primary:
+                catalog.initialized = True
+                catalog.refreshed_at = now
+                catalog.refresh_error = None
+                if name:
+                    catalog.name = name
+            else:
+                catalog.mgstage_initialized = True
             session.add(catalog)
             await session.commit()
             return added
@@ -361,6 +479,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             "first_seen_at",
             "is_new",
             "in_source",
+            "listed_on",
             "runtime_mins",
             "category_ids",
             "kind",
@@ -391,6 +510,63 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         rows[:] = [r for r in rows if id(r) not in gone]
         return len(dropped)
 
+    # --- (fork) MGStage 一览 (``handlers/series_mgstage.py``) ---
+
+    async def series_catalog_mgstage_hints(self, catalog_id: int) -> MgstageHints:
+        """清单关联的本地系列名下影片: 各影片 MGStage 快照给的系列名 (按出现次数) 与影片番号."""
+        async with self._session() as session:
+            names = [ref.name for ref in (await self._catalog_series(session, [catalog_id]))[catalog_id]]
+            if not names:
+                return MgstageHints(names=[], numbers=set())
+            stmt = select(col(Metadata.number), col(Metadata.raw)).where(col(Metadata.series).in_(names))
+            rows = (await session.exec(stmt)).all()
+        counter: Counter[str] = Counter()
+        numbers: set[str] = set()
+        for number, raw in rows:
+            numbers.add(canonical_number(number))
+            snapshot = (raw or {}).get(SiteName.MGSTAGE.value)
+            name = snapshot.get("series") if isinstance(snapshot, dict) else None
+            if isinstance(name, str) and name.strip():
+                counter[name.strip()] += 1
+        return MgstageHints(names=[name for name, _ in counter.most_common()], numbers=numbers)
+
+    async def set_series_catalog_mgstage(self, catalog_id: int, key: str) -> None:
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            catalog = await session.get(SeriesCatalog, catalog_id)
+            if catalog is None:
+                return
+            catalog.mgstage_series = key
+            session.add(catalog)
+            await session.commit()
+
+    async def list_mgstage_only_without_release(self, catalog_id: int, limit: int) -> list[SeriesCatalogWork]:
+        """只出现在 MGStage 一览 (DMM 一览没有) 且还没有发售日的作品, 按首次发现先后."""
+        async with self._session() as session:
+            stmt = (
+                select(SeriesCatalogWork)
+                .where(col(SeriesCatalogWork.catalog_id) == catalog_id, col(SeriesCatalogWork.release).is_(None))
+                .order_by(col(SeriesCatalogWork.first_seen_at), col(SeriesCatalogWork.id))
+            )
+            rows = (await session.exec(stmt)).all()
+        only = [row for row in rows if work_sources(row.listed_on) == {WorkSource.MGSTAGE}]
+        return only[:limit]
+
+    async def save_series_work_details(self, updates: Sequence[WorkDetailUpdate]) -> None:
+        """记下 MGStage 详情页的发售日与片长; 已有的值不覆盖."""
+        if not updates:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for item in updates:
+                row = await session.get(SeriesCatalogWork, item.work_id)
+                if row is None:
+                    continue
+                row.release = row.release or item.release
+                row.runtime_mins = row.runtime_mins if row.runtime_mins is not None else item.runtime_mins
+                session.add(row)
+            await session.commit()
+
     async def record_series_refresh_error(self, catalog_id: int, error: str) -> None:
         async with self._write_session() as session:
             await acquire_write_lock(session)
@@ -417,6 +593,30 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             result = await session.exec(stmt)
             await session.commit()
             return result.rowcount or 0
+
+    async def set_series_catalog_sources(self, catalog_id: int, sources: Sequence[WorkSource] | None) -> bool:
+        """(fork) 记住用户为清单选的来源网站; ``None`` 为撤销选择 (回到显示部数多的一个). 清单不存在返回 False."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            catalog = await session.get(SeriesCatalog, catalog_id)
+            if catalog is None:
+                return False
+            catalog.shown_sources = [str(f) for f in dict.fromkeys(sources)] if sources else None
+            session.add(catalog)
+            await session.commit()
+            return True
+
+    async def set_series_catalog_formats(self, catalog_id: int, formats: Sequence[WorkFormat] | None) -> bool:
+        """(fork) 记住用户为清单选的画面形态; ``None`` 为撤销选择 (回到显示部数多的一种). 清单不存在返回 False."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            catalog = await session.get(SeriesCatalog, catalog_id)
+            if catalog is None:
+                return False
+            catalog.shown_formats = [str(f) for f in dict.fromkeys(formats)] if formats else None
+            session.add(catalog)
+            await session.commit()
+            return True
 
     async def mark_series_works_seen(
         self, catalog_ids: Sequence[int] | None = None, work_ids: Sequence[int] | None = None
@@ -462,6 +662,17 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             for work, _status in rows:
                 entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
             limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
+
+            def is_limited(work: SeriesCatalogWork) -> bool:
+                return (
+                    work.kind is not SeriesWorkKind.ORIGINAL
+                    or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
+                )
+
+            facts: dict[int, list[tuple[str | None, Mapping[str, bool], bool]]] = {i: [] for i in ids}
+            for work, _status in rows:
+                facts[work.catalog_id].append((work.title, work.listed_on, is_limited(work)))
+            views = {c.id: catalog_view(c, facts[c.id]) for c in catalogs if c.id is not None}
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
@@ -471,10 +682,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             covers: dict[int, tuple[tuple[bool, str, str], SeriesCatalogWork]] = {}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
-                if (
-                    work.kind is not SeriesWorkKind.ORIGINAL
-                    or canonical_number(work.number) in limited_by_catalog[catalog_id]
-                ):
+                if not views[catalog_id].visible(work.title, work.listed_on):
+                    continue
+                if is_limited(work):
                     limited[catalog_id] += 1
                     limited_kinds[catalog_id][
                         SeriesWorkKind.EDITION if work.kind is SeriesWorkKind.ORIGINAL else work.kind
@@ -502,6 +712,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 limited_kinds=limited_kinds[catalog.id],
                 unsure=unsure[catalog.id],
                 cover=covers[catalog.id][1] if catalog.id in covers else None,
+                view=views[catalog.id],
             )
             for catalog in catalogs
             if catalog.id is not None
@@ -534,19 +745,37 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         catalog_ids = list({work.catalog_id for work, _ in rows})
         if not catalog_ids:
             return rows
-        entries: dict[int, list[CatalogEntry]] = {i: [] for i in catalog_ids}
-        number_rows = await session.exec(
-            select(
-                col(SeriesCatalogWork.catalog_id),
-                col(SeriesCatalogWork.number),
-                col(SeriesCatalogWork.content_id),
-                col(SeriesCatalogWork.title),
-            ).where(col(SeriesCatalogWork.catalog_id).in_(catalog_ids))
-        )
-        for catalog_id, number, content_id, title in number_rows.all():
-            entries[catalog_id].append(CatalogEntry(number, content_id, title))
-        limited = {i: other_edition_numbers(n) for i, n in entries.items()}
-        return [(w, name) for w, name in rows if canonical_number(w.number) not in limited[w.catalog_id]]
+        members: dict[int, list[SeriesCatalogWork]] = {i: [] for i in catalog_ids}
+        works = await session.exec(select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id).in_(catalog_ids)))
+        for work in works.all():
+            members[work.catalog_id].append(work)
+        limited = {
+            i: other_edition_numbers([CatalogEntry(w.number, w.content_id, w.title) for w in ws])
+            for i, ws in members.items()
+        }
+        # (fork) 没显示的画面形态 / 来源网站不提醒 (与计数同口径)
+        catalogs = (await session.exec(select(SeriesCatalog).where(col(SeriesCatalog.id).in_(catalog_ids)))).all()
+        views = {
+            c.id: catalog_view(
+                c,
+                [
+                    (
+                        w.title,
+                        w.listed_on,
+                        w.kind is not SeriesWorkKind.ORIGINAL or canonical_number(w.number) in limited[c.id],
+                    )
+                    for w in members[c.id]
+                ],
+            )
+            for c in catalogs
+            if c.id is not None
+        }
+        return [
+            (w, name)
+            for w, name in rows
+            if canonical_number(w.number) not in limited[w.catalog_id]
+            and views[w.catalog_id].visible(w.title, w.listed_on)
+        ]
 
     async def list_series_alerts(self, limit: int = 200, offset: int = 0) -> tuple[list[SeriesAlert], int]:
         """新片提醒 (按首次发现新→旧, 再按发售日) 与总数."""
@@ -613,10 +842,13 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                         for number, edition in grouped.get(canonical_number(w.number), [])
                         if number in by_number
                     ),
+                    format=work_format(w.title),
+                    sources=work_sources(w.listed_on),
                 )
                 for w, s in found
             ]
-        return SeriesCatalogDetail(catalog=catalog, series=series, works=works)
+        view = catalog_view(catalog, [(row.work.title, row.work.listed_on, row.limited) for row in works])
+        return SeriesCatalogDetail(catalog=catalog, series=series, works=works, view=view)
 
     # --- 作品种类 (``handlers/series_classify.py``) ---
 

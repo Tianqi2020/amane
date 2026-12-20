@@ -2013,6 +2013,14 @@ class SeriesCatalog(SQLModel, table=True):
     """首次刷新已完成. 之后新出现的作品才标 ``is_new``."""
     subscribed_at: datetime | None = None
     """订阅时间; 有值表示已订阅, 订阅的清单随每周刷新检查新片."""
+    shown_formats: list[str] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    """(fork) 用户为这个清单选的画面形态 (``crawlers/series_facets.py``: 2d / vr); 空为没选过, 显示部数多的一种."""
+    shown_sources: list[str] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    """(fork) 用户为这个清单选的来源网站 (dmm / mgstage); 空为没选过, 显示部数多的一个."""
+    mgstage_series: str | None = None
+    """(fork) 同一系列在 MGStage 的检索键 (``series[]`` 参数值); 空为还没找到. 找法见 ``handlers/series_mgstage.py``."""
+    mgstage_initialized: bool = Field(default=False, nullable=False, sa_column_kwargs={"server_default": "0"})
+    """(fork) MGStage 一览已并入过一次; 之后 MGStage 新出现的作品才标 ``is_new``."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 
@@ -2044,6 +2052,10 @@ class SeriesCatalogWork(SQLModel, table=True):
     first_seen_at: datetime = Field(default_factory=_utcnow)
     is_new: bool = Field(default=False, nullable=False)
     in_source: bool = Field(default=True, nullable=False)
+    listed_on: dict[str, bool] = Field(
+        default_factory=dict, sa_column=Column(JSON, nullable=False, server_default="{}")
+    )
+    """(fork) 出现过这部作品的网站系列一览 (dmm / mgstage) -> 现在是否仍列出; ``in_source`` 是其中有一个仍列出."""
     kind: SeriesWorkKind = Field(
         default=SeriesWorkKind.ORIGINAL, nullable=False, sa_column_kwargs={"server_default": "ORIGINAL"}
     )

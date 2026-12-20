@@ -543,6 +543,31 @@ async def test_rejected_candidate_is_used_when_dmm_cannot_be_downloaded(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dmm_size", "first", "note"),
+    [
+        # DMM 自己给的是 16:9 宣传图 (只在流媒体上架): 与它比例一致的官网宽图排在被拒的「封套」前面
+        ((1920, 1080), OFFICIAL_T, f"ratio_gate:used:waap:dmm_ratio_match:1000x563:{cr.short_hash(OFFICIAL_T)}"),
+        # DMM 只有竖版正面图: 它说明不了这部片没有封套, 被拒的封套照旧兜底
+        ((423, 600), THIRD_T, f"ratio_gate:used:mgs:{BASIS_USED_REJECTED_FALLBACK}:840x566:{cr.short_hash(THIRD_T)}"),
+        # DMM 是 4:3 留白封套: 不是宽图, 被拒的封套照旧兜底
+        ((800, 600), THIRD_T, f"ratio_gate:used:mgs:{BASIS_USED_REJECTED_FALLBACK}:840x566:{cr.short_hash(THIRD_T)}"),
+    ],
+)
+async def test_wide_cover_matching_dmm_beats_rejected_jacket(
+    resource_store: ResourceStore, tmp_path: Path, dmm_size: Size, first: str, note: str
+):
+    """排第一的封套比例图与 DMM 不符被拒; 后面有与 DMM 比例一致的 16:9 宽图时用宽图, 否则仍用被拒的封套兜底."""
+    sizes = {THIRD_T: (840, 566), OFFICIAL_T: (1000, 563), DMM_T: dmm_size}
+    reader = StubReader({DMM_T: dmm_size})
+    gate = _gate(reader, thumb={THIRD_T: "mgs", OFFICIAL_T: "waap", DMM_T: "dmm"})
+    out = await _run(resource_store, tmp_path, sizes, gate, thumbs=[THIRD_T, OFFICIAL_T, DMM_T], posters=[])
+    assert out.thumb_urls[0] == first
+    assert out.ratio_notes["thumb_urls"][0] == note
+    assert any(n.startswith("ratio_gate:rejected:mgs:ratio_mismatch:840x566") for n in out.ratio_notes["thumb_urls"])
+
+
+@pytest.mark.asyncio
 async def test_short_first_poster_is_replaced_by_a_tall_qualified_one_and_stays_in_the_list(
     resource_store: ResourceStore, tmp_path: Path
 ):

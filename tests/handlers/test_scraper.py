@@ -16,7 +16,7 @@ from amane.config import HotSettings, ScrapingConfig
 from amane.crawlers.models import FetchOptions, FileDuration, MediaMetadata, SearchQuery
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
 from amane.db.repos import UnmaskDecisionInput
-from amane.enums import MetadataField, SiteName, UnmaskDecisionAction
+from amane.enums import GenreMappingAction, GenreMappingOrigin, MetadataField, SiteName, UnmaskDecisionAction
 from amane.handlers import CacheKind, RefreshHandler, RefreshPayload, ScanMode, ScrapeHandler, ScrapePayload
 from amane.library import (
     CleanupInventory,
@@ -719,6 +719,63 @@ class TestScrapeGenreCanonicalization:
         assert metadata is not None
         assert metadata.tags == ["NTR", "潮吹", "Zzzz"]
         assert metadata.raw["javdb"]["tags"][:2] == ["寝取", "高清"]
+
+    class _SiteTags(MockCrawler):
+        def __init__(self, tags: list[str]) -> None:
+            super().__init__()
+            self.tags = tags
+
+        async def fetch(self, query, options=None) -> MediaMetadata | None:
+            return MediaMetadata.model_validate(
+                {"number": "ABC-123", "title": "T", "release": "2020-01-01", "runtime": 120, "tags": self.tags}
+            )
+
+    @pytest.mark.parametrize(
+        ("attr_row", "second", "expected", "source", "nfo_snapshot"),
+        [
+            # 首站的标签按库里的映射行全是属性词: 收敛后一个不剩, 换字段链上下一个站
+            (True, ["寝取", "高清"], ["NTR"], "javbus", False),
+            # 库里存着旧 NFO 快照 (兜底在 metadata 的深拷贝上做): 换站的来源照样写进库
+            (True, ["寝取", "高清"], ["NTR"], "javbus", True),
+            # 下一个站也只有属性词: 一个不剩, 来源不换
+            (True, ["高清", "4K"], [], "javdb", False),
+            # 没有那条映射行: 首站照常
+            (False, ["寝取", "高清"], ["自有写法"], "javdb", False),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_site_left_without_tags_after_canonicalizing_falls_back_along_the_chain(
+        self,
+        repo: Repository,
+        resource_store,
+        attr_row: bool,
+        second: list[str],
+        expected: list[str],
+        source: str,
+        nfo_snapshot: bool,
+    ):
+        """(fork) 字段链只认内置类别表里的属性词; 库里映射行判成属性的, 收敛后为空时按链换站."""
+        if attr_row:
+            await repo.set_genre_mapping("自有写法", GenreMappingAction.ATTR, GenreMappingOrigin.MANUAL)
+        if nfo_snapshot:
+            await repo.upsert_metadata("ABC-123", raw={"local_nfo": {"number": "ABC-123", "title": "T"}})
+        config = _config_with(
+            {ContentType.CENSORED: [SiteName.JAVDB, SiteName.JAVBUS]},
+            {MetadataField.TAGS: [SiteName.JAVDB, SiteName.JAVBUS]},
+        )
+        factory = FakeFactory({"javdb": self._SiteTags(["自有写法", "高清"]), "javbus": self._SiteTags(second)})
+        h = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=config)
+        media = await repo.create_media_file(library_id=1, path="/media/ABC-123.mp4")
+
+        result = await h.handle(
+            ScrapePayload(media_file_id=media.id, number="ABC-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True
+        metadata = await repo.get_metadata_by_number("ABC-123")
+        assert metadata is not None
+        assert metadata.tags == expected
+        assert metadata.field_sources[str(MetadataField.TAGS)] == source
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_translate_value_canonicalizes_tags_without_translator(self, repo: Repository, resource_store):

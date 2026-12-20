@@ -658,3 +658,81 @@ async def test_overview_cover_prefers_the_newest_work_in_the_library(
         "cover_local": "/api/series-catalogs/images/D-2/cover.jpg",
     }
     assert items["戊"] is None
+
+
+async def _mixed_format_catalog(repo: Repository) -> int:
+    """(fork) 清单混着 2D 正片 3 部 (片库有 F-001) 与 VR 正片 2 部 (V-002 是新片), 另有 2D 的蓝光版 1 部. 返回清单 id."""
+    await repo.upsert_metadata("F-001", series="混")
+    ref = next(r.id for r in await repo.list_series_without_catalog() if r.name == "混")
+    catalog = await repo.link_series_catalog(ref, "300", "混")
+    assert catalog.id is not None
+    first = [
+        SeriesWork(number="F-001", title="作品名サンプル F-001"),
+        SeriesWork(number="F-002", title="作品名サンプル F-002"),
+        SeriesWork(number="F-003", title="作品名サンプル F-003"),
+        SeriesWork(number="BDF-003", content_id="bdf003", title="作品名サンプル F-003 （ブルーレイディスク）"),
+        SeriesWork(number="V-001", title="【VR】作品名サンプル V-001"),
+    ]
+    await repo.apply_series_works(catalog.id, first)
+    await repo.apply_series_works(
+        catalog.id, [*first, SeriesWork(number="V-002", title="【ＶＲ】作品名サンプル V-002")]
+    )
+    return catalog.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_formats_default_choice_counts_and_alerts(client: AsyncClient, repo: Repository) -> None:
+    """没选过显示部数多的 2D, 计数 / 新片提醒只算显示的形态; 选了 VR 记在清单上, 撤销后回到现算."""
+    catalog_id = await _mixed_format_catalog(repo)
+    await repo.set_series_catalogs_subscribed([catalog_id], True)
+
+    async def state() -> tuple[dict[str, Any], dict[str, Any], int]:
+        [item] = (await client.get("series-catalogs")).json()["items"]
+        detail = (await client.get(f"series-catalogs/by-catalog/{catalog_id}")).json()["catalog"]
+        unread = (await client.get("series-catalogs/alerts/count")).json()["unread"]
+        assert detail["counts"] == item["counts"] and detail["formats"] == item["formats"]
+        return item, detail, unread
+
+    item, detail, unread = await state()
+    assert item["formats"] == {"counts": {"2d": 3, "vr": 2}, "shown": ["2d"], "chosen": False}
+    assert (item["counts"]["total"], item["counts"]["missing"], item["counts"]["new"]) == (3, 2, 0)
+    assert item["counts"]["limited"] == 1 and unread == 0  # 新片 V-002 是 VR, 没显示不提醒
+    assert {w["number"]: w["format"] for w in detail["works"]} == {
+        "F-001": "2d",
+        "F-002": "2d",
+        "F-003": "2d",
+        "BDF-003": "2d",
+        "V-001": "vr",
+        "V-002": "vr",
+    }
+
+    assert (await client.put(f"series-catalogs/{catalog_id}/formats", json={"formats": ["vr"]})).status_code == 200
+    item, _, unread = await state()
+    assert item["formats"]["shown"] == ["vr"] and item["formats"]["chosen"] is True
+    assert (item["counts"]["total"], item["counts"]["missing"], item["counts"]["limited"], unread) == (2, 2, 0, 1)
+
+    both = await client.put(f"series-catalogs/{catalog_id}/formats", json={"formats": ["vr", "2d", "vr"]})
+    assert both.status_code == 200
+    item, _, unread = await state()
+    assert item["formats"]["shown"] == ["2d", "vr"] and (item["counts"]["total"], unread) == (5, 1)
+
+    assert (await client.put(f"series-catalogs/{catalog_id}/formats", json={"formats": None})).status_code == 200
+    item, _, _ = await state()
+    assert item["formats"] == {"counts": {"2d": 3, "vr": 2}, "shown": ["2d"], "chosen": False}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("catalog", "body", "status"),
+    [
+        ("missing", {"formats": ["vr"]}, 404),
+        ("exists", {"formats": []}, 422),  # 至少显示一种
+        ("exists", {"formats": ["3d"]}, 422),
+        ("exists", {}, 422),
+    ],
+)
+async def test_formats_endpoint_rejects_bad_requests(
+    client: AsyncClient, repo: Repository, catalog: str, body: dict[str, Any], status: int
+) -> None:
+    catalog_id = await _mixed_format_catalog(repo) if catalog == "exists" else 999
+    assert (await client.put(f"series-catalogs/{catalog_id}/formats", json=body)).status_code == status
