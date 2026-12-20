@@ -49,6 +49,11 @@ def _info(
             )
             for p in detection.products
         ],
+        category_minutes={
+            c.name: product.runtime
+            for c in categories
+            if (product := runtime_product(detection, c, facts.seconds)) is not None and product.runtime
+        },
     )
 
 

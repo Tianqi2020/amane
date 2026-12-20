@@ -26,6 +26,9 @@ class ReleaseVersionInfo(BaseModel):
     manual_only: list[str] = Field(description="只能手动选的版本 (条件都留空)")
     file_minutes: float | None = Field(description="文件实测时长 (分)")
     products: list[ReleaseVersionProductItem] = Field(description="各来源代表的商品")
+    category_minutes: dict[str, int] = Field(
+        description="选这个版本时片长取自的那件商品的片长 (分, 同手动选择时的取法); 没有对应商品的版本不列"
+    )
 
 
 class ReleaseVersionChoiceRequest(BaseModel):

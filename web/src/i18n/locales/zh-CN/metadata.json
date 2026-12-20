@@ -991,6 +991,8 @@
     "alternatives": "也可能是: {{names}}",
     "missing": "登记表里已没有这个版本",
     "note": "手动选有对应来源商品的版本时, 片长改用那件商品的片长并锁定; 改回自动识别时片长保持不变. 版本不写进 NFO",
+    "withMinutes": "{{name}} ({{n}} 分)",
+    "info": "版本说明",
     "manual": "手动",
     "saved": "已改为「{{name}}」",
     "cleared": "已改回自动识别"

@@ -24,6 +24,7 @@ from .cover_ratio import (  # (fork) 来源取舍
     RatioKind,
     RatioTrace,
     SizeReader,
+    is_dmm,
     short_hash,
 )
 from .cover_watermark import clean_first, is_watermarked_url  # (fork) 封面水印
@@ -333,10 +334,12 @@ async def _acquire_front(
 
 
 def _first_samples(extrafanart_urls: dict[str, list[str]] | None) -> list[str]:
-    """各站剧照的第一张, 按站点优先级. 封面不规范的条目, 来源常把正面图放在剧照首位 (DMM 的 jp-1)."""
+    """各站剧照的第一张, 按站点优先级, 只取 DMM 的图 (``cover_ratio.is_dmm``: 站键是 dmm 或网址在 DMM 图床).
+    封面不规范的条目, DMM 常把正面图放在剧照首位 (jp-1). (fork) 别的站的首张不是正面: MGS 的 ``cap_e_0`` 是演员定妆照,
+    它的正面另有来源海报 (``pf_e``), 借来会让海报成了一张和封面无关的人像."""
     if not extrafanart_urls:
         return []
-    return [urls[0] for urls in extrafanart_urls.values() if urls]
+    return [urls[0] for site, urls in extrafanart_urls.items() if urls and is_dmm(site, urls[0])]
 
 
 def sr_args_dict(cfg: SrConfig) -> dict:

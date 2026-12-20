@@ -1,5 +1,6 @@
-import { Badge, Group, Select, Stack, Text } from "@mantine/core";
+import { Badge, Box, Group, Select, Stack, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { IconInfoCircle } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -43,20 +44,48 @@ export function ReleaseVersionField({ metadataId }: { metadataId: number }) {
   if (!data) return null;
   const names =
     data.manual && !data.manual_known ? [...data.categories, data.manual] : data.categories;
+  /** 版本名后面括号里写选它时的片长 (那件商品的片长); 没有对应商品的版本 (DOD 等) 不写. */
+  const withMinutes = (name: string) => {
+    const minutes = data.category_minutes[name];
+    return minutes === undefined ? name : t("releaseVersion.withMinutes", { name, n: minutes });
+  };
   const options = [
     {
       value: AUTO,
       label: data.detected
-        ? t("releaseVersion.auto", { name: data.detected })
+        ? t("releaseVersion.auto", { name: withMinutes(data.detected) })
         : t("releaseVersion.autoUnknown"),
     },
-    ...names.map((name) => ({ value: name, label: name })),
+    ...names.map((name) => ({ value: name, label: withMinutes(name) })),
   ];
   return (
     <Stack gap={2}>
-      <Text size="xs" c="dimmed">
-        {t("releaseVersion.label")}
-      </Text>
+      <Group gap={4} wrap="nowrap">
+        <Text size="xs" c="dimmed">
+          {t("releaseVersion.label")}
+        </Text>
+        <Tooltip
+          multiline
+          w={320}
+          withArrow
+          label={
+            <Stack gap={4}>
+              {data.basis && <Text size="xs">{data.basis}</Text>}
+              <Text size="xs">{t("releaseVersion.note")}</Text>
+            </Stack>
+          }
+        >
+          {/* 只是悬浮看说明的标记, 不是可点的操作, 所以不用按钮 */}
+          <Box
+            component="span"
+            aria-label={t("releaseVersion.info")}
+            c="dimmed"
+            style={{ display: "inline-flex", cursor: "help" }}
+          >
+            <IconInfoCircle size={14} />
+          </Box>
+        </Tooltip>
+      </Group>
       <Group gap="xs" wrap="nowrap">
         <Select
           size="xs"
@@ -80,17 +109,11 @@ export function ReleaseVersionField({ metadataId }: { metadataId: number }) {
           </Badge>
         )}
       </Group>
-      <Text size="xs" c="dimmed">
-        {data.basis}
-      </Text>
       {data.alternatives.length > 0 && (
         <Text size="xs" c="dimmed">
           {t("releaseVersion.alternatives", { names: data.alternatives.join("、") })}
         </Text>
       )}
-      <Text size="xs" c="dimmed">
-        {t("releaseVersion.note")}
-      </Text>
     </Stack>
   );
 }

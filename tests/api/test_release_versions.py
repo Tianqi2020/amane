@@ -55,6 +55,10 @@ async def test_detected_version(
     assert (body["detected"], body["effective"], body["manual"]) == (detected, detected, None)
     assert sorted(p["site"] for p in body["products"] if p["matched"]) == matched_sites
     assert "DOD" in body["categories"] and "DOD" in body["manual_only"]
+    # 下拉里各版本括号里的片长: 选它时片长取自的商品; 只能手动选的 DOD 没有对应商品, 不列
+    assert body["category_minutes"]["DMM 数字版"] == 120
+    assert body["category_minutes"]["MGSTAGE 特典版"] == 135
+    assert "DOD" not in body["category_minutes"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
