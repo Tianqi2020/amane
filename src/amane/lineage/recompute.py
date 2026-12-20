@@ -221,9 +221,17 @@ class Comparison:
     detail: dict[str, dict[str, Any]] = field(default_factory=dict)
     """``changed`` 与 ``locked`` 字段的 ``{stored, candidate}``."""
     source_changes: dict[str, dict[str, str | None]] = field(default_factory=dict)
-    """值没变、来源变了的字段 (库里记着取自旧 NFO, 重算后取自网上来源): 字段 -> ``{stored, candidate}`` 来源名. 采用后写库刮削把来源改记成网上来源, 所以也算 ``differs``."""
+    """值没变、来源变了的字段 (库里记着取自旧 NFO 或这次身份核对挡在外面的站, 重算后取自别的站): 字段 -> ``{stored, candidate}`` 来源名.
+    采用后写库刮削把来源改记成现在的站, 所以也算 ``differs``."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
+
+
+def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:
+    """(fork) 这次身份核对挡在外面的站 (排除 / 搁置, 以及因 ``_identity`` 标记没进聚合的): 库里字段来源记着它们时, 值即便相同也要改记来源."""
+    sites = {str(item.get("site")) for item in (*outcome.excluded, *outcome.held)}
+    sites |= {key for key, reason in outcome.not_aggregated.items() if reason.startswith("identity:")}
+    return frozenset(sites)
 
 
 def compare(
@@ -236,7 +244,7 @@ def compare(
     facet_preview: Mapping[str, Any] | None = None,
     legacy_review_fields: Sequence[str] = (),
 ) -> Comparison:
-    """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 改成网上来源、或有按新规则要结案的旧 NFO 判定行, 也算) >
+    """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
     have = stored_values(stored)
     want = candidate_values(outcome, stored, rating_cfg, raw)
@@ -265,9 +273,15 @@ def compare(
             result.spelling_only.append(name)
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
     new_sources = dict(getattr(outcome, "field_sources", None) or {})
+    barred = barred_sites(outcome)  # (fork)
     for name, was in stored_sources.items():
         now = new_sources.get(name)
-        if was == LEGACY_SOURCE and now != was and name not in result.changed and name not in blocked:
+        if (
+            (was == LEGACY_SOURCE or was in barred)
+            and now != was
+            and name not in result.changed
+            and name not in blocked
+        ):
             if lock_name(name) in locked_now:
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
