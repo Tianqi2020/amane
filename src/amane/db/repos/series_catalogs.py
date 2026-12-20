@@ -13,6 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...crawlers.models import SeriesWork
 from ...crawlers.series_numbers import group_same_work, merge_columns, normalize_works, pick_primary
 from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
+from ...crawlers.work_formats import WorkFormat, chosen_formats, format_counts, shown_formats, work_format
 from ...crawlers.work_number import canonical_number
 from ..models import (
     MediaFile,
@@ -54,6 +55,27 @@ class SeriesWorkRow:
     """是 ``edition.base`` 的其它发行形态时给出; 基础番号也在清单里时页面把它归到基础作品名下."""
     other_editions: tuple[tuple[SeriesCatalogWork, Edition], ...] = ()
     """本作品 (作为基础番号) 的其它发行形态, 供展示."""
+    format: WorkFormat = WorkFormat.FLAT
+    """(fork) 画面形态 (``crawlers/work_formats.py``)."""
+
+
+@dataclass(frozen=True)
+class CatalogFormats:
+    """(fork) 清单里的画面形态与这次显示哪些: 没显示的形态不计入计数、新片与代表作."""
+
+    counts: dict[WorkFormat, int]
+    """各形态的正片部数 (清单只有非正片时按全部作品数), 只列出现过的形态."""
+    shown: frozenset[WorkFormat]
+    chosen: bool
+    """用户为这个清单选过 (且选的形态仍在清单里); 否则 ``shown`` 是部数最多的一种."""
+
+
+def catalog_formats(catalog: SeriesCatalog, works: Sequence[tuple[str | None, bool]]) -> CatalogFormats:
+    """``works``: 清单全部作品的 (标题, 是否非正片)."""
+    originals = [title for title, limited in works if not limited]
+    counts = format_counts(originals or [title for title, _ in works])
+    chosen = chosen_formats(catalog.shown_formats, counts)
+    return CatalogFormats(counts=counts, shown=shown_formats(catalog.shown_formats, counts), chosen=chosen is not None)
 
 
 @dataclass(frozen=True)
@@ -100,6 +122,8 @@ class SeriesCatalogSummary:
     """``total`` 里「拿不准」的部数: 规则判不了、暂按正片显示, 等大模型判定 (见 ``is_kind_unsure``)."""
     cover: SeriesCatalogWork | None = None
     """(fork) 总览海报用的代表作: 正片里片库有的最新一部, 片库一部都没有时取最新一部; 清单没有正片为空."""
+    formats: CatalogFormats = field(default_factory=lambda: CatalogFormats({}, frozenset({WorkFormat.FLAT}), False))
+    """(fork) 以上各项只算显示的画面形态 (``CatalogFormats``)."""
 
 
 @dataclass(frozen=True)
@@ -107,6 +131,7 @@ class SeriesCatalogDetail:
     catalog: SeriesCatalog
     series: list[SeriesRef]
     works: list[SeriesWorkRow]
+    formats: CatalogFormats
 
 
 @dataclass(frozen=True)
@@ -418,6 +443,18 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return result.rowcount or 0
 
+    async def set_series_catalog_formats(self, catalog_id: int, formats: Sequence[WorkFormat] | None) -> bool:
+        """(fork) 记住用户为清单选的画面形态; ``None`` 为撤销选择 (回到显示部数多的一种). 清单不存在返回 False."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            catalog = await session.get(SeriesCatalog, catalog_id)
+            if catalog is None:
+                return False
+            catalog.shown_formats = [str(f) for f in dict.fromkeys(formats)] if formats else None
+            session.add(catalog)
+            await session.commit()
+            return True
+
     async def mark_series_works_seen(
         self, catalog_ids: Sequence[int] | None = None, work_ids: Sequence[int] | None = None
     ) -> int:
@@ -462,6 +499,17 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             for work, _status in rows:
                 entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
             limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
+
+            def is_limited(work: SeriesCatalogWork) -> bool:
+                return (
+                    work.kind is not SeriesWorkKind.ORIGINAL
+                    or canonical_number(work.number) in limited_by_catalog[work.catalog_id]
+                )
+
+            titles: dict[int, list[tuple[str | None, bool]]] = {i: [] for i in ids}
+            for work, _status in rows:
+                titles[work.catalog_id].append((work.title, is_limited(work)))
+            formats = {c.id: catalog_formats(c, titles[c.id]) for c in catalogs if c.id is not None}
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
@@ -471,10 +519,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             covers: dict[int, tuple[tuple[bool, str, str], SeriesCatalogWork]] = {}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
-                if (
-                    work.kind is not SeriesWorkKind.ORIGINAL
-                    or canonical_number(work.number) in limited_by_catalog[catalog_id]
-                ):
+                if work_format(work.title) not in formats[catalog_id].shown:
+                    continue
+                if is_limited(work):
                     limited[catalog_id] += 1
                     limited_kinds[catalog_id][
                         SeriesWorkKind.EDITION if work.kind is SeriesWorkKind.ORIGINAL else work.kind
@@ -502,6 +549,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 limited_kinds=limited_kinds[catalog.id],
                 unsure=unsure[catalog.id],
                 cover=covers[catalog.id][1] if catalog.id in covers else None,
+                formats=formats[catalog.id],
             )
             for catalog in catalogs
             if catalog.id is not None
@@ -535,18 +583,30 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         if not catalog_ids:
             return rows
         entries: dict[int, list[CatalogEntry]] = {i: [] for i in catalog_ids}
-        number_rows = await session.exec(
-            select(
-                col(SeriesCatalogWork.catalog_id),
-                col(SeriesCatalogWork.number),
-                col(SeriesCatalogWork.content_id),
-                col(SeriesCatalogWork.title),
-            ).where(col(SeriesCatalogWork.catalog_id).in_(catalog_ids))
-        )
-        for catalog_id, number, content_id, title in number_rows.all():
-            entries[catalog_id].append(CatalogEntry(number, content_id, title))
+        kinds: dict[int, list[SeriesWorkKind]] = {i: [] for i in catalog_ids}
+        works = await session.exec(select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id).in_(catalog_ids)))
+        for work in works.all():
+            entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
+            kinds[work.catalog_id].append(work.kind)
         limited = {i: other_edition_numbers(n) for i, n in entries.items()}
-        return [(w, name) for w, name in rows if canonical_number(w.number) not in limited[w.catalog_id]]
+        # (fork) 没显示的画面形态不提醒 (与计数同口径)
+        catalogs = (await session.exec(select(SeriesCatalog).where(col(SeriesCatalog.id).in_(catalog_ids)))).all()
+        shown = {
+            c.id: catalog_formats(
+                c,
+                [
+                    (e.title, kind is not SeriesWorkKind.ORIGINAL or canonical_number(e.number) in limited[c.id])
+                    for e, kind in zip(entries[c.id], kinds[c.id], strict=True)
+                ],
+            ).shown
+            for c in catalogs
+            if c.id is not None
+        }
+        return [
+            (w, name)
+            for w, name in rows
+            if canonical_number(w.number) not in limited[w.catalog_id] and work_format(w.title) in shown[w.catalog_id]
+        ]
 
     async def list_series_alerts(self, limit: int = 200, offset: int = 0) -> tuple[list[SeriesAlert], int]:
         """新片提醒 (按首次发现新→旧, 再按发售日) 与总数."""
@@ -613,10 +673,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                         for number, edition in grouped.get(canonical_number(w.number), [])
                         if number in by_number
                     ),
+                    format=work_format(w.title),
                 )
                 for w, s in found
             ]
-        return SeriesCatalogDetail(catalog=catalog, series=series, works=works)
+        formats = catalog_formats(catalog, [(row.work.title, row.limited) for row in works])
+        return SeriesCatalogDetail(catalog=catalog, series=series, works=works, formats=formats)
 
     # --- 作品种类 (``handlers/series_classify.py``) ---
 

@@ -2013,6 +2013,8 @@ class SeriesCatalog(SQLModel, table=True):
     """首次刷新已完成. 之后新出现的作品才标 ``is_new``."""
     subscribed_at: datetime | None = None
     """订阅时间; 有值表示已订阅, 订阅的清单随每周刷新检查新片."""
+    shown_formats: list[str] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    """(fork) 用户为这个清单选的画面形态 (``crawlers/work_formats.py``: 2d / vr); 空为没选过, 显示部数多的一种."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 

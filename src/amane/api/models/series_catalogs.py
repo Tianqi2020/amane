@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from ...crawlers.work_formats import WorkFormat
 from ...db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
 from ...db.repos.series_catalog_query import SeriesKindFilter
 
@@ -48,6 +49,16 @@ class SeriesCatalogCover(BaseModel):
     cover_local: str | None
 
 
+class SeriesCatalogFormats(BaseModel):
+    """(fork) 清单里的画面形态 (2D / VR 同级, 都是正片) 与这次显示哪些; 没显示的不计入 ``counts``、新片提醒与「刮削缺的全部」."""
+
+    counts: dict[WorkFormat, int]
+    """各形态的正片部数 (清单只有非正片时按全部作品数), 只列出现过的形态; 两种以上时页面才出现形态按钮."""
+    shown: list[WorkFormat]
+    chosen: bool
+    """用户为这个清单选过; 否则 ``shown`` 是部数最多的一种, 每次打开现算."""
+
+
 class SeriesCatalogItem(BaseModel):
     id: int
     dmm_series_id: str
@@ -62,6 +73,7 @@ class SeriesCatalogItem(BaseModel):
     subscribed_at: datetime | None
     cover: SeriesCatalogCover | None = None
     """(fork) 代表作封面 (见 ``SeriesCatalogSummary.cover``); 清单没有正片为空."""
+    formats: SeriesCatalogFormats
 
 
 class UnresolvedSeriesItem(BaseModel):
@@ -134,6 +146,8 @@ class SeriesWorkItem(BaseModel):
     """形态: ``bluray`` / ``dod`` / ``ec`` / ``limited`` / ``bonus`` / ``rental``; 不是其它形态时为 None."""
     other_editions: list[SeriesWorkEdition]
     """本作品的其它发行形态."""
+    format: WorkFormat
+    """(fork) 画面形态; 不在清单 ``formats.shown`` 里的页面不显示."""
 
 
 class SeriesWorkKindRequest(BaseModel):
@@ -160,6 +174,14 @@ class SeriesGapsResponse(BaseModel):
 
     catalog: SeriesCatalogDetailResponse | None
     unresolved_reason: str | None
+
+
+class SeriesFormatsRequest(BaseModel):
+    """(fork) 记住这个清单显示哪些画面形态."""
+
+    formats: list[WorkFormat] | None = Field(
+        min_length=1, description="要显示的形态; null 撤销选择, 回到显示部数多的一种"
+    )
 
 
 class SeriesSeenRequest(BaseModel):
