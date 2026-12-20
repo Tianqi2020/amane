@@ -824,7 +824,8 @@
       "due_one": "{{count}} due",
       "due_other": "{{count}} due",
       "done": "Wanted added {{added}}, already wanted {{preexisting}}, removed {{removed}}, not on site {{notOnSite}}, failed {{failed}}",
-      "failures": "Failures: {{value}}"
+      "failures": "Failures: {{value}}",
+      "testMode": "Ran in test mode: JavLibrary account writes are not journaled, so one-click undo will not revert them"
     }
   },
   "status": {

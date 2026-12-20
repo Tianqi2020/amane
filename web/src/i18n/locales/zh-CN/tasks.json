@@ -750,7 +750,8 @@
       },
       "due": "到期 {{count}} 部",
       "done": "写入想要 {{added}}, 页面本来就想要 {{preexisting}}, 撤想要 {{removed}}, JavLibrary 上没有 {{notOnSite}}, 失败 {{failed}}",
-      "failures": "失败: {{value}}"
+      "failures": "失败: {{value}}",
+      "testMode": "测试模式期间写入: 写 JavLibrary 账号不进测试模式记账, 一键还原不会撤"
     }
   },
   "status": {

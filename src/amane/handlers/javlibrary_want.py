@@ -41,7 +41,7 @@ _STOP_TEXT = {
 }
 
 
-def _result(report: WantReport) -> JavlibraryWantResult:
+def _result(report: WantReport, *, test_mode: bool = False) -> JavlibraryWantResult:
     return JavlibraryWantResult(
         stopped=report.stopped.value if report.stopped else None,
         due=report.due,
@@ -51,6 +51,7 @@ def _result(report: WantReport) -> JavlibraryWantResult:
         not_on_site=report.not_on_site,
         failed=report.failed,
         failures=dict(report.failures),
+        test_mode=test_mode,
     )
 
 
@@ -64,12 +65,14 @@ class JavlibraryWantHandler(TaskHandler[JavlibraryWantPayload, JavlibraryWantRes
         self._factory = factory
         self._hot_source = hot_source
         self._report: WantReport | None = None
+        self._test_mode = False
 
     def _current(self) -> HotSettings:
         return self._hot_source.hot() if self._hot_source is not None else self._hot
 
     async def handle(self, payload: JavlibraryWantPayload) -> TaskResult[JavlibraryWantResult]:
         self._report = None
+        self._test_mode = self._current().test_mode.enabled
         crawler = await self._factory.get(str(SiteName.JAVLIBRARY))
         if not isinstance(crawler, Crawler):
             return TaskResult(False, error="JavLibrary 来源不可用")
@@ -81,10 +84,17 @@ class JavlibraryWantHandler(TaskHandler[JavlibraryWantPayload, JavlibraryWantRes
         )
         self._report = executor.report
         report = await executor.run()
-        result = _result(report)
+        if self._test_mode and (report.added or report.removed or report.preexisting):
+            # 写外部账号不进测试模式记账: 结果里标出来, 日志也留一条, 事后能看出哪些写入发生在测试模式期间
+            logger.warning(
+                "javlibrary want ran in test mode: external account writes are not journaled",
+                added=report.added,
+                removed=report.removed,
+            )
+        result = _result(report, test_mode=self._test_mode)
         if report.stopped is not None and report.stopped.value in _FAILING_STOPS:
             return TaskResult(False, result=result, error=_STOP_TEXT[report.stopped.value])
         return TaskResult(True, result=result)
 
     def failure_result(self, payload: JavlibraryWantPayload) -> JavlibraryWantResult | None:
-        return _result(self._report) if self._report is not None else None
+        return _result(self._report, test_mode=self._test_mode) if self._report is not None else None

@@ -9,7 +9,9 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { DownloadActionResponse } from "@/client/types.gen";
 import { invalidateSeriesQueries } from "@/components/series/series-queries";
+import { useConfig } from "@/hooks/use-config";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 import { notificationColor } from "@/lib/ui-colors";
 
 type AddSource = "series" | "alerts" | "meta" | "list";
@@ -37,6 +39,17 @@ export function useDownloadActions(source: AddSource = "list") {
       color: notificationColor("error"),
     });
   const refresh = () => invalidateDownloadQueries(queryClient);
+  // 加入 / 取消会写 JavLibrary 账号的「我想要」, 不进测试模式记账、无法一键还原: 测试模式开着时先确认
+  const { data: config } = useConfig();
+  const confirmExternalWrite = async (): Promise<boolean> => {
+    if (!config?.test_mode?.enabled) return true;
+    return confirm({
+      title: t("forum:download.testModeConfirm.title"),
+      message: t("forum:download.testModeConfirm.body"),
+      confirmLabel: t("forum:download.testModeConfirm.confirm"),
+      danger: false,
+    });
+  };
   const add = useMutation({
     ...addDownloadsMutation(),
     onSuccess: (res: DownloadActionResponse) => {
@@ -97,8 +110,12 @@ export function useDownloadActions(source: AddSource = "list") {
     },
   });
   return {
-    add: (numbers: string[]) => add.mutate({ body: { numbers, source } }),
-    cancel: (numbers: string[]) => cancel.mutate({ body: { numbers } }),
+    add: async (numbers: string[]) => {
+      if (await confirmExternalWrite()) add.mutate({ body: { numbers, source } });
+    },
+    cancel: async (numbers: string[]) => {
+      if (await confirmExternalWrite()) cancel.mutate({ body: { numbers } });
+    },
     research: (numbers: string[]) => research.mutate({ body: { numbers } }),
     start,
     adding: add.isPending,

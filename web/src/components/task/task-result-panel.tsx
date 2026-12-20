@@ -1131,6 +1131,11 @@ function JavlibraryWantCounts({
           {t("result.javlibraryWant.failures", { value: failures })}
         </Text>
       )}
+      {result.test_mode && (
+        <Text size="xs" c={toneColor("warning")}>
+          {t("result.javlibraryWant.testMode")}
+        </Text>
+      )}
     </Stack>
   );
 }

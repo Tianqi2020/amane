@@ -167,6 +167,11 @@
       "redownload": "Download again",
       "cancel": "Cancel download"
     },
+    "testModeConfirm": {
+      "title": "Test mode does not cover the JavLibrary account",
+      "body": "Test mode is on: writes to the JavLibrary Wanted list are not journaled, so one-click undo will not revert them. Continue?",
+      "confirm": "Continue"
+    },
     "toast": {
       "added_one": "Added {{count}} to the download list. Open Links > Download list and choose Start now or Add to schedule to search the forum",
       "added_other": "Added {{count}} to the download list. Open Links > Download list and choose Start now or Add to schedule to search the forum",

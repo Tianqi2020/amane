@@ -2410,6 +2410,8 @@ class JavlibraryWantResult(BaseModel):
     """JavLibrary 上找不到的部数 (不挡论坛搜索, 7 天后再查)."""
     failed: int = 0
     failures: dict[str, int] = Field(default_factory=dict)
+    test_mode: bool = False
+    """这次运行时测试模式是开着的: 写 JavLibrary 账号的「想要」不进测试模式记账, 一键还原不会撤 (只是标记, 不影响运行)."""
 
 
 # --- FORUM SEARCH (fork) ---
