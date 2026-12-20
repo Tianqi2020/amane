@@ -7,7 +7,7 @@
    而她自己的名字不在官方名单里: 官方署名就是她的现名. 影片侧作品证据, 不靠名字相似; 各片一致才改. 例外: 与现名比对键相同的写法
    (``match_key`` 折叠简繁与异体: 叶月甲 / 葉月甲) 是 JavLibrary 简体页转换出来的错写, 一部片即改.
    (fork) 官方署名 ``名（别名、…）`` 按 ``split_actor_aliases`` 拆开: 括号外或括号里任一写法是她自己, 这部片就已经写着她 (不投票);
-   投票、比对与改成的名字只用括号外的名字, 展示名不会变成带括号的整串.
+   投票、比对与改成的名字只用括号外的名字, 展示名不会变成带括号的整串. 只写名 (``given_name``) 又没有女优编号的官方署名不投票.
 
 (fork) 第 1 条的例外: 官方名单与现名单各恰好剩一人没对上, 两个写法经演员库连得上 (``actor_merge.library_linked``: 一方是同名异人,
 命中的实体里有另一方的实体) 时, 是同一个位置上的同一人只是写法不同 (另一个艺名 / 同读异字), 用官方写法顶替这个位置, 不补也不按来源组去留.
@@ -23,6 +23,7 @@ from ..enums import ActorGender
 from ..parsing.actor_name import split_actor_aliases
 from ..utils.name_key import match_key
 from .actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES, site_group
+from .given_name import is_given_name
 
 __all__ = [
     "FilmOfficialView",
@@ -192,6 +193,8 @@ def decide_official_name(
             (head, pid) for (head, olds), pid in credits if not {match_key(name) for name in (head, *olds)} & others
         ]
         if len(left) == 1:
+            if left[0][1] is None and is_given_name(left[0][0]):
+                continue  # (fork) 只写名、又没有女优编号的官方署名 (素人系列的化名) 说明不了她的现名
             votes.setdefault(left[0][0], []).append((view.number, left[0][1]))
             if any(match_key(left[0][0]) == match_key(_credit(w)[0]) for w in view.web_names):
                 corroborated.add(left[0][0])

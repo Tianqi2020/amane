@@ -730,3 +730,86 @@ class TestCooldownWaits:
 
         assert paths == []
         assert report.archive_stop == ast.STOP_FAILED and report.archive_unfinished == 1
+
+
+class TestTurns:
+    """按部放行与只算自己时间的总时限: 多部片同时兜底时请求交错进串行的门, 总时限按墙钟算会全耗在排队上 (实测 369 部里 196 部一张没取到)."""
+
+    @staticmethod
+    async def fallback(store: ResourceStore, fake: FakeWeb, cid: str, report: ExtrafanartReport) -> list[Path]:
+        urls = {"dmm": [pics(cid, n) for n in (1, 2)]}
+        return await store.acquire_extrafanart(
+            urls, ["dmm"], web_of(fake), size_policy=SizePolicy(), archive_fallback=True, report=report
+        )
+
+    @pytest.mark.parametrize(("exits", "capacity"), [(None, 1), (3, 3)], ids=["no-pool", "three-exits"])
+    def test_capacity_follows_exit_count(
+        self, monkeypatch: pytest.MonkeyPatch, exits: int | None, capacity: int
+    ) -> None:
+        plan = None if exits is None else (None, type("Plan", (), {"exits": list(range(exits))})(), "web.archive.org")
+        monkeypatch.setattr(ast, "pooled_plan", lambda _http, _url: plan)
+        assert ast._admission_capacity(HttpClient(web=web_of(FakeWeb()))) == capacity
+
+    @pytest.mark.asyncio
+    async def test_queueing_at_the_gate_does_not_use_up_the_budget(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", 0.1)
+        fake = FakeWeb()
+        gate = archive._gate_for(HttpClient(web=web_of(fake)))
+        held = asyncio.Event()
+
+        async def other_source() -> None:  # 别的存档请求占着门 0.3 秒, 比总时限长
+            held.set()
+            await asyncio.sleep(0.3)
+
+        blocker = asyncio.create_task(gate.run(0.0, other_source))
+        await held.wait()
+        report = ExtrafanartReport()
+
+        paths = await self.fallback(resource_store, fake, "rbk00012", report)
+        await blocker
+
+        assert len(paths) == 2
+        assert report.archive_stop is None and report.archive_unfinished == 0
+
+    @pytest.mark.asyncio
+    async def test_films_take_turns_and_waiting_for_a_turn_does_not_use_up_the_budget(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", 0.45)  # 一部自己用约 0.3 秒; 后一部从开始算要 0.6 秒
+        fake = FakeWeb()
+        answer = fake.get_json
+
+        async def slow_answer(url: str, **kw: object) -> Any:
+            await asyncio.sleep(0.15)
+            return await answer(url, **kw)
+
+        fake.get_json = slow_answer  # type: ignore[method-assign]
+        reports = [ExtrafanartReport(), ExtrafanartReport()]
+
+        got = await asyncio.gather(
+            *(
+                self.fallback(resource_store, fake, cid, report)
+                for cid, report in zip(("aaa00001", "bbb00002"), reports, strict=True)
+            )
+        )
+
+        assert [len(paths) for paths in got] == [2, 2]
+        assert all(r.archive_stop is None for r in reports)
+        films = [urlsplit(q).path.split("/")[3] for q in fake.queries]
+        assert films in (["aaa00001"] * 2 + ["bbb00002"] * 2, ["bbb00002"] * 2 + ["aaa00001"] * 2)  # 一部做完才放下一部
+
+    @pytest.mark.asyncio
+    async def test_cached_stills_do_not_wait_for_a_turn(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+        assert len(await self.fallback(resource_store, fake, "rbk00012", ExtrafanartReport())) == 2
+        asked = len(fake.queries)
+        turn = ast._ADMISSIONS[web_of(fake)]
+        await turn.acquire()  # 别的片正占着名额
+        try:
+            paths = await asyncio.wait_for(self.fallback(resource_store, fake, "rbk00012", ExtrafanartReport()), 2)
+        finally:
+            turn.release()
+
+        assert len(paths) == 2 and len(fake.queries) == asked

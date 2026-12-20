@@ -12,6 +12,9 @@
   (``<时间戳>id_/<原址>``), 写盘、占位图判定、长边与大小校验都沿用 ``acquire``.
 * 限速: 查询与下载都走 ``crawlers.archive`` 的存档门 (同一出站通道串行、间隔不小于 ``ARCHIVE_MIN_INTERVAL``、429 按 ``Retry-After`` 退避、
   二次 429 冷却); 门在冷却中、排队超限或存档不可达时, 放弃这次兜底 (已下到的保留). 整个兜底另有 ``ARCHIVE_STILL_BUDGET`` 秒的总时限.
+* 按部放行: 门是串行的, 多部片同时兜底时请求交错进门, 每部都在排别人的队, 总时限按墙钟算会全部耗在排队上. 所以同一出站通道上同时只放
+  ``_admission_capacity`` 部片发存档请求 (要发第一个请求时才排, 全部命中缓存 / 负缓存的不排), 一部做完或停下再放下一部; 等放行时让出工作位.
+  总时限从放行起算, 且不含在存档门前排队、等出口恢复的时间 (记在本次兜底自己的 ``QueueClock`` 里, 累计排队另由 ``archive.QUEUE_TOTAL_LIMIT`` 封顶).
 * 记录: 资源行的键是合成地址 ``https://web.archive.org/web/id_/<DMM 原址>`` (不带时间戳, 同一张图稳定命中缓存; 它不能直接取),
   行的 ``meta["archive"]`` 记存档服务、原址、快照时间与快照页地址. 日志 ``extrafanart restored from web archive``.
   ``handlers.file.collect_live_resource_refs`` 把这些键算作仍被引用 (按影片的 DMM 剧照地址推出), 不被孤儿清理当成无主资源.
@@ -25,21 +28,25 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlsplit
+from weakref import WeakKeyDictionary
 
 import structlog
 
+from ..concurrency.net_activity import net_waiting
 from ..crawlers import archive as archive_gate
 from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated, recovery_wait
+from ..crawlers.archive_pool import pooled_plan
 from ..crawlers.http import HttpClient
-from ..crawlers.queue_clock import queue_wait
+from ..crawlers.queue_clock import QueueClock, bind_queue_clock, queue_wait
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..sources import resource_context as rc
 from .placeholders import extrafanart_kind, host_matches
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
     from pathlib import Path
 
     from ..net.http import WebClient
@@ -54,7 +61,7 @@ ARCHIVE_STILL_MAX = 6
 ARCHIVE_STILL_MAX_MISSES = 2
 """连续这么多张都没有快照就整体放弃 (同一部片的 jp-N 要么都被存过、要么都没有)."""
 ARCHIVE_STILL_BUDGET = 300.0
-"""一部片的存档兜底总时限 (秒), 含在存档门前排队的时间; 超时放弃, 已下到的保留."""
+"""一部片的存档兜底总时限 (秒), 从放行起算, 不含等放行、在存档门前排队与等出口恢复的时间; 超时放弃, 已下到的保留."""
 
 _FAIL_FAST_429 = frozenset({429})
 
@@ -164,6 +171,58 @@ class _SnapshotDownloader:
                 status_out.extend(seen)
 
 
+_ADMISSIONS: WeakKeyDictionary[Any, asyncio.Semaphore] = WeakKeyDictionary()
+"""出站通道 (``WebClient``) → 存档剧照兜底的放行名额. 与 ``archive._gate_for`` 同样按通道分: 热重载重建网络栈后换新的一份."""
+
+
+def _admission_capacity(http: HttpClient) -> int:
+    """同时放几部片: 存档主机在代理池里有几个出口就几部 (每个出口一部的请求就能占满它的节奏), 没有池时 1 部."""
+    pooled = pooled_plan(http, CDX_ENDPOINT)
+    return len(pooled[1].exits) if pooled is not None else 1
+
+
+@asynccontextmanager
+async def _admitted(client: WebClient, http: HttpClient) -> AsyncGenerator[None]:
+    """排到这部片的放行名额再继续 (按到达顺序); 等的时候不记排队时间钟 (不占总时限, 也不占 ``QUEUE_TOTAL_LIMIT``), 但让出工作位."""
+    gate = _ADMISSIONS.get(client)
+    if gate is None:
+        gate = _ADMISSIONS[client] = asyncio.Semaphore(_admission_capacity(http))
+    with net_waiting():
+        await gate.acquire()
+    try:
+        yield
+    finally:
+        gate.release()
+
+
+class _Budget:
+    """一部片的总时限计时: 放行时开始; 截止时刻随本次兜底的排队时间钟顺延, 只算自己在做事的时间."""
+
+    def __init__(self) -> None:
+        self.clock = QueueClock()
+        self.admitted = asyncio.Event()
+        self._started = 0.0
+
+    def start(self) -> None:
+        self._started = time.monotonic()
+        self.admitted.set()
+
+    def left(self, now: float | None = None) -> float:
+        """还剩几秒 (放行前是整个预算)."""
+        if not self.admitted.is_set():
+            return ARCHIVE_STILL_BUDGET
+        current = time.monotonic() if now is None else now
+        return self._started + ARCHIVE_STILL_BUDGET + self.clock.waited(current) - current
+
+    async def watch(self, limit: asyncio.Timeout) -> None:
+        """看门: 放行后自己在做事的时间用完就让 ``limit`` 立刻到期 (兜底在当前那一步收到 ``TimeoutError``)."""
+        await self.admitted.wait()
+        loop = asyncio.get_running_loop()
+        while (left := self.left()) > 0:
+            await asyncio.sleep(max(left, 1.0) if self.clock.queueing else left)
+        limit.reschedule(loop.time())
+
+
 STOP_RATE_LIMITED = "rate_limited"
 """停下的原因: 全部出口 / 门都在限速冷却, 最早恢复的时间已超过剩余预算."""
 STOP_QUEUE = "queue_timeout"
@@ -183,8 +242,8 @@ def _is_rate_limited(exc: SourceError) -> bool:
     return exc.reason is FailureReason.RATE_LIMITED or exc.http_status == 429
 
 
-async def _until_recovered[T](step: Callable[[], Awaitable[T]], http: HttpClient, url: str, deadline: float) -> T:
-    """跑一步; 因限速失败 (全部出口 429 / 门冷却) 时, 预算 (``deadline``) 内等最早恢复的出口再试 (单次最多等 ``ARCHIVE_WAIT_MAX`` 秒), 等不起 (最早恢复晚于预算或上限) 就把原错误抛出."""
+async def _until_recovered[T](step: Callable[[], Awaitable[T]], http: HttpClient, url: str, budget: _Budget) -> T:
+    """跑一步; 因限速失败 (全部出口 429 / 门冷却) 时, 预算内等最早恢复的出口再试 (单次最多等 ``ARCHIVE_WAIT_MAX`` 秒), 等不起 (最早恢复晚于剩余预算或上限) 就把原错误抛出."""
     for attempt in range(ARCHIVE_COOLDOWN_RETRIES + 1):
         try:
             return await step()
@@ -192,7 +251,7 @@ async def _until_recovered[T](step: Callable[[], Awaitable[T]], http: HttpClient
             if not _is_rate_limited(exc) or attempt == ARCHIVE_COOLDOWN_RETRIES:
                 raise
             wait = max(recovery_wait(http, url), _MIN_PAUSE)
-            if wait > ARCHIVE_WAIT_MAX or wait >= deadline - time.monotonic():
+            if wait > ARCHIVE_WAIT_MAX or wait >= budget.left():
                 raise
             logger.info("extrafanart web archive rate limited, waiting for an exit", wait=round(wait, 1), url=url)
             with queue_wait():  # 记进排队时间钟: 在工作位里的等待能触发让位
@@ -211,57 +270,74 @@ async def acquire_archived_stills(
 ) -> list[Path]:
     """取候选剧照在存档里的副本, 返回落盘路径 (按候选顺序); 没有候选、没有快照、存档不可用时返回已取到的 (可能为空). 不抛异常.
 
-    全部出口 / 门都在限速冷却时不放弃: 在 ``ARCHIVE_STILL_BUDGET`` 内等最早恢复的出口再继续 (``_until_recovered``); 预算用完或等不起才停,
+    要发存档请求时先排放行名额 (``_admitted``), 预算从放行起算、不含排队 (``_Budget``).
+    全部出口 / 门都在限速冷却时不放弃: 在预算内等最早恢复的出口再继续 (``_until_recovered``); 预算用完或等不起才停,
     已下到的保留, 没处理完的张数与原因记进 ``report`` (``archive_unfinished`` / ``archive_stop``), 供刮削记成可补抓.
     """
     originals = archive_candidates(urls_by_site, limit=ARCHIVE_STILL_MAX)
     if not originals:
         return []
     http = HttpClient(web=client)
+    budget = _Budget()
     paths: list[Path] = []
     misses = 0
     stopped_at: int | None = None
     stop: str | None = None
-    deadline = time.monotonic() + ARCHIVE_STILL_BUDGET
     if report is not None:
         report.archive_ran = True
     index = 0
     try:
-        async with asyncio.timeout(ARCHIVE_STILL_BUDGET):
-            for index, original in enumerate(originals):
-                key = archive_key(original)
-                cached = await store.resolve(key)
-                if cached is not None:
-                    paths.append(cached)
-                    misses = 0
-                    continue
-                if await _known_missing(key, recheck_hours):
-                    snapshot = None  # (负缓存) 核对间隔内存档确认过没有快照: 不再查
-                else:
-                    snapshot = await _until_recovered(
-                        lambda original=original: find_snapshot_200(http, original), http, CDX_ENDPOINT, deadline
-                    )
-                    if snapshot is None:
-                        await rc.note_resource_fetch(
-                            key, rc.OUTCOME_ARCHIVE_MISSING, kind="fanart", detail={"original_url": original}
+        with bind_queue_clock(budget.clock):
+            async with AsyncExitStack() as stack, asyncio.timeout(None) as limit:
+                watchdog = asyncio.create_task(budget.watch(limit))
+
+                async def admit() -> None:
+                    if not budget.admitted.is_set():
+                        await stack.enter_async_context(_admitted(client, http))
+                        budget.start()
+
+                try:
+                    for index, original in enumerate(originals):
+                        key = archive_key(original)
+                        cached = await store.resolve(key)
+                        if cached is not None:
+                            paths.append(cached)
+                            misses = 0
+                            continue
+                        if await _known_missing(key, recheck_hours):
+                            snapshot = None  # (负缓存) 核对间隔内存档确认过没有快照: 不再查
+                        else:
+                            await admit()
+                            snapshot = await _until_recovered(
+                                lambda original=original: find_snapshot_200(http, original),
+                                http,
+                                CDX_ENDPOINT,
+                                budget,
+                            )
+                            if snapshot is None:
+                                await rc.note_resource_fetch(
+                                    key, rc.OUTCOME_ARCHIVE_MISSING, kind="fanart", detail={"original_url": original}
+                                )
+                        if snapshot is None:
+                            misses += 1
+                            if misses >= ARCHIVE_STILL_MAX_MISSES:
+                                logger.info("extrafanart web archive has no snapshots, giving up", original=original)
+                                break
+                            continue
+                        misses = 0
+                        await admit()
+                        path = await _until_recovered(
+                            lambda snapshot=snapshot, key=key: _fetch_snapshot(
+                                store, client, http, key, snapshot, recheck_hours, size_policy
+                            ),
+                            http,
+                            snapshot.raw_url,
+                            budget,
                         )
-                if snapshot is None:
-                    misses += 1
-                    if misses >= ARCHIVE_STILL_MAX_MISSES:
-                        logger.info("extrafanart web archive has no snapshots, giving up", original=original)
-                        break
-                    continue
-                misses = 0
-                path = await _until_recovered(
-                    lambda snapshot=snapshot, key=key: _fetch_snapshot(
-                        store, client, http, key, snapshot, recheck_hours, size_policy
-                    ),
-                    http,
-                    snapshot.raw_url,
-                    deadline,
-                )
-                if path is not None:
-                    paths.append(path)
+                        if path is not None:
+                            paths.append(path)
+                finally:
+                    watchdog.cancel()
     except (SourceError, TimeoutError) as exc:  # 网络类失败 (含 RequestError / 总时限): 预期内, 记一行警告放弃
         stopped_at = index
         stop = (
@@ -279,6 +355,7 @@ async def acquire_archived_stills(
             kept=len(paths),
             reason=stop,
             unfinished=len(originals) - index,
+            queued=round(budget.clock.waited(), 1),
         )
     except Exception:  # 兜底只是锦上添花, 不能影响主流程; 但非网络类异常是缺陷, 带堆栈记下来再放弃
         logger.exception("extrafanart web archive fallback crashed", kept=len(paths))
