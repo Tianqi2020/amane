@@ -20,6 +20,8 @@ _FC2 = re.compile(r"^fc2\b")
 _DIGIT_LABEL = re.compile(r"^\d*([a-z][a-z\d]*)[-_ ](\d+)$")
 #: 配信 cid 末尾的商品尾巴 (``ssis00195re01`` 拆成 ``SSIS00195RE-1``, ``1svvrt00041rejo01`` 拆成 ``1SVVRT00041REJO-1``): 字母标签 + 补零编号 + 字母尾巴 + 序号.
 _PRODUCT_TAIL = re.compile(r"^(\d*[a-z]+)(\d{3,5})([a-z]+)[-_ ](\d{1,2})$")
+#: (fork) 带门店码的番号末尾的商品字母 (MGStage 的 ``107SDJS-344V`` / ``107SDMM-192Z``): 门店码 + 字母标签 + 编号 + 1~2 个字母.
+_STORE_TAIL = re.compile(r"^\d+([a-z]+)[-_ ]?(\d+)[a-z]{1,2}$")
 
 
 def split_cid_number(number: str) -> tuple[str, str] | None:
@@ -75,11 +77,12 @@ def repair_number(raw: str) -> str:
     """系列清单里的番号修正: 从 cid 拆出的番号带着门店码或商品尾巴时还原成正规番号, 其余原样规范化 (``canonical_number``).
 
     ``55T28-582`` / ``55T38-64`` → ``T28-582`` / ``T38-064`` (门店码 55 不是番号的一部分);
-    ``SSIS00195RE-1`` → ``SSIS-195``, ``1SVVRT00041REJO-1`` → ``SVVRT-041`` (``RE`` / ``REJO-1`` 是商品尾巴, 不是版本号).
-    只动这两类, 其余写法只去空白转大写; BOD / DOD / EC 一类写法不在这里处理 (见 ``work_editions``).
+    ``SSIS00195RE-1`` → ``SSIS-195``, ``1SVVRT00041REJO-1`` → ``SVVRT-041`` (``RE`` / ``REJO-1`` 是商品尾巴, 不是版本号);
+    (fork) 带门店码的 ``107SDJS-344V`` → ``SDJS-344``: 与 DMM 配信 cid 拆番号同口径 (``1sdjs00344v`` 也是 ``SDJS-344``), 特典版等商品记作这部作品.
+    只动这几类, 其余写法只去空白转大写; BOD / DOD / EC 一类写法不在这里处理 (见 ``work_editions``).
     """
     text = raw.strip().lower()
-    match = _PRODUCT_TAIL.match(text)
+    match = _PRODUCT_TAIL.match(text) or _STORE_TAIL.match(text)
     if match is not None:
         return canonical_number(f"{match.group(1)}-{int(match.group(2))}")
     if text[:1].isdigit() or (_NUMBER_PARTS.match(_STORE_PREFIX.sub("", text)) is None and _DIGIT_LABEL.match(text)):

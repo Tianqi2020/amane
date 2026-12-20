@@ -13,12 +13,13 @@ from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork, R18WorkTraits
 from .series_kinds import RELEVANT_CATEGORY_IDS
 from .series_numbers import fill_gaps as _fill_gaps
+from .series_numbers import listed_number, normalize_works
 from .series_numbers import one_per_work as _one_per_work
 from .sites.dmm import DmmCrawler
 from .sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
 from .sites.mgstage import MGStageCrawler
 from .sites.mgstage_series import fetch_series_works, fetch_work_detail
-from .work_number import canonical_number, repair_number
+from .work_number import canonical_number
 
 logger = structlog.get_logger()
 
@@ -104,14 +105,9 @@ class SeriesCatalogSource:
 
 
 def _merge(works: list[SeriesWork]) -> dict[str, SeriesWork]:
-    """番号规范化后去重; 同番号先出现的行为准, 缺的字段由后出现的补."""
-    merged: dict[str, SeriesWork] = {}
-    for work in works:
-        number = canonical_number(repair_number(work.number))
-        work = work.model_copy(update={"number": number})
-        known = merged.get(number)
-        merged[number] = work if known is None else _fill_gaps(known, work)
-    return _one_per_work(merged)
+    """番号规范化后去重 (同号的并法见 ``series_numbers.normalize_works``: 普通商品为准, 缺的字段由其余补)."""
+    canon = [w.model_copy(update={"number": canonical_number(listed_number(w.number, w.content_id))}) for w in works]
+    return {work.number: work for work in normalize_works(canon)}
 
 
 def _r18_work(row: R18SeriesWork) -> SeriesWork:
@@ -120,9 +116,10 @@ def _r18_work(row: R18SeriesWork) -> SeriesWork:
         row.gallery_full_first, row.gallery_full_last, row.gallery_thumb_first, row.gallery_thumb_last
     )
     return SeriesWork(
-        number=canonical_number(repair_number(number)),
+        number=canonical_number(listed_number(number, row.content_id)),
         content_id=row.content_id,
-        title=row.title_ja,
+        title=row.title_ja
+        or row.title_en,  # (fork) 日文标题为空的行用英文标题: 空标题在系列页无从辨认, 种类与画面形态也无从判
         release=row.release_date.isoformat() if row.release_date else None,
         cover_url=_r18_cover(row.jacket_full_url or row.jacket_thumb_url),
         still_sets=[gallery] if gallery else [],

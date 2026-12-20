@@ -361,3 +361,36 @@ async def test_list_works_one_entry_per_cid_and_repaired_numbers(monkeypatch: py
     assert works["VDD-015"].title == "DMM 标题"  # r18 的 RDTD-174 并进同 cid 的 VDD-015
     assert works["T28-582"].title == "T28 标题"
     assert works["SSIS-195"].title == "原片"
+
+
+@pytest.mark.asyncio
+async def test_list_works_standard_product_wins_and_padded_cids_and_english_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同号的普通商品与特典版 / 分片商品并成一条时普通商品为准; 补零过多的配信 cid 按 cid 取番号、按同一览的数字标签重拆;
+    镜像里日文标题为空的用英文标题."""
+    _fake_repo(
+        monkeypatch,
+        works=[
+            R18SeriesWork(content_id="1nhdtb000720", service_code="digital", title_ja="豪華版"),
+            R18SeriesWork(content_id="1nhdtb00720b", service_code="digital", title_ja="分片 B"),
+            R18SeriesWork(content_id="ab00007", service_code="digital", dvd_id="AB-007", title_en="English only"),
+            R18SeriesWork(content_id="ab00008", service_code="digital", dvd_id="AB-008"),
+        ],
+    )
+    source = _source(
+        [
+            SeriesWork(number="SDJS-344", content_id="1sdjs00344v", title="【特典版】片名"),
+            SeriesWork(number="SDJS-344", content_id="1sdjs00344", title="片名", release="2026-01-06"),
+            SeriesWork(number="T0-38003", content_id="55t038003", title="T38 第三部"),
+            SeriesWork(number="T38-33", content_id="55t3800033", title="T38 第三十三部"),
+        ]
+    )
+
+    works = {w.number: w for w in await source.list_works("1")}
+
+    assert sorted(works) == ["AB-007", "AB-008", "NHDTB-720", "SDJS-344", "T38-003", "T38-033"]
+    assert (works["SDJS-344"].content_id, works["SDJS-344"].title) == ("1sdjs00344", "片名")
+    assert (works["NHDTB-720"].content_id, works["NHDTB-720"].title) == ("1nhdtb000720", "豪華版")
+    assert works["T38-003"].content_id == "55t038003"
+    assert (works["AB-007"].title, works["AB-008"].title) == ("English only", None)
