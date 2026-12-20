@@ -5,6 +5,7 @@ import random
 import time
 import tracemalloc
 from contextlib import asynccontextmanager, suppress
+from ipaddress import ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -17,7 +18,7 @@ from curl_cffi.requests.exceptions import IncompleteRead
 from amane.app.runtime import build_network_stack
 from amane.config import HotSettings, SiteConfig
 from amane.net.egress import EgressPolicy
-from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure
+from amane.net.errors import EgressRejected, FailureKind, FailureReason, RequestError, RequestFailure
 from amane.net.http import (
     _IMPERSONATE_OPTIONS,
     _MAX_IMPERSONATE_ROTATIONS,
@@ -31,6 +32,7 @@ from amane.net.http import (
     parse_retry_after,
     site_proxy_overrides,
 )
+from amane.net.proxy_pool import ExitHealth, ExitRouter, ExitSpec, SitePlan
 from tests.helpers import stub_web_session
 
 if TYPE_CHECKING:
@@ -1228,6 +1230,117 @@ class TestEgressGuard:
             await client.request("GET", "https://public.example/loop", egress=EgressPolicy(max_redirects=2))
 
         assert len(session.calls) == 3
+
+
+_FAKE_LOOPBACK = "127.214.7.40"
+"""本机 DNS 被改写时给出的回环段应答: 经代理的请求连不到它, 连接目标由代理解析."""
+
+
+def _proxy_plan(*proxies: str | None) -> ExitRouter:
+    """代理池里 ``pics.site.example`` 的出口: 每个代理一个出口, ``None`` 是直连出口."""
+    exits = tuple(
+        ExitSpec(name=f"e{i}", proxy=proxy, region="jp", group=f"e{i}", key=f"e{i}") for i, proxy in enumerate(proxies)
+    )
+    plan = SitePlan(sites=("site",), exits=exits, scope="site", sticky=False)
+    return ExitRouter({"pics.site.example": plan}, ExitHealth(), RateLimiters(default_rate=100))
+
+
+class TestProxiedSiteEgress:
+    """(fork) 经代理发出时, 已登记站点的域名不按本机 DNS 的应答判内网 (``net/proxied_egress.py``)."""
+
+    @pytest.fixture
+    def fake_loopback_dns(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _resolve(host: str, port: int) -> set[str]:
+            try:
+                return {str(ip_address(host))}
+            except ValueError:
+                return {_FAKE_LOOPBACK}
+
+        monkeypatch.setattr("amane.net.egress.resolve_addresses", _resolve)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("proxy", "overrides", "router", "url", "use_proxy", "sent"),
+        [
+            # 全局 HTTP 代理 / socks5h: 站点图床由代理解析, 照常发出
+            ("http://127.0.0.1:8080", {}, None, "https://pics.site.example/a.jpg", True, True),
+            ("socks5h://127.0.0.1:1080", {}, None, "https://pics.site.example/a.jpg", True, True),
+            # 站点级代理覆盖全局直连
+            (None, {"pics.site.example": "http://127.0.0.1:8080"}, None, "https://pics.site.example/a.jpg", True, True),
+            # 代理池里每个出口都是代理
+            (
+                None,
+                {},
+                _proxy_plan("http://127.0.0.1:8080", "http://127.0.0.1:8081"),
+                "https://pics.site.example/a.jpg",
+                True,
+                True,
+            ),
+            # 直连、本机解析的 socks5、站点级直连、调用方要求直连: 本机应答就是连接目标, 照旧拒绝
+            (None, {}, None, "https://pics.site.example/a.jpg", True, False),
+            ("socks5://127.0.0.1:1080", {}, None, "https://pics.site.example/a.jpg", True, False),
+            (
+                "http://127.0.0.1:8080",
+                {"pics.site.example": None},
+                None,
+                "https://pics.site.example/a.jpg",
+                True,
+                False,
+            ),
+            ("http://127.0.0.1:8080", {}, None, "https://pics.site.example/a.jpg", False, False),
+            # 代理池里有直连出口: 这次可能直连, 照旧拒绝
+            (None, {}, _proxy_plan("http://127.0.0.1:8080", None), "https://pics.site.example/a.jpg", True, False),
+            # 不是站点域名 (含后缀相似的冒名域)、IP 字面量: 照旧拒绝
+            ("http://127.0.0.1:8080", {}, None, "https://other.example/a.jpg", True, False),
+            ("http://127.0.0.1:8080", {}, None, "https://evilsite.example/a.jpg", True, False),
+            ("http://127.0.0.1:8080", {}, None, "http://127.0.0.1/a.jpg", True, False),
+        ],
+    )
+    async def test_site_domain_via_proxy(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_loopback_dns: None,
+        proxy: str | None,
+        overrides: dict[str, str | None],
+        router: ExitRouter | None,
+        url: str,
+        use_proxy: bool,
+        sent: bool,
+    ):
+        client = WebClient(
+            proxy=proxy,
+            proxy_overrides=overrides,
+            limiters=RateLimiters(default_rate=100),
+            exit_router=router,
+            site_domains=frozenset({"site.example"}),
+        )
+        session = _StubSession(_StubResponse(content=b"jpeg-bytes"))
+        stub_web_session(monkeypatch, client, session)
+
+        if sent:
+            resp = await client.request("GET", url, egress=EgressPolicy(), use_proxy=use_proxy)
+            assert resp.content == b"jpeg-bytes"
+            assert [call["url"] for call in session.calls] == [url]
+        else:
+            with pytest.raises(EgressRejected, match="地址指向内网"):
+                await client.request("GET", url, egress=EgressPolicy(), use_proxy=use_proxy)
+            assert session.calls == []
+
+    @pytest.mark.asyncio
+    async def test_redirect_off_site_rechecked(self, monkeypatch: pytest.MonkeyPatch, fake_loopback_dns: None):
+        """站点图床跳到别的主机: 第二跳不是站点域名, 照本机应答拒绝, 只发出首跳."""
+        client = WebClient(
+            proxy="http://127.0.0.1:8080",
+            limiters=RateLimiters(default_rate=100),
+            site_domains=frozenset({"site.example"}),
+        )
+        session = _StubSession(_StubResponse(status=302, headers={"Location": "http://intranet.other/x.jpg"}))
+        stub_web_session(monkeypatch, client, session)
+
+        with pytest.raises(EgressRejected):
+            await client.request("GET", "https://pics.site.example/a.jpg", egress=EgressPolicy())
+
+        assert [call["url"] for call in session.calls] == ["https://pics.site.example/a.jpg"]
 
 
 class TestCloseResponse:

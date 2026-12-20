@@ -82,6 +82,7 @@ $StdlibArgs = @()
     --collect-all genai_prices `
     --collect-binaries pymediainfo `
     --hidden-import socksio `
+    --collect-submodules dns `
     @StdlibArgs `
     --copy-metadata genai_prices `
     --copy-metadata pydantic_ai_slim `

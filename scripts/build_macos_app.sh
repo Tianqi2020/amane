@@ -87,6 +87,7 @@ done < <(.venv/bin/python scripts/stdlib_modules.py)
   --collect-all genai_prices \
   --collect-binaries pymediainfo \
   --hidden-import socksio \
+  --collect-submodules dns \
   "${STDLIB_ARGS[@]}" \
   --copy-metadata genai_prices \
   --copy-metadata pydantic_ai_slim \

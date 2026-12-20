@@ -90,7 +90,7 @@ async def proxy_image(
         raise HTTPException(status_code=404, detail="资源不在本地缓存")
 
     try:
-        await _PROXY_EGRESS.ensure_allowed(url)
+        await runtime.web_client.ensure_egress(_PROXY_EGRESS, url)  # (fork) 经代理的站点域名不按本机解析判内网
     except EgressRejected as e:
         logger.warning("proxy image address rejected", url=url, reason=e.message)
         raise HTTPException(status_code=400, detail=e.detail) from e
