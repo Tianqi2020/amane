@@ -179,7 +179,7 @@ async def test_generic_name_follows_the_actor_named_in_brackets(
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_generic_credit_follows_the_full_name_from_other_sites(
-    repo: Repository, generic_entity: bool, sharers: int, others: dict[str, object], expected: str
+    repo: Repository, generic_entity: bool, sharers: int, others: dict[str, dict[str, object]], expected: str
 ) -> None:
     """SGA 一类: 官方站只写名「ゆり」, 别的站同一部片写全名「紗々原ゆり」(她的别名里有 ゆり); ゆり 是几位演员共用的写法, 按全名认人."""
     if generic_entity:
