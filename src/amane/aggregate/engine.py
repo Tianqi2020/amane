@@ -3360,6 +3360,7 @@ async def _guarded_rescue(
             unavailable,
             on_progress,
             field_total,
+            load_actor_identity,
         )
     except Exception:
         current().exception("rescue phase failed", number=query.number, sites=names)
@@ -3383,6 +3384,11 @@ async def _guarded_rescue(
         current().exception("costar supplement failed", number=query.number)
 
 
+def _ref_actors(view: SiteView) -> list[FilmActor]:
+    """参照站视图里的演员名 (查演员库用)."""
+    return [FilmActor(name=name) for name in view.actor_names]
+
+
 async def _collect_rescue(
     graph: FetchGraph,
     state: ExecutionState,
@@ -3397,6 +3403,7 @@ async def _collect_rescue(
     unavailable: Mapping[str, str],
     on_progress: ProgressCallback | None,
     field_total: int,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> None:
     """第三段请求阶段: 前两段结束后, 缺关键字段 (或权威站无结果) 时把允许字段里有空的兜底来源**全部**请求, 逐个做身份核对.
 
@@ -3721,14 +3728,18 @@ async def _collect_rescue(
                 *(m.actors for k, m in _gender_sources(state).items() if m is not None and k != key),
                 data.actors,
             )
-            verdict = judge_rescue(
-                node.site,
-                data,
-                _rescue_references(graph, state),
-                known_male,
-                state.witness.file_duration if state.witness is not None else None,
-                _rescue_supporters(graph, state, key),
-            )
+            references = _rescue_references(graph, state)
+            # 演员维度按演员库认人 (括号别名、别名、实体 id): 先把这个兜底结果与参照名单里的名字查过
+            await _load_names_identity(load_actor_identity, state, [data.actors, *(_ref_actors(r) for r in references)])
+            with actor_entity_scope(state.actor_identity):
+                verdict = judge_rescue(
+                    node.site,
+                    data,
+                    references,
+                    known_male,
+                    state.witness.file_duration if state.witness is not None else None,
+                    _rescue_supporters(graph, state, key),
+                )
             if verdict.supported_by:
                 current().info(
                     "rescue result kept despite conflict: matches file duration, supported by independent sources",
@@ -4153,12 +4164,15 @@ async def _supplement_costars(
     await _load_names_identity(load_actor_identity, state, [state.result.actors, *(actors for _, actors in sources)])
     # 第三段来源补齐后才凑得出两个独立站点组的单站写法换人 (主合并只有前两段来源时做不了): 换上已知实体, 被换掉的名字记待审
     swapped, replaced, support = replace_single_site_in_list(state.result.actors, sources, state.actor_identity)
-    if replaced:
+    if replaced or [a.name for a in swapped] != [a.name for a in state.result.actors]:
+        # 换人 (记待审) 与短名换成全名写法 (同一人的另一种写法, 不记待审) 都在这里落到名单上
+        before = {a.name for a in state.result.actors}
         state.result.actors = swapped
-        for item in replaced:
-            state.actor_sources.setdefault(item.replaced_by, []).extend(sorted(support.get(item.replaced_by, ())))
-            state.replaced_costars.append(_replaced_costar_entry(item))
-        state.primary_actors = [n for n in state.primary_actors if n not in {r.name for r in replaced}]
+        for name in sorted(support):
+            if name not in before:
+                state.actor_sources.setdefault(name, []).extend(sorted(support[name]))
+        state.replaced_costars.extend(_replaced_costar_entry(item) for item in replaced)
+        state.primary_actors = [n for n in state.primary_actors if n not in before - {a.name for a in swapped}]
     extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
     # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
     matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))

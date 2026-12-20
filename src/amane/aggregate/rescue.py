@@ -246,6 +246,8 @@ class RescueVerdict:
     """与参照有冲突、但因文件时长吻合且有别的独立来源支持而采用时, 给出支持它的来源 (见 ``judge_rescue``)."""
     discounted: tuple[str, ...] = ()
     """不计入冲突的离群参照: 它自己与多数参照互相冲突 (见 ``judge_rescue``)."""
+    soft_conflict: tuple[Dimension, ...] = ()
+    """没有按冲突排除的「软冲突」: 只有演员维度不一致、其余维度都一致 (见 ``_soften_pair``); 共演由共演判定另行处置 (单站的进待审)."""
 
     def to_exclusion(self) -> RescueExclusion:
         """被丢弃的兜底结果记入任务结果的排除清单 (不是审核项: ``needs_review`` 恒为假)."""
@@ -348,6 +350,56 @@ def _outlier_references(
     return frozenset(out)
 
 
+SOFT_ACTOR_MIN_OTHER_DIMENSIONS = 2
+"""只有演员不一致时, 其余维度 (日期 / 片长 / 标题 / 片商) 至少要有这么多项正面一致, 才不排除兜底来源 (演员名单只是旁证)."""
+
+
+def _without_date_conflict(pair: PairComparison) -> PairComparison:
+    return PairComparison(
+        pair.a, pair.b, pair.agree, tuple(d for d in pair.conflict if d is not Dimension.DATE), pair.maker_conflict
+    )
+
+
+def _short_names_of(ref_actors: Iterable[str], own_actors: Iterable[str]) -> bool:
+    """参照名单里的每个人都只写了名 (短假名, 不超过 3 字), 并且各是对方名单里某人全名的一部分 (「ひなの」对「香椎ひなの」): 写的是同一批人, 只是没写姓."""
+    from .actor_dup import is_short_kana  # actor_dup 引用 actor_merge, 延迟导入避免循环
+
+    refs = list(ref_actors)
+    owns = list(own_actors)
+    return bool(refs) and all(is_short_kana(r) and any(r in o and r != o for o in owns) for r in refs)
+
+
+def _soften_pair(ref: SiteView, view: SiteView, pair: PairComparison, known_male: Collection[str]) -> PairComparison:
+    """把「不算数的冲突」从一个参照的比对里去掉:
+
+    - 演员: 参照的名单比兜底来源的短 (只列主演 / 合集、素人 / 官方只写一部分人), 名单不完整, 不相交不说明是另一部片;
+    - 日期: 参照的日期整体比兜底来源的晚 (再发 / 再贩日期, 同片不同发行), 不是另一部片 —— 再由 ``judge_rescue`` 要求至少两个别的独立组与兜底来源的日期一致才用.
+    """
+    conflict = list(pair.conflict)
+    agree = list(pair.agree)
+    if Dimension.ACTORS in conflict:
+        ref_actors = _non_male_view(ref, known_male).actors
+        own_actors = _non_male_view(view, known_male).actors
+        if len(ref_actors) < len(own_actors) or _short_names_of(ref_actors, own_actors):
+            conflict.remove(Dimension.ACTORS)
+    return PairComparison(pair.a, pair.b, tuple(agree), tuple(conflict), pair.maker_conflict)
+
+
+def _reissue_date_refs(
+    view: SiteView, pairs: Sequence[tuple[SiteView, PairComparison]], known_male: Collection[str]
+) -> frozenset[str]:
+    """日期冲突、但参照的日期都比兜底来源的晚、而别的独立站点组 (至少两个) 与兜底来源的日期一致: 这个参照是再发 / 再贩日期 (同片不同发行)."""
+    if not view.dates:
+        return frozenset()
+    agreeing_groups = {site_group(ref.site) for ref, pair in pairs if Dimension.DATE in pair.agree}
+    if len(agreeing_groups) < 2:
+        return frozenset()
+    earliest = min(view.dates)
+    return frozenset(
+        ref.site for ref, pair in pairs if Dimension.DATE in pair.conflict and ref.dates and min(ref.dates) > earliest
+    )
+
+
 def judge_rescue(
     site: str,
     meta: MediaMetadata,
@@ -367,6 +419,14 @@ def judge_rescue(
         return RescueVerdict(site, accepted=False, reason=RescueReason.NO_REFERENCE)
     view = _non_male_view(views[0], known_male)
     all_pairs = [(ref, compare_views(_non_male_view(ref, known_male), view)) for ref in references]
+    reissue = _reissue_date_refs(view, all_pairs, known_male)
+    all_pairs = [
+        (
+            ref,
+            _soften_pair(ref, view, _without_date_conflict(pair) if ref.site in reissue else pair, known_male),
+        )
+        for ref, pair in all_pairs
+    ]
     outliers = _outlier_references(all_pairs, known_male)
     pairs = [(ref, pair) for ref, pair in all_pairs if ref.site not in outliers]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
@@ -379,6 +439,14 @@ def judge_rescue(
     }
     discounted = tuple(ref.site for ref, _ in all_pairs if ref.site in outliers)
     references = [ref for ref in references if ref.site not in outliers]
+    soft: tuple[Dimension, ...] = ()
+    if conflict == (Dimension.ACTORS,):
+        # 只有演员不一致: 其余维度 (日期 / 片长 / 标题 / 片商) 有足够多项正面一致时不排除, 演员名单只是旁证 (HUNTA-010: 参照只列了一个人; 素人 / 官方短名).
+        # 这时「参照里谁说得对」由共演判定处置 (名单之外的人要两个独立站点组都列了才补入, 单站的进待审).
+        others = [d for d in agree if d is not Dimension.ACTORS]
+        if len(others) >= SOFT_ACTOR_MIN_OTHER_DIMENSIONS:
+            soft, conflict = conflict, ()
+            agree = tuple(dict.fromkeys(agree))
     if conflict and _mgs_edition_conflict(site, view, references, agree, conflict, file_duration, known_male):
         # MGS 配信版比 DMM 的 DVD 版长 (带特典): 唯一冲突是片长, 其余维度印证足够 (``identity.corroborated``), 且这份存档旧页的片长与文件吻合、
         # 与它冲突的参照片长都不吻合 (``clearly_closer``): 不按冲突丢弃. 片长之外的任何冲突仍丢弃.
@@ -439,6 +507,7 @@ def judge_rescue(
         references=ref_sites,
         comparisons=comparisons,
         discounted=discounted,
+        soft_conflict=soft,
     )
 
 
@@ -909,7 +978,8 @@ class CostarReason(StrEnum):
     SINGLE_SOURCE = "single_source"
     """只有一个独立来源列了他."""
     IDENTITY_AMBIGUOUS = "identity_ambiguous"
-    """名字在演员库里对应多个互不相干的实体 (同名异人), 定不下是谁."""
+    """名字在演员库里对应多个互不相干的实体 (同名异人), 定不下是谁. 只有一个站点组列了时进待审 (``PENDING``); 两个以上独立站点组都列了时名字照补
+    (``ADOPTED``), 只是挂到哪个实体要人指认."""
     IDENTITY_SUSPECT = "identity_suspect"
     """演员库里这个人的站点结果身份核对 (Q108) 都不通过 (suspect / foreign), 不能当作是这个人."""
     DUPLICATE_SUSPECT = "duplicate_suspect"
@@ -999,14 +1069,16 @@ def judge_costar(
     """
     if approved:
         return CostarStatus.ADOPTED, CostarReason.APPROVED
-    if extra.ambiguous:
+    if extra.ambiguous and len(extra.groups) < MIN_COSTAR_GROUPS:
         return CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS
     if identity is CostarIdentity.SUSPECT:
         return CostarStatus.PENDING, CostarReason.IDENTITY_SUSPECT
     if ts_signal:
         return CostarStatus.PENDING, CostarReason.TS_SIGNAL
     if len(extra.groups) >= MIN_COSTAR_GROUPS:
-        return CostarStatus.ADOPTED, None
+        # 两个以上独立站点组都列了这个名字: 名单里要有它. 名字在演员库里对应多个实体 (同名异人) 只是「挂到哪个实体」定不下, 不是「补不补」
+        # 定不下: 补入并留 ``IDENTITY_AMBIGUOUS`` 的原因, 实体由人在待审里指认 (不自动挂到任何一个)
+        return CostarStatus.ADOPTED, CostarReason.IDENTITY_AMBIGUOUS if extra.ambiguous else None
     if (
         identity is CostarIdentity.CONFIRMED
         and extra.groups
