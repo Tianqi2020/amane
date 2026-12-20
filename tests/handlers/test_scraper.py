@@ -731,23 +731,34 @@ class TestScrapeGenreCanonicalization:
             )
 
     @pytest.mark.parametrize(
-        ("attr_row", "second", "expected", "source"),
+        ("attr_row", "second", "expected", "source", "nfo_snapshot"),
         [
             # 首站的标签按库里的映射行全是属性词: 收敛后一个不剩, 换字段链上下一个站
-            (True, ["寝取", "高清"], ["NTR"], "javbus"),
+            (True, ["寝取", "高清"], ["NTR"], "javbus", False),
+            # 库里存着旧 NFO 快照 (兜底在 metadata 的深拷贝上做): 换站的来源照样写进库
+            (True, ["寝取", "高清"], ["NTR"], "javbus", True),
             # 下一个站也只有属性词: 一个不剩, 来源不换
-            (True, ["高清", "4K"], [], "javdb"),
+            (True, ["高清", "4K"], [], "javdb", False),
             # 没有那条映射行: 首站照常
-            (False, ["寝取", "高清"], ["自有写法"], "javdb"),
+            (False, ["寝取", "高清"], ["自有写法"], "javdb", False),
         ],
     )
     @pytest.mark.asyncio(loop_scope="function")
     async def test_site_left_without_tags_after_canonicalizing_falls_back_along_the_chain(
-        self, repo: Repository, resource_store, attr_row: bool, second: list[str], expected: list[str], source: str
+        self,
+        repo: Repository,
+        resource_store,
+        attr_row: bool,
+        second: list[str],
+        expected: list[str],
+        source: str,
+        nfo_snapshot: bool,
     ):
         """(fork) 字段链只认内置类别表里的属性词; 库里映射行判成属性的, 收敛后为空时按链换站."""
         if attr_row:
             await repo.set_genre_mapping("自有写法", GenreMappingAction.ATTR, GenreMappingOrigin.MANUAL)
+        if nfo_snapshot:
+            await repo.upsert_metadata("ABC-123", raw={"local_nfo": {"number": "ABC-123", "title": "T"}})
         config = _config_with(
             {ContentType.CENSORED: [SiteName.JAVDB, SiteName.JAVBUS]},
             {MetadataField.TAGS: [SiteName.JAVDB, SiteName.JAVBUS]},
