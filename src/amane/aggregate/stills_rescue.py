@@ -6,9 +6,9 @@
 
 规则 (都沿用第三段现有的口径, 不另立一套):
 
-* **来源**: 只在用户这一类型的 ``rescue_routes`` 里的真兜底来源 (按需站不算, 它是主来源) 中挑, 按路由顺序:
-  ``rescue_fields`` 允许补剧照的站 (调用方已减去字段黑名单与锁定字段), 以及 ``STILLS_ONLY_SOURCES`` (avbase: 常规第三段只补演员,
-  剧照只在本回合用; 字段黑名单里剧照列了它就不用). 失效的地址里有 DMM 主机的图时, 剧照只有 DMM 地址的兜底站
+* **来源**: 先是用户这一类型的 ``rescue_routes`` 里的真兜底来源, 按路由顺序: ``rescue_fields`` 允许补剧照的站 (调用方已减去字段黑名单与锁定字段),
+  以及 ``STILLS_ONLY_SOURCES`` (avbase: 常规第三段只补演员, 剧照只在本回合用; 字段黑名单里剧照列了它就不用); 再接上 ``rescue_fields`` 允许补剧照的
+  按需站 (javdb: 剧照存在自己的图床上, 不随 DMM 下架). 剧照全部失效等同第三段的「缺剧照」触发, 按需站本来就该在这时请求, 排在最后是让免费的兜底站先试. 失效的地址里有 DMM 主机的图时, 剧照只有 DMM 地址的兜底站
   (``DMM_STILLS_SOURCES``: 网页存档里的 DMM 旧页、javtrailers) 不请求 —— 它们给的还是同一批已失效的 DMM 图 (DMM 图的存档副本由
   ``media/archive_still`` 处理).
 * **主路由里的官网场景图** (``SCENE_IMAGE_SOURCES``, D): aurora 的场景图在快照的独立字段 ``scene_images`` 里 (不进聚合, 不改主路由的剧照顺序),
@@ -152,21 +152,26 @@ def round_sources(
     blacklist: Mapping[Any, Collection[Any]] | None = None,
     dmm_gone: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
-    """本回合可以请求的兜底站 (按 ``rescue_sites`` 的顺序) 与不请求的站及原因."""
+    """本回合可以请求的站与不请求的站及原因: 真兜底站按 ``rescue_sites`` 的顺序在前, 能补剧照的按需站在后."""
     banned = {str(s) for name, sites in (blacklist or {}).items() if str(name) == _EXTRAFANART for s in sites}
     picked: list[str] = []
+    late: list[str] = []
     skipped: dict[str, str] = {}
     for site in dict.fromkeys(str(s) for s in rescue_sites):
-        if site in on_demand or site not in rescue_ids:
-            continue  # 按需站是主来源, 不在本回合
         allowed = MetadataField.EXTRAFANART in rescue_fields.get(site, ())
+        if site in on_demand:
+            if allowed:
+                late.append(site)
+            continue
+        if site not in rescue_ids:
+            continue  # 主路由的站不在本回合
         if not allowed and not (site in STILLS_ONLY_SOURCES and site not in banned):
             continue  # 不提供剧照的兜底站, 不进报告
         if dmm_gone and site in DMM_STILLS_SOURCES:
             skipped[site] = "dmm_stills_only"
             continue
         picked.append(site)
-    return picked, skipped
+    return [*picked, *late], skipped
 
 
 def scene_sources(blacklist: Mapping[Any, Collection[Any]] | None = None) -> list[str]:

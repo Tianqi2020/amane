@@ -227,9 +227,11 @@ from .rescue_failures import record_rescue_report  # (fork)
 from .scrape_parts import (  # (fork) 按部分重刮
     IMAGE_FIELDS,
     PartsScope,
+    cover_not_obtained,
     covers_missing,
     image_sites,
     sites_without_snapshot,
+    stills_round_sites,
 )
 from .scrape_sandbox import (
     SandboxOutcome,
@@ -551,13 +553,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 按需站 (``SiteConfig.on_demand``): 仍留在主路由的原位置 (有库里旧快照就照常参与字段聚合, 但前两段不为它发请求),
         # 第三段按触发条件决定要不要请求新数据; 点名补抓 / 点名重刮的站是用户要它请求, 不按需.
         fetch_sites = set(payload.only_sites)
-        if scope.active and scope.images and covers_missing(db_data.raw if db_data is not None else None):  # (fork)
-            # 图片部分: 库里没有任何封面候选, 只补抓图片字段链上还没有快照的站 (有快照的站即使没给图也不再请求, 要补它们由用户点名).
+        if scope.active and scope.images:  # (fork)
+            # 图片部分: 库里没有任何封面候选, 或候选一个都没真下到 (全部失效), 只补抓图片字段链上还没有快照的站
+            # (有快照的站即使没给图也不再请求, 要补它们由用户点名).
             stored_meta = (
                 db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
             )
-            stored_raw = stored_meta.raw if stored_meta is not None else None
-            fetch_sites |= set(sites_without_snapshot(stored_raw, image_sites(route, content_type, start_hot)))
+            if covers_missing(db_data.raw if db_data is not None else None) or await cover_not_obtained(
+                self._repo, stored_meta, start_hot.scraping.download_resources
+            ):
+                stored_raw = stored_meta.raw if stored_meta is not None else None
+                fetch_sites |= set(sites_without_snapshot(stored_raw, image_sites(route, content_type, start_hot)))
         # (fork) 用户指定了详情页的站: 当点名的站, 不按需 (见 ``aggregate/pinned.py``)
         pins = await pinned_for_scrape(self._repo, payload.number, variant, db_data, [str(s) for s in route])
         explicit = {*fetch_sites, *payload.fresh_sites, *pins}
@@ -1233,8 +1239,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         query=q,
                         crawlers={**crawlers, **rescue_crawlers},
                         result=result,
-                        # (fork) 带 parts / only_sites 时剧照兜底回合在只读快照的范围外: 没点名的兜底站不请求
-                        rescue_sites=[site for site in rescue_sites if site in only] if limited else rescue_sites,
+                        # (fork) 带 parts / only_sites 时剧照兜底回合在只读快照的范围外: 没点名的兜底站不请求,
+                        # 只重做图片时库里没有快照的站例外 (``scrape_parts.stills_round_sites``)
+                        rescue_sites=stills_round_sites(
+                            rescue_sites,
+                            only,
+                            stored.raw if stored is not None else None,
+                            images_part=scope.active and scope.images and sb is None and not payload.offline,
+                        )
+                        if limited
+                        else rescue_sites,
                         rescue_fields=rescue_fields,
                         rescue_ids=self._rescue_sources,
                         on_demand=on_demand,

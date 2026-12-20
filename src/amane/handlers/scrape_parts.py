@@ -1,21 +1,27 @@
 """(fork) 按部分重刮 (``ScrapePayload.parts``): 范围、步骤开关与要补抓的站. 接在 ``handlers/scrape.py`` 的各步骤上.
 
 刮削仍是同一条流水线; ``parts`` 非空时只改三件事:
-- 请求: 除 ``only_sites`` 点名的站与 (图片部分缺封面候选时) 没有快照的图片站外, 所有站只用库里的快照;
+- 请求: 除 ``only_sites`` 点名的站与 (图片部分缺封面时) 没有快照的图片站外, 所有站只用库里的快照; 「缺封面」是库里没有封面候选,
+  或开着封面下载而候选一个都没真下到 (完整度同口径, 候选全部失效); 剧照全部失效时的「只补剧照」回合同理, 还能请求库里没有快照的回合来源;
 - 步骤: 范围外的步骤 (翻译 / 图片 / 旧 NFO 导入 / 演员后继) 不做;
 - 落库: 范围外的字段保持库里现值 (``Repository.upsert_metadata(keep_fields=, keep_links=)``).
 """
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..aggregate import anchor_priority, compile_priority
 from ..aggregate.stale import IDENTITY_MARK
 from ..config.manager import HotSettings
-from ..enums import MetadataField
+from ..db.completeness import CompletenessState, downloaded_items, evaluate, resource_keys
+from ..enums import CompletenessItem, DownloadableResource, MetadataField
 from ..parsing import ContentType
 from .models import ScrapePart, ScrapePayload
+
+if TYPE_CHECKING:
+    from ..db.models import Metadata
+    from ..db.repository import Repository
 
 IMAGE_FIELDS = frozenset(
     {MetadataField.POSTER_URLS, MetadataField.THUMB_URLS, MetadataField.TRAILER_URLS, MetadataField.EXTRAFANART}
@@ -117,6 +123,26 @@ def covers_missing(raw: Mapping[str, Any] | None) -> bool:
         isinstance(snap, Mapping) and snap.get("thumb_urls") and _identity_state(snap) not in _BARRED_STATES
         for snap in (raw or {}).values()
     )
+
+
+async def cover_not_obtained(repo: Repository, meta: Metadata | None, kinds: Collection[DownloadableResource]) -> bool:
+    """开着封面下载, 而库里的封面候选一个都没真下到 (``db/completeness.evaluate`` 同口径): 候选全部失效, 图片部分要为补候选发请求.
+    不下载封面时地址本身就是成果, 不算."""
+    if meta is None or DownloadableResource.thumb not in kinds:
+        return False
+    items = downloaded_items([DownloadableResource.thumb])
+    keys = resource_keys(meta, items)
+    usable = await repo.usable_resource_keys(keys) if keys else set()
+    return evaluate(meta, downloaded=items, usable=usable)[CompletenessItem.THUMB] is not CompletenessState.PRESENT
+
+
+def stills_round_sites(
+    rescue_sites: Sequence[str], named: Collection[str], raw: Mapping[str, Any] | None, *, images_part: bool
+) -> list[str]:
+    """限定范围的刮削里「只补剧照」回合可以请求的站 (保序): 点名的站; 只重做图片部分时 (``images_part``) 再加库里完全没有快照的站
+    (与缺封面时补候选同一口径: 有快照的站即使没给图也不再请求, 要补它们由用户点名)."""
+    fresh = set(sites_without_snapshot(raw, rescue_sites)) if images_part else set()
+    return [site for site in rescue_sites if site in named or site in fresh]
 
 
 def sites_without_snapshot(raw: Mapping[str, Any] | None, sites: Collection[str]) -> list[str]:
