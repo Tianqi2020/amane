@@ -382,6 +382,64 @@ class TestGroupApi:
         assert none["total"] == 0
         assert (await client.get("task-groups/99999/tasks")).status_code == 404
 
+    async def test_active_types_and_cancel_one_type_of_a_group(  # (fork)
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        gid, ids = await self._batch(client, 3)
+        _, other_ids = await self._batch(client, 1)
+        await _set(repo, ids[0], status=TaskStatus.RUNNING)
+        await _set(repo, ids[1], status=TaskStatus.DONE, finished_at=_utcnow())
+        organize = await repo.create_task(TaskType.ORGANIZE, {"library_id": 1}, group_id=gid)
+        await repo.create_task(TaskType.ORGANIZE, {"library_id": 1}, group_id=gid)
+        detail = (await client.get(f"task-groups/{gid}")).json()
+        assert detail["active_types"] == [
+            {"type": "organize", "queued": 2, "running": 0},
+            {"type": "scrape", "queued": 1, "running": 1},
+        ]
+        listed = next(g for g in (await client.get("task-groups")).json()["items"] if g["id"] == gid)
+        assert listed["active_types"] == detail["active_types"]
+
+        resp = await client.post("tasks/batch", json={"action": "cancel", "group_id": gid, "type": ["organize"]})
+        assert resp.status_code == 200 and resp.json()["affected"] == 2
+        after = (await client.get(f"task-groups/{gid}")).json()
+        assert after["active_types"] == [{"type": "scrape", "queued": 1, "running": 1}]
+        assert after["counts"]["cancelled"] == 2
+        cancelled = await repo.get_task(organize.id or 0)
+        assert cancelled is not None and cancelled.status == TaskStatus.FAILED
+        untouched = await repo.get_task(other_ids[0])  # 别的请求不动
+        assert untouched is not None and untouched.status == TaskStatus.QUEUED
+
+        rest = await client.post("tasks/batch", json={"action": "cancel", "group_id": gid})
+        assert rest.json()["affected"] == 2
+        final = (await client.get(f"task-groups/{gid}")).json()
+        assert final["active_types"] == [] and final["status"] == "finished"
+
+    @pytest.mark.parametrize(
+        ("body", "detail"),
+        [
+            ({"action": "cancel", "task_ids": [1], "group_id": 1}, "task_ids 与 group_id 不能同时指定"),
+            ({"action": "delete", "task_ids": [1], "include_descendants": True}, "include_descendants"),
+            ({"action": "cancel", "status": ["queued"], "include_descendants": True}, "include_descendants"),
+            ({"action": "cancel", "include_descendants": True}, "include_descendants"),
+            ({"action": "cancel", "group_id": "abc"}, "group_id"),
+        ],
+    )
+    async def test_cancel_scope_rejects_bad_combinations(  # (fork)
+        self, client: AsyncClient, stop_worker: None, body: dict[str, object], detail: str
+    ) -> None:
+        resp = await client.post("tasks/batch", json=body)
+        assert resp.status_code == 422
+        assert detail in resp.text
+
+    async def test_unknown_group_cancels_nothing(  # (fork)
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ) -> None:
+        _, ids = await self._batch(client, 1)
+        resp = await client.post("tasks/batch", json={"action": "cancel", "group_id": 99999})
+        assert resp.status_code == 200 and resp.json()["affected"] == 0
+        task = await repo.get_task(ids[0])
+        assert task is not None and task.status == TaskStatus.QUEUED
+
     async def test_overview_and_organize_waiting_when_worker_paused(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:

@@ -477,10 +477,13 @@ async def batch_tasks(
         statuses=req.status,
         task_types=req.type,
         cancel_error=system_cancel_error(req.reason) if req.by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
+        group_id=req.group_id,  # (fork)
+        include_descendants=req.include_descendants,  # (fork)
     )
     logger.info(
         "tasks batch",
         action=req.action,
+        group_id=req.group_id,  # (fork)
         affected=result.affected,
         skipped=result.skipped,
         missing=result.missing,
