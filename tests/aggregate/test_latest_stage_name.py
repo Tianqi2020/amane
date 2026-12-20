@@ -1,4 +1,4 @@
-"""(fork) 最新艺名的取法: avbase 原创作品署名 > (avbase 看过作品却定不下时) minnano 与 avbase 主名一致 > sougouwiki 跳转."""
+"""(fork) 最新艺名的取法: avbase 原创作品署名 (别站也记着) > minnano 与 avbase 主名一致 > sougouwiki 跳转."""
 
 from __future__ import annotations
 
@@ -19,10 +19,43 @@ def _avbase(name: str, current: str | None = None, basis: str | None = None) -> 
     ("snapshots", "sougouwiki", "expected"),
     [
         pytest.param(
-            {"avbase": _avbase("皆川ゆうな", "最上ゆら", CREDIT)},
+            {
+                "avbase": _avbase("皆川ゆうな", "最上ゆら", CREDIT),
+                "minnano": ActorMetadata(name="皆川ゆうな", aliases=["最上ゆら"]),
+            },
             ActorMetadata(name="皆川ゆうな", current_name="皆川ゆうな"),
-            CurrentName("最上ゆら", CREDIT),
-            id="avbase 作品署名优先于 sougouwiki 跳转",
+            CurrentName("最上ゆら", f"{CREDIT}, minnano 也记着这个名字"),
+            id="avbase 作品署名 (minnano 别名也有) 优先于 sougouwiki 跳转",
+        ),
+        pytest.param(
+            {"avbase": _avbase("皆川ゆうな", "最上ゆら", CREDIT)},
+            ActorMetadata(name="皆川ゆうな", aliases=["最上ゆら"]),
+            CurrentName("最上ゆら", f"{CREDIT}, sougouwiki 也记着这个名字"),
+            id="这次的 sougouwiki 结果记着署名也算",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("桐谷絢果", "平井亜美", CREDIT),
+                "minnano": ActorMetadata(name="桐谷絢果", aliases=["きりたにあやか"]),
+            },
+            None,
+            CurrentName("桐谷絢果", "minnano 与 avbase 的主名一致 (avbase 署名「平井亜美」别的资料站都没记载)"),
+            id="署名只有 avbase 记载 (素人企划化名): 不采用, 按主名一致",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("桐谷絢果", "平井亜美", CREDIT),
+                "wikipedia": ActorMetadata(name="桐谷絢果", aliases=["平井亜美"]),
+            },
+            None,
+            None,
+            id="与 avbase 同来源组的 wikipedia 记着不算; 没有 minnano 与 sougouwiki: 不改",
+        ),
+        pytest.param(
+            {"avbase": _avbase("桐谷絢果", "平井亜美", CREDIT), "minnano": ActorMetadata(name="ＫＩＲＩＴＡＮＩ")},
+            ActorMetadata(name="桐谷あやか", current_name="桐谷あやか"),
+            CurrentName("桐谷あやか", SOUGOUWIKI_BASIS),
+            id="署名没别站记载、主名也不一致: 退回 sougouwiki 跳转",
         ),
         pytest.param(
             {"avbase": _avbase("最上ゆら", None, UNDECIDED), "minnano": ActorMetadata(name="最上ゆら")},

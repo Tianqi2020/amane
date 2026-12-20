@@ -103,6 +103,15 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
             id="一年内只署一部的名字也不当并用的对手",
         ),
         pytest.param(
+            [
+                _work("MBR-AQ079", "2026 Sep 01", "世良純"),
+                _work("MBR-AQ079", "2026 Sep 01", "世良純"),
+                *_twice("A-006", "2024 Mar 01", "葉月ひな"),
+            ],
+            LatestCredit("葉月ひな", "avbase 最新原创作品 A-006 (2024-03-01) 的署名"),
+            id="同一部作品列两次只算一部",
+        ),
+        pytest.param(
             [_work("NEW-005", "2026 May 01", "新しい名"), _work("OLD-005", "2020 May 01", "古い名")],
             LatestCredit(None, "avbase 作品表第 1 页没有署在 2 部以上原创单体作品上的名字"),
             id="每个名字都只署一部: 定不下",

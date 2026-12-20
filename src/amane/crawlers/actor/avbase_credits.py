@@ -2,7 +2,8 @@
 
 合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有派生来源 (``relworks.parents`` 为空)、
 出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 只署在一部原创作品上的名字 (素人企划的一次性化名) 不算艺名,
-既不当现名也不当并用的对手 (``MIN_NAME_CREDITS``). 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
+既不当现名也不当并用的对手 (``MIN_NAME_CREDITS``, 按不同的作品号计). 这里只看 avbase 一站; 署名要别的资料站也记着才采用,
+由 ``aggregate/latest_stage_name.py`` 把关. 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
 (两个名字并用) 不下结论. 只看演员页第 1 页 (站点按发售日从新到旧排, 每页 30 部), 不为此多翻页.
 """
 
@@ -89,7 +90,8 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         return None
     if not credits:
         return LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品")
-    uses = Counter(match_key(name) for _, name, _ in credits)
+    # 按不同的作品计: 作品表里同一部作品有时列两次.
+    uses = Counter(key for key, _ in {(match_key(name), number or when.isoformat()) for when, name, number in credits})
     credits = [c for c in credits if uses[match_key(c[1])] >= MIN_NAME_CREDITS]
     if not credits:
         return LatestCredit(None, f"avbase 作品表第 1 页没有署在 {MIN_NAME_CREDITS} 部以上原创单体作品上的名字")

@@ -816,13 +816,17 @@ async def test_profile_backs_relaxes_the_solo_film_count_only_for_non_placeholde
     ("status", "sougou_current", "expected", "reason"),
     [
         pytest.param(
-            "accepted", None, "最上ゆら", "avbase 最新原创作品 NEW-1 (2025-12-27) 的署名", id="avbase 作品署名"
+            "accepted",
+            None,
+            "最上ゆら",
+            "avbase 最新原创作品 NEW-1 (2025-12-27) 的署名, sougouwiki 也记着这个名字",
+            id="avbase 作品署名",
         ),
         pytest.param(
             "accepted",
             "皆川ゆうな",
             "最上ゆら",
-            "avbase 最新原创作品 NEW-1 (2025-12-27) 的署名",
+            "avbase 最新原创作品 NEW-1 (2025-12-27) 的署名, sougouwiki 也记着这个名字",
             id="不被 sougouwiki 跳转改回旧名",
         ),
         pytest.param(
@@ -862,14 +866,21 @@ async def test_latest_name_follows_avbase_credits(
 
 @pytest.mark.asyncio
 async def test_latest_name_without_a_sougouwiki_page(repo: Repository) -> None:
-    """(fork) 没有 sougouwiki 结果的演员刮削也按 avbase 定的最新艺名改名."""
+    """(fork) 没有 sougouwiki 结果的演员刮削也按 avbase 定的最新艺名改名 (库里 minnano 快照的别名记着这个名字)."""
     actor_id = await _actor(repo, "橋本ありな", ["SNIS-1"])
     actor = await repo.get_actor(actor_id)
     assert actor is not None
-    actor.raw = {"avbase": {"name": "新ありな", "current_name": "新ありな", "current_name_basis": "依据"}}
+    actor.raw = {
+        "avbase": {"name": "新ありな", "current_name": "新ありな", "current_name_basis": "依据"},
+        "minnano": {"name": "橋本ありな", "aliases": ["新ありな"]},
+    }
     await repo.save_actor(actor)
     await repo.replace_actor_identity_records(
-        actor_id, [ActorIdentityDraft("avbase", "films", "accepted", 1, 1, "", {}, None)]
+        actor_id,
+        [
+            ActorIdentityDraft("avbase", "films", "accepted", 1, 1, "", {}, None),
+            ActorIdentityDraft("minnano", "films", "accepted", 1, 1, "", {}, None),
+        ],
     )
 
     await StageNameUpdater(repo, _hot()).apply(actor_id, ActorMetadata())
