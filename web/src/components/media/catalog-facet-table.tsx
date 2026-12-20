@@ -45,6 +45,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { isOneOf } from "@/lib/exhaustive";
 import { FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { useUIStore } from "@/stores/ui";
+import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 import classes from "./catalog-facet-table.module.css";
 
 /**
@@ -86,7 +87,7 @@ const CatalogFacetRow = memo(function CatalogFacetRow({
           style={{ textDecoration: "none", color: "inherit" }}
         >
           <Text span c="brand" style={{ cursor: "pointer" }}>
-            {facet.name}
+            <ShownName kind={kind} name={facet.name} /> {/* (fork) 名称中文版 */}
           </Text>
         </Link>
       </Table.Td>

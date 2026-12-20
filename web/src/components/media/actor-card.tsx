@@ -14,6 +14,7 @@ import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { ageFromBirthday, birthdayLabel as formatBirthday } from "@/lib/format-birthday";
 import { proxyImageUrl } from "@/lib/utils";
+import { useShownNames } from "@/lib/localized-names"; // (fork)
 import { useInheritedFrom } from "@/lib/origin";
 
 interface ActorCardProps {
@@ -38,6 +39,7 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
   const { t } = useTranslation("metadata");
   // (fork) 详情页内嵌的卡片: 把详情页收到的来处原样带下去.
   const inheritedFrom = useInheritedFrom();
+  const name = useShownNames()("actor", item.name).text; // (fork) 名称中文版
   const [errored, setErrored] = useState(false);
   const imageUrl = proxyImageUrl(item.image_urls?.[0]);
   const showImage = Boolean(imageUrl) && !errored;
@@ -71,7 +73,7 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
             ) : (
               <Center bg="var(--mantine-color-default-hover)" h="100%">
                 <Text size="sm" c="dimmed" ta="center" px="xs" lineClamp={2}>
-                  {item.name}
+                  {name}
                 </Text>
               </Center>
             )}
@@ -109,8 +111,8 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
           )}
         </Box>
         <Stack gap={4} p="xs">
-          <Text size="sm" fw={600} lineClamp={1} title={item.name}>
-            {item.name}
+          <Text size="sm" fw={600} lineClamp={1} title={name}>
+            {name}
           </Text>
           {birthdayLabel && (
             <Group gap={5} wrap="nowrap" align="center" title={birthdayLabel}>

@@ -21,6 +21,7 @@ from .manager import (
     LLMConfig,
     LoggingConfig,
     MediaServerConfig,
+    NameZhConfig,  # (fork)
     NetworkConfig,
     NfoConfig,
     NfoImportConfig,
@@ -67,6 +68,7 @@ __all__ = [
     "LegacyCleanupConfig",
     "LoggingConfig",
     "MediaServerConfig",
+    "NameZhConfig",  # (fork)
     "NetworkConfig",
     "NfoConfig",
     "NfoImportConfig",

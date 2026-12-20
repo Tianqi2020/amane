@@ -2108,6 +2108,7 @@ from . import birthday_placeholder_models as _birthday_placeholder_models  # noq
 from . import budget_retry_models as _budget_retry_models  # noqa: E402, F401  (fork)
 from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
+from . import localized_name_models as _localized_name_models  # noqa: E402, F401  (fork)
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401
 from . import pinned_url_models as _pinned_url_models  # noqa: E402, F401
 from . import release_version_models as _release_version_models  # noqa: E402, F401  (fork)

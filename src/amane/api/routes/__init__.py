@@ -25,6 +25,7 @@ from .legacy_cleanup import router as legacy_cleanup_router
 from .libraries import router as libraries_router
 from .lineage import router as lineage_router
 from .llm_service import router as llm_service_router
+from .localized_names import router as localized_names_router  # (fork)
 from .maintenance import router as maintenance_router
 from .media import router as media_router
 from .metadata import router as metadata_router
@@ -102,6 +103,7 @@ router.include_router(review_rejudge_router)  # (fork)
 router.include_router(network_router)
 router.include_router(proxy_exits_router)  # (fork)
 router.include_router(release_versions_router)  # (fork)
+router.include_router(localized_names_router)  # (fork)
 router.include_router(playback_router)
 router.include_router(plugins_router)
 router.include_router(actor_trust_router)  # (fork) 先于 actors_router: /actors/withdraw-batches 不被 /{actor_id} 吞掉
