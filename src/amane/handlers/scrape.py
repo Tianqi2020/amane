@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import copy
 import dataclasses
 import re
@@ -82,6 +83,7 @@ from ..aggregate.unmask import (
     UnmaskOptions,
     UnmaskSpan,
     UnmaskStatus,
+    has_word_mask,
     load_lexicon,
     set_field_value,
     swap_masked_sources,
@@ -126,6 +128,7 @@ from ..llm import offline
 from ..llm.adjudicator import (
     is_refusal,
 )
+from ..llm.cache import BASIS_RANK, BASIS_UNKNOWN, basis_rank
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -1020,6 +1023,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     plot_has_record=plot_history,
                     plot_source=(prior.field_sources or {}).get(str(MetadataField.PLOT)) if prior is not None else None,
                     prior_plots=_prior_plots(prior),
+                    existing_rank=_existing_plot_rank(prior_records),
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -3004,6 +3008,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         plot_has_record: bool = True,
         plot_source: str | None = None,
         prior_plots: Sequence[str] = (),
+        existing_rank: int = BASIS_RANK[BASIS_UNKNOWN],
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
@@ -3044,6 +3049,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and not await self._old_plot_cached(translator, prior_plots, target, terms)
                 else None
             )
+            if await self._keep_existing_plot(
+                translator,
+                metadata,
+                field_language,
+                use_cache,
+                terms,
+                existing_plot=existing_plot,
+                plot_source=plot_source,
+                prior_plots=prior_plots,
+                existing_rank=existing_rank,
+            ):
+                assert existing_plot is not None
+                current().info(
+                    "plot translation kept: stored translation, source text unchanged", number=metadata.number
+                )
+                metadata.plot = existing_plot
+                return failed
             translated, names_altered = await self._translate_plot(
                 translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
             )
@@ -3061,6 +3083,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 current().warning("plot translation altered names, kept existing plot", number=metadata.number)
                 metadata.plot = existing_plot
                 failed.append(str(MetadataField.PLOT))
+                return failed
+            if translated and offline.blocking() and has_word_mask(metadata.plot) and has_word_mask(translated):
+                # 原文里还有没还原的打码字, 缓存里的译文是按带打码的原文译的, 打码原样带进了译文: 不采用. 离线只记「需要模型」, 保留原文,
+                # 等打码还原之后再译 (译文里没有打码字的照常采用).
+                with contextlib.suppress(offline.ModelCallSkipped):
+                    offline.check(f"translate:{MetadataField.PLOT}")
+                if self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
+                    failed.append(str(MetadataField.PLOT))
                 return failed
             # 译文里可能带出机翻的宣传套话 (缓存里的旧译文也一样), 落库前再清一遍; 清空则保留原文.
             translated = strip_promo_boilerplate(translated)
@@ -3121,6 +3151,53 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             text = compiled_term(name).sub("", text)
         return bool(text.strip()) and not needs_llm_translation(text.strip(), target) and not looks_repetitive(existing)
 
+    async def _keep_existing_plot(
+        self,
+        translator: Translator,
+        metadata: AggregatedMetadata,
+        field_language: FieldLanguage,
+        use_cache: bool,
+        terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
+        *,
+        existing_plot: str | None,
+        plot_source: str | None,
+        prior_plots: Sequence[str],
+        existing_rank: int,
+    ) -> bool:
+        """原文没变时, 译文缓存 / 第二层里的译文等级不高于库里已有译文的, 不覆盖它 (离线重算与在线都一样).
+
+        条件 (全满足才保留): 库里的简介不是旧 NFO 来的, 是合格的目标语言译文, 本片必需名字都原样在; 现在要翻译的原文与库里快照里的某份简介原文一致
+        (原文没变); 翻译这份原文会沿用的已有译文等级 (``known_translation_rank``) 低于库里译文的等级 (``existing_rank``), 同级时只有缓存里的不覆盖 (第二层记录照旧采用).
+        """
+        target = field_language.get(MetadataField.PLOT)
+        plot = (metadata.plot or "").strip()
+        if (
+            not use_cache
+            or target is None
+            or not existing_plot
+            or not plot_source
+            or plot_source == NFO_SOURCE
+            or not isinstance(translator, LLMTranslator)
+            or plot not in {p.strip() for p in prior_plots}
+            or looks_repetitive(existing_plot)
+            or is_garbled(existing_plot)
+            or is_refusal(existing_plot)
+            or invalid_translation_reason(existing_plot, plot, "", target) is not None
+            # 库里的译文必须是译好的: 去掉本片人名后残留的假名段都得是原文里原样的专有名词 (「『さり』」「九十九メイ」这类), 不能是漏译.
+            or judge_residue(existing_plot, plot, _residue_names(terms)).failed
+        ):
+            return False
+        required, aliases, glossary = terms
+        guarded = protect(plot, required, aliases)
+        if guarded.missing(existing_plot):
+            return False
+        known = await translator.known_translation_rank(guarded.text, target, MetadataField.PLOT, glossary=glossary)
+        if known is None:
+            return False
+        rank, from_record = known
+        # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
+        return rank < existing_rank or (rank == existing_rank and not from_record)
+
     @staticmethod
     async def _translation_history(prior: Metadata | None) -> set[str]:
         """这部片第二层里有过译文记录的字段 (含已被取代的历史记录). 没启用 / 没记录 / 出错都当没有."""
@@ -3165,7 +3242,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return {}
         return {
             (str(r["field"]), str(r["input_sha256"])): PriorTranslation(
-                str(r["output"]), str(r["model"] or ""), r["translated_at"]
+                str(r["output"]), str(r["model"] or ""), r["translated_at"], str(r["model_basis"] or "")
             )
             for r in rows
         }
@@ -3443,6 +3520,12 @@ async def pick_bound_file(repo: Repository, files: Iterable[MediaFile]) -> Media
         if await repo.copy_duration(item.id):
             return item
     return ordered[0] if ordered else None
+
+
+def _existing_plot_rank(prior_records: Mapping[tuple[str, str], PriorTranslation]) -> int:
+    """库里已有简介译文的等级 (``llm/cache.py basis_rank``): 取第二层里这部片简介现行译文记录的最高等级; 没有记录按最低档."""
+    ranks = [basis_rank(rec.basis) for (name, _), rec in prior_records.items() if name == str(MetadataField.PLOT)]
+    return max(ranks, default=BASIS_RANK[BASIS_UNKNOWN])
 
 
 def _prior_plots(prior: Metadata | None) -> list[str]:

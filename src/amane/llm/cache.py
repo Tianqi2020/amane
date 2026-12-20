@@ -37,6 +37,21 @@ BASIS_UNKNOWN = "unknown"
 BASIS_BASELINE = "baseline"
 BASELINE_MODEL = "基线：沿用库里已有译文"
 """基线: 缓存和第二层都没有译文记录、库里该字段已是合格的目标语言译文时, 把它立为当前原文的译文 (没有证据表明原文变过); 只在在线时写一条缓存行和一条第二层记录."""
+BASIS_RANK: dict[str, int] = {
+    BASIS_OBSERVED: 3,
+    BASIS_REMEMBERED: 2,
+    BASIS_INFERRED: 1,
+    BASIS_UNKNOWN: 1,
+    BASIS_BASELINE: 1,
+}
+"""译文等级 (大的优先): 本次真实调用模型得到的 (observed) > 回写的 (remembered) > 靠来历推断模型的旧行 / 基线 / 不详. 原文没变时, 等级不高于库里已有译文的缓存译文不覆盖它."""
+
+
+def basis_rank(basis: str | None) -> int:
+    """模型依据的等级; 空或不认识按最低档 (与 ``inferred_provenance`` 同级)."""
+    return BASIS_RANK.get(basis or "", BASIS_RANK[BASIS_UNKNOWN])
+
+
 LEGACY_MODEL_KEY = "legacy_model_labelled"
 
 _TABLE_V2 = """
