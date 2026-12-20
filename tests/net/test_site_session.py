@@ -149,14 +149,20 @@ class TestStore:
         store.flush()
         assert writes[-1][1] == {"sid": NEWER}
 
-    def test_expiry_is_persisted_as_timestamp_and_deletion_too(self) -> None:
+    def test_expiry_is_persisted_as_timestamp_but_server_deletion_is_not(self) -> None:
+        """(fork) 服务器删掉设置里已存的 cookie (登出 / 封锁页): 会话不再发送, 设置里照旧保留, 不写空."""
         store, writes, now = _store()
-        _sync(store, jd=SiteConfig(cookie={"sid": OLD, "keep": "K-FAKE"}))
+        _sync(store, jd=SiteConfig(cookie={"sid": OLD, "keep": "K-FAKE"}, cookie_expires={"keep": 5000.0}))
         store.observe(URL, store.next_seq(), [f"sid={NEW}; Max-Age=3600"])
         assert writes[-1][2]["sid"] == pytest.approx(time.time() + 3600, abs=5)
         now[0] += 61
         store.observe(URL, store.next_seq(), ["keep=; Max-Age=0"])
-        assert writes[-1][1] == {"sid": NEW} and "keep" not in writes[-1][2]
+        assert store.get("jd").values == {"sid": NEW}  # type: ignore[union-attr]
+        assert len(writes) == 1  # 删掉的是设置里已存的项: 不写
+        now[0] += 61
+        store.observe(URL, store.next_seq(), ["sid=; Max-Age=0", f"new={NEWER}"])
+        assert writes[-1][1] == {"sid": NEW, "keep": "K-FAKE", "new": NEWER}
+        assert writes[-1][2]["keep"] == 5000.0
 
     def test_sync_keeps_live_state_unless_settings_changed(self) -> None:
         store, _, _ = _store()

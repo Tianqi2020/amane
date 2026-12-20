@@ -5,7 +5,7 @@
 
 做法: 每个站一个 ``SiteSession`` 保存「当前有效」的 cookie, 请求用它而不是设置里的旧值; ``WebClient`` 收到应答后把
 Set-Cookie 交给 ``SessionStore.observe``, 它按站点域名找到会话并更新. 更新后的值经 ``persist`` 回调写回设置 (接设置的热更新与保存),
-重启后仍用最新值. 会话对象跨热重载保留 (``SessionStore.sync`` 只在设置里的 cookie 被用户改过时才重置).
+重启后仍用最新值; 服务器删掉的项只从会话里去掉, 设置里已存的照旧保留 (``_keep_saved_cookies``). 会话对象跨热重载保留 (``SessionStore.sync`` 只在设置里的 cookie 被用户改过时才重置).
 
 并发: 每次请求发出时领一个单调序号, 同名 cookie 只接受序号更大的更新 (晚发出的请求看到的是更新的服务器状态),
 旧请求的应答晚到也不会反向覆盖. 删除 (``Max-Age<=0`` 或已过期的 ``Expires``) 同样带序号, 并留墓碑防止被旧值复活.
@@ -721,8 +721,8 @@ class SessionStore:
         self._dirty.discard(site)
         if session is None or self._persist is None:
             return
-        snapshot = (dict(session.values), dict(session.expires))
         known = self._known.get(site)
+        snapshot = _keep_saved_cookies(site, session, known)
         if known == snapshot:
             return  # 与设置里的一致: 不重复写
         self._last_flush[site] = self._clock()
@@ -740,3 +740,22 @@ class SessionStore:
         # 以写完后设置里实际存的值为准 (如 ``_drop_stale_cookie_expires`` 可能删掉了过期时间), 否则之后会被误判成用户改过.
         self._known[site] = (dict(stored[0]), dict(stored[1])) if stored is not None else snapshot
         logger.info("site session cookies persisted", site=site, names=sorted(snapshot[0]))
+
+
+def _keep_saved_cookies(site: str, session: SiteSession, known: _Cookies | None) -> _Cookies:
+    """(fork) 要写回设置的 cookie: 会话当前的值, 加上设置里已存、却被服务器删掉 (或已过期) 的项.
+
+    登出页、封锁页、人机验证页常带「删除 cookie」的 Set-Cookie; 照写回去设置里的登录就没了, 用户只看到 cookie 莫名变空.
+    服务器的删除只影响本进程的会话 (不再发送, 登录失效由熔断提示), 设置里的项只有用户自己能删 (导入替换 / 设置页).
+    """
+    values, expires = dict(session.values), dict(session.expires)
+    if known is None:
+        return values, expires
+    kept = sorted(name for name in known[0] if name not in values)
+    for name in kept:
+        values[name] = known[0][name]
+        if name in known[1]:
+            expires[name] = known[1][name]
+    if kept:
+        logger.warning("site deleted saved cookies, settings keep them", site=site, names=kept)
+    return values, expires
