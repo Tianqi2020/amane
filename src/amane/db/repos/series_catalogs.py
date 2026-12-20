@@ -1,12 +1,16 @@
 """系列补全清单: 清单与作品的读写, 以及按番号现算的「有视频 / 只有资料 / 没有」状态."""
 
+import heapq
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from operator import itemgetter
+from typing import Any
 
 from sqlalchemy import case
+from sqlalchemy import select as sa_select
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -119,6 +123,9 @@ DEFAULT_VIEW = CatalogView(
     sources=CatalogFacet({}, frozenset({WorkSource.DMM}), False),
 )
 
+COVER_CANDIDATES = 3
+"""(fork) 总览海报每个清单给几部代表作候选."""
+
 
 @dataclass(frozen=True)
 class WorkTraitsUpdate:
@@ -165,6 +172,8 @@ class LibraryCover:
 
     metadata_id: int
     cover_url: str | None
+    still_urls: list[str] = field(default_factory=list)
+    """(fork) 该影片的剧照 (第一个来源的), 封面不是横版时页面拿它顶替."""
 
 
 @dataclass(frozen=True)
@@ -180,8 +189,9 @@ class SeriesCatalogSummary:
     """``limited`` 按种类分开 (其它发行形态记作 ``EDITION``)."""
     unsure: int = 0
     """``total`` 里「拿不准」的部数: 规则判不了、暂按正片显示, 等大模型判定 (见 ``is_kind_unsure``)."""
-    cover: SeriesCatalogWork | None = None
-    """(fork) 总览海报用的代表作: 正片里片库有的最新一部, 片库一部都没有时取最新一部; 清单没有正片为空."""
+    covers: list[SeriesCatalogWork] = field(default_factory=list)
+    """(fork) 总览海报用的代表作候选, 至多 ``COVER_CANDIDATES`` 部: 正片里片库有的在前, 同组新的在前; 清单没有正片为空.
+    页面按序取第一张横版图 (封面是竖图时先试它的剧照, 再换下一部)."""
     view: CatalogView = DEFAULT_VIEW
     """(fork) 以上各项只算显示的画面形态与来源网站 (``CatalogView``)."""
 
@@ -679,7 +689,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             limited: Counter[int] = Counter()
             limited_kinds: dict[int, Counter[SeriesWorkKind]] = {i: Counter() for i in ids}
             unsure: Counter[int] = Counter()
-            covers: dict[int, tuple[tuple[bool, str, str], SeriesCatalogWork]] = {}
+            covers: dict[int, list[tuple[tuple[bool, str, str], SeriesCatalogWork]]] = {i: [] for i in ids}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
                 if not views[catalog_id].visible(work.title, work.listed_on):
@@ -692,8 +702,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     continue
                 status = SeriesWorkStatus(raw_status)
                 cover_key = (status is not SeriesWorkStatus.MISSING, work.release or "", work.number)
-                if catalog_id not in covers or cover_key > covers[catalog_id][0]:
-                    covers[catalog_id] = (cover_key, work)
+                covers[catalog_id].append((cover_key, work))
                 total[catalog_id] += 1
                 if is_kind_unsure(work):
                     unsure[catalog_id] += 1
@@ -711,7 +720,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 limited=limited[catalog.id],
                 limited_kinds=limited_kinds[catalog.id],
                 unsure=unsure[catalog.id],
-                cover=covers[catalog.id][1] if catalog.id in covers else None,
+                covers=[work for _, work in heapq.nlargest(COVER_CANDIDATES, covers[catalog.id], key=itemgetter(0))],
                 view=views[catalog.id],
             )
             for catalog in catalogs
@@ -933,18 +942,27 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             for start in range(0, len(unique), 400):
                 chunk = unique[start : start + 400]
                 stmt = (
-                    select(Metadata.id, Metadata.number, Metadata.thumb_urls, Metadata.poster_urls)
+                    sa_select(
+                        col(Metadata.id),
+                        col(Metadata.number),
+                        col(Metadata.thumb_urls),
+                        col(Metadata.poster_urls),
+                        col(Metadata.extrafanart_urls),
+                    )
                     .where(col(Metadata.number).collate("NOCASE").in_(chunk))
                     .order_by(col(Metadata.id))
                 )
-                for metadata_id, number, thumbs, posters in (await session.exec(stmt)).all():
+                conn = await session.connection()
+                rows: list[Any] = list((await conn.execute(stmt)).all())
+                for metadata_id, number, thumbs, posters, stills in rows:
                     if metadata_id is None:
                         continue
                     url = next(iter(thumbs or posters or []), None)
                     key = number.upper()
                     kept = out.get(key)
                     if kept is None or (kept.cover_url is None and url is not None):
-                        out[key] = LibraryCover(metadata_id=metadata_id, cover_url=url)
+                        first_source = next(iter((stills or {}).values()), [])
+                        out[key] = LibraryCover(metadata_id=metadata_id, cover_url=url, still_urls=list(first_source))
         return out
 
     async def get_series_link_error(self, series_id: int) -> str | None:

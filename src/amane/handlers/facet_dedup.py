@@ -45,6 +45,8 @@ from ..aggregate.unmask import (
     load_lexicon,
     mask_runs,
     unmask_text,
+    wildcard_either,
+    wildcard_equal,
 )
 from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
@@ -283,7 +285,7 @@ def similar_pairs(entities: Sequence[FacetDedupEntity], studios: Mapping[str, se
         common = bool(studios_a & studios_b)
         if any(op == "replace" and i2 - i1 >= 2 and j2 - j1 >= 2 for op, i1, i2, j1, j2 in matcher.get_opcodes()):
             continue  # 两边各换了一段 (復讐 / 脅迫スイートルーム): 是并列的不同系列, 不是同一个名字的长短写法
-        if _wildcard_either(first, second):
+        if wildcard_either(first, second):
             continue  # 通配与具体名 (○○ / 町内) 归打码通配那一步
         subsequence = matched == short
         if (subsequence and (longest >= _SIM_MIN_LEN or common)) or (
@@ -358,18 +360,6 @@ def _masked_positions(key: str) -> list[int]:
     return [i for i, ch in enumerate(key) if ch in MASK_CHARS]
 
 
-def _wildcard_equal(masked: str, full: str) -> bool:
-    """等长, 打码位上是任意非空白字, 其余逐字相同. 两边都是比对键 (``match_key``)."""
-    return len(masked) == len(full) and all(
-        (m in MASK_CHARS and not f.isspace()) or m == f for m, f in zip(masked, full, strict=True)
-    )
-
-
-def _wildcard_either(first: str, second: str) -> bool:
-    """任一方是另一方的通配写法 (两边都是比对键)."""
-    return _wildcard_equal(first, second) or _wildcard_equal(second, first)
-
-
 def _inner_masks(name: str) -> bool:
     """每段打码两侧都紧挨着字 (不在开头结尾、不挨空白或标点), 且不只是 × * 分隔符."""
     runs = mask_runs(name)
@@ -400,7 +390,7 @@ def mask_candidates(
     for key in sorted(by_key):
         if not any(ch in MASK_CHARS for ch in key):
             continue
-        fulls = sorted(f for f in full_by_len.get(len(key), []) if _wildcard_equal(key, f))
+        fulls = sorted(f for f in full_by_len.get(len(key), []) if wildcard_equal(key, f))
         if not fulls:
             continue
         name = max(by_key[key], key=lambda e: (e.count, -e.id)).name
@@ -510,7 +500,7 @@ async def load_series_ids(
     for series, site, site_name, site_id in await repo.list_series_site_ids():
         if variant_key(site_name) == variant_key(series):
             exact.add((series, site_id))
-        elif _wildcard_either(match_key(site_name), match_key(series)):
+        elif wildcard_either(match_key(site_name), match_key(series)):
             # 通配也算: DMM 自己把系列名打码 (「○○キャンプNTR」), 库里按文件夹写成具体名 (「町内キャンプNTR」), 编号仍是同一个;
             # 但这只说明它们同属 DMM 的一个系列名 (○○ 可以是 CA 也可以是 人妻), 单靠它不是同一个系列的铁证, 记在 ``wildcard_ids``.
             wildcard.add((series, site_id))
@@ -538,7 +528,7 @@ def series_id_link(series: str, site_name: str) -> str | None:
     if variant_key(site_name) == variant_key(series):
         return "exact"
     site_key, series_key = match_key(site_name), match_key(series)
-    if _wildcard_either(site_key, series_key):
+    if wildcard_either(site_key, series_key):
         return "mask"
     short, long = sorted((site_key, series_key), key=len)
     if len(short) >= _MIN_AFFIX and len(long) > len(short) and (long.startswith(short) or long.endswith(short)):

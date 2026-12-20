@@ -1,4 +1,4 @@
-// (fork) 系列补全总览的海报墙: 每个清单一张卡, 封面取代表作 (正片里片库有的最新一部, 见 ``SeriesCatalogSummary.cover``).
+// (fork) 系列补全总览的海报墙: 每个清单一张卡, 图取代表作候选里第一张横版图 (见 ``SeriesCatalogSummary.covers``).
 import { AspectRatio, Box, Card, SimpleGrid, Stack, Text } from "@mantine/core";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
@@ -50,12 +50,13 @@ export function SeriesPosterGrid({ items, tab }: { items: SeriesCatalogItem[]; t
     <SimpleGrid cols={{ base: 1, xs: 2, sm: 3, lg: 4, xl: 5 }} spacing="md" verticalSpacing="md">
       {items.map((item) => {
         const name = item.series.map((s) => s.name).join(" / ") || item.name;
+        const [cover, ...alternates] = item.covers ?? [];
         return (
           <Card key={item.id} withBorder padding="xs" radius="md">
             <Card.Section>
               <PosterLink item={item} tab={tab}>
-                {item.cover ? (
-                  <SeriesWorkCover work={{ ...item.cover, still_urls: [] }} readOnly />
+                {cover ? (
+                  <SeriesWorkCover work={cover} alternates={alternates} readOnly />
                 ) : (
                   <AspectRatio ratio={SERIES_COVER_RATIO}>
                     <Box bg="var(--mantine-color-default-hover)" style={{ display: "grid" }}>
