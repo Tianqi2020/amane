@@ -7,6 +7,8 @@
   回合的触发条件 ``all_gone`` = 一张都没下到 (含存档兜底), 且每个试过的地址都判「已下架 / 占位 / 不可用」, 没有一个是网络错误 /
   超时 / 5xx 一类的瞬时失败 (网络抖动时不乱请求兜底站).
 * ``acquire_probe_first``: 回合里一个兜底站的剧照先下第一张, 下不到就弃这个站的全部 (avbase 挂错商品时首张就是 404), 下到了再下其余.
+* 带来源水印不采用的剧照 (``VERDICT_STAMPED``, javdb) 不算这个站「已下架」: 探路时跳过它看下一张; 记进 ``stamped``, 物化与回合据此把它从剧照分组里去掉
+  (``drop_stamped``), 详情页不再为它留一格「未找到图片」.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import structlog
 from .placeholders import extrafanart_kind
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from pathlib import Path
 
     from ..net.http import WebClient
@@ -46,6 +48,8 @@ _SOURCE_GONE = "source_gone"
 
 VERDICT_TRANSIENT = "transient"
 """``acquire(verdict_out=)`` 的附加标记: 这次下载失败不是上游答复的「没有」(404 / 410 / 占位), 而是连接失败、超时、5xx 等瞬时错误."""
+VERDICT_STAMPED = "stamped"
+"""``acquire(verdict_out=)`` 的附加标记: 图带来源水印 (javdb), 不采用 (``cover_watermark.carries_stamp``); 剧照分组里去掉这张."""
 _GONE_CHECKS = frozenset({"source_gone", "changed_unfetched"})
 """``meta.remote.check`` 里算「不可用」的结论: 已下架 / 占位图, 或下到了但不采用 (疑似占位、尺寸太小、不是图片); 后者不带瞬时标记才算."""
 
@@ -77,8 +81,12 @@ class ExtrafanartReport:
     """中途停下时没处理完的候选张数 (含停在的那一张); 可补抓."""
     winner: str | None = None
     """实际下到剧照的站 (按站点顺序第一个至少下到一张的); 没有或只靠存档兜底为 ``None``. 物化据此把该站排到 ``extrafanart_urls`` 最前."""
+    stamped: list[str] = field(default_factory=list)
+    """带来源水印不采用的地址 (也算在 ``gone`` 里)."""
 
     def note(self, url: str, path: Path | None, verdicts: Sequence[str]) -> None:
+        if path is None and VERDICT_STAMPED in verdicts:
+            self.stamped.append(url)
         match classify(path, verdicts):
             case "obtained":
                 self.obtained += 1
@@ -98,6 +106,15 @@ class ExtrafanartReport:
         return self.obtained == 0 and bool(self.gone) and not self.transient
 
 
+def drop_stamped(groups: dict[str, list[str]] | None, stamped: Collection[str]) -> dict[str, list[str]] | None:
+    """剧照分组去掉带水印不采用的地址, 去空的站键随之去掉; 没有要去的返回 ``None``."""
+    gone = set(stamped)
+    if not groups or not gone or not any(u in gone for urls in groups.values() for u in urls):
+        return None
+    kept = {site: [u for u in urls if u not in gone] for site, urls in groups.items()}
+    return {site: urls for site, urls in kept.items() if urls}
+
+
 ROUND_CONCURRENCY = 4
 
 
@@ -108,25 +125,42 @@ async def acquire_probe_first(
     *,
     recheck_hours: float | None = None,
     size_policy: SizePolicy | None = None,
+    stamped_out: list[str] | None = None,
 ) -> list[Path]:
-    """回合里一个兜底站的剧照: 先下第一张, 下不到 (已下架 / 占位 / 瞬时失败都算) 就整站放弃, 返回空; 下到了再并发下其余."""
-    if not urls:
-        return []
-    first, rest = urls[0], list(dict.fromkeys(u for u in urls[1:] if u != urls[0]))
-    head = await store.acquire(
-        first, client, recheck_hours=recheck_hours, kind=extrafanart_kind(first), size_policy=size_policy
-    )
-    if head is None:
+    """回合里一个兜底站的剧照: 先下第一张, 下不到 (已下架 / 占位 / 瞬时失败都算) 就整站放弃, 返回空; 下到了再并发下其余.
+    第一张只是带水印不采用时不算下不到, 换下一张探路; 带水印的地址记进 ``stamped_out``."""
+    urls = list(dict.fromkeys(urls))
+    stamped: list[str] = stamped_out if stamped_out is not None else []
+
+    async def one(url: str) -> Path | None:
+        verdicts: list[str] = []
+        path = await store.acquire(
+            url,
+            client,
+            recheck_hours=recheck_hours,
+            kind=extrafanart_kind(url),
+            size_policy=size_policy,
+            verdict_out=verdicts,
+        )
+        if path is None and VERDICT_STAMPED in verdicts:
+            stamped.append(url)
+        return path
+
+    for index, url in enumerate(urls):
+        head = await one(url)
+        if head is not None:
+            break
+        if stamped[-1:] != [url]:
+            return []  # 不是水印: 这个站下不到
+    else:
         return []
     gate = asyncio.Semaphore(ROUND_CONCURRENCY)
 
-    async def one(url: str) -> Path | None:
+    async def gated(url: str) -> Path | None:
         async with gate:
-            return await store.acquire(
-                url, client, recheck_hours=recheck_hours, kind=extrafanart_kind(url), size_policy=size_policy
-            )
+            return await one(url)
 
-    more = await asyncio.gather(*[one(u) for u in rest])
+    more = await asyncio.gather(*[gated(u) for u in urls[index + 1 :]])
     return [head, *(p for p in more if p is not None)]
 
 
@@ -156,7 +190,9 @@ async def acquire_site_extrafanart(
     if (
         rest
         and len(probe) == EXTRAFANART_GONE_PROBE
-        and all(p is None and _SOURCE_GONE in v for p, v in zip(probed, verdicts, strict=True))
+        and all(
+            p is None and _SOURCE_GONE in v and VERDICT_STAMPED not in v for p, v in zip(probed, verdicts, strict=True)
+        )
     ):
         kinds = {extrafanart_kind(u) for u in probe}
         if len(kinds) == 1:

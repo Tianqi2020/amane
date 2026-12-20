@@ -78,6 +78,7 @@ packages = ["src/amane"]
 "src/amane/utils/zhconv_overrides.json" = "amane/utils/zhconv_overrides.json"
 "src/amane/data/javlibrary_genres.json" = "amane/data/javlibrary_genres.json"
 "src/amane/data/genre_seed.json" = "amane/data/genre_seed.json"
+"src/amane/data/javdb_watermark.png" = "amane/data/javdb_watermark.png"
 "src/amane/media/watermarks/subtitle.png" = "amane/media/watermarks/subtitle.png"
 "src/amane/media/watermarks/uncensored.png" = "amane/media/watermarks/uncensored.png"
 "src/amane/media/watermarks/cracked.png" = "amane/media/watermarks/cracked.png"

@@ -50,7 +50,7 @@ from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封
     lift_to_min_height,
 )
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, is_user_import, unscaled_size
-from .stills_round import ExtrafanartReport  # (fork) 下架片剧照兜底
+from .stills_round import ExtrafanartReport, drop_stamped  # (fork) 下架片剧照兜底 + javdb 水印
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -103,6 +103,14 @@ def winner_site_first(groups: dict[str, list[str]] | None, winner: str | None) -
     if not groups or winner is None or winner not in groups or next(iter(groups)) == winner:
         return None
     return {winner: groups[winner], **{k: v for k, v in groups.items() if k != winner}}
+
+
+def _stills_groups(
+    groups: dict[str, list[str]] | None, report: ExtrafanartReport | None
+) -> dict[str, list[str]] | None:
+    """(fork) 物化后的剧照分组: 实际下到图的站前置, 去掉带水印不采用的地址 (``stills_round.drop_stamped``); 都不用改时为 ``None``."""
+    ordered = winner_site_first(groups, report.winner if report else None)
+    return drop_stamped(ordered or groups, report.stamped if report else ()) or ordered
 
 
 TRAILER_MAX_BYTES = 2 * 1024**3
@@ -872,7 +880,7 @@ async def _materialize_images(
         poster_urls=result_poster_urls,
         thumb_urls=ordered_thumbs,
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
-        extrafanart_urls=winner_site_first(extrafanart_urls, extrafanart_report.winner if extrafanart_report else None),
+        extrafanart_urls=_stills_groups(extrafanart_urls, extrafanart_report),
         origins=origins,
         ratio_notes=ratio_notes,
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
