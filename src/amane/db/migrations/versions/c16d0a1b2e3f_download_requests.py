@@ -1,7 +1,7 @@
 """download requests: (fork) 加入下载的请求表
 
 Revision ID: c16d0a1b2e3f
-Revises: b7cdf2d06e6f
+Revises: c4e8a1d97b35
 Create Date: 2026-12-20 12:00:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c16d0a1b2e3f"
-down_revision: str | None = "b7cdf2d06e6f"
+down_revision: str | None = "c4e8a1d97b35"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
