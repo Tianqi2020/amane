@@ -2466,7 +2466,7 @@
         },
         "env": {
           "label": "Environment variables",
-          "description": "Extra or overriding environment variables (names: letters, digits, underscore). If your models live outside the default directory you must set OLLAMA_MODELS (the models folder), or the downloaded models will not show up after start; OLLAMA_MAX_LOADED_MODELS limits loaded models. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables), not variables set only inside the Amane process (such as a proxy); put anything it needs here. On Linux / macOS it inherits Amane's environment plus these.",
+          "description": "Extra or overriding environment variables (names: letters, digits, underscore). If your models live outside the default directory you must set OLLAMA_MODELS (the models folder), or the downloaded models will not show up after start; OLLAMA_NUM_PARALLEL sets how many requests run at once (match Max concurrent requests above), OLLAMA_MAX_LOADED_MODELS limits loaded models. On Windows the service is created through WMI and gets the current user's login environment (system plus user variables), not variables set only inside the Amane process (such as a proxy); put anything it needs here. On Linux / macOS it inherits Amane's environment plus these.",
           "$": {
             "label": "Environment variables"
           }

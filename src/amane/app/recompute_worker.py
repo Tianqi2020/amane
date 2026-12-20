@@ -27,7 +27,7 @@ from ..db.repository import Repository
 from ..forum.hub import ForumHub
 from ..handlers import RecomputeHandler
 from ..handlers.models import RecomputePayload
-from ..handlers.recompute_pool import WorkerJob, serve
+from ..handlers.recompute_pool import PipeEnd, WorkerJob, serve
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
@@ -43,8 +43,6 @@ from ..sources import runtime as sources_runtime
 from .runtime import LiveHotSource, build_handlers, build_network_stack, build_r18_db
 
 if TYPE_CHECKING:
-    from multiprocessing.connection import Connection
-
     from ..db.facet_rules import RulesByKind
 
 __all__ = ["WorkerRuntime", "worker_main", "worker_runtime"]
@@ -145,7 +143,7 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
         await engine.dispose()
 
 
-async def _serve(conn: Connection, job: WorkerJob) -> None:
+async def _serve(conn: PipeEnd, job: WorkerJob) -> None:
     payload = RecomputePayload.model_validate_json(job.payload)
     rating = RatingConfig.model_validate_json(job.rating)
     try:
@@ -168,7 +166,7 @@ async def _serve(conn: Connection, job: WorkerJob) -> None:
             conn.send(("error", traceback.format_exc(limit=8)[-2000:]))
 
 
-def worker_main(conn: Connection, job: WorkerJob) -> None:
+def worker_main(conn: PipeEnd, job: WorkerJob) -> None:
     """子进程入口 (spawn 按名字导入): 组装、报告就绪, 然后按父进程交来的影片计算, 直到父进程让它退出或断开."""
     setup_logging("WARNING")
     asyncio.run(_serve(conn, job))

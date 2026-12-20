@@ -2466,7 +2466,7 @@
         },
         "env": {
           "label": "环境变量",
-          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线). 如果模型放在非默认目录, 必须填 OLLAMA_MODELS (模型所在目录), 否则启动后看不到已下载的模型; 并发等可填 OLLAMA_MAX_LOADED_MODELS. Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
+          "description": "追加或覆盖的环境变量 (变量名只许字母数字下划线). 如果模型放在非默认目录, 必须填 OLLAMA_MODELS (模型所在目录), 否则启动后看不到已下载的模型; 同时处理的请求数填 OLLAMA_NUM_PARALLEL (与上面的最大并发请求数一致), 同时载入的模型数填 OLLAMA_MAX_LOADED_MODELS. Windows 上服务由 WMI 创建, 拿到的是当前用户的登录环境 (系统变量加用户变量, 与双击快捷方式起的程序看到的一样), 不含 Amane 进程里另设的变量 (如代理), 要的都写在这里; Linux / macOS 上继承 Amane 的环境再叠加这里的",
           "$": {
             "label": "环境变量"
           }
