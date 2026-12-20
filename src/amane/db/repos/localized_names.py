@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func
+from sqlalchemy import ColumnElement, delete
 from sqlmodel import col, select
 
 from ...enums import NameKind
@@ -35,16 +35,9 @@ _METADATA_COLUMN = {
 class ActorNameEvidence:
     """生成演员中文版要用的: 各站快照 (只取维基两站) 与本人的其他艺名."""
 
+    actor_id: int
     raw: dict[str, dict[str, Any]]
     aliases: list[str]
-
-
-@dataclass(frozen=True, slots=True)
-class LocalizedCount:
-    kind: NameKind
-    origin: NameOrigin
-    status: LocalizedNameStatus
-    count: int
 
 
 def _same(row: LocalizedName, draft: LocalizedName) -> bool:
@@ -176,7 +169,9 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
                     aliases.setdefault(alias.actor_id, []).append(alias.name)
                 for actor in actors:
                     raw = {site: dict(snap) for site, snap in (actor.raw or {}).items() if site in _WIKI_SITES}
-                    out[actor.name] = ActorNameEvidence(raw=raw, aliases=aliases.get(actor.id or 0, []))
+                    out[actor.name] = ActorNameEvidence(
+                        actor_id=actor.id or 0, raw=raw, aliases=aliases.get(actor.id or 0, [])
+                    )
         return out
 
     async def localized_source_texts(self, kind: NameKind, target: str, query: str, *, limit: int = 200) -> list[str]:
@@ -196,20 +191,6 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
                 .limit(limit)
             )
             return list((await session.exec(stmt)).all())
-
-    async def localized_name_counts(self, target: str) -> list[LocalizedCount]:
-        async with self._session() as session:
-            stmt = (
-                select(LocalizedName.kind, LocalizedName.origin, LocalizedName.status, func.count())
-                .where(col(LocalizedName.target) == target)
-                .group_by(LocalizedName.kind, LocalizedName.origin, LocalizedName.status)
-            )
-            return [
-                LocalizedCount(
-                    kind=NameKind(kind), origin=NameOrigin(origin), status=LocalizedNameStatus(status), count=int(count)
-                )
-                for kind, origin, status, count in (await session.exec(stmt)).all()
-            ]
 
 
 _WIKI_SITES = frozenset({"wikipedia", "wikidata"})

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -92,8 +92,10 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
         *,
         data_dir: Path | None,
         hot_source: HotSource | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(payload_t=NameLocalizePayload, result_t=NameLocalizeResult)
+        self._clock = clock
         self._repo = repo
         self._hot = hot
         self._translator = translator
@@ -133,14 +135,14 @@ class NameLocalizeHandler(TaskHandler[NameLocalizePayload, NameLocalizeResult]):
                 result.kinds[kind].pending_machine = len(items)
             result.note = "翻译器不可用: 大模型翻译未启用, 或当前翻译器不支持名称翻译"
             return TaskResult(success=True, result=result)
-        deadline = time.monotonic() + 60 * (payload.max_minutes or cfg.machine_minutes)
+        deadline = self._clock() + 60 * (payload.max_minutes or cfg.machine_minutes)
         total = sum(len(items) for items in pending.values())
         done = 0
         for kind, items in pending.items():
             counts = result.kinds[kind]
             batch: list[LocalizedName] = []
             for index, (text, existing) in enumerate(items):
-                if time.monotonic() >= deadline:
+                if self._clock() >= deadline:
                     result.stopped_early = True
                     counts.pending_machine += len(items) - index
                     break
