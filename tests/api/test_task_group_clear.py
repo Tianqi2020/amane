@@ -168,11 +168,12 @@ async def test_single_group_clear_keeps_failed_unless_asked(
     assert body["deleted_tasks"] == 1 and body["cleared"] == 1
 
 
-async def test_loose_group_is_never_archived(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+async def test_loose_group_is_archived_once_finished(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    """零散任务组按天分、不再常驻: 当天组里的任务都结束后可以清 (归档), 之后再有任务会新开当天组."""
     task = await repo.create_task(TaskType.SCRAPE, {"number": "LO-001"})
     await finish_task(repo, task.id or 0)
     gid = (await repo.get_task(task.id or 0)).group_id  # type: ignore[union-attr]
     res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
-    assert res["archived"] == 0
+    assert res["archived"] == 1
     group = await repo.get_task_group(gid or 0)
-    assert group is not None and group.archived_at is None
+    assert group is not None and group.archived_at is not None

@@ -297,15 +297,15 @@ class TestClearReasonsAndCancel:
         assert res["skipped_other_group_descendants"] == 1
         assert res["groups"][0]["skipped_other_group_descendants"] == 1
 
-    async def test_clearing_the_loose_group_is_not_counted_as_a_cleared_group(
+    async def test_clearing_a_loose_day_group_counts_and_removes_it(
         self, client: AsyncClient, repo: Repository, stop_worker: None
     ) -> None:
         task = await repo.create_task(TaskType.CLEANUP, {})
         await _set(repo, task.id or 0, status=TaskStatus.DONE, finished_at=_utcnow())
         res = (await client.post("task-groups/clear", json={"group_ids": [task.group_id]})).json()
-        assert (res["deleted_tasks"], res["cleared"]) == (1, 0)
-        assert res["groups"][0]["removed"] is False
-        assert await repo.get_task_group(task.group_id or 0) is not None
+        assert (res["deleted_tasks"], res["cleared"]) == (1, 1)
+        assert res["groups"][0]["removed"] is True
+        assert await repo.get_task_group(task.group_id or 0) is None
 
     @pytest.mark.usefixtures("retain_nothing")
     async def test_batch_delete_only_prunes_groups_it_touched(

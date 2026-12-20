@@ -8,7 +8,7 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import SortOrder, TaskType
+from ...db.models import SortOrder, TaskGroupKind, TaskType
 from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
 from ...lineage import recompute as store_api
@@ -47,12 +47,17 @@ async def recompute_start(
 ) -> RecomputeStartResponse:
     """提交 ``RECOMPUTE``: 只算不写主库; 已有离线重算在排队或运行时 409."""
     _store(runtime)
+    # 一次离线重算一组 (不混进当天的零散任务); 已有重算在跑 (409) 时顺手删掉刚建的空组.
+    group = await repo.create_task_group(TaskGroupKind.RECOMPUTE, "", {"source": "recompute", "scope": body.scope})
     task = await repo.create_task_if_none_active(
         TaskType.RECOMPUTE,
         RecomputePayload(**body.model_dump()),
         priority=interactive_priority(config.hot, TaskType.RECOMPUTE),
+        group_id=group.id,
     )
     if task is None:
+        if group.id is not None:
+            await repo.delete_task_group_if_empty(group.id)
         raise HTTPException(status_code=409, detail="已有离线重算任务在排队或运行")
     assert task.id is not None
     logger.info("recompute submitted", task_id=task.id, scope=body.scope)
@@ -127,7 +132,14 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
                 no_organize=True,
             )
         )
-    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads) if payloads else []
+    group = (
+        await repo.create_task_group(
+            TaskGroupKind.BATCH_SUBMIT, "", {"source": "recompute_adopt", "submissions": len(payloads)}
+        )
+        if payloads
+        else None
+    )
+    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads, group_id=group.id if group else None) if payloads else []
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped), stale=len(stale))
     return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, stale=stale, task_ids=task_ids)
@@ -154,7 +166,14 @@ async def recompute_rescrape(
             continue
         payloads.append(payload)
         queued[metadata_id] = sites
-    created = await repo.submit_scrape_tasks(payloads) if payloads else []
+    group = (
+        await repo.create_task_group(
+            TaskGroupKind.BATCH_SUBMIT, "", {"source": "recompute_rescrape", "submissions": len(payloads)}
+        )
+        if payloads
+        else None
+    )
+    created = await repo.submit_scrape_tasks(payloads, group_id=group.id if group else None) if payloads else []
     task_ids = [task.id for task, _ in created if task.id is not None]
     logger.info(
         "recompute rescrape submitted",

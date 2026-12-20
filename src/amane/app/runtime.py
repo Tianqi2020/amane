@@ -99,6 +99,7 @@ from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
 from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
+from ..scheduler.site_hold import session_unavailable  # (fork)
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
@@ -622,6 +623,19 @@ class AppRuntime:
             )
         self.rescue_backoff.start()
 
+    def _unavailable_sites(self) -> set[str]:
+        """现在发不出请求的站 (账号停用 / 登录熔断 / 请求预算用完 / 浏览器通道失败暂停): 只补抓这些站的刮削任务留在队列里等它们恢复."""
+        sessions = self.sessions
+        if sessions is None:
+            return set()
+        wall = sessions.wall_clock()
+        browser = self.browser
+        return {
+            site
+            for site, session in sessions.sessions().items()
+            if session_unavailable(session, wall) or (browser is not None and browser.paused(site))
+        }
+
     def start_budget_retry(self) -> None:
         """挂上并启动「预算用完被跳过的站」的自动补抓 (幂等)."""
         if self.budget_retry is None:
@@ -764,6 +778,7 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,  # (fork)
+            unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )
         self.worker.set_paused(paused)
         # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.

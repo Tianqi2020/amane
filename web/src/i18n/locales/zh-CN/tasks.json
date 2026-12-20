@@ -1331,13 +1331,18 @@
       "retranslate": "重新翻译",
       "schedule": "定时任务",
       "loose": "零散任务",
+      "system": "系统任务",
+      "recompute": "离线重算",
       "history": "历史任务",
       "submit": "提交任务"
     },
     "source": {
       "tasks_batch_submit": "批量提交",
       "metadata_batch_scrape": "批量重刮",
-      "feed_batch_scrape": "订阅源刮削"
+      "feed_batch_scrape": "订阅源刮削",
+      "recompute": "离线重算",
+      "recompute_adopt": "采用重算结果",
+      "recompute_rescrape": "重算后定向重刮"
     },
     "status": {
       "active": "进行中",

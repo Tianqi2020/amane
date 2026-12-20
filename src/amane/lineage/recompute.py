@@ -464,8 +464,47 @@ def result_row(
     }
 
 
+def inputs_digest(*parts: Any) -> str:
+    """一部片重算时输入的摘要: 输入 (主库当前值、各站快照、规则与设置、代码版本) 没变, 上次「要模型」的结果就还成立, 不必再把整条管线跑一遍."""
+    text = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+async def previous_needs_model(store: LineageStore, metadata_ids: Sequence[int]) -> dict[int, dict[str, Any]]:
+    """这些片当前的结果行里「要模型」的那些 (含摘要); 其它状态的不返回. 复用时整行拷贝, 只换运行编号."""
+    if not metadata_ids:
+        return {}
+    conn = await store.connection()
+    marks = ",".join("?" * len(metadata_ids))
+    async with conn.execute(
+        f"SELECT * FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'needs_model' "
+        f"AND inputs_digest IS NOT NULL AND metadata_id IN ({marks})",
+        list(metadata_ids),
+    ) as cur:
+        names = [d[0] for d in cur.description]
+        return {int(r[names.index("metadata_id")]): dict(zip(names, r, strict=True)) for r in await cur.fetchall()}
+
+
+async def needs_model_movie_ids(store: LineageStore, prefix: str) -> set[int]:
+    """当前结果行里「要模型」标签以 ``prefix`` 开头的片 (如 ``translate`` = 上次重算因为没开模型而没法翻译的片)."""
+    conn = await store.connection()
+    async with conn.execute(
+        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'needs_model' "
+        f"AND EXISTS (SELECT 1 FROM json_each({RESULTS}.needs_model) WHERE value LIKE ? || '%')",
+        [prefix],
+    ) as cur:
+        return {int(r[0]) for r in await cur.fetchall()}
+
+
+def reused_row(previous: Mapping[str, Any], run_id: str) -> dict[str, Any]:
+    """把上次的「要模型」结果行拷成这次运行的一行 (去掉底座列, 换运行编号)."""
+    row = {k: v for k, v in previous.items() if k != "id" and k not in ao.COMMON_COLUMNS}
+    row["run_id"] = run_id
+    return row
+
+
 def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
-    out = {k: v for k, v in row.items() if k != "detail"}
+    out = {k: v for k, v in row.items() if k not in ("detail", "inputs_digest")}
     for key in (
         "changed_fields",
         "needs_model",

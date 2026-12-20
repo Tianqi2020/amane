@@ -27,6 +27,7 @@ import structlog
 
 from ..db.models import TaskStatus
 from ..db.repos.rescue_failures import NO_REQUEST_REASONS, NO_REQUEST_SITE_REASONS
+from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
@@ -124,7 +125,8 @@ async def schedule_backoff_retries(
         await repo.resolve_rescue_failures(nothing_to_fill, NOTHING_TO_FILL, now=stamp)
     if not payloads:
         return 0
-    await repo.create_tasks(TaskType.SCRAPE, payloads, priority=PRIORITY)
+    with as_system_origin():
+        await repo.create_tasks(TaskType.SCRAPE, payloads, priority=PRIORITY)
     await repo.mark_rescue_retried(picked, now=stamp)
     return len(payloads)
 

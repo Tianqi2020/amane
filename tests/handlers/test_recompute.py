@@ -858,3 +858,74 @@ async def test_old_review_on_a_field_blocked_by_the_model_is_still_closed_and_re
     )
     assert outcome.result is not None and outcome.result.legacy_reviews == 0
     assert outcome.result.differs == 0
+
+
+@pytest.mark.asyncio
+async def test_scope_narrows_by_field_group_and_source_site(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """按字段组 / 来源站缩小范围: 与 scope 取交集, 组内取并集; 没有所选来源站快照的片不算."""
+    await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+
+    async def total(**kw: object) -> int:
+        outcome = await handler.handle(RecomputePayload(scope="all", max_per_second=200, **kw))  # type: ignore[arg-type]
+        assert outcome.result is not None
+        return outcome.result.total
+
+    assert await total() == 1
+    assert await total(sites=[DMM]) == 1
+    assert await total(sites=["nosuchsite"]) == 0
+    assert await total(sites=["nosuchsite", BUS]) == 1  # 来源站取并集
+    assert await total(fields=["actors"]) == 1
+    assert await total(fields=["translation"]) == 0  # 上次重算没有因为要模型而没法翻译的片
+    assert await total(fields=["translation", "tags"], sites=["nosuchsite"]) == 0  # 与来源站取交集
+
+
+@pytest.mark.asyncio
+async def test_needs_model_result_is_reused_while_inputs_are_unchanged(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """「需要模型」的结果输入没变就直接沿用 (不再跑管线); 输入变了 (库里的值改了) 或关掉复用才重算; 翻译范围据此选片."""
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    real_compare = store_api.compare
+
+    def with_labels(*args: object, **kwargs: object):
+        kwargs["labels"] = ["translate:title"]
+        return real_compare(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store_api, "compare", with_labels)
+    handler, _ = _recompute(repo, resource_store)
+    runs = 0
+    real_one = handler._one
+
+    async def counting(*args: object, **kwargs: object):
+        nonlocal runs
+        runs += 1
+        return await real_one(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(handler, "_one", counting)
+
+    async def go(**kw: object):
+        outcome = await handler.handle(RecomputePayload(scope="all", max_per_second=200, **kw))  # type: ignore[arg-type]
+        assert outcome.result is not None
+        return outcome.result
+
+    first = await go()
+    assert (first.needs_model, first.reused, runs) == (1, 0, 1)
+    second = await go()
+    assert (second.needs_model, second.reused, runs) == (1, 1, 1)  # 沿用: 没再跑管线
+    assert second.needs_model_fields.get("title") == 1
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["run_id"] == second.run_id and row["needs_model"] == ["translate:title"]
+    third = await go(reuse_cache=False)
+    assert (third.reused, runs) == (0, 2)
+    reused_again = await go(fields=["translation"])  # 翻译范围 = 上次因要模型而没法翻译的片
+    assert (reused_again.total, reused_again.reused, runs) == (1, 1, 2)  # 关掉复用的那次照样记了摘要
+    await repo.update_metadata(metadata_id, plot="库里改了简介")  # 输入变了
+    fourth = await go()
+    assert (fourth.reused, runs) == (0, 3)

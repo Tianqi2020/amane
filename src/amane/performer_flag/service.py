@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import hashlib
 import json
 import weakref
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -34,6 +36,10 @@ class RecomputeStats:
     actors_judged: int = 0
     r18_actors: int = 0
     """去 r18dev 查过署名作品的演员数."""
+    digest: str = ""
+    """这次判定的输入 (名单、库内影片与演员、阈值) 的摘要; 下次输入摘要相同就不重算 (见 ``recompute`` 的 ``last_digest``)."""
+    unchanged: bool = False
+    """输入与 ``last_digest`` 一样, 没有重算也没有改标记表."""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -42,6 +48,7 @@ class RecomputeStats:
             "films_judged": self.films_judged,
             "actors_judged": self.actors_judged,
             "r18_actors": self.r18_actors,
+            "unchanged": self.unchanged,
         }
 
 
@@ -95,6 +102,25 @@ def _parse_raw(text: str | None) -> dict[str, object] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _canonical(value: object) -> object:
+    """判定输入的规范形态 (集合排序、数据类转字典), 用来算摘要; 与进程内的哈希随机化无关."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _canonical(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, dict | Mapping):
+        return {str(k): _canonical(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(value, set | frozenset):
+        return sorted((_canonical(v) for v in value), key=repr)
+    if isinstance(value, list | tuple):
+        return [_canonical(v) for v in value]
+    return value if isinstance(value, str | int | float | bool | type(None)) else str(value)
+
+
+def inputs_digest(*parts: object) -> str:
+    """判定输入的摘要 (名单来源、库内影片 / 演员、阈值): 与上次一样就不必重算, 结果必然相同."""
+    text = json.dumps([_canonical(p) for p in parts], ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 async def recompute(
     repo: Repository,
     store: ListStore,
@@ -102,11 +128,14 @@ async def recompute(
     r18: R18Database | None = None,
     on_locked: Callable[[], None] | None = None,
     rules: FlagRules | None = None,
+    last_digest: str | None = None,
 ) -> RecomputeStats:
     """重算全部影片与演员的标记. 一律全量: 演员的判定要用到她所有的出演作品 (含只在快照里、没挂到她名下的片),
     局部重算会与全量结果来回跳, 所以不分范围 (成本由「最短间隔」限制, 见 ``auto``). 拿到锁之后才读名单与影片.
 
     ``on_locked``: 拿到锁之后、读名单与影片之前调用 (重算任务在这里认领「待重算」标记: 之后的变动会重新记标记, 下一轮再算).
+    ``last_digest``: 上次重算的输入摘要; 这次读到的输入摘要与它相同就直接返回 (``unchanged``), 不判定、不改标记表.
+    刮削与改别名只要碰过演员就记「待重算」, 但多数时候并没有改变判定要用的任何东西 (实测每 10 分钟一次、结果完全相同).
     """
     async with _recompute_lock():
         if on_locked is not None:
@@ -115,9 +144,14 @@ async def recompute(
         works = await store.load_works()
         films = await _load_films(repo)
         actors = await repo.performer_flag_actors()
+        digest = inputs_digest(entries, works, actors, films, rules or FlagRules(), r18 is not None)
+        if last_digest is not None and digest == last_digest:
+            return RecomputeStats(films_judged=len(films), actors_judged=len(actors), digest=digest, unchanged=True)
         r18_map = await _r18_for(r18, candidate_names(entries, actors))
         result = await asyncio.to_thread(judge, entries, works, actors, films, r18_map, rules)
-        return await _store(repo, result, films, actors, len(r18_map))
+        stats = await _store(repo, result, films, actors, len(r18_map))
+        stats.digest = digest
+        return stats
 
 
 async def _store(

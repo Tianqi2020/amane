@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskStatus
+from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from ..lineage.site_gaps import list_site_gaps
 from ..parsing import ContentType
@@ -205,7 +206,8 @@ class BudgetRetryScheduler:
                     break
             if not payloads:
                 continue
-            await self._repo.create_tasks(TaskType.SCRAPE, payloads, priority=PRIORITY)
+            with as_system_origin():  # 系统自动补抓: 归当天的「系统任务」组, 不混进手动的零散任务
+                await self._repo.create_tasks(TaskType.SCRAPE, payloads, priority=PRIORITY)
             await self._repo.record_budget_retry(
                 site, numbers, next_at=wall_now + timedelta(seconds=REQUEUE_AFTER), now=wall_now, reset=reset
             )

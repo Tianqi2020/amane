@@ -111,6 +111,21 @@
     },
     "ruleId": "Rule change id (e.g. PR142)",
     "ids": "Movie ids (space or comma separated)",
+    "fieldGroups": {
+      "label": "Only films with values in",
+      "actors": "Actors",
+      "tags": "Tags",
+      "studio": "Studio",
+      "dates": "Dates",
+      "translation": "To translate",
+      "rating": "Rating"
+    },
+    "sites": {
+      "label": "Only films using snapshots from these sites",
+      "placeholder": "Site key, Enter to add"
+    },
+    "reuseCache": "Reuse unchanged \"needs model\" results",
+    "narrowNote": "Fields and sites only narrow which films are recomputed (different kinds intersect, several of one kind union); the comparison is still per film. None selected = everything in scope. Reuse: films whose stored values, site snapshots, rules and code version are unchanged reuse the previous \"needs model\" result instead of re-running.",
     "rate": "Per second",
     "allowModel": "Allow model calls",
     "allowModelNote": "When on, the recompute really calls the translation / adjudication model (cost and time). Off by default: fields that need a model are only marked as needing one.",

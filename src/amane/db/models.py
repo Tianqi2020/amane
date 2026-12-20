@@ -80,6 +80,11 @@ class TaskGroupKind(StrEnum):
     RETRANSLATE = "retranslate"
     SCHEDULE = "schedule"
     LOOSE = "loose"
+    """零散任务: 按本地日期分组 (``params.day``), 隔天新开一组."""
+    SYSTEM = "system"
+    """系统自动排的任务 (定时检查、补抓、重算标记等): 按本地日期分组 (``params.day``), 不混进手动的零散任务."""
+    RECOMPUTE = "recompute"
+    """一次离线重算: 一次一组."""
     HISTORY = "history"
 
 
