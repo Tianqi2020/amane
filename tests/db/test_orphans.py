@@ -9,6 +9,9 @@ from amane.db.models import (
     ActorAlias,
     ActorUserTag,
     Director,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetDedupStatus,
     FacetKind,
     FacetRule,
     FacetRuleAction,
@@ -286,3 +289,91 @@ async def test_gender_only_field_source_is_not_person_data(
     got = await _names(repo, FacetKind.ACTOR)
     assert (got["items"] == ["N・Yさん"]) is orphan
     assert ("person_data" in got["protected"]) is not orphan
+
+
+@pytest.mark.parametrize(
+    ("status", "protected"),
+    [
+        # 查重自动生成、还没人判过的待审与撤回的记录不算用户动过
+        (FacetDedupStatus.PENDING, False),
+        (FacetDedupStatus.WITHDRAWN, False),
+        # 判过 / 执行过的照旧保护
+        (FacetDedupStatus.REJECTED, True),
+        (FacetDedupStatus.MERGED, True),
+        (FacetDedupStatus.AUTO_MERGED, True),
+        (FacetDedupStatus.UNDONE, True),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_judged_dedup_reviews_protect(repo: Repository, status: FacetDedupStatus, protected: bool) -> None:
+    await _add(
+        repo,
+        Series(name="B"),
+        FacetDedupReview(
+            kind=FacetKind.SERIES,
+            names=["B"],
+            counts={"B": 0},
+            reason="名字过短",
+            source=FacetDedupSource.RULE,
+            status=status,
+        ),
+    )
+    got = await _names(repo, FacetKind.SERIES)
+    assert got == (
+        {"items": [], "protected": ["facet_dedup_review"]} if protected else {"items": ["B"], "protected": []}
+    )
+
+
+async def _reviews(repo: Repository) -> dict[str, tuple[FacetDedupStatus, str]]:
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview))).all()
+    return {"、".join(row.names): (row.status, row.reason) for row in rows}
+
+
+def _review(
+    names: list[str], status: FacetDedupStatus = FacetDedupStatus.PENDING, kind: FacetKind = FacetKind.SERIES
+) -> FacetDedupReview:
+    return FacetDedupReview(
+        kind=kind, names=names, counts={}, reason="原理由", source=FacetDedupSource.RULE, status=status
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_deleting_orphans_withdraws_pending_reviews_that_name_them(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-010", series="在用系列")
+    await _add(
+        repo,
+        Series(name="B"),
+        _review(["B"]),
+        _review(["B", "在用系列"]),
+        _review(["在用系列", "别的系列"]),  # 不涉及删掉的名字
+        _review(["B"], kind=FacetKind.STUDIO),  # 别的种类同名
+    )
+
+    scans = {scan.kind: scan for scan in await repo.delete_orphan_facets([FacetKind.SERIES])}
+
+    assert [i.name for i in scans[FacetKind.SERIES].items] == ["B"]
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview).order_by(col(FacetDedupReview.id)))).all()
+    got = [(row.kind, row.names, row.status, row.reason.split(" | ")[0], row.decided_at is not None) for row in rows]
+    assert got == [
+        (FacetKind.SERIES, ["B"], FacetDedupStatus.WITHDRAWN, "条目已没有影片, 按空条目清掉: 「B」", True),
+        (FacetKind.SERIES, ["B", "在用系列"], FacetDedupStatus.WITHDRAWN, "条目已没有影片, 按空条目清掉: 「B」", True),
+        (FacetKind.SERIES, ["在用系列", "别的系列"], FacetDedupStatus.PENDING, "原理由", False),
+        (FacetKind.STUDIO, ["B"], FacetDedupStatus.PENDING, "原理由", False),
+    ]
+    assert rows[0].reason.endswith(" | 原理由")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_film_rewrite_prunes_series_held_only_by_a_pending_review(repo: Repository) -> None:
+    """影片换掉系列后, 只被待审卡指着的旧系列照样清掉, 卡一起撤回."""
+    await repo.upsert_metadata("AAA-011", series="B")
+    await _add(repo, _review(["B"]))
+
+    await repo.upsert_metadata("AAA-011", series="正式系列")
+
+    async with repo._session() as session:
+        assert [s.name for s in (await session.exec(select(Series))).all()] == ["正式系列"]
+        (row,) = (await session.exec(select(FacetDedupReview))).all()
+    assert row.status is FacetDedupStatus.WITHDRAWN

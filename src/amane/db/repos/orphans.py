@@ -23,6 +23,7 @@ from ..models import (
     ActorUserTag,
     Director,
     FacetDedupReview,
+    FacetDedupStatus,
     FacetKind,
     FacetRule,
     Metadata,
@@ -39,6 +40,7 @@ from ..models import (
     TaskType,
 )
 from ..performer_flag_models import ActorPerformerFlag  # (fork)
+from ..repo_types import _utcnow  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 ORPHAN_KINDS: Final[tuple[FacetKind, ...]] = (
@@ -90,6 +92,8 @@ PROTECT_PERSON: Final = "person_data"
 PROTECT_CATALOG: Final = "series_catalog"
 PROTECT_PERFORMER_FLAG: Final = "performer_flag"  # (fork) 变性 / 伪娘类标记的演员: 影片标记用, 不当空条目清掉
 PROTECT_TRUSTED_SITE: Final = "trusted_site"  # (fork) 用户在演员页认定过某站可信 (``ActorTrustedSite``)
+UNJUDGED_REVIEW_STATUSES: Final = (FacetDedupStatus.PENDING, FacetDedupStatus.WITHDRAWN)
+"""(fork) 查重自动生成、还没人判过的待审与撤回的记录: 不算用户动过, 不挡空条目清理 (清理时把指向它的待审一起撤回, ``_withdraw_pending_reviews``)."""
 
 
 class OrphanCleanupBusy(Exception):
@@ -166,7 +170,7 @@ async def _referenced_names(
 async def _rule_and_review_names(
     session: AsyncSession, kinds: Collection[FacetKind]
 ) -> tuple[dict[FacetKind, set[str]], dict[FacetKind, set[str]]]:
-    """分类规则 (别名 / 屏蔽) 与重名查重记录里出现过的名字, 按种类."""
+    """分类规则 (别名 / 屏蔽) 与重名查重记录里出现过的名字, 按种类. (fork) 查重记录只算判过 / 执行过的 (``UNJUDGED_REVIEW_STATUSES`` 不算)."""
     conn = await session.connection()
     rule_names: dict[FacetKind, set[str]] = {}
     for kind, source, target in (
@@ -185,7 +189,7 @@ async def _rule_and_review_names(
                 col(FacetDedupReview.names),
                 col(FacetDedupReview.suggested_canonical),
                 col(FacetDedupReview.decided_canonical),
-            )
+            ).where(col(FacetDedupReview.status).not_in(UNJUDGED_REVIEW_STATUSES))  # (fork)
         )
     ).all():
         if kind in kinds:
@@ -260,6 +264,7 @@ async def scan_orphans(
     「用户动过」(任一成立即保留, 拿不准一律算动过):
     - 收藏 (``is_favorite``): 导演 / 标签 / 制作商 / 发行商 / 系列;
     - 出现在分类规则 (``FacetRule`` 的源名或目标名) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
+      (fork) 查重自动生成、还没人判过的待审与撤回的记录不算 (``UNJUDGED_REVIEW_STATUSES``);
     - 演员: 挂过用户标签 (``ActorUserTag``)、有锁定字段 (手动改过人物字段 / 头像都会加锁)、有别名行
       (别名行不区分来源, 手动与刮削写入无从分辨)、被明确列入某个演员推送任务、用户认定过某站可信 (fork, ``ActorTrustedSite``)、
       有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列);
@@ -373,6 +378,24 @@ async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]
             elif scan.kind is FacetKind.SERIES:
                 await session.exec(sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(chunk)))
             await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
+        await _withdraw_pending_reviews(session, scan.kind, [item.name for item in scan.items])  # (fork)
+
+
+async def _withdraw_pending_reviews(session: AsyncSession, kind: FacetKind, names: Collection[str]) -> None:
+    """(fork) 删掉的空条目: 名字在里面的待审记撤回 (不删行, 写明原因), 审核页不留指向不存在条目的卡."""
+    gone = set(names)
+    if not gone:
+        return
+    stmt = sm_select(FacetDedupReview).where(
+        col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+    )
+    for row in (await session.exec(stmt)).all():
+        hit = gone.intersection(row.names or [])
+        if hit:
+            row.status = FacetDedupStatus.WITHDRAWN
+            row.reason = f"条目已没有影片, 按空条目清掉: 「{'、'.join(sorted(hit))}」 | {row.reason}"
+            row.decided_at = _utcnow()
+            session.add(row)
 
 
 DROPPED_FACET_KINDS: Final[tuple[FacetKind, ...]] = (

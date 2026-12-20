@@ -489,7 +489,7 @@ async def test_tag_key_groups_merge_and_sync_nfo(repo: Repository) -> None:
 @pytest.mark.asyncio
 async def test_tag_vr_spelling_is_always_the_canonical_name(repo: Repository) -> None:
     """VR 判定要求标签整体等于固定词表: 同一组里有它的写法时, 标准名必须取它, 不管影片数."""
-    await _tags(repo, {"ＶＲ": 5, "VR": 1, "高清VR": 9, "VR専用": 0})
+    await _tags(repo, {"ＶＲ": 5, "VR": 1, "高清VR": 9, "VR専用": 1})
     grouper = FakeGrouper([[_group(["高清VR", "VR専用"], canonical="高清VR", confidence=0.95)]])
 
     result = await FacetDedupHandler(
@@ -638,17 +638,7 @@ async def test_merge_makes_the_translation_table_follow_and_undo_restores_it(rep
 
 @pytest.mark.asyncio
 async def test_tags_mapped_to_different_genres_are_not_proposed_as_duplicates(repo: Repository) -> None:
-    async with repo._write_session() as session:
-        for number, tags in (("G-1", ["美少女", "美少女电影"]), ("G-2", ["美少女"]), ("N-1", ["绿帽x", "绿帽x系列"])):
-            session.add(Metadata(number=number, tags=tags))
-        await session.commit()
-    # 造标签实体 (绕过写库期归一).
-    from amane.db.models import Tag
-
-    async with repo._write_session() as session:
-        for name in ("美少女", "美少女电影", "绿帽x", "绿帽x系列"):
-            session.add(Tag(name=name, match_key=name))
-        await session.commit()
+    await _tags(repo, {"美少女": 2, "美少女电影": 1, "绿帽x": 1, "绿帽x系列": 1})
 
     result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
 
@@ -3208,3 +3198,29 @@ async def test_serial_tag_exclusion_list_and_min_variants_are_configurable(repo:
     config = FacetDedupConfig(auto_merge=True, serial_tag_exclude=[], serial_tag_min_variants=2)
     await FacetDedupHandler(repo, _hot(config)).handle(FacetDedupPayload(kind=FacetKind.TAG))
     assert set(await _entity_names(repo, FacetKind.TAG)) == {"Top", "StaffPicks"}  # 排除表清空后 Top 也并
+
+
+@pytest.mark.parametrize(
+    ("kind", "spec", "pending"),
+    [
+        # 0 部的条目: 名字过短的单名待审不出
+        pytest.param(FacetKind.SERIES, {"B": 0}, [], id="空系列名过短不出卡"),
+        # 有影片的照常出
+        pytest.param(FacetKind.SERIES, {"B": 1}, [["B"]], id="有片的系列名过短出卡"),
+        # 一对写法里有一个 0 部: 整组不出
+        pytest.param(FacetKind.STUDIO, {"Moodyz": 5, "Moodyz Diva": 0}, [], id="一对里有空条目不出卡"),
+        pytest.param(FacetKind.STUDIO, {"Moodyz": 5, "Moodyz Diva": 2}, [["Moodyz", "Moodyz Diva"]], id="都有片照常"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_names_without_films_get_no_pending_rows(
+    repo: Repository, kind: FacetDedupKind, spec: dict[str, int], pending: list[list[str]]
+) -> None:
+    """(fork) 空条目没有可合并、可判的: 不出待审卡, 交空条目清理删掉 (出了卡反倒挡着清理)."""
+    await (_series if kind == FacetKind.SERIES else _studios)(repo, spec)
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=kind))
+
+    assert result.result is not None and result.result.pending == len(pending)
+    rows, _total = await repo.list_facet_dedup_reviews()
+    assert sorted(row.names for row in rows if row.status is FacetDedupStatus.PENDING) == pending
