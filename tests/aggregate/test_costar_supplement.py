@@ -228,10 +228,11 @@ class TestEngine:
 
     @pytest.mark.asyncio
     async def test_ambiguous_identity_with_two_groups_is_still_added_and_flagged(self) -> None:
-        """两个独立站点组都列了的名字名单里要有 (AP-299 / CLUB-326 的「なごみ」); 同名多实体只是挂哪个实体待指认, 原因记 identity_ambiguous."""
+        """两个独立站点组都列了的名字名单里要有 (AP-299 / CLUB-326 的「なごみ」); 同名多实体只是挂哪个实体待指认: 名字照补, 另记一条
+        identity_ambiguous 的待审 (pending) 交人指认. 演员库给的形状与真实查询一致: 同名多实体时 ids 为空, 候选在 candidates."""
 
         async def lookup(names):
-            return {n: ActorEntity(ambiguous=True) for n in names if n == C}
+            return {n: ActorEntity(ambiguous=True, candidates=frozenset({1, 2})) for n in names if n == C}
 
         crawlers = {
             DMM: MockCrawler(_dmm(A, B)),
@@ -240,7 +241,7 @@ class TestEngine:
         }
         result = await _run(crawlers, load_actor_identity=lookup)
         assert _names(result) == [A, B, C]
-        assert _costars(result) == {C: ("adopted", "identity_ambiguous")}
+        assert _costars(result) == {C: ("pending", "identity_ambiguous")}
 
     @pytest.mark.asyncio
     async def test_ambiguous_identity_with_one_group_stays_pending(self) -> None:

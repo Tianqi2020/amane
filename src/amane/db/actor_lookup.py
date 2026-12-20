@@ -123,6 +123,11 @@ def _same_by_site_ids(a: Actor, b: Actor) -> bool:
     return len(shared) >= _ID_LINK_MIN and all(ids_a[k] == ids_b[k] for k in shared)
 
 
+def same_person_by_site_ids(a: Actor, b: Actor) -> bool:
+    """两个实体的人物页 id (``_ID_LINK_KEYS``) 至少两个键一致、没有不同的: 重复建档的同一人 (只看站点 id, 不看名字 / 别名)."""
+    return _same_by_site_ids(a, b)
+
+
 def _conflicting_site_ids(a: Actor, b: Actor) -> bool:
     """两个实体在人物页 id 的键 (``_ID_LINK_KEYS``) 上有不同的、且没有任何一个键一致: 资料站把它们当作两个人, 名字 / 别名撞上也不能连成一人.
     有键不同但另有键一致的 (重复建档的同一人, 只有个别站的页面不同), 不算冲突."""

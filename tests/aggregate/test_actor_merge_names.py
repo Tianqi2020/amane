@@ -220,22 +220,3 @@ def test_short_single_site_name_is_widened_to_the_full_name_two_groups_write() -
         identity,
     )
     assert [a.name for a in only_one.actors] == [short]
-
-
-def test_ambiguous_single_site_spelling_gives_way_to_the_majority_spelling() -> None:
-    """STSK-143 型: 一个站写的名字对应两个实体, 三个别的站写同一人的另一种写法 (只对应一个实体): 用多数写法."""
-    from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
-    from amane.crawlers.models import FilmActor
-
-    minority, majority = "甲名", "乙名"
-    identity = {
-        minority: ActorEntity(ids=frozenset({1, 2}), ambiguous=True),
-        majority: ActorEntity(ids=frozenset({2})),
-    }
-    sources = [
-        ("javdb", [FilmActor(name=minority)]),
-        ("avbase", [FilmActor(name=majority)]),
-        ("avwiki", [FilmActor(name=majority)]),
-    ]
-    assert [a.name for a in merge_actor_lists(sources, identity).actors] == [majority]
-    assert [a.name for a in merge_actor_lists(sources[:2], identity).actors] == [minority]
