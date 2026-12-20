@@ -83,6 +83,7 @@ from .alerts import (
     suspension_listener,
 )
 from .proxy_failure_cache import ProxyFailureCache
+from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
 from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db, make_cookie_persister
 from .trash_janitor import TrashJanitor
@@ -416,6 +417,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         sources_store=sources_store,
         raw_page_store=raw_page_store,
         forum=forum_hub,
+        recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -590,6 +592,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         exit_health=exit_health,  # (fork) 代理池
         alerts=alerts,
         forum=forum_hub,
+        recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
         llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)

@@ -25,13 +25,14 @@
 
 ## 任务 `RECOMPUTE`
 
-载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片), `allow_model_calls` (默认 false), `max_per_second` (默认 10), `batch` (默认 200), `run_id` / `after_id` (续跑).
+载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片), `allow_model_calls` (默认 false), `max_per_second` (默认 30, 几个子进程合计), `concurrency` / `processes` (见下), `batch` (默认 200), `run_id` / `after_id` (续跑).
 
-- 按影片 id 升序分批; 每批结束写一次结果与进度 (`last_id`); 取消 / 中断后用 `run_id` 续跑, 沿用编号与计数, 从 `last_id` 之后接着做. 每部片之间 `sleep(1 / max_per_second)`.
+- 按影片 id 升序分批; 每批结束写一次结果与进度 (`last_id`); 取消 / 中断后用 `run_id` 续跑, 沿用编号与计数, 从 `last_id` 之后接着做. 限速是各部开始时刻至少相隔 `1 / max_per_second`.
+- **并行两层**: `concurrency` 是一个进程里同时算几部 (叠起数据库等待; 允许调模型时不超过 `llm.max_concurrency`); `processes` 是分给几个子进程 (`handlers/recompute_pool.py`): 一个 Python 进程同一时刻只有一个线程在算, 计算 (聚合、规整、比对) 只用到一个核. 空 = 自动 (影片不少于 `AUTO_MIN_MOVIES` 时取逻辑核数的三分之一, 最多 `AUTO_MAX_PROCESSES`), 允许调模型时一律本进程 (子进程各有翻译器, 并发名额就不再是整个应用一份). 父进程只分发 (小份、谁空给谁、限速在交出前) 与按 id 顺序落表, 游标 / 计数 / 续跑 / 取消语义不变; 取消或出错时子进程直接结束, 子进程起不来退回本进程 (`RecomputeResult.processes` 记实际用了几个). 子进程的组装在 `app/recompute_worker.py`: 与 `start_app` 同一份设置与 `build_handlers`, 只读 (主库与 `lineage.db` 都 `query_only`, 后者也不建表、不回填; 不迁移、不起 worker 与定时任务), 日志只到控制台; 入口经 bootstrap 注入 (`AppRuntime.recompute_worker`), 打包版靠 `scripts/pyinstaller_entry.py` 的 `freeze_support`. 单进程与多进程的结果应逐部相同, 用 `scripts/recompute_bench.py` 在数据副本上比对与测速.
 - 单部片失败只记 `failed` (不影响其它); 比对只看「刮削会写进库」的文本 / 数值 / 名单字段, 比较是**精确**的 (名单按 `lineage/rows.py::expand` 的逐项、按顺序比), 只有写法不同 (`match_key` 相同: 全半角、大小写、简繁) 的另标 `spelling_only` (仍算差异, 不当 same, 界面单独标出); 综合评分按当前评分设置重新派生. `COMPARED_FIELDS` 由合同测试保证等于第二层登记字段 (`RECORDED`) 减去图片 / 预告地址; `needs_model` 的映射见 `lineage/recompute.py::needs_model_fields` (`adjudicate:unmask` -> 标题 / 简介 / 系列; 身份裁决与不认识的标签 -> 整部片). **锁定字段**单列为 `locked` (重算与采用都不会改它们), **需要模型才算得出的字段**单列为 `needs_model`, 都不计入 `changed`.
 - 状态: `same` / `differs` / `needs_model` / `failed`.
 - 只写第二层 `lineage.db` 的两张表 (只追加, 同一部片只留最新结果行): `recompute_runs` (一次运行一行, 进度变化追加新行取代旧行) 与 `recompute_results` (列含 `changed_fields`、`needs_model`、`locked_fields`、`blocked_side_effects`、`raw_only_sites`、`sources_only_sites`; `detail` 是 zstd JSON, 只有 `differs` 的有, 记 `{字段: {stored, candidate}}`). **不写** `field_values` / `identity_judgments`, 不写主库、NFO、图片, 不排任何后续任务 (含整理); `held_types` 里的 `organize` 不受影响.
-- 并发 1, 与会改名 / 并入分类与演员的任务 (`FACET_NAMES_SYNC`、`FACET_DEDUP`、`ACTOR_DUP_MERGE`、`REVIEW_REJUDGE`) 互斥, 与刮削不互斥. 不在 `REQUEUE_REASONS` 里 (中断后不自动重排, 用 `run_id` 续跑).
+- 任务并发 1, 与会改名 / 并入分类与演员的任务 (`FACET_NAMES_SYNC`、`FACET_DEDUP`、`ACTOR_DUP_MERGE`、`REVIEW_REJUDGE`) 互斥, 与刮削不互斥. 不在 `REQUEUE_REASONS` 里 (中断后不自动重排, 用 `run_id` 续跑).
 
 ## 接口
 
