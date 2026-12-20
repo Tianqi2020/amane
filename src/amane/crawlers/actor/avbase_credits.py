@@ -1,23 +1,36 @@
 """(fork) avbase 作品表里的署名: 原创单体作品最新一部用的是哪个名字 (演员最新艺名的第一依据, 见 ``aggregate/latest_stage_name.py``).
 
 合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有派生来源 (``relworks.parents`` 为空)、
-出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
+出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 只署在一部原创作品上的名字 (素人企划的一次性化名) 不算艺名,
+既不当现名也不当并用的对手 (``MIN_NAME_CREDITS``). 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
 (两个名字并用) 不下结论. 只看演员页第 1 页 (站点按发售日从新到旧排, 每页 30 部), 不为此多翻页.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
 from ...utils.name_key import match_key
 
-__all__ = ["AMBIGUOUS_DAYS", "MAX_ORIGINAL_CAST", "LatestCredit", "is_original_work", "latest_original_credit"]
+__all__ = [
+    "AMBIGUOUS_DAYS",
+    "MAX_ORIGINAL_CAST",
+    "MIN_NAME_CREDITS",
+    "LatestCredit",
+    "is_original_work",
+    "latest_original_credit",
+]
 
 MAX_ORIGINAL_CAST = 3
 """原创作品最多几位出演者: 合集动辄五人以上, 共演作品多在三人以内."""
+
+MIN_NAME_CREDITS = 2
+"""一个名字至少署在这么多部原创作品上才算艺名: 素人企划常给出演者起一次性的化名, avbase 照样归到本人名下.
+刚改名、新名字只有一部的, 这里定不下, 交给下一条依据 (资料站主名)."""
 
 AMBIGUOUS_DAYS = 365
 """最新原创作品之前这么多天内另一个名字也有原创作品: 两个名字并用, 分不出哪个新."""
@@ -76,6 +89,10 @@ def latest_original_credit(works: object, talent_id: object) -> LatestCredit | N
         return None
     if not credits:
         return LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品")
+    uses = Counter(match_key(name) for _, name, _ in credits)
+    credits = [c for c in credits if uses[match_key(c[1])] >= MIN_NAME_CREDITS]
+    if not credits:
+        return LatestCredit(None, f"avbase 作品表第 1 页没有署在 {MIN_NAME_CREDITS} 部以上原创单体作品上的名字")
     credits.sort(key=lambda c: c[0], reverse=True)
     newest, name, number = credits[0]
     rivals = {

@@ -1,4 +1,4 @@
-"""(fork) avbase 作品署名看最新艺名: 只看原创单体作品, 合集 / 再版不算, 两个名字一年内并用时不下结论."""
+"""(fork) avbase 作品署名看最新艺名: 只看原创单体作品, 合集 / 再版不算, 只署一部的化名不算, 两个名字一年内并用时不下结论."""
 
 from __future__ import annotations
 
@@ -35,11 +35,25 @@ def _work(
     }
 
 
+def _twice(number: str, day: str, credit: str, *, others: int = 0, title: str = "単体作品") -> list[dict[str, object]]:
+    """同一个名字署两部原创作品 (第二部在上个月 1 日): 够 ``MIN_NAME_CREDITS``, 算艺名."""
+    year, month, _ = day.split()
+    earlier = {"Jan": "Jan", **dict(zip(_MONTHS[1:], _MONTHS[:-1], strict=True))}[month]
+    year_before = str(int(year) - 1) if month == "Jan" else year
+    return [
+        _work(number, day, credit, others=others, title=title),
+        _work(f"{number}B", f"{year_before} {earlier} 01", credit),
+    ]
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
 @pytest.mark.parametrize(
     ("works", "expected"),
     [
         pytest.param(
-            [_work("NEW-001", "2025 Dec 27", "最上ゆら"), _work("OLD-001", "2020 Jul 25", "皆川ゆうな")],
+            [*_twice("NEW-001", "2025 Dec 27", "最上ゆら"), *_twice("OLD-001", "2020 Jul 25", "皆川ゆうな")],
             LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-001 (2025-12-27) 的署名"),
             id="最新原创作品的署名",
         ),
@@ -48,35 +62,50 @@ def _work(
                 _work("KWBD-426", "2026 May 29", "皆川ゆうな", others=6),
                 _work("JKSR-48102", "2026 Feb 01", "皆川ゆうな", parent="JKSR-481"),
                 _work("BEST-001", "2026 Jan 10", "皆川ゆうな", title="ベスト 4時間"),
-                _work("NEW-002", "2024 Mar 01", "最上ゆら"),
+                *_twice("NEW-002", "2024 Mar 01", "最上ゆら"),
             ],
             LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-002 (2024-03-01) 的署名"),
             id="合集 (多人)、再版、合集字样都不算",
         ),
         pytest.param(
-            [_work("NEW-003", "2025 Jan 01", "最上ゆら", title="時間停止の物語")],
+            _twice("NEW-003", "2025 Jan 01", "最上ゆら", title="時間停止の物語"),
             LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-003 (2025-01-01) 的署名"),
             id="片名里不带数字的「時間」不算合集",
         ),
         pytest.param(
-            [_work("CO-001", "2025 Jan 01", "最上ゆら", others=2)],
+            _twice("CO-001", "2025 Jan 01", "最上ゆら", others=2),
             LatestCredit("最上ゆら", "avbase 最新原创作品 CO-001 (2025-01-01) 的署名"),
             id="三人共演仍算原创",
         ),
         pytest.param(
-            [_work("A-001", "2022 May 18", "橋本怜奈"), _work("B-001", "2022 Jan 31", "佐々木玲奈")],
+            [*_twice("A-001", "2022 May 18", "橋本怜奈"), *_twice("B-001", "2022 Jan 31", "佐々木玲奈")],
             LatestCredit(None, "avbase 一年内「橋本怜奈」与「佐々木玲奈」都有原创作品, 两个名字并用"),
             id="一年内两个名字都用: 不下结论",
         ),
         pytest.param(
-            [_work("A-002", "2025 Mar 29", "YURI"), _work("B-002", "2023 Apr 29", "早見奈緒")],
+            [*_twice("A-002", "2025 Mar 29", "YURI"), *_twice("B-002", "2023 Apr 29", "早見奈緒")],
             LatestCredit("YURI", "avbase 最新原创作品 A-002 (2025-03-29) 的署名"),
             id="另一个名字早于一年: 取最新的",
         ),
         pytest.param(
             [_work("A-003", "2025 Mar 29", "ＹＵＲＩ"), _work("B-003", "2025 Jan 01", "YURI")],
             LatestCredit("ＹＵＲＩ", "avbase 最新原创作品 A-003 (2025-03-29) 的署名"),
-            id="只差全半角不算两个名字",
+            id="只差全半角不算两个名字, 两部合起来够数",
+        ),
+        pytest.param(
+            [_work("GANA-1695", "2018 Apr 11", "平井亜美"), *_twice("AKA-056", "2017 Jun 01", "桐谷絢果")],
+            LatestCredit("桐谷絢果", "avbase 最新原创作品 AKA-056 (2017-06-01) 的署名"),
+            id="只署一部的名字 (素人企划的一次性化名) 不算艺名",
+        ),
+        pytest.param(
+            [*_twice("A-004", "2025 Mar 29", "最上ゆら"), _work("ONCE-1", "2025 Jan 01", "一回だけ")],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 A-004 (2025-03-29) 的署名"),
+            id="一年内只署一部的名字也不当并用的对手",
+        ),
+        pytest.param(
+            [_work("NEW-005", "2026 May 01", "新しい名"), _work("OLD-005", "2020 May 01", "古い名")],
+            LatestCredit(None, "avbase 作品表第 1 页没有署在 2 部以上原创单体作品上的名字"),
+            id="每个名字都只署一部: 定不下",
         ),
         pytest.param(
             [_work("KWBD-1", "2026 May 29", "皆川ゆうな", others=8)],
@@ -89,7 +118,7 @@ def _work(
             id="作品里没有这位演员",
         ),
         pytest.param(
-            [_work("X-2", "2026 May 29", "最上ゆら", talent="1019")],
+            [_work("X-2", "2026 May 29", "最上ゆら", talent="1019"), _work("X-2B", "2026 Apr 29", "最上ゆら")],
             LatestCredit("最上ゆら", "avbase 最新原创作品 X-2 (2026-05-29) 的署名"),
             id="演员 id 是字符串也认",
         ),
@@ -133,7 +162,7 @@ def test_is_original_work(work: dict[str, object], expected: bool) -> None:
     ("works", "name", "basis"),
     [
         pytest.param(
-            [_work("NEW-001", "2025 Dec 27", "最上ゆら")],
+            _twice("NEW-001", "2025 Dec 27", "最上ゆら"),
             "最上ゆら",
             "avbase 最新原创作品 NEW-001 (2025-12-27) 的署名",
             id="看过作品",
