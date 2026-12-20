@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import weakref
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -12,6 +13,7 @@ from sqlalchemy import text
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.series_gate import SeriesCensus
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..enums import Language, SiteName
@@ -74,6 +76,7 @@ def _usable(snapshot: object) -> bool:
 def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon) -> SeriesCensus:
     films: dict[str, dict[str, tuple[str, ...]]] = {}
     titles: dict[str, set[str]] = {}
+    spellings: dict[str, Counter[tuple[bool, str]]] = {}
     for number, raw in rows:
         if not number or not raw:
             continue
@@ -89,10 +92,15 @@ def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon
             series = snap.get("series")
             if isinstance(series, str) and (series_key := match_key(series)):
                 series_keys.add(series_key)
+                official = str(key).split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+                spellings.setdefault(series_key, Counter())[(official, series.strip())] += 1
         unique_titles = tuple(dict.fromkeys(film_titles))
         for series_key in series_keys:
             films.setdefault(series_key, {})[number] = unique_titles
-    return SeriesCensus(films, {k: frozenset(v) for k, v in titles.items()}, canon)
+    writings = {
+        key: max(counts.items(), key=lambda kv: (kv[0][0], kv[1]))[0][1] for key, counts in spellings.items() if counts
+    }
+    return SeriesCensus(films, {k: frozenset(v) for k, v in titles.items()}, canon, writings)
 
 
 def _rows_from_sql(records: Sequence[Sequence[Any]]) -> list[tuple[str, dict[str, Any]]]:

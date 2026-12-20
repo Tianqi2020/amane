@@ -888,3 +888,41 @@ def test_scrape_side_trans_film_judgement_ignores_the_legacy_nfo_snapshot() -> N
     }
     texts = _costar_texts(SimpleNamespace(usable=usable))  # type: ignore[arg-type]
     assert "ニューハーフ" not in texts and "旧" not in texts and "単体作品" in texts
+
+
+def test_unlinked_list_corroborates_a_candidate_as_second_group() -> None:
+    """HUNTA-010: 当前名单只有一人 (javbus); avbase 的四人与当前名单不共有, 但与 sougouwiki 的名单共有四人: 只在 sougouwiki 里的候选
+    因 avbase 也列了而有两个独立组, 只在 avbase 里的人不新增候选."""
+    from amane.aggregate.actor_merge import find_extra_costars
+    from amane.crawlers.models import FilmActor
+
+    def _l(*names: str) -> list[FilmActor]:
+        return [FilmActor(name=n) for n in names]
+
+    current = _l("葉月美音")
+    sources = [
+        ("javbus", _l("葉月美音")),
+        ("sougouwiki_film", _l("葉月美音", "水野朝陽", "浜崎真緒", "伊藤りな", "紺野まこ", "宮本菜々花")),
+        ("avbase", _l("水野朝陽", "浜崎真緒", "伊藤りな", "紺野まこ", "別人子")),
+    ]
+    extras = {e.actor.name: e for e in find_extra_costars(current, sources)}
+    assert set(extras["紺野まこ"].groups) == {"sougouwiki_film", "avbase"}
+    assert set(extras["宮本菜々花"].groups) == {"sougouwiki_film"}  # 只有一组: 仍走待审
+    assert "別人子" not in extras  # 只在不共有的名单里: 不新增候选
+
+
+def test_unlinked_list_sharing_one_name_does_not_corroborate() -> None:
+    """不共有的名单与有资格的名单只撞上一人: 可能是另一部片, 不拿来作证."""
+    from amane.aggregate.actor_merge import find_extra_costars
+    from amane.crawlers.models import FilmActor
+
+    def _l(*names: str) -> list[FilmActor]:
+        return [FilmActor(name=n) for n in names]
+
+    sources = [
+        ("javbus", _l("葉月美音")),
+        ("sougouwiki_film", _l("葉月美音", "紺野まこ")),
+        ("avbase", _l("紺野まこ", "別人子")),
+    ]
+    extras = {e.actor.name: e for e in find_extra_costars(_l("葉月美音"), sources)}
+    assert set(extras["紺野まこ"].groups) == {"sougouwiki_film"}

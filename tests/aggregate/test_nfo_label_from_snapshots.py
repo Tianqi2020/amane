@@ -39,8 +39,9 @@ def test_label_taken_from_a_passing_snapshot_before_the_old_nfo() -> None:
         # 网上有这部片、厂牌 / 导演空着: 页面上空着就是没有, 不拿旧 NFO 补
         (AggregatedMetadata(number="X-1"), MetadataField.PUBLISHER, Verdict.EMPTY),
         (AggregatedMetadata(number="X-1"), MetadataField.DIRECTORS, Verdict.EMPTY),
-        # 其余字段不受影响
-        (AggregatedMetadata(number="X-1"), MetadataField.PLOT, Verdict.NFO_ONLY),
+        # 其余字段同样不拿旧 NFO 补 (用户 12-19: 有网上来源时旧 NFO 一律不供值, VDD-001 的机翻简介)
+        (AggregatedMetadata(number="X-1"), MetadataField.PLOT, Verdict.EMPTY),
+        (AggregatedMetadata(number="X-1"), MetadataField.TITLE, Verdict.EMPTY),
         # 网上有值: 以网上为准, 照常比对
         (AggregatedMetadata(number="X-1", publisher="網上"), MetadataField.PUBLISHER, Verdict.CONFLICT),
         (AggregatedMetadata(number="X-1", directors=["旧NFO監督"]), MetadataField.DIRECTORS, Verdict.AGREE),
@@ -110,8 +111,8 @@ async def test_engine_lists_only_chain_sites_with_a_usable_value() -> None:
         # 网上有这部片、页面上厂牌 / 导演空着: 字段链末位的旧 NFO 不补
         (MediaMetadata(number="X-1", title="t"), "publisher", None),
         (MediaMetadata(number="X-1", title="t"), "directors", []),
-        # 别的字段不受影响
-        (MediaMetadata(number="X-1", title="t"), "plot", "旧NFOの説明"),
+        # 别的字段同样不取旧 NFO (有网上来源时旧 NFO 一律不供值)
+        (MediaMetadata(number="X-1", title="t"), "plot", None),
         # 网上没有这部片: 旧 NFO 单站兜底
         (None, "publisher", "旧NFOのレーベル"),
         (None, "directors", ["旧NFO監督"]),

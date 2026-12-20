@@ -320,7 +320,8 @@ def test_unsettled_shared_full_name_collapses_into_the_unique_one() -> None:
 
 
 def test_sbns_012_shape_through_the_merge() -> None:
-    """DMM 写「白坂百合」(主选), 三个站写「白坂ゆり」(同名异人, 定不下): 名单里只留「白坂百合」一次."""
+    """DMM 写「白坂百合」(主选), 三个站写「白坂ゆり」(同名异人, 定不下), 两个实体都没有本片证据: 不挂到 DMM 写法的实体上,
+    名单写独立组最多的「白坂ゆり」一次, 记指认待审 (用户 12-19: 进 identity_ambiguous 待审, 不自动挂人)."""
     shared, unique = "白坂ゆり", "白坂百合"
     identity = {
         shared: ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
@@ -336,7 +337,8 @@ def test_sbns_012_shape_through_the_merge() -> None:
         ],
         identity,
     )
-    assert [a.name for a in merged.actors] == ["共演甲", unique]
+    assert [a.name for a in merged.actors] == ["共演甲", shared]
+    assert [u.name for u in merged.unsettled] == [shared]
 
 
 def test_short_name_widens_when_the_full_name_entity_lists_the_film() -> None:
@@ -359,7 +361,7 @@ def test_short_name_widens_when_the_full_name_entity_lists_the_film() -> None:
 @pytest.mark.asyncio
 async def test_official_cast_addition_collapses_the_shared_spelling() -> None:
     """SBNS-012 型 (走引擎): 主选 (片商站) 与两个站写「白坂ゆり」(同名异人, 定不下), DMM 官方出演者栏写「白坂百合」.
-    官方名单对账补上「白坂百合」后, 名单里的「白坂ゆり」是同一人, 只留「白坂百合」(在原来的位置)."""
+    「白坂百合」是同一位置的另一种写法、对应的实体定不下 (指认待审): 官方名单对账不补它, 名单只留「白坂ゆり」, 记指认待审行."""
     from amane.aggregate import aggregate
     from amane.crawlers.models import SearchQuery
     from tests.aggregate.test_engine import MockCrawler
@@ -388,4 +390,5 @@ async def test_official_cast_addition_collapses_the_shared_spelling() -> None:
         load_actor_identity=lookup,
         official_cast_min_groups=2,
     )
-    assert [a.name for a in result.metadata.actors] == ["共演甲", unique]
+    assert [a.name for a in result.metadata.actors] == ["共演甲", shared]
+    assert any(c["name"] == shared and c["reason"] == "identity_ambiguous" for c in result.costars)

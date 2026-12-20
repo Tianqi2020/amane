@@ -118,6 +118,7 @@ from ..db.models import (
 )
 from ..db.raw_archive import payload_sha256
 from ..db.repo_types import MANUAL_FIELD_SOURCE, FacetGroupDraft, parse_genre_codes
+from ..db.repos.metadata import KEEPABLE_FIELDS
 from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
@@ -1331,7 +1332,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep_fields=[
                     *scope.keep_fields,
                     *adopt_kept,
-                ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持
+                    *_legacy_nfo_fields(result.field_sources),
+                ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持; 取自旧 NFO 的字段保持现值
                 keep_links=scope.keep_links or model_kept_links,
             )
 
@@ -3615,6 +3617,22 @@ def _lock_field(name: str) -> MetadataField | None:
         return MetadataField(name)
     except ValueError:
         return None
+
+
+def _legacy_nfo_fields(field_sources: Mapping[Any, str]) -> list[MetadataField]:
+    """取值来自旧 NFO (``local_nfo``) 的字段: 只在网上一个来源都没有时才会出现. 旧 NFO 不是可信来源 (用户 2026-12-19 定), 已有条目写库时
+    这些字段保持库里现值 (不覆盖、不清空, 见 ``upsert_metadata`` 的 ``keep_fields``); 新建条目不受影响."""
+    out: list[MetadataField] = []
+    for name, source in field_sources.items():
+        if str(source).split(",")[0].split(":", 1)[0] != NFO_SOURCE:
+            continue
+        try:
+            field = MetadataField(str(name))
+        except ValueError:
+            continue
+        if field in KEEPABLE_FIELDS:
+            out.append(field)
+    return out
 
 
 def _nfo_summary(snapshot_import: SnapshotImport | None) -> dict[str, Any] | None:

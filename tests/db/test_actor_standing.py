@@ -49,3 +49,13 @@ async def test_placeholder_is_an_actor_without_profile_and_without_other_films(r
     assert await repo.placeholder_actor_ids([bare.id]) == frozenset()  # 不排除这部时, 他出演了一部: 不算占位
     actor_id, _ = await _profiled_actor(repo, 1)
     assert await repo.placeholder_actor_ids([actor_id]) == frozenset()  # 有资料的不是占位
+
+
+async def test_lone_actor_has_no_other_film_even_with_a_profile(repo: Repository) -> None:
+    # 资料齐全的实体也可能只因本片存在 (系统按本片的名字建档刮了资料): 除本片外没有别的影片就是 lone
+    actor_id, films = await _profiled_actor(repo, 1)
+    assert await repo.lone_actor_ids([actor_id], films[0]) == {actor_id}
+    assert await repo.lone_actor_ids([actor_id]) == frozenset()  # 不排除这部时她出演了一部
+    other = await repo.upsert_metadata("T-9", actors=["测试甲"])
+    assert other.id is not None
+    assert await repo.lone_actor_ids([actor_id], films[0]) == frozenset()  # 本片以外还有一部

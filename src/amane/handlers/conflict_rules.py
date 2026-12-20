@@ -177,6 +177,7 @@ async def load_actor_identity(
     # 「出演部数」不含正在判断的这一部 (``exclude_metadata_id``), 也不数已弃置的影片
     established = await repo.established_actor_ids(single_ids, exclude_metadata_id)
     placeholders = await repo.placeholder_actor_ids(single_ids, exclude_metadata_id)
+    lone = await repo.lone_actor_ids(single_ids, exclude_metadata_id)
     out: dict[str, ActorEntity] = {}
     for name, (ids, gender, ambiguous) in found.items():
         _, basis, display = settled.get(name, (frozenset(), (), ""))
@@ -188,6 +189,7 @@ async def load_actor_identity(
             protected=bool(ids & flagged),
             established=not ambiguous and bool(ids) and ids <= established,
             placeholder=not ambiguous and bool(ids) and ids <= placeholders,
+            lone=not ambiguous and bool(ids) and ids <= lone,
             candidates=frozenset(holders[name]) if name in holders else ids,
             settled_by=basis,
             display=display,

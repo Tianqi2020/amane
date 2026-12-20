@@ -1,8 +1,13 @@
 """系列取值的闸 (用户 12-19 核实报告 #5): 官方来源有系列名只认官方; 明显不是系列名的值 (单字符 / 类型标签 / 整句片名) 不取."""
 
+from collections import defaultdict
+
 import pytest
 
+from amane.aggregate import aggregate
 from amane.aggregate.series_gate import build_series_gate, not_a_series_reason
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from tests.aggregate.test_engine import MockCrawler
 
 TITLES = ["夏休みに古い灯台を訪ねた一週間の記録"]
 TAGS = ["AV Debut", "单体作品"]
@@ -360,3 +365,56 @@ def test_official_series_still_goes_through_the_shape_checks() -> None:
         "dmm": "单个字符",
         "official": "省略号截断的残片, 不是完整的系列名",
     }
+
+
+# --- 截断写法按库内完整写法补全 (MEYD-115 一类) ---
+
+_CUT = "本番なしのマットヘルスに行って出てきたのは…"
+_FULL = "本番なしのマットヘルスに行って出てきたのは隣家の高慢な美人妻。"
+
+
+def _cut_rows():
+    return [
+        ("MEYD-156", {"dmm": {"title": "a", "series": _FULL}, "javbus": {"title": "a", "series": _CUT}}),
+        ("MEYD-175", {"dmm": {"title": "b", "series": _FULL}, "r18dev:jp": {"title": "b", "series": _CUT}}),
+        ("MEYD-115", {"dmm": {"title": "c", "series": _CUT}}),
+    ]
+
+
+def test_truncated_series_completed_from_same_label_films() -> None:
+    from amane.db.series_census import census_from_rows
+
+    census = census_from_rows(_cut_rows(), None)
+    assert census.full_writing(_CUT, "MEYD-115") == _FULL
+    assert census.full_writing(_FULL, "MEYD-115") is None  # 不是截断写法
+
+
+def test_truncated_series_not_completed_across_labels_or_when_ambiguous() -> None:
+    from amane.db.series_census import census_from_rows
+
+    census = census_from_rows(_cut_rows(), None)
+    assert census.full_writing(_CUT, "ABC-001") is None  # 别的厂牌番号: 不借
+    rows = [
+        *_cut_rows(),
+        (
+            "MEYD-200",
+            {"dmm": {"title": "d", "series": _CUT[:-1] + "別の続き"}, "javbus": {"title": "d", "series": _CUT}},
+        ),
+    ]
+    assert census_from_rows(rows, None).full_writing(_CUT, "MEYD-115") is None  # 两种完整写法: 定不了
+
+
+@pytest.mark.asyncio
+async def test_engine_completes_truncated_series_from_census() -> None:
+    from amane.db.series_census import census_from_rows
+
+    census = census_from_rows(_cut_rows(), None)
+    meta = MediaMetadata.model_validate({"number": "MEYD-115", "title": "片名", "series": _CUT})
+    result = await aggregate(
+        SearchQuery("MEYD-115"),
+        {"dmm": MockCrawler(meta)},
+        defaultdict(lambda: ["dmm"]),
+        series_census=census,
+    )
+    assert result.metadata.series == _FULL
+    assert "truncated_completed" in result.field_notes.get("series", [])

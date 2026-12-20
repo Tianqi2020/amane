@@ -166,7 +166,7 @@ def test_release_is_compared_like_any_other_field_and_never_ruled_by_order() -> 
 async def test_online_value_wins_and_nothing_goes_to_review_or_the_model(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """网上有标题: 取网上的; 旧 NFO 只补网上没有的简介 (来源记旧 NFO); 不问大模型、不留待审行、不加锁."""
+    """网上有标题: 取网上的; 网上有这部片时旧 NFO 一律不供值 (简介网上没有也留空, 用户 12-19); 不问大模型、不留待审行、不加锁."""
     spy = SpyAdjudicator()
     handler = _handler(repo, resource_store, OnlineCrawler(), spy)
 
@@ -175,14 +175,14 @@ async def test_online_value_wins_and_nothing_goes_to_review_or_the_model(
     assert result.success is True
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.id is not None
-    assert (meta.title, meta.plot, meta.studio, meta.runtime) == ("日本語タイトル", "旧简介", "片商", 120)
-    assert meta.field_sources["title"] != "local_nfo" and meta.field_sources["plot"] == "local_nfo"
+    assert (meta.title, meta.plot, meta.studio, meta.runtime) == ("日本語タイトル", None, "片商", 120)
+    assert meta.field_sources["title"] != "local_nfo" and "plot" not in meta.field_sources
     assert meta.locked_fields == [] and spy.calls == []
     assert "local_nfo" in meta.raw
     _, total = await repo.list_nfo_reviews(metadata_id=meta.id)
     assert total == 0
     assert result.result is not None and result.result.legacy_nfo is not None
-    assert result.result.legacy_nfo.filled_from_nfo == ["plot"]
+    assert result.result.legacy_nfo.filled_from_nfo == []
     assert result.result.legacy_nfo.pending_review == [] and result.result.legacy_nfo.decided_by_llm == []
 
 
@@ -293,7 +293,26 @@ async def test_auto_on_scrape_reads_the_nfo_only_to_fill_what_is_missing(
 
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
-    assert (meta.title, meta.plot) == ("日本語タイトル", "旧简介")
+    assert (meta.title, meta.plot) == ("日本語タイトル", None)  # 网上有这部片: 旧 NFO 不补
+
+
+@pytest.mark.asyncio
+async def test_no_web_source_keeps_existing_values(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """网上一个来源都没有、库里已有条目: 旧 NFO 不覆盖库里现值 (不覆盖、不清空, 用户 12-19)."""
+    await repo.upsert_metadata(
+        "ABC-123", title="库里标题", plot="库里简介", field_sources={"title": "dmm", "plot": "dmm"}
+    )
+    handler = _handler(repo, resource_store, EmptyCrawler())
+
+    result = await handler.handle(_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert (meta.title, meta.plot) == ("库里标题", "库里简介")
+    assert meta.field_sources.get("title") == "dmm"
 
 
 @pytest.mark.asyncio

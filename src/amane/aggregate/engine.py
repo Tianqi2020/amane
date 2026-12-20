@@ -2088,7 +2088,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             if field in NFO_NEVER_FIELDS and node.site == SiteName.LOCAL_NFO:
                 continue  # (fork) 系列不取旧 NFO: 网上没有就留空
             if web_found and field in NFO_ONLINE_EMPTY_FIELDS and node.site == SiteName.LOCAL_NFO:
-                continue  # (fork) 网上有这部片时厂牌 / 导演不取旧 NFO: 页面上空着就是没有
+                continue  # (fork) 网上有这部片时任何字段都不取旧 NFO: 页面上空着就是没有 (旧 NFO 不是可信来源)
             if series_gate is not None and cache_key in series_gate.rejected:
                 current().info(
                     "series candidate rejected",
@@ -2159,6 +2159,38 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         if field not in state.result.field_sources and fallback is not None and not interrupted:
             _fill_scalar(state.result, field, fallback[1], fallback[0])
             _strip_foreign_edition(state, field, fallback[0])
+        if field == MetadataField.SERIES:
+            _complete_truncated_series(state)
+
+
+def _same_or_unsettled(
+    same: Callable[[str, str], bool], unsettled: Sequence[UnsettledName]
+) -> Callable[[str, str], bool]:
+    """同一人比较, 另把指认待审的人 (``UnsettledName``) 各站的写法都算作名单里那一位: 官方写法对应的实体还没定 (SBNS-012 DMM「白坂百合」),
+    不能因为官方名单写了它就补成另一个人、再把名单里那一位并掉."""
+    spellings = [frozenset({item.name, *item.written.values()}) for item in unsettled]
+
+    def check(a: str, b: str) -> bool:
+        return same(a, b) or any(a in names and b in names for names in spellings)
+
+    return check
+
+
+def _complete_truncated_series(state: ExecutionState) -> None:
+    """(fork) 取到的系列是站点截短的写法 (以省略号结尾), 本片来源里又没有完整写法时, 按库里同一厂牌番号的片换成完整写法
+    (``SeriesCensus.full_writing``: 别的片上同一部片的来源同时写了截断写法和唯一一个以它开头的完整写法). 来源键不变, 记一条笔记."""
+    series = state.result.series
+    census = state.series_census
+    if not series or census is None:
+        return
+    full = census.full_writing(series, state.number)
+    if not full or full == series:
+        return
+    state.result.series = full
+    notes = state.field_notes.setdefault(str(MetadataField.SERIES), [])
+    if "truncated_completed" not in notes:
+        notes.append("truncated_completed")
+    current().info("series truncation completed from library", number=state.number, value=series, full=full)
 
 
 def _apply_reissue_pages(edition: EditionDecision, reissue: Mapping[SourceKey, SiteExclusion]) -> None:
@@ -2300,7 +2332,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         official = reconcile_official_cast(
             merged.actors,
             usable_sources,
-            same=_Matcher(state.actor_identity).same,
+            same=_same_or_unsettled(_Matcher(state.actor_identity).same, merged.unsettled),
             min_groups=state.official_cast_min_groups,
             keep=state.approved_costars,  # 用户采纳过的共演不因官方名单没有而删掉
         )
@@ -2655,6 +2687,11 @@ def _release_date_sources(graph: FetchGraph, state: ExecutionState) -> list[Date
         if cand.key not in seen and MetadataField.RELEASE in cand.allowed:
             keys.append(cand.key)
             seen.add(cand.key)
+    # 日期是商品级的: 版次与文件不完全相同的商品 (包装版 / 附赠盘版、蓝光、租赁、再版) 内容虽与普通版相同, 发售日 / 配信日却是那件商品自己的
+    # (ABP-539: prestige 的「＋未公開映像DVD付き」页配信日比 DMM 普通版早三周). 排到同版次的站后面: 片长、版本标签、配信日来自同一个版本.
+    edition = state.edition
+    if edition is not None:
+        keys.sort(key=lambda k: edition.kinds.get(k, edition.target) is not edition.target)
     out: list[DateSource] = []
     for key in keys:
         data = fetched.get(key)
@@ -3948,7 +3985,11 @@ async def _collect_rescue(
                 )
                 continue
             state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED, basis=verdict.basis())
-            state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
+            # 写的是本片后来的发行日 (再发 / 再上架): 照样采用, 但发售日 / 配信日不取它 (同再贩页)
+            no_dates = frozenset({MetadataField.RELEASE}) if verdict.withhold_dates else frozenset()
+            state.rescue_candidates.append(
+                RescueCandidate(node, data, wanted_by_key[key] - no_dates, allowed_by_key[key] - no_dates)
+            )
             if is_on_demand:
                 reassemble.add(key)  # 新数据替换旧快照: 来源是这个站的字段要用新数据重新取
             current().info(

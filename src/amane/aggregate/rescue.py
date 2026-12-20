@@ -254,6 +254,8 @@ class RescueVerdict:
     参照名单比兜底来源短或只写了名 (``actors:incomplete_list`` / ``actors:short_names``). 留痕用, 不影响判定."""
     outvoted: tuple[str, ...] = ()
     """与兜底结果冲突、但被多数一致的参照压过的参照站 (``_majority_excludes``: 冲突方的独立站点组少于一致方, 或相等而冲突方没有权威锚)."""
+    withhold_dates: bool = False
+    """兜底结果写的是本片后来的发行日 (``LATER_RELEASE``): 采用, 但发售日 / 配信日不取它 (同再贩页)."""
 
     def basis(self) -> dict[str, Any]:
         """判定依据里值得留痕的部分 (任务结果的兜底站报告与日志用); 没有就是空字典."""
@@ -423,8 +425,24 @@ def _majority_excludes(pairs: Sequence[tuple[SiteView, PairComparison]]) -> bool
     - 两边一样多, 而冲突方里有权威站 (``AUTHORITATIVE_SITES``);
     - 冲突方里有权威站、一致方里没有 (权威锚说是另一部片时, 几个聚合站的一致压不过它, 与 ``_outlier_references`` 同一口径).
 
-    其余 (一致方更多, 或一样多而冲突方只有聚合站) 时冲突不算数: 一个非权威参照的一票不能否决, 冲突站记进 ``RescueVerdict.outvoted``."""
+    其余 (一致方更多, 或一样多而冲突方只有聚合站) 时冲突不算数: 一个非权威参照的一票不能否决, 冲突站记进 ``RescueVerdict.outvoted``.
+
+    与第三条对称: 权威锚在一致方 (权威参照与兜底结果日期一致、整体没有冲突)、冲突方全是聚合站且只差日期 (连带片商) 时, 日期 / 片商这两维的冲突
+    不算数, 不论冲突方有几组 (VDD-001: DMM 存档与 r18dev 同日, javbus、javstash 写了早一年的另一种日期; 聚合站各自抄来的日期压不过 DMM 自己)."""
+    date_backed_by_authority = any(
+        ref.site in AUTHORITATIVE_SITES and Dimension.DATE in pair.agree and not pair.conflict for ref, pair in pairs
+    )
     for dim in dict.fromkeys(d for _, pair in pairs for d in pair.conflict):
+        if (
+            dim in (Dimension.DATE, Dimension.MAKER)
+            and date_backed_by_authority
+            and all(
+                ref.site not in AUTHORITATIVE_SITES and set(pair.conflict) <= {Dimension.DATE, Dimension.MAKER}
+                for ref, pair in pairs
+                if dim in pair.conflict
+            )
+        ):
+            continue
         against = [ref for ref, pair in pairs if dim in pair.conflict]
         backing = [ref for ref, pair in pairs if dim in pair.agree and not pair.conflict]
         conflicting = {site_group(ref.site) for ref in against}
@@ -472,21 +490,45 @@ def _forgive_split_references(
     def later_date(ref: SiteView) -> bool:
         return bool(ref.dates) and bool(view.dates) and min(ref.dates) > min(view.dates)
 
+    def earlier_date(ref: SiteView) -> bool:
+        return bool(ref.dates) and bool(view.dates) and min(ref.dates) < min(view.dates)
+
+    def backed(ref: SiteView, dim: Dimension, *, authority: bool) -> bool:
+        return any(
+            other is not ref
+            and dim in other_pair.agree
+            and (not authority or (other.site in AUTHORITATIVE_SITES and not other_pair.conflict))
+            and _same_film(ref, other, known_male)
+            for other, other_pair in pairs
+        )
+
     out: list[tuple[SiteView, PairComparison]] = []
     for ref, pair in pairs:
-        kept = tuple(
-            dim
-            for dim in pair.conflict
-            if (dim is Dimension.DATE and not later_date(ref))
-            or not any(
-                other is not ref and dim in other_pair.agree and _same_film(ref, other, known_male)
-                for other, other_pair in pairs
-            )
-        )
-        if kept != pair.conflict and softened is not None:
-            softened.setdefault(ref.site, []).extend(f"{d}:split_reference" for d in pair.conflict if d not in kept)
-        out.append((ref, pair if kept == pair.conflict else dataclasses.replace(pair, conflict=kept)))
+        kept: list[Dimension] = []
+        notes: list[str] = []
+        for dim in pair.conflict:
+            if dim is not Dimension.DATE:
+                if backed(ref, dim, authority=False):
+                    notes.append(f"{dim}:split_reference")
+                else:
+                    kept.append(dim)
+            elif later_date(ref) and backed(ref, dim, authority=False):
+                notes.append(f"{dim}:split_reference")
+            elif earlier_date(ref) and backed(ref, dim, authority=True):
+                # 兜底结果的日期更晚, 但与它同日的是本片的权威参照 (DMM 再上架的日期, 与原发日的参照互相印证过是同一部): 它写的是后来的发行日,
+                # 不是另一部片. 不按冲突丢弃, 但它的日期不供值 (``RescueVerdict.withhold_dates``)
+                notes.append(f"{dim}:{LATER_RELEASE}")
+            else:
+                kept.append(dim)
+        if notes and softened is not None:
+            softened.setdefault(ref.site, []).extend(notes)
+        conflict = tuple(kept)
+        out.append((ref, pair if conflict == pair.conflict else dataclasses.replace(pair, conflict=conflict)))
     return out
+
+
+LATER_RELEASE = "later_release"
+"""兜底结果的日期是本片后来的发行日 (与它同日的是权威参照, 与原发日的参照互相印证): ``softened`` 里记 ``date:later_release``, 日期不供值."""
 
 
 def _same_film(a: SiteView, b: SiteView, known_male: Collection[str]) -> bool:
@@ -532,6 +574,7 @@ def judge_rescue(
             softened.setdefault(ref.site, []).append(why)
         adjusted.append((ref, pair))
     all_pairs = _forgive_split_references(view, adjusted, known_male, softened)  # (fork)
+    withhold = any(f"{Dimension.DATE}:{LATER_RELEASE}" in notes for notes in softened.values())
     outliers = _outlier_references(all_pairs, known_male)
     pairs = [(ref, pair) for ref, pair in all_pairs if ref.site not in outliers]
     agree = tuple(dict.fromkeys(dim for _, pair in pairs for dim in pair.agree))
@@ -566,6 +609,7 @@ def judge_rescue(
             comparisons=comparisons,
             discounted=discounted,
             softened=softened,
+            withhold_dates=withhold,
         )
     if conflict and not _majority_excludes(pairs):
         # 冲突的参照是少数 (一致方的独立站点组更多, 或一样多而冲突方没有权威锚): 一个非权威参照的一票不否决; 一致维度只数一致方的
@@ -582,6 +626,7 @@ def judge_rescue(
                 comparisons=comparisons,
                 discounted=discounted,
                 softened=softened,
+                withhold_dates=withhold,
                 outvoted=tuple(ref.site for ref, pair in pairs if pair.conflict),
             )
     if conflict:
@@ -599,6 +644,7 @@ def judge_rescue(
                 comparisons=comparisons,
                 discounted=discounted,
                 softened=softened,
+                withhold_dates=withhold,
                 supported_by=supported,
             )
         return RescueVerdict(
@@ -634,6 +680,7 @@ def judge_rescue(
         comparisons=comparisons,
         discounted=discounted,
         softened=softened,
+        withhold_dates=withhold,
         soft_conflict=soft,
     )
 
