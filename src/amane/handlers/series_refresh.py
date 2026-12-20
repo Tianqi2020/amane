@@ -20,6 +20,7 @@ from ..net.errors import SourceError
 from .models import SeriesRefreshPayload, SeriesRefreshResult
 from .protocol import TaskHandler, TaskResult
 from .series_classify import ClassifyReport, SeriesKindClassifier
+from .series_mgstage import MgstageRun, sync_mgstage
 
 if TYPE_CHECKING:
     from ..crawlers.factory import CrawlerFactory
@@ -64,6 +65,8 @@ class _Run:
     """各清单作品分类结果的累计."""
     pruned: LinkPruneReport = field(default_factory=LinkPruneReport)
     """本次清理掉的无效系列-清单关联."""
+    mgstage: MgstageRun = field(default_factory=MgstageRun)
+    """(fork) 并入 MGStage 一览的累计."""
 
     @property
     def aborted(self) -> bool:
@@ -211,7 +214,9 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             unresolved=run.unresolved,
             refreshed=run.refreshed,
             failed=run.failed,
-            new_works=run.new_works,
+            new_works=run.new_works + run.mgstage.new_works,
+            mgstage_merged=run.mgstage.merged,
+            mgstage_failed=run.mgstage.failed,
             images_cached=run.images_cached,
             images_not_found=run.images_not_found,
             kind_counts=dict(report.kinds),
@@ -337,8 +342,10 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             return
         run.new_works += await self._repo.apply_series_works(catalog_id, works)
         run.refreshed += 1
+        # (fork) 同一系列在 MGStage 的一览并进来 (只在 MGStage 有的作品也要分类、下图)
+        mgstage_only = await sync_mgstage(self._repo, source, catalog, {w.number.upper() for w in works}, run.mgstage)
         await self._classify(source, catalog_id, run)
-        await self._cache_images(works, run)
+        await self._cache_images([*works, *mgstage_only], run)
 
     async def _cache_images(self, works: list[SeriesWork], run: _Run) -> None:
         """清单里还没缓存 (或到了重试时间) 的作品逐部下图; 下图失败不影响清单刷新的结果.

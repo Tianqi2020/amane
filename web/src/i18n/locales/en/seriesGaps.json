@@ -80,6 +80,19 @@
   "otherEditionsMore_one": "{{count}} more",
   "otherEditionsMore_other": "{{count}} more",
   "limited": "Limited",
+  "format": {
+    "label": "Format",
+    "2d": "2D",
+    "vr": "VR",
+    "reset": "Reset",
+    "resetHint": "Forget the choice for this series and show the format with more works each time"
+  },
+  "source": {
+    "label": "Source site",
+    "dmm": "DMM",
+    "mgstage": "MGSTAGE",
+    "resetHint": "Forget the choice for this series and show the site with more works each time"
+  },
   "tabs": {
     "overview": "Overview",
     "subscriptions": "Subscriptions",

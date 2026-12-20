@@ -34,6 +34,8 @@ import {
   getSeriesCatalogBySeriesOptions,
   getSeriesCatalogOptions,
   markSeriesWorksSeenMutation,
+  setSeriesCatalogFormatsMutation,
+  setSeriesCatalogSourcesMutation,
   setSeriesCatalogsSubscriptionMutation,
   setSeriesSubscriptionMutation,
   setSeriesWorkKindMutation,
@@ -44,6 +46,8 @@ import type {
   SeriesWorkItem,
   SeriesWorkKind,
   SeriesWorkStatus,
+  WorkFormat,
+  WorkSource,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { SortMenu } from "@/components/common/sort-menu";
@@ -123,6 +127,81 @@ const LIMITED_LABEL_KEYS = {
   vertical: "edition.vertical",
   other: "edition.other",
 } as const satisfies Record<LimitedCategory, ParseKeys<"seriesGaps">>;
+
+/**
+ * (fork) 画面形态: 2D 与 VR 同级, 都是正片, 不归「非正片」开关. 清单里两种都有时才出按钮;
+ * 显示哪些记在清单上 (`PUT /series-catalogs/{id}/formats`), 没选过时后端按正片部数多的一种给出.
+ */
+const WORK_FORMATS = ["2d", "vr"] as const satisfies readonly WorkFormat[];
+
+const FORMAT_LABEL_KEYS = exhaustiveRecord<WorkFormat>()({
+  "2d": "format.2d",
+  vr: "format.vr",
+} as const satisfies Record<WorkFormat, ParseKeys<"seriesGaps">>);
+
+/**
+ * (fork) 来源网站: 作品出现在哪个网站的系列一览. 同一作品可两站都列出, 显示的网站里有一个列出就显示;
+ * 记忆与默认同画面形态 (`PUT /series-catalogs/{id}/sources`).
+ */
+const WORK_SOURCES = ["dmm", "mgstage"] as const satisfies readonly WorkSource[];
+
+const SOURCE_LABEL_KEYS = exhaustiveRecord<WorkSource>()({
+  dmm: "source.dmm",
+  mgstage: "source.mgstage",
+} as const satisfies Record<WorkSource, ParseKeys<"seriesGaps">>);
+
+/**
+ * (fork) 清单上的一个多选维度 (画面形态 / 来源网站): 清单里只有一种时不出按钮; 至少留一种,
+ * 点掉最后一个不生效; 记住过选择时给「恢复默认」, 交 ``null`` 回到每次现算.
+ */
+function FacetToggle<E extends string>({
+  testId,
+  label,
+  options,
+  counts,
+  getLabel,
+  shown,
+  chosen,
+  pending,
+  resetLabel,
+  resetHint,
+  onChange,
+}: {
+  testId: string;
+  label: string;
+  options: readonly E[];
+  counts: Partial<Record<E, number>>;
+  getLabel: (option: E) => string;
+  shown: readonly E[];
+  chosen: boolean;
+  pending: boolean;
+  resetLabel: string;
+  resetHint: string;
+  onChange: (value: E[] | null) => void;
+}) {
+  if (options.length < 2) return null;
+  return (
+    <Group gap={4} align="center" data-testid={testId}>
+      <EnumToggle
+        multiple
+        ariaLabel={label}
+        options={options}
+        getLabel={(option) => `${getLabel(option)} ${counts[option] ?? 0}`}
+        value={shown}
+        onChange={(value) => {
+          if (value.length > 0) onChange(value);
+        }}
+      />
+      {chosen && !pending && (
+        <Tooltip label={resetHint}>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => onChange(null)}>
+            {resetLabel}
+          </Button>
+        </Tooltip>
+      )}
+    </Group>
+  );
+}
 
 /** (fork) 作品排序: 发售日 (没有日期的排最后) 或番号 (数字按数值比), 同值再按番号. */
 const WORKS_SORT_KEYS = ["release", "number"] as const;
@@ -319,6 +398,11 @@ function WorkCardView({
               {t("new")}
             </Badge>
           )}
+          {!work.sources.includes("dmm") && (
+            <Badge size="sm" color="gray" variant="filled">
+              {t(SOURCE_LABEL_KEYS.mgstage)}
+            </Badge>
+          )}
         </Group>
       </Box>
       <Stack gap={4} p="xs">
@@ -509,6 +593,16 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     },
     onError,
   });
+  const setFormats = useMutation({
+    ...setSeriesCatalogFormatsMutation(),
+    onSuccess: () => invalidateSeriesQueries(queryClient),
+    onError,
+  });
+  const setSources = useMutation({
+    ...setSeriesCatalogSourcesMutation(),
+    onSuccess: () => invalidateSeriesQueries(queryClient),
+    onError,
+  });
   const scrape = useMutation({
     ...batchSubmitTasksMutation(),
     onSuccess: (res) =>
@@ -525,8 +619,21 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     });
   }
 
-  const allWorks = catalog?.works ?? [];
   const catalogWorks = catalog?.works;
+  // 没显示的画面形态 / 来源网站整个不出现 (计数与「刮削缺的全部」后端已按显示的算); 提交中先按提交的值显示.
+  const formatOptions = WORK_FORMATS.filter((format) => (catalog?.formats.counts[format] ?? 0) > 0);
+  const pendingFormats = setFormats.isPending ? setFormats.variables.body.formats : null;
+  const shownFormats: readonly WorkFormat[] =
+    pendingFormats ?? catalog?.formats.shown ?? WORK_FORMATS;
+  const sourceOptions = WORK_SOURCES.filter((source) => (catalog?.sources.counts[source] ?? 0) > 0);
+  const pendingSources = setSources.isPending ? setSources.variables.body.sources : null;
+  const shownSources: readonly WorkSource[] =
+    pendingSources ?? catalog?.sources.shown ?? WORK_SOURCES;
+  const allWorks = (catalogWorks ?? []).filter(
+    (work) =>
+      shownFormats.includes(work.format) &&
+      work.sources.some((source) => shownSources.includes(source)),
+  );
   const worksByNumber = useMemo(
     () => new Map((catalogWorks ?? []).map((work) => [work.number, work])),
     [catalogWorks],
@@ -639,46 +746,76 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
           {t("section.onlyLimited", { count: catalog.counts.limited })}
         </Text>
       )}
-      {catalog && allWorks.length > 0 && (
+      {catalog && (catalogWorks?.length ?? 0) > 0 && (
         <Group gap="xs" align="center" justify="space-between" wrap="wrap">
-          {limitedCounts.length > 0 && !onlyLimited ? (
-            <Group gap="xs" align="center">
-              {/* 总开关关着 (默认) 时非正片一律不显示, 分类开关也收起; 打开后各类默认都显示, 可逐类关掉. */}
-              <Switch
-                size="xs"
-                checked={showLimited}
-                onChange={(event) => setShowLimited(event.currentTarget.checked)}
-                label={t("section.showLimited", {
-                  count: limitedCounts.reduce((sum, entry) => sum + entry.count, 0),
-                })}
-              />
-              {showLimited && (
-                <EnumToggle
-                  multiple
-                  options={limitedCounts.map((entry) => entry.category)}
-                  getLabel={(category) =>
-                    `${t(LIMITED_LABEL_KEYS[category])} ${limitedCounts.find((e) => e.category === category)?.count ?? 0}`
-                  }
-                  value={limitedCounts
-                    .map((entry) => entry.category)
-                    .filter((category) => !hiddenLimited.includes(category))}
-                  onChange={(value) =>
-                    // 清单里没有的类别保留原设置, 不因这个清单缺它就被清掉.
-                    setHiddenLimited([
-                      ...hiddenLimited.filter(
-                        (item) => !limitedCounts.some((e) => e.category === item),
-                      ),
-                      ...limitedCounts
-                        .map((entry) => entry.category)
-                        .filter((category) => !value.includes(category)),
-                    ])
-                  }
+          <Group gap="xs" align="center">
+            <FacetToggle
+              testId="series-format-toggle"
+              label={t("format.label")}
+              options={formatOptions}
+              counts={catalog.formats.counts}
+              getLabel={(format) => t(FORMAT_LABEL_KEYS[format])}
+              shown={shownFormats}
+              chosen={catalog.formats.chosen}
+              pending={setFormats.isPending}
+              resetLabel={t("format.reset")}
+              resetHint={t("format.resetHint")}
+              onChange={(formats) =>
+                setFormats.mutate({ path: { catalog_id: catalog.id }, body: { formats } })
+              }
+            />
+            <FacetToggle
+              testId="series-source-toggle"
+              label={t("source.label")}
+              options={sourceOptions}
+              counts={catalog.sources.counts}
+              getLabel={(source) => t(SOURCE_LABEL_KEYS[source])}
+              shown={shownSources}
+              chosen={catalog.sources.chosen}
+              pending={setSources.isPending}
+              resetLabel={t("format.reset")}
+              resetHint={t("source.resetHint")}
+              onChange={(sources) =>
+                setSources.mutate({ path: { catalog_id: catalog.id }, body: { sources } })
+              }
+            />
+            {limitedCounts.length > 0 && !onlyLimited && (
+              <Group gap="xs" align="center">
+                {/* 总开关关着 (默认) 时非正片一律不显示, 分类开关也收起; 打开后各类默认都显示, 可逐类关掉. */}
+                <Switch
+                  size="xs"
+                  checked={showLimited}
+                  onChange={(event) => setShowLimited(event.currentTarget.checked)}
+                  label={t("section.showLimited", {
+                    count: limitedCounts.reduce((sum, entry) => sum + entry.count, 0),
+                  })}
                 />
-              )}
-            </Group>
-          ) : (
-            <span />
-          )}
+                {showLimited && (
+                  <EnumToggle
+                    multiple
+                    options={limitedCounts.map((entry) => entry.category)}
+                    getLabel={(category) =>
+                      `${t(LIMITED_LABEL_KEYS[category])} ${limitedCounts.find((e) => e.category === category)?.count ?? 0}`
+                    }
+                    value={limitedCounts
+                      .map((entry) => entry.category)
+                      .filter((category) => !hiddenLimited.includes(category))}
+                    onChange={(value) =>
+                      // 清单里没有的类别保留原设置, 不因这个清单缺它就被清掉.
+                      setHiddenLimited([
+                        ...hiddenLimited.filter(
+                          (item) => !limitedCounts.some((e) => e.category === item),
+                        ),
+                        ...limitedCounts
+                          .map((entry) => entry.category)
+                          .filter((category) => !value.includes(category)),
+                      ])
+                    }
+                  />
+                )}
+              </Group>
+            )}
+          </Group>
           <SortMenu
             options={WORKS_SORT_KEYS.map((key) => ({
               value: key,
