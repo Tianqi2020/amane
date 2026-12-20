@@ -43,6 +43,10 @@
   },
   "imageNotFound": "未找到图片",
   "fanartThumb": "剧照 {{index}}",
+  "lightbox": {
+    "actualSize": "原尺寸",
+    "fitWindow": "适应窗口"
+  },
   "copyName": "{{name}}（副本）",
   "status": {
     "loading": "加载中...",

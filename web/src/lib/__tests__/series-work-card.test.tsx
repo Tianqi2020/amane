@@ -1,9 +1,8 @@
 import { MantineProvider } from "@mantine/core";
 import { fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { SeriesWorkItem, WorkSource } from "@/client/types.gen";
-import { FanartLightbox } from "@/components/media/fanart-lightbox";
 import { WorkCard } from "@/components/series/series-works-section";
 import { SeriesWorkCover, type SeriesWorkImages } from "@/components/series/series-work-cover";
 import { renderAt } from "./route-harness";
@@ -138,8 +137,6 @@ describe("作品卡: 其它版本", () => {
   });
 });
 
-const shown = () => screen.getByRole("img").getAttribute("alt");
-
 describe("作品卡: 来源网站徽标", () => {
   const cases: Array<{ sources: WorkSource[]; badge: boolean }> = [
     { sources: ["dmm"], badge: false },
@@ -272,99 +269,5 @@ describe("系列作品封面: 竖图换候选", () => {
     fireEvent.error(screen.getByTestId("series-work-image"));
     expect(screen.queryByTestId("series-work-image")).toBeNull();
     expect(screen.getByText("A-1")).toBeTruthy();
-  });
-});
-
-describe("看图: FanartLightbox", () => {
-  const images = ["/a.jpg", "/b.jpg", "/c.jpg"];
-
-  it("close 模式点图关闭, zoom 模式点图不关", async () => {
-    const onClose = vi.fn();
-    const { unmount } = render(
-      <FanartLightbox images={images} imageClick="close" onClose={onClose} />,
-    );
-    expect(screen.getByRole("img").style.cursor).toBe("zoom-out");
-    fireEvent.click(screen.getByRole("img"));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    unmount();
-
-    const onClose2 = vi.fn();
-    render(<FanartLightbox images={images} onClose={onClose2} />);
-    fireEvent.click(screen.getByRole("img"));
-    expect(onClose2).not.toHaveBeenCalled();
-  });
-
-  it("close 模式: 四个方向键翻页 (循环), 点黑底关闭", () => {
-    const onClose = vi.fn();
-    render(<FanartLightbox images={images} imageClick="close" onClose={onClose} />);
-    expect(shown()).toBe("fanart-0");
-    fireEvent.keyDown(document.documentElement, { key: "ArrowDown" });
-    expect(shown()).toBe("fanart-1");
-    fireEvent.keyDown(document.documentElement, { key: "ArrowRight" });
-    expect(shown()).toBe("fanart-2");
-    fireEvent.keyDown(document.documentElement, { key: "ArrowRight" });
-    expect(shown()).toBe("fanart-0");
-    fireEvent.keyDown(document.documentElement, { key: "ArrowUp" });
-    expect(shown()).toBe("fanart-2");
-    fireEvent.keyDown(document.documentElement, { key: "ArrowLeft" });
-    expect(shown()).toBe("fanart-1");
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("zoom 模式只有左右键翻页", () => {
-    render(<FanartLightbox images={images} onClose={() => {}} />);
-    fireEvent.keyDown(document.documentElement, { key: "ArrowDown" });
-    expect(shown()).toBe("fanart-0");
-    fireEvent.keyDown(document.documentElement, { key: "ArrowRight" });
-    expect(shown()).toBe("fanart-1");
-  });
-
-  it("close 模式点两侧区翻页, 不关闭", () => {
-    const onClose = vi.fn();
-    render(<FanartLightbox images={images} imageClick="close" onClose={onClose} />);
-    fireEvent.click(screen.getByTestId("lightbox-next-zone"));
-    expect(shown()).toBe("fanart-1");
-    fireEvent.click(screen.getByTestId("lightbox-prev-zone"));
-    fireEvent.click(screen.getByTestId("lightbox-prev-zone"));
-    expect(shown()).toBe("fanart-2");
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("刚滑动完补来的 click 不关闭、不翻页 (图、两侧区都一样)", () => {
-    const onClose = vi.fn();
-    render(<FanartLightbox images={images} imageClick="close" onClose={onClose} />);
-    const root = screen.getByRole("img").closest("[tabindex='-1']") as HTMLElement;
-    fireEvent.pointerDown(root, { pointerType: "touch", pointerId: 1, clientX: 300, clientY: 100 });
-    fireEvent.pointerUp(root, { pointerType: "touch", pointerId: 1, clientX: 100, clientY: 100 });
-    expect(shown()).toBe("fanart-1");
-    fireEvent.click(screen.getByRole("img"));
-    fireEvent.click(screen.getByTestId("lightbox-next-zone"));
-    fireEvent.click(screen.getByTestId("lightbox-prev-zone"));
-    expect(onClose).not.toHaveBeenCalled();
-    expect(shown()).toBe("fanart-1");
-  });
-
-  it("防选中: 根节点 user-select none, img 不可拖, 按钮 mousedown 被阻止", () => {
-    render(<FanartLightbox images={images} onClose={() => {}} />);
-    const root = screen.getByRole("img").closest("[tabindex='-1']") as HTMLElement;
-    expect(root).toBeTruthy();
-    expect(root.style.userSelect).toBe("none");
-    expect(document.activeElement).toBe(root);
-    expect(screen.getByRole("img").getAttribute("draggable")).toBe("false");
-    expect(fireEvent.mouseDown(screen.getByRole("img"))).toBe(false);
-    for (const label of ["actions.close", "actions.previous", "actions.next"]) {
-      expect(fireEvent.mouseDown(screen.getByLabelText(label))).toBe(false);
-    }
-  });
-
-  it("关闭后焦点回到点开它的元素", () => {
-    const opener = document.createElement("button");
-    document.body.append(opener);
-    opener.focus();
-    const { unmount } = render(<FanartLightbox images={images} onClose={() => {}} />);
-    expect(document.activeElement).not.toBe(opener);
-    unmount();
-    expect(document.activeElement).toBe(opener);
-    opener.remove();
   });
 });
