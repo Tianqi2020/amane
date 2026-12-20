@@ -9,7 +9,6 @@ import asyncio
 import os
 import time
 from collections.abc import AsyncGenerator
-from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +21,7 @@ from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler
 from amane.handlers.recompute_pool import (
     AUTO_MAX_PROCESSES,
     AUTO_MIN_MOVIES,
+    PipeEnd,
     PoolBroken,
     PoolUnavailable,
     RecomputePool,
@@ -50,7 +50,7 @@ def _row(run_id: str, metadata_id: int) -> dict[str, Any]:
     return row
 
 
-def ok_entry(conn: Connection, job: WorkerJob) -> None:
+def ok_entry(conn: PipeEnd, job: WorkerJob) -> None:
     async def compute(batch_no: int, ids: list[int]) -> list[dict[str, Any]]:
         await asyncio.sleep(0.01 * len(ids))
         return [_row(job.run_id, i) for i in reversed(ids)]  # 故意倒序交回: 顺序由父进程按 ids 排
@@ -59,7 +59,7 @@ def ok_entry(conn: Connection, job: WorkerJob) -> None:
     asyncio.run(serve(conn, compute))
 
 
-def error_entry(conn: Connection, job: WorkerJob) -> None:
+def error_entry(conn: PipeEnd, job: WorkerJob) -> None:
     async def compute(batch_no: int, ids: list[int]) -> list[dict[str, Any]]:
         raise ValueError("boom in worker")
 
@@ -67,17 +67,17 @@ def error_entry(conn: Connection, job: WorkerJob) -> None:
     asyncio.run(serve(conn, compute))
 
 
-def crash_entry(conn: Connection, job: WorkerJob) -> None:
+def crash_entry(conn: PipeEnd, job: WorkerJob) -> None:
     conn.send(("ready", os.getpid()))
     conn.recv()
     os._exit(3)  # 模拟子进程崩溃: 不回话直接退出
 
 
-def fail_start_entry(conn: Connection, job: WorkerJob) -> None:
+def fail_start_entry(conn: PipeEnd, job: WorkerJob) -> None:
     conn.send(("error", "cannot open database"))
 
 
-def slow_entry(conn: Connection, job: WorkerJob) -> None:
+def slow_entry(conn: PipeEnd, job: WorkerJob) -> None:
     async def compute(batch_no: int, ids: list[int]) -> list[dict[str, Any]]:
         await asyncio.sleep(60)
         return []

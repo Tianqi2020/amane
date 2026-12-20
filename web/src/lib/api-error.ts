@@ -33,6 +33,16 @@ export function extractFieldErrors(error: unknown): FieldError[] {
   return [];
 }
 
+/**
+ * (fork) 保存会清空已保存的凭据或站点出口时后端回的 409 (`config/clear_guard.py`): 要用户确认的路径; 不是这种错误返回空数组.
+ */
+export function extractClearConfirm(error: unknown): string[] {
+  if (!isRecord(error) || !isRecord(error.detail)) return [];
+  const { code, paths } = error.detail;
+  if (code !== "confirm_clear" || !Array.isArray(paths)) return [];
+  return paths.filter((path): path is string => typeof path === "string");
+}
+
 function isValidationArray(v: unknown): v is ValidationError[] {
   return (
     Array.isArray(v) &&
@@ -50,6 +60,10 @@ export function extractErrorMessage(error: unknown, fallback: string): string {
   if (isRecord(error)) {
     const detail = error.detail;
     if (typeof detail === "string" && detail.trim()) return detail;
+    // (fork) 带 code 的结构化错误 (如 409 confirm_clear) 自带中文说明
+    if (isRecord(detail) && typeof detail.message === "string" && detail.message.trim()) {
+      return detail.message;
+    }
     if (isFieldErrorArray(detail)) {
       return detail.map((item) => item.message).join("; ");
     }

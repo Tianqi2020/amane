@@ -99,6 +99,7 @@ async def test_patch_new_value_replaces_and_empty_clears(client: AsyncClient, ap
             },
             "r18": {"dsn": "postgresql://admin:***@db:5432/other"},
             "discard": {"password": "FAKE-NEW-RAR"},
+            "_confirm_clear": ["media_server.api_key"],
         },
     )
     assert resp.status_code == 200, resp.text
@@ -318,6 +319,7 @@ async def test_config_update_log_has_the_changed_key_names_but_no_values(client:
     requested = next(entry for entry in logs if entry["event"] == "config update requested")
     assert requested["keys"] == ["forum.enabled", "llm.api_key", "scraping.site_config.javdb"]
     assert requested["keys_basis"] == "changed"
+    assert requested["client"] and requested["user_agent"].startswith("python-httpx")  # (fork) 谁发的保存
     assert "FAKE-NEW" not in str(logs)
 
 
@@ -339,3 +341,31 @@ def test_only_a_fully_masked_value_counts_as_unchanged() -> None:
     assert changed_keys({"net": {"proxy": "***", "note": "a***b"}}, current) == [
         "net.note"
     ]  # 碰巧含 *** 的值照常算改了
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clearing_saved_credentials_needs_confirmation(client: AsyncClient, app: FastAPI) -> None:
+    """(fork) 把已保存的凭据 / 站点出口清空: 没确认回 409 (只带路径, 不带值), 设置不变; 带 ``_confirm_clear`` 才清."""
+    _seed(app)
+    patch = {"media_server": {"api_key": ""}, "scraping": {"site_config": {"javdb": {"cookie": {}}}}}
+    with structlog.testing.capture_logs() as logs:
+        refused = await client.patch("config", json=patch)
+    assert refused.status_code == 409, refused.text
+    warned = next(entry for entry in logs if entry["event"] == "config update needs clear confirmation")
+    assert warned["client"] and warned["user_agent"].startswith("python-httpx")
+    detail = refused.json()["detail"]
+    assert detail["code"] == "confirm_clear"
+    assert detail["paths"] == ["media_server.api_key", "scraping.site_config.javdb.cookie"]
+    _assert_no_secret(refused.text)
+    assert _hot(app).media_server.api_key == SECRETS["emby"]
+    assert _hot(app).scraping.site_config["javdb"].cookie == {"sid": SECRETS["cookie"]}
+
+    bad = await client.patch("config", json={**patch, "_confirm_clear": "yes"})
+    assert bad.status_code == 422
+    partly = await client.patch("config", json={**patch, "_confirm_clear": ["media_server.api_key"]})
+    assert partly.status_code == 409 and partly.json()["detail"]["paths"] == ["scraping.site_config.javdb.cookie"]
+
+    ok = await client.patch("config", json={**patch, "_confirm_clear": ["media_server", "scraping.site_config.javdb"]})
+    assert ok.status_code == 200, ok.text
+    assert not _hot(app).media_server.api_key
+    assert _hot(app).scraping.site_config["javdb"].cookie == {}

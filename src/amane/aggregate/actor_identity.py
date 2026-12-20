@@ -1002,6 +1002,8 @@ def snapshot_fingerprint(meta: ActorMetadata) -> str:
     (页面多几部作品、换头像、改简介不是换了一个人; 别名入库前还会按演员页原文剔过作品名, 两边口径不同)."""
     dumped = meta.model_dump(mode="json")
     payload: dict[str, object] = {name: dumped.get(name) for name in _FINGERPRINT_FIELDS}
+    if meta.current_name_basis:  # (fork) 按作品署名推出来的现名 (avbase) 随新作品变化, 不是页面本身换了人
+        payload["current_name"] = None
     url = meta.source_url
     payload["source_path"] = urlsplit(url).path.rstrip("/") if url else None
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]

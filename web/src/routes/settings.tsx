@@ -28,11 +28,13 @@ import {
 import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useRestartServer } from "@/hooks/use-restart-server";
-import { extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
+import { extractClearConfirm, extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 
 /** 请求体保留键: 用户已确认这些地址改了之后, 已保存的凭据照旧发往新地址 (后端 `config/secrets.py::CONFIRM_KEY`). */
 const CONFIRM_REBIND_KEY = "_confirm_rebind";
+/** (fork) 请求体保留键: 用户已确认清空这些已保存的凭据 / 站点出口 (后端 `config/clear_guard.py::CLEAR_CONFIRM_KEY`). */
+const CONFIRM_CLEAR_KEY = "_confirm_clear";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -91,7 +93,7 @@ function SettingsPage() {
   const narrow = useNarrowViewport("md");
   const { data: schema, isLoading: schemaLoading, error: schemaError } = useConfigSchema();
   const { data: values, isLoading: valuesLoading, error: valuesError } = useConfig();
-  const saveMutation = useUpdateConfig();
+  const saveMutation = useUpdateConfig({ handlesClearConfirm: true });
   const queryClient = useQueryClient();
   const stageLabels = useStageLabels();
   const hintSeq = useRef(0);
@@ -100,6 +102,13 @@ function SettingsPage() {
     key: string;
     patch: Record<string, unknown>;
     targets: string[];
+  } | null>(null);
+  // (fork) 后端回 409: 这次保存会清空已保存的凭据 / 出口, 等用户确认.
+  const [clearing, setClearing] = useState<{
+    key: string;
+    patch: Record<string, unknown>;
+    rebind: string[];
+    paths: string[];
   } | null>(null);
 
   const restartServer = useRestartServer();
@@ -179,7 +188,12 @@ function SettingsPage() {
     });
   };
 
-  const submit = async (key: string, patch: Record<string, unknown>, confirmed: string[]) => {
+  const submit = async (
+    key: string,
+    patch: Record<string, unknown>,
+    confirmed: string[],
+    clears: string[] = [],
+  ) => {
     const [before, restartBefore] = await Promise.all([
       fetchSummary().catch(() => null),
       fetchRestartPending()
@@ -188,12 +202,17 @@ function SettingsPage() {
     ]);
     const body: Record<string, unknown> = { [key]: patch };
     if (confirmed.length > 0) body[CONFIRM_REBIND_KEY] = confirmed;
+    if (clears.length > 0) body[CONFIRM_CLEAR_KEY] = clears;
     saveMutation.mutate(
       { body },
       {
         onSuccess: () => {
           void notifyAfterSave(before).catch(() => undefined);
           void promptRestart(restartBefore).catch(() => undefined);
+        },
+        onError: (error) => {
+          const paths = extractClearConfirm(error);
+          if (paths.length > 0) setClearing({ key, patch, rebind: confirmed, paths });
         },
       },
     );
@@ -211,7 +230,7 @@ function SettingsPage() {
   // (fork) 最近一次保存成功的 section (请求体里除确认键外的那个键) 与时间.
   const savedBody = saveMutation.isSuccess ? saveMutation.variables?.body : undefined;
   const savedSection = savedBody
-    ? Object.keys(savedBody).find((k) => k !== CONFIRM_REBIND_KEY)
+    ? Object.keys(savedBody).find((k) => k !== CONFIRM_REBIND_KEY && k !== CONFIRM_CLEAR_KEY)
     : undefined;
   const lastSaved = useMemo(
     () =>
@@ -297,6 +316,29 @@ function SettingsPage() {
           <Text size="sm">{t("rebindConfirm.body")}</Text>
           {rebind?.targets.map((target) => (
             <Code key={target}>{target.slice(1)}</Code>
+          ))}
+        </Stack>
+      </FormModal>
+
+      <FormModal
+        opened={clearing !== null}
+        onClose={() => setClearing(null)}
+        title={t("clearConfirm.title")}
+        size="simple"
+        stickyFooter={false}
+        submitting={saveMutation.isPending}
+        submitColor="red"
+        submitLabel={t("clearConfirm.confirm")}
+        cancelLabel={t("clearConfirm.cancel")}
+        onSubmit={() => {
+          if (clearing) void submit(clearing.key, clearing.patch, clearing.rebind, clearing.paths);
+          setClearing(null);
+        }}
+      >
+        <Stack gap="md">
+          <Text size="sm">{t("clearConfirm.body")}</Text>
+          {clearing?.paths.map((path) => (
+            <Code key={path}>{path}</Code>
           ))}
         </Stack>
       </FormModal>

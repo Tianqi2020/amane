@@ -6,11 +6,13 @@ cookie 值是凭据: 响应与日志都不含值, 日志只写站点名与数量
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ...config import SiteConfig
+from ...config.clear_guard import CLEAR_CONFIRM_KEY  # (fork)
 from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
@@ -27,7 +29,7 @@ from ..models import (
     LoginCircuitResponse,
     LoginWindowResponse,
 )
-from .config import save_config_patch
+from .config import request_origin, save_config_patch
 
 logger = structlog.get_logger()
 
@@ -59,6 +61,7 @@ async def _store_cookies(
     config: ConfigDep,
     runtime: RuntimeDep,
     repo: RepoDep,
+    origin: dict[str, str] | None = None,  # (fork) 保存日志记来源 (``config.py::request_origin``)
 ) -> None:
     """把 (名, 值, 过期时间) 存进该站设置: ``merge`` 保留旧项, ``replace`` 清掉旧项与旧过期记录."""
     cookie = dict(cfg.cookie) if mode == "merge" else {}
@@ -69,12 +72,14 @@ async def _store_cookies(
             expires.pop(name, None)
         else:
             expires[name] = expiry
-    patch = {
+    patch: dict[str, Any] = {
         "scraping": {
             "site_config": {site: {**cfg.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
         }
     }
-    await save_config_patch(patch, config, runtime, repo)
+    if mode != "merge":  # (fork) 用户选了「替换」: 清掉旧项是他的本意 (``config/clear_guard.py``)
+        patch[CLEAR_CONFIRM_KEY] = [f"scraping.site_config.{site}.cookie"]
+    await save_config_patch(patch, config, runtime, repo, origin=origin)
 
 
 @router.get("/{site}/cookies", response_model=CookieListResponse)
@@ -87,7 +92,7 @@ async def list_cookies(site: str, config: ConfigDep) -> CookieListResponse:
 
 @router.post("/{site}/cookies/import", response_model=CookieImportResponse)
 async def import_site_cookies(
-    site: str, req: CookieImportRequest, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
+    site: str, req: CookieImportRequest, request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
 ) -> CookieImportResponse:
     cfg = _site_config(config, site)
     cls = registry.get(site)
@@ -101,7 +106,14 @@ async def import_site_cookies(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     await _store_cookies(
-        site, cfg, [(c.name, c.value, c.expires) for c in result.cookies], req.mode, config, runtime, repo
+        site,
+        cfg,
+        [(c.name, c.value, c.expires) for c in result.cookies],
+        req.mode,
+        config,
+        runtime,
+        repo,
+        request_origin(request),
     )
     # 导入的值与原来完全相同时配置没变化, 重建不会重置会话: 导入 = 用户重新给了 cookie, 一律解除熔断.
     suspended_until = None

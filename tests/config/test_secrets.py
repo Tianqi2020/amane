@@ -690,13 +690,20 @@ def test_env_defaults_to_masked_except_safe_names() -> None:
         {
             "llm": {
                 "local_service": {
-                    "env": {"OLLAMA_MODELS": "D:/m", "CUDA_VISIBLE_DEVICES": "0", "FOO": "bar", "TOKEN2": "x"}
+                    "env": {
+                        "OLLAMA_MODELS": "D:/m",
+                        "OLLAMA_KV_CACHE_TYPE": "q8_0",
+                        "CUDA_VISIBLE_DEVICES": "0",
+                        "FOO": "bar",
+                        "TOKEN2": "x",
+                    }
                 }
             }
         },
     )
     assert out["llm"]["local_service"]["env"] == {
         "OLLAMA_MODELS": "D:/m",
+        "OLLAMA_KV_CACHE_TYPE": "q8_0",
         "CUDA_VISIBLE_DEVICES": "0",
         "FOO": SECRET_PLACEHOLDER,
         "TOKEN2": SECRET_PLACEHOLDER,

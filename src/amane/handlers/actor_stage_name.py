@@ -27,6 +27,7 @@ from ..aggregate.actor_second_evidence import (
     gender_contradiction,
     trusted_snapshots,
 )
+from ..aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, decide_current_name  # (fork)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -149,7 +150,10 @@ class StageNameUpdater:
         final = actor.name
         handled: set[int] = set()
 
-        current = (meta.current_name or "").strip()
+        # (fork) 最新艺名先看 avbase 原创作品的署名与资料站主名, 再看 sougouwiki 跳转 (``aggregate/latest_stage_name.py``)
+        decided = await self.latest_name(actor, meta)
+        current = decided.name if decided is not None else ""
+        basis = decided.basis if decided is not None else SOUGOUWIKI_BASIS
         if (
             year_marked_base(current) == actor.name
         ):  # (fork) 跳转到带年份的页面: 年份已在展示名上去掉 (``drop_year_marker``), 不改回去
@@ -167,7 +171,7 @@ class StageNameUpdater:
             holder = next((a for a in holders if a.name == current), holders[0] if holders else None)
             if holder is None:
                 renamed = await self._repo.rename_actor_with_review(
-                    actor_id, current, self._draft([actor.name, current], "sougouwiki 记载的最新艺名", current)
+                    actor_id, current, self._draft([actor.name, current], basis, current)
                 )
                 if renamed is not None:
                     final = current
@@ -177,7 +181,7 @@ class StageNameUpdater:
                 assert holder.id is not None
                 handled.add(holder.id)
                 if not self._declined([actor.name, holder.name], declined):
-                    reason = "sougouwiki 记载的最新艺名已是另一个演员的名字"
+                    reason = f"{basis}已是另一个演员的名字"
                     own_evidence = await self._evidence(holder.id, page_ids, listed)
                     check = await self.pair_check(actor_id, holder.id)
                     conflict = check.hard
@@ -288,6 +292,13 @@ class StageNameUpdater:
             shared_alias_skipped=outcome.shared_alias_skipped,
         )
         return outcome
+
+    async def latest_name(self, actor: Actor, meta: ActorMetadata | None) -> CurrentName | None:
+        """(fork) 这位演员的最新艺名与依据: 库里身份可信的站点快照 (与第二条独立证据同一口径, ``trusted_snapshots``) 加这次的 sougouwiki 结果,
+        按 ``aggregate/latest_stage_name.py`` 的顺序定."""
+        assert actor.id is not None
+        records = await self._repo.list_actor_identity_records(actor.id)
+        return decide_current_name(trusted_snapshots(actor.raw, {r.site: r.status for r in records}), meta)
 
     @staticmethod
     def _declined(names: list[str], declined: Iterable[frozenset[str]]) -> bool:

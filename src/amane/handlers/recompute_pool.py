@@ -14,15 +14,21 @@ import asyncio
 import contextlib
 import multiprocessing
 import os
+import sys
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from typing import Any, Literal
 
 import structlog
+
+# 管道两端的类型随平台不同 (Windows 上 ``Pipe()`` 给的是 ``PipeConnection``, 不是 ``Connection`` 的子类).
+if sys.platform == "win32":
+    from multiprocessing.connection import PipeConnection as PipeEnd
+else:
+    from multiprocessing.connection import Connection as PipeEnd
 
 logger = structlog.get_logger()
 
@@ -49,7 +55,7 @@ class WorkerJob:
     rating: str
 
 
-type WorkerEntry = Callable[[Connection, WorkerJob], None]
+type WorkerEntry = Callable[[PipeEnd, WorkerJob], None]
 """子进程入口 (模块顶层函数, spawn 要能按名字导入)."""
 
 
@@ -79,7 +85,7 @@ def auto_processes(movies: int, requested: int | None, *, allow_model_calls: boo
 @dataclass(slots=True)
 class _Worker:
     process: BaseProcess
-    conn: Connection
+    conn: PipeEnd
     pid: int | None = None
 
 
@@ -187,7 +193,7 @@ class RecomputePool:
             worker.conn.close()
 
 
-async def serve(conn: Connection, compute: Callable[[int, list[int]], Awaitable[Sequence[Mapping[str, Any]]]]) -> None:
+async def serve(conn: PipeEnd, compute: Callable[[int, list[int]], Awaitable[Sequence[Mapping[str, Any]]]]) -> None:
     """子进程的收发循环: 收到 ``(批号, ids)`` 就算并交回结果行, 收到 ``None`` 或父进程断开就结束.
 
     组装完成之后才调用 (调用前先发 ``("ready", pid)``). 计算抛出时把出错说明发回父进程再结束.
