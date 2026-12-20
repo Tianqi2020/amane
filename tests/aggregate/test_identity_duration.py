@@ -1,5 +1,7 @@
 """文件时长先行 (``duration_screen`` / ``judge_sites`` 的 A 档): 没有旧 NFO 也做, 差很远且判为不同片才排除, 同作品不同商品降级."""
 
+import pytest
+
 from amane.aggregate.identity import (
     DurationRelation,
     FileWitness,
@@ -118,3 +120,80 @@ def test_matching_duration_does_not_overrule_a_different_title_and_actors() -> N
     b = _film("作品Bのタイトルがここに入ります", ["女優B"], 120, "2019-01-01")
     judgement = judge_sites(_views({"dmm": a, "r18dev:jp": a, "javbus": b}), witness=_witness(120))
     assert "javbus" in judgement.excluded or "javbus" in judgement.disputed
+
+
+_REAL = _film("本物の作品のタイトルがここに入ります", ["本物の女優"], 130, "2018-03-30").model_copy(
+    update={"studio": "片商甲"}
+)
+_OLD = _film("昔の睡眠物シリーズ第二巻", ["別の女優"], 120, "2004-05-20").model_copy(update={"studio": "片商乙"})
+_REISSUE = _REAL.model_copy(update={"release": "2021-11-03", "studio": "片商丙", "actors": [], "title": None})
+
+
+@pytest.mark.parametrize(
+    ("results", "minutes", "excluded", "held", "basis"),
+    [
+        pytest.param(
+            {"dmm": _REAL, "official": _REAL, "mgstage": _REAL, "r18dev:jp": _OLD},
+            132.8,
+            {"r18dev"},
+            set(),
+            "file_duration",
+            id="两群片长都在容差里-明显更接近文件的一群为准",
+        ),
+        pytest.param(
+            {"dmm": _REAL, "official": _REAL, "r18dev:jp": _OLD.model_copy(update={"runtime": 115})},
+            134.0,
+            {"r18dev"},
+            set(),
+            "confirmed_anchor",
+            id="吻合的权威站分属不同站点组也算已确认锚",
+        ),
+        pytest.param(
+            {"dmm": _REAL, "mgstage": _REAL, "official": _REISSUE},
+            130.0,
+            set(),
+            {"official"},
+            "majority",
+            id="时长分不出-独立站点组多数为准-少数只搁置",
+        ),
+        pytest.param(
+            {"dmm": _REAL, "mgstage": _REAL, "official": _REISSUE},
+            None,
+            set(),
+            {"official"},
+            "majority",
+            id="文件时长未知也按多数",
+        ),
+        pytest.param(
+            {"dmm": _REAL, "r18dev:jp": _REAL, "official": _REISSUE},
+            130.0,
+            set(),
+            set(),
+            "",
+            id="同源镜像只算一组-一对一定不下",
+        ),
+        pytest.param(
+            {"dmm": _REAL, "official": _OLD.model_copy(update={"runtime": 130})},
+            130.0,
+            set(),
+            set(),
+            "",
+            id="两站各执一词且片长相同-整批存疑",
+        ),
+    ],
+)
+def test_authority_dispute_is_settled_by_duration_then_by_independent_groups(
+    results: dict[str, MediaMetadata], minutes: float | None, excluded: set[str], held: set[str], basis: str
+) -> None:
+    """权威站之间判为不同片: 先按文件时长 (吻合的锚 / 片长明显更接近), 再按独立站点组多数; 都定不下时整批存疑, 不排除."""
+    judgement = judge_sites(_views(results), witness=_witness(minutes))
+    assert set(judgement.excluded) == excluded
+    assert set(judgement.held) == held
+    for site in (*excluded, *held):
+        ex = judgement.excluded.get(site) or judgement.held[site]
+        assert ex.basis == basis and ex.needs_review is (site in held)
+    if held:
+        assert set(judgement.disputed) >= held and not judgement.settled
+        assert not set(judgement.main) & held
+    if not excluded and not held:
+        assert judgement.disputed and not judgement.settled and judgement.main == ()
