@@ -192,6 +192,19 @@ async def resolve_actor_by_name(
     return actor
 
 
+async def generic_witness(session: AsyncSession, name: str, candidates: Collection[str]) -> str | None:
+    """(fork) 泛称署名的佐证: ``name`` 除展示名实体外至少有两位演员当别名 (多人共用, 与 ``actor_stage_name.alias_is_shared`` 同口径) 时,
+    ``candidates`` (同片网上来源名单里的别的名字) 里恰有一位演员 (按展示名或别名认) 把 ``name`` 当别名, 就返回她的展示名; 否则 ``None``.
+    只写名不写姓的官方署名 (``ゆり``) 说明不了是谁, 别的站同一部片写的全名 (``紗々原ゆり``) 能."""
+    owners = {int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()}
+    display = (await session.exec(select(Actor.id).where(Actor.name == name))).first()
+    if len(owners - {display}) < 2:
+        return None
+    found = await _actor_ids_holding(session, [c for c in candidates if c != name]) & owners
+    actor = await session.get(Actor, next(iter(found))) if len(found) == 1 else None
+    return actor.name if actor is not None else None
+
+
 async def _sole_display_holder(session: AsyncSession, co_names: Collection[str], existing: Actor) -> Actor | None:
     """(fork) 展示名是括号写法之一的另一位演员, 恰好一位时返回她."""
     found = (
