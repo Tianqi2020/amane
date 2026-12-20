@@ -147,7 +147,7 @@ def test_single_spelling_of_a_shared_name_is_not_flagged() -> None:
 
 
 def test_short_name_widens_only_to_a_full_name_among_its_candidates() -> None:
-    """SGA-125 型: 短名「ほのか」是十几个实体的别名 (真实查询: 歧义, 不给 id; 候选里有全名的实体 52). 两个站写全名、实体在候选里才换;
+    """SGA-125 型: 短名「ほのか」是好几个实体的别名 (真实查询: 歧义, 不给 id; 候选里有全名的实体 52). 两个站写全名、实体在候选里才换;
     全名的实体不在短名候选里的 (另一个人), 不换."""
     short, full = "ほのか", "辻井ほのか"
     sources = [
