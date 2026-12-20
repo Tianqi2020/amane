@@ -3,19 +3,20 @@
 - 片名写中文版时 ``<originaltitle>`` 写日文原名 (``NfoView.original_title``).
 - 演员名换成中文版时性别表跟着改键, 去掉男演员的判断不受影响.
 - 「只用可靠的」不用机翻; 没有中文版、机翻失败的退回原名.
-写 NFO、算第三层依据与过期检查都用同一份副本 (``nfo_view``), 中文版变了 NFO 就算过期.
+写 NFO、算第三层依据与过期检查都用同一份副本 (``nfo_view``), 中文版变了 NFO 就算过期; 没拿到的图片 / 预告片网址也不进这份副本.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..db.localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ..db.models import FacetKind, Metadata
 from ..db.repo_types import FacetRename
-from ..enums import ActorGender, NameKind, NameNfoChoice
+from ..enums import ActorGender, DownloadableResource, NameKind, NameNfoChoice
+from ..media.nfo_obtained import obtained_url_keys, obtained_url_updates
 
 if TYPE_CHECKING:
     from ..config import NameZhConfig
@@ -46,7 +47,25 @@ async def nfo_view(
     cfg: NameZhConfig,
     metadata: Metadata,
     actor_genders: Mapping[str, ActorGender] | None,
+    download_kinds: Collection[DownloadableResource] = (),
 ) -> NfoView:
+    """``download_kinds`` 是设置里下载的种类: 这些种类没拿到的网址不进副本 (见 ``media/nfo_obtained.py``)."""
+    keys = obtained_url_keys(metadata, download_kinds)
+    obtained = await repo.usable_resource_keys(keys) if keys else set()
+    updates: dict[str, object] = dict(obtained_url_updates(metadata, download_kinds, obtained))
+    names, genders = await _name_updates(repo, cfg, metadata, actor_genders)
+    updates.update(names)
+    if not updates:
+        return NfoView(metadata, actor_genders)
+    # 只供写盘的临时副本, 不进任何会话 (不用 model_copy: 它与原对象共用 ORM 状态, 改副本会被当成改库里那一行).
+    view = Metadata.model_validate({**metadata.model_dump(), **updates})
+    return NfoView(view, genders, metadata.title if "title" in updates else None)
+
+
+async def _name_updates(
+    repo: Repository, cfg: NameZhConfig, metadata: Metadata, actor_genders: Mapping[str, ActorGender] | None
+) -> tuple[dict[str, object], Mapping[str, ActorGender] | None]:
+    """按 NFO 写法换成中文版的字段, 连同跟着演员名改键的性别表."""
     choices = {
         NameKind.TITLE: cfg.nfo_title,
         NameKind.ACTOR: cfg.nfo_actors,
@@ -55,7 +74,7 @@ async def nfo_view(
         NameKind.PUBLISHER: cfg.nfo_publisher,
     }
     if not cfg.enabled or all(choice is NameNfoChoice.ORIGINAL for choice in choices.values()):
-        return NfoView(metadata, actor_genders)
+        return {}, actor_genders
     target = str(cfg.target)
 
     async def one(kind: NameKind, text: str | None) -> str | None:
@@ -81,11 +100,7 @@ async def nfo_view(
             updates["actors"] = [mapped[name] for name in actors]
             if actor_genders is not None:
                 genders = {mapped.get(name, name): gender for name, gender in actor_genders.items()}
-    if not updates:
-        return NfoView(metadata, actor_genders)
-    # 只供写盘的临时副本, 不进任何会话 (不用 model_copy: 它与原对象共用 ORM 状态, 改副本会被当成改库里那一行).
-    view = Metadata.model_validate({**metadata.model_dump(), **updates})
-    return NfoView(view, genders, metadata.title if "title" in updates else None)
+    return updates, genders
 
 
 async def nfo_actor_name(repo: Repository, cfg: NameZhConfig, name: str) -> str | None:

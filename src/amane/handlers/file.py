@@ -716,7 +716,7 @@ async def execute_file_operations(
     subtitle_extensions: Sequence[str] | None = None,
     source_library: Library | None = None,
     legacy_context: LegacyContext | None = None,
-    nfo_names: NfoView | None = None,  # (fork) 名称中文版: 写进 NFO 的那份副本 (路径与文件夹名仍按 metadata)
+    nfo_names: Callable[[], Awaitable[NfoView]] | None = None,  # (fork) NFO 副本: 图片落盘后才取, 这次下到的算拿到
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_subtitle``.
 
@@ -843,7 +843,7 @@ async def execute_file_operations(
                     is NfoBackupOutcome.EXTRA_BACKUP
                 )
             # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
-            view = nfo_names or NfoView(metadata, actor_genders)  # (fork) 名称中文版
+            view = await nfo_names() if nfo_names is not None else NfoView(metadata, actor_genders)  # (fork)
             basis = await basis_for(view.metadata, nfo_options, view.actor_genders)
             with output_owner(basis=basis):
                 await write_nfo_file(
@@ -1047,7 +1047,11 @@ async def apply_file_operations(
         subtitle_extensions=library.subtitle_extensions,
         source_library=library,
         legacy_context=legacy_context,
-        nfo_names=await nfo_view(repo, config.name_zh, metadata, actor_genders) if write_nfo else None,  # (fork)
+        nfo_names=(
+            (lambda: nfo_view(repo, config.name_zh, metadata, actor_genders, config.scraping.download_resources))
+            if write_nfo
+            else None
+        ),  # (fork)
     )
     if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
         await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])
