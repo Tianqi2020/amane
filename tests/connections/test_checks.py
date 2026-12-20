@@ -57,13 +57,12 @@ async def test_check_site_passes_the_trigger_to_the_bypass(monkeypatch: pytest.M
 
         return LoginCheck(LoginState.LOGGED_IN, url="u", marker="ok")
 
-    from amane.crawlers.base import Crawler
-
     class _Crawler:
-        client = object()
-        base_url = "https://x.test"
-        cookies = {"sid": "x"}
-        headers: dict[str, str] = {}
+        def __init__(self) -> None:
+            self.client = object()
+            self.base_url = "https://x.test"
+            self.cookies = {"sid": "x"}
+            self.headers: dict[str, str] = {}
 
     monkeypatch.setattr(checks, "Crawler", _Crawler)
     monkeypatch.setattr(checks, "check_login", fake_check)
@@ -72,7 +71,6 @@ async def test_check_site_passes_the_trigger_to_the_bypass(monkeypatch: pytest.M
     assert await check_site(runtime, SITE, TRIGGER_SCHEDULED) is None
     assert await check_site(runtime, SITE, TRIGGER_MANUAL) is None
     assert seen == [False, True]
-    assert Crawler is not None
 
 
 @pytest.mark.asyncio
