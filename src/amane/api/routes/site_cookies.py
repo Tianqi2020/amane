@@ -6,11 +6,13 @@ cookie 值是凭据: 响应与日志都不含值, 日志只写站点名与数量
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, HTTPException
 
 from ...config import SiteConfig
+from ...config.clear_guard import CLEAR_CONFIRM_KEY  # (fork)
 from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
@@ -69,11 +71,13 @@ async def _store_cookies(
             expires.pop(name, None)
         else:
             expires[name] = expiry
-    patch = {
+    patch: dict[str, Any] = {
         "scraping": {
             "site_config": {site: {**cfg.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
         }
     }
+    if mode != "merge":  # (fork) 用户选了「替换」: 清掉旧项是他的本意 (``config/clear_guard.py``)
+        patch[CLEAR_CONFIRM_KEY] = [f"scraping.site_config.{site}.cookie"]
     await save_config_patch(patch, config, runtime, repo)
 
 

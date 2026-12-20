@@ -26,9 +26,9 @@ def _hot(patch: dict[str, Any]) -> HotSettings:
     return HotSettings.model_validate(patch)
 
 
-def _roundtrip(tmp_path: Any, patch: dict[str, Any]) -> HotSettings:
+def _roundtrip(tmp_path: Any, patch: dict[str, Any], confirm_clear: tuple[str, ...] = ()) -> HotSettings:
     config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=HotSettings())
-    config.update(patch)
+    config.update(patch, confirm_clear=confirm_clear)
     with open(config.cold.config_path, "rb") as f:
         return HotSettings.load_lenient(tomllib.load(f))
 
@@ -58,7 +58,7 @@ class TestDefaults:
     @pytest.mark.parametrize("site", WAYBACK)
     def test_explicit_empty_list_and_site_scope_survive_save_and_reload(self, tmp_path: Any, site: str) -> None:
         patch = {"scraping": {"site_config": {site: {"proxy_exits": [], "rate_limit_scope": "site"}}}}
-        cfg = _roundtrip(tmp_path, patch).scraping.site_config[site]
+        cfg = _roundtrip(tmp_path, patch, (f"scraping.site_config.{site}.proxy_exits",)).scraping.site_config[site]
         assert cfg.proxy_exits == [] and cfg.rate_limit_scope == "site"
 
     @pytest.mark.parametrize("site", WAYBACK)

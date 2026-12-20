@@ -64,6 +64,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
@@ -4130,17 +4131,21 @@ class ConfigManager:
 
         return cls(cold=cold, hot=hot)
 
-    def update(self, patch: HotSettings | dict) -> None:
-        """校验通过后持久化并交换引用. 校验失败不改动当前配置."""
+    def update(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> None:
+        """校验通过后持久化并交换引用. 校验失败不改动当前配置. ``confirm_clear`` 见 ``preview``."""
         if isinstance(patch, HotSettings):
             patch = patch.model_dump(exclude_unset=True)
         if not patch:
             return
 
-        new_hot = self.preview(patch)
+        new_hot = self.preview(patch, confirm_clear=confirm_clear)
+        # (fork) 确认过的清空也记下来 (只有路径): 以后查「谁把登录清了」有据可查.
+        cleared = check_clears(HotSettings, self._hot.model_dump(), new_hot.model_dump(), confirm_clear)
 
         self._persist(new_hot)
         self._set_hot(new_hot)
+        if cleared:
+            logger.warning("saved settings cleared", paths=cleared)
 
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
@@ -4159,8 +4164,10 @@ class ConfigManager:
             Path(tmp_path).replace(path)
         self._set_hot(snapshot.hot)
 
-    def preview(self, patch: HotSettings | dict) -> HotSettings:
-        """校验补丁但不持久化, 也不改动当前配置."""
+    def preview(self, patch: HotSettings | dict, *, confirm_clear: Collection[str] = ()) -> HotSettings:
+        """校验补丁但不持久化, 也不改动当前配置.
+
+        (fork) 会清空已保存的凭据 / 出口、而路径不在 ``confirm_clear`` 里时抛 ``ClearConfirmRequired`` (``config/clear_guard.py``)."""
         if isinstance(patch, HotSettings):
             patch = patch.model_dump(exclude_unset=True)
         if not patch:
@@ -4169,7 +4176,9 @@ class ConfigManager:
         merged = _deep_merge(current, patch, HotSettings)
         _remember_replaced_password(current, merged)
         _drop_stale_cookie_expires(current, merged)
-        return HotSettings(**merged)
+        result = HotSettings(**merged)
+        check_clears(HotSettings, current, result.model_dump(), confirm_clear)  # (fork)
+        return result
 
     def _persist(self, hot: HotSettings) -> None:
         """临时文件 + os.replace."""
