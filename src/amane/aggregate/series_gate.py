@@ -4,14 +4,17 @@
 
 - 单个字符 (「B」): 站点把页面上的别的角标当成了系列;
 - 与影片的类型标签相同 (「AV Debut」): 那是类别, 不是系列;
-- 整句片名: 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名).
-  比对用的片名与标签只取网上来源的, 旧 NFO 的不算 (调用方负责排除).
+- 整句片名: 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名);
+  片名在系列名后面紧接独立的卷号 (``○○ 14``、``○○ VOL.3``、``○○ 第5弾``) 时是「系列名 + 卷号」的标准写法, 不算整句片名.
+  比对用的片名与标签只取网上来源的, 旧 NFO 的不算 (调用方负责排除);
+- 被截断的写法: 以省略号结尾 (站点列表页截短的), 而别的来源给了以它开头的完整写法.
 
 官方都没给系列、别的来源说法不一时, 按独立站点组 (``site_group``) 多数取; 票数打平就不取 (留空), 由调用方写日志 (``SeriesGate.note``).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -26,6 +29,11 @@ _MIN_CONTAINED = 8
 _MIN_SHARE = 0.8
 _MIN_TITLE_KEY_FOR_CONTAINS = 3
 """片名比对键不到这么多个字时, 不做「系列名包含整个片名」的否决 (1~2 字的片名几乎什么系列名里都包含得了)."""
+_VOLUME_AFTER = re.compile(
+    r"^\W*(?:vol|no|part|第)?\W*(?:\d+|[Ⅰ-Ⅻⅰ-ⅻ]+)(?:st|nd|rd|th|弾|巻|章|話|集|作|部)?(?!\w)", re.IGNORECASE
+)
+"""片名里系列名后面紧接的独立卷号; 数字后面直接跟字 (``4時間``、``14人``) 的是片长 / 人数, 不算卷号."""
+_ELLIPSIS = ("…", "...", "‥", "．．．")
 
 
 def not_a_series_reason(value: str, *, titles: Iterable[str], tags: Iterable[str]) -> str | None:
@@ -42,9 +50,31 @@ def not_a_series_reason(value: str, *, titles: Iterable[str], tags: Iterable[str
             continue
         if key == title_key or (len(title_key) >= _MIN_TITLE_KEY_FOR_CONTAINS and title_key in key):
             return "是整句片名"
-        if len(key) >= _MIN_CONTAINED and key in title_key and len(key) / len(title_key) >= _MIN_SHARE:
+        if (
+            len(key) >= _MIN_CONTAINED
+            and key in title_key
+            and len(key) / len(title_key) >= _MIN_SHARE
+            and not _volume_follows(key, title)
+        ):
             return "是整句片名"
     return None
+
+
+def _volume_follows(key: str, title: str) -> bool:
+    """片名里比对键 ``key`` 那一段 (系列名) 后面紧接独立的卷号."""
+    for end in range(1, len(title) + 1):
+        if key in match_key(title[:end]):
+            return _VOLUME_AFTER.match(title[end:]) is not None
+    return False
+
+
+def _truncated(value: str, others: Iterable[str]) -> bool:
+    """以省略号结尾, 且别的写法以它 (去掉省略号) 开头而更长: 站点截短了的系列名."""
+    text = value.strip()
+    if not text.endswith(_ELLIPSIS):
+        return False
+    stem = match_key(text)
+    return bool(stem) and any((k := match_key(o)) != stem and k.startswith(stem) for o in others)
 
 
 @dataclass
@@ -66,6 +96,8 @@ def build_series_gate(
     shaped: list[tuple[str, str]] = []
     for key, value in candidates:
         why = not_a_series_reason(value, titles=title_list, tags=tag_list)
+        if why is None and _truncated(value, (v for k, v in candidates if k != key)):
+            why = "被截断的写法, 别的来源有完整写法"
         if why is not None:
             gate.rejected[key] = why
         else:
