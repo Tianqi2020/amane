@@ -523,7 +523,7 @@ async def test_cast_list_apart_overridden_by_two_sites_auto_merges(repo: Reposit
     [
         pytest.param("none", RejudgeOutcome.KEEP, id="页面名字仍是对方展示名: 保持待审"),
         pytest.param("shared", RejudgeOutcome.WITHDRAW, id="页面名字后来成了多人共用的别名: 撤回"),
-        pytest.param("no_films", RejudgeOutcome.WITHDRAW, id="对方没有作品了: 撤回"),
+        pytest.param("no_films", RejudgeOutcome.WITHDRAW, id="对方没有作品了: 影片写入时就撤回"),
         pytest.param("gone", RejudgeOutcome.WITHDRAW, id="对方名字已不存在: 撤回"),
     ],
 )
@@ -552,6 +552,10 @@ async def test_cast_name_pending_is_rejudged_with_the_stage_name_rules(
             await repo.add_actor_alias(await _female(repo, name), "有本紗世")
     elif change == "no_films":
         await repo.upsert_metadata("OTHER-1", actors=["別人"])
+        # 对方成了空条目, 在影片写入的同一事务里被清掉, 待审跟着撤回 (``orphans.py::prune_dropped_facets``), 不必等重审
+        [after] = (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.WITHDRAWN]))[0]
+        assert after.id == row.id and await repo.get_actors_by_names(["有本紗世"]) == []
+        return
     elif change == "gone":
         async with repo._write_session() as session:
             other = await session.get(Actor, b)
