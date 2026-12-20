@@ -68,13 +68,15 @@ async def test_cached_reruns_do_not_request_again_once_the_consensus_was_applied
 
 @pytest.mark.asyncio
 async def test_refetch_that_stays_wrong_is_recorded_and_not_repeated() -> None:
-    """DMM 只有 2015 年那部: 带线索重取仍是旧片 (kept), 记下后不再重取."""
+    """DMM 只有 2015 年那部: 带线索重取仍是旧片 (kept), 记下后不再重取; 权威站里它是少数 (r18dev 换成了 2024 年那部), 只搁置不供值.
+    第二次胜方多了重取换过来的 r18dev, 仍是同一部片, 不再重取."""
     sites = {
         **_abf083_sites(),
         "dmm": PickingCrawler(_film(2015, 150, *OLD, "dmm"), []),
     }
     first = await _run(sites)
     assert len(sites["dmm"].queries) == 2  # 第一次 + 带线索重取
+    assert first.metadata.release == "2024-03-08" and "dmm" not in first.metadata.field_sources.values()
     cache = {**first.raw, **first.identity_raw}
     assert cache["dmm"][CONSENSUS_MARK]["result"] == "kept"
     _reset(sites)
