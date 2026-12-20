@@ -635,7 +635,8 @@ class Judgement:
     image_barred: dict[str, SiteExclusion] = field(default_factory=dict)
     """非权威站与主群有硬冲突又没有任何正面印证: 它的图片 / 剧照 / 预告不进候选表, 文字字段照常 (见 ``image_barred_sites``)."""
     held: dict[str, SiteExclusion] = field(default_factory=dict)
-    """用户文件的证据定不下来时, 与它判为不同片的站: 不排除 (快照留着), 但不给任何影片字段供值, 也不进共演补充; 记身份待审."""
+    """身份没定死、但不能供值的站 (用户文件的证据定不下来时与它判为不同片的站, 权威站分歧按多数定主群时的少数一方): 不排除 (快照留着),
+    但不给任何影片字段供值, 也不进共演补充; 记身份待审."""
     witness: WitnessReport | None = None
     """用户文件证据参与判定的记录 (没有证据或没有对立站时也带着, ``decision`` 为 ``none``)."""
     demoted: dict[str, SiteExclusion] = field(default_factory=dict)
@@ -725,6 +726,88 @@ def _anchors_clearly_closer(fd: FileDuration | None, anchors: Sequence[SiteView]
     return clearly_closer(fd, best, [other.runtime])
 
 
+@dataclass(frozen=True)
+class _DisputeOutcome:
+    winners: list[SiteView]
+    losers: list[SiteView]
+    basis: str
+    exclude: bool
+    """败方确定排除 (时长定的); 为假时败方只搁置 (``held``: 不供任何字段) 并记存疑 (多数定的)."""
+
+
+def _authority_clusters(auth: Sequence[SiteView]) -> list[list[SiteView]] | None:
+    """权威站按「同一片」(同源 ``same_family``、互相印证 ``same_film_strict`` / ``corroborated``) 连成的群;
+    某个群里有两站判为不同片时群本身不可信, 返回 None."""
+    parent = list(range(len(auth)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(auth):
+        for j in range(i + 1, len(auth)):
+            b = auth[j]
+            pair = compare_views(a, b)
+            if pair.relation is not Relation.DIFFERENT and (
+                same_family(a, b) or same_film_strict(a, b) or corroborated(pair)
+            ):
+                parent[find(i)] = find(j)
+    clusters: dict[int, list[SiteView]] = {}
+    for i, v in enumerate(auth):
+        clusters.setdefault(find(i), []).append(v)
+    out = list(clusters.values())
+    for members in out:
+        for i, a in enumerate(members):
+            if any(compare_views(a, b).relation is Relation.DIFFERENT for b in members[i + 1 :]):
+                return None
+    return out
+
+
+def _settle_authority_dispute(
+    auth: Sequence[SiteView], proven: Collection[str], fd: FileDuration | None
+) -> _DisputeOutcome | None:
+    """(fork) 权威站之间判为不同片 (同番号的另一部片、另一年的旧商品、重发版) 时定主群; 定不下返回 None (整批存疑).
+
+    依次: 时长与文件吻合 (或放行过) 的权威站彼此不冲突时以它们为准 (``confirmed_anchor``); 两边片长都在容差里时以片长明显更接近文件的一群为准
+    (``file_duration``, 口径同 ``clearly_closer``; 用户定: 同番号多部按来源片长判断); 两种都排除与胜方判为不同片的权威站.
+    时长分不出时, 独立站点组最多 (至少两组、严格多于每个对手) 的一群为准 (``majority``), 败方不排除, 只搁置并记存疑.
+    """
+
+    def beaten_by(winners: Sequence[SiteView]) -> list[SiteView]:
+        return [
+            v
+            for v in auth
+            if v not in winners and any(compare_views(w, v).relation is Relation.DIFFERENT for w in winners)
+        ]
+
+    anchors = [a for a in auth if a.site in proven]
+    if anchors and not any(
+        compare_views(a, b).relation is Relation.DIFFERENT for i, a in enumerate(anchors) for b in anchors[i + 1 :]
+    ):
+        losers = [v for v in beaten_by(anchors) if v.site not in proven]
+        if losers:
+            return _DisputeOutcome(anchors, losers, "confirmed_anchor", exclude=True)
+    clusters = _authority_clusters(auth)
+    if clusters is None or len(clusters) < 2:
+        return None
+    if fd is not None:
+        for members in clusters:
+            runtimes = [v.runtime for v in members if v.runtime and v.runtime > 0]
+            if not runtimes:
+                continue
+            best = min(runtimes, key=lambda r: abs(r * 60 - fd.seconds))
+            others = [v.runtime for c in clusters if c is not members for v in c]
+            if clearly_closer(fd, best, others) and (losers := beaten_by(members)):
+                return _DisputeOutcome(members, losers, "file_duration", exclude=True)
+    ranked = sorted(clusters, key=lambda c: len({site_group(v.site) for v in c}), reverse=True)
+    top, runner_up = (len({site_group(v.site) for v in c}) for c in ranked[:2])
+    if top >= 2 and top > runner_up and (losers := beaten_by(ranked[0])):
+        return _DisputeOutcome(ranked[0], losers, "majority", exclude=False)
+    return None
+
+
 def _judge_plain(
     views: Sequence[SiteView],
     first_site: str | None = None,
@@ -734,9 +817,9 @@ def _judge_plain(
     """对一批站做完整核对 (站与站之间, 不看用户文件).
 
     - 有权威来源: 权威之间彼此一致 (或比不出) 时它们 (加上与之同一片的聚合站) 为主群, 与权威判为不同片的聚合站
-      确定排除; 权威之间判为不同片时不排除任何站, 只记存疑.
+      确定排除; 权威之间判为不同片时按 ``_settle_authority_dispute`` 定主群, 定不下就不排除任何站, 只记存疑.
     - ``proven``: 已确认的站 (时长与文件吻合的站, 或放行记录仍有效的站): 其中的权威站直接算已确认锚, 不走单锚的扎堆保险
-      (扎堆的站自己也在 ``proven`` 里时, 时长分不出谁对, 保险照旧); 权威站之间判为不同片时以已确认的一边为准, 另一边排除.
+      (扎堆的站自己也在 ``proven`` 里时, 时长分不出谁对, 保险照旧).
     - 没有权威来源: 多数群严格大于其它群、且不会排掉受保护的站 (``first_site``, 见 ``protected_first_site``; 默认
       ``views`` 的第一个; ``NO_PROTECTED_SITE`` 表示没有) 才排除少数站; 平票或会排掉受保护的站时不排除, 只记存疑.
     """
@@ -755,22 +838,23 @@ def _judge_plain(
             if different:
                 disputed[v.site] = _build(v, auth[:i], pairs, different, needs_review=True)
         if disputed:
-            # 已确认的权威站与别的权威站判为不同片: 以已确认的一边为准, 另一边 (没被确认的) 排除, 不再整批存疑.
-            proven_auth = [a for a in auth if a.site in proven_set]
-            loser = {site: ex for site, ex in disputed.items() if site not in proven_set}
-            if (
-                proven_auth
-                and loser
-                and all(site_group(a.site) == site_group(proven_auth[0].site) for a in proven_auth)
-            ):
-                rest = [v for v in views if v.site not in loser]
-                inner = _judge_plain(rest, first_site, proven, file_duration)
-                for ex in loser.values():
-                    ex.needs_review = False
-                    ex.basis = "confirmed_anchor"
-                inner.excluded = {**inner.excluded, **loser}
-                return inner
-            return Judgement(main=(), excluded={}, disputed=disputed, settled=False)
+            outcome = _settle_authority_dispute(auth, proven_set, file_duration)
+            if outcome is None:
+                return Judgement(main=(), excluded={}, disputed=disputed, settled=False)
+            losers = {v.site for v in outcome.losers}
+            inner = _judge_plain([v for v in views if v.site not in losers], first_site, proven, file_duration)
+            for v in outcome.losers:
+                pairs = [(w, compare_views(w, v)) for w in outcome.winners]
+                different = [(w, p) for w, p in pairs if p.relation is Relation.DIFFERENT]
+                ex = _build(v, outcome.winners, pairs, different, needs_review=not outcome.exclude)
+                ex.basis = outcome.basis
+                if outcome.exclude:
+                    inner.excluded[v.site] = ex
+                else:
+                    inner.held[v.site] = ex
+                    inner.disputed[v.site] = dataclasses.replace(ex)
+                    inner.settled = False
+            return inner
         # 权威站之间能互相印证 (与另一个**不同站点组**的权威站同一片: dmm 与 r18dev 是同一份数据, 不算互证) 的才算「已确认」;
         # 只有一组权威站时它们合起来就是锚. 权威站之间比不出结论时, 谁也不能当锚: 聚合站只与已确认的权威站同一片才并入主群,
         # 也只有与已确认的锚判为不同片才会被排除, 否则宁可一个都不排.

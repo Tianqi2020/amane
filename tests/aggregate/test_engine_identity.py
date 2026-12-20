@@ -238,9 +238,10 @@ class TestDisputedSources:
 
     @pytest.mark.asyncio
     async def test_reopen_when_chain_head_is_the_excluded_site(self) -> None:
-        """路由 [javdb 对, dmm 错], 第二段 official 对: 撤销后标量来自链首 javdb (title / series)."""
+        """路由 [javdb 对, dmm 错], 第二段 official 对: 撤销后标量来自链首 javdb (title / series).
+        错的 dmm 不给系列: 它给了的话系列只认官方来源 (``series_gate``), 与撤销无关."""
         data = _midv()
-        wrong_dmm = data[BUS]
+        wrong_dmm = data[BUS].model_copy(update={"series": None})
         order = ["javdb", DMM, OFF]
         graph = build_graph(_priority(order), {})
         right = data[DMM].model_copy(update={"series": "正确系列"})

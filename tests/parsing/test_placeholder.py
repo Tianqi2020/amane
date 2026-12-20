@@ -180,6 +180,19 @@ def test_sougouwiki_title_sections() -> None:
     [
         ("総勢3人", ActorGender.FEMALE, []),
         ("他5名", ActorGender.FEMALE, []),
+        ("素人4名", ActorGender.FEMALE, []),
+        (
+            "立花彩ほか計10名",
+            ActorGender.FEMALE,
+            ["立花彩ほか計10名"],
+        ),  # 聚合读来源时由 cast_names 清洗, 第一层保留原样
+        ("ほか計5名", ActorGender.FEMALE, []),
+        ("素人ほか計4名", ActorGender.FEMALE, []),
+        ("美女七人", ActorGender.FEMALE, ["美女七人"]),
+        ("女優 10人", ActorGender.FEMALE, []),
+        ("人妻１２名", ActorGender.FEMALE, []),
+        ("椎名", ActorGender.FEMALE, ["椎名"]),
+        ("あおい2号", ActorGender.FEMALE, ["あおい2号"]),
         ("黒人", ActorGender.MALE, []),
         ("男優", ActorGender.MALE, []),
         ("女優", ActorGender.FEMALE, []),
