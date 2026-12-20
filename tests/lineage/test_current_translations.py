@@ -12,10 +12,17 @@ from amane.lineage.store import LineageStore
 @pytest.mark.asyncio
 async def test_current_translations_returns_the_films_current_rows_only(tmp_path: Path) -> None:
     store = LineageStore(tmp_path / "lineage.db")
-    row = {"input_sha256": "abc", "output": "译文", "model": "m", "translated_at": "2026-12-01T00:00:00+00:00"}
+    row = {
+        "input_sha256": "abc",
+        "output": "译文",
+        "model": "m",
+        "model_basis": "observed",
+        "translated_at": "2026-12-01T00:00:00+00:00",
+    }
     await store.record_translations("AAA-001", "", "plot", [row], source="test")
     await store.record_translations("BBB-002", "", "plot", [{**row, "input_sha256": "zzz"}], source="test")
     got = await store.current_translations("AAA-001", "")
     assert [(r["field"], r["input_sha256"], r["output"]) for r in got] == [("plot", "abc", "译文")]
+    assert [r["model_basis"] for r in got] == ["observed"]  # 译文等级: 原文没变时按它决定缓存译文能不能覆盖库里的
     assert await store.current_translations("NONE-000", "") == []
     await store.close()

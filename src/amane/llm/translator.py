@@ -27,7 +27,15 @@ from ..utils.language import is_garbled, needs_llm_translation, tag_needs_transl
 from ..utils.text import decode_entities, has_entity
 from . import offline
 from .adjudicator import is_refusal
-from .cache import BASELINE_MODEL, BASIS_BASELINE, BASIS_INFERRED, BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
+from .cache import (
+    BASELINE_MODEL,
+    BASIS_BASELINE,
+    BASIS_INFERRED,
+    BASIS_OBSERVED,
+    BASIS_REMEMBERED,
+    TranslationCache,
+    basis_rank,
+)
 from .coalescer import TranslationCoalescer
 from .failures import (
     MODEL_NOT_FOUND_STATUS,
@@ -233,6 +241,8 @@ class PriorTranslation:
     output: str
     model: str
     translated_at: str | None
+    basis: str = ""
+    """记录的模型依据 (``llm/cache.py`` 的 ``BASIS_*``); 空是不详."""
 
 
 _PRIOR: ContextVar[Mapping[tuple[str, str], PriorTranslation] | None] = ContextVar("prior_translations", default=None)
@@ -402,6 +412,32 @@ class LLMTranslator:
             and not is_refusal(prior.output)
             and invalid_translation_reason(prior.output, text, system, target) is None
         )
+
+    async def known_translation_rank(
+        self, text: str, target: Language, field: MetadataField, *, glossary: Sequence[str] = ()
+    ) -> tuple[int, bool] | None:
+        """翻译这份原文时会沿用的已有译文: ``(等级 (``basis_rank``), 是否来自第二层记录)``; 没有可用的为 ``None``. 选法与 ``_translate_llm`` 相同 (缓存先、第二层后), 只读."""
+        text = text.strip()
+        if not text:
+            return None
+        system, _ = self._field_system(text, target, field, glossary)
+        if self._cache is not None:
+            for cached in await self._cache.candidates(text, target, field):
+                if (
+                    not is_garbled(cached.translation)
+                    and not is_refusal(cached.translation)
+                    and invalid_translation_reason(cached.translation, text, system, target) is None
+                ):
+                    return basis_rank(cached.model_basis), False
+        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
+        if (
+            prior is not None
+            and not is_garbled(prior.output)
+            and not is_refusal(prior.output)
+            and invalid_translation_reason(prior.output, text, system, target) is None
+        ):
+            return basis_rank(prior.basis), True
+        return None
 
     async def has_cached_rows(self, texts: Sequence[str], target: Language, field: MetadataField) -> bool:
         """译文缓存里是否有这些原文 (送翻译的写法) 中任何一份的译文行 (不论合不合格). 只读. 判断「这部片以前译过没有」用."""
