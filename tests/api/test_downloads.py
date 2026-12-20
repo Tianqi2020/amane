@@ -1,0 +1,127 @@
+"""/api/downloads/*: 加入 / 取消 / 重新搜索 / 马上开始与定时任务 / 按番号查; 系列页的「下载」摘要与论坛状态的只读字段."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.db.discard import DiscardRecord
+from amane.db.models import TaskType
+
+if TYPE_CHECKING:
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+async def _enable_forum(client: AsyncClient) -> None:
+    assert (await client.patch("config", json={"forum": {"enabled": True}})).status_code == 200
+
+
+async def test_add_list_and_by_number(client: AsyncClient) -> None:
+    added = await client.post("downloads", json={"numbers": ["abc-001", "ABC-001", "def-002"], "source": "series"})
+
+    assert added.status_code == 202
+    assert [(r["number"], r["result"]) for r in added.json()["results"]] == [
+        ("ABC-001", "added"),
+        ("DEF-002", "added"),
+    ]
+    listed = (await client.get("downloads")).json()
+    assert listed["total"] == 2 and listed["counts"]["active"] == 2
+    item = next(i for i in listed["items"] if i["number"] == "ABC-001")
+    assert (item["state"], item["phase"], item["search_mode"], item["source"]) == (
+        "pending",
+        "listed",
+        "listed",
+        "series",
+    )
+    assert listed["forum"]["enabled"] is False and listed["forum"]["login_state"] == "unknown"
+    one = (await client.get("downloads/by-number/abc-001")).json()
+    assert one["number"] == "ABC-001" and one["download"]["state"] == "pending" and not one["in_library"]
+    none = (await client.get("downloads/by-number/zzz-999")).json()
+    assert none["download"] is None
+
+
+async def test_validation_rejects_empty_and_unknown_fields(client: AsyncClient) -> None:
+    assert (await client.post("downloads", json={"numbers": []})).status_code == 422
+    assert (await client.post("downloads", json={"numbers": ["x"], "source": "nope"})).status_code == 422
+    assert (await client.post("downloads/start", json={"numbers": ["x"], "mode": "later"})).status_code == 422
+
+
+async def test_film_with_a_video_is_refused_and_discarded_film_becomes_redownload(
+    client: AsyncClient, repo: Repository
+) -> None:
+    library = await repo.create_library(name="库", path="/lib")
+    assert library.id is not None
+    meta = await repo.upsert_metadata("ABC-001", raw={})
+    assert meta.id is not None
+    await repo.create_media_file(library.id, path="/lib/ABC-001.mp4", number="ABC-001", metadata_id=meta.id)
+    gone = await repo.upsert_metadata("DEF-002", raw={})
+    assert gone.id is not None
+    assert await repo.apply_metadata_discard(gone.id, DiscardRecord(reasons=["x"], archives=[]), []) is not None
+
+    body = (await client.post("downloads", json={"numbers": ["ABC-001", "DEF-002"]})).json()
+
+    assert {r["number"]: r["result"] for r in body["results"]} == {"ABC-001": "in_library", "DEF-002": "added"}
+    redl = (await client.get("downloads/by-number/DEF-002")).json()
+    assert redl["discarded"] is True and redl["download"]["kind"] == "redownload"
+
+
+async def test_start_requires_the_forum_switch_then_schedules_or_searches_now(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    await client.post("downloads", json={"numbers": ["ABC-001", "DEF-002"]})
+
+    refused = await client.post("downloads/start", json={"numbers": ["ABC-001"], "mode": "now"})
+    assert refused.status_code == 409 and refused.json()["detail"] == "forum_disabled"
+
+    await _enable_forum(client)
+    scheduled = await client.post("downloads/start", json={"numbers": ["ABC-001"], "mode": "schedule"})
+    assert scheduled.status_code == 202 and scheduled.json()["task_id"] is None
+    assert (await repo.forum_tracking_get("ABC-001")) is not None
+
+    now = await client.post("downloads/start", json={"numbers": ["DEF-002"], "mode": "now"})
+    task_id = now.json()["task_id"]
+    assert now.status_code == 202 and task_id
+    task = await repo.get_task(task_id)
+    assert task is not None and task.type is TaskType.FORUM_SEARCH and task.payload["numbers"] == ["DEF-002"]
+    item = next(i for i in (await client.get("downloads")).json()["items"] if i["number"] == "DEF-002")
+    assert item["phase"] in {"searching", "scheduled"} and item["search_mode"] == "scheduled"
+
+
+async def test_cancel_and_research(client: AsyncClient, repo: Repository) -> None:
+    await client.post("downloads", json={"numbers": ["ABC-001"]})
+    await _enable_forum(client)
+    await client.post("downloads/start", json={"numbers": ["ABC-001"], "mode": "schedule"})
+
+    researched = (await client.post("downloads/research", json={"numbers": ["ABC-001"]})).json()
+    assert researched["results"][0]["result"] == "listed" and await repo.forum_tracking_get("ABC-001") is None
+
+    canceled = (await client.post("downloads/cancel", json={"numbers": ["ABC-001", "ZZZ-999"]})).json()
+    assert [r["result"] for r in canceled["results"]] == ["canceled", "not_active"]
+    assert (await client.get("downloads")).json()["total"] == 0
+    history = (await client.get("downloads", params={"status": ["canceled"]})).json()
+    assert history["total"] == 1 and history["items"][0]["status"] == "canceled"
+
+
+async def test_forum_tracking_download_rows_cannot_be_deleted_or_turned_manual(
+    client: AsyncClient, repo: Repository
+) -> None:
+    await _enable_forum(client)
+    await client.post("downloads", json={"numbers": ["ABC-001"]})
+    await client.post("downloads/start", json={"numbers": ["ABC-001"], "mode": "schedule"})
+
+    assert (await client.delete("forum/tracking/ABC-001")).status_code == 409
+    await client.post("forum/tracking", json={"numbers": ["ABC-001"]})
+    row = await repo.forum_tracking_get("ABC-001")
+    assert row is not None and row.origin == "download"  # 带番号的追踪只让它到期, 不改来源
+
+
+async def test_forum_status_exposes_the_verification_state_read_only(client: AsyncClient, app: Any) -> None:
+    status = (await client.get("forum/status")).json()
+
+    assert "state" in status["login"]
+    assert status["login"]["state"] in {"unknown", "logged_in", "logged_out", "needs_verify"}

@@ -30,8 +30,10 @@ from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .hub import DOWNLOADS_SUBDIR
 from .ingest import relative_path, store_extraction
 from .plan import (
+    ORIGIN_DOWNLOAD,
     ORIGIN_MANUAL,
     ORIGIN_WANTED,
+    RESULT_BELOW_TARGET,
     RESULT_EXPIRED,
     RESULT_FAILED,
     RESULT_FOUND,
@@ -40,6 +42,7 @@ from .plan import (
     initial_schedule,
     next_after_search,
 )
+from .target import links_meet_target
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -120,6 +123,7 @@ class ForumExecutor:
         data_dir: Path,
         is_enabled: Callable[[], bool] | None = None,
         progress: Progress | None = None,
+        reconcile: Callable[[], Awaitable[object]] | None = None,
         sleep: Sleep = asyncio.sleep,
         uniform: Callable[[float, float], float] = random.uniform,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -130,6 +134,7 @@ class ForumExecutor:
         self._data_dir = data_dir
         self._is_enabled = is_enabled
         self._progress = progress
+        self._reconcile = reconcile
         self._sleep = sleep
         self._uniform = uniform
         self._now = now
@@ -169,6 +174,7 @@ class ForumExecutor:
         manual = [number_key(n) for n in numbers or () if n.strip()]
         await self._sync_tracking(manual)
         await self._backfill()
+        await self._reconcile_stops()
         if self._cfg.daily_limit_per_board <= 0:
             self.report.skipped = "每板块每天自动下载次数设成了 0, 本次不搜索也不下载"
             return
@@ -189,26 +195,24 @@ class ForumExecutor:
         try:
             result = await backfill_local(self._repo, self._data_dir)
             self.report.links += result.links
+            facts = await self._repo.forum_link_facts(result.numbers or ())
             for number in sorted(result.numbers or ()):
                 row = await self._repo.forum_tracking_get(number)
-                if row is not None and not row.found:
-                    await self._repo.forum_tracking_save(
-                        [
-                            TrackingRow(
-                                number,
-                                row.origin,
-                                row.release_date,
-                                row.added_at,
-                                None,
-                                row.last_searched_at,
-                                row.stop_after,
-                                True,
-                                RESULT_FOUND,
-                            )
-                        ]
+                if row is not None and not row.found and links_meet_target(facts.get(number, []), self._cfg):
+                    await self._repo.forum_tracking_update(
+                        number, found=True, next_search_at=None, last_result=RESULT_FOUND
                     )
         except Exception as exc:
             logger.warning("forum backfill crashed", error_class=type(exc).__name__)
+
+    async def _reconcile_stops(self) -> None:
+        """每次任务开头按停止条件对账 (片库里已达标的片、链接已达标的追踪项停下, 完成入库的下载请求结束); 出任何问题只记日志."""
+        if self._reconcile is None:
+            return
+        try:
+            await self._reconcile()
+        except Exception as exc:
+            logger.warning("forum reconcile crashed", error_class=type(exc).__name__)
 
     # --- 追踪项 ---
 
@@ -225,7 +229,9 @@ class ForumExecutor:
         )
         if gone:
             await self._repo.forum_tracking_delete(gone)
-        fresh = [n for n in wanted if n not in existing]
+        # 刚取消 / 入库的下载请求, JavLibrary 上我们写的想要还没撤干净: 不能被想要清单拉回追踪
+        released = await self._repo.download_release_pending_numbers()
+        fresh = [n for n in wanted if n not in existing and n not in released]
         unknown = [
             n
             for n, row in existing.items()
@@ -266,6 +272,12 @@ class ForumExecutor:
             )
         for number in dict.fromkeys(manual):
             schedule = initial_schedule(ORIGIN_MANUAL, None, now)
+            if (current := existing.get(number)) is not None and current.origin == ORIGIN_DOWNLOAD:
+                # 下载列表接管的番号: 来源不改成手动 (取消时要还原), 只让它立即到期
+                await self._repo.forum_tracking_update(
+                    number, found=False, next_search_at=schedule.next_search_at, stop_after=schedule.stop_after
+                )
+                continue
             rows.append(
                 TrackingRow(
                     number,
@@ -370,22 +382,11 @@ class ForumExecutor:
             self.report.found_numbers.append(number)
 
     async def _save_tracking(self, row: TrackingRow, now: datetime, outcome: str, found: bool) -> None:
+        """只写排期字段 (下次搜索 / 最近搜索 / 找到 / 结果). 任务运行期间用户可能取消 / 重新加入 / 改了来源: 来源与别的字段不写回, 行没了不重建."""
         retry_tomorrow = outcome in {RESULT_QUOTA_SKIPPED, RESULT_FAILED}
         next_at = next_after_search(now, row.stop_after, found=found, quota_skipped=retry_tomorrow)
-        await self._repo.forum_tracking_save(
-            [
-                TrackingRow(
-                    row.number,
-                    row.origin,
-                    row.release_date,
-                    row.added_at,
-                    next_at,
-                    now,
-                    row.stop_after,
-                    found,
-                    outcome,
-                )
-            ]
+        await self._repo.forum_tracking_update(
+            row.number, next_search_at=next_at, last_searched_at=now, found=found, last_result=outcome
         )
 
     async def _search_and_download(self, number: str) -> tuple[str, bool]:
@@ -425,8 +426,12 @@ class ForumExecutor:
                 continue
             self._consecutive = 0
             skipped = skipped or not outcome
-        if await self._repo.forum_number_has_links(number):
-            return RESULT_FOUND, True
+        facts = (await self._repo.forum_link_facts([number])).get(number_key(number), [])
+        if facts:
+            if links_meet_target(facts, self._cfg):
+                return RESULT_FOUND, True
+            if not skipped:
+                return RESULT_BELOW_TARGET, False  # 有链接但画质 / 字幕没达到目标: 继续每周搜到截止
         if skipped:
             return RESULT_QUOTA_SKIPPED, False
         if failed and unknown_only:

@@ -110,6 +110,7 @@ class SyncExecutor:
         *,
         stored: StoredAjaxIds | None = None,
         deleted_numbers: Callable[[], Awaitable[Collection[str]]] | None = None,
+        played_numbers: Callable[[], Awaitable[Collection[str]]] | None = None,
         is_enabled: Callable[[], bool] | None = None,
         progress: Progress | None = None,
         sleep: Sleep = asyncio.sleep,
@@ -121,6 +122,7 @@ class SyncExecutor:
         self._cfg = cfg
         self._stored = stored
         self._deleted_numbers = deleted_numbers
+        self._played_numbers = played_numbers
         self._is_enabled = is_enabled
         self._progress = progress
         self._sleep = sleep
@@ -183,6 +185,8 @@ class SyncExecutor:
         )
 
         evidence = await self._deleted_numbers() if self._deleted_numbers is not None else ()
+        # 看过了只按播放状态加、不撤 (用户 12-18); 没有播放状态来源时一部也不标看过
+        played = await self._played_numbers() if self._played_numbers is not None else ()
         plan = plan_actions(
             view.films,
             {key: LedgerMarks(row.owned, row.watched) for key, row in ledger.items()},
@@ -190,6 +194,7 @@ class SyncExecutor:
             [e.number for e in watched],
             self._cfg.include_deleted,
             evidence,
+            played,
         )
         if plan.stale_ledger:
             # 片已删、账号上也没有标记: 没有可撤的东西, 账本行不再需要.
@@ -357,7 +362,11 @@ class SyncExecutor:
             logger.warning("javlibrary sync verify failed", number=key, result="page_mismatch")
             raise SyncStopped(StopReason.WRITE_UNVERIFIED)
         for action in actions:
-            shown = detail.owned if action.kind is StateKind.OWNED else detail.watched
+            shown = {
+                StateKind.OWNED: detail.owned,
+                StateKind.WATCHED: detail.watched,
+                StateKind.WANTED: detail.subscribed,
+            }[action.kind]
             if shown != action.add:
                 logger.warning(
                     "javlibrary sync verify failed",
@@ -451,4 +460,6 @@ def _after_write(row: LedgerEntry, action: Action, now: datetime) -> LedgerEntry
     """写入成功后的账本行: 记下我们写入的状态, 清掉上次的错误."""
     if action.kind is StateKind.OWNED:
         return replace(row, owned=action.add, synced_at=now, last_error=None)
+    if action.kind is StateKind.WANTED:
+        raise ValueError("想要不记进同步账本")
     return replace(row, watched=action.add, synced_at=now, last_error=None)

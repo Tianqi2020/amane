@@ -4,7 +4,7 @@
 
 - 发售日已知 (来自「想要」清单且片库有发售日): 第一次搜索在发售日 + 7 天, 之后每 7 天一次, 到发售日 + 90 天为止.
 - 发售日未知、或用户手动添加: 加入后立即搜, 之后每 7 天一次, 到加入后 + 90 天为止. 手动添加的片用户明说要找, 不看发售日.
-- 找到 (有候选且下载成功) 即停止追踪.
+- 找到达到目标 (``forum.stop_min_quality`` + ``forum.stop_require_subtitle``, 见 ``forum.target``) 的链接, 或片库里已有达到目标的视频, 即停止追踪; 只找到低画质 / 无字幕的继续每周搜到截止.
 - 某次因为板块次数用完而没下载的, 次日 (北京时间 0 点重置后的那次定时任务) 再来, 不占一周的间隔.
 """
 
@@ -25,6 +25,8 @@ TRACK_WINDOW = timedelta(days=90)
 
 ORIGIN_WANTED = "wanted"
 ORIGIN_MANUAL = "manual"
+ORIGIN_DOWNLOAD = "download"
+"""用户在「下载列表」里选了马上开始 / 定时搜索的番号 (见 ``amane.downloads``): 排期同手动 (不看发售日), 来源不被手动添加 / 想要同步改写, 也不能在追踪列表里删 (要在下载列表里取消)."""
 
 #: 搜索结果类别 (记进追踪项的 ``last_result``).
 RESULT_FOUND = "found"
@@ -32,6 +34,10 @@ RESULT_NO_CANDIDATES = "no_candidates"
 RESULT_QUOTA_SKIPPED = "quota_skipped"
 RESULT_FAILED = "failed"
 RESULT_EXPIRED = "expired"
+RESULT_BELOW_TARGET = "below_target"
+"""找到了链接但没达到停止条件 (画质不够 / 没有中文字幕): 继续每周搜到截止."""
+RESULT_IN_LIBRARY = "in_library"
+"""片库里已有达到目标画质的视频: 停止追踪."""
 
 
 @dataclass(frozen=True, slots=True)

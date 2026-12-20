@@ -202,6 +202,7 @@ class TestSubmitTask:
                 TaskType.PERFORMER_FLAG_SYNC,
                 TaskType.PERFORMER_FLAG_RECOMPUTE,
                 TaskType.JAVLIBRARY_SYNC,
+                TaskType.JAVLIBRARY_WANT,  # 只经 /downloads 提交 (系统自动排)
                 TaskType.FORUM_SEARCH,
                 TaskType.FILE_MARKS,
                 TaskType.REVIEW_REJUDGE,

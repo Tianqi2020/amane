@@ -2033,6 +2033,7 @@
           "actor_overview_translate": "翻译演员简介",
           "review_rejudge": "重审待审行",
           "javlibrary_sync": "同步 JavLibrary 账号",
+          "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
           "forum_search": "论坛搜索与下载",
           "name_localize": "生成名称中文版"
         },
@@ -2079,6 +2080,7 @@
             "actor_overview_translate": "翻译演员简介",
             "review_rejudge": "重审待审行",
             "javlibrary_sync": "同步 JavLibrary 账号",
+            "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
             "forum_search": "论坛搜索与下载",
             "name_localize": "生成名称中文版"
           }
@@ -2127,6 +2129,7 @@
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签",
           "javlibrary_sync": "同步 JavLibrary 账号",
+          "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
           "forum_search": "论坛搜索与下载"
         }
       },
@@ -2175,6 +2178,7 @@
           "actor_overview_translate": "翻译演员简介",
           "review_rejudge": "重审待审行",
           "javlibrary_sync": "同步 JavLibrary 账号",
+          "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
           "forum_search": "论坛搜索与下载",
           "name_localize": "生成名称中文版"
         },
@@ -2221,6 +2225,7 @@
             "actor_overview_translate": "翻译演员简介",
             "review_rejudge": "重审待审行",
             "javlibrary_sync": "同步 JavLibrary 账号",
+            "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
             "forum_search": "论坛搜索与下载",
             "name_localize": "生成名称中文版"
           }
@@ -3555,6 +3560,27 @@
       "cron": {
         "label": "定时搜索时间 (cron, UTC)",
         "description": "5 段 cron, 按 UTC 写; 默认 10 16 * * * = 北京时间每天 0:10 (站方次数在北京时间 0 点重置, 晚 10 分钟). 总开关关闭时不触发; 改后立即按新值重算"
+      },
+      "stop_min_quality": {
+        "label": "停止追踪的最低清晰度",
+        "description": "追踪的停止条件之一: 论坛链接或片库里的视频至少达到这个清晰度才算「够了」(60 帧不另算); 只找到更低画质的继续每周搜到截止. 片库里已有达到目标的视频就自动停止追踪",
+        "options": {
+          "8k_60fps": "8K 60FPS",
+          "8k": "8K",
+          "4k_60fps": "4K 60FPS",
+          "4k": "4K",
+          "1440p_60fps": "1440P/2K 60FPS",
+          "1440p": "1440P/2K",
+          "1080p_60fps": "1080P 60FPS",
+          "1080p": "1080P",
+          "720p_60fps": "720P 60FPS",
+          "720p": "720P",
+          "unknown": "未知"
+        }
+      },
+      "stop_require_subtitle": {
+        "label": "停止追踪还要中文字幕",
+        "description": "开 = 清晰度够了还要有中文字幕 (论坛有外挂字幕文件、帖子标题标明中字, 或片库视频带中字) 才停; 关 = 只看清晰度"
       }
     },
     "ui": {

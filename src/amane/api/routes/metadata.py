@@ -28,6 +28,7 @@ from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem, MetadataField
 from ...handlers import DiscardMovieNfoPayload, DiscardPayload, DiscardRestorePayload, ScrapePayload
 from ...handlers.scrape import pick_bound_file
+from ...javlibrary_sync.codes import number_key
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
@@ -831,7 +832,9 @@ async def _archive_checks(record: DiscardRecord, archive_root: str, probe: RootP
     return [await asyncio.to_thread(check_archive, a.archive_path, archive_root, probe) for a in record.archives]
 
 
-async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode, archive_root: str, probe: RootProbe) -> bool:
+async def _plan_restore(
+    metadata: Metadata, mode: DiscardRestoreMode, archive_root: str, probe: RootProbe, *, has_video: bool = False
+) -> bool:
     """单部与批量撤销共用的逐部判断, 返回 ``clear_only`` (真 = 只清除弃置状态, 假 = 解压放回); 不能办的抛 ``_Refusal``.
 
     单部端点的两种请求就是 ``RESTORE`` 与 ``CLEAR_ONLY``; ``AUTO`` 只给批量用.
@@ -862,7 +865,7 @@ async def _plan_restore(metadata: Metadata, mode: DiscardRestoreMode, archive_ro
                 raise _Refusal(DiscardSkipReason.ARCHIVE_MISSING, 409, f"压缩包不在原位置: {archive.archive_path}")
         return False
     if mode is DiscardRestoreMode.CLEAR_ONLY:
-        if any(present):
+        if any(present) and not has_video:  # (fork) 重新下载到手 (库里又有视频) 时允许只清状态, 压缩包不碰
             raise _Refusal(
                 DiscardSkipReason.ARCHIVE_PRESENT,
                 409,
@@ -1075,11 +1078,13 @@ async def restore_discard(
     if metadata is None:
         raise _NOT_FOUND.as_http()
     try:
+        info = (await repo.download_library_info([metadata.number])).get(number_key(metadata.number))
         await _plan_restore(
             metadata,
             DiscardRestoreMode.CLEAR_ONLY if req.clear_only else DiscardRestoreMode.RESTORE,
             config.hot.discard.archive_root,
             RootProbe(),
+            has_video=info is not None and info.has_video,
         )
         _require_not_active(metadata_id, await _active_discard_ids(repo, [metadata_id]))
     except _Refusal as exc:

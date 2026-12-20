@@ -39,6 +39,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.PERFORMER_FLAG_SYNC: 1,  # (fork)
     TaskType.PERFORMER_FLAG_RECOMPUTE: 1,  # (fork)
     TaskType.JAVLIBRARY_SYNC: 1,  # (fork)
+    TaskType.JAVLIBRARY_WANT: 1,  # (fork) 同账号一次一部
     TaskType.FORUM_SEARCH: 1,  # (fork) 一个浏览器配置目录只能一个任务用
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
     TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
@@ -95,6 +96,8 @@ MUTUALLY_EXCLUSIVE_TYPES += tuple(
     if TaskType.OUTPUTS_CHECK in group
     for other in sorted(group - {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}, key=str)
 )
+# (fork) 同步与「加入下载」的想要写入都在 JavLibrary 账号上写: 同一时刻只跑一个 (站点把写入绑在最近打开的那一页上)
+MUTUALLY_EXCLUSIVE_TYPES += (frozenset({TaskType.JAVLIBRARY_SYNC, TaskType.JAVLIBRARY_WANT}),)
 
 logger = structlog.get_logger()
 

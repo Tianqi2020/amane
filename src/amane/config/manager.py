@@ -3789,6 +3789,14 @@ class ForumConfig(SettingsModel):
         description="帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 8K / 4K / 1440P (2K) / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」",
         json_schema_extra={"x-ordered": True},
     )
+    stop_min_quality: ForumQuality = Field(
+        default=ForumQuality.Q1080P,
+        description="追踪的停止条件之一: 论坛链接 / 片库里的视频至少达到这个清晰度才算「够了」(60 帧不另算, 同一档); 只找到更低画质的继续每周搜到截止. 片库里已有达到目标的视频也自动停止追踪",
+    )
+    stop_require_subtitle: bool = Field(
+        default=True,
+        description="追踪的停止条件之一: 是否还要有中文字幕 (论坛有外挂字幕文件或标题标明中字; 片库里视频带中字). 关掉就只看清晰度",
+    )
     window_mode: ForumWindowMode = Field(
         default=ForumWindowMode.OFFSCREEN,
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",

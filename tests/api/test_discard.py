@@ -435,11 +435,20 @@ async def test_batch_restore_modes_decided_per_film(
     }
     assert payloads == {kept.id: False, gone.id: True}
 
-    # 单部端点: clear_only 遇到完好压缩包被拒; 原有文字不变
+    # 单部端点: clear_only 遇到完好压缩包被拒 (库里没有这部片的视频时); 原有文字不变
+    for media in await repo.get_media_by_metadata_id(partial.id or 0):
+        await repo.delete_media_file(media.id or 0)
     single = await client.post(f"metadata/{partial.id}/discard/restore", json={"clear_only": True})
     assert single.status_code == 409 and "仍在原位置" in single.json()["detail"]
     missing = await client.post(f"metadata/{partial.id}/discard/restore", json={})
     assert missing.status_code == 409 and missing.json()["detail"].startswith("压缩包不在原位置: ")
+
+    # 重新下载到手 (库里又有这部片的视频): 压缩包还在也允许只清状态
+    await repo.create_media_file(
+        1, path=str(tmp_path / "lib" / "PART-001" / "new.mp4"), number="PART-001", metadata_id=partial.id
+    )
+    redownloaded = await client.post(f"metadata/{partial.id}/discard/restore", json={"clear_only": True})
+    assert redownloaded.status_code == 202, redownloaded.text
 
 
 @pytest.mark.asyncio(loop_scope="function")

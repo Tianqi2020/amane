@@ -77,7 +77,8 @@
     "openPostNamed": "Open the original post: {{title}}",
     "tabs": {
       "links": "Links",
-      "tracking": "Tracking"
+      "tracking": "Tracking",
+      "downloads": "Download list"
     },
     "filter": {
       "number": "Filter by number",
@@ -121,6 +122,7 @@
       "origin": "Origin",
       "originWanted": "Wanted list",
       "originManual": "Manual",
+      "originDownload": "Download list",
       "nextSearch": "Next search",
       "lastSearch": "Last search",
       "stopAfter": "Tracked until",
@@ -151,5 +153,77 @@
     "qrMissing": "QR image unavailable",
     "alsoIn_one": "Also in {{count}} other post (hover the icon for the title, click to open)",
     "alsoIn_other": "Also in {{count}} other posts (hover the icons for titles, click to open)"
+  },
+  "download": {
+    "badge": {
+      "pending": "Queued",
+      "has_links": "Has links",
+      "not_found": "Not found",
+      "discarded": "Discarded",
+      "redownload": "Redownload"
+    },
+    "action": {
+      "add": "Add to downloads",
+      "redownload": "Download again",
+      "cancel": "Cancel download"
+    },
+    "toast": {
+      "added_one": "Added {{count}} to the download list. Open Links > Download list and choose Start now or Add to schedule to search the forum",
+      "added_other": "Added {{count}} to the download list. Open Links > Download list and choose Start now or Add to schedule to search the forum",
+      "inLibrary": "The library already has a video for this film. Discard it first to replace it, then choose Download again",
+      "canceled": "Download canceled",
+      "researched": "Back to waiting for a search: Start now or the schedule will search it again",
+      "startedNow": "Queued: searching the forum now",
+      "scheduled": "Added to the schedule: searched at the configured time"
+    },
+    "list": {
+      "view": {
+        "active": "Active",
+        "ended": "Ended"
+      },
+      "status": {
+        "canceled": "Canceled",
+        "done": "In library"
+      },
+      "phase": {
+        "listed": "Listed, not searched yet",
+        "scheduled": "In the schedule",
+        "searching": "Searching",
+        "finished": "This search round is over"
+      },
+      "jl": "JavLibrary wanted",
+      "jlState": {
+        "none": "-",
+        "pending_add": "Waiting to write",
+        "writing": "Writing",
+        "added": "Written",
+        "preexisting": "Already wanted",
+        "pending_remove": "Waiting to remove",
+        "removed": "Removed",
+        "not_on_site": "Not on the site",
+        "failed": "Write failed"
+      },
+      "links": "Links",
+      "linkCount_one": "{{count}} link · {{quality}}",
+      "linkCount_other": "{{count}} links · {{quality}}",
+      "added": "Added",
+      "startNow": "Start now",
+      "schedule": "Add to schedule",
+      "research": "Search again",
+      "startAll_one": "Start {{count}} now",
+      "startAll_other": "Start all {{count}} now",
+      "scheduleAll_one": "Add {{count}} to schedule",
+      "scheduleAll_other": "Add all {{count}} to schedule",
+      "forumOff": "The forum schedule is off: Start now and Add to schedule will ask whether to turn it on.",
+      "needsVerify": "The forum needs a human verification: open Settings > Forum and click Log in once, or searches will fail.",
+      "empty": "The download list is empty. Use Add to downloads on a series page, new releases or a film page"
+    },
+    "enable": {
+      "title": "Turn on the forum schedule?",
+      "body": "The forum schedule is off. Once on, Start now searches immediately and the schedule searches once a day at the time below (misses are retried weekly).",
+      "cronLabel": "Search time (cron, UTC)",
+      "cronHint": "Five-field cron in UTC; default 10 16 * * * = 00:10 Beijing time daily",
+      "confirm": "Turn on and continue"
+    }
   }
 }

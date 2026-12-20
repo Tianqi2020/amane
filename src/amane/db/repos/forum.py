@@ -107,6 +107,16 @@ def _link(row: ForumLink) -> LinkRow:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class LinkFact:
+    """一条链接与它所在帖子的标题 (判停止条件用: 来源种类 + 标题里的清晰度 / 字幕标记)."""
+
+    number: str
+    source: str
+    resource_id: str
+    title: str
+
+
 _PART_SUFFIX = re.compile(r"[\s._-]*(?<![A-Za-z])(?:cd|part|pt|disc|disk)[\s._-]*\d{1,2}$", re.IGNORECASE)
 
 
@@ -160,6 +170,15 @@ class ForumRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (await session.exec(select(ForumTracking))).all()
         return {row.number: _tracking(row) for row in rows}
+
+    async def forum_tracking_get_many(self, numbers: Iterable[str]) -> dict[str, TrackingRow]:
+        keys = sorted({number_key(n) for n in numbers})
+        found: dict[str, TrackingRow] = {}
+        for chunk in chunks(keys):
+            async with self._session() as session:
+                rows = (await session.exec(select(ForumTracking).where(col(ForumTracking.number).in_(chunk)))).all()
+            found.update({row.number: _tracking(row) for row in rows})
+        return found
 
     async def forum_tracking_get(self, number: str) -> TrackingRow | None:
         async with self._session() as session:
@@ -243,6 +262,39 @@ class ForumRepoMixin(RepositoryMixinBase):
                 row.last_result = item.last_result
                 session.add(row)
             await session.commit()
+
+    async def forum_tracking_update(
+        self,
+        number: str,
+        *,
+        expect_origin: Collection[str] | None = None,
+        **fields: object,
+    ) -> bool:
+        """只更新给出的字段 (``origin`` / 排期四项 / ``found`` / ``last_result`` / ``stop_after``); 行不存在不建、没给的字段不碰.
+
+        论坛任务运行期间用户可能取消 / 重新加入 / 对账改了这一行: 任务只写它自己负责的排期字段, 不能用开头读到的旧行整行写回.
+        ``expect_origin`` 给了就只在来源仍属其中时才写. 返回是否写了."""
+        allowed = {
+            "origin",
+            "next_search_at",
+            "last_searched_at",
+            "stop_after",
+            "found",
+            "last_result",
+            "release_date",
+        }
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"unknown tracking fields: {sorted(unknown)}")
+        async with self._write_session() as session:
+            row = await session.get(ForumTracking, number_key(number))
+            if row is None or (expect_origin is not None and row.origin not in expect_origin):
+                return False
+            for name, value in fields.items():
+                setattr(row, name, value)
+            session.add(row)
+            await session.commit()
+        return True
 
     async def forum_tracking_delete(self, numbers: Collection[str]) -> int:
         keys = sorted({number_key(number) for number in numbers})
@@ -407,6 +459,23 @@ class ForumRepoMixin(RepositoryMixinBase):
         order = {name: index for index, name in enumerate(page_numbers)}
         ordered = sorted(rows, key=lambda r: (order[r.number], r.id or 0))
         return [_link(row) for row in ordered], int(total)
+
+    async def forum_link_facts(self, numbers: Iterable[str]) -> dict[str, list[LinkFact]]:
+        """这些番号 (规范化) 的全部链接及所属帖子标题 (只读)."""
+        keys = sorted({number_key(n) for n in numbers})
+        out: dict[str, list[LinkFact]] = {}
+        for chunk in chunks(keys):
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(ForumLink.number, ForumLink.source, ForumLink.resource_id, ForumResource.title)
+                        .join(ForumResource, col(ForumResource.resource_id) == col(ForumLink.resource_id), isouter=True)
+                        .where(col(ForumLink.number).in_(chunk))
+                    )
+                ).all()
+            for number, source, resource_id, title in rows:
+                out.setdefault(number, []).append(LinkFact(number, source, resource_id, title or ""))
+        return out
 
     async def forum_number_has_links(self, number: str) -> bool:
         async with self._session() as session:

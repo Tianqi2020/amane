@@ -207,6 +207,43 @@ class JavlibrarySyncRepoMixin(RepositoryMixinBase):
             await session.commit()
         return added, len(gone)
 
+    async def javlibrary_wanted_drop(self, numbers: Collection[str]) -> int:
+        """从本地想要清单里删掉这些番号 (我们自己撤了想要之后用; 下次同步读到的账号清单本来也没有它们)."""
+        keys = sorted({number_key(n) for n in numbers})
+        removed = 0
+        async with self._write_session() as session:
+            for chunk in chunks(keys):
+                result = await session.exec(
+                    delete(JavlibraryWantedEntry).where(col(JavlibraryWantedEntry.number).in_(chunk))  # type: ignore[call-overload]
+                )
+                removed += result.rowcount or 0
+            await session.commit()
+        return removed
+
+    async def javlibrary_known_video_codes(self, numbers: Collection[str]) -> dict[str, str]:
+        """账本与想要清单里已记着的站内编号 (规范化番号 -> 编号), 省一次检索; 账本优先."""
+        keys = sorted({number_key(n) for n in numbers})
+        out: dict[str, str] = {}
+        for chunk in chunks(keys):
+            async with self._session() as session:
+                wanted = (
+                    await session.exec(
+                        select(JavlibraryWantedEntry.number, JavlibraryWantedEntry.video_code).where(
+                            col(JavlibraryWantedEntry.number).in_(chunk)
+                        )
+                    )
+                ).all()
+                ledger = (
+                    await session.exec(
+                        select(JavlibrarySyncEntry.number, JavlibrarySyncEntry.video_code).where(
+                            col(JavlibrarySyncEntry.number).in_(chunk), col(JavlibrarySyncEntry.video_code).is_not(None)
+                        )
+                    )
+                ).all()
+            out.update({n: c for n, c in wanted if c})
+            out.update({n: c for n, c in ledger if c})
+        return out
+
     async def javlibrary_wanted_list(self, *, limit: int, offset: int = 0) -> tuple[list[WantedRow], int]:
         """想要清单 (按首次看到时间新到旧, 同时间按番号) 与总数."""
         async with self._session() as session:

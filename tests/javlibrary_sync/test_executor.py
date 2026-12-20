@@ -153,6 +153,11 @@ def _cfg(**kw: Any) -> JavlibrarySyncConfig:
 def _executor(
     repo: Repository, gateway: FakeGateway, clock: Clock, cfg: JavlibrarySyncConfig | None = None, **kw: Any
 ) -> SyncExecutor:
+    async def everything_played() -> Any:
+        """默认当作库里每部片都播放过 (看过了只按播放状态加): 不关心播放的用例照旧看「拥有 + 看过」; 播放相关的用例传 ``played_numbers``."""
+        return (await repo.javlibrary_library_view()).films.keys()
+
+    kw.setdefault("played_numbers", everything_played)
     return SyncExecutor(repo, gateway, cfg or _cfg(), sleep=clock.sleep, uniform=clock.uniform, **kw)  # type: ignore[arg-type]
 
 
@@ -192,7 +197,7 @@ def _lookups(gateway: FakeGateway) -> list[tuple[Any, ...]]:
     return [c for c in gateway.calls if c[0] in ("detail", "search")]
 
 
-async def test_library_films_are_marked_discarded_lose_watched_and_wanted_is_stored(repo: Repository) -> None:
+async def test_library_films_are_marked_discarded_keep_watched_and_wanted_is_stored(repo: Repository) -> None:
     await _film(repo, "AAA-001", ajax_id="11")
     discarded = await _film(repo, "BBB-002", ajax_id="22")
     await _discard(repo, discarded)
@@ -207,23 +212,38 @@ async def test_library_films_are_marked_discarded_lose_watched_and_wanted_is_sto
     report = await _executor(repo, gateway, Clock()).run()
 
     assert report.stopped is None
-    # AAA 两个都缺: 加两个; BBB 弃置: 已拥有保留, 撤看过了; CCC 已是目标: 不写
-    assert sorted(gateway.writes, key=lambda w: (w[1], w[0].value)) == [
-        (OWN, "11", True),
-        (WATCH, "11", True),
-        (WATCH, "22", False),
-    ]
-    assert (report.added, report.removed, report.failed) == (2, 1, 0)
-    assert (report.planned_add, report.planned_remove) == (2, 1)
+    # AAA 两个都缺: 加两个; BBB 弃置: 仍是拥有, 看过了不撤 (只加不减); CCC 已是目标: 不写
+    assert sorted(gateway.writes, key=lambda w: (w[1], w[0].value)) == [(OWN, "11", True), (WATCH, "11", True)]
+    assert (report.added, report.removed, report.failed) == (2, 0, 0)
+    assert (report.planned_add, report.planned_remove) == (2, 0)
     assert (report.owned_listed, report.watched_listed, report.wanted_listed) == (2, 2, 1)
     ledger = await repo.javlibrary_ledger()
     assert (ledger["AAA-001"].owned, ledger["AAA-001"].watched) == (True, True)
-    assert (ledger["BBB-002"].owned, ledger["BBB-002"].watched) == (None, False)
+    assert "BBB-002" not in ledger
     assert ledger["AAA-001"].page_number == "AAA-001"
     assert "CCC-003" not in ledger  # 本来就是目标状态: 没写过, 不入账本
     wanted, total = await repo.javlibrary_wanted_list(limit=10)
     assert total == 1 and wanted[0].number == "WWW-009"
-    assert report.ajax_sources == {"snapshot": 2}
+    assert report.ajax_sources == {"snapshot": 1}
+
+
+async def test_watched_is_only_added_for_played_films_and_never_removed(repo: Repository) -> None:
+    """看过了只按播放状态加、不撤 (用户 12-18): 没播放的片 (含只有资料、弃置) 只标拥有, 账号上已有的看过了不动."""
+    await _film(repo, "AAA-001", ajax_id="11")
+    await _film(repo, "BBB-002", ajax_id="22")
+    gateway = FakeGateway(site={"AAA-001": "11", "BBB-002": "22"}, watched=["BBB-002"])
+
+    async def played() -> set[str]:
+        return {"AAA-001"}
+
+    report = await _executor(repo, gateway, Clock(), played_numbers=played).run()
+
+    assert sorted(gateway.writes, key=lambda w: (w[1], w[0].value)) == [
+        (OWN, "11", True),
+        (WATCH, "11", True),
+        (OWN, "22", True),
+    ]
+    assert report.removed == 0
 
 
 async def test_each_film_resolves_and_writes_inside_one_segment(repo: Repository) -> None:
@@ -572,7 +592,7 @@ async def test_deleted_films_follow_the_setting(
     assert report.deleted_pending == pending
     assert bool(gateway.writes) is removes
     if removes:
-        assert sorted(gateway.writes) == [(OWN, "9", False), (WATCH, "9", False)]
+        assert sorted(gateway.writes) == [(OWN, "9", False)]  # 删掉的片只撤「拥有」, 看过了不撤 (只加不减)
     assert ("DEL-001" in await repo.javlibrary_ledger()) is ledger_kept
 
 
@@ -651,7 +671,7 @@ async def test_delete_batch_at_the_limit_is_not_a_spike(repo: Repository) -> Non
         repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_all_deleted(DELETE_SPIKE_MIN)
     ).run()
 
-    assert report.stopped is None and report.removed == DELETE_SPIKE_MIN * 2
+    assert report.stopped is None and report.removed == DELETE_SPIKE_MIN
 
 
 async def test_confirmed_spike_batch_goes_through(repo: Repository) -> None:
@@ -662,7 +682,7 @@ async def test_confirmed_spike_batch_goes_through(repo: Repository) -> None:
         repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_all_deleted(count)
     ).run()
 
-    assert report.stopped is None and report.removed == count * 2
+    assert report.stopped is None and report.removed == count
 
 
 async def test_delete_spike_limit_grows_with_the_ledger(repo: Repository) -> None:
@@ -675,7 +695,7 @@ async def test_delete_spike_limit_grows_with_the_ledger(repo: Repository) -> Non
 
     report = await _executor(repo, gateway, Clock(), _cfg(include_deleted=True), deleted_numbers=_all_deleted(25)).run()
 
-    assert report.stopped is None and report.removed == 50
+    assert report.stopped is None and report.removed == 25
 
 
 async def test_first_write_of_a_run_is_verified_against_the_detail_page(repo: Repository) -> None:

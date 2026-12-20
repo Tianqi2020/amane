@@ -11,6 +11,7 @@ from .community_cast import router as community_cast_router  # (fork) FC2 社区
 from .config import router as config_router
 from .costars import router as costars_router
 from .data_usage import router as data_usage_router
+from .downloads import router as downloads_router  # (fork)
 from .duplicate_reviews import router as duplicate_reviews_router
 from .facet_dedup_reviews import router as facet_dedup_reviews_router
 from .facets import router as facets_router
@@ -99,6 +100,7 @@ router.include_router(performer_flag_router)  # (fork)
 router.include_router(community_cast_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
+router.include_router(downloads_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(unresolved_reviews_router)
 router.include_router(review_rejudge_router)  # (fork)
