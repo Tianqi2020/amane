@@ -1,0 +1,141 @@
+"""登录与连接状态页的判定规则: 绿 / 黄 / 红 / 灰各条件."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from amane.connections.rules import (
+    DAY,
+    KeyFacts,
+    LoginFacts,
+    judge_forum,
+    judge_key_source,
+    judge_llm,
+    judge_login_site,
+    judge_media_server,
+    judge_r18,
+)
+
+NOW = 1_800_000_000.0
+
+
+def _facts(**kw: object) -> LoginFacts:
+    base = LoginFacts(
+        now=NOW,
+        in_use=True,
+        has_cookie=True,
+        had_cookie_before=True,
+        cookie_expires_at=NOW + 60 * DAY,
+        cookie_all_expired=False,
+        circuit_open=False,
+        circuit_detail=None,
+        suspended_until=None,
+        anon_paused_until=None,
+        last_state="logged_in",
+        last_state_detail=None,
+        last_ok_at=NOW - 600,
+        budget_day=10,
+        budget_day_limit=2000,
+    )
+    return replace(base, **kw)  # type: ignore[arg-type]
+
+
+def test_login_ok() -> None:
+    v = judge_login_site(_facts())
+    assert (v.level, v.code, v.paused) == ("ok", "logged_in", False)
+
+
+def test_login_unused_site_is_off() -> None:
+    assert judge_login_site(_facts(in_use=False, has_cookie=False)).level == "off"
+
+
+def test_login_circuit_is_red_and_paused() -> None:
+    v = judge_login_site(_facts(circuit_open=True, circuit_detail="logged_out"))
+    assert (v.level, v.code, v.paused) == ("error", "logged_out", True)
+    v = judge_login_site(_facts(circuit_open=True, circuit_detail="login_required"))
+    assert (v.level, v.code) == ("error", "login_required")
+
+
+def test_login_page_marker_logged_out_is_red() -> None:
+    v = judge_login_site(_facts(last_state="logged_out", last_ok_at=NOW - 3600))
+    assert (v.level, v.code) == ("error", "logged_out")
+
+
+def test_cookie_lost_vs_never_configured() -> None:
+    lost = judge_login_site(_facts(has_cookie=False, cookie_expires_at=None))
+    assert (lost.level, lost.code, lost.paused) == ("error", "cookie_missing", True)
+    guest = judge_login_site(_facts(has_cookie=False, had_cookie_before=False, cookie_expires_at=None))
+    assert (guest.level, guest.code) == ("warn", "guest_mode")
+
+
+def test_anonymous_wall_cooldown_is_yellow_with_until() -> None:
+    v = judge_login_site(
+        _facts(has_cookie=False, had_cookie_before=False, cookie_expires_at=None, anon_paused_until=NOW + 900)
+    )
+    assert (v.level, v.code, v.until) == ("warn", "anon_wall_cooldown", NOW + 900)
+
+
+def test_cookie_expired_is_red() -> None:
+    v = judge_login_site(_facts(has_cookie=False, cookie_all_expired=True))
+    assert (v.level, v.code) == ("error", "cookie_expired")
+
+
+def test_suspended_is_yellow() -> None:
+    v = judge_login_site(_facts(suspended_until=NOW + 3600))
+    assert (v.level, v.code, v.until) == ("warn", "account_suspended", NOW + 3600)
+    assert judge_login_site(_facts(suspended_until=NOW - 1)).level == "ok"  # 到期后不再算
+
+
+def test_cookie_expiring_within_seven_days() -> None:
+    v = judge_login_site(_facts(cookie_expires_at=NOW + 5 * DAY + 100))
+    assert (v.level, v.code, v.params) == ("warn", "cookie_expiring", {"days": "5"})
+    assert judge_login_site(_facts(cookie_expires_at=NOW + 8 * DAY)).level == "ok"
+
+
+def test_budget_ninety_percent_and_stale_check() -> None:
+    assert judge_login_site(_facts(budget_day=1800, budget_day_limit=2000)).code == "budget_high"
+    assert judge_login_site(_facts(budget_day=1799, budget_day_limit=2000)).level == "ok"
+    assert judge_login_site(_facts(last_ok_at=NOW - DAY - 1)).code == "stale_check"
+    assert judge_login_site(_facts(last_ok_at=None, last_state=None)).code == "not_verified"
+    inconclusive = judge_login_site(_facts(last_ok_at=NOW - 2 * DAY, last_state="unknown", last_state_detail="network"))
+    assert (inconclusive.code, inconclusive.params) == ("check_inconclusive", {"reason": "network"})
+
+
+def test_keys() -> None:
+    assert judge_key_source(KeyFacts(False, "api_token", None)).level == "off"
+    v = judge_key_source(KeyFacts(True, "api_user", None))
+    assert (v.level, v.code, v.params) == ("warn", "key_missing", {"missing": "api_user"})
+    assert judge_key_source(KeyFacts(True, None, "key_invalid")).level == "error"
+    assert judge_key_source(KeyFacts(True, None, "key_ok")).code == "key_valid"
+    assert judge_key_source(KeyFacts(True, None, None)).code == "key_set"
+
+
+def test_forum_states() -> None:
+    kw = {"enabled": True, "has_credentials": True, "tracking": 112}
+    assert judge_forum(status="logged_in", **kw).level == "ok"  # type: ignore[arg-type]
+    v = judge_forum(status="needs_verify", **kw)  # type: ignore[arg-type]
+    assert (v.level, v.code, v.paused, v.params) == ("error", "needs_verify", True, {"tracking": "112"})
+    assert judge_forum(status="logged_out", **kw).level == "error"  # type: ignore[arg-type]
+    assert judge_forum(status="unknown", **kw).level == "warn"  # type: ignore[arg-type]
+    assert judge_forum(status="logged_in", enabled=False, has_credentials=True, tracking=0).level == "off"
+
+
+def test_llm_states() -> None:
+    kw = {"llm_enabled": True, "running": True, "model_listed": True, "models_dir_set": True, "pause": None}
+    assert judge_llm(**kw).level == "ok"  # type: ignore[arg-type]
+    assert judge_llm(**{**kw, "llm_enabled": False}).level == "off"  # type: ignore[arg-type]
+    v = judge_llm(**{**kw, "model_listed": False, "pause": "model_missing"})  # type: ignore[arg-type]
+    assert (v.level, v.code, v.paused) == ("error", "model_missing", True)
+    assert judge_llm(**{**kw, "model_listed": False, "models_dir_set": False}).code == "model_missing_no_dir"  # type: ignore[arg-type]
+    assert judge_llm(**{**kw, "running": False, "model_listed": None}).code == "service_down"  # type: ignore[arg-type]
+
+
+def test_r18_and_media_server() -> None:
+    assert judge_r18(enabled=False, reachable=False, imported=False).level == "off"
+    assert judge_r18(enabled=True, reachable=False, imported=False).code == "unreachable"
+    assert judge_r18(enabled=True, reachable=True, imported=False).level == "warn"
+    assert judge_r18(enabled=True, reachable=True, imported=True).level == "ok"
+    assert judge_media_server(enabled=False, outcome=None).level == "off"
+    assert judge_media_server(enabled=True, outcome="auth").code == "auth_failed"
+    assert judge_media_server(enabled=True, outcome="unreachable").code == "unreachable"
+    assert judge_media_server(enabled=True, outcome="ok").level == "ok"

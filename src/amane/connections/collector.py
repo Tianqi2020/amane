@@ -1,0 +1,349 @@
+"""收集各来源的事实、套规则 (``rules``)、汇成状态页的响应. 只读: 不改设置、不改凭据存储、不改熔断状态.
+
+本机服务 (r18dev、媒体服务器) 的探测结果进程内缓存 ``PROBE_TTL_S`` 秒, 界面轮询不会反复打服务; 手动「重新检查」绕过缓存.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..crawlers.r18dev_version import mirror_version
+from ..forum.hub import TARGET_KEY
+from ..media_server import MediaServerAuthError, MediaServerClient, MediaServerError
+from ..net.anon_wall import anon_walls
+from .log import KEY_INVALID, KEY_OK, connection_log
+from .models import ConnectionCheck, ConnectionCounts, ConnectionItem, ConnectionsResponse
+from .rules import (
+    KeyFacts,
+    LoginFacts,
+    Verdict,
+    count_levels,
+    judge_forum,
+    judge_key_source,
+    judge_llm,
+    judge_login_site,
+    judge_media_server,
+    judge_r18,
+)
+from .sites import LoginSite, key_sites, login_sites, missing_key, used_sites
+
+if TYPE_CHECKING:
+    from ..app.runtime import AppRuntime
+    from ..config import ConfigManager, SiteConfig
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+PROBE_TTL_S = 60.0
+PROBE_TIMEOUT_S = 5.0
+FORUM_ID = TARGET_KEY
+
+_probe_cache: dict[str, tuple[float, object]] = {}
+
+
+def reset_probe_cache() -> None:
+    _probe_cache.clear()
+
+
+def _checks(site: str) -> list[ConnectionCheck]:
+    return [
+        ConnectionCheck(at=o.at, trigger=o.trigger, state=o.state, detail=o.detail)
+        for o in connection_log().history(site)
+    ]
+
+
+def _item(
+    item_id: str,
+    group: str,
+    name: str,
+    verdict: Verdict,
+    *,
+    enabled: bool,
+    actions: list[str],
+    **extra: object,
+) -> ConnectionItem:
+    return ConnectionItem.model_validate(
+        {
+            "id": item_id,
+            "group": group,
+            "name": name,
+            "level": verdict.level,
+            "code": verdict.code,
+            "params": dict(verdict.params),
+            "paused": verdict.paused,
+            "until": verdict.until,
+            "enabled": enabled,
+            "actions": actions,
+            **extra,
+        }
+    )
+
+
+# -- 登录站 --------------------------------------------------------------------
+
+
+def login_cookie_state(site: LoginSite, cfg: SiteConfig | None, now: float) -> tuple[bool, bool, float | None]:
+    """``(有可用的登录 cookie, 登录 cookie 全部过期, 最早到期时间)``; 只看名字与过期记录."""
+    if cfg is None or not cfg.cookie:
+        return False, False, None
+    names = [n for n in cfg.cookie if not site.cookie_names or n in site.cookie_names]
+    if not names:
+        return False, False, None
+    live = [n for n in names if cfg.cookie_expires.get(n) is None or cfg.cookie_expires[n] > now]
+    expiries = [cfg.cookie_expires[n] for n in live if n in cfg.cookie_expires]
+    return bool(live), not live, min(expiries) if expiries else None
+
+
+def _login_item(
+    site: LoginSite, runtime: AppRuntime, cfg: SiteConfig | None, used: set[str], now: float
+) -> ConnectionItem:
+    log = connection_log()
+    has_cookie, all_expired, expires_at = login_cookie_state(site, cfg, now)
+    if has_cookie:
+        log.note_cookie_present(site.site)
+    sessions = runtime.sessions
+    session = sessions.get(site.site) if sessions is not None else None
+    suspended = sessions.suspension(site.site) if sessions is not None else None
+    circuit = session is not None and session.circuit_open()
+    detail = None
+    if circuit and session is not None:
+        detail = "logged_out" if (session.login_lost_detail or "").startswith("logged_out:") else "login_required"
+    anon_until = next((s.until for s in anon_walls().status() if s.site == site.site and s.paused), None)
+    budget = sessions.budget_status(site.site) if sessions is not None else None
+    day_limit = session.daily_limit if session is not None else None
+    latest = log.latest(site.site)
+    credentials = bool(cfg and cfg.login_username and cfg.login_password)
+    facts = LoginFacts(
+        now=now,
+        in_use=site.site in used,
+        has_cookie=has_cookie,
+        had_cookie_before=log.had_cookie(site.site) or credentials,
+        cookie_expires_at=expires_at,
+        cookie_all_expired=all_expired,
+        circuit_open=circuit,
+        circuit_detail=detail,
+        suspended_until=suspended,
+        anon_paused_until=anon_until,
+        last_state=latest.state if latest is not None else None,
+        last_state_detail=latest.detail if latest is not None else None,
+        last_ok_at=log.last_ok_at(site.site),
+        budget_day=budget[1] if budget is not None else None,
+        budget_day_limit=day_limit,
+    )
+    verdict = judge_login_site(facts)
+    actions = ["import_cookie"]
+    if site.probe is not None:
+        actions.insert(0, "test")
+    if site.form is not None and site.probe is not None:
+        actions.insert(0, "login")
+    return _item(
+        f"site:{site.site}",
+        "login",
+        site.site,
+        verdict,
+        enabled=verdict.level != "off",
+        actions=actions,
+        account_set=credentials or has_cookie,
+        cookie_set=has_cookie,
+        last_verified_at=facts.last_ok_at,
+        cookie_expires_at=expires_at,
+        requests_day=facts.budget_day,
+        requests_day_limit=day_limit,
+        checks=_checks(site.site),
+    )
+
+
+# -- 论坛 ----------------------------------------------------------------------
+
+
+async def _forum_item(runtime: AppRuntime, config: ConfigManager, repo: Repository) -> ConnectionItem | None:
+    hub = runtime.forum
+    if hub is None:
+        return None
+    cfg = config.hot.forum
+    state = hub.state.get()
+    try:
+        tracking = (await repo.forum_tracking_counts())["active"]
+    except Exception:  # 统计失败不影响登录状态的显示
+        logger.warning("forum tracking count failed", exc_info=True)
+        tracking = 0
+    credentials = bool(cfg.login_username and cfg.login_password)
+    verdict = judge_forum(enabled=cfg.enabled, status=str(state.status), has_credentials=credentials, tracking=tracking)
+    actions = ["open_verify"] if verdict.level in ("warn", "error") else []
+    return _item(
+        FORUM_ID,
+        "login",
+        "x999x",
+        verdict,
+        enabled=cfg.enabled,
+        actions=actions,
+        account_set=credentials,
+        last_verified_at=state.last_login_at,
+    )
+
+
+# -- 密钥来源 ------------------------------------------------------------------
+
+
+def _key_item(site: str, cfg: SiteConfig | None, used: set[str]) -> ConnectionItem:
+    latest = connection_log().latest(site)
+    state = latest.state if latest is not None and latest.state in (KEY_OK, KEY_INVALID) else None
+    missing = missing_key(site, cfg)
+    verdict = judge_key_source(KeyFacts(in_use=site in used, credential_missing=missing, last_state=state))
+    return _item(
+        f"key:{site}",
+        "key",
+        site,
+        verdict,
+        enabled=verdict.level != "off",
+        actions=["fill_key"] if verdict.code in ("key_missing", "key_invalid", "disabled") else ["settings"],
+        account_set=missing is None,
+        last_verified_at=connection_log().last_ok_at(site),
+        checks=_checks(site),
+    )
+
+
+def _dmm_affiliate_item(config: ConfigManager) -> ConnectionItem:
+    cfg = config.hot.actor_scraping
+    filled = bool(cfg.dmm_affiliate_api_id and cfg.dmm_affiliate_id)
+    verdict = Verdict("ok", "key_set") if filled else Verdict("off", "reserved")
+    return _item(
+        "key:dmm_affiliate",
+        "key",
+        "dmm_affiliate",
+        verdict,
+        enabled=filled,
+        actions=["settings"],
+        account_set=filled,
+    )
+
+
+# -- 本机服务 ------------------------------------------------------------------
+
+
+async def _cached(key: str, force: bool, probe):
+    now = time.monotonic()
+    hit = _probe_cache.get(key)
+    if hit is not None and not force and now - hit[0] < PROBE_TTL_S:
+        return hit[1]
+    value = await probe()
+    _probe_cache[key] = (time.monotonic(), value)
+    return value
+
+
+async def _llm_item(runtime: AppRuntime) -> ConnectionItem | None:
+    service = runtime.llm_service
+    if service is None:
+        return None
+    status = await service.status()
+    verdict = judge_llm(
+        llm_enabled=status.llm_enabled,
+        running=status.running,
+        model_listed=status.model_listed,
+        models_dir_set=status.models_dir_set,
+        pause=status.translation_pause,
+    )
+    params = dict(verdict.params)
+    if status.model:
+        params["model"] = status.model
+    verdict = Verdict(verdict.level, verdict.code, params, verdict.paused, verdict.until)
+    return _item(
+        "service:llm",
+        "local",
+        "llm",
+        verdict,
+        enabled=status.llm_enabled,
+        actions=["settings"],
+        last_verified_at=time.time() if status.running else None,
+    )
+
+
+async def _r18_item(runtime: AppRuntime, config: ConfigManager, force: bool) -> ConnectionItem:
+    db = runtime.r18_db
+
+    async def probe() -> tuple[bool, str | None]:
+        if db is None:
+            return False, None
+        with contextlib.suppress(Exception):
+            version = await mirror_version(db, config.cold.data_dir)
+            stamp = version.imported_at.isoformat(timespec="seconds") if version.imported_at else None
+            return version.fingerprint is not None, stamp
+        return False, None
+
+    reachable, imported_at = await _cached("r18", force, probe)  # type: ignore[misc]
+    verdict = judge_r18(enabled=db is not None, reachable=reachable, imported=imported_at is not None)
+    params = dict(verdict.params)
+    if imported_at:
+        params["imported_at"] = imported_at
+    verdict = Verdict(verdict.level, verdict.code, params, verdict.paused, verdict.until)
+    return _item(
+        "service:r18dev",
+        "local",
+        "r18dev",
+        verdict,
+        enabled=db is not None,
+        actions=["recheck", "settings"],
+        last_verified_at=time.time() if reachable else None,
+    )
+
+
+async def _media_server_item(config: ConfigManager, force: bool) -> ConnectionItem:
+    cfg = config.hot.media_server
+
+    async def probe() -> str:
+        try:
+            async with asyncio.timeout(PROBE_TIMEOUT_S), MediaServerClient(cfg) as client:
+                await client.ping()
+        except MediaServerAuthError:
+            return "auth"
+        except MediaServerError, TimeoutError:
+            return "unreachable"
+        except Exception:
+            logger.warning("media server probe failed", exc_info=True)
+            return "unreachable"
+        return "ok"
+
+    outcome = await _cached("media_server", force, probe) if cfg.enabled else None
+    verdict = judge_media_server(enabled=cfg.enabled, outcome=outcome)  # type: ignore[arg-type]
+    return _item(
+        "service:media_server",
+        "local",
+        "media_server",
+        verdict,
+        enabled=cfg.enabled,
+        actions=["recheck", "settings"],
+        account_set=bool(cfg.api_key),
+        last_verified_at=time.time() if outcome == "ok" else None,
+    )
+
+
+# -- 汇总 ----------------------------------------------------------------------
+
+
+async def collect(
+    runtime: AppRuntime, config: ConfigManager, repo: Repository, *, force: bool = False, now: float | None = None
+) -> ConnectionsResponse:
+    stamp = time.time() if now is None else now
+    hot = config.hot
+    used = used_sites(hot)
+    configs = hot.scraping.site_config
+    items: list[ConnectionItem] = [
+        _login_item(site, runtime, configs.get(site.site), used, stamp) for site in login_sites()
+    ]
+    forum = await _forum_item(runtime, config, repo)
+    if forum is not None:
+        items.append(forum)
+    items.extend(_key_item(site, configs.get(site), used) for site in key_sites())
+    items.append(_dmm_affiliate_item(config))
+    llm = await _llm_item(runtime)
+    if llm is not None:
+        items.append(llm)
+    items.append(await _r18_item(runtime, config, force))
+    items.append(await _media_server_item(config, force))
+    counts = count_levels([item.level for item in items])
+    return ConnectionsResponse(generated_at=stamp, counts=ConnectionCounts(**counts), items=items)

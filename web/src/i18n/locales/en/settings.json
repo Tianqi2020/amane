@@ -51,6 +51,7 @@
     "pages": {
       "sources": "Sources & values",
       "sites": "Sites & network",
+      "connections": "Logins & connections",
       "images": "Images & art",
       "actor_scraping": "Actors",
       "names": "Names",

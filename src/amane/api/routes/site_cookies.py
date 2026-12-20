@@ -11,6 +11,7 @@ import structlog
 from fastapi import APIRouter, HTTPException
 
 from ...config import SiteConfig
+from ...connections.checks import TRIGGER_MANUAL, record_check
 from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
@@ -146,6 +147,7 @@ async def test_site_login(site: str, config: ConfigDep, runtime: RuntimeDep) -> 
         return CookieTestResponse(state=LoginState.UNKNOWN, reason=LoginUnknownReason.NO_COOKIE)
     result = await check_login(crawler.client, probe, crawler.base_url, crawler.cookies, crawler.headers)
     logger.info("site login tested", site=site, state=result.state, marker=result.marker, reason=result.reason)
+    record_check(site, TRIGGER_MANUAL, result)  # 状态页的最近检查记录
     if result.state is LoginState.LOGGED_IN and runtime.sessions is not None:
         runtime.sessions.release_login(site)  # 测试确认已登录: 解除熔断
     return CookieTestResponse(

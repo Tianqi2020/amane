@@ -9,6 +9,7 @@ from .cleanup import router as cleanup_router
 from .comments import router as comments_router
 from .community_cast import router as community_cast_router  # (fork) FC2 社区记载出演者
 from .config import router as config_router
+from .connections import router as connections_router
 from .costars import router as costars_router
 from .data_usage import router as data_usage_router
 from .duplicate_reviews import router as duplicate_reviews_router
@@ -73,6 +74,7 @@ router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
 router.include_router(site_pauses_router)
+router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)

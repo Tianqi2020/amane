@@ -259,7 +259,7 @@ async def test_login_window_with_missing_form_stays_open_until_user_logs_in(tmp_
         return session()
 
     manager = LoginWindowManager(
-        launcher=launcher, timeout=5, poll_interval=0.01, form_wait=0.05, display_check=lambda: True
+        launcher=launcher, timeout=5, poll_interval=0.01, form_wait=0.05, close_delay=0, display_check=lambda: True
     )
     done: list[bool] = []
 

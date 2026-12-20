@@ -11,6 +11,8 @@ import { SETTINGS_LAYOUT } from "./layout";
 
 export const OTHER_GROUP_ID = "other";
 export const OTHER_PAGE_ID = "other";
+/** (fork) 「登录与连接」页: 没有设置字段, 内容是只读的状态汇总 (components/connections), 放在「刮削」组「站点」页之后. */
+export const CONNECTIONS_PAGE_ID = "connections";
 
 export interface ResolvedBlock {
   /** 页内唯一, 作 React key. */
@@ -110,6 +112,14 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
           blocks,
           hidden: "hidden" in page && page.hidden === true,
         });
+    }
+    if (group.id === "scrape") {
+      const at = pages.findIndex((page) => page.id === "sites");
+      pages.splice(at < 0 ? pages.length : at + 1, 0, {
+        id: CONNECTIONS_PAGE_ID,
+        groupId: group.id,
+        blocks: [],
+      });
     }
     if (pages.length > 0) groups.push({ id: group.id, pages });
   }

@@ -39,6 +39,8 @@ logger = structlog.get_logger()
 DEFAULT_TIMEOUT_S = 600.0
 """整个登录流程 (含用户在窗口里做人机验证) 的上限."""
 POLL_INTERVAL_S = 2.0
+CLOSE_DELAY_S = 3.0
+"""登录完成 (cookie 已交出) 后再等这么久才关窗: 站点还在写登录态 / 用户想确认页面, 一闪而过会以为出错."""
 FORM_WAIT_S = 60.0
 """等登录表单出现的上限 (页面可能先停在人机验证, 用户做完才出现表单)."""
 
@@ -171,12 +173,14 @@ class LoginWindowManager:
         timeout: float = DEFAULT_TIMEOUT_S,
         poll_interval: float = POLL_INTERVAL_S,
         form_wait: float = FORM_WAIT_S,
+        close_delay: float = CLOSE_DELAY_S,
         display_check: Callable[[], bool] = has_desktop_display,
     ) -> None:
         self._launcher = launcher
         self._timeout = timeout
         self._poll_interval = poll_interval
         self._form_wait = form_wait
+        self._close_delay = close_delay
         self._display_check = display_check
         self._status: dict[str, LoginWindowStatus] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -367,6 +371,8 @@ class LoginWindowManager:
 
         cookies = filter_cookies(await context.cookies(), hosts)
         await on_success(cookies)
+        if self._close_delay > 0:
+            await asyncio.sleep(self._close_delay)  # 登录完成后再留几秒才关窗
         return tuple(name for name, _, _ in cookies)
 
     async def _form_visible(self, page: Any, form: LoginForm) -> bool:

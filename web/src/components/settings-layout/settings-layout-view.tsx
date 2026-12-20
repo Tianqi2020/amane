@@ -6,6 +6,7 @@
 import { NavLink, Paper, Select, Stack, Text } from "@mantine/core";
 import { type ReactNode, useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { ConnectionsPage } from "@/components/connections/connections-page"; // (fork)
 import { ForumCard } from "@/components/forum/forum-card"; // (fork)
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
@@ -15,7 +16,12 @@ import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { FeatureVisibilityCard } from "@/components/ui-features/feature-visibility-card"; // (fork)
 import { NameZhCard } from "@/components/localized-names/name-zh-card"; // (fork)
 import { SettingsActionLinks } from "./settings-action-links";
-import { OTHER_PAGE_ID, type ResolvedGroup, type ResolvedPage } from "./resolve";
+import {
+  CONNECTIONS_PAGE_ID,
+  OTHER_PAGE_ID,
+  type ResolvedGroup,
+  type ResolvedPage,
+} from "./resolve";
 
 /** 挂在某个 section 第一块上方的专属卡片. */
 const SECTION_CARDS: Record<string, () => ReactNode> = {
@@ -149,6 +155,7 @@ export function SettingsPageBody({
       </Text>
       {/* (fork) 「去执行」直达 */}
       <SettingsActionLinks pageId={page.id} />
+      {page.id === CONNECTIONS_PAGE_ID && <ConnectionsPage />}
       {page.id === OTHER_PAGE_ID && (
         <Text size="sm" c="dimmed">
           {label.otherNote}

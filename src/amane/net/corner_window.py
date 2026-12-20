@@ -61,6 +61,8 @@ FAILURE_COOLDOWN_S = 120.0
 REOPEN_MIN_S = 60.0
 """上一次开窗 (成功也算) 之后这么久内不再开: 凭证刚拿到就又失效说明出口 / 指纹对不上, 反复开窗没用."""
 POLL_INTERVAL_S = 1.0
+CLOSE_DELAY_S = 3.0
+"""过了 Cloudflare 验证后再等这么久才关小窗 (让站点写完验证凭证、用户也看得到验证通过)."""
 _BROWSER_LAUNCH_TIMEOUT_MS = 60_000
 
 
@@ -426,6 +428,7 @@ class CornerWindowBackend:
             ):
                 self._credentials[scope] = _Credential(jar, user_agent)
                 logger.debug("corner window credential stored", scope=scope, cookies=len(jar))
+            await self._sleep(CLOSE_DELAY_S)  # 过盾后再留几秒才关窗
             return html
 
     async def _settle(self, page: Any, deadline: float) -> str:

@@ -113,6 +113,7 @@ if TYPE_CHECKING:
 
     from ..agent import AgentService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
+    from ..connections.checks import ConnectionChecker
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
     from ..events import EventBus
@@ -519,6 +520,8 @@ class AppRuntime:
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
     translation_guard: TranslationServiceGuard | None = None
     """翻译后端看守 (``llm/service_guard.py``); 启动编排里挂上, 关闭时停."""
+    connection_checker: ConnectionChecker | None = None
+    """每 30 分钟的登录检查 (``connections/checks.py``): 结果只记进状态页, 启动编排里挂上, 关闭时停."""
     cooldown_retry: CooldownRetryScheduler | None = None
     """额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (``handlers/cooldown_retry.py``); 启动编排里挂上, 关闭时停."""
     resume_pending: bool = False
@@ -660,6 +663,14 @@ class AppRuntime:
             self.translation_guard = TranslationServiceGuard(ManagerTranslationBackend(self.llm_service))
         if self.translation_guard is not None:
             self.translation_guard.start()
+
+    def start_connection_checker(self) -> None:
+        """挂上并启动每 30 分钟一次的站点登录检查 (幂等)."""
+        if self.connection_checker is None:
+            from ..connections.checks import ConnectionChecker
+
+            self.connection_checker = ConnectionChecker(self)
+        self.connection_checker.start()
 
     def start_cooldown_retry(self) -> None:
         """挂上并启动冷却后自动重裁 (幂等)."""
@@ -1021,6 +1032,8 @@ class AppRuntime:
                 await self.translation_guard.aclose()
             if self.actor_retry is not None:
                 await self.actor_retry.aclose()
+            if self.connection_checker is not None:
+                await self.connection_checker.aclose()
             if self.cooldown_retry is not None:
                 await self.cooldown_retry.aclose()
             if self.rescue_backoff is not None:
