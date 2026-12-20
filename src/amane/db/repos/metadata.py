@@ -23,7 +23,7 @@ from ...aggregate.stale import (
     stale_sites,
 )
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, CompletenessItem, Language, MetadataField
+from ...enums import ActorGender, CompletenessItem, Language, MetadataField, NameKind
 from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
@@ -92,6 +92,7 @@ from .facet_helpers import (
     select_facet_link_ids,
     sync_metadata_facets,
 )
+from .localized_names import localized_match  # (fork)
 from .media import sync_definition
 from .orphans import film_facet_names, prune_dropped_facets
 
@@ -392,7 +393,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if keyword:
             search_pattern = f"%{keyword}%"
             conditions.append(
-                or_(col(Metadata.number).ilike(search_pattern), col(Metadata.title).ilike(search_pattern))
+                or_(
+                    col(Metadata.number).ilike(search_pattern),
+                    col(Metadata.title).ilike(search_pattern),
+                    localized_match(NameKind.TITLE, Metadata.title, search_pattern),  # (fork) 片名中文版
+                )
             )
         for group, link_metadata_id, facet_column, facet_ids in (
             (MetadataMatchGroup.ACTOR, col(MetadataActor.metadata_id), col(MetadataActor.actor_id), actor_ids),

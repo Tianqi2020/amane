@@ -80,6 +80,17 @@ ACTOR_OVERVIEW_HINT = (
 )
 """演员简介的字段说明: 用于 ``translate_overview``, 与影片简介分开 (译文缓存键含提示词, 两者互不命中)."""
 
+NAME_HINTS: dict[MetadataField, str] = {
+    MetadataField.ACTORS: (
+        "这是一位日本演员的艺名. 给出中文圈对这个艺名的常用写法: 汉字按中文字形写, 假名按读音选常见的汉字或保留原样, "
+        "不要加姓名以外的任何内容."
+    ),
+    MetadataField.SERIES: "这是一个影片系列的名称, 简洁地翻译, 保留其中的英文、数字与番号.",
+    MetadataField.STUDIO: "这是一家影片制作公司的名称; 已是英文或品牌名的保持原样, 日文按意思简洁翻译.",
+    MetadataField.PUBLISHER: "这是一个影片厂牌的名称; 已是英文或品牌名的保持原样, 日文按意思简洁翻译.",
+}
+"""(fork) 名称中文版 (``translate_name``) 的字段说明: 与影片字段分开 (译文缓存键含提示词, 互不命中)."""
+
 TARGET_LANG_PLACEHOLDER = "{target_lang}"
 """自定义提示词中引用目标语言名的占位符."""
 
@@ -482,6 +493,28 @@ class LLMTranslator:
         return (
             done.text if done is not None else None
         )  # 演员简介的留痕在 ``actor_overview`` 记录里, 不进影片字段的翻译记录
+
+    def name_prompt(self, target: Language, field: MetadataField) -> str:
+        """(fork) 名称中文版的系统提示词 (``field`` 是 ``NAME_HINTS`` 的键)."""
+        return build_system_prompt(target, field, system_prompt=self._system_prompt, hint=NAME_HINTS[field])
+
+    async def translate_name(
+        self, text: str, target: Language, field: MetadataField, *, use_cache: bool = True
+    ) -> str | None:
+        """(fork) 翻译一个名字 (演员 / 系列 / 片商 / 厂牌). 与 ``translate`` 同一套缓存、并发合并、并发上限与限速;
+        留痕在名称中文版的记录里, 不进影片字段的翻译记录. 失败 (重试一次后仍无译文) 返回 ``None``."""
+        text = text.strip()
+        if not text:
+            return None
+        system = self.name_prompt(target, field)
+        if offline.blocking():
+            done = await self._translate_llm(text, target, field, system, use_cache=use_cache)
+        else:
+            done = await self._coalescer.run(
+                (text, target, field, system),
+                lambda: self._translate_llm(text, target, field, system, use_cache=use_cache),
+            )
+        return done.text if done is not None else None
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
         return self._cache is not None and await self._cache.has_output(text, field)

@@ -17,7 +17,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_merge import costar_pieces, legacy_only_names
 from ...aggregate.maker_composite import parse_composite  # (fork)
-from ...enums import ActorField, ActorGender, Language
+from ...enums import ActorField, ActorGender, Language, NameKind
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
@@ -95,6 +95,7 @@ from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
+from .localized_names import FACET_NAME_KINDS, localized_match  # (fork)
 from .manual_rules import KEY_MATCH_KINDS, add_manual_key_rules  # (fork)
 from .media import sync_definition
 from .series_catalog_links import carry_links_on_merge  # (fork)
@@ -2522,6 +2523,12 @@ def _favorite_entity(
     return FAVORITE_FACET_ENTITIES.get(kind)
 
 
+def _scalar_match(name: Any, zh_kind: NameKind | None, pattern: str) -> Any:
+    """(fork) 分类名命中, 或它的中文版命中."""
+    match = col(name).ilike(pattern)
+    return match if zh_kind is None else or_(match, localized_match(zh_kind, name, pattern))
+
+
 def _favorite_column(kind: FacetKind) -> Any | None:
     """收藏列表达式; 不支持收藏的分类返回 None."""
     entity = _favorite_entity(kind)
@@ -2585,6 +2592,8 @@ async def _list_link_facets(
     def _match(pattern: str) -> Any:
         """展示名命中; Actor 额外以 EXISTS 命中别名行, 不产生重复行."""
         match = col(entity.name).ilike(pattern)
+        if (zh_kind := FACET_NAME_KINDS.get(spec.kind)) is not None:  # (fork) 中文版也能搜到
+            match = or_(match, localized_match(zh_kind, entity.name, pattern))
         if spec.alias_model is not None:
             alias = spec.alias_model
             match = or_(
@@ -2638,8 +2647,9 @@ async def _list_scalar_facets(
     favorite_expr: Any = literal(False) if favorite_column is None else favorite_column
     favorite_condition = None if favorite is None else _favorite_condition(spec.kind, favorite)
     base = select(entity)
+    zh_kind = FACET_NAME_KINDS.get(spec.kind)  # (fork) 中文版也能搜到
     if search:
-        base = base.where(col(entity.name).ilike(f"%{search}%"))
+        base = base.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
@@ -2659,7 +2669,7 @@ async def _list_scalar_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(col(entity.name).ilike(f"%{search}%"))
+        stmt = stmt.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()

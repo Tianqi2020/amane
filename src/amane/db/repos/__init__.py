@@ -40,6 +40,7 @@ from .image_reviews import (
 )
 from .javlibrary_sync import JavlibrarySyncRepoMixin, LedgerEntry, LibrarySyncView, WantedRow  # (fork)
 from .libraries import LibrariesRepoMixin
+from .localized_names import ActorNameEvidence, LocalizedCount, LocalizedNamesRepoMixin  # (fork)
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
 from .nfo_reviews import NfoReviewRow, NfoReviewsRepoMixin, ReadjudicateFile, TagReviewCandidates
@@ -87,6 +88,7 @@ __all__ = [
     "ActorFieldReviewsRepoMixin",
     "ActorIdentityDraft",
     "ActorIdentityEvidenceRepoMixin",  # (fork)
+    "ActorNameEvidence",  # (fork)
     "ActorOverviewRepoMixin",
     "ActorRefreshRepoMixin",  # (fork)
     "ActorRetryRepoMixin",  # (fork)
@@ -123,6 +125,8 @@ __all__ = [
     "LibrarySyncView",
     "LinkPruneReport",
     "LinkRow",
+    "LocalizedCount",  # (fork)
+    "LocalizedNamesRepoMixin",  # (fork)
     "MediaRepoMixin",
     "MetadataRepoMixin",
     "NfoReviewRow",

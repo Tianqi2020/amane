@@ -40,6 +40,7 @@ from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
+from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
 from ..media.trailer_retention import (
     begin_sweep_shutdown,
@@ -148,6 +149,7 @@ class AppSession:
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -173,6 +175,10 @@ class AppSession:
             self._retranslate_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._retranslate_task
+        if self._name_localize_task is not None:  # (fork)
+            self._name_localize_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._name_localize_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -517,6 +523,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     javlibrary_sync_task = asyncio.create_task(JavlibrarySyncAuto(repo, config).run_forever())  # (fork)
     forum_task = asyncio.create_task(ForumAuto(repo, config, forum_hub).run_forever())  # (fork)
+    name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
 
     watcher_service = None
     try:
@@ -617,4 +624,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
         _forum_task=forum_task,  # (fork)
         _retranslate_task=retranslate_task,  # (fork)
+        _name_localize_task=name_localize_task,  # (fork)
     )

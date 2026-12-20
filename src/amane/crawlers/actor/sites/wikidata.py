@@ -30,7 +30,7 @@ from ...base import CrawlerProfile
 from ...host_gate import paced
 from ..base import ActorCrawler, known_site_ids
 from ..models import ActorMetadata
-from .wikipedia import _P21_GENDER, _label_aliases, _prefer_label, _provider_ids
+from .wikipedia import _P21_GENDER, _label_aliases, _prefer_label, _provider_ids, name_labels
 
 HOST = "www.wikidata.org"
 MIN_INTERVAL = 1.0
@@ -115,9 +115,11 @@ def to_metadata(qid: str, entity: dict[str, Any]) -> ActorMetadata | None:
     name, aliases = _names(entity)
     if not name:
         return None
+    labels = entity.get("labels")
     return ActorMetadata(
         name=name,
         aliases=aliases,
+        name_labels=name_labels(labels) if isinstance(labels, dict) else {},  # (fork)
         gender=_gender(entity),
         birthday=_birthday(entity),
         provider_ids=entity_provider_ids(qid, entity),

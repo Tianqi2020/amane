@@ -47,6 +47,9 @@ from ..enums import (
     ForumWindowMode,  # (fork)
     Language,
     MetadataField,
+    NameDisplay,  # (fork)
+    NameKind,  # (fork)
+    NameNfoChoice,  # (fork)
     NfoTagCategory,
     NfoTagElement,
     SiteName,
@@ -2941,6 +2944,94 @@ class ReleaseVersionsConfig(SettingsModel):
         return [item.model_copy(update={"name": item.name.strip()}) for item in value]
 
 
+MDCX_ACTOR_MAPPING_URL = (
+    "https://raw.githubusercontent.com/sqzw-x/mdcx/master/resources/mapping_table/mapping_actor.xml"
+)
+"""(fork) MDCx 社区维护的演员中文名对照表 (GPL-3.0): 只按日文名一列精确匹配, 是公认中文名的一个来源."""
+
+_NAME_ZH_TARGETS = frozenset({Language.ZH_CN, Language.ZH_TW})
+
+
+class NameZhConfig(SettingsModel):
+    """(fork) 名称中文版: 演员 / 系列 / 片商 / 厂牌 (可选片名) 多一个中文版, 只用于界面显示与写 NFO.
+
+    刮削、查重、映射、系列补全等一切按名字查找或比对的地方都用原名, 原名与它的取值规则不变 (``amane.localized_names``).
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "生成名称中文版并在界面、NFO 里可选使用; 取值顺序 手动 > 公认 (多个独立来源一致) > 字形转换 (不含假名的名字) > 机翻. "
+            "关闭时界面与 NFO 只用原名, 已生成的中文版保留"
+        ),
+    )
+    target: Language = Field(default=Language.ZH_CN, description="中文版用简体还是繁体")
+    translate_title: bool = Field(
+        default=False,
+        description="片名也生成中文版 (机翻, 全库耗时长, 在定时时段里分批跑); 只是多一个选项, 片库默认仍显示日文 (见「片名显示」)",
+    )
+    machine_kinds: list[NameKind] = Field(
+        default_factory=lambda: [NameKind.ACTOR, NameKind.SERIES, NameKind.PUBLISHER],
+        description=(
+            "没有公认中文名、也不能按字形转换的名字, 用本机大模型翻译的种类 (界面标「机翻」); "
+            "片商默认不机翻 (保持英文牌子名). 片名由「片名也生成中文版」控制"
+        ),
+    )
+    min_sources: int = Field(
+        default=2, ge=2, le=5, description="公认中文名至少要几个独立来源给出同一个写法; 只有一个来源的不采用"
+    )
+    mdcx_actor_url: str = Field(
+        default=MDCX_ACTOR_MAPPING_URL, description="MDCx 演员中文名对照表的下载地址 (每 7 天更新一次)"
+    )
+    cron: str = Field(
+        default="0 1 * * *",
+        description="机翻定时生成的 cron (本机时间, 5 段); 默认每天凌晨 1 点开始. 手动、公认与字形转换不等定时, 新名字入库就生成",
+    )
+    machine_minutes: int = Field(
+        default=300, ge=10, le=1440, description="每次定时机翻最多跑多少分钟, 没翻完的留到下一次"
+    )
+    nfo_title: NameNfoChoice = Field(
+        default=NameNfoChoice.ORIGINAL,
+        description="NFO 的片名写原名还是中文版; 写中文版时 originaltitle 写日文原名",
+    )
+    nfo_actors: NameNfoChoice = Field(
+        default=NameNfoChoice.ORIGINAL,
+        description="NFO 的演员名写原名还是中文版; 写中文版时推送头像也用同一个名字找人",
+    )
+    nfo_series: NameNfoChoice = Field(
+        default=NameNfoChoice.ORIGINAL, description="NFO 的系列 (含合集名) 写原名还是中文版; 文件夹名不受影响"
+    )
+    nfo_studio: NameNfoChoice = Field(default=NameNfoChoice.ORIGINAL, description="NFO 的片商写原名还是中文版")
+    nfo_publisher: NameNfoChoice = Field(default=NameNfoChoice.ORIGINAL, description="NFO 的厂牌写原名还是中文版")
+    display_names: NameDisplay = Field(
+        default=NameDisplay.DUAL,
+        description="片库与演员页里演员 / 系列 / 片商 / 厂牌名的显示方式: 中文和原名都显示、只显示中文 (没有中文版时显示原名)、只显示原名",
+    )
+    display_title: NameDisplay = Field(default=NameDisplay.ORIGINAL, description="片名的显示方式, 默认只显示日文原名")
+
+    @field_validator("target")
+    @classmethod
+    def _chinese_target(cls, value: Language) -> Language:
+        if value not in _NAME_ZH_TARGETS:
+            raise ValueError("中文版只能是简体 (zh_cn) 或繁体 (zh_tw)")
+        return value
+
+    @field_validator("machine_kinds")
+    @classmethod
+    def _no_title(cls, value: list[NameKind]) -> list[NameKind]:
+        if NameKind.TITLE in value:
+            raise ValueError("片名是否翻译由 translate_title 控制, 不放在 machine_kinds 里")
+        return list(dict.fromkeys(value))
+
+    @field_validator("cron")
+    @classmethod
+    def _valid_cron(cls, value: str) -> str:
+        text = value.strip()
+        if not croniter.is_valid(text):
+            raise ValueError(f"无效的 cron 表达式: {value}")
+        return text
+
+
 class FileMarksConfig(SettingsModel):
     """(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标."""
 
@@ -3776,6 +3867,7 @@ class HotSettings(SettingsModel):
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)
     release_versions: ReleaseVersionsConfig = Field(default_factory=ReleaseVersionsConfig)  # (fork)
+    name_zh: NameZhConfig = Field(default_factory=NameZhConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod
