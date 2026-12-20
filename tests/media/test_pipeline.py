@@ -790,6 +790,9 @@ async def test_cover_check_skipped_for_types_without_jacket(resource_store: Reso
     assert client.downloaded == ["https://s/still.jpg"]
 
 
+_DMM_PICS = "https://pics.dmm.co.jp/digital/video/abc00123"
+
+
 @pytest.mark.parametrize(
     ("samples", "poster_sizes", "expect_poster", "desc"),
     [
@@ -800,10 +803,16 @@ async def test_cover_check_skipped_for_types_without_jacket(resource_store: Reso
             "AIAV-001: 剧照首张 jp-1 是竖版 → 先于来源海报",
         ),
         (
-            {"dmm": ["https://s/still-1.jpg"], "javbus": ["https://s/front-1.jpg"]},
+            {"dmm": ["https://s/still-1.jpg"], "javbus": [f"{_DMM_PICS}/front-1.jpg"]},
             {},
-            "https://s/front-1.jpg",
-            "高优先级站的剧照首张是横版 → 看下一站的首张",
+            f"{_DMM_PICS}/front-1.jpg",
+            "高优先级站的剧照首张是横版 → 看下一站的首张 (javbus 转载的 DMM 图床地址)",
+        ),
+        (
+            {"dmm": ["https://s/still-1.jpg"], "mgstage": ["https://s/cap_e_0.jpg"]},
+            {"https://s/pf_e.jpg": (423, 600)},
+            "https://s/pf_e.jpg",
+            "MMGH-210: MGS 剧照首张是演员定妆照 (竖版) → 不借, 用来源海报 (MGS 正面 pf_e)",
         ),
         (
             {"dmm": ["https://s/still-1.jpg"]},
@@ -834,7 +843,8 @@ async def test_poster_from_samples_when_cover_rejected(
         "https://s/jp-1.jpg": (564, 800),
         "https://s/jp-2.jpg": (800, 450),
         "https://s/still-1.jpg": (800, 450),
-        "https://s/front-1.jpg": (600, 860),
+        f"{_DMM_PICS}/front-1.jpg": (600, 860),
+        "https://s/cap_e_0.jpg": (560, 840),
         **poster_sizes,
     }
     client = FakeClient(sizes)

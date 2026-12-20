@@ -146,3 +146,25 @@ async def test_no_mgstage_crawler_skips(repo: Repository) -> None:
 
     assert await _refresh(repo, source, catalog_id) == (0, 0)
     source.mgstage_works.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "listing",
+    [
+        # 特典版排在前面或后面, 补发售日都取普通商品的详情页, 两条合成一部.
+        [SeriesWork(number="107CD-001V", title="【特典版】t"), SeriesWork(number="107CD-001", title="t")],
+        [SeriesWork(number="107CD-001", title="t"), SeriesWork(number="107CD-001V", title="【特典版】t")],
+    ],
+)
+async def test_store_code_and_tail_fold_into_the_plain_number(repo: Repository, listing: list[SeriesWork]) -> None:
+    """门店码加特典尾巴的一览番号 (``107XX-001V``) 去掉门店码与尾巴, 也用来认系列名."""
+    catalog_id = await _catalog(repo, ["系列 MGS"])
+    source = _source({"系列 MGS_0": [SeriesWork(number="107AB-001V"), *listing]})
+
+    merged, _ = await _refresh(repo, source, catalog_id)
+
+    assert merged == 1
+    source.mgstage_detail.assert_awaited_once_with("107CD-001")
+    numbers = sorted(w.number for w in await repo.list_series_catalog_works(catalog_id))
+    assert numbers == ["AB-001", "AB-002", "CD-001"]

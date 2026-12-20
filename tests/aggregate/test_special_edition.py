@@ -65,7 +65,7 @@ def _file(minutes: float) -> FileDuration:
 
 @pytest.mark.asyncio
 async def test_special_edition_site_gives_title_runtime_and_the_tag() -> None:
-    """SDDE-733: r18dev / dmm 选中配信特典版 (164 分), javbus 只有普通版 (149 分): 标题与片长跟特典版, 标签加「特典版」, 普通版站不被排除."""
+    """SDDE-733: r18dev / dmm 选中配信特典版 (164 分), javbus 只有普通版 (149 分): 标题与片长跟特典版 (标题去掉【SP特典版】标注), 标签加「特典版」, 普通版站不被排除."""
     special = _film(
         _SP_TITLE,
         164,
@@ -78,7 +78,8 @@ async def test_special_edition_site_gives_title_runtime_and_the_tag() -> None:
     order = defaultdict(lambda: ["dmm", "r18dev", "javbus"])
     result = await aggregate(SearchQuery("SDDE-733", file_duration=_file(164)), crawlers, order)
     meta = result.metadata
-    assert (meta.title, meta.runtime) == (_SP_TITLE, 164)
+    # 标题跟特典版那件商品 (「6種＋1」), 开头的【SP特典版】由标题清洗词表去掉, 版次靠标签记
+    assert (meta.title, meta.runtime) == ("サンプル作品 6種＋1のパビリオン", 164)
     assert meta.tags == ["企画", SPECIAL_EDITION_TAG, SPECIAL_EDITION_VARIANT_TAGS["dmm"]]
     assert result.excluded_sources == [] and result.held_sources == []
     assert result.raw["dmm"]["edition"]["kind"] == "special"

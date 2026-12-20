@@ -14,6 +14,7 @@ from amane.crawlers.models import SeriesWork
 from amane.media.series_catalog_cache import (
     FAILED_RETRY_AFTER,
     INFO_NAME,
+    NOT_FOUND_RULE,
     RETRY_AFTER,
     SeriesCatalogImageCache,
     retry_delay,
@@ -237,6 +238,35 @@ async def test_not_found_is_retried_after_interval(tmp_path: Path, age: timedelt
     await cache.fill(_work([DIGITAL]))
     assert cache.due("ABC-001") is False
     assert cache.due("ABC-001", now=datetime.now(UTC) + age) is due
+
+
+@pytest.mark.parametrize(
+    ("payloads", "rule", "due"),
+    [
+        # 旧口径 (没有 rule 键 / rule 1) 记的「确定没有」里混着 DNS 答成内网的拒绝: 不等 7 天, 立即重试一次.
+        pytest.param({}, None, True, id="not-found-without-rule"),
+        pytest.param({}, 1, True, id="not-found-rule-1"),
+        pytest.param({}, "2", True, id="not-found-garbage-rule-reads-as-1"),
+        pytest.param({}, NOT_FOUND_RULE, False, id="not-found-current-rule"),
+        # 已缓存的不受口径影响.
+        pytest.param({DIGITAL: _jpeg(150_000)}, None, False, id="cached-without-rule"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_not_found_from_older_rule_is_retried_now(
+    tmp_path: Path, payloads: dict[str, bytes | _Redirect | _Fail], rule: object, due: bool
+) -> None:
+    cache = _cache(tmp_path, _Client(payloads))
+    await cache.fill(_work([DIGITAL]))
+    path = cache.work_dir("ABC-001") / INFO_NAME
+    info = json.loads(path.read_text(encoding="utf-8"))
+    assert info["rule"] == NOT_FOUND_RULE
+    if rule is None:
+        del info["rule"]
+    else:
+        info["rule"] = rule
+    path.write_text(json.dumps(info), encoding="utf-8")
+    assert cache.due("ABC-001") is due
 
 
 @pytest.mark.asyncio

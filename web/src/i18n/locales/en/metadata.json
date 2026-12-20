@@ -1052,6 +1052,8 @@
     "alternatives": "Could also be: {{names}}",
     "missing": "This version is no longer in the registry",
     "note": "Choosing a version that matches a source product switches the runtime to that product and locks it; switching back to auto keeps the runtime. Not written to NFO",
+    "withMinutes": "{{name}} ({{n}} min)",
+    "info": "About versions",
     "manual": "Manual",
     "saved": "Changed to \"{{name}}\"",
     "cleared": "Back to auto detection"

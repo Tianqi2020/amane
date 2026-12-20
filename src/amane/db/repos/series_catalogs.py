@@ -26,9 +26,9 @@ from ...crawlers.series_facets import (
     work_format,
     work_sources,
 )
-from ...crawlers.series_numbers import group_same_work, merge_columns, normalize_works, pick_primary
+from ...crawlers.series_numbers import group_same_work, merge_columns, normalize_works, number_key, pick_primary
 from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
-from ...crawlers.work_number import canonical_number
+from ...crawlers.work_number import canonical_number, repair_number
 from ...enums import SiteName
 from ..models import (
     MediaFile,
@@ -52,6 +52,7 @@ from .series_catalog_links import (
     foreign_reason,
     prune_links,
 )
+from .series_work_numbers import LibrarySpellings, load_library_spellings, rename_work, unique_by_key
 
 
 @dataclass(frozen=True)
@@ -410,9 +411,14 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             works = normalize_works(works)  # 同一部作品只留一条
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id) == catalog_id)
             existing_rows = list((await session.exec(stmt)).all())
-            await self._consolidate_works(session, existing_rows)
+            # (fork) 片库里的写法: 改名时不改掉片库原样有的写法, 最后把写法对齐片库 (``series_work_numbers``)
+            library = await load_library_spellings(
+                session, [*(r.number for r in existing_rows), *(w.number for w in works)]
+            )
+            await self._consolidate_works(session, existing_rows, library)
             existing = {row.number: row for row in existing_rows}
             by_cid = {row.content_id.lower(): row for row in existing_rows if row.content_id}
+            by_key = unique_by_key(existing_rows)
             seen: set[str] = set()
             added = 0
             for work in works:
@@ -421,27 +427,32 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     continue
                 seen.add(number)
                 row = existing.get(number)
-                if row is None and work.content_id:
-                    row = by_cid.get(work.content_id.lower())  # 同一个 cid 换了番号写法: 还是那一部
+                if row is None:
+                    # 同一个 cid 换了番号写法, 或只差门店码与补零 (fork): 还是那一部, 改成这次的写法
+                    key = number_key(number)
+                    row = by_cid.get(work.content_id.lower()) if work.content_id else None
+                    row = row or (by_key.get(key) if key is not None else None)
                     if row is not None:
                         if row.number in seen:
                             continue
+                        if not library.has(row.number):
+                            await rename_work(session, row, number, existing)
                         seen.add(row.number)
                 if row is None:
-                    session.add(
-                        SeriesCatalogWork(
-                            catalog_id=catalog_id,
-                            number=number,
-                            content_id=work.content_id,
-                            title=work.title,
-                            release=work.release,
-                            cover_url=work.cover_url,
-                            actors=work.actors,
-                            first_seen_at=now,
-                            is_new=initialized,
-                            listed_on={site.value: True},
-                        )
+                    created = SeriesCatalogWork(
+                        catalog_id=catalog_id,
+                        number=number,
+                        content_id=work.content_id,
+                        title=work.title,
+                        release=work.release,
+                        cover_url=work.cover_url,
+                        actors=work.actors,
+                        first_seen_at=now,
+                        is_new=initialized,
+                        listed_on={site.value: True},
                     )
+                    session.add(created)
+                    existing[number] = created  # (fork) 新作品也参与写法对齐
                     added += 1
                     continue
                 if primary:
@@ -457,10 +468,11 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     row.actors = row.actors or work.actors
                 _set_listed(row, site, listed=True)
                 session.add(row)
-            for number, row in existing.items():
+            for number, row in list(existing.items()):
                 if number not in seen and _listings(row).get(site.value):
                     _set_listed(row, site, listed=False)
                     session.add(row)
+            await self._align_with_library(session, existing, library)  # (fork)
             if primary:
                 catalog.initialized = True
                 catalog.refreshed_at = now
@@ -474,10 +486,25 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             return added
 
     @staticmethod
-    async def _consolidate_works(session: AsyncSession, rows: list[SeriesCatalogWork]) -> int:
+    async def _align_with_library(
+        session: AsyncSession, existing: dict[str, SeriesCatalogWork], library: LibrarySpellings
+    ) -> None:
+        """(fork) 片库里有同键唯一写法、清单里也只有这一条同键的作品改成片库的写法 (``series_work_numbers``)."""
+        unique = unique_by_key(existing.values())
+        for row in list(existing.values()):
+            spelling = library.spelling(row.number)
+            key = number_key(row.number)
+            if spelling is not None and key is not None and unique.get(key) is row:
+                await rename_work(session, row, spelling, existing)
+
+    @staticmethod
+    async def _consolidate_works(
+        session: AsyncSession, rows: list[SeriesCatalogWork], library: LibrarySpellings | None = None
+    ) -> int:
         """同一清单里指向同一部作品的条目 (同 cid 或番号修正后相同, 见 ``crawlers.series_numbers``) 并成一条; 返回并掉的条数.
 
         ``rows`` 就地更新 (去掉并掉的). 人工判定的种类原样保留.
+        (fork) 没并的条目里, 修正规则改得动的旧写法改成修正后的写法 (片库原样有的写法不改, 目标被占用不改).
         """
         columns = (
             "number",
@@ -507,17 +534,21 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             merged = merge_columns(group, members.index(keep))
             dropped.extend(rows[i] for i in members if i != keep)
             keepers.append((rows[keep], merged))
-        if not dropped:
-            return 0
-        for row in dropped:
-            await session.delete(row)
-        await session.flush()  # 先删再改号: (catalog_id, number) 唯一
-        for row, merged in keepers:
-            for column, value in merged.items():
-                setattr(row, column, value)
-            session.add(row)
-        gone = {id(r) for r in dropped}
-        rows[:] = [r for r in rows if id(r) not in gone]
+        if dropped:
+            for row in dropped:
+                await session.delete(row)
+            await session.flush()  # 先删再改号: (catalog_id, number) 唯一
+            for row, merged in keepers:
+                for column, value in merged.items():
+                    setattr(row, column, value)
+                session.add(row)
+            gone = {id(r) for r in dropped}
+            rows[:] = [r for r in rows if id(r) not in gone]
+            await session.flush()
+        taken = {row.number: row for row in rows}
+        for row in rows:
+            if library is None or not library.has(row.number):
+                await rename_work(session, row, repair_number(row.number), taken)
         return len(dropped)
 
     # --- (fork) MGStage 一览 (``handlers/series_mgstage.py``) ---

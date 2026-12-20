@@ -14,9 +14,10 @@
 - 封面拿到后剧照遇到临时失败, 已下到的照常保留, ``info.json`` 记 ``stills_incomplete``, 同样再补; 补剧照时已有封面不重下;
 - 「确定没有」含: 占位图、非图片、404 等 4xx (含 403: Cloudflare 质询类 403 多半是临时的, 7 天后的重试会再试)、超过预算上限 (封面超限记
   ``not_found``, 剧照超限就停在那张, 不算不全)、TLS 证书校验失败与重定向超限 (``failure_out`` 的 ``permanent``);
+  主机名被 DNS 答成内网地址被出站策略拒绝不算 (``net/egress.py``), 按临时失败再试;
 - 新结果是 ``failed`` / ``not_found`` 而旧结果是 ``cached`` 时保留旧的 ``info.json`` 与文件, 只更新 ``fetched_at`` 与失败次数.
 
-已有 ``info.json`` 的作品不再下载; ``not_found`` 隔 ``RETRY_AFTER``; ``failed`` 与剧照不全的从 ``FAILED_RETRY_AFTER`` 起按连续失败次数指数退避, 封顶 ``RETRY_AFTER``. 图片只按作品番号存, 与片库的
+已有 ``info.json`` 的作品不再下载; ``not_found`` 隔 ``RETRY_AFTER``, 判定口径早于 ``NOT_FOUND_RULE`` 的立即重试一次; ``failed`` 与剧照不全的从 ``FAILED_RETRY_AFTER`` 起按连续失败次数指数退避, 封顶 ``RETRY_AFTER``. 图片只按作品番号存, 与片库的
 ``resources`` (``Resource`` 表, 由清理任务按影片引用回收) 无关, 清掉整个目录只是下次刷新时重下 (已下架的可能下不回来).
 """
 
@@ -56,6 +57,9 @@ RETRY_AFTER = timedelta(days=7)
 FAILED_RETRY_AFTER = timedelta(hours=1)
 """``failed`` (临时失败没拿到封面) 与剧照没下全的作品首次隔多久再试; 之后每连续失败一次翻倍, 封顶 ``RETRY_AFTER``."""
 INFO_NAME = "info.json"
+NOT_FOUND_RULE = 2
+"""「确定没有」的判定口径版本, 写进 ``info.json`` 的 ``rule``; 口径收紧时加一, 旧口径记的 ``not_found`` 不等 ``RETRY_AFTER`` 立即重试.
+2: DNS 答成内网的出站拒绝改按临时失败 (1 时记成了 ``not_found``)."""
 
 ImageStatus = Literal["cached", "not_found", "failed", "pending"]
 
@@ -99,6 +103,8 @@ class CachedWork:
     cover_source: str | None = None
     fetched_at: datetime | None = None
     sources_tried: tuple[str, ...] = field(default=())
+    rule: int = NOT_FOUND_RULE
+    """写这份结果时的判定口径 (``NOT_FOUND_RULE``); 没写这个键的旧文件按 1."""
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,7 @@ class SeriesCatalogImageCache:
         fetched = data.get("fetched_at")
         failures = data.get("failures")
         still_set = data.get("still_set")
+        rule = data.get("rule")
         try:
             fetched_at = datetime.fromisoformat(fetched) if isinstance(fetched, str) else None
         except ValueError:
@@ -175,6 +182,7 @@ class SeriesCatalogImageCache:
             failures=failures if isinstance(failures, int) and failures > 0 else 0,
             cover_source=data.get("cover_source") if isinstance(data.get("cover_source"), str) else None,
             fetched_at=fetched_at,
+            rule=rule if isinstance(rule, int) and not isinstance(rule, bool) and rule > 0 else 1,
         )
 
     def status(self, number: str) -> tuple[ImageStatus, CachedWork | None]:
@@ -196,12 +204,14 @@ class SeriesCatalogImageCache:
         return path if path.is_file() else None
 
     def due(self, number: str, *, now: datetime | None = None) -> bool:
-        """这部作品要不要 (再) 下载: 没缓存过; 或没找到已过 ``RETRY_AFTER``; 或临时失败 / 剧照不全已过 ``retry_delay``."""
+        """这部作品要不要 (再) 下载: 没缓存过; 或没找到已过 ``RETRY_AFTER`` (旧口径记的立即); 或临时失败 / 剧照不全已过 ``retry_delay``."""
         cached = self.read(number)
         if cached is None:
             return True
         if cached.status == "cached" and cached.cover is not None and not cached.stills_incomplete:
             return False
+        if cached.status == "not_found" and cached.rule < NOT_FOUND_RULE:
+            return True
         if cached.fetched_at is None:
             return True
         retry = RETRY_AFTER if cached.status == "not_found" else retry_delay(cached.failures)
@@ -247,6 +257,7 @@ class SeriesCatalogImageCache:
                     prev,
                     fetched_at=_now(),
                     failures=prev.failures + 1 if transient else prev.failures,
+                    rule=NOT_FOUND_RULE,
                 )
                 self._write_info(target, work, kept)
                 return kept
@@ -381,6 +392,7 @@ class SeriesCatalogImageCache:
             "failures": result.failures,
             "sources_tried": list(result.sources_tried),
             "fetched_at": result.fetched_at.isoformat() if result.fetched_at else None,
+            "rule": result.rule,
         }
         tmp = target / f".{INFO_NAME}.{uuid4().hex}.part"
         tmp.write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
