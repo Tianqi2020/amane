@@ -131,6 +131,14 @@ def test_given_name_token_splits_at_script_boundaries_and_drops_particles() -> N
     assert given_name_tokens(["星野はるか"], "みかんは甘い。") == []
 
 
+def test_given_name_token_drops_a_leading_particle() -> None:
+    """GVH-435 型: 「元モデルのひかるの」整串是平假名, 演员读音别名「こんのひかる」以「のひかる」结尾; 名是「ひかる」(「紺野ひかる」里前面是汉字)."""
+    names = ["紺野ひかる", "こんのひかる"]
+    assert given_name_tokens(names, "元モデルのひかるの美脚。") == ["ひかる"]
+    # 名本身以「の」开头: 「のぞみ」在「希崎のぞみ」里前面是汉字, 胜过去掉「の」的「ぞみ」
+    assert given_name_tokens(["希崎のぞみ", "きさきのぞみ"], "モデルのぞみは笑う。") == ["のぞみ"]
+
+
 def test_film_terms_marks_the_given_name_required() -> None:
     required, optional, _ = film_terms(["香坂紗梨"], [], ["こうさかさり"], [], PLOT)
     assert required == ["さり", "香坂紗梨"]

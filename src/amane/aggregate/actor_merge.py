@@ -560,8 +560,9 @@ def _widen_short_names(ctx: _Context, current: list[FilmActor], support: dict[st
     短名在演员库里常对应多个实体 (SGA-125: prestige 写「ほのか」, avbase 与 avwiki 都写「辻井ほのか」), 光写短名分不出是谁; 两个以上独立站点组写的是
     同一个全名 (以短名结尾、演员库里只对应一个实体), 全名才是这个人的署名. 短名对应多个实体时演员库不给实体 id, 改按候选实体核 (``ActorEntity.candidates``):
     短名在演员库里有实体时, 全名的那个实体必须在短名的候选里 (短名「ほのか」是十几个实体的别名, 其中有「辻井ほのか」), 或者全名实体自己的演员资料站
-    作品列表列了本片 (``ActorEntity.film_pages``; SGA-144: 短名「ゆら」只对应一个没有作品资料的同名实体, 「最上ゆら」的实体在 sougouwiki 的作品列表有本片);
-    两样都没有的全名是另一个人, 不换. 短名在演员库里完全查不到时只按「全名以短名结尾」认. 只在原位置换写法, 不是换人 (同一个人的另一种写法), 不进待审."""
+    作品列表列了本片 (``ActorEntity.film_pages``; SGA-144: 短名「ゆら」只对应一个没有作品资料的同名实体, 「最上ゆら」的实体在 sougouwiki 的作品列表有本片),
+    或者短名是好几个实体共用的、而写全名的名单里没有其中任何一个 (MVG-056: 「かな」是八个实体的别名, 演员库没把它记成「森沢かな」的别名; 写「森沢かな」的
+    两份完整名单里没有那八个人). 短名只对应一个实体、全名是另一个实体又没有作品证据的, 是另一个人, 不换. 短名在演员库里完全查不到时只按「全名以短名结尾」认. 只在原位置换写法, 不是换人 (同一个人的另一种写法), 不进待审."""
     from .actor_dup import is_short_kana  # actor_dup 反过来引用本模块: 延迟导入避免循环
 
     matcher = ctx.matcher
@@ -593,6 +594,11 @@ def _widen_short_names(ctx: _Context, current: list[FilmActor], support: dict[st
                         not short_candidates
                         or _entity_ids(matcher, other.name) <= short_candidates
                         or _lists_film(matcher, other.name)
+                        # 短名是好几个人共用的 (演员库的别名收不全, 「森沢かな」没有「かな」这个别名): 写全名的这份名单里没有短名的任何一个候选, 就不是另一个人
+                        or (
+                            len(short_candidates) > 1
+                            and not any(_entity_ids(matcher, x.name) & short_candidates for x in actors)
+                        )
                     )
                 ):
                     found.setdefault(other.name, (other, set()))[1].add(site_group(key))

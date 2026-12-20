@@ -160,8 +160,14 @@ def test_short_name_widens_only_to_a_full_name_among_its_candidates() -> None:
         full: ActorEntity(ids=frozenset({52}), candidates=frozenset({52})),
     }
     assert [a.name for a in merge_actor_lists(sources, inside).actors] == [full]
+    # 全名的实体不在短名候选里, 但短名是几个人共用的、写全名的名单里也没有这几个人 (演员库没记全别名): 照样换
     outside = {**inside, full: ActorEntity(ids=frozenset({99}), candidates=frozenset({99}))}
-    assert [a.name for a in merge_actor_lists(sources, outside).actors] == [short]
+    assert [a.name for a in merge_actor_lists(sources, outside).actors] == [full]
+    # 写全名的名单里另列了短名候选里的人 (实体 60): 短名是那个人, 不换成候选以外的「辻井ほのか」
+    other = "天然ほのか"
+    crowded = [(key, [*actors, FilmActor(name=other)]) for key, actors in sources[1:]]
+    with_other = {**outside, other: ActorEntity(ids=frozenset({60}), candidates=frozenset({60}))}
+    assert [a.name for a in merge_actor_lists([sources[0], *crowded], with_other).actors] == [other]
     unknown = {full: inside[full]}  # 短名在演员库里完全查不到: 只按「全名以短名结尾」认
     assert [a.name for a in merge_actor_lists(sources, unknown).actors] == [full]
 
