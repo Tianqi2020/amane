@@ -88,10 +88,21 @@ class TestIdentityActorDimension:
         assert not verdict.accepted and verdict.reason is RescueReason.UNSURE
 
     def test_both_sides_have_non_male_lists_that_do_not_intersect_conflicts(self) -> None:
+        # 只有演员不相交、其余维度都一致 (日期 / 片长 / 标题至少两项): 不排除, 软冲突记下, 共演由共演判定处置
         refs = build_views([(DB, _film(actors=[FilmActor(name="女優甲", gender=ActorGender.FEMALE), MALE_A]))])
         verdict = judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs)
-        assert not verdict.accepted and verdict.reason is RescueReason.CONFLICT
-        assert Dimension.ACTORS in verdict.conflict
+        assert verdict.accepted and verdict.soft_conflict == (Dimension.ACTORS,)
+        # 其余维度只有一项一致时, 演员不相交照旧是冲突
+        thin = build_views([(DB, MediaMetadata(number=NUMBER, release="2018-08-19", actors=_unknown("女優甲")))])
+        weak = judge_rescue(WB, MediaMetadata(number=NUMBER, release="2018-08-19", actors=_unknown("女優乙")), thin)
+        assert not weak.accepted and Dimension.ACTORS in weak.conflict
+
+    def test_partial_reference_list_is_not_a_conflict_even_with_few_agreeing_dimensions(self) -> None:
+        # 参照只列了一个人 (部分名单), 兜底来源列了四个: 名单不完整, 不相交不算冲突
+        thin = build_views([(DB, MediaMetadata(number=NUMBER, release="2018-08-19", actors=_unknown("女優甲")))])
+        meta = MediaMetadata(number=NUMBER, release="2018-08-19", actors=_unknown("女優乙", "女優丙", "女優丁"))
+        verdict = judge_rescue(WB, meta, thin)
+        assert Dimension.ACTORS not in verdict.conflict
 
     def test_overlapping_non_male_lists_agree(self) -> None:
         refs = build_views([(DB, _film(actors=[FilmActor(name=ACTRESS, gender=ActorGender.FEMALE)]))])
@@ -101,8 +112,9 @@ class TestIdentityActorDimension:
     def test_known_male_from_another_source_counts(self) -> None:
         # 参照站没标性别 (DMM TV 一类全是未知), 但别的来源标过他是男优: 他不参与演员维度.
         refs = build_views([(DB, _film(actors=_unknown("男優甲")))])
-        assert not judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs).accepted
-        assert judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs, known_male={"男優甲"}).accepted
+        assert judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs).soft_conflict == (Dimension.ACTORS,)
+        known = judge_rescue(WB, _rescue(actors=_unknown("女優乙")), refs, known_male={"男優甲"})
+        assert known.accepted and known.soft_conflict == ()
 
     @pytest.mark.asyncio
     async def test_engine_fills_the_non_male_when_the_reference_only_has_a_male(self) -> None:
@@ -115,17 +127,50 @@ class TestIdentityActorDimension:
         assert result.rescue_accepted == [AVB]
 
     @pytest.mark.asyncio
-    async def test_engine_discards_when_non_male_lists_are_disjoint(self) -> None:
+    async def test_engine_keeps_a_rescue_source_whose_actor_list_alone_disagrees(self) -> None:
+        # 演员不相交、其余维度一致: 兜底来源不排除 (它的简介可用); 名单之外的人只有它一个站点组列了, 进待审而不是补入
         crawlers = {
             DMM: MockCrawler(None),
             DB: MockCrawler(_film(actors=[FilmActor(name="女優甲", gender=ActorGender.FEMALE)], plot=None)),
             AVB: MockCrawler(_rescue(actors=_unknown("女優乙"), plot="avbase 的简介")),
         }
         result = await _run(crawlers, [AVB])
-        assert result.excluded_sources[0]["reason"] == "rescue_conflict"
-        assert "actors" in result.excluded_sources[0]["dimensions"]
+        assert not result.excluded_sources
         assert [a.name for a in result.metadata.actors] == ["女優甲"]
-        assert result.metadata.plot is None
+        assert result.metadata.plot == "avbase 的简介"
+
+
+def test_reference_listing_only_given_names_is_not_a_conflict() -> None:
+    """SGA-145 型: 参照只写名「ひなの」、兜底来源写全名「香椎ひなの」: 同一批人, 演员不算冲突."""
+    refs = build_views(
+        [(DB, MediaMetadata(number=NUMBER, release="2018-08-19", title="標題の長い作品名", actors=_unknown("ひなの")))]
+    )
+    meta = MediaMetadata(number=NUMBER, release="2018-08-19", title="標題の長い作品名", actors=_unknown("香椎ひなの"))
+    verdict = judge_rescue(WB, meta, refs)
+    assert verdict.accepted and Dimension.ACTORS not in verdict.conflict
+
+
+class TestReissueDate:
+    """再发 / 再贩日期 (同片不同发行): 一个参照的日期晚于兜底来源、而至少两个别的独立组与兜底来源日期一致时, 不算日期冲突 (KNAM-042)."""
+
+    def _views(self, dmm_date: str):
+        return build_views(
+            [
+                (DMM, MediaMetadata(number=NUMBER, release=dmm_date, actors=_unknown("女優甲"))),
+                (DB, MediaMetadata(number=NUMBER, release="2021-06-27", actors=_unknown("女優甲"))),
+                (BUS, MediaMetadata(number=NUMBER, release="2021-06-27", actors=_unknown("女優甲"))),
+            ]
+        )
+
+    def test_later_reissue_date_does_not_exclude(self) -> None:
+        meta = MediaMetadata(number=NUMBER, release="2021-06-27", actors=_unknown("女優甲"))
+        verdict = judge_rescue(WB, meta, self._views("2022-11-01"))
+        assert verdict.accepted and Dimension.DATE not in verdict.conflict
+
+    def test_earlier_conflicting_date_still_excludes(self) -> None:
+        meta = MediaMetadata(number=NUMBER, release="2021-06-27", actors=_unknown("女優甲"))
+        verdict = judge_rescue(WB, meta, self._views("2019-01-01"))
+        assert not verdict.accepted
 
 
 class TestChoose:

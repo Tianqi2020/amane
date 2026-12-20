@@ -92,3 +92,36 @@ async def test_single_site_name_is_replaced_once_the_rescue_source_completes_two
     assert lost not in names and A in names and (one in names or other in names)
     row = next(e for e in result.costars if e["name"] == lost)
     assert (row["status"], row["reason"]) == ("pending", "single_source") and row["written"] == {DB: lost}
+
+
+@pytest.mark.asyncio
+async def test_short_single_site_name_is_widened_by_the_rescue_sources() -> None:
+    """SGA-125 型: 前两段只有 prestige 写短名, 第三段 avbase 与 avwiki 都写同一人的全名: 名单上换成全名写法, 不记待审."""
+    from amane.aggregate.actor_merge import ActorEntity
+    from amane.aggregate.rescue import CostarIdentity
+
+    short, full = "ほのか", "辻井ほのか"
+    ids = ActorEntity(ids=frozenset({52}))
+
+    async def identity(names):  # type: ignore[no-untyped-def]
+        return {n: (ids if n == full else ActorEntity(ambiguous=True)) for n in names if n in {short, full}}
+
+    async def check(wanted):  # type: ignore[no-untyped-def]
+        return {n: (CostarIdentity.UNKNOWN, frozenset()) for n in wanted}
+
+    crawlers = {
+        DMM: MockCrawler(_full_dmm().model_copy(update={"actors": []})),
+        DB: MockCrawler(_film(actors=_f(short))),
+        "avbase": MockCrawler(_film(actors=_f(full))),
+        "avwiki": MockCrawler(_film(actors=_f(full))),
+    }
+    result = await aggregate(
+        SearchQuery(NUMBER),
+        crawlers,
+        _priority([DMM, DB]),
+        rescue_sites=["avbase", "avwiki"],
+        load_actor_identity=identity,
+        check_costar_identity=check,
+    )
+    assert [a.name for a in result.metadata.actors] == [full]
+    assert not [e for e in result.costars if e["name"] == short]

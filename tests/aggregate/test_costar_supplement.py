@@ -50,7 +50,10 @@ class TestPureFunctions:
         amb = ExtraCostar(FilmActor(name=C), {"javdb": C, "avbase": C}, ("javdb", "avbase"), ambiguous=True)
         assert judge_costar(one) == (CostarStatus.PENDING, CostarReason.SINGLE_SOURCE)
         assert judge_costar(two) == (CostarStatus.ADOPTED, None)
-        assert judge_costar(amb) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
+        # 两个以上独立站点组都列了: 名字照补, 同名多实体只是挂哪个实体待人指认
+        assert judge_costar(amb) == (CostarStatus.ADOPTED, CostarReason.IDENTITY_AMBIGUOUS)
+        amb_one = ExtraCostar(FilmActor(name=C), {"javdb": C}, ("javdb",), ambiguous=True)
+        assert judge_costar(amb_one) == (CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
 
     def test_single_source_is_adopted_when_the_actor_library_has_a_real_profile(self) -> None:
         """用户 12-19: 共演只有一个站列出, 演员库里不是占位、别的来源没把她写成另一个人 -> 补进名单并记依据; 占位 / 有冲突才进待审; 官方没列不算反证."""
@@ -224,7 +227,9 @@ class TestEngine:
         assert _costars(result) == {C: ("adopted", None)}
 
     @pytest.mark.asyncio
-    async def test_ambiguous_identity_goes_pending_even_with_two_groups(self) -> None:
+    async def test_ambiguous_identity_with_two_groups_is_still_added_and_flagged(self) -> None:
+        """两个独立站点组都列了的名字名单里要有 (AP-299 / CLUB-326 的「なごみ」); 同名多实体只是挂哪个实体待指认, 原因记 identity_ambiguous."""
+
         async def lookup(names):
             return {n: ActorEntity(ambiguous=True) for n in names if n == C}
 
@@ -232,6 +237,20 @@ class TestEngine:
             DMM: MockCrawler(_dmm(A, B)),
             DB: MockCrawler(_film(actors=[A, B, C])),
             AVB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+        result = await _run(crawlers, load_actor_identity=lookup)
+        assert _names(result) == [A, B, C]
+        assert _costars(result) == {C: ("adopted", "identity_ambiguous")}
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_identity_with_one_group_stays_pending(self) -> None:
+        async def lookup(names):
+            return {n: ActorEntity(ambiguous=True) for n in names if n == C}
+
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=_f(A, B, C))),
+            AVB: MockCrawler(_film(actors=_f(A, B))),
         }
         result = await _run(crawlers, load_actor_identity=lookup)
         assert _names(result) == [A, B]
