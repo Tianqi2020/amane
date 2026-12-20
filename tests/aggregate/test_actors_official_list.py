@@ -1,9 +1,16 @@
 """演员名单合成: 官方来源 (dmm / r18dev 一组, 或片商官网) 有名单时, 只有聚合站列的人要两个独立的非官方站点组才补入, 旧 NFO 的票不算
 (用户 2026-12-15 定; REAL-923: dmm、r18dev、avbase、avwiki、javlibrary 都只列 木下ひまり, javbus 与旧 NFO 多列 那々未)."""
 
-from amane.aggregate.actor_merge import merge_actor_lists
-from amane.crawlers.models import FilmActor
+from collections import defaultdict
+from collections.abc import Collection
+
+import pytest
+
+from amane.aggregate import aggregate
+from amane.aggregate.actor_merge import ActorEntity, library_linked, merge_actor_lists
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender
+from amane.handlers.conflict_rules import load_actor_identity
 
 
 def _lists(**sources: list[str]) -> list[tuple[str, list[FilmActor]]]:
@@ -77,3 +84,91 @@ def test_male_actors_are_still_not_added() -> None:
         ("javdb", [FilmActor(name="甲"), male]),
     ]
     assert [a.name for a in merge_actor_lists(sources).actors] == ["甲"]
+
+
+# (fork) 官方写法顶替歧义名 (SBNS-012)
+
+_SHIRASAKA = {
+    "白坂ゆり": ActorEntity(ambiguous=True, candidates=frozenset({2043, 3215})),
+    "白坂百合": ActorEntity(ids=frozenset({3215})),
+    "赤坂まり": ActorEntity(ids=frozenset({2043})),
+    "佐伯春菜": ActorEntity(ids=frozenset({2042})),
+    "平山加奈": ActorEntity(ids=frozenset({2042})),
+}
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "linked"),
+    [
+        ("白坂ゆり", "白坂百合", True),  # 歧义名的候选里有对方的实体
+        ("白坂百合", "白坂ゆり", True),
+        ("白坂百合（しらさかゆり）", "白坂ゆり", True),  # 括号写法也认
+        ("白坂ゆり", "赤坂まり", True),
+        ("白坂ゆり", "佐伯春菜", False),  # 候选里没有对方
+        ("平山加奈", "佐伯春菜", False),  # 都不歧义: 同一实体由 ``_Matcher`` 认, 这里不管
+        ("白坂ゆり", "没见过的名字", False),
+        ("", "白坂百合", False),
+    ],
+)
+def test_library_linked(a: str, b: str, linked: bool) -> None:
+    assert library_linked(_SHIRASAKA)(a, b) is linked
+
+
+class _Crawler:
+    def __init__(self, names: list[str]) -> None:
+        self.meta = MediaMetadata(
+            number="SBNS-012", title="t", actors=[FilmActor(name=n, gender=ActorGender.FEMALE) for n in names]
+        )
+
+    async def fetch(self, query: SearchQuery, options: object = None) -> MediaMetadata | None:
+        return self.meta
+
+
+@pytest.mark.asyncio
+async def test_engine_official_spelling_replaces_the_ambiguous_name_in_its_slot() -> None:
+    """SBNS-012: 片商官网写 白坂ゆり (演员库里是另一位的展示名、又是 白坂百合 的别名), dmm 官方栏写 白坂百合: 一个人, 不挂两次."""
+    crawlers = {
+        "javbus": _Crawler(["ほのか優", "平山加奈", "白坂ゆり", "結衣"]),
+        "javdb": _Crawler(["ほのか優", "白坂ゆり", "結衣", "平山加奈"]),
+        "javlibrary": _Crawler(["結衣", "白坂ゆり", "ほのか優"]),
+        "dmm": _Crawler(["ほのか優", "結衣（結衣美沙）", "平山加奈", "白坂百合"]),
+    }
+
+    async def identity(names: Collection[str]) -> dict[str, ActorEntity]:
+        return {n: _SHIRASAKA[n] for n in names if n in _SHIRASAKA}
+
+    result = await aggregate(
+        SearchQuery("SBNS-012"),
+        crawlers,
+        defaultdict(lambda: ["javbus", "javdb", "javlibrary", "dmm"]),
+        load_actor_identity=identity,
+        official_cast_min_groups=3,
+    )
+    assert [a.name for a in result.metadata.actors] == ["ほのか優", "平山加奈", "白坂百合", "結衣"]
+    assert result.metadata.item_sources["actors"]["白坂百合"] == "dmm"
+
+
+class _IdentityRepo:
+    async def actor_entities_with_ambiguity(
+        self, names: Collection[str]
+    ) -> dict[str, tuple[frozenset[int], ActorGender, bool]]:
+        return {
+            "白坂ゆり": (frozenset(), ActorGender.FEMALE, True),
+            "白坂百合": (frozenset({3215}), ActorGender.FEMALE, False),
+        }
+
+    async def actor_gender_confirmed_names(self, names: Collection[str]) -> frozenset[str]:
+        return frozenset()
+
+    async def actor_performer_flags(self, ids: Collection[int]) -> dict[int, object]:
+        return {}
+
+    async def actor_name_candidates(self, name: str) -> list[tuple[int, str]]:
+        return [(2043, "白坂ゆり"), (3215, "白坂百合")] if name == "白坂ゆり" else []
+
+
+@pytest.mark.asyncio
+async def test_identity_loader_keeps_the_candidates_of_an_ambiguous_name_only() -> None:
+    found = await load_actor_identity(_IdentityRepo(), ["白坂ゆり", "白坂百合"])
+    assert found["白坂ゆり"].ids == frozenset() and found["白坂ゆり"].candidates == {2043, 3215}
+    assert found["白坂百合"].ids == {3215} and found["白坂百合"].candidates == frozenset()

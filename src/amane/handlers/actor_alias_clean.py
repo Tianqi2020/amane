@@ -3,7 +3,9 @@
 ``parsing/alias_clean.py`` 的格式校验挡住新抓的脏别名; 库里此前写进去的别名行在刮削时 (走缓存也行) 重新校验. 删除要可追溯、可撤回:
 
 - 只清「来源抓来的」别名: ``Actor.raw`` 里某个站点快照 (原始 dict, 不经校验) 的名字或别名列过它. 展示名不在别名行里;
-  合并带来的名字、年份同名写法 (``handlers/scrape.py::_record_year_namesakes``)、用户 / 代理手动加的, 站点快照里都没有, 原样保留.
+  合并带来的名字、年份同名写法 (``handlers/scrape.py::_record_year_namesakes``)、用户 / 代理手动加的, 站点快照里都没有, 不删.
+  (fork) 哪个站都没列的行 (多是旧版解析留下、站点快照已换成新解析结果的) 只按只改写的规则 (``parsing/alias_clean.py::REWRITE_RULES``:
+  脚注号、括号不成对、读音 / 说明 / 编辑标记) 改写, 名字留着; 年份同名写法与括号里是另一个艺名的写法这些规则不动.
 - 别名行写入层整表替换, 不先移走就会被静默删掉: ``Repository.save_actor_rebasing_aliases`` 在同一个写事务里重读当前别名行、
   按计划把要删 / 改写的移进 ``actor_corrections`` (原值、规则、来源站、改写成的写法; ``applied_by=APPLIED_BY``) 再写回,
   刮削期间别的任务加的行不受影响, 中途出错整体回滚. 能改写的 (``田中華恋*1`` -> ``田中華恋``) 新写法照常写回; 整条要丢的脏串里
@@ -29,7 +31,7 @@ from ..db.repos import ActorCorrectionDraft, ActorCorrectionResult
 from ..enums import SiteName
 from ..observability import current
 from ..parsing.actor_name import normalize_actor_name
-from ..parsing.alias_clean import explain_actor_alias
+from ..parsing.alias_clean import REWRITE_RULES, explain_actor_alias
 from ..sources import runtime as sources_runtime
 
 __all__ = [
@@ -124,8 +126,17 @@ def plan_alias_cleaning(
     for alias in existing:
         key = normalize_actor_name(alias)
         sites = origin.get(key)
-        if not sites or alias in reverted:
+        if alias in reverted:
             plan.kept.append(alias)
+            continue
+        if not sites:
+            # (fork) 哪个站都没列: 只改写、不整条删 (见模块说明)
+            cleaned_one, rule = explain_actor_alias(alias)
+            if cleaned_one is None or rule is None or not set(rule.split("；")) <= REWRITE_RULES:
+                plan.kept.append(alias)
+                continue
+            plan.drops.append(AliasDrop(alias, (cleaned_one,), rule, ()))
+            plan.kept.append(cleaned_one)
             continue
         listed = tuple(sorted(sites))
         cleaned, rule = _judge(alias)

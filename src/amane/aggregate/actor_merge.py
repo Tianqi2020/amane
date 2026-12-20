@@ -106,6 +106,29 @@ class ActorEntity:
     """实体带变性者 / 伪娘标记 (``performer_flag``): 无论来源把性别标成什么, 都不当男优从名单里去掉."""
     gender_confirmed: bool = False
     """实体的性别经演员资料站证实 (不是只来自影片出演名单 ``film_cast`` / 旧 NFO): 只有这样的男性别才够用来从名单里去人."""
+    candidates: frozenset[int] = frozenset()
+    """(fork) 同名异人 (``ambiguous``) 时名字命中的全部实体: 只用来认「两个写法连得上」(``library_linked``), 不当成身份."""
+
+
+def library_linked(identity: Mapping[str, ActorEntity]) -> Callable[[str, str], bool]:
+    """(fork) 两个写法在演员库里连得上: 一方 (或其括号写法) 是同名异人, 命中的实体里有另一方的实体.
+
+    ``_Matcher`` 对同名异人不给实体 (歧义不猜); 同一部片里官方写了另一个名字、位置上就是她时, 拿它认歧义名是谁
+    (``official_cast.reconcile_official_cast``)."""
+    matcher = _Matcher(identity)
+
+    def entities(name: str) -> frozenset[int]:
+        found: set[int] = set()
+        for piece in matcher.pieces(name):
+            entity = identity.get(piece)
+            if entity is not None:
+                found |= entity.ids | entity.candidates
+        return frozenset(found)
+
+    def ambiguous(name: str) -> bool:
+        return any((entity := identity.get(piece)) is not None and entity.ambiguous for piece in matcher.pieces(name))
+
+    return lambda a, b: (ambiguous(a) or ambiguous(b)) and bool(entities(a) & entities(b))
 
 
 def site_group(key: str) -> str:

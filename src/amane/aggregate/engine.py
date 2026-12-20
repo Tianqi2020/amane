@@ -98,6 +98,7 @@ from .actor_merge import (
     gender_key,
     is_capped_javlibrary,
     is_trans_film,
+    library_linked,
     lists_overlap,
     merge_actor_lists,
     protected_names_from_marks,
@@ -2103,17 +2104,24 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
             same=_Matcher(state.actor_identity).same,
             min_groups=state.official_cast_min_groups,
             keep=state.approved_costars,  # 用户采纳过的共演不因官方名单没有而删掉
+            linked=library_linked(state.actor_identity),  # (fork) 各剩一人且连得上时用官方写法顶替
         )
-        if official.applied and (official.added or official.removed):
+        if official.applied and (official.added or official.removed or official.renamed):
             merged.actors = official.actors
             for name, key in official.added.items():
                 merged.added_by[name] = [key]
             for name in official.removed:
                 merged.added_by.pop(name, None)
+            for old, (new, key) in official.renamed.items():  # (fork)
+                merged.added_by.pop(old, None)
+                merged.added_by[new] = [key]
+                for item in merged.primary_actors:
+                    item.name = new if item.name == old else item.name
             merged.warnings.extend(
                 [
                     *(f"official_cast_added:{n}" for n in official.added),
                     *(f"official_cast_removed:{n}" for n in official.removed),
+                    *(f"official_cast_renamed:{old}->{new}" for old, (new, _) in official.renamed.items()),  # (fork)
                 ]
             )
             if official.removed:
