@@ -1,4 +1,4 @@
-"""(fork) jav321 只当简介兜底: 声明 RESCUE 与只补简介, 默认挂在有码兜底链末尾、不进主路由."""
+"""(fork) jav321 只当简介兜底: 声明 RESCUE 与只补简介, 默认挂在有码兜底链 surugaya 之后、不进主路由."""
 
 import pytest
 
@@ -21,7 +21,7 @@ def test_default_routes(content_type: ContentType) -> None:
     rescue = [str(s) for s in scraping.rescue_routes.get(content_type, [])]
     assert ("jav321" in rescue) is (content_type is ContentType.CENSORED)
     if content_type is ContentType.CENSORED:
-        assert rescue[-1] == "jav321"
+        assert rescue[rescue.index("surugaya") + 1] == "jav321"
     assert "jav321" not in [str(s) for s in scraping.content_routes.get(content_type, [])]
 
 

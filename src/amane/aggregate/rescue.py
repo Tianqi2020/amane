@@ -60,6 +60,9 @@ from .stale import is_identity_marked
 
 MIN_AGREE_DIMENSIONS = 2
 """兜底结果至少要在这么多个维度上与参照一致才算同一片."""
+ACTOR_MATCH_SOURCES: frozenset[str] = frozenset({str(SiteName.JPTT)})
+"""(fork) 只给番号 / 女优 / 封面的兜底来源 (没有日期 / 片长 / 片商, 标题是站方改写的译名): 番号已由爬虫按页面核对, 能比的只剩女优.
+女优一致、没有冲突就算同一片 (一致维度的下限对它降为 1, 且那一维必须是演员); 它只补封面 (``rescue_fields``)."""
 RESOLVED_VIEW = "resolved"
 """没有主群时, 用已定值标量合成的参照视图的站名."""
 
@@ -547,7 +550,7 @@ def judge_rescue(
     """兜底结果 (站 ``site``) 对一组参照站视图的判定.
 
     各参照分别与它比对 (``identity.compare_views``): 一致维度取并集, 冲突维度取并集. 并集里没有冲突且至少
-    ``MIN_AGREE_DIMENSIONS`` 个一致维度才算同一片; 一致维度不足是「比不出」, 丢弃.
+    ``MIN_AGREE_DIMENSIONS`` 个一致维度才算同一片 (``ACTOR_MATCH_SOURCES`` 的站: 演员一致即可); 一致维度不足是「比不出」, 丢弃.
 
     有冲突时不再是「任一参照冲突就丢弃」: 冲突方的独立站点组要多于一致方, 或一样多而冲突方里有权威锚 (``_majority_excludes``) 才丢弃;
     冲突方是少数时按一致方的一致维度判, 被压过的冲突站记 ``outvoted``. 再贩日期 / 名单不完整等不算数的冲突记 ``softened`` 留痕.
@@ -659,7 +662,7 @@ def judge_rescue(
             discounted=discounted,
             softened=softened,
         )
-    if len(agree) < MIN_AGREE_DIMENSIONS:
+    if len(agree) < (1 if site in ACTOR_MATCH_SOURCES and Dimension.ACTORS in agree else MIN_AGREE_DIMENSIONS):
         reason = RescueReason.UNSURE if comparisons else RescueReason.NO_REFERENCE
         return RescueVerdict(
             site,

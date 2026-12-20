@@ -78,6 +78,8 @@ class MaterializedImages:
     """实际下到剧照的站排到最前的分组 (与海报的 ``_winner_first`` 同理: 显示与写 NFO 取首组); 没下载剧照或没有站下到时为 ``None``, 调用方保持原样."""
     extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
     """这次剧照下载的逐张结果 (没下载剧照时为 ``None``); 刮削按 ``all_gone`` 决定要不要请求只补剧照的兜底来源."""
+    cover_missing: bool = False  # (fork) 封面兜底
+    """要下封面、封面没锁定, 却一张也没下到 (候选全部失效 / 占位 / 带水印 / 下载失败, 或没有候选); 刮削据此跑只补封面的回合."""
 
 
 async def _is_user_import_url(store: ResourceStore, url: str) -> bool:
@@ -884,6 +886,7 @@ async def _materialize_images(
         origins=origins,
         ratio_notes=ratio_notes,
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
+        cover_missing=want_thumb and pinned_thumbs is None and thumb_winner is None,  # (fork) 封面兜底
     )
     logger.debug(
         "images materialized",
