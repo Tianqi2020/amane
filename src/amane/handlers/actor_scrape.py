@@ -98,6 +98,7 @@ from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
+from .actor_site_backfill import avbase_credit_mark  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
@@ -488,7 +489,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     expired=str(site) in expired_sites,
                     legacy_raw=actor_raw,  # (fork)
                     known_url=known_urls.get(str(site)),  # (fork)
-                    force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
+                    force_retry=(payload.no_defer and str(site) in DEFERRABLE_SITES)
+                    or str(site) in payload.refresh_sites,  # (fork)
                     queue=QueueLimit(  # (fork)
                         clocks[str(site)],
                         cap_for(
@@ -795,6 +797,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     image_count=len(merged.image_urls),
                     outcomes=current().site_outcomes(),
                 ),
+            )
+        # (fork) avbase 署名补齐: 这次真请求到了 avbase 页 (署名依据补上了, 或页面本来就没有) 才记该演员已补; 请求不到的下次启动再排
+        if (
+            SiteName.AVBASE.value in payload.refresh_sites
+            and results.get(SiteName.AVBASE) is not None
+            and SiteName.AVBASE.value not in cache_hits
+            and SiteName.AVBASE.value not in stale_fallback
+        ):
+            await self._repo.record_site_backfill(
+                avbase_credit_mark(payload.actor_id), origin="backfill", actors=1, now=datetime.now(UTC)
             )
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
         exhausted = (

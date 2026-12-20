@@ -79,29 +79,36 @@ async def queue_site_backfill(
     return queued
 
 
-AVBASE_CREDIT_MARK = "avbase_credit_basis"
-"""``actor_site_backfills`` 里记「avbase 作品署名补齐」已排过的标记 (不是站名, 只借这张表防重复)."""
+AVBASE_CREDIT_MARK = "avbase_credit_basis_actor"
+"""``actor_site_backfills`` 里记「某位演员的 avbase 作品署名已补齐」的标记前缀 (不是站名, 只借这张表防重复; 每位演员一条, 见 ``avbase_credit_mark``)."""
+
+
+def avbase_credit_mark(actor_id: int) -> str:
+    return f"{AVBASE_CREDIT_MARK}:{actor_id}"
 
 
 async def queue_avbase_credit_backfill(repo: Repository, hot: HotSettings, *, group_id: int | None = None) -> int:
-    """avbase 快照缺 ``current_name_basis`` (旧代码没取作品署名) 的存量演员各排一条 ``only_sites=["avbase"]`` 的刮削 (只一次, 记 ``AVBASE_CREDIT_MARK``).
+    """avbase 快照缺 ``current_name_basis`` (旧代码没取作品署名) 且展示名可能会改的存量演员 (avbase 有多个名義, 或展示名不是 avbase 主名) 各排一条
+    ``only_sites=["avbase"]`` + ``refresh_sites=["avbase"]`` 的刮削: 先联网请求 avbase (缓存有效也请求, 请求不到退回旧快照).
 
-    补齐后展示名由 ``aggregate/latest_stage_name.decide_current_name`` 一个规则定, 不按旧快照批量改名 (旧快照的主名可能早已改过). 站点没启用 / 自动刮削关着时不排也不记.
-    返回排了几位演员."""
+    只有刮削任务真取到 avbase 页后才按演员记 ``avbase_credit_mark`` (排队时不记): 请求失败的下次启动还会再排, 同一演员已排队的由入队层并入.
+    补齐后展示名由 ``aggregate/latest_stage_name.decide_current_name`` 一个规则定, 不按旧快照批量改名 (旧快照的主名可能早已改过).
+    站点没启用 / 自动刮削关着时不排. 返回排了几位演员."""
     cfg = hot.actor_scraping
     if not cfg.auto_scrape or "avbase" not in {str(s) for s in cfg.profile_sites}:
         return 0
-    if AVBASE_CREDIT_MARK in await repo.list_backfilled_sites():
-        return 0
-    ids = await repo.list_actor_ids_avbase_without_credit_basis()
+    done = {site for site in await repo.list_backfilled_sites() if site.startswith(f"{AVBASE_CREDIT_MARK}:")}
+    ids = [i for i in await repo.list_actor_ids_avbase_without_credit_basis() if avbase_credit_mark(i) not in done]
     if ids:
         await repo.create_tasks(
             TaskType.ACTOR_SCRAPE,
-            [ActorScrapePayload(actor_id=i, only_sites=["avbase"], no_organize=True) for i in ids],
+            [
+                ActorScrapePayload(actor_id=i, only_sites=["avbase"], refresh_sites=["avbase"], no_organize=True)
+                for i in ids
+            ],
             priority=BACKFILL_PRIORITY,
             group_id=group_id,
         )
-    await repo.record_site_backfill(AVBASE_CREDIT_MARK, origin="backfill", actors=len(ids), now=datetime.now(UTC))
     logger.info("avbase credit basis backfill queued", actors=len(ids))
     return len(ids)
 

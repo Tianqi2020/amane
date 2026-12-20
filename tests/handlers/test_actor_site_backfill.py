@@ -153,26 +153,30 @@ async def test_id_only_site_backfills_only_actors_with_a_recorded_site_id(repo: 
     assert task.payload["actor_id"] == with_id and task.payload["only_sites"] == ["dmm"]
 
 
-async def test_avbase_credit_backfill_queues_only_old_snapshots_and_only_once(repo: Repository) -> None:
-    """avbase 快照缺 current_name_basis 的存量由程序排 avbase 重刮补齐, 只排一次; 已有署名依据的与没有 avbase 快照的不排."""
-    from amane.handlers.actor_site_backfill import AVBASE_CREDIT_MARK, queue_avbase_credit_backfill
+async def test_avbase_credit_backfill_queues_only_old_snapshots_that_could_rename(repo: Repository) -> None:
+    """avbase 快照缺 current_name_basis 且有多个名義 / 展示名不是主名的存量由程序排 avbase 重刮补齐; 已有署名依据的、没有 avbase 快照的、只有一个名義的不排."""
+    from amane.handlers.actor_site_backfill import queue_avbase_credit_backfill
 
-    old = await _actor(repo, "甲", {"avbase": {"name": "甲"}})
+    old = await _actor(repo, "甲", {"avbase": {"name": "甲", "aliases": ["甲甲"]}})
     await _actor(repo, "乙", {"avbase": {"name": "乙", "current_name_basis": "avbase 作品表第 1 页没有原创单体作品"}})
     await _actor(repo, "丙", {"minnano": {"name": "丙"}})
+    await _actor(repo, "丁", {"avbase": {"name": "丁"}})  # 只有一个名義, 展示名就是主名
+    renamed = await _actor(repo, "戊", {"avbase": {"name": "戊戊"}})  # 展示名不是主名
     hot = HotSettings()
-    assert await queue_avbase_credit_backfill(repo, hot) == 1
-    [task] = await _queued(repo)
-    assert task.payload["actor_id"] == old and task.payload["only_sites"] == ["avbase"]
-    assert AVBASE_CREDIT_MARK in await repo.list_backfilled_sites()
-    assert await queue_avbase_credit_backfill(repo, hot) == 0  # 第二次不再排
-    assert len(await _queued(repo)) == 1
+    assert await queue_avbase_credit_backfill(repo, hot) == 2
+    tasks = {t.payload["actor_id"]: t for t in await _queued(repo)}
+    assert set(tasks) == {old, renamed}
+    assert all(
+        t.payload["only_sites"] == ["avbase"] and t.payload["refresh_sites"] == ["avbase"] for t in tasks.values()
+    )
+    assert await queue_avbase_credit_backfill(repo, hot) == 2  # 排队不记: 没补齐的下次启动还会再排 (入队层并成同一条)
+    assert len(await _queued(repo)) == 2
 
 
 async def test_avbase_credit_backfill_waits_when_avbase_or_auto_scrape_is_off(repo: Repository) -> None:
-    from amane.handlers.actor_site_backfill import AVBASE_CREDIT_MARK, queue_avbase_credit_backfill
+    from amane.handlers.actor_site_backfill import queue_avbase_credit_backfill
 
-    await _actor(repo, "甲", {"avbase": {"name": "甲"}})
+    await _actor(repo, "甲", {"avbase": {"name": "甲", "aliases": ["乙"]}})
     off = HotSettings.model_validate({"actor_scraping": {"auto_scrape": False}})
     assert await queue_avbase_credit_backfill(repo, off) == 0
-    assert AVBASE_CREDIT_MARK not in await repo.list_backfilled_sites()  # 不记: 之后打开再补
+    assert not await repo.list_backfilled_sites()  # 不记: 之后打开再补

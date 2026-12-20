@@ -270,6 +270,7 @@ class CostarEntry(BaseModel):
             "ts_signal",
             "short_name",
             "count_mismatch",
+            "official_count_matched",
             "approved",
         ]
         | None
@@ -1629,6 +1630,14 @@ class ActorScrapePayload(BaseModel):
     only_sites: list[str] = Field(
         default_factory=list,
         description="(fork, Q232) 补抓任务只请求这些站 (被推迟的站); 其余站只用库里的快照, 没有快照也不请求、不记失败. 空 = 全部站 (旧任务)",
+    )
+    refresh_sites: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description=(
+            "(fork) 点名的站即使库里快照有效也先请求一次, 请求不到退回旧快照 (语义同 no_defer 的 force_retry); "
+            "入队合并时取并集. 用于旧代码没取到某些字段的存量补齐 (avbase 作品署名)"
+        ),
     )
     known_urls: dict[str, str] = Field(
         default_factory=dict,

@@ -153,7 +153,8 @@ class ActorRetryScheduler:
         if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.ACTOR_SCRAPE]) > BUSY_QUEUED:
             return 0
         try:
-            await sync_new_profile_sites(self._repo, self._get_hot(), self._crawlers)
+            with as_system_origin():  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
+                await sync_new_profile_sites(self._repo, self._get_hot(), self._crawlers)
         except Exception:
             logger.warning("actor site backfill failed", exc_info=True)
         queued = await schedule_actor_retries(self._repo, self._get_hot())

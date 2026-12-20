@@ -29,6 +29,7 @@ class CostarItem(BaseModel):
             "ts_signal",
             "short_name",
             "count_mismatch",
+            "official_count_matched",
             "approved",
         ]
         | None

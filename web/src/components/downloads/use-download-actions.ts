@@ -116,7 +116,10 @@ export function useDownloadActions(source: AddSource = "list") {
     cancel: async (numbers: string[]) => {
       if (await confirmExternalWrite()) cancel.mutate({ body: { numbers } });
     },
-    research: (numbers: string[]) => research.mutate({ body: { numbers } }),
+    // 「再找一次」会把失败 / 站上没有的请求改回待加入, 之后真实写 JavLibrary 的「我想要」: 与加入、取消一样先确认
+    research: async (numbers: string[]) => {
+      if (await confirmExternalWrite()) research.mutate({ body: { numbers } });
+    },
     start,
     adding: add.isPending,
     canceling: cancel.isPending,

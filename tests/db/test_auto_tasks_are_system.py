@@ -68,9 +68,21 @@ async def test_startup_site_backfills_are_system_tasks(repo: Repository) -> None
 
     await repo.upsert_metadata(number="SYS-001", actors=["甲"])
     [actor] = await repo.get_actors_by_names(["甲"])
-    actor.raw = {"avbase": {"name": "甲"}}
+    actor.raw = {"avbase": {"name": "甲", "aliases": ["乙"]}}
     await repo.save_actor(actor)
     with as_system_origin():
         await sync_new_profile_sites(repo, HotSettings())
         await queue_avbase_credit_backfill(repo, HotSettings())
+    await _assert_system(repo, TaskType.ACTOR_SCRAPE)
+
+
+async def test_new_profile_site_backfill_from_the_retry_tick_is_a_system_task(repo: Repository) -> None:
+    """运行中新启用的资料站, 重试调度的 tick 排出的存量补抓也归系统组 (审核 S-d)."""
+    from amane.handlers.actor_retry import ActorRetryScheduler
+
+    await repo.upsert_metadata(number="SYS-002", actors=["甲"])
+    hot = HotSettings.model_validate(
+        {"actor_scraping": {"auto_scrape": True, "profile_sites": ["minnano", "av_league"]}}
+    )
+    await ActorRetryScheduler(repo, lambda: hot).tick()
     await _assert_system(repo, TaskType.ACTOR_SCRAPE)

@@ -227,7 +227,7 @@ def test_tags_parsing_and_model_match() -> None:
     assert parse_tag_names({"error": "x"}) is None
     assert model_in_list("model-a", names) is True  # 不带标签 = :latest
     assert model_in_list("model-b:8b", names) is True
-    assert model_in_list("qwen3", names) is False
+    assert model_in_list("model-c", names) is False
     assert model_in_list("model-a", []) is False  # 空列表 = 确实一个模型都没有
     assert model_in_list("model-a", None) is None
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
@@ -49,12 +49,23 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
 
     async def list_actor_ids_avbase_without_credit_basis(self, *, only_with_works: bool = True) -> list[int]:
-        """有 avbase 快照、但快照里没有 ``current_name_basis`` (旧代码没看过作品署名) 的演员 id (升序); 默认只取库里有作品的."""
+        """有 avbase 快照、但快照里没有 ``current_name_basis`` (旧代码没看过作品署名) 的演员 id (升序); 默认只取库里有作品的.
+
+        只取展示名可能会改的: avbase 快照有别名 (多个名義), 或展示名与 avbase 主名不同. 只有一个名義、展示名就是主名的, 最新署名只能是主名本身, 补了也不会改名."""
         async with self._session() as session:
             stmt = (
                 select(Actor.id)
                 .where(func.json_type(col(Actor.raw), '$."avbase"') == "object")
                 .where(func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None))
+                .where(
+                    or_(
+                        func.coalesce(
+                            func.json_array_length(func.json_extract(col(Actor.raw), '$."avbase"."aliases"')), 0
+                        )
+                        > 0,
+                        func.json_extract(col(Actor.raw), '$."avbase"."name"') != col(Actor.name),
+                    )
+                )
                 .order_by(col(Actor.id))
             )
             if only_with_works:

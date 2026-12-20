@@ -534,6 +534,15 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 # 免得用户要的完整流程被核对模式「全部没变就跳过」吞掉. 反方向不动: 完整任务不降级成核对.
                 # (fork, B2) 新来的是离线重算 (只用快照) 时只复用已有任务、不改它的载荷: 已有任务本来就会做更多的事, 换成 offline 会让它不联网.
                 incoming_offline = row.payload.get("offline") is True
+                # (fork) 点名先联网请求的站 (``refresh_sites``) 两边取并集, 不论下面哪条分支替换载荷都要并回去
+                refresh_union = list(
+                    dict.fromkeys(
+                        [
+                            *_str_list(existing.payload.get("refresh_sites")),
+                            *_str_list(row.payload.get("refresh_sites")),
+                        ]
+                    )
+                )
                 if incoming_offline:
                     pass
                 elif (
@@ -577,6 +586,14 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     if union != _str_list(existing.payload.get("only_sites")):
                         existing.payload = {**existing.payload, "only_sites": union}
                         session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and not incoming_offline
+                    and refresh_union != _str_list(existing.payload.get("refresh_sites"))
+                ):
+                    existing.payload = {**existing.payload, "refresh_sites": refresh_union}
+                    session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)
