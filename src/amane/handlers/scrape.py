@@ -1246,6 +1246,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     if limited
                     else rescue_sites
                 )
+                # (fork) 其余兜底站这次不请求, 但库里的快照照常读 (不论这次用不用缓存, 同 ``cache_only_sites``):
+                # 以前从它们补到的封面 / 剧照不能因为这次没点名就丢掉
+                stored_only = [site for site in rescue_sites if site not in round_sites]
+                round_snapshots = (
+                    {
+                        **{
+                            key: snap
+                            for key, snap in (stored.raw if stored is not None else {}).items()
+                            if key.split(":", 1)[0] in stored_only
+                        },
+                        **(cache_raw or {}),
+                    }
+                    if stored_only
+                    else cache_raw
+                )
                 source_hashes = {  # (fork) 下架片剧照兜底: 剧照全部失效时再请求只补剧照的兜底来源并重下
                     **source_hashes,
                     **await run_stills_round(
@@ -1254,14 +1269,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         query=q,
                         crawlers={**crawlers, **rescue_crawlers},
                         result=result,
-                        rescue_sites=round_sites,
+                        rescue_sites=rescue_sites,
+                        stored_only=stored_only,
                         rescue_fields=rescue_fields,
                         rescue_ids=self._rescue_sources,
                         on_demand=on_demand,
                         start_hot=start_hot,
                         images_hot=images_hot,
-                        # 有意用 cache_raw (点名重刷的站已排除): 剧照兜底只读这次当缓存复用的快照
-                        snapshots=cache_raw,
+                        # 有意用 cache_raw (点名重刷的站已排除): 剧照兜底只读这次当缓存复用的快照 (外加不许请求的站在库里的快照)
+                        snapshots=round_snapshots,
                         store=self._resource_store,
                         client=web_client,
                         metadata_id=prior.id if prior is not None else None,
@@ -1277,11 +1293,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         query=q,
                         crawlers={**crawlers, **rescue_crawlers},
                         result=result,
-                        rescue_sites=round_sites,
+                        rescue_sites=rescue_sites,
+                        stored_only=stored_only,
                         rescue_fields=rescue_fields,
                         rescue_ids=self._rescue_sources,
                         on_demand=on_demand,
-                        snapshots=cache_raw,
+                        snapshots=round_snapshots,
                         rematerialize=materialize,
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                     )

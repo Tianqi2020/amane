@@ -7,6 +7,7 @@
   再接上允许补封面的按需站 (``cover_sources``).
 * **请求**: 这次刮削第三段已请求过的站不再请求: 通过了身份核对的直接用它的快照, 被丢弃 / 没查到 / 出错的不再试;
   其余经 ``stills_rescue._fetch`` (即 ``engine._fetch_one``, 限速、主机门、熔断、缓存快照复用都与第三段相同).
+  限定范围的刮削里不许请求的站 (``stored_only``) 只读库里的快照 (``stills_rescue.stored_rescue_data``), 以前补到的封面照常能再用.
 * **身份核对**: ``rescue.judge_rescue``, 参照沿用聚合结束时存下的 ``AggregateResult.stills_context``; 没有可比参照整回合跳过.
 * **只补不覆盖**: 已试过的地址不再用; 一个站的新地址排在封面候选最前交 ``retry`` 重新物化, 下到就胜出, 后面的站不再请求.
 * **留痕**: 请求过且取回了数据的快照进 ``raw`` 带 ``_rescue``; 各站报告的触发原因记 ``COVER_GONE_TRIGGER``; 胜出的站记 ``accepted``
@@ -27,7 +28,15 @@ from .engine import CrawlerLike, FetchNode, RoutedCrawler, _comparable, _mark_de
 from .models import AggregateResult, FetchAttempt, SiteObservation
 from .rescue import RESCUE_MARK, RescueSiteReport, RescueStatus, judge_rescue
 from .stale import IDENTITY_MARK, identity_mark
-from .stills_rescue import StillsContext, _fetch, _from_snapshot, _merge_reports, _report
+from .stills_rescue import (
+    StillsContext,
+    _fetch,
+    _from_snapshot,
+    _merge_reports,
+    _report,
+    keep_stored_snapshot,
+    stored_rescue_data,
+)
 
 logger = structlog.get_logger()
 
@@ -78,6 +87,7 @@ async def rescue_cover(
     snapshots: Mapping[str, dict] | None = None,
     attempted: Collection[str] = (),
     retry: Retry,
+    stored_only: Collection[str] = (),
 ) -> CoverRound:
     """找一轮封面 (见模块说明); 直接改 ``result`` (封面候选与来源、raw、兜底报告), 返回本回合的结果."""
     out = CoverRound()
@@ -97,13 +107,19 @@ async def rescue_cover(
         if crawler is None:
             continue
         if isinstance(crawler, RoutedCrawler) and not crawler.accepts(query):
-            out.reports.append(_report(site, key, RescueStatus.SKIPPED, "number_routing", triggered=False))
+            if site not in stored_only:
+                out.reports.append(_report(site, key, RescueStatus.SKIPPED, "number_routing", triggered=False))
             continue
         prior = earlier.get(key)
         prior_status = str(prior.get("status")) if prior is not None else None
         data: MediaMetadata | None
         if prior_status in (RescueStatus.ACCEPTED, RescueStatus.UNUSED) and isinstance(result.raw.get(key), Mapping):
             data = _from_snapshot(result.raw[key])  # 第三段刚取回且已过身份核对: 不重复请求
+            if data is None:
+                continue
+        elif site in stored_only:
+            assert ctx is not None  # 上面没有可比参照时已整体跳过
+            data = stored_rescue_data(key, snapshots, ctx)
             if data is None:
                 continue
         elif prior_status not in (None, RescueStatus.SKIPPED):
@@ -142,6 +158,7 @@ async def rescue_cover(
         meta = result.metadata
         meta.thumb_urls = [*urls, *(u for u in meta.thumb_urls if u not in urls)]
         meta.item_sources[_THUMB] = {**meta.item_sources.get(_THUMB, {}), **dict.fromkeys(urls, key)}
+        keep_stored_snapshot(result, key, snapshots)
         if data.source_url:
             meta.source_urls.setdefault(key, data.source_url)
         if key not in result.rescue_accepted:

@@ -15,7 +15,8 @@
   本回合最先试 (不发请求; 它是主路由的站, 已过站级身份核对, 快照带 ``_identity`` 标记的不用).
 * **请求**: 经 ``engine._fetch_one`` (限速、主机门、熔断 / 账号停用 / 预算、缓存快照复用、第一层观测都与第三段相同), 每站时限
   ``engine.RESCUE_TIMEOUT`` 秒 (不含在共享门前排队的时间). 这次刮削第三段已请求过的站不再请求: 通过了身份核对的直接用它的快照,
-  被丢弃 / 没查到 / 出错的不再试.
+  被丢弃 / 没查到 / 出错的不再试. 限定范围的刮削 (只补抓某个站 / 只重做图片) 里不许请求的站 (``stored_only``) 只读库里的快照
+  (``stored_rescue_data``): 以前补到的图照常能再用, 不发请求, 没过核对也不改标记、不记报告.
 * **身份核对**: ``rescue.judge_rescue``, 参照是聚合结束时第三段用的那组 (``engine._rescue_references``, 由 ``capture_stills_context`` 在
   ``aggregate`` 返回前存进 ``AggregateResult.stills_context``). 没过的站快照打 ``_identity`` (excluded) 进 ``identity_raw``、记 ``excluded_sources``.
 * **只补不覆盖**: 已试过 (失效) 的地址不再用; 失效地址里有 DMM 图时 DMM 主机的候选也不用; 剧照字段里已有的站键不动, 新站键接在最后
@@ -67,7 +68,7 @@ from .rescue import (
     known_male_keys,
     resolved_view,
 )
-from .stale import IDENTITY_MARK, identity_mark, is_identity_marked
+from .stale import IDENTITY_MARK, identity_mark, is_identity_marked, retry_decision
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -212,6 +213,7 @@ async def rescue_stills(
     snapshots: Mapping[str, dict] | None = None,
     attempted: Collection[str] = (),
     download: Download,
+    stored_only: Collection[str] = (),
 ) -> StillsRound:
     """找一轮剧照并下载 (见模块说明); 直接改 ``result`` (剧照、raw、兜底报告), 返回本回合的结果. 下载经 ``download(站键, 地址)``."""
     out = StillsRound()
@@ -255,13 +257,19 @@ async def rescue_stills(
             continue  # 没建出来的站 / 已有这个站的剧照 (失效的那批里就有它)
         accepts = getattr(crawler, "accepts", None)
         if callable(accepts) and not accepts(query):
-            out.reports.append(_report(site, key, RescueStatus.SKIPPED, "number_routing", triggered=False))
+            if site not in stored_only:
+                out.reports.append(_report(site, key, RescueStatus.SKIPPED, "number_routing", triggered=False))
             continue
         prior = earlier.get(key)
         prior_status = str(prior.get("status")) if prior is not None else None
         data: MediaMetadata | None
         if prior_status in (RescueStatus.ACCEPTED, RescueStatus.UNUSED) and isinstance(result.raw.get(key), Mapping):
             data = _from_snapshot(result.raw[key])  # 第三段刚取回且已过身份核对: 不重复请求
+            if data is None:
+                continue
+        elif site in stored_only:
+            assert ctx is not None  # 上面没有可比参照时已整体跳过
+            data = stored_rescue_data(key, snapshots, ctx)
             if data is None:
                 continue
         elif prior_status not in (None, RescueStatus.SKIPPED):
@@ -297,6 +305,7 @@ async def rescue_stills(
         if not paths:
             continue
         result.metadata.extrafanart_urls[key] = urls
+        keep_stored_snapshot(result, key, snapshots)
         if data.source_url:
             result.metadata.source_urls.setdefault(key, data.source_url)
         if key not in result.rescue_accepted:
@@ -364,6 +373,29 @@ def _merge_reports(result: AggregateResult, reports: Sequence[RescueSiteReport])
         else:
             index[report.key] = len(result.rescue_report)
             result.rescue_report.append(entry)
+
+
+def stored_rescue_data(key: str, snapshots: Mapping[str, dict] | None, ctx: StillsContext) -> MediaMetadata | None:
+    """不许请求的兜底站 (``stored_only``) 库里的快照: 没被判成别的片 / 身份未定 (``retry_decision`` 不是 skip / refetch)、按这次的参照
+    仍过身份核对才用. 只读不写: 没过核对的不打标记、不记排除 (这次没向它请求, 不是它这次的答复)."""
+    snap = (snapshots or {}).get(key)
+    if not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+        return None
+    data = _from_snapshot(snap)
+    if data is None:
+        return None
+    site = key.split(":", 1)[0]
+    if not judge_rescue(site, data, ctx.references, ctx.known_male(data)).accepted:
+        logger.info("stored rescue snapshot not used: identity check failed", site=key)
+        return None
+    return data
+
+
+def keep_stored_snapshot(result: AggregateResult, key: str, snapshots: Mapping[str, dict] | None) -> None:
+    """胜出的站这次没请求 (只读库里的快照) 时, 把那份快照带 ``_rescue`` 放进 ``raw``: 图出自它, 来源要留在库里."""
+    snap = (snapshots or {}).get(key)
+    if key not in result.raw and isinstance(snap, Mapping):
+        result.raw[key] = {**snap, RESCUE_MARK: True}
 
 
 def _from_snapshot(snap: Mapping[str, Any]) -> MediaMetadata | None:
