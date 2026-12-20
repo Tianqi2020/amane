@@ -1,4 +1,4 @@
-"""Ollama 的替身 (本机翻译服务测试用): 在给定端口模拟 ``/api/version`` 与 ``/api/ps``, 向标准输出写日志行.
+"""Ollama 的替身 (本机翻译服务测试用): 在给定端口模拟 ``/api/version``、``/api/ps`` 与 ``/api/tags``, 向标准输出写日志行.
 
 用法: ``python tests/fake_ollama.py PORT [--delay 秒] [--no-listen] [--ignore-term] [--pidfile 路径]``
 - ``--delay``: 先睡这么久再开始监听 (模拟模型加载慢).
@@ -27,12 +27,18 @@ PS = {
 }
 
 
+TAGS = {"models": [{"name": "fake-model:latest"}, {"model": "other:8b"}]}
+"""``/api/tags``: 本机已下载、能用的模型 (翻译后端看守据此判断配置的模型在不在)."""
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/api/version":
             body = {"version": "0.0.0-fake"}
         elif self.path == "/api/ps":
             body = PS
+        elif self.path == "/api/tags":
+            body = TAGS
         else:
             self.send_response(404)
             self.end_headers()

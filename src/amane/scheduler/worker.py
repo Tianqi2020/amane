@@ -161,9 +161,12 @@ class AsyncWorker:
         external_active: Callable[[], int] | None = None,
         on_groups_settled: Callable[[Sequence[int]], Awaitable[None]] | None = None,  # (fork)
         max_parked: int = 0,
+        extra_held_types: Callable[[], Collection[TaskType]]
+        | None = None,  # (fork) 运行时才知道的搁置类型 (翻译后端在等条件)
     ):
         self._repo = repo
         self._handlers = handlers
+        self._extra_held_types = extra_held_types
         self._concurrency = concurrency
         self._poll_interval = poll_interval
         self._start_interval = start_interval
@@ -430,7 +433,8 @@ class AsyncWorker:
                 type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
                 fair_slots = worker_cfg.fair_share_slots if worker_cfg.fair_share else 0
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
-            exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps), *self._exclusive_blocked()}
+            extra = self._extra_held_types() if self._extra_held_types is not None else ()
+            exclude: Collection[TaskType] = {*held, *extra, *self._capped_types(type_caps), *self._exclusive_blocked()}
             interval_wait = 0.0
             if not self._paused:
                 # 启动间隔: 认领一个受限类型的任务后等满再认领下一个; 可被 retire() 立刻唤醒.

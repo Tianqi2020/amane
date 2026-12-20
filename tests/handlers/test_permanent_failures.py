@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane import rescue_permanent
 from amane.aggregate.rescue import RescueSiteReport, RescueStatus
 from amane.config import HotSettings, ScrapingConfig
 from amane.db.repos import RescueOutcome
 from amane.handlers.rescue_backoff import schedule_backoff_retries
 from amane.handlers.rescue_failures import schedule_recovered_retries
 from amane.lineage.site_gaps import DEFAULT_RESCRAPE_STATES, list_site_gaps
-from amane import rescue_permanent
 from amane.rescue_permanent import PERMANENT_STATUS, permanent_failure_reason
 
 if TYPE_CHECKING:

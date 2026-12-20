@@ -79,6 +79,7 @@ from ..library.journal import get_journal
 from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import ClaudeCliAdjudicator, build_adjudicator
+from ..llm.availability import translation_gate
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
@@ -123,6 +124,7 @@ if TYPE_CHECKING:
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
     from ..llm.local_service import LocalServiceManager
+    from ..llm.service_guard import TranslationServiceGuard
     from ..media import ResourceStore
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
@@ -504,7 +506,7 @@ class AppRuntime:
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
-    """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
+    """本机翻译服务 (Ollama) 的启停与日志; 界面操作, 以及翻译连不上 / 模型不存在时由看守拉起 (``translation_guard``, 只在已交给软件管理时)."""
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
@@ -513,6 +515,8 @@ class AppRuntime:
     """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     actor_retry: ActorRetryScheduler | None = None
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
+    translation_guard: TranslationServiceGuard | None = None
+    """翻译后端看守 (``llm/service_guard.py``); 启动编排里挂上, 关闭时停."""
     cooldown_retry: CooldownRetryScheduler | None = None
     """额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (``handlers/cooldown_retry.py``); 启动编排里挂上, 关闭时停."""
     resume_pending: bool = False
@@ -645,6 +649,16 @@ class AppRuntime:
             self.actor_retry = ActorRetryScheduler(self.repo, lambda: self.config.hot, lambda: self.worker.is_paused)
         self.actor_retry.start()
 
+    def start_translation_guard(self) -> None:
+        """挂上并启动翻译后端看守 (幂等): 翻译连不上 / 模型不存在时等条件满足再重试, 服务没起就由软件起 (``llm/service_guard.py``)."""
+        if self.translation_guard is None and self.llm_service is not None:
+            from ..llm.local_service import ManagerTranslationBackend
+            from ..llm.service_guard import TranslationServiceGuard
+
+            self.translation_guard = TranslationServiceGuard(ManagerTranslationBackend(self.llm_service))
+        if self.translation_guard is not None:
+            self.translation_guard.start()
+
     def start_cooldown_retry(self) -> None:
         """挂上并启动冷却后自动重裁 (幂等)."""
         if self.cooldown_retry is None:
@@ -764,6 +778,7 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,  # (fork)
+            extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
         )
         self.worker.set_paused(paused)
         # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.
@@ -998,6 +1013,8 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
+            if self.translation_guard is not None:
+                await self.translation_guard.aclose()
             if self.actor_retry is not None:
                 await self.actor_retry.aclose()
             if self.cooldown_retry is not None:

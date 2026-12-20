@@ -512,6 +512,41 @@ async def test_status_warns_only_when_translation_would_run_but_service_is_down(
 
 
 @pytest.mark.asyncio
+async def test_status_reports_model_listing_and_models_dir(
+    manager: LocalServiceManager, tmp_path: Path, port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """状态报出: 配置的模型在不在 ``/api/tags`` 里 (供状态卡显示「模型不存在」)、启动环境有没有模型目录 (启动前就能看出)."""
+    monkeypatch.delenv("OLLAMA_MODELS", raising=False)
+    monkeypatch.setattr("amane.llm.service_detect._read_user_env_windows", lambda _name: None)
+    config = manager._config
+    down = await manager.status()
+    assert down.model_listed is None and down.models_dir_set is False and down.model == config.hot.llm.model
+    assert down.translation_pause is None
+    result = await manager.start()
+    assert result.ok, result.message
+    assert result.status.model_listed is None  # 没配模型名: 判不了
+    for model, listed in (("fake-model", True), ("other:8b", True), ("other", False), ("nope", False)):
+        llm = config.hot.llm.model_copy(update={"model": model})
+        again = make_manager(ConfigManager(cold=config.cold, hot=HotSettings(llm=llm)))
+        assert (await again.status()).model_listed is listed, model
+    with_dir = make_config(tmp_path, port, env={"OLLAMA_MODELS": "X"})
+    assert (await make_manager(with_dir).status()).models_dir_set is True
+
+
+@pytest.mark.asyncio
+async def test_start_env_fills_models_dir_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """起服务时设置里没填模型目录, 就带上 Amane 进程 / 用户环境里的 (12-15~19 的 404 根因); 设置里填了的不被覆盖."""
+    monkeypatch.setattr("amane.llm.service_detect._read_user_env_windows", lambda _name: None)
+    monkeypatch.setenv("OLLAMA_MODELS", "from-env")
+    bare = make_config(tmp_path, 1).hot.llm.local_service
+    assert LocalServiceManager.start_env(bare)["OLLAMA_MODELS"] == "from-env"
+    filled = make_config(tmp_path, 1, env={"OLLAMA_MODELS": "from-settings"}).hot.llm.local_service
+    assert LocalServiceManager.start_env(filled)["OLLAMA_MODELS"] == "from-settings"
+    monkeypatch.delenv("OLLAMA_MODELS")
+    assert "OLLAMA_MODELS" not in LocalServiceManager.start_env(bare)
+
+
+@pytest.mark.asyncio
 async def test_impact_counts_llm_tasks_only(tmp_path: Path, port: int) -> None:
     repo = _FakeRepo()
     impact = await make_manager(make_config(tmp_path, port), repo).impact()
