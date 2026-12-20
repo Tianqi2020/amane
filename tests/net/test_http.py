@@ -1336,6 +1336,36 @@ class TestBoundedDownload:
         assert failures == [] and statuses == [503]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("url", "answer", "expect"),
+        [
+            # DNS 把图床答成 127.x (过滤 / 劫持, 间歇出现): 拒绝但不标永久, 调用方按临时失败过一阵再试.
+            ("https://image.example/a.jpg", "127.10.20.30", []),
+            # IP 字面量的内网目标: 标永久.
+            ("http://127.0.0.1/a.jpg", "127.0.0.1", [FAILURE_PERMANENT]),
+        ],
+    )
+    async def test_failure_out_on_internal_target(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, url: str, answer: str, expect: list[str]
+    ):
+        async def _resolve(host: str, port: int) -> set[str]:
+            return {answer}
+
+        monkeypatch.setattr("amane.net.egress.resolve_addresses", _resolve)
+        client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
+        session = _StubSession(_StubResponse(chunks=[b"x"], stream=True))
+        stub_web_session(monkeypatch, client, session)
+        failures: list[str] = []
+        statuses: list[int] = []
+
+        ok = await client.download(
+            url, tmp_path / "a.bin", egress=EgressPolicy(), failure_out=failures, status_out=statuses
+        )
+
+        assert ok is False and failures == expect and statuses == []
+        assert not (tmp_path / "a.bin").exists()
+
+    @pytest.mark.asyncio
     async def test_cap_cuts_upstream_transfer(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
         """真实上游: 超限后连接被切断, 不会把整份正文传完 (只停止消费时服务端会发满).
 

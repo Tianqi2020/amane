@@ -70,6 +70,34 @@ class TestAddress:
             await EgressPolicy().ensure_allowed(url)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("url", "answer", "permanent"),
+        [
+            # DNS 过滤 / 劫持间歇地把公网图床答成 127.x: 照样拒绝, 但过一阵再解析可能就好, 不是确定性失败.
+            ("https://image.example/a.jpg", "127.10.20.30", False),
+            ("https://image.example/a.jpg", "172.16.0.9", False),
+            ("https://image.example/a.jpg", "::1", False),
+            # IP 字面量不经 DNS, 换个时间也还是内网: 确定性拒绝.
+            ("http://127.0.0.1/a.jpg", "127.0.0.1", True),
+            ("http://[::1]/a.jpg", "::1", True),
+            ("http://10.1.2.3/a.jpg", "10.1.2.3", True),
+        ],
+    )
+    async def test_internal_rejection_is_permanent_only_for_literals(
+        self, monkeypatch: pytest.MonkeyPatch, url: str, answer: str, permanent: bool
+    ):
+        async def _resolve(host: str, port: int) -> set[str]:
+            return {answer}
+
+        monkeypatch.setattr("amane.net.egress.resolve_addresses", _resolve)
+
+        with pytest.raises(EgressRejected, match="地址指向内网") as caught:
+            await EgressPolicy().ensure_allowed(url)
+        assert caught.value.failure is not None
+        assert caught.value.failure.permanent is permanent
+        assert caught.value.detail == "不支持内网地址"
+
+    @pytest.mark.asyncio
     async def test_rejects_host_with_any_private_record(self, monkeypatch: pytest.MonkeyPatch):
         """双栈主机同时给出公网与内网地址时整体拒绝: 放行等于让 curl 自己选连接目标."""
 
