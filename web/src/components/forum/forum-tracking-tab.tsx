@@ -59,7 +59,12 @@ export function ForumTrackingTab() {
   const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const query = useQuery({
     ...listForumTrackingOptions({
-      query: { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, sort: sortBy, order },
+      query: {
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+        sort: sortBy,
+        order,
+      },
     }),
     placeholderData: (previous) => previous,
   });
@@ -79,7 +84,9 @@ export function ForumTrackingTab() {
         message: t("forum:links.tracking.removed"),
         color: notificationColor("success"),
       });
-      void queryClient.invalidateQueries({ queryKey: listForumTrackingQueryKey() });
+      void queryClient.invalidateQueries({
+        queryKey: listForumTrackingQueryKey(),
+      });
       void queryClient.invalidateQueries({ queryKey: forumStatusQueryKey() });
     },
     onError: (err) =>
@@ -186,7 +193,9 @@ export function ForumTrackingTab() {
                     <Table.Td visibleFrom="md">
                       {item.origin === "manual"
                         ? t("forum:links.tracking.originManual")
-                        : t("forum:links.tracking.originWanted")}
+                        : item.origin === "download"
+                          ? t("forum:links.tracking.originDownload")
+                          : t("forum:links.tracking.originWanted")}
                     </Table.Td>
                     <Table.Td>
                       {formatTime(item.next_search_at) || t("forum:links.tracking.none")}
@@ -198,7 +207,7 @@ export function ForumTrackingTab() {
                       {formatTime(item.stop_after) || t("forum:links.tracking.none")}
                     </Table.Td>
                     <Table.Td>
-                      {/* 想要清单来源的项每次任务都会同步回来, 删不掉: 要到 JavLibrary 上取消想要 */}
+                      {/* 想要清单来源的项每次任务都会同步回来, 删不掉: 要到 JavLibrary 上取消想要; 下载列表来源的在「下载列表」里取消 */}
                       {item.origin === "manual" && (
                         <HintedActionIcon
                           variant="subtle"

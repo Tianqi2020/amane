@@ -20,6 +20,7 @@
 | 名称中文版 (演员 / 系列 / 片商 / 厂牌 / 片名的中文显示与 NFO 写法, 原名不变) | [localized-names.md](localized-names.md) |
 | 代理池 (多出口、冷却与换出口、站点按名字选出口、存档多出口门) | [proxy-pool.md](proxy-pool.md) |
 | JavLibrary 状态同步 (已拥有 / 看过了 / 想要清单、过盾 POST、账本) | [javlibrary-sync.md](javlibrary-sync.md) |
+| 加入下载 (下载列表、请求状态机、JavLibrary 想要写入、示例截图的数据来源) | [downloads.md](downloads.md) |
 | 论坛下载 (x1080x / x999x 按番号搜帖、下载附件抽链接、登录窗口、排期与配额) | [forum-download.md](forum-download.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |

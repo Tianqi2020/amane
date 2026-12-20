@@ -2025,6 +2025,7 @@
           "actor_overview_translate": "Translate actor bios",
           "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account",
+          "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
           "name_localize": "Generate Chinese names"
         },
@@ -2071,6 +2072,7 @@
             "actor_overview_translate": "Translate actor bios",
             "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account",
+            "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
             "name_localize": "Generate Chinese names"
           }
@@ -2119,6 +2121,7 @@
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags",
           "javlibrary_sync": "Sync JavLibrary account",
+          "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download"
         }
       },
@@ -2167,6 +2170,7 @@
           "actor_overview_translate": "Translate actor overview",
           "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account",
+          "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
           "name_localize": "Generate Chinese names"
         },
@@ -2213,6 +2217,7 @@
             "actor_overview_translate": "Translate actor overview",
             "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account",
+            "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
             "name_localize": "Generate Chinese names"
           }
@@ -3531,6 +3536,27 @@
       "cron": {
         "label": "Scheduled search time (cron, UTC)",
         "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
+      },
+      "stop_min_quality": {
+        "label": "Minimum quality to stop tracking",
+        "description": "One of the stop conditions: a forum link or a library video must reach at least this quality (60 fps counts as the same tier). Lower-quality finds keep being searched weekly until the deadline. A library video that already meets the target stops tracking automatically",
+        "options": {
+          "8k_60fps": "8K 60FPS",
+          "8k": "8K",
+          "4k_60fps": "4K 60FPS",
+          "4k": "4K",
+          "1440p_60fps": "1440P/2K 60FPS",
+          "1440p": "1440P/2K",
+          "1080p_60fps": "1080P 60FPS",
+          "1080p": "1080P",
+          "720p_60fps": "720P 60FPS",
+          "720p": "720P",
+          "unknown": "Unknown"
+        }
+      },
+      "stop_require_subtitle": {
+        "label": "Also require Chinese subtitles to stop",
+        "description": "On = quality must be met and Chinese subtitles must be present (a subtitle file on the forum, a title that says so, or a library video with them) before tracking stops; off = quality only"
       }
     },
     "ui": {

@@ -77,7 +77,8 @@
     "openPostNamed": "打开原帖: {{title}}",
     "tabs": {
       "links": "链接",
-      "tracking": "追踪列表"
+      "tracking": "追踪列表",
+      "downloads": "下载列表"
     },
     "filter": {
       "number": "按番号筛选",
@@ -119,6 +120,7 @@
       "origin": "来源",
       "originWanted": "想要清单",
       "originManual": "手动",
+      "originDownload": "下载列表",
       "nextSearch": "下次搜索",
       "lastSearch": "上次搜索",
       "stopAfter": "追踪到",
@@ -146,5 +148,73 @@
     "retry": "重试",
     "qrMissing": "二维码图片无法显示",
     "alsoIn": "另见 {{count}} 个帖子 (悬停图标看标题, 点击打开)"
+  },
+  "download": {
+    "badge": {
+      "pending": "待下载",
+      "has_links": "有链接",
+      "not_found": "没找到",
+      "discarded": "弃置",
+      "redownload": "重下"
+    },
+    "action": {
+      "add": "加入下载",
+      "redownload": "重新下载",
+      "cancel": "取消下载"
+    },
+    "toast": {
+      "added": "已加入下载列表 ({{count}} 部). 到「链接清单 > 下载列表」选「马上开始」或「加入定时任务」才会去论坛搜索",
+      "inLibrary": "片库里已有这部片的视频. 要换版本请先弃置它, 再点「重新下载」",
+      "canceled": "已取消下载",
+      "researched": "已放回待搜状态, 由「马上开始」或定时任务再搜",
+      "startedNow": "已排队, 马上去论坛搜索",
+      "scheduled": "已加入定时任务, 按设置的时间搜索"
+    },
+    "list": {
+      "view": {
+        "active": "进行中",
+        "ended": "已结束"
+      },
+      "status": {
+        "canceled": "已取消",
+        "done": "已入库"
+      },
+      "phase": {
+        "listed": "在列表里, 还没开始搜",
+        "scheduled": "已加入定时任务",
+        "searching": "搜索中",
+        "finished": "这轮搜索已结束"
+      },
+      "jl": "JavLibrary 想要",
+      "jlState": {
+        "none": "-",
+        "pending_add": "待写入",
+        "writing": "写入中",
+        "added": "已写入",
+        "preexisting": "本来就想要",
+        "pending_remove": "待撤销",
+        "removed": "已撤销",
+        "not_on_site": "站上没有这部片",
+        "failed": "写入失败"
+      },
+      "links": "链接",
+      "linkCount": "{{count}} 条 · {{quality}}",
+      "added": "加入时间",
+      "startNow": "马上开始",
+      "schedule": "加入定时任务",
+      "research": "重新搜索",
+      "startAll": "全部马上开始 ({{count}})",
+      "scheduleAll": "全部加入定时任务 ({{count}})",
+      "forumOff": "论坛定时任务没有开启: 点「马上开始」或「加入定时任务」时会先问要不要开启.",
+      "needsVerify": "论坛需要通过人机验证, 请到设置 > 论坛点「登录」过一次验证, 否则搜索会失败.",
+      "empty": "下载列表是空的. 在系列页、新片或影片详情点「加入下载」把片放进来"
+    },
+    "enable": {
+      "title": "开启论坛定时搜索?",
+      "body": "论坛定时任务现在是关着的. 开启后「马上开始」会立刻搜索, 定时任务会按下面的时间每天搜索一次 (没找到的每周再搜).",
+      "cronLabel": "定时搜索时间 (cron, UTC)",
+      "cronHint": "5 段 cron, 按 UTC 写; 默认 10 16 * * * = 北京时间每天 0:10",
+      "confirm": "开启并继续"
+    }
   }
 }

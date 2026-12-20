@@ -1,4 +1,5 @@
 import { MantineProvider } from "@mantine/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
@@ -43,14 +44,17 @@ function work(number: string, extra: Partial<SeriesWorkItem> = {}): SeriesWorkIt
 function renderCard(target: SeriesWorkItem, all: SeriesWorkItem[]) {
   return renderAt(
     "/page",
-    <WorkCard
-      work={target}
-      worksByNumber={new Map(all.map((w) => [w.number, w]))}
-      onScrape={() => {}}
-      scraping={false}
-      onSetKind={() => {}}
-      kindPending={false}
-    />,
+    // 作品卡里的加入下载按钮用到 react-query 的变更
+    <QueryClientProvider client={new QueryClient()}>
+      <WorkCard
+        work={target}
+        worksByNumber={new Map(all.map((w) => [w.number, w]))}
+        onScrape={() => {}}
+        scraping={false}
+        onSetKind={() => {}}
+        kindPending={false}
+      />
+    </QueryClientProvider>,
   );
 }
 
@@ -269,5 +273,44 @@ describe("系列作品封面: 竖图换候选", () => {
     fireEvent.error(screen.getByTestId("series-work-image"));
     expect(screen.queryByTestId("series-work-image")).toBeNull();
     expect(screen.getByText("A-1")).toBeTruthy();
+  });
+});
+
+describe("作品卡: 下载按钮与角标", () => {
+  it("缺的片有「加入下载」按钮, 没有角标", async () => {
+    const target = work("TEST-010");
+    await renderCard(target, [target]);
+    expect(screen.getByTestId("download-button-add")).toBeTruthy();
+    expect(screen.queryByTestId("download-badge-pending")).toBeNull();
+  });
+
+  it("片库里已有视频的片不出下载按钮", async () => {
+    const target = work("TEST-011", { status: "owned" });
+    await renderCard(target, [target]);
+    expect(screen.queryByTestId("download-button-add")).toBeNull();
+    expect(screen.queryByTestId("download-button-cancel")).toBeNull();
+  });
+
+  it("弃置的只有资料的片: 弃置角标 + 「重新下载」", async () => {
+    const target = work("TEST-012", { status: "metadata_only", discarded: true });
+    await renderCard(target, [target]);
+    expect(screen.getByTestId("download-badge-discarded")).toBeTruthy();
+    expect(screen.getByTestId("download-button-redownload")).toBeTruthy();
+  });
+
+  it("进行中的请求: 待下载角标 + 「取消下载」", async () => {
+    const target = work("TEST-013", {
+      download: { status: "active", kind: "download", state: "pending", jl_state: "pending_add" },
+    });
+    await renderCard(target, [target]);
+    expect(screen.getByTestId("download-badge-pending")).toBeTruthy();
+    expect(screen.getByTestId("download-button-cancel")).toBeTruthy();
+  });
+
+  it("版本卡不单独加入: 原片在库时没有按钮", async () => {
+    const original = work("TEST-014", { status: "owned" });
+    const version = work("TEST-014-B", { id: 2, kind: "edition", edition_of: "TEST-014" });
+    await renderCard(version, [original, version]);
+    expect(screen.queryByTestId("download-button-add")).toBeNull();
   });
 });

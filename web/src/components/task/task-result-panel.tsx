@@ -225,6 +225,8 @@ function resultBranch(
       return <PerformerFlagRecomputeCounts result={result} />;
     case "javlibrary_sync":
       return <JavlibrarySyncCounts result={result} />;
+    case "javlibrary_want":
+      return <JavlibraryWantCounts result={result} />;
     case "forum_search":
       return <ForumSearchCounts result={result} />;
     case "tag_translation_repair":
@@ -384,13 +386,19 @@ export function FacetNamesSyncCounts({
                 })}
               </Badge>
               <Badge variant="light" color="teal">
-                {t("result.facetNamesSync.renamed", { value: part.entities_renamed ?? 0 })}
+                {t("result.facetNamesSync.renamed", {
+                  value: part.entities_renamed ?? 0,
+                })}
               </Badge>
               <Badge variant="light" color="teal">
-                {t("result.facetNamesSync.merged", { value: part.entities_merged ?? 0 })}
+                {t("result.facetNamesSync.merged", {
+                  value: part.entities_merged ?? 0,
+                })}
               </Badge>
               <Badge variant="light" color="teal">
-                {t("result.facetNamesSync.films", { value: part.films_changed ?? 0 })}
+                {t("result.facetNamesSync.films", {
+                  value: part.films_changed ?? 0,
+                })}
               </Badge>
               <Badge variant="light" color="yellow">
                 {t("result.facetNamesSync.unmapped", {
@@ -407,17 +415,23 @@ export function FacetNamesSyncCounts({
               </Badge>
               {(part.by_film_rules ?? 0) > 0 && (
                 <Badge variant="light" color="teal">
-                  {t("result.facetNamesSync.byFilmRules", { value: part.by_film_rules })}
+                  {t("result.facetNamesSync.byFilmRules", {
+                    value: part.by_film_rules,
+                  })}
                 </Badge>
               )}
               {(part.film_changes ?? 0) > 0 && (
                 <Badge variant="light" color="teal">
-                  {t("result.facetNamesSync.filmChanges", { value: part.film_changes })}
+                  {t("result.facetNamesSync.filmChanges", {
+                    value: part.film_changes,
+                  })}
                 </Badge>
               )}
               {(part.rules_stamped ?? 0) > 0 && (
                 <Badge variant="light" color="gray">
-                  {t("result.facetNamesSync.rulesStamped", { value: part.rules_stamped })}
+                  {t("result.facetNamesSync.rulesStamped", {
+                    value: part.rules_stamped,
+                  })}
                 </Badge>
               )}
               {(part.reverted_skip_total ?? 0) > 0 && (
@@ -429,12 +443,16 @@ export function FacetNamesSyncCounts({
               )}
               {(part.skipped_brands ?? 0) > 0 && (
                 <Badge variant="light" color="gray">
-                  {t("result.facetNamesSync.skippedBrands", { value: part.skipped_brands })}
+                  {t("result.facetNamesSync.skippedBrands", {
+                    value: part.skipped_brands,
+                  })}
                 </Badge>
               )}
               {(part.rejected ?? 0) > 0 && (
                 <Badge variant="filled" color="red">
-                  {t("result.facetNamesSync.rejected", { value: part.rejected })}
+                  {t("result.facetNamesSync.rejected", {
+                    value: part.rejected,
+                  })}
                 </Badge>
               )}
             </Group>
@@ -482,7 +500,9 @@ export function FacetNamesSyncCounts({
                 ))}
                 {(part.by_film_rules ?? 0) > byFilmRules.length && (
                   <Text size="xs" c="dimmed">
-                    {t("result.facetNamesSync.more", { value: byFilmRules.length })}
+                    {t("result.facetNamesSync.more", {
+                      value: byFilmRules.length,
+                    })}
                   </Text>
                 )}
               </Stack>
@@ -503,7 +523,9 @@ export function FacetNamesSyncCounts({
                 ))}
                 {(part.extra_rules ?? 0) > extraRules.length && (
                   <Text size="xs" c="dimmed">
-                    {t("result.facetNamesSync.more", { value: extraRules.length })}
+                    {t("result.facetNamesSync.more", {
+                      value: extraRules.length,
+                    })}
                   </Text>
                 )}
               </Stack>
@@ -596,7 +618,9 @@ export function FacetNamesSyncCounts({
             )}
             {(part.film_rules ?? 0) > 0 && (
               <Text size="xs" c="dimmed">
-                {t("result.facetNamesSync.filmRules", { value: part.film_rules })}
+                {t("result.facetNamesSync.filmRules", {
+                  value: part.film_rules,
+                })}
               </Text>
             )}
             {(part.snapshot_mismatches ?? []).length > 0 && (
@@ -649,7 +673,9 @@ export function FacetNamesSyncCounts({
                 ))}
                 {(part.film_changes ?? 0) > filmChanges.length && (
                   <Text size="xs" c="dimmed">
-                    {t("result.facetNamesSync.more", { value: filmChanges.length })}
+                    {t("result.facetNamesSync.more", {
+                      value: filmChanges.length,
+                    })}
                   </Text>
                 )}
               </Stack>
@@ -1023,7 +1049,9 @@ function JavlibrarySyncCounts({
       )}
       {(result.deleted_pending ?? 0) > 0 && (
         <Text size="sm" c="orange">
-          {t("result.javlibrarySync.deletedPending", { count: result.deleted_pending })}
+          {t("result.javlibrarySync.deletedPending", {
+            count: result.deleted_pending,
+          })}
         </Text>
       )}
       <Text size="xs" c="dimmed">
@@ -1055,6 +1083,52 @@ function JavlibrarySyncCounts({
       {failures && (
         <Text size="xs" c="red">
           {t("result.javlibrarySync.failures", { value: failures })}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function JavlibraryWantCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "javlibrary_want" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  if (result.skipped) {
+    return (
+      <Text size="sm" c="dimmed">
+        {t("result.javlibraryWant.skipped", { value: result.skipped })}
+      </Text>
+    );
+  }
+  const failures = Object.entries(result.failures ?? {})
+    .map(([category, count]) => `${category} ${count}`)
+    .join(", ");
+  return (
+    <Stack gap={4}>
+      {result.stopped && (
+        <Text size="sm" c={result.stopped === "budget_exhausted" ? "dimmed" : "red"}>
+          {t(`result.javlibraryWant.stopped.${result.stopped}` as never, {
+            defaultValue: result.stopped,
+          })}
+        </Text>
+      )}
+      <Text size="xs" c="dimmed">
+        {t("result.javlibraryWant.due", { count: result.due ?? 0 })}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {t("result.javlibraryWant.done", {
+          added: result.added ?? 0,
+          preexisting: result.preexisting ?? 0,
+          removed: result.removed ?? 0,
+          notOnSite: result.not_on_site ?? 0,
+          failed: result.failed ?? 0,
+        })}
+      </Text>
+      {failures && (
+        <Text size="xs" c="red">
+          {t("result.javlibraryWant.failures", { value: failures })}
         </Text>
       )}
     </Stack>
@@ -1100,7 +1174,9 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
       </Text>
       {(result.skipped_quota ?? 0) > 0 && (
         <Text size="xs" c="dimmed">
-          {t("result.forumSearch.skippedQuota", { count: result.skipped_quota })}
+          {t("result.forumSearch.skippedQuota", {
+            count: result.skipped_quota,
+          })}
         </Text>
       )}
       {(result.skipped_paid ?? 0) > 0 && (
@@ -1110,12 +1186,16 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
       )}
       {(result.skipped_no_permission ?? 0) > 0 && (
         <Text size="xs" c="dimmed">
-          {t("result.forumSearch.skippedNoPermission", { count: result.skipped_no_permission })}
+          {t("result.forumSearch.skippedNoPermission", {
+            count: result.skipped_no_permission,
+          })}
         </Text>
       )}
       {(result.found_numbers ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
-          {t("result.forumSearch.found", { numbers: (result.found_numbers ?? []).join(", ") })}
+          {t("result.forumSearch.found", {
+            numbers: (result.found_numbers ?? []).join(", "),
+          })}
         </Text>
       )}
       {(result.boards ?? []).map((board) => (
@@ -1160,12 +1240,16 @@ function ActorDupMergeCounts({
         </Badge>
         {!result.dry_run && (
           <Badge variant="light" color="blue">
-            {t("result.actorDupMerge.merged", { value: result.merged_actors ?? 0 })}
+            {t("result.actorDupMerge.merged", {
+              value: result.merged_actors ?? 0,
+            })}
           </Badge>
         )}
         {!result.dry_run && (result.pending_added ?? 0) > 0 && (
           <Badge variant="light" color="gray">
-            {t("result.actorDupMerge.pendingAdded", { value: result.pending_added })}
+            {t("result.actorDupMerge.pendingAdded", {
+              value: result.pending_added,
+            })}
           </Badge>
         )}
       </Group>
@@ -1196,13 +1280,18 @@ function PerformerFlagRecomputeCounts({
     <Stack gap={4}>
       {result.skipped && (
         <Text size="sm" c="dimmed">
-          {t("result.performerFlagRecompute.skipped", { value: result.skipped })}
+          {t("result.performerFlagRecompute.skipped", {
+            value: result.skipped,
+          })}
         </Text>
       )}
       <Group gap="xs">
         {films.map(([level, value]) => (
           <Badge key={level} variant="light" color="teal">
-            {t(`result.performerFlagSync.level.${level}`, { defaultValue: level })} {value}
+            {t(`result.performerFlagSync.level.${level}`, {
+              defaultValue: level,
+            })}{" "}
+            {value}
           </Badge>
         ))}
       </Group>
@@ -1230,16 +1319,23 @@ function SourcesBackfillCounts({
           {t("result.sourcesBackfill.written", { value: result.written ?? 0 })}
         </Badge>
         <Badge variant="light" color="gray">
-          {t("result.sourcesBackfill.duplicates", { value: result.duplicates ?? 0 })}
+          {t("result.sourcesBackfill.duplicates", {
+            value: result.duplicates ?? 0,
+          })}
         </Badge>
         {(result.snapshots_empty ?? 0) > 0 && (
           <Badge variant="light" color="yellow">
-            {t("result.sourcesBackfill.empty", { value: result.snapshots_empty ?? 0 })}
+            {t("result.sourcesBackfill.empty", {
+              value: result.snapshots_empty ?? 0,
+            })}
           </Badge>
         )}
         {byBasis.map(([basis, value]) => (
           <Badge key={basis} variant="outline" color="gray">
-            {t(`result.sourcesBackfill.basis.${basis}`, { defaultValue: basis })} {value}
+            {t(`result.sourcesBackfill.basis.${basis}`, {
+              defaultValue: basis,
+            })}{" "}
+            {value}
           </Badge>
         ))}
       </Group>
@@ -1314,27 +1410,39 @@ function LineageBackfillCounts({
     <Stack gap={4}>
       <Group gap="xs">
         <Badge variant="light" color="teal">
-          {t("result.lineageBackfill.groupSha", { value: result.group_sha_filled ?? 0 })}
+          {t("result.lineageBackfill.groupSha", {
+            value: result.group_sha_filled ?? 0,
+          })}
         </Badge>
         <Badge variant="light" color="teal">
-          {t("result.lineageBackfill.translations", { value: result.translations_matched ?? 0 })}
+          {t("result.lineageBackfill.translations", {
+            value: result.translations_matched ?? 0,
+          })}
         </Badge>
         {(result.translations_ambiguous ?? 0) > 0 && (
           <Badge variant="light" color="yellow">
-            {t("result.lineageBackfill.ambiguous", { value: result.translations_ambiguous ?? 0 })}
+            {t("result.lineageBackfill.ambiguous", {
+              value: result.translations_ambiguous ?? 0,
+            })}
           </Badge>
         )}
         {(result.unmatched_fields ?? 0) > 0 && (
           <Badge variant="light" color="gray">
-            {t("result.lineageBackfill.unmatched", { value: result.unmatched_fields ?? 0 })}
+            {t("result.lineageBackfill.unmatched", {
+              value: result.unmatched_fields ?? 0,
+            })}
           </Badge>
         )}
         <Badge variant="outline" color="gray">
-          {t("result.lineageBackfill.already", { value: result.already_recorded ?? 0 })}
+          {t("result.lineageBackfill.already", {
+            value: result.already_recorded ?? 0,
+          })}
         </Badge>
       </Group>
       <Text size="xs" c="dimmed">
-        {t("result.lineageBackfill.scanned", { value: result.metadata_scanned ?? 0 })}
+        {t("result.lineageBackfill.scanned", {
+          value: result.metadata_scanned ?? 0,
+        })}
       </Text>
     </Stack>
   );
@@ -1356,7 +1464,9 @@ function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "reco
         )}
         {(result.needs_model ?? 0) > 0 && (
           <Badge variant="light" color="gray">
-            {t("result.recompute.needsModel", { value: result.needs_model ?? 0 })}
+            {t("result.recompute.needsModel", {
+              value: result.needs_model ?? 0,
+            })}
           </Badge>
         )}
         {(result.failed ?? 0) > 0 && (
@@ -1370,7 +1480,9 @@ function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "reco
         {" / "}
         {t("result.recompute.total", { value: result.total ?? 0 })}
         {" · "}
-        {t("result.recompute.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+        {t("result.recompute.duration", {
+          value: (result.duration_s ?? 0).toFixed(1),
+        })}
       </Text>
       {result.complete === false && (
         <Text size="xs" c="yellow">
@@ -1417,28 +1529,39 @@ function OutputsCheckCounts({
         )}
         {(result.unreadable ?? 0) > 0 && (
           <Badge variant="light" color="yellow">
-            {t("result.outputsCheck.unreadable", { value: result.unreadable ?? 0 })}
+            {t("result.outputsCheck.unreadable", {
+              value: result.unreadable ?? 0,
+            })}
           </Badge>
         )}
       </Group>
       <Text size="xs" c="dimmed">
         {t("result.outputsCheck.scanned", { value: result.scanned ?? 0 })}
         {" · "}
-        {t("result.outputsCheck.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+        {t("result.outputsCheck.duration", {
+          value: (result.duration_s ?? 0).toFixed(1),
+        })}
       </Text>
       {(result.unrecorded ?? 0) > 0 && (
         <Text size="xs" c="red">
-          {t("result.outputsCheck.unrecorded", { value: result.unrecorded ?? 0 })}
+          {t("result.outputsCheck.unrecorded", {
+            value: result.unrecorded ?? 0,
+          })}
         </Text>
       )}
       {roots.length > 0 && (
         <Text size="xs" c="yellow" style={{ wordBreak: "break-all" }}>
-          {t("result.outputsCheck.unreachableRoots", { roots: roots.join(", ") })}
+          {t("result.outputsCheck.unreachableRoots", {
+            roots: roots.join(", "),
+          })}
         </Text>
       )}
       {problems.slice(0, 20).map((p) => (
         <Text key={p.id} size="xs" style={{ wordBreak: "break-all" }}>
-          {t(`result.outputsCheck.status.${p.status}`, { defaultValue: p.status })}: {p.path}
+          {t(`result.outputsCheck.status.${p.status}`, {
+            defaultValue: p.status,
+          })}
+          : {p.path}
         </Text>
       ))}
       {result.truncated ? (
@@ -1468,14 +1591,19 @@ function OutputsStaleCheckCounts({
             variant="light"
             color={status === "stale_values" || status === "stale_settings" ? "yellow" : "teal"}
           >
-            {t(`result.outputsStaleCheck.status.${status}`, { defaultValue: status })} {value}
+            {t(`result.outputsStaleCheck.status.${status}`, {
+              defaultValue: status,
+            })}{" "}
+            {value}
           </Badge>
         ))}
       </Group>
       <Text size="xs" c="dimmed">
         {t("result.outputsStaleCheck.checked", { value: result.checked ?? 0 })}
         {" · "}
-        {t("result.outputsStaleCheck.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+        {t("result.outputsStaleCheck.duration", {
+          value: (result.duration_s ?? 0).toFixed(1),
+        })}
       </Text>
       {fields.length > 0 && (
         <Text size="xs">
@@ -1573,19 +1701,25 @@ function FileMarksSummary({ result }: { result: Extract<TaskResult, { type: "fil
         <Group gap="xs">
           {parts.map((part) => (
             <Badge key={part.key} variant="light" color={fileMarksColor(part.value)}>
-              {t(`result.fileMarks.${part.key}`, { value: outcome(part.value) })}
+              {t(`result.fileMarks.${part.key}`, {
+                value: outcome(part.value),
+              })}
             </Badge>
           ))}
         </Group>
       )}
       {(result.nfo_added ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
-          {t("result.fileMarks.added", { value: (result.nfo_added ?? []).join(", ") })}
+          {t("result.fileMarks.added", {
+            value: (result.nfo_added ?? []).join(", "),
+          })}
         </Text>
       )}
       {(result.nfo_removed ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
-          {t("result.fileMarks.removed", { value: (result.nfo_removed ?? []).join(", ") })}
+          {t("result.fileMarks.removed", {
+            value: (result.nfo_removed ?? []).join(", "),
+          })}
         </Text>
       )}
       {(result.notes ?? []).map((note) => (
@@ -1653,25 +1787,35 @@ export function GenreCanonicalizeCounts({
         </Badge>
       )}
       <Badge variant="light" color="blue">
-        {t("result.genreCanonicalize.filmsChanged", { value: result.films_changed ?? 0 })}
+        {t("result.genreCanonicalize.filmsChanged", {
+          value: result.films_changed ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="gray">
-        {t("result.genreCanonicalize.tagsBefore", { value: result.tags_before ?? 0 })}
+        {t("result.genreCanonicalize.tagsBefore", {
+          value: result.tags_before ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="gray">
-        {t("result.genreCanonicalize.tagsAfter", { value: result.tags_after ?? 0 })}
+        {t("result.genreCanonicalize.tagsAfter", {
+          value: result.tags_after ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="teal">
         {t("result.genreCanonicalize.mapped", { value: result.mapped ?? 0 })}
       </Badge>
       <Badge variant="light" color="teal">
-        {t("result.genreCanonicalize.attrDropped", { value: result.attr_dropped ?? 0 })}
+        {t("result.genreCanonicalize.attrDropped", {
+          value: result.attr_dropped ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="teal">
         {t("result.genreCanonicalize.kept", { value: result.kept ?? 0 })}
       </Badge>
       <Badge variant="light" color="yellow">
-        {t("result.genreCanonicalize.pendingReview", { value: result.pending_review ?? 0 })}
+        {t("result.genreCanonicalize.pendingReview", {
+          value: result.pending_review ?? 0,
+        })}
       </Badge>
       {result.miss_rate != null &&
         (
@@ -1702,7 +1846,9 @@ export function GenreCanonicalizeCounts({
       )}
       {(result.llm_decided ?? 0) > 0 && (
         <Badge variant="light" color="grape">
-          {t("result.genreCanonicalize.llmDecided", { value: result.llm_decided ?? 0 })}
+          {t("result.genreCanonicalize.llmDecided", {
+            value: result.llm_decided ?? 0,
+          })}
         </Badge>
       )}
       {(result.seeded ?? 0) > 0 && (
@@ -1712,7 +1858,9 @@ export function GenreCanonicalizeCounts({
       )}
       {(result.blocked ?? 0) > 0 && (
         <Badge variant="light" color="gray">
-          {t("result.genreCanonicalize.blocked", { value: result.blocked ?? 0 })}
+          {t("result.genreCanonicalize.blocked", {
+            value: result.blocked ?? 0,
+          })}
         </Badge>
       )}
       {(result.split ?? 0) > 0 && (
@@ -1741,31 +1889,47 @@ function NfoTagRepairCounts({
   return (
     <Group gap="xs">
       <Badge variant="light" color="blue">
-        {t("result.nfoTagRepair.filmsChanged", { value: result.films_changed ?? 0 })}
+        {t("result.nfoTagRepair.filmsChanged", {
+          value: result.films_changed ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="teal">
-        {t("result.nfoTagRepair.marksRemoved", { value: result.marks_removed ?? 0 })}
+        {t("result.nfoTagRepair.marksRemoved", {
+          value: result.marks_removed ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="teal">
-        {t("result.nfoTagRepair.prefixesRemoved", { value: result.prefixes_removed ?? 0 })}
+        {t("result.nfoTagRepair.prefixesRemoved", {
+          value: result.prefixes_removed ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="teal">
-        {t("result.nfoTagRepair.promosRemoved", { value: result.promos_removed ?? 0 })}
+        {t("result.nfoTagRepair.promosRemoved", {
+          value: result.promos_removed ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="blue">
-        {t("result.nfoTagRepair.gluedSplit", { value: result.glued_split ?? 0 })}
+        {t("result.nfoTagRepair.gluedSplit", {
+          value: result.glued_split ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="gray">
-        {t("result.nfoTagRepair.tagsDeleted", { value: result.tags_deleted ?? 0 })}
+        {t("result.nfoTagRepair.tagsDeleted", {
+          value: result.tags_deleted ?? 0,
+        })}
       </Badge>
       {(result.reviews_cleaned ?? 0) > 0 && (
         <Badge variant="light" color="gray">
-          {t("result.nfoTagRepair.reviewsCleaned", { value: result.reviews_cleaned ?? 0 })}
+          {t("result.nfoTagRepair.reviewsCleaned", {
+            value: result.reviews_cleaned ?? 0,
+          })}
         </Badge>
       )}
       {(result.glued_blocked ?? 0) > 0 && (
         <Badge variant="light" color="yellow">
-          {t("result.nfoTagRepair.gluedBlocked", { value: result.glued_blocked ?? 0 })}
+          {t("result.nfoTagRepair.gluedBlocked", {
+            value: result.glued_blocked ?? 0,
+          })}
         </Badge>
       )}
       {(result.translations_deleted ?? 0) > 0 && (
@@ -1776,7 +1940,9 @@ function NfoTagRepairCounts({
         </Badge>
       )}
       <Badge variant="light" color="gray">
-        {t("result.nfoTagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
+        {t("result.nfoTagRepair.nfoSyncTasks", {
+          value: result.nfo_sync_tasks ?? 0,
+        })}
       </Badge>
       {skipped > 0 && (
         <Badge variant="light" color="yellow">
@@ -1802,25 +1968,37 @@ function TagTranslationRepairCounts({
   return (
     <Group gap="xs">
       <Badge variant="light" color="teal">
-        {t("result.tagRepair.translationsDeleted", { value: result.translations_deleted ?? 0 })}
+        {t("result.tagRepair.translationsDeleted", {
+          value: result.translations_deleted ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="teal">
-        {t("result.tagRepair.rulesDeleted", { value: result.alias_rules_deleted ?? 0 })}
+        {t("result.tagRepair.rulesDeleted", {
+          value: result.alias_rules_deleted ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="blue">
         {t("result.tagRepair.tagsChanged", { value: result.tags_changed ?? 0 })}
       </Badge>
       <Badge variant="light" color="blue">
-        {t("result.tagRepair.metadataAffected", { value: result.metadata_affected ?? 0 })}
+        {t("result.tagRepair.metadataAffected", {
+          value: result.metadata_affected ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="gray">
-        {t("result.tagRepair.nfoSyncTasks", { value: result.nfo_sync_tasks ?? 0 })}
+        {t("result.tagRepair.nfoSyncTasks", {
+          value: result.nfo_sync_tasks ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="blue">
-        {t("result.tagRepair.filmsReverted", { value: result.films_reverted ?? 0 })}
+        {t("result.tagRepair.filmsReverted", {
+          value: result.films_reverted ?? 0,
+        })}
       </Badge>
       <Badge variant="light" color="blue">
-        {t("result.tagRepair.filmsDeduped", { value: result.films_deduped ?? 0 })}
+        {t("result.tagRepair.filmsDeduped", {
+          value: result.films_deduped ?? 0,
+        })}
       </Badge>
       {ambiguous > 0 && (
         <Badge variant="light" color="yellow">
@@ -1955,7 +2133,9 @@ function ReviewRejudgeCounts({
     return (
       <Group gap="xs">
         <Badge variant="light" color="blue">
-          {t("result.reviewRejudge.previewOnly", { total: result.preview.total })}
+          {t("result.reviewRejudge.previewOnly", {
+            total: result.preview.total,
+          })}
         </Badge>
         {Object.entries(counts)
           .filter(([, n]) => n > 0)
@@ -1985,7 +2165,9 @@ function ReviewRejudgeCounts({
       )}
       {(result.skipped_groups ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
-          {t("result.reviewRejudge.groupsSkipped", { num: (result.skipped_groups ?? []).length })}
+          {t("result.reviewRejudge.groupsSkipped", {
+            num: (result.skipped_groups ?? []).length,
+          })}
         </Text>
       )}
       {appliedTotal > 0 && (taskId ?? result.task_id) != null && (
@@ -2042,7 +2224,9 @@ function PosterUpscaleCounts({
       )}
       {(result.place_pending ?? 0) > 0 && (
         <Badge variant="light" color="yellow">
-          {t("result.posterUpscale.placePending", { value: result.place_pending })}
+          {t("result.posterUpscale.placePending", {
+            value: result.place_pending,
+          })}
         </Badge>
       )}
       {result.stop_reason === "outside_window" && (
@@ -2171,7 +2355,9 @@ function BenchmarkFigures({
   return (
     <>
       <Text size="sm">
-        {t("benchmark.imagesPerSecond", { value: result.images_per_second.toFixed(1) })}
+        {t("benchmark.imagesPerSecond", {
+          value: result.images_per_second.toFixed(1),
+        })}
       </Text>
       <Text size="sm">{t("benchmark.queryMs", { value: result.query_ms.toFixed(1) })}</Text>
       <Text size="sm" c="dimmed">
@@ -2308,7 +2494,9 @@ function LegacyCleanupCounts({
         ) : null}
         {(result.dirs_removed ?? 0) > 0 ? (
           <Badge color="gray" variant="light">
-            {t("result.legacyCleanup.dirsRemoved", { count: result.dirs_removed })}
+            {t("result.legacyCleanup.dirsRemoved", {
+              count: result.dirs_removed,
+            })}
           </Badge>
         ) : null}
         {(result.excluded ?? 0) > 0 ? (
@@ -2403,7 +2591,9 @@ function OrganizeCounts({ result }: { result: OrganizeResult }) {
       ) : null}
       {(result.legacy_cleanup_problems ?? 0) > 0 ? (
         <Badge color="yellow" variant="light">
-          {t("result.organize.legacyProblems", { count: result.legacy_cleanup_problems })}
+          {t("result.organize.legacyProblems", {
+            count: result.legacy_cleanup_problems,
+          })}
         </Badge>
       ) : null}
       {result.cancelled_after_finish ? (
@@ -2516,7 +2706,9 @@ function translationFieldLabel(t: TFunction<"tasks">, field: string): string {
 }
 
 function translationKindLabel(t: TFunction<"tasks">, failure: TranslationFailure): string {
-  return t(`result.translationFailed.kind.${failure.kind}`, { status: failure.status_code ?? "" });
+  return t(`result.translationFailed.kind.${failure.kind}`, {
+    status: failure.status_code ?? "",
+  });
 }
 
 /** 翻译服务出错、影片仍是原文: 醒目提示, 列出失败字段与原因类别、次数. */
@@ -2629,12 +2821,17 @@ function RescueFailedAlert({
       <Stack gap={4}>
         {lines.map((line) => {
           const reason = line.reason
-            ? t(`result.rescueFailed.reason.${line.reason}`, { defaultValue: line.reason })
+            ? t(`result.rescueFailed.reason.${line.reason}`, {
+                defaultValue: line.reason,
+              })
             : t("result.rescueFailed.unknownReason");
           return (
             <Text key={line.key} size="sm">
               {line.permanent
-                ? t("result.rescueFailed.permanentItem", { site: line.site, reason })
+                ? t("result.rescueFailed.permanentItem", {
+                    site: line.site,
+                    reason,
+                  })
                 : t("result.rescueFailed.item", { site: line.site, reason })}
               {!line.permanent && line.nextRetryAt != null
                 ? t("result.rescueFailed.nextRetry", {
@@ -2736,7 +2933,11 @@ function rescueNoteText(t: TFunction<"tasks">, note: RescueNote): string {
     case "actors_contradict":
       return t("result.rescueNote.actors_contradict", { values });
     case "field_disagreement":
-      return t("result.rescueNote.field_disagreement", { field, site: chosen, values });
+      return t("result.rescueNote.field_disagreement", {
+        field,
+        site: chosen,
+        values,
+      });
     default:
       return assertNever(note.kind);
   }
