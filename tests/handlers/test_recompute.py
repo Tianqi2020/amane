@@ -709,6 +709,43 @@ def test_compare_counts_a_source_change_and_old_nfo_reviews_as_differs() -> None
     assert cmp3.status == "same" and cmp3.source_changes == {} and cmp3.legacy_reviews == []
 
 
+@pytest.mark.parametrize(
+    ("stored_source", "excluded", "held", "not_aggregated", "expect"),
+    [
+        # 库里记着的站这次被排除 / 搁置 / 因身份标记没进聚合: 值相同也要改记来源
+        ("siteb", ["siteb"], [], {}, "differs"),
+        ("siteb", [], ["siteb"], {}, "differs"),
+        ("siteb", [], [], {"siteb": "identity:excluded"}, "differs"),
+        # 只是旧快照没进聚合 (不是身份结论)、或别的站被挡: 不算
+        ("siteb", [], [], {"siteb": "stale:not_fetched"}, "same"),
+        ("siteb", ["sitec"], [], {}, "same"),
+        # 两个都能用的站换了先后: 不算
+        ("siteb", [], [], {}, "same"),
+    ],
+)
+def test_compare_counts_a_source_from_a_barred_site_as_differs(
+    stored_source: str,
+    excluded: list[str],
+    held: list[str],
+    not_aggregated: dict[str, str],
+    expect: str,
+) -> None:
+    """(fork) 值没变、库里记着的来源站这次被身份核对挡在外面: 算 differs, 采用后写库刮削改记成现在的站; 锁着的字段照旧不算."""
+    from amane.db.models import Metadata
+
+    _, outcome = _outcome(title="T")
+    outcome.field_sources = {"title": "sitea"}
+    outcome.excluded = [{"site": s} for s in excluded]
+    outcome.held = [{"site": s} for s in held]
+    outcome.not_aggregated = dict(not_aggregated)
+    stored = Metadata(number="X-1", title="T", field_sources={"title": stored_source})
+    cmp = store_api.compare(stored, outcome, HotSettings().rating)
+    assert cmp.status == expect and cmp.changed == []
+    assert cmp.source_changes == ({"title": {"stored": "siteb", "candidate": "sitea"}} if expect == "differs" else {})
+    locked = Metadata(number="X-1", title="T", locked_fields=["title"], field_sources={"title": stored_source})
+    assert store_api.compare(locked, outcome, HotSettings().rating).status == "same"
+
+
 @pytest.mark.asyncio
 async def test_old_nfo_review_rows_show_as_differs_and_adopting_closes_them(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]

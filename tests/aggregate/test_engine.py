@@ -506,6 +506,34 @@ class TestTwoPhaseExecution:
         # 声明来源留空的字段仍由第一段来源补上.
         assert state.result.series == "FrmDB"
 
+    @pytest.mark.parametrize(
+        ("declared_series", "expected", "source"),
+        [
+            pytest.param("架空の長い系列名ここまで", "架空の長い系列名ここまで", "official", id="第二段给了完整写法"),
+            pytest.param(None, "架空の長い系列…", "dmm", id="第二段没给系列"),
+            pytest.param("別の架空系列", "架空の長い系列…", "dmm", id="第二段给的不是它的完整写法"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_truncated_series_from_first_phase_gives_way_to_later_full_name(
+        self, declared_series: str | None, expected: str, source: str
+    ):
+        """(fork) 链首的第一段站给的截断系列名先定了值; 第二段的官网带来以它开头的完整写法时让位, 没有就照旧."""
+        fp = defaultdict(lambda: [DMM, OFF])
+        graph = build_graph(fp, {})
+        first = RecordingCrawler(_full_metadata(number="X", series="架空の長い系列…"))
+        declared = RecordingCrawler(_full_metadata(number="X", series=declared_series))
+
+        state = await execute_graph(
+            graph, {str(DMM): first, str(OFF): declared}, SearchQuery("X"), deferred_sites=frozenset({OFF})
+        )
+
+        assert (
+            declared.partials[0] is not None and declared.partials[0].series == "架空の長い系列…"
+        )  # 段间已按截断写法定值
+        assert state.result.series == expected
+        assert state.result.field_sources["series"] == source
+
     @pytest.mark.asyncio
     async def test_partial_carries_first_phase_image_urls(self):
         """段间图片地址只含第一段贡献; 最终列表仍按字段链拼接两段."""
