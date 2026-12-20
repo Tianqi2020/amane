@@ -60,12 +60,20 @@ async def _seed(repo: Repository) -> tuple[int, int]:
 
 
 def test_settle_by_film_pages_needs_a_strict_lead() -> None:
-    assert settle_by_film_pages({1, 2}, {1: ["javdb"], 2: ["avbase", "avwiki_perfect", "sougouwiki"]}) == 2
-    assert settle_by_film_pages({1, 2}, {2: ["sougouwiki"]}) == 2
+    assert settle_by_film_pages({1, 2}, {1: ["javdb"], 2: ["avbase", "avwiki_perfect", "sougouwiki"]}) == {2}
+    assert settle_by_film_pages({1, 2}, {2: ["sougouwiki"]}) == {2}
     assert settle_by_film_pages({1, 2}, {1: ["javdb"], 2: ["avbase"]}) is None  # 并列
     assert settle_by_film_pages({1, 2}, {}) is None
     # 同一站点组的两个站只算一组 (演员资料来源与影片来源同站)
     assert settle_by_film_pages({1, 2}, {1: ["sougouwiki", "sougouwiki_film"], 2: ["avbase"]}) is None
+
+
+def test_duplicate_entities_of_one_person_count_as_one_candidate() -> None:
+    """STSK-112 型: 「れおな」是四个实体的展示名 / 别名, 其中两个 (站点 id 一致) 是同一人的重复建档; 只有其中一个的资料站列了本片."""
+    pages = {268: ["sougouwiki"]}
+    assert settle_by_film_pages({268, 3214, 232, 2942}, pages, [{268, 3214}]) == {268, 3214}
+    # 两个重复实体各有一个站: 合起来两组, 仍严格多于别人
+    assert settle_by_film_pages({1, 2, 3}, {1: ["avbase"], 2: ["sougouwiki"], 3: ["javdb"]}, [{1, 2}]) == {1, 2}
 
 
 @pytest.mark.asyncio
@@ -219,3 +227,87 @@ def test_pick_review_survives_the_listed_name_filter() -> None:
     )
     ScrapeHandler._drop_listed_costars(result)  # type: ignore[arg-type]
     assert [e["reason"] for e in result.costars] == ["identity_ambiguous"]
+
+
+# ---------------------------------------------------------------- 同一人的短名与全名同时在名单里 (STSK-112)
+
+SHORT, FULL = "れおな", "冨安れおな"
+
+
+async def _seed_dup(repo: Repository) -> tuple[int, int, int]:
+    """全名实体与短名实体是同一人的重复建档 (minnano / avbase 页面 id 一致); 另一个人的别名也是这个短名."""
+    async with repo._write_session() as session:
+        full = Actor(
+            name=FULL,
+            provider_ids={"minnano": "https://example.invalid/actress1.html", "avbase": "45"},
+            raw={"sougouwiki": {"name": FULL, "film_numbers": ["TST-112"]}},
+        )
+        dup = Actor(name=SHORT, provider_ids={"minnano": "https://example.invalid/actress1.html", "avbase": "45"})
+        other = Actor(name="別人丁", provider_ids={"minnano": "https://example.invalid/actress2.html"})
+        session.add_all([full, dup, other])
+        await session.flush()
+        assert full.id is not None and dup.id is not None and other.id is not None
+        session.add(ActorAlias(actor_id=full.id, name=SHORT))
+        session.add(ActorAlias(actor_id=dup.id, name=FULL))
+        session.add(ActorAlias(actor_id=other.id, name=SHORT))
+        session.add(ActorIdentityRecord(actor_id=full.id, site="sougouwiki", evidence="confirmed", status="accepted"))
+        await session.commit()
+        return full.id, dup.id, other.id
+
+
+@pytest.mark.asyncio
+async def test_short_name_of_a_duplicated_person_settles_to_the_full_name(repo: Repository) -> None:
+    full, dup, other = await _seed_dup(repo)
+    assert (await repo.actor_entities_with_ambiguity([SHORT]))[SHORT][2]  # 真实查询: 短名同名多人
+    assert sorted(map(sorted, await repo.get_actor_person_groups([full, dup, other]))) == [[full, dup], [other]]
+    identity = await load_actor_identity(repo, [SHORT, FULL], number="TST-112")
+    assert identity[SHORT].ids == frozenset({full, dup}) and identity[SHORT].display == FULL
+    merged = merge_actor_lists(
+        [
+            ("javlibrary", [FilmActor(name="共演甲"), FilmActor(name=SHORT)]),
+            ("avbase", [FilmActor(name="共演甲"), FilmActor(name=SHORT)]),
+            ("sougouwiki_film", [FilmActor(name=FULL), FilmActor(name="共演甲")]),
+        ],
+        identity,
+    )
+    assert [a.name for a in merged.actors] == ["共演甲", FULL]
+
+
+def test_unsettled_short_name_collapses_into_the_full_name_of_a_candidate() -> None:
+    """本片证据定不出短名是谁, 但名单里同时有短名与候选实体之一的全名、没有任何来源把两人列在一起: 是同一人, 只留全名 (放在靠前的位置)."""
+    from amane.aggregate.actor_merge import collapse_short_duplicates
+
+    identity = {
+        SHORT: ActorEntity(ambiguous=True, candidates=frozenset({1, 2, 3})),
+        FULL: ActorEntity(ids=frozenset({1, 2}), candidates=frozenset({1, 2})),
+    }
+    sources = [("javlibrary", [FilmActor(name=SHORT)]), ("sougouwiki_film", [FilmActor(name=FULL)])]
+    out, dropped = collapse_short_duplicates(
+        [FilmActor(name="共演甲"), FilmActor(name=SHORT), FilmActor(name="共演乙"), FilmActor(name=FULL)],
+        sources,
+        identity,
+    )
+    assert [a.name for a in out] == ["共演甲", FULL, "共演乙"] and dropped == {SHORT: FULL}
+    # 有来源把两人列在同一份名单里: 是两个人, 不动
+    together = [*sources, ("javdb", [FilmActor(name=SHORT), FilmActor(name=FULL)])]
+    kept, none = collapse_short_duplicates([FilmActor(name=SHORT), FilmActor(name=FULL)], together, identity)
+    assert [a.name for a in kept] == [SHORT, FULL] and none == {}
+    # 全名的实体不在短名候选里 (另一个人): 不动
+    stranger = {**identity, FULL: ActorEntity(ids=frozenset({9}), candidates=frozenset({9}))}
+    kept, none = collapse_short_duplicates([FilmActor(name=SHORT), FilmActor(name=FULL)], sources, stranger)
+    assert none == {}
+
+
+def test_unsettled_shared_full_name_collapses_into_the_unique_one() -> None:
+    """SBNS-012 型: 「白坂ゆり」是实体 1 的展示名、又是实体 2 (展示名「白坂百合」) 的别名, 本片证据定不出; DMM 写「白坂百合」, 别的站写「白坂ゆり」,
+    没有一份名单两个都列: 是同一人, 只留认得出唯一实体的「白坂百合」."""
+    from amane.aggregate.actor_merge import collapse_short_duplicates
+
+    shared, unique = "白坂ゆり", "白坂百合"
+    identity = {
+        shared: ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
+        unique: ActorEntity(ids=frozenset({2}), candidates=frozenset({2})),
+    }
+    sources = [("javdb", [FilmActor(name=shared)]), ("dmm", [FilmActor(name=unique)])]
+    out, dropped = collapse_short_duplicates([FilmActor(name=shared), FilmActor(name=unique)], sources, identity)
+    assert [a.name for a in out] == [unique] and dropped == {shared: unique}

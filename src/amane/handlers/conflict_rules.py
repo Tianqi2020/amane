@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..aggregate.actor_dup import is_short_kana
 from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, settle_by_film_pages
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
@@ -145,16 +146,19 @@ async def load_actor_identity(
     holders: Mapping[str, Mapping[int, str]] = (
         await repo.get_actor_name_holders(ambiguous_names) if ambiguous_names else {}
     )
-    settled: dict[str, tuple[int, tuple[str, ...]]] = {}
+    settled: dict[str, tuple[frozenset[int], tuple[str, ...], str]] = {}
     if number and holders:
-        pages = await repo.get_actor_page_film_sites(sorted({i for ids in holders.values() for i in ids}), number)
+        every = sorted({i for ids in holders.values() for i in ids})
+        pages = await repo.get_actor_page_film_sites(every, number)
+        persons = await repo.get_actor_person_groups(every) if pages else []
         for name, by_id in holders.items():
-            winner = settle_by_film_pages(by_id.keys(), pages)
+            winner = settle_by_film_pages(by_id.keys(), pages, persons)
             if winner is not None:
-                settled[name] = (winner, tuple(sorted(pages[winner])))
-    for name, (winner, _) in settled.items():
+                basis = tuple(sorted({site for i in winner for site in pages.get(i, ())}))
+                settled[name] = (winner, basis, _current_name({i: by_id[i] for i in winner}))
+    for name, (winner, _, _) in settled.items():
         _, gender, _ = found[name]
-        found[name] = (frozenset({winner}), gender, False)
+        found[name] = (winner, gender, False)
     # 不止男演员: 同号撞角色名时, 官方名单里的人「查不到」要靠资料站有没有证实过他 (任何性别) 来判 (``actor_merge._verified_person``)
     confirmed = await repo.actor_gender_confirmed_names(
         [name for name, (_, _, ambiguous) in found.items() if not ambiguous and name not in settled]
@@ -172,7 +176,7 @@ async def load_actor_identity(
     placeholders = await repo.placeholder_actor_ids(single_ids, exclude_metadata_id)
     out: dict[str, ActorEntity] = {}
     for name, (ids, gender, ambiguous) in found.items():
-        winner, basis = settled.get(name, (None, ()))
+        _, basis, display = settled.get(name, (frozenset(), (), ""))
         out[name] = ActorEntity(
             ids=ids,
             gender=gender,
@@ -183,12 +187,14 @@ async def load_actor_identity(
             placeholder=not ambiguous and bool(ids) and ids <= placeholders,
             candidates=frozenset(holders[name]) if name in holders else ids,
             settled_by=basis,
-            display=holders[name][winner] if winner is not None else "",
+            display=display,
         )
-    for name, (winner, _) in settled.items():
+    for name, (winner, _, display) in settled.items():
         # 名单会改写成定出的实体的展示名: 它也要认得出是这个实体 (没在这批名字里查过时补一条; 查过的不动)
-        out.setdefault(
-            holders[name][winner],
-            ActorEntity(ids=frozenset({winner}), gender=found[name][1], candidates=frozenset({winner})),
-        )
+        out.setdefault(display, ActorEntity(ids=winner, gender=found[name][1], candidates=winner))
     return out
+
+
+def _current_name(displays: Mapping[int, str]) -> str:
+    """定出的人 (可能是重复建档的几个实体) 名单里写哪个展示名: 优先不是短假名的全名 (现艺名), 再取长的, 再取 id 小的."""
+    return min(displays.items(), key=lambda kv: (is_short_kana(kv[1]), -len(kv[1]), kv[0]))[1]

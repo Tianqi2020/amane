@@ -35,6 +35,7 @@ from ..actor_lookup import (
     holders_are_one_person,
     list_actor_aliases,
     lookup_actors_by_name,
+    same_person_by_site_ids,
 )
 from ..actor_person import (
     actor_to_aggregated,
@@ -1138,6 +1139,34 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     if actor_id is not None:
                         out.setdefault(alias, {})[actor_id] = display
         return out
+
+    async def get_actor_person_groups(self, actor_ids: Collection[int]) -> list[frozenset[int]]:
+        """把这些实体按「重复建档的同一人」分组 (人物页 id 至少两个键一致、没有不同的, ``same_person_by_site_ids``; 经第三者传递也算); 只读.
+        只看站点 id, 不看名字 / 别名: 同名异人的候选两两之间常互为别名 (「れおな」是好几个人的别名), 按名字连会把不同的人连成一个."""
+        ids = sorted({i for i in actor_ids if i is not None})
+        actors: dict[int, Actor] = {}
+        async with self._session() as session:
+            for batch in chunks(ids):
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is not None:
+                        actors[actor.id] = actor
+        parent = {i: i for i in ids}
+
+        def root(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        known = sorted(actors)
+        for x, a in enumerate(known):
+            for b in known[x + 1 :]:
+                if same_person_by_site_ids(actors[a], actors[b]):
+                    parent[root(a)] = root(b)
+        groups: dict[int, set[int]] = {}
+        for i in ids:
+            groups.setdefault(root(i), set()).add(i)
+        return [frozenset(g) for g in groups.values()]
 
     async def actor_gender_confirmed_names(self, names: Collection[str]) -> frozenset[str]:
         """这些名字 (展示名或别名) 里, 唯一对应一个实体、且该实体的性别经演员资料站证实 (``Actor.field_sources['gender']`` 有值, 不是
