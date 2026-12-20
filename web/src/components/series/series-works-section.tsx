@@ -35,6 +35,7 @@ import {
   getSeriesCatalogOptions,
   markSeriesWorksSeenMutation,
   setSeriesCatalogFormatsMutation,
+  setSeriesCatalogSourcesMutation,
   setSeriesCatalogsSubscriptionMutation,
   setSeriesSubscriptionMutation,
   setSeriesWorkKindMutation,
@@ -46,6 +47,7 @@ import type {
   SeriesWorkKind,
   SeriesWorkStatus,
   WorkFormat,
+  WorkSource,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { SortMenu } from "@/components/common/sort-menu";
@@ -136,6 +138,70 @@ const FORMAT_LABEL_KEYS = exhaustiveRecord<WorkFormat>()({
   "2d": "format.2d",
   vr: "format.vr",
 } as const satisfies Record<WorkFormat, ParseKeys<"seriesGaps">>);
+
+/**
+ * (fork) 来源网站: 作品出现在哪个网站的系列一览. 同一作品可两站都列出, 显示的网站里有一个列出就显示;
+ * 记忆与默认同画面形态 (`PUT /series-catalogs/{id}/sources`).
+ */
+const WORK_SOURCES = ["dmm", "mgstage"] as const satisfies readonly WorkSource[];
+
+const SOURCE_LABEL_KEYS = exhaustiveRecord<WorkSource>()({
+  dmm: "source.dmm",
+  mgstage: "source.mgstage",
+} as const satisfies Record<WorkSource, ParseKeys<"seriesGaps">>);
+
+/**
+ * (fork) 清单上的一个多选维度 (画面形态 / 来源网站): 清单里只有一种时不出按钮; 至少留一种,
+ * 点掉最后一个不生效; 记住过选择时给「恢复默认」, 交 ``null`` 回到每次现算.
+ */
+function FacetToggle<E extends string>({
+  testId,
+  label,
+  options,
+  counts,
+  getLabel,
+  shown,
+  chosen,
+  pending,
+  resetLabel,
+  resetHint,
+  onChange,
+}: {
+  testId: string;
+  label: string;
+  options: readonly E[];
+  counts: Partial<Record<E, number>>;
+  getLabel: (option: E) => string;
+  shown: readonly E[];
+  chosen: boolean;
+  pending: boolean;
+  resetLabel: string;
+  resetHint: string;
+  onChange: (value: E[] | null) => void;
+}) {
+  if (options.length < 2) return null;
+  return (
+    <Group gap={4} align="center" data-testid={testId}>
+      <EnumToggle
+        multiple
+        ariaLabel={label}
+        options={options}
+        getLabel={(option) => `${getLabel(option)} ${counts[option] ?? 0}`}
+        value={shown}
+        onChange={(value) => {
+          if (value.length > 0) onChange(value);
+        }}
+      />
+      {chosen && !pending && (
+        <Tooltip label={resetHint}>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={() => onChange(null)}>
+            {resetLabel}
+          </Button>
+        </Tooltip>
+      )}
+    </Group>
+  );
+}
 
 /** (fork) 作品排序: 发售日 (没有日期的排最后) 或番号 (数字按数值比), 同值再按番号. */
 const WORKS_SORT_KEYS = ["release", "number"] as const;
@@ -330,6 +396,11 @@ function WorkCardView({
           {work.is_new && (
             <Badge size="sm" color="yellow" variant="filled" autoContrast>
               {t("new")}
+            </Badge>
+          )}
+          {!work.sources.includes("dmm") && (
+            <Badge size="sm" color="gray" variant="filled">
+              {t(SOURCE_LABEL_KEYS.mgstage)}
             </Badge>
           )}
         </Group>
@@ -527,6 +598,11 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
     onSuccess: () => invalidateSeriesQueries(queryClient),
     onError,
   });
+  const setSources = useMutation({
+    ...setSeriesCatalogSourcesMutation(),
+    onSuccess: () => invalidateSeriesQueries(queryClient),
+    onError,
+  });
   const scrape = useMutation({
     ...batchSubmitTasksMutation(),
     onSuccess: (res) =>
@@ -544,12 +620,20 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   }
 
   const catalogWorks = catalog?.works;
-  // 没显示的画面形态整个不出现 (计数与「刮削缺的全部」后端已按显示的形态算); 提交中先按提交的值显示.
+  // 没显示的画面形态 / 来源网站整个不出现 (计数与「刮削缺的全部」后端已按显示的算); 提交中先按提交的值显示.
   const formatOptions = WORK_FORMATS.filter((format) => (catalog?.formats.counts[format] ?? 0) > 0);
   const pendingFormats = setFormats.isPending ? setFormats.variables.body.formats : null;
   const shownFormats: readonly WorkFormat[] =
     pendingFormats ?? catalog?.formats.shown ?? WORK_FORMATS;
-  const allWorks = (catalogWorks ?? []).filter((work) => shownFormats.includes(work.format));
+  const sourceOptions = WORK_SOURCES.filter((source) => (catalog?.sources.counts[source] ?? 0) > 0);
+  const pendingSources = setSources.isPending ? setSources.variables.body.sources : null;
+  const shownSources: readonly WorkSource[] =
+    pendingSources ?? catalog?.sources.shown ?? WORK_SOURCES;
+  const allWorks = (catalogWorks ?? []).filter(
+    (work) =>
+      shownFormats.includes(work.format) &&
+      work.sources.some((source) => shownSources.includes(source)),
+  );
   const worksByNumber = useMemo(
     () => new Map((catalogWorks ?? []).map((work) => [work.number, work])),
     [catalogWorks],
@@ -665,44 +749,36 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
       {catalog && (catalogWorks?.length ?? 0) > 0 && (
         <Group gap="xs" align="center" justify="space-between" wrap="wrap">
           <Group gap="xs" align="center">
-            {formatOptions.length > 1 && (
-              <Group gap={4} align="center" data-testid="series-format-toggle">
-                <EnumToggle
-                  multiple
-                  ariaLabel={t("format.label")}
-                  options={formatOptions}
-                  getLabel={(format) =>
-                    `${t(FORMAT_LABEL_KEYS[format])} ${catalog.formats.counts[format] ?? 0}`
-                  }
-                  value={shownFormats}
-                  onChange={(value) => {
-                    // 至少显示一种: 点掉最后一个不生效.
-                    if (value.length === 0) return;
-                    setFormats.mutate({
-                      path: { catalog_id: catalog.id },
-                      body: { formats: value },
-                    });
-                  }}
-                />
-                {catalog.formats.chosen && !setFormats.isPending && (
-                  <Tooltip label={t("format.resetHint")}>
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="gray"
-                      onClick={() =>
-                        setFormats.mutate({
-                          path: { catalog_id: catalog.id },
-                          body: { formats: null },
-                        })
-                      }
-                    >
-                      {t("format.reset")}
-                    </Button>
-                  </Tooltip>
-                )}
-              </Group>
-            )}
+            <FacetToggle
+              testId="series-format-toggle"
+              label={t("format.label")}
+              options={formatOptions}
+              counts={catalog.formats.counts}
+              getLabel={(format) => t(FORMAT_LABEL_KEYS[format])}
+              shown={shownFormats}
+              chosen={catalog.formats.chosen}
+              pending={setFormats.isPending}
+              resetLabel={t("format.reset")}
+              resetHint={t("format.resetHint")}
+              onChange={(formats) =>
+                setFormats.mutate({ path: { catalog_id: catalog.id }, body: { formats } })
+              }
+            />
+            <FacetToggle
+              testId="series-source-toggle"
+              label={t("source.label")}
+              options={sourceOptions}
+              counts={catalog.sources.counts}
+              getLabel={(source) => t(SOURCE_LABEL_KEYS[source])}
+              shown={shownSources}
+              chosen={catalog.sources.chosen}
+              pending={setSources.isPending}
+              resetLabel={t("format.reset")}
+              resetHint={t("source.resetHint")}
+              onChange={(sources) =>
+                setSources.mutate({ path: { catalog_id: catalog.id }, body: { sources } })
+              }
+            />
             {limitedCounts.length > 0 && !onlyLimited && (
               <Group gap="xs" align="center">
                 {/* 总开关关着 (默认) 时非正片一律不显示, 分类开关也收起; 打开后各类默认都显示, 可逐类关掉. */}
