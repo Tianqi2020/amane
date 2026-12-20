@@ -76,17 +76,21 @@ class AnonWallRegistry:
 
     def gate(self, site: str) -> str | None:
         """发请求前: 暂停期间返回 ``ANON_WALL_DETAIL``; 冷却到期后放行一个探测 (其余请求继续拦), 探测的结果由 ``note_wall`` / ``note_clear`` 定."""
+        return self.gate_probe(site)[0]
+
+    def gate_probe(self, site: str) -> tuple[str | None, bool]:
+        """``gate`` 加「这次放行的是不是占了探测位的那个请求」: 占了探测位的调用方必须在结束时 ``end_probe`` (无论成败)."""
         with self._lock:
             state = self._sites.get(site)
             if state is None or state.paused_until is None:
-                return None
+                return None, False
             now = self._now()
             if now < state.paused_until:
-                return ANON_WALL_DETAIL
+                return ANON_WALL_DETAIL, False
             if state.probing:
-                return ANON_WALL_DETAIL
+                return ANON_WALL_DETAIL, False
             state.probing = True
-            return None
+            return None, True
 
     def note_wall(self, site: str) -> bool:
         """搜索页撞到登录墙 (调用方已确认该站没配登录 Cookie); 返回是否因此 (重新) 进入暂停."""

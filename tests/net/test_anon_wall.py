@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from structlog.testing import capture_logs
 
 from amane.crawlers.base import anon_site, guard_site_access, login_wall_error, note_login_failure, note_search_page_ok
 from amane.net.anon_wall import ANON_WALL_DETAIL, SKIP_DETAILS_ALL, AnonWallRegistry, anon_walls
+from amane.crawlers.models import SearchQuery
 from amane.net.errors import FailureReason, SourceError
 
 
@@ -133,3 +136,105 @@ def test_note_search_page_ok_clears_the_streak() -> None:
     note_search_page_ok(client)  # type: ignore[arg-type]
     note_login_failure(client, login_wall_error(url="u", detail="d", page="search"))  # type: ignore[arg-type]
     assert guard_site_access(client, "https://x/") is False  # type: ignore[arg-type]
+
+
+# --- 探测位必须在每条出路上释放 (审核 M3) ---
+
+
+class _Web:
+    async def get_text(self, *a: object, **k: object) -> str:
+        return ""
+
+
+def _paused_site(site: str = "javdb") -> _Clock:
+    """让 ``site`` 暂停并越过冷却, 返回时钟 (之后下一个请求就是探测)."""
+    clock = _Clock()
+    anon_walls().clock = clock
+    anon_walls().configure(1, 30)
+    anon_walls().note_wall(site)
+    clock.now += 31 * 60
+    return clock
+
+
+@pytest.fixture(autouse=True)
+def _restore_clock():
+    yield
+    anon_walls().clock = time.time
+
+
+def _crawler(fetch_impl):
+    from amane.config import SiteConfig
+    from amane.crawlers.base import Crawler, CrawlerProfile
+    from amane.crawlers.http import HttpClient
+
+    class _C(Crawler):
+        @classmethod
+        def profile(cls) -> CrawlerProfile:
+            return CrawlerProfile(name="javdb", base_url="https://x.test")
+
+        async def _fetch(self, query, options=None):  # type: ignore[no-untyped-def]
+            return await fetch_impl()
+
+        async def _search(self, query, options=None):  # type: ignore[no-untyped-def]
+            return None
+
+        async def _scrape(self, url, options=None):  # type: ignore[no-untyped-def]
+            return await fetch_impl()
+
+    client = HttpClient(web=_Web()).for_source("javdb", SiteConfig(), ["https://x.test"])  # type: ignore[arg-type]
+    crawler = _C(client, SiteConfig())
+    return crawler
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["none", "network", "http5xx", "ok"])
+async def test_probe_slot_is_released_when_the_probe_gives_no_search_verdict(outcome: str) -> None:
+    """冷却到期后的探测请求走已知详情页 / 超时 / 5xx / 没搜到时, 不调 note_wall 也不调 note_clear, 探测位也要还回去."""
+    _paused_site()
+
+    async def impl():  # type: ignore[no-untyped-def]
+        if outcome == "network":
+            raise SourceError(FailureReason.NETWORK, url="u")
+        if outcome == "http5xx":
+            raise SourceError(FailureReason.SERVER_ERROR, url="u")
+        return None
+
+    crawler = _crawler(impl)
+    query = SearchQuery(number="AAA-001")
+    for _ in range(2):  # 第一次占探测位, 结束后第二次还能再探 (而不是被冻结)
+        try:
+            await crawler.fetch(query)
+        except SourceError as exc:
+            assert exc.detail != ANON_WALL_DETAIL
+    st = anon_walls()._sites["javdb"]
+    assert st.probing is False
+
+
+@pytest.mark.asyncio
+async def test_probe_slot_is_released_for_pinned_fetch() -> None:
+    _paused_site()
+
+    async def impl():  # type: ignore[no-untyped-def]
+        raise SourceError(FailureReason.NETWORK, url="u")
+
+    crawler = _crawler(impl)
+    with pytest.raises(SourceError):
+        await crawler.fetch_pinned("https://x.test/v/1")
+    assert anon_walls()._sites["javdb"].probing is False
+    with pytest.raises(SourceError) as info:
+        await crawler.fetch_pinned("https://x.test/v/1")  # 下一个请求能再探, 不是被 ANON_WALL 冻结
+    assert info.value.detail != ANON_WALL_DETAIL
+
+
+def test_guard_reports_the_probe_slot_and_blocks_a_second_request() -> None:
+    from amane.config import SiteConfig
+    from amane.crawlers.http import HttpClient
+
+    _paused_site()
+    client = HttpClient(web=_Web()).for_source("javdb", SiteConfig(), ["https://x.test"])  # type: ignore[arg-type]
+    assert guard_site_access(client, "https://x/") is True
+    with pytest.raises(SourceError) as info:
+        guard_site_access(client, "https://x/")
+    assert info.value.detail == ANON_WALL_DETAIL
+    client.end_probe()
+    assert guard_site_access(client, "https://x/") is True

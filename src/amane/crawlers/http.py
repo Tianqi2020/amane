@@ -34,6 +34,7 @@ import structlog
 from ..connections.log import TRIGGER_PAGE, connection_log
 from ..enums import BrowserMode
 from ..net.challenge import ChallengeMemory, cookie_signature, pause_bypass
+from ..net.anon_wall import anon_walls
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
 from ..net.errors import (
@@ -420,6 +421,8 @@ class HttpClient:
 
     def end_probe(self) -> None:
         probe_active.set(False)
+        if self._source is not None:
+            anon_walls().end_probe(self._source)  # 匿名登录墙的探测位: 没给出搜索页结论 (详情页 / 超时 / 5xx) 也要还, 否则整站冻结到重启
         if self._sessions is not None and self._source is not None:
             self._sessions.end_probe(self._source)
         else:

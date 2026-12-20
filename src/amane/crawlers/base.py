@@ -52,15 +52,21 @@ def guard_login_circuit(client: HttpClient | None, url: str) -> None:
 def guard_site_access(client: HttpClient | None, url: str) -> bool:
     """发请求前的总闸: 账号停用 (outcome ``account_suspended``) → 登录熔断 (``login_required`` / ``circuit_open``) → 请求预算 (``rate_limited`` / ``budget_exhausted``).
 
-    任何一种都是「没发请求」, 由引擎按冻结处理 (不算失败). 返回值是本次是否是账号停用到期后的探测 (调用方结束时要 ``client.end_probe()``).
+    任何一种都是「没发请求」, 由引擎按冻结处理 (不算失败). 返回值是本次是否占了探测位 (账号停用到期后的探测, 或匿名登录墙冷却到期后的探测;
+    调用方结束时无论成败都要 ``client.end_probe()``, 它会把两种探测位一并释放).
     """
     gate = getattr(client, "access_gate", None)
     if client is None or gate is None:
         guard_login_circuit(client, url)
         return False
     detail, probe = gate()
-    if detail is None and (site := anon_site(client)) is not None and anon_walls().gate(site) is not None:
-        raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=ANON_WALL_DETAIL)
+    if detail is None and (site := anon_site(client)) is not None:
+        anon_detail, anon_probe = anon_walls().gate_probe(site)
+        if anon_detail is not None:
+            if probe:
+                client.end_probe()  # 账号停用的探测位也要还回去, 这次请求没发出
+            raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=ANON_WALL_DETAIL)
+        probe = probe or anon_probe  # 占了匿名登录墙探测位: 调用方 finally 里的 ``client.end_probe()`` 会一并释放
     if detail is None:
         return probe
     if detail == ACCOUNT_SUSPENDED_DETAIL:
