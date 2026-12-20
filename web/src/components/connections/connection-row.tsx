@@ -56,7 +56,13 @@ function StatusCell({ item }: { item: ConnectionItem }) {
           background: `var(--mantine-color-${levelColor(item.level)}-6)`,
         }}
       />
-      <Badge color={levelColor(item.level)} variant="light" size="sm" style={{ flexShrink: 0 }}>
+      <Badge
+        color={levelColor(item.level)}
+        variant="light"
+        size="sm"
+        style={{ flexShrink: 0 }}
+        styles={{ label: { overflow: "visible", textOverflow: "clip" } }}
+      >
         {t(`badge.${item.code}` as never, { defaultValue: item.code })}
       </Badge>
     </Group>
@@ -68,7 +74,9 @@ function NameCell({ item }: { item: ConnectionItem }) {
   const params = useReasonParams(item);
   const sub =
     item.group === "local"
-      ? t(`sub.${item.name}` as never, { ...params, defaultValue: "" })
+      ? item.name === "llm" && !params.model
+        ? t("sub.llmNone")
+        : t(`sub.${item.name}` as never, { ...params, defaultValue: "" })
       : item.account_set
         ? t(item.cookie_set ? "sub.cookieSet" : "sub.accountSet")
         : t("sub.accountUnset");
@@ -111,7 +119,7 @@ function RequestsCell({ item }: { item: ConnectionItem }) {
       {limit != null && (
         <Progress
           value={ratio}
-          w={64}
+          w={40}
           size="sm"
           color={ratio >= 90 ? toneColor("warning") : toneColor("success")}
         />
@@ -131,7 +139,7 @@ function ReasonCell({ item }: { item: ConnectionItem }) {
   const color =
     item.level === "error" ? toneColor("danger") : item.level === "warn" ? "yellow.9" : undefined;
   return (
-    <Text size="sm" c={color} style={{ minWidth: 200 }}>
+    <Text size="sm" c={color} style={{ minWidth: 150 }}>
       {text}
     </Text>
   );
@@ -185,7 +193,7 @@ function ActionsCell({
     void navigate({ to: "/settings", search: target });
   };
   return (
-    <Group gap={6} wrap="wrap" style={{ minWidth: 150 }}>
+    <Group gap={6} wrap="wrap" style={{ minWidth: 110, maxWidth: 150 }}>
       {item.actions?.map((action) => {
         switch (action) {
           case "login":

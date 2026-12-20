@@ -108,7 +108,7 @@ function Section({
           </Text>
         )}
       </Group>
-      <Table.ScrollContainer minWidth={columns === "login" ? 980 : 760}>
+      <Table.ScrollContainer minWidth={columns === "login" ? 860 : 700}>
         <Table
           verticalSpacing="sm"
           highlightOnHover={false}

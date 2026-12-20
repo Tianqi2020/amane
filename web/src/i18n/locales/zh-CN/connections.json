@@ -70,7 +70,8 @@
     "accountUnset": "没有设置账号",
     "llm": "模型 {{model}}",
     "r18dev": "PostgreSQL 镜像库",
-    "media_server": "媒体服务器"
+    "media_server": "媒体服务器",
+    "llmNone": "本机翻译服务"
   },
   "missing": {
     "api_token": "API Key",

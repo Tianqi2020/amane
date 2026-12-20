@@ -71,7 +71,8 @@
     "accountUnset": "No account set",
     "llm": "Model {{model}}",
     "r18dev": "PostgreSQL mirror",
-    "media_server": "Media server"
+    "media_server": "Media server",
+    "llmNone": "Local translation service"
   },
   "missing": {
     "api_token": "API key",
