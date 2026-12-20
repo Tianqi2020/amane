@@ -165,7 +165,14 @@ async def test_generic_name_follows_the_actor_named_in_brackets(
             True, 2, {"javbus": {"actors": ["紗々原ゆり"], "_stale": {"reason": "x"}}}, "ゆり", id="过期快照不算"
         ),
         pytest.param(
-            True, 0, {"javbus": {"actors": ["紗々原ゆり"]}}, "ゆり", id="不是泛称 (只有她一位别人当别名): 不动"
+            True,
+            0,
+            {"javbus": {"actors": ["紗々原ゆり"]}},
+            "紗々原ゆり",
+            id="写法是一条的展示名、另一位当别名: 别的站写了另一位, 归她",
+        ),
+        pytest.param(
+            False, 0, {"javbus": {"actors": ["誰か"]}}, "紗々原ゆり", id="只有她一位当别名: 别名唯一命中, 照旧归她"
         ),
         pytest.param(
             True,
@@ -189,6 +196,41 @@ async def test_generic_credit_follows_the_full_name_from_other_sites(
         await _actor(repo, f"桜木ゆり{index}号", aliases=["ゆり"])
     await repo.upsert_metadata("SGA-073", actors=["ゆり"], raw={"prestige": {"actors": ["ゆり"]}, **others})
     assert await _film(repo, "SGA-073") == ([expected], [expected])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_shared_credit_ignores_a_witness_already_credited_in_the_film(repo: Repository) -> None:
+    """名单里另有她的署名 (展示名): 别的站写的她的别名不能再把共用的写法也拉到她身上, 两个人照旧是两个人."""
+    await _actor(repo, "ゆり")
+    await _actor(repo, "紗々原ゆり", aliases=["ゆり", "SARAYURI"])
+    cast = ["ゆり", "紗々原ゆり"]
+    await repo.upsert_metadata(
+        "SGA-074", actors=cast, raw={"prestige": {"actors": cast}, "javbus": {"actors": ["SARAYURI"]}}
+    )
+    assert await _film(repo, "SGA-074") == (cast, cast)
+
+
+@pytest.mark.parametrize(
+    ("credit", "expected", "note_alias"),
+    [
+        pytest.param("るり（仮）", "紺野るり", False, id="括号里是「仮」: 不当写法, 照样按别的站的全名认人"),
+        pytest.param("るり（20歳）", "紺野るり", False, id="括号里是年龄: 同上"),
+        pytest.param("るり（瑠璃）", "るり", True, id="括号里是另一个写法: 照旧按括号写法定人 (谁都没有就新建)"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bracket_note_is_not_a_spelling(repo: Repository, credit: str, expected: str, note_alias: bool) -> None:
+    """MGOLD-020 的形状: 官网写「るり（仮）」, るり 是几位演员共用的写法, DMM 同一部片写全名 紺野るり."""
+    await _actor(repo, "るり")
+    await _actor(repo, "紺野るり", aliases=["るり"])
+    for index in range(2):
+        await _actor(repo, f"桜木るり{index}号", aliases=["るり"])
+    await repo.upsert_metadata(
+        "MGOLD-020", actors=[credit], raw={"faleno": {"actors": [credit]}, "dmm": {"actors": ["紺野るり"]}}
+    )
+    assert await _film(repo, "MGOLD-020") == ([expected], [expected])
+    bracket = credit.split("（")[1].rstrip("）")
+    assert (bracket in await _aliases(repo, expected)) is note_alias
 
 
 @pytest.mark.parametrize(

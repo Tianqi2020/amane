@@ -192,15 +192,26 @@ async def resolve_actor_by_name(
     return actor
 
 
-async def generic_witness(session: AsyncSession, name: str, candidates: Collection[str]) -> str | None:
-    """(fork) 泛称署名的佐证: ``name`` 除展示名实体外至少有两位演员当别名 (多人共用, 与 ``actor_stage_name.alias_is_shared`` 同口径) 时,
-    ``candidates`` (同片网上来源名单里的别的名字) 里恰有一位演员 (按展示名或别名认) 把 ``name`` 当别名, 就返回她的展示名; 否则 ``None``.
-    只写名不写姓的官方署名 (``ゆり``) 说明不了是谁, 别的站同一部片写的全名 (``紗々原ゆり``) 能."""
+async def generic_witness(
+    session: AsyncSession, name: str, candidates: Collection[str], taken: Collection[str] = ()
+) -> str | None:
+    """(fork) 共用署名的佐证: ``name`` 指向不止一位演员 (除展示名实体外至少有两位演员当别名, 与 ``actor_stage_name.alias_is_shared`` 同口径;
+    或是一位演员的展示名、另有演员当别名) 时, ``candidates`` (同片网上来源名单里的别的名字) 里恰有一位演员 (按展示名或别名认)
+    把 ``name`` 当别名, 就返回她的展示名; 否则 ``None``. 只写名不写姓的官方署名 (``ゆり``) 说明不了是谁, 别的站同一部片写的全名
+    (``紗々原ゆり``) 能; 同一个写法分属两条演员时, 同片别的站写的那一位的名字同样能. ``taken`` 是这部片名单里别的署名:
+    展示名就是其中之一的演员已经另有署名, 不拿来当佐证."""
     owners = {int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()}
     display = (await session.exec(select(Actor.id).where(Actor.name == name))).first()
-    if len(owners - {display}) < 2:
+    others = owners - {display}
+    if len(others) < (1 if display is not None else 2):
         return None
-    found = await _actor_ids_holding(session, [c for c in candidates if c != name]) & owners
+    credited = sorted({t for t in taken if t and t != name})
+    elsewhere = (
+        {int(i) for i in (await session.exec(select(Actor.id).where(col(Actor.name).in_(credited)))).all() if i}
+        if credited
+        else set()
+    )
+    found = (await _actor_ids_holding(session, [c for c in candidates if c != name]) & others) - elsewhere
     actor = await session.get(Actor, next(iter(found))) if len(found) == 1 else None
     return actor.name if actor is not None else None
 

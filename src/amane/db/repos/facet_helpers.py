@@ -15,7 +15,7 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...aggregate.actor_merge import costar_pieces, legacy_only_names, live_web_cast_lists
+from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names, live_web_cast_lists
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
@@ -1901,9 +1901,11 @@ async def clean_actor_names(
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
+        # (fork) 「（仮）」「（20歳）」之类注记不是写法, 不定人、不进别名
+        aliases = [a for a in aliases if not is_note_word(a)]
         # (fork) 这部片里被演员合并并掉的写法先归给合并成的演员 (``actor_merge_memory``); 括号里的别的写法帮共用的别名定人,
-        # 没有括号时泛称看同片别的来源写的全名.
-        co_names = aliases or [w for w in [await generic_witness(session, name, web_names)] if w]
+        # 没有括号时共用的写法看同片别的来源写的名字.
+        co_names = aliases or [w for w in [await generic_witness(session, name, web_names, heads - {name})] if w]
         actor = (
             await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
         ) or await resolve_actor_by_name(

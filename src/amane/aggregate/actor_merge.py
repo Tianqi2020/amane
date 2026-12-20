@@ -828,12 +828,18 @@ MIN_ALIAS_LENGTH = 2
 
 
 def is_alias_note(piece: str) -> bool:
-    """括号里的注记 (年龄、「仮名」「素人」「別名義」之类, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人.
+    """括号里的注记 (``is_note_word``, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人.
 
     共演核实 (``_LinkedMatcher``) 与共演记录按同一人去重 (``db/repos/costars.py``) 用同一个口径.
     """
     text = unicodedata.normalize("NFKC", piece).strip(" \t()（）[]【】")
-    return len(text) < MIN_ALIAS_LENGTH or text in _NOTE_WORDS or bool(_AGE_NOTE.match(text))
+    return len(text) < MIN_ALIAS_LENGTH or is_note_word(text)
+
+
+def is_note_word(piece: str) -> bool:
+    """(fork) 括号里只是年龄或「仮名」「素人」「別名義」之类的说明词: 不是写法, 署名定人与别名都不用 (单字照算写法)."""
+    text = unicodedata.normalize("NFKC", piece).strip(" \t()（）[]【】")
+    return text in _NOTE_WORDS or bool(_AGE_NOTE.match(text))
 
 
 def costar_pieces(name: str) -> list[str]:
