@@ -120,7 +120,7 @@ def _sources(view: CatalogView) -> SeriesCatalogSources:
     )
 
 
-def _summary_item(summary: SeriesCatalogSummary, cover: SeriesCatalogCover | None = None) -> SeriesCatalogItem:
+def _summary_item(summary: SeriesCatalogSummary, covers: list[SeriesCatalogCover] | None = None) -> SeriesCatalogItem:
     catalog = summary.catalog
     assert catalog.id is not None
     return SeriesCatalogItem(
@@ -135,7 +135,7 @@ def _summary_item(summary: SeriesCatalogSummary, cover: SeriesCatalogCover | Non
         error=catalog.refresh_error,
         subscribed=catalog.subscribed_at is not None,
         subscribed_at=catalog.subscribed_at,
-        cover=cover,
+        covers=covers or [],
         formats=_formats(summary.view),
         sources=_sources(summary.view),
         mgstage_series=catalog.mgstage_series,
@@ -144,23 +144,30 @@ def _summary_item(summary: SeriesCatalogSummary, cover: SeriesCatalogCover | Non
 
 async def _page_covers(
     repo: RepoDep, images: SeriesCatalogImageCache, page: list[SeriesCatalogSummary]
-) -> dict[int, SeriesCatalogCover]:
-    """(fork) 当前页各清单代表作的封面: 片库有同号影片用它的封面, 否则读刷新时缓存的图 (同作品清单的取图口径)."""
-    works = {s.catalog.id: s.cover for s in page if s.catalog.id is not None and s.cover is not None}
-    library = await repo.library_covers_by_number([w.number for w in works.values()])
-    uncached = [w.number for w in works.values() if (o := library.get(w.number.upper())) is None or o.cover_url is None]
+) -> dict[int, list[SeriesCatalogCover]]:
+    """(fork) 当前页各清单代表作候选的图: 片库有同号影片用它的封面与剧照, 否则读刷新时缓存的图 (同作品清单的取图口径)."""
+    works = {s.catalog.id: s.covers for s in page if s.catalog.id is not None and s.covers}
+    numbers = [w.number for covers in works.values() for w in covers]
+    library = await repo.library_covers_by_number(numbers)
+    uncached = [n for n in numbers if (o := library.get(n.upper())) is None or o.cover_url is None]
     fields = await asyncio.to_thread(_image_fields_batch, images, uncached)
-    out: dict[int, SeriesCatalogCover] = {}
-    for catalog_id, work in works.items():
-        owned = library.get(work.number.upper())
-        image = fields.get(work.number) or _no_images()
-        out[catalog_id] = SeriesCatalogCover(
-            number=work.number,
-            cover_url=work.cover_url,
-            library_cover_url=owned.cover_url if owned else None,
-            image_status=image["image_status"],
-            cover_local=image["cover_local"],
-        )
+    out: dict[int, list[SeriesCatalogCover]] = {}
+    for catalog_id, covers in works.items():
+        out[catalog_id] = []
+        for work in covers:
+            owned = library.get(work.number.upper())
+            image = fields.get(work.number) or _no_images()
+            out[catalog_id].append(
+                SeriesCatalogCover(
+                    number=work.number,
+                    cover_url=work.cover_url,
+                    library_cover_url=owned.cover_url if owned else None,
+                    library_still_urls=owned.still_urls if owned else [],
+                    image_status=image["image_status"],
+                    cover_local=image["cover_local"],
+                    still_urls=image["still_urls"],
+                )
+            )
     return out
 
 
@@ -222,6 +229,7 @@ def _detail_response(
                 cover_url=row.work.cover_url,
                 metadata_id=owned.metadata_id if (owned := library.get(row.work.number.upper())) else None,
                 library_cover_url=owned.cover_url if owned else None,
+                library_still_urls=owned.still_urls if owned else [],
                 **(image_fields.get(row.work.number) or _no_images()),
                 actors=row.work.actors,
                 status=row.status,

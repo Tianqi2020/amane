@@ -21,6 +21,8 @@ from amane.aggregate.unmask import (
     unmask_metadata,
     unmask_text,
     unresolved_masks,
+    wildcard_either,
+    wildcard_equal,
 )
 from amane.enums import MetadataField
 
@@ -838,3 +840,20 @@ def test_evidence_pool_excludes_nfo_rescue_and_own_value() -> None:
     assert "dmm.title" not in pool  # 本值自己那一份不算
     assert pool["dmm.tags[0]"] == "女子校生" and pool["dmm.plot"] == "P"
     assert not any(label.startswith("local_nfo") for label in pool)  # 旧 NFO 不当证据
+
+
+@pytest.mark.parametrize(
+    ("masked", "full", "equal", "either"),
+    [
+        ("レ●プ", "レイプ", True, True),
+        ("レイプ", "レ●プ", False, True),  # 只有一方打码时方向有关
+        ("レ×プ輪●", "レイプ輪姦", True, True),
+        ("レ●●プ", "レイプ", False, False),  # 位数不同
+        ("レ●プ", "レ プ", False, False),  # 打码位不代空白
+        ("レ●プ", "ラ●プ", False, False),  # 未打码的字不同
+        ("", "", True, True),
+    ],
+)
+def test_wildcard_match(masked: str, full: str, equal: bool, either: bool) -> None:
+    assert wildcard_equal(masked, full) is equal
+    assert wildcard_either(masked, full) is either
