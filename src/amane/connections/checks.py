@@ -38,8 +38,8 @@ def record_check(site: str, trigger: str, result: LoginCheck) -> None:
     connection_log().observe(site, trigger, str(result.state), detail)
 
 
-def skip_reason(runtime: AppRuntime, site: LoginSite, now: float) -> str | None:
-    """不该发检查请求的原因 (固定类别); ``None`` = 可以检查."""
+def skip_reason(runtime: AppRuntime, site: LoginSite, now: float, *, manual: bool = False) -> str | None:
+    """不该发检查请求的原因 (固定类别); ``None`` = 可以检查. ``manual``: 用户主动检查不受浏览器失败暂停限制, 定时检查在暂停期间不发."""
     sessions = runtime.sessions
     if sessions is not None:
         if sessions.suspension(site.site) is not None:
@@ -52,6 +52,9 @@ def skip_reason(runtime: AppRuntime, site: LoginSite, now: float) -> str | None:
                 return "budget_exhausted"
     if any(s.site == site.site and s.paused for s in anon_walls().status()):
         return "anon_wall"
+    browser = getattr(runtime, "browser", None)
+    if not manual and browser is not None and browser.paused(site.site):
+        return "browser_paused"
     return None
 
 
@@ -62,13 +65,16 @@ async def check_site(runtime: AppRuntime, site: LoginSite, trigger: str = TRIGGE
     has_cookie, _expired, _ = login_cookie_state(site, cfg, now)
     if site.probe is None or not has_cookie:
         return "no_cookie"
-    reason = skip_reason(runtime, site, now)
+    manual = trigger == TRIGGER_MANUAL
+    reason = skip_reason(runtime, site, now, manual=manual)
     if reason is not None:
         return reason
     crawler = await runtime.factory.get(site.site)
     if not isinstance(crawler, Crawler) or not crawler.cookies:
         return "no_cookie"
-    result = await check_login(crawler.client, site.probe, crawler.base_url, crawler.cookies, crawler.headers)
+    result = await check_login(
+        crawler.client, site.probe, crawler.base_url, crawler.cookies, crawler.headers, bypass_pause=manual
+    )
     record_check(site.site, trigger, result)
     logger.info("login check", site=site.site, trigger=trigger, state=result.state, reason=result.reason)
     return None
