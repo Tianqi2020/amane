@@ -20,7 +20,7 @@ import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from multiprocessing.process import BaseProcess
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import structlog
 
@@ -113,8 +113,7 @@ class RecomputePool:
                 process = ctx.Process(target=self._entry, args=(child, self._job), daemon=True)
                 process.start()
                 child.close()  # 子进程那一端只留给子进程: 子进程退出时父进程的 recv 才会收到 EOF
-                # Windows 的 typeshed 把 Pipe() 标成 PipeConnection (Connection 的兄弟类型), 这里只用 send/recv/close, 统一按 Connection 看
-                self._workers.append(_Worker(process, cast(Connection, parent)))
+                self._workers.append(_Worker(process, parent))
             replies = await asyncio.wait_for(
                 asyncio.gather(*(asyncio.to_thread(w.conn.recv) for w in self._workers)), START_TIMEOUT_SECONDS
             )

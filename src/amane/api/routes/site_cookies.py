@@ -12,8 +12,8 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request
 
 from ...config import SiteConfig
-from ...connections.checks import TRIGGER_MANUAL, record_check
 from ...config.clear_guard import CLEAR_CONFIRM_KEY  # (fork)
+from ...connections.checks import TRIGGER_MANUAL, record_check
 from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
