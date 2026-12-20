@@ -1,7 +1,7 @@
 """actor site backfills: 演员资料来源对存量补抓的记录 (actor_site_backfills)
 
 Revision ID: c4e8a1d97b35
-Revises: b7cdf2d06e6f
+Revises: a3f5c8e1d2b4
 Create Date: 2026-12-20 20:00:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c4e8a1d97b35"
-down_revision: str | None = "b7cdf2d06e6f"
+down_revision: str | None = "a3f5c8e1d2b4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

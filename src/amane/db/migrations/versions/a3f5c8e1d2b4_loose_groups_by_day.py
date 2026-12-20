@@ -1,7 +1,7 @@
 """loose groups by day: (fork) 常驻的「零散任务」组按本地日期拆成每天一组
 
 Revision ID: a3f5c8e1d2b4
-Revises: b7cdf2d06e6f
+Revises: a2d4c7e19b30
 Create Date: 2026-12-20 18:00:00.000000
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a3f5c8e1d2b4"
-down_revision: str | None = "b7cdf2d06e6f"
+down_revision: str | None = "a2d4c7e19b30"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
