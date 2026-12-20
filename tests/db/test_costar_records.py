@@ -114,6 +114,51 @@ async def test_identity_check_uses_accepted_site_film_list(repo: Repository) -> 
     _ = ActorGender  # 保持导入 (性别口径见聚合测试)
 
 
+@pytest.mark.parametrize(
+    ("records", "expected"),
+    [
+        pytest.param(
+            [("avbase", "accepted"), ("sougouwiki", "unchecked")],
+            ("confirmed", frozenset({"avbase", "sougouwiki"})),
+            id="放行未核对的站作品表里有本片: 也算",
+        ),
+        pytest.param(
+            [("sougouwiki", "unchecked")], ("confirmed", frozenset({"sougouwiki"})), id="只有放行未核对的站也算"
+        ),
+        pytest.param(
+            [("avbase", "accepted"), ("sougouwiki", "unchecked"), ("minnano", "foreign")],
+            ("confirmed", frozenset({"avbase"})),
+            id="有站判成不是他: 放行的站不算",
+        ),
+        pytest.param(
+            [("sougouwiki", "unchecked"), ("minnano", "suspect")],
+            ("suspect", frozenset()),
+            id="只剩放行的站又有存疑: 存疑",
+        ),
+        pytest.param([("sougouwiki", "held")], ("suspect", frozenset()), id="主名对不上 (held) 的站不算"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_identity_check_counts_unchecked_pages_listing_the_film(
+    repo: Repository, records: list[tuple[str, str]], expected: tuple[str, frozenset[str]]
+) -> None:
+    """性别未知、库里还没有她的片 (站点结果只能放行未核对) 时, 演员页作品表里列着本片仍是这一部的证据."""
+    await repo.upsert_metadata(number="OTHER-001", actors=["新人花子"])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor).where(Actor.name == "新人花子"))).one()
+        assert actor.id is not None
+        actor_id = actor.id
+        actor.raw = {site: {"film_numbers": ["HUNT-797", "ZZZ-001"]} for site, _ in records}
+        session.add(actor)
+        session.add_all(
+            ActorIdentityRecord(actor_id=actor_id, site=site, evidence="none", status=status)
+            for site, status in records
+        )
+        await session.commit()
+    verdicts = await repo.costar_identity_check({"新人花子": {actor_id}}, "hunt-797")
+    assert verdicts["新人花子"] == expected
+
+
 def test_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
     cfg = alembic_config(tmp_path / "migrate.db")
     command.upgrade(cfg, "d0a4b621e0f5")

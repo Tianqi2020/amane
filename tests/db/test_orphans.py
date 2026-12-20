@@ -266,3 +266,23 @@ async def test_male_actor_without_films_is_orphan_even_with_person_data(repo: Re
     assert scan.protected["person_data"] == 3  # 女有资料 / 未知有资料 / 男被标记
     assert scan.protected["performer_flag"] == 1
     assert scan.protected["locked_fields"] == 1
+
+
+@pytest.mark.parametrize(
+    ("field_sources", "orphan"),
+    [
+        pytest.param({"gender": "film_cast"}, True, id="只记了影片名单推断的性别: 不算人物资料"),
+        pytest.param({"gender": "minnano"}, True, id="只有性别来源一项: 不算 (资料站证实时另有 raw / provider_ids)"),
+        pytest.param({"gender": "film_cast", "birthday": "minnano"}, False, id="还有别的资料项来源: 算"),
+        pytest.param({}, True, id="空"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_gender_only_field_source_is_not_person_data(
+    repo: Repository, field_sources: dict[str, str], orphan: bool
+) -> None:
+    """N・Yさん 的形状: 影片名单里出现过、性别按名单推断记了 film_cast, 之后名单把它清掉了; 没有别的资料, 应当随影片清掉."""
+    await _add(repo, Actor(name="N・Yさん", field_sources=field_sources))
+    got = await _names(repo, FacetKind.ACTOR)
+    assert (got["items"] == ["N・Yさん"]) is orphan
+    assert ("person_data" in got["protected"]) is not orphan
