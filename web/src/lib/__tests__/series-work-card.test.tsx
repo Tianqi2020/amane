@@ -34,6 +34,7 @@ function work(number: string, extra: Partial<SeriesWorkItem> = {}): SeriesWorkIt
     edition_of: null,
     edition_form: null,
     other_editions: [],
+    format: "2d",
     ...extra,
   };
 }

@@ -71,6 +71,13 @@
   "otherEditions": "含 {{count}} 个其它版本",
   "otherEditionsMore": "还有 {{count}} 个",
   "limited": "限定版",
+  "format": {
+    "label": "画面形态",
+    "2d": "2D",
+    "vr": "VR",
+    "reset": "恢复默认",
+    "resetHint": "不再记住这个系列的选择, 每次按正片部数多的一种显示"
+  },
   "tabs": {
     "overview": "总览",
     "subscriptions": "订阅",
