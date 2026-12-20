@@ -14,6 +14,8 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
   标题带 リマスター / ノーカット 的不算.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
   标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
+  (fork) 配信柜台把老片按出演者切开另卖时常改写标题: 开头对不上时, 原片也可以是这批共同标题的大段 (按逐段相同的字数合计) 出现在它标题里的那部,
+  得唯一一部最像. 同一字母段在本清单里已有一半以上按原片判为分割版时 (专门出分割版的配信番号), 它其余连号成批的作品找不到原片也判分割版.
 - **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; 或规范化标题与更早的作品完全相同 (不是连号分割), 并且出演者有交集或片长相差不超过
   ``_SAME_RUNTIME_MINS`` 分钟 / ``_SAME_RUNTIME_RATIO`` (厂商换个番号或厂牌再发同一部片; 两边都列了出演者却没交集的不算); 号码相同的 (特典版等) 与只有标题相同、没有佐证的交大模型. AI / 4K 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター / 4Kリマスター) 与标题【】里带
   アウトレット / プレイバック / 再販 的再版商品不要求原片在清单里, 原片番号取 cid 去掉 ``ai`` 的番号、或番号多出前缀的同号同标题作品.
@@ -23,9 +25,11 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from difflib import SequenceMatcher
 
 from ..db.models import SeriesWorkKind
 from .editions import EditionKind, cid_format_kind, special_title
@@ -62,6 +66,16 @@ _MIN_SHARED = 16
 _SHARED_RATIO = 0.7
 _SPLIT_MAX_RATIO = 0.7
 """拆出的一部不超过原片片长的这个比例才算「明显更短」: 拆成两三部时每部约一半到三分之二; 续作与原片长度相近, 片长不明的更不能由规则定."""
+_SEGMENT_BLOCK = 8
+"""(fork) 改写标题的原片比对: 只数至少这么长的相同片段, 零散的一两个字不算."""
+_SEGMENT_MIN = 24
+_SEGMENT_RATIO = 0.5
+"""(fork) 相同片段合计至少 ``_SEGMENT_MIN`` 字, 且不少于这批共同标题的这个比例; 同一套企划标题的续作只共用企划名那一段."""
+_SEGMENT_MARGIN = 8
+"""(fork) 最像的一部要比第二像的多出这么多字才认; 差不多像的几部 (同一企划的几集) 分不出是哪部的分割."""
+_LABEL_SPLIT_MIN = 5
+_LABEL_SPLIT_RATIO = 0.5
+"""(fork) 一个字母段在本清单里至少这么多部、且不少于这个比例按原片判为分割版, 才算专门出分割版的番号."""
 _SAME_RUNTIME_MINS = 5
 _SAME_RUNTIME_RATIO = 0.05
 """同标题再发的片长佐证: 两边片长都知道, 相差不超过 5 分钟或较长一部的 5% (取大); 片头预告与特典会让片长略有出入."""
@@ -433,6 +447,52 @@ def _clearly_shorter(entry: KindEntry, origin: KindEntry) -> bool:
     return entry.runtime_mins <= origin.runtime_mins * _SPLIT_MAX_RATIO
 
 
+def _common_prefix(titles: Sequence[str]) -> str:
+    first, last = min(titles), max(titles)
+    n = 0
+    for a, b in zip(first, last, strict=False):
+        if a != b:
+            break
+        n += 1
+    return first[:n]
+
+
+def _segment_origin(
+    run: Sequence[KindEntry], others: Sequence[KindEntry], norm: dict[str, str], exclude: set[str]
+) -> KindEntry | None:
+    """(fork) 标题改写过的一批分割版的原片: 这批共同标题 (去掉末尾的出演者名) 的大段出现在它标题里, 且只有一部最像.
+
+    同日发售的也算候选 (配信柜台常与原片同日上架分割版), 只是同日的不由规则定, 交大模型 (见 ``classify_kinds``).
+    """
+    shared = _common_prefix([norm[e.number] for e in run])
+    first = min(run, key=lambda e: (_release_key(e), e.number))
+    if len(shared) < _SEGMENT_MIN or not first.release:
+        return None
+    scored: list[tuple[int, KindEntry]] = []
+    for other in others:
+        theirs = norm[other.number]
+        if other.number in exclude or not other.release or other.release > first.release or not theirs:
+            continue
+        blocks = SequenceMatcher(None, shared, theirs, autojunk=False).get_matching_blocks()
+        same = sum(block.size for block in blocks if block.size >= _SEGMENT_BLOCK)
+        if same >= _SEGMENT_MIN and same >= _SEGMENT_RATIO * len(shared):
+            scored.append((same, other))
+    scored.sort(key=lambda item: -item[0])
+    if not scored or (len(scored) > 1 and scored[0][0] - scored[1][0] < _SEGMENT_MARGIN):
+        return None
+    return scored[0][1]
+
+
+def _origin_doubt(run: Sequence[KindEntry], origin: KindEntry, *, rewritten: bool) -> str:
+    """找到疑似原片却没由规则定的原因 (给大模型的提示)."""
+    same_day = any(not e.release or not origin.release or origin.release >= e.release for e in run)
+    relation = "标题大段相同" if rewritten else "开头也相同"
+    doubts = ["发售日分不出先后"] if same_day else []
+    if not all(_clearly_shorter(e, origin) for e in run):
+        doubts.append("片长不明或不比它短得多")
+    return f"与{'同日发售' if same_day else '更早'}的 {origin.number} {relation}, 但{'、'.join(doubts)}"
+
+
 def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleOutcome:
     """一个清单的全部作品 -> 规则判定. 要整批传: 原片、基础番号在不在清单里是判定依据."""
     rows = list(entries)
@@ -520,14 +580,16 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
             continue
         first = min(run, key=lambda e: (_release_key(e), e.number))
         origin = _origin_of(first, rows, norm, excluded_origin, loose=True)
+        rewritten = origin is None and (origin := _segment_origin(run, rows, norm, excluded_origin)) is not None
         # 规则只在两边片长都知道、且拆出的每部都明显比原片短 (不超过 _SPLIT_MAX_RATIO) 时才认分割版:
         # 同一套标题格式、只换出演者名的续作与真正的分割版标题分不开, 片长是唯一能分开的证据; 其余交大模型.
         shorter = origin is not None and all(_clearly_shorter(e, origin) for e in run)
         for entry in run:
             if origin is not None and shorter and entry.release and origin.release and origin.release < entry.release:
+                how = "标题大段相同 (改写过)" if rewritten else "标题开头相同"
                 out.verdicts[entry.number] = KindVerdict(
                     SeriesWorkKind.SPLIT,
-                    f"与 {origin.number} 标题开头相同, 连号拆开另发 ({run[0].number} 起共 {len(run)} 部)",
+                    f"与 {origin.number} {how}, 连号拆开另发 ({run[0].number} 起共 {len(run)} 部)",
                     origin.number,
                 )
             else:
@@ -539,11 +601,59 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
                         + (
                             "清单里没找到更早的原片"
                             if origin is None
-                            else f"与更早的 {origin.number} 开头也相同, 但片长不明或不比它短得多"
+                            else _origin_doubt(run, origin, rewritten=rewritten)
                         ),
                         origin.number if origin else None,
                     ),
                 )
+
+    # (fork) 专门出分割版的字母段: 其余连号成批、规则没定下的作品也判分割版.
+    split_labels = Counter(
+        parts[0]
+        for number, verdict in out.verdicts.items()
+        if verdict.kind is SeriesWorkKind.SPLIT and (parts := _parts(number)) is not None
+    )
+    label_sizes = Counter(
+        parts[0] for e in rows if e.number not in editions and (parts := _parts(e.number)) is not None
+    )
+    for run in runs:
+        parts = _parts(run[0].number)
+        if parts is None:
+            continue
+        splits, size = split_labels[parts[0]], label_sizes[parts[0]]
+        if splits < _LABEL_SPLIT_MIN or splits < _LABEL_SPLIT_RATIO * size:
+            continue
+        if len(run) == 1:
+            # 单独一部: 要找得到更早的原片且明显比它短.
+            single = run[0]
+            if single.number in out.verdicts or single.number in out.cases:
+                continue
+            origin = _origin_of(single, rows, norm, excluded_origin, loose=True) or _segment_origin(
+                run, rows, norm, excluded_origin
+            )
+            if (
+                origin is not None
+                and origin.release
+                and origin.release < (single.release or "")
+                and _clearly_shorter(single, origin)
+            ):
+                out.verdicts[single.number] = KindVerdict(
+                    SeriesWorkKind.SPLIT,
+                    f"{parts[0]} 在本清单 {size} 部里已有 {splits} 部按原片判为分割版, 本部与更早的 {origin.number} 标题大段相同、片长明显更短",
+                    origin.number,
+                )
+            continue
+        for entry in run:
+            case = out.cases.get(entry.number)
+            if entry.number in out.verdicts or case is None:
+                continue
+            del out.cases[entry.number]
+            out.verdicts[entry.number] = KindVerdict(
+                SeriesWorkKind.SPLIT,
+                f"{parts[0]} 在本清单 {size} 部里已有 {splits} 部按原片判为分割版, 这批同前缀连号、标题开头相同 "
+                f"({run[0].number} 起共 {len(run)} 部)",
+                case.origin,
+            )
 
     # 租赁版: 租赁 cid 的作品与另一个番号的同标题、同一部片的非租赁作品配对 (厂商把同一部片换个番号再出租赁版, 先后不定).
     rentals = {e.number for e in rows if e.content_id and cid_format_kind(e.content_id) is EditionKind.RENTAL}

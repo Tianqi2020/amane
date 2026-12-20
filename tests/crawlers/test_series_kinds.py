@@ -545,3 +545,124 @@ def test_special_and_bluray_editions(rows: list[KindEntry], expected: dict[str, 
     assert editions == expected
     for number in expected:
         assert number not in outcome.cases
+
+
+PLAN = "新人社員が初めての出張先で取引先の担当者と会議に臨む"
+PLOT = "限られた時間の中で資料を作り直し最後の発表まで走り切る長い一日の記録"
+CUT = f"{PLAN}！急な予定変更で{PLOT}！"
+"""配信柜台改写过的分割版共同标题: 原片标题中间插了一段, 开头对不上原片."""
+
+
+def _cut(number: str, name: str, release: str = "2026-10-23", runtime: int | None = 40) -> KindEntry:
+    return _e(number, f"{CUT} {name}", release, runtime=runtime)
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        pytest.param(
+            [
+                _e("ORG-091", f"{SERIES} {PLAN}！{PLOT}！合計8組", "2017-03-07", runtime=165),
+                _cut("DIG-4401", "みはる"),
+                _cut("DIG-4402", "みゆき"),
+            ],
+            {"DIG-4401": ("split", "ORG-091"), "DIG-4402": ("split", "ORG-091")},
+            id="rewritten-title-finds-the-original",
+        ),
+        pytest.param(
+            [
+                _e("ORG-091", f"{PLAN}！{PLOT}！前編", "2017-03-07", runtime=165),
+                _e("ORG-092", f"{PLAN}！{PLOT}！後編", "2017-04-07", runtime=165),
+                _cut("DIG-4401", "みはる"),
+                _cut("DIG-4402", "みゆき"),
+            ],
+            {"DIG-4401": ("case", None), "DIG-4402": ("case", None)},
+            id="two-equally-close-originals-are-ambiguous",
+        ),
+        pytest.param(
+            [
+                _e("ORG-091", f"{PLAN}！まったく別の場所で起きた出来事を追いかける続編", "2017-03-07", runtime=165),
+                _cut("DIG-4401", "みはる"),
+                _cut("DIG-4402", "みゆき"),
+            ],
+            {"DIG-4401": ("case", None), "DIG-4402": ("case", None)},
+            id="sharing-only-the-plan-name-is-not-enough",
+        ),
+        pytest.param(
+            [
+                _e("ORG-091", f"{PLAN}！{PLOT}！合計8組", "2026-10-23", runtime=165),
+                _cut("DIG-4401", "みはる"),
+                _cut("DIG-4402", "みゆき"),
+            ],
+            {"DIG-4401": ("case", "ORG-091"), "DIG-4402": ("case", "ORG-091")},
+            id="same-day-original-goes-to-llm-with-a-hint",
+        ),
+        pytest.param(
+            [
+                _e("ORG-091", f"{PLAN}！{PLOT}！合計8組", "2017-03-07", runtime=165),
+                _cut("DIG-4401", "みはる", runtime=150),
+                _cut("DIG-4402", "みゆき", runtime=40),
+            ],
+            {"DIG-4401": ("case", "ORG-091"), "DIG-4402": ("case", "ORG-091")},
+            id="rewritten-but-not-clearly-shorter",
+        ),
+    ],
+)
+def test_split_with_rewritten_title(rows: list[KindEntry], expected: dict[str, tuple[str, str | None]]) -> None:
+    """标题改写过的分割版: 共同标题的大段出现在唯一一部更早、更长的作品标题里才由规则定."""
+    out = classify_kinds(rows, SERIES)
+    got = {}
+    for number in expected:
+        if (verdict := out.verdicts.get(number)) is not None:
+            assert verdict.kind is SeriesWorkKind.SPLIT and "改写过" in verdict.reason
+            got[number] = ("split", verdict.of)
+        elif (case := out.cases.get(number)) is not None:
+            got[number] = ("case", case.origin)
+    assert got == expected
+    if expected["DIG-4401"] == ("case", "ORG-091"):
+        assert "ORG-091" in out.cases["DIG-4401"].why  # 给大模型的提示里带上疑似原片
+
+
+STORIES = (
+    "営業部の新人が初めての大口契約を目指して先輩と一緒に地方の工場を回る三日間の記録",
+    "料理教室の生徒たちが年末の発表会に向けて新しいメニューを考え試作を重ねる日々の記録",
+    "山あいの温泉宿を受け継いだ若い女将が常連客と一緒に古い祭りを復活させる物語の全編",
+    "大学の映画サークルが卒業制作の撮影場所を探して海沿いの町を歩き回る夏休みの全記録",
+)
+
+
+def _split_label_rows(with_second_batch: bool) -> list[KindEntry]:
+    """SPL 一批批是原片按人切开的分割版; 第 3 批原片不在清单, 第 4 部单独一部."""
+    rows = [_e("ORG-001", f"{STORIES[0]}合計8組", "2017-01-01", runtime=200)]
+    rows += [_e(f"SPL-10{i}", f"{STORIES[0]} 名{i}", "2026-01-01", runtime=40) for i in range(1, 4)]
+    if with_second_batch:
+        rows.append(_e("ORG-002", f"{STORIES[1]}合計8組", "2017-02-01", runtime=200))
+        rows += [_e(f"SPL-20{i}", f"{STORIES[1]} 名{i}", "2026-02-01", runtime=40) for i in range(1, 4)]
+    rows += [_e(f"SPL-30{i}", f"{STORIES[2]} 名{i}", "2026-03-01", runtime=40) for i in range(1, 3)]
+    rows.append(_e("ORG-004", f"{STORIES[3]}合計8組", "2017-04-01", runtime=200))
+    rows.append(_e("SPL-401", f"{STORIES[3]} 名1", "2026-04-01", runtime=50))
+    rows.append(_e("SPL-501", "どの作品とも似ていない単発の題名がここに入ります", "2026-05-01", runtime=50))
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("with_second_batch", "expected"),
+    [
+        # 6/9 部按原片判为分割版: 找不到原片的一批与单独一部 (有原片且明显更短) 也判分割版; 没有原片的单独一部不动.
+        (True, {"SPL-301": ("split", None), "SPL-302": ("split", None), "SPL-401": ("split", "ORG-004")}),
+        # 只有 3 部: 不到门槛, 照旧交大模型, 单独一部不判.
+        (False, {"SPL-301": ("case", None), "SPL-302": ("case", None)}),
+    ],
+)
+def test_split_label_covers_batches_without_original(
+    with_second_batch: bool, expected: dict[str, tuple[str, str | None]]
+) -> None:
+    out = classify_kinds(_split_label_rows(with_second_batch), "")
+    got = {}
+    for number in ("SPL-301", "SPL-302", "SPL-401", "SPL-501"):
+        if (verdict := out.verdicts.get(number)) is not None:
+            assert verdict.kind is SeriesWorkKind.SPLIT and verdict.reason.startswith("SPL 在本清单")
+            got[number] = ("split", verdict.of)
+        elif (case := out.cases.get(number)) is not None:
+            got[number] = ("case", case.origin)
+    assert got == expected
