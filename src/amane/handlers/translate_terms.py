@@ -11,7 +11,7 @@ from collections.abc import Iterable, Sequence
 from ..llm.term_guard import compiled_term, is_katakana_name, squash
 from ..utils.language import has_han
 
-__all__ = ["actor_terms", "film_terms", "known_names_in", "split_parenthetical", "usable_term"]
+__all__ = ["actor_terms", "film_terms", "given_name_tokens", "known_names_in", "split_parenthetical", "usable_term"]
 
 _MIN_GLOBAL_LEN = 3
 _MAX_SHORT_KATAKANA = 3
@@ -82,6 +82,26 @@ def actor_terms(
     )
 
 
+_KANA_RUN = re.compile(r"[ぁ-ゟァ-ヺー]{2,8}")
+_NON_WORD = re.compile(r"[^぀-ヿ一-鿿々A-Za-z0-9]")
+
+
+def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
+    """简介里单独写出的名 (不带姓的假名, 如『さり』): 文本里前后都不是字 (括号、标点、首尾) 的纯假名词, 且是本片演员某个写法 (展示名、别名)
+    的结尾 (比整名短、至少 2 字). 这样的词是这位演员的名, 译文必须原样保留 (模型会把它意译成汉字); 不是名字的假名词不会是演员写法的结尾."""
+    pool = [n.strip() for n in names if n and n.strip()]
+    found: list[str] = []
+    for m in _KANA_RUN.finditer(text):
+        token = m.group(0)
+        before = text[m.start() - 1] if m.start() > 0 else ""
+        after = text[m.end()] if m.end() < len(text) else ""
+        if (before and not _NON_WORD.match(before)) or (after and not _NON_WORD.match(after)):
+            continue
+        if token not in found and any(n != token and n.endswith(token) for n in pool):
+            found.append(token)
+    return found
+
+
 def film_terms(
     actors: Iterable[str],
     directors: Iterable[str],
@@ -91,8 +111,13 @@ def film_terms(
 ) -> tuple[list[str], list[str], list[str]]:
     """影片简介的术语表 ``(必需, 可省略, 参考表)``: 必需 = 该片演员与导演 (带括号的拆开, 括号里的写法算别名);
     可省略 = 这些演员在库里的别名 (全库口径, 过短的不要); 参考表 = 简介里出现的片商 / 发行商 / 系列名."""
+    actors = list(actors)
+    aliases = list(aliases)
     required: list[str] = []
     optional: list[str] = []
+    # 本片演员的名 (不带姓) 单独出现在简介里时当必需名字: 展示名与别名都当来源, 别名只在这里按「本片演员的」口径用, 不进全库匹配.
+    own_names = [split_parenthetical(a)[0] for a in actors] + aliases
+    required += given_name_tokens(own_names, text)
     for raw in (*actors, *directors):
         base, inner = split_parenthetical(raw)
         if usable_term(base, own=True):
