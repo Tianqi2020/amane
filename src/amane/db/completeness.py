@@ -6,6 +6,8 @@
 - Python (``evaluate``): 列表卡片与详情逐条标注用.
 
 「缺」只看条目本身的取值 (空串 / NULL / 空列表 / 空映射).
+(fork) 开着下载的图片 / 预告片 (``downloaded_items``) 例外: 地址里要有一个真下到了 (资源表里有、不是占位图的行, 剧照另认存档副本的键,
+或内部地址 ``/api/resources/...``) 才算有; 下不到的候选地址按设计留在表里等来源恢复后重试, 不能当成有图.
 「来源没有」: 条目有至少一份网上来源的原始快照 (``Metadata.raw``, 旧 NFO 的 ``local_nfo`` 不算来源), 且所有这些快照里该项都没有取值;
 演员只算非男演员的真名 (与条目「缺」同口径: 只有男演员 / 占位名的名单等于没有).
 没有任何网上快照 (手工建的条目、只读过旧 NFO 的条目) 无从判断, 不算「来源没有」.
@@ -16,14 +18,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, exists, func, not_, or_, select
+from sqlalchemy import ColumnElement, and_, case, exists, func, literal, not_, or_, select
 from sqlmodel import col
 
 from ..aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ..aggregate.stale import current_sources
-from ..enums import ActorGender, CompletenessItem
+from ..enums import ActorGender, CompletenessItem, DownloadableResource
 from ..parsing.placeholder import PLACEHOLDER_WORDS, is_placeholder
-from .models import Metadata
+from .models import Metadata, Resource
 
 
 class CompletenessState(StrEnum):
@@ -78,6 +80,105 @@ _SPECS: dict[CompletenessItem, _Spec] = {
 }
 
 assert set(_SPECS) == set(CompletenessItem), "每个检查项都要有判定"
+
+
+# --- (fork) 图片 / 预告片要真下到 ---
+
+IMAGE_ITEMS: dict[CompletenessItem, DownloadableResource] = {
+    CompletenessItem.THUMB: DownloadableResource.thumb,
+    CompletenessItem.POSTER: DownloadableResource.poster,
+    CompletenessItem.EXTRAFANART: DownloadableResource.extrafanart,
+    CompletenessItem.TRAILER: DownloadableResource.trailer,
+}
+INTERNAL_URL_PREFIX = "/api/resources/"
+"""内部地址 (``media.resource_store.RESOURCE_URL_PREFIX``): 裁出的海报 / 手动导入的图, 只在资源已建好后才写进条目."""
+ARCHIVE_KEY_PREFIX = "https://web.archive.org/web/id_/"
+"""剧照存档副本的资源键前缀 (``media.archive_still.archive_key``). 这里不能导入 media (循环导入), 由测试对拍两边一致."""
+_DMM_PICS = "https://pics.dmm.co.jp/"
+_DMM_AWS = "https://awsimgsrc.dmm.co.jp/pics_dig/"
+_DMM_AWS_MONO = f"{_DMM_AWS}mono/movie/"
+_DMM_PICS_MONO = f"{_DMM_PICS}mono/movie/adult/"
+_PLACEHOLDER_META = "$.placeholder"
+"""资源行被认出是占位图时打的标记 (``media.resource_store.META_PLACEHOLDER``): 这种行不算下到."""
+
+
+def downloaded_items(kinds: Collection[DownloadableResource]) -> frozenset[CompletenessItem]:
+    """设置 ``scraping.download_resources`` 开着下载的类型对应的检查项: 这些项要真有下到的文件才算有; 不下载的类型地址本身就是成果."""
+    return frozenset(item for item, kind in IMAGE_ITEMS.items() if kind in kinds)
+
+
+def archive_key_of(url: str) -> str | None:
+    """DMM 剧照地址的存档副本资源键 (``archive_key(archive_original_url(url))`` 对 DMM 剧照大图的结果); 不是 DMM 图床的地址返回 ``None``.
+    与 ``_archive_key_sql`` 同一口径; 不判是不是剧照大图: 小样图算出的键在资源表里不会有行."""
+    if url.startswith(_DMM_PICS):
+        return ARCHIVE_KEY_PREFIX + url
+    if url.startswith(_DMM_AWS_MONO) and url[len(_DMM_AWS) :].count("/") == 3:
+        return ARCHIVE_KEY_PREFIX + _DMM_PICS_MONO + url[len(_DMM_AWS_MONO) :]
+    if url.startswith(_DMM_AWS):
+        return ARCHIVE_KEY_PREFIX + _DMM_PICS + url[len(_DMM_AWS) :]
+    return None
+
+
+def _image_values(meta: Metadata, item: CompletenessItem) -> list[str]:
+    value = getattr(meta, _SPECS[item].column)
+    if isinstance(value, dict):
+        return [u for urls in value.values() if isinstance(urls, list) for u in urls if isinstance(u, str)]
+    return [u for u in value or () if isinstance(u, str)]
+
+
+def resource_keys(meta: Metadata, items: Collection[CompletenessItem]) -> set[str]:
+    """判 ``items`` 里的图片项要查资源表的键: 各地址本身, 剧照再加存档副本的键. 交给 ``Repository.usable_resource_keys`` 查."""
+    keys: set[str] = set()
+    for item in items:
+        if item not in IMAGE_ITEMS:
+            continue
+        for url in _image_values(meta, item):
+            keys.add(url)
+            if item is CompletenessItem.EXTRAFANART and (archived := archive_key_of(url)) is not None:
+                keys.add(archived)
+    return keys
+
+
+def _obtained_py(meta: Metadata, item: CompletenessItem, usable: Collection[str]) -> bool:
+    for url in _image_values(meta, item):
+        if url.startswith(INTERNAL_URL_PREFIX) or url in usable:
+            return True
+        if item is CompletenessItem.EXTRAFANART and archive_key_of(url) in usable:
+            return True
+    return False
+
+
+def _archive_key_sql(value: Any) -> ColumnElement[Any]:
+    rel = func.substr(value, len(_DMM_AWS) + 1)
+    slashes = func.length(rel) - func.length(func.replace(rel, "/", ""))
+    return case(
+        (value.like(f"{_DMM_PICS}%"), literal(ARCHIVE_KEY_PREFIX).concat(value)),
+        (
+            and_(value.like(f"{_DMM_AWS_MONO}%"), slashes == 3),
+            literal(ARCHIVE_KEY_PREFIX + _DMM_PICS_MONO).concat(func.substr(value, len(_DMM_AWS_MONO) + 1)),
+        ),
+        (value.like(f"{_DMM_AWS}%"), literal(ARCHIVE_KEY_PREFIX + _DMM_PICS).concat(rel)),
+        else_=None,
+    )
+
+
+def _usable_row_sql(key: Any) -> ColumnElement[bool]:
+    return exists(
+        select(1)
+        .select_from(Resource)
+        .where(col(Resource.url) == key, func.json_extract(col(Resource.meta), _PLACEHOLDER_META).is_(None))
+    )
+
+
+def _obtained_sql(item: CompletenessItem, column: Any) -> ColumnElement[bool]:
+    """条目的地址里有一个真下到了 (``_obtained_py`` 的 SQL 版). 两个键分开查, 各自走资源表的网址索引."""
+    table = func.json_tree(column) if _SPECS[item].kind is _Kind.MAP_OF_LISTS else func.json_each(column)
+    entries = table.table_valued("value", "type")
+    value = entries.c.value
+    hits = [value.like(f"{INTERNAL_URL_PREFIX}%"), _usable_row_sql(value)]
+    if item is CompletenessItem.EXTRAFANART:
+        hits.append(_usable_row_sql(_archive_key_sql(value)))
+    return exists(select(1).select_from(entries).where(entries.c.type == "text", or_(*hits)))
 
 
 # --- SQL ---
@@ -143,12 +244,14 @@ def _source_actor_sql(snapshot: Any) -> ColumnElement[bool]:
     return exists(select(1).select_from(entries).where(or_(text_item, object_item)))
 
 
-def missing_predicate(item: CompletenessItem) -> ColumnElement[bool]:
-    """条目本身缺这一项."""
+def missing_predicate(item: CompletenessItem, downloaded: Collection[CompletenessItem] = ()) -> ColumnElement[bool]:
+    """条目本身缺这一项. ``downloaded`` (``downloaded_items``) 里的图片项看有没有真下到."""
     spec = _SPECS[item]
     column = col(getattr(Metadata, spec.column))
     if item is CompletenessItem.ACTORS:
         return not_(_real_actors_sql(column))
+    if item in downloaded and item in IMAGE_ITEMS:  # (fork)
+        return not_(_obtained_sql(item, column))
     match spec.kind:
         case _Kind.TEXT:
             return not_(_text_present_sql(column))
@@ -203,22 +306,27 @@ def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
 
 
 def missing_condition(
-    items: Collection[CompletenessItem], *, unscraped_only: bool = False
+    items: Collection[CompletenessItem],
+    *,
+    unscraped_only: bool = False,
+    downloaded: Collection[CompletenessItem] = (),
 ) -> ColumnElement[bool] | None:
     """任一指定项缺即命中. ``unscraped_only`` 时只算「没刮到」(缺, 且不是来源本来就没有). 空集返回 ``None``."""
     clauses = [
-        and_(missing_predicate(item), not_(source_none_predicate(item))) if unscraped_only else missing_predicate(item)
+        and_(missing_predicate(item, downloaded), not_(source_none_predicate(item)))
+        if unscraped_only
+        else missing_predicate(item, downloaded)
         for item in CompletenessItem
         if item in items
     ]
     return or_(*clauses) if clauses else None
 
 
-def stats_columns() -> list[ColumnElement[Any]]:
+def stats_columns(downloaded: Collection[CompletenessItem] = ()) -> list[ColumnElement[Any]]:
     """统计查询的列: 先 ``total``, 再按检查项顺序成对给出 (缺, 其中来源没有)."""
     columns: list[ColumnElement[Any]] = [func.count().label("total")]
     for item in CompletenessItem:
-        missing = missing_predicate(item)
+        missing = missing_predicate(item, downloaded)
         columns.append(func.coalesce(func.sum(func.iif(missing, 1, 0)), 0).label(f"{item.value}_missing"))
         columns.append(
             func.coalesce(func.sum(func.iif(and_(missing, source_none_predicate(item)), 1, 0)), 0).label(
@@ -255,11 +363,18 @@ def _value_present(kind: _Kind, value: object) -> bool:
             return value is not None
 
 
-def _entry_missing(meta: Metadata, item: CompletenessItem) -> bool:
+def _entry_missing(
+    meta: Metadata,
+    item: CompletenessItem,
+    downloaded: Collection[CompletenessItem] = (),
+    usable: Collection[str] = (),
+) -> bool:
     spec = _SPECS[item]
     value = getattr(meta, spec.column)
     if item is CompletenessItem.ACTORS:
         return not _real_actors_py(value)
+    if item in downloaded and item in IMAGE_ITEMS:  # (fork)
+        return not _obtained_py(meta, item, usable)
     match spec.kind:
         case _Kind.MAP_OF_LISTS:
             return not (isinstance(value, dict) and any(_list_present_py(v) for v in value.values()))
@@ -317,12 +432,17 @@ def actors_unknown(meta: Metadata) -> ActorsUnknown | None:
     return ActorsUnknown.NO_SITE_LIST
 
 
-def evaluate(meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
-    """逐项给出这条影片的状态; 全部检查项都在返回里."""
+def evaluate(
+    meta: Metadata, *, downloaded: Collection[CompletenessItem] = (), usable: Collection[str] = ()
+) -> dict[CompletenessItem, CompletenessState]:
+    """逐项给出这条影片的状态; 全部检查项都在返回里.
+
+    ``downloaded`` (``downloaded_items``) 里的图片项看有没有真下到: ``usable`` 是 ``Repository.usable_resource_keys`` 对
+    ``resource_keys`` 的查询结果."""
     raw = meta.raw or {}
     states: dict[CompletenessItem, CompletenessState] = {}
     for item in CompletenessItem:
-        if not _entry_missing(meta, item):
+        if not _entry_missing(meta, item, downloaded, usable):
             states[item] = CompletenessState.PRESENT
         elif _source_none(raw, item):
             states[item] = CompletenessState.SOURCE_NONE
@@ -332,12 +452,18 @@ def evaluate(meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
 
 
 __all__ = [
+    "ARCHIVE_KEY_PREFIX",
+    "IMAGE_ITEMS",
+    "INTERNAL_URL_PREFIX",
     "ActorsUnknown",
     "CompletenessState",
     "actors_unknown",
+    "archive_key_of",
+    "downloaded_items",
     "evaluate",
     "missing_condition",
     "missing_predicate",
+    "resource_keys",
     "source_none_predicate",
     "stats_columns",
 ]

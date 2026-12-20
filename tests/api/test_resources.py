@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from amane.media import ResourceStore
+from amane.media.archive_still import archive_refs
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -242,6 +243,42 @@ class TestProxyImage:
             assert resp.status_code == 200
             assert resp.headers["etag"] == '"cachedhash"'
 
+        assert store.acquire.await_count == 0
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("url", "token"),
+        [
+            ("https://pics.dmm.co.jp/digital/video/abc00001/abc00001jp-1.jpg", None),
+            ("https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc00001/abc00001jp-2.jpg", None),
+            ("https://pics.dmm.co.jp/digital/video/abc00001/abc00001jp-1.jpg", "img-token"),
+        ],
+    )
+    async def test_dmm_still_served_from_archived_copy(
+        self, client: AsyncClient, app, monkeypatch: pytest.MonkeyPatch, tmp_path, url: str, token: str | None
+    ):
+        """(fork) DMM 剧照下架后只有网页存档副本在库: 代理按存档键取出直接返回, 不请求上游."""
+        img_path = tmp_path / "archived.jpg"
+        img_path.write_bytes(b"\xff\xd8\xff")
+        archived = archive_refs([url])
+        assert len(archived) == 1
+        record = AsyncMock()
+        record.content_hash = "archivedhash"
+
+        store = AsyncMock()
+        store.resolve = AsyncMock(side_effect=lambda key: img_path if key == archived[0] else None)
+        store.get_by_url = AsyncMock(side_effect=lambda key: record if key == archived[0] else None)
+        store.acquire = AsyncMock()
+        store.is_upstream_placeholder = MagicMock(return_value=False)
+        monkeypatch.setattr(app.state.runtime, "resource_store", store)
+        params = {"url": url}
+        if token is not None:  # 图片 token 只读缓存, 存档副本也算缓存命中
+            monkeypatch.setattr(app.state.runtime, "api_token", "main-token")
+            monkeypatch.setattr(app.state.runtime, "image_token", token)
+            params["token"] = token
+        resp = await client.get("resources/proxy", params=params)
+        assert resp.status_code == 200
+        assert resp.headers["etag"] == '"archivedhash"'
         assert store.acquire.await_count == 0
 
     @pytest.mark.asyncio(loop_scope="function")
