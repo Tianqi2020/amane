@@ -81,6 +81,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   tag_translate_leftover: IconLanguage,
   actor_overview_translate: IconLanguage,
   review_rejudge: IconArrowBackUp,
+  name_localize: IconLanguage, // (fork)
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {

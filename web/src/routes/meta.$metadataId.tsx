@@ -85,6 +85,7 @@ import { FIELD_LABEL_KEY, LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
 import { formatFileSize, proxyImageUrl } from "@/lib/utils";
 import { mediaFileStatusColor } from "@/lib/ui-colors";
 import { PageHeader } from "@/components/common/page-header";
+import { LocalizedHeadingTitle } from "@/components/localized-names/localized-name-editor"; // (fork)
 import { ProxyImage } from "@/components/media/proxy-image";
 import { CommentSection } from "@/components/media/comment-section";
 import { UnmaskEvidenceCard } from "@/components/reviews/unmask-reviews";
@@ -852,7 +853,7 @@ function TitleDetailPage() {
           <div>
             {item.title && (
               <Group gap={4} align="center" wrap="nowrap">
-                <Text c="dimmed">{item.title}</Text>
+                <LocalizedHeadingTitle title={item.title} /> {/* (fork) 名称中文版 */}
                 <LockToggle {...lockProps("title")} />
               </Group>
             )}
