@@ -73,6 +73,7 @@ KEY_USERS: dict[str, str] = {
     "aggregate/special_edition.py": "排除: 特典版判断不含旧 NFO",
     "aggregate/rescue.py": "排除: 兜底来源参照不含旧 NFO",
     "aggregate/unmask.py": "排除: 打码还原不把旧 NFO 当来源",
+    "aggregate/tag_fallback.py": "排除: 标签收敛后为空时换站, 不换到旧 NFO",
     "aggregate/unmask_tags.py": "排除: 打码标签不把旧 NFO 当证据",
     "aggregate/actor_basis.py": "排除: 演员资料依据不含旧 NFO",
     "aggregate/actor_dup.py": "排除: 演员合并共演证据不含旧 NFO",
