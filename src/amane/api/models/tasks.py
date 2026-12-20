@@ -37,6 +37,7 @@ from ...handlers import (
     LegacyCleanupPayload,
     LegacyCleanupResult,
     LineageBackfillResult,
+    NameLocalizeResult,  # (fork)
     NfoFieldSyncResult,
     NfoTagRepairPayload,
     NfoTagRepairResult,
@@ -133,6 +134,7 @@ TaskResultPayload = Annotated[
     | OutputsCheckResult
     | RecomputeResult  # (fork)
     | OutputsStaleCheckResult  # (fork)
+    | NameLocalizeResult  # (fork)
     | FacetDedupResult
     | FacetNamesSyncResult
     | ActorDupMergeResult

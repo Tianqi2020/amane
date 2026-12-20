@@ -38,6 +38,7 @@ from ..library.journal import JournalOp, get_journal
 from ..library.outputs import OutputKind, OutputOwner, output_owner, owned_by
 from ..library.rules import WORK_LOG_FILENAME, is_in_reserved_dir
 from ..lineage.basis import basis_for
+from ..localized_names.nfo import NfoView, nfo_view  # (fork) 名称中文版
 from ..media import (
     CoverKind,
     ResourceStore,
@@ -715,6 +716,7 @@ async def execute_file_operations(
     subtitle_extensions: Sequence[str] | None = None,
     source_library: Library | None = None,
     legacy_context: LegacyContext | None = None,
+    nfo_names: NfoView | None = None,  # (fork) 名称中文版: 写进 NFO 的那份副本 (路径与文件夹名仍按 metadata)
 ) -> FileOperationsResult:
     """``file_info`` 由渲染路径的那一次 ``parse_file_info`` 产出, 必须带上 ``has_subtitle``.
 
@@ -841,10 +843,11 @@ async def execute_file_operations(
                     is NfoBackupOutcome.EXTRA_BACKUP
                 )
             # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
-            basis = await basis_for(metadata, nfo_options, actor_genders)
+            view = nfo_names or NfoView(metadata, actor_genders)  # (fork) 名称中文版
+            basis = await basis_for(view.metadata, nfo_options, view.actor_genders)
             with output_owner(basis=basis):
                 await write_nfo_file(
-                    metadata,
+                    view.metadata,
                     paths.nfo,
                     nfo_options,
                     has_subtitle=file_info.has_subtitle,
@@ -852,7 +855,8 @@ async def execute_file_operations(
                     frame_rate_label=frame_rate_label(media_file.video_frame_rate),
                     format3d=effective_format3d(media_file, is_vr=metadata.vr),
                     library_root=library_root,
-                    actor_genders=actor_genders,
+                    actor_genders=view.actor_genders,
+                    original_title=view.original_title,
                 )
 
         # 字幕按模板落到 video_dest 侧.
@@ -1043,6 +1047,7 @@ async def apply_file_operations(
         subtitle_extensions=library.subtitle_extensions,
         source_library=library,
         legacy_context=legacy_context,
+        nfo_names=await nfo_view(repo, config.name_zh, metadata, actor_genders) if write_nfo else None,  # (fork)
     )
     if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
         await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])

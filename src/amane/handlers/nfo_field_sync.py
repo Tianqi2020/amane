@@ -18,6 +18,7 @@ from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
 from ..db.repo_types import FacetRename, MetadataFacetChange
 from ..enums import ActorGender
 from ..library.outputs import media_arg, output_owner, owned_by
+from ..localized_names.nfo import nfo_renames, nfo_view  # (fork)
 from ..media.nfo import basis_field_values, hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
@@ -181,8 +182,14 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         nfo_path = await self._nfo_path(media, metadata, library) if metadata is not None else None
         # 就地补丁只改分类改名涉及的元素: 这份 NFO 的依据继承原来的, 涉及的字段更新为当前值 (标 partial).
         patch: dict[str, tuple[str | None, str]] | None = None
+        renames = await nfo_renames(
+            self._repo, self._hot.name_zh, list(renames)
+        )  # (fork) NFO 里写的是中文版时按中文版补丁
         if metadata is not None:
-            patch = _basis_patch(metadata, renames, await self._repo.get_film_actor_genders(metadata), self._hot.nfo)
+            view = await nfo_view(  # (fork)
+                self._repo, self._hot.name_zh, metadata, await self._repo.get_film_actor_genders(metadata)
+            )
+            patch = _basis_patch(view.metadata, renames, dict(view.actor_genders or {}), self._hot.nfo)
         try:
             with output_owner(basis_patch=patch):
                 found: FileMarksNfoResult = await patch_nfo_facet_renames(

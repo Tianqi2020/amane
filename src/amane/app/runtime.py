@@ -43,6 +43,7 @@ from ..handlers import (
     LegacyCleanupStore,
     LibraryTaskLocks,
     LineageBackfillHandler,
+    NameLocalizeHandler,  # (fork)
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
     OrganizeHandler,
@@ -1155,8 +1156,13 @@ def build_handlers(
         TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(repo, translation_cache),  # (fork)
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.OUTPUTS_STALE_CHECK: OutputsStaleCheckHandler(
-            repo, lambda: (hot_source.hot() if hot_source is not None else hot).nfo
+            repo,
+            lambda: (hot_source.hot() if hot_source is not None else hot).nfo,
+            lambda: (hot_source.hot() if hot_source is not None else hot).name_zh,
         ),  # (fork)
+        TaskType.NAME_LOCALIZE: NameLocalizeHandler(  # (fork) 名称中文版
+            repo, hot, translator, web_client, data_dir=state_dir, hot_source=hot_source
+        ),
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source
         ),

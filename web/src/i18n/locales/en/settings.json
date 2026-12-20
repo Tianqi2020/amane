@@ -36,7 +36,8 @@
     "ui": "Visible features",
     "reviews": "Review re-judge",
     "release_versions": "Release versions",
-    "community_cast": "FC2 community records"
+    "community_cast": "FC2 community records",
+    "name_zh": "Chinese names"
   },
   "layout": {
     "groups": {
@@ -75,7 +76,10 @@
       "existingImages": "Existing images",
       "ruling": "LLM rulings & dedup",
       "proxyExits": "Proxy pool",
-      "nfoImport": "Legacy NFO import"
+      "nfoImport": "Legacy NFO import",
+      "nameZh": "Chinese names",
+      "nameZhNfo": "NFO: original or Chinese names",
+      "nameZhDisplay": "Name display"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -86,7 +90,10 @@
       "existingImages": "What to do with images already at the library path when organizing.",
       "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own settings on the LLM services page; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
       "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
-      "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below."
+      "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below.",
+      "nameZh": "Adds a Chinese version for actors, series, studios and labels (titles optional), used only for display and NFO output; scraping, dedup, mapping and series completion keep using the original names. Order: manual > recognized (at least two independent sources agree) > glyph conversion (names without kana) > machine translation, which is marked in the UI.",
+      "nameZhNfo": "Choose per field. \"Reliable only\" skips machine translations; the original is written when there is no Chinese version. Folder names and paths are not affected; with a Chinese title, originaltitle keeps the Japanese title; with Chinese actor names, avatar push looks people up by the Chinese name. After a change, written NFOs show up as stale in the NFO stale check.",
+      "nameZhDisplay": "How names are shown in the library, actor and catalog pages. Search matches both Chinese and original names."
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual."
@@ -106,7 +113,8 @@
     "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check",
     "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Forum links page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link",
     "release_versions": "The movie page shows which release this movie is (DMM digital, DVD, Blu-ray, MGSTAGE bonus edition, DOD, ...), and you can change it. Used inside the app only; never written to NFO. Auto detection first finds the source products whose runtime fits the file, then takes the first version below whose conditions all match; versions that cannot be told apart by runtime are listed as alternatives. A version with all three conditions empty (such as DOD) has the same runtime as the regular release and can only be chosen by hand on the movie page. Choosing a version that has a matching product switches the runtime to that product and locks it",
-    "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO"
+    "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO",
+    "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -2017,7 +2025,8 @@
           "actor_overview_translate": "Translate actor bios",
           "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account",
-          "forum_search": "Forum search and download"
+          "forum_search": "Forum search and download",
+          "name_localize": "Generate Chinese names"
         },
         "$": {
           "options": {
@@ -2062,7 +2071,8 @@
             "actor_overview_translate": "Translate actor bios",
             "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account",
-            "forum_search": "Forum search and download"
+            "forum_search": "Forum search and download",
+            "name_localize": "Generate Chinese names"
           }
         }
       },
@@ -2157,7 +2167,8 @@
           "actor_overview_translate": "Translate actor overview",
           "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account",
-          "forum_search": "Forum search and download"
+          "forum_search": "Forum search and download",
+          "name_localize": "Generate Chinese names"
         },
         "$": {
           "options": {
@@ -2202,7 +2213,8 @@
             "actor_overview_translate": "Translate actor overview",
             "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account",
-            "forum_search": "Forum search and download"
+            "forum_search": "Forum search and download",
+            "name_localize": "Generate Chinese names"
           }
         }
       },
@@ -3654,6 +3666,116 @@
       "open_fc2_page": {
         "label": "Open the FC2 product page on click",
         "description": "For works not in the library, clicking the number opens the official FC2 product page in a new tab; works in the library still open their entry"
+      }
+    },
+    "name_zh": {
+      "enabled": {
+        "label": "Enable Chinese names",
+        "description": "Generate Chinese versions and allow them in the UI and NFO; when off only original names are used and generated versions are kept"
+      },
+      "target": {
+        "label": "Simplified / Traditional",
+        "description": "Variant of the Chinese version; changing it regenerates, manual names are converted",
+        "options": {
+          "zh_cn": "Simplified Chinese",
+          "zh_tw": "Traditional Chinese"
+        }
+      },
+      "translate_title": {
+        "label": "Translate titles too",
+        "description": "Titles are machine translated by the local model (long for the whole library, runs in batches in the scheduled window). The library still shows Japanese titles by default"
+      },
+      "machine_kinds": {
+        "label": "Machine translated kinds",
+        "description": "Names without a recognized Chinese name that cannot be glyph-converted are translated by the local model; studios are off by default (keep English brand names)",
+        "options": {
+          "actor": "Actors",
+          "series": "Series",
+          "studio": "Studios",
+          "publisher": "Labels"
+        },
+        "$": {
+          "options": {
+            "actor": "Actors",
+            "series": "Series",
+            "studio": "Studios",
+            "publisher": "Labels"
+          }
+        }
+      },
+      "min_sources": {
+        "label": "Sources needed to recognize",
+        "description": "How many independent sources must agree on a spelling; a single source is never adopted"
+      },
+      "mdcx_actor_url": {
+        "label": "MDCx actor table URL",
+        "description": "Community-maintained actor Chinese name table from MDCx, refreshed every 7 days; matched by exact Japanese name only"
+      },
+      "cron": {
+        "label": "Machine translation time (cron)",
+        "description": "Local time, 5 fields; default 1 AM daily. Manual, recognized and glyph names do not wait for it"
+      },
+      "machine_minutes": {
+        "label": "Max minutes per run",
+        "description": "Stops when reached; the rest continues next time"
+      },
+      "nfo_title": {
+        "label": "Title",
+        "options": {
+          "original": "Original",
+          "zh_reliable": "Chinese (reliable only, no machine translation)",
+          "zh_any": "Chinese (incl. machine translation)"
+        }
+      },
+      "nfo_actors": {
+        "label": "Actors",
+        "description": "With Chinese names, avatar push also looks people up by the Chinese name",
+        "options": {
+          "original": "Original",
+          "zh_reliable": "Chinese (reliable only, no machine translation)",
+          "zh_any": "Chinese (incl. machine translation)"
+        }
+      },
+      "nfo_series": {
+        "label": "Series (incl. collection)",
+        "options": {
+          "original": "Original",
+          "zh_reliable": "Chinese (reliable only, no machine translation)",
+          "zh_any": "Chinese (incl. machine translation)"
+        }
+      },
+      "nfo_studio": {
+        "label": "Studio",
+        "options": {
+          "original": "Original",
+          "zh_reliable": "Chinese (reliable only, no machine translation)",
+          "zh_any": "Chinese (incl. machine translation)"
+        }
+      },
+      "nfo_publisher": {
+        "label": "Label",
+        "options": {
+          "original": "Original",
+          "zh_reliable": "Chinese (reliable only, no machine translation)",
+          "zh_any": "Chinese (incl. machine translation)"
+        }
+      },
+      "display_names": {
+        "label": "Actors / series / studios / labels",
+        "options": {
+          "dual": "Chinese and original",
+          "zh": "Chinese only (original when missing)",
+          "original": "Original only"
+        }
+      },
+      "display_title": {
+        "label": "Title",
+        "description": "Shows the Japanese title only by default",
+        "options": {
+          "dual": "Chinese and original",
+          "zh": "Chinese only (original when missing)",
+          "original": "Original only"
+        }
       }
     }
   },

@@ -225,6 +225,22 @@ export const SETTINGS_LAYOUT = [
           { section: "facet_names", advanced: ["studio_order", "publisher_order", "exclude"] },
           // (fork) 原「重名查重」页
           { section: "facet_dedup", advanced: ["min_confidence"] },
+          // (fork) 名称中文版: 生成规则在这里, NFO 写法与界面显示各在「NFO」「片库显示」页
+          {
+            section: "name_zh",
+            title: "nameZh",
+            fields: [
+              "enabled",
+              "target",
+              "translate_title",
+              "machine_kinds",
+              "min_sources",
+              "mdcx_actor_url",
+              "cron",
+              "machine_minutes",
+            ],
+            advanced: ["min_sources", "mdcx_actor_url", "cron", "machine_minutes"],
+          },
         ],
       },
     ],
@@ -246,6 +262,12 @@ export const SETTINGS_LAYOUT = [
             fields: ["duplicate_check", "series_folder_check", "gate_disabled_kinds"],
           },
 
+          // (fork) 名称中文版: NFO 各字段写原名还是中文版
+          {
+            section: "name_zh",
+            title: "nameZhNfo",
+            fields: ["nfo_title", "nfo_actors", "nfo_series", "nfo_studio", "nfo_publisher"],
+          },
           // (fork) 原「媒体库默认模板」页
           { section: "library_defaults" },
         ],
@@ -271,6 +293,11 @@ export const SETTINGS_LAYOUT = [
           { section: "completeness" },
           { section: "feature_tags" },
           { section: "release_versions" }, // (fork) 影片版本登记表
+          {
+            section: "name_zh",
+            title: "nameZhDisplay",
+            fields: ["display_names", "display_title"],
+          }, // (fork)
         ],
       },
       {

@@ -12,6 +12,7 @@ import {
 import type { FacetKind } from "@/client/types.gen";
 import { OriginCrumb } from "@/components/common/origin-crumb";
 import { PageHeader } from "@/components/common/page-header";
+import { FacetHeadingName } from "@/components/localized-names/localized-name-editor"; // (fork)
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ActorCardGrid } from "@/components/media/actor-grid";
 import { FacetFavoriteStar } from "@/components/media/facet-favorite-star";
@@ -120,7 +121,11 @@ export function FacetDetailView({
         }
         title={
           <Group component="span" gap="xs" align="center" wrap="nowrap">
-            {facetLoading ? <Loader size="sm" /> : <span>{facet?.name}</span>}
+            {facetLoading ? (
+              <Loader size="sm" />
+            ) : (
+              <FacetHeadingName kind={kind} name={facet?.name} />
+            )}
             {/* 窄屏列表视图没有动作列, 收藏一律在这里操作. */}
             {facet && isOneOf(FAVORITE_FACET_KINDS, kind) && (
               <FacetFavoriteStar kind={kind} facetId={facet.id} isFavorite={facet.is_favorite} />

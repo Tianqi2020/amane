@@ -9,6 +9,7 @@ import { CatalogKindTabs } from "@/components/media/catalog-kind-tabs";
 import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
 import { CATALOG_FACET_KINDS, FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_KIND_ICON } from "@/lib/facets";
+import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 
 export const Route = createFileRoute("/catalog/")({ component: CatalogIndexPage });
 
@@ -37,7 +38,7 @@ function FacetChip({ kind, facet }: { kind: CatalogKind; facet: FacetResponse })
             <FacetFavoriteMark />
           </Text>
         )}
-        {facet.name}
+        <ShownName kind={kind} name={facet.name} /> {/* (fork) 名称中文版 */}
         <Text span c="dimmed" size="xs" ml={4}>
           ({facet.count})
         </Text>

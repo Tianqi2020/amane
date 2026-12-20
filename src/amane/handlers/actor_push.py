@@ -15,6 +15,7 @@ import structlog
 
 from ..db.actor_overview import display_overview
 from ..enums import ActorGender
+from ..localized_names.nfo import nfo_actor_name  # (fork) 名称中文版
 from ..media.file_type import IMAGE_MIME_PREFIX, detect_media_type_bytes
 from ..media_server import (
     SEARCH_LIMIT,
@@ -209,6 +210,8 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         overview: _OverviewPush | None = None,
     ) -> None:
         names = [actor.name, *aliases]
+        if (zh := await nfo_actor_name(self._repo, self._config.name_zh, actor.name)) is not None:  # (fork)
+            names.insert(1, zh)  # NFO 写中文版时 Emby 里的人物是中文名
         try:
             persons = await self._find_persons(client, index, names)
         except MediaServerError as exc:

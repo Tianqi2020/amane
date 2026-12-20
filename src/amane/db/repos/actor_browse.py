@@ -8,7 +8,7 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...enums import ActorGender
+from ...enums import ActorGender, NameKind
 from ...utils.collections import unique_ids
 from ..models import (
     Actor,
@@ -23,6 +23,7 @@ from ..models import (
 )
 from ..repo_types import ActorBrowseItem, ActorBrowseParams
 from .facet_helpers import select_facet_link_ids
+from .localized_names import localized_match  # (fork)
 
 
 def _has_image_expr():
@@ -123,6 +124,7 @@ def _build_browse_filters(
         filters.append(
             or_(
                 col(Actor.name).ilike(pattern),
+                localized_match(NameKind.ACTOR, Actor.name, pattern),  # (fork) 演员中文版
                 select(ActorAlias.id)
                 .where(col(ActorAlias.actor_id) == col(Actor.id), col(ActorAlias.name).ilike(pattern))
                 .exists(),

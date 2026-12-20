@@ -339,6 +339,7 @@ class WikipediaActorCrawler(ActorCrawler):
         return ActorMetadata(
             name=preferred,
             aliases=aliases,
+            name_labels=name_labels(labels),  # (fork)
             gender=gender,
             birthday=birthday,
             birthplace=birthplace,
@@ -431,6 +432,21 @@ def _prefer_label(labels: dict[str, Any]) -> str | None:
         if isinstance(item, dict) and item.get("value"):
             return str(item["value"])
     return None
+
+
+NAME_LABEL_LANGUAGES: tuple[str, ...] = ("ja", "zh", "zh-hans", "zh-hant", "zh-cn", "zh-tw", "zh-hk", "en")
+"""(fork) 按语言原样记进快照 ``name_labels`` 的标签语言 (名称中文版据此分辨哪个是中文名, 别名里混在一起分不出)."""
+
+
+def name_labels(labels: dict[str, Any]) -> dict[str, str]:
+    """(fork) 实体 ``labels`` 里各语言的写法."""
+    out: dict[str, str] = {}
+    for lang in NAME_LABEL_LANGUAGES:
+        item = labels.get(lang)
+        value = str(item.get("value") or "").strip() if isinstance(item, dict) else ""
+        if value:
+            out[lang] = value
+    return out
 
 
 def _label_aliases(labels: dict[str, Any]) -> list[str]:

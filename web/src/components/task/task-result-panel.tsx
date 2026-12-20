@@ -47,6 +47,7 @@ import { toneColor } from "@/lib/ui-colors";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 import { OriginLink } from "@/components/common/origin-link";
+import { NameLocalizeCounts } from "@/components/localized-names/name-localize-result"; // (fork)
 
 interface TaskResultPanelProps {
   result: TaskResult | null;
@@ -240,6 +241,8 @@ function resultBranch(
       return <PosterUpscaleCounts result={result} />;
     case "review_rejudge":
       return <ReviewRejudgeCounts result={result} taskId={taskId} />;
+    case "name_localize": // (fork)
+      return <NameLocalizeCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }

@@ -104,6 +104,7 @@
     "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
     "review_rejudge": "重审待审行",
+    "name_localize": "生成名称中文版",
     "tag_translation_repair": "修复标签译名",
     "tag_translate_leftover": "翻译残留标签",
     "actor_refresh": "更新演员资料",

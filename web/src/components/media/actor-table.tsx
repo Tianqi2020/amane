@@ -73,6 +73,7 @@ import { ProxyImage } from "@/components/media/proxy-image";
 import { type ActorTableColumnKey, useUIStore } from "@/stores/ui";
 import classes from "./actor-table.module.css";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
+import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 
 /** 表头可排序列 = ActorSortField 全集 (与 SortMenu 对齐). */
 const SORTABLE_COLUMNS = [
@@ -226,7 +227,7 @@ const ActorTableRow = memo(function ActorTableRow({
           style={{ textDecoration: "none", color: "inherit", display: "block" }}
         >
           <Text span c="brand" size="sm" truncate title={actor.name}>
-            {actor.name}
+            <ShownName kind="actor" name={actor.name} /> {/* (fork) 名称中文版 */}
           </Text>
           {actor.overview_translation_status === "failed" && (
             <Tooltip label={t("browse.overviewTranslation.failedTitle")}>
