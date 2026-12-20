@@ -97,8 +97,9 @@ async def _no_wait() -> None:
 @pytest.mark.parametrize(
     ("movies", "requested", "allow_model_calls", "cpus", "expected"),
     [
-        (5000, None, False, 20, min(AUTO_MAX_PROCESSES, 5)),
-        (5000, None, False, 4, 1),
+        (5000, None, False, 20, min(AUTO_MAX_PROCESSES, 6)),
+        (5000, None, False, 64, AUTO_MAX_PROCESSES),
+        (5000, None, False, 5, 1),
         (AUTO_MIN_MOVIES - 1, None, False, 20, 1),
         (10, 3, False, 20, 3),
         (5000, 6, True, 20, 1),
@@ -220,8 +221,11 @@ async def test_recompute_task_uses_worker_processes_or_falls_back(
 
 @pytest.mark.asyncio
 async def test_worker_runtime_assembles_read_only_handler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """子进程的组装在本进程里冒烟: 按数据目录的设置建出重算处理器, 能算 (不存在的影片记 failed); 主库连接只读."""
+    """子进程的组装在本进程里冒烟: 按数据目录的设置建出重算处理器, 能算 (不存在的影片记 failed); 主库与 lineage.db 连接只读."""
     copy_schema(tmp_path / "amane.db")
+    owner = LineageStore(tmp_path / "lineage.db")  # 表由服务进程建好, 子进程不建
+    await owner.connection()
+    await owner.close()
     monkeypatch.setenv("AMANE_DATA_DIR", str(tmp_path))
     payload = RecomputePayload()
     async with worker_runtime(tmp_path) as runtime:
@@ -233,6 +237,10 @@ async def test_worker_runtime_assembles_read_only_handler(tmp_path: Path, monkey
         assert [r["status"] for r in rows] == ["failed"]
         with pytest.raises(Exception, match="readonly"):
             await runtime.repo.upsert_metadata(number="RO-001")
+        lineage = lineage_runtime.get_store()
+        assert lineage is not None
+        with pytest.raises(Exception, match="readonly"):
+            await lineage.record_changes("RO-001", "", [], fields=["title"], source="smoke")
     assert lineage_runtime.get_store() is None and sources_runtime.get_store() is None
 
 

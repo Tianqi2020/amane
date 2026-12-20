@@ -882,7 +882,9 @@ class RecomputePayload(BaseModel):
     allow_model_calls: bool = Field(
         default=False, description="允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」"
     )
-    max_per_second: int = Field(default=10, ge=1, le=200, description="每秒最多重算这么多部")
+    max_per_second: int = Field(
+        default=30, ge=1, le=200, description="每秒最多重算这么多部 (几个子进程合计; 4 个子进程约 17 部/秒)"
+    )
     concurrency: int = Field(
         default=4,
         ge=1,

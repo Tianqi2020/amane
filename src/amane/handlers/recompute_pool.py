@@ -30,7 +30,7 @@ START_TIMEOUT_SECONDS = 300.0
 """子进程组装处理器 (导入、开库、建网络栈) 的时限; 超时当作起不来."""
 STOP_TIMEOUT_SECONDS = 10.0
 """正常收尾时等子进程自己退出的时间, 之后强制结束."""
-AUTO_MAX_PROCESSES = 4
+AUTO_MAX_PROCESSES = 6
 """自动选进程数时的上限: 再多主要是争数据库读与内存, 收益递减."""
 AUTO_MIN_MOVIES = 300
 """自动模式下影片少于这么多就不开子进程: 子进程组装要几秒, 小范围在本进程里算更快."""
@@ -65,7 +65,7 @@ def auto_processes(movies: int, requested: int | None, *, allow_model_calls: boo
     """本次用几个子进程; 1 表示不开子进程, 在本进程里算.
 
     允许调模型时一律 1: 子进程各有一个翻译器, 并发名额就不再是整个应用一份 (本机模型的显存按整个应用算).
-    ``requested`` 为空时自动: 影片够多才开, 取逻辑核数的四分之一, 不超过 ``AUTO_MAX_PROCESSES``.
+    ``requested`` 为空时自动: 影片够多才开, 取逻辑核数的三分之一, 不超过 ``AUTO_MAX_PROCESSES`` (每个子进程常驻约 0.5 GB 内存).
     """
     if allow_model_calls:
         return 1
@@ -73,7 +73,7 @@ def auto_processes(movies: int, requested: int | None, *, allow_model_calls: boo
         return max(1, requested)
     if movies < AUTO_MIN_MOVIES:
         return 1
-    return max(1, min(AUTO_MAX_PROCESSES, (os.cpu_count() or 1) // 4))
+    return max(1, min(AUTO_MAX_PROCESSES, (os.cpu_count() or 1) // 3))
 
 
 @dataclass(slots=True)

@@ -1,7 +1,7 @@
 """(fork) 离线重算子进程: 组装与服务进程同一套刮削处理器, 只读地算交来的影片 (分发与落表见 ``handlers/recompute_pool.py``).
 
 组装与 ``app/bootstrap.py::start_app`` 同一份配置、同一个 ``build_handlers`` (取其中的 RECOMPUTE 处理器), 区别只在只读:
-- 主库不跑迁移、不刷新统计, 连接开 ``query_only`` (沙盒漏拦的写操作在这里直接报错, 该片记 failed, 不会写进主库);
+- 主库不跑迁移、不刷新统计, 主库与 ``lineage.db`` 的连接开 ``query_only`` (沙盒漏拦的写操作在这里直接报错, 该片记 failed, 不会写进库);
 - 不清扫中断任务、不启动 worker / 观察器 / 定时任务, 会话与 Cookie 不回写设置;
 - 日志只到控制台且只记 warning 以上 (多个进程写同一个 app.log 会在轮转时互相冲突; 单部失败的原因已在结果行里).
 """
@@ -98,7 +98,7 @@ async def worker_runtime(data_dir: Path) -> AsyncGenerator[WorkerRuntime]:
     ruling_store = RulingStore(cold.data_dir / "llm_rulings.db")
     raw_page_store = RawPageStore(cold.data_dir / RAW_PAGES_DB_NAME)
     sources_store = SourcesStore(cold.data_dir / SOURCES_DB_NAME, raw_page_store)
-    lineage_store = LineageStore(cold.data_dir / LINEAGE_DB_NAME)
+    lineage_store = LineageStore(cold.data_dir / LINEAGE_DB_NAME, read_only=True)
     sources_runtime.set_store(sources_store)
     lineage_runtime.set_store(lineage_store)
     semantic = SemanticService(repo, resource_store, cold.data_dir, hot.semantic)

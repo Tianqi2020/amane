@@ -137,10 +137,15 @@ def _not_in(column: str, values: Collection[str]) -> tuple[str, list[str]]:
 
 
 class LineageStore:
-    """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件."""
+    """会话级: 单连接经 aiosqlite 内部串行化; 首次用到才建文件.
 
-    def __init__(self, db_path: Path | str) -> None:
+    ``read_only`` (离线重算子进程用): 连接开 ``query_only``, 不建表、不补列、不回填 — 表由服务进程建好;
+    回填要扫整张 ``field_values`` 并在这期间拿着写锁, 几个子进程同时打开会互相等到超时, 也会挡住服务进程的刮削写入.
+    """
+
+    def __init__(self, db_path: Path | str, *, read_only: bool = False) -> None:
         self._db_path = str(db_path)
+        self._read_only = read_only
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
 
@@ -151,6 +156,10 @@ class LineageStore:
     async def connection(self) -> aiosqlite.Connection:
         if self._conn is None:
             async with self._lock:
+                if self._conn is None and self._read_only:
+                    conn = await aiosqlite.connect(self._db_path)
+                    await conn.execute("PRAGMA query_only=ON")
+                    self._conn = conn
                 if self._conn is None:
                     conn = await aiosqlite.connect(self._db_path)
                     await conn.execute("PRAGMA journal_mode=WAL")
