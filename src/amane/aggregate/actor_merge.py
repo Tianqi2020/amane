@@ -508,6 +508,93 @@ def _replace_single_site_names(
         support[cand.name] = set(ctx.keys_containing([cand.name], excluding=""))
 
 
+def _single_entity(matcher: _Matcher, name: str) -> bool:
+    """名字在演员库里恰好对应一个实体."""
+    ids = {i for piece in matcher.pieces(name) if (e := matcher.identity.get(piece)) is not None for i in e.ids}
+    return len(ids) == 1
+
+
+def _widen_short_names(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]]) -> None:
+    """只有一个独立站点组写的短名 (只有名没有姓的假名), 别的独立站点组都写了含这个名的全名、且按演员库认作同一人时, 换成全名写法.
+
+    短名在演员库里常对应多个实体 (SGA-125: prestige 写「ほのか」, avbase 与 avwiki 都写「辻井ほのか」), 光写短名分不出是谁; 两个以上独立站点组写的是
+    同一个全名 (以短名结尾、演员库里只对应一个实体), 全名才是这个人的署名. 短名对应多个实体时演员库不给实体 id, 所以不能按实体比, 只按「全名以短名结尾」认.
+    只在原位置换写法, 不是换人 (同一个人的另一种写法), 不进待审."""
+    from .actor_dup import is_short_kana  # actor_dup 反过来引用本模块: 延迟导入避免循环
+
+    matcher = ctx.matcher
+    for index, item in enumerate(current):
+        if ctx.is_male(item) or not is_short_kana(item.name):
+            continue
+        writers = {  # 照字面写了这个短名的独立站点组 (按演员库认同一人的全名写法不算)
+            site_group(key)
+            for key, actors in ctx.sources
+            if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+            and ctx.eligible(actors)
+            and any(other.name == item.name for other in actors)
+        }
+        if len(writers) != 1:
+            continue
+        found: dict[str, tuple[FilmActor, set[str]]] = {}
+        for key, actors in ctx.sources:
+            if key.split(":", 1)[0] in NON_INDEPENDENT_SITES:
+                continue  # 没有「资格」限制: 短名与全名对不上, 按资格 (与主选至少一人相同) 会把写全名的来源整份排除
+            for other in actors:
+                if (
+                    other.name
+                    and other.name != item.name
+                    and not is_short_kana(other.name)
+                    and other.name.endswith(item.name)
+                    and _single_entity(matcher, other.name)
+                ):
+                    found.setdefault(other.name, (other, set()))[1].add(site_group(key))
+        full = [(name, entry) for name, entry in found.items() if len(entry[1]) >= ACTOR_MIN_INDEPENDENT_SOURCES]
+        if len(full) != 1 or any(matcher.same(other.name, full[0][0]) for other in current if other is not item):
+            continue
+        name, (person, _) = full[0]
+        current[index] = person.model_copy()
+        support[name] = set(ctx.keys_containing([name], excluding=""))
+
+
+def _prefer_majority_spelling(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]]) -> None:
+    """只有一个独立站点组写的名字在演员库里对应多个实体 (查不出是谁), 而另外两个以上独立站点组写的是同一人的另一种写法、那种写法只对应一个实体:
+    换成多数组的写法 (STSK-143: javdb 写「香月みお」同时是两个实体的别名, 四个站写「菜月れな」只指向一个实体). 同一人的写法选择, 不是换人, 不进待审."""
+    matcher = ctx.matcher
+
+    def entity_ids(name: str) -> set[int]:
+        return {i for piece in matcher.pieces(name) if (e := matcher.identity.get(piece)) is not None for i in e.ids}
+
+    for index, item in enumerate(current):
+        if ctx.is_male(item) or len(entity_ids(item.name)) < 2:
+            continue
+        writers = {
+            site_group(key)
+            for key, actors in ctx.sources
+            if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+            and ctx.eligible(actors)
+            and any(other.name == item.name for other in actors)
+        }
+        if len(writers) != 1:
+            continue
+        found: dict[str, tuple[FilmActor, set[str]]] = {}
+        for key, actors in ctx.sources:
+            if key.split(":", 1)[0] in NON_INDEPENDENT_SITES or not ctx.eligible(actors):
+                continue
+            for other in actors:
+                if other.name and other.name != item.name and matcher.same(other.name, item.name):
+                    found.setdefault(other.name, (other, set()))[1].add(site_group(key))
+        sure = [
+            (name, person)
+            for name, (person, groups) in found.items()
+            if len(groups) >= ACTOR_MIN_INDEPENDENT_SOURCES and len(entity_ids(name)) == 1
+        ]
+        if len(sure) != 1 or any(matcher.same(other.name, sure[0][0]) for other in current if other is not item):
+            continue
+        name, person = sure[0]
+        current[index] = person.model_copy()
+        support[name] = set(ctx.keys_containing([name], excluding=""))
+
+
 def replace_single_site_in_list(
     current: Sequence[FilmActor],
     sources: Sequence[tuple[str, Sequence[FilmActor]]],
@@ -521,6 +608,8 @@ def replace_single_site_in_list(
     support: dict[str, set[str]] = {}
     replaced: list[ReplacedName] = []
     _replace_single_site_names(ctx, out, support, replaced)
+    _widen_short_names(ctx, out, support)
+    _prefer_majority_spelling(ctx, out, support)
     return out, replaced, support
 
 
@@ -705,6 +794,8 @@ def merge_actor_lists(
     source, _ = _extend_to_superset(ctx, current, primary_key, support)
     replaced: list[ReplacedName] = []
     _replace_single_site_names(ctx, current, support, replaced)
+    _widen_short_names(ctx, current, support)
+    _prefer_majority_spelling(ctx, current, support)
     _cross_validate(ctx, current, support, warnings)
     primary_actors = [item.model_copy() for item in primary_list]
     renames = _japanese_spellings(matcher, sources, [*current, *primary_actors])
