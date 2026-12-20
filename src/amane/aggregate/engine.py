@@ -1065,15 +1065,22 @@ def _same_film_number(found: str | None, query: str) -> bool:
 
 
 def _identity_excluded_only(snapshot: Mapping[str, Any]) -> bool:
-    """快照是因站级核对判成「另一部片」被排除 (``_identity.state == excluded``) 才要重新请求 (没有别的重取理由, 如 ``_stale`` 的失败 / 线索对不上)."""
+    """快照是因站级核对判成「另一部片」被排除或搁置 (``_identity.state`` 为 ``excluded`` / ``held``, 后者如权威站分歧按多数定主群时的少数一方)
+    才要重新请求 (没有别的重取理由, 如 ``_stale`` 的失败 / 线索对不上)."""
     mark = snapshot.get(IDENTITY_MARK)
-    return isinstance(mark, Mapping) and mark.get("state") == "excluded" and not is_stale(snapshot)
+    return isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and not is_stale(snapshot)
 
 
 def _consensus_note(snapshot: Mapping[str, Any] | None) -> Mapping[str, Any]:
     """快照上的 ``_consensus`` 记录 (见 ``stale.CONSENSUS_MARK``); 没有为空."""
     note = snapshot.get(CONSENSUS_MARK) if isinstance(snapshot, Mapping) else None
     return note if isinstance(note, Mapping) else {}
+
+
+def _same_winner(note: Mapping[str, Any], winner_key: Sequence[str]) -> bool:
+    """(fork) ``_consensus`` 记录里的胜出片就是这次的: 胜出站相同, 或这次的胜出站包含了记录里的 (上次重取换成这部片的站加入了胜方)."""
+    prior = note.get("winner")
+    return isinstance(prior, list) and bool(prior) and set(prior) <= set(winner_key)
 
 
 async def _same_number_consensus_round(
@@ -1117,7 +1124,7 @@ async def _same_number_consensus_round(
     tried = [
         n
         for n in redo
-        if (note := _consensus_note(snapshots.get(n.cache_key))).get("winner") == winner_key
+        if _same_winner(note := _consensus_note(snapshots.get(n.cache_key)), winner_key)
         and note.get("result") in ("replaced", "kept")
     ]
     pinned_by_user = [n for n in redo if n not in tried and pinned_url(n.site) is not None]
@@ -1145,7 +1152,7 @@ async def _same_number_consensus_round(
         prior = _consensus_note(snapshots.get(key))
         state.consensus_notes[key] = (
             dict(prior)
-            if prior.get("winner") == winner_key
+            if _same_winner(prior, winner_key)
             else {
                 "winner": winner_key,
                 "year": hint.year if hint is not None else None,
