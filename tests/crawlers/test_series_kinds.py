@@ -292,8 +292,12 @@ def _a(number: str, release: str, actors: tuple[str, ...] = (), runtime: int | N
         (_a("NEW-007", "2021-01-01", ("",)), _a("OLD-007", "2020-01-01", ("",)), None),
         # 两边都列了出演者却没交集: 【】里换了角色名的续作, 片长再接近也不算
         (_a("NEW-009", "2021-01-01", ("別人",), 135), _a("OLD-009", "2020-01-01", ("みひな",), 131), None),
-        # 号码相同 (特典版、同一商品的另一种编号): 归版本判断, 不按同标题当重发
-        (_a("OLD-010-V", "2021-01-01", runtime=180), _a("OLD-010", "2020-01-01", runtime=180), None),
+        # 号码相同、只多特典尾巴: 规则直接定为特典版, 不按同标题当重发
+        (
+            _a("OLD-010-V", "2021-01-01", runtime=180),
+            _a("OLD-010", "2020-01-01", runtime=180),
+            SeriesWorkKind.EDITION,
+        ),
         # 标题不同 (续作只差编号) 不比
         (
             _a("NEW-008", "2021-01-01", ("みひな",), title=REPUBLISHED + "2"),
@@ -315,7 +319,7 @@ def test_same_title_republished_needs_shared_actor_or_runtime(
     else:
         verdict = out.verdicts[later.number]
         assert (verdict.kind, verdict.of) == (kind, earlier.number)
-        assert "换番号再发" in verdict.reason
+        assert ("换番号再发" if kind is SeriesWorkKind.REISSUE else "特典版") in verdict.reason
 
 
 def _r(number: str, cid: str, release: str, runtime: int = 120, actors: tuple[str, ...] = ()) -> KindEntry:
@@ -485,3 +489,59 @@ def test_reissue_marker_inside_unrelated_brackets_is_ignored() -> None:
     """「再販」等词不在【】里时只是标题内容."""
     out = classify_kinds([_e("ABC-001", "再販売の店で出会った女の子の作品名", "2020-01-01")], "")
     assert "ABC-001" not in out.verdicts
+
+
+STORY = "宣伝部の新人社員が初めての撮影に挑戦する長編ドキュメント"
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        pytest.param(
+            [_e("ABCD-344", STORY, "2026-01-06"), _e("ABCD-344-V", f"【特典版】{STORY}", "2026-01-06")],
+            {"ABCD-344-V": "ABCD-344"},
+            id="special-same-day",
+        ),
+        pytest.param(
+            [_e("ABCD-344", STORY), _e("ABCD-344EX", "まったく別の片名がついた特典版")],
+            {"ABCD-344EX": "ABCD-344"},
+            id="special-marker-with-other-title",
+        ),
+        pytest.param(
+            [_e("ABCD-344", STORY), _e("ABCD-344-SP", "まったく別の片名がついた続編の作品")],
+            {},
+            id="special-suffix-needs-title-or-marker",
+        ),
+        pytest.param([_e("ABCD-344-V", f"【特典版】{STORY}")], {}, id="special-without-base"),
+        pytest.param(
+            [_e("STARS-228", STORY), _e("STARSBD-228", f"{STORY}（ブルーレイディスク）", "2020-05-01")],
+            {"STARSBD-228": "STARS-228"},
+            id="bluray-label",
+        ),
+        pytest.param(
+            [
+                _e("ABCD-304", f"【特典版】{STORY}"),
+                _e("ABCD-304-V", f"【特典版】{STORY}", "2020-02-01"),
+                _e("ABCDBD-304-V", f"【特典版】{STORY}", "2020-02-01"),
+            ],
+            {"ABCD-304-V": "ABCD-304", "ABCDBD-304-V": "ABCD-304"},
+            id="bluray-of-special-points-at-plain-number",
+        ),
+        pytest.param([_e("STARS-228", STORY), _e("STARSBD-229", STORY)], {}, id="bluray-label-needs-same-number"),
+        pytest.param(
+            [_e("STARS-228", STORY), _e("STARSBD-228", "まったく別の片名がついた作品です")],
+            {},
+            id="bluray-label-needs-same-title",
+        ),
+        # 去掉 BD 后字母段只剩一个字母: 不当成蓝光版 (``ABD`` 不是 ``A`` 的蓝光版).
+        pytest.param([_e("A-001", STORY), _e("ABD-001", STORY)], {}, id="bluray-label-too-short"),
+    ],
+)
+def test_special_and_bluray_editions(rows: list[KindEntry], expected: dict[str, str]) -> None:
+    outcome = classify_kinds(rows)
+    editions = {
+        number: verdict.of for number, verdict in outcome.verdicts.items() if verdict.kind is SeriesWorkKind.EDITION
+    }
+    assert editions == expected
+    for number in expected:
+        assert number not in outcome.cases

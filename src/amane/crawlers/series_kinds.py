@@ -7,6 +7,8 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
 
 - **版本**: 复用 ``work_editions`` 的番号变体判断 (前缀 / 后缀与标题对得上基础作品、【数量限定】【FANZA限定】、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀、
   以及同一商品的两种写法 (号码相同、字母只差结尾的 D, 如 ``SHK-612`` 与 ``SHKD-612``); 补的这几种要基础番号也在清单里且标题相同才算 (D 后缀的标题相同也可以是原始标题完全相同, 不要求去掉系列名后够长).
+  (fork) 再补两种: 特典版 (番号是基础番号加 ``V`` / ``EX`` / ``SP``, 标题去掉【】与括号后相同或带特典标记) 与蓝光版 (字母段是基础作品的字母段加 ``BD``、
+  号码相同、标题去掉【】与括号后相同, 如 ``STARSBD-228`` / ``SDJSBD-304-V``); 都要基础作品在清单里.
   租赁 cid 的作品与另一个番号的同标题非租赁作品有同一部片的佐证 (见「重发」) 时也是版本 (租赁版), 不论先后, 配发售日最近的那部.
 - **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
   标题带 リマスター / ノーカット 的不算.
@@ -26,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from ..db.models import SeriesWorkKind
-from .editions import EditionKind, cid_format_kind
+from .editions import EditionKind, cid_format_kind, special_title
 from .work_editions import FORM_LABELS, FORM_RENTAL, CatalogEntry, classify_editions, title_key
 from .work_number import canonical_number, limited_edition_numbers
 
@@ -80,6 +82,9 @@ _NOISE_WORDS = re.compile(r"(?:AI)?リマスター版?|完全ノーカット版?
 _MARKER_PARENS = re.compile(r"[(（](?:BOD|DOD|ブルーレイディスク|数量限定)[)）]", re.IGNORECASE)
 _MASK_CHARS = re.compile(r"[●○◯〇◎◆◇■□▲△▼▽×✕＊*]")
 _NUMBER_VARIANT = re.compile(r"^(?P<pre>TK|DK|K9|R)?(?P<label>[A-Z][A-Z\d]*)-(?P<digits>\d+)(?P<suf>RE)?$")
+_SPECIAL_NUMBER = re.compile(r"^(?P<label>[A-Z][A-Z\d]*?)-?(?P<digits>\d+)-?(?P<suf>V|EX|SP)$")
+"""(fork) 特典版的番号写法: 基础番号加 ``V`` / ``EX`` / ``SP`` (``SDDE-744-V``)."""
+_BLURAY_LABEL = "BD"
 
 
 @dataclass(frozen=True)
@@ -263,6 +268,58 @@ def _d_label_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dic
     return out
 
 
+def _same_title_key(entry: KindEntry, base: KindEntry) -> bool:
+    """标题去掉【】与括号后 (``title_key``) 相同且不太短."""
+    key = title_key(entry.title)
+    return len(key) >= _MIN_TITLE and key == title_key(base.title)
+
+
+def _special_editions(entries: Sequence[KindEntry]) -> dict[str, KindVerdict]:
+    """(fork) 特典版: 番号是清单里另一部作品的番号加 ``V`` / ``EX`` / ``SP``, 标题去掉【】与括号后相同或带特典标记.
+
+    特典版与普通版发售日常在同一天, 「更早发售的同标题作品」那条路判不到它; 号码相同、只差特典尾巴, 由规则直接定."""
+    by_canon = {canonical_number(e.number): e for e in entries}
+    out: dict[str, KindVerdict] = {}
+    for entry in entries:
+        match = _SPECIAL_NUMBER.match(unicodedata.normalize("NFKC", entry.number).strip().upper())
+        if match is None:
+            continue
+        base = by_canon.get(canonical_number(f"{match['label']}-{match['digits']}"))
+        if base is None or base is entry:
+            continue
+        if special_title(entry.title) or _same_title_key(entry, base):
+            out[entry.number] = KindVerdict(
+                SeriesWorkKind.EDITION, f"特典版: 番号是 {base.number} 加 {match['suf']}", base.number
+            )
+    return out
+
+
+def _bluray_label_editions(entries: Sequence[KindEntry]) -> dict[str, KindVerdict]:
+    """(fork) 蓝光版: 字母段是清单里另一部作品的字母段加 ``BD``, 号码相同, 标题去掉【】与括号后相同.
+
+    基础作品取号码相同、字母段对得上的那部; 有几部时 (普通版与特典版) 取番号没有尾巴的那部."""
+    by_core: dict[tuple[str, int], list[KindEntry]] = {}
+    for entry in entries:
+        core = _number_core(entry.number)
+        if core is not None:
+            by_core.setdefault(core, []).append(entry)
+    out: dict[str, KindVerdict] = {}
+    for entry in entries:
+        core = _number_core(entry.number)
+        if core is None or not core[0].endswith(_BLURAY_LABEL) or len(core[0]) - len(_BLURAY_LABEL) < 2:
+            continue
+        label = core[0].removesuffix(_BLURAY_LABEL)
+        plain = f"{label}-{core[1]:03d}"
+        bases = [b for b in by_core.get((label, core[1]), []) if _same_title_key(entry, b)]
+        if not bases:
+            continue
+        base = min(bases, key=lambda b: (canonical_number(b.number) != plain, len(b.number), b.number))
+        out[entry.number] = KindVerdict(
+            SeriesWorkKind.EDITION, f"其它发行形态 (蓝光版): {base.number} 的字母段加 BD, 标题相同", base.number
+        )
+    return out
+
+
 def _affix_origin(entry: KindEntry, rows: Sequence[KindEntry]) -> str | None:
     """番号多出前缀的同号作品里标题 (去掉【】与括号) 相同的那部: ``KVDD-123`` / ``PBDDHH-022`` 对 ``VDD-123`` / ``DDHH-022``."""
     mine = _parts(entry.number)
@@ -403,6 +460,8 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
                 SeriesWorkKind.EDITION, "FANZA 限定版 (DK / TK 前缀)", base.number if base else None
             )
     for number, verdict in {**_d_label_editions(rows, norm), **_variant_editions(rows, norm)}.items():
+        out.verdicts.setdefault(number, verdict)
+    for number, verdict in {**_special_editions(rows), **_bluray_label_editions(rows)}.items():  # (fork)
         out.verdicts.setdefault(number, verdict)
 
     editions = set(out.verdicts)

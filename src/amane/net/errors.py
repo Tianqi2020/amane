@@ -120,10 +120,11 @@ class EgressRejected(RequestError):
 
     与上游故障分开: 调用方据此返回客户端错误, 而不是当作网络故障重试或计入失败缓存.
     ``detail`` 是给调用方直接回给终端用户的口径, 与 ``message`` 的诊断用途分开.
+    (fork) ``permanent``: 默认是确定性拒绝; 主机名经 DNS 解析到内网时传 False (见 ``egress.EgressPolicy.ensure_allowed``).
     """
 
-    def __init__(self, url: str, message: str, *, detail: str = "URL 不受支持") -> None:
-        super().__init__(url, RequestFailure(kind=FailureKind.UNEXPECTED, message=message, permanent=True))
+    def __init__(self, url: str, message: str, *, detail: str = "URL 不受支持", permanent: bool = True) -> None:
+        super().__init__(url, RequestFailure(kind=FailureKind.UNEXPECTED, message=message, permanent=permanent))
         self.detail = detail
 
 

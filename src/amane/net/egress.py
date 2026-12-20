@@ -46,8 +46,8 @@ _INTERNAL_NETWORKS = (
 _NAT64_PREFIX = ip_network("64:ff9b::/96")
 
 
-def _rejected(url: str, message: str, *, detail: str = "URL 不受支持") -> EgressRejected:
-    return EgressRejected(url, message, detail=detail)
+def _rejected(url: str, message: str, *, detail: str = "URL 不受支持", permanent: bool = True) -> EgressRejected:
+    return EgressRejected(url, message, detail=detail, permanent=permanent)
 
 
 def _unresolved(url: str, message: str) -> RequestError:
@@ -139,6 +139,9 @@ class EgressPolicy:
             raise _unresolved(url, "主机解析无结果")
 
         # 任一地址指向内网就整体拒绝: 双栈主机可能同时给出公网与内网地址, 放行等于交由 curl 选择连接目标.
+        # (fork) 主机名解析到内网照样拒绝, 但不算确定性失败: DNS 过滤 / 劫持会间歇地把公网图床答成 127.x 一类地址,
+        # 过一阵再解析就好; 记成永久失败会让下图的调用方把作品当成「确实没有图」长期不再试. IP 字面量仍是确定性拒绝.
+        dns_answer = not _is_canonical_ip(host)
         for address in addresses:
             if is_internal_address(address):
-                raise _rejected(url, f"地址指向内网: {address}", detail="不支持内网地址")
+                raise _rejected(url, f"地址指向内网: {address}", detail="不支持内网地址", permanent=not dns_answer)

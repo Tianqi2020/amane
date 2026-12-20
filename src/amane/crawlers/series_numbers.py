@@ -8,13 +8,18 @@
 - 番号修正后 (``repair_number``) 相同的条目是同一部作品.
 
 留哪一条: 番号与 cid 去掉门店码后的番号一致的优先 (``atad038`` 留 ``ATAD-038``, 不留 r18 给的 ``ATA-038``), 其次是修正后番号没变的,
-再其次是番号短的、字典序小的 (确定性, 不依赖输入顺序).
+再其次是番号短的、字典序小的 (确定性, 不依赖输入顺序). 修正后同号的几条先并成一条时, 普通商品的字段优先, 特典版 / 分片等带尾巴的商品只补缺
+(``is_variant_listing``).
+
+配信 cid 的编号多补了一位 0 (``muge000003``、``1nhdtb000720``) 时按 cid 取番号 (``padded_cid_number``); 拆出来的字母标签恰是同一份一览里
+另一种带数字的标签去掉数字 (``T-38003`` 与 ``T38-033`` 同在) 时, 按那种标签重拆 (``T38-003``).
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from .editions import parse_cid, special_title
 from .models import SeriesWork
 from .work_number import canonical_number, repair_number
 
@@ -22,9 +27,13 @@ __all__ = [
     "cid_number",
     "fill_gaps",
     "group_same_work",
+    "is_variant_listing",
+    "listed_number",
     "merge_columns",
     "normalize_works",
+    "number_key",
     "one_per_work",
+    "padded_cid_number",
     "pick_primary",
 ]
 
@@ -40,6 +49,66 @@ def cid_number(content_id: str | None) -> str | None:
     core = _CID_LABEL_SUFFIX.sub("", core)
     result = canonical_number(core)
     return result if re.fullmatch(r"[A-Z][A-Z\d]*-\d+", result) else None
+
+
+_PADDED_CID = re.compile(r"^(?:[a-z]_\d+|\d+)?(?P<label>[a-z]+)(?P<digits>0\d{5,})$")
+_ALPHA_NUMBER = re.compile(r"^(?P<label>[A-Z]+)-(?P<digits>\d{4,})$")
+_DIGIT_LABEL = re.compile(r"^(?P<alpha>[A-Z]+)(?P<num>\d{1,3})-\d+$")
+_NUMBER_KEY = re.compile(r"^\d*(?P<label>[A-Z][A-Z\d]*?)-?0*(?P<digits>\d+)$")
+_NUMBER_TAIL = re.compile(r"\d[A-Z]{1,4}$")
+
+
+def padded_cid_number(content_id: str | None) -> str | None:
+    """编号补成 6 位以上、多出的开头是 0 的配信 cid (``muge000003`` / ``1nhdtb000720``) → ``MUGE-003`` / ``NHDTB-720``; 其余返回 None.
+
+    DMM 拆配信 cid 时把超出 5 位的数字并进标签 (``t2800595`` 是 ``T28-595``), 多补的 0 也会被并进去成 ``MUGE0-3``; 开头是 0 的多余位只是补零.
+    """
+    if not content_id:
+        return None
+    match = _PADDED_CID.match(content_id.strip().lower())
+    if match is None:
+        return None
+    return canonical_number(f"{match['label']}-{int(match['digits'])}")
+
+
+def listed_number(number: str, content_id: str | None) -> str:
+    """一览里一条作品的番号: 补零过多的配信 cid 按 cid 取 (``padded_cid_number``), 否则修正写法 (``repair_number``)."""
+    return padded_cid_number(content_id) or repair_number(number)
+
+
+def is_variant_listing(number: str, content_id: str | None, title: str | None) -> bool:
+    """是不是同号商品里带尾巴的那种 (特典版、分片等): cid 数字后有字母、番号修正前末尾带字母, 或标题带特典标记."""
+    parts = parse_cid(content_id) if content_id else None
+    if parts is not None and parts.suffix:
+        return True
+    if _NUMBER_TAIL.search(number.strip().upper()):
+        return True
+    return special_title(title)
+
+
+def number_key(number: str) -> tuple[str, int] | None:
+    """只差门店码与补零的写法共用的键: ``55T38-9`` / ``T38-009`` → ``("T38", 9)``, ``24ID-017`` / ``ID-17`` → ``("ID", 17)``.
+
+    开头的数字一律去掉, 所以 ``24ID-017`` 与 ``25ID-017`` 也同键: 只在键唯一时拿来认同一部. 末尾带字母的写法 (版本) 没有键.
+    """
+    match = _NUMBER_KEY.match(number.strip().upper())
+    return (match["label"], int(match["digits"])) if match else None
+
+
+def _relabel(number: str, labels: Iterable[str]) -> str:
+    """``T-38003`` 这类按补零 cid 拆出的番号: 一览里有 ``T38`` 这种「同字母 + 数字」的标签且编号以那串数字开头时重拆成 ``T38-003``."""
+    match = _ALPHA_NUMBER.match(number)
+    if match is None:
+        return number
+    found = {
+        f"{label}-{int(rest):03d}"
+        for label in labels
+        if (parts := _DIGIT_LABEL.match(f"{label}-0")) is not None
+        and parts["alpha"] == match["label"]
+        and match["digits"].startswith(parts["num"])
+        and (rest := match["digits"][len(parts["num"]) :])
+    }
+    return found.pop() if len(found) == 1 else number
 
 
 def group_same_work(items: Sequence[tuple[str, str | None]]) -> list[list[int]]:
@@ -154,11 +223,24 @@ def one_per_work(works: dict[str, SeriesWork]) -> dict[str, SeriesWork]:
 
 
 def normalize_works(works: Sequence[SeriesWork]) -> list[SeriesWork]:
-    """清单作品: 番号修正 (``repair_number``) 后同号的并成一条 (先出现的为准, 缺的字段由后出现的补), 再同一部作品只留一条."""
+    """清单作品: 番号修正 (``listed_number``) 后同号的并成一条, 再同一部作品只留一条.
+
+    同号的几条里普通商品为准 (都是或都不是带尾巴的商品时先出现的为准), 缺的字段由其余补.
+    """
+    numbered = [(listed_number(work.number, work.content_id), work) for work in works]
+    labels = {number.partition("-")[0] for number, _ in numbered if _DIGIT_LABEL.match(number)}
     merged: dict[str, SeriesWork] = {}
-    for work in works:
-        number = repair_number(work.number)
+    variant: dict[str, bool] = {}
+    for number, work in numbered:
+        if padded_cid_number(work.content_id) is not None:
+            number = _relabel(number, labels)
+        odd = is_variant_listing(work.number, work.content_id, work.title)
         work = work.model_copy(update={"number": number})
         known = merged.get(number)
-        merged[number] = work if known is None else fill_gaps(known, work)
+        if known is None:
+            merged[number], variant[number] = work, odd
+        elif variant[number] and not odd:
+            merged[number], variant[number] = fill_gaps(work, known), False
+        else:
+            merged[number] = fill_gaps(known, work)
     return list(one_per_work(merged).values())

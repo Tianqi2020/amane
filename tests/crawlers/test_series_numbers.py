@@ -2,7 +2,17 @@
 
 import pytest
 
-from amane.crawlers.series_numbers import cid_number, group_same_work, merge_columns, pick_primary
+from amane.crawlers.models import SeriesWork
+from amane.crawlers.series_numbers import (
+    cid_number,
+    group_same_work,
+    is_variant_listing,
+    merge_columns,
+    normalize_works,
+    number_key,
+    padded_cid_number,
+    pick_primary,
+)
 from amane.crawlers.work_number import canonical_number, repair_number
 
 
@@ -22,6 +32,13 @@ from amane.crawlers.work_number import canonical_number, repair_number
         ("DORR-012TKA", "DORR-012TKA"),
         ("D1GVH-637", "D1GVH-637"),
         ("K9MIDV-556", "K9MIDV-556"),
+        # MGStage 的门店码 + 商品尾巴: 与 DMM 配信 cid 拆番号同口径, 归到这部作品.
+        ("107SDJS-344V", "SDJS-344"),
+        ("107SDMM-192Z", "SDMM-192"),
+        ("224DTSL-025", "DTSL-025"),
+        ("SDDE-744-V", "SDDE-744-V"),  # 不带门店码的版本写法不动
+        ("SDJS-344V", "SDJS-344V"),
+        ("107SDJS-344VEC", "107SDJS-344VEC"),  # 尾巴超过 2 个字母: 认不准, 不动
     ],
 )
 def test_repair_number(raw: str, expected: str) -> None:
@@ -88,3 +105,87 @@ def test_merge_columns_fills_gaps_keeps_manual_kind_and_repairs_number() -> None
     assert (merged["kind"], merged["kind_source"], merged["kind_of"]) == ("EDITION", "MANUAL", "X-1")
     unmanual = merge_columns([keep, {**other, "kind_source": "RULE"}], 0)
     assert unmanual["kind"] == "ORIGINAL"
+
+
+@pytest.mark.parametrize(
+    ("cid", "expected"),
+    [
+        ("muge000003", "MUGE-003"),
+        ("1nhdtb000720", "NHDTB-720"),
+        ("55t038003", "T-38003"),  # 标签里的数字要靠同一览的其它标签找回 (normalize_works)
+        ("h_068mxgr001341", "MXGR-1341"),
+        ("t2800595", None),  # 多出的位不是 0: 是标签里的数字
+        ("ssis00497", None),
+        ("13dsvr01968", None),
+        ("muge00000", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_padded_cid_number(cid: str | None, expected: str | None) -> None:
+    assert padded_cid_number(cid) == expected
+
+
+@pytest.mark.parametrize(
+    ("number", "expected"),
+    [
+        ("55T38-9", ("T38", 9)),
+        ("T38-009", ("T38", 9)),
+        ("24ID-017", ("ID", 17)),
+        ("id-17", ("ID", 17)),
+        ("AV-66", ("AV", 66)),
+        ("MIDE824", ("MIDE", 824)),
+        ("SONE-251BOD", None),
+        ("SDDE-744-V", None),
+        ("FC2-PPV-123", None),
+        ("", None),
+    ],
+)
+def test_number_key(number: str, expected: tuple[str, int] | None) -> None:
+    assert number_key(number) == expected
+
+
+@pytest.mark.parametrize(
+    ("number", "cid", "title", "expected"),
+    [
+        ("SDJS-344", "1sdjs00344", "片名", False),
+        ("SDJS-344", "1sdjs00344v", "片名", True),
+        ("NHDTB-720", "1nhdtb00720b", "片名", True),
+        ("107SDJS-344V", None, "片名", True),
+        ("SDMM-220", None, "【特典版】片名", True),
+        ("SDMM-220", None, None, False),
+        ("T38-009", "55t3800009", None, False),
+    ],
+)
+def test_is_variant_listing(number: str, cid: str | None, title: str | None, expected: bool) -> None:
+    assert is_variant_listing(number, cid, title) is expected
+
+
+def test_normalize_works_prefers_the_standard_product_regardless_of_order() -> None:
+    """MGStage 的特典版 (``107SDJS-344V``) 与普通版同号: 不论先后都以普通版的字段为准, 封面候选两边都留."""
+    special = SeriesWork(number="107SDJS-344V", title="【特典版】片名", cover_url="https://img/v.jpg")
+    standard = SeriesWork(number="SDJS-344", title="片名", cover_url="https://img/n.jpg", release="2026-01-06")
+    for works in ([special, standard], [standard, special]):
+        [merged] = normalize_works(works)
+        assert (merged.number, merged.title, merged.release) == ("SDJS-344", "片名", "2026-01-06")
+        assert set(merged.covers()) == {"https://img/v.jpg", "https://img/n.jpg"}
+    [only] = normalize_works([special])
+    assert (only.number, only.title) == ("SDJS-344", "【特典版】片名")
+
+
+def test_normalize_works_relabels_padded_cid_only_with_a_unique_digit_label() -> None:
+    """``T-38003`` 按同一览的 ``T38`` 重拆; 一览里没有、或有两种可选的数字标签时不动."""
+
+    def numbers(*works: SeriesWork) -> list[str]:
+        return sorted(w.number for w in normalize_works(list(works)))
+
+    padded = SeriesWork(number="T0-38003", content_id="55t038003")
+    assert numbers(padded, SeriesWork(number="T38-033", content_id="55t3800033")) == ["T38-003", "T38-033"]
+    assert numbers(padded) == ["T-38003"]
+    assert numbers(padded, SeriesWork(number="T38-033"), SeriesWork(number="T3-001")) == [
+        "T-38003",
+        "T3-001",
+        "T38-033",
+    ]
+    # 不是补零过多的 cid 拆出来的番号不重拆.
+    assert numbers(SeriesWork(number="T-38003"), SeriesWork(number="T38-033")) == ["T-38003", "T38-033"]

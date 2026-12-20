@@ -66,6 +66,7 @@ class R18SeriesWork(BaseModel):
     service_code: str | None = None
     dvd_id: str | None = None
     title_ja: str | None = None
+    title_en: str | None = None  # (fork) 日文标题为空时的兜底
     release_date: datetime.date | None = None
     jacket_thumb_url: str | None = None
     jacket_full_url: str | None = None
