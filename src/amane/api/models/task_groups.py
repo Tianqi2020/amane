@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ...db.models import TaskGroupKind, TaskGroupStatus
+from ...db.models import TaskGroupKind, TaskGroupStatus, TaskType
 from .tasks import TaskListItem
 
 
@@ -29,6 +29,14 @@ class TaskGroupPhases(BaseModel):
     organize: TaskGroupCounts = Field(default_factory=TaskGroupCounts)
     actor: TaskGroupCounts = Field(default_factory=TaskGroupCounts)
     other: TaskGroupCounts = Field(default_factory=TaskGroupCounts)
+
+
+class TaskGroupTypeCount(BaseModel):  # (fork)
+    """组里某一类任务还剩多少 (任务页按请求取消时按类型勾选)."""
+
+    type: TaskType
+    queued: int = 0
+    running: int = 0
 
 
 class TaskGroupItem(BaseModel):
@@ -56,6 +64,8 @@ class TaskGroupItem(BaseModel):
     """组内记过未解决的兜底站失败的任务数 (任务分组里「兜底站失败」筛选)."""
     awaiting_review: int = 0
     """整理被身份审核 / 查重 / 系列文件夹审核拦下、仍待人工处理的审核数 (按拦下时记的组聚合)."""
+    active_types: list[TaskGroupTypeCount] = Field(default_factory=list)  # (fork)
+    """还有排队 / 运行中任务的类型, 剩余多的在前."""
 
 
 class TaskGroupListResponse(BaseModel):

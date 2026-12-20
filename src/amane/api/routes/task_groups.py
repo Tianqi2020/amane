@@ -20,6 +20,7 @@ from ..models.task_groups import (
     TaskGroupListResponse,
     TaskGroupPhases,
     TaskGroupTaskListResponse,
+    TaskGroupTypeCount,
     TaskOverviewResponse,
 )
 from ..models.tasks import TaskListItem
@@ -77,6 +78,11 @@ def _item(
         awaiting_review=awaiting_review,
         translation_failed=translation_failed,
         rescue_failed=rescue_failed,  # (fork)
+        active_types=[  # (fork)
+            TaskGroupTypeCount(type=task_type, queued=c.queued, running=c.running)
+            for task_type, c in sorted(stats.by_type.items(), key=lambda kv: (-kv[1].remaining, kv[0].value))
+            if c.remaining > 0
+        ],
     )
 
 

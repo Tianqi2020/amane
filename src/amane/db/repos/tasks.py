@@ -136,9 +136,12 @@ def _scope_tasks[T](
     task_types: Iterable[TaskType] | None = None,
     translation_failed: bool = False,
     rescue_failed: bool = False,  # (fork)
+    group_id: int | None = None,  # (fork) 限定到一个请求分组 (任务页按请求取消)
 ) -> SelectOfScalar[T]:
     if task_ids is not None:
         stmt = stmt.where(col(Task.id).in_(list(task_ids)))
+    if group_id is not None:  # (fork)
+        stmt = stmt.where(col(Task.group_id) == group_id)
     if statuses:
         stmt = stmt.where(col(Task.status).in_(list(statuses)))
     if task_types:
@@ -1713,6 +1716,36 @@ class TasksRepoMixin(RepositoryMixinBase):
                 out[start] = (n_pending, n_failed)
         return out
 
+    async def pending_descendant_ids(self, task_ids: Iterable[int]) -> list[int]:  # (fork)
+        """这些任务排队 / 运行中的后裔 id (含多层, 菱形多父只算一次, 不含起点本身); 任务页按影片取消时连同后续一起取消."""
+        start = list(dict.fromkeys(task_ids))
+        if not start:
+            return []
+        visited = set(start)
+        frontier = start
+        async with self._session() as session:
+            while frontier:
+                next_frontier: list[int] = []
+                for chunk in chunks(frontier):
+                    rows = await session.exec(
+                        select(TaskLink.child_task_id).where(col(TaskLink.parent_task_id).in_(chunk))
+                    )
+                    for child in rows.all():
+                        if child is not None and child not in visited:
+                            visited.add(child)
+                            next_frontier.append(child)
+                frontier = next_frontier
+            descendants = list(visited.difference(start))
+            pending: list[int] = []
+            for chunk in chunks(descendants):
+                rows = await session.exec(
+                    select(Task.id).where(
+                        col(Task.id).in_(chunk), col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING))
+                    )
+                )
+                pending.extend(tid for tid in rows.all() if tid is not None)
+        return sorted(pending)
+
     async def last_backfill_started_at(self) -> datetime | None:
         """见模块级 ``last_backfill_started_at``: 批量清除按它判断哪些刮削类记录要保留."""
         async with self._session() as session:
@@ -1724,11 +1757,12 @@ class TasksRepoMixin(RepositoryMixinBase):
         task_ids: Iterable[int] | None = None,
         statuses: Iterable[TaskStatus] | None = None,
         task_types: Iterable[TaskType] | None = None,
+        group_id: int | None = None,  # (fork)
     ) -> list[Task]:
-        """不分页. task_ids 为空可迭代视为无匹配; 大批 id 分批绑定."""
+        """不分页. task_ids 为空可迭代视为无匹配; 大批 id 分批绑定. (fork) ``group_id`` 只在不给 task_ids 时生效."""
         async with self._session() as session:
             if task_ids is None:
-                stmt = _scope_tasks(select(Task), statuses=statuses, task_types=task_types)
+                stmt = _scope_tasks(select(Task), statuses=statuses, task_types=task_types, group_id=group_id)
                 return list((await session.exec(stmt)).all())
             ids = list(task_ids)
             if not ids:
@@ -1745,6 +1779,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         error: str,
         task_ids: Iterable[int] | None = None,
         task_types: Iterable[TaskType] | None = None,
+        group_id: int | None = None,  # (fork) 限定到一个请求分组
     ) -> int:
         """只标 QUEUED. 返回更新行数."""
         if task_ids is not None:
@@ -1758,6 +1793,8 @@ class TasksRepoMixin(RepositoryMixinBase):
             conditions.append(col(Task.id).in_(ids))
         if task_types:
             conditions.append(col(Task.type).in_(list(task_types)))
+        if group_id is not None:  # (fork)
+            conditions.append(col(Task.group_id) == group_id)
         async with self._write_session() as session:
             # 先取受影响的组: 取消 / 失败标记不经 worker, 分组计数的推送要靠这里通知.
             groups = (await session.exec(select(col(Task.group_id)).where(*conditions).distinct())).all()
