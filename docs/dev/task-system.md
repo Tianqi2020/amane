@@ -266,6 +266,8 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 `AsyncWorker.cancel_task(task_id)` 通过给运行中的 asyncio task 注入 `CancelledError`; `AppRuntime.cancel_task` 依次尝试当前与退役 worker, 批量接口与助理 bridge 都经由它.
 
+(fork) 任务页的部分取消都走 `/tasks/batch` (`api/support/task_batch.py::execute_task_batch`): 请求行的「取消」按 `group_id` (+ 勾选的 `type`; 全勾时不带类型, 弹窗打开后才派生的后继也算在内) 取消, 先排队、再在跑、再扫一遍排队 (收掉两步之间刚完成的任务派生的后继); 类型清单来自分组的 `active_types` (`TaskGroupStats.by_type`). 展开后逐部勾选按 `task_ids` + `include_descendants` 取消, 后裔经 `TaskLink` 找排队 / 运行中的 (`pending_descendant_ids`), 所以已完成的刮削行也能停掉它没做完的整理 / 演员资料. 前端在 `components/task/group-cancel-dialog.tsx`、`group-film-selection.tsx`.
+
 | 场景 | 安全性 |
 | ------ | ------ |
 | HTTP 请求中 | 安全 (curl_cffi 断连) |

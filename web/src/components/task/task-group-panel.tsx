@@ -15,6 +15,7 @@ import { notifications } from "@mantine/notifications";
 import {
   IconChevronRight,
   IconLanguageOff,
+  IconPlayerStop,
   IconPlugConnectedX,
   IconTrash,
 } from "@tabler/icons-react";
@@ -42,6 +43,8 @@ import type {
   TaskGroupStatus,
 } from "@/client/types.gen";
 import { TaskTree } from "@/components/task/task-tree";
+import { GroupCancelDialog } from "@/components/task/group-cancel-dialog"; // (fork)
+import { FilmCancelBar, useFilmSelection } from "@/components/task/group-film-selection"; // (fork)
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { invalidateTaskGroupQueries, invalidateTaskQueries } from "@/lib/connection";
@@ -101,6 +104,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const [rescueFailedOnly, setRescueFailedOnly] = useState(false);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
+  const films = useFilmSelection(); // (fork) 逐部勾选取消
   const { data, isLoading } = useQuery(
     listTaskGroupTasksOptions({
       path: { group_id: group.id },
@@ -260,8 +264,10 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
           {t("groups.taskTotal", { count: total })}
         </Text>
       </Group>
+      <FilmCancelBar items={data?.items ?? []} films={films} />
       <TaskTree
         tasks={data?.items ?? []}
+        selection={films.selection}
         progressByTask={progressByTask}
         opened={opened}
         focusId={focusId}
@@ -338,6 +344,7 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
   const { t } = useTranslation(["tasks", "common"]);
   const etaText = useEtaText();
   const [open, setOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false); // (fork)
   const clearNotice = useClearNotice();
   const clearOne = useMutation({ ...clearTaskGroupMutation(), ...clearNotice });
   const finished = group.status === "finished";
@@ -458,6 +465,17 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
             </Stack>
           </Group>
         </UnstyledButton>
+        {!finished && (group.active_types?.length ?? 0) > 0 && (
+          <HintedActionIcon
+            variant="light"
+            color="yellow"
+            size="sm"
+            label={t("groupCancel.open")}
+            onClick={() => setCancelOpen(true)}
+          >
+            <IconPlayerStop size={14} />
+          </HintedActionIcon>
+        )}
         {finished && (
           <HintedActionIcon
             variant="light"
@@ -472,6 +490,7 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
         )}
       </Group>
       <Collapse expanded={open}>{open && <GroupTasks group={group} />}</Collapse>
+      <GroupCancelDialog group={group} opened={cancelOpen} onClose={() => setCancelOpen(false)} />
     </Paper>
   );
 }

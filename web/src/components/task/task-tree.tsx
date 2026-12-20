@@ -1,4 +1,14 @@
-import { Badge, Button, Code, Group, Loader, Progress, Text, Tooltip } from "@mantine/core";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Code,
+  Group,
+  Loader,
+  Progress,
+  Text,
+  Tooltip,
+} from "@mantine/core";
 import { IconChevronRight, IconLanguageOff, IconPlugConnectedX } from "@tabler/icons-react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, useLayoutEffect, useMemo, useRef } from "react";
@@ -78,6 +88,14 @@ function TreePaneRails({
   );
 }
 
+/** (fork) 顶层行前的勾选框 (任务页按影片勾选取消); 不传时与上游一致. */
+export interface TaskTreeSelection {
+  selected: ReadonlySet<number>;
+  /** 能勾的行才显示勾选框, 其余行留出同宽空位对齐. */
+  isSelectable: (task: TaskListItem) => boolean;
+  onToggle: (id: number) => void;
+}
+
 export interface TaskTreeProps {
   tasks: readonly TaskListItem[];
   progressByTask: Readonly<Record<number, TaskProgress | undefined>>;
@@ -85,6 +103,7 @@ export interface TaskTreeProps {
   opened: ReadonlySet<number>;
   focusId: number | null;
   onToggle: (id: number) => void;
+  selection?: TaskTreeSelection; // (fork)
 }
 
 export function TaskTree({
@@ -94,6 +113,7 @@ export function TaskTree({
   opened,
   focusId,
   onToggle,
+  selection,
 }: TaskTreeProps) {
   const narrow = useNarrowViewport();
   return (
@@ -112,6 +132,7 @@ export function TaskTree({
           progressByTask={progressByTask}
           actions={actions}
           narrow={narrow}
+          selection={selection}
         />
       ))}
     </ul>
@@ -131,6 +152,8 @@ interface TaskTreeNodeProps {
   actions: TaskNodeActions;
   /** 窄屏: 隐藏次要列并给详情缩进封顶. */
   narrow: boolean;
+  /** (fork) 只传给顶层行. */
+  selection?: TaskTreeSelection;
 }
 
 function TaskTreeNode({
@@ -145,6 +168,7 @@ function TaskTreeNode({
   progressByTask,
   actions,
   narrow,
+  selection,
 }: TaskTreeNodeProps) {
   const { t } = useTranslation("tasks");
   const open = opened.has(task.id);
@@ -228,6 +252,7 @@ function TaskTreeNode({
               />
             </span>
           ) : null}
+          {selection != null ? <SelectBox task={task} selection={selection} /> : null}
           <span className={classes.chevron} data-open={open || undefined} aria-hidden>
             <IconChevronRight size={16} />
           </span>
@@ -431,6 +456,25 @@ function TaskTreeNode({
         </div>
       ) : null}
     </li>
+  );
+}
+
+/** (fork) 顶层行的勾选框; 点击不展开行. */
+function SelectBox({ task, selection }: { task: TaskListItem; selection: TaskTreeSelection }) {
+  const { t } = useTranslation("tasks");
+  if (!selection.isSelectable(task)) {
+    return <span style={{ width: 20, flexShrink: 0 }} aria-hidden />;
+  }
+  return (
+    <Checkbox
+      size="sm"
+      style={{ flexShrink: 0 }}
+      aria-label={t("groupCancel.selectRow", { id: task.id })}
+      checked={selection.selected.has(task.id)}
+      onChange={() => selection.onToggle(task.id)}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+    />
   );
 }
 
