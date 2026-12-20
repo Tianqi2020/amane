@@ -101,6 +101,7 @@ def _fresh_registry():
     anon_walls().configure(3, 30)
     yield
     anon_walls().reset()
+    anon_walls().configure(3, 30)
 
 
 def test_search_walls_pause_an_anonymous_site_and_gate_blocks_requests() -> None:
