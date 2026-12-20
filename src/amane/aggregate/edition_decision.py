@@ -47,6 +47,11 @@ _DELUXE = re.compile(r"豪華版|完全版|完全保存版|ディレクターズ
 
 _NFO_SITE = "local_nfo"
 
+UNDECIDED_REMASTER = "remaster"
+"""版次待定: 有 AI 重制版快照, 文件名 / 片长 / 分辨率分不出文件是原版还是重制."""
+UNDECIDED_NO_MATCH = "runtime_mismatch"
+"""版次待定: 文件比普通版长出一截, 又与特典版等非普通版快照的片长都对不上."""
+
 PRODUCT_KINDS = frozenset(EditionKind)
 
 
@@ -67,6 +72,8 @@ class EditionDecision:
     """商品级字段取哪个版次的快照."""
     undecided: bool = False
     """挑不准 (按普通版取): 记「版次待定」."""
+    undecided_reason: str = ""
+    """版次待定的原因: ``UNDECIDED_REMASTER`` (分不出原版与 AI 重制) 或 ``UNDECIDED_NO_MATCH`` (文件片长与各版本都对不上)."""
     basis: str = ""
     demoted: set[str] = field(default_factory=set)
     """版次与 ``target`` 不同的快照 (商品级字段排到最后)."""
@@ -221,10 +228,17 @@ def _kind_by_runtime(
     return next(iter(hits)) if len(hits) == 1 else None
 
 
-def _matches_no_snapshot(minutes: float, snapshots: Mapping[str, MediaMetadata]) -> bool:
-    """有快照给了不止一种片长、而文件的片长与其中每一个都差出容差: 文件不像任何一个商品."""
-    runtimes = {d.runtime for k, d in _evidence(snapshots).items() if d.runtime}
-    return len(runtimes) >= 2 and all(abs(minutes - r) > _tolerance(r) for r in runtimes)
+def _matches_no_snapshot(
+    minutes: float, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+) -> bool:
+    """存在非普通版 (特典版 / 分割版等) 的快照、而文件的片长与其中每一个都差出容差: 文件比普通版长出一截, 又不是那个特典版 -> 不像任何一个商品.
+    没有非普通版快照时不算 (文件比普通版长就是特典版, 只是没收到那一版的快照); 只是普通版各站片长写法不同也不算."""
+    others = {
+        d.runtime
+        for k, d in _evidence(snapshots).items()
+        if d.runtime and k in kinds and not _same_product(kinds[k], EditionKind.STANDARD)
+    }
+    return bool(others) and all(abs(minutes - r) > _tolerance(r) for r in others)
 
 
 def file_kind(
@@ -240,7 +254,7 @@ def file_kind(
         reference = median(standards)
         gap = minutes - reference
         if gap > max(_tolerance(reference), reference * 0.1):
-            if _matches_no_snapshot(minutes, snapshots):
+            if _matches_no_snapshot(minutes, kinds, snapshots):
                 return (
                     None,
                     "",
@@ -280,7 +294,10 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
     kind, basis = file_kind(facts or EditionFacts(), decision.kinds, snapshots)
     if kind is None:
         decision.target = EditionKind.STANDARD
-        decision.undecided = EditionKind.REMASTER in present or _file_matches_no_product(facts, snapshots)
+        if EditionKind.REMASTER in present:
+            decision.undecided, decision.undecided_reason = True, UNDECIDED_REMASTER
+        elif _file_matches_no_product(facts, decision.kinds, snapshots):
+            decision.undecided, decision.undecided_reason = True, UNDECIDED_NO_MATCH
     else:
         decision.target = kind
         decision.basis = basis
@@ -291,9 +308,11 @@ def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = 
     return decision
 
 
-def _file_matches_no_product(facts: EditionFacts | None, snapshots: Mapping[str, MediaMetadata]) -> bool:
+def _file_matches_no_product(
+    facts: EditionFacts | None, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+) -> bool:
     seconds = facts.seconds if facts is not None else None
-    return bool(seconds) and _matches_no_snapshot((seconds or 0) / 60, snapshots)
+    return bool(seconds) and _matches_no_snapshot((seconds or 0) / 60, kinds, snapshots)
 
 
 def _same_product(kind: EditionKind, target: EditionKind) -> bool:

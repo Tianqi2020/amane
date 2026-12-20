@@ -115,7 +115,7 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     two_lists_agree,
 )
 from .disagreement import find_field_disagreements
-from .edition_decision import EditionDecision, EditionFacts
+from .edition_decision import UNDECIDED_NO_MATCH, EditionDecision, EditionFacts
 from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
@@ -764,9 +764,9 @@ class ExecutionState:
     first_site: str | None = None
     """第一段里路由顺序第一个有结果的站."""
     identity_frozen: bool = False
+    """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
     anchor_doubted: bool = False
     """主群的锚被质疑: 第二段的权威站与锚判为不同片而撤销了已定的排除 (``_reopen_exclusions``). 与「只是有权威站降级而没定下」不同, 前者主群里的站也不可信 (系列闸)."""
-    """第一段没能定下主群 (平票 / 权威之间冲突): 第二段不再做排除."""
     judged: bool = False
     """用户文件的证据已在第一段做过处置 (胜出或 held): 之后的新站先与它比, 权威站不撤销它定下的排除."""
     deferred: dict[str, SiteExclusion] = _f(default_factory=dict)
@@ -788,9 +788,10 @@ class ExecutionState:
     witness_report: WitnessReport | None = None
     """第一段核对时用户文件证据的判定; 第二段新站按它处置 (胜出 => 对立的新站排除; 定不下 => 对立的新站 held)."""
     held: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """用户文件证据定不下时与它判为不同片的节点, 以及与主群没有任何正面一致的非权威站 (``no_positive_match``): 不排除 (快照与 raw 照留),
+    但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
     reissue: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
-    """再贩页 (同片、不同发行, 见 ``Judgement.reissue``): 留在主群, 版次按再版处理 (发售日等商品级字段让位)."""
-    """用户文件证据定不下时与它判为不同片的节点: 不排除 (快照与 raw 照留), 但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
+    """再贩页 (同片、不同发行, 见 ``Judgement.reissue`` / ``NewSites.reissue``): 版次按再版处理 (发售日等商品级字段让位)."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
     edition_facts: EditionFacts = _f(default_factory=EditionFacts)
     """(fork) 用户文件的版次事实 (片长 / 分辨率 / 文件名), 见 ``edition_decision``."""
@@ -1517,13 +1518,23 @@ def _judge_phase(
         wrong_views = build_views(
             (node.site, state.fetched.get(node.cache_key)) for node in graph.nodes if node.cache_key in state.excluded
         )
-        found, disputed = judge_new_sites(views, main_views, state.first_site, wrong_views)
+        fd = state.witness.file_duration if state.witness is not None else None
+        new_sites = judge_new_sites(views, main_views, state.first_site, wrong_views, fd)
+        found, disputed = new_sites.excluded, new_sites.disputed
         # 第二段新增的站同第一段的口径: 权威站没有与主群的权威锚互相印证 (含前缀不同、cid 对不上) 的降级并记存疑,
         # 非权威站有硬冲突又没有印证的, 图片 / 剧照 / 预告不进候选表. 这里的存疑不撤销已有排除 (比不出不是「锚错了」的证据).
+        # 非权威站与主群没有任何正面一致的 held (不供值); 权威站与锚只差日期 / 片商的是再贩页 (同片不同发行, 版次按再版).
         keys = [(n.site, n.cache_key) for n in phase_nodes]
         demoted_sites = {n.site for n in graph.nodes if n.cache_key in state.demoted}
+        held = {s: e for s, e in new_sites.held.items() if s not in demoted_sites}  # 降级的站已有处置 (同第一段)
+        state.held.update(exclusions_by_key(held, keys))
+        state.reissue.update(exclusions_by_key(new_sites.reissue, keys))
+        for exclusion in held.values():
+            current().warning("source held: no positive identity match", site=exclusion.site, number=state.number)
         unverified = {
-            s: e for s, e in unverified_authorities(views, main_views).items() if s not in found and s not in disputed
+            s: e
+            for s, e in unverified_authorities(views, main_views).items()
+            if s not in found and s not in disputed and s not in new_sites.reissue
         }
         state.demoted.update(exclusions_by_key(unverified, keys))
         for site, exclusion in unverified.items():
@@ -1612,7 +1623,7 @@ def _resolve_deferred(
         compare_views(a, v).relation for a in anchors for v in new_auth if site_group(a.site) != site_group(v.site)
     ]
     if Relation.DIFFERENT in relations:
-        _, disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site)
+        disputed = judge_new_sites(new_auth, list(by_site.values()), state.first_site).disputed
         state.disputed.update(disputed)
         for exclusion in disputed.values():
             current().warning(
@@ -2692,6 +2703,25 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             key.split(":", 1)[0] if ":" in key else key: f"{kind.value}: {title_by_key.get(key, '')}".strip()
             for key, kind in edition.kinds.items()
         }
+        kinds_text = ", ".join(f"{k}={v.value}" for k, v in edition.kinds.items())
+        if edition.undecided_reason == UNDECIDED_NO_MATCH:
+            runtimes = {
+                key: data.runtime
+                for key, data in state.usable.items()
+                if data is not None and key in edition.kinds and data.runtime
+            }
+            seconds = state.edition_facts.seconds
+            file_text = f"{seconds / 60:.1f} 分" if seconds else "未知"
+            cause = (
+                f"文件片长 ({file_text}) 比普通版长出一截, 又与特典版等其它版本的片长都对不上 "
+                f"(各来源片长: {', '.join(f'{k}={v}' for k, v in runtimes.items())}), 判不出文件是哪个版本; "
+                "片长 / 版本标签 / 配信日暂按普通版取, 不加版本标签"
+            )
+        else:
+            cause = (
+                "文件是普通版还是重制版 (AI リマスター) 判不准 (依据: 文件名 / 片长 / 分辨率都没有定论), "
+                "商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取"
+            )
         out.append(
             {
                 "field": str(MetadataField.TITLE),
@@ -2699,11 +2729,7 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "value": state.result.title,
                 "alternative": title_by_key.get(remaster or "", "") or state.result.title,
                 "evidence": evidence,
-                "reason": (
-                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: 文件是普通版还是重制版 (AI リマスター) 判不准 "
-                    f"(依据: 文件名 / 片长 / 分辨率都没有定论), 商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取; "
-                    f"各来源的版次: {', '.join(f'{k}={v.value}' for k, v in edition.kinds.items())}"
-                ),
+                "reason": f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: {cause}; 各来源的版次: {kinds_text}",
             }
         )
     return out
@@ -2731,9 +2757,10 @@ def _foreign_remaster_keys(state: ExecutionState) -> set[SourceKey]:
 
 
 def _disputed_site_names(state: ExecutionState) -> set[str]:
-    """来源链接 / 外部编号 / 评分里要让位的存疑站 (名): 锚被质疑 (撤销了排除 / 推迟了扎堆站的排除) 时存疑是双向的, 谁对谁错不知道,
-    不让位; 否则存疑站可能是另一部片, 不当本片的引用."""
-    if state.anchor_doubted or state.deferred:
+    """来源链接 / 外部编号 / 评分里要让位的存疑站 (名): 锚被质疑 (撤销了排除 / 推迟了扎堆站的排除) 或第一段没定下主群 (平票 / 权威站
+    之间分不出对错, ``identity_frozen`` 且主群为空) 时存疑是双向的, 谁对谁错不知道, 不让位 (存疑标记只落在排列靠后的站, 让位会让结果随站点
+    顺序变); 否则 (主群已定, 存疑站是没能与锚互相印证的站) 存疑站可能是另一部片, 不当本片的引用."""
+    if state.anchor_doubted or state.deferred or (state.identity_frozen and not state.main_sites):
         return set()
     return set(state.disputed)
 
