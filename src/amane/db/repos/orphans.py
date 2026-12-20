@@ -15,7 +15,9 @@ from sqlmodel import col
 from sqlmodel import select as sm_select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.actor_dup import is_short_kana  # (fork)
 from ...enums import ActorField, ActorGender  # (fork)
+from ...performer_flag.kinds import FlagLevel  # (fork)
 from ..actor_trust_models import ActorTrustedSite  # (fork)
 from ..models import (
     Actor,
@@ -23,6 +25,7 @@ from ..models import (
     ActorUserTag,
     Director,
     FacetDedupReview,
+    FacetDedupStatus,
     FacetKind,
     FacetRule,
     Metadata,
@@ -163,10 +166,16 @@ async def _referenced_names(
     return names
 
 
+# (fork) 用户自己判过的查重记录; 待审、自动合并与重审撤回是程序做的.
+_USER_REVIEW_STATUSES: Final = frozenset(
+    {FacetDedupStatus.MERGED, FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE, FacetDedupStatus.RENAMED}
+)
+
+
 async def _rule_and_review_names(
     session: AsyncSession, kinds: Collection[FacetKind]
-) -> tuple[dict[FacetKind, set[str]], dict[FacetKind, set[str]]]:
-    """分类规则 (别名 / 屏蔽) 与重名查重记录里出现过的名字, 按种类."""
+) -> tuple[dict[FacetKind, set[str]], dict[FacetKind, set[str]], dict[FacetKind, set[str]]]:
+    """分类规则 (别名 / 屏蔽) 与重名查重记录里出现过的名字, 按种类; (fork) 第三项只算用户判过的查重记录 (``_USER_REVIEW_STATUSES``)."""
     conn = await session.connection()
     rule_names: dict[FacetKind, set[str]] = {}
     for kind, source, target in (
@@ -178,21 +187,24 @@ async def _rule_and_review_names(
             if target:
                 bucket.add(target)
     review_names: dict[FacetKind, set[str]] = {}
-    for kind, names, suggested, decided in (
+    user_review_names: dict[FacetKind, set[str]] = {}  # (fork)
+    for kind, names, suggested, decided, status in (
         await conn.execute(
             select(
                 col(FacetDedupReview.kind),
                 col(FacetDedupReview.names),
                 col(FacetDedupReview.suggested_canonical),
                 col(FacetDedupReview.decided_canonical),
+                col(FacetDedupReview.status),
             )
         )
     ).all():
         if kind in kinds:
-            bucket = review_names.setdefault(kind, set())
-            bucket.update(n for n in names or [] if isinstance(n, str))
-            bucket.update(n for n in (suggested, decided) if n)
-    return rule_names, review_names
+            row_names = {n for n in names or [] if isinstance(n, str)} | {n for n in (suggested, decided) if n}
+            review_names.setdefault(kind, set()).update(row_names)
+            if status in _USER_REVIEW_STATUSES:
+                user_review_names.setdefault(kind, set()).update(row_names)
+    return rule_names, review_names, user_review_names
 
 
 async def _pushed_actor_ids(session: AsyncSession) -> set[int]:
@@ -231,6 +243,12 @@ def _candidate_query(kind: FacetKind) -> Any:
             exists(select(literal(1)).where(col(ActorUserTag.actor_id) == col(Actor.id))).label("user_tagged"),
             exists(select(literal(1)).where(col(ActorAlias.actor_id) == col(Actor.id))).label("has_alias"),
             exists(select(literal(1)).where(col(ActorPerformerFlag.actor_id) == col(Actor.id))).label("flagged"),
+            exists(  # (fork) 不只是撞名 (``name_only``) 的标记
+                select(literal(1)).where(
+                    col(ActorPerformerFlag.actor_id) == col(Actor.id),
+                    col(ActorPerformerFlag.level) != FlagLevel.NAME_ONLY,
+                )
+            ).label("flag_backed"),
             exists(select(literal(1)).where(col(ActorTrustedSite.actor_id) == col(Actor.id))).label(
                 "trusted"
             ),  # (fork)
@@ -265,13 +283,14 @@ async def scan_orphans(
       有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列);
       (fork) 性别为男且没有变性 / 伪娘标记的演员, 人物资料与别名行都不算保护: 他们不会出现在影片上 (``data-model.md`` 只收女演员),
       资料与别名都是刮削写入的; 用户标签 / 锁定 / 推送 / 可信站这些用户自己的动作照常保护;
+      (fork) 展示名只是没有姓的短假名 (``is_short_kana``) 的演员同样不认人物资料、别名行与撞名标记, 查重记录只认用户判过的;
     - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
     导演只有名字与收藏位, 没有别的资料列.
     """
     wanted_set = set(kinds)
     wanted = [kind for kind in ORPHAN_KINDS if kind in wanted_set]
     referenced = await _referenced_names(session, wanted, only)
-    rule_names, review_names = await _rule_and_review_names(session, wanted_set)
+    rule_names, review_names, user_review_names = await _rule_and_review_names(session, wanted_set)
     pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted_set else set()
     conn = await session.connection()
     results: list[OrphanKindScan] = []
@@ -308,9 +327,12 @@ async def scan_orphans(
             reasons: list[str] = []
             if kind is not FacetKind.ACTOR and row.favorite:
                 reasons.append(PROTECT_FAVORITE)
+            # (fork) 只有名没有姓的短假名演员 (``is_short_kana``): 实体只因某部片只写了名而建, 按这个名字搜到的资料、别名、撞名标记多是别人的;
+            # 没有影片引用时这些与程序生成的查重记录都不算保护, 只看用户自己的动作 (判过的查重、规则、标签、锁定、推送、可信站).
+            given_only = kind is FacetKind.ACTOR and is_short_kana(row.name)
             if row.name in rule_names.get(kind, ()):
                 reasons.append(PROTECT_FACET_RULE)
-            if row.name in review_names.get(kind, ()):
+            if row.name in (user_review_names if given_only else review_names).get(kind, ()):
                 reasons.append(PROTECT_DEDUP_REVIEW)
             if kind is FacetKind.ACTOR:
                 if row.user_tagged:
@@ -319,14 +341,15 @@ async def scan_orphans(
                     reasons.append(PROTECT_LOCKED)
                 # (fork) 男演员 (NFO 只收女演员, 没有变性 / 伪娘标记就不会再出现在影片上): 没有影片引用时, 刮削写入的人物资料与别名都不留;
                 # 有标记的男演员仍由 ``flagged`` 保护, 锁定 / 用户标签 / 推送 / 可信站等用户动作照旧.
-                scraped_only = row.male and not row.flagged
+                flagged = row.flag_backed if given_only else row.flagged
+                scraped_only = (row.male and not flagged) or given_only
                 if row.has_alias and not scraped_only:
                     reasons.append(PROTECT_ALIASES)
                 if row.id in pushed:
                     reasons.append(PROTECT_PUSHED)
                 if row.person and not scraped_only:
                     reasons.append(PROTECT_PERSON)
-                if row.flagged:
+                if flagged:
                     reasons.append(PROTECT_PERFORMER_FLAG)
                 if row.trusted:  # (fork)
                     reasons.append(PROTECT_TRUSTED_SITE)

@@ -9,6 +9,9 @@ from amane.db.models import (
     ActorAlias,
     ActorUserTag,
     Director,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetDedupStatus,
     FacetKind,
     FacetRule,
     FacetRuleAction,
@@ -286,3 +289,66 @@ async def test_gender_only_field_source_is_not_person_data(
     got = await _names(repo, FacetKind.ACTOR)
     assert (got["items"] == ["N・Yさん"]) is orphan
     assert ("person_data" in got["protected"]) is not orphan
+
+
+@pytest.mark.parametrize(
+    ("touch", "given_kept", "full_kept"),
+    [
+        pytest.param("raw", False, True, id="按名字搜来的站点快照: 只写名不保留, 全名保留"),
+        pytest.param("image", False, True, id="头像地址: 同上"),
+        pytest.param("alias", False, True, id="刮削写入的别名行: 同上"),
+        pytest.param("flag_name_only", False, True, id="只撞名的变性标记: 同上"),
+        pytest.param("flag_confirmed", True, True, id="有硬证据的变性标记: 都保留"),
+        pytest.param("review_pending", False, True, id="程序生成的待审: 同上"),
+        pytest.param("review_auto", False, True, id="自动合并记录: 同上"),
+        pytest.param("review_withdrawn", False, True, id="重审撤回的记录: 同上"),
+        pytest.param("review_rejected", True, True, id="用户判过不是同一个: 都保留"),
+        pytest.param("review_merged", True, True, id="用户确认合并: 都保留"),
+        pytest.param("locked", True, True, id="锁定字段: 都保留"),
+        pytest.param("rule", True, True, id="分类规则: 都保留"),
+        pytest.param("none", False, False, id="什么都没有: 都清"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_given_name_only_actor_is_kept_only_by_user_actions(
+    repo: Repository, touch: str, given_kept: bool, full_kept: bool
+) -> None:
+    """(fork) 只写名的短假名演员 (りか): 换成全名后没有影片, 按名字搜来的资料 / 别名 / 撞名标记 / 程序生成的查重记录都不保留它;
+    用户自己的动作照常保留. 同样条件下全名演员 (逢見リカ) 仍按资料保留."""
+    statuses = {
+        "review_pending": FacetDedupStatus.PENDING,
+        "review_auto": FacetDedupStatus.AUTO_MERGED,
+        "review_withdrawn": FacetDedupStatus.WITHDRAWN,
+        "review_rejected": FacetDedupStatus.REJECTED,
+        "review_merged": FacetDedupStatus.MERGED,
+    }
+    for name in ("りか", "逢見リカ"):
+        actor = Actor(
+            name=name,
+            raw={"minnano": {"name": "三島奈津子"}} if touch == "raw" else {},
+            image_urls=["http://x/a.jpg"] if touch == "image" else [],
+            locked_fields=["birthday"] if touch == "locked" else [],
+        )
+        await _add(repo, actor)
+        actor_id = _must(actor.id)
+        if touch == "alias":
+            await _add(repo, ActorAlias(actor_id=actor_id, name=f"{name}別名"))
+        if touch.startswith("flag_"):
+            await _add(repo, ActorPerformerFlag(actor_id=actor_id, level=touch.removeprefix("flag_")))
+        if touch in statuses:
+            await _add(
+                repo,
+                FacetDedupReview(
+                    kind=FacetKind.ACTOR,
+                    names=["別の人", name],
+                    source=FacetDedupSource.SOUGOUWIKI,
+                    status=statuses[touch],
+                ),
+            )
+        if touch == "rule":
+            await _add(
+                repo, FacetRule(kind=FacetKind.ACTOR, source_name=name, action=FacetRuleAction.ALIAS, target_name="x")
+            )
+    orphans = (await _names(repo, FacetKind.ACTOR))["items"]
+    assert ("りか" not in orphans) is given_kept
+    assert ("逢見リカ" not in orphans) is full_kept
