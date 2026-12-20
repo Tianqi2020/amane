@@ -51,6 +51,18 @@ def _site(**fields: Any) -> dict[str, Any]:
             {"network": {"proxy": "http://h:1"}}, {"network": {"proxy": None}}, ["network.proxy"], id="全局代理"
         ),
         pytest.param(
+            {"network": {"proxy_exits": {"us": {"url": "http://h:1"}, "jp": {"url": "http://h:2"}}}},
+            {"network": {"proxy_exits": {"us": {"url": ""}}}},
+            ["network.proxy_exits.us.url", "network.proxy_exits.jp.url"],
+            id="代理池出口地址清空或整个出口没了",
+        ),
+        pytest.param(
+            {"network": {"proxy_exits": {"us": {"url": "http://h:1"}}}},
+            {"network": {"proxy_exits": {"us": {"url": "http://h:3"}, "jp": {"url": ""}}}},
+            [],
+            id="出口换地址、新加空出口不算",
+        ),
+        pytest.param(
             {"discard": {"previous_passwords": ["OLD"]}}, {"discard": {"previous_passwords": []}}, [], id="列表字段不管"
         ),
         pytest.param({"plugins": {"p": {"config": {"k": "v"}}}}, {"plugins": {}}, [], id="插件配置不管"),

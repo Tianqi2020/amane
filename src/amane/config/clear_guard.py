@@ -37,9 +37,10 @@ EXTRA_PROTECTED: tuple[str, ...] = (
     "scraping.site_config.*.proxy",
     "scraping.site_config.*.proxy_exits",
     "network.proxy",
+    "network.proxy_exits.*.url",
     "forum.proxy",
 )
-"""不是凭据、但丢了同样会让站点失效的项: 站点与全局的代理 / 出口 (javdb 退回全局日本出口就被地区封锁)."""
+"""不是凭据、但丢了同样会让站点失效的项: 站点与全局的代理、站点选的出口与代理池出口的地址 (javdb 退回全局日本出口就被地区封锁)."""
 
 _CREDENTIAL_KINDS: frozenset[object] = frozenset({True, "dsn", "env"})
 

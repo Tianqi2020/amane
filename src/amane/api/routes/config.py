@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ValidationError
 
 from ...app.runtime import AppRuntime
@@ -91,6 +91,7 @@ async def fill_detected_command(req: dict[str, Any], current: dict[str, Any]) ->
 _KEY_DEPTH = 3
 """日志里键名最多记到第几层 (``scraping.site_config.javdb`` 为止): 再深的 (cookie 名一类用户填的名字) 不记."""
 _MISSING = object()
+_USER_AGENT_LOG_MAX = 200  # (fork) request_origin
 _MASKED = re.compile(r"(?:\*{3})+")
 """整个值就是遮蔽格式 (``***``) 才当没变; 值里碰巧带 ``***`` 不算."""
 
@@ -131,7 +132,20 @@ def log_keys(patch: Mapping[str, Any], current: Mapping[str, Any] | None) -> dic
     return {"keys": changed_keys(patch), "keys_basis": "submitted"}
 
 
-async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime: AppRuntime, repo: Repository) -> None:
+def request_origin(request: Request) -> dict[str, str]:  # (fork)
+    """(fork) 这次保存是谁发的: 来源地址与 User-Agent, 记进保存日志, 查「谁清空了设置」时据此分清设置页与脚本."""
+    client = request.client.host if request.client is not None else ""
+    return {"client": client, "user_agent": request.headers.get("user-agent", "")[:_USER_AGENT_LOG_MAX]}
+
+
+async def save_config_patch(
+    req: dict[str, Any],
+    config: ConfigManager,
+    runtime: AppRuntime,
+    repo: Repository,
+    *,
+    origin: Mapping[str, str] | None = None,  # (fork) request_origin
+) -> None:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``.
 
     请求体里的保留键 ``_confirm_rebind`` (``CONFIRM_KEY``): 用户已确认这些地址改了之后, 已保存的凭据照旧发往新地址.
@@ -156,7 +170,7 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
         before: Mapping[str, Any] | None = config.hot.model_dump(mode="json")
     except Exception:
         before = None
-    logger.info("config update requested", sections=changed_sections, **log_keys(req, before))
+    logger.info("config update requested", sections=changed_sections, **log_keys(req, before), **(origin or {}))
 
     try:
         # 前端把没动过的密钥原样带回占位: 换回当前原值, 占位永远不写进配置. 空串 / null 才是清除.
@@ -176,7 +190,9 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
         if "discard" in req:
             await _check_archive_root(preview.discard.archive_root, repo)
     except ClearConfirmRequired as e:  # (fork) 先于 ValueError: 回 409 让设置页弹窗确认
-        logger.warning("config update needs clear confirmation", paths=e.paths, sections=changed_sections)
+        logger.warning(
+            "config update needs clear confirmation", paths=e.paths, sections=changed_sections, **(origin or {})
+        )
         raise HTTPException(
             status_code=409, detail={"code": "confirm_clear", "paths": e.paths, "message": str(e)}
         ) from e
@@ -217,8 +233,10 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
 
 
 @router.patch("", response_model=None, responses={200: {"model": HotSettings}})
-async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> dict[str, Any]:
-    await save_config_patch(req, config, runtime, repo)
+async def update_config(
+    req: dict[str, Any], request: Request, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep
+) -> dict[str, Any]:
+    await save_config_patch(req, config, runtime, repo, origin=request_origin(request))  # (fork) origin
     return public_config(config)
 
 

@@ -319,6 +319,7 @@ async def test_config_update_log_has_the_changed_key_names_but_no_values(client:
     requested = next(entry for entry in logs if entry["event"] == "config update requested")
     assert requested["keys"] == ["forum.enabled", "llm.api_key", "scraping.site_config.javdb"]
     assert requested["keys_basis"] == "changed"
+    assert requested["client"] and requested["user_agent"].startswith("python-httpx")  # (fork) 谁发的保存
     assert "FAKE-NEW" not in str(logs)
 
 
@@ -347,8 +348,11 @@ async def test_clearing_saved_credentials_needs_confirmation(client: AsyncClient
     """(fork) 把已保存的凭据 / 站点出口清空: 没确认回 409 (只带路径, 不带值), 设置不变; 带 ``_confirm_clear`` 才清."""
     _seed(app)
     patch = {"media_server": {"api_key": ""}, "scraping": {"site_config": {"javdb": {"cookie": {}}}}}
-    refused = await client.patch("config", json=patch)
+    with structlog.testing.capture_logs() as logs:
+        refused = await client.patch("config", json=patch)
     assert refused.status_code == 409, refused.text
+    warned = next(entry for entry in logs if entry["event"] == "config update needs clear confirmation")
+    assert warned["client"] and warned["user_agent"].startswith("python-httpx")
     detail = refused.json()["detail"]
     assert detail["code"] == "confirm_clear"
     assert detail["paths"] == ["media_server.api_key", "scraping.site_config.javdb.cookie"]
