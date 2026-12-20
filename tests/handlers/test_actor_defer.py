@@ -244,6 +244,21 @@ async def test_no_defer_payload_ignores_cap(repo: Repository) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_task_naming_javdb_waits_instead_of_deferring_itself(repo: Repository) -> None:
+    """点名站的任务 (站点失败重试等, ``only_sites``) 整个任务就是为了请求这个站: 不设排队上限, 否则它只会放弃自己再排一个一样的补抓
+    (dev 库 12-17: 697 个这样的重试任务全部 queue_timeout 后又排出 534 个 no_defer 补抓, 白跑整条管线)."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"]), queue=1.5)
+    crawlers, _ = _crawlers(javdb)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), _hot(defer_max_wait_seconds=1))
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, only_sites=["javdb"], no_organize=True))
+    assert result.result is not None
+    assert result.result.failed_sites == []
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)
+    assert not any(f.task_type is TaskType.ACTOR_SCRAPE for f in result.followups)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_deferred_javdb_falls_back_to_stored_snapshot_even_without_cache(
     repo: Repository, tmp_path: Path
 ) -> None:

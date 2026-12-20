@@ -495,7 +495,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                             str(site),
                             enabled=cfg.defer_slow_sites,
                             seconds=cfg.defer_max_wait_seconds,
-                            retry=payload.no_defer,
+                            retry=payload.no_defer or named_sites,  # 点名站的任务 (失败重试) 本身就是为这个站来的: 不自己放弃再排一个
                         ),
                         deferred_by_queue,
                         found_urls,
