@@ -222,14 +222,14 @@ async def test_translator_success_when_gate_open() -> None:
 
 
 def test_tags_parsing_and_model_match() -> None:
-    names = parse_tag_names({"models": [{"name": "sakura-x:latest"}, {"model": "qwen3:8b"}, "junk", {"name": ""}]})
-    assert names == ["sakura-x:latest", "qwen3:8b"]
+    names = parse_tag_names({"models": [{"name": "model-a:latest"}, {"model": "model-b:8b"}, "junk", {"name": ""}]})
+    assert names == ["model-a:latest", "model-b:8b"]
     assert parse_tag_names({"error": "x"}) is None
-    assert model_in_list("sakura-x", names) is True  # 不带标签 = :latest
-    assert model_in_list("qwen3:8b", names) is True
+    assert model_in_list("model-a", names) is True  # 不带标签 = :latest
+    assert model_in_list("model-b:8b", names) is True
     assert model_in_list("qwen3", names) is False
-    assert model_in_list("sakura-x", []) is False  # 空列表 = 确实一个模型都没有
-    assert model_in_list("sakura-x", None) is None
+    assert model_in_list("model-a", []) is False  # 空列表 = 确实一个模型都没有
+    assert model_in_list("model-a", None) is None
 
 
 def test_configured_models_dir_reads_settings_then_environment() -> None:
