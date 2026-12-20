@@ -347,7 +347,9 @@ class TestClearing:
         outcome = await repo.clear_group_tasks(loose.group_id or 0)
         assert outcome.deleted == 1
         await repo.prune_empty_task_groups([loose.group_id or 0])
-        assert await repo.get_task_group(loose.group_id or 0) is not None  # 零散任务组常驻
+        assert (
+            await repo.get_task_group(loose.group_id or 0) is None
+        )  # 零散任务组按天分组, 空了同样删, 当天再有任务时重建
 
     async def test_cancelled_is_counted_apart_from_failed(self, repo: Repository) -> None:
         gid = await self._group(repo, TaskStatus.DONE, (TaskStatus.FAILED, TASK_CANCEL_ERROR), (TaskStatus.FAILED, "x"))
@@ -394,15 +396,15 @@ class TestClearing:
         second = await repo.create_task_group(TaskGroupKind.SCAN)
         assert (second.id or 0) > (first.id or 0)
 
-    async def test_prune_keeps_the_resident_loose_group(self, repo: Repository) -> None:
+    async def test_prune_removes_empty_loose_day_groups(self, repo: Repository) -> None:
         loose_task = await repo.create_task(TaskType.CLEANUP, {})
         loose_id = loose_task.group_id or 0
         scan = await repo.create_task_group(TaskGroupKind.SCAN)
         removed = await repo.prune_empty_task_groups([scan.id or 0])
         assert removed == 1 and await repo.get_task_group(scan.id or 0) is None
         await repo.delete_tasks([loose_task.id])
-        assert await repo.prune_empty_task_groups([loose_id]) == 0
-        assert await repo.get_task_group(loose_id) is not None
+        assert await repo.prune_empty_task_groups([loose_id]) == 1
+        assert await repo.get_task_group(loose_id) is None
 
 
 @pytest.mark.parametrize("kind", list(TaskGroupKind))

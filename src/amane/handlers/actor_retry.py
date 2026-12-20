@@ -25,6 +25,7 @@ import structlog
 
 from ..aggregate.stale import is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
+from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from .models import ActorScrapePayload
 
@@ -93,11 +94,12 @@ async def schedule_actor_retries(
     picked = [actor_id for actor_id in sorted(due) if actor_id not in busy][:limit]
     if not picked:
         return 0
-    await repo.create_tasks(
-        TaskType.ACTOR_SCRAPE,
-        [ActorScrapePayload(actor_id=i, only_sites=sorted(due[i]), no_organize=True) for i in picked],
-        priority=PRIORITY,
-    )
+    with as_system_origin():
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, only_sites=sorted(due[i]), no_organize=True) for i in picked],
+            priority=PRIORITY,
+        )
     await repo.mark_actor_sites_retried([(i, site) for i in picked for site in sorted(due[i])], now=stamp)
     return len(picked)
 

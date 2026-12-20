@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskType
+from ..db.task_group_context import as_system_origin
 from ..handlers.models import PerformerFlagSyncPayload
 from ..handlers.performer_flag_sync import STORE_FILENAME
 from .kinds import ListSource
@@ -77,7 +78,8 @@ class PerformerFlagAutoSync:
             await store.close()
         if not due:
             return None
-        task = await self._repo.create_task_if_none_active(TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload())
+        with as_system_origin():
+            task = await self._repo.create_task_if_none_active(TaskType.PERFORMER_FLAG_SYNC, PerformerFlagSyncPayload())
         return task.id if task is not None else None
 
     async def tick_recompute(self, *, now: float | None = None) -> bool:

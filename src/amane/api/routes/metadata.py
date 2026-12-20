@@ -90,6 +90,7 @@ from ..support.costars import costar_item
 from ..support.feature_tags import favorited_ids
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
+from ..support.site_dedupe import recent_ok_indexes
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
@@ -438,6 +439,9 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 fresh_sites=list(req.fresh_sites),
             )
         )
+    # (fork) 只补某一站: 该站该号最近已成功取到的不再重复提交.
+    already = await recent_ok_indexes(repo, payloads)
+    payloads = [p for i, p in enumerate(payloads) if i not in already]
     # 批量提交动辄数百条, 逐条提交会重复付出事务开销
     group = (
         await repo.create_task_group(
@@ -448,7 +452,7 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
     )
     tasks = await repo.create_tasks(TaskType.SCRAPE, payloads, group_id=group.id if group else None)
     task_ids = [task.id for task in tasks if task.id is not None]
-    skipped = len(req.ids) - len(ids)
+    skipped = len(req.ids) - len(ids) + len(already)
     logger.info("metadata batch scrape submitted", submitted=len(task_ids), missing=missing, skipped=skipped)
     return MetadataBatchScrapeResponse(submitted=len(task_ids), missing=missing, skipped=skipped, task_ids=task_ids)
 

@@ -53,8 +53,8 @@ _VERDICT_COLUMNS = (
     "verdict TEXT NOT NULL, duration_relation TEXT, site_runtime INTEGER, relation_to_witness TEXT, "
     "conflicts_with TEXT, dimensions TEXT, basis TEXT, strength TEXT, ruling_id INTEGER, product_key TEXT, edition TEXT"
 )
-_APPENDED_COLUMNS: dict[str, dict[str, str]] = {VERDICTS: {"edition": "TEXT"}}
-"""建表之后才追加的列 (旧库没有): 打开时按列名补, 只追加、不改旧行. ``edition`` 是来源选中的商品版次 (``EditionRef`` 的 JSON; 没换商品为空)."""
+_APPENDED_COLUMNS: dict[str, dict[str, str]] = {VERDICTS: {"edition": "TEXT"}, RESULTS: {"inputs_digest": "TEXT"}}
+"""建表之后才追加的列 (旧库没有): 打开时按列名补, 只追加、不改旧行. ``edition`` 是来源选中的商品版次 (``EditionRef`` 的 JSON; 没换商品为空); 重算结果表的 ``inputs_digest`` 是算这一行时输入的摘要 (「要模型」结果的复用依据)."""
 _VALUE_COLUMNS = (
     "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "task_id INTEGER, field TEXT NOT NULL, item_index INTEGER NOT NULL DEFAULT 0, item_group TEXT, "

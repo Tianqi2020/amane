@@ -465,6 +465,32 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """当前热配置下的裁决器; 未启用或缺密钥时为 None."""
         return self._adjudicator
 
+    async def preflight(self, payload: ScrapePayload, created_at: datetime | None) -> TaskResult[ScrapeResult] | None:
+        """补抓 (只补一个站, 且点名要重新请求它, 不挂文件) 开跑前: 该站这部片在任务创建之后已有成功的新结果就不再做 (同号重复提交 /
+        自动补抓与手动补抓撞车时, 后到的任务不白跑整条管线). 判不出来 (没有创建时间、查询出错) 一律照常跑."""
+        if (
+            created_at is None
+            or payload.media_file_id
+            or payload.offline
+            or len(payload.only_sites) != 1
+            or payload.only_sites[0] not in payload.fresh_sites
+        ):
+            return None
+        site = payload.only_sites[0]
+        try:
+            fresh = await self._store_repo.list_site_ok_numbers(site, [payload.number], created_at)
+        except Exception:
+            current().warning(
+                "scrape preflight lookup failed, running normally", number=payload.number, site=site, exc_info=True
+            )
+            return None
+        if payload.number.strip().upper() not in fresh:
+            return None
+        current().info("scrape skipped, site already fetched after task creation", number=payload.number, site=site)
+        return TaskResult(
+            success=True, result=ScrapeResult(field_sources={}, failed_sites=[], skipped="fresh_result_exists")
+        )
+
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
         roster = await self._cast_roster.keys()  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)

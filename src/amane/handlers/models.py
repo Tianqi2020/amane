@@ -354,6 +354,8 @@ class ScrapeResult(BaseModel):
     """离线采用时保留了库里原值的字段名, 原因是它们要调模型才算得出 (而离线不允许); 其余字段照常写入. 没有时不出现在载荷里."""
     kept_offline: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """离线采用时保留了库里原值的图片字段名, 原因是离线不联网 (不物化图片、不核对封面); 图片的变化由「重挑海报」(parts=images) 单独处理. 没有时不出现在载荷里."""
+    skipped: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """开跑前就判定不用做、当场完成时的原因 (``fresh_result_exists``: 补抓的站在任务创建之后已有新的成功结果); 正常跑完的任务不出现."""
     translation_ran: bool = Field(default=True, exclude_if=lambda v: v)
     """这次刮削是否跑了翻译 (有翻译器). 没跑 (翻译器未启用) 才写进载荷为 ``false``; 旧结果没有此键, 按「跑了」处理.
     没跑翻译的刮削不算补译, 不会清掉同一影片之前的翻译失败标记."""
@@ -879,6 +881,18 @@ class RecomputePayload(BaseModel):
     stale_since: datetime | None = Field(
         default=None, description="scope=stale_since: 最近一次判定早于这个时刻 (或没有判定) 的影片"
     )
+    fields: list[Literal["actors", "tags", "studio", "dates", "translation", "rating"]] = Field(
+        default_factory=list,
+        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
+    )
+    sites: list[str] = Field(
+        default_factory=list,
+        description="只重算 raw 里有这些来源站快照的影片 (站键, 多选取并集; 站的快照变了 / 站的规则改了时用); 空 = 不按来源站缩小. 与 scope 取交集",
+    )
+    reuse_cache: bool = Field(
+        default=True,
+        description="输入 (主库当前值、各站快照、规则设置与代码版本) 与上次一样、且上次结果是「需要模型」的片, 直接沿用上次结果、不再重跑管线; 关掉 = 一律重算",
+    )
     allow_model_calls: bool = Field(
         default=False, description="允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」"
     )
@@ -926,6 +940,8 @@ class RecomputeResult(BaseModel):
     """库里还留着旧 NFO 判定行、采用后会结案的片数 (这些片算 ``differs``)."""
     source_changed: int = 0
     """值没变但来源从旧 NFO 改成网上来源的片数 (这些片算 ``differs``)."""
+    reused: int = 0
+    """输入没变、直接沿用上次「需要模型」结果的片数 (没有重跑管线)."""
     last_id: int | None = None
     complete: bool = False
     """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""

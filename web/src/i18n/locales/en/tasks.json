@@ -1410,13 +1410,18 @@
       "retranslate": "Re-translate",
       "schedule": "Schedule",
       "loose": "Single tasks",
+      "system": "System tasks",
+      "recompute": "Offline recompute",
       "history": "Earlier tasks",
       "submit": "Submitted task"
     },
     "source": {
       "tasks_batch_submit": "Batch submit",
       "metadata_batch_scrape": "Batch re-scrape",
-      "feed_batch_scrape": "Feed scrape"
+      "feed_batch_scrape": "Feed scrape",
+      "recompute": "Offline recompute",
+      "recompute_adopt": "Adopt recompute results",
+      "recompute_rescrape": "Targeted re-scrape after recompute"
     },
     "status": {
       "active": "In progress",

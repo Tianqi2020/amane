@@ -18,6 +18,7 @@ import structlog
 
 from ..db.repos import RescueOutcome, RescueRecordResult
 from ..db.repos.rescue_failures import FAILED_STATUSES
+from ..db.task_group_context import as_system_origin
 from ..enums import MetadataField, TaskType
 from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability import current
@@ -179,7 +180,8 @@ async def schedule_recovered_retries(
             break
     if not payloads:
         return 0
-    await repo.create_tasks(TaskType.SCRAPE, payloads)
+    with as_system_origin():
+        await repo.create_tasks(TaskType.SCRAPE, payloads)
     await repo.mark_rescue_retried(picked)
     return len(payloads)
 

@@ -10,6 +10,7 @@ import {
   Stack,
   Table,
   Text,
+  TagsInput,
   TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
@@ -43,6 +44,9 @@ import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const SCOPES = ["all", "rule_change_id", "stale_since", "metadata_ids"] as const;
 type Scope = (typeof SCOPES)[number];
+/** 按字段组缩小范围 (与 `RecomputePayload.fields` 一致): 只重算这些字段有值的片 (翻译 = 上次因没开模型而没法翻译的片). */
+const FIELD_GROUPS = ["actors", "tags", "studio", "dates", "translation", "rating"] as const;
+type FieldGroup = (typeof FIELD_GROUPS)[number];
 const STATUSES = ["differs", "needs_model", "failed", "no_online_source", "same"] as const;
 const PAGE_SIZE = 50;
 /** 每秒几部的默认值, 与 `RecomputePayload.max_per_second` 一致. */
@@ -170,6 +174,9 @@ export function RecomputePanel() {
   const [ruleId, setRuleId] = useState("");
   const [idsText, setIdsText] = useState("");
   const [allowModel, setAllowModel] = useState(false);
+  const [fieldGroups, setFieldGroups] = useState<FieldGroup[]>([]);
+  const [siteKeys, setSiteKeys] = useState<string[]>([]);
+  const [reuseCache, setReuseCache] = useState(true);
   const [rate, setRate] = useState<number | string>(DEFAULT_RATE);
   const [runId, setRunId] = useState<string | null>(null);
   const [status, setStatus] = useLocalEnumPref("lineage.recompute.status", STATUSES, "differs");
@@ -261,6 +268,9 @@ export function RecomputePanel() {
         stale_since:
           scope === "stale_since" && staleSince ? new Date(staleSince).toISOString() : null,
         metadata_ids: scope === "metadata_ids" ? ids : [],
+        fields: fieldGroups,
+        sites: siteKeys.map((s) => s.trim()).filter((s) => s !== ""),
+        reuse_cache: reuseCache,
         allow_model_calls: allowModel,
         max_per_second: typeof rate === "number" ? rate : DEFAULT_RATE,
       },
@@ -290,6 +300,9 @@ export function RecomputePanel() {
         scope: run.scope as Scope,
         rule_change_id: (params.rule_change_id as string | null | undefined) ?? null,
         stale_since: (params.stale_since as string | null | undefined) ?? null,
+        fields: Array.isArray(params.fields) ? (params.fields as FieldGroup[]) : [],
+        sites: Array.isArray(params.sites) ? (params.sites as string[]) : [],
+        reuse_cache: params.reuse_cache !== false,
         allow_model_calls: Boolean(params.allow_model_calls),
         max_per_second:
           typeof params.max_per_second === "number" ? params.max_per_second : DEFAULT_RATE,
@@ -363,6 +376,25 @@ export function RecomputePanel() {
               w={260}
             />
           )}
+          <Stack gap={4}>
+            <Text size="sm" fw={500}>
+              {t("recompute.fieldGroups.label")}
+            </Text>
+            <EnumToggle
+              multiple
+              options={FIELD_GROUPS}
+              value={fieldGroups}
+              onChange={setFieldGroups}
+              getLabel={(f) => t(`recompute.fieldGroups.${f}`)}
+            />
+          </Stack>
+          <TagsInput
+            label={t("recompute.sites.label")}
+            placeholder={t("recompute.sites.placeholder")}
+            value={siteKeys}
+            onChange={setSiteKeys}
+            w={260}
+          />
           <NumberInput
             label={t("recompute.rate")}
             value={rate}
@@ -370,6 +402,11 @@ export function RecomputePanel() {
             min={1}
             max={200}
             w={110}
+          />
+          <Checkbox
+            label={t("recompute.reuseCache")}
+            checked={reuseCache}
+            onChange={(e) => setReuseCache(e.currentTarget.checked)}
           />
           <Checkbox
             label={t("recompute.allowModel")}
@@ -380,6 +417,9 @@ export function RecomputePanel() {
             {t("recompute.start")}
           </Button>
         </Group>
+        <Text size="xs" c="dimmed">
+          {t("recompute.narrowNote")}
+        </Text>
         {allowModel && (
           <Alert variant="light" color={toneColor("warning")}>
             {t("recompute.allowModelNote")}

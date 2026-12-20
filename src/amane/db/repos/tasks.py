@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple, cast
 
 import structlog
 from pydantic import BaseModel
@@ -34,7 +34,8 @@ from ..models import (
     TaskType,
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
-from ..task_group_context import current_group_id
+from ..task_group_context import current_group_id, system_origin
+from .actor_field_reviews import IDENTITY_INPUTS_KEY, actor_inputs_fingerprints  # (fork)
 from .base import (
     ENQUEUED_GROUPS_KEY,
     PERFORMER_FLAG_PENDING_KEY,
@@ -88,6 +89,18 @@ def _serial_conflict(task_type: TaskType, field: str) -> ColumnElement[bool]:
         )
         .exists(),
     )
+
+
+def _not_only_sites(blocked: Collection[str]) -> ColumnElement[bool]:
+    """候选不是「只补抓 ``blocked`` 里的站」的刮削任务 (``only_sites`` 为空 / 缺省的、含不在 ``blocked`` 里的站的都算)."""
+    clause = text(
+        "(tasks.type != :scrape_type OR COALESCE(json_array_length(tasks.payload, '$.only_sites'), 0) = 0 "
+        "OR EXISTS (SELECT 1 FROM json_each(tasks.payload, '$.only_sites') je WHERE je.value NOT IN :blocked_sites))"
+    ).bindparams(
+        bindparam("scrape_type", TaskType.SCRAPE.name),
+        bindparam("blocked_sites", sorted(set(blocked)), expanding=True),
+    )
+    return cast("ColumnElement[bool]", clause)
 
 
 def _latest_scrape_ids() -> SelectOfScalar[int | None]:
@@ -216,32 +229,43 @@ def _payload_dict(payload: dict[str, object] | BaseModel) -> dict[str, object]:
     return payload.model_dump(mode="json") if isinstance(payload, BaseModel) else payload
 
 
-async def _loose_group_id(session: AsyncSession) -> int:
-    """常驻的「零散任务」组; 不存在时 (全新库、迁移之外建的库) 当场建一行."""
+def _local_now() -> datetime:
+    """本地时区的当前时刻 (分组按本地日期; 测试里替换它来换天)."""
+    return datetime.now().astimezone()
+
+
+async def _day_group_id(session: AsyncSession, kind: TaskGroupKind, day: str | None = None) -> int:
+    """``kind`` 类 (零散 / 系统) 的「当天」组 (``params.day`` 为本地日期); 当天还没有就建一行, 隔天自然是新的一组."""
+    day = day or _local_now().date().isoformat()
     found = (
         await session.exec(
             select(col(TaskGroup.id))
-            .where(col(TaskGroup.kind) == TaskGroupKind.LOOSE)
+            .where(col(TaskGroup.kind) == kind, func.json_extract(col(TaskGroup.params), "$.day") == day)
             .order_by(col(TaskGroup.id))
             .limit(1)
         )
     ).first()
     if found is not None:
         return found
-    group = TaskGroup(kind=TaskGroupKind.LOOSE, status=TaskGroupStatus.FINISHED)
+    group = TaskGroup(kind=kind, title=day[5:], params={"day": day}, status=TaskGroupStatus.FINISHED)
     session.add(group)
     await session.flush()
     assert group.id is not None
     return group.id
 
 
-async def _resolve_group_id(session: AsyncSession, explicit: int | None) -> int:
-    """入队归属: 显式指定 > 当前任务所在组 (任务内再入队的继承) > 零散任务组."""
+async def _loose_group_id(session: AsyncSession, *, system: bool = False) -> int:
+    """没有显式分组、也不在任务里入队时的归属: 手动的归当天的「零散任务」组, 系统自动排的 (``system`` 或 ``as_system_origin``) 归当天的「系统任务」组."""
+    return await _day_group_id(session, TaskGroupKind.SYSTEM if system or system_origin.get() else TaskGroupKind.LOOSE)
+
+
+async def _resolve_group_id(session: AsyncSession, explicit: int | None, *, system: bool = False) -> int:
+    """入队归属: 显式指定 > 当前任务所在组 (任务内再入队的继承) > 当天的零散 / 系统任务组."""
     for candidate in (explicit, current_group_id.get()):
         # 组可能已被清除 (审核行里记的旧组号, 任务上下文里的组): 不存在就继续往下找.
         if candidate is not None and await session.get(TaskGroup, candidate) is not None:
             return candidate
-    return await _loose_group_id(session)
+    return await _loose_group_id(session, system=system)
 
 
 def _organize_file_ids(payload: dict[str, object]) -> list[int]:
@@ -659,7 +683,7 @@ PERFORMER_FLAG_RECOMPUTE_PRIORITY = -2  # (fork)
 async def _queue_performer_flag_recompute(session: AsyncSession) -> tuple[bool, int | None]:  # (fork)
     """排一条「变性/伪娘类标记重算」: 已有排队中 (还没开始跑) 的同类任务就不再排 (它开跑时读的是最新数据). 返回 (新建了吗, 所属分组).
 
-    调用方须已持有写锁 (写会话内). 一律放「零散任务」组, 不挂在触发它的刮削请求组下; 正在运行的重算看不到之后的变动, 所以只认排队中的.
+    调用方须已持有写锁 (写会话内). 一律放当天的「系统任务」组, 不挂在触发它的刮削请求组下; 正在运行的重算看不到之后的变动, 所以只认排队中的.
     """
     task_type = TaskType.PERFORMER_FLAG_RECOMPUTE
     queued = (
@@ -671,7 +695,7 @@ async def _queue_performer_flag_recompute(session: AsyncSession) -> tuple[bool, 
     ).first()
     if queued is not None:
         return False, queued.group_id
-    group = await _loose_group_id(session)
+    group = await _loose_group_id(session, system=True)
     await _insert_tasks(session, [_PendingTask(task_type, {}, PERFORMER_FLAG_RECOMPUTE_PRIORITY, None, group)])
     return True, group
 
@@ -754,7 +778,7 @@ class TasksRepoMixin(RepositoryMixinBase):
     async def _enqueue_identity_rechecks(self, session: AsyncSession, actor_ids: set[int]) -> None:
         """性别刚定下来、或新挂上了影片的演员里, 身份没定 (有 held / suspect / unchecked 的站) 的, 排一次「用已存快照重算身份」
         (``ActorScrapePayload.offline``: 不联网). 同一演员已有排队 / 运行中的演员刮削时由入队层复用. 与写入同一事务."""
-        pending: list[int] = []
+        unsettled: list[int] = []
         for chunk in chunks(sorted(actor_ids)):
             rows = await session.exec(
                 select(col(ActorIdentityRecord.actor_id))
@@ -764,7 +788,27 @@ class TasksRepoMixin(RepositoryMixinBase):
                 )
                 .distinct()
             )
-            pending.extend(int(i) for i in rows.all())
+            unsettled.extend(int(i) for i in rows.all())
+        # (fork) 输入 (性别 + 名下影片集合) 与上次核对时一样的演员不再排: 影片被重新刮削只是把同一批演员关联删掉再插回, 快照没变, 重算结果必然一样.
+        current = await actor_inputs_fingerprints(session, unsettled)
+        assessed: dict[int, set[str | None]] = {}
+        for chunk in chunks(sorted(unsettled)):
+            for record in (
+                await session.exec(
+                    select(ActorIdentityRecord).where(
+                        col(ActorIdentityRecord.actor_id).in_(chunk),
+                        col(ActorIdentityRecord.status).in_(UNSETTLED_IDENTITY_STATUSES),
+                    )
+                )
+            ).all():
+                assessed.setdefault(record.actor_id, set()).add((record.detail or {}).get(IDENTITY_INPUTS_KEY))
+        pending = [i for i in unsettled if assessed.get(i) != {current.get(i)}]
+        if len(pending) < len(unsettled):
+            logger.info(
+                "actor identity recheck skipped, inputs unchanged",
+                skipped=len(unsettled) - len(pending),
+                enqueued=len(pending),
+            )
         if not pending:
             return
         group = await _resolve_group_id(session, None)
@@ -840,8 +884,46 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return result.rowcount  # type: ignore[attr-defined]
 
+    async def list_site_ok_numbers(self, site: str, numbers: Collection[str], since: datetime) -> set[str]:
+        """这些番号里, 在 ``since`` 之后已有刮削任务成功取到 ``site`` 站 (结果里该站 ``outcome == ok``, 真的请求成功, 不含缓存命中) 的番号 (大写).
+
+        补抓任务开跑前判断「该站这部片已有比任务创建时间新的结果」、批量提交判重 (「该站该号已 ok」) 共用."""
+        wanted = sorted({n.strip().upper() for n in numbers if n.strip()})
+        if not wanted:
+            return set()
+        stamp = since.astimezone(UTC).replace(tzinfo=None) if since.tzinfo is not None else since
+        stmt = text(
+            "SELECT DISTINCT UPPER(json_extract(t.payload, '$.number')) FROM tasks t, json_each(t.result, '$.outcomes') o "
+            "WHERE t.type = :scrape AND t.status = :done AND t.finished_at > :since "
+            "AND UPPER(json_extract(t.payload, '$.number')) IN :numbers "
+            "AND json_extract(o.value, '$.outcome') = 'ok' "
+            "AND (json_extract(o.value, '$.site') = :site OR json_extract(o.value, '$.site') LIKE :site_prefix)"
+        ).bindparams(bindparam("numbers", expanding=True))
+        found: set[str] = set()
+        async with self._session() as session:
+            connection = await session.connection()
+            for batch in chunks(wanted):
+                rows = await connection.execute(
+                    stmt,
+                    {
+                        "scrape": TaskType.SCRAPE.name,
+                        "done": TaskStatus.DONE.name,
+                        "since": str(stamp),
+                        "numbers": batch,
+                        "site": site,
+                        "site_prefix": f"{site}:%",
+                    },
+                )
+                found.update(str(row[0]) for row in rows.all() if row[0])
+        return found
+
     async def create_task_if_none_active(
-        self, task_type: TaskType, payload: dict[str, object] | BaseModel, priority: int = 0
+        self,
+        task_type: TaskType,
+        payload: dict[str, object] | BaseModel,
+        priority: int = 0,
+        *,
+        group_id: int | None = None,
     ) -> Task | None:
         """同类型任务没有排队 / 运行中的才新建, 否则返回 ``None``. 查与建在同一个 ``BEGIN IMMEDIATE`` 事务里, 两个并发请求不会都建出来."""
         async with self._write_session() as session:
@@ -854,7 +936,7 @@ class TasksRepoMixin(RepositoryMixinBase):
             ).first()
             if active is not None:
                 return None
-            group = await _resolve_group_id(session, None)
+            group = await _resolve_group_id(session, group_id)
             (task,) = await _insert_tasks(
                 session, [_PendingTask(task_type, _payload_dict(payload), priority, None, group)]
             )
@@ -1181,8 +1263,12 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         only_types: Collection[TaskType] | None = None,
         min_priority: int | None = None,
+        skip_only_sites: Collection[str] = (),
     ) -> Task | None:
         """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
+
+        (fork) ``skip_only_sites`` 给出时, 只补抓这些站 (刮削载荷的 ``only_sites`` 非空且全部落在其中) 的刮削任务不参与认领: 站点现在发不出请求
+        (暂停 / 预算用完 / 登录熔断), 任务留在队列里等它恢复, 不白跑整条管线 (见 ``scheduler/site_hold.py``).
 
         (fork) ``only_types`` 给出时只从这些类型里取; ``min_priority`` 给出时只取优先级不低于它的行 (公平分配工作位用, 见 ``scheduler/worker.py``).
 
@@ -1199,6 +1285,8 @@ class TasksRepoMixin(RepositoryMixinBase):
                 query = query.where(col(Task.type).in_(list(only_types)))
             if min_priority is not None:
                 query = query.where(col(Task.priority) >= min_priority)
+            if skip_only_sites:
+                query = query.where(_not_only_sites(skip_only_sites))
             for serial_type, field in _SERIAL_FIELDS.items():
                 if serial_type not in exclude_types:
                     query = query.where(~_serial_conflict(serial_type, field))
@@ -1962,6 +2050,37 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             result = await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_(None)))
             return [i for i in result.all() if i is not None]
+
+    async def metadata_ids_filtered(self, *, fields: Sequence[str] = (), sites: Sequence[str] = ()) -> set[int]:
+        """未弃置的条目里: 主库里至少有一个所选字段组的值 (``fields``) 且 ``raw`` 里至少有一个所选来源站的快照 (``sites``) 的 id (两类条件都给时取交集).
+
+        字段组: ``actors`` / ``tags`` (列表非空)、``studio`` (片商或发行商非空)、``dates`` (任一发行日期非空)、``rating`` (有综合评分);
+        ``translation`` 不在这里 (依据是上次重算记下的「要模型」标签, 见 ``lineage.recompute.needs_model_movie_ids``).
+        """
+        clauses: list[Any] = [col(Metadata.discarded_at).is_(None)]
+        by_field: dict[str, ColumnElement[bool]] = {
+            "actors": func.json_array_length(col(Metadata.actors)) > 0,
+            "tags": func.json_array_length(col(Metadata.tags)) > 0,
+            "studio": or_(col(Metadata.studio).is_not(None), col(Metadata.publisher).is_not(None)),
+            "dates": or_(
+                col(Metadata.release).is_not(None),
+                col(Metadata.release_physical).is_not(None),
+                col(Metadata.release_digital).is_not(None),
+            ),
+            "rating": col(Metadata.rating).is_not(None),
+        }
+        wanted = [by_field[name] for name in fields if name in by_field]
+        if wanted:
+            clauses.append(or_(*wanted))
+        if sites:
+            clauses.append(
+                text(
+                    "EXISTS (SELECT 1 FROM json_each(metadata.raw) AS j WHERE j.key IN (SELECT value FROM json_each(:sites)))"
+                ).bindparams(sites=json.dumps(sorted(set(sites))))
+            )
+        async with self._session() as session:
+            result = await session.exec(select(Metadata.id).where(*clauses))
+            return {i for i in result.all() if i is not None}
 
     async def all_actor_ids(self) -> list[int]:
         async with self._session() as session:

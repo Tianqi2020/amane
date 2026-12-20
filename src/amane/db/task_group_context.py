@@ -4,10 +4,26 @@ worker 为每个任务设置它, 使 handler 内直接入队的任务 (整理、
 归属最终仍写进 ``tasks.group_id`` 列; 上下文只是入队时的缺省来源, 不参与任何按任务号的推断.
 """
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
 
 current_group_id: ContextVar[int | None] = ContextVar("amane_current_task_group_id", default=None)
+
+
+system_origin: ContextVar[bool] = ContextVar("amane_task_system_origin", default=False)
+"""为真时, 没有显式分组、也不在任务里入队的任务归当天的「系统任务」组而不是手动的「零散任务」组."""
+
+
+@contextmanager
+def as_system_origin() -> Generator[None]:
+    """定时 / 系统自动排任务的循环用它包住入队调用 (见 ``system_origin``)."""
+    token = system_origin.set(True)
+    try:
+        yield
+    finally:
+        system_origin.reset(token)
 
 
 class _HasGroup(Protocol):

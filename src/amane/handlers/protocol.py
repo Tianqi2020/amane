@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -51,6 +52,10 @@ class TaskHandler[P: BaseModel | dict = dict, R: BaseModel | dict = dict](ABC):
 
     @abstractmethod
     async def handle(self, payload: P) -> TaskResult[R]: ...
+
+    async def preflight(self, payload: P, created_at: datetime | None) -> TaskResult[R] | None:
+        """(fork) 开跑前的检查: 返回结果就当场完成这个任务、不跑 ``handle`` (例: 补抓的站在任务创建之后已经有新的成功结果). 默认不拦."""
+        return None
 
     def failure_result(self, payload: P) -> R | None:
         """异常 / 取消时补交的失败载荷: 任务已攒下的事实不该随异常丢掉.

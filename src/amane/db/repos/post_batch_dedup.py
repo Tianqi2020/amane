@@ -32,7 +32,13 @@ BATCH_TASK_TYPES = (TaskType.SCRAPE, TaskType.REFRESH)
 BUSY_TYPES = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
 """全局还有这些类型排队 / 运行中时先不查重: 它们还会新建导演、演员实体, 这时查一遍等于白查."""
 
-_SKIP_KINDS = (TaskGroupKind.LOOSE, TaskGroupKind.HISTORY, TaskGroupKind.RETRANSLATE)
+_SKIP_KINDS = (
+    TaskGroupKind.LOOSE,
+    TaskGroupKind.SYSTEM,
+    TaskGroupKind.RECOMPUTE,
+    TaskGroupKind.HISTORY,
+    TaskGroupKind.RETRANSLATE,
+)
 
 
 class PostBatchOutcome(NamedTuple):
@@ -173,7 +179,7 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
                 )
             )
             pending: list[_PendingTask] = []
-            target_group = await _loose_group_id(session)
+            target_group = await _loose_group_id(session, system=True)
             for task_type, payload in wanted:
                 body = _payload_dict(payload)
                 running = (
