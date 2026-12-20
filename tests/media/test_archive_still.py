@@ -177,9 +177,14 @@ class TestCandidates:
     def test_not_a_dmm_still(self, url: str) -> None:
         assert ast.archive_original_url(url) is None
 
-    def test_limit(self) -> None:
-        urls = {"dmm": [pics("abc00123", n) for n in range(1, 20)]}
-        assert len(ast.archive_candidates(urls, limit=ast.ARCHIVE_STILL_MAX)) == ast.ARCHIVE_STILL_MAX
+    @pytest.mark.parametrize(("limit", "expected"), [(None, 40), (ast.ARCHIVE_STILL_MAX, 40), (3, 3), (0, 0)])
+    def test_limit(self, limit: int | None, expected: int) -> None:
+        urls = {"dmm": [pics("abc00123", n) for n in range(1, 41)]}
+        assert len(ast.archive_candidates(urls, limit=limit)) == expected
+
+    @pytest.mark.parametrize(("candidates", "slices"), [(0, 1), (1, 1), (10, 1), (11, 2), (20, 2), (40, 4)])
+    def test_budget_grows_with_the_number_of_stills(self, candidates: int, slices: int) -> None:
+        assert ast.budget_for(candidates) == ast.ARCHIVE_STILL_BUDGET * slices
 
     def test_key_is_stable_and_not_fetchable_form(self) -> None:
         key = ast.archive_key(pics("abc00123", 1))
@@ -259,14 +264,19 @@ class TestFallback:
         assert fake.raw_requests == []
 
     @pytest.mark.asyncio
-    async def test_at_most_max_stills(self, resource_store: ResourceStore) -> None:
+    @pytest.mark.parametrize(("cap", "expected"), [(None, 20), (5, 5)])
+    async def test_takes_every_listed_still_up_to_the_safety_cap(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, cap: int | None, expected: int
+    ) -> None:
+        if cap is not None:
+            monkeypatch.setattr(ast, "ARCHIVE_STILL_MAX", cap)
         fake = FakeWeb()
         urls = {"dmm": [pics("rbk00012", n) for n in range(1, 21)]}
 
         paths = await run(resource_store, fake, urls)
 
-        assert len(paths) == ast.ARCHIVE_STILL_MAX
-        assert len(fake.queries) == ast.ARCHIVE_STILL_MAX
+        assert len(paths) == expected
+        assert len(fake.queries) == expected
 
     @pytest.mark.asyncio
     async def test_second_run_hits_cache_without_requests(self, resource_store: ResourceStore) -> None:

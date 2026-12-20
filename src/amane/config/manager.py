@@ -1117,7 +1117,7 @@ class ScrapingConfig(SettingsModel):
 
     extrafanart_archive_fallback: bool = Field(  # (fork) 下架片剧照存档兜底
         default=True,
-        description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 每部片最多取前 6 张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
+        description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 站点列了几张就取几张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
     )
 
     minnano_film_page_reuse_days: int = Field(  # (fork) minnano 已抓过的演员页不再重抓

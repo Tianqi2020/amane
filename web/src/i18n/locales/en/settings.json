@@ -207,7 +207,7 @@
       },
       "extrafanart_archive_fallback": {
         "label": "Restore stills from web archive",
-        "description": "When no source yields any still (e.g. DMM replaced taken-down stills with a placeholder), fetch the original DMM stills from the Wayback Machine: at most the first 6 per title, two archive requests each (at least 4 seconds apart, with automatic backoff and cooldown on rate limits). Off means the archive is never requested"
+        "description": "When no source yields any still (e.g. DMM replaced taken-down stills with a placeholder), fetch the original DMM stills from the Wayback Machine: as many as the source lists, two archive requests each (at least 4 seconds apart, with automatic backoff and cooldown on rate limits). Off means the archive is never requested"
       },
       "minnano_film_page_reuse_days": {
         "label": "Reuse stored minnano actress pages (days)",
