@@ -3811,6 +3811,7 @@ def _upgrade_given_cast(state: ExecutionState) -> None:
     current().info(
         "given-name cast replaced by full names",
         number=state.number,
+        credits=before,
         names=[item.name for item in actors],
         sources=list(keys),
     )

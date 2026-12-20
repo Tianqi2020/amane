@@ -10,8 +10,8 @@
 3. **两站一致即停** (``batches`` + ``two_lists_agree``): 这些站按路由顺序每两个一批请求; 一批请求完后, 通过身份核对的结果里已有两个独立站点组给出一致的
    非男名单就不再请求后面的站.
 
-另有 (不随设置关闭) **只写名的官方名单换全名** (``upgrade_given_cast``): 非男署名全是只写名的写法时, 两个独立站点组的完整演员表一致给出全名, 名单换成全名,
-原署名留作括号写法 (写库时并进该演员的别名).
+另有 (不随设置关闭) **只写名的官方名单换全名** (``upgrade_given_cast``): 非男署名全是只写名的写法时, 两个独立站点组的完整演员表一致给出全名, 名单换成全名
+(来源原样的写法, 不把原署名拼进括号: 带括号的整串会被当成展示名; 原署名留在官方来源的快照与日志里).
 
 接入点: ``engine._costar_gap`` 与 ``engine._collect_rescue`` 标 ``(fork)`` 处.
 """
@@ -21,7 +21,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..enums import ActorGender
-from ..parsing.actor_name import split_actor_aliases
 from .actor_merge import NON_INDEPENDENT_SITES, OFFICIAL_ACTOR_SITES, costar_matcher, site_group
 from .given_name import given_fits, given_only
 from .identity import person_name_keys
@@ -101,21 +100,12 @@ def two_lists_agree(
     return False
 
 
-def _with_credit(full: FilmActor, credit: str) -> FilmActor:
-    """全名署名带上原来只写名的写法 (括号写法); 全名本身已含这个写法 (比对键相同) 时不重复."""
-    canonical, aliases = split_actor_aliases(full.name)
-    if person_name_keys(credit) & person_name_keys(full.name):
-        return full.model_copy()
-    written = "、".join(dict.fromkeys([*aliases, credit]))
-    return full.model_copy(update={"name": f"{canonical}（{written}）"})
-
-
 def _pair_credits(
     credits: Sequence[str], full: Sequence[FilmActor], identity: Mapping[str, ActorEntity]
 ) -> list[FilmActor] | None:
-    """只写名的署名逐个配上全名: 只有一人时直接配; 多人时每个署名要恰好对得上一个全名 (``given_fits``), 且互不重复."""
+    """只写名的署名逐个配上全名 (按署名的顺序): 只有一人时直接配; 多人时每个署名要恰好对得上一个全名 (``given_fits``), 且互不重复."""
     if len(credits) == 1:
-        return [_with_credit(full[0], credits[0])]
+        return [full[0].model_copy()]
     paired: list[FilmActor] = []
     used: set[int] = set()
     for credit in credits:
@@ -137,7 +127,7 @@ def _pair_credits(
         if len(fits) != 1 or fits[0] in used:
             return None
         used.add(fits[0])
-        paired.append(_with_credit(full[fits[0]], credit))
+        paired.append(full[fits[0]].model_copy())
     return paired
 
 

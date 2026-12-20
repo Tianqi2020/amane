@@ -14,6 +14,7 @@ from amane.aggregate.identity import (
     compare_views,
     person_name_keys,
 )
+from amane.aggregate.official_cast import FilmOfficialView, decide_official_name
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.enums import ActorGender
 from tests.aggregate.test_costar_supplement import AVB, SGW, _dmm, _names, _run
@@ -129,28 +130,24 @@ MALE = FilmActor(name="男優甲", gender=ActorGender.MALE)
 @pytest.mark.parametrize(
     ("current", "lists", "expected"),
     [
-        pytest.param(
-            _f(GIVEN), [("avwiki", _f(FULL)), ("avbase", _f(FULL))], [f"{FULL}（{GIVEN}）"], id="一人: 换全名"
-        ),
-        pytest.param(
-            _f(PSEUDONYM), [("avwiki", _f(REAL)), ("avbase", _f(REAL))], [f"{REAL}（{PSEUDONYM}）"], id="化名一人也换"
-        ),
+        pytest.param(_f(GIVEN), [("avwiki", _f(FULL)), ("avbase", _f(FULL))], [FULL], id="一人: 换全名"),
+        pytest.param(_f(PSEUDONYM), [("avwiki", _f(REAL)), ("avbase", _f(REAL))], [REAL], id="化名一人也换"),
         pytest.param(
             _f("みつき", "ひかる"),
             [("avwiki", _f("皆月ひかる", "渚みつき")), ("avbase", _f("渚みつき", "皆月ひかる"))],
-            ["渚みつき（みつき）", "皆月ひかる（ひかる）"],
+            ["渚みつき", "皆月ひかる"],
             id="多人按名配对",
         ),
         pytest.param(
             [*_f(GIVEN), MALE],
             [("avwiki", _f(FULL)), ("avbase", _f(FULL))],
-            [f"{FULL}（{GIVEN}）", "男優甲"],
+            [FULL, "男優甲"],
             id="男优原样",
         ),
         pytest.param(
             _f("りか"),
             [("avwiki", _f("逢見リカ")), ("avbase", _f("逢見りか"))],
-            ["逢見リカ（りか）"],
+            ["逢見リカ"],
             id="假名写法不同仍算一致",
         ),
         pytest.param(_f(GIVEN), [("avwiki", _f(FULL)), ("avbase", _f(OTHER))], None, id="两站不一致"),
@@ -187,7 +184,7 @@ class TestEngine:
     @pytest.mark.parametrize(
         ("avb", "sgw", "expected"),
         [
-            pytest.param([FULL], [FULL], [f"{FULL}（{GIVEN}）"], id="两站一致: 换全名"),
+            pytest.param([FULL], [FULL], [FULL], id="两站一致: 换全名"),
             pytest.param([FULL], [OTHER], [GIVEN], id="两站不一致: 保持官方写法"),
         ],
     )
@@ -204,3 +201,16 @@ class TestEngine:
         result = await _run(crawlers, [AVB, SGW])
         assert all(len(c.fetch_calls) == 1 for k, c in crawlers.items() if k in (AVB, SGW))
         assert _names(result) == expected
+
+
+@pytest.mark.parametrize(
+    ("pid", "expected"),
+    [
+        pytest.param(None, None, id="没有女优编号: 化名不投票"),
+        pytest.param("555", PSEUDONYM, id="带女优编号: 照常投票"),
+    ],
+)
+def test_given_official_credit_does_not_rename_without_actress_id(pid: str | None, expected: str | None) -> None:
+    views = [FilmOfficialView(number, ((PSEUDONYM, pid),), frozenset(), frozenset()) for number in ("A-1", "A-2")]
+    got = decide_official_name(REAL, [], views)
+    assert (got.name if got is not None else None) == expected
