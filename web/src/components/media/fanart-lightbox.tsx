@@ -38,6 +38,9 @@ interface FanartLightboxProps {
 /** 按钮按下时不让它拿走焦点 (否则点完再按方向键会出焦点框); 键盘 Tab 到按钮仍有焦点框. */
 const keepFocus = (e: MouseEvent) => e.preventDefault();
 
+/** (fork) 看图期间加在 <html> 上: 整页不能选中, 也不显示选区颜色 (见 global.css). */
+export const NO_SELECTION_CLASS = "amane-no-selection";
+
 /**
  * 全屏看图: 点图本身没有反应, 点图外 (翻页与关闭按钮除外) 关闭; 方向键 / 按钮 / 横向滑动翻页, 首尾循环.
  * 原尺寸查看由顶栏按钮切换.
@@ -131,18 +134,22 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
   }, [onClose]);
 
   // 打开时清掉页面上已有的选区, 并把焦点放到看图层上; 关闭后焦点还给点开它的元素.
-  // 看图期间整页不允许出现选区: user-select 挡不住的途径 (连点穿到下层、全选等) 也会把图盖蓝, 一出现就清掉.
+  // 看图期间整页不允许出现选区: user-select 挡不住的途径 (连点穿到下层、全选等) 也会把图盖蓝, 一出现就清掉;
+  // 清掉之前那一瞬也不显示选区颜色 (global.css 的 NO_SELECTION_CLASS).
   const [opener] = useState(() => document.activeElement);
   useEffect(() => {
+    const root = document.documentElement;
     const clearSelection = () => {
       const selection = window.getSelection();
       if (selection != null && selection.type === "Range") selection.removeAllRanges();
     };
     const blockSelectStart = (event: Event) => event.preventDefault();
+    root.classList.add(NO_SELECTION_CLASS);
     clearSelection();
     document.addEventListener("selectstart", blockSelectStart, true);
     document.addEventListener("selectionchange", clearSelection);
     return () => {
+      root.classList.remove(NO_SELECTION_CLASS);
       document.removeEventListener("selectstart", blockSelectStart, true);
       document.removeEventListener("selectionchange", clearSelection);
       if (opener instanceof HTMLElement && opener.isConnected) {
@@ -196,7 +203,11 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
           WebkitUserSelect: "none",
           outline: "none",
         }}
-        onMouseDown={(e) => e.stopPropagation()}
+        // 按下就不开始选择 (也不让 Modal 当成 click-outside); click 与滑动的 pointer 事件照常.
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        }}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerCancel={() => {
@@ -383,6 +394,13 @@ interface ThumbStripProps {
   /** Called after opening lightbox; use to stopPropagation from parent selectors. */
   onThumbClick?: (e: MouseEvent) => void;
   empty?: ReactNode;
+  /**
+   * (fork) 只显示能加载的图: 加载中的不占位, 加载失败的不出框, 看图层也只翻这些.
+   * 不传时失败的图显示「未找到图片」.
+   */
+  hideFailed?: boolean;
+  /** (fork) 显示出来的图数有变化时报给调用方 (标题写「可用/总数」). */
+  onShownChange?: (shown: number) => void;
 }
 
 /** Thumbnail strip that opens FanartLightbox on click. */
@@ -392,18 +410,31 @@ export function FanartStrip({
   thumbStyle,
   onThumbClick,
   empty = null,
+  hideFailed = false,
+  onShownChange,
 }: ThumbStripProps) {
   const { t } = useTranslation("common");
   const [opened, { open, close }] = useDisclosure(false);
   const [start, setStart] = useState(0);
-  // 加载失败的图 (上游下架只剩占位图等): 显示「未找到图片」而不是破图 (Q201).
+  // 加载失败的图 (上游下架只剩占位图等): 显示「未找到图片」而不是破图 (Q201); hideFailed 时不出框.
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const [loaded, setLoaded] = useState<ReadonlySet<string>>(() => new Set());
+
+  // 能显示的图: hideFailed 时只算加载成功的, 原有顺序不变.
+  const entries = images.map((url, index) => ({ url, index }));
+  const usable = hideFailed ? entries.filter((e) => loaded.has(e.url)) : entries;
+  const pending = hideFailed ? entries.filter((e) => !loaded.has(e.url) && !failed.has(e.url)) : [];
+  const shownCount = hideFailed ? usable.length : images.filter((url) => !failed.has(url)).length;
+  useEffect(() => {
+    onShownChange?.(shownCount);
+  }, [shownCount, onShownChange]);
 
   if (images.length === 0) return empty;
+  if (usable.length === 0 && pending.length === 0) return empty;
 
-  const limit = maxVisible ?? images.length;
-  const shown = images.slice(0, limit);
-  const rest = images.length - shown.length;
+  const limit = maxVisible ?? usable.length;
+  const shown = usable.slice(0, limit);
+  const rest = usable.length - shown.length;
   const size: CSSProperties = {
     width: 96,
     height: 64,
@@ -420,12 +451,31 @@ export function FanartStrip({
     open();
   }
 
+  const markLoaded = (url: string) => {
+    if (hideFailed && !loaded.has(url)) setLoaded((prev) => new Set(prev).add(url));
+  };
+  const markFailed = (url: string) => setFailed((prev) => new Set(prev).add(url));
+
   return (
     <>
       <Group gap={4} wrap="wrap">
-        {shown.map((url, i) => (
+        {/* (fork) hideFailed: 还没加载完的图不占位, 叠在原地隐形加载 (仍要在视口附近才开始取). */}
+        {pending.map(({ url, index }) => (
+          <ProxyImage
+            key={`pending-${url}-${index}`}
+            src={proxyImageUrl(url) ?? url}
+            alt=""
+            aria-hidden
+            referrerPolicy="no-referrer"
+            style={{ ...size, position: "absolute", visibility: "hidden", pointerEvents: "none" }}
+            placeholder={null}
+            onLoad={() => markLoaded(url)}
+            onError={() => markFailed(url)}
+          />
+        ))}
+        {shown.map(({ url, index }, i) => (
           <Box
-            key={`${url}-${i}`}
+            key={`${url}-${index}`}
             component="button"
             type="button"
             // (fork) 图未加载时 alt 为空, 按钮名称用「剧照 N」.
@@ -469,7 +519,8 @@ export function FanartStrip({
                 referrerPolicy="no-referrer"
                 style={size}
                 placeholder={<span style={size} aria-hidden />}
-                onError={() => setFailed((prev) => new Set(prev).add(url))}
+                onLoad={() => markLoaded(url)}
+                onError={() => markFailed(url)}
               />
             )}
           </Box>
@@ -494,7 +545,9 @@ export function FanartStrip({
           </Box>
         )}
       </Group>
-      {opened && <FanartLightbox images={images} initialIndex={start} onClose={close} />}
+      {opened && (
+        <FanartLightbox images={usable.map((e) => e.url)} initialIndex={start} onClose={close} />
+      )}
     </>
   );
 }

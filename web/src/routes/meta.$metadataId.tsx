@@ -175,6 +175,7 @@ function TitleDetailPage() {
   const [mergeOpen, setMergeOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [coverLightboxOpen, coverLightbox] = useDisclosure(false);
+  const [shownStills, setShownStills] = useState(0); // (fork) 剧照里能加载的张数
   const [playingTrailer, setPlayingTrailer] = useState(false);
   // 播放失败的预告片地址: 只对该地址有效, 记录之外 (条目切换或重新刮削换了地址) 一律不算失败.
   const [failedTrailerUrl, setFailedTrailerUrl] = useState<string | null>(null);
@@ -1023,10 +1024,15 @@ function TitleDetailPage() {
           )}
           {hasExtrafanart && (
             <FieldBlock
-              label={`${t("detail.fields.extrafanart")} (${item.extrafanart?.length})`}
+              // (fork) 可用/总数: 只显示能加载的图, 下不到的不出框.
+              label={`${t("detail.fields.extrafanart")} (${shownStills}/${item.extrafanart?.length})`}
               lock={lockProps("extrafanart")}
             >
-              <FanartStrip images={item.extrafanart ?? []} />
+              <FanartStrip
+                images={item.extrafanart ?? []}
+                hideFailed
+                onShownChange={setShownStills}
+              />
             </FieldBlock>
           )}
         </Stack>

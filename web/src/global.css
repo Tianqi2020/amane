@@ -19,3 +19,18 @@
     color-scheme: dark;
   }
 }
+
+/*
+  (fork) 看图层打开期间 (fanart-lightbox.tsx 的 NO_SELECTION_CLASS): 整页不能选中, 拦不住的途径
+  一瞬间出现的选区也不显示颜色 (图片被选中时盖的蓝色取的就是 ::selection 的背景).
+*/
+html.amane-no-selection,
+html.amane-no-selection * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.amane-no-selection ::selection {
+  background: transparent;
+}
