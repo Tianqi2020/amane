@@ -207,6 +207,8 @@ _LOCK_FIELD_COLUMN: dict[MetadataField, str] = {
     MetadataField.SCORE: "scores",
 }
 _LOCK_COLUMN_FIELD: dict[str, MetadataField] = {column: field for field, column in _LOCK_FIELD_COLUMN.items()}
+KEEPABLE_FIELDS: frozenset[MetadataField] = frozenset(_LOCK_FIELD_COLUMN)
+"""``upsert_metadata(keep_fields=...)`` 能保持库里现值的字段."""
 
 
 def _unchanged_since_plan(

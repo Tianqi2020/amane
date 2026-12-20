@@ -891,6 +891,25 @@ def reissue_of(view: SiteView, rivals: Sequence[SiteView]) -> bool:
     )
 
 
+def _reissue_pages(
+    cands: Mapping[str, SiteExclusion], by_site: Mapping[str, SiteView], main_views: Sequence[SiteView]
+) -> dict[str, SiteExclusion]:
+    """将被排除的非权威站里, 其实是再贩页的 (``reissue_of``: 与判它为不同片的每个主群站都只差日期 / 片商, 片长一致、番号前缀一致、标题或演员
+    正面一致, 且判它为不同片的站里至少有一个权威站): 同一部片的另一次发行, 与输掉的权威再贩页同一口径, 不排除, 降级为不供发售日 / 配信日
+    (演员 / 简介 / 评分 / 网址 / 外部编号照用). 返回这些站 (依据记 ``reissue``)."""
+    out: dict[str, SiteExclusion] = {}
+    for site, cand in cands.items():
+        view = by_site.get(site)
+        if view is None or site in AUTHORITATIVE_SITES:
+            continue
+        rivals = [m for m in main_views if compare_views(m, view).relation is Relation.DIFFERENT]
+        if not any(m.site in AUTHORITATIVE_SITES for m in rivals) or not reissue_of(view, rivals):
+            continue
+        cand.basis = REISSUE_BASIS
+        out[site] = cand
+    return out
+
+
 def _resolve_authority_conflict(
     views: Sequence[SiteView],
     auth: Sequence[SiteView],
@@ -1003,7 +1022,7 @@ def _judge_plain(
                 inner.excluded = {**inner.excluded, **losers}
                 if reissue:
                     inner.main = tuple(sorted({*inner.main, *reissue}, key=lambda s_: order[s_]))
-                    inner.reissue = reissue
+                    inner.reissue = {**inner.reissue, **reissue}
                 # 输掉的权威站就是错片组: 没有日期的站与它们一致、与主群冲突时同样排除
                 taken = {*inner.main, *inner.excluded, *inner.disputed, *inner.deferred}
                 inner.excluded.update(
@@ -1062,12 +1081,16 @@ def _judge_plain(
             cand = _candidate(v, main_views, anchors)
             if cand is not None:
                 excluded[v.site] = cand
+        # 聚合站的再贩页 (javdb 的【期間限定販売】页): 与权威锚只差日期 / 片商, 同片不同发行, 与输掉的权威再贩页同一口径并入主群 (不供日期)
+        reissued = _reissue_pages(excluded, by_site, main_views)
+        for site in reissued:
+            excluded.pop(site)
         disputed = {}
         # 没印证、也没被排除的权威站降级并记存疑 (身份待审): 不供商品字段与图片 (别的站都没有时才兜底).
         # 非权威的聚合站不动 (它们比不出时很常见, 降级会让缓存模式反复重抓).
         demoted: dict[str, SiteExclusion] = {}
         for v in views:
-            if v.site in main_sites or v.site in excluded or v.site not in AUTHORITATIVE_SITES:
+            if v.site in main_sites or v.site in excluded or v.site in reissued or v.site not in AUTHORITATIVE_SITES:
                 continue
             pairs = [(m, compare_views(m, v)) for m in main_views]
             weak = _build(v, main_views, pairs, [], needs_review=True)
@@ -1076,7 +1099,12 @@ def _judge_plain(
             disputed[v.site] = dataclasses.replace(weak)
         # (fork, A1) 与主群冲突够判不同片、却被日期 / 片长 / 标题的一致封顶的聚合站: 不排除, 记存疑 (身份待审), 不影响主群已定.
         capped = _capped_disputes(
-            [v for v in views if v.site not in excluded and v.site not in AUTHORITATIVE_SITES], main_views
+            [
+                v
+                for v in views
+                if v.site not in excluded and v.site not in reissued and v.site not in AUTHORITATIVE_SITES
+            ],
+            main_views,
         )
         excluded.update(
             _wrong_group_exclusions(
@@ -1085,6 +1113,7 @@ def _judge_plain(
                     for v in views
                     if v.site not in main_sites
                     and v.site not in excluded
+                    and v.site not in reissued
                     and v.site not in disputed
                     and v.site not in capped
                 ),
@@ -1105,12 +1134,13 @@ def _judge_plain(
                 deferred[site] = dataclasses.replace(excluded.pop(site))
                 disputed[site] = _as_dispute(dataclasses.replace(deferred[site]))
         return Judgement(
-            main=tuple(m.site for m in main_views),
+            main=tuple(sorted({*(m.site for m in main_views), *reissued}, key=lambda s_: order[s_])),
             excluded=excluded,
             disputed={**capped, **disputed},
             settled=not disputed,
             deferred=deferred,
             demoted=demoted,
+            reissue=reissued,
         )
 
     parent = {v.site: v.site for v in views}
@@ -1673,7 +1703,11 @@ def judge_new_sites(
     reissue: dict[str, SiteExclusion] = {}
     by_new = {v.site: v for v in new_views}
     clustered = _same_film_clusters(cands, by_new) if len({site_group(a) for a in anchors}) == 1 else set()
+    # 非权威新站的再贩页 (与权威锚只差日期 / 片商): 与第一段同口径, 不排除, 降级为不供日期
+    reissue.update(_reissue_pages({s: c for s, c in cands.items() if s not in AUTHORITATIVE_SITES}, by_new, main_views))
     for site, cand in cands.items():
+        if site in reissue:
+            continue
         if site in AUTHORITATIVE_SITES:
             rivals = [
                 m

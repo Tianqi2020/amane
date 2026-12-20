@@ -252,6 +252,9 @@ async def test_only_confirmed_performer_flags_protect() -> None:
         async def placeholder_actor_ids(self, ids, exclude_metadata_id=None):  # type: ignore[no-untyped-def]
             return frozenset()
 
+        async def lone_actor_ids(self, ids, exclude_metadata_id=None):  # type: ignore[no-untyped-def]
+            return frozenset()
+
         async def actor_performer_flags(self, ids):  # type: ignore[no-untyped-def]
             return {1: SimpleNamespace(level="confirmed"), 2: SimpleNamespace(level="name_only")}
 

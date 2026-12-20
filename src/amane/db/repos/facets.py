@@ -1234,6 +1234,12 @@ class FacetsRepoMixin(RepositoryMixinBase):
         profiled, counts = await self._actor_standing(ids, exclude_metadata_id)
         return frozenset(i for i in ids if i is not None and i not in profiled and counts.get(i, 0) == 0)
 
+    async def lone_actor_ids(self, ids: Collection[int], exclude_metadata_id: int | None = None) -> frozenset[int]:
+        """除当前这部 (``exclude_metadata_id``) 外, 库里没有别的影片 (口径见 ``_actor_standing``: 只数名单来自网上来源的) 列了他的演员实体,
+        不论资料齐不齐: 资料可能就是系统按本片的错名单刮来的, 不能当「出演过本片」的证据 (``ActorEntity.lone``)."""
+        _, counts = await self._actor_standing(ids, exclude_metadata_id)
+        return frozenset(i for i in ids if i is not None and counts.get(i, 0) == 0)
+
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
         """只读候选, 不创建实体."""
         async with self._session() as session:

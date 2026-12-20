@@ -110,6 +110,9 @@ class ActorEntity:
     """实体的性别经演员资料站证实 (不是只来自影片出演名单 ``film_cast`` / 旧 NFO): 只有这样的男性别才够用来从名单里去人."""
     placeholder: bool = False
     """唯一命中的实体是占位: 没有资料项 / 头像、除本片外没有出演过别的影片 (多半是这次刮削刚建的): 当作库里查不到."""
+    lone: bool = False
+    """唯一命中的实体除本片外, 库里没有别的影片 (名单来自网上来源的) 列了他, 不论资料齐不齐: 资料可能是系统按本片写进库的名字刮来的,
+    不是他出演本片的证据 (``_has_film_evidence``)."""
     established: bool = False
     """唯一命中的实体有资料项、且在库里出演不少于 ``rescue.ESTABLISHED_MIN_FILMS`` 部 (只数网上来源): 名字再短也不会是同名的另一个人, 单站短名可直接用."""
     candidates: frozenset[int] = frozenset()
@@ -368,6 +371,19 @@ def _known_entity(matcher: _Matcher, actor: FilmActor) -> bool:
     )
 
 
+def _has_film_evidence(matcher: _Matcher, actor: FilmActor) -> bool:
+    """名字 (含括号别名) 命中的明确实体有「出演本片」的证据: 她本人的演员资料站作品列表列了本片 (``ActorEntity.film_pages``), 或库里本片以外
+    还有别的影片 (网上来源的名单) 列了她 (``ActorEntity.lone`` 为假). 只因本片而存在的实体 (系统按本片写进库的名字建档、刮了资料) 不算:
+    系统自己写进库的值不能反过来挡住纠错 (DVDES-940)."""
+    return any(
+        (entity := matcher.identity.get(piece)) is not None
+        and bool(entity.ids)
+        and not entity.placeholder
+        and (bool(entity.film_pages) or not entity.lone)
+        for piece in matcher.pieces(actor.name)
+    )
+
+
 def _listed_together(ctx: _Context, a: FilmActor, b: FilmActor) -> bool:
     """有任一来源的同一份名单同时列了两人."""
     return any(
@@ -498,7 +514,7 @@ def _replace_single_site_names(
 ) -> None:
     """单站的写法换成演员库已知实体 (DVDES-940: 只有 javdb 列「月島杏奈」, javlibrary 与 avbase 用同一实体的两种写法列了另一人).
 
-    条件缺一不可: 名单里某人只有一个独立站点组列了、演员库里查不到; 至少两个独立站点组各用名单里没有的一个人替下她 (每个组里「没对上的当前名单人」
+    条件缺一不可: 名单里某人只有一个独立站点组列了、没有出演本片的证据 (演员库里查不到, 或实体只因本片而存在: ``_has_film_evidence``); 至少两个独立站点组各用名单里没有的一个人替下她 (每个组里「没对上的当前名单人」
     与「多出的人」都恰好一人, 一一对应), 而且那个人是演员库里唯一命中的已知实体、没有任何来源把两人列在同一份名单里 (同一份名单里的是两个人).
     成立时在原位置换上后者 (取第一个给出的来源里的写法), 被换掉的名字进 ``replaced`` 交人工; 不成立的配对照旧由 ``_pick_renamed`` 处理."""
     matcher = ctx.matcher
@@ -532,7 +548,7 @@ def _replace_single_site_names(
         if (
             len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES
             or not _known_entity(matcher, cand)
-            or _known_entity(matcher, lost)
+            or _has_film_evidence(matcher, lost)
             or len(ctx.groups_listing(lost.name)) > 1
             or _listed_together(ctx, cand, lost)
             or _listed_by_official(ctx, lost)
@@ -734,6 +750,16 @@ def _ambiguous(matcher: _Matcher, name: str) -> bool:
     )
 
 
+def _rival_writing(matcher: _Matcher, name: str, mine: frozenset[int]) -> bool:
+    """别的站对同一位置写的 ``name`` 落在同名异人的候选实体 ``mine`` 里、又定不出是谁: 它同样是几个候选共有的名字, 或者只对应其中一个实体
+    而那个实体没有本片证据 (SBNS-012: 名单「白坂ゆり」两个实体共有, DMM 写的「白坂百合」只是其中一个的展示名, 那个实体的作品表没有本片 ——
+    主选写了谁的展示名不等于本片就是谁)."""
+    cand = _candidates(matcher, name)
+    if len(cand & mine) >= 2:
+        return True
+    return len(cand) == 1 and cand < mine and not _lists_film(matcher, name)
+
+
 def _unsettled_names(ctx: _Context, current: Sequence[FilmActor]) -> list[UnsettledName]:
     """名单里同名异人 (演员库几个实体都有这个名字)、本片证据又定不出是谁 (``settle_by_film_pages``) 的人, 别的独立站点组对同一位置写了另一个名字、
     那个名字同样落在这些候选实体里 (STSK-143 定不下时: javdb 写「香月みお」, javlibrary 写「菜月れな」, 两个名字都是两个实体共有): 各站写法不同、
@@ -752,15 +778,62 @@ def _unsettled_names(ctx: _Context, current: Sequence[FilmActor]) -> list[Unsett
                 continue
             for other in actors:
                 if other.name == item.name or (
-                    other.name
-                    and _find(matcher, other, current) is None
-                    and len(_candidates(matcher, other.name) & mine) >= 2
+                    other.name and _find(matcher, other, current) is None and _rival_writing(matcher, other.name, mine)
                 ):
                     written.setdefault(key, other.name)
         if len(set(written.values())) < 2:
             continue
         groups = tuple(dict.fromkeys(site_group(key) for key in written))
         out.append(UnsettledName(item.name, written, groups, mine))
+    return out
+
+
+def _split_entity_writings(ctx: _Context, current: list[FilmActor]) -> list[UnsettledName]:
+    """名单里的写法只对应一个实体 X, 别的独立站点组对同一人写的另一个名字却是几个实体共有的 (X 也在其中)、本片证据又定不出是谁 (SBNS-012:
+    DMM 写「白坂百合」, javdb / javlibrary / 片商写「白坂ゆり」, 「白坂ゆり」既是另一个实体的展示名, 又是「白坂百合」的别名, 两个实体的作品表都没有本片):
+    写法不同、演员库分不出是谁, 不能因为主选来源恰好用了 X 的展示名就把人挂到 X 上. 名单这一位改写成独立站点组最多的写法 (并列时不动), 记下交人指认
+    (``UnsettledName``). X 自己的作品表列了本片时有证据, 不在此列."""
+    matcher = ctx.matcher
+    out: list[UnsettledName] = []
+    for index, item in enumerate(current):
+        if ctx.is_male(item) or _ambiguous(matcher, item.name) or _lists_film(matcher, item.name):
+            continue
+        mine = _entity_ids(matcher, item.name)
+        if len(mine) != 1:
+            continue
+        written: dict[str, str] = {}
+        rival = False
+        for key, actors in ctx.sources:
+            if key.split(":", 1)[0] in NON_INDEPENDENT_SITES or not ctx.eligible(actors):
+                continue
+            for other in actors:
+                if not other.name:
+                    continue
+                split = (
+                    other.name != item.name
+                    and _ambiguous(matcher, other.name)
+                    and mine < _candidates(matcher, other.name)
+                )
+                if other.name == item.name or matcher.same(other.name, item.name):
+                    written.setdefault(key, other.name)
+                    rival = rival or split
+                    break
+                if split and _find(matcher, other, current) is None:
+                    # 同一位置的另一种写法: 几个实体共有、其中有 X, 名单里又没有别人对得上它
+                    written.setdefault(key, other.name)
+                    rival = True
+                    break
+        if not rival or len(set(written.values())) < 2:
+            continue
+        votes: dict[str, set[str]] = {}
+        for key, name in written.items():
+            votes.setdefault(name, set()).add(site_group(key))
+        ranked = sorted(votes.items(), key=lambda kv: -len(kv[1]))
+        if len(ranked) > 1 and len(ranked[0][1]) > len(ranked[1][1]) and ranked[0][0] != item.name:
+            current[index] = item.model_copy(update={"name": ranked[0][0]})
+        groups = tuple(dict.fromkeys(site_group(key) for key in written))
+        candidates = frozenset().union(*(_candidates(matcher, name) for name in written.values()))
+        out.append(UnsettledName(current[index].name, written, groups, candidates))
     return out
 
 
@@ -967,6 +1040,7 @@ def merge_actor_lists(
     _replace_single_site_names(ctx, current, support, replaced)
     _widen_short_names(ctx, current, support)
     unsettled = _unsettled_names(ctx, current)
+    unsettled.extend(_split_entity_writings(ctx, current))
     _cross_validate(ctx, current, support, warnings)
     primary_actors = [item.model_copy() for item in primary_list]
     renames = _japanese_spellings(matcher, sources, [*current, *primary_actors])
@@ -1359,6 +1433,42 @@ class ExtraCostar:
         return tuple(self.written)
 
 
+UNLINKED_LIST_MIN_SHARED = ACTOR_MIN_INDEPENDENT_SOURCES
+"""与当前名单一人不共有的来源名单, 至少要与另一个独立站点组的有资格名单共有这么多人, 才拿来给共演候选作第二个来源 (``_corroborate_from_unlinked_lists``)."""
+
+
+def _corroborate_from_unlinked_lists(
+    ctx: _Context,
+    usable: Sequence[tuple[str, Sequence[FilmActor]]],
+    voted: list[tuple[FilmActor, set[str], set[str]]],
+) -> None:
+    """与当前名单一人不共有的来源名单 (``_Context.eligible`` 为假, 平时当误配不计) 只用来给已在候选里的人作第二个独立来源:
+    它与另一个独立站点组的有资格名单共有至少 ``UNLINKED_LIST_MIN_SHARED`` 人 (说明两份名单写的是同一批人, 不是另一部片碰巧撞上一个名字) 时,
+    候选人也在这份名单里, 就把这份名单的站点组记进他的来源 (就地改 ``voted``). 只在这份名单里的人不新增候选 (仍不计), 一组都没有佐证的照旧单一来源待审.
+
+    HUNTA-010: 当前名单只有 javbus 列的一人; avbase 列的四人与 javbus 不共有, 但与 sougouwiki 的名单共有四人, 其中两人只靠 sougouwiki 一组 ——
+    两个独立组一致、作品表没有反证, 按「两个以上独立来源一致就自动处理」补入 (依据记在来源里, 用户撤回即不再补)."""
+    matcher = ctx.matcher
+    eligible = [(key, actors) for key, actors in usable if ctx.eligible(actors)]
+    for key, actors in usable:
+        if ctx.eligible(actors):
+            continue
+        group = site_group(key)
+        linked = any(
+            site_group(other_key) != group
+            and sum(1 for item in actors if item.name and _find(matcher, item, other) is not None)
+            >= UNLINKED_LIST_MIN_SHARED
+            for other_key, other in eligible
+        )
+        if not linked:
+            continue
+        for item, groups, keys in voted:
+            if group in groups or _find(matcher, item, actors) is None:
+                continue
+            groups.add(group)
+            keys.add(key)
+
+
 def find_extra_costars(
     current: Sequence[FilmActor],
     sources: Sequence[tuple[str, Sequence[FilmActor]]],
@@ -1382,6 +1492,7 @@ def find_extra_costars(
     genders = _Genders([*usable, ("current", current)], matcher)
     ctx = _Context(usable, matcher, genders, current)
     voted = _vote_extras(ctx, current, [])
+    _corroborate_from_unlinked_lists(ctx, usable, voted)
     out: list[ExtraCostar] = []
     for item, groups, keys in voted:
         if any(matcher.same(item.name, name) for name in ignore):

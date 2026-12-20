@@ -189,6 +189,39 @@ def test_placeholder_entity_of_the_lost_name_still_counts_as_unknown() -> None:
     assert [r.name for r in merged.replaced] == ["月島杏奈"]
 
 
+def test_profiled_entity_known_only_from_this_film_is_still_replaced() -> None:
+    # DVDES-940: 系统按本片的错名单给「月島杏奈」建了档、刮了资料 (不是占位), 但库里只有本片列她, 作品表也没有本片: 照样换
+    identity = {**_REPLACE_IDENTITY, "月島杏奈": ActorEntity(ids=frozenset({9}), lone=True)}
+    merged = merge_actor_lists(
+        [(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ")), (AVBASE, _list("甲子", "川瀬麻衣"))],
+        identity,
+    )
+    assert [r.name for r in merged.replaced] == ["月島杏奈"]
+    assert "月島杏奈" not in _names(merged.actors)
+
+
+def test_lone_entity_with_this_film_on_her_own_page_is_kept() -> None:
+    # 她本人的演员页作品表列了本片: 有本片证据, 不换
+    identity = {
+        **_REPLACE_IDENTITY,
+        "月島杏奈": ActorEntity(ids=frozenset({9}), lone=True, film_pages=("avbase",)),
+    }
+    merged = merge_actor_lists(
+        [(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ")), (AVBASE, _list("甲子", "川瀬麻衣"))],
+        identity,
+    )
+    assert merged.replaced == [] and "月島杏奈" in _names(merged.actors)
+
+
+def test_entity_with_other_library_films_is_kept() -> None:
+    identity = {**_REPLACE_IDENTITY, "月島杏奈": ActorEntity(ids=frozenset({9}))}
+    merged = merge_actor_lists(
+        [(DB, _list("甲子", "月島杏奈")), (LIB, _list("甲子", "舞川セナ")), (AVBASE, _list("甲子", "川瀬麻衣"))],
+        identity,
+    )
+    assert merged.replaced == [] and "月島杏奈" in _names(merged.actors)
+
+
 def test_placeholder_candidate_is_not_a_known_entity() -> None:
     identity = {k: ActorEntity(ids=frozenset({7}), placeholder=True) for k in _REPLACE_IDENTITY}
     merged = merge_actor_lists(
@@ -220,3 +253,37 @@ def test_short_single_site_name_is_widened_to_the_full_name_two_groups_write() -
         identity,
     )
     assert [a.name for a in only_one.actors] == [short]
+
+
+def test_official_writing_of_one_entity_against_ambiguous_majority_goes_to_review() -> None:
+    """SBNS-012: DMM 写「白坂百合」(只对应实体 #2), 三个独立组写「白坂ゆり」(实体 #1 的展示名, 也是 #2 的别名), 两个实体都没有本片证据:
+    不挂到 DMM 写法的实体上, 名单写多数写法, 记指认待审."""
+    identity = {
+        "白坂百合": ActorEntity(ids=frozenset({2}), candidates=frozenset({2})),
+        "白坂ゆり": ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
+    }
+    merged = merge_actor_lists(
+        [
+            ("dmm", _list("甲子", "白坂百合")),
+            (DB, _list("甲子", "白坂ゆり")),
+            (LIB, _list("甲子", "白坂ゆり")),
+            ("nagae", _list("甲子", "白坂ゆり")),
+        ],
+        identity,
+    )
+    assert _names(merged.actors) == ["甲子", "白坂ゆり"]
+    assert [u.name for u in merged.unsettled] == ["白坂ゆり"]
+    assert merged.unsettled[0].candidates == frozenset({1, 2})
+
+
+def test_official_writing_with_film_evidence_is_kept() -> None:
+    identity = {
+        "白坂百合": ActorEntity(ids=frozenset({2}), candidates=frozenset({2}), film_pages=("avbase",)),
+        "白坂ゆり": ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
+    }
+    merged = merge_actor_lists(
+        [("dmm", _list("甲子", "白坂百合")), (DB, _list("甲子", "白坂ゆり")), (LIB, _list("甲子", "白坂ゆり"))],
+        identity,
+    )
+    assert _names(merged.actors) == ["甲子", "白坂百合"]
+    assert merged.unsettled == []

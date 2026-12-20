@@ -455,3 +455,100 @@ def test_reissue_page_with_contained_title_is_reissue() -> None:
     }
     j = judge_sites(build_views(list(results.items())))
     assert "prestige" in j.reissue
+
+
+# --- 聚合站的再贩页 (rc 第七轮) ---
+
+
+def _urfd005() -> dict[str, MediaMetadata]:
+    """URFD-005: prestige 是再贩页, javdb 是【期間限定販売】再贩页 (日期 2021、片商写黒船), 没有 mgstage 与它判同片."""
+    n = "URFD-005"
+    return {
+        "dmm": _m(n, title="全国裏風俗紀行VOL.5", release="2019-07-05", runtime=249, studio="黒船", publisher="裏風俗"),
+        "javbus": _m(n, title="全国裏風俗紀行VOL.5", release="2019-07-05", runtime=249, studio="プレステージ"),
+        "javdb": _m(n, title="【期間限定販売】全国裏風俗紀行 VOL.5", release="2021-04-09", runtime=249, studio="黒船"),
+        "prestige": _m(n, title="全国裏風俗紀行 VOL.5", release="2021-11-03", runtime=249, studio="プレステージ"),
+        "r18dev": _m(n, release="2019-07-05", runtime=249, studio="プレステージ", publisher="裏風俗"),
+    }
+
+
+def test_aggregator_reissue_page_is_reissue_not_excluded() -> None:
+    j = judge_sites(build_views(list(_urfd005().items())))
+    assert "javdb" in j.reissue and "javdb" in j.main
+    assert "javdb" not in j.excluded
+    assert j.reissue["javdb"].basis == REISSUE_BASIS
+    assert "prestige" in j.reissue
+
+
+def test_aggregator_reissue_page_without_authoritative_rival_conflict_unchanged() -> None:
+    """没有权威站冲突的情形 (只有 dmm / r18dev / javbus 加 javdb 再贩页): 同样认作再贩页, 不排除."""
+    results = {k: v for k, v in _urfd005().items() if k != "prestige"}
+    j = judge_sites(build_views(list(results.items())))
+    assert "javdb" in j.reissue and "javdb" not in j.excluded
+
+
+def test_aggregator_other_film_with_other_title_is_still_excluded() -> None:
+    """标题对不上 (另一部片) 的聚合站照旧排除, 不当再贩页."""
+    results = {k: v for k, v in _urfd005().items() if k != "prestige"}
+    results["javdb"] = _m(
+        "URFD-005", title="まったく別の作品タイトルです", release="2021-04-09", runtime=249, studio="黒船"
+    )
+    j = judge_sites(build_views(list(results.items())))
+    assert "javdb" in j.excluded and "javdb" not in j.reissue
+
+
+def test_second_phase_aggregator_reissue_page_is_reissue() -> None:
+    results = _urfd005()
+    main = build_views([(k, results[k]) for k in ("dmm", "r18dev", "javbus")])
+    new = judge_new_sites(build_views([("javdb", results["javdb"])]), main)
+    assert "javdb" in new.reissue and "javdb" not in new.excluded
+
+
+# --- 配信日与片长同一版本 (rc 第七轮, ABP-539) ---
+
+
+@pytest.mark.asyncio
+async def test_bonus_disc_product_date_does_not_mix_with_standard_runtime() -> None:
+    """文件对不上任何版本 (按普通版取): prestige 的「＋未公開映像DVD付き」商品 (附赠盘包装版) 的配信日不压过普通版的, 片长、配信日都来自普通版."""
+    n = "ABP-539"
+    data = _with_refs(
+        {
+            "prestige": _m(
+                n,
+                title="凰かなめの極上筆おろし 10＋未公開映像DVD付き",
+                release="2016-11-02",
+                release_digital="2016-11-02",
+                runtime=200,
+            ),
+            "dmm": _m(
+                n, title="凰かなめの極上筆おろし 10", release="2016-11-25", release_physical="2016-11-25", runtime=200
+            ),
+            "r18dev": _m(
+                n,
+                title="凰かなめの極上筆おろし 10",
+                release="2016-11-25",
+                release_digital="2016-11-25",
+                release_physical="2016-11-25",
+                runtime=204,
+            ),
+            "javbus": _m(n, title="凰かなめの極上筆おろし 10", release="2016-11-25", runtime=204),
+            "mgstage": _m(
+                n,
+                title="凰かなめの極上筆おろし 10【MGSだけのおまけ映像付き+30分】",
+                release="2016-11-25",
+                release_digital="2016-11-17",
+                release_physical="2016-11-25",
+                runtime=270,
+            ),
+        }
+    )
+    order = ["prestige", "mgstage", "dmm", "r18dev", "javbus"]
+    graph = build_graph(_priority(order), {})
+    state = await execute_graph(
+        graph,
+        {site: MockCrawler(meta) for site, meta in data.items()},
+        SearchQuery(n, file_duration=_fd(236.5)),
+    )
+    assert state.edition is not None and state.edition.undecided
+    assert state.result.release_digital == "2016-11-25"
+    assert state.result.runtime in (200, 204)

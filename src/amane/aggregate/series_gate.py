@@ -51,16 +51,51 @@ class SeriesCensus:
     """片名比对键 -> 有这个片名的番号."""
     canon: Callable[[str], str | None] | None = None
     """标签 / 系列值的分类归一键 (同一类别的各种写法给同一个键, 不是类别给 ``None``), 按项目的分类归一词表 (``parsing/genre_canon``)."""
+    writings: Mapping[str, str] = field(default_factory=dict)
+    """系列比对键 -> 库里的原写法 (官方来源给的优先, 再取出现最多的): 截断写法换成完整写法时写它 (``full_writing``)."""
 
     def other_films(self, value: str, number: str) -> Mapping[str, tuple[str, ...]]:
         """这个系列值在库里别的番号上的出现 (不含本片)."""
         me = number.upper()
         return {n: t for n, t in self.films.get(match_key(value), {}).items() if n.upper() != me}
 
+    def full_writing(self, value: str, number: str) -> str | None:
+        """截断写法 (以省略号结尾) 在库里的完整写法: 别的番号上同一部片的来源同时给了这个截断写法和一个以它开头、更长的写法 (同一部片的两个来源
+        写的是同一个系列), 而且这样的更长写法只有一个、那部片与本片番号前缀相同 (同一厂牌的番号) 时, 返回那个完整写法; 否则 ``None``.
+        只读库内统计, 不看本片自己的来源 (本片来源里有完整写法时由 ``build_series_gate`` 处理)."""
+        text = value.strip()
+        if not text.endswith(_ELLIPSES):
+            return None
+        stem = match_key(text)
+        if not stem:
+            return None
+        prefix = _number_prefix(number)
+        holders = {n for n in self.other_films(text, number) if _number_prefix(n) == prefix}
+        if not prefix or not holders:
+            return None
+        found = {
+            key
+            for key, films in self.films.items()
+            if key != stem and key.startswith(stem) and any(n in holders for n in films)
+        }
+        if len(found) != 1:
+            return None
+        (key,) = found
+        return self.writings.get(key)
+
     def other_title_numbers(self, value: str, number: str) -> frozenset[str]:
         """库里别的番号中, 片名等于这个值的."""
         me = number.upper()
         return frozenset(n for n in self.titles.get(match_key(value), frozenset()) if n.upper() != me)
+
+
+_NUMBER_PREFIX = re.compile(r"^\d*([A-Za-z]+)")
+
+
+def _number_prefix(number: str) -> str:
+    """番号的字母前缀 (``MEYD-115`` -> ``MEYD``; 开头的数字段不算): 同一厂牌的番号共用它."""
+    match = _NUMBER_PREFIX.match(number.strip())
+    return match.group(1).upper() if match else ""
 
 
 def title_reason(key: str, titles: Iterable[str]) -> str | None:
