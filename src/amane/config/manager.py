@@ -2953,6 +2953,11 @@ MDCX_ACTOR_MAPPING_URL = (
 MachineNameKind = Literal[NameKind.ACTOR, NameKind.SERIES, NameKind.STUDIO, NameKind.PUBLISHER]
 
 
+def _default_machine_kinds() -> list[MachineNameKind]:
+    """片商默认不机翻 (保持英文牌子名)."""
+    return [NameKind.ACTOR, NameKind.SERIES, NameKind.PUBLISHER]
+
+
 class NameZhConfig(SettingsModel):
     """(fork) 名称中文版: 演员 / 系列 / 片商 / 厂牌 (可选片名) 多一个中文版, 只用于界面显示与写 NFO.
 
@@ -2972,7 +2977,7 @@ class NameZhConfig(SettingsModel):
         description="片名也生成中文版 (机翻, 全库耗时长, 在定时时段里分批跑); 只是多一个选项, 片库默认仍显示日文 (见「片名显示」)",
     )
     machine_kinds: list[MachineNameKind] = Field(
-        default_factory=lambda: [NameKind.ACTOR, NameKind.SERIES, NameKind.PUBLISHER],
+        default_factory=_default_machine_kinds,
         description=(
             "没有公认中文名、也不能按字形转换的名字, 用本机大模型翻译的种类 (界面标「机翻」); "
             "片商默认不机翻 (保持英文牌子名). 片名由「片名也生成中文版」控制"

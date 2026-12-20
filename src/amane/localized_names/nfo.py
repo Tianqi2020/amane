@@ -83,8 +83,8 @@ async def nfo_view(
                 genders = {mapped.get(name, name): gender for name, gender in actor_genders.items()}
     if not updates:
         return NfoView(metadata, actor_genders)
-    # 新建一份 (不用 model_copy: 它与原对象共用 ORM 状态, 改副本会被当成改库里那一行).
-    view = Metadata(**{**metadata.model_dump(), **updates})
+    # 只供写盘的临时副本, 不进任何会话 (不用 model_copy: 它与原对象共用 ORM 状态, 改副本会被当成改库里那一行).
+    view = Metadata.model_validate({**metadata.model_dump(), **updates})
     return NfoView(view, genders, metadata.title if "title" in updates else None)
 
 

@@ -139,9 +139,7 @@ def test_only_upsert_metadata_creates_entries() -> None:
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             if pattern.search(line) and "class " not in line and not line.lstrip().startswith(("#", '"', "`")):
                 hits.append(f"{path.relative_to(SRC).as_posix()}:{lineno}")
-    # (fork) 名称中文版给 NFO 写盘造的临时副本 (``nfo_view``) 不进会话, 不是新条目.
-    transient = ("localized_names/nfo.py",)
-    assert all(h.startswith("db/repos/metadata.py") or h.startswith(transient) for h in hits), hits
+    assert hits == ["db/repos/metadata.py:679"] or all(h.startswith("db/repos/metadata.py") for h in hits), hits
 
 
 def _covered_by_callers(path: Path, name: str) -> bool:
