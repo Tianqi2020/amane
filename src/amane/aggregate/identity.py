@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..crawlers.same_number import clearly_closer
@@ -453,6 +453,25 @@ def _compare_title(a: SiteView, b: SiteView) -> bool | None:
     return None
 
 
+_EDITION_BRACKETS = re.compile(r"【[^】]*】")
+_NUMBER_TOKEN = re.compile(r"(?<![a-z0-9])\d{0,4}[a-z]{2,10}[-_]\d{2,6}(?![a-z0-9])")
+
+
+def _plain_title_key(view: SiteView) -> str:
+    """标题的「同一标题」比对键: NFKC、小写, 去掉【】里的发行标记 (【期間限定販売】【再販】等) 与番号 (``URFD-012``), 再去全部标点空白.
+    不要求假名比例: 只用来判「两边是同一个标题」(正面一致), 不用来判冲突 (中文译名与日文原题比不出相等, 只是没有正面一致)."""
+    text = unicodedata.normalize("NFKC", view.title_text or "").casefold()
+    text = _NUMBER_TOKEN.sub("", _EDITION_BRACKETS.sub("", text))
+    return norm_text(text)
+
+
+def titles_identical(a: SiteView, b: SiteView) -> bool:
+    """两站的标题 (去掉发行标记与番号后) 完全相同且不短于 ``TITLE_CONTAINMENT_MIN_CHARS``: 正面一致. 汉字为主、假名不够比的标题
+    (``全国裏風俗紀行VOL.1``) 在 ``_compare_title`` 里不参与比对, 这里仍能认出同一个标题; 卷号不同 (VOL.1 对 VOL.4) 不相等."""
+    ka, kb = _plain_title_key(a), _plain_title_key(b)
+    return len(ka) >= TITLE_CONTAINMENT_MIN_CHARS and ka == kb
+
+
 def same_film_strict(a: SiteView, b: SiteView) -> bool:
     """判为同一片 (``Relation.SAME``); 两站登记的番号开头数字段不同 (459TEN-019 对 TEN-019, 前缀不同) 时, 两项一致之外
     还要有片商 / 演员 / 标题之一: 只有日期与片长一致不够 (尾号相同的另一部片也常撞上)."""
@@ -754,10 +773,39 @@ def _anchors_clearly_closer(fd: FileDuration | None, anchors: Sequence[SiteView]
     return clearly_closer(fd, best, [other.runtime])
 
 
-def _support_groups(views: Sequence[SiteView], anchor: SiteView) -> int:
-    """与 ``anchor`` 判为同一片的独立站点组数 (含它自己; 口径同 ``same_number_consensus``: dmm 与 r18dev 同组只算一票)."""
-    return len({site_group(v.site) for v in views if v is anchor or compare_views(anchor, v).relation is Relation.SAME})
+def _kin(views: Sequence[SiteView], anchor: SiteView, rival: SiteView | None) -> list[SiteView]:
+    """``anchor`` 与它的同源站 (``same_family``: dmm 与 r18dev 同一商品编号、没有硬冲突, 是同一份数据); 与 ``rival`` 判为同一片的同源站不算
+    (它站在对手那边)."""
+    return [
+        v
+        for v in views
+        if v is anchor
+        or (
+            v is not rival
+            and same_family(anchor, v)
+            and (rival is None or compare_views(rival, v).relation is not Relation.SAME)
+        )
+    ]
 
+
+def _support_groups(views: Sequence[SiteView], anchor: SiteView, rival: SiteView | None = None) -> int:
+    """与 ``anchor`` 判为同一片的独立站点组数 (含它自己; 口径同 ``same_number_consensus``: dmm 与 r18dev 同组只算一票).
+
+    同源的站是同一份数据 (``_kin``), 支持其中一个的站也算支持另一个: r18dev 的日期写成了另一种发行日、与 javbus 比出 UNSURE 时, javbus 仍通过
+    同源的 dmm 支持它 (否则同源的两站各自计票, 结果随哪一站的日期写法而变). ``rival`` 是冲突的另一方: 它与它这边的同源站不算 ``anchor`` 的支持."""
+    kin = _kin(views, anchor, rival)
+    barred = {id(v) for v in _kin(views, rival, anchor)} if rival is not None else set()
+    return len(
+        {
+            site_group(v.site)
+            for v in views
+            if id(v) not in barred and any(v is k or compare_views(k, v).relation is Relation.SAME for k in kin)
+        }
+    )
+
+
+REISSUE_BASIS = "reissue"
+"""再贩页 (同片、不同发行, ``reissue_of``) 的处置依据."""
 
 WRONG_GROUP_BASIS = "wrong_group"
 """没有日期的站与已排除的错片组一致、与主群冲突而被排除 (``_wrong_group_exclusions``)."""
@@ -775,7 +823,7 @@ def _group_majority_losers(
     winners: set[str] = set()
     for sa, sb in conflicts:
         a, b = by_site[sa], by_site[sb]
-        ca, cb = _support_groups(views, a), _support_groups(views, b)
+        ca, cb = _support_groups(views, a, b), _support_groups(views, b, a)
         if ca == cb or max(ca, cb) < MIN_MAJORITY_GROUPS:
             return {}
         winner, loser = (a, b) if ca > cb else (b, a)
@@ -789,18 +837,37 @@ def _group_majority_losers(
 def _is_reissue_page(
     view: SiteView, views: Sequence[SiteView], conflicts: Mapping[tuple[str, str], PairComparison]
 ) -> bool:
-    """输掉的权威站其实是再贩页: 与它冲突的每一站都只差日期 (连带片商), 片长一致, 标题 / 演员没有冲突 -> 同一部片的另一次发行."""
+    """输掉的权威站其实是再贩页: 与它冲突的每一站都只差日期 (连带片商) -> 同一部片的另一次发行 (见 ``reissue_of``)."""
     by_site = {v.site: v for v in views}
     rivals = [by_site[o] for pair in conflicts for o in pair if view.site in pair and o != view.site]
+    return reissue_of(view, rivals)
+
+
+def reissue_of(view: SiteView, rivals: Sequence[SiteView]) -> bool:
+    """``view`` 是 ``rivals`` (与它判为不同片的权威站) 那部片的再贩页: 同一部片、另一次发行. 要求 (不看谁的日期更晚, 再贩页的日期也可能更早):
+
+    - 与每个对手的冲突只有日期 (连带片商: 再贩常换发行商), 片长相差不超过 ``POSITIVE_RUNTIME_MINUTES`` 分钟 (容差内的 10 分钟、10% 不够:
+      同号复用的另一部片片长也常落在容差里, 如 120 分对 129 分);
+    - 番号前缀一致: 站点登记的番号开头数字段与某个对手相同 (459TEN-019 对 TEN-019 是另一部片);
+    - 至少一个对手与它有正面的身份印证: 标题相同 (``titles_identical``) 或演员一致. 只差日期 / 片商、标题演员缺值的不算 (那只是没有冲突).
+    """
     if not rivals:
         return False
     for rival in rivals:
         p = compare_views(rival, view)
         if Dimension.DATE not in p.conflict or not set(p.conflict) <= {Dimension.DATE, Dimension.MAKER}:
             return False
-        if Dimension.RUNTIME not in p.agree:
+        if (
+            rival.runtime is None
+            or view.runtime is None
+            or abs(rival.runtime - view.runtime) > POSITIVE_RUNTIME_MINUTES
+        ):
             return False
-    return True
+    if all(rival.number_lead != view.number_lead for rival in rivals):
+        return False
+    return any(
+        titles_identical(rival, view) or Dimension.ACTORS in compare_views(rival, view).agree for rival in rivals
+    )
 
 
 def _resolve_authority_conflict(
@@ -830,7 +897,7 @@ def _resolve_authority_conflict(
         for x, y in ((a, b), (b, a)):
             if _anchors_clearly_closer(file_duration, [x], y):
                 return x, "duration_closer"
-        ca, cb = _support_groups(views, a), _support_groups(views, b)
+        ca, cb = _support_groups(views, a, b), _support_groups(views, b, a)
         if ca != cb:
             return (a, "group_majority") if ca > cb else (b, "group_majority")
         return None
@@ -907,8 +974,12 @@ def _judge_plain(
                 losers = {s_: e for s_, e in losers.items() if s_ not in reissue}
                 rest = [v for v in views if v.site not in losers and v.site not in reissue]
                 inner = _judge_plain(rest, first_site, proven, file_duration)
+                if reissue and not inner.main:
+                    # 其余站没定下主群: 再贩页没有可归附的主群, 照输家排除 (否则它既不在主群、也没有任何处置, 成了照常供值的站).
+                    losers.update(reissue)
+                    reissue = {}
                 inner.excluded = {**inner.excluded, **losers}
-                if reissue and inner.main:
+                if reissue:
                     inner.main = tuple(sorted({*inner.main, *reissue}, key=lambda s_: order[s_]))
                     inner.reissue = reissue
                 # 输掉的权威站就是错片组: 没有日期的站与它们一致、与主群冲突时同样排除
@@ -1447,8 +1518,9 @@ POSITIVE_RUNTIME_MINUTES = 3
 
 
 def _positive_agreement(pair: PairComparison, a: SiteView, b: SiteView) -> bool:
-    """两站之间有正面一致的维度: 日期 / 标题 / 演员 / 片商任一一致, 或片长相差不超过 ``POSITIVE_RUNTIME_MINUTES`` 分钟."""
-    if any(dim is not Dimension.RUNTIME for dim in pair.agree):
+    """两站之间有正面一致的维度: 日期 / 标题 / 演员 / 片商任一一致, 标题完全相同 (``titles_identical``, 不要求假名),
+    或片长相差不超过 ``POSITIVE_RUNTIME_MINUTES`` 分钟."""
+    if any(dim is not Dimension.RUNTIME for dim in pair.agree) or titles_identical(a, b):
         return True
     return (
         Dimension.RUNTIME in pair.agree
@@ -1463,15 +1535,29 @@ def _unconfirmed_holds(
 ) -> dict[str, SiteExclusion]:
     """没被排除、也不在主群里的非权威站, 与主群没有任何一个正面一致的维度 (只是没有冲突): 不能当本片的来源 -> held (不供值, 记身份待审).
 
-    片长与文件时长只差 3 分钟内的站 (文件本身就是正面印证)、已有别的处置 (排除 / 存疑 / 降级 / held) 的站、主群为空时不处理."""
+    已有别的处置 (排除 / 存疑 / 降级 / held) 的站、主群为空时不处理; 判据见 ``no_positive_holds``."""
     by_site = {v.site: v for v in views}
     main_views = [by_site[s] for s in judgement.main if s in by_site]
+    taken = {*judgement.main, *judgement.excluded, *judgement.disputed, *judgement.held, *judgement.demoted}
+    return no_positive_holds(views, main_views, taken, file_duration)
+
+
+def no_positive_holds(
+    views: Sequence[SiteView],
+    main_views: Sequence[SiteView],
+    taken: Collection[str],
+    file_duration: FileDuration | None,
+) -> dict[str, SiteExclusion]:
+    """``views`` 里不在 ``taken`` (主群与已有处置的站) 中的非权威站, 与主群 (``main_views``) 每一站都没有正面一致的维度 -> held
+    (``basis = no_positive_match``). 第一段 (``judge_sites``) 与第二段新站 (``judge_new_sites``) 同一口径.
+
+    片长与文件时长只差 3 分钟内的站 (文件本身就是正面印证) 不 held; 主群为空时不处理. 权威站另有降级 / 存疑的口径, 不在这里."""
     if not main_views:
         return {}
-    taken = {*judgement.main, *judgement.excluded, *judgement.disputed, *judgement.held, *judgement.demoted}
+    main_sites = {m.site for m in main_views}
     out: dict[str, SiteExclusion] = {}
     for v in views:
-        if v.site in taken or v.site in AUTHORITATIVE_SITES:
+        if v.site in taken or v.site in main_sites or v.site in AUTHORITATIVE_SITES:
             continue
         if (
             file_duration is not None
@@ -1522,20 +1608,36 @@ def _judge_with_witness(
     return Judgement(main=tuple(v.site for v in main_views), excluded=excluded, witness=report)
 
 
+class NewSites(NamedTuple):
+    """第二段新站的处置 (``judge_new_sites``)."""
+
+    excluded: dict[str, SiteExclusion]
+    """确定排除."""
+    disputed: dict[str, SiteExclusion]
+    """存疑 (只记身份待审)."""
+    held: dict[str, SiteExclusion]
+    """与主群没有任何正面一致的非权威站 (``no_positive_holds``): 不供值, 记身份待审."""
+    reissue: dict[str, SiteExclusion]
+    """与主群的权威锚只差日期 / 片商的权威站 (``reissue_of``): 同片不同发行, 不记存疑, 由引擎标成再版."""
+
+
 def judge_new_sites(
     new_views: Sequence[SiteView],
     main_views: Sequence[SiteView],
     first_site: str | None = None,
     wrong_views: Sequence[SiteView] = (),
-) -> tuple[dict[str, SiteExclusion], dict[str, SiteExclusion]]:
-    """第二段新增的站: 各自与第一段已定的主群比, 不改主群. 返回 (确定排除, 存疑).
+    file_duration: FileDuration | None = None,
+) -> NewSites:
+    """第二段新增的站: 各自与第一段已定的主群比, 不改主群.
 
     有权威锚时与第一段同口径; 没有权威锚时只有主群不止一站且新站不是路由第一站才排除, 否则只记存疑.
-    权威来源的新站永不排除, 与主群判为不同片只记存疑. ``wrong_views``: 已排除的错片组 (前面各段排除的站), 没有日期的新站与它一致、与主群冲突时也排除.
+    权威来源的新站永不排除, 与主群判为不同片只记存疑; 但它与主群里判为不同片的权威站只差日期 / 片商 (``reissue_of``) 时是再贩页 (``reissue``),
+    不记存疑. ``wrong_views``: 已排除的错片组 (前面各段排除的站), 没有日期的新站与它一致、与主群冲突时也排除.
+    没被处置的非权威新站与主群没有任何正面一致的维度时 held (与第一段 ``judge_sites`` 同口径, ``file_duration`` 是文件时长).
     """
     if not main_views:
         j = _judge_plain(new_views, first_site)
-        return j.excluded, j.disputed
+        return NewSites(j.excluded, j.disputed, {}, {})
     anchors = {m.site for m in main_views if m.site in AUTHORITATIVE_SITES}
     cands: dict[str, SiteExclusion] = {}
     for v in new_views:
@@ -1546,27 +1648,36 @@ def judge_new_sites(
             cands[v.site] = cand
     excluded: dict[str, SiteExclusion] = {}
     disputed: dict[str, SiteExclusion] = {}
-    clustered = (
-        _same_film_clusters(cands, {v.site: v for v in new_views})
-        if len({site_group(a) for a in anchors}) == 1
-        else set()
-    )
+    reissue: dict[str, SiteExclusion] = {}
+    by_new = {v.site: v for v in new_views}
+    clustered = _same_film_clusters(cands, by_new) if len({site_group(a) for a in anchors}) == 1 else set()
     for site, cand in cands.items():
-        if site in AUTHORITATIVE_SITES or site in clustered:
+        if site in AUTHORITATIVE_SITES:
+            rivals = [
+                m
+                for m in main_views
+                if m.site in AUTHORITATIVE_SITES and compare_views(m, by_new[site]).relation is Relation.DIFFERENT
+            ]
+            if reissue_of(by_new[site], rivals):
+                cand.basis = REISSUE_BASIS
+                reissue[site] = cand
+            else:
+                disputed[site] = _as_dispute(cand)
+        elif site in clustered:
             disputed[site] = _as_dispute(cand)
         elif anchors or (len(main_views) > 1 and site != first_site):
             excluded[site] = cand
         else:
             disputed[site] = _as_dispute(cand)
     disputed.update(_capped_disputes([v for v in new_views if v.site not in cands], main_views))
-    by_new = {v.site: v for v in new_views}
     wrong = [*wrong_views, *(by_new[s] for s in excluded if s in by_new)]
     excluded.update(
         _wrong_group_exclusions(
             (v for v in new_views if v.site not in cands and v.site not in disputed), main_views, wrong
         )
     )
-    return excluded, disputed
+    held = no_positive_holds(new_views, main_views, {*cands, *excluded, *disputed}, file_duration)
+    return NewSites(excluded, disputed, held, reissue)
 
 
 def _capped_disputes(views: Sequence[SiteView], main_views: Sequence[SiteView]) -> dict[str, SiteExclusion]:
