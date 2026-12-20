@@ -85,6 +85,41 @@ async def test_bracket_spellings_prefer_the_actor_holding_both(
     assert actors == [expected] and linked == [expected]
 
 
+@pytest.mark.parametrize(
+    ("generic", "other_holder", "credit", "expected"),
+    [
+        pytest.param(True, None, "くるみ（未来）", "未来", id="泛称条目与别名拥有者都没有括号写法: 归括号指向的那位"),
+        pytest.param(True, "未来", "くるみ（未来）", "くるみ", id="括号写法指向两位: 仍按展示名"),
+        pytest.param(False, None, "くるみ（未来）", "くるみ", id="名字只有这一条在用 (不是泛称): 展示名优先"),
+        pytest.param(True, None, "くるみ", "くるみ", id="没有括号: 展示名优先"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bracket_spelling_settles_a_generic_name(
+    repo: Repository, generic: bool, other_holder: str | None, credit: str, expected: str
+) -> None:
+    """SHKD-310 的形状: 「くるみ」是几位演员共用的泛称, 署名「くるみ（未来）」里的 未来 才说明是谁; 未来 自己没有 くるみ 这个别名."""
+    await _actor(repo, "くるみ")
+    await _actor(repo, "未来")
+    if generic:
+        await _actor(repo, "河音くるみ", aliases=["くるみ"])
+    if other_holder is not None:
+        await _actor(repo, "別の人", aliases=[other_holder])
+    await repo.upsert_metadata("SHKD-310", actors=[credit])
+    actors, linked = await _film(repo, "SHKD-310")
+    assert actors == [expected] and linked == [expected]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bracket_spelling_settles_a_shared_alias_nobody_holds_together(repo: Repository) -> None:
+    """没有叫「くるみ」的条目, 两位演员的别名都是 くるみ 却都没有 未来: 署名「くるみ（未来）」归 未来."""
+    await _actor(repo, "未来")
+    await _actor(repo, "河音くるみ", aliases=["くるみ"])
+    await _actor(repo, "桜井くるみ", aliases=["くるみ"])
+    await repo.upsert_metadata("SHKD-310", actors=["くるみ（未来）"])
+    assert await _film(repo, "SHKD-310") == (["未来"], ["未来"])
+
+
 async def _merge(repo: Repository, names: list[str], canonical: str) -> int:
     draft = FacetGroupDraft(
         kind=FacetKind.ACTOR, names=names, suggested_canonical=canonical, reason="r", source=FacetDedupSource.SITE_ID

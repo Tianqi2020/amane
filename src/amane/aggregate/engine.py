@@ -817,6 +817,9 @@ class ExecutionState:
     """用户在待审里采纳的共演 (名字): 来源里有他就补进名单, 不再要求两个独立来源."""
     costar_triggered: bool = False
     """本次第三段是因共演缺口 (``costar_gap``) 触发的, 或名单里还缺用户采纳过的人."""
+    rescue_leftovers: bool = False
+    """(fork) 名单整份由兜底来源按多数补上 (``consensus_actors`` 至少两份名单) 之后, 共演补充接着判只有一份名单列了的人: 记待审或按演员页作品表补入,
+    不让他们无声消失 (与前两段的名单同一口径)."""
     costar_approved_missing: bool = False
     """用户采纳过的人不在名单里 (要靠第三段找回来): 此时存档站也照常请求, 他可能就是从存档来源采纳的."""
     trans_reviews: list[str] = _f(default_factory=list)
@@ -3991,12 +3994,12 @@ async def _supplement_costars(
     候选 = 前两段 (演员字段链上的来源) 与通过身份核对的兜底来源里「真多出来」的非男共演 (``find_extra_costars``: 改名 / 别名配对、
     繁简、括号别名、演员库实体都算同一人). 独立来源数 = 站点组数. 判定见 ``rescue.judge_costar``: 至少两个站点组都列了、至少一个是兜底来源、
     名字在演员库里不是同名多人、站点结果身份核对 (Q108) 没判 suspect 的补进名单; 只有一个站点组的、身份定不下的不补, 记 ``state.costars`` 待审;
-    用户采纳过的直接补. 都不改各来源快照 (第一层). 名单是空的 (整份靠兜底补) 已由 ``_adopt_rescue`` 处理, 这里不动.
+    用户采纳过的直接补. 都不改各来源快照 (第一层). 名单是空的 (整份靠兜底补) 由 ``_adopt_rescue`` 按多数补; (fork) 至少两份名单补上的, 只有一份名单列了的人再在这里判 (``rescue_leftovers``).
     """
     if (
         not state.costar_record
         or not has_non_male_actor(state.result)
-        or str(MetadataField.ACTORS) in state.rescue_field_sources
+        or (str(MetadataField.ACTORS) in state.rescue_field_sources and not state.rescue_leftovers)  # (fork)
     ):
         return
     if not state.costar_triggered:
@@ -4078,7 +4081,8 @@ async def _supplement_costars(
     keys = _apply_rescue_actors(state, adopted)
     rescue_keys = [key for key in keys if key in by_key]
     if rescue_keys:
-        state.rescue_field_sources[str(MetadataField.ACTORS)] = rescue_keys
+        earlier = state.rescue_field_sources.get(str(MetadataField.ACTORS), [])  # (fork) 兜底补上的名单: 来源接在后面
+        state.rescue_field_sources[str(MetadataField.ACTORS)] = list(dict.fromkeys([*earlier, *rescue_keys]))
     for key in rescue_keys:
         _record_source_ref(state.result, key, by_key[key].data)
         report = state.rescue_reports[key]
@@ -4251,6 +4255,8 @@ async def _adopt_rescue(
                 contributors[str(MetadataField.ACTORS)] = keys
                 for key in keys:
                     _record_source_ref(state.result, key, by_key[key].data)
+                if not consensus.single:  # (fork) 只有一份名单列了的人交给共演补充判
+                    state.rescue_leftovers = state.costar_triggered = True
                 if consensus.single:
                     state.rescue_notes.append(
                         rescue_note(RescueNoteKind.SINGLE_SOURCE, str(MetadataField.ACTORS), listed, keys[0])
