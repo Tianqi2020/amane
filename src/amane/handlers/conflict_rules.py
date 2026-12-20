@@ -147,9 +147,12 @@ async def load_actor_identity(
         await repo.get_actor_name_holders(ambiguous_names) if ambiguous_names else {}
     )
     settled: dict[str, tuple[frozenset[int], tuple[str, ...], str]] = {}
+    pages: Mapping[int, frozenset[str]] = {}
+    if number:
+        every = sorted({i for ids in holders.values() for i in ids} | {i for ids, _, _ in found.values() for i in ids})
+        pages = await repo.get_actor_page_film_sites(every, number) if every else {}
     if number and holders:
         every = sorted({i for ids in holders.values() for i in ids})
-        pages = await repo.get_actor_page_film_sites(every, number)
         persons = await repo.get_actor_person_groups(every) if pages else []
         for name, by_id in holders.items():
             winner = settle_by_film_pages(by_id.keys(), pages, persons)
@@ -188,6 +191,7 @@ async def load_actor_identity(
             candidates=frozenset(holders[name]) if name in holders else ids,
             settled_by=basis,
             display=display,
+            film_pages=tuple(sorted({site for i in ids for site in pages.get(i, ())})),
         )
     for name, (winner, _, display) in settled.items():
         # 名单会改写成定出的实体的展示名: 它也要认得出是这个实体 (没在这批名字里查过时补一条; 查过的不动)

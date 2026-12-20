@@ -120,6 +120,8 @@ class ActorEntity:
     display: str = ""
     """``settled_by`` 非空时定出的实体的展示名: 名单里这个人改写成它 (``_settle_resolved_names``), 落库按展示名精确挂到这个实体上,
     不会因为名字仍是几个实体共用的别名而另建一个实体."""
+    film_pages: tuple[str, ...] = ()
+    """``ids`` 里的实体有哪些演员资料站 (身份核对已采用) 的作品列表列了本片; 只在给了本片番号时查 (``load_actor_identity``)."""
 
 
 def settle_by_film_pages(
@@ -557,8 +559,9 @@ def _widen_short_names(ctx: _Context, current: list[FilmActor], support: dict[st
 
     短名在演员库里常对应多个实体 (SGA-125: prestige 写「ほのか」, avbase 与 avwiki 都写「辻井ほのか」), 光写短名分不出是谁; 两个以上独立站点组写的是
     同一个全名 (以短名结尾、演员库里只对应一个实体), 全名才是这个人的署名. 短名对应多个实体时演员库不给实体 id, 改按候选实体核 (``ActorEntity.candidates``):
-    短名在演员库里有实体时, 全名的那个实体必须在短名的候选里 (短名「ほのか」是十几个实体的别名, 其中有「辻井ほのか」); 不在里面的全名是另一个人, 不换.
-    短名在演员库里完全查不到时只按「全名以短名结尾」认. 只在原位置换写法, 不是换人 (同一个人的另一种写法), 不进待审."""
+    短名在演员库里有实体时, 全名的那个实体必须在短名的候选里 (短名「ほのか」是十几个实体的别名, 其中有「辻井ほのか」), 或者全名实体自己的演员资料站
+    作品列表列了本片 (``ActorEntity.film_pages``; SGA-144: 短名「ゆら」只对应一个没有作品资料的同名实体, 「最上ゆら」的实体在 sougouwiki 的作品列表有本片);
+    两样都没有的全名是另一个人, 不换. 短名在演员库里完全查不到时只按「全名以短名结尾」认. 只在原位置换写法, 不是换人 (同一个人的另一种写法), 不进待审."""
     from .actor_dup import is_short_kana  # actor_dup 反过来引用本模块: 延迟导入避免循环
 
     matcher = ctx.matcher
@@ -586,7 +589,11 @@ def _widen_short_names(ctx: _Context, current: list[FilmActor], support: dict[st
                     and not is_short_kana(other.name)
                     and other.name.endswith(item.name)
                     and _single_entity(matcher, other.name)
-                    and (not short_candidates or _entity_ids(matcher, other.name) <= short_candidates)
+                    and (
+                        not short_candidates
+                        or _entity_ids(matcher, other.name) <= short_candidates
+                        or _lists_film(matcher, other.name)
+                    )
                 ):
                     found.setdefault(other.name, (other, set()))[1].add(site_group(key))
         full = [(name, entry) for name, entry in found.items() if len(entry[1]) >= ACTOR_MIN_INDEPENDENT_SOURCES]
@@ -595,6 +602,11 @@ def _widen_short_names(ctx: _Context, current: list[FilmActor], support: dict[st
         name, (person, _) = full[0]
         current[index] = person.model_copy()
         support[name] = set(ctx.keys_containing([name], excluding=""))
+
+
+def _lists_film(matcher: _Matcher, name: str) -> bool:
+    """名字对应的实体有演员资料站的作品列表列了本片 (``ActorEntity.film_pages``)."""
+    return any((e := matcher.identity.get(piece)) is not None and e.film_pages for piece in matcher.pieces(name))
 
 
 def _settled_display(matcher: _Matcher, name: str) -> str:
@@ -664,7 +676,8 @@ def collapse_short_duplicates(
                     and (fids := _entity_ids(matcher, full.name))
                     and fids <= allowed
                     and not any(
-                        any(item.name == short.name for item in listed) and _find(matcher, full, listed) is not None
+                        any(item.name == short.name for item in listed)
+                        and any(item.name != short.name and _entity_ids(matcher, item.name) & fids for item in listed)
                         for _, listed in sources
                     )
                 ),

@@ -88,6 +88,7 @@ from .actor_merge import (
     SIMPLIFIED_SINGLE_WARNING,
     TRANS_REVIEW_REASON,
     ActorEntity,
+    ActorMerge,
     ExtraCostar,
     MaleDispute,
     MaleScreen,
@@ -2260,6 +2261,8 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
             if official.removed:
                 dropped = set(official.removed)
                 merged.primary_actors = [a for a in merged.primary_actors if a.name not in dropped]
+            # 官方补上的人与名单里已有的另一种写法是同一人 (SBNS-012: 官方「白坂百合」, 别的站「白坂ゆり」是同名异人写法): 只留一个
+            _collapse_merged_duplicates(merged, usable_sources, state.actor_identity)
     if state.suppressed_costars:
         # 用户撤回过的补入共演: 主选名单里的人不动, 合并补进来的这些人去掉 (按演员库同一人比对, 不只比名字).
         matcher = _Matcher(state.actor_identity)
@@ -4215,6 +4218,28 @@ def _costar_protected(state: ExecutionState, extra: ExtraCostar, *, film: bool =
         marks=[m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])],
         texts=_costar_texts(state) if film else [],
     )
+
+
+def _collapse_merged_duplicates(
+    merged: ActorMerge, sources: Sequence[tuple[str, Sequence[FilmActor]]], identity: Mapping[str, ActorEntity]
+) -> None:
+    """名单里同一人的两种写法同时在时只留一个 (``collapse_short_duplicates``), 主选名单与补入来源跟着改."""
+    actors, collapsed = collapse_short_duplicates(merged.actors, sources, identity)
+    if not collapsed:
+        return
+    merged.actors = actors
+    by_name = {item.name: item for item in actors}
+    primary: list[FilmActor] = []
+    for item in merged.primary_actors:
+        kept = by_name.get(collapsed.get(item.name, item.name), item)
+        if all(other.name != kept.name for other in primary):
+            primary.append(kept)
+    merged.primary_actors = primary
+    for short, full in collapsed.items():
+        keys = merged.added_by.pop(short, None)
+        if keys and full in merged.added_by:
+            merged.added_by[full] = list(dict.fromkeys([*merged.added_by[full], *keys]))
+        merged.warnings.append(f"{SHORT_DUPLICATE_WARNING}:{short}:{full}")
 
 
 async def _supplement_costars(

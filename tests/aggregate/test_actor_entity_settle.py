@@ -311,3 +311,75 @@ def test_unsettled_shared_full_name_collapses_into_the_unique_one() -> None:
     sources = [("javdb", [FilmActor(name=shared)]), ("dmm", [FilmActor(name=unique)])]
     out, dropped = collapse_short_duplicates([FilmActor(name=shared), FilmActor(name=unique)], sources, identity)
     assert [a.name for a in out] == [unique] and dropped == {shared: unique}
+
+
+def test_sbns_012_shape_through_the_merge() -> None:
+    """DMM 写「白坂百合」(主选), 三个站写「白坂ゆり」(同名异人, 定不下): 名单里只留「白坂百合」一次."""
+    shared, unique = "白坂ゆり", "白坂百合"
+    identity = {
+        shared: ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
+        unique: ActorEntity(ids=frozenset({2}), candidates=frozenset({2})),
+        "共演甲": ActorEntity(ids=frozenset({5}), candidates=frozenset({5})),
+    }
+    merged = merge_actor_lists(
+        [
+            ("dmm", [FilmActor(name="共演甲"), FilmActor(name=unique)]),
+            ("javdb", [FilmActor(name=shared), FilmActor(name="共演甲")]),
+            ("javlibrary", [FilmActor(name="共演甲"), FilmActor(name=shared)]),
+            ("nagae", [FilmActor(name="共演甲"), FilmActor(name=shared)]),
+        ],
+        identity,
+    )
+    assert [a.name for a in merged.actors] == ["共演甲", unique]
+
+
+def test_short_name_widens_when_the_full_name_entity_lists_the_film() -> None:
+    """SGA-144 型: 短名「ゆら」只对应一个没有作品资料的同名实体 (另一个人), 两个站写「最上ゆら」, 其实体的资料站作品列表列了本片: 换全名."""
+    short, full = "ゆら", "最上ゆら"
+    sources = [
+        ("prestige", [FilmActor(name=short)]),
+        ("avbase", [FilmActor(name=full)]),
+        ("avwiki", [FilmActor(name=full)]),
+    ]
+    identity = {
+        short: ActorEntity(ids=frozenset({3}), candidates=frozenset({3})),
+        full: ActorEntity(ids=frozenset({7}), candidates=frozenset({7}), film_pages=("sougouwiki",)),
+    }
+    assert [a.name for a in merge_actor_lists(sources, identity).actors] == [full]
+    no_pages = {**identity, full: ActorEntity(ids=frozenset({7}), candidates=frozenset({7}))}
+    assert [a.name for a in merge_actor_lists(sources, no_pages).actors] == [short]
+
+
+@pytest.mark.asyncio
+async def test_official_cast_addition_collapses_the_shared_spelling() -> None:
+    """SBNS-012 型 (走引擎): 主选 (片商站) 与两个站写「白坂ゆり」(同名异人, 定不下), DMM 官方出演者栏写「白坂百合」.
+    官方名单对账补上「白坂百合」后, 名单里的「白坂ゆり」是同一人, 只留「白坂百合」(在原来的位置)."""
+    from amane.aggregate import aggregate
+    from amane.crawlers.models import SearchQuery
+    from tests.aggregate.test_engine import MockCrawler
+    from tests.aggregate.test_rescue import NUMBER as FILM
+    from tests.aggregate.test_rescue import _film, _priority
+
+    shared, unique = "白坂ゆり", "白坂百合"
+    identity = {
+        shared: ActorEntity(ambiguous=True, candidates=frozenset({1, 2})),
+        unique: ActorEntity(ids=frozenset({2}), candidates=frozenset({2})),
+        "共演甲": ActorEntity(ids=frozenset({5}), candidates=frozenset({5})),
+    }
+
+    async def lookup(names):  # type: ignore[no-untyped-def]
+        return {n: identity[n] for n in names if n in identity}
+
+    crawlers = {
+        "javdb": MockCrawler(_film(actors=["共演甲", shared])),
+        "javlibrary": MockCrawler(_film(actors=[shared, "共演甲"])),
+        "dmm": MockCrawler(_film(actors=["共演甲", unique])),
+    }
+    result = await aggregate(
+        SearchQuery(FILM),
+        crawlers,
+        _priority(["javdb", "javlibrary", "dmm"]),
+        load_actor_identity=lookup,
+        official_cast_min_groups=2,
+    )
+    assert [a.name for a in result.metadata.actors] == ["共演甲", unique]
