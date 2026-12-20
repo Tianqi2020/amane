@@ -79,3 +79,31 @@ async def test_several_namesakes_queue_a_review(repo: Repository) -> None:
 async def test_no_namesake_does_nothing(repo: Repository) -> None:
     await _run(repo, "佐々木玲奈(2013)")
     assert await repo.actor_name_candidates("佐々木玲奈") == []
+
+
+@pytest.mark.asyncio
+async def test_year_marked_credit_resolves_to_the_entity_display_name(repo: Repository) -> None:
+    """用户 12-20 第 18 条 (SGA-134): 来源署名带年份括号、库里只有一个实体 (展示名不带年份, 带年份的写法是别名) 时, 名单写实体的展示名."""
+    from amane.db.models import Actor, ActorAlias
+    from amane.handlers.conflict_rules import load_actor_identity
+
+    async with repo._write_session() as session:
+        actor = Actor(name="佐々木玲奈")
+        session.add(actor)
+        await session.commit()
+        await session.refresh(actor)
+        assert actor.id is not None
+        session.add(ActorAlias(actor_id=actor.id, name="佐々木玲奈(2013)", position=0))
+        await session.commit()
+
+    found = await load_actor_identity(repo, ["佐々木玲奈(2013)", "佐々木玲奈"])
+
+    marked = found["佐々木玲奈(2013)"]
+    assert marked.display == "佐々木玲奈" and marked.settled_by == ("year_marker",) and marked.ids
+    assert found["佐々木玲奈"].display == ""  # 展示名本身不改写
+
+    from amane.aggregate.actor_merge import settle_display_names
+    from amane.crawlers.models import FilmActor
+
+    settled = settle_display_names([FilmActor(name="佐々木玲奈(2013)")], found)
+    assert [a.name for a in settled] == ["佐々木玲奈"]

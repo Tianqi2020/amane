@@ -783,6 +783,11 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     )
                 )
             ).all()
+            body: dict[int, dict[str, int]] = {}
+            for key in ("height", "bust", "waist", "hip"):
+                for actor_id, value in (await session.exec(select(col(Actor.id), col(getattr(Actor, key))))).all():
+                    if actor_id is not None and value:
+                        body.setdefault(int(actor_id), {})[key] = int(value)
             extra = {
                 int(actor_id): (source_urls or {}, locked or [])
                 for actor_id, source_urls, locked in (
@@ -889,6 +894,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     confirmed_sites=frozenset(confirmed.get(int(actor_id), ())),
                     locked_fields=frozenset(str(f) for f in locked),
                     name_pinned=str(name) in pinned,
+                    body=body.get(int(actor_id), {}),
                     mixed_ids=mixed.get(int(actor_id), {}),
                 )
             )

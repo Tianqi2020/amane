@@ -394,6 +394,7 @@
       "male_protected": "别的片标男, 但带变性者标记或本片是变性题材, 请确认",
       "reference_only": "只有 JavLibrary 列了, 它的演员栏只作参考, 另一个站也列出才补",
       "ts_signal": "带变性者 (TS) 迹象, 不自动补, 请确认",
+      "count_mismatch": "只有一个来源列了, 补进来后人数与片名写的对不上, 请确认",
       "short_name": "名字很短 (素人常见), 只有一个来源列了, 请确认"
     },
     "actions": {

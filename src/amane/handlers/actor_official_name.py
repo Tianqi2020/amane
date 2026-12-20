@@ -12,17 +12,18 @@ from __future__ import annotations
 
 import structlog
 
+from ..aggregate.current_name import CurrentName, PageNames, decide_current_name
 from ..aggregate.official_cast import OfficialName, decide_official_name
 from ..db.actor_person import locked_fields_of
 from ..db.models import FacetDedupSource, FacetKind
 from ..db.repo_types import FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField
-from ..parsing.actor_name import year_marked_base
+from ..parsing.actor_name import split_actor_aliases, year_marked_base
 
 logger = structlog.get_logger()
 
-__all__ = ["drop_year_marker", "unify_official_name"]
+__all__ = ["drop_year_marker", "unify_current_name", "unify_official_name"]
 
 
 async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
@@ -54,6 +55,53 @@ async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int
         logger.info("official name held for review", actor_id=actor_id, old=name, new=decision.name)
         return None
     logger.info("actor renamed to official name", actor_id=actor_id, old=name, new=decision.name, basis=decision.basis)
+    return decision
+
+
+async def unify_current_name(repo: Repository, actor_id: int) -> CurrentName | None:
+    """(fork, 用户 12-20) 展示名是旧艺名、两个人物资料站 (minnano / avbase) 页面都写着现名时改成现名 (``aggregate/current_name.py``). 返回改成的现名, 没改返回 ``None``.
+
+    走 ``rename_actor_with_review``, 与官方现名同一套: 旧名进别名、影片出演者批量改写、记一条已自动合并的审核行 (可在审核页撤销); 别名被锁、名字被钉住、
+    用户驳回或撤销过这一组名字时不动; 新名已是另一个演员的展示名时记待审 (可能是同一人的两个实体). 存量: 演员刮削每次都过一遍, 全库用「重算演员 (离线)」任务补跑.
+    """
+    actor = await repo.get_actor(actor_id)
+    if actor is None or ActorField.ALIASES in locked_fields_of(actor):
+        return None
+    pages = {
+        site: PageNames(str(snapshot.get("name") or ""), tuple(str(a) for a in snapshot.get("aliases") or ()))
+        for site, snapshot in (actor.raw or {}).items()
+        if isinstance(snapshot, dict)
+    }
+    if not pages:
+        return None
+    records = await repo.list_actor_identity_records(actor_id)
+    accepted = {record.site for record in records if record.status == "accepted"}
+    _, _, views = await repo.get_actor_official_views(actor_id)
+    credited = [
+        name
+        for view in views
+        for official, _ in view.official
+        for name in (official, *split_actor_aliases(official)[1])
+    ]
+    decision = decide_current_name(actor.name, pages, accepted, credited)
+    if decision is None or await repo.facet_name_pinned(FacetKind.ACTOR, actor.name):
+        return None
+    wanted = frozenset({actor.name, decision.name})
+    if any(wanted <= known for known in await repo.list_facet_dedup_declined(FacetKind.ACTOR)):
+        logger.info("current name skipped: declined by user", actor_id=actor_id, old=actor.name, new=decision.name)
+        return None
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[actor.name, decision.name],
+        suggested_canonical=decision.name,
+        reason=f"人物资料站的现艺名为「{decision.name}」({decision.basis}; 官方出演者栏没有署原展示名)",
+        source=FacetDedupSource.RULE,
+    )
+    if await repo.rename_actor_with_review(actor_id, decision.name, draft) is None:
+        await repo.add_pending_facet_dedup(draft)
+        logger.info("current name held for review", actor_id=actor_id, old=actor.name, new=decision.name)
+        return None
+    logger.info("actor renamed to current name", actor_id=actor_id, old=actor.name, new=decision.name)
     return decision
 
 

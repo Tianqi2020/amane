@@ -24,7 +24,7 @@ from parsel import Selector
 
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
-from amane.net.errors import FailureReason, RequestError
+from amane.net.errors import FailureReason, RequestError, SourceError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
@@ -48,10 +48,18 @@ _WAIST = re.compile(r"W\s*:\s*(\d{2,3})")
 _HIP = re.compile(r"H\s*:\s*(\d{2,3})")
 _HEIGHT = re.compile(r"(\d{2,3})\s*cm")
 _UNKNOWN = frozenset({"", "不明", "-", "－", "ー"})
+_CHALLENGE = re.compile(r"One moment, please", re.IGNORECASE)
+_REAL_PAGE_MARKERS = ('class="l-box"', "l-box", 'id="j-prof"', "j-prof", 'id="contents"')
 
 
 def _squash(text: str) -> str:
     return " ".join(text.split())
+
+
+def is_challenge_page(text: str) -> bool:
+    """站点 (或前置防护) 的「One moment, please...」质询页: 200 应答、没有搜索结果 / 演员页的任何标记. 部分出口会被质询 (直连与另一些出口正常),
+    它不是「站内没有」, 当成没有会把存量演员永远记成没资料."""
+    return bool(_CHALLENGE.search(text)) and not any(marker in text for marker in _REAL_PAGE_MARKERS)
 
 
 def search_cards(text: str) -> list[tuple[str, str]]:
@@ -164,7 +172,7 @@ class AvLeagueActorCrawler(ActorCrawler):
     async def _get(self, url: str) -> str | None:
         """取页; 404 / 410 是「站内没有」(``None``), 其它失败冒泡."""
         try:
-            return await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+            text = await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND or exc.http_status == _GONE:
                 return None
@@ -176,6 +184,12 @@ class AvLeagueActorCrawler(ActorCrawler):
                     min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX)
                 )
             raise
+        if is_challenge_page(text):
+            # 质询页同样按限速处理: 门冷却 (冷却期内排队的和新来的请求直接失败, 不白打这个出口), 失败带 rate_limited 原因, 由演员站点重排调度
+            # 过一阵再试 (到时按出口选择可能换到没被质询的出口); 不当「站内没有」.
+            gate_for(self.client, HOST).cool_down(min(COOLDOWN_DEFAULT, COOLDOWN_MAX))
+            raise SourceError(FailureReason.RATE_LIMITED, url=url, detail="challenge_page")
+        return text
 
     async def _fetch(self, name: str) -> ActorMetadata | None:
         target = normalize_name(name)

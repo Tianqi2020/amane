@@ -1,0 +1,49 @@
+"""演员资料来源对存量补抓的记录与选人 (fork; ``handlers/actor_site_backfill.py`` 用)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import func
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlmodel import col, select
+
+from ..models import Actor, ActorSiteBackfill, ActorSiteId, MetadataActor
+from .base import RepositoryMixinBase, acquire_write_lock
+
+
+class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
+    async def list_backfilled_sites(self) -> set[str]:
+        """已记录的站 (老站基线与排过补抓的新站)."""
+        async with self._session() as session:
+            return {str(site) for site in (await session.exec(select(ActorSiteBackfill.site))).all()}
+
+    async def record_site_backfill(self, site: str, *, origin: str, actors: int, now: datetime) -> None:
+        """记一个站已处理 (已有记录不覆盖: 重复调用不改首次的时间与人数)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(  # type: ignore[call-overload]
+                sqlite_insert(ActorSiteBackfill)
+                .values(site=site, origin=origin, actors=actors, queued_at=now)
+                .on_conflict_do_nothing(index_elements=["site"])
+            )
+            await session.commit()
+
+    async def list_actor_ids_missing_site(
+        self, site: str, *, only_with_works: bool = True, only_with_site_id: str | None = None
+    ) -> list[int]:
+        """``Actor.raw`` 里还没有这个站快照的演员 id (升序); ``only_with_works`` 时只取库里有作品的;
+        ``only_with_site_id`` 给出站名时只取影片署名里记过该站女优编号的 (``actor_site_ids``): 只按编号查的站 (dmm) 没有编号的演员不会有结果, 不排任务."""
+        async with self._session() as session:
+            stmt = (
+                select(Actor.id).where(func.json_type(col(Actor.raw), f'$."{site}"').is_(None)).order_by(col(Actor.id))
+            )
+            if only_with_works:
+                stmt = stmt.where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
+            if only_with_site_id is not None:
+                stmt = stmt.where(
+                    col(Actor.id).in_(
+                        select(col(ActorSiteId.actor_id)).where(col(ActorSiteId.site) == only_with_site_id)
+                    )
+                )
+            return [int(i) for i in (await session.exec(stmt)).all() if i is not None]

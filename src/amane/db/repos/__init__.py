@@ -11,6 +11,7 @@ from .actor_identity_evidence import ActorIdentityEvidenceRepoMixin  # (fork)
 from .actor_overview import ActorOverviewRepoMixin
 from .actor_refresh import ActorRefreshRepoMixin  # (fork)
 from .actor_retry import ActorRetryRepoMixin  # (fork)
+from .actor_site_backfill import ActorSiteBackfillRepoMixin  # (fork)
 from .actor_trust import ActorTrustRepoMixin  # (fork)
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
@@ -92,6 +93,7 @@ __all__ = [
     "ActorOverviewRepoMixin",
     "ActorRefreshRepoMixin",  # (fork)
     "ActorRetryRepoMixin",  # (fork)
+    "ActorSiteBackfillRepoMixin",  # (fork)
     "ActorTrustRepoMixin",  # (fork)
     "AgentRepoMixin",
     "BackfillMetadataRow",

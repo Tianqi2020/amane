@@ -538,6 +538,21 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     existing.payload = dict(row.payload)
                     existing.priority = max(existing.priority, row.priority)
                     session.add(existing)
+                if (  # (fork) 两条点名站的补抓 (站点失败重试 / 新站补抓) 并在一起: 站取并集, 免得后来的站被吞掉
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and not incoming_offline
+                    and _str_list(existing.payload.get("only_sites"))
+                    and _str_list(row.payload.get("only_sites"))
+                ):
+                    union = list(
+                        dict.fromkeys(
+                            [*_str_list(existing.payload.get("only_sites")), *_str_list(row.payload.get("only_sites"))]
+                        )
+                    )
+                    if union != _str_list(existing.payload.get("only_sites")):
+                        existing.payload = {**existing.payload, "only_sites": union}
+                        session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)

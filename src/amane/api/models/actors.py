@@ -170,6 +170,17 @@ class ActorScrapeRequest(BaseModel):
     )
 
 
+class ActorSiteBackfillRequest(BaseModel):
+    """(fork) 对存量演员补抓某几个资料站: 库里这位演员还没有该站快照的才排, 每位一条只请求这个站的演员刮削."""
+
+    sites: list[str] = Field(min_length=1, description="要补抓的演员资料站 (站名, 须是已注册的资料来源)")
+    only_with_works: bool = Field(default=True, description="只补库里有作品的演员; 关闭则含没有作品的")
+
+
+class ActorSiteBackfillResponse(BaseModel):
+    queued: dict[str, int] = Field(description="站 -> 排了几位演员 (没有该站快照的演员数)")
+
+
 class ActorLocksRequest(BaseModel):
     """整体替换锁定字段集合."""
 

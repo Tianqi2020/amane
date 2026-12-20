@@ -169,6 +169,29 @@ class TestFetch:
         assert requested == [SEARCH_AOI]  # 第二次没有请求站点
 
     @pytest.mark.asyncio
+    async def test_challenge_page_is_a_failure_not_a_miss_and_cools_the_gate(self) -> None:
+        """200 应答的「One moment, please...」质询页 (部分出口会被质询): 不当「站内没有」, 失败带限速原因, 门冷却, 冷却期内不再请求."""
+        challenge = "<html><head><title>One moment, please...</title></head><body>Please wait while your request is being verified...</body></html>"
+        web, requested = _web({SEARCH_AOI: challenge})
+        crawler = AvLeagueActorCrawler(HttpClient(web=web))
+        with pytest.raises(SourceError) as first:
+            await crawler.fetch("葵つかさ")
+        assert first.value.reason is FailureReason.RATE_LIMITED and first.value.detail == "challenge_page"
+        with pytest.raises(SourceError) as second:
+            await crawler.fetch("葵つかさ")
+        assert second.value.reason is FailureReason.RATE_LIMITED
+        assert requested == [SEARCH_AOI]
+
+    def test_challenge_detection_ignores_real_pages(self) -> None:
+        from amane.crawlers.actor.sites.av_league import is_challenge_page
+
+        assert is_challenge_page("<title>One moment, please...</title>")
+        assert not is_challenge_page(_page("search_aoi_tsukasa")) and not is_challenge_page(_page("search_no_result"))
+        assert not is_challenge_page(_page("actress_309"))
+        # 真页面正文恰好含这句话也不算质询
+        assert not is_challenge_page('<article class="l-box">One moment, please</article>')
+
+    @pytest.mark.asyncio
     async def test_latin_name_sends_nothing(self) -> None:
         web, requested = _web({})
         assert await AvLeagueActorCrawler(HttpClient(web=web)).fetch("Tsukasa Aoi") is None

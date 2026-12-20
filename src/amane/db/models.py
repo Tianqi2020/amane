@@ -898,6 +898,20 @@ class ActorSiteRetry(SQLModel, table=True):
     last_retry_at: datetime = Field(default_factory=_utcnow)
 
 
+class ActorSiteBackfill(SQLModel, table=True):
+    """演员资料来源「对存量补抓」的记录 (``handlers/actor_site_backfill.py``): 一个站一行, 站在这里 = 已经对库里存量演员排过一次只请求这个站的补抓
+    (或它是本机制之前就有的老站, ``origin=baseline``, 存量早就刮过, 不补). 新增 / 新启用的资料站不在这里才会触发补抓, 之后不再自动重排."""
+
+    __tablename__ = "actor_site_backfills"  # type: ignore[assignment]
+
+    site: str = Field(primary_key=True)
+    origin: str = "backfill"
+    """``baseline`` (本机制之前就有的站) 或 ``backfill`` (自动 / 手动排过补抓)."""
+    actors: int = 0
+    """排了补抓的演员数."""
+    queued_at: datetime = Field(default_factory=_utcnow)
+
+
 class ActorIdentityRecord(SQLModel, table=True):
     """第二层数据: 演员刮削时对每个站点结果做身份核对的判定与依据 (原始结果仍在 ``Actor.raw``, 不因判定改动).
 

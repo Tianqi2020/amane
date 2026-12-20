@@ -48,7 +48,9 @@ def test_same_tier_uses_majority_and_tiers_are_configurable() -> None:
     custom = {**DEFAULT_BIRTHDAY_TIERS, "minnano": "official"}
     vote = _vote(results, tiers=custom)
     assert vote.winner == "1990-01-01"
-    assert tier_rank(custom, "minnano") == 0 and tier_rank(custom, "unknown_site") == 2  # 表里没有的站按低可信
+    assert tier_rank(custom, "minnano") == 0 and tier_rank(custom, "unknown_site") == tier_rank(
+        DEFAULT_BIRTHDAY_TIERS, "javdb"
+    )  # 表里没有的站按低可信
 
 
 def test_year_only_difference_keeps_default_year_and_records_the_other() -> None:
@@ -169,13 +171,17 @@ def test_year_only_exemption_needs_an_official_tier_source() -> None:
 
 
 def test_user_tier_table_official_high_low_and_default_low() -> None:
-    """用户 12-19 定的分档: 官方 = 片商官网 / DMM 女优页 / 事务所; 高可信 = AV-LEAGUE、minnano、Wikidata、javstash; 其余聚合站 (javdb、sougouwiki 等) 低可信."""
-    for site in ("dmm", "wayback_dmm", "official", "prestige", "mgstage"):
+    """用户 12-20 定的分档 (取代 12-19 的三档): 片商官方 > 本人 > 事务所 > DMM 档案; 聚合站 AV-LEAGUE、minnano、javstash 高可信, 其余低可信; Wikipedia / Wikidata 最低."""
+    for site in ("official", "prestige", "mgstage"):
         assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 0, site
-    for site in ("av_league", "minnano", "wikidata", "javstash"):
-        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 1, site
-    for site in ("javdb", "sougouwiki", "avbase", "wikipedia", "stashdb", "some_new_aggregator"):
-        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 2, site
+    for site in ("dmm", "wayback_dmm", "r18dev"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 3, site
+    for site in ("av_league", "minnano", "javstash"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 4, site
+    for site in ("javdb", "sougouwiki", "avbase", "stashdb", "some_new_aggregator"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 5, site
+    for site in ("wikipedia", "wikidata"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 6, site
 
 
 def test_official_source_wins_year_only_difference_over_high_tier() -> None:
@@ -185,3 +191,50 @@ def test_official_source_wins_year_only_difference_over_high_tier() -> None:
     apply_year_only_rule(votes, earliest_release="2015-01-01", order=["minnano", "av_league", "dmm"])
     assert votes["birthday"].winner == "1992-08-14"
     assert votes["birthday"].alt_years == (("1990-08-14", ("minnano", "av_league")),)
+
+
+# --- 12-20 五档: 片商官方 > 本人 > 事务所 > DMM 档案 > (聚合站) > Wikipedia / Wikidata ---
+
+
+def test_default_ladder_follows_the_user_defined_priority() -> None:
+    from amane.aggregate.actor_identity import BIRTHDAY_TIER_NAMES
+
+    # 本人 / 事务所两档还没有来源爬虫, 只在档次名里留位置 (排在官方与 DMM 档案之间)
+    assert BIRTHDAY_TIER_NAMES[:4] == ("official", "personal", "agency", "dmm_profile")
+    ranks = [tier_rank(DEFAULT_BIRTHDAY_TIERS, site) for site in ("prestige", "dmm", "minnano", "javdb", "wikipedia")]
+    assert ranks == sorted(ranks) and len(set(ranks)) == len(ranks)
+    # r18dev 的女优资料取自 DMM, 与 DMM 女优档案同档; Wikidata 与 Wikipedia 同档且最低
+    assert tier_rank(DEFAULT_BIRTHDAY_TIERS, "r18dev") == tier_rank(DEFAULT_BIRTHDAY_TIERS, "dmm")
+    assert tier_rank(DEFAULT_BIRTHDAY_TIERS, "wikidata") == tier_rank(DEFAULT_BIRTHDAY_TIERS, "wikipedia")
+    assert tier_rank(DEFAULT_BIRTHDAY_TIERS, "wikipedia") > tier_rank(DEFAULT_BIRTHDAY_TIERS, "javdb")
+
+
+def test_dmm_profile_beats_aggregators_and_wikipedia_is_last() -> None:
+    results = {
+        "minnano": _m("1990-08-14"),
+        "dmm": _m("1991-08-14"),
+        "wikipedia": _m("1992-08-14"),
+    }
+    vote = _vote(results)
+    assert vote.winner == "1991-08-14" and not vote.conflict  # DMM 档案档压过 minnano
+    vote = _vote({"minnano": _m("1990-08-14"), "wikipedia": _m("1990-01-01"), "wikidata": _m("1990-01-01")})
+    assert vote.winner == "1990-08-14"  # 维基两站 (同组一票) 压不过更高档的 minnano
+
+
+def test_maker_official_beats_dmm_profile_and_year_only_exemption_covers_all_official_ranks() -> None:
+    from amane.aggregate.actor_vote import minority_conflicts
+
+    vote = _vote({"prestige": _m("1990-08-14"), "dmm": _m("1991-08-14")})
+    assert vote.winner == "1990-08-14"
+    # 官方档里 DMM 档案也算: 它参与表决时, 只差年份不转待审
+    only_dmm = _vote({"dmm": _m("1990-08-14"), "minnano": _m("1993-08-14")})
+    res = type("R", (), {"votes": {"birthday": only_dmm}})()
+    assert minority_conflicts(res, DEFAULT_BIRTHDAY_TIERS) == []  # type: ignore[arg-type]
+
+
+def test_previous_default_table_saved_in_settings_is_replaced_by_the_new_default() -> None:
+    from amane.config.manager import PREV_BIRTHDAY_TIERS, ActorScrapingConfig
+
+    cfg = ActorScrapingConfig.model_validate({"birthday_source_tiers": dict(PREV_BIRTHDAY_TIERS)})
+    assert cfg.birthday_source_tiers == DEFAULT_BIRTHDAY_TIERS
+    assert cfg.birthday_source_tiers["wikidata"] == "wiki"

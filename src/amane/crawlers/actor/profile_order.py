@@ -4,12 +4,15 @@
 、av_league (生日 / 三围 / 出身, 第二个独立生日来源) 与 wikipedia 次之 (wikipedia 是简介的主要来源); avwiki_perfect 与 sougouwiki 主要补别名与少量字段, 限速更严; theporndb 只管欧美;
 wikidata 只按已知编号查, 生日 / 别名为低可信 (只填空), 放最后; javdb 几乎不提供档案字段 (主要给别名、头像) 且按账号限速最慢, 放最后, 并改为按需请求 (``actor_scraping.javdb_mode``).
 
+``dmm`` (女优档案: 官方档身高三围, 只按已知编号查、一位演员一次请求) 排最前: 生日以外的字段它的取值在同档同票时先到先得.
+
 只改 ``profile_sites`` 的默认值 (``ActorScrapingConfig``); 头像来源顺序 (``image_sites``) 与站点注册顺序不动. 已保存的设置不受影响.
 """
 
 from ...enums import SiteName
 
 PROFILE_ORDER: tuple[SiteName, ...] = (
+    SiteName.DMM,
     SiteName.MINNANO,
     SiteName.AVBASE,
     SiteName.JAVDATABASE,

@@ -17,7 +17,8 @@ class TestSiteCapabilitySchema:
         schema = ActorScrapingConfig.model_json_schema()
         items = schema["properties"]["profile_sites"]["items"]
         assert items["enum"] == list(ACTOR_PROFILE_SITES)
-        assert SiteName.DMM not in items["enum"]
+        assert SiteName.DMM in items["enum"]  # (fork) dmm 女优档案 (只按女优编号查)
+        assert SiteName.JAVBUS not in items["enum"]
         assert SiteName.GFRIENDS not in items["enum"]
 
     def test_actor_image_schema_enum(self):
@@ -53,7 +54,7 @@ class TestSiteCapabilitySchema:
 class TestSiteCapabilityValidation:
     def test_actor_profile_rejects_film_only_site(self):
         with pytest.raises(ValidationError, match="profile_sites"):
-            ActorScrapingConfig(profile_sites=[SiteName.DMM])
+            ActorScrapingConfig(profile_sites=[SiteName.JAVBUS])
 
     def test_actor_profile_accepts_sites_also_in_film_registry(self):
         dual = [
