@@ -150,6 +150,27 @@ def settle_by_film_pages(
     return winners[0] if len(winners) == 1 else None
 
 
+def library_linked(identity: Mapping[str, ActorEntity]) -> Callable[[str, str], bool]:
+    """(fork) 两个写法在演员库里连得上: 一方 (或其括号写法) 是同名异人, 命中的实体里有另一方的实体.
+
+    ``_Matcher`` 对同名异人不给实体 (歧义不猜); 同一部片里官方写了另一个名字、位置上就是她时, 拿它认歧义名是谁
+    (``official_cast.reconcile_official_cast``)."""
+    matcher = _Matcher(identity)
+
+    def entities(name: str) -> frozenset[int]:
+        found: set[int] = set()
+        for piece in matcher.pieces(name):
+            entity = identity.get(piece)
+            if entity is not None:
+                found |= entity.ids | entity.candidates
+        return frozenset(found)
+
+    def ambiguous(name: str) -> bool:
+        return any((entity := identity.get(piece)) is not None and entity.ambiguous for piece in matcher.pieces(name))
+
+    return lambda a, b: (ambiguous(a) or ambiguous(b)) and bool(entities(a) & entities(b))
+
+
 def site_group(key: str) -> str:
     """来源键 (``site`` 或 ``site:lang``) 所在的站点组: 数据同源的站合成一组 (``_SITE_GROUPS``: dmm 与 r18dev、存档旧页与原站、
     同一网站的演员资料来源与影片来源), 其余按站点名, 各语言节点同组."""
@@ -1295,12 +1316,18 @@ MIN_ALIAS_LENGTH = 2
 
 
 def is_alias_note(piece: str) -> bool:
-    """括号里的注记 (年龄、「仮名」「素人」「別名義」之类, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人.
+    """括号里的注记 (``is_note_word``, 或不足 ``MIN_ALIAS_LENGTH`` 个字符): 不是艺名, 不拿来连人.
 
     共演核实 (``_LinkedMatcher``) 与共演记录按同一人去重 (``db/repos/costars.py``) 用同一个口径.
     """
     text = unicodedata.normalize("NFKC", piece).strip(" \t()（）[]【】")
-    return len(text) < MIN_ALIAS_LENGTH or text in _NOTE_WORDS or bool(_AGE_NOTE.match(text))
+    return len(text) < MIN_ALIAS_LENGTH or is_note_word(text)
+
+
+def is_note_word(piece: str) -> bool:
+    """(fork) 括号里只是年龄或「仮名」「素人」「別名義」之类的说明词: 不是写法, 署名定人与别名都不用 (单字照算写法)."""
+    text = unicodedata.normalize("NFKC", piece).strip(" \t()（）[]【】")
+    return text in _NOTE_WORDS or bool(_AGE_NOTE.match(text))
 
 
 def costar_pieces(name: str) -> list[str]:

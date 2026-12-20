@@ -2,9 +2,10 @@ import { MantineProvider } from "@mantine/core";
 import { fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { SeriesWorkItem } from "@/client/types.gen";
+import type { SeriesWorkItem, WorkSource } from "@/client/types.gen";
 import { FanartLightbox } from "@/components/media/fanart-lightbox";
 import { WorkCard } from "@/components/series/series-works-section";
+import { SeriesWorkCover, type SeriesWorkImages } from "@/components/series/series-work-cover";
 import { renderAt } from "./route-harness";
 
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: MantineProvider });
@@ -140,14 +141,137 @@ describe("作品卡: 其它版本", () => {
 const shown = () => screen.getByRole("img").getAttribute("alt");
 
 describe("作品卡: 来源网站徽标", () => {
-  it.each([
-    { sources: ["dmm"] as const, badge: false },
-    { sources: ["dmm", "mgstage"] as const, badge: false },
-    { sources: ["mgstage"] as const, badge: true },
-  ])("一览来源 $sources → MGSTAGE 徽标 $badge", async ({ sources, badge }) => {
-    const target = work("TEST-002", { sources: [...sources] });
+  const cases: Array<{ sources: WorkSource[]; badge: boolean }> = [
+    { sources: ["dmm"], badge: false },
+    { sources: ["dmm", "mgstage"], badge: false },
+    { sources: ["mgstage"], badge: true },
+  ];
+  it.each(cases)("一览来源 $sources → MGSTAGE 徽标 $badge", async ({ sources, badge }) => {
+    const target = work("TEST-002", { sources });
     await renderCard(target, [target]);
     expect(screen.queryByText("source.mgstage") !== null).toBe(badge);
+  });
+});
+
+function images(number: string, extra: Partial<SeriesWorkImages> = {}): SeriesWorkImages {
+  return {
+    number,
+    cover_url: null,
+    image_status: "cached",
+    cover_local: `/api/series-catalogs/images/${number}/cover.jpg`,
+    still_urls: [],
+    ...extra,
+  };
+}
+
+/** 依次让当前显示的图「加载完成」(按表里的尺寸) 或「加载失败」, 直到不再换图; 返回最后显示的图. */
+type ImageSize = readonly [number, number] | "error";
+
+function settle(sizes: Record<string, ImageSize>): HTMLImageElement {
+  for (let i = 0; i < 10; i++) {
+    const img = screen.getByTestId("series-work-image");
+    if (!(img instanceof HTMLImageElement)) throw new Error("not an img");
+    if (img.style.opacity === "1") return img;
+    const size = sizes[img.getAttribute("src") ?? ""];
+    if (size === undefined) throw new Error(`no size for ${img.getAttribute("src")}`);
+    if (size === "error") {
+      fireEvent.error(img);
+    } else {
+      Object.defineProperty(img, "naturalWidth", { value: size[0], configurable: true });
+      Object.defineProperty(img, "naturalHeight", { value: size[1], configurable: true });
+      fireEvent.load(img);
+    }
+  }
+  throw new Error("image never settled");
+}
+
+describe("系列作品封面: 竖图换候选", () => {
+  const cover = (n: string) => `/api/series-catalogs/images/${n}/cover.jpg`;
+  const still = (n: string) => `/api/series-catalogs/images/${n}/still-01.jpg`;
+  const cases: Array<{
+    name: string;
+    work: SeriesWorkImages;
+    alternates: SeriesWorkImages[];
+    sizes: Record<string, ImageSize>;
+    src: string;
+    fit: "cover" | "contain";
+  }> = [
+    {
+      name: "横版封面照常显示",
+      work: images("A-1", { still_urls: [still("A-1")] }),
+      alternates: [],
+      sizes: { [cover("A-1")]: [800, 538] },
+      src: cover("A-1"),
+      fit: "cover",
+    },
+    {
+      name: "竖版封面改用第一张剧照",
+      work: images("A-1", { still_urls: [still("A-1")] }),
+      alternates: [],
+      sizes: {
+        [cover("A-1")]: [1524, 2161],
+        [still("A-1")]: [800, 450],
+      },
+      src: still("A-1"),
+      fit: "cover",
+    },
+    {
+      name: "片库作品用它自己的剧照",
+      work: images("A-1", {
+        library_cover_url: "/api/resources/a1.jpg",
+        library_still_urls: ["/api/resources/a1-1.jpg"],
+      }),
+      alternates: [],
+      sizes: {
+        "/api/resources/a1.jpg": [1524, 2161],
+        "/api/resources/a1-1.jpg": [800, 450],
+      },
+      src: "/api/resources/a1-1.jpg",
+      fit: "cover",
+    },
+    {
+      name: "没有剧照时换下一部代表作",
+      work: images("A-1"),
+      alternates: [images("A-2")],
+      sizes: {
+        [cover("A-1")]: [600, 900],
+        [cover("A-2")]: [800, 538],
+      },
+      src: cover("A-2"),
+      fit: "cover",
+    },
+    {
+      name: "封面加载失败用剧照",
+      work: images("A-1", { still_urls: [still("A-1")] }),
+      alternates: [],
+      sizes: { [cover("A-1")]: "error", [still("A-1")]: [800, 450] },
+      src: still("A-1"),
+      fit: "cover",
+    },
+    {
+      name: "全是竖图时整张缩进框里显示第一张",
+      work: images("A-1", { still_urls: [still("A-1")] }),
+      alternates: [],
+      sizes: {
+        [cover("A-1")]: [600, 900],
+        [still("A-1")]: [500, 500],
+      },
+      src: cover("A-1"),
+      fit: "contain",
+    },
+  ];
+  it.each(cases)("$name", ({ work, alternates, sizes, src, fit }) => {
+    render(<SeriesWorkCover work={work} alternates={alternates} readOnly />);
+    const img = settle(sizes);
+    expect(img.getAttribute("src")).toBe(src);
+    expect(img.style.objectFit).toBe(fit);
+  });
+
+  it("候选全部加载失败时显示番号", () => {
+    render(<SeriesWorkCover work={images("A-1")} readOnly />);
+    fireEvent.error(screen.getByTestId("series-work-image"));
+    expect(screen.queryByTestId("series-work-image")).toBeNull();
+    expect(screen.getByText("A-1")).toBeTruthy();
   });
 });
 

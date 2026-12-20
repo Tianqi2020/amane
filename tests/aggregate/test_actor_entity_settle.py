@@ -359,9 +359,9 @@ def test_short_name_widens_when_the_full_name_entity_lists_the_film() -> None:
 
 
 @pytest.mark.asyncio
-async def test_official_cast_addition_collapses_the_shared_spelling() -> None:
-    """SBNS-012 型 (走引擎): 主选 (片商站) 与两个站写「白坂ゆり」(同名异人, 定不下), DMM 官方出演者栏写「白坂百合」.
-    「白坂百合」是同一位置的另一种写法、对应的实体定不下 (指认待审): 官方名单对账不补它, 名单只留「白坂ゆり」, 记指认待审行."""
+async def test_official_cast_name_replaces_the_linked_ambiguous_spelling() -> None:
+    """SBNS-012 型 (走引擎): 两个站写「白坂ゆり」(同名异人, 定不下), DMM 官方出演者栏写「白坂百合」, 而「白坂ゆり」命中的实体里就有
+    「白坂百合」的实体 (演员库连得上): 官方署名就是认人的证据, 用官方写法顶替, 不补成两个人, 也不再留指认待审行."""
     from amane.aggregate import aggregate
     from amane.crawlers.models import SearchQuery
     from tests.aggregate.test_engine import MockCrawler
@@ -390,5 +390,5 @@ async def test_official_cast_addition_collapses_the_shared_spelling() -> None:
         load_actor_identity=lookup,
         official_cast_min_groups=2,
     )
-    assert [a.name for a in result.metadata.actors] == ["共演甲", shared]
-    assert any(c["name"] == shared and c["reason"] == "identity_ambiguous" for c in result.costars)
+    assert [a.name for a in result.metadata.actors] == ["共演甲", unique]
+    assert not any(c["reason"] == "identity_ambiguous" for c in result.costars)
