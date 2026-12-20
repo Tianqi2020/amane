@@ -2404,7 +2404,7 @@
       },
       "max_concurrency": {
         "label": "Max concurrent requests",
-        "description": "Translation requests in flight at once; the rest queue. Keep it low (1-2) for a local model such as Ollama"
+        "description": "Translation requests in flight at once; the rest queue. For a local Ollama, match its slot count (env OLLAMA_NUM_PARALLEL)"
       },
       "timeout": {
         "label": "Request timeout (seconds)",
