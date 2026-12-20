@@ -13,7 +13,7 @@ import structlog
 
 from ..crawlers.models import SeriesWork
 from ..crawlers.series_facets import WorkSource
-from ..crawlers.series_numbers import normalize_works
+from ..crawlers.series_numbers import is_variant_listing, normalize_works
 from ..crawlers.work_number import canonical_number, repair_number
 from ..db.repos import WorkDetailUpdate
 from ..net.errors import SourceError
@@ -29,8 +29,8 @@ KEY_SUFFIX = "_0"
 """站点系列链接 ``series[]`` 参数值的后缀."""
 MAX_KEY_PROBES = 3
 """一个清单最多试几个候选系列名."""
-DETAIL_LIMIT = 30
-"""每个清单每次刷新最多为几部作品取详情页补发售日."""
+DETAIL_LIMIT = 300
+"""每个清单每次刷新最多为几部作品取详情页补发售日; 按站点限速逐页取, 一次刷新补完一份大一览的积压."""
 MAX_CONSECUTIVE_FAILURES = 3
 """连续这么多个清单请求 MGStage 失败就停下本次任务里的 MGStage 部分 (DMM 照常刷新)."""
 
@@ -100,7 +100,7 @@ async def _fetch(
     for name in hints.names[:MAX_KEY_PROBES]:
         key = f"{name}{KEY_SUFFIX}"
         works = await source.mgstage_works(key)
-        if any(canonical_number(work.number) in known for work in works):
+        if any(canonical_number(repair_number(work.number)) in known for work in works):
             logger.info("mgstage series linked", catalog_id=catalog.id, key=key, works=len(works))
             return _Fetched(key, works)
     return None
@@ -108,7 +108,10 @@ async def _fetch(
 
 async def _fill_details(repo: Repository, source: SeriesCatalogSource, catalog_id: int, works: list[SeriesWork]) -> int:
     """只在 MGStage 有、还没有发售日的作品取详情页补发售日 (配信开始日优先) 与片长; 返回补到的部数. 请求失败就停, 下次再补."""
-    site_numbers = {canonical_number(repair_number(work.number)): work.number for work in works}
+    # 同号的几种商品 (``107SDJS-344`` 与特典版 ``107SDJS-344V``) 取普通商品的详情页.
+    site_numbers: dict[str, str] = {}
+    for work in sorted(works, key=lambda w: is_variant_listing(w.number, w.content_id, w.title), reverse=True):
+        site_numbers[canonical_number(repair_number(work.number))] = work.number
     todo = await repo.list_mgstage_only_without_release(catalog_id, DETAIL_LIMIT)
     updates: list[WorkDetailUpdate] = []
     for row in todo:
