@@ -22,11 +22,20 @@ jobs:
 
       - name: Reject pre-rewrite commits
         env:
-          OLD_ROOT: 1591f2251db20260f0c0c7ac4e0d4ea4ebefc5e5
+          # 改写前历史里的标记提交 (每次改写追加). 任一个是 HEAD 的祖先、却不在 origin/main 里, 都说明分支带着旧历史.
+          OLD_MARKERS: >-
+            1591f2251db20260f0c0c7ac4e0d4ea4ebefc5e5
+            f7274888d048
+            dc3bc72772a5
+            215102cdfcad
+            df6330b73b5b
+            ea911ff891cf
         run: |
-          if git cat-file -e "${OLD_ROOT}^{commit}" 2>/dev/null \
-            && git merge-base --is-ancestor "$OLD_ROOT" HEAD \
-            && ! git merge-base --is-ancestor "$OLD_ROOT" origin/main; then
-            echo "::error::分支包含改写前的旧历史. 请从当前 main 新建分支, 只 cherry-pick 自己的提交后重新推送."
-            exit 1
-          fi
+          for marker in $OLD_MARKERS; do
+            if git cat-file -e "${marker}^{commit}" 2>/dev/null \
+              && git merge-base --is-ancestor "$marker" HEAD \
+              && ! git merge-base --is-ancestor "$marker" origin/main; then
+              echo "::error::分支包含改写前的旧历史 ($marker). 请从当前 main 新建分支, 只 cherry-pick 自己的提交后重新推送."
+              exit 1
+            fi
+          done

@@ -1,7 +1,8 @@
 """启动 / 中止 / 重启本机翻译服务 (如 Ollama) 并读它的日志.
 
 边界:
-- 只响应界面上的操作, 从不自动拉起 (用户定: 不开机自启, 也不在需要时偷偷起).
+- 不开机自启. 起服务只有两种时机: 界面上的操作, 以及翻译请求连不上 / 404 模型不存在之后 (``service_guard``, 用户 12-20 定:
+  等条件满足再重试, 服务没起就由软件起); 后者只在 ``llm.local_service.enabled`` (用户已交给软件管理) 时才发生.
 - 命令只来自配置 ``llm.local_service``, 接口不接受命令或参数.
 - 只对本机生效: ``llm.base_url`` 的主机须是 127.0.0.1 / localhost / ::1.
 - 服务进程脱离 Amane 的进程树 (见 ``service_process``), Amane 停止或开发版重启不会带走它.
@@ -26,7 +27,9 @@ from pydantic import BaseModel, Field
 
 from ..db.models import TaskStatus
 from ..sr.gpu_guard import llm_task_types
-from .service_detect import DetectResult, detect_local_service
+from .availability import translation_gate
+from .service_detect import DetectResult, configured_models_dir, detect_local_service
+from .service_guard import BackendProbe
 from .service_process import SpawnedProcess, SpawnError, listener_pid, process_exe, spawn_detached, terminate_tree
 
 if TYPE_CHECKING:
@@ -103,6 +106,19 @@ class ServiceStatus(BaseModel):
     warn_not_running: bool = Field(
         description="翻译会发请求、服务在本机且已交给 Amane 管理, 但服务没在运行: 新刮削的日文不会被翻译, 全局提示"
     )
+    model: str = Field(default="", description="``llm.model``: 翻译配置的模型名")
+    model_listed: bool | None = Field(
+        default=None, description="配置的模型在服务的模型列表 (``/api/tags``) 里吗; 服务没在运行或列表取不到时为空"
+    )
+    models_dir_set: bool = Field(
+        default=False,
+        description="服务启动时是否有模型目录 (``OLLAMA_MODELS``: 设置里的环境变量, 或 Amane 进程 / 用户环境里的); 没有时服务只在默认目录找模型, 模型放别处会 404",
+    )
+    translation_pause: str | None = Field(
+        default=None,
+        description="翻译正在等条件: ``service_down`` (服务没起) / ``model_missing`` (模型不在列表里); 条件满足后自动恢复, 期间自动重译与纯翻译任务留队不跑. 没有在等为空",
+    )
+    translation_pause_since: datetime | None = Field(default=None, description="开始等的时刻")
 
 
 class ActionResult(BaseModel):
@@ -177,6 +193,31 @@ def parse_loaded_models(data: object) -> list[LoadedModel]:
     return out
 
 
+def parse_tag_names(data: object) -> list[str] | None:
+    """``/api/tags`` 的响应里的模型名; 形状不对返回 None (不是 Ollama 或出错), 空列表是「真的一个模型都没有」."""
+    models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(models, list):
+        return None
+    names: list[str] = []
+    for item in models:
+        if isinstance(item, dict):
+            name = item.get("name") or item.get("model")
+            if isinstance(name, str) and name:
+                names.append(name)
+    return names
+
+
+def model_in_list(model: str, names: list[str] | None) -> bool | None:
+    """配置的模型名是否在列表里: 不带标签的名字等同 ``:latest``; 列表取不到返回 None."""
+    if names is None:
+        return None
+    wanted = model.strip()
+    if not wanted:
+        return None
+    alts = {wanted, f"{wanted}:latest"} if ":" not in wanted else {wanted}
+    return any(n in alts for n in names)
+
+
 def exe_matches(exe: str | None, command: str) -> bool:
     """监听进程的可执行文件是不是配置的那个: 完整路径相同, 或文件名 (不含扩展名, 不分大小写) 相同. 读不到路径一律不算."""
     if not exe or not command:
@@ -247,7 +288,12 @@ class LocalServiceManager:
         ls = llm.local_service
         ep = local_endpoint(llm.base_url)
         llm_enabled = llm.enabled and bool(llm.api_key)
+        gate = translation_gate()
         base = ServiceStatus(
+            model=llm.model,
+            models_dir_set=configured_models_dir(ls.env) is not None,
+            translation_pause=str(gate.reason) if gate.reason is not None else None,
+            translation_pause_since=datetime.fromtimestamp(gate.since, tz=UTC) if gate.since is not None else None,
             enabled=ls.enabled,
             llm_enabled=llm_enabled,
             local=ep is not None,
@@ -262,6 +308,7 @@ class LocalServiceManager:
         version = await self._probe_version(ep)
         running = version is not None
         models = await self._probe_models(ep) if running else []
+        listed = model_in_list(llm.model, await self._probe_tags(ep)) if running else None
         process: ProcessInfo | None = None
         pid = await asyncio.to_thread(listener_pid, ep.port)
         if pid is not None:
@@ -271,6 +318,7 @@ class LocalServiceManager:
                 "running": running,
                 "version": version,
                 "models": models,
+                "model_listed": listed,
                 "process": process,
                 "warn_not_running": llm_enabled and ls.enabled and not running,
             }
@@ -370,6 +418,16 @@ class LocalServiceManager:
 
     # ------------------------------------------------------------------ 启动
 
+    @staticmethod
+    def start_env(ls: LocalServiceConfig) -> dict[str, str]:
+        """起服务用的环境变量: 设置里的环境变量, 缺模型目录时用 Amane 进程 / 用户环境里的 ``OLLAMA_MODELS`` 补上 (12-15~12-19 的 404 就是起服务时没带它)."""
+        env = dict(ls.env)
+        if "OLLAMA_MODELS" not in env:
+            found = configured_models_dir(env)
+            if found:
+                env["OLLAMA_MODELS"] = found
+        return env
+
     async def _start(self, ls: LocalServiceConfig, ep: LocalEndpoint) -> tuple[bool, str, bool, list[str]]:
         version = await self._probe_version(ep)
         if version is not None:
@@ -387,8 +445,14 @@ class LocalServiceManager:
         log = self._log_path(ls)
         argv = [command, *ls.args]
         cwd = Path(command).parent if Path(command).is_absolute() else None
+        env = self.start_env(ls)
+        if "OLLAMA_MODELS" not in env:
+            logger.warning(
+                "local translation service starts without a models directory",
+                detail="no OLLAMA_MODELS in settings or environment",
+            )
         try:
-            spawned = await asyncio.to_thread(_spawn_with_banner, argv, ls.env, log, cwd)
+            spawned = await asyncio.to_thread(_spawn_with_banner, argv, env, log, cwd)
         except (SpawnError, OSError) as exc:
             return False, f"启动失败: {exc}", False, await self._tail_lines(log)
         logger.info("local translation service spawned", pid=spawned.pid, command=command, log=str(log))
@@ -523,9 +587,62 @@ class LocalServiceManager:
             return []
         return parse_loaded_models(data)
 
+    async def _probe_tags(self, ep: LocalEndpoint) -> list[str] | None:
+        """``/api/tags`` 列出的模型名 (本机已下载、能用的模型); 取不到返回 None."""
+        origin = await self._reachable_origin(ep)
+        if origin is None:
+            return None
+        try:
+            async with httpx2.AsyncClient(timeout=_HTTP_TIMEOUT, trust_env=False) as client:
+                resp = await client.get(f"{origin}/api/tags")
+            data = resp.json() if resp.status_code == 200 else None
+        except httpx2.HTTPError, ValueError:
+            return None
+        return parse_tag_names(data)
+
     async def _tail_lines(self, log: Path) -> list[str]:
         tail = await asyncio.to_thread(read_log_tail, log, _FAILURE_LOG_LINES)
         return tail.lines
+
+
+class ManagerTranslationBackend:
+    """``service_guard.TranslationBackend`` 的实现: 把 ``LocalServiceManager`` 的启停与探测交给看守."""
+
+    def __init__(self, manager: LocalServiceManager) -> None:
+        self._manager = manager
+
+    async def probe(self) -> BackendProbe:
+        m = self._manager
+        llm = m._config.hot.llm
+        ls = llm.local_service
+        ep = local_endpoint(llm.base_url)
+        active = llm.enabled and bool(llm.api_key)
+        if ep is None:
+            return BackendProbe(active=active, local=False, managed=False, running=True, listed=None, models_dir=None)
+        running = await m._probe_version(ep) is not None
+        listed = model_in_list(llm.model, await m._probe_tags(ep)) if running else None
+        return BackendProbe(
+            active=active,
+            local=True,
+            managed=ls.enabled,
+            running=running,
+            listed=listed,
+            models_dir=m.start_env(ls).get("OLLAMA_MODELS"),
+        )
+
+    async def start(self) -> bool:
+        try:
+            return (await self._manager.start()).ok
+        except LocalServiceError as exc:
+            logger.warning("translation service auto start rejected", reason=exc.message)
+            return False
+
+    async def restart(self) -> bool:
+        try:
+            return (await self._manager.restart()).ok
+        except LocalServiceError as exc:
+            logger.warning("translation service auto restart rejected", reason=exc.message)
+            return False
 
 
 _DISABLED_MESSAGE = "未启用本机翻译服务管理 (设置 → 翻译 → 本机翻译服务)"

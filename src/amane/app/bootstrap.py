@@ -38,6 +38,7 @@ from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_ou
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
+from ..llm.availability import translation_gate
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
@@ -468,6 +469,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=post_batch_dedup.on_groups,  # (fork) 批量刮削后自动查重 (启动时的 worker 也要挂)
+        extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
     )
     repo.set_group_notifier(worker.notify_groups)
     resume_pending = False
@@ -608,6 +610,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
     runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
+    runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起
     runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
     retranslate_task = asyncio.create_task(AutoRetranslate(repo, lambda: config.hot).run())  # (fork) 翻译失败的自动重译

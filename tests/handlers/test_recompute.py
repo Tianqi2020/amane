@@ -90,6 +90,26 @@ async def _snapshot(repo: Repository, lineage: LineageStore, metadata_id: int) -
 
 
 @pytest.mark.asyncio
+async def test_finished_run_logs_one_summary_event(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """离线重算跑完记一条 ``recompute finished`` 汇总 (范围、各状态数、耗时), 不含逐片内容."""
+    from structlog.testing import capture_logs
+
+    metadata_id = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+    with capture_logs() as logs:
+        outcome = await handler.handle(
+            RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+        )
+    assert outcome.success
+    (line,) = [r for r in logs if r["event"] == "recompute finished"]
+    assert line["log_level"] == "info"
+    assert (line["total"], line["done"], line["same"], line["differs"], line["failed"]) == (1, 1, 1, 0, 0)
+    assert line["scope"] == "metadata_ids" and line["run_id"] and isinstance(line["duration_s"], float)
+
+
+@pytest.mark.asyncio
 async def test_unchanged_rules_give_same_and_write_nothing_but_the_recompute_tables(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

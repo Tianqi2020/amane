@@ -51,6 +51,7 @@ from .semantic import router as semantic_router
 from .series_catalogs import router as series_catalogs_router
 from .series_folder_reviews import router as series_folder_reviews_router
 from .site_cookies import router as site_cookies_router
+from .site_pauses import router as site_pauses_router
 from .sources import router as sources_router
 from .sr import router as sr_router
 from .system import router as system_router
@@ -71,6 +72,7 @@ router.include_router(health_router)
 router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
+router.include_router(site_pauses_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)

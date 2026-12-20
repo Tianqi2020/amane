@@ -394,6 +394,15 @@ class HttpClient:
     def _cookie_expires(self) -> dict[str, float]:
         return self._session.expires
 
+    @property
+    def source_name(self) -> str | None:
+        """这个视图所属的来源名 (``for_source`` 派生时给的); 通用视图为 ``None``."""
+        return self._source
+
+    def is_anonymous(self) -> bool:
+        """该来源没配登录 Cookie (不受登录熔断管): 撞登录墙按匿名登录墙处理 (见 ``net.anon_wall``)."""
+        return not self._session.login_eligible()
+
     def login_circuit_open(self) -> bool:
         """配了 cookie 的来源已判定登录失效: 刮削应直接跳过, 不再发请求 (见 ``net.site_session``)."""
         return self._session.circuit_open()

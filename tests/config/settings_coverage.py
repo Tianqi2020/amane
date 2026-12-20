@@ -132,6 +132,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
     ),
     "scraping.verify_cover": (f"{_PIPELINE}::test_cover_verified_before_crop",),
+    "scraping.anon_wall_threshold": ("tests/net/test_anon_wall.py::test_threshold_and_cooldown_are_configurable",),
+    "scraping.anon_wall_cooldown_minutes": (
+        "tests/net/test_anon_wall.py::test_threshold_and_cooldown_are_configurable",
+    ),
     "scraping.budget_retry_max_attempts": (
         "tests/handlers/test_budget_retry.py::test_attempt_limit_is_persisted_and_configurable",
     ),
@@ -723,6 +727,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     # --- 日志 ---
     "logging.level": ("tests/api/test_config_routes.py::test_logging_level_change_applies_to_logger_immediately",),
+    "logging.debug_modules": (
+        "tests/config/test_settings_audit.py::test_debug_modules_switch_loggers_and_restore",
+        "tests/config/test_settings_audit.py::test_debug_modules_names_are_validated",
+    ),
     "logging.debug_capture": (
         f"{_RECORDER}::test_recorder_success_discards_http_unless_debug",
         f"{_RECORDER}::test_recorder_success_keeps_http_with_debug",

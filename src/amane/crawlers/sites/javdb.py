@@ -4,8 +4,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsp
 from parsel import Selector
 
 from ...enums import ActorGender, MetadataField, SiteName
-from ...net.errors import FailureReason, SourceError
-from ..base import Crawler, CrawlerProfile
+from ..base import Crawler, CrawlerProfile, login_wall_error, note_search_page_ok
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
@@ -42,7 +41,7 @@ _LOGIN_FORM = (
 )
 
 
-def reject_login_page(html: Selector, *, url: str) -> None:
+def reject_login_page(html: Selector, *, url: str, page: str = "detail") -> None:
     """站点要求登录的页面: 无码条目、无码演员档案, 以及按 IP 限次期间的搜索.
 
     受限时整页渲染登录面板, 状态码与正常页同为 200. 判据取面板自身 (整页渲染的表单), 不取「登入」文案:
@@ -51,11 +50,8 @@ def reject_login_page(html: Selector, *, url: str) -> None:
     不命中 ``_LOGIN_FORM``, 自然交给调用方得到「未命中」. 2026-12-09 对 1007 份真实搜索页核对: 整页登录面板与「无结果容器」一一对应.
     """
     if html.xpath(_LOGIN_FORM):
-        raise SourceError(
-            FailureReason.LOGIN_REQUIRED,
-            url=url,
-            detail="scraping.site_config.javdb.cookie",
-        )
+        # ``page`` 标明哪种页面撞的墙: 只有搜索页的登录墙计入「匿名登录墙暂停」, 无码详情页游客本来就是登录页
+        raise login_wall_error(url=url, detail="scraping.site_config.javdb.cookie", page=page)
 
 
 #: 登录探测标记. 依据是公开页面的常见结构 (已登录导航有退出 / 个人页链接, 未登录有登录链接), 2026-12-12 开发版日志间接验证: 03:55 到 04:02 约 75 页正常页面没有触发一次未登录警告 (判定先看已登录标记), 真实已登录页面确实带这两个标记.
@@ -155,7 +151,8 @@ class JavDBCrawler(Crawler):
         search_url = f"{self.base_url}/search?q={quote(term)}&locale=zh"
         text = await self.client.get_html(search_url, cookies=self.cookies)
         html = Selector(text=text)
-        reject_login_page(html, url=search_url)
+        reject_login_page(html, url=search_url, page="search")
+        note_search_page_ok(self.client)
 
         candidates = [
             (href, found)

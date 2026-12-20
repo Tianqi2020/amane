@@ -1109,6 +1109,32 @@ class TestEgressGuard:
         assert [call["url"] for call in session.calls] == ["https://public.example/logo.png"]
 
     @pytest.mark.asyncio
+    async def test_download_rejects_redirect_target_without_following(
+        self, monkeypatch: pytest.MonkeyPatch, public_dns: None, tmp_path
+    ):
+        """下载的重定向目标被调用方拒收 (占位图): 不跟随, 只发首跳这一次请求."""
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        session = _StubSession(
+            _StubResponse(status=302, headers={"Location": "https://cdn.example/now_printing/now_printing.jpg"}),
+            _StubResponse(content=b"placeholder-bytes", stream=True),
+        )
+        stub_web_session(monkeypatch, client, session)
+        seen: list[str] = []
+
+        def reject(final_url: str) -> bool:
+            seen.append(final_url)
+            return "now_printing" in final_url
+
+        ok = await client.download(
+            "https://public.example/a.jpg", tmp_path / "a.jpg", egress=EgressPolicy(), reject_final_url=reject
+        )
+
+        assert ok is False
+        assert [call["url"] for call in session.calls] == ["https://public.example/a.jpg"]
+        assert seen[-1] == "https://cdn.example/now_printing/now_printing.jpg"
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
     async def test_redirect_to_public_followed(self, monkeypatch: pytest.MonkeyPatch, public_dns: None):
         client = WebClient(limiters=RateLimiters(default_rate=100))
         session = _StubSession(
