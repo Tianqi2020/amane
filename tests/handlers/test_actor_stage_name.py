@@ -190,6 +190,40 @@ async def test_latest_name_switches_display_name_and_syncs_nfo(repo: Repository)
     assert await _name(repo, actor_id) == "河北彩伽"
 
 
+@pytest.mark.parametrize(
+    ("namesake", "expected"),
+    [
+        pytest.param(None, "佐々木玲奈", id="库里没有同名的另一位: 去掉年份"),
+        pytest.param("佐々木玲奈", "佐々木玲奈(2013)", id="库里另有同名演员: 年份还要用来区分"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_year_marker_is_dropped_on_scrape_and_not_put_back(
+    repo: Repository, namesake: str | None, expected: str
+) -> None:
+    """sougouwiki 用出道年份区分同名的人 (页面名 佐々木玲奈(2013)): 展示名去掉年份, 原写法进别名;
+    之后 sougouwiki 跳转到带年份的页面时, 不把年份改回去."""
+    actor_id = await _actor(repo, "佐々木玲奈(2013)", ["SNOS-1", "SNOS-2"])
+    if namesake is not None:
+        await _actor(repo, namesake, ["ABP-1"])
+    meta = _meta(
+        names=["佐々木玲奈"], current="佐々木玲奈(2013)", films=["SNOS-1", "SNOS-2"], page_name="佐々木玲奈(2013)"
+    )
+
+    await _scrape(repo, _hot(), actor_id, meta)
+    assert await _name(repo, actor_id) == expected
+    film = await repo.get_metadata_by_number("SNOS-1")
+    assert film is not None and film.actors == [expected]
+    if namesake is None:
+        assert "佐々木玲奈(2013)" in await repo.get_actor_aliases(actor_id)
+        [review] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.RULE]
+        assert review.status is FacetDedupStatus.AUTO_MERGED and review.names == ["佐々木玲奈(2013)", "佐々木玲奈"]
+
+    outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+    assert outcome.renamed == 0
+    assert await _name(repo, actor_id) == expected
+
+
 @pytest.mark.asyncio
 async def test_undone_rename_is_not_applied_again(repo: Repository) -> None:
     actor_id = await _actor(repo, "河北彩伽", ["SNOS-1", "SNOS-2"])

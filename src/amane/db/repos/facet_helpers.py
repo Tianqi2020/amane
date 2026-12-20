@@ -1943,7 +1943,9 @@ async def clean_actor_names(
             canonical.append(actor.name)
         if aliases and not dry_run:
             assert actor.id is not None
-            alias_targets.setdefault(actor.id, []).extend(aliases)
+            # (fork) 按括号写法归到展示名是它的演员时, 括号外的名字也是她的署名写法, 一并进别名
+            spelled = [name] if actor.name != name and actor.name in aliases else []
+            alias_targets.setdefault(actor.id, []).extend([*spelled, *aliases])
     other_names = _snapshot_actor_names(meta.raw)
     for actor_id, aliases in alias_targets.items():
         actor = await session.get(Actor, actor_id)

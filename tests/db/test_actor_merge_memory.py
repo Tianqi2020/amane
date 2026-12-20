@@ -120,6 +120,66 @@ async def test_bracket_spelling_settles_a_shared_alias_nobody_holds_together(rep
     assert await _film(repo, "SHKD-310") == (["未来"], ["未来"])
 
 
+async def _aliases(repo: Repository, name: str) -> set[str]:
+    async with repo._session() as session:
+        actor = (await session.exec(select(Actor).where(col(Actor.name) == name))).one()
+        return set((await session.exec(select(col(ActorAlias.name)).where(col(ActorAlias.actor_id) == actor.id))).all())
+
+
+@pytest.mark.parametrize(
+    ("sharers", "own_alias", "credit", "expected"),
+    [
+        pytest.param(2, True, "くるみ（未来）", "未来", id="泛称实体自己也挂着括号写法: 仍归展示名是它的那一位"),
+        pytest.param(2, False, "くるみ（未来）", "未来", id="泛称实体没有括号写法"),
+        pytest.param(1, True, "くるみ（未来）", "くるみ", id="只有一位别人共用: 不算泛称, 实体自己有括号写法就归它"),
+        pytest.param(2, True, "くるみ（ゆう）", "くるみ", id="括号写法不是谁的展示名: 不动"),
+        pytest.param(2, True, "くるみ", "くるみ", id="没有括号: 不动"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_generic_name_follows_the_actor_named_in_brackets(
+    repo: Repository, sharers: int, own_alias: bool, credit: str, expected: str
+) -> None:
+    """以前的署名「くるみ（未来）」把 未来 并成了泛称实体「くるみ」的别名, 实体自己就像同时有两个写法; 泛称 (至少两位别的演员当别名用)
+    说明不了是谁, 括号写法恰是另一位演员的展示名时归她, 括号外的名字一并进她的别名."""
+    await _actor(repo, "くるみ", aliases=["未来", "ゆう"] if own_alias else ["ゆう"])
+    await _actor(repo, "未来")
+    for index in range(sharers):
+        await _actor(repo, f"くるみ{index}号", aliases=["くるみ"])
+    await repo.upsert_metadata("SHKD-310", actors=[credit])
+    assert await _film(repo, "SHKD-310") == ([expected], [expected])
+    if expected == "未来":
+        assert "くるみ" in await _aliases(repo, "未来")
+
+
+@pytest.mark.parametrize(
+    ("existing", "credit", "expected"),
+    [
+        pytest.param("ASUKA", "ＡＳＵＫＡ", "ASUKA", id="全角写法归到半角的那一位"),
+        pytest.param("ＡＳＵＫＡ", "ASUKA", "ＡＳＵＫＡ", id="反过来也一样"),
+        pytest.param("AIKA", "Aika", "Aika", id="大小写不同: 不认, 新建"),
+        pytest.param("ＡＩＫＡ", "Aika", "Aika", id="全角加大小写不同: 不认, 新建"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_latin_name_matches_across_widths_only(
+    repo: Repository, existing: str, credit: str, expected: str
+) -> None:
+    await _actor(repo, existing)
+    await repo.upsert_metadata("ABC-001", actors=[credit])
+    assert await _film(repo, "ABC-001") == ([expected], [expected])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_latin_width_twins_that_are_ambiguous_are_not_guessed(repo: Repository) -> None:
+    """两位演员都只差全角半角 (一位展示名、一位别名): 不猜, 新建; 小写的不算 (大小写照算)."""
+    await _actor(repo, "ASUKA")
+    await _actor(repo, "飛鳥", aliases=["ASUKA"])
+    await _actor(repo, "明日香", aliases=["ａｓｕｋａ"])
+    await repo.upsert_metadata("ABC-001", actors=["ＡＳＵＫＡ"])
+    assert await _film(repo, "ABC-001") == (["ＡＳＵＫＡ"], ["ＡＳＵＫＡ"])
+
+
 async def _merge(repo: Repository, names: list[str], canonical: str) -> int:
     draft = FacetGroupDraft(
         kind=FacetKind.ACTOR, names=names, suggested_canonical=canonical, reason="r", source=FacetDedupSource.SITE_ID

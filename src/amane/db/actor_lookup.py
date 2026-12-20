@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,7 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..enums import ActorGender
+from ..parsing.actor_name import year_marked_base  # (fork)
 from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
@@ -93,11 +95,13 @@ async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:
 
 
 async def build_actor_lookup_names(session: AsyncSession, actor: Actor) -> list[str]:
-    """展示名在前, 随后别名行按 position, 最后是这些名字的日文异体字写法 (``竹內`` -> ``竹内``, 全演员合计不超过 ``MAX_VARIANTS_PER_ACTOR`` 个).
+    """展示名在前 ((fork) 展示名带年份的旧写法除外, 它排最前), 随后别名行按 position, 最后是这些名字的日文异体字写法 (``竹內`` -> ``竹内``, 全演员合计不超过 ``MAX_VARIANTS_PER_ACTOR`` 个).
 
     异体字写法只用来查站点, 不写回演员名, 也不进别名; 排在所有真名之后, 站点先试真名再试变体.
     """
     names = [actor.name, *await list_actor_aliases(session, actor.id or 0)]
+    # (fork) 带年份的别名 (``佐々木玲奈(2013)``, 展示名去掉年份前的写法) 排最前: 光有名字可能查到同名另一个人的页面
+    names = sorted(names, key=lambda n: year_marked_base(n) != actor.name)
     seen = set(names)
     variants: list[str] = []
     # 名额先给所有名字的「异体字 -> 标准字」, 再给标准字 -> 旧字体: 前者命中率高, 不被前面名字的旧字体挤掉.
@@ -120,11 +124,13 @@ async def resolve_actor_by_name(
 ) -> Actor | None:
     """空名返回 None. 歧义或无命中时以该名字新建展示名实体; ``create=False`` 时不建 (返回 ``None``).
 
-    ``by_key`` 只在刮削 (自动写入) 路径打开; 名字没有汉字或假名时也不按比对键解析 (``AIKA`` 与 ``Aika`` 不自动认成同一人).
+    ``by_key`` 只在刮削 (自动写入) 路径打开; 名字没有汉字或假名时也不按比对键解析 (``AIKA`` 与 ``Aika`` 不自动认成同一人), (fork) 只差全角 / 半角的除外.
     ``co_names`` (fork): 同一个署名里括号给出的别的写法 (``ERIKA（モカ、MOKA）`` 的 ``モカ`` ``MOKA``); 一个署名里的几个写法是同一个人,
     所以同时拥有名字与其中某个写法 (展示名或别名) 的演员优先: 展示名命中的演员没有任何一个括号写法、而别名拥有者里恰有一位有时归她;
     名字是多个演员共用的别名时, 拥有者里恰有一位有括号写法时归她. 名字是几位演员共用的泛称 (至少两位演员有这个写法)、
-    谁都没有两个写法、而括号写法只指向一位演员时, 也归她 (泛称说明不了是谁, 括号里的写法能). 其余情况不变.
+    谁都没有两个写法、而括号写法只指向一位演员时, 也归她 (泛称说明不了是谁, 括号里的写法能). 展示名命中的名字另有至少两位演员当别名用 (泛称,
+    与 ``actor_stage_name.alias_is_shared`` 同口径)、括号写法恰是另一位演员的展示名时归那一位, 不看泛称实体自己身上有没有括号写法
+    (泛称实体的别名多是以前别人的署名并进来的). 其余情况不变.
     """
     if not name:
         return None
@@ -132,12 +138,14 @@ async def resolve_actor_by_name(
     # 展示名精确命中
     existing = (await session.exec(select(Actor).where(Actor.name == name))).first()
     if existing is not None:
-        if (
-            holders and existing.id not in holders
-        ):  # (fork) 同名的另一条没有括号写法: 看别名拥有者里有没有同时有两个写法的
-            owners = {
-                int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()
-            }
+        if not holders:
+            return existing
+        owners = {  # (fork)
+            int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()
+        }
+        if len(owners - {existing.id}) >= 2 and (shown := await _sole_display_holder(session, co_names, existing)):
+            return shown  # 泛称: 括号写法恰是另一位演员的展示名
+        if existing.id not in holders:  # (fork) 同名的另一条没有括号写法: 看别名拥有者里有没有同时有两个写法的
             both = owners & holders
             if len(both) == 1 and (better := await session.get(Actor, next(iter(both)))) is not None:
                 return better
@@ -170,6 +178,11 @@ async def resolve_actor_by_name(
             actor = await session.get(Actor, next(iter(key_ids)))
             if actor is not None:
                 return actor
+    # (fork) 拉丁字母名只差全角 / 半角 (``ＡＳＵＫＡ`` / ``ASUKA``) 是同一个写法; 大小写不同 (``AIKA`` / ``Aika``) 仍不认
+    if by_key and not has_han_or_kana(name) and len(twins := await _width_twins(session, name)) == 1:
+        actor = await session.get(Actor, next(iter(twins)))
+        if actor is not None:
+            return actor
     # 歧义或无命中: 以该名字本身新建展示名实体
     if not create:
         return None
@@ -177,6 +190,29 @@ async def resolve_actor_by_name(
     session.add(actor)
     await session.flush()
     return actor
+
+
+async def _sole_display_holder(session: AsyncSession, co_names: Collection[str], existing: Actor) -> Actor | None:
+    """(fork) 展示名是括号写法之一的另一位演员, 恰好一位时返回她."""
+    found = (
+        await session.exec(
+            select(Actor).where(col(Actor.name).in_(sorted(set(co_names))), col(Actor.id) != existing.id)
+        )
+    ).all()
+    return found[0] if len(found) == 1 else None
+
+
+async def _width_twins(session: AsyncSession, name: str) -> set[int]:
+    """(fork) 展示名或别名与 ``name`` 只差全角 / 半角 (NFKC 后相同, 大小写照算) 的演员 id."""
+    width = unicodedata.normalize("NFKC", name)
+    key = compute_match_key(name)
+    if not key:
+        return set()
+    by_name = (await session.exec(select(Actor.id, Actor.name).where(Actor.match_key == key))).all()
+    by_alias = (
+        await session.exec(select(ActorAlias.actor_id, ActorAlias.name).where(ActorAlias.match_key == key))
+    ).all()
+    return {int(i) for i, n in [*by_name, *by_alias] if i is not None and unicodedata.normalize("NFKC", n) == width}
 
 
 async def _actor_ids_holding(session: AsyncSession, names: Collection[str]) -> set[int]:
