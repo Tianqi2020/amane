@@ -36,7 +36,8 @@
     "ui": "显示的功能",
     "reviews": "审核重审",
     "release_versions": "影片版本",
-    "community_cast": "FC2 社区记载"
+    "community_cast": "FC2 社区记载",
+    "name_zh": "名称中文版"
   },
   "layout": {
     "groups": {
@@ -75,7 +76,10 @@
       "existingImages": "已有图片",
       "ruling": "大模型裁决与查重",
       "proxyExits": "代理池",
-      "nfoImport": "旧 NFO 导入"
+      "nfoImport": "旧 NFO 导入",
+      "nameZh": "名称中文版",
+      "nameZhNfo": "NFO 写原名还是中文版",
+      "nameZhDisplay": "名称显示"
     },
     "blockNotes": {
       "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
@@ -86,7 +90,10 @@
       "existingImages": "整理时库路径上已有的图片怎么处理.",
       "ruling": "旧 NFO 导入的冲突裁决与分类重名查重共用这一组大模型设置. 翻译与智能体用「大模型服务」页里各自的设置, 三组互不影响. 要不要用大模型裁决在本页上方「旧 NFO 导入」块里开关.",
       "proxyExits": "多个代理出口组成的池. 站点在「站点设置」里按名字挑选出口, 或选「池里全部可用出口」. 不配置则不启用, 行为同旧版. 被限速 (429) 或连不上的出口会冷却, 但只有非粘性的站点会在 429 时立刻换下一个出口 (存档来源也会换); 粘性站点 (javdb、javlibrary 固定粘性) 遇 429 只冷却、不换出口, 连不上时才换. 存档来源默认使用池 (直连 + 池里全部出口).",
-      "nfoImport": "刮削时读取视频旁的旧 NFO 并与网上数据比对; 冲突是否交给大模型裁决, 用下面「大模型裁决与查重」块里的设置."
+      "nfoImport": "刮削时读取视频旁的旧 NFO 并与网上数据比对; 冲突是否交给大模型裁决, 用下面「大模型裁决与查重」块里的设置.",
+      "nameZh": "演员、系列、片商、厂牌 (可选片名) 多一个中文版, 只用于界面显示和写 NFO; 刮削、查重、映射、系列补全等按名字查找的地方仍用原名. 中文版按 手动 > 公认 (至少两个独立来源一致) > 字形转换 (不含假名的名字) > 机翻 的顺序取; 机翻的在界面上标「机翻」.",
+      "nameZhNfo": "每个字段单独选. 「只用可靠的」不用机翻; 没有中文版时写原名. 文件夹名与路径不受影响; 片名写中文时 originaltitle 写日文原名; 演员写中文时推送头像也按中文名找人. 改了以后已写出的 NFO 会被「NFO 过期检查」列为需要重写.",
+      "nameZhDisplay": "片库、演员页与分类页里名字怎么显示. 搜索框用中文或原名都能搜到."
     },
     "advanced": "高级",
     "otherNote": "这些设置还没有分到具体页面 (通常是新版本新加的), 先放在这里, 照常可以修改和保存."
@@ -106,7 +113,8 @@
     "javlibrary_sync": "把片库里有的片在 JavLibrary 账号上标成「已拥有」「看过了」(弃置的片只留「已拥有」), 并把「我想要」清单存下来. 写入经过滤服务一部一部做, 每部间隔 15~30 秒, 与刮削共用站点的请求预算. 默认关闭: 写接口的参数还需要实测核对",
     "forum": "到论坛 (x1080x / x999x) 按番号搜帖, 下载帖子的第一个附件 (几 KB 的压缩包), 抽出里面的下载链接放进「链接清单」页. 只用你自己的账号, 请求节奏慢 (两次请求之间随机等 15~30 秒), 每个板块每天最多自动下载 55 次 (站方的次数, 北京时间 0 点重置). 默认关闭. 不下载影片本身, 也不自动打开或提交任何链接",
     "release_versions": "影片详情里显示这部片是哪个版本 (DMM 数字版、DVD、蓝光、MGSTAGE 特典版、DOD 等), 可以手动改. 只在程序内部用, 不写进 NFO. 自动识别: 先看文件实测片长与哪些来源的商品对得上, 再按下面的顺序找第一个条件都满足的版本; 片长相同分不出的列为「也可能是」. 三个条件都留空的版本 (如 DOD) 片长与普通版相同, 只能在影片详情里手动选. 手动选了有对应商品的版本时, 片长改用那件商品的片长并锁定",
-    "community_cast": "演员页「FC2 作品 (社区记载)」一块的显示方式. 这些记载来自网友维护的资料站, 只用于参考, 不写进影片信息和 NFO"
+    "community_cast": "演员页「FC2 作品 (社区记载)」一块的显示方式. 这些记载来自网友维护的资料站, 只用于参考, 不写进影片信息和 NFO",
+    "name_zh": "演员、系列、片商、厂牌 (可选片名) 的中文版, 只用于显示和写 NFO"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -2017,7 +2025,8 @@
           "actor_overview_translate": "翻译演员简介",
           "review_rejudge": "重审待审行",
           "javlibrary_sync": "同步 JavLibrary 账号",
-          "forum_search": "论坛搜索与下载"
+          "forum_search": "论坛搜索与下载",
+          "name_localize": "生成名称中文版"
         },
         "$": {
           "options": {
@@ -2062,7 +2071,8 @@
             "actor_overview_translate": "翻译演员简介",
             "review_rejudge": "重审待审行",
             "javlibrary_sync": "同步 JavLibrary 账号",
-            "forum_search": "论坛搜索与下载"
+            "forum_search": "论坛搜索与下载",
+            "name_localize": "生成名称中文版"
           }
         }
       },
@@ -2157,7 +2167,8 @@
           "actor_overview_translate": "翻译演员简介",
           "review_rejudge": "重审待审行",
           "javlibrary_sync": "同步 JavLibrary 账号",
-          "forum_search": "论坛搜索与下载"
+          "forum_search": "论坛搜索与下载",
+          "name_localize": "生成名称中文版"
         },
         "$": {
           "options": {
@@ -2202,7 +2213,8 @@
             "actor_overview_translate": "翻译演员简介",
             "review_rejudge": "重审待审行",
             "javlibrary_sync": "同步 JavLibrary 账号",
-            "forum_search": "论坛搜索与下载"
+            "forum_search": "论坛搜索与下载",
+            "name_localize": "生成名称中文版"
           }
         }
       },
@@ -3654,6 +3666,116 @@
       "open_fc2_page": {
         "label": "点击 FC2 作品打开 FC2 商品页",
         "description": "片库里没有的作品, 点编号在新标签页打开 FC2 官方商品页; 片库里有的仍进影片页"
+      }
+    },
+    "name_zh": {
+      "enabled": {
+        "label": "启用名称中文版",
+        "description": "生成中文版并在界面、NFO 里可选使用; 关闭时只用原名, 已生成的中文版保留"
+      },
+      "target": {
+        "label": "简体 / 繁体",
+        "description": "中文版用简体还是繁体; 改了以后按新变体重新生成, 手动填的会转写过去",
+        "options": {
+          "zh_cn": "简体中文",
+          "zh_tw": "繁體中文"
+        }
+      },
+      "translate_title": {
+        "label": "片名也生成中文版",
+        "description": "片名用本机大模型翻译 (全库耗时长, 在定时时段里分批跑). 只是多一个选项, 片库默认仍显示日文"
+      },
+      "machine_kinds": {
+        "label": "机翻的种类",
+        "description": "没有公认中文名、也不能按字形转换的名字, 用本机大模型翻译; 片商默认不机翻 (保持英文牌子名)",
+        "options": {
+          "actor": "演员",
+          "series": "系列",
+          "studio": "片商",
+          "publisher": "厂牌"
+        },
+        "$": {
+          "options": {
+            "actor": "演员",
+            "series": "系列",
+            "studio": "片商",
+            "publisher": "厂牌"
+          }
+        }
+      },
+      "min_sources": {
+        "label": "公认至少几个来源",
+        "description": "几个独立来源给出同一个写法才算公认; 只有一个来源的不采用"
+      },
+      "mdcx_actor_url": {
+        "label": "MDCx 演员对照表地址",
+        "description": "MDCx 社区维护的演员中文名对照表, 每 7 天更新一次; 只按日文名精确匹配"
+      },
+      "cron": {
+        "label": "机翻时间 (cron)",
+        "description": "本机时间, 5 段; 默认每天凌晨 1 点开始. 手动、公认与字形转换不等定时, 新名字入库几分钟内就生成"
+      },
+      "machine_minutes": {
+        "label": "每次机翻最多跑 (分钟)",
+        "description": "跑满就停, 没翻完的留到下一次"
+      },
+      "nfo_title": {
+        "label": "片名",
+        "options": {
+          "original": "原名",
+          "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
+          "zh_any": "中文版 (含机翻)"
+        }
+      },
+      "nfo_actors": {
+        "label": "演员",
+        "description": "写中文版时推送头像也按中文名找人",
+        "options": {
+          "original": "原名",
+          "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
+          "zh_any": "中文版 (含机翻)"
+        }
+      },
+      "nfo_series": {
+        "label": "系列 (含合集名)",
+        "options": {
+          "original": "原名",
+          "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
+          "zh_any": "中文版 (含机翻)"
+        }
+      },
+      "nfo_studio": {
+        "label": "片商",
+        "options": {
+          "original": "原名",
+          "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
+          "zh_any": "中文版 (含机翻)"
+        }
+      },
+      "nfo_publisher": {
+        "label": "厂牌",
+        "options": {
+          "original": "原名",
+          "zh_reliable": "中文版 (只用可靠的, 不用机翻)",
+          "zh_any": "中文版 (含机翻)"
+        }
+      },
+      "display_names": {
+        "label": "演员 / 系列 / 片商 / 厂牌",
+        "options": {
+          "dual": "中文和原名都显示",
+          "zh": "只显示中文 (没有时显示原名)",
+          "original": "只显示原名"
+        }
+      },
+      "display_title": {
+        "label": "片名",
+        "description": "默认只显示日文原名",
+        "options": {
+          "dual": "中文和原名都显示",
+          "zh": "只显示中文 (没有时显示原名)",
+          "original": "只显示原名"
+        }
       }
     }
   },

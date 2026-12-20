@@ -7,12 +7,15 @@
    而她自己的名字不在官方名单里: 官方署名就是她的现名. 影片侧作品证据, 不靠名字相似; 各片一致才改. 例外: 与现名比对键相同的写法
    (``match_key`` 折叠简繁与异体: 叶月甲 / 葉月甲) 是 JavLibrary 简体页转换出来的错写, 一部片即改.
    (fork) 官方署名 ``名（别名、…）`` 按 ``split_actor_aliases`` 拆开: 括号外或括号里任一写法是她自己, 这部片就已经写着她 (不投票);
-   投票、比对与改成的名字只用括号外的名字, 展示名不会变成带括号的整串.
+   投票、比对与改成的名字只用括号外的名字, 展示名不会变成带括号的整串. 只写名 (``given_name``) 又没有女优编号的官方署名不投票.
+
+(fork) 第 1 条的例外: 官方名单与现名单各恰好剩一人没对上, 两个写法经演员库连得上 (``actor_merge.library_linked``: 一方是同名异人,
+命中的实体里有另一方的实体) 时, 是同一个位置上的同一人只是写法不同 (另一个艺名 / 同读异字), 用官方写法顶替这个位置, 不补也不按来源组去留.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
@@ -20,6 +23,7 @@ from ..enums import ActorGender
 from ..parsing.actor_name import split_actor_aliases
 from ..utils.name_key import match_key
 from .actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES, site_group
+from .given_name import is_given_name
 
 __all__ = [
     "FilmOfficialView",
@@ -39,6 +43,8 @@ class OfficialCastResult:
     """去掉的名字 -> 原因."""
     applied: bool = False
     """是否有官方名单参与 (没有就原样返回)."""
+    renamed: dict[str, tuple[str, str]] = field(default_factory=dict)
+    """(fork) 用官方写法顶替的名字 -> (官方写法, 给出它的官方来源键), 见模块说明."""
 
 
 def _is_official(key: str) -> bool:
@@ -52,10 +58,12 @@ def reconcile_official_cast(
     same: Callable[[str, str], bool],
     min_groups: int = 3,
     keep: Collection[str] = (),
+    linked: Callable[[str, str], bool] | None = None,  # (fork)
 ) -> OfficialCastResult:
     """规则见模块说明. ``sources`` 是各来源的名单 (已去男演员, 来源键 ``站`` 或 ``站:语言``).
 
-    ``keep`` 是用户采纳过的共演 (``approved_costars``): 不管官方名单有没有、来源组够不够, 一律保留, 不删."""
+    ``keep`` 是用户采纳过的共演 (``approved_costars``): 不管官方名单有没有、来源组够不够, 一律保留, 不删.
+    ``linked`` (fork): 两个写法经演员库连得上 (``actor_merge.library_linked``); 不给就不做顶替."""
     official = [
         (key, [a for a in actors if a.gender is not ActorGender.MALE])
         for key, actors in sources
@@ -74,7 +82,12 @@ def reconcile_official_cast(
                 if not any(same(item.name, m.name) for m in merged):
                     result.added[item.name] = key
     official_groups = {site_group(key) for key, _ in official}
+    swap = _same_slot(merged, official_names, result.added, same=same, keep=keep, linked=linked)  # (fork)
     for item in merged:
+        if swap is not None and item.name == swap.name:  # (fork)
+            result.actors.append(official_item := swap.official.model_copy())
+            result.renamed[item.name] = (official_item.name, result.added.pop(official_item.name))
+            continue
         if (
             item.gender is ActorGender.MALE
             or any(same(item.name, o.name) for o in official_names)
@@ -101,6 +114,37 @@ def reconcile_official_cast(
         if item.name in result.added:
             result.actors.append(item.model_copy())
     return result
+
+
+@dataclass(frozen=True)
+class _Swap:
+    name: str
+    official: FilmActor
+
+
+def _same_slot(
+    merged: Sequence[FilmActor],
+    official_names: Sequence[FilmActor],
+    added: Mapping[str, str],
+    *,
+    same: Callable[[str, str], bool],
+    keep: Collection[str],
+    linked: Callable[[str, str], bool] | None,
+) -> _Swap | None:
+    """(fork) 官方与现名单各恰好剩一人没对上、两个写法经演员库连得上: 现名单里那一位与官方写法 (见模块说明); 否则 ``None``."""
+    if linked is None or len(added) != 1:
+        return None
+    left = [
+        item
+        for item in merged
+        if item.gender is not ActorGender.MALE
+        and not any(same(item.name, o.name) for o in official_names)
+        and not any(same(item.name, kept) for kept in keep)
+    ]
+    official = next(o for o in official_names if o.name in added)
+    if len(left) != 1 or not linked(left[0].name, official.name):
+        return None
+    return _Swap(left[0].name, official)
 
 
 @dataclass(frozen=True)
@@ -149,6 +193,8 @@ def decide_official_name(
             (head, pid) for (head, olds), pid in credits if not {match_key(name) for name in (head, *olds)} & others
         ]
         if len(left) == 1:
+            if left[0][1] is None and is_given_name(left[0][0]):
+                continue  # (fork) 只写名、又没有女优编号的官方署名 (素人系列的化名) 说明不了她的现名
             votes.setdefault(left[0][0], []).append((view.number, left[0][1]))
             if any(match_key(left[0][0]) == match_key(_credit(w)[0]) for w in view.web_names):
                 corroborated.add(left[0][0])

@@ -61,6 +61,7 @@ class Repository(
     repos.RescueFailuresRepoMixin,  # (fork)
     repos.ReviewRejudgeRepoMixin,  # (fork)
     repos.ReleaseVersionsRepoMixin,  # (fork)
+    repos.LocalizedNamesRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

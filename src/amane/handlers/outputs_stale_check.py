@@ -15,6 +15,7 @@ import structlog
 
 from ..library.outputs import OutputQuery, OutputsStore, get_outputs, output_key
 from ..lineage.basis import classify
+from ..localized_names.nfo import nfo_view  # (fork)
 from ..observability.recorder import get_task_id
 from .models import OutputsStaleCheckPayload, OutputsStaleCheckResult, OutputsStaleProblem
 from .protocol import TaskHandler, TaskResult
@@ -22,7 +23,7 @@ from .protocol import TaskHandler, TaskResult
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from ..config import NfoConfig
+    from ..config import NameZhConfig, NfoConfig
     from ..db.models import Metadata
     from ..db.repository import Repository
 
@@ -36,10 +37,16 @@ NEEDS_REWRITE = ("stale_values", "stale_settings")
 
 
 class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStaleCheckResult]):
-    def __init__(self, repo: Repository, nfo_config: Callable[[], NfoConfig]) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        nfo_config: Callable[[], NfoConfig],
+        name_zh: Callable[[], NameZhConfig] | None = None,  # (fork) 名称中文版: 按写进 NFO 的那份副本比对
+    ) -> None:
         super().__init__(payload_t=OutputsStaleCheckPayload, result_t=OutputsStaleCheckResult)
         self._repo = repo
         self._nfo_config = nfo_config
+        self._name_zh = name_zh
 
     async def _query(self, store: OutputsStore, payload: OutputsStaleCheckPayload) -> OutputQuery:
         libraries = await self._repo.list_libraries()
@@ -76,6 +83,9 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
                     cache[metadata_id] = await self._repo.get_metadata(metadata_id)
                 metadata = cache.get(metadata_id) if metadata_id is not None else None
                 genders = await self._repo.get_film_actor_genders(metadata) if metadata is not None else None
+                if metadata is not None and self._name_zh is not None:  # (fork)
+                    view = await nfo_view(self._repo, self._name_zh(), metadata, genders)
+                    metadata, genders = view.metadata, view.actor_genders
                 verdict = await classify(row, metadata, options, genders)
                 result.checked += 1
                 result.counts[verdict.status] = result.counts.get(verdict.status, 0) + 1

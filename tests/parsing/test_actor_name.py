@@ -3,6 +3,7 @@
 import pytest
 
 from amane.parsing import split_actor_aliases
+from amane.parsing.actor_name import year_marked_base
 
 SPLIT_CASES: list[tuple[str, str, list[str]]] = [
     # 全角单组 (DMM 月度页真实形式)
@@ -43,3 +44,22 @@ SPLIT_CASES: list[tuple[str, str, list[str]]] = [
 @pytest.mark.parametrize(("raw", "expected_name", "expected_aliases"), SPLIT_CASES)
 def test_split_actor_aliases(raw: str, expected_name: str, expected_aliases: list[str]) -> None:
     assert split_actor_aliases(raw) == (expected_name, expected_aliases)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("佐々木玲奈(2013)", "佐々木玲奈", id="半角括号"),
+        pytest.param("松嶋葵（2014）", "松嶋葵", id="全角括号"),
+        pytest.param(" 松嶋葵 （ 2014 ） ", "松嶋葵", id="括号内外有空白"),
+        pytest.param("A（B）（2013）", "A（B）", id="只去掉最后一组年份"),
+        pytest.param("高瀬りな2020", None, id="没有括号"),
+        pytest.param("みゆ（20）", None, id="两位数是年龄, 不是年份"),
+        pytest.param("A（1899）", None, id="不在 19xx / 20xx"),
+        pytest.param("A（2013、B）", None, id="括号里不只有年份"),
+        pytest.param("（2013）", None, id="括号外没有名字"),
+        pytest.param("", None, id="空名"),
+    ],
+)
+def test_year_marked_base(raw: str, expected: str | None) -> None:
+    assert year_marked_base(raw) == expected

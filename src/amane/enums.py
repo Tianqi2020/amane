@@ -332,6 +332,7 @@ class TaskType(StrEnum):
     RECOMPUTE = (
         "recompute"  # (fork) 离线重算: 按当前规则与来源库快照重算第二层 / 第三层, 与库里当前值比对 (只算不写主库)
     )
+    NAME_LOCALIZE = "name_localize"  # (fork) 生成名称中文版 (手动 / 公认 / 字形 / 机翻), 只写中文版表
 
 
 class GenreMappingAction(StrEnum):
@@ -454,3 +455,32 @@ class ForumWindowMode(StrEnum):
     """有窗口, 但放在屏幕外 (Linux 无显示时用虚拟显示)."""
     VISIBLE = "visible"
     HEADLESS = "headless"
+
+
+class NameKind(StrEnum):
+    """(fork) 有中文版的名字种类 (``amane.localized_names``)."""
+
+    ACTOR = "actor"
+    SERIES = "series"
+    STUDIO = "studio"
+    PUBLISHER = "publisher"
+    TITLE = "title"
+
+
+class NameNfoChoice(StrEnum):
+    """(fork) NFO 里一个字段写原名还是中文版."""
+
+    ORIGINAL = "original"
+    ZH_RELIABLE = "zh_reliable"
+    """有手动 / 公认 / 字形转换得来的中文版就写, 机翻的不用."""
+    ZH_ANY = "zh_any"
+    """有中文版就写, 含机翻."""
+
+
+class NameDisplay(StrEnum):
+    """(fork) 界面上名字怎么显示."""
+
+    DUAL = "dual"
+    """中文版在前、原名在后; 没有中文版或两者相同时只显示原名."""
+    ZH = "zh"
+    ORIGINAL = "original"

@@ -13,6 +13,7 @@ import { VrOverlayChip } from "@/components/media/vr-badge";
 import { ageAtRelease } from "@/lib/format-birthday";
 import { formatReleaseYearMonth } from "@/lib/format-release";
 import { DEFAULT_POSTER_RATIO, posterImageUrl, rememberImageRatio } from "@/lib/media/poster-image";
+import { useShownNames, useShownTitle } from "@/lib/localized-names"; // (fork)
 import { useInheritedFrom } from "@/lib/origin";
 
 interface PosterCardProps {
@@ -53,7 +54,11 @@ export const PosterCard = memo(function PosterCard({
   const posterUrl = posterImageUrl(item, imageUrl);
   const showImage = posterUrl && !errored;
   const actors = item.actors ?? [];
-  const actorsLabel = actors.length > 0 ? actors.join(" / ") : null;
+  // (fork) 名称中文版: 片名与演员名按显示设置.
+  const shownNames = useShownNames();
+  const title = useShownTitle(item.title).text;
+  const actorsLabel =
+    actors.length > 0 ? actors.map((name) => shownNames("actor", name).text).join(" / ") : null;
   const releaseLabel = formatReleaseYearMonth(item.release);
   const ageThen = ageAtRelease(actorBirthday, item.release);
 
@@ -182,10 +187,10 @@ export const PosterCard = memo(function PosterCard({
             size="xs"
             c="dimmed"
             lineClamp={2}
-            title={item.title ?? undefined}
+            title={title || undefined}
             style={{ minHeight: "2lh" }}
           >
-            {item.title}
+            {title}
           </Text>
           {actorsLabel ? (
             <Group gap={5} wrap="nowrap" align="center" title={actorsLabel}>

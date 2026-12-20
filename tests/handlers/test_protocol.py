@@ -13,6 +13,7 @@ import pytest
 from pydantic import BaseModel
 
 from amane.db.models import FacetKind
+from amane.enums import NameKind
 from amane.handlers import models as handler_models
 from amane.handlers.models import (
     ActorDupMergeResult,
@@ -34,6 +35,8 @@ from amane.handlers.models import (
     JavlibrarySyncResult,
     LegacyCleanupResult,
     LineageBackfillResult,
+    NameLocalizeKindCounts,
+    NameLocalizeResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
@@ -216,6 +219,13 @@ RESULT_CASES = [
     pytest.param(
         ForumSearchResult(numbers_total=3, searched=2, downloaded=1, links=4, found_numbers=["SSIS-001"]),
         id="forum_search",
+    ),
+    pytest.param(
+        NameLocalizeResult(
+            kinds={NameKind.ACTOR: NameLocalizeKindCounts(names=3, changed=2, machine_ok=1)},
+            failures=["あ: empty"],
+        ),
+        id="name_localize",
     ),
     pytest.param(
         ActorDupMergeResult(actors_checked=9, strong=1, weak=1, merged_groups=1, merged_actors=1), id="actor_dup_merge"

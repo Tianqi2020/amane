@@ -511,7 +511,11 @@
     "filterNoInfo": "Actors without info",
     "filterNoImageTri": "Actors without a photo",
     "filterUnknownGender": "Actors with unknown gender",
-    "presence": { "any": "Any", "only": "Only", "hide": "Hide" },
+    "presence": {
+      "any": "Any",
+      "only": "Only",
+      "hide": "Hide"
+    },
     "filterFilmless": "Actors without films",
     "filmless": {
       "show": "Any",
@@ -1051,5 +1055,58 @@
     "manual": "Manual",
     "saved": "Changed to \"{{name}}\"",
     "cleared": "Back to auto detection"
+  },
+  "localizedNames": {
+    "edit": "Edit Chinese name",
+    "editTitle": "Chinese name",
+    "originalLabel": "Original: {{name}}",
+    "placeholder": "Enter a Chinese name",
+    "editHint": "A manual name wins and generation never changes it; reverting regenerates it from the rules or machine translation. Only display and NFO use it; search and matching keep the original.",
+    "revert": "Revert manual",
+    "saved": "Chinese name saved",
+    "reverted": "Manual Chinese name reverted, regenerating",
+    "none": "No Chinese name yet",
+    "failed": "Machine translation failed",
+    "machineHint": "Translated by the local model, not reviewed",
+    "origin": {
+      "manual": "Manual",
+      "recognized": "Recognized",
+      "rule": "Glyph",
+      "machine": "Machine"
+    },
+    "kinds": {
+      "actor": "Actors",
+      "series": "Series",
+      "studio": "Studios",
+      "publisher": "Labels",
+      "title": "Titles"
+    },
+    "card": {
+      "disabled": "Chinese names are off. Turn on \"Enable Chinese names\" below and save to see coverage here.",
+      "coverage": "Coverage",
+      "kind": "Kind",
+      "names": "Names",
+      "columns": {
+        "manual": "Manual",
+        "recognized": "Recognized",
+        "rule": "Glyph",
+        "machine": "Machine",
+        "failed": "Failed",
+        "missing": "Missing"
+      },
+      "hint": "New names get manual > recognized > glyph values within minutes; machine translation runs in batches in the scheduled window. \"Generate now\" runs one round including machine translation (stops at the time limit). \"Fetch wiki names\" re-scrapes the two wiki sites for actors whose snapshots lack per-language names, which recognized names need.",
+      "generate": "Generate now",
+      "generateQueued": "Generation task queued",
+      "wiki": "Fetch wiki names",
+      "wikiQueued": "Queued wiki re-scrape for {{num}} actors"
+    },
+    "result": {
+      "changed": "Updated {{value}}",
+      "machineOk": "Machine ok {{value}}",
+      "machineFailed": "Machine failed {{value}}",
+      "pending": "Pending machine {{value}}",
+      "stoppedEarly": "Time limit reached; the rest continues next time",
+      "moreFailures": "{{num}} more failures"
+    }
   }
 }

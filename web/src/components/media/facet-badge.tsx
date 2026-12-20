@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import type { ActorGender, FacetKind } from "@/client/types.gen";
 import { GenderMark } from "@/components/media/gender-mark";
 import { FACET_KIND_COLOR, metaSearchForFacet } from "@/lib/facets";
+import { nameKindOfFacet, useShownNames } from "@/lib/localized-names"; // (fork)
 import { useInheritedFrom } from "@/lib/origin";
 
 /** 去掉锚点行高, 让徽章高度就是 flex 项高度. */
@@ -33,6 +34,8 @@ export function FacetBadge({
 }: FacetBadgeProps) {
   // (fork) 详情页内的徽标: 把详情页收到的来处原样带下去.
   const inheritedFrom = useInheritedFrom();
+  // (fork) 名称中文版: 只换显示文字, 链接与筛选仍按 id / 原名.
+  const label = useShownNames()(nameKindOfFacet(kind), name).text;
   const color = FACET_KIND_COLOR[kind];
   const leftSection =
     kind === "actor" && (gender === "female" || gender === "male") ? (
@@ -42,7 +45,7 @@ export function FacetBadge({
   if (id == null) {
     return (
       <Badge color={color} variant={variant} size={size} leftSection={leftSection}>
-        {name}
+        {label}
       </Badge>
     );
   }
@@ -64,7 +67,7 @@ export function FacetBadge({
             leftSection={leftSection}
             style={{ cursor: "pointer" }}
           >
-            {name}
+            {label}
           </Badge>
         </Link>
       );
@@ -83,7 +86,7 @@ export function FacetBadge({
           size={size}
           style={{ cursor: "pointer" }}
         >
-          {name}
+          {label}
         </Badge>
       </Link>
     );
@@ -99,7 +102,7 @@ export function FacetBadge({
         leftSection={leftSection}
         style={{ cursor: "pointer" }}
       >
-        {name}
+        {label}
       </Badge>
     </Link>
   );

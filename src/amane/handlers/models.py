@@ -12,7 +12,7 @@ from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
 from ..db.repo_types import FacetRename
-from ..enums import DownloadableResource, MetadataField
+from ..enums import DownloadableResource, MetadataField, NameKind
 from ..llm.failures import TranslationFailureKind
 from ..media.movie_nfo import MirrorOutcome
 from ..media.nfo_marks import FileMarksNfoOutcome
@@ -2485,3 +2485,47 @@ class ReviewRejudgeResult(BaseModel):
     """预估摘要与现状不一致, 没有写任何东西."""
     preview: RejudgePreviewSnapshot | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """``dry_run`` 任务的预估结果; 真执行的任务没有."""
+
+
+# --- NAME LOCALIZE (fork) ---
+
+
+class NameLocalizePayload(BaseModel):
+    """生成名称中文版. 新名字入库后排一条不机翻的 (只算手动 / 公认 / 字形); 定时与手动「生成」带 ``machine``."""
+
+    kinds: list[NameKind] = Field(default_factory=list, description="只处理这些种类; 为空时按设置处理全部开着的种类")
+    names: list[str] = Field(
+        default_factory=list, description="只处理这些原名 (须同时只给一个种类); 为空时处理该种类现在用着的全部名字"
+    )
+    machine: bool = Field(default=False, description="没有公认中文名、也不能按字形转换的名字送本机大模型翻译")
+    retry_failed: bool = Field(default=True, description="机翻时重试上次失败的名字")
+    max_minutes: int | None = Field(
+        default=None, ge=1, le=1440, description="机翻最多跑多少分钟; 为空时按设置 machine_minutes"
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.names and len(self.kinds) != 1:
+            raise ValueError("指定原名时必须且只能指定一个种类")
+        return self
+
+
+class NameLocalizeKindCounts(BaseModel):
+    names: int = 0
+    """处理的原名数."""
+    changed: int = 0
+    """中文版有变化 (新生成 / 改写) 的个数."""
+    machine_ok: int = 0
+    machine_failed: int = 0
+    pending_machine: int = 0
+    """需要机翻但这次没翻 (没带机翻 / 到了时限 / 翻译器不可用) 的个数."""
+
+
+class NameLocalizeResult(BaseModel):
+    type: Literal[TaskType.NAME_LOCALIZE] = TaskType.NAME_LOCALIZE
+    kinds: dict[NameKind, NameLocalizeKindCounts] = Field(default_factory=dict)
+    stopped_early: bool = False
+    """机翻到了时限, 剩下的留到下一次."""
+    note: str | None = None
+    failures: list[str] = Field(default_factory=list)
+    """机翻失败明细 (原名: 原因), 有上限."""

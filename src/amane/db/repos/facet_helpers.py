@@ -15,16 +15,16 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...aggregate.actor_merge import costar_pieces, legacy_only_names
+from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names, live_web_cast_lists
 from ...aggregate.maker_composite import parse_composite  # (fork)
-from ...enums import ActorField, ActorGender, Language
+from ...enums import ActorField, ActorGender, Language, NameKind
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import has_han_or_kana
 from ...utils.name_key import match_key as compute_match_key
-from ..actor_lookup import RELINK_NAMES_KEY, list_actor_aliases, resolve_actor_by_name
+from ..actor_lookup import RELINK_NAMES_KEY, generic_witness, list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
     BRAND_ID_KEYS,
@@ -95,6 +95,7 @@ from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
+from .localized_names import FACET_NAME_KINDS, localized_match  # (fork)
 from .manual_rules import KEY_MATCH_KINDS, add_manual_key_rules  # (fork)
 from .media import sync_definition
 from .series_catalog_links import carry_links_on_merge  # (fork)
@@ -1894,15 +1895,22 @@ async def clean_actor_names(
     )
     resolved: list[tuple[str, str, list[str], Actor | None]] = []
     merged = await merged_actor_names(session, meta.id)  # (fork)
+    # (fork) 同片网上来源 (不含旧 NFO) 名单里别的名字: 泛称署名靠它定人 (``generic_witness``)
+    heads = {split_actor_aliases(raw)[0] for raw in raw_names}
+    web_names = {split_actor_aliases(n)[0] for names in live_web_cast_lists(meta.raw or {}) for n in names} - heads
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
-        # (fork) 这部片里被演员合并并掉的写法先归给合并成的演员 (``actor_merge_memory``); 括号里的别的写法帮共用的别名定人.
+        # (fork) 「（仮）」「（20歳）」之类注记不是写法, 不定人、不进别名
+        aliases = [a for a in aliases if not is_note_word(a)]
+        # (fork) 这部片里被演员合并并掉的写法先归给合并成的演员 (``actor_merge_memory``); 括号里的别的写法帮共用的别名定人,
+        # 没有括号时共用的写法看同片别的来源写的名字.
+        co_names = aliases or [w for w in [await generic_witness(session, name, web_names, heads - {name})] if w]
         actor = (
             await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
         ) or await resolve_actor_by_name(
-            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=aliases
+            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=co_names
         )
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
@@ -1943,7 +1951,9 @@ async def clean_actor_names(
             canonical.append(actor.name)
         if aliases and not dry_run:
             assert actor.id is not None
-            alias_targets.setdefault(actor.id, []).extend(aliases)
+            # (fork) 按括号写法归到展示名是它的演员时, 括号外的名字也是她的署名写法, 一并进别名
+            spelled = [name] if actor.name != name and actor.name in aliases else []
+            alias_targets.setdefault(actor.id, []).extend([*spelled, *aliases])
     other_names = _snapshot_actor_names(meta.raw)
     for actor_id, aliases in alias_targets.items():
         actor = await session.get(Actor, actor_id)
@@ -2522,6 +2532,12 @@ def _favorite_entity(
     return FAVORITE_FACET_ENTITIES.get(kind)
 
 
+def _scalar_match(name: Any, zh_kind: NameKind | None, pattern: str) -> Any:
+    """(fork) 分类名命中, 或它的中文版命中."""
+    match = col(name).ilike(pattern)
+    return match if zh_kind is None else or_(match, localized_match(zh_kind, name, pattern))
+
+
 def _favorite_column(kind: FacetKind) -> Any | None:
     """收藏列表达式; 不支持收藏的分类返回 None."""
     entity = _favorite_entity(kind)
@@ -2585,6 +2601,8 @@ async def _list_link_facets(
     def _match(pattern: str) -> Any:
         """展示名命中; Actor 额外以 EXISTS 命中别名行, 不产生重复行."""
         match = col(entity.name).ilike(pattern)
+        if (zh_kind := FACET_NAME_KINDS.get(spec.kind)) is not None:  # (fork) 中文版也能搜到
+            match = or_(match, localized_match(zh_kind, entity.name, pattern))
         if spec.alias_model is not None:
             alias = spec.alias_model
             match = or_(
@@ -2638,8 +2656,9 @@ async def _list_scalar_facets(
     favorite_expr: Any = literal(False) if favorite_column is None else favorite_column
     favorite_condition = None if favorite is None else _favorite_condition(spec.kind, favorite)
     base = select(entity)
+    zh_kind = FACET_NAME_KINDS.get(spec.kind)  # (fork) 中文版也能搜到
     if search:
-        base = base.where(col(entity.name).ilike(f"%{search}%"))
+        base = base.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
@@ -2659,7 +2678,7 @@ async def _list_scalar_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(col(entity.name).ilike(f"%{search}%"))
+        stmt = stmt.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()

@@ -3,7 +3,7 @@
 import pytest
 
 from amane.db.actor_lookup import build_actor_lookup_names
-from amane.db.models import Actor
+from amane.db.models import Actor, ActorAlias
 from amane.db.repository import Repository
 
 
@@ -50,3 +50,32 @@ async def test_variants_total_is_capped_per_actor(repo: Repository) -> None:
     assert names[: len(real)] == real
     assert len(names) - len(real) <= MAX_VARIANTS_PER_ACTOR
     assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize(
+    ("name", "aliases", "expected"),
+    [
+        pytest.param(
+            "佐々木玲奈",
+            ["旧名", "佐々木玲奈(2013)"],
+            ["佐々木玲奈(2013)", "佐々木玲奈", "旧名"],
+            id="去掉年份前的写法排最前",
+        ),
+        pytest.param("佐々木玲奈", ["別人(2013)"], ["佐々木玲奈", "別人(2013)"], id="括号外不是展示名的不提前"),
+        pytest.param("佐々木玲奈(2013)", ["旧名"], ["佐々木玲奈(2013)", "旧名"], id="展示名带年份: 顺序不变"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_year_marked_alias_of_the_display_name_is_tried_first(
+    repo: Repository, name: str, aliases: list[str], expected: list[str]
+) -> None:
+    """展示名去掉年份后可能查到同名另一个人的页面: 带年份的旧写法先查."""
+    async with repo._write_session() as session:
+        actor = Actor(name=name)
+        session.add(actor)
+        await session.flush()
+        assert actor.id is not None
+        session.add_all(ActorAlias(actor_id=actor.id, name=alias, position=i) for i, alias in enumerate(aliases))
+        await session.commit()
+        await session.refresh(actor)
+        assert await build_actor_lookup_names(session, actor) == expected

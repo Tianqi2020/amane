@@ -98,6 +98,7 @@ from .actor_merge import (
     gender_key,
     is_capped_javlibrary,
     is_trans_film,
+    library_linked,
     lists_overlap,
     merge_actor_lists,
     protected_names_from_marks,
@@ -112,6 +113,7 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     batches,
     official_cast_settled,
     two_lists_agree,
+    upgrade_given_cast,
 )
 from .disagreement import find_field_disagreements
 from .edition_decision import EditionDecision, EditionFacts
@@ -2124,17 +2126,24 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
             same=_Matcher(state.actor_identity).same,
             min_groups=state.official_cast_min_groups,
             keep=state.approved_costars,  # 用户采纳过的共演不因官方名单没有而删掉
+            linked=library_linked(state.actor_identity),  # (fork) 各剩一人且连得上时用官方写法顶替
         )
-        if official.applied and (official.added or official.removed):
+        if official.applied and (official.added or official.removed or official.renamed):
             merged.actors = official.actors
             for name, key in official.added.items():
                 merged.added_by[name] = [key]
             for name in official.removed:
                 merged.added_by.pop(name, None)
+            for old, (new, key) in official.renamed.items():  # (fork)
+                merged.added_by.pop(old, None)
+                merged.added_by[new] = [key]
+                for item in merged.primary_actors:
+                    item.name = new if item.name == old else item.name
             merged.warnings.extend(
                 [
                     *(f"official_cast_added:{n}" for n in official.added),
                     *(f"official_cast_removed:{n}" for n in official.removed),
+                    *(f"official_cast_renamed:{old}->{new}" for old, (new, _) in official.renamed.items()),  # (fork)
                 ]
             )
             if official.removed:
@@ -3296,6 +3305,10 @@ async def _guarded_rescue(
         await _supplement_costars(graph, state, load_actor_identity, check_costar_identity)
     except Exception:
         current().exception("costar supplement failed", number=query.number)
+    try:
+        _upgrade_given_cast(state)  # (fork)
+    except Exception:
+        current().exception("given-name cast upgrade failed", number=query.number)
 
 
 async def _collect_rescue(
@@ -3776,6 +3789,32 @@ def _judge_without_reference(
             conflicts_with=list(verdict.conflicts_with),
         )
     return {node.cache_key for node, _ in pending}
+
+
+def _upgrade_given_cast(state: ExecutionState) -> None:
+    """(fork) 名单只有只写名的署名时换成两个独立完整演员表来源一致给出的全名 (``costar_gate.upgrade_given_cast``); 演员字段锁定时不动."""
+    if not state.costar_record:
+        return
+    lists = [(c.key, list(c.data.actors)) for c in state.rescue_candidates if c.node.site in COMPLETE_CAST_SITES]
+    upgraded = upgrade_given_cast(state.result.actors, lists, state.actor_identity)
+    if upgraded is None:
+        return
+    actors, keys = upgraded
+    before = [item.name for item in state.result.actors]
+    state.result.actors = actors
+    items = state.result.item_sources.setdefault("actors", {})
+    for old, item in zip(before, actors, strict=True):
+        if item.name != old:
+            items.pop(old, None)
+            items[item.name] = keys[0]
+            state.actor_sources[item.name] = list(keys)
+    current().info(
+        "given-name cast replaced by full names",
+        number=state.number,
+        credits=before,
+        names=[item.name for item in actors],
+        sources=list(keys),
+    )
 
 
 def _agreed(graph: FetchGraph, state: ExecutionState) -> bool:
