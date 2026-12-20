@@ -1230,6 +1230,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 档案已经写好; 改名与合并遇到并发的名字冲突时不让整个刮削失败, 留给下一次.
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
             return actor_id, 0
+        if outcome.renamed or outcome.merged:  # (fork) 最新艺名是带年份的页面名时, 库里没有同名的另一位就当场去掉年份
+            await drop_year_marker(self._repo, outcome.actor_id or actor_id)
         return outcome.actor_id or actor_id, outcome.shared_alias_skipped
 
     def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:

@@ -156,12 +156,24 @@ async def test_generic_name_follows_the_actor_named_in_brackets(
     ("generic_entity", "sharers", "others", "expected"),
     [
         pytest.param(True, 2, {"javbus": {"actors": ["紗々原ゆり"]}}, "紗々原ゆり", id="别的站写了全名: 归她"),
-        pytest.param(False, 2, {"javbus": {"actors": ["紗々原ゆり"]}}, "紗々原ゆり", id="库里没有泛称实体: 也归她, 不新建"),
+        pytest.param(
+            False, 2, {"javbus": {"actors": ["紗々原ゆり"]}}, "紗々原ゆり", id="库里没有泛称实体: 也归她, 不新建"
+        ),
         pytest.param(True, 2, {"javbus": {"actors": ["SARAYURI"]}}, "紗々原ゆり", id="别的站写的是她的别名"),
         pytest.param(True, 2, {"local_nfo": {"actors": ["紗々原ゆり"]}}, "ゆり", id="只有旧 NFO 写了全名: 不算"),
-        pytest.param(True, 2, {"javbus": {"actors": ["紗々原ゆり"], "_stale": {"reason": "x"}}}, "ゆり", id="过期快照不算"),
-        pytest.param(True, 0, {"javbus": {"actors": ["紗々原ゆり"]}}, "ゆり", id="不是泛称 (只有她一位别人当别名): 不动"),
-        pytest.param(True, 2, {"javbus": {"actors": ["紗々原ゆり", "桜木ゆり0号"]}}, "ゆり", id="别的站名单里两位都把它当别名: 不猜"),
+        pytest.param(
+            True, 2, {"javbus": {"actors": ["紗々原ゆり"], "_stale": {"reason": "x"}}}, "ゆり", id="过期快照不算"
+        ),
+        pytest.param(
+            True, 0, {"javbus": {"actors": ["紗々原ゆり"]}}, "ゆり", id="不是泛称 (只有她一位别人当别名): 不动"
+        ),
+        pytest.param(
+            True,
+            2,
+            {"javbus": {"actors": ["紗々原ゆり", "桜木ゆり0号"]}},
+            "ゆり",
+            id="别的站名单里两位都把它当别名: 不猜",
+        ),
         pytest.param(True, 2, {"javbus": {"actors": ["誰か"]}}, "ゆり", id="别的站的名字谁都不把它当别名: 不动"),
     ],
 )
