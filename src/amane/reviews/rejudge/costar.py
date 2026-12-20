@@ -3,7 +3,8 @@
 只用行里存的来源 / 站点组 / 写法、影片现在的演员名单、演员库与演员页作品列表 (``costar_identity_check``), 不联网:
 - 只有旧 NFO 给出他 (``sources`` 全是旧 NFO; 旧 NFO 不是可靠来源, 不当共演证据) -> 撤回;
 - 名字 (规范化后) 或演员库里对应的实体已在现在的演员名单里 (不论名单从哪来: 补他进名单什么都不会改变), 或演员库里他现在是男性 -> 撤回
-  (``withdrawn``, 原因写在重审日志里, 行不删);
+  (``withdrawn``, 原因写在重审日志里, 行不删); 例外是同名异人的指认待审 (``identity_ambiguous``, 两个以上站点组列了或各站写法不同):
+  人本来就在名单里, 问的是挂哪个实体, 见 ``_judge_entity_pick``;
 - 现行规则 (``judge_costar``) 会把他补进名单 -> 需重刮 (补名单是写影片数据, 要重刮才由刮削路径做);
 - 仍待审但原因码变了 -> 改写原因 (``retag``); 其余保持.
 """
@@ -14,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, costar_is_protected, is_trans_film, name_keys
-from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
+from ...aggregate.rescue import MIN_COSTAR_GROUPS, CostarIdentity, CostarReason, judge_costar
 from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
@@ -91,6 +92,12 @@ class CostarRejudger(RowRejudger):
         same_person = row.name in ids and any(ids.get(n) == ids[row.name] for n in listed)
         nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
         via = "旧 NFO 导入并进名单的, 网上来源也列了他" if nfo_only else "名单来自网上来源"
+        if (
+            in_list
+            and row.reason == CostarReason.IDENTITY_AMBIGUOUS
+            and (len(row.groups) >= MIN_COSTAR_GROUPS or len(set(row.written.values())) >= 2)
+        ):
+            return await self._judge_entity_pick(row, meta)
         if in_list:
             return RejudgeOutcome.WITHDRAW, f"他已在现在的演员名单里 ({via})", None
         if same_person:
@@ -135,6 +142,23 @@ class CostarRejudger(RowRejudger):
         if new_reason != row.reason:
             return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason
         return RejudgeOutcome.KEEP, "现行规则下仍待审", None
+
+    async def _judge_entity_pick(self, row: CostarRecord, meta: Any) -> tuple[RejudgeOutcome, str, str | None]:
+        """指认待审 (人已在名单里、两个以上站点组列了或各站写法不同, 名字在演员库对应多个实体): 问的是挂哪个实体, 不因「已在名单里」撤回.
+        演员库里这个名字现在只对应一个实体 -> 撤回; 本片证据 (演员页作品列表) 现在定得出实体 -> 需按缓存重算 (名单改写成那个实体的展示名); 否则保持."""
+        identity = await load_actor_identity(
+            self._repo, [row.name], exclude_metadata_id=row.metadata_id, number=meta.number
+        )
+        entity = identity.get(row.name)
+        if entity is not None and entity.settled_by:
+            return (
+                RejudgeOutcome.NEEDS_RESCRAPE,
+                "本片证据 (演员页作品列表) 已能定出是哪个实体, 按缓存重算 (不联网) 会挂上它",
+                None,
+            )
+        if entity is None or not entity.ambiguous:
+            return RejudgeOutcome.WITHDRAW, "演员库里这个名字现在只对应一个实体, 不用再指认", None
+        return RejudgeOutcome.KEEP, "已在名单里, 名字在演员库对应多个实体, 挂哪个实体待人指认", None
 
     @staticmethod
     def _web_snapshots(meta: Any) -> list[Mapping[str, Any]]:

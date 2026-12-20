@@ -2,8 +2,9 @@ import asyncio
 import contextlib
 import copy
 import dataclasses
+import hashlib
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -786,7 +787,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     series_census=await self._series_census(),  # (fork)
                     rescue_sites=rescue_sites,
                     rescue_fields=aggregate_rescue_fields,
-                    load_actor_identity=partial(self._load_actor_identity, exclude_metadata_id=costar_meta_id),
+                    load_actor_identity=partial(
+                        self._load_actor_identity, exclude_metadata_id=costar_meta_id, number=payload.number
+                    ),
                     costar_supplement=costar_on and costar_request,
                     costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
                     costar_record=costar_on,
@@ -1023,7 +1026,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     plot_has_record=plot_history,
                     plot_source=(prior.field_sources or {}).get(str(MetadataField.PLOT)) if prior is not None else None,
                     prior_plots=_prior_plots(prior),
-                    existing_rank=_existing_plot_rank(prior_records),
+                    source_plot=_source_plot(prior),
+                    plot_records=_plot_records(prior_records),
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -2469,7 +2473,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
-        """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响)."""
+        """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响). 同名异人的指认待审
+        (``identity_ambiguous``: 人已在名单里, 问的是挂哪个实体) 照记."""
         listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
         if not listed or not result.costars:
             return
@@ -2479,7 +2484,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for entry in result.costars
             if not (
                 entry.get("status") == str(CostarStatus.PENDING)
-                and entry.get("reason") != str(CostarReason.DUPLICATE_SUSPECT)
+                and entry.get("reason")
+                not in (str(CostarReason.DUPLICATE_SUSPECT), str(CostarReason.IDENTITY_AMBIGUOUS))
                 and name_keys(entry["name"]) & known
             )
         ]
@@ -2837,11 +2843,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 current().warning("year namesake record failed", name=original, error=str(error))
 
     async def _load_actor_identity(
-        self, names: Collection[str], *, exclude_metadata_id: int | None = None
+        self, names: Collection[str], *, exclude_metadata_id: int | None = None, number: str | None = None
     ) -> dict[str, ActorEntity]:
-        """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
+        """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询. 给了本片番号时, 同名异人按本片证据定实体
+        (演员页作品列表, 见 ``conflict_rules.load_actor_identity``)."""
         return await load_actor_identity(
-            self._repo, names, exclude_metadata_id=exclude_metadata_id
+            self._repo, names, exclude_metadata_id=exclude_metadata_id, number=number
         )  # (fork) 与审核页重试 / 重审共用同一个加载函数
 
     async def _maker_lexicon(self) -> MakerLexicon | None:
@@ -3008,7 +3015,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         plot_has_record: bool = True,
         plot_source: str | None = None,
         prior_plots: Sequence[str] = (),
-        existing_rank: int = BASIS_RANK[BASIS_UNKNOWN],
+        source_plot: str | None = None,
+        plot_records: Mapping[str, PriorTranslation] | None = None,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
@@ -3057,8 +3065,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 terms,
                 existing_plot=existing_plot,
                 plot_source=plot_source,
-                prior_plots=prior_plots,
-                existing_rank=existing_rank,
+                source_plot=source_plot,
+                plot_records=plot_records or {},
             ):
                 assert existing_plot is not None
                 current().info(
@@ -3161,13 +3169,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         *,
         existing_plot: str | None,
         plot_source: str | None,
-        prior_plots: Sequence[str],
-        existing_rank: int,
+        source_plot: str | None,
+        plot_records: Mapping[str, PriorTranslation],
     ) -> bool:
         """原文没变时, 译文缓存 / 第二层里的译文等级不高于库里已有译文的, 不覆盖它 (离线重算与在线都一样).
 
-        条件 (全满足才保留): 库里的简介不是旧 NFO 来的, 是合格的目标语言译文, 本片必需名字都原样在; 现在要翻译的原文与库里快照里的某份简介原文一致
-        (原文没变); 翻译这份原文会沿用的已有译文等级 (``known_translation_rank``) 低于库里译文的等级 (``existing_rank``), 同级时只有缓存里的不覆盖 (第二层记录照旧采用).
+        条件 (全满足才保留): 库里的简介不是旧 NFO 来的, 是合格的目标语言译文, 本片必需名字都原样在; 原文没变 —— 现在要翻译的原文与库里简介的
+        来源站快照里的原文一致 (``source_plot``; 别的站、旧 NFO 的原文不算), 或第二层有这份原文 (送翻译写法的哈希) 的译文记录 (``plot_records``);
+        翻译这份原文会沿用的已有译文等级 (``known_translation_rank``) 低于库里译文的等级 (``_existing_plot_rank``: 只认输出就是库里简介、或输入就是
+        当前原文的那条记录), 同级时只有缓存里的不覆盖 (第二层记录照旧采用).
+
+        所以库里保留下来的若是错译文, 只有不用译文缓存重刮 (``use_cache`` 为假) 才会换掉.
         """
         target = field_language.get(MetadataField.PLOT)
         plot = (metadata.plot or "").strip()
@@ -3178,7 +3190,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             or not plot_source
             or plot_source == NFO_SOURCE
             or not isinstance(translator, LLMTranslator)
-            or plot not in {p.strip() for p in prior_plots}
             or looks_repetitive(existing_plot)
             or is_garbled(existing_plot)
             or is_refusal(existing_plot)
@@ -3191,10 +3202,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         guarded = protect(plot, required, aliases)
         if guarded.missing(existing_plot):
             return False
+        input_hash = hashlib.sha256(guarded.text.strip().encode("utf-8")).hexdigest()
+        if not (source_plot is not None and plot == source_plot.strip()) and input_hash not in plot_records:
+            return False  # 原文变了 (或说不清没变): 不保留库里的译文
         known = await translator.known_translation_rank(guarded.text, target, MetadataField.PLOT, glossary=glossary)
         if known is None:
             return False
         rank, from_record = known
+        existing_rank = _existing_plot_rank(plot_records, existing_plot, input_hash, guarded.restore)
         # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
         return rank < existing_rank or (rank == existing_rank and not from_record)
 
@@ -3522,18 +3537,55 @@ async def pick_bound_file(repo: Repository, files: Iterable[MediaFile]) -> Media
     return ordered[0] if ordered else None
 
 
-def _existing_plot_rank(prior_records: Mapping[tuple[str, str], PriorTranslation]) -> int:
-    """库里已有简介译文的等级 (``llm/cache.py basis_rank``): 取第二层里这部片简介现行译文记录的最高等级; 没有记录按最低档."""
-    ranks = [basis_rank(rec.basis) for (name, _), rec in prior_records.items() if name == str(MetadataField.PLOT)]
+def _plot_records(prior_records: Mapping[tuple[str, str], PriorTranslation]) -> dict[str, PriorTranslation]:
+    """第二层里这部片简介的现行译文记录: 送翻译写法的哈希 -> 记录."""
+    return {sha: rec for (name, sha), rec in prior_records.items() if name == str(MetadataField.PLOT)}
+
+
+def _existing_plot_rank(
+    plot_records: Mapping[str, PriorTranslation],
+    existing_plot: str,
+    input_hash: str,
+    restore: Callable[[str], str | None] | None = None,
+) -> int:
+    """库里已有简介译文的等级 (``llm/cache.py basis_rank``): 只认第二层里能说明「库里这份简介就是它」的记录 —— 输出 (还原占位符后) 就是库里的简介,
+    或输入哈希就是当前原文 (``input_hash``) 的那条; 别的记录 (同片别的原文、旧译文) 的等级不算. 没有这样的记录按最低档."""
+    wanted = existing_plot.strip()
+
+    def describes(sha: str, rec: PriorTranslation) -> bool:
+        if sha == input_hash or rec.output.strip() == wanted:
+            return True
+        restored = restore(rec.output) if restore is not None else None
+        return restored is not None and restored.strip() == wanted
+
+    ranks = [basis_rank(rec.basis) for sha, rec in plot_records.items() if describes(sha, rec)]
     return max(ranks, default=BASIS_RANK[BASIS_UNKNOWN])
 
 
 def _prior_plots(prior: Metadata | None) -> list[str]:
-    """库里各站快照里的简介原文 (旧原文; 基线判断用)."""
+    """库里各网上来源快照里的简介原文 (旧原文; 基线判断用). 旧 NFO 的简介不算 (它不是原文)."""
     if prior is None:
         return []
-    plots = (snap.get("plot") for snap in (prior.raw or {}).values() if isinstance(snap, Mapping))
+    plots = (
+        snap.get("plot")
+        for key, snap in (prior.raw or {}).items()
+        if isinstance(snap, Mapping) and key.split(":", 1)[0] != NFO_SOURCE
+    )
     return [p.strip() for p in plots if isinstance(p, str) and p.strip()]
+
+
+def _source_plot(prior: Metadata | None) -> str | None:
+    """库里简介的来源站 (``field_sources['plot']``) 在库里快照里的原文: 判断「原文没变」只认它 (``ScrapeHandler._keep_existing_plot``).
+    来源是旧 NFO / 不明、快照里没有原文时为 ``None``."""
+    if prior is None:
+        return None
+    source = str((prior.field_sources or {}).get(str(MetadataField.PLOT)) or "").split(",")[0]
+    if not source or source.split(":", 1)[0] == NFO_SOURCE:
+        return None
+    raw = prior.raw or {}
+    snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
+    plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
+    return plot.strip() if isinstance(plot, str) and plot.strip() else None
 
 
 def _lock_field(name: str) -> MetadataField | None:

@@ -1457,7 +1457,7 @@ class CostarStatus(StrEnum):
     SOURCE_GONE = "source_gone"
     """用户采纳了, 但最近一次刮削各来源里都找不到他, 没补进名单 (来源又列他时自动回到 ``ADOPTED``)."""
     PENDING = "pending"
-    """没补进名单, 等人看: 只有一个独立来源列了, 或名字在演员库里对应多个实体."""
+    """等人看: 只有一个独立来源列了 (没补进名单), 或名字在演员库里对应多个实体 (``identity_ambiguous``; 指认待审时人已在名单里, 见 ``reason``)."""
     REVOKED = "revoked"
     """用户撤回: 之后的重刮不再补这个人, 也不再进待审."""
     WITHDRAWN = "withdrawn"  # (fork) 重审撤回: 不再是待审 (原因见重审日志), 之后重刮照常重算
@@ -1479,7 +1479,10 @@ class CostarRecord(SQLModel, table=True):
     """共演的名字 (第一个给出他的来源里的写法)."""
     status: CostarStatus = Field(index=True)
     reason: str | None = None
-    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect`` / ``duplicate_suspect`` / ``previously_listed`` / ``male_protected``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空."""
+    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect`` / ``duplicate_suspect`` / ``previously_listed`` / ``male_protected``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空.
+
+    ``identity_ambiguous`` 有两种: 只有一个站点组列了、名字又是几个实体共有的 (没补); 两个以上站点组列了或各站写法不同、人已在名单里,
+    但演员库几个实体都有这个名字、本片证据定不出是谁的「指认待审」(采纳 = 认可落库挂到的实体, 撤回 = 不是这个人、之后不再补)."""
     sources: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     """给出他的来源键."""
     groups: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))

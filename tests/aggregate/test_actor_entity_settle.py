@@ -1,0 +1,221 @@
+"""同名异人按本片证据定实体 (STSK-143 型) 与短名换全名核实体.
+
+演员库的真实查询 (``actor_entities_with_ambiguity``) 在名字命中几个互不相干的实体时**不给** id (``ids`` 为空、``ambiguous`` 为真);
+这里的数据都按这个形状来: 库里先建好实体、别名、演员页快照与身份核对记录, 再走 ``load_actor_identity`` 拿到 ``ActorEntity``.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists, settle_by_film_pages
+from amane.crawlers.models import FilmActor
+from amane.db.models import Actor, ActorAlias, ActorIdentityRecord
+from amane.handlers.conflict_rules import load_actor_identity
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+NUMBER = "TST-143"
+OLD, NEW = "旧名甲", "新名乙"
+"""``OLD`` 是两个实体共有的别名; ``NEW`` 是实体乙的展示名、同时是实体甲 (重复建档被污染) 的别名: 两个名字都是同名异人."""
+
+
+async def _seed(repo: Repository) -> tuple[int, int]:
+    """实体甲 (展示名「别人丙」): 一个站 (javdb) 的作品列表有本片; 实体乙 (展示名 ``NEW``): 三个资料站的作品列表有本片."""
+    async with repo._write_session() as session:
+        a = Actor(
+            name="别人丙",
+            provider_ids={"avbase": "1", "javdb": "x1"},
+            raw={
+                "javdb": {"name": OLD, "film_numbers": [NUMBER, "TST-001"]},
+                "avbase": {"name": "别人丙", "film_numbers": ["TST-142"]},
+            },
+        )
+        b = Actor(
+            name=NEW,
+            provider_ids={"avbase": "2", "minnano": "m2"},
+            raw={
+                "avbase": {"name": OLD, "film_numbers": ["tst143"]},
+                "avwiki_perfect": {"name": NEW, "film_numbers": [NUMBER]},
+                "sougouwiki": {"name": NEW, "film_numbers": [NUMBER]},
+                "minnano": {"name": OLD, "film_numbers": []},
+            },
+        )
+        session.add(a)
+        session.add(b)
+        await session.flush()
+        assert a.id is not None and b.id is not None
+        session.add(ActorAlias(actor_id=a.id, name=OLD))
+        session.add(ActorAlias(actor_id=a.id, name=NEW))
+        session.add(ActorAlias(actor_id=b.id, name=OLD))
+        for actor_id, site in ((a.id, "javdb"), (a.id, "avbase"), (b.id, "avbase"), (b.id, "avwiki_perfect")):
+            session.add(ActorIdentityRecord(actor_id=actor_id, site=site, evidence="confirmed", status="accepted"))
+        # 乙的 sougouwiki 页身份核对没通过: 作品列表有本片也不算
+        session.add(ActorIdentityRecord(actor_id=b.id, site="sougouwiki", evidence="none", status="held"))
+        await session.commit()
+        return a.id, b.id
+
+
+def test_settle_by_film_pages_needs_a_strict_lead() -> None:
+    assert settle_by_film_pages({1, 2}, {1: ["javdb"], 2: ["avbase", "avwiki_perfect", "sougouwiki"]}) == 2
+    assert settle_by_film_pages({1, 2}, {2: ["sougouwiki"]}) == 2
+    assert settle_by_film_pages({1, 2}, {1: ["javdb"], 2: ["avbase"]}) is None  # 并列
+    assert settle_by_film_pages({1, 2}, {}) is None
+    # 同一站点组的两个站只算一组 (演员资料来源与影片来源同站)
+    assert settle_by_film_pages({1, 2}, {1: ["sougouwiki", "sougouwiki_film"], 2: ["avbase"]}) is None
+
+
+@pytest.mark.asyncio
+async def test_real_lookup_gives_no_ids_for_the_shared_names(repo: Repository) -> None:
+    """前两轮的测试用了 ``ActorEntity(ids={1, 2}, ambiguous=True)``: 真实查询不会给出这种形状."""
+    a, b = await _seed(repo)
+    found = await repo.actor_entities_with_ambiguity([OLD, NEW])
+    assert found[OLD][0] == frozenset() and found[OLD][2]
+    assert found[NEW][0] == frozenset() and found[NEW][2]
+    holders = await repo.get_actor_name_holders([OLD, NEW])
+    assert holders[OLD] == {a: "别人丙", b: NEW} and holders[NEW] == {a: "别人丙", b: NEW}
+    pages = await repo.get_actor_page_film_sites([a, b], NUMBER)
+    assert pages == {a: frozenset({"javdb"}), b: frozenset({"avbase", "avwiki_perfect"})}
+
+
+@pytest.mark.asyncio
+async def test_film_pages_settle_the_shared_names_on_one_entity(repo: Repository) -> None:
+    a, b = await _seed(repo)
+    identity = await load_actor_identity(repo, [OLD, NEW], number=NUMBER)
+    for name in (OLD, NEW):
+        entity = identity[name]
+        assert entity.ids == frozenset({b}) and not entity.ambiguous
+        assert entity.candidates == frozenset({a, b})
+        assert entity.settled_by == ("avbase", "avwiki_perfect")
+        assert entity.display == NEW
+    # 没给番号 (审核页重试等): 仍是同名异人, 候选照给
+    plain = await load_actor_identity(repo, [OLD])
+    assert plain[OLD].ambiguous and plain[OLD].ids == frozenset() and plain[OLD].candidates == frozenset({a, b})
+
+
+@pytest.mark.asyncio
+async def test_merge_writes_the_settled_entity_display_name(repo: Repository) -> None:
+    """STSK-143 的演员链只有 javdb (写 ``OLD``) 与 javlibrary (写 ``NEW``); 主选是 javdb. 定出实体乙后名单写乙的展示名,
+    落库按展示名精确挂上乙 (写 ``OLD`` 的话两个实体都有这个别名, 落库会另建一个实体)."""
+    await _seed(repo)
+    identity = await load_actor_identity(repo, [OLD, NEW, "共演甲", "共演乙"], number=NUMBER)
+    merged = merge_actor_lists(
+        [
+            ("javdb", [FilmActor(name="共演甲"), FilmActor(name=OLD), FilmActor(name="共演乙")]),
+            ("javlibrary", [FilmActor(name="共演甲"), FilmActor(name="共演乙"), FilmActor(name=NEW)]),
+        ],
+        identity,
+    )
+    assert [x.name for x in merged.actors] == ["共演甲", NEW, "共演乙"]
+    assert [x.name for x in merged.primary_actors] == ["共演甲", NEW, "共演乙"]
+    assert merged.unsettled == []
+
+
+def test_unsettled_shared_names_with_different_spellings_are_flagged() -> None:
+    """本片证据定不出 (候选都没有作品列表列了本片): 名单照旧 (主选写法), 两站写法不同的这一位记 ``unsettled`` 交人指认."""
+    shared = ActorEntity(ambiguous=True, candidates=frozenset({1, 2}))
+    identity = {OLD: shared, NEW: shared, "共演甲": ActorEntity(ids=frozenset({9}), candidates=frozenset({9}))}
+    merged = merge_actor_lists(
+        [
+            ("javdb", [FilmActor(name="共演甲"), FilmActor(name=OLD)]),
+            ("javlibrary", [FilmActor(name="共演甲"), FilmActor(name=NEW)]),
+        ],
+        identity,
+    )
+    assert [x.name for x in merged.actors] == ["共演甲", OLD]
+    [item] = merged.unsettled
+    assert item.name == OLD and item.written == {"javdb": OLD, "javlibrary": NEW}
+    assert item.candidates == frozenset({1, 2})
+
+
+def test_single_spelling_of_a_shared_name_is_not_flagged() -> None:
+    """各站写法一样: 只是名字本身是几个实体共有的, 落库按展示名挂, 不记指认待审 (否则全库同名的人都会进待审)."""
+    shared = ActorEntity(ambiguous=True, candidates=frozenset({1, 2}))
+    merged = merge_actor_lists([("javdb", [FilmActor(name=OLD)]), ("javlibrary", [FilmActor(name=OLD)])], {OLD: shared})
+    assert merged.unsettled == []
+
+
+def test_short_name_widens_only_to_a_full_name_among_its_candidates() -> None:
+    """SGA-125 型: 短名「ほのか」是十几个实体的别名 (真实查询: 歧义, 不给 id; 候选里有全名的实体 52). 两个站写全名、实体在候选里才换;
+    全名的实体不在短名候选里的 (另一个人), 不换."""
+    short, full = "ほのか", "辻井ほのか"
+    sources = [
+        ("prestige", [FilmActor(name=short)]),
+        ("avbase", [FilmActor(name=full)]),
+        ("avwiki", [FilmActor(name=full)]),
+    ]
+    inside = {
+        short: ActorEntity(ambiguous=True, candidates=frozenset({52, 60, 61})),
+        full: ActorEntity(ids=frozenset({52}), candidates=frozenset({52})),
+    }
+    assert [a.name for a in merge_actor_lists(sources, inside).actors] == [full]
+    outside = {**inside, full: ActorEntity(ids=frozenset({99}), candidates=frozenset({99}))}
+    assert [a.name for a in merge_actor_lists(sources, outside).actors] == [short]
+    unknown = {full: inside[full]}  # 短名在演员库里完全查不到: 只按「全名以短名结尾」认
+    assert [a.name for a in merge_actor_lists(sources, unknown).actors] == [full]
+
+
+# ---------------------------------------------------------------- 引擎: 名单与指认待审
+
+
+async def _aggregate(identity: dict[str, ActorEntity]):
+    from amane.aggregate import aggregate
+    from amane.crawlers.models import SearchQuery
+    from tests.aggregate.test_engine import MockCrawler
+    from tests.aggregate.test_rescue import NUMBER as FILM
+    from tests.aggregate.test_rescue import _film, _priority
+
+    async def lookup(names):  # type: ignore[no-untyped-def]
+        return {n: identity[n] for n in names if n in identity}
+
+    crawlers = {
+        "javdb": MockCrawler(_film(actors=["共演甲", OLD])),
+        "javlibrary": MockCrawler(_film(actors=["共演甲", NEW])),
+    }
+    return await aggregate(
+        SearchQuery(FILM),
+        crawlers,
+        _priority(["javdb", "javlibrary"]),
+        load_actor_identity=lookup,
+        costar_record=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_engine_lists_the_settled_display_name_without_a_review() -> None:
+    settled = ActorEntity(
+        ids=frozenset({2}), candidates=frozenset({1, 2}), settled_by=("avbase", "avwiki_perfect"), display=NEW
+    )
+    result = await _aggregate({OLD: settled, NEW: settled})
+    assert [a.name for a in result.metadata.actors] == ["共演甲", NEW]
+    assert not [e for e in result.costars if e["reason"] == "identity_ambiguous"]
+
+
+@pytest.mark.asyncio
+async def test_engine_records_a_pick_review_when_the_entity_stays_unsettled() -> None:
+    shared = ActorEntity(ambiguous=True, candidates=frozenset({1, 2}))
+    result = await _aggregate({OLD: shared, NEW: shared})
+    assert [a.name for a in result.metadata.actors] == ["共演甲", OLD]
+    [entry] = [e for e in result.costars if e["name"] == OLD]
+    assert entry["status"] == "pending" and entry["reason"] == "identity_ambiguous"
+    assert entry["written"] == {"javdb": OLD, "javlibrary": NEW}
+
+
+def test_pick_review_survives_the_listed_name_filter() -> None:
+    """刮削出结果前去掉「名字已在名单里」的待审行; 指认待审 (人就在名单里) 不去掉."""
+    from types import SimpleNamespace
+
+    from amane.handlers.scrape import ScrapeHandler
+
+    result = SimpleNamespace(
+        metadata=SimpleNamespace(actors=[FilmActor(name=OLD)]),
+        costars=[
+            {"name": OLD, "status": "pending", "reason": "identity_ambiguous"},
+            {"name": OLD, "status": "pending", "reason": "single_source"},
+        ],
+    )
+    ScrapeHandler._drop_listed_costars(result)  # type: ignore[arg-type]
+    assert [e["reason"] for e in result.costars] == ["identity_ambiguous"]

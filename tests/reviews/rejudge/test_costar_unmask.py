@@ -453,3 +453,22 @@ async def test_rejudge_ts_signals_ignore_legacy_nfo_and_split_person_from_film(r
     web = SimpleNamespace(raw={"avbase": {"tags": ["ニューハーフ"], "title": "題"}})
     assert judger._ts_film(web) is True
     assert await judger._ts_signal(row, web) is False  # 题材不是个人级信号
+
+
+async def test_entity_pick_review_is_not_withdrawn_for_being_listed(repo: Repository) -> None:
+    """指认待审 (两个以上站点组列了、人已在名单里, 名字在演员库对应几个互不相干的实体): 不因「已在名单里」撤回;
+    名字现在只对应一个实体时才撤回."""
+    await repo.upsert_metadata("EE-1", actors=["Alpha(Shared)", "Beta(Shared)"])
+    meta = await repo.upsert_metadata("EE-2", actors=["Shared", "Solo"])
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            _entry("Shared", groups=["javbus", "avbase"], reason="identity_ambiguous"),
+            _entry("Solo", groups=["javbus", "avbase"], reason="identity_ambiguous"),
+        ],
+    )
+    rows = {r.record.name: r.record.id or 0 for r in (await repo.list_costar_rows(status=None, offset=0, limit=20))[0]}
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert outcome_of(p, rows["Shared"]) is RejudgeOutcome.KEEP
+    assert outcome_of(p, rows["Solo"]) is RejudgeOutcome.WITHDRAW
