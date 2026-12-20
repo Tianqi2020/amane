@@ -427,19 +427,19 @@ class TestJudgeNewSites:
         results = midv023()
         first = {k: v for k, v in results.items() if k in ("dmm", "r18dev:jp", "official")}
         main_views = _views(first)
-        excluded, disputed = judge_new_sites(_views({"javbus": results["javbus"]}), main_views, first_site="dmm")
+        excluded, disputed, _, _ = judge_new_sites(_views({"javbus": results["javbus"]}), main_views, first_site="dmm")
         assert set(excluded) == {"javbus"}
         assert disputed == {}
 
     def test_new_site_that_agrees_is_kept(self) -> None:
         results = fns004()
         main_views = _views({k: v for k, v in results.items() if k in ("dmm", "mgstage")})
-        excluded, disputed = judge_new_sites(_views({"javbus": results["javbus"]}), main_views, "dmm")
+        excluded, disputed, _, _ = judge_new_sites(_views({"javbus": results["javbus"]}), main_views, "dmm")
         assert (excluded, disputed) == ({}, {})
 
     def test_without_authority_anchor_single_main_site_only_disputes(self) -> None:
         results = midv023()
-        excluded, disputed = judge_new_sites(
+        excluded, disputed, _, _ = judge_new_sites(
             _views({"javbus": results["javbus"]}), _views({"javdb": results["dmm"]}), first_site="javdb"
         )
         assert excluded == {}
@@ -447,7 +447,7 @@ class TestJudgeNewSites:
 
     def test_authoritative_new_site_is_never_excluded(self) -> None:
         results = midv023()
-        excluded, disputed = judge_new_sites(
+        excluded, disputed, _, _ = judge_new_sites(
             _views({"official": results["javbus"]}), _views({"dmm": results["dmm"], "javdb": results["dmm"]}), "dmm"
         )
         assert excluded == {}
