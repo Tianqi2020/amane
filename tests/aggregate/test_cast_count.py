@@ -74,10 +74,39 @@ class TestEngine:
         assert _costars(result) == {C: ("adopted", "profile_backed")}
 
     @pytest.mark.asyncio
-    async def test_single_source_costar_goes_pending_when_the_headcount_does_not_fit(self) -> None:
+    async def test_headcount_that_neither_fits_nor_is_reached_by_dropping_keeps_the_costar(self) -> None:
+        """片名写 4 名、名单 2 人加一个单源补入也才 3 人: 删掉她只会离 4 更远, 无从判断多出来的是谁, 不删已有依据的人."""
         result = await _run(_crawlers("花の宴 4名"), [AVB], check_costar_identity=_profiled)
+        assert _names(result) == [A, B, C]
+        assert _costars(result) == {C: ("adopted", "profile_backed")}
+
+    @pytest.mark.asyncio
+    async def test_profile_backed_costar_is_held_only_when_dropping_her_makes_the_count_fit(self) -> None:
+        """片名写 2 名、官方名单 2 人、再加一个人变 3 人: 删掉资料撑着的她正好对上, 才进待审 (官方名单规则同样要求删后相符)."""
+        result = await _run(_crawlers("花の宴 2名"), [AVB], check_costar_identity=_profiled)
+        assert _names(result) == [A, B]
+
+    @pytest.mark.asyncio
+    async def test_unconfirmed_single_source_costar_is_held_when_dropping_her_fits_the_headcount(self) -> None:
+        """没有官方名单: 名单 2 人、片名写 2 名, 多出一个只有资料撑着的单源补入 -> 删了正好对上, 进待审 (count_mismatch)."""
+        crawlers = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(_film(actors=_f(A, B), title="花の宴 2名")),
+            BUS: MockCrawler(None),
+            AVB: MockCrawler(_film(actors=_f(A, B, C), title="花の宴 2名")),
+        }
+        result = await _run(crawlers, [AVB], check_costar_identity=_profiled)
         assert _names(result) == [A, B]
         assert _costars(result) == {C: ("pending", "count_mismatch")}
+
+    @pytest.mark.asyncio
+    async def test_identity_confirmed_costar_is_never_dropped_by_the_headcount(self) -> None:
+        async def confirmed(ids_by_name):
+            return {n: ("confirmed", frozenset({"minnano"})) for n in ids_by_name}
+
+        result = await _run(_crawlers("花の宴 2名"), [AVB], check_costar_identity=confirmed)
+        assert _names(result) == [A, B, C]
+        assert _costars(result) == {C: ("adopted", "identity_confirmed")}
 
     @pytest.mark.asyncio
     async def test_official_list_matching_the_headcount_drops_extra_names(self) -> None:

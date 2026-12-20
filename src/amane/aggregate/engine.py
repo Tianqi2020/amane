@@ -4450,6 +4450,45 @@ def _collapse_merged_duplicates(
         merged.warnings.append(f"{SHORT_DUPLICATE_WARNING}:{short}:{full}")
 
 
+def _identity_of(extra: ExtraCostar, verdicts: Mapping[str, tuple[str, frozenset[str]]]) -> CostarIdentity | None:
+    """候选共演名字的身份核对里是否有「确认存在」: 有返回 ``CONFIRMED``, 否则 ``None`` (只关心要不要保护)."""
+    found = {str(verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset()))[0]) for n in extra.written.values()}
+    return CostarIdentity.CONFIRMED if str(CostarIdentity.CONFIRMED) in found else None
+
+
+def _adds_no_person(extra: ExtraCostar, state: ExecutionState) -> bool:
+    """补入后换成的展示名已经在名单里 (同一人的另一种写法): 不新增一个人, 也就谈不上「多出来」."""
+    shown = settle_display_names([extra.actor], state.actor_identity)[0].name
+    return any(match_key(item.name) == match_key(shown) for item in state.result.actors)
+
+
+def _official_drop_applies(
+    state: ExecutionState,
+    extras: Sequence[ExtraCostar],
+    official: Sequence[FilmActor],
+    same: Callable[[str, str], bool],
+    verdicts: Mapping[str, tuple[str, frozenset[str]]],
+    approved_names: Collection[str],
+    stated: int | None,
+) -> bool:
+    """官方名单人数与片名一致时「官方没列的候选不留」要成立, 还得: 删掉之后名单人数真的等于片名人数 (对不上就不删), 被删的没有身份确认, 用户没采纳过."""
+    if stated is None:
+        return False
+    kept = 0
+    for extra in extras:
+        approved = any(same(extra.actor.name, name) for name in approved_names)
+        listed = any(same(extra.actor.name, item.name) for item in official)
+        if (
+            approved
+            or listed
+            or _adds_no_person(extra, state)
+            or _identity_of(extra, verdicts) is CostarIdentity.CONFIRMED
+        ):
+            kept += 1
+    non_male = sum(1 for item in state.result.actors if item.gender != ActorGender.MALE) + kept
+    return count_matches(stated, non_male=non_male, total=len(state.result.actors) + kept)
+
+
 async def _supplement_costars(
     graph: FetchGraph,
     state: ExecutionState,
@@ -4510,7 +4549,7 @@ async def _supplement_costars(
         tuple[ExtraCostar, CostarReason]
     ] = []  # (fork) 只有一个站点组列了、本可补入的: 片名写了人数时要人数对上才补
     stated = stated_cast_size(data.title for data in _web_snapshots(state) if data.title)  # (fork) 片名里的出演人数
-    official_full = next(  # (fork) 非男人数与片名一致的官方名单: 就是完整的名单, 官方没列的人不留
+    official_full = next(  # (fork) 非男人数与片名一致的官方名单: 就是完整的名单, 官方没列的人不留 (要同时满足 ``_official_drop_applies``)
         (
             actors
             for key, actors in sources
@@ -4518,12 +4557,18 @@ async def _supplement_costars(
         ),
         None,
     )
+    drop_by_official = official_full is not None and _official_drop_applies(
+        state, extras, official_full, matcher.same, verdicts, approved_names, stated
+    )
     for extra in extras:
         approved = any(matcher.same(extra.actor.name, name) for name in approved_names)
         if (
             not approved
+            and drop_by_official
             and official_full is not None
             and not any(matcher.same(extra.actor.name, item.name) for item in official_full)
+            and not _adds_no_person(extra, state)
+            and _identity_of(extra, verdicts) is not CostarIdentity.CONFIRMED
         ):
             current().info(
                 "costar dropped: official cast is complete by the stated headcount",
@@ -4582,15 +4627,19 @@ async def _supplement_costars(
             # 同名异人按本片证据定出了实体的: 名单里写那个实体的展示名, 落库才挂得准
             adopted.append((settle_display_names([extra.actor], state.actor_identity)[0], extra.sources))
     if singles:
-        fits = count_matches(
-            stated,
-            non_male=sum(1 for item in state.result.actors if item.gender != ActorGender.MALE)
-            + len(adopted)
-            + len(singles),
-            total=len(state.result.actors) + len(adopted) + len(singles),
+        base = sum(1 for item in state.result.actors if item.gender != ActorGender.MALE) + len(adopted)
+        total = len(state.result.actors) + len(adopted)
+        fits = count_matches(stated, non_male=base + len(singles), total=total + len(singles))
+        confirmed = [x for x in singles if x[1] is CostarReason.IDENTITY_CONFIRMED]
+        # 人数对不上时只有「没有身份确认」(资料撑着, ``profile_backed``) 的才可能被留下: 要且仅要拿掉它们之后人数正好对上 (片名 / 封面写明人数,
+        # 删后相符). 身份确认过的、或拿掉也对不上 (无法判断多出来的是谁) 的一律照补, 不删已确认存在的人.
+        hold_profiled = (
+            not fits
+            and len(confirmed) < len(singles)
+            and count_matches(stated, non_male=base + len(confirmed), total=total + len(confirmed))
         )
         for extra, reason in singles:
-            if fits:
+            if not hold_profiled or reason is CostarReason.IDENTITY_CONFIRMED:
                 state.costars.append(costar_entry(extra, CostarStatus.ADOPTED, reason))
                 adopted.append((settle_display_names([extra.actor], state.actor_identity)[0], extra.sources))
             else:
