@@ -1,0 +1,111 @@
+"""(fork) avbase 作品表里的署名: 原创单体作品最新一部用的是哪个名字 (演员最新艺名的第一依据, 见 ``aggregate/latest_stage_name.py``).
+
+合集 / 再版不算: 它们的署名跟着原片或当时的现名走, 日期却是新的. 原创 = 没有派生来源 (``relworks.parents`` 为空)、
+出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样. 最新一部之前 ``AMBIGUOUS_DAYS`` 天内还有另一个名字的原创作品时
+(两个名字并用) 不下结论. 只看演员页第 1 页 (站点按发售日从新到旧排, 每页 30 部), 不为此多翻页.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+
+from ...utils.name_key import match_key
+
+__all__ = ["AMBIGUOUS_DAYS", "MAX_ORIGINAL_CAST", "LatestCredit", "is_original_work", "latest_original_credit"]
+
+MAX_ORIGINAL_CAST = 3
+"""原创作品最多几位出演者: 合集动辄五人以上, 共演作品多在三人以内."""
+
+AMBIGUOUS_DAYS = 365
+"""最新原创作品之前这么多天内另一个名字也有原创作品: 两个名字并用, 分不出哪个新."""
+
+# 合集 / 总集编的片名字样; 「N時間」只认带数字的 (``4時間``), 片名里的「時間」一词不算.
+_COMPILATION_TITLE = re.compile(
+    r"ベスト|BEST|総集編|[0-9０-９]+\s*時間|福袋|コレクション|COLLECTION|傑作選|全集|名場面|作品集|セレクション|厳選|永久保存|再編集|[0-9０-９]+\s*枚組",
+    re.IGNORECASE,
+)
+_MONTHS = {
+    m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)
+}
+# ``works[].min_date`` 是 JS 的 Date 字符串 (``Fri Mar 05 2027 09:00:00 GMT+0900 (...)``).
+_JS_DATE = re.compile(r"^\w{3} (?P<month>\w{3}) (?P<day>\d{1,2}) (?P<year>\d{4})")
+
+
+@dataclass(frozen=True)
+class LatestCredit:
+    """avbase 作品署名看出的现名. ``name`` 为空 = 看过作品但定不下, ``basis`` 写明原因."""
+
+    name: str | None
+    basis: str
+
+
+def is_original_work(work: Mapping[str, object]) -> bool:
+    """原创单体作品: 没有派生来源、出演者不超过 ``MAX_ORIGINAL_CAST`` 人、片名不带合集字样."""
+    relworks = work.get("relworks")
+    parents = relworks.get("parents") if isinstance(relworks, Mapping) else None
+    if parents:
+        return False
+    actors = work.get("actors")
+    if not isinstance(actors, list) or not 0 < len(actors) <= MAX_ORIGINAL_CAST:
+        return False
+    title = work.get("title")
+    return not (isinstance(title, str) and _COMPILATION_TITLE.search(title))
+
+
+def latest_original_credit(works: object, talent_id: object) -> LatestCredit | None:
+    """avbase 演员页作品表 (``pageProps.works``) 里这位演员 (``talent.id``) 原创作品的最新署名; 作品没带出演者 (旧格式) 时 ``None``."""
+    if not isinstance(works, list) or talent_id is None:
+        return None
+    wanted = str(talent_id)
+    credits: list[tuple[date, str, str]] = []
+    saw_cast = False
+    for work in works:
+        cast = work.get("actors") if isinstance(work, Mapping) else None
+        if not isinstance(work, Mapping) or not isinstance(cast, list):
+            continue
+        saw_cast = True
+        when = _date(work.get("min_date"))
+        name = _credited_name(cast, wanted)
+        if when is None or not name or not is_original_work(work):
+            continue
+        credits.append((when, name, str(work.get("work_id") or "").upper()))
+    if not saw_cast:
+        return None
+    if not credits:
+        return LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品")
+    credits.sort(key=lambda c: c[0], reverse=True)
+    newest, name, number = credits[0]
+    rivals = {
+        other
+        for when, other, _ in credits[1:]
+        if (newest - when).days <= AMBIGUOUS_DAYS and match_key(other) != match_key(name)
+    }
+    if rivals:
+        return LatestCredit(
+            None, f"avbase 一年内「{name}」与「{'」「'.join(sorted(rivals))}」都有原创作品, 两个名字并用"
+        )
+    return LatestCredit(name, f"avbase 最新原创作品 {number} ({newest.isoformat()}) 的署名")
+
+
+def _credited_name(actors: Sequence[object], talent_id: str) -> str:
+    for actor in actors:
+        if not isinstance(actor, Mapping):
+            continue
+        talent = actor.get("talent")
+        if isinstance(talent, Mapping) and str(talent.get("id")) == talent_id:
+            name = actor.get("name")
+            return name.strip() if isinstance(name, str) else ""
+    return ""
+
+
+def _date(value: object) -> date | None:
+    match = _JS_DATE.match(value.strip()) if isinstance(value, str) else None
+    if match is None or match["month"] not in _MONTHS:
+        return None
+    try:
+        return date(int(match["year"]), _MONTHS[match["month"]], int(match["day"]))
+    except ValueError:
+        return None

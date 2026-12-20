@@ -1,0 +1,165 @@
+"""(fork) avbase 作品署名看最新艺名: 只看原创单体作品, 合集 / 再版不算, 两个名字一年内并用时不下结论."""
+
+from __future__ import annotations
+
+import pytest
+
+from amane.aggregate.actor_identity import snapshot_fingerprint
+from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.actor.avbase_credits import LatestCredit, is_original_work, latest_original_credit
+from amane.crawlers.actor.sites.avbase import build_metadata
+
+ME = 1019
+
+
+def _work(
+    number: str,
+    day: str,
+    credit: str,
+    *,
+    others: int = 0,
+    title: str = "単体作品",
+    parent: str | None = None,
+    talent: object = ME,
+) -> dict[str, object]:
+    """``day``: ``YYYY Mon DD``."""
+    year, month, dd = day.split()
+    cast = [{"id": 1, "name": credit, "talent": {"id": talent, "deleted_at": None}}]
+    cast += [{"id": 100 + i, "name": f"共演{i}", "talent": {"id": 5000 + i}} for i in range(others)]
+    return {
+        "work_id": number,
+        "title": title,
+        "min_date": f"Sat {month} {dd} {year} 09:00:00 GMT+0900 (Japan Standard Time)",
+        "actors": cast,
+        "relworks": {"children": [], "parents": [{"work_id": parent}] if parent else []},
+    }
+
+
+@pytest.mark.parametrize(
+    ("works", "expected"),
+    [
+        pytest.param(
+            [_work("NEW-001", "2025 Dec 27", "最上ゆら"), _work("OLD-001", "2020 Jul 25", "皆川ゆうな")],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-001 (2025-12-27) 的署名"),
+            id="最新原创作品的署名",
+        ),
+        pytest.param(
+            [
+                _work("KWBD-426", "2026 May 29", "皆川ゆうな", others=6),
+                _work("JKSR-48102", "2026 Feb 01", "皆川ゆうな", parent="JKSR-481"),
+                _work("BEST-001", "2026 Jan 10", "皆川ゆうな", title="ベスト 4時間"),
+                _work("NEW-002", "2024 Mar 01", "最上ゆら"),
+            ],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-002 (2024-03-01) 的署名"),
+            id="合集 (多人)、再版、合集字样都不算",
+        ),
+        pytest.param(
+            [_work("NEW-003", "2025 Jan 01", "最上ゆら", title="時間停止の物語")],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 NEW-003 (2025-01-01) 的署名"),
+            id="片名里不带数字的「時間」不算合集",
+        ),
+        pytest.param(
+            [_work("CO-001", "2025 Jan 01", "最上ゆら", others=2)],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 CO-001 (2025-01-01) 的署名"),
+            id="三人共演仍算原创",
+        ),
+        pytest.param(
+            [_work("A-001", "2022 May 18", "橋本怜奈"), _work("B-001", "2022 Jan 31", "佐々木玲奈")],
+            LatestCredit(None, "avbase 一年内「橋本怜奈」与「佐々木玲奈」都有原创作品, 两个名字并用"),
+            id="一年内两个名字都用: 不下结论",
+        ),
+        pytest.param(
+            [_work("A-002", "2025 Mar 29", "YURI"), _work("B-002", "2023 Apr 29", "早見奈緒")],
+            LatestCredit("YURI", "avbase 最新原创作品 A-002 (2025-03-29) 的署名"),
+            id="另一个名字早于一年: 取最新的",
+        ),
+        pytest.param(
+            [_work("A-003", "2025 Mar 29", "ＹＵＲＩ"), _work("B-003", "2025 Jan 01", "YURI")],
+            LatestCredit("ＹＵＲＩ", "avbase 最新原创作品 A-003 (2025-03-29) 的署名"),
+            id="只差全半角不算两个名字",
+        ),
+        pytest.param(
+            [_work("KWBD-1", "2026 May 29", "皆川ゆうな", others=8)],
+            LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品"),
+            id="只有合集",
+        ),
+        pytest.param(
+            [_work("X-1", "2026 May 29", "別人", talent=9999)],
+            LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品"),
+            id="作品里没有这位演员",
+        ),
+        pytest.param(
+            [_work("X-2", "2026 May 29", "最上ゆら", talent="1019")],
+            LatestCredit("最上ゆら", "avbase 最新原创作品 X-2 (2026-05-29) 的署名"),
+            id="演员 id 是字符串也认",
+        ),
+        pytest.param(
+            [{**_work("X-3", "2026 May 29", "最上ゆら"), "min_date": "bad"}],
+            LatestCredit(None, "avbase 作品表第 1 页没有原创单体作品"),
+            id="日期认不出的跳过",
+        ),
+        pytest.param(
+            [{"work_id": "UMD-1", "min_date": "Fri Mar 05 2027 09:00:00 GMT+0900"}], None, id="旧格式没有出演者"
+        ),
+        pytest.param([], None, id="没有作品"),
+        pytest.param("x", None, id="不是列表"),
+    ],
+)
+def test_latest_original_credit(works: object, expected: LatestCredit | None) -> None:
+    assert latest_original_credit(works, ME) == expected
+
+
+def test_latest_original_credit_needs_the_talent_id() -> None:
+    assert latest_original_credit([_work("A-1", "2025 Jan 01", "最上ゆら")], None) is None
+
+
+@pytest.mark.parametrize(
+    ("work", "expected"),
+    [
+        pytest.param(_work("A-1", "2025 Jan 01", "X"), True, id="单人"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", others=3), False, id="四人"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", parent="A-0"), False, id="有派生来源"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", title="総集編"), False, id="总集编"),
+        pytest.param(_work("A-1", "2025 Jan 01", "X", title="2枚組"), False, id="多枚组"),
+        pytest.param({**_work("A-1", "2025 Jan 01", "X"), "actors": []}, False, id="没有出演者"),
+        pytest.param({**_work("A-1", "2025 Jan 01", "X"), "relworks": None}, True, id="没有派生信息"),
+    ],
+)
+def test_is_original_work(work: dict[str, object], expected: bool) -> None:
+    assert is_original_work(work) is expected
+
+
+@pytest.mark.parametrize(
+    ("works", "name", "basis"),
+    [
+        pytest.param(
+            [_work("NEW-001", "2025 Dec 27", "最上ゆら")],
+            "最上ゆら",
+            "avbase 最新原创作品 NEW-001 (2025-12-27) 的署名",
+            id="看过作品",
+        ),
+        pytest.param(
+            [_work("K-1", "2025 Dec 27", "最上ゆら", others=9)],
+            None,
+            "avbase 作品表第 1 页没有原创单体作品",
+            id="定不下",
+        ),
+        pytest.param([{"work_id": "UMD-1"}], None, None, id="旧格式: 不写"),
+    ],
+)
+def test_build_metadata_records_the_credit(works: list[dict[str, object]], name: str | None, basis: str | None) -> None:
+    talent = {"id": str(ME), "primary": {"name": "最上ゆら"}, "actors": [{"name": "皆川ゆうな"}]}
+    meta = build_metadata(talent, url="u", works=works, total=len(works))
+    assert meta is not None
+    assert (meta.current_name, meta.current_name_basis) == (name, basis)
+    if basis is None:
+        assert "current_name_basis" not in meta.model_dump(mode="json")
+
+
+def test_credit_derived_current_name_does_not_change_the_page_fingerprint() -> None:
+    """人工确认过的 avbase 页面: 按作品署名推出的现名出现或变化, 不让确认失效."""
+    before = ActorMetadata(name="最上ゆら", source_url="https://www.avbase.net/talents/x")
+    after = before.model_copy(update={"current_name": "最上ゆら", "current_name_basis": "依据"})
+    declared = before.model_copy(update={"current_name": "別名"})
+    assert snapshot_fingerprint(after) == snapshot_fingerprint(before)
+    assert snapshot_fingerprint(declared) != snapshot_fingerprint(before)

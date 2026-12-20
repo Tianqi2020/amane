@@ -303,7 +303,9 @@ class FacetDedupRejudger(RowRejudger):
             second_summary = note
         single_note = updater.single_source_note(evidence, profile=backed)
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
-        current = (meta.current_name or "").strip()
+        # (fork) 现名与刮削同一口径 (avbase 原创作品署名 > 资料站主名 > sougouwiki 跳转, ``StageNameUpdater.latest_name``)
+        decided = await updater.latest_name(owner, meta)
+        current = decided.name if decided is not None else ""
         renames_to_current = (
             bool(current)
             and current != owner.name

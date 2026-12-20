@@ -1221,9 +1221,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
 
     async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> tuple[int, int]:
-        """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
+        """按最新艺名切换展示名 (``StageNameUpdater.apply``), sougouwiki 结果被采信时并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
         if meta is None or not (meta.current_name or meta.aliases):
-            return actor_id, 0
+            meta = (
+                ActorMetadata()
+            )  # (fork) 没有 sougouwiki 结果也按 avbase / minnano 定最新艺名 (只改名, 没有页面标题里的别的艺名可并)
         try:
             outcome = await self._stage_names.apply(actor_id, meta)
         except ValueError as exc:

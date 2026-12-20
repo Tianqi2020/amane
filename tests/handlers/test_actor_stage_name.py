@@ -14,6 +14,7 @@ from amane.config import ActorScrapingConfig, FacetDedupConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.block import FailureReason
 from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, MetadataActor, TaskType
+from amane.db.repos.actor_field_reviews import ActorIdentityDraft
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload
 from amane.handlers.actor_scrape import ActorScrapeHandler
@@ -809,3 +810,69 @@ async def test_profile_backs_relaxes_the_solo_film_count_only_for_non_placeholde
     assert on.profile_backs(profiled) and on.profile_backs(with_image) and not on.profile_backs(placeholder)
     assert not StageNameUpdater(repo, _hot(single_min=0)).profile_backs(profiled)
     assert not StageNameUpdater(repo, _hot(single_min=2)).profile_backs(profiled)  # 2 = 默认口径, 本来就要两部
+
+
+@pytest.mark.parametrize(
+    ("status", "sougou_current", "expected", "reason"),
+    [
+        pytest.param(
+            "accepted", None, "最上ゆら", "avbase 最新原创作品 NEW-1 (2025-12-27) 的署名", id="avbase 作品署名"
+        ),
+        pytest.param(
+            "accepted",
+            "皆川ゆうな",
+            "最上ゆら",
+            "avbase 最新原创作品 NEW-1 (2025-12-27) 的署名",
+            id="不被 sougouwiki 跳转改回旧名",
+        ),
+        pytest.param(
+            "held", "最上美香", "最上美香", "sougouwiki 记载的最新艺名", id="avbase 身份没采信: 照 sougouwiki"
+        ),
+        pytest.param("held", None, "皆川ゆうな", None, id="都没有: 不改"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_latest_name_follows_avbase_credits(
+    repo: Repository, status: str, sougou_current: str | None, expected: str, reason: str | None
+) -> None:
+    """(fork) sougouwiki 页面名停在旧名 (皆川ゆうな), avbase 原创作品的署名是新名: 按 avbase 改, 依据写进审核记录."""
+    actor_id = await _actor(repo, "皆川ゆうな", ["CAWD-089"])
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {
+        "avbase": {
+            "name": "最上ゆら",
+            "aliases": ["皆川ゆうな", "最上美香"],
+            "current_name": "最上ゆら",
+            "current_name_basis": "avbase 最新原创作品 NEW-1 (2025-12-27) 的署名",
+        }
+    }
+    await repo.save_actor(actor)
+    await repo.replace_actor_identity_records(
+        actor_id, [ActorIdentityDraft("avbase", "films", status, 1, 30, "", {}, None)]
+    )
+    meta = _meta(names=["皆川ゆうな", "最上ゆら", "最上美香"], current=sougou_current, films=["CAWD-089"])
+
+    await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+
+    assert await _name(repo, actor_id) == expected
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.reason for r in rows] == ([reason] if reason else [])
+
+
+@pytest.mark.asyncio
+async def test_latest_name_without_a_sougouwiki_page(repo: Repository) -> None:
+    """(fork) 没有 sougouwiki 结果的演员刮削也按 avbase 定的最新艺名改名."""
+    actor_id = await _actor(repo, "橋本ありな", ["SNIS-1"])
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"avbase": {"name": "新ありな", "current_name": "新ありな", "current_name_basis": "依据"}}
+    await repo.save_actor(actor)
+    await repo.replace_actor_identity_records(
+        actor_id, [ActorIdentityDraft("avbase", "films", "accepted", 1, 1, "", {}, None)]
+    )
+
+    await StageNameUpdater(repo, _hot()).apply(actor_id, ActorMetadata())
+
+    assert await _name(repo, actor_id) == "新ありな"
+    assert await repo.get_actor_aliases(actor_id) == ["橋本ありな"]
