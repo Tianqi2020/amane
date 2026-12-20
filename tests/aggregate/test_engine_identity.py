@@ -165,7 +165,18 @@ class TestDisputedSources:
         assert result.excluded_sources == []
         assert [item["site"] for item in result.identity_disputes] == [BUS]
         assert set(result.raw) == {"javdb", BUS}
-        assert set(result.metadata.source_urls) == {"javdb"}  # 存疑站可能是另一部片: 不当本片的链接
+        # 平票: 存疑标记只落在排后的站, 谁对谁错不知道 -> 不让位 (否则结果随站点顺序变)
+        assert set(result.metadata.source_urls) == {"javdb", BUS}
+
+    @pytest.mark.asyncio
+    async def test_tie_result_does_not_depend_on_site_order(self) -> None:
+        data = _midv()
+        crawlers = _crawlers({"javdb": data[DMM], "javbus": data[BUS]})
+        a = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority(["javdb", BUS]))
+        b = await aggregate(SearchQuery("MIDV-023"), crawlers, _priority([BUS, "javdb"]))
+        assert set(a.metadata.source_urls) == set(b.metadata.source_urls) == {"javdb", BUS}
+        assert set(a.metadata.external_ids) == set(b.metadata.external_ids)
+        assert {s.site for s in a.metadata.scores} == {s.site for s in b.metadata.scores}
 
     @pytest.mark.asyncio
     async def test_two_authorities_exclude_aggregators_on_the_wrong_film(self) -> None:
