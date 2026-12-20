@@ -91,6 +91,7 @@ from .actor_merge import (
     MaleDispute,
     MaleScreen,
     ReplacedName,
+    UnsettledName,
     _Matcher,
     costar_is_protected,
     costar_matcher,
@@ -103,6 +104,7 @@ from .actor_merge import (
     protected_names_from_marks,
     replace_single_site_in_list,
     screen_male_actors,
+    settle_display_names,
     site_group,
 )
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
@@ -618,7 +620,19 @@ def _all_costars(state: ExecutionState) -> list[dict[str, Any]]:
             matcher.same(entry["name"], item.name) for item in state.result.actors
         ):
             out.append(entry)
+    listed = {item.name for item in state.result.actors}
+    for entry in state.unsettled_costars:
+        # 指认待审: 人就在名单里, 待审问的是「挂哪个实体」; 名字后来被换掉 (不在名单里了) 的不记
+        if entry["name"] in listed and not any(entry["name"] == other["name"] for other in out):
+            out.append(entry)
     return out
+
+
+def _unsettled_costar_entry(item: UnsettledName) -> dict[str, Any]:
+    """名单里同名异人、定不出实体的人的指认待审行 (``IDENTITY_AMBIGUOUS``): 名字已在名单里; 采纳 = 认可落库挂到的实体 (展示名就是这个名字的那个),
+    撤回 = 不是这个人, 之后不再补他."""
+    extra = ExtraCostar(actor=FilmActor(name=item.name), written=dict(item.written), groups=item.groups, ambiguous=True)
+    return costar_entry(extra, CostarStatus.PENDING, CostarReason.IDENTITY_AMBIGUOUS)
 
 
 _EVIDENCE_FILL_FIELDS = (MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES)
@@ -866,6 +880,9 @@ class ExecutionState:
     """第三段补齐来源后才换掉的单站写法的待审行 (``_supplement_costars``), 与 ``held_costars`` 一起并进 ``costars``."""
     held_costars: list[dict[str, Any]] = _f(default_factory=list)
     """主合并时拿掉的单站名字 (单站短名 / 被已知实体替换的单站写法) 的待审行; ``_resolve_actors`` 每次重算, 出结果时并进 ``costars`` (``_all_costars``)."""
+    unsettled_costars: list[dict[str, Any]] = _f(default_factory=list)
+    """名单里同名异人、本片证据定不出实体、各站写法又不同的人 (``ActorMerge.unsettled``) 的指认待审行: 名字留在名单里, 待审行照记
+    (``_all_costars`` 不因「已在名单里」去掉它); ``_resolve_actors`` 每次重算."""
 
     @property
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
@@ -1758,6 +1775,8 @@ async def _load_names_identity(
         current().warning("actor identity lookup failed, comparing by name only", error=str(error))
         return
     state.actor_identity.update({name: found.get(name, ActorEntity()) for name in pending})
+    # 同名异人按本片证据定出实体时, 加载函数顺带给出定出的实体的展示名 (名单会改写成它): 没查过的才收, 已有的不覆盖
+    state.actor_identity.update({name: entity for name, entity in found.items() if name not in state.actor_identity})
 
 
 async def _load_rules(
@@ -2202,6 +2221,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         state.actor_sources = {}
         state.actor_merge_warnings = []
         state.held_costars = []
+        state.unsettled_costars = []
         return
     # 只有一个来源列出的「多人共用的短名」(官方来源也一样) 不取用, 别的来源有名单就以它们为准; 留一条警告交人工 (用户 12-18「短名单站进待审」)
     usable_sources, held_short = hold_single_site_short_names(
@@ -2213,6 +2233,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         *(_held_costar_entry(held) for held in held_short),
         *(_replaced_costar_entry(item) for item in merged.replaced),
     ]
+    state.unsettled_costars = [_unsettled_costar_entry(item) for item in merged.unsettled]
     if state.official_cast_min_groups > 0:
         # 官方出演者栏 (DMM 等) 对名单: 官方有而名单漏的补上; 名单有而官方没有的, 非官方独立来源组不够就去掉 (官方页没有出演者栏的照旧)
         official = reconcile_official_cast(
@@ -3809,12 +3830,20 @@ async def _collect_rescue(
                     number=query.number,
                     discounted=list(verdict.discounted),
                 )
+            if verdict.outvoted or verdict.softened or verdict.soft_conflict:
+                current().info(
+                    "rescue conflicts not counted",
+                    site=node.site,
+                    number=query.number,
+                    accepted=verdict.accepted,
+                    **verdict.basis(),
+                )
             if not verdict.accepted:
                 exclusion = verdict.to_exclusion()
                 exclusion.cache_keys.append(key)
                 state.excluded[key] = exclusion
                 state.rescue_reports[key] = RescueSiteReport(
-                    node.site, key, RescueStatus.DISCARDED, str(verdict.reason)
+                    node.site, key, RescueStatus.DISCARDED, str(verdict.reason), basis=verdict.basis()
                 )
                 if is_on_demand:
                     reassemble.add(key)  # 排除这个站: 它在聚合里给过的字段要重新取
@@ -3828,7 +3857,7 @@ async def _collect_rescue(
                     references=list(verdict.references),
                 )
                 continue
-            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
+            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED, basis=verdict.basis())
             state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
             if is_on_demand:
                 reassemble.add(key)  # 新数据替换旧快照: 来源是这个站的字段要用新数据重新取
@@ -4276,9 +4305,14 @@ async def _supplement_costars(
             ts_signal=_costar_protected(state, extra, film=False),
             ts_film=is_trans_film(_costar_texts(state)),
         )
-        state.costars.append(costar_entry(extra, status, reason))
+        if status is CostarStatus.ADOPTED and reason is CostarReason.IDENTITY_AMBIGUOUS:
+            # 两个以上站点组都列了、名字照补, 但演员库几个实体都有这个名字、本片证据也定不出是谁: 待审交人指认挂哪个实体 (名字留在名单里)
+            state.costars.append(costar_entry(extra, CostarStatus.PENDING, reason))
+        else:
+            state.costars.append(costar_entry(extra, status, reason))
         if status is CostarStatus.ADOPTED:
-            adopted.append((extra.actor, extra.sources))
+            # 同名异人按本片证据定出了实体的: 名单里写那个实体的展示名, 落库才挂得准
+            adopted.append((settle_display_names([extra.actor], state.actor_identity)[0], extra.sources))
     # 用户采纳过、这次来源里却找不到的人: 记「来源已无」, 不能写成已补入; 已经在名单里的 (别的来源也列了) 仍记已补入.
     covered = [e.actor.name for e in extras]
     for name in approved_names:

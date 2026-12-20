@@ -1119,6 +1119,26 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN, True)
         return out
 
+    async def get_actor_name_holders(self, names: Collection[str]) -> dict[str, dict[int, str]]:
+        """名字 -> 展示名或别名是这个名字的演员 (id -> 展示名); 只读. ``actor_entities_with_ambiguity`` 判为同名异人时不给 id,
+        这里给出候选实体, 供按本片证据 (演员页作品列表) 定是谁 (``handlers.conflict_rules.load_actor_identity``)."""
+        unique = list(dict.fromkeys(n for n in names if n))
+        out: dict[str, dict[int, str]] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
+                    if actor.id is not None:
+                        out.setdefault(actor.name, {})[actor.id] = actor.name
+                alias_stmt = (
+                    select(ActorAlias.name, Actor.id, Actor.name)
+                    .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
+                    .where(col(ActorAlias.name).in_(batch))
+                )
+                for alias, actor_id, display in (await session.exec(alias_stmt)).all():
+                    if actor_id is not None:
+                        out.setdefault(alias, {})[actor_id] = display
+        return out
+
     async def actor_gender_confirmed_names(self, names: Collection[str]) -> frozenset[str]:
         """这些名字 (展示名或别名) 里, 唯一对应一个实体、且该实体的性别经演员资料站证实 (``Actor.field_sources['gender']`` 有值, 不是
         ``film_cast`` / 旧 NFO) 的; 命中多个实体或没有来源记录的存量不算."""

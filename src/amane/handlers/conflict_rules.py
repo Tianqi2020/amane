@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces
+from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, settle_by_film_pages
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender
 from ..performer_flag.kinds import FlagLevel
@@ -85,7 +85,9 @@ async def _identity_matcher(
                 # 比对键命中多个实体 (同名异人) 不猜; 精确命中的实体已有 id 时并上 (繁简写法对上别名).
                 if len(extra) == 1 and (known is None or not known.ambiguous):
                     ids = (known.ids if known is not None else frozenset()) | extra
-                    identity[piece] = ActorEntity(ids=ids, gender=known.gender if known else ActorGender.UNKNOWN)
+                    identity[piece] = ActorEntity(
+                        ids=ids, gender=known.gender if known else ActorGender.UNKNOWN, candidates=ids
+                    )
     return costar_matcher(identity, [[FilmActor(name=n) for n in nfo_names], [FilmActor(name=n) for n in online_names]])
 
 
@@ -129,15 +131,33 @@ def adopted_extras(
 
 
 async def load_actor_identity(
-    repo: Any, names: Collection[str], *, exclude_metadata_id: int | None = None
+    repo: Any, names: Collection[str], *, exclude_metadata_id: int | None = None, number: str | None = None
 ) -> dict[str, ActorEntity]:
     """名字 -> 演员库实体 (id、已知性别、资料站是否确认是男、是否受保护), 与聚合同一口径; 刮削 (``ScrapeHandler._load_actor_identity``) 与审核页重试 / 重审共用.
 
-    只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 无歧义的再查资料站是否确认性别 (男演员去人要它, 官方名单里的人查不查得到也看它)."""
-    found = await repo.actor_entities_with_ambiguity(names)
+    只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 无歧义的再查资料站是否确认性别 (男演员去人要它, 官方名单里的人查不查得到也看它).
+
+    同名异人 (名字是几个互不相干的实体的展示名 / 别名) 不给 ``ids``, 候选实体放进 ``candidates``; 给了本片番号 ``number`` 时再按本片证据定:
+    候选实体的演员资料站里, 作品列表列了本片、身份核对已采用的独立站点组最多且严格多于别的候选的那个就是本片的这个人 (``settle_by_film_pages``),
+    ``ids`` 取它、``settled_by`` 记依据、``display`` 记它的展示名. 定不下的仍是 ``ambiguous``."""
+    found = dict(await repo.actor_entities_with_ambiguity(names))
+    ambiguous_names = [name for name, (_, _, ambiguous) in found.items() if ambiguous]
+    holders: Mapping[str, Mapping[int, str]] = (
+        await repo.get_actor_name_holders(ambiguous_names) if ambiguous_names else {}
+    )
+    settled: dict[str, tuple[int, tuple[str, ...]]] = {}
+    if number and holders:
+        pages = await repo.get_actor_page_film_sites(sorted({i for ids in holders.values() for i in ids}), number)
+        for name, by_id in holders.items():
+            winner = settle_by_film_pages(by_id.keys(), pages)
+            if winner is not None:
+                settled[name] = (winner, tuple(sorted(pages[winner])))
+    for name, (winner, _) in settled.items():
+        _, gender, _ = found[name]
+        found[name] = (frozenset({winner}), gender, False)
     # 不止男演员: 同号撞角色名时, 官方名单里的人「查不到」要靠资料站有没有证实过他 (任何性别) 来判 (``actor_merge._verified_person``)
     confirmed = await repo.actor_gender_confirmed_names(
-        [name for name, (_, _, ambiguous) in found.items() if not ambiguous]
+        [name for name, (_, _, ambiguous) in found.items() if not ambiguous and name not in settled]
     )
     flagged = {
         actor_id
@@ -150,8 +170,10 @@ async def load_actor_identity(
     # 「出演部数」不含正在判断的这一部 (``exclude_metadata_id``), 也不数已弃置的影片
     established = await repo.established_actor_ids(single_ids, exclude_metadata_id)
     placeholders = await repo.placeholder_actor_ids(single_ids, exclude_metadata_id)
-    return {
-        name: ActorEntity(
+    out: dict[str, ActorEntity] = {}
+    for name, (ids, gender, ambiguous) in found.items():
+        winner, basis = settled.get(name, (None, ()))
+        out[name] = ActorEntity(
             ids=ids,
             gender=gender,
             ambiguous=ambiguous,
@@ -159,6 +181,14 @@ async def load_actor_identity(
             protected=bool(ids & flagged),
             established=not ambiguous and bool(ids) and ids <= established,
             placeholder=not ambiguous and bool(ids) and ids <= placeholders,
+            candidates=frozenset(holders[name]) if name in holders else ids,
+            settled_by=basis,
+            display=holders[name][winner] if winner is not None else "",
         )
-        for name, (ids, gender, ambiguous) in found.items()
-    }
+    for name, (winner, _) in settled.items():
+        # 名单会改写成定出的实体的展示名: 它也要认得出是这个实体 (没在这批名字里查过时补一条; 查过的不动)
+        out.setdefault(
+            holders[name][winner],
+            ActorEntity(ids=frozenset({winner}), gender=found[name][1], candidates=frozenset({winner})),
+        )
+    return out

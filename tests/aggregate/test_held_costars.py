@@ -54,6 +54,7 @@ def test_held_name_already_in_the_final_cast_gets_no_pending_row() -> None:
         result=SimpleNamespace(actors=_f("めぐり（藤浦めぐ）")),
         held_costars=[{"name": "めぐり"}, {"name": SHORT}],
         replaced_costars=[],
+        unsettled_costars=[],
     )
     assert [e["name"] for e in _all_costars(state)] == [SHORT]  # type: ignore[arg-type]
 

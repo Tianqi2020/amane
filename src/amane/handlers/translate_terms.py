@@ -82,23 +82,88 @@ def actor_terms(
     )
 
 
-_KANA_RUN = re.compile(r"[ぁ-ゟァ-ヺー]{2,8}")
 _NON_WORD = re.compile(r"[^぀-ヿ一-鿿々A-Za-z0-9]")
+_PARTICLES = (
+    "から",
+    "まで",
+    "より",
+    "って",
+    "ちゃん",
+    "さん",
+    "くん",
+    "は",
+    "が",
+    "を",
+    "に",
+    "の",
+    "と",
+    "も",
+    "へ",
+    "で",
+    "や",
+    "ね",
+    "よ",
+)
+"""名后面常跟的助词 / 称呼 (「はるかは」「さりちゃん」): 平假名名与它们连写成一串, 去掉后才是名."""
+_MIN_TOKEN = 2
+_MAX_TOKEN = 8
+
+
+def _script(ch: str) -> str:
+    """假名的文字类型: ``h`` 平假名、``k`` 片假名, 长音符随前一个字 (单独时空串); 不是假名为空串."""
+    if "ぁ" <= ch <= "ゟ":
+        return "h"
+    if "ァ" <= ch <= "ヺ":
+        return "k"
+    return "-" if ch == "ー" else ""
+
+
+def _kana_runs(text: str) -> list[tuple[int, int, str]]:
+    """文本里同一种文字类型的连续假名串 ``(起, 止, 类型)``: 平假名与片假名在交界处切开 (「サリは」是「サリ」+「は」), 长音符跟着前面的串."""
+    runs: list[tuple[int, int, str]] = []
+    start, kind = -1, ""
+    for i, ch in enumerate(text):
+        script = _script(ch)
+        if script == "-" and kind:
+            continue
+        if script in ("h", "k") and script == kind:
+            continue
+        if kind:
+            runs.append((start, i, kind))
+        start, kind = (i, script) if script in ("h", "k") else (-1, "")
+    if kind:
+        runs.append((start, len(text), kind))
+    return runs
+
+
+def _boundary(ch: str, kind: str) -> bool:
+    """串边上的字算不算词界: 没有字、不是字 (括号、标点)、或另一种假名 (文字类型交界)."""
+    return not ch or bool(_NON_WORD.match(ch)) or _script(ch) not in ("", "-", kind)
 
 
 def given_name_tokens(names: Iterable[str], text: str) -> list[str]:
-    """简介里单独写出的名 (不带姓的假名, 如『さり』): 文本里前后都不是字 (括号、标点、首尾) 的纯假名词, 且是本片演员某个写法 (展示名、别名)
-    的结尾 (比整名短、至少 2 字). 这样的词是这位演员的名, 译文必须原样保留 (模型会把它意译成汉字); 不是名字的假名词不会是演员写法的结尾."""
+    """简介里单独写出的名 (不带姓的假名, 如『さり』): 文本里同一种文字类型的假名串 (平假名与片假名交界处切开), 前面是词界 (括号、标点、首尾、
+    另一种假名), 后面是词界或常见助词 / 称呼 (「はるかは」「さりちゃん」), 且是本片演员某个写法 (展示名、别名) 的结尾 (比整名短、至少 2 字).
+    这样的词是这位演员的名, 译文必须原样保留 (模型会把它意译成汉字); 不是名字的假名词不会是演员写法的结尾."""
     pool = [n.strip() for n in names if n and n.strip()]
     found: list[str] = []
-    for m in _KANA_RUN.finditer(text):
-        token = m.group(0)
-        before = text[m.start() - 1] if m.start() > 0 else ""
-        after = text[m.end()] if m.end() < len(text) else ""
-        if (before and not _NON_WORD.match(before)) or (after and not _NON_WORD.match(after)):
+    for start, end, kind in _kana_runs(text):
+        before = text[start - 1] if start > 0 else ""
+        after = text[end] if end < len(text) else ""
+        if not _boundary(before, kind):
             continue
-        if token not in found and any(n != token and n.endswith(token) for n in pool):
-            found.append(token)
+        run = text[start:end]
+        candidates = [run] if _boundary(after, kind) else []
+        if kind == "h":  # 名与助词同是平假名时连成一串: 去掉结尾的助词 / 称呼再看
+            candidates += [run[: -len(p)] for p in _PARTICLES if run.endswith(p) and len(run) > len(p)]
+        for token in candidates:
+            if (
+                _MIN_TOKEN <= len(token) <= _MAX_TOKEN
+                and token not in found
+                and any(n != token and n.endswith(token) for n in pool)
+            ):
+                found.append(token)
+                break
     return found
 
 

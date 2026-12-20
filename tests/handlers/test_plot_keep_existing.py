@@ -85,7 +85,8 @@ async def _run(
     *,
     plot: str = PLOT,
     prior_plots: tuple[str, ...] = (PLOT,),
-    existing_rank: int = 1,
+    source_plot: str | None = PLOT,
+    plot_records: dict[str, PriorTranslation] | None = None,
     existing_plot: str | None = STORED,
     plot_source: str | None = "official",
 ) -> tuple[AggregatedMetadata, list[str]]:
@@ -101,7 +102,8 @@ async def _run(
         plot_has_record=True,
         plot_source=plot_source,
         prior_plots=prior_plots,
-        existing_rank=existing_rank,
+        source_plot=source_plot,
+        plot_records=plot_records,
     )
     return meta, failed
 
@@ -115,6 +117,18 @@ def test_given_name_token_is_a_tail_of_an_own_name() -> None:
     assert given_name_tokens(["香坂紗梨"], PLOT) == []  # 漢字の名の尾ではない
     # 他の語の一部 (前後が字) は名として扱わない
     assert given_name_tokens(["こうさかさり"], "あさりの味噌汁。") == []
+
+
+def test_given_name_token_splits_at_script_boundaries_and_drops_particles() -> None:
+    # 片假名名后接平假名助词: 在文字类型交界处切开
+    assert given_name_tokens(["香坂サリ"], "サリは駅で待つ。") == ["サリ"]
+    # 平假名名后接平假名助词 / 称呼: 去掉助词再看
+    assert given_name_tokens(["星野はるか"], "はるかは駅で待つ。") == ["はるか"]
+    assert given_name_tokens(["星野はるか"], "「はるかちゃん」と呼ぶ。") == ["はるか"]
+    # 前面是汉字 (姓的一部分 / 别的词): 不算单独写出的名
+    assert given_name_tokens(["星野はるか"], "星野はるかは駅で待つ。") == []
+    # 不是演员写法结尾的假名词照旧不收
+    assert given_name_tokens(["星野はるか"], "みかんは甘い。") == []
 
 
 def test_film_terms_marks_the_given_name_required() -> None:
@@ -155,7 +169,7 @@ async def test_changed_original_does_not_keep_existing_translation(
     translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
     await _seed(cache, _sent(), CACHED, BASIS_INFERRED)
 
-    meta, _ = await _run(repo, resource_store, translator, prior_plots=("以前の原文。",))
+    meta, _ = await _run(repo, resource_store, translator, source_plot="以前の原文。")
 
     assert meta.plot == CACHED_RESTORED
 
@@ -194,13 +208,74 @@ async def test_second_layer_record_rank_decides_against_inferred_cache(
     translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
     await _seed(cache, _sent(), CACHED, BASIS_INFERRED)
     prior = {("plot", "other"): PriorTranslation(STORED, "m", None, BASIS_OBSERVED)}
+    from amane.handlers.scrape import _existing_plot_rank, _plot_records
+
+    records = _plot_records(prior)
+    assert _existing_plot_rank(records, STORED, "current") == basis_rank(BASIS_OBSERVED)
+    assert _existing_plot_rank({}, STORED, "current") == basis_rank(None)
+    with prior_translations(prior):
+        meta, _ = await _run(repo, resource_store, translator, plot_records=records)
+    assert meta.plot == STORED
+
+
+def test_existing_rank_only_counts_records_that_describe_the_stored_plot() -> None:
+    """别的原文 / 别的译文的记录等级不算: 只认输出就是库里简介、或输入就是当前原文的那条."""
     from amane.handlers.scrape import _existing_plot_rank
 
-    assert _existing_plot_rank(prior) == basis_rank(BASIS_OBSERVED)
-    assert _existing_plot_rank({}) == basis_rank(None)
-    with prior_translations(prior):
-        meta, _ = await _run(repo, resource_store, translator, existing_rank=_existing_plot_rank(prior))
+    unrelated = {"old-input": PriorTranslation("另一份旧译文。", "m", None, BASIS_OBSERVED)}
+    assert _existing_plot_rank(unrelated, STORED, "current") == basis_rank(None)
+    same_input = {"current": PriorTranslation("不同的输出。", "m", None, BASIS_OBSERVED)}
+    assert _existing_plot_rank(same_input, STORED, "current") == basis_rank(BASIS_OBSERVED)
+    placeholder = {"x": PriorTranslation("与她『⟦T1⟧』。", "m", None, BASIS_OBSERVED)}
+    assert _existing_plot_rank(
+        placeholder, "与她『さり』。", "current", lambda t: t.replace("⟦T1⟧", "さり")
+    ) == basis_rank(BASIS_OBSERVED)
+
+
+@pytest.mark.asyncio
+async def test_unchanged_original_is_judged_by_the_source_site_not_other_snapshots(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    """库里简介来源站的原文变了: 别的站 (或旧 NFO) 快照里仍有同样的原文也不算「原文没变」, 不保留库里的译文."""
+    translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
+    await _seed(cache, _sent(), CACHED, BASIS_INFERRED)
+
+    meta, _ = await _run(repo, resource_store, translator, prior_plots=(PLOT,), source_plot="来源站的另一份原文。")
+
+    assert meta.plot == CACHED_RESTORED
+
+
+@pytest.mark.asyncio
+async def test_second_layer_record_of_the_current_input_counts_as_unchanged(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    """来源站快照里没有原文 (说不清), 但第二层记着当前原文 (送翻译写法的哈希) 译过: 算原文没变."""
+    import hashlib
+
+    translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
+    await _seed(cache, _sent(), CACHED, BASIS_INFERRED)
+    digest = hashlib.sha256(_sent().strip().encode("utf-8")).hexdigest()
+    records = {digest: PriorTranslation(STORED, "m", None, BASIS_OBSERVED)}
+
+    with prior_translations({("plot", digest): records[digest]}):
+        meta, _ = await _run(repo, resource_store, translator, source_plot=None, plot_records=records)
+
     assert meta.plot == STORED
+
+
+def test_prior_and_source_plots_ignore_the_old_nfo() -> None:
+    from types import SimpleNamespace
+
+    from amane.handlers.scrape import _prior_plots, _source_plot
+
+    prior = SimpleNamespace(
+        raw={"local_nfo": {"plot": "旧 NFO 的简介。"}, "dmm": {"plot": "原文。"}},
+        field_sources={"plot": "dmm"},
+    )
+    assert _prior_plots(prior) == ["原文。"]  # type: ignore[arg-type]
+    assert _source_plot(prior) == "原文。"  # type: ignore[arg-type]
+    nfo = SimpleNamespace(raw=prior.raw, field_sources={"plot": "local_nfo"})
+    assert _source_plot(nfo) is None  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -214,7 +289,14 @@ async def test_offline_cached_translation_that_still_carries_the_mask_is_needs_m
 
     with offline.offline_gate(gate):
         meta, failed = await _run(
-            repo, resource_store, translator, plot=masked, prior_plots=(masked,), existing_plot=None, plot_source=None
+            repo,
+            resource_store,
+            translator,
+            plot=masked,
+            prior_plots=(masked,),
+            source_plot=masked,
+            existing_plot=None,
+            plot_source=None,
         )
 
     assert meta.plot == masked and failed == [str(MetadataField.PLOT)]
@@ -231,7 +313,14 @@ async def test_offline_cached_translation_without_the_mask_is_adopted(
 
     with offline.offline_gate(offline.OfflineGate()) as gate:
         meta, failed = await _run(
-            repo, resource_store, translator, plot=masked, prior_plots=(masked,), existing_plot=None, plot_source=None
+            repo,
+            resource_store,
+            translator,
+            plot=masked,
+            prior_plots=(masked,),
+            source_plot=masked,
+            existing_plot=None,
+            plot_source=None,
         )
 
     assert meta.plot == "与朋友的孩子一起出门。在车站前碰头。" and failed == [] and gate.needs_model == []

@@ -339,6 +339,39 @@ class CostarsRepoMixin(RepositoryMixinBase):
             await session.commit()
             return True
 
+    async def get_actor_page_film_sites(self, actor_ids: Collection[int], number: str) -> dict[int, frozenset[str]]:
+        """演员 id -> 演员资料站里页面作品列表 (``Actor.raw[站].film_numbers``) 列了这个番号、且该站身份核对已采用 (``actor_identity_records``
+        的 ``accepted``) 的站名; 没有这样的站的演员不出现. 与 ``costar_identity_check`` 的 ``confirmed`` 同一口径, 只读."""
+        ids = sorted({i for i in actor_ids if i is not None})
+        folded = fold_number(number)
+        if not ids or not folded:
+            return {}
+        accepted: dict[int, set[str]] = {}
+        raws: dict[int, dict[str, Any]] = {}
+        async with self._session() as session:
+            for batch in chunks(ids):
+                rows = await session.exec(
+                    select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                        col(ActorIdentityRecord.actor_id).in_(batch), col(ActorIdentityRecord.status) == "accepted"
+                    )
+                )
+                for actor_id, site in rows.all():
+                    accepted.setdefault(actor_id, set()).add(site)
+                for actor in (await session.exec(select(Actor).where(col(Actor.id).in_(batch)))).all():
+                    if actor.id is not None:
+                        raws[actor.id] = actor.raw or {}
+        out: dict[int, frozenset[str]] = {}
+        for actor_id, sites in accepted.items():
+            listed = frozenset(
+                site
+                for site in sites
+                if folded
+                in {fold_number(n) for n in (raws.get(actor_id, {}).get(site) or {}).get("film_numbers") or [] if n}
+            )
+            if listed:
+                out[actor_id] = listed
+        return out
+
     async def costar_identity_check(
         self, ids_by_name: Mapping[str, Collection[int]], number: str, *, exclude_metadata_id: int | None = None
     ) -> dict[str, tuple[str, frozenset[str]]]:
