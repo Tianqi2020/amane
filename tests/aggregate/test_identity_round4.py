@@ -2,6 +2,7 @@
 同源站共享支持票、平票不让位 (结果与站点顺序无关, TEN-026); 版次待定按原因 (ABP-539). 快照形状取自真实数据, 番号只是样例."""
 
 from collections import defaultdict
+from typing import Any
 
 import pytest
 
@@ -406,7 +407,7 @@ def test_edition_review_reason_follows_cause() -> None:
     from amane.aggregate.engine import _rule_reviews
     from amane.crawlers.editions import EditionKind
 
-    def state(reason: str, kinds: dict[str, EditionKind]) -> SimpleNamespace:
+    def state(reason: str, kinds: dict[str, EditionKind]) -> Any:
         return SimpleNamespace(
             release_review=None,
             edition=EditionDecision(kinds=kinds, undecided=True, undecided_reason=reason),
@@ -415,12 +416,12 @@ def test_edition_review_reason_follows_cause() -> None:
             edition_facts=EditionFacts(seconds=236.5 * 60),
         )
 
-    (mismatch,) = _rule_reviews(  # type: ignore[arg-type]
+    (mismatch,) = _rule_reviews(
         state(UNDECIDED_NO_MATCH, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.SPECIAL})
     )
     assert "236.5" in mismatch["reason"] and "mgstage=270" in mismatch["reason"]
     assert "重制" not in mismatch["reason"]
-    (remaster,) = _rule_reviews(  # type: ignore[arg-type]
+    (remaster,) = _rule_reviews(
         state(UNDECIDED_REMASTER, {"dmm": EditionKind.STANDARD, "mgstage": EditionKind.REMASTER})
     )
     assert "重制版" in remaster["reason"]
