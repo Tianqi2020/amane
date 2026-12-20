@@ -159,6 +159,51 @@ def test_release_is_compared_like_any_other_field_and_never_ruled_by_order() -> 
     assert str(meta.release) == "2025-07-24" and meta.field_sources["release"] == "dmm"
 
 
+@pytest.mark.parametrize(
+    ("raw", "excluded", "stored_source", "kept"),
+    [
+        pytest.param({"javdb": {"title": "t"}}, [], "local_nfo", True, id="链上的站都没给简介: 保持"),
+        pytest.param(
+            {"javdb": {"title": "t"}, "wayback_mgstage": {"plot": "存档的简介"}},
+            [],
+            "local_nfo",
+            True,
+            id="只有链外的存档站快照里有简介 (它只补片长): 仍算没给, 保持",
+        ),
+        pytest.param({"javdb": {"plot": "網上"}}, [], "local_nfo", False, id="链上的站给了简介却没取上: 照规则留空"),
+        pytest.param(
+            {"javdb": {"title": "t"}}, [{"site": "dmm"}], "dmm", False, id="库里简介取自这次判为另一部片的站: 不保持"
+        ),
+        pytest.param(
+            {"javdb": {"title": "t"}, "local_nfo": {"plot": "旧NFO"}},
+            [],
+            "wayback_dmm",
+            True,
+            id="旧 NFO 有值不算网上给值",
+        ),
+    ],
+)
+def test_unsupplied_kept_fields(raw: dict, excluded: list, stored_source: str, kept: bool) -> None:
+    from amane.aggregate import AggregateResult
+    from amane.db.models import Metadata
+    from amane.handlers.scrape import _unsupplied_kept_fields
+
+    result = AggregateResult(
+        metadata=AggregatedMetadata(number="ABC-123"),
+        field_sources={},
+        failed_sites=[],
+        sites_queried=[],
+        raw=raw,
+        log="",
+        excluded_sources=excluded,
+    )
+    prior = Metadata(id=1, number="ABC-123", plot="库里简介", field_sources={"plot": stored_source})
+    out = _unsupplied_kept_fields(result, prior, {F.PLOT: ["javdb", "dmm"]})
+    assert (F.PLOT in out) is kept
+    assert result.metadata.plot == ("库里简介" if kept else None)
+    assert result.field_sources.get("plot") == (stored_source if kept else None)
+
+
 # --- 经 ScrapeHandler 写库 ---
 
 
@@ -313,6 +358,53 @@ async def test_no_web_source_keeps_existing_values(
     assert meta is not None
     assert (meta.title, meta.plot) == ("库里标题", "库里简介")
     assert meta.field_sources.get("title") == "dmm"
+
+
+@pytest.mark.parametrize(
+    ("stored_source", "with_nfo"),
+    [
+        pytest.param("local_nfo", True, id="库里简介取自旧 NFO"),
+        pytest.param("wayback_dmm", False, id="库里简介的来源站这次没有快照"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_field_no_web_source_gives_keeps_the_stored_value(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, stored_source: str, with_nfo: bool
+) -> None:
+    """网上有这部片、简介却没有一个网上来源给值: 旧 NFO 不供值, 库里已有的简介也不清空、不改记来源 (用户 12-19)."""
+    await repo.upsert_metadata(
+        "ABC-123", title="旧标题", plot="库里简介", field_sources={"title": "javdb", "plot": stored_source}
+    )
+    handler = _handler(repo, resource_store, OnlineCrawler())
+
+    result = await handler.handle(_payload(await _media(repo, tmp_path, with_nfo=with_nfo)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert (meta.title, meta.plot) == ("日本語タイトル", "库里简介")  # 网上给了标题: 照常替换
+    assert meta.field_sources.get("plot") == stored_source
+
+
+@pytest.mark.asyncio
+async def test_field_a_web_source_gives_replaces_the_stored_value(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """网上来源给了简介: 库里取自旧 NFO 的简介照常换成网上的."""
+
+    class PlotCrawler:
+        async def fetch(self, query, options=None) -> MediaMetadata | None:
+            return MediaMetadata.model_validate({"number": "ABC-123", "title": "日本語タイトル", "plot": "網上の説明"})
+
+    await repo.upsert_metadata("ABC-123", title="旧标题", plot="库里简介", field_sources={"plot": "local_nfo"})
+    handler = _handler(repo, resource_store, PlotCrawler())
+
+    result = await handler.handle(_payload(await _media(repo, tmp_path)))
+
+    assert result.success is True
+    meta = await repo.get_metadata_by_number("ABC-123")
+    assert meta is not None
+    assert meta.plot == "網上の説明" and meta.field_sources.get("plot") == "javdb"
 
 
 @pytest.mark.asyncio
