@@ -1033,6 +1033,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             ):
                 translation_failed.append(str(MetadataField.TAGS))
+            # (fork) 换站记在 ``metadata.field_sources`` 上; 用过旧 NFO 快照兜底后它与写库用的 ``result.field_sources`` 不是同一个对象.
+            if (tags_source := result.metadata.field_sources.get(str(MetadataField.TAGS))) is not None:
+                result.field_sources[str(MetadataField.TAGS)] = tags_source
         if translator is not None and scope.translates:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
             if sb is None and not payload.offline:

@@ -5,9 +5,19 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
-from amane.db.completeness import CompletenessState, evaluate
+from amane.db.completeness import (
+    ARCHIVE_KEY_PREFIX,
+    INTERNAL_URL_PREFIX,
+    CompletenessState,
+    archive_key_of,
+    evaluate,
+    resource_keys,
+)
+from amane.db.models import Resource
 from amane.db.repo_types import WriteMode
 from amane.enums import CompletenessItem
+from amane.media.archive_still import archive_key, archive_original_url
+from amane.media.resource_store import RESOURCE_URL_PREFIX
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -257,3 +267,99 @@ class TestListFilter:
         await _seed(repo)
         _, total = await repo.list_metadata(missing_items=[])
         assert total == 4
+
+
+class TestObtainedImages:
+    """(fork) 开着下载的图片 / 预告片要真下到才算有: 下不到的候选地址留在表里等重试, 不算有图. SQL 与 Python 同一口径."""
+
+    _PICS = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001jp-1.jpg"
+    _AWS = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc00001/abc00001jp-1.jpg"
+    _ARCHIVED = "https://web.archive.org/web/id_/https://pics.dmm.co.jp/digital/video/abc00001/abc00001jp-1.jpg"
+
+    @staticmethod
+    async def _add_rows(repo: Repository, rows: list[tuple[str, dict[str, object]]]) -> None:
+        async with repo._session() as session:
+            for index, (url, meta) in enumerate(rows):
+                session.add(Resource(url=url, file_path=f"aa/{index:04d}.jpg", meta=dict(meta)))
+            await session.commit()
+
+    @pytest.mark.parametrize(
+        ("item", "urls", "rows", "downloaded", "expected"),
+        [
+            # 海报地址都没下到 (下架 / 占位图被拒): 缺, 来源给过地址算没刮到
+            (CompletenessItem.POSTER, ["http://x.test/p.jpg"], [], True, CompletenessState.MISSING),
+            (CompletenessItem.POSTER, ["http://x.test/p.jpg"], [("http://x.test/p.jpg", {})], True, "present"),
+            # 资源行认成占位图: 不算下到
+            (
+                CompletenessItem.POSTER,
+                ["http://x.test/p.jpg"],
+                [("http://x.test/p.jpg", {"placeholder": {"sha256": "x"}})],
+                True,
+                CompletenessState.MISSING,
+            ),
+            # 第二个候选下到了也算有; 裁出的海报 (内部地址) 算有
+            (
+                CompletenessItem.POSTER,
+                ["http://x.test/a.jpg", "http://x.test/b.jpg"],
+                [("http://x.test/b.jpg", {})],
+                True,
+                "present",
+            ),
+            (CompletenessItem.POSTER, ["/api/resources/0123abcd"], [], True, "present"),
+            # 不下载的类型: 地址本身就是成果
+            (CompletenessItem.TRAILER, ["http://x.test/v.mp4"], [], False, "present"),
+            (CompletenessItem.TRAILER, ["http://x.test/v.mp4"], [], True, CompletenessState.MISSING),
+            # 剧照: 原址没下到、存档副本下到了算有 (pics 与 aws 写法都认); 存档副本只给剧照认
+            (CompletenessItem.EXTRAFANART, [_PICS], [(_ARCHIVED, {})], True, "present"),
+            (CompletenessItem.EXTRAFANART, [_AWS], [(_ARCHIVED, {})], True, "present"),
+            (CompletenessItem.EXTRAFANART, [_PICS], [], True, CompletenessState.MISSING),
+            (CompletenessItem.THUMB, [_PICS], [(_ARCHIVED, {})], True, CompletenessState.MISSING),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_sql_and_python_agree(
+        self,
+        repo: Repository,
+        item: CompletenessItem,
+        urls: list[str],
+        rows: list[tuple[str, dict[str, object]]],
+        downloaded: bool,
+        expected: CompletenessState | str,
+    ) -> None:
+        column = {
+            CompletenessItem.POSTER: "poster_urls",
+            CompletenessItem.THUMB: "thumb_urls",
+            CompletenessItem.TRAILER: "trailer_urls",
+        }
+        fields: dict[str, object] = (
+            {"extrafanart_urls": {"site": list(urls)}}
+            if item is CompletenessItem.EXTRAFANART
+            else {column[item]: list(urls)}
+        )
+        raw_key = {"extrafanart_urls": "extrafanart"}.get(next(iter(fields)), next(iter(fields)))
+        meta = await repo.upsert_metadata(number="IMG-001", raw={"site": {raw_key: list(urls)}}, **fields)  # type: ignore[arg-type]
+        assert meta.id is not None
+        await self._add_rows(repo, rows)
+        items = frozenset({item}) if downloaded else frozenset()
+
+        usable = await repo.usable_resource_keys(resource_keys(meta, items))
+        state = evaluate(meta, downloaded=items, usable=usable)[item]
+        assert state is (CompletenessState.PRESENT if expected == "present" else expected)
+        found, _ = await repo.list_metadata(missing_items=[item], missing_downloaded=items)
+        assert (found != []) is (expected != "present")
+        _, stats = await repo.completeness_stats(items)
+        assert stats[item][0] == (0 if expected == "present" else 1)
+
+    def test_archive_key_matches_the_archive_module(self) -> None:
+        """``db.completeness`` 不能导入 media (循环导入), 存档键的算法与 ``media.archive_still`` 对拍."""
+        assert f"{RESOURCE_URL_PREFIX}/" == INTERNAL_URL_PREFIX
+        assert archive_key("x") == f"{ARCHIVE_KEY_PREFIX}x"
+        for url in (
+            self._PICS,
+            self._AWS,
+            "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/abc001/abc001jp-2.jpg",
+            "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001jp-2.jpg",
+        ):
+            original = archive_original_url(url)
+            assert original is not None and archive_key_of(url) == archive_key(original), url
+        assert archive_key_of("https://x.test/a.jpg") is None

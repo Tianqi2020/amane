@@ -5,7 +5,7 @@ from pathlib import PurePath
 from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
-from sqlalchemy import ColumnElement, or_, text, update
+from sqlalchemy import ColumnElement, func, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.functions import count
@@ -51,6 +51,7 @@ from ..models import (
     NfoReviewStatus,
     OrganizeIntent,
     Publisher,
+    Resource,
     Series,
     SortOrder,
     Studio,
@@ -378,6 +379,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         match_any: Collection[MetadataMatchGroup] = (),
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
+        missing_downloaded: Collection[CompletenessItem] = (),  # (fork) 开着下载的图片项要真下到才算有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[ColumnElement[bool]] | None:
@@ -462,7 +464,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             conditions.append(col(Metadata.content_type) == content_type)
         if updated_before is not None:
             conditions.append(col(Metadata.updated_at) < updated_before)
-        missing = missing_condition(missing_items, unscraped_only=missing_unscraped)
+        missing = missing_condition(missing_items, unscraped_only=missing_unscraped, downloaded=missing_downloaded)
         if missing is not None:
             conditions.append(missing)
         if performer_flag is not None and performer_flag.active:  # (fork)
@@ -501,6 +503,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         match_any: Collection[MetadataMatchGroup] = (),
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
+        missing_downloaded: Collection[CompletenessItem] = (),  # (fork) 开着下载的图片项要真下到才算有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> tuple[list[Metadata], int]:
@@ -534,6 +537,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 match_any=match_any,
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
+                missing_downloaded=missing_downloaded,  # (fork)
                 performer_flag=performer_flag,
                 plot_translation=plot_translation,  # (fork)
             )
@@ -582,6 +586,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         match_any: Collection[MetadataMatchGroup] = (),
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
+        missing_downloaded: Collection[CompletenessItem] = (),  # (fork) 开着下载的图片项要真下到才算有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[int]:
@@ -612,6 +617,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 match_any=match_any,
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
+                missing_downloaded=missing_downloaded,  # (fork)
                 performer_flag=performer_flag,
                 plot_translation=plot_translation,  # (fork)
             )
@@ -622,12 +628,14 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 stmt = stmt.where(condition)
             return [row for row in (await session.exec(stmt)).all() if row is not None]
 
-    async def completeness_stats(self) -> tuple[int, dict[CompletenessItem, tuple[int, int]]]:
-        """全库 (不含弃置) 的影片数, 与每个检查项 (缺, 其中来源本来就没有) 的影片数."""
+    async def completeness_stats(
+        self, downloaded: Collection[CompletenessItem] = ()
+    ) -> tuple[int, dict[CompletenessItem, tuple[int, int]]]:
+        """全库 (不含弃置) 的影片数, 与每个检查项 (缺, 其中来源本来就没有) 的影片数. ``downloaded`` 见 ``completeness.downloaded_items``."""
         async with self._session() as session:
             row = (
                 await session.exec(
-                    select(*stats_columns()).select_from(Metadata).where(col(Metadata.discarded_at).is_(None))  # type: ignore[call-overload]
+                    select(*stats_columns(downloaded)).select_from(Metadata).where(col(Metadata.discarded_at).is_(None))  # type: ignore[call-overload]
                 )
             ).one()
         values = list(row)
@@ -637,6 +645,20 @@ class MetadataRepoMixin(RepositoryMixinBase):
             for index, item in enumerate(CompletenessItem)
         }
         return total, stats
+
+    async def usable_resource_keys(self, keys: Collection[str]) -> set[str]:
+        """(fork) ``keys`` 里在资源表有行、且没被认成占位图的: 完整度判图片有没有真下到 (``completeness.resource_keys``)."""
+        found: set[str] = set()
+        async with self._session() as session:
+            for chunk in chunks(sorted(set(keys))):
+                rows = await session.exec(
+                    select(col(Resource.url)).where(
+                        col(Resource.url).in_(chunk),
+                        func.json_extract(col(Resource.meta), "$.placeholder").is_(None),
+                    )
+                )
+                found.update(rows.all())
+        return found
 
     async def get_metadata(self, metadata_id: int) -> Metadata | None:
         async with self._session() as session:

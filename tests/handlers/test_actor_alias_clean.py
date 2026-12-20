@@ -64,6 +64,27 @@ def test_plan_only_cleans_scraped_aliases() -> None:
     assert drops["設楽りさ東京恋人"].rule == RULE_MINNANO_WORK_TITLE
 
 
+@pytest.mark.parametrize(
+    ("alias", "kept"),
+    [
+        ("神乃るな（かみのるな）", "神乃るな"),  # 旧版解析留下的读音括号: 改写
+        ("小幡舞弓（おばたまゆみ）*2", "小幡舞弓"),
+        ("平沢すず【登録重複】", "平沢すず"),
+        ("内藤斐奈（ないとうあやな", "内藤斐奈"),
+        ("ERIKA（モカ、MOKA）", "ERIKA（モカ、MOKA）"),  # 括号里是另一个艺名: 不动
+        ("高瀬りな（2020）", "高瀬りな（2020）"),
+        ("手動で足した県立3組", "手動で足した県立3組"),  # 要整条删的: 没有站列过就不删
+        ("イメージ（春原アイリ", "イメージ（春原アイリ"),
+        ("(注)女優名変更するな!!", "(注)女優名変更するな!!"),
+    ],
+)
+def test_unlisted_rows_are_only_rewritten(alias: str, kept: str) -> None:
+    """(fork) 哪个站都没列的行只按只改写的规则改写, 名字留着, 不整条删."""
+    plan = plan_alias_cleaning([alias], raw={"minnano": {"name": "X", "aliases": ["別の名"]}})
+    assert plan.kept == [kept]
+    assert [(d.alias, d.cleaned, d.sites) for d in plan.drops] == ([] if kept == alias else [(alias, (kept,), ())])
+
+
 def test_plan_keeps_what_the_user_reverted() -> None:
     raw = {"minnano": {"name": "X", "aliases": ["あや美人魔女85"]}}
     plan = plan_alias_cleaning(["あや美人魔女85"], raw=raw, reverted={"あや美人魔女85"})

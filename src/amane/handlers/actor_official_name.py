@@ -3,6 +3,9 @@
 只在有作品证据时改, 不靠名字相似 (规则见 ``aggregate/official_cast.decide_official_name``). 改名走 ``rename_actor_with_review``: 影片出演者批量改写、
 旧名进别名、记一条已自动合并的审核行 (可在审核页撤销). 新名已是另一个演员的展示名时不动, 记一条待审 (可能是同一人的两个实体).
 演员的别名被锁、名字被钉住、用户驳回或撤销过这一组名字时不动. 存量: 演员刮削任务每次都会过一遍; 全库补跑用 ``重算演员 (离线)`` 任务.
+
+(fork) ``drop_year_marker``: 展示名末尾的年份括号 (``佐々木玲奈(2013)``, sougouwiki 用出道年份区分同名的人) 在库里没有同名的另一位演员时去掉,
+同样走 ``rename_actor_with_review``, 也在演员刮削时过一遍.
 """
 
 from __future__ import annotations
@@ -15,10 +18,11 @@ from ..db.models import FacetDedupSource, FacetKind
 from ..db.repo_types import FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField
+from ..parsing.actor_name import year_marked_base
 
 logger = structlog.get_logger()
 
-__all__ = ["unify_official_name"]
+__all__ = ["drop_year_marker", "unify_official_name"]
 
 
 async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int = 2) -> OfficialName | None:
@@ -51,3 +55,33 @@ async def unify_official_name(repo: Repository, actor_id: int, *, min_films: int
         return None
     logger.info("actor renamed to official name", actor_id=actor_id, old=name, new=decision.name, basis=decision.basis)
     return decision
+
+
+async def drop_year_marker(repo: Repository, actor_id: int) -> str | None:
+    """(fork) 去掉展示名末尾的年份括号, 返回改成的名字 (没改返回 ``None``).
+
+    年份只在库里另有人叫这个名字时才用得上: 括号外的名字已是别的演员的展示名 / 别名 (或比对键相同) 时不动.
+    别名被锁、名字被钉住、用户驳回或撤销过这一组名字时也不动. 原写法进别名, 之后带年份的署名仍按别名归到她.
+    """
+    actor = await repo.get_actor(actor_id)
+    if actor is None or ActorField.ALIASES in locked_fields_of(actor):
+        return None
+    base = year_marked_base(actor.name)
+    if base is None or await repo.facet_name_pinned(FacetKind.ACTOR, actor.name):
+        return None
+    if await repo.find_actors_like_name(base, exclude_id=actor_id):
+        return None
+    wanted = frozenset({actor.name, base})
+    if any(wanted <= known for known in await repo.list_facet_dedup_declined(FacetKind.ACTOR)):
+        return None
+    draft = FacetGroupDraft(
+        kind=FacetKind.ACTOR,
+        names=[actor.name, base],
+        suggested_canonical=base,
+        reason="名字末尾的年份是 sougouwiki 区分同名演员的标记, 库里没有同名的另一位演员, 去掉年份, 原写法留作别名",
+        source=FacetDedupSource.RULE,
+    )
+    if await repo.rename_actor_with_review(actor_id, base, draft) is None:
+        return None
+    logger.info("actor year marker dropped", actor_id=actor_id, old=actor.name, new=base)
+    return base

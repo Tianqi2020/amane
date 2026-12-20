@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Any, Literal
 import pytest
 
 from amane.config import FacetDedupConfig, HotSettings
-from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, TaskType
-from amane.db.repo_types import FacetDedupEntity
+from amane.db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, Metadata, TaskType
+from amane.db.repo_types import FacetDedupEntity, FacetGroupDraft
 from amane.enums import Language
 from amane.handlers import FacetDedupHandler, FacetDedupPayload, NfoFieldSyncPayload, rule_candidates
 from amane.llm.facet_dedup import DedupItem, FacetGroup
@@ -393,6 +393,58 @@ async def test_latin_only_actor_key_groups_go_pending(repo: Repository) -> None:
     assert await _entity_names(repo, FacetKind.ACTOR) == ["AIKA", "Aika", "三上悠亜"]
     [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert sorted(row.names) == ["AIKA", "Aika"] and row.source is FacetDedupSource.KEY
+
+
+@pytest.mark.parametrize(
+    ("names", "auto_only", "merged"),
+    [
+        pytest.param(["ASUKA", "ＡＳＵＫＡ"], False, True, id="只差全角半角: 是同一个写法, 合并"),
+        pytest.param(["ASUKA", "ＡＳＵＫＡ"], True, True, id="批量刮削后的自动查重同样合并"),
+        pytest.param(["ASUKA", "ＡＳＵＫＡ", "Asuka"], False, False, id="组里还有大小写不同的: 整组进待审"),
+        pytest.param(["ＡＩＫＡ", "Aika"], True, False, id="全角加大小写不同: 进待审"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_latin_actor_names_differing_only_in_width_merge(
+    repo: Repository, names: list[str], auto_only: bool, merged: bool
+) -> None:
+    async with repo._write_session() as session:
+        session.add_all([Actor(name=name) for name in names])
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot()).handle(
+        FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False, auto_only_key=auto_only)
+    )
+
+    assert result.result is not None and result.result.auto_merged == int(merged)
+    assert len(await _entity_names(repo, FacetKind.ACTOR)) == (1 if merged else len(names))
+
+
+@pytest.mark.asyncio
+async def test_auto_scan_withdraws_pending_rows_whose_names_are_gone(repo: Repository) -> None:
+    """以前按「只含拉丁字母」进待审的 ＡＳＵＫＡ / ASUKA: 自动查重合并之后, 旧待审行记撤回 (留行写明原因); 名字都还在的待审照旧."""
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="ASUKA"), Actor(name="ＡＳＵＫＡ"), Actor(name="AIKA"), Actor(name="Aika")])
+        await session.commit()
+    stale = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["ASUKA", "ＡＳＵＫＡ"],
+            suggested_canonical="ASUKA",
+            reason="名字只含拉丁字母, 可能是不同的人, 需要人工确认",
+            source=FacetDedupSource.KEY,
+        )
+    )
+    assert stale is not None
+
+    await FacetDedupHandler(repo, _hot()).handle(
+        FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False, auto_only_key=True)
+    )
+
+    rows = {tuple(sorted(row.names)): row for row in (await repo.list_facet_dedup_reviews())[0]}
+    old = next(row for row in rows.values() if row.id == stale.id)
+    assert old.status is FacetDedupStatus.WITHDRAWN and "已不存在" in old.reason
+    assert rows[("AIKA", "Aika")].status is FacetDedupStatus.PENDING
 
 
 async def _tags(repo: Repository, spec: dict[str, int]) -> None:

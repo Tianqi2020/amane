@@ -604,11 +604,17 @@ async def test_unsure_counts_only_pending_rule_results(client: AsyncClient, repo
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_overview_cover_prefers_the_newest_work_in_the_library(
+async def test_overview_cover_candidates_prefer_the_newest_works_in_the_library(
     client: AsyncClient, repo: Repository, tmp_path: Path
 ) -> None:
-    """(fork) 总览海报的代表作: 正片里片库有的最新一部; 片库一部都没有时取最新一部 (用缓存图); 非正片不当代表作."""
-    owned = await repo.upsert_metadata("C-1", series="丙", thumb_urls=["/api/resources/c1-thumb.jpg"])
+    """(fork) 总览海报的代表作候选: 正片里片库有的在前、同组新的在前, 至多 3 部; 片库有的带它的剧照, 没有的带缓存图;
+    非正片不当候选, 只有非正片的清单为空."""
+    owned = await repo.upsert_metadata(
+        "C-1",
+        series="丙",
+        thumb_urls=["/api/resources/c1-thumb.jpg"],
+        extrafanart_urls={"dmm": ["/api/resources/c1-1.jpg", "/api/resources/c1-2.jpg"]},
+    )
     await repo.upsert_metadata("D-0", series="丁")
     refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
     with_library = await repo.link_series_catalog(refs["丙"], "301", "丙")
@@ -624,40 +630,76 @@ async def test_overview_cover_prefers_the_newest_work_in_the_library(
     await repo.apply_series_works(
         without_library.id,
         [
-            SeriesWork(number="D-1", release="2021-01-01", cover_url="https://img.example.com/d1.jpg"),
-            SeriesWork(number="D-2", release="2022-01-01", cover_url="https://img.example.com/d2.jpg"),
-            SeriesWork(number="D-3", release="2023-01-01", cover_url="https://img.example.com/d3.jpg"),
+            SeriesWork(number=f"D-{i}", release=f"20{18 + i}-01-01", cover_url=f"https://img.example.com/d{i}.jpg")
+            for i in range(1, 6)
         ],
     )
     works = {w.number: w.id or 0 for w in await repo.list_series_catalog_works(without_library.id)}
     only_limited = await _catalog_with_kinds(repo, "戊", "303", "戊", {"E-1": (SeriesWorkKind.REISSUE, 3)})
     assert only_limited
     await repo.apply_series_work_kinds(
-        [WorkKindUpdate(works["D-3"], SeriesWorkKind.REISSUE, SeriesKindSource.RULE, "重发", "D-1", 3)]
+        [WorkKindUpdate(works["D-5"], SeriesWorkKind.REISSUE, SeriesKindSource.RULE, "重发", "D-1", 3)]
     )
     images = SeriesCatalogImageCache(
         tmp_path / "data" / SERIES_CATALOG_DIRNAME,
-        _BytesClient({"https://img.example.com/d2.jpg": _jpeg()}),  # type: ignore[arg-type]
+        _BytesClient({"https://img.example.com/d4.jpg": _jpeg(), "https://img.example.com/d4-1.jpg": _jpeg()}),  # type: ignore[arg-type]
     )
-    await images.fill(SeriesWork(number="D-2", cover_url="https://img.example.com/d2.jpg"))
+    await images.fill(
+        SeriesWork(
+            number="D-4", cover_url="https://img.example.com/d4.jpg", still_sets=[["https://img.example.com/d4-1.jpg"]]
+        )
+    )
 
-    items = {i["name"]: i["cover"] for i in (await client.get("series-catalogs")).json()["items"]}
+    items = {i["name"]: i["covers"] for i in (await client.get("series-catalogs")).json()["items"]}
 
-    assert items["丙"] == {
+    assert [c["number"] for c in items["丙"]] == ["C-1", "C-2"]
+    assert items["丙"][0] == {
         "number": "C-1",
         "cover_url": "https://img.example.com/c1.jpg",
         "library_cover_url": "/api/resources/c1-thumb.jpg",
+        "library_still_urls": ["/api/resources/c1-1.jpg", "/api/resources/c1-2.jpg"],
         "image_status": "pending",
         "cover_local": None,
+        "still_urls": [],
     }
-    assert items["丁"] == {
-        "number": "D-2",
-        "cover_url": "https://img.example.com/d2.jpg",
+    # D-5 是重发、D-1 最旧: 候选是剩下的 3 部正片, 新的在前.
+    assert [c["number"] for c in items["丁"]] == ["D-4", "D-3", "D-2"]
+    assert items["丁"][0] == {
+        "number": "D-4",
+        "cover_url": "https://img.example.com/d4.jpg",
         "library_cover_url": None,
+        "library_still_urls": [],
         "image_status": "cached",
-        "cover_local": "/api/series-catalogs/images/D-2/cover.jpg",
+        "cover_local": "/api/series-catalogs/images/D-4/cover.jpg",
+        "still_urls": ["/api/series-catalogs/images/D-4/still-01.jpg"],
     }
-    assert items["戊"] is None
+    assert items["戊"] == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_owned_work_carries_library_stills(client: AsyncClient, repo: Repository) -> None:
+    """(fork) 片库已有的作品带那部影片的剧照 (第一个来源的), 不带缓存图; 没有剧照时为空."""
+    await repo.upsert_metadata(
+        "G-1", series="己", extrafanart_urls={"dmm": ["/api/resources/g1-1.jpg"], "x": ["/x.jpg"]}
+    )
+    await repo.upsert_metadata("G-2", series="己")
+    ref = next(r.id for r in await repo.list_series_without_catalog() if r.name == "己")
+    catalog = await repo.link_series_catalog(ref, "304", "己")
+    assert catalog.id is not None
+    await repo.apply_series_works(
+        catalog.id, [SeriesWork(number="G-1"), SeriesWork(number="G-2"), SeriesWork(number="G-3")]
+    )
+
+    works = {
+        w["number"]: w
+        for w in (await client.get(f"series-catalogs/by-catalog/{catalog.id}")).json()["catalog"]["works"]
+    }
+
+    assert {n: w["library_still_urls"] for n, w in works.items()} == {
+        "G-1": ["/api/resources/g1-1.jpg"],
+        "G-2": [],
+        "G-3": [],
+    }
 
 
 async def _mixed_format_catalog(repo: Repository) -> int:

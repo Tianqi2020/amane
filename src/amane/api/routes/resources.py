@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from ...db.models import Resource
+from ...media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
 from ...media.file_type import detect_media_type, is_image_mime
 from ...media.resource_store import (
     CHECK_SOURCE_GONE,
@@ -64,6 +65,7 @@ async def proxy_image(
     runtime: RuntimeDep, request: Request, url: Annotated[str, Query(description="External image URL to proxy")]
 ) -> Response:
     """上游失败记入进程内负缓存 (15 分钟), 窗口内同 URL 直接 502 (上游答复 404 / 已下架的回 404).
+    (fork) 本地没有这张 DMM 剧照时先找它的网页存档副本 (``archive_still.archive_key``), 有就直接给, 不再请求上游.
     同 URL 进行中请求合并为一次 acquire.
     使用图片 token 的请求只从缓存读取资源: 未命中返回 404, 不发起对外请求, 不写入负缓存.
     缓存命中先于地址判定: 只有下载会发起对外请求, 已缓存的资源即使指向内网也直接返回.
@@ -81,6 +83,9 @@ async def proxy_image(
     if local_path is not None:
         record = await store.get_by_url(url)
         return _image_response(request, url, *_served(store, record, local_path))
+    for archived in archive_refs([url]):  # (fork) DMM 剧照下架后从网页存档取回的副本存在另一个键下
+        if (archived_path := await store.resolve(archived)) is not None:
+            return _image_response(request, url, *_served(store, await store.get_by_url(archived), archived_path))
     if request.state.via_image_token:
         raise HTTPException(status_code=404, detail="资源不在本地缓存")
 
