@@ -95,6 +95,7 @@ from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
+from .manual_rules import KEY_MATCH_KINDS, add_manual_key_rules  # (fork)
 from .media import sync_definition
 from .series_catalog_links import carry_links_on_merge  # (fork)
 
@@ -988,7 +989,7 @@ async def load_rules_for_names(session: AsyncSession, names: Mapping[FacetKind, 
         for rule, _target_action in hits:
             if ids := _brand_ids_of(rule):
                 _attach_brand_ids(out, rule.kind, rule.source_name, ids)
-    return out
+    return await add_manual_key_rules(session, out, names)  # (fork) 手动规则按比对键也认 (db/repos/manual_rules.py)
 
 
 async def _existing_entity_name(
@@ -1202,6 +1203,10 @@ async def apply_facet_rules_in_memory(
         if str(sources.get(str(kind), "")).split(":", 1)[0] not in PRIMARY_NAME_SITES  # 取值站是 dmm / r18dev 的照常套
     }
     rules_by_kind, dropped = drop_foreign_brand_rules(rules_by_kind, r18_ids)
+    current_names = facet_field_values(meta)
+    rules_by_kind = await add_manual_key_rules(  # (fork) 手动规则按比对键也认 (db/repos/manual_rules.py)
+        session, rules_by_kind, {kind: current_names.names(kind) for kind in KEY_MATCH_KINDS}
+    )
     for dropped_kind, source, target in dropped:
         if getattr(meta, str(dropped_kind), None) == source:
             logger.info(

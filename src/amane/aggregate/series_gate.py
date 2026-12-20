@@ -3,6 +3,7 @@
 系列名只认官方来源 (``actor_merge.OFFICIAL_ACTOR_SITES``: DMM 及其镜像、片商官网) 给的; 官方没给系列的, 别的来源给的可以补 (前提是它不是明显不是系列名的值; 这些来源各执一词时照旧按字段链顺序取第一个). 明显不是系列名的值一律不取, 按规则判, 不写死番号:
 
 - 单个字符 (「B」): 站点把页面上的别的角标当成了系列;
+- 省略号截断的残片 (「in…」): 站点只登记了系列名的一小截, 不是完整的系列名;
 - 与影片的类型标签相同 (「AV Debut」): 那是类别, 不是系列;
 - 整句片名: 与任一来源的片名相同, 或包含了整个片名 (片名只有 1~2 个字时不做「包含」判断, 免得误挡), 或占了片名绝大部分 (系列名常是片名的一部分, 但不会是整句片名);
   片名在系列名后面紧接独立的卷号 (``○○ 14``、``○○ VOL.3``、``○○ 第5弾``) 时是「系列名 + 卷号」的标准写法, 不算整句片名.
@@ -27,6 +28,9 @@ __all__ = ["SeriesGate", "build_series_gate", "not_a_series_reason"]
 _MIN_CONTAINED = 8
 """系列名包含在片名里时, 至少要有这么多个字、且占片名 ``_MIN_SHARE`` 以上才当作「整句片名」(短系列名常是片名的一部分: 「○○シリーズ」)."""
 _MIN_SHARE = 0.8
+_ELLIPSES = ("…", "...", "‥", "・・・")
+_MAX_TRUNCATED_KEY = 3
+"""以省略号结尾、去掉省略号后比对键不超过这么多个字的系列名是截断的残片 (「in…」); 更长的 (「あの日…」) 可能是真名, 不挡."""
 _MIN_TITLE_KEY_FOR_CONTAINS = 3
 """片名比对键不到这么多个字时, 不做「系列名包含整个片名」的否决 (1~2 字的片名几乎什么系列名里都包含得了)."""
 _VOLUME_AFTER = re.compile(
@@ -42,6 +46,8 @@ def not_a_series_reason(value: str, *, titles: Iterable[str], tags: Iterable[str
     key = match_key(text)
     if len(key) <= 1:
         return "单个字符"
+    if text.endswith(_ELLIPSES) and len(key) <= _MAX_TRUNCATED_KEY:
+        return "省略号截断的残片, 不是完整的系列名"
     if key in {k for tag in tags if (k := match_key(tag))}:
         return "与影片的类型标签相同, 是类别不是系列"
     for title in titles:

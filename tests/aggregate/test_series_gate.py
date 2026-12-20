@@ -16,6 +16,29 @@ def test_obviously_not_a_series() -> None:
     assert "整句片名" in (not_a_series_reason(f"{TITLES[0]}!", titles=TITLES, tags=TAGS) or "")
 
 
+@pytest.mark.parametrize(
+    ("value", "truncated"),
+    [
+        ("in…", True),  # WAAP 官网登记的系列名就是这一截
+        ("in...", True),
+        ("ＩＮ‥", True),
+        ("お姉…", True),
+        ("あの日の約束…", False),  # 去掉省略号后还有好几个字: 可能是真名
+        ("in", False),  # 没有省略号
+        ("…in", False),  # 省略号不在末尾
+    ],
+)
+def test_truncated_series_fragments(value: str, truncated: bool) -> None:
+    reason = not_a_series_reason(value, titles=TITLES, tags=TAGS)
+    assert (reason is not None and "截断" in reason) is truncated
+
+
+def test_truncated_official_series_lets_another_source_fill_in() -> None:
+    gate = build_series_gate([("waap", "in…"), ("javbus", "脅迫スイートルーム")], titles=TITLES, tags=TAGS)
+    assert "截断" in gate.rejected["waap"]
+    assert gate.allowed == {"javbus"}
+
+
 def test_real_series_names_pass_even_when_the_title_contains_them() -> None:
     title = ["AngelKiss 星空ありすの初体験"]
     assert not_a_series_reason("AngelKiss", titles=title, tags=[]) is None

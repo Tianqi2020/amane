@@ -146,6 +146,7 @@ from .identity import (
     witness_excludes_new_sites,
     witness_relation,
 )
+from .label_guard import LABEL_IS_MAKER_NOTE, label_copies_maker  # (fork)
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .official_cast import reconcile_official_cast
@@ -156,7 +157,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     provisional_rescue_fill,
 )
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
-from .reconcile import NFO_NEVER_FIELDS
+from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
 from .release_dates import DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
@@ -445,6 +446,7 @@ async def aggregate(
             stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
             stale_fallback_keys=sorted(state.stale_fallback),
             frozen_sites=sorted(state.frozen_sites),
+            rejudged_keys=sorted(state.rejudged_keys),  # (fork)
             circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
             skip_reasons=dict(state.skip_reasons),
             fallback_sites=_site_names_of_keys(state, state.fallback_sites),
@@ -569,6 +571,7 @@ async def aggregate(
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         stale_fallback_keys=sorted(state.stale_fallback),
         frozen_sites=sorted(state.frozen_sites),
+        rejudged_keys=sorted(state.rejudged_keys),  # (fork)
         circuit_skipped_sites=sorted({key.split(":", 1)[0] for key in state.circuit_skipped}),
         skip_reasons=dict(state.skip_reasons),
         fallback_sites=_site_names_of_keys(state, state.fallback_sites),
@@ -587,9 +590,10 @@ _EVIDENCE_FILL_FIELDS = (MetadataField.STUDIO, MetadataField.PUBLISHER, Metadata
 
 def _evidence_fill_sites(graph: FetchGraph, state: ExecutionState) -> dict[str, list[str]]:
     """(fork) 旧 NFO 比对里「聚合结果为空、取证据里某站的值」只能取这里列的站: 字段链上 (已受字段黑名单与来源顺序约束)、没被排除 / held /
-    降级 / 身份存疑, 值不是重制版系列名."""
+    降级 / 身份存疑, 值不是重制版系列名, 厂牌不是抄的片商名 (``label_guard``)."""
     blocked = set(state.excluded) | set(state.held) | state.demoted_keys
     disputed_sites = {exclusion.site for exclusion in state.disputed.values()}
+    usable = state.usable
     out: dict[str, list[str]] = {}
     for name in _EVIDENCE_FILL_FIELDS:
         keys: list[str] = []
@@ -602,6 +606,8 @@ def _evidence_fill_sites(graph: FetchGraph, state: ExecutionState) -> dict[str, 
             if not value:
                 continue
             if name is MetadataField.SERIES and (is_remaster_series(value) or is_edition_label_series(value)):
+                continue
+            if name is MetadataField.PUBLISHER and label_copies_maker(key, data, usable):  # (fork)
                 continue
             keys.append(key)
         out[str(name)] = keys
@@ -768,6 +774,8 @@ class ExecutionState:
     """(fork) 放到第三段第二轮的按需站 (``SiteConfig.on_demand_late``, 是 ``on_demand_sites`` 的子集), 见 ``on_demand_gate``."""
     frozen_sites: set[str] = _f(default_factory=set)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
+    rejudged_keys: set[str] = _f(default_factory=set)
+    """(fork) 离线重判时去掉旧 ``_identity`` 标记重新核对过的快照键 (``rejudge_identity_marks``), 进 ``AggregateResult.rejudged_keys``."""
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
     clue_mismatch: set[SourceKey] = _f(default_factory=set)
     """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
@@ -1606,6 +1614,7 @@ async def _fetch_phase(
                 undecided=state.undecided,
                 stale_fallback=state.stale_fallback,
                 frozen=state.frozen_sites,
+                rejudged=state.rejudged_keys,  # (fork)
                 circuit=state.circuit_skipped,
                 skip_reasons=state.skip_reasons,
                 on_demand=state.on_demand_sites,
@@ -1869,6 +1878,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     )
     checked_rules, _dropped = drop_foreign_brand_rules(all_rules, r18_ids)
     makers = normalize_makers(fetched, state.maker_lexicon)  # (fork) 片商 / 发行商的「品牌/上级」复合写法按口径拆开
+    web_found = any(data is not None and key.split(":", 1)[0] != SiteName.LOCAL_NFO for key, data in fetched.items())
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
             if field == MetadataField.ACTORS:
@@ -1896,6 +1906,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 continue
             if field in NFO_NEVER_FIELDS and node.site == SiteName.LOCAL_NFO:
                 continue  # (fork) 系列不取旧 NFO: 网上没有就留空
+            if web_found and field in NFO_ONLINE_EMPTY_FIELDS and node.site == SiteName.LOCAL_NFO:
+                continue  # (fork) 网上有这部片时厂牌 / 导演不取旧 NFO: 页面上空着就是没有
             if series_gate is not None and cache_key in series_gate.rejected:
                 current().info(
                     "series candidate rejected",
@@ -1919,6 +1931,11 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     break
                 if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
+                continue
+            if field == MetadataField.PUBLISHER and label_copies_maker(cache_key, data, fetched):  # (fork)
+                notes = state.field_notes.setdefault(str(field), [])
+                if f"{LABEL_IS_MAKER_NOTE}:{cache_key}" not in notes:
+                    notes.append(f"{LABEL_IS_MAKER_NOTE}:{cache_key}")
                 continue
             if field == MetadataField.SERIES and is_remaster_series(data.series):
                 # (fork) 重制版归入原版的系列: 「AIリマスター（片商）」这类重制版自带的系列名不当系列, 取链上原版给的系列.
@@ -2852,6 +2869,7 @@ async def _fetch_one(
     undecided: set[SourceKey] | None = None,
     stale_fallback: set[SourceKey] | None = None,
     frozen: set[str] | None = None,
+    rejudged: set[str] | None = None,  # (fork) 离线重判去掉了旧身份标记的快照键 (``ExecutionState.rejudged_keys``)
     circuit: set[SourceKey] | None = None,
     skip_reasons: dict[str, str] | None = None,
     on_demand: Collection[str] = (),
@@ -2915,6 +2933,8 @@ async def _fetch_one(
         ):
             # 离线重算: 旧的身份标记按现行规则重判 (见 ``rejudge_identity_marks``), 去掉标记后 ``_stale`` 照旧决定能不能用.
             snap = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+            if rejudged is not None:
+                rejudged.add(node.cache_key)  # (fork) 写库时旧标记让位给这次的判定 (``StalePlan.rejudged_sites``)
         elif keep_marked and snap and needs_refetch_mark(snap) and not is_identity_marked(snap):
             # (只读快照的站, 不含按需站前两段) 降级 (同作品、不同商品) / 存疑的快照: 数据本来就当证据照常用, 「缓存模式重新请求」只是为了修错商品; 这次不请求, 就别把它整站丢掉
             # (作品级字段 ── 导演 / 系列 / 演员 / 评分 / 链接 ── 全靠它), 去掉标记按现行规则重新判一遍. 排除 / 身份未定的 (另一部片) 照旧不进聚合.
@@ -3442,6 +3462,7 @@ async def _collect_rescue(
                             undecided=state.undecided,
                             stale_fallback=state.stale_fallback,
                             frozen=state.frozen_sites,
+                            rejudged=state.rejudged_keys,  # (fork)
                             circuit=state.circuit_skipped,
                             skip_reasons=state.skip_reasons,
                             live=True,
