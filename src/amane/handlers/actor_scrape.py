@@ -94,7 +94,7 @@ from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
-from .actor_official_name import drop_year_marker, unify_current_name, unify_official_name  # (fork)
+from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
@@ -274,8 +274,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if await unify_official_name(self._repo, payload.actor_id) is not None:
                 actor = await self._repo.get_actor(payload.actor_id) or actor
             if await drop_year_marker(self._repo, payload.actor_id) is not None:  # (fork)
-                actor = await self._repo.get_actor(payload.actor_id) or actor
-            if await unify_current_name(self._repo, payload.actor_id) is not None:  # (fork, 用户 12-20)
                 actor = await self._repo.get_actor(payload.actor_id) or actor
         except Exception:
             rec.warning("actor official name unify failed", actor_id=payload.actor_id, exc_info=True)

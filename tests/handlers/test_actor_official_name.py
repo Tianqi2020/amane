@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 
 from amane.aggregate.official_cast import OfficialName
+from amane.config import HotSettings
 from amane.db.models import FacetKind
 from amane.enums import ActorField
 from amane.handlers import actor_official_name
@@ -71,18 +72,11 @@ async def test_declined_superset_group_also_blocks() -> None:
     assert repo.renamed == []
 
 
-async def test_unify_current_name_renames_a_stale_stage_name_in_a_real_library(repo) -> None:
-    """用户 12-20 第 16 条: 展示名是旧艺名, minnano / avbase 页面都写着现名且身份核对通过 -> 改名并留别名与可撤销的审核行."""
+async def _actor_with_pages(repo, display: str, pages: dict[str, dict[str, object]]) -> int:  # type: ignore[no-untyped-def]
     from amane.db.models import Actor, ActorIdentityRecord
-    from amane.handlers.actor_official_name import unify_current_name
 
-    raw = {
-        "minnano": {"name": "新艺名", "aliases": ["別名"]},
-        "avbase": {"name": "新艺名", "aliases": ["旧艺名"]},
-        "sougouwiki": {"name": "旧艺名", "aliases": ["旧艺名", "新艺名"]},
-    }
     async with repo._write_session() as session:
-        actor = Actor(name="旧艺名", raw=raw)
+        actor = Actor(name=display, raw=pages)
         session.add(actor)
         await session.commit()
         await session.refresh(actor)
@@ -91,16 +85,44 @@ async def test_unify_current_name_renames_a_stale_stage_name_in_a_real_library(r
         session.add_all(
             [
                 ActorIdentityRecord(actor_id=actor_id, site=site, evidence="confirmed", status="accepted")
-                for site in ("minnano", "avbase")
+                for site in pages
             ]
         )
         await session.commit()
+    return actor_id
 
-    decision = await unify_current_name(repo, actor_id)
 
-    assert decision is not None and decision.name == "新艺名"
-    renamed = await repo.get_actor(actor_id)
-    assert renamed is not None and renamed.name == "新艺名"
-    reviews, _ = await repo.list_facet_dedup_reviews()
-    assert [row.names for row in reviews] == [["旧艺名", "新艺名"]]
-    assert await unify_current_name(repo, actor_id) is None  # 已是现名: 再跑不动
+async def test_latest_name_guards_display_must_be_an_alias_in_a_real_library(repo) -> None:
+    """展示名是旧艺名、minnano 与 avbase 主名一致且别名里有展示名时才按主名改 (展示名不在任一页别名里: 可能是两个人, 不改)."""
+    from amane.handlers.actor_stage_name import StageNameUpdater
+
+    basis = "avbase 作品表第 1 页没有原创单体作品"
+    pages = {
+        "minnano": {"name": "新艺名", "aliases": ["別名"]},
+        "avbase": {"name": "新艺名", "aliases": ["旧艺名"], "current_name_basis": basis},
+    }
+    updater = StageNameUpdater(repo, HotSettings())
+    actor_id = await _actor_with_pages(repo, "旧艺名", pages)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    decided = await updater.latest_name(actor, None)
+    assert decided is not None and decided.name == "新艺名"
+
+    other_id = await _actor_with_pages(repo, "无关的名字", pages)
+    other = await repo.get_actor(other_id)
+    assert other is not None
+    assert await updater.latest_name(other, None) is None
+
+
+async def test_latest_name_without_credit_basis_is_left_to_the_rescrape(repo) -> None:
+    """avbase 快照缺 ``current_name_basis`` (旧格式) 时不按主名改: 要等 avbase 重刮补齐."""
+    from amane.handlers.actor_stage_name import StageNameUpdater
+
+    pages = {
+        "minnano": {"name": "新艺名", "aliases": []},
+        "avbase": {"name": "新艺名", "aliases": ["旧艺名"]},
+    }
+    actor_id = await _actor_with_pages(repo, "旧艺名", pages)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    assert await StageNameUpdater(repo, HotSettings()).latest_name(actor, None) is None

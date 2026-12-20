@@ -29,7 +29,14 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["BACKFILL_PRIORITY", "BASELINE_SITES", "queue_site_backfill", "sync_new_profile_sites"]
+__all__ = [
+    "AVBASE_CREDIT_MARK",
+    "BACKFILL_PRIORITY",
+    "BASELINE_SITES",
+    "queue_avbase_credit_backfill",
+    "queue_site_backfill",
+    "sync_new_profile_sites",
+]
 
 BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES)
 """本机制之前就有的资料站: 存量演员早已对它们刮过, 只记基线、不补."""
@@ -70,6 +77,33 @@ async def queue_site_backfill(
             group_id=group_id,
         )
     return queued
+
+
+AVBASE_CREDIT_MARK = "avbase_credit_basis"
+"""``actor_site_backfills`` 里记「avbase 作品署名补齐」已排过的标记 (不是站名, 只借这张表防重复)."""
+
+
+async def queue_avbase_credit_backfill(repo: Repository, hot: HotSettings, *, group_id: int | None = None) -> int:
+    """avbase 快照缺 ``current_name_basis`` (旧代码没取作品署名) 的存量演员各排一条 ``only_sites=["avbase"]`` 的刮削 (只一次, 记 ``AVBASE_CREDIT_MARK``).
+
+    补齐后展示名由 ``aggregate/latest_stage_name.decide_current_name`` 一个规则定, 不按旧快照批量改名 (旧快照的主名可能早已改过). 站点没启用 / 自动刮削关着时不排也不记.
+    返回排了几位演员."""
+    cfg = hot.actor_scraping
+    if not cfg.auto_scrape or "avbase" not in {str(s) for s in cfg.profile_sites}:
+        return 0
+    if AVBASE_CREDIT_MARK in await repo.list_backfilled_sites():
+        return 0
+    ids = await repo.list_actor_ids_avbase_without_credit_basis()
+    if ids:
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, only_sites=["avbase"], no_organize=True) for i in ids],
+            priority=BACKFILL_PRIORITY,
+            group_id=group_id,
+        )
+    await repo.record_site_backfill(AVBASE_CREDIT_MARK, origin="backfill", actors=len(ids), now=datetime.now(UTC))
+    logger.info("avbase credit basis backfill queued", actors=len(ids))
+    return len(ids)
 
 
 async def sync_new_profile_sites(

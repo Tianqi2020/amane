@@ -94,3 +94,20 @@ def test_decide_current_name(
     snapshots: dict[str, ActorMetadata], sougouwiki: ActorMetadata | None, expected: CurrentName | None
 ) -> None:
     assert decide_current_name(snapshots, sougouwiki) == expected
+
+
+def test_main_name_agreement_guards() -> None:
+    """第 2 条的护栏: 展示名要在两站任一页别名里; 官方出演者栏署着展示名的不改; 不传展示名时不查."""
+    snapshots = {
+        "avbase": _avbase("新名", None, UNDECIDED).model_copy(update={"aliases": ["旧名"]}),
+        "minnano": ActorMetadata(name="新名"),
+    }
+    agreed = CurrentName("新名", f"minnano 与 avbase 的主名一致 ({UNDECIDED})")
+    assert decide_current_name(snapshots, None) == agreed
+    assert decide_current_name(snapshots, None, "旧名") == agreed
+    assert decide_current_name(snapshots, None, "旧名", ["旧名"]) is None  # 官方署名还在用
+    assert decide_current_name(snapshots, None, "旧名", ["別人"]) == agreed
+    assert decide_current_name(snapshots, None, "不在别名里的名字") is None  # 不能证明是同一人
+    # 护栏没过时退到 sougouwiki 跳转 (第 3 条), 不是死路
+    jump = ActorMetadata(name="x", current_name="跳转名")
+    assert decide_current_name(snapshots, jump, "不在别名里的名字") == CurrentName("跳转名", SOUGOUWIKI_BASIS)

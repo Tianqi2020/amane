@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskType
+from ..db.task_group_context import as_system_origin
 from ..handlers.models import JavlibraryWantPayload
 from ..javlibrary_sync.want import WORK_STATES
 from .service import DownloadService
@@ -39,11 +40,13 @@ class DownloadsAuto:
         reconciled = False
         if self._last_reconcile is None or now - self._last_reconcile >= RECONCILE_EVERY:
             self._last_reconcile = now
-            await self._service.reconcile()
+            with as_system_origin():  # 系统自动排的任务归当天「系统任务」组, 不进手动零散组
+                await self._service.reconcile()
             reconciled = True
         task_id: int | None = None
         if await self._repo.download_jl_due(WORK_STATES, now, 1):
-            task = await self._repo.create_task_if_none_active(TaskType.JAVLIBRARY_WANT, JavlibraryWantPayload())
+            with as_system_origin():
+                task = await self._repo.create_task_if_none_active(TaskType.JAVLIBRARY_WANT, JavlibraryWantPayload())
             task_id = task.id if task is not None else None
         return task_id, reconciled
 

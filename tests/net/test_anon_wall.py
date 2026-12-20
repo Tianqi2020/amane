@@ -8,8 +8,8 @@ import pytest
 from structlog.testing import capture_logs
 
 from amane.crawlers.base import anon_site, guard_site_access, login_wall_error, note_login_failure, note_search_page_ok
-from amane.net.anon_wall import ANON_WALL_DETAIL, SKIP_DETAILS_ALL, AnonWallRegistry, anon_walls
 from amane.crawlers.models import SearchQuery
+from amane.net.anon_wall import ANON_WALL_DETAIL, SKIP_DETAILS_ALL, AnonWallRegistry, anon_walls
 from amane.net.errors import FailureReason, SourceError
 
 
@@ -182,8 +182,7 @@ def _crawler(fetch_impl):
             return await fetch_impl()
 
     client = HttpClient(web=_Web()).for_source("javdb", SiteConfig(), ["https://x.test"])  # type: ignore[arg-type]
-    crawler = _C(client, SiteConfig())
-    return crawler
+    return _C(client, SiteConfig())
 
 
 @pytest.mark.asyncio
@@ -197,7 +196,7 @@ async def test_probe_slot_is_released_when_the_probe_gives_no_search_verdict(out
             raise SourceError(FailureReason.NETWORK, url="u")
         if outcome == "http5xx":
             raise SourceError(FailureReason.SERVER_ERROR, url="u")
-        return None
+        return
 
     crawler = _crawler(impl)
     query = SearchQuery(number="AAA-001")

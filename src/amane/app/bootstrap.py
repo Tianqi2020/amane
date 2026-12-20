@@ -21,6 +21,7 @@ from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
+from ..db.task_group_context import as_system_origin
 from ..downloads.auto import DownloadsAuto  # (fork)
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
@@ -28,7 +29,7 @@ from ..forum.hub import ForumHub  # (fork)
 from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
-from ..handlers.actor_site_backfill import sync_new_profile_sites
+from ..handlers.actor_site_backfill import queue_avbase_credit_backfill, sync_new_profile_sites
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
@@ -523,7 +524,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
     try:  # 新增 / 新启用的资料站对存量演员补抓一次 (之后的变化由演员站点重排调度每轮检查)
-        await sync_new_profile_sites(repo, hot, factory)
+        with as_system_origin():  # 启动补抓是系统自动排的: 归当天「系统任务」组, 不进手动零散组
+            await sync_new_profile_sites(repo, hot, factory)
+            await queue_avbase_credit_backfill(repo, hot)  # avbase 旧快照补作品署名 (只一次); 补齐后由最新艺名规则定名
     except Exception:
         logger.warning("actor site backfill failed", exc_info=True)
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.

@@ -47,3 +47,16 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
                     )
                 )
             return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
+
+    async def list_actor_ids_avbase_without_credit_basis(self, *, only_with_works: bool = True) -> list[int]:
+        """有 avbase 快照、但快照里没有 ``current_name_basis`` (旧代码没看过作品署名) 的演员 id (升序); 默认只取库里有作品的."""
+        async with self._session() as session:
+            stmt = (
+                select(Actor.id)
+                .where(func.json_type(col(Actor.raw), '$."avbase"') == "object")
+                .where(func.json_extract(col(Actor.raw), '$."avbase"."current_name_basis"').is_(None))
+                .order_by(col(Actor.id))
+            )
+            if only_with_works:
+                stmt = stmt.where(col(Actor.id).in_(select(col(MetadataActor.actor_id))))
+            return [int(i) for i in (await session.exec(stmt)).all() if i is not None]
