@@ -141,6 +141,12 @@ class AnonWallRegistry:
             if state is not None:
                 state.probing = False
 
+    def blocking_sites(self) -> set[str]:
+        """冷却期内、请求一定被拦的站 (冷却到期后要放一个探测过去, 那时不再算, 免得只补该站的任务永远留队没人探)."""
+        with self._lock:
+            now = self._now()
+            return {site for site, s in self._sites.items() if s.paused_until is not None and now < s.paused_until}
+
     def status(self) -> list[AnonWallStatus]:
         with self._lock:
             return [

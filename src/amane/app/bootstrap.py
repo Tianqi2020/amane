@@ -89,7 +89,15 @@ from .alerts import (
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db, make_cookie_persister
+from .runtime import (
+    AppRuntime,
+    LiveHotSource,
+    build_handlers,
+    build_network_stack,
+    build_r18_db,
+    make_cookie_persister,
+    unavailable_sites_of,
+)
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
@@ -479,6 +487,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=post_batch_dedup.on_groups,  # (fork) 批量刮削后自动查重 (启动时的 worker 也要挂)
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
+        unavailable_sites=lambda: unavailable_sites_of(sessions, stack.browser),  # (fork) 与重建 worker 时同一个构造
     )
     repo.set_group_notifier(worker.notify_groups)
     resume_pending = False

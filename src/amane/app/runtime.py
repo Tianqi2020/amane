@@ -454,6 +454,22 @@ class RetiringWorker:
     browser: BrowserPool | None
 
 
+def unavailable_sites_of(sessions: SessionStore | None, browser: BrowserPool | None) -> set[str]:
+    """现在发不出请求的站 (账号停用 / 登录熔断 / 请求预算用完 / 浏览器通道失败暂停 / 匿名登录墙冷却中): 只补抓这些站的刮削任务留在队列里等它们恢复.
+
+    启动时建的 worker 与设置变更后重建的 worker 共用这一个构造, 免得重启后到改设置前总闸不生效.
+    """
+    held = set(anon_walls().blocking_sites())
+    if sessions is None:
+        return held
+    wall = sessions.wall_clock()
+    return held | {
+        site
+        for site, session in sessions.sessions().items()
+        if session_unavailable(session, wall) or (browser is not None and browser.paused(site))
+    }
+
+
 @dataclass
 class AppRuntime:
     repo: Repository
@@ -634,17 +650,7 @@ class AppRuntime:
         self.rescue_backoff.start()
 
     def _unavailable_sites(self) -> set[str]:
-        """现在发不出请求的站 (账号停用 / 登录熔断 / 请求预算用完 / 浏览器通道失败暂停): 只补抓这些站的刮削任务留在队列里等它们恢复."""
-        sessions = self.sessions
-        if sessions is None:
-            return set()
-        wall = sessions.wall_clock()
-        browser = self.browser
-        return {
-            site
-            for site, session in sessions.sessions().items()
-            if session_unavailable(session, wall) or (browser is not None and browser.paused(site))
-        }
+        return unavailable_sites_of(self.sessions, self.browser)
 
     def start_budget_retry(self) -> None:
         """挂上并启动「预算用完被跳过的站」的自动补抓 (幂等)."""
