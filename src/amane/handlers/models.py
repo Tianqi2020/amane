@@ -887,7 +887,7 @@ class RecomputePayload(BaseModel):
         default=4,
         ge=1,
         le=16,
-        description="(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时最多 2",
+        description="(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时不超过 llm.max_concurrency",
     )
     batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
     run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")

@@ -45,11 +45,18 @@ __all__ = ["RecomputeHandler"]
 
 
 class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
-    def __init__(self, repo: Repository, scrape: ScrapeHandler, rating_config: Callable[[], RatingConfig]) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        scrape: ScrapeHandler,
+        rating_config: Callable[[], RatingConfig],
+        llm_concurrency: Callable[[], int] = lambda: 2,
+    ) -> None:
         super().__init__(payload_t=RecomputePayload, result_t=RecomputeResult)
         self._repo = repo
         self._scrape = scrape
         self._rating_config = rating_config
+        self._llm_concurrency = llm_concurrency  # (fork) 调模型时同时重算几部的上限: 跟翻译器的并发名额 (llm.max_concurrency)
 
     async def _select(self, payload: RecomputePayload, lineage: LineageStore) -> list[int]:
         if payload.scope == "metadata_ids":
@@ -112,8 +119,9 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         await self.report_progress(int(counts["done"]), total, "recompute")
         state = "done"
         try:
-            # 调模型时最多同时 2 部, 免得一下子把本机翻译服务压满
-            gate = asyncio.Semaphore(min(payload.concurrency, 2) if payload.allow_model_calls else payload.concurrency)
+            # 调模型时同时重算的部数不超过翻译器的并发名额, 免得排队的请求在服务端撞上超时
+            limit = min(payload.concurrency, max(1, self._llm_concurrency())) if payload.allow_model_calls else None
+            gate = asyncio.Semaphore(limit or payload.concurrency)
             pacer = _Pacer(payload.max_per_second)
             for start in range(0, len(ids), payload.batch):
                 rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次

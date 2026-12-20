@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -466,6 +467,61 @@ async def test_unlock_after_translation_keeps_record_matching(repo: Repository) 
 async def test_translator_unavailable_fails_task(repo: Repository) -> None:
     res = await _run(repo, None, ActorOverviewTranslatePayload(), llm=False)
     assert not res.success and res.error
+
+
+@pytest.mark.parametrize(("limit", "expected_peak"), [(1, 1), (3, 3), (10, 5)])
+@pytest.mark.asyncio
+async def test_actors_are_translated_concurrently_up_to_llm_limit(
+    repo: Repository, limit: int, expected_peak: int
+) -> None:
+    """任务内同时翻几个演员跟 llm.max_concurrency; 演员数少于上限时以演员数为准, 结果与一个一个翻相同."""
+    texts = [f"女優{i}は東京都出身。多くの作品に出演した。" for i in range(5)]
+    ids = [await _actor(repo, f"Par{i}", text) for i, text in enumerate(texts)]
+
+    class Slow(FakeTranslator):
+        inflight = 0
+        peak = 0
+
+        async def translate_overview(
+            self, text: str, target: Language, *, use_cache: bool = True, glossary: Sequence[str] = ()
+        ) -> str | None:
+            Slow.inflight += 1
+            Slow.peak = max(Slow.peak, Slow.inflight)
+            await asyncio.sleep(0.2)  # 远长于一个演员的库读写, 并发的几个必然在途重叠
+            Slow.inflight -= 1
+            return await super().translate_overview(text, target, use_cache=use_cache, glossary=glossary)
+
+    hot = _hot()
+    hot.llm.max_concurrency = limit
+    translator = Slow({t: f"译{i}" for i, t in enumerate(texts)})
+    res = await ActorOverviewTranslateHandler(repo, hot, translator).handle(ActorOverviewTranslatePayload())
+
+    assert res.result is not None and res.result.translated == 5 and res.result.failed == 0
+    assert Slow.peak == expected_peak
+    assert [await _shown(repo, i) for i in ids] == [f"译{i}" for i in range(5)]
+
+
+@pytest.mark.asyncio
+async def test_one_actor_raising_cancels_the_rest_and_fails_task(repo: Repository) -> None:
+    """并发处理中某个演员抛出程序异常: 其余在途的被取消、不留后台残留, 异常照旧让任务失败."""
+    ids = [await _actor(repo, f"Boom{i}", f"女優{i}は大阪府出身。多くの作品に出演した。") for i in range(4)]
+    started: list[int] = []
+    finished: list[int] = []
+
+    class Handler(ActorOverviewTranslateHandler):
+        async def _step(self, actor_id: int, result, **kw) -> bool:  # type: ignore[override]
+            started.append(actor_id)
+            if actor_id == ids[0]:
+                raise RuntimeError("db gone")
+            await asyncio.sleep(10)
+            finished.append(actor_id)
+            return False
+
+    hot = _hot()
+    hot.llm.max_concurrency = 4
+    with pytest.raises(RuntimeError, match="db gone"):
+        await Handler(repo, hot, FakeTranslator()).handle(ActorOverviewTranslatePayload(actor_ids=ids))
+    assert sorted(started) == sorted(ids) and finished == []
 
 
 # ---- 竞态: 翻译期间原文被换掉 ----
