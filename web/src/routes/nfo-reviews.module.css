@@ -1,17 +1,19 @@
 /* 分页按组排: 组名在上, 分页在下, 组间一条竖线. 整条超宽时照常横向滚动. */
 .groups {
-  gap: var(--mantine-spacing-md);
-  align-items: flex-end;
+  gap: var(--mantine-spacing-xs);
+  align-items: stretch;
 }
 
+/* 组名靠上、分页靠下: 带数字徽标的分页比不带的高, 不拉开的话组名高低不一. */
 .group {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
 }
 
 .group + .group {
   border-inline-start: 1px solid var(--mantine-color-default-border);
-  padding-inline-start: var(--mantine-spacing-md);
+  padding-inline-start: var(--mantine-spacing-xs);
 }
 
 .groupLabel {

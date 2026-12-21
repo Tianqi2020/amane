@@ -228,6 +228,10 @@
     "switchServer": "Switch server",
     "invalidParams": "Ignored invalid URL parameters: {{params}}"
   },
+  "notFound": {
+    "message": "This page does not exist. The address may be mistyped or out of date",
+    "toLibrary": "Open the library"
+  },
   "testMode": {
     "badge": "Test mode",
     "hint": "Test mode is on: file changes can be undone. Click for details"
@@ -288,7 +292,7 @@
     },
     "forumLoginRequired": {
       "title": "Forum login has expired",
-      "body": "Forum download has stopped (no more requests). Open Settings > Forum and click Login to sign in again in the window; the next search resumes by itself."
+      "body": "Forum download has stopped (no more requests). Open Settings › Forum download and click Login to sign in again in the window; the next search resumes by itself."
     },
     "cornerWindowRequired": {
       "title": "{{site}} needs a human verification",
@@ -300,7 +304,7 @@
     },
     "forumChallengeRequired": {
       "title": "Forum needs the human check again",
-      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings > Forum and click Login to pass the check once in the window."
+      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings › Forum download and click Login to pass the check once in the window."
     },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",

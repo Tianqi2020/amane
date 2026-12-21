@@ -7,6 +7,7 @@ import { type PointerEvent, useCallback, useEffect, useRef, useState } from "rea
 import { useTranslation } from "react-i18next";
 import type { MetadataListItem } from "@/client/types.gen";
 import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
+import type { PosterSelection } from "@/components/media/adaptive-poster-grid";
 import { PosterCard } from "@/components/media/poster-card";
 import { DEFAULT_POSTER_RATIO } from "@/lib/media/poster-image";
 import { SHELF_FLIP_INTERVAL_MS, shelfWindow, stepShelfOffset } from "@/lib/series-shelf";
@@ -94,15 +95,22 @@ export function ShelfCarousel({
   items,
   perRow,
   edge,
+  selection,
 }: {
   /** 这个系列的影片, 最新的在前. */
   items: readonly MetadataListItem[];
   perRow: number;
   edge: ShelfEdgeHover;
+  /** 选择模式; 此时边上那部不自动翻, 免得勾选时影片被换掉. */
+  selection?: PosterSelection;
 }) {
   const { t } = useTranslation("metadata");
   const scrollable = items.length > perRow;
-  const flip = useShelfFlip(items.length, scrollable, edge);
+  const flip = useShelfFlip(
+    items.length,
+    scrollable,
+    selection === undefined ? edge : { ...edge, enabled: false },
+  );
   const visible = shelfWindow(items, flip.offset, perRow);
 
   const arrow = (direction: Direction) => (
@@ -139,7 +147,13 @@ export function ShelfCarousel({
               }
               onPointerLeave={edgeDirection != null ? flip.stop : undefined}
             >
-              <PosterCard item={item} imageRatio={DEFAULT_POSTER_RATIO} />
+              <PosterCard
+                item={item}
+                imageRatio={DEFAULT_POSTER_RATIO}
+                selectable={selection !== undefined}
+                selected={selection?.selected.has(item.id)}
+                onToggleSelect={selection?.onToggle}
+              />
               {flip.pending != null && flip.pending === edgeDirection && (
                 <div className={classes.pending} aria-live="polite">
                   <OverlayChip>

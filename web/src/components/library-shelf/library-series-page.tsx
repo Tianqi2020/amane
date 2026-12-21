@@ -17,7 +17,9 @@ import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sent
 import { ListDefaultActions } from "@/components/common/list-default-actions";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { SortMenu } from "@/components/common/sort-menu";
+import { FilmSelectionBar, FilmSelectToggle } from "@/components/media/film-selection";
 import { useConfig } from "@/hooks/use-config";
+import { useFilmSelection } from "@/hooks/use-film-selection";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { SERIES_SHELF_SORTS } from "@/lib/exhaustive-maps";
 import {
@@ -64,6 +66,9 @@ export function LibrarySeriesPage() {
     sort_by: sortBy,
     order,
   };
+
+  const selectionScope = JSON.stringify(query);
+  const selection = useFilmSelection(selectionScope);
 
   const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -149,19 +154,22 @@ export function LibrarySeriesPage() {
       }
       extras={
         isList ? undefined : (
-          <SortMenu
-            options={SERIES_SHELF_SORTS.map((value) => ({
-              value,
-              label: t(SORT_LABEL_KEY[value]),
-            }))}
-            sortBy={sortBy}
-            order={order}
-            defaultSortBy="latest"
-            defaultOrder="desc"
-            onChange={(field, nextOrder) =>
-              setSort(field, field === sortBy ? nextOrder : SERIES_SHELF_DEFAULT_ORDER[field])
-            }
-          />
+          <>
+            <FilmSelectToggle selection={selection} />
+            <SortMenu
+              options={SERIES_SHELF_SORTS.map((value) => ({
+                value,
+                label: t(SORT_LABEL_KEY[value]),
+              }))}
+              sortBy={sortBy}
+              order={order}
+              defaultSortBy="latest"
+              defaultOrder="desc"
+              onChange={(field, nextOrder) =>
+                setSort(field, field === sortBy ? nextOrder : SERIES_SHELF_DEFAULT_ORDER[field])
+              }
+            />
+          </>
         )
       }
       pageSize={
@@ -175,6 +183,7 @@ export function LibrarySeriesPage() {
     >
       {isList ? (
         <SeriesShelfTable
+          selectionScope={selectionScope}
           items={listQuery.data?.items ?? []}
           loading={listQuery.isLoading}
           emptyMessage={emptyMessage}
@@ -189,7 +198,9 @@ export function LibrarySeriesPage() {
         />
       ) : (
         <>
+          <FilmSelectionBar selection={selection} />
           <SeriesShelfRows
+            selection={selection}
             rows={rows}
             loading={rowsQuery.isLoading && rows.length === 0}
             emptyMessage={emptyMessage}

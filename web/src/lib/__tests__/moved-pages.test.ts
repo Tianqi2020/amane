@@ -22,7 +22,12 @@ describe("movedTo: 旧地址一步到新位置", () => {
     ],
     ["/settings", { section: "connections" }, "/system", { tab: "network" }],
     ["/settings", { section: "javlibrary_sync" }, "/forum-links", { tab: "javlibrary" }],
-    ["/feeds/sources", { panel: "javlibrary", q: "a" }, "/forum-links", { tab: "javlibrary", q: "a" }],
+    [
+      "/feeds/sources",
+      { panel: "javlibrary", q: "a" },
+      "/forum-links",
+      { tab: "javlibrary", q: "a" },
+    ],
   ])("%s %o → %s", (path, search, to, expected) => {
     expect(movedTo(path, search)).toEqual({ to, search: expected });
   });

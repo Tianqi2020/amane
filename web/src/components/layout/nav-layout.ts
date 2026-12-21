@@ -82,7 +82,10 @@ type SidebarPath = (typeof SIDEBAR)[number]["items"][number]["to"];
 
 /** 不占侧栏的页面从哪里进. `movedTo` 的地址由 lib/moved-pages.ts 转走, 页面内容在那一页的分页里. */
 type Placement =
-  { header: true } | { tabOf: SidebarPath } | { detailOf: PagePath } | { movedTo: SidebarPath };
+  | { header: true }
+  | { tabOf: SidebarPath }
+  | { detailOf: PagePath }
+  | { movedTo: SidebarPath };
 
 export const PLACED = {
   "/manual": { header: true },

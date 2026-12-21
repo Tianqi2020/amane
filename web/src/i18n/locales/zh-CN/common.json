@@ -217,6 +217,10 @@
     "switchServer": "切换服务器",
     "invalidParams": "网址里的参数 {{params}} 无效, 已忽略"
   },
+  "notFound": {
+    "message": "没有这个页面, 网址可能写错了或已失效",
+    "toLibrary": "打开片库"
+  },
   "testMode": {
     "badge": "测试模式",
     "hint": "测试模式已开启: 文件改动可撤回. 点击查看"
@@ -277,7 +281,7 @@
     },
     "forumLoginRequired": {
       "title": "论坛登录已失效",
-      "body": "论坛下载已停止 (不再发请求)。请到设置 > 论坛点「登录」, 在弹出的窗口里重新登录; 登录成功后下次搜索自动恢复。"
+      "body": "论坛下载已停止 (不再发请求)。请到设置 › 论坛下载点「登录」, 在弹出的窗口里重新登录; 登录成功后下次搜索自动恢复。"
     },
     "cornerWindowRequired": {
       "title": "{{site}} 要过一次人机验证",
@@ -289,7 +293,7 @@
     },
     "forumChallengeRequired": {
       "title": "论坛需要重新做人机验证",
-      "body": "论坛下载被人机验证挡住, 已停止 (不重试)。请到设置 > 论坛点「登录」, 在弹出的窗口里过一次验证。"
+      "body": "论坛下载被人机验证挡住, 已停止 (不重试)。请到设置 › 论坛下载点「登录」, 在弹出的窗口里过一次验证。"
     },
     "missingDependency": {
       "title": "缺少可选依赖：{{package}}",
@@ -324,7 +328,7 @@
     "unmaskReviews": "去审核打码还原",
     "discardMovieNfoAt": "去 数据 › 占用与清理 补写已弃置影片的 movie.nfo",
     "dataPage": "去看占用与清理",
-    "toConnections": "看登录与连接状态",
+    "toConnections": "看连接状态",
     "toLogs": "去看日志",
     "toTrash": "去回收站",
     "toDownloads": "去下载页",

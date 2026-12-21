@@ -242,6 +242,8 @@ interface FilePhaseOverlayProps {
   topRight?: ReactNode;
   /** 右下角追加 (发行日期), 与中字/分辨率同角. */
   bottomRight?: ReactNode;
+  /** (fork) 左上角让出的宽度: 选择模式的勾选框在那里, 不让开会盖住马赛克组. */
+  topLeftInset?: number;
 }
 
 /** 海报/封面 CSS 水印. 左上马赛克组, 左下中字+分辨率; 样式对齐右角 chip. */
@@ -251,6 +253,7 @@ export function FilePhaseOverlay({
   topLeftExtra,
   topRight,
   bottomRight,
+  topLeftInset = 0,
 }: FilePhaseOverlayProps) {
   const { t } = useTranslation("metadata");
   const mosaic = phase != null ? mosaicChips(phase, t) : [];
@@ -262,7 +265,7 @@ export function FilePhaseOverlay({
     <>
       {(mosaic.length > 0 || topLeftExtra != null || topRight != null) && (
         <Box style={CORNER_TOP_BAND}>
-          <Box style={CORNER_LEFT_COLUMN}>
+          <Box style={{ ...CORNER_LEFT_COLUMN, paddingInlineStart: topLeftInset }}>
             <Box style={CORNER_LEFT}>
               {mosaic.map((chip) => (
                 <PhaseOverlayChip key={chip.key} chip={chip} />

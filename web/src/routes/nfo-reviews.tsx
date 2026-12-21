@@ -355,6 +355,7 @@ function NfoReviewsPage() {
                     <Tabs.Tab
                       key={item}
                       value={item}
+                      px="xs"
                       rightSection={
                         count > 0 ? (
                           <CountBadge
@@ -413,7 +414,7 @@ function NfoReviewsPage() {
         <Tabs.Panel value="images" pt="md">
           <ImageReviews film={film} />
         </Tabs.Panel>
-        {/* (fork) 原在数据管理页: 成果清单核对、占位图审核. */}
+        {/* (fork) 成果清单核对、占位图审核. */}
         <Tabs.Panel value="outputs" pt="md">
           <OutputsCard />
         </Tabs.Panel>
