@@ -271,6 +271,7 @@ class CostarEntry(BaseModel):
             "short_name",
             "count_mismatch",
             "official_count_matched",
+            "possible_rename",
             "approved",
         ]
         | None
@@ -1686,6 +1687,7 @@ class ActorScrapeResult(BaseModel):
     """这次刮削撤回不可信来源数据的批次号 (``POST /actors/withdraw-batches/{id}/revert`` 整批还原); 没撤时不出现在载荷里."""
     withdrawn_aliases: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
     withdrawn_fields: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
+    withdrawn_provider_ids: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
     alias_clean_batch_id: str | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """这次刮削清洗库里已有别名行 (移出 / 改写) 的批次号, 同样经 ``POST /actors/withdraw-batches/{id}/revert`` 整批还原; 没清时不出现."""
     cleaned_aliases: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)

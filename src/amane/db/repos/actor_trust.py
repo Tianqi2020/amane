@@ -40,7 +40,7 @@ class ActorTrustRepoMixin(ActorFieldReviewsRepoMixin):
             return True
 
     async def revert_site_withdrawals(self, actor_id: int, site: str) -> ActorCorrectionResult:
-        """还原这位演员此前被「不可信来源回撤」撤掉的、出自 ``site`` 的别名与字段 (按批次逐批还原, 其它站的不动)."""
+        """还原这位演员此前被「不可信来源回撤」撤掉的、出自 ``site`` 的别名、字段与外部编号 (按批次逐批还原, 其它站的不动)."""
         async with self._session() as session:
             rows = (
                 await session.exec(
@@ -53,7 +53,7 @@ class ActorTrustRepoMixin(ActorFieldReviewsRepoMixin):
             ).all()
         by_batch: dict[str, list[int]] = {}
         for row in rows:
-            sites = row.evidence.get("sites") if row.kind == "alias" else [row.evidence.get("source")]
+            sites = row.evidence.get("sites") if row.kind in ("alias", "provider_id") else [row.evidence.get("source")]
             if row.id is not None and isinstance(sites, list) and site in sites:
                 by_batch.setdefault(row.batch_id, []).append(row.id)
         total = ActorCorrectionResult()

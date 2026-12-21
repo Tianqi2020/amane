@@ -1,0 +1,106 @@
+"""(fork) 库里别的演员是否采用着同一个外部页 (规则见 ``aggregate/actor_identity._apply_page_claims``)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from sqlalchemy import func, or_
+from sqlmodel import col, select
+
+from ...aggregate.actor_dup import normalize_id
+from ...aggregate.actor_identity import CLAIM_HELD, PageClaim
+from ..models import Actor, ActorIdentityRecord, MetadataActor
+from .base import RepositoryMixinBase
+
+__all__ = ["ActorPageClaimsRepoMixin"]
+
+
+def _shares(ids: Mapping[str, str], other: Mapping[str, object] | None) -> bool:
+    """两份编号 (``ids`` 已归一) 有没有同一个键的同一个值."""
+    if not isinstance(other, Mapping):
+        return False
+    return any(normalize_id(key, other.get(key)) == value for key, value in ids.items())
+
+
+class ActorPageClaimsRepoMixin(RepositoryMixinBase):
+    async def find_page_claims(
+        self, actor_id: int, page_ids: Mapping[str, Mapping[str, str]]
+    ) -> dict[str, list[PageClaim]]:
+        """站 -> 库里也采用着这一页的别的演员 (有影片的才算; 没影片的多半是重复建的空壳, 交查重).
+
+        「采用着」: 合并后的 ``Actor.provider_ids`` 里有同一个编号 (以前采用时写进去的), 或这个站的身份记录 ``detail.page_ids``
+        有同一个编号且判定是采用、或是因互斥没采用 (``CLAIM_HELD``, 两边都没有证据时互相都不采). ``page_ids`` 的值已归一 (``own_page_ids``)."""
+        wanted = {site: ids for site, ids in page_ids.items() if ids}
+        if not wanted:
+            return {}
+        keys = sorted({key for ids in wanted.values() for key in ids})
+        found: dict[str, dict[int, str]] = {}
+        async with self._session() as session:
+            people = (
+                await session.exec(
+                    select(Actor.id, Actor.name, Actor.provider_ids).where(
+                        col(Actor.id) != actor_id,
+                        or_(*(func.json_extract(col(Actor.provider_ids), f'$."{key}"').is_not(None) for key in keys)),
+                    )
+                )
+            ).all()
+            names = {int(pid): str(name) for pid, name, _ in people if pid is not None}
+            for pid, _, ids in people:
+                for site, mine in wanted.items():
+                    if pid is not None and _shares(mine, ids):
+                        found.setdefault(site, {})[int(pid)] = names[int(pid)]
+            records = (
+                await session.exec(
+                    select(ActorIdentityRecord.actor_id, ActorIdentityRecord.site, ActorIdentityRecord.detail).where(
+                        col(ActorIdentityRecord.actor_id) != actor_id,
+                        col(ActorIdentityRecord.site).in_(sorted(wanted)),
+                        func.json_extract(col(ActorIdentityRecord.detail), "$.page_ids").is_not(None),
+                        or_(
+                            col(ActorIdentityRecord.status) == "accepted",
+                            func.json_extract(col(ActorIdentityRecord.detail), f"$.{CLAIM_HELD}") == 1,
+                        ),
+                    )
+                )
+            ).all()
+            for other, site, detail in records:
+                if _shares(wanted[site], (detail or {}).get("page_ids")):
+                    found.setdefault(site, {})[int(other)] = ""
+            others = sorted({pid for by_site in found.values() for pid in by_site})
+            if not others:
+                return {}
+            with_films = set(
+                (
+                    await session.exec(
+                        select(MetadataActor.actor_id).where(col(MetadataActor.actor_id).in_(others)).distinct()
+                    )
+                ).all()
+            )
+            missing = [pid for pid in others if pid not in names]
+            if missing:
+                names |= {
+                    int(pid): str(name)
+                    for pid, name in (
+                        await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(missing)))
+                    ).all()
+                    if pid is not None
+                }
+            confirmed = {
+                (int(other), str(site))
+                for other, site in (
+                    await session.exec(
+                        select(ActorIdentityRecord.actor_id, ActorIdentityRecord.site).where(
+                            col(ActorIdentityRecord.actor_id).in_(others),
+                            col(ActorIdentityRecord.site).in_(sorted(found)),
+                            col(ActorIdentityRecord.evidence) == "confirmed",
+                        )
+                    )
+                ).all()
+            }
+        return {
+            site: [
+                PageClaim(pid, names.get(pid, ""), (pid, site) in confirmed)
+                for pid in sorted(by_site)
+                if pid in with_films and pid in names
+            ]
+            for site, by_site in found.items()
+        }

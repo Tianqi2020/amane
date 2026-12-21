@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 from PIL import Image
+from sqlmodel import delete
 
-from amane.db.models import Actor, ActorFieldReviewKind, FacetKind
+from amane.db.models import Actor, ActorFieldReviewKind, FacetKind, Task, TaskType
 from amane.db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from amane.enums import ActorGender
+from amane.handlers.models import ActorScrapePayload
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -430,3 +432,42 @@ class TestActorIdentityApi:
         assert body["records"][0]["site"] == "minnano" and body["records"][0]["detail"] == {"films_in_window": 5}
         assert body["reviews"][0]["field"] == "birthday" and body["reviews"][0]["status"] == "pending"
         assert (await client.get("actors/99999/identity")).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param({}, {"ApiRecHasFilm", "ApiRecNoFilm"}, id="default-includes-filmless"),
+        pytest.param({"only_with_works": True}, {"ApiRecHasFilm"}, id="only-with-works"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recompute_queues_offline_scrapes(
+    client: AsyncClient, repo: Repository, body: dict[str, bool], expected: set[str]
+) -> None:
+    """(fork) POST /actors/recompute: 按当前规则离线重算, 每位排一条离线演员刮削 (不联网、不补排整理)."""
+    await repo.upsert_metadata(number="ACT-REC-API", actors=["ApiRecHasFilm"])
+    async with repo._write_session() as session:
+        session.add(Actor(name="ApiRecNoFilm"))
+        await session.commit()
+    async with repo._write_session() as session:
+        await session.exec(delete(Task))  # 建档时自动排的刮削 (排队中的同一演员任务会被复用) 不算
+        await session.commit()
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    names = {a.id: a.name for a in actors}
+
+    resp = await client.post("actors/recompute", json=body)
+
+    assert resp.status_code == 202, resp.text
+    payloads = [
+        ActorScrapePayload.model_validate(t.payload) for t in await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE])
+    ]
+    assert resp.json() == {"queued": len(payloads)}
+    assert {names[p.actor_id] for p in payloads} == expected
+    assert all(p.offline and p.no_organize and not p.only_changed for p in payloads)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_recompute_rejects_a_malformed_body(client: AsyncClient) -> None:
+    resp = await client.post("actors/recompute", json={"only_with_works": "maybe"})
+    assert resp.status_code == 422

@@ -139,6 +139,28 @@ async def test_engine_declared_item_source_wins_over_value_lookup(store: Lineage
     assert (poster["source_key"], poster["resource_url"]) == ("siteB", "https://img.example/good.jpg")
 
 
+@pytest.mark.parametrize(
+    ("field_source", "site_actors", "expected_source", "processed"),
+    [
+        pytest.param("siteA", ("甲",), "siteA", False, id="site-lists-the-name"),
+        pytest.param("siteA", ("甲 (旧名)",), "siteA", True, id="renamed-item-is-not-credited-to-the-legacy-nfo"),
+        pytest.param("local_nfo", ("甲 (旧名)",), "local_nfo", False, id="field-really-from-the-legacy-nfo"),
+    ],
+)
+def test_legacy_nfo_is_not_credited_for_an_item_the_field_source_renamed(
+    field_source: str, site_actors: tuple[str, ...], expected_source: str, processed: bool
+) -> None:
+    """列表项没有逐项来源时按值找快照: 字段取自网上的站, 旧 NFO 恰好写着同一个 (改过名的) 值也不算它的来源."""
+    raw = {
+        "local_nfo": _snap("good", 120, poster="https://img.example/good.jpg"),
+        "siteA": _snap("good", 120, poster="https://img.example/good.jpg", actors=site_actors),
+    }
+    rows = build_values(_meta(raw), {**_result().field_sources, "actors": field_source}, raw, task_id=None)
+    actor = next(r for r in rows if r["field"] == "actors")
+    assert actor["source_key"] == expected_source
+    assert ("processed" in (actor["steps"] or "")) is processed
+
+
 @pytest.mark.asyncio
 async def test_record_and_trace_by_verdict_and_history(store: LineageStore) -> None:
     raw = _raw()

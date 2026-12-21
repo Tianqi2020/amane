@@ -98,6 +98,34 @@ class TestPureFunctions:
             CostarReason.IDENTITY_CONFIRMED,
         )
 
+    def test_confirmed_only_by_the_same_site_group_is_a_single_source_adoption(self) -> None:
+        """身份核对确认, 但证实本片的是同一站点组的演员页 (sougouwiki 作品表列了她、sougouwiki 演员页也有本片): 不多算一个独立来源,
+        按单一来源补入判 (比 profiled 强: 短名照补); 参考站单列、变性题材片、TS 信号的限制照旧."""
+        one = ExtraCostar(FilmActor(name="ゆい"), {"sougouwiki_film": "ゆい"}, ("sougouwiki_film",))
+        same_group = {"sougouwiki_film"}
+        assert judge_costar(one, CostarIdentity.CONFIRMED, confirmed_by=same_group) == (
+            CostarStatus.ADOPTED,
+            CostarReason.PROFILE_BACKED,
+        )
+        assert judge_costar(one, CostarIdentity.CONFIRMED, confirmed_by=same_group, ts_film=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        assert judge_costar(one, CostarIdentity.CONFIRMED, confirmed_by=same_group, ts_signal=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        jl = ExtraCostar(FilmActor(name="ゆい"), {"javlibrary": "ゆい"}, ("javlibrary",))
+        assert judge_costar(jl, CostarIdentity.CONFIRMED, confirmed_by={"javlibrary"}) == (
+            CostarStatus.PENDING,
+            CostarReason.REFERENCE_ONLY,
+        )
+        amb = ExtraCostar(FilmActor(name="ゆい"), {"sougouwiki_film": "ゆい"}, ("sougouwiki_film",), ambiguous=True)
+        assert judge_costar(amb, CostarIdentity.CONFIRMED, confirmed_by=same_group) == (
+            CostarStatus.PENDING,
+            CostarReason.IDENTITY_AMBIGUOUS,
+        )
+
     def test_established_actor_is_exempt_from_the_short_name_rule(self) -> None:
         """演员库实体有资料且库里出演 >=5 部 (established): 短名单站列出也补; 参考站 (JavLibrary) 单列的限制仍在."""
         one = ExtraCostar(FilmActor(name="ゆい"), {"javdb": "ゆい"}, ("javdb",))
@@ -390,6 +418,36 @@ class TestEngine:
         assert result.metadata.series == "兜底シリーズ" and not result.metadata.tags
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("front", "cache", "expected"),
+        [
+            pytest.param(
+                {DB: None}, None, {D: ("pending", "possible_rename")}, id="只有官方名单: 请兜底站, 配成改名的转待审"
+            ),
+            pytest.param(
+                {DB: _film(actors=_f(A, B))},
+                {AVB: _film(actors=_f(A, D)).model_dump()},
+                {D: ("pending", "possible_rename")},
+                id="官方名单齐全: 兜底站库里快照列了她, 也核一次转待审",
+            ),
+            pytest.param({DB: _film(actors=_f(A, B))}, None, {}, id="官方名单齐全且库里没快照: 不请求, 不记"),
+        ],
+    )
+    async def test_rename_paired_costar_from_a_fallback_site_goes_to_review(
+        self, front: dict, cache: dict | None, expected: dict
+    ) -> None:
+        """HJMO-333 这类: 兜底站列的人与名单上没对上的人人数相等, 原来被当成改名, 不补也不留记录 (演员挂不上作品)."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            **{site: MockCrawler(data) for site, data in front.items()},
+            AVB: MockCrawler(_film(actors=_f(A, D))),
+        }
+        kw: dict[str, object] = {"cache": cache} if cache else {}
+        result = await _run(crawlers, [AVB], **kw)
+        assert _names(result) == [A, B]
+        assert _costars(result) == expected
+
+    @pytest.mark.asyncio
     async def test_empty_list_still_uses_the_old_rescue_rule(self) -> None:
         crawlers = {
             DMM: MockCrawler(_dmm()),
@@ -412,6 +470,44 @@ class TestSamePersonAndRenames:
         # dmm 写 木下ひまり, javlibrary 与 javbus 都写 花沢ひまり: 一对一改名, 不投票.
         sources = [("javlibrary", _fa("花沢ひまり")), ("javbus", _fa("花沢ひまり"))]
         assert find_extra_costars(_fa("木下ひまり", "共演甲"), [(k, [*a, *_fa("共演甲")]) for k, a in sources]) == []
+
+    @pytest.mark.parametrize(
+        ("current", "sources", "expected"),
+        [
+            pytest.param(
+                _fa("木下ひまり", "共演甲"),
+                [("javlibrary", _fa("花沢ひまり", "共演甲")), ("avbase", _fa("花沢ひまり", "共演甲"))],
+                [("花沢ひまり", ("javlibrary", "avbase"), ("木下ひまり",))],
+                id="各组都一一配成改名: 列出并记可能是谁",
+            ),
+            pytest.param(
+                _fa("木下ひまり", "共演甲"),
+                [("javbus", _fa("花沢ひまり", "共演甲")), ("avbase", _fa("木下ひまり", "花沢ひまり", "共演甲"))],
+                [("花沢ひまり", ("javbus", "avbase"), ())],
+                id="有来源同时列了两人: 不可能是改名, 两组都照常上榜",
+            ),
+            pytest.param(
+                _fa("木下ひまり", "共演甲"),
+                [("javbus", _fa("花沢ひまり", "共演甲")), ("avbase", _fa("花沢ひまり", "木下ゆう", "共演甲"))],
+                [("花沢ひまり", ("avbase",), ()), ("木下ゆう", ("avbase",), ("木下ひまり",))],
+                id="一组配成改名、另一组上榜: 按上榜算, 那组里佐证少的才是改名",
+            ),
+            pytest.param(_fa(A, B), [("javbus", _fa(A, B))], [], id="没有多出的人"),
+        ],
+    )
+    def test_include_renamed_lists_the_paired_names(
+        self, current: list[FilmActor], sources: list[tuple[str, list[FilmActor]]], expected: list[tuple]
+    ) -> None:
+        found = find_extra_costars(current, sources, include_renamed=True)
+        assert [(e.actor.name, e.groups, e.renamed_from) for e in found] == expected
+        # 默认不列改名配对 (只为找缺口时不多请求站点)
+        assert [e.actor.name for e in find_extra_costars(current, sources)] == [
+            name for name, _, lost in expected if not lost
+        ]
+
+    def test_include_renamed_respects_ignore(self) -> None:
+        sources = [("avbase", _fa("花沢ひまり")), ("javbus", _fa("花沢ひまり"))]
+        assert find_extra_costars(_fa("木下ひまり"), sources, ignore=["花沢ひまり"], include_renamed=True) == []
 
     def test_bracket_alias_in_any_source_links_the_names(self) -> None:
         # local_nfo 写 Nia, dmm 写 Nia（伊東める）, javlibrary / javbus 写 伊東める.
@@ -645,9 +741,10 @@ class TestApprovedAndConfirmed:
         other = await _run(crawlers, check_costar_identity=await by("minnano"))
         assert _names(other) == [A, B, C]
         assert _costars(other) == {C: ("adopted", "identity_confirmed")}
-        same_site = await _run(crawlers, check_costar_identity=await by("javdb"))  # 与已列他的 javdb 是同一组, 不独立
-        assert _names(same_site) == [A, B]
-        assert _costars(same_site) == {C: ("pending", "single_source")}
+        # 与已列他的 javdb 是同一组, 不多算独立来源; (fork) 但确认比 profiled 强, 按单一来源补入 (用户 12-18 #9)
+        same_site = await _run(crawlers, check_costar_identity=await by("javdb"))
+        assert _names(same_site) == [A, B, C]
+        assert _costars(same_site) == {C: ("adopted", "profile_backed")}
 
 
 class TestRescueFilledList:
@@ -682,7 +779,11 @@ class TestRescueFilledList:
                 id="别的站的演员页列着本片: 补入",
             ),
             pytest.param(
-                "confirmed", "avbase", [A, B], {C: ("pending", "single_source")}, id="同一站的演员页不独立: 待审"
+                "confirmed",
+                "avbase",
+                [A, B, C],
+                {C: ("adopted", "profile_backed")},
+                id="同一站的演员页不独立, 按单一来源补入",
             ),
             pytest.param(
                 "unknown", "", [A, B], {C: ("pending", "single_source")}, id="没有别的证据: 待审, 不再无声消失"
@@ -814,8 +915,8 @@ class TestSiteGroupsAcrossActorAndFilmSources:
             return check
 
         same_wiki = await _run(crawlers, [SGW], check_costar_identity=by("sougouwiki"), costar_narrow=False)
-        assert _names(same_wiki) == [A, B]
-        assert _costars(same_wiki) == {C: ("pending", "single_source")}
+        assert _names(same_wiki) == [A, B, C]  # 同一 wiki 的演员页不多算来源, 按单一来源补入
+        assert _costars(same_wiki) == {C: ("adopted", "profile_backed")}
         other_site = await _run(crawlers, [SGW], check_costar_identity=by("avbase"), costar_narrow=False)
         assert _names(other_site) == [A, B, C]
         assert _costars(other_site) == {C: ("adopted", "identity_confirmed")}

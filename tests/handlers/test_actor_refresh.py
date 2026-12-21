@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlmodel import col, update
 
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
@@ -309,3 +311,45 @@ async def test_queue_actor_refresh_picks_actors_with_works_and_skips_queued(repo
     new = [t for t in tasks if ActorScrapePayload.model_validate(t.payload).only_changed]
     assert new
     assert all(t.priority == -1 for t in new)
+
+
+@pytest.mark.parametrize(
+    ("last_scraped", "unchanged"),
+    [
+        pytest.param(None, False, id="never-recorded"),
+        pytest.param(datetime(2026, 12, 1, tzinfo=UTC), False, id="before-the-latest-actor-rule"),
+        pytest.param(datetime(2099, 1, 1, tzinfo=UTC), True, id="after-the-latest-actor-rule"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_processed_under_older_rules_is_recomputed_even_when_nothing_changed(
+    repo: Repository, hot: HotSettings, last_scraped: datetime | None, unchanged: bool
+) -> None:
+    """(fork) 上次处理早于最新的演员规则变更 (``lineage/rule_changes.py``): 来源都没变也不提前结束, 按当前规则重算一遍."""
+    actor_id = await _actor(repo)
+    minnano, gfriends = _Crawler(_profile()), _Crawler(_avatar())
+    handler = _handler(repo, hot, minnano, gfriends)
+    await _first_scrape(handler, actor_id)
+    async with repo._write_session() as session:
+        await session.exec(update(Actor).where(col(Actor.id) == actor_id).values(last_scraped_at=last_scraped))
+        await session.commit()
+
+    result = await handler.handle(_check(actor_id))
+
+    assert result.success and result.result is not None
+    assert result.result.unchanged is unchanged
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_offline_recompute_queues_offline_scrapes_for_every_actor(repo: Repository) -> None:
+    """(fork) 按当前规则离线重算: 每位 (默认含没作品的) 排一条离线演员刮削, 不联网、不补排整理."""
+    with_work = await _actor(repo, "WithWork")
+    orphan = await _actor_without_works(repo, "Orphan")
+
+    count = await queue_actor_refresh(repo, ActorRefreshPayload(only_with_works=False), group_id=None, offline=True)
+
+    payloads = [
+        ActorScrapePayload.model_validate(t.payload) for t in await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE])
+    ]
+    assert count == 2 and sorted(p.actor_id for p in payloads) == sorted([with_work, orphan])
+    assert all(p.offline and p.no_organize and not p.only_changed for p in payloads)

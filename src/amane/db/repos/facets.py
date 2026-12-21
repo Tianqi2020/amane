@@ -745,13 +745,38 @@ class FacetsRepoMixin(RepositoryMixinBase):
             cast_hits = await self._film_cast_hits(
                 session, actor_id, [(int(row[0]), str(row[1])) for row in recent if row[0] is not None]
             )
+            shared = await self._films_with_other_actresses(session, actor_id)
         refs = build_film_refs(
             (str(number), [title, *_json_strings(site_titles.get(film_id))], release)
             for film_id, number, title, release in kept
         )
         if rows and not kept:
             return FilmRefs(shared_only=True, excluded_ids=tuple(excluded))
-        return replace(refs, excluded_ids=tuple(excluded), cast_hits=cast_hits)
+        solo = build_film_refs(
+            (str(number), [], release) for film_id, number, _, release in kept if film_id not in shared
+        )
+        return replace(refs, excluded_ids=tuple(excluded), cast_hits=cast_hits, solo_dates=solo.dates)
+
+    @staticmethod
+    async def _films_with_other_actresses(session: AsyncSession, actor_id: int) -> set[int]:
+        """(fork) 她的影片里还挂着别的非男演员 (性别未定也算) 的: 多人共演 / 合集, 零重合的窗口不数它们 (``FilmRefs.solo_dates``).
+        一条自连接语句, 与片数无关."""
+        own = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == actor_id)
+        return {
+            int(film_id)
+            for film_id in (
+                await session.exec(
+                    select(MetadataActor.metadata_id)
+                    .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))
+                    .where(
+                        col(MetadataActor.metadata_id).in_(own),
+                        col(MetadataActor.actor_id) != actor_id,
+                        col(Actor.gender) != ActorGender.MALE,
+                    )
+                    .distinct()
+                )
+            ).all()
+        }
 
     @staticmethod
     async def _film_cast_hits(

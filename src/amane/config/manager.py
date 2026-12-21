@@ -3288,10 +3288,13 @@ class ActorScrapingConfig(SettingsModel):
         ),
     )
     identity_min_foreign_films: int = Field(
-        default=1,
+        default=3,
         ge=1,
         le=50,
-        description="资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」(不进审核)",
+        description=(
+            "资料站页面有作品表、库里页面日期窗口内至少有这么多部她单独出演的影片 (多人共演 / 合集不数) 却一部都对不上时, "
+            "直接判「不是同一人」(不进审核); 不到这么多部 (至少 1 部) 却对不上的不用这一页、进待审由人确认"
+        ),
     )
     identity_female_only_sites: list[str] = Field(
         default_factory=lambda: ["javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league", "minnano"],
