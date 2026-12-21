@@ -762,11 +762,16 @@
     "clearList": "Numbers that only get the state cleared: {{numbers}}{{more}}",
     "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued."
   },
+  "userTagCreate": {
+    "open": "New user tag",
+    "placeholder": "Tag name"
+  },
   "dedup": {
     "find": "Find duplicates",
     "actorHint": "Also checks each actor's name on sougouwiki: switches to the latest stage name and merges duplicate actors. This can take a long time with many actors.",
     "submitted": "Looking for duplicates.",
-    "openReviews": "Open \"Duplicate names\" in Review"
+    "openReviews": "Open \"Duplicate names\" in Review",
+    "settingsHint": "Auto-merge, NFO sync after merging and other options"
   },
   "facetNames": {
     "open": "Studio / label names",

@@ -1,7 +1,7 @@
 import { Button, Menu } from "@mantine/core";
 import { IconListNumbers } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
-import { PAGE_SIZE_OPTIONS, type PageSize, type PageSizeKey } from "@/lib/page-size";
+import { PAGE_SIZE_ALL, PAGE_SIZE_OPTIONS, type PageSize, type PageSizeKey } from "@/lib/page-size";
 import { useUIStore } from "@/stores/ui";
 
 interface PageSizeSelectProps {
@@ -16,12 +16,15 @@ export function PageSizeSelect({ sizeKey, onChanged }: PageSizeSelectProps) {
   const value = useUIStore((s) => s.pageSizes[sizeKey]);
   const setPageSize = useUIStore((s) => s.setPageSize);
   const options = PAGE_SIZE_OPTIONS[sizeKey];
+  // (fork) 「全部」是一个很大的页大小, 显示成文字.
+  const label = (n: number) =>
+    n === PAGE_SIZE_ALL ? t("pagination.pageSizeAll") : t("pagination.pageSizeShort", { size: n });
 
   return (
     <Menu shadow="md" width={120} position="bottom-start">
       <Menu.Target>
         <Button variant="default" size="sm" leftSection={<IconListNumbers size={16} />}>
-          {t("pagination.pageSizeShort", { size: value })}
+          {label(value)}
         </Button>
       </Menu.Target>
       <Menu.Dropdown>
@@ -34,7 +37,7 @@ export function PageSizeSelect({ sizeKey, onChanged }: PageSizeSelectProps) {
               onChanged?.(n as PageSize);
             }}
           >
-            {t("pagination.pageSizeShort", { size: n })}
+            {label(n)}
           </Menu.Item>
         ))}
       </Menu.Dropdown>

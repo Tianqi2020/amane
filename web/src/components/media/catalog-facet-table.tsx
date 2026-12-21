@@ -11,21 +11,13 @@ import {
   TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import {
-  IconArrowMerge,
-  IconDots,
-  IconPencil,
-  IconPlus,
-  IconStar,
-  IconTrash,
-} from "@tabler/icons-react";
+import { IconArrowMerge, IconDots, IconPencil, IconStar, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import {
   batchFacetsMutation,
-  createUserTagsMutation,
   getFacetQueryKey,
   listFacetsQueryKey,
 } from "@/client/@tanstack/react-query.gen";
@@ -201,27 +193,6 @@ export function CatalogFacetTable({
   // 收藏只在支持该分类的 kind 上渲染; 窄屏动作列只容得下一个按钮, 收藏改在详情页标题行.
   const isFavoriteKind = isOneOf(FAVORITE_FACET_KINDS, kind);
 
-  const [newTagName, setNewTagName] = useState("");
-
-  const createMutation = useMutation({
-    ...createUserTagsMutation(),
-    onSuccess: (res) => {
-      // 名称已存在时端点复用原行而不报错, 说「已创建」不成立
-      notifications.show({
-        message:
-          res.created > 0 ? t("common:toast.userTagCreated") : t("common:toast.userTagExists"),
-        color: "teal",
-      });
-      setNewTagName("");
-      identity.invalidate();
-    },
-    onError: (err) =>
-      notifications.show({
-        message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
-      }),
-  });
-
   // 批量收藏是整体赋值: 已处于目标取值的条目不动, 界面因此不做逐项取反.
   const favoriteMutation = useMutation({
     ...batchFacetsMutation(),
@@ -281,26 +252,7 @@ export function CatalogFacetTable({
         onChange={handlePageChange}
         header={
           <Stack gap="sm">
-            {isUserTag && (
-              <Group gap="xs">
-                <TextInput
-                  value={newTagName}
-                  onChange={(e) => setNewTagName(e.currentTarget.value)}
-                  placeholder={t("detail.newUserTagPlaceholder")}
-                  size="sm"
-                  maw={280}
-                />
-                <Button
-                  size="sm"
-                  leftSection={<IconPlus size={14} />}
-                  disabled={!newTagName.trim()}
-                  loading={createMutation.isPending}
-                  onClick={() => createMutation.mutate({ body: { names: [newTagName.trim()] } })}
-                >
-                  {t("common:actions.add")}
-                </Button>
-              </Group>
-            )}
+            {/* (fork) 新建用户标签在页面顶栏的按钮里 (`UserTagCreateButton`). */}
             <SelectionBar count={selected.size} hint={t("manage.mergeGuide")}>
               <Button
                 size="xs"

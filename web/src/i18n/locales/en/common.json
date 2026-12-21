@@ -111,6 +111,7 @@
     "totalItems_other": "({{count}} total)",
     "range": "{{start}}–{{end}} of {{total}}",
     "pageSizeShort": "{{size}}/page",
+    "pageSizeAll": "All",
     "loadedOfTotal": "Loaded {{loaded}} / {{total}}",
     "pageOf": "Page {{page}} of {{total}}",
     "first": "First page",

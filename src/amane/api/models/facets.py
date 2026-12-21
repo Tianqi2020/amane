@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ...utils.collections import unique_ids
+from .facet_covers import FacetCoverResponse  # (fork)
 from .user_tags import UserTagResponse
 
 
@@ -79,6 +80,8 @@ class FacetRuleBatchResponse(BaseModel):
 class FacetListResponse(BaseModel):
     items: list[FacetResponse]
     total: int
+    #: (fork) 只在请求带 ``with_cover`` 时给出: 本页有带海报影片的分类各一项.
+    covers: list[FacetCoverResponse] | None = None
 
 
 class UserTagsCreateRequest(BaseModel):

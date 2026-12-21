@@ -17,8 +17,8 @@ export function CatalogKindTabs({
   view,
 }: {
   active: (typeof CATALOG_FACET_KINDS)[number] | "overview";
-  /** 切换种类时沿用的视图 (词云 / 列表). */
-  view?: "cloud" | "list";
+  /** 切换种类时沿用的视图 (词云 / 列表 / (fork) 海报). */
+  view?: "cloud" | "list" | "grid";
 }) {
   const { t } = useTranslation("metadata");
 

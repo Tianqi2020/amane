@@ -626,8 +626,6 @@ export function FacetNamesButton({ kind }: { kind: NameKind }) {
       >
         {t("facetNames.open")}
       </Button>
-      {/* (fork) 同步选项在设置的「片商 / 厂牌名」页 */}
-      <SettingsLink section="facet_names" label={t("common:settingsLink.namesSettings")} />
       <Modal
         opened={opened}
         onClose={() => setOpened(false)}
@@ -656,6 +654,14 @@ export function FacetNamesButton({ kind }: { kind: NameKind }) {
               <RevertTab />
             </Tabs.Panel>
           </Tabs>
+          {/* (fork) 同步选项在设置的「片商 / 厂牌名」页; 入口放在弹窗里, 页面上不另摆齿轮. */}
+          <Group>
+            <SettingsLink
+              section="facet_names"
+              variant="text"
+              label={t("common:settingsLink.namesSettings")}
+            />
+          </Group>
         </Stack>
       </Modal>
     </>

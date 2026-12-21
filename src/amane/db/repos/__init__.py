@@ -19,6 +19,7 @@ from .budget_retry import BudgetRetryRepoMixin  # (fork)
 from .cast_roster import CastRosterRepoMixin  # (fork)
 from .costars import CostarsRepoMixin
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
+from .facet_covers import FacetCover, FacetCoversRepoMixin  # (fork)
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
@@ -102,6 +103,8 @@ __all__ = [
     "CostarsRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
+    "FacetCover",  # (fork)
+    "FacetCoversRepoMixin",  # (fork)
     "FacetDedupReviewsRepoMixin",
     "FacetNamesRepoMixin",
     "FacetsRepoMixin",

@@ -11,12 +11,13 @@ import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListPagination } from "@/components/common/list-pagination";
 import { PageSizeSelect } from "@/components/common/page-size-select";
-import { SettingsLink } from "@/components/common/settings-link";
 import { SortMenu } from "@/components/common/sort-menu";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
 import { FacetNamesButton } from "@/components/metadata/facet-names-panel";
 import { TagManagementButton } from "@/components/metadata/tag-management-panel"; // (fork)
+import { UserTagCreateButton } from "@/components/metadata/user-tag-create-button"; // (fork)
+import { CatalogFacetPosterGrid } from "@/components/media/catalog-facet-poster-grid"; // (fork)
 import { CatalogKindTabs } from "@/components/media/catalog-kind-tabs";
 import { CatalogFacetTable } from "@/components/media/catalog-facet-table";
 import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
@@ -33,11 +34,12 @@ import { useUIStore } from "@/stores/ui";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 
-const CATALOG_VIEWS = ["cloud", "list"] as const;
+// (fork) grid: 海报模式 (每个分类一张卡, 见 `CatalogFacetPosterGrid`).
+const CATALOG_VIEWS = ["cloud", "list", "grid"] as const;
 
 const catalogKindSearchSchema = z.object({
   q: z.string().optional(),
-  view: z.enum(["cloud", "list"]).catch("list").default("list"),
+  view: z.enum(CATALOG_VIEWS).catch("list").default("list"),
   sort_by: z.enum(FACET_SORT_FIELDS).optional(),
   order: z.enum(SORT_ORDERS).optional(),
   // 三态: 省略为不限; 默认解析器不解析 'true' / 'false', 只能是字符串枚举.
@@ -117,7 +119,8 @@ function CatalogKindPage() {
   const validKind = isOneOf(CATALOG_FACET_KINDS, rawKind);
   const kind: FacetKind = validKind ? rawKind : "tag";
   const isList = search.view === "list";
-  const limit = isList ? listLimit : cloudLimit;
+  const isGrid = search.view === "grid"; // (fork) 海报模式与列表共用每页条数
+  const limit = isList || isGrid ? listLimit : cloudLimit;
   const offset = (search.page - 1) * limit;
   // 不支持收藏的分类不发该参数: 陈旧 URL 上的 favorite 不会打到 400.
   const supportsFavorite = isOneOf(FAVORITE_FACET_KINDS, kind);
@@ -134,6 +137,7 @@ function CatalogKindPage() {
         limit,
         sort_by: search.sort_by ?? "name",
         order: search.order ?? "asc",
+        with_cover: isGrid || undefined, // (fork)
       },
     }),
     enabled: validKind,
@@ -212,10 +216,7 @@ function CatalogKindPage() {
           {isOneOf(FACET_DEDUP_KINDS, kind) && <FacetDedupButton kind={kind} />}
           {(kind === "studio" || kind === "publisher") && <FacetNamesButton kind={kind} />}
           {kind === "tag" && <TagManagementButton />}
-          {/* (fork) 标签译名 / 打码还原相关设置 */}
-          {kind === "tag" && (
-            <SettingsLink section="unmask" label={t("common:settingsLink.unmaskSettings")} />
-          )}
+          {kind === "user_tag" && <UserTagCreateButton />}
           {/* 窄屏的筛选在底部面板里常驻展开, 该开关只在宽屏有意义. */}
           {narrow || !supportsFavorite ? null : (
             <HintedActionIcon
@@ -266,7 +267,7 @@ function CatalogKindPage() {
       }
       pageSize={
         <PageSizeSelect
-          sizeKey={isList ? "catalogList" : "catalogKind"}
+          sizeKey={isList || isGrid ? "catalogList" : "catalogKind"}
           onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
         />
       }
@@ -285,6 +286,24 @@ function CatalogKindPage() {
           onPageChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
           onSort={handleSort}
         />
+      ) : isGrid ? (
+        <>
+          <CatalogFacetPosterGrid
+            kind={kind}
+            items={data?.items ?? []}
+            covers={data?.covers}
+            loading={isLoading}
+          />
+          {totalPages > 1 && (
+            <Group justify="center" mt="md">
+              <ListPagination
+                totalPages={totalPages}
+                page={search.page}
+                onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+              />
+            </Group>
+          )}
+        </>
       ) : (
         <>
           <Group gap="sm" align="center">

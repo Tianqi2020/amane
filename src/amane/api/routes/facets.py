@@ -43,6 +43,7 @@ from ..models import (
     UserTagsCreateRequest,
     UserTagsCreateResponse,
 )
+from ..support.facet_covers import FACET_LIST_MAX, facet_covers  # (fork)
 from ..support.facet_sync import submit_change_sync
 
 logger = structlog.get_logger()
@@ -125,9 +126,10 @@ async def list_facets(
     search: Annotated[str | None, Query()] = None,
     favorite: Annotated[bool | None, Query(description="Filter by favorite marker")] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=1000)] = 50,
+    limit: Annotated[int, Query(ge=1, le=FACET_LIST_MAX)] = 50,  # (fork) 分类页「全部」一次取完
     sort_by: Annotated[FacetSortField, Query(description="Sort field")] = FacetSortField.NAME,
     order: Annotated[SortOrder, Query(description="Sort order")] = SortOrder.ASC,
+    with_cover: Annotated[bool, Query(description="(fork) 每项附代表影片的海报")] = False,
 ) -> FacetListResponse:
     # 传了参数就要求该分类支持收藏, 与取值无关; 静默忽略会让调用方以为筛选生效.
     if favorite is not None and kind not in FAVORITE_FACET_KINDS:
@@ -135,7 +137,11 @@ async def list_facets(
     items, total = await repo.list_facets(
         kind, search=search, favorite=favorite, offset=offset, limit=limit, sort_by=sort_by, order=order
     )
-    return FacetListResponse(items=[_facet_response(i) for i in items], total=total)
+    return FacetListResponse(
+        items=[_facet_response(i) for i in items],
+        total=total,
+        covers=await facet_covers(repo, kind, [i.id for i in items]) if with_cover else None,  # (fork) 海报模式
+    )
 
 
 @router.get("/{kind}/unmapped")
