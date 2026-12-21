@@ -216,7 +216,8 @@ def plan_withdrawal(
             # 性别决定哪些站能查 (见 ``crawlers.actor.filter_sites_for_gender``), 没有可信来源给值时保留原值、只撤来源记录.
             value = old.value if isinstance(old, ActorGender) else ActorGender.UNKNOWN.value
         plan.fields.append(FieldWithdrawal(fname, old, site, value, new_site))
-    plan.provider_ids = _provider_id_withdrawals(provider_ids or {}, untrusted, snapshots, kept)
+    # 外部编号只在有整条不用的站时才撤 (弱页面只影响别名, 不触发编号回撤: 编号来自站点快照以外的来源很常见)
+    plan.provider_ids = _provider_id_withdrawals(provider_ids or {}, untrusted, snapshots, kept) if untrusted else []
     return plan
 
 

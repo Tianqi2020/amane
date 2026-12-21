@@ -451,3 +451,19 @@ def test_aliases_listed_only_by_weak_pages_are_withdrawn() -> None:
         weak_alias_sites=["minnano"],
     )
     assert [a.name for a in plan.aliases] == ["混进来的人"]
+
+
+def test_weak_pages_alone_do_not_withdraw_provider_ids() -> None:
+    """弱页面只撤别名; 没有整条不用的站时, 快照以外来源的外部编号不动."""
+    plan = plan_withdrawal(
+        display_name="展示名",
+        aliases=[],
+        field_sources={},
+        values={},
+        untrusted={},
+        snapshots={"minnano": ActorMetadata(name="展示名")},
+        kept={"minnano": ActorMetadata(name="展示名")},
+        provider_ids={"fanza": "1045817"},
+        weak_alias_sites=["minnano"],
+    )
+    assert not plan.provider_ids
