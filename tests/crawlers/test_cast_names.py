@@ -50,6 +50,9 @@ from amane.crawlers.sites.sougouwiki_film import parse_table_page
         ("竹内真琴・(7人目)・川原里奈", ["竹内真琴", "川原里奈"]),  # 中间的备注去掉后不留空段
         ("竹内真琴・・川原里奈", ["竹内真琴", "川原里奈"]),
         ("・・", []),
+        # 括号里的「、」是旧名之间的分隔, 不是两个人: 一个人 (括号内容按役名 / 备注规则处理), 括号外的「、」照拆
+        ("晶エリー（新井エリー、大沢佑香）", ["晶エリー"]),
+        ("晶エリー（新井エリー、大沢佑香）、永井マリア", ["晶エリー", "永井マリア"]),
     ],
 )
 def test_clean_cast_names(raw: str, expected: list[str]) -> None:
@@ -105,6 +108,14 @@ def test_film_table_cast_cell_is_cleaned() -> None:
     # 同一格名单里另有这两个名字单列: 也算对得上
     listed = page.replace("<a>日高結愛・西尾れむ</a>", "<a>日高結愛・西尾れむ</a> <a>日高結愛</a> <a>西尾れむ</a>")
     assert parse_table_page(listed).rows[0].cast == ("試験花子", "はるのるみ", "日高結愛", "西尾れむ")
+
+
+def test_film_table_cast_cell_without_links_keeps_bracket_aliases_together() -> None:
+    page = (
+        "<table><tr><th>NO</th><th>TITLE</th><th>ACTRESS</th></tr>"
+        "<tr><td>TST-001</td><td>題</td><td>試験花子（旧花子、旧はな子）／永井マリア</td></tr></table>"
+    )
+    assert parse_table_page(page).rows[0].cast == ("試験花子", "永井マリア")
 
 
 @pytest.mark.asyncio(loop_scope="function")

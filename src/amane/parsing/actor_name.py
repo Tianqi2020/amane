@@ -26,6 +26,35 @@ _EAST_ASIAN_NAME_CHAR = re.compile(
 )
 
 
+_OPEN_BRACKETS = "（([［【"
+_CLOSE_BRACKETS = "）)]］】"
+
+
+def split_outside_brackets(text: str, separator: re.Pattern[str]) -> list[str]:
+    """(fork) 按 ``separator`` 切, 括号里的分隔符不切 (``晶エリー（新井エリー、大沢佑香）`` 的「、」是别名之间的, 不是两个人之间的).
+
+    全角 / 半角的圆括号、方括号、「【」都算; 括号不配对时多出的右括号不让深度变负, 多出的左括号会让它后面都不切.
+    各段原样返回 (含两端空白, 可能为空串), 由调用方决定要不要 strip / 去空.
+    """
+    parts: list[str] = []
+    depth = 0
+    begin = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in _OPEN_BRACKETS:
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            depth = max(0, depth - 1)
+        elif depth == 0 and (found := separator.match(text, i)) is not None and found.end() > i:
+            parts.append(text[begin:i])
+            begin = i = found.end()
+            continue
+        i += 1
+    parts.append(text[begin:])
+    return parts
+
+
 def strip_uncensored_marker(value: str) -> str:
     """去掉名字尾部的无码注记; 没有注记时原样返回. 叠了多层的一次去净."""
     return _UNCENSORED_MARKER.sub("", value)

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_valid
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
-from ..parsing.actor_scrub import scrub_actor_name
+from ..parsing.actor_scrub import join_bracket_fragments, rejoin_bracket_fragments, scrub_actor_name
 from ..parsing.duration import is_far_duration, judge_duration_group
 from ..parsing.placeholder import is_placeholder_label
 from ..utils.dates import normalize_calendar_date
@@ -307,7 +307,8 @@ class MediaMetadata(BaseModel):
         marks: list[str] = []
         years: list[str] = []
         out: list[FilmActor] = []
-        for item in self.actors:
+        actors = self._rejoined_actors()
+        for item in actors:
             scrubbed = scrub_actor_name(item.name, item.gender)
             if scrubbed.reason is not None:
                 dropped.setdefault("actors", []).append(item.name)
@@ -336,6 +337,33 @@ class MediaMetadata(BaseModel):
         for key, names in dropped.items():
             self.placeholder_values[key] = list(dict.fromkeys([*self.placeholder_values.get(key, []), *names]))
         return self
+
+    def _rejoined_actors(self) -> list[FilmActor]:
+        """(fork) 旧快照里被括号内的「、」拆成两段的「现名（旧名、旧名）」接回一个名字 (见 ``rejoin_bracket_fragments``); 没有这种名字时原样返回."""
+        groups = rejoin_bracket_fragments([item.name for item in self.actors])
+        if not groups:
+            return self.actors
+        first = {group[0]: group for group in groups}
+        skipped = {i for group in groups for i in group[1:]}
+        out: list[FilmActor] = []
+        for index, item in enumerate(self.actors):
+            if index in skipped:
+                continue
+            group = first.get(index)
+            if group is None:
+                out.append(item)
+                continue
+            joined = join_bracket_fragments([self.actors[i].name for i in group])
+            out.append(item.model_copy(update={"name": joined}))
+        self.actors = out
+        stale = self.placeholder_values.get("actors_rewritten")
+        if stale:
+            kept = [entry for entry in stale if entry.split("→", 1)[0] not in {item.name for item in out}]
+            if kept:
+                self.placeholder_values["actors_rewritten"] = kept
+            else:
+                del self.placeholder_values["actors_rewritten"]
+        return out
 
     def keep_original_actors(self, original: list[FilmActor]) -> None:
         """(fork) 记下来源给的原演员名单 (只记第一次: 清洗是幂等的, 再读不会覆盖)."""

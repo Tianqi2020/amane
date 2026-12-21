@@ -36,6 +36,7 @@ _LOCKED_MESSAGES = ("database is locked", "database table is locked")
 _TXN_T0_KEY = "_amane_db_txn_t0"
 _TXN_TRAIL_KEY = "_amane_db_txn_trail"
 _STMT_T0_KEY = "_amane_db_stmt_t0"
+_TXN_SQL_KEY = "_amane_db_txn_sql"  # (fork) 事务内各语句耗时之和 / 最慢一条 (毫秒, 语句片段), 慢提交日志拆「语句慢」与「语句之外的等待」用
 
 
 class DbErrorKind(StrEnum):
@@ -110,17 +111,29 @@ def install_profiling(engine: AsyncEngine, policy: DbLogPolicy) -> None:
     def _begin(conn: Connection) -> None:
         conn.info[_TXN_T0_KEY] = time.monotonic()
         conn.info[_TXN_TRAIL_KEY] = []
+        conn.info[_TXN_SQL_KEY] = [0.0, 0.0, ""]
 
     @event.listens_for(engine.sync_engine, "commit")
     def _commit(conn: Connection) -> None:
         t0 = conn.info.pop(_TXN_T0_KEY, None)
         trail: list[str] = conn.info.pop(_TXN_TRAIL_KEY, [])
+        sql_ms, slowest_ms, slowest = conn.info.pop(_TXN_SQL_KEY, [0.0, 0.0, ""])
         if t0 is None:
             return
         duration_ms = (time.monotonic() - t0) * 1000
         if policy.slow_commit(duration_ms):
-            # 事务内执行过的语句轨迹, 用于定位提交耗时的来源
-            logger.warning("slow db commit", duration_ms=round(duration_ms, 1), statements=" | ".join(trail))
+            # 事务内执行过的语句轨迹, 用于定位提交耗时的来源.
+            # (fork) 另拆成: 各语句耗时之和 (sql_ms)、语句之外的时间 (outside_sql_ms: 事件循环 / 协程等待、写锁与提交本身)、最慢的一条 —
+            # 区分「语句本身慢」与「事务开着但没在执行语句」(2026-12-21 重刮期间 3898 次慢提交无从判断).
+            logger.warning(
+                "slow db commit",
+                duration_ms=round(duration_ms, 1),
+                sql_ms=round(sql_ms, 1),
+                outside_sql_ms=round(max(0.0, duration_ms - sql_ms), 1),
+                slowest_statement_ms=round(slowest_ms, 1),
+                slowest_statement=slowest,
+                statements=" | ".join(trail),
+            )
 
     @event.listens_for(engine.sync_engine, "rollback")
     def _rollback(conn: Connection) -> None:
@@ -129,6 +142,7 @@ def install_profiling(engine: AsyncEngine, policy: DbLogPolicy) -> None:
         with suppress(InvalidRequestError):
             conn.info.pop(_TXN_T0_KEY, None)
             conn.info.pop(_TXN_TRAIL_KEY, None)
+            conn.info.pop(_TXN_SQL_KEY, None)
 
     @event.listens_for(engine.sync_engine, "before_cursor_execute")
     def _before(
@@ -155,6 +169,11 @@ def install_profiling(engine: AsyncEngine, policy: DbLogPolicy) -> None:
         if t0 is None:
             return
         duration_ms = (time.monotonic() - t0) * 1000
+        spent = conn.info.get(_TXN_SQL_KEY)
+        if spent is not None:
+            spent[0] += duration_ms
+            if duration_ms > spent[1]:
+                spent[1], spent[2] = duration_ms, statement[:_TRAIL_SNIPPET]
         count = policy.slow_statement(duration_ms)
         if count is not None:
             logger.warning(

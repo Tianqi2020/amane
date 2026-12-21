@@ -32,6 +32,7 @@ from types import MappingProxyType
 
 import structlog
 
+from ..parsing.actor_name import split_outside_brackets
 from ..utils.name_key import match_key
 
 __all__ = [
@@ -72,6 +73,7 @@ _COUNT = re.compile(r"[0-9０-９一二三四五六七八九十]+人目")
 _TAIL = re.compile(r"\s*(?:ほか|他)\s*(?:計?\s*[0-9０-９]+\s*[名人]|多数)$|ほか$")
 # 结尾单独一个「他」不删: 可能是名字的一部分; 只有「他N名」「他多数」「ほか」才是备注
 _SEPARATORS = "・･、，,／/"
+_SEPARATOR_RE = re.compile(f"[{re.escape(_SEPARATORS)}]")
 _TRAILING_BRACKET = re.compile(r"^(?P<head>.+?)\s*[（(](?P<body>[^（()）]*)[）)]$")
 _YEAR = re.compile(r"^(?:19|20)\d{2}$")
 _COLORS = frozenset("赤青黄緑白黒紫桃橙")
@@ -230,19 +232,7 @@ def _split_dot(name: str, names: _Names) -> list[str]:
 
 def _split_outside_brackets(text: str) -> list[str]:
     """按分隔符切, 括号里的分隔符不切."""
-    parts: list[str] = []
-    depth = 0
-    begin = 0
-    for i, ch in enumerate(text):
-        if ch in "（([［【":
-            depth += 1
-        elif ch in "）)]］】":
-            depth = max(0, depth - 1)
-        elif depth == 0 and ch in _SEPARATORS:
-            parts.append(text[begin:i])
-            begin = i + 1
-    parts.append(text[begin:])
-    return parts
+    return split_outside_brackets(text, _SEPARATOR_RE)
 
 
 def _strip_stray_brackets(text: str) -> str:

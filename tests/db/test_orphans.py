@@ -523,3 +523,29 @@ async def test_alias_that_is_another_actors_display_name_is_not_a_reference(repo
     await _add(repo, ActorAlias(actor_id=_must(shell.id), name="カナ"))
     scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
     assert [item.name for item in scan.items] == ["かな"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replacing_costar_records_releases_actors_only_held_by_the_old_pending_rows(repo: Repository) -> None:
+    """(fork) 影片名单换掉旧名字时, 待审共演行还挡着它们 (括号被拆坏的写法); 整组替换掉待审行后, 没有别的依据的空条目随之清掉, 其余不动."""
+    meta = await repo.upsert_metadata("REAL-001", actors=["主演"])
+    broken = Actor(name="晶エリー（新井エリー", gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"})
+    kept = Actor(name="别的人", gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"})
+    await _add(repo, broken, kept)
+    await _add(
+        repo,
+        CostarRecord(
+            metadata_id=_must(meta.id),
+            name="晶エリー（新井エリー",
+            status=CostarStatus.PENDING,
+            sources=["dmm"],
+            groups=["dmm"],
+            written={"dmm": "晶エリー（新井エリー"},
+        ),
+    )
+    assert "pending_costar" in (await _actor_scan(repo, keep_scraped=True)).protected
+    await repo.replace_costar_records(_must(meta.id), [])
+    async with repo._session() as session:
+        names = {a.name for a in (await session.exec(select(Actor))).all()}
+    assert "晶エリー（新井エリー" not in names
+    assert "别的人" in names  # 不在被替换的待审行里: 不扫

@@ -272,6 +272,26 @@ def test_sougouwiki_title_sections() -> None:
         ("竹内真琴・・・川原里奈", ActorGender.FEMALE, ["竹内真琴", "川原里奈"]),
         ("竹内真琴、川原里奈", ActorGender.FEMALE, ["竹内真琴", "川原里奈"]),
         ("竹内真琴・・あ", ActorGender.FEMALE, ["竹内真琴・・あ"]),  # 一段不到 2 字: 不拆
+        # 括号里的分隔符不拆: 「现名（旧名、旧名）」是一个人 (全角 / 半角 / 方括号 / 多层); 括号外的照拆
+        ("晶エリー（新井エリー、大沢佑香）", ActorGender.FEMALE, ["晶エリー（新井エリー、大沢佑香）"]),
+        ("晶エリー(新井エリー、大沢佑香)", ActorGender.FEMALE, ["晶エリー(新井エリー、大沢佑香)"]),
+        ("晶エリー（新井エリー＆大沢佑香）", ActorGender.FEMALE, ["晶エリー（新井エリー＆大沢佑香）"]),
+        (
+            "晶エリー（新井エリー、大沢佑香（旧）、桜子）",
+            ActorGender.FEMALE,
+            ["晶エリー（新井エリー、大沢佑香（旧）、桜子）"],
+        ),
+        (
+            "晶エリー（新井エリー、大沢佑香）、永井マリア",
+            ActorGender.FEMALE,
+            ["晶エリー（新井エリー、大沢佑香）", "永井マリア"],
+        ),
+        (
+            "晶エリー（新井エリー、大沢佑香）＆永井マリア（モカ、MOKA）",
+            ActorGender.FEMALE,
+            ["晶エリー（新井エリー、大沢佑香）", "永井マリア（モカ、MOKA）"],
+        ),
+        ("竹内真琴、川原里奈）", ActorGender.FEMALE, ["竹内真琴", "川原里奈）"]),  # 多出来的右括号不吞分隔符
         # 括号里的分隔符是别名注记, 不拆 (cast_names 读注记); 括号外的照拆
         ("みひな（あずみひな、永井みひな）", ActorGender.FEMALE, ["みひな（あずみひな、永井みひな）"]),
         ("大塚咲(小野沙樹、大滝佐紀)", ActorGender.FEMALE, ["大塚咲(小野沙樹、大滝佐紀)"]),
@@ -329,3 +349,45 @@ def test_year_name_restored_when_library_has_namesakes() -> None:
 
     assert run(ActorEntity(ids=frozenset({291}))) == ["高瀬りな"]
     assert run(ActorEntity(ambiguous=True)) == ["高瀬りな2020"]
+
+
+def test_scrub_keeps_bracket_alias_list_as_one_actor_and_logs_nothing() -> None:
+    meta = MediaMetadata(
+        number="TST-001", actors=[FilmActor(name="晶エリー（新井エリー、大沢佑香）"), FilmActor(name="永井マリア")]
+    )
+    assert [a.name for a in meta.actors] == ["晶エリー（新井エリー、大沢佑香）", "永井マリア"]
+    assert "actors_rewritten" not in meta.placeholder_values
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        # 旧快照里被括号内的「、」拆开的写法: 接回去
+        (["晶エリー（新井エリー", "大沢佑香）", "永井マリア"], ["晶エリー（新井エリー、大沢佑香）", "永井マリア"]),
+        (["永井マリア", "晶エリー(新井エリー", "A", "大沢佑香)"], ["永井マリア", "晶エリー(新井エリー、A、大沢佑香)"]),
+        # 两处各自拆开
+        (["甲（乙", "丙）", "丁（戊", "己）"], ["甲（乙、丙）", "丁（戊、己）"]),
+        # 不配对又接不上的不动 (只有右括号 / 只有左括号 / 合起来仍不配对)
+        (["大沢佑香）"], ["大沢佑香）"]),
+        (["晶エリー（新井エリー", "永井マリア"], ["晶エリー（新井エリー", "永井マリア"]),
+        (["甲（乙（丙", "丁）"], ["甲（乙（丙", "丁）"]),
+        # 本来就配对的不动
+        (["晶エリー（新井エリー）", "永井マリア"], ["晶エリー（新井エリー）", "永井マリア"]),
+    ],
+)
+def test_stored_split_bracket_names_are_rejoined(stored: list[str], expected: list[str]) -> None:
+    meta = MediaMetadata(number="TST-001", actors=[FilmActor(name=n, gender=ActorGender.FEMALE) for n in stored])
+    assert [a.name for a in meta.actors] == expected
+    assert all(a.gender is ActorGender.FEMALE for a in meta.actors)
+
+
+def test_rejoin_clears_the_stale_rewrite_note() -> None:
+    meta = MediaMetadata(
+        number="TST-001",
+        actors=[FilmActor(name="晶エリー（新井エリー"), FilmActor(name="大沢佑香）")],
+        placeholder_values={
+            "actors_rewritten": ["晶エリー（新井エリー、大沢佑香）→晶エリー（新井エリー＆大沢佑香）", "他→他"]
+        },
+    )
+    assert [a.name for a in meta.actors] == ["晶エリー（新井エリー、大沢佑香）"]
+    assert meta.placeholder_values["actors_rewritten"] == ["他→他"]
