@@ -76,6 +76,7 @@ import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
+import { Cloud115MoviePanel } from "@/components/cloud115/movie-panel"; // (fork)
 import { useWideStills } from "@/components/metadata/wide-stills"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
@@ -1156,6 +1157,8 @@ function TitleDetailPage() {
         )}
       </SimpleGrid>
 
+      {/* (fork) 115 原档 */}
+      <Cloud115MoviePanel metadataId={id} />
       <LineagePanel metadataId={id} />
       <PinnedUrlsPanel metadataId={id} />
       <OutputsPanel metadataId={id} />

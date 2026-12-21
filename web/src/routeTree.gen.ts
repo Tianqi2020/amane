@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as ActorsRouteImport } from './routes/actors'
 import { Route as CatalogRouteImport } from './routes/catalog'
 import { Route as ClientRouteImport } from './routes/client'
+import { Route as Cloud115RouteImport } from './routes/cloud115'
 import { Route as DataRouteImport } from './routes/data'
 import { Route as FeedsRouteImport } from './routes/feeds'
 import { Route as ForumLinksRouteImport } from './routes/forum-links'
@@ -63,6 +64,11 @@ const CatalogRoute = CatalogRouteImport.update({
 const ClientRoute = ClientRouteImport.update({
   id: '/client',
   path: '/client',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const Cloud115Route = Cloud115RouteImport.update({
+  id: '/cloud115',
+  path: '/cloud115',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DataRoute = DataRouteImport.update({
@@ -227,6 +233,7 @@ export interface FileRoutesByFullPath {
   '/actors': typeof ActorsRouteWithChildren
   '/catalog': typeof CatalogRouteWithChildren
   '/client': typeof ClientRoute
+  '/cloud115': typeof Cloud115Route
   '/data': typeof DataRoute
   '/feeds': typeof FeedsRouteWithChildren
   '/forum-links': typeof ForumLinksRoute
@@ -262,6 +269,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/client': typeof ClientRoute
+  '/cloud115': typeof Cloud115Route
   '/data': typeof DataRoute
   '/forum-links': typeof ForumLinksRoute
   '/logs': typeof LogsRoute
@@ -296,6 +304,7 @@ export interface FileRoutesById {
   '/actors': typeof ActorsRouteWithChildren
   '/catalog': typeof CatalogRouteWithChildren
   '/client': typeof ClientRoute
+  '/cloud115': typeof Cloud115Route
   '/data': typeof DataRoute
   '/feeds': typeof FeedsRouteWithChildren
   '/forum-links': typeof ForumLinksRoute
@@ -335,6 +344,7 @@ export interface FileRouteTypes {
     | '/actors'
     | '/catalog'
     | '/client'
+    | '/cloud115'
     | '/data'
     | '/feeds'
     | '/forum-links'
@@ -370,6 +380,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/client'
+    | '/cloud115'
     | '/data'
     | '/forum-links'
     | '/logs'
@@ -403,6 +414,7 @@ export interface FileRouteTypes {
     | '/actors'
     | '/catalog'
     | '/client'
+    | '/cloud115'
     | '/data'
     | '/feeds'
     | '/forum-links'
@@ -441,6 +453,7 @@ export interface RootRouteChildren {
   ActorsRoute: typeof ActorsRouteWithChildren
   CatalogRoute: typeof CatalogRouteWithChildren
   ClientRoute: typeof ClientRoute
+  Cloud115Route: typeof Cloud115Route
   DataRoute: typeof DataRoute
   FeedsRoute: typeof FeedsRouteWithChildren
   ForumLinksRoute: typeof ForumLinksRoute
@@ -489,6 +502,13 @@ declare module '@tanstack/react-router' {
       path: '/client'
       fullPath: '/client'
       preLoaderRoute: typeof ClientRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/cloud115': {
+      id: '/cloud115'
+      path: '/cloud115'
+      fullPath: '/cloud115'
+      preLoaderRoute: typeof Cloud115RouteImport
       parentRoute: typeof rootRouteImport
     }
     '/data': {
@@ -796,6 +816,7 @@ const rootRouteChildren: RootRouteChildren = {
   ActorsRoute: ActorsRouteWithChildren,
   CatalogRoute: CatalogRouteWithChildren,
   ClientRoute: ClientRoute,
+  Cloud115Route: Cloud115Route,
   DataRoute: DataRoute,
   FeedsRoute: FeedsRouteWithChildren,
   ForumLinksRoute: ForumLinksRoute,

@@ -1,0 +1,251 @@
+"""CLOUD115_SCAN / CLOUD115_APPLY (fork): 115 网盘的盘点与整理. 只经 ``/api/cloud115`` 的路由提交.
+
+逻辑在 ``amane.cloud115`` (``scan`` / ``plan`` / ``apply``); 这里只做装配: 读登录信息、按当前设置建接口, 把报告翻成任务结果.
+登录失效时删掉会话文件, 界面随即提示重新扫码.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..cloud115.api import StopReason
+from ..cloud115.apply import Applier, ApplyReport
+from ..cloud115.classify import Classifier, derive
+from ..cloud115.plan import build_plan
+from ..cloud115.scan import Scanner, ScanReport
+from ..cloud115.session_store import clear_session, load_session
+from ..cloud115.web_api import WebApi
+from ..observability import get_task_id
+from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
+from .protocol import TaskHandler, TaskResult
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from ..cloud115.api import Cloud115Api, Session
+    from ..config import HotSettings
+    from ..config.manager import Cloud115Config
+    from ..db.repos.cloud115 import Derived, FileRow
+    from ..db.repository import Repository
+    from .hot_source import HotSource
+
+logger = structlog.get_logger()
+
+__all__ = [
+    "Cloud115ApplyHandler",
+    "Cloud115ApplyPayload",
+    "Cloud115ApplyResult",
+    "Cloud115ScanHandler",
+    "Cloud115ScanPayload",
+    "Cloud115ScanResult",
+]
+
+type ApiFactory = Callable[[Session, Cloud115Config], Cloud115Api]
+
+STOP_TEXT: dict[StopReason, str] = {
+    StopReason.NOT_LOGGED_IN: "还没登录 115: 请到「115 网盘」页扫码登录",
+    StopReason.LOGIN_LOST: "115 登录已失效 (被挤下线或过期): 请到「115 网盘」页重新扫码, 之后接着做",
+    StopReason.THROTTLED: "115 拒绝了请求 (风控或操作太频繁), 已停下: 过一段时间再来, 会接着做",
+    StopReason.UNREACHABLE: "连不上 115, 已停下: 网络恢复后再来, 会接着做",
+    StopReason.TOO_MANY_REJECTED: "连续多项被 115 拒绝, 已停下: 多半是接口或登录出了问题, 详见结果里的说明",
+}
+"""停下的原因给用户看的说明; 步数用完 (``LIMIT``) 不算失败, 不在这里."""
+
+
+def build_web_api(session: Session, cfg: Cloud115Config) -> Cloud115Api:
+    return WebApi(
+        session,
+        list_api=cfg.list_api,
+        gap=(cfg.request_gap_min_s, cfg.request_gap_max_s),
+        proxy=cfg.proxy,
+    )
+
+
+def _scan_result(report: ScanReport) -> Cloud115ScanResult:
+    return Cloud115ScanResult(
+        scan_id=report.scan_id,
+        finished=report.finished,
+        dirs_listed=report.dirs_listed,
+        entries_seen=report.entries_seen,
+        vanished_dirs=report.vanished_dirs,
+        removed=report.removed,
+        stopped=report.stopped.value if report.stopped is not None else None,
+    )
+
+
+def _apply_result(report: ApplyReport, undo_batch: int | None) -> Cloud115ApplyResult:
+    return Cloud115ApplyResult(
+        batch=report.batch,
+        undo_batch=undo_batch,
+        total=report.total,
+        steps=report.steps,
+        deleted=report.deleted,
+        moved=report.moved,
+        renamed=report.renamed,
+        dirs_created=report.dirs_created,
+        dirs_removed=report.dirs_removed,
+        restored=report.restored,
+        skipped=report.skipped,
+        failed=report.failed,
+        remaining=report.remaining,
+        stopped=report.stopped.value if report.stopped is not None else None,
+        problems=list(report.problems),
+    )
+
+
+def _failure_text(stopped: StopReason | None, error: str | None) -> str | None:
+    if stopped is None or stopped is StopReason.LIMIT:
+        return None
+    text = STOP_TEXT[stopped]
+    return f"{text} ({error})" if error else text
+
+
+class _Context:
+    """两个处理器共用的装配: 存储、当前设置、登录信息所在的数据目录、接口工厂."""
+
+    def __init__(
+        self, repo: Repository, hot: HotSettings, data_dir: Path, hot_source: HotSource | None, api_factory: ApiFactory
+    ) -> None:
+        self.repo = repo
+        self._hot = hot
+        self.data_dir = data_dir
+        self._hot_source = hot_source
+        self.api_factory = api_factory
+
+    def cfg(self) -> Cloud115Config:
+        return (self._hot_source.hot() if self._hot_source is not None else self._hot).cloud115
+
+    def forget_login(self, stopped: StopReason | None) -> None:
+        if stopped is StopReason.LOGIN_LOST:
+            clear_session(self.data_dir)
+            logger.warning("cloud115 login lost, session cleared")
+
+
+class Cloud115ScanHandler(TaskHandler[Cloud115ScanPayload, Cloud115ScanResult]):
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        data_dir: Path,
+        hot_source: HotSource | None = None,
+        api_factory: ApiFactory = build_web_api,
+    ) -> None:
+        super().__init__(payload_t=Cloud115ScanPayload, result_t=Cloud115ScanResult)
+        self._ctx = _Context(repo, hot, data_dir, hot_source, api_factory)
+        self._report: ScanReport | None = None
+
+    async def handle(self, payload: Cloud115ScanPayload) -> TaskResult[Cloud115ScanResult]:
+        self._report = None
+        session = load_session(self._ctx.data_dir)
+        if session is None:
+            result = Cloud115ScanResult(stopped=StopReason.NOT_LOGGED_IN.value)
+            return TaskResult(False, result=result, error=STOP_TEXT[StopReason.NOT_LOGGED_IN])
+        cfg = self._ctx.cfg()
+        api = self._ctx.api_factory(session, cfg)
+        try:
+            scanner = Scanner(
+                api,
+                self._ctx.repo,
+                Classifier.from_config(cfg),
+                excluded=cfg.exclude_paths,
+                page_size=cfg.page_size,
+                progress=self.report_progress,
+            )
+            self._report = scanner.report
+            report = await scanner.run(restart=payload.restart)
+        finally:
+            await api.close()
+        self._ctx.forget_login(report.stopped)
+        error = _failure_text(report.stopped, report.error)
+        return TaskResult(error is None, result=_scan_result(report), error=error)
+
+    def failure_result(self, payload: Cloud115ScanPayload) -> Cloud115ScanResult | None:
+        """取消或崩溃时留下已列的部分 (每列完一个目录就已落库, 下次接着列)."""
+        return _scan_result(self._report) if self._report is not None else None
+
+
+class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult]):
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        data_dir: Path,
+        hot_source: HotSource | None = None,
+        api_factory: ApiFactory = build_web_api,
+        batch_id: Callable[[], int | None] = get_task_id,
+    ) -> None:
+        super().__init__(payload_t=Cloud115ApplyPayload, result_t=Cloud115ApplyResult)
+        self._ctx = _Context(repo, hot, data_dir, hot_source, api_factory)
+        self._batch_id = batch_id
+        self._report: ApplyReport | None = None
+        self._undo_batch: int | None = None
+
+    async def handle(self, payload: Cloud115ApplyPayload) -> TaskResult[Cloud115ApplyResult]:
+        self._report = None
+        self._undo_batch = payload.undo_batch
+        batch = self._batch_id()
+        if batch is None:
+            return TaskResult(False, error="整理必须作为任务运行 (批次号取任务 id)")
+        session = load_session(self._ctx.data_dir)
+        if session is None:
+            result = Cloud115ApplyResult(batch=batch, stopped=StopReason.NOT_LOGGED_IN.value)
+            return TaskResult(False, result=result, error=STOP_TEXT[StopReason.NOT_LOGGED_IN])
+        latest = await self._ctx.repo.cloud115_latest_scan()
+        if latest is None or latest.id is None:
+            return TaskResult(False, error="还没盘点过 115: 先点「盘点」把网盘列一遍")
+        if payload.undo_batch is None and latest.finished_at is None:
+            return TaskResult(False, error="盘点还没做完: 先把盘点做完再整理 (清单按盘点结果算)")
+        cfg = self._ctx.cfg()
+        classifier = Classifier.from_config(cfg)
+        api = self._ctx.api_factory(session, cfg)
+        try:
+            applier = Applier(
+                api,
+                self._ctx.repo,
+                classifier,
+                batch=batch,
+                scan_id=latest.id,
+                archive_root=cfg.archive_root,
+                step_limit=cfg.ops_per_run,
+                page_size=cfg.page_size,
+                excluded=cfg.exclude_paths,
+                progress=self.report_progress,
+            )
+            self._report = applier.report
+            if payload.undo_batch is not None:
+                report = await applier.undo(payload.undo_batch)
+            else:
+                await ensure_rules(self._ctx.repo, classifier, latest.rules_fp)
+                plan = build_plan(
+                    await self._ctx.repo.cloud115_files(),
+                    classifier,
+                    archive_root=cfg.archive_root,
+                    library_keys=set(await self._ctx.repo.cloud115_library_films()),
+                )
+                deletes, moves = plan.selected(set(payload.kinds))
+                report = await applier.run(deletes, moves)
+        finally:
+            await api.close()
+        self._ctx.forget_login(report.stopped)
+        error = _failure_text(report.stopped, report.error)
+        return TaskResult(error is None, result=_apply_result(report, payload.undo_batch), error=error)
+
+    def failure_result(self, payload: Cloud115ApplyPayload) -> Cloud115ApplyResult | None:
+        """取消或崩溃时留下已做的部分 (每一步都已记进操作记录, 可撤销)."""
+        return _apply_result(self._report, self._undo_batch) if self._report is not None else None
+
+
+async def ensure_rules(repo: Repository, classifier: Classifier, stored_fp: str | None) -> int:
+    """设置里的分类规则改过 (指纹不同) 时按新规则重算索引里的分类与番号; 返回改动的行数."""
+    if stored_fp == classifier.fingerprint:
+        return 0
+
+    def _derive(row: FileRow, folders: list[str]) -> Derived:
+        return derive(classifier, row.name, row.size, is_dir=row.is_dir, folders=folders)
+
+    return await repo.cloud115_reclassify(_derive, classifier.fingerprint)

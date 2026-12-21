@@ -9,6 +9,7 @@
  */
 import {
   IconBooks,
+  IconCloud,
   IconDatabase,
   IconDownload,
   IconGitCompare,
@@ -62,6 +63,7 @@ export const SIDEBAR = [
     labelKey: "nav.groups.process",
     items: [
       { to: "/libraries" },
+      { to: "/cloud115", labelKey: "nav.cloud115", icon: IconCloud },
       { to: "/nfo-reviews", labelKey: "nav.nfoReviews", icon: IconGitCompare },
       { to: "/tasks" },
     ],
