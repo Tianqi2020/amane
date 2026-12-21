@@ -224,18 +224,21 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for other in await self._repo.find_actors_like_name(alias, exclude_id=actor.id):
                 if other.id == actor.id or identity_key(other.name) != key:
                     continue
-                other_year = _birth_year(other.birthday)
-                if not is_generic_name(other.name) or (
+                if not is_generic_name(other.name):
+                    others.add(key)
+                elif (
                     strong is not None
-                    and other_year is not None
+                    and (other_year := _birth_year(other.birthday)) is not None
                     and abs(other_year - strong) >= BIRTHDAY_CONTRADICTION_YEARS
                 ):
-                    others.add(key)
+                    far.append(alias)  # 通用名正好是另一位的展示名, 两人生日差 5 年以上: 是那一位的名字
+                    break
         kept, dropped = clean_site_aliases(actor.name, [a for a in aliases if a not in far], others)
-        dropped += [(name, "生日与强来源差 5 年以上的页面的主名") for name in far]
+        dropped += [(name, "far_birthday") for name in far]
         if dropped:
             rec.info("site aliases filtered", dropped=[{"name": n, "reason": r} for n, r in dropped])
-        return kept, [name for name, _ in dropped]
+        # 只有别人的名字交给回撤; 重复写法 / 与展示名同键 / 含系列词的只是这次不重复写, 库里已有的不撤
+        return kept, [name for name, reason in dropped if reason in ("other_actor_display_name", "far_birthday")]
 
     async def _has_profile_snapshot(self, actor_id: int) -> bool:
         """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""

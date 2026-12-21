@@ -67,3 +67,21 @@ async def test_second_offline_pass_changes_nothing(repo: Repository) -> None:
     assert {"旧名あいり", "しんめいあい", "Shinmei Ai", "別名一子"} <= set(aliases)
     # 两人都没有作品证据的同一外部页: 两边都不用, 编号谁也不写
     assert "javdatabase" not in once[first][1] and "javdatabase" not in once[second][1]  # type: ignore[index]
+
+
+async def test_only_other_peoples_names_are_handed_to_withdrawal(repo: Repository) -> None:
+    """重复写法 (罗马字词序不同)、与展示名同键的只是这次不重复写, 不交给回撤; 另一位的展示名才交."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+
+    me = await _actor(repo, "永瀬さとみ", "DK-1", gender=ActorGender.FEMALE)
+    await _actor(repo, "別の女優", "DK-2", gender=ActorGender.FEMALE)
+    actor = await repo.get_actor(me)
+    assert actor is not None
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    kept, blocked = await handler._clean_aliases(
+        actor, ["Nagase Satomi", "Satomi Nagase", "永瀬さとみ", "別の女優"], MagicMock()
+    )
+    assert kept == ["Nagase Satomi"]
+    assert blocked == ["別の女優"]
