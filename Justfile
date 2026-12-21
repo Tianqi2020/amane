@@ -75,9 +75,11 @@ typecheck-ty:
 
 # web: oxlint + oxfmt + tsc + i18n
 # (fork) 生成的 client 不入库 (见 .gitignore), tsc 前必须先生成
+# (fork) vite-lan-access: dev server 的局域网放行与转发, 选项改错时局域网请求会被当成本机, 静态检查看不出
 [working-directory('web')]
 check-web: generate
     pnpm check
+    pnpm exec vitest run vite-lan-access.test.ts
 
 # worker 数按逻辑核计: `-n auto` 按物理核计, 在超线程机器 (含 GitHub runner, 4 vCPU / 2 物理核) 上只开一半
 test: fixtures

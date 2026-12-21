@@ -67,6 +67,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .access import DEFAULT_ALLOWED_NETWORKS, normalize_networks  # (fork) 允许访问的网段
 from .audit import log_settings_change  # (fork) 设置改动审计
 from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
 from .proxy_exits import (  # (fork) 代理池
@@ -3636,6 +3637,23 @@ class UiConfig(SettingsModel):
         return list(dict.fromkeys(value))
 
 
+class AccessConfig(SettingsModel):
+    """(fork) 谁能打开本服务: 本机永远可以, 别的设备须在 ``allowed_networks`` 的网段里. 判定见 ``api/client_access.py``."""
+
+    allowed_networks: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_ALLOWED_NETWORKS),
+        json_schema_extra={"x-long": True},
+        description="允许访问的网段 (如 192.168.0.0/16, 也可以写单个地址). 本机永远可以访问; 不在这些网段里的设备打开页面、调用接口都会被拒绝. 留空 = 只有本机能用. 改完立即生效",
+    )
+
+    @field_validator("allowed_networks", mode="before")
+    @classmethod
+    def _normalize_networks(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        return normalize_networks(value)
+
+
 class SeriesShelfConfig(SettingsModel):
     """(fork) 片库「系列」页签海报模式: 每个系列一行, 放不下时左右翻. 只由前端读取."""
 
@@ -4043,6 +4061,7 @@ class HotSettings(SettingsModel):
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
     community_cast: CommunityCastConfig = Field(default_factory=CommunityCastConfig)  # (fork)
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
+    access: AccessConfig = Field(default_factory=AccessConfig)  # (fork) 允许访问的网段
     series_shelf: SeriesShelfConfig = Field(default_factory=SeriesShelfConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
