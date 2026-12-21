@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 from ...aggregate import compute_merge_updates
 from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
-from ...db.discard import DiscardRecord
+from ...db.discard import DiscardedCountMismatch, DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.models import (
     MediaFile,
@@ -31,8 +31,10 @@ from ...handlers.scrape import pick_bound_file
 from ...javlibrary_sync.codes import number_key
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
+from ...lineage import runtime as lineage_runtime
 from ...media import manual_crop_image
 from ...media.cover_orient import crop_source
+from ...media.discard_data import delete_discarded_data
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import ResourceStore
 from ...media.user_import import import_upload
@@ -52,6 +54,8 @@ from ..models import (
     CropPosterRequest,
     DiscardArchiveStatus,
     DiscardBatchSkipped,
+    DiscardedDataDeleteRequest,
+    DiscardedDataDeleteResponse,
     DiscardRestoreMode,
     DiscardSkipReason,
     FilePhaseSummary,
@@ -619,6 +623,45 @@ async def set_metadata_locks(metadata_id: int, req: MetadataLocksRequest, repo: 
         raise HTTPException(status_code=404, detail="影片不存在")
     logger.info("metadata locks updated", metadata_id=metadata_id, fields=[str(field) for field in req.fields])
     return to_resp(MetadataResponse, metadata)
+
+
+@router.delete("/discarded-data")
+async def delete_all_discarded_data(
+    req: DiscardedDataDeleteRequest, repo: RepoDep, runtime: RuntimeDep
+) -> DiscardedDataDeleteResponse:
+    """(fork) 删除全部弃置片的项目数据: 数据库里它们的影片与关联、第二层记录, 数据目录 ``discarded/`` 里它们的缓存文件.
+
+    **不动 NAS / 115 上的任何文件** (视频、字幕、rar、``.data`` 包、NFO、图片都留着); 不能恢复.
+    二次确认: ``confirm`` 须等于此刻弃置片的数量 (字符串), 对不上 409 且什么也不删 (数量在删除的事务里核对).
+    只对已弃置的片生效. 必须声明在 ``/{metadata_id}`` 之前, 否则 ``discarded-data`` 会被当成影片 ID.
+    """
+    try:
+        expected = int(req.confirm.strip())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="confirm 须是弃置片数量 (整数)") from None
+    try:
+        report = await delete_discarded_data(
+            repo, runtime.resource_store, lineage_runtime.get_store(), expect_count=expected
+        )
+    except DiscardedCountMismatch as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; 请刷新后按现有数量重新确认") from exc
+    return DiscardedDataDeleteResponse(**asdict(report))
+
+
+@router.delete("/{metadata_id}/discarded-data")
+async def delete_discarded_data_of(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) -> DiscardedDataDeleteResponse:
+    """(fork) 删除一部弃置片的项目数据 (范围与不动 NAS / 115 同 ``DELETE /metadata/discarded-data``). 没弃置的片 409, 不存在 404."""
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if metadata.discarded_at is None:
+        raise HTTPException(status_code=409, detail="这部片没有被弃置, 只有弃置片的数据可以单独删除")
+    report = await delete_discarded_data(
+        repo, runtime.resource_store, lineage_runtime.get_store(), metadata_id=metadata_id
+    )
+    if report.deleted == 0:  # 判定之后被撤销弃置或已被删
+        raise HTTPException(status_code=409, detail="这部片已不是弃置状态, 没有删除任何数据")
+    return DiscardedDataDeleteResponse(**asdict(report))
 
 
 @router.delete("/{metadata_id}", status_code=204)

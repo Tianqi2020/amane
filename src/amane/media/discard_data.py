@@ -11,19 +11,29 @@ NAS / 115 上的文件一概不碰, 这里只动数据目录.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+import asyncio
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 import structlog
 
 from .archive_still import archive_refs
-from .resource_store import RESOURCE_URL_PREFIX, ResourceStore, _url_hash, is_discarded_rel
+from .resource_store import (
+    DISCARDED_DIRNAME,
+    RESOURCE_URL_PREFIX,
+    ResourceStore,
+    _url_hash,
+    is_discarded_rel,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from ..db.models import Metadata, Resource
     from ..db.repository import Repository
+    from ..lineage.store import LineageStore
 
 logger = structlog.get_logger()
 
@@ -47,7 +57,20 @@ class MoveReport:
         self.failed += other.failed
 
 
-def film_resource_refs(meta: Metadata) -> list[str]:
+class HasResourceRefs(Protocol):
+    """带着资源引用的影片 (``Metadata`` 或删除前的快照 ``DeletedFilm``)."""
+
+    @property
+    def poster_urls(self) -> list[str]: ...
+    @property
+    def thumb_urls(self) -> list[str]: ...
+    @property
+    def trailer_urls(self) -> list[str]: ...
+    @property
+    def extrafanart_urls(self) -> dict[str, list[str]]: ...
+
+
+def film_resource_refs(meta: HasResourceRefs) -> list[str]:
     """这部片引用的全部资源地址 (去重, 保序): 海报、封面、预告片、各站剧照, 以及下架片剧照的存档键."""
     refs: list[str] = []
     seen: set[str] = set()
@@ -180,3 +203,104 @@ async def migrate_discarded_resources(repo: Repository, store: ResourceStore) ->
             break
     total.films = offset
     return total
+
+
+@dataclass(slots=True)
+class DeleteReport:
+    """「删除弃置片的数据」的结果."""
+
+    deleted: int = 0
+    numbers: list[str] = field(default_factory=list)
+    resources_removed: int = 0
+    bytes_freed: int = 0
+    resource_failures: int = 0
+    lineage_rows: int = 0
+    lineage_error: str | None = None
+
+
+async def _all_film_refs(repo: Repository) -> set[str]:
+    """库里现存的全部影片 (弃置的也算) 与演员引用的资源地址."""
+    found: set[str] = set()
+    offset = 0
+    while True:
+        batch, _total = await repo.list_metadata(offset=offset, limit=_PAGE)
+        if not batch:
+            break
+        for meta in batch:
+            found.update(film_resource_refs(meta))
+        offset += len(batch)
+        if len(batch) < _PAGE:
+            break
+    offset = 0
+    while True:
+        actors = await repo.list_actors(offset=offset, limit=_PAGE)
+        if not actors:
+            break
+        for actor in actors:
+            found.update(u for u in (actor.image_urls or []) if u)
+        offset += len(actors)
+        if len(actors) < _PAGE:
+            break
+    return found
+
+
+def _prune_discarded_dirs(root: Path) -> None:
+    """删掉 ``discarded/`` 里清空后留下的空目录 (自下而上; 目录本身也在空了之后删)."""
+    if not root.is_dir():
+        return
+    for dirpath, _dirs, _files in sorted(os.walk(root), key=lambda item: len(item[0]), reverse=True):
+        try:
+            Path(dirpath).rmdir()
+        except OSError:
+            continue
+
+
+async def delete_discarded_data(
+    repo: Repository,
+    store: ResourceStore,
+    lineage: LineageStore | None,
+    *,
+    metadata_id: int | None = None,
+    expect_count: int | None = None,
+) -> DeleteReport:
+    """删除弃置片的项目数据 (只对已弃置的片): 数据库里影片与关联 (``repo.delete_discarded_metadata``)、第二层里属于它们的记录、
+    数据目录里它们的缓存文件 (``discarded/`` 里的, 以及别处没人再引用的资源记录).
+
+    **不碰 NAS / 115 上的任何文件**: 这里只经过资源库 (数据目录) 与两个数据库. 没弃置的片、演员也在引用的资源保留.
+    ``metadata_id`` 为 ``None`` 即删全部, 此时 ``expect_count`` 是用户确认的数量 (对不上抛 ``DiscardedCountMismatch``).
+    """
+    deleted = await repo.delete_discarded_metadata(metadata_id, expect_count=expect_count)
+    report = DeleteReport(
+        deleted=len(deleted), numbers=[f"{f.number}|{f.variant}" if f.variant else f.number for f in deleted]
+    )
+    if not deleted:
+        return report
+    if lineage is not None:
+        try:
+            report.lineage_rows = await lineage.delete_film_records((f.id, f.number, f.variant) for f in deleted)
+        except Exception as exc:
+            report.lineage_error = str(exc)
+            logger.warning("discarded films lineage cleanup failed", error=str(exc), exc_info=True)
+    remaining = await _all_film_refs(repo)
+    victims: dict[str, Resource] = {}
+    for film in deleted:
+        for row in await _rows(store, film_resource_refs(film)):
+            if not (_aliases(row) & remaining):
+                victims.setdefault(row.url, row)
+    for url in victims:
+        try:
+            report.bytes_freed += await store.invalidate(url)
+            report.resources_removed += 1
+        except OSError as exc:
+            report.resource_failures += 1
+            logger.warning("discarded resource delete failed", url=url, error=str(exc))
+    await asyncio.to_thread(_prune_discarded_dirs, store.data_dir / DISCARDED_DIRNAME)
+    logger.warning(
+        "discarded films data deleted",
+        deleted=report.deleted,
+        resources=report.resources_removed,
+        bytes=report.bytes_freed,
+        lineage_rows=report.lineage_rows,
+        failures=report.resource_failures,
+    )
+    return report

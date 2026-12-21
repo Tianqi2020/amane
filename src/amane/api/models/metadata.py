@@ -451,6 +451,26 @@ class MetadataDiscardRestoreBatchRequest(BaseModel):
     )
 
 
+class DiscardedDataDeleteRequest(BaseModel):
+    """删除全部弃置片的数据: ``confirm`` 须等于此刻弃置片的数量 (字符串), 对不上就拒绝, 什么也不删."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: str = Field(description="弃置片数量 (十进制字符串); 与服务端此刻数出的数量不符时 409")
+
+
+class DiscardedDataDeleteResponse(BaseModel):
+    """删除弃置片的数据的结果. 只涉及项目数据 (数据库、数据目录), NAS / 115 上的文件不在其中."""
+
+    deleted: int = Field(description="删掉的影片数")
+    numbers: list[str] = Field(default_factory=list, description="删掉的番号 (有版本区分的带 |版本)")
+    resources_removed: int = 0
+    bytes_freed: int = 0
+    resource_failures: int = 0
+    lineage_rows: int = Field(default=0, description="第二层里一并删掉的记录行数")
+    lineage_error: str | None = Field(default=None, description="第二层清理失败的原因 (数据库里的数据已删)")
+
+
 class DiscardBatchSkipped(BaseModel):
     metadata_id: int
     reason: DiscardSkipReason

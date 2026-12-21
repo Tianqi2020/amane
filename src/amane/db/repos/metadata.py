@@ -32,7 +32,7 @@ from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..completeness import missing_condition, stats_columns
-from ..discard import DiscardRecord
+from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord
 from ..facet_rules import RulesByKind
 from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
 from ..models import (
@@ -162,6 +162,21 @@ def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[s
         return dict(raw)
     drop = set(sites)
     return {key: value for key, value in raw.items() if key.split(":", 1)[0] not in drop}
+
+
+async def _delete_cascading_children(session: AsyncSession, metadata_ids: list[int]) -> None:
+    """(fork) 外键声明了 ``ON DELETE CASCADE`` 指向 ``metadata.id`` 的子表, 显式删这些影片的行 (不依赖连接上的外键开关).
+    子表由表定义枚举, 新增的子表自动带上; 只删 ``ON DELETE CASCADE`` 的, 其它引用 (如 ``media_files``) 不动."""
+    from sqlmodel import SQLModel
+
+    for table in SQLModel.metadata.sorted_tables:
+        for fk in table.foreign_keys:
+            if fk.column.table.name != "metadata" or fk.column.name != "id":
+                continue
+            if (fk.ondelete or "").upper() != "CASCADE":
+                continue
+            for chunk in chunks(metadata_ids):
+                await session.exec(sqla_delete(table).where(fk.parent.in_(chunk)))  # type: ignore[call-overload]
 
 
 def _archive_deleted_film(metadata: Metadata) -> None:
@@ -1728,6 +1743,61 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.commit()
         await self._drop_embeddings([metadata_id])
         return True
+
+    async def delete_discarded_metadata(
+        self, metadata_id: int | None = None, *, expect_count: int | None = None
+    ) -> list[DeletedFilm]:
+        """(fork) 删除弃置片的数据库数据 (影片行、关联、挂在它名下的审核等记录), 只对已弃置的片生效.
+
+        ``metadata_id`` 给出时只删这一部 (不存在或没弃置返回空表); ``None`` 时删全部弃置片, 此时 ``expect_count``
+        必须等于事务内数出的弃置片数量, 否则抛 ``DiscardedCountMismatch``、什么也不删.
+        是否弃置、数量都在写事务里重新判定: 判定之后被撤销弃置的片不会被删. 返回删掉的片的快照 (按 id).
+        不碰任何文件: 数据目录的缓存文件与第二层记录由调用方在这之后清, NAS / 115 上的文件不属于这里.
+        删前的各站快照照常归档 (同普通删除), 编号与数量先写一行日志.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            if metadata_id is None:
+                rows = list(
+                    (
+                        await session.exec(
+                            select(Metadata).where(col(Metadata.discarded_at).is_not(None)).order_by(col(Metadata.id))
+                        )
+                    ).all()
+                )
+                if expect_count is not None and len(rows) != expect_count:
+                    raise DiscardedCountMismatch(len(rows))
+            else:
+                one = await session.get(Metadata, metadata_id)
+                rows = [one] if one is not None and one.discarded_at is not None else []
+            if not rows:
+                return []
+            snapshots = [
+                DeletedFilm(
+                    id=int(m.id),
+                    number=m.number,
+                    variant=m.variant,
+                    poster_urls=list(m.poster_urls or []),
+                    thumb_urls=list(m.thumb_urls or []),
+                    trailer_urls=list(m.trailer_urls or []),
+                    extrafanart_urls={k: list(v) for k, v in (m.extrafanart_urls or {}).items()},
+                )
+                for m in rows
+                if m.id is not None
+            ]
+            logger.warning(
+                "discarded films data deleting",
+                count=len(snapshots),
+                numbers=[f"{f.number}|{f.variant}" if f.variant else f.number for f in snapshots],
+            )
+            ids = [f.id for f in snapshots]
+            for m in rows:
+                _archive_deleted_film(m)
+                await cascade_delete_metadata(session, m)
+            await _delete_cascading_children(session, ids)
+            await session.commit()
+        await self._drop_embeddings(ids)
+        return snapshots
 
     async def batch_delete_metadata(self, ids: list[int]) -> tuple[int, int]:
         """级联与 :meth:`delete_metadata` 一致, 单个事务. 不存在的 id 计入 missing."""

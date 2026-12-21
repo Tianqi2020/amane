@@ -1,5 +1,7 @@
 """弃置影片的落库记录: ``Metadata.discard`` JSON 列的形状."""
 
+from dataclasses import dataclass, field
+
 from pydantic import BaseModel, Field
 
 
@@ -34,3 +36,24 @@ class DiscardRecord(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     comment: str = ""
     archives: list[DiscardedArchive] = Field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class DeletedFilm:
+    """(fork) 「删除弃置片的数据」删掉的一部片的快照 (删之前取下): 清它在数据目录里的缓存文件要用它引用的资源地址."""
+
+    id: int
+    number: str
+    variant: str
+    poster_urls: list[str] = field(default_factory=list)
+    thumb_urls: list[str] = field(default_factory=list)
+    trailer_urls: list[str] = field(default_factory=list)
+    extrafanart_urls: dict[str, list[str]] = field(default_factory=dict)
+
+
+class DiscardedCountMismatch(Exception):
+    """「删除全部弃置片的数据」的确认数量与此刻的弃置片数量对不上 (在删除所在的事务里核对, 不删任何东西)."""
+
+    def __init__(self, actual: int) -> None:
+        super().__init__(f"弃置片现有 {actual} 部, 与确认的数量不符")
+        self.actual = actual
