@@ -89,6 +89,33 @@ def normalize_long_text(value: str | None) -> str | None:
 _PROMO_FEATURE = re.compile(
     r"(?:^|(?<=[。！!？?\s▼▽■□◆◇●○★☆]))[▼▽■□◆◇●○★☆※ \t]*特集[^\n]*?はこちら[^\n]*", re.MULTILINE
 )
+# 旧版 DMM 页面: 简介末尾「特集」单独成行作标题, 下一行是入口 (「…はこちら！」或只有专题名).
+_PROMO_FEATURE_BLOCK = re.compile(r"(?:\A|\n)[▼▽■□◆◇●○★☆※ \t]*特集[ \t]*[:：]?[ \t]*\n[^\n]*\s*\Z")
+# 商品 / 法务 / 特典配送的注意书き (不是剧情): 「※」起头的一段 (【※…】整段, 不带括号的删到句号、下一个「※」或行尾, 年龄声明后的英文括注一并),
+# 里面有下列固定说法才删; 「※」只是正文里的强调或题材说明 (「※BDSMとは…」「※通常版+15分…」) 不动.
+_JA_NOTICE_UNIT = re.compile(
+    r"[【\[［][ \t]*※[^】\]］\n]{1,200}[】\]］]"
+    r"|※[^\n。※]{1,200}(?:。|(?=※)|$)(?:[ \t]*[(（][ \t]*All[^)）\n]{0,120}[)）])?",
+    re.MULTILINE,
+)
+_JA_NOTICE_MARKERS = re.compile(
+    r"(?:画像|映像|画質)[^。】\n]{0,6}(?:音声|音質)[^。】\n]{0,30}(?:乱れ|ノイズ|不良|不具合)"
+    r"|\d+歳未満の出演者はおりません|出演者は全て\d+歳以上の成人|成人に制服のコスプレをさせています"
+    r"|特典[^。】\n]{0,30}(?:同梱|終了しました|追加|お選びいただけません)|(?:チェキ|アクリルカード)[^。】\n]{0,30}同梱"
+    r"|パッケージ表記と収録時間が異なる|キャンペーン対象外|購入済|Myライブラリ|お知らせメール"
+)
+# 出演合意声明: 第二句不带「※」, 整段删到「ご理解のほどお願いいたします」.
+_JA_CONSENT_NOTICE = re.compile(
+    r"※[ \t]*本作は出演者合意の元に[^\n]*?(?:ご理解のほど(?:よろしく)?お願い(?:いた|致)します。?|$)", re.MULTILINE
+)
+# 存档 DMM 页的促销活动说明: 从行首「タイトルに… / 特典は…」删到末尾, 里面要有「対象作品」和「特典 / プレゼント」.
+_JA_CAMPAIGN_TAIL = re.compile(r"(?:\A|\n)(?:タイトルに|特典は)[^\n]*(?:\n[^\n]*)*\Z")
+# 画质声明的中文机翻版 (「【※图片、音轨可能会有损坏的情况…敬请谅解】」等): 括号里同时有画面类词、声音类词与声明用语.
+_ZH_QUALITY_NOTICE = re.compile(
+    r"[【\[［(（][ \t]*※?[^】\]］)）\n]{0,60}?(?:图像|图片|画面|影像|画像)[^】\]］)）\n]{0,8}?(?:声音|音频|音轨|音声)"
+    r"[^】\]］)）\n]{0,80}[】\]］)）][ \t]*※?"
+)
+_ZH_QUALITY_WORDS = ("谅解", "缺陷", "不良", "质量", "混乱", "损坏", "扭曲", "失真", "干扰", "杂音")
 _PROMO_DELIVERY = re.compile(r"[ \t]*※[ \t]*配信方法によって収録内容が異なる場合があります。?")
 # 两端必须是完整的横线段 (前后不再是 -), 一整条横线不会自己夹住自己.
 _PROMO_BOXED = re.compile(r"(?<!-)-{10,}(?!-)(.*?)(?<!-)-{10,}(?!-)", re.DOTALL)
@@ -160,6 +187,19 @@ def _drop_promo_box(match: re.Match[str]) -> str:
     return "" if any(word in match.group(1) for word in _PROMO_BOXED_KEYWORDS) else match.group(0)
 
 
+def _drop_ja_notice(match: re.Match[str]) -> str:
+    return "" if _JA_NOTICE_MARKERS.search(match.group()) else match.group()
+
+
+def _drop_ja_campaign(match: re.Match[str]) -> str:
+    block = match.group()
+    return "" if "対象作品" in block and ("特典" in block or "プレゼント" in block) else block
+
+
+def _drop_zh_quality(match: re.Match[str]) -> str:
+    return "" if any(word in match.group() for word in _ZH_QUALITY_WORDS) else match.group()
+
+
 def _drop_promo_coupon(match: re.Match[str]) -> str:
     return "" if any(marker in match.group() for marker in _PROMO_COUPON_MARKERS) else match.group()
 
@@ -189,6 +229,11 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
         return None
     text = _PROMO_BOXED.sub(_drop_promo_box, value)
     text = _PROMO_COUPON.sub(_drop_promo_coupon, text)
+    text = _JA_CAMPAIGN_TAIL.sub(_drop_ja_campaign, text)
+    text = _JA_CONSENT_NOTICE.sub("", text)
+    text = _JA_NOTICE_UNIT.sub(_drop_ja_notice, text)
+    text = _ZH_QUALITY_NOTICE.sub(_drop_zh_quality, text)
+    text = _PROMO_FEATURE_BLOCK.sub("", text)
     text = _PROMO_FEATURE.sub("", text)
     text = _PROMO_DELIVERY.sub("", text)
     text = _PROMO_CREDIT.sub("", text)

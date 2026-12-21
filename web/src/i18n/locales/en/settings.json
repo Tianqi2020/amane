@@ -37,7 +37,8 @@
     "reviews": "Review re-judge",
     "release_versions": "Release versions",
     "community_cast": "FC2 community records",
-    "name_zh": "Chinese names"
+    "name_zh": "Chinese names",
+    "series_catalog": "Series completion images"
   },
   "layout": {
     "groups": {
@@ -3844,6 +3845,38 @@
           "dual": "Chinese and original",
           "zh": "Chinese only (original when missing)",
           "original": "Original only"
+        }
+      }
+    },
+    "series_catalog": {
+      "image_download": {
+        "label": "Download pace",
+        "description": "How covers and stills are downloaded when series lists are refreshed, set per site whose listing the work comes from: with multithreading several works download at once, otherwise one at a time; before each image it can wait a fixed number of seconds or a random time between the lower and upper bound. Actual speed is still capped by Default Rate Limit and per-host rate limits (5 per second for image hosts without their own limit)",
+        "options": {
+          "dmm": "DMM",
+          "mgstage": "MGSTAGE"
+        },
+        "$": {
+          "label": "Site",
+          "parallel": {
+            "label": "Multithreaded"
+          },
+          "workers": {
+            "label": "Works at once"
+          },
+          "interval": {
+            "label": "Wait",
+            "options": {
+              "fixed": "Fixed",
+              "random": "Random"
+            }
+          },
+          "interval_s": {
+            "label": "Seconds (lower bound when random)"
+          },
+          "interval_max_s": {
+            "label": "Random upper bound (s)"
+          }
         }
       }
     }

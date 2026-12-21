@@ -1102,6 +1102,7 @@ async def execute_graph(
         load_actor_identity=load_actor_identity,
         check_costar_identity=check_costar_identity,
     )
+    _fill_foreign_only_plot(graph, state)  # (fork)
     _freeze_unrequested_on_demand(state, snapshots)
     _fill_actor_genders(state.result, _gender_sources(state))
     state.disagreements = find_field_disagreements(
@@ -2144,6 +2145,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 continue
             if field not in FACET_RULE_FIELDS:
                 value = getattr(data, field, None)
+                if field == MetadataField.PLOT:
+                    value = strip_promo_boilerplate(value)  # (fork) 只有宣传套话的简介不算有值
                 if not value:
                     continue
                 if acceptable_text(field, value, graph.field_language, strict=True):
@@ -2200,7 +2203,13 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         if field not in state.result.field_sources and romanized is not None and not interrupted:
             _fill_resolved(state.result, field, romanized[1], romanized[0])
             state.field_notes.setdefault(str(field), []).append(f"romanized_only:{romanized[0]}")
-        if field not in state.result.field_sources and fallback is not None and not interrupted:
+        # (fork) 简介的罗马字兜底推迟到第三段之后 (``_fill_foreign_only_plot``): 先让兜底站补日文原文.
+        if (
+            field not in state.result.field_sources
+            and fallback is not None
+            and not interrupted
+            and field != MetadataField.PLOT
+        ):
             _fill_scalar(state.result, field, fallback[1], fallback[0])
             _strip_foreign_edition(state, field, fallback[0])
         if field == MetadataField.SERIES:
@@ -2278,6 +2287,35 @@ def _refresh_editions(state: ExecutionState) -> None:
         notes = state.field_notes.setdefault("edition", [])
         if "undecided" not in notes:
             notes.append("undecided")
+
+
+FOREIGN_LANGUAGE_ONLY_NOTE = "foreign_language_only"
+"""(fork) 简介只有罗马字写法可取时的字段备注 (``foreign_language_only:<快照键>``); 取到后照常进翻译."""
+
+
+def _fill_foreign_only_plot(graph: FetchGraph, state: ExecutionState) -> None:
+    """(fork) 第三段之后简介仍为空: 按字段链、再按允许补简介的兜底站 (通过身份核对的先后) 取第一个罗马字写法.
+
+    只取严格口径拒掉、非严格口径接受的写法 (``acceptable_text``), 即链上与兜底站都只有罗马字写法时才走到这里; 旧 NFO 不是可信来源, 不取.
+    """
+    field = MetadataField.PLOT
+    if field in state.result.field_sources or state.result.plot:
+        return
+    usable = state.usable
+    chained = [(node.cache_key, usable.get(node.cache_key)) for node in graph.field_chains[field]]
+    rescued = [(cand.key, cand.data) for cand in state.rescue_candidates if field in cand.allowed]
+    for key, data in [*chained, *rescued]:
+        plot = strip_promo_boilerplate(data.plot) if data is not None else None
+        if data is None or not plot or key.split(":", 1)[0] == SiteName.LOCAL_NFO:
+            continue
+        if acceptable_text(field, plot, graph.field_language, strict=True) or not acceptable_text(
+            field, plot, graph.field_language, strict=False
+        ):
+            continue
+        _fill_scalar(state.result, field, data, key)
+        _record_source_ref(state.result, key, data)
+        state.field_notes.setdefault(str(field), []).append(f"{FOREIGN_LANGUAGE_ONLY_NOTE}:{key}")
+        return
 
 
 def _strip_foreign_edition(state: ExecutionState, field: MetadataField, key: SourceKey) -> None:
@@ -2553,9 +2591,10 @@ def _costar_lists_of(
 def acceptable_text(
     field: MetadataField, value: object, field_language: Mapping[MetadataField, Language], *, strict: bool
 ) -> bool:
-    """标题 / 简介候选能否被采用: 含解码替换字符的永不采用; 标题目标语言是日文时, 只可能是中文的写法不当作日文原名.
+    """标题 / 简介候选能否被采用: 含解码替换字符的永不采用; 标题目标语言是日文时, 只可能是中文的写法不当作日文原名;
+    简介目标语言是中文 / 日文时, 罗马字 (英文) 写法不算合格 (多语言站缺这种语言时会退回英文).
 
-    ``strict`` 为 False 只拦乱码: 整条链上都没有合格候选时用它兜底, 不让标题为空.
+    ``strict`` 为 False 只拦乱码: 整条链上都没有合格候选时用它兜底, 不让字段为空 (简介的兜底见 ``_fill_foreign_only_plot``).
     """
     if field not in (MetadataField.TITLE, MetadataField.PLOT) or not isinstance(value, str):
         return True
@@ -2563,7 +2602,13 @@ def acceptable_text(
         return False
     if strict and field == MetadataField.TITLE and field_language.get(field) == Language.JP:
         return not looks_chinese_not_japanese(value)
+    if strict and field == MetadataField.PLOT and field_language.get(field) in CJK_PLOT_LANGUAGES:  # (fork)
+        return not is_romanized(value)
     return True
+
+
+CJK_PLOT_LANGUAGES: frozenset[Language] = frozenset({Language.JP, Language.ZH_CN, Language.ZH_TW})
+"""(fork) 简介目标是这些语言时, 罗马字写法排在所有日文 / 中文写法之后: 日文原文翻译出的中文比英文转译的准."""
 
 
 def _resolve_lang(
@@ -2766,6 +2811,9 @@ def _fill_scalar(
         # 标题清洗词表只在取值时用: 第一层快照与 ``raw`` 存的是来源原文, 改词表不会让快照变.
         # 标记可能挡在番号前面: 清完词表再剥一次番号前缀.
         result.title = strip_number_prefix(strip_title_noise(data.title, _TITLE_NOISE.get()), data.number)
+    elif field == MetadataField.PLOT:
+        # (fork) 宣传套话 (配信声明、画质声明、特集入口等) 同样只在取值时去: 第一层快照存来源原文, 翻译拿到的是去过的.
+        result.plot = strip_promo_boilerplate(data.plot)
     else:
         setattr(result, field, getattr(data, field))
     result.field_sources[field] = source_key
@@ -3142,12 +3190,13 @@ def _clean_cast_actors(actors: list[FilmActor]) -> list[FilmActor]:
 
 
 def _normalize_source_text(meta: MediaMetadata, site: str | None = None) -> MediaMetadata:
-    """长文本在进入聚合前收成纯文本并去掉宣传套话, 标题开头的本片番号也在这里剥掉 (确定性规则, 第一层快照里的标题也不带); 标题清洗词表不在这里, 见 ``_fill_scalar``.
+    """长文本在进入聚合前收成纯文本, 标题开头的本片番号也在这里剥掉 (确定性规则, 第一层快照里的标题也不带);
+    标题清洗词表与简介里的宣传套话不在这里去 (第一层快照存来源原文), 取值时去, 见 ``_fill_scalar``.
 
     归一只有这一处, 因此字段选择、``raw`` 快照与 merge 拿到的都是同一份规范值;
     函数幂等, 与落库钩子重复调用安全.
     """
-    meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
+    meta.plot = normalize_long_text(meta.plot)
     _decode_short_fields(meta)
     meta.title = strip_number_prefix(meta.title, meta.number)
     if site is not None and site.split(":", 1)[0] in CAST_CLEANED_SITES and meta.actors:  # (fork)

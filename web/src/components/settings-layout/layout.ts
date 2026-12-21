@@ -202,6 +202,7 @@ export const SETTINGS_LAYOUT = [
           },
           // (fork) 原在「整理前检查」页: 同属图片怎么处理
           { section: "scraping", title: "existingImages", fields: ["keep_existing_images"] },
+          { section: "series_catalog" }, // (fork) 系列补全刷新时下作品图片的节奏
 
           // (fork) 原「水印与超分」页
           { section: "watermark" },

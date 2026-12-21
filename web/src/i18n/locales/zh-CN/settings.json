@@ -37,7 +37,8 @@
     "reviews": "审核重审",
     "release_versions": "影片版本",
     "community_cast": "FC2 社区记载",
-    "name_zh": "名称中文版"
+    "name_zh": "名称中文版",
+    "series_catalog": "系列补全下图"
   },
   "layout": {
     "groups": {
@@ -3844,6 +3845,38 @@
           "dual": "中文和原名都显示",
           "zh": "只显示中文 (没有时显示原名)",
           "original": "只显示原名"
+        }
+      }
+    },
+    "series_catalog": {
+      "image_download": {
+        "label": "下图节奏",
+        "description": "刷新系列清单时下作品封面与剧照的方式, 按作品出自哪个网站的一览分开设: 开多线程时几部作品同时下, 关闭时一部一部下; 每张图下载前可等固定秒数, 或在下限与上限之间随机等. 实际速度还受「默认请求速率」与「按主机限速」约束 (图床没单独设时每秒 5 次)",
+        "options": {
+          "dmm": "DMM",
+          "mgstage": "MGSTAGE"
+        },
+        "$": {
+          "label": "网站",
+          "parallel": {
+            "label": "多线程"
+          },
+          "workers": {
+            "label": "同时下几部"
+          },
+          "interval": {
+            "label": "等待方式",
+            "options": {
+              "fixed": "固定",
+              "random": "随机"
+            }
+          },
+          "interval_s": {
+            "label": "等待秒数 (随机时是下限)"
+          },
+          "interval_max_s": {
+            "label": "随机上限秒数"
+          }
         }
       }
     }

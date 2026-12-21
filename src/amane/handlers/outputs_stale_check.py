@@ -21,11 +21,12 @@ from .models import OutputsStaleCheckPayload, OutputsStaleCheckResult, OutputsSt
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from ..config import NameZhConfig, NfoConfig
     from ..db.models import Metadata
     from ..db.repository import Repository
+    from ..enums import DownloadableResource
 
 logger = structlog.get_logger()
 
@@ -42,11 +43,13 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
         repo: Repository,
         nfo_config: Callable[[], NfoConfig],
         name_zh: Callable[[], NameZhConfig] | None = None,  # (fork) 名称中文版: 按写进 NFO 的那份副本比对
+        download_kinds: Callable[[], Collection[DownloadableResource]] | None = None,  # (fork) 没拿到的网址不进副本
     ) -> None:
         super().__init__(payload_t=OutputsStaleCheckPayload, result_t=OutputsStaleCheckResult)
         self._repo = repo
         self._nfo_config = nfo_config
         self._name_zh = name_zh
+        self._download_kinds = download_kinds
 
     async def _query(self, store: OutputsStore, payload: OutputsStaleCheckPayload) -> OutputQuery:
         libraries = await self._repo.list_libraries()
@@ -84,7 +87,8 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
                 metadata = cache.get(metadata_id) if metadata_id is not None else None
                 genders = await self._repo.get_film_actor_genders(metadata) if metadata is not None else None
                 if metadata is not None and self._name_zh is not None:  # (fork)
-                    view = await nfo_view(self._repo, self._name_zh(), metadata, genders)
+                    kinds = self._download_kinds() if self._download_kinds is not None else ()
+                    view = await nfo_view(self._repo, self._name_zh(), metadata, genders, kinds)
                     metadata, genders = view.metadata, view.actor_genders
                 verdict = await classify(row, metadata, options, genders)
                 result.checked += 1

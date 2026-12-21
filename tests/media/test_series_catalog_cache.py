@@ -558,3 +558,41 @@ async def test_incomplete_stills_retry_continues_in_same_set(tmp_path: Path) -> 
     client.calls.clear()
     result = await cache.fill(work)
     assert result is not None and len(result.stills) == 3 and client.calls == [s2[1], s2[2]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payloads", "covers", "stills", "requests"),
+    [
+        # 配信封面 404, 通販封面下到; 剧照第 3 张超出预算: 每次发请求前都先等一次.
+        pytest.param(
+            {MONO: _jpeg(150_000)} | {_still(n): _jpeg(60_000, "red") for n in range(1, 6)},
+            [DIGITAL, MONO],
+            [_still(n) for n in range(1, 6)],
+            [DIGITAL, MONO, _still(1), _still(2), _still(3)],
+            id="every-request",
+        ),
+        # 封面一张都没有: 不再下剧照, 也不多等.
+        pytest.param({}, [DIGITAL], [_still(1)], [DIGITAL], id="no-cover"),
+    ],
+)
+async def test_pause_runs_before_each_request(
+    tmp_path: Path,
+    payloads: dict[str, bytes | _Redirect | _Fail],
+    covers: list[str],
+    stills: list[str],
+    requests: list[str],
+) -> None:
+    events: list[str] = []
+
+    class _Logged(_Client):
+        async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
+            events.append(url)
+            return await super().download(url, dest, **kwargs)
+
+    async def pause() -> None:
+        events.append("pause")
+
+    cache = _cache(tmp_path, _Logged(payloads), max_work_bytes=300_000)
+    await cache.fill(_work(covers, [stills]), pause=pause)
+    assert events == [e for url in requests for e in ("pause", url)]

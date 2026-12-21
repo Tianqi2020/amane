@@ -2,7 +2,11 @@ import { MantineProvider } from "@mantine/core";
 import { cleanup, fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FanartLightbox } from "@/components/media/fanart-lightbox";
+import {
+  FanartLightbox,
+  FanartStrip,
+  NO_SELECTION_CLASS,
+} from "@/components/media/fanart-lightbox";
 
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: MantineProvider });
 
@@ -252,6 +256,15 @@ describe("看图: 不出现选区", () => {
     selection.removeAllRanges();
   });
 
+  it("看图期间 <html> 带禁选样式类, 黑底上按下也不开始选择; 关闭后去掉", () => {
+    const root = document.documentElement;
+    const { unmount } = render(<FanartLightbox images={images} onClose={() => {}} />);
+    expect(root.classList.contains(NO_SELECTION_CLASS)).toBe(true);
+    expect(fireEvent.mouseDown(overlay())).toBe(false);
+    unmount();
+    expect(root.classList.contains(NO_SELECTION_CLASS)).toBe(false);
+  });
+
   it("关闭后焦点回到点开它的元素", () => {
     const opener = document.createElement("button");
     document.body.append(opener);
@@ -261,5 +274,67 @@ describe("看图: 不出现选区", () => {
     unmount();
     expect(document.activeElement).toBe(opener);
     opener.remove();
+  });
+});
+
+function imgOf(container: HTMLElement, src: string): HTMLImageElement {
+  const node = container.querySelector(`img[src="${src}"]`);
+  if (!(node instanceof HTMLImageElement)) throw new Error(`img ${src} not found`);
+  return node;
+}
+
+describe("剧照条: 只显示能加载的图", () => {
+  const stills = ["/a.jpg", "/b.jpg", "/c.jpg"];
+
+  it("加载中与加载失败的都不出框, 计数只算加载成功的, 看图层只翻这些", () => {
+    const onShownChange = vi.fn();
+    const { container } = render(
+      <FanartStrip images={stills} hideFailed onShownChange={onShownChange} />,
+    );
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(onShownChange).toHaveBeenLastCalledWith(0);
+
+    fireEvent.load(imgOf(container, "/a.jpg"));
+    fireEvent.error(imgOf(container, "/b.jpg"));
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.queryByText("imageNotFound")).toBeNull();
+    expect(onShownChange).toHaveBeenLastCalledWith(1);
+
+    fireEvent.load(imgOf(container, "/c.jpg"));
+    const buttons = screen.getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    expect(onShownChange).toHaveBeenLastCalledWith(2);
+
+    // 看图层只有 a、c 两张, 点第二个框打开的是第二张.
+    fireEvent.click(buttons[1]);
+    expect(screen.getByText("2 / 2")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "fanart-1" })).toBeTruthy();
+  });
+
+  it("全部失败时显示 empty, 计数为 0", () => {
+    const onShownChange = vi.fn();
+    const { container } = render(
+      <FanartStrip
+        images={stills}
+        hideFailed
+        onShownChange={onShownChange}
+        empty={<span>没有剧照</span>}
+      />,
+    );
+    for (const src of stills) fireEvent.error(imgOf(container, src));
+    expect(screen.getByText("没有剧照")).toBeTruthy();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(onShownChange).toHaveBeenLastCalledWith(0);
+  });
+
+  it("不开 hideFailed 时每张都出框, 失败的显示「未找到图片」, 计数不算失败的", () => {
+    const onShownChange = vi.fn();
+    const { container } = render(<FanartStrip images={stills} onShownChange={onShownChange} />);
+    expect(screen.getAllByRole("button")).toHaveLength(3);
+    expect(onShownChange).toHaveBeenLastCalledWith(3);
+    fireEvent.error(imgOf(container, "/b.jpg"));
+    expect(screen.getAllByRole("button")).toHaveLength(3);
+    expect(screen.getByText("imageNotFound")).toBeTruthy();
+    expect(onShownChange).toHaveBeenLastCalledWith(2);
   });
 });

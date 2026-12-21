@@ -123,6 +123,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.download_resources": (
         f"{_PIPELINE}::test_download_resources_gates_acquire",
         f"{_PIPELINE}::test_download_resources_extrafanart_only_skips_thumb",
+        "tests/media/test_nfo_obtained.py::test_nfo_view_keeps_only_obtained_urls",
     ),
     "scraping.title_noise_patterns": (
         "tests/aggregate/test_observations.py::test_title_noise_uses_configured_patterns",
@@ -850,6 +851,24 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "unmask.tags": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_censored_tags",),
     "unmask.tag_exclude_sources": (f"{_SCRAPER}::TestScrapeUnmask::test_tag_exclude_sources_and_skip_decision",),
+    # (fork) 系列补全下图节奏
+    "series_catalog.image_download.*.parallel": (
+        "tests/handlers/test_series_refresh.py::test_refresh_downloads_images_with_site_pace",
+        "tests/handlers/test_series_mgstage.py::test_mgstage_only_works_use_mgstage_pace",
+    ),
+    "series_catalog.image_download.*.workers": (
+        "tests/handlers/test_series_refresh.py::test_refresh_downloads_images_with_site_pace",
+    ),
+    "series_catalog.image_download.*.interval": (
+        "tests/handlers/test_series_refresh.py::test_image_pause_waits_fixed_or_random",
+    ),
+    "series_catalog.image_download.*.interval_s": (
+        "tests/handlers/test_series_refresh.py::test_image_pause_waits_fixed_or_random",
+        "tests/media/test_series_catalog_cache.py::test_pause_runs_before_each_request",
+    ),
+    "series_catalog.image_download.*.interval_max_s": (
+        "tests/handlers/test_series_refresh.py::test_image_pause_waits_fixed_or_random",
+    ),
 }
 
 EXEMPT: dict[str, str] = {

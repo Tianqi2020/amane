@@ -1224,6 +1224,7 @@ def build_handlers(
             repo,
             lambda: (hot_source.hot() if hot_source is not None else hot).nfo,
             lambda: (hot_source.hot() if hot_source is not None else hot).name_zh,
+            lambda: (hot_source.hot() if hot_source is not None else hot).scraping.download_resources,
         ),  # (fork)
         TaskType.NAME_LOCALIZE: NameLocalizeHandler(  # (fork) 名称中文版
             repo, hot, translator, web_client, data_dir=state_dir, hot_source=hot_source
@@ -1257,6 +1258,7 @@ def build_handlers(
                 repo,
                 build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
             ),
+            pacing=lambda: (hot_source.hot() if hot_source is not None else hot).series_catalog,  # (fork)
         ),
         TaskType.FACET_DEDUP: FacetDedupHandler(
             repo,

@@ -26,7 +26,14 @@ from ...crawlers.series_facets import (
     work_format,
     work_sources,
 )
-from ...crawlers.series_numbers import group_same_work, merge_columns, normalize_works, number_key, pick_primary
+from ...crawlers.series_numbers import (
+    group_same_work,
+    merge_columns,
+    normalize_works,
+    number_key,
+    pick_primary,
+    preferred_title,
+)
 from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
 from ...crawlers.work_number import canonical_number, repair_number
 from ...enums import SiteName
@@ -457,12 +464,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     continue
                 if primary:
                     row.content_id = work.content_id or row.content_id
-                    row.title = work.title or row.title
+                    row.title = preferred_title(work.title, row.title)  # (fork) 英文兜底不盖掉日文标题
                     row.release = work.release or row.release
                     row.cover_url = work.cover_url or row.cover_url
                     row.actors = work.actors or row.actors
                 else:  # 只补 DMM 行缺的字段
-                    row.title = row.title or work.title
+                    row.title = preferred_title(row.title, work.title)
                     row.release = row.release or work.release
                     row.cover_url = row.cover_url or work.cover_url
                     row.actors = row.actors or work.actors
@@ -472,6 +479,11 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 if number not in seen and _listings(row).get(site.value):
                     _set_listed(row, site, listed=False)
                     session.add(row)
+            # (fork) 这次一览把 cid 写进了另一条同号作品 (旧写法的那条因番号对不上没认出来): 再并一次, 不留同一部的旧条目.
+            await session.flush()
+            rows = list(existing.values())
+            if await self._consolidate_works(session, rows, library):
+                existing = {row.number: row for row in rows}
             await self._align_with_library(session, existing, library)  # (fork)
             if primary:
                 catalog.initialized = True

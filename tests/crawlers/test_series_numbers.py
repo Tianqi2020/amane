@@ -12,6 +12,7 @@ from amane.crawlers.series_numbers import (
     number_key,
     padded_cid_number,
     pick_primary,
+    preferred_title,
 )
 from amane.crawlers.work_number import canonical_number, repair_number
 
@@ -189,3 +190,32 @@ def test_normalize_works_relabels_padded_cid_only_with_a_unique_digit_label() ->
     ]
     # 不是补零过多的 cid 拆出来的番号不重拆.
     assert numbers(SeriesWork(number="T-38003"), SeriesWork(number="T38-033")) == ["T-38003", "T38-033"]
+
+
+@pytest.mark.parametrize(
+    ("primary", "other", "expected"),
+    [
+        ("日本語タイトル", "English", "日本語タイトル"),
+        ("English", "日本語タイトル", "日本語タイトル"),  # 英文兜底让位给日文
+        ("English", "Other English", "English"),
+        ("漢字のみ", "かな", "漢字のみ"),
+        (None, "English", "English"),
+        ("", None, ""),
+        (None, None, None),
+        ("English", None, "English"),
+        ("English", "", "English"),
+    ],
+)
+def test_preferred_title(primary: str | None, other: str | None, expected: str | None) -> None:
+    assert preferred_title(primary, other) == expected
+
+
+def test_merging_keeps_japanese_title_over_english_fallback() -> None:
+    """r18 同一部有只带英文标题的行 (兜底) 与带日文标题的行: 不论哪条为准, 并完都是日文标题."""
+    english = SeriesWork(number="TRE-081", content_id="118tre00081", title="Best Of Collection")
+    japanese = SeriesWork(number="TRE-081", content_id="118tre081", title="日本語のタイトル")
+    for works in ([english, japanese], [japanese, english]):
+        [merged] = normalize_works(works)
+        assert merged.title == "日本語のタイトル"
+    keep = {"number": "TRE-081", "content_id": "118tre00081", "title": "Best Of Collection"}
+    assert merge_columns([keep, {**keep, "title": "日本語のタイトル"}], 0)["title"] == "日本語のタイトル"

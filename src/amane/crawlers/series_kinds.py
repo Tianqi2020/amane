@@ -82,8 +82,9 @@ _SAME_RUNTIME_RATIO = 0.05
 
 _KEYWORDS = re.compile(
     r"総集編|総集篇|傑作選|永久保存|コレクション|\d+枚組|(?<!\d)(?:[2-9]|\d{2,})タイトル"
-    r"|(?<![ァ-ヶー])ベスト(?:セレクション|オブ|・オブ)|(?<![ァ-ヶー])ベスト(?![ァ-ヶー\d])|(?<![A-Za-z])BEST(?![A-Za-z\d])"
+    r"|(?<![ァ-ヶー])ベスト(?:セレクション|オブ|・オブ)|(?<![ァ-ヶー])ベスト(?![ァ-ヶー\d])|(?<![A-Za-z])(?i:best)(?![A-Za-z\d])"
 )
+"""合集关键词. (fork) 英文 Best 不分大小写: 标题有写成 ``Complete Memorial Best`` 的, r18 只有英文标题时也是 ``Best Of``."""
 _REMASTER = re.compile(r"リマスター")
 _AI_REMASTER = re.compile(r"(?:AI|4K)\s*リマスター")
 _RESALE = re.compile(r"【[^】]*(?:アウトレット|プレイバック|再販)[^】]*】")

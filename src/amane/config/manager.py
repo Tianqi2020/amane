@@ -3679,6 +3679,59 @@ class PerformerFlagConfig(SettingsModel):
     )
 
 
+class SeriesImageInterval(StrEnum):
+    """(fork) 系列补全下图的等待方式."""
+
+    FIXED = "fixed"
+    RANDOM = "random"
+
+
+class SeriesImageDownload(SettingsModel):
+    """(fork) 系列补全刷新时从一个网站下作品封面与剧照的节奏."""
+
+    parallel: bool = Field(default=False, description="几部作品同时下; 关闭时一部一部下")
+    workers: int = Field(default=4, ge=2, le=16, description="多线程时同时下几部作品; 关闭多线程时不用")
+    interval: SeriesImageInterval = Field(
+        default=SeriesImageInterval.FIXED, description="每张图下载前的等待: 固定秒数, 或在两个秒数之间随机取"
+    )
+    interval_s: float = Field(default=0.0, ge=0.0, le=60.0, description="固定等待的秒数; 随机时是下限. 0 = 不等")
+    interval_max_s: float = Field(default=0.0, ge=0.0, le=60.0, description="随机等待的上限秒数; 固定时不用")
+
+    @model_validator(mode="after")
+    def _check_random_range(self) -> Self:
+        if self.interval is SeriesImageInterval.RANDOM and self.interval_max_s < self.interval_s:
+            raise ValueError("随机等待的上限不能小于下限")
+        return self
+
+
+SERIES_IMAGE_SITES: tuple[SiteName, ...] = (SiteName.DMM, SiteName.MGSTAGE)
+"""(fork) 系列补全图片来自哪些网站 (DMM 一览与 r18 行的图都在 DMM 图床, MGSTAGE 一览的图在 MGSTAGE 图床)."""
+
+
+def _default_series_image_download() -> dict[str, SeriesImageDownload]:
+    return {str(site): SeriesImageDownload(parallel=True) for site in SERIES_IMAGE_SITES}
+
+
+class SeriesCatalogConfig(SettingsModel):
+    """(fork) 系列补全."""
+
+    image_download: dict[str, SeriesImageDownload] = Field(
+        default_factory=_default_series_image_download,
+        description="刷新清单时各网站下作品图片的节奏; 实际速度还受「按主机限速」约束 (图床默认每秒 5 次)",
+        json_schema_extra={"x-frozen-keys": True},
+    )
+    """键固定为 ``SERIES_IMAGE_SITES``: 缺的补默认 (多线程), 未知键丢弃. 以后接入的来源默认一部一部下 (``SeriesImageDownload()``)."""
+
+    @field_validator("image_download", mode="before")
+    @classmethod
+    def _complete_image_download(cls, v: Any) -> Any:
+        return _complete_frozen_dict(v, _default_series_image_download())
+
+    def pace(self, site: str) -> SeriesImageDownload:
+        """``site`` 的下图节奏; 没登记的网站一部一部下、不等."""
+        return self.image_download.get(site) or SeriesImageDownload()
+
+
 class JavlibrarySyncConfig(SettingsModel):
     """(fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单."""
 
@@ -3958,6 +4011,7 @@ class HotSettings(SettingsModel):
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
+    series_catalog: SeriesCatalogConfig = Field(default_factory=SeriesCatalogConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)
     release_versions: ReleaseVersionsConfig = Field(default_factory=ReleaseVersionsConfig)  # (fork)

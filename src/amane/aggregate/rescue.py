@@ -33,6 +33,7 @@ from ..crawlers.work_number import canonical_number
 from ..enums import ActorGender, MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..rescue_permanent import permanent_failure_reason
+from ..utils.text import strip_promo_boilerplate
 from .actor_merge import ActorEntity, ExtraCostar, gender_key, person_keys, site_group
 from .identity import (
     AUTHORITATIVE_SITES,
@@ -993,7 +994,7 @@ def candidate_value(name: MetadataField, data: MediaMetadata) -> str | int | lis
         case MetadataField.PUBLISHER:
             return data.publisher or None
         case MetadataField.PLOT:
-            return data.plot or None
+            return strip_promo_boilerplate(data.plot)  # (fork) 宣传套话取值时才去, 快照里是原文
         case MetadataField.TAGS:
             return [x for x in data.tags if x] or None
         case MetadataField.POSTER_URLS:
