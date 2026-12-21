@@ -153,7 +153,8 @@
     "page": "刮削取到的页面",
     "scheduled": "定时检查",
     "manual": "手动测试",
-    "request": "请求结果"
+    "request": "请求结果",
+    "login": "登录窗口"
   },
   "state": {
     "logged_in": "已登录",

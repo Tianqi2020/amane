@@ -109,6 +109,15 @@ async def test_login_requires_credentials_and_runs_with_visible_window(client: A
     missing = await client.post("forum/login")
     assert missing.status_code == 422 and missing.json()["detail"] == "missing_credentials"
     await _configure(client, login_username=USER, login_password=PASSWORD)
+    sent: list[dict[str, Any]] = []
+    bus = app.state.runtime.event_bus
+    original_broadcast = bus.broadcast
+
+    async def record(event: Any) -> None:
+        sent.append(event.data)
+        await original_broadcast(event)
+
+    bus.broadcast = record
     started = await client.post("forum/login")
     assert started.status_code == 200 and started.json()["site"] == "forum:x999x"
     body = await _wait_login(client)
@@ -116,6 +125,8 @@ async def test_login_requires_credentials_and_runs_with_visible_window(client: A
     assert [o.window_mode.value for o in launched] == ["visible"]
     status = (await client.get("forum/status")).json()
     assert status["login"]["state"] == "logged_in" and status["login"]["last_login_at"] is not None
+    # 登录成功后通知界面立即重新取登录与连接状态页 (不带 message, 前端不当成日志)
+    assert {"type": "connections.changed"} in sent
     for text in (started.text, str(body), str(status)):
         assert USER not in text and PASSWORD not in text
     assert not app.state.runtime.forum.lock.held

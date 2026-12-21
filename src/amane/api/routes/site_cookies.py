@@ -14,6 +14,8 @@ from fastapi import APIRouter, HTTPException, Request
 from ...config import SiteConfig
 from ...config.clear_guard import CLEAR_CONFIRM_KEY  # (fork)
 from ...connections.checks import TRIGGER_MANUAL, record_check
+from ...connections.log import LOGGED_IN, TRIGGER_LOGIN, connection_log  # (fork)
+from ...connections.notify import announce_connections_changed  # (fork)
 from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
@@ -278,6 +280,10 @@ async def start_login_window(site: str, config: ConfigDep, runtime: RuntimeDep, 
         await _store_cookies(site, _site_config(config, site), cookies, "merge", config, runtime, repo)
         if runtime.sessions is not None:
             runtime.sessions.release_login(site)
+        # (fork) 窗口按测试登录同一套标记判定了已登录: 记一次「已登录」, 状态页不必等下一次定时检查才翻过来;
+        # 状态都写好之后再通知界面重新取状态页.
+        connection_log().observe(site, TRIGGER_LOGIN, LOGGED_IN)
+        await announce_connections_changed(runtime.event_bus)
         logger.info("site cookies saved from login window", site=site, count=len(cookies))
 
     status = runtime.login_windows.start(

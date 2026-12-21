@@ -9,6 +9,7 @@ import {
   listTaskGroupsQueryKey,
   listTasksQueryKey,
 } from "@/client/@tanstack/react-query.gen";
+import { handleControlSignal } from "@/lib/connection-signals"; // (fork)
 import { assertNever, exhaustiveTuple, isOneOf } from "@/lib/exhaustive";
 import { isRecord } from "@/lib/utils";
 import { useConnectionStore } from "@/stores/connection";
@@ -236,6 +237,7 @@ function handleEvent(queryClient: QueryClient, event: WSEvent) {
       if (event.data.type === "system.alerts") {
         queryClient.invalidateQueries({ queryKey: getSystemAlertsQueryKey() });
       }
+      if (handleControlSignal(queryClient, event.data)) break; // (fork) 控制事件不进日志列表
       useLogStore.getState().addEntry(event.data);
       break;
     }

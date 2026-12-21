@@ -1,8 +1,8 @@
 """各来源最近一次的登录 / 密钥观察与最近几次检查记录 (进程内, 落盘到数据目录下的 ``connection-status.json``).
 
 只存状态码与时间, 不存 cookie / 密钥 / 账号, 也不存页面内容; ``detail`` 只放固定的类别字符串 (标记串、失败类别).
-来源有三类: 刮削取到的页面里认出的登录标记 (``trigger=page``)、定时检查与手动测试登录 (``scheduled`` / ``manual``)、
-需要密钥的来源的请求结果 (``request``: 密钥被站点拒绝 / 请求成功).
+来源有四类: 刮削取到的页面里认出的登录标记 (``trigger=page``)、定时检查与手动测试登录 (``scheduled`` / ``manual``)、
+登录窗口登录成功 (``login``, 窗口用与测试登录同一套标记判定已登录)、需要密钥的来源的请求结果 (``request``: 密钥被站点拒绝 / 请求成功).
 
 同一来源连续的页面观察不逐条记: 状态变了、或距上一条记录满 ``HISTORY_GAP_S`` 才追加一条, 免得一次批量刮削把「最近几次」刷满.
 """
@@ -39,6 +39,7 @@ TRIGGER_PAGE = "page"
 TRIGGER_SCHEDULED = "scheduled"
 TRIGGER_MANUAL = "manual"
 TRIGGER_REQUEST = "request"
+TRIGGER_LOGIN = "login"  # (fork) 登录窗口登录成功
 
 
 @dataclass(frozen=True, slots=True)

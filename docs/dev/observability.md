@@ -153,3 +153,4 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 - `login check` (INFO, 登录检查): 每 30 分钟的定时检查与手动「测试登录」各一行 (`site`, `trigger` = `scheduled` / `manual`, `state` = `logged_in` / `logged_out` / `unknown`, `reason`). 站点被暂停 (账号停用、登录熔断、请求预算用完、匿名登录墙冷却) 或没配 cookie 时不请求也不记.
 - `login check failed` / `connection check tick failed` (WARNING): 一次检查或一轮检查抛了意外异常 (带堆栈), 不影响下一轮.
 - 刮削取到的页面里认出的登录标记 (已登录 / 未登录) 和需要密钥的来源的请求结果 (密钥被接受 / 被 401 403 拒绝) 只进状态页的「最近检查」记录 (同一状态 30 分钟内只记一条), 不单独写日志; 登录失效熔断与账号停用仍由原有事件记录.
+- 登录窗口登录成功也记一条「已登录」(`trigger` = `login`, 窗口用与测试登录同一套标记判定), 之后广播 `connections.changed` (`connections/notify.py`, 论坛登录成功同样广播); 前端收到它或 `config.updated` 就重新取状态页 (`web/src/lib/connection-signals.ts`), 不等 60 秒轮询. 这类带 `type`、没有 `message` 的 `log` 事件是控制事件, 不进日志列表.
