@@ -16,6 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...parsing.placeholder import is_placeholder
+from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..models import (
     RESULT_RETRIED_BY_KEY,
@@ -2153,6 +2154,16 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             result = await session.exec(select(Metadata.id).where(*clauses))
             return {i for i in result.all() if i is not None}
+
+    async def romanized_plot_ids(self) -> set[int]:
+        """(fork) 未弃置、简介是罗马字写法 (英文等, 没有假名与汉字) 的条目 id: 调模型的重算把它们排到最后 (见 ``handlers/recompute.py``)."""
+        async with self._session() as session:
+            result = await session.exec(
+                select(Metadata.id, Metadata.plot).where(
+                    col(Metadata.discarded_at).is_(None), col(Metadata.plot).op("GLOB")("*[A-Za-z]*")
+                )
+            )
+            return {i for i, plot in result.all() if i is not None and plot and is_romanized(plot)}
 
     async def all_actor_ids(self) -> list[int]:
         async with self._session() as session:

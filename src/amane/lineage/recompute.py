@@ -496,6 +496,15 @@ async def needs_model_movie_ids(store: LineageStore, prefix: str) -> set[int]:
         return {int(r[0]) for r in await cur.fetchall()}
 
 
+async def run_metadata_ids(store: LineageStore, run_id: str) -> set[int]:
+    """(fork) 这次运行已经写进结果表 (且没被后来的运行取代) 的片: 不按 id 顺序跑的运行据此续跑."""
+    conn = await store.connection()
+    async with conn.execute(
+        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND run_id = ?", [run_id]
+    ) as cur:
+        return {int(r[0]) for r in await cur.fetchall()}
+
+
 def reused_row(previous: Mapping[str, Any], run_id: str) -> dict[str, Any]:
     """把上次的「要模型」结果行拷成这次运行的一行 (去掉底座列, 换运行编号)."""
     row = {k: v for k, v in previous.items() if k != "id" and k not in ao.COMMON_COLUMNS}

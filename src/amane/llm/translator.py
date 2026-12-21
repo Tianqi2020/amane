@@ -8,7 +8,7 @@ import hashlib
 import re
 import time
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,6 +24,7 @@ from pydantic_ai.settings import ModelSettings
 from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
 from ..utils.language import (
+    KANA,
     has_han,
     is_chinese_target,
     is_garbled,
@@ -55,6 +56,7 @@ from .failures import (
     record_success,
 )
 from .model import build_model
+from .model_switch import ModelSwitch
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
 
@@ -184,6 +186,10 @@ _LENGTH_MAX_MIN_CHARS = 60
 _ENGLISH_LENGTH_SCALE = 4
 _LENGTH_MIN_RATIO = 0.08
 _LENGTH_MIN_SOURCE_CHARS = 40
+_KANA_KEPT_RATIO = 0.5
+"""(fork) 目标不是日文时, 译文里的假名数达到原文假名数的这个比例就是主体没译 (合格译文只剩人名与少数专有名词, 全库实测不到两成)."""
+_KANA_KEPT_MIN_SOURCE = 20
+"""(fork) 原文至少这么多个假名才按保留比例判 (太短的原文人名就占了大半)."""
 
 
 _WRAPPER_PREFIX = re.compile(
@@ -223,7 +229,8 @@ def invalid_translation_reason(
     - ``explanatory_wrapper``: 译文带说明性前后缀 (原文里没有);
     - ``length_mismatch``: 译文长度与原文极不相称 (长过原文 6 倍且超过 60 字, 或原文够长而译文不足其 8%).
       目标语言是英文时字母数远多于日文字数, 上限放宽到 4 倍 (24 倍且超过 240 字).
-    - ``untranslated``: (fork) 目标是中文、原文够长而译文里一个汉字都没有: 模型把外文原样吐回 (只会日译中的模型遇到英文原文).
+    - ``untranslated``: (fork) 目标是中文、原文够长而译文里一个汉字都没有: 模型把外文原样吐回 (只会日译中的模型遇到英文原文);
+      或目标不是日文、原文的假名在译文里留下一半以上: 只换了几个字形, 主体还是日文.
     """
     out, src, prompt = _squash(result), _squash(source), _squash(system_prompt)
     if len(prompt) >= _ECHO_WINDOW:
@@ -238,7 +245,15 @@ def invalid_translation_reason(
         return "length_mismatch"
     if target is not None and is_chinese_target(target) and len(src) >= _LENGTH_MIN_SOURCE_CHARS and not has_han(out):
         return "untranslated"  # (fork)
+    if target is not None and target is not Language.JP and _kana_kept(result, source):
+        return "untranslated"  # (fork)
     return _wrapper_reason(result, source)
+
+
+def _kana_kept(result: str, source: str) -> bool:
+    """(fork) 原文的假名在译文里留下了 ``_KANA_KEPT_RATIO`` 以上."""
+    source_kana = len(KANA.findall(source))
+    return source_kana >= _KANA_KEPT_MIN_SOURCE and len(KANA.findall(result)) >= _KANA_KEPT_RATIO * source_kana
 
 
 def _render_placeholders(template: str, target: Language) -> str:
@@ -317,6 +332,8 @@ class LLMTranslator:
         self._gate = gate if gate is not None else translation_gate()  # (fork) 会话级: 看守开 / 合, 见 ``availability``
         # (fork) 原文是罗马字 (英文等, 没有假名与汉字) 时用的模型: 只会日译中的模型 (sakura) 把英文当日文, 常原样吐回
         self._english_model = english_model
+        # (fork) 两种模型不来回切换: 日文 (主模型) 优先, 英文等日文译完再统一译, 见 ``model_switch``
+        self._switch = ModelSwitch() if english_model is not None else None
         self._endpoint = endpoint  # (fork) 服务地址的类别 (``failures.endpoint_category``), 只写日志
         self._cache = cache
         # 热重载会重建 translator; 生产环境传入会话级实例, 使过渡期内旧、新 worker 共用请求.
@@ -712,6 +729,10 @@ class LLMTranslator:
             )
         return _Translated(result, False, BASIS_OBSERVED, translated_at, retry_tag)
 
+    def _model_turn(self, model: Model) -> AbstractAsyncContextManager[None]:
+        """(fork) 轮到这个模型才放行 (日文的主模型优先, 英译模型等日文译完); 没设英译模型时不等."""
+        return self._switch.use(model is not self._english_model) if self._switch is not None else nullcontext()
+
     async def _ask(
         self,
         model: Model,
@@ -744,6 +765,7 @@ class LLMTranslator:
         response = None
         for attempt in (1, 2):
             async with (
+                self._model_turn(model),  # (fork) 模型轮换在拿名额之前: 等着的英文请求不占名额, 见 ``model_switch``
                 self._slots,
                 offline.shared_slot("llm", "translate", self._limiter.time_period),
                 self._limiter,

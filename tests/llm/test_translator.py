@@ -1156,6 +1156,7 @@ class TestExplanatoryWrapper:
 
 
 _EN_PLOT = "Mau is a newcomer who is nervous about her very first shoot in the studio today."
+_JA_PLOT = "素人ホイホイえろきゅんレーベル第2弾!! 今回も揃いも揃った極上美少女たちが、カメラの前でありのままの姿を見せてくれました。"
 
 
 class TestInvalidTranslationReasonTable:
@@ -1193,6 +1194,24 @@ class TestInvalidTranslationReasonTable:
             (_EN_PLOT, "Mau 是新人, 第一次拍摄就很紧张。" * 2, Language.ZH_CN, None),
             (_EN_PLOT[:39], _EN_PLOT[:39], Language.ZH_CN, None),  # 原文不足 40 字 (英文短片名可以原样保留)
             (_EN_PLOT, _EN_PLOT, Language.EN, None),
+            # (fork) 原文的假名留下一半以上: 只换了几个字形, 主体还是日文
+            (_JA_PLOT, _JA_PLOT.replace("極", "极").replace("揃", "齐"), Language.ZH_CN, "untranslated"),
+            (_JA_PLOT, _JA_PLOT, Language.EN, "untranslated"),
+            (_JA_PLOT, _JA_PLOT, Language.JP, None),
+            # 合格译文只留下人名与括起来的专有名词
+            (
+                _JA_PLOT,
+                "这次也聚齐了极品美少女。⟦T1⟧在「ホイホイえろきゅん」里展现了真实的一面, 敬请期待。",
+                Language.ZH_CN,
+                None,
+            ),
+            # 原文假名不足 20 个时不按比例判
+            (
+                "あいうえおかきくけこさしすせそたちつて",
+                "あいうえおかきくけこさしすせそたちつて的",
+                Language.ZH_CN,
+                None,
+            ),
         ],
     )
     def test_table(self, source: str, result: str, target: Language, expected: str | None) -> None:

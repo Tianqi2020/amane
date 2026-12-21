@@ -124,9 +124,21 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         run_id = payload.run_id or uuid.uuid4().hex[:12]
         previous = await store_api.get_run(lineage, run_id) if payload.run_id else None
         counts: Counter[str] = Counter((previous or {}).get("counts") or {})
-        after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
-        if after is not None:
-            ids = [i for i in ids if i > after]
+        if payload.allow_model_calls:
+            # (fork) 用户 2026-12-21 定: 先译日文, 简介是英文的片排到最后, 日文都译完再切英译模型统一译 (见 ``llm/model_switch``).
+            # 不按 id 顺序跑, 续跑看这次运行已经写进结果表的片, 不看游标.
+            after = payload.after_id
+            if after is not None:
+                ids = [i for i in ids if i > after]
+            if previous is not None:
+                finished = await store_api.run_metadata_ids(lineage, run_id)
+                ids = [i for i in ids if i not in finished]
+            english = await self._repo.romanized_plot_ids()
+            ids = [i for i in ids if i not in english] + [i for i in ids if i in english]
+        else:
+            after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
+            if after is not None:
+                ids = [i for i in ids if i > after]
         total = len(ids) + int(counts["done"])
         params = payload.model_dump(mode="json", exclude={"metadata_ids"})
         params["metadata_count"] = len(payload.metadata_ids)

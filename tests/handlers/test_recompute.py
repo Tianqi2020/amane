@@ -636,6 +636,56 @@ async def test_concurrency_overlaps_movies_and_keeps_results_in_id_order(
 
 
 @pytest.mark.asyncio
+async def test_model_run_puts_english_plot_movies_last_and_resumes_by_saved_rows(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 调模型的重算先跑日文, 简介是英文的片排到最后 (日文译完再切英译模型); 续跑看这次运行已写进结果表的片, 不看 id 游标."""
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    english = (await repo.upsert_metadata(number="ENG-001", plot="Mau is a newcomer on her very first shoot.")).id
+    later = (await repo.upsert_metadata(number="JPN-002", plot="あらすじです。")).id
+    assert english is not None and later is not None and first < english < later
+    scrape, _ = _handler(repo, resource_store, spy=True)
+    handler = RecomputeHandler(repo, scrape, lambda: HotSettings().rating, lambda: 1)
+    real = handler._one
+    order: list[int] = []
+
+    async def tracked(metadata_id: int, *args: object, **kwargs: object) -> dict:
+        order.append(metadata_id)
+        return await real(metadata_id, *args, **kwargs)  # type: ignore[arg-type]
+
+    handler._one = tracked  # type: ignore[method-assign]
+    ids = [first, english, later]
+
+    def payload(**kw: object) -> RecomputePayload:
+        return RecomputePayload(
+            scope="metadata_ids",
+            metadata_ids=ids,
+            batch=1,
+            concurrency=1,
+            max_per_second=200,
+            allow_model_calls=True,
+            **kw,
+        )
+
+    done = await handler.handle(payload())
+    assert order == [first, later, english]
+    assert done.result is not None and done.result.done == 3
+
+    # 中途断掉的运行: 只有排在前面的两部写进了结果表, 游标停在比英文那部 id 大的地方; 续跑只补英文那部.
+    run_id = done.result.run_id
+    conn = await lineage.connection()
+    await conn.execute(
+        "UPDATE recompute_results SET superseded_by = -1 WHERE run_id = ? AND metadata_id = ?", [run_id, english]
+    )
+    await conn.commit()
+    order.clear()
+    again = await handler.handle(payload(run_id=run_id))
+    assert order == [english]
+    assert again.result is not None and again.result.run_id == run_id
+
+
+@pytest.mark.asyncio
 async def test_pacer_spaces_starts_by_rate() -> None:
     """(fork) 限速是各部开始时刻的间隔, 和同时跑几部无关."""
     import asyncio
