@@ -158,6 +158,7 @@ from .site_cookies import (
     CookieListResponse,
     CookieSkippedResponse,
     CookieTestResponse,
+    CornerWindowOpenResponse,
     LoginCircuitResponse,
     LoginWindowResponse,
 )
@@ -271,6 +272,7 @@ __all__ = [
     "CookieListResponse",
     "CookieSkippedResponse",
     "CookieTestResponse",
+    "CornerWindowOpenResponse",
     "CostarDecisionResponse",
     "CostarItem",
     "CostarListResponse",

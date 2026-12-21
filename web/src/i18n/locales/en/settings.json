@@ -1878,7 +1878,7 @@
         },
         "corner_window": {
           "label": "Corner Window Clearance",
-          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
+          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. When a solver is configured it is tried first and the window opens only if the solver fails (when the solver cannot pass, it is not tried first again for 30 minutes; by default a banner at the top of the page asks before the window opens). Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
           "enabled": {
             "label": "Enable Corner Window",
             "description": "When off, the listed sites use the solver / local browser engines as before"
@@ -1912,6 +1912,10 @@
           "idle_minutes": {
             "label": "Open Only After Idle (minutes)",
             "description": "Open the window only after you have been away this many minutes (the window shows in the corner for ten-odd seconds); otherwise postponed and retried later. 0 = no idle requirement (still postponed when locked or full screen)"
+          },
+          "confirm": {
+            "label": "Ask Before Opening",
+            "description": "On (default) = when a background scrape needs the window it is not opened right away; a banner at the top of the page asks, and the window opens only when you click Open verification window on it. Meanwhile the site's films go into the fallback failure list and are retried after the check passes. Off = open the window whenever needed. Checks you start yourself (such as Test login) are not affected and open the window directly"
           }
         }
       },

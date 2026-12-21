@@ -5,7 +5,17 @@
 (自动点勾选框 = 自动完成人机验证, 不做). 所以这里只做一件事: 需要时开一个贴着屏幕角落的小窗, 用 ``forum.offscreen`` 的守护 (``SWP_NOACTIVATE`` /
 ``SetWindowPlacement`` + ``SW_SHOWNOACTIVATE``, 不激活) 把它放在设置里的角落与大小, 过了验证就关窗.
 
-流程 (``CornerWindowBackend.fetch``, 由 ``BrowserPool`` 在后端链之前调用):
+2026-12-21: NAS 的 trawl 升到 2.0.1 并开 ``BROWSER_VIRTUAL_DISPLAY`` (虚拟显示里的有界面浏览器, 有 WebGL) 后能过 JavLibrary, 所以小窗改为兜底:
+``BrowserPool`` 先用小窗手里的凭证直连 (``fetch(allow_window=False)``), 没有就先让 solver 过盾 (链里有 solver 且配了地址), solver 过不了才开小窗;
+solver 过不了盾的来源 30 分钟内不再先试 solver (``CORNER_SOLVER_SKIP_S``; 连不上、过载等别的失败只隔 5 分钟), 免得每次开窗前都白等一趟 solver.
+本机开不了窗时不先试 solver, 照用户设的后端顺序走.
+
+开窗前先问 (设置 ``confirm``, 默认开): 后台任务需要开窗时不直接开, 记下该来源「等你确认」(``on_pending(来源, True)`` -> 告警栏横幅),
+这次按推迟返回 (``corner_awaiting_confirm``, 没发请求, 影片记进兜底站失败表稍后补抓); 用户点横幅上的按钮 (``open_on_request``) 才开窗.
+用户主动发起的检查 (``pause_bypass``: 测试登录、连接测试) 本来就是用户点的, 照常直接开窗. 小窗过了或 solver 过了都清掉「等你确认」.
+关掉 ``confirm`` = 需要时直接开窗 (旧行为).
+
+流程 (``CornerWindowBackend.fetch``):
 
 1. 该来源已有凭证 (``cf_clearance`` + 浏览器 UA + 同来源 cookie): 用 curl_cffi 按 UA 所属浏览器族的 TLS 指纹直连取页, 200 且不是挑战页就返回; 403 / 503 / 挑战页作废凭证.
 2. 没有 (或刚作废): 每来源一把锁, 同一时刻只开一个窗. 开窗前依次判定 -- 冷却中 (失败后 2 分钟、上次开窗后 1 分钟内不再开) / 不可用 (非 Windows、没装 camoufox: 交回后端链) /
@@ -14,7 +24,7 @@
    超时 / 启动失败返回带固定错误码的失败 (消息以 ``corner_xxx:`` 开头), 记 warning 日志, 进入冷却; ``BrowserPool`` 把它计入按来源失败暂停 (Q229).
 
 错误码 (``CornerCode``): ``corner_timeout`` / ``corner_launch_failed`` / ``corner_cooldown`` (计入失败暂停); ``corner_profile_busy`` / ``corner_deferred_user_active`` /
-``corner_deferred_locked`` (推迟, 没发请求); ``corner_unavailable`` (本机跑不了, 交回后端链).
+``corner_deferred_locked`` / ``corner_awaiting_confirm`` (推迟, 没发请求); ``corner_unavailable`` (本机跑不了, 交回后端链).
 
 凭证只在内存里 (不落盘、不进日志: 日志只记 cookie 个数).
 """
@@ -44,6 +54,7 @@ from .browser import (
     clearance_impersonate,
     filter_clearance_cookies,
 )
+from .challenge import pause_bypass
 from .errors import BROWSER_PAUSED_DETAIL, FailureKind, FailureReason, RequestFailure, classify_block
 from .login_window import claim_profile, login_window_running, release_profile
 
@@ -75,6 +86,8 @@ class CornerCode(StrEnum):
     PROFILE_BUSY = "corner_profile_busy"
     DEFERRED_USER_ACTIVE = "corner_deferred_user_active"
     DEFERRED_LOCKED = "corner_deferred_locked"
+    AWAITING_CONFIRM = "corner_awaiting_confirm"
+    """开窗前要用户确认 (设置 ``confirm``): 推迟, 等用户点横幅上的按钮."""
     UNAVAILABLE = "corner_unavailable"
 
 
@@ -85,6 +98,7 @@ class CornerWindowSettings:
     corner: CornerSpec = DEFAULT_CORNER
     timeout_s: float = 90.0
     idle_minutes: int = 0
+    confirm: bool = True
 
     @classmethod
     def from_config(cls, config: CornerWindowConfig) -> CornerWindowSettings:
@@ -94,6 +108,7 @@ class CornerWindowSettings:
             corner=CornerSpec(config.width, config.height, config.anchor),
             timeout_s=float(config.timeout_seconds),
             idle_minutes=config.idle_minutes,
+            confirm=config.confirm,
         )
 
 
@@ -188,6 +203,7 @@ class CornerWindowBackend:
         profile_busy: Callable[[str], bool] = login_window_running,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        on_pending: Callable[[str, bool], None] | None = None,
     ) -> None:
         self._settings = settings
         self._profile_dir_for = profile_dir_for
@@ -206,6 +222,9 @@ class CornerWindowBackend:
         self._last_open: dict[str, float] = {}
         self._warned_unavailable = False
         self._closed = False
+        self._pending: dict[str, str] = {}
+        """等用户确认开窗的来源 -> 当时要取的网址 (点按钮时开这个网址)."""
+        self._on_pending = on_pending
         self.opened = 0
         """开过几次窗 (测试与诊断用)."""
 
@@ -227,9 +246,60 @@ class CornerWindowBackend:
     def has_clearance(self, scope: str) -> bool:
         return scope in self._credentials
 
+    def can_open_window(self) -> bool:
+        """本机开得了角落小窗 (Windows 且装了 camoufox); 开不了时 ``BrowserPool`` 照常走后端链, 不改 solver 的位置."""
+        try:
+            return self._available()
+        except Exception:
+            return False
+
+    def pending_scopes(self) -> list[str]:
+        """等用户确认开窗的来源."""
+        return sorted(self._pending)
+
+    def resolved(self, scope: str) -> None:
+        """该来源已经不用开窗了 (solver 过了): 清掉「等你确认」."""
+        if self._pending.pop(scope, None) is not None:
+            self._notify(scope, pending=False)
+
+    def _mark_pending(self, scope: str, url: str) -> None:
+        first = scope not in self._pending
+        self._pending[scope] = url
+        if first:
+            logger.info("corner window awaiting confirmation", scope=scope, code=str(CornerCode.AWAITING_CONFIRM))
+            self._notify(scope, pending=True)
+
+    def _notify(self, scope: str, *, pending: bool) -> None:
+        if self._on_pending is None:
+            return
+        try:
+            self._on_pending(scope, pending)
+        except Exception as exc:  # 告警栏出错不影响取页
+            logger.warning("corner window pending listener failed", error_class=type(exc).__name__)
+
+    async def open_on_request(self, scope: str, url: str) -> tuple[str | None, RequestFailure | None] | None:
+        """用户点了「打开验证窗口」: 不问、不看冷却和「在用电脑」, 马上开窗 (登录窗口开着时仍推迟).
+
+        开等确认时记下的网址, 没有就开 ``url`` (站点首页). 返回 ``None`` = 这个来源不归小窗管或本机开不了窗.
+        """
+        if not self.handles(scope):
+            return None
+        target = self._pending.get(scope) or url
+        host = urlsplit(target).hostname
+        if not host:
+            return None
+        lock = self._locks.setdefault(scope, asyncio.Lock())
+        async with lock:
+            return await self._open_window(
+                target, scope, host, None, self._proxy, self._settings.timeout_s * 1000, user_request=True
+            )
+
     async def close(self) -> None:
         self._closed = True
         self._credentials.clear()
+        for scope in list(self._pending):
+            self._pending.pop(scope, None)
+            self._notify(scope, pending=False)
 
     # --- 取页 ---
 
@@ -241,8 +311,12 @@ class CornerWindowBackend:
         cookies: Mapping[str, str] | None = None,
         timeout_ms: float,
         proxy: str | None = None,
+        allow_window: bool = True,
     ) -> tuple[str | None, RequestFailure | None] | None:
-        """``(正文, 失败)``; 返回 ``None`` = 这个来源 / 这台机器不适用, 调用方改走后端链."""
+        """``(正文, 失败)``; 返回 ``None`` = 这个来源 / 这台机器不适用, 调用方改走后端链.
+
+        ``allow_window=False`` 只用手里的凭证直连 (不开窗): 返回 ``None`` 表示没有可用凭证 (``BrowserPool`` 先让 solver 试, 再决定开窗).
+        """
         if not self.handles(scope):
             return None
         host = urlsplit(url).hostname
@@ -251,7 +325,7 @@ class CornerWindowBackend:
         effective_proxy = proxy or self._proxy
         tried = self._credentials.get(scope)
         reused = await self._reuse(url, scope, host, cookies, effective_proxy, timeout_ms)
-        if reused is not None:
+        if reused is not None or not allow_window:
             return reused
         lock = self._locks.setdefault(scope, asyncio.Lock())
         async with lock:
@@ -342,6 +416,8 @@ class CornerWindowBackend:
         cookies: Mapping[str, str] | None,
         proxy: str | None,
         timeout_ms: float,
+        *,
+        user_request: bool = False,
     ) -> tuple[str | None, RequestFailure | None] | None:
         if not self._available():
             if not self._warned_unavailable:
@@ -352,8 +428,14 @@ class CornerWindowBackend:
                     code=str(CornerCode.UNAVAILABLE),
                 )
             return None
+        if self._settings.confirm and not user_request and not pause_bypass.get():
+            # 开窗前先问: 后台任务不直接开, 等用户点横幅上的按钮
+            self._mark_pending(scope, url)
+            return None, RequestFailure(  # 同推迟 (没发请求); 不每次记日志, 只在刚开始等时记一次 (_mark_pending)
+                kind=FailureKind.UNEXPECTED, message=BROWSER_PAUSED_DETAIL, reason=FailureReason.CLOUDFLARE_CHALLENGE
+            )
         now = self._monotonic()
-        wait = self._cooldown_until.get(scope, 0.0) - now
+        wait = 0.0 if user_request else self._cooldown_until.get(scope, 0.0) - now
         if wait > 0:
             logger.debug("corner window in cooldown", scope=scope, retry_in_s=round(wait))
             return None, RequestFailure(
@@ -362,7 +444,7 @@ class CornerWindowBackend:
                 reason=FailureReason.CLOUDFLARE_CHALLENGE,
             )
         last = self._last_open.get(scope)
-        if last is not None and now - last < REOPEN_MIN_S:
+        if not user_request and last is not None and now - last < REOPEN_MIN_S:
             self._cooldown_until[scope] = last + REOPEN_MIN_S
             return None, RequestFailure(
                 kind=FailureKind.UNEXPECTED,
@@ -372,7 +454,7 @@ class CornerWindowBackend:
         if self._profile_busy(scope):
             return self._defer(scope, CornerCode.PROFILE_BUSY, "login window is open")
         try:
-            blocked = self._blocker(self._settings.idle_minutes)
+            blocked = None if user_request else self._blocker(self._settings.idle_minutes)
         except Exception as exc:
             logger.warning("corner window launch check failed, postponing", error_class=type(exc).__name__)
             return self._defer(scope, CornerCode.DEFERRED_USER_ACTIVE, "launch check failed")
@@ -400,6 +482,8 @@ class CornerWindowBackend:
         finally:
             release_profile(scope)
         logger.info("corner window passed the challenge", scope=scope, credential=scope in self._credentials)
+        self._pending.pop(scope, None)
+        self._notify(scope, pending=False)  # 总是通知: 旧实例 (设置改了重建前) 留下的横幅也一并清掉
         return html, None
 
     async def _run_window(

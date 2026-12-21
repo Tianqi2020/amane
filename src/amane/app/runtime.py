@@ -109,7 +109,7 @@ from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, Asyn
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
-from .alerts import AlertBoard, refresh_dependency_alerts
+from .alerts import AlertBoard, corner_pending_listener, refresh_dependency_alerts
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -169,6 +169,7 @@ def build_network_stack(
     sessions: SessionStore | None = None,
     exit_health: ExitHealth | None = None,  # (fork) 代理池: 热重载时传入同一实例, 冷却记录跨重建保留
     repo: Repository | None = None,  # (fork) minnano 兜底来源复用已抓过的演员页 (找演员与演员页网址); 不传 = 不复用
+    on_corner_pending: Callable[[str, bool], None] | None = None,  # (fork) 角落小窗等确认开窗 -> 告警栏
 ) -> NetworkStack:
     """bootstrap 与热重载共用. r18_db 为会话级只读引擎, 热重载时复用同一实例, 不随配置重建.
 
@@ -260,6 +261,7 @@ def build_network_stack(
                 settings=CornerWindowSettings.from_config(hot.network.browser.corner_window),
                 profile_dir_for=lambda site, base=data_dir: base / "browser-profiles" / site,
                 proxy=hot.network.proxy,
+                on_pending=on_corner_pending,
             )
         browser = BrowserPool(
             default_backends=hot.network.browser.backend,
@@ -762,6 +764,7 @@ class AppRuntime:
             sessions=self.sessions,
             exit_health=self.exit_health,  # (fork) 代理池: 重建时也要传, 否则冷却记录被清空
             repo=self.repo,  # (fork) minnano 复用: 重建时也要传, 否则热重载后兜底来源退回每次搜索
+            on_corner_pending=corner_pending_listener(self.alerts),  # (fork)
         )
         self.web_client = stack.web_client
         assert self.hot_source is not None

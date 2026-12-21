@@ -1685,7 +1685,8 @@ def _require_browser_engine(
 
 class CornerWindowConfig(SettingsModel):
     """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
-    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料."""
+    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, solver 过不了才开窗 (过不了的来源 30 分钟内直接开窗).
+    只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料."""
 
     enabled: bool = True
     """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""
@@ -1701,6 +1702,9 @@ class CornerWindowConfig(SettingsModel):
     """一次开窗过验证的总时限 (秒, 含启动浏览器); 超时关窗并记「corner_timeout」, 之后 2 分钟内不再开窗, 连续失败由「失败暂停」接手."""
     idle_minutes: int = Field(default=0, ge=0, le=240)
     """只在你离开电脑这么多分钟之后才开窗 (开窗的十几秒里窗口会出现在屏幕角落); 没到就推迟, 影片记进兜底站失败表稍后自动补抓. 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)."""
+    confirm: bool = True
+    """开窗前先问我: 后台刮削要开窗时不直接开, 页面顶部横幅提示, 点横幅上的「打开验证窗口」才开; 期间该站的影片记进兜底站失败表, 过了验证后自动补抓.
+    关闭 = 需要时直接开窗. 「测试登录」等你自己点的检查不受影响, 照常直接开窗."""
 
     @field_validator("sites")
     @classmethod

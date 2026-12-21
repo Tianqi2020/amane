@@ -6,15 +6,18 @@ import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   getSystemAlertsQueryKey,
+  openCornerWindowMutation,
   retryLoginCircuitMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SystemAlertResponse } from "@/client";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useSystemAlerts } from "@/hooks/use-system-alerts";
+import { isRecord } from "@/lib/utils";
 
 /**
  * 全局告警栏: 只扫描的库里的同番号提醒、站点登录失效 (已熔断、刮削暂停) 与设置里用到的可选依赖缺失, 每页顶部显示.
  * 文案按告警的 code 本地化; 「重试」只是解除熔断, 之后的刮削重新发请求.
+ * (fork) 角落小窗等确认 (`corner_window_required`): 「打开验证窗口」在屏幕角落开小窗, 过了或超时才返回; 过了后端清掉这条告警.
  */
 export function SystemAlertsBanner() {
   const { t } = useTranslation("common");
@@ -35,6 +38,33 @@ export function SystemAlertsBanner() {
     },
   });
 
+  const openWindow = useAppMutation({
+    mutationOptions: openCornerWindowMutation(),
+    invalidates: [getSystemAlertsQueryKey()],
+    onSuccess: (result) => {
+      notifications.show(
+        result.passed
+          ? {
+              color: "teal",
+              message: t("systemAlerts.cornerWindowRequired.passed", {
+                site: result.site,
+              }),
+            }
+          : {
+              color: "yellow",
+              message: t("systemAlerts.cornerWindowRequired.failed", {
+                site: result.site,
+                code: result.code ?? "",
+              }),
+            },
+      );
+    },
+    errorMessage: (error: unknown) =>
+      isRecord(error) && error.detail === "corner_window_unavailable"
+        ? t("systemAlerts.cornerWindowRequired.unavailable")
+        : undefined,
+  });
+
   const items = data?.items ?? [];
   if (items.length === 0) return null;
   return (
@@ -53,10 +83,12 @@ export function SystemAlertsBanner() {
               alert={alert}
               retrying={retry.isPending}
               onRetry={(site) => retry.mutate({ path: { site } })}
+              opening={openWindow.isPending}
+              onOpenWindow={(site) => openWindow.mutate({ path: { site } })}
               onSettings={() =>
                 void navigate({
                   to: "/settings",
-                  search: { section: alert.code.startsWith("forum_") ? "forum" : "scraping" },
+                  search: { section: settingsSection(alert.code) },
                 })
               }
             />
@@ -68,6 +100,13 @@ export function SystemAlertsBanner() {
 }
 
 type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
+
+/** 「打开设置」落到哪一节: 论坛告警 -> 论坛; 角落小窗 (设置在网络 / 浏览器里) -> 网络; 其余 -> 刮削. */
+function settingsSection(code: string): string {
+  if (code.startsWith("forum_")) return "forum";
+  if (code === "corner_window_required") return "network";
+  return "scraping";
+}
 
 /** 账号停用的恢复时间 (unix 秒) 按本地时区显示. */
 function suspendedUntil(alert: SystemAlertResponse): string {
@@ -82,11 +121,16 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
     return t("systemAlerts.siteAccountSuspended.title", { site });
   }
   if (alert.code === "on_demand_fallback") {
-    return t("systemAlerts.onDemandFallback.title", { sites: alert.params.sites ?? "" });
+    return t("systemAlerts.onDemandFallback.title", {
+      sites: alert.params.sites ?? "",
+    });
   }
   if (alert.code === "forum_login_required") return t("systemAlerts.forumLoginRequired.title");
   if (alert.code === "forum_challenge_required") {
     return t("systemAlerts.forumChallengeRequired.title");
+  }
+  if (alert.code === "corner_window_required") {
+    return t("systemAlerts.cornerWindowRequired.title", { site });
   }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
@@ -104,17 +148,27 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   const site = alert.params.site ?? "";
   if (alert.code === "site_login_lost") return t("systemAlerts.siteLoginLost.body", { site });
   if (alert.code === "site_account_suspended") {
-    return t("systemAlerts.siteAccountSuspended.body", { site, until: suspendedUntil(alert) });
+    return t("systemAlerts.siteAccountSuspended.body", {
+      site,
+      until: suspendedUntil(alert),
+    });
   }
   if (alert.code === "on_demand_fallback") {
-    return t("systemAlerts.onDemandFallback.body", { sites: alert.params.sites ?? "" });
+    return t("systemAlerts.onDemandFallback.body", {
+      sites: alert.params.sites ?? "",
+    });
   }
   if (alert.code === "forum_login_required") return t("systemAlerts.forumLoginRequired.body");
   if (alert.code === "forum_challenge_required") {
     return t("systemAlerts.forumChallengeRequired.body");
   }
+  if (alert.code === "corner_window_required") {
+    return t("systemAlerts.cornerWindowRequired.body", { site });
+  }
   if (alert.code === "scan_only_duplicates") {
-    return t("systemAlerts.scanOnlyDuplicates.body", { detail: alert.params.detail ?? "" });
+    return t("systemAlerts.scanOnlyDuplicates.body", {
+      detail: alert.params.detail ?? "",
+    });
   }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
@@ -126,14 +180,38 @@ function AlertActions({
   alert,
   retrying,
   onRetry,
+  opening,
+  onOpenWindow,
   onSettings,
 }: {
   alert: SystemAlertResponse;
   retrying: boolean;
   onRetry: (site: string) => void;
+  opening: boolean;
+  onOpenWindow: (site: string) => void;
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
+  if (alert.code === "corner_window_required") {
+    // (fork) 用户点了才开窗: 开窗前先问 (设置 corner_window.confirm)
+    return (
+      <Group gap="xs">
+        <Button
+          size="xs"
+          color="white"
+          variant="white"
+          c="yellow.9"
+          loading={opening}
+          onClick={() => onOpenWindow(alert.params.site ?? "")}
+        >
+          {t("systemAlerts.cornerWindowRequired.open")}
+        </Button>
+        <Button size="xs" variant="outline" color="white" onClick={onSettings}>
+          {t("systemAlerts.openSettings")}
+        </Button>
+      </Group>
+    );
+  }
   if (alert.code === "site_account_suspended") {
     // 停用到期前重新导入 Cookie 与重试都没有用: 只给设置入口, 不给重试按钮.
     return (

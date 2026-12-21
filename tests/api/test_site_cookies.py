@@ -323,3 +323,68 @@ async def test_login_window_uses_configured_credentials(client: HttpxClient, app
         filled.append(dict(launcher.page.filled))
     assert filled[0] == {"#userid": "FAKE-USER-A", "#password": "FAKE-PASS-A"}
     assert filled[1] == {"#userid": "FAKE-USER-B", "#password": "FAKE-PASS-B"}
+
+
+class _FakeCorner:
+    """(fork) 角落小窗的替身: 只管 javlibrary; ``open_on_request`` 记下参数、返回给定结果."""
+
+    def __init__(self, result: Any) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str]] = []
+
+    def handles(self, scope: str) -> bool:
+        return scope == "javlibrary"
+
+    async def open_on_request(self, scope: str, url: str) -> Any:
+        self.calls.append((scope, url))
+        return self.result
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_open_corner_window_endpoint(client: HttpxClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.net.corner_window import CornerCode, failure_message
+    from amane.net.errors import FailureKind, FailureReason, RequestFailure
+
+    pool = app.state.runtime.browser
+    assert pool is not None and pool.corner is not None  # 默认启用角落小窗, 且接上了告警栏
+    assert pool.corner._on_pending is not None
+
+    passed = _FakeCorner(("<html>ok</html>", None))
+    monkeypatch.setattr(pool, "_corner", passed)
+    assert (await client.post("config/sites/nope/corner-window/open")).status_code == 404
+    other = await client.post("config/sites/dmm/corner-window/open")  # 不归小窗管
+    assert other.status_code == 409 and other.json()["detail"] == "corner_window_unavailable"
+    ok = await client.post("config/sites/javlibrary/corner-window/open")
+    assert ok.status_code == 200 and ok.json() == {"site": "javlibrary", "passed": True, "code": None}
+    assert passed.calls == [("javlibrary", "https://www.javlibrary.com/")]
+
+    timeout = RequestFailure(
+        kind=FailureKind.UNEXPECTED,
+        message=failure_message(CornerCode.TIMEOUT, "not passed in 90s"),
+        reason=FailureReason.CLOUDFLARE_CHALLENGE,
+    )
+    monkeypatch.setattr(pool, "_corner", _FakeCorner((None, timeout)))
+    failed = (await client.post("config/sites/javlibrary/corner-window/open")).json()
+    assert failed == {"site": "javlibrary", "passed": False, "code": "corner_timeout"}
+
+    monkeypatch.setattr(pool, "_corner", _FakeCorner(None))  # 本机开不了窗
+    assert (await client.post("config/sites/javlibrary/corner-window/open")).status_code == 409
+    monkeypatch.setattr(pool, "_corner", None)  # 没启用
+    assert (await client.post("config/sites/javlibrary/corner-window/open")).status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_corner_window_banner_shows_and_clears(client: HttpxClient, app: FastAPI) -> None:
+    from amane.app.alerts import corner_pending_listener
+
+    listen = corner_pending_listener(app.state.runtime.alerts)
+
+    async def banners() -> list[dict[str, Any]]:
+        items = (await client.get("system/alerts")).json()["items"]
+        return [i for i in items if i["code"] == "corner_window_required"]
+
+    listen("javlibrary", True)
+    shown = await banners()
+    assert len(shown) == 1 and shown[0]["params"] == {"site": "javlibrary"} and shown[0]["severity"] == "warning"
+    listen("javlibrary", False)
+    assert await banners() == []

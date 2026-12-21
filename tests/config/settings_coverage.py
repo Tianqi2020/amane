@@ -119,6 +119,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.browser.corner_window.idle_minutes": (
         "tests/net/test_corner_window.py::test_blocker_receives_idle_minutes_setting",
     ),
+    "network.browser.corner_window.confirm": (
+        "tests/net/test_corner_window.py::test_confirm_defers_background_window_and_raises_banner_once",
+        "tests/net/test_corner_window.py::test_confirm_off_opens_window_without_asking",
+    ),
     # --- 抓取 ---
     "scraping.download_resources": (
         f"{_PIPELINE}::test_download_resources_gates_acquire",
