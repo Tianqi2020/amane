@@ -97,12 +97,20 @@ async def test_translator_allowed_gate_calls_model(cache: TranslationCache) -> N
 
 
 @pytest.mark.asyncio
-async def test_translator_remember_is_read_only_under_gate(cache: TranslationCache) -> None:
+@pytest.mark.parametrize(
+    ("allow_calls", "written"),
+    [
+        (False, False),  # 离线不放行: 只读
+        (True, True),  # 放行调模型的重算: 与模型译文写缓存同口径, 回退首译时要盖掉更差的重译
+    ],
+)
+async def test_translator_remember_under_gate(cache: TranslationCache, allow_calls: bool, written: bool) -> None:
     translator = LLMTranslator(_Counting().model(), cache, rate_limit=1000)
-    with offline.offline_gate(offline.OfflineGate()):
-        await translator.remember(JA_TITLE, Language.ZH_CN, F.PLOT, "不该写进缓存")
+    with offline.offline_gate(offline.OfflineGate(allow_calls=allow_calls)):
+        await translator.remember(JA_TITLE, Language.ZH_CN, F.PLOT, "首译")
     system, _ = translator._field_system(JA_TITLE, Language.ZH_CN, F.PLOT, ())
-    assert await cache.get(JA_TITLE, Language.ZH_CN, F.PLOT, system, translator.model_name) is None
+    hit = await cache.get(JA_TITLE, Language.ZH_CN, F.PLOT, system, translator.model_name)
+    assert (hit.translation if hit is not None else None) == ("首译" if written else None)
 
 
 @pytest_asyncio.fixture

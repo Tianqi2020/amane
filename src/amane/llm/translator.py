@@ -426,8 +426,10 @@ class LLMTranslator:
         text = text.strip()
         if self._cache is None or not text or not translation:
             return
-        if offline.current_gate() is not None:
+        if offline.blocking():
             return  # 离线重算只读: 不回写译文缓存
+        # (fork) 放行调模型的重算照常回写, 与 ``_translate_llm`` 写缓存同口径: 重译 (已写进缓存) 比首译差而回退首译时,
+        # 不盖掉那行, 之后的离线采用会命中更差的重译, 与重算定下的不一致.
         system, _ = self._field_system(text, target, field, glossary)
         await self._cache.put(
             text, target, field, system, translation, self.model_name_for(text), model_basis=BASIS_REMEMBERED
