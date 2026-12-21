@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import replace
@@ -240,9 +241,11 @@ async def test_shared_pace_spaces_request_starts_across_worker_processes(tmp_pat
         await pool.close()
     assert len({r["error"].split()[0] for r in rows}) == 2
     starts = sorted(float(r["error"].split()[1]) for r in rows)
-    # 事件循环可按时钟精度提前唤醒, 取时刻也只到时钟精度 (Windows 约 16 毫秒): 各扣一格
+    # 记的是被唤醒的时刻, 唤醒比约好的时刻晚多少不定: 前一次晚、后一次准时, 相邻差就少这么多.
+    # Windows 的单调时钟精度到 0.1 微秒, 事件循环的等待却按系统计时器周期 (默认 1/64 秒) 醒来, 不能拿时钟精度估
     tick = time.get_clock_info("monotonic").resolution
-    assert min(b - a for a, b in pairwise(starts)) >= 0.095 - 2 * tick
+    wake_slack = 1 / 64 if sys.platform == "win32" else 0.005
+    assert min(b - a for a, b in pairwise(starts)) >= 0.1 - wake_slack - 2 * tick
 
 
 @pytest.mark.asyncio

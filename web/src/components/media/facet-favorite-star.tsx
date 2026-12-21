@@ -34,6 +34,7 @@ export function FacetFavoriteStar({ kind, facetId, isFavorite }: FacetFavoriteSt
       }
       // 前缀失效覆盖该 kind 的任意筛选组合
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
+      void queryClient.invalidateQueries({ queryKey: [{ _id: "listSeriesShelf" }] }); // (fork) 片库系列页签
       void queryClient.invalidateQueries({
         queryKey: getFacetQueryKey({ path: { kind, facet_id: facetId } }),
       });

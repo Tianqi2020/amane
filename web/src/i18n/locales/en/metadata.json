@@ -1115,5 +1115,38 @@
       "stoppedEarly": "Time limit reached; the rest continues next time",
       "moreFailures": "{{num}} more failures"
     }
+  },
+  "libraryShelf": {
+    "favoriteToggle": "Favorites",
+    "tabs": {
+      "label": "Library content",
+      "movies": "Movies",
+      "series": "Series"
+    },
+    "searchPlaceholder": "Search series…",
+    "sort": {
+      "latest": "Latest release",
+      "name": "Name",
+      "count": "Movies"
+    },
+    "columns": {
+      "series": "Series",
+      "count": "Movies",
+      "studio": "Studio",
+      "release": "Released (first ～ latest)",
+      "latest": "Latest"
+    },
+    "openSeries": "Open series",
+    "prev": "Previous",
+    "next": "Next",
+    "flipPrevIn_one": "Back in {{count}} second",
+    "flipPrevIn_other": "Back in {{count}} seconds",
+    "flipNextIn_one": "Forward in {{count}} second",
+    "flipNextIn_other": "Forward in {{count}} seconds",
+    "noFilmsInSeries": "No movies of this series in the library yet",
+    "noSeries": "No series",
+    "noFavoriteSeries": "No favorite series yet. Star a series row or series page to add one.",
+    "noFavoriteMovies": "No favorite movies yet. Star a movie on its page to add one.",
+    "noFavoriteActors": "No favorite actors yet. Star an actor on their page to add one."
   }
 }

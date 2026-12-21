@@ -1,4 +1,4 @@
-import { type MantineColor, Text, TextInput, Title } from "@mantine/core";
+import { Group, type MantineColor, Text, TextInput, Title } from "@mantine/core";
 import { IconFilter, IconSearch } from "@tabler/icons-react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
@@ -52,6 +52,7 @@ import {
 import { actorListDefaults } from "@/lib/nav-defaults";
 import { useUIStore } from "@/stores/ui";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FavoriteToggle } from "@/components/library-shelf/favorite-toggle"; // (fork)
 
 const ACTOR_VIEWS = ["grid", "list"] as const;
 
@@ -225,12 +226,23 @@ function ActorsIndexPage() {
       title={<Title order={2}>{t("actors.title")}</Title>}
       actions={<ListDefaultActions update={{ key: "actors", value: actorListDefaults(search) }} />}
       viewSwitch={
-        <EnumToggle
-          options={ACTOR_VIEWS}
-          value={search.view}
-          onChange={(v) => void navigate({ search: (prev) => ({ ...prev, view: v, page: 1 }) })}
-          getLabel={(v) => t(`view.${v}`)}
-        />
+        // (fork) 视图切换右边是收藏按钮
+        <Group gap="sm" wrap="nowrap">
+          <EnumToggle
+            options={ACTOR_VIEWS}
+            value={search.view}
+            onChange={(v) => void navigate({ search: (prev) => ({ ...prev, view: v, page: 1 }) })}
+            getLabel={(v) => t(`view.${v}`)}
+          />
+          <FavoriteToggle
+            active={search.favorite === true}
+            onChange={(next) =>
+              void navigate({
+                search: (prev) => ({ ...prev, favorite: next ? true : undefined, page: 1 }),
+              })
+            }
+          />
+        </Group>
       }
       summary={
         <Text size="sm" c="dimmed">
@@ -428,7 +440,9 @@ function ActorsIndexPage() {
           <ActorGrid
             items={gridItems}
             loading={gridQuery.isLoading && gridItems.length === 0}
-            emptyMessage={t("actors.empty")}
+            emptyMessage={
+              search.favorite ? t("libraryShelf.noFavoriteActors") : t("actors.empty") // (fork)
+            }
           />
           {gridItems.length > 0 && (
             <InfiniteScrollSentinel

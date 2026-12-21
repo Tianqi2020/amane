@@ -1054,5 +1054,36 @@
       "stoppedEarly": "跑满本次时限, 没翻完的留到下一次",
       "moreFailures": "另有 {{num}} 条失败"
     }
+  },
+  "libraryShelf": {
+    "favoriteToggle": "收藏",
+    "tabs": {
+      "label": "片库内容",
+      "movies": "影片",
+      "series": "系列"
+    },
+    "searchPlaceholder": "搜索系列名…",
+    "sort": {
+      "latest": "最新发行",
+      "name": "名称",
+      "count": "影片数"
+    },
+    "columns": {
+      "series": "系列",
+      "count": "影片数",
+      "studio": "制作商",
+      "release": "发行时间（最早 ～ 最新）",
+      "latest": "最新一部"
+    },
+    "openSeries": "查看系列",
+    "prev": "往前翻",
+    "next": "往后翻",
+    "flipPrevIn": "{{count}} 秒后往前翻",
+    "flipNextIn": "{{count}} 秒后往后翻",
+    "noFilmsInSeries": "片库里还没有这个系列的影片",
+    "noSeries": "没有系列",
+    "noFavoriteSeries": "还没有收藏的系列。在系列行或系列页点星标即可收藏。",
+    "noFavoriteMovies": "还没有收藏的影片。在影片页点星标即可收藏。",
+    "noFavoriteActors": "还没有收藏的演员。在演员页点星标即可收藏。"
   }
 }

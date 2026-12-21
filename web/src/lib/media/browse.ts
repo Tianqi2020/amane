@@ -22,8 +22,10 @@ import {
   PERFORMER_CATEGORIES,
   PERFORMER_FLAG_LEVELS,
   PLOT_TRANSLATION_STATES,
+  SERIES_SHELF_SORTS,
   SORT_ORDERS,
 } from "@/lib/exhaustive-maps";
+import { favoriteFlagSchema } from "@/lib/favorite-flag"; // (fork)
 import { facetIdListSchema, facetIdsOf, type FacetFilters } from "@/lib/facets";
 
 export function isMetadataMatchKind(kind: FacetKind): kind is MetadataMatchGroup {
@@ -165,6 +167,13 @@ export const metaSearchSchema = z.object({
   performer_category: z.enum(PERFORMER_CATEGORIES).optional().catch(undefined),
   /** 简介翻译状态 (fork): untranslated = 简介仍含大量假名, ok = 有简介且不含大量假名, empty = 没有简介. */
   plot_translation: z.enum(PLOT_TRANSLATION_STATES).optional().catch(undefined),
+  /** (fork) 收藏按钮: 只看收藏的影片 / 系列, 两个页签共用. */
+  favorite: favoriteFlagSchema,
+  /** (fork) 页签; 缺省是影片, 系列页签见 `components/library-shelf/`. */
+  tab: z.enum(["series"]).optional().catch(undefined),
+  /** (fork) 系列页签的排序, 与影片的 sort_by / order 分开记. */
+  series_sort: z.enum(SERIES_SHELF_SORTS).optional().catch(undefined),
+  series_order: z.enum(SORT_ORDERS).optional().catch(undefined),
 });
 
 export type MetaSearch = z.infer<typeof metaSearchSchema>;
@@ -175,6 +184,22 @@ export function clearMetadataBrowseFilters({
   order,
   seed,
   semantic,
+  favorite,
+  tab,
+  series_sort,
+  series_order,
 }: MetaSearch): MetaSearch {
-  return { view, sort_by, order, seed, semantic, page: 1 };
+  // (fork) 收藏按钮、页签与系列排序不是筛选条件, 清除筛选时保留.
+  return {
+    view,
+    sort_by,
+    order,
+    seed,
+    semantic,
+    favorite,
+    tab,
+    series_sort,
+    series_order,
+    page: 1,
+  };
 }
