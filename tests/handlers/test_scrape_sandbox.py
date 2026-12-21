@@ -679,6 +679,28 @@ def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
     assert ScrapeHandler._voided_witness_marks(old) == ["dmm"]
 
 
+@pytest.mark.parametrize(
+    ("mark", "voided"),
+    [
+        ({"basis": "file_witness", "conflicts_with": ["javbus"]}, True),
+        # 12-15 那批没写 basis: 冲突对象只有旧 NFO 的同样作废
+        ({"conflicts_with": ["file_witness"], "dimensions": ["runtime", "actors", "title"]}, True),
+        # 与别的站一起判的: 去掉旧 NFO 后站与站的冲突仍在, 不作废
+        ({"conflicts_with": ["file_witness", "javbus"], "dimensions": ["date"]}, False),
+        ({"basis": "user_witness", "conflicts_with": ["file_witness"]}, False),
+        ({"conflicts_with": [], "dimensions": ["date"]}, False),
+        ({"dimensions": ["date"]}, False),
+    ],
+)
+def test_old_nfo_witness_marks_without_basis_are_voided(mark: dict[str, Any], voided: bool) -> None:
+    from types import SimpleNamespace
+
+    old = {"dmm": {"_identity": {"state": "excluded", **mark}}}
+    check: Any = ScrapeHandler._rejudge_conflict
+    assert ScrapeHandler._voided_witness_marks(old) == (["dmm"] if voided else [])
+    assert bool(check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old)) is not voided
+
+
 def test_user_witness_marks_are_not_voided() -> None:
     """用户手改锁判出的排除 (basis=user_witness) 是用户本人的判断: 不算作废, 仍挡着重判结果; 旧的 file_witness 照旧作废."""
     from types import SimpleNamespace

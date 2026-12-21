@@ -1198,6 +1198,20 @@ WITNESS_BASIS = "file_witness"
 """(旧记录) 以前用旧 NFO 当证人判出来的排除 / 搁置的依据名: 离线重判时视为作废. 现在不再产生."""
 USER_WITNESS_BASIS = "user_witness"
 """用户手改锁定的字段判出的排除的依据名 (用户本人的判断, 不作废)."""
+
+
+def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
+    """(旧记录) 用旧 NFO 当证人判出来的排除 / 搁置标记 (离线重判时作废): ``basis`` 是 ``file_witness``; 12-15 那批标记还没写 ``basis``,
+    冲突对象只有 ``file_witness`` 的同样算. 与别的站一起判的 (冲突对象里还有站) 不算: 去掉旧 NFO 后站与站之间的冲突仍在."""
+    if mark.get("basis") == WITNESS_BASIS:
+        return True
+    conflicts = mark.get("conflicts_with")
+    return (
+        not mark.get("basis")
+        and isinstance(conflicts, list)
+        and bool(conflicts)
+        and all(item == WITNESS_SITE for item in conflicts)
+    )
 """``SiteExclusion.basis`` / ``_identity.basis`` 的取值: 用户文件的证据判出来的排除. 旧版本里证人包含旧 NFO, 离线重判时这类旧标记作废."""
 """用户文件证据在比对里的站名 (``conflicts_with`` / 差异行的 ``nfo`` 一侧); 不是真实来源, 不进 raw."""
 
