@@ -118,6 +118,31 @@ class TestAssessFilmOverlap:
         refs = _refs(["AAA-001", "AAA-002", "AAA-003"], release="2025-05-05")
         assert assess_film_overlap(meta, refs).evidence is Evidence.FOREIGN
 
+    @pytest.mark.parametrize(
+        ("solo_dates", "expected", "in_window"),
+        [
+            pytest.param(None, Evidence.FOREIGN, 3, id="caller-gave-no-solo-dates-counts-all"),
+            pytest.param((), Evidence.NONE, 0, id="all-library-films-are-shared-casts"),
+            pytest.param(("2019-01-01",), Evidence.NONE, 0, id="only-solo-film-is-before-the-window"),
+            pytest.param(("2025-05-05",), Evidence.FOREIGN, 1, id="one-solo-film-in-the-window"),
+        ],
+    )
+    def test_window_counts_only_solo_films(
+        self, solo_dates: tuple[str, ...] | None, expected: Evidence, in_window: int
+    ) -> None:
+        """(fork) 窗口只数她单独出演的影片: 多人共演 / 合集漏在人工作品表外, 不说明页面是别人."""
+        meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=False, films_oldest="2024-01-01")
+        refs = FilmRefs(
+            frozenset({"AAA001", "AAA002", "AAA003"}),
+            dates=("2025-05-05", "2025-05-05", "2025-05-05"),
+            solo_dates=solo_dates,
+        )
+        assessment = assess_film_overlap(meta, refs)
+        assert assessment.evidence is expected
+        assert assessment.detail["films_in_window"] == in_window
+        if expected is Evidence.FOREIGN and solo_dates is not None:
+            assert "单独出演" in assessment.reason
+
 
 class TestSameNameDifferentPerson:
     """つぼみ 型: minnano 匹配到了另一个人."""
@@ -1008,3 +1033,45 @@ class TestCrossSiteNumberRelease:
         held = ActorMetadata(name="Y", film_numbers=["QQQ-1", "QQQ-2", "QQQ-3"])
         resolution = _resolve({"avbase": foreign, "javdb": held}, self.LIB, name="展示名")
         assert resolution.status.get("javdb") is not SiteStatus.ACCEPTED
+
+    @pytest.mark.parametrize(
+        ("site", "numbers", "evidence", "released"),
+        [
+            pytest.param(
+                "javdb", ["BBB-001", "BBB-002", "BBB-003"], Evidence.CONFIRMED, True, id="three-shared-confirm"
+            ),
+            pytest.param(
+                "sougouwiki", ["BBB-001", "BBB-002", "BBB-003"], Evidence.CONFIRMED, True, id="same-group-counts-too"
+            ),
+            pytest.param("javdb", ["BBB-001", "ZZZ-001"], Evidence.NONE, False, id="one-shared-only-not-foreign"),
+            pytest.param("javdb", ["ZZZ-001", "ZZZ-002"], Evidence.FOREIGN, False, id="no-shared-stays-foreign"),
+        ],
+    )
+    def test_zero_overlap_page_shared_with_a_confirmed_page(
+        self, site: str, numbers: list[str], evidence: Evidence, released: bool
+    ) -> None:
+        """(fork) 列全了、与库里零重合的页面 (人工作品表漏了库里的片), 与同一演员已核对通过的页面作品号重合:
+        够 3 部放行 (不限站点组), 1~2 部至少不判不是同一人, 一部不重合照旧不是同一人."""
+        ok = ActorMetadata(name="展示名", film_numbers=["AAA-001", "BBB-001", "BBB-002", "BBB-003", "BBB-004"])
+        page = ActorMetadata(name="展示名", film_numbers=numbers, films_complete=True)
+        resolution = _resolve({"minnano": ok, site: page}, self.LIB, name="展示名")
+        assert resolution.assessments["minnano"].evidence is Evidence.CONFIRMED
+        assessment = resolution.assessments[site]
+        assert assessment.evidence is evidence
+        assert (resolution.status[site] is SiteStatus.ACCEPTED) is (released or evidence is Evidence.NONE)
+        if evidence is not Evidence.FOREIGN:
+            assert assessment.detail["cross_site_with"] == "minnano"
+
+    def test_page_of_the_costar_in_the_same_cast_list_is_not_released(self) -> None:
+        """库里的影片都与页面那位同在一份出演名单 (``shared_only``): 必是另一个人, 作品表与本人页面重合也不放行."""
+        ok = ActorMetadata(name="展示名", film_numbers=["AAA-001", "BBB-001", "BBB-002", "BBB-003"])
+        costar = ActorMetadata(name="共演者", film_numbers=["BBB-001", "BBB-002", "BBB-003"], films_complete=True)
+        refs = FilmRefs(shared_only=True, excluded_ids=(9,))
+        resolution = resolve_site_results(
+            {"minnano": ok, "javdb": costar},
+            {"minnano": LIBRARY, "javdb": refs},
+            display_name="展示名",
+            order=ORDER,
+        )
+        assert resolution.assessments["javdb"].evidence is Evidence.FOREIGN
+        assert "cross_site_with" not in resolution.assessments["javdb"].detail

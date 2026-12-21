@@ -5,8 +5,9 @@
 1. **作品重合是主证据** (``assess_film_overlap``): 页面列出的作品 (番号, 或页面不给番号时的原文标题) 与库里该演员的影片比对.
    有重合 = ``CONFIRMED``. 零重合要同时满足下面几条才是 ``FOREIGN`` (整条不用: 资料、别名、头像都不采), 否则只是无证据 ``NONE``
    (不能单独覆盖别的来源): 页面给的是番号 (只靠标题比对的站, 标题写法各异, 零重合说明不了什么);
-   库里落在页面日期窗口内 (发行日不早于页面最早一部; 页面既没列全又没有最早日期时没有窗口) 的影片至少 ``MIN_FOREIGN_FILMS`` 部.
-   库里早于窗口的影片不算: 改名前的作品页面本来就不会有. 页面作品是库里影片所在的那份出演名单里「页面那位」的作品时 (见 ``FilmRefs.shared_only``) 直接是 ``FOREIGN``.
+   库里落在页面日期窗口内 (发行日不早于页面最早一部; 页面既没列全又没有最早日期时没有窗口) 的影片至少 ``IdentityRules.min_foreign_films`` 部.
+   库里早于窗口的影片不算: 改名前的作品页面本来就不会有. (fork) 窗口只数她单独出演的影片 (``FilmRefs.solo_dates``): 多人共演 / 合集片
+   人工维护的作品表常漏, 漏了不说明页面是别人. 作品表与本演员别的站已核对通过的页面重合的, 也不判 ``FOREIGN`` (``_release_by_cross_site_numbers``). 页面作品是库里影片所在的那份出演名单里「页面那位」的作品时 (见 ``FilmRefs.shared_only``) 直接是 ``FOREIGN``.
    **影片侧证据** (``FilmRefs.cast_hits``): 库里这位演员的影片, 网上来源的出演名单里只剩一个对不上这位演员 / 同片别的演员的名字, 页面主名或别名对上它,
    也算作品佐证 (``CONFIRMED``), 作品表不全、库里只有几部影片时的补充; 先于零重合的 ``FOREIGN`` 判定.
 2. **生日与身材只做辅助**: 改名后公称生日常常跟着改, 不用它们判人; 只在多个来源冲突时参与取值.
@@ -213,6 +214,8 @@ class FilmRefs:
     """``(发行日, 原文标题的比对键)``: 页面只给标题加发售日、没有番号时 (AV-LEAGUE) 按标题加日期比对."""
     dmm_ids: frozenset[str] = frozenset()
     """库里这位演员在影片署名里出现过的 DMM 女优编号 (``actor_site_ids``): 页面给了同一个编号 (``provider_ids['fanza']``) 就是作品级的硬证据."""
+    solo_dates: tuple[str, ...] | None = None
+    """(fork) ``dates`` 里她是唯一非男演员的影片的发行日; 零重合判 ``FOREIGN`` 时窗口只数这些 (``None`` = 调用方没给, 按 ``dates``)."""
     cast_hits: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """影片侧证据: ``(名字的身份比对键, 写着这个名字的影片番号)``. 库里这位演员的影片, 网上来源 (不含旧 NFO) 的出演名单里有一个
     既不是这位演员的名字 / 别名、也不是这部片挂着的别的演员的名字 (名单里只剩它一个没对上的) —— 名单写的是另一个写法 (改名前后、异写).
@@ -353,7 +356,11 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
         return _cast_assessment(cast_name, cast_numbers, listed, detail)
     if refs.shared_only:
         return Assessment(
-            Evidence.FOREIGN, 0, listed, "库里的影片都与页面那位在同一份出演名单里, 不是同一人", detail=detail
+            Evidence.FOREIGN,
+            0,
+            listed,
+            "库里的影片都与页面那位在同一份出演名单里, 不是同一人",
+            detail={**detail, "shared_only": True},
         )
     if not numbers:
         window = (
@@ -375,7 +382,8 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
         )
     if oldest is None and not meta.films_complete:
         return Assessment(Evidence.NONE, 0, listed, "页面没列全又没有最早日期, 没有可比的窗口", detail=detail)
-    window = sum(1 for date in refs.dates if oldest is None or date >= oldest)
+    window_dates = refs.dates if refs.solo_dates is None else refs.solo_dates  # (fork) 只数单独出演的影片
+    window = sum(1 for date in window_dates if oldest is None or date >= oldest)
     detail["films_in_window"] = window
     if window < min_foreign:
         return Assessment(
@@ -387,7 +395,13 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
             detail=detail,
         )
     return Assessment(
-        Evidence.FOREIGN, 0, listed, f"页面列出 {listed} 部作品, 与库里窗口内 {window} 部影片零重合", detail=detail
+        Evidence.FOREIGN,
+        0,
+        listed,
+        f"页面列出 {listed} 部作品, 与库里窗口内 {window} 部单独出演的影片零重合"
+        if refs.solo_dates is not None
+        else f"页面列出 {listed} 部作品, 与库里窗口内 {window} 部影片零重合",
+        detail=detail,
     )
 
 
@@ -964,8 +978,11 @@ CROSS_SITE_MIN_COMMON = 3
 
 def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessments: dict[str, Assessment]) -> None:
     """跨站作品号重合放行: 没有库内佐证的站 (``NONE``), 作品号与 **另一个站点组** 已核对通过 (``CONFIRMED`` 且有番号命中) 的站
-    重合 >= ``CROSS_SITE_MIN_COMMON`` 部, 判为同一个人 (两个独立站各自的作品表不会碰巧共有 3 部). 判成 ``FOREIGN`` 的站既不放行也不作证;
-    只放行一轮 (不靠刚放行的站再放行别人). 判定依据记在 ``detail.cross_site_numbers`` / ``cross_site_with``."""
+    重合 >= ``CROSS_SITE_MIN_COMMON`` 部, 判为同一个人 (两个独立站各自的作品表不会碰巧共有 3 部). 判成 ``FOREIGN`` 的站不作证;
+    只放行一轮 (不靠刚放行的站再放行别人). 判定依据记在 ``detail.cross_site_numbers`` / ``cross_site_with``.
+
+    (fork) 零重合判成 ``FOREIGN`` 的站 (人工维护的作品表漏了库里的片) 也看: 与别的站 (不限站点组: 抄了本人页面的作品表也还是本人) 已核对通过的页面
+    重合够 ``CROSS_SITE_MIN_COMMON`` 部就放行, 重合 1 部起至少不判「不是同一人」, 降为 ``NONE`` 照常按名字处置."""
     anchors = {
         site: {fold_number(n) for n in meta.film_numbers if n}
         for site, meta in present.items()
@@ -973,16 +990,33 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
     }
     for site, meta in present.items():
         a = assessments[site]
-        if a.evidence is not Evidence.NONE:
-            continue
+        if a.evidence not in (Evidence.NONE, Evidence.FOREIGN) or a.detail.get("shared_only"):
+            continue  # 与她同在一份出演名单里的那位 (``shared_only``) 必是另一个人, 作品表重合也不放行
         mine = {fold_number(n) for n in meta.film_numbers if n}
-        if len(mine) < CROSS_SITE_MIN_COMMON:
+        foreign = a.evidence is Evidence.FOREIGN
+        if not mine or (not foreign and len(mine) < CROSS_SITE_MIN_COMMON):
             continue
         group = source_group(site)
         best = max(
-            ((len(mine & theirs), other) for other, theirs in anchors.items() if source_group(other) != group),
+            (
+                (len(mine & theirs), other)
+                for other, theirs in anchors.items()
+                if other != site and (foreign or source_group(other) != group)
+            ),
             default=(0, ""),
         )
+        if foreign and MIN_COMMON_FILMS <= best[0] < CROSS_SITE_MIN_COMMON:
+            assessments[site] = dataclasses.replace(
+                a,
+                evidence=Evidence.NONE,
+                reason=f"{a.reason}; 但与已核对通过的 {best[1]} 作品号重合 {best[0]} 部, 不判不是同一人",
+                detail={
+                    **a.detail,
+                    "cross_site_numbers": sorted(mine & anchors[best[1]])[:20],
+                    "cross_site_with": best[1],
+                },
+            )
+            continue
         if best[0] >= CROSS_SITE_MIN_COMMON:
             shared = sorted(mine & anchors[best[1]])[:20]
             assessments[site] = dataclasses.replace(
