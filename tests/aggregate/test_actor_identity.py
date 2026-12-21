@@ -9,6 +9,7 @@ import pytest
 
 from amane.aggregate.actor_identity import (
     CLAIM_HELD,
+    THIN_ZERO_OVERLAP,
     TIEBREAK_FIELDS,
     Evidence,
     FilmRefs,
@@ -78,12 +79,13 @@ class TestAssessFilmOverlap:
     def test_too_few_library_films_in_the_window_is_no_evidence(self):
         """库里只有一两部 (比如合集): 零重合证据太薄."""
         meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=True)
+        thin = assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"]))
+        assert thin.evidence is Evidence.NONE and thin.detail[THIN_ZERO_OVERLAP] is True  # 默认门槛 3 部: 转待核对
+        # 门槛设成 1 部: 页面有作品表、窗口内的影片一部都对不上就判不是同一人
         assert (
-            assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"]), IdentityRules(min_foreign_films=3)).evidence
-            is Evidence.NONE
+            assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"]), IdentityRules(min_foreign_films=1)).evidence
+            is Evidence.FOREIGN
         )
-        # 默认门槛 1 部: 页面有作品表、窗口内的影片一部都对不上就判不是同一人
-        assert assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"])).evidence is Evidence.FOREIGN
 
     def test_complete_page_with_only_new_name_works_ignores_older_library_films(self):
         """页面列全了但只有改名后的作品: 库里改名前的影片在页面窗口之外, 不算零重合."""
@@ -126,7 +128,7 @@ class TestAssessFilmOverlap:
             pytest.param(None, Evidence.FOREIGN, 3, id="caller-gave-no-solo-dates-counts-all"),
             pytest.param((), Evidence.NONE, 0, id="all-library-films-are-shared-casts"),
             pytest.param(("2019-01-01",), Evidence.NONE, 0, id="only-solo-film-is-before-the-window"),
-            pytest.param(("2025-05-05",), Evidence.FOREIGN, 1, id="one-solo-film-in-the-window"),
+            pytest.param(("2025-05-05",), Evidence.NONE, 1, id="one-solo-film-in-the-window-is-held-for-review"),
         ],
     )
     def test_window_counts_only_solo_films(
@@ -142,6 +144,7 @@ class TestAssessFilmOverlap:
         assessment = assess_film_overlap(meta, refs)
         assert assessment.evidence is expected
         assert assessment.detail["films_in_window"] == in_window
+        assert bool(assessment.detail.get(THIN_ZERO_OVERLAP)) is (0 < in_window < 3)
         if expected is Evidence.FOREIGN and solo_dates is not None:
             assert "单独出演" in assessment.reason
 
@@ -1103,32 +1106,78 @@ class TestCrossSiteNumberRelease:
         resolution = _resolve({"avbase": foreign, "javdb": held}, self.LIB, name="展示名")
         assert resolution.status.get("javdb") is not SiteStatus.ACCEPTED
 
+    LIB3 = _refs(["AAA-001", "AAA-002", "AAA-003"])
+
     @pytest.mark.parametrize(
-        ("site", "numbers", "evidence", "released"),
+        ("site", "numbers", "lib", "evidence", "status"),
         [
             pytest.param(
-                "javdb", ["BBB-001", "BBB-002", "BBB-003"], Evidence.CONFIRMED, True, id="three-shared-confirm"
+                "javdb",
+                ["BBB-001", "BBB-002", "BBB-003"],
+                LIB3,
+                Evidence.CONFIRMED,
+                SiteStatus.ACCEPTED,
+                id="three-shared-confirm",
             ),
             pytest.param(
-                "sougouwiki", ["BBB-001", "BBB-002", "BBB-003"], Evidence.CONFIRMED, True, id="same-group-counts-too"
+                "sougouwiki",
+                ["BBB-001", "BBB-002", "BBB-003"],
+                LIB3,
+                Evidence.CONFIRMED,
+                SiteStatus.ACCEPTED,
+                id="same-group-counts-too",
             ),
-            pytest.param("javdb", ["BBB-001", "ZZZ-001"], Evidence.NONE, False, id="one-shared-only-not-foreign"),
-            pytest.param("javdb", ["ZZZ-001", "ZZZ-002"], Evidence.FOREIGN, False, id="no-shared-stays-foreign"),
+            pytest.param(
+                "javdb",
+                ["BBB-001", "ZZZ-001"],
+                LIB3,
+                Evidence.NONE,
+                SiteStatus.ACCEPTED,
+                id="one-shared-only-not-foreign",
+            ),
+            pytest.param(
+                "javdb",
+                ["ZZZ-001", "ZZZ-002"],
+                LIB3,
+                Evidence.FOREIGN,
+                SiteStatus.FOREIGN,
+                id="no-shared-stays-foreign",
+            ),
+            pytest.param(
+                "javdb", ["ZZZ-001", "ZZZ-002"], LIB, Evidence.NONE, SiteStatus.HELD, id="thin-window-held-for-review"
+            ),
+            pytest.param(
+                "javdb",
+                ["BBB-001", "ZZZ-001"],
+                LIB,
+                Evidence.NONE,
+                SiteStatus.ACCEPTED,
+                id="thin-window-one-shared-used",
+            ),
+            pytest.param(
+                "sougouwiki",
+                ["BBB-001", "BBB-002", "BBB-003"],
+                LIB,
+                Evidence.CONFIRMED,
+                SiteStatus.ACCEPTED,
+                id="thin-window-same-group-three-shared",
+            ),
         ],
     )
     def test_zero_overlap_page_shared_with_a_confirmed_page(
-        self, site: str, numbers: list[str], evidence: Evidence, released: bool
+        self, site: str, numbers: list[str], lib: FilmRefs, evidence: Evidence, status: SiteStatus
     ) -> None:
         """(fork) 列全了、与库里零重合的页面 (人工作品表漏了库里的片), 与同一演员已核对通过的页面作品号重合:
-        够 3 部放行 (不限站点组), 1~2 部至少不判不是同一人, 一部不重合照旧不是同一人."""
+        够 3 部放行 (不限站点组), 1~2 部至少不判不是同一人、不转待核对, 一部不重合照旧: 窗口内够 3 部不是同一人, 不够转待核对."""
         ok = ActorMetadata(name="展示名", film_numbers=["AAA-001", "BBB-001", "BBB-002", "BBB-003", "BBB-004"])
         page = ActorMetadata(name="展示名", film_numbers=numbers, films_complete=True)
-        resolution = _resolve({"minnano": ok, site: page}, self.LIB, name="展示名")
+        resolution = _resolve({"minnano": ok, site: page}, lib, name="展示名")
         assert resolution.assessments["minnano"].evidence is Evidence.CONFIRMED
         assessment = resolution.assessments[site]
         assert assessment.evidence is evidence
-        assert (resolution.status[site] is SiteStatus.ACCEPTED) is (released or evidence is Evidence.NONE)
-        if evidence is not Evidence.FOREIGN:
+        assert resolution.status[site] is status
+        assert (site in resolution.unvouched_sites) is (status is SiteStatus.HELD)
+        if numbers[0].startswith("BBB"):
             assert assessment.detail["cross_site_with"] == "minnano"
 
     def test_page_of_the_costar_in_the_same_cast_list_is_not_released(self) -> None:

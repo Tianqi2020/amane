@@ -5,7 +5,8 @@
 1. **作品重合是主证据** (``assess_film_overlap``): 页面列出的作品 (番号, 或页面不给番号时的原文标题) 与库里该演员的影片比对.
    有重合 = ``CONFIRMED``. 零重合要同时满足下面几条才是 ``FOREIGN`` (整条不用: 资料、别名、头像都不采), 否则只是无证据 ``NONE``
    (不能单独覆盖别的来源): 页面给的是番号 (只靠标题比对的站, 标题写法各异, 零重合说明不了什么);
-   库里落在页面日期窗口内 (发行日不早于页面最早一部; 页面既没列全又没有最早日期时没有窗口) 的影片至少 ``IdentityRules.min_foreign_films`` 部.
+   库里落在页面日期窗口内 (发行日不早于页面最早一部; 页面既没列全又没有最早日期时没有窗口) 的影片至少 ``IdentityRules.min_foreign_films`` 部;
+   (fork) 不到这么多部但至少 1 部时不判 ``FOREIGN`` 也不凭名字采用, 转 ``HELD`` 待核对 (``THIN_ZERO_OVERLAP``).
    库里早于窗口的影片不算: 改名前的作品页面本来就不会有. (fork) 窗口只数她单独出演的影片 (``FilmRefs.solo_dates``): 多人共演 / 合集片
    人工维护的作品表常漏, 漏了不说明页面是别人. 作品表与本演员别的站已核对通过的页面重合的, 也不判 ``FOREIGN`` (``_release_by_cross_site_numbers``). 页面作品是库里影片所在的那份出演名单里「页面那位」的作品时 (见 ``FilmRefs.shared_only``) 直接是 ``FOREIGN``.
    **影片侧证据** (``FilmRefs.cast_hits``): 库里这位演员的影片, 网上来源的出演名单里只剩一个对不上这位演员 / 同片别的演员的名字, 页面主名或别名对上它,
@@ -76,6 +77,7 @@ __all__ = [
     "NUMERIC_TOLERANCE",
     "OFFICIAL_RANK_MAX",
     "SINGLE_SOURCE_REVIEW_FIELDS",
+    "THIN_ZERO_OVERLAP",
     "TIEBREAK_FIELDS",
     "TIERED_FIELDS",
     "VOTE_FIELDS",
@@ -389,6 +391,15 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
     window = sum(1 for date in window_dates if oldest is None or date >= oldest)
     detail["films_in_window"] = window
     if window < min_foreign:
+        if window:
+            return Assessment(
+                Evidence.NONE,
+                0,
+                listed,
+                f"页面列出 {listed} 部作品, 没有库里窗口内 {window} 部单独出演的影片 (不足 {min_foreign} 部, 作品表可能漏了)",
+                window=window,
+                detail={**detail, THIN_ZERO_OVERLAP: True},
+            )
         return Assessment(
             Evidence.NONE,
             0,
@@ -970,6 +981,9 @@ class PageClaim:
 
 
 CLAIM_HELD = "claim_held"
+THIN_ZERO_OVERLAP = "thin_zero_overlap"
+"""(fork) 身份记录 detail 的键: 作品表零重合, 但库里窗口内单独出演的影片不到 ``IdentityRules.min_foreign_films`` 部 (至少 1 部),
+判不了是不是别人 (人工维护的作品表常漏片): 不判 ``FOREIGN``, 也不凭名字采用, 转 ``HELD`` 待核对 (用户 12-21 选)."""
 """(fork) 身份记录 ``detail`` 里的标记: 这一页因为库里另一位也采用着、本演员又没有身份证据而没采用 (之后对方核对时也算一次「采用着」)."""
 
 
@@ -1038,19 +1052,21 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
     重合 >= ``CROSS_SITE_MIN_COMMON`` 部, 判为同一个人 (两个独立站各自的作品表不会碰巧共有 3 部). 判成 ``FOREIGN`` 的站不作证;
     只放行一轮 (不靠刚放行的站再放行别人). 判定依据记在 ``detail.cross_site_numbers`` / ``cross_site_with``.
 
-    (fork) 零重合判成 ``FOREIGN`` 的站 (人工维护的作品表漏了库里的片) 也看: 与别的站 (不限站点组: 抄了本人页面的作品表也还是本人) 已核对通过的页面
-    重合够 ``CROSS_SITE_MIN_COMMON`` 部就放行, 重合 1 部起至少不判「不是同一人」, 降为 ``NONE`` 照常按名字处置."""
+    (fork) 零重合判成 ``FOREIGN`` 或只差几部待核对 (``THIN_ZERO_OVERLAP``) 的站 (人工维护的作品表漏了库里的片) 也看: 与别的站 (不限站点组:
+    抄了本人页面的作品表也还是本人) 已核对通过 (任何依据) 的页面重合够 ``CROSS_SITE_MIN_COMMON`` 部就放行, 重合 1 部起至少不判「不是同一人」、
+    不转待核对, 降为 ``NONE`` 照常按名字处置."""
     anchors = {
-        site: {fold_number(n) for n in meta.film_numbers if n}
+        site: numbers
         for site, meta in present.items()
-        if assessments[site].evidence is Evidence.CONFIRMED and assessments[site].detail.get("matched_numbers")
+        if assessments[site].evidence is Evidence.CONFIRMED
+        and (numbers := {fold_number(n) for n in meta.film_numbers if n})
     }
     for site, meta in present.items():
         a = assessments[site]
         if a.evidence not in (Evidence.NONE, Evidence.FOREIGN) or a.detail.get("shared_only"):
             continue  # 与她同在一份出演名单里的那位 (``shared_only``) 必是另一个人, 作品表重合也不放行
         mine = {fold_number(n) for n in meta.film_numbers if n}
-        foreign = a.evidence is Evidence.FOREIGN
+        foreign = a.evidence is Evidence.FOREIGN or bool(a.detail.get(THIN_ZERO_OVERLAP))  # 零重合的站同一口径
         if not mine or (not foreign and len(mine) < CROSS_SITE_MIN_COMMON):
             continue
         group = source_group(site)
@@ -1176,17 +1192,22 @@ def resolve_site_results(
                 res.assessments[site], detail={**res.assessments[site].detail, "page_ids": dict(ids)}
             )
     evidence = {site: a.evidence for site, a in res.assessments.items()}
+    thin_held: set[str] = set()
     for site, a in res.assessments.items():
         if a.evidence is Evidence.FOREIGN:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = a.reason
+        elif a.evidence is Evidence.NONE and a.detail.get(THIN_ZERO_OVERLAP) and not a.detail.get("cross_site_with"):
+            res.status[site] = SiteStatus.HELD  # (fork) 判不了是不是别人: 不用, 待核对 (``THIN_ZERO_OVERLAP``)
+            res.reasons[site] = f"{a.reason}: 判不了是不是同一人, 待核对"
+            thin_held.add(site)
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
     claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {})
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:
         a = res.assessments.get(site)
-        if a is None:
+        if a is None or site in res.status:  # 已有处置 (同一外部页被别人采用、作品表只差几部待核对) 的不改
             continue
         if a.evidence is Evidence.NONE and external_female is None:
             res.status[site] = SiteStatus.UNCHECKED
@@ -1299,7 +1320,7 @@ def resolve_site_results(
             res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据; {why}"
             unvouched.add(site)
         removed_sites.add(site)
-    res.unvouched_sites = frozenset(unvouched | claim_held)
+    res.unvouched_sites = frozenset(unvouched | claim_held | thin_held)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
     voting = {site: meta for site, meta in voting.items() if site not in removed_sites}
     res.votes = vote_fields(
