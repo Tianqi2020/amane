@@ -112,7 +112,8 @@ def test_default_config_has_on_demand_on() -> None:
 async def test_untriggered_on_demand_site_keeps_old_snapshot_in_field_chain(
     repo: Repository, resource_store: ResourceStore, cache: bool
 ) -> None:
-    javdb = _Crawler(_javdb_film())
+    # javdb 独有的两个字段 (标签、导演) 用来看旧快照是否还在字段链里; 系列不用它验: 系列闸不取单个第三方站给的系列
+    javdb = _Crawler(_javdb_film().model_copy(update={"directors": ["試験監督"]}))
     dmm = _Crawler(_complete())  # 权威来源齐全: 按需站不触发
     handler = _handler(repo, resource_store, {"dmm": dmm, "javdb": javdb})
     await handler.handle(_payload(cache=False))
@@ -129,15 +130,15 @@ async def test_untriggered_on_demand_site_keeps_old_snapshot_in_field_chain(
     assert seeded.success and seeded.result is not None
     assert javdb.calls == 1 and seeded.result.field_sources["tags"] == "javdb"
     before = await repo.get_metadata_by_number(NUMBER)
-    assert before is not None and before.tags and before.series
+    assert before is not None and before.tags and before.directors
 
     second = await handler.handle(_payload(cache=cache))
     assert second.success and second.result is not None
     assert javdb.calls == 1  # 没发请求
     after = await repo.get_metadata_by_number(NUMBER)
     assert after is not None
-    assert after.tags == before.tags and after.series == before.series  # 旧快照照常参与聚合, 标签 / 系列没丢
-    assert second.result.field_sources["tags"] == "javdb" and second.result.field_sources["series"] == "javdb"
+    assert after.tags == before.tags and after.directors == before.directors  # 旧快照照常参与聚合, 标签 / 导演没丢
+    assert second.result.field_sources["tags"] == "javdb" and second.result.field_sources["directors"] == "javdb"
     assert STALE_MARK not in after.raw["javdb"]  # 冻结原样, 不打失败标记
     assert any(
         item.site == "javdb" and item.reason == "on_demand_not_triggered" for item in second.result.rescue_report
