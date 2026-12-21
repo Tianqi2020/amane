@@ -41,6 +41,8 @@ __all__ = [
 ]
 
 _JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+_TITLE_MARKS = re.compile(r"【[^】]*】|（[^）]*）|\([^)]*\)|\[[^\]]*\]")
+"""括号里的商品标注 (``（ブルーレイディスク）``、``（2枚組）``、``【FANZA限定】``): 判断标题有没有日文时不算."""
 _CID_STORE = re.compile(r"^(?:[a-z]_\d+(?=[a-z])|\d+(?=[a-z]))")
 _CID_LABEL_SUFFIX = re.compile(r"(?:so|sp|tk|hd|hhb|hib)$")
 
@@ -160,11 +162,17 @@ def pick_primary(items: Sequence[tuple[str, str | None]], members: Sequence[int]
     return min(members, key=rank)
 
 
+def _has_japanese(title: str) -> bool:
+    return _JAPANESE.search(_TITLE_MARKS.sub("", title)) is not None
+
+
 def preferred_title(primary: str | None, other: str | None) -> str | None:
-    """两个标题取一个: ``primary`` 为准, 空时用 ``other``; ``primary`` 没有日文 (r18 只有英文标题时的兜底) 而 ``other`` 有时用 ``other``."""
+    """两个标题取一个: ``primary`` 为准, 空时用 ``other``; ``primary`` 没有日文 (r18 只有英文标题时的兜底) 而 ``other`` 有时用 ``other``.
+
+    只有括号标注里有日文的不算 (罗马字片名加上「（ブルーレイディスク）」不比原片名更好)."""
     if not primary:
         return other or primary
-    if other and _JAPANESE.search(primary) is None and _JAPANESE.search(other) is not None:
+    if other and not _has_japanese(primary) and _has_japanese(other):
         return other
     return primary
 

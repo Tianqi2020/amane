@@ -204,6 +204,10 @@ def test_normalize_works_relabels_padded_cid_only_with_a_unique_digit_label() ->
         (None, None, None),
         ("English", None, "English"),
         ("English", "", "English"),
+        # 只有括号标注里有日文: 不算日文标题, 罗马字片名照旧.
+        ("First Impression", "First Impression （ブルーレイディスク）", "First Impression"),
+        ("Device BEST vol.1", "Device BEST vol.1（2枚組）", "Device BEST vol.1"),
+        ("English", "【FANZA限定】日本語タイトル", "【FANZA限定】日本語タイトル"),
     ],
 )
 def test_preferred_title(primary: str | None, other: str | None, expected: str | None) -> None:
