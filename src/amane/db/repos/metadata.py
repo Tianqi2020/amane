@@ -57,6 +57,7 @@ from ..models import (
     SortOrder,
     Studio,
     has_subtitle_predicate,
+    metadata_not_discarded,
     metadata_number_predicate,
     metadata_vr_predicate,
 )
@@ -456,7 +457,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if discarded is True:
             conditions.append(col(Metadata.discarded_at).is_not(None))
         elif discarded is False:
-            conditions.append(col(Metadata.discarded_at).is_(None))
+            conditions.append(metadata_not_discarded())
         if mosaic is not None:
             conditions.append(_metadata_linked_file_exists(col(MediaFile.mosaic) == mosaic))
         if uncensored is not None:
@@ -639,7 +640,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             row = (
                 await session.exec(
-                    select(*stats_columns(downloaded)).select_from(Metadata).where(col(Metadata.discarded_at).is_(None))  # type: ignore[call-overload]
+                    select(*stats_columns(downloaded)).select_from(Metadata).where(metadata_not_discarded())  # type: ignore[call-overload]
                 )
             ).one()
         values = list(row)
@@ -1565,11 +1566,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """站点快照状态用 (只读, 按 id 分页, 不含已弃置的): 条目的身份键、内容类型与全部站点快照 ``raw``."""
         async with self._session() as session:
             result = await session.exec(
-                select(Metadata)
-                .where(col(Metadata.discarded_at).is_(None))
-                .order_by(col(Metadata.id))
-                .offset(offset)
-                .limit(limit)
+                select(Metadata).where(metadata_not_discarded()).order_by(col(Metadata.id)).offset(offset).limit(limit)
             )
             return [
                 {

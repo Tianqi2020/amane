@@ -17,7 +17,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...enums import NameKind
-from ..models import Metadata, Series, SortOrder
+from ..models import Metadata, Series, SortOrder, metadata_not_discarded
 from .base import RepositoryMixinBase
 from .localized_names import localized_match
 
@@ -69,7 +69,7 @@ class SeriesShelfRepoMixin(RepositoryMixinBase):
                 func.min(release).label("first"),
                 func.max(release).label("last"),
             )
-            .where(col(Metadata.series).is_not(None))
+            .where(col(Metadata.series).is_not(None), metadata_not_discarded())  # (fork) 弃置片不计
             .group_by(col(Metadata.series))
             .subquery()
         )

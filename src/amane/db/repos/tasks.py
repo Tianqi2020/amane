@@ -33,6 +33,7 @@ from ..models import (
     TaskSortField,
     TaskStatus,
     TaskType,
+    metadata_not_discarded,
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..task_group_context import current_group_id, system_origin
@@ -2124,7 +2125,7 @@ class TasksRepoMixin(RepositoryMixinBase):
     async def live_metadata_ids(self) -> list[int]:
         """未弃置的条目 id."""
         async with self._session() as session:
-            result = await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_(None)))
+            result = await session.exec(select(Metadata.id).where(metadata_not_discarded()))
             return [i for i in result.all() if i is not None]
 
     async def metadata_ids_filtered(self, *, fields: Sequence[str] = (), sites: Sequence[str] = ()) -> set[int]:
@@ -2133,7 +2134,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         字段组: ``actors`` / ``tags`` (列表非空)、``studio`` (片商或发行商非空)、``dates`` (任一发行日期非空)、``rating`` (有综合评分);
         ``translation`` 不在这里 (依据是上次重算记下的「要模型」标签, 见 ``lineage.recompute.needs_model_movie_ids``).
         """
-        clauses: list[Any] = [col(Metadata.discarded_at).is_(None)]
+        clauses: list[Any] = [metadata_not_discarded()]
         by_field: dict[str, ColumnElement[bool]] = {
             "actors": func.json_array_length(col(Metadata.actors)) > 0,
             "tags": func.json_array_length(col(Metadata.tags)) > 0,
@@ -2163,7 +2164,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             result = await session.exec(
                 select(Metadata.id, Metadata.plot).where(
-                    col(Metadata.discarded_at).is_(None), col(Metadata.plot).op("GLOB")("*[A-Za-z]*")
+                    metadata_not_discarded(), col(Metadata.plot).op("GLOB")("*[A-Za-z]*")
                 )
             )
             return {i for i, plot in result.all() if i is not None and plot and is_romanized(plot)}

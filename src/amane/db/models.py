@@ -448,6 +448,12 @@ class Metadata(SQLModel, table=True):
         return is_vr(self.tags or [])
 
 
+def metadata_not_discarded() -> ColumnElement[bool]:
+    """(fork) 影片没被弃置. 片库列表、分类页与演员 / 系列的计数、统计默认只算这一类, 弃置片的数据单独成一类 (规则: 弃置片的数据分离);
+    各处统一用这个条件, 不各写各的 ``discarded_at IS NULL``."""
+    return col(Metadata.discarded_at).is_(None)
+
+
 def metadata_vr_predicate() -> ColumnElement[bool]:
     """`Metadata.vr` 的 SQL 等价式: 标签整体命中 `parsing.VR_TAGS` (忽略大小写与首尾空白).
 

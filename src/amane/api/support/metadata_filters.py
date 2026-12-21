@@ -129,7 +129,11 @@ async def parse_metadata_filters(
     has_files: Annotated[bool | None, Query(description="Filter by presence of linked MediaFile(s)")] = None,
     has_subtitle: Annotated[bool | None, Query(description="Filter by linked file subtitle marker")] = None,
     discarded: Annotated[
-        bool | None, Query(description="Filter by discard state (true: only discarded; false: exclude discarded)")
+        bool | None,
+        Query(
+            description="Filter by discard state (true: only discarded; false or omitted: exclude discarded, "
+            "discarded films are a separate class that default listings never include)"
+        ),
     ] = None,
     vr: Annotated[bool | None, Query(description="Filter by VR marker (entry tag vocabulary)")] = None,
     mosaic: Annotated[Mosaic | None, Query(description="Filter by linked file mosaic marker")] = None,
@@ -184,7 +188,7 @@ async def parse_metadata_filters(
         match_any=frozenset(match_any or ()),
         has_files=has_files,
         has_subtitle=has_subtitle,
-        discarded=discarded,
+        discarded=False if discarded is None else discarded,  # (fork) 默认不含弃置片
         vr=vr,
         mosaic=mosaic,
         uncensored=uncensored,

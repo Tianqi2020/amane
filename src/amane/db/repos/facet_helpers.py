@@ -73,6 +73,7 @@ from ..models import (
     Studio,
     Tag,
     UserTag,
+    metadata_not_discarded,
 )
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
 from ..release_version_models import MetadataReleaseVersion  # (fork)
@@ -2617,7 +2618,8 @@ async def _list_link_facets(
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
-    count_expr = count(col(link.metadata_id))
+    # (fork) 计数不含弃置片: 关联行再连影片行, 只数没弃置的
+    count_expr = count(col(Metadata.id))
     group_by: list[Any] = [col(entity.id), col(entity.name)]
     if favorite_column is not None:
         # group_by 与 select 必须同步扩列; 常量占位不进 group_by.
@@ -2625,6 +2627,7 @@ async def _list_link_facets(
     stmt = (
         select(col(entity.id), col(entity.name), count_expr, favorite_expr)
         .outerjoin(link, col(link_fk) == col(entity.id))
+        .outerjoin(Metadata, (col(Metadata.id) == col(link.metadata_id)) & metadata_not_discarded())
         .group_by(*group_by)
         .order_by(
             _facet_primary_order(sort_by, order, name_col=col(entity.name), count_expr=count_expr), col(entity.id).asc()
@@ -2669,7 +2672,7 @@ async def _list_scalar_facets(
         group_by.append(favorite_column)
     stmt = (
         select(col(entity.id), col(entity.name), count_expr, favorite_expr)
-        .outerjoin(Metadata, meta_col == col(entity.name))
+        .outerjoin(Metadata, (meta_col == col(entity.name)) & metadata_not_discarded())  # (fork) 计数不含弃置片
         .group_by(*group_by)
         .order_by(
             _facet_primary_order(sort_by, order, name_col=col(entity.name), count_expr=count_expr), col(entity.id).asc()
@@ -2736,7 +2739,14 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
         entity = await session.get(spec.entity, facet_id)
         if entity is None or entity.id is None:
             return None
-        cnt = (await session.exec(select(count()).where(col(spec.link_fk) == facet_id))).one() or 0
+        cnt = (
+            await session.exec(
+                select(count())
+                .select_from(spec.link)
+                .join(Metadata, col(Metadata.id) == col(spec.link.metadata_id))
+                .where(col(spec.link_fk) == facet_id, metadata_not_discarded())
+            )
+        ).one() or 0
         # tag 是 link 分类, 收藏列同样取自实体行.
         favorite = await _facet_favorite(session, kind, facet_id)
         return FacetItem(id=entity.id, name=entity.name, count=int(cnt), is_favorite=favorite)
@@ -2745,7 +2755,9 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
         entity = await session.get(spec.entity, facet_id)
         if entity is None or entity.id is None:
             return None
-        cnt = (await session.exec(select(count()).where(spec.meta_col == entity.name))).one() or 0
+        cnt = (
+            await session.exec(select(count()).where(spec.meta_col == entity.name, metadata_not_discarded()))
+        ).one() or 0
         favorite = await _facet_favorite(session, kind, facet_id)
         return FacetItem(id=entity.id, name=entity.name, count=int(cnt), is_favorite=favorite)
     return None

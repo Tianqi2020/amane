@@ -115,7 +115,7 @@
     "hasFilesYes": "Has files",
     "hasFilesNo": "No files",
     "discarded": "Discarded",
-    "discardedAny": "Show all",
+    "discardedAny": "Default (no discarded)",
     "discardedOnly": "Discarded only",
     "discardedExclude": "Hide discarded",
     "hasSubtitle": "Chinese subtitles",

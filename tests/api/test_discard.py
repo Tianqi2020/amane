@@ -180,7 +180,9 @@ async def test_list_filter_and_detail_show_discard(client: AsyncClient, repo: Re
 
     assert [item["number"] for item in only.json()["items"]] == ["ABC-123"]
     assert [item["number"] for item in rest.json()["items"]] == ["KEEP-001"]
-    assert everything.json()["total"] == 2
+    # (fork) 弃置片的数据单独成一类: 不带 discarded 参数的默认列表不含弃置片, 只有 discarded=true 才看得到
+    assert [item["number"] for item in everything.json()["items"]] == ["KEEP-001"]
+    assert everything.json()["total"] == 1
     item = only.json()["items"][0]
     assert item["discarded_at"] is not None
     detail = (await client.get(f"metadata/{meta.id}")).json()["metadata"]
@@ -204,11 +206,12 @@ async def test_list_discarded_filter_combines_with_search_and_paging(
         body = response.json()
         return [item["number"] for item in body["items"]], body["total"]
 
-    assert (await numbers_of())[1] == 5
+    # (fork) 默认 (不带 discarded) 同 discarded=false: 弃置片的数据单独成一类
+    assert await numbers_of() == (["ABC-001", "ABC-003", "XYZ-001"], 3)
     assert await numbers_of(discarded="true") == (["ABC-002", "XYZ-002"], 2)
     assert await numbers_of(discarded="false") == (["ABC-001", "ABC-003", "XYZ-001"], 3)
     # 与搜索组合
-    assert await numbers_of(search="ABC") == (["ABC-001", "ABC-002", "ABC-003"], 3)
+    assert await numbers_of(search="ABC") == (["ABC-001", "ABC-003"], 2)
     assert await numbers_of(search="ABC", discarded="true") == (["ABC-002"], 1)
     assert await numbers_of(search="ABC", discarded="false") == (["ABC-001", "ABC-003"], 2)
     # 与其它筛选组合
