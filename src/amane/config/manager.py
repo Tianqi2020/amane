@@ -2363,6 +2363,9 @@ class LLMConfig(SettingsModel):
     api_type: ApiType = ApiType.CHAT
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     model: str = ""
+    english_model: str = ""
+    """(fork) 原文是罗马字 (英文等, 没有假名与汉字) 时改用的模型, 与 ``model`` 同一服务地址与密钥; 空 = 都用 ``model``.
+    只会日译中的模型 (如 sakura, 模板把一切原文当日文) 遇到英文常原样吐回. 本机服务一次只装得下一个模型时, 换模型要先卸再装 (各数秒)."""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
 

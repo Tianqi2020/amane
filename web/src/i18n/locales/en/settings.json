@@ -2432,6 +2432,10 @@
         "label": "Model",
         "description": "Model used for translation; must exist on the server (e.g. an Ollama model tag)"
       },
+      "english_model": {
+        "label": "Model for English source",
+        "description": "Model used when the source text is romanized (English etc., no kana or kanji), on the same server; leave empty to use the model above. Japanese-only models often echo English text back"
+      },
       "rate_limit": {
         "label": "Max requests per second",
         "description": "Maximum translation requests per second"

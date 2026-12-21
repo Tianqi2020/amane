@@ -444,6 +444,7 @@ def build_hot_translator(
         field_prompts={MetadataField(field): prompt for field, prompt in hot.llm.field_prompts.items()},
         cache=cache,
         coalescer=coalescer,
+        english_model=hot.llm.english_model,  # (fork)
     )
 
 

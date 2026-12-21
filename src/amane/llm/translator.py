@@ -23,7 +23,14 @@ from pydantic_ai.settings import ModelSettings
 
 from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
-from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
+from ..utils.language import (
+    has_han,
+    is_chinese_target,
+    is_garbled,
+    is_romanized,
+    needs_llm_translation,
+    tag_needs_translation,
+)
 from ..utils.text import decode_entities, has_entity
 from . import offline
 from .adjudicator import is_refusal
@@ -216,6 +223,7 @@ def invalid_translation_reason(
     - ``explanatory_wrapper``: 译文带说明性前后缀 (原文里没有);
     - ``length_mismatch``: 译文长度与原文极不相称 (长过原文 6 倍且超过 60 字, 或原文够长而译文不足其 8%).
       目标语言是英文时字母数远多于日文字数, 上限放宽到 4 倍 (24 倍且超过 240 字).
+    - ``untranslated``: (fork) 目标是中文、原文够长而译文里一个汉字都没有: 模型把外文原样吐回 (只会日译中的模型遇到英文原文).
     """
     out, src, prompt = _squash(result), _squash(source), _squash(system_prompt)
     if len(prompt) >= _ECHO_WINDOW:
@@ -228,6 +236,8 @@ def invalid_translation_reason(
         return "length_mismatch"
     if len(src) >= _LENGTH_MIN_SOURCE_CHARS and len(out) < _LENGTH_MIN_RATIO * len(src):
         return "length_mismatch"
+    if target is not None and is_chinese_target(target) and len(src) >= _LENGTH_MIN_SOURCE_CHARS and not has_han(out):
+        return "untranslated"  # (fork)
     return _wrapper_reason(result, source)
 
 
@@ -289,9 +299,12 @@ class LLMTranslator:
         field_prompts: Mapping[MetadataField, str] | None = None,
         endpoint: str = "",
         gate: TranslationGate | None = None,
+        english_model: Model | None = None,
     ) -> None:
         self._model = model
         self._gate = gate if gate is not None else translation_gate()  # (fork) 会话级: 看守开 / 合, 见 ``availability``
+        # (fork) 原文是罗马字 (英文等, 没有假名与汉字) 时用的模型: 只会日译中的模型 (sakura) 把英文当日文, 常原样吐回
+        self._english_model = english_model
         self._endpoint = endpoint  # (fork) 服务地址的类别 (``failures.endpoint_category``), 只写日志
         self._cache = cache
         # 热重载会重建 translator; 生产环境传入会话级实例, 使过渡期内旧、新 worker 共用请求.
@@ -305,9 +318,8 @@ class LLMTranslator:
         self._slots = asyncio.Semaphore(max(1, max_concurrency))
         self._system_prompt = system_prompt
         self._field_prompts: Mapping[MetadataField, str] = field_prompts or {}
-        self._model_missing_until = (
-            0.0  # (fork) 模型不存在 (404) 的冷却截止 (``time.monotonic``); 重建翻译器 (改设置) 即清零
-        )
+        self._model_missing_until: dict[str, float] = {}
+        """(fork) 各模型不存在 (404) 的冷却截止 (``time.monotonic``); 重建翻译器 (改设置) 即清零."""
 
     async def translate(
         self,
@@ -343,7 +355,7 @@ class LLMTranslator:
                     target=target,
                     input_sha256=_sha256(text),
                     prompt_sha256=_sha256(system),
-                    model=self.model_name,
+                    model=self.model_name_for(text),  # (fork)
                     model_basis=done.model_basis,
                     output=done.text,
                     cache_hit=done.cache_hit,
@@ -405,7 +417,9 @@ class LLMTranslator:
         if offline.current_gate() is not None:
             return  # 离线重算只读: 不回写译文缓存
         system, _ = self._field_system(text, target, field, glossary)
-        await self._cache.put(text, target, field, system, translation, self.model_name, model_basis=BASIS_REMEMBERED)
+        await self._cache.put(
+            text, target, field, system, translation, self.model_name_for(text), model_basis=BASIS_REMEMBERED
+        )
 
     async def has_known_translation(
         self, text: str, target: Language, field: MetadataField, *, glossary: Sequence[str] = ()
@@ -504,6 +518,14 @@ class LLMTranslator:
         """实际在用的模型名 (写进译文记录, 不取配置里可能已改的值)."""
         return str(self._model.model_name)
 
+    def _model_for(self, text: str) -> Model:
+        """(fork) 送这段原文用哪个模型: 配了英译模型且原文是罗马字时用它, 否则主模型."""
+        return self._english_model if self._english_model is not None and is_romanized(text) else self._model
+
+    def model_name_for(self, text: str) -> str:
+        """(fork) 这段原文实际送去的模型名 (写进缓存与翻译记录)."""
+        return str(self._model_for(text).model_name)
+
     def overview_prompt(self, target: Language, glossary: Sequence[str] = ()) -> str:
         """演员简介翻译用的系统提示词 (内置字段说明, 不受影片简介的字段提示词覆盖影响); ``glossary`` 非空时
         追加片商 / 系列名参考表 (排序去重, 同样的名字永远得到同一条提示词, 译文缓存键因此稳定)."""
@@ -601,8 +623,10 @@ class LLMTranslator:
                     text, target, field, system_prompt, prior.output, prior.model, model_basis=BASIS_INFERRED
                 )  # 补回缓存行, 下次直接命中
             return _Translated(prior.output, True, BASIS_INFERRED, at)
+        model = self._model_for(text)  # (fork) 按原文的文字选模型
+        model_name = str(model.model_name)
         try:
-            result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
+            result = await self._ask(model, system_prompt=system_prompt, user_prompt=text, field=field)
         except offline.ModelCallSkipped:
             return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
         if not result:
@@ -624,14 +648,13 @@ class LLMTranslator:
             # (fork) 译文无效 (提示词回显、长度悬殊、说明性前后缀): 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
             # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
             # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
-            retry_system, retry_user = build_retry_prompts(
-                target, text, notes, sakura="sakura" in self.model_name.lower()
-            )
+            retry_system, retry_user = build_retry_prompts(target, text, notes, sakura="sakura" in model_name.lower())
             logger.warning(
                 "translation looks invalid, retrying once", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
             )
             try:
                 result = await self._ask(
+                    model,
                     system_prompt=retry_system,
                     user_prompt=retry_user,
                     field=field,
@@ -671,12 +694,13 @@ class LLMTranslator:
         translated_at = datetime.now(UTC)
         if self._cache is not None:
             translated_at = await self._cache.put(
-                text, target, field, system_prompt, result, self.model_name, retry_strategy=retry_tag
+                text, target, field, system_prompt, result, model_name, retry_strategy=retry_tag
             )
         return _Translated(result, False, BASIS_OBSERVED, translated_at, retry_tag)
 
     async def _ask(
         self,
+        model: Model,
         *,
         system_prompt: str,
         user_prompt: str,
@@ -687,15 +711,16 @@ class LLMTranslator:
         """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常 (离线重算的闸门拦下时抛 ``ModelCallSkipped``, 由 ``_translate_llm`` 收住)."""
         offline.check(f"translate:{field}")
         paused = self._gate.reason
-        if paused is not None:
-            # (fork) 看守在等条件 (服务没起 / 模型不在列表里): 不发请求, 记同一类失败, 译文留给条件满足后的自动重译
+        if paused is Pause.SERVICE_DOWN or (paused is Pause.MODEL_MISSING and model is self._model):
+            # (fork) 看守在等条件 (服务没起 / 主模型不在列表里): 不发请求, 记同一类失败, 译文留给条件满足后的自动重译.
+            # 看守只查主模型, 英译模型缺失不合闸, 只按下面的时间冷却
             if paused is Pause.SERVICE_DOWN:
                 record_failure(field, TranslationFailureKind.UNREACHABLE, retry=retry)
             else:
                 record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
             return None
-        if time.monotonic() < self._model_missing_until:
-            # (fork) 没有看守时的兜底: 刚确认过模型不存在 (404), 冷却期内不再发请求, 直接记同一个固定失败
+        if time.monotonic() < self._model_missing_until.get(str(model.model_name), 0.0):
+            # (fork) 没有看守时的兜底 (英译模型总走这里): 刚确认过这个模型不存在 (404), 冷却期内不再发请求, 直接记同一个固定失败
             record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
             return None
         messages: list[ModelMessage] = [
@@ -710,14 +735,17 @@ class LLMTranslator:
                 self._limiter,
             ):  # (fork) shared_slot: 重算子进程共用名额与发起间隔
                 try:
-                    response = await model_request(self._model, messages, model_settings=settings)
+                    response = await model_request(model, messages, model_settings=settings)
                     break
                 except Exception as e:
                     kind, status_code = classify_exception(e)
                     if kind in PERMANENT_KINDS:
                         # (fork) 固定失败 (模型 / 接口不存在): 重试也不会变好, 不重试; 翻译器冷却一段时间, 免得每部片都白问一遍
-                        self._model_missing_until = time.monotonic() + MODEL_MISSING_COOLDOWN_SECONDS
-                        self._gate.report(Pause.MODEL_MISSING)  # (fork) 有看守时: 合闸、等模型出现
+                        self._model_missing_until[str(model.model_name)] = (
+                            time.monotonic() + MODEL_MISSING_COOLDOWN_SECONDS
+                        )
+                        if model is self._model:
+                            self._gate.report(Pause.MODEL_MISSING)  # (fork) 有看守时: 合闸、等模型出现
                         logger.warning(
                             "LLM model not found, not retrying",
                             status_code=status_code,
@@ -760,8 +788,10 @@ def build_translator(
     cache: TranslationCache | None = None,
     coalescer: TranslationCoalescer | None = None,
     gate: TranslationGate | None = None,
+    english_model: str = "",
 ) -> LLMTranslator | None:
-    """未启用或缺密钥时返回 ``None``. ``cache`` 与 ``coalescer`` 热重载时复用同一实例."""
+    """未启用或缺密钥时返回 ``None``. ``cache`` 与 ``coalescer`` 热重载时复用同一实例.
+    ``english_model``: (fork) 原文是罗马字时用的模型 (同一服务地址与密钥); 空或与 ``model`` 相同时不另建."""
     if not enabled or not api_key:
         return None
     # 翻译路径自建传输客户端 (proxy + 超时) 并交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
@@ -776,4 +806,9 @@ def build_translator(
         field_prompts=field_prompts,
         endpoint=f"{api_type}/{endpoint_category(base_url)}",
         gate=gate,
+        english_model=build_model(
+            api_type, base_url=base_url, api_key=api_key, model=english_model.strip(), http_client=http_client
+        )
+        if english_model.strip() and english_model.strip() != model
+        else None,
     )

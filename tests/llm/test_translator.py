@@ -22,6 +22,7 @@ from amane.llm import LLMTranslator, TranslationCache, build_system_prompt, buil
 from amane.llm import translator as translator_module
 from amane.llm.cache import CachedTranslation
 from amane.llm.failures import TranslationFailureKind, collect_failures
+from amane.llm.translation_log import translation_log
 from amane.llm.translator import invalid_translation_reason
 
 MODEL = "function:respond:"  # 测试里 FunctionModel 的 model_name
@@ -1129,6 +1130,9 @@ class TestExplanatoryWrapper:
         assert invalid_translation_reason(out, src, "系统提示词里没有这些字") is None
 
 
+_EN_PLOT = "Mau is a newcomer who is nervous about her very first shoot in the studio today."
+
+
 class TestInvalidTranslationReasonTable:
     """``invalid_translation_reason`` 的边界: 各判据的阈值都要被钉住."""
 
@@ -1157,6 +1161,13 @@ class TestInvalidTranslationReasonTable:
             ("あいうえお", "x" * 240, Language.EN, None),
             ("あいうえお", "x" * 241, Language.EN, "length_mismatch"),
             ("あいうえお", "x" * 300, Language.EN, "length_mismatch"),
+            # (fork) 目标是中文、原文不少于 40 字而译文一个汉字都没有: 模型把外文原样吐回
+            (_EN_PLOT, _EN_PLOT, Language.ZH_CN, "untranslated"),
+            (_EN_PLOT, _EN_PLOT, Language.ZH_TW, "untranslated"),
+            ("あ" * 40, "a" * 40, Language.ZH_CN, "untranslated"),
+            (_EN_PLOT, "Mau 是新人, 第一次拍摄就很紧张。" * 2, Language.ZH_CN, None),
+            (_EN_PLOT[:39], _EN_PLOT[:39], Language.ZH_CN, None),  # 原文不足 40 字 (英文短片名可以原样保留)
+            (_EN_PLOT, _EN_PLOT, Language.EN, None),
         ],
     )
     def test_table(self, source: str, result: str, target: Language, expected: str | None) -> None:
@@ -1257,3 +1268,45 @@ async def test_prior_translation_record_with_same_input_hash_is_reused_without_t
     with prior_translations({}):
         assert await t.translate("Brand new", Language.ZH_CN, MetadataField.TITLE) == "新译文"
     await cache.close()
+
+
+def _named_model(name: str, reply: str, calls: list[str]) -> FunctionModel:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(_prompts(messages)[1])
+        return ModelResponse(parts=[TextPart(reply)])
+
+    return FunctionModel(respond, model_name=name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("with_english", "text", "expected_model"),
+    [
+        (True, "こんにちは世界、これは日本語の文章です", "sakura-x"),
+        (True, "Hello world, this is an English plot.", "qwen-x"),
+        (True, "Ｈｅｌｌｏ　ｗｏｒｌｄ", "qwen-x"),  # 全角字母也算罗马字
+        (True, "Rei と出会う someone", "sakura-x"),  # 夹着假名的是日文
+        (False, "Hello world, this is an English plot.", "sakura-x"),
+    ],
+    ids=["日文原文: 主模型", "英文原文: 英译模型", "全角英文: 英译模型", "夹假名: 主模型", "没配英译模型: 主模型"],
+)
+async def test_romanized_source_goes_to_the_english_model(
+    cache: TranslationCache, with_english: bool, text: str, expected_model: str
+) -> None:
+    """(fork) 配了英译模型时罗马字原文 (没有假名、没有汉字) 送它, 其余送主模型; 缓存与翻译记录记实际送去的模型."""
+    sakura_calls: list[str] = []
+    qwen_calls: list[str] = []
+    translator = LLMTranslator(
+        _named_model("sakura-x", "主模型的译文", sakura_calls),
+        cache,
+        rate_limit=100.0,
+        english_model=_named_model("qwen-x", "英译模型的译文", qwen_calls) if with_english else None,
+    )
+    with translation_log() as events:
+        out = await translator.translate(text, Language.ZH_CN, MetadataField.TITLE)
+    assert out == ("英译模型的译文" if expected_model == "qwen-x" else "主模型的译文")
+    assert (len(sakura_calls), len(qwen_calls)) == ((0, 1) if expected_model == "qwen-x" else (1, 0))
+    assert translator.model_name_for(text) == expected_model
+    assert [e.model for e in events] == [expected_model]
+    [cached] = await cache.candidates(text, Language.ZH_CN, MetadataField.TITLE)
+    assert cached.model == expected_model

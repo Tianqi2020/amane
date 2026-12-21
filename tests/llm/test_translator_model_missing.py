@@ -70,3 +70,26 @@ def test_endpoint_category_tells_a_misconfigured_path_from_a_missing_model() -> 
     assert endpoint_category("http://nas:9000") == "named:root"
     assert endpoint_category("") == "unset:root"
     assert endpoint_category(None) == "unset:root"
+
+
+@pytest.mark.asyncio
+async def test_missing_english_model_does_not_cool_down_the_main_model() -> None:
+    """(fork) 冷却按模型分开: 英译模型不存在 (404) 时英文原文不再白问, 日文原文照样送主模型."""
+    english_calls: list[int] = []
+    main_calls: list[int] = []
+
+    def missing(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        english_calls.append(1)
+        raise _HTTPError(404)
+
+    def main(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        main_calls.append(1)
+        return ModelResponse(parts=[TextPart("你好, 世界")])
+
+    translator = LLMTranslator(
+        FunctionModel(main, model_name="main"), rate_limit=1000, english_model=FunctionModel(missing, model_name="en")
+    )
+    assert await translator.translate(_TEXT, T, F) is None
+    assert await translator.translate(_TEXT + " 2", T, F) is None
+    assert await translator.translate("こんにちは世界", T, F) == "你好, 世界"
+    assert (len(english_calls), len(main_calls)) == (1, 1)

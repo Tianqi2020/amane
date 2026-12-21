@@ -45,6 +45,9 @@ UNAVAILABLE_KINDS = frozenset(
 """说明翻译服务本身不可用的原因 (而不是个别文本没翻出来); 连续出现时值得汇总告警."""
 
 
+OUTPUT_KINDS = frozenset({TranslationFailureKind.INVALID_OUTPUT, TranslationFailureKind.NAMES_ALTERED})
+"""(fork) 模型答了但译文不能用 (不是服务不可用): 同样的原文换个时间重试多半还是这样."""
+
 PERMANENT_KINDS = frozenset({TranslationFailureKind.MODEL_NOT_FOUND})
 """(fork) 固定失败: 不重试 (界面标「固定失败 (原因)」), 暂时失败 (连不上 / 超时 / 5xx 等) 照旧重试一次."""
 MODEL_NOT_FOUND_STATUS = 404
@@ -137,6 +140,12 @@ def record_failure(
     recorder = _collector.get()
     if recorder is not None:
         recorder.failures.append(FailureEvent(field, kind, status_code, retry))
+
+
+def recorded_failures() -> tuple[FailureEvent, ...]:
+    """(fork) 当前收集器里已经记下的失败, 按记录顺序; 没有收集器时为空."""
+    recorder = _collector.get()
+    return tuple(recorder.failures) if recorder is not None else ()
 
 
 def record_success() -> None:

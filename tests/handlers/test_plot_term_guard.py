@@ -17,7 +17,7 @@ from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
 from amane.handlers.scrape import _kana_residue
 from amane.handlers.translate_terms import film_terms, split_parenthetical
-from amane.llm.failures import TranslationFailureKind, collect_failures
+from amane.llm.failures import TranslationFailureKind, collect_failures, record_failure
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -130,20 +130,36 @@ async def test_plot_altered_names_keeps_existing_chinese_plot(repo: Repository, 
     assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
 
 
+@pytest.mark.parametrize(
+    ("kind", "keeps_existing"),
+    [
+        (None, False),
+        (TranslationFailureKind.TIMEOUT, False),
+        (TranslationFailureKind.UNREACHABLE, False),
+        (TranslationFailureKind.INVALID_OUTPUT, True),
+    ],
+    ids=["没记原因", "超时", "连不上", "(fork) 译文不合格"],
+)
 @pytest.mark.asyncio
-async def test_plot_other_failure_does_not_use_existing_plot(repo: Repository, resource_store: ResourceStore) -> None:
-    """只有改名失败才留旧简介; 服务失败等照旧记失败并保留原文 (由重刮重试)."""
+async def test_plot_failure_keeps_existing_plot_only_when_the_output_was_unusable(
+    repo: Repository, resource_store: ResourceStore, kind: TranslationFailureKind | None, keeps_existing: bool
+) -> None:
+    """改名失败与模型答了但译文不合格 (如把外文原样吐回) 才留库里已有的中文简介; 服务失败等照旧保留原文 (由重刮重试). 都记翻译失败."""
 
     class Down:
         async def translate(self, *a: object, **k: object) -> None:
+            if kind is not None:
+                record_failure(MetadataField.PLOT, kind)
             return None
 
     hot = _hot()
     meta = _meta()
-    failed = await _handler(repo, resource_store)._translate_metadata(
-        meta, hot.scraping.field_language, True, translator=Down(), hot=hot, existing_plot="库里已有的中文简介。"
-    )
-    assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
+    with collect_failures():
+        failed = await _handler(repo, resource_store)._translate_metadata(
+            meta, hot.scraping.field_language, True, translator=Down(), hot=hot, existing_plot="库里已有的中文简介。"
+        )
+    assert meta.plot == ("库里已有的中文简介。" if keeps_existing else PLOT)
+    assert failed == [str(MetadataField.PLOT)]
 
 
 @pytest.mark.asyncio
