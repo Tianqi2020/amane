@@ -439,6 +439,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 rules_by_kind=rules,
             )
             legacy = await self._legacy_review_fields(metadata_id)
+            stored_unmask = {str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)}
             cmp = store_api.compare(
                 meta,
                 sb.outcome,
@@ -447,6 +448,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 raw=sb.raw,
                 facet_preview=facet_preview,
                 legacy_review_fields=legacy,
+                stored_unmask=stored_unmask,
             )
             row = store_api.result_row(
                 run_id=run_id,

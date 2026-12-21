@@ -245,6 +245,7 @@ from .scrape_sandbox import (
     current_sandbox,
     current_snapshots,
     unmask_review_of,
+    unmask_spans_of,
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
@@ -1194,6 +1195,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
                 unmask_review=unmask_review_of(unmasked),
+                unmask_spans=unmask_spans_of(unmasked),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
                 voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
