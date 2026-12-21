@@ -26,6 +26,7 @@ from .shared_slots import PaceKey, SharedModelSlots, SlotKind, hold
 __all__ = [
     "ModelCallSkipped",
     "OfflineGate",
+    "ask_once",
     "blocking",
     "check",
     "cli_timeout",
@@ -99,6 +100,18 @@ async def shared_slot(kind: SlotKind, pace: PaceKey | None = None, interval: flo
     async with hold(gate.slots.of(kind)):
         if pace is not None:
             await gate.slots.pace(pace, interval)
+        yield
+
+
+@asynccontextmanager
+async def ask_once(key: str) -> AsyncGenerator[None]:
+    """(fork) 只该问一次的请求 (先查留存、没有才问) 包在外面: 同一个键在重算子进程之间排队, 免得几个子进程同时没查到、各问一次;
+    其它路径什么也不做 (进程内的排队由调用方自己的锁管)."""
+    gate = _GATE.get()
+    if gate is None or gate.slots is None:
+        yield
+        return
+    async with hold(gate.slots.once_lock(key)):
         yield
 
 

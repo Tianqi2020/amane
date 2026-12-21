@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import multiprocessing
 import time
 from collections.abc import AsyncGenerator, Mapping
@@ -19,13 +20,16 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from multiprocessing.sharedctypes import Synchronized
-from multiprocessing.synchronize import Semaphore
+from multiprocessing.synchronize import Lock, Semaphore
 from typing import Literal, get_args
 
 __all__ = ["POLL_SECONDS", "PaceKey", "SharedModelSlots", "SlotKind", "hold"]
 
 POLL_SECONDS = 0.02
 """名额被占满时隔这么久再试一次; 一次模型请求要几秒, 这点延迟可以忽略."""
+
+ONCE_STRIPES = 16
+"""「只该问一次」的锁分几条: 同一个键总落在同一条上 (各进程排队), 不同的键多半落在不同条上 (可以同时问)."""
 
 type SlotKind = Literal["llm", "cli"]
 """``llm``: 经 ``model_request`` 发出的请求 (翻译与各类判定); ``cli``: 本机 Claude CLI."""
@@ -44,6 +48,8 @@ class SharedModelSlots:
     """各客户端下一次最早可以发起的时刻 (``time.monotonic``, 各进程同一个时钟)."""
     cli_cooldown: Synchronized[float]
     """CLI 额度冷却的结束时刻 (Unix 时间戳); 0 = 没有. 一个子进程撞上限额, 其余子进程不再去撞."""
+    once: tuple[Lock, ...]
+    """只该问一次的请求 (全库同一打码的整词裁决) 按键分条排队 (``once_lock``): 拿到锁后先看留存里有没有, 没有才问."""
 
     @classmethod
     def create(cls, *, llm: int, cli: int) -> SharedModelSlots:
@@ -53,7 +59,13 @@ class SharedModelSlots:
             cli=ctx.BoundedSemaphore(max(1, cli)),
             paces={key: ctx.Value("d", 0.0) for key in get_args(PaceKey)},
             cli_cooldown=ctx.Value("d", 0.0),
+            once=tuple(ctx.Lock() for _ in range(ONCE_STRIPES)),
         )
+
+    def once_lock(self, key: str) -> Lock:
+        """键所在的那条锁 (按键的 sha256 分条, 各进程一致; 不用 ``hash``: 它每个进程不一样)."""
+        digest = hashlib.sha256(key.encode("utf-8")).digest()
+        return self.once[int.from_bytes(digest[:4], "big") % len(self.once)]
 
     def of(self, kind: SlotKind) -> Semaphore:
         return self.llm if kind == "llm" else self.cli
@@ -81,8 +93,8 @@ class SharedModelSlots:
 
 
 @asynccontextmanager
-async def hold(semaphore: Semaphore) -> AsyncGenerator[None]:
-    """拿一个名额, 退出时归还."""
+async def hold(semaphore: Semaphore | Lock) -> AsyncGenerator[None]:
+    """拿一个名额 (或锁), 退出时归还."""
     while not semaphore.acquire(block=False):
         await asyncio.sleep(POLL_SECONDS)
     try:

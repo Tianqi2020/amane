@@ -93,6 +93,7 @@ from ..aggregate.unmask import (
 )
 from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
+from ..aggregate.unmask_word import apply_word_decisions
 from ..config import NfoConfig
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
@@ -988,6 +989,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         restored_tags: TagRestore | None = None
         if scope.reads_text:  # (fork) 只重做图片时文本字段不动, 还原打码字词与它的记录都不碰
             unmasked = self._unmask(result, start_hot, text_decisions)
+            unmasked = await self._word_unmask(result, unmasked)  # (fork) 全库同一打码的人工判定
             unmasked = self._swap_masked_sources(
                 result,
                 unmasked,
@@ -2173,14 +2175,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
                 set_field_value(result.metadata, after.field, after.restored)
-        if stats.asked:
+        if stats.asked or stats.words:
             current().info(
                 "llm unmask adjudicated",
+                words=stats.words,
                 asked=stats.asked,
                 cached=stats.cached,
                 adopted=stats.adopted,
                 failed=stats.failed,
             )
+        return done
+
+    async def _word_unmask(self, result: AggregateResult, unmasked: list[FieldUnmask]) -> list[FieldUnmask]:
+        """(fork) 全库人工判定 (``aggregate/unmask_word.py``) 套到还待审的处, 本次取值同步改; 单部判定已在 ``_unmask`` 里先套."""
+        if not any(record.pending for record in unmasked):
+            return unmasked
+        done = apply_word_decisions(unmasked, await self._repo.list_unmask_word_decisions())
+        for before, after in zip(unmasked, done, strict=True):
+            if after.restored != before.restored:
+                set_field_value(result.metadata, after.field, after.restored)
         return done
 
     async def _prior_unmask(self, metadata_id: int | None) -> list[FieldUnmask]:

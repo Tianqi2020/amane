@@ -1,4 +1,6 @@
 from datetime import datetime
+from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -95,26 +97,56 @@ class UnmaskTagSourcesResponse(BaseModel):
     items: list[UnmaskTagSourceCount]
 
 
+class UnmaskGroupFilmState(StrEnum):
+    """(fork) 组里一部片这一处现在是怎么定的."""
+
+    PENDING = "pending"
+    """待审."""
+    LLM = "llm"
+    """大模型按全库同一打码定的 (或旧的逐部大模型答案)."""
+    WORD_MANUAL = "word_manual"
+    """按「这一组全部」的人工判定定的."""
+    FILM_MANUAL = "film_manual"
+    """这部片单独定的 (只改这一处 / 勾选的几部): 「这一组全部」不改它."""
+
+
 class UnmaskGroupFilm(BaseModel):
     metadata_id: int
     number: str
     record_id: int
+    state: UnmaskGroupFilmState = UnmaskGroupFilmState.PENDING
+    fill: str | None = None
+    """现在填的字 (保留打码 / 待审时为空)."""
+
+
+class UnmaskWordDecisionView(BaseModel):
+    """(fork) 一组的全库人工判定."""
+
+    action: UnmaskDecisionAction
+    word: str | None
 
 
 class UnmaskGroup(BaseModel):
-    """待审的打码处按「打码字 + 候选写法」归成一组: 同一组里的处候选相同, 一次填同一个字就全部处理."""
+    """打码处归成的一组. 几个整词都能填的处按「候选整词」归组 (全库同一打码, 可整组定、可只定勾选的几部);
+    其余待审的处按「打码字 + 候选写法」归组."""
 
     key: str
-    """组标识 (打码字 + 候选写法), 提交整组判定时原样带回."""
+    """组标识, 提交判定时原样带回."""
     masked: str
     options: list[str]
+    words: list[str] = Field(default_factory=list)
+    """(fork) 与 ``options`` 一一对应的整词; 按打码字归的组为空."""
     suggestion: str | None
     """组里最多的一种预选写法."""
     reasons: list[str]
     count: int
     """涉及的处数."""
+    pending: int = 0
+    """(fork) 其中待审的处数."""
+    word_decision: UnmaskWordDecisionView | None = None
+    """(fork) 当前的全库人工判定."""
     films: list[UnmaskGroupFilm]
-    """涉及的前几部影片 (界面直接链到详情)."""
+    """涉及的影片 (每部一条, 界面直接链到详情、可勾选)."""
     sample_contexts: list[str]
 
 
@@ -125,9 +157,14 @@ class UnmaskGroupListResponse(BaseModel):
 
 class UnmaskGroupResolveRequest(BaseModel):
     key: str
-    action: UnmaskDecisionAction
-    """``fill`` 填同一个字 / ``keep_masked`` 保留打码."""
+    action: UnmaskDecisionAction | None
+    """``fill`` 填同一个字 / ``keep_masked`` 保留打码 / 空 = 撤销 (回到自动判定)."""
     fill: str | None = None
+    """组的候选写法之一 (``options`` 里的)."""
+    scope: Literal["all", "films"] = "all"
+    """(fork) ``all``: 这一组全部 (按整词归的组写全库判定, 以后新进的片也照它; 单独定过的片不改);
+    ``films``: 只改 ``metadata_ids`` 里的几部 (写这几部的单部判定, 优先于全库判定)."""
+    metadata_ids: list[int] = Field(default_factory=list, max_length=500)
     note: str | None = Field(default=None, max_length=500)
     rescrape: bool = True
 
@@ -138,6 +175,8 @@ class UnmaskGroupResolveRequest(BaseModel):
                 raise ValueError("选填字时要给出填的字")
         elif self.fill is not None:
             raise ValueError("只有填字时才带 fill")
+        if self.scope == "films" and not self.metadata_ids:
+            raise ValueError("只改勾选的几部时要给出影片")
         return self
 
 

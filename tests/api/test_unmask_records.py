@@ -242,3 +242,140 @@ async def test_groups_collect_the_same_masked_word_across_films_and_resolve_in_o
     for metadata_id in (first, second.id):
         decisions = await repo.list_unmask_decisions(metadata_id)
         assert [(d.masked, d.fill, d.action) for d in decisions] == [("●", "校", UnmaskDecisionAction.FILL)]
+
+
+def _word_title(state: UnmaskStatus = UnmaskStatus.REVIEW, **detail: object) -> FieldUnmask:
+    """「女子●生」: 几个整词都能填, 带全库同一打码的键 (女子校生/女子高生)."""
+    span = UnmaskSpan.model_validate(
+        {
+            "start": 2,
+            "end": 3,
+            "masked": "●",
+            "context": TITLE,
+            "status": state,
+            "options": ["校", "高"],
+            "words": ["女子校生", "女子高生"],
+        }
+        | detail
+    )
+    return FieldUnmask(field=MetadataField.TITLE, original=TITLE, restored=TITLE, spans=[span])
+
+
+async def _word_films(repo: Repository) -> dict[str, int]:
+    """四部片: 待审、大模型按整词定的、全库人工判定定的、这部单独定的."""
+    films = {
+        "WRD-001": _word_title(),
+        "WRD-002": _word_title(UnmaskStatus.APPLIED, fill="高", method="llm", by_word=True),
+        "WRD-003": _word_title(UnmaskStatus.APPLIED, fill="校", method="manual", by_word=True),
+        "WRD-004": _word_title(UnmaskStatus.KEPT, method="manual"),
+    }
+    ids: dict[str, int] = {}
+    for number, record in films.items():
+        meta = await repo.upsert_metadata(
+            number, title=TITLE, raw={"dmm": {"title": TITLE}}, field_sources={"title": "dmm"}
+        )
+        assert meta.id is not None
+        await repo.record_unmask(meta.id, [record])
+        ids[number] = meta.id
+    return ids
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_word_group_lists_every_film_with_how_it_was_decided(client: AsyncClient, repo: Repository) -> None:
+    """有整词的处按候选整词归一组 (不论现在怎么定的), 每部片带现在的状态; 全部定下的组默认不列, include_decided 才列."""
+    await _word_films(repo)
+    body = (await client.get("unmask-records/groups")).json()
+    [group] = body["items"]
+    assert group["key"] == "word:女子校生/女子高生"
+    assert (group["words"], group["options"], group["count"], group["pending"]) == (
+        ["女子校生", "女子高生"],
+        ["校", "高"],
+        4,
+        1,
+    )
+    assert [(f["number"], f["state"], f["fill"]) for f in group["films"]] == [
+        ("WRD-001", "pending", None),
+        ("WRD-002", "llm", "高"),
+        ("WRD-003", "word_manual", "校"),
+        ("WRD-004", "film_manual", None),
+    ]
+    assert group["word_decision"] is None
+
+    decided = await repo.upsert_metadata("WRD-001", title=TITLE)
+    assert decided.id is not None
+    await repo.record_unmask(decided.id, [_word_title(UnmaskStatus.APPLIED, fill="高", method="llm", by_word=True)])
+    assert (await client.get("unmask-records/groups")).json()["items"] == []
+    [again] = (await client.get("unmask-records/groups", params={"include_decided": True})).json()["items"]
+    assert again["pending"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_word_group_scopes_all_and_chosen_films(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    """「这一组全部」写全库判定并给没单独定过的片排重刮; 「勾选的几部」只写那几部的单部判定; 全部撤销回到自动判定."""
+    ids = await _word_films(repo)
+    key = "word:女子校生/女子高生"
+
+    done = (
+        await client.post("unmask-records/groups/resolve", json={"key": key, "action": "fill", "fill": "高"})
+    ).json()
+    assert done == {"records": 3, "spans": 3, "failed": {}}  # WRD-004 单独定过, 不排
+    assert {k: (d.action, d.word) for k, d in (await repo.list_unmask_word_decisions()).items()} == {
+        "女子校生/女子高生": (UnmaskDecisionAction.FILL, "女子高生")
+    }
+    scrapes = {t.payload["number"] for t in await repo.list_tasks(task_types=[TaskType.SCRAPE])}
+    assert scrapes == {"WRD-001", "WRD-002", "WRD-003"}
+    for metadata_id in ids.values():
+        assert await repo.list_unmask_decisions(metadata_id) == []  # 全库判定不写单部判定
+    [group] = (await client.get("unmask-records/groups")).json()["items"]
+    assert group["word_decision"] == {"action": "fill", "word": "女子高生"}
+
+    same = (
+        await client.post("unmask-records/groups/resolve", json={"key": key, "action": "fill", "fill": "高"})
+    ).json()
+    assert same["records"] == 0  # 与当前判定相同: 不重写、不重排
+
+    chosen = (
+        await client.post(
+            "unmask-records/groups/resolve",
+            json={
+                "key": key,
+                "action": "keep_masked",
+                "scope": "films",
+                "metadata_ids": [ids["WRD-002"]],
+                "rescrape": False,
+            },
+        )
+    ).json()
+    assert chosen == {"records": 1, "spans": 1, "failed": {}}
+    assert [(d.action, d.fill) for d in await repo.list_unmask_decisions(ids["WRD-002"])] == [
+        (UnmaskDecisionAction.KEEP_MASKED, None)
+    ]
+    assert await repo.list_unmask_decisions(ids["WRD-001"]) == []
+
+    revoked = (
+        await client.post("unmask-records/groups/resolve", json={"key": key, "action": None, "rescrape": False})
+    ).json()
+    assert revoked["records"] == 3
+    assert await repo.list_unmask_word_decisions() == {}
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"key": "word:女子校生/女子高生", "action": "fill", "fill": "X"}, 422),  # 不是候选写法
+        ({"key": "word:女子校生/女子高生", "action": "skip_category"}, 422),  # 「这类不补」只用于标签
+        ({"key": "word:女子校生/女子高生", "action": "fill", "fill": "高", "scope": "films"}, 422),  # 没给影片
+        (
+            {"key": "word:女子校生/女子高生", "action": "fill", "fill": "高", "scope": "films", "metadata_ids": [999]},
+            422,
+        ),
+        ({"key": "word:別/無", "action": "fill", "fill": "高"}, 404),  # 没有这一组
+        ({"key": "●|校/高", "action": None}, 404),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_word_group_rejects_bad_requests(
+    client: AsyncClient, repo: Repository, body: dict[str, object], status: int
+) -> None:
+    await _word_films(repo)
+    assert (await client.post("unmask-records/groups/resolve", json=body)).status_code == status

@@ -473,16 +473,34 @@
     "cardTitle": "Unmask evidence",
     "groups": {
       "title": "Grouped by word ({{count}})",
-      "hint": "Masks with the same masked text and candidates are grouped; click a fill to apply it to every one in the group (recorded as manual decisions, revertible in the list below); films are rescraped once",
+      "hint": "Masks that several whole words could fill are grouped by those words and decided once for the whole library: \"Whole group\" also applies to films added later, except films decided on their own; \"Only checked\" decides just the checked films (overrides the library decision). To change one spot in one film, use the list below. Changed films are rescraped once",
       "count": "{{count}} spots",
-      "fillAll": "Fill all with {{fill}}",
-      "keepAll": "Keep all masked",
-      "more": "and more",
+      "fillAll": "Fill {{fill}}",
+      "keepAll": "Keep masked",
+      "more": "and {{count}} more",
       "done": "Handled {{spans}} spots ({{records}} records)",
       "title_one": "unmask.groups.title",
       "title_other": "unmask.groups.title",
       "count_one": "unmask.groups.count",
-      "count_other": "unmask.groups.count"
+      "count_other": "unmask.groups.count",
+      "pending": "{{count}} pending",
+      "decidedWord": "Library: {{word}}",
+      "decidedKeep": "Library: keep masked",
+      "scopeAll": "Whole group",
+      "scopeFilms": "Only checked",
+      "revokeAll": "Revoke library decision",
+      "revokeFilms": "Revoke checked films' decisions",
+      "includeDecided": "Show decided groups",
+      "state": {
+        "pending": "pending",
+        "llm": "LLM",
+        "word_manual": "library",
+        "film_manual": "own"
+      },
+      "pending_one": "{{count}} pending",
+      "pending_other": "{{count}} pending",
+      "more_one": "and {{count}} more",
+      "more_other": "and {{count}} more"
     }
   },
   "unresolved": {

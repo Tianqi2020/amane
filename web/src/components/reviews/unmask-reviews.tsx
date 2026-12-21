@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Group, Stack, Table, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Card, Group, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -16,6 +16,9 @@ import {
 import type {
   TagRestoreItem,
   UnmaskDecisionAction,
+  UnmaskGroup,
+  UnmaskGroupFilmState,
+  UnmaskGroupResolveRequest,
   UnmaskDecisionView,
   UnmaskRecordItem,
   UnmaskSortField,
@@ -247,11 +250,168 @@ function TagRow({
   );
 }
 
-/** 待审的打码处按「打码字 + 候选写法」归组: 一组一个操作, 同组所有处一起处理. */
+const FILM_STATE_COLOR: Record<UnmaskGroupFilmState, string> = {
+  pending: toneColor("warning"),
+  llm: toneColor("progress"),
+  word_manual: toneColor("success"),
+  film_manual: toneColor("neutral"),
+};
+
+const GROUP_SCOPES = ["all", "films"] as const;
+type GroupScope = (typeof GROUP_SCOPES)[number];
+
+/** 一组打码处: 可整组定 (按整词归的组写全库判定, 以后新进的片也照它), 也可只定勾选的几部 (单部判定优先于全库判定). */
+function UnmaskGroupRow({
+  group,
+  busy,
+  onResolve,
+}: {
+  group: UnmaskGroup;
+  busy: boolean;
+  onResolve: (body: UnmaskGroupResolveRequest) => void;
+}) {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const [scope, setScope] = useState<GroupScope>("all");
+  const [chosen, setChosen] = useState<number[]>([]);
+  const byWord = (group.words ?? []).length > 0;
+  const films = group.films;
+  const metadataIds = chosen;
+  const disabled = scope === "films" && metadataIds.length === 0;
+  const submit = (action: UnmaskDecisionAction | null, fill?: string) =>
+    onResolve({
+      key: group.key,
+      action,
+      fill: fill ?? null,
+      scope,
+      metadata_ids: scope === "films" ? metadataIds : [],
+    });
+  const label = (option: string, index: number) =>
+    byWord ? (group.words?.[index] ?? option) : option;
+  const decision = group.word_decision;
+  return (
+    <Stack gap={4} py={4} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+      <Group gap={6} wrap="wrap">
+        <Text size="sm" fw={600}>
+          {byWord ? (group.words ?? []).join(" / ") : group.masked}
+        </Text>
+        <Badge variant="light" color="gray">
+          {t("unmask.groups.count", { count: group.count })}
+        </Badge>
+        {(group.pending ?? 0) > 0 && (
+          <Badge variant="light" color={toneColor("warning")}>
+            {t("unmask.groups.pending", { count: group.pending ?? 0 })}
+          </Badge>
+        )}
+        {decision && (
+          <Badge variant="light" color={toneColor("success")}>
+            {decision.action === "fill"
+              ? t("unmask.groups.decidedWord", { word: decision.word ?? "" })
+              : t("unmask.groups.decidedKeep")}
+          </Badge>
+        )}
+        {byWord && (
+          <EnumToggle
+            options={GROUP_SCOPES}
+            value={scope}
+            onChange={setScope}
+            getLabel={(value) =>
+              value === "all" ? t("unmask.groups.scopeAll") : t("unmask.groups.scopeFilms")
+            }
+          />
+        )}
+      </Group>
+      <Group gap={6} wrap="wrap">
+        {group.options.map((option, index) => (
+          <Button
+            key={option}
+            size="compact-xs"
+            variant={option === group.suggestion ? "filled" : "default"}
+            loading={busy}
+            disabled={disabled}
+            onClick={() => submit("fill", option)}
+          >
+            {t("unmask.groups.fillAll", { fill: label(option, index) })}
+          </Button>
+        ))}
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          loading={busy}
+          disabled={disabled}
+          onClick={() => submit("keep_masked")}
+        >
+          {t("unmask.groups.keepAll")}
+        </Button>
+        {((scope === "all" && decision) || scope === "films") && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            loading={busy}
+            disabled={disabled}
+            onClick={() => submit(null)}
+          >
+            {scope === "all" ? t("unmask.groups.revokeAll") : t("unmask.groups.revokeFilms")}
+          </Button>
+        )}
+      </Group>
+      {scope === "films" ? (
+        <EnumToggle
+          multiple
+          options={films.map((film) => film.metadata_id)}
+          value={chosen}
+          onChange={setChosen}
+          getLabel={(_id, index) => {
+            const film = films[index];
+            if (film === undefined) return "";
+            const state = t(`unmask.groups.state.${film.state ?? "pending"}`);
+            return `${film.number} ${film.fill ?? ""}${state}`;
+          }}
+        />
+      ) : (
+        <Group gap={6} wrap="wrap">
+          {films.slice(0, GROUP_FILM_LINKS).map((film) => (
+            <Group key={film.metadata_id} gap={2} wrap="nowrap">
+              <OriginLink
+                kind="meta"
+                id={film.metadata_id}
+                style={{
+                  color: "var(--mantine-color-anchor)",
+                  fontSize: "var(--mantine-font-size-xs)",
+                }}
+              >
+                {film.number}
+              </OriginLink>
+              {byWord && (
+                <Text size="xs" c={FILM_STATE_COLOR[film.state ?? "pending"]}>
+                  {film.fill ?? ""}
+                  {t(`unmask.groups.state.${film.state ?? "pending"}`)}
+                </Text>
+              )}
+            </Group>
+          ))}
+          {films.length > GROUP_FILM_LINKS && (
+            <Text size="xs" c="dimmed">
+              {t("unmask.groups.more", { count: films.length - GROUP_FILM_LINKS })}
+            </Text>
+          )}
+        </Group>
+      )}
+    </Stack>
+  );
+}
+
+const GROUP_FILM_LINKS = 12;
+
+/** 打码处归组: 几个整词都能填的按候选整词归 (全库同一打码), 其余待审的按「打码字 + 候选写法」归. */
 function UnmaskGroups() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const { data } = useQuery(listUnmaskGroupsOptions());
+  const [includeDecided, setIncludeDecided] = useState(false);
+  const { data } = useQuery(
+    listUnmaskGroupsOptions({ query: { include_decided: includeDecided } }),
+  );
   const resolve = useMutation({
     ...resolveUnmaskGroupMutation(),
     onSuccess: (res) =>
@@ -270,73 +430,31 @@ function UnmaskGroups() {
     },
   });
   const groups = data?.items ?? [];
-  if (groups.length === 0) return null;
+  if (groups.length === 0 && !includeDecided) return null;
   return (
     <Card withBorder padding="sm">
       <Stack gap={6}>
-        <Text size="sm" fw={600}>
-          {t("unmask.groups.title", { count: groups.length })}
-        </Text>
+        <Group justify="space-between" wrap="wrap">
+          <Text size="sm" fw={600}>
+            {t("unmask.groups.title", { count: groups.length })}
+          </Text>
+          <Switch
+            size="xs"
+            checked={includeDecided}
+            onChange={(event) => setIncludeDecided(event.currentTarget.checked)}
+            label={t("unmask.groups.includeDecided")}
+          />
+        </Group>
         <Text size="xs" c="dimmed">
           {t("unmask.groups.hint")}
         </Text>
         {groups.slice(0, 20).map((group) => (
-          <Group
+          <UnmaskGroupRow
             key={group.key}
-            gap={6}
-            py={4}
-            wrap="wrap"
-            style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
-          >
-            <Text size="sm" fw={600}>
-              {group.masked}
-            </Text>
-            <Badge variant="light" color="gray">
-              {t("unmask.groups.count", { count: group.count })}
-            </Badge>
-            {group.options.map((option) => (
-              <Button
-                key={option}
-                size="compact-xs"
-                variant={option === group.suggestion ? "filled" : "default"}
-                loading={resolve.isPending}
-                onClick={() =>
-                  resolve.mutate({ body: { key: group.key, action: "fill", fill: option } })
-                }
-              >
-                {t("unmask.groups.fillAll", { fill: option })}
-              </Button>
-            ))}
-            <Button
-              size="compact-xs"
-              variant="subtle"
-              color="gray"
-              loading={resolve.isPending}
-              onClick={() => resolve.mutate({ body: { key: group.key, action: "keep_masked" } })}
-            >
-              {t("unmask.groups.keepAll")}
-            </Button>
-            <Group gap={4}>
-              {group.films.map((film) => (
-                <OriginLink
-                  key={film.metadata_id}
-                  kind="meta"
-                  id={film.metadata_id}
-                  style={{
-                    color: "var(--mantine-color-anchor)",
-                    fontSize: "var(--mantine-font-size-xs)",
-                  }}
-                >
-                  {film.number}
-                </OriginLink>
-              ))}
-              {group.count > group.films.length && (
-                <Text size="xs" c="dimmed">
-                  {t("unmask.groups.more")}
-                </Text>
-              )}
-            </Group>
-          </Group>
+            group={group}
+            busy={resolve.isPending}
+            onResolve={(body) => resolve.mutate({ body })}
+          />
         ))}
       </Stack>
     </Card>

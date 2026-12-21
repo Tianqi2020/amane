@@ -9,7 +9,7 @@
 - 没有变化、还有候选不止一个的处 -> ``NEEDS_MODEL`` (只计数; 大模型在刮削 / 重刮时才调, 见 ``aggregate/unmask_llm.py``);
 - 其余沿用旧做法: 词表变了 -> ``NEEDS_RESCRAPE``, 没变 -> ``KEEP``.
 
-重审从不改人工判定 (``unmask_decisions``). 不联网、不调大模型.
+重审从不改人工判定 (``unmask_decisions``、全库的 ``unmask_word_decisions``, 后者与刮削一样套进还原). 不联网、不调大模型.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from ...aggregate.unmask import (
     unmask_value,
 )
 from ...aggregate.unmask_llm import count_askable
+from ...aggregate.unmask_word import WordDecisions, apply_word_decisions
 from ...db.models import UnmaskRecord
 from ...db.repos.unmask import decisions_by_field
 from ...enums import MetadataField
@@ -63,6 +64,8 @@ class UnmaskRejudger:
         self._hot = hot
         self._records: dict[int, FieldUnmask] = {}
         """``judge_all`` 判出要写的新记录 (``apply`` 用)."""
+        self._words: WordDecisions | None = None
+        """(fork) 全库人工判定, 一次重审读一次."""
 
     async def _rows(self, ids: Sequence[int] | None, metadata_ids: Sequence[int] | None = None) -> list[UnmaskRecord]:
         return await self._repo.rejudge_rows(
@@ -128,6 +131,9 @@ class UnmaskRejudger:
             record = FieldUnmask(
                 field=row.field, original=row.original, restored=restored, spans=spans, lexicon_version=lexicon.version
             )
+            if self._words is None:
+                self._words = await self._repo.list_unmask_word_decisions()
+            [record] = apply_word_decisions([record], self._words)
             left = record.pending
             resolved = row.pending - left
             asking = count_askable([record])

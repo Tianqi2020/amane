@@ -469,12 +469,26 @@
     "cardTitle": "打码还原依据",
     "groups": {
       "title": "按字词归组 ({{count}} 组)",
-      "hint": "同一个打码字、同样的候选写法归成一组; 点某个字就把这组里所有处都填成它 (写人工判定, 可在逐条列表里改回), 影片会重刮一次",
+      "hint": "几个整词都能填的打码按候选词归成一组, 全库一个判定: 选「这一组全部」后以后新进的片也照它, 单独定过的片不改; 选「只改勾选的」只改勾选的几部 (优先于全库判定). 只改某一部里的一处, 在下面逐条列表里改. 改过的影片会重刮一次",
       "count": "{{count}} 处",
-      "fillAll": "全部填「{{fill}}」",
-      "keepAll": "全部保留打码",
-      "more": "等",
-      "done": "已处理 {{spans}} 处 ({{records}} 条记录)"
+      "fillAll": "填「{{fill}}」",
+      "keepAll": "保留打码",
+      "more": "等 {{count}} 部",
+      "done": "已处理 {{spans}} 处 ({{records}} 条记录)",
+      "pending": "待审 {{count}} 处",
+      "decidedWord": "全库: {{word}}",
+      "decidedKeep": "全库: 保留打码",
+      "scopeAll": "这一组全部",
+      "scopeFilms": "只改勾选的",
+      "revokeAll": "撤销全库判定",
+      "revokeFilms": "撤销勾选的单独判定",
+      "includeDecided": "也显示已定的组",
+      "state": {
+        "pending": "待审",
+        "llm": "大模型",
+        "word_manual": "全库判定",
+        "film_manual": "单独定"
+      }
     }
   },
   "unresolved": {
