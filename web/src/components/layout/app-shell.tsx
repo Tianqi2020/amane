@@ -21,7 +21,6 @@ import {
   IconBrandGithub,
   IconCategory,
   IconGitCompare,
-  IconRoute,
   IconDeviceMobile,
   IconFlask,
   IconFolders,
@@ -112,8 +111,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/tasks", labelKey: "nav.tasks", icon: IconListDetails },
       { to: "/series-gaps", labelKey: "nav.seriesGaps", icon: IconBooks },
       { to: "/nfo-reviews", labelKey: "nav.nfoReviews", icon: IconGitCompare },
-      { to: "/lineage", labelKey: "nav.lineage", icon: IconRoute },
-      // (fork) 日志 / 网络检测 / 数据管理合成「系统」(三个分页); 定时任务并入任务页的分页.
+      // (fork) 日志 / 网络检测 / 数据管理 / 来源追溯合成「系统」(四个分页); 定时任务并入任务页的分页.
       { to: "/system", labelKey: "nav.system", icon: IconServerCog },
     ],
   },
