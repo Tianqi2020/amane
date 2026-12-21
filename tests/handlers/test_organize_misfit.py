@@ -74,7 +74,10 @@ class _Env:
         assert src.id is not None
         self.src_id = src.id
 
-    async def add(self, rel: str, number: str, *, series: str | None = None, scraped: bool = True) -> int:
+    async def add(
+        self, rel: str, number: str, *, series: str | None = None, scraped: bool = True, lone: bool = False
+    ) -> int:
+        """``series`` 默认当成已激活的系列 (再写一部同系列的兄弟条目凑够 2 部); ``lone=True`` 只有这 1 部 (未成系列)."""
         path = self.src_root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"v")
@@ -82,6 +85,8 @@ class _Env:
         if scraped:
             meta = await self.repo.upsert_metadata(number=number, series=series)
             meta_id = meta.id
+            if series and series.strip() and not lone:
+                await self.repo.upsert_metadata(number=f"{number}-SIB", series=series)
         media = await self.repo.create_media_file(
             self.src_id,
             path=str(path),
@@ -415,3 +420,58 @@ async def test_explicit_unknown_mapping_is_not_blocked(env: _Env) -> None:
 
     assert (result.organized, result.failed) == (1, 0)
     assert (env.src_root / "无系列" / "N-001").is_dir()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_lone_series_film_is_single_in_single_library_and_nfo_has_no_series(env: _Env) -> None:
+    """(fork, 12-21 系列门槛) 系列只有 1 部 (未成系列): 单集库里按单集处理 (不判放错库), NFO 不写系列."""
+    await env.build()
+    media_id = await env.add("loose/S-001.mp4", "S-001", series="ABC系列", lone=True)
+
+    result = await env.organize()
+
+    assert (result.organized, result.misfit, result.failed) == (1, 0, 0)
+    row = await env.repo.get_media_file(media_id)
+    assert row is not None and row.library_id == env.done_id
+    nfo = (env.done_root / "S-001" / "S-001.nfo").read_text(encoding="utf-8")
+    assert "<series>" not in nfo and "<set>" not in nfo
+    assert not (env.pending_root / "ABC系列").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_activation_turns_the_earlier_single_into_a_misfit(env: _Env) -> None:
+    """系列有了第 2 部: 已经在单集库里的那一部下次整理预演就判成放错库 (去系列库), 同时 NFO 写系列."""
+    await env.build()
+    media_id = await env.add("loose/S-001.mp4", "S-001", series="ABC系列", lone=True)
+    await env.repo.upsert_metadata(number="S-002", series="ABC系列")  # 第 2 部 (没有文件也算 1 部)
+
+    result = await env.organize()
+
+    assert (result.organized, result.misfit) == (0, 1)
+    row = await env.repo.get_media_file(media_id)
+    assert row is not None and row.library_id == env.pending_id
+    nfo = (env.pending_root / "ABC系列" / "S-001" / "S-001.nfo").read_text(encoding="utf-8")
+    assert "<series>ABC系列</series>" in nfo
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_lone_series_film_in_series_library_is_a_misfit(env: _Env) -> None:
+    """系列库里的未成系列片按单集片处理: 判成放错库, 去纠错库 (单集布局)."""
+    await env.build(kind=LibrarySeriesKind.SERIES, organize_to_done=False, src_template=SERIES_TEMPLATE)
+    async with env.repo._write_session() as session:
+        pending = await session.get(Library, env.pending_id)
+        assert pending is not None
+        pending.video_template = SINGLE_TEMPLATE
+        session.add(pending)
+        await session.commit()
+    lone_id = await env.add("ABC系列/S-001/S-001.mp4", "S-001", series="ABC系列", lone=True)
+    full_id = await env.add("DEF系列/S-010/S-010.mp4", "S-010", series="DEF系列")
+
+    result = await env.organize()
+
+    assert (result.misfit, result.failed) == (1, 0)
+    assert (env.pending_root / "S-001" / "S-001.mp4").exists()
+    lone = await env.repo.get_media_file(lone_id)
+    full = await env.repo.get_media_file(full_id)
+    assert lone is not None and lone.library_id == env.pending_id
+    assert full is not None and full.library_id == env.src_id

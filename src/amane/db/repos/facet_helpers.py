@@ -2785,7 +2785,8 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
             name=entity.name,
             count=int(cnt),
             is_favorite=favorite,
-            inactive=kind is FacetKind.SERIES and getattr(entity, "activated_at", None) is None,  # (fork, 12-21 系列门槛)
+            inactive=kind is FacetKind.SERIES
+            and getattr(entity, "activated_at", None) is None,  # (fork, 12-21 系列门槛)
         )
     return None
 

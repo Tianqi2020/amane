@@ -42,3 +42,26 @@ def test_is_series_entry(series: str | None, expected: bool) -> None:
 def test_is_misfit(kind: LibrarySeriesKind, series: str | None, rel: str, expected: bool) -> None:
     del rel  # 文件夹不参与判定, 留在用例里说明各种位置结果相同
     assert is_misfit(kind, series) is expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "series", "active", "expected"),
+    [
+        (SINGLE, "系列", True, True),
+        (SINGLE, "系列", False, False),  # 未成系列按单集片算
+        (SERIES, "系列", True, False),
+        (SERIES, "系列", False, True),  # 系列库里的未成系列片放错库
+        (SERIES, None, True, True),
+        (NONE, "系列", False, False),
+    ],
+)
+def test_is_misfit_follows_series_activation(
+    kind: LibrarySeriesKind, series: str | None, active: bool, expected: bool
+) -> None:
+    assert is_misfit(kind, series, active=active) is expected
+
+
+def test_is_series_entry_needs_active_series() -> None:
+    assert is_series_entry("系列", active=False) is False
+    assert is_series_entry("系列", active=True) is True
+    assert is_series_entry(" ", active=True) is False
