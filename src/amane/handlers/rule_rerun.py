@@ -5,7 +5,7 @@
 ``rule_change_ids``, 不调模型); 重算跑完时 (``handlers/recompute.py``) 记下这些登记已重跑, 并用 ``adopt_followups`` 对这次运行
 「有差异」的片排离线采用 (后继任务, 与 ``POST /api/recompute/adopt`` 同一份载荷 ``adopt_payload``).
 
-- **不自动采用的**: 有字段从有值变成空 (``lost_fields``) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
+- **不自动采用的**: 有字段从有值变成空 (``lost_fields``, 登记过的规则闸门明确拒绝造成的除外: 差异明细带 ``gate_rejected`` 理由, 如系列闸) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
   规则缺陷最常见的样子就是把一批片的某个字段清空, 这类改动要人看过.
 - **不排的**: 库里没有影片时直接记成已重跑 (第二层还没建时不记, 也不建库); 已有离线重算在排队 / 运行时这次不排, 下次启动再看; 重算被取消 / 失败不记已重跑,
   下次启动再排.
@@ -63,6 +63,7 @@ def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str
         and isinstance(diff, Mapping)
         and not _empty(diff.get("stored"))
         and _empty(diff.get("candidate"))
+        and not diff.get("gate_rejected")  # (fork) 规则闸门明确拒绝造成的变空照常采用
     )
 
 

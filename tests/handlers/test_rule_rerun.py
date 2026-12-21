@@ -77,6 +77,9 @@ def test_movie_registrations_are_unique_in_time_order_and_belong_to_movies() -> 
         ({"series": {"stored": None, "candidate": "S"}}, ["series"], []),  # 补上值不算
         ({"plot": {"stored": "旧", "candidate": None}}, ["tags"], []),  # 锁定字段 (不在会改的字段里) 采用不改
         ({"runtime": {"stored": 0, "candidate": None}}, ["runtime"], ["runtime"]),  # 0 是值
+        # 规则闸门明确拒绝造成的变空照常采用; 没有拒绝理由 (来源没了 / 抓取失败) 的仍留给人审
+        ({"series": {"stored": "旧", "candidate": None, "gate_rejected": "官方没给系列, 单站不取"}}, ["series"], []),
+        ({"series": {"stored": "旧", "candidate": None}}, ["series"], ["series"]),
         ({"tags": "broken"}, ["tags"], []),  # 明细坏了不当丢值
         ({}, ["tags"], []),
     ],
@@ -162,3 +165,14 @@ async def test_mark_rerun_keeps_one_current_row_per_registration(lineage: Lineag
     assert await rerun_rule_ids(lineage) == {"T1", "T2"}
     rows = await lineage.rows("rule_change_reruns", current=True)
     assert sorted((r["rule_change_id"], r["run_id"]) for r in rows) == [("T1", "r1"), ("T2", "r2")]
+
+
+def test_compare_marks_a_gate_rejected_blank_but_not_a_vanished_source() -> None:
+    from types import SimpleNamespace
+
+    from amane.lineage.recompute import _gate_rejection
+
+    rejected = SimpleNamespace(field_notes={"series": ["gate_rejected:javdb:官方没给系列, 单站不取"]})
+    assert _gate_rejection(rejected, "series", None) == {"gate_rejected": "官方没给系列, 单站不取"}  # type: ignore[arg-type]
+    assert _gate_rejection(rejected, "series", "别的值") == {}  # type: ignore[arg-type]
+    assert _gate_rejection(SimpleNamespace(field_notes={}), "series", None) == {}  # type: ignore[arg-type]

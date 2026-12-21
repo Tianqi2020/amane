@@ -2059,6 +2059,10 @@ def _series_gate_for(
     return gate
 
 
+GATE_REJECTED_NOTE = "gate_rejected"
+"""``field_notes`` 的前缀 ``gate_rejected:<来源键>:<理由>``: 登记过的规则闸门 (系列闸) 明确拒绝了这个来源给的值."""
+
+
 def _reopen_rejected_series(
     chain: Sequence[FetchNode], state: ExecutionState, fetched: Mapping[SourceKey, MediaMetadata | None]
 ) -> None:
@@ -2143,6 +2147,13 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     value=data.series,
                     reason=series_gate.rejected[cache_key],
                 )
+                if (
+                    data.series
+                ):  # (fork) 12-21: 闸门明确拒绝的写进字段笔记, 离线重算据此区分「闸门拒绝变空」与「来源没了」
+                    notes = state.field_notes.setdefault(str(field), [])
+                    note = f"{GATE_REJECTED_NOTE}:{cache_key}:{series_gate.rejected[cache_key]}"
+                    if note not in notes:
+                        notes.append(note)
                 continue
             if field not in FACET_RULE_FIELDS:
                 value = getattr(data, field, None)

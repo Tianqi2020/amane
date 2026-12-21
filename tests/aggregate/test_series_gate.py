@@ -477,3 +477,19 @@ def test_census_records_which_numbers_have_the_series_from_an_official_source() 
     assert census.official_elsewhere("系列甲", "AAA-002") is True
     assert census.official_elsewhere("系列甲", "AAA-001") is False
     assert census.official_elsewhere("系列乙", "AAA-002") is False
+
+
+@pytest.mark.asyncio
+async def test_engine_notes_the_gate_rejection_when_a_single_unofficial_site_series_is_refused() -> None:
+    """(12-21) 闸门明确拒绝的系列写进字段笔记 ``gate_rejected:<来源>:<理由>``, 离线重算据此把「变空」当成规则的结果自动采用."""
+    from amane.db.series_census import census_from_rows
+
+    meta = MediaMetadata.model_validate({"number": "SSIS-001", "title": "片名", "series": "只有一个站说的系列"})
+    result = await aggregate(
+        SearchQuery("SSIS-001"),
+        {"javdb": MockCrawler(meta)},
+        defaultdict(lambda: ["javdb"]),
+        series_census=census_from_rows([], None),
+    )
+    assert not result.metadata.series
+    assert any(n.startswith("gate_rejected:javdb:") for n in result.field_notes.get("series", []))

@@ -236,6 +236,17 @@ def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:
     return frozenset(sites)
 
 
+def _gate_rejection(outcome: SandboxOutcome, name: str, candidate: Any) -> dict[str, str]:
+    """(fork, 12-21) 候选是空、且有来源给的值被登记过的规则闸门明确拒绝 (字段笔记 ``gate_rejected:<来源>:<理由>``): 返回 ``{"gate_rejected": 理由}``,
+    自动重跑采用时这类「有值变空」照常采用 (``handlers/rule_rerun.py::lost_fields``); 来源没了 / 抓取失败的变空没有这条, 仍留给人审."""
+    if candidate not in (None, "", [], {}):
+        return {}
+    for note in (getattr(outcome, "field_notes", None) or {}).get(name, ()):
+        if note.startswith("gate_rejected:"):
+            return {"gate_rejected": note.split(":", 2)[2] if note.count(":") >= 2 else note}
+    return {}
+
+
 def compare(
     stored: Metadata,
     outcome: SandboxOutcome,
@@ -268,6 +279,7 @@ def compare(
             **({"spelling_only": True} if spelling else {}),
             # (fork) 候选里还有定不下的打码处: 列出候选写法, 采用后进「打码还原」审核由人定
             **({"unmask_review": outcome.unmask_review[name]} if name in outcome.unmask_review else {}),
+            **_gate_rejection(outcome, name, want[name]),
         }
         if lock_name(name) in locked_now:
             result.locked.append(name)

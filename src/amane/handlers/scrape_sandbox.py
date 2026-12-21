@@ -116,6 +116,8 @@ class SandboxOutcome:
     """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了站与站之间核对得出的旧身份标记 (留痕; 结果照常可采用)."""
     tag_glyph_target: Any = None
     """写库时标签归并用的字形目标 (开了标签翻译且目标是中文时非空), 供重算预演写库时的名字规整."""
+    field_notes: dict[str, list[str]] = field(default_factory=dict)
+    """字段 -> 取值过程的说明 (``AggregateResult.field_notes``): 重算据 ``gate_rejected:`` 区分「闸门拒绝」与「来源没了」造成的变空."""
     unmask_review: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     """字段 -> 还原后仍定不下、要人工判定的打码处 (``masked`` / ``options`` / ``context``): 重算的差异明细据此列出候选写法,
     采用后写下的还原记录进「打码还原」审核 (``unmask_review_of``)."""

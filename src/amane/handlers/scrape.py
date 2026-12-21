@@ -1194,6 +1194,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
                 unmask_review=unmask_review_of(unmasked),
+                field_notes={k: list(v) for k, v in result.field_notes.items()},
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
                 voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
