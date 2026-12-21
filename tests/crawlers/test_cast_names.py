@@ -47,6 +47,9 @@ from amane.crawlers.sites.sougouwiki_film import parse_table_page
         ("田中他", ["田中他"]),  # 结尾单独一个「他」不删
         ("田中他3名", ["田中"]),
         ("田中他多数", ["田中"]),
+        ("竹内真琴・(7人目)・川原里奈", ["竹内真琴", "川原里奈"]),  # 中间的备注去掉后不留空段
+        ("竹内真琴・・川原里奈", ["竹内真琴", "川原里奈"]),
+        ("・・", []),
     ],
 )
 def test_clean_cast_names(raw: str, expected: list[str]) -> None:

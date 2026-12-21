@@ -18,11 +18,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ...aggregate.actor_dup import is_short_kana  # (fork)
 from ...enums import ActorField, ActorGender  # (fork)
 from ...performer_flag.kinds import FlagLevel  # (fork)
+from ...utils.name_key import match_key  # (fork)
 from ..actor_trust_models import ActorTrustedSite  # (fork)
 from ..models import (
     Actor,
     ActorAlias,
     ActorUserTag,
+    CostarRecord,
+    CostarStatus,
     Director,
     FacetDedupReview,
     FacetDedupStatus,
@@ -94,6 +97,7 @@ PROTECT_PERSON: Final = "person_data"
 PROTECT_CATALOG: Final = "series_catalog"
 PROTECT_PERFORMER_FLAG: Final = "performer_flag"  # (fork) 变性 / 伪娘类标记的演员: 影片标记用, 不当空条目清掉
 PROTECT_TRUSTED_SITE: Final = "trusted_site"  # (fork) 用户在演员页认定过某站可信 (``ActorTrustedSite``)
+PROTECT_PENDING_COSTAR: Final = "pending_costar"  # (fork) 名字 (或别名) 在待审共演里: 采纳了就会回到影片上
 UNJUDGED_REVIEW_STATUSES: Final = (FacetDedupStatus.PENDING, FacetDedupStatus.WITHDRAWN)
 """(fork) 查重自动生成、还没人判过的待审与撤回的记录: 不算用户动过, 不挡空条目清理 (清理时把指向它的待审一起撤回, ``_withdraw_pending_reviews``)."""
 
@@ -132,6 +136,17 @@ def _json_has_key_besides(column: Any, key: str) -> ColumnElement[bool]:
     return and_(
         func.json_type(column) == "object", exists(select(literal(1)).select_from(items).where(items.c.key != key))
     )
+
+
+async def _display_holders(conn: Any, names: Collection[str]) -> dict[str, set[int]]:
+    """(fork) 名字 -> 以它为展示名的演员 id."""
+    held: dict[str, set[int]] = {}
+    for chunk in chunks(sorted(names)):
+        for actor_id, name in (
+            await conn.execute(select(col(Actor.id), col(Actor.name)).where(col(Actor.name).in_(chunk)))
+        ).all():
+            held.setdefault(name, set()).add(actor_id)
+    return held
 
 
 async def _referenced_names(
@@ -224,6 +239,22 @@ async def _pushed_actor_ids(session: AsyncSession) -> set[int]:
     return ids
 
 
+async def _pending_costar_keys(session: AsyncSession) -> set[str]:
+    """(fork) 待审共演 (``CostarRecord`` 状态 ``PENDING``) 里出现的名字的比对键 (记录名与各来源写法)."""
+    conn = await session.connection()
+    keys: set[str] = set()
+    for name, written in (
+        await conn.execute(
+            select(col(CostarRecord.name), col(CostarRecord.written)).where(
+                col(CostarRecord.status) == CostarStatus.PENDING
+            )
+        )
+    ).all():
+        values = [name, *(written.values() if isinstance(written, dict) else ())]
+        keys.update(key for key in (match_key(v) for v in values if isinstance(v, str) and v) if key)
+    return keys
+
+
 def _bump(scan: OrphanKindScan, reason: str) -> None:
     scan.protected[reason] = scan.protected.get(reason, 0) + 1
 
@@ -236,6 +267,7 @@ def _candidate_query(kind: FacetKind) -> Any:
         columns.append(model.is_favorite.label("favorite"))
     else:
         columns += [
+            col(Actor.match_key).label("match_key"),  # (fork) 比对待审共演的名字
             _json_nonempty(Actor.locked_fields).label("locked"),
             or_(
                 _json_nonempty(Actor.raw),
@@ -274,21 +306,25 @@ def _candidate_query(kind: FacetKind) -> Any:
 
 
 async def scan_orphans(
-    session: AsyncSession, kinds: Iterable[FacetKind], only: Mapping[FacetKind, Collection[str]] | None = None
+    session: AsyncSession,
+    kinds: Iterable[FacetKind],
+    only: Mapping[FacetKind, Collection[str]] | None = None,
+    *,
+    keep_scraped_actors: bool = False,
 ) -> list[OrphanKindScan]:
     """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (其余种类照常按 ``kinds``).
+    (fork) ``keep_scraped_actors``: 刮削写入的人物资料、别名行、只撞名的标记仍保护演员 (影片写入时的局部清理用: 那里不先备份).
 
-    「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算); 二者有一即保留.
+    「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算, (fork) 别名是另一位演员的展示名时不算: 影片挂的是那一位); 二者有一即保留.
     「用户动过」(任一成立即保留, 拿不准一律算动过):
     - 收藏 (``is_favorite``): 导演 / 标签 / 制作商 / 发行商 / 系列;
     - 出现在分类规则 (``FacetRule`` 的源名或目标名) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
       (fork) 查重自动生成、还没人判过的待审与撤回的记录不算 (``UNJUDGED_REVIEW_STATUSES``);
-    - 演员: 挂过用户标签 (``ActorUserTag``)、有锁定字段 (手动改过人物字段 / 头像都会加锁)、有别名行
-      (别名行不区分来源, 手动与刮削写入无从分辨)、被明确列入某个演员推送任务、用户认定过某站可信 (fork, ``ActorTrustedSite``)、
-      有人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls`` 任一非空, 单独刮削过的演员都在此列);
-      (fork) 性别为男且没有变性 / 伪娘标记的演员, 人物资料与别名行都不算保护: 他们不会出现在影片上 (``data-model.md`` 只收女演员),
-      资料与别名都是刮削写入的; 用户标签 / 锁定 / 推送 / 可信站这些用户自己的动作照常保护;
-      (fork) 展示名只是没有姓的短假名 (``is_short_kana``) 的演员同样不认人物资料、别名行与撞名标记, 查重记录只认用户判过的;
+    - 演员: 挂过用户标签 (``ActorUserTag``)、有锁定字段 (手动改过人物字段 / 头像都会加锁)、被明确列入某个演员推送任务、
+      用户认定过某站可信 (fork, ``ActorTrustedSite``)、(fork) 名字或别名在待审共演里、有硬证据的变性 / 伪娘标记;
+      (fork) 别名行与人物资料 (``raw`` / ``field_sources`` / ``provider_ids`` / ``image_urls``) 是刮削写入的, 整类清理时不算保护
+      (用户 12-21 定), 只有带变性 / 伪娘标记 (含只撞名的) 的男演员例外; ``keep_scraped_actors`` 时按旧口径保护 (男演员除外);
+      (fork) 展示名只是没有姓的短假名 (``is_short_kana``) 的演员一律不认人物资料、别名行与撞名标记, 查重记录只认用户判过的;
     - 系列: 已关联到 DMM 系列清单 (``SeriesCatalogLink.catalog_id`` 非空).
     导演只有名字与收藏位, 没有别的资料列.
     """
@@ -297,6 +333,7 @@ async def scan_orphans(
     referenced = await _referenced_names(session, wanted, only)
     rule_names, review_names, user_review_names = await _rule_and_review_names(session, wanted_set)
     pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted_set else set()
+    costar_keys = await _pending_costar_keys(session) if FacetKind.ACTOR in wanted_set else set()  # (fork)
     conn = await session.connection()
     results: list[OrphanKindScan] = []
     for kind in wanted:
@@ -311,6 +348,7 @@ async def scan_orphans(
             stmt = stmt.where(entity.name.in_(names_only))
         rows = [row for row in (await conn.execute(stmt)).all() if row.name not in referenced[kind]]
         alias_names: dict[int, list[str]] = {}
+        displayed: dict[str, set[int]] = {}
         if kind is FacetKind.ACTOR:
             for chunk in chunks([row.id for row in rows if row.has_alias]):
                 for actor_id, alias in (
@@ -325,8 +363,12 @@ async def scan_orphans(
                 # (fork) 局部清理只查了被换掉的名字; 别名仍在别的影片名单里的演员不算孤儿, 别名要另查一次.
                 extra = {a for names_ in alias_names.values() for a in names_} - set(only.get(kind, ()))
                 referenced[kind] |= (await _referenced_names(session, [kind], {kind: extra}))[kind]
+            displayed = await _display_holders(conn, {a for names_ in alias_names.values() for a in names_})
         for row in rows:
-            if kind is FacetKind.ACTOR and any(a in referenced[kind] for a in alias_names.get(row.id, [])):
+            # (fork) 别名是另一位演员的展示名时, 影片名单里的这个名字挂的是那一位, 不算引用了这位
+            if kind is FacetKind.ACTOR and any(
+                a in referenced[kind] and not (displayed.get(a, set()) - {row.id}) for a in alias_names.get(row.id, [])
+            ):
                 continue
             scan.unreferenced += 1
             reasons: list[str] = []
@@ -344,10 +386,19 @@ async def scan_orphans(
                     reasons.append(PROTECT_USER_TAG)
                 if row.locked:
                     reasons.append(PROTECT_LOCKED)
-                # (fork) 男演员 (NFO 只收女演员, 没有变性 / 伪娘标记就不会再出现在影片上): 没有影片引用时, 刮削写入的人物资料与别名都不留;
-                # 有标记的男演员仍由 ``flagged`` 保护, 锁定 / 用户标签 / 推送 / 可信站等用户动作照旧.
-                flagged = row.flag_backed if given_only else row.flagged
-                scraped_only = (row.male and not flagged) or given_only
+                # (fork) 没有影片引用时刮削写入的人物资料与别名都不保护 (演员都是影片带进来的, 资料随时能重新刮; 用户 12-21 定:
+                # 没作品也没有待审引用的女演员清掉); 男演员只有带变性 / 伪娘标记的仍按标记、资料与别名保护 (``flagged``),
+                # 其余演员只认有硬证据的标记 (``flag_backed``; 只撞名的不算). 锁定 / 用户标签 / 推送 / 可信站等用户动作照旧.
+                if keep_scraped_actors:
+                    flagged = row.flag_backed if given_only else row.flagged
+                    scraped_only = (row.male and not flagged) or given_only
+                else:
+                    flagged = row.flagged if row.male and not given_only else row.flag_backed
+                    scraped_only = given_only or not (row.male and flagged)
+                if row.match_key in costar_keys or any(
+                    match_key(a) in costar_keys for a in alias_names.get(row.id, [])
+                ):
+                    reasons.append(PROTECT_PENDING_COSTAR)
                 if row.has_alias and not scraped_only:
                     reasons.append(PROTECT_ALIASES)
                 if row.id in pushed:
@@ -461,7 +512,7 @@ async def prune_dropped_facets(
     if not dropped:
         return {}
     await session.flush()
-    scans = await scan_orphans(session, dropped.keys(), only=dropped)
+    scans = await scan_orphans(session, dropped.keys(), only=dropped, keep_scraped_actors=True)
     await _delete_scanned(session, scans)
     return {scan.kind: [item.name for item in scan.items] for scan in scans if scan.items}
 

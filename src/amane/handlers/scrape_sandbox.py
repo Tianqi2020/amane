@@ -119,6 +119,9 @@ class SandboxOutcome:
     unmask_review: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     """字段 -> 还原后仍定不下、要人工判定的打码处 (``masked`` / ``options`` / ``context``): 重算的差异明细据此列出候选写法,
     采用后写下的还原记录进「打码还原」审核 (``unmask_review_of``)."""
+    written_raw: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """(fork) 真写库时 ``raw`` 会变成的样子 (沙盒快照上盖本次的快照与重判后的身份标记, 与 ``upsert_metadata`` 的按站合并同一口径);
+    重算预演写库时的名字规整用它 (演员名靠同片别的网上来源当见证归到哪位, 要看重判之后的标记, 不是沙盒里的旧标记)."""
 
 
 def unmask_review_of(unmasked: Iterable[FieldUnmask]) -> dict[str, list[dict[str, Any]]]:

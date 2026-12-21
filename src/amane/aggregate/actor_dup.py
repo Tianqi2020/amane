@@ -55,6 +55,7 @@ from urllib.parse import unquote, urlsplit
 from ..utils.name_key import has_han_or_kana, match_key
 from .actor_identity import source_group
 from .actor_merge import site_group
+from .name_strength import SHORT_KANA_MAX, SHORT_NAME_MIN_KEY, is_short_kana, is_weak_name
 
 __all__ = [
     "ANCHOR_GROUPS",
@@ -91,9 +92,6 @@ STRONG_MIN_GROUPS = 2
 
 COLLECTIVE_MIN_SHARERS = 3
 """同一个 id 被几个实体共用就不自动合并 (一个人最多有两条重复实体, 三条以上共用: 要么 id 指向的是合集页, 要么同一个人建了三条以上实体, 都交人工)."""
-
-SHORT_NAME_MIN_KEY = 3
-"""展示名的比对键至少几个字符才不算「短名」."""
 
 SITE_KEYS: Mapping[str, frozenset[str]] = {
     "minnano": frozenset({"minnano"}),
@@ -143,24 +141,6 @@ _HOSTED_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//|^(?:www\.)?[a-z0-9-]+(?:\.[
 def is_group_name(name: str | None) -> bool:
     """页面名明显是组合名 (多个人的合集页), 不指向一个人."""
     return bool(name and _GROUP_NAME_RE.search(unicodedata.normalize("NFKC", name)))
-
-
-SHORT_KANA_MAX = 3
-"""只由这么多个以内的假名组成的名字算「只有名没有姓」的短假名."""
-
-
-def is_short_kana(name: str) -> bool:
-    """名字只由 ``SHORT_KANA_MAX`` 个以内的假名 (含长音符) 组成, 没有汉字 / 字母: 只有名没有姓, 不能当同一人的证据."""
-    text = "".join(name.split())
-    return 0 < len(text) <= SHORT_KANA_MAX and all(
-        "\u3041" <= ch <= "\u3096" or "\u30a1" <= ch <= "\u30fa" or ch == "\u30fc" for ch in text
-    )
-
-
-def is_weak_name(name: str) -> bool:
-    """展示名太短或不含汉字假名: 同名的人多, 不能只靠站点 id 判定 (``miru``、``Nia`` 一类)."""
-    key = match_key(name)
-    return len(key) < SHORT_NAME_MIN_KEY or not has_han_or_kana(name)
 
 
 class Verdict(StrEnum):

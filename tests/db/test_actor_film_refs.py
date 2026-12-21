@@ -10,6 +10,7 @@ from sqlalchemy import event
 from sqlmodel import select
 
 from amane.db.models import Actor
+from amane.enums import ActorGender
 from amane.utils.name_key import match_key
 
 if TYPE_CHECKING:
@@ -101,3 +102,26 @@ async def test_large_library_needs_a_constant_number_of_statements(repo: Reposit
     assert len(statements) <= 8  # 与片数无关 (影片侧证据最多读最近 60 部的快照, 一条语句)
     assert not any("plot" in s for s in statements)
     assert elapsed < 5
+
+
+async def test_solo_dates_skip_films_with_another_actress(repo: Repository) -> None:
+    """(fork) ``solo_dates``: 只有她一位非男演员的影片 (男演员不算, 性别未定的算别的女演员)."""
+    await repo.upsert_metadata("AAA-001", actors=["甲"], release="2020-01-01")
+    await repo.upsert_metadata("AAA-002", actors=["甲", "乙"], release="2021-01-01")
+    await repo.upsert_metadata("AAA-003", actors=["甲", "男"], release="2022-01-01")
+    await repo.upsert_metadata("AAA-004", actors=["甲", "未定"], release="2023-01-01")
+    await repo.upsert_metadata("AAA-005", actors=["甲"], release=None)
+    ids = await _ids(repo)
+    async with repo._session() as session:
+        for name, gender in (("乙", ActorGender.FEMALE), ("男", ActorGender.MALE), ("未定", ActorGender.UNKNOWN)):
+            actor = await session.get(Actor, ids[name])
+            assert actor is not None
+            actor.gender = gender
+            session.add(actor)
+        await session.commit()
+
+    refs = await repo.get_actor_film_refs(ids["甲"])
+    assert refs.dates == ("2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01")
+    assert refs.solo_dates == ("2020-01-01", "2022-01-01")  # 没有发行日的片不进窗口
+    shared = await repo.get_actor_film_refs(ids["甲"], [ids["乙"]])
+    assert shared.solo_dates == ("2020-01-01", "2022-01-01")

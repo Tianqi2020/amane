@@ -4,6 +4,7 @@ from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
 from ...parsing.alias_clean import clean_actor_alias
 from ...utils.dates import normalize_partial_date
+from .film_numbers import expand_listed_numbers  # (fork)
 
 
 class ActorMetadata(BaseModel):
@@ -71,6 +72,12 @@ class ActorMetadata(BaseModel):
             if cleaned and cleaned not in out:
                 out.append(cleaned)
         return out
+
+    @field_validator("film_numbers")
+    @classmethod
+    def _split_film_numbers(cls, value: list[str]) -> list[str]:
+        # (fork) 「错号（正号）」两个都当候选 (``film_numbers.py``); 库里存着的旧快照重新校验时同样经过这里
+        return expand_listed_numbers(value)
 
     @field_validator("birthday", mode="before")
     @classmethod

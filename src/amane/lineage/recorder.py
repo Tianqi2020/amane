@@ -202,6 +202,10 @@ def build_values(
                         steps.append("demoted_fallback")  # 降级站 (另一个商品) 只作最后的兜底来源
                 else:
                     supporters = [k for k in usable if item in _snapshot_items(name, snapshots[k])]
+                    if source != NFO and source not in supporters:
+                        # 字段取自网上的站而这一项在它的快照里按原样找不到 (演员名按演员库改成了展示名等): 旧 NFO 恰好写着同样的值
+                        # 也不记成出自旧 NFO (它不是依据), 记在字段的来源站名下并标 processed.
+                        supporters = [k for k in supporters if k != NFO]
                     leaked = [k for k in live if k not in usable and item in _snapshot_items(name, snapshots[k])]
                     if supporters:
                         row_source = supporters[0] if source not in supporters else source

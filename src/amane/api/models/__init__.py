@@ -11,6 +11,8 @@ from .actors import (
     ActorLocksRequest,
     ActorOverviewSourceResponse,
     ActorOverviewTranslationResponse,
+    ActorRecomputeRequest,  # (fork)
+    ActorRecomputeResponse,  # (fork)
     ActorResponse,
     ActorScrapeRequest,
     ActorSiteBackfillRequest,
@@ -245,6 +247,8 @@ __all__ = [
     "ActorOverviewTranslateSubmission",
     "ActorOverviewTranslationResponse",
     "ActorPushSubmission",
+    "ActorRecomputeRequest",  # (fork)
+    "ActorRecomputeResponse",  # (fork)
     "ActorRefreshSubmission",  # (fork)
     "ActorResponse",
     "ActorScrapeRequest",

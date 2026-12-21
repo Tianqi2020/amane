@@ -1187,7 +1187,7 @@ class CostarReason(StrEnum):
     IDENTITY_CONFIRMED = "identity_confirmed"
     """``ADOPTED`` 的原因: 只有一个站点组列了, 但演员库里这个人在另一个站的演员页作品列表里有本片 (身份核对 accepted)."""
     PROFILE_BACKED = "profile_backed"
-    """(fork) ``ADOPTED`` 的原因: 只有一个站点组列了, 但这个人在演员库里不是占位 (有资料 / 头像 / 作品), 没有同名多人、也没有身份核对不通过
+    """(fork) ``ADOPTED`` 的原因: 只有一个站点组列了, 但这个人在演员库里不是占位 (有资料 / 头像 / 作品; 或身份核对确认、只是证实的演员页与列了她的来源同属一个站点组), 没有同名多人、也没有身份核对不通过
     (用户 12-18 #9: 只有一个信息源, 不是占位、不与别的来源冲突就可以用; 官方名单没列她不算反证). 依据 (来源与演员库资料) 记在共演记录里, 可撤回."""
     MALE_PROTECTED = "male_protected"
     """(fork) 别的影片里有男优证据, 但他带变性者标记 (演员库 performer_flag / 名字带 ``[TS]``) 或本片是变性题材: 不当男优去掉, 转待审."""
@@ -1199,6 +1199,9 @@ class CostarReason(StrEnum):
     """(fork) 只有一个站点组列了、本可补入, 但片名写了出演人数, 补入后名单的人数与片名对不上 (用户 12-20): 不补, 待审; 人数对上才补."""
     OFFICIAL_COUNT_MATCHED = "official_count_matched"
     """(fork) 官方名单没列他, 而官方名单的人数正好等于片名写的出演人数 (用户 12-20: 总人数对上就按官方的来): 不写入名单, 待审 (身份确认过的也一样); 依据是官方名单与片名人数."""
+    POSSIBLE_RENAME = "possible_rename"
+    """(fork) 兜底来源列了他, 但给出他的每一组里他都与名单上没对上的人人数相等, 被当成那人的改名 / 别名差异 (``ExtraCostar.renamed_from``):
+    是另一个人还是同一人的另一种写法定不下, 不补, 待审 (原来不留记录; HJMO-333 这类演员因此没挂上作品)."""
     SHORT_NAME = "short_name"
     """(fork) 只有一个站点组列了、名字很短 (只有假名且不超过 3 字, 或只有一个单名): 演员库按名字只命中一个实体也可能是素人同名, 不直接补."""
 
@@ -1287,12 +1290,14 @@ def judge_costar(
         and {site_group(site) for site in confirmed_by} - set(extra.groups)
     ):
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
-    if identity in (CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED) and extra.groups:
+    # (fork) 身份核对确认 (``CONFIRMED``) 但证实本片的演员页与列了她的来源同属一个站点组 (sougouwiki 的演员页与作品表): 不多算独立来源,
+    # 按单一来源补入的口径判 (确认比 ``PROFILED`` 更强: 演员页作品表里就有本片, 短名不再当同名的另一个人).
+    if identity in (CostarIdentity.CONFIRMED, CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
         if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
-        if identity is not CostarIdentity.ESTABLISHED and is_short_costar_name(extra.actor.name):
+        if identity is CostarIdentity.PROFILED and is_short_costar_name(extra.actor.name):
             return CostarStatus.PENDING, CostarReason.SHORT_NAME
         return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE

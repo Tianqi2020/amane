@@ -14,6 +14,9 @@
   ① 这个站的页面与任何可信站之间, 除展示名以外没有共同名字 (有共同名字说明页面多半就是这个人);
   ② 展示名是多人共用的短名 (同 PR 225 艺名合并的口径 ``alias_is_shared``): 否则页面主名只是译名 / 异体写法, 没理由当别人.
 - 用户认定可信的站 (``actor_trusted_sites``) 调用方已从 ``untrusted`` 里去掉, 永不回撤.
+
+(fork) 上面的收窄只管别名. **字段** (含头像) 的来源站本次整条不用 (任何处置) 时一律回退: 按当前规则这个站的值不会被写进来,
+留着就与重新刮一遍的结果不一致; 回退到本次被采用的来源, 没有就清空 (锁定的除外), 原值可按批次还原.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from dataclasses import dataclass, field
 
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorField, ActorGender
+from .actor_dup import normalize_id
 from .actor_identity import SiteStatus, identity_key, known_name_origins
 
 __all__ = [
@@ -31,6 +35,7 @@ __all__ = [
     "WITHDRAW_FIELDS",
     "AliasWithdrawal",
     "FieldWithdrawal",
+    "ProviderIdWithdrawal",
     "WithdrawPlan",
     "plan_withdrawal",
 ]
@@ -60,8 +65,9 @@ WITHDRAW_FIELDS: tuple[str, ...] = (
     "overview",
     "tagline",
     "gender",
+    "image_urls",
 )
-"""能回撤的标量 / 文本字段. ``image_urls`` 是多来源列表, 不在此列 (头像另有占位与来源裁决)."""
+"""能回撤的字段. ``image_urls`` 整份按来源站回退."""
 
 
 @dataclass(frozen=True)
@@ -76,47 +82,49 @@ class FieldWithdrawal:
     field: str
     old_value: object | None
     old_site: str
-    new_value: str | int | None
-    """性别写枚举值 (``female`` ...)."""
+    new_value: str | int | list[str] | None
+    """性别写枚举值 (``female`` ...); 头像是地址列表."""
     new_site: str | None
     """回退到的可信来源; ``None`` = 清空 (没有别的可信来源给值)."""
+
+
+@dataclass(frozen=True)
+class ProviderIdWithdrawal:
+    """(fork) 外部编号 (``Actor.provider_ids`` 的一项): 只有整条不用的站的页面给过它, 被采用的站都没给."""
+
+    key: str
+    value: str
+    sites: tuple[str, ...]
 
 
 @dataclass
 class WithdrawPlan:
     aliases: list[AliasWithdrawal] = field(default_factory=list)
     fields: list[FieldWithdrawal] = field(default_factory=list)
+    provider_ids: list[ProviderIdWithdrawal] = field(default_factory=list)
     skipped_locked: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
-        return bool(self.aliases or self.fields)
+        return bool(self.aliases or self.fields or self.provider_ids)
 
 
 def _fallback(
     name: str, kept: Mapping[str, ActorMetadata], order: Sequence[str]
-) -> tuple[str | int | None, str | None]:
+) -> tuple[str | int | list[str] | None, str | None]:
     """可信来源里按资料来源顺序第一个给了值的 (值, 站)."""
     ordered = [s for s in order if s in kept] + [s for s in kept if s not in order]
     for site in ordered:
         value = getattr(kept[site], name, None)
         if isinstance(value, ActorGender):
             value = None if value is ActorGender.UNKNOWN else value.value
+        if isinstance(value, list):
+            urls = [v for v in value if isinstance(v, str) and v]
+            if urls:
+                return urls, site
+            continue
         if isinstance(value, (str, int)) and value != "":
             return value, site
-    return None, None
-
-
-def _same_value(old: object, page: object) -> bool:
-    """库里现值与这一页快照里的值是否一致 (性别枚举按取值比, 字符串去首尾空白, 数字按数值)."""
-    if isinstance(old, ActorGender):
-        old = old.value
-    if isinstance(page, ActorGender):
-        page = page.value
-    if old is None or page is None or old == "" or page == "":
-        return False
-    if isinstance(old, str) and isinstance(page, str):
-        return old.strip() == page.strip()
-    return str(old) == str(page)
+    return ([] if name == "image_urls" else None), None
 
 
 def _page_keys(meta: ActorMetadata) -> set[str]:
@@ -160,14 +168,16 @@ def plan_withdrawal(
     order: Sequence[str] = (),
     locked: Collection[ActorField] = (),
     display_shared: bool = False,
+    provider_ids: Mapping[str, str] | None = None,
 ) -> WithdrawPlan:
     """回撤计划.
 
     ``untrusted``: 判定为整条不用的站 -> 处置 (本次核对结论, 本次不在场的站取上次的判定记录); 用户认定可信的站不在其中.
-    ``display_shared``: 展示名是多人共用的短名 (``alias_is_shared``), HELD / UNCHECKED 的站要它为真才撤.
+    ``display_shared``: 展示名是多人共用的短名 (``alias_is_shared``), HELD / UNCHECKED 的站要它为真才撤别名 (字段不看).
     ``snapshots``: 站点结果 (本次结果盖在库里存的快照上), 用来认别名出自哪些站.
     ``kept``: 本次被采用的站点结果, 字段回退到其中第一个给值的; 没有就清空 (性别例外: 保留原值, 只撤来源记录).
-    ``values``: 演员当前的字段值 (记原值; 只有等于该站本次判定页面的快照值时才撤, 值对不上说明不是这一页写的).
+    ``values``: 演员当前的字段值 (记原值).
+    ``provider_ids``: 演员当前的外部编号; 给过它的页面全是整条不用的站、被采用的站都没给的撤 (同字段口径, 不受别名收窄).
     """
     plan = WithdrawPlan()
     if not untrusted:
@@ -175,8 +185,6 @@ def plan_withdrawal(
     kept = kept or {}
     display_key = identity_key(display_name) if display_name else ""
     bad = _qualifying_sites(untrusted, snapshots, display_key, display_shared=display_shared)
-    if not bad:
-        return plan
     alias_locked = ActorField.ALIASES in locked
 
     names = [a for a in aliases if a and a != display_name and identity_key(a) != display_key]
@@ -192,12 +200,11 @@ def plan_withdrawal(
 
     for fname in WITHDRAW_FIELDS:
         site = field_sources.get(fname)
-        if site is None or site not in bad:
+        if site is None or site not in untrusted:  # (fork) 字段不受别名那套收窄 (见模块说明)
             continue
         old = values.get(fname)
-        page = snapshots.get(site)
-        if page is None or not _same_value(old, getattr(page, fname, None)):
-            continue  # 现值不是这一页给的 (例如来自该站以前的另一个页面, 判定针对的是现在这一页): 不撤
+        # 不比库里现值与这一页快照: 简介 / 出身地是译文, 头像是物化后的本地地址, 与快照原文本来就对不上; 值出自这个站
+        # (``field_sources``) 就按当前规则不该留着, 不论是该站现在这一页还是以前另一页给的.
         if ActorField(fname) in locked:
             plan.skipped_locked.append(fname)
             continue
@@ -206,4 +213,27 @@ def plan_withdrawal(
             # 性别决定哪些站能查 (见 ``crawlers.actor.filter_sites_for_gender``), 没有可信来源给值时保留原值、只撤来源记录.
             value = old.value if isinstance(old, ActorGender) else ActorGender.UNKNOWN.value
         plan.fields.append(FieldWithdrawal(fname, old, site, value, new_site))
+    plan.provider_ids = _provider_id_withdrawals(provider_ids or {}, untrusted, snapshots, kept)
     return plan
+
+
+def _provider_id_withdrawals(
+    current: Mapping[str, str],
+    untrusted: Mapping[str, str],
+    snapshots: Mapping[str, ActorMetadata],
+    kept: Mapping[str, ActorMetadata],
+) -> list[ProviderIdWithdrawal]:
+    """(fork) 外部编号按归一后的值认出处: 给过它的快照全是整条不用的站, 被采用的站没有一个给同一个值 -> 撤.
+    没有快照给过的 (手填、旧数据) 不动."""
+    out: list[ProviderIdWithdrawal] = []
+    for key, value in current.items():
+        norm = normalize_id(key, value)
+        if norm is None:
+            continue
+        sites = {site for site, meta in snapshots.items() if normalize_id(key, meta.provider_ids.get(key)) == norm}
+        if not sites or not sites <= untrusted.keys():
+            continue
+        if any(normalize_id(key, meta.provider_ids.get(key)) == norm for meta in kept.values()):
+            continue
+        out.append(ProviderIdWithdrawal(key, value, tuple(sorted(sites))))
+    return out

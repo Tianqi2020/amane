@@ -306,6 +306,22 @@ class TestParseIdolPage:
         assert "MIDV-023" in meta.film_numbers and len(meta.film_numbers) == 8
         assert meta.films_complete is True and meta.films_oldest == "2007-10-21"
 
+    @pytest.mark.parametrize(
+        ("heading", "name"),
+        [
+            pytest.param("Ayame Sakura - JAV Profile", "Ayame Sakura", id="usual-suffix"),
+            pytest.param("Ayame Sakura -", "Ayame Sakura", id="dangling-dash"),
+            pytest.param("Ayame Sakura – Biography", "Ayame Sakura", id="other-suffix-en-dash"),
+            pytest.param("Ayame Sakura-", "Ayame Sakura", id="dash-glued-to-the-name"),
+            pytest.param("Mary-Jane Sakura - JAV Profile", "Mary-Jane Sakura", id="inner-hyphen-kept"),
+            pytest.param(" - JAV Profile", None, id="no-name-left"),
+        ],
+    )
+    def test_heading_suffix_is_not_part_of_the_name(self, heading: str, name: str | None) -> None:
+        page = f'<div><h1 class="idol-name">{heading}</h1><b>JP:</b> 桜あやめ<br></div>'
+        meta = parse_idol_page(page, f"{BASE}/idols/x/", "x")
+        assert (meta.aliases if meta else None) == ([name] if name else None)
+
     def test_not_found_page_is_none(self) -> None:
         assert parse_idol_page(_page("idol_not_found_404"), f"{BASE}/idols/zzzq-xxxw/", "zzzq-xxxw") is None
 

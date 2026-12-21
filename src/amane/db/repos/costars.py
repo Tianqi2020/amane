@@ -6,6 +6,7 @@ from sqlmodel import col, delete, func, select
 
 from ...aggregate.actor_merge import costar_pieces
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
+from ...crawlers.actor.film_numbers import expand_listed_numbers  # (fork)
 from ...crawlers.parsing import fold_number
 from ...enums import SiteName
 from ...utils.name_key import match_key
@@ -45,6 +46,12 @@ PROFILED_MIN_FILMS = 2
 """演员库里的人在库里至少出演这么多部影片, 才算「有作品」(只出演本片的实体可能就是这次刚建的占位)."""
 
 _PROFILE_COLUMNS = ("birthday", "birthplace", "height", "bust", "waist", "hip", "cup", "overview", "tagline")
+
+
+def _listed(snapshot: object) -> list[str]:
+    """(fork) 演员快照作品表的番号, 「错号（正号）」拆成两个 (与 ``ActorMetadata.film_numbers`` 校验同一口径); 没有快照时为空."""
+    numbers = snapshot.get("film_numbers") if isinstance(snapshot, Mapping) else None
+    return expand_listed_numbers(n for n in numbers if isinstance(n, str)) if isinstance(numbers, list) else []
 
 
 def actor_has_profile(actor: Actor) -> bool:
@@ -366,10 +373,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
         out: dict[int, frozenset[str]] = {}
         for actor_id, sites in accepted.items():
             listed = frozenset(
-                site
-                for site in sites
-                if folded
-                in {fold_number(n) for n in (raws.get(actor_id, {}).get(site) or {}).get("film_numbers") or [] if n}
+                site for site in sites if folded in {fold_number(n) for n in _listed(raws.get(actor_id, {}).get(site))}
             )
             if listed:
                 out[actor_id] = listed
@@ -435,8 +439,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             sites = frozenset(
                 r.site
                 for r in usable
-                if folded
-                in {fold_number(n) for n in (raws.get(r.actor_id, {}).get(r.site) or {}).get("film_numbers", [])}
+                if folded in {fold_number(n) for n in _listed(raws.get(r.actor_id, {}).get(r.site))}
             )
             contradicted = (
                 bool(accepted)
@@ -478,7 +481,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 for rec in records.get(actor_id, ()):
                     if rec.status != "accepted":
                         continue
-                    numbers = list((raws.get(actor_id, {}).get(rec.site) or {}).get("film_numbers") or [])
+                    numbers = _listed(raws.get(actor_id, {}).get(rec.site))
                     dates: list[str] = []
                     for batch in chunks(numbers):
                         dates += [

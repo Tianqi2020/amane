@@ -8,6 +8,8 @@ from amane.db.models import (
     Actor,
     ActorAlias,
     ActorUserTag,
+    CostarRecord,
+    CostarStatus,
     Director,
     FacetDedupReview,
     FacetDedupSource,
@@ -15,6 +17,7 @@ from amane.db.models import (
     FacetKind,
     FacetRule,
     FacetRuleAction,
+    MetadataActor,
     MetadataTag,
     Publisher,
     Series,
@@ -28,7 +31,9 @@ from amane.db.models import (
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
 from amane.db.repos import OrphanCleanupBusy
+from amane.db.repos.orphans import OrphanKindScan, scan_orphans
 from amane.db.repository import Repository
+from amane.enums import ActorGender
 
 
 def _must(value: int | None) -> int:
@@ -42,9 +47,17 @@ async def _add(repo: Repository, *rows: object) -> None:
         await session.commit()
 
 
-async def _names(repo: Repository, kind: FacetKind) -> dict[str, list[str]]:
-    scan = (await repo.find_orphan_facets([kind]))[0]
+async def _names(repo: Repository, kind: FacetKind, *, keep_scraped: bool = False) -> dict[str, list[str]]:
+    """整类清理的判定; ``keep_scraped`` 为影片写入时局部清理的口径 (刮削写入的演员资料与别名仍保护)."""
+    async with repo._session() as session:
+        [scan] = await scan_orphans(session, [kind], keep_scraped_actors=keep_scraped)
     return {"items": sorted(i.name for i in scan.items), "protected": sorted(scan.protected)}
+
+
+async def _actor_scan(repo: Repository, *, keep_scraped: bool) -> OrphanKindScan:
+    async with repo._session() as session:
+        [scan] = await scan_orphans(session, [FacetKind.ACTOR], keep_scraped_actors=keep_scraped)
+    return scan
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -114,17 +127,24 @@ async def test_actor_touch_markers(repo: Repository) -> None:
     )
     await repo.create_task(TaskType.ACTOR_PUSH, {"actor_ids": [ids["推送演员"]], "force": False})
     got = await _names(repo, FacetKind.ACTOR)
-    assert got["items"] == ["空白演员"]
-    assert got["protected"] == ["actor_push", "aliases", "locked_fields", "user_tag"]
+    assert got["items"] == ["别名演员", "空白演员"]  # (fork) 别名行是刮削写入的, 整类清理不算保护
+    assert got["protected"] == ["actor_push", "locked_fields", "user_tag"]
+    kept = await _names(repo, FacetKind.ACTOR, keep_scraped=True)
+    assert kept["items"] == ["空白演员"]
+    assert kept["protected"] == ["actor_push", "aliases", "locked_fields", "user_tag"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_referenced_through_alias_is_kept(repo: Repository) -> None:
+    """演员改了展示名、关联还没重建: 影片真值列里的旧名是她的别名, 也没有别的演员以它为展示名, 算被引用."""
     await repo.upsert_metadata("AAA-003", actors=["旧名"])
-    await _add(repo, Actor(name="新名"))
-    actor = (await repo.get_actors_by_names(["新名"]))[0]
-    assert actor.id is not None
-    await _add(repo, ActorAlias(actor_id=actor.id, name="旧名"))
+    actor = (await repo.get_actors_by_names(["旧名"]))[0]
+    actor_id = _must(actor.id)
+    async with repo._write_session() as session:
+        await session.exec(update(Actor).where(col(Actor.id) == actor_id).values(name="新名"))
+        await session.exec(delete(MetadataActor).where(col(MetadataActor.actor_id) == actor_id))
+        await session.commit()
+    await _add(repo, ActorAlias(actor_id=actor_id, name="旧名"))
     scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
     assert scan.items == [] and scan.unreferenced == 0
 
@@ -154,11 +174,13 @@ async def test_person_data_and_catalog_link_protect(repo: Repository) -> None:
         SeriesCatalogLink(series_id=by_name["已关联清单"], catalog_id=catalog.id),
         SeriesCatalogLink(series_id=by_name["解析失败"], catalog_id=None, error="x"),
     )
+    # (fork) 整类清理: 刮削写入的人物资料不算保护 (用户 12-21); 影片写入时的局部清理照旧保护
     actors = await _names(repo, FacetKind.ACTOR)
-    assert actors["items"] == ["空档案"]
-    assert actors["protected"] == ["person_data"]
-    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
-    assert scan.protected["person_data"] == 4
+    assert actors["items"] == ["有外部ID", "有头像", "有来源", "有资料", "空档案"]
+    assert actors["protected"] == []
+    kept = await _actor_scan(repo, keep_scraped=True)
+    assert [i.name for i in kept.items] == ["空档案"]
+    assert kept.protected == {"person_data": 4}
     got = await _names(repo, FacetKind.SERIES)
     assert got["items"] == ["无关联", "解析失败"]
     assert got["protected"] == ["series_catalog"]
@@ -243,11 +265,20 @@ async def test_flagged_performer_actor_is_protected_and_deletion_archives_rows(r
         assert [a.name for a in (await session.exec(select(Actor))).all()] == ["被标记的演员"]
 
 
+@pytest.mark.parametrize(
+    ("keep_scraped", "items", "person_data"),
+    [
+        # 局部清理: 男演员的资料与别名不保护; 女 / 未知性别的资料照旧保护, 带标记的男演员按资料保护
+        (True, ["男有别名", "男有资料"], 3),
+        # (fork) 整类清理 (用户 12-21): 女 / 未知性别的资料也不保护; 只有带标记的男演员仍按资料保护
+        (False, ["女有资料", "未知有资料", "男有别名", "男有资料"], 1),
+    ],
+)
 @pytest.mark.asyncio(loop_scope="function")
-async def test_male_actor_without_films_is_orphan_even_with_person_data(repo: Repository) -> None:
-    """没有影片引用的男演员 (NFO 只收女演员): 有人物资料、有 (刮削写入的) 别名也算孤儿; 女 / 未知性别、有变性标记、有锁定的照旧保护."""
-    from amane.enums import ActorGender
-
+async def test_male_actor_without_films_is_orphan_even_with_person_data(
+    repo: Repository, keep_scraped: bool, items: list[str], person_data: int
+) -> None:
+    """没有影片引用的男演员 (NFO 只收女演员): 有人物资料、有 (刮削写入的) 别名也算孤儿; 有变性标记、有锁定的照旧保护."""
     await _add(
         repo,
         Actor(name="男有资料", gender=ActorGender.MALE, raw={"javdb": {"name": "x"}}, image_urls=["http://x/a.jpg"]),
@@ -263,11 +294,11 @@ async def test_male_actor_without_films_is_orphan_even_with_person_data(repo: Re
     await _add(
         repo, ActorPerformerFlag(actor_id=flagged_id, level="name_only"), ActorAlias(actor_id=aliased_id, name="x")
     )
-    got = await _names(repo, FacetKind.ACTOR)
-    assert got["items"] == ["男有别名", "男有资料"]
-    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
-    assert scan.protected["person_data"] == 3  # 女有资料 / 未知有资料 / 男被标记
-    assert scan.protected["performer_flag"] == 1
+    got = await _names(repo, FacetKind.ACTOR, keep_scraped=keep_scraped)
+    assert got["items"] == items
+    scan = await _actor_scan(repo, keep_scraped=keep_scraped)
+    assert scan.protected["person_data"] == person_data
+    assert scan.protected["performer_flag"] == 1  # 男被标记 (只撞名的标记也保护男演员)
     assert scan.protected["locked_fields"] == 1
 
 
@@ -286,35 +317,36 @@ async def test_gender_only_field_source_is_not_person_data(
 ) -> None:
     """N・Yさん 的形状: 影片名单里出现过、性别按名单推断记了 film_cast, 之后名单把它清掉了; 没有别的资料, 应当随影片清掉."""
     await _add(repo, Actor(name="N・Yさん", field_sources=field_sources))
-    got = await _names(repo, FacetKind.ACTOR)
+    got = await _names(repo, FacetKind.ACTOR, keep_scraped=True)  # 什么算人物资料只在局部清理口径下有区别
     assert (got["items"] == ["N・Yさん"]) is orphan
     assert ("person_data" in got["protected"]) is not orphan
+    assert (await _names(repo, FacetKind.ACTOR))["items"] == ["N・Yさん"]  # 整类清理都清
 
 
 @pytest.mark.parametrize(
-    ("touch", "given_kept", "full_kept"),
+    ("touch", "given_kept", "full_kept", "full_kept_bulk"),
     [
-        pytest.param("raw", False, True, id="按名字搜来的站点快照: 只写名不保留, 全名保留"),
-        pytest.param("image", False, True, id="头像地址: 同上"),
-        pytest.param("alias", False, True, id="刮削写入的别名行: 同上"),
-        pytest.param("flag_name_only", False, True, id="只撞名的变性标记: 同上"),
-        pytest.param("flag_confirmed", True, True, id="有硬证据的变性标记: 都保留"),
-        pytest.param("review_pending", False, False, id="程序生成的待审: 都不保留"),
-        pytest.param("review_auto", False, True, id="自动合并记录: 只写名不保留, 全名保留"),
-        pytest.param("review_withdrawn", False, False, id="重审撤回的记录: 都不保留"),
-        pytest.param("review_rejected", True, True, id="用户判过不是同一个: 都保留"),
-        pytest.param("review_merged", True, True, id="用户确认合并: 都保留"),
-        pytest.param("locked", True, True, id="锁定字段: 都保留"),
-        pytest.param("rule", True, True, id="分类规则: 都保留"),
-        pytest.param("none", False, False, id="什么都没有: 都清"),
+        pytest.param("raw", False, True, False, id="按名字搜来的站点快照: 只写名不保留, 全名仅局部清理保留"),
+        pytest.param("image", False, True, False, id="头像地址: 同上"),
+        pytest.param("alias", False, True, False, id="刮削写入的别名行: 同上"),
+        pytest.param("flag_name_only", False, True, False, id="只撞名的变性标记: 同上"),
+        pytest.param("flag_confirmed", True, True, True, id="有硬证据的变性标记: 都保留"),
+        pytest.param("review_pending", False, False, False, id="程序生成的待审: 都不保留"),
+        pytest.param("review_auto", False, True, True, id="自动合并记录: 只写名不保留, 全名保留"),
+        pytest.param("review_withdrawn", False, False, False, id="重审撤回的记录: 都不保留"),
+        pytest.param("review_rejected", True, True, True, id="用户判过不是同一个: 都保留"),
+        pytest.param("review_merged", True, True, True, id="用户确认合并: 都保留"),
+        pytest.param("locked", True, True, True, id="锁定字段: 都保留"),
+        pytest.param("rule", True, True, True, id="分类规则: 都保留"),
+        pytest.param("none", False, False, False, id="什么都没有: 都清"),
     ],
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_given_name_only_actor_is_kept_only_by_user_actions(
-    repo: Repository, touch: str, given_kept: bool, full_kept: bool
+    repo: Repository, touch: str, given_kept: bool, full_kept: bool, full_kept_bulk: bool
 ) -> None:
     """(fork) 只写名的短假名演员 (りか): 换成全名后没有影片, 按名字搜来的资料 / 别名 / 撞名标记 / 程序生成的查重记录都不保留它;
-    用户自己的动作照常保留. 同样条件下全名演员 (逢見リカ) 仍按资料保留."""
+    用户自己的动作照常保留. 全名演员 (逢見リカ) 在影片写入时的局部清理里仍按资料保留, 整类清理 (用户 12-21) 不再按刮削写入的资料保留."""
     statuses = {
         "review_pending": FacetDedupStatus.PENDING,
         "review_auto": FacetDedupStatus.AUTO_MERGED,
@@ -349,9 +381,12 @@ async def test_given_name_only_actor_is_kept_only_by_user_actions(
             await _add(
                 repo, FacetRule(kind=FacetKind.ACTOR, source_name=name, action=FacetRuleAction.ALIAS, target_name="x")
             )
-    orphans = (await _names(repo, FacetKind.ACTOR))["items"]
+    orphans = (await _names(repo, FacetKind.ACTOR, keep_scraped=True))["items"]
     assert ("りか" not in orphans) is given_kept
     assert ("逢見リカ" not in orphans) is full_kept
+    bulk = (await _names(repo, FacetKind.ACTOR))["items"]
+    assert ("りか" not in bulk) is given_kept
+    assert ("逢見リカ" not in bulk) is full_kept_bulk
 
 
 @pytest.mark.parametrize(
@@ -440,3 +475,51 @@ async def test_film_rewrite_prunes_series_held_only_by_a_pending_review(repo: Re
         assert [s.name for s in (await session.exec(select(Series))).all()] == ["正式系列"]
         (row,) = (await session.exec(select(FacetDedupReview))).all()
     assert row.status is FacetDedupStatus.WITHDRAWN
+
+
+@pytest.mark.parametrize(
+    ("status", "written_as", "protected"),
+    [
+        pytest.param(CostarStatus.PENDING, "展示名", True, id="待审共演写的是展示名: 保留"),
+        pytest.param(CostarStatus.PENDING, "别名", True, id="待审共演里某来源写的是她的别名: 保留"),
+        pytest.param(CostarStatus.PENDING, "全角", True, id="只差全半角 (比对键相同): 保留"),
+        pytest.param(CostarStatus.REVOKED, "展示名", False, id="用户撤回的: 不保留"),
+        pytest.param(CostarStatus.PENDING, "别人", False, id="待审的是别人: 不保留"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_named_in_pending_costar_is_kept(
+    repo: Repository, status: CostarStatus, written_as: str, protected: bool
+) -> None:
+    """(fork) 名字 (或别名) 在待审共演里的演员没有影片也不清: 采纳了她就回到影片上, 两种清理口径都一样."""
+    meta = await repo.upsert_metadata("REAL-001", actors=["主演"])
+    actor = Actor(name="月島ABC", gender=ActorGender.FEMALE, raw={"minnano": {"name": "月島ABC"}})
+    await _add(repo, actor)
+    await _add(repo, ActorAlias(actor_id=_must(actor.id), name="旧芸名"))
+    written = {"展示名": "月島ABC", "别名": "旧芸名", "全角": "月島ＡＢＣ", "别人": "別の人"}[written_as]
+    await _add(
+        repo,
+        CostarRecord(
+            metadata_id=_must(meta.id),
+            name="记录名" if written_as == "别名" else written,
+            status=status,
+            sources=["javdb"],
+            groups=["javdb"],
+            written={"javdb": written},
+        ),
+    )
+    for keep_scraped in (False, True):
+        scan = await _actor_scan(repo, keep_scraped=keep_scraped)
+        assert ("月島ABC" not in [i.name for i in scan.items]) is (protected or keep_scraped)
+        assert ("pending_costar" in scan.protected) is protected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alias_that_is_another_actors_display_name_is_not_a_reference(repo: Repository) -> None:
+    """(fork) 影片名单里的「カナ」挂的是以它为展示名的那位; 别名里也有「カナ」的另一位不因此算被引用 (かな #3164 型)."""
+    await repo.upsert_metadata("AAA-004", actors=["カナ"])
+    await _add(repo, Actor(name="かな"))
+    shell = (await repo.get_actors_by_names(["かな"]))[0]
+    await _add(repo, ActorAlias(actor_id=_must(shell.id), name="カナ"))
+    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
+    assert [item.name for item in scan.items] == ["かな"]

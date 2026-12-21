@@ -67,8 +67,9 @@ class SharedModelSlots:
             now = time.monotonic()
             start = max(now, value.value)
             value.value = start + interval
-        if start > now:
-            await asyncio.sleep(start - now)
+        # 事件循环把时钟精度以内到期的定时器当作已到期 (Windows 约 16 ms), 醒得早就把剩下的补上
+        while (left := start - time.monotonic()) > 0:
+            await asyncio.sleep(left)
 
     def cooldown_until(self) -> datetime | None:
         """别的子进程登记的 CLI 额度冷却结束时刻 (含时区); 没有或已过时为 None."""

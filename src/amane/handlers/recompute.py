@@ -432,7 +432,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     "directors": list(candidate.directors),
                     "actors": [a.name for a in candidate.actors],
                 },
-                raw=sb.raw,
+                raw=sb.outcome.written_raw or sb.raw,  # (fork) 名字规整看重判之后的标记, 与真写库一致
                 field_sources=sb.outcome.field_sources,
                 locked_fields=sb.outcome.locked_fields,
                 tag_glyph_target=sb.outcome.tag_glyph_target,

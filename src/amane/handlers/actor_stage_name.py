@@ -28,6 +28,7 @@ from ..aggregate.actor_second_evidence import (
     trusted_snapshots,
 )
 from ..aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, decide_current_name  # (fork)
+from ..aggregate.name_strength import is_generic_name  # (fork)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -47,6 +48,9 @@ __all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_fi
 
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
+
+UNBACKED_PAGE = "本演员的影片与这一页的作品表对不上, 页面主名也不是她的展示名 (或是通用名)"
+"""(fork) 本演员自己对 sougouwiki 页没有身份证据时记进待审的冲突说明 (``StageNameUpdater._page_backs``)."""
 
 
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
@@ -147,6 +151,8 @@ class StageNameUpdater:
         listed = meta.film_numbers
         page_ids = await self._page_entity_ids(meta)
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
+        # (fork) 自动合并还要本演员自己对这一页有身份证据, 否则只提待审 (3130 Alice 经通用名页的别名链并掉 鈴木ありす)
+        unbacked = [] if await self._page_backs(actor, meta) else [UNBACKED_PAGE]
         final = actor.name
         handled: set[int] = set()
 
@@ -169,7 +175,10 @@ class StageNameUpdater:
         ):
             holders = await self._repo.find_actors_like_name(current, exclude_id=actor_id)
             holder = next((a for a in holders if a.name == current), holders[0] if holders else None)
-            if holder is None:
+            if holder is None and unbacked and basis == SOUGOUWIKI_BASIS:
+                # (fork) 只凭 sougouwiki 改名也要本演员自己对这一页有身份证据 (通用展示名的页面常是同名的另一个人)
+                logger.info("actor stage name rename skipped: page not backed", actor_id=actor_id, current=current)
+            elif holder is None:
                 renamed = await self._repo.rename_actor_with_review(
                     actor_id, current, self._draft([actor.name, current], basis, current)
                 )
@@ -184,7 +193,7 @@ class StageNameUpdater:
                     reason = f"{basis}已是另一个演员的名字"
                     own_evidence = await self._evidence(holder.id, page_ids, listed)
                     check = await self.pair_check(actor_id, holder.id)
-                    conflict = check.hard
+                    conflict = [*check.hard, *unbacked]
                     # 先看连接强弱 (与重审同口径: 弱连接不提也不并), 再看冲突
                     need = self.merge_min_films
                     backed = self.profile_backs(meta)
@@ -237,7 +246,7 @@ class StageNameUpdater:
                     continue
                 evidence = await self._evidence(other.id, page_ids, listed)
                 check = await self.pair_check(actor_id, other.id)
-                conflict = check.hard
+                conflict = [*check.hard, *unbacked]
                 if conflict:  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工 (连接可靠时才提)
                     if await self._link_is_sound(other, meta, evidence, final):
                         await self._add_pending(outcome, [final, other.name], conflict)
@@ -263,14 +272,20 @@ class StageNameUpdater:
                     if second.ok:
                         reason = f"sougouwiki 标题里的另一个艺名, 独立作品 {evidence} 部, 另有第二条独立证据: {second.summary()}"
                 if reason:
+                    canonical = self._merged_name(final, other.name, meta)
                     merged = await self._repo.merge_facet_group(
                         FacetKind.ACTOR,
                         [final, other.name],
-                        final,
-                        review=(self._draft([final, other.name], reason, final), FacetDedupStatus.AUTO_MERGED),
+                        canonical,
+                        review=(
+                            self._draft([final, other.name], reason, canonical),
+                            FacetDedupStatus.AUTO_MERGED,
+                        ),
                     )
                     if merged is not None:
                         outcome.merged += 1
+                        if canonical != final:  # 并进了对方 (它的名字留下), 之后这个人就是对方那条
+                            final, outcome.actor_id = canonical, other.id
                         await self._queue_sync(merged.change)
                 elif sound:
                     await self._add_pending(outcome, [final, other.name])
@@ -290,6 +305,7 @@ class StageNameUpdater:
             merged=outcome.merged,
             pending=outcome.pending,
             shared_alias_skipped=outcome.shared_alias_skipped,
+            no_films_skipped=outcome.no_films_skipped,  # (fork) 一方没有作品而没进待审的配对, 不记的话日志看着像什么都没做
         )
         return outcome
 
@@ -308,6 +324,22 @@ class StageNameUpdater:
         return decide_current_name(
             trusted_snapshots(actor.raw, {r.site: r.status for r in records}), meta, actor.name, credited
         )
+
+    async def _page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:
+        """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部, 或页面主名就是她的展示名且不是通用名 (``is_generic_name``).
+        没有时这一页带出的合并只提待审 (``UNBACKED_PAGE``)."""
+        assert actor.id is not None
+        if meta.name and match_key(meta.name) == match_key(actor.name) and not is_generic_name(actor.name):
+            return True
+        films = await self._repo.get_actor_film_numbers(actor.id)
+        return bool(meta.film_numbers) and common_film_count(films, meta.film_numbers) >= 1
+
+    def _merged_name(self, final: str, other: str, meta: ActorMetadata) -> str:
+        """(fork) 合并后的展示名: 本演员的名字是通用名、而对方的名字是页面标题里的全名时取对方的, 否则取本演员的."""
+        titled = {match_key(n) for n in self._title_names(meta)}
+        if is_generic_name(final) and not is_generic_name(other) and match_key(other) in titled:
+            return other
+        return final
 
     @staticmethod
     def _declined(names: list[str], declined: Iterable[frozenset[str]]) -> bool:

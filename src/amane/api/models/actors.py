@@ -181,6 +181,16 @@ class ActorSiteBackfillResponse(BaseModel):
     queued: dict[str, int] = Field(description="站 -> 排了几位演员 (没有该站快照的演员数)")
 
 
+class ActorRecomputeRequest(BaseModel):
+    """(fork) 演员按当前规则离线重算: 不联网, 只用库里各站快照."""
+
+    only_with_works: bool = Field(default=False, description="只重算库里有作品的演员; 默认全部演员")
+
+
+class ActorRecomputeResponse(BaseModel):
+    queued: int = Field(description="排了离线演员刮削的演员数 (含复用已排队任务的)")
+
+
 class ActorLocksRequest(BaseModel):
     """整体替换锁定字段集合."""
 

@@ -77,8 +77,8 @@ DEFAULT_ANONYMOUS_PATTERNS: tuple[str, ...] = (
 class IdentityRules:
     """身份核对的可配置规则 (设置 ``actor_scraping.identity_*``)."""
 
-    min_foreign_films: int = 1
-    """页面有作品表、库里窗口内至少这么多部影片却一部都对不上, 就判不是同一人 (原为 3)."""
+    min_foreign_films: int = 3
+    """页面有作品表、库里窗口内至少这么多部单独出演的影片却一部都对不上, 就判不是同一人; 不到这么多部 (至少 1 部) 的转待核对."""
     female_only_sites: frozenset[str] = frozenset(DEFAULT_FEMALE_ONLY_SITES)
     ts_genres: tuple[str, ...] = DEFAULT_TS_GENRES
     """官方类型标签: 影片带这些标签时, 只凭 JavLibrary 演员栏不判女性."""

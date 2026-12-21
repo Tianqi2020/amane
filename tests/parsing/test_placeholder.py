@@ -267,6 +267,21 @@ def test_sougouwiki_title_sections() -> None:
         # 真名不受影响
         ("素人娘ほのか", ActorGender.FEMALE, ["素人娘ほのか"]),
         ("他人", ActorGender.FEMALE, ["他人"]),
+        # 几个名字连成一串 (连续的分隔点 / 顿号); 单个分隔点是外国名字, 不拆
+        ("竹内真琴・・川原里奈", ActorGender.FEMALE, ["竹内真琴", "川原里奈"]),
+        ("竹内真琴・・・川原里奈", ActorGender.FEMALE, ["竹内真琴", "川原里奈"]),
+        ("竹内真琴、川原里奈", ActorGender.FEMALE, ["竹内真琴", "川原里奈"]),
+        ("竹内真琴・・あ", ActorGender.FEMALE, ["竹内真琴・・あ"]),  # 一段不到 2 字: 不拆
+        # 符号残片 (颜文字): 不是人名; 单个字母 / 单个汉字 / 带 @ 的艺名照留
+        ("(≥o≤)", ActorGender.FEMALE, []),
+        ("(^_^)", ActorGender.FEMALE, []),
+        ("≥o≤", ActorGender.FEMALE, []),
+        ("A", ActorGender.FEMALE, ["A"]),
+        ("P1", ActorGender.FEMALE, ["P1"]),
+        ("A.", ActorGender.FEMALE, ["A."]),
+        ("葵？", ActorGender.FEMALE, ["葵？"]),
+        ("Rio", ActorGender.FEMALE, ["Rio"]),
+        ("이수", ActorGender.FEMALE, ["이수"]),
     ],
 )
 def test_scrub_actor_name(raw: str, gender: ActorGender, names: list[str]) -> None:

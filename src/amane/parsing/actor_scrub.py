@@ -12,13 +12,16 @@
   前面是人名的「○○ほか計N名」「○○他多数」(wiki 的署名写法) 不在这里动, 由聚合读来源时的 ``crawlers/cast_names.py`` 清洗 (第一层保留原样);
 - 描述词: ``黒人`` ``白人`` ``外国人`` ``汁男優`` ``汁系`` ``男優`` ``女優`` ``男性`` ``女性``, 以及标为男性的 ``ザーメン○○``;
 - 匿名素人: 名字里有单个拉丁字母且以ちゃん / さん结尾 (``A・Mさん`` ``池袋Rちゃん``); ``さくらちゃん`` 没有拉丁字母, 保留;
-- 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` 拆成两个名字 (两边各至少 2 字、没有数字、不是占位词才拆); 外国名字里的 ``・`` 不拆.
+- 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` / ``、`` / 连续两个以上的 ``・`` 拆成几个名字 (各段至少 2 字、没有数字、不是占位词才拆); 外国名字里的单个 ``・`` 不拆;
+- 符号残片: 不含汉字假名、字母不到 2 个、夹着符号字符 (颜文字 ``(≥o≤)`` 之类) 的滤掉; 单个字母 (``A``)、字母加数字是真实艺名或代号, 保留.
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from ..enums import ActorGender
+from ..utils.name_key import has_han_or_kana
 from .placeholder import is_placeholder
 
 DESCRIPTOR_WORDS: frozenset[str] = frozenset(
@@ -67,7 +70,7 @@ _COUNT_TAIL = re.compile(
 """结尾是人数: 前面不是人名的 (「素人ほか計4名」) 或以阿拉伯数字结尾的 (「人妻１２名」) 整个是人数描述; 前面是人名加「ほか / 他」的留给 ``cast_names``."""
 _LATIN_SINGLE = re.compile(r"(?<![A-Za-z])[A-ZＡ-Ｚ](?![A-Za-z])")
 _ANON_SUFFIX = ("ちゃん", "さん")
-_JOIN = re.compile(r"\s*[＆&]\s*")
+_JOIN = re.compile(r"\s*(?:[＆&、]|・{2,})\s*")
 
 
 @dataclass
@@ -85,6 +88,12 @@ class ScrubResult:
 
 def _is_person_like(part: str) -> bool:
     return len(part) >= 2 and not any(ch.isdigit() for ch in part) and not is_placeholder(part)
+
+
+def _is_symbol_debris(text: str) -> bool:
+    categories = [unicodedata.category(ch) for ch in text]
+    letters = sum(1 for c in categories if c.startswith("L"))
+    return letters < 2 and any(c.startswith("S") for c in categories) and not has_han_or_kana(text)
 
 
 def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> ScrubResult:
@@ -122,6 +131,9 @@ def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> Sc
         return result
     if text.endswith(_ANON_SUFFIX) and _LATIN_SINGLE.search(text):
         result.reason = "anonymous_initial"
+        return result
+    if _is_symbol_debris(text):
+        result.reason = "symbol_debris"
         return result
     parts = [part for part in _JOIN.split(text) if part]
     if len(parts) > 1 and all(_is_person_like(part) for part in parts):
