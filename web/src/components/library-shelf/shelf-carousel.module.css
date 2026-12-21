@@ -1,0 +1,73 @@
+.row {
+  display: flex;
+  align-items: stretch;
+  gap: var(--mantine-spacing-xs);
+}
+
+.films {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 箭头区: 和影片卡片一样高 (stretch), 在影片外侧. */
+.arrow {
+  flex: 0 0 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-default);
+  color: var(--mantine-color-dimmed);
+  transition:
+    background 120ms,
+    color 120ms,
+    border-color 120ms;
+}
+
+.arrow:hover,
+.arrow:focus-visible {
+  background: var(--mantine-color-default-hover);
+  border-color: var(--mantine-primary-color-filled);
+  color: var(--mantine-color-text);
+}
+
+/* 两端影片的悬停倒计时: 盖在卡片上但不挡点击. */
+.pending {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  border-radius: var(--mantine-radius-md);
+  overflow: hidden;
+}
+
+.bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  width: 0;
+  background: var(--mantine-color-yellow-filled);
+  animation-name: shelf-wait;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes shelf-wait {
+  from {
+    width: 0;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+    width: 100%;
+  }
+}

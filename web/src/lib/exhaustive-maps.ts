@@ -32,6 +32,7 @@ import type {
   PerformerCategory,
   FlagFilterLevel,
   PlotTranslationFilter,
+  SeriesShelfSort,
   MetadataSortField,
   Mosaic,
   RescrapeTarget,
@@ -392,6 +393,9 @@ export const PLOT_TRANSLATION_STATES = exhaustiveTuple<PlotTranslationFilter>()(
   "ok",
   "empty",
 );
+
+/** 片库「系列」页签的排序 (fork); 数组顺序即菜单顺序. */
+export const SERIES_SHELF_SORTS = exhaustiveTuple<SeriesShelfSort>()("latest", "name", "count");
 
 /** 变性/伪娘类演员标记 (fork): 片库筛选的提示依据与类别. */
 export const PERFORMER_FLAG_LEVELS = exhaustiveTuple<FlagFilterLevel>()(
