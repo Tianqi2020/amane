@@ -13,7 +13,7 @@ from ...db.models import Resource
 from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.sqlite_migrate import BACKUP_DIRNAME
 from ...library.journal import TEST_MODE_DIRNAME
-from ...media.resource_store import DISCARDED_DIRNAME, ResourceStore
+from ...media.resource_store import DISCARDED_DIRNAME, ResourceStore, is_discarded_rel
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME
 from ...media.watermarks import USER_DIRNAME
 from ...sources.pages import RAW_PAGES_DB_NAME, is_raw_pages_file
@@ -148,7 +148,10 @@ def is_video_resource(resource: Resource) -> bool:
 
 
 def classify_resource(resource: Resource, live_urls: set[str], live_hashes: set[str]) -> DataUsageType:
-    """被 Metadata / Actor 引用的按图片 / 预告片分, 其余一律算未被引用 (与整理后的清理任务同一判定)."""
+    """被 Metadata / Actor 引用的按图片 / 预告片分, 其余一律算未被引用 (与整理后的清理任务同一判定).
+    (fork) 弃置片挪进 ``discarded/`` 的行 (还没打包成功) 单独一类、受保护, 清图片 / 预告片缓存都不碰."""
+    if is_discarded_rel(resource.file_path):
+        return DataUsageType.DISCARDED_DATA
     if resource.url not in live_urls and ResourceStore.url_hash(resource.url) not in live_hashes:
         return DataUsageType.UNREFERENCED_RESOURCES
     return DataUsageType.TRAILER_CACHE if is_video_resource(resource) else DataUsageType.IMAGE_CACHE

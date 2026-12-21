@@ -268,3 +268,14 @@ def test_discarded_dir_is_a_protected_data_usage_class() -> None:
 
     assert classify_data_name(DISCARDED_DIRNAME) is DataUsageType.DISCARDED_DATA
     assert POLICIES[DataUsageType.DISCARDED_DATA].level is DataUsageLevel.PROTECTED
+
+
+def test_discarded_rows_are_never_counted_as_image_or_trailer_cache() -> None:
+    from amane.app.data_usage.models import DataUsageType
+    from amane.app.data_usage.scope import classify_resource
+    from amane.db.models import Resource
+
+    row = Resource(url="https://img.example/x.jpg", file_path="discarded/resources/ab/abc.jpg", mime_type="image/jpeg")
+
+    assert classify_resource(row, {row.url}, set()) is DataUsageType.DISCARDED_DATA
+    assert classify_resource(row, set(), set()) is DataUsageType.DISCARDED_DATA
