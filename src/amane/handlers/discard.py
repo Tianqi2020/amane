@@ -12,25 +12,29 @@ import threading
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 from pydantic import ValidationError
 
+from ..build_info import code_version
 from ..config import DiscardConfig, HotSettings
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
+from ..library.discard_pack import PackImage, build_payload, image_entry_name, write_data_pack
 from ..library.outputs import output_owner
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
 from ..media.discard_data import discard_film_resources, restore_film_resources
 from ..media.movie_nfo import MirrorOutcome
-from ..media.nfo import hash_value
+from ..media.nfo import hash_value, render_nfo_text
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
+from ..version import get_version
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
 from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
 from .duration_review import recheck_after_removal
@@ -57,6 +61,14 @@ async def _in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args
         stop.set()
         await asyncio.wait({task})
         raise
+
+
+def _project_version() -> str:
+    """项目版本 (包版本); 没装成包时退回构建标识."""
+    try:
+        return get_version()
+    except PackageNotFoundError:
+        return code_version()
 
 
 def build_tool(config: DiscardConfig) -> RarTool:
@@ -232,6 +244,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         total = len(plans)
         cancel = threading.Event()
         password_id = await asyncio.to_thread(password_fingerprint, tool.password)  # 慢哈希, 不在不可取消段里算
+        discarded_at = datetime.now(UTC)
         try:
             for index, plan in enumerate(plans, start=1):
                 await self.report_progress(index - 1, total, plan.source.video.name)
@@ -250,8 +263,16 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             await asyncio.shield(asyncio.to_thread(files.discard_all, plans))
             raise
         logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
+        # (fork) 每个 rar 旁再放一个 .data 包 (项目数据); 写不成就连 rar 一起撤掉, 原文件还没动
+        try:
+            await self._write_data_packs(payload, metadata, plans, discarded_at)
+        except BaseException as exc:
+            await asyncio.shield(asyncio.to_thread(files.remove_archives, plans))
+            if isinstance(exc, (OSError, ValueError)):
+                raise files.DiscardError(f"写 .data 包失败, 已撤掉压缩包, 原文件未动: {exc}") from exc
+            raise
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, password_id))
+        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, password_id, discarded_at))
 
     async def _commit(
         self,
@@ -260,6 +281,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         libraries: dict[int, Library],
         plans: list[files.PackPlan],
         password_id: str | None,
+        discarded_at: datetime,
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
         staged: list[tuple[Path, Path]] = []
@@ -273,7 +295,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
                 archives=[self._archive_record(plan, password_id) for plan in plans],
             )
             media_ids = [m.id for m in media_files if m.id is not None]
-            updated = await self._repo.apply_metadata_discard(payload.metadata_id, record, media_ids)
+            updated = await self._repo.apply_metadata_discard(payload.metadata_id, record, media_ids, at=discarded_at)
             if updated is None:
                 raise files.DiscardError("写入弃置状态失败 (影片已被删除或已是弃置状态), 原文件已放回")
             committed = True
@@ -326,12 +348,55 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         except Exception:
             logger.warning("discarded film resources move failed", metadata_id=metadata_id, exc_info=True)
 
+    async def _write_data_packs(
+        self, payload: DiscardPayload, metadata: Metadata, plans: Sequence[files.PackPlan], discarded_at: datetime
+    ) -> None:
+        """(fork) 在每个 rar 旁写 ``.data`` 包: ``metadata.json`` (字段与来源、演员与别名、分类、弃置原因与评价与时间、项目版本、格式版本)、
+        项目生成的 NFO、封面和海报. 各个 rar 旁的包内容相同, 靠文件名 (同 rar) 区分多版本."""
+        names = list(metadata.actors or [])
+        found = await self._repo.get_actors_by_names(names)
+        alias_map = await self._repo.get_actor_aliases_map([a.id for a in found if a.id is not None])
+        by_name = {a.name: alias_map.get(a.id, []) for a in found if a.id is not None}
+        pack = build_payload(
+            metadata,
+            actors=[(name, by_name.get(name, [])) for name in names],
+            reasons=payload.reasons,
+            comment=payload.comment,
+            discarded_at=discarded_at,
+            project_version=_project_version(),
+            project_build=code_version(),
+        )
+        genders = await self._repo.get_film_actor_genders(metadata)
+        nfo_text = render_nfo_text(metadata, self._hot.nfo, actor_genders=genders)
+        images = await self._pack_images(metadata)
+        for plan in plans:
+            await asyncio.to_thread(write_data_pack, plan.data_path, pack, nfo_text, images)
+            plan.data_written = True
+            logger.info("discard data pack written", path=str(plan.data_path), images=len(images))
+
+    async def _pack_images(self, metadata: Metadata) -> list[PackImage]:
+        """封面与海报各取库里第一张本机还在的 (有超分成品用成品); 没有资源库或文件不在就不放."""
+        if self._store is None:
+            return []
+        images: list[PackImage] = []
+        for base, refs in (("cover", metadata.thumb_urls), ("poster", metadata.poster_urls)):
+            for ref in refs or []:
+                row = await self._store.row_for_ref(ref)
+                if row is None:
+                    continue
+                source = self._store.served(row)[0]
+                if await asyncio.to_thread(source.is_file):
+                    images.append(PackImage(image_entry_name(base, source), source))
+                    break
+        return images
+
     @staticmethod
     def _archive_record(plan: files.PackPlan, password_id: str | None) -> DiscardedArchive:
         source = plan.source
         return DiscardedArchive(
             library_id=source.library_id,
             archive_path=str(plan.archive),
+            data_path=str(plan.data_path) if plan.data_written else None,
             video=DiscardedMember(path=str(source.video), size=plan.snapshots[source.video].size),
             subtitles=[DiscardedMember(path=str(sub), size=plan.snapshots[sub].size) for sub in source.subtitles],
             password_id=password_id,

@@ -1512,7 +1512,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         return list(folders)
 
     async def apply_metadata_discard(
-        self, metadata_id: int, record: DiscardRecord, media_file_ids: Sequence[int]
+        self,
+        metadata_id: int,
+        record: DiscardRecord,
+        media_file_ids: Sequence[int],
+        *,
+        at: datetime | None = None,
     ) -> Metadata | None:
         """弃置落库: 同一事务里写弃置状态并删除已被移走的视频的文件行.
 
@@ -1525,7 +1530,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if metadata is None or metadata.discarded_at is not None:
                 return None
             now = _utcnow()
-            metadata.discarded_at = now
+            # (fork) ``at``: 调用方已写进 ``.data`` 包的弃置时间, 库里与包里同一个时刻
+            metadata.discarded_at = at if at is not None else now
             metadata.discard = record.model_dump(mode="json")
             metadata.updated_at = now
             session.add(metadata)

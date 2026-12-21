@@ -25,6 +25,7 @@ import structlog
 
 from ..utils.path import nfc_path, path_is_under, resolved_path
 from . import fsops
+from .discard_pack import data_path_for, remove_data_pack
 from .rar import RarCancelled, RarError, RarTool, nfc
 from .rules import is_in_reserved_dir
 
@@ -186,6 +187,13 @@ class PackPlan:
     partial: Path
     snapshots: dict[Path, FileSnapshot]
     created_dirs: list[Path] = field(default_factory=list)
+    data_written: bool = False
+    """(fork) 本次已在 rar 旁写了 ``.data`` 包 (回退时据此撤掉)."""
+
+    @property
+    def data_path(self) -> Path:
+        """(fork) 这个 rar 的 ``.data`` 包位置."""
+        return data_path_for(self.archive)
 
     @property
     def total_size(self) -> int:
@@ -434,12 +442,18 @@ def discard_all(plans: Sequence[PackPlan]) -> None:
 
 
 def remove_archives(plans: Sequence[PackPlan]) -> None:
-    """撤掉本次生成的正式 rar (只用于后续步骤失败时回退)."""
+    """撤掉本次生成的正式 rar 与 ``.data`` (只用于后续步骤失败时回退)."""
     for plan in plans:
         try:
             plan.archive.unlink(missing_ok=True)
         except OSError as exc:
             logger.warning("discard archive removal failed", path=str(plan.archive), error=str(exc))
+        if plan.data_written:
+            try:
+                remove_data_pack(plan.data_path)
+                plan.data_written = False
+            except OSError as exc:
+                logger.warning("discard data pack removal failed", path=str(plan.data_path), error=str(exc))
         prune_created_dirs(plan)
 
 

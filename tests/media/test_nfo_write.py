@@ -392,3 +392,18 @@ async def test_write_nfo_male_actors_setting_true_writes_all(tmp_path: Path, met
 
 def test_nfo_config_male_actors_defaults_false():
     assert NfoConfig().male_actors is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_render_nfo_text_is_what_write_nfo_writes(tmp_path: Path) -> None:
+    """(fork) ``render_nfo_text`` 与 ``write_nfo`` 落盘的是同一份文本 (弃置片 .data 包里的 NFO 依据它)."""
+    from amane.media.nfo import render_nfo_text
+
+    metadata = Metadata(
+        number="ABC-123", title="标题", plot="简介", actors=["演员甲"], studio="片商甲", series="系列甲"
+    )
+    target = tmp_path / "ABC-123.nfo"
+
+    assert await write_nfo(metadata, target) is True
+
+    assert target.read_text(encoding="UTF-8") == render_nfo_text(metadata)

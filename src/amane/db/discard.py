@@ -17,6 +17,9 @@ class DiscardedArchive(BaseModel):
     archive_path: str
     video: DiscardedMember
     subtitles: list[DiscardedMember] = Field(default_factory=list)
+    data_path: str | None = None
+    """(fork) 同一文件夹里的 ``.data`` 包 (项目数据: 字段与来源、演员、分类、弃置原因、NFO、封面海报; 见 ``library/discard_pack.py``) 的路径;
+    早于这项规则的旧记录与补写前为 ``None`` (存量不回头补: 补写要写 115, 只经用户发起的补写任务)."""
     password_id: str | None = None
     """打包所用密码的指纹 (``library/rar.py::password_fingerprint``, 新旧两种格式见该函数); 未加密、或早于该字段的旧记录为 ``None``."""
 
