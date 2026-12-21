@@ -1,17 +1,20 @@
 """SERIES_REFRESH: 解析本地系列的 DMM 系列 ID (快照 → r18 → DMM), 再把系列作品合并进清单. 来源用替身, 不联网."""
 
+import asyncio
 from collections.abc import Mapping
 from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
 
+from amane.config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesRef, SeriesWork
 from amane.crawlers.series import SeriesCatalogSource
 from amane.db.models import SeriesWorkStatus
 from amane.db.repository import Repository
 from amane.handlers import SeriesRefreshHandler, SeriesRefreshPayload
+from amane.handlers.series_refresh import image_pause
 from amane.net.errors import FailureReason, SourceError
 
 DIGITAL_URL = "https://video.dmm.co.jp/av/content/?id=ymdd00454"
@@ -454,7 +457,7 @@ class _FakeImages:
         self.fail = fail
         self.numbers: list[str] = []
 
-    async def fill(self, work: SeriesWork) -> object:
+    async def fill(self, work: SeriesWork, *, pause: object = None) -> object:
         self.numbers.append(work.number)
         if work.number in self.fail:
             raise OSError("disk full")
@@ -667,3 +670,124 @@ async def test_series_without_dmm_id_is_linked_by_its_films(repo: Repository) ->
     assert result.success and result.result is not None
     assert (result.result.resolved, result.result.unresolved) == (1, 0)
     assert await repo.get_series_catalog_id(target.id) == catalog.id
+
+
+class _ConcurrentImages:
+    """图片缓存替身: 每部作品下图要让出几次事件循环, 记下同时在下的最多几部与收到的等待函数."""
+
+    def __init__(self) -> None:
+        self.active = 0
+        self.peak = 0
+        self.numbers: list[str] = []
+        self.pauses: set[object] = set()
+
+    async def fill(self, work: SeriesWork, *, pause: object = None) -> object:
+        self.numbers.append(work.number)
+        self.pauses.add(pause)
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.active -= 1
+        return type("Cached", (), {"status": "cached", "failures": 0, "stills_incomplete": False})()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("pace", "works", "peak"),
+    [
+        pytest.param(None, 10, 4, id="dmm-default-parallel-4"),
+        pytest.param(SeriesImageDownload(parallel=True, workers=2), 10, 2, id="workers-2"),
+        pytest.param(SeriesImageDownload(parallel=False, workers=8), 10, 1, id="single"),
+        pytest.param(SeriesImageDownload(parallel=True, workers=16), 3, 3, id="fewer-works-than-workers"),
+    ],
+)
+async def test_refresh_downloads_images_with_site_pace(
+    repo: Repository, pace: SeriesImageDownload | None, works: int, peak: int
+) -> None:
+    """DMM 一览的作品按 DMM 的节奏下图: 多线程时同时下的部数不超过设置, 关闭时一部一部下; 每部都下且只下一次."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    source = _source()
+    numbers = [f"A-{n}" for n in range(1, works + 1)]
+    source.list_works.return_value = [SeriesWork(number=n) for n in numbers]
+    images = _ConcurrentImages()
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    config = SeriesCatalogConfig() if pace is None else SeriesCatalogConfig(image_download={"dmm": pace})
+    handler = SeriesRefreshHandler(repo, factory, images, pacing=lambda: config)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    result = await handler.handle(SeriesRefreshPayload())
+
+    assert result.result is not None and result.result.images_cached == works
+    assert sorted(images.numbers) == sorted(numbers) and images.peak == peak
+    assert images.pauses == {None}  # 默认不等
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_downloads_duplicate_numbers_once(repo: Repository) -> None:
+    """一览里同号出现两次: 几部同时下时也只下一次, 不会两份同时写一个目录."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    source = _source()
+    source.list_works.return_value = [SeriesWork(number=n) for n in ("A-1", "A-2", "A-1", "A-3", "A-2")]
+    images = _ConcurrentImages()
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory, images)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    await handler.handle(SeriesRefreshPayload())
+
+    assert sorted(images.numbers) == ["A-1", "A-2", "A-3"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("pace", "low", "high"),
+    [
+        pytest.param(SeriesImageDownload(interval_s=1.5), 1.5, 1.5, id="fixed"),
+        pytest.param(SeriesImageDownload(interval_s=1.5, interval_max_s=9.0), 1.5, 1.5, id="fixed-ignores-max"),
+        pytest.param(
+            SeriesImageDownload(interval=SeriesImageInterval.RANDOM, interval_s=0.5, interval_max_s=2.0),
+            0.5,
+            2.0,
+            id="random",
+        ),
+        pytest.param(
+            SeriesImageDownload(interval=SeriesImageInterval.RANDOM, interval_s=0.0, interval_max_s=2.0),
+            0.0,
+            2.0,
+            id="random-from-zero",
+        ),
+        pytest.param(
+            SeriesImageDownload(interval=SeriesImageInterval.RANDOM, interval_s=1.0, interval_max_s=1.0),
+            1.0,
+            1.0,
+            id="random-equal-bounds",
+        ),
+    ],
+)
+async def test_image_pause_waits_fixed_or_random(pace: SeriesImageDownload, low: float, high: float) -> None:
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    pause = image_pause(pace, sleep)
+    assert pause is not None
+    for _ in range(200):
+        await pause()
+    assert all(low <= w <= high for w in waits) and len(waits) == 200
+    assert (len(set(waits)) > 1) is (high > low)
+
+
+@pytest.mark.parametrize(
+    "pace",
+    [
+        SeriesImageDownload(),
+        SeriesImageDownload(interval_s=0.0, interval_max_s=5.0),
+        SeriesImageDownload(interval=SeriesImageInterval.RANDOM),
+    ],
+)
+def test_image_pause_none_when_no_wait(pace: SeriesImageDownload) -> None:
+    """固定 0 秒、随机上下限都是 0: 不等."""
+    assert image_pause(pace) is None

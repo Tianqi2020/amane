@@ -1,9 +1,11 @@
 """(fork) 刷新时并入 MGStage 一览: 检索键的找法与复用、空结果与失败的处理、详情补发售日. 来源用替身, 不联网."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.config.manager import SeriesCatalogConfig, SeriesImageDownload
 from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import MediaMetadata, SeriesWork
 from amane.crawlers.series import SeriesCatalogSource
@@ -168,3 +170,52 @@ async def test_store_code_and_tail_fold_into_the_plain_number(repo: Repository, 
     source.mgstage_detail.assert_awaited_once_with("107CD-001")
     numbers = sorted(w.number for w in await repo.list_series_catalog_works(catalog_id))
     assert numbers == ["AB-001", "AB-002", "CD-001"]
+
+
+class _Images:
+    """图片缓存替身: 记下下图顺序与各番号前缀同时在下的最多几部."""
+
+    def __init__(self) -> None:
+        self.order: list[str] = []
+        self.active: dict[str, int] = {}
+        self.peak: dict[str, int] = {}
+
+    async def fill(self, work: SeriesWork, *, pause: object = None) -> None:
+        prefix = work.number.split("-")[0]
+        self.order.append(work.number)
+        self.active[prefix] = self.active.get(prefix, 0) + 1
+        self.peak[prefix] = max(self.peak.get(prefix, 0), self.active[prefix])
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.active[prefix] -= 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("mgstage", "peaks"),
+    [
+        # 默认: DMM 与 MGSTAGE 都多线程.
+        (None, {"AB": 2, "CD": 3}),
+        # MGSTAGE 关掉多线程: 只在 MGSTAGE 有的作品一部一部下, DMM 一览的照旧.
+        (SeriesImageDownload(parallel=False), {"AB": 2, "CD": 1}),
+    ],
+)
+async def test_mgstage_only_works_use_mgstage_pace(
+    repo: Repository, mgstage: SeriesImageDownload | None, peaks: dict[str, int]
+) -> None:
+    """DMM 一览的作品先按 DMM 的节奏下完, 只在 MGSTAGE 有的作品再按 MGSTAGE 的节奏下."""
+    catalog_id = await _catalog(repo, ["系列 MGS"])
+    listing = [SeriesWork(number="224AB-001"), *(SeriesWork(number=f"224CD-00{n}") for n in (1, 2, 3))]
+    source = _source({"系列 MGS_0": listing})
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    config = SeriesCatalogConfig() if mgstage is None else SeriesCatalogConfig(image_download={"mgstage": mgstage})
+    images = _Images()
+    handler = SeriesRefreshHandler(repo, factory, images, pacing=lambda: config)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    result = await handler.handle(SeriesRefreshPayload(catalog_id=catalog_id))
+
+    assert result.success
+    assert sorted(images.order[:2]) == ["AB-001", "AB-002"] and len(images.order) == 5
+    assert sorted(images.order[2:]) == ["CD-001", "CD-002", "CD-003"]
+    assert images.peak == peaks
