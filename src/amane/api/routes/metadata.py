@@ -88,7 +88,7 @@ from ..models import (
 )
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.costars import costar_item
-from ..support.feature_tags import favorited_ids
+from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
@@ -221,6 +221,10 @@ async def list_metadata(
     id_subquery_sql = None
     if filters.saved_query_id is not None:
         id_subquery_sql = await resolve_saved_query_id_subquery(repo, filters.saved_query_id, SavedQueryEntity.METADATA)
+    if filters.favorite:  # (fork) 只看收藏
+        id_subquery_sql = intersect_id_subqueries(
+            id_subquery_sql, await favorite_id_subquery(repo, config.hot, "metadata")
+        )
     if semantic_query is not None:
         return await _semantic_list(
             runtime=runtime,

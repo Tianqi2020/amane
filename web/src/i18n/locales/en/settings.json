@@ -38,7 +38,8 @@
     "release_versions": "Release versions",
     "community_cast": "FC2 community records",
     "name_zh": "Chinese names",
-    "series_catalog": "Series completion images"
+    "series_catalog": "Series completion images",
+    "series_shelf": "Library series rows"
   },
   "layout": {
     "groups": {
@@ -116,7 +117,8 @@
     "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Forum links page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link",
     "release_versions": "The movie page shows which release this movie is (DMM digital, DVD, Blu-ray, MGSTAGE bonus edition, DOD, ...), and you can change it. Used inside the app only; never written to NFO. Auto detection first finds the source products whose runtime fits the file, then takes the first version below whose conditions all match; versions that cannot be told apart by runtime are listed as alternatives. A version with all three conditions empty (such as DOD) has the same runtime as the regular release and can only be chosen by hand on the movie page. Choosing a version that has a matching product switches the runtime to that product and locks it",
     "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO",
-    "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only"
+    "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only",
+    "series_shelf": "In the poster view of the library's Series tab, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -3886,6 +3888,16 @@
             "label": "Random upper bound (s)"
           }
         }
+      }
+    },
+    "series_shelf": {
+      "edge_hover_flip": {
+        "label": "Flip when hovering the end movies",
+        "description": "Hovering the leftmost or rightmost movie of a row for a while flips back / forward. Off by default, so a movie you want to look at is not flipped away"
+      },
+      "edge_hover_seconds": {
+        "label": "Hover delay (seconds)",
+        "description": "How long to hover before it starts flipping"
       }
     }
   },

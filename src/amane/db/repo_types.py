@@ -571,6 +571,10 @@ class ActorBrowseParams(BaseModel):
     saved_query_id: int | None = Field(
         default=None, description="Saved query preset id; AND with other filters via SQL subquery"
     )
+    favorite: bool = Field(
+        default=False,
+        description="(fork) 只列出收藏的演员; 路由换成 id 子查询 (见 api/support/feature_tags.py), repository 不读它",
+    )
 
     @field_validator("search", "birthplace", mode="before")
     @classmethod

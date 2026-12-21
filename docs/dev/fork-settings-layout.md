@@ -32,7 +32,7 @@
 | | `javlibrary_sync` | (hidden) | javlibrary_sync |
 | AI 服务 | `llm` | 大模型服务 | llm, agent, semantic |
 | | `ruling` | 审核与裁决 | nfoImport, ruling, reviews |
-| 系统 | `ui` | 常规 | ui, test_mode |
+| 系统 | `ui` | 常规 | ui, series_shelf, test_mode |
 | | `tasks` | 任务、文件监控与核对 | worker, watcher, video_info, file_marks |
 | | `data` | 来源库与日志 | sources, logging |
 

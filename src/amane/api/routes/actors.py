@@ -55,7 +55,7 @@ from ..models import (
     UserTagResponse,
 )
 from ..models.actors import normalize_actor_locks
-from ..support.feature_tags import favorited_ids
+from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.performer_flag import flag_info  # (fork)
 from .saved_queries import resolve_saved_query_id_subquery
 
@@ -183,6 +183,10 @@ async def list_actors(
     id_subquery_sql = None
     if params.saved_query_id is not None:
         id_subquery_sql = await resolve_saved_query_id_subquery(repo, params.saved_query_id, SavedQueryEntity.ACTOR)
+    if params.favorite:  # (fork) 只看收藏
+        id_subquery_sql = intersect_id_subqueries(
+            id_subquery_sql, await favorite_id_subquery(repo, config.hot, "actor")
+        )
     items, total = await repo.browse_actors(params, id_subquery_sql=id_subquery_sql)
     favorites = await favorited_ids(repo, config.hot, [item.id for item in items], scope="actor")
     statuses = await repo.overview_statuses([item.id for item in items])
