@@ -68,6 +68,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
+from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
 from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
@@ -498,7 +499,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=settled_hooks(
-            post_batch_dedup.on_groups, facet_rule_rerun.on_groups
+            post_batch_dedup.on_groups, facet_rule_rerun.on_groups, OutputsStaleAuto(repo).on_groups
         ),  # (fork) 批量刮削后自动查重、分类重跑收尾 (启动时的 worker 也要挂)
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
         unavailable_sites=lambda: unavailable_sites_of(sessions, stack.browser),  # (fork) 与重建 worker 时同一个构造

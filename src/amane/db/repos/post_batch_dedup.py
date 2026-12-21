@@ -250,3 +250,17 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         if created:
             self._notify_groups([target_group])
         return created
+
+    async def claim_group_flag(self, group_id: int, key: str) -> bool:
+        """(fork, 12-21 审计 O3) 给分组参数写一个一次性标记; 第一次写成功返回 ``True``, 已有标记或分组不存在返回 ``False`` (写在同一个写事务里, 并发只会有一个赢)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            group = await session.get(TaskGroup, group_id)
+            params = dict(group.params or {}) if group is not None else {}
+            if group is None or params.get(key):
+                return False
+            await session.exec(
+                update(TaskGroup).where(col(TaskGroup.id) == group_id).values(params={**params, key: True})
+            )
+            await session.commit()
+            return True
