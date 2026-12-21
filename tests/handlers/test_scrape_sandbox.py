@@ -641,9 +641,13 @@ async def test_conflict_fallback_still_voids_old_nfo_witness_marks(
 ) -> None:
     """重判冲突退回沿用旧标记时, 沿用的只是站与站之间的标记: 12-15 那批没写依据、只和旧 NFO 冲突的标记照样作废 (那个站照常供值)."""
     jdb = "javdb"
+    # 补认口径 (12-21 系列门槛): 系列名只有第三方给时, 要库里别的片上官方给过同名系列、且相似点够才取; 这里放一部同片商同前缀的官方片
+    await repo.upsert_metadata(
+        number="MOON-001", studio="Studio B", raw={"dmm": {"title": "前作", "series": "真夜中シリーズ"}}
+    )
     data = {
         DMM: yonaka(directors=["マサルパンサー"]),
-        BUS: yonaka(studio="Studio B", series="真夜中シリーズ"),  # 非官方站的系列名要两站一致才取 (12-21 审计 P5)
+        BUS: yonaka(studio="Studio B", series="真夜中シリーズ"),
         jdb: yonaka(series="真夜中シリーズ"),
     }
     metadata_id = await _scrape(repo, resource_store, data)

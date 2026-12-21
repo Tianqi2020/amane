@@ -133,8 +133,8 @@ BIG_NFO = f"""<?xml version="1.0" encoding="UTF-8"?>
 # dmm 是权威来源: javbus 与它冲突时确定排除, 不进审核.
 TWO_SITES = {"dmm": right(), "javbus": other()}
 # 没有权威来源的平票: 谁都不排除, 只记身份待审.
-# 系列名要两个独立站点给同一个才取 (12-21 审计 P5): 平票两站都给 AngelKiss
-TIE_SITES = {"javdb": right(series="AngelKiss"), "javbus": other()}
+# 系列名只有第三方给时, 要库里别的片上官方给过同名系列、且相似点够才取 (12-21 系列门槛): 用例里放一部同片商同前缀的官方片
+TIE_SITES = {"javdb": right(series="AngelKiss", studio="Studio X"), "javbus": other()}
 THREE_SITES = {"dmm": right(), "javdb": right(), "javbus": other()}
 
 
@@ -153,6 +153,9 @@ async def test_tie_holds_identity_and_keeps_values(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _media(repo, tmp_path, duration=None)
+    await repo.upsert_metadata(
+        number="ABC-001", studio="Studio X", raw={"dmm": {"title": "前作", "series": "AngelKiss"}}
+    )
 
     result = await _handler(repo, resource_store, TIE_SITES).handle(_payload(media_id))
 
