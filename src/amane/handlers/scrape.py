@@ -1177,6 +1177,20 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rejudge_conflict=list(rejudge_conflict),
                 voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
+                written_raw={  # (fork) 与下面真写库的 raw 同一口径
+                    **sb.raw,
+                    **self._carry_released(
+                        {
+                            **{
+                                key: snap
+                                for key, snap in result.raw.items()
+                                if not (snapshot_import is not None and key == NFO_SOURCE)
+                            },
+                            **result.identity_raw,
+                        },
+                        prior,
+                    ),
+                },
             )
             return TaskResult(success=True)
 
