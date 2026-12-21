@@ -1,8 +1,11 @@
-/** 各列表表面的页大小选项 - catalog 词云上限对齐 facets API (1000), 其余对齐 media/metadata/tasks (200). */
+/** (fork) 「全部」: 等于 facets 列表接口的单页上限 (`api/support/facet_covers.py::FACET_LIST_MAX`), 一页取完. */
+export const PAGE_SIZE_ALL = 100_000;
+
+/** 各列表表面的页大小选项 - catalog 两种视图带「全部」(fork), 其余对齐 media/metadata/tasks (200). */
 export const PAGE_SIZE_OPTIONS = {
   metaList: [20, 50, 100, 200],
-  catalogList: [20, 50, 100, 200],
-  catalogKind: [50, 100, 200, 500, 1000],
+  catalogList: [20, 50, 100, 200, 500, PAGE_SIZE_ALL],
+  catalogKind: [50, 100, 200, 500, 1000, PAGE_SIZE_ALL],
   actorsList: [20, 50, 100, 200],
   libraryMedia: [20, 50, 100, 200],
   feedItems: [20, 50, 100, 200],

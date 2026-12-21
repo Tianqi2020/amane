@@ -1,11 +1,11 @@
-import { Button, Tooltip } from "@mantine/core";
+import { Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconArrowMerge } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { submitTaskMutation } from "@/client/@tanstack/react-query.gen";
-import { SettingsLink } from "@/components/common/settings-link";
+import { SplitButton } from "@/components/common/split-button";
 import type { FacetDedupKind } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
@@ -37,20 +37,27 @@ export function FacetDedupButton({ kind }: { kind: FacetDedupKind }) {
         color: "red",
       }),
   });
+  const navigate = useNavigate();
+  // (fork) 查重设置收进按钮右侧的下拉, 不另摆一个齿轮.
   return (
-    <>
-      <Tooltip label={t("dedup.actorHint")} disabled={kind !== "actor"} multiline w={280} withArrow>
-        <Button
-          variant="default"
+    <Tooltip label={t("dedup.actorHint")} disabled={kind !== "actor"} multiline w={280} withArrow>
+      <div>
+        <SplitButton
+          label={t("dedup.find")}
           leftSection={<IconArrowMerge size={16} />}
           loading={submit.isPending}
           onClick={() => submit.mutate({ body: { type: "facet_dedup", kind } })}
-        >
-          {t("dedup.find")}
-        </Button>
-      </Tooltip>
-      {/* (fork) 自动合并、同步 NFO 等选项在设置的「重名查重」页 */}
-      <SettingsLink section="facet_dedup" label={t("common:settingsLink.dedupSettings")} />
-    </>
+          menuLabel={t("common:settingsLink.dedupSettings")}
+          items={[
+            {
+              key: "settings",
+              label: t("common:settingsLink.dedupSettings"),
+              description: t("dedup.settingsHint"),
+              onClick: () => void navigate({ to: "/settings", search: { section: "facet_dedup" } }),
+            },
+          ]}
+        />
+      </div>
+    </Tooltip>
   );
 }

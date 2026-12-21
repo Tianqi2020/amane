@@ -1,10 +1,12 @@
 // (fork) 标签管理: 原来分类页「标签」顶栏的「标签译名表」与「类别表」两个面板合成一个, 页签: 译名 / 类别 / 维护.
+// 打码还原设置的入口在弹窗页脚 (页面上不另摆齿轮).
 // 译名表面板里挂的三个维护动作 (修复译名、清理旧 NFO 标签、翻译残留标签) 放进「维护」页签; 各动作的确认流程不变.
 import { Button, Group, Stack, Tabs, Text } from "@mantine/core";
 import { IconTags } from "@tabler/icons-react";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { FormModal } from "@/components/common/form-modal";
+import { SettingsLink } from "@/components/common/settings-link";
 import { GenreCanonBody } from "@/components/metadata/genre-canon-panel";
 import {
   LeftoverButtons,
@@ -90,6 +92,13 @@ export function TagManagementButton() {
         onClose={() => setOpened(false)}
         title={t("tagManagement.title")}
         cancelLabel={t("common:actions.close")}
+        footerStart={
+          <SettingsLink
+            section="unmask"
+            variant="text"
+            label={t("common:settingsLink.unmaskSettings")}
+          />
+        }
       >
         <Tabs
           value={tab}

@@ -1,0 +1,122 @@
+// (fork) 分类浏览页的海报模式: 每个分类一张卡, 图是这个分类里最新发行、有海报的一部 (取法见后端
+// `db/repos/facet_covers.py`), 栅格列数与片库海报墙一致. 只用来浏览, 批量动作留在列表模式.
+import { AspectRatio, Box, Card, Center, SimpleGrid, Skeleton, Stack, Text } from "@mantine/core";
+import { IconMovie } from "@tabler/icons-react";
+import { Link } from "@tanstack/react-router";
+import { memo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { FacetCoverResponse, FacetKind, FacetResponse } from "@/client/types.gen";
+import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
+import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
+import { ProxyImage } from "@/components/media/proxy-image";
+import { ShownName } from "@/components/localized-names/shown-name";
+import { DEFAULT_POSTER_RATIO } from "@/lib/media/poster-image";
+import { proxyImageUrl } from "@/lib/utils";
+
+// 与片库海报墙 (`poster-grid.tsx`) 同一套列数.
+const GRID_COLS = { base: 2, xs: 3, sm: 3, md: 4, lg: 6, xl: 7 };
+
+const FacetPosterCard = memo(function FacetPosterCard({
+  facet,
+  kind,
+  cover,
+}: {
+  facet: FacetResponse;
+  kind: FacetKind;
+  cover: FacetCoverResponse | undefined;
+}) {
+  const { t } = useTranslation("metadata");
+  const [errored, setErrored] = useState(false);
+  const url = proxyImageUrl(cover?.poster_url);
+  return (
+    <Link
+      to="/catalog/$kind/$facetId"
+      params={{ kind, facetId: String(facet.id) }}
+      style={{ textDecoration: "none", color: "inherit", display: "block" }}
+    >
+      <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
+        <Box pos="relative">
+          <AspectRatio ratio={DEFAULT_POSTER_RATIO}>
+            {url && !errored ? (
+              <ProxyImage
+                src={url}
+                alt={cover?.number}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                style={{ display: "block" }}
+                onError={() => setErrored(true)}
+              />
+            ) : (
+              <Center bg="var(--mantine-color-default-hover)" h="100%">
+                <IconMovie size={28} stroke={1.2} color="var(--mantine-color-dimmed)" />
+              </Center>
+            )}
+          </AspectRatio>
+          {facet.is_favorite && (
+            <Box pos="absolute" top={8} left={8}>
+              <OverlayChip>
+                <Text span c="yellow" lh={1} style={{ display: "inline-flex" }}>
+                  <FacetFavoriteMark />
+                </Text>
+              </OverlayChip>
+            </Box>
+          )}
+          <Box pos="absolute" bottom={8} right={8}>
+            <OverlayChip>
+              <OverlayChipLabel>{t("browse.count", { count: facet.count })}</OverlayChipLabel>
+            </OverlayChip>
+          </Box>
+        </Box>
+        <Stack gap={0} p="xs">
+          {/* 名字固定占两行: 同一行卡片等高. */}
+          <Text size="sm" fw={600} lineClamp={2} style={{ minHeight: "2lh" }}>
+            <ShownName kind={kind} name={facet.name} />
+          </Text>
+        </Stack>
+      </Card>
+    </Link>
+  );
+});
+
+export function CatalogFacetPosterGrid({
+  kind,
+  items,
+  covers,
+  loading,
+}: {
+  kind: FacetKind;
+  items: FacetResponse[];
+  covers: FacetCoverResponse[] | null | undefined;
+  loading: boolean;
+}) {
+  const { t } = useTranslation("common");
+  if (loading) {
+    return (
+      <SimpleGrid cols={GRID_COLS} spacing="md">
+        {Array.from({ length: 12 }, (_, i) => (
+          <Stack key={i} gap={4}>
+            <AspectRatio ratio={DEFAULT_POSTER_RATIO}>
+              <Skeleton radius="md" />
+            </AspectRatio>
+            <Skeleton h={12} w="70%" />
+          </Stack>
+        ))}
+      </SimpleGrid>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <Text c="dimmed" size="sm" ta="center" py="xl">
+        {t("status.empty")}
+      </Text>
+    );
+  }
+  const coverOf = new Map((covers ?? []).map((cover) => [cover.facet_id, cover]));
+  return (
+    <SimpleGrid cols={GRID_COLS} spacing="md">
+      {items.map((facet) => (
+        <FacetPosterCard key={facet.id} facet={facet} kind={kind} cover={coverOf.get(facet.id)} />
+      ))}
+    </SimpleGrid>
+  );
+}
