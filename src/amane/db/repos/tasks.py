@@ -77,19 +77,22 @@ _SERIAL_FIELDS: dict[TaskType, str] = {
 
 
 def _serial_conflict(task_type: TaskType, field: str) -> ColumnElement[bool]:
-    """候选 (``Task``) 是 ``task_type``、且有同类型同 ``field`` 值的任务正在跑."""
+    """候选 (``Task``) 是 ``task_type``、且有同类型同 ``field`` 值的任务正在跑.
+
+    在跑的键用不相关子查询 (``IN``) 取, 整条语句只算一次. 写成逐行的相关子查询时, 规划器按启动时刷新的统计
+    (``sqlite_stat1``) 可能改走 ``ix_tasks_type``, 每个排队候选都把同类型全部历史行扫一遍; 认领持写锁, 慢了会拖住所有写入.
+    键为空的两边都排除: ``IN`` 遇到 NULL 得 NULL, 取反后候选会被误挡.
+    """
     running = aliased(Task)
     path = f"$.{field}"
-    return and_(
-        col(Task.type) == task_type,
-        select(running.id)
-        .where(
-            col(running.type) == task_type,
-            col(running.status) == TaskStatus.RUNNING,
-            func.json_extract(col(running.payload), path) == func.json_extract(col(Task.payload), path),
-        )
-        .exists(),
+    key = func.json_extract(col(Task.payload), path)
+    running_key = func.json_extract(col(running.payload), path)
+    running_keys = select(running_key).where(
+        col(running.status) == TaskStatus.RUNNING,
+        col(running.type) == task_type,
+        running_key.is_not(None),
     )
+    return and_(col(Task.type) == task_type, key.is_not(None), key.in_(running_keys))
 
 
 def _not_only_sites(blocked: Collection[str]) -> ColumnElement[bool]:
