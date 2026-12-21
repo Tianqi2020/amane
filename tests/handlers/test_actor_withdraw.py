@@ -90,8 +90,23 @@ def _plan(**kw: object):
         pytest.param(
             {"untrusted": {"minnano": "suspect"}, "values": {"birthday": "1990-02-02", "height": 150}},
             ["桃谷りり"],
+            ["birthday"],
+            id="库里值与这一页快照对不上 (该站以前的另一页给的) 也照撤: 值出自这个站",
+        ),
+        pytest.param(
+            {
+                "field_sources": {"overview": "minnano", "birthplace": "minnano"},
+                "values": {"overview": "别人的介绍 (译文)", "birthplace": "东京都"},
+            },
+            ["桃谷りり"],
+            ["birthplace", "overview"],
+            id="译文与快照原文对不上也照撤",
+        ),
+        pytest.param(
+            {"untrusted": {"minnano": "held"}, "snapshots": {"gfriends": ActorMetadata(name="アンナ")}},
             [],
-            id="suspect 但库里值与这一页快照对不上 (来自该站以前的另一页): 字段保留",
+            ["birthday"],
+            id="库里没有这个站的快照 (只有判定记录): 字段照撤",
         ),
     ],
 )
@@ -138,13 +153,13 @@ def test_plan_falls_back_to_trusted_site_or_clears() -> None:
             (["https://g/1.jpg"], "gfriends"),
             id="falls-back-to-a-kept-site",
         ),
-        pytest.param(["https://other/9.jpg"], {}, None, id="image-not-from-this-page-stays"),
+        pytest.param(["/api/resources/abc"], {}, ([], None), id="materialized-local-path-is-withdrawn-too"),
     ],
 )
 def test_plan_withdraws_images_from_an_untrusted_site(
     current: list[str], kept: dict[str, ActorMetadata], expected: tuple[list[str], str | None] | None
 ) -> None:
-    """(fork) 头像整份按来源站回退: 库里的地址都出自这一页才撤."""
+    """(fork) 头像整份按来源站回退 (库里存的是物化后的本地地址, 与快照里的网址对不上也照撤)."""
     page = ActorMetadata(name="桃谷りり", image_urls=["https://a/1.jpg", "https://a/2.jpg"])
     plan = _plan(
         field_sources={"image_urls": "javdb"},
