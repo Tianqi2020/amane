@@ -31,6 +31,8 @@ CODE_SITE_LOGIN_LOST = "site_login_lost"
 """站点登录失效 (已熔断): ``params = {"site": 站点名}``."""
 CODE_SITE_ACCOUNT_SUSPENDED = "site_account_suspended"
 """站点账号被临时停用 (已熔断, 到期前不请求): ``params = {"site": 站点名, "until": 恢复时间 (unix 秒, 字符串)}``; 界面按本地时区显示."""
+CODE_CORNER_WINDOW_REQUIRED = "corner_window_required"
+"""(fork) 角落小窗等用户确认开窗 (设置 ``corner_window.confirm``): ``params = {"site": 来源名}``; 横幅按钮调「打开验证窗口」接口."""
 CODE_MISSING_DEPENDENCY = "missing_dependency"
 """设置里用到的浏览器后端缺可选依赖: ``params = {"package": 包名, "fix": 修复命令}``."""
 
@@ -121,6 +123,19 @@ def login_state_listener(board: AlertBoard) -> Callable[[str, bool], None]:
         key = f"{CODE_SITE_LOGIN_LOST}:{site}"
         if lost:
             board.raise_alert(key, CODE_SITE_LOGIN_LOST, "error", site=site)
+        else:
+            board.clear(key)
+
+    return listen
+
+
+def corner_pending_listener(board: AlertBoard) -> Callable[[str, bool], None]:
+    """(fork) ``CornerWindowBackend.on_pending`` 的实现: 来源等用户确认开窗时登记告警, 过了验证 (或不用开窗了) 时清掉."""
+
+    def listen(site: str, pending: bool) -> None:
+        key = f"{CODE_CORNER_WINDOW_REQUIRED}:{site}"
+        if pending:
+            board.raise_alert(key, CODE_CORNER_WINDOW_REQUIRED, "warning", site=site)
         else:
             board.clear(key)
 

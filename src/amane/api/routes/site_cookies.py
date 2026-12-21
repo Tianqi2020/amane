@@ -20,6 +20,7 @@ from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
 from ...net.cookie_import import CookieImportError, cookie_status, import_cookies, site_hosts
+from ...net.corner_window import CornerCode, corner_code_of
 from ...net.login_window import LoginCookie, LoginWindowStatus
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -29,6 +30,7 @@ from ..models import (
     CookieListResponse,
     CookieSkippedResponse,
     CookieTestResponse,
+    CornerWindowOpenResponse,
     LoginCircuitResponse,
     LoginWindowResponse,
 )
@@ -221,6 +223,31 @@ async def retry_login_circuit(
             runtime.sessions.clear_suspension(site)
         runtime.sessions.release_login(site)
     return _circuit(runtime, site)
+
+
+@router.post("/{site}/corner-window/open", response_model=CornerWindowOpenResponse)
+async def open_corner_window(site: str, config: ConfigDep, runtime: RuntimeDep) -> CornerWindowOpenResponse:
+    """(fork) 告警栏横幅上的「打开验证窗口」: 在屏幕角落开小窗过该站的人机验证, 过了或超时才返回 (最长为设置里的时限).
+
+    该站不归角落小窗管、角落小窗没启用或本机开不了窗 (非 Windows、没装 camoufox) 时 409 ``corner_window_unavailable``.
+    """
+    _site_config(config, site)
+    pool = runtime.browser
+    corner = pool.corner if pool is not None else None
+    if pool is None or corner is None or not corner.handles(site):
+        raise HTTPException(status_code=409, detail="corner_window_unavailable")
+    crawler = await runtime.factory.get(site)
+    base_url = getattr(crawler, "base_url", None)
+    if not isinstance(base_url, str) or not base_url:
+        raise HTTPException(status_code=409, detail="corner_window_unavailable")
+    result = await pool.open_corner_window(site, base_url.rstrip("/") + "/")
+    if result is None:
+        raise HTTPException(status_code=409, detail="corner_window_unavailable")
+    _html, failure = result
+    if failure is None:
+        return CornerWindowOpenResponse(site=site, passed=True)
+    code = corner_code_of(failure)
+    return CornerWindowOpenResponse(site=site, passed=False, code=str(code or CornerCode.PROFILE_BUSY))
 
 
 # -- 登录窗口 ------------------------------------------------------------------

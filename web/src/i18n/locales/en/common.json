@@ -274,6 +274,14 @@
       "title": "Forum login has expired",
       "body": "Forum download has stopped (no more requests). Open Settings > Forum and click Login to sign in again in the window; the next search resumes by itself."
     },
+    "cornerWindowRequired": {
+      "title": "{{site}} needs a human verification",
+      "body": "The {{site}} clearance expired and could not be renewed in the background. Open verification window shows a small browser window in a screen corner; it usually passes by itself in ten-odd seconds. Meanwhile the site's films are noted and retried after the check passes. To stop being asked, turn off Ask Before Opening in settings.",
+      "open": "Open verification window",
+      "passed": "{{site}} verification passed; scraping continues",
+      "failed": "{{site}} did not pass this time ({{code}}); you can try again",
+      "unavailable": "This computer cannot open the verification window (Windows with camoufox only)"
+    },
     "forumChallengeRequired": {
       "title": "Forum needs the human check again",
       "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings > Forum and click Login to pass the check once in the window."

@@ -72,6 +72,16 @@ class LoginCircuitResponse(BaseModel):
     """账号停用的恢复时间 (unix 秒); 到期后第一次请求作探测, 取回正常页面才恢复. 停用期间重新导入 Cookie 无效, 手动重试要 ``force``."""
 
 
+class CornerWindowOpenResponse(BaseModel):
+    """(fork) 「打开验证窗口」的结果."""
+
+    site: str
+    passed: bool
+    """``True`` = 小窗里过了人机验证, 该站的刮削照常继续 (之前推迟的影片会自动补抓)."""
+    code: str | None = None
+    """没过时的原因码: ``corner_timeout`` (时限内没过) / ``corner_launch_failed`` (浏览器起不来) / ``corner_profile_busy`` (登录窗口开着)."""
+
+
 class LoginWindowResponse(BaseModel):
     """站点登录窗口的状态. 不含用户名、密码与 cookie 值."""
 

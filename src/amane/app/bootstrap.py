@@ -83,6 +83,7 @@ from ..utils.random_logging import run_random_logging
 from .alerts import (
     AlertBoard,
     broadcast_changes,
+    corner_pending_listener,
     login_state_listener,
     refresh_dependency_alerts,
     suspension_listener,
@@ -336,6 +337,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         sessions=sessions,
         exit_health=exit_health,  # (fork) 代理池
         repo=repo,  # (fork) minnano 兜底来源复用已抓过的演员页
+        on_corner_pending=corner_pending_listener(alerts),  # (fork) 角落小窗等确认开窗 -> 告警栏横幅
     )
     sessions.announce_suspensions()  # 重启前还没解除的账号停用: 告警栏照常显示, 到期前仍不请求
     web_client = stack.web_client
