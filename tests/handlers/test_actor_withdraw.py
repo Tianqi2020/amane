@@ -373,6 +373,18 @@ async def test_image_withdrawal_applies_and_reverts(repo: Repository) -> None:
             id="a-kept-site-gives-it-too",
         ),
         pytest.param({"wikidata": "Q999"}, {}, [], id="not-from-any-snapshot-stays"),
+        pytest.param(
+            {"imdb": "nm17330617"},
+            {"avbase": ActorMetadata(name="展示名")},
+            ["imdb"],
+            id="residual-id-no-adopted-snapshot-supports-it",
+        ),
+        pytest.param(
+            {"imdb": "nm17330617"},
+            {"avbase": ActorMetadata(name="展示名", provider_ids={"imdb": "nm17330617"})},
+            [],
+            id="adopted-snapshot-supports-it",
+        ),
     ],
 )
 def test_plan_withdraws_provider_ids_only_untrusted_pages_gave(

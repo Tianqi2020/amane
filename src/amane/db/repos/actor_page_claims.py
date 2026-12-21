@@ -23,6 +23,29 @@ def _shares(ids: Mapping[str, str], other: Mapping[str, object] | None) -> bool:
 
 
 class ActorPageClaimsRepoMixin(RepositoryMixinBase):
+    async def taken_provider_ids(self, actor_id: int, ids: Mapping[str, str]) -> dict[str, list[int]]:
+        """(fork, 审计 P4) 外部编号 ``ids`` (键 -> 值) 里已被库里别的演员写在 ``provider_ids`` 里的: 键 -> 那些演员的 id. 写入前查, 已被别人采用的不写."""
+        wanted = {key: norm for key, value in ids.items() if (norm := normalize_id(key, value)) is not None}
+        if not wanted:
+            return {}
+        out: dict[str, list[int]] = {}
+        async with self._session() as session:
+            people = (
+                await session.exec(
+                    select(Actor.id, Actor.provider_ids).where(
+                        col(Actor.id) != actor_id,
+                        or_(*(func.json_extract(col(Actor.provider_ids), f'$."{key}"').is_not(None) for key in wanted)),
+                    )
+                )
+            ).all()
+        for pid, mine in people:
+            if pid is None or not isinstance(mine, Mapping):
+                continue
+            for key, norm in wanted.items():
+                if normalize_id(key, mine.get(key)) == norm:
+                    out.setdefault(key, []).append(int(pid))
+        return out
+
     async def find_page_claims(
         self, actor_id: int, page_ids: Mapping[str, Mapping[str, str]]
     ) -> dict[str, list[PageClaim]]:

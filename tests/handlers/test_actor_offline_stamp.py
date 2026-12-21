@@ -51,3 +51,20 @@ async def test_offline_skip_leaves_an_existing_stamp_alone(repo: Repository) -> 
     await repo.save_actor(actor)
     await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, offline=True))
     assert (await repo.get_actor(actor_id)).last_scraped_at == stamped  # type: ignore[union-attr]
+
+
+async def test_provider_id_already_adopted_by_another_actor_is_not_written(repo: Repository) -> None:
+    """(审计 P4) 外部编号全库唯一: 已被另一位演员写着的编号不写进这位的 ``provider_ids``."""
+    first = await _actor(repo, "甲乙", "ST-7", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "丙丁", "ST-8", gender=ActorGender.FEMALE)
+    holder = await repo.get_actor(other)
+    assert holder is not None
+    holder.provider_ids = {"imdb": "nm1234567"}
+    await repo.save_actor(holder)
+    assert await repo.taken_provider_ids(first, {"imdb": "nm1234567", "tmdb": "9"}) == {"imdb": [other]}
+    page = ActorMetadata(
+        name="甲乙", film_numbers=["ST-7"], films_complete=True, provider_ids={"imdb": "nm1234567", "tmdb": "9"}
+    )
+    await _run(repo, _Factory({"minnano": _Crawler(page)}), _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=first))
+    saved = await repo.get_actor(first)
+    assert saved is not None and "imdb" not in (saved.provider_ids or {}) and saved.provider_ids.get("tmdb") == "9"

@@ -5,7 +5,7 @@ import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace  # (fork)
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
@@ -46,8 +46,10 @@ from ..aggregate.actor_vote import (
     minority_conflicts,
 )  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
+from ..aggregate.alias_hygiene import clean_site_aliases
 from ..aggregate.birthday_precision import PlaceholderTable  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
+from ..aggregate.name_strength import is_generic_name
 from ..aggregate.page_claims import own_page_ids  # (fork)
 from ..aggregate.stale import (
     StalePlan,
@@ -192,6 +194,21 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             stamp = done and await self._has_profile_snapshot(payload.actor_id)
         await self._finished(payload.actor_id, organize=not (payload.no_organize or payload.offline), stamp=stamp)
         return result
+
+    async def _clean_aliases(self, actor: Actor, aliases: Sequence[str], rec: Any) -> list[str]:
+        """(fork, 审计 P6) ``aggregate/alias_hygiene.clean_site_aliases``: 另一位演员的展示名按库里查 (通用名不算)."""
+        others: set[str] = set()
+        for alias in dict.fromkeys(aliases):
+            key = identity_key(alias)
+            if not key:
+                continue
+            for other in await self._repo.find_actors_like_name(alias, exclude_id=actor.id):
+                if other.id != actor.id and identity_key(other.name) == key and not is_generic_name(other.name):
+                    others.add(key)
+        kept, dropped = clean_site_aliases(actor.name, aliases, others)
+        if dropped:
+            rec.info("site aliases filtered", dropped=[{"name": n, "reason": r} for n, r in dropped])
+        return kept
 
     async def _has_profile_snapshot(self, actor_id: int) -> bool:
         """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""
@@ -732,6 +749,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         merged = merge_actor_scrape_result(site_agg, current_agg)
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
+        if merged.provider_ids:  # (fork, 审计 P4) 外部编号全库唯一: 已被另一位演员采用着的不写 (同一外部页两人共用编号)
+            fresh_ids = {k: v for k, v in merged.provider_ids.items() if (actor.provider_ids or {}).get(k) != v and v}
+            taken = await self._repo.taken_provider_ids(actor.id or payload.actor_id, fresh_ids) if fresh_ids else {}
+            if taken:
+                rec.info("provider ids already taken by other actors, not written", keys=sorted(taken))
+                merged = merged.model_copy(
+                    update={"provider_ids": {k: v for k, v in merged.provider_ids.items() if k not in taken}}
+                )
+        if merged.aliases:  # (fork, 审计 P6) 别名写入前过滤: 与展示名同键 / 重复 / 另一位演员的展示名 / 含系列词的不写
+            merged = merged.model_copy(update={"aliases": await self._clean_aliases(actor, merged.aliases, rec)})
 
         if cfg.download_images and merged.image_urls and self._web_client is not None and not payload.offline:
             policy = size_policy_from_config(self._config.scraping)
@@ -991,6 +1018,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if others not in by_others:
                 by_others[others] = replace(await self._repo.get_actor_film_refs(actor_id, [*others]), dmm_ids=dmm_ids)
             refs[site] = by_others[others]
+            if meta.film_numbers:  # (fork, 用户 12-21) 页面作品里库里有完整官方名单的影片: 官方列的是别的演员的算冲突片 (零重合按冲突比例判, 不按部数)
+                checkable, conflicts = await self._repo.page_official_conflicts(
+                    actor_id, meta.film_numbers, [n for n in (meta.name, meta.current_name, *meta.aliases) if n]
+                )
+                refs[site] = replace(refs[site], official_checkable=checkable, official_conflicts=conflicts)
         # (fork) 同一外部页库里另一位也采用着时互斥 (``actor_identity._apply_page_claims``); 用户认定可信的站不查
         page_ids = {
             site: ids for site, meta in results.items() if meta is not None and (ids := own_page_ids(site, meta))

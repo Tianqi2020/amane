@@ -231,9 +231,15 @@ def _provider_id_withdrawals(
         if norm is None:
             continue
         sites = {site for site, meta in snapshots.items() if normalize_id(key, meta.provider_ids.get(key)) == norm}
-        if not sites or not sites <= untrusted.keys():
-            continue
         if any(normalize_id(key, meta.provider_ids.get(key)) == norm for meta in kept.values()):
+            continue
+        if not sites:
+            # (fork, 审计 P4) 没有任何快照给过的编号: 有被采用的来源、却没有一个采用站的快照支持它 -> 旧值残留 (错页写进来后页面撤了), 撤.
+            # 没有被采用的来源时没法判 (手填、旧数据), 不动.
+            if kept:
+                out.append(ProviderIdWithdrawal(key, value, ()))
+            continue
+        if not sites <= untrusted.keys():
             continue
         out.append(ProviderIdWithdrawal(key, value, tuple(sorted(sites))))
     return out

@@ -119,6 +119,24 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="PR354-actor",
+        title="名字连写拆分不切括号里的分隔符 (演员实体创建侧)",
+        effective_at=datetime(2026, 12, 21, 16, 13, 21, tzinfo=UTC),
+        commit="27dac8bb",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        note="PR 354 的影片侧登记在 rule_changes_movie.py; 它也影响演员实体的创建 / 别名拆分, 演员侧补登",
+    ),
+    RuleChange(
+        id="AUDIT2-actor",
+        title="演员审计修复第二轮 (生日占位统计、现艺名收敛、离线重算不盖章、官方名单冲突判不是同一人、别名清洁)",
+        # 合入主线时改成实际合入时刻 (现在填的是预计时刻: 早于合入的重算不算按新规则处理)
+        effective_at=datetime(2026, 12, 21, 17, 30, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
