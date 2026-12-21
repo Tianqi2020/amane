@@ -1296,9 +1296,9 @@ class TestMixedPage:
 
 
 class TestAliasMixing:
-    """(用户 12-21 第 8 项) 别名混人: 弱页面只补展示、转一手确认的页面别名要印证、生日反证."""
+    """(用户 12-21 第 8 项) 别名混人: 弱页面不写生日 / 外部编号、生日反证. (第 2 轮) 弱页面的别名照写: 读音与旧名多半只有它有."""
 
-    def test_name_rule_only_page_does_not_write_aliases_birthday_or_ids(self):
+    def test_name_rule_only_page_writes_aliases_but_not_birthday_or_ids(self):
         results = {
             "javdb": ActorMetadata(name="つぼみ", aliases=["蕾"], film_numbers=["AAA-001", "AAA-002"], height=160),
             "minnano": ActorMetadata(
@@ -1313,7 +1313,7 @@ class TestAliasMixing:
         assert resolution.assessments["javdb"].evidence is Evidence.CONFIRMED
         assert resolution.assessments["minnano"].evidence is Evidence.NONE
         merged = _merge(results, resolution)
-        assert merged.aliases == ["つぼみ", "蕾"]
+        assert sorted(merged.aliases) == sorted(["つぼみ", "蕾", "混进来的人", "另一个人"])
         assert merged.birthday is None and merged.provider_ids == {}
 
     def test_sole_name_rule_page_is_still_adopted(self):
@@ -1334,7 +1334,7 @@ class TestAliasMixing:
         near = {**results, "minnano": results["minnano"].model_copy(update={"birthday": "1988-01-28"})}
         assert _resolve(near, LIBRARY).status.get("minnano") is not SiteStatus.FOREIGN
 
-    def test_weak_page_alias_kept_when_two_independent_groups_list_it(self):
+    def test_weak_page_alias_kept_without_a_second_group(self):
         results = {
             "javdb": ActorMetadata(name="つぼみ", film_numbers=["AAA-001", "AAA-002"], height=160),
             "minnano": ActorMetadata(name="つぼみ", aliases=["蕾", "独有"], height=160),
@@ -1342,7 +1342,7 @@ class TestAliasMixing:
         }
         resolution = _resolve(results, LIBRARY)
         merged = _merge(results, resolution)
-        assert "蕾" in merged.aliases and "独有" not in merged.aliases
+        assert "蕾" in merged.aliases and "独有" in merged.aliases
 
     def test_weak_page_snapshot_keeps_its_original_birthday_and_ids(self):
         results = {
