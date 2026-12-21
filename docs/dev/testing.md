@@ -6,6 +6,8 @@
 
 必须自开文件库时调用 `copy_schema` (`tests/schema_template.py`), 不能在每个测试里 `create_all` / Alembic. **例外**: 测迁移本身必须从空文件起步. GET `/config` 全量相等用 `hot_for_tests()`, 不能与裸 `HotSettings()` 比较 (夹具 poll 不是生产默认). 真文件系统的 watcher 集成把 `observer_timeout` / `check_interval` 收到 0.1 / 0.05; 否定断言用短 `wait_for(duration=…)`, 先后顺序用事件判据 (`tests/helpers.py::LoopProgressProbe`), 条件等待上限用 `tests/helpers.py::LOAD_TOLERANT_TIMEOUT`; 不能用 sleep 长短或真实耗时代替同步原语 — 超售的 CI runner 上单次事件循环轮转可达数百毫秒.
 
+(fork) 前端单元测试 (`web/src/**/*.test.{ts,tsx}` 与 `web/vite-lan-access.test.ts`) 由 `just check-web` 运行, CI 随 `just ci-static` 执行 (只在 Linux), `ci-test` / `ci-windows` 不含.
+
 ## 测试分层
 
 语义在哪一层实现, 就在哪一层测. HTTP 集成必须存在, 但不能用 `client` 覆盖 repo / 纯函数已经覆盖的表.

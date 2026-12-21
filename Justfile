@@ -73,13 +73,13 @@ typecheck-pyright:
 typecheck-ty:
     uv run ty check
 
-# web: oxlint + oxfmt + tsc + i18n
+# web: oxlint + oxfmt + tsc + i18n + vitest
 # (fork) 生成的 client 不入库 (见 .gitignore), tsc 前必须先生成
-# (fork) vite-lan-access: dev server 的局域网放行与转发, 选项改错时局域网请求会被当成本机, 静态检查看不出
+# (fork) 前端单元测试 (vitest, 不需要浏览器) 一并跑: 上游没有, ci-test 也不装 Node
 [working-directory('web')]
 check-web: generate
     pnpm check
-    pnpm exec vitest run vite-lan-access.test.ts
+    pnpm test
 
 # worker 数按逻辑核计: `-n auto` 按物理核计, 在超线程机器 (含 GitHub runner, 4 vCPU / 2 物理核) 上只开一半
 test: fixtures
