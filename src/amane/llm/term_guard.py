@@ -27,6 +27,7 @@ __all__ = [
     "glossary_note",
     "has_placeholders",
     "is_katakana_name",
+    "lost_glossary",
     "protect",
     "squash",
     "term_pattern",
@@ -69,6 +70,17 @@ def unromanized_glossary(translated: str, glossary: Sequence[str]) -> list[str]:
     if re.search(r"[A-Za-z]{3,}", translated):
         return []
     return [n for n in glossary if is_katakana_name(n) and n not in translated]
+
+
+def lost_glossary(translated: str, glossary: Sequence[str]) -> list[str]:
+    """(fork) 参考表 (原文里出现的片商 / 系列 / 厂牌名) 里译文没有原样保留的名字: 用户规则「专名翻不好留日文」, 片名式的系列名
+    (「素人ホイホイえろきゅん」被意译成别的) 必须原样留在译文里. 全片假名的名字 (マドンナ) 允许写成拉丁字母 / 通行写法 (``unromanized_glossary`` 只记警告),
+    不在这里判; 只含 1~2 个字的名字太短, 容易与普通词撞上, 也不判."""
+    return [
+        name
+        for name in dict.fromkeys(n.strip() for n in glossary)
+        if len(name) >= 3 and not is_katakana_name(name) and re.search(term_pattern(name), translated) is None
+    ]
 
 
 def has_placeholders(text: str) -> bool:

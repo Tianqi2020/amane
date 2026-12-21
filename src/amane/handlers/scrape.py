@@ -146,7 +146,7 @@ from ..llm.failures import (
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
-from ..llm.term_guard import compiled_term, protect, unromanized_glossary
+from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
@@ -262,8 +262,8 @@ def _scope_answered(site: object, frozen_sites: Collection[str], payload: Scrape
 
 
 def _residue_names(terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> tuple[str, ...]:
-    """残留假名核对时要先去掉的人名: 必需与别名."""
-    return (*terms[0], *terms[1])
+    """残留假名核对时要先去掉的名字: 必需与别名, (fork) 以及简介里出现的片商 / 系列 / 厂牌名 (原样保留的专名, 如「素人ホイホイえろきゅん」, 不算漏译)."""
+    return (*terms[0], *terms[1], *terms[2])
 
 
 def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
@@ -3626,6 +3626,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         await self._recache_first(translator, plot, raw, field_language, glossary)
                     else:
                         raw = retry
+            if raw is not None and lost_glossary(raw, glossary) and not offline.blocking():
+                # (fork) 简介原文里的片名式系列名 / 片商名被意译了 (「素人ホイホイえろきゅん」→「素人诱惑美少年」): 跳过缓存重译一次, 取丢得少的
+                current().info("plot translation altered glossary names, retrying", number=metadata.number)
+                retry = await self._translate_field(
+                    translator, plot, field_language, MetadataField.PLOT, False, glossary=glossary
+                )
+                if retry and len(lost_glossary(retry, glossary)) < len(lost_glossary(raw, glossary)):
+                    raw = retry
+                else:
+                    await self._recache_first(translator, plot, raw, field_language, glossary)
+            if raw is not None and (lost := lost_glossary(raw, glossary)):
+                current().warning("plot translation altered glossary names", number=metadata.number, names=lost)
             if raw is not None:
                 self._settle_residue(raw, plot, terms, number=metadata.number, also_in=both, kept_out=kept_out)
             return raw, False
@@ -3654,10 +3666,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     current().info("plot translation left Japanese, retrying", number=metadata.number)
                     fallback, fallback_raw = restored, raw
                     continue
+                if attempt == 1 and lost_glossary(restored, glossary) and not offline.blocking():
+                    # (fork) 片名式的系列名 / 片商名被意译了: 同样跳过缓存重译一次
+                    current().info("plot translation altered glossary names, retrying", number=metadata.number)
+                    fallback, fallback_raw = restored, raw
+                    continue
+                if fallback is not None and len(lost_glossary(fallback, glossary)) < len(
+                    lost_glossary(restored, glossary)
+                ):
+                    # (fork) 重译丢的专名比首译还多: 用首译
+                    await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
+                    restored, raw = fallback, fallback_raw
+                if lost := lost_glossary(restored, glossary):
+                    current().warning("plot translation altered glossary names", number=metadata.number, names=lost)
                 both = ()
                 if fallback is not None:
                     both = (fallback, restored)
-                    if self._retry_worse(plot, fallback, restored, terms):
+                    if len(lost_glossary(restored, glossary)) >= len(
+                        lost_glossary(fallback, glossary)
+                    ) and self._retry_worse(plot, fallback, restored, terms):
                         await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
                         restored = fallback
                         raw = fallback_raw
