@@ -58,7 +58,14 @@ from ..db.facet_rules import (
     r18_ids_from_snapshots,
     resolve_field_value,
 )
-from ..db.models import RULE_REASON_PREFIX, RULE_REVIEW_EDITION, RULE_REVIEW_MALE, RULE_REVIEW_RELEASE, FacetKind
+from ..db.models import (
+    RULE_REASON_PREFIX,
+    RULE_REVIEW_EDITION,
+    RULE_REVIEW_MALE,
+    RULE_REVIEW_RELEASE,
+    RULE_REVIEW_SERIES_FIRST,
+    FacetKind,
+)
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
@@ -223,7 +230,16 @@ from .same_number_consensus import (
     report_refetch_deferred,
     unproven_missing_sites,
 )
-from .series_gate import SeriesCensus, SeriesGate, build_series_gate, series_candidates
+from .series_gate import (
+    FilmFacts,
+    PendingSeries,
+    SeriesCensus,
+    SeriesGate,
+    build_series_gate,
+    name_keys,
+    parse_day,
+    series_candidates,
+)
 from .special_edition import apply_special_edition_tag
 from .stale import (
     CONSENSUS_MARK,
@@ -885,6 +901,8 @@ class ExecutionState:
     """(fork) 共演缺口触发的第三段少走一次 (``scraping.costar_gap_narrow``, 见 ``costar_gate``)."""
     series_census: SeriesCensus | None = None
     """(fork) 库里的系列 / 片名统计 (``series_gate.SeriesCensus``): 系列闸的跨片佐证."""
+    series_pending: dict[SourceKey, PendingSeries] = _f(default_factory=dict)
+    """(fork, 12-21 补认第一部) 第三方给的系列名与官方同名系列只有 1 项相似点的候选: 值不取, 转人工审 (``_rule_reviews``)."""
     maker_lexicon: MakerLexicon | None = None
     """(fork) 库里已有的片商 / 发行商写法 (``maker_composite``): 复合写法「品牌/上级」拆分时确认后段是一家片商用."""
     costar_record: bool = True
@@ -2049,7 +2067,13 @@ def _series_gate_for(
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
     distrust = [k for k in keys if k.split(":", 1)[0] in untrusted_sites]
     gate = build_series_gate(
-        series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number, untrusted=distrust
+        series_candidates(keys, values),
+        titles=titles,
+        tags=tags,
+        census=census,
+        number=number,
+        untrusted=distrust,
+        facts=_film_facts(number, web),
     )
     if gate.note:
         current().info(
@@ -2058,6 +2082,15 @@ def _series_gate_for(
             sources=sorted(k for k in values if k in gate.allowed or k in gate.rejected),
         )
     return gate
+
+
+def _film_facts(number: str, web: Sequence[MediaMetadata]) -> FilmFacts:
+    """(fork, 12-21 补认第一部) 本片拿来比相似点的资料: 网上各来源快照给的片商 / 厂牌 / 导演 (比对键) 与最早的发行日. 旧 NFO 的不算."""
+    studios = frozenset(k for data in web for k in name_keys(data.studio))
+    publishers = frozenset(k for data in web for k in name_keys(data.publisher))
+    directors = frozenset(k for data in web for d in data.directors for k in name_keys(d))
+    days = [day for data in web if (day := parse_day(data.release)) is not None]
+    return FilmFacts(number, studios, publishers, directors, min(days, default=None))
 
 
 GATE_REJECTED_NOTE = "gate_rejected"
@@ -2128,6 +2161,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             if field == MetadataField.SERIES
             else None
         )
+        if series_gate is not None:
+            state.series_pending = dict(series_gate.pending)
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
@@ -3001,6 +3036,25 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 "reason": (
                     f"{RULE_REASON_PREFIX} {RULE_REVIEW_RELEASE}: 取值来自 {chosen_site} 的 {review.chosen}, "
                     f"只有它一个独立来源, 与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
+                ),
+            }
+        )
+    if getattr(state, "series_pending", None) and not state.result.series:
+        # (fork, 12-21 补认第一部) 第三方给了系列名、官方给过同名系列, 但本片与官方同名系列只有 1 项相似点: 值不取, 转人工审.
+        key, pending = next(iter(state.series_pending.items()))
+        site = key.split(":", 1)[0]
+        points = "、".join(pending.points)
+        out.append(
+            {
+                "field": str(MetadataField.SERIES),
+                "tag": RULE_REVIEW_SERIES_FIRST,
+                "value": pending.value,
+                "alternative": "",  # 选「NFO」= 不补认, 系列留空 (空串是候选值: 审核接口不接受缺值的候选)
+                "evidence": {site: pending.value, "相似点": f"{points} (对照官方同名系列的 {pending.peer})"},
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_SERIES_FIRST}: {site} 给了系列「{pending.value}」, 官方给过同名系列, "
+                    f"本片与它的 {pending.peer} 只有 1 项相似点 ({points}), 把握不足, 转人工审 (没有取值). "
+                    "选「网上」= 补认进这个系列, 选「NFO」= 不是"
                 ),
             }
         )
