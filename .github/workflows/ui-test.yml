@@ -1,4 +1,4 @@
-# (fork) 前端单元测试与浏览器测试, 见 docs/dev/testing.md「浏览器测试」. 单独一个工作流, 不动上游的 ci.yaml.
+# (fork) 浏览器测试, 见 docs/dev/testing.md「浏览器测试」. 单独一个工作流, 不动上游的 ci.yaml.
 name: UI test
 
 on:
