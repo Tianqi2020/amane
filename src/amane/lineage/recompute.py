@@ -27,6 +27,7 @@ from ..enums import MetadataField
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from . import append_only as ao
+from .image_drift import image_drift
 
 if TYPE_CHECKING:
     from ..config import RatingConfig
@@ -66,7 +67,8 @@ PLAIN_FIELDS = ("title", "release", "release_physical", "release_digital", "runt
 DICT_FIELDS = ("external_ids", "source_urls")
 COMPARED_FIELDS: tuple[str, ...] = (*PLAIN_FIELDS, *NAME_FIELDS, *NAME_LIST_FIELDS, "scores", "rating", *DICT_FIELDS)
 NOT_COMPARED_FIELDS: tuple[str, ...] = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls")
-"""v1 不比较: 地址要等物化 (下载 / 裁切) 才定下来, 重算停在物化之前."""
+"""不逐值比较: 地址要等物化 (下载 / 裁切) 才定下来, 重算停在物化之前. (fork) 只看现值还在不在候选里 (``lineage/image_drift.py``),
+不在就算进差异 (采用排「只重做图片」)."""
 
 UNMASK_FIELDS = ("title", "plot", "series")
 """打码还原裁决 (``adjudicate:unmask``) 会改的字段."""
@@ -273,6 +275,9 @@ def compare(
         result.changed.append(name)
         if spelling:
             result.spelling_only.append(name)
+    for name, diff in image_drift(stored, outcome.metadata, locked_now).items():  # (fork)
+        result.detail[name] = diff
+        result.changed.append(name)
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
     new_sources = dict(getattr(outcome, "field_sources", None) or {})
     barred = barred_sites(outcome)  # (fork)

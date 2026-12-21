@@ -7,7 +7,7 @@
 - `handlers/scrape.py::ScrapeHandler._handle` 里取 `sb = current_sandbox()` (`handlers/scrape_sandbox.py`). `sb is None` (所有普通刮削) 时行为与以前完全一样; 非空时:
   - 快照来自 `SourcesStore.current_movie_raw` (站集合以库里 `raw` 为准, 内容取来源库当前行, 再叠加 `_stale` / `_identity` / `_rescue` / `_restored_from` 标记; 来源库没有当前行的站退回库里的快照, 记进 `raw_only_sites`);
   - 所有站只用缓存: 不请求网站、不请求兜底站、不读 NAS 上的旧 NFO、不算 oshash / 文件见证里的磁盘部分;
-  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, v1 不比较 (`lineage/recompute.py::NOT_COMPARED_FIELDS`).
+  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`).
 - 沙盒里的仓库是 `SandboxRepo` 代理: 只读方法 (前缀 `get_` / `list_` / `has_` / `count_` / `find_` / `load_` 与 `READ_METHODS`) 照常转给真仓库, 其余方法抛 `SandboxWriteBlocked` 并记入 `blocked_writes` (出现就是程序缺陷, 该片记 `failed`).
 - 合同测试 `tests/handlers/test_scrape_sandbox_contract.py` 用 AST 检查: `_handle` 里每一处写操作 (仓库写方法、登记过的写函数、把 `self._repo` 交给未登记函数) 必须在 `if sb is None` 保护下, 或在「沙盒停点」之后. 新增写操作忘了挂保护, 测试就不过.
 
@@ -46,7 +46,7 @@
 
 `ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值. 采用时标签收敛不登记未知类别、不落译名、解锁与翻译健康记录都放在「确定不需要模型」之后 (或跳过), 需要模型时什么都不写.
 
-**采用会联网** (G3): 「采用」不是纯离线——它走普通刮削的后半段, 会**下载 / 物化图片** (封面、缩略图、预告、剧照) 并可能排后续任务 (如 `ACTOR_SCRAPE` 补演员资料); 只有「抓站点数据」这一段是离线的 (快照来自来源库、不请求兜底站、不调模型). 界面「采用」按钮旁有同样的说明. 离线重算本身 (只算不采用) 完全不联网.
+**采用本身不联网**: 离线刮削 (`offline=True`) 只写文本字段, 图片字段保持库里现值; 同一判据 (`lineage/image_drift.py`) 判出图片现值已不在候选里时, 写库后排一个「只重做图片」的后继 (`handlers/scrape.py::_image_redo_followups`, `parts={images}`、先用缓存、不整理), 联网只为下载图片. 采用也可能排其它后续任务 (如 `ACTOR_SCRAPE`). 离线重算本身 (只算不采用) 完全不联网.
 
 界面在系统页「来源追溯」分页最下面的「离线重算」一节: 发起 (范围、每秒几部、「允许调用模型」默认关并说明)、运行列表、按状态 / 字段筛选的结果表、逐字段差异展开、多选「采用 (只刮削, 不整理)」.
 

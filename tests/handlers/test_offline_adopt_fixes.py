@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
+from amane.db.models import TaskType
 from amane.handlers import ScrapeHandler, ScrapePayload
-from amane.handlers.models import CacheKind
+from amane.handlers.models import CacheKind, ScrapePart
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LineageStore
 from amane.llm import LLMTranslator, TranslationCache, offline
@@ -195,6 +196,38 @@ async def test_offline_adopt_makes_no_request_and_keeps_stored_images(
         before.trailer_urls,
         before.extrafanart_urls,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_cover", "redo"),
+    [
+        # 库里的封面已不在按当前快照算出的候选里 (来源站被排除 / 快照过期 / 规则换了首选): 采用后排「只重做图片」
+        pytest.param("https://old.invalid/old.jpg", True, id="现值不在候选里"),
+        # 现值还在候选里: 不排
+        pytest.param("https://example.invalid/new.jpg", False, id="现值仍在候选里"),
+        # 现值是本地资源 (裁切 / 手动导入): 不是哪个站给的, 不比
+        pytest.param("/api/resources/0123456789abcdef", False, id="本地资源不比"),
+    ],
+)
+async def test_offline_adopt_queues_an_image_redo_when_the_stored_image_left_the_candidates(
+    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, stored_cover: str, redo: bool
+) -> None:
+    thumb = "https://example.invalid/new.jpg"
+    await _handler(repo, resource_store, "あらすじ", None, thumb=thumb).handle(_online())
+    await repo.upsert_metadata(number=NUMBER, thumb_urls=[stored_cover], poster_urls=[stored_cover])
+    client = RecordingClient()
+    result = await _handler(repo, resource_store, "あらすじ", None, client=client, thumb=thumb).handle(_adopt())
+    assert result.success and client.accesses == []  # 采用本身照旧不联网
+    after = await repo.get_metadata_by_number(NUMBER, "")
+    assert after is not None and after.thumb_urls == [stored_cover]  # 采用本身不动图片
+    followups = [f for f in result.followups if f.key.startswith("image-redo:")]
+    assert len(followups) == int(redo)
+    if redo:
+        payload = ScrapePayload.model_validate(followups[0].payload)
+        assert followups[0].task_type is TaskType.SCRAPE
+        assert payload.parts == {ScrapePart.images} and payload.no_organize and not payload.offline
+        assert payload.number == NUMBER
 
 
 NAMED_SOURCE = "松本いちか主演のあらすじ。"

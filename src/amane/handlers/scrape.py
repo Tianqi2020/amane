@@ -126,6 +126,7 @@ from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
+from ..lineage.image_drift import image_drift  # (fork)
 from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
@@ -1387,6 +1388,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 拿开头的旧值带标记会把这次点击冲掉. 放行标记以写库前这一刻的为准.
         latest = await self._repo.get_metadata_by_number(payload.number, variant)
         prior = latest if latest is not None else prior
+        # (fork) 离线采用不动图片: 现值已不在按当前规则算出的候选里的, 写库后排一次「只重做图片」(先用缓存, 联网只为下载图片)
+        image_drifted = (
+            image_drift(prior, result.metadata, set(prior.locked_fields or []))
+            if payload.offline and scope.images and prior is not None
+            else {}
+        )
 
         # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核 (没导入成功什么也不动); 导入留下的锁已在上面规划好, 随 upsert 解开.
         cleared_reviews = 0
@@ -1622,6 +1629,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors) if scope.actor_followups else []  # (fork)
+        image_followups = _image_redo_followups(payload, variant, meta.id, sorted(image_drifted))  # (fork)
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
         organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
 
@@ -1697,7 +1705,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 else None,
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
-            followups=[*actor_followups, *organize_followups],
+            followups=[*actor_followups, *image_followups, *organize_followups],
         )
 
     def _swap_masked_sources(
@@ -3846,6 +3854,31 @@ def _lock_field(name: str) -> MetadataField | None:
         return MetadataField(name)
     except ValueError:
         return None
+
+
+def _image_redo_followups(
+    payload: ScrapePayload, variant: str, metadata_id: int, fields: Sequence[str]
+) -> list[FollowupTask]:
+    """(fork) 离线采用后图片现值已不在当前候选里 (``fields``): 「只重做图片」的刮削后继, 按库里快照重挑并下载, 不为它请求来源站; 不整理."""
+    if not fields:
+        return []
+    current().info("offline adopt queues image redo", number=payload.number, fields=list(fields))
+    redo = ScrapePayload(
+        number=payload.number,
+        content_type=payload.content_type,
+        variant=variant,
+        media_file_id=payload.media_file_id,
+        parts={ScrapePart.images},
+        no_organize=True,
+    )
+    return [
+        FollowupTask(
+            key=f"image-redo:{metadata_id}",
+            task_type=TaskType.SCRAPE,
+            payload=redo.model_dump(mode="json"),
+            priority=-1,
+        )
+    ]
 
 
 def _clean_kept_plot(result: AggregateResult, prior: Metadata | None, kept: Collection[MetadataField]) -> bool:

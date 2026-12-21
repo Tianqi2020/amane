@@ -392,6 +392,21 @@ def test_compare_is_exact_marks_spelling_only_locked_and_needs_model() -> None:
     assert "title" not in cmp.changed  # 要模型才算得出的字段不计入差异
 
 
+def test_compare_counts_an_image_that_left_the_candidates_as_a_difference() -> None:
+    """图片不逐值比, 只看正在用的那张还在不在候选里: 不在就算差异 (采用后排「只重做图片」), 锁着的不算."""
+    from amane.db.models import Metadata
+
+    old, new = "https://old.invalid/a.jpg", "https://new.invalid/a.jpg"
+    _, outcome = _outcome(title="T", thumb_urls=[new])
+    cmp = store_api.compare(Metadata(number="X-1", title="T", thumb_urls=[old]), outcome, HotSettings().rating)
+    assert cmp.status == "differs" and cmp.changed == ["thumb_urls"]
+    assert cmp.detail["thumb_urls"] == {"stored": old, "candidate": new}
+    kept = Metadata(number="X-1", title="T", thumb_urls=[old], locked_fields=["thumb_urls"])
+    assert store_api.compare(kept, outcome, HotSettings().rating).status == "same"
+    still_there = Metadata(number="X-1", title="T", thumb_urls=[new])
+    assert store_api.compare(still_there, outcome, HotSettings().rating).status == "same"
+
+
 def test_needs_model_label_mapping_covers_unmask_and_identity() -> None:
     """S3: ``adjudicate:unmask`` 影响标题 / 简介 / 系列; 身份裁决 (不带字段) 与不认识的标签让整部片标 needs_model."""
     assert store_api.needs_model_fields(["adjudicate:unmask"]) == {"title", "plot", "series"}
