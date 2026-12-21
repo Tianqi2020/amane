@@ -19,6 +19,7 @@
 | **Browse** | `/feeds` | `routes/feeds.tsx` + `feeds.index.tsx` | `components/feeds/feed-reader.tsx` / `feed-sidebar.tsx`, `lib/feeds/` |
 | **Manage** | `/libraries` | `routes/libraries.tsx` + `libraries.index.tsx` | `components/library/library-form.tsx` |
 | **Manage** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
+| **Manage** | `/cloud115` | `routes/cloud115.tsx` | (fork) `components/cloud115/` (见 [cloud115.md](cloud115.md)) |
 | **Manage** | `/plugins` | `routes/plugins.tsx` | `components/plugins/`, `components/path-picker/` |
 | **Manage** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
 | **Browse** | `/forum-links` | `routes/forum-links.tsx` | `components/forum/` (见 [forum-download.md](forum-download.md)) |

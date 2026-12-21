@@ -80,6 +80,7 @@
 | 中文版 (名称) | 演员 / 系列 / 片商 / 厂牌 / 片名在原名之外的中文显示名 (`LocalizedName`), 只用于界面与 NFO | 影片字段翻译 (`translations`, 写译文)、原名本身 |
 | 收藏 (影片 / 演员) | 写入 `feature_tags.favorite` 名用户标签的挂载, 响应以 `is_favorite` 暴露 | 分类的 `is_favorite` 列 (写「分类收藏」) |
 | 版本 | 影片的发行版本 (`release_versions` 登记表里的一项: DMM 数字版、DVD、MGSTAGE 特典版、DOD 等), 用户层简称 | 商品版次 (`EditionKind`, 写版次)、`Metadata.variant` (同号兄弟条目)、应用版本 |
+| 片源 | 同一番号在网盘上内容不同的视频文件 (不同压制、水印或字幕) | 版本 (发行版本)、完全相同的副本 (SHA-1 与大小一致) |
 
 ## 定名
 
