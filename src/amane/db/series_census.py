@@ -77,6 +77,7 @@ def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon
     films: dict[str, dict[str, tuple[str, ...]]] = {}
     titles: dict[str, set[str]] = {}
     spellings: dict[str, Counter[tuple[bool, str]]] = {}
+    official_films: dict[str, set[str]] = {}  # (12-21 审计 P5) 系列比对键 -> 官方来源给了它的番号
     for number, raw in rows:
         if not number or not raw:
             continue
@@ -94,13 +95,15 @@ def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon
                 series_keys.add(series_key)
                 official = str(key).split(":", 1)[0] in OFFICIAL_ACTOR_SITES
                 spellings.setdefault(series_key, Counter())[(official, series.strip())] += 1
+                if official:
+                    official_films.setdefault(series_key, set()).add(number)
         unique_titles = tuple(dict.fromkeys(film_titles))
         for series_key in series_keys:
             films.setdefault(series_key, {})[number] = unique_titles
     writings = {
         key: max(counts.items(), key=lambda kv: (kv[0][0], kv[1]))[0][1] for key, counts in spellings.items() if counts
     }
-    return SeriesCensus(films, {k: frozenset(v) for k, v in titles.items()}, canon, writings)
+    return SeriesCensus(films, {k: frozenset(v) for k, v in titles.items()}, canon, writings, {k: frozenset(v) for k, v in official_films.items()})
 
 
 def _rows_from_sql(records: Sequence[Sequence[Any]]) -> list[tuple[str, dict[str, Any]]]:

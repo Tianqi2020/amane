@@ -146,7 +146,11 @@ def _canon():
     return canon_key_function(GenreCanonicalizer(Language.JP))
 
 
-def _census(films: dict[str, dict[str, list[str]]], titles: dict[str, set[str]] | None = None):
+def _census(
+    films: dict[str, dict[str, list[str]]],
+    titles: dict[str, set[str]] | None = None,
+    official: dict[str, set[str]] | None = None,
+):
     from amane.aggregate.series_gate import SeriesCensus
     from amane.utils.name_key import match_key
 
@@ -154,6 +158,7 @@ def _census(films: dict[str, dict[str, list[str]]], titles: dict[str, set[str]] 
         {match_key(s): {n: tuple(match_key(t) for t in ts) for n, ts in by.items()} for s, by in films.items()},
         {match_key(t): frozenset(ns) for t, ns in (titles or {}).items()},
         _canon(),
+        official={match_key(s): frozenset(ns) for s, ns in (official or {}).items()},
     )
 
 
@@ -182,7 +187,10 @@ def test_official_single_character_is_still_rejected() -> None:
 
 def test_unofficial_whole_title_series_used_by_other_films_passes() -> None:
     """非官方来源的系列值与本片片名相同, 但库里别的番号也用它做系列、且那部片的片名不同: 是真系列."""
-    census = _census({"上司と部下の妻": {"AAA-001": ["上司と部下の妻 2"], "AAA-002": ["別の片名"]}})
+    census = _census(
+        {"上司と部下の妻": {"AAA-001": ["上司と部下の妻 2"], "AAA-002": ["別の片名"]}},
+        official={"上司と部下の妻": {"AAA-002"}},
+    )
     gate = build_series_gate(
         [("javdb", "上司と部下の妻")], titles=["上司と部下の妻"], tags=[], census=census, number="AAA-001"
     )
@@ -214,7 +222,7 @@ def test_unofficial_series_equal_to_another_film_title_is_rejected() -> None:
 
 def test_genre_spelling_is_compared_by_canonical_genre() -> None:
     """「AV Debut」与标签「デビュー作品」「出道作品」是同一个类别 (分类归一词表): 是类别不是系列."""
-    census = _census({})
+    census = _census({}, official={"AV Debut": {"AAA-002"}})
     for tag in ("デビュー作品", "出道作品"):
         gate = build_series_gate([("javdb", "AV Debut")], titles=["別の片名"], tags=[tag], census=census, number="X-1")
         assert gate.allowed == set() and "类型标签" in gate.rejected["javdb"]
@@ -418,3 +426,54 @@ async def test_engine_completes_truncated_series_from_census() -> None:
     )
     assert result.metadata.series == _FULL
     assert "truncated_completed" in result.field_notes.get("series", [])
+
+
+def _single_site(value: str, census, number: str = "SSIS-001", key: str = "javdb"):
+    return build_series_gate([(key, value)], titles=["本片の片名"], tags=[], census=census, number=number)
+
+
+def test_unofficial_single_site_series_without_official_backing_is_rejected() -> None:
+    """(12-21 审计 P5, 用户 A-20/A-21) 官方没给、只有 javdb 单站给的系列名, 库里也没有官方来源的同名系列: 不取."""
+    census = _census({"単独系列": {"AAA-002": ["別の片名"]}})  # 别的片也只是非官方站给的
+    gate = _single_site("単独系列", census)
+    assert gate.allowed == set()
+    assert "官方" in gate.rejected["javdb"]
+    assert _single_site("単独系列", _census({})).allowed == set()  # 库里完全没有这个系列名
+
+
+def test_unofficial_series_backed_by_official_series_on_another_film_is_kept() -> None:
+    """官方在别的片上给过同名系列 (官方漏了这一部): 可补."""
+    census = _census({"有佐証系列": {"AAA-002": ["別の片名"]}}, official={"有佐証系列": {"AAA-002"}})
+    assert _single_site("有佐証系列", census).allowed == {"javdb"}
+    # 佐证只算别的番号: 只有本片自己的官方记录不算
+    own = _census({"有佐証系列": {"SSIS-001": ["x"]}}, official={"有佐証系列": {"SSIS-001"}})
+    assert _single_site("有佐証系列", own).allowed == set()
+
+
+def test_unofficial_series_agreed_by_two_independent_sites_is_kept() -> None:
+    """不是单站: 两个独立站点组各自给出同一个系列名."""
+    gate = build_series_gate(
+        [("javdb", "多站系列"), ("avbase", "多站系列")],
+        titles=["本片の片名"],
+        tags=[],
+        census=_census({}),
+        number="SSIS-001",
+    )
+    assert gate.allowed == {"javdb", "avbase"}
+
+
+def test_without_census_series_gate_keeps_the_old_lenient_behaviour() -> None:
+    assert build_series_gate([("javdb", "単独系列")], titles=[], tags=[]).allowed == {"javdb"}
+
+
+def test_census_records_which_numbers_have_the_series_from_an_official_source() -> None:
+    from amane.db.series_census import census_from_rows
+
+    rows = [
+        ("AAA-001", {"dmm": {"series": "系列甲", "title": "一"}, "javdb": {"series": "系列乙", "title": "一"}}),
+        ("AAA-002", {"javdb": {"series": "系列甲", "title": "二"}}),
+    ]
+    census = census_from_rows(rows, None)
+    assert census.official_elsewhere("系列甲", "AAA-002") is True
+    assert census.official_elsewhere("系列甲", "AAA-001") is False
+    assert census.official_elsewhere("系列乙", "AAA-002") is False

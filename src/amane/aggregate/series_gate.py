@@ -12,6 +12,9 @@
   非官方来源还有两条库内佐证 (``SeriesCensus``, 只读): 同一系列值出现在库里别的番号上、且那部片的片名不是整句片名 → 它是真系列, 不做整句片名否决
   (两个番号的片名都等于系列值的, 是同一部片的两个番号, 仍挡); 值恰好等于库里另一部片的整句片名, 且没有别的片用它做系列 → 挡.
 
+官方没给系列、只有非官方站给的 (12-21 审计 P5, 用户 A-20/A-21「系列要有官方来源佐证」): 库里别的番号上官方来源给过同名系列 (官方只是漏了这一部), 或至少两个独立站点组
+各自给出同一个系列名时才补; 单个非官方站给的、库里也没有官方同名系列的不取 (留空, 不再写进影片与 NFO). 没有库内统计 (``census`` 为 ``None``) 时不做这一关.
+
 官方都没给系列、别的来源说法不一时, 按独立站点组 (``site_group``) 多数取; 票数打平就不取 (留空), 由调用方写日志 (``SeriesGate.note``).
 """
 
@@ -35,6 +38,8 @@ _MAX_TRUNCATED_KEY = 3
 """以省略号结尾、去掉省略号后比对键不超过这么多个字的系列名是截断的残片 (「in…」); 更长的 (「あの日…」) 可能是真名, 不挡."""
 _MIN_TITLE_KEY_FOR_CONTAINS = 3
 """片名比对键不到这么多个字时, 不做「系列名包含整个片名」的否决 (1~2 字的片名几乎什么系列名里都包含得了)."""
+_MIN_INDEPENDENT_SITES = 2
+"""官方没给系列时, 非官方的系列名没有库内官方佐证也能采用的最少独立站点组数 (不是「单站」)."""
 _VOLUME_AFTER = re.compile(
     r"^\W*(?:vol|no|part|第)?\W*(?:\d+|[Ⅰ-Ⅻⅰ-ⅻ]+)(?:st|nd|rd|th|弾|巻|章|話|集|作|部)?(?!\w)", re.IGNORECASE
 )
@@ -53,6 +58,14 @@ class SeriesCensus:
     """标签 / 系列值的分类归一键 (同一类别的各种写法给同一个键, 不是类别给 ``None``), 按项目的分类归一词表 (``parsing/genre_canon``)."""
     writings: Mapping[str, str] = field(default_factory=dict)
     """系列比对键 -> 库里的原写法 (官方来源给的优先, 再取出现最多的): 截断写法换成完整写法时写它 (``full_writing``)."""
+
+    official: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """(12-21 审计 P5) 系列比对键 -> 官方来源 (``OFFICIAL_ACTOR_SITES``) 给了这个系列值的番号."""
+
+    def official_elsewhere(self, value: str, number: str) -> bool:
+        """这个系列值在库里别的番号上有官方来源给的 (不含本片): 官方给过同名系列, 本片只是官方漏了."""
+        me = number.upper()
+        return any(n.upper() != me for n in self.official.get(match_key(value), frozenset()))
 
     def other_films(self, value: str, number: str) -> Mapping[str, tuple[str, ...]]:
         """这个系列值在库里别的番号上的出现 (不含本片)."""
@@ -228,6 +241,24 @@ def build_series_gate(
         gate.allowed = {k for k, _ in official}
         gate.rejected.update({k: "官方来源有系列名, 只认官方的" for k, _ in shaped if k not in gate.allowed})
         return gate
+    if census is not None:
+        # (fork, 12-21 审计 P5) 官方没给: 非官方站的系列名要有佐证才补 (库内别处官方给过同名系列, 或两个独立站点组都给了); 身份未定的官方站不查这一关
+        sites: dict[str, set[str]] = {}
+        for key, value in shaped:
+            sites.setdefault(match_key(value), set()).add(site_group(key))
+        kept: list[tuple[str, str]] = []
+        for key, value in shaped:
+            if (
+                key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES
+                or census.official_elsewhere(value, number)
+                or len(sites[match_key(value)]) >= _MIN_INDEPENDENT_SITES
+            ):
+                kept.append((key, value))
+            else:
+                gate.rejected[key] = "官方没给系列, 只有非官方站给了这个系列名, 库里别的片上也没有官方来源的同名系列佐证, 不取"
+        shaped = kept
+        if not shaped:
+            return gate
     # 官方没给: 别的来源补. 各站说法不同时按独立站点组多数取, 票数打平就不取 (留空).
     # 罗马字写法与日文写法是同一个系列的两种写法 (后面按字段语言取日文), 不参与票数
     voters = [(k, v) for k, v in shaped if not is_romanized(v)]
