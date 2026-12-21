@@ -389,3 +389,16 @@ async def test_llm_undecided_keeps_original_with_reason_and_is_asked_again(repo:
     assert row.kind is SeriesWorkKind.ORIGINAL and row.kind_version == 0  # 版本 0: 下次分类再问
     assert row.kind_reason is not None and "拿不准" in row.kind_reason and "缺演员证据" in row.kind_reason
     assert report.undecided == 1
+
+
+@pytest.mark.asyncio
+async def test_use_llm_false_leaves_uncertain_works_untouched(repo: Repository) -> None:
+    """(12-21 审计 P2) 规则登记的自动重跑不问模型, 规则判不出的作品原样不动 (不写「待大模型判定」); 规则判得出的照写."""
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge()
+    report = await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS), use_llm=False)
+    assert judge.batches == [] and report.asked == 0
+    kinds = await _kinds(repo, catalog_id)
+    assert kinds["BBB-001"] is SeriesWorkKind.COMPILATION
+    untouched = await _work(repo, catalog_id, "DUP-010")
+    assert untouched.kind_reason is None or "待大模型" not in untouched.kind_reason

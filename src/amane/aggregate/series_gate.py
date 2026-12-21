@@ -255,7 +255,9 @@ def build_series_gate(
             ):
                 kept.append((key, value))
             else:
-                gate.rejected[key] = "官方没给系列, 只有非官方站给了这个系列名, 库里别的片上也没有官方来源的同名系列佐证, 不取"
+                gate.rejected[key] = (
+                    "官方没给系列, 只有非官方站给了这个系列名, 库里别的片上也没有官方来源的同名系列佐证, 不取"
+                )
         shaped = kept
         if not shaped:
             return gate

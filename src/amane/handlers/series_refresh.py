@@ -287,7 +287,9 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             catalog_ids = [payload.catalog_id]
         else:
             catalog_ids = await self._repo.list_series_catalog_ids()
-        run.classified = await self._classifier.classify(catalog_ids, source, dry_run=payload.dry_run)
+        run.classified = await self._classifier.classify(
+            catalog_ids, source, dry_run=payload.dry_run, use_llm=payload.use_llm
+        )
         return TaskResult(success=True, result=self._result(run))
 
     async def _classify(self, source: SeriesCatalogSource, catalog_id: int, run: _Run) -> None:

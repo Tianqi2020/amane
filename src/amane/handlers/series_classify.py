@@ -114,7 +114,12 @@ class SeriesKindClassifier:
         self._min_confidence = min_confidence
 
     async def classify(
-        self, catalog_ids: Sequence[int], source: SeriesCatalogSource | None, *, dry_run: bool = False
+        self,
+        catalog_ids: Sequence[int],
+        source: SeriesCatalogSource | None,
+        *,
+        dry_run: bool = False,
+        use_llm: bool = True,
     ) -> ClassifyReport:
         report = ClassifyReport()
         updates: list[WorkKindUpdate] = []
@@ -127,7 +132,9 @@ class SeriesKindClassifier:
             rows = await self._repo.list_series_catalog_works(catalog_id)
             await self._fill_traits(rows, source, report, dry_run=dry_run)
             self._plan(catalog.name, rows, report, updates, pending)
-        await self._ask(pending, report, updates, dry_run=dry_run)
+        if use_llm:
+            await self._ask(pending, report, updates, dry_run=dry_run)
+        # (fork) use_llm=False (规则登记的自动重跑): 规则判不出的作品原样不动 (不写「待大模型判定」, 免得盖掉以前大模型的判定)
         if not dry_run:
             await self._repo.apply_series_work_kinds(updates)
         return report

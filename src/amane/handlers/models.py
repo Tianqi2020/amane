@@ -1789,6 +1789,11 @@ class SeriesRefreshPayload(BaseModel):
         default=False,
         description="只重新判定清单作品的种类 (正片 / 分割版 / 合集 / 重发 / 版本), 不联网刷新清单; 不给 catalog_id 就处理全部清单",
     )
+    use_llm: bool = Field(  # (fork)
+        default=True,
+        exclude_if=lambda v: v,
+        description="reclassify 时是否把规则判不出的作品交给大模型; 关掉 (规则登记的自动重跑) 时这些作品原样不动, 不写「待大模型判定」",
+    )
     prune_links: bool = Field(
         default=False,
         description="只清理无效的系列-清单关联 (系列没有影片、指向已删系列或清单、联动作品错挂), 不联网刷新; 不能与其它目标同用",

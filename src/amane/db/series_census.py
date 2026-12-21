@@ -103,7 +103,13 @@ def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon
     writings = {
         key: max(counts.items(), key=lambda kv: (kv[0][0], kv[1]))[0][1] for key, counts in spellings.items() if counts
     }
-    return SeriesCensus(films, {k: frozenset(v) for k, v in titles.items()}, canon, writings, {k: frozenset(v) for k, v in official_films.items()})
+    return SeriesCensus(
+        films,
+        {k: frozenset(v) for k, v in titles.items()},
+        canon,
+        writings,
+        {k: frozenset(v) for k, v in official_films.items()},
+    )
 
 
 def _rows_from_sql(records: Sequence[Sequence[Any]]) -> list[tuple[str, dict[str, Any]]]:

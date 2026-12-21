@@ -31,6 +31,7 @@ from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.actor_site_backfill import queue_avbase_credit_backfill, sync_new_profile_sites
 from ..handlers.duration_review import check_durations
+from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.rule_rerun import queue_rule_rerun  # (fork)
@@ -66,7 +67,7 @@ from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
-from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
+from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
 from ..scheduler.worker import (
@@ -478,6 +479,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.info("durations rechecked", changed=duration_summary.changed)
 
     post_batch_dedup = PostBatchDedup(repo, lambda: config.hot)  # (fork)
+    facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 分类规则登记的自动重跑
     worker = AsyncWorker(
         repo=repo,
         handlers=handlers,
@@ -489,7 +491,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
-        on_groups_settled=post_batch_dedup.on_groups,  # (fork) 批量刮削后自动查重 (启动时的 worker 也要挂)
+        on_groups_settled=settled_hooks(
+            post_batch_dedup.on_groups, facet_rule_rerun.on_groups
+        ),  # (fork) 批量刮削后自动查重、分类重跑收尾 (启动时的 worker 也要挂)
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
         unavailable_sites=lambda: unavailable_sites_of(sessions, stack.browser),  # (fork) 与重建 worker 时同一个构造
     )
@@ -523,6 +527,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await queue_rule_rerun(repo, lineage_store)
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
+    try:  # (fork) 分类规则登记还没重跑过的: 排一组不调模型的查重 / 同步任务 (影片重算在跑时推迟到它结束)
+        await facet_rule_rerun.queue()
+    except Exception:
+        logger.error("facet rule rerun queue failed", exc_info=True)
     worker.start()
     await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).

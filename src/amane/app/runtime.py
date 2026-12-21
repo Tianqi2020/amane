@@ -73,6 +73,7 @@ from ..handlers import (
     VideoInfoBackfillHandler,
 )
 from ..handlers.duration_review import check_durations
+from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..library import InventoryStore
@@ -103,7 +104,7 @@ from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
-from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
+from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.site_hold import session_unavailable  # (fork)
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
@@ -821,7 +822,10 @@ class AppRuntime:
             event_bus=self.event_bus,
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
-            on_groups_settled=PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,  # (fork)
+            on_groups_settled=settled_hooks(  # (fork)
+                PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,
+                FacetRuleRerun(self.repo, lambda: self.lineage_store).on_groups,
+            ),
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
             unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )

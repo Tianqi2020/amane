@@ -27,14 +27,16 @@ from typing import TYPE_CHECKING, Literal
 
 from ..db.models import TaskType
 from .recompute import RESULTS as RECOMPUTE_RESULTS
+from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
 from .rule_changes_movie import MOVIE_RULES  # (fork) 影片规则登记数据
+from .rule_reruns import rerun_rule_ids
 from .store import JUDGMENTS
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
     from .store import LineageStore
 
-Subject = Literal["movie", "actor"]
+Subject = Literal["movie", "actor", "facet"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,10 +49,12 @@ class RuleChange:
     commit: str
     """合入提交 (主线上的 merge 提交短哈希); 登记随规则本身一起合入时为空 (按编号找)."""
     subject: Subject
-    """影响的对象: 影片 / 演员."""
+    """影响的对象: 影片 / 演员 / 分类 (系列、片商、厂牌、标签、导演; (fork) 登记在 ``rule_changes_facet.py``)."""
     rerun_task: TaskType
     """要重跑的任务类型."""
     note: str = ""
+    plans: tuple[str, ...] = ()
+    """(fork) 分类登记要重跑的方案 (``rule_changes_facet.PLANS``); 为空 = 已核对不重跑. 影片 / 演员登记不用."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -130,6 +134,18 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),
+    *(  # (fork) 分类规则登记 (``lineage/rule_changes_facet.py``)
+        RuleChange(
+            id=rule_id,
+            title=title,
+            effective_at=datetime.fromisoformat(at),
+            commit=commit,
+            subject="facet",
+            rerun_task=TaskType.FACET_DEDUP,
+            plans=plans,
+        )
+        for rule_id, at, commit, title, plans in FACET_RULES
+    ),
 )
 
 
@@ -205,7 +221,13 @@ async def rule_change_statuses(
     movie_times = await _last_processed_times(store) if store is not None and movie_ids else None
     actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
+    facet_done = (
+        await rerun_rule_ids(store) if store is not None and any(c.subject == "facet" for c in changes) else None
+    )
     for change in changes:
+        if change.subject == "facet":  # (fork) 分类登记不按对象时间比: 只看这条登记有没有记过「已重跑」
+            out.append(RuleChangeStatus(change, 1, None if facet_done is None else int(change.id not in facet_done)))
+            continue
         if change.subject == "movie":
             ids, times = movie_ids, movie_times
         else:

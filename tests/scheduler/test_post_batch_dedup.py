@@ -202,7 +202,9 @@ async def test_recompute_group_adopted_scrapes_trigger_once(repo: Repository) ->
     await dedup.on_groups([group.id])
     assert await _auto_tasks(repo) == []  # 还没有采用后继: 不触发
     adopted = await repo.create_tasks(
-        TaskType.SCRAPE, [ScrapePayload(number=f"RC-{i}", offline=True) for i in range(MIN_BATCH_TASKS)], group_id=group.id
+        TaskType.SCRAPE,
+        [ScrapePayload(number=f"RC-{i}", offline=True) for i in range(MIN_BATCH_TASKS)],
+        group_id=group.id,
     )
     await dedup.on_groups([group.id])
     assert await _auto_tasks(repo) == []  # 采用后继没做完

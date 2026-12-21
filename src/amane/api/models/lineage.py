@@ -195,7 +195,7 @@ class RuleChangeItem(BaseModel):
     effective_at: str
     """规则生效时间 (UTC, ISO)."""
     commit: str
-    subject: Literal["movie", "actor"]
+    subject: Literal["movie", "actor", "facet"]
     rerun_task: str
     """要重跑的任务类型 (``TaskType`` 取值)."""
     note: str

@@ -28,7 +28,7 @@ from ..handlers.models import ActorDupMergePayload, FacetDedupPayload
 
 logger = structlog.get_logger()
 
-__all__ = ["DETERMINISTIC_KINDS", "MIN_BATCH_TASKS", "PostBatchDedup", "chain_after"]
+__all__ = ["DETERMINISTIC_KINDS", "MIN_BATCH_TASKS", "PostBatchDedup", "chain_after", "settled_hooks"]
 
 MIN_BATCH_TASKS = 5
 """分组里做完的刮削类任务至少这么多才算「一批」; 单部影片的手动刮削不触发."""
@@ -91,5 +91,20 @@ def chain_after(
             await after(group_ids)
         except Exception:
             logger.warning("post-batch dedup failed", exc_info=True)
+
+    return run
+
+
+def settled_hooks(*hooks: Callable[[Sequence[int]], Awaitable[None]]) -> Callable[[Sequence[int]], Awaitable[None]]:
+    """(fork) 分组通知落地后依次跑几个钩子 (批量刮削后的查重、分类规则重跑的收尾); 一个出错只记日志, 不影响后面的."""
+
+    async def run(group_ids: Sequence[int]) -> None:
+        for hook in hooks:
+            try:
+                await hook(group_ids)
+            except Exception:
+                logger.warning(
+                    "group settled hook failed", hook=getattr(hook, "__qualname__", str(hook)), exc_info=True
+                )
 
     return run
