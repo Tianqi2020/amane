@@ -108,6 +108,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="PR351",
+        title="演员审计修复 (共演名单、身份核对、撤回)",
+        effective_at=datetime(2026, 12, 21, 9, 57, 58, tzinfo=UTC),
+        commit="e1e30a8e",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
 )
 
 

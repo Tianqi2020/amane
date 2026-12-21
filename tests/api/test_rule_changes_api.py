@@ -145,7 +145,11 @@ async def test_rule_changes_endpoint_lists_registered_rules(client: HttpxClient,
     resp = await client.get("lineage/rule-changes")
     assert resp.status_code == 200, resp.text
     items = {i["id"]: i for i in resp.json()["items"]}
-    assert set(items) == {c.id for c in RULE_CHANGES} == {"PR125", "PR142", "PR313", "PR319", "PR321", "PR332", "PR343"}
+    assert (
+        set(items)
+        == {c.id for c in RULE_CHANGES}
+        == {"PR125", "PR142", "PR313", "PR319", "PR321", "PR332", "PR343", "PR351"}
+    )
     assert items["PR142"]["subject"] == "movie" and items["PR142"]["rerun_task"] == "scrape"
     assert items["PR142"]["total"] == 1 and items["PR142"]["pending"] == 1
     assert items["PR125"]["subject"] == "actor" and items["PR125"]["pending"] == 0
