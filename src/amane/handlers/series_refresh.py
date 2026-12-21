@@ -4,6 +4,8 @@
 不刮削、不动媒体库文件; 缺片是否刮削由用户在界面上点.
 """
 
+import asyncio
+import random
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -12,6 +14,7 @@ import structlog
 
 from ..aggregate.stale import current_sources
 from ..aggregate.unmask import wildcard_either
+from ..config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from ..crawlers.editions import image_cid, parse_cid
 from ..crawlers.models import SeriesRef as SourceSeries
 from ..db.models import Metadata, TaskErrorKind
@@ -25,6 +28,8 @@ from .series_classify import ClassifyReport, SeriesKindClassifier
 from .series_mgstage import MgstageRun, sync_mgstage
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterator, Sequence
+
     from ..crawlers.factory import CrawlerFactory
     from ..crawlers.models import SeriesWork
     from ..crawlers.series import SeriesCatalogSource
@@ -69,6 +74,8 @@ class _Run:
     """本次清理掉的无效系列-清单关联."""
     mgstage: MgstageRun = field(default_factory=MgstageRun)
     """(fork) 并入 MGStage 一览的累计."""
+    pacing: SeriesCatalogConfig = field(default_factory=SeriesCatalogConfig)
+    """(fork) 各网站下图的节奏, 任务开始时取一次."""
 
     @property
     def aborted(self) -> bool:
@@ -147,6 +154,21 @@ def _dmm_mono_cids(film: Metadata) -> list[str]:
     return out
 
 
+def image_pause(
+    pace: SeriesImageDownload, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+) -> Callable[[], Awaitable[None]] | None:
+    """(fork) 每张图下载前的等待: 固定秒数, 或在下限与上限之间均匀随机; 不用等时返回 None."""
+    low = pace.interval_s
+    high = pace.interval_max_s if pace.interval is SeriesImageInterval.RANDOM else low
+    if high <= 0:
+        return None
+
+    async def wait() -> None:
+        await sleep(random.uniform(low, high) if high > low else low)
+
+    return wait
+
+
 class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult]):
     def __init__(
         self,
@@ -154,16 +176,19 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         factory: CrawlerFactory,
         images: SeriesCatalogImageCache | None = None,
         classifier: SeriesKindClassifier | None = None,
+        *,
+        pacing: Callable[[], SeriesCatalogConfig] = SeriesCatalogConfig,
     ) -> None:
         super().__init__(SeriesRefreshPayload, SeriesRefreshResult)
         self._repo = repo
         self._factory = factory
         self._images = images
         self._classifier = classifier or SeriesKindClassifier(repo)
+        self._pacing = pacing
 
     async def handle(self, payload: SeriesRefreshPayload) -> TaskResult[SeriesRefreshResult]:
         source = await self._factory.get_series_source()
-        run = _Run()
+        run = _Run(pacing=self._pacing())
         if payload.reclassify:
             return await self._reclassify(payload, source, run)
         if payload.prune_links:
@@ -360,26 +385,51 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         # (fork) 同一系列在 MGStage 的一览并进来 (只在 MGStage 有的作品也要分类、下图)
         mgstage_only = await sync_mgstage(self._repo, source, catalog, {w.number.upper() for w in works}, run.mgstage)
         await self._classify(source, catalog_id, run)
-        await self._cache_images([*works, *mgstage_only], run)
+        await self._cache_images([(SiteName.DMM, works), (SiteName.MGSTAGE, mgstage_only)], run)
 
-    async def _cache_images(self, works: list[SeriesWork], run: _Run) -> None:
-        """清单里还没缓存 (或到了重试时间) 的作品逐部下图; 下图失败不影响清单刷新的结果.
+    async def _cache_images(self, groups: Sequence[tuple[SiteName, Sequence[SeriesWork]]], run: _Run) -> None:
+        """清单里还没缓存 (或到了重试时间) 的作品下图; 下图失败不影响清单刷新的结果.
 
+        (fork) 按作品来自哪个网站的一览分组, 一组下完再下下一组; 组内按该站的节奏 (``SeriesCatalogConfig.image_download``)
+        一部一部下或几部同时下, 每张图前按设置等待.
         片库里已有同号影片且拿到封面的作品不下 (页面用片库那部影片的封面); 片库没封面的照常下. 连续停止只数第一次尝试就失败的作品: 重试中的作品再失败
-        不计入也不清零, 免得一批永久失败的旧作品把后面新作品的下图误停.
+        不计入也不清零, 免得一批永久失败的旧作品把后面新作品的下图误停. 几部同时下时「连续」按完成先后数.
         """
         if self._images is None:
             return
-        library = await self._repo.library_covers_by_number([w.number for w in works])
-        for work in works:
-            owned = library.get(work.number.upper())
-            if owned is not None and owned.cover_url is not None:
+        images = self._images
+        library = await self._repo.library_covers_by_number([w.number for _, works in groups for w in works])
+        for site, works in groups:
+            # 同号只下一次: 几部同时下时两份同号作品会同时写一个目录.
+            todo: dict[str, SeriesWork] = {}
+            for work in works:
+                owned = library.get(work.number.upper())
+                if (owned is None or owned.cover_url is None) and work.number not in todo:
+                    todo[work.number] = work
+            if not todo:
                 continue
+            pace = run.pacing.pace(site)
+            pause = image_pause(pace)
+            queue = iter(todo.values())
+            workers = min(pace.workers if pace.parallel else 1, len(todo))
+            await asyncio.gather(*(self._image_worker(images, queue, run, pause) for _ in range(workers)))
             if run.images_stopped:
-                logger.warning("series work images stopped after consecutive failures", number=work.number)
+                logger.warning("series work images stopped after consecutive failures", site=str(site))
+                return
+
+    @staticmethod
+    async def _image_worker(
+        images: SeriesCatalogImageCache,
+        queue: Iterator[SeriesWork],
+        run: _Run,
+        pause: Callable[[], Awaitable[None]] | None,
+    ) -> None:
+        """从共用的队列里一部接一部取作品下图, 直到取完或连续失败停下."""
+        for work in queue:
+            if run.images_stopped:
                 return
             try:
-                cached = await self._images.fill(work)
+                cached = await images.fill(work, pause=pause)
             except Exception:
                 logger.warning("series work image cache failed", number=work.number, exc_info=True)
                 continue

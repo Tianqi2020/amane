@@ -70,21 +70,81 @@ async def test_stale_numbers_are_renamed_by_cid_and_by_repair(repo: Repository) 
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_old_row_of_a_work_merged_from_two_cids_does_not_linger(repo: Repository) -> None:
+    """旧写法 ``MUGE0-3`` (补零过多的 cid) 与 ``MUGE-003`` (另一个 cid) 各一条; 这次一览把两个 cid 并成 ``MUGE-003``, cid 写进了
+    同号那条: 旧写法那条不该留成「来源已无」的第二张卡, 并进同一条, 首见时间取早的."""
+    catalog_id = await _catalog(repo)
+    await repo.apply_series_works(catalog_id, [SeriesWork(number="MUGE-003", content_id="muge000003", title="乙")])
+    await repo.apply_series_works(catalog_id, [SeriesWork(number="MUGE-004", content_id="muge0004", title="丁")])
+    await _store_as(repo, catalog_id, {"MUGE-003": "MUGE0-3", "MUGE-004": "MUGE-003"})
+    async with repo._write_session() as session:
+        row = (
+            await session.exec(
+                select(SeriesCatalogWork).where(
+                    col(SeriesCatalogWork.catalog_id) == catalog_id, col(SeriesCatalogWork.number) == "MUGE-003"
+                )
+            )
+        ).one()
+        row.content_id = "muge0003"
+        session.add(row)
+        await session.commit()
+    old = await _numbers(repo, catalog_id)
+
+    await repo.apply_series_works(
+        catalog_id,
+        [
+            SeriesWork(number="MUGE0-3", content_id="muge000003", title="乙"),
+            SeriesWork(number="MUGE-003", content_id="muge0003", title="乙"),
+        ],
+    )
+
+    rows = await _numbers(repo, catalog_id)
+    assert list(rows) == ["MUGE-003"]
+    assert rows["MUGE-003"].in_source and rows["MUGE-003"].listed_on == {"dmm": True}
+    assert rows["MUGE-003"].first_seen_at == min(old["MUGE0-3"].first_seen_at, old["MUGE-003"].first_seen_at)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("stored", "listed", "expected"),
+    [
+        pytest.param("日文标题", "English title", "日文标题", id="english-fallback-keeps-japanese"),
+        pytest.param("日文标题", "新しい日文标题", "新しい日文标题", id="japanese-updates"),
+        pytest.param("Old English", "New English", "New English", id="english-updates-english"),
+        pytest.param("Old English", None, "Old English", id="empty-keeps"),
+    ],
+)
+async def test_refresh_does_not_replace_japanese_title_with_english(
+    repo: Repository, stored: str, listed: str | None, expected: str
+) -> None:
+    catalog_id = await _catalog(repo)
+    await repo.apply_series_works(catalog_id, [SeriesWork(number="ABC-001", content_id="abc00001", title=stored)])
+    await repo.apply_series_works(catalog_id, [SeriesWork(number="ABC-001", content_id="abc00001", title=listed)])
+    assert (await _numbers(repo, catalog_id))["ABC-001"].title == expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_mgstage_store_and_tail_letters_fold_into_the_work(repo: Repository) -> None:
     """MGStage 的 ``107SDJS-344V`` (门店码 + 特典版尾巴) 并进同号作品, 不另出一张卡; 旧行一并并掉, 字段以 DMM 的为准."""
     catalog_id = await _catalog(repo)
-    await repo.apply_series_works(catalog_id, [SeriesWork(number="SDJS-344", content_id="1sdjs00344", title="DMM")])
-    await repo.apply_series_works(catalog_id, [SeriesWork(number="SDJS-344", title="MGS")], site=WorkSource.MGSTAGE)
+    await repo.apply_series_works(
+        catalog_id, [SeriesWork(number="SDJS-344", content_id="1sdjs00344", title="DMM の題名")]
+    )
+    await repo.apply_series_works(
+        catalog_id, [SeriesWork(number="SDJS-344", title="MGS の題名")], site=WorkSource.MGSTAGE
+    )
     await _store_as(repo, catalog_id, {"SDJS-344": "107SDJS-344V"})  # 先改 DMM 那条, 再补回 DMM 行
-    await repo.apply_series_works(catalog_id, [SeriesWork(number="SDJS-344", content_id="1sdjs00344", title="DMM")])
+    await repo.apply_series_works(
+        catalog_id, [SeriesWork(number="SDJS-344", content_id="1sdjs00344", title="DMM の題名")]
+    )
 
     await repo.apply_series_works(
-        catalog_id, [SeriesWork(number="107SDJS-344V", title="【特典版】MGS")], site=WorkSource.MGSTAGE
+        catalog_id, [SeriesWork(number="107SDJS-344V", title="【特典版】MGS の題名")], site=WorkSource.MGSTAGE
     )
 
     rows = await _numbers(repo, catalog_id)
     assert list(rows) == ["SDJS-344"]
-    assert (rows["SDJS-344"].title, rows["SDJS-344"].listed_on) == ("DMM", {"dmm": True, "mgstage": True})
+    assert (rows["SDJS-344"].title, rows["SDJS-344"].listed_on) == ("DMM の題名", {"dmm": True, "mgstage": True})
 
 
 @pytest.mark.asyncio(loop_scope="function")

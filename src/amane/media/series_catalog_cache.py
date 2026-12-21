@@ -42,7 +42,7 @@ from .file_type import detect_media_type, is_image_mime
 from .placeholders import SizePolicy, is_placeholder_sha256, is_placeholder_url, size_calibrated
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from ..crawlers.models import SeriesWork
     from ..net.http import WebClient
@@ -131,7 +131,7 @@ def _now() -> datetime:
 
 
 class SeriesCatalogImageCache:
-    """系列作品的封面与剧照缓存. 读 (``read``) 是同步小文件读, 接口逐部调用; 写 (``fill``) 在刷新任务里逐部执行."""
+    """系列作品的封面与剧照缓存. 读 (``read``) 是同步小文件读, 接口逐部调用; 写 (``fill``) 由刷新任务调用, 各部作品的目录互不相干, 可几部同时写."""
 
     def __init__(
         self,
@@ -217,8 +217,10 @@ class SeriesCatalogImageCache:
         retry = RETRY_AFTER if cached.status == "not_found" else retry_delay(cached.failures)
         return (now or _now()) - cached.fetched_at >= retry
 
-    async def fill(self, work: SeriesWork, *, force: bool = False) -> CachedWork | None:
-        """下载一部作品的封面与剧照并写 ``info.json``; 不到时间、没有客户端时返回 None 不动."""
+    async def fill(
+        self, work: SeriesWork, *, force: bool = False, pause: Callable[[], Awaitable[None]] | None = None
+    ) -> CachedWork | None:
+        """下载一部作品的封面与剧照并写 ``info.json``; 不到时间、没有客户端时返回 None 不动. ``pause`` 在每张图发请求前等待."""
         if self._client is None or (not force and not self.due(work.number)):
             return None
         target = self.work_dir(work.number)
@@ -243,7 +245,7 @@ class SeriesCatalogImageCache:
         else:
             for url in work.covers():
                 tried.append(url)
-                got = await self._download(url, target, "cover", "cover", budget)
+                got = await self._download(url, target, "cover", "cover", budget, pause)
                 if got.name is not None:
                     cover, size = got.name, got.size
                     cover_source = url
@@ -298,7 +300,7 @@ class SeriesCatalogImageCache:
         skip = len(stills)
         for index, still_set in candidates:
             for url in still_set[skip:]:
-                got = await self._download(url, target, f"still-{len(stills) + 1:02d}", "fanart", budget)
+                got = await self._download(url, target, f"still-{len(stills) + 1:02d}", "fanart", budget, pause)
                 if got.name is None:
                     stills_incomplete = got.transient
                     break
@@ -326,12 +328,22 @@ class SeriesCatalogImageCache:
         self._remove_stale(target, {INFO_NAME, *(n for n in (cover, *stills) if n)})
         return result
 
-    async def _download(self, url: str, target: Path, stem: str, kind: str, budget: int) -> _Fetch:
+    async def _download(
+        self,
+        url: str,
+        target: Path,
+        stem: str,
+        kind: str,
+        budget: int,
+        pause: Callable[[], Awaitable[None]] | None = None,
+    ) -> _Fetch:
         """下一张图, 是真图就改名成 ``{stem}.{ext}`` 并返回文件名与字节数; 否则 ``name`` 为 None, ``transient`` 区分
         临时失败 (连接 / 超时 / 5xx / 429 / 写盘出错, 过一阵再试有希望) 与确定没有 (占位图、非图片、4xx、超预算)."""
         assert self._client is not None
         if budget <= 0:
             return _Fetch()
+        if pause is not None:
+            await pause()
         tmp = target / f".{stem}.{uuid4().hex}.part"
         statuses: list[int] = []
         failures: list[str] = []

@@ -11,6 +11,8 @@
 再其次是番号短的、字典序小的 (确定性, 不依赖输入顺序). 修正后同号的几条先并成一条时, 普通商品的字段优先, 特典版 / 分片等带尾巴的商品只补缺
 (``is_variant_listing``).
 
+几条并成一条时标题有日文的优先 (``preferred_title``): r18 只有英文标题的行拿英文兜底, 不能盖掉另一条的日文标题.
+
 配信 cid 的编号多补了一位 0 (``muge000003``、``1nhdtb000720``) 时按 cid 取番号 (``padded_cid_number``); 拆出来的字母标签恰是同一份一览里
 另一种带数字的标签去掉数字 (``T-38003`` 与 ``T38-033`` 同在) 时, 按那种标签重拆 (``T38-003``).
 """
@@ -35,8 +37,10 @@ __all__ = [
     "one_per_work",
     "padded_cid_number",
     "pick_primary",
+    "preferred_title",
 ]
 
+_JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 _CID_STORE = re.compile(r"^(?:[a-z]_\d+(?=[a-z])|\d+(?=[a-z]))")
 _CID_LABEL_SUFFIX = re.compile(r"(?:so|sp|tk|hd|hhb|hib)$")
 
@@ -156,6 +160,15 @@ def pick_primary(items: Sequence[tuple[str, str | None]], members: Sequence[int]
     return min(members, key=rank)
 
 
+def preferred_title(primary: str | None, other: str | None) -> str | None:
+    """两个标题取一个: ``primary`` 为准, 空时用 ``other``; ``primary`` 没有日文 (r18 只有英文标题时的兜底) 而 ``other`` 有时用 ``other``."""
+    if not primary:
+        return other or primary
+    if other and _JAPANESE.search(primary) is None and _JAPANESE.search(other) is not None:
+        return other
+    return primary
+
+
 _FILL = ("content_id", "title", "release", "cover_url", "actors", "runtime_mins", "category_ids")
 _KIND = ("kind", "kind_source", "kind_reason", "kind_of", "kind_version")
 _MANUAL = "MANUAL"
@@ -173,6 +186,8 @@ def merge_columns(rows: Sequence[Mapping[str, Any]], keep: int) -> dict[str, Any
         out[column] = base.get(column)
         if not out[column]:
             out[column] = next((r[column] for r in rows if r.get(column)), out[column])
+    for row in rows:
+        out["title"] = preferred_title(out["title"], row.get("title"))
     out["first_seen_at"] = min((r["first_seen_at"] for r in rows if r.get("first_seen_at") is not None), default=None)
     out["is_new"] = any(r.get("is_new") for r in rows)
     out["in_source"] = any(r.get("in_source") for r in rows)
@@ -196,7 +211,7 @@ def fill_gaps(primary: SeriesWork, other: SeriesWork) -> SeriesWork:
     return primary.model_copy(
         update={
             "content_id": primary.content_id or other.content_id,
-            "title": primary.title or other.title,
+            "title": preferred_title(primary.title, other.title),
             "release": primary.release or other.release,
             "cover_url": primary.cover_url or other.cover_url,
             "actors": primary.actors or other.actors,
