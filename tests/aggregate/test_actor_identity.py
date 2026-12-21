@@ -1174,6 +1174,27 @@ class TestPageClaims:
                 PAGE, "Ayame Sakura", [PageClaim(7, "桜あやめ", False)], False, id="generic-name-is-not-enough"
             ),
             pytest.param(PAGE, "Ayame Sakura", [], True, id="no-claim"),
+            pytest.param(
+                PAGE.model_copy(update={"name": "桜あやめ", "film_numbers": ["AAA-001"]}),
+                "佐倉あやめ",
+                [PageClaim(7, "桜あやめ", True)],
+                False,
+                id="both-confirmed-page-named-after-the-other",
+            ),
+            pytest.param(
+                PAGE.model_copy(update={"name": "桜あやめ", "film_numbers": ["AAA-001"]}),
+                "佐倉あやめ",
+                [PageClaim(7, "桜あやめ", False)],
+                True,
+                id="named-after-the-other-who-has-no-evidence",
+            ),
+            pytest.param(
+                PAGE.model_copy(update={"film_numbers": ["AAA-001"]}),
+                "佐倉あやめ",
+                [PageClaim(7, "Ayame Sakura", True)],
+                True,
+                id="both-confirmed-generic-page-name-keeps-both",
+            ),
         ],
     )
     def test_claimed_page(self, page: ActorMetadata, display: str, claims: list[PageClaim], accepted: bool) -> None:

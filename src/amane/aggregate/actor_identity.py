@@ -981,17 +981,20 @@ def _apply_page_claims(
     claims: Mapping[str, Sequence[PageClaim]],
 ) -> set[str]:
     """(fork) 同一外部页被两位演员采用时互斥: 本演员对这一页有身份证据 (作品核对通过, 或页面主名就是她不是通用名的展示名) 才用;
-    没有就不用 (``HELD``, 进待审), 对方有没有证据都一样 -- 对方也没有时轮到她核对时同样不用, 两边都不采. 两边都有证据的照用
-    (多半是同一个人建了两条, 交查重). 返回因此不用的站."""
+    没有就不用 (``HELD``, 进待审), 对方有没有证据都一样 -- 对方也没有时轮到她核对时同样不用, 两边都不采. 两边都有作品证据时
+    (页面作品表混了两个人, 或同一个人建了两条) 看页面主名: 主名是对方 (不是通用名) 的展示名、不是她的, 她不用 (进待审,
+    原因写明对方); 主名谁都不是的两边照用 (交查重). 返回因此不用的站."""
     held: set[str] = set()
     for site, others in claims.items():
         meta = present.get(site)
         if meta is None or site in res.status or not others:
             continue
-        named = bool(meta.name and identity_key(meta.name) in display_keys and not is_generic_name(meta.name))
+        page_key = identity_key(meta.name) if meta.name and not is_generic_name(meta.name) else ""
+        named = bool(page_key and page_key in display_keys)
         names = "、".join(sorted({o.name for o in others}))
         detail = {**res.assessments[site].detail, "page_claims": sorted(o.actor_id for o in others)}
-        if evidence[site] is Evidence.CONFIRMED or named:
+        owner = [o.name for o in others if o.confirmed and page_key and identity_key(o.name) == page_key]
+        if named or (evidence[site] is Evidence.CONFIRMED and not owner):
             res.assessments[site] = dataclasses.replace(res.assessments[site], detail=detail)
             continue
         strong = [o.name for o in others if o.confirmed or identity_key(o.name) == identity_key(meta.name or "")]
@@ -999,7 +1002,11 @@ def _apply_page_claims(
         res.reasons[site] = (
             f"同一外部页库里的 {names} 也采用着"
             + (f" ({'、'.join(strong)} 有身份证据)" if strong else "")
-            + ", 本演员对这一页没有作品证据, 页面主名也不是她的展示名: 不用"
+            + (
+                f", 页面主名是 {'、'.join(owner)} 的展示名、不是本演员的 (作品表可能混了两个人): 不用"
+                if evidence[site] is Evidence.CONFIRMED
+                else ", 本演员对这一页没有作品证据, 页面主名也不是她的展示名: 不用"
+            )
         )
         res.assessments[site] = dataclasses.replace(res.assessments[site], detail={**detail, CLAIM_HELD: True})
         held.add(site)
