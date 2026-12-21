@@ -3276,7 +3276,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and not is_garbled(cleaned)
                 and not is_refusal(cleaned)
                 and invalid_translation_reason(cleaned, metadata.plot, "", target) is None
-                and not await self._old_plot_cached(translator, prior_plots, target, terms)
+                # 原文只是去了套话 (旧原文去套话后就是现在的原文) 时, 缓存里有旧原文的译文行正说明库里译文就是它的译文
+                and (
+                    any((strip_promo_boilerplate(old) or old) == metadata.plot for old in prior_plots)
+                    or not await self._old_plot_cached(translator, prior_plots, target, terms)
+                )
             ):
                 current().info(
                     "plot translation kept: stored translation minus promo boilerplate", number=metadata.number
