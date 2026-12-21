@@ -146,9 +146,9 @@ ORGANIZE / REFRESH 全量回放、浏览器 HAR、回放写生产 DB / 移动用
 - `product sold out` (INFO, hmv): 商品页 302 到下架页, 认成该站没有 (不是失败, 不计站点健康).
 - `site paused: anonymous login wall` (WARNING) / `site resumed: anonymous login wall cleared` (INFO): 没配登录 Cookie 的站 (如 javdb 游客) 在搜索页连续撞登录墙到 `scraping.anon_wall_threshold` 次, 整站暂停 `scraping.anon_wall_cooldown_minutes` 分钟 (`site`, `reason` = `anonymous_login_wall`, `streak`, `cooldown_minutes`, `until`, `probe` = 是否是冷却到期后的探测又撞墙); 暂停期间请求在发出前被拦 (outcome `login_required`, detail `anonymous_login_wall`, 不算失败、快照冻结). 只读状态 `GET /api/sites/pauses`. 无码条目详情页游客本来就是登录页, 不计入.
 
-## 第十六批 B 组的日志事件: 登录与连接状态页
+## 第十六批 B 组的日志事件: 连接状态
 
-状态页 (设置 > 登录与连接, `GET /api/connections`) 的判定规则在 `connections/rules.py`, 事实来源与观察记录在 `connections/`; 观察记录落盘到数据目录下的 `connection-status.json` (只有状态码、时间与固定类别, 不含 cookie / 密钥 / 账号).
+连接状态 (系统 › 连接与网络, `GET /api/connections`) 的判定规则在 `connections/rules.py`, 事实来源与观察记录在 `connections/`; 观察记录落盘到数据目录下的 `connection-status.json` (只有状态码、时间与固定类别, 不含 cookie / 密钥 / 账号).
 
 - `login check` (INFO, 登录检查): 每 30 分钟的定时检查与手动「测试登录」各一行 (`site`, `trigger` = `scheduled` / `manual`, `state` = `logged_in` / `logged_out` / `unknown`, `reason`). 站点被暂停 (账号停用、登录熔断、请求预算用完、匿名登录墙冷却) 或没配 cookie 时不请求也不记.
 - `login check failed` / `connection check tick failed` (WARNING): 一次检查或一轮检查抛了意外异常 (带堆栈), 不影响下一轮.
