@@ -519,3 +519,23 @@ async def test_entity_pick_review_is_not_withdrawn_for_being_listed(repo: Reposi
     p = await preview(repo, RejudgeKind.COSTAR)
     assert outcome_of(p, rows["Shared"]) is RejudgeOutcome.KEEP
     assert outcome_of(p, rows["Solo"]) is RejudgeOutcome.WITHDRAW
+
+
+async def test_costar_bracket_fragment_rows_need_a_cached_recompute_whatever_their_reason(repo: Repository) -> None:
+    """旧规则拆开的括号残段 (括号不配对) 的待审行: 不论原因 (人数核对 / 可能改名都一律保留的两类也一样) 判成按缓存重算; 配对的括号名照旧."""
+    meta = await repo.upsert_metadata("CO-3", actors=["甲"])
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            _entry("晶エリー（新井エリー", groups=["dmm"], reason="official_count_matched"),
+            _entry("大沢佑香）", groups=["dmm"], reason="official_count_matched"),
+            _entry("なつめ愛莉(OL", groups=["sougouwiki_film"], reason="possible_rename"),
+            _entry("丙", groups=["javbus"], reason="official_count_matched"),
+        ],
+    )
+    rows = {r.record.name: r.record.id or 0 for r in (await repo.list_costar_rows(status=None, offset=0, limit=20))[0]}
+    p = await preview(repo, RejudgeKind.COSTAR)
+    for name in ("晶エリー（新井エリー", "大沢佑香）", "なつめ愛莉(OL"):
+        assert outcome_of(p, rows[name]) is RejudgeOutcome.NEEDS_RESCRAPE
+    assert outcome_of(p, rows["丙"]) is RejudgeOutcome.KEEP

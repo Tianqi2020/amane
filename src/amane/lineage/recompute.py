@@ -227,6 +227,8 @@ class Comparison:
     采用后写库刮削把来源改记成现在的站, 所以也算 ``differs``."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
+    stale_costars: list[str] = field(default_factory=list)
+    """库里还留着的待审共演行里括号不配对的名字 (旧规则拆开的括号残段): 影片字段没变也要采用, 写库刮削整组替换共演记录才会换掉它们 (并清掉只靠它们保护的空演员)."""
 
 
 def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:
@@ -245,6 +247,7 @@ def compare(
     raw: Mapping[str, Any] | None = None,
     facet_preview: Mapping[str, Any] | None = None,
     legacy_review_fields: Sequence[str] = (),
+    stale_costar_names: Sequence[str] = (),
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -293,7 +296,8 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
-    if result.changed or result.source_changes or result.legacy_reviews:
+    result.stale_costars = sorted(set(stale_costar_names))
+    if result.changed or result.source_changes or result.legacy_reviews or result.stale_costars:
         result.status = "differs"
     elif labels:
         result.status = "needs_model"
@@ -421,6 +425,8 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_sources"] = cmp.source_changes
     if cmp.legacy_reviews:
         body["_legacy_reviews"] = cmp.legacy_reviews
+    if cmp.stale_costars:
+        body["_stale_costars"] = cmp.stale_costars
     text = json.dumps(body, ensure_ascii=False, default=str, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -445,8 +451,14 @@ def result_row(
     cmp = comparison
     fields = cmp.detail if cmp is not None and cmp.status == "differs" else {}
     extra = (
-        {"source_changes": cmp.source_changes, "legacy_reviews": cmp.legacy_reviews}
-        if cmp is not None and cmp.status == "differs" and (cmp.source_changes or cmp.legacy_reviews)
+        {
+            "source_changes": cmp.source_changes,
+            "legacy_reviews": cmp.legacy_reviews,
+            "stale_costars": cmp.stale_costars,
+        }
+        if cmp is not None
+        and cmp.status == "differs"
+        and (cmp.source_changes or cmp.legacy_reviews or cmp.stale_costars)
         else {}
     )
     return {
@@ -540,6 +552,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["voided_witness_marks"] = unpacked.get("voided_witness_marks", [])
         out["source_changes"] = unpacked.get("source_changes", {})
         out["legacy_reviews"] = unpacked.get("legacy_reviews", [])
+        out["stale_costars"] = unpacked.get("stale_costars", [])
     return out
 
 

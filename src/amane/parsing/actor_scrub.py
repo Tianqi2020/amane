@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 from ..enums import ActorGender
 from ..utils.name_key import has_han_or_kana
-from .actor_name import split_outside_brackets
+from .actor_name import normalize_actor_name, split_outside_brackets
 from .placeholder import is_placeholder
 
 DESCRIPTOR_WORDS: frozenset[str] = frozenset(
@@ -186,3 +186,33 @@ def rejoin_bracket_fragments(names: Sequence[str]) -> list[list[int]]:
 def join_bracket_fragments(parts: Sequence[str]) -> str:
     """``rejoin_bracket_fragments`` 找出的几段合成一个名字."""
     return _FRAGMENT_JOIN.join(part.strip() for part in parts)
+
+
+def restore_split_names(names: Sequence[str], records: Sequence[str]) -> list[tuple[list[int], str]]:
+    """(fork) 先按追溯记录 (``actors_rewritten``: ``原文→甲＆乙``) 把旧规则拆开的名字接回原文, 再用括号配对推断兜底.
+
+    记录里「箭头右边」的几段正好连续出现在名单里、而现行规则不再把原文拆成这几段 (规则改过了), 就换回箭头左边的原文; 原文里的分隔符 (＆ ・・ 空格) 原样保留.
+    名字两边都先 ``normalize_actor_name`` 再比 (记录里的原文可能带空格). 没有记录的片 / 记录对不上的段, 用 ``rejoin_bracket_fragments`` 的括号配对推断.
+
+    返回 ``(要合并的下标, 合并后的名字)``, 下标连续、组与组不相交.
+    """
+    normalized = [normalize_actor_name(name) for name in names]
+    used: set[int] = set()
+    out: list[tuple[list[int], str]] = []
+    for record in records:
+        left, _, right = record.partition("→")
+        parts = [normalize_actor_name(part) for part in right.split("＆") if part.strip()]
+        original = normalize_actor_name(left)
+        if len(parts) < 2 or not original or scrub_actor_name(original).names == parts:
+            continue  # 不是拆分记录, 或现行规则照样会拆 (不是规则改变造成的)
+        for start in range(len(normalized) - len(parts) + 1):
+            span = list(range(start, start + len(parts)))
+            if normalized[start : start + len(parts)] == parts and not used.intersection(span):
+                used.update(span)
+                out.append((span, original))
+                break
+    for group in rejoin_bracket_fragments(names):
+        if not used.intersection(group):
+            used.update(group)
+            out.append((group, join_bracket_fragments([names[i] for i in group])))
+    return sorted(out)

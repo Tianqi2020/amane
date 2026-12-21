@@ -391,3 +391,40 @@ def test_rejoin_clears_the_stale_rewrite_note() -> None:
     )
     assert [a.name for a in meta.actors] == ["晶エリー（新井エリー、大沢佑香）"]
     assert meta.placeholder_values["actors_rewritten"] == ["他→他"]
+
+
+def test_rejoin_prefers_the_recorded_original_over_the_inferred_joiner() -> None:
+    """追溯记录里的原文 (分隔符 ＆、带空格的写法) 原样接回; 没有记录时才按括号配对推断 (用「、」连)."""
+    recorded = MediaMetadata(
+        number="TST-001",
+        actors=[FilmActor(name="甲子（乙子"), FilmActor(name="丙子）")],
+        placeholder_values={"actors_rewritten": ["甲子（乙子＆丙子）→甲子（乙子＆丙子）"]},
+    )
+    assert [a.name for a in recorded.actors] == ["甲子（乙子＆丙子）"]
+    assert "actors_rewritten" not in recorded.placeholder_values
+    inferred = MediaMetadata(number="TST-001", actors=[FilmActor(name="甲子（乙子"), FilmActor(name="丙子）")])
+    assert [a.name for a in inferred.actors] == ["甲子（乙子、丙子）"]
+
+
+def test_stale_rewrite_note_with_a_space_before_the_bracket_is_cleared() -> None:
+    """DMM 的「みひな （あずみひな、永井みひな）」括号前有空格: 按记录还原原文, 两边先规整再比, 记录要清掉, 不然留下误称被拆过的注记."""
+    meta = MediaMetadata(
+        number="TST-001",
+        actors=[FilmActor(name="みひな（あずみひな"), FilmActor(name="永井みひな）")],
+        placeholder_values={
+            "actors_rewritten": ["みひな （あずみひな、永井みひな）→みひな （あずみひな＆永井みひな）"]
+        },
+    )
+    assert [a.name for a in meta.actors] == ["みひな （あずみひな、永井みひな）"]  # 按记录还原原文
+    assert "actors_rewritten" not in meta.placeholder_values
+
+
+def test_record_does_not_glue_independent_neighbours_or_still_split_names() -> None:
+    from amane.parsing.actor_scrub import restore_split_names
+
+    # 记录对应的两段不相邻: 不接
+    assert restore_split_names(["甲子", "丙子", "乙子"], ["x（甲子＆乙子）→x（甲子＆乙子）"]) == []
+    # 现行规则照样拆开的 (括号外的连写): 不是规则改变造成的, 不接回
+    assert restore_split_names(["カナ", "ミホ"], ["カナ＆ミホ→カナ＆ミホ"]) == []
+    # 只有一段的记录 (改写成别的名字) 不动
+    assert restore_split_names(["甲子"], ["甲子 (2人目)→甲子"]) == []

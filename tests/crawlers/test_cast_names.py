@@ -257,3 +257,16 @@ def test_costar_display_name_keeps_the_current_name_of_a_dmm_style_old_name_brac
     assert costar_display_name("大沢真司（中沢真）") == "大沢真司"
     assert costar_display_name("佐々木玲奈(2013)") == "佐々木玲奈(2013)"
     assert costar_display_name("早瀬ありす") == "早瀬ありす"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("※順不同", []),
+        ("(JK、通学路)※順不同", []),
+        ("甲野花子※敬称略", ["甲野花子"]),
+        ("甲野花子 ※順不同", ["甲野花子"]),
+    ],
+)
+def test_editor_note_after_a_mark_is_not_a_name(raw: str, expected: list[str]) -> None:
+    assert clean_cast_names(raw) == expected

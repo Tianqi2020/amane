@@ -55,6 +55,19 @@ def split_outside_brackets(text: str, separator: re.Pattern[str]) -> list[str]:
     return parts
 
 
+def has_unbalanced_brackets(text: str) -> bool:
+    """(fork) 名字里的括号不配对 (多出右括号、或左括号没闭合): 旧规则把「现名（旧名、旧名）」拆开后留下的残段是这个样子."""
+    depth = 0
+    for ch in text:
+        if ch in _OPEN_BRACKETS:
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            depth -= 1
+            if depth < 0:
+                return True
+    return depth != 0
+
+
 def strip_uncensored_marker(value: str) -> str:
     """去掉名字尾部的无码注记; 没有注记时原样返回. 叠了多层的一次去净."""
     return _UNCENSORED_MARKER.sub("", value)

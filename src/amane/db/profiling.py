@@ -123,8 +123,9 @@ def install_profiling(engine: AsyncEngine, policy: DbLogPolicy) -> None:
         duration_ms = (time.monotonic() - t0) * 1000
         if policy.slow_commit(duration_ms):
             # 事务内执行过的语句轨迹, 用于定位提交耗时的来源.
-            # (fork) 另拆成: 各语句耗时之和 (sql_ms)、语句之外的时间 (outside_sql_ms: 事件循环 / 协程等待、写锁与提交本身)、最慢的一条 —
-            # 区分「语句本身慢」与「事务开着但没在执行语句」(2026-12-21 重刮期间 3898 次慢提交无从判断).
+            # (fork) 另拆成: 各语句耗时之和 (sql_ms)、语句之外的时间 (outside_sql_ms)、最慢的一条.
+            # 注意: ``commit`` 事件在真正提交之前派发, 所以这里的耗时不含提交本身; SQLite 等写锁发生在 BEGIN IMMEDIATE / 第一条写语句里, 算进 sql_ms
+            # (等锁时 slowest_statement 会是 BEGIN IMMEDIATE). outside_sql_ms 大说明事务开着时在做 Python / 协程的事 (事件循环忙、事务里 await 别的东西), 不是等锁.
             logger.warning(
                 "slow db commit",
                 duration_ms=round(duration_ms, 1),

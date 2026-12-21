@@ -549,3 +549,42 @@ async def test_replacing_costar_records_releases_actors_only_held_by_the_old_pen
         names = {a.name for a in (await session.exec(select(Actor))).all()}
     assert "晶エリー（新井エリー" not in names
     assert "别的人" in names  # 不在被替换的待审行里: 不扫
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replacing_costar_records_keeps_actors_with_a_reason_to_stay(repo: Repository) -> None:
+    """整组替换后的局部清理只删没有任何依据的空条目: 锁定、挂了用户标签、有刮削资料的女演员、以及这次新名单里同名加回的都不动."""
+    meta = await repo.upsert_metadata("REAL-002", actors=["主演"])
+    ut, _ = await repo.ensure_user_tags(["我的标签"])
+    assert ut[0].id is not None
+    names = ["空壳甲（乙", "锁定甲（乙", "标签甲（乙", "资料甲（乙", "加回甲（乙"]
+    await _add(
+        repo,
+        Actor(name=names[0], gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"}),
+        Actor(name=names[1], gender=ActorGender.FEMALE, locked_fields=["image_urls"]),
+        Actor(name=names[2], gender=ActorGender.FEMALE),
+        Actor(name=names[3], gender=ActorGender.FEMALE, raw={"javdb": {"name": "x"}}),
+        Actor(name=names[4], gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"}),
+    )
+    tagged = (await repo.get_actors_by_names([names[2]]))[0]
+    await _add(repo, ActorUserTag(actor_id=_must(tagged.id), user_tag_id=ut[0].id))
+    await _add(
+        repo,
+        *(
+            CostarRecord(
+                metadata_id=_must(meta.id),
+                name=name,
+                status=CostarStatus.PENDING,
+                sources=["dmm"],
+                groups=["dmm"],
+                written={"dmm": name},
+            )
+            for name in names
+        ),
+    )
+    again = {"name": names[4], "status": "pending", "reason": "single_source", "sources": ["dmm"], "groups": ["dmm"]}
+    await repo.replace_costar_records(_must(meta.id), [again])
+    async with repo._session() as session:
+        left = {a.name for a in (await session.exec(select(Actor))).all()}
+    assert names[0] not in left
+    assert set(names[1:]) <= left

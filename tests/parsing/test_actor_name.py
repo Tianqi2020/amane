@@ -85,3 +85,22 @@ def test_split_outside_brackets(text: str, parts: list[str]) -> None:
     from amane.parsing import split_outside_brackets
 
     assert split_outside_brackets(text, re.compile("、")) == parts
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("晶エリー（新井エリー", True),
+        ("大沢佑香）", True),
+        ("なつめ愛莉(OL", True),
+        ("甲（乙（丙）", True),
+        ("）甲（", True),
+        ("晶エリー（新井エリー、大沢佑香）", False),
+        ("れおな[TS]", False),
+        ("永井マリア", False),
+    ],
+)
+def test_has_unbalanced_brackets(text: str, expected: bool) -> None:
+    from amane.parsing.actor_name import has_unbalanced_brackets
+
+    assert has_unbalanced_brackets(text) is expected
