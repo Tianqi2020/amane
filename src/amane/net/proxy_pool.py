@@ -56,6 +56,8 @@ BLOCK_LADDER: tuple[float, ...] = (3600.0, 7200.0, 14400.0)
 """(fork) 多出口、非粘性的站点在某出口上遇到 Cloudflare 质询: 该出口组在这个 host 上暂停这么多秒 (连续再遇到升档), 请求换别的出口."""
 REJECT_LADDER: tuple[float, ...] = (600.0, 1800.0, 3600.0)
 """(fork) 多出口、非粘性的站点在某出口上连续被拒 (403 / 406, 没有质询特征) 而别的出口成功过: 该出口组在这个 host 上暂停这么多秒 (再被拒升档)."""
+REJECT_OTHER_OK_WINDOW = 1800.0
+"""「别的出口成功过」只认这么多秒以内的成功 (更早的成功不能证明站点现在对别的出口放行)."""
 REJECT_THRESHOLD = 3
 """连续被拒多少次 (中间没有成功) 才暂停出口: 单次 403 可能只是这个指纹 / 这个请求的事 (换指纹会先试)."""
 DOWN_LADDER: tuple[float, ...] = (60.0, 300.0)
@@ -128,6 +130,9 @@ class ExitHealth:
         self._cool: dict[tuple[str, str], _Streak] = {}
         self._down: dict[tuple[str, str], _Streak] = {}
         self._rejects: dict[tuple[str, str], int] = {}
+        self._reject_rungs: dict[
+            tuple[str, str], int
+        ] = {}  # 被拒暂停的升档计数, 与 429 / 质询的 ``_Streak.count`` 分开
         self._ok_at: dict[tuple[str, str], float] = {}
         self._specs: dict[str, ExitSpec] = {}
         self._notes: dict[str, str] = {}
@@ -150,6 +155,7 @@ class ExitHealth:
         self._cool = {k: v for k, v in self._cool.items() if k[0] in groups}
         self._down = {k: v for k, v in self._down.items() if k[0] in keep}
         self._rejects = {k: v for k, v in self._rejects.items() if k[0] in groups}
+        self._reject_rungs = {k: v for k, v in self._reject_rungs.items() if k[0] in groups}
         self._ok_at = {k: v for k, v in self._ok_at.items() if k[0] in groups}
         self._notes = {k: v for k, v in self._notes.items() if k in keep}
 
@@ -209,6 +215,7 @@ class ExitHealth:
         if entry is not None:
             entry.count = 0
         self._rejects.pop((spec.group, host), None)
+        self._reject_rungs.pop((spec.group, host), None)
         self._ok_at[(spec.group, host)] = self.clock()
         if (spec.key, host) in self._down:
             del self._down[(spec.key, host)]
@@ -222,16 +229,28 @@ class ExitHealth:
         self._rejects[key] = count
         if count < REJECT_THRESHOLD:
             return None
+        now = self.clock()
         mine = self._ok_at.get(key, float("-inf"))
         if not any(
             o.group != spec.group
             and (o.group, host) in self._ok_at
             and self._ok_at[(o.group, host)] >= mine
+            and now - self._ok_at[(o.group, host)] <= REJECT_OTHER_OK_WINDOW
             and self.available_in(o, host) <= 0
             for o in others
         ):
             return None
-        return self.cool(spec, host, None, ladder=REJECT_LADDER, cap=REJECT_LADDER[-1], note="rejected")
+        remaining = self.ready_in(spec.group, host)
+        if remaining > 0:  # 已在暂停中 (同时发出的请求陆续回 403): 不再升档, 只告诉调用方换出口
+            return remaining
+        self.remember(spec)
+        rung = self._reject_rungs.get(key, 0)
+        seconds = REJECT_LADDER[min(rung, len(REJECT_LADDER) - 1)]
+        self._reject_rungs[key] = rung + 1
+        entry = self._cool.setdefault(key, _Streak())
+        entry.until = max(entry.until, now + seconds)
+        self._notes[spec.key] = f"rejected @ {host}"
+        return seconds
 
     def rejects(self, spec: ExitSpec, host: str) -> int:
         """该出口组在 host 上当前连续被拒次数."""
@@ -362,7 +381,7 @@ class ExitLease:
         - Cloudflare 质询 (``challenged``): 计划里有多个出口且非粘性时, 该出口组在这个 host 上按 ``BLOCK_LADDER`` 暂停 (1 小时起) 并换出口;
           粘性 (账号站、登录态) 与单出口不暂停, 照原路径交给浏览器 / solver.
         - 没有质询特征的 403 / 406 (``fingerprint_trial``: 正在换指纹试探的质询不算): 非粘性、非钉住、计划里有多个出口时按出口计连续次数,
-          达到 ``REJECT_THRESHOLD`` 且别的出口在该 host 上成功过并现在可用, 暂停该出口组 (``REJECT_LADDER``) 并换; 条件不满足照常记失败.
+          达到 ``REJECT_THRESHOLD`` 且别的出口近 30 分钟内在该 host 上成功过并现在可用 (只对页面 host, 资源下载不计), 暂停该出口组 (``REJECT_LADDER``) 并换; 条件不满足照常记失败.
         - 其余 (5xx / 404 / 解析错误) 是站点的事, 不归咎出口.
         """
         router = self.router
@@ -376,6 +395,8 @@ class ExitLease:
             logger.info("proxy exit cooled", exit=self.name, host=self.host, cool_s=seconds)
             return not self.plan.sticky
         if challenged and not self.pinned and not self.plan.sticky and len(self.plan.exits) > 1:
+            if router.health.ready_in(self.spec.group, self.host) > 0:  # 已在暂停中: 不再升档, 只换出口
+                return True
             seconds = router.health.cool(
                 self.spec, self.host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note="challenge"
             )
@@ -388,6 +409,7 @@ class ExitLease:
             and not self.pinned
             and not self.plan.sticky
             and len(self.plan.exits) > 1
+            and router.is_page_host(self.host)  # 图床 / 资源下载的 403 (缺图等) 与出口无关
         ):
             seconds = router.health.reject(self.spec, self.host, self.plan.exits)
             if seconds is not None:
@@ -454,6 +476,10 @@ class ExitRouter:
             if plan is not None:
                 return plan
         return None
+
+    def is_page_host(self, host: str | None) -> bool:
+        """host 是站点页面的 host (计划里精确匹配); 按图床域匹配到的资源下载不算."""
+        return host is not None and host in self._plans
 
     def exit_names(self) -> list[str]:
         """全部出现过的出口名 (去重, 保序)."""

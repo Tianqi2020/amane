@@ -15,6 +15,7 @@ from amane.net.errors import RequestError
 from amane.net.http import RateLimiters, WebClient
 from amane.net.proxy_pool import (
     ALL_COOLING_WAIT_MAX,
+    BLOCK_LADDER,
     REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
@@ -477,6 +478,60 @@ class TestRejectedExitBreaker:
         clock.now += REJECT_LADDER[0] + 1
         assert bad.failed(status=403) is True  # 恢复后只要再被拒一次就重新暂停, 且升档
         assert health.ready_in(bad.spec.group, HOST) == REJECT_LADDER[1]
+
+    @pytest.mark.asyncio
+    async def test_concurrent_rejections_pause_only_the_first_rung(self) -> None:
+        clock = FakeClock()
+        router, health = _router(_hot(self._TWO, {"sticky_exit": False}), clock)
+        bad, good = await self._leases(router)
+        good.ok()
+        verdicts = [bad.failed(status=403) for _ in range(REJECT_THRESHOLD + 2)]  # 已发出的请求几乎同时回 403
+        assert verdicts[-3:] == [True, True, True]
+        assert health.ready_in(bad.spec.group, HOST) == REJECT_LADDER[0]
+
+    @pytest.mark.asyncio
+    async def test_reject_ladder_is_independent_of_429_count(self) -> None:
+        router, health = _router(_hot(self._TWO, {"sticky_exit": False}))
+        bad, good = await self._leases(router)
+        good.ok()
+        health.cool(bad.spec, HOST, None)
+        health.cool(bad.spec, HOST, None)  # 两次 429 冷却
+        good.ok()
+        health._cool[(bad.spec.group, HOST)].until = 0.0
+        for _ in range(REJECT_THRESHOLD):
+            bad.failed(status=403)
+        assert health.ready_in(bad.spec.group, HOST) == REJECT_LADDER[0]
+
+    @pytest.mark.asyncio
+    async def test_only_recent_success_of_other_exit_counts(self) -> None:
+        clock = FakeClock()
+        router, health = _router(_hot(self._TWO, {"sticky_exit": False}), clock)
+        bad, good = await self._leases(router)
+        good.ok()
+        clock.now += 1801.0  # 别的出口的成功太久以前了
+        for _ in range(REJECT_THRESHOLD + 1):
+            assert bad.failed(status=403) is False
+        assert health.ready_in(bad.spec.group, HOST) == 0
+
+    @pytest.mark.asyncio
+    async def test_asset_download_rejections_do_not_trip(self) -> None:
+        asset = "img.cdn.test"
+        hot = _hot(self._TWO, {"sticky_exit": False})
+        router, health = _router(hot)
+        bad, good = await self._leases(router)
+        good.ok()
+        bad.host = asset  # 图床域 / 资源下载: 不在页面 host 的计划里 (按域名匹配)
+        assert router.is_page_host(asset) is False
+        for _ in range(REJECT_THRESHOLD + 1):
+            assert bad.failed(status=403) is False
+        assert health.ready_in(bad.spec.group, asset) == 0
+
+    @pytest.mark.asyncio
+    async def test_concurrent_challenges_pause_only_the_first_rung(self) -> None:
+        router, health = _router(_hot(self._TWO, {"sticky_exit": False}))
+        bad, _good = await self._leases(router)
+        assert [bad.failed(status=403, challenged=True) for _ in range(4)] == [True] * 4
+        assert health.ready_in(bad.spec.group, HOST) == BLOCK_LADDER[0]
 
 
 class TestDownScope:

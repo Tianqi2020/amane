@@ -303,6 +303,7 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
         raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
     if isinstance(payload, ScrapePayload) and not await _partial_scrape_has_entry(repo, payload, {}):
+        _log_partial_skipped("tasks_submit", [payload.number])
         raise HTTPException(status_code=404, detail=f"番号 {payload.number} 还没刮过, 不能只重做一部分, 请整部刮削")
     if task_type is TaskType.SCRAPE:
         # 同一文件已有排队中的刮削任务时覆盖其载荷而不新建. 单部手动刮削归「零散任务」组.
@@ -508,12 +509,18 @@ async def _partial_scrape_has_entry(repo: Repository, payload: ScrapePayload, kn
     return known[key]
 
 
+def _log_partial_skipped(source: str, numbers: list[str]) -> None:
+    """(fork) 只重做部分的刮削因番号不在库被拒: 记一条 INFO (数量 + 最多 5 个番号样本 + 提交来源), 事后能查是谁交的."""
+    logger.info("partial scrape skipped: no entry", source=source, count=len(numbers), samples=numbers[:5])
+
+
 async def _resolve_batch_submission(
     submission: TaskSubmission,
     repo: Repository,
     files_by_id: dict[int, MediaFile],
     known_actors: set[int],
     known_numbers: dict[str, bool],
+    partial_skipped: list[str],
 ) -> tuple[TaskType, BaseModel] | None:
     """解析单条提交; 目标实体不存在返回 None (计入 missing), 参数级错误照常抛出."""
     if isinstance(submission, LegacyCleanupSubmission):
@@ -521,7 +528,10 @@ async def _resolve_batch_submission(
     if isinstance(submission, ScrapeSubmission):
         media = files_by_id.get(submission.media_id) if submission.media_id is not None else None
         payload = submission.build_payload(media)
-        if payload is None or not await _partial_scrape_has_entry(repo, payload, known_numbers):
+        if payload is None:
+            return None
+        if not await _partial_scrape_has_entry(repo, payload, known_numbers):
+            partial_skipped.append(payload.number)
             return None
         return TaskType.SCRAPE, payload
     if isinstance(submission, ActorScrapeSubmission):
@@ -570,9 +580,12 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
     missing = 0
     skipped = 0
     known_numbers: dict[str, bool] = {}
+    partial_skipped: list[str] = []
     for submission in submissions:
         try:
-            entry = await _resolve_batch_submission(submission, repo, files_by_id, known_actors, known_numbers)
+            entry = await _resolve_batch_submission(
+                submission, repo, files_by_id, known_actors, known_numbers, partial_skipped
+            )
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
@@ -589,6 +602,9 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
                 continue
             seen.add(key)
         entries.append(entry)
+
+    if partial_skipped:
+        _log_partial_skipped("tasks_batch_submit", partial_skipped)
 
     # (fork) 只补某一站的刮削: 该站该号最近已成功取到的不再重复提交 (计入 skipped).
     scrape_positions = [

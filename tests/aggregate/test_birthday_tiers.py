@@ -2,16 +2,23 @@
 
 from typing import Any
 
+import pytest
+
 from amane.aggregate.actor_identity import (
     DEFAULT_BIRTHDAY_TIERS,
     Evidence,
     FieldVote,
+    LibraryValue,
     apply_year_only_rule,
+    resolve_site_results,
     source_group,
     tier_rank,
     vote_fields,
 )
+from amane.aggregate.actor_vote import minority_conflicts
+from amane.crawlers import site_roles
 from amane.crawlers.actor.models import ActorMetadata
+from amane.crawlers.registry import registry
 
 
 def _m(birthday: str) -> ActorMetadata:
@@ -76,8 +83,6 @@ def test_age_contradiction_switches_to_other_year() -> None:
 
 # --- 审核修补 (PR 308) ---
 
-from amane.aggregate.actor_identity import LibraryValue, resolve_site_results  # noqa: E402
-from amane.aggregate.actor_vote import minority_conflicts  # noqa: E402
 
 _ORDER = ["minnano", "av_league", "javdb", "javdatabase", "sougouwiki", "avbase", "wikipedia"]
 
@@ -241,11 +246,6 @@ def test_previous_default_table_saved_in_settings_is_replaced_by_the_new_default
 
 
 # --- 官方档按站类别匹配 (不写死片商站名) ---
-
-import pytest  # noqa: E402
-
-from amane.crawlers import site_roles  # noqa: E402
-from amane.crawlers.registry import registry  # noqa: E402
 
 
 def test_studio_official_sites_and_their_archives_rank_as_official_without_being_named() -> None:
