@@ -1,14 +1,18 @@
-"""批量刮削全部结束后自动排一次导演 / 演员查重 (fork, 台账 Q210).
+"""批量刮削全部结束后自动排一次分类查重 (fork, 台账 Q210; 系列 / 制作商 / 发行商 / 标签 12-21 起).
 
 刮削按名字新建导演、演员实体, 只差全半角 / 大小写 / 标点的写法会各建一条, 站点改名的演员也会留下同一批站点 id 的两条实体.
 这些查重任务原本只能手动提交, 刮削之后没人跑就一直留着. 现在一个请求分组 (批量提交、扫描、重新刮削、恢复...) 里的任务全部做完、
-其中做完的刮削类任务 (SCRAPE / REFRESH, 演员刮削不算) 不少于 ``MIN_BATCH_TASKS`` 条、全局没有还在跑的刮削时, 排三个任务,
-每个分组只排一次 (分组参数里的 ``post_dedup`` 标记). 三个任务在 worker 里互斥 (``MUTUALLY_EXCLUSIVE_TYPES``), 同一分类的查重任务也一个接一个跑 (``_SERIAL_FIELDS``):
+其中做完的刮削类任务 (SCRAPE / REFRESH, 演员刮削不算) 不少于 ``MIN_BATCH_TASKS`` 条、全局没有还在跑的刮削时, 排下面这些任务,
+每个分组只排一次 (分组参数里的 ``post_dedup`` 标记). 它们在 worker 里互斥 (``MUTUALLY_EXCLUSIVE_TYPES``), 同一分类的查重任务也一个接一个跑 (``_SERIAL_FIELDS``):
 
 1. 导演查重 (``FACET_DEDUP``, ``auto_only_key``): 只自动合并比对键相同的, 不调大模型, 打码还原与规则候选一律进审核页;
 2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做); 自动合并后会照常排 NFO 同步 (``facet_dedup.sync_nfo``);
 3. 演员站点 id 核对 (``ACTOR_DUP_MERGE``, 台账 Q185): 强证据自动合并, 弱证据进审核页. 它原先只能手动提交, 刮削新建的改名演员
    (同一批站点 id 的两条实体) 因此一直留着; 12-15 开发库实测: 重刮后新建 N 个演员, 预演 4 组强证据 (浅田結梨 / 深田結梨等) 与 31 组弱证据没人跑.
+4. 系列、制作商、发行商、标签查重 (``FACET_DEDUP``, ``deterministic_only``): 不靠大模型的自动合并照做 (比对键、DMM 系列编号、期号、
+   复合片商、写法变体、打码还原; 受 ``facet_dedup.auto_merge`` 管), 不调大模型、不找相近写法 (留给手动查重), 待审只追加.
+   原先这四类只能手动查重: 刮削 / 重算采用写出的新写法 (12-21 审计: MUDR-141 离线重刮后系列写成「女子高生」, 同系列另两部是 DMM 写法
+   「女子○生」) 在分类页分成两个, 等到有人手动查重才并 (用户 12-17 定同一个 DMM 系列编号下的写法一律自动合并).
 
 自动合并的口径一律沿用这些任务自己的规则 (含 ``facet_dedup.auto_merge``), 这里不另定标准.
 """
@@ -24,10 +28,13 @@ from ..handlers.models import ActorDupMergePayload, FacetDedupPayload
 
 logger = structlog.get_logger()
 
-__all__ = ["MIN_BATCH_TASKS", "PostBatchDedup", "chain_after"]
+__all__ = ["DETERMINISTIC_KINDS", "MIN_BATCH_TASKS", "PostBatchDedup", "chain_after"]
 
 MIN_BATCH_TASKS = 5
 """分组里做完的刮削类任务至少这么多才算「一批」; 单部影片的手动刮削不触发."""
+
+DETERMINISTIC_KINDS = (FacetKind.SERIES, FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.TAG)
+"""批量刮削后按「只做确定性合并」查重的分类 (人名分类另走 ``auto_only_key``)."""
 
 
 class PostBatchDedup:
@@ -48,6 +55,10 @@ class PostBatchDedup:
                 FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False, auto_only_key=True).model_dump(mode="json"),
             ),
             (TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=False).model_dump(mode="json")),
+            *(
+                (TaskType.FACET_DEDUP, FacetDedupPayload(kind=kind, deterministic_only=True).model_dump(mode="json"))
+                for kind in DETERMINISTIC_KINDS
+            ),
         ]
 
     async def resume(self) -> None:

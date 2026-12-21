@@ -9,6 +9,8 @@
 词表能把打码唯一还原成库里那个唯一的完整写法时自动合并, 标准名取完整写法; 能对上几个完整写法、词表还原的不是它、或词表定不了但打码夹在字中间的进审核;
 打码在开头结尾或挨着空白的 (多是「24人の○○」这类占位) 与只有 × * 的 (多是分隔符) 不提. 演员不做这一步; 关闭 ``unmask.enabled`` 时也不做.
 自动查重 (批量刮削之后排的, ``auto_only_key``) 只自动合并比对键相同的: 不调大模型, 打码还原与规则候选一律进审核, 待审只追加不替换.
+(fork) 批量刮削之后系列 / 制作商 / 发行商 / 标签另排「只做确定性合并」(``deterministic_only``): 不调大模型, 上面这些不靠大模型的自动合并
+(比对键、DMM 系列编号、期号、复合片商、写法变体、打码还原) 照常做; 相近写法 (要大模型) 与差一两个字的候选不找, 留给手动查重; 待审只追加不替换.
 比对键之外还有两把键 (``utils/name_variant_key.py``): 日文新字体折成旧字体 (``気/氣/气``)、落单括号当撇号 (``K」S``) 之后相同的,
 确定是同一个名字, 自动合并 (演员进审核); 有歧义的新字体 (``芸/藝``) 才相同的进审核. 系列另看 DMM 系列编号 (快照里的 ``series_id``):
 同一个编号下的不同写法自动合并 (标准名取 DMM 快照当前给的写法); 编号不同的两个系列不在这些步骤里合并, 也不提相近.
@@ -700,11 +702,13 @@ def _different_last(answer: Sequence[FacetGroup]) -> list[FacetGroup]:
 class _Run:
     """一次查重的累计: 结果计数、待审草稿与要同步 NFO 的改名."""
 
-    def __init__(self, kind: FacetKind, *, auto_only_key: bool = False) -> None:
+    def __init__(self, kind: FacetKind, *, auto_only_key: bool = False, deterministic_only: bool = False) -> None:
         self.kind = kind
         self.auto_only_key = (
             auto_only_key  # (fork) 批量刮削后的自动查重: 只自动合并比对键相同的, 其余一律进待审, 不调大模型
         )
+        self.deterministic_only = deterministic_only
+        """(fork) 批量刮削后系列 / 制作商 / 发行商 / 标签的自动查重: 不靠大模型的自动合并照做, 不调大模型、不找相近写法."""
         self.result = FacetDedupResult(kind=kind)
         self.pending: list[tuple[FacetGroupDraft, dict[str, int]]] = []
         self.variants: dict[frozenset[str], list[VariantEvidence]] = {}
@@ -744,6 +748,11 @@ class _Run:
         self.series_studios: dict[str, set[str]] = {}
         """系列名 → 它下面影片的片商集合 (只有系列查重才有)."""
 
+    @property
+    def unattended(self) -> bool:
+        """(fork) 批量刮削后自动排的两种查重: 不调大模型, 待审只追加不替换 (手动查重里大模型分出的待审组不能被冲掉)."""
+        return self.auto_only_key or self.deterministic_only
+
 
 def _body(actor: Actor) -> dict[str, int]:
     """演员的身高 / 三围 (有值的才给), 查重比对内容用."""
@@ -775,7 +784,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         self._stage_names = StageNameUpdater(repo, hot)
 
     async def handle(self, payload: FacetDedupPayload) -> TaskResult[FacetDedupResult]:
-        run = _Run(payload.kind, auto_only_key=payload.auto_only_key)
+        run = _Run(payload.kind, auto_only_key=payload.auto_only_key, deterministic_only=payload.deterministic_only)
         declined = await self._repo.list_facet_dedup_declined(payload.kind)
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
         if payload.kind == FacetKind.SERIES and await self._strip_custom_markers(run, entities, declined):
@@ -816,9 +825,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 await self._merge_masked(run, remaining, declined)
                 held = {name for draft, _counts in run.pending for name in draft.names} | run.settled
                 remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
-            await self._merge_similar(run, remaining, declined)
-            if payload.kind in _NEAR_KINDS:
-                await self._add_near_drafts(run, declined)
+            if (
+                not run.deterministic_only
+            ):  # (fork) 相近写法要大模型判, 差一两个字的要排除大模型判过不同的: 都留给手动查重
+                await self._merge_similar(run, remaining, declined)
+                if payload.kind in _NEAR_KINDS:
+                    await self._add_near_drafts(run, declined)
             if payload.kind == FacetKind.SERIES:
                 await self._flag_series_names(run, declined)
             if payload.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER):
@@ -868,13 +880,13 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         return changed
 
     async def _save_pending(self, run: _Run) -> None:
-        """待审结果落库. 自动查重 (``auto_only_key``) 只追加, 不整体替换: 手动查重里大模型分出的待审组不能被没调大模型的这次冲掉.
+        """待审结果落库. 自动查重 (``auto_only_key`` / ``deterministic_only``) 只追加, 不整体替换: 手动查重里大模型分出的待审组不能被没调大模型的这次冲掉.
 
         (fork) 涉及 0 部影片的名字的待审不出 (演员除外: 没有影片的演员可能有资料): 空条目没有可合并、可判的, 由空条目清理删掉
         (``db/repos/orphans.py``); 出了卡反倒让它一直留着."""
         if run.kind is not FacetKind.ACTOR:
             run.pending = [(draft, counts) for draft, counts in run.pending if not _names_empty(draft.names, counts)]
-        if not run.auto_only_key:
+        if not run.unattended:
             await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
             return
         for draft, _counts in run.pending:
@@ -1811,7 +1823,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         consumed: set[str] = set()
         if run.kind == FacetKind.SERIES:
             candidates = await self._settle_distinct_series(run, entities, candidates)
-        if self._grouper is None or run.auto_only_key:
+        if self._grouper is None or run.unattended:
             run.result.llm_unconfigured = self._grouper is None
         else:
             if not run.profiles:
