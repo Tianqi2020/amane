@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ...db.models import SortOrder, TaskGroupKind, TaskType
 from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
+from ...handlers.rule_rerun import adopt_payload  # (fork) 与自动重跑的采用同一份载荷
 from ...lineage import recompute as store_api
 from ...reviews.rejudge.service import rescrape_payload_for
 from ...scheduler.interactive import interactive_priority
@@ -123,15 +124,7 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
         if body.digests is not None and body.digests.get(metadata_id) != (result or {}).get("digest"):
             stale.append(metadata_id)
             continue
-        payloads.append(
-            ScrapePayload(
-                number=meta.number,
-                content_type=meta.content_type,
-                variant=meta.variant or "",
-                offline=True,
-                no_organize=True,
-            )
-        )
+        payloads.append(adopt_payload(meta))
     group = (
         await repo.create_task_group(
             TaskGroupKind.BATCH_SUBMIT, "", {"source": "recompute_adopt", "submissions": len(payloads)}

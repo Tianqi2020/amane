@@ -50,6 +50,10 @@
 
 界面在系统页「来源追溯」分页最下面的「离线重算」一节: 发起 (范围、每秒几部、「允许调用模型」默认关并说明)、运行列表、按状态 / 字段筛选的结果表、逐字段差异展开、多选「采用 (只刮削, 不整理)」.
 
+## 规则登记与自动重跑
+
+改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change: none <理由>`. 开发版启动时 (`app/bootstrap.py`, worker 启动前) `handlers/rule_rerun.py::queue_rule_rerun` 对还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 跑完记下这些登记已重跑, 并对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 取消 / 失败不记已重跑 (下次启动再排), 已有离线重算在排队 / 运行时这次不排. 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
+
 ## 存量与验收
 
 - 新增表随 `lineage.db` 打开时建立, 无存量需要迁移.

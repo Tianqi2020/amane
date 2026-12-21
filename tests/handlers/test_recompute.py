@@ -12,10 +12,12 @@ import pytest_asyncio
 
 from amane.aggregate.stale import IDENTITY_MARK, identity_mark
 from amane.config import HotSettings
+from amane.db.models import TaskType
 from amane.enums import GenreMappingAction, GenreMappingOrigin
 from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler, ScrapePayload
 from amane.lineage import recompute as store_api
 from amane.lineage import runtime as lineage_runtime
+from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LineageStore
 from amane.observability.recorder import _recorder_ctx
 from amane.parsing import ContentType
@@ -167,6 +169,34 @@ async def test_rule_change_shows_up_as_a_tags_difference_and_adopting_writes_the
     assert factory.total_fetches() == 0
     written = await repo.get_metadata(metadata_id)
     assert written is not None and written.tags == candidate
+
+
+@pytest.mark.asyncio
+async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrations(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 规则登记的自动重跑: 跑完对有差异的片排离线采用 (后继任务), 记下替哪些登记重跑过; 不带这两项的运行照旧不排后续."""
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    code = next(g.code for g in load_genres() if g.ja == "尻フェチ")
+    await repo.set_genre_mapping("巨乳", GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code)
+    handler, factory = _recompute(repo, resource_store)
+
+    plain = await handler.handle(RecomputePayload(scope="all", max_per_second=200))
+    assert plain.result is not None and plain.result.differs == 1 and plain.followups == []
+    assert await rerun_rule_ids(lineage) == set()
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="all", max_per_second=200, adopt_differs=True, rule_change_ids=["PR142", "PR266"])
+    )
+
+    assert outcome.success and outcome.result is not None
+    assert (outcome.result.differs, outcome.result.auto_adopted, outcome.result.auto_held) == (1, 1, [])
+    (followup,) = outcome.followups
+    assert followup.key == f"adopt:{metadata_id}" and followup.task_type is TaskType.SCRAPE
+    assert followup.payload["offline"] is True and followup.payload["no_organize"] is True
+    assert await rerun_rule_ids(lineage) == {"PR142", "PR266"}
+    assert factory.total_fetches() == 0
 
 
 @pytest.mark.asyncio

@@ -872,7 +872,7 @@ class SourcesBackfillResult(BaseModel):
 class RecomputePayload(BaseModel):
     """离线重算: 用来源库里的当前快照、按当前规则与设置, 在沙盒里把刮削管线算一遍, 与主库里这部片当前的值比对, 结果记进第二层的重算表.
 
-    不请求网站、不读 NAS、不写主库 / ``field_values`` / ``identity_judgments`` / NFO / 图片, 不排任何后续任务; 默认不调模型 (需要模型才算得出的字段只记「需要模型」).
+    不请求网站、不读 NAS、不写主库 / ``field_values`` / ``identity_judgments`` / NFO / 图片, 不排后续任务 (``adopt_differs`` 除外); 默认不调模型 (需要模型才算得出的字段只记「需要模型」).
     只经 ``POST /api/recompute`` 提交."""
 
     scope: Literal["all", "metadata_ids", "rule_change_id", "stale_since"] = "all"
@@ -917,6 +917,13 @@ class RecomputePayload(BaseModel):
     batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
     run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")
     after_id: int | None = Field(default=None, description="只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)")
+    adopt_differs: bool = Field(
+        default=False,
+        description="(fork) 跑完后对「有差异」的片排离线采用 (有字段从有值变成空的不采用, 留给人审); 规则登记的自动重跑用 (handlers/rule_rerun.py)",
+    )
+    rule_change_ids: list[str] = Field(
+        default_factory=list, description="(fork) 这次重算替哪些规则登记重跑: 跑完记成已重跑 (lineage/rule_reruns.py)"
+    )
 
 
 class RecomputeResult(BaseModel):
@@ -950,6 +957,10 @@ class RecomputeResult(BaseModel):
     duration_s: float = 0.0
     processes: int = 1
     """(fork) 实际用了几个进程算 (1 = 本进程; 子进程起不来退回本进程时也是 1)."""
+    auto_adopted: int = 0
+    """(fork) ``adopt_differs`` 时排了离线采用的片数."""
+    auto_held: list[int] = Field(default_factory=list)
+    """(fork) ``adopt_differs`` 时因有字段从有值变成空而没自动采用、留给人审的影片 id."""
 
 
 # --- OUTPUTS CHECK ---

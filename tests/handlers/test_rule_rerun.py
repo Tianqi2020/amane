@@ -1,0 +1,164 @@
+"""(fork) 影片规则登记的自动重跑: 启动时排全库离线重算、跑完的运行里有差异的排离线采用 (有字段变空的留给人审); 登记表本身的约束."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import pytest_asyncio
+
+from amane.db.models import Metadata, TaskStatus, TaskType
+from amane.handlers.rule_rerun import ADOPT_PRIORITY, adopt_followups, lost_fields, queue_rule_rerun
+from amane.lineage import recompute as store_api
+from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
+from amane.lineage.rule_changes_movie import MOVIE_RULES
+from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
+from amane.lineage.store import LineageStore
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+_AT = datetime(2026, 12, 20, tzinfo=UTC)
+
+
+def _change(rule_id: str, subject: str = "movie") -> RuleChange:
+    return RuleChange(
+        id=rule_id,
+        title="t",
+        effective_at=_AT,
+        commit="",
+        subject="movie" if subject == "movie" else "actor",
+        rerun_task=TaskType.SCRAPE if subject == "movie" else TaskType.ACTOR_SCRAPE,
+    )
+
+
+@pytest_asyncio.fixture
+async def lineage(tmp_path: Path) -> AsyncGenerator[LineageStore]:
+    store = LineageStore(tmp_path / "lineage.db")
+    yield store
+    await store.close()
+
+
+async def _movie(repo: Repository, number: str) -> int:
+    async with repo._write_session() as session:
+        row = Metadata(number=number)
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+        assert row.id is not None
+        return row.id
+
+
+def test_movie_registrations_are_unique_in_time_order_and_belong_to_movies() -> None:
+    ids = [c.id for c in RULE_CHANGES]
+    assert len(ids) == len(set(ids))
+    registered = {rule_id for rule_id, *_ in MOVIE_RULES}
+    movie = [c for c in RULE_CHANGES if c.id in registered]
+    assert len(movie) == len(MOVIE_RULES)
+    assert [c.effective_at for c in movie] == sorted(c.effective_at for c in movie)
+    assert all(c.subject == "movie" and c.effective_at.tzinfo is not None and c.title for c in movie)
+
+
+@pytest.mark.parametrize(
+    ("detail", "changed", "expected"),
+    [
+        ({"tags": {"stored": ["a"], "candidate": ["b"]}}, ["tags"], []),
+        ({"series": {"stored": "S", "candidate": None}}, ["series"], ["series"]),
+        ({"plot": {"stored": "あらすじ", "candidate": ""}}, ["plot"], ["plot"]),
+        (
+            {"tags": {"stored": ["a"], "candidate": []}, "label": {"stored": "L", "candidate": "M"}},
+            ["tags", "label"],
+            ["tags"],
+        ),
+        ({"external_ids": {"stored": {"dmm": "x"}, "candidate": {}}}, ["external_ids"], ["external_ids"]),
+        ({"series": {"stored": None, "candidate": "S"}}, ["series"], []),  # 补上值不算
+        ({"plot": {"stored": "旧", "candidate": None}}, ["tags"], []),  # 锁定字段 (不在会改的字段里) 采用不改
+        ({"runtime": {"stored": 0, "candidate": None}}, ["runtime"], ["runtime"]),  # 0 是值
+        ({"tags": "broken"}, ["tags"], []),  # 明细坏了不当丢值
+        ({}, ["tags"], []),
+    ],
+)
+def test_lost_fields_only_counts_changed_fields_that_become_empty(
+    detail: dict[str, Any], changed: list[str], expected: list[str]
+) -> None:
+    assert lost_fields(detail, changed) == expected
+
+
+@pytest.mark.asyncio
+async def test_queue_marks_without_a_task_on_an_empty_library_then_queues_one_full_recompute(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    changes = (_change("T1"), _change("A1", "actor"))
+    assert await queue_rule_rerun(repo, lineage, changes) is None  # 新装: 第二层还没建, 不为记一笔去建库
+    assert not Path(lineage.path).exists()
+    await lineage.connection()
+    assert await queue_rule_rerun(repo, lineage, changes) is None  # 库里没有影片: 直接记下, 不排任务
+    assert await rerun_rule_ids(lineage) == {"T1"}  # 演员登记不归这里
+    assert await repo.count_tasks(task_types=[TaskType.RECOMPUTE]) == 0
+    assert await queue_rule_rerun(repo, lineage, changes) is None  # 都重跑过了
+
+    await _movie(repo, "AAA-001")
+    changes = (*changes, _change("T2"), _change("T3"))
+    task_id = await queue_rule_rerun(repo, lineage, changes)
+    assert task_id is not None
+    task = await repo.get_task(task_id)
+    assert task is not None and task.type is TaskType.RECOMPUTE and task.status is TaskStatus.QUEUED
+    assert task.payload["scope"] == "all" and task.payload["adopt_differs"] is True
+    assert task.payload["rule_change_ids"] == ["T2", "T3"] and task.payload["allow_model_calls"] is False
+    groups_before = len(await repo.list_task_groups())
+
+    assert await queue_rule_rerun(repo, lineage, changes) is None  # 已有离线重算在排队: 不再排, 也不留空组
+    assert await repo.count_tasks(task_types=[TaskType.RECOMPUTE]) == 1
+    assert len(await repo.list_task_groups()) == groups_before
+    assert await rerun_rule_ids(lineage) == {"T1"}  # 跑完才记
+    assert await queue_rule_rerun(repo, None, changes) is None  # 第二层不可用
+
+
+@pytest.mark.asyncio
+async def test_adopt_followups_take_this_runs_differs_and_hold_the_ones_that_lose_a_value(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    plain, emptied, same, locked, other_run = [await _movie(repo, f"AAA-00{i}") for i in range(1, 6)]
+
+    def differs(run_id: str, metadata_id: int, changed: list[str], detail: dict[str, Any]) -> dict[str, Any]:
+        row = store_api.result_row(run_id=run_id, metadata_id=metadata_id, number="X", variant="", status="differs")
+        return {**row, "changed_fields": store_api._j(changed), "detail": store_api.pack_detail(detail)}
+
+    await store_api.save_results(
+        lineage,
+        [
+            differs("r1", plain, ["tags"], {"tags": {"stored": ["a"], "candidate": ["b"]}}),
+            differs("r1", emptied, ["series"], {"series": {"stored": "S", "candidate": None}}),
+            store_api.result_row(run_id="r1", metadata_id=same, number="X", variant="", status="same"),
+            differs(
+                "r1",
+                locked,
+                ["tags"],
+                {"tags": {"stored": ["a"], "candidate": ["b"]}, "plot": {"stored": "旧", "candidate": ""}},
+            ),
+            differs("r0", other_run, ["tags"], {"tags": {"stored": ["a"], "candidate": ["b"]}}),
+            differs("r1", 999, ["tags"], {"tags": {"stored": ["a"], "candidate": ["b"]}}),  # 片已不在
+        ],
+    )
+
+    followups, held = await adopt_followups(repo, lineage, "r1")
+
+    assert [f.key for f in followups] == [f"adopt:{plain}", f"adopt:{locked}"]
+    assert held == [emptied]
+    first = followups[0]
+    assert first.task_type is TaskType.SCRAPE and first.priority == ADOPT_PRIORITY
+    assert first.payload["offline"] is True and first.payload["no_organize"] is True
+    assert first.payload["number"] == "AAA-001"
+
+
+@pytest.mark.asyncio
+async def test_mark_rerun_keeps_one_current_row_per_registration(lineage: LineageStore) -> None:
+    await mark_rerun(lineage, ["T1", "T2", "T1"], run_id="r1", task_id=5)
+    await mark_rerun(lineage, ["T2"], run_id="r2", task_id=6)
+    await mark_rerun(lineage, [], run_id="r3", task_id=7)
+    assert await rerun_rule_ids(lineage) == {"T1", "T2"}
+    rows = await lineage.rows("rule_change_reruns", current=True)
+    assert sorted((r["rule_change_id"], r["run_id"]) for r in rows) == [("T1", "r1"), ("T2", "r2")]
