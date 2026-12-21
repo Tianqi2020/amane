@@ -82,6 +82,7 @@ from ..repo_types import (
     user_evidence_fields,
 )
 from ..review_rejudge_models import RejudgeSettleHook  # (fork)
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from ..series_census import load_series_census  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
@@ -397,11 +398,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if id_subquery_sql is not None:
             conditions.append(col(Metadata.id).in_(text(id_subquery_sql)))
         if keyword:
-            search_pattern = f"%{keyword}%"
+            search_pattern = contains_pattern(keyword)
             conditions.append(
                 or_(
-                    col(Metadata.number).ilike(search_pattern),
-                    col(Metadata.title).ilike(search_pattern),
+                    col(Metadata.number).ilike(search_pattern, escape=LIKE_ESCAPE),
+                    col(Metadata.title).ilike(search_pattern, escape=LIKE_ESCAPE),
                     localized_match(NameKind.TITLE, Metadata.title, search_pattern),  # (fork) 片名中文版
                 )
             )

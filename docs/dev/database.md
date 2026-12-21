@@ -31,6 +31,8 @@ r18 库由项目导入 / 管理但 schema 不受我们控制, **不能纳入 Ale
 
 `MediaFile.metadata_id` 的部分索引排除 `NULL`: 未关联文件不参与启动期统计, 避免片库筛选按每条元数据重复扫描媒体文件表.
 
+(fork) 按用户输入的文字做「包含」匹配一律用 `src/amane/db/search_pattern.py::contains_pattern` 配 `escape=LIKE_ESCAPE`, `%` 与 `_` 按字面匹配; 上游新加的 `ilike(f"%{…}%")` 合并时一并换掉.
+
 ## 写入事务边界
 
 这类写入读取前统一经 `src/amane/db/repos/base.py::acquire_write_lock` 取得写锁 (条目的 upsert / update / merge、分类治理、用户标签挂载、整理侧 `MediaFile.path` 的改路径); 事务由 Repo 公开方法提交, `src/amane/db/repos/facet_helpers.py` 内的 helper 不提交. 也可写成带源状态谓词的单条 UPDATE 并检查命中行数 (任务状态迁移, 见 `src/amane/db/repos/tasks.py`).

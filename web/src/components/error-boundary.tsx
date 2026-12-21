@@ -18,8 +18,8 @@ interface ErrorFallbackProps {
   onRetry: () => void;
 }
 
-/** 兜底界面: 走 i18n, 语言切换后随之更新. */
-function ErrorFallback({ message, onRetry }: ErrorFallbackProps) {
+/** 兜底界面: 走 i18n, 语言切换后随之更新. 单个页面的错误也用它 (`route-error.tsx`, fork). */
+export function ErrorFallback({ message, onRetry }: ErrorFallbackProps) {
   const { t } = useTranslation("common");
   return (
     <Alert

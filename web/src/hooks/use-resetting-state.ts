@@ -10,7 +10,8 @@ export function useResettingState<T>(
 ): [T, Dispatch<SetStateAction<T>>] {
   const [state, setState] = useState(factory);
   const [prevKey, setPrevKey] = useState(resetKey);
-  if (prevKey !== resetKey) {
+  // (fork) 按 Object.is 比较: 键为 NaN (如网址里的编号不是数字) 时 !== 恒为真, 每次渲染都重设直至报错.
+  if (!Object.is(prevKey, resetKey)) {
     setPrevKey(resetKey);
     setState(factory());
   }

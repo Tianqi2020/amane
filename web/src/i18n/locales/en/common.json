@@ -57,6 +57,12 @@
     "reconnecting": "Reconnecting",
     "unsavedChanges": "You have unsaved changes"
   },
+  "unsavedGuard": {
+    "title": "Unsaved changes",
+    "message": "These changes are lost if you leave now.",
+    "leave": "Leave without saving",
+    "stay": "Stay"
+  },
   "detailOrigin": {
     "back": "Back"
   },
@@ -211,7 +217,8 @@
     "title": "Page error",
     "description": "Rendering this page threw an uncaught exception; details below",
     "retry": "Retry",
-    "switchServer": "Switch server"
+    "switchServer": "Switch server",
+    "invalidParams": "Ignored invalid URL parameters: {{params}}"
   },
   "testMode": {
     "badge": "Test mode",

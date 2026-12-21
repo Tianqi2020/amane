@@ -216,7 +216,7 @@ function ProblemDetails() {
     retry: false,
   });
   const items = data?.items ?? [];
-  if (data && items.length === 0) {
+  if (data && data.total === 0) {
     return (
       <Text size="xs" c="dimmed">
         {t("outputs.problemsEmpty")}

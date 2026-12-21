@@ -993,7 +993,9 @@ function TasksPage() {
         <ListToolbar
           totalPages={totalPages}
           page={search.page}
-          onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+          onChange={(page, options) =>
+            void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+          }
           trailing={narrow ? undefined : treeActionButtons}
           header={narrow || !hasBatchActions ? undefined : batchActionButtons}
         >

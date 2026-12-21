@@ -73,6 +73,7 @@ import { ProxyImage } from "@/components/media/proxy-image";
 import { type ActorTableColumnKey, useUIStore } from "@/stores/ui";
 import classes from "./actor-table.module.css";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
+import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
 import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 
 /** 表头可排序列 = ActorSortField 全集 (与 SortMenu 对齐). */
@@ -368,7 +369,7 @@ export interface ActorTableProps {
   order: SortOrder | undefined;
   /** 可见集合的标识; 变化时清空多选. 见 useIdSelection. */
   selectionScope: string;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   onSort: (field: ActorSortField) => void;
 }
 
@@ -705,9 +706,9 @@ export function ActorTable({
     batchFavorite.isPending;
   // 行内星标不并入 busy: 它只影响自身, 不应禁用批量区与其它行的动作.
 
-  function handlePageChange(p: number) {
+  function handlePageChange(...args: Parameters<PageChange>) {
     clear();
-    onPageChange(p);
+    onPageChange(...args);
   }
 
   function columnWidth(key: keyof typeof DEFAULT_COLUMN_WIDTHS): number {

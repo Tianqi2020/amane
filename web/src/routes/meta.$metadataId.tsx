@@ -226,7 +226,8 @@ function TitleDetailPage() {
   const id = Number(metadataId);
   const validId = Number.isInteger(id) && id > 0;
   const [prevId, setPrevId] = useState(id);
-  if (id !== prevId) {
+  // (fork) 网址里的编号不是数字时 id 为 NaN, 须按 Object.is 比较.
+  if (!Object.is(id, prevId)) {
     setPrevId(id);
     setPlayingTrailer(false);
     setThumbBroken(false);

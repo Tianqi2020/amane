@@ -73,17 +73,25 @@ typecheck-pyright:
 typecheck-ty:
     uv run ty check
 
-# web: oxlint + oxfmt + tsc + i18n
+# web: oxlint + oxfmt + tsc + i18n + vitest
 # (fork) 生成的 client 不入库 (见 .gitignore), tsc 前必须先生成
-# (fork) vite-lan-access: dev server 的局域网放行与转发, 选项改错时局域网请求会被当成本机, 静态检查看不出
+# (fork) 前端单元测试 (vitest, 不需要浏览器) 一并跑: 上游没有, ci-test 也不装 Node
 [working-directory('web')]
 check-web: generate
     pnpm check
-    pnpm exec vitest run vite-lan-access.test.ts
+    pnpm test
 
 # worker 数按逻辑核计: `-n auto` 按物理核计, 在超线程机器 (含 GitHub runner, 4 vCPU / 2 物理核) 上只开一半
 test: fixtures
     uv run pytest tests/ -q -n logical --dist worksteal
+
+# (fork) 浏览器测试 (仅 Linux, 断网跑), 参数原样传给 Playwright, 如 `just e2e uat-library -g 收藏`; 用本机已有的 Chromium 时设 AMANE_E2E_CHROMIUM
+e2e *args: generate _web-bundle
+    uv run --no-sync python -m scripts.e2e.run {{ args }}
+
+[working-directory('web')]
+_web-playwright:
+    pnpm exec playwright install --with-deps chromium
 
 # Test with coverage (CI artifact)
 test-cov: fixtures
@@ -100,6 +108,9 @@ ci-static: ci-sync generate lint typecheck check-web _web-bundle
 
 # 测试不依赖 Node 与前端产物, CI 的 test job 因此不安装 Node / pnpm
 ci-test: _ci-sync-python test-cov
+
+# (fork) CI: 浏览器测试, 见 docs/dev/testing.md「浏览器测试」
+ci-ui: ci-sync _web-playwright e2e
 
 # Windows CI: 仅 Python 测试. generate / 前端 / lint / typecheck / coverage
 # 与 OS 无关, 由 Ubuntu `just ci` 覆盖. 不获取 crawler fixture (采集用例不依赖盘符).

@@ -8,6 +8,7 @@ import { SortableTh } from "@/components/common/sortable-th";
 import { ShownName } from "@/components/localized-names/shown-name";
 import { FacetFavoriteStar } from "@/components/media/facet-favorite-star";
 import { shelfReleaseRange } from "@/lib/series-shelf";
+import { type PageChange } from "@/hooks/use-page-in-range";
 
 export function SeriesShelfTable({
   items,
@@ -25,7 +26,7 @@ export function SeriesShelfTable({
   emptyMessage: string;
   totalPages: number;
   page: number;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   sortBy: SeriesShelfSort;
   order: SortOrder;
   onSort: (field: SeriesShelfSort) => void;
