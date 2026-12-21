@@ -14,15 +14,20 @@
    原先这四类只能手动查重: 刮削 / 重算采用写出的新写法 (12-21 审计: MUDR-141 离线重刮后系列写成「女子高生」, 同系列另两部是 DMM 写法
    「女子○生」) 在分类页分成两个, 等到有人手动查重才并 (用户 12-17 定同一个 DMM 系列编号下的写法一律自动合并).
 
+(12-21 审计 P3) 零散刮削 / 不足一批的刮削不触发上面的批量查重: ``sweep_idle`` 在分组通知时看五类分类实体的最大 id, 有新建就在空闲时 (没有刮削在跑) 给
+有新实体的那几类排一次同样的不调模型的查重, 有冷却、同载荷不重复排.
+
 自动合并的口径一律沿用这些任务自己的规则 (含 ``facet_dedup.auto_merge``), 这里不另定标准.
 """
 
+import time
 from collections.abc import Awaitable, Callable, Sequence
 
 import structlog
 
 from ..config import HotSettings
 from ..db.models import FacetKind, TaskType
+from ..db.repos.post_batch_dedup import BUSY_TYPES
 from ..db.repository import Repository
 from ..handlers.models import ActorDupMergePayload, FacetDedupPayload
 
@@ -37,12 +42,18 @@ DETERMINISTIC_KINDS = (FacetKind.SERIES, FacetKind.STUDIO, FacetKind.PUBLISHER, 
 """批量刮削后按「只做确定性合并」查重的分类 (人名分类另走 ``auto_only_key``)."""
 
 
+IDLE_SWEEP_COOLDOWN = 600.0
+"""(12-21 审计 P3) 空闲兜底查重两次之间至少隔这么多秒 (单位: 单调时钟秒)."""
+
+
 class PostBatchDedup:
     """挂在 worker 的分组通知上: 通知里的分组若刚做完一批刮削, 就排自动查重."""
 
     def __init__(self, repo: Repository, get_hot: Callable[[], HotSettings]) -> None:
         self._repo = repo
         self._get_hot = get_hot
+        self._watermark: dict[str, int] | None = None
+        self._last_sweep = float("-inf")
 
     def wanted(self) -> list[tuple[TaskType, dict[str, object]]]:
         return [
@@ -68,9 +79,37 @@ class PostBatchDedup:
         except Exception:
             logger.warning("post-batch dedup resume failed", exc_info=True)
 
+    async def sweep_idle(self) -> list[int]:
+        """(12-21 审计 P3) 零散 / 不足一批的刮削没有批量触发: 新建了系列 / 片商 / 厂牌 / 标签 / 导演实体后, 空闲时 (没有刮削、演员刮削在排队或运行)
+        给有新实体的那几类排一次确定性查重 (系列 / 片商 / 厂牌 / 标签 ``deterministic_only``, 导演 ``auto_only_key``). 靠各类实体当前最大 id 的变化发现
+        「新建了实体」(首次只记基线, 不排); 两次之间有冷却 (``IDLE_SWEEP_COOLDOWN``), 同载荷已在队列里的不重复排. 返回新排的任务 id."""
+        if not self._get_hot().facet_dedup.auto_after_batch:
+            return []
+        held = self._get_hot().worker.held_types
+        if await self._repo.any_active_task([t for t in BUSY_TYPES if t not in held]):
+            return []
+        mark = await self._repo.facet_entity_watermark()
+        if self._watermark is None:
+            self._watermark = mark
+            return []
+        changed = [kind for kind, top in mark.items() if top != self._watermark.get(kind)]
+        if not changed or time.monotonic() - self._last_sweep < IDLE_SWEEP_COOLDOWN:
+            return []
+        wanted = [(t, p) for t, p in self.wanted() if p.get("kind") in changed]
+        created = await self._repo.queue_unique_system_tasks(wanted)
+        self._watermark = mark
+        self._last_sweep = time.monotonic()
+        if created:
+            logger.info("idle facet dedup queued", kinds=changed, task_ids=[t.id for t in created])
+        return [t.id for t in created if t.id is not None]
+
     async def on_groups(self, group_ids: Sequence[int]) -> None:
         if not self._get_hot().facet_dedup.auto_after_batch:
             return
+        try:
+            await self.sweep_idle()
+        except Exception:
+            logger.warning("idle facet dedup sweep failed", exc_info=True)
         held = self._get_hot().worker.held_types
         # 推迟的分组 (条件满足但全局还有刮削在跑) 的「待查重」标记写在库里: 下一次任何分组通知 (那些刮削结束时会来) 或启动时再试,
         # 重启 / 重建 worker 都不丢, 保证最终触发 (PR 226 遗留).

@@ -317,3 +317,47 @@ async def test_pending_group_scan_is_limited_newest_first(repo: Repository) -> N
     for gid in ids:
         await _dedup(repo).on_groups([gid])
     assert await repo.pending_post_dedup_groups(limit=2) == [ids[2], ids[1]]
+
+
+async def _new_series(repo: Repository, number: str, series: str) -> None:
+    await repo.upsert_metadata(number, series=series)
+
+
+@pytest.mark.asyncio
+async def test_idle_sweep_queues_dedup_only_for_kinds_with_new_entities(repo: Repository) -> None:
+    """(12-21 审计 P3) 零散刮削新建了系列实体: 空闲时只排系列的确定性查重, 首次只记基线."""
+    dedup = _dedup(repo)
+    assert await dedup.sweep_idle() == []  # 基线
+    await _new_series(repo, "AAA-001", "虚構系列甲")
+    queued = await dedup.sweep_idle()
+    assert len(queued) == 1
+    tasks = await _auto_tasks(repo)
+    assert [(t.type, t.payload.get("kind"), t.payload.get("deterministic_only")) for t in tasks] == [
+        (TaskType.FACET_DEDUP, "series", True)
+    ]
+    assert await dedup.sweep_idle() == []  # 没有新实体
+
+
+@pytest.mark.asyncio
+async def test_idle_sweep_waits_for_running_scrapes_has_a_cooldown_and_never_duplicates(repo: Repository) -> None:
+    dedup = _dedup(repo)
+    await dedup.sweep_idle()
+    await _new_series(repo, "AAA-001", "虚構系列甲")
+    busy = await repo.create_tasks(TaskType.SCRAPE, [ScrapePayload(number="BUSY-1")])
+    assert await dedup.sweep_idle() == []  # 刮削还在跑: 先不查, 标记不动
+    await _finish(repo, busy)
+    assert len(await dedup.sweep_idle()) == 1
+    await _new_series(repo, "AAA-002", "虚構系列乙")
+    assert await dedup.sweep_idle() == []  # 冷却中
+    dedup._last_sweep = float("-inf")
+    assert await dedup.sweep_idle() == []  # 上一条同载荷的查重还在排队: 不重复排
+    assert len(await _auto_tasks(repo)) == 1
+
+
+@pytest.mark.asyncio
+async def test_idle_sweep_respects_the_switch(repo: Repository) -> None:
+    dedup = _dedup(repo, enabled=False)
+    await dedup.sweep_idle()
+    await _new_series(repo, "AAA-001", "虚構系列甲")
+    assert await dedup.sweep_idle() == []
+    assert await _auto_tasks(repo) == []

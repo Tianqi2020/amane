@@ -12,7 +12,7 @@ from sqlalchemy import func, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType
+from ..models import Director, Publisher, Series, Studio, Tag, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType
 from .base import RepositoryMixinBase, acquire_write_lock
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _loose_group_id, _payload_dict, _PendingTask
 
@@ -198,3 +198,55 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         if created:
             self._notify_groups([target_group])
         return PostBatchOutcome(created)
+
+    async def facet_entity_watermark(self) -> dict[str, int]:
+        """(fork, 12-21 审计 P3) 五类分类实体各自当前最大的 id: 刮削新建实体 (自增 id) 会让它变大, 用来发现「新建了实体」而不必在每个写库处埋点."""
+        out: dict[str, int] = {}
+        async with self._session() as session:
+            for kind, model in (
+                ("director", Director),
+                ("tag", Tag),
+                ("studio", Studio),
+                ("publisher", Publisher),
+                ("series", Series),
+            ):
+                out[kind] = int((await session.exec(select(func.max(col(model.id))))).one() or 0)
+        return out
+
+    async def any_active_task(self, task_types: Collection[TaskType]) -> bool:
+        """这些类型有没有排队 / 运行中的任务."""
+        if not task_types:
+            return False
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(col(Task.id))
+                    .where(col(Task.type).in_(list(task_types)), col(Task.status).in_(_ACTIVE_STATUSES))
+                    .limit(1)
+                )
+            ).first()
+        return row is not None
+
+    async def queue_unique_system_tasks(self, wanted: Sequence[tuple[TaskType, dict[str, object]]]) -> list[Task]:
+        """把 ``wanted`` 排进「系统任务」组; 同类型同载荷已有排队 / 运行中的不重复排."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            target_group = await _loose_group_id(session, system=True)
+            pending: list[_PendingTask] = []
+            for task_type, payload in wanted:
+                body = _payload_dict(payload)
+                running = (
+                    await session.exec(
+                        select(col(Task.payload)).where(
+                            col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES)
+                        )
+                    )
+                ).all()
+                if any(existing == body for existing in running):
+                    continue
+                pending.append(_PendingTask(task_type, body, 0, None, target_group))
+            created = await _insert_tasks(session, pending)
+            await session.commit()
+        if created:
+            self._notify_groups([target_group])
+        return created
