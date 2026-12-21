@@ -71,13 +71,15 @@ async def plan_actor_withdrawal(
     snapshots: Mapping[str, ActorMetadata],
     kept: Mapping[str, ActorMetadata],
     order: Sequence[str],
+    weak_alias_sites: Collection[str] = (),
 ) -> WithdrawPlan:
     """只算计划不写库 (预演与执行共用同一条路径)."""
-    if actor.id is None or not untrusted:
+    if actor.id is None or (not untrusted and not weak_alias_sites):
         return WithdrawPlan()
     user_trusted = await repo.trusted_actor_sites(actor.id)
     untrusted = {site: status for site, status in untrusted.items() if site not in user_trusted}
-    if not untrusted:
+    weak_alias_sites = [site for site in weak_alias_sites if site not in user_trusted]
+    if not untrusted and not weak_alias_sites:
         return WithdrawPlan()
     aliases = await repo.get_actor_aliases(actor.id)
     values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
@@ -97,6 +99,7 @@ async def plan_actor_withdrawal(
         locked=locked_fields_of(actor),
         display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
         provider_ids=dict(actor.provider_ids or {}),
+        weak_alias_sites=weak_alias_sites,
     )
 
 
@@ -109,9 +112,12 @@ async def withdraw_untrusted(
     kept: Mapping[str, ActorMetadata],
     order: Sequence[str],
     batch_id: str | None = None,
+    weak_alias_sites: Collection[str] = (),
 ) -> WithdrawOutcome:
     """按计划回撤并返回计划与批次号 (空计划不写库); 被锁、已不在的项由仓库层跳过并记日志."""
-    plan = await plan_actor_withdrawal(repo, actor, untrusted=untrusted, snapshots=snapshots, kept=kept, order=order)
+    plan = await plan_actor_withdrawal(
+        repo, actor, untrusted=untrusted, snapshots=snapshots, kept=kept, order=order, weak_alias_sites=weak_alias_sites
+    )
     if actor.id is None or not plan:
         return WithdrawOutcome(plan)
     batch = batch_id or f"withdraw-{actor.id}-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"

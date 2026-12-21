@@ -435,3 +435,19 @@ async def test_provider_id_withdrawal_applies_and_reverts(repo: Repository) -> N
     assert (await repo.revert_site_withdrawals(actor.id, "wikipedia")).done == 1
     back = await repo.get_actor(actor.id)
     assert back is not None and back.provider_ids == {"minnano": "123", "wikidata": "Q1"}
+
+
+def test_aliases_listed_only_by_weak_pages_are_withdrawn() -> None:
+    """(用户 12-21 第 8 项) 只凭名字规则采用的弱页面列过的别名撤; 别的站也列着的不动."""
+    weak = ActorMetadata(name="展示名", aliases=["混进来的人", "共有的名字"])
+    good = ActorMetadata(name="展示名", aliases=["共有的名字"])
+    plan = plan_withdrawal(
+        display_name="展示名",
+        aliases=["混进来的人", "共有的名字"],
+        field_sources={},
+        values={},
+        untrusted={},
+        snapshots={"minnano": weak, "javdb": good},
+        weak_alias_sites=["minnano"],
+    )
+    assert [a.name for a in plan.aliases] == ["混进来的人"]

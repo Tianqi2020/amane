@@ -33,6 +33,7 @@ from ..aggregate.actor_identity import (
     resolve_site_results,
     snapshot_fingerprint,
     stored_values,
+    weak_sites,
 )
 from ..aggregate.actor_identity_rules import (  # (fork)
     AUTO_VIRTUAL_SOURCE,
@@ -872,6 +873,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
                 kept=resolution.kept,
                 order=[str(s) for s in profile_sites],
+                weak_alias_sites=sorted(weak_sites(resolution, resolution.kept)),
             )
             if withdrawn.plan:
                 rec.update_summary(

@@ -169,6 +169,7 @@ def plan_withdrawal(
     locked: Collection[ActorField] = (),
     display_shared: bool = False,
     provider_ids: Mapping[str, str] | None = None,
+    weak_alias_sites: Collection[str] = (),
 ) -> WithdrawPlan:
     """回撤计划.
 
@@ -177,21 +178,23 @@ def plan_withdrawal(
     ``snapshots``: 站点结果 (本次结果盖在库里存的快照上), 用来认别名出自哪些站.
     ``kept``: 本次被采用的站点结果, 字段回退到其中第一个给值的; 没有就清空 (性别例外: 保留原值, 只撤来源记录).
     ``values``: 演员当前的字段值 (记原值).
+    ``weak_alias_sites``: (fork, 用户 12-21 第 8 项) 只凭名字规则采用的弱页面 (``actor_identity.weak_sites``): 它们不再写别名, 只有它们列过的别名也撤 (别的站也列着的不动).
     ``provider_ids``: 演员当前的外部编号; 给过它的页面全是整条不用的站、被采用的站都没给的撤 (同字段口径, 不受别名收窄).
     """
     plan = WithdrawPlan()
-    if not untrusted:
+    if not untrusted and not weak_alias_sites:
         return plan
     kept = kept or {}
     display_key = identity_key(display_name) if display_name else ""
     bad = _qualifying_sites(untrusted, snapshots, display_key, display_shared=display_shared)
+    alias_bad = bad | set(weak_alias_sites)
     alias_locked = ActorField.ALIASES in locked
 
     names = [a for a in aliases if a and a != display_name and identity_key(a) != display_key]
     origins = known_name_origins(names, snapshots)
     for name in names:
         sites = origins.get(name, frozenset())
-        if not sites or not sites <= bad:
+        if not sites or not sites <= alias_bad:
             continue  # 没有站点列过 (手工) 或还有可信的站列着: 不动
         if alias_locked:
             plan.skipped_locked.append(f"别名:{name}")
