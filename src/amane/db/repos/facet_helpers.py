@@ -90,6 +90,7 @@ from ..repo_types import (
     _facet_primary_order,
     _utcnow,
 )
+from ..series_state import note_series  # (fork)
 from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
@@ -2078,6 +2079,7 @@ async def sync_metadata_facets(session: AsyncSession, meta: Metadata) -> None:
         await _get_or_create_named(session, Publisher, meta.publisher)
     if meta.series:
         await _get_or_create_named(session, Series, meta.series)
+        note_series(session, [meta.series])  # (fork, 12-21 系列门槛) 提交前判断是否激活
 
 
 async def _load_named_sources[T: _NamedEntity](

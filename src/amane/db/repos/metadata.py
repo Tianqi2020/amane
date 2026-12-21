@@ -83,6 +83,8 @@ from ..repo_types import (
 )
 from ..review_rejudge_models import RejudgeSettleHook  # (fork)
 from ..series_census import load_series_census  # (fork)
+from ..series_state import BackfillResult, backfill_activation, note_series
+from ..series_state import is_active as series_is_active
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     apply_facet_rules_in_memory,
@@ -764,6 +766,19 @@ class MetadataRepoMixin(RepositoryMixinBase):
             stmt = select(col(Metadata.id), metadata_vr_predicate()).where(col(Metadata.id).in_(unique))
             rows = (await session.exec(stmt)).all()
             return {row_id: bool(vr) for row_id, vr in rows if row_id is not None}
+
+    async def series_active(self, name: str | None) -> bool:  # (fork, 12-21 系列门槛)
+        """这个系列名的系列已激活 (本库没弃置的影片 >= 2 部过, 只升不降). 没有这个系列 / 名字为空返回 False."""
+        async with self._session() as session:
+            return await series_is_active(session, name)
+
+    async def backfill_series_activation(self) -> BackfillResult:  # (fork, 12-21 系列门槛)
+        """启动时补算存量系列的激活状态 (升级前没有 ``activated_at``). 不排 NFO 过期检查: 存量 NFO 的核对由启动自动重算后的那一次全量检查负责."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            result = await backfill_activation(session)
+            await session.commit()
+        return result
 
     async def maker_lexicon(self, *, fresh: bool = False) -> MakerLexicon:  # (fork)
         """库里已有的片商 / 发行商写法, 判定复合写法「品牌/上级」能不能拆用 (``aggregate/maker_composite``); 只读, 短时间内共用缓存."""
@@ -1523,6 +1538,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None or metadata.discarded_at is not None:
                 return None
+            note_series(
+                session, [metadata.series]
+            )  # (fork, 12-21 系列门槛) 部数变了: 提交前判断 (只升不降, 弃置不会降级)
             now = _utcnow()
             metadata.discarded_at = now
             metadata.discard = record.model_dump(mode="json")
@@ -1555,6 +1573,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if metadata.discarded_at is not None:
                 metadata.discarded_at = None
                 metadata.discard = None
+                note_series(session, [metadata.series])  # (fork, 12-21 系列门槛) 取消弃置: 部数回升, 可能激活
                 metadata.updated_at = _utcnow()
                 session.add(metadata)
                 await session.commit()

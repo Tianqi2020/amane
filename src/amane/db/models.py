@@ -1055,6 +1055,9 @@ class Series(SQLModel, table=True):
     #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
     match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
+    #: (fork, 12-21 系列门槛) 系列激活时间: 本库没弃置的影片 >= 2 部时写一次, 之后不清空 (只升不降); 空为「未成系列」.
+    #: 部数用查询算 (``db/series_state.py``), 不存死数.
+    activated_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
