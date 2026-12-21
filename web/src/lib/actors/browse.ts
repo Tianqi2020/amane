@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { ActorGender, ActorOverviewFilter, ListActorsData } from "@/client/types.gen";
 import { ACTOR_OVERVIEW_FILTERS, ACTOR_SORT_FIELDS, SORT_ORDERS } from "@/lib/exhaustive-maps";
 import { coerceIdList, facetIdListSchema } from "@/lib/facets";
+import { favoriteFlagSchema } from "@/lib/favorite-flag"; // (fork)
 
 export type ActorListQuery = NonNullable<ListActorsData["query"]>;
 
@@ -217,6 +218,8 @@ export const actorsBrowseSearchSchema = z.object({
   order: z.enum(SORT_ORDERS).catch("desc").default("desc"),
   page: z.coerce.number().int().min(1).catch(1).default(1),
   saved_query_id: z.coerce.number().int().positive().optional(),
+  /** (fork) 收藏按钮: 只看收藏的演员. */
+  favorite: favoriteFlagSchema,
   ...actorFilterSearchSchema.shape,
 });
 
@@ -322,6 +325,7 @@ export function actorListQueryFromSearch(search: ActorsBrowseSearch): ActorListQ
     birthplace: search.birthplace,
     overview_translation: search.overview_translation,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
+    ...(search.favorite ? { favorite: true } : {}), // (fork)
   };
 }
 
@@ -369,8 +373,10 @@ export function clearActorBrowseFilters({
   view,
   sort_by,
   order,
+  favorite,
 }: ActorsBrowseSearch): ActorsBrowseSearch {
-  return { view, sort_by, order, page: 1, gender: [] };
+  // (fork) 收藏按钮不是筛选条件, 清除筛选时保留.
+  return { view, sort_by, order, favorite, page: 1, gender: [] };
 }
 
 const calendarDateSchema = z.iso.date();

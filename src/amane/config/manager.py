@@ -3627,6 +3627,22 @@ class UiConfig(SettingsModel):
         return list(dict.fromkeys(value))
 
 
+class SeriesShelfConfig(SettingsModel):
+    """(fork) 片库「系列」页签海报模式: 每个系列一行, 放不下时左右翻. 只由前端读取."""
+
+    edge_hover_flip: bool = Field(
+        default=False,
+        description="鼠标停在一行最左或最右那部影片上一段时间后自动往前 / 往后翻; 关闭时只有两边的箭头区能翻",
+    )
+    edge_hover_seconds: int = Field(
+        default=3,
+        ge=1,
+        le=30,
+        json_schema_extra={"x-visible-when": {"field": "edge_hover_flip", "in": ["true"]}},
+        description="停多少秒才开始自动翻 (停在两边的箭头区上不用等)",
+    )
+
+
 class CommunityCastConfig(SettingsModel):
     """(fork) FC2 社区记载 (``community_cast/``) 的界面选项."""
 
@@ -4018,6 +4034,7 @@ class HotSettings(SettingsModel):
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
     community_cast: CommunityCastConfig = Field(default_factory=CommunityCastConfig)  # (fork)
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
+    series_shelf: SeriesShelfConfig = Field(default_factory=SeriesShelfConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
     series_catalog: SeriesCatalogConfig = Field(default_factory=SeriesCatalogConfig)  # (fork)

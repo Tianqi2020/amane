@@ -79,6 +79,9 @@ import {
 import { metaListDefaults } from "@/lib/nav-defaults";
 import { toneColor } from "@/lib/ui-colors";
 import { useUIStore } from "@/stores/ui";
+import { FavoriteToggle } from "@/components/library-shelf/favorite-toggle"; // (fork)
+import { LibrarySeriesPage } from "@/components/library-shelf/library-series-page"; // (fork)
+import { LibraryTabs } from "@/components/library-shelf/library-tabs"; // (fork)
 import classes from "./meta.module.css";
 
 const FILTERED_IDS_LIMIT = 5000;
@@ -95,8 +98,14 @@ function toEmbeddingKind(value: string): EmbeddingKind | undefined {
 export const Route = createFileRoute("/meta/")({
   validateSearch: metaSearchSchema.transform(normalizeMetadataMatchAny),
   search: { middlewares: [stripSearchParams({ view: "grid", page: 1 })] },
-  component: MetaIndexPage,
+  component: MetaIndexRoute, // (fork)
 });
+
+/** (fork) 「系列」页签是另一页 (`components/library-shelf/`), 影片页签仍是下面的片库页. */
+function MetaIndexRoute() {
+  const tab = Route.useSearch({ select: (search) => search.tab });
+  return tab === "series" ? <LibrarySeriesPage /> : <MetaIndexPage />;
+}
 
 function parseHasFiles(value: "true" | "false" | undefined): HasFilesFilter {
   if (value === "true") return true;
@@ -200,6 +209,7 @@ function MetaIndexPage() {
     performer_flag: performerFlag.level ?? undefined,
     performer_category: performerFlag.category ? [performerFlag.category] : undefined,
     plot_translation: plotTranslation ?? undefined,
+    favorite: search.favorite, // (fork) 收藏按钮
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -503,21 +513,33 @@ function MetaIndexPage() {
       title={<Title order={2}>{t("common:nav.meta")}</Title>}
       actions={<ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />}
       viewSwitch={
-        <EnumToggle
-          options={VIEW_OPTIONS}
-          value={search.view}
-          getLabel={(v) => (v === "list" ? t("view.list") : t("view.grid"))}
-          onChange={(v) =>
-            void navigate({
-              search: (prev) => ({
-                ...prev,
-                view: v,
-                page: 1,
-              }),
-            })
-          }
-        />
+        // (fork) 视图切换右边是收藏按钮
+        <Group gap="sm" wrap="nowrap">
+          <EnumToggle
+            options={VIEW_OPTIONS}
+            value={search.view}
+            getLabel={(v) => (v === "list" ? t("view.list") : t("view.grid"))}
+            onChange={(v) =>
+              void navigate({
+                search: (prev) => ({
+                  ...prev,
+                  view: v,
+                  page: 1,
+                }),
+              })
+            }
+          />
+          <FavoriteToggle
+            active={search.favorite === true}
+            onChange={(next) =>
+              void navigate({
+                search: (prev) => ({ ...prev, favorite: next ? true : undefined, page: 1 }),
+              })
+            }
+          />
+        </Group>
       }
+      tabs={<LibraryTabs active="movies" />} // (fork)
       summary={
         <Text size="sm" c="dimmed">
           {t("common:pagination.totalItems", { count: total })}
@@ -935,7 +957,7 @@ function MetaIndexPage() {
             }
             items={gridItems}
             loading={!seedReady || (gridQuery.isLoading && gridItems.length === 0)}
-            emptyMessage={t("empty")}
+            emptyMessage={search.favorite ? t("libraryShelf.noFavoriteMovies") : t("empty")} // (fork)
             imageUrlOf={(item) => {
               const hit = semanticHits.get(item.id);
               return hit?.kind === "still" ? hit.resource_url : undefined;

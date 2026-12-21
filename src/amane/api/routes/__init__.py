@@ -52,6 +52,7 @@ from .schedules import router as schedules_router
 from .semantic import router as semantic_router
 from .series_catalogs import router as series_catalogs_router
 from .series_folder_reviews import router as series_folder_reviews_router
+from .series_shelf import router as series_shelf_router  # (fork)
 from .site_cookies import router as site_cookies_router
 from .site_pauses import router as site_pauses_router
 from .sources import router as sources_router
@@ -135,4 +136,5 @@ router.include_router(agent_agui_router)
 router.include_router(saved_queries_router)
 router.include_router(semantic_router)
 router.include_router(series_catalogs_router)
+router.include_router(series_shelf_router)  # (fork)
 router.include_router(ws_router)

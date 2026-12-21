@@ -74,6 +74,7 @@ from .series_catalogs import (
     WorkTraitsUpdate,
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
+from .series_shelf import SeriesShelfRepoMixin, SeriesShelfRow, SeriesShelfSort  # (fork)
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
@@ -170,6 +171,9 @@ __all__ = [
     "SeriesFolderReviewRow",
     "SeriesFolderReviewsRepoMixin",
     "SeriesRef",
+    "SeriesShelfRepoMixin",  # (fork)
+    "SeriesShelfRow",  # (fork)
+    "SeriesShelfSort",  # (fork)
     "SeriesWorkRow",
     "SourcesBackfillRepoMixin",
     "StageCounts",
