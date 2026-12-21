@@ -122,6 +122,7 @@ def _r18_work(row: R18SeriesWork) -> SeriesWork:
         or row.title_en,  # (fork) 日文标题为空的行用英文标题: 空标题在系列页无从辨认, 种类与画面形态也无从判
         release=row.release_date.isoformat() if row.release_date else None,
         cover_url=_r18_cover(row.jacket_full_url or row.jacket_thumb_url),
+        actors=row.actresses,  # (fork) DMM 一览不再列的作品只有 r18 这一行, 演员也从这里来
         still_sets=[gallery] if gallery else [],
     )
 

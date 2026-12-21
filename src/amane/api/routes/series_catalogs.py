@@ -32,6 +32,8 @@ from ...scheduler.interactive import interactive_priority  # (fork) 交互任务
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.downloads import DownloadBrief
 from ..models.series_catalogs import (
+    SeriesActorHint,
+    SeriesActorHintsResponse,
     SeriesAlertCountResponse,
     SeriesAlertItem,
     SeriesAlertsResponse,
@@ -52,6 +54,7 @@ from ..models.series_catalogs import (
     SeriesSourcesRequest,
     SeriesSubscriptionRequest,
     SeriesSubscriptionResponse,
+    SeriesWorkActorHints,
     SeriesWorkEdition,
     SeriesWorkItem,
     SeriesWorkKindRequest,
@@ -357,6 +360,24 @@ async def get_series_catalog(
     if await repo.get_series_catalog(catalog_id) is None:
         raise HTTPException(status_code=404, detail="清单不存在")
     return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden)
+
+
+@router.get("/by-catalog/{catalog_id}/actor-hints")
+async def get_series_actor_hints(catalog_id: int, repo: RepoDep) -> SeriesActorHintsResponse:
+    """(fork) 一览没给演员的作品, 按演员库里各站作品表推测的演员. 每次现算 (要扫全部演员的作品表, 约一两秒), 所以不并进清单详情."""
+    if await repo.get_series_catalog(catalog_id) is None:
+        raise HTTPException(status_code=404, detail="清单不存在")
+    hints = await repo.series_actor_hints(catalog_id)
+    return SeriesActorHintsResponse(
+        items=[
+            SeriesWorkActorHints(
+                number=number,
+                actors=[SeriesActorHint(name=actor.name, sites=actor.sites) for actor in found.actors],
+                agreed=found.agreed,
+            )
+            for number, found in hints.items()
+        ]
+    )
 
 
 @router.get("/by-series/{series_id}")

@@ -174,6 +174,28 @@ class SeriesWorkItem(BaseModel):
     """(fork) 加入下载的请求摘要 (没有请求为空; 已取消 / 已完成的也给, ``status`` 区分)."""
 
 
+class SeriesActorHint(BaseModel):
+    """(fork) 按演员库作品表推测的一位演员."""
+
+    name: str
+    sites: list[str]
+    """作品表列了这部的站点名."""
+
+
+class SeriesWorkActorHints(BaseModel):
+    """(fork) 一部作品的推测演员; 只供显示, 不入库."""
+
+    number: str
+    actors: list[SeriesActorHint]
+    agreed: bool
+    """两个以上站一致; False 为只有一个站有线索 (页面写明是哪个站)."""
+
+
+class SeriesActorHintsResponse(BaseModel):
+    items: list[SeriesWorkActorHints]
+    """只含有推测的作品; 一览给了演员的、演员库没线索的、几个站各说各的都不在里面."""
+
+
 class SeriesWorkKindRequest(BaseModel):
     kind: SeriesWorkKind | None
     """人工指定的种类; 空表示撤销人工分类, 下次分类时重判."""

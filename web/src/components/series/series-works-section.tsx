@@ -31,6 +31,7 @@ import type { ParseKeys, TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   batchSubmitTasksMutation,
+  getSeriesActorHintsOptions,
   getSeriesCatalogBySeriesOptions,
   getSeriesCatalogOptions,
   markSeriesWorksSeenMutation,
@@ -43,6 +44,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type {
   SeriesCatalogCounts,
+  SeriesWorkActorHints,
   SeriesWorkItem,
   SeriesWorkKind,
   SeriesWorkStatus,
@@ -280,9 +282,11 @@ const EDITION_CARD_WIDTH = 200;
 function OtherEditionsLine({
   work,
   worksByNumber,
+  actorHints,
 }: {
   work: SeriesWorkItem;
   worksByNumber: Map<string, SeriesWorkItem>;
+  actorHints: ActorHints;
 }) {
   const { t } = useTranslation("seriesGaps");
   const editions = work.other_editions.slice(0, EDITIONS_HOVER_MAX);
@@ -326,7 +330,7 @@ function OtherEditionsLine({
           {editions.map((edition) => {
             const full = findWork(worksByNumber, edition.number);
             return full ? (
-              <WorkCardView key={edition.number} work={full} readOnly />
+              <WorkCardView key={edition.number} work={full} readOnly actorHints={actorHints} />
             ) : (
               <Stack key={edition.number} gap={2} p="xs">
                 <Text size="sm" fw={600} ff="monospace">
@@ -358,6 +362,40 @@ function OtherEditionsLine({
   );
 }
 
+/** (fork) 番号 -> 按演员库推测的演员 (`GET /series-catalogs/by-catalog/{id}/actor-hints`). */
+type ActorHints = ReadonlyMap<string, SeriesWorkActorHints>;
+const NO_HINTS: ActorHints = new Map();
+
+/** 推测的演员: 斜体并写明出处, 与一览给的演员区分开; 提示框列出每位演员是哪些站列的. */
+function ActorHintLine({ hint, readOnly }: { hint: SeriesWorkActorHints; readOnly: boolean }) {
+  const { t } = useTranslation("seriesGaps");
+  const names = hint.actors.map((actor) => actor.name).join(" / ");
+  const sites = [...new Set(hint.actors.flatMap((actor) => actor.sites))].join(" / ");
+  return (
+    <Tooltip
+      multiline
+      maw={320}
+      disabled={readOnly}
+      label={
+        <>
+          <Text size="xs">
+            {t(hint.agreed ? "actorHints.agreedHint" : "actorHints.singleHint")}
+          </Text>
+          {hint.actors.map((actor) => (
+            <Text key={actor.name} size="xs">
+              {t("actorHints.listedBy", { name: actor.name, sites: actor.sites.join(" / ") })}
+            </Text>
+          ))}
+        </>
+      }
+    >
+      <Text size="xs" c="dimmed" fs="italic" lineClamp={1} data-testid="work-actor-hints">
+        {hint.agreed ? t("actorHints.agreed", { names }) : t("actorHints.single", { names, sites })}
+      </Text>
+    </Tooltip>
+  );
+}
+
 /**
  * 作品卡的纯展示部分. ``readOnly`` (悬浮窗里的版本作品卡): 没有改种类菜单、刮削按钮, 封面不能点,
  * 也没有「含其它版本」那一行.
@@ -366,6 +404,7 @@ function WorkCardView({
   work,
   readOnly = false,
   worksByNumber,
+  actorHints,
   kindMenu,
   footer,
   downloadBadge,
@@ -373,6 +412,7 @@ function WorkCardView({
   work: SeriesWorkItem;
   readOnly?: boolean;
   worksByNumber?: Map<string, SeriesWorkItem>;
+  actorHints: ActorHints;
   kindMenu?: ReactNode;
   footer?: ReactNode;
   /** 下载状态角标 (待下载 / 有链接 / 没找到 / 弃置 / 重下), 放在状态角标之后. */
@@ -380,8 +420,9 @@ function WorkCardView({
 }) {
   const { t } = useTranslation("seriesGaps");
   const release = formatReleaseYearMonth(work.release);
+  const hint = actorHints.get(work.number);
   return (
-    <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
+    <Card padding={0} radius="md" withBorder h="100%" style={{ overflow: "hidden" }}>
       <Box pos="relative">
         <SeriesWorkCover work={work} readOnly={readOnly} />
         <Group gap={4} pos="absolute" top={6} left={6}>
@@ -423,7 +464,7 @@ function WorkCardView({
           )}
         </Group>
       </Box>
-      <Stack gap={4} p="xs">
+      <Stack gap={4} p="xs" flex={1}>
         <Group gap="xs" justify="space-between" wrap="nowrap" data-testid="work-number-row">
           <Text size="sm" fw={600} ff="monospace">
             {work.number}
@@ -438,7 +479,7 @@ function WorkCardView({
           </Group>
         </Group>
         {!readOnly && work.other_editions.length > 0 && worksByNumber && (
-          <OtherEditionsLine work={work} worksByNumber={worksByNumber} />
+          <OtherEditionsLine work={work} worksByNumber={worksByNumber} actorHints={actorHints} />
         )}
         {work.title && (
           <Text size="xs" lineClamp={2}>
@@ -450,12 +491,18 @@ function WorkCardView({
             {work.actors.join(" / ")}
           </Text>
         )}
+        {work.actors.length === 0 && hint && <ActorHintLine hint={hint} readOnly={readOnly} />}
         {!work.in_source && (
           <Text size="xs" c="yellow">
             {t("notInSource")}
           </Text>
         )}
-        {footer}
+        {footer && (
+          // 标题、演员等行可有可无: 按钮行贴卡片底部, 同一行的卡片按钮对齐
+          <Box mt="auto" data-testid="work-card-footer">
+            {footer}
+          </Box>
+        )}
       </Stack>
     </Card>
   );
@@ -464,6 +511,7 @@ function WorkCardView({
 export function WorkCard({
   work,
   worksByNumber,
+  actorHints = NO_HINTS,
   onScrape,
   scraping,
   onSetKind,
@@ -471,6 +519,7 @@ export function WorkCard({
 }: {
   work: SeriesWorkItem;
   worksByNumber: Map<string, SeriesWorkItem>;
+  actorHints?: ActorHints;
   onScrape: (number: string) => void;
   scraping: boolean;
   onSetKind: (work: SeriesWorkItem, kind: SeriesWorkKind | null) => void;
@@ -483,6 +532,7 @@ export function WorkCard({
     <WorkCardView
       work={work}
       worksByNumber={worksByNumber}
+      actorHints={actorHints}
       downloadBadge={
         ui.badge && (
           <DownloadBadge
@@ -686,6 +736,15 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   const worksByNumber = useMemo(
     () => new Map((catalogWorks ?? []).map((work) => [work.number, work])),
     [catalogWorks],
+  );
+  // (fork) 推测演员要扫一遍演员库, 单独取, 不拖慢清单; 查不到或出错时卡片只是不出这一行.
+  const { data: hintData } = useQuery({
+    ...getSeriesActorHintsOptions({ path: { catalog_id: catalog?.id ?? 0 } }),
+    enabled: (catalogWorks ?? []).some((work) => work.actors.length === 0),
+  });
+  const actorHints = useMemo<ActorHints>(
+    () => new Map((hintData?.items ?? []).map((item) => [item.number, item])),
+    [hintData],
   );
   // 清单里没有正片时 (例如全是 AI 重制) 直接显示全部, 不出现空页.
   const onlyLimited = catalog != null && catalog.counts.total === 0 && catalog.counts.limited > 0;
@@ -910,6 +969,7 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
               key={work.number}
               work={work}
               worksByNumber={worksByNumber}
+              actorHints={actorHints}
               scraping={scrape.isPending}
               onScrape={(number) => scrapeNumbers([number])}
               onSetKind={(target, kind) =>

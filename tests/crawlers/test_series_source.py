@@ -9,7 +9,7 @@ import pytest
 
 from amane.crawlers import series as series_module
 from amane.crawlers.models import SeriesRef, SeriesWork
-from amane.crawlers.r18dev import R18Database
+from amane.crawlers.r18dev import R18Database, R18Repository
 from amane.crawlers.r18dev.models import R18Named, R18SeriesWork, R18WorkTraits
 from amane.crawlers.series import SeriesCatalogSource
 from amane.crawlers.series_kinds import RELEVANT_CATEGORY_IDS
@@ -184,6 +184,109 @@ async def test_list_works_keeps_every_cover_and_still_candidate(monkeypatch: pyt
         dmm_stills,
         [f"{PICS_CDN}/mono/movie/adult/1rctd072/1rctd072jp-{n}.jpg" for n in (1, 2, 3)],
     ]
+
+
+@pytest.mark.asyncio
+async def test_list_works_takes_actresses_from_r18_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DMM 一览给了演员的用 DMM 的; DMM 一览没给演员、或已不列这部作品 (只剩 r18 的行) 时用 r18 的出演女优."""
+    _fake_repo(
+        monkeypatch,
+        works=[
+            R18SeriesWork(content_id="abc00001", service_code="digital", dvd_id="ABC-001", actresses=["乙"]),
+            R18SeriesWork(content_id="abc00002", service_code="digital", dvd_id="ABC-002", actresses=["丙"]),
+            R18SeriesWork(content_id="abc00003", service_code="digital", dvd_id="ABC-003", actresses=["丁", "戊"]),
+            R18SeriesWork(content_id="abc00004", service_code="digital", dvd_id="ABC-004"),
+        ],
+    )
+    source = _source(
+        [
+            SeriesWork(number="ABC-001", content_id="abc00001", actors=["甲"]),
+            SeriesWork(number="ABC-002", content_id="abc00002"),
+        ]
+    )
+
+    works = {w.number: w.actors for w in await source.list_works("1")}
+
+    assert works == {"ABC-001": ["甲"], "ABC-002": ["丙"], "ABC-003": ["丁", "戊"], "ABC-004": []}
+
+
+class _ActressResult:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self._rows = rows
+
+    def mappings(self) -> _ActressResult:
+        return self
+
+    def all(self) -> list[dict[str, object]]:
+        return self._rows
+
+
+class _SeriesSession:
+    """``list_series_works`` 的两条查询: 系列下的作品行, 再按这些 cid 一次取出演女优; 记下每次的语句与参数."""
+
+    def __init__(self, works: list[dict[str, object]], cast: list[dict[str, object]]) -> None:
+        self._works = works
+        self._cast = cast
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    async def execute(self, statement: object, params: dict[str, object]) -> _ActressResult:
+        sql = str(statement)
+        self.calls.append((sql, params))
+        if "derived_video_actress" in sql:
+            return _ActressResult(self._cast)
+        if "FROM derived_video WHERE series_id" in sql:
+            return _ActressResult(self._works)
+        raise AssertionError(f"未预期的查询: {sql}")
+
+
+def _cast_row(
+    cid: str, kanji: str | None = None, kana: str | None = None, romaji: str | None = None
+) -> dict[str, object]:
+    return {"content_id": cid, "name_kanji": kanji, "name_kana": kana, "name_romaji": romaji}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cast", "expected"),
+    [
+        pytest.param([], {"abc00001": [], "abc00002": []}, id="no-actress"),
+        # 汉字名优先, 没有汉字名用假名, 都没有用罗马字; 顺序照查询结果 (按片里的出演顺序).
+        pytest.param(
+            [
+                _cast_row("abc00001", kanji="甲", kana="こう", romaji="Kou"),
+                _cast_row("abc00001", kana="おつ", romaji="Otsu"),
+                _cast_row("abc00002", romaji="Hei"),
+            ],
+            {"abc00001": ["甲", "おつ"], "abc00002": ["Hei"]},
+            id="name-fallback",
+        ),
+        # 同名只留一个; 名字全空的行不出空串.
+        pytest.param(
+            [_cast_row("abc00001", kanji="甲"), _cast_row("abc00001", kanji="甲"), _cast_row("abc00002")],
+            {"abc00001": ["甲"], "abc00002": []},
+            id="dedupe-and-blank",
+        ),
+    ],
+)
+async def test_repository_series_works_carry_actresses(
+    cast: list[dict[str, object]], expected: dict[str, list[str]]
+) -> None:
+    session = _SeriesSession(
+        [{"content_id": "abc00001", "dvd_id": "ABC-001"}, {"content_id": "abc00002", "dvd_id": "ABC-002"}], cast
+    )
+
+    works = await R18Repository(session).list_series_works(42)  # type: ignore[arg-type]
+
+    assert {w.content_id: w.actresses for w in works} == expected
+    assert session.calls[1][1] == {"cids": ["abc00001", "abc00002"]}  # 一次查完这一系列, 不逐部查
+
+
+@pytest.mark.asyncio
+async def test_repository_empty_series_skips_actress_query() -> None:
+    session = _SeriesSession([], [_cast_row("abc00001", kanji="甲")])
+
+    assert await R18Repository(session).list_series_works(42) == []  # type: ignore[arg-type]
+    assert len(session.calls) == 1
 
 
 def test_dmm_series_still_guesses() -> None:

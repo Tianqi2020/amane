@@ -67,6 +67,7 @@ class Repository(
     repos.LocalizedNamesRepoMixin,  # (fork)
     repos.FacetCoversRepoMixin,  # (fork)
     repos.SeriesShelfRepoMixin,  # (fork)
+    repos.SeriesActorHintsRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

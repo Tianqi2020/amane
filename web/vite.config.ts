@@ -4,6 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import legacy from "@vitejs/plugin-legacy";
 import { tanstackRouter } from "@tanstack/router-vite-plugin";
+import { apiProxy, lanAccessGuard } from "./vite-lan-access.ts"; // (fork) 允许访问的网段
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -79,6 +80,7 @@ export default defineConfig({
       renderLegacyChunks: false,
     }),
     viewportUnitFallback(),
+    lanAccessGuard(API_TARGET), // (fork)
   ],
   resolve: {
     alias: {
@@ -86,17 +88,14 @@ export default defineConfig({
     },
   },
   server: {
-    // (fork) 只监听 IPv4 回环: vite 默认的 "localhost" 在 Windows + 新版 Node 上可能只绑 ::1, 用 http://127.0.0.1:5173 打不开 (12-15 用户遇到).
-    // 写 127.0.0.1 后 localhost 也能打开 (浏览器对 localhost 会回落到 127.0.0.1), 仍不对局域网开放.
-    host: "127.0.0.1",
+    // (fork) 默认监听所有 IPv4 地址, 局域网里的设备能打开; 谁能用由 lanAccessGuard 按后端「允许访问的网段」放行.
+    // 不用 vite 默认的 "localhost": 在 Windows + 新版 Node 上它可能只绑 ::1, http://127.0.0.1:5173 打不开.
+    // 0.0.0.0 含 127.0.0.1, localhost 也能打开 (浏览器对 localhost 会回落到 127.0.0.1). 只想本机用: AMANE_WEB_HOST=127.0.0.1.
+    host: process.env.AMANE_WEB_HOST || "0.0.0.0",
     // 代理目标跟随后端端口 (与 Justfile 的 `port` 同源). 前端代码一律用相对路径,
     // 同源是鉴权的前提: cookie 与 WS 握手都不能跨源, 见 docs/dev/android.md.
-    proxy: {
-      "/api": {
-        target: API_TARGET,
-        changeOrigin: true,
-        ws: true,
-      },
-    },
+    proxy: { "/api": apiProxy(API_TARGET) }, // (fork) 局域网访问要求的代理选项见 vite-lan-access.ts
   },
+  // (fork) `vite preview` 默认沿用 server.host, 而它不经过 lanAccessGuard: 只监听本机.
+  preview: { host: "127.0.0.1" },
 });
