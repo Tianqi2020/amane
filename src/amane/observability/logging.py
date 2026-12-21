@@ -14,6 +14,7 @@ from ..events import EventType
 from ..secret_scrub import scrub_event_dict
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from pathlib import Path
 
     from ..events import EventBus
@@ -242,3 +243,19 @@ def setup_logging(
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("watchdog").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+_DEBUG_MODULES_ON: set[str] = set()
+
+
+def apply_debug_modules(modules: Collection[str]) -> None:
+    """按模块临时开 DEBUG (``logging.debug_modules``): 列表里的日志器设成 DEBUG, 之前开过、现在不在列表里的恢复成跟随上级 (即全局级别)."""
+    wanted = set(modules)
+    for name in _DEBUG_MODULES_ON - wanted:
+        logging.getLogger(name).setLevel(logging.NOTSET)
+    for name in wanted - _DEBUG_MODULES_ON:
+        logging.getLogger(name).setLevel(logging.DEBUG)
+    if wanted != _DEBUG_MODULES_ON:
+        structlog.get_logger(__name__).info("debug modules changed", modules=sorted(wanted))
+    _DEBUG_MODULES_ON.clear()
+    _DEBUG_MODULES_ON.update(wanted)

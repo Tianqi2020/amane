@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskType
+from ..db.task_group_context import as_system_origin
 from ..handlers.models import ForumSearchPayload
 from ..scheduler.cron import next_run_after
 from .hub import IDLE_RETRY_DELAY
@@ -119,7 +120,8 @@ class ForumAuto:
             self._hub.clear_deferral(reason)
 
     async def _enqueue(self) -> int | None:
-        task = await self._repo.create_task_if_none_active(TaskType.FORUM_SEARCH, ForumSearchPayload())
+        with as_system_origin():
+            task = await self._repo.create_task_if_none_active(TaskType.FORUM_SEARCH, ForumSearchPayload())
         return task.id if task is not None else None
 
     async def run_forever(self) -> None:

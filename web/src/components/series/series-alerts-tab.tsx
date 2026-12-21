@@ -11,6 +11,10 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesAlertItem } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
+import { DownloadBadge } from "@/components/downloads/download-badge";
+import { DownloadButton } from "@/components/downloads/download-button";
+import { downloadUi } from "@/components/downloads/download-state";
+import { useDownloadActions } from "@/components/downloads/use-download-actions";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 import { formatReleaseYearMonth } from "@/lib/format-release";
@@ -29,11 +33,28 @@ function AlertCard({
   busy: boolean;
 }) {
   const { t } = useTranslation("seriesGaps");
+  const downloads = useDownloadActions("alerts");
+  // 新片都是片库里还没有的作品: 状态按「缺」算
+  const ui = downloadUi({
+    number: item.number,
+    status: "missing",
+    discarded: false,
+    download: item.download,
+  });
   const release = formatReleaseYearMonth(item.release);
   return (
     <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
       <SeriesWorkCover work={item} />
       <Stack gap={4} p="xs">
+        {ui.badge && (
+          <Group gap={4}>
+            <DownloadBadge
+              kind={ui.badge}
+              number={ui.target}
+              hasLinks={(item.download?.link_count ?? 0) > 0}
+            />
+          </Group>
+        )}
         <Group gap="xs" justify="space-between" wrap="nowrap">
           <Text size="sm" fw={600} ff="monospace">
             {item.number}
@@ -50,7 +71,9 @@ function AlertCard({
           </Text>
         )}
         <Text size="xs" c="dimmed">
-          {t("alerts.firstSeen", { time: new Date(item.first_seen_at).toLocaleString() })}
+          {t("alerts.firstSeen", {
+            time: new Date(item.first_seen_at).toLocaleString(),
+          })}
         </Text>
         <Group gap={6}>
           <Button
@@ -72,6 +95,15 @@ function AlertCard({
           >
             {t("alerts.markRead")}
           </Button>
+          {ui.action !== "none" && (
+            <DownloadButton
+              action={ui.action}
+              loading={downloads.adding || downloads.canceling}
+              onClick={() =>
+                ui.action === "cancel" ? downloads.cancel([ui.target]) : downloads.add([ui.target])
+              }
+            />
+          )}
         </Group>
       </Stack>
     </Card>
@@ -107,7 +139,11 @@ export function SeriesAlertsTab() {
 
   const groups = new Map<
     number,
-    { name: string; seriesIds: SeriesAlertItem["series"]; items: SeriesAlertItem[] }
+    {
+      name: string;
+      seriesIds: SeriesAlertItem["series"];
+      items: SeriesAlertItem[];
+    }
   >();
   for (const item of items) {
     const group = groups.get(item.catalog_id) ?? {
@@ -181,7 +217,9 @@ export function SeriesAlertsTab() {
               leftSection={<IconCheck size={12} />}
               disabled={busy}
               onClick={() =>
-                markSeen.mutate({ body: { work_ids: group.items.map((item) => item.id) } })
+                markSeen.mutate({
+                  body: { work_ids: group.items.map((item) => item.id) },
+                })
               }
             >
               {t("alerts.markGroupRead")}
@@ -196,7 +234,9 @@ export function SeriesAlertsTab() {
                 onSeen={(id) => markSeen.mutate({ body: { work_ids: [id] } })}
                 onScrape={(number) =>
                   scrape.mutate({
-                    body: { submissions: [{ type: "scrape" as const, number }] },
+                    body: {
+                      submissions: [{ type: "scrape" as const, number }],
+                    },
                   })
                 }
               />

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.repos.tasks import ACTOR_FOLLOWUP_PRIORITY
+from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
 from ..parsing.placeholder import is_placeholder
 from .actor_stage_name import is_actor_scraped
@@ -62,10 +63,11 @@ async def sweep_unscraped_actors(repo: Repository, hot: HotSettings) -> int:
     )
     if not actor_ids:
         return 0
-    await repo.create_tasks(
-        TaskType.ACTOR_SCRAPE,
-        [ActorScrapePayload(actor_id=i) for i in actor_ids],
-        priority=ACTOR_FOLLOWUP_PRIORITY,
-    )
+    with as_system_origin():
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i) for i in actor_ids],
+            priority=ACTOR_FOLLOWUP_PRIORITY,
+        )
     logger.info("unscraped actors enqueued at startup", count=len(actor_ids))
     return len(actor_ids)

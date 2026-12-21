@@ -78,8 +78,8 @@ from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_f
 from ..db.repos.facet_helpers import gender_source_label
 from ..enums import ActorField, ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
+from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import FailureReason, SourceError
-from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
@@ -98,6 +98,7 @@ from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
+from .actor_site_backfill import avbase_credit_mark  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
@@ -488,14 +489,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     expired=str(site) in expired_sites,
                     legacy_raw=actor_raw,  # (fork)
                     known_url=known_urls.get(str(site)),  # (fork)
-                    force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
+                    force_retry=(payload.no_defer and str(site) in DEFERRABLE_SITES)
+                    or str(site) in payload.refresh_sites,  # (fork)
                     queue=QueueLimit(  # (fork)
                         clocks[str(site)],
                         cap_for(
                             str(site),
                             enabled=cfg.defer_slow_sites,
                             seconds=cfg.defer_max_wait_seconds,
-                            retry=payload.no_defer,
+                            retry=payload.no_defer
+                            or named_sites,  # 点名站的任务 (失败重试) 本身就是为这个站来的: 不自己放弃再排一个
                         ),
                         deferred_by_queue,
                         found_urls,
@@ -617,6 +620,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 核对模式: 每个取到的站内容都与库里快照相同, 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
             # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._record_sources(actor, observations, attempts)
+            await self._mark_avbase_credit(payload, observations, attempts)  # (fork) 取到的 avbase 页与库里相同也算补过
             rec.info("actor scrape unchanged", unchanged_sites=sorted(cache_hits), failed_sites=failed_sites)
             return TaskResult(
                 success=True,
@@ -795,6 +799,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     outcomes=current().site_outcomes(),
                 ),
             )
+        # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
+        await self._mark_avbase_credit(payload, observations, attempts)
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
         exhausted = (
             not failed_sites
@@ -885,6 +891,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         unsettled = {SiteStatus.HELD, SiteStatus.SUSPECT, SiteStatus.UNCHECKED}
         records = await self._repo.list_actor_identity_records(actor.id)
         return any(row.status in unsettled for row in records)
+
+    async def _mark_avbase_credit(
+        self, payload: ActorScrapePayload, observations: Sequence[SiteObservation], attempts: Sequence[FetchAttempt]
+    ) -> None:
+        """(fork) avbase 署名补齐 (``refresh_sites`` 点了 avbase) 的完成标记: 这次真请求了 avbase 并得到确定的结果 (``avbase_credit_settled``)
+        才记, 下次启动不再排这位演员; 请求失败 / 被放一边 / 只用了缓存的不记."""
+        if avbase_credit_settled(payload.refresh_sites, observations, attempts):
+            await self._repo.record_site_backfill(
+                avbase_credit_mark(payload.actor_id), origin="backfill", actors=1, now=datetime.now(UTC)
+            )
 
     @staticmethod
     async def _record_sources(actor: Actor, observations: list[SiteObservation], attempts: list[FetchAttempt]) -> None:
@@ -1520,6 +1536,20 @@ async def _fetch_site(
         rec.info("actor site unchanged", site=site)
         return cached, True
     return fetched, False
+
+
+def avbase_credit_settled(
+    refresh_sites: Collection[str], observations: Sequence[SiteObservation], attempts: Sequence[FetchAttempt]
+) -> bool:
+    """(fork) 这次真请求了 avbase 并得到确定的结果: 取到了演员页 (署名依据补上了, 或页面上本来就没有原创作品; 内容与库里相同也算),
+    或各查找名都确定查无此人 (``miss``: 演员页已经 404, 再请求也一样, 审核第 3 轮 S2). 出错、限速、被放一边、只用了缓存的都不算."""
+    site = SiteName.AVBASE.value
+    if site not in refresh_sites:
+        return False
+    if any(item.key == site for item in observations):
+        return True
+    tried = [item for item in attempts if item.key == site]
+    return bool(tried) and all(item.outcome == "miss" for item in tried)
 
 
 def _changed_sites(

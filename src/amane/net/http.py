@@ -744,6 +744,7 @@ class WebClient:
         for_download: bool = False,
         fail_fast_statuses: frozenset[int] | None = None,
         rotate_on_block: bool = True,  # (fork) False: 403 / 406 不换指纹重发 (限速严格的来源用)
+        stop_before_redirect: Callable[[str], bool] | None = None,  # (fork) 仅 egress 给定时生效
     ) -> Response:
         """``ok_statuses`` 额外视为成功 (例如 RSS 304), 不重试、不当失败. 重试用尽后抛 ``RequestError``.
 
@@ -757,6 +758,8 @@ class WebClient:
         ``egress`` 给定时重定向不由 curl 跟随, 而是每一跳先过 ``EgressPolicy.ensure_allowed`` 再发,
         ``allow_redirects`` 因此不再生效; URL 来自第三方数据时使用 (见 ``docs/dev/api.md``).
         ``stream=True`` 返回未读完的应答, 调用方用 ``_close`` 收尾.
+        (fork) ``stop_before_redirect``: 与 ``egress`` 同用. 重定向目标 (已解析成绝对地址) 令它返回真时不再跟随, 直接返回
+        那个重定向应答 (调用方按状态码与 ``Location`` 自行判断); 用于上游把缺图 302 到占位图时省掉对占位图的那一次请求.
 
         403/406 另按「站点拦下此指纹」处理: 换下一个未试过的指纹重发, 换过的指纹对该 host 保持.
         轮换不占重试次数, 单次请求最多换 ``_MAX_IMPERSONATE_ROTATIONS`` 次; 该 host 的指纹全部被拒后
@@ -820,8 +823,11 @@ class WebClient:
             location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
             if not location:
                 return resp
+            next_url = urljoin(current_url, location)
+            if stop_before_redirect is not None and stop_before_redirect(next_url):
+                return resp
             await self._close(resp)
-            current_url = urljoin(current_url, location)
+            current_url = next_url
             if _rewrites_to_get(resp.status_code, current_method):
                 current_method = "GET"
                 # 改写成 GET 的跳转按语义丢弃请求体; 否则 curl 会把 body 重新设回去.
@@ -1522,6 +1528,7 @@ class WebClient:
                     stream=True,
                     for_download=True,
                     fail_fast_statuses=fail_fast_statuses,  # (fork)
+                    stop_before_redirect=reject_final_url,  # (fork) 重定向到占位图时不去请求占位图
                 )
             except RequestError as e:
                 status = e.failure.status if e.failure else None
@@ -1541,8 +1548,12 @@ class WebClient:
             try:
                 if not checked:
                     checked = True
-                    if reject_final_url is not None and reject_final_url(str(resp.url) if resp.url else url):
-                        return None
+                    if reject_final_url is not None:
+                        location = resp.headers.get("Location") if resp.status_code in _REDIRECT_STATUSES else None
+                        # (fork) egress 路径下被拒的重定向目标没有被跟随, 应答就是那个 3xx: 按 Location 判拒.
+                        final = urljoin(url, location) if location else (str(resp.url) if resp.url else url)
+                        if reject_final_url(final):
+                            return None
                 negotiated = getattr(resp, "http_version", None)
                 partial = resp.status_code == 206
                 if resuming and partial:

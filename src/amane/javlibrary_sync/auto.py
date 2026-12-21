@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskType
+from ..db.task_group_context import as_system_origin
 from ..handlers.models import JavlibrarySyncPayload
 from ..scheduler.cron import next_run_after
 
@@ -46,7 +47,8 @@ class JavlibrarySyncAuto:
         if now < self._next:
             return None
         self._next = next_run_after(cfg.cron, True, now)
-        task = await self._repo.create_task_if_none_active(TaskType.JAVLIBRARY_SYNC, JavlibrarySyncPayload())
+        with as_system_origin():  # 定时任务归当天「系统任务」组
+            task = await self._repo.create_task_if_none_active(TaskType.JAVLIBRARY_SYNC, JavlibrarySyncPayload())
         return task.id if task is not None else None
 
     async def run_forever(self) -> None:

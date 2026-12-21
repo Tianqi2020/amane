@@ -7,6 +7,7 @@ import structlog
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from ...crawlers.actor import actor_registry
 from ...db.actor_overview import OverviewSource, display_overview, overview_source, overview_status
 from ...db.models import (
     Actor,
@@ -21,6 +22,7 @@ from ...db.models import (
 from ...db.repo_types import ActorBrowseItem, ActorBrowseParams, ActorPersonFields, WriteMode
 from ...enums import MetadataField
 from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
+from ...handlers.actor_site_backfill import queue_site_backfill
 from ...media import manual_crop_image
 from ...media.user_import import import_upload
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -43,6 +45,8 @@ from ..models import (
     ActorOverviewTranslationResponse,
     ActorResponse,
     ActorScrapeRequest,
+    ActorSiteBackfillRequest,
+    ActorSiteBackfillResponse,
     ActorUpdateRequest,
     ActorUserTagsRequest,
     CropAvatarRequest,
@@ -206,6 +210,17 @@ class OverviewTranslateCountResponse(BaseModel):
 async def overview_translate_count(repo: RepoDep) -> OverviewTranslateCountResponse:
     """全部重新翻译的确认框用: 数量与任务实际处理的口径一致 (手写的简介不算)."""
     return OverviewTranslateCountResponse(count=len(await repo.list_overview_translate_candidates(include_done=True)))
+
+
+@router.post("/site-backfill", status_code=202)
+async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> ActorSiteBackfillResponse:
+    """(fork) 对存量演员补抓指定的资料站 (新增 / 新启用的站会自动补一次, 这里用于手动再补; 站点限速与失败重试沿用各站设定)."""
+    known = set(actor_registry.sites())
+    unknown = [site for site in req.sites if site not in known]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"不是演员资料来源: {', '.join(unknown)}")
+    queued = await queue_site_backfill(repo, req.sites, only_with_works=req.only_with_works)
+    return ActorSiteBackfillResponse(queued=queued)
 
 
 @router.post("/batch/user-tags")

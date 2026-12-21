@@ -64,6 +64,7 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .audit import log_settings_change  # (fork) 设置改动审计
 from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
 from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
@@ -1104,6 +1105,19 @@ class ScrapingConfig(SettingsModel):
         description="预算用完 / 过盾失败的站点缺口, 同一部片自动补抓最多排几次 (按站 + 番号记在库里, 重启不丢); 超过后不再自动补, 只在日志里提示, 可在补抓清单里手动点; 最近一次排补抓满 7 天后重新计数",
     )
 
+    anon_wall_threshold: int = Field(
+        default=3,
+        ge=1,
+        le=50,
+        description="没配登录 Cookie 的站 (如 javdb 游客) 在搜索页连续撞到登录墙这么多次, 就暂停整站一段冷却时间 (见下一项); 中间有一次搜索页正常就重新数. 无码条目的详情页游客本来就是登录页, 不计入",
+    )
+    anon_wall_cooldown_minutes: int = Field(
+        default=30,
+        ge=1,
+        le=1440,
+        description="匿名登录墙暂停整站的冷却分钟数; 到期后放一个请求探测, 探测又撞墙立刻重新暂停, 取回正常页面则恢复",
+    )
+
     trailer_keep_days: int = Field(
         default=3,
         ge=0,
@@ -1925,8 +1939,18 @@ def size_bytes(value: float, unit: SizeUnit) -> int:
     return int(value * _UNIT_BYTES[unit])
 
 
+_DEBUG_MODULE_RE = re.compile(r"amane(\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
 class LoggingConfig(SettingsModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(default="INFO")
+    debug_modules: list[str] = Field(
+        default_factory=list,
+        description=(
+            "按模块临时开 DEBUG: 填模块名 (如 amane.aggregate.engine, 包含它下面的子模块), 这些模块的 DEBUG 日志照记, 其余仍按上面的日志级别. "
+            "排查完删掉即可; 即时生效, 不用重启"
+        ),
+    )
     debug_capture: bool = False
     """打开时每个任务始终落盘 HTTP 请求/响应日志与文本类正文; 关闭时仅任务失败才落盘.
 
@@ -1957,6 +1981,20 @@ class LoggingConfig(SettingsModel):
         description="日志总量的上限: 超过时从最旧的开始删, 直到不超过它 (不管天数; 单位见下一项)",
     )
     max_total_unit: SizeUnit = "GB"
+
+    @field_validator("debug_modules")
+    @classmethod
+    def _debug_modules_shape(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in value:
+            name = item.strip()
+            if not name:
+                continue
+            if not _DEBUG_MODULE_RE.fullmatch(name):
+                raise ValueError(f"模块名必须是 amane 开头的点分写法 (如 amane.aggregate.engine): {item!r}")
+            if name not in out:
+                out.append(name)
+        return out
 
     @property
     def keep_below_bytes(self) -> int:
@@ -3112,12 +3150,17 @@ class MediaServerConfig(SettingsModel):
         return bool(self.url and self.api_key)
 
 
-_LEGACY_SEEN_PROFILE_SITES: list[str] = [
-    str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES) if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA)
+LEGACY_SEEN_PROFILE_SITES: list[str] = [
+    str(s)
+    for s in default_profile_sites(ACTOR_PROFILE_SITES)
+    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM)
 ]
-"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
+"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
 
-LEGACY_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
+BirthdayTier = Literal["official", "personal", "agency", "dmm_profile", "high", "low", "wiki"]
+"""生日来源档次名, 由高到低 (顺序与说明见 ``aggregate.actor_identity.BIRTHDAY_TIER_NAMES``)."""
+
+LEGACY_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
     "minnano": "high",
     "av_league": "high",
     "javdb": "high",
@@ -3133,12 +3176,35 @@ LEGACY_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
 }
 """12-19 之前的默认档次表 (官方档是空的): 设置里存着的恰好是它就当没改过, 换成新的默认表."""
 
-DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
-    # 官方 (用户 12-19 定: 片商官网、DMM 女优页含 DMM 女优编号接口、事务所官网). 目前没有演员资料来源爬虫产出这些站的结果, 先把键写全:
-    # 接入后 (DMM 女优页 / 片商官网 / 事务所站) 直接按官方档计票, 只差年份时以官方为准.
-    "dmm": "official",
-    "wayback_dmm": "official",
-    "r18dev": "official",
+PREV_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
+    **dict.fromkeys(
+        (
+            "dmm",
+            "wayback_dmm",
+            "r18dev",
+            "official",
+            "wayback_official",
+            "mgstage",
+            "prestige",
+            "deeps",
+            "gloryquest",
+            "nagae",
+            "waap",
+            "mousouzoku",
+            "aurora",
+            "sod_select",
+        ),
+        "official",
+    ),
+    **dict.fromkeys(("av_league", "minnano", "wikidata", "javstash"), "high"),
+    **dict.fromkeys(
+        ("javdb", "stashdb", "avbase", "javdatabase", "wikipedia", "avwiki_perfect", "sougouwiki", "theporndb"), "low"
+    ),
+}
+"""12-19 的默认档次表 (官方 / 高可信 / 低可信三档): 设置里存着的恰好是它就当没改过, 换成 12-20 的五档表 (用户 12-20 定)."""
+
+DEFAULT_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
+    # 1 片商官方页面 (作品页 / 女优介绍页; 用户 12-20 定). 目前没有演员资料来源爬虫产出这些站的结果, 先把键写全, 接入后直接按官方档计票.
     "official": "official",
     "wayback_official": "official",
     "mgstage": "official",
@@ -3150,20 +3216,25 @@ DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     "mousouzoku": "official",
     "aurora": "official",
     "sod_select": "official",
-    # 高可信: AV-LEAGUE、minnano-av、Wikidata、javstash
+    # 2 女优本人 X / Instagram (personal 档)、3 事务所官网模特介绍页 (agency 档): 还没有爬虫, 表键必须是已有的站名, 先只在档次名里留位置
+    # 4 FANZA / DMM 女优档案 (r18dev 的女优资料取自 DMM)
+    "dmm": "dmm_profile",
+    "wayback_dmm": "dmm_profile",
+    "r18dev": "dmm_profile",
+    # 用户没列的聚合站: 高可信 AV-LEAGUE、minnano-av、javstash; 其余低可信
     "av_league": "high",
     "minnano": "high",
-    "wikidata": "high",
     "javstash": "high",
-    # 其余聚合站低可信
     "javdb": "low",
     "stashdb": "low",
     "avbase": "low",
     "javdatabase": "low",
-    "wikipedia": "low",
     "avwiki_perfect": "low",
     "sougouwiki": "low",
     "theporndb": "low",
+    # 5 Wikipedia / Wikidata (最低)
+    "wikipedia": "wiki",
+    "wikidata": "wiki",
 }
 """各演员资料站的生日可信度默认表 (``actor_scraping.birthday_source_tiers`` 可改); 不在表里的站按低可信算 (其余聚合站). 生日先比档次, 同档内按独立来源组多数表决."""
 
@@ -3182,22 +3253,21 @@ class ActorScrapingConfig(SettingsModel):
     )
     """用户已见过的默认资料来源 (内部记录, 界面不显示): ``profile_sites`` 落盘后, 此后新增的默认站不在这里就自动并入,
     在这里而不在列表里的 (用户删过) 不加回."""
-    birthday_source_tiers: dict[str, Literal["official", "high", "low"]] = Field(
+    birthday_source_tiers: dict[str, BirthdayTier] = Field(
         default_factory=lambda: dict(DEFAULT_BIRTHDAY_TIERS),
         description=(
-            "演员生日来源的可信度档次 (official 官方=片商 / 事务所, high 高可信, low 低可信): 先比档次, 同档内按独立来源组多数表决; "
-            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按低可信. 官方档 (片商官网 / DMM 女优页 / 事务所官网) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
+            "演员生日来源的可信度档次, 由高到低: official 片商官方页面 > personal 女优本人 X / Instagram > agency 事务所官网 > dmm_profile FANZA / DMM 女优档案 > "
+            "high 高可信聚合站 > low 低可信聚合站 > wiki Wikipedia / Wikidata. 先比档次, 同档内按独立来源组多数表决; "
+            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按低可信. 前四档 (官方档) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
 
     @field_validator("birthday_source_tiers", mode="after")
     @classmethod
-    def _refresh_legacy_birthday_tiers(
-        cls, value: dict[str, Literal["official", "high", "low"]]
-    ) -> dict[str, Literal["official", "high", "low"]]:
+    def _refresh_legacy_birthday_tiers(cls, value: dict[str, BirthdayTier]) -> dict[str, BirthdayTier]:
         """存着的恰好是 12-19 之前的默认表 (官方档为空、javdb 算高可信) 就当没改过: 换成新的默认表 (用户 12-19 定的分档)."""
-        return dict(DEFAULT_BIRTHDAY_TIERS) if value == LEGACY_BIRTHDAY_TIERS else value
+        return dict(DEFAULT_BIRTHDAY_TIERS) if value in (LEGACY_BIRTHDAY_TIERS, PREV_BIRTHDAY_TIERS) else value
 
     height_review_gap_cm: int = Field(
         default=10,
@@ -3417,6 +3487,8 @@ class ActorScrapingConfig(SettingsModel):
                 kept[name] = tier
             else:
                 logger.warning("birthday_source_tiers: unknown site ignored", site=name)
+        if {_site_value(key): tier for key, tier in v.items()} in (LEGACY_BIRTHDAY_TIERS, PREV_BIRTHDAY_TIERS):
+            return dict(DEFAULT_BIRTHDAY_TIERS)  # 存着的恰好是旧默认表: 当没改过, 用新的默认表
         return {**DEFAULT_BIRTHDAY_TIERS, **kept}
 
     @field_validator("image_sites")
@@ -3787,6 +3859,14 @@ class ForumConfig(SettingsModel):
         description="帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 8K / 4K / 1440P (2K) / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」",
         json_schema_extra={"x-ordered": True},
     )
+    stop_min_quality: ForumQuality = Field(
+        default=ForumQuality.Q1080P,
+        description="追踪的停止条件之一: 论坛链接 / 片库里的视频至少达到这个清晰度才算「够了」(60 帧不另算, 同一档); 只找到更低画质的继续每周搜到截止. 片库里已有达到目标的视频也自动停止追踪",
+    )
+    stop_require_subtitle: bool = Field(
+        default=True,
+        description="追踪的停止条件之一: 是否还要有中文字幕 (论坛有外挂字幕文件或标题标明中字; 片库里视频带中字). 关掉就只看清晰度",
+    )
     window_mode: ForumWindowMode = Field(
         default=ForumWindowMode.OFFSCREEN,
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
@@ -3980,7 +4060,7 @@ def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
             "profile_sites",
             "profile_sites_seen",
             [str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES)],
-            _LEGACY_SEEN_PROFILE_SITES,
+            LEGACY_SEEN_PROFILE_SITES,
         )
     dedup = data.get("facet_dedup")
     if isinstance(dedup, dict):
@@ -4213,7 +4293,11 @@ class ConfigManager:
         cleared = check_clears(HotSettings, self._hot.model_dump(), new_hot.model_dump(), confirm_clear)
 
         self._persist(new_hot)
+        old_hot = self._hot
         self._set_hot(new_hot)
+        log_settings_change(
+            old_hot.model_dump(mode="json"), new_hot.model_dump(mode="json")
+        )  # (fork) 审计: 只记字段路径
         if cleared:
             logger.warning("saved settings cleared", paths=cleared)
 

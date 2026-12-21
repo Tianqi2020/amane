@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { PageHeader } from "@/components/common/page-header";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
+import { ForumDownloadsTab } from "@/components/forum/forum-downloads-tab";
 import { ForumLinksTab } from "@/components/forum/forum-links-tab";
 import { ForumTrackingTab } from "@/components/forum/forum-tracking-tab";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
@@ -17,7 +18,7 @@ const PANEL_STYLE: CSSProperties = {
   flexDirection: "column",
 };
 
-const TABS = ["links", "tracking"] as const;
+const TABS = ["links", "downloads", "tracking"] as const;
 
 const forumLinksSearchSchema = z.object({
   tab: z.enum(TABS).catch("links").default("links"),
@@ -47,7 +48,12 @@ function ForumLinksPage() {
       <PageHeader title={t("links.title")} description={t("links.description")} />
       <Tabs
         value={tab}
-        style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+        }}
         onChange={(value) => {
           // 一次写入: 排序只属于追踪列表, 换分页时与页码一并清掉
           const next = TABS.find((item) => item === value) ?? "links";
@@ -68,6 +74,9 @@ function ForumLinksPage() {
         </ScrollTabsList>
         <Tabs.Panel value="links" pt="md" style={PANEL_STYLE}>
           <ForumLinksTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="downloads" pt="md" style={PANEL_STYLE}>
+          <ForumDownloadsTab />
         </Tabs.Panel>
         <Tabs.Panel value="tracking" pt="md" style={PANEL_STYLE}>
           <ForumTrackingTab />

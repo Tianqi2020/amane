@@ -209,7 +209,7 @@ async def _apply_found(
         ids = [task.id for task in eligible if task.id is not None]
         deleted = await repo.delete_tasks(ids)
         if deleted:
-            # 组里的任务全删光后组行也不留 (常驻的零散任务组除外).
+            # 组里的任务全删光后组行也不留 (零散 / 系统任务组按天分组, 当天再有任务时重建).
             # 只清本次删除涉及的组: 全表扫描会误删刚建好、任务还没入队的组.
             await repo.prune_empty_task_groups({task.group_id for task in eligible if task.group_id is not None})
         leftover_ids: set[int] = set()

@@ -133,6 +133,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_BEHAVIOR_NEW}::test_crop_poster_decides_whether_scrape_crops_poster",
     ),
     "scraping.verify_cover": (f"{_PIPELINE}::test_cover_verified_before_crop",),
+    "scraping.anon_wall_threshold": ("tests/net/test_anon_wall.py::test_threshold_and_cooldown_are_configurable",),
+    "scraping.anon_wall_cooldown_minutes": (
+        "tests/net/test_anon_wall.py::test_threshold_and_cooldown_are_configurable",
+    ),
     "scraping.budget_retry_max_attempts": (
         "tests/handlers/test_budget_retry.py::test_attempt_limit_is_persisted_and_configurable",
     ),
@@ -443,6 +447,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.login_password": ("tests/api/test_forum.py::test_login_requires_credentials_and_runs_with_visible_window",),
     "forum.cron": ("tests/forum/test_handler_auto.py::test_auto_follows_the_cron_setting_in_utc",),
     "forum.daily_limit_per_board": ("tests/forum/test_executor.py::test_daily_limit_setting_caps_below_site_limit",),
+    "forum.stop_min_quality": (
+        "tests/forum/test_executor.py::test_stop_min_quality_decides_whether_a_found_post_stops_tracking",
+    ),
+    "forum.stop_require_subtitle": (
+        "tests/forum/test_executor.py::test_stop_require_subtitle_decides_whether_a_found_post_stops_tracking",
+    ),
     "forum.request_gap_min_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
     "forum.request_gap_max_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
     "forum.search_min_interval_s": ("tests/forum/test_browser.py::test_min_interval_between_searches",),
@@ -724,6 +734,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     # --- 日志 ---
     "logging.level": ("tests/api/test_config_routes.py::test_logging_level_change_applies_to_logger_immediately",),
+    "logging.debug_modules": (
+        "tests/config/test_settings_audit.py::test_debug_modules_switch_loggers_and_restore",
+        "tests/config/test_settings_audit.py::test_debug_modules_names_are_validated",
+    ),
     "logging.debug_capture": (
         f"{_RECORDER}::test_recorder_success_discards_http_unless_debug",
         f"{_RECORDER}::test_recorder_success_keeps_http_with_debug",

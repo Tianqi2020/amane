@@ -624,7 +624,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         return outcome
 
     async def archive_task_groups(self, group_ids: Iterable[int]) -> int:  # (fork)
-        """把这些组标成已归档 (任务与组行都保留, 只是默认列表不再显示); 已归档的与常驻零散任务组不动, 返回标记数."""
+        """把这些组标成已归档 (任务与组行都保留, 只是默认列表不再显示); 已归档的不动, 返回标记数."""
         marked = 0
         now = _utcnow()
         async with self._write_session() as session:
@@ -633,7 +633,6 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                     update(TaskGroup)
                     .where(
                         col(TaskGroup.id).in_(chunk),
-                        col(TaskGroup.kind) != TaskGroupKind.LOOSE,
                         col(TaskGroup.archived_at).is_(None),
                     )
                     .values(archived_at=now)
@@ -643,12 +642,10 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         return marked
 
     async def prune_empty_task_groups(self, group_ids: Iterable[int] | None = None) -> int:
-        """删掉已没有任务的组 (常驻的零散任务组保留); ``None`` 扫全部; 返回删除数."""
+        """删掉已没有任务的组 (零散 / 系统任务组按天分组, 空了同样删, 当天再有任务时会重建); ``None`` 扫全部; 返回删除数."""
         removed = 0
         async with self._write_session() as session:
-            base = sqla_delete(TaskGroup).where(
-                col(TaskGroup.kind) != TaskGroupKind.LOOSE, not_(_has_task(col(TaskGroup.id)))
-            )
+            base = sqla_delete(TaskGroup).where(not_(_has_task(col(TaskGroup.id))))
             if group_ids is None:
                 removed = (await session.exec(base)).rowcount or 0
             else:

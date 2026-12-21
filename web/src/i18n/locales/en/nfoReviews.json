@@ -398,6 +398,8 @@
       "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm",
       "reference_only": "Listed only by JavLibrary, whose cast column is reference only; another site must list her too",
       "ts_signal": "Trans (TS) signal: not added automatically, please confirm",
+      "count_mismatch": "Listed by one source only, and adding her would not match the headcount in the title; please confirm",
+      "official_count_matched": "Not in the official cast, whose size equals the headcount in the title, so she was not added; please confirm",
       "short_name": "Very short name (common among amateurs), one source only: please confirm"
     },
     "actions": {

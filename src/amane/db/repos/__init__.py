@@ -11,6 +11,7 @@ from .actor_identity_evidence import ActorIdentityEvidenceRepoMixin  # (fork)
 from .actor_overview import ActorOverviewRepoMixin
 from .actor_refresh import ActorRefreshRepoMixin  # (fork)
 from .actor_retry import ActorRetryRepoMixin  # (fork)
+from .actor_site_backfill import ActorSiteBackfillRepoMixin  # (fork)
 from .actor_trust import ActorTrustRepoMixin  # (fork)
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
@@ -18,13 +19,14 @@ from .birthday_placeholders import BirthdayPlaceholdersRepoMixin  # (fork)
 from .budget_retry import BudgetRetryRepoMixin  # (fork)
 from .cast_roster import CastRosterRepoMixin  # (fork)
 from .costars import CostarsRepoMixin
+from .downloads import DownloadRow, DownloadsRepoMixin, LibraryInfo  # (fork)
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_covers import FacetCover, FacetCoversRepoMixin  # (fork)
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
-from .forum import ForumRepoMixin, LinkRow, ResourceRow, TrackingRow  # (fork)
+from .forum import ForumRepoMixin, LinkFact, LinkRow, ResourceRow, TrackingRow  # (fork)
 from .genres import GenresRepoMixin
 from .identity_reviews import (
     IdentityAlreadyResolved,
@@ -93,6 +95,7 @@ __all__ = [
     "ActorOverviewRepoMixin",
     "ActorRefreshRepoMixin",  # (fork)
     "ActorRetryRepoMixin",  # (fork)
+    "ActorSiteBackfillRepoMixin",  # (fork)
     "ActorTrustRepoMixin",  # (fork)
     "AgentRepoMixin",
     "BackfillMetadataRow",
@@ -101,6 +104,8 @@ __all__ = [
     "BudgetRetryRepoMixin",  # (fork)
     "CastRosterRepoMixin",  # (fork)
     "CostarsRepoMixin",
+    "DownloadRow",
+    "DownloadsRepoMixin",  # (fork)
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",
     "FacetCover",  # (fork)
@@ -125,7 +130,9 @@ __all__ = [
     "LedgerEntry",
     "LibrariesRepoMixin",
     "LibraryCover",
+    "LibraryInfo",
     "LibrarySyncView",
+    "LinkFact",
     "LinkPruneReport",
     "LinkRow",
     "LocalizedNamesRepoMixin",  # (fork)

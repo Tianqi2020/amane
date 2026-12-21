@@ -50,6 +50,7 @@ import { APP_SHELL_HEADER_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { VersionMenu } from "@/components/layout/version-menu";
 import { GlobalSearch } from "@/components/layout/global-search"; // (fork)
+import { ConnectionAlertBadge, ConnectionNavDot } from "@/components/connections/connection-alert"; // (fork)
 import { SeriesAlertBell } from "@/components/series/series-alert-badge";
 import { TranslationServiceBanner } from "@/components/llm-service/translation-service-banner";
 import { SystemAlertsBanner } from "./system-alerts-banner";
@@ -136,6 +137,8 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
     active: isNavActive(pathname, item.to, item.end),
     variant: "filled" as const,
     style: { borderRadius: "var(--mantine-radius-md)" },
+    // (fork) 「设置」旁的红点: 登录与连接里有现在用不了的项
+    rightSection: item.to === "/settings" ? <ConnectionNavDot /> : undefined,
   };
   // 列表条目携带该页的默认参数: 入口地址不残留搜索词、页码与 agent 深链.
   // 路由的参数类型各不相同, 因此按 `to` 分支给字面量目标. 分类入口是种类索引页, 没有可承载的参数.
@@ -434,6 +437,7 @@ export function AppShellLayout(): ReactNode {
             <ResumeBadge />
             <TestModeBadge />
             <SeriesAlertBell />
+            <ConnectionAlertBadge />
             <ConnectionIndicator />
             <ThemeToggle />
             {/* 窄屏顶栏放不下语言切换 (会被右缘裁掉一半), 该入口收进侧栏底部. */}

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.models import TaskType
+from ..db.task_group_context import as_system_origin
 from ..handlers.models import NameLocalizePayload
 from ..handlers.name_localize import NAME_LOCALIZE_PRIORITY, enabled_kinds
 from ..scheduler.cron import next_run_after
@@ -67,9 +68,10 @@ class NameLocalizeAuto:
             self._next = next_run_after(cfg.cron, True, now)
             self._machine_due = True
         if self._machine_due:
-            task = await self._repo.create_task_if_none_active(
-                TaskType.NAME_LOCALIZE, NameLocalizePayload(machine=True), priority=NAME_LOCALIZE_PRIORITY
-            )
+            with as_system_origin():  # 定时任务归当天「系统任务」组
+                task = await self._repo.create_task_if_none_active(
+                    TaskType.NAME_LOCALIZE, NameLocalizePayload(machine=True), priority=NAME_LOCALIZE_PRIORITY
+                )
             if task is not None:
                 self._machine_due = False
                 return task.id
@@ -77,9 +79,10 @@ class NameLocalizeAuto:
         self._rounds += 1
         if self._rounds % MISSING_EVERY != 1 or not await self.has_missing():
             return None
-        task = await self._repo.create_task_if_none_active(
-            TaskType.NAME_LOCALIZE, NameLocalizePayload(), priority=NAME_LOCALIZE_PRIORITY
-        )
+        with as_system_origin():
+            task = await self._repo.create_task_if_none_active(
+                TaskType.NAME_LOCALIZE, NameLocalizePayload(), priority=NAME_LOCALIZE_PRIORITY
+            )
         return task.id if task is not None else None
 
     async def run_forever(self) -> None:

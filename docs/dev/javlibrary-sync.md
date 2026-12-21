@@ -6,9 +6,10 @@
 
 | 片库里的片 | 账号上应有 |
 |-----------|-----------|
-| 在库 | 已拥有 + 看过了 |
-| 弃置 (`Metadata.discarded_at` 有值) | 只有已拥有 (撤掉看过了) |
-| 彻底删除 (账本里有、库里没有、且删除归档里有 `film_deleted` 记录) | 由 `javlibrary_sync.include_deleted` 定: 真 = 只撤账本里记着我们标过、账号上确实还在的那一项; 假 = 不动; 空 (默认) = 不处理, 结果里报待决定的数量 |
+| 有影片记录 (在库、只有资料、弃置) | 已拥有; 已播放的再加看过了 (只加不减: 没播放的不标、账号上已有的不撤) |
+| 彻底删除 (账本里有、库里没有、且删除归档里有 `film_deleted` 记录) | 由 `javlibrary_sync.include_deleted` 定: 真 = 只撤账本里记着我们标过、账号上确实还在的「已拥有」, 看过了不撤; 假 = 不动; 空 (默认) = 不处理, 结果里报待决定的数量 |
+
+看过了只按 Emby 播放状态 (用户 12-18): 执行器的 `played_numbers` 回调给出已播放的番号. **目前没有接入 Emby 播放状态的读取** (`media_server.py` 只有人物接口), 回调缺省为空集, 所以同步暂时一部也不会新标「看过了」; 接入播放状态后只需给 `SyncExecutor` 传这个回调.
 
 「我想要」清单只存 (`javlibrary_wanted`), 以账号现状整体对账 (新增记首次看到时间, 不在清单里的删), 只在三份清单都读完后才对账.
 
@@ -44,3 +45,8 @@
 ## 登录窗口 (`net/login_window.py`)
 
 站点设置里的「登录」用 camoufox 持久配置目录 (`browser-profiles/<站>`). **该目录里存着登录会话, 等同登录凭据, 不要拷贝或分享.** 已用 `firefox_user_prefs` 关掉保存密码与表单自动填充 (`BROWSER_PREFS`); 取回的 cookie 排除 Cloudflare 自家的 (`cf_*`、`__cf*`、`_cf*`); 用户自己关窗时退出上下文抛的 `TargetClosedError` 不会盖掉 `window_closed`; Playwright 错误的首行经 `secret_scrub` 只写进 debug 日志. 表单里有要用户自己做的验证项 (`LoginForm.human_check_selector`; JavLibrary 是「视觉验证」下拉框 `#verification`, 按图选物件) 时, 程序只填账号密码并把焦点移到验证项上, 不点登录按钮: 空着提交站点会弹「请选择」的提示, 用户得先关掉. 选好后由用户自己点「登入」, 之后照常按 `success_cookie_names` 判成功.
+
+
+## 加入下载的「我想要」写入
+
+「加入下载」(见 [downloads.md](downloads.md)) 同时把片写进账号的「我想要」: 任务 `JAVLIBRARY_WANT` (`javlibrary_sync/want.py`), 与 `JAVLIBRARY_SYNC` 互斥 (同一账号一次一个写入者, 不受同步总开关限制). 每部片先在站内检索 (账本里已有站内编号则直接取详情页), 写前核对页面番号与请求番号是同一部 (`is_same_number`), 页面本来就是「我想要」的记 `preexisting` 不写, 写完按需重开详情页核对. 取消下载、入库后撤想要 (不论是不是用户原本标的) 也走这条路径. 状态机 `download_requests.jl_state`: `pending_add` / `writing` (租约; 进入时记写入意图 `jl_intent`: 加 / 撤, 加的写请求发出前再记 `add_sent`; 进程中断或任务被取消遗留的按意图恢复: 撤回 `pending_remove`, 加且已发出的回 `pending_add` 并标 `add_resume`, 重写时页面已想要算我们写的、取消下载要撤) / `added` / `preexisting` / `pending_remove` / `removed` / `not_on_site` (进行中的请求隔 7 天复查) / `failed`. 站点级停止 (登录失效、被拦、预算用完、过盾不可用) 不计单部失败, 30 分钟后再来; 单部失败按 1 小时、6 小时、24 小时退避, 连续 5 次记 `failed`. 写入中途被取消 / 重新加入时, 写完按「当时的请求状态」改判. 测试模式开着时, 前端在「加入 / 取消下载」前先确认 (写外部账号不进测试模式记账), 任务结果与日志标注测试模式.

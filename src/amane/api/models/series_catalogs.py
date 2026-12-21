@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from ...crawlers.series_facets import WorkFormat, WorkSource
 from ...db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
 from ...db.repos.series_catalog_query import SeriesKindFilter
+from .downloads import DownloadBrief
 
 
 class SeriesCatalogSeries(BaseModel):
@@ -167,6 +168,10 @@ class SeriesWorkItem(BaseModel):
     """(fork) 画面形态; 不在清单 ``formats.shown`` 里的页面不显示."""
     sources: list[WorkSource]
     """(fork) 出现过这部作品的网站系列一览; 与清单 ``sources.shown`` 没有交集的页面不显示."""
+    discarded: bool = False
+    """(fork) 片库里这部片已弃置 (``Metadata.discarded_at``): 状态仍是「只有资料」, 角标另标「弃置」, 按钮是「重新下载」."""
+    download: DownloadBrief | None = None
+    """(fork) 加入下载的请求摘要 (没有请求为空; 已取消 / 已完成的也给, ``status`` 区分)."""
 
 
 class SeriesWorkKindRequest(BaseModel):
@@ -254,6 +259,8 @@ class SeriesAlertItem(BaseModel):
     cover_local: str | None
     still_urls: list[str]
     first_seen_at: datetime
+    download: DownloadBrief | None = None
+    """(fork) 加入下载的请求摘要 (没有请求为空)."""
 
 
 class SeriesAlertsResponse(BaseModel):

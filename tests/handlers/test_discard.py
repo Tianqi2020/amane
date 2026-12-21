@@ -441,6 +441,34 @@ async def test_restore_with_missing_archive_requires_clear_only(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_clear_only_is_allowed_with_archives_present_once_a_new_video_arrived(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    """重新下载到手 (片库里又有这部片的视频): 压缩包还在也能只清弃置状态, 压缩包不碰, 指向记在下载请求里."""
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    assert case.metadata.id is not None
+    payload = DiscardRestorePayload(metadata_id=case.metadata.id, clear_only=True)
+    refused = await case.restore().handle(payload)  # 还没有新视频: 照旧拒绝
+    assert refused.success is False and "仍在原位置" in (refused.error or "")
+    archives_before = case.archives()
+    await repo.create_media_file(
+        case.library.id or 0,
+        path=str(case.root / "new" / f"{case.metadata.number}.mp4"),
+        number=case.metadata.number,
+        metadata_id=case.metadata.id,
+    )
+
+    cleared = await case.restore().handle(payload)
+
+    assert cleared.success is True and cleared.result is not None and cleared.result.cleared_only is True
+    assert (await case.refreshed()).discarded_at is None
+    assert case.archives() == archives_before  # 压缩包没动
+    kept = await repo.download_kept_archives(case.metadata.number)
+    assert [Path(str(a["archive_path"])) for a in kept] == archives_before
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_clear_only_rechecks_archives_at_execution(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
     case = await _make(repo, tmp_path, fake_rar)
     assert (await case.discard().handle(case.payload())).success is True

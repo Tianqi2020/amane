@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ..build_info import code_version
+from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
 from ..lineage.rule_changes import RULE_CHANGES, _last_judgment_times
@@ -67,6 +69,23 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         self._worker = worker  # (fork) 子进程入口与数据目录; 不给 (精简构造、测试) 时只在本进程计算
 
     async def _select(self, payload: RecomputePayload, lineage: LineageStore) -> list[int]:
+        """范围 (``scope``) 再按字段组 (``fields``) 与来源站 (``sites``) 缩小; 几类条件取交集, 字段组与来源站内部取并集."""
+        ids = await self._select_scope(payload, lineage)
+        if not (payload.fields or payload.sites):
+            return ids
+        keep: set[int] | None = None
+        if payload.fields:
+            keep = await self._repo.metadata_ids_filtered(fields=[f for f in payload.fields if f != "translation"])
+            if "translation" in payload.fields:
+                translating = await store_api.needs_model_movie_ids(lineage, "translate")
+                keep = translating if len(payload.fields) == 1 else keep | translating
+        if payload.sites:
+            by_site = await self._repo.metadata_ids_filtered(sites=payload.sites)
+            keep = by_site if keep is None else keep & by_site
+        assert keep is not None
+        return [i for i in ids if i in keep]
+
+    async def _select_scope(self, payload: RecomputePayload, lineage: LineageStore) -> list[int]:
         if payload.scope == "metadata_ids":
             return sorted(set(payload.metadata_ids))
         live = sorted(await self._repo.live_metadata_ids())
@@ -138,13 +157,22 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             params["processes_used"] = pool.size if pool is not None else 1
             for batch_no, start in enumerate(range(0, len(ids), payload.batch)):
                 chunk = ids[start : start + payload.batch]
-                if pool is not None:
-                    rows = await pool.rows(batch_no, chunk, pacer.wait)
+                record = not payload.allow_model_calls  # 允许调模型的结果不是「需要模型」, 不记摘要也不沿用
+                digests = await self._digests(chunk, sources, rating_cfg) if record else {}
+                reused = await self._reusable(lineage, chunk, digests, run_id) if record and payload.reuse_cache else {}
+                todo = [i for i in chunk if i not in reused]
+                if not todo:
+                    rows = []
+                elif pool is not None:
+                    rows = await pool.rows(batch_no, todo, pacer.wait)
                 else:
                     rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次
-                    rows = await self.compute(
-                        chunk, payload, sources, rating_cfg, run_id, rules, gate=gate, pacer=pacer
-                    )
+                    rows = await self.compute(todo, payload, sources, rating_cfg, run_id, rules, gate=gate, pacer=pacer)
+                for row in rows:
+                    if row["status"] == "needs_model" and (digest := digests.get(row["metadata_id"])):
+                        row["inputs_digest"] = digest  # 下次输入不变时据此直接沿用这一行
+                counts["reused"] += len(reused)
+                rows = sorted([*rows, *reused.values()], key=lambda r: r["metadata_id"])
                 pending: Counter[str] = Counter()
                 for row in rows:
                     pending[row["status"]] += 1
@@ -188,12 +216,74 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             needs_model_fields={k[6:]: v for k, v in counts.items() if k.startswith("model:")},
             legacy_reviews=int(counts["legacy_reviews"]),
             source_changed=int(counts["source_changed"]),
+            reused=int(counts["reused"]),
             last_id=last_id,
             complete=True,
             duration_s=round(time.monotonic() - started, 2),
             processes=int(params["processes_used"]),
         )
+        # 离线重算跑完的汇总 (逐片的结果在结果表里, 日志里只留这一条: 范围、各状态数、改动最多的字段、耗时)
+        logger.info(
+            "recompute finished",
+            run_id=run_id,
+            scope=str(payload.scope),
+            total=result.total,
+            done=result.done,
+            same=result.same,
+            differs=result.differs,
+            needs_model=result.needs_model,
+            failed=result.failed,
+            no_online_source=result.no_online_source,
+            top_fields=dict(sorted(result.by_field.items(), key=lambda kv: (-kv[1], kv[0]))[:10]),
+            duration_s=result.duration_s,
+            processes=result.processes,
+        )
         return TaskResult(success=True, result=result)
+
+    async def _digests(self, ids: Sequence[int], sources: SourcesStore, rating_cfg: RatingConfig) -> dict[int, str]:
+        """这批片各自的输入摘要: 主库当前行 (更新时间、锁) + 各站快照内容哈希 + 评分设置 + 规则变更登记 + 代码版本.
+        取不到 (影片没了、读来源库出错) 的片不给摘要, 照常重算."""
+        out: dict[int, str] = {}
+        rating = rating_cfg.model_dump_json()
+        for metadata_id in ids:
+            try:
+                meta = await self._repo.get_metadata(metadata_id)
+                if meta is None:
+                    continue
+                snapshots = await current_snapshots(sources, self._repo, metadata_id, meta.number)
+                built = build_sandbox_raw(meta.raw or {}, snapshots)
+                out[metadata_id] = store_api.inputs_digest(
+                    meta.updated_at.isoformat() if meta.updated_at else None,
+                    meta.number,
+                    meta.variant,
+                    sorted(meta.locked_fields or []),
+                    {key: payload_sha256(snap) for key, snap in sorted(built.raw.items()) if isinstance(snap, dict)},
+                    rating,
+                    [c.id for c in RULE_CHANGES],
+                    code_version(),
+                )
+            except Exception:
+                logger.debug("recompute digest unavailable", metadata_id=metadata_id, exc_info=True)
+        return out
+
+    async def _reusable(
+        self, lineage: LineageStore, ids: Sequence[int], digests: dict[int, str], run_id: str
+    ) -> dict[int, dict[str, Any]]:
+        """输入摘要与上次「要模型」结果一致的片 -> 沿用的结果行 (已带逐片计数用的附加项)."""
+        if not digests:
+            return {}
+        previous = await store_api.previous_needs_model(lineage, [i for i in ids if i in digests])
+        out: dict[int, dict[str, Any]] = {}
+        for metadata_id, prev in previous.items():
+            if prev.get("inputs_digest") != digests.get(metadata_id):
+                continue
+            row = store_api.reused_row(prev, run_id)
+            labels = _loads(row["needs_model"])
+            row["_needs_model_fields"] = [
+                n for n in store_api.COMPARED_FIELDS if n in store_api.needs_model_fields(labels)
+            ]
+            out[metadata_id] = row
+        return out
 
     async def _open_pool(
         self, processes: int, run_id: str, payload: RecomputePayload, rating_cfg: RatingConfig

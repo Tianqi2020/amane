@@ -118,3 +118,32 @@ async def test_held_types_survive_restart(repo: Repository, tmp_path: Path) -> N
 
 def test_default_held_types_empty() -> None:
     assert HotSettings().worker.held_types == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_extra_held_types_are_dynamic(repo: Repository, tmp_path: Path) -> None:
+    """(fork) ``extra_held_types`` 是运行时才知道的搁置类型 (翻译后端在等条件时的纯翻译任务): 挡着时留队, 放开后即认领."""
+    config = _config(tmp_path)
+    tracker = Tracker()
+    held: set[TaskType] = {TaskType.ORGANIZE}
+    worker = AsyncWorker(
+        repo=repo,
+        handlers={TaskType.SCRAPE: _Ok(tracker), TaskType.ORGANIZE: _Ok(tracker)},
+        poll_interval=0.05,
+        get_hot=lambda: config.hot,
+        extra_held_types=lambda: held,
+    )
+    organize = await repo.create_task(TaskType.ORGANIZE, {"k": "o"})
+    await repo.create_task(TaskType.SCRAPE, {"k": "s"})
+    worker.start()
+    try:
+        await recv(worker, 1)
+        await asyncio.sleep(0.3)
+        assert tracker.calls == [{"k": "s"}]
+        queued = await repo.get_task(organize.id or 0)
+        assert queued is not None and queued.status is TaskStatus.QUEUED
+        held.clear()
+        await recv(worker, 1, timeout=LOAD_TOLERANT_TIMEOUT)
+        assert {"k": "o"} in tracker.calls
+    finally:
+        await stop_worker(worker)

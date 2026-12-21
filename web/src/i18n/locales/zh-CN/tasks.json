@@ -97,6 +97,7 @@
     "performer_flag_sync": "同步变性/伪娘类演员名单",
     "performer_flag_recompute": "重算变性/伪娘类演员标记",
     "javlibrary_sync": "同步 JavLibrary 账号",
+    "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
     "forum_search": "论坛搜索与下载",
     "nfo_field_sync": "同步 NFO 名称",
     "file_marks": "更新文件标记",
@@ -729,6 +730,28 @@
       "duration": "用时 {{value}} 秒",
       "byField": "变了的字段: {{list}}",
       "truncated": "只列出前面的, 完整明细到数据管理页「成果清单」看「需要重写」"
+    },
+    "javlibraryWant": {
+      "skipped": "已跳过: {{value}}",
+      "stopped": {
+        "login_lost": "已停止: JavLibrary 登录已失效, 请点登录",
+        "budget_exhausted": "已暂停: 请求预算用完, 下次接着做",
+        "account_suspended": "已停止: 账号被站点临时停用",
+        "site_blocked": "已停止: 站点拒绝或限流",
+        "write_rejected": "已停止: 写接口拒绝了请求 (401/403)",
+        "solver_unavailable": "已停止: 没有配置过盾服务, 写入需要它",
+        "page_unrecognized": "已停止: 清单页认不出 (被拦截或改版)",
+        "too_many_failures": "已停止: 连续失败太多",
+        "params_unverified": "已停止: 写接口参数待实测核对, 只读了清单、没有写入",
+        "write_unverified": "已停止: 写入后重开详情页核对, 按钮没变",
+        "delete_spike": "已停止: 要撤的「删掉的片」数量异常, 等你确认",
+        "disabled": "已停止: 总开关被关掉",
+        "cancelled": "已取消"
+      },
+      "due": "到期 {{count}} 部",
+      "done": "写入想要 {{added}}, 页面本来就想要 {{preexisting}}, 撤想要 {{removed}}, JavLibrary 上没有 {{notOnSite}}, 失败 {{failed}}",
+      "failures": "失败: {{value}}",
+      "testMode": "测试模式期间写入: 写 JavLibrary 账号不进测试模式记账, 一键还原不会撤"
     }
   },
   "status": {
@@ -773,6 +796,7 @@
       "performer_flag_sync": "同步变性/伪娘类演员名单",
       "performer_flag_recompute": "重算变性/伪娘类演员标记",
       "javlibrary_sync": "同步 JavLibrary 账号",
+      "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
       "forum_search": "论坛搜索与下载",
       "nfo_field_sync": "同步 NFO 名称",
       "file_marks": "更新文件标记",
@@ -1331,13 +1355,18 @@
       "retranslate": "重新翻译",
       "schedule": "定时任务",
       "loose": "零散任务",
+      "system": "系统任务",
+      "recompute": "离线重算",
       "history": "历史任务",
       "submit": "提交任务"
     },
     "source": {
       "tasks_batch_submit": "批量提交",
       "metadata_batch_scrape": "批量重刮",
-      "feed_batch_scrape": "订阅源刮削"
+      "feed_batch_scrape": "订阅源刮削",
+      "recompute": "离线重算",
+      "recompute_adopt": "采用重算结果",
+      "recompute_rescrape": "重算后定向重刮"
     },
     "status": {
       "active": "进行中",

@@ -34,6 +34,7 @@ from ...handlers import (
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
     JavlibrarySyncResult,  # (fork)
+    JavlibraryWantResult,  # (fork)
     LegacyCleanupPayload,
     LegacyCleanupResult,
     LineageBackfillResult,
@@ -142,6 +143,7 @@ TaskResultPayload = Annotated[
     | PerformerFlagRecomputeResult  # (fork)
     | ReviewRejudgeResult  # (fork)
     | JavlibrarySyncResult  # (fork)
+    | JavlibraryWantResult  # (fork)
     | ForumSearchResult  # (fork)
     | NfoFieldSyncResult
     | FileMarksTaskResult  # (fork)

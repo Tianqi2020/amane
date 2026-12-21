@@ -232,6 +232,18 @@ async def test_challenge_page_is_waited_out_then_passes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_window_stays_open_a_few_seconds_after_passing() -> None:
+    """过了验证后再等 CLOSE_DELAY_S 才关窗 (时钟是假的: 看睡了多久)."""
+    from amane.net.corner_window import CLOSE_DELAY_S, POLL_INTERVAL_S
+
+    clock = _Clock()
+    backend = _backend(_Launcher([CHALLENGE_HTML, OK_HTML]), clock=clock)
+    t0 = clock.now
+    assert await _fetch(backend) == (OK_HTML, None)
+    assert clock.now - t0 == pytest.approx(POLL_INTERVAL_S + CLOSE_DELAY_S)
+
+
+@pytest.mark.asyncio
 async def test_concurrent_requests_share_one_window() -> None:
     import asyncio
 

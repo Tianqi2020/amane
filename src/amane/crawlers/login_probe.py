@@ -178,12 +178,20 @@ def detect_login_state(html: str, probe: LoginProbe) -> tuple[LoginState, str | 
 
 
 async def check_login(
-    client: HttpClient, probe: LoginProbe, base_url: str, cookies: dict[str, str], headers: dict[str, str]
+    client: HttpClient,
+    probe: LoginProbe,
+    base_url: str,
+    cookies: dict[str, str],
+    headers: dict[str, str],
+    *,
+    bypass_pause: bool = True,
 ) -> LoginCheck:
-    """用来源当前的请求栈 (站点代理、浏览器决策、cookie 合并) 取探测页并判定."""
+    """用来源当前的请求栈 (站点代理、浏览器决策、cookie 合并) 取探测页并判定.
+
+    ``bypass_pause``: 用户主动检查不受浏览器失败暂停限制 (默认); 定时检查传假, 暂停期间照样被拦, 不绕过."""
     url = base_url.rstrip("/") + probe.path
     sent = client.cookie_names(url, cookies)
-    token = pause_bypass.set(True)  # (fork, Q229) 用户主动的登录检测不受浏览器失败暂停限制
+    token = pause_bypass.set(bypass_pause)  # (fork, Q229) 用户主动的登录检测不受浏览器失败暂停限制; 定时检查不绕过
     try:
         html = await client.get_html(url, cookies=cookies, headers=headers)
     except SourceError as exc:

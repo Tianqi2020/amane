@@ -53,7 +53,9 @@ class ForumRunResponse(BaseModel):
 
 class ForumTrackingItem(BaseModel):
     number: str
-    origin: str = Field(description="wanted = JavLibrary「想要」清单同步来的; manual = 手动添加")
+    origin: str = Field(
+        description="wanted = JavLibrary「想要」清单同步来的; manual = 手动添加; download = 下载列表交来的 (在下载列表里取消)"
+    )
     release_date: str | None = Field(default=None, description="片库里的发售日 (没有为空)")
     next_search_at: datetime | None = Field(default=None, description="下次搜索时间; 空 = 不再搜索")
     last_searched_at: datetime | None = None

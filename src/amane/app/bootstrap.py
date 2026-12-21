@@ -15,17 +15,21 @@ from ..agent import AgentService, ResultCache
 from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
+from ..connections.log import connection_log
 from ..db.embeddings import EmbeddingStore
 from ..db.engine import create_async_engine_from_path
 from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
+from ..db.task_group_context import as_system_origin
+from ..downloads.auto import DownloadsAuto  # (fork)
 from ..events import EventBus
 from ..forum.auto import ForumAuto  # (fork)
 from ..forum.hub import ForumHub  # (fork)
 from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
+from ..handlers.actor_site_backfill import queue_avbase_credit_backfill, sync_new_profile_sites
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
@@ -38,6 +42,7 @@ from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_ou
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
+from ..llm.availability import translation_gate
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
@@ -85,7 +90,15 @@ from .alerts import (
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
-from .runtime import AppRuntime, LiveHotSource, build_handlers, build_network_stack, build_r18_db, make_cookie_persister
+from .runtime import (
+    AppRuntime,
+    LiveHotSource,
+    build_handlers,
+    build_network_stack,
+    build_r18_db,
+    make_cookie_persister,
+    unavailable_sites_of,
+)
 from .trash_janitor import TrashJanitor
 
 if TYPE_CHECKING:
@@ -149,6 +162,7 @@ class AppSession:
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _downloads_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
@@ -172,6 +186,10 @@ class AppSession:
             self._forum_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._forum_task
+        if self._downloads_task is not None:  # (fork)
+            self._downloads_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._downloads_task
         if self._retranslate_task is not None:  # (fork)
             self._retranslate_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -273,6 +291,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 被覆盖 / 被移除前的快照与字段改动记录 (追加 jsonl), 在数据目录下.
     set_archive_dir(cold.data_dir / ARCHIVE_DIRNAME)
+    connection_log().bind(cold.data_dir)  # 登录与连接状态页的观察记录 (读回上次的)
 
     plugin_manager = PluginManager.discover(cold.data_dir)
     for failure in plugin_manager.failures:
@@ -468,6 +487,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=post_batch_dedup.on_groups,  # (fork) 批量刮削后自动查重 (启动时的 worker 也要挂)
+        extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
+        unavailable_sites=lambda: unavailable_sites_of(sessions, stack.browser),  # (fork) 与重建 worker 时同一个构造
     )
     repo.set_group_notifier(worker.notify_groups)
     resume_pending = False
@@ -502,6 +523,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await sweep_unscraped_actors(repo, hot)
     except Exception:
         logger.warning("unscraped actor sweep failed", exc_info=True)
+    try:  # 新增 / 新启用的资料站对存量演员补抓一次 (之后的变化由演员站点重排调度每轮检查)
+        with as_system_origin():  # 启动补抓是系统自动排的: 归当天「系统任务」组, 不进手动零散组
+            await sync_new_profile_sites(repo, hot, factory)
+            await queue_avbase_credit_backfill(repo, hot)  # avbase 旧快照补作品署名 (只一次); 补齐后由最新艺名规则定名
+    except Exception:
+        logger.warning("actor site backfill failed", exc_info=True)
     # 告警栏在进程内, 重启后补算只扫描库的同番号提醒. 候选组要读盘, NAS 离线时会卡住, 所以放后台并限时, 不拖启动.
     scan_alert_task = asyncio.create_task(_rebuild_scan_alerts(repo, alerts))
 
@@ -525,6 +552,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     javlibrary_sync_task = asyncio.create_task(JavlibrarySyncAuto(repo, config).run_forever())  # (fork)
     forum_task = asyncio.create_task(ForumAuto(repo, config, forum_hub).run_forever())  # (fork)
+    downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
 
     watcher_service = None
@@ -608,6 +636,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
     runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
+    runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起
+    runtime.start_connection_checker()  # 每 30 分钟检查一次需要登录的站 (状态页的「上次验证」)
     runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
     retranslate_task = asyncio.create_task(AutoRetranslate(repo, lambda: config.hot).run())  # (fork) 翻译失败的自动重译
@@ -626,6 +656,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _performer_flag_task=performer_flag_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
         _forum_task=forum_task,  # (fork)
+        _downloads_task=downloads_task,  # (fork)
         _retranslate_task=retranslate_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
     )

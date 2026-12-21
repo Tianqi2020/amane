@@ -36,7 +36,7 @@ from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, Ta
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
-from ..parsing.actor_name import year_marked_base
+from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
 from .nfo_field_sync import nfo_sync_payload
@@ -295,10 +295,19 @@ class StageNameUpdater:
 
     async def latest_name(self, actor: Actor, meta: ActorMetadata | None) -> CurrentName | None:
         """(fork) 这位演员的最新艺名与依据: 库里身份可信的站点快照 (与第二条独立证据同一口径, ``trusted_snapshots``) 加这次的 sougouwiki 结果,
-        按 ``aggregate/latest_stage_name.py`` 的顺序定."""
+        按 ``aggregate/latest_stage_name.py`` 的顺序定 (含官方出演者栏署名的护栏)."""
         assert actor.id is not None
         records = await self._repo.list_actor_identity_records(actor.id)
-        return decide_current_name(trusted_snapshots(actor.raw, {r.site: r.status for r in records}), meta)
+        _, _, views = await self._repo.get_actor_official_views(actor.id)
+        credited = [
+            name
+            for view in views
+            for official, _ in view.official
+            for name in (official, *split_actor_aliases(official)[1])
+        ]
+        return decide_current_name(
+            trusted_snapshots(actor.raw, {r.site: r.status for r in records}), meta, actor.name, credited
+        )
 
     @staticmethod
     def _declined(names: list[str], declined: Iterable[frozenset[str]]) -> bool:

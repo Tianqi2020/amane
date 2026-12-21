@@ -43,6 +43,7 @@ from amane.secret_scrub import is_secret_key, looks_like_secret_value, redact_ds
 NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
+        "logging.debug_modules[]",  # 模块名列表 (如 amane.net.http), 不是凭据
         "actor_scraping.profile_sites_seen[]",  # 站点名列表 (内部记录: 用户见过的默认资料来源), 不是凭据
         "actor_scraping.identity_female_only_sites[]",  # 站点名列表, 不是凭据
         "actor_scraping.identity_ts_genres[]",  # 类型标签列表, 不是凭据

@@ -138,6 +138,7 @@ def _manager(launcher: FakeLauncher, **kw: Any) -> LoginWindowManager:
         "timeout": 5,
         "poll_interval": 0.01,
         "form_wait": 1,
+        "close_delay": 0,
         "display_check": lambda: True,
     }
     return LoginWindowManager(**{**options, **kw})
@@ -205,6 +206,29 @@ async def test_success_fills_form_once_and_saves_filtered_cookies(tmp_path: Path
     # 状态里没有凭据与 cookie 值
     dump = repr(status)
     assert USER not in dump and PASSWORD not in dump and COOKIE_VALUE not in dump
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_window_stays_open_for_close_delay_after_login(tmp_path: Path) -> None:
+    """登录完成 (cookie 已交出) 后再等一阵才关窗, 免得一闪而过 (默认 3 秒, 测试里缩短)."""
+    launcher = FakeLauncher(FakePage())
+    manager = _manager(launcher, close_delay=0.4)
+    saved: list[list[LoginCookie]] = []
+    _start(manager, tmp_path, saved)
+    for _ in range(300):
+        if saved:
+            break
+        await asyncio.sleep(0.01)
+    assert saved  # cookie 已交出
+    assert launcher.closed == 0 and manager.status("javlibrary").state is LoginWindowState.RUNNING
+    status = await _wait_done(manager)
+    assert status.state is LoginWindowState.SUCCEEDED and launcher.closed == 1
+
+
+def test_default_close_delay_is_three_seconds() -> None:
+    from amane.net import corner_window, login_window
+
+    assert login_window.CLOSE_DELAY_S == 3.0 and corner_window.CLOSE_DELAY_S == 3.0
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -487,6 +511,7 @@ async def test_success_cookie_names_ignore_page_markers_and_clear_stale(tmp_path
         poll_interval=0.01,
         form_wait=1,
         timeout=5,
+        close_delay=0,
         display_check=lambda: True,  # Linux CI 没有显示器, 不给这个会直接判 no_display
     )
     saved: list[list[LoginCookie]] = []

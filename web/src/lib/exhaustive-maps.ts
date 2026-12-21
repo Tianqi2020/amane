@@ -64,6 +64,7 @@ export type PanelOnlyTaskType =
   | "performer_flag_sync"
   | "performer_flag_recompute"
   | "javlibrary_sync"
+  | "javlibrary_want"
   | "file_marks"
   | "nfo_tag_repair"
   | "genre_canonicalize"
@@ -159,6 +160,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "performer_flag_sync",
   "performer_flag_recompute",
   "javlibrary_sync",
+  "javlibrary_want",
   "forum_search",
   "nfo_field_sync",
   "file_marks",

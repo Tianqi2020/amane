@@ -20,6 +20,7 @@ from ..models import (
     ActorFieldReviewStatus,
     ActorIdentityRecord,
     ActorOverviewTranslation,
+    MetadataActor,
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
@@ -36,6 +37,45 @@ AUTO_PRIORITY = "auto_priority"
 def is_manual_resolution(resolution: str | None) -> bool:
     """用户人工结案 (如 ``kept``): 不是程序按规则自动定的 (``auto_*``) 也不是重审撤回的 (``rejudge_*``)."""
     return bool(resolution) and not str(resolution).startswith(("auto_", "rejudge_"))
+
+
+IDENTITY_INPUTS_KEY = "_inputs_fp"
+"""``ActorIdentityRecord.detail`` 里记「这次核对时输入是什么」的指纹 (见 ``actor_inputs_fingerprints``); 下划线开头不属于核对依据本身."""
+
+
+async def actor_inputs_fingerprints(session: AsyncSession, actor_ids: Collection[int]) -> dict[int, str]:
+    """演员 id -> 身份核对输入的指纹: 性别 + 挂在这个演员名下的影片 id 集合.
+
+    离线身份复核 (``ActorScrapePayload.offline``, 用已存快照重算) 的输入只有这两样会变 (快照变了要联网刮, 走完整的演员刮削): 新挂上影片、性别刚定下来.
+    只是重写了同一批关联 (刮削把影片的演员行删掉再插回) 不改指纹, 据此不重复排复核.
+    """
+    ids = sorted({int(i) for i in actor_ids})
+    if not ids:
+        return {}
+    from .base import chunks
+
+    out: dict[int, str] = {}
+    for chunk in chunks(ids):
+        genders = {
+            int(i): str(g)
+            for i, g in (
+                await session.exec(select(col(Actor.id), col(Actor.gender)).where(col(Actor.id).in_(chunk)))
+            ).all()
+            if i is not None
+        }
+        films: dict[int, list[int]] = {i: [] for i in chunk}
+        for actor_id, metadata_id in (
+            await session.exec(
+                select(col(MetadataActor.actor_id), col(MetadataActor.metadata_id))
+                .where(col(MetadataActor.actor_id).in_(chunk))
+                .order_by(col(MetadataActor.actor_id), col(MetadataActor.metadata_id))
+            )
+        ).all():
+            films[int(actor_id)].append(int(metadata_id))
+        for actor_id in chunk:
+            raw = f"{genders.get(actor_id, '')}|{','.join(map(str, films[actor_id]))}"
+            out[actor_id] = hashlib.sha256(raw.encode()).hexdigest()[:16]
+    return out
 
 
 @dataclass(frozen=True)
@@ -187,6 +227,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 if row.site not in wanted:
                     await session.delete(row)
             now = _utcnow()
+            fingerprint = (await actor_inputs_fingerprints(session, [actor_id])).get(actor_id)
             for draft in drafts:
                 row = by_site.get(draft.site) or ActorIdentityRecord(
                     actor_id=actor_id, site=draft.site, evidence="", status=""
@@ -196,7 +237,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 row.common_films = draft.common_films
                 row.listed_films = draft.listed_films
                 row.reason = draft.reason
-                row.detail = dict(draft.detail)
+                row.detail = {**draft.detail, **({IDENTITY_INPUTS_KEY: fingerprint} if fingerprint else {})}
                 row.snapshot_fetched_at = draft.snapshot_fetched_at
                 row.assessed_at = now
                 session.add(row)
@@ -209,7 +250,11 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             )
             if actor_id is not None:
                 stmt = stmt.where(col(ActorIdentityRecord.actor_id) == actor_id)
-            return list((await session.exec(stmt)).all())
+            records = list((await session.exec(stmt)).all())
+        for record in records:  # 输入指纹是内部标记, 不是核对依据: 对外 (接口 / 归档) 不带 (对象已脱离会话, 不会写回)
+            if IDENTITY_INPUTS_KEY in (record.detail or {}):
+                record.detail = {k: v for k, v in record.detail.items() if k != IDENTITY_INPUTS_KEY}
+        return records
 
     async def apply_actor_corrections(
         self, batch_id: str, drafts: Sequence[ActorCorrectionDraft], *, applied_by: str

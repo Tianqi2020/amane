@@ -30,6 +30,7 @@ def _run(
     marks: LedgerMarks = WROTE_BOTH,
     *,
     evidence: bool = True,
+    played: bool = True,
 ) -> Plan:
     library = {} if status is DELETED else {KEY: LibraryFilm(KEY, discarded=status is DISCARDED)}
     ledger = {KEY: marks} if status is DELETED else {}
@@ -40,6 +41,7 @@ def _run(
         {KEY} if jl[1] else set(),
         include_deleted,
         {KEY} if evidence else set(),
+        {KEY} if played else set(),
     )
 
 
@@ -70,23 +72,36 @@ def test_present_film_wants_owned_and_watched_regardless_of_deleted_setting(
     [
         (NONE, {(OWN, True)}),
         (OWNED_ONLY, set()),
-        (BOTH, {(WATCH, False)}),
-        (WATCHED_ONLY, {(OWN, True), (WATCH, False)}),
+        (BOTH, set()),  # 看过了只加不减: 弃置也不撤
+        (WATCHED_ONLY, {(OWN, True)}),
     ],
     ids=["jl-none", "jl-owned", "jl-both", "jl-watched"],
 )
-def test_discarded_film_keeps_owned_and_loses_watched(
+def test_discarded_and_unplayed_film_is_owned_and_watched_is_never_touched(
     include_deleted: bool | None, jl: tuple[bool, bool], expected: set[tuple[StateKind, bool]]
 ) -> None:
-    assert _acts(_run(DISCARDED, include_deleted, jl)) == expected
+    assert _acts(_run(DISCARDED, include_deleted, jl, played=False)) == expected
+
+
+@pytest.mark.parametrize("status", [PRESENT, DISCARDED], ids=["present", "discarded"])
+@pytest.mark.parametrize(
+    ("jl", "expected"),
+    [(NONE, {(OWN, True)}), (OWNED_ONLY, set()), (BOTH, set()), (WATCHED_ONLY, {(OWN, True)})],
+    ids=["jl-none", "jl-owned", "jl-both", "jl-watched"],
+)
+def test_unplayed_film_only_gets_owned(
+    status: FilmStatus, jl: tuple[bool, bool], expected: set[tuple[StateKind, bool]]
+) -> None:
+    """有影片记录就是拥有 (含只有资料与弃置); 没播放过的片不标看过了, 账号上已有的看过了也不撤."""
+    assert _acts(_run(status, None, jl, played=False)) == expected
 
 
 @pytest.mark.parametrize(
     ("include_deleted", "jl", "expected", "pending"),
     [
-        (True, BOTH, {(OWN, False), (WATCH, False)}, 0),
+        (True, BOTH, {(OWN, False)}, 0),  # 删掉的片只撤拥有, 看过了不撤
         (True, OWNED_ONLY, {(OWN, False)}, 0),
-        (True, WATCHED_ONLY, {(WATCH, False)}, 0),
+        (True, WATCHED_ONLY, set(), 0),
         (False, BOTH, set(), 0),
         (None, BOTH, set(), 1),
         (None, OWNED_ONLY, set(), 1),
@@ -115,11 +130,11 @@ def test_deleted_film_with_clear_account_has_nothing_to_undo_and_row_is_stale(in
     ("marks", "jl", "expected"),
     [
         (LedgerMarks(True, None), BOTH, {(OWN, False)}),
-        (LedgerMarks(None, True), BOTH, {(WATCH, False)}),
+        (LedgerMarks(None, True), BOTH, set()),  # 只写过看过了: 看过了不撤, 没有要撤的拥有
         (LedgerMarks(True, False), BOTH, {(OWN, False)}),
         (LedgerMarks(None, None), BOTH, set()),
         (LedgerMarks(False, False), OWNED_ONLY, set()),
-        (LedgerMarks(True, True), WATCHED_ONLY, {(WATCH, False)}),
+        (LedgerMarks(True, True), WATCHED_ONLY, set()),
     ],
     ids=[
         "only-owned-written",
@@ -153,10 +168,10 @@ def test_unrelated_account_marks_and_stable_order() -> None:
         jl_watched={"A-1"},
         include_deleted=True,
         deleted_evidence={"Z-9"},
+        played={"B-2"},
     )
 
     assert plan.actions == (
-        Action("A-1", WATCH, False, DISCARDED),
         Action("B-2", OWN, True, PRESENT),
         Action("B-2", WATCH, True, PRESENT),
     ), plan

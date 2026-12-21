@@ -39,6 +39,7 @@ from ..handlers import (
     ForumSearchHandler,  # (fork)
     GenreCanonicalizeHandler,
     JavlibrarySyncHandler,  # (fork)
+    JavlibraryWantHandler,  # (fork)
     LegacyCleanupHandler,
     LegacyCleanupStore,
     LibraryTaskLocks,
@@ -79,6 +80,7 @@ from ..library.journal import get_journal
 from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
 from ..llm.adjudicator import ClaudeCliAdjudicator, build_adjudicator
+from ..llm.availability import translation_gate
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
@@ -86,6 +88,7 @@ from ..llm.rulings import RulingStore
 from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..media.watermarks import user_watermark_dir
+from ..net.anon_wall import anon_walls
 from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.cookie_import import registered_domain
@@ -96,10 +99,12 @@ from ..net.proxied_egress import site_domains  # (fork) 经代理的站点域名
 from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
 from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
+from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
 from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
+from ..scheduler.site_hold import session_unavailable  # (fork)
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
@@ -111,6 +116,7 @@ if TYPE_CHECKING:
 
     from ..agent import AgentService
     from ..config import BrowserConfig, ConfigManager, HotSettings, SiteConfig
+    from ..connections.checks import ConnectionChecker
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
     from ..events import EventBus
@@ -124,6 +130,7 @@ if TYPE_CHECKING:
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
     from ..llm.local_service import LocalServiceManager
+    from ..llm.service_guard import TranslationServiceGuard
     from ..media import ResourceStore
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
@@ -449,6 +456,22 @@ class RetiringWorker:
     browser: BrowserPool | None
 
 
+def unavailable_sites_of(sessions: SessionStore | None, browser: BrowserPool | None) -> set[str]:
+    """现在发不出请求的站 (账号停用 / 登录熔断 / 请求预算用完 / 浏览器通道失败暂停 / 匿名登录墙冷却中): 只补抓这些站的刮削任务留在队列里等它们恢复.
+
+    启动时建的 worker 与设置变更后重建的 worker 共用这一个构造, 免得重启后到改设置前总闸不生效.
+    """
+    held = set(anon_walls().blocking_sites())
+    if sessions is None:
+        return held
+    wall = sessions.wall_clock()
+    return held | {
+        site
+        for site, session in sessions.sessions().items()
+        if session_unavailable(session, wall) or (browser is not None and browser.paused(site))
+    }
+
+
 @dataclass
 class AppRuntime:
     repo: Repository
@@ -506,7 +529,7 @@ class AppRuntime:
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
-    """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
+    """本机翻译服务 (Ollama) 的启停与日志; 界面操作, 以及翻译连不上 / 模型不存在时由看守拉起 (``translation_guard``, 只在已交给软件管理时)."""
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
@@ -515,6 +538,10 @@ class AppRuntime:
     """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     actor_retry: ActorRetryScheduler | None = None
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
+    translation_guard: TranslationServiceGuard | None = None
+    """翻译后端看守 (``llm/service_guard.py``); 启动编排里挂上, 关闭时停."""
+    connection_checker: ConnectionChecker | None = None
+    """每 30 分钟的登录检查 (``connections/checks.py``): 结果只记进状态页, 启动编排里挂上, 关闭时停."""
     cooldown_retry: CooldownRetryScheduler | None = None
     """额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (``handlers/cooldown_retry.py``); 启动编排里挂上, 关闭时停."""
     resume_pending: bool = False
@@ -624,6 +651,9 @@ class AppRuntime:
             )
         self.rescue_backoff.start()
 
+    def _unavailable_sites(self) -> set[str]:
+        return unavailable_sites_of(self.sessions, self.browser)
+
     def start_budget_retry(self) -> None:
         """挂上并启动「预算用完被跳过的站」的自动补抓 (幂等)."""
         if self.budget_retry is None:
@@ -644,8 +674,28 @@ class AppRuntime:
         if self.actor_retry is None:
             from ..handlers.actor_retry import ActorRetryScheduler
 
-            self.actor_retry = ActorRetryScheduler(self.repo, lambda: self.config.hot, lambda: self.worker.is_paused)
+            self.actor_retry = ActorRetryScheduler(
+                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused, crawlers=self.factory
+            )
         self.actor_retry.start()
+
+    def start_translation_guard(self) -> None:
+        """挂上并启动翻译后端看守 (幂等): 翻译连不上 / 模型不存在时等条件满足再重试, 服务没起就由软件起 (``llm/service_guard.py``)."""
+        if self.translation_guard is None and self.llm_service is not None:
+            from ..llm.local_service import ManagerTranslationBackend
+            from ..llm.service_guard import TranslationServiceGuard
+
+            self.translation_guard = TranslationServiceGuard(ManagerTranslationBackend(self.llm_service))
+        if self.translation_guard is not None:
+            self.translation_guard.start()
+
+    def start_connection_checker(self) -> None:
+        """挂上并启动每 30 分钟一次的站点登录检查 (幂等)."""
+        if self.connection_checker is None:
+            from ..connections.checks import ConnectionChecker
+
+            self.connection_checker = ConnectionChecker(self)
+        self.connection_checker.start()
 
     def start_cooldown_retry(self) -> None:
         """挂上并启动冷却后自动重裁 (幂等)."""
@@ -673,6 +723,8 @@ class AppRuntime:
     def _apply_instant_settings(self) -> None:
         hot = self.config.hot
         logging.getLogger("amane").setLevel(hot.logging.level)
+        apply_debug_modules(hot.logging.debug_modules)
+        anon_walls().configure(hot.scraping.anon_wall_threshold, hot.scraping.anon_wall_cooldown_minutes)
         get_journal().set_active(hot.test_mode.enabled)
 
     def _rebuild(self) -> None:
@@ -766,6 +818,8 @@ class AppRuntime:
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
             on_groups_settled=PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,  # (fork)
+            extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
+            unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )
         self.worker.set_paused(paused)
         # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.
@@ -1000,8 +1054,12 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
+            if self.translation_guard is not None:
+                await self.translation_guard.aclose()
             if self.actor_retry is not None:
                 await self.actor_retry.aclose()
+            if self.connection_checker is not None:
+                await self.connection_checker.aclose()
             if self.cooldown_retry is not None:
                 await self.cooldown_retry.aclose()
             if self.rescue_backoff is not None:
@@ -1225,6 +1283,7 @@ def build_handlers(
         TaskType.JAVLIBRARY_SYNC: JavlibrarySyncHandler(  # (fork)
             repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
         ),
+        TaskType.JAVLIBRARY_WANT: JavlibraryWantHandler(repo, hot, factory, hot_source=hot_source),  # (fork)
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,
             hot,

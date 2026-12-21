@@ -167,6 +167,8 @@ class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, P
         self._hot = hot
         self._hot_source = hot_source
         self._r18_db = r18_db
+        self._last_digest: str | None = None
+        """上次重算用的输入摘要 (进程内): 输入没变就跳过 (``recompute`` 的 ``last_digest``); 重启后第一次一定重算."""
 
     async def handle(self, payload: PerformerFlagRecomputePayload) -> TaskResult[PerformerFlagRecomputeResult]:
         cfg = (self._hot_source.hot() if self._hot_source is not None else self._hot).performer_flag
@@ -196,6 +198,7 @@ class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, P
                     small_entry_max_works=cfg.small_entry_max_works,
                     short_name_max_len=cfg.short_name_max_len,
                 ),
+                last_digest=self._last_digest,
             )
         except BaseException:
             # 失败或被取消: 认领过的标记写回, 下一轮按最短间隔再排.
@@ -204,6 +207,17 @@ class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, P
             raise
         finally:
             await store.close()
+        if stats.unchanged:
+            logger.info("performer flag recompute skipped, inputs unchanged", films=stats.films_judged)
+            return TaskResult(
+                True,
+                result=PerformerFlagRecomputeResult(
+                    films_judged=stats.films_judged,
+                    actors_judged=stats.actors_judged,
+                    skipped="输入没变, 沿用上次的标记",
+                ),
+            )
+        self._last_digest = stats.digest or None
         return TaskResult(
             True,
             result=PerformerFlagRecomputeResult(

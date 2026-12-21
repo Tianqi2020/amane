@@ -325,6 +325,7 @@ class TaskType(StrEnum):
     PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)
     PERFORMER_FLAG_RECOMPUTE = "performer_flag_recompute"  # (fork)
     JAVLIBRARY_SYNC = "javlibrary_sync"  # (fork)
+    JAVLIBRARY_WANT = "javlibrary_want"  # (fork) 加入下载: 单部写 / 撤 JavLibrary「我想要」
     FORUM_SEARCH = "forum_search"  # (fork) 论坛下载: 按番号搜帖、下载附件、抽出链接
     FILE_MARKS = "file_marks"  # (fork)
     ACTOR_DUP_MERGE = "actor_dup_merge"

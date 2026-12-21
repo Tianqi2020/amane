@@ -25,7 +25,9 @@ import structlog
 
 from ..aggregate.stale import is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
+from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
+from .actor_site_backfill import CrawlerSource, sync_new_profile_sites
 from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
@@ -93,11 +95,12 @@ async def schedule_actor_retries(
     picked = [actor_id for actor_id in sorted(due) if actor_id not in busy][:limit]
     if not picked:
         return 0
-    await repo.create_tasks(
-        TaskType.ACTOR_SCRAPE,
-        [ActorScrapePayload(actor_id=i, only_sites=sorted(due[i]), no_organize=True) for i in picked],
-        priority=PRIORITY,
-    )
+    with as_system_origin():
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=i, only_sites=sorted(due[i]), no_organize=True) for i in picked],
+            priority=PRIORITY,
+        )
     await repo.mark_actor_sites_retried([(i, site) for i in picked for site in sorted(due[i])], now=stamp)
     return len(picked)
 
@@ -110,7 +113,9 @@ class ActorRetryScheduler:
         worker_paused: Callable[[], bool] = lambda: False,
         *,
         poll_seconds: float = POLL_SECONDS,
+        crawlers: CrawlerSource | None = None,
     ) -> None:
+        self._crawlers = crawlers
         self._repo = repo
         self._get_hot = get_hot
         self._worker_paused = worker_paused
@@ -140,11 +145,18 @@ class ActorRetryScheduler:
             await asyncio.sleep(self._poll)
 
     async def tick(self) -> int:
-        """查一次: 队列暂停 / 正忙时不排, 否则排到期的重试; 返回排了几个."""
+        """查一次: 队列暂停 / 正忙时不排, 否则排到期的重试; 返回排了几个.
+
+        (fork) 顺带检查新增 / 新启用的资料站有没有对存量演员补抓过 (``actor_site_backfill``): 没有就排一次."""
         if self._worker_paused():
             return 0
         if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.ACTOR_SCRAPE]) > BUSY_QUEUED:
             return 0
+        try:
+            with as_system_origin():  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
+                await sync_new_profile_sites(self._repo, self._get_hot(), self._crawlers)
+        except Exception:
+            logger.warning("actor site backfill failed", exc_info=True)
         queued = await schedule_actor_retries(self._repo, self._get_hot())
         if queued:
             logger.info("actor site retries queued", count=queued)

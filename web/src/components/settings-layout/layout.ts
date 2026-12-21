@@ -109,8 +109,19 @@ export const SETTINGS_LAYOUT = [
           {
             section: "scraping",
             title: "sites",
-            fields: ["site_config", "minnano_film_page_reuse_days", "budget_retry_max_attempts"],
-            advanced: ["minnano_film_page_reuse_days", "budget_retry_max_attempts"], // (fork) minnano 已抓过的演员页不再重抓; 预算 / 过盾补抓的次数上限
+            fields: [
+              "site_config",
+              "minnano_film_page_reuse_days",
+              "budget_retry_max_attempts",
+              "anon_wall_threshold",
+              "anon_wall_cooldown_minutes",
+            ],
+            advanced: [
+              "minnano_film_page_reuse_days",
+              "budget_retry_max_attempts",
+              "anon_wall_threshold",
+              "anon_wall_cooldown_minutes",
+            ], // (fork) minnano 已抓过的演员页不再重抓; 预算 / 过盾补抓的次数上限
           },
           {
             section: "network",
@@ -420,7 +431,10 @@ export const SETTINGS_LAYOUT = [
         id: "data",
         blocks: [
           { section: "sources" },
-          { section: "logging", advanced: ["debug_capture_images", "debug_capture_videos"] },
+          {
+            section: "logging",
+            advanced: ["debug_modules", "debug_capture_images", "debug_capture_videos"],
+          },
         ],
       },
     ],

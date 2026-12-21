@@ -80,6 +80,11 @@ class TaskGroupKind(StrEnum):
     RETRANSLATE = "retranslate"
     SCHEDULE = "schedule"
     LOOSE = "loose"
+    """零散任务: 按本地日期分组 (``params.day``), 隔天新开一组."""
+    SYSTEM = "system"
+    """系统自动排的任务 (定时检查、补抓、重算标记等): 按本地日期分组 (``params.day``), 不混进手动的零散任务."""
+    RECOMPUTE = "recompute"
+    """一次离线重算: 一次一组."""
     HISTORY = "history"
 
 
@@ -896,6 +901,20 @@ class ActorSiteRetry(SQLModel, table=True):
     site: str = Field(primary_key=True)
     retries: int = 0
     last_retry_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorSiteBackfill(SQLModel, table=True):
+    """演员资料来源「对存量补抓」的记录 (``handlers/actor_site_backfill.py``): 一个站一行, 站在这里 = 已经对库里存量演员排过一次只请求这个站的补抓
+    (或它是本机制之前就有的老站, ``origin=baseline``, 存量早就刮过, 不补). 新增 / 新启用的资料站不在这里才会触发补抓, 之后不再自动重排."""
+
+    __tablename__ = "actor_site_backfills"  # type: ignore[assignment]
+
+    site: str = Field(primary_key=True)
+    origin: str = "backfill"
+    """``baseline`` (本机制之前就有的站) 或 ``backfill`` (自动 / 手动排过补抓)."""
+    actors: int = 0
+    """排了补抓的演员数."""
+    queued_at: datetime = Field(default_factory=_utcnow)
 
 
 class ActorIdentityRecord(SQLModel, table=True):
@@ -2109,6 +2128,7 @@ _install_lineage_guard()
 from . import actor_trust_models as _actor_trust_models  # noqa: E402, F401
 from . import birthday_placeholder_models as _birthday_placeholder_models  # noqa: E402, F401  (fork)
 from . import budget_retry_models as _budget_retry_models  # noqa: E402, F401  (fork)
+from . import download_models as _download_models  # noqa: E402, F401  (fork)
 from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import localized_name_models as _localized_name_models  # noqa: E402, F401  (fork)

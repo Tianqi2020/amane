@@ -11,6 +11,7 @@ from .sites import (
     AvbaseActorCrawler,
     AvLeagueActorCrawler,  # (fork) av_league
     AvWikiPerfectActorCrawler,  # (fork) avwiki_perfect
+    DmmActorCrawler,  # (fork) dmm 女优档案
     GFriendsActorCrawler,
     JavDatabaseActorCrawler,  # (fork) javdatabase
     JavDBActorCrawler,
@@ -23,6 +24,9 @@ from .sites import (
     WikipediaActorCrawler,
 )
 
+actor_registry.register(
+    DmmActorCrawler
+)  # (fork) dmm 女优档案 (按女优编号取身高三围, 官方档; 默认顺序见 profile_order.py)
 actor_registry.register(MinnanoActorCrawler)
 actor_registry.register(JavDBActorCrawler)
 actor_registry.register(WikipediaActorCrawler)

@@ -70,6 +70,7 @@ import { FilmCommunityCast } from "@/components/community-cast/community-cast"; 
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
+import { MetaDownloadControl } from "@/components/downloads/meta-download";
 import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
@@ -243,7 +244,10 @@ function TitleDetailPage() {
   const scrapeMutation = useMutation({
     ...submitTaskMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scrapeStarted"), color: "blue" });
+      notifications.show({
+        message: t("common:toast.scrapeStarted"),
+        color: "blue",
+      });
       void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
     },
     onError: (err) =>
@@ -260,12 +264,17 @@ function TitleDetailPage() {
     ...scrapeDefs.parts,
   ];
   const runScrape = (number: string, choice: ScrapeChoice) =>
-    scrapeMutation.mutate({ body: { type: "scrape", number, ...scrapeBody(choice) } });
+    scrapeMutation.mutate({
+      body: { type: "scrape", number, ...scrapeBody(choice) },
+    });
 
   const deleteMutation = useMutation({
     ...deleteMetadataMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.metadataDeleted"), color: "teal" });
+      notifications.show({
+        message: t("common:toast.metadataDeleted"),
+        color: "teal",
+      });
       void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
       void navigate({ to: "/meta" });
     },
@@ -303,7 +312,10 @@ function TitleDetailPage() {
   const updateMutation = useMutation({
     ...updateMetadataMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.metadataUpdated"), color: "teal" });
+      notifications.show({
+        message: t("common:toast.metadataUpdated"),
+        color: "teal",
+      });
       setEditOpen(false);
       invalidateDetail();
       void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
@@ -332,9 +344,10 @@ function TitleDetailPage() {
   });
 
   const [pendingLock, setPendingLock] = useState<MetadataField | null>(null);
-  const [lockTarget, setLockTarget] = useState<{ id: number; fields: MetadataField[] } | null>(
-    null,
-  );
+  const [lockTarget, setLockTarget] = useState<{
+    id: number;
+    fields: MetadataField[];
+  } | null>(null);
   // 锁写入串行化: 在途点击合并为最后目标, 结算后补发.
   const queuedLocksRef = useRef<{
     id: number;
@@ -346,7 +359,9 @@ function TitleDetailPage() {
     onSuccess: async (_data, variables) => {
       // 失效按本次请求的条目; 等重取完成再撤销乐观显示, 避免图标回退翻转.
       await queryClient.invalidateQueries({
-        queryKey: getMetadataQueryKey({ path: { metadata_id: variables.path.metadata_id } }),
+        queryKey: getMetadataQueryKey({
+          path: { metadata_id: variables.path.metadata_id },
+        }),
       });
     },
     onError: (err) => {
@@ -396,14 +411,22 @@ function TitleDetailPage() {
       let createdIds: number[] = [];
       let created = 0;
       if (names.length > 0) {
-        const ensured = await ensureTagsMutation.mutateAsync({ body: { names } });
+        const ensured = await ensureTagsMutation.mutateAsync({
+          body: { names },
+        });
         createdIds = ensured.items.map((tag) => tag.id);
         created = ensured.created;
         // 标签此刻已落库; created 为 0 也可能是别人刚建的同名行落在候选之外, 故一律重取
-        void queryClient.invalidateQueries({ queryKey: listFacetsQueryKey(USER_TAG_FACET_LIST) });
+        void queryClient.invalidateQueries({
+          queryKey: listFacetsQueryKey(USER_TAG_FACET_LIST),
+        });
       }
       await applyTagsMutation.mutateAsync({
-        body: { ids: [id], user_tag_ids: [...selection.tagIds, ...createdIds], action: "attach" },
+        body: {
+          ids: [id],
+          user_tag_ids: [...selection.tagIds, ...createdIds],
+          action: "attach",
+        },
       });
       notifications.show({
         message: created > 0 ? t("common:toast.userTagCreated") : t("common:toast.userTagAttached"),
@@ -424,7 +447,10 @@ function TitleDetailPage() {
       await applyTagsMutation.mutateAsync({
         body: { ids: [id], user_tag_ids: tagIds, action: "detach" },
       });
-      notifications.show({ message: t("common:toast.userTagDetached"), color: "teal" });
+      notifications.show({
+        message: t("common:toast.userTagDetached"),
+        color: "teal",
+      });
       invalidateDetail();
     } catch (err) {
       notifications.show({
@@ -665,6 +691,7 @@ function TitleDetailPage() {
             >
               {t("merge.title")}
             </Button>
+            {data.files.length === 0 && <MetaDownloadControl number={item.number} />}
             {!item.discarded_at && (
               <DiscardButton
                 metadataId={id}
@@ -841,7 +868,9 @@ function TitleDetailPage() {
               metadataId={id}
               onSuccess={() => {
                 invalidateDetail();
-                void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
+                void queryClient.invalidateQueries({
+                  queryKey: listMetadataQueryKey(),
+                });
               }}
             />
             <LockChip label={t("detail.fields.thumb")} {...lockProps("thumb_urls")} />
@@ -903,7 +932,10 @@ function TitleDetailPage() {
                 value={item.user_rating ?? null}
                 disabled={updateMutation.isPending}
                 onCommit={(value) =>
-                  updateMutation.mutate({ path: { metadata_id: id }, body: { user_rating: value } })
+                  updateMutation.mutate({
+                    path: { metadata_id: id },
+                    body: { user_rating: value },
+                  })
                 }
               />
             </FieldBlock>
@@ -1175,7 +1207,9 @@ function TitleDetailPage() {
           thumbUrl={data.poster_crop_source ?? thumbSrc}
           onSuccess={() => {
             invalidateDetail();
-            void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
+            void queryClient.invalidateQueries({
+              queryKey: listMetadataQueryKey(),
+            });
           }}
         />
       )}

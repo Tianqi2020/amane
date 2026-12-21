@@ -7,7 +7,8 @@
 import structlog
 from pydantic import ValidationError
 
-from ...net.errors import parse_detail
+from ...connections.log import KEY_OK, TRIGGER_REQUEST, connection_log, note_key_failure
+from ...net.errors import SourceError, parse_detail
 from ...version import get_version
 from ..http import HttpClient
 from .guard import validate_query
@@ -69,9 +70,15 @@ class StashBoxClient:
     async def execute(self, query: str, variables: dict[str, object]) -> object:
         """校验后发出 GraphQL 请求, 返回原始 JSON; 校验不通过抛 ``StashBoxQueryRejected``, 此时没有任何请求发出."""
         validate_query(query)
-        return await self._client.post_json(
-            self._endpoint, json={"query": query, "variables": variables}, headers=self._headers
-        )
+        try:
+            payload = await self._client.post_json(
+                self._endpoint, json={"query": query, "variables": variables}, headers=self._headers
+            )
+        except SourceError as exc:
+            note_key_failure(self._site, exc)
+            raise
+        connection_log().observe(self._site, TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
+        return payload
 
     async def query_scenes(self, scene_input: dict[str, object]) -> ScenesPage | None:
         """应答含 GraphQL errors 或结构不符时记 warning 并返回 None (按未命中处理)."""

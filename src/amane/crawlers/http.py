@@ -31,7 +31,9 @@ from urllib.parse import urlparse
 
 import structlog
 
+from ..connections.log import TRIGGER_PAGE, connection_log
 from ..enums import BrowserMode
+from ..net.anon_wall import anon_walls
 from ..net.challenge import ChallengeMemory, cookie_signature, pause_bypass
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
@@ -394,6 +396,15 @@ class HttpClient:
     def _cookie_expires(self) -> dict[str, float]:
         return self._session.expires
 
+    @property
+    def source_name(self) -> str | None:
+        """这个视图所属的来源名 (``for_source`` 派生时给的); 通用视图为 ``None``."""
+        return self._source
+
+    def is_anonymous(self) -> bool:
+        """该来源没配登录 Cookie (不受登录熔断管): 撞登录墙按匿名登录墙处理 (见 ``net.anon_wall``)."""
+        return not self._session.login_eligible()
+
     def login_circuit_open(self) -> bool:
         """配了 cookie 的来源已判定登录失效: 刮削应直接跳过, 不再发请求 (见 ``net.site_session``)."""
         return self._session.circuit_open()
@@ -410,6 +421,10 @@ class HttpClient:
 
     def end_probe(self) -> None:
         probe_active.set(False)
+        if self._source is not None:
+            anon_walls().end_probe(
+                self._source
+            )  # 匿名登录墙的探测位: 没给出搜索页结论 (详情页 / 超时 / 5xx) 也要还, 否则整站冻结到重启
         if self._sessions is not None and self._source is not None:
             self._sessions.end_probe(self._source)
         else:
@@ -553,6 +568,10 @@ class HttpClient:
         if probe is None or not self._default_cookies or not self._covers(url):
             return
         state, marker = detect_login_state(html, probe)
+        if self._source is not None and state is not LoginState.UNKNOWN:
+            connection_log().observe(
+                self._source, TRIGGER_PAGE, str(state), marker
+            )  # 状态页: 刮削取到的页面里认出的登录标记
         if state is LoginState.LOGGED_IN:
             self.note_logged_in(seq)
             return

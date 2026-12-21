@@ -677,6 +677,7 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.PERFORMER_FLAG_SYNC: 1,
         TaskType.PERFORMER_FLAG_RECOMPUTE: 1,
         TaskType.JAVLIBRARY_SYNC: 1,
+        TaskType.JAVLIBRARY_WANT: 1,
         TaskType.FORUM_SEARCH: 1,
         TaskType.REVIEW_REJUDGE: 1,
         TaskType.RECOMPUTE: 1,

@@ -50,6 +50,10 @@ import type {
   WorkSource,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { DownloadBadge } from "@/components/downloads/download-badge";
+import { DownloadButton } from "@/components/downloads/download-button";
+import { workDownloadUi } from "@/components/downloads/download-state";
+import { useDownloadActions } from "@/components/downloads/use-download-actions";
 import { SortMenu } from "@/components/common/sort-menu";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -217,7 +221,10 @@ function isWorksSortKey(value: string): value is WorksSortKey {
 }
 
 function compareNumbers(a: SeriesWorkItem, b: SeriesWorkItem): number {
-  return a.number.localeCompare(b.number, undefined, { numeric: true, sensitivity: "base" });
+  return a.number.localeCompare(b.number, undefined, {
+    numeric: true,
+    sensitivity: "base",
+  });
 }
 
 function sortWorks(
@@ -301,7 +308,10 @@ function OtherEditionsLine({
             <Text
               size="xs"
               c="dimmed"
-              style={{ textDecoration: "underline dotted", textUnderlineOffset: 3 }}
+              style={{
+                textDecoration: "underline dotted",
+                textUnderlineOffset: 3,
+              }}
             >
               {t("otherEditions", { count: work.other_editions.length })}
             </Text>
@@ -338,7 +348,9 @@ function OtherEditionsLine({
         </SimpleGrid>
         {work.other_editions.length > editions.length && (
           <Text size="xs" c="dimmed" mt={6} data-testid="other-editions-more">
-            {t("otherEditionsMore", { count: work.other_editions.length - editions.length })}
+            {t("otherEditionsMore", {
+              count: work.other_editions.length - editions.length,
+            })}
           </Text>
         )}
       </HoverCard.Dropdown>
@@ -356,12 +368,15 @@ function WorkCardView({
   worksByNumber,
   kindMenu,
   footer,
+  downloadBadge,
 }: {
   work: SeriesWorkItem;
   readOnly?: boolean;
   worksByNumber?: Map<string, SeriesWorkItem>;
   kindMenu?: ReactNode;
   footer?: ReactNode;
+  /** 下载状态角标 (待下载 / 有链接 / 没找到 / 弃置 / 重下), 放在状态角标之后. */
+  downloadBadge?: ReactNode;
 }) {
   const { t } = useTranslation("seriesGaps");
   const release = formatReleaseYearMonth(work.release);
@@ -388,11 +403,14 @@ function WorkCardView({
             work.limited && (
               <Badge size="sm" color="grape" variant="filled">
                 {work.edition_form
-                  ? t(`edition.${work.edition_form}`, { defaultValue: t("limited") })
+                  ? t(`edition.${work.edition_form}`, {
+                      defaultValue: t("limited"),
+                    })
                   : t("limited")}
               </Badge>
             )
           )}
+          {downloadBadge}
           {work.is_new && (
             <Badge size="sm" color="yellow" variant="filled" autoContrast>
               {t("new")}
@@ -459,10 +477,21 @@ export function WorkCard({
   kindPending: boolean;
 }) {
   const { t } = useTranslation("seriesGaps");
+  const downloads = useDownloadActions("series");
+  const ui = workDownloadUi(work, worksByNumber);
   return (
     <WorkCardView
       work={work}
       worksByNumber={worksByNumber}
+      downloadBadge={
+        ui.badge && (
+          <DownloadBadge
+            kind={ui.badge}
+            number={ui.target}
+            hasLinks={(work.download?.link_count ?? 0) > 0}
+          />
+        )
+      }
       kindMenu={
         <Menu position="bottom-end" withinPortal>
           <Menu.Target>
@@ -494,16 +523,31 @@ export function WorkCard({
         </Menu>
       }
       footer={
-        isScrapable(work) && (
-          <Button
-            size="compact-xs"
-            variant="light"
-            leftSection={<IconDownload size={12} />}
-            loading={scraping}
-            onClick={() => onScrape(work.number)}
-          >
-            {t("section.scrape")}
-          </Button>
+        (isScrapable(work) || ui.action !== "none") && (
+          <Group gap={6}>
+            {isScrapable(work) && (
+              <Button
+                size="compact-xs"
+                variant="light"
+                leftSection={<IconDownload size={12} />}
+                loading={scraping}
+                onClick={() => onScrape(work.number)}
+              >
+                {t("section.scrape")}
+              </Button>
+            )}
+            {ui.action !== "none" && (
+              <DownloadButton
+                action={ui.action}
+                loading={downloads.adding || downloads.canceling}
+                onClick={() =>
+                  ui.action === "cancel"
+                    ? downloads.cancel([ui.target])
+                    : downloads.add([ui.target])
+                }
+              />
+            )}
+          </Group>
         )
       }
     />
@@ -615,7 +659,12 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
 
   function scrapeNumbers(numbers: string[]) {
     scrape.mutate({
-      body: { submissions: numbers.map((number) => ({ type: "scrape" as const, number })) },
+      body: {
+        submissions: numbers.map((number) => ({
+          type: "scrape" as const,
+          number,
+        })),
+      },
     });
   }
 
@@ -706,7 +755,10 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
                   })
                 : catalog &&
                   subscribeByCatalog.mutate({
-                    body: { catalog_ids: [catalog.id], subscribed: !catalog.subscribed },
+                    body: {
+                      catalog_ids: [catalog.id],
+                      subscribed: !catalog.subscribed,
+                    },
                   })
             }
           >
@@ -736,7 +788,9 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
           {catalog.error
             ? t("section.refreshError", { reason: catalog.error })
             : catalog.refreshed_at
-              ? t("refreshedAt", { time: new Date(catalog.refreshed_at).toLocaleString() })
+              ? t("refreshedAt", {
+                  time: new Date(catalog.refreshed_at).toLocaleString(),
+                })
               : t("neverRefreshed")}
         </Text>
       )}
@@ -761,7 +815,10 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
               resetLabel={t("format.reset")}
               resetHint={t("format.resetHint")}
               onChange={(formats) =>
-                setFormats.mutate({ path: { catalog_id: catalog.id }, body: { formats } })
+                setFormats.mutate({
+                  path: { catalog_id: catalog.id },
+                  body: { formats },
+                })
               }
             />
             <FacetToggle
@@ -776,7 +833,10 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
               resetLabel={t("format.reset")}
               resetHint={t("source.resetHint")}
               onChange={(sources) =>
-                setSources.mutate({ path: { catalog_id: catalog.id }, body: { sources } })
+                setSources.mutate({
+                  path: { catalog_id: catalog.id },
+                  body: { sources },
+                })
               }
             />
             {limitedCounts.length > 0 && !onlyLimited && (
@@ -855,7 +915,10 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
               onSetKind={(target, kind) =>
                 setKind.mutate({
                   path: { work_id: target.id },
-                  body: { kind, original: kind === null ? null : target.kind_of },
+                  body: {
+                    kind,
+                    original: kind === null ? null : target.kind_of,
+                  },
                 })
               }
               kindPending={setKind.isPending && setKind.variables?.path.work_id === work.id}

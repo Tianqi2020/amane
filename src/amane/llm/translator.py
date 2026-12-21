@@ -27,6 +27,7 @@ from ..utils.language import is_garbled, needs_llm_translation, tag_needs_transl
 from ..utils.text import decode_entities, has_entity
 from . import offline
 from .adjudicator import is_refusal
+from .availability import Pause, TranslationGate, translation_gate
 from .cache import (
     BASELINE_MODEL,
     BASIS_BASELINE,
@@ -287,8 +288,10 @@ class LLMTranslator:
         system_prompt: str | None = None,
         field_prompts: Mapping[MetadataField, str] | None = None,
         endpoint: str = "",
+        gate: TranslationGate | None = None,
     ) -> None:
         self._model = model
+        self._gate = gate if gate is not None else translation_gate()  # (fork) 会话级: 看守开 / 合, 见 ``availability``
         self._endpoint = endpoint  # (fork) 服务地址的类别 (``failures.endpoint_category``), 只写日志
         self._cache = cache
         # 热重载会重建 translator; 生产环境传入会话级实例, 使过渡期内旧、新 worker 共用请求.
@@ -683,8 +686,16 @@ class LLMTranslator:
     ) -> str | None:
         """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常 (离线重算的闸门拦下时抛 ``ModelCallSkipped``, 由 ``_translate_llm`` 收住)."""
         offline.check(f"translate:{field}")
+        paused = self._gate.reason
+        if paused is not None:
+            # (fork) 看守在等条件 (服务没起 / 模型不在列表里): 不发请求, 记同一类失败, 译文留给条件满足后的自动重译
+            if paused is Pause.SERVICE_DOWN:
+                record_failure(field, TranslationFailureKind.UNREACHABLE, retry=retry)
+            else:
+                record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
+            return None
         if time.monotonic() < self._model_missing_until:
-            # (fork) 刚确认过模型不存在 (404): 冷却期内不再发请求, 直接记同一个固定失败
+            # (fork) 没有看守时的兜底: 刚确认过模型不存在 (404), 冷却期内不再发请求, 直接记同一个固定失败
             record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
             return None
         messages: list[ModelMessage] = [
@@ -702,6 +713,7 @@ class LLMTranslator:
                     if kind in PERMANENT_KINDS:
                         # (fork) 固定失败 (模型 / 接口不存在): 重试也不会变好, 不重试; 翻译器冷却一段时间, 免得每部片都白问一遍
                         self._model_missing_until = time.monotonic() + MODEL_MISSING_COOLDOWN_SECONDS
+                        self._gate.report(Pause.MODEL_MISSING)  # (fork) 有看守时: 合闸、等模型出现
                         logger.warning(
                             "LLM model not found, not retrying",
                             status_code=status_code,
@@ -716,6 +728,8 @@ class LLMTranslator:
                         logger.info("LLM request failed, retrying once", error=str(e))
                         continue
                     logger.warning("LLM request failed, retries exhausted", error=str(e))
+                    if kind is TranslationFailureKind.UNREACHABLE:
+                        self._gate.report(Pause.SERVICE_DOWN)  # (fork) 有看守时: 合闸、由软件起服务后再试
                     record_failure(field, kind, status_code, retry=retry)
                     return None
         assert response is not None
@@ -741,6 +755,7 @@ def build_translator(
     field_prompts: Mapping[MetadataField, str] | None = None,
     cache: TranslationCache | None = None,
     coalescer: TranslationCoalescer | None = None,
+    gate: TranslationGate | None = None,
 ) -> LLMTranslator | None:
     """未启用或缺密钥时返回 ``None``. ``cache`` 与 ``coalescer`` 热重载时复用同一实例."""
     if not enabled or not api_key:
@@ -756,4 +771,5 @@ def build_translator(
         system_prompt=system_prompt,
         field_prompts=field_prompts,
         endpoint=f"{api_type}/{endpoint_category(base_url)}",
+        gate=gate,
     )

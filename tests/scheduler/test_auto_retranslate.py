@@ -77,6 +77,26 @@ async def test_not_queued_while_busy_or_disabled() -> None:
 
 
 @pytest.mark.asyncio
+async def test_waits_while_translation_backend_is_paused_without_spending_attempts() -> None:
+    """翻译后端在等条件 (服务没起 / 模型不在列表里): 不排重译 (也就不耗次数), 条件满足后照常排."""
+    from amane.llm.availability import Pause, translation_gate
+
+    gate = translation_gate()
+    repo = FakeRepo(_files("ABW-208"))
+    auto = AutoRetranslate(repo, lambda: _hot(), clock=lambda: 0.0)  # type: ignore[arg-type]
+    gate.supervised = True
+    try:
+        gate.set(Pause.MODEL_MISSING)
+        assert await auto.tick() == 0
+        assert repo.submitted == [] and repo.history == {}
+        gate.clear()
+        assert await auto.tick() == 1
+    finally:
+        gate.clear()
+        gate.supervised = False
+
+
+@pytest.mark.asyncio
 async def test_backoff_and_attempt_cap_survive_a_restart() -> None:
     repo = FakeRepo(_files("ABW-208"))
 

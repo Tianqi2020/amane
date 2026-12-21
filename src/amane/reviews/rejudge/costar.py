@@ -5,6 +5,8 @@
 - 名字 (规范化后) 或演员库里对应的实体已在现在的演员名单里 (不论名单从哪来: 补他进名单什么都不会改变), 或演员库里他现在是男性 -> 撤回
   (``withdrawn``, 原因写在重审日志里, 行不删); 例外是同名异人的指认待审 (``identity_ambiguous``, 两个以上站点组列了或各站写法不同):
   人本来就在名单里, 问的是挂哪个实体, 见 ``_judge_entity_pick``;
+- (fork) 片名人数 / 官方名单的人数核对转出来的 (``count_mismatch`` / ``official_count_matched``) -> 保持: 重审拿不到官方名单是否完整,
+  不按 ``judge_costar`` 改判 (名单人数变了重刮时引擎会重判);
 - 现行规则 (``judge_costar``) 会把他补进名单 -> 需重刮 (补名单是写影片数据, 要重刮才由刮削路径做);
 - 仍待审但原因码变了 -> 改写原因 (``retag``); 其余保持.
 """
@@ -27,6 +29,10 @@ from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
 ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
+
+_HEADCOUNT_REASONS = frozenset({CostarReason.COUNT_MISMATCH, CostarReason.OFFICIAL_COUNT_MATCHED})
+"""(fork) 人数核对 (``aggregate/cast_count.py``) 转出来的待审: 重审不改判, 只做前面的撤回判断."""
+_HEADCOUNT_KEEP_REASON = "片名人数 / 官方名单的人数核对仍拦着, 名单人数变了重刮时会重判"
 
 
 class CostarRejudger(RowRejudger):
@@ -116,6 +122,10 @@ class CostarRejudger(RowRejudger):
                 f"名字带括号旧名, 按缓存重算 (不联网) 后会换成 {costar_display_name(row.name)}",
                 None,
             )
+        if row.reason in _HEADCOUNT_REASONS:
+            # (fork) 片名人数 / 官方名单的人数核对拦下的: 补不补看名单人数与官方名单, 重审拿不到官方名单是否完整, 不按 ``judge_costar``
+            # 判「会补进名单」(否则演员刮完复查会给影片排重刮, 重刮后又转回待审, 每刮一次演员就空转一次); 名单变了重刮时引擎会重判.
+            return RejudgeOutcome.KEEP, _HEADCOUNT_KEEP_REASON, None
         found = {row.name: [ids[row.name]]} if row.name in ids else {}
         checked = (
             await self._repo.costar_identity_check(found, meta.number, exclude_metadata_id=row.metadata_id)

@@ -102,6 +102,20 @@ def _read_process_env_linux(pid: int) -> dict[str, str]:
     return out
 
 
+def configured_models_dir(
+    configured: Mapping[str, str],
+    *,
+    environ: Mapping[str, str] | None = None,
+    user_env: Callable[[str], str | None] = _read_user_env_windows,
+) -> str | None:
+    """服务启动时会用到的模型目录 (``OLLAMA_MODELS``): 先看 ``llm.local_service.env``, 再看 Amane 进程的环境与 Windows 用户环境变量; 都没有为 ``None``.
+
+    没有模型目录时服务只会在默认目录里找模型, 模型放在别处就会 404 (「模型不存在」); 状态里据此在启动前报出.
+    """
+    environ = os.environ if environ is None else environ
+    return configured.get("OLLAMA_MODELS") or environ.get("OLLAMA_MODELS") or user_env("OLLAMA_MODELS") or None
+
+
 def detect_local_service(
     port: int | None,
     *,

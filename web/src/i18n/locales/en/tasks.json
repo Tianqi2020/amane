@@ -116,6 +116,7 @@
     "performer_flag_sync": "Sync performer flag lists",
     "performer_flag_recompute": "Recompute performer flags",
     "javlibrary_sync": "Sync JavLibrary account",
+    "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
     "forum_search": "Forum search and download",
     "nfo_field_sync": "Sync NFO names",
     "file_marks": "Update file marks",
@@ -802,6 +803,29 @@
       "duration": "{{value}} s",
       "byField": "Changed fields: {{list}}",
       "truncated": "Only the first are listed; see the full list under Needs rewrite in the output manifest on the data page"
+    },
+    "javlibraryWant": {
+      "skipped": "Skipped: {{value}}",
+      "stopped": {
+        "login_lost": "Stopped: JavLibrary login expired, click Log in",
+        "budget_exhausted": "Paused: request budget used up, continues next run",
+        "account_suspended": "Stopped: account temporarily suspended by the site",
+        "site_blocked": "Stopped: the site refused or throttled requests",
+        "write_rejected": "Stopped: the write endpoint rejected the request (401/403)",
+        "solver_unavailable": "Stopped: no solver configured, writing needs one",
+        "page_unrecognized": "Stopped: list page not recognized (blocked or changed)",
+        "too_many_failures": "Stopped: too many failures in a row",
+        "params_unverified": "Stopped: write parameters not verified yet; lists were read, nothing was written",
+        "write_unverified": "Stopped: the detail page showed no change after the first write",
+        "delete_spike": "Stopped: an unusually large batch of deleted films is waiting for your confirmation",
+        "disabled": "Stopped: the master switch was turned off",
+        "cancelled": "Cancelled"
+      },
+      "due_one": "{{count}} due",
+      "due_other": "{{count}} due",
+      "done": "Wanted added {{added}}, already wanted {{preexisting}}, removed {{removed}}, not on site {{notOnSite}}, failed {{failed}}",
+      "failures": "Failures: {{value}}",
+      "testMode": "Ran in test mode: JavLibrary account writes are not journaled, so one-click undo will not revert them"
     }
   },
   "status": {
@@ -851,6 +875,7 @@
       "performer_flag_sync": "Sync performer flag lists",
       "performer_flag_recompute": "Recompute performer flags",
       "javlibrary_sync": "Sync JavLibrary account",
+      "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
       "forum_search": "Forum search and download",
       "nfo_field_sync": "Sync NFO names",
       "file_marks": "Update file marks",
@@ -1410,13 +1435,18 @@
       "retranslate": "Re-translate",
       "schedule": "Schedule",
       "loose": "Single tasks",
+      "system": "System tasks",
+      "recompute": "Offline recompute",
       "history": "Earlier tasks",
       "submit": "Submitted task"
     },
     "source": {
       "tasks_batch_submit": "Batch submit",
       "metadata_batch_scrape": "Batch re-scrape",
-      "feed_batch_scrape": "Feed scrape"
+      "feed_batch_scrape": "Feed scrape",
+      "recompute": "Offline recompute",
+      "recompute_adopt": "Adopt recompute results",
+      "recompute_rescrape": "Targeted re-scrape after recompute"
     },
     "status": {
       "active": "In progress",

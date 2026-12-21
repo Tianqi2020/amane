@@ -267,3 +267,21 @@ async def test_snapshot_without_a_time_counts_as_expired(repo: Repository) -> No
 
 async def test_zero_days_disables_the_age_check(repo: Repository) -> None:
     assert await _cached_scrape(repo, _ago(400), max_age=0) == 0
+
+
+async def test_recheck_not_requeued_when_inputs_are_unchanged(repo: Repository) -> None:
+    """影片被重新刮削只是把同一批演员关联删掉再插回: 性别与名下影片没变, 离线复核不再重复排; 真有新影片才排."""
+    actor_id = await _actor(repo, "甲乙", "UC-5", gender=ActorGender.UNKNOWN)
+    factory = _Factory({"avbase": _Crawler(None), "minnano": _Crawler(ActorMetadata(name="丙丁"))})
+    await _run(repo, factory, _hot(SiteName.AVBASE, SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id))
+    repo.set_actor_scrape_gate(lambda: True)
+
+    async def queued() -> list[Task]:
+        async with repo._session() as session:
+            rows = (await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all()
+        return [t for t in rows if t.payload.get("actor_id") == actor_id]
+
+    await repo.upsert_metadata(number="UC-5", actors=["甲乙"], release="2020-03-01")  # 重写同一部片
+    assert await queued() == []
+    await repo.upsert_metadata(number="UC-6", actors=["甲乙"])  # 新挂上一部
+    assert len(await queued()) == 1

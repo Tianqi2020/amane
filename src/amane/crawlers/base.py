@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar
 import structlog
 
 from ..enums import ActorGender, MetadataField
+from ..net.anon_wall import ANON_WALL_DETAIL, anon_walls
 from ..net.connectivity import ConnectivityOutcome
 from ..net.cookie_import import live_cookies
 from ..net.errors import FailureReason, SourceError
@@ -51,13 +52,21 @@ def guard_login_circuit(client: HttpClient | None, url: str) -> None:
 def guard_site_access(client: HttpClient | None, url: str) -> bool:
     """发请求前的总闸: 账号停用 (outcome ``account_suspended``) → 登录熔断 (``login_required`` / ``circuit_open``) → 请求预算 (``rate_limited`` / ``budget_exhausted``).
 
-    任何一种都是「没发请求」, 由引擎按冻结处理 (不算失败). 返回值是本次是否是账号停用到期后的探测 (调用方结束时要 ``client.end_probe()``).
+    任何一种都是「没发请求」, 由引擎按冻结处理 (不算失败). 返回值是本次是否占了探测位 (账号停用到期后的探测, 或匿名登录墙冷却到期后的探测;
+    调用方结束时无论成败都要 ``client.end_probe()``, 它会把两种探测位一并释放).
     """
     gate = getattr(client, "access_gate", None)
     if client is None or gate is None:
         guard_login_circuit(client, url)
         return False
     detail, probe = gate()
+    if detail is None and (site := anon_site(client)) is not None:
+        anon_detail, anon_probe = anon_walls().gate_probe(site)
+        if anon_detail is not None:
+            if probe:
+                client.end_probe()  # 账号停用的探测位也要还回去, 这次请求没发出
+            raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=ANON_WALL_DETAIL)
+        probe = probe or anon_probe  # 占了匿名登录墙探测位: 调用方 finally 里的 ``client.end_probe()`` 会一并释放
     if detail is None:
         return probe
     if detail == ACCOUNT_SUSPENDED_DETAIL:
@@ -65,6 +74,33 @@ def guard_site_access(client: HttpClient | None, url: str) -> bool:
     if detail == BUDGET_EXHAUSTED_DETAIL:
         raise SourceError(FailureReason.RATE_LIMITED, url=url, detail=BUDGET_EXHAUSTED_DETAIL)
     raise SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=CIRCUIT_OPEN_DETAIL)
+
+
+def anon_site(client: HttpClient | None) -> str | None:
+    """没配登录 Cookie 的来源名 (匿名登录墙暂停只管这样的站); 配了 Cookie 的站归登录熔断管."""
+    if client is None:
+        return None
+    name = getattr(client, "source_name", None)
+    anonymous = getattr(client, "is_anonymous", None)
+    if not isinstance(name, str) or not name or anonymous is None or not anonymous():
+        return None
+    return name
+
+
+#: ``SourceError`` 上的标记: 这次登录墙出现在搜索页 (只有搜索页的登录墙计入匿名登录墙暂停; 无码详情页游客本来就是登录页).
+WALL_PAGE_ATTR = "wall_page"
+
+
+def login_wall_error(*, url: str, detail: str | None, page: str) -> SourceError:
+    exc = SourceError(FailureReason.LOGIN_REQUIRED, url=url, detail=detail)
+    setattr(exc, WALL_PAGE_ATTR, page)
+    return exc
+
+
+def note_search_page_ok(client: HttpClient | None) -> None:
+    """搜索页取回了正常内容: 匿名登录墙的连续计数清零 (暂停后的探测成功即恢复)."""
+    if (site := anon_site(client)) is not None:
+        anon_walls().note_clear(site)
 
 
 def login_seq(client: HttpClient | None) -> int | None:
@@ -75,7 +111,19 @@ def login_seq(client: HttpClient | None) -> int | None:
 
 def note_login_failure(client: HttpClient | None, exc: SourceError, seq: int | None = None) -> None:
     """来源实际撞到登录墙 (不是被熔断跳过的那一次): 强信号, 进入登录失效状态."""
-    if client is not None and exc.reason is FailureReason.LOGIN_REQUIRED and exc.detail != CIRCUIT_OPEN_DETAIL:
+    if (
+        exc.reason is FailureReason.LOGIN_REQUIRED
+        and exc.detail not in (CIRCUIT_OPEN_DETAIL, ANON_WALL_DETAIL)
+        and getattr(exc, WALL_PAGE_ATTR, None) == "search"
+        and (site := anon_site(client)) is not None
+    ):
+        anon_walls().note_wall(site)
+        return
+    if (
+        client is not None
+        and exc.reason is FailureReason.LOGIN_REQUIRED
+        and exc.detail not in (CIRCUIT_OPEN_DETAIL, ANON_WALL_DETAIL)
+    ):
         client.trip_login_circuit(exc.detail, strong=True, seq=seq if seq is not None else last_send_seq.get())
 
 

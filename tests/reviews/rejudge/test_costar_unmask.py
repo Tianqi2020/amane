@@ -373,6 +373,53 @@ async def test_actor_scrape_costar_recheck_ignores_noted_name_rescrape(repo: Rep
     assert verdicts[0].detail["adopts"] is False
 
 
+@pytest.mark.parametrize("reason", ["count_mismatch", "official_count_matched"])
+async def test_headcount_held_costar_is_kept_and_not_rescraped_after_actor_scrape(
+    repo: Repository, reason: str
+) -> None:
+    """审核第 3 轮 R2: 人数核对转出来的待审 (片名人数对不上 / 官方名单完整而没列她), 即使现行规则单看来源会补她 (演员页作品表有本片),
+    重审也保持, 不判「会补进名单」; 演员刮完复查不给影片排重刮 (重刮后引擎又会按人数转回待审, 每刮一次演员就空转一次)."""
+    from amane.config import HotSettings
+    from amane.db.models import TaskType
+    from amane.handlers.actor_costar_recheck import recheck_costars_for_actor
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta_id, actor_id, _ = await _recheck_setup(repo, "RQ-8", with_file=True)
+    await repo.replace_costar_records(
+        meta_id,
+        [
+            {
+                "name": "乙",
+                "status": "pending",
+                "reason": reason,
+                "sources": ["javbus"],
+                "groups": ["javbus"],
+                "written": {"javbus": "乙"},
+            }
+        ],
+    )
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert [v.outcome for v in verdicts] == [RejudgeOutcome.KEEP]
+    assert verdicts[0].detail["adopts"] is False
+    assert verdicts[0].detail["new_reason"] is None  # 原因不改写
+    assert await recheck_costars_for_actor(repo, HotSettings(), actor_id) == []
+    assert await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=5) == []
+
+
+async def test_headcount_held_costar_already_listed_is_still_withdrawn(repo: Repository) -> None:
+    """人数核对转出来的待审, 前面的撤回判断照常: 人后来已在名单里 -> 撤回."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta = await repo.upsert_metadata("RQ-9", actors=["甲", "乙"])
+    assert meta.id is not None
+    await repo.replace_costar_records(meta.id, [_entry("乙", groups=["javbus"], reason="official_count_matched")])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert [v.outcome for v in verdicts] == [RejudgeOutcome.WITHDRAW]
+
+
 async def test_pending_costar_known_male_from_other_films_is_withdrawn(repo: Repository) -> None:
     """别的影片里分得出性别的来源明确标男的 (wayback_dmm 默认标女不算), 待审重审撤回."""
     from amane.config import HotSettings

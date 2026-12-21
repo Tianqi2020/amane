@@ -151,3 +151,19 @@ async def test_name_only_filter_still_finds_silent_flags(repo: Repository, store
     flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])
     assert [m.number for m in items] == ["HINA-001"]
     assert all(not f.prompted for f in flags.values())
+
+
+async def test_recompute_skips_when_inputs_did_not_change(repo: Repository, store: ListStore) -> None:
+    """输入 (名单、影片与演员、阈值) 与上次一样: 不判定、不动标记表; 影片或名单变了才重算."""
+    await seed(repo)
+    first = await recompute(repo, store)
+    assert first.digest and not first.unchanged
+    again = await recompute(repo, store, last_digest=first.digest)
+    assert again.unchanged and again.digest == first.digest and again.films_judged == first.films_judged
+    # 只是同一部片重新写了一遍 (快照与演员没变): 输入没变
+    await repo.upsert_metadata("REAL-100", actors=["那々未"], raw={"javbus": snap("那々未")})
+    assert (await recompute(repo, store, last_digest=first.digest)).unchanged
+    # 影片署名变了: 重算
+    await repo.upsert_metadata("NEW-002", actors=["别の人"], raw={"javbus": snap("那々未")})
+    changed = await recompute(repo, store, last_digest=first.digest)
+    assert not changed.unchanged and changed.digest != first.digest

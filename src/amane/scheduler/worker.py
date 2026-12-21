@@ -19,6 +19,7 @@ from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
 from .post_batch_dedup import chain_after  # (fork)
+from .site_hold import SiteHolds, holds_from_result, merge_blocked
 from .slot_park import ParkRegistry
 
 if TYPE_CHECKING:
@@ -38,6 +39,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.PERFORMER_FLAG_SYNC: 1,  # (fork)
     TaskType.PERFORMER_FLAG_RECOMPUTE: 1,  # (fork)
     TaskType.JAVLIBRARY_SYNC: 1,  # (fork)
+    TaskType.JAVLIBRARY_WANT: 1,  # (fork) 同账号一次一部
     TaskType.FORUM_SEARCH: 1,  # (fork) 一个浏览器配置目录只能一个任务用
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
     TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
@@ -94,6 +96,8 @@ MUTUALLY_EXCLUSIVE_TYPES += tuple(
     if TaskType.OUTPUTS_CHECK in group
     for other in sorted(group - {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}, key=str)
 )
+# (fork) 同步与「加入下载」的想要写入都在 JavLibrary 账号上写: 同一时刻只跑一个 (站点把写入绑在最近打开的那一页上)
+MUTUALLY_EXCLUSIVE_TYPES += (frozenset({TaskType.JAVLIBRARY_SYNC, TaskType.JAVLIBRARY_WANT}),)
 
 logger = structlog.get_logger()
 
@@ -161,9 +165,13 @@ class AsyncWorker:
         external_active: Callable[[], int] | None = None,
         on_groups_settled: Callable[[Sequence[int]], Awaitable[None]] | None = None,  # (fork)
         max_parked: int = 0,
+        extra_held_types: Callable[[], Collection[TaskType]]
+        | None = None,  # (fork) 运行时才知道的搁置类型 (翻译后端在等条件)
+        unavailable_sites: Callable[[], Collection[str]] | None = None,  # (fork)
     ):
         self._repo = repo
         self._handlers = handlers
+        self._extra_held_types = extra_held_types
         self._concurrency = concurrency
         self._poll_interval = poll_interval
         self._start_interval = start_interval
@@ -200,6 +208,10 @@ class AsyncWorker:
         )
         self._log_dir = log_dir
         self._get_hot = get_hot
+        # (fork) 只补抓某几站的刮削任务: 这些站现在发不出请求 (暂停 / 预算用完 / 登录熔断 / 过盾要人点) 时留队不出队, 见 ``site_hold``.
+        self._unavailable_sites = unavailable_sites
+        self._site_holds = SiteHolds()
+        self._held_logged: frozenset[str] = frozenset()
         # 其它 (已退役、仍在排空的) worker 正在跑的任务数; 认领时计入并发上限, 重建期间总数不超限.
         self._external_active = external_active
         self._active_recorders: dict[int, Recorder] = {}  # 未 finalize 的 Recorder, shutdown 时关闭
@@ -376,7 +388,28 @@ class AsyncWorker:
         running = self._running_counts()
         return {task_type for task_type, cap in caps.items() if running.get(task_type, 0) >= cap}
 
+    def _blocked_sites(self) -> frozenset[str]:
+        """(fork) 现在发不出请求的站 (站点会话总闸 + 最近一次「没发请求的推迟」记下的站); 变化时记一条 INFO."""
+        blocked = merge_blocked(
+            self._site_holds.active(), self._unavailable_sites() if self._unavailable_sites is not None else ()
+        )
+        if blocked != self._held_logged:
+            logger.info(
+                "single-site scrape tasks held in queue while the site is unavailable",
+                sites=sorted(blocked),
+                released=sorted(self._held_logged - blocked),
+            )
+            self._held_logged = blocked
+        return blocked
+
     async def _claim(self, exclude: Collection[TaskType], *, fair_slots: int) -> Task | None:
+        blocked = self._blocked_sites()
+        extra: dict[str, Any] = {"skip_only_sites": blocked} if blocked else {}
+        return await self._claim_filtered(exclude, fair_slots=fair_slots, extra=extra)
+
+    async def _claim_filtered(
+        self, exclude: Collection[TaskType], *, fair_slots: int, extra: Mapping[str, Any]
+    ) -> Task | None:
         """认领下一个任务. ``fair_slots`` > 0 (``worker.fair_share``) 时先保证每种有排队的类型至少有这么多工作位, 再按优先级:
 
         1. 有优先级高于 ``FAIR_SHARE_BASE_PRIORITY`` 的排队任务 (交互 / 管理任务): 照旧最先, 按优先级取;
@@ -385,18 +418,32 @@ class AsyncWorker:
         类型上限 / 暂停 / ``held_types`` / 互斥组由 ``exclude`` 照旧挡住; 同一类型内部始终按优先级、创建时间排."""
         if fair_slots <= 0:
             return await (
-                self._repo.claim_next_task(exclude_types=exclude) if exclude else self._repo.claim_next_task()
+                self._repo.claim_next_task(exclude_types=exclude, **extra)
+                if exclude or extra
+                else self._repo.claim_next_task()
             )
-        top = await self._repo.claim_next_task(exclude_types=exclude, min_priority=FAIR_SHARE_BASE_PRIORITY + 1)
+        top = await self._repo.claim_next_task(
+            exclude_types=exclude, min_priority=FAIR_SHARE_BASE_PRIORITY + 1, **extra
+        )
         if top is not None:
             return top
         running = self._running_counts()
         starved = [t for t in await self._repo.queued_types(exclude) if running.get(t, 0) < fair_slots]
         if starved:  # 名额不足的类型之间仍按全局顺序 (优先级、创建时间)
-            task = await self._repo.claim_next_task(exclude_types=exclude, only_types=starved)
+            task = await self._repo.claim_next_task(exclude_types=exclude, only_types=starved, **extra)
             if task is not None:
                 return task
-        return await (self._repo.claim_next_task(exclude_types=exclude) if exclude else self._repo.claim_next_task())
+        return await (
+            self._repo.claim_next_task(exclude_types=exclude, **extra)
+            if exclude or extra
+            else self._repo.claim_next_task()
+        )
+
+    def _note_deferred_sites(self, result: Mapping[str, Any] | None) -> None:
+        holds = holds_from_result(result)
+        if holds:
+            self._site_holds.hold(holds)
+            logger.info("site deferred a request, holding its single-site scrape tasks", holds=holds)
 
     def _exclusive_blocked(self) -> set[TaskType]:
         """本 worker 在跑的任务所在互斥组里的其他类型 (本轮不认领); 退役中的旧 worker 不计入."""
@@ -430,7 +477,8 @@ class AsyncWorker:
                 type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
                 fair_slots = worker_cfg.fair_share_slots if worker_cfg.fair_share else 0
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
-            exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps), *self._exclusive_blocked()}
+            extra = self._extra_held_types() if self._extra_held_types is not None else ()
+            exclude: Collection[TaskType] = {*held, *extra, *self._capped_types(type_caps), *self._exclusive_blocked()}
             interval_wait = 0.0
             if not self._paused:
                 # 启动间隔: 认领一个受限类型的任务后等满再认领下一个; 可被 retire() 立刻唤醒.
@@ -541,6 +589,20 @@ class AsyncWorker:
                 typed_payload = handler.parse_payload(task.payload)
             except (TypeError, KeyError, ValueError) as e:
                 await self._repo.fail_task(task_id, error=f"参数无效: {e}")
+                self._done_queue.put_nowait(task_id)
+                return
+
+            # (fork) 开跑前的检查 (补抓的站在任务创建之后已有新的成功结果等): 当场完成, 不跑管线、不建记录.
+            try:
+                early = await handler.preflight(typed_payload, task.created_at)
+            except Exception:
+                logger.warning("task preflight failed, running normally", task_id=task_id, exc_info=True)
+                early = None
+            if early is not None and early.success:
+                await self._repo.complete_task(task_id, early.as_dict())
+                logger.info("task skipped before running", task_type=task_type_str)
+                if self._event_bus:
+                    await self._event_bus.emit(EventType.TASK_COMPLETED, {"task_id": task_id, "type": task_type_str})
                 self._done_queue.put_nowait(task_id)
                 return
 
@@ -672,6 +734,8 @@ class AsyncWorker:
                     self._done_queue.put_nowait(task_id)
                     return
 
+                if task.type is TaskType.SCRAPE:
+                    self._note_deferred_sites(result.as_dict())  # (fork) 站点「没发请求的推迟」: 同站的单站任务暂缓出队
                 if result.success:
                     duration_s = round(time.monotonic() - start_time, 2)
                     followups = [(f.key, f.task_type, f.payload, f.priority) for f in (result.followups or [])]

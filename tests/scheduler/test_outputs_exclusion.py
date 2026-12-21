@@ -58,7 +58,9 @@ def test_sources_backfill_and_check_never_run_together() -> None:
     assert TaskType.OUTPUTS_CHECK in blocked_while_running(TaskType.SOURCES_BACKFILL)
     assert TaskType.SOURCES_BACKFILL in blocked_while_running(TaskType.OUTPUTS_CHECK)
     assert all(
-        TaskType.OUTPUTS_CHECK in group or TaskType.SOURCES_BACKFILL in group for group in MUTUALLY_EXCLUSIVE_TYPES[1:]
+        TaskType.OUTPUTS_CHECK in group or TaskType.SOURCES_BACKFILL in group
+        for group in MUTUALLY_EXCLUSIVE_TYPES[1:]
+        if TaskType.JAVLIBRARY_WANT not in group  # 账号写入互斥组与核对无关
     )
 
 

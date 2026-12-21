@@ -9,8 +9,10 @@ from .cleanup import router as cleanup_router
 from .comments import router as comments_router
 from .community_cast import router as community_cast_router  # (fork) FC2 社区记载出演者
 from .config import router as config_router
+from .connections import router as connections_router
 from .costars import router as costars_router
 from .data_usage import router as data_usage_router
+from .downloads import router as downloads_router  # (fork)
 from .duplicate_reviews import router as duplicate_reviews_router
 from .facet_dedup_reviews import router as facet_dedup_reviews_router
 from .facets import router as facets_router
@@ -51,6 +53,7 @@ from .semantic import router as semantic_router
 from .series_catalogs import router as series_catalogs_router
 from .series_folder_reviews import router as series_folder_reviews_router
 from .site_cookies import router as site_cookies_router
+from .site_pauses import router as site_pauses_router
 from .sources import router as sources_router
 from .sr import router as sr_router
 from .system import router as system_router
@@ -71,6 +74,8 @@ router.include_router(health_router)
 router.include_router(bootstrap_router)
 router.include_router(config_router)
 router.include_router(site_cookies_router)
+router.include_router(site_pauses_router)
+router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
@@ -97,6 +102,7 @@ router.include_router(performer_flag_router)  # (fork)
 router.include_router(community_cast_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
+router.include_router(downloads_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(unresolved_reviews_router)
 router.include_router(review_rejudge_router)  # (fork)

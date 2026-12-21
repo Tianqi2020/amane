@@ -56,6 +56,7 @@ from ..models.tasks import (
     task_error_kind,  # (fork)
     task_retried_by,  # (fork)
 )
+from ..support.site_dedupe import recent_ok_indexes
 from ..support.task_batch import execute_task_batch
 from ..support.task_resolve import resolve_submission, submission_priority
 
@@ -532,6 +533,7 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
     """批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
 
     ``missing`` 只覆盖目标实体不存在 (404); 路径越界 / 参数互斥等仍是整批中断.
+    只补某一站 (``only_sites`` 单个站且点名重取) 的刮削, 该站该号最近 24 小时已成功取到的丢弃, 计入 ``skipped``.
     同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 该任务 id 照常出现在 ``task_ids``, 并计入 ``overwritten``.
     """
     submissions = req.submissions
@@ -568,6 +570,19 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
                 continue
             seen.add(key)
         entries.append(entry)
+
+    # (fork) 只补某一站的刮削: 该站该号最近已成功取到的不再重复提交 (计入 skipped).
+    scrape_positions = [
+        i for i, entry in enumerate(entries) if entry is not None and isinstance(entry[1], ScrapePayload)
+    ]
+    scrape_payloads: list[ScrapePayload] = []
+    for i in scrape_positions:
+        entry = entries[i]
+        if entry is not None and isinstance(entry[1], ScrapePayload):
+            scrape_payloads.append(entry[1])
+    for offset in sorted(await recent_ok_indexes(repo, scrape_payloads)):
+        entries[scrape_positions[offset]] = None
+        skipped += 1
 
     grouped: dict[TaskType, list[BaseModel]] = {}
     for entry in entries:

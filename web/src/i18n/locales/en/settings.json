@@ -52,6 +52,7 @@
     "pages": {
       "sources": "Sources & values",
       "sites": "Sites & network",
+      "connections": "Logins & connections",
       "images": "Images & art",
       "actor_scraping": "Actors",
       "names": "Names",
@@ -165,6 +166,14 @@
       "budget_retry_max_attempts": {
         "label": "Auto-retry attempt limit",
         "description": "How many times a film with a budget-exhausted or challenge-failed site gap is queued for automatic retry (tracked per site and number, survives restarts); after that it is only logged and can be retried manually from the retry list; the count restarts once the latest retry was queued 7 days ago"
+      },
+      "anon_wall_threshold": {
+        "label": "Anonymous login wall: strikes",
+        "description": "A site without login cookies (e.g. javdb as a guest) is paused after this many consecutive login walls on search pages; one normal search page resets the count. Detail pages of uncensored titles are login pages for guests by design and are not counted"
+      },
+      "anon_wall_cooldown_minutes": {
+        "label": "Anonymous login wall: cooldown (minutes)",
+        "description": "How long the whole site stays paused; afterwards one probe request is let through - another wall pauses it again at once, a normal page resumes it"
       },
       "trailer_keep_days": {
         "label": "Trailer local keep days",
@@ -2041,6 +2050,7 @@
           "actor_overview_translate": "Translate actor bios",
           "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account",
+          "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
           "name_localize": "Generate Chinese names"
         },
@@ -2087,6 +2097,7 @@
             "actor_overview_translate": "Translate actor bios",
             "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account",
+            "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
             "name_localize": "Generate Chinese names"
           }
@@ -2135,6 +2146,7 @@
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags",
           "javlibrary_sync": "Sync JavLibrary account",
+          "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download"
         }
       },
@@ -2183,6 +2195,7 @@
           "actor_overview_translate": "Translate actor overview",
           "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account",
+          "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
           "name_localize": "Generate Chinese names"
         },
@@ -2229,6 +2242,7 @@
             "actor_overview_translate": "Translate actor overview",
             "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account",
+            "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
             "name_localize": "Generate Chinese names"
           }
@@ -2344,6 +2358,10 @@
           "CRITICAL": "Critical"
         },
         "description": "Log verbosity; switch to DEBUG temporarily when troubleshooting"
+      },
+      "debug_modules": {
+        "label": "Debug logging for modules",
+        "description": "Module names (e.g. amane.aggregate.engine, including its submodules) whose DEBUG logs are kept while everything else follows the log level above. Remove them when done; applies immediately, no restart"
       },
       "debug_capture": {
         "label": "Debug Capture",
@@ -2641,6 +2659,7 @@
           "av_league": "AV-LEAGUE",
           "avbase": "avbase",
           "avwiki_perfect": "AV女優パーフェクトWiki",
+          "dmm": "DMM actress profile",
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javstash": "javstash",
@@ -2658,6 +2677,7 @@
             "av_league": "AV-LEAGUE",
             "avbase": "avbase",
             "avwiki_perfect": "AV女優パーフェクトWiki",
+            "dmm": "DMM actress profile",
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javstash": "javstash",
@@ -2678,6 +2698,7 @@
           "av_league": "AV-LEAGUE",
           "avbase": "avbase",
           "avwiki_perfect": "AV女優パーフェクトWiki",
+          "dmm": "DMM actress profile",
           "javdatabase": "JAV Database",
           "javdb": "javdb",
           "javstash": "javstash",
@@ -2695,6 +2716,7 @@
             "av_league": "AV-LEAGUE",
             "avbase": "avbase",
             "avwiki_perfect": "AV女優パーフェクトWiki",
+            "dmm": "DMM actress profile",
             "javdatabase": "JAV Database",
             "javdb": "javdb",
             "javstash": "javstash",
@@ -2713,15 +2735,23 @@
       "birthday_source_tiers": {
         "label": "Birthday Source Tiers",
         "options": {
-          "official": "Official",
+          "official": "Maker official",
+          "personal": "Performer's own X / Instagram",
+          "agency": "Agency site",
+          "dmm_profile": "DMM actress profile",
           "high": "High trust",
-          "low": "Low trust"
+          "low": "Low trust",
+          "wiki": "Wikipedia / Wikidata"
         },
         "$": {
           "options": {
-            "official": "Official",
+            "official": "Maker official",
+            "personal": "Performer's own X / Instagram",
+            "agency": "Agency site",
+            "dmm_profile": "DMM actress profile",
             "high": "High trust",
-            "low": "Low trust"
+            "low": "Low trust",
+            "wiki": "Wikipedia / Wikidata"
           }
         }
       },
@@ -3549,6 +3579,27 @@
       "cron": {
         "label": "Scheduled search time (cron, UTC)",
         "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
+      },
+      "stop_min_quality": {
+        "label": "Minimum quality to stop tracking",
+        "description": "One of the stop conditions: a forum link or a library video must reach at least this quality (60 fps counts as the same tier). Lower-quality finds keep being searched weekly until the deadline. A library video that already meets the target stops tracking automatically",
+        "options": {
+          "8k_60fps": "8K 60FPS",
+          "8k": "8K",
+          "4k_60fps": "4K 60FPS",
+          "4k": "4K",
+          "1440p_60fps": "1440P/2K 60FPS",
+          "1440p": "1440P/2K",
+          "1080p_60fps": "1080P 60FPS",
+          "1080p": "1080P",
+          "720p_60fps": "720P 60FPS",
+          "720p": "720P",
+          "unknown": "Unknown"
+        }
+      },
+      "stop_require_subtitle": {
+        "label": "Also require Chinese subtitles to stop",
+        "description": "On = quality must be met and Chinese subtitles must be present (a subtitle file on the forum, a title that says so, or a library video with them) before tracking stops; off = quality only"
       }
     },
     "ui": {

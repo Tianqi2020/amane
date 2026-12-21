@@ -146,6 +146,20 @@ def _pair_credits(
     return paired
 
 
+def _crosses_known_people(
+    credits: Sequence[str], paired: Sequence[FilmActor], identity: Mapping[str, ActorEntity]
+) -> bool:
+    """(fork, 用户 12-20 第 18 条) 只写名的署名换成全名时不跨实体: 署名本身在演员库里唯一指向一个资料齐全、出演不少的实体, 要换成的全名又指向另一个实体
+    (两个都是库里已确认的人) 时不自动换 -- 两站写的全名也可能是同名的另一个人, 交给身份核对 / 人工. 署名没命中、命中多个、只是占位或只有本片的实体不算已确认, 照常换."""
+    for credit, full in zip(credits, paired, strict=True):
+        given, target = identity.get(credit), identity.get(full.name)
+        if given is None or target is None or given.ambiguous or target.ambiguous:
+            continue
+        if given.established and target.established and given.ids and target.ids and not given.ids & target.ids:
+            return True
+    return False
+
+
 def upgrade_given_cast(
     current: Sequence[FilmActor],
     lists: Sequence[tuple[str, Sequence[FilmActor]]],
@@ -173,7 +187,7 @@ def upgrade_given_cast(
             ):
                 continue
             paired = _pair_credits(credits, full_a, identity)
-            if paired is None:
+            if paired is None or _crosses_known_people(credits, paired, identity):
                 continue
             replaced = iter(paired)
             return [

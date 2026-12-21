@@ -44,13 +44,13 @@ async def test_status_counts_pending_work_and_deleted_films_awaiting_decision(
     )
     body = (await client.get("javlibrary-sync/status")).json()
 
-    assert body["pending_add"] == 2  # NEW-001: 已拥有 + 看过了
+    assert body["pending_add"] == 1  # NEW-001: 已拥有 (看过了只按播放状态加, 没有播放记录就不加)
     assert (body["deleted_total"], body["deleted_pending"]) == (1, 1)
     assert body["ledger_total"] == 1
 
     await client.put("javlibrary-sync/include-deleted", json={"value": True})
     decided = (await client.get("javlibrary-sync/status")).json()
-    assert (decided["pending_remove"], decided["deleted_pending"]) == (2, 0)
+    assert (decided["pending_remove"], decided["deleted_pending"]) == (1, 0)  # 删除的片只撤已拥有, 不撤看过了
 
 
 async def test_run_refused_while_disabled(client: AsyncClient, stop_worker: None) -> None:

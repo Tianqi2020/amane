@@ -165,12 +165,10 @@ async def _clear_groups(
         response.skipped_retained += outcome.kept_retained
         response.skipped_translation_failed += outcome.kept_translation_failed  # (fork)
         done = outcome.remaining == 0
-        resident = outcome.kind is TaskGroupKind.LOOSE  # 常驻的零散任务组清空了也不删行, 不计入「清掉的组」
         # (fork) 组里剩下的全是有意保留的 (刮削类记录 / 翻译失败 / 后续都已完成但在组外), 没有排队 / 运行中 /
         # 失败, 也没有后续未完成或有失败的行: 请求已经结束, 组标成已归档, 任务与组行都留着.
         archived = (
             not done
-            and not resident
             and outcome.kept_status == 0
             and kept_pending == 0
             and kept_failed == 0
@@ -178,8 +176,7 @@ async def _clear_groups(
         )
         if done:
             emptied.append(group_id)
-            if not resident:
-                response.cleared += 1
+            response.cleared += 1
         elif archived:
             archivable.append(group_id)
         else:
@@ -195,7 +192,7 @@ async def _clear_groups(
                     skipped_other_group_descendants=kept_other,
                     skipped_retained=outcome.kept_retained,
                     skipped_translation_failed=outcome.kept_translation_failed,  # (fork)
-                    removed=done and not resident,
+                    removed=done,
                     archived=archived,  # (fork)
                 )
             )

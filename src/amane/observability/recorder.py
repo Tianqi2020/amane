@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import shutil
+import sys
 from collections.abc import Generator
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -40,6 +41,23 @@ if TYPE_CHECKING:
     from ..db.models import Task
 
 _log = structlog.get_logger()
+_NAMED_LOGGERS: dict[str, Any] = {}
+
+
+def _caller_logger(depth: int = 2) -> Any:
+    """按调用方所在的模块取日志器 (叙事方法 ``debug`` / ``info`` 等的调用方), 让日志的 ``logger`` 是真正产生它的模块.
+
+    原来所有叙事记录都记在 ``amane.observability.recorder`` 名下, 按模块临时开 DEBUG (``logging.debug_modules``) 与按模块统计都无从谈起.
+    """
+    try:
+        name = str(sys._getframe(depth).f_globals.get("__name__") or "amane")
+    except ValueError:
+        return _log
+    found = _NAMED_LOGGERS.get(name)
+    if found is None:
+        found = _NAMED_LOGGERS[name] = structlog.get_logger(name) if name.startswith("amane") else _log
+    return found
+
 
 _recorder_ctx: ContextVar[Recorder | None] = ContextVar("task_recorder", default=None)
 _task_id_ctx: ContextVar[int | None] = ContextVar("task_id", default=None)
@@ -108,19 +126,19 @@ class _LogOnly:
     _logger: Any
 
     def debug(self, event: str, **kwargs: Any) -> None:
-        self._logger.debug(event, **kwargs)
+        _caller_logger().debug(event, **kwargs)
 
     def info(self, event: str, **kwargs: Any) -> None:
-        self._logger.info(event, **kwargs)
+        _caller_logger().info(event, **kwargs)
 
     def warning(self, event: str, **kwargs: Any) -> None:
-        self._logger.warning(event, **kwargs)
+        _caller_logger().warning(event, **kwargs)
 
     def error(self, event: str, **kwargs: Any) -> None:
-        self._logger.error(event, **kwargs)
+        _caller_logger().error(event, **kwargs)
 
     def exception(self, event: str, **kwargs: Any) -> None:
-        self._logger.exception(event, **kwargs)
+        _caller_logger().exception(event, **kwargs)
 
     def update_summary(self, **kwargs: Any) -> None:
         return None
@@ -166,7 +184,6 @@ class Recorder:
         self._recorder_token: Token[Recorder | None] | None = None
         self._task_id_token: Token[int | None] | None = None
         self._log_handler: logging.FileHandler | None = None
-        self._logger = structlog.get_logger()
 
     @classmethod
     def begin(cls, log_dir: Path, task: Task, hot: HotSettings) -> Recorder:
@@ -190,19 +207,19 @@ class Recorder:
         return rec
 
     def debug(self, event: str, **kwargs: Any) -> None:
-        self._logger.debug(event, **kwargs)
+        _caller_logger().debug(event, **kwargs)
 
     def info(self, event: str, **kwargs: Any) -> None:
-        self._logger.info(event, **kwargs)
+        _caller_logger().info(event, **kwargs)
 
     def warning(self, event: str, **kwargs: Any) -> None:
-        self._logger.warning(event, **kwargs)
+        _caller_logger().warning(event, **kwargs)
 
     def error(self, event: str, **kwargs: Any) -> None:
-        self._logger.error(event, **kwargs)
+        _caller_logger().error(event, **kwargs)
 
     def exception(self, event: str, **kwargs: Any) -> None:
-        self._logger.exception(event, **kwargs)
+        _caller_logger().exception(event, **kwargs)
 
     def record_http(
         self,

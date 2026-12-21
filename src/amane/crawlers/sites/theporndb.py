@@ -13,9 +13,10 @@ from urllib.parse import urlencode
 
 from pydantic import ValidationError
 
+from ...connections.log import KEY_OK, TRIGGER_REQUEST, connection_log, note_key_failure
 from ...enums import ActorGender, SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
-from ...net.errors import FailureReason, RequestError, parse_detail
+from ...net.errors import FailureReason, RequestError, SourceError, parse_detail
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
@@ -118,7 +119,12 @@ class ThePornDBCrawler(Crawler):
     ) -> list[SceneRecord]:
         """`field` 指定检索参数 (parse / external_id); 结构不符按未命中处理, 但把丢弃原因记下来."""
         query = urlencode({field: number, "per_page": _PER_PAGE})
-        payload = await self.client.get_json(f"{self.base_url}/{endpoint}?{query}", headers=headers)
+        try:
+            payload = await self.client.get_json(f"{self.base_url}/{endpoint}?{query}", headers=headers)
+        except SourceError as exc:
+            note_key_failure(str(SiteName.THEPORNDB), exc)
+            raise
+        connection_log().observe(str(SiteName.THEPORNDB), TRIGGER_REQUEST, KEY_OK)  # 状态页: 密钥被接受
         outcome = parse_records(payload)
         if outcome.unreadable:
             # 整表 schema 变更与「池里真没这条」同形, 不记日志就只能靠猜.

@@ -269,6 +269,8 @@ class CostarEntry(BaseModel):
             "reference_only",
             "ts_signal",
             "short_name",
+            "count_mismatch",
+            "official_count_matched",
             "approved",
         ]
         | None
@@ -354,6 +356,8 @@ class ScrapeResult(BaseModel):
     """离线采用时保留了库里原值的字段名, 原因是它们要调模型才算得出 (而离线不允许); 其余字段照常写入. 没有时不出现在载荷里."""
     kept_offline: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """离线采用时保留了库里原值的图片字段名, 原因是离线不联网 (不物化图片、不核对封面); 图片的变化由「重挑海报」(parts=images) 单独处理. 没有时不出现在载荷里."""
+    skipped: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """开跑前就判定不用做、当场完成时的原因 (``fresh_result_exists``: 补抓的站在任务创建之后已有新的成功结果); 正常跑完的任务不出现."""
     translation_ran: bool = Field(default=True, exclude_if=lambda v: v)
     """这次刮削是否跑了翻译 (有翻译器). 没跑 (翻译器未启用) 才写进载荷为 ``false``; 旧结果没有此键, 按「跑了」处理.
     没跑翻译的刮削不算补译, 不会清掉同一影片之前的翻译失败标记."""
@@ -879,6 +883,18 @@ class RecomputePayload(BaseModel):
     stale_since: datetime | None = Field(
         default=None, description="scope=stale_since: 最近一次判定早于这个时刻 (或没有判定) 的影片"
     )
+    fields: list[Literal["actors", "tags", "studio", "dates", "translation", "rating"]] = Field(
+        default_factory=list,
+        description="只重算这些字段组有值的影片 (演员 / 标签 / 片商与发行商 / 发行日期 / 上次因没开模型而没法翻译的 / 综合评分), 多选取并集; 空 = 不按字段缩小. 与 scope 取交集, 比对仍是整片",
+    )
+    sites: list[str] = Field(
+        default_factory=list,
+        description="只重算 raw 里有这些来源站快照的影片 (站键, 多选取并集; 站的快照变了 / 站的规则改了时用); 空 = 不按来源站缩小. 与 scope 取交集",
+    )
+    reuse_cache: bool = Field(
+        default=True,
+        description="输入 (主库当前值、各站快照、规则设置与代码版本) 与上次一样、且上次结果是「需要模型」的片, 直接沿用上次结果、不再重跑管线; 关掉 = 一律重算",
+    )
     allow_model_calls: bool = Field(
         default=False, description="允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」"
     )
@@ -926,6 +942,8 @@ class RecomputeResult(BaseModel):
     """库里还留着旧 NFO 判定行、采用后会结案的片数 (这些片算 ``differs``)."""
     source_changed: int = 0
     """值没变但来源从旧 NFO 改成网上来源的片数 (这些片算 ``differs``)."""
+    reused: int = 0
+    """输入没变、直接沿用上次「需要模型」结果的片数 (没有重跑管线)."""
     last_id: int | None = None
     complete: bool = False
     """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""
@@ -1612,6 +1630,14 @@ class ActorScrapePayload(BaseModel):
     only_sites: list[str] = Field(
         default_factory=list,
         description="(fork, Q232) 补抓任务只请求这些站 (被推迟的站); 其余站只用库里的快照, 没有快照也不请求、不记失败. 空 = 全部站 (旧任务)",
+    )
+    refresh_sites: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description=(
+            "(fork) 点名的站即使库里快照有效也先请求一次, 请求不到退回旧快照 (语义同 no_defer 的 force_retry); "
+            "入队合并时取并集. 用于旧代码没取到某些字段的存量补齐 (avbase 作品署名)"
+        ),
     )
     known_urls: dict[str, str] = Field(
         default_factory=dict,
@@ -2368,6 +2394,33 @@ class JavlibrarySyncResult(BaseModel):
     """页面番号与这部片对不上而丢弃的写接口 id / 站内编号数."""
     delete_spike: int = 0
     """删除刹车拦下的「删掉的片」部数 (本次没处理, 等用户确认); 没触发为 0."""
+
+
+# --- JAVLIBRARY WANT (fork) ---
+
+
+class JavlibraryWantPayload(BaseModel):
+    """把「加入下载」里到期的片在 JavLibrary 上标成「我想要」 / 撤掉 (没有参数: 要写的片从请求表里取)."""
+
+
+class JavlibraryWantResult(BaseModel):
+    type: Literal[TaskType.JAVLIBRARY_WANT] = TaskType.JAVLIBRARY_WANT
+    skipped: str | None = None
+    stopped: str | None = None
+    """中途停下的原因类别 (登录失效 / 被拦 / 预算用完 / 过盾不可用 ...); 做完为空. 站点级原因不计单部失败, 稍后自动再来."""
+    due: int = 0
+    """本次到期要处理的片数."""
+    added: int = 0
+    """新写入「我想要」的部数."""
+    preexisting: int = 0
+    """页面上本来就是「我想要」、没有写的部数."""
+    removed: int = 0
+    not_on_site: int = 0
+    """JavLibrary 上找不到的部数 (不挡论坛搜索, 7 天后再查)."""
+    failed: int = 0
+    failures: dict[str, int] = Field(default_factory=dict)
+    test_mode: bool = False
+    """这次运行时测试模式是开着的: 写 JavLibrary 账号的「想要」不进测试模式记账, 一键还原不会撤 (只是标记, 不影响运行)."""
 
 
 # --- FORUM SEARCH (fork) ---

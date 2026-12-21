@@ -7,7 +7,10 @@
    (主名 / 现名 / 别名) 或这次的 sougouwiki 结果也记着: 「这个署名是这位演员」只有 avbase 一站说时不采用
    (素人企划给职业演员起的化名, avbase 也归到本人名下).
 2. avbase 看过作品却定不下 (没有原创作品 / 两个名字并用)、或署名没有别站记载时: minnano 与 avbase 的主名是同一写法就用它.
-   avbase 快照没看过作品 (旧格式, 没有 ``current_name_basis``) 时不走这条: 主名可能早已改过, 不能用旧快照把已经按作品定下的名字改回去.
+   avbase 快照没看过作品 (旧格式, 没有 ``current_name_basis``) 时不走这条: 主名可能早已改过, 不能用旧快照把已经按作品定下的名字改回去
+   (这样的存量由 ``handlers/actor_site_backfill.py::queue_avbase_credit_backfill`` 排 avbase 重刮补齐, 补齐后再按本规则定名).
+   这条有两道护栏 (调用方传入当前展示名 ``display`` 时生效): 展示名要出现在两站任一页面的别名里 (证明是同一个人改的名, 不是两个人);
+   官方出演者栏 (DMM) 现在仍署着展示名的不改 (影片署名还在用这个名字, 归官方署名的规则 ``official_cast.decide_official_name`` 管).
 3. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
 
 纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.apply``.
@@ -15,7 +18,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from ..crawlers.actor import ActorMetadata
@@ -35,8 +38,15 @@ class CurrentName:
     """依据, 写进改名 / 合并的审核记录."""
 
 
-def decide_current_name(snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> CurrentName | None:
-    """按模块说明的顺序定最新艺名; ``snapshots``: 可信的站点快照 (站 -> 快照, 不含 sougouwiki), ``sougouwiki``: 这次的 sougouwiki 结果."""
+def decide_current_name(
+    snapshots: Mapping[str, ActorMetadata],
+    sougouwiki: ActorMetadata | None,
+    display: str = "",
+    official_names: Sequence[str] = (),
+) -> CurrentName | None:
+    """按模块说明的顺序定最新艺名; ``snapshots``: 可信的站点快照 (站 -> 快照, 不含 sougouwiki), ``sougouwiki``: 这次的 sougouwiki 结果.
+
+    ``display`` / ``official_names``: 当前展示名与官方出演者栏给这位演员署过的名字 (含括号里的写法), 只用于第 2 条的两道护栏; ``display`` 为空不查."""
     avbase = snapshots.get(str(SiteName.AVBASE))
     if avbase is not None and avbase.current_name_basis:
         reason = avbase.current_name_basis
@@ -46,10 +56,26 @@ def decide_current_name(snapshots: Mapping[str, ActorMetadata], sougouwiki: Acto
                 return CurrentName(avbase.current_name, f"{reason}, {site} 也记着这个名字")
             reason = f"avbase 署名「{avbase.current_name}」别的资料站都没记载"
         minnano = snapshots.get(str(SiteName.MINNANO))
-        if minnano is not None and minnano.name and avbase.name and match_key(minnano.name) == match_key(avbase.name):
+        if (
+            minnano is not None
+            and minnano.name
+            and avbase.name
+            and match_key(minnano.name) == match_key(avbase.name)
+            and _main_name_is_safe(display, official_names, minnano, avbase)
+        ):
             return CurrentName(avbase.name, f"minnano 与 avbase 的主名一致 ({reason})")
     current = (sougouwiki.current_name or "").strip() if sougouwiki is not None else ""
     return CurrentName(current, SOUGOUWIKI_BASIS) if current else None
+
+
+def _main_name_is_safe(display: str, official_names: Sequence[str], *pages: ActorMetadata) -> bool:
+    """第 2 条的护栏: 展示名在两站任一页面的别名 (含主名 / 现名) 里, 且官方出演者栏没署展示名; ``display`` 为空不查."""
+    shown = match_key(display)
+    if not shown:
+        return True
+    if any(match_key(n) == shown for n in official_names):
+        return False
+    return any(match_key(n) == shown for page in pages for n in (page.name, page.current_name, *page.aliases) if n)
 
 
 def _vouching_site(name: str, snapshots: Mapping[str, ActorMetadata], sougouwiki: ActorMetadata | None) -> str | None:

@@ -23,6 +23,7 @@ from ..db.repository import Repository
 from ..enums import MetadataField
 from ..handlers import ScrapePayload
 from ..handlers.models import CacheKind, ScrapePart
+from ..llm.availability import translation_gate
 
 logger = structlog.get_logger()
 
@@ -58,6 +59,11 @@ class AutoRetranslate:
     async def tick(self) -> int:
         """排一轮重译, 返回排了几个任务."""
         if not self.enabled() or not await self._idle():
+            return 0
+        paused = translation_gate().reason
+        if paused is not None:
+            # 翻译后端在等条件 (服务没起 / 模型不在列表里): 排了也只会再失败一次并耗掉一次重译机会, 留着等条件满足 (``llm/service_guard.py``)
+            logger.info("auto retranslate waiting for translation backend", reason=str(paused))
             return 0
         now = self._clock()
         files = await self._repo.list_untranslated_plot_files()

@@ -34,6 +34,7 @@ from difflib import SequenceMatcher
 
 import structlog
 
+from ..aggregate.actor_dup import profile_evidence
 from ..aggregate.maker_composite import NormalizedMakers, parse_composite
 from ..aggregate.maker_composite import _key as _composite_key
 from ..aggregate.unmask import (
@@ -52,7 +53,7 @@ from ..aggregate.unmask import (
 from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..crawlers.priority_lock import fetch_as_actor
-from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft, FacetProfile
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
@@ -744,6 +745,12 @@ class _Run:
         """系列名 → 它下面影片的片商集合 (只有系列查重才有)."""
 
 
+def _body(actor: Actor) -> dict[str, int]:
+    """演员的身高 / 三围 (有值的才给), 查重比对内容用."""
+    values = {"height": actor.height, "bust": actor.bust, "waist": actor.waist, "hip": actor.hip}
+    return {key: value for key, value in values.items() if value}
+
+
 class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     def __init__(
         self,
@@ -1053,7 +1060,21 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 and run.kind in (FacetKind.DIRECTOR, FacetKind.ACTOR)
                 and len({write_key(name) for name in names}) > 1
             )
-            if latin_actors or glyph_variant or not self._config.auto_merge or self._overlaps_declined(names, declined):
+            content_far: list[str] = []
+            if run.kind == FacetKind.ACTOR:
+                # (fork, 用户 12-20) 查重在名字之外比对内容: 两条实体的生日 / 身高三围一致写进依据, 差别很大 (生日不兼容、身高三围相差很大) 转人工
+                same, content_far = await self._content_evidence(names)
+                if same:
+                    draft.reason += "; 资料字段一致: " + "、".join(same)
+            if (
+                latin_actors
+                or glyph_variant
+                or content_far
+                or not self._config.auto_merge
+                or self._overlaps_declined(names, declined)
+            ):
+                if content_far:
+                    draft.reason += "; 资料字段差别很大, 可能是同名分人, 需要人工确认: " + "、".join(content_far)
                 if latin_actors:
                     draft.reason = "名字只含拉丁字母, 可能是不同的人, 需要人工确认"
                 elif glyph_variant:
@@ -1061,6 +1082,18 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 run.pending.append((draft, {e.name: e.count for e in group}))
                 continue
             await self._auto_merge(run, draft, canonical)
+
+    async def _content_evidence(self, names: Sequence[str]) -> tuple[list[str], list[str]]:
+        """同一个比对键下的几个演员实体: 取资料字段两两比 (``profile_evidence``), 返回 (一致的字段, 差别很大的字段), 各去重保序."""
+        actors = await self._repo.get_actors_by_names(list(names))
+        same: list[str] = []
+        far: list[str] = []
+        for index, first in enumerate(actors):
+            for second in actors[index + 1 :]:
+                found_same, found_far = profile_evidence(first.birthday, _body(first), second.birthday, _body(second))
+                same.extend(item for item in found_same if item not in same)
+                far.extend(item for item in found_far if item not in far)
+        return same, far
 
     async def _live(self, run: _Run) -> list[FacetDedupEntity]:
         """当前库里的实体, 去掉已进待审草稿的名字."""
