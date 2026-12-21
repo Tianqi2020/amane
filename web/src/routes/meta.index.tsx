@@ -54,6 +54,7 @@ import {
 import { MetaTable } from "@/components/media/meta-table";
 import { BatchDiscardActions } from "@/components/metadata/batch-discard";
 import { listMetadata } from "@/client/sdk.gen";
+import { DeleteAllDiscardedDataButton } from "@/components/metadata/discarded-data-delete";
 import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-button";
 import { PosterGrid } from "@/components/media/poster-grid";
 import { useIdSelection } from "@/hooks/use-id-selection";
@@ -901,6 +902,12 @@ function MetaIndexPage() {
             label={t("retranslate.filtered", { count: total })}
             resolveIds={listFilteredIds}
           />
+        </Group>
+      )}
+
+      {discarded === true && !semanticActive && (
+        <Group>
+          <DeleteAllDiscardedDataButton />
         </Group>
       )}
 

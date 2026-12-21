@@ -29,6 +29,7 @@ import type { MetadataResponse } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { DeleteDiscardedDataButton } from "./discarded-data-delete";
 
 /** 弃置 / 撤销都是后台任务: 轮询到任务结束, 再交给调用方 (失败时带任务的原因). */
 function useWatchedTask(onSettled: (error: string | null) => void) {
@@ -267,16 +268,19 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
               </Text>
             )}
           </Group>
-          <Button
-            size="xs"
-            variant="light"
-            leftSection={<IconArrowBackUp size={14} />}
-            loading={task.watching || mutation.isPending}
-            disabled={blocked}
-            onClick={() => void handleRestore()}
-          >
-            {missing ? t("discard.clearOnly") : t("discard.restore")}
-          </Button>
+          <Group gap="xs">
+            <DeleteDiscardedDataButton metadataId={item.id} number={item.number} />
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconArrowBackUp size={14} />}
+              loading={task.watching || mutation.isPending}
+              disabled={blocked}
+              onClick={() => void handleRestore()}
+            >
+              {missing ? t("discard.clearOnly") : t("discard.restore")}
+            </Button>
+          </Group>
         </Group>
         {record?.reasons && record.reasons.length > 0 && (
           <Group gap={6}>

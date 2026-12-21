@@ -698,7 +698,23 @@
       "root_missing": "The upload staging folder does not exist, so the discard cannot be undone for now. Create it first (or change the setting back).",
       "disk_offline": "The drive or share holding the archives is not connected, so the discard cannot be undone for now. Reconnect and refresh."
     },
-    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Move the files back or change the setting back, then retry."
+    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Move the files back or change the setting back, then retry.",
+    "deleteData": {
+      "action": "Delete data",
+      "title": "Delete discarded film data",
+      "confirmOne": "This deletes everything the app holds for {{number}} (film info, links, cached images and trailers, processing records). Files on the NAS and 115 are not touched (archives, .data packs, images and NFO all stay). This cannot be undone. Continue?",
+      "confirm": "Delete data",
+      "done": "Film data deleted",
+      "failed": "Delete failed",
+      "actionAll_one": "Delete data of the discarded film (1)",
+      "actionAll_other": "Delete data of all discarded films ({{count}})",
+      "confirmAll_one": "This deletes everything the app holds for all 1 discarded film (film info, links, cached images and trailers, processing records). Files on the NAS and 115 are not touched. This cannot be undone. Continue?",
+      "confirmAll_other": "This deletes everything the app holds for all {{count}} discarded films (film info, links, cached images and trailers, processing records). Files on the NAS and 115 are not touched. This cannot be undone. Continue?",
+      "confirmAllLabel_one": "Delete data of 1",
+      "confirmAllLabel_other": "Delete data of {{count}}",
+      "doneAll_one": "Data of 1 discarded film deleted",
+      "doneAll_other": "Data of {{count}} discarded films deleted"
+    }
   },
   "retranslate": {
     "selected": "Re-translate synopsis",

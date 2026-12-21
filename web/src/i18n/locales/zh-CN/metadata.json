@@ -659,7 +659,19 @@
     "confirmRestore": "将从压缩包解压并放回原位置, 压缩包本身保留. 继续?",
     "confirmClearOnly": "压缩包已不在原位置, 无法放回视频. 只清除弃置状态 (不会恢复视频文件)?",
     "badge": "弃置",
-    "filter": "弃置"
+    "filter": "弃置",
+    "deleteData": {
+      "action": "删除数据",
+      "title": "删除弃置片的数据",
+      "confirmOne": "将删除 {{number}} 在软件里的全部数据 (影片信息、关联、缓存的图片与预告片、处理记录). 不会动 NAS 和 115 上的任何文件 (视频压缩包、.data 包、图片、NFO 都保留). 不能恢复. 继续?",
+      "confirm": "删除数据",
+      "done": "已删除这部片的数据",
+      "failed": "删除失败",
+      "doneAll": "已删除 {{count}} 部弃置片的数据",
+      "confirmAll": "将删除全部 {{count}} 部弃置片在软件里的数据 (影片信息、关联、缓存的图片与预告片、处理记录). 不会动 NAS 和 115 上的任何文件. 不能恢复. 继续?",
+      "confirmAllLabel": "删除 {{count}} 部的数据",
+      "actionAll": "删除全部弃置片的数据 ({{count}} 部)"
+    }
   },
   "retranslate": {
     "selected": "补译简介",
