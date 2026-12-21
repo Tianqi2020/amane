@@ -651,6 +651,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",
     ),
     "llm.timeout": (f"{_TRANSLATOR}::test_build_translator_uses_configured_timeout_and_concurrency",),
+    "llm.english_model": (f"{_TRANSLATOR}::test_build_translator_english_model_routes_romanized_text",),
     "llm.local_service.enabled": ("tests/llm/test_local_service.py::test_disabled_and_remote_are_rejected",),
     "llm.local_service.command": (
         "tests/llm/test_local_service.py::test_start_missing_command_is_config_error",

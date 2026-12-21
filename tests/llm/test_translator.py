@@ -300,6 +300,31 @@ def test_build_translator_gating(enabled, api_key, expected_none):
     assert (t is None) == expected_none
 
 
+@pytest.mark.parametrize(
+    ("english_model", "expected"),
+    [
+        ("", "gpt-4o-mini"),  # 没配: 罗马字原文也送主模型
+        ("   ", "gpt-4o-mini"),  # 只有空白算没配
+        ("gpt-4o-mini", "gpt-4o-mini"),  # 与主模型相同: 不另建
+        (" qwen-x ", "qwen-x"),  # 配了别的模型: 罗马字原文送它 (去掉两端空白)
+    ],
+)
+def test_build_translator_english_model_routes_romanized_text(english_model: str, expected: str) -> None:
+    """(fork) ``llm.english_model``: 罗马字原文送哪个模型; 日文原文总送主模型."""
+    t = build_translator(
+        enabled=True,
+        api_type=ApiType.CHAT,
+        api_key="key",
+        base_url="https://api.openai.com/v1",
+        model="gpt-4o-mini",
+        rate_limit=2.0,
+        english_model=english_model,
+    )
+    assert t is not None
+    assert t.model_name_for("Hello world, an English plot.") == expected
+    assert t.model_name_for("日本語の文章です") == "gpt-4o-mini"
+
+
 @pytest.mark.asyncio
 async def test_build_translator_builds_proxy_client(monkeypatch):
     """proxy 与超时进入翻译自建的传输客户端, 并作为 ``http_client`` 交给共享 model 工厂."""
