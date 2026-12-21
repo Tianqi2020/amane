@@ -418,6 +418,36 @@ class TestEngine:
         assert result.metadata.series == "兜底シリーズ" and not result.metadata.tags
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("front", "cache", "expected"),
+        [
+            pytest.param(
+                {DB: None}, None, {D: ("pending", "possible_rename")}, id="只有官方名单: 请兜底站, 配成改名的转待审"
+            ),
+            pytest.param(
+                {DB: _film(actors=_f(A, B))},
+                {AVB: _film(actors=_f(A, D)).model_dump()},
+                {D: ("pending", "possible_rename")},
+                id="官方名单齐全: 兜底站库里快照列了她, 也核一次转待审",
+            ),
+            pytest.param({DB: _film(actors=_f(A, B))}, None, {}, id="官方名单齐全且库里没快照: 不请求, 不记"),
+        ],
+    )
+    async def test_rename_paired_costar_from_a_fallback_site_goes_to_review(
+        self, front: dict, cache: dict | None, expected: dict
+    ) -> None:
+        """HJMO-333 这类: 兜底站列的人与名单上没对上的人人数相等, 原来被当成改名, 不补也不留记录 (演员挂不上作品)."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            **{site: MockCrawler(data) for site, data in front.items()},
+            AVB: MockCrawler(_film(actors=_f(A, D))),
+        }
+        kw: dict[str, object] = {"cache": cache} if cache else {}
+        result = await _run(crawlers, [AVB], **kw)
+        assert _names(result) == [A, B]
+        assert _costars(result) == expected
+
+    @pytest.mark.asyncio
     async def test_empty_list_still_uses_the_old_rescue_rule(self) -> None:
         crawlers = {
             DMM: MockCrawler(_dmm()),
@@ -440,6 +470,44 @@ class TestSamePersonAndRenames:
         # dmm 写 木下ひまり, javlibrary 与 javbus 都写 花沢ひまり: 一对一改名, 不投票.
         sources = [("javlibrary", _fa("花沢ひまり")), ("javbus", _fa("花沢ひまり"))]
         assert find_extra_costars(_fa("木下ひまり", "共演甲"), [(k, [*a, *_fa("共演甲")]) for k, a in sources]) == []
+
+    @pytest.mark.parametrize(
+        ("current", "sources", "expected"),
+        [
+            pytest.param(
+                _fa("木下ひまり", "共演甲"),
+                [("javlibrary", _fa("花沢ひまり", "共演甲")), ("avbase", _fa("花沢ひまり", "共演甲"))],
+                [("花沢ひまり", ("javlibrary", "avbase"), ("木下ひまり",))],
+                id="各组都一一配成改名: 列出并记可能是谁",
+            ),
+            pytest.param(
+                _fa("木下ひまり", "共演甲"),
+                [("javbus", _fa("花沢ひまり", "共演甲")), ("avbase", _fa("木下ひまり", "花沢ひまり", "共演甲"))],
+                [("花沢ひまり", ("javbus", "avbase"), ())],
+                id="有来源同时列了两人: 不可能是改名, 两组都照常上榜",
+            ),
+            pytest.param(
+                _fa("木下ひまり", "共演甲"),
+                [("javbus", _fa("花沢ひまり", "共演甲")), ("avbase", _fa("花沢ひまり", "木下ゆう", "共演甲"))],
+                [("花沢ひまり", ("avbase",), ()), ("木下ゆう", ("avbase",), ("木下ひまり",))],
+                id="一组配成改名、另一组上榜: 按上榜算, 那组里佐证少的才是改名",
+            ),
+            pytest.param(_fa(A, B), [("javbus", _fa(A, B))], [], id="没有多出的人"),
+        ],
+    )
+    def test_include_renamed_lists_the_paired_names(
+        self, current: list[FilmActor], sources: list[tuple[str, list[FilmActor]]], expected: list[tuple]
+    ) -> None:
+        found = find_extra_costars(current, sources, include_renamed=True)
+        assert [(e.actor.name, e.groups, e.renamed_from) for e in found] == expected
+        # 默认不列改名配对 (只为找缺口时不多请求站点)
+        assert [e.actor.name for e in find_extra_costars(current, sources)] == [
+            name for name, _, lost in expected if not lost
+        ]
+
+    def test_include_renamed_respects_ignore(self) -> None:
+        sources = [("avbase", _fa("花沢ひまり")), ("javbus", _fa("花沢ひまり"))]
+        assert find_extra_costars(_fa("木下ひまり"), sources, ignore=["花沢ひまり"], include_renamed=True) == []
 
     def test_bracket_alias_in_any_source_links_the_names(self) -> None:
         # local_nfo 写 Nia, dmm 写 Nia（伊東める）, javlibrary / javbus 写 伊東める.

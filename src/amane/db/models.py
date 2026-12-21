@@ -1498,7 +1498,7 @@ class CostarRecord(SQLModel, table=True):
     """共演的名字 (第一个给出他的来源里的写法)."""
     status: CostarStatus = Field(index=True)
     reason: str | None = None
-    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect`` / ``duplicate_suspect`` / ``previously_listed`` / ``male_protected``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空.
+    """``PENDING`` 时为 ``aggregate.rescue.CostarReason`` 里的待审原因 (``single_source`` / ``identity_ambiguous`` / ``possible_rename`` 等); 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空.
 
     ``identity_ambiguous`` 有两种: 只有一个站点组列了、名字又是几个实体共有的 (没补); 两个以上站点组列了或各站写法不同、人已在名单里,
     但演员库几个实体都有这个名字、本片证据定不出是谁的「指认待审」(采纳 = 认可落库挂到的实体, 撤回 = 不是这个人、之后不再补)."""

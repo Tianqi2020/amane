@@ -472,11 +472,15 @@ def _pick_renamed(
 
 
 def _vote_extras(
-    ctx: _Context, current: Sequence[FilmActor], warnings: list[str]
+    ctx: _Context,
+    current: Sequence[FilmActor],
+    warnings: list[str],
+    renamed_out: list[tuple[FilmActor, set[str], set[str], set[str]]] | None = None,
 ) -> list[tuple[FilmActor, set[str], set[str]]]:
     """当前名单之外的人按站点组投票的结果 (规则 4 的前半): (人, 给出他的站点组, 给出他的来源键), 不看票数够不够.
 
     每个组里先排除与「没对上的当前名单人数」一一对应的改名 / 别名差异 (``_pick_renamed``), 只让多出的部分上榜.
+    (fork) ``renamed_out`` 给了时, 被当成改名排除的人也记下来: (人, 站点组, 来源键, 可能是谁的改名), 在任何一组上了榜的不记.
     """
     matcher = ctx.matcher
     per_group: dict[str, list[tuple[str, FilmActor]]] = {}
@@ -511,6 +515,9 @@ def _vote_extras(
         renamed = _pick_renamed(ctx, group, group_extras[group], backing, unmatched, warnings)
         for i, (item, keys) in enumerate(group_extras[group]):
             if i in renamed:
+                if renamed_out is not None:
+                    lost = {other.name for other in unmatched if _could_be_rename(ctx, item, other)}
+                    _note_renamed(matcher, renamed_out, item, group, keys, lost)
                 continue
             for known, groups, known_keys in pending:
                 if matcher.same(known.name, item.name):
@@ -519,7 +526,29 @@ def _vote_extras(
                     break
             else:
                 pending.append((item, {group}, set(keys)))
+    if renamed_out is not None:
+        renamed_out[:] = [
+            entry for entry in renamed_out if not any(matcher.same(entry[0].name, p.name) for p, *_ in pending)
+        ]
     return pending
+
+
+def _note_renamed(
+    matcher: _Matcher,
+    out: list[tuple[FilmActor, set[str], set[str], set[str]]],
+    item: FilmActor,
+    group: str,
+    keys: set[str],
+    lost: set[str],
+) -> None:
+    """(fork) 把一组里被当成改名排除的人并进 ``out`` (同一人按同一口径并成一条)."""
+    for known, groups, known_keys, known_lost in out:
+        if matcher.same(known.name, item.name):
+            groups.add(group)
+            known_keys.update(keys)
+            known_lost.update(lost)
+            return
+    out.append((item, {group}, set(keys), set(lost)))
 
 
 def _listed_by_official(ctx: _Context, person: FilmActor) -> bool:
@@ -1454,6 +1483,9 @@ class ExtraCostar:
     """给出他的站点组 (独立来源数 = 组数)."""
     ambiguous: bool = False
     """名字在演员库里对应多个互不相干的实体 (同名异人), 身份核对定不下."""
+    renamed_from: tuple[str, ...] = ()
+    """(fork) 不为空时: 他在给出他的每一组里都与名单上没对上的人人数相等, 被当成这些人的改名 / 别名差异 (``_pick_renamed``);
+    只在 ``find_extra_costars(include_renamed=True)`` 时出现. 是不是另一个人定不下, 不自动补."""
 
     @property
     def sources(self) -> tuple[str, ...]:
@@ -1501,6 +1533,8 @@ def find_extra_costars(
     sources: Sequence[tuple[str, Sequence[FilmActor]]],
     identity: Mapping[str, ActorEntity] | None = None,
     ignore: Sequence[str] = (),
+    *,
+    include_renamed: bool = False,
 ) -> list[ExtraCostar]:
     """名单已定 (``current``) 之后, 各来源 (``sources``, 按顺序) 里「真多出来」的非男共演.
 
@@ -1512,16 +1546,22 @@ def find_extra_costars(
     - ``groups`` 按站点组 (``site_group``) 计: dmm 与 r18dev 一组, 同站各语言节点一组.
     - ``ambiguous``: 任一写法在演员库里命中多个互不相干的实体.
     - ``ignore``: 不再列出的名字 (用户撤回过的补入), 按同一人比对.
+    - (fork) ``include_renamed``: 被当成改名排除的人也列出 (排在后面, ``renamed_from`` 记可能是谁的改名), 由调用方决定记不记待审.
     """
     usable = [(key, actors) for key, actors in sources if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES]
     lists = [[item.name for item in actors if item.name] for actors in (current, *(a for _, a in usable))]
     matcher = _LinkedMatcher(identity or {}, lists)
     genders = _Genders([*usable, ("current", current)], matcher)
     ctx = _Context(usable, matcher, genders, current)
-    voted = _vote_extras(ctx, current, [])
+    renamed: list[tuple[FilmActor, set[str], set[str], set[str]]] = []
+    voted = _vote_extras(ctx, current, [], renamed if include_renamed else None)
     _corroborate_from_unlinked_lists(ctx, usable, voted)
+    entries = [
+        *((item, keys, ()) for item, _, keys in voted),
+        *((item, keys, tuple(sorted(lost))) for item, _, keys, lost in renamed),
+    ]
     out: list[ExtraCostar] = []
-    for item, groups, keys in voted:
+    for item, keys, lost in entries:
         if any(matcher.same(item.name, name) for name in ignore):
             continue
         written: dict[str, str] = {}
@@ -1538,6 +1578,7 @@ def find_extra_costars(
                     for name in written.values()
                     for piece in matcher.pieces(name)
                 ),
+                renamed_from=lost,
             )
         )
     return out

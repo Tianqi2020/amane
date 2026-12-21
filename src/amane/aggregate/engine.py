@@ -4568,7 +4568,11 @@ def _stored_costar_gap(
     keys = {key for key, _ in stored}
     ignore = [*state.suppressed_costars, *state.official_held]
     extras = find_extra_costars(
-        state.result.actors, [*_front_sources(graph, state), *stored], state.actor_identity, ignore
+        state.result.actors,
+        [*_front_sources(graph, state), *stored],
+        state.actor_identity,
+        ignore,
+        include_renamed=True,  # 配成改名的也要核: 兜底来源列了的转待审 (``CostarReason.POSSIBLE_RENAME``)
     )
     return any(key in keys for extra in extras for key in extra.sources)
 
@@ -4771,7 +4775,11 @@ async def _supplement_costars(
         state.primary_actors = [n for n in state.primary_actors if n not in before - {a.name for a in swapped}]
     # (fork) 主合并后已按官方名单转了待审的人 (``state.official_held``) 不再当候选: 待审行已记, 补不补已由官方名单定了
     extras = find_extra_costars(
-        state.result.actors, sources, state.actor_identity, [*state.suppressed_costars, *state.official_held]
+        state.result.actors,
+        sources,
+        state.actor_identity,
+        [*state.suppressed_costars, *state.official_held],
+        include_renamed=True,  # (fork) 配成改名的人兜底来源列了时转待审, 不无声丢掉
     )
     # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).
     matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
@@ -4804,6 +4812,11 @@ async def _supplement_costars(
                 continue
             # 受保护 (变性者标记 / 名字带 [TS] / 变性题材片): 不删, 转待审, 不自动补进名单 (不进人数核对)
             judged.append((extra, CostarStatus.PENDING, CostarReason.MALE_PROTECTED, None))
+            continue
+        if extra.renamed_from and not approved:
+            # (fork) 每组里都与名单上没对上的人一一对应 (被当成改名): 兜底来源列了的转待审, 不补也不进人数核对; 只有前两段列了的照旧不记
+            if via_rescue:
+                judged.append((extra, CostarStatus.PENDING, CostarReason.POSSIBLE_RENAME, None))
             continue
         identity = (
             CostarIdentity.CONFIRMED

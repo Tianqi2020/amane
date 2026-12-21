@@ -271,6 +271,7 @@ class CostarEntry(BaseModel):
             "short_name",
             "count_mismatch",
             "official_count_matched",
+            "possible_rename",
             "approved",
         ]
         | None
