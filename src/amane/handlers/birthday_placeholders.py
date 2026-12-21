@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import weakref
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from ..aggregate.actor_identity import source_group
+from ..aggregate.actor_identity import OFFICIAL_RANK_MAX, source_group, tier_rank
 from ..aggregate.birthday_precision import (
     PlaceholderConfig,
     PlaceholderEntry,
@@ -24,6 +25,10 @@ from ..observability import current
 if TYPE_CHECKING:
     from ..config.manager import ActorScrapingConfig
     from ..db.repository import Repository
+
+PLACEHOLDER_RULES_SINCE = datetime(2026, 12, 21, 17, 0, tzinfo=UTC)
+"""(fork, 审计 P1) 占位统计规则的版本: 缓存的统计早于它就是按旧规则算的, 不管过没过期天数都重新统计一次 (规则改了要再改它).
+当前规则: 样本小的站沿用别的站判出的占位写法; 交叉检验只数独立来源, 候选远超均匀期望时要官方档来源一致才判真生日."""
 
 _LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
@@ -52,6 +57,12 @@ def cross_check_config(cfg: ActorScrapingConfig) -> CrossCheckConfig:
     )
 
 
+def _is_official_site(cfg: ActorScrapingConfig) -> Callable[[str], bool]:
+    """生日来源档次在官方档 (片商官方 / 本人 / 事务所 / DMM 女优档案) 的站."""
+    tiers = cfg.birthday_source_tiers
+    return lambda site: tier_rank(tiers, site) <= OFFICIAL_RANK_MAX
+
+
 async def recompute_placeholders(repo: Repository, cfg: ActorScrapingConfig) -> list[PlaceholderEntry]:
     """按全库快照重新统计并落库; 返回统计出的占位写法 (不含手工补充的)."""
     samples = await repo.collect_site_birthdays()
@@ -60,7 +71,12 @@ async def recompute_placeholders(repo: Repository, cfg: ActorScrapingConfig) -> 
         # 交叉检验: 候选占位日期在别的独立来源上多半年份一致、月日也一致的是真生日, 去掉 (``aggregate/placeholder_crosscheck``)
         per_actor = await repo.collect_actor_site_birthdays()
         entries, stats = await asyncio.to_thread(
-            cross_check_placeholders, entries, per_actor, cross_check_config(cfg), group_of=source_group
+            cross_check_placeholders,
+            entries,
+            per_actor,
+            cross_check_config(cfg),
+            group_of=source_group,
+            is_official=_is_official_site(cfg),
         )
         for stat in stats:
             if stat.verdict == "genuine":
@@ -85,6 +101,11 @@ async def load_placeholder_table(
     async with _lock():
         entries, stamp = await repo.list_birthday_placeholders()
         current = now or datetime.now(UTC)
-        if force or stamp is None or current - stamp > timedelta(days=cfg.birthday_placeholder_refresh_days):
+        if (
+            force
+            or stamp is None
+            or stamp < PLACEHOLDER_RULES_SINCE  # (fork, 审计 P1) 统计规则变了: 旧缓存按旧规则算的, 不等过期
+            or current - stamp > timedelta(days=cfg.birthday_placeholder_refresh_days)
+        ):
             entries = await recompute_placeholders(repo, cfg)
     return table_from_entries([e for e in entries if e.kind != "none"], manual)

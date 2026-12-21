@@ -55,6 +55,10 @@ class PlaceholderConfig:
     day_factor: float = 2.5
     min_sample: int = 200
     min_count: int = 8
+    inherit_min_sample: int = 50
+    """(fork, 审计 P1) 样本不足 ``min_sample`` 但至少这么多的站 (wikidata / javstash / stashdb / av_league ...) 不单独判, 沿用别的站已判出的占位写法 (见 ``detect_placeholders``)."""
+    inherit_min_count: int = 3
+    """沿用时, 该站自己写这个日期的人数至少这么多 (且达到该站期望的 ``md_factor`` / ``day_factor`` 倍)."""
 
 
 @dataclass(frozen=True)
@@ -153,7 +157,52 @@ def detect_placeholders(
                 expected = max(expected, (by_day[day] - count) / (months_of[day] - 1))
             if count >= cfg.min_count and count >= cfg.md_factor * expected:
                 out.append(PlaceholderEntry(site, KIND_MONTH_DAY, md, count, total, expected))
+    out.extend(_inherited_entries(samples, out, cfg))
     return sorted(out, key=lambda e: (e.site, e.kind, e.value))
+
+
+def _inherited_entries(
+    samples: Mapping[str, Iterable[str]], judged: list[PlaceholderEntry], cfg: PlaceholderConfig
+) -> list[PlaceholderEntry]:
+    """(fork, 审计 P1) 样本不足的站沿用别的站已判出的占位写法.
+
+    抄录站 (minnano 的 11-30 被 wikipedia / wikidata / avbase / javstash ... 原样抄走) 里, 样本小的站 (wikidata 只有几十个完整生日) 单独统计判不出来,
+    但它们写的 11-30 同样是占位; 漏掉它们, 占位日期就会被当成「别的来源也这么写」的佐证, 交叉检验把真占位判成真生日.
+    只沿用别的站已判出的值, 且该站自己写这个值的人数要足够多、远超均匀期望 (不凭一两个人推断)."""
+    flagged_md = {e.value for e in judged if e.kind == KIND_MONTH_DAY}
+    flagged_day = {e.value for e in judged if e.kind == KIND_DAY}
+    done = {(e.site, e.kind, e.value) for e in judged}
+    out: list[PlaceholderEntry] = []
+    for site, values in samples.items():
+        full = [v for v in values if date_precision(v) == "day"]
+        total = len(full)
+        if not cfg.inherit_min_sample <= total < cfg.min_sample:
+            continue
+        by_md = Counter(v[5:10] for v in full)
+        by_day: Counter[str] = Counter()
+        top_md: dict[str, int] = defaultdict(int)
+        for md, count in by_md.items():
+            by_day[md[3:]] += count
+            top_md[md[3:]] = max(top_md[md[3:]], count)
+        for day in sorted(flagged_day):
+            count = by_day[day] - top_md[day]
+            expected = total * _expected_day_share(int(day))
+            if (
+                (site, KIND_DAY, day) not in done
+                and count >= cfg.inherit_min_count
+                and count >= cfg.day_factor * expected
+            ):
+                out.append(PlaceholderEntry(site, KIND_DAY, day, by_day[day], total, expected))
+        for md in sorted(flagged_md):
+            count = by_md[md]
+            expected = total * _expected_md_share(md)
+            if (
+                (site, KIND_MONTH_DAY, md) not in done
+                and count >= cfg.inherit_min_count
+                and count >= cfg.md_factor * expected
+            ):
+                out.append(PlaceholderEntry(site, KIND_MONTH_DAY, md, count, total, expected))
+    return out
 
 
 def table_from_entries(entries: Iterable[PlaceholderEntry], manual: Iterable[str] = ()) -> PlaceholderTable:
