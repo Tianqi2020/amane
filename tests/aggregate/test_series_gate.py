@@ -696,3 +696,17 @@ async def test_engine_adopts_a_two_likeness_candidate() -> None:
     )
     assert result.metadata.series == "第一部系列"
     assert not [r for r in result.rule_reviews if r["field"] == "series"]
+
+
+def test_film_facts_follow_the_facet_rules_so_names_match_the_stored_spelling() -> None:
+    """本片的片商 / 导演先按分类治理规则收敛 (别名改成标准名), 才与库里别的片落库后的写法对得上."""
+    from amane.aggregate.engine import _film_facts
+    from amane.db.facet_rules import rules_from_rows
+    from amane.db.models import FacetKind, FacetRuleAction
+    from amane.utils.name_key import match_key
+
+    rules = rules_from_rows([(FacetKind.STUDIO, "別名片商", FacetRuleAction.ALIAS, "標準片商", None)])
+    meta = MediaMetadata.model_validate({"number": "SSIS-001", "studio": "別名片商", "directors": ["監督甲"]})
+    facts = _film_facts("SSIS-001", [meta], rules)
+    assert facts.studios == {match_key("標準片商")} and facts.directors == {match_key("監督甲")}
+    assert _film_facts("SSIS-001", [meta]).studios == {match_key("別名片商")}

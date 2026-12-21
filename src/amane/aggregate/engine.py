@@ -2051,6 +2051,7 @@ def _series_gate_for(
     number: str = "",
     census: SeriesCensus | None = None,
     untrusted_sites: Collection[str] = (),
+    rules: RulesByKind | None = None,
 ) -> SeriesGate:
     """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
     values = {
@@ -2073,7 +2074,7 @@ def _series_gate_for(
         census=census,
         number=number,
         untrusted=distrust,
-        facts=_film_facts(number, web),
+        facts=_film_facts(number, web, rules),
     )
     if gate.note:
         current().info(
@@ -2084,11 +2085,22 @@ def _series_gate_for(
     return gate
 
 
-def _film_facts(number: str, web: Sequence[MediaMetadata]) -> FilmFacts:
-    """(fork, 12-21 补认第一部) 本片拿来比相似点的资料: 网上各来源快照给的片商 / 厂牌 / 导演 (比对键) 与最早的发行日. 旧 NFO 的不算."""
-    studios = frozenset(k for data in web for k in name_keys(data.studio))
-    publishers = frozenset(k for data in web for k in name_keys(data.publisher))
-    directors = frozenset(k for data in web for d in data.directors for k in name_keys(d))
+def _film_facts(number: str, web: Sequence[MediaMetadata], rules: RulesByKind | None = None) -> FilmFacts:
+    """(fork, 12-21 补认第一部) 本片拿来比相似点的资料: 网上各来源快照给的片商 / 厂牌 / 导演 (先按分类治理规则收敛, 与库里别的片落库后的写法对得上; 再取比对键)
+    与最早的发行日. 旧 NFO 的不算."""
+    shaped = rules or {}
+    studios = frozenset(
+        k for data in web for k in name_keys(resolve_field_value(MetadataField.STUDIO, data, shaped).value)
+    )
+    publishers = frozenset(
+        k for data in web for k in name_keys(resolve_field_value(MetadataField.PUBLISHER, data, shaped).value)
+    )
+    directors = frozenset(
+        k
+        for data in web
+        for d in (resolve_field_value(MetadataField.DIRECTORS, data, shaped).names or [])
+        for k in name_keys(d)
+    )
     days = [day for data in web if (day := parse_day(data.release)) is not None]
     return FilmFacts(number, studios, publishers, directors, min(days, default=None))
 
@@ -2157,6 +2169,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 number=state.number,
                 census=state.series_census,
                 untrusted_sites=_identity_unsettled_sites(state),
+                rules=all_rules,
             )
             if field == MetadataField.SERIES
             else None
