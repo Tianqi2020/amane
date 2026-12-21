@@ -6,7 +6,12 @@ repository 写入或查询, 因此调用方不读配置, 也不缓存名称: 改
 
 from collections.abc import Sequence
 
+from sqlalchemy import false
+from sqlalchemy.dialects import sqlite
+from sqlmodel import col, select
+
 from ...config.manager import HotSettings
+from ...db.models import ActorUserTag, MetadataUserTag
 from ...db.repo_types import UserTagScope
 from ...db.repository import Repository
 
@@ -32,3 +37,23 @@ async def favorited_ids(
     if tag_id is None:
         return set()
     return await repo.list_user_tag_marked_ids(user_tag_id=tag_id, entity_ids=ids, scope=scope)
+
+
+async def favorite_id_subquery(repo: Repository, hot: HotSettings, scope: UserTagScope) -> str:
+    """(fork) 收藏的影片或演员 id 子查询, 给列表的 ``id_subquery_sql`` (只看收藏); 收藏标签尚未建立时为空集.
+
+    只含整数 id 常量, 可安全内联成 SQL 文本.
+    """
+    tag_id = await favorite_tag_id(repo, hot)
+    member, tag = (
+        (col(MetadataUserTag.metadata_id), col(MetadataUserTag.user_tag_id))
+        if scope == "metadata"
+        else (col(ActorUserTag.actor_id), col(ActorUserTag.user_tag_id))
+    )
+    stmt = select(member.label("id")).where(tag == tag_id if tag_id is not None else false())
+    return str(stmt.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+def intersect_id_subqueries(first: str | None, second: str) -> str:
+    """(fork) 两个 id 子查询取交集 (查询预设 + 只看收藏)."""
+    return second if first is None else f"{first} INTERSECT {second}"

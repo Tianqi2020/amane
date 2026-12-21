@@ -46,6 +46,8 @@ class MetadataFilters:
     missing_unscraped: bool = False
     performer_flag: PerformerFlagFilter | None = None  # (fork)
     plot_translation: PlotTranslationFilter | None = None  # (fork)
+    #: (fork) 只看收藏; 路由把它换成 id 子查询, 不进 repository 的筛选参数.
+    favorite: bool = False
 
     def missing_items(self, required: Sequence[CompletenessItem]) -> list[CompletenessItem]:
         """要检查「缺」的项: 显式指定的, 加上 ``missing_required`` 展开的必需项."""
@@ -80,6 +82,7 @@ class MetadataFilters:
                 self.missing_required,
                 self.performer_flag is not None,
                 self.plot_translation is not None,  # (fork)
+                self.favorite,  # (fork)
             )
         )
 
@@ -165,6 +168,9 @@ async def parse_metadata_filters(
             description="Filter by plot translation state: untranslated (plot still has many kana), ok (plot present, not kana-heavy), empty (no plot)"
         ),
     ] = None,
+    favorite: Annotated[
+        bool, Query(description="(fork) Only favorited entries (feature_tags.favorite user tag)")
+    ] = False,
 ) -> MetadataFilters:
     filters = MetadataFilters(
         actor_id=actor_id,
@@ -192,6 +198,7 @@ async def parse_metadata_filters(
         if performer_flag is not None or performer_category
         else None,
         plot_translation=plot_translation,  # (fork)
+        favorite=favorite,  # (fork)
     )
     _enforce_id_limits(filters)
     return filters
