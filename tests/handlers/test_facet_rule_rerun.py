@@ -13,6 +13,7 @@ import pytest_asyncio
 from amane.db.models import Metadata, TaskGroupKind, TaskStatus, TaskType
 from amane.handlers.facet_rule_rerun import FacetRuleRerun, plan_tasks
 from amane.handlers.models import RecomputePayload
+from amane.lineage.recompute import needs_model_movie_ids
 from amane.lineage.rule_changes import RULE_CHANGES, RuleChange
 from amane.lineage.rule_changes_facet import FACET_RULES, PLANS
 from amane.lineage.rule_reruns import mark_rerun, rerun_rule_ids
@@ -258,3 +259,17 @@ async def test_failed_actor_group_blocks_facets_this_run_and_is_not_requeued(
     assert await rerun_rule_ids(lineage) == set()
     assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == 1  # 不在同一次运行里反复重排
     assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 0
+
+
+@pytest.mark.asyncio
+async def test_startup_queue_does_not_create_a_missing_lineage_db(repo: Repository, tmp_path: Path) -> None:
+    """第二层没建过时按「没有记录」处理, 启动时的判断不去建 lineage.db (清理接口靠它不存在返回 503)."""
+    store = LineageStore(tmp_path / "missing" / "lineage.db")
+    (tmp_path / "missing").mkdir()
+    try:
+        assert await FacetRuleRerun(repo, lambda: store).queue() is None
+        assert await rerun_rule_ids(store) == set()
+        assert await needs_model_movie_ids(store, "translate") == set()
+        assert not (tmp_path / "missing" / "lineage.db").exists()
+    finally:
+        await store.close()

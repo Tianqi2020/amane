@@ -2,6 +2,7 @@
 
 - 片名写中文版时 ``<originaltitle>`` 写日文原名 (``NfoView.original_title``).
 - 演员名换成中文版时性别表跟着改键, 去掉男演员的判断不受影响.
+- 系列没激活 (本库只有 1 部, ``db/series_state.py``) 时副本里不带系列: NFO 不写 ``<series>`` 与 ``<set>``.
 - 「只用可靠的」不用机翻; 没有中文版、机翻失败的退回原名.
 写 NFO、算第三层依据与过期检查都用同一份副本 (``nfo_view``), 中文版变了 NFO 就算过期; 复制进库路径的与没拿到的图片 / 预告片网址也不进这份副本.
 """
@@ -57,6 +58,9 @@ async def nfo_view(
     updates: dict[str, object] = dict(obtained_url_updates(metadata, download_kinds, local_kinds, obtained))
     names, genders = await _name_updates(repo, cfg, metadata, actor_genders)
     updates.update(names)
+    if metadata.series and not await repo.series_active(metadata.series):
+        # (fork, 12-21 系列门槛) 系列没激活 (本库只有 1 部): NFO 不写系列 (<series> 与 <set>); 项目里照常记着, 激活后下次写 NFO 才写.
+        updates["series"] = None
     if not updates:
         return NfoView(metadata, actor_genders)
     # 只供写盘的临时副本, 不进任何会话 (不用 model_copy: 它与原对象共用 ORM 状态, 改副本会被当成改库里那一行).

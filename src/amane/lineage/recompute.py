@@ -20,6 +20,7 @@ import json
 from collections.abc import Mapping, Sequence
 from compression import zstd
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..aggregate.rating import compute_rating, score_counts_from_raw
@@ -540,6 +541,8 @@ async def previous_needs_model(store: LineageStore, metadata_ids: Sequence[int])
 
 async def needs_model_movie_ids(store: LineageStore, prefix: str) -> set[int]:
     """当前结果行里「要模型」标签以 ``prefix`` 开头的片 (如 ``translate`` = 上次重算因为没开模型而没法翻译的片)."""
+    if not Path(store.path).exists():  # (fork) 第二层还没建: 没有结果行, 不为查一下去建库
+        return set()
     conn = await store.connection()
     async with conn.execute(
         f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'needs_model' "

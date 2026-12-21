@@ -33,6 +33,7 @@ import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useUIStore } from "@/stores/ui";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
+import { InactiveSeriesBadge } from "@/components/media/inactive-series-badge"; // (fork)
 
 // (fork) grid: 海报模式 (每个分类一张卡, 见 `CatalogFacetPosterGrid`).
 const CATALOG_VIEWS = ["cloud", "list", "grid"] as const;
@@ -97,6 +98,7 @@ function FacetChip({
         <Text span c="dimmed" size="xs" ml={6} style={{ fontSize: Math.max(10, size - 3) }}>
           ({facet.count})
         </Text>
+        <InactiveSeriesBadge inactive={facet.inactive} />
       </Badge>
     </Link>
   );

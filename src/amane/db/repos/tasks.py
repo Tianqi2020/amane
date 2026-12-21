@@ -36,6 +36,7 @@ from ..models import (
     metadata_not_discarded,
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
+from ..series_state import SERIES_TOUCHED_KEY, activate_due
 from ..task_group_context import current_group_id, system_origin
 from .actor_field_reviews import IDENTITY_INPUTS_KEY, actor_inputs_fingerprints  # (fork)
 from .base import (
@@ -786,6 +787,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         开关关着 (或没挂接) 不排; 同一演员已有 queued / running 的 ACTOR_SCRAPE 时 ``_insert_tasks`` 复用、不另建 (L7).
         刮削路径 (``upsert_metadata``) 在提交前丢弃该记录, 新演员由刮削任务的后继统一排.
         """
+        await self._activate_touched_series(session)  # (fork, 12-21 系列门槛)
         # (fork) 改了别名的演员: 记「待重算」 (重算按最短间隔另排, 见 ``performer_flag.auto``).
         pending_flags = session.info.pop(PERFORMER_FLAG_PENDING_KEY, None)  # (fork)
         flag_gate = self._performer_flag_gate  # (fork)
@@ -817,6 +819,24 @@ class TasksRepoMixin(RepositoryMixinBase):
         )
         session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
         logger.info("new actor scrape enqueued", actor_ids=sorted(created))
+
+    async def _activate_touched_series(self, session: AsyncSession) -> None:
+        """(fork, 12-21 系列门槛) 提交前钩子: 本事务涉及的系列里, 没弃置的影片到了 2 部的写 ``activated_at``; 刚激活的系列 NFO 要从「不写系列」
+        变成「写系列」, 给它下面每部片排一次 NFO 过期检查 (只读清单与主库, 不读 NAS, 不排整理). 与写入同一事务."""
+        touched = session.info.pop(SERIES_TOUCHED_KEY, None)
+        if not touched:
+            return
+        activated = await activate_due(session, touched)
+        if not activated:
+            return
+        ids = sorted({i for item in activated for i in item.metadata_ids})
+        group = await _resolve_group_id(session, None, system=True)
+        await _insert_tasks(
+            session,
+            [_PendingTask(TaskType.OUTPUTS_STALE_CHECK, {"metadata_id": i}, -1, None, group) for i in ids],
+        )
+        session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
+        logger.info("series activated", series=[a.name for a in activated], films=len(ids))
 
     async def _enqueue_identity_rechecks(self, session: AsyncSession, actor_ids: set[int]) -> None:
         """性别刚定下来、或新挂上了影片的演员里, 身份没定 (有 held / suspect / unchecked 的站) 的, 排一次「用已存快照重算身份」

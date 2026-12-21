@@ -2254,7 +2254,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         continue
 
                     # 放错库的影片去纠错库, 不再套本库的系列文件夹校验 (它按本库的布局判断).
-                    is_misplaced = misfit_target is not None and is_misfit(library.series_kind, metadata.series)
+                    # (fork, 12-21 系列门槛) 系列没激活 (本库只有 1 部) 按单集片算; 激活后已在单集库的那部下次整理判成放错库.
+                    series_active = await self._repo.series_active(metadata.series)
+                    is_misplaced = misfit_target is not None and is_misfit(
+                        library.series_kind, metadata.series, active=series_active
+                    )
                     dest_library = misfit_target if is_misplaced else organize_target
 
                     if (
@@ -2285,7 +2289,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     # 路径模板、库根、NFO 与资源复制取去向库; payload 显式给出的值优先.
                     target_library = dest_library if dest_library is not None else library
-                    if not is_series_entry(metadata.series) and (
+                    if not is_series_entry(metadata.series, active=series_active) and (
                         series_error := single_library_series_template_error(target_library)
                     ):
                         # 已存在的违规库: 不落盘, 免得写出 Unknown 系列目录.

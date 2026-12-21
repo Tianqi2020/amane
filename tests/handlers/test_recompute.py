@@ -205,12 +205,16 @@ async def test_offline_rejudge_drops_the_old_exclusion_of_a_site_judged_usable(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     """离线重判去掉旧标记按现行规则再核对, 判为可用、字段取自它时库里不再留着旧的排除标记 (没重判的标记见 test_scrape_frozen_sites)."""
+    # 补认口径 (12-21 系列门槛): 系列名只有第三方给时, 要库里别的片上官方给过同名系列、且相似点够才取; 这里放一部同片商同前缀的官方片
+    await repo.upsert_metadata(
+        number="MOON-001", studio="Studio A", raw={"dmm": {"title": "前作", "series": "シリーズB"}}
+    )
     # 片商取自 dmm: 被排除的 javbus 只供系列, 重判不触发「身份字段取自原本被排除的站」的保险
     factory = Factory(
         {
             DMM: yonaka(studio="Studio A"),
             BUS: yonaka(studio="Studio A", series="シリーズB"),
-            "javdb": yonaka(studio="Studio A", series="シリーズB"),  # 非官方站的系列名要两站一致才取 (12-21 审计 P5)
+            "javdb": yonaka(studio="Studio A", series="シリーズB"),
         }
     )
     handler = ScrapeHandler(
