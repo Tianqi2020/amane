@@ -58,7 +58,7 @@ export function UserTagCreateButton() {
         <TextInput
           value={name}
           onChange={(e) => setName(e.currentTarget.value)}
-          placeholder={t("detail.newUserTagPlaceholder")}
+          placeholder={t("userTagCreate.placeholder")}
           data-autofocus
         />
       </FormModal>

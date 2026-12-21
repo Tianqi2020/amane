@@ -710,7 +710,8 @@
     "selectCard": "选择 {{number}}"
   },
   "userTagCreate": {
-    "open": "新建用户标签"
+    "open": "新建用户标签",
+    "placeholder": "标签名"
   },
   "dedup": {
     "find": "查找重复",

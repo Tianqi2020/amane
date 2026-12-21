@@ -763,7 +763,8 @@
     "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued."
   },
   "userTagCreate": {
-    "open": "New user tag"
+    "open": "New user tag",
+    "placeholder": "Tag name"
   },
   "dedup": {
     "find": "Find duplicates",
