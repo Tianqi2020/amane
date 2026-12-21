@@ -5,6 +5,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from ...config.manager import DiscardPackKind
+from ...db.models import TaskStatus
+from ...enums import TaskType
 from ...handlers.discard_keys import pack_key_usage
 from ..deps import ConfigDep, RepoDep
 from ..models.discard_keys import DiscardKeyInfo, DiscardKeyList
@@ -41,6 +43,13 @@ async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep) -> N
         raise HTTPException(status_code=404, detail="没有这把钥匙")
     if key_id in {discard.key_id_for(word) for word in discard.current_passwords().values()}:
         raise HTTPException(status_code=409, detail="这把钥匙现在还在用 (设置里的密码), 改掉密码后才能删")
+    pending = await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING),
+        task_types=(TaskType.DISCARD, TaskType.DISCARD_DATA_PACK),
+        limit=1,
+    )
+    if pending:  # 任务开头就取好了钥匙, 打完包才登记
+        raise HTTPException(status_code=409, detail="有弃置或补写任务在排队或运行, 等它结束 (或在任务页取消) 再删钥匙")
     if (await pack_key_usage(repo, discard)).get(key_id):
         raise HTTPException(status_code=409, detail="还有压缩包用这把钥匙, 删了就解不开了")
     remaining = [key.model_dump() for key in discard.keys if key.id != key_id]

@@ -31,7 +31,9 @@ def upgrade() -> None:
         sa.Column("password_id", text(), nullable=True),
         sa.Column("written_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("path"),
+        sa.Column("state", text(), server_default="active", nullable=False),
+        sa.Column("retired_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),
+        sa.UniqueConstraint("path", "key_id"),
     )
 
 

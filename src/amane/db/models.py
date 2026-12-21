@@ -1721,18 +1721,24 @@ class DiscardPack(SQLModel, table=True):
     """
 
     __tablename__ = "discard_packs"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("path", "key_id"),)
 
     id: int | None = Field(default=None, primary_key=True)
     number: str
     variant: str = ""
     kind: str
     """``video`` / ``data`` / ``internal`` (``DiscardPackKind``)."""
-    path: str = Field(unique=True)
-    """同一路径重写 (撤销后再次弃置) 时按新的钥匙覆盖这一行."""
+    path: str
+    """路径加钥匙唯一: 同一路径用别的钥匙重写时旧行保留 (``replaced``), 旧包可能已经上传走了."""
     key_id: str | None = None
     password_id: str | None = None
     """密码指纹; 没加密两项都空."""
     written_at: datetime = Field(default_factory=_utcnow)
+    state: str = Field(default="active", sa_column_kwargs={"server_default": "active"})
+    """``writing`` 打包前先占住钥匙; ``active`` 正式登记; ``replaced`` 同一路径被别的钥匙重写过;
+    ``restore_pending`` (``.internal``) 撤销弃置时没还原成, 等用户补做."""
+    retired_at: datetime | None = None
+    """用户确认这个包在 115 上已删除的时间; 退役的包不再占着钥匙."""
 
 
 INTENT_SIDECARS_PENDING = "sidecars_pending"

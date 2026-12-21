@@ -1,7 +1,8 @@
+import asyncio
 import copy
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
@@ -278,7 +279,10 @@ def _discard_record(film: Metadata) -> DiscardRecord | None:
 
 
 async def _register_packs(session: AsyncSession, film: Metadata, record: DiscardRecord) -> None:
-    """(fork) 弃置记录里的每个包写进 ``discard_packs`` (按路径, 有则更新), 由调用方提交."""
+    """(fork) 弃置记录里的每个包写进 ``discard_packs``, 由调用方提交.
+
+    同一路径: 指纹或钥匙编号相同的行就地更新; 否则接手打包前占的 ``writing`` 行或新增, 原来的行标 ``replaced`` (不删).
+    """
     for archive in record.archives:
         for kind, path, key_id, password_id in (
             ("video", archive.archive_path, archive.key_id, archive.password_id),
@@ -287,12 +291,30 @@ async def _register_packs(session: AsyncSession, film: Metadata, record: Discard
         ):
             if not path:
                 continue
-            row = (await session.exec(select(DiscardPack).where(col(DiscardPack.path) == path))).first()
+            rows = list((await session.exec(select(DiscardPack).where(col(DiscardPack.path) == path))).all())
+            writing = [r for r in rows if r.state == "writing"]
+            kept = [r for r in rows if r.state != "writing"]
+            row = next((r for r in kept if password_id is not None and r.password_id == password_id), None)
+            row = row or next((r for r in kept if key_id is not None and r.key_id == key_id), None)
+            if row is None and password_id is None and key_id is None:
+                row = next((r for r in kept if r.password_id is None and r.key_id is None), None)
+            if row is None:
+                row = writing.pop(0) if writing else None
             if row is None:
                 written = film.discarded_at or _utcnow()
                 row = DiscardPack(number=film.number, variant=film.variant, kind=kind, path=path, written_at=written)
-            elif row.password_id != password_id:  # 同一路径换了密码重写过
+            elif row.state == "writing" or row.password_id != password_id:  # 重新写过一次
                 row.written_at = _utcnow()
+                row.retired_at = None
+            for other in kept:
+                if other is not row and other.state != "replaced":
+                    other.state = "replaced"
+                    session.add(other)
+            for leftover in writing:
+                await session.delete(leftover)
+            await session.flush()
+            if row.state != "restore_pending":
+                row.state = "active"
             row.number, row.variant, row.kind = film.number, film.variant, kind
             row.key_id, row.password_id = key_id, password_id
             session.add(row)
@@ -1617,12 +1639,39 @@ class MetadataRepoMixin(RepositoryMixinBase):
             return metadata
 
     async def sync_discard_packs(self) -> None:
-        """(fork) 按现有弃置记录把包登记补齐 (可重复跑). 只增改, 从不删登记."""
+        """(fork) 启动对账 (可重复跑): 按现有弃置记录把包登记补齐; 打包中断留下、文件也不在的占位删掉. 别的行从不删."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for film in (await session.exec(select(Metadata).where(col(Metadata.discarded_at).is_not(None)))).all():
                 if record := _discard_record(film):
                     await _register_packs(session, film, record)
+            for row in (await session.exec(select(DiscardPack).where(col(DiscardPack.state) == "writing"))).all():
+                if not await asyncio.to_thread(Path(row.path).is_file):
+                    await session.delete(row)
+            await session.commit()
+
+    async def reserve_discard_packs(
+        self, number: str, variant: str, packs: Sequence[tuple[str, str, str | None]]
+    ) -> None:
+        """(fork) 打包前把 ``(种类, 路径, 钥匙编号)`` 占住: 包还没进记录时钥匙也删不掉. 已有同路径同钥匙的行不再插."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for kind, path, key_id in packs:
+                stmt = select(DiscardPack).where(col(DiscardPack.path) == path)
+                if any(row.key_id == key_id for row in (await session.exec(stmt)).all()):
+                    continue
+                session.add(
+                    DiscardPack(number=number, variant=variant, kind=kind, path=path, key_id=key_id, state="writing")
+                )
+            await session.commit()
+
+    async def release_discard_packs(self, paths: Sequence[str]) -> None:
+        """(fork) 撤掉这些路径上还没转正的占位."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(
+                sqla_delete(DiscardPack).where(col(DiscardPack.path).in_(paths), col(DiscardPack.state) == "writing")
+            )
             await session.commit()
 
     async def list_discard_packs(self) -> list[DiscardPack]:

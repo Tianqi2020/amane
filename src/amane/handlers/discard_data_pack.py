@@ -33,6 +33,7 @@ from ..library.discard_pack import (
     data_path_for,
     extract_pack,
     image_entry_name,
+    internal_path_for,
     pack_tool,
     write_pack,
 )
@@ -209,8 +210,22 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             if fresh is None or fresh.discarded_at is None:
                 return
             record = DiscardRecord.model_validate(fresh.discard or {})
-            if await self._data_packs(fresh, record, result):
-                await self._internal_pack(fresh, record, result)
+            config = self._hot.discard
+            packs: list[tuple[str, str, str | None]] = []
+            for archive in record.archives:
+                rar = Path(archive.archive_path)
+                for kind, target, recorded in (
+                    (DiscardPackKind.DATA, data_path_for(rar), archive.data_path),
+                    (DiscardPackKind.INTERNAL, internal_path_for(rar), archive.internal_path),
+                ):
+                    if recorded is None:
+                        packs.append((kind.value, str(target), config.key_id_for(config.password_for(kind))))
+            await self._repo.reserve_discard_packs(fresh.number, fresh.variant, packs)
+            try:
+                if await self._data_packs(fresh, record, result):
+                    await self._internal_pack(fresh, record, result)
+            finally:
+                await asyncio.shield(self._repo.release_discard_packs([path for _kind, path, _key in packs]))
 
     async def _data_packs(self, film: Metadata, record: DiscardRecord, result: DiscardDataPackResult) -> bool:
         """补缺的 ``.data``; 返回压缩包是否都在当前待上传目录里 (不在就不打 ``.internal``)."""

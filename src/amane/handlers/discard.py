@@ -24,7 +24,7 @@ from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
-from ..library.discard_pack import pack_tool
+from ..library.discard_pack import internal_path_for, pack_tool
 from ..library.outputs import output_owner
 from ..library.rar import RarError, RarTool, password_fingerprint
 from ..media.discard_data import discard_film_resources, restore_film_resources
@@ -219,7 +219,25 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             media_files, libraries = await self._collect(metadata)
             sources = await self._sources(media_files, libraries)
             plans = await asyncio.to_thread(files.precheck_sources, sources, archive_root, config.recovery_percent)
-            return await self._execute(payload, metadata, config, tool, archive_root, media_files, libraries, plans)
+            reserved = await self._reserve_packs(metadata, config, plans)
+            try:
+                return await self._execute(payload, metadata, config, tool, archive_root, media_files, libraries, plans)
+            finally:  # 正式登记过的占位已转正, 这里只撤没用上的
+                await asyncio.shield(self._repo.release_discard_packs(reserved))
+
+    async def _reserve_packs(
+        self, metadata: Metadata, config: DiscardConfig, plans: Sequence[files.PackPlan]
+    ) -> list[str]:
+        """(fork) 打包前把要写的每个包的钥匙占住, 返回占位路径."""
+        keys = {kind: config.key_id_for(config.password_for(kind)) for kind in DiscardPackKind}
+        packs: list[tuple[str, str, str | None]] = []
+        for plan in plans:
+            packs.append(("video", str(plan.archive), keys[DiscardPackKind.VIDEO]))
+            packs.append(("data", str(plan.data_path), keys[DiscardPackKind.DATA]))
+            if self._store is not None:
+                packs.append(("internal", str(internal_path_for(plan.archive)), keys[DiscardPackKind.INTERNAL]))
+        await self._repo.reserve_discard_packs(metadata.number, metadata.variant, packs)
+        return [path for _kind, path, _key in packs]
 
     async def _execute(
         self,

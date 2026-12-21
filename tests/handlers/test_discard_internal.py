@@ -308,3 +308,23 @@ async def test_adopted_row_keeps_only_the_known_fields(resource_store: ResourceS
     row = await resource_store.get_by_url(COVER)
     assert row is not None and row.id != 999
     assert not await resource_store.adopt_row({**values, "url": POSTER, "file_path": "../../x"})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_key_is_reserved_while_packing_and_released_on_failure(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, _, manager = await _film(repo, resource_store, tmp_path, fake_rar, password="pw-1")
+    seen: list[tuple[str, str | None]] = []
+
+    async def failing(*_a: object, **_k: object) -> None:
+        seen.extend((p.state, p.key_id) for p in await repo.list_discard_packs())
+        raise OSError("disk full")
+
+    monkeypatch.setattr("amane.handlers.discard.write_data", failing)
+
+    result = await _discard(case, resource_store).handle(case.payload())
+
+    assert result.success is False
+    assert seen == [("writing", manager.hot.discard.key_id_for("pw-1"))] * 3
+    assert await repo.list_discard_packs() == []

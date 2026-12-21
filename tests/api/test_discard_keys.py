@@ -9,8 +9,12 @@ from sqlmodel import delete
 
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from amane.db.models import DiscardPack
+from amane.enums import TaskType
+from amane.handlers import DiscardDataPackPayload
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -115,3 +119,56 @@ async def test_pack_registry_backfill_is_repeatable(repo: Repository) -> None:
         ("GONE-3", "2009", "internal", "z.internal", None, None),
         ("GONE-3", "2009", "video", "z.rar", None, None),
     ]
+
+
+def _record(path: str, key_id: str, fingerprint: str) -> DiscardRecord:
+    video = DiscardedMember(path="v", size=1)
+    return DiscardRecord(
+        archives=[
+            DiscardedArchive(library_id=1, archive_path=path, video=video, password_id=fingerprint, key_id=key_id)
+        ]
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rewriting_a_path_keeps_the_replaced_row(repo: Repository) -> None:
+    """同一路径用新钥匙重写: 旧包可能已上传到 115, 旧行标「已被替换」, 旧钥匙仍算在用."""
+    meta = await repo.upsert_metadata(number="GONE-4")
+    assert meta.id is not None
+    await repo.apply_metadata_discard(meta.id, _record("same.rar", "k1", "fp1"), [])
+    await repo.clear_metadata_discard(meta.id)
+
+    await repo.apply_metadata_discard(meta.id, _record("same.rar", "k2", "fp2"), [])
+    await repo.sync_discard_packs()
+
+    rows = await repo.list_discard_packs()
+    assert sorted((p.key_id, p.state) for p in rows) == [("k1", "replaced"), ("k2", "active")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_keys_cannot_be_deleted_while_packing_tasks_are_pending(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    assert (await client.patch("config", json={"discard": {"password": "FAKE-OLD"}})).status_code == 200
+    old = (await client.get("discard/keys")).json()["items"][0]["id"]
+    assert (await client.patch("config", json={"discard": {"password": "FAKE-NEW"}})).status_code == 200
+    await repo.create_task(task_type=TaskType.DISCARD_DATA_PACK, payload=DiscardDataPackPayload())
+
+    assert (await client.delete(f"discard/keys/{old}")).status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_reservations_hold_a_key_until_released_and_stale_ones_are_dropped(
+    repo: Repository, tmp_path: Path
+) -> None:
+    present = tmp_path / "left.rar"
+    present.write_bytes(b"x")
+    paths = [str(present), str(tmp_path / "gone.data")]
+    await repo.reserve_discard_packs("GONE-5", "", [("video", paths[0], "k1"), ("data", paths[1], "k1")])
+    assert [p.state for p in await repo.list_discard_packs()] == ["writing", "writing"]
+
+    await repo.sync_discard_packs()  # 启动时: 文件不在的占位删掉, 还在的保留
+
+    assert [p.path for p in await repo.list_discard_packs()] == [paths[0]]
+    await repo.release_discard_packs(paths)
+    assert await repo.list_discard_packs() == []
