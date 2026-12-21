@@ -38,7 +38,7 @@ class TestFacetsApi:
         resp = await client.get(f"facets/actor/{actor_id}")
         assert resp.status_code == 200
         catalog = resp.json()
-        assert set(catalog) == {"id", "name", "count", "is_favorite"}
+        assert set(catalog) == {"id", "name", "count", "is_favorite", "inactive"}
         assert catalog["id"] == actor_id
         assert catalog["name"] == "Alice"
         assert catalog["count"] >= 1

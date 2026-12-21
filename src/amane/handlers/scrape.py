@@ -394,7 +394,9 @@ def year_alias(original: str, bare: str) -> str:
     return f"{bare}（{match.group(1)}）" if match else original
 
 
-_RULE_REVIEW_FIELDS = frozenset(str(f) for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS))
+_RULE_REVIEW_FIELDS = frozenset(
+    str(f) for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS, MetadataField.SERIES)
+)
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -2584,7 +2586,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for name in (*held_by_lock, *preserved_by_scope, *(scope.keep_fields if scope.active else ()))
             if str(name) in _RULE_REVIEW_FIELDS
         }
-        skip |= {f for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS) if str(f) in locked}
+        skip |= {
+            f
+            for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS, MetadataField.SERIES)
+            if str(f) in locked
+        }
         reviews = [
             NfoFieldReview(
                 metadata_id=0,
@@ -2600,7 +2606,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for item in result.rule_reviews
         ]
         await self._repo.sync_rule_reviews(
-            meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS), skip=skip
+            meta.id,
+            reviews,
+            managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS, MetadataField.SERIES),
+            skip=skip,
         )
 
     @staticmethod

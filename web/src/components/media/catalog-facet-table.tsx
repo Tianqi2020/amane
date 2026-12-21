@@ -38,6 +38,7 @@ import { isOneOf } from "@/lib/exhaustive";
 import { FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { useUIStore } from "@/stores/ui";
 import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
+import { InactiveSeriesBadge } from "./inactive-series-badge"; // (fork)
 import classes from "./catalog-facet-table.module.css";
 
 /**
@@ -85,6 +86,7 @@ const CatalogFacetRow = memo(function CatalogFacetRow({
       </Table.Td>
       <Table.Td>
         <Badge variant="light">{facet.count}</Badge>
+        <InactiveSeriesBadge inactive={facet.inactive} />
       </Table.Td>
       <Table.Td>
         {/* 窄屏动作列只容得下一个按钮, 其余动作移入菜单. */}

@@ -132,7 +132,12 @@ export function FacetDetailView({
             )}
           </Group>
         }
-        count={facet && !isUserTag ? t("browse.count", { count: facet.count }) : undefined}
+        count={
+          facet && !isUserTag
+            ? t("browse.count", { count: facet.count }) +
+              (facet.inactive ? ` · ${t("browse.inactiveSeries")}` : "")
+            : undefined
+        }
         actions={
           <Link to="/meta" search={metaSearchForFacet(kind, id)} style={{ textDecoration: "none" }}>
             <Button variant="default" leftSection={<IconFilter size={16} />} component="span">

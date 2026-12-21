@@ -122,7 +122,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时在执行时取去向库设置 (提交时不快照), 非空则对该次任务全部文件生效.
 
-整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 单集库的任一模板不得引用 `{series}` (无系列时渲染为 Unknown), 保存时按合并后的最终状态拒绝, 判定见 `organize/path_templates.py::single_library_series_template_error`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
+整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空、且系列已激活为系列片; 系列只有 1 部时按单集片算, 见下「系列门槛」), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 单集库的任一模板不得引用 `{series}` (无系列时渲染为 Unknown), 保存时按合并后的最终状态拒绝, 判定见 `organize/path_templates.py::single_library_series_template_error`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
 
 `trailer_pattern` 只在库上: 对**文件名 (含扩展名)** 做正则搜索, 命中则 REFRESH 扫描与 watcher 都不把该文件当正片入库; 空串关闭. `min_file_size` (字节, 默认 0 关闭) 只过滤**扫描视频**: 只比较白名单内视频的磁盘大小, 与登记共用 `library/rules.py::media_file_size`, 不读库内快照. 低于阈值与文件黑名单同语义: REFRESH / watcher 不入库, 整库扫描列为清理候选.
 
@@ -151,6 +151,12 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 `link_template` 为空则不创建链接, 非空时 ORGANIZE 在视频就位后按该模板写一条指向真实视频的链接 (`link_mode=strm` 写 `.strm`, `symlink` 做符号链接). 链接必须在库外, 否则 REFRESH 会把链接再扫描为媒体. `.strm` 正文由库级 `strm_content_template` 决定 (空则写一行视频绝对路径); 模板引用 `{video_relpath}` 且整理后路径不在本库内时失败, 不写出错误正文. 默认附属模板用 `{link_dir}`, 因此填链接模板后 NFO / 海报自动跟随链接.
 
 模板语言在 `organize/template.py`, 只约束以下几点: 占位符分相位注入 (`metadata` → file 相位 → `apply_video` → `apply_link`), file 相位未检出是**空串**不是 `Unknown`; `{index}` / `{index_padded}` 不在这些相位里, 只在剧照文件名模板的写盘渲染中有值 (补零宽度取本轮张数位数), 其它模板输出 `Unknown`, 因此剧照文件名由复制阶段渲染并依赖 `ResolvedPaths.context` 携带同一份取值, 不由 `resolve_paths` 产出; 渲染时把 `{title}` / `{actor}` 等分量截到 200 UTF-8 字节 (不切开多字节字符), 但不截断渲染后的路径分量; 可选组 `[...]` 内直接占位符全空则整段丢弃, 有一个非空时其余输出空串. 普通占位符缺失回退 `Unknown`. **段名按 Windows 创建结果对齐**: 每个路径段去掉段尾的 `.` 与空格, 控制字符替换为空格 — 创建与 `os.path.abspath` 对段尾字符的处理不同, 不对齐会让索引记录磁盘上不存在的名字; `.` / `..` 原样保留给逃逸检查. **逃逸防护**: 校验对渲染结果做 realpath (跟随符号链接), 相对模板的真实写出路径必须在本库内 (`ALLOW_ALL` 也不例外), 绝对模板必须位于本库或 `safe_dirs` 内, 否则 `ValueError`; 多盘分存要求目标盘在 `safe_dirs` 内. 细则见 `organize/path_templates.py`.
+
+## 系列门槛
+
+(fork, 用户 2026-12-21) 系列的门槛是 2 部. 影片有合规的系列名就在项目里记成系列 (片库、分类页照常显示, 分类页标「1 部, 未成系列」, 接口 `FacetResponse.inactive`); 系列实体 `series.activated_at` 记「激活」: 本库没弃置的影片 (同一部的多个文件算 1 部, 各库合计; 部数用查询算, 不存死数) >= 2 部时写一次, 之后不清空 (只升不降, 弃置 / 删除到只剩 1 部仍算已激活). 未激活时: NFO 不写系列 (`<series>` 与 `<set>`; 写 NFO、算依据、过期检查共用的副本 `localized_names/nfo.py::nfo_view` 把系列去掉), 整理按单集处理 (`organize/misfit.py`: 单集库里的不算放错库, 系列库里的算放错库, 去单集库 `番号\`). 激活后已在单集库的那部下次整理预演自然判成放错库, 并给这个系列下每部片排一次 `OUTPUTS_STALE_CHECK` 让 NFO 标「需要重写」; 程序不自己落盘, 整理只由用户本人发起. 写入时机: 影片写库 (`sync_metadata_facets`)、弃置与取消弃置落库时记下涉及的系列名, 提交前钩子 (`repos/tasks.py::_activate_touched_series`) 与写入同一事务判断; 启动时 `app/series_backfill.py` 补算存量 (`activated_at` 空的按现状补, 补出新激活的排一次全量过期检查). 状态与判定见 `db/series_state.py`.
+
+**补认第一部** (`aggregate/series_gate.py`): 官方有时忘了给系列的第一部打系列标签, 第三方来源给了系列名、且官方给过同名系列 (库里别的番号上官方来源给过, 或官方系列清单 `series_catalogs` 里有) 时, 拿本片与官方同名系列里相似点最多的一部比四项: 同片商、同厂牌 (发行商)、番号前缀相同 (含满 999 后换的新前缀: 同厂牌下旧前缀最大号 >= 900、新前缀最早发行日落在旧前缀最后发行日之后 1 年内)、同导演 (双方都有导演名). 相似点 >= 2 直接取, 1 个转人工审 (旧 NFO 字段待审表里 `规则: 补认第一部待审` 行, 选「网上」补认, 选「NFO」不补认), 0 个不取 (字段笔记 `gate_rejected`, 离线重算自动采用). 没有官方同名系列的一律不取 (不再有「两个独立站一致」放行).
 
 ## 系列补全
 

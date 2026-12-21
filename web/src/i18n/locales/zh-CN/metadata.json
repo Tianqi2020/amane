@@ -293,6 +293,8 @@
     "viewAll": "查看全部（{{count}}）",
     "searchPlaceholder": "搜索分类名称…",
     "count": "{{count}} 部",
+    "inactiveSeries": "未成系列",
+    "inactiveSeriesHint": "1 部, 未成系列: 本库有第 2 部才算系列 (NFO 才写系列)",
     "kinds": {
       "actor": "演员",
       "director": "导演",
