@@ -917,7 +917,9 @@ function MetaIndexPage() {
           page={search.page}
           sortBy={search.sort_by}
           order={search.order}
-          onPageChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+          onPageChange={(page, options) =>
+            void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+          }
           onSort={handleSort}
         />
       ) : (

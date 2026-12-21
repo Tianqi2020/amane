@@ -70,6 +70,7 @@ import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
 import { useShownNames, useShownTitle } from "@/lib/localized-names"; // (fork)
 import { useInheritedFrom } from "@/lib/origin";
+import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
 
 const SORTABLE_COLUMNS = [
   "number",
@@ -312,7 +313,7 @@ export interface MetaTableProps {
   order: SortOrder | undefined;
   /** 可见集合的标识; 变化时清空多选. 见 useIdSelection. */
   selectionScope: string;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   onSort: (field: MetadataSortField) => void;
 }
 
@@ -601,9 +602,9 @@ export function MetaTable({
   const effectiveSortBy = sortBy ?? "updated_at";
   const effectiveOrder = order ?? "desc";
 
-  function handlePageChange(p: number) {
+  function handlePageChange(...args: Parameters<PageChange>) {
     clear();
-    onPageChange(p);
+    onPageChange(...args);
   }
 
   return (

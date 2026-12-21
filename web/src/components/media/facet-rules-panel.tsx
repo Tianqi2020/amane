@@ -76,7 +76,8 @@ export function FacetRulesPanel({
   const counts = rulesData?.counts ?? countData?.counts ?? {};
   const manualCount = counts.manual ?? 0;
   const dictionaryCount = counts.r18dev ?? 0;
-  const totalPages = Math.max(1, Math.ceil((rulesData?.total ?? 0) / PAGE_SIZE));
+  const total = rulesData?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const ruleIds = rules.map((rule) => rule.id);
   // 选择只作用于当前页; 换页签、搜索、翻页都清空, 避免勾着看不见的行去批量删除.
   const { selected, selectedIds, toggleOne, toggleAll, isAllSelected, clear } = useIdSelection();
@@ -161,7 +162,7 @@ export function FacetRulesPanel({
               leftSection={<IconSearch size={16} />}
             />
           </Group>
-          {rules.length === 0 ? (
+          {total === 0 ? (
             <Text size="sm" c="dimmed">
               {debouncedTerm ? t("manage.rulesNoMatch") : t("manage.rulesEmpty")}
             </Text>

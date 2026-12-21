@@ -180,7 +180,9 @@ export function LibrarySeriesPage() {
           emptyMessage={emptyMessage}
           totalPages={Math.max(1, Math.ceil(total / listLimit))}
           page={search.page}
-          onPageChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+          onPageChange={(page, options) =>
+            void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+          }
           sortBy={sortBy}
           order={order}
           onSort={toggleSort}

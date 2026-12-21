@@ -112,6 +112,8 @@ Settings、任务提交、定时创建、metadata 编辑共用 `components/schem
 | 导航态 (筛选 / 排序 / page / view) | URL search |
 | 列表密度 / 列宽 / 主题 / 播放源顺序 / 列表默认参数 | Zustand (`amane-web`) |
 
+(fork) 三条公共约定, 新页面沿用现成的件即生效: 列表分页一律用 `components/common/list-pagination.tsx`, 地址里的页码超界时由它退回末页 (`hooks/use-page-in-range.ts`, 退回用 replace, 不占后退记录); 地址参数解析失败由路由级 `components/route-error.tsx` 只去掉坏的那个 (`lib/search-repair.ts`), 其余条件保留; 带 `UnsavedChangesBar` 的表单在离开前确认 (`hooks/use-unsaved-guard.ts`). 浏览器测试见 [testing.md](testing.md).
+
 OpenAPI 字符串联合若需运行时迭代, 集中放置于 `lib/exhaustive-maps.ts`, 禁止在路由里再手抄一份.
 
 ## 图片
