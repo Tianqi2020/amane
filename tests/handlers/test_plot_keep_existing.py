@@ -338,13 +338,29 @@ def test_prior_and_source_plots_ignore_the_old_nfo() -> None:
 
 
 @pytest.mark.asyncio
-async def test_offline_cached_translation_that_still_carries_the_mask_is_needs_model(
-    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+@pytest.mark.parametrize(
+    ("unmask_blocked", "expected_needs_model"),
+    [
+        # 这次打码还原被离线闸门拦下: 在线会先还原再译, 带打码的旧译文不采用, 记「需要模型」.
+        (True, True),
+        # (fork) 打码还原没被拦 (沿用留存的答复 / 不问模型): 在线也只会得到同样带打码的原文与这份译文, 离线照样采用, 两边一致.
+        (False, False),
+    ],
+)
+async def test_offline_cached_translation_that_still_carries_the_mask(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    unmask_blocked: bool,
+    expected_needs_model: bool,
 ) -> None:
     masked = "友人の●●と出かける。駅前で待ち合わせた。"
+    cached = "与朋友的●●一起出门。在车站前碰头。"
     translator = LLMTranslator(CountingModel("x").model(), cache, rate_limit=1000)
-    await _seed(cache, masked, "与朋友的●●一起出门。在车站前碰头。", BASIS_INFERRED)
+    await _seed(cache, masked, cached, BASIS_INFERRED)
     gate = offline.OfflineGate()
+    if unmask_blocked:
+        gate.note("adjudicate:unmask")
 
     with offline.offline_gate(gate):
         meta, failed = await _run(
@@ -358,8 +374,12 @@ async def test_offline_cached_translation_that_still_carries_the_mask_is_needs_m
             plot_source=None,
         )
 
-    assert meta.plot == masked and failed == [str(MetadataField.PLOT)]
-    assert gate.needs_model == [f"translate:{MetadataField.PLOT}"]
+    if expected_needs_model:
+        assert meta.plot == masked and failed == [str(MetadataField.PLOT)]
+        assert f"translate:{MetadataField.PLOT}" in gate.needs_model
+    else:
+        assert meta.plot == cached and failed == []
+        assert gate.needs_model == []
 
 
 @pytest.mark.asyncio

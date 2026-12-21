@@ -3225,9 +3225,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 metadata.plot = existing_plot
                 failed.append(str(MetadataField.PLOT))
                 return failed
-            if translated and offline.blocking() and has_word_mask(metadata.plot) and has_word_mask(translated):
+            if translated and _unmask_blocked() and has_word_mask(metadata.plot) and has_word_mask(translated):
                 # 原文里还有没还原的打码字, 缓存里的译文是按带打码的原文译的, 打码原样带进了译文: 不采用. 离线只记「需要模型」, 保留原文,
-                # 等打码还原之后再译 (译文里没有打码字的照常采用).
+                # 等打码还原之后再译 (译文里没有打码字的照常采用). (fork) 只在这次打码还原本身因离线被拦下时: 还原没被拦 (沿用了留存的答复,
+                # 或那几处本来就不问模型) 时调模型也只会得到同样带打码的原文, 在线照样采用这份译文, 离线也采用, 两边一致.
                 with contextlib.suppress(offline.ModelCallSkipped):
                     offline.check(f"translate:{MetadataField.PLOT}")
                 if self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
@@ -3765,6 +3766,12 @@ def _prior_plots(prior: Metadata | None) -> list[str]:
     # (fork) 快照里是来源原文, 与取值同口径去掉宣传套话再比.
     cleaned = (strip_promo_boilerplate(p) for p in plots if isinstance(p, str))
     return [p.strip() for p in cleaned if p and p.strip()]
+
+
+def _unmask_blocked() -> bool:
+    """(fork) 当前离线闸门不放行, 且这次打码还原的大模型裁决被它拦下 (``adjudicate:unmask``)."""
+    gate = offline.current_gate()
+    return gate is not None and not gate.allow_calls and "adjudicate:unmask" in gate.needs_model
 
 
 def _source_plot(prior: Metadata | None) -> str | None:
