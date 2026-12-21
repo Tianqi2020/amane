@@ -235,3 +235,71 @@ class TestEngine:
         }
         await _run(crawlers, [AVB, SGW, AVW, MNF], narrow=False)
         assert all(len(c.fetch_calls) == 1 for c in later.values())
+
+
+_NOT_FETCHED = {"at": "2026-12-20T00:00:00+00:00", "reason": "not_fetched"}
+_EXCLUDED = {"state": "excluded", "at": "2026-12-20T00:00:00+00:00", "details": {}}
+
+
+def _stored(*names: str, stale: dict | None = _NOT_FETCHED, identity: dict | None = None) -> dict:
+    snap = _film(actors=_f(*names)).model_dump()
+    if stale is not None:
+        snap["_stale"] = stale
+    if identity is not None:
+        snap["_identity"] = identity
+    return snap
+
+
+class TestStoredSnapshotGap:
+    """(fork) 前两段一致 (没有官方来源, 不算官方名单齐全) 时, 第三段站点库里的快照列了名单外的人也算共演缺口, 只请有快照的站核一次."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cache", "names", "asked"),
+        [
+            pytest.param({}, [A, B], set(), id="库里没有快照: 不请求"),
+            pytest.param(
+                {AVB: _stored(A, B, C), SGW: _stored(A, B, C)},
+                [A, B, C],
+                {AVB, SGW},
+                id="两站快照 (没查) 列了: 核后补入",
+            ),
+            pytest.param(
+                {AVB: _stored(A, B, C, stale=None), SGW: _stored(A, B)},
+                [A, B, C],
+                {AVB, SGW},
+                id="一站列了: 按单源补入规则判 (演员库有资料就补)",
+            ),
+            pytest.param({AVB: _stored(A, B), SGW: _stored(B, A)}, [A, B], set(), id="快照与名单一致: 不请求"),
+            pytest.param(
+                {AVB: _stored(A, B, C, identity=_EXCLUDED), SGW: _stored(A, B, C, stale={"reason": "ambiguous"})},
+                [A, B],
+                set(),
+                id="另一部片 / 同号分不清的快照不算",
+            ),
+        ],
+    )
+    async def test_stored_cast_triggers_the_check(self, cache: dict, names: list[str], asked: set[str]) -> None:
+        fetched = {AVB: _film(actors=_f(A, B, C)), SGW: _film(actors=_f(A, B, C))}
+        if SGW in cache and len(cache[SGW]["actors"]) == 2:
+            fetched[SGW] = _film(actors=_f(A, B))
+        rescue = {site: MockCrawler(data) for site, data in fetched.items()}
+        avw = MockCrawler(_film(actors=_f(A, B, C)))
+        crawlers = {
+            DMM: MockCrawler(_dmm()),  # DMM 什么都有 (不因别的字段触发第三段) 但没列演员: 没有官方名单
+            DB: MockCrawler(_film(actors=_f(A, B))),
+            BUS: MockCrawler(_film(actors=_f(A, B))),
+            **rescue,
+            AVW: avw,
+        }
+
+        async def profiled(ids_by_name):
+            return {n: ("profiled", frozenset()) for n in ids_by_name}
+
+        result = await _run(crawlers, [AVB, SGW, AVW], cache=cache, check_costar_identity=profiled)
+        assert _names(result) == names
+        requested = {site for site, crawler in rescue.items() if crawler.fetch_calls}
+        assert requested <= asked
+        assert not avw.fetch_calls  # 没快照的站不联网
+        if asked:
+            assert result.rescue_report, "第三段因共演缺口触发"

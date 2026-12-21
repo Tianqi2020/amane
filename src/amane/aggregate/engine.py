@@ -3858,24 +3858,32 @@ async def _collect_rescue(
     if runtime_probe:
         reasons.append(RescueTrigger.RUNTIME_UNMATCHED)
     # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
-    costar_gap = approved_missing = cache_only = cached_full_cast = False
+    costar_gap = approved_missing = cache_only = cached_full_cast = stored_gap = False
     try:
         cached_full_cast = any(
             name in COMPLETE_CAST_SITES and _find_snapshot(snapshots, name, None) is not None for name in names
         )
-        costar_gap = (
-            state.costar_supplement
-            and has_non_male_actor(state.result)
-            and _costar_gap(graph, state, cached_full_cast=cached_full_cast)
-        )
+        if state.costar_supplement and has_non_male_actor(state.result):
+            costar_gap = _costar_gap(graph, state, cached_full_cast=cached_full_cast)
+            if not costar_gap:
+                # (fork) 前两段一致时再看第三段站点库里的快照 (``_stored_costar_gap``): 名字先查演员库, 同一人的别名不算缺口
+                stored = _stored_cast_sources(
+                    snapshots,
+                    [n for n in names if n in COMPLETE_CAST_SITES and n not in state.on_demand_sites],
+                )
+                await _load_names_identity(load_actor_identity, state, [actors for _, actors in stored])
+                costar_gap = stored_gap = _stored_costar_gap(graph, state, stored)
         approved_missing = bool(state.costar_supplement and state.approved_costars and _approved_missing(graph, state))
     except Exception:
         # 共演核实出错只影响共演: 当作没有缺口, 第三段按别的触发原因照常进行.
         current().exception("costar gap check failed", number=query.number)
-        costar_gap = approved_missing = False
+        costar_gap = approved_missing = stored_gap = False
     if costar_gap and cached_full_cast and state.costar_narrow:
-        # 官方名单已齐全、只因站点已有缓存快照才进第三段: 只用有缓存的站, 没缓存的不联网
-        cache_only = official_cast_settled(_front_sources(graph, state), state.result.actors, state.actor_identity)
+        # 官方名单已齐全、只因站点已有缓存快照才进第三段: 只用有缓存的站, 没缓存的不联网.
+        # (fork) 缺口只是库里快照看出来的 (``stored_gap``) 也一样: 只请有快照的站
+        cache_only = stored_gap or official_cast_settled(
+            _front_sources(graph, state), state.result.actors, state.actor_identity
+        )
     if costar_gap or approved_missing:
         reasons.append(RescueTrigger.COSTAR_GAP)
         state.costar_triggered = True
@@ -4528,6 +4536,41 @@ def _costar_gap(graph: FetchGraph, state: ExecutionState, *, cached_full_cast: b
     # (fork) 主合并后按官方名单转了待审的人不算缺口: 补不补已由官方名单定了, 不为他们请求第三段
     ignore = [*state.suppressed_costars, *state.official_held]
     return bool(find_extra_costars(state.result.actors, front, state.actor_identity, ignore))
+
+
+def _stored_cast_sources(
+    snapshots: Mapping[SourceKey, dict], sites: Iterable[str]
+) -> list[tuple[SourceKey, list[FilmActor]]]:
+    """(fork) 第三段有齐全演员表的站在库里留着的快照给的名单. 判成另一部片 / 身份未定 / 同号分不清的 (``retry_decision`` 为 refetch / skip) 不算;
+    上次没查 / 请求失败留下的 ``_stale`` 快照照常算. 只用来判断要不要为共演缺口请求这些站 (``_stored_costar_gap``), 不当名单证据."""
+    found: list[tuple[SourceKey, list[FilmActor]]] = []
+    for site in sites:
+        key = next((k for k in (site, *(f"{site}:{lang}" for lang in Language)) if k in snapshots), None)
+        snap = snapshots.get(key) if key is not None else None
+        if key is None or not isinstance(snap, Mapping) or retry_decision(snap) in ("skip", "refetch"):
+            continue
+        try:
+            meta = _normalize_source_text(MediaMetadata(**snap), site)
+        except TypeError:
+            continue
+        if meta.actors:
+            found.append((key, list(meta.actors)))
+    return found
+
+
+def _stored_costar_gap(
+    graph: FetchGraph, state: ExecutionState, stored: Sequence[tuple[SourceKey, list[FilmActor]]]
+) -> bool:
+    """(fork) 前两段对出的名单没有缺口, 但第三段站点库里的快照列了名单外的非男共演: 也算缺口, 请这些站按现行规则核一次.
+    第三段只在缺口出现时才请求, 不这样看库里快照, 前两段一致漏掉的人永远补不回来 (快照留在库里、标着没查)."""
+    if not stored:
+        return False
+    keys = {key for key, _ in stored}
+    ignore = [*state.suppressed_costars, *state.official_held]
+    extras = find_extra_costars(
+        state.result.actors, [*_front_sources(graph, state), *stored], state.actor_identity, ignore
+    )
+    return any(key in keys for extra in extras for key in extra.sources)
 
 
 def _costar_lists(
