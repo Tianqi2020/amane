@@ -42,6 +42,8 @@ const PROTECT_REASONS = [
   "person_data",
   "series_catalog",
   "performer_flag",
+  "trusted_site",
+  "pending_costar",
 ] as const;
 
 export function OrphanCleanupCard({ busy }: { busy: boolean }) {

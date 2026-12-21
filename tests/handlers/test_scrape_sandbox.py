@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 
+from amane.aggregate.stale import IDENTITY_MARK, identity_mark
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
 from amane.handlers import ScrapeHandler, ScrapePayload
@@ -691,6 +692,34 @@ def test_user_witness_marks_are_not_voided() -> None:
     assert ScrapeHandler._voided_witness_marks(old) == ["javdb"]
     assert check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old)
     assert check(SimpleNamespace(field_sources={"title": "javdb"}, witness=None), old) == []
+
+
+@pytest.mark.asyncio
+async def test_sandbox_written_raw_carries_the_rejudged_marks(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 重算预演写库时的名字规整用 ``written_raw``: 旧的排除标记重判放行后不再挡着 (与真写库同一份), 沙盒快照上的旧标记不变."""
+    factory = Factory({DMM: yonaka(studio="Studio A"), BUS: yonaka(studio="Studio A", series="シリーズB")})
+    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS]))
+    first = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    metadata_id = first.result.metadata_id
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    marked = {**meta.raw[BUS], IDENTITY_MARK: identity_mark("excluded", "2026-12-01T00:00:00+00:00")}
+    await repo.upsert_metadata(number=NUMBER, raw={**meta.raw, BUS: marked})
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    assert IDENTITY_MARK in sb.raw[BUS]
+
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+        )
+
+    assert sb.outcome is not None
+    assert IDENTITY_MARK in sb.raw[BUS]  # 沙盒快照不动
+    assert set(sb.outcome.written_raw) >= {DMM, BUS}
+    assert IDENTITY_MARK not in sb.outcome.written_raw[BUS]
 
 
 def test_rejudge_conflict_rules() -> None:

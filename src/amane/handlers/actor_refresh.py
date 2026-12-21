@@ -5,7 +5,8 @@
 - 演员刮削在 ``only_changed`` 下逐站先请求、再与库里 ``Actor.raw`` 的该站快照比对 (``snapshot_unchanged``); 内容相同的站原样沿用库里快照,
   全部站都没变就不写演员、不排后继 (见 ``handlers/actor_scrape.py``), 此时也不写 ``_stale``; 库里有身份未定的站 (``identity_unchecked`` /
   held / suspect) 时不提前结束, 走完整流程. 请求不到的站 (下架 / 404 / 网络) 退回库里旧快照, 有其它站变化而写库时才给它打 ``_stale`` 标记,
-  字段由库内值兜底, 不清空.
+  字段由库内值兜底, 不清空. 上次处理早于最新的演员规则变更 (``lineage/rule_changes.py``) 的同样不提前结束.
+- (fork) ``queue_actor_refresh(offline=True)``: 按当前规则离线重算 (``POST /actors/recompute``), 每位排一条离线演员刮削, 不联网; 不是定时载荷的字段.
 """
 
 from __future__ import annotations
@@ -80,8 +81,13 @@ def snapshot_unchanged(stored: object, fresh: ActorMetadata) -> bool:
     return _comparable(prior) == _comparable(fresh)
 
 
-async def queue_actor_refresh(repo: Repository, payload: ActorRefreshPayload, *, group_id: int | None) -> int:
-    """为选中的演员排 ``ACTOR_SCRAPE`` (只核对变化); 返回涉及的演员数 (含复用已排队任务的)."""
+async def queue_actor_refresh(
+    repo: Repository, payload: ActorRefreshPayload, *, group_id: int | None, offline: bool = False
+) -> int:
+    """为选中的演员排 ``ACTOR_SCRAPE`` (只核对变化); 返回涉及的演员数 (含复用已排队任务的).
+
+    (fork) ``offline``: 按当前规则离线重算 (``POST /actors/recompute``): 只用库里各站快照重新核对身份、取值、改名合并, 不联网;
+    不是定时载荷的字段, 定时的每月更新照旧联网核对."""
     ids = await repo.list_actor_ids_for_refresh(only_with_works=payload.only_with_works)
     if not ids:
         logger.info("actor refresh: no actors")
@@ -89,11 +95,15 @@ async def queue_actor_refresh(repo: Repository, payload: ActorRefreshPayload, *,
     await repo.create_tasks(
         TaskType.ACTOR_SCRAPE,
         [
-            ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, only_changed=True)
+            ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True)
+            if offline
+            else ActorScrapePayload(
+                actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, only_changed=True
+            )
             for actor_id in ids
         ],
         priority=_ACTOR_PRIORITY,
         group_id=group_id,
     )
-    logger.info("actor refresh queued", actors=len(ids))
+    logger.info("actor refresh queued", actors=len(ids), offline=offline)
     return len(ids)

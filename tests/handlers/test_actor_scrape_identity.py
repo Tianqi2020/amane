@@ -302,12 +302,12 @@ async def test_recorders_with_stale_snapshots_still_count(repo: Repository) -> N
 
 async def test_absent_recorder_keeps_vouching_across_absences(repo: Repository) -> None:
     """记录了别名的锚 (wikipedia, 叫展示名) 之后两次都不在场: 靠留着的上次判定继续作证, minnano 的同名页照常采用."""
-    actor_id = await _actor_with_films(repo, "アンナ", ["AAA-001"])
+    actor_id = await _actor_with_films(repo, "杏野アンナ", ["AAA-001"])
     renamed = ActorMetadata(name="桃谷りり", birthplace="大阪府")
     await _scrape(
         repo,
         actor_id,
-        {SiteName.MINNANO: renamed, SiteName.WIKIPEDIA: ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
+        {SiteName.MINNANO: renamed, SiteName.WIKIPEDIA: ActorMetadata(name="杏野アンナ", aliases=["桃谷りり"])},
     )
     assert "桃谷りり" in await repo.get_actor_aliases(actor_id)
     for _ in range(2):

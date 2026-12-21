@@ -12,6 +12,7 @@ from amane.aggregate.actor_withdraw import plan_withdrawal
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
 from amane.db.models import FacetKind
+from amane.db.repos import ActorCorrectionDraft
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_withdraw import APPLIED_BY, untrusted_sites_of
@@ -48,8 +49,14 @@ def _plan(**kw: object):
         pytest.param(
             {"display_shared": False},
             [],
+            ["birthday"],
+            id="held 的站: 展示名不是多人共用的短名就不撤别名 (页面主名多半只是译名 / 异体); 字段照撤",
+        ),
+        pytest.param(
+            {"untrusted": {"minnano": "unused"}, "display_shared": False},
             [],
-            id="held 的站: 展示名不是多人共用的短名就不撤 (页面主名多半只是译名 / 异体)",
+            ["birthday"],
+            id="unused 的站同样撤字段, 别名照 held 的口径",
         ),
         pytest.param(
             {"untrusted": {"minnano": "foreign"}, "display_shared": False},
@@ -76,15 +83,30 @@ def _plan(**kw: object):
         pytest.param(
             {"snapshots": {"minnano": _WRONG, "avbase": ActorMetadata(name="アンナ", aliases=["桃谷りり"])}},
             [],
-            [],
-            id="页面与可信站除展示名外还有共同名字 (多半就是同一个人): held 的内容一条都不撤",
+            ["birthday"],
+            id="页面与可信站除展示名外还有共同名字 (多半就是同一个人): held 的别名不撤, 字段按当前规则照撤",
         ),
         pytest.param({"aliases": ["アンナ"]}, [], ["birthday"], id="展示名本身不当别名撤"),
         pytest.param(
             {"untrusted": {"minnano": "suspect"}, "values": {"birthday": "1990-02-02", "height": 150}},
             ["桃谷りり"],
+            ["birthday"],
+            id="库里值与这一页快照对不上 (该站以前的另一页给的) 也照撤: 值出自这个站",
+        ),
+        pytest.param(
+            {
+                "field_sources": {"overview": "minnano", "birthplace": "minnano"},
+                "values": {"overview": "别人的介绍 (译文)", "birthplace": "东京都"},
+            },
+            ["桃谷りり"],
+            ["birthplace", "overview"],
+            id="译文与快照原文对不上也照撤",
+        ),
+        pytest.param(
+            {"untrusted": {"minnano": "held"}, "snapshots": {"gfriends": ActorMetadata(name="アンナ")}},
             [],
-            id="suspect 但库里值与这一页快照对不上 (来自该站以前的另一页): 字段保留",
+            ["birthday"],
+            id="库里没有这个站的快照 (只有判定记录): 字段照撤",
         ),
     ],
 )
@@ -119,6 +141,36 @@ def test_plan_falls_back_to_trusted_site_or_clears() -> None:
         snapshots={"minnano": ActorMetadata(name="桃谷りり", gender=ActorGender.FEMALE)},
     )
     assert [(f.field, f.new_value) for f in gender.fields] == [("gender", "female")]
+
+
+@pytest.mark.parametrize(
+    ("current", "kept", "expected"),
+    [
+        pytest.param(["https://a/1.jpg"], {}, ([], None), id="only-the-untrusted-page-had-it-clears"),
+        pytest.param(
+            ["https://a/1.jpg"],
+            {"gfriends": ActorMetadata(name="アンナ", image_urls=["https://g/1.jpg"])},
+            (["https://g/1.jpg"], "gfriends"),
+            id="falls-back-to-a-kept-site",
+        ),
+        pytest.param(["/api/resources/abc"], {}, ([], None), id="materialized-local-path-is-withdrawn-too"),
+    ],
+)
+def test_plan_withdraws_images_from_an_untrusted_site(
+    current: list[str], kept: dict[str, ActorMetadata], expected: tuple[list[str], str | None] | None
+) -> None:
+    """(fork) 头像整份按来源站回退 (库里存的是物化后的本地地址, 与快照里的网址对不上也照撤)."""
+    page = ActorMetadata(name="桃谷りり", image_urls=["https://a/1.jpg", "https://a/2.jpg"])
+    plan = _plan(
+        field_sources={"image_urls": "javdb"},
+        values={"image_urls": current},
+        untrusted={"javdb": "held"},
+        display_shared=False,
+        snapshots={"javdb": page},
+        kept=kept,
+    )
+    got = [(f.new_value, f.new_site) for f in plan.fields if f.field == "image_urls"]
+    assert got == ([] if expected is None else [expected])
 
 
 def test_untrusted_sites_of_uses_prior_verdict_for_absent_sites() -> None:
@@ -277,3 +329,97 @@ async def test_withdrawing_overview_clears_its_translation(repo: Repository) -> 
     async with repo._session() as session:
         left = await session.get(ActorOverviewTranslation, (actor_id, source_hash(_WRONG.overview)))
     assert left is None
+
+
+@pytest.mark.asyncio
+async def test_image_withdrawal_applies_and_reverts(repo: Repository) -> None:
+    """(fork) 头像走同一张纠正表: 回退成空列表并删来源记录, 按批次还原回原地址与来源."""
+    await repo.upsert_metadata("IMG-001", actors=["頭像テスト"])
+    [actor] = await repo.get_actors_by_names(["頭像テスト"])
+    assert actor.id is not None
+    actor.image_urls = ["https://a/1.jpg"]
+    actor.field_sources = {"image_urls": "javdb"}
+    await repo.save_actor(actor)
+    draft = ActorCorrectionDraft(
+        kind="field",
+        actor_id=actor.id,
+        target="image_urls",
+        new_value=[],
+        reason="来源站点身份不可信, 字段回退",
+        evidence={"source": "javdb", "fallback": None},
+        sync_source=True,
+    )
+
+    assert (await repo.apply_actor_corrections("b1", [draft], applied_by=APPLIED_BY)).done == 1
+    after = await repo.get_actor(actor.id)
+    assert after is not None and after.image_urls == [] and "image_urls" not in (after.field_sources or {})
+    assert (await repo.revert_actor_corrections("b1")).done == 1
+    back = await repo.get_actor(actor.id)
+    assert back is not None and back.image_urls == ["https://a/1.jpg"]
+    assert (back.field_sources or {}).get("image_urls") == "javdb"
+
+
+@pytest.mark.parametrize(
+    ("current", "kept", "expected"),
+    [
+        pytest.param({"wikidata": "Q2426408"}, {}, ["wikidata"], id="only-an-untrusted-page-gave-it"),
+        pytest.param(
+            {"wikidata": "https://www.wikidata.org/wiki/Q2426408"}, {}, ["wikidata"], id="url-and-bare-id-are-one"
+        ),
+        pytest.param(
+            {"wikidata": "Q2426408"},
+            {"avbase": ActorMetadata(name="展示名", provider_ids={"wikidata": "Q2426408"})},
+            [],
+            id="a-kept-site-gives-it-too",
+        ),
+        pytest.param({"wikidata": "Q999"}, {}, [], id="not-from-any-snapshot-stays"),
+    ],
+)
+def test_plan_withdraws_provider_ids_only_untrusted_pages_gave(
+    current: dict[str, str], kept: dict[str, ActorMetadata], expected: list[str]
+) -> None:
+    """(fork) 同一外部编号被两位演员采用: 错页 (判成整条不用) 带来的编号一起撤."""
+    wrong = ActorMetadata(name="Rio", provider_ids={"wikidata": "Q2426408", "imdb": "nm1"})
+    snapshots = {"wikipedia": wrong, **kept}
+    plan = _plan(
+        untrusted={"wikipedia": "held"},
+        display_shared=False,
+        snapshots=snapshots,
+        kept=kept,
+        provider_ids=current,
+        field_sources={},
+    )
+    assert [p.key for p in plan.provider_ids] == expected
+
+
+@pytest.mark.asyncio
+async def test_provider_id_withdrawal_applies_and_reverts(repo: Repository) -> None:
+    await repo.upsert_metadata("PID-001", actors=["編号テスト"])
+    [actor] = await repo.get_actors_by_names(["編号テスト"])
+    assert actor.id is not None
+    actor.provider_ids = {"wikidata": "Q1", "minnano": "123"}
+    await repo.save_actor(actor)
+    draft = ActorCorrectionDraft(
+        kind="provider_id",
+        actor_id=actor.id,
+        target="wikidata",
+        new_value=None,
+        reason="来源站点身份不可信, 外部编号回撤",
+        evidence={"sites": ["wikipedia"], "value": "Q1"},
+    )
+    stale = ActorCorrectionDraft(
+        kind="provider_id",
+        actor_id=actor.id,
+        target="minnano",
+        new_value=None,
+        reason="x",
+        evidence={"sites": ["minnano"], "value": "999"},
+    )
+
+    result = await repo.apply_actor_corrections("p1", [draft, stale], applied_by=APPLIED_BY)
+    assert result.done == 1 and any("已不是当时的值" in s for s in result.skipped)
+    after = await repo.get_actor(actor.id)
+    assert after is not None and after.provider_ids == {"minnano": "123"}
+    assert (await repo.revert_site_withdrawals(actor.id, "wikipedia")).done == 1
+    back = await repo.get_actor(actor.id)
+    assert back is not None and back.provider_ids == {"minnano": "123", "wikidata": "Q1"}

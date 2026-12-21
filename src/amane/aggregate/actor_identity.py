@@ -5,8 +5,10 @@
 1. **作品重合是主证据** (``assess_film_overlap``): 页面列出的作品 (番号, 或页面不给番号时的原文标题) 与库里该演员的影片比对.
    有重合 = ``CONFIRMED``. 零重合要同时满足下面几条才是 ``FOREIGN`` (整条不用: 资料、别名、头像都不采), 否则只是无证据 ``NONE``
    (不能单独覆盖别的来源): 页面给的是番号 (只靠标题比对的站, 标题写法各异, 零重合说明不了什么);
-   库里落在页面日期窗口内 (发行日不早于页面最早一部; 页面既没列全又没有最早日期时没有窗口) 的影片至少 ``MIN_FOREIGN_FILMS`` 部.
-   库里早于窗口的影片不算: 改名前的作品页面本来就不会有. 页面作品是库里影片所在的那份出演名单里「页面那位」的作品时 (见 ``FilmRefs.shared_only``) 直接是 ``FOREIGN``.
+   库里落在页面日期窗口内 (发行日不早于页面最早一部; 页面既没列全又没有最早日期时没有窗口) 的影片至少 ``IdentityRules.min_foreign_films`` 部;
+   (fork) 不到这么多部但至少 1 部时不判 ``FOREIGN`` 也不凭名字采用, 转 ``HELD`` 待核对 (``THIN_ZERO_OVERLAP``).
+   库里早于窗口的影片不算: 改名前的作品页面本来就不会有. (fork) 窗口只数她单独出演的影片 (``FilmRefs.solo_dates``): 多人共演 / 合集片
+   人工维护的作品表常漏, 漏了不说明页面是别人. 作品表与本演员别的站已核对通过的页面重合的, 也不判 ``FOREIGN`` (``_release_by_cross_site_numbers``). 页面作品是库里影片所在的那份出演名单里「页面那位」的作品时 (见 ``FilmRefs.shared_only``) 直接是 ``FOREIGN``.
    **影片侧证据** (``FilmRefs.cast_hits``): 库里这位演员的影片, 网上来源的出演名单里只剩一个对不上这位演员 / 同片别的演员的名字, 页面主名或别名对上它,
    也算作品佐证 (``CONFIRMED``), 作品表不全、库里只有几部影片时的补充; 先于零重合的 ``FOREIGN`` 判定.
 2. **生日与身材只做辅助**: 改名后公称生日常常跟着改, 不用它们判人; 只在多个来源冲突时参与取值.
@@ -59,10 +61,12 @@ from .actor_identity_rules import (
     profile_field_count,
 )
 from .birthday_precision import PlaceholderTable, earliest_birth_date
+from .name_strength import is_generic_name
 
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
     "BIRTHDAY_TIER_NAMES",
+    "CLAIM_HELD",
     "DEFAULT_BIRTHDAY_TIERS",
     "DEFAULT_HEIGHT_GAP_CM",
     "INDEPENDENCE_GROUPS",
@@ -74,6 +78,7 @@ __all__ = [
     "NUMERIC_TOLERANCE",
     "OFFICIAL_RANK_MAX",
     "SINGLE_SOURCE_REVIEW_FIELDS",
+    "THIN_ZERO_OVERLAP",
     "TIEBREAK_FIELDS",
     "TIERED_FIELDS",
     "VOTE_FIELDS",
@@ -82,6 +87,7 @@ __all__ = [
     "FieldVote",
     "FilmRefs",
     "LibraryValue",
+    "PageClaim",
     "Resolution",
     "SiteStatus",
     "assess_film_overlap",
@@ -218,6 +224,8 @@ class FilmRefs:
     """``(发行日, 原文标题的比对键)``: 页面只给标题加发售日、没有番号时 (AV-LEAGUE) 按标题加日期比对."""
     dmm_ids: frozenset[str] = frozenset()
     """库里这位演员在影片署名里出现过的 DMM 女优编号 (``actor_site_ids``): 页面给了同一个编号 (``provider_ids['fanza']``) 就是作品级的硬证据."""
+    solo_dates: tuple[str, ...] | None = None
+    """(fork) ``dates`` 里她是唯一非男演员的影片的发行日; 零重合判 ``FOREIGN`` 时窗口只数这些 (``None`` = 调用方没给, 按 ``dates``)."""
     cast_hits: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """影片侧证据: ``(名字的身份比对键, 写着这个名字的影片番号)``. 库里这位演员的影片, 网上来源 (不含旧 NFO) 的出演名单里有一个
     既不是这位演员的名字 / 别名、也不是这部片挂着的别的演员的名字 (名单里只剩它一个没对上的) —— 名单写的是另一个写法 (改名前后、异写).
@@ -358,7 +366,11 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
         return _cast_assessment(cast_name, cast_numbers, listed, detail)
     if refs.shared_only:
         return Assessment(
-            Evidence.FOREIGN, 0, listed, "库里的影片都与页面那位在同一份出演名单里, 不是同一人", detail=detail
+            Evidence.FOREIGN,
+            0,
+            listed,
+            "库里的影片都与页面那位在同一份出演名单里, 不是同一人",
+            detail={**detail, "shared_only": True},
         )
     if not numbers:
         window = (
@@ -380,9 +392,19 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
         )
     if oldest is None and not meta.films_complete:
         return Assessment(Evidence.NONE, 0, listed, "页面没列全又没有最早日期, 没有可比的窗口", detail=detail)
-    window = sum(1 for date in refs.dates if oldest is None or date >= oldest)
+    window_dates = refs.dates if refs.solo_dates is None else refs.solo_dates  # (fork) 只数单独出演的影片
+    window = sum(1 for date in window_dates if oldest is None or date >= oldest)
     detail["films_in_window"] = window
     if window < min_foreign:
+        if window:
+            return Assessment(
+                Evidence.NONE,
+                0,
+                listed,
+                f"页面列出 {listed} 部作品, 没有库里窗口内 {window} 部单独出演的影片 (不足 {min_foreign} 部, 作品表可能漏了)",
+                window=window,
+                detail={**detail, THIN_ZERO_OVERLAP: True},
+            )
         return Assessment(
             Evidence.NONE,
             0,
@@ -392,7 +414,13 @@ def assess_film_overlap(meta: ActorMetadata, refs: FilmRefs, rules: IdentityRule
             detail=detail,
         )
     return Assessment(
-        Evidence.FOREIGN, 0, listed, f"页面列出 {listed} 部作品, 与库里窗口内 {window} 部影片零重合", detail=detail
+        Evidence.FOREIGN,
+        0,
+        listed,
+        f"页面列出 {listed} 部作品, 与库里窗口内 {window} 部单独出演的影片零重合"
+        if refs.solo_dates is not None
+        else f"页面列出 {listed} 部作品, 与库里窗口内 {window} 部影片零重合",
+        detail=detail,
     )
 
 
@@ -947,6 +975,63 @@ class Resolution:
         return [vote for vote in self.votes.values() if vote.tiebreak]
 
 
+@dataclass(frozen=True)
+class PageClaim:
+    """(fork) 库里另一位 (有影片的) 演员也采用着同一个外部页 (站点自己的人物编号相同, 见 ``aggregate/page_claims.py``)."""
+
+    actor_id: int
+    name: str
+    confirmed: bool
+    """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
+
+
+CLAIM_HELD = "claim_held"
+THIN_ZERO_OVERLAP = "thin_zero_overlap"
+"""(fork) 身份记录 detail 的键: 作品表零重合, 但库里窗口内单独出演的影片不到 ``IdentityRules.min_foreign_films`` 部 (至少 1 部),
+判不了是不是别人 (人工维护的作品表常漏片): 不判 ``FOREIGN``, 也不凭名字采用, 转 ``HELD`` 待核对 (用户 12-21 选)."""
+"""(fork) 身份记录 ``detail`` 里的标记: 这一页因为库里另一位也采用着、本演员又没有身份证据而没采用 (之后对方核对时也算一次「采用着」)."""
+
+
+def _apply_page_claims(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    display_keys: set[str],
+    claims: Mapping[str, Sequence[PageClaim]],
+) -> set[str]:
+    """(fork) 同一外部页被两位演员采用时互斥: 本演员对这一页有身份证据 (作品核对通过, 或页面主名就是她不是通用名的展示名) 才用;
+    没有就不用 (``HELD``, 进待审), 对方有没有证据都一样 -- 对方也没有时轮到她核对时同样不用, 两边都不采. 两边都有作品证据时
+    (页面作品表混了两个人, 或同一个人建了两条) 看页面主名: 主名是对方 (不是通用名) 的展示名、不是她的, 她不用 (进待审,
+    原因写明对方); 主名谁都不是的两边照用 (交查重). 返回因此不用的站."""
+    held: set[str] = set()
+    for site, others in claims.items():
+        meta = present.get(site)
+        if meta is None or site in res.status or not others:
+            continue
+        page_key = identity_key(meta.name) if meta.name and not is_generic_name(meta.name) else ""
+        named = bool(page_key and page_key in display_keys)
+        names = "、".join(sorted({o.name for o in others}))
+        detail = {**res.assessments[site].detail, "page_claims": sorted(o.actor_id for o in others)}
+        owner = [o.name for o in others if o.confirmed and page_key and identity_key(o.name) == page_key]
+        if named or (evidence[site] is Evidence.CONFIRMED and not owner):
+            res.assessments[site] = dataclasses.replace(res.assessments[site], detail=detail)
+            continue
+        strong = [o.name for o in others if o.confirmed or identity_key(o.name) == identity_key(meta.name or "")]
+        res.status[site] = SiteStatus.HELD
+        res.reasons[site] = (
+            f"同一外部页库里的 {names} 也采用着"
+            + (f" ({'、'.join(strong)} 有身份证据)" if strong else "")
+            + (
+                f", 页面主名是 {'、'.join(owner)} 的展示名、不是本演员的 (作品表可能混了两个人): 不用"
+                if evidence[site] is Evidence.CONFIRMED
+                else ", 本演员对这一页没有作品证据, 页面主名也不是她的展示名: 不用"
+            )
+        )
+        res.assessments[site] = dataclasses.replace(res.assessments[site], detail={**detail, CLAIM_HELD: True})
+        held.add(site)
+    return held
+
+
 def _name_keys(meta: ActorMetadata) -> set[str]:
     return {key for n in (meta.name, *meta.aliases) if n and (key := match_key(n))}
 
@@ -969,32 +1054,55 @@ CROSS_SITE_MIN_COMMON = 3
 
 def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessments: dict[str, Assessment]) -> None:
     """跨站作品号重合放行: 没有库内佐证的站 (``NONE``), 作品号与 **另一个站点组** 已核对通过 (``CONFIRMED`` 且有番号命中) 的站
-    重合 >= ``CROSS_SITE_MIN_COMMON`` 部, 判为同一个人 (两个独立站各自的作品表不会碰巧共有 3 部). 判成 ``FOREIGN`` 的站既不放行也不作证;
-    只放行一轮 (不靠刚放行的站再放行别人). 判定依据记在 ``detail.cross_site_numbers`` / ``cross_site_with``."""
+    重合 >= ``CROSS_SITE_MIN_COMMON`` 部, 判为同一个人 (两个独立站各自的作品表不会碰巧共有 3 部). 判成 ``FOREIGN`` 的站不作证;
+    只放行一轮 (不靠刚放行的站再放行别人). 判定依据记在 ``detail.cross_site_numbers`` / ``cross_site_with``.
+
+    (fork) 零重合判成 ``FOREIGN`` 或只差几部待核对 (``THIN_ZERO_OVERLAP``) 的站 (人工维护的作品表漏了库里的片) 也看: 与别的站 (不限站点组:
+    抄了本人页面的作品表也还是本人) 已核对通过 (任何依据) 的页面重合够 ``CROSS_SITE_MIN_COMMON`` 部就放行, 重合 1 部起至少不判「不是同一人」、
+    不转待核对, 降为 ``NONE`` 照常按名字处置."""
     anchors = {
-        site: {fold_number(n) for n in meta.film_numbers if n}
+        site: numbers
         for site, meta in present.items()
-        if assessments[site].evidence is Evidence.CONFIRMED and assessments[site].detail.get("matched_numbers")
+        if assessments[site].evidence is Evidence.CONFIRMED
+        and (numbers := {fold_number(n) for n in meta.film_numbers if n})
     }
     for site, meta in present.items():
         a = assessments[site]
-        if a.evidence is not Evidence.NONE:
-            continue
+        if a.evidence not in (Evidence.NONE, Evidence.FOREIGN) or a.detail.get("shared_only"):
+            continue  # 与她同在一份出演名单里的那位 (``shared_only``) 必是另一个人, 作品表重合也不放行
         mine = {fold_number(n) for n in meta.film_numbers if n}
-        if len(mine) < CROSS_SITE_MIN_COMMON:
+        foreign = a.evidence is Evidence.FOREIGN or bool(a.detail.get(THIN_ZERO_OVERLAP))  # 零重合的站同一口径
+        released_detail = {k: v for k, v in a.detail.items() if k != THIN_ZERO_OVERLAP}  # 放行了就不再是待核对
+        if not mine or (not foreign and len(mine) < CROSS_SITE_MIN_COMMON):
             continue
         group = source_group(site)
         best = max(
-            ((len(mine & theirs), other) for other, theirs in anchors.items() if source_group(other) != group),
+            (
+                (len(mine & theirs), other)
+                for other, theirs in anchors.items()
+                if other != site and (foreign or source_group(other) != group)
+            ),
             default=(0, ""),
         )
+        if foreign and MIN_COMMON_FILMS <= best[0] < CROSS_SITE_MIN_COMMON:
+            assessments[site] = dataclasses.replace(
+                a,
+                evidence=Evidence.NONE,
+                reason=f"{a.reason}; 但与已核对通过的 {best[1]} 作品号重合 {best[0]} 部, 不判不是同一人",
+                detail={
+                    **released_detail,
+                    "cross_site_numbers": sorted(mine & anchors[best[1]])[:20],
+                    "cross_site_with": best[1],
+                },
+            )
+            continue
         if best[0] >= CROSS_SITE_MIN_COMMON:
             shared = sorted(mine & anchors[best[1]])[:20]
             assessments[site] = dataclasses.replace(
                 a,
                 evidence=Evidence.CONFIRMED,
                 reason=f"与已核对通过的 {best[1]} 作品号重合 {best[0]} 部",
-                detail={**a.detail, "cross_site_numbers": shared, "cross_site_with": best[1]},
+                detail={**released_detail, "cross_site_numbers": shared, "cross_site_with": best[1]},
             )
 
 
@@ -1043,6 +1151,8 @@ def resolve_site_results(
     rules: IdentityRules | None = None,
     external_female: tuple[str, str] | None = None,
     adopted_sites: Collection[str] = (),
+    page_claims: Mapping[str, Sequence[PageClaim]] | None = None,
+    page_ids: Mapping[str, Mapping[str, str]] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -1082,17 +1192,28 @@ def resolve_site_results(
                 detail={**assessed.detail, "adopted": True},
             )
     _release_by_cross_site_numbers(present, res.assessments)
+    for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
+        if site in res.assessments and ids:
+            res.assessments[site] = dataclasses.replace(
+                res.assessments[site], detail={**res.assessments[site].detail, "page_ids": dict(ids)}
+            )
     evidence = {site: a.evidence for site, a in res.assessments.items()}
+    thin_held: set[str] = set()
     for site, a in res.assessments.items():
         if a.evidence is Evidence.FOREIGN:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = a.reason
+        elif a.evidence is Evidence.NONE and a.detail.get(THIN_ZERO_OVERLAP) and not a.detail.get("cross_site_with"):
+            res.status[site] = SiteStatus.HELD  # (fork) 判不了是不是别人: 不用, 待核对 (``THIN_ZERO_OVERLAP``)
+            res.reasons[site] = f"{a.reason}: 判不了是不是同一人, 待核对"
+            thin_held.add(site)
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
+    claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {})
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:
         a = res.assessments.get(site)
-        if a is None:
+        if a is None or site in res.status:  # 已有处置 (同一外部页被别人采用、作品表只差几部待核对) 的不改
             continue
         if a.evidence is Evidence.NONE and external_female is None:
             res.status[site] = SiteStatus.UNCHECKED
@@ -1109,11 +1230,15 @@ def resolve_site_results(
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
     # 不在场的站看 prior_anchors) 才作数:
     # 几个错配的站一起把别人的名字并进别名后, 不能再拿这个别名互相作证 (Q181). 没有站点记录过的 (手工、旧 NFO) 照旧.
+    # (fork) 只凭通用名 (短假名、太短或不含汉字假名, ``is_generic_name``) 对上展示名的页面不当锚: 同名的人多, 不能替页面上的别名作证.
     anchors = {
         site
         for site, meta in present.items()
         if site not in res.status
-        and (evidence[site] is Evidence.CONFIRMED or (meta.name and identity_key(meta.name) in display_keys))
+        and (
+            evidence[site] is Evidence.CONFIRMED
+            or (meta.name and identity_key(meta.name) in display_keys and not is_generic_name(meta.name))
+        )
     }
     trusted: dict[str, frozenset[str]] = {}
     for key, origin in known.items():
@@ -1160,6 +1285,12 @@ def resolve_site_results(
         for site, meta in usable.items()
         if evidence[site] is Evidence.CONFIRMED or _main_name_known(site, meta, display_keys, known)
     }
+    # (fork) 只凭通用名主名锚定的页面自己照常采用, 但不替别的页面的主名作证 (通用名页面上的别名常是同名的另一个人).
+    vouchers = {
+        site: meta
+        for site, meta in anchored.items()
+        if evidence[site] is Evidence.CONFIRMED or not (meta.name and is_generic_name(meta.name))
+    }
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
     for site, meta in usable.items():
@@ -1168,7 +1299,9 @@ def resolve_site_results(
             continue
         key = identity_key(meta.name)
         group = source_group(site)
-        if any(key in _identity_keys(other) for s, other in anchored.items() if source_group(s) != group):
+        if not is_generic_name(meta.name) and any(
+            key in _identity_keys(other) for s, other in vouchers.items() if source_group(s) != group
+        ):  # (fork) 通用名 (罗马字、短假名) 主名出现在别的页面别名里不算佐证: 不同汉字的名字罗马字相同
             continue
         a = res.assessments[site]
         named_linked = _alias_supported(site, meta, display_keys, known)
@@ -1193,7 +1326,7 @@ def resolve_site_results(
             res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据; {why}"
             unvouched.add(site)
         removed_sites.add(site)
-    res.unvouched_sites = frozenset(unvouched)
+    res.unvouched_sites = frozenset(unvouched | claim_held | thin_held)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
     voting = {site: meta for site, meta in voting.items() if site not in removed_sites}
     res.votes = vote_fields(
@@ -1334,7 +1467,7 @@ def prior_anchor_sites(
     """存着的快照里能当锚的站 (本次不在场时用, 见 ``resolve_site_results`` 的 ``prior_anchors``).
 
     要有这份快照的判定记录 (取得时间对得上), 判定为采用 (同名异人的 ``foreign``、未采用的 ``held`` 都不算),
-    且作品核对通过或页面主名就是展示名; 快照带 ``_stale`` (这次没取到) 不影响.
+    且作品核对通过或页面主名就是展示名 (fork: 通用名主名不算, 同 ``resolve_site_results``); 快照带 ``_stale`` (这次没取到) 不影响.
     ``refs`` 给了某站的影片比对依据时, 「作品核对通过」按当前库里影片对这份快照重算, 不沿用上次的判定 (上次靠错挂的片
     判过通过、之后一直不在场的站不能一直作证); 重算不通过 (含零重合) 就只剩「页面主名是展示名」这一条路.
     """
@@ -1344,7 +1477,7 @@ def prior_anchor_sites(
         verdict = verdicts.get(site)
         if verdict is None or not prior_anchor_eligible(meta, verdict):
             continue
-        named = bool(key and meta.name and identity_key(meta.name) == key)
+        named = bool(key and meta.name and identity_key(meta.name) == key and not is_generic_name(meta.name))
         if refs is not None and site in refs:
             confirmed = assess_film_overlap(meta, refs[site]).evidence is Evidence.CONFIRMED
         else:
@@ -1365,11 +1498,13 @@ def known_name_origins(aliases: Iterable[str], stored: Mapping[str, ActorMetadat
 def _main_name_known(
     site: str, meta: ActorMetadata, display_keys: set[str], known: Mapping[str, frozenset[str]]
 ) -> bool:
-    """页面主名是库里的展示名, 或可信的已有别名."""
+    """页面主名是库里的展示名, 或可信的已有别名 (fork: 通用名别名不算, 见 ``is_generic_name``)."""
     if not meta.name:
         return False
     key = identity_key(meta.name)
-    return key in display_keys or (key in known and _trusted(key, known[key], source_group(site)))
+    return key in display_keys or (
+        key in known and _trusted(key, known[key], source_group(site)) and not is_generic_name(meta.name)
+    )
 
 
 def _trusted(key: str, origin: frozenset[str], group: str) -> bool:

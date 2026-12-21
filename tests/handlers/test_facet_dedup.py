@@ -3265,3 +3265,71 @@ async def test_names_without_films_get_no_pending_rows(
     assert result.result is not None and result.result.pending == len(pending)
     rows, _total = await repo.list_facet_dedup_reviews()
     assert sorted(row.names for row in rows if row.status is FacetDedupStatus.PENDING) == pending
+
+
+@pytest.mark.asyncio
+async def test_deterministic_only_merges_same_dmm_series_without_llm_and_keeps_pending(repo: Repository) -> None:
+    """(12-21 分类页审计) 批量刮削后系列的自动查重 (``deterministic_only``): 同 DMM 系列编号的打码 / 完整写法照常自动合并 (用户 12-17 定),
+    不调大模型、不找相近写法 (没有大模型时会冒出一堆「没送大模型」的待审); 手动那次的待审行不被冲掉."""
+    await _series_rows(repo, [("S-1", "鬼畜集団に狙われた痴漢囮捜査官", "J", {}), ("S-2", "痴漢囮捜査官", "J", {})])
+    await FacetDedupHandler(repo, _unmask_hot(enabled=False)).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    before = {
+        tuple(sorted(r.names)) for r in (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[0]
+    }
+    assert ("痴漢囮捜査官", "鬼畜集団に狙われた痴漢囮捜査官") in before
+
+    masked, full = (
+        "インターンシップ女子○生 セクハラ上司と相部屋出張",
+        "インターンシップ女子高生 セクハラ上司と相部屋出張",
+    )
+    await _series_rows(
+        repo,
+        [
+            ("M-1", masked, "K", _snap("dmm", masked, "4265942")),
+            ("M-2", masked, "K", _snap("dmm", masked, "4265942")),
+            ("F-1", full, "K", _snap("dmm", masked, "4265942")),
+            ("N-1", "乳首をず〜っとこねくりっ放し性交", "L", {}),
+            ("N-2", "乳首こねくり性交", "L", {}),
+        ],
+    )
+    grouper = FakeGrouper([[_group(["乳首をず〜っとこねくりっ放し性交", "乳首こねくり性交"], confidence=0.99)]])
+    result = await FacetDedupHandler(repo, _unmask_hot(enabled=False), grouper=grouper).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES, deterministic_only=True)
+    )
+
+    assert grouper.calls == []  # 不调大模型
+    assert result.result is not None and result.result.auto_merged == 1
+    names = await _entity_names(repo, FacetKind.SERIES)
+    assert masked in names and full not in names  # 规则 c: 填字判不出, 取 DMM 写法
+    pending = {
+        tuple(sorted(r.names)) for r in (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[0]
+    }
+    assert pending == before  # 手动那次的待审还在; 新来的相近写法不找 (留给手动查重)
+
+
+@pytest.mark.asyncio
+async def test_deterministic_only_still_merges_same_key_studios(repo: Repository) -> None:
+    await _studios(repo, {"SWITCH（SWITCH）": 1, "SWITCH(SWITCH)": 3, "Moodyz": 5, "Moodyz Diva": 2})
+    grouper = FakeGrouper([[_group(["Moodyz", "Moodyz Diva"], confidence=0.99)]])
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO, deterministic_only=True)
+    )
+    assert grouper.calls == []
+    assert result.result is not None and result.result.auto_merged == 1
+    assert await _entity_names(repo) == ["Moodyz", "Moodyz Diva", "SWITCH(SWITCH)"]
+    assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[0] == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"kind": "actor", "deterministic_only": True},
+        {"kind": "director", "deterministic_only": True},
+        {"kind": "series", "deterministic_only": True, "auto_only_key": True},
+    ],
+)
+def test_deterministic_only_is_only_for_non_person_kinds(payload: dict[str, object]) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        FacetDedupPayload.model_validate(payload)

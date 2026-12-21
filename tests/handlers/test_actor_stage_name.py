@@ -887,3 +887,58 @@ async def test_latest_name_without_a_sougouwiki_page(repo: Repository) -> None:
 
     assert await _name(repo, actor_id) == "新ありな"
     assert await repo.get_actor_aliases(actor_id) == ["橋本ありな"]
+
+
+@pytest.mark.parametrize(
+    ("own_listed", "merged"),
+    [
+        pytest.param(False, False, id="own-films-not-on-the-page-goes-pending"),
+        pytest.param(True, True, id="own-film-on-the-page-merges-under-the-full-name"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_merge_needs_the_actors_own_evidence_for_the_page(
+    repo: Repository, own_listed: bool, merged: bool
+) -> None:
+    """(fork) 页面带出的合并还要本演员自己对这一页有身份证据 (作品重合, 或页面主名就是她不是通用名的展示名), 否则只提待审;
+    通用名演员并入页面标题里的全名演员时展示名取全名 (3130 Alice 曾并掉 鈴木ありす 并把展示名改成 Alice)."""
+    alice = await _actor(repo, "Alice", ["QBD-011"])
+    other = await _actor(repo, "鈴木ありす", ["HUNT-797"])
+    films = ["HUNT-797", *(["QBD-011"] if own_listed else [])]
+    meta = _meta(names=["鈴木ありす", "Alice"], current=None, films=films, page_name="鈴木ありす")
+
+    outcome = await StageNameUpdater(repo, _hot()).apply(alice, meta)
+
+    rows, _ = await repo.list_facet_dedup_reviews()
+    if merged:
+        assert outcome.merged == 1
+        survivor = outcome.actor_id if outcome.actor_id is not None else alice
+        assert await _name(repo, survivor) == "鈴木ありす"
+        assert [r.status for r in rows] == [FacetDedupStatus.AUTO_MERGED]
+    else:
+        assert outcome.merged == 0
+        assert await _name(repo, alice) == "Alice" and await _name(repo, other) == "鈴木ありす"
+        assert [r.status for r in rows] == [FacetDedupStatus.PENDING]
+        assert "对不上" in rows[0].reason
+
+
+@pytest.mark.parametrize(
+    ("display", "own_listed", "renamed"),
+    [
+        pytest.param("モカ", False, False, id="generic-display-name-without-own-films-keeps-the-name"),
+        pytest.param("モカ", True, True, id="generic-display-name-with-own-film-on-the-page"),
+        pytest.param("本庄ひな", False, True, id="page-named-after-a-full-display-name"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sougouwiki_rename_needs_the_actors_own_evidence(
+    repo: Repository, display: str, own_listed: bool, renamed: bool
+) -> None:
+    """(fork) 只凭 sougouwiki 记载的最新艺名改名: 页面主名是她的通用展示名 (短假名、罗马字) 而作品又对不上时不改."""
+    actor_id = await _actor(repo, display, ["OWN-001"])
+    meta = _meta(names=[display, "新名字"], current="新名字", films=["OTHER-001", *(["OWN-001"] if own_listed else [])])
+
+    outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
+
+    assert outcome.renamed == int(renamed)
+    assert await _name(repo, actor_id) == ("新名字" if renamed else display)

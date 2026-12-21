@@ -44,7 +44,8 @@ _LATIN_NAME = re.compile(r"^[A-Za-z][A-Za-z .'’-]*$")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SIZE = re.compile(r"(\d{2,3})\s*-\s*(\d{2,3})\s*-\s*(\d{2,3})")
 _COUNT = re.compile(r"\((\d+)\)")
-_NAME_SUFFIX = re.compile(r"\s*-\s*JAV Profile\s*$", re.IGNORECASE)
+_NAME_SUFFIX = re.compile(r"(?:^|\s+)[-–—|].*$|[\s\-–—|]+$")
+"""标题里名字后面的「 - JAV Profile」一类后缀 (空白后接破折号起到末尾), 以及只剩的尾部破折号; 名字内部不带空白的连字符不动."""
 
 
 def name_tokens(name: str) -> tuple[str, ...]:

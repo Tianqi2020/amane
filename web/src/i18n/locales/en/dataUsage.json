@@ -417,7 +417,9 @@
       "actor_push": "Pushed",
       "person_data": "Person data",
       "series_catalog": "Series catalog link",
-      "performer_flag": "Performer flag"
+      "performer_flag": "Performer flag",
+      "trusted_site": "Trusted site set",
+      "pending_costar": "In pending co-star review"
     }
   }
 }

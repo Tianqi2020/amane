@@ -1303,6 +1303,10 @@
       "auto_only_key": {
         "label": "Merge same-key groups only",
         "description": "Only groups with the same match key merge automatically; no LLM is called, masked-name restores and rule candidates all go to review (used by the automatic check after a scrape batch)"
+      },
+      "deterministic_only": {
+        "label": "Deterministic merges only",
+        "description": "No LLM is called: merges by match key, DMM series ID, issue number, composite makers, spelling variants and masked-name restores still happen, similar spellings are not searched for, and review items are only added (used for series, studios, publishers and tags after a scrape batch)"
       }
     },
     "actor_dup_merge": {

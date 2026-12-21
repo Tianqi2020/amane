@@ -48,6 +48,7 @@ from ..aggregate.actor_vote import (
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
+from ..aggregate.page_claims import own_page_ids  # (fork)
 from ..aggregate.stale import (
     StalePlan,
     merge_raw_keep_stale,
@@ -77,6 +78,7 @@ from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..db.repos.facet_helpers import gender_source_label
 from ..enums import ActorField, ActorGender, SiteName
+from ..lineage.rule_changes import processed_before_latest_rule  # (fork)
 from ..media.placeholders import size_policy_from_config
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import FailureReason, SourceError
@@ -616,8 +618,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             payload.only_changed
             and not _changed_sites(results, cache_hits, stale_fallback)
             and not await self._has_unsettled_identity(actor)
+            and not processed_before_latest_rule("actor", actor.last_scraped_at)  # (fork) 按旧规则算过的照常重算
         ):  # (fork)
-            # 核对模式: 每个取到的站内容都与库里快照相同, 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
+            # 核对模式: 每个取到的站内容都与库里快照相同、上次处理也不早于最新的演员规则 (``lineage/rule_changes.py``),
+            # 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
             # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._record_sources(actor, observations, attempts)
             await self._mark_avbase_credit(payload, observations, attempts)  # (fork) 取到的 avbase 页与库里相同也算补过
@@ -833,6 +837,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 rec.update_summary(
                     withdrawn_aliases=[a.name for a in withdrawn.plan.aliases],
                     withdrawn_fields=[f.field for f in withdrawn.plan.fields],
+                    withdrawn_provider_ids=[p.key for p in withdrawn.plan.provider_ids],  # (fork)
                     withdraw_batch=withdrawn.batch_id,
                 )
                 if any(f.field == "overview" for f in withdrawn.plan.fields):
@@ -870,6 +875,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 withdraw_batch_id=withdrawn.batch_id,  # (fork)
                 withdrawn_aliases=len(withdrawn.plan.aliases),
                 withdrawn_fields=len(withdrawn.plan.fields),
+                withdrawn_provider_ids=len(withdrawn.plan.provider_ids),
                 alias_clean_batch_id=alias_batch,  # (fork)
                 cleaned_aliases=len(cleaned_aliases),
             ),
@@ -972,6 +978,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if others not in by_others:
                 by_others[others] = replace(await self._repo.get_actor_film_refs(actor_id, [*others]), dmm_ids=dmm_ids)
             refs[site] = by_others[others]
+        # (fork) 同一外部页库里另一位也采用着时互斥 (``actor_identity._apply_page_claims``); 用户认定可信的站不查
+        page_ids = {
+            site: ids for site, meta in results.items() if meta is not None and (ids := own_page_ids(site, meta))
+        }
+        trusted = await self._repo.trusted_actor_sites(actor_id)
+        claims = await self._repo.find_page_claims(
+            actor_id, {site: ids for site, ids in page_ids.items() if site not in trusted}
+        )
         resolution = resolve_site_results(
             results,
             refs,
@@ -988,6 +1002,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rules=rules,
             external_female=external_female,
             adopted_sites=adopted_sites,
+            page_claims=claims,
+            page_ids=page_ids,
         )
         for site, (raw_value, reduced) in resolution.birthday_demoted.items():
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)

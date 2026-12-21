@@ -146,8 +146,9 @@ def test_dmm_actress_id_is_work_evidence() -> None:
 def test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable() -> None:
     meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=True)
     refs = build_film_refs([("AAA-001", ["a"], "2020-01-01")])
-    assert assess_film_overlap(meta, refs).evidence is Evidence.FOREIGN
-    assert assess_film_overlap(meta, refs, IdentityRules(min_foreign_films=2)).evidence is Evidence.NONE
+    assert assess_film_overlap(meta, refs, IdentityRules(min_foreign_films=1)).evidence is Evidence.FOREIGN
+    held = assess_film_overlap(meta, refs)  # (fork, 用户 12-21) 默认 3 部: 只有 1 部对不上转待核对, 不判不是同一人
+    assert held.evidence is Evidence.NONE and held.detail.get("thin_zero_overlap") is True
 
 
 @pytest.mark.parametrize(

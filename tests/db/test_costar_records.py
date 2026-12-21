@@ -375,3 +375,28 @@ async def test_identity_check_established_needs_a_profile_and_five_web_films(rep
         session.add(actor)
         await session.commit()
     assert (await repo.costar_identity_check(ids, "EST-000", exclude_metadata_id=cur.id))["ゆい"][0] == "established"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("listed", "number", "expected"),
+    [
+        pytest.param(["SBNR-012（SBNS-012）"], "SBNS-012", {"sougouwiki"}, id="错号（正号）: 正号对得上"),
+        pytest.param(["SBNR-012（SBNS-012）"], "SBNR-012", {"sougouwiki"}, id="错号本身也留着"),
+        pytest.param(["SBNR-012（SBNS-012）"], "SBNS-021", set(), id="别的番号对不上"),
+    ],
+)
+async def test_page_film_sites_split_bracketed_numbers(
+    repo: Repository, listed: list[str], number: str, expected: set[str]
+) -> None:
+    """(fork) 演员页作品表把一条写成「错号（正号）」: 库里旧快照整串存着, 比对时两个都当候选."""
+    async with repo._write_session() as session:
+        actor = Actor(name="括号番号", raw={"sougouwiki": {"name": "括号番号", "film_numbers": listed}})
+        session.add(actor)
+        await session.flush()
+        assert actor.id is not None
+        session.add(ActorIdentityRecord(actor_id=actor.id, site="sougouwiki", evidence="confirmed", status="accepted"))
+        await session.commit()
+        actor_id = actor.id
+    found = await repo.get_actor_page_film_sites([actor_id], number)
+    assert found == ({actor_id: frozenset(expected)} if expected else {})

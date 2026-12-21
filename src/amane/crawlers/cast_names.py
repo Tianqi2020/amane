@@ -220,7 +220,8 @@ def _resolve_brackets(text: str, names: _Names) -> tuple[str, list[str]]:
 
 
 def _split_dot(name: str, names: _Names) -> list[str]:
-    parts = [p.strip() for p in _split_outside_brackets(name)]
+    # 去掉中间的备注 (「竹内真琴・(7人目)・川原里奈」) 后留下的连续分隔符不算一段
+    parts = [p.strip() for p in _split_outside_brackets(name) if p.strip()]
     bare = [_BRACKET_TAIL.sub("", p).strip() for p in parts]  # 「现名(旧名)」按现名判断
     if len(parts) > 1 and all(bare) and all(names.has(match_key(p)) or looks_like_person_name(p) for p in bare):
         return parts

@@ -115,6 +115,9 @@ class SandboxOutcome:
     """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了旧的身份标记, 重算结果不可采用."""
     tag_glyph_target: Any = None
     """写库时标签归并用的字形目标 (开了标签翻译且目标是中文时非空), 供重算预演写库时的名字规整."""
+    written_raw: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """(fork) 真写库时 ``raw`` 会变成的样子 (沙盒快照上盖本次的快照与重判后的身份标记, 与 ``upsert_metadata`` 的按站合并同一口径);
+    重算预演写库时的名字规整用它 (演员名靠同片别的网上来源当见证归到哪位, 要看重判之后的标记, 不是沙盒里的旧标记)."""
 
 
 @dataclass

@@ -2903,6 +2903,8 @@ class FacetDedupConfig(SettingsModel):
             "一批刮削 (批量提交、重新刮削、扫描后刮削; 做完的刮削 / 刷新任务不少于 5 条, 且没有别的刮削在跑) 全部做完后, "
             "自动跑一次导演与演员的重名查重和演员站点 id 核对; 只自动合并强证据 (比对键相同、站点 id 多处一致), "
             "不调大模型, 打码还原与相近写法一律进审核页; 不核对演员艺名 (要核对请手动提交演员查重); "
+            "系列、制作商、发行商、标签也各查一次: 不靠大模型的自动合并照做 (比对键、DMM 系列编号、期号、复合片商、写法变体、打码还原), "
+            "相近写法留给手动查重; "
             "自动合并后会照常排 NFO 同步 (受「合并后同步 NFO」管, 会改 NFO 文件里的名字)"
         ),
     )
@@ -3286,10 +3288,13 @@ class ActorScrapingConfig(SettingsModel):
         ),
     )
     identity_min_foreign_films: int = Field(
-        default=1,
+        default=3,
         ge=1,
         le=50,
-        description="资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」(不进审核)",
+        description=(
+            "资料站页面有作品表、库里页面日期窗口内至少有这么多部她单独出演的影片 (多人共演 / 合集不数) 却一部都对不上时, "
+            "直接判「不是同一人」(不进审核); 不到这么多部 (至少 1 部) 却对不上的不用这一页、进待审由人确认"
+        ),
     )
     identity_female_only_sites: list[str] = Field(
         default_factory=lambda: ["javdatabase", "avwiki_perfect", "sougouwiki", "gfriends", "av_league", "minnano"],

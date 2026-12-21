@@ -271,6 +271,7 @@ class CostarEntry(BaseModel):
             "short_name",
             "count_mismatch",
             "official_count_matched",
+            "possible_rename",
             "approved",
         ]
         | None
@@ -1686,6 +1687,7 @@ class ActorScrapeResult(BaseModel):
     """这次刮削撤回不可信来源数据的批次号 (``POST /actors/withdraw-batches/{id}/revert`` 整批还原); 没撤时不出现在载荷里."""
     withdrawn_aliases: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
     withdrawn_fields: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
+    withdrawn_provider_ids: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
     alias_clean_batch_id: str | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """这次刮削清洗库里已有别名行 (移出 / 改写) 的批次号, 同样经 ``POST /actors/withdraw-batches/{id}/revert`` 整批还原; 没清时不出现."""
     cleaned_aliases: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
@@ -1970,6 +1972,21 @@ class FacetDedupPayload(BaseModel):
         default=False,
         description="只自动合并比对键相同的 (批量刮削后的自动查重): 不调大模型, 打码还原与规则候选一律进审核页, 待审只追加不替换",
     )
+    deterministic_only: bool = Field(  # (fork)
+        default=False,
+        description=(
+            "只做不靠大模型的合并 (批量刮削后系列 / 制作商 / 发行商 / 标签的自动查重): 比对键、DMM 系列编号、期号、复合片商、写法变体、"
+            "打码还原这些已定为自动的照常合并; 相近写法 (要大模型) 与差一两个字的候选不找, 留给手动查重; 待审只追加不替换"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _one_auto_mode(self) -> Self:
+        if self.deterministic_only and self.auto_only_key:
+            raise ValueError("deterministic_only 与 auto_only_key 只能选一个")
+        if self.deterministic_only and self.kind in (FacetKind.ACTOR, FacetKind.DIRECTOR):
+            raise ValueError("deterministic_only 只用于系列 / 制作商 / 发行商 / 标签; 人名分类用 auto_only_key")
+        return self
 
 
 class FacetDedupResult(BaseModel):
