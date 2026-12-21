@@ -54,6 +54,20 @@ def test_normalize_title(title: str | None, series: str, expected: str) -> None:
         pytest.param("24時間種付けOK 特別企画", (), 120, None, False, id="24-hours-is-not-a-keyword"),
         pytest.param("普通の作品名です", (), 120, None, False, id="plain"),
         pytest.param("ベストセラー作家の秘密", (), 120, None, False, id="katakana-follows-best"),
+        # 英文 Best 不分大小写; 是单词的一部分 (Bestseller) 不算.
+        pytest.param(
+            "作品名 Complete Memorial Best 24人480分",
+            LONG,
+            479,
+            SeriesWorkKind.COMPILATION,
+            False,
+            id="mixed-case-best",
+        ),
+        pytest.param(
+            "Plan Best Of Collection 8 Hours Vol.01", (), 474, SeriesWorkKind.COMPILATION, False, id="english-best-of"
+        ),
+        pytest.param("My Best Friend Story", (), 110, None, True, id="english-best-short-asks-llm"),
+        pytest.param("Bestseller Story", (), 300, None, False, id="best-inside-word"),
     ],
 )
 def test_compilation_rules(title: str, cats: tuple[int, ...], runtime: int | None, kind, asked: bool) -> None:
