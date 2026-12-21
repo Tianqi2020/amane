@@ -1067,6 +1067,7 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
             continue  # 与她同在一份出演名单里的那位 (``shared_only``) 必是另一个人, 作品表重合也不放行
         mine = {fold_number(n) for n in meta.film_numbers if n}
         foreign = a.evidence is Evidence.FOREIGN or bool(a.detail.get(THIN_ZERO_OVERLAP))  # 零重合的站同一口径
+        released_detail = {k: v for k, v in a.detail.items() if k != THIN_ZERO_OVERLAP}  # 放行了就不再是待核对
         if not mine or (not foreign and len(mine) < CROSS_SITE_MIN_COMMON):
             continue
         group = source_group(site)
@@ -1084,7 +1085,7 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
                 evidence=Evidence.NONE,
                 reason=f"{a.reason}; 但与已核对通过的 {best[1]} 作品号重合 {best[0]} 部, 不判不是同一人",
                 detail={
-                    **a.detail,
+                    **released_detail,
                     "cross_site_numbers": sorted(mine & anchors[best[1]])[:20],
                     "cross_site_with": best[1],
                 },
@@ -1096,7 +1097,7 @@ def _release_by_cross_site_numbers(present: Mapping[str, ActorMetadata], assessm
                 a,
                 evidence=Evidence.CONFIRMED,
                 reason=f"与已核对通过的 {best[1]} 作品号重合 {best[0]} 部",
-                detail={**a.detail, "cross_site_numbers": shared, "cross_site_with": best[1]},
+                detail={**released_detail, "cross_site_numbers": shared, "cross_site_with": best[1]},
             )
 
 

@@ -1179,6 +1179,7 @@ class TestCrossSiteNumberRelease:
         assert (site in resolution.unvouched_sites) is (status is SiteStatus.HELD)
         if numbers[0].startswith("BBB"):
             assert assessment.detail["cross_site_with"] == "minnano"
+            assert THIN_ZERO_OVERLAP not in assessment.detail  # 放行的不留待核对标记
 
     def test_page_of_the_costar_in_the_same_cast_list_is_not_released(self) -> None:
         """库里的影片都与页面那位同在一份出演名单 (``shared_only``): 必是另一个人, 作品表与本人页面重合也不放行."""
