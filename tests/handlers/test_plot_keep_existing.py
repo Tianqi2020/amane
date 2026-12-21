@@ -322,7 +322,7 @@ async def test_second_layer_record_of_the_current_input_counts_as_unchanged(
 def test_prior_and_source_plots_ignore_the_old_nfo() -> None:
     from types import SimpleNamespace
 
-    from amane.handlers.scrape import _prior_plots, _source_plot
+    from amane.handlers.scrape import _prior_plots, _source_had_boilerplate, _source_plot
 
     prior = SimpleNamespace(
         raw={"local_nfo": {"plot": "旧 NFO 的简介。"}, "dmm": {"plot": "原文。"}},
@@ -335,6 +335,12 @@ def test_prior_and_source_plots_ignore_the_old_nfo() -> None:
     # 来源站快照里有宣传套话: 库里的译文可能是按没去套话的原文译的, 不能凭去完套话后相同就算「原文没变」.
     boxed = SimpleNamespace(raw={"dmm": {"plot": "原文。\n特集\n某某ストアはこちら！"}}, field_sources={"plot": "dmm"})
     assert _source_plot(boxed) is None  # type: ignore[arg-type]
+    # 旧译文行可能是按带套话的原文译的: 两种写法都列出; 库里的译文也就不能当基线.
+    assert _prior_plots(boxed) == ["原文。\n特集\n某某ストアはこちら！", "原文。"]  # type: ignore[arg-type]
+    assert _source_had_boilerplate(boxed)  # type: ignore[arg-type]
+    assert not _source_had_boilerplate(prior)  # type: ignore[arg-type]
+    assert not _source_had_boilerplate(nfo)  # type: ignore[arg-type]
+    assert not _source_had_boilerplate(None)
 
 
 @pytest.mark.asyncio

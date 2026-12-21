@@ -1043,6 +1043,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         plot_history = any(name == str(MetadataField.PLOT) for name, _ in prior_records) or (
             str(MetadataField.PLOT) in await self._translation_history(prior)
         )
+        # (fork) 来源快照里的原文带着现在会去掉的套话: 库里的简介是按带套话的原文译的 (译文里也有那句声明), 同样不立基线
+        plot_history = plot_history or _source_had_boilerplate(prior)
         with collect_failures() as recorder, translation_log() as translation_events, prior_translations(prior_records):
             if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
@@ -3755,17 +3757,39 @@ def _later(value: str | None, than: str | None) -> bool:
 
 
 def _prior_plots(prior: Metadata | None) -> list[str]:
-    """库里各网上来源快照里的简介原文 (旧原文; 基线判断用). 旧 NFO 的简介不算 (它不是原文)."""
+    """库里各网上来源快照里的简介原文 (旧原文; 基线判断用). 旧 NFO 的简介不算 (它不是原文).
+
+    (fork) 快照存来源原文, 套话在取值时才去: 原样与去掉套话后的两种写法都列出 -- 缓存里的旧译文行可能是按其中任一种译的
+    (清理规则改过之前送翻译的是没去干净的原文).
+    """
     if prior is None:
         return []
-    plots = (
+    plots = [
         snap.get("plot")
         for key, snap in (prior.raw or {}).items()
         if isinstance(snap, Mapping) and key.split(":", 1)[0] != NFO_SOURCE
-    )
-    # (fork) 快照里是来源原文, 与取值同口径去掉宣传套话再比.
-    cleaned = (strip_promo_boilerplate(p) for p in plots if isinstance(p, str))
-    return [p.strip() for p in cleaned if p and p.strip()]
+    ]
+    forms: list[str] = []
+    for plot in plots:
+        if not isinstance(plot, str):
+            continue
+        for form in (plot, strip_promo_boilerplate(plot)):
+            if form and form.strip() and form.strip() not in forms:
+                forms.append(form.strip())
+    return forms
+
+
+def _source_had_boilerplate(prior: Metadata | None) -> bool:
+    """(fork) 库里简介的来源站快照里的原文带着现在的规则会去掉的套话 (库里的译文可能连声明一起译了)."""
+    if prior is None:
+        return False
+    source = str((prior.field_sources or {}).get(str(MetadataField.PLOT)) or "").split(",")[0]
+    if not source or source.split(":", 1)[0] == NFO_SOURCE:
+        return False
+    raw = prior.raw or {}
+    snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
+    plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
+    return isinstance(plot, str) and (strip_promo_boilerplate(plot) or "").strip() != plot.strip()
 
 
 def _unmask_blocked() -> bool:

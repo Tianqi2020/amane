@@ -282,6 +282,32 @@ async def test_plot_from_old_nfo_or_unknown_source_is_not_a_baseline(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source_plot", "expected"),
+    [
+        # 来源原文带着现在会去掉的声明: 库里的译文是连声明一起译的, 不当基线, 按去掉声明的原文重译
+        ("あらすじ。\n※当作品において18歳未満の出演者はおりません。", "在线译文"),
+        # 对照: 原文没有套话, 库里的合格译文照常当基线
+        ("あらすじ。", "库里原有的合格中文简介。"),
+    ],
+)
+async def test_translation_of_a_source_with_boilerplate_is_not_a_baseline(
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
+    source_plot: str,
+    expected: str,
+) -> None:
+    await _handler(repo, resource_store, source_plot, None).handle(_online())
+    await repo.upsert_metadata(number=NUMBER, plot="库里原有的合格中文简介。")
+    translator, _cache = translator_for(CountingModel("在线译文"))
+
+    await _handler(repo, resource_store, source_plot, translator).handle(_online())
+    assert await _plot(repo) == expected
+
+
+@pytest.mark.asyncio
 async def test_actors_kept_for_model_skip_namesake_and_costar_writes(
     repo: Repository, resource_store: ResourceStore, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
