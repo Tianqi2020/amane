@@ -437,24 +437,24 @@ async def test_provider_id_withdrawal_applies_and_reverts(repo: Repository) -> N
     assert back is not None and back.provider_ids == {"minnano": "123", "wikidata": "Q1"}
 
 
-def test_aliases_listed_only_by_weak_pages_are_withdrawn() -> None:
-    """(用户 12-21 第 8 项) 只凭名字规则采用的弱页面列过的别名撤; 别的站也列着的不动."""
-    weak = ActorMetadata(name="展示名", aliases=["混进来的人", "共有的名字"])
-    good = ActorMetadata(name="展示名", aliases=["共有的名字"])
+def test_blocked_site_aliases_are_withdrawn_but_manual_ones_stay() -> None:
+    """(用户 12-21 第 2 轮) 写入前被拦下的别名 (另一位的展示名 / 生日差 5 年以上的页面主名): 站点列过的撤, 手工加的不动;
+    第 1 轮「只有弱页面列过的别名也撤」已取消."""
+    weak = ActorMetadata(name="展示名", aliases=["混进来的人", "只有弱页面有的读音"])
     plan = plan_withdrawal(
         display_name="展示名",
-        aliases=["混进来的人", "共有的名字"],
+        aliases=["混进来的人", "只有弱页面有的读音", "手工加的人"],
         field_sources={},
         values={},
         untrusted={},
-        snapshots={"minnano": weak, "javdb": good},
-        weak_alias_sites=["minnano"],
+        snapshots={"minnano": weak},
+        blocked_aliases=["混进来的人", "手工加的人"],
     )
     assert [a.name for a in plan.aliases] == ["混进来的人"]
 
 
-def test_weak_pages_alone_do_not_withdraw_provider_ids() -> None:
-    """弱页面只撤别名; 没有整条不用的站时, 快照以外来源的外部编号不动."""
+def test_blocked_aliases_alone_do_not_withdraw_provider_ids() -> None:
+    """拦下的别名只撤别名; 没有整条不用的站时, 快照以外来源的外部编号不动."""
     plan = plan_withdrawal(
         display_name="展示名",
         aliases=[],
@@ -464,6 +464,6 @@ def test_weak_pages_alone_do_not_withdraw_provider_ids() -> None:
         snapshots={"minnano": ActorMetadata(name="展示名")},
         kept={"minnano": ActorMetadata(name="展示名")},
         provider_ids={"fanza": "1045817"},
-        weak_alias_sites=["minnano"],
+        blocked_aliases=["別人"],
     )
     assert not plan.provider_ids

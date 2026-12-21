@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorField, ActorGender
 from .actor_dup import normalize_id
-from .actor_identity import SiteStatus, identity_key, known_name_origins, source_group
+from .actor_identity import SiteStatus, identity_key, known_name_origins
 
 __all__ = [
     "POSITIVE_EVIDENCE_STATUSES",
@@ -169,7 +169,7 @@ def plan_withdrawal(
     locked: Collection[ActorField] = (),
     display_shared: bool = False,
     provider_ids: Mapping[str, str] | None = None,
-    weak_alias_sites: Collection[str] = (),
+    blocked_aliases: Collection[str] = (),
 ) -> WithdrawPlan:
     """回撤计划.
 
@@ -178,26 +178,25 @@ def plan_withdrawal(
     ``snapshots``: 站点结果 (本次结果盖在库里存的快照上), 用来认别名出自哪些站.
     ``kept``: 本次被采用的站点结果, 字段回退到其中第一个给值的; 没有就清空 (性别例外: 保留原值, 只撤来源记录).
     ``values``: 演员当前的字段值 (记原值).
-    ``weak_alias_sites``: (fork, 用户 12-21 第 8 项) 只凭名字规则采用的弱页面 (``actor_identity.weak_sites``): 它们不再写别名, 只有它们列过的别名也撤 (别的站也列着的不动).
+    ``blocked_aliases``: (fork, 用户 12-21 第 2 轮) 本次写入前被拦下的别名 (另一位演员的展示名、生日与强来源差 5 年以上的页面的主名, 见
+    ``handlers/actor_scrape._clean_aliases``): 库里有、又是站点列过的照撤 (手工加的不动). 第 1 轮的「只有弱页面列过的别名也撤」已取消.
     ``provider_ids``: 演员当前的外部编号; 给过它的页面全是整条不用的站、被采用的站都没给的撤 (同字段口径, 不受别名收窄).
     """
     plan = WithdrawPlan()
-    if not untrusted and not weak_alias_sites:
+    if not untrusted and not blocked_aliases:
         return plan
     kept = kept or {}
     display_key = identity_key(display_name) if display_name else ""
     bad = _qualifying_sites(untrusted, snapshots, display_key, display_shared=display_shared)
-    alias_bad = bad | set(weak_alias_sites)
+    blocked = {key for name in blocked_aliases if (key := identity_key(name))}
     alias_locked = ActorField.ALIASES in locked
 
     names = [a for a in aliases if a and a != display_name and identity_key(a) != display_key]
     origins = known_name_origins(names, snapshots)
     for name in names:
         sites = origins.get(name, frozenset())
-        if not sites or not sites <= alias_bad:
-            continue  # 没有站点列过 (手工) 或还有可信的站列着: 不动
-        if not sites <= bad and len({source_group(site) for site in sites}) >= 2:
-            continue  # (fork) 只因弱页面才算不可信的别名: 两个以上独立来源组都列着就算印证, 与合并时同口径
+        if not sites or not (sites <= bad or identity_key(name) in blocked):
+            continue  # 没有站点列过 (手工) 或还有可信的站列着、又没被拦: 不动
         if alias_locked:
             plan.skipped_locked.append(f"别名:{name}")
             continue
