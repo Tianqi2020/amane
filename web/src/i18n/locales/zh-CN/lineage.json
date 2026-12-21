@@ -156,11 +156,12 @@
     "lockedFields": "候选与库里不同但被锁定的字段: {{list}}",
     "rawOnlySites": "来源库没有当前快照、用库里旧快照的站: {{list}}",
     "adopt": "采用选中的 ({{n}}) · 只刮削, 不整理",
-    "adoptNote": "采用 = 对选中的片按来源库快照重新刮削并写库 (不请求网站、不调模型、不整理落盘). 注意: 采用不是纯离线, 会下载 / 物化图片, 并可能排演员刮削等后续任务.",
+    "adoptNote": "采用 = 对选中的片按来源库快照重新刮削并写库 (不请求网站、不调模型、不整理落盘). 图片保持现值; 图片已不在当前候选里的片会另排「只重做图片」(先用缓存, 联网只为下载图片), 也可能排演员刮削等后续任务.",
     "adopted": "已排 {{n}} 个采用任务, 跳过 {{skipped}} 部",
     "adoptFailed": "采用失败",
     "staleSince": "判定早于 (本地时间)",
     "resume": "续跑",
+    "unmaskReview": "打码「{{masked}}」定不下 (候选: {{options}}), 采用后进「打码还原」审核由人定",
     "spellingOnly": "仅写法不同",
     "changedSites": "来源库当前快照与库里记的不同的站: {{list}}",
     "adoptStale": "{{n}} 部的结果在你审过之后又重算过, 已拒绝采用, 请刷新后重新核对.",
@@ -168,7 +169,7 @@
     "adoptConfirmMessage": "将对选中的 {{n}} 部片重新刮削并写库 (不整理). 这一步会联网下载图片、可能排演员刮削等后续任务, 不是纯离线.",
     "adoptConfirmLabel": "采用",
     "latestOnlyNote": "每部片只留最新一次的重算结果: 之后别的运行重算过同一部片, 这里就看不到它了.",
-    "adoptNetworkNote": "注意: 采用不是纯离线, 会下载 / 物化图片, 并可能排演员刮削等后续任务.",
+    "adoptNetworkNote": "注意: 图片已不在当前候选里的片, 采用后会另排「只重做图片」下载新图, 也可能排演员刮削等后续任务.",
     "fields": {
       "title": "标题",
       "release": "发行日期",
@@ -185,7 +186,11 @@
       "scores": "各站评分",
       "rating": "综合评分",
       "external_ids": "外部 ID",
-      "source_urls": "来源网址"
+      "source_urls": "来源网址",
+      "poster_urls": "海报",
+      "thumb_urls": "封面",
+      "trailer_urls": "预告片",
+      "extrafanart_urls": "剧照"
     },
     "steps": {
       "translate": "翻译",

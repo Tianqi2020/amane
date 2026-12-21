@@ -159,6 +159,7 @@ from .identity import (
     exclude_by_witness,
     exclusions_by_key,
     image_barred_sites,
+    is_nfo_witness_mark,
     judge_new_sites,
     judge_sites,
     parse_date,
@@ -3279,6 +3280,20 @@ def rejudge_identity_marks(enabled: bool = True) -> Generator[None]:
         _REJUDGE_MARKS.reset(token)
 
 
+_VOID_WITNESS_MARKS: ContextVar[bool] = ContextVar("void_witness_marks", default=False)
+
+
+@contextmanager
+def void_witness_marks(enabled: bool = True) -> Generator[None]:
+    """(fork) 块内只读快照上「用旧 NFO 当证人判出来的」旧标记 (``identity.is_nfo_witness_mark``) 去掉, 其余旧标记照旧沿用.
+    离线重判与旧标记冲突、退回沿用旧标记重算时用: 旧 NFO 不参与身份判断 (用户 12-19 定), 沿用的只能是站与站之间核对得出的标记."""
+    token = _VOID_WITNESS_MARKS.set(enabled)
+    try:
+        yield
+    finally:
+        _VOID_WITNESS_MARKS.reset(token)
+
+
 _FROZEN_RAW: ContextVar[Mapping[str, Any] | None] = ContextVar("frozen_raw", default=None)
 
 
@@ -3361,6 +3376,12 @@ def _witness_marked(snapshot: Mapping[str, Any]) -> bool:
     """排除标记是用户文件证据 / 用户手改值定的 (``WITNESS_BASIS`` / ``USER_WITNESS_BASIS``): 站级核对重算不出来, 离线重判兜底来源时保留."""
     mark = snapshot.get(IDENTITY_MARK)
     return isinstance(mark, Mapping) and mark.get("basis") in (WITNESS_BASIS, USER_WITNESS_BASIS)
+
+
+def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
+    """(fork) 排除 / 搁置标记是以前用旧 NFO 当证人判出来的 (``is_nfo_witness_mark``, 已作废)."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_witness_mark(mark)
 
 
 def is_identity_marked_or_noted(snapshot: Mapping[str, Any]) -> bool:
@@ -3455,7 +3476,7 @@ async def _fetch_one(
         if (
             keep_marked
             and snap
-            and _REJUDGE_MARKS.get()
+            and (_REJUDGE_MARKS.get() or (_VOID_WITNESS_MARKS.get() and _nfo_witness_marked(snap)))
             and site not in RESCUE_SOURCE_IDS
             and is_identity_marked_or_noted(snap)
         ):

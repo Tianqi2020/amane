@@ -3,7 +3,7 @@
 - 片名写中文版时 ``<originaltitle>`` 写日文原名 (``NfoView.original_title``).
 - 演员名换成中文版时性别表跟着改键, 去掉男演员的判断不受影响.
 - 「只用可靠的」不用机翻; 没有中文版、机翻失败的退回原名.
-写 NFO、算第三层依据与过期检查都用同一份副本 (``nfo_view``), 中文版变了 NFO 就算过期; 没拿到的图片 / 预告片网址也不进这份副本.
+写 NFO、算第三层依据与过期检查都用同一份副本 (``nfo_view``), 中文版变了 NFO 就算过期; 复制进库路径的与没拿到的图片 / 预告片网址也不进这份副本.
 """
 
 from __future__ import annotations
@@ -48,11 +48,13 @@ async def nfo_view(
     metadata: Metadata,
     actor_genders: Mapping[str, ActorGender] | None,
     download_kinds: Collection[DownloadableResource] = (),
+    local_kinds: Collection[DownloadableResource] = (),
 ) -> NfoView:
-    """``download_kinds`` 是设置里下载的种类: 这些种类没拿到的网址不进副本 (见 ``media/nfo_obtained.py``)."""
-    keys = obtained_url_keys(metadata, download_kinds)
+    """``local_kinds`` 是复制进库路径的种类: 网址不进副本; ``download_kinds`` 是设置里下载的种类: 没拿到的网址不进副本
+    (见 ``media/nfo_obtained.py``)."""
+    keys = obtained_url_keys(metadata, download_kinds, local_kinds)
     obtained = await repo.usable_resource_keys(keys) if keys else set()
-    updates: dict[str, object] = dict(obtained_url_updates(metadata, download_kinds, obtained))
+    updates: dict[str, object] = dict(obtained_url_updates(metadata, download_kinds, local_kinds, obtained))
     names, genders = await _name_updates(repo, cfg, metadata, actor_genders)
     updates.update(names)
     if not updates:

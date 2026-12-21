@@ -50,9 +50,11 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
         self._nfo_config = nfo_config
         self._name_zh = name_zh
         self._download_kinds = download_kinds
+        self._copy_kinds: dict[int, frozenset[DownloadableResource]] = {}  # (fork) 各库复制进库路径的种类
 
     async def _query(self, store: OutputsStore, payload: OutputsStaleCheckPayload) -> OutputQuery:
         libraries = await self._repo.list_libraries()
+        self._copy_kinds = {lib.id: frozenset(lib.copy_resources) for lib in libraries if lib.id is not None}  # (fork)
         store.register_libraries([(root, lib.id) for lib in libraries if lib.id is not None for root in lib.roots])
         query = OutputQuery(metadata_id=payload.metadata_id)
         if payload.library_id is not None:
@@ -88,7 +90,8 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
                 genders = await self._repo.get_film_actor_genders(metadata) if metadata is not None else None
                 if metadata is not None and self._name_zh is not None:  # (fork)
                     kinds = self._download_kinds() if self._download_kinds is not None else ()
-                    view = await nfo_view(self._repo, self._name_zh(), metadata, genders, kinds)
+                    local = self._copy_kinds.get(row["library_id"], frozenset()) if row.get("library_id") else ()
+                    view = await nfo_view(self._repo, self._name_zh(), metadata, genders, kinds, local)
                     metadata, genders = view.metadata, view.actor_genders
                 verdict = await classify(row, metadata, options, genders)
                 result.checked += 1

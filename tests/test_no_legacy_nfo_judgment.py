@@ -116,6 +116,7 @@ FLAG_PLUMBING: dict[str, str] = {
     "handlers/sources_backfill.py": "导入记录: 补存量是否读磁盘 NFO",
     "handlers/untouched_context.py": "展示: 引用字段列映射",
     "lineage/recorder.py": "展示: 来历阶段名",
+    "lineage/rule_changes_movie.py": "展示: 影片规则文件路径清单 (CI 查漏登记), 不读旧 NFO",
     "observability/provenance.py": "展示: 来历阶段名",
     "reviews/rejudge/costar.py": "展示: 引用来源常量",
     "scheduler/auto_retranslate.py": "导入记录: 自动重译沿用排队任务的标志",

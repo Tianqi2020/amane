@@ -1,6 +1,7 @@
 """RECOMPUTE: 离线重算. 用来源库的当前快照、按当前规则与设置, 在沙盒里跑一遍刮削管线 (``ScrapeHandler`` + ``scrape_sandbox``), 与主库里这部片的当前值比对.
 
-复用刮削管线本身, 不另写一套聚合; 不请求网站、不读 NAS、不写主库 / 第二层的取值与判定 / NFO / 图片, 不排后续任务, 默认不调模型.
+复用刮削管线本身, 不另写一套聚合; 不请求网站、不读 NAS、不写主库 / 第二层的取值与判定 / NFO / 图片, 默认不调模型;
+只有 ``adopt_differs`` (规则登记的自动重跑, ``handlers/rule_rerun.py``) 才在跑完后排离线采用的后续任务.
 只写第二层 ``lineage.db`` 里的 ``recompute_runs`` / ``recompute_results`` (见 ``lineage/recompute.py``). 采用重算结果走 ``ScrapePayload(offline=True)`` 的普通刮削.
 
 按影片 id 升序分批; 每批结束写一次结果与进度 (含 ``last_id``), 取消 / 中断后用 ``run_id`` 续跑; 单部片失败只记 ``failed``, 不影响其它.
@@ -25,14 +26,16 @@ from ..build_info import code_version
 from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
-from ..lineage.rule_changes import RULE_CHANGES, _last_judgment_times
+from ..lineage.rule_changes import RULE_CHANGES, _last_processed_times
+from ..lineage.rule_reruns import mark_rerun
 from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
 from ..sources import runtime as sources_runtime
 from .models import RecomputePayload, RecomputeResult, ScrapePayload
-from .protocol import TaskHandler, TaskResult
+from .protocol import FollowupTask, TaskHandler, TaskResult
 from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
+from .rule_rerun import adopt_followups
 from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandbox
 
 if TYPE_CHECKING:
@@ -108,7 +111,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             if payload.stale_since is None:
                 raise ValueError("scope=stale_since 要给 stale_since")
             since = payload.stale_since if payload.stale_since.tzinfo else payload.stale_since.replace(tzinfo=UTC)
-        times = await _last_judgment_times(lineage)
+        times = await _last_processed_times(lineage)
         return [i for i in live if (t := times.get(i)) is None or t < since]
 
     async def handle(self, payload: RecomputePayload) -> TaskResult[RecomputeResult]:
@@ -124,9 +127,21 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         run_id = payload.run_id or uuid.uuid4().hex[:12]
         previous = await store_api.get_run(lineage, run_id) if payload.run_id else None
         counts: Counter[str] = Counter((previous or {}).get("counts") or {})
-        after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
-        if after is not None:
-            ids = [i for i in ids if i > after]
+        if payload.allow_model_calls:
+            # (fork) 用户 2026-12-21 定: 先译日文, 简介是英文的片排到最后, 日文都译完再切英译模型统一译 (见 ``llm/model_switch``).
+            # 不按 id 顺序跑, 续跑看这次运行已经写进结果表的片, 不看游标.
+            after = payload.after_id
+            if after is not None:
+                ids = [i for i in ids if i > after]
+            if previous is not None:
+                finished = await store_api.run_metadata_ids(lineage, run_id)
+                ids = [i for i in ids if i not in finished]
+            english = await self._repo.romanized_plot_ids()
+            ids = [i for i in ids if i not in english] + [i for i in ids if i in english]
+        else:
+            after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
+            if after is not None:
+                ids = [i for i in ids if i > after]
         total = len(ids) + int(counts["done"])
         params = payload.model_dump(mode="json", exclude={"metadata_ids"})
         params["metadata_count"] = len(payload.metadata_ids)
@@ -230,6 +245,12 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             duration_s=round(time.monotonic() - started, 2),
             processes=int(params["processes_used"]),
         )
+        followups: list[FollowupTask] = []
+        if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
+            followups, result.auto_held = await adopt_followups(self._repo, lineage, run_id)
+            result.auto_adopted = len(followups)
+        if payload.rule_change_ids:
+            await mark_rerun(lineage, payload.rule_change_ids, run_id=run_id, task_id=task_id)
         # 离线重算跑完的汇总 (逐片的结果在结果表里, 日志里只留这一条: 范围、各状态数、改动最多的字段、耗时)
         logger.info(
             "recompute finished",
@@ -245,8 +266,10 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             top_fields=dict(sorted(result.by_field.items(), key=lambda kv: (-kv[1], kv[0]))[:10]),
             duration_s=result.duration_s,
             processes=result.processes,
+            auto_adopted=result.auto_adopted,
+            auto_held=len(result.auto_held),
         )
-        return TaskResult(success=True, result=result)
+        return TaskResult(success=True, result=result, followups=followups)
 
     async def _digests(self, ids: Sequence[int], sources: SourcesStore, rating_cfg: RatingConfig) -> dict[int, str]:
         """这批片各自的输入摘要: 主库当前行 (更新时间、锁) + 各站快照内容哈希 + 评分设置 + 规则变更登记 + 代码版本.

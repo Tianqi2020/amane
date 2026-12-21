@@ -7,7 +7,7 @@
 - `handlers/scrape.py::ScrapeHandler._handle` 里取 `sb = current_sandbox()` (`handlers/scrape_sandbox.py`). `sb is None` (所有普通刮削) 时行为与以前完全一样; 非空时:
   - 快照来自 `SourcesStore.current_movie_raw` (站集合以库里 `raw` 为准, 内容取来源库当前行, 再叠加 `_stale` / `_identity` / `_rescue` / `_restored_from` 标记; 来源库没有当前行的站退回库里的快照, 记进 `raw_only_sites`);
   - 所有站只用缓存: 不请求网站、不请求兜底站、不读 NAS 上的旧 NFO、不算 oshash / 文件见证里的磁盘部分;
-  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, v1 不比较 (`lineage/recompute.py::NOT_COMPARED_FIELDS`).
+  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`).
 - 沙盒里的仓库是 `SandboxRepo` 代理: 只读方法 (前缀 `get_` / `list_` / `has_` / `count_` / `find_` / `load_` 与 `READ_METHODS`) 照常转给真仓库, 其余方法抛 `SandboxWriteBlocked` 并记入 `blocked_writes` (出现就是程序缺陷, 该片记 `failed`).
 - 合同测试 `tests/handlers/test_scrape_sandbox_contract.py` 用 AST 检查: `_handle` 里每一处写操作 (仓库写方法、登记过的写函数、把 `self._repo` 交给未登记函数) 必须在 `if sb is None` 保护下, 或在「沙盒停点」之后. 新增写操作忘了挂保护, 测试就不过.
 
@@ -25,13 +25,13 @@
 
 ## 任务 `RECOMPUTE`
 
-载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片), `allow_model_calls` (默认 false), `max_per_second` (默认 30, 几个子进程合计), `concurrency` / `processes` (见下), `batch` (默认 200), `run_id` / `after_id` (续跑).
+载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片), `allow_model_calls` (默认 false), `max_per_second` (默认 30, 几个子进程合计), `concurrency` / `processes` (见下), `batch` (默认 200), `run_id` / `after_id` (续跑; 调模型的运行把简介是英文的片排到最后、不按 id 顺序, 续跑跳过这次运行已写进结果表的片).
 
 - 按影片 id 升序分批; 每批结束写一次结果与进度 (`last_id`); 取消 / 中断后用 `run_id` 续跑, 沿用编号与计数, 从 `last_id` 之后接着做. 限速是各部开始时刻至少相隔 `1 / max_per_second`.
 - **并行两层**: `concurrency` 是一个进程里同时算几部 (叠起数据库等待; 本进程调模型时不超过 `llm.max_concurrency`); `processes` 是分给几个子进程 (`handlers/recompute_pool.py`): 一个 Python 进程同一时刻只有一个线程在算, 计算 (聚合、规整、比对) 只用到一个核. 空 = 自动 (影片不少于 `AUTO_MIN_MOVIES` 时取逻辑核数的三分之一, 最多 `AUTO_MAX_PROCESSES`), 允许调模型时也分: 父进程建跨进程状态 (`llm/shared_slots.py`, 随 `WorkerJob.slots` 交给子进程, 挂在模型闸门上), 各模型调用点经 `offline` 的接入点合用并发名额 (`llm.max_concurrency` 与 CLI 并发)、各客户端的发起间隔与 CLI 额度冷却; 译文缓存与裁决留存由子进程直接写, CLI 单次时限缩到 `recompute.CLI_TIMEOUT_SECONDS`. 父进程只分发 (小份、谁空给谁、限速在交出前) 与按 id 顺序落表, 游标 / 计数 / 续跑 / 取消语义不变; 取消或出错时子进程直接结束, 子进程起不来退回本进程 (`RecomputeResult.processes` 记实际用了几个). 子进程的组装在 `app/recompute_worker.py`: 与 `start_app` 同一份设置与 `build_handlers`, 只读 (主库与 `lineage.db` 都 `query_only`, 后者也不建表、不回填; 不迁移、不起 worker 与定时任务), 日志经队列转回父进程写 app.log (`observability/process_logs.py`, 带 task_id 与 `worker_pid`); 入口经 bootstrap 注入 (`AppRuntime.recompute_worker`), 打包版靠 `scripts/pyinstaller_entry.py` 的 `freeze_support`. 单进程与多进程的结果应逐部相同, 用 `scripts/recompute_bench.py` 在数据副本上比对与测速.
 - 单部片失败只记 `failed` (不影响其它); 比对只看「刮削会写进库」的文本 / 数值 / 名单字段, 比较是**精确**的 (名单按 `lineage/rows.py::expand` 的逐项、按顺序比), 只有写法不同 (`match_key` 相同: 全半角、大小写、简繁) 的另标 `spelling_only` (仍算差异, 不当 same, 界面单独标出); 综合评分按当前评分设置重新派生. `COMPARED_FIELDS` 由合同测试保证等于第二层登记字段 (`RECORDED`) 减去图片 / 预告地址; `needs_model` 的映射见 `lineage/recompute.py::needs_model_fields` (`adjudicate:unmask` -> 标题 / 简介 / 系列; 身份裁决与不认识的标签 -> 整部片). **锁定字段**单列为 `locked` (重算与采用都不会改它们), **需要模型才算得出的字段**单列为 `needs_model`, 都不计入 `changed`.
 - 状态: `same` / `differs` / `needs_model` / `failed`.
-- 只写第二层 `lineage.db` 的两张表 (只追加, 同一部片只留最新结果行): `recompute_runs` (一次运行一行, 进度变化追加新行取代旧行) 与 `recompute_results` (列含 `changed_fields`、`needs_model`、`locked_fields`、`blocked_side_effects`、`raw_only_sites`、`sources_only_sites`; `detail` 是 zstd JSON, 只有 `differs` 的有, 记 `{字段: {stored, candidate}}`). **不写** `field_values` / `identity_judgments`, 不写主库、NFO、图片, 不排任何后续任务 (含整理); `held_types` 里的 `organize` 不受影响.
+- 只写第二层 `lineage.db` 的两张表 (只追加, 同一部片只留最新结果行): `recompute_runs` (一次运行一行, 进度变化追加新行取代旧行) 与 `recompute_results` (列含 `changed_fields`、`needs_model`、`locked_fields`、`blocked_side_effects`、`raw_only_sites`、`sources_only_sites`; `detail` 是 zstd JSON, 只有 `differs` 的有, 记 `{字段: {stored, candidate}}`, 候选里还有定不下的打码处时带 `unmask_review` (候选写法, 来自 `SandboxOutcome.unmask_review`; 采用后写下的还原记录进打码还原审核)). **不写** `field_values` / `identity_judgments`, 不写主库、NFO、图片, 不排任何后续任务 (含整理); `held_types` 里的 `organize` 不受影响.
 - 任务并发 1, 与会改名 / 并入分类与演员的任务 (`FACET_NAMES_SYNC`、`FACET_DEDUP`、`ACTOR_DUP_MERGE`、`REVIEW_REJUDGE`) 互斥, 与刮削不互斥. 不在 `REQUEUE_REASONS` 里 (中断后不自动重排, 用 `run_id` 续跑).
 
 ## 接口
@@ -42,13 +42,17 @@
 | `GET /api/recompute/runs` | 运行列表 (状态、进度、各状态计数) |
 | `GET /api/recompute/runs/{run_id}/results?status=&field=&page=` | 该次运行的逐片结果 (**每部片只留最新一次的结果**: 之后别的运行重算过同一部片, 这里就看不到它了; 过滤与分页在 SQL 里做) |
 | `GET /api/recompute/results/{metadata_id}` | 单片结果与逐字段差异 (`stored` / `candidate`) |
-| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过. 请求可带 `digests` (影片 id -> 审过的结果 `digest`): 与当前结果的候选摘要不等 (审过之后又重算过) 的拒绝并列进响应的 `stale`, 提示重新审 |
+| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过. 身份重判冲突 (`rejudge_conflict`) 的照样采用: 那份结果是退回沿用站与站之间的旧标记算的 (旧 NFO 证人标记照样作废, `aggregate/engine.py::void_witness_marks`), 采用走同一分支. 请求可带 `digests` (影片 id -> 审过的结果 `digest`): 与当前结果的候选摘要不等 (审过之后又重算过) 的拒绝并列进响应的 `stale`, 提示重新审 |
 
 `ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值. 采用时标签收敛不登记未知类别、不落译名、解锁与翻译健康记录都放在「确定不需要模型」之后 (或跳过), 需要模型时什么都不写.
 
-**采用会联网** (G3): 「采用」不是纯离线——它走普通刮削的后半段, 会**下载 / 物化图片** (封面、缩略图、预告、剧照) 并可能排后续任务 (如 `ACTOR_SCRAPE` 补演员资料); 只有「抓站点数据」这一段是离线的 (快照来自来源库、不请求兜底站、不调模型). 界面「采用」按钮旁有同样的说明. 离线重算本身 (只算不采用) 完全不联网.
+**采用本身不联网**: 离线刮削 (`offline=True`) 只写文本字段, 图片字段保持库里现值; 同一判据 (`lineage/image_drift.py`) 判出图片现值已不在候选里时, 写库后排一个「只重做图片」的后继 (`handlers/scrape.py::_image_redo_followups`, `parts={images}`、先用缓存、不整理), 联网只为下载图片. 采用也可能排其它后续任务 (如 `ACTOR_SCRAPE`). 离线重算本身 (只算不采用) 完全不联网.
 
 界面在系统页「来源追溯」分页最下面的「离线重算」一节: 发起 (范围、每秒几部、「允许调用模型」默认关并说明)、运行列表、按状态 / 字段筛选的结果表、逐字段差异展开、多选「采用 (只刮削, 不整理)」.
+
+## 规则登记与自动重跑
+
+改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change: none <理由>`. 开发版启动时 (`app/bootstrap.py`, worker 启动前) `handlers/rule_rerun.py::queue_rule_rerun` 对还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 跑完记下这些登记已重跑, 并对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 取消 / 失败不记已重跑 (下次启动再排), 已有离线重算在排队 / 运行时这次不排. 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
 
 ## 存量与验收
 

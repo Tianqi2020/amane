@@ -30,6 +30,7 @@ from ..aggregate import (
     frozen_snapshots,
     rejudge_identity_marks,
     title_noise_patterns,
+    void_witness_marks,
 )
 from ..aggregate.actor_merge import (
     ActorEntity,
@@ -41,7 +42,7 @@ from ..aggregate.engine import (
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
 )
-from ..aggregate.identity import WITNESS_BASIS, WitnessDecision, build_views, released_status
+from ..aggregate.identity import WitnessDecision, build_views, is_nfo_witness_mark, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.pinned import pinned_urls  # (fork)
@@ -125,6 +126,7 @@ from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
+from ..lineage.image_drift import image_drift  # (fork)
 from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
@@ -242,6 +244,7 @@ from .scrape_sandbox import (
     build_sandbox_raw,
     current_sandbox,
     current_snapshots,
+    unmask_review_of,
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
@@ -793,13 +796,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         aggregate_rescue_fields = rescue_fields  # 闭包里取这一刻的类型 (后面会改写 rescue_fields)
 
-        async def _aggregate(rejudge: bool) -> AggregateResult:
+        async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
                 cache_only_sites(
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
                 frozen_snapshots(stored.raw if stored is not None else None),
                 rejudge_identity_marks(rejudge),
+                void_witness_marks(void_witness),  # (fork)
                 fresh_sites([str(name) for name in payload.fresh_sites], hint_from_dict(payload.fresh_hint)),
                 pinned_urls(pins),  # (fork)
                 title_noise_patterns(start_hot.scraping.title_noise_patterns),
@@ -845,9 +849,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 有意用 cache_raw (点名重刷的站已排除): 重判冲突只看这次当缓存复用的快照, 点名重刷的站不是复用
         if rejudge_on and (rejudge_conflict := self._rejudge_conflict(result, cache_raw or {})):
             # 重判把作品身份字段的来源换成了原本被排除 / 搁置的站, 或重判后见证失信而旧标记带硬维度冲突: 不采信重判, 沿用旧标记重算
-            # (重算结果标「身份重判冲突」, 采用时跳过, 检查脚本能看到).
+            # (重算结果标「身份重判冲突」留痕). (fork) 沿用的只是站与站之间核对得出的旧标记 (旧 NFO 证人标记照样作废), 这份结果没用到重判,
+            # 采用照常 (与身份无关的修正不再卡住); 离线采用会走到同一分支, 结果一致.
             current().warning("identity rejudge conflicts with the old marks, keeping them", reasons=rejudge_conflict)
-            result = await _aggregate(False)
+            result = await _aggregate(False, void_witness=True)
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)
@@ -1043,6 +1048,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         plot_history = any(name == str(MetadataField.PLOT) for name, _ in prior_records) or (
             str(MetadataField.PLOT) in await self._translation_history(prior)
         )
+        # (fork) 来源快照里的原文带着现在会去掉的套话: 库里的简介是按带套话的原文译的 (译文里也有那句声明), 同样不立基线
+        plot_history = plot_history or _source_had_boilerplate(prior)
         with collect_failures() as recorder, translation_log() as translation_events, prior_translations(prior_records):
             if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
@@ -1127,6 +1134,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         offline_kept: frozenset[MetadataField] = IMAGE_FIELDS if sb is None and payload.offline else frozenset()
         kept_offline = sorted(map(str, offline_kept))
         adopt_kept = model_kept | offline_kept  # 写库时保持库里现值的字段 (需要模型的 + 离线不联网的)
+        # (fork) 保持库里现值的简介 (取自旧 NFO / 网上没给值) 也按现行规则去宣传套话: 去过的库里值照写, 不再整列保持.
+        plot_cleaned = _clean_kept_plot(
+            result,
+            prior,
+            {*_legacy_nfo_fields(result.field_sources), *unsupplied_kept}
+            - adopt_kept
+            - set(scope.keep_fields)
+            - held_by_lock
+            - preserved_by_scope
+            - {f for f in map(_lock_field, locked_now) if f is not None},
+        )
+        if plot_cleaned:
+            unsupplied_kept = [f for f in unsupplied_kept if f is not MetadataField.PLOT]
         if sb is None and payload.offline and MetadataField.ACTORS not in model_kept:
             await self._record_year_namesakes(result, payload.number)  # 会写演员别名 / 待审: 离线采用放在闸门判定之后做
 
@@ -1173,6 +1193,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 same_number=same_number_states(
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
+                unmask_review=unmask_review_of(unmasked),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
                 voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
@@ -1381,6 +1402,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 拿开头的旧值带标记会把这次点击冲掉. 放行标记以写库前这一刻的为准.
         latest = await self._repo.get_metadata_by_number(payload.number, variant)
         prior = latest if latest is not None else prior
+        # (fork) 离线采用不动图片: 现值已不在按当前规则算出的候选里的, 写库后排一次「只重做图片」(先用缓存, 联网只为下载图片)
+        image_drifted = (
+            image_drift(prior, result.metadata, set(prior.locked_fields or []))
+            if payload.offline and scope.images and prior is not None
+            else {}
+        )
 
         # 「重新开始」重提的刮削: 旧 NFO 导入成功后才清上一轮的字段审核 (没导入成功什么也不动); 导入留下的锁已在上面规划好, 随 upsert 解开.
         cleared_reviews = 0
@@ -1446,7 +1473,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep_fields=[
                     *scope.keep_fields,
                     *adopt_kept,
-                    *_legacy_nfo_fields(result.field_sources),
+                    *(
+                        f
+                        for f in _legacy_nfo_fields(result.field_sources)
+                        if not (plot_cleaned and f is MetadataField.PLOT)
+                    ),
                     *unsupplied_kept,
                 ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持; 取自旧 NFO 的字段、网上没给值的字段保持现值
                 keep_links=scope.keep_links or model_kept_links,
@@ -1612,6 +1643,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
         actor_followups = await self._actor_scrape_followups(meta.actors) if scope.actor_followups else []  # (fork)
+        image_followups = _image_redo_followups(payload, variant, meta.id, sorted(image_drifted))  # (fork)
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
         organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
 
@@ -1687,7 +1719,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 else None,
                 field_disagreements=[FieldDisagreement.model_validate(item) for item in result.field_disagreements],
             ),
-            followups=[*actor_followups, *organize_followups],
+            followups=[*actor_followups, *image_followups, *organize_followups],
         )
 
     def _swap_masked_sources(
@@ -2549,7 +2581,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
         """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
-        # (fork) 旧标记里 ``basis == file_witness`` 的是以前用旧 NFO 当证人判出来的 (用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
+        # (fork) 以前用旧 NFO 当证人判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
         # 重判后不再被它挡回; 只保留站与站之间核对得出的标记. 作废了哪些站见 ``_voided_witness_marks``.
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
@@ -2557,7 +2589,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
-            and snap[IDENTITY_MARK].get("basis") != WITNESS_BASIS
+            and not is_nfo_witness_mark(snap[IDENTITY_MARK])
         }
         if not marked:
             return []
@@ -2575,14 +2607,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     @staticmethod
     def _voided_witness_marks(old_raw: Mapping[str, Any]) -> list[str]:
-        """旧标记里「用旧 NFO 当证人判出来的」(``basis == file_witness``, 排除 / 搁置) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
+        """旧标记里「用旧 NFO 当证人判出来的」(``is_nfo_witness_mark``, 排除 / 搁置) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
         return sorted(
             key
             for key, snap in old_raw.items()
             if isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
-            and snap[IDENTITY_MARK].get("basis") == WITNESS_BASIS
+            and is_nfo_witness_mark(snap[IDENTITY_MARK])
         )
 
     @staticmethod
@@ -3769,17 +3801,39 @@ def _later(value: str | None, than: str | None) -> bool:
 
 
 def _prior_plots(prior: Metadata | None) -> list[str]:
-    """库里各网上来源快照里的简介原文 (旧原文; 基线判断用). 旧 NFO 的简介不算 (它不是原文)."""
+    """库里各网上来源快照里的简介原文 (旧原文; 基线判断用). 旧 NFO 的简介不算 (它不是原文).
+
+    (fork) 快照存来源原文, 套话在取值时才去: 原样与去掉套话后的两种写法都列出 -- 缓存里的旧译文行可能是按其中任一种译的
+    (清理规则改过之前送翻译的是没去干净的原文).
+    """
     if prior is None:
         return []
-    plots = (
+    plots = [
         snap.get("plot")
         for key, snap in (prior.raw or {}).items()
         if isinstance(snap, Mapping) and key.split(":", 1)[0] != NFO_SOURCE
-    )
-    # (fork) 快照里是来源原文, 与取值同口径去掉宣传套话再比.
-    cleaned = (strip_promo_boilerplate(p) for p in plots if isinstance(p, str))
-    return [p.strip() for p in cleaned if p and p.strip()]
+    ]
+    forms: list[str] = []
+    for plot in plots:
+        if not isinstance(plot, str):
+            continue
+        for form in (plot, strip_promo_boilerplate(plot)):
+            if form and form.strip() and form.strip() not in forms:
+                forms.append(form.strip())
+    return forms
+
+
+def _source_had_boilerplate(prior: Metadata | None) -> bool:
+    """(fork) 库里简介的来源站快照里的原文带着现在的规则会去掉的套话 (库里的译文可能连声明一起译了)."""
+    if prior is None:
+        return False
+    source = str((prior.field_sources or {}).get(str(MetadataField.PLOT)) or "").split(",")[0]
+    if not source or source.split(":", 1)[0] == NFO_SOURCE:
+        return False
+    raw = prior.raw or {}
+    snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
+    plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
+    return isinstance(plot, str) and (strip_promo_boilerplate(plot) or "").strip() != plot.strip()
 
 
 def _unmask_blocked() -> bool:
@@ -3814,6 +3868,45 @@ def _lock_field(name: str) -> MetadataField | None:
         return MetadataField(name)
     except ValueError:
         return None
+
+
+def _image_redo_followups(
+    payload: ScrapePayload, variant: str, metadata_id: int, fields: Sequence[str]
+) -> list[FollowupTask]:
+    """(fork) 离线采用后图片现值已不在当前候选里 (``fields``): 「只重做图片」的刮削后继, 按库里快照重挑并下载, 不为它请求来源站; 不整理."""
+    if not fields:
+        return []
+    current().info("offline adopt queues image redo", number=payload.number, fields=list(fields))
+    redo = ScrapePayload(
+        number=payload.number,
+        content_type=payload.content_type,
+        variant=variant,
+        media_file_id=payload.media_file_id,
+        parts={ScrapePart.images},
+        no_organize=True,
+    )
+    return [
+        FollowupTask(
+            key=f"image-redo:{metadata_id}",
+            task_type=TaskType.SCRAPE,
+            payload=redo.model_dump(mode="json"),
+            priority=-1,
+        )
+    ]
+
+
+def _clean_kept_plot(result: AggregateResult, prior: Metadata | None, kept: Collection[MetadataField]) -> bool:
+    """(fork) 要保持库里现值的简介 (``kept`` 含简介) 去过宣传套话后与库里不同时: 去过的库里值与库里的来源填回 ``result``, 返回真 (写库照写这份,
+    不列入 ``keep_fields``). 保持的是库里的值, 不是旧 NFO 快照的值; 套话规则只在取值时用, 库里留下的旧值也照现行规则去, 否则规则改过后永远去不掉."""
+    if prior is None or not prior.plot or MetadataField.PLOT not in kept:
+        return False
+    cleaned = strip_promo_boilerplate(prior.plot)
+    if not cleaned or cleaned.strip() == prior.plot.strip():
+        return False
+    result.metadata.plot = cleaned
+    if source := (prior.field_sources or {}).get(str(MetadataField.PLOT)):
+        result.field_sources[str(MetadataField.PLOT)] = source
+    return True
 
 
 def _legacy_nfo_fields(field_sources: Mapping[Any, str]) -> list[MetadataField]:

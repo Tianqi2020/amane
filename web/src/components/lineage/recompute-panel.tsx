@@ -77,6 +77,25 @@ function show(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+interface UnmaskReviewSpan {
+  masked: string;
+  options: string[];
+}
+
+/** 差异明细里 ``unmask_review`` 的各处 (后端 ``SandboxOutcome.unmask_review``); 格式不对的项跳过. */
+function unmaskReviewSpans(value: unknown): UnmaskReviewSpan[] {
+  if (!Array.isArray(value)) return [];
+  const out: UnmaskReviewSpan[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || !("masked" in item) || !("options" in item))
+      continue;
+    const { masked, options } = item;
+    if (typeof masked !== "string" || !Array.isArray(options)) continue;
+    out.push({ masked, options: options.filter((o): o is string => typeof o === "string") });
+  }
+  return out;
+}
+
 function ResultDetail({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
   const fieldLabel = useFieldLabel();
@@ -91,10 +110,20 @@ function ResultDetail({ metadataId }: { metadataId: number }) {
         </Text>
       )}
       {entries.map(([name, diff]) => (
-        <Text key={name} size="xs" style={{ wordBreak: "break-all" }}>
-          <b>{fieldLabel(name)}</b>: {show(diff.stored)} → {show(diff.candidate)}
-          {(data.spelling_only ?? []).includes(name) ? ` (${t("recompute.spellingOnly")})` : ""}
-        </Text>
+        <Stack key={name} gap={0}>
+          <Text size="xs" style={{ wordBreak: "break-all" }}>
+            <b>{fieldLabel(name)}</b>: {show(diff.stored)} → {show(diff.candidate)}
+            {(data.spelling_only ?? []).includes(name) ? ` (${t("recompute.spellingOnly")})` : ""}
+          </Text>
+          {unmaskReviewSpans(diff.unmask_review).map((span, i) => (
+            <Text key={i} size="xs" c={toneColor("warning")}>
+              {t("recompute.unmaskReview", {
+                masked: span.masked,
+                options: span.options.join(" / "),
+              })}
+            </Text>
+          ))}
+        </Stack>
       ))}
       {(data.needs_model ?? []).length > 0 && (
         <Text size="xs" c="dimmed">

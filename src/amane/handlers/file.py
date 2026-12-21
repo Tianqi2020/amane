@@ -1048,10 +1048,19 @@ async def apply_file_operations(
         source_library=library,
         legacy_context=legacy_context,
         nfo_names=(
-            (lambda: nfo_view(repo, config.name_zh, metadata, actor_genders, config.scraping.download_resources))
+            (
+                lambda: nfo_view(
+                    repo,
+                    config.name_zh,
+                    metadata,
+                    actor_genders,
+                    config.scraping.download_resources,
+                    set(copy_resources) if copy_resources is not None else set(DownloadableResource),
+                )
+            )
             if write_nfo
             else None
-        ),  # (fork)
+        ),  # (fork) 复制进库路径的种类不写网址, 只下载的写拿到的
     )
     if fop.outcome is PlaceOutcome.PLACED and write_nfo and metadata.id is not None:
         await record_provenance(repo, metadata.id, config, [ProvenanceStage.NFO_WRITE])

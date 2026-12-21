@@ -27,6 +27,7 @@ from ..enums import MetadataField
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from . import append_only as ao
+from .image_drift import image_drift
 
 if TYPE_CHECKING:
     from ..config import RatingConfig
@@ -66,7 +67,8 @@ PLAIN_FIELDS = ("title", "release", "release_physical", "release_digital", "runt
 DICT_FIELDS = ("external_ids", "source_urls")
 COMPARED_FIELDS: tuple[str, ...] = (*PLAIN_FIELDS, *NAME_FIELDS, *NAME_LIST_FIELDS, "scores", "rating", *DICT_FIELDS)
 NOT_COMPARED_FIELDS: tuple[str, ...] = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls")
-"""v1 不比较: 地址要等物化 (下载 / 裁切) 才定下来, 重算停在物化之前."""
+"""不逐值比较: 地址要等物化 (下载 / 裁切) 才定下来, 重算停在物化之前. (fork) 只看现值还在不在候选里 (``lineage/image_drift.py``),
+不在就算进差异 (采用排「只重做图片」)."""
 
 UNMASK_FIELDS = ("title", "plot", "series")
 """打码还原裁决 (``adjudicate:unmask``) 会改的字段."""
@@ -264,6 +266,8 @@ def compare(
             "stored": have[name],
             "candidate": want[name],
             **({"spelling_only": True} if spelling else {}),
+            # (fork) 候选里还有定不下的打码处: 列出候选写法, 采用后进「打码还原」审核由人定
+            **({"unmask_review": outcome.unmask_review[name]} if name in outcome.unmask_review else {}),
         }
         if lock_name(name) in locked_now:
             result.locked.append(name)
@@ -271,6 +275,9 @@ def compare(
         result.changed.append(name)
         if spelling:
             result.spelling_only.append(name)
+    for name, diff in image_drift(stored, outcome.metadata, locked_now).items():  # (fork)
+        result.detail[name] = diff
+        result.changed.append(name)
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
     new_sources = dict(getattr(outcome, "field_sources", None) or {})
     barred = barred_sites(outcome)  # (fork)
@@ -492,6 +499,15 @@ async def needs_model_movie_ids(store: LineageStore, prefix: str) -> set[int]:
         f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'needs_model' "
         f"AND EXISTS (SELECT 1 FROM json_each({RESULTS}.needs_model) WHERE value LIKE ? || '%')",
         [prefix],
+    ) as cur:
+        return {int(r[0]) for r in await cur.fetchall()}
+
+
+async def run_metadata_ids(store: LineageStore, run_id: str) -> set[int]:
+    """(fork) 这次运行已经写进结果表 (且没被后来的运行取代) 的片: 不按 id 顺序跑的运行据此续跑."""
+    conn = await store.connection()
+    async with conn.execute(
+        f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND run_id = ?", [run_id]
     ) as cur:
         return {int(r[0]) for r in await cur.fetchall()}
 

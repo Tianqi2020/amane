@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from ..aggregate.rescue import RESCUE_MARK
 from ..aggregate.stale import CONSENSUS_MARK, IDENTITY_MARK, STALE_MARK
+from ..aggregate.unmask import FieldUnmask, UnmaskStatus
 from ..llm.offline import OfflineGate
 
 if TYPE_CHECKING:
@@ -112,12 +113,29 @@ class SandboxOutcome:
     voided_witness_marks: list[str] = field(default_factory=list)
     """离线重判时作废的旧标记 (``basis == file_witness``: 以前用旧 NFO 当证人判出来的排除 / 搁置) 的站键; 它们不再挡住重判结果."""
     rejudge_conflict: list[str] = field(default_factory=list)
-    """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了旧的身份标记, 重算结果不可采用."""
+    """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了站与站之间核对得出的旧身份标记 (留痕; 结果照常可采用)."""
     tag_glyph_target: Any = None
     """写库时标签归并用的字形目标 (开了标签翻译且目标是中文时非空), 供重算预演写库时的名字规整."""
+    unmask_review: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    """字段 -> 还原后仍定不下、要人工判定的打码处 (``masked`` / ``options`` / ``context``): 重算的差异明细据此列出候选写法,
+    采用后写下的还原记录进「打码还原」审核 (``unmask_review_of``)."""
     written_raw: dict[str, dict[str, Any]] = field(default_factory=dict)
     """(fork) 真写库时 ``raw`` 会变成的样子 (沙盒快照上盖本次的快照与重判后的身份标记, 与 ``upsert_metadata`` 的按站合并同一口径);
     重算预演写库时的名字规整用它 (演员名靠同片别的网上来源当见证归到哪位, 要看重判之后的标记, 不是沙盒里的旧标记)."""
+
+
+def unmask_review_of(unmasked: Iterable[FieldUnmask]) -> dict[str, list[dict[str, Any]]]:
+    """还原结果里仍待人工判定 (``REVIEW``) 的打码处, 按字段列出; 没有的字段不出现."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for item in unmasked:
+        pending = [
+            {"masked": span.masked, "options": list(span.options), "context": span.context}
+            for span in item.spans
+            if span.status is UnmaskStatus.REVIEW
+        ]
+        if pending:
+            out[str(item.field)] = pending
+    return out
 
 
 @dataclass

@@ -91,10 +91,10 @@ _PROMO_FEATURE = re.compile(
 )
 # 旧版 DMM 页面 (及其机翻): 简介末尾「特集 / 特辑」单独成行作标题, 下一行是入口 (「…はこちら！」或只有专题名).
 _PROMO_FEATURE_BLOCK = re.compile(r"(?:\A|\n)[▼▽■□◆◇●○★☆※ \t]*特[集辑][ \t]*[:：]?[ \t]*\n[^\n]*\s*\Z")
-# 商品 / 法务 / 特典配送的注意书き (不是剧情): 「※」起头的一段 (【※…】整段, 不带括号的删到句号、下一个「※」或行尾, 年龄声明后的英文括注一并),
+# 商品 / 法务 / 特典配送的注意书き (不是剧情): 括号整段 (【※…】, 特典配送通知也有不带「※」的) 或「※」起头的一段 (不带括号的删到句号、下一个「※」或行尾, 年龄声明后的英文括注一并),
 # 里面有下列固定说法才删; 「※」只是正文里的强调或题材说明 (「※BDSMとは…」「※通常版+15分…」) 不动.
 _JA_NOTICE_UNIT = re.compile(
-    r"[【\[［][ \t]*※[^】\]］\n]{1,200}[】\]］]"
+    r"[【\[［][ \t]*※?[^】\]］\n]{1,200}[】\]］]"
     r"|※[^\n。※]{1,200}(?:。|(?=※)|$)(?:[ \t]*[(（][ \t]*All[^)）\n]{0,120}[)）])?",
     re.MULTILINE,
 )
@@ -106,14 +106,24 @@ _JA_NOTICE_MARKERS = re.compile(
 )
 # 出演合意声明: 第二句不带「※」, 整段删到「ご理解のほどお願いいたします」.
 _JA_CONSENT_NOTICE = re.compile(
-    r"※[ \t]*本作は出演者合意の元に[^\n]*?(?:ご理解のほど(?:よろしく)?お願い(?:いた|致)します。?|$)", re.MULTILINE
+    r"※[ \t]*本作は出演者合意の元に[^\n]*?(?:ご理解のほど(?:よろしく)?お願い(?:いた|致)します。?|$)"
+    r"|[（(][ \t]*※?[ \t]*出演者[^）)\n]{0,40}(?:同意|合意)[^）)\n]{0,30}撮影[^）)\n]{0,20}[）)]",
+    re.MULTILINE,
 )
+# 鉴赏警告整段 (「※…ショッキングな映像が含まれます。18歳未満の方…鑑賞をご遠慮ください。…音声の乱れがございます。ご了承ください。」):
+# 从「※」删到「ご了承 / ご理解ください。」, 段里要有鉴赏谢绝或画质声明才删.
+_JA_WARNING_BLOCK = re.compile(r"※[^\n※]{1,400}?(?:ご了承|ご理解)(?:ください|下さい|願います)[^\n。※]{0,10}。")
+_JA_WARNING_MARKERS = re.compile(r"(?:鑑賞|視聴)を(?:ご)?遠慮|(?:映像|画像|音声)[^。\n]{0,8}乱れ")
 # 存档 DMM 页的促销活动说明: 从行首「タイトルに… / 特典は…」删到末尾, 里面要有「対象作品」和「特典 / プレゼント」.
 _JA_CAMPAIGN_TAIL = re.compile(r"(?:\A|\n)(?:タイトルに|特典は)[^\n]*(?:\n[^\n]*)*\Z")
 # 画质声明的中文机翻版 (「【※图片、音轨可能会有损坏的情况…敬请谅解】」等): 括号里同时有画面类词、声音类词与声明用语.
 _ZH_QUALITY_NOTICE = re.compile(
-    r"[【\[［(（][ \t]*※?[^】\]］)）\n]{0,60}?(?:图像|图片|画面|影像|画像)[^】\]］)）\n]{0,8}?(?:声音|音频|音轨|音声)"
-    r"[^】\]］)）\n]{0,80}[】\]］)）][ \t]*※?"
+    r"[※*＊]?[【\[［(（][ \t]*[※*＊]?[^】\]］)）\n]{0,60}?(?:图像|图片|画面|影像|画像)[^】\]］)）\n]{0,8}?(?:声音|音频|音轨|音声)"
+    r"[^】\]］)）\n]{0,80}[】\]］)）][ \t]*[※*＊]?"
+)
+# 出演合意声明的中文机翻版 (「（与出演者签订了同意书后进行拍摄）」): 括号里有演员类词、同意 / 合意与拍摄.
+_ZH_CONSENT_NOTICE = re.compile(
+    r"[（(][^）)\n]{0,20}(?:演员|演員|表演者|出演者|出演人员)[^）)\n]{0,20}(?:同意|合意)[^）)\n]{0,20}拍摄[^）)\n]{0,10}[）)]"
 )
 _ZH_QUALITY_WORDS = ("谅解", "缺陷", "不良", "质量", "混乱", "损坏", "扭曲", "失真", "干扰", "杂音")
 # 年龄 / 成人 cosplay 声明的中文机翻版: 以「※ / * / ＊」起句 (机翻常把「※」写成「*」), 句中有年龄声明的固定说法才删,
@@ -127,6 +137,7 @@ _ZH_AGE_NOTICE = re.compile(
     rf"(?:未满|未滿|不满|不滿)\s*(?:18|十八)\s*周?[岁歲][^。\n]{{0,4}}{_ZH_CAST}"
     rf"|(?:18|十八)\s*周?[岁歲]以下的?{_ZH_CAST}"
     rf"|{_ZH_CAST}[^。\n]{{0,6}}(?:均|全|都)[^。\n]{{0,3}}?\d+\s*周?[岁歲]以上的?成年"
+    rf"|{_ZH_CAST}[^。\n]{{0,6}}(?:均|全|都)[^。\n]{{0,3}}?(?:年满|已满|满)\s*(?:18|十八)\s*周?[岁歲]"
     r"|成年[^。\n]{0,16}(?:制服|校服)[^。\n]{0,8}(?:(?i:cosplay)|角色扮演|扮演)"
     r"|成年[^。\n]{0,8}(?:(?i:cosplay)|角色扮演|扮演)[^。\n]{0,6}(?:制服|校服)"
 )
@@ -205,6 +216,10 @@ def _drop_ja_notice(match: re.Match[str]) -> str:
     return "" if _JA_NOTICE_MARKERS.search(match.group()) else match.group()
 
 
+def _drop_ja_warning(match: re.Match[str]) -> str:
+    return "" if _JA_WARNING_MARKERS.search(match.group()) else match.group()
+
+
 def _drop_ja_campaign(match: re.Match[str]) -> str:
     block = match.group()
     return "" if "対象作品" in block and ("特典" in block or "プレゼント" in block) else block
@@ -249,8 +264,10 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     text = _PROMO_COUPON.sub(_drop_promo_coupon, text)
     text = _JA_CAMPAIGN_TAIL.sub(_drop_ja_campaign, text)
     text = _JA_CONSENT_NOTICE.sub("", text)
+    text = _JA_WARNING_BLOCK.sub(_drop_ja_warning, text)
     text = _JA_NOTICE_UNIT.sub(_drop_ja_notice, text)
     text = _ZH_QUALITY_NOTICE.sub(_drop_zh_quality, text)
+    text = _ZH_CONSENT_NOTICE.sub("", text)
     text = _ZH_NOTICE_UNIT.sub(_drop_zh_age, text)
     text = _PROMO_FEATURE_BLOCK.sub("", text)
     text = _PROMO_FEATURE.sub("", text)

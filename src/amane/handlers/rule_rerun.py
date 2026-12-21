@@ -1,0 +1,127 @@
+"""(fork) 影片规则登记的自动重跑: 规则合入之后存量不会自己按新规则重算, 这里让开发版启动后自动补上.
+
+形状: 启动时 (``app/bootstrap.py``, worker 启动前) ``queue_rule_rerun`` 找出还没重跑过的影片登记 (``RULE_CHANGES`` 里
+``subject=movie`` 且 ``lineage/rule_reruns.py`` 没有记录的), 排一次全库离线重算 (``RecomputePayload`` 带 ``adopt_differs`` 与
+``rule_change_ids``, 不调模型); 重算跑完时 (``handlers/recompute.py``) 记下这些登记已重跑, 并用 ``adopt_followups`` 对这次运行
+「有差异」的片排离线采用 (后继任务, 与 ``POST /api/recompute/adopt`` 同一份载荷 ``adopt_payload``).
+
+- **不自动采用的**: 有字段从有值变成空 (``lost_fields``) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
+  规则缺陷最常见的样子就是把一批片的某个字段清空, 这类改动要人看过.
+- **不排的**: 库里没有影片时直接记成已重跑 (第二层还没建时不记, 也不建库); 已有离线重算在排队 / 运行时这次不排, 下次启动再看; 重算被取消 / 失败不记已重跑,
+  下次启动再排.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from ..db.models import TaskGroupKind, TaskType
+from ..lineage import append_only as ao
+from ..lineage import recompute as store_api
+from ..lineage.rule_changes import RULE_CHANGES, RuleChange
+from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids
+from .models import RecomputePayload, ScrapePayload
+from .protocol import FollowupTask
+
+if TYPE_CHECKING:
+    from ..db.models import Metadata
+    from ..db.repository import Repository
+    from ..lineage.store import LineageStore
+
+logger = structlog.get_logger()
+
+ADOPT_PRIORITY = -1
+"""自动采用排在用户手动提交的任务之后."""
+
+
+def adopt_payload(meta: Metadata) -> ScrapePayload:
+    """采用一部片的重算结果: 来源库快照、不请求、不调模型 (``offline``), 不整理."""
+    return ScrapePayload(
+        number=meta.number,
+        content_type=meta.content_type,
+        variant=meta.variant or "",
+        offline=True,
+        no_organize=True,
+    )
+
+
+def _empty(value: Any) -> bool:
+    return value is None or value == "" or (isinstance(value, Sequence | Mapping) and not value)
+
+
+def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str]:
+    """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算."""
+    return sorted(
+        name
+        for name, diff in detail.items()
+        if name in changed
+        and isinstance(diff, Mapping)
+        and not _empty(diff.get("stored"))
+        and _empty(diff.get("candidate"))
+    )
+
+
+def pending_movie_rules(done: set[str], changes: Sequence[RuleChange] = RULE_CHANGES) -> list[str]:
+    return [c.id for c in changes if c.subject == "movie" and c.id not in done]
+
+
+async def queue_rule_rerun(
+    repo: Repository, store: LineageStore | None, changes: Sequence[RuleChange] = RULE_CHANGES
+) -> int | None:
+    """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``."""
+    if store is None:
+        return None
+    if not await repo.live_metadata_ids():
+        # 库里没有影片: 记成已重跑; 第二层还没建 (新装) 时不为记这一笔去建库, 之后刮进来的片会让下次启动重算一遍 (结果都是相同)
+        if Path(store.path).exists():
+            await mark_rerun(store, pending_movie_rules(await rerun_rule_ids(store), changes), run_id="", task_id=None)
+        return None
+    pending = pending_movie_rules(await rerun_rule_ids(store), changes)
+    if not pending:
+        return None
+    group = await repo.create_task_group(
+        TaskGroupKind.RECOMPUTE, "", {"source": "rule_rerun", "rule_changes": len(pending)}
+    )
+    task = await repo.create_task_if_none_active(
+        TaskType.RECOMPUTE,
+        RecomputePayload(scope="all", adopt_differs=True, rule_change_ids=pending),
+        group_id=group.id,
+    )
+    if task is None:
+        if group.id is not None:
+            await repo.delete_task_group_if_empty(group.id)
+        logger.info("rule rerun deferred, recompute already active", rule_changes=len(pending))
+        return None
+    logger.info("rule rerun queued", task_id=task.id, rule_changes=pending)
+    return task.id
+
+
+async def adopt_followups(repo: Repository, store: LineageStore, run_id: str) -> tuple[list[FollowupTask], list[int]]:
+    """这次运行里当前结果为「有差异」的片: 可自动采用的排离线采用, 有字段变空的不采用. 返回 (后继任务, 不采用的影片 id)."""
+    conn = await store.connection()
+    rows = await ao.current_rows(conn, store_api.RESULTS, {"run_id": run_id, "status": "differs"})
+    followups: list[FollowupTask] = []
+    held: list[int] = []
+    for row in rows:
+        metadata_id = int(row["metadata_id"])
+        detail = store_api.unpack_detail(row.get("detail")).get("fields", {})
+        if lost_fields(detail, json.loads(row.get("changed_fields") or "[]")):
+            held.append(metadata_id)
+            continue
+        meta = await repo.get_metadata(metadata_id)
+        if meta is None:
+            continue
+        followups.append(
+            FollowupTask(
+                key=f"adopt:{metadata_id}",
+                task_type=TaskType.SCRAPE,
+                payload=adopt_payload(meta).model_dump(mode="json"),
+                priority=ADOPT_PRIORITY,
+            )
+        )
+    return followups, sorted(held)

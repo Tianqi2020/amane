@@ -59,7 +59,7 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 长文本 (`plot` / 演员 `overview`) 存**纯文本**: 上游的 HTML 片段、HTML 实体、异体空白 (NBSP / 全角空格)、XML 非法字符在入库前归一, HTML 换行与段落变成 `\n` 与空行. 归一必须幂等, 只在聚合输出与落库写入两处发生 (见 `utils/text.py`), 因此 `raw` 快照、merge 输入与库内值是同一份规范文本; 消费端 (NFO 写出、前端) 不识别 HTML. 存量行在下次写入时被清理.
 
-`title` 开头的本片番号 (大小写、连字符、空格、0 填充的差异都算) 在同一入口 (`aggregate/engine.py::_normalize_source_text`, `utils/text.py::strip_number_prefix`) 对所有来源统一剥掉, 爬虫不各自处理; 它是确定性规则, 第一层快照里的标题因此也不带番号前缀. 标题里的促销标记按设置 `scraping.title_noise_patterns` (正则词表, 默认覆盖 4K 映像宣传、`（BOD）`、MGS 特典映像与配信 / 特典宣传括号) 整段去掉, 只在取值时做 (`aggregate/engine.py::_fill_scalar`, 词表经 `title_noise_patterns` 带入), 第一层快照与 `raw` 存来源原文, 改词表不让快照变; 清完为空则不动. 简介的宣传套话与商品 / 法务注意书き (`utils/text.py::strip_promo_boilerplate`) 同样只在取值时去, 快照存原文; 字段链、兜底、冲突比对与打码还原读快照时都先清再比, 只剩套话的候选不算有值, 送翻译的是清过的值.
+`title` 开头的本片番号 (大小写、连字符、空格、0 填充的差异都算) 在同一入口 (`aggregate/engine.py::_normalize_source_text`, `utils/text.py::strip_number_prefix`) 对所有来源统一剥掉, 爬虫不各自处理; 它是确定性规则, 第一层快照里的标题因此也不带番号前缀. 标题里的促销标记按设置 `scraping.title_noise_patterns` (正则词表, 默认覆盖 4K 映像宣传、`（BOD）`、MGS 特典映像与配信 / 特典宣传括号) 整段去掉, 只在取值时做 (`aggregate/engine.py::_fill_scalar`, 词表经 `title_noise_patterns` 带入), 第一层快照与 `raw` 存来源原文, 改词表不让快照变; 清完为空则不动. 简介的宣传套话与商品 / 法务注意书き (`utils/text.py::strip_promo_boilerplate`) 同样只在取值时去, 快照存原文; 字段链、兜底、冲突比对与打码还原读快照时都先清再比, 只剩套话的候选不算有值, 送翻译的是清过的值; 写库保持库里现值的简介 (取自旧 NFO / 网上没给值) 也照现行规则清, 清后不同就写清过的库里值 (`handlers/scrape.py::_clean_kept_plot`).
 
 ### `field_sources`
 

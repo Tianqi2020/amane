@@ -21,6 +21,7 @@ from amane.handlers.scrape_sandbox import (
     current_sandbox,
     sandbox,
 )
+from amane.lineage import recompute as store_api
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LineageStore
 from amane.llm import LLMTranslator, TranslationCache, offline
@@ -635,6 +636,49 @@ async def test_sandbox_keeps_old_marks_and_flags_conflict_when_rejudge_changes_t
 
 
 @pytest.mark.asyncio
+async def test_conflict_fallback_still_voids_old_nfo_witness_marks(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """重判冲突退回沿用旧标记时, 沿用的只是站与站之间的标记: 12-15 那批没写依据、只和旧 NFO 冲突的标记照样作废 (那个站照常供值)."""
+    jdb = "javdb"
+    data = {
+        DMM: yonaka(directors=["マサルパンサー"]),
+        BUS: yonaka(studio="Studio B"),
+        jdb: yonaka(series="真夜中シリーズ"),
+    }
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-16T07:09:59+00:00",
+        "site": DMM,
+        "conflicts_with": [BUS],
+    }
+    sb.raw[jdb]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-15T10:19:53+00:00",
+        "site": jdb,
+        "conflicts_with": ["file_witness"],
+        "dimensions": ["runtime"],
+    }
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS, jdb]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.rejudge_conflict  # dmm 的站间旧标记挡回了重判
+    assert sb.outcome.metadata.directors == []  # dmm 仍被旧标记挡着
+    assert sb.outcome.metadata.series == "真夜中シリーズ"  # 旧 NFO 证人标记作废, javdb 照常供值
+    assert sb.outcome.voided_witness_marks == [jdb]
+
+
+@pytest.mark.asyncio
 async def test_sandbox_voids_old_file_witness_marks_and_does_not_report_a_conflict(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
@@ -678,6 +722,28 @@ def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
     assert check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old) == []  # 作废的标记不挡
     assert check(SimpleNamespace(field_sources={"title": "javbus"}, witness=None), old)  # 站与站核对得出的标记仍挡
     assert ScrapeHandler._voided_witness_marks(old) == ["dmm"]
+
+
+@pytest.mark.parametrize(
+    ("mark", "voided"),
+    [
+        ({"basis": "file_witness", "conflicts_with": ["javbus"]}, True),
+        # 12-15 那批没写 basis: 冲突对象只有旧 NFO 的同样作废
+        ({"conflicts_with": ["file_witness"], "dimensions": ["runtime", "actors", "title"]}, True),
+        # 与别的站一起判的: 去掉旧 NFO 后站与站的冲突仍在, 不作废
+        ({"conflicts_with": ["file_witness", "javbus"], "dimensions": ["date"]}, False),
+        ({"basis": "user_witness", "conflicts_with": ["file_witness"]}, False),
+        ({"conflicts_with": [], "dimensions": ["date"]}, False),
+        ({"dimensions": ["date"]}, False),
+    ],
+)
+def test_old_nfo_witness_marks_without_basis_are_voided(mark: dict[str, Any], voided: bool) -> None:
+    from types import SimpleNamespace
+
+    old = {"dmm": {"_identity": {"state": "excluded", **mark}}}
+    check: Any = ScrapeHandler._rejudge_conflict
+    assert ScrapeHandler._voided_witness_marks(old) == (["dmm"] if voided else [])
+    assert bool(check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old)) is not voided
 
 
 def test_user_witness_marks_are_not_voided() -> None:
@@ -826,3 +892,41 @@ async def test_sandbox_reports_same_number_picks_and_sites_kept_out_by_marks(
         "file_minutes": 142.0,
         "url": "https://dmm.example/cid=118moon003",
     }
+
+
+@pytest.mark.asyncio
+async def test_sandbox_lists_undecided_masks_and_recompute_detail_carries_the_candidates(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """库里标题是旧 NFO 补过字的写法, 网上各站都打码且几个字都能填: 重算候选保持打码, 差异明细列出候选写法 (采用后进打码还原审核)."""
+    masked = "女子●生 哀願調教 松本いちか"
+    data = {DMM: yonaka(title=masked), BUS: yonaka(title=masked, studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+    await repo.upsert_metadata(
+        number=NUMBER,
+        title="女子校生 哀願調教 松本いちか",
+        field_sources={**stored.field_sources, "title": "local_nfo"},
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.metadata.title == masked
+    review = sb.outcome.unmask_review["title"]
+    assert [item["masked"] for item in review] == ["●"] and {"校", "高"} <= set(review[0]["options"])
+
+    current = await repo.get_metadata(metadata_id)
+    assert current is not None
+    cmp = store_api.compare(current, sb.outcome, HotSettings().rating)
+    assert "title" in cmp.changed and cmp.detail["title"]["unmask_review"] == review
+    assert "unmask_review" not in cmp.detail.get("studio", {})

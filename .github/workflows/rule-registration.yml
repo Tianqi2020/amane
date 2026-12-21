@@ -1,0 +1,27 @@
+name: Rule registration
+
+# (fork) 改了影片规则文件的 PR 要在 src/amane/lineage/rule_changes_movie.py 登记规则变更 (开发版启动后据此自动重算并采用),
+# 或在 PR 正文写一行 `rule-change: none <理由>`. 改正文也会重跑 (edited).
+on:
+  pull_request:
+    branches: ["**"]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: movie rule changes registered
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check registration
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_rule_registration.py "$BASE_SHA"

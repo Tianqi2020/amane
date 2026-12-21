@@ -84,7 +84,7 @@ class RecomputeResultDetail(RecomputeResultItem):
     )
     rejudge_conflict: list[str] = Field(
         default_factory=list,
-        description="身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)",
+        description="身份重判冲突的原因 (非空: 这部片沿用了站与站之间核对得出的旧身份标记, 旧 NFO 证人标记照样作废; 结果没用到重判, 可以采用)",
     )
     voided_witness_marks: list[str] = Field(
         default_factory=list,

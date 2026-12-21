@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ...db.models import SortOrder, TaskGroupKind, TaskType
 from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
+from ...handlers.rule_rerun import adopt_payload  # (fork) 与自动重跑的采用同一份载荷
 from ...lineage import recompute as store_api
 from ...reviews.rejudge.service import rescrape_payload_for
 from ...scheduler.interactive import interactive_priority
@@ -117,21 +118,13 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
     for metadata_id in dict.fromkeys(body.metadata_ids):
         result = await store_api.get_result(store, metadata_id)
         meta = await repo.get_metadata(metadata_id) if result is not None and result["status"] == "differs" else None
-        if meta is None or (result or {}).get("rejudge_conflict"):  # 身份重判冲突的不采用
+        if meta is None:  # (fork) 身份重判冲突的也采用: 结果是沿用站与站的旧标记算的, 没用到重判
             skipped.append(metadata_id)
             continue
         if body.digests is not None and body.digests.get(metadata_id) != (result or {}).get("digest"):
             stale.append(metadata_id)
             continue
-        payloads.append(
-            ScrapePayload(
-                number=meta.number,
-                content_type=meta.content_type,
-                variant=meta.variant or "",
-                offline=True,
-                no_organize=True,
-            )
-        )
+        payloads.append(adopt_payload(meta))
     group = (
         await repo.create_task_group(
             TaskGroupKind.BATCH_SUBMIT, "", {"source": "recompute_adopt", "submissions": len(payloads)}

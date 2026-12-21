@@ -12,10 +12,12 @@ import pytest_asyncio
 
 from amane.aggregate.stale import IDENTITY_MARK, identity_mark
 from amane.config import HotSettings
+from amane.db.models import TaskType
 from amane.enums import GenreMappingAction, GenreMappingOrigin
 from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler, ScrapePayload
 from amane.lineage import recompute as store_api
 from amane.lineage import runtime as lineage_runtime
+from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LineageStore
 from amane.observability.recorder import _recorder_ctx
 from amane.parsing import ContentType
@@ -167,6 +169,34 @@ async def test_rule_change_shows_up_as_a_tags_difference_and_adopting_writes_the
     assert factory.total_fetches() == 0
     written = await repo.get_metadata(metadata_id)
     assert written is not None and written.tags == candidate
+
+
+@pytest.mark.asyncio
+async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrations(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 规则登记的自动重跑: 跑完对有差异的片排离线采用 (后继任务), 记下替哪些登记重跑过; 不带这两项的运行照旧不排后续."""
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    code = next(g.code for g in load_genres() if g.ja == "尻フェチ")
+    await repo.set_genre_mapping("巨乳", GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code)
+    handler, factory = _recompute(repo, resource_store)
+
+    plain = await handler.handle(RecomputePayload(scope="all", max_per_second=200))
+    assert plain.result is not None and plain.result.differs == 1 and plain.followups == []
+    assert await rerun_rule_ids(lineage) == set()
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="all", max_per_second=200, adopt_differs=True, rule_change_ids=["PR142", "PR266"])
+    )
+
+    assert outcome.success and outcome.result is not None
+    assert (outcome.result.differs, outcome.result.auto_adopted, outcome.result.auto_held) == (1, 1, [])
+    (followup,) = outcome.followups
+    assert followup.key == f"adopt:{metadata_id}" and followup.task_type is TaskType.SCRAPE
+    assert followup.payload["offline"] is True and followup.payload["no_organize"] is True
+    assert await rerun_rule_ids(lineage) == {"PR142", "PR266"}
+    assert factory.total_fetches() == 0
 
 
 @pytest.mark.asyncio
@@ -390,6 +420,21 @@ def test_compare_is_exact_marks_spelling_only_locked_and_needs_model() -> None:
     cmp = store_api.compare(stored, outcome, HotSettings().rating, labels=["translate:title"])
     assert cmp.needs_model == ["title"] or "title" in cmp.needs_model
     assert "title" not in cmp.changed  # 要模型才算得出的字段不计入差异
+
+
+def test_compare_counts_an_image_that_left_the_candidates_as_a_difference() -> None:
+    """图片不逐值比, 只看正在用的那张还在不在候选里: 不在就算差异 (采用后排「只重做图片」), 锁着的不算."""
+    from amane.db.models import Metadata
+
+    old, new = "https://old.invalid/a.jpg", "https://new.invalid/a.jpg"
+    _, outcome = _outcome(title="T", thumb_urls=[new])
+    cmp = store_api.compare(Metadata(number="X-1", title="T", thumb_urls=[old]), outcome, HotSettings().rating)
+    assert cmp.status == "differs" and cmp.changed == ["thumb_urls"]
+    assert cmp.detail["thumb_urls"] == {"stored": old, "candidate": new}
+    kept = Metadata(number="X-1", title="T", thumb_urls=[old], locked_fields=["thumb_urls"])
+    assert store_api.compare(kept, outcome, HotSettings().rating).status == "same"
+    still_there = Metadata(number="X-1", title="T", thumb_urls=[new])
+    assert store_api.compare(still_there, outcome, HotSettings().rating).status == "same"
 
 
 def test_needs_model_label_mapping_covers_unmask_and_identity() -> None:
@@ -633,6 +678,56 @@ async def test_concurrency_overlaps_movies_and_keeps_results_in_id_order(
     assert done.result.failed == 4  # 后 4 个 id 不存在: 只记失败, 不影响第一部
     row = await store_api.get_result(lineage, first)
     assert row is not None and row["status"] in ("same", "differs")
+
+
+@pytest.mark.asyncio
+async def test_model_run_puts_english_plot_movies_last_and_resumes_by_saved_rows(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 调模型的重算先跑日文, 简介是英文的片排到最后 (日文译完再切英译模型); 续跑看这次运行已写进结果表的片, 不看 id 游标."""
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    english = (await repo.upsert_metadata(number="ENG-001", plot="Mau is a newcomer on her very first shoot.")).id
+    later = (await repo.upsert_metadata(number="JPN-002", plot="あらすじです。")).id
+    assert english is not None and later is not None and first < english < later
+    scrape, _ = _handler(repo, resource_store, spy=True)
+    handler = RecomputeHandler(repo, scrape, lambda: HotSettings().rating, lambda: 1)
+    real = handler._one
+    order: list[int] = []
+
+    async def tracked(metadata_id: int, *args: object, **kwargs: object) -> dict:
+        order.append(metadata_id)
+        return await real(metadata_id, *args, **kwargs)  # type: ignore[arg-type]
+
+    handler._one = tracked  # type: ignore[method-assign]
+    ids = [first, english, later]
+
+    def payload(run_id: str | None = None) -> RecomputePayload:
+        return RecomputePayload(
+            scope="metadata_ids",
+            metadata_ids=ids,
+            batch=1,
+            concurrency=1,
+            max_per_second=200,
+            allow_model_calls=True,
+            run_id=run_id,
+        )
+
+    done = await handler.handle(payload())
+    assert order == [first, later, english]
+    assert done.result is not None and done.result.done == 3
+
+    # 中途断掉的运行: 只有排在前面的两部写进了结果表, 游标停在比英文那部 id 大的地方; 续跑只补英文那部.
+    run_id = done.result.run_id
+    conn = await lineage.connection()
+    await conn.execute(
+        "UPDATE recompute_results SET superseded_by = -1 WHERE run_id = ? AND metadata_id = ?", [run_id, english]
+    )
+    await conn.commit()
+    order.clear()
+    again = await handler.handle(payload(run_id=run_id))
+    assert order == [english]
+    assert again.result is not None and again.result.run_id == run_id
 
 
 @pytest.mark.asyncio

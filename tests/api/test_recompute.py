@@ -41,6 +41,7 @@ async def test_start_submits_one_task_at_a_time(client: AsyncClient, stop_worker
 async def test_runs_results_and_adopt(client: AsyncClient, app: FastAPI, stop_worker: None) -> None:
     store = app.state.runtime.lineage_store
     differs, same = await _movie(app, "AAA-001"), await _movie(app, "AAA-002")
+    conflicted = await _movie(app, "AAA-003")
     await store_api.save_run(
         store,
         run_id="r1",
@@ -64,21 +65,35 @@ async def test_runs_results_and_adopt(client: AsyncClient, app: FastAPI, stop_wo
                 "changed_fields": '["tags"]',
                 "detail": store_api.pack_detail({"tags": {"stored": ["a"], "candidate": ["b"]}}),
             },
+            {
+                # (fork) 身份重判冲突: 结果是沿用站与站的旧标记算的, 照样可以采用
+                **store_api.result_row(
+                    run_id="r1", metadata_id=conflicted, number="AAA-003", variant="", status="differs"
+                ),
+                "changed_fields": '["plot"]',
+                "detail": store_api.pack_detail(
+                    {"plot": {"stored": "旧", "candidate": "新"}}, {}, ["title 取自原本被 excluded 的站 hmv"]
+                ),
+            },
         ],
     )
 
     runs = (await client.get("recompute/runs")).json()["items"]
     assert runs[0]["run_id"] == "r1" and runs[0]["counts"] == {"differs": 1, "same": 1}
     listing = (await client.get("recompute/runs/r1/results", params={"status": "differs"})).json()
-    assert listing["total"] == 1 and listing["items"][0]["changed_fields"] == ["tags"]
+    assert listing["total"] == 2 and listing["items"][0]["changed_fields"] == ["tags"]
     assert (await client.get("recompute/runs/r1/results", params={"field": "title"})).json()["total"] == 0
     assert (await client.get("recompute/runs/nope/results")).status_code == 404
     detail = (await client.get(f"recompute/results/{differs}")).json()
     assert detail["detail"]["tags"] == {"stored": ["a"], "candidate": ["b"]}
 
-    adopted = await client.post("recompute/adopt", json={"metadata_ids": [differs, same, 999]})
+    assert detail["rejudge_conflict"] == [] and (await client.get(f"recompute/results/{conflicted}")).json()[
+        "rejudge_conflict"
+    ] == ["title 取自原本被 excluded 的站 hmv"]
+
+    adopted = await client.post("recompute/adopt", json={"metadata_ids": [differs, same, 999, conflicted]})
     assert adopted.status_code == 202
-    assert adopted.json()["submitted"] == 1 and sorted(adopted.json()["skipped"]) == sorted([same, 999])
+    assert adopted.json()["submitted"] == 2 and sorted(adopted.json()["skipped"]) == sorted([same, 999])
     task = await app.state.runtime.repo.get_task(adopted.json()["task_ids"][0])
     assert task is not None and task.type is TaskType.SCRAPE
     assert (

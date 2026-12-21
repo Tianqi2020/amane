@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import Actor, Metadata, Task, TaskStatus, TaskType
+from amane.lineage import recompute as store_api
 from amane.lineage.rule_changes import (
     RULE_CHANGES,
     RuleChange,
@@ -115,6 +116,39 @@ async def test_movie_pending_counts_by_last_judgment(client: HttpxClient, app: F
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_movie_with_a_current_same_recompute_result_after_the_rule_counts_as_rerun(
+    client: HttpxClient, app: FastAPI
+) -> None:
+    """(fork) 判定早于规则、但之后离线重算的当前结果是「相同」: 按新规则算过且与库里一致, 不算待重跑; 「有差异」或已被取代的「相同」照旧算."""
+    runtime = app.state.runtime
+    store = runtime.lineage_store
+    before = _EFFECTIVE - timedelta(days=1)
+    same, differs, superseded = [await _movie(app, n, judged_at=before) for n in ("SAME-001", "DIFF-001", "SUPE-001")]
+    await store_api.save_results(
+        store,
+        [
+            store_api.result_row(run_id="r1", metadata_id=same, number="SAME-001", variant="", status="same"),
+            store_api.result_row(run_id="r1", metadata_id=differs, number="DIFF-001", variant="", status="differs"),
+            store_api.result_row(run_id="r1", metadata_id=superseded, number="SUPE-001", variant="", status="same"),
+        ],
+    )
+    await store_api.save_results(
+        store,
+        [
+            store_api.result_row(
+                run_id="r2", metadata_id=superseded, number="SUPE-001", variant="", status="needs_model"
+            )
+        ],
+    )
+    conn = await store.connection()  # 结果行写在规则生效之后
+    await conn.execute("UPDATE recompute_results SET created_at = ?", ((_EFFECTIVE + timedelta(hours=1)).isoformat(),))
+    await conn.commit()
+
+    (status,) = await rule_change_statuses(runtime.repo, store, (_MOVIE,))
+    assert (status.total, status.pending) == (3, 2)  # DIFF-001 与 SUPE-001
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_actor_pending_counts_by_last_scraped_at(client: HttpxClient, app: FastAPI) -> None:
     runtime = app.state.runtime
     await _actor(app, "旧", scraped_at=_EFFECTIVE - timedelta(days=1))
@@ -148,7 +182,7 @@ async def test_rule_changes_endpoint_lists_registered_rules(client: HttpxClient,
     assert (
         set(items)
         == {c.id for c in RULE_CHANGES}
-        == {"PR125", "PR142", "PR313", "PR319", "PR321", "PR332", "PR343", "PR351"}
+        >= {"PR125", "PR142", "PR313", "PR319", "PR321", "PR332", "PR343", "PR351"}
     )
     assert items["PR142"]["subject"] == "movie" and items["PR142"]["rerun_task"] == "scrape"
     assert items["PR142"]["total"] == 1 and items["PR142"]["pending"] == 1

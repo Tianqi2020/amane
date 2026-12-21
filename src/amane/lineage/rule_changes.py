@@ -6,8 +6,9 @@
 **判断「某个对象按新规则处理过没有」** (取不到比对象更细的「按哪条规则」记录, 只能比时间):
 
 - 影片: 第二层 ``identity_judgments`` 里这部片 (``metadata_id``) 最近一次判定的 ``created_at``. 每次刮削 / 窄化 / 用户点选都会
-  写一条判定, 所以它就是「最后一次按规则处理」的时间; 不用 ``Metadata.updated_at`` (任何手改都会动它). 没有任何判定记录的
-  (旧数据、第二层写失败) 一律算「还没重跑」.
+  写一条判定, 所以它就是「最后一次按规则处理」的时间; 不用 ``Metadata.updated_at`` (任何手改都会动它). (fork) 离线重算的当前结果是
+  「相同」的也算处理过 (取那一行的时间, 与判定时间取晚的): 按当时的规则算出来与库里一致, 不用采用. 都没有的 (旧数据、第二层写失败)
+  一律算「还没重跑」.
 - 演员: 第二层不记演员, 用 ``Actor.last_scraped_at``. ``ActorScrapeHandler.handle`` 在演员刮削结束时写它 (成功、失败、抛错都写, 取消不写; 离线重算排出的演员刮削也一样会写, 只是那一次没有联网拿新资料),
   所以它是「最近一次演员刮削结束」的时间, 不依赖任务记录 (任务记录会被清理, 清掉之后不再丢).
 
@@ -25,6 +26,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
 from ..db.models import TaskType
+from .recompute import RESULTS as RECOMPUTE_RESULTS
+from .rule_changes_movie import MOVIE_RULES  # (fork) 影片规则登记数据
 from .store import JUDGMENTS
 
 if TYPE_CHECKING:
@@ -42,7 +45,7 @@ class RuleChange:
     effective_at: datetime
     """规则生效时间 (UTC): 合入主线的时刻. 早于它处理过的对象是按旧规则算的."""
     commit: str
-    """合入提交 (主线上的 merge 提交短哈希)."""
+    """合入提交 (主线上的 merge 提交短哈希); 登记随规则本身一起合入时为空 (按编号找)."""
     subject: Subject
     """影响的对象: 影片 / 演员."""
     rerun_task: TaskType
@@ -116,6 +119,17 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
+        RuleChange(
+            id=rule_id,
+            title=title,
+            effective_at=datetime.fromisoformat(at),
+            commit=commit,
+            subject="movie",
+            rerun_task=TaskType.SCRAPE,
+        )
+        for rule_id, at, commit, title in MOVIE_RULES
+    ),
 )
 
 
@@ -166,13 +180,29 @@ async def _last_judgment_times(store: LineageStore) -> dict[int, datetime]:
     return out
 
 
+async def _last_processed_times(store: LineageStore) -> dict[int, datetime]:
+    """(fork) 影片最近一次「按规则处理过」的时间: 最近一次判定, 与当前重算结果为「相同」(按当时的规则算出来与库里一致) 的时间取晚的."""
+    out = await _last_judgment_times(store)
+    conn = await store.connection()
+    async with conn.execute(
+        f"SELECT metadata_id, MAX(created_at) FROM {RECOMPUTE_RESULTS} "
+        "WHERE superseded_by IS NULL AND status = 'same' GROUP BY metadata_id"
+    ) as cursor:
+        for metadata_id, created in await cursor.fetchall():
+            if (when := _parse(created)) is None:
+                continue
+            if (known := out.get(int(metadata_id))) is None or when > known:
+                out[int(metadata_id)] = when
+    return out
+
+
 async def rule_change_statuses(
     repo: Repository, store: LineageStore | None, changes: tuple[RuleChange, ...] = RULE_CHANGES
 ) -> list[RuleChangeStatus]:
     """每条规则变更的未重跑对象数 (只读)."""
     movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
     actor_ids = await repo.all_actor_ids() if any(c.subject == "actor" for c in changes) else []
-    movie_times = await _last_judgment_times(store) if store is not None and movie_ids else None
+    movie_times = await _last_processed_times(store) if store is not None and movie_ids else None
     actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
     for change in changes:
