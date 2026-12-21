@@ -32,7 +32,7 @@ from amane.net.corner_window import (
     CornerWindowSettings,
     corner_code_of,
 )
-from amane.net.errors import BROWSER_PAUSED_DETAIL, FailureKind, FailureReason, RequestFailure
+from amane.net.errors import BROWSER_PAUSED_DETAIL, SELECTOR_TIMEOUT, FailureKind, FailureReason, RequestFailure
 from amane.net.login_window import LoginWindowManager, claim_profile, login_window_running, release_profile
 
 URL = "https://www.javlibrary.com/cn/vl_searchbyid.php?keyword=ABC-123"
@@ -424,29 +424,47 @@ def test_profile_claim_blocks_login_window_and_login_window_blocks_claim() -> No
     release_profile("javlibrary")
 
 
-# --- 接进 BrowserPool: 失败暂停 (Q229) 与后端链 ---
+# --- 接进 BrowserPool: 先用凭证 -> solver -> 小窗兜底, 失败暂停 (Q229) 与后端链 ---
+
+CHAIN_HTML = "<html>chain</html>"
 
 
 class _ChainBackend:
-    def __init__(self) -> None:
+    """假后端; ``results`` 依次返回 (最后一个一直重复)."""
+
+    def __init__(self, *results: tuple[str | None, RequestFailure | None]) -> None:
+        self.results = list(results) or [(CHAIN_HTML, None)]
         self.calls = 0
 
     async def get_page(self, url: str, **kwargs: Any) -> tuple[str | None, RequestFailure | None]:
         self.calls += 1
-        return "<html>chain</html>", None
+        return self.results.pop(0) if len(self.results) > 1 else self.results[0]
 
     async def close(self) -> None:
         pass
 
 
-def _pool(corner: CornerWindowBackend, *, threshold: int = 2) -> tuple[BrowserPool, _ChainBackend]:
+SOLVER_BLOCKED = (CHALLENGE_HTML, None)
+SELECTOR_TIMEOUT_FAILURE = RequestFailure(kind=FailureKind.TIMEOUT, message=f"{SELECTOR_TIMEOUT}: #video_id")
+"""solver 拿回的还是挑战页 (solver 过不了时的样子)."""
+
+
+def _pool(
+    corner: CornerWindowBackend,
+    *,
+    threshold: int = 2,
+    solver: _ChainBackend | None = None,
+    solver_url: str = "http://solver.test:8191",
+    extra: _ChainBackend | None = None,
+) -> tuple[BrowserPool, _ChainBackend]:
     class _Web:
         async def acquire(self, url: str) -> None:
             pass
 
+    backends = [BrowserBackendName.SOLVER] + ([BrowserBackendName.PATCHRIGHT] if extra is not None else [])
     pool = BrowserPool(
-        default_backends=[BrowserBackendName.SOLVER],
-        solver_url="http://solver.test:8191",
+        default_backends=backends,
+        solver_url=solver_url,
         proxy=None,
         web_client=_Web(),  # type: ignore[arg-type]
         timeout_ms=30_000,
@@ -454,34 +472,99 @@ def _pool(corner: CornerWindowBackend, *, threshold: int = 2) -> tuple[BrowserPo
         failure_pause_s=600.0,
         corner=corner,
     )
-    chain = _ChainBackend()
+    chain = solver or _ChainBackend()
     pool._instances[BrowserBackendName.SOLVER] = chain  # type: ignore[assignment]
+    if extra is not None:
+        pool._instances[BrowserBackendName.PATCHRIGHT] = extra  # type: ignore[assignment]
     return pool, chain
 
 
 @pytest.mark.asyncio
-async def test_pool_uses_corner_before_chain_and_chain_untouched() -> None:
-    pool, chain = _pool(_backend(_Launcher()))
-    assert await pool.get_page(URL, scope="javlibrary") == (OK_HTML, None)
-    assert chain.calls == 0
-    assert pool.has_clearance("javlibrary")
+async def test_pool_tries_solver_before_opening_corner_window() -> None:
+    launcher = _Launcher()
+    pool, solver = _pool(_backend(launcher))
+    assert await pool.get_page(URL, scope="javlibrary") == (CHAIN_HTML, None)
+    assert solver.calls == 1
+    assert launcher.calls == []  # solver 过了就不开窗
     # 别的来源照走后端链
-    assert await pool.get_page("https://other.test/", scope="other") == ("<html>chain</html>", None)
-    assert chain.calls == 1
+    assert await pool.get_page("https://other.test/", scope="other") == (CHAIN_HTML, None)
+    assert solver.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_pool_opens_corner_window_only_after_solver_fails() -> None:
+    launcher = _Launcher()
+    corner = _backend(launcher)
+    pool, solver = _pool(corner, solver=_ChainBackend(SOLVER_BLOCKED))
+    assert await pool.get_page(URL, scope="javlibrary") == (OK_HTML, None)
+    assert solver.calls == 1
+    assert len(launcher.calls) == 1
+    assert pool.has_clearance("javlibrary")
+    # 小窗拿到凭证后直连取页: 不再问 solver, 也不再开窗
+    assert await pool.get_page(URL, scope="javlibrary") == (OK_HTML, None)
+    assert solver.calls == 1 and len(launcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pool_skips_solver_for_a_while_after_it_failed() -> None:
+    clock = _Clock()
+    launcher = _Launcher()
+    corner = _backend(launcher, _Fetcher((403, CHALLENGE_HTML)), clock=clock)
+    pool, solver = _pool(corner, solver=_ChainBackend(SOLVER_BLOCKED))
+    assert await pool.get_page(URL, scope="javlibrary") == (OK_HTML, None)
+    assert solver.calls == 1
+    # 凭证被拒 (过期): 跳过期内直接开窗, 不再白等 solver
+    clock.now += cw.REOPEN_MIN_S + 1
+    assert await pool.get_page(URL, scope="javlibrary") == (OK_HTML, None)
+    assert solver.calls == 1 and len(launcher.calls) == 2
+    # 跳过期过了: 又先试 solver; 这次 solver 过了就不开窗, 跳过期清掉
+    pool._corner_solver_skip_until["javlibrary"] = 0.0
+    solver.results = [(CHAIN_HTML, None)]
+    assert await pool.get_page(URL, scope="javlibrary") == (CHAIN_HTML, None)
+    assert solver.calls == 2 and len(launcher.calls) == 2
+    assert "javlibrary" not in pool._corner_solver_skip_until
+
+
+@pytest.mark.asyncio
+async def test_pool_without_solver_address_opens_corner_window_directly() -> None:
+    launcher = _Launcher()
+    pool, solver = _pool(_backend(launcher), solver_url="")
+    assert await pool.get_page(URL, scope="javlibrary") == (OK_HTML, None)
+    assert solver.calls == 0 and len(launcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pool_returns_solver_selector_timeout_without_opening_window() -> None:
+    launcher = _Launcher()
+    timeout = SELECTOR_TIMEOUT_FAILURE
+    pool, _solver = _pool(_backend(launcher), solver=_ChainBackend(("<html>page</html>", timeout)))
+    html, failure = await pool.get_page(URL, scope="javlibrary")
+    assert html == "<html>page</html>" and failure is timeout
+    assert launcher.calls == []
 
 
 @pytest.mark.asyncio
 async def test_pool_falls_back_to_chain_when_corner_unavailable() -> None:
     pool, chain = _pool(_backend(_Launcher(), available=lambda: False))
-    assert await pool.get_page(URL, scope="javlibrary") == ("<html>chain</html>", None)
+    assert await pool.get_page(URL, scope="javlibrary") == (CHAIN_HTML, None)
     assert chain.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_pool_does_not_retry_solver_in_chain_when_corner_unavailable() -> None:
+    extra = _ChainBackend(("<html>patchright</html>", None))
+    corner = _backend(_Launcher(), available=lambda: False)
+    pool, solver = _pool(corner, solver=_ChainBackend(SOLVER_BLOCKED), extra=extra)
+    assert await pool.get_page(URL, scope="javlibrary") == ("<html>patchright</html>", None)
+    assert solver.calls == 1  # 开窗前已试过 solver, 后端链里不再试第二次
+    assert extra.calls == 1
 
 
 @pytest.mark.asyncio
 async def test_pool_pauses_source_after_repeated_corner_failures() -> None:
     clock = _Clock()
     launcher = _Launcher([CHALLENGE_HTML])
-    pool, chain = _pool(_backend(launcher, clock=clock), threshold=2)
+    pool, chain = _pool(_backend(launcher, clock=clock), threshold=2, solver=_ChainBackend(SOLVER_BLOCKED))
     first = await pool.get_page(URL, scope="javlibrary")
     assert corner_code_of(first[1]) is CornerCode.TIMEOUT
     clock.now += cw.FAILURE_COOLDOWN_S + 1
@@ -491,16 +574,31 @@ async def test_pool_pauses_source_after_repeated_corner_failures() -> None:
     html, failure = await pool.get_page(URL, scope="javlibrary")
     assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
     assert launcher.calls == opened  # 暂停期间不开窗
-    assert chain.calls == 0  # 失败不转交后端链 (NAS solver 已知过不了, 白等几分钟)
+    assert chain.calls == 1  # solver 只在第一次试过, 之后跳过期内不再白等
 
 
 @pytest.mark.asyncio
 async def test_pool_does_not_count_deferrals_toward_pause() -> None:
-    pool, _chain = _pool(_backend(_Launcher(), blocker=lambda _idle: StopReason.USER_ACTIVE), threshold=2)
+    pool, _chain = _pool(
+        _backend(_Launcher(), blocker=lambda _idle: StopReason.USER_ACTIVE),
+        threshold=2,
+        solver=_ChainBackend(SOLVER_BLOCKED),
+    )
     for _ in range(5):
         html, failure = await pool.get_page(URL, scope="javlibrary")
         assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
     assert not pool.paused("javlibrary")
+
+
+@pytest.mark.asyncio
+async def test_fetch_without_window_only_reuses_credential() -> None:
+    launcher = _Launcher()
+    backend = _backend(launcher)
+    assert await backend.fetch(URL, scope="javlibrary", timeout_ms=30_000, allow_window=False) is None
+    assert launcher.calls == []  # 没凭证也不开窗
+    await _fetch(backend)  # 开窗拿凭证
+    assert await backend.fetch(URL, scope="javlibrary", timeout_ms=30_000, allow_window=False) == (OK_HTML, None)
+    assert len(launcher.calls) == 1
 
 
 # --- 设置 -> 行为 ---

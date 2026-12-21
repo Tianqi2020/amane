@@ -107,6 +107,8 @@ _CLEARANCE_429_MAX_WAIT_S = 30.0
 _SOLVER_ENVELOPE_STATUSES = frozenset(range(400, 600))
 # 建会话命令回这些状态码表示服务不认该命令 (如 trawl 1.x 回 400): 永久不带会话. 其余拒绝只影响本次.
 _SOLVER_NO_SESSION_STATUSES = frozenset({400, 404, 405, 501})
+# (fork) 角落小窗管的来源先让 solver 过盾; solver 没过的来源这么久 (秒) 内不再先试 solver, 直接开小窗 (免得每次都白等一趟 solver 超时).
+CORNER_SOLVER_SKIP_S = 1800.0
 # 渲染拿到正文但仍是这些拦截页时换下一个后端: 换一个引擎或出口可能过得去.
 # 登录、年龄确认、地区限制等与引擎无关, 换后端也一样, 不切换.
 # 选择器等待超时: 页面已渲染但元素没出现, 换后端结果一样, 不切换.
@@ -375,6 +377,7 @@ class BrowserPool:
         self._pause_threshold = failure_pause_threshold
         self._pause_s = failure_pause_s
         self._pause_states: dict[str, _PauseState] = {}
+        self._corner_solver_skip_until: dict[str, float] = {}  # (fork) 来源 -> 到这个时刻 (monotonic) 前不先试 solver
         self._solver_concurrency = solver_concurrency
         self._solver_reuse_clearance = solver_reuse_clearance
         self._solver_reuse_proxy = solver_reuse_proxy
@@ -555,45 +558,73 @@ class BrowserPool:
         chain = self.resolve(backend)
         if not chain:
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled")
-        if self._corner is not None and self._corner.handles(scope):
-            # (fork) 角落小窗过盾先于后端链: 有凭证直连取页, 没有就在屏幕角落开小窗过验证; 本机用不了 (非 Windows 等) 时返回 None, 照常走后端链.
-            corner_result = await self._corner.fetch(
-                url,
-                scope=scope,
-                cookies=cookies,
-                timeout_ms=timeout if timeout is not None else self._timeout_ms,
-                proxy=proxy,
-            )
-            if corner_result is not None:
-                corner_html, corner_failure = corner_result
-                if corner_html is not None and classify_block(corner_html) not in _FAILOVER_BLOCKS:
-                    return corner_html, None
-                if failed_backends is not None:
-                    failed_backends.append("corner")
-                return corner_html, corner_failure
         order = self._ordered(chain, scope)
         last_failure: RequestFailure | None = None
         blocked_html: str | None = None
-        for index, name in enumerate(order):
-            if self._closed:
-                return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser pool closed")
-            try:
-                html, failure = await self._instance(name).get_page(
+        effective_timeout = timeout if timeout is not None else self._timeout_ms
+        if self._corner is not None and self._corner.handles(scope):
+            # (fork) 角落小窗管的来源: 小窗手里的凭证直连 -> solver 过盾 -> 屏幕角落开小窗; 本机开不了窗 (非 Windows 等) 时照常走后端链.
+            corner = self._corner
+            early = await corner.fetch(
+                url, scope=scope, cookies=cookies, timeout_ms=effective_timeout, proxy=proxy, allow_window=False
+            )
+            if early is not None:
+                return self._corner_outcome(early, failed_backends)
+            solver_tried = False
+            if self._corner_solver_first(order, scope):
+                solver_tried = True
+                html, failure = await self._call_backend(
+                    BrowserBackendName.SOLVER,
                     url,
                     scope=scope,
                     cookies=cookies,
                     headers=headers,
                     wait_for=wait_for,
-                    timeout=timeout if timeout is not None else self._timeout_ms,
+                    timeout=effective_timeout,
                     network_idle_timeout=network_idle_timeout,
                     proxy=proxy,
                 )
-            except Exception as exc:
-                logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
-                html = None
-                failure = RequestFailure(
-                    kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
+                if is_selector_timeout(failure):
+                    return html, failure
+                block = classify_block(html) if html is not None else None
+                if html is not None and block not in _FAILOVER_BLOCKS:
+                    self._corner_solver_skip_until.pop(scope, None)
+                    return html, None
+                self._corner_solver_skip_until[scope] = time.monotonic() + CORNER_SOLVER_SKIP_S
+                logger.info(
+                    "solver did not pass; falling back to corner window",
+                    scope=scope,
+                    reason=str(block) if block is not None else None,
+                    error=failure.message if failure is not None else None,
+                    skip_solver_s=round(CORNER_SOLVER_SKIP_S),
                 )
+                if failed_backends is not None:
+                    failed_backends.append(str(BrowserBackendName.SOLVER))
+                if html is not None:
+                    blocked_html = html
+                else:
+                    last_failure = failure
+            corner_result = await corner.fetch(
+                url, scope=scope, cookies=cookies, timeout_ms=effective_timeout, proxy=proxy
+            )
+            if corner_result is not None:
+                return self._corner_outcome(corner_result, failed_backends)
+            if solver_tried:
+                order = tuple(name for name in order if name is not BrowserBackendName.SOLVER)
+        for index, name in enumerate(order):
+            if self._closed:
+                return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser pool closed")
+            html, failure = await self._call_backend(
+                name,
+                url,
+                scope=scope,
+                cookies=cookies,
+                headers=headers,
+                wait_for=wait_for,
+                timeout=effective_timeout,
+                network_idle_timeout=network_idle_timeout,
+                proxy=proxy,
+            )
             if is_selector_timeout(failure):
                 return html, failure
             block = classify_block(html) if html is not None else None
@@ -655,6 +686,54 @@ class BrowserPool:
             proxy=proxy,
             scope=scope,  # (fork) JavLibrary 状态同步
         )
+
+    async def _call_backend(
+        self,
+        name: BrowserBackendName,
+        url: str,
+        *,
+        scope: str,
+        cookies: Mapping[str, str] | None,
+        headers: Mapping[str, str] | None,
+        wait_for: str | None,
+        timeout: float,
+        network_idle_timeout: float | None,
+        proxy: str | None,
+    ) -> BrowserPageResult:
+        """调一个后端取页; 后端抛的异常转成失败 (不让一个引擎的错误打断整条链)."""
+        try:
+            return await self._instance(name).get_page(
+                url,
+                scope=scope,
+                cookies=cookies,
+                headers=headers,
+                wait_for=wait_for,
+                timeout=timeout,
+                network_idle_timeout=network_idle_timeout,
+                proxy=proxy,
+            )
+        except Exception as exc:
+            logger.error("browser backend raised", scope=scope, backend=str(name), error=str(exc))
+            return None, RequestFailure(
+                kind=FailureKind.UNEXPECTED, message=f"browser backend error: {type(exc).__name__}: {exc}"
+            )
+
+    def _corner_solver_first(self, order: Sequence[BrowserBackendName], scope: str) -> bool:
+        """(fork) 角落小窗管的来源开窗前是否先让 solver 试: 链里有 solver、配了地址、该来源不在「solver 刚失败」的跳过期内."""
+        if BrowserBackendName.SOLVER not in order or not self._solver_url:
+            return False
+        return time.monotonic() >= self._corner_solver_skip_until.get(scope, 0.0)
+
+    @staticmethod
+    def _corner_outcome(
+        result: tuple[str | None, RequestFailure | None], failed_backends: list[str] | None
+    ) -> BrowserPageResult:
+        corner_html, corner_failure = result
+        if corner_html is not None and classify_block(corner_html) not in _FAILOVER_BLOCKS:
+            return corner_html, None
+        if failed_backends is not None:
+            failed_backends.append("corner")
+        return corner_html, corner_failure
 
     def _ordered(self, chain: tuple[BrowserBackendName, ...], scope: str) -> tuple[BrowserBackendName, ...]:
         preferred = self._preferred.get(scope)

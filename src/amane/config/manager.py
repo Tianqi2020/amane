@@ -1685,7 +1685,8 @@ def _require_browser_engine(
 
 class CornerWindowConfig(SettingsModel):
     """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
-    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料."""
+    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 配了 solver 时先让 solver 过盾, solver 过不了才开窗 (过不了的来源 30 分钟内直接开窗).
+    只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料."""
 
     enabled: bool = True
     """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""

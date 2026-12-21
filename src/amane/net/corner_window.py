@@ -5,7 +5,11 @@
 (自动点勾选框 = 自动完成人机验证, 不做). 所以这里只做一件事: 需要时开一个贴着屏幕角落的小窗, 用 ``forum.offscreen`` 的守护 (``SWP_NOACTIVATE`` /
 ``SetWindowPlacement`` + ``SW_SHOWNOACTIVATE``, 不激活) 把它放在设置里的角落与大小, 过了验证就关窗.
 
-流程 (``CornerWindowBackend.fetch``, 由 ``BrowserPool`` 在后端链之前调用):
+2026-12-21: NAS 的 trawl 升到 2.0.1 并开 ``BROWSER_VIRTUAL_DISPLAY`` (虚拟显示里的有界面浏览器, 有 WebGL) 后能过 JavLibrary, 所以小窗改为兜底:
+``BrowserPool`` 先用小窗手里的凭证直连 (``fetch(allow_window=False)``), 没有就先让 solver 过盾 (链里有 solver 且配了地址), solver 过不了才开小窗;
+solver 失败后该来源 30 分钟内不再先试 solver (``CORNER_SOLVER_SKIP_S``), 免得每次开窗前都白等一趟 solver 超时.
+
+流程 (``CornerWindowBackend.fetch``):
 
 1. 该来源已有凭证 (``cf_clearance`` + 浏览器 UA + 同来源 cookie): 用 curl_cffi 按 UA 所属浏览器族的 TLS 指纹直连取页, 200 且不是挑战页就返回; 403 / 503 / 挑战页作废凭证.
 2. 没有 (或刚作废): 每来源一把锁, 同一时刻只开一个窗. 开窗前依次判定 -- 冷却中 (失败后 2 分钟、上次开窗后 1 分钟内不再开) / 不可用 (非 Windows、没装 camoufox: 交回后端链) /
@@ -241,8 +245,12 @@ class CornerWindowBackend:
         cookies: Mapping[str, str] | None = None,
         timeout_ms: float,
         proxy: str | None = None,
+        allow_window: bool = True,
     ) -> tuple[str | None, RequestFailure | None] | None:
-        """``(正文, 失败)``; 返回 ``None`` = 这个来源 / 这台机器不适用, 调用方改走后端链."""
+        """``(正文, 失败)``; 返回 ``None`` = 这个来源 / 这台机器不适用, 调用方改走后端链.
+
+        ``allow_window=False`` 只用手里的凭证直连 (不开窗): 返回 ``None`` 表示没有可用凭证 (``BrowserPool`` 先让 solver 试, 再决定开窗).
+        """
         if not self.handles(scope):
             return None
         host = urlsplit(url).hostname
@@ -251,7 +259,7 @@ class CornerWindowBackend:
         effective_proxy = proxy or self._proxy
         tried = self._credentials.get(scope)
         reused = await self._reuse(url, scope, host, cookies, effective_proxy, timeout_ms)
-        if reused is not None:
+        if reused is not None or not allow_window:
             return reused
         lock = self._locks.setdefault(scope, asyncio.Lock())
         async with lock:

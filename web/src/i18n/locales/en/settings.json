@@ -1878,7 +1878,7 @@
         },
         "corner_window": {
           "label": "Corner Window Clearance",
-          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
+          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. When a solver is configured it is tried first and the window opens only if the solver fails (after a failure the window opens directly for 30 minutes). Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
           "enabled": {
             "label": "Enable Corner Window",
             "description": "When off, the listed sites use the solver / local browser engines as before"
