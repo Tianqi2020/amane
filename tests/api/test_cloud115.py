@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.api.routes import cloud115 as routes
-from amane.cloud115.api import LoginApp, QrStatus, QrToken, Session
+from amane.cloud115.api import Cloud115LoginApp, Cloud115QrStatus, QrToken, Session
 from amane.cloud115.classify import Classifier
 from amane.cloud115.scan import Scanner
 from amane.config.manager import Cloud115Config
@@ -28,16 +28,16 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 
-def _fake_qr(monkeypatch: pytest.MonkeyPatch, states: list[QrStatus]) -> list[str]:
+def _fake_qr(monkeypatch: pytest.MonkeyPatch, states: list[Cloud115QrStatus]) -> list[str]:
     logins: list[str] = []
 
     async def token(http: object) -> QrToken:
         return QrToken(uid="u1", time=1, sign="s", content="https://115.com/scan/dg-u1")
 
-    async def status(http: object, tok: QrToken) -> QrStatus:
+    async def status(http: object, tok: QrToken) -> Cloud115QrStatus:
         return states.pop(0)
 
-    async def login(http: object, uid: str, app: LoginApp, **_: Any) -> Session:
+    async def login(http: object, uid: str, app: Cloud115LoginApp, **_: Any) -> Session:
         logins.append(f"{uid}:{app.value}")
         return Session(
             cookies={"UID": "9_T1_x"}, user_id="9", user_name="tester", app=app, logged_in_at=datetime.now(UTC)
@@ -54,7 +54,7 @@ def _fake_qr(monkeypatch: pytest.MonkeyPatch, states: list[QrStatus]) -> list[st
 
 
 async def test_qr_login_status_and_logout(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    logins = _fake_qr(monkeypatch, [QrStatus.SCANNED, QrStatus.CONFIRMED])
+    logins = _fake_qr(monkeypatch, [Cloud115QrStatus.SCANNED, Cloud115QrStatus.CONFIRMED])
     status = (await client.get("cloud115/status")).json()
     assert status["login"] is None and status["login_app"] == "tv" and status["scan"] is None
 
@@ -79,7 +79,7 @@ async def test_qr_login_status_and_logout(client: AsyncClient, monkeypatch: pyte
     # 登录位跟着设置走: 改成微信小程序端后再扫码, 绑定到新登录位.
     resp = await client.patch("config", json={"cloud115": {"login_app": "wechatmini"}})
     assert resp.status_code == 200, resp.text
-    logins_states = _fake_qr(monkeypatch, [QrStatus.CONFIRMED])
+    logins_states = _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     again = (await client.get("cloud115/login/status", params=query)).json()
     assert again["login"]["app"] == "wechatmini" and logins_states == ["u1:wechatmini"]
 
@@ -88,7 +88,7 @@ async def test_submit_requires_login_and_finished_scan(
     client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert (await client.post("cloud115/scan", json={})).status_code == 409
-    _fake_qr(monkeypatch, [QrStatus.CONFIRMED])
+    _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
 
     assert (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 409

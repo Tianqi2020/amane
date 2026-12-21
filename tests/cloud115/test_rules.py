@@ -12,10 +12,10 @@ from pydantic import ValidationError
 
 from amane.cloud115 import web_api
 from amane.cloud115.api import (
-    ListApi,
-    LoginApp,
+    Cloud115ListApi,
+    Cloud115LoginApp,
+    Cloud115QrStatus,
     LoginLost,
-    QrStatus,
     QrToken,
     Rejected,
     Session,
@@ -23,8 +23,8 @@ from amane.cloud115.api import (
     Unreachable,
 )
 from amane.cloud115.classify import (
-    Category,
     Classifier,
+    Cloud115Category,
     derive,
     has_copy_suffix,
     looks_truncated,
@@ -45,31 +45,31 @@ RULES = Classifier.from_config(Cloud115Config())
 @pytest.mark.parametrize(
     ("name", "size", "is_dir", "expected"),
     [
-        ("SSIS-001.MP4", 5 * MB, False, Category.VIDEO),
-        ("SSIS-001.iso", 5 * MB, False, Category.VIDEO),
-        ("SSIS-001.ass", 1, False, Category.SUBTITLE),
-        ("cover.JPG", 1, False, Category.IMAGE),
-        ("SSIS-001.torrent", 1, False, Category.ATTACHMENT),
-        ("SSIS-001.part2.rar", 1, False, Category.ARCHIVE),
-        ("SSIS-001.r00", 1, False, Category.ARCHIVE),
-        ("SSIS-001.7z.001", 1, False, Category.ARCHIVE),
-        ("最新地址.url", 1, False, Category.JUNK),
-        ("安装包.APK", 1, False, Category.JUNK),
-        ("加群看更多.mp4", 10 * MB, False, Category.JUNK),
+        ("SSIS-001.MP4", 5 * MB, False, Cloud115Category.VIDEO),
+        ("SSIS-001.iso", 5 * MB, False, Cloud115Category.VIDEO),
+        ("SSIS-001.ass", 1, False, Cloud115Category.SUBTITLE),
+        ("cover.JPG", 1, False, Cloud115Category.IMAGE),
+        ("SSIS-001.torrent", 1, False, Cloud115Category.ATTACHMENT),
+        ("SSIS-001.part2.rar", 1, False, Cloud115Category.ARCHIVE),
+        ("SSIS-001.r00", 1, False, Cloud115Category.ARCHIVE),
+        ("SSIS-001.7z.001", 1, False, Cloud115Category.ARCHIVE),
+        ("最新地址.url", 1, False, Cloud115Category.JUNK),
+        ("安装包.APK", 1, False, Cloud115Category.JUNK),
+        ("加群看更多.mp4", 10 * MB, False, Cloud115Category.JUNK),
         # 名字带关键词但超过大小上限: 当正片, 不当垃圾.
-        ("加群看更多 完整版.mp4", 300 * MB, False, Category.VIDEO),
-        ("广告", 0, True, Category.DIR),
-        ("noext", 1, False, Category.OTHER),
-        ("", 0, False, Category.OTHER),
+        ("加群看更多 完整版.mp4", 300 * MB, False, Cloud115Category.VIDEO),
+        ("广告", 0, True, Cloud115Category.DIR),
+        ("noext", 1, False, Cloud115Category.OTHER),
+        ("", 0, False, Cloud115Category.OTHER),
     ],
 )
-def test_classify(name: str, size: int, is_dir: bool, expected: Category) -> None:
+def test_classify(name: str, size: int, is_dir: bool, expected: Cloud115Category) -> None:
     assert RULES.classify(name, size, is_dir=is_dir) is expected
 
 
 def test_keyword_rule_off_and_fingerprint_follows_rules() -> None:
     off = Classifier.from_config(Cloud115Config(junk_keyword_max_mb=0))
-    assert off.classify("加群.mp4", 1, is_dir=False) is Category.VIDEO
+    assert off.classify("加群.mp4", 1, is_dir=False) is Cloud115Category.VIDEO
     assert off.junk_reason("加群.mp4", 1) is None
     assert RULES.junk_reason("加群.mp4", 1) == "名字含「加群」"
     assert RULES.junk_reason("a.URL", 1) == "扩展名 .url"
@@ -195,18 +195,18 @@ def test_parse_entries_and_pages() -> None:
             "path": [{"cid": "0"}, {"cid": "10"}],
         },
         "10",
-        ListApi.WEB,
+        Cloud115ListApi.WEB,
     )
     assert [e.id for e in page.entries] == ["11"] and page.total == 3
     # 115 把不存在的目录当根目录列出: 目录链或条目上级对不上就当不存在.
     with pytest.raises(Rejected):
-        parse_page({"data": [], "count": 0, "path": [{"cid": "0"}]}, "10", ListApi.WEB)
+        parse_page({"data": [], "count": 0, "path": [{"cid": "0"}]}, "10", Cloud115ListApi.WEB)
     with pytest.raises(Rejected):
-        parse_page({"data": [{"cid": "12", "pid": "0", "n": "x"}], "count": 1}, "10", ListApi.WEB)
+        parse_page({"data": [{"cid": "12", "pid": "0", "n": "x"}], "count": 1}, "10", Cloud115ListApi.WEB)
     with pytest.raises(Unreachable):
-        parse_page({"data": "x"}, "10", ListApi.WEB)
+        parse_page({"data": "x"}, "10", Cloud115ListApi.WEB)
     app_page = parse_page(
-        {"data": {"list": [{"fid": "5", "pid": "0", "fn": "d", "fc": "0"}], "count": 1}}, "0", ListApi.APP
+        {"data": {"list": [{"fid": "5", "pid": "0", "fn": "d", "fc": "0"}], "count": 1}}, "0", Cloud115ListApi.APP
     )
     assert app_page.total == 1 and app_page.entries[0].is_dir
 
@@ -237,7 +237,7 @@ async def test_web_api_paces_requests_and_sends_cookie(monkeypatch: pytest.Monke
         cookies={"UID": "1_A1_x", "CID": "c"},
         user_id="1",
         user_name=None,
-        app=LoginApp.TV,
+        app=Cloud115LoginApp.TV,
         logged_in_at=datetime.now(UTC),
     )
     api = WebApi(session, gap=(3.0, 3.0), sleep=fake_sleep)
@@ -271,17 +271,17 @@ async def test_qr_flow_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
         token = await web_api.qr_token(http)
         assert token == QrToken(uid="u1", time=1700000000, sign="s", content="https://115.com/scan/dg-u1")
-        assert await web_api.qr_status(http, token) is QrStatus.CONFIRMED
-        session = await web_api.qr_login(http, "u1", LoginApp.TV)
-        assert (session.user_id, session.user_name, session.app) == ("9", "u", LoginApp.TV)
+        assert await web_api.qr_status(http, token) is Cloud115QrStatus.CONFIRMED
+        session = await web_api.qr_login(http, "u1", Cloud115LoginApp.TV)
+        assert (session.user_id, session.user_name, session.app) == ("9", "u", Cloud115LoginApp.TV)
         replies["login/qrcode/"] = {"data": {"cookie": {"CID": "c"}}}
         with pytest.raises(Unreachable, match="UID"):
-            await web_api.qr_login(http, "u1", LoginApp.TV)
+            await web_api.qr_login(http, "u1", Cloud115LoginApp.TV)
         replies["token/"] = {"data": {"uid": "u1"}}
         with pytest.raises(Unreachable, match="缺少字段"):
             await web_api.qr_token(http)
         replies["status/"] = {"data": {"status": 7}}
-        assert await web_api.qr_status(http, token) is QrStatus.WAITING
+        assert await web_api.qr_status(http, token) is Cloud115QrStatus.WAITING
     finally:
         await http.close()
 
@@ -292,7 +292,7 @@ def test_session_file_roundtrip_and_tolerates_damage(tmp_path: Path) -> None:
         cookies={"UID": "1_T1_x", "CID": "c"},
         user_id="1",
         user_name="u",
-        app=LoginApp.TV,
+        app=Cloud115LoginApp.TV,
         logged_in_at=datetime.now(UTC),
     )
     save_session(tmp_path, session)
@@ -338,7 +338,7 @@ async def test_build_web_api_follows_settings(
     monkeypatch.setattr(web_api, "AsyncSession", RecordingSession)
     monkeypatch.setattr(web_api, "_request", fake_request)
     session = Session(
-        cookies={"UID": "1"}, user_id="1", user_name=None, app=LoginApp.TV, logged_in_at=datetime.now(UTC)
+        cookies={"UID": "1"}, user_id="1", user_name=None, app=Cloud115LoginApp.TV, logged_in_at=datetime.now(UTC)
     )
     api = build_web_api(session, Cloud115Config.model_validate(changes))
     assert isinstance(api, WebApi)
@@ -358,18 +358,18 @@ async def test_build_web_api_follows_settings(
 @pytest.mark.parametrize(
     ("changes", "name", "expected"),
     [
-        ({}, "a.mkv", Category.VIDEO),
-        ({"video_extensions": ["mp4"]}, "a.mkv", Category.OTHER),
-        ({"video_extensions": ["MKV", ".webm"]}, "a.webm", Category.VIDEO),
-        ({}, "a.sup", Category.SUBTITLE),
-        ({"subtitle_extensions": [".srt"]}, "a.sup", Category.OTHER),
-        ({"junk_extensions": []}, "a.url", Category.OTHER),
-        ({"junk_extensions": ["mp4"]}, "a.mp4", Category.JUNK),
-        ({"junk_keywords": ["预告"]}, "预告.mp4", Category.JUNK),
-        ({"junk_keywords": ["预告"]}, "加群.mp4", Category.VIDEO),
-        ({"junk_keyword_max_mb": 1}, "加群.mp4", Category.VIDEO),
+        ({}, "a.mkv", Cloud115Category.VIDEO),
+        ({"video_extensions": ["mp4"]}, "a.mkv", Cloud115Category.OTHER),
+        ({"video_extensions": ["MKV", ".webm"]}, "a.webm", Cloud115Category.VIDEO),
+        ({}, "a.sup", Cloud115Category.SUBTITLE),
+        ({"subtitle_extensions": [".srt"]}, "a.sup", Cloud115Category.OTHER),
+        ({"junk_extensions": []}, "a.url", Cloud115Category.OTHER),
+        ({"junk_extensions": ["mp4"]}, "a.mp4", Cloud115Category.JUNK),
+        ({"junk_keywords": ["预告"]}, "预告.mp4", Cloud115Category.JUNK),
+        ({"junk_keywords": ["预告"]}, "加群.mp4", Cloud115Category.VIDEO),
+        ({"junk_keyword_max_mb": 1}, "加群.mp4", Cloud115Category.VIDEO),
     ],
 )
-def test_extension_and_keyword_settings(changes: dict[str, Any], name: str, expected: Category) -> None:
+def test_extension_and_keyword_settings(changes: dict[str, Any], name: str, expected: Cloud115Category) -> None:
     rules = Classifier.from_config(Cloud115Config.model_validate(changes))
     assert rules.classify(name, 5 * MB, is_dir=False) is expected

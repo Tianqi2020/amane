@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import ValidationError
 
-from amane.cloud115.api import Cloud115Api, LoginApp, LoginLost, Session
-from amane.cloud115.plan import PlanKind
+from amane.cloud115.api import Cloud115Api, Cloud115LoginApp, LoginLost, Session
+from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.session_store import load_session, save_session
 from amane.config import HotSettings
 from amane.handlers.cloud115 import Cloud115ApplyHandler, Cloud115ScanHandler
@@ -29,7 +29,7 @@ SESSION = Session(
     cookies={"UID": "1_T1_x", "CID": "c", "SEID": "s"},
     user_id="1",
     user_name="tester",
-    app=LoginApp.TV,
+    app=Cloud115LoginApp.TV,
     logged_in_at=datetime(2026, 1, 1, tzinfo=UTC),
 )
 
@@ -54,14 +54,17 @@ def _handlers(repo: Repository, data_dir: Path, fake: FakeCloud115, batch: int |
 async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, tmp_path: Path) -> None:
     fake = _drive()
     scan, apply = _handlers(repo, tmp_path, fake)
-    for handler, payload in ((scan, Cloud115ScanPayload()), (apply, Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))):
+    for handler, payload in (
+        (scan, Cloud115ScanPayload()),
+        (apply, Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK])),
+    ):
         result = await handler.handle(payload)
         assert not result.success and "扫码登录" in (result.error or "")
         assert result.result is not None and result.result.stopped == "not_logged_in"
     assert fake.calls == []
 
     save_session(tmp_path, SESSION)
-    result = await apply.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))
+    result = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK]))
     assert not result.success and "还没盘点过" in (result.error or "")
 
     fake.fail["list_page"] = LoginLost("请重新登录", code=99)
@@ -70,11 +73,11 @@ async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, t
     assert load_session(tmp_path) is None, "登录失效后会话文件删掉, 界面提示重新扫码"
     assert fake.closed
     save_session(tmp_path, SESSION)
-    result = await apply.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))
+    result = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK]))
     assert not result.success and "盘点还没做完" in (result.error or "")
 
     _, no_batch = _handlers(repo, tmp_path, fake, batch=None)
-    result = await no_batch.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))
+    result = await no_batch.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK]))
     assert not result.success and "任务" in (result.error or "")
 
 
@@ -86,7 +89,7 @@ async def test_scan_apply_and_undo_report_results(repo: Repository, tmp_path: Pa
     assert scanned.success and scanned.result is not None and scanned.result.finished
     assert scanned.result.entries_seen == 4
 
-    done = await apply.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK, PlanKind.ORGANIZE_OTHER]))
+    done = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER]))
     assert done.success and done.result is not None
     assert (done.result.batch, done.result.deleted, done.result.moved, done.result.renamed) == (5, 1, 1, 0)
     assert set(fake.tree()) == {"/原档/SSIS/SSIS-001/SSIS-001.mp4"}

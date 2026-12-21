@@ -34,7 +34,7 @@ class Cloud115File(SQLModel, table=True):
     """115 的清晰度档位 (见 ``cloud115.api.Entry.definition``)."""
     uploaded_at: datetime | None = None
     category: str = Field(default="other", index=True)
-    """``cloud115.classify.Category``; 规则变了会整表重算."""
+    """``cloud115.classify.Cloud115Category``; 规则变了会整表重算."""
     number: str | None = None
     """从文件名或上级文件夹名认出的番号."""
     number_from: str | None = None

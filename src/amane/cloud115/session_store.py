@@ -12,7 +12,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .api import LoginApp, Session
+from .api import Cloud115LoginApp, Session
 
 SESSION_FILE = "cloud115/session.json"
 
@@ -39,7 +39,7 @@ def load_session(data_dir: Path) -> Session | None:
     if not isinstance(cookies, dict) or not isinstance(user_id, str) or not isinstance(logged_in_at, str):
         return None
     try:
-        login_app = LoginApp(app)
+        login_app = Cloud115LoginApp(app)
         when = datetime.fromisoformat(logged_in_at)
     except ValueError:
         return None

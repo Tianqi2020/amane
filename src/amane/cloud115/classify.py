@@ -32,7 +32,7 @@ _COPY_SUFFIX = re.compile(r"\s*[(（]\s*\d{1,3}\s*[)）]$")
 """115 给同名文件自动加的编号: 「名字(1)」「名字（2）」, 前面可能有空格."""
 
 
-class Category(StrEnum):
+class Cloud115Category(StrEnum):
     DIR = "dir"
     VIDEO = "video"
     SUBTITLE = "subtitle"
@@ -90,23 +90,23 @@ class Classifier:
         folded = name.casefold()
         return next((word for word in self.junk_keywords if word and word.casefold() in folded), None)
 
-    def classify(self, name: str, size: int, *, is_dir: bool) -> Category:
+    def classify(self, name: str, size: int, *, is_dir: bool) -> Cloud115Category:
         if is_dir:
-            return Category.DIR
+            return Cloud115Category.DIR
         ext = PurePosixPath(name).suffix.lower()
         if ext in self.junk_extensions or self.junk_keyword(name, size) is not None:
-            return Category.JUNK
+            return Cloud115Category.JUNK
         if ext in self.video_extensions:
-            return Category.VIDEO
+            return Cloud115Category.VIDEO
         if ext in self.subtitle_extensions:
-            return Category.SUBTITLE
+            return Cloud115Category.SUBTITLE
         if ext in IMAGE_EXTENSIONS:
-            return Category.IMAGE
+            return Cloud115Category.IMAGE
         if ext in ATTACHMENT_EXTENSIONS:
-            return Category.ATTACHMENT
+            return Cloud115Category.ATTACHMENT
         if ext in ARCHIVE_EXTENSIONS or _ARCHIVE_VOLUME.search(name):
-            return Category.ARCHIVE
-        return Category.OTHER
+            return Cloud115Category.ARCHIVE
+        return Cloud115Category.OTHER
 
 
 def normalize_extensions(values: Collection[str]) -> frozenset[str]:
@@ -124,7 +124,7 @@ class Recognized:
 def derive(classifier: Classifier, name: str, size: int, *, is_dir: bool, folders: Sequence[str]) -> Derived:
     """一项的分类与番号. 目录只认自己的名字; 垃圾不认番号."""
     category = classifier.classify(name, size, is_dir=is_dir)
-    if category is Category.JUNK:
+    if category is Cloud115Category.JUNK:
         return Derived(category=category.value, number=None, number_from=None, cd=None)
     if is_dir:
         number = parse_file_info(text=name).number

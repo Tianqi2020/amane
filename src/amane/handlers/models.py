@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 from starlette.status import HTTP_403_FORBIDDEN
 
-from ..cloud115.plan import PlanKind as Cloud115PlanKind  # (fork) 115 网盘整理
+from ..cloud115.plan import Cloud115PlanKind  # (fork) 115 网盘整理
 from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType

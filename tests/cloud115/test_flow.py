@@ -9,7 +9,7 @@ import pytest
 from amane.cloud115.api import LoginLost, Rejected, StopReason, Throttled, Unreachable
 from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, Applier
 from amane.cloud115.classify import Classifier
-from amane.cloud115.plan import PlanKind, build_plan
+from amane.cloud115.plan import Cloud115PlanKind, build_plan
 from amane.cloud115.scan import Scanner
 from amane.config.manager import Cloud115Config
 from amane.handlers.cloud115 import ensure_rules
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
 A, B, C, D, E, F, G = (f"{c * 40}" for c in "ABCDEFG")
-ALL_KINDS = set(PlanKind)
+ALL_KINDS = set(Cloud115PlanKind)
 
 
 def _messy() -> FakeCloud115:
@@ -52,7 +52,7 @@ async def _scan(fake: FakeCloud115, repo: Repository, cfg: Cloud115Config | None
 
 
 async def _apply(
-    fake: FakeCloud115, repo: Repository, kinds: set[PlanKind], *, batch: int = 7, limit: int = 300
+    fake: FakeCloud115, repo: Repository, kinds: set[Cloud115PlanKind], *, batch: int = 7, limit: int = 300
 ) -> Applier:
     cfg = _cfg()
     classifier = Classifier.from_config(cfg)
@@ -144,19 +144,19 @@ async def test_plan_lists_junk_copies_moves_and_multi_sources(repo: Repository) 
         library_keys=set(await repo.cloud115_library_films()),
     )
     assert [(s.kind, s.file.path) for s in plan.deletes] == [
-        (PlanKind.JUNK, "/下载/[色花堂]SSIS-001-C/最新地址.url"),
-        (PlanKind.IDENTICAL, "/备份/SSIS-001(1).mp4"),
+        (Cloud115PlanKind.JUNK, "/下载/[色花堂]SSIS-001-C/最新地址.url"),
+        (Cloud115PlanKind.IDENTICAL, "/备份/SSIS-001(1).mp4"),
     ]
     assert plan.deletes[1].keeper is not None and plan.deletes[1].keeper.name == "[色花堂]SSIS-001-C.mp4"
     assert sorted((s.kind, s.file.path, s.target_path) for s in plan.moves) == [
         (
-            PlanKind.ORGANIZE_LIBRARY,
+            Cloud115PlanKind.ORGANIZE_LIBRARY,
             "/下载/[色花堂]SSIS-001-C/[色花堂]SSIS-001-C.mp4",
             "/原档/SSIS/SSIS-001/SSIS-001.mp4",
         ),
-        (PlanKind.ORGANIZE_OTHER, "/杂/MIDE-500-cd1.mp4", "/原档/MIDE/MIDE-500/MIDE-500-CD1.mp4"),
-        (PlanKind.ORGANIZE_OTHER, "/杂/MIDE-500-cd2.mp4", "/原档/MIDE/MIDE-500/MIDE-500-CD2.mp4"),
-        (PlanKind.ORGANIZE_OTHER, "/杂/abp-123/1.mp4", "/原档/ABP/ABP-123/ABP-123.mp4"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/杂/MIDE-500-cd1.mp4", "/原档/MIDE/MIDE-500/MIDE-500-CD1.mp4"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/杂/MIDE-500-cd2.mp4", "/原档/MIDE/MIDE-500/MIDE-500-CD2.mp4"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/杂/abp-123/1.mp4", "/原档/ABP/ABP-123/ABP-123.mp4"),
     ]
     assert [(m.number, len(m.files)) for m in plan.multi] == [("IPX-777", 2)]
     assert plan.in_place == 1 and plan.blocked == []
@@ -239,7 +239,7 @@ async def test_apply_never_overwrites_and_skips_files_changed_since_scan(repo: R
     changed = next(node for node in fake.nodes.values() if node.name == "MIDE-500-cd1.mp4")
     changed.size = 999
 
-    report = (await _apply(fake, repo, {PlanKind.ORGANIZE_OTHER})).report
+    report = (await _apply(fake, repo, {Cloud115PlanKind.ORGANIZE_OTHER})).report
     assert fake.overwritten == []
     assert (report.skipped, report.failed, report.moved) == (2, 0, 2)
     assert any("已有同名文件" in text for text in report.problems)
@@ -253,7 +253,7 @@ async def test_identical_copy_kept_when_keeper_disappeared(repo: Repository) -> 
     await _scan(fake, repo)
     keeper = next(node for node in fake.nodes.values() if node.name == "[色花堂]SSIS-001-C.mp4")
     del fake.nodes[keeper.id]
-    report = (await _apply(fake, repo, {PlanKind.IDENTICAL})).report
+    report = (await _apply(fake, repo, {Cloud115PlanKind.IDENTICAL})).report
     assert (report.deleted, report.skipped) == (0, 1)
     assert "/备份/SSIS-001(1).mp4" in fake.tree()
 
@@ -262,7 +262,7 @@ async def test_apply_stops_on_account_errors_and_after_repeated_rejections(repo:
     fake = _messy()
     await _scan(fake, repo)
     fake.fail_always["delete"] = LoginLost("请重新登录", code=99)
-    report = (await _apply(fake, repo, {PlanKind.JUNK, PlanKind.IDENTICAL})).report
+    report = (await _apply(fake, repo, {Cloud115PlanKind.JUNK, Cloud115PlanKind.IDENTICAL})).report
     assert report.stopped is StopReason.LOGIN_LOST and report.deleted == 0 and report.remaining == 2
     assert await repo.cloud115_ops(7) == []
 
@@ -271,7 +271,7 @@ async def test_apply_stops_on_account_errors_and_after_repeated_rejections(repo:
         many.add(f"/x/{index}.url", size=1)
     await _scan(many, repo)
     many.fail_always["delete"] = Rejected("文件不存在")
-    report = (await _apply(many, repo, {PlanKind.JUNK}, batch=9)).report
+    report = (await _apply(many, repo, {Cloud115PlanKind.JUNK}, batch=9)).report
     assert report.stopped is StopReason.TOO_MANY_REJECTED
     assert report.failed == MAX_CONSECUTIVE_REJECTED and report.remaining == 3
 
@@ -289,7 +289,7 @@ async def test_step_limit_stops_and_next_run_continues(repo: Repository) -> None
 async def test_undo_reports_what_it_could_not_put_back(repo: Repository) -> None:
     fake = _messy()
     await _scan(fake, repo)
-    await _apply(fake, repo, {PlanKind.JUNK, PlanKind.ORGANIZE_OTHER})
+    await _apply(fake, repo, {Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER})
     # 撤销前: 回收站被清空、原文件夹里出现了同名文件.
     fake.recycle.clear()
     fake.add("/杂/MIDE-500-CD1.mp4", size=3)

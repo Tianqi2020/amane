@@ -16,7 +16,7 @@ ROOT_ID = "0"
 """115 根目录的 id."""
 
 
-class LoginApp(StrEnum):
+class Cloud115LoginApp(StrEnum):
     """扫码后绑定的登录位 (115 每个登录位同一时间只能一处在线).
 
     网页端与 115浏览器共用 ``web`` 登录位, 安卓 / 苹果手机是 115生活 App 自己的登录位, 都不能用:
@@ -31,7 +31,7 @@ class LoginApp(StrEnum):
     """115生活_支付宝小程序端."""
 
 
-class ListApi(StrEnum):
+class Cloud115ListApi(StrEnum):
     """列目录用的接口. 两者都可能被风控; ``web`` 字段更全, ``app`` 是备选."""
 
     WEB = "web"
@@ -97,7 +97,7 @@ class QrToken:
     """二维码的内容 (115 手机 App 扫的就是它)."""
 
 
-class QrStatus(StrEnum):
+class Cloud115QrStatus(StrEnum):
     WAITING = "waiting"
     SCANNED = "scanned"
     """已扫码, 等手机上点确认."""
@@ -114,7 +114,7 @@ class Session:
     """115 下发的 ``UID`` / ``CID`` / ``SEID`` / ``KID``."""
     user_id: str
     user_name: str | None
-    app: LoginApp
+    app: Cloud115LoginApp
     logged_in_at: datetime
 
 

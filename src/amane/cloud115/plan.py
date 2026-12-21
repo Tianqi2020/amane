@@ -17,7 +17,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from ..db.repos.cloud115 import child_path
-from .classify import Category, has_copy_suffix, looks_truncated, match_key, target_folders, target_name
+from .classify import Cloud115Category, has_copy_suffix, looks_truncated, match_key, target_folders, target_name
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -25,11 +25,11 @@ if TYPE_CHECKING:
     from ..db.repos.cloud115 import FileRow
     from .classify import Classifier
 
-_DEDUP_CATEGORIES = frozenset({Category.VIDEO.value, Category.ARCHIVE.value})
+_DEDUP_CATEGORIES = frozenset({Cloud115Category.VIDEO.value, Cloud115Category.ARCHIVE.value})
 _FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
 
 
-class PlanKind(StrEnum):
+class Cloud115PlanKind(StrEnum):
     JUNK = "junk"
     """删除垃圾文件."""
     IDENTICAL = "identical"
@@ -42,7 +42,7 @@ class PlanKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class DeleteStep:
-    kind: PlanKind
+    kind: Cloud115PlanKind
     file: FileRow
     why: str
     keeper: FileRow | None = None
@@ -51,7 +51,7 @@ class DeleteStep:
 
 @dataclass(frozen=True, slots=True)
 class MoveStep:
-    kind: PlanKind
+    kind: Cloud115PlanKind
     file: FileRow
     number: str
     folders: tuple[str, str, str]
@@ -91,9 +91,9 @@ class Plan:
     def counts(self) -> dict[str, int]:
         result = Counter(step.kind.value for step in self.deletes)
         result.update(step.kind.value for step in self.moves)
-        return {kind.value: result.get(kind.value, 0) for kind in PlanKind}
+        return {kind.value: result.get(kind.value, 0) for kind in Cloud115PlanKind}
 
-    def selected(self, kinds: Collection[PlanKind]) -> tuple[list[DeleteStep], list[MoveStep]]:
+    def selected(self, kinds: Collection[Cloud115PlanKind]) -> tuple[list[DeleteStep], list[MoveStep]]:
         return [s for s in self.deletes if s.kind in kinds], [s for s in self.moves if s.kind in kinds]
 
 
@@ -141,9 +141,9 @@ def build_plan(
     plan = Plan()
 
     for row in rows:
-        if row.category == Category.JUNK.value and not row.hold:
+        if row.category == Cloud115Category.JUNK.value and not row.hold:
             plan.deletes.append(
-                DeleteStep(PlanKind.JUNK, row, classifier.junk_reason(row.name, row.size) or "垃圾规则")
+                DeleteStep(Cloud115PlanKind.JUNK, row, classifier.junk_reason(row.name, row.size) or "垃圾规则")
             )
 
     _, copies = _keepers((r for r in rows if r.category in _DEDUP_CATEGORIES), archive_root)
@@ -151,19 +151,21 @@ def build_plan(
     for copy, keeper in copies:
         copy_ids.add(copy.id)
         if not copy.hold:
-            plan.deletes.append(DeleteStep(PlanKind.IDENTICAL, copy, f"与 {keeper.path} 完全相同", keeper=keeper))
+            plan.deletes.append(
+                DeleteStep(Cloud115PlanKind.IDENTICAL, copy, f"与 {keeper.path} 完全相同", keeper=keeper)
+            )
 
     videos: dict[str, list[FileRow]] = {}
     for row in rows:
         number = row.effective_number
-        if row.category != Category.VIDEO.value or number is None or row.id in copy_ids:
+        if row.category != Cloud115Category.VIDEO.value or number is None or row.id in copy_ids:
             continue
         videos.setdefault(match_key(number), []).append(row)
 
     for key, members in sorted(videos.items()):
         number = Counter((r.effective_number or "").upper() for r in members).most_common(1)[0][0]
         in_library = key in library_keys
-        kind = PlanKind.ORGANIZE_LIBRARY if in_library else PlanKind.ORGANIZE_OTHER
+        kind = Cloud115PlanKind.ORGANIZE_LIBRARY if in_library else Cloud115PlanKind.ORGANIZE_OTHER
         cds = [r.cd for r in members]
         if len(members) > 1 and (None in cds or len(set(cds)) != len(cds)):
             plan.multi.append(MultiSource(number, sorted(members, key=lambda r: r.path), in_library))

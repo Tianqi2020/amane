@@ -18,12 +18,12 @@ from curl_cffi.requests.exceptions import RequestException
 from .api import (
     ROOT_ID,
     Account,
+    Cloud115ListApi,
+    Cloud115LoginApp,
+    Cloud115QrStatus,
     Entry,
-    ListApi,
-    LoginApp,
     LoginLost,
     Page,
-    QrStatus,
     QrToken,
     RecycledEntry,
     Rejected,
@@ -49,11 +49,11 @@ _LOGIN_CODES = frozenset({99, 911, 990001})
 _BUSY_CODES = frozenset({590075, 990005, 990009, 990019})
 """操作太频繁 / 有类似任务在处理 / 删除、还原、移动尚未完成."""
 _QR_STATES = {
-    0: QrStatus.WAITING,
-    1: QrStatus.SCANNED,
-    2: QrStatus.CONFIRMED,
-    -1: QrStatus.EXPIRED,
-    -2: QrStatus.CANCELED,
+    0: Cloud115QrStatus.WAITING,
+    1: Cloud115QrStatus.SCANNED,
+    2: Cloud115QrStatus.CONFIRMED,
+    -1: Cloud115QrStatus.EXPIRED,
+    -2: Cloud115QrStatus.CANCELED,
 }
 
 
@@ -168,7 +168,7 @@ def parse_app_entry(item: Mapping[str, Any]) -> Entry | None:
     )
 
 
-def parse_page(body: Mapping[str, Any], dir_id: str, api: ListApi) -> Page:
+def parse_page(body: Mapping[str, Any], dir_id: str, api: Cloud115ListApi) -> Page:
     """一页目录列表. 115 把不存在的目录当根目录列出: 应答的目录链末端或条目的上级对不上所请求的目录时, 按目录不存在处理."""
     data = body.get("data")
     items = data.get("list") if isinstance(data, dict) else data
@@ -180,7 +180,7 @@ def parse_page(body: Mapping[str, Any], dir_id: str, api: ListApi) -> Page:
             last = _str(trail[-1].get("cid")) or _str(trail[-1].get("file_id"))
             if last is not None and last != dir_id:
                 raise Rejected("115 上没有这个目录")
-    parse = parse_web_entry if api is ListApi.WEB else parse_app_entry
+    parse = parse_web_entry if api is Cloud115ListApi.WEB else parse_app_entry
     entries: list[Entry] = []
     for item in items:
         entry = parse(item) if isinstance(item, dict) else None
@@ -247,7 +247,7 @@ class WebApi:
         self,
         session: Session,
         *,
-        list_api: ListApi = ListApi.WEB,
+        list_api: Cloud115ListApi = Cloud115ListApi.WEB,
         gap: tuple[float, float] = (2.0, 5.0),
         proxy: str | None = None,
         http: AsyncSession[Any] | None = None,
@@ -318,7 +318,7 @@ class WebApi:
             "asc": 1,
             "custom_order": 1,
         }
-        url = f"{_WEBAPI}/files" if self._list_api is ListApi.WEB else f"{_PROAPI}/android/2.0/ufile/files"
+        url = f"{_WEBAPI}/files" if self._list_api is Cloud115ListApi.WEB else f"{_PROAPI}/android/2.0/ufile/files"
         body = await self._call("GET", url, params=params)
         return parse_page(body, dir_id, self._list_api)
 
@@ -370,7 +370,7 @@ async def qr_token(http: AsyncSession[Any]) -> QrToken:
     return QrToken(uid=uid, time=stamp, sign=sign, content=_str(data.get("qrcode")) or f"https://115.com/scan/dg-{uid}")
 
 
-async def qr_status(http: AsyncSession[Any], token: QrToken) -> QrStatus:
+async def qr_status(http: AsyncSession[Any], token: QrToken) -> Cloud115QrStatus:
     body = await _request(
         http,
         "GET",
@@ -380,7 +380,7 @@ async def qr_status(http: AsyncSession[Any], token: QrToken) -> QrStatus:
     )
     data = body.get("data")
     status = _int(data.get("status")) if isinstance(data, dict) else None
-    return _QR_STATES.get(status, QrStatus.WAITING) if status is not None else QrStatus.WAITING
+    return _QR_STATES.get(status, Cloud115QrStatus.WAITING) if status is not None else Cloud115QrStatus.WAITING
 
 
 async def qr_image(http: AsyncSession[Any], uid: str) -> bytes:
@@ -395,7 +395,7 @@ async def qr_image(http: AsyncSession[Any], uid: str) -> bytes:
     return response.content
 
 
-async def qr_login(http: AsyncSession[Any], uid: str, app: LoginApp, *, now: datetime | None = None) -> Session:
+async def qr_login(http: AsyncSession[Any], uid: str, app: Cloud115LoginApp, *, now: datetime | None = None) -> Session:
     """用户在手机上确认之后取登录结果 (cookie); 绑定到 ``app`` 这个登录位."""
     body = await _request(http, "POST", f"{_QRAPI}/app/1.0/{app.value}/1.0/login/qrcode/", data={"account": uid})
     data = body.get("data")

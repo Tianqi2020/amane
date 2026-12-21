@@ -11,9 +11,9 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
-from ...cloud115.api import Cloud115Error, LoginLost, QrStatus, QrToken
-from ...cloud115.classify import Category, Classifier, match_key
-from ...cloud115.plan import Plan, PlanKind, build_plan
+from ...cloud115.api import Cloud115Error, Cloud115QrStatus, LoginLost, QrToken
+from ...cloud115.classify import Classifier, Cloud115Category, match_key
+from ...cloud115.plan import Cloud115PlanKind, Plan, build_plan
 from ...cloud115.session_store import clear_session, load_session, save_session
 from ...cloud115.web_api import new_http, qr_image, qr_login, qr_status, qr_token
 from ...db import TaskStatus
@@ -24,28 +24,28 @@ from ...handlers.cloud115 import build_web_api, ensure_rules
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep
 from ..models.cloud115 import (
-    ApplyRequest,
-    BatchDetail,
-    BatchItem,
-    CategoryTotal,
     Cloud115Account,
+    Cloud115ApplyRequest,
+    Cloud115BatchDetail,
+    Cloud115BatchItem,
+    Cloud115CategoryTotal,
+    Cloud115FileAnnotation,
     Cloud115FileItem,
     Cloud115FilePage,
     Cloud115LastApply,
     Cloud115LastScan,
     Cloud115Login,
+    Cloud115MovieOriginals,
+    Cloud115OpItem,
+    Cloud115PlanItem,
+    Cloud115PlanPreview,
+    Cloud115PlanView,
+    Cloud115QrState,
+    Cloud115QrToken,
     Cloud115ScanInfo,
+    Cloud115ScanRequest,
     Cloud115Status,
-    FileAnnotation,
-    MovieOriginals,
-    OpItem,
-    PlanItem,
-    PlanPreview,
-    PlanView,
-    QrStatusResponse,
-    QrTokenResponse,
-    ScanRequest,
-    TaskSubmitted,
+    Cloud115TaskSubmitted,
 )
 
 logger = structlog.get_logger()
@@ -99,7 +99,7 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
     totals = await repo.cloud115_category_totals()
     rows = await repo.cloud115_files()
     films = await repo.cloud115_library_films()
-    videos = [row for row in rows if row.category == Category.VIDEO.value]
+    videos = [row for row in rows if row.category == Cloud115Category.VIDEO.value]
     recognized = [row for row in videos if row.effective_number]
     in_library = [row for row in recognized if row.match_key in films]
     last_scan = await repo.list_tasks(task_types=[TaskType.CLOUD115_SCAN], limit=1)
@@ -141,7 +141,7 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
         )
         if apply_task is not None and apply_task.id is not None
         else None,
-        categories={name: CategoryTotal(count=count, size=size) for name, (count, size) in totals.items()},
+        categories={name: Cloud115CategoryTotal(count=count, size=size) for name, (count, size) in totals.items()},
         videos_recognized=len(recognized),
         videos_unrecognized=len(videos) - len(recognized),
         videos_in_library=len(in_library),
@@ -153,7 +153,7 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
 
 
 @router.post("/login/qrcode")
-async def cloud115_qrcode(config: ConfigDep) -> QrTokenResponse:
+async def cloud115_qrcode(config: ConfigDep) -> Cloud115QrToken:
     """取一个新的登录二维码 (约 5 分钟内有效)."""
     http = new_http(config.hot.cloud115.proxy)
     try:
@@ -162,7 +162,7 @@ async def cloud115_qrcode(config: ConfigDep) -> QrTokenResponse:
         raise HTTPException(status_code=502, detail=f"从 115 取二维码失败: {exc}") from None
     finally:
         await http.close()
-    return QrTokenResponse(
+    return Cloud115QrToken(
         uid=token.uid,
         time=token.time,
         sign=token.sign,
@@ -191,15 +191,15 @@ async def cloud115_login_status(
     uid: Annotated[str, Query(max_length=64)],
     time: Annotated[int, Query(ge=0)],
     sign: Annotated[str, Query(max_length=128)],
-) -> QrStatusResponse:
+) -> Cloud115QrState:
     """二维码的状态 (115 会挂起到状态变化或约 30 秒); 手机上确认后在这里取登录信息并保存, 之后的任务都用它."""
     token = QrToken(uid=uid, time=time, sign=sign, content="")
     cfg = config.hot.cloud115
     http = new_http(cfg.proxy)
     try:
         status = await qr_status(http, token)
-        if status is not QrStatus.CONFIRMED:
-            return QrStatusResponse(status=status)
+        if status is not Cloud115QrStatus.CONFIRMED:
+            return Cloud115QrState(status=status)
         session = await qr_login(http, uid, cfg.login_app)
     except Cloud115Error as exc:
         raise HTTPException(status_code=502, detail=f"查询扫码状态失败: {exc}") from None
@@ -207,7 +207,7 @@ async def cloud115_login_status(
         await http.close()
     save_session(config.cold.data_dir, session)
     logger.info("cloud115 logged in", app=session.app.value)
-    return QrStatusResponse(status=status, login=_login(config))
+    return Cloud115QrState(status=status, login=_login(config))
 
 
 @router.delete("/login", status_code=204)
@@ -247,7 +247,7 @@ async def cloud115_account(config: ConfigDep) -> Cloud115Account:
 
 async def _submit(
     repo: RepoDep, config: ConfigDep, task_type: TaskType, payload: Cloud115ScanPayload | Cloud115ApplyPayload
-) -> TaskSubmitted:
+) -> Cloud115TaskSubmitted:
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY])
     if active:
         raise HTTPException(status_code=409, detail="已有盘点或整理任务在排队或运行")
@@ -261,17 +261,17 @@ async def _submit(
     if task is None or task.id is None:
         raise HTTPException(status_code=409, detail="已有同类任务在排队或运行")
     logger.info("cloud115 task submitted", task_type=task_type.value, task_id=task.id)
-    return TaskSubmitted(task_id=task.id)
+    return Cloud115TaskSubmitted(task_id=task.id)
 
 
 @router.post("/scan", status_code=202)
-async def cloud115_scan(req: ScanRequest, repo: RepoDep, config: ConfigDep) -> TaskSubmitted:
+async def cloud115_scan(req: Cloud115ScanRequest, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
     """盘点整个网盘 (只读). 默认接着上次没做完的."""
     return await _submit(repo, config, TaskType.CLOUD115_SCAN, Cloud115ScanPayload(restart=req.restart))
 
 
 @router.post("/apply", status_code=202)
-async def cloud115_apply(req: ApplyRequest, repo: RepoDep, config: ConfigDep) -> TaskSubmitted:
+async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
     """执行整理清单里选中的几类 (删除只进 115 回收站; 每一步记账, 可按批撤销)."""
     latest = await repo.cloud115_latest_scan()
     if latest is None or latest.finished_at is None:
@@ -281,7 +281,7 @@ async def cloud115_apply(req: ApplyRequest, repo: RepoDep, config: ConfigDep) ->
 
 
 @router.post("/batches/{batch}/undo", status_code=202)
-async def cloud115_undo(batch: int, repo: RepoDep, config: ConfigDep) -> TaskSubmitted:
+async def cloud115_undo(batch: int, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
     """把一批整理做回去 (倒序; 删掉的从 115 回收站还原)."""
     ops = await repo.cloud115_ops(batch)
     if not ops:
@@ -291,8 +291,8 @@ async def cloud115_undo(batch: int, repo: RepoDep, config: ConfigDep) -> TaskSub
     return await _submit(repo, config, TaskType.CLOUD115_APPLY, Cloud115ApplyPayload(undo_batch=batch))
 
 
-def _batch_item(summary: BatchSummary) -> BatchItem:
-    return BatchItem(
+def _batch_item(summary: BatchSummary) -> Cloud115BatchItem:
+    return Cloud115BatchItem(
         batch=summary.batch,
         created_at=summary.created_at,
         kinds=summary.kinds,
@@ -304,20 +304,20 @@ def _batch_item(summary: BatchSummary) -> BatchItem:
 
 
 @router.get("/batches")
-async def cloud115_batches(repo: RepoDep) -> list[BatchItem]:
+async def cloud115_batches(repo: RepoDep) -> list[Cloud115BatchItem]:
     return [_batch_item(summary) for summary in await repo.cloud115_batches()]
 
 
 @router.get("/batches/{batch}")
-async def cloud115_batch(batch: int, repo: RepoDep) -> BatchDetail:
+async def cloud115_batch(batch: int, repo: RepoDep) -> Cloud115BatchDetail:
     summaries = [summary for summary in await repo.cloud115_batches(limit=1000) if summary.batch == batch]
     if not summaries:
         raise HTTPException(status_code=404, detail="没有这一批整理")
     ops = await repo.cloud115_ops(batch)
-    return BatchDetail(
+    return Cloud115BatchDetail(
         **_batch_item(summaries[0]).model_dump(),
         ops=[
-            OpItem(
+            Cloud115OpItem(
                 id=op.id,
                 kind=op.kind,
                 reason=op.reason,
@@ -342,7 +342,7 @@ async def cloud115_batch(batch: int, repo: RepoDep) -> BatchDetail:
 @router.get("/files")
 async def cloud115_files(
     repo: RepoDep,
-    category: Annotated[Category | None, Query()] = None,
+    category: Annotated[Cloud115Category | None, Query()] = None,
     number: Annotated[str | None, Query(max_length=64)] = None,
     text: Annotated[str | None, Query(max_length=200)] = None,
     path: Annotated[str | None, Query(max_length=1000, description="只看这个文件夹之下的")] = None,
@@ -365,7 +365,7 @@ async def cloud115_files(
 
 
 @router.patch("/files/{file_id}")
-async def cloud115_annotate(file_id: str, req: FileAnnotation, repo: RepoDep) -> Cloud115FileItem:
+async def cloud115_annotate(file_id: str, req: Cloud115FileAnnotation, repo: RepoDep) -> Cloud115FileItem:
     """手动认领番号 (空串 = 不是影片) / 撤销认领 / 标「不整理」."""
     if req.clear_manual and req.manual_number is not None:
         raise HTTPException(status_code=422, detail="撤销认领时不能同时填番号")
@@ -378,20 +378,20 @@ async def cloud115_annotate(file_id: str, req: FileAnnotation, repo: RepoDep) ->
     return _item(row, await repo.cloud115_library_films())
 
 
-def _plan_items(plan: Plan, view: PlanView, films: dict[str, list[LibraryFilm]]) -> list[PlanItem]:
-    if view is PlanView.MULTI:
+def _plan_items(plan: Plan, view: Cloud115PlanView, films: dict[str, list[LibraryFilm]]) -> list[Cloud115PlanItem]:
+    if view is Cloud115PlanView.MULTI:
         return [
-            PlanItem(
+            Cloud115PlanItem(
                 file=_item(row, films), action="同一番号有几个不同的视频, 这一版不动 (留到片源取舍)", group=group.number
             )
             for group in plan.multi
             for row in group.files
         ]
-    if view is PlanView.BLOCKED:
-        return [PlanItem(file=_item(entry.file, films), action=entry.why) for entry in plan.blocked]
-    kind = PlanKind(view.value)
+    if view is Cloud115PlanView.BLOCKED:
+        return [Cloud115PlanItem(file=_item(entry.file, films), action=entry.why) for entry in plan.blocked]
+    kind = Cloud115PlanKind(view.value)
     items = [
-        PlanItem(
+        Cloud115PlanItem(
             file=_item(step.file, films),
             action=f"删到回收站: {step.why}",
             keeper_path=step.keeper.path if step.keeper is not None else None,
@@ -400,7 +400,7 @@ def _plan_items(plan: Plan, view: PlanView, films: dict[str, list[LibraryFilm]])
         if step.kind is kind
     ]
     items.extend(
-        PlanItem(file=_item(step.file, films), action=f"移到 {step.target_path}", target_path=step.target_path)
+        Cloud115PlanItem(file=_item(step.file, films), action=f"移到 {step.target_path}", target_path=step.target_path)
         for step in plan.moves
         if step.kind is kind
     )
@@ -411,33 +411,33 @@ def _plan_items(plan: Plan, view: PlanView, films: dict[str, list[LibraryFilm]])
 async def cloud115_plan(
     repo: RepoDep,
     config: ConfigDep,
-    view: Annotated[PlanView, Query()] = PlanView.JUNK,
+    view: Annotated[Cloud115PlanView, Query()] = Cloud115PlanView.JUNK,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
-) -> PlanPreview:
+) -> Cloud115PlanPreview:
     """整理清单预览 (按当前索引与设置算; 执行时会再算一次)."""
     cfg = config.hot.cloud115
     finished = await repo.cloud115_latest_scan(finished=True)
     if finished is None:
-        return PlanPreview(ready=False, counts={}, sizes={}, view=view, items=[], total=0)
+        return Cloud115PlanPreview(ready=False, counts={}, sizes={}, view=view, items=[], total=0)
     classifier = Classifier.from_config(cfg)
     latest = await repo.cloud115_latest_scan()
     await ensure_rules(repo, classifier, latest.rules_fp if latest is not None else None)
     films = await repo.cloud115_library_films()
     plan = build_plan(await repo.cloud115_files(), classifier, archive_root=cfg.archive_root, library_keys=set(films))
     counts = plan.counts()
-    sizes = {kind.value: 0 for kind in PlanKind}
+    sizes = {kind.value: 0 for kind in Cloud115PlanKind}
     for step in [*plan.deletes, *plan.moves]:
         sizes[step.kind.value] += step.file.size
     counts.update(multi=len(plan.multi), blocked=len(plan.blocked), in_place=plan.in_place)
     items = _plan_items(plan, view, films)
-    return PlanPreview(
+    return Cloud115PlanPreview(
         ready=True, counts=counts, sizes=sizes, view=view, items=items[offset : offset + limit], total=len(items)
     )
 
 
 @router.get("/movie/{metadata_id}")
-async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> MovieOriginals:
+async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> Cloud115MovieOriginals:
     """影片详情的「115 原档」: 115 上同番号的文件."""
     number = await repo.cloud115_metadata_number(metadata_id)
     if number is None:
@@ -445,7 +445,7 @@ async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> 
     scanned = await repo.cloud115_latest_scan(finished=True) is not None
     rows = await repo.cloud115_for_key(match_key(number))
     films = await repo.cloud115_library_films() if rows else {}
-    return MovieOriginals(
+    return Cloud115MovieOriginals(
         number=number,
         logged_in=load_session(config.cold.data_dir) is not None,
         scanned=scanned,

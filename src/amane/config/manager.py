@@ -21,8 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-from ..cloud115.api import ListApi as Cloud115ListApi  # (fork) 115 网盘整理
-from ..cloud115.api import LoginApp as Cloud115LoginApp  # (fork) 115 网盘整理
+from ..cloud115.api import Cloud115ListApi, Cloud115LoginApp  # (fork) 115 网盘整理
 from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.editions import EditionKind  # (fork) 版本登记表
