@@ -2,12 +2,14 @@ import contextlib
 import importlib
 import os
 import re
+import secrets
 import sys
 import tempfile
 import tomllib
 from collections.abc import Callable, Collection, Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import UnionType
@@ -61,6 +63,7 @@ from ..enums import (
     WatermarkKind,
     WatermarkTarget,
 )
+from ..library.rar import password_matches_fingerprint
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
 from ..plugins.models import PluginConfig
@@ -2047,6 +2050,23 @@ def _default_preset_reasons() -> list[str]:
     return ["不好看", "画质差", "有更好的版本", "不喜欢演员"]
 
 
+class DiscardPackKind(StrEnum):
+    """(fork) 弃置产生的三种压缩包; 各自可以单独设密码."""
+
+    VIDEO = "video"
+    DATA = "data"
+    INTERNAL = "internal"
+
+
+class DiscardKey(SettingsModel):
+    """(fork) 钥匙表里的一把钥匙. ``id`` 随机生成, 不能由密码推出; 压缩包记录它, 轮换后据此找回密码."""
+
+    id: str
+    password: str = Field(json_schema_extra={"x-secret": True})
+    added_at: str = ""
+    """启用时间 (带时区的 ISO 8601)."""
+
+
 class DiscardConfig(SettingsModel):
     """弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走."""
 
@@ -2071,9 +2091,29 @@ class DiscardConfig(SettingsModel):
         ),
         json_schema_extra={"x-secret": True},
     )
+    video_password: str = Field(
+        default="",
+        description="(fork) 视频 rar 的密码; 留空就用上面的默认密码 (四项都空则不加密).",
+        json_schema_extra={"x-secret": True},
+    )
+    data_password: str = Field(
+        default="",
+        description="(fork) .data 包的密码; 留空就用上面的默认密码 (三项都空则不加密).",
+        json_schema_extra={"x-secret": True},
+    )
+    internal_password: str = Field(
+        default="",
+        description="(fork) .internal 包的密码; 留空就用上面的默认密码 (三项都空则不加密).",
+        json_schema_extra={"x-secret": True},
+    )
     previous_passwords: list[SecretText] = Field(
         default_factory=list,
-        description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
+        description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 三项密码共用, 由设置保存时自动维护",
+        json_schema_extra={"x-hidden": True, "x-server-managed": True},
+    )
+    keys: list[DiscardKey] = Field(
+        default_factory=list,
+        description="(fork) 钥匙表: 用过的每个密码一把钥匙; 保存设置时自动维护, 经 /api/discard/keys 查看与删除",
         json_schema_extra={"x-hidden": True, "x-server-managed": True},
     )
     recovery_percent: int = Field(
@@ -2083,7 +2123,7 @@ class DiscardConfig(SettingsModel):
         default_factory=_default_preset_reasons, description="弃置对话框里可选的原因; 填写新原因时会自动加入这里"
     )
 
-    @field_validator("rar_path", "archive_root", "password")
+    @field_validator("rar_path", "archive_root", "password", "video_password", "data_password", "internal_password")
     @classmethod
     def _strip(cls, value: str) -> str:
         return value.strip()
@@ -2093,9 +2133,38 @@ class DiscardConfig(SettingsModel):
     def _clean_previous(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
+    def current_passwords(self) -> dict[DiscardPackKind, str]:
+        return {kind: self.password_for(kind) for kind in DiscardPackKind}
+
     def known_passwords(self) -> list[str]:
-        """当前密码在前、历史密码在后, 去重且不含空串."""
-        return list(dict.fromkeys(item for item in (self.password, *self.previous_passwords) if item))
+        """全部已知密码 (当前的在前), 去重且不含空串."""
+        current = (self.password, self.video_password, self.data_password, self.internal_password)
+        stored = [key.password for key in self.keys]
+        return list(dict.fromkeys(item for item in (*current, *stored, *self.previous_passwords) if item))
+
+    def password_for(self, kind: DiscardPackKind) -> str:
+        """这种包打包时用的密码: 单独设了就用单独的, 否则默认密码 ``password``."""
+        own = {
+            DiscardPackKind.VIDEO: self.video_password,
+            DiscardPackKind.DATA: self.data_password,
+            DiscardPackKind.INTERNAL: self.internal_password,
+        }[kind]
+        return own or self.password
+
+    def key_id_for(self, password: str) -> str | None:
+        return next((key.id for key in self.keys if password and key.password == password), None)
+
+    def find_password(self, key_id: str | None, fingerprint: str | None) -> str | None:
+        """解开一个包用的密码: 先按钥匙编号, 找不到再按指纹在已知密码里找. 两样都没有即没加密 (空串);
+        记录指向一把找不到的钥匙返回 ``None`` (调用方报错停下, 不拿别的钥匙试). 指纹比对是慢哈希, 放线程里调."""
+        if key_id is None and fingerprint is None:
+            return ""
+        by_id = next((key.password for key in self.keys if key_id is not None and key.id == key_id), None)
+        if by_id is not None:
+            return by_id
+        if fingerprint is None:
+            return None
+        return next((word for word in self.known_passwords() if password_matches_fingerprint(word, fingerprint)), None)
 
     @field_validator("rar_path")
     @classmethod
@@ -4219,19 +4288,31 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
     return result
 
 
-def _remember_replaced_password(current: dict[str, Any], merged: dict[str, Any]) -> None:
-    """``discard.password`` 从非空改成别的值时, 把旧密码并入 ``discard.previous_passwords`` (去重保序).
+def _sync_discard_keys(current: dict[str, Any], merged: dict[str, Any]) -> None:
+    """钥匙表补齐: 改掉的旧密码、当前四项密码与历史 ``previous_passwords`` 里每个值都有一把钥匙 (已有的不重复), 然后清空历史列表.
 
-    旧压缩包记录的是打包时密码的指纹, 撤销弃置时要靠这份历史找回密码.
+    可重复跑: 同一批值第二次什么也不加, 编号与启用时间不变.
     """
-    old = str((current.get("discard") or {}).get("password") or "").strip()
     section = merged.get("discard")
-    if not old or not isinstance(section, dict):
+    if not isinstance(section, dict):
         return
-    if str(section.get("password") or "").strip() == old:
-        return
-    previous = [str(item) for item in section.get("previous_passwords") or []]
-    section["previous_passwords"] = list(dict.fromkeys([*previous, old]))
+    before = current.get("discard") or {}
+    names = ("password", "video_password", "data_password", "internal_password")
+    keys = [dict(item) for item in section.get("keys") or []]
+    seen = {str(item.get("password") or "") for item in keys}
+    words = [
+        *(section.get("previous_passwords") or []),
+        *(before.get(name) for name in names),
+        *(section.get(name) for name in names),
+    ]
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    for word in words:
+        value = str(word or "").strip()
+        if value and value not in seen:
+            keys.append({"id": secrets.token_hex(4), "password": value, "added_at": now})
+            seen.add(value)
+    section["keys"] = keys
+    section["previous_passwords"] = []
 
 
 def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) -> None:
@@ -4336,6 +4417,18 @@ class ConfigManager:
         if cleared:
             logger.warning("saved settings cleared", paths=cleared)
 
+    def ensure_discard_keys(self) -> bool:
+        """(fork) 启动时把当前与历史密码补进钥匙表 (可重复跑); 有改动才落盘, 返回是否改了."""
+        current = self._hot.model_dump()
+        merged = deepcopy(current)
+        _sync_discard_keys(current, merged)
+        if merged["discard"] == current["discard"]:
+            return False
+        new_hot = HotSettings(**merged)
+        self._persist(new_hot)
+        self._set_hot(new_hot)
+        return True
+
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
         path = self._cold.config_path
@@ -4363,7 +4456,7 @@ class ConfigManager:
             return self._hot.model_copy(deep=True)
         current = self._hot.model_dump()
         merged = _deep_merge(current, patch, HotSettings)
-        _remember_replaced_password(current, merged)
+        _sync_discard_keys(current, merged)
         _drop_stale_cookie_expires(current, merged)
         result = HotSettings(**merged)
         check_clears(HotSettings, current, result.model_dump(), confirm_clear)  # (fork)

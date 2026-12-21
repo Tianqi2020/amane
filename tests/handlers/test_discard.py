@@ -584,7 +584,7 @@ async def test_restore_after_password_change_uses_old_password(
 
     manager.update({"discard": {"password": "pw-B"}})  # 经配置更新流程改密码
     case.hot = manager.hot
-    assert case.hot.discard.previous_passwords == ["pw-A"]
+    assert [k.password for k in case.hot.discard.keys] == ["pw-A", "pw-B"]
     assert case.metadata.id is not None
     result = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
 

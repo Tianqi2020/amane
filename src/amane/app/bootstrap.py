@@ -283,6 +283,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话."""
     reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     config = config if config is not None else ConfigManager.with_cold()
+    # (fork) 弃置压缩包的钥匙表: 当前与历史密码各补一把钥匙 (可重复跑)
+    config.ensure_discard_keys()
     cold = config.cold
     hot = config.hot
 

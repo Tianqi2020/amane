@@ -45,7 +45,9 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "agent.model",
         "logging.debug_modules[]",  # 模块名列表 (如 amane.net.http), 不是凭据
         "actor_scraping.profile_sites_seen[]",  # 站点名列表 (内部记录: 用户见过的默认资料来源), 不是凭据
-        "actor_scraping.identity_female_only_sites[]",  # 站点名列表, 不是凭据
+        "discard.keys[].id",  # 钥匙编号: 随机串, 不能推出密码
+    "discard.keys[].added_at",  # 启用时间
+    "actor_scraping.identity_female_only_sites[]",  # 站点名列表, 不是凭据
         "actor_scraping.identity_ts_genres[]",  # 类型标签列表, 不是凭据
         "actor_scraping.identity_virtual_genres[]",  # 类型标签列表, 不是凭据
         "actor_scraping.identity_virtual_makers[]",  # 片商名列表, 不是凭据
@@ -414,7 +416,9 @@ def test_redact_hides_every_secret_and_keeps_the_rest() -> None:
 def test_redacted_dump_round_trips_to_identical_settings() -> None:
     current = _current()
     restored = restore_secrets(HotSettings, redact_secrets(HotSettings, current), current)
-    current["discard"].pop("previous_passwords")  # 服务端维护, 提交时忽略
+    for name in ("previous_passwords", "keys"):  # 服务端维护, 提交时忽略
+        current["discard"].pop(name, None)
+        restored["discard"].pop(name, None)
     assert restored == current
 
 

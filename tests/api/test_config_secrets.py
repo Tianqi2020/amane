@@ -110,7 +110,11 @@ async def test_patch_new_value_replaces_and_empty_clears(client: AsyncClient, ap
     assert hot.scraping.site_config["javdb"].cookie == {"sid": SECRETS["cookie"], "extra": "FAKE-NEW-COOKIE"}
     assert hot.r18.dsn == f"postgresql://admin:{SECRETS['dsn']}@db:5432/other"
     assert hot.discard.password == "FAKE-NEW-RAR"
-    assert hot.discard.previous_passwords == [SECRETS["old"], SECRETS["rar"]]  # 改密码仍保留旧密码
+    assert {k.password for k in hot.discard.keys} >= {
+        SECRETS["old"],
+        SECRETS["rar"],
+        "FAKE-NEW-RAR",
+    }  # 改密码仍保留旧密码
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -187,9 +191,12 @@ async def test_rejected_patch_does_not_log_or_echo_short_submitted_secret(
 @pytest.mark.asyncio(loop_scope="function")
 async def test_previous_passwords_cannot_be_set_through_patch(client: AsyncClient, app: FastAPI) -> None:
     _seed(app)
-    resp = await client.patch("config", json={"discard": {"previous_passwords": ["FAKE-INJECTED"]}})
+    resp = await client.patch(
+        "config",
+        json={"discard": {"previous_passwords": ["FAKE-INJECTED"], "keys": [{"id": "x", "password": "FAKE-INJECTED"}]}},
+    )
     assert resp.status_code == 200, resp.text
-    assert _hot(app).discard.previous_passwords == [SECRETS["old"]]
+    assert "FAKE-INJECTED" not in _hot(app).discard.known_passwords()
 
 
 @pytest.mark.asyncio(loop_scope="function")
