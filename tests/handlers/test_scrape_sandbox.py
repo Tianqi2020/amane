@@ -931,3 +931,13 @@ async def test_sandbox_lists_undecided_masks_and_recompute_detail_carries_the_ca
     cmp = store_api.compare(current, sb.outcome, HotSettings().rating)
     assert "title" in cmp.changed and cmp.detail["title"]["unmask_review"] == review
     assert "unmask_review" not in cmp.detail.get("studio", {})
+
+
+def test_voided_witness_marks_only_count_sites_judged_again_this_time() -> None:
+    """(fork) 这次没重新判的站 (过期的兜底站等) 旧标记没被改写, 不算作废, 否则采用后每次重算都再报一次差异."""
+    from amane.aggregate.identity import WITNESS_BASIS
+
+    mark = {"state": "excluded", "conflicts_with": ["avbase"], "basis": WITNESS_BASIS}
+    old = {"javdatabase": {"_identity": mark}, "javdb": {"_identity": mark}}
+    assert ScrapeHandler._voided_witness_marks(old, {"javdb"}) == ["javdb"]
+    assert ScrapeHandler._voided_witness_marks(old) == ["javdatabase", "javdb"]

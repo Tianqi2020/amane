@@ -1198,7 +1198,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 unmask_spans=unmask_spans_of(unmasked),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
-                voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
+                voided_witness_marks=(
+                    self._voided_witness_marks(cache_raw or {}, {*result.raw, *result.identity_raw})
+                    if rejudge_on
+                    else []
+                ),
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 written_raw={  # (fork) 与下面真写库的 raw 同一口径
                     **sb.raw,
@@ -2608,12 +2612,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return reasons
 
     @staticmethod
-    def _voided_witness_marks(old_raw: Mapping[str, Any]) -> list[str]:
+    def _voided_witness_marks(old_raw: Mapping[str, Any], judged: Collection[str] | None = None) -> list[str]:
         """旧标记里「用旧 NFO 当证人判出来的」(``is_nfo_tainted_mark``, 排除 / 搁置; 含旧 NFO 与别的站一起判的) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
         return sorted(
             key
             for key, snap in old_raw.items()
             if isinstance(snap, Mapping)
+            and (judged is None or key in judged)  # (fork) 这次没重新判的站 (如过期的兜底站) 旧标记没被改写, 不算
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
             and is_nfo_tainted_mark(snap[IDENTITY_MARK])
