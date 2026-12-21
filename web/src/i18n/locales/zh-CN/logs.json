@@ -2,7 +2,9 @@
   "title": "日志",
   "empty": "暂无日志",
   "noMatch": "没有匹配的日志条目",
-  "searchPlaceholder": "level:ERROR AND source:worker",
+  "noLevel": "没有选择要显示的等级",
+  "shownCount": "显示 {{shown}} / 共 {{total}} 条",
+  "searchPlaceholder": "搜索, 例: level:ERROR AND source:worker",
   "levels": {
     "debug": "调试",
     "info": "信息",
@@ -15,6 +17,6 @@
     "clear": "清空"
   },
   "queryHelp": {
-    "fallback": "纯文本输入将回退为模糊搜索"
+    "fallback": "可写「字段:值」并用 AND / OR / NOT 组合, 例: level:ERROR AND source:worker; 写不成条件时按纯文本模糊搜索消息与来源. 与下方的等级按钮同时生效"
   }
 }

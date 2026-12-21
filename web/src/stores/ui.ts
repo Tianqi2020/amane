@@ -22,6 +22,7 @@ import {
   type PageSize,
   type PageSizeKey,
 } from "@/lib/page-size";
+import { DEFAULT_SHOWN_LOG_LEVELS, shownLogLevels } from "@/lib/log-levels"; // (fork)
 import type { LogLevel } from "./logs";
 
 type Theme = "light" | "dark" | "auto";
@@ -62,6 +63,7 @@ interface UIState {
   theme: Theme;
   language: Language;
   autoScroll: boolean;
+  /** (fork) 日志页显示哪些等级 (没选的不显示), 默认信息及以上; 读回经 `shownLogLevels` 校验. */
   logLevelFilter: LogLevel[];
   pageSizes: Record<PageSizeKey, PageSize>;
   /** 片库 list 列宽覆盖; 缺省列采用组件内默认值. */
@@ -123,7 +125,7 @@ export const useUIStore = create<UIState>()(
       theme: "dark",
       language: "zh-CN",
       autoScroll: true,
-      logLevelFilter: [],
+      logLevelFilter: [...DEFAULT_SHOWN_LOG_LEVELS], // (fork)
       pageSizes: { ...DEFAULT_PAGE_SIZES },
       metaColumnWidths: {},
       actorColumnWidths: {},
@@ -179,6 +181,7 @@ export const useUIStore = create<UIState>()(
           metaColumnWidths: p?.metaColumnWidths ?? {},
           actorColumnWidths: p?.actorColumnWidths ?? {},
           playbackSourceOrder: p?.playbackSourceOrder ?? [],
+          logLevelFilter: shownLogLevels(p?.logLevelFilter), // (fork)
           seriesShowLimited: p?.seriesShowLimited === true, // (fork)
           seriesHiddenLimited: Array.isArray(p?.seriesHiddenLimited)
             ? p.seriesHiddenLimited.filter((item) => typeof item === "string")

@@ -13,6 +13,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse
 
+from ...connections.notify import announce_connections_changed  # (fork)
 from ...db import TaskStatus
 from ...db.models import SortOrder, TaskType
 from ...db.repos import LinkRow, TrackingRow
@@ -112,6 +113,7 @@ async def start_forum_login(config: ConfigDep, runtime: RuntimeDep) -> LoginWind
 
     async def on_success(cookies: list[LoginCookie]) -> None:
         hub.mark_logged_in()
+        await announce_connections_changed(runtime.event_bus)  # (fork) 状态页立即重新取
         logger.info("forum login window succeeded")
 
     status = runtime.login_windows.start(

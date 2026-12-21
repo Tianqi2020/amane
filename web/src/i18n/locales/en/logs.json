@@ -2,7 +2,9 @@
   "title": "Logs",
   "empty": "No logs",
   "noMatch": "No matching log entries",
-  "searchPlaceholder": "level:ERROR AND source:worker",
+  "noLevel": "No level selected",
+  "shownCount": "Showing {{shown}} of {{total}}",
+  "searchPlaceholder": "Search, e.g. level:ERROR AND source:worker",
   "levels": {
     "debug": "Debug",
     "info": "Info",
@@ -15,6 +17,6 @@
     "clear": "Clear"
   },
   "queryHelp": {
-    "fallback": "Plain text input falls back to fuzzy search"
+    "fallback": "Use field:value terms combined with AND / OR / NOT, e.g. level:ERROR AND source:worker; input that is not a valid query falls back to fuzzy search on message and source. Applies together with the level buttons below"
   }
 }

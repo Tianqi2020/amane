@@ -154,7 +154,8 @@
     "page": "Scraped page",
     "scheduled": "Scheduled check",
     "manual": "Manual test",
-    "request": "Request result"
+    "request": "Request result",
+    "login": "Login window"
   },
   "state": {
     "logged_in": "Logged in",

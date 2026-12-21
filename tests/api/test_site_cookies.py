@@ -176,6 +176,16 @@ async def test_manual_cookie_value_edit_drops_stale_expiry(
 # -- 登录窗口 (假 launcher, 不启动真实浏览器) ---------------------------------------
 
 
+@pytest.fixture
+def clean_connection_log() -> Any:
+    """状态页的观察记录是进程级单例: 用到它的用例前后都清空, 不串到别的用例."""
+    from amane.connections.log import connection_log
+
+    connection_log().reset()
+    yield
+    connection_log().reset()
+
+
 async def _set_login_credentials(
     client: HttpxClient, app: FastAPI, user: str = "FAKE-USER-NAME", password: str = "FAKE-PASSWORD-VALUE"
 ) -> None:
@@ -232,9 +242,24 @@ async def test_login_window_errors(client: HttpxClient, app: FastAPI) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_login_window_success_saves_cookies_and_releases_circuit(client: HttpxClient, app: FastAPI) -> None:
+async def test_login_window_success_saves_cookies_and_releases_circuit(
+    client: HttpxClient, app: FastAPI, clean_connection_log: None
+) -> None:
+    from amane.connections.log import LOGGED_OUT, TRIGGER_LOGIN, TRIGGER_SCHEDULED, connection_log
+
     await _set_login_credentials(client, app)
     launcher = _fake_windows(app)
+    sent: list[dict[str, Any]] = []
+    bus = app.state.runtime.event_bus
+    original_broadcast = bus.broadcast
+
+    async def record(event: Any) -> None:
+        sent.append(event.data)
+        await original_broadcast(event)
+
+    bus.broadcast = record
+    # 上一次定时检查判成「未登录」: 登录窗口成功后状态页不能再等下一次检查才翻过来
+    connection_log().observe("javlibrary", TRIGGER_SCHEDULED, LOGGED_OUT, "logout_marker")
     # 先有一个旧 cookie 与熔断: merge 保留旧项, 成功后熔断解除
     await client.post("config/sites/javlibrary/cookies/import", json={"text": "old=1"})
     sessions = app.state.runtime.sessions
@@ -256,6 +281,17 @@ async def test_login_window_success_saves_cookies_and_releases_circuit(client: H
     assert site.login_username == "FAKE-USER-NAME"  # 账号密码没被冲掉
     circuit = (await client.get("config/sites/javlibrary/login-circuit")).json()
     assert circuit["open"] is False
+
+    latest = connection_log().latest("javlibrary")
+    assert latest is not None and (latest.trigger, latest.state) == (TRIGGER_LOGIN, "logged_in")
+    items = {i["id"]: i for i in (await client.get("connections")).json()["items"]}
+    row = items["site:javlibrary"]
+    assert row["code"] != "logged_out" and row["level"] != "error", row
+    assert row["last_verified_at"] is not None and row["checks"][0]["trigger"] == TRIGGER_LOGIN
+    # 状态写好之后才通知界面: 通知排在保存设置的 config.updated 之后
+    assert {"type": "connections.changed"} in sent
+    assert sent.index({"type": "connections.changed"}) > sent.index({"type": "config.updated"})
+    assert "FAKE-COOKIE-VALUE" not in json.dumps(sent)
 
     listed = (await client.get("config/sites/javlibrary/cookies")).json()
     assert listed["has_login_form"] is True and SECRET not in json.dumps(listed)
