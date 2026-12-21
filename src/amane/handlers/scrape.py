@@ -3637,7 +3637,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 else:
                     await self._recache_first(translator, plot, raw, field_language, glossary)
             if raw is not None and (lost := lost_glossary(raw, glossary)):
-                current().warning("plot translation altered glossary names", number=metadata.number, names=lost)
+                current().info("plot translation altered glossary names", number=metadata.number, names=lost)
             if raw is not None:
                 self._settle_residue(raw, plot, terms, number=metadata.number, also_in=both, kept_out=kept_out)
             return raw, False
@@ -3678,7 +3678,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
                     restored, raw = fallback, fallback_raw
                 if lost := lost_glossary(restored, glossary):
-                    current().warning("plot translation altered glossary names", number=metadata.number, names=lost)
+                    current().info("plot translation altered glossary names", number=metadata.number, names=lost)
                 both = ()
                 if fallback is not None:
                     both = (fallback, restored)

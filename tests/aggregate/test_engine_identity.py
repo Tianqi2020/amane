@@ -435,21 +435,29 @@ class TestOfflineRejudge:
 class TestOfflineRejudgeRescueSites:
     @pytest.mark.asyncio
     async def test_rescue_site_with_an_old_conflicting_exclusion_is_rejudged_offline(self) -> None:
-        """兜底来源 (avwiki 等) 旧标记带冲突维度: 离线重算也按现行规则重判, 不让旧规则的结论永远留着; 不重算时仍是排除."""
+        """兜底来源 (avwiki 等) 的旧排除标记: (fork) 站与站之间核对出的冲突离线重算不放行 (放行后兜底站结果没核实就被选成取值来源);
+        结论里掺了旧 NFO 证人的 (旧 NFO 不参与身份判断) 才去掉标记重判; 不重算时都仍是排除."""
         from amane.aggregate import cache_only_sites, rejudge_identity_marks
+        from amane.aggregate.identity import WITNESS_BASIS, WITNESS_SITE
         from amane.aggregate.stale import identity_mark
 
         data = _midv()
         data["avwiki"] = data[DMM].model_copy(update={"series": None})
-        mark = identity_mark(
+        plain = identity_mark(
             "excluded",
             "2026-12-11T00:00:00+00:00",
             {"conflicts_with": [DMM], "dimensions": ["actors"], "main_sites": [DMM]},
         )
-        cache = {site: meta.model_dump() for site, meta in data.items()}
-        cache["avwiki"]["_identity"] = mark
+        tainted = identity_mark(
+            "excluded",
+            "2026-12-11T00:00:00+00:00",
+            {"conflicts_with": [DMM, WITNESS_SITE], "dimensions": ["actors"], "main_sites": [DMM]},
+        )
+        assert WITNESS_BASIS  # 没写 basis 且冲突对象含 file_witness = 旧 NFO 加别的站一起判的
 
-        async def run(rejudge: bool):
+        async def run(mark: dict, rejudge: bool):
+            cache = {site: meta.model_dump() for site, meta in data.items()}
+            cache["avwiki"]["_identity"] = mark
             crawlers = _crawlers(data)
             with cache_only_sites(list(crawlers)), rejudge_identity_marks(rejudge):
                 return await execute_graph(
@@ -459,8 +467,9 @@ class TestOfflineRejudgeRescueSites:
                     db_cache=cache,
                 )
 
-        assert (await run(False)).usable.get("avwiki") is None
-        judged = await run(True)
+        assert (await run(plain, False)).usable.get("avwiki") is None
+        assert (await run(plain, True)).usable.get("avwiki") is None
+        judged = await run(tainted, True)
         assert judged.usable.get("avwiki") is not None and "avwiki" not in judged.excluded
 
 
@@ -521,3 +530,22 @@ class TestOfflineRejudgeKeepsWitnessMarks:
                 build_graph(_priority([DMM, R18, OFF, "avwiki"]), {}), crawlers, SearchQuery("MIDV-023"), db_cache=cache
             )
         assert state.usable.get("avwiki") is None
+
+
+class TestOfflineRejudgeRescueClassMarksOnWebSites:
+    @pytest.mark.asyncio
+    async def test_excluded_mark_left_by_the_rescue_judgement_is_not_released_offline(self) -> None:
+        """(fork) 普通站 (非兜底来源) 的排除标记是兜底判定 (``rescue_unsure`` 等) 留下的: 离线重判不放行, 否则这个站会被选成标题 / 发行日的来源 (NHDTB-432 的 hmv)."""
+        from amane.aggregate.stale import identity_mark
+
+        data = _midv()
+        for reason, released in (
+            ("rescue_unsure", False),
+            ("rescue_no_reference", False),
+            ("rescue_conflict", False),
+            ("other", True),
+        ):
+            cache = TestOfflineRejudge._cache(data, {})
+            cache[R18]["_identity"] = identity_mark("excluded", "2026-12-11T00:00:00+00:00", {"reason": reason})
+            judged = await TestOfflineRejudge._run(data, cache, rejudge=True)
+            assert (judged.usable.get(R18) is not None) is released, reason

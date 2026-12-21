@@ -3377,6 +3377,20 @@ def _nfo_tainted_marked(snapshot: Mapping[str, Any]) -> bool:
     return isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark)
 
 
+def _rescue_class_marked(snapshot: Mapping[str, Any]) -> bool:
+    """(fork) 排除标记是兜底判定留下的 (``rescue_unsure`` / ``rescue_no_reference`` / ``rescue_conflict``: 兜底结果只有日期之类对上、没核实, 或与参照冲突),
+    且结论里没有掺旧 NFO 证人: 离线重判不放行 (放行后这个站会被选成标题 / 发行日的来源, 整部片报「身份重判冲突」, NHDTB-432 的 hmv)."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return (
+        isinstance(mark, Mapping)
+        and str(mark.get("reason") or "") in _RESCUE_MARK_REASONS
+        and not _nfo_tainted_marked(snapshot)
+    )
+
+
+_RESCUE_MARK_REASONS = frozenset({str(r) for r in RescueReason})
+
+
 def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
     """(fork) 排除 / 搁置标记是以前用旧 NFO 当证人判出来的 (``is_nfo_witness_mark``, 已作废)."""
     mark = snapshot.get(IDENTITY_MARK)
@@ -3476,7 +3490,10 @@ async def _fetch_one(
         if (
             keep_marked
             and snap
-            and (_REJUDGE_MARKS.get() or (_VOID_WITNESS_MARKS.get() and _nfo_witness_marked(snap)))
+            and (
+                (_REJUDGE_MARKS.get() and not _rescue_class_marked(snap))
+                or (_VOID_WITNESS_MARKS.get() and _nfo_witness_marked(snap))
+            )
             and site not in RESCUE_SOURCE_IDS
             and is_identity_marked_or_noted(snap)
         ):
