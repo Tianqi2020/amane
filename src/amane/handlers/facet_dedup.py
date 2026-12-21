@@ -825,9 +825,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 await self._merge_masked(run, remaining, declined)
                 held = {name for draft, _counts in run.pending for name in draft.names} | run.settled
                 remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
-            if (
-                not run.deterministic_only
-            ):  # (fork) 相近写法要大模型判, 差一两个字的要排除大模型判过不同的: 都留给手动查重
+            # (fork) 相近写法要大模型判, 差一两个字的要排除大模型判过不同的: 确定性查重都不做, 留给手动查重
+            if not run.deterministic_only:
                 await self._merge_similar(run, remaining, declined)
                 if payload.kind in _NEAR_KINDS:
                     await self._add_near_drafts(run, declined)
