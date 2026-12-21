@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +16,7 @@ from amane.handlers import DiscardHandler, DiscardRestoreHandler, DiscardRestore
 from amane.library.discard_pack import write_pack
 from amane.library.rar import RarError
 from amane.media.discard_data import discard_film_resources
-from amane.media.discard_internal import pack_internal
+from amane.media.discard_internal import PreparedRestore, apply_restore, pack_internal
 from amane.media.resource_store import DISCARDED_DIRNAME
 from tests.handlers.discard_packs import read_pack
 from tests.handlers.test_discard import _make
@@ -259,3 +260,51 @@ async def test_unrecorded_pack_left_by_a_crash_is_adopted_only_if_it_matches(
     assert [a.internal_path for a in record.archives] == [
         str(Path(a.archive_path).with_suffix(".internal")) for a in record.archives
     ]
+
+
+@pytest.mark.parametrize(
+    "crafted",
+    [
+        {"file_path": "../../outside/secret.txt"},
+        {"file_path": "C:/outside/secret.txt"},
+        {"file_path": "discarded/resources/ab/x.jpg"},
+        {"file_path": "ab/other.jpg"},  # 和清单里那个文件的位置对不上
+        {"meta": {"sr": {"file": {"path": "../../outside/secret.txt"}}}},
+    ],
+    ids=["dotdot", "drive", "transit", "mismatch", "sr"],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_crafted_manifest_entries_are_skipped_whole(
+    resource_store: ResourceStore, tmp_path: Path, crafted: dict[str, Any]
+) -> None:
+    temp = tempfile.TemporaryDirectory(dir=tmp_path)
+    (Path(temp.name) / "f0001.jpg").write_bytes(b"x")
+    row: dict[str, Any] = {
+        "url": COVER,
+        "file_path": "ab/cover.jpg",
+        "content_hash": None,
+        "size": 1,
+        "mime_type": "image/jpeg",
+        "meta": {},
+        "id": 999,
+        "files": [{"member": "f0001.jpg", "tree": "resources", "rel": "ab/cover.jpg", "size": 1}],
+        **crafted,
+    }
+
+    outcome = await apply_restore(resource_store, PreparedRestore(temp, [row]))
+
+    assert (outcome.rows, outcome.files, outcome.conflicts) == (0, 0, 1)
+    assert await resource_store.get_by_url(COVER) is None
+    assert not (resource_store.tree_root("resources") or tmp_path).joinpath("ab/cover.jpg").exists()
+    temp.cleanup()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_adopted_row_keeps_only_the_known_fields(resource_store: ResourceStore) -> None:
+    values = {"url": COVER, "file_path": "ab/c.jpg", "size": 1, "mime_type": "image/jpeg", "meta": {}, "id": 999}
+
+    assert await resource_store.adopt_row(values)
+
+    row = await resource_store.get_by_url(COVER)
+    assert row is not None and row.id != 999
+    assert not await resource_store.adopt_row({**values, "url": POSTER, "file_path": "../../x"})

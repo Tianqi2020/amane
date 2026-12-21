@@ -393,6 +393,29 @@ class ResourceStore:
         except OSError, ValueError:
             return False
 
+    def within_tree(self, tree: str, rel: str) -> bool:
+        """``rel`` 是 ``tree`` 这棵缓存树里的相对路径 (不是绝对路径、不越出这棵树、不是 ``discarded/``)."""
+        root = self.tree_root(tree)
+        if root is None or not rel or Path(rel).is_absolute() or Path(rel).drive or is_discarded_rel(rel):
+            return False
+        try:
+            real, base = (root / rel).resolve(), root.resolve()
+        except OSError, ValueError:
+            return False
+        return real != base and real.is_relative_to(base)
+
+    def safe_row_paths(self, file_path: str, meta: object) -> bool:
+        """一条外来资源行 (``.internal`` 清单) 里的路径是否都在各自的缓存树内."""
+        if not self.within_tree("resources", file_path):
+            return False
+        for key in ("sr", META_SR_LEGACY):
+            block = meta.get(key) if isinstance(meta, dict) else None
+            info = block.get("file") if isinstance(block, dict) else None
+            path = info.get("path") if isinstance(info, dict) else None
+            if path is not None and not (isinstance(path, str) and self.within_tree("resources-sr", path)):
+                return False
+        return True
+
     async def list_discarded_rows(self) -> list[Resource]:
         """文件路径在 ``discarded/`` 里的资源行 (启动对账用, 不扫全表)."""
         async with self._session() as session:
@@ -402,10 +425,15 @@ class ResourceStore:
     async def adopt_row(self, values: dict[str, Any]) -> bool:
         """从 ``.internal`` 清单把一条资源记录放回库里; 网址已有记录则不动 (返回假)."""
         url = str(values["url"])
+        known = ("url", "file_path", "content_hash", "size", "mime_type", "meta", "downloaded_at")
+        clean = {key: values[key] for key in known if key in values}  # 包是外来数据: 别的字段一律不收
+        if not self.safe_row_paths(str(clean.get("file_path") or ""), clean.get("meta")):
+            logger.warning("adopted resource skipped: path escapes the cache directories", url=url)
+            return False
         async with self._serialized(url), self._write_session() as session:
             if (await session.exec(select(Resource).where(Resource.url == url))).first() is not None:
                 return False
-            session.add(Resource.model_validate(values))
+            session.add(Resource.model_validate(clean))
             await session.commit()
             return True
 

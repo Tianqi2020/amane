@@ -350,11 +350,28 @@ def prepare_restore(config: DiscardConfig, record: DiscardRecord) -> PreparedRes
     return PreparedRestore(temp, manifest["resources"])
 
 
+def _trusted(store: ResourceStore, resource: dict[str, Any]) -> bool:
+    """清单是外来数据: 资源行与每个文件的路径都在各自的缓存树内, 且 ``file_path`` 与 resources 树那个文件一致."""
+    file_path = resource.get("file_path")
+    if not isinstance(file_path, str) or not store.safe_row_paths(file_path, resource.get("meta")):
+        return False
+    for entry in resource.get("files") or []:
+        if not store.within_tree(str(entry.get("tree")), str(entry.get("rel"))):
+            return False
+        if entry["tree"] == "resources" and entry["rel"] != file_path:
+            return False
+    return True
+
+
 async def apply_restore(store: ResourceStore, prepared: PreparedRestore) -> RestoreOutcome:
     """把解出来的文件放回原路径、资源行放回库里. 原位置已有不同内容的保留现有的, 计入 ``conflicts``."""
     outcome = RestoreOutcome()
     temp = Path(prepared.temp.name)
     for resource in prepared.resources:
+        if not _trusted(store, resource):  # 整条跳过: 文件不放、记录不收
+            outcome.conflicts += 1
+            logger.warning("internal pack entry skipped: unsafe paths", url=str(resource.get("url")))
+            continue
         for entry in resource["files"]:
             root = store.tree_root(entry["tree"])
             source = temp / Path(entry["member"]).name
