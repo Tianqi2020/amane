@@ -32,6 +32,7 @@ from .engine import (
     frozen_snapshots,
     rejudge_identity_marks,
     title_noise_patterns,
+    void_witness_marks,
 )
 from .merge import compute_merge_updates
 from .models import AggregatedMetadata, AggregateResult, SourcedScore
@@ -70,4 +71,5 @@ __all__ = [
     "merge_actor_scrape_result",
     "rejudge_identity_marks",
     "title_noise_patterns",
+    "void_witness_marks",
 ]

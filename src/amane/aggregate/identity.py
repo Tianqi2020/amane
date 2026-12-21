@@ -1198,6 +1198,8 @@ WITNESS_BASIS = "file_witness"
 """(旧记录) 以前用旧 NFO 当证人判出来的排除 / 搁置的依据名: 离线重判时视为作废. 现在不再产生."""
 USER_WITNESS_BASIS = "user_witness"
 """用户手改锁定的字段判出的排除的依据名 (用户本人的判断, 不作废)."""
+"""``SiteExclusion.basis`` / ``_identity.basis`` 的取值: 用户文件的证据判出来的排除. 旧版本里证人包含旧 NFO, 离线重判时这类旧标记作废."""
+"""用户文件证据在比对里的站名 (``conflicts_with`` / 差异行的 ``nfo`` 一侧); 不是真实来源, 不进 raw."""
 
 
 def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
@@ -1212,8 +1214,6 @@ def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
         and bool(conflicts)
         and all(item == WITNESS_SITE for item in conflicts)
     )
-"""``SiteExclusion.basis`` / ``_identity.basis`` 的取值: 用户文件的证据判出来的排除. 旧版本里证人包含旧 NFO, 离线重判时这类旧标记作废."""
-"""用户文件证据在比对里的站名 (``conflicts_with`` / 差异行的 ``nfo`` 一侧); 不是真实来源, 不进 raw."""
 
 
 class WitnessStrength(StrEnum):

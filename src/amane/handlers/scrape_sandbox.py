@@ -112,7 +112,7 @@ class SandboxOutcome:
     voided_witness_marks: list[str] = field(default_factory=list)
     """离线重判时作废的旧标记 (``basis == file_witness``: 以前用旧 NFO 当证人判出来的排除 / 搁置) 的站键; 它们不再挡住重判结果."""
     rejudge_conflict: list[str] = field(default_factory=list)
-    """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了旧的身份标记, 重算结果不可采用."""
+    """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了站与站之间核对得出的旧身份标记 (留痕; 结果照常可采用)."""
     tag_glyph_target: Any = None
     """写库时标签归并用的字形目标 (开了标签翻译且目标是中文时非空), 供重算预演写库时的名字规整."""
 

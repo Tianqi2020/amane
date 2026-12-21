@@ -30,6 +30,7 @@ from ..aggregate import (
     frozen_snapshots,
     rejudge_identity_marks,
     title_noise_patterns,
+    void_witness_marks,
 )
 from ..aggregate.actor_merge import (
     ActorEntity,
@@ -793,13 +794,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         aggregate_rescue_fields = rescue_fields  # 闭包里取这一刻的类型 (后面会改写 rescue_fields)
 
-        async def _aggregate(rejudge: bool) -> AggregateResult:
+        async def _aggregate(rejudge: bool, *, void_witness: bool = False) -> AggregateResult:
             with (
                 cache_only_sites(
                     [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
                 ),
                 frozen_snapshots(stored.raw if stored is not None else None),
                 rejudge_identity_marks(rejudge),
+                void_witness_marks(void_witness),  # (fork)
                 fresh_sites([str(name) for name in payload.fresh_sites], hint_from_dict(payload.fresh_hint)),
                 pinned_urls(pins),  # (fork)
                 title_noise_patterns(start_hot.scraping.title_noise_patterns),
@@ -845,9 +847,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 有意用 cache_raw (点名重刷的站已排除): 重判冲突只看这次当缓存复用的快照, 点名重刷的站不是复用
         if rejudge_on and (rejudge_conflict := self._rejudge_conflict(result, cache_raw or {})):
             # 重判把作品身份字段的来源换成了原本被排除 / 搁置的站, 或重判后见证失信而旧标记带硬维度冲突: 不采信重判, 沿用旧标记重算
-            # (重算结果标「身份重判冲突」, 采用时跳过, 检查脚本能看到).
+            # (重算结果标「身份重判冲突」留痕). (fork) 沿用的只是站与站之间核对得出的旧标记 (旧 NFO 证人标记照样作废), 这份结果没用到重判,
+            # 采用照常 (与身份无关的修正不再卡住); 离线采用会走到同一分支, 结果一致.
             current().warning("identity rejudge conflicts with the old marks, keeping them", reasons=rejudge_conflict)
-            result = await _aggregate(False)
+            result = await _aggregate(False, void_witness=True)
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)

@@ -42,7 +42,7 @@
 | `GET /api/recompute/runs` | 运行列表 (状态、进度、各状态计数) |
 | `GET /api/recompute/runs/{run_id}/results?status=&field=&page=` | 该次运行的逐片结果 (**每部片只留最新一次的结果**: 之后别的运行重算过同一部片, 这里就看不到它了; 过滤与分页在 SQL 里做) |
 | `GET /api/recompute/results/{metadata_id}` | 单片结果与逐字段差异 (`stored` / `candidate`) |
-| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过. 请求可带 `digests` (影片 id -> 审过的结果 `digest`): 与当前结果的候选摘要不等 (审过之后又重算过) 的拒绝并列进响应的 `stale`, 提示重新审 |
+| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过. 身份重判冲突 (`rejudge_conflict`) 的照样采用: 那份结果是退回沿用站与站之间的旧标记算的 (旧 NFO 证人标记照样作废, `aggregate/engine.py::void_witness_marks`), 采用走同一分支. 请求可带 `digests` (影片 id -> 审过的结果 `digest`): 与当前结果的候选摘要不等 (审过之后又重算过) 的拒绝并列进响应的 `stale`, 提示重新审 |
 
 `ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值. 采用时标签收敛不登记未知类别、不落译名、解锁与翻译健康记录都放在「确定不需要模型」之后 (或跳过), 需要模型时什么都不写.
 

@@ -634,6 +634,49 @@ async def test_sandbox_keeps_old_marks_and_flags_conflict_when_rejudge_changes_t
 
 
 @pytest.mark.asyncio
+async def test_conflict_fallback_still_voids_old_nfo_witness_marks(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """重判冲突退回沿用旧标记时, 沿用的只是站与站之间的标记: 12-15 那批没写依据、只和旧 NFO 冲突的标记照样作废 (那个站照常供值)."""
+    jdb = "javdb"
+    data = {
+        DMM: yonaka(directors=["マサルパンサー"]),
+        BUS: yonaka(studio="Studio B"),
+        jdb: yonaka(series="真夜中シリーズ"),
+    }
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-16T07:09:59+00:00",
+        "site": DMM,
+        "conflicts_with": [BUS],
+    }
+    sb.raw[jdb]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-15T10:19:53+00:00",
+        "site": jdb,
+        "conflicts_with": ["file_witness"],
+        "dimensions": ["runtime"],
+    }
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS, jdb]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.rejudge_conflict  # dmm 的站间旧标记挡回了重判
+    assert sb.outcome.metadata.directors == []  # dmm 仍被旧标记挡着
+    assert sb.outcome.metadata.series == "真夜中シリーズ"  # 旧 NFO 证人标记作废, javdb 照常供值
+    assert sb.outcome.voided_witness_marks == [jdb]
+
+
+@pytest.mark.asyncio
 async def test_sandbox_voids_old_file_witness_marks_and_does_not_report_a_conflict(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
