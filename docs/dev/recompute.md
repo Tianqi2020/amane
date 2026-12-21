@@ -7,7 +7,7 @@
 - `handlers/scrape.py::ScrapeHandler._handle` 里取 `sb = current_sandbox()` (`handlers/scrape_sandbox.py`). `sb is None` (所有普通刮削) 时行为与以前完全一样; 非空时:
   - 快照来自 `SourcesStore.current_movie_raw` (站集合以库里 `raw` 为准, 内容取来源库当前行, 再叠加 `_stale` / `_identity` / `_rescue` / `_restored_from` 标记; 来源库没有当前行的站退回库里的快照, 记进 `raw_only_sites`);
   - 所有站只用缓存: 不请求网站、不请求兜底站、不读 NAS 上的旧 NFO、不算 oshash / 文件见证里的磁盘部分;
-  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`).
+  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张 (剧照是首组第一张) 还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`). 物化会用上离线算不出的图 (剧照当海报、探测封面、兜底站补图), 所以联网物化写库后在第二层记下这次的候选与库值 (`image_materializations`), 两者都没变时不算差异.
 - 沙盒里的仓库是 `SandboxRepo` 代理: 只读方法 (前缀 `get_` / `list_` / `has_` / `count_` / `find_` / `load_` 与 `READ_METHODS`) 照常转给真仓库, 其余方法抛 `SandboxWriteBlocked` 并记入 `blocked_writes` (出现就是程序缺陷, 该片记 `failed`).
 - 合同测试 `tests/handlers/test_scrape_sandbox_contract.py` 用 AST 检查: `_handle` 里每一处写操作 (仓库写方法、登记过的写函数、把 `self._repo` 交给未登记函数) 必须在 `if sb is None` 保护下, 或在「沙盒停点」之后. 新增写操作忘了挂保护, 测试就不过.
 

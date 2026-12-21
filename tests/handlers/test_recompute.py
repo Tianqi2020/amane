@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
@@ -19,6 +19,7 @@ from amane.lineage import recompute as store_api
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LineageStore
+from amane.media.pipeline import MaterializedImages
 from amane.observability.recorder import _recorder_ctx
 from amane.parsing import ContentType
 from amane.parsing.genre_canon import load_genres
@@ -443,6 +444,54 @@ def test_compare_counts_an_image_that_left_the_candidates_as_a_difference() -> N
     assert store_api.compare(kept, outcome, HotSettings().rating).status == "same"
     still_there = Metadata(number="X-1", title="T", thumb_urls=[new])
     assert store_api.compare(still_there, outcome, HotSettings().rating).status == "same"
+
+
+@pytest.mark.asyncio
+async def test_cover_picked_outside_the_candidates_by_the_last_materialization_is_not_a_difference(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """联网物化用上了候选外的封面 (探测 / 兜底站补的): 重算的候选与库里的图都还和那次一样时不算差异, 免得每次重跑都排重做图片."""
+    rescued = "https://rescue.invalid/cover.jpg"
+
+    async def materialize(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **__: Any) -> Any:
+        return MaterializedImages(poster_urls=posters, thumb_urls=[rescued], trailer_urls=trailers)
+
+    monkeypatch.setattr("amane.handlers.scrape.materialize_images", materialize)
+    factory = Factory({DMM: yonaka(plot="あらすじ", thumb_urls=["https://dmm.invalid/t.jpg"]), BUS: yonaka()})
+    online = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=object(),  # type: ignore[arg-type]
+    )
+    first = await online.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    metadata_id = first.result.metadata_id
+    sandboxed = ScrapeHandler(
+        repo=SpyRepo(repo),  # type: ignore[arg-type]
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    handler = RecomputeHandler(repo, sandboxed, lambda: HotSettings().rating)
+
+    async def status() -> str:
+        outcome = await handler.handle(
+            RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+        )
+        assert outcome.success
+        row = await store_api.get_result(layers[0], metadata_id)
+        assert row is not None
+        return str(row["status"])
+
+    assert await status() == "same"
+    await repo.upsert_metadata(number=NUMBER, thumb_urls=["https://old.invalid/a.jpg"])  # 库里的图后来变了
+    assert await status() == "differs"
 
 
 def test_needs_model_label_mapping_covers_unmask_and_identity() -> None:

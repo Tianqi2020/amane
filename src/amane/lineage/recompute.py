@@ -27,7 +27,7 @@ from ..enums import MetadataField
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from . import append_only as ao
-from .image_drift import image_drift
+from .image_drift import Materialized, image_drift
 
 if TYPE_CHECKING:
     from ..config import RatingConfig
@@ -256,6 +256,7 @@ def compare(
     raw: Mapping[str, Any] | None = None,
     facet_preview: Mapping[str, Any] | None = None,
     legacy_review_fields: Sequence[str] = (),
+    materialized: Materialized | None = None,
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -287,7 +288,7 @@ def compare(
         result.changed.append(name)
         if spelling:
             result.spelling_only.append(name)
-    for name, diff in image_drift(stored, outcome.metadata, locked_now).items():  # (fork)
+    for name, diff in image_drift(stored, outcome.metadata, locked_now, materialized=materialized).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
     stored_sources = dict(getattr(stored, "field_sources", None) or {})

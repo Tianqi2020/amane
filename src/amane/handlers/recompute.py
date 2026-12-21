@@ -26,6 +26,7 @@ from ..build_info import code_version
 from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
+from ..lineage.image_drift import last_materialized
 from ..lineage.rule_changes import RULE_CHANGES, _last_processed_times
 from ..lineage.rule_reruns import mark_rerun
 from ..llm.offline import OfflineGate, offline_gate
@@ -439,6 +440,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 rules_by_kind=rules,
             )
             legacy = await self._legacy_review_fields(metadata_id)
+            # (fork) 上次联网物化的输入与结果: 候选与库里的图都没变时, 候选外的图 (探测 / 兜底补的) 不算差异
+            materialized = await last_materialized(lineage_runtime.get_store(), number, variant)
             cmp = store_api.compare(
                 meta,
                 sb.outcome,
@@ -447,6 +450,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 raw=sb.raw,
                 facet_preview=facet_preview,
                 legacy_review_fields=legacy,
+                materialized=materialized,
             )
             row = store_api.result_row(
                 run_id=run_id,

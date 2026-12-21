@@ -126,7 +126,7 @@ from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
-from ..lineage.image_drift import image_drift  # (fork)
+from ..lineage.image_drift import image_drift, inputs_digest, last_materialized, record_materialized  # (fork)
 from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
@@ -305,6 +305,7 @@ if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
+    from ..lineage.image_drift import Materialized
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
     from ..media import ResourceStore
@@ -1221,6 +1222,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
+        image_inputs: str | None = None  # (fork) 这次物化的输入 (聚合给的候选), 物化成功写库后记进第二层
         # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
         # 只有网址变了 / 文件缺失 / 损坏 / 用户要求强制刷新 (use_cache 不含 metadata) 才请求.
         revalidate_images = not use_metadata_cache
@@ -1229,6 +1231,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         web_client = self._current_web_client()
         log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
+            image_inputs = inputs_digest(result.metadata)  # (fork) 探测封面、兜底回合加进来的不算输入: 离线算不出它们
             await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
                 # 封面字段锁着 (用户选定过) 时库里那张才是封面: 用它来裁海报、核对, 不用这次刮到的主图 (可能就是被换掉的错图).
@@ -1405,7 +1408,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         prior = latest if latest is not None else prior
         # (fork) 离线采用不动图片: 现值已不在按当前规则算出的候选里的, 写库后排一次「只重做图片」(先用缓存, 联网只为下载图片)
         image_drifted = (
-            image_drift(prior, result.metadata, set(prior.locked_fields or []))
+            image_drift(
+                prior,
+                result.metadata,
+                set(prior.locked_fields or []),
+                materialized=await self._last_materialized(prior),
+            )
             if payload.offline and scope.images and prior is not None
             else {}
         )
@@ -1496,6 +1504,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             kept_links=model_kept_links,
             no_translator=translator is None,
         )
+        if images_materialized and image_inputs is not None:  # (fork)
+            await self._record_materialized(meta, image_inputs)
         self._check_layer_hashes(source_hashes, meta, payload.number)
         await self._record_actor_site_ids(written_raw, [item.name for item in cast])
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
@@ -3408,6 +3418,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             known.translated_at, _existing_plot_translated_at(plot_records, existing_plot, input_hash, guarded.restore)
         )
         return known.rank < existing_rank or (known.rank == existing_rank and not known.from_record and not newer)
+
+    @staticmethod
+    async def _record_materialized(meta: Metadata, inputs: str) -> None:
+        """(fork) 第二层: 联网物化的输入与写进库的图片 (``lineage/image_drift.py``). 写失败只记 warning, 不挡刮削 (之后重算按图片现值判)."""
+        store = lineage_runtime.get_store()
+        if store is None:
+            return
+        try:
+            await record_materialized(store, meta, inputs, task_id=get_task_id())
+        except Exception:
+            current().warning("image materialization record failed", number=meta.number, exc_info=True)
+
+    @staticmethod
+    async def _last_materialized(prior: Metadata) -> Materialized | None:
+        """(fork) 这部片最近一次联网物化的记录; 没启用 / 没记录 / 出错都当没有."""
+        try:
+            return await last_materialized(lineage_runtime.get_store(), prior.number, prior.variant or "")
+        except Exception:
+            current().warning("image materialization lookup failed", number=prior.number, exc_info=True)
+            return None
 
     @staticmethod
     async def _translation_history(prior: Metadata | None) -> set[str]:
