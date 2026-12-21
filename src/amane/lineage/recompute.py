@@ -225,6 +225,12 @@ class Comparison:
     source_changes: dict[str, dict[str, str | None]] = field(default_factory=dict)
     """值没变、来源变了的字段 (库里记着取自旧 NFO 或这次身份核对挡在外面的站, 重算后取自别的站): 字段 -> ``{stored, candidate}`` 来源名.
     采用后写库刮削把来源改记成现在的站, 所以也算 ``differs``."""
+    identity_marks: list[str] = field(default_factory=list)
+    """(fork) 库里还留着以前用旧 NFO 当证人判出来的排除 / 搁置标记的站 (``voided_witness_marks``): 离线重判已作废它们, 但重算结果「相同」时没有任何东西去改写库里的标记;
+    算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定."""
+    unmask_records: list[str] = field(default_factory=list)
+    """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
+    采用 (离线刮削) 时补记."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
 
@@ -257,6 +263,7 @@ def compare(
     facet_preview: Mapping[str, Any] | None = None,
     legacy_review_fields: Sequence[str] = (),
     materialized: Materialized | None = None,
+    stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
     ``needs_model`` (只剩要模型才能算的) > ``same``."""
@@ -306,7 +313,23 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
-    if result.changed or result.source_changes or result.legacy_reviews:
+    result.identity_marks = sorted(getattr(outcome, "voided_witness_marks", None) or ())
+    if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
+        result.unmask_records = sorted(
+            name
+            for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items()
+            if lock_name(name) not in locked_now
+            and name not in blocked
+            and {(item["start"], item["masked"]) for item in spans}
+            - {(item.get("start"), item.get("masked")) for item in stored_unmask.get(name, ())}
+        )
+    if (
+        result.changed
+        or result.source_changes
+        or result.legacy_reviews
+        or result.identity_marks
+        or result.unmask_records
+    ):
         result.status = "differs"
     elif labels:
         result.status = "needs_model"
@@ -434,6 +457,10 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_sources"] = cmp.source_changes
     if cmp.legacy_reviews:
         body["_legacy_reviews"] = cmp.legacy_reviews
+    if cmp.identity_marks:
+        body["_identity_marks"] = cmp.identity_marks
+    if cmp.unmask_records:
+        body["_unmask_records"] = cmp.unmask_records
     text = json.dumps(body, ensure_ascii=False, default=str, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -458,8 +485,14 @@ def result_row(
     cmp = comparison
     fields = cmp.detail if cmp is not None and cmp.status == "differs" else {}
     extra = (
-        {"source_changes": cmp.source_changes, "legacy_reviews": cmp.legacy_reviews}
-        if cmp is not None and cmp.status == "differs" and (cmp.source_changes or cmp.legacy_reviews)
+        {
+            "source_changes": cmp.source_changes,
+            "legacy_reviews": cmp.legacy_reviews,
+            "unmask_records": cmp.unmask_records,
+        }
+        if cmp is not None
+        and cmp.status == "differs"
+        and (cmp.source_changes or cmp.legacy_reviews or cmp.unmask_records)
         else {}
     )
     return {
@@ -553,6 +586,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["voided_witness_marks"] = unpacked.get("voided_witness_marks", [])
         out["source_changes"] = unpacked.get("source_changes", {})
         out["legacy_reviews"] = unpacked.get("legacy_reviews", [])
+        out["unmask_records"] = unpacked.get("unmask_records", [])
     return out
 
 

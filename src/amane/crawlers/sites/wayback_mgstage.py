@@ -70,7 +70,8 @@ class WaybackMgstageCrawler(Crawler):
             urls=["https://archive.org"],
             traits=frozenset({SourceTrait.RESCUE}),
             # 页面上其它字段 (标题 / 演员 / 日期) 照样解析进快照供身份核对, 但不拿来补空字段: MGS 配信版的标题带特典标记, 与 DMM 不同口径.
-            rescue_fields=frozenset({MetadataField.RUNTIME}),
+            # (fork) 简介例外: 别的站都没有简介时补它 (与文件对应的 MGS 配信版商品页, 比旧 NFO 里存的可靠), 见 ``aggregate/engine._guarded_rescue``.
+            rescue_fields=frozenset({MetadataField.RUNTIME, MetadataField.PLOT}),
         )
 
     @override

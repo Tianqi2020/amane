@@ -98,6 +98,10 @@ class RecomputeResultDetail(RecomputeResultItem):
         default_factory=list,
         description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
     )
+    unmask_records: list[str] = Field(
+        default_factory=list,
+        description="打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 采用后补记每一处的判定 (保留 / 待审)",
+    )
 
 
 class RecomputeAdoptRequest(BaseModel):

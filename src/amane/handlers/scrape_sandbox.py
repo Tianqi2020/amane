@@ -121,6 +121,8 @@ class SandboxOutcome:
     unmask_review: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     """字段 -> 还原后仍定不下、要人工判定的打码处 (``masked`` / ``options`` / ``context``): 重算的差异明细据此列出候选写法,
     采用后写下的还原记录进「打码还原」审核 (``unmask_review_of``)."""
+    unmask_spans: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    """(fork) 字段 -> 这次还原判定的每一处打码 (``start`` / ``masked`` / ``status``): 重算据此核对库里的还原记录有没有覆盖每一处 (没有就算差异, 采用后补记)."""
     written_raw: dict[str, dict[str, Any]] = field(default_factory=dict)
     """(fork) 真写库时 ``raw`` 会变成的样子 (沙盒快照上盖本次的快照与重判后的身份标记, 与 ``upsert_metadata`` 的按站合并同一口径);
     重算预演写库时的名字规整用它 (演员名靠同片别的网上来源当见证归到哪位, 要看重判之后的标记, 不是沙盒里的旧标记)."""
@@ -138,6 +140,15 @@ def unmask_review_of(unmasked: Iterable[FieldUnmask]) -> dict[str, list[dict[str
         if pending:
             out[str(item.field)] = pending
     return out
+
+
+def unmask_spans_of(unmasked: Iterable[FieldUnmask]) -> dict[str, list[dict[str, Any]]]:
+    """(fork) 还原结果里每一处打码的位置与判定, 按字段列出 (含已还原与保留的)."""
+    return {
+        str(item.field): [{"start": s.start, "masked": s.masked, "status": str(s.status)} for s in item.spans]
+        for item in unmasked
+        if item.spans
+    }
 
 
 @dataclass

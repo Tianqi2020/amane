@@ -442,6 +442,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             legacy = await self._legacy_review_fields(metadata_id)
             # (fork) 上次联网物化的输入与结果: 候选与库里的图都没变时, 候选外的图 (探测 / 兜底补的) 不算差异
             materialized = await last_materialized(lineage_runtime.get_store(), number, variant)
+            stored_unmask = {str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)}
             cmp = store_api.compare(
                 meta,
                 sb.outcome,
@@ -451,6 +452,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 facet_preview=facet_preview,
                 legacy_review_fields=legacy,
                 materialized=materialized,
+                stored_unmask=stored_unmask,
             )
             row = store_api.result_row(
                 run_id=run_id,

@@ -730,8 +730,9 @@ def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
         ({"basis": "file_witness", "conflicts_with": ["javbus"]}, True),
         # 12-15 那批没写 basis: 冲突对象只有旧 NFO 的同样作废
         ({"conflicts_with": ["file_witness"], "dimensions": ["runtime", "actors", "title"]}, True),
-        # 与别的站一起判的: 去掉旧 NFO 后站与站的冲突仍在, 不作废
-        ({"conflicts_with": ["file_witness", "javbus"], "dimensions": ["date"]}, False),
+        # (fork) 与别的站一起判的 (旧 NFO 也算证人): 结论掺了旧 NFO, 同样作废 (重判不拿它挡, 采用时改写), 27ID-009 的 javdb 就是这样
+        ({"conflicts_with": ["file_witness", "javbus"], "dimensions": ["date"]}, True),
+        ({"conflicts_with": ["javbus", "file_witness", "avwiki"], "dimensions": ["date", "runtime"]}, True),
         ({"basis": "user_witness", "conflicts_with": ["file_witness"]}, False),
         ({"conflicts_with": [], "dimensions": ["date"]}, False),
         ({"dimensions": ["date"]}, False),
@@ -930,3 +931,13 @@ async def test_sandbox_lists_undecided_masks_and_recompute_detail_carries_the_ca
     cmp = store_api.compare(current, sb.outcome, HotSettings().rating)
     assert "title" in cmp.changed and cmp.detail["title"]["unmask_review"] == review
     assert "unmask_review" not in cmp.detail.get("studio", {})
+
+
+def test_voided_witness_marks_only_count_sites_judged_again_this_time() -> None:
+    """(fork) 这次没重新判的站 (过期的兜底站等) 旧标记没被改写, 不算作废, 否则采用后每次重算都再报一次差异."""
+    from amane.aggregate.identity import WITNESS_BASIS
+
+    mark = {"state": "excluded", "conflicts_with": ["avbase"], "basis": WITNESS_BASIS}
+    old = {"javdatabase": {"_identity": mark}, "javdb": {"_identity": mark}}
+    assert ScrapeHandler._voided_witness_marks(old, {"javdb"}) == ["javdb"]
+    assert ScrapeHandler._voided_witness_marks(old) == ["javdatabase", "javdb"]

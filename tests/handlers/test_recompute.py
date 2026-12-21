@@ -900,6 +900,57 @@ def test_compare_counts_a_source_change_and_old_nfo_reviews_as_differs() -> None
     assert cmp3.status == "same" and cmp3.source_changes == {} and cmp3.legacy_reviews == []
 
 
+def test_compare_counts_voided_witness_marks_as_differs() -> None:
+    """(fork) 值与来源都没变、但库里还留着以前用旧 NFO 当证人判出来的排除标记 (``voided_witness_marks``): 算 differs, 采用 (离线刮削重判)
+    才把旧标记让位给这次的判定; 摘要随之变, 采用时能核对。采用后标记没了就回到 same。"""
+    from amane.db.models import Metadata
+
+    stored = Metadata(number="X-1", title="T", field_sources={"title": "dmm"})
+    _, outcome = _outcome(title="T")
+    outcome.field_sources = {"title": "dmm"}
+    same = store_api.compare(stored, outcome, HotSettings().rating)
+    assert same.status == "same" and same.identity_marks == []
+    outcome.voided_witness_marks = ["javdb", "r18dev:jp"]
+    cmp = store_api.compare(stored, outcome, HotSettings().rating)
+    assert cmp.status == "differs" and cmp.changed == [] and cmp.identity_marks == ["javdb", "r18dev:jp"]
+    assert store_api.candidate_digest(cmp) != store_api.candidate_digest(same)
+    row = store_api.result_row(
+        run_id="r",
+        metadata_id=1,
+        number="X-1",
+        variant="",
+        status=cmp.status,
+        comparison=cmp,
+        voided_witness_marks=outcome.voided_witness_marks,
+    )
+    assert store_api._decode(row, with_detail=True)["voided_witness_marks"] == ["javdb", "r18dev:jp"]
+    # 字段被锁与否不影响: 标记不是字段.
+    locked = Metadata(number="X-1", title="T", locked_fields=["title"], field_sources={"title": "dmm"})
+    assert store_api.compare(locked, outcome, HotSettings().rating).status == "differs"
+
+
+def test_compare_counts_missing_unmask_records_as_differs() -> None:
+    """(fork) 这次的还原判定里有库里的还原记录没覆盖的打码处 (旧记录只记了能还原 / 待审的, 保留的泛指与判不出的没有记): 算 differs, 采用后补记;
+    库里记录已覆盖 (含更多处) 就是 same; 没给库里记录 (None) 不比; 字段被锁不比."""
+    from amane.db.models import Metadata
+
+    stored = Metadata(number="X-1", title="○○を、飼いならす", field_sources={"title": "dmm"})
+    _, outcome = _outcome(title="○○を、飼いならす")
+    outcome.field_sources = {"title": "dmm"}
+    outcome.unmask_spans = {"title": [{"start": 0, "masked": "○○", "status": "kept"}]}
+    rating = HotSettings().rating
+    assert store_api.compare(stored, outcome, rating).status == "same"  # 没给记录: 不比
+    cmp = store_api.compare(stored, outcome, rating, stored_unmask={})
+    assert cmp.status == "differs" and cmp.unmask_records == ["title"] and cmp.changed == []
+    assert store_api.candidate_digest(cmp) != store_api.candidate_digest(store_api.compare(stored, outcome, rating))
+    covered = {
+        "title": [{"start": 0, "masked": "○○", "status": "kept"}, {"start": 9, "masked": "●", "status": "review"}]
+    }
+    assert store_api.compare(stored, outcome, rating, stored_unmask=covered).status == "same"
+    locked = Metadata(number="X-1", title="○○を、飼いならす", locked_fields=["title"], field_sources={"title": "dmm"})
+    assert store_api.compare(locked, outcome, rating, stored_unmask={}).status == "same"
+
+
 @pytest.mark.parametrize(
     ("stored_source", "excluded", "held", "not_aggregated", "expect"),
     [
