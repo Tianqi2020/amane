@@ -261,8 +261,8 @@ async def test_worker_logs_reach_the_parent_with_task_context(tmp_path: Path, ca
     events = [r.msg for r in mine if isinstance(r.msg, dict)]
     plain = [r for r in mine if not isinstance(r.msg, dict)]
     assert [(e["event"], e["film"], e["where"], e["task_id"]) for e in events] == [
-        ("worker computed", 1, "/x", 4242),
-        ("worker computed", 2, "/x", 4242),
+        ("worker computed", 1, str(Path("/x")), 4242),  # 不能跨进程的值按 str() 交回, 分隔符随平台
+        ("worker computed", 2, str(Path("/x")), 4242),
     ]
     assert all(isinstance(e["worker_pid"], int) and e["worker_pid"] != os.getpid() for e in events)
     assert [(r.getMessage(), r.levelno, r.__dict__["task_id"]) for r in plain] == [
