@@ -1,5 +1,6 @@
 """系列补全的推测演员: 两个以上站点组一致才取, 只有一个站点组有线索时取那一组的, 各说各的不给; 现算不落库."""
 
+import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -137,14 +138,20 @@ async def test_series_actor_hints_reads_usable_snapshots(repo: Repository) -> No
             raw={"sougouwiki": _works("ABC-005", _identity={"state": "released"}), "avbase": _works("ABC-005")},
         ),
         Actor(name="男", gender=ActorGender.MALE, raw={"avbase": _works("ABC-004"), "javdb": _works("ABC-004")}),
-        Actor(
-            name="坏快照", raw={"sougouwiki": {"film_numbers": 3}, "javdb": "oops", "avbase": _works(None, "ABC-004")}
-        ),  # type: ignore[arg-type]
+        Actor(name="坏快照"),
         Actor(name="坏数据"),
     )
+    # 类型不对的内容只能绕过模型写: 整份不是 JSON; 作品表是数字、快照是字符串、作品表里夹着空值.
+    broken = {
+        "坏数据": "{oops",
+        "坏快照": json.dumps(
+            {"sougouwiki": {"film_numbers": 3}, "javdb": "oops", "avbase": {"film_numbers": [None, "ABC-004"]}}
+        ),
+    }
     async with repo._write_session() as session:
         conn = await session.connection()
-        await conn.execute(text("UPDATE actors SET raw = '{oops' WHERE name = '坏数据'"))
+        for name, raw in broken.items():
+            await conn.execute(text("UPDATE actors SET raw = :raw WHERE name = :name"), {"raw": raw, "name": name})
         await session.commit()
 
     assert await repo.series_actor_hints(catalog_id) == {
