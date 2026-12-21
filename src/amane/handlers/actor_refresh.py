@@ -7,6 +7,7 @@
   held / suspect) 时不提前结束, 走完整流程. 请求不到的站 (下架 / 404 / 网络) 退回库里旧快照, 有其它站变化而写库时才给它打 ``_stale`` 标记,
   字段由库内值兜底, 不清空. 上次处理早于最新的演员规则变更 (``lineage/rule_changes.py``) 的同样不提前结束.
 - (fork) ``queue_actor_refresh(offline=True)``: 按当前规则离线重算 (``POST /actors/recompute``), 每位排一条离线演员刮削, 不联网; 不是定时载荷的字段.
+- (fork) 排之前把生日占位统计标成过期, 这一批按当前快照重新统计 (``handlers/birthday_placeholders.py``).
 """
 
 from __future__ import annotations
@@ -92,6 +93,8 @@ async def queue_actor_refresh(
     if not ids:
         logger.info("actor refresh: no actors")
         return 0
+    # 生日占位统计按这一批开始时的快照重算 (第一个演员查表时), 不沿用缓存天数内的旧表 (见 ``birthday_placeholders``)
+    await repo.expire_birthday_placeholders()
     await repo.create_tasks(
         TaskType.ACTOR_SCRAPE,
         [

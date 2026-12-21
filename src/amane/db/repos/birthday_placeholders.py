@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Text, delete, func, type_coerce
+from sqlalchemy import Text, delete, func, type_coerce, update
 from sqlmodel import col, select
 
 from ...aggregate.birthday_precision import PlaceholderEntry
@@ -15,6 +15,7 @@ from ..models import Actor
 from .base import RepositoryMixinBase
 
 _PAGE = 300
+_EXPIRED = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def site_birthdays_from_raw(raws: Sequence[str | None]) -> dict[str, list[str]]:
@@ -66,6 +67,12 @@ class BirthdayPlaceholdersRepoMixin(RepositoryMixinBase):
         if stamp is not None and stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=UTC)
         return entries, stamp
+
+    async def expire_birthday_placeholders(self) -> None:
+        """把统计结果标成过期 (留着结果, 下次查表时重算并与它比对); 没统计过时什么也不做."""
+        async with self._write_session() as session:
+            await session.exec(update(BirthdayPlaceholder).values(computed_at=_EXPIRED))  # type: ignore[call-overload]
+            await session.commit()
 
     async def replace_birthday_placeholders(self, entries: Sequence[PlaceholderEntry]) -> None:
         """整批替换统计结果 (同一个事务). 没有占位写法时留一行哨兵 (``kind = none``) 记下统计时间, 免得每次都重算."""

@@ -1,6 +1,10 @@
 """各站生日占位写法: 取缓存的统计结果 (过期或没有就按全库快照重算一次), 合并设置里手工补充的, 给演员刮削 / 重算用.
 
 算法与规则见 ``aggregate/birthday_precision``. 统计只读库里已有的站点快照 (``actors.raw``), 不联网; 重算很快 (一遍 JSON), 放线程里跑.
+
+重算出的占位写法与上一份不同 (新增或去掉了某站的某个写法) 时, 该站快照里生日命中这些写法的演员排一次离线重算:
+它们的生日是按旧表取的, 不重跑就一直停在旧结果上. 第一次统计 (没有上一份) 不排. 整库的演员批次 (``actor_refresh.queue_actor_refresh``)
+开始前先把统计标成过期, 让这一批按当前快照重新统计.
 """
 
 from __future__ import annotations
@@ -12,6 +16,8 @@ from typing import TYPE_CHECKING
 
 from ..aggregate.actor_identity import source_group
 from ..aggregate.birthday_precision import (
+    KIND_DAY,
+    KIND_MONTH_DAY,
     PlaceholderConfig,
     PlaceholderEntry,
     PlaceholderTable,
@@ -19,11 +25,22 @@ from ..aggregate.birthday_precision import (
     table_from_entries,
 )
 from ..aggregate.placeholder_crosscheck import CrossCheckConfig, cross_check_placeholders
+from ..db import TaskType
 from ..observability import current
+from ..utils.dates import date_precision
+from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from ..config.manager import ActorScrapingConfig
     from ..db.repository import Repository
+
+PlaceholderKey = tuple[str, str, str]
+"""(站, 种类, 写法)."""
+
+RERUN_PRIORITY = -1
+"""与演员刮削后继同级, 不抢影片任务."""
 
 _LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
@@ -52,10 +69,29 @@ def cross_check_config(cfg: ActorScrapingConfig) -> CrossCheckConfig:
     )
 
 
+def placeholder_keys(entries: Iterable[PlaceholderEntry]) -> set[PlaceholderKey]:
+    return {(e.site, e.kind, e.value) for e in entries if e.kind in (KIND_MONTH_DAY, KIND_DAY)}
+
+
+def actors_hit(per_actor: Mapping[int, Mapping[str, str]], keys: set[PlaceholderKey]) -> list[int]:
+    """哪些演员有站点快照的完整生日落在 ``keys`` 的写法上 (月-日或日号)."""
+    hit: list[int] = []
+    for actor_id, by_site in per_actor.items():
+        for site, value in by_site.items():
+            if date_precision(value) != "day":
+                continue
+            if (site, KIND_MONTH_DAY, value[5:10]) in keys or (site, KIND_DAY, value[8:10]) in keys:
+                hit.append(actor_id)
+                break
+    return sorted(hit)
+
+
 async def recompute_placeholders(repo: Repository, cfg: ActorScrapingConfig) -> list[PlaceholderEntry]:
-    """按全库快照重新统计并落库; 返回统计出的占位写法 (不含手工补充的)."""
+    """按全库快照重新统计并落库; 返回统计出的占位写法 (不含手工补充的). 与上一份不同时给受影响的演员排离线重算."""
+    previous, stamp = await repo.list_birthday_placeholders()
     samples = await repo.collect_site_birthdays()
     entries = await asyncio.to_thread(detect_placeholders, samples, detection_config(cfg))
+    per_actor: Mapping[int, Mapping[str, str]] | None = None
     if cfg.birthday_placeholder_cross_check and entries:
         # 交叉检验: 候选占位日期在别的独立来源上多半年份一致、月日也一致的是真生日, 去掉 (``aggregate/placeholder_crosscheck``)
         per_actor = await repo.collect_actor_site_birthdays()
@@ -72,6 +108,21 @@ async def recompute_placeholders(repo: Repository, cfg: ActorScrapingConfig) -> 
                     conflict=stat.conflict,
                 )
     await repo.replace_birthday_placeholders(entries)
+    changed = placeholder_keys(previous) ^ placeholder_keys(entries)
+    if stamp is not None and changed:
+        if per_actor is None:
+            per_actor = await repo.collect_actor_site_birthdays()
+        ids = actors_hit(per_actor, changed)
+        await repo.create_tasks(
+            TaskType.ACTOR_SCRAPE,
+            [ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True) for actor_id in ids],
+            priority=RERUN_PRIORITY,
+        )
+        current().info(
+            "birthday placeholders changed, actors requeued",
+            changed=sorted(":".join(key) for key in changed),
+            actors=len(ids),
+        )
     return entries
 
 
