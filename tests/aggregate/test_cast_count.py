@@ -162,7 +162,19 @@ class TestHeadcountVerdicts:
             ),
             # --- 第 2 条: 官方名单不完整或没有 ---
             pytest.param(3, False, [*_off(L, L), *_off(LO)], 0, [K, K, K], id="no-official:loose-fits"),
-            pytest.param(4, False, [*_off(L, L), *_off(LO)], 0, [K, K, MIS], id="no-official:loose-short"),
+            # 用户 12-21: 不重复的人数少于片名人数 (有人没认出来) 不拦
+            pytest.param(4, False, [*_off(L, L), *_off(LO)], 0, [K, K, K], id="no-official:loose-short-kept"),
+            pytest.param(
+                11, False, [*_off(L) * 6, *_off(CF), *_off(LO) * 3], 0, [K] * 10, id="no-official:loose-under-kept"
+            ),
+            pytest.param(
+                11,
+                False,
+                [*_off(L) * 6, *_off(CF), *_off(LO) * 5],
+                0,
+                [K] * 7 + [MIS] * 5,
+                id="no-official:loose-over-by-one",
+            ),
             pytest.param(2, False, [*_off(L, L), *_off(LO)], 0, [K, K, MIS], id="no-official:loose-over"),
             # 以前的例外 (名单本来就多于 N 就不拦) 已删: 没确认的单源补入照样转待审
             pytest.param(2, False, [*_off(L, L, L), *_off(LO)], 0, [K, K, K, MIS], id="no-official:list-already-over"),
@@ -262,11 +274,11 @@ class TestEngine:
         assert _costars(result) == {C: ("adopted", "profile_backed")}
 
     @pytest.mark.asyncio
-    async def test_unconfirmed_costar_is_held_when_the_final_count_would_not_equal_the_headcount(self) -> None:
-        """片名写 4 名、名单 2 人, 加一个资料撑着的单源补入也才 3 人: 最终人数对不上就不写入, 转待审 (用户 12-20: 人数要对上)."""
+    async def test_unconfirmed_costar_is_written_when_the_count_stays_under_the_headcount(self) -> None:
+        """片名写 4 名、名单 2 人, 加一个资料撑着的单源补入也才 3 人: 少于片名人数多半是有人没认出来, 照常写入 (用户 12-21)."""
         result = await _run(_crawlers("花の宴 4名"), [AVB], check_costar_identity=_profiled)
-        assert _names(result) == [A, B]
-        assert _costars(result) == {C: ("pending", "count_mismatch")}
+        assert _names(result) == [A, B, C]
+        assert _costars(result)[C][0] != "pending"
 
     @pytest.mark.asyncio
     async def test_unconfirmed_costar_is_held_even_when_the_list_already_exceeds_the_headcount(self) -> None:

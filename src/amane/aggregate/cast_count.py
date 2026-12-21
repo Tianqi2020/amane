@@ -7,8 +7,9 @@
    是主合并定的还是共演补入的 —— 都不写入, 转待审 ``official_count_matched`` (可撤回). 用户采纳过的、只是名单里已有的人的另一种写法的不算.
    前提: 拿掉这些人之后名单仍不少于 N 人; 少于 N 说明官方列的人在名单里换了写法没认出来, 这时删人有风险, 退到第 2 条.
 2. **片名有人数 N、官方名单不完整或没有**: 名单原有的人、两个以上独立来源一致的补入 (用户 12-18 规则)、身份确认的单源补入照常写入; 没确认的单源补入
-   (``LOOSE``) 只有在全部写入后名单人数正好 == N 时才写入, 否则转待审 ``count_mismatch``. 名单本来就多于 N 时同样转待审 (以前的「片名人数不可靠就不拦」
-   例外已删: 它唯一能放进来的就是没确认的单源补入).
+   (``LOOSE``) 在全部写入后名单人数 (按演员库认同一人后不重复的人数, 曾用名不重复算) 不超过 N 时写入; 少于 N 多半是有人没认出来,
+   不拦 (用户 12-21). 超过 N 才转待审 ``count_mismatch``. 名单本来就多于 N 时同样转待审 (以前的「片名人数不可靠就不拦」例外已删:
+   它唯一能放进来的就是没确认的单源补入).
 3. **片名没写人数**: 不拦, 维持各自的判定.
 
 现行规则本来就不补的候选 (``PENDING``) 不算人数; 第 1 条里官方没列的也改记 ``official_count_matched`` (决定性的原因是官方名单).
@@ -160,7 +161,7 @@ def headcount_verdicts(
 ) -> list[SeatVerdict]:
     """片名人数 ``stated`` 对名单上的人与共演补入候选 (``seats``, 只含非男) 的核对, 逐个给出结论 (规则见模块说明).
 
-    ``official_complete``: 有一份官方名单的非男人数 == ``stated``. ``males``: 名单上的男优人数 (片名人数也可能把男优数进去, ``count_matches``)."""
+    ``official_complete``: 有一份官方名单的非男人数 == ``stated``. ``males``: 名单上的男优人数 (第 2 条只看非男人数是否超过 ``stated``, 用不到; 留给调用方一致传参)."""
     keep = [SeatVerdict.KEEP] * len(seats)
     if stated is None:
         return keep
@@ -170,7 +171,7 @@ def headcount_verdicts(
         if remaining >= stated:
             return [SeatVerdict.OFFICIAL_COUNT_MATCHED if gone else SeatVerdict.KEEP for gone in unlisted]
     heads = sum(1 for seat in seats if seat.head)
-    if count_matches(stated, non_male=heads, total=heads + males):
+    if heads <= stated:  # 用户 12-21: 不重复的人数少于片名人数, 多半是有人没认出来, 不拦
         return keep
     return [
         SeatVerdict.COUNT_MISMATCH
