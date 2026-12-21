@@ -290,6 +290,7 @@ class StageNameUpdater:
             merged=outcome.merged,
             pending=outcome.pending,
             shared_alias_skipped=outcome.shared_alias_skipped,
+            no_films_skipped=outcome.no_films_skipped,  # (fork) 一方没有作品而没进待审的配对, 不记的话日志看着像什么都没做
         )
         return outcome
 

@@ -13,9 +13,12 @@ import pytest
 
 from amane.config import ScrapingConfig
 from amane.crawlers.actor import actor_registry
+from amane.crawlers.actor.film_numbers import expand_listed_numbers, listed_numbers
+from amane.crawlers.actor.models import ActorMetadata
 from amane.crawlers.actor.sites.sougouwiki import (
     SougouWikiActorCrawler,
     SougouWork,
+    film_numbers_of,
     page_url,
     parse_page,
     split_title_names,
@@ -372,3 +375,38 @@ async def test_most_frequent_short_alias_is_not_taken_as_current_name() -> None:
     assert meta is not None
     assert meta.aliases == ["藤井蘭々", "あん"]
     assert meta.current_name is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("SBNR-012（SBNS-012）", ["SBNR-012", "SBNS-012"], id="错号（正号）: 两个都当候选"),
+        pytest.param("SNBR-020(SBNS-020)", ["SNBR-020", "SBNS-020"], id="半角括号"),
+        pytest.param("ABP-123（ABP-123）", ["ABP-123"], id="括号里同号: 去重"),
+        pytest.param("ABP-123（DVD版）", ["ABP-123"], id="括号里是备注: 只留番号"),
+        pytest.param("ABP-123（）", ["ABP-123"], id="空括号"),
+        pytest.param("ABP-123", ["ABP-123"], id="没有括号: 原样"),
+        pytest.param("ABP-123（SBNS-012", ["ABP-123（SBNS-012"], id="括号不成对: 原样"),
+        pytest.param("（SBNS-012）", ["（SBNS-012）"], id="只有括号没有前面的番号: 原样"),
+    ],
+)
+def test_listed_numbers(text: str, expected: list[str]) -> None:
+    assert listed_numbers(text) == expected
+
+
+def test_actor_metadata_splits_bracketed_numbers_from_stored_snapshots() -> None:
+    """库里存着的旧快照 (整串一个番号) 重新校验时也拆开, 作品比对对得上正号."""
+    meta = ActorMetadata.model_validate(
+        {"name": "テスト", "film_numbers": ["SBNR-012（SBNS-012）", "SBNS-012", "", "X-1"]}
+    )
+    assert meta.film_numbers == ["SBNR-012", "SBNS-012", "X-1"]
+    assert expand_listed_numbers([]) == []
+
+
+def test_bracketed_entry_on_a_page_yields_both_numbers() -> None:
+    page = parse_page(_synthetic_page("2012/01/01 SBNR-012（SBNS-012）"))
+    assert film_numbers_of(page.works) == ["SBNR-012（SBNS-012）"]  # 作品表保留原文; 拆分在 ActorMetadata 校验时做
+    assert ActorMetadata(name="テスト", film_numbers=film_numbers_of(page.works)).film_numbers == [
+        "SBNR-012",
+        "SBNS-012",
+    ]
