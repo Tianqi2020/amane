@@ -130,9 +130,12 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="AUDIT2-actor",
-        title="演员审计修复第二轮 (生日占位统计、现艺名收敛、离线重算不盖章、官方名单冲突判不是同一人、别名清洁与混人、生日反证)",
+        title=(
+            "演员审计修复第二轮 (生日占位统计、现艺名收敛、离线重算不盖章、官方名单冲突判不是同一人、别名清洁与混人、生日反证;"
+            " 共演巧合不算作品证据、名字印证只用快照、名字规则页面的别名照写、同页认领对称、同页两人互为别名进待审)"
+        ),
         # 合入主线时改成实际合入时刻 (现在填的是预计时刻: 早于合入的重算不算按新规则处理)
-        effective_at=datetime(2026, 12, 21, 17, 30, 0, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 21, 22, 0, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
