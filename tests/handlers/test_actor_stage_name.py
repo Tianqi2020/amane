@@ -115,6 +115,18 @@ def test_common_film_count(library: list[str], listed: list[str], expected: int)
 @pytest.mark.asyncio
 async def test_gate_drops_result_without_common_films(repo: Repository) -> None:
     actor_id = await _actor(repo, "同名人", ["MY-1", "MY-2", "MY-3"])
+    for number in (
+        "OTHER-1",
+        "OTHER-2",
+    ):  # (用户 12-21) 页面作品在库里, 官方名单 (2 人收录, 完整) 署的是别的演员: 冲突片, 页面不是她
+        await repo.upsert_metadata(
+            number=number,
+            actors=["他人甲", "他人乙"],
+            release="2020-03-01",
+            raw={
+                "dmm": {"title": "x 2人収録", "actors": [{"name": n, "gender": "female"} for n in ("他人甲", "他人乙")]}
+            },
+        )
     meta = _meta(names=["同名人", "别的艺名"], current="别的艺名", films=["OTHER-1", "OTHER-2"], complete=True)
 
     await _scrape(repo, _hot(), actor_id, meta)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -29,7 +30,6 @@ from amane.aggregate.actor_identity import (
     resolve_site_results,
     vote_fields,
 )
-from amane.aggregate.actor_identity_rules import IdentityRules
 from amane.crawlers.actor import ActorMetadata
 
 ORDER = ["minnano", "avbase", "wikipedia", "javdb", "sougouwiki"]
@@ -51,6 +51,13 @@ def _merge(results: Mapping[str, ActorMetadata | None], resolution):
 LIBRARY = _refs(["AAA-001", "AAA-002", "AAA-003", "AAA-004"])
 
 
+def _conflicting(refs: FilmRefs, checkable: int = 4, conflicts: int = 3) -> FilmRefs:
+    """(用户 12-21 口径) 页面作品里库里有完整官方名单的片 ``checkable`` 部, 其中 ``conflicts`` 部官方列的是另一位演员."""
+    return dataclasses.replace(
+        refs, official_checkable=checkable, official_conflicts=tuple(f"CF-{i:03d}" for i in range(conflicts))
+    )
+
+
 class TestAssessFilmOverlap:
     def test_overlap_confirms(self):
         meta = ActorMetadata(name="X", film_numbers=["AAA-002", "ZZZ-999"])
@@ -67,25 +74,34 @@ class TestAssessFilmOverlap:
 
     def test_zero_overlap_is_foreign(self):
         meta = ActorMetadata(name="X", film_numbers=["ZZZ-001", "ZZZ-002"], films_complete=True)
-        assessment = assess_film_overlap(meta, LIBRARY)
+        assessment = assess_film_overlap(meta, _conflicting(LIBRARY))
         assert assessment.evidence is Evidence.FOREIGN
         assert assessment.detail["films_in_window"] == 4 and assessment.detail["films_complete"] is True
+        assert assessment.detail["official_conflict_count"] == 3 and assessment.detail["official_checkable"] == 4
+        # 零重合本身不算冲突: 没有可核对的官方名单时只是无证据, 不转待审
+        plain = assess_film_overlap(meta, LIBRARY)
+        assert plain.evidence is Evidence.NONE and not plain.detail.get(THIN_ZERO_OVERLAP)
 
     def test_page_not_known_to_be_complete_without_a_window_is_no_evidence(self):
         """films_complete 默认为假: 没认出分页、又没有最早日期时没有可比的窗口."""
         meta = ActorMetadata(name="X", film_numbers=["ZZZ-001", "ZZZ-002"])
         assert assess_film_overlap(meta, LIBRARY).evidence is Evidence.NONE
 
-    def test_too_few_library_films_in_the_window_is_no_evidence(self):
-        """库里只有一两部 (比如合集): 零重合证据太薄."""
+    def test_official_conflict_ratio_and_minimum_conflicts(self):
+        """冲突占可核对片超过 25% 且不少于 2 部才判不是同一人; 只有 1 部冲突样本太小, 只记进 detail."""
         meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=True)
-        thin = assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"]))
-        assert thin.evidence is Evidence.NONE and thin.detail[THIN_ZERO_OVERLAP] is True  # 默认门槛 3 部: 转待核对
-        # 门槛设成 1 部: 页面有作品表、窗口内的影片一部都对不上就判不是同一人
-        assert (
-            assess_film_overlap(meta, _refs(["AAA-001", "AAA-002"]), IdentityRules(min_foreign_films=1)).evidence
-            is Evidence.FOREIGN
-        )
+        base = _refs(["AAA-001", "AAA-002"])
+        assert assess_film_overlap(meta, _conflicting(base, 8, 2)).evidence is Evidence.NONE  # 2/8 = 25% 正好不超过
+        assert assess_film_overlap(meta, _conflicting(base, 7, 2)).evidence is Evidence.FOREIGN  # 2/7 超过
+        one = assess_film_overlap(meta, _conflicting(base, 1, 1))  # 100% 但只有 1 部冲突
+        assert one.evidence is Evidence.NONE and one.detail["official_conflict_count"] == 1
+        assert assess_film_overlap(meta, _conflicting(base, 0, 0)).evidence is Evidence.NONE
+
+    def test_overlapping_page_with_many_official_conflicts_is_marked_mixed(self):
+        meta = ActorMetadata(name="X", film_numbers=["AAA-001", "AAA-002", "ZZZ-1", "ZZZ-2"])
+        assessment = assess_film_overlap(meta, _conflicting(LIBRARY, 4, 3))
+        assert assessment.evidence is Evidence.CONFIRMED and assessment.detail["page_mixed"] is True
+        assert not assess_film_overlap(meta, _conflicting(LIBRARY, 4, 1)).detail.get("page_mixed")
 
     def test_complete_page_with_only_new_name_works_ignores_older_library_films(self):
         """页面列全了但只有改名后的作品: 库里改名前的影片在页面窗口之外, 不算零重合."""
@@ -119,22 +135,20 @@ class TestAssessFilmOverlap:
 
     def test_page_window_covers_library_films(self):
         meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=False, films_oldest="2024-01-01")
-        refs = _refs(["AAA-001", "AAA-002", "AAA-003"], release="2025-05-05")
+        refs = _conflicting(_refs(["AAA-001", "AAA-002", "AAA-003"], release="2025-05-05"))
         assert assess_film_overlap(meta, refs).evidence is Evidence.FOREIGN
 
     @pytest.mark.parametrize(
-        ("solo_dates", "expected", "in_window"),
+        ("solo_dates", "in_window"),
         [
-            pytest.param(None, Evidence.FOREIGN, 3, id="caller-gave-no-solo-dates-counts-all"),
-            pytest.param((), Evidence.NONE, 0, id="all-library-films-are-shared-casts"),
-            pytest.param(("2019-01-01",), Evidence.NONE, 0, id="only-solo-film-is-before-the-window"),
-            pytest.param(("2025-05-05",), Evidence.NONE, 1, id="one-solo-film-in-the-window-is-held-for-review"),
+            pytest.param(None, 3, id="caller-gave-no-solo-dates-counts-all"),
+            pytest.param((), 0, id="all-library-films-are-shared-casts"),
+            pytest.param(("2019-01-01",), 0, id="only-solo-film-is-before-the-window"),
+            pytest.param(("2025-05-05",), 1, id="one-solo-film-in-the-window"),
         ],
     )
-    def test_window_counts_only_solo_films(
-        self, solo_dates: tuple[str, ...] | None, expected: Evidence, in_window: int
-    ) -> None:
-        """(fork) 窗口只数她单独出演的影片: 多人共演 / 合集漏在人工作品表外, 不说明页面是别人."""
+    def test_window_is_only_recorded_not_a_threshold(self, solo_dates: tuple[str, ...] | None, in_window: int) -> None:
+        """(用户 12-21) 窗口内影片数只记进 detail, 不再按它的部数判不是同一人 / 转待审 (零重合本身不算冲突)."""
         meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=False, films_oldest="2024-01-01")
         refs = FilmRefs(
             frozenset({"AAA001", "AAA002", "AAA003"}),
@@ -142,11 +156,9 @@ class TestAssessFilmOverlap:
             solo_dates=solo_dates,
         )
         assessment = assess_film_overlap(meta, refs)
-        assert assessment.evidence is expected
+        assert assessment.evidence is Evidence.NONE
         assert assessment.detail["films_in_window"] == in_window
-        assert bool(assessment.detail.get(THIN_ZERO_OVERLAP)) is (0 < in_window < 3)
-        if expected is Evidence.FOREIGN and solo_dates is not None:
-            assert "单独出演" in assessment.reason
+        assert not assessment.detail.get(THIN_ZERO_OVERLAP)
 
 
 class TestSameNameDifferentPerson:
@@ -165,7 +177,7 @@ class TestSameNameDifferentPerson:
             ),
             "wikipedia": ActorMetadata(name="つぼみ", aliases=["蕾"], birthday="1987-12-25", height=160),
         }
-        resolution = _resolve(results, LIBRARY)
+        resolution = _resolve(results, _conflicting(LIBRARY))
         assert resolution.status["minnano"] is SiteStatus.FOREIGN
         out = _merge(results, resolution)
         assert out.birthday == "1987-12-25" and out.height == 160
@@ -1138,13 +1150,18 @@ class TestCrossSiteNumberRelease:
             pytest.param(
                 "javdb",
                 ["ZZZ-001", "ZZZ-002"],
-                LIB3,
+                _conflicting(LIB3),
                 Evidence.FOREIGN,
                 SiteStatus.FOREIGN,
                 id="no-shared-stays-foreign",
             ),
             pytest.param(
-                "javdb", ["ZZZ-001", "ZZZ-002"], LIB, Evidence.NONE, SiteStatus.HELD, id="thin-window-held-for-review"
+                "javdb",
+                ["ZZZ-001", "ZZZ-002"],
+                LIB,
+                Evidence.NONE,
+                SiteStatus.ACCEPTED,
+                id="zero-overlap-no-conflict-not-held",
             ),
             pytest.param(
                 "javdb",
@@ -1262,3 +1279,17 @@ class TestPageClaims:
         if not accepted and claims:
             assert detail[CLAIM_HELD] is True and "javdatabase" in resolution.unvouched_sites
             assert "桜あやめ" in resolution.reasons["javdatabase"]
+
+
+class TestMixedPage:
+    """(用户 12-21) 作品有重合, 但官方名单冲突超过比例: 页面混了别人的作品, 按页面主名归属处置."""
+
+    def test_mixed_page_with_foreign_main_name_is_held_and_with_own_name_is_accepted(self):
+        mixed = _conflicting(LIBRARY, 4, 3)
+        pages = {"avbase": ActorMetadata(name="別人の名前", film_numbers=["AAA-001", "AAA-002", "AAA-003", "ZZZ-1"])}
+        held = _resolve(pages, mixed, name="展示名")
+        assert held.status["avbase"] is SiteStatus.HELD and "avbase" in held.unvouched_sites
+        own = {"avbase": ActorMetadata(name="展示名", film_numbers=["AAA-001", "AAA-002", "AAA-003", "ZZZ-1"])}
+        assert _resolve(own, mixed, name="展示名").status["avbase"] is SiteStatus.ACCEPTED
+        # 冲突不够多: 照常采用
+        assert _resolve(pages, _conflicting(LIBRARY, 4, 1), name="展示名").status["avbase"] is SiteStatus.ACCEPTED

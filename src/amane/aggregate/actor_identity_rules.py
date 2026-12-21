@@ -73,12 +73,18 @@ DEFAULT_ANONYMOUS_PATTERNS: tuple[str, ...] = (
 )
 
 
+MIN_TITLE_ONLY_FOREIGN_FILMS = 3
+"""只靠标题比对的站点 (``judge_unsettled_source``): 窗口内库里至少这么多部一部都对不上才判不是同一人 (用户 12-21 改口径前的老规则, 只留给这一条)."""
+
+
 @dataclass(frozen=True)
 class IdentityRules:
     """身份核对的可配置规则 (设置 ``actor_scraping.identity_*``)."""
 
-    min_foreign_films: int = 3
-    """页面有作品表、库里窗口内至少这么多部单独出演的影片却一部都对不上, 就判不是同一人; 不到这么多部 (至少 1 部) 的转待核对."""
+    foreign_conflict_ratio: float = 0.25
+    """(fork, 用户 12-21) 页面作品表里库里有完整官方名单的影片 (可核对片) 中, 官方名单列的是别的演员的片数占比超过它, 就判页面不是同一人."""
+    foreign_min_conflicts: int = 2
+    """冲突片数至少这么多才判不是同一人 (只有 1 部冲突样本太小, 只记进身份记录)."""
     female_only_sites: frozenset[str] = frozenset(DEFAULT_FEMALE_ONLY_SITES)
     ts_genres: tuple[str, ...] = DEFAULT_TS_GENRES
     """官方类型标签: 影片带这些标签时, 只凭 JavLibrary 演员栏不判女性."""
@@ -94,7 +100,7 @@ class IdentityRules:
     @classmethod
     def from_config(cls, cfg: ActorScrapingConfig) -> IdentityRules:
         return cls(
-            min_foreign_films=cfg.identity_min_foreign_films,
+            foreign_conflict_ratio=cfg.identity_foreign_conflict_ratio,
             female_only_sites=frozenset(cfg.identity_female_only_sites),
             ts_genres=tuple(cfg.identity_ts_genres),
             virtual_genres=tuple(cfg.identity_virtual_genres),
@@ -216,7 +222,7 @@ def judge_unsettled_source(
     placeholder = placeholder_entry or (not has_profile and listed == 0)
     can_use = sole_info_source and exclusive and has_profile and name_linked and not placeholder_entry
     if listed > 0:
-        if window >= rules.min_foreign_films:
+        if window >= MIN_TITLE_ONLY_FOREIGN_FILMS:
             return (
                 SourceVerdict.NOT_SAME,
                 f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 不是同一人",

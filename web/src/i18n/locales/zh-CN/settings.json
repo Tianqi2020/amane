@@ -2854,7 +2854,11 @@
       },
       "identity_min_foreign_films": {
         "label": "页面作品对不上几部就判不是同一人",
-        "description": "资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」, 不进审核"
+        "description": "(已停用) 旧口径按零重合部数判; 现按官方名单冲突比例判"
+      },
+      "identity_foreign_conflict_ratio": {
+        "label": "页面作品与官方名单冲突多少比例就判不是同一人",
+        "description": "页面作品表里库里有完整官方名单的影片中, 官方名单列的是别的演员的片数超过这个比例 (且不少于 2 部) 就判「不是同一人」; 零重合本身不算冲突"
       },
       "identity_female_only_sites": {
         "label": "只收女演员的资料站",

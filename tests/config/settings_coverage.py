@@ -520,7 +520,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
     ),
     "actor_scraping.identity_min_foreign_films": (
-        "tests/aggregate/test_actor_identity_rules.py::test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable",
+        "tests/aggregate/test_actor_identity_rules.py::test_official_conflict_ratio_decides_foreign_and_is_configurable",
+    ),
+    "actor_scraping.identity_foreign_conflict_ratio": (
+        "tests/aggregate/test_actor_identity_rules.py::test_official_conflict_ratio_decides_foreign_and_is_configurable",
     ),
     "actor_scraping.identity_female_only_sites": (
         "tests/aggregate/test_actor_identity_rules.py::test_female_only_sites_setting_controls_female_evidence",

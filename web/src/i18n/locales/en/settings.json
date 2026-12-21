@@ -2854,7 +2854,11 @@
       },
       "identity_min_foreign_films": {
         "label": "Films that must mismatch to reject a page",
-        "description": "When a site page lists works and at least this many library films inside the page's date window all fail to match, the page is judged a different person without review"
+        "description": "(Retired) Old rule judged by zero-overlap count; now judged by official-cast conflict share"
+      },
+      "identity_foreign_conflict_ratio": {
+        "label": "Official-cast conflict share that marks a page as another person",
+        "description": "Among the page's films that have a complete official cast list in the library, a page is judged another person when the share whose official cast lists a different actor exceeds this (and at least 2 films); zero overlap alone is not a conflict"
       },
       "identity_female_only_sites": {
         "label": "Female-only profile sites",

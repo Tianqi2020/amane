@@ -3291,9 +3291,15 @@ class ActorScrapingConfig(SettingsModel):
         default=3,
         ge=1,
         le=50,
+        description="(已停用, 只为兼容旧设置保留) 旧口径按零重合的影片部数判「不是同一人」; 现在改按「官方出演者名单冲突的比例」判, 见 identity_foreign_conflict_ratio",
+    )
+    identity_foreign_conflict_ratio: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=1.0,
         description=(
-            "资料站页面有作品表、库里页面日期窗口内至少有这么多部她单独出演的影片 (多人共演 / 合集不数) 却一部都对不上时, "
-            "直接判「不是同一人」(不进审核); 不到这么多部 (至少 1 部) 却对不上的不用这一页、进待审由人确认"
+            "资料站页面作品表里, 库里有完整官方出演者名单 (片商官网 / DMM 等) 的影片叫「可核对片」; 某部可核对片的官方名单没有这个演员、列的是库里另一位确认不是同一人的演员, 算一部冲突. "
+            "冲突片数占可核对片数超过这个比例、且冲突不少于 2 部时, 判页面「不是同一人」(零重合本身不算冲突, 不进审核); 页面已有作品重合却冲突超过这个比例的, 是页面混了别人的作品, 按页面主名归属处置"
         ),
     )
     identity_female_only_sites: list[str] = Field(

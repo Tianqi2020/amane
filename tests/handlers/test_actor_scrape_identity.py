@@ -75,6 +75,21 @@ async def _scrape(repo: Repository, actor_id: int, sites: Mapping[SiteName, Acto
 async def test_same_name_other_person_is_blocked(repo: Repository) -> None:
     """minnano 查到的是别人 (作品零重合): 资料与别名都不进库, 库内的生日保留."""
     actor_id = await _actor_with_films(repo, "つぼみ", ["AAA-001", "AAA-002", "AAA-003"])
+    for number in (
+        "ZZZ-001",
+        "ZZZ-002",
+    ):  # (用户 12-21) 页面作品在库里, 官方名单 (2 人收录, 完整) 署的是另一位演员: 冲突片
+        await repo.upsert_metadata(
+            number=number,
+            actors=["他人甲", "他人乙"],
+            release="2020-03-01",
+            raw={
+                "dmm": {
+                    "title": "対決 2人収録",
+                    "actors": [{"name": n, "gender": "female"} for n in ("他人甲", "他人乙")],
+                }
+            },
+        )
     foreign = ActorMetadata(
         name="真希瀬るな",
         aliases=["吉瀬晴美", "小林涼子"],
