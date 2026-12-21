@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
-import type { SeriesWorkItem, WorkSource } from "@/client/types.gen";
+import type { SeriesWorkActorHints, SeriesWorkItem, WorkSource } from "@/client/types.gen";
 import { WorkCard } from "@/components/series/series-works-section";
 import { SeriesWorkCover, type SeriesWorkImages } from "@/components/series/series-work-cover";
 import { renderAt } from "./route-harness";
@@ -41,7 +41,11 @@ function work(number: string, extra: Partial<SeriesWorkItem> = {}): SeriesWorkIt
   };
 }
 
-function renderCard(target: SeriesWorkItem, all: SeriesWorkItem[]) {
+function renderCard(
+  target: SeriesWorkItem,
+  all: SeriesWorkItem[],
+  hints: SeriesWorkActorHints[] = [],
+) {
   return renderAt(
     "/page",
     // 作品卡里的加入下载按钮用到 react-query 的变更
@@ -49,6 +53,7 @@ function renderCard(target: SeriesWorkItem, all: SeriesWorkItem[]) {
       <WorkCard
         work={target}
         worksByNumber={new Map(all.map((w) => [w.number, w]))}
+        actorHints={new Map(hints.map((h) => [h.number, h]))}
         onScrape={() => {}}
         scraping={false}
         onSetKind={() => {}}
@@ -138,6 +143,44 @@ describe("作品卡: 其它版本", () => {
   it("没有其它版本时不渲染这一行", async () => {
     await renderCard(work("TEST-002"), []);
     expect(screen.queryByTestId("other-editions-line")).toBeNull();
+  });
+});
+
+describe("作品卡: 演员库推测的演员", () => {
+  const agreed: SeriesWorkActorHints = {
+    number: "TEST-030",
+    actors: [
+      { name: "甲", sites: ["avbase", "sougouwiki"] },
+      { name: "乙", sites: ["avbase", "javdb"] },
+    ],
+    agreed: true,
+  };
+  const single: SeriesWorkActorHints = {
+    number: "TEST-030",
+    actors: [{ name: "甲", sites: ["sougouwiki"] }],
+    agreed: false,
+  };
+  it.each([
+    { name: "几站一致: 标演员库", actors: [], hint: agreed, text: "actorHints.agreed" },
+    { name: "只有一个站: 写明是哪个站", actors: [], hint: single, text: "actorHints.single" },
+    { name: "一览给了演员时不显示推测", actors: ["丙"], hint: agreed, text: null },
+    { name: "没有推测时不出这一行", actors: [], hint: undefined, text: null },
+    {
+      name: "别的作品的推测不显示在这张卡上",
+      actors: [],
+      hint: { ...agreed, number: "TEST-031" },
+      text: null,
+    },
+  ])("$name", async ({ actors, hint, text }) => {
+    await renderCard(work("TEST-030", { actors }), [], hint ? [hint] : []);
+    expect(screen.queryByTestId("work-actor-hints")?.textContent ?? null).toBe(text);
+  });
+
+  it("提示框逐位列出是哪些站列的", async () => {
+    await renderCard(work("TEST-030"), [], [agreed]);
+    fireEvent.mouseEnter(screen.getByTestId("work-actor-hints"));
+    await waitFor(() => expect(screen.getByText("actorHints.agreedHint")).toBeTruthy());
+    expect(screen.getAllByText("actorHints.listedBy")).toHaveLength(2);
   });
 });
 
