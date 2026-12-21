@@ -142,14 +142,14 @@ export function Cloud115FilesTab() {
         </Center>
       )}
       {query.error && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
-      {data && data.items.length === 0 && (
+      {data && data.total === 0 && (
         <EmptyState
           variant={filtered ? "filtered" : "empty"}
           message={filtered ? undefined : t("files.empty")}
           onClearFilters={clear}
         />
       )}
-      {data && data.items.length > 0 && (
+      {data && data.total > 0 && (
         <ListToolbar
           totalPages={Math.max(1, Math.ceil(data.total / PAGE_SIZE))}
           page={page}
