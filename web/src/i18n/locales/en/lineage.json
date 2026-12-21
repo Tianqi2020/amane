@@ -165,6 +165,7 @@
     "adoptFailed": "Adopt failed",
     "staleSince": "Judged before (local time)",
     "resume": "Resume",
+    "unmaskReview": "Masked {{masked}} still undecided (candidates: {{options}}); after adopting it goes to the unmask review",
     "spellingOnly": "spelling only",
     "changedSites": "Sites whose current source snapshot differs from the stored one: {{list}}",
     "adoptStale": "{{n}} result(s) were recomputed again after you reviewed them; adoption refused, refresh and review again.",

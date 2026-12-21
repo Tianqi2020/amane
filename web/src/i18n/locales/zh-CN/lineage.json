@@ -161,6 +161,7 @@
     "adoptFailed": "采用失败",
     "staleSince": "判定早于 (本地时间)",
     "resume": "续跑",
+    "unmaskReview": "打码「{{masked}}」定不下 (候选: {{options}}), 采用后进「打码还原」审核由人定",
     "spellingOnly": "仅写法不同",
     "changedSites": "来源库当前快照与库里记的不同的站: {{list}}",
     "adoptStale": "{{n}} 部的结果在你审过之后又重算过, 已拒绝采用, 请刷新后重新核对.",

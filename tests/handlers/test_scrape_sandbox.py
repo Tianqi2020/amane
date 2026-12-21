@@ -20,6 +20,7 @@ from amane.handlers.scrape_sandbox import (
     current_sandbox,
     sandbox,
 )
+from amane.lineage import recompute as store_api
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LineageStore
 from amane.llm import LLMTranslator, TranslationCache, offline
@@ -862,3 +863,41 @@ async def test_sandbox_reports_same_number_picks_and_sites_kept_out_by_marks(
         "file_minutes": 142.0,
         "url": "https://dmm.example/cid=118moon003",
     }
+
+
+@pytest.mark.asyncio
+async def test_sandbox_lists_undecided_masks_and_recompute_detail_carries_the_candidates(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """库里标题是旧 NFO 补过字的写法, 网上各站都打码且几个字都能填: 重算候选保持打码, 差异明细列出候选写法 (采用后进打码还原审核)."""
+    masked = "女子●生 哀願調教 松本いちか"
+    data = {DMM: yonaka(title=masked), BUS: yonaka(title=masked, studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+    await repo.upsert_metadata(
+        number=NUMBER,
+        title="女子校生 哀願調教 松本いちか",
+        field_sources={**stored.field_sources, "title": "local_nfo"},
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.metadata.title == masked
+    review = sb.outcome.unmask_review["title"]
+    assert [item["masked"] for item in review] == ["●"] and {"校", "高"} <= set(review[0]["options"])
+
+    current = await repo.get_metadata(metadata_id)
+    assert current is not None
+    cmp = store_api.compare(current, sb.outcome, HotSettings().rating)
+    assert "title" in cmp.changed and cmp.detail["title"]["unmask_review"] == review
+    assert "unmask_review" not in cmp.detail.get("studio", {})

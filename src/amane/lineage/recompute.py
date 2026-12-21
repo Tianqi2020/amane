@@ -264,6 +264,8 @@ def compare(
             "stored": have[name],
             "candidate": want[name],
             **({"spelling_only": True} if spelling else {}),
+            # (fork) 候选里还有定不下的打码处: 列出候选写法, 采用后进「打码还原」审核由人定
+            **({"unmask_review": outcome.unmask_review[name]} if name in outcome.unmask_review else {}),
         }
         if lock_name(name) in locked_now:
             result.locked.append(name)
