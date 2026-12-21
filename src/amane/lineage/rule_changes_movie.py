@@ -12,24 +12,50 @@ from __future__ import annotations
 
 MOVIE_RULE_PATHS: tuple[str, ...] = (
     "src/amane/aggregate/",
-    "src/amane/crawlers/sites/",
-    "src/amane/crawlers/r18dev/",
-    "src/amane/handlers/scrape.py",
-    "src/amane/handlers/legacy_nfo.py",
-    "src/amane/handlers/translate_terms.py",
-    "src/amane/handlers/file_witness.py",
-    "src/amane/llm/translator.py",
-    "src/amane/llm/term_keep.py",
+    "src/amane/crawlers/",
+    "src/amane/handlers/",
+    "src/amane/media/",
+    "src/amane/llm/",
+    "src/amane/lineage/image_drift.py",
+    "src/amane/lineage/recompute.py",
     "src/amane/utils/text.py",
     "src/amane/utils/language.py",
     "src/amane/data/",
     "src/amane/parsing/",
     "src/amane/reviews/rejudge/",
 )
-"""影响影片取值的规则所在 (前缀匹配)."""
+"""影响影片取值的规则所在 (前缀匹配). (12-21 审计) 逐文件列漏了不少 (封面 / 剧照 / 部件、沙盒、共演名单、系列与标签相关、``media/``、模型裁决等),
+改成目录级覆盖 + 下面的显式排除: 新文件默认算规则文件, 确实与影片取值无关的才进排除表."""
 
-MOVIE_RULE_EXCLUDES: tuple[str, ...] = (r"_series\.py$", r"/actor/", r"fc2cmadb")
-"""前缀命中后再排除的 (正则, 对路径 ``search``): 系列清单、演员资料、FC2 社区记载另有各自的重跑入口."""
+MOVIE_RULE_DIRS: tuple[str, ...] = (
+    "src/amane/aggregate/",
+    "src/amane/crawlers/",
+    "src/amane/handlers/",
+    "src/amane/media/",
+    "src/amane/llm/",
+)
+"""会影响影片取值的目录: 测试 (``tests/lineage/test_rule_paths.py``) 逐个文件核对, 每个文件要么命中规则表要么命中排除表, 排除表里不能有对不上任何文件的陈旧项."""
+
+# 排除 (正则, 对路径 ``search``): 系列清单 / 演员资料 / FC2 社区记载另有各自的重跑入口; 分类 (系列 / 片商 / 厂牌 / 标签 / 导演) 的规则归 ``rule_changes_facet.py``;
+# 其余是与影片取值无关的任务、传输、界面支撑文件. 与影片取值有关的文件不要加进来.
+_HANDLERS_OTHER = (
+    r"__init__|_common|models|protocol|actor_\w+|facet_\w+|series_folder|"
+    r"discard\w*|delete|duplicates|scan_duplicates|scan_invalid|duration_review|file|file_marks\w*|forum_search|javlibrary_\w+|legacy_cleanup|"
+    r"name_localize|nfo_field_sync|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|poster_upscale|upscale|semantic|test_mode|"
+    r"unresolved|untouched_context|video_info_backfill|sources_backfill|sources_pages_check|rule_rerun|recompute_pool|review_\w+|"
+    r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|archive_gap|birthday_placeholders"
+)
+MOVIE_RULE_EXCLUDES: tuple[str, ...] = (
+    r"_series\.py$",
+    r"/actor/",
+    r"fc2cmadb",
+    rf"/handlers/(?:{_HANDLERS_OTHER})\.py$",
+    r"/crawlers/(?:block|connectivity|host_gate|http|login_form|login_probe|priority_lock|queue_clock|factory|registry|r18dev_version)\.py$",
+    r"/media/(?:file_type|video_probe|nfo_backup|trailer_retention)\.py$",
+    r"/llm/(?:availability|claude_cli|coalescer|facet_dedup|failures|genre_judge|local_service|model_switch|protocol|retry|series_kind|"
+    r"service_detect|service_guard|service_process|shared_slots|translation_log|cache)\.py$",
+)
+"""前缀命中后再排除的 (正则, 对路径 ``search``)."""
 
 # 编号, 合入时刻 (UTC), 合入提交, 标题. 按合入时刻排, 新登记加在末尾. 编号全表唯一: 同一个 PR 也登记了演员规则的, 影片这条加 ``-movie``.
 # fmt: off

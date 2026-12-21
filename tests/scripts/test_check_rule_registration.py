@@ -47,7 +47,7 @@ def test_failure_message_lists_only_rule_files() -> None:
 def test_paths_load_from_the_registry_file_without_importing_the_package() -> None:
     root = Path(check.__file__).resolve().parent.parent
     prefixes, excludes = check.load_paths(root)
-    assert "src/amane/handlers/scrape.py" in prefixes and excludes
+    assert "src/amane/handlers/" in prefixes and excludes
     assert not check.rule_files([check.REGISTRY], prefixes, excludes)  # 登记表自己不是规则文件
 
 
