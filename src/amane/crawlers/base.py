@@ -166,6 +166,11 @@ class CrawlerProfile:
     reuse_known_url: bool = False
     # 连通性探测的路径 (相对 base_url, 如 ``/top/``); 空 = 探首页. 首页是年龄确认页 (无对应 cookie 可预置) 而内容页直接可取的站声明它, 否则探测把可用的站报成「年龄验证拦截」. (fork)
     probe_path: str = ""
+    # (fork) 片商 / 发行方自家的官方页面 (作品页载有出演者、演员介绍): 演员生日来源分档里归「片商官方」档 (``birthday_source_tiers`` 的 ``official``).
+    # 新增片商站声明它就自动归档, 不用在档次表里逐站点名.
+    studio_official: bool = False
+    # (fork) 这个来源是另一个来源的网页存档镜像 (``wayback_*``): 镜像的原站是片商官方站时归 ``wayback_official`` 档.
+    mirror_of: SiteName | str | None = None
 
     def effective_capabilities(self) -> frozenset[SourceCapability]:
         return self.capabilities or frozenset({SourceCapability.FILM_METADATA})

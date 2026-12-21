@@ -61,7 +61,10 @@ class AuroraCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
-            name=SiteName.AURORA, base_url="https://www.aurora-pro.com", number_prefixes=AURORA_PREFIXES
+            name=SiteName.AURORA,
+            studio_official=True,
+            base_url="https://www.aurora-pro.com",
+            number_prefixes=AURORA_PREFIXES,
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

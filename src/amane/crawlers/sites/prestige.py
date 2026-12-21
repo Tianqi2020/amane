@@ -233,7 +233,10 @@ class PrestigeCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
-            name=SiteName.PRESTIGE, base_url="https://www.prestige-av.com", number_prefixes=PRESTIGE_PREFIXES
+            name=SiteName.PRESTIGE,
+            studio_official=True,
+            base_url="https://www.prestige-av.com",
+            number_prefixes=PRESTIGE_PREFIXES,
         )
 
     @override

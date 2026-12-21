@@ -20,6 +20,7 @@
 - 全部出口冷却时: 最早恢复不超过 30 秒就等, 否则抛 `ExitsUnavailable` (`net/exit_errors.py`, `RequestError` 子类) 429 `exits_cooling`; 全部不可达抛 CURL 类 `exits_down`. `WebClient._send` 只对 `ExitsUnavailable` 原样上抛, 其它 `RequestError` 照旧处理.
 - 调用方把 429 放进 `fail_fast_statuses` (存档来源) 或请求被 `pin_exit` 钉住时, `WebClient` 不冷却也不换出口 (由调用方的门处理, 避免双重计数); 单出口的存档仍走旧 `ArchiveGate`, 行为不变.
 - **Cloudflare 质询** (`cf-mitigated: challenge` 头, 或质询状态码加质询页正文, 判定同 `_is_cloudflare_challenge`): 计划里不止一个出口且非粘性时, 该出口组在这个 host 上暂停 1 / 2 / 4 小时 (`BLOCK_LADDER`, 连续再遇到升档, 冷却记录与 429 共用, 状态说明写 `challenge @ host`), 立即换出口重发; 调用方要求质询立即失败 (`challenge_fails_fast`, 转浏览器) 时也先换完出口再交回. 粘性站点 (账号站、登录态) 与单出口不暂停, 照原路径交给浏览器 / solver. 没有质询特征的 403 是站点的事, 不归咎出口.
+- **站点拒绝熔断** (`ExitHealth.reject`): 非粘性、未钉住、计划里不止一个出口时, 某出口组在 host 上连续被拒 (403 / 406, 没有质询特征; 换指纹试探中的质询不算) 达到 `REJECT_THRESHOLD` (3) 次, 且别的出口组在这个 host 上成功过、现在也可用, 就按 `REJECT_LADDER` (10 / 30 / 60 分钟, 再被拒升档) 暂停该出口组 × host 并换出口重发, 记 INFO `proxy exit rejected` (站、出口名、连续次数、暂停秒数、恢复时刻); 成功一次清零连续计数. 状态只在内存, 重启清空. 别的出口没成功过 / 都在冷却时维持原状 (照常记失败, 不暂停). 冷却记录与 429、质询共用, 状态说明写 `rejected @ host`.
 - 限速器按 `rate_limit_scope=exit` 以 (主机, 出口组) 为键; `rate_limit_scope=site` 仍以主机为键.
 
 ## 限速桶

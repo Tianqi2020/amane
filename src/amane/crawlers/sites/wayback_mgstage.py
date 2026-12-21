@@ -65,6 +65,7 @@ class WaybackMgstageCrawler(Crawler):
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
             name=SiteName.WAYBACK_MGSTAGE,
+            mirror_of=SiteName.MGSTAGE,
             base_url="https://web.archive.org",
             urls=["https://archive.org"],
             traits=frozenset({SourceTrait.RESCUE}),

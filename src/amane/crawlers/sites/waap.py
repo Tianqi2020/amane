@@ -60,7 +60,9 @@ def _real(values: list[str]) -> list[str]:
 class WaapCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.WAAP, base_url="https://www.waap.co.jp", number_prefixes=WAAP_PREFIXES)
+        return CrawlerProfile(
+            name=SiteName.WAAP, studio_official=True, base_url="https://www.waap.co.jp", number_prefixes=WAAP_PREFIXES
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         wanted = _identity(_NUMBER, query.number)

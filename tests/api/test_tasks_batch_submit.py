@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 
 import pytest
+import structlog.testing
 
 from amane.db.models import FacetKind, TaskType
 
@@ -218,3 +219,71 @@ class TestQueuedScrapeDedupe:
         )
         assert (third.json()["submitted"], third.json()["overwritten"], third.json()["skipped"]) == (1, 0, 0)
         assert third.json()["task_ids"] != [old_id]
+
+
+class TestPartialScrapeNeedsEntry:
+    """只重做一部分 (parts 非空) 的刮削要有已刮过的条目可复用: 提交时就校验, 没有算 missing, 不建任务."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_partial_without_entry_is_missing(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        await seed_library.upsert_metadata(number="PRT-001")
+        resp = await client.post(
+            "tasks/batch/submit",
+            json={
+                "submissions": [
+                    {"type": "scrape", "number": "prt-001", "parts": ["images"]},
+                    {"type": "scrape", "number": "50297", "parts": ["images"]},
+                    {"type": "scrape", "number": "PRT-404"},
+                ]
+            },
+        )
+        assert resp.status_code == 202
+        body = resp.json()
+        assert (body["submitted"], body["missing"]) == (2, 1)
+        numbers = sorted(t.payload["number"] for t in await seed_library.list_tasks(task_types=[TaskType.SCRAPE]))
+        assert numbers == ["PRT-404", "prt-001"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_partial_by_media_id_without_entry_is_missing(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        media = await seed_library.create_media_file(library_id=1, path="/video/PRM-123-C.mp4")
+        assert media.id is not None
+        resp = await client.post(
+            "tasks/batch/submit",
+            json={"submissions": [{"type": "scrape", "media_id": media.id, "parts": ["metadata"]}]},
+        )
+        body = resp.json()
+        assert (body["submitted"], body["missing"]) == (0, 1)
+        assert await seed_library.list_tasks(task_types=[TaskType.SCRAPE]) == []
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_single_partial_without_entry_is_404(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        resp = await client.post("tasks", json={"type": "scrape", "number": "NOP-001", "parts": ["images"]})
+        assert resp.status_code == 404
+        assert await seed_library.list_tasks(task_types=[TaskType.SCRAPE]) == []
+        await seed_library.upsert_metadata(number="NOP-001")
+        ok = await client.post("tasks", json={"type": "scrape", "number": "NOP-001", "parts": ["images"]})
+        assert ok.status_code == 202
+        whole = await client.post("tasks", json={"type": "scrape", "number": "NOP-002"})
+        assert whole.status_code == 202
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_skipped_partials_are_logged_with_samples(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        subs = [{"type": "scrape", "number": f"LOG-{i:03d}", "parts": ["images"]} for i in range(7)]
+        with structlog.testing.capture_logs() as logs:
+            batch = await client.post("tasks/batch/submit", json={"submissions": subs})
+            single = await client.post("tasks", json=subs[0])
+        assert batch.json()["missing"] == 7 and single.status_code == 404
+        events = [e for e in logs if e["event"] == "partial scrape skipped: no entry"]
+        by_source = {e["source"]: e for e in events}
+        assert by_source["tasks_batch_submit"]["count"] == 7
+        assert by_source["tasks_batch_submit"]["samples"] == [f"LOG-{i:03d}" for i in range(5)]
+        assert by_source["tasks_submit"]["count"] == 1
+        assert all(e["log_level"] == "info" for e in events)

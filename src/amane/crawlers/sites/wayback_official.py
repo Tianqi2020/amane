@@ -126,6 +126,7 @@ class WaybackOfficialCrawler(Crawler):
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
             name=SiteName.WAYBACK_OFFICIAL,
+            mirror_of=SiteName.OFFICIAL,
             base_url="https://web.archive.org",
             urls=["https://archive.org"],
             traits=frozenset({SourceTrait.RESCUE}),

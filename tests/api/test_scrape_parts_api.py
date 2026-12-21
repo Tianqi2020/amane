@@ -122,6 +122,8 @@ def test_queued_scrape_overwrite_merges_parts(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_submit_and_batch_submit_carry_parts(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    await repo.upsert_metadata(number="PT-001")  # 只重做一部分要求条目已存在 (提交时校验)
+    await repo.upsert_metadata(number="PT-002")
     body = {"type": "scrape", "number": "PT-001", "parts": ["images", "translation"], "only_sites": ["dmm"]}
     single = await client.post("tasks", json=body)
     assert single.status_code == 202, single.text
@@ -131,6 +133,7 @@ async def test_submit_and_batch_submit_carry_parts(client: AsyncClient, repo: Re
 
     batch = await client.post("tasks/batch/submit", json={"submissions": [{**body, "number": "PT-002"}]})
     assert batch.status_code == 202, batch.text
+    assert batch.json()["submitted"] == 1
     bad = await client.post("tasks", json={"type": "scrape", "number": "PT-003", "parts": ["nope"]})
     assert bad.status_code == 422
 

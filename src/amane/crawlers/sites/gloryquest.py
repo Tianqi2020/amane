@@ -44,7 +44,10 @@ class GloryQuestCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
-            name=SiteName.GLORYQUEST, base_url="https://www.gloryquest.tv", number_prefixes=GLORYQUEST_PREFIXES
+            name=SiteName.GLORYQUEST,
+            studio_official=True,
+            base_url="https://www.gloryquest.tv",
+            number_prefixes=GLORYQUEST_PREFIXES,
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
