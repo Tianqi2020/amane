@@ -223,6 +223,8 @@ class FacetItem(BaseModel):
     count: int
     #: 不支持收藏的分类恒为假.
     is_favorite: bool = False
+    #: (fork, 12-21 系列门槛) 仅系列: 系列还没激活 (本库没弃置的影片只有 1 部, 「1 部, 未成系列」); 别的分类恒为假.
+    inactive: bool = False
 
 
 class FacetRename(BaseModel):

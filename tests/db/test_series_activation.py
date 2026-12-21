@@ -127,3 +127,21 @@ async def test_startup_backfill_queues_one_global_stale_check(repo: Repository) 
     assert [t.payload.get("metadata_id") for t in tasks] == [None]
     again = await backfill_series_state(repo)
     assert again is not None and again.newly_activated == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_facet_list_marks_inactive_series(repo: Repository) -> None:
+    """分类页: 系列未激活 (本库 1 部) 的条目带 ``inactive``, 激活后没有; 别的分类恒为假."""
+    from amane.db.models import FacetKind
+
+    await repo.upsert_metadata(number="AAA-001", series="系列甲", studio="片商甲")
+    await repo.upsert_metadata(number="BBB-001", series="系列乙")
+    await repo.upsert_metadata(number="BBB-002", series="系列乙")
+    items, _ = await repo.list_facets(FacetKind.SERIES)
+    by_name = {i.name: i for i in items}
+    assert by_name["系列甲"].inactive is True and by_name["系列甲"].count == 1
+    assert by_name["系列乙"].inactive is False and by_name["系列乙"].count == 2
+    single = await repo.get_facet(FacetKind.SERIES, by_name["系列甲"].id)
+    assert single is not None and single.inactive is True
+    studios, _ = await repo.list_facets(FacetKind.STUDIO)
+    assert all(not s.inactive for s in studios)

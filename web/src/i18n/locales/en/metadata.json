@@ -301,6 +301,8 @@
     "searchPlaceholder": "Search facet names…",
     "count_one": "{{count}} title",
     "count_other": "{{count}} titles",
+    "inactiveSeries": "Not a series yet",
+    "inactiveSeriesHint": "1 title, not a series yet: it becomes a series with a second title (NFO writes the series then)",
     "kinds": {
       "actor": "Actors",
       "director": "Directors",

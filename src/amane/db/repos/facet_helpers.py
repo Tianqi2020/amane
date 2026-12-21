@@ -2698,6 +2698,37 @@ async def list_facets(
     sort_by: FacetSortField,
     order: SortOrder,
 ) -> tuple[list[FacetItem], int]:
+    items, total = await _list_facets_plain(
+        session, kind, search=search, favorite=favorite, offset=offset, limit=limit, sort_by=sort_by, order=order
+    )
+    if kind is FacetKind.SERIES and items:
+        inactive = await _inactive_series_ids(session, [i.id for i in items])
+        items = [i.model_copy(update={"inactive": True}) if i.id in inactive else i for i in items]
+    return items, total
+
+
+async def _inactive_series_ids(session: AsyncSession, ids: Sequence[int]) -> set[int]:
+    """(fork, 12-21 系列门槛) ``ids`` 里还没激活的系列实体 id."""
+    found: set[int] = set()
+    for chunk in chunks(list(ids)):
+        rows = await session.exec(
+            select(col(Series.id)).where(col(Series.id).in_(chunk), col(Series.activated_at).is_(None))
+        )
+        found.update(int(i) for i in rows.all() if i is not None)
+    return found
+
+
+async def _list_facets_plain(
+    session: AsyncSession,
+    kind: FacetKind,
+    *,
+    search: str | None,
+    favorite: bool | None = None,
+    offset: int,
+    limit: int,
+    sort_by: FacetSortField,
+    order: SortOrder,
+) -> tuple[list[FacetItem], int]:
     if kind in LINK_FACETS:
         return await _list_link_facets(
             session,
@@ -2749,7 +2780,13 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
             return None
         cnt = (await session.exec(select(count()).where(spec.meta_col == entity.name))).one() or 0
         favorite = await _facet_favorite(session, kind, facet_id)
-        return FacetItem(id=entity.id, name=entity.name, count=int(cnt), is_favorite=favorite)
+        return FacetItem(
+            id=entity.id,
+            name=entity.name,
+            count=int(cnt),
+            is_favorite=favorite,
+            inactive=kind is FacetKind.SERIES and getattr(entity, "activated_at", None) is None,  # (fork, 12-21 系列门槛)
+        )
     return None
 
 
