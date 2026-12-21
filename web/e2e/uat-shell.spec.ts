@@ -1,8 +1,72 @@
 import { expect, test } from "./support/fixtures";
+import { MOVED_PAGES } from "../src/lib/moved-pages";
+import { libraryId } from "./support/manifest";
 import { settle, shownNumbers } from "./support/page";
 
-/** UAT · 外壳与各页公共操作: 语言、主题、全局搜索、任务暂停、查询预设. 会改数据, 用自己的后端. */
+/** UAT · 外壳与各页公共操作: 侧栏、旧地址、语言、主题、任务暂停、查询预设. 会改数据, 用自己的后端. */
 test.use({ dataGroup: "uat-shell" });
+
+test("侧栏每一项都打开得了, 打开后高亮的就是它, 标题与它同名", async ({ page }) => {
+  await page.goto("/meta");
+  const sidebar = page.locator("nav").first();
+  await expect(sidebar.getByRole("link", { name: "片库", exact: true })).toBeVisible();
+  const labels = (await sidebar.getByRole("link").allInnerTexts()).map((text) => text.trim());
+  expect(labels.length).toBeGreaterThan(12);
+  for (const label of labels) {
+    await sidebar.getByRole("link", { name: label, exact: true }).click();
+    await expect(sidebar.locator('a[data-active="true"]')).toHaveText(label);
+    // 首页是对话页, 没有标题.
+    if (label === "Amane") continue;
+    await expect(page.locator("main").getByRole("heading", { name: label }).first()).toBeVisible();
+  }
+});
+
+for (const moved of MOVED_PAGES) {
+  const when = new URLSearchParams({ ...moved.when, from: "e2e" });
+  test(`旧地址 ${moved.from}?${when} 打开的是新位置, 后退不会又被带回来`, async ({ page }) => {
+    await page.goto("/actors");
+    await settle(page);
+    await page.goto(`${moved.from}?${when}`);
+    await expect.poll(() => new URL(page.url()).pathname).toBe(moved.to);
+    const search = new URL(page.url()).searchParams;
+    for (const [key, value] of Object.entries(moved.search ?? {})) {
+      // 默认分页不写进地址.
+      expect([value, null]).toContain(search.get(key));
+    }
+    expect(search.get("from"), "其余参数要留着").toBe("e2e");
+    await settle(page);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/actors/);
+  });
+}
+
+test("不存在的页面说明原因, 并能回片库", async ({ page }) => {
+  await page.goto("/no-such-page");
+  await expect(page.locator("main").getByText(/没有这个页面/)).toBeVisible();
+  await page.locator("main").getByRole("link", { name: "打开片库" }).click();
+  await expect(page.getByRole("heading", { name: "片库", level: 2 })).toBeVisible();
+});
+
+test("设置 › 网站与网络 里能去看连接状态", async ({ page }) => {
+  await page.goto("/settings?section=sites");
+  await page.locator("main").getByRole("button", { name: "看连接状态" }).click();
+  await expect(page).toHaveURL(/\/system$/);
+  await expect(page.getByRole("radio", { name: "连接与网络" })).toBeChecked();
+});
+
+test("媒体库的「清理」里能直接去这个库的回收站", async ({ page, manifest }) => {
+  const id = libraryId(manifest, "媒体库 1");
+  await page.goto(`/libraries/${id}`);
+  await page.getByRole("button", { name: "更多操作" }).first().click();
+  await page.getByRole("menuitem", { name: "清理…" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /回收站/ })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`/data\\?.*library=${id}`));
+  await expect(page.getByRole("radio", { name: "回收站", exact: true })).toBeChecked();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
 
 test("切到英文再切回中文, 刷新后仍记得", async ({ page }) => {
   await page.goto("/meta");

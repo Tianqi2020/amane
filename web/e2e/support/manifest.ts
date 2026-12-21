@@ -36,7 +36,7 @@ export interface Manifest {
   facets: Record<FacetKind, Record<string, number>>;
   libraries: Record<string, number>;
   series_catalogs: Record<string, number>;
-  /** 冲突审核分页 → 该页待处理的番号. */
+  /** 待处理分页 → 该页待处理的番号. */
   reviews: Record<string, string>;
   /** 分类重名待审的一组写法. */
   dedup_names: string[];
@@ -69,4 +69,9 @@ export function movie(manifest: Manifest, number: string): SeedMovie {
   const found = manifest.movies.find((m) => m.number === number);
   if (found === undefined) throw new Error(`合成数据里没有番号 ${number}`);
   return found;
+}
+
+/** 一个系列里的全部番号. */
+export function seriesNumbers(manifest: Manifest, name: string): string[] {
+  return manifest.movies.filter((m) => m.series === name).map((m) => m.number);
 }

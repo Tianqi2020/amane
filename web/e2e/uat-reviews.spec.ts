@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./support/fixtures";
 import { settle } from "./support/page";
 
-/** UAT · 冲突审核各分页各处理一条, 以及论坛链接与追踪. 会改数据, 用自己的后端. */
+/** UAT · 待处理各分页各处理一条, 以及论坛链接与追踪. 会改数据, 用自己的后端. */
 test.use({ dataGroup: "uat-reviews" });
 
 interface ReviewCase {
