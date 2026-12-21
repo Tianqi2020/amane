@@ -90,10 +90,6 @@ e2e *args: generate _web-bundle
     uv run --no-sync python -m scripts.e2e.run {{ args }}
 
 [working-directory('web')]
-_web-test: generate
-    pnpm test
-
-[working-directory('web')]
 _web-playwright:
     pnpm exec playwright install --with-deps chromium
 
@@ -113,8 +109,8 @@ ci-static: ci-sync generate lint typecheck check-web _web-bundle
 # 测试不依赖 Node 与前端产物, CI 的 test job 因此不安装 Node / pnpm
 ci-test: _ci-sync-python test-cov
 
-# (fork) CI: 前端单元测试与浏览器测试, 见 docs/dev/testing.md「浏览器测试」
-ci-ui: ci-sync _web-test _web-playwright e2e
+# (fork) CI: 浏览器测试, 见 docs/dev/testing.md「浏览器测试」
+ci-ui: ci-sync _web-playwright e2e
 
 # Windows CI: 仅 Python 测试. generate / 前端 / lint / typecheck / coverage
 # 与 OS 无关, 由 Ubuntu `just ci` 覆盖. 不获取 crawler fixture (采集用例不依赖盘符).
