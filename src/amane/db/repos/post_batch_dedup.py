@@ -32,10 +32,11 @@ BATCH_TASK_TYPES = (TaskType.SCRAPE, TaskType.REFRESH)
 BUSY_TYPES = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
 """全局还有这些类型排队 / 运行中时先不查重: 它们还会新建导演、演员实体, 这时查一遍等于白查."""
 
+# (fork, 12-21 审计 P1) RECOMPUTE 组不再整体跳过: 启动自动重算 (PR 352) 采用出来的离线刮削沿用重算的组, 它们做完同样是「一批刮削」,
+# 新写法分叉 (MUDR-141) 要自动并掉. 重算任务本身不是 SCRAPE / REFRESH, 不会被数进批量; 没有采用后继的重算组做完的刮削为 0, 不触发.
 _SKIP_KINDS = (
     TaskGroupKind.LOOSE,
     TaskGroupKind.SYSTEM,
-    TaskGroupKind.RECOMPUTE,
     TaskGroupKind.HISTORY,
     TaskGroupKind.RETRANSLATE,
 )

@@ -191,6 +191,43 @@ async def test_retranslate_group_never_triggers(repo: Repository) -> None:
     assert await _auto_tasks(repo) == []
 
 
+async def test_recompute_group_adopted_scrapes_trigger_once(repo: Repository) -> None:
+    """(12-21 审计 P1) 启动自动重算采用出来的离线刮削沿用 RECOMPUTE 组: 做完且够一批时也排确定性查重, 每组只排一次."""
+    group = await repo.create_task_group(TaskGroupKind.RECOMPUTE, "", {"source": "rule_rerun"})
+    assert group.id is not None
+    # 重算本身 (RECOMPUTE 任务) 不算刮削, 也不能让分组「没做完」之后永远挂着: 它做完以后只剩采用后继.
+    recompute = await repo.create_tasks(TaskType.RECOMPUTE, [ScrapePayload(number="RC-0")], group_id=group.id)  # pyright: ignore[reportArgumentType]
+    await _finish(repo, recompute)
+    dedup = _dedup(repo)
+    await dedup.on_groups([group.id])
+    assert await _auto_tasks(repo) == []  # 还没有采用后继: 不触发
+    adopted = await repo.create_tasks(
+        TaskType.SCRAPE, [ScrapePayload(number=f"RC-{i}", offline=True) for i in range(MIN_BATCH_TASKS)], group_id=group.id
+    )
+    await dedup.on_groups([group.id])
+    assert await _auto_tasks(repo) == []  # 采用后继没做完
+    await _finish(repo, adopted)
+    await dedup.on_groups([group.id])
+    assert len(await _auto_tasks(repo)) == _AUTO_COUNT
+    fresh = await repo.get_task_group(group.id)
+    assert fresh is not None
+    assert fresh.params["post_dedup"] is True
+    for task in await _auto_tasks(repo):
+        assert task.id is not None
+        await repo.delete_task(task.id)
+    await dedup.on_groups([group.id])
+    assert await _auto_tasks(repo) == []
+
+
+async def test_recompute_group_without_adoption_never_triggers(repo: Repository) -> None:
+    group = await repo.create_task_group(TaskGroupKind.RECOMPUTE, "", {})
+    assert group.id is not None
+    recompute = await repo.create_tasks(TaskType.RECOMPUTE, [ScrapePayload(number="RC-0")], group_id=group.id)  # pyright: ignore[reportArgumentType]
+    await _finish(repo, recompute)
+    await _dedup(repo).on_groups([group.id])
+    assert await _auto_tasks(repo) == []
+
+
 async def test_waits_for_running_scrapes_then_triggers_on_next_notification(repo: Repository) -> None:
     """全局还有刮削在排队 / 运行: 不写标记 (分组留着), 下一次任何通知时补上."""
     group, tasks = await _batch(repo, MIN_BATCH_TASKS)
