@@ -133,7 +133,8 @@ BIG_NFO = f"""<?xml version="1.0" encoding="UTF-8"?>
 # dmm 是权威来源: javbus 与它冲突时确定排除, 不进审核.
 TWO_SITES = {"dmm": right(), "javbus": other()}
 # 没有权威来源的平票: 谁都不排除, 只记身份待审.
-TIE_SITES = {"javdb": right(), "javbus": other()}
+# 系列名要两个独立站点给同一个才取 (12-21 审计 P5): 平票两站都给 AngelKiss
+TIE_SITES = {"javdb": right(series="AngelKiss"), "javbus": other()}
 THREE_SITES = {"dmm": right(), "javdb": right(), "javbus": other()}
 
 

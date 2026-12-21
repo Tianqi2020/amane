@@ -643,7 +643,7 @@ async def test_conflict_fallback_still_voids_old_nfo_witness_marks(
     jdb = "javdb"
     data = {
         DMM: yonaka(directors=["マサルパンサー"]),
-        BUS: yonaka(studio="Studio B"),
+        BUS: yonaka(studio="Studio B", series="真夜中シリーズ"),  # 非官方站的系列名要两站一致才取 (12-21 审计 P5)
         jdb: yonaka(series="真夜中シリーズ"),
     }
     metadata_id = await _scrape(repo, resource_store, data)

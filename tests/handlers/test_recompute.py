@@ -205,8 +205,14 @@ async def test_offline_rejudge_drops_the_old_exclusion_of_a_site_judged_usable(
 ) -> None:
     """离线重判去掉旧标记按现行规则再核对, 判为可用、字段取自它时库里不再留着旧的排除标记 (没重判的标记见 test_scrape_frozen_sites)."""
     # 片商取自 dmm: 被排除的 javbus 只供系列, 重判不触发「身份字段取自原本被排除的站」的保险
-    factory = Factory({DMM: yonaka(studio="Studio A"), BUS: yonaka(studio="Studio A", series="シリーズB")})
-    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS]))
+    factory = Factory(
+        {
+            DMM: yonaka(studio="Studio A"),
+            BUS: yonaka(studio="Studio A", series="シリーズB"),
+            "javdb": yonaka(studio="Studio A", series="シリーズB"),  # 非官方站的系列名要两站一致才取 (12-21 审计 P5)
+        }
+    )
+    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS, "javdb"]))
     first = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
     assert first.success and first.result is not None and first.result.metadata_id is not None
     meta = await repo.get_metadata(first.result.metadata_id)
