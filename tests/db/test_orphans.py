@@ -17,6 +17,7 @@ from amane.db.models import (
     FacetKind,
     FacetRule,
     FacetRuleAction,
+    MetadataActor,
     MetadataTag,
     Publisher,
     Series,
@@ -30,7 +31,7 @@ from amane.db.models import (
 )
 from amane.db.performer_flag_models import ActorPerformerFlag
 from amane.db.repos import OrphanCleanupBusy
-from amane.db.repos.orphans import scan_orphans
+from amane.db.repos.orphans import OrphanKindScan, scan_orphans
 from amane.db.repository import Repository
 from amane.enums import ActorGender
 
@@ -53,7 +54,7 @@ async def _names(repo: Repository, kind: FacetKind, *, keep_scraped: bool = Fals
     return {"items": sorted(i.name for i in scan.items), "protected": sorted(scan.protected)}
 
 
-async def _actor_scan(repo: Repository, *, keep_scraped: bool):  # noqa: ANN202
+async def _actor_scan(repo: Repository, *, keep_scraped: bool) -> OrphanKindScan:
     async with repo._session() as session:
         [scan] = await scan_orphans(session, [FacetKind.ACTOR], keep_scraped_actors=keep_scraped)
     return scan
@@ -135,11 +136,15 @@ async def test_actor_touch_markers(repo: Repository) -> None:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_referenced_through_alias_is_kept(repo: Repository) -> None:
+    """演员改了展示名、关联还没重建: 影片真值列里的旧名是她的别名, 也没有别的演员以它为展示名, 算被引用."""
     await repo.upsert_metadata("AAA-003", actors=["旧名"])
-    await _add(repo, Actor(name="新名"))
-    actor = (await repo.get_actors_by_names(["新名"]))[0]
-    assert actor.id is not None
-    await _add(repo, ActorAlias(actor_id=actor.id, name="旧名"))
+    actor = (await repo.get_actors_by_names(["旧名"]))[0]
+    actor_id = _must(actor.id)
+    async with repo._write_session() as session:
+        await session.exec(update(Actor).where(col(Actor.id) == actor_id).values(name="新名"))
+        await session.exec(delete(MetadataActor).where(col(MetadataActor.actor_id) == actor_id))
+        await session.commit()
+    await _add(repo, ActorAlias(actor_id=actor_id, name="旧名"))
     scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
     assert scan.items == [] and scan.unreferenced == 0
 
@@ -507,3 +512,14 @@ async def test_actor_named_in_pending_costar_is_kept(
         scan = await _actor_scan(repo, keep_scraped=keep_scraped)
         assert ("月島ABC" not in [i.name for i in scan.items]) is (protected or keep_scraped)
         assert ("pending_costar" in scan.protected) is protected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_alias_that_is_another_actors_display_name_is_not_a_reference(repo: Repository) -> None:
+    """(fork) 影片名单里的「カナ」挂的是以它为展示名的那位; 别名里也有「カナ」的另一位不因此算被引用 (かな #3164 型)."""
+    await repo.upsert_metadata("AAA-004", actors=["カナ"])
+    await _add(repo, Actor(name="かな"))
+    shell = (await repo.get_actors_by_names(["かな"]))[0]
+    await _add(repo, ActorAlias(actor_id=_must(shell.id), name="カナ"))
+    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
+    assert [item.name for item in scan.items] == ["かな"]

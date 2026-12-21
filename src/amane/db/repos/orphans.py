@@ -138,6 +138,17 @@ def _json_has_key_besides(column: Any, key: str) -> ColumnElement[bool]:
     )
 
 
+async def _display_holders(conn: Any, names: Collection[str]) -> dict[str, set[int]]:
+    """(fork) 名字 -> 以它为展示名的演员 id."""
+    held: dict[str, set[int]] = {}
+    for chunk in chunks(sorted(names)):
+        for actor_id, name in (
+            await conn.execute(select(col(Actor.id), col(Actor.name)).where(col(Actor.name).in_(chunk)))
+        ).all():
+            held.setdefault(name, set()).add(actor_id)
+    return held
+
+
 async def _referenced_names(
     session: AsyncSession, kinds: Iterable[FacetKind], only: Mapping[FacetKind, Collection[str]] | None = None
 ) -> dict[FacetKind, set[str]]:
@@ -304,7 +315,7 @@ async def scan_orphans(
     """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (其余种类照常按 ``kinds``).
     (fork) ``keep_scraped_actors``: 刮削写入的人物资料、别名行、只撞名的标记仍保护演员 (影片写入时的局部清理用: 那里不先备份).
 
-    「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算); 二者有一即保留.
+    「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算, (fork) 别名是另一位演员的展示名时不算: 影片挂的是那一位); 二者有一即保留.
     「用户动过」(任一成立即保留, 拿不准一律算动过):
     - 收藏 (``is_favorite``): 导演 / 标签 / 制作商 / 发行商 / 系列;
     - 出现在分类规则 (``FacetRule`` 的源名或目标名) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
@@ -337,6 +348,7 @@ async def scan_orphans(
             stmt = stmt.where(entity.name.in_(names_only))
         rows = [row for row in (await conn.execute(stmt)).all() if row.name not in referenced[kind]]
         alias_names: dict[int, list[str]] = {}
+        displayed: dict[str, set[int]] = {}
         if kind is FacetKind.ACTOR:
             for chunk in chunks([row.id for row in rows if row.has_alias]):
                 for actor_id, alias in (
@@ -351,8 +363,12 @@ async def scan_orphans(
                 # (fork) 局部清理只查了被换掉的名字; 别名仍在别的影片名单里的演员不算孤儿, 别名要另查一次.
                 extra = {a for names_ in alias_names.values() for a in names_} - set(only.get(kind, ()))
                 referenced[kind] |= (await _referenced_names(session, [kind], {kind: extra}))[kind]
+            displayed = await _display_holders(conn, {a for names_ in alias_names.values() for a in names_})
         for row in rows:
-            if kind is FacetKind.ACTOR and any(a in referenced[kind] for a in alias_names.get(row.id, [])):
+            # (fork) 别名是另一位演员的展示名时, 影片名单里的这个名字挂的是那一位, 不算引用了这位
+            if kind is FacetKind.ACTOR and any(
+                a in referenced[kind] and not (displayed.get(a, set()) - {row.id}) for a in alias_names.get(row.id, [])
+            ):
                 continue
             scan.unreferenced += 1
             reasons: list[str] = []
