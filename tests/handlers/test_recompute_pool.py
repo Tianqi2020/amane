@@ -240,7 +240,9 @@ async def test_shared_pace_spaces_request_starts_across_worker_processes(tmp_pat
         await pool.close()
     assert len({r["error"].split()[0] for r in rows}) == 2
     starts = sorted(float(r["error"].split()[1]) for r in rows)
-    assert min(b - a for a, b in pairwise(starts)) >= 0.095
+    # 事件循环可按时钟精度提前唤醒, 取时刻也只到时钟精度 (Windows 约 16 毫秒): 各扣一格
+    tick = time.get_clock_info("monotonic").resolution
+    assert min(b - a for a, b in pairwise(starts)) >= 0.095 - 2 * tick
 
 
 @pytest.mark.asyncio
