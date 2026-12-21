@@ -212,7 +212,9 @@ async def test_offline_rejudge_drops_the_old_exclusion_of_a_site_judged_usable(
             "javdb": yonaka(studio="Studio A", series="シリーズB"),  # 非官方站的系列名要两站一致才取 (12-21 审计 P5)
         }
     )
-    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS, "javdb"]))
+    handler = ScrapeHandler(
+        repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS, "javdb"])
+    )
     first = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
     assert first.success and first.result is not None and first.result.metadata_id is not None
     meta = await repo.get_metadata(first.result.metadata_id)
