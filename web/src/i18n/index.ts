@@ -10,6 +10,7 @@ import LanguageDetector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
 // English namespaces
 import enAgent from "./locales/en/agent.json";
+import enCloud115 from "./locales/en/cloud115.json"; // (fork)
 import enCommon from "./locales/en/common.json";
 import enConnections from "./locales/en/connections.json";
 import enDataUsage from "./locales/en/dataUsage.json";
@@ -31,6 +32,7 @@ import enSettings from "./locales/en/settings.json";
 import enTasks from "./locales/en/tasks.json";
 // Chinese (Simplified) namespaces - source language
 import zhCNAgent from "./locales/zh-CN/agent.json";
+import zhCNCloud115 from "./locales/zh-CN/cloud115.json"; // (fork)
 import zhCNCommon from "./locales/zh-CN/common.json";
 import zhCNConnections from "./locales/zh-CN/connections.json";
 import zhCNDataUsage from "./locales/zh-CN/dataUsage.json";
@@ -57,6 +59,7 @@ export const supportedLanguages = ["zh-CN", "en"] as const;
 export const resources = {
   "zh-CN": {
     common: zhCNCommon,
+    cloud115: zhCNCloud115, // (fork)
     connections: zhCNConnections,
     dataUsage: zhCNDataUsage,
     manual: zhCNManual,
@@ -79,6 +82,7 @@ export const resources = {
   },
   en: {
     common: enCommon,
+    cloud115: enCloud115, // (fork)
     connections: enConnections,
     dataUsage: enDataUsage,
     manual: enManual,

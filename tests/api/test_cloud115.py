@@ -1,0 +1,159 @@
+"""/api/cloud115/*: 扫码登录 (假 115 应答)、状态、文件索引与认领、清单预览、提交任务的前置条件、影片的「115 原档」.
+
+盘点 / 整理本身在 ``tests/cloud115`` 测; 这里只测接线与状态码. 不连真实的 115.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.api.routes import cloud115 as routes
+from amane.cloud115.api import Cloud115LoginApp, Cloud115QrStatus, QrToken, Session
+from amane.cloud115.classify import Classifier
+from amane.cloud115.scan import Scanner
+from amane.config.manager import Cloud115Config
+from amane.db.models import TaskType
+
+from ..cloud115.fake import FakeCloud115
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+def _fake_qr(monkeypatch: pytest.MonkeyPatch, states: list[Cloud115QrStatus]) -> list[str]:
+    logins: list[str] = []
+
+    async def token(http: object) -> QrToken:
+        return QrToken(uid="u1", time=1, sign="s", content="https://115.com/scan/dg-u1")
+
+    async def status(http: object, tok: QrToken) -> Cloud115QrStatus:
+        return states.pop(0)
+
+    async def login(http: object, uid: str, app: Cloud115LoginApp, **_: Any) -> Session:
+        logins.append(f"{uid}:{app.value}")
+        return Session(
+            cookies={"UID": "9_T1_x"}, user_id="9", user_name="tester", app=app, logged_in_at=datetime.now(UTC)
+        )
+
+    async def image(http: object, uid: str) -> bytes:
+        return b"\x89PNG fake"
+
+    monkeypatch.setattr(routes, "qr_token", token)
+    monkeypatch.setattr(routes, "qr_status", status)
+    monkeypatch.setattr(routes, "qr_login", login)
+    monkeypatch.setattr(routes, "qr_image", image)
+    return logins
+
+
+async def test_qr_login_status_and_logout(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    logins = _fake_qr(monkeypatch, [Cloud115QrStatus.SCANNED, Cloud115QrStatus.CONFIRMED])
+    status = (await client.get("cloud115/status")).json()
+    assert status["login"] is None and status["login_app"] == "tv" and status["scan"] is None
+
+    token = (await client.post("cloud115/login/qrcode")).json()
+    assert token["image_url"] == "/api/cloud115/login/qrcode/u1.png"
+    image = await client.get("cloud115/login/qrcode/u1.png")
+    assert image.status_code == 200 and image.headers["content-type"] == "image/png"
+    assert (await client.get("cloud115/login/qrcode/a%2Fb.png")).status_code in (404, 422)
+
+    query = {"uid": "u1", "time": 1, "sign": "s"}
+    first = (await client.get("cloud115/login/status", params=query)).json()
+    assert first == {"status": "scanned", "login": None}
+    second = (await client.get("cloud115/login/status", params=query)).json()
+    assert second["status"] == "confirmed" and second["login"]["user_name"] == "tester"
+    assert logins == ["u1:tv"]
+    assert (await client.get("cloud115/status")).json()["login"]["app"] == "tv"
+
+    assert (await client.delete("cloud115/login")).status_code == 204
+    assert (await client.get("cloud115/status")).json()["login"] is None
+    assert (await client.get("cloud115/account")).status_code == 409
+
+    # 登录位跟着设置走: 改成微信小程序端后再扫码, 绑定到新登录位.
+    resp = await client.patch("config", json={"cloud115": {"login_app": "wechatmini"}})
+    assert resp.status_code == 200, resp.text
+    logins_states = _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
+    again = (await client.get("cloud115/login/status", params=query)).json()
+    assert again["login"]["app"] == "wechatmini" and logins_states == ["u1:wechatmini"]
+
+
+async def test_submit_requires_login_and_finished_scan(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await client.post("cloud115/scan", json={})).status_code == 409
+    _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
+    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+
+    assert (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 409
+    assert (await client.post("cloud115/apply", json={"kinds": []})).status_code == 422
+    assert (await client.post("cloud115/batches/3/undo")).status_code == 404
+
+    submitted = await client.post("cloud115/scan", json={"restart": True})
+    assert submitted.status_code == 202
+    task = await repo.get_task(submitted.json()["task_id"])
+    assert task is not None and task.type == TaskType.CLOUD115_SCAN and task.payload == {"restart": True}
+    again = await client.post("cloud115/scan", json={})
+    assert again.status_code == 409 and "排队或运行" in again.json()["detail"]
+    assert (await client.get("cloud115/status")).json()["scanning"] is True
+
+
+async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, repo: Repository, app: FastAPI) -> None:
+    fake = FakeCloud115()
+    fake.add("/下载/SSIS-001/SSIS-001.mp4", size=10, sha1="A" * 40)
+    fake.add("/下载/SSIS-001/最新地址.url", size=1)
+    fake.add("/下载/杂/vid.mp4", size=10, sha1="B" * 40)
+    meta = await repo.upsert_metadata("SSIS-001")
+
+    assert (await client.get("cloud115/plan")).json()["ready"] is False
+    movie = (await client.get(f"cloud115/movie/{meta.id}")).json()
+    assert movie == {"number": "SSIS-001", "logged_in": False, "scanned": False, "files": []}
+
+    cfg = Cloud115Config()
+    await Scanner(fake, repo, Classifier.from_config(cfg), excluded=[], page_size=100).run()
+
+    files = (await client.get("cloud115/files", params={"category": "video"})).json()
+    assert files["total"] == 2
+    by_name = {item["name"]: item for item in files["items"]}
+    assert by_name["SSIS-001.mp4"]["metadata_ids"] == [meta.id]
+    assert by_name["SSIS-001.mp4"]["folder_url"].startswith("https://115.com/?cid=")
+    unknown = (await client.get("cloud115/files", params={"unrecognized": True})).json()
+    assert [item["name"] for item in unknown["items"]] == ["vid.mp4"]
+    assert (await client.get("cloud115/files", params={"category": "nope"})).status_code == 422
+
+    vid = by_name["vid.mp4"]["id"]
+    for body, status in (
+        ({"manual_number": "abp-123"}, 200),
+        ({"manual_number": "--"}, 422),
+        ({"manual_number": "x", "clear_manual": True}, 422),
+        ({"manual_number": "x" * 65}, 422),
+    ):
+        assert (await client.patch(f"cloud115/files/{vid}", json=body)).status_code == status, body
+    assert (await client.patch("cloud115/files/missing", json={"hold": True})).status_code == 404
+    claimed = (await client.get("cloud115/files", params={"number": "ABP-123"})).json()["items"]
+    assert [(item["number"], item["recognized"], item["manual"]) for item in claimed] == [("ABP-123", None, True)]
+
+    plan = (await client.get("cloud115/plan", params={"view": "organize_other"})).json()
+    assert plan["ready"] and plan["counts"]["junk"] == 1 and plan["counts"]["organize_library"] == 1
+    assert [item["target_path"] for item in plan["items"]] == ["/原档/ABP/ABP-123/ABP-123.mp4"]
+    junk = (await client.get("cloud115/plan", params={"view": "junk"})).json()
+    assert (junk["items"][0]["reason"], junk["items"][0]["rule_value"]) == ("junk_extension", ".url")
+
+    movie = (await client.get(f"cloud115/movie/{meta.id}")).json()
+    assert movie["scanned"] and [item["path"] for item in movie["files"]] == ["/下载/SSIS-001/SSIS-001.mp4"]
+    assert (await client.get("cloud115/movie/999999")).status_code == 404
+
+    status = (await client.get("cloud115/status")).json()
+    assert (status["videos_recognized"], status["videos_in_library"], status["library_films_with_original"]) == (
+        2,
+        1,
+        1,
+    )
+    assert status["categories"]["junk"]["count"] == 1
+    assert (await client.get("cloud115/batches")).json() == []

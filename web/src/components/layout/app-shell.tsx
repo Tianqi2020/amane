@@ -20,6 +20,7 @@ import {
   IconLink,
   IconBrandGithub,
   IconCategory,
+  IconCloud,
   IconGitCompare,
   IconDeviceMobile,
   IconFlask,
@@ -99,6 +100,7 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groups.manage",
     items: [
       { to: "/libraries", labelKey: "nav.libraries", icon: IconFolders },
+      { to: "/cloud115", labelKey: "nav.cloud115", icon: IconCloud }, // (fork) 115 网盘整理
       { to: "/plugins", labelKey: "nav.plugins", icon: IconPuzzle },
       { to: "/feeds/sources", labelKey: "nav.feedSources", icon: IconListTree },
       { to: "/manual", labelKey: "nav.manual", icon: IconBook },

@@ -61,6 +61,7 @@ def test_sources_backfill_and_check_never_run_together() -> None:
         TaskType.OUTPUTS_CHECK in group or TaskType.SOURCES_BACKFILL in group
         for group in MUTUALLY_EXCLUSIVE_TYPES[1:]
         if TaskType.JAVLIBRARY_WANT not in group  # 账号写入互斥组与核对无关
+        and TaskType.CLOUD115_APPLY not in group  # 115 网盘互斥组只碰 115, 与本地文件的核对无关
     )
 
 
@@ -73,3 +74,8 @@ def test_recompute_never_runs_with_name_merging_tasks_but_does_with_scrape() -> 
         TaskType.REVIEW_REJUDGE,
     } <= blocked
     assert TaskType.SCRAPE not in blocked and TaskType.ORGANIZE not in blocked
+
+
+def test_cloud115_scan_and_apply_never_run_together_but_do_with_local_tasks() -> None:
+    assert blocked_while_running(TaskType.CLOUD115_SCAN) == {TaskType.CLOUD115_APPLY}
+    assert blocked_while_running(TaskType.CLOUD115_APPLY) == {TaskType.CLOUD115_SCAN}

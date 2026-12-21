@@ -60,6 +60,12 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据
         "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
         "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
+        "cloud115.archive_root",  # (fork) 115 归档根文件夹名, 不是凭据
+        "cloud115.exclude_paths[]",  # (fork) 115 上的文件夹路径, 不是凭据
+        "cloud115.junk_extensions[]",  # (fork) 扩展名列表, 不是凭据
+        "cloud115.junk_keywords[]",  # (fork) 文件名关键词列表, 不是凭据
+        "cloud115.subtitle_extensions[]",  # (fork) 扩展名列表, 不是凭据
+        "cloud115.video_extensions[]",  # (fork) 扩展名列表, 不是凭据
         "discard.archive_root",
         "discard.preset_reasons[]",
         "discard.rar_path",
