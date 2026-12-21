@@ -1,0 +1,84 @@
+"""(fork) 给存量弃置片补写 ``.data`` 包的任务: 只补没有 .data 的、rar 还在的; 已有的不动; 取消弃置后 rar 与 .data 都原处不动."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.discard import DiscardRecord
+from amane.handlers import DiscardDataPackHandler, DiscardDataPackPayload
+from amane.library.discard_pack import METADATA_NAME
+from tests.handlers.test_discard import _make
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.db.repository import Repository
+    from tests.handlers.test_discard import _Case
+
+
+async def _discard_without_pack(case: _Case) -> list[Path]:
+    """走一遍弃置, 再把 .data 与记录里的 data_path 去掉, 模拟这条规则之前弃置的片."""
+    result = await case.discard().handle(case.payload())
+    assert result.success is True, result.error
+    packs = sorted(case.root.rglob("*.data"))
+    for pack in packs:
+        pack.unlink()
+    fresh = await case.refreshed()
+    record = DiscardRecord.model_validate(fresh.discard)
+    for archive in record.archives:
+        archive.data_path = None
+    assert fresh.id is not None
+    await case.repo.set_discard_record(fresh.id, record)
+    return packs
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_writes_missing_packs_and_records_paths(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar, stems=("ABC-123.cd1", "ABC-123.cd2"))
+    expected = await _discard_without_pack(case)
+    assert not list(case.root.rglob("*.data"))
+
+    result = await DiscardDataPackHandler(case.repo, case.hot).handle(DiscardDataPackPayload())
+
+    assert result.success is True, result.error
+    assert result.result is not None and result.result.written == 2
+    packs = sorted(case.root.rglob("*.data"))
+    assert [p.name for p in packs] == [p.name for p in expected]
+    with zipfile.ZipFile(packs[0]) as zf:
+        data = json.loads(zf.read(METADATA_NAME))
+    assert data["number"] == "ABC-123" and data["discard"]["reasons"] == ["画质差"]
+    record = DiscardRecord.model_validate((await case.refreshed()).discard)
+    assert sorted(a.data_path or "" for a in record.archives) == sorted(str(p) for p in packs)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_is_idempotent_and_keeps_existing_packs(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    result = await case.discard().handle(case.payload())  # 弃置时已经写了 .data
+    assert result.success is True, result.error
+    [pack] = sorted(case.root.rglob("*.data"))
+    before = pack.stat().st_mtime_ns
+
+    run = await DiscardDataPackHandler(case.repo, case.hot).handle(DiscardDataPackPayload())
+
+    assert run.result is not None and run.result.written == 0 and run.result.already == 1
+    assert pack.stat().st_mtime_ns == before
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_skips_when_archive_is_gone(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    await _discard_without_pack(case)
+    [archive] = case.archives()
+    archive.unlink()
+
+    run = await DiscardDataPackHandler(case.repo, case.hot).handle(DiscardDataPackPayload())
+
+    assert run.result is not None and run.result.written == 0 and run.result.skipped == 1
+    assert not list(case.root.rglob("*.data"))
+    record = DiscardRecord.model_validate((await case.refreshed()).discard)
+    assert record.archives[0].data_path is None

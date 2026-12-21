@@ -19,6 +19,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import {
   IconActivity,
+  IconArchive,
   IconCategory,
   IconChevronDown,
   IconChevronUp,
@@ -63,6 +64,7 @@ import { ConnectionTasksHint } from "@/components/connections/connection-alert";
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
+import { useDiscardDataPack } from "@/components/metadata/discard-data-pack-card"; // (fork)
 import { useDiscardMovieNfo } from "@/components/metadata/discard-movie-nfo-card"; // (fork)
 import { SchedulesPage } from "@/components/schedule/schedules-page"; // (fork)
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
@@ -122,6 +124,7 @@ function TasksRoute() {
   const queryClient = useQueryClient();
   const [submitOpen, setSubmitOpen] = useState(false);
   const discardNfo = useDiscardMovieNfo(); // (fork) 原在设置页「弃置」一节
+  const discardPack = useDiscardDataPack(); // (fork) 存量弃置片补写 .data 包
   const [batchOpen, setBatchOpen] = useState(false);
   const [template, setTemplate] = useState("");
   const [preview, setPreview] = useState<string[]>([]);
@@ -268,6 +271,13 @@ function TasksRoute() {
                 >
                   {discardNfo.label}
                 </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconArchive size={14} />}
+                  disabled={discardPack.pending}
+                  onClick={() => void discardPack.start()}
+                >
+                  {discardPack.label}
+                </Menu.Item>
               </Menu.Dropdown>
             </Menu>
           </Group>
@@ -322,6 +332,13 @@ function TasksRoute() {
                         onClick={() => void discardNfo.start()}
                       >
                         {discardNfo.label}
+                      </Menu.Item>
+                      <Menu.Item
+                        leftSection={<IconArchive size={14} />}
+                        disabled={discardPack.pending}
+                        onClick={() => void discardPack.start()}
+                      >
+                        {discardPack.label}
                       </Menu.Item>
                     </Menu.Dropdown>
                   </Menu>

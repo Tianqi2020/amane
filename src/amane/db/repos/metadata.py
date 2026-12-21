@@ -1567,6 +1567,19 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.refresh(metadata)
             return metadata
 
+    async def set_discard_record(self, metadata_id: int, record: DiscardRecord) -> Metadata | None:
+        """(fork) 只改已弃置片的弃置记录 (如补写 ``.data`` 包后登记路径); 没弃置或不存在返回 None. 不动弃置时间."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None or metadata.discarded_at is None:
+                return None
+            metadata.discard = record.model_dump(mode="json")
+            session.add(metadata)
+            await session.commit()
+            await session.refresh(metadata)
+            return metadata
+
     async def clear_metadata_discard(self, metadata_id: int) -> Metadata | None:
         """清除弃置状态. 条目不存在返回 None; 本来就不是弃置状态时原样返回."""
         async with self._write_session() as session:

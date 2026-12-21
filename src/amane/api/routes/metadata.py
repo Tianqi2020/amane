@@ -26,7 +26,13 @@ from ...db.models import (
 from ...db.repo_types import MANUAL_FIELD_SOURCE, WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem, MetadataField
-from ...handlers import DiscardMovieNfoPayload, DiscardPayload, DiscardRestorePayload, ScrapePayload
+from ...handlers import (
+    DiscardDataPackPayload,
+    DiscardMovieNfoPayload,
+    DiscardPayload,
+    DiscardRestorePayload,
+    ScrapePayload,
+)
 from ...handlers.scrape import pick_bound_file
 from ...javlibrary_sync.codes import number_key
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
@@ -1109,6 +1115,35 @@ async def backfill_discard_movie_nfo(repo: RepoDep, config: ConfigDep) -> Metada
     )
     assert task.id is not None
     logger.info("discard movie nfo backfill submitted", task_id=task.id)
+    return MetadataDiscardTaskResponse(task_id=task.id)
+
+
+@router.post("/discard/data-pack/backfill", status_code=202)
+async def backfill_discard_data_pack(repo: RepoDep, config: ConfigDep) -> MetadataDiscardTaskResponse:
+    """(fork) 给存量弃置片补写 ``.data`` 包 (项目数据 zip, 放在 rar 旁); 提交 ``DISCARD_DATA_PACK`` (只经此端点入队).
+
+    只补弃置记录里没有 ``.data`` 而压缩包还在原位置的; 已有的不动, 视频与 rar 不碰. 补写会在 115 待上传目录里新建文件,
+    所以提交时该类型同时进 ``worker.held_types``: 任务排进队列后不会自己开跑, 要到任务页放行 (只能用户放行). 已有同类任务
+    在排队或运行时 409.
+    """
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+    ):
+        raise HTTPException(status_code=409, detail="测试模式撤回在排队或运行, 请等它结束后再补写 .data")
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.DISCARD_DATA_PACK,), limit=1
+    ):
+        raise HTTPException(status_code=409, detail="已有补写 .data 的任务在排队或运行")
+    held = list(config.hot.worker.held_types)
+    if TaskType.DISCARD_DATA_PACK not in held:
+        config.update({"worker": {"held_types": [str(t) for t in [*held, TaskType.DISCARD_DATA_PACK]]}})
+    task = await repo.create_task(
+        task_type=TaskType.DISCARD_DATA_PACK,
+        payload=DiscardDataPackPayload(),
+        priority=interactive_priority(config.hot, TaskType.DISCARD_DATA_PACK),
+    )
+    assert task.id is not None
+    logger.info("discard data pack backfill submitted", task_id=task.id)
     return MetadataDiscardTaskResponse(task_id=task.id)
 
 

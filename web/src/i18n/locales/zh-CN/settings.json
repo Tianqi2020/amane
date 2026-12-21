@@ -2034,6 +2034,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2081,6 +2082,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "discard_data_pack": "补写 .data 包",
             "sources_backfill": "补全来源库",
             "sources_pages_check": "核对页面原文",
             "lineage_backfill": "补记第二层",
@@ -2132,6 +2134,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2179,6 +2182,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2226,6 +2230,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "discard_data_pack": "补写 .data 包",
             "sources_backfill": "补全来源库",
             "sources_pages_check": "核对页面原文",
             "lineage_backfill": "补记第二层",
@@ -4218,5 +4223,11 @@
         "hint": "影片详情页里直接播放视频的播放器面板."
       }
     }
+  },
+  "discardDataPack": {
+    "confirmTitle": "补写 .data 包",
+    "confirmBody": "给之前弃置的片补写 .data 包 (项目数据 zip, 放在 115 待上传文件夹里的 rar 旁). 只补记录里没有 .data 而 rar 还在原位置的, 不动视频和 rar. 任务排进队列后先搁置, 要到任务页放行才会跑. 继续?",
+    "run": "补写 .data 包",
+    "running": "已提交, 任务搁置中, 请在任务页放行后开始运行"
   }
 }

@@ -22,6 +22,7 @@ from ...handlers import (
     CleanupResult,
     DeletePayload,
     DeleteResult,
+    DiscardDataPackResult,
     DiscardMovieNfoResult,
     DiscardRestoreResult,
     DiscardResult,
@@ -129,6 +130,7 @@ TaskResultPayload = Annotated[
     | DiscardResult
     | DiscardRestoreResult
     | DiscardMovieNfoResult
+    | DiscardDataPackResult
     | SourcesBackfillResult
     | LineageBackfillResult
     | SourcesPagesCheckResult

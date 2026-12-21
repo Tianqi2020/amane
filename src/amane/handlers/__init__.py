@@ -6,6 +6,7 @@ from .actor_refresh import *  # (fork)
 from .actor_scrape import *
 from .delete import *
 from .discard import *
+from .discard_data_pack import *
 from .discard_movie_nfo import *
 from .facet_dedup import *
 from .facet_names_sync import *

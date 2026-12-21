@@ -708,6 +708,23 @@ async def test_backfill_movie_nfo_is_a_user_triggered_task(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_data_pack_is_user_triggered_and_held_until_released(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    first = await client.post("metadata/discard/data-pack/backfill")
+
+    assert first.status_code == 202, first.text
+    task = await repo.get_task(first.json()["task_id"])
+    assert task is not None and task.type == TaskType.DISCARD_DATA_PACK and task.status == TaskStatus.QUEUED
+    held = await client.get("tasks/worker")
+    assert "discard_data_pack" in held.json()["held_types"]  # 排进队列但不会自己开跑, 要用户放行
+    again = await client.post("metadata/discard/data-pack/backfill")
+    assert again.status_code == 409
+    generic = await client.post("tasks", json={"type": "discard_data_pack"})
+    assert generic.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_backfill_refused_while_test_mode_undo_is_active(
     client: AsyncClient, stop_worker: None, repo: Repository
 ) -> None:

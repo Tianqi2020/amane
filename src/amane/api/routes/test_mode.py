@@ -35,6 +35,7 @@ _BLOCKS_COMMIT = (
     TaskType.DELETE,
     TaskType.LEGACY_CLEANUP,
     TaskType.DISCARD_MOVIE_NFO,
+    TaskType.DISCARD_DATA_PACK,  # (fork)
 )
 _BLOCKS_UNDO = (
     TaskType.ORGANIZE,
@@ -45,6 +46,7 @@ _BLOCKS_UNDO = (
     TaskType.REFRESH,
     TaskType.LEGACY_CLEANUP,
     TaskType.DISCARD_MOVIE_NFO,
+    TaskType.DISCARD_DATA_PACK,  # (fork)
 )
 
 

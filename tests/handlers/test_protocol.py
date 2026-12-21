@@ -22,6 +22,7 @@ from amane.handlers.models import (
     ActorScrapeResult,
     CleanupResult,
     DeleteResult,
+    DiscardDataPackResult,
     DiscardMovieNfoResult,
     DiscardRestoreResult,
     DiscardResult,
@@ -187,6 +188,7 @@ RESULT_CASES = [
         DiscardMovieNfoResult(written=2, unchanged=1, skipped=1, skipped_busy=1, emby_nfo_folders=1),
         id="discard_movie_nfo",
     ),
+    pytest.param(DiscardDataPackResult(written=2, already=1, skipped=1), id="discard_data_pack"),
     pytest.param(
         FacetDedupResult(kind=FacetKind.STUDIO, auto_merged=2, pending=1, skipped=0, llm_used=True),
         id="facet_dedup",

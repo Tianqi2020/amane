@@ -12,30 +12,28 @@ import threading
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 from pydantic import ValidationError
 
-from ..build_info import code_version
 from ..config import DiscardConfig, HotSettings
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
-from ..library.discard_pack import PackImage, build_payload, image_entry_name, write_data_pack
+from ..library.discard_pack import write_data_pack
 from ..library.outputs import output_owner
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
 from ..media.discard_data import discard_film_resources, restore_film_resources
 from ..media.movie_nfo import MirrorOutcome
-from ..media.nfo import hash_value, render_nfo_text
+from ..media.nfo import hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
-from ..version import get_version
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
+from .discard_data_pack import build_pack_material
 from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
 from .duration_review import recheck_after_removal
 from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult, DiscardResult
@@ -61,14 +59,6 @@ async def _in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args
         stop.set()
         await asyncio.wait({task})
         raise
-
-
-def _project_version() -> str:
-    """项目版本 (包版本); 没装成包时退回构建标识."""
-    try:
-        return get_version()
-    except PackageNotFoundError:
-        return code_version()
 
 
 def build_tool(config: DiscardConfig) -> RarTool:
@@ -353,42 +343,21 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
     ) -> None:
         """(fork) 在每个 rar 旁写 ``.data`` 包: ``metadata.json`` (字段与来源、演员与别名、分类、弃置原因与评价与时间、项目版本、格式版本)、
         项目生成的 NFO、封面和海报. 各个 rar 旁的包内容相同, 靠文件名 (同 rar) 区分多版本."""
-        names = list(metadata.actors or [])
-        found = await self._repo.get_actors_by_names(names)
-        alias_map = await self._repo.get_actor_aliases_map([a.id for a in found if a.id is not None])
-        by_name = {a.name: alias_map.get(a.id, []) for a in found if a.id is not None}
-        pack = build_payload(
+        material = await build_pack_material(
+            self._repo,
+            self._hot,
+            self._store,
             metadata,
-            actors=[(name, by_name.get(name, [])) for name in names],
             reasons=payload.reasons,
             comment=payload.comment,
             discarded_at=discarded_at,
-            project_version=_project_version(),
-            project_build=code_version(),
         )
-        genders = await self._repo.get_film_actor_genders(metadata)
-        nfo_text = render_nfo_text(metadata, self._hot.nfo, actor_genders=genders)
-        images = await self._pack_images(metadata)
         for plan in plans:
-            await asyncio.to_thread(write_data_pack, plan.data_path, pack, nfo_text, images)
+            await asyncio.to_thread(
+                write_data_pack, plan.data_path, material.payload, material.nfo_text, material.images
+            )
             plan.data_written = True
-            logger.info("discard data pack written", path=str(plan.data_path), images=len(images))
-
-    async def _pack_images(self, metadata: Metadata) -> list[PackImage]:
-        """封面与海报各取库里第一张本机还在的 (有超分成品用成品); 没有资源库或文件不在就不放."""
-        if self._store is None:
-            return []
-        images: list[PackImage] = []
-        for base, refs in (("cover", metadata.thumb_urls), ("poster", metadata.poster_urls)):
-            for ref in refs or []:
-                row = await self._store.row_for_ref(ref)
-                if row is None:
-                    continue
-                source = self._store.served(row)[0]
-                if await asyncio.to_thread(source.is_file):
-                    images.append(PackImage(image_entry_name(base, source), source))
-                    break
-        return images
+            logger.info("discard data pack written", path=str(plan.data_path), images=len(material.images))
 
     @staticmethod
     def _archive_record(plan: files.PackPlan, password_id: str | None) -> DiscardedArchive:

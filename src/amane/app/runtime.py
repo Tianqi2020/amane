@@ -30,6 +30,7 @@ from ..handlers import (
     ActorScrapeHandler,
     CleanupHandler,
     DeleteHandler,
+    DiscardDataPackHandler,
     DiscardHandler,
     DiscardMovieNfoHandler,
     DiscardRestoreHandler,
@@ -1222,6 +1223,7 @@ def build_handlers(
             repo, hot, library_locks=library_locks, resource_store=resource_store
         ),
         TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD_DATA_PACK: DiscardDataPackHandler(repo, hot, resource_store=resource_store),  # (fork)
         TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(
             repo,
             data_dir=state_dir,

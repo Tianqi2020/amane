@@ -2034,6 +2034,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2081,6 +2082,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "discard_data_pack": "Backfill .data packs",
             "sources_backfill": "Backfill source store",
             "sources_pages_check": "Verify page originals",
             "lineage_backfill": "Backfill lineage layer",
@@ -2132,6 +2134,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2179,6 +2182,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2226,6 +2230,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "discard_data_pack": "Backfill .data packs",
             "sources_backfill": "Backfill source store",
             "sources_pages_check": "Verify page originals",
             "lineage_backfill": "Backfill lineage layer",
@@ -4247,5 +4252,11 @@
         "hint": "The player panel on a title's detail page that streams the video."
       }
     }
+  },
+  "discardDataPack": {
+    "confirmTitle": "Backfill .data packs",
+    "confirmBody": "Writes a .data pack (project-data zip, next to the rar in the 115 upload folder) for films discarded earlier. Only archives whose record has no .data and whose rar is still in place are filled; videos and rars are untouched. The task is queued on hold and only runs after you release it on the tasks page. Continue?",
+    "run": "Backfill .data packs",
+    "running": "Submitted; the task is on hold until you release it on the tasks page"
   }
 }
