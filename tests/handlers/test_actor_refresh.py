@@ -346,7 +346,7 @@ async def test_offline_recompute_queues_offline_scrapes_for_every_actor(repo: Re
     with_work = await _actor(repo, "WithWork")
     orphan = await _actor_without_works(repo, "Orphan")
 
-    count = await queue_actor_refresh(repo, ActorRefreshPayload(only_with_works=False, offline=True), group_id=None)
+    count = await queue_actor_refresh(repo, ActorRefreshPayload(only_with_works=False), group_id=None, offline=True)
 
     payloads = [
         ActorScrapePayload.model_validate(t.payload) for t in await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE])

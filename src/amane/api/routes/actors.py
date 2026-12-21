@@ -230,7 +230,7 @@ async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> 
 async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRecomputeResponse:
     """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上."""
     queued = await queue_actor_refresh(
-        repo, ActorRefreshPayload(only_with_works=req.only_with_works, offline=True), group_id=None
+        repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True
     )
     return ActorRecomputeResponse(queued=queued)
 
