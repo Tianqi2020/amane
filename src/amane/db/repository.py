@@ -57,6 +57,7 @@ class Repository(
     repos.BirthdayPlaceholdersRepoMixin,  # (fork)
     repos.BudgetRetryRepoMixin,  # (fork)
     repos.ActorIdentityEvidenceRepoMixin,  # (fork)
+    repos.ActorPageClaimsRepoMixin,  # (fork)
     repos.PinnedUrlsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
     repos.CastRosterRepoMixin,  # (fork)

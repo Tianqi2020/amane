@@ -64,6 +64,7 @@ from .name_strength import is_generic_name
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
     "BIRTHDAY_TIER_NAMES",
+    "CLAIM_HELD",
     "DEFAULT_BIRTHDAY_TIERS",
     "DEFAULT_HEIGHT_GAP_CM",
     "INDEPENDENCE_GROUPS",
@@ -83,6 +84,7 @@ __all__ = [
     "FieldVote",
     "FilmRefs",
     "LibraryValue",
+    "PageClaim",
     "Resolution",
     "SiteStatus",
     "assess_film_overlap",
@@ -957,6 +959,53 @@ class Resolution:
         return [vote for vote in self.votes.values() if vote.tiebreak]
 
 
+@dataclass(frozen=True)
+class PageClaim:
+    """(fork) 库里另一位 (有影片的) 演员也采用着同一个外部页 (站点自己的人物编号相同, 见 ``aggregate/page_claims.py``)."""
+
+    actor_id: int
+    name: str
+    confirmed: bool
+    """她对这一页有作品证据 (身份记录 ``evidence=confirmed``)."""
+
+
+CLAIM_HELD = "claim_held"
+"""(fork) 身份记录 ``detail`` 里的标记: 这一页因为库里另一位也采用着、本演员又没有身份证据而没采用 (之后对方核对时也算一次「采用着」)."""
+
+
+def _apply_page_claims(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    display_keys: set[str],
+    claims: Mapping[str, Sequence[PageClaim]],
+) -> set[str]:
+    """(fork) 同一外部页被两位演员采用时互斥: 本演员对这一页有身份证据 (作品核对通过, 或页面主名就是她不是通用名的展示名) 才用;
+    没有就不用 (``HELD``, 进待审), 对方有没有证据都一样 -- 对方也没有时轮到她核对时同样不用, 两边都不采. 两边都有证据的照用
+    (多半是同一个人建了两条, 交查重). 返回因此不用的站."""
+    held: set[str] = set()
+    for site, others in claims.items():
+        meta = present.get(site)
+        if meta is None or site in res.status or not others:
+            continue
+        named = bool(meta.name and identity_key(meta.name) in display_keys and not is_generic_name(meta.name))
+        names = "、".join(sorted({o.name for o in others}))
+        detail = {**res.assessments[site].detail, "page_claims": sorted(o.actor_id for o in others)}
+        if evidence[site] is Evidence.CONFIRMED or named:
+            res.assessments[site] = dataclasses.replace(res.assessments[site], detail=detail)
+            continue
+        strong = [o.name for o in others if o.confirmed or identity_key(o.name) == identity_key(meta.name or "")]
+        res.status[site] = SiteStatus.HELD
+        res.reasons[site] = (
+            f"同一外部页库里的 {names} 也采用着"
+            + (f" ({'、'.join(strong)} 有身份证据)" if strong else "")
+            + ", 本演员对这一页没有作品证据, 页面主名也不是她的展示名: 不用"
+        )
+        res.assessments[site] = dataclasses.replace(res.assessments[site], detail={**detail, CLAIM_HELD: True})
+        held.add(site)
+    return held
+
+
 def _name_keys(meta: ActorMetadata) -> set[str]:
     return {key for n in (meta.name, *meta.aliases) if n and (key := match_key(n))}
 
@@ -1073,6 +1122,8 @@ def resolve_site_results(
     rules: IdentityRules | None = None,
     external_female: tuple[str, str] | None = None,
     adopted_sites: Collection[str] = (),
+    page_claims: Mapping[str, Sequence[PageClaim]] | None = None,
+    page_ids: Mapping[str, Mapping[str, str]] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -1112,12 +1163,18 @@ def resolve_site_results(
                 detail={**assessed.detail, "adopted": True},
             )
     _release_by_cross_site_numbers(present, res.assessments)
+    for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
+        if site in res.assessments and ids:
+            res.assessments[site] = dataclasses.replace(
+                res.assessments[site], detail={**res.assessments[site].detail, "page_ids": dict(ids)}
+            )
     evidence = {site: a.evidence for site, a in res.assessments.items()}
     for site, a in res.assessments.items():
         if a.evidence is Evidence.FOREIGN:
             res.status[site] = SiteStatus.FOREIGN
             res.reasons[site] = a.reason
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
+    claim_held = _apply_page_claims(res, present, evidence, display_keys, page_claims or {})
     if external_female is not None:
         res.female_evidence, res.gender_basis = external_female
     for site in blind_sites:
@@ -1235,7 +1292,7 @@ def resolve_site_results(
             res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据; {why}"
             unvouched.add(site)
         removed_sites.add(site)
-    res.unvouched_sites = frozenset(unvouched)
+    res.unvouched_sites = frozenset(unvouched | claim_held)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
     voting = {site: meta for site, meta in voting.items() if site not in removed_sites}
     res.votes = vote_fields(

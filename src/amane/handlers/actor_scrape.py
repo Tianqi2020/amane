@@ -48,6 +48,7 @@ from ..aggregate.actor_vote import (
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.birthday_precision import PlaceholderTable  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
+from ..aggregate.page_claims import own_page_ids  # (fork)
 from ..aggregate.stale import (
     StalePlan,
     merge_raw_keep_stale,
@@ -833,6 +834,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 rec.update_summary(
                     withdrawn_aliases=[a.name for a in withdrawn.plan.aliases],
                     withdrawn_fields=[f.field for f in withdrawn.plan.fields],
+                    withdrawn_provider_ids=[p.key for p in withdrawn.plan.provider_ids],  # (fork)
                     withdraw_batch=withdrawn.batch_id,
                 )
                 if any(f.field == "overview" for f in withdrawn.plan.fields):
@@ -870,6 +872,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 withdraw_batch_id=withdrawn.batch_id,  # (fork)
                 withdrawn_aliases=len(withdrawn.plan.aliases),
                 withdrawn_fields=len(withdrawn.plan.fields),
+                withdrawn_provider_ids=len(withdrawn.plan.provider_ids),
                 alias_clean_batch_id=alias_batch,  # (fork)
                 cleaned_aliases=len(cleaned_aliases),
             ),
@@ -972,6 +975,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if others not in by_others:
                 by_others[others] = replace(await self._repo.get_actor_film_refs(actor_id, [*others]), dmm_ids=dmm_ids)
             refs[site] = by_others[others]
+        # (fork) 同一外部页库里另一位也采用着时互斥 (``actor_identity._apply_page_claims``); 用户认定可信的站不查
+        page_ids = {
+            site: ids for site, meta in results.items() if meta is not None and (ids := own_page_ids(site, meta))
+        }
+        trusted = await self._repo.trusted_actor_sites(actor_id)
+        claims = await self._repo.find_page_claims(
+            actor_id, {site: ids for site, ids in page_ids.items() if site not in trusted}
+        )
         resolution = resolve_site_results(
             results,
             refs,
@@ -988,6 +999,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rules=rules,
             external_female=external_female,
             adopted_sites=adopted_sites,
+            page_claims=claims,
+            page_ids=page_ids,
         )
         for site, (raw_value, reduced) in resolution.birthday_demoted.items():
             rec.info("actor birthday placeholder demoted", site=site, actor_id=actor_id, raw=raw_value, kept=reduced)

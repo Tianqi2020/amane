@@ -342,3 +342,69 @@ async def test_image_withdrawal_applies_and_reverts(repo: Repository) -> None:
     back = await repo.get_actor(actor.id)
     assert back is not None and back.image_urls == ["https://a/1.jpg"]
     assert (back.field_sources or {}).get("image_urls") == "javdb"
+
+
+@pytest.mark.parametrize(
+    ("current", "kept", "expected"),
+    [
+        pytest.param({"wikidata": "Q2426408"}, {}, ["wikidata"], id="only-an-untrusted-page-gave-it"),
+        pytest.param(
+            {"wikidata": "https://www.wikidata.org/wiki/Q2426408"}, {}, ["wikidata"], id="url-and-bare-id-are-one"
+        ),
+        pytest.param(
+            {"wikidata": "Q2426408"},
+            {"avbase": ActorMetadata(name="展示名", provider_ids={"wikidata": "Q2426408"})},
+            [],
+            id="a-kept-site-gives-it-too",
+        ),
+        pytest.param({"wikidata": "Q999"}, {}, [], id="not-from-any-snapshot-stays"),
+    ],
+)
+def test_plan_withdraws_provider_ids_only_untrusted_pages_gave(
+    current: dict[str, str], kept: dict[str, ActorMetadata], expected: list[str]
+) -> None:
+    """(fork) 同一外部编号被两位演员采用: 错页 (判成整条不用) 带来的编号一起撤."""
+    wrong = ActorMetadata(name="Rio", provider_ids={"wikidata": "Q2426408", "imdb": "nm1"})
+    snapshots = {"wikipedia": wrong, **kept}
+    plan = _plan(
+        untrusted={"wikipedia": "held"},
+        display_shared=False,
+        snapshots=snapshots,
+        kept=kept,
+        provider_ids=current,
+        field_sources={},
+    )
+    assert [p.key for p in plan.provider_ids] == expected
+
+
+@pytest.mark.asyncio
+async def test_provider_id_withdrawal_applies_and_reverts(repo: Repository) -> None:
+    await repo.upsert_metadata("PID-001", actors=["編号テスト"])
+    [actor] = await repo.get_actors_by_names(["編号テスト"])
+    assert actor.id is not None
+    actor.provider_ids = {"wikidata": "Q1", "minnano": "123"}
+    await repo.save_actor(actor)
+    draft = ActorCorrectionDraft(
+        kind="provider_id",
+        actor_id=actor.id,
+        target="wikidata",
+        new_value=None,
+        reason="来源站点身份不可信, 外部编号回撤",
+        evidence={"sites": ["wikipedia"], "value": "Q1"},
+    )
+    stale = ActorCorrectionDraft(
+        kind="provider_id",
+        actor_id=actor.id,
+        target="minnano",
+        new_value=None,
+        reason="x",
+        evidence={"sites": ["minnano"], "value": "999"},
+    )
+
+    result = await repo.apply_actor_corrections("p1", [draft, stale], applied_by=APPLIED_BY)
+    assert result.done == 1 and any("已不是当时的值" in s for s in result.skipped)
+    after = await repo.get_actor(actor.id)
+    assert after is not None and after.provider_ids == {"minnano": "123"}
+    assert (await repo.revert_site_withdrawals(actor.id, "wikipedia")).done == 1
+    back = await repo.get_actor(actor.id)
+    assert back is not None and back.provider_ids == {"minnano": "123", "wikidata": "Q1"}

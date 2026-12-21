@@ -103,7 +103,7 @@ class ActorIdentityDraft:
 
 @dataclass(frozen=True)
 class ActorCorrectionDraft:
-    kind: str  # "alias" | "field"
+    kind: str  # "alias" | "field" | "provider_id" (fork: 外部编号, target 是键)
     actor_id: int
     target: str
     new_value: str | int | list[str] | None
@@ -341,6 +341,32 @@ async def apply_corrections_in_session(
             if alias_fix.id is not None:
                 result.ids.append(alias_fix.id)
                 result.targets.append(draft.target)
+        elif draft.kind == "provider_id":  # (fork) 外部编号没有锁, 只在值仍是当时那个时撤
+            ids = dict(actor.provider_ids or {})
+            current_id = ids.get(draft.target)
+            if current_id is None or current_id != draft.evidence.get("value"):
+                result.skipped.append(f"{label} 编号已不是当时的值")
+                continue
+            id_fix = ActorCorrection(
+                batch_id=batch_id,
+                actor_id=draft.actor_id,
+                kind="provider_id",
+                target=draft.target,
+                old_value={"value": current_id},
+                new_value=None,
+                reason=draft.reason,
+                evidence=draft.evidence,
+                applied_by=applied_by,
+            )
+            session.add(id_fix)
+            await session.flush()
+            if id_fix.id is not None:
+                result.ids.append(id_fix.id)
+                result.targets.append(draft.target)
+            ids.pop(draft.target, None)
+            actor.provider_ids = ids
+            actor.updated_at = _utcnow()
+            session.add(actor)
         elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
             if ActorField(draft.target) in locked:
                 result.skipped.append(f"{label} 字段已锁")
@@ -427,6 +453,15 @@ async def revert_corrections_in_session(
             session.add(
                 ActorAlias(actor_id=row.actor_id, name=name, position=row.old_position or 0, match_key=match_key(name))
             )
+        elif row.kind == "provider_id" and isinstance(row.old_value, dict):  # (fork)
+            ids = dict(actor.provider_ids or {})
+            if ids.get(row.target) not in (None, row.old_value.get("value")):
+                result.skipped.append(f"{label} 编号已被改成别的值")
+                continue
+            ids[row.target] = str(row.old_value.get("value"))
+            actor.provider_ids = ids
+            actor.updated_at = _utcnow()
+            session.add(actor)
         elif row.kind == "field" and row.target in CORRECTION_FIELDS and isinstance(row.old_value, dict):
             if getattr(actor, row.target) != _coerce_correction_value(row.target, row.new_value):
                 result.skipped.append(f"{label} 当前值已不是当时写入的值")

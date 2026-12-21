@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorField, ActorGender
+from .actor_dup import normalize_id
 from .actor_identity import SiteStatus, identity_key, known_name_origins
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "WITHDRAW_FIELDS",
     "AliasWithdrawal",
     "FieldWithdrawal",
+    "ProviderIdWithdrawal",
     "WithdrawPlan",
     "plan_withdrawal",
 ]
@@ -86,14 +88,24 @@ class FieldWithdrawal:
     """回退到的可信来源; ``None`` = 清空 (没有别的可信来源给值)."""
 
 
+@dataclass(frozen=True)
+class ProviderIdWithdrawal:
+    """(fork) 外部编号 (``Actor.provider_ids`` 的一项): 只有整条不用的站的页面给过它, 被采用的站都没给."""
+
+    key: str
+    value: str
+    sites: tuple[str, ...]
+
+
 @dataclass
 class WithdrawPlan:
     aliases: list[AliasWithdrawal] = field(default_factory=list)
     fields: list[FieldWithdrawal] = field(default_factory=list)
+    provider_ids: list[ProviderIdWithdrawal] = field(default_factory=list)
     skipped_locked: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
-        return bool(self.aliases or self.fields)
+        return bool(self.aliases or self.fields or self.provider_ids)
 
 
 def _fallback(
@@ -171,6 +183,7 @@ def plan_withdrawal(
     order: Sequence[str] = (),
     locked: Collection[ActorField] = (),
     display_shared: bool = False,
+    provider_ids: Mapping[str, str] | None = None,
 ) -> WithdrawPlan:
     """回撤计划.
 
@@ -179,6 +192,7 @@ def plan_withdrawal(
     ``snapshots``: 站点结果 (本次结果盖在库里存的快照上), 用来认别名出自哪些站.
     ``kept``: 本次被采用的站点结果, 字段回退到其中第一个给值的; 没有就清空 (性别例外: 保留原值, 只撤来源记录).
     ``values``: 演员当前的字段值 (记原值; 只有等于该站本次判定页面的快照值时才撤, 值对不上说明不是这一页写的).
+    ``provider_ids``: 演员当前的外部编号; 给过它的页面全是整条不用的站、被采用的站都没给的撤 (同字段口径, 不受别名收窄).
     """
     plan = WithdrawPlan()
     if not untrusted:
@@ -215,4 +229,27 @@ def plan_withdrawal(
             # 性别决定哪些站能查 (见 ``crawlers.actor.filter_sites_for_gender``), 没有可信来源给值时保留原值、只撤来源记录.
             value = old.value if isinstance(old, ActorGender) else ActorGender.UNKNOWN.value
         plan.fields.append(FieldWithdrawal(fname, old, site, value, new_site))
+    plan.provider_ids = _provider_id_withdrawals(provider_ids or {}, untrusted, snapshots, kept)
     return plan
+
+
+def _provider_id_withdrawals(
+    current: Mapping[str, str],
+    untrusted: Mapping[str, str],
+    snapshots: Mapping[str, ActorMetadata],
+    kept: Mapping[str, ActorMetadata],
+) -> list[ProviderIdWithdrawal]:
+    """(fork) 外部编号按归一后的值认出处: 给过它的快照全是整条不用的站, 被采用的站没有一个给同一个值 -> 撤.
+    没有快照给过的 (手填、旧数据) 不动."""
+    out: list[ProviderIdWithdrawal] = []
+    for key, value in current.items():
+        norm = normalize_id(key, value)
+        if norm is None:
+            continue
+        sites = {site for site, meta in snapshots.items() if normalize_id(key, meta.provider_ids.get(key)) == norm}
+        if not sites or not sites <= untrusted.keys():
+            continue
+        if any(normalize_id(key, meta.provider_ids.get(key)) == norm for meta in kept.values()):
+            continue
+        out.append(ProviderIdWithdrawal(key, value, tuple(sorted(sites))))
+    return out

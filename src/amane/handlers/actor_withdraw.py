@@ -96,6 +96,7 @@ async def plan_actor_withdrawal(
         order=order,
         locked=locked_fields_of(actor),
         display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
+        provider_ids=dict(actor.provider_ids or {}),
     )
 
 
@@ -138,6 +139,17 @@ async def withdraw_untrusted(
         )
         for item in plan.fields
     ]
+    drafts += [
+        ActorCorrectionDraft(
+            kind="provider_id",
+            actor_id=actor.id,
+            target=item.key,
+            new_value=None,
+            reason="来源站点身份不可信, 外部编号回撤",
+            evidence={"sites": list(item.sites), "value": item.value},
+        )
+        for item in plan.provider_ids
+    ]
     result = await repo.apply_actor_corrections(batch, drafts, applied_by=APPLIED_BY)
     current().info(
         "actor untrusted data withdrawn",
@@ -145,6 +157,7 @@ async def withdraw_untrusted(
         batch=batch,
         aliases=[a.name for a in plan.aliases],
         fields=[f.field for f in plan.fields],
+        provider_ids=[p.key for p in plan.provider_ids],
         done=result.done,
         skipped=result.skipped,
     )

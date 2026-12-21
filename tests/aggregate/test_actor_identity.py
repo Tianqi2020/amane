@@ -8,10 +8,12 @@ from typing import ClassVar
 import pytest
 
 from amane.aggregate.actor_identity import (
+    CLAIM_HELD,
     TIEBREAK_FIELDS,
     Evidence,
     FilmRefs,
     LibraryValue,
+    PageClaim,
     PriorVerdict,
     SiteStatus,
     assess_film_overlap,
@@ -1142,3 +1144,50 @@ class TestCrossSiteNumberRelease:
         )
         assert resolution.assessments["javdb"].evidence is Evidence.FOREIGN
         assert "cross_site_with" not in resolution.assessments["javdb"].detail
+
+
+class TestPageClaims:
+    """(fork) 同一外部页库里另一位也采用着: 本演员没有身份证据就不用, 进待审."""
+
+    PAGE = ActorMetadata(name="Ayame Sakura", birthday="1990-01-01", provider_ids={"javdatabase": "sakura-ayame"})
+
+    @pytest.mark.parametrize(
+        ("page", "display", "claims", "accepted"),
+        [
+            pytest.param(PAGE, "佐倉あやめ", [PageClaim(7, "桜あやめ", True)], False, id="other-has-evidence"),
+            pytest.param(PAGE, "佐倉あやめ", [PageClaim(7, "桜あやめ", False)], False, id="neither-has-evidence"),
+            pytest.param(
+                PAGE.model_copy(update={"film_numbers": ["AAA-001"]}),
+                "佐倉あやめ",
+                [PageClaim(7, "桜あやめ", True)],
+                True,
+                id="works-confirmed-keeps-it",
+            ),
+            pytest.param(
+                PAGE.model_copy(update={"name": "佐倉あやめ"}),
+                "佐倉あやめ",
+                [PageClaim(7, "桜あやめ", True)],
+                True,
+                id="page-named-after-the-full-display-name-keeps-it",
+            ),
+            pytest.param(
+                PAGE, "Ayame Sakura", [PageClaim(7, "桜あやめ", False)], False, id="generic-name-is-not-enough"
+            ),
+            pytest.param(PAGE, "Ayame Sakura", [], True, id="no-claim"),
+        ],
+    )
+    def test_claimed_page(self, page: ActorMetadata, display: str, claims: list[PageClaim], accepted: bool) -> None:
+        resolution = resolve_site_results(
+            {"javdatabase": page},
+            LIBRARY,
+            display_name=display,
+            order=["javdatabase"],
+            page_claims={"javdatabase": claims},
+            page_ids={"javdatabase": {"javdatabase": "sakura-ayame"}},
+        )
+        assert (resolution.status["javdatabase"] is SiteStatus.ACCEPTED) is accepted
+        detail = resolution.assessments["javdatabase"].detail
+        assert detail["page_ids"] == {"javdatabase": "sakura-ayame"}
+        if not accepted and claims:
+            assert detail[CLAIM_HELD] is True and "javdatabase" in resolution.unvouched_sites
+            assert "桜あやめ" in resolution.reasons["javdatabase"]
