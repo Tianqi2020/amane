@@ -111,3 +111,24 @@ def test_main_name_agreement_guards() -> None:
     # 护栏没过时退到 sougouwiki 跳转 (第 3 条), 不是死路
     jump = ActorMetadata(name="x", current_name="跳转名")
     assert decide_current_name(snapshots, jump, "不在别名里的名字") == CurrentName("跳转名", SOUGOUWIKI_BASIS)
+
+
+def test_current_name_is_stable_when_recomputed_from_its_own_result() -> None:
+    """(审计 P2) 结果不能依赖当前展示名翻来覆去: 展示名改成上一遍的结果后再算, 仍是同一个名字 (官方老片署着现艺名也一样)."""
+    snapshots = {
+        "avbase": _avbase("高宮菜々子", None, UNDECIDED).model_copy(update={"aliases": ["櫻井菜々子"]}),
+        "minnano": ActorMetadata(name="高宮菜々子", aliases=["櫻井菜々子"]),
+    }
+    jump = ActorMetadata(name="櫻井菜々子", current_name="櫻井菜々子")  # sougouwiki 页面名停在旧名
+    credited = ["高宮菜々子"]  # 官方出演者栏老片署的是现艺名
+    for start in ("櫻井菜々子", "高宮菜々子"):
+        display = start
+        for _ in range(3):
+            decided = decide_current_name(snapshots, jump, display, credited)
+            assert decided is not None
+            display = decided.name
+        assert display == "高宮菜々子", start
+    # 展示名已经是候选主名时不改 (官方署名再多也没得改)
+    again = decide_current_name(snapshots, jump, "高宮菜々子", credited)
+    assert again is not None
+    assert again.name == "高宮菜々子"
