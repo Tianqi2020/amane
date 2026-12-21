@@ -1187,7 +1187,7 @@ class CostarReason(StrEnum):
     IDENTITY_CONFIRMED = "identity_confirmed"
     """``ADOPTED`` 的原因: 只有一个站点组列了, 但演员库里这个人在另一个站的演员页作品列表里有本片 (身份核对 accepted)."""
     PROFILE_BACKED = "profile_backed"
-    """(fork) ``ADOPTED`` 的原因: 只有一个站点组列了, 但这个人在演员库里不是占位 (有资料 / 头像 / 作品), 没有同名多人、也没有身份核对不通过
+    """(fork) ``ADOPTED`` 的原因: 只有一个站点组列了, 但这个人在演员库里不是占位 (有资料 / 头像 / 作品; 或身份核对确认、只是证实的演员页与列了她的来源同属一个站点组), 没有同名多人、也没有身份核对不通过
     (用户 12-18 #9: 只有一个信息源, 不是占位、不与别的来源冲突就可以用; 官方名单没列她不算反证). 依据 (来源与演员库资料) 记在共演记录里, 可撤回."""
     MALE_PROTECTED = "male_protected"
     """(fork) 别的影片里有男优证据, 但他带变性者标记 (演员库 performer_flag / 名字带 ``[TS]``) 或本片是变性题材: 不当男优去掉, 转待审."""
@@ -1287,12 +1287,14 @@ def judge_costar(
         and {site_group(site) for site in confirmed_by} - set(extra.groups)
     ):
         return CostarStatus.ADOPTED, CostarReason.IDENTITY_CONFIRMED
-    if identity in (CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED) and extra.groups:
+    # (fork) 身份核对确认 (``CONFIRMED``) 但证实本片的演员页与列了她的来源同属一个站点组 (sougouwiki 的演员页与作品表): 不多算独立来源,
+    # 按单一来源补入的口径判 (确认比 ``PROFILED`` 更强: 演员页作品表里就有本片, 短名不再当同名的另一个人).
+    if identity in (CostarIdentity.CONFIRMED, CostarIdentity.PROFILED, CostarIdentity.ESTABLISHED) and extra.groups:
         if ts_film:
             return CostarStatus.PENDING, CostarReason.TS_SIGNAL
         if set(extra.groups) <= REFERENCE_ONLY_GROUPS:
             return CostarStatus.PENDING, CostarReason.REFERENCE_ONLY
-        if identity is not CostarIdentity.ESTABLISHED and is_short_costar_name(extra.actor.name):
+        if identity is CostarIdentity.PROFILED and is_short_costar_name(extra.actor.name):
             return CostarStatus.PENDING, CostarReason.SHORT_NAME
         return CostarStatus.ADOPTED, CostarReason.PROFILE_BACKED
     return CostarStatus.PENDING, CostarReason.SINGLE_SOURCE

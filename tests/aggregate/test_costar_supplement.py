@@ -98,6 +98,34 @@ class TestPureFunctions:
             CostarReason.IDENTITY_CONFIRMED,
         )
 
+    def test_confirmed_only_by_the_same_site_group_is_a_single_source_adoption(self) -> None:
+        """身份核对确认, 但证实本片的是同一站点组的演员页 (sougouwiki 作品表列了她、sougouwiki 演员页也有本片): 不多算一个独立来源,
+        按单一来源补入判 (比 profiled 强: 短名照补); 参考站单列、变性题材片、TS 信号的限制照旧."""
+        one = ExtraCostar(FilmActor(name="ゆい"), {"sougouwiki_film": "ゆい"}, ("sougouwiki_film",))
+        same_group = {"sougouwiki_film"}
+        assert judge_costar(one, CostarIdentity.CONFIRMED, confirmed_by=same_group) == (
+            CostarStatus.ADOPTED,
+            CostarReason.PROFILE_BACKED,
+        )
+        assert judge_costar(one, CostarIdentity.CONFIRMED, confirmed_by=same_group, ts_film=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        assert judge_costar(one, CostarIdentity.CONFIRMED, confirmed_by=same_group, ts_signal=True) == (
+            CostarStatus.PENDING,
+            CostarReason.TS_SIGNAL,
+        )
+        jl = ExtraCostar(FilmActor(name="ゆい"), {"javlibrary": "ゆい"}, ("javlibrary",))
+        assert judge_costar(jl, CostarIdentity.CONFIRMED, confirmed_by={"javlibrary"}) == (
+            CostarStatus.PENDING,
+            CostarReason.REFERENCE_ONLY,
+        )
+        amb = ExtraCostar(FilmActor(name="ゆい"), {"sougouwiki_film": "ゆい"}, ("sougouwiki_film",), ambiguous=True)
+        assert judge_costar(amb, CostarIdentity.CONFIRMED, confirmed_by=same_group) == (
+            CostarStatus.PENDING,
+            CostarReason.IDENTITY_AMBIGUOUS,
+        )
+
     def test_established_actor_is_exempt_from_the_short_name_rule(self) -> None:
         """演员库实体有资料且库里出演 >=5 部 (established): 短名单站列出也补; 参考站 (JavLibrary) 单列的限制仍在."""
         one = ExtraCostar(FilmActor(name="ゆい"), {"javdb": "ゆい"}, ("javdb",))
@@ -645,9 +673,10 @@ class TestApprovedAndConfirmed:
         other = await _run(crawlers, check_costar_identity=await by("minnano"))
         assert _names(other) == [A, B, C]
         assert _costars(other) == {C: ("adopted", "identity_confirmed")}
-        same_site = await _run(crawlers, check_costar_identity=await by("javdb"))  # 与已列他的 javdb 是同一组, 不独立
-        assert _names(same_site) == [A, B]
-        assert _costars(same_site) == {C: ("pending", "single_source")}
+        # 与已列他的 javdb 是同一组, 不多算独立来源; (fork) 但确认比 profiled 强, 按单一来源补入 (用户 12-18 #9)
+        same_site = await _run(crawlers, check_costar_identity=await by("javdb"))
+        assert _names(same_site) == [A, B, C]
+        assert _costars(same_site) == {C: ("adopted", "profile_backed")}
 
 
 class TestRescueFilledList:
@@ -682,7 +711,11 @@ class TestRescueFilledList:
                 id="别的站的演员页列着本片: 补入",
             ),
             pytest.param(
-                "confirmed", "avbase", [A, B], {C: ("pending", "single_source")}, id="同一站的演员页不独立: 待审"
+                "confirmed",
+                "avbase",
+                [A, B, C],
+                {C: ("adopted", "profile_backed")},
+                id="同一站的演员页不独立, 按单一来源补入",
             ),
             pytest.param(
                 "unknown", "", [A, B], {C: ("pending", "single_source")}, id="没有别的证据: 待审, 不再无声消失"
@@ -814,8 +847,8 @@ class TestSiteGroupsAcrossActorAndFilmSources:
             return check
 
         same_wiki = await _run(crawlers, [SGW], check_costar_identity=by("sougouwiki"), costar_narrow=False)
-        assert _names(same_wiki) == [A, B]
-        assert _costars(same_wiki) == {C: ("pending", "single_source")}
+        assert _names(same_wiki) == [A, B, C]  # 同一 wiki 的演员页不多算来源, 按单一来源补入
+        assert _costars(same_wiki) == {C: ("adopted", "profile_backed")}
         other_site = await _run(crawlers, [SGW], check_costar_identity=by("avbase"), costar_narrow=False)
         assert _names(other_site) == [A, B, C]
         assert _costars(other_site) == {C: ("adopted", "identity_confirmed")}
