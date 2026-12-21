@@ -272,6 +272,13 @@ def test_sougouwiki_title_sections() -> None:
         ("竹内真琴・・・川原里奈", ActorGender.FEMALE, ["竹内真琴", "川原里奈"]),
         ("竹内真琴、川原里奈", ActorGender.FEMALE, ["竹内真琴", "川原里奈"]),
         ("竹内真琴・・あ", ActorGender.FEMALE, ["竹内真琴・・あ"]),  # 一段不到 2 字: 不拆
+        # 括号里的分隔符是别名注记, 不拆 (cast_names 读注记); 括号外的照拆
+        ("みひな（あずみひな、永井みひな）", ActorGender.FEMALE, ["みひな（あずみひな、永井みひな）"]),
+        ("大塚咲(小野沙樹、大滝佐紀)", ActorGender.FEMALE, ["大塚咲(小野沙樹、大滝佐紀)"]),
+        ("ナナ【カナ＆ミホ】", ActorGender.FEMALE, ["ナナ【カナ＆ミホ】"]),
+        ("竹内真琴（まこ・・まこと）", ActorGender.FEMALE, ["竹内真琴（まこ・・まこと）"]),
+        ("竹内真琴（まこ、まこと）、川原里奈", ActorGender.FEMALE, ["竹内真琴（まこ、まこと）", "川原里奈"]),
+        ("竹内真琴（まこ、まこと", ActorGender.FEMALE, ["竹内真琴（まこ、まこと"]),  # 括号没配对: 不拆
         # 符号残片 (颜文字): 不是人名; 单个字母 / 单个汉字 / 带 @ 的艺名照留
         ("(≥o≤)", ActorGender.FEMALE, []),
         ("(^_^)", ActorGender.FEMALE, []),

@@ -12,7 +12,7 @@
   前面是人名的「○○ほか計N名」「○○他多数」(wiki 的署名写法) 不在这里动, 由聚合读来源时的 ``crawlers/cast_names.py`` 清洗 (第一层保留原样);
 - 描述词: ``黒人`` ``白人`` ``外国人`` ``汁男優`` ``汁系`` ``男優`` ``女優`` ``男性`` ``女性``, 以及标为男性的 ``ザーメン○○``;
 - 匿名素人: 名字里有单个拉丁字母且以ちゃん / さん结尾 (``A・Mさん`` ``池袋Rちゃん``); ``さくらちゃん`` 没有拉丁字母, 保留;
-- 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` / ``、`` / 连续两个以上的 ``・`` 拆成几个名字 (各段至少 2 字、没有数字、不是占位词才拆); 外国名字里的单个 ``・`` 不拆;
+- 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` / ``、`` / 连续两个以上的 ``・`` 拆成几个名字 (各段至少 2 字、没有数字、不是占位词才拆); 外国名字里的单个 ``・`` 与括号里的分隔符 (别名注记) 不拆;
 - 符号残片: 不含汉字假名、字母不到 2 个、夹着符号字符 (颜文字 ``(≥o≤)`` 之类) 的滤掉; 单个字母 (``A``)、字母加数字是真实艺名或代号, 保留.
 """
 
@@ -71,6 +71,8 @@ _COUNT_TAIL = re.compile(
 _LATIN_SINGLE = re.compile(r"(?<![A-Za-z])[A-ZＡ-Ｚ](?![A-Za-z])")
 _ANON_SUFFIX = ("ちゃん", "さん")
 _JOIN = re.compile(r"\s*(?:[＆&、]|・{2,})\s*")
+_OPEN_BRACKETS = "（([［【"
+_CLOSE_BRACKETS = "）)]］】"
 
 
 @dataclass
@@ -94,6 +96,26 @@ def _is_symbol_debris(text: str) -> bool:
     categories = [unicodedata.category(ch) for ch in text]
     letters = sum(1 for c in categories if c.startswith("L"))
     return letters < 2 and any(c.startswith("S") for c in categories) and not has_han_or_kana(text)
+
+
+def _split_joined(text: str) -> list[str]:
+    """按 ``_JOIN`` 切开连成一串的名字; 括号里的分隔符不切: 「名（别名、别名）」是一个人带别名注记, 由 ``cast_names`` 处理."""
+    depth_at: list[int] = []
+    depth = 0
+    for ch in text:
+        if ch in _OPEN_BRACKETS:
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            depth = max(0, depth - 1)
+        depth_at.append(depth)
+    parts: list[str] = []
+    begin = 0
+    for match in _JOIN.finditer(text):
+        if depth_at[match.start()] == 0:
+            parts.append(text[begin : match.start()])
+            begin = match.end()
+    parts.append(text[begin:])
+    return [part for part in parts if part]
 
 
 def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> ScrubResult:
@@ -135,7 +157,7 @@ def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> Sc
     if _is_symbol_debris(text):
         result.reason = "symbol_debris"
         return result
-    parts = [part for part in _JOIN.split(text) if part]
+    parts = _split_joined(text)
     if len(parts) > 1 and all(_is_person_like(part) for part in parts):
         result.names = list(dict.fromkeys(parts))
         return result
