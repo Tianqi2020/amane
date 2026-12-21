@@ -6,8 +6,10 @@ from enum import StrEnum
 from pydantic import BaseModel, Field
 
 from ...cloud115.api import Cloud115LoginApp, Cloud115QrStatus
+from ...cloud115.classify import Cloud115Category
 from ...cloud115.plan import Cloud115PlanKind
 from ...db import TaskStatus
+from ...db.cloud115_models import Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ...handlers import Cloud115ApplyResult, Cloud115ScanResult
 
 
@@ -110,7 +112,7 @@ class Cloud115FileItem(BaseModel):
     duration_s: int | None = None
     definition: int | None = None
     uploaded_at: datetime | None = None
-    category: str
+    category: Cloud115Category
     number: str | None = Field(default=None, description="生效番号 (手动认领优先)")
     recognized: str | None = Field(default=None, description="程序认出的番号")
     number_from: str | None = Field(default=None, description="``name`` 文件名 / ``folder`` 上级文件夹名")
@@ -144,11 +146,23 @@ class Cloud115PlanView(StrEnum):
     BLOCKED = "blocked"
 
 
+class Cloud115PlanReason(StrEnum):
+    JUNK_EXTENSION = "junk_extension"
+    JUNK_KEYWORD = "junk_keyword"
+    IDENTICAL = "identical"
+    ORGANIZE = "organize"
+    MULTI = "multi"
+    """同一番号有几个不同的视频, 这一版不动 (留到片源取舍)."""
+    OCCUPIED = "occupied"
+    """归档位置已有同名的别的文件."""
+
+
 class Cloud115PlanItem(BaseModel):
     file: Cloud115FileItem
-    action: str = Field(description="要做什么 (删除的依据 / 归档后的路径 / 不做的原因)")
-    target_path: str | None = None
-    keeper_path: str | None = None
+    reason: Cloud115PlanReason
+    rule_value: str | None = Field(default=None, description="垃圾: 命中的扩展名或关键词")
+    target_path: str | None = Field(default=None, description="归档后的路径 (归档 / 归档位置被占)")
+    keeper_path: str | None = Field(default=None, description="完全相同的副本: 留下的那一份")
     group: str | None = Field(default=None, description="多片源: 番号")
 
 
@@ -163,13 +177,13 @@ class Cloud115PlanPreview(BaseModel):
 
 class Cloud115OpItem(BaseModel):
     id: int
-    kind: str
-    reason: str
+    kind: Cloud115OpKind
+    reason: Cloud115OpReason
     file_id: str
     path_before: str | None = None
     path_after: str | None = None
     size: int
-    status: str
+    status: Cloud115OpStatus
     error: str | None = None
     created_at: datetime
     undone_at: datetime | None = None

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..db.cloud115_models import Cloud115Op
+from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ..db.repos.cloud115 import ROOT_ID, child_path
 from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
 from .scan import list_all, to_listed
@@ -140,8 +140,8 @@ class Applier:
 
     def _op(
         self,
-        kind: str,
-        reason: str,
+        kind: Cloud115OpKind,
+        reason: Cloud115OpReason,
         file_id: str,
         *,
         name_before: str | None = None,
@@ -250,8 +250,8 @@ class Applier:
         self.report.deleted += 1
         await self._record(
             self._op(
-                "delete",
-                step.kind.value,
+                Cloud115OpKind.DELETE,
+                Cloud115OpReason(step.kind.value),
                 row.id,
                 name_before=row.name,
                 parent_before=row.parent_id,
@@ -280,7 +280,14 @@ class Applier:
             self._listings[dir_id] = _Listing([])
             self.report.dirs_created += 1
             await self._record(
-                self._op("mkdir", "organize", dir_id, name_after=name, parent_after=parent_id, path_after=path)
+                self._op(
+                    Cloud115OpKind.MKDIR,
+                    Cloud115OpReason.ORGANIZE,
+                    dir_id,
+                    name_after=name,
+                    parent_after=parent_id,
+                    path_after=path,
+                )
             )
             await self._repo.cloud115_index_add_dir(
                 dir_id, parent_id=parent_id, name=name, path=path, scan_id=self._scan_id
@@ -312,8 +319,8 @@ class Applier:
             self.report.renamed += 1
             await self._record(
                 self._op(
-                    "rename",
-                    step.kind.value,
+                    Cloud115OpKind.RENAME,
+                    Cloud115OpReason(step.kind.value),
                     row.id,
                     name_before=row.name,
                     name_after=step.name,
@@ -333,8 +340,8 @@ class Applier:
             self.report.moved += 1
             await self._record(
                 self._op(
-                    "move",
-                    step.kind.value,
+                    Cloud115OpKind.MOVE,
+                    Cloud115OpReason(step.kind.value),
                     row.id,
                     name_before=step.name,
                     name_after=step.name,
@@ -380,8 +387,8 @@ class Applier:
         self.report.dirs_removed += 1
         await self._record(
             self._op(
-                "delete",
-                "empty_dir",
+                Cloud115OpKind.DELETE,
+                Cloud115OpReason.EMPTY_DIR,
                 dir_id,
                 name_before=PurePosixPath(path).name,
                 parent_before=parent_id,
@@ -396,7 +403,7 @@ class Applier:
         """把批次 ``batch`` 做过的步骤倒序做回去; 已撤销的跳过, 上次撤销失败的再试一次."""
         report = self.report
         report.undo = True
-        ops = [op for op in await self._repo.cloud115_ops(batch) if op.status != "undone"]
+        ops = [op for op in await self._repo.cloud115_ops(batch) if op.status != Cloud115OpStatus.UNDONE]
         report.total = len(ops)
         refresh: dict[str, str] = {}
         done = 0
@@ -409,10 +416,10 @@ class Applier:
                 ok = await self._guarded(label, self._undo_op(op, refresh))
                 assert op.id is not None
                 if ok:
-                    await self._repo.cloud115_op_status(op.id, "undone")
+                    await self._repo.cloud115_op_status(op.id, Cloud115OpStatus.UNDONE)
                 else:
                     message = report.problems[-1] if len(report.problems) > problems_before else "撤销失败"
-                    await self._repo.cloud115_op_status(op.id, "undo_failed", message)
+                    await self._repo.cloud115_op_status(op.id, Cloud115OpStatus.UNDO_FAILED, message)
                 done += 1
                 self._check_streak()
                 await self._tick(done, f"已撤销 {done} / {report.total}")
@@ -426,15 +433,15 @@ class Applier:
         return report
 
     async def _undo_op(self, op: Cloud115Op, refresh: dict[str, str]) -> None:
-        if op.kind == "delete":
+        if op.kind == Cloud115OpKind.DELETE:
             await self._restore(op)
             if op.parent_before is not None and op.path_before is not None:
                 refresh[op.parent_before] = _parent_path(op.path_before)
-        elif op.kind == "move":
+        elif op.kind == Cloud115OpKind.MOVE:
             await self._undo_move(op)
-        elif op.kind == "rename":
+        elif op.kind == Cloud115OpKind.RENAME:
             await self._undo_rename(op)
-        elif op.kind == "mkdir":
+        elif op.kind == Cloud115OpKind.MKDIR:
             await self._undo_mkdir(op)
         else:
             raise _Skip(f"不认识的操作 {op.kind}")

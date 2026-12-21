@@ -25,6 +25,8 @@ from amane.cloud115.api import (
 from amane.cloud115.classify import (
     Classifier,
     Cloud115Category,
+    JunkHit,
+    JunkRule,
     derive,
     has_copy_suffix,
     looks_truncated,
@@ -70,9 +72,9 @@ def test_classify(name: str, size: int, is_dir: bool, expected: Cloud115Category
 def test_keyword_rule_off_and_fingerprint_follows_rules() -> None:
     off = Classifier.from_config(Cloud115Config(junk_keyword_max_mb=0))
     assert off.classify("加群.mp4", 1, is_dir=False) is Cloud115Category.VIDEO
-    assert off.junk_reason("加群.mp4", 1) is None
-    assert RULES.junk_reason("加群.mp4", 1) == "名字含「加群」"
-    assert RULES.junk_reason("a.URL", 1) == "扩展名 .url"
+    assert off.junk_hit("加群.mp4", 1) is None
+    assert RULES.junk_hit("加群.mp4", 1) == JunkHit(JunkRule.KEYWORD, "加群")
+    assert RULES.junk_hit("a.URL", 1) == JunkHit(JunkRule.EXTENSION, ".url")
     assert off.fingerprint != RULES.fingerprint
     assert Classifier.from_config(Cloud115Config()).fingerprint == RULES.fingerprint
 

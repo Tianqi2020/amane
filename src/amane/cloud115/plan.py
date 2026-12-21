@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
 
     from ..db.repos.cloud115 import FileRow
-    from .classify import Classifier
+    from .classify import Classifier, JunkHit
 
 _DEDUP_CATEGORIES = frozenset({Cloud115Category.VIDEO.value, Cloud115Category.ARCHIVE.value})
 _FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
@@ -44,7 +44,8 @@ class Cloud115PlanKind(StrEnum):
 class DeleteStep:
     kind: Cloud115PlanKind
     file: FileRow
-    why: str
+    junk: JunkHit | None = None
+    """垃圾: 命中的规则."""
     keeper: FileRow | None = None
     """完全相同的副本: 留下的那一份."""
 
@@ -75,8 +76,10 @@ class MultiSource:
 
 @dataclass(frozen=True, slots=True)
 class Blocked:
+    """归档位置已有同名的别的文件, 这个不动."""
+
     file: FileRow
-    why: str
+    target_path: str
 
 
 @dataclass
@@ -142,18 +145,14 @@ def build_plan(
 
     for row in rows:
         if row.category == Cloud115Category.JUNK.value and not row.hold:
-            plan.deletes.append(
-                DeleteStep(Cloud115PlanKind.JUNK, row, classifier.junk_reason(row.name, row.size) or "垃圾规则")
-            )
+            plan.deletes.append(DeleteStep(Cloud115PlanKind.JUNK, row, junk=classifier.junk_hit(row.name, row.size)))
 
     _, copies = _keepers((r for r in rows if r.category in _DEDUP_CATEGORIES), archive_root)
     copy_ids: set[str] = set()
     for copy, keeper in copies:
         copy_ids.add(copy.id)
         if not copy.hold:
-            plan.deletes.append(
-                DeleteStep(Cloud115PlanKind.IDENTICAL, copy, f"与 {keeper.path} 完全相同", keeper=keeper)
-            )
+            plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, copy, keeper=keeper))
 
     videos: dict[str, list[FileRow]] = {}
     for row in rows:
@@ -180,7 +179,7 @@ def build_plan(
                 continue
             occupant = by_path.get(step.target_path)
             if occupant is not None and occupant.id != row.id:
-                plan.blocked.append(Blocked(row, f"归档位置已有同名文件 {step.target_path}"))
+                plan.blocked.append(Blocked(row, step.target_path))
                 continue
             plan.moves.append(step)
     return plan

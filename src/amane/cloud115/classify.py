@@ -43,6 +43,18 @@ class Cloud115Category(StrEnum):
     OTHER = "other"
 
 
+class JunkRule(StrEnum):
+    EXTENSION = "extension"
+    KEYWORD = "keyword"
+
+
+@dataclass(frozen=True, slots=True)
+class JunkHit:
+    rule: JunkRule
+    value: str
+    """命中的扩展名或关键词."""
+
+
 @dataclass(frozen=True, slots=True)
 class Classifier:
     video_extensions: frozenset[str]
@@ -75,13 +87,13 @@ class Classifier:
             junk_keyword_max_bytes=cfg.junk_keyword_max_mb * 1024 * 1024,
         )
 
-    def junk_reason(self, name: str, size: int) -> str | None:
-        """判为垃圾的依据 (给人看的); 不是垃圾为空."""
+    def junk_hit(self, name: str, size: int) -> JunkHit | None:
+        """判为垃圾的依据; 不是垃圾为空."""
         ext = PurePosixPath(name).suffix.lower()
         if ext in self.junk_extensions:
-            return f"扩展名 {ext}"
+            return JunkHit(JunkRule.EXTENSION, ext)
         word = self.junk_keyword(name, size)
-        return f"名字含「{word}」" if word is not None else None
+        return JunkHit(JunkRule.KEYWORD, word) if word is not None else None
 
     def junk_keyword(self, name: str, size: int) -> str | None:
         """命中的垃圾关键词 (超过大小上限的不算)."""

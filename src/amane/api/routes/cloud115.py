@@ -12,11 +12,12 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...cloud115.api import Cloud115Error, Cloud115QrStatus, LoginLost, QrToken
-from ...cloud115.classify import Classifier, Cloud115Category, match_key
-from ...cloud115.plan import Cloud115PlanKind, Plan, build_plan
+from ...cloud115.classify import Classifier, Cloud115Category, JunkRule, match_key
+from ...cloud115.plan import Cloud115PlanKind, DeleteStep, Plan, build_plan
 from ...cloud115.session_store import clear_session, load_session, save_session
 from ...cloud115.web_api import new_http, qr_image, qr_login, qr_status, qr_token
 from ...db import TaskStatus
+from ...db.cloud115_models import Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ...db.models import TaskType
 from ...db.repos.cloud115 import BatchSummary, FileQuery, FileRow, LibraryFilm
 from ...handlers import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
@@ -39,6 +40,7 @@ from ..models.cloud115 import (
     Cloud115OpItem,
     Cloud115PlanItem,
     Cloud115PlanPreview,
+    Cloud115PlanReason,
     Cloud115PlanView,
     Cloud115QrState,
     Cloud115QrToken,
@@ -77,7 +79,7 @@ def _item(row: FileRow, films: dict[str, list[LibraryFilm]]) -> Cloud115FileItem
         duration_s=row.duration_s,
         definition=row.definition,
         uploaded_at=row.uploaded_at,
-        category=row.category,
+        category=Cloud115Category(row.category),
         number=row.effective_number,
         recognized=row.number,
         number_from=row.number_from,
@@ -286,7 +288,7 @@ async def cloud115_undo(batch: int, repo: RepoDep, config: ConfigDep) -> Cloud11
     ops = await repo.cloud115_ops(batch)
     if not ops:
         raise HTTPException(status_code=404, detail="没有这一批整理")
-    if all(op.status == "undone" for op in ops):
+    if all(op.status == Cloud115OpStatus.UNDONE for op in ops):
         raise HTTPException(status_code=409, detail="这一批已经全部撤销了")
     return await _submit(repo, config, TaskType.CLOUD115_APPLY, Cloud115ApplyPayload(undo_batch=batch))
 
@@ -319,13 +321,13 @@ async def cloud115_batch(batch: int, repo: RepoDep) -> Cloud115BatchDetail:
         ops=[
             Cloud115OpItem(
                 id=op.id,
-                kind=op.kind,
-                reason=op.reason,
+                kind=Cloud115OpKind(op.kind),
+                reason=Cloud115OpReason(op.reason),
                 file_id=op.file_id,
                 path_before=op.path_before,
                 path_after=op.path_after,
                 size=op.size,
-                status=op.status,
+                status=Cloud115OpStatus(op.status),
                 error=op.error,
                 created_at=op.created_at,
                 undone_at=op.undone_at,
@@ -378,29 +380,44 @@ async def cloud115_annotate(file_id: str, req: Cloud115FileAnnotation, repo: Rep
     return _item(row, await repo.cloud115_library_films())
 
 
+_JUNK_REASON = {
+    JunkRule.EXTENSION: Cloud115PlanReason.JUNK_EXTENSION,
+    JunkRule.KEYWORD: Cloud115PlanReason.JUNK_KEYWORD,
+}
+
+
+def _delete_item(step: DeleteStep, films: dict[str, list[LibraryFilm]]) -> Cloud115PlanItem:
+    if step.keeper is not None:
+        return Cloud115PlanItem(
+            file=_item(step.file, films), reason=Cloud115PlanReason.IDENTICAL, keeper_path=step.keeper.path
+        )
+    # 垃圾都是同一套规则分出来的 (规则变了会先重分类), 不会没有命中
+    hit = step.junk
+    return Cloud115PlanItem(
+        file=_item(step.file, films),
+        reason=_JUNK_REASON[hit.rule] if hit is not None else Cloud115PlanReason.JUNK_EXTENSION,
+        rule_value=hit.value if hit is not None else None,
+    )
+
+
 def _plan_items(plan: Plan, view: Cloud115PlanView, films: dict[str, list[LibraryFilm]]) -> list[Cloud115PlanItem]:
     if view is Cloud115PlanView.MULTI:
         return [
-            Cloud115PlanItem(
-                file=_item(row, films), action="同一番号有几个不同的视频, 这一版不动 (留到片源取舍)", group=group.number
-            )
+            Cloud115PlanItem(file=_item(row, films), reason=Cloud115PlanReason.MULTI, group=group.number)
             for group in plan.multi
             for row in group.files
         ]
     if view is Cloud115PlanView.BLOCKED:
-        return [Cloud115PlanItem(file=_item(entry.file, films), action=entry.why) for entry in plan.blocked]
+        return [
+            Cloud115PlanItem(
+                file=_item(entry.file, films), reason=Cloud115PlanReason.OCCUPIED, target_path=entry.target_path
+            )
+            for entry in plan.blocked
+        ]
     kind = Cloud115PlanKind(view.value)
-    items = [
-        Cloud115PlanItem(
-            file=_item(step.file, films),
-            action=f"删到回收站: {step.why}",
-            keeper_path=step.keeper.path if step.keeper is not None else None,
-        )
-        for step in plan.deletes
-        if step.kind is kind
-    ]
+    items = [_delete_item(step, films) for step in plan.deletes if step.kind is kind]
     items.extend(
-        Cloud115PlanItem(file=_item(step.file, films), action=f"移到 {step.target_path}", target_path=step.target_path)
+        Cloud115PlanItem(file=_item(step.file, films), reason=Cloud115PlanReason.ORGANIZE, target_path=step.target_path)
         for step in plan.moves
         if step.kind is kind
     )

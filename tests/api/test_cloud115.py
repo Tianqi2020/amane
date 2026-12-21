@@ -143,7 +143,7 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     assert plan["ready"] and plan["counts"]["junk"] == 1 and plan["counts"]["organize_library"] == 1
     assert [item["target_path"] for item in plan["items"]] == ["/原档/ABP/ABP-123/ABP-123.mp4"]
     junk = (await client.get("cloud115/plan", params={"view": "junk"})).json()
-    assert junk["items"][0]["action"] == "删到回收站: 扩展名 .url"
+    assert (junk["items"][0]["reason"], junk["items"][0]["rule_value"]) == ("junk_extension", ".url")
 
     movie = (await client.get(f"cloud115/movie/{meta.id}")).json()
     assert movie["scanned"] and [item["path"] for item in movie["files"]] == ["/下载/SSIS-001/SSIS-001.mp4"]

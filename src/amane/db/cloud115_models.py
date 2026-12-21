@@ -7,6 +7,7 @@
 """
 
 from datetime import UTC, datetime
+from enum import StrEnum
 
 import sqlalchemy as sa
 from sqlmodel import Field, SQLModel
@@ -14,6 +15,33 @@ from sqlmodel import Field, SQLModel
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+class Cloud115OpKind(StrEnum):
+    MKDIR = "mkdir"
+    MOVE = "move"
+    RENAME = "rename"
+    DELETE = "delete"
+    """删到 115 回收站."""
+
+
+class Cloud115OpReason(StrEnum):
+    """一步操作出自哪类整理; 前四个与 ``cloud115.plan.Cloud115PlanKind`` 同值."""
+
+    JUNK = "junk"
+    IDENTICAL = "identical"
+    ORGANIZE_LIBRARY = "organize_library"
+    ORGANIZE_OTHER = "organize_other"
+    ORGANIZE = "organize"
+    """为归档新建的文件夹."""
+    EMPTY_DIR = "empty_dir"
+    """整理后变空的文件夹."""
+
+
+class Cloud115OpStatus(StrEnum):
+    DONE = "done"
+    UNDONE = "undone"
+    UNDO_FAILED = "undo_failed"
 
 
 class Cloud115File(SQLModel, table=True):
@@ -62,7 +90,7 @@ class Cloud115Scan(SQLModel, table=True):
     dirs_listed: int = 0
     entries_seen: int = 0
     stopped: str | None = None
-    """最近一次中途停下的原因类别 (``cloud115.errors.StopReason``); 做完后清空."""
+    """最近一次中途停下的原因类别 (``cloud115.api.StopReason``, 另有 ``abandoned`` = 重新盘点时丢下); 做完后清空."""
     rules_fp: str | None = None
     """写入 ``category`` 时用的分类规则指纹; 与当前规则不一致时整表重算."""
 
@@ -74,9 +102,9 @@ class Cloud115Op(SQLModel, table=True):
     batch: int = Field(index=True)
     """所属批次: 执行它的 CLOUD115_APPLY 任务 id."""
     kind: str
-    """``mkdir`` / ``move`` / ``rename`` / ``delete``."""
+    """``Cloud115OpKind``."""
     reason: str
-    """``junk`` / ``identical`` / ``organize``."""
+    """``Cloud115OpReason``."""
     file_id: str
     name_before: str | None = None
     name_after: str | None = None
@@ -86,8 +114,8 @@ class Cloud115Op(SQLModel, table=True):
     path_after: str | None = None
     size: int = Field(default=0, sa_type=sa.BigInteger)
     sha1: str | None = None
-    status: str = "done"
-    """``done`` / ``undone`` / ``undo_failed``."""
+    status: str = Cloud115OpStatus.DONE.value
+    """``Cloud115OpStatus``."""
     error: str | None = None
     """撤销失败的原因 (115 的错误码与提示)."""
     created_at: datetime = Field(default_factory=_utcnow)

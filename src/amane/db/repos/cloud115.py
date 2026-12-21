@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import delete, func, or_
 from sqlmodel import col, select
 
-from ..cloud115_models import Cloud115File, Cloud115Op, Cloud115Scan
+from ..cloud115_models import Cloud115File, Cloud115Op, Cloud115OpStatus, Cloud115Scan
 from ..models import Metadata
 from .base import RepositoryMixinBase, chunks
 
@@ -548,13 +548,13 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 ).all()
             )
 
-    async def cloud115_op_status(self, op_id: int, status: str, error: str | None = None) -> None:
+    async def cloud115_op_status(self, op_id: int, status: Cloud115OpStatus, error: str | None = None) -> None:
         async with self._write_session() as session:
             op = await session.get(Cloud115Op, op_id)
             if op is not None:
                 op.status = status
                 op.error = error
-                if status == "undone":
+                if status is Cloud115OpStatus.UNDONE:
                     op.undone_at = datetime.now(UTC)
                 session.add(op)
                 await session.commit()
@@ -590,9 +590,9 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                     created_at=min(op.created_at for op in items),
                     kinds=dict(Counter(op.kind for op in items)),
                     reasons=dict(Counter(op.reason for op in items)),
-                    done=statuses.get("done", 0),
-                    undone=statuses.get("undone", 0),
-                    undo_failed=statuses.get("undo_failed", 0),
+                    done=statuses.get(Cloud115OpStatus.DONE, 0),
+                    undone=statuses.get(Cloud115OpStatus.UNDONE, 0),
+                    undo_failed=statuses.get(Cloud115OpStatus.UNDO_FAILED, 0),
                 )
             )
         return summaries
