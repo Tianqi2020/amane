@@ -1217,8 +1217,10 @@ def build_handlers(
             hot_source=hot_source,
         ),
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
-        TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
-        TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks, resource_store=resource_store),
+        TaskType.DISCARD_RESTORE: DiscardRestoreHandler(
+            repo, hot, library_locks=library_locks, resource_store=resource_store
+        ),
         TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
         TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(
             repo,

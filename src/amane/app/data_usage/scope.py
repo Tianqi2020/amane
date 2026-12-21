@@ -13,7 +13,7 @@ from ...db.models import Resource
 from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.sqlite_migrate import BACKUP_DIRNAME
 from ...library.journal import TEST_MODE_DIRNAME
-from ...media.resource_store import ResourceStore
+from ...media.resource_store import DISCARDED_DIRNAME, ResourceStore
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME
 from ...media.watermarks import USER_DIRNAME
 from ...sources.pages import RAW_PAGES_DB_NAME, is_raw_pages_file
@@ -41,6 +41,7 @@ _DIR_TYPES: dict[str, DataUsageType] = {
     TEST_MODE_DIRNAME: DataUsageType.TEST_MODE,
     USER_DIRNAME: DataUsageType.WATERMARKS,
     ARCHIVE_DIRNAME: DataUsageType.ARCHIVE,
+    DISCARDED_DIRNAME: DataUsageType.DISCARDED_DATA,
 }
 
 DISPLAY_NAMES: dict[DataUsageType, str] = {
@@ -63,6 +64,7 @@ DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.TEST_MODE: TEST_MODE_DIRNAME,
     DataUsageType.WATERMARKS: USER_DIRNAME,
     DataUsageType.ARCHIVE: ARCHIVE_DIRNAME,
+    DataUsageType.DISCARDED_DATA: DISCARDED_DIRNAME,
     DataUsageType.RAW_PAGES: RAW_PAGES_DB_NAME,
     DataUsageType.SOURCES: SOURCES_DB_NAME,
 }

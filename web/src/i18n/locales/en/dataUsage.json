@@ -121,6 +121,10 @@
       "name": "Snapshot archive and change log",
       "note": "Per-site raw data saved before it was overwritten or removed, plus before/after records of field changes (monthly jsonl files). Needed for later migration. Cannot be cleared."
     },
+    "discarded_data": {
+      "name": "Discarded films' data",
+      "note": "Cached files of discarded films (covers, posters, stills, trailers, upscaled products), kept in their original folder layout. Removable only through Delete data in the discarded view, not here."
+    },
     "raw_pages": {
       "name": "Detail page originals",
       "note": "Raw detail pages from each site (zstd-compressed, de-duplicated by content, raw-pages.db). May contain login account info; stays on this machine and is excluded from exports and backups. Cannot be cleared."

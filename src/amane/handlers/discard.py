@@ -25,6 +25,7 @@ from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
 from ..library.outputs import output_owner
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
+from ..media.discard_data import discard_film_resources, restore_film_resources
 from ..media.movie_nfo import MirrorOutcome
 from ..media.nfo import hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from ..db.repository import Repository
+    from ..media.resource_store import ResourceStore
 
 logger = structlog.get_logger()
 
@@ -134,10 +136,18 @@ def _load_record(metadata: Metadata, *, strict: bool) -> DiscardRecord:
 
 
 class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
-    def __init__(self, repo: Repository, hot: HotSettings, *, library_locks: LibraryTaskLocks | None = None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        library_locks: LibraryTaskLocks | None = None,
+        resource_store: ResourceStore | None = None,
+    ) -> None:
         super().__init__(payload_t=DiscardPayload, result_t=DiscardResult)
         self._repo = repo
         self._hot = hot
+        self._store = resource_store  # (fork) 弃置片在数据目录里的文件挪进 discarded/; 测试里可不给
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
 
     async def handle(self, payload: DiscardPayload) -> TaskResult[DiscardResult]:
@@ -273,6 +283,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             raise
         # 文件行随弃置删掉 (连带删了挂在上面的片长审核): 这部影片若还剩没弃置的文件, 重判它们的片长.
         await recheck_after_removal(self._repo, self._hot.video_info, [payload.metadata_id])
+        await self._move_cached_files(payload.metadata_id)
         leftovers = await asyncio.to_thread(files.delete_staged, staged, plans)
         for problem in leftovers:
             logger.error("discard staged file not removed", detail=problem)
@@ -304,6 +315,17 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         logger.info("discard done", metadata_id=payload.metadata_id, archives=len(plans), moved=len(staged))
         return TaskResult(True, result=result)
 
+    async def _move_cached_files(self, metadata_id: int) -> None:
+        """(fork) 数据目录里属于这部片的缓存文件挪进 ``discarded/``; 失败只记日志 (下次启动的对账会补挪), 不影响弃置."""
+        if self._store is None:
+            return
+        try:
+            meta = await self._repo.get_metadata(metadata_id)
+            if meta is not None:
+                await discard_film_resources(self._repo, self._store, meta)
+        except Exception:
+            logger.warning("discarded film resources move failed", metadata_id=metadata_id, exc_info=True)
+
     @staticmethod
     def _archive_record(plan: files.PackPlan, password_id: str | None) -> DiscardedArchive:
         source = plan.source
@@ -326,10 +348,18 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
 
 
 class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreResult]):
-    def __init__(self, repo: Repository, hot: HotSettings, *, library_locks: LibraryTaskLocks | None = None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        library_locks: LibraryTaskLocks | None = None,
+        resource_store: ResourceStore | None = None,
+    ) -> None:
         super().__init__(payload_t=DiscardRestorePayload, result_t=DiscardRestoreResult)
         self._repo = repo
         self._hot = hot
+        self._store = resource_store  # (fork)
         self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
 
     async def handle(self, payload: DiscardRestorePayload) -> TaskResult[DiscardRestoreResult]:
@@ -398,6 +428,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     meta.number, [a.model_dump(mode="json") for a in record.archives], datetime.now(UTC)
                 )
         await self._repo.clear_metadata_discard(payload.metadata_id)
+        await self._move_cached_files_back(payload.metadata_id)
         logger.info("discard state cleared without restoring files", metadata_id=payload.metadata_id)
         return TaskResult(
             True,
@@ -478,6 +509,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             for archive in record.archives
         ]
         await self._repo.clear_metadata_discard(payload.metadata_id)
+        await self._move_cached_files_back(payload.metadata_id)
         await self.report_progress(total, total, "")
         logger.info("discard restore done", metadata_id=payload.metadata_id, restored=len(restored))
         return TaskResult(
@@ -490,6 +522,17 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 notes=mirror_notes(mirrors),
             ),
         )
+
+    async def _move_cached_files_back(self, metadata_id: int) -> None:
+        """(fork) 取消弃置: 数据目录里这部片的缓存文件从 ``discarded/`` 挪回原处; 失败只记日志 (下次启动的对账会补)."""
+        if self._store is None:
+            return
+        try:
+            meta = await self._repo.get_metadata(metadata_id)
+            if meta is not None:
+                await restore_film_resources(self._repo, self._store, meta)
+        except Exception:
+            logger.warning("discarded film resources restore failed", metadata_id=metadata_id, exc_info=True)
 
     async def _register(self, archive: DiscardedArchive, library: Library, metadata_id: int) -> None:
         """视频放回后重新登记 (外挂字幕随目录扫描识别); 登记失败只记日志, 文件已在原位, 下次刷新会登记."""

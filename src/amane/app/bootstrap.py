@@ -49,6 +49,7 @@ from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
+from ..media.discard_data import migrate_discarded_resources
 from ..media.trailer_retention import (
     begin_sweep_shutdown,
     cancel_background_sweeps,
@@ -471,6 +472,21 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
     if committed or cleared or kept:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    # (fork) 弃置片在数据目录里的文件对账 (存量迁移进 discarded/, 重复跑无副作用); 失败不拦启动
+    try:
+        moved = await migrate_discarded_resources(repo, resource_store)
+    except Exception:
+        logger.warning("discarded resources migration failed", exc_info=True)
+    else:
+        if moved.moved or moved.restored or moved.failed:
+            logger.warning(
+                "discarded resources migrated",
+                films=moved.films,
+                moved=moved.moved,
+                restored=moved.restored,
+                shared=moved.shared,
+                failed=moved.failed,
+            )
     reopened_images = await repo.recover_processing_image_reviews()
     if reopened_images:
         logger.warning("image reviews left processing reopened", count=reopened_images)

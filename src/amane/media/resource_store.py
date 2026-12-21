@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import structlog
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -74,6 +75,19 @@ _PLACEHOLDER_FLUSH_SECONDS = 5.0
 """(fork) 占位记录变动后最多延迟这么久合并写盘一次."""
 
 RESOURCE_URL_PREFIX = "/api/resources"
+
+DISCARDED_DIRNAME = "discarded"
+"""(fork) 数据目录下放弃置片文件的文件夹: ``discarded/resources/<分片>/<文件>`` 与 ``discarded/resources-sr/...``, 相对结构同原处.
+挪进来的记录 (``Resource.file_path``、``meta["sr"]["file"]["path"]``、``meta["sr_legacy"]["file"]["path"]``) 改成相对数据目录、
+以 ``discarded/`` 开头的路径; 原处的记录是相对 ``resources`` / ``resources-sr`` 的两级散列路径, 不会以它开头."""
+DISCARDED_RESOURCES = f"{DISCARDED_DIRNAME}/resources"
+DISCARDED_SR = f"{DISCARDED_DIRNAME}/resources-sr"
+
+
+def is_discarded_rel(rel: str) -> bool:
+    """记录里的相对路径是不是已挪进 ``discarded/``."""
+    return rel.startswith(f"{DISCARDED_DIRNAME}/")
+
 
 IMAGE_FETCH_EGRESS = EgressPolicy()
 """远端图片的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查.
@@ -177,6 +191,17 @@ def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
         return size
     reduced = (size[0] // scale, size[1] // scale)
     return reduced if reduced[0] > 0 and reduced[1] > 0 else size
+
+
+def _prune_empty_dirs(start: Path, stop: Path) -> None:
+    """从 ``start`` 向上删掉已空的目录, 到 ``stop`` (不含) 为止; 遇到非空目录结束."""
+    current = start
+    while current != stop and stop in current.parents:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent
 
 
 def _is_link_or_junction(path: Path) -> bool:
@@ -349,7 +374,8 @@ class ResourceStore:
         return full_path.relative_to(self._base_dir).as_posix()
 
     def full_path(self, resource: Resource) -> Path:
-        return self._base_dir / resource.file_path
+        rel = resource.file_path
+        return (self.data_dir if is_discarded_rel(rel) else self._base_dir) / rel
 
     @property
     def data_dir(self) -> Path:
@@ -1296,14 +1322,38 @@ class ResourceStore:
             # GLOB 区分大小写且前缀是字面量, 命中 ix_resources_file_path 的范围查找; LIKE 不区分大小写,
             # 普通 B-tree 索引用不上.
             pattern = f"{url_hash[:2]}/{url_hash}.*"
-            result = await session.exec(select(Resource).where(col(Resource.file_path).op("GLOB")(pattern)))
+            # (fork) 已挪进 discarded/ 的行也要找得到 (弃置片的封面仍可在详情页看)
+            moved_pattern = f"{DISCARDED_RESOURCES}/{url_hash[:2]}/{url_hash}.*"
+            result = await session.exec(
+                select(Resource).where(
+                    or_(col(Resource.file_path).op("GLOB")(pattern), col(Resource.file_path).op("GLOB")(moved_pattern))
+                )
+            )
             record = result.first()
             if record is None:
                 return None
-            full_path = self._base_dir / record.file_path
+            full_path = self.full_path(record)
             if not full_path.exists():
                 return None
             return record, full_path
+
+    async def row_for_ref(self, ref: str) -> Resource | None:
+        """(fork) 影片 / 演员记录里的图片引用 -> 资源行: 内部地址 ``/api/resources/{hash}`` 按 hash 找 (不要求文件在盘上), 其余按 URL."""
+        token = internal_url_hash(ref)
+        if token is None:
+            return await self.get_by_url(ref)
+        if _URL_HASH_RE.fullmatch(token) is None:
+            return None
+        async with self._session() as session:
+            result = await session.exec(
+                select(Resource).where(
+                    or_(
+                        col(Resource.file_path).op("GLOB")(f"{token[:2]}/{token}.*"),
+                        col(Resource.file_path).op("GLOB")(f"{DISCARDED_RESOURCES}/{token[:2]}/{token}.*"),
+                    )
+                )
+            )
+            return result.first()
 
     @staticmethod
     def url_hash(url: str) -> str:
@@ -1421,7 +1471,7 @@ class ResourceStore:
                 record = result.first()
             if record is None:
                 return UpscaleOutcome.SKIPPED
-            src = self._base_dir / record.file_path
+            src = self.full_path(record)
             if not src.exists():
                 logger.warning("upscale source missing", url=record.url, path=str(src))
                 return UpscaleOutcome.SKIPPED
@@ -1475,6 +1525,12 @@ class ResourceStore:
         """超分成品的存放处: 与 ``resources`` 同级的 ``resources-sr``, 在数据目录内, 不进媒体库."""
         return self._base_dir.with_name(f"{self._base_dir.name}-sr")
 
+    def _sr_locate(self, rel: str) -> tuple[Path, Path]:
+        """成品记录里的相对路径 -> (文件路径, 它必须落在其内的根目录); 挪进 ``discarded/`` 的相对数据目录, 其余相对 ``sr_dir``."""
+        if is_discarded_rel(rel):
+            return self.data_dir / rel, self.data_dir / DISCARDED_SR
+        return self.sr_dir / rel, self.sr_dir
+
     def _sr_target(self, record: Resource, fmt: str) -> Path:
         h = _url_hash(record.url)
         return self.sr_dir / h[:2] / f"{h}.{fmt}"
@@ -1498,10 +1554,10 @@ class ResourceStore:
             return None
         if sr.get("src_sha256") != record.content_hash:
             return None
-        path = self.sr_dir / info["path"]
+        path, root = self._sr_locate(info["path"])
         try:
-            # 记录里的相对路径不可信: 解析后必须仍在 sr_dir 内 (含 ``..``、符号链接 / 联接逃逸).
-            if not path.resolve().is_relative_to(self.sr_dir.resolve()):
+            # 记录里的相对路径不可信: 解析后必须仍在成品根目录内 (含 ``..``、符号链接 / 联接逃逸).
+            if not path.resolve().is_relative_to(root.resolve()):
                 return None
             return path if path.stat().st_size == info.get("size") else None
         except OSError:
@@ -1514,8 +1570,9 @@ class ResourceStore:
         rel = info.get("path") if isinstance(info, dict) else None
         if not isinstance(rel, str):
             return None
-        root = self.sr_dir.resolve()
-        path = (self.sr_dir / rel).resolve()
+        path, base = self._sr_locate(rel)
+        root = base.resolve()
+        path = path.resolve()
         return path if path.is_relative_to(root) else None
 
     def _sr_legacy_path(self, record: Resource) -> Path | None:
@@ -1525,8 +1582,9 @@ class ResourceStore:
         rel = info.get("path") if isinstance(info, dict) else None
         if not isinstance(rel, str):
             return None
-        root = self.sr_dir.resolve()
-        path = (self.sr_dir / rel).resolve()
+        path, base = self._sr_locate(rel)
+        root = base.resolve()
+        path = path.resolve()
         return path if path.is_relative_to(root) else None
 
     def _registered_products(self, record: Resource) -> list[Path]:
@@ -2044,6 +2102,84 @@ class ResourceStore:
                 logger.info("offload skipped: record changed since check", url=url)
                 return 0
             return await self._offload_locked(session, record, reason) or 0
+
+    async def relocate(self, url: str, *, to_discarded: bool) -> bool:
+        """(fork) 把这条资源在数据目录里的文件 (原图与超分成品) 挪进 ``discarded/`` (``to_discarded``) 或挪回原处, 记录里的路径一起改.
+
+        只在数据目录内换位置 (同一磁盘, 改名), 保持 ``resources/<分片>/<文件>`` 的相对结构; 返回是否动了东西.
+        原位置没有文件的不动记录 (本机文件已清 / 已丢, 之后重下会落回原处并改记录); 目标位置已有文件的跳过并记日志, 不覆盖.
+        只在上次进程中断于「文件已挪、记录未改」时: 原位置没有文件而目标位置有, 只补改记录.
+        先挪文件再写库, 写库失败则把文件挪回.
+        """
+        async with self._serialized(url), self._write_session() as session:
+            record = (await session.exec(select(Resource).where(Resource.url == url))).first()
+            if record is None:
+                return False
+            moves: list[tuple[Path, Path]] = []
+            meta = copy.deepcopy(record.meta or {})
+            changed = False
+
+            def plan(rel: str, src_root: Path, dst_rel: str, dst_root: Path) -> bool:
+                """登记一条要挪的文件; 返回记录里的相对路径要不要改成 ``dst_rel``."""
+                src, dst = src_root / rel, dst_root / dst_rel
+                if src.is_file() and not dst.exists():
+                    moves.append((src, dst))
+                    return True
+                if not src.exists() and dst.is_file():
+                    return True  # 文件已在目标位置, 只补改记录
+                if src.exists() and dst.exists():
+                    logger.warning("resource relocate skipped: target exists", url=url, target=str(dst))
+                return False
+
+            rel = record.file_path
+            if to_discarded != is_discarded_rel(rel):
+                dst_rel = (
+                    f"{DISCARDED_RESOURCES}/{rel}" if to_discarded else rel.removeprefix(f"{DISCARDED_RESOURCES}/")
+                )
+                src_root = self.data_dir if is_discarded_rel(rel) else self._base_dir
+                dst_root = self._base_dir if not to_discarded else self.data_dir
+                if plan(rel, src_root, dst_rel, dst_root):
+                    record.file_path = dst_rel
+                    changed = True
+            for key in ("sr", META_SR_LEGACY):
+                block = meta.get(key)
+                info = block.get("file") if isinstance(block, dict) else None
+                sr_rel = info.get("path") if isinstance(info, dict) else None
+                if (
+                    not isinstance(info, dict)
+                    or not isinstance(sr_rel, str)
+                    or to_discarded == is_discarded_rel(sr_rel)
+                ):
+                    continue
+                dst_rel = f"{DISCARDED_SR}/{sr_rel}" if to_discarded else sr_rel.removeprefix(f"{DISCARDED_SR}/")
+                if plan(sr_rel, self._sr_base(sr_rel), dst_rel, self._sr_base(dst_rel)):
+                    info["path"] = dst_rel
+                    changed = True
+            if not changed:
+                return False
+            done: list[tuple[Path, Path]] = []
+            try:
+                for src, dst in moves:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    await _replace_with_retry(src, dst)
+                    done.append((src, dst))
+                record.meta = meta
+                session.add(record)
+                await session.commit()
+            except BaseException:
+                await session.rollback()
+                for src, dst in reversed(done):
+                    with suppress(OSError):
+                        dst.replace(src)
+                raise
+            for src, _ in moves:
+                with suppress(OSError):
+                    _prune_empty_dirs(src.parent, self._base_dir.parent)
+            return True
+
+    def _sr_base(self, rel: str) -> Path:
+        """成品记录里的相对路径所相对的根: ``discarded/`` 开头的是数据目录, 其余是 ``sr_dir``."""
+        return self.data_dir if is_discarded_rel(rel) else self.sr_dir
 
     async def invalidate(self, url: str) -> int:
         """删除记录与文件, 返回释放的字节数 (无记录或文件已不在盘上为 0). 文件删不掉时抛 ``OSError``, 记录保留."""
