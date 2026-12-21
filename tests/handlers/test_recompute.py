@@ -702,7 +702,7 @@ async def test_model_run_puts_english_plot_movies_last_and_resumes_by_saved_rows
     handler._one = tracked  # type: ignore[method-assign]
     ids = [first, english, later]
 
-    def payload(**kw: object) -> RecomputePayload:
+    def payload(run_id: str | None = None) -> RecomputePayload:
         return RecomputePayload(
             scope="metadata_ids",
             metadata_ids=ids,
@@ -710,7 +710,7 @@ async def test_model_run_puts_english_plot_movies_last_and_resumes_by_saved_rows
             concurrency=1,
             max_per_second=200,
             allow_model_calls=True,
-            **kw,
+            run_id=run_id,
         )
 
     done = await handler.handle(payload())
