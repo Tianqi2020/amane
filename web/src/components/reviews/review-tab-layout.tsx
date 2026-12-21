@@ -2,6 +2,7 @@ import { Group, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 import { EmptyState } from "@/components/common/empty-state";
 import { ListPagination } from "@/components/common/list-pagination";
+import { type PageChange } from "@/hooks/use-page-in-range";
 
 export interface ReviewTabLayoutProps {
   /** 说明段 (一两句, sm dimmed). */
@@ -19,7 +20,7 @@ export interface ReviewTabLayoutProps {
   emptyMessage?: ReactNode;
   page?: number;
   totalPages?: number;
-  onPageChange?: (page: number) => void;
+  onPageChange?: PageChange;
   children: ReactNode;
 }
 

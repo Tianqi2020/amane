@@ -85,6 +85,14 @@ check-web: generate
 test: fixtures
     uv run pytest tests/ -q -n logical --dist worksteal
 
+# (fork) 浏览器测试 (仅 Linux, 断网跑), 参数原样传给 Playwright, 如 `just e2e uat-library -g 收藏`; 用本机已有的 Chromium 时设 AMANE_E2E_CHROMIUM
+e2e *args: generate _web-bundle
+    uv run --no-sync python -m scripts.e2e.run {{ args }}
+
+[working-directory('web')]
+_web-playwright:
+    pnpm exec playwright install --with-deps chromium
+
 # Test with coverage (CI artifact)
 test-cov: fixtures
     uv run pytest tests/ -n logical --dist worksteal --durations=20 --cov=amane --cov-report=term-missing --cov-report=html:coverage_html --cov-report=xml:coverage.xml
@@ -100,6 +108,9 @@ ci-static: ci-sync generate lint typecheck check-web _web-bundle
 
 # 测试不依赖 Node 与前端产物, CI 的 test job 因此不安装 Node / pnpm
 ci-test: _ci-sync-python test-cov
+
+# (fork) CI: 浏览器测试, 见 docs/dev/testing.md「浏览器测试」
+ci-ui: ci-sync _web-playwright e2e
 
 # Windows CI: 仅 Python 测试. generate / 前端 / lint / typecheck / coverage
 # 与 OS 无关, 由 Ubuntu `just ci` 覆盖. 不获取 crawler fixture (采集用例不依赖盘符).

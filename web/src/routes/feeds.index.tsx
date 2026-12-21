@@ -38,8 +38,9 @@ function FeedsPage() {
       page: number;
       nodedupe: true | undefined;
     }>,
+    options?: { replace: boolean },
   ) {
-    void navigate({ search: (prev) => ({ ...prev, ...patch }) });
+    void navigate({ search: (prev) => ({ ...prev, ...patch }), ...options });
   }
 
   const sidebar = (
@@ -113,7 +114,7 @@ function FeedsPage() {
               onQueryChange={(q) => patchSearch({ q, page: 1 })}
               onStateChange={(state) => patchSearch({ state, page: 1 })}
               onReadChange={(read) => patchSearch({ read, page: 1 })}
-              onPageChange={(page) => patchSearch({ page })}
+              onPageChange={(page, options) => patchSearch({ page }, options)}
               onDedupeChange={(dedupe) => patchSearch({ nodedupe: dedupe ? undefined : true })}
               onOpenFeed={(feed) => patchSearch({ feed: feed.id, group: undefined, page: 1 })}
             />

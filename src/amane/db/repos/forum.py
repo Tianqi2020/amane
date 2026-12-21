@@ -16,6 +16,7 @@ from ..forum_models import ForumLink, ForumResource, ForumTracking
 from ..javlibrary_sync_models import JavlibraryWantedEntry
 from ..models import MediaFile, MediaFileStatus, Metadata, SortOrder
 from ..review_sort import ForumTrackingSortField, order_clauses
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -428,7 +429,9 @@ class ForumRepoMixin(RepositoryMixinBase):
         """按番号分页的链接 (一页 ``limit`` 个番号, 新抽出的番号在前); 返回该页全部链接与符合条件的番号总数."""
         conditions = []
         if number:
-            conditions.append(func.upper(col(ForumLink.number)).like(f"%{number_key(number)}%"))
+            conditions.append(
+                func.upper(col(ForumLink.number)).like(contains_pattern(number_key(number)), escape=LIKE_ESCAPE)
+            )
         if sources:
             conditions.append(col(ForumLink.source).in_(sorted(sources)))
         async with self._session() as session:

@@ -178,14 +178,14 @@ export function ForumLinksTab() {
           </Group>
         </Alert>
       )}
-      {data && data.items.length === 0 && (
+      {data && data.total === 0 && (
         <EmptyState
           variant={filtered ? "filtered" : "empty"}
           message={filtered ? undefined : t("forum:links.empty")}
           onClearFilters={clearFilters}
         />
       )}
-      {data && data.items.length > 0 && (
+      {data && data.total > 0 && (
         <ListToolbar
           totalPages={Math.max(1, Math.ceil(data.total / PAGE_SIZE))}
           page={page}

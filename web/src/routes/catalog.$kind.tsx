@@ -283,7 +283,9 @@ function CatalogKindPage() {
           page={search.page}
           sortBy={search.sort_by}
           order={search.order}
-          onPageChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+          onPageChange={(page, options) =>
+            void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+          }
           onSort={handleSort}
         />
       ) : isGrid ? (
@@ -294,15 +296,15 @@ function CatalogKindPage() {
             covers={data?.covers}
             loading={isLoading}
           />
-          {totalPages > 1 && (
-            <Group justify="center" mt="md">
-              <ListPagination
-                totalPages={totalPages}
-                page={search.page}
-                onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
-              />
-            </Group>
-          )}
+          <Group justify="center" mt={totalPages > 1 ? "md" : 0}>
+            <ListPagination
+              totalPages={totalPages}
+              page={search.page}
+              onChange={(page, options) =>
+                void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+              }
+            />
+          </Group>
         </>
       ) : (
         <>
@@ -318,15 +320,15 @@ function CatalogKindPage() {
             </Text>
           )}
 
-          {totalPages > 1 && (
-            <Group justify="center" mt="md">
-              <ListPagination
-                totalPages={totalPages}
-                page={search.page}
-                onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
-              />
-            </Group>
-          )}
+          <Group justify="center" mt={totalPages > 1 ? "md" : 0}>
+            <ListPagination
+              totalPages={totalPages}
+              page={search.page}
+              onChange={(page, options) =>
+                void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+              }
+            />
+          </Group>
         </>
       )}
     </BrowsePageShell>

@@ -22,6 +22,7 @@ from ..models import (
     SortOrder,
 )
 from ..repo_types import ActorBrowseItem, ActorBrowseParams
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .facet_helpers import select_facet_link_ids
 from .localized_names import localized_match  # (fork)
 
@@ -120,13 +121,15 @@ def _build_browse_filters(
     if id_subquery_sql is not None:
         filters.append(col(Actor.id).in_(text(id_subquery_sql)))
     if params.search:
-        pattern = f"%{params.search}%"
+        pattern = contains_pattern(params.search)
         filters.append(
             or_(
-                col(Actor.name).ilike(pattern),
+                col(Actor.name).ilike(pattern, escape=LIKE_ESCAPE),
                 localized_match(NameKind.ACTOR, Actor.name, pattern),  # (fork) 演员中文版
                 select(ActorAlias.id)
-                .where(col(ActorAlias.actor_id) == col(Actor.id), col(ActorAlias.name).ilike(pattern))
+                .where(
+                    col(ActorAlias.actor_id) == col(Actor.id), col(ActorAlias.name).ilike(pattern, escape=LIKE_ESCAPE)
+                )
                 .exists(),
             )
         )
@@ -206,7 +209,7 @@ def _build_browse_filters(
         cup_col = func.upper(col(Actor.cup))
         _append_comparable_range(filters, cup_col, params.cup_min, params.cup_max)
     if params.birthplace:
-        filters.append(col(Actor.birthplace).ilike(f"%{params.birthplace}%"))
+        filters.append(col(Actor.birthplace).ilike(contains_pattern(params.birthplace), escape=LIKE_ESCAPE))
     return filters
 
 

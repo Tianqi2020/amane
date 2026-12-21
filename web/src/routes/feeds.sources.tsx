@@ -189,8 +189,9 @@ function FeedSourcesPage() {
       page: number;
       panel: "javlibrary" | undefined;
     }>,
+    options?: { replace: boolean },
   ) {
-    void navigate({ search: (prev) => ({ ...prev, ...patch }) });
+    void navigate({ search: (prev) => ({ ...prev, ...patch }), ...options });
   }
 
   function handleSearchChange(value: string) {
@@ -333,7 +334,7 @@ function FeedSourcesPage() {
             page={search.page}
             sortBy={search.sort_by}
             order={search.order}
-            onPageChange={(page) => patchSearch({ page })}
+            onPageChange={(page, options) => patchSearch({ page }, options)}
             onSort={(field) => {
               if (search.sort_by === field) {
                 patchSearch({ order: search.order === "asc" ? "desc" : "asc", page: 1 });

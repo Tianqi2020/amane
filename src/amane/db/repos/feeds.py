@@ -15,6 +15,7 @@ from ...utils.collections import unique_ids
 from ..feed_keywords import item_matches_ignore_keywords
 from ..models import Feed, FeedItem, FeedItemReadState, FeedItemState, Metadata
 from ..repo_types import FeedUpdates
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import RepositoryMixinBase
 
 
@@ -291,14 +292,14 @@ class FeedsRepoMixin(RepositoryMixinBase):
 
             normalized_search = search.strip() if search is not None else None
             if normalized_search:
-                pattern = f"%{normalized_search}%"
+                pattern = contains_pattern(normalized_search)
                 filters.append(
                     or_(
-                        col(FeedItem.number).ilike(pattern),
-                        col(FeedItem.title).ilike(pattern),
-                        col(FeedItem.description).ilike(pattern),
-                        col(FeedItem.link).ilike(pattern),
-                        col(FeedItem.item_key).ilike(pattern),
+                        col(FeedItem.number).ilike(pattern, escape=LIKE_ESCAPE),
+                        col(FeedItem.title).ilike(pattern, escape=LIKE_ESCAPE),
+                        col(FeedItem.description).ilike(pattern, escape=LIKE_ESCAPE),
+                        col(FeedItem.link).ilike(pattern, escape=LIKE_ESCAPE),
+                        col(FeedItem.item_key).ilike(pattern, escape=LIKE_ESCAPE),
                     )
                 )
 

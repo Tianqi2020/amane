@@ -299,9 +299,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
                   </Table.Tbody>
                 </Table>
               )}
-              {pageCount > 1 && (
-                <ListPagination totalPages={pageCount} page={page} onChange={setPage} />
-              )}
+              <ListPagination totalPages={pageCount} page={page} onChange={setPage} />
               {pageAllSelected && staleCount > pageIds.length && (
                 <Text size="sm">
                   {allStale

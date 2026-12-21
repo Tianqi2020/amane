@@ -1,0 +1,100 @@
+import { readdirSync } from "node:fs";
+import path from "node:path";
+
+import { REPO_ROOT } from "./backend";
+import { type FacetKind, facetId, libraryId, type Manifest, movie } from "./manifest";
+
+const ROUTES_DIR = path.join(REPO_ROOT, "web", "src", "routes");
+
+/**
+ * 从 src/routes/ 的文件名推出页面路径 (TanStack Router 的平铺命名): `.` 分段, `index` 是父路径本身,
+ * 段尾 `_` 表示不嵌在同名布局里. 有子路由的文件是布局, 自己不是一个页面.
+ */
+export function routePatterns(): string[] {
+  const names = readdirSync(ROUTES_DIR)
+    .filter((file) => file.endsWith(".tsx") && file !== "__root.tsx")
+    .map((file) => file.slice(0, -".tsx".length));
+  const isLayout = (name: string) => names.some((other) => other.startsWith(`${name}.`));
+  return names
+    .filter((name) => !isLayout(name))
+    .map((name) => {
+      const segments = name
+        .split(".")
+        .filter((segment) => segment !== "index")
+        .map((segment) => segment.replace(/_$/, ""));
+      return `/${segments.join("/")}`;
+    })
+    .toSorted();
+}
+
+/**
+ * 每个页面在合成数据上实际打开的地址. 新增页面而这里没登记时, 冒烟测试直接失败并指出缺哪一个:
+ * 带参数的页面选一两个有代表性的条目, 写成 `{种类:名字}` 占位, 运行时按合成数据的期望清单换成 id
+ * (测试标题在收集阶段就要确定, 那时还没有生成合成数据).
+ */
+export const PAGE_URLS: Record<string, string[]> = {
+  "/": ["/"],
+  "/actors": ["/actors"],
+  "/actors/$actorId": ["/actors/{actor:演员 A}"],
+  "/catalog": ["/catalog"],
+  "/catalog/$kind": ["actor", "director", "tag", "studio", "publisher", "series", "user_tag"].map(
+    (kind) => `/catalog/${kind}`,
+  ),
+  "/catalog/$kind/$facetId": [
+    "/catalog/studio/{studio:制作商 1}",
+    "/catalog/series/{series:系列 1}",
+    "/catalog/tag/{tag:标签 1}",
+  ],
+  "/client": ["/client"],
+  "/data": ["/data"],
+  "/feeds": ["/feeds"],
+  "/feeds/sources": ["/feeds/sources"],
+  "/forum-links": ["/forum-links"],
+  "/libraries": ["/libraries"],
+  "/libraries/$libraryId": ["/libraries/{library:媒体库 1}", "/libraries/{library:媒体库 2}"],
+  "/lineage": ["/lineage"],
+  "/logs": ["/logs"],
+  "/manual": ["/manual"],
+  "/meta": ["/meta", "/meta?view=list", "/meta?tab=series"],
+  "/meta/$metadataId": ["/meta/{movie:ABC-005}", "/meta/{movie:ABC-014}", "/meta/{movie:XYZ-006}"],
+  "/network": ["/network"],
+  "/nfo-reviews": ["/nfo-reviews"],
+  "/plugins": ["/plugins"],
+  "/saved-queries": ["/saved-queries"],
+  "/saved-queries/$queryId": ["/saved-queries/1"],
+  "/schedules": ["/schedules"],
+  "/series-gaps": ["/series-gaps"],
+  "/series-gaps/$facetId": ["/series-gaps/{series:系列 1}"],
+  "/series-gaps/catalog/$catalogId": ["/series-gaps/catalog/{catalog:系列 1}"],
+  "/settings": ["/settings"],
+  "/system": ["/system"],
+  "/tasks": ["/tasks"],
+};
+
+const FACET_KINDS: readonly FacetKind[] = [
+  "studio",
+  "publisher",
+  "series",
+  "tag",
+  "director",
+  "actor",
+];
+
+function isFacetKind(kind: string): kind is FacetKind {
+  return FACET_KINDS.some((k) => k === kind);
+}
+
+/** 把 `{种类:名字}` 换成合成数据里的 id. */
+export function resolveUrl(template: string, manifest: Manifest): string {
+  return template.replace(/\{(\w+):([^}]+)\}/g, (_match, kind: string, name: string) => {
+    if (kind === "movie") return String(movie(manifest, name).id);
+    if (kind === "library") return String(libraryId(manifest, name));
+    if (kind === "catalog") {
+      const id = manifest.series_catalogs[name];
+      if (id === undefined) throw new Error(`合成数据里没有系列清单「${name}」`);
+      return String(id);
+    }
+    if (isFacetKind(kind)) return String(facetId(manifest, kind, name));
+    throw new Error(`地址占位的种类不认识: ${kind}`);
+  });
+}
