@@ -159,6 +159,54 @@ async def test_lower_or_equal_rank_cache_does_not_overwrite_existing_translation
 
 
 @pytest.mark.asyncio
+async def test_kept_existing_translation_is_cleaned_of_promo_boilerplate(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    """沿用库里的译文时同样去掉宣传套话: 清理规则改过后, 旧译文里还留着的年龄声明不能因为「原文没变」留下."""
+    model = CountingModel("不应调用")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    await _seed(cache, _sent(), CACHED, BASIS_INFERRED)
+
+    meta, failed = await _run(
+        repo, resource_store, translator, existing_plot=f"{STORED}\n\n※本作品中没有未满18岁的演员。"
+    )
+
+    assert meta.plot == STORED and failed == [] and model.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("record_time", "expected"),
+    [
+        # 缓存里同级的译文比库里译文的记录新 (库里译文之后这份原文又译过, 如调模型的离线重算写回的): 照旧采用,
+        # 重算 (缓存里没有、重译) 与之后的采用结论一样.
+        ("2020-01-01T00:00:00+00:00", CACHED_RESTORED),
+        # 记录更新或时间不详: 同级不覆盖.
+        ("2999-01-01T00:00:00+00:00", STORED),
+        (None, STORED),
+        ("不是时间", STORED),
+    ],
+)
+async def test_equal_rank_cache_newer_than_the_stored_record_is_adopted(
+    repo: Repository,
+    resource_store: ResourceStore,
+    cache: TranslationCache,
+    record_time: str | None,
+    expected: str,
+) -> None:
+    model = CountingModel("不应调用")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    await _seed(cache, _sent(), CACHED, BASIS_OBSERVED)
+    prior = {("plot", "other"): PriorTranslation(STORED, "m", record_time, BASIS_OBSERVED)}
+    from amane.handlers.scrape import _plot_records
+
+    with prior_translations(prior):
+        meta, _ = await _run(repo, resource_store, translator, plot_records=_plot_records(prior))
+
+    assert meta.plot == expected and model.calls == 0
+
+
+@pytest.mark.asyncio
 async def test_higher_rank_cache_still_replaces_existing_translation(
     repo: Repository, resource_store: ResourceStore, cache: TranslationCache
 ) -> None:
@@ -284,6 +332,9 @@ def test_prior_and_source_plots_ignore_the_old_nfo() -> None:
     assert _source_plot(prior) == "原文。"  # type: ignore[arg-type]
     nfo = SimpleNamespace(raw=prior.raw, field_sources={"plot": "local_nfo"})
     assert _source_plot(nfo) is None  # type: ignore[arg-type]
+    # 来源站快照里有宣传套话: 库里的译文可能是按没去套话的原文译的, 不能凭去完套话后相同就算「原文没变」.
+    boxed = SimpleNamespace(raw={"dmm": {"plot": "原文。\n特集\n某某ストアはこちら！"}}, field_sources={"plot": "dmm"})
+    assert _source_plot(boxed) is None  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

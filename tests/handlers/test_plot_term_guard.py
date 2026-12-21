@@ -17,6 +17,7 @@ from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
 from amane.handlers.scrape import _kana_residue
 from amane.handlers.translate_terms import film_terms, split_parenthetical
+from amane.llm import offline
 from amane.llm.failures import TranslationFailureKind, collect_failures, record_failure
 
 if TYPE_CHECKING:
@@ -150,7 +151,7 @@ async def test_plot_failure_keeps_existing_plot_only_when_the_output_was_unusabl
         async def translate(self, *a: object, **k: object) -> None:
             if kind is not None:
                 record_failure(MetadataField.PLOT, kind)
-            return None
+            return
 
     hot = _hot()
     meta = _meta()
@@ -340,6 +341,49 @@ async def test_plot_untranslated_segment_retry_altering_names_keeps_first(
 
     assert meta.plot == "【成人式マジックはあります】木下ひまり与春陽モカ共演。" and failed == []
     assert len(translator.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actors", "plot", "output", "expected"),
+    [
+        # 带演员名 (占位符那条路).
+        (
+            [FilmActor(name="木下ひまり"), FilmActor(name="春陽モカ")],
+            PLOT,
+            "【成人式マジックはあります】⟦T1⟧与⟦T2⟧共演。",
+            "【成人式マジックはあります】木下ひまり与春陽モカ共演。",
+        ),
+        # 不带演员名 (直接翻译那条路).
+        (
+            [],
+            "二人が共演するマドンナ作品。",
+            "【成人式マジックはあります】两人共演。",
+            "【成人式マジックはあります】两人共演。",
+        ),
+    ],
+)
+async def test_offline_gate_without_calls_does_not_retry_an_untranslated_segment(
+    repo: Repository,
+    resource_store: ResourceStore,
+    actors: list[FilmActor],
+    plot: str,
+    output: str,
+    expected: str,
+) -> None:
+    """离线采用 (闸门不放行): 缓存里的译文残留一段日文也不跳过缓存重译 (重译要调模型, 会被拦成「需要模型」),
+    直接按这份判定, 与调模型的那次重算写回缓存的结果一致."""
+    hot = _hot()
+    meta = AggregatedMetadata(number="XVSR-807", plot=plot, studio="マドンナ", actors=actors)
+    translator = Replay([output, "不应重译"])
+
+    with offline.offline_gate(offline.OfflineGate()) as gate:
+        failed = await _handler(repo, resource_store)._translate_metadata(
+            meta, hot.scraping.field_language, True, translator=translator, hot=hot
+        )
+
+    assert [use_cache for _, use_cache in translator.calls] == [True]
+    assert meta.plot == expected and failed == [] and gate.needs_model == []
 
 
 @pytest.mark.asyncio

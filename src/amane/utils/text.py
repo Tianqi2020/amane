@@ -89,8 +89,8 @@ def normalize_long_text(value: str | None) -> str | None:
 _PROMO_FEATURE = re.compile(
     r"(?:^|(?<=[。！!？?\s▼▽■□◆◇●○★☆]))[▼▽■□◆◇●○★☆※ \t]*特集[^\n]*?はこちら[^\n]*", re.MULTILINE
 )
-# 旧版 DMM 页面: 简介末尾「特集」单独成行作标题, 下一行是入口 (「…はこちら！」或只有专题名).
-_PROMO_FEATURE_BLOCK = re.compile(r"(?:\A|\n)[▼▽■□◆◇●○★☆※ \t]*特集[ \t]*[:：]?[ \t]*\n[^\n]*\s*\Z")
+# 旧版 DMM 页面 (及其机翻): 简介末尾「特集 / 特辑」单独成行作标题, 下一行是入口 (「…はこちら！」或只有专题名).
+_PROMO_FEATURE_BLOCK = re.compile(r"(?:\A|\n)[▼▽■□◆◇●○★☆※ \t]*特[集辑][ \t]*[:：]?[ \t]*\n[^\n]*\s*\Z")
 # 商品 / 法务 / 特典配送的注意书き (不是剧情): 「※」起头的一段 (【※…】整段, 不带括号的删到句号、下一个「※」或行尾, 年龄声明后的英文括注一并),
 # 里面有下列固定说法才删; 「※」只是正文里的强调或题材说明 (「※BDSMとは…」「※通常版+15分…」) 不动.
 _JA_NOTICE_UNIT = re.compile(
@@ -116,6 +116,20 @@ _ZH_QUALITY_NOTICE = re.compile(
     r"[^】\]］)）\n]{0,80}[】\]］)）][ \t]*※?"
 )
 _ZH_QUALITY_WORDS = ("谅解", "缺陷", "不良", "质量", "混乱", "损坏", "扭曲", "失真", "干扰", "杂音")
+# 年龄 / 成人 cosplay 声明的中文机翻版: 以「※ / * / ＊」起句 (机翻常把「※」写成「*」), 句中有年龄声明的固定说法才删,
+# 其后的英文括注一并; 正文里的「未成年」「成年人」「满十八岁」不动.
+_ZH_NOTICE_UNIT = re.compile(
+    r"[ \t]*[※*＊][^\n。※*＊]{1,120}(?:。|(?=[※*＊])|$)(?:[ \t]*[(（][ \t]*All[^)）\n]{0,160}[)）])?",
+    re.MULTILINE,
+)
+_ZH_CAST = r"(?:演员|演員|表演者|出演者|出演人员|演出者)"
+_ZH_AGE_NOTICE = re.compile(
+    rf"(?:未满|未滿|不满|不滿)\s*(?:18|十八)\s*周?[岁歲][^。\n]{{0,4}}{_ZH_CAST}"
+    rf"|(?:18|十八)\s*周?[岁歲]以下的?{_ZH_CAST}"
+    rf"|{_ZH_CAST}[^。\n]{{0,6}}(?:均|全|都)[^。\n]{{0,3}}?\d+\s*周?[岁歲]以上的?成年"
+    r"|成年[^。\n]{0,16}(?:制服|校服)[^。\n]{0,8}(?:(?i:cosplay)|角色扮演|扮演)"
+    r"|成年[^。\n]{0,8}(?:(?i:cosplay)|角色扮演|扮演)[^。\n]{0,6}(?:制服|校服)"
+)
 _PROMO_DELIVERY = re.compile(r"[ \t]*※[ \t]*配信方法によって収録内容が異なる場合があります。?")
 # 两端必须是完整的横线段 (前后不再是 -), 一整条横线不会自己夹住自己.
 _PROMO_BOXED = re.compile(r"(?<!-)-{10,}(?!-)(.*?)(?<!-)-{10,}(?!-)", re.DOTALL)
@@ -196,6 +210,10 @@ def _drop_ja_campaign(match: re.Match[str]) -> str:
     return "" if "対象作品" in block and ("特典" in block or "プレゼント" in block) else block
 
 
+def _drop_zh_age(match: re.Match[str]) -> str:
+    return "" if _ZH_AGE_NOTICE.search(match.group()) else match.group()
+
+
 def _drop_zh_quality(match: re.Match[str]) -> str:
     return "" if any(word in match.group() for word in _ZH_QUALITY_WORDS) else match.group()
 
@@ -233,6 +251,7 @@ def strip_promo_boilerplate(value: str | None) -> str | None:
     text = _JA_CONSENT_NOTICE.sub("", text)
     text = _JA_NOTICE_UNIT.sub(_drop_ja_notice, text)
     text = _ZH_QUALITY_NOTICE.sub(_drop_zh_quality, text)
+    text = _ZH_NOTICE_UNIT.sub(_drop_zh_age, text)
     text = _PROMO_FEATURE_BLOCK.sub("", text)
     text = _PROMO_FEATURE.sub("", text)
     text = _PROMO_DELIVERY.sub("", text)

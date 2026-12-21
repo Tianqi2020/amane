@@ -272,6 +272,18 @@ class PriorTranslation:
     """记录的模型依据 (``llm/cache.py`` 的 ``BASIS_*``); 空是不详."""
 
 
+@dataclass(frozen=True)
+class KnownTranslation:
+    """(fork) 翻译某份原文时会沿用的已有译文 (``LLMTranslator.known_translation_rank``)."""
+
+    rank: int
+    """等级 (``llm/cache.py::basis_rank``)."""
+    from_record: bool
+    """来自第二层记录 (不是译文缓存)."""
+    translated_at: str | None
+    """译文时间 (ISO 8601); 不详为 None."""
+
+
 _PRIOR: ContextVar[Mapping[tuple[str, str], PriorTranslation] | None] = ContextVar("prior_translations", default=None)
 
 
@@ -448,8 +460,8 @@ class LLMTranslator:
 
     async def known_translation_rank(
         self, text: str, target: Language, field: MetadataField, *, glossary: Sequence[str] = ()
-    ) -> tuple[int, bool] | None:
-        """翻译这份原文时会沿用的已有译文: ``(等级 (``basis_rank``), 是否来自第二层记录)``; 没有可用的为 ``None``. 选法与 ``_translate_llm`` 相同 (缓存先、第二层后), 只读."""
+    ) -> KnownTranslation | None:
+        """翻译这份原文时会沿用的已有译文 (等级、是否来自第二层记录、译文时间); 没有可用的为 ``None``. 选法与 ``_translate_llm`` 相同 (缓存先、第二层后), 只读."""
         text = text.strip()
         if not text:
             return None
@@ -461,7 +473,7 @@ class LLMTranslator:
                     and not is_refusal(cached.translation)
                     and invalid_translation_reason(cached.translation, text, system, target) is None
                 ):
-                    return basis_rank(cached.model_basis), False
+                    return KnownTranslation(basis_rank(cached.model_basis), False, cached.translated_at)
         prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
         if (
             prior is not None
@@ -469,7 +481,7 @@ class LLMTranslator:
             and not is_refusal(prior.output)
             and invalid_translation_reason(prior.output, text, system, target) is None
         ):
-            return basis_rank(prior.basis), True
+            return KnownTranslation(basis_rank(prior.basis), True, prior.translated_at)
         return None
 
     async def has_cached_rows(self, texts: Sequence[str], target: Language, field: MetadataField) -> bool:
