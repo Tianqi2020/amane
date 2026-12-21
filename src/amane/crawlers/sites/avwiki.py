@@ -24,6 +24,7 @@ from parsel import Selector
 
 from ...enums import MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
+from ...parsing.actor_name import split_outside_brackets
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
@@ -40,6 +41,7 @@ HOST = "av-wiki.net"
 MIN_INTERVAL = 5.0
 """同一主机相邻请求的最小间隔 (秒)."""
 
+_ACTOR_SEP = re.compile(r"[/、]")
 _NUMBER_SPLIT = re.compile(r"^(\d*[a-z]+)[-_ ]?(\d+)$")
 _TITLE_PREFIX = re.compile(r"^\s*[【\[]\s*[^】\]]+\s*[】\]]\s*")
 
@@ -101,7 +103,7 @@ def parse_work_page(text: str, url: str) -> MediaMetadata | None:
     title = _TITLE_PREFIX.sub("", " ".join(html.xpath('//div[contains(@class,"blockquote-like")]/p//text()').getall()))
     names = [n.strip() for n in _dd(dl, "AV女優名").xpath(".//a/text()").getall() if n.strip()]
     if not names:
-        names = [n.strip() for n in _dd_text(dl, "AV女優名").replace("、", "/").split("/") if n.strip()]
+        names = [n.strip() for n in split_outside_brackets(_dd_text(dl, "AV女優名"), _ACTOR_SEP) if n.strip()]
     maker = _dd_text(dl, "メーカー")
     label = _dd_text(dl, "レーベル")
     release = _dd_text(dl, "配信開始日")

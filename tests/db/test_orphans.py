@@ -523,3 +523,68 @@ async def test_alias_that_is_another_actors_display_name_is_not_a_reference(repo
     await _add(repo, ActorAlias(actor_id=_must(shell.id), name="カナ"))
     scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
     assert [item.name for item in scan.items] == ["かな"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replacing_costar_records_releases_actors_only_held_by_the_old_pending_rows(repo: Repository) -> None:
+    """(fork) 影片名单换掉旧名字时, 待审共演行还挡着它们 (括号被拆坏的写法); 整组替换掉待审行后, 没有别的依据的空条目随之清掉, 其余不动."""
+    meta = await repo.upsert_metadata("REAL-001", actors=["主演"])
+    broken = Actor(name="晶エリー（新井エリー", gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"})
+    kept = Actor(name="别的人", gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"})
+    await _add(repo, broken, kept)
+    await _add(
+        repo,
+        CostarRecord(
+            metadata_id=_must(meta.id),
+            name="晶エリー（新井エリー",
+            status=CostarStatus.PENDING,
+            sources=["dmm"],
+            groups=["dmm"],
+            written={"dmm": "晶エリー（新井エリー"},
+        ),
+    )
+    assert "pending_costar" in (await _actor_scan(repo, keep_scraped=True)).protected
+    await repo.replace_costar_records(_must(meta.id), [])
+    async with repo._session() as session:
+        names = {a.name for a in (await session.exec(select(Actor))).all()}
+    assert "晶エリー（新井エリー" not in names
+    assert "别的人" in names  # 不在被替换的待审行里: 不扫
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_replacing_costar_records_keeps_actors_with_a_reason_to_stay(repo: Repository) -> None:
+    """整组替换后的局部清理只删没有任何依据的空条目: 锁定、挂了用户标签、有刮削资料的女演员、以及这次新名单里同名加回的都不动."""
+    meta = await repo.upsert_metadata("REAL-002", actors=["主演"])
+    ut, _ = await repo.ensure_user_tags(["我的标签"])
+    assert ut[0].id is not None
+    names = ["空壳甲（乙", "锁定甲（乙", "标签甲（乙", "资料甲（乙", "加回甲（乙"]
+    await _add(
+        repo,
+        Actor(name=names[0], gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"}),
+        Actor(name=names[1], gender=ActorGender.FEMALE, locked_fields=["image_urls"]),
+        Actor(name=names[2], gender=ActorGender.FEMALE),
+        Actor(name=names[3], gender=ActorGender.FEMALE, raw={"javdb": {"name": "x"}}),
+        Actor(name=names[4], gender=ActorGender.FEMALE, field_sources={"gender": "film_cast"}),
+    )
+    tagged = (await repo.get_actors_by_names([names[2]]))[0]
+    await _add(repo, ActorUserTag(actor_id=_must(tagged.id), user_tag_id=ut[0].id))
+    await _add(
+        repo,
+        *(
+            CostarRecord(
+                metadata_id=_must(meta.id),
+                name=name,
+                status=CostarStatus.PENDING,
+                sources=["dmm"],
+                groups=["dmm"],
+                written={"dmm": name},
+            )
+            for name in names
+        ),
+    )
+    again = {"name": names[4], "status": "pending", "reason": "single_source", "sources": ["dmm"], "groups": ["dmm"]}
+    await repo.replace_costar_records(_must(meta.id), [again])
+    async with repo._session() as session:
+        left = {a.name for a in (await session.exec(select(Actor))).all()}
+    assert names[0] not in left
+    assert set(names[1:]) <= left

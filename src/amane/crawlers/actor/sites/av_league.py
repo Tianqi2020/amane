@@ -25,6 +25,7 @@ from parsel import Selector
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
 from amane.net.errors import FailureReason, RequestError, SourceError
+from amane.parsing.actor_name import split_outside_brackets
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
@@ -48,6 +49,7 @@ _WAIST = re.compile(r"W\s*:\s*(\d{2,3})")
 _HIP = re.compile(r"H\s*:\s*(\d{2,3})")
 _HEIGHT = re.compile(r"(\d{2,3})\s*cm")
 _UNKNOWN = frozenset({"", "不明", "-", "－", "ー"})
+_ALIAS_SEP = re.compile("、")
 _CHALLENGE = re.compile(r"One moment, please", re.IGNORECASE)
 _REAL_PAGE_MARKERS = ('class="l-box"', "l-box", 'id="j-prof"', "j-prof", 'id="contents"')
 
@@ -103,7 +105,11 @@ def _aliases(html: Selector, rows: dict[str, str]) -> list[str]:
             raw.append(tail)
     out: list[str] = []
     for item in raw:
-        out.extend(part.strip() for part in item.split("、") if part.strip() and part.strip() not in _UNKNOWN)
+        out.extend(
+            part.strip()
+            for part in split_outside_brackets(item, _ALIAS_SEP)
+            if part.strip() and part.strip() not in _UNKNOWN
+        )
     return list(dict.fromkeys(out))
 
 

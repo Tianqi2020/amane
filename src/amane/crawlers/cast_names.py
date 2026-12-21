@@ -14,6 +14,7 @@ sougouwiki 的作品行里, 名字旁常带编辑备注: 「(3人目)」「2人�
   - 其余 -> 去掉括号, 记进 ``dropped`` 供日志;
   - 括号里只有 ``TS`` / ``ニューハーフ`` / ``男の娘`` 这几个性别标记的保留 (``れおな[TS]``), 其余字母 (``(OL)`` ``(AI)``) 按役名丢掉.
   DMM 系来源的「现名（旧名）」本来就是别名写法, 由 ``split_actor_aliases`` / ``costar_display_name`` 处理.
+- 「※順不同」「※敬称略」这类以「※」开头的编辑备注连同后面的文字去掉 (括号里只有役名的无名角色因此整个丢掉);
 - 「N人目」、结尾的「ほか」「ほか計N名」「ほかN人」「他N名」「他多数」去掉 (结尾单独一个「他」不删).
 - 「・」「、」「／」连写: 拆开后**每一段**都对得上库里已有演员 / 这一片的名单, 或每一段都像完整的日本人名 (含汉字或平假名、至少 2 个字、没有字母数字、
   不是纯片假名) 才拆; 外国人名 (``ミア・カリファ``、``リリー・ハート``)、``A・Hさん``、``メロディー・雛・マークス`` 都不拆.
@@ -32,6 +33,7 @@ from types import MappingProxyType
 
 import structlog
 
+from ..parsing.actor_name import split_outside_brackets
 from ..utils.name_key import match_key
 
 __all__ = [
@@ -68,10 +70,13 @@ _NOTE_BODY = re.compile(
 _KEEP_MARKS = frozenset({"TS", "ニューハーフ", "男の娘"})  # 同 actor_merge.PROTECTED_MARKS (这里不能反向引用)
 _BRACKET_TAIL = re.compile(r"\s*[（(][^（()）]*[）)]$")
 _WIKI_LINK = re.compile(r"\[([^\[\]]+)\]")
+_EDITOR_NOTE = re.compile(r"\s*※.*$", re.DOTALL)
+"""以「※」开头的编辑备注 (※順不同、※敬称略) 一直到结尾: 不是名字的一部分."""
 _COUNT = re.compile(r"[0-9０-９一二三四五六七八九十]+人目")
 _TAIL = re.compile(r"\s*(?:ほか|他)\s*(?:計?\s*[0-9０-９]+\s*[名人]|多数)$|ほか$")
 # 结尾单独一个「他」不删: 可能是名字的一部分; 只有「他N名」「他多数」「ほか」才是备注
 _SEPARATORS = "・･、，,／/"
+_SEPARATOR_RE = re.compile(f"[{re.escape(_SEPARATORS)}]")
 _TRAILING_BRACKET = re.compile(r"^(?P<head>.+?)\s*[（(](?P<body>[^（()）]*)[）)]$")
 _YEAR = re.compile(r"^(?:19|20)\d{2}$")
 _COLORS = frozenset("赤青黄緑白黒紫桃橙")
@@ -230,19 +235,7 @@ def _split_dot(name: str, names: _Names) -> list[str]:
 
 def _split_outside_brackets(text: str) -> list[str]:
     """按分隔符切, 括号里的分隔符不切."""
-    parts: list[str] = []
-    depth = 0
-    begin = 0
-    for i, ch in enumerate(text):
-        if ch in "（([［【":
-            depth += 1
-        elif ch in "）)]］】":
-            depth = max(0, depth - 1)
-        elif depth == 0 and ch in _SEPARATORS:
-            parts.append(text[begin:i])
-            begin = i + 1
-    parts.append(text[begin:])
-    return parts
+    return split_outside_brackets(text, _SEPARATOR_RE)
 
 
 def _strip_stray_brackets(text: str) -> str:
@@ -268,7 +261,7 @@ def parse_cast_name(raw: str, known: Iterable[str] = ()) -> list[CastName]:
     """
     names = _Names(_ROSTER.get(), frozenset(match_key(n) for n in known))
     # wiki 链接残留的方括号 (``[[本田瞳]`` ``柏木こなつ]]``): 里面就是名字
-    text, dropped = _resolve_brackets(_unwrap_wiki_link(raw.strip()), names)
+    text, dropped = _resolve_brackets(_unwrap_wiki_link(_EDITOR_NOTE.sub("", raw).strip()), names)
     text = _COUNT.sub("", text).strip()
     text = _strip_stray_brackets(_TAIL.sub("", text).strip(" \t　/／、,・･"))
     out: list[CastName] = []
