@@ -302,6 +302,8 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
     if isinstance(req, LegacyCleanupSubmission) and not config.hot.legacy_cleanup.enabled:
         raise HTTPException(status_code=409, detail=DISABLED_MESSAGE)
     task_type, payload = await resolve_submission(req, repo)
+    if isinstance(payload, ScrapePayload) and not await _partial_scrape_has_entry(repo, payload, {}):
+        raise HTTPException(status_code=404, detail=f"番号 {payload.number} 还没刮过, 不能只重做一部分, 请整部刮削")
     if task_type is TaskType.SCRAPE:
         # 同一文件已有排队中的刮削任务时覆盖其载荷而不新建. 单部手动刮削归「零散任务」组.
         [(task, overwritten)] = await repo.submit_scrape_tasks([payload])
@@ -493,11 +495,25 @@ async def batch_tasks(
     return result
 
 
+async def _partial_scrape_has_entry(repo: Repository, payload: ScrapePayload, known: dict[str, bool]) -> bool:
+    """(fork) 只重做一部分 (``parts`` 非空) 的刮削要复用库里的快照, 同号条目 (任一 variant) 不存在就无从做起.
+
+    整部刮削不受影响 (恒为真). ``known`` 是同一批内按番号 (大小写不敏感) 的查询缓存.
+    """
+    if not payload.parts:
+        return True
+    key = payload.number.casefold()
+    if key not in known:
+        known[key] = bool(await repo.list_metadata_by_number(payload.number))
+    return known[key]
+
+
 async def _resolve_batch_submission(
     submission: TaskSubmission,
     repo: Repository,
     files_by_id: dict[int, MediaFile],
     known_actors: set[int],
+    known_numbers: dict[str, bool],
 ) -> tuple[TaskType, BaseModel] | None:
     """解析单条提交; 目标实体不存在返回 None (计入 missing), 参数级错误照常抛出."""
     if isinstance(submission, LegacyCleanupSubmission):
@@ -505,7 +521,9 @@ async def _resolve_batch_submission(
     if isinstance(submission, ScrapeSubmission):
         media = files_by_id.get(submission.media_id) if submission.media_id is not None else None
         payload = submission.build_payload(media)
-        return None if payload is None else (TaskType.SCRAPE, payload)
+        if payload is None or not await _partial_scrape_has_entry(repo, payload, known_numbers):
+            return None
+        return TaskType.SCRAPE, payload
     if isinstance(submission, ActorScrapeSubmission):
         if submission.actor_id not in known_actors:
             return None
@@ -532,7 +550,7 @@ def _batch_dedupe_key(entry: tuple[TaskType, BaseModel]) -> tuple[TaskType, str,
 async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config: ConfigDep) -> TaskBatchSubmitResponse:
     """批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
 
-    ``missing`` 只覆盖目标实体不存在 (404); 路径越界 / 参数互斥等仍是整批中断.
+    ``missing`` 只覆盖目标实体不存在 (404); 只重做一部分 (``parts`` 非空) 的刮削要求同号条目已存在, 否则同样算 missing、不建任务 (整部刮削不受影响); 路径越界 / 参数互斥等仍是整批中断.
     只补某一站 (``only_sites`` 单个站且点名重取) 的刮削, 该站该号最近 24 小时已成功取到的丢弃, 计入 ``skipped``.
     同一文件已有排队中的刮削任务时不再新建: 新提交的参数覆盖旧任务的载荷, 该任务 id 照常出现在 ``task_ids``, 并计入 ``overwritten``.
     """
@@ -551,9 +569,10 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config:
     seen: set[tuple[TaskType, str, int | None]] = set()
     missing = 0
     skipped = 0
+    known_numbers: dict[str, bool] = {}
     for submission in submissions:
         try:
-            entry = await _resolve_batch_submission(submission, repo, files_by_id, known_actors)
+            entry = await _resolve_batch_submission(submission, repo, files_by_id, known_actors, known_numbers)
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
