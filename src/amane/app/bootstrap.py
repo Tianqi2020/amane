@@ -14,6 +14,7 @@ import structlog
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
+from ..config.access import log_access_policy  # (fork) 允许访问的网段
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
 from ..connections.log import connection_log
 from ..db.embeddings import EmbeddingStore
@@ -402,6 +403,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.info(
             "api token auth enabled", **_token_log_fields(cold.token, cold.data_dir / API_TOKEN_FILE, api_token)
         )
+    log_access_policy(hot.access.allowed_networks, token_enabled=api_token is not None)  # (fork) 允许访问的网段
     if image_token is not None:
         logger.info(
             "image token auth enabled",

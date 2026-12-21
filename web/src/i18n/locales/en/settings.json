@@ -35,6 +35,7 @@
     "forum": "Forum download",
     "cloud115": "115 drive",
     "ui": "Visible features",
+    "access": "Access",
     "reviews": "Review re-judge",
     "release_versions": "Release versions",
     "community_cast": "FC2 community records",
@@ -121,6 +122,7 @@
     "release_versions": "The movie page shows which release this movie is (DMM digital, DVD, Blu-ray, MGSTAGE bonus edition, DOD, ...), and you can change it. Used inside the app only; never written to NFO. Auto detection first finds the source products whose runtime fits the file, then takes the first version below whose conditions all match; versions that cannot be told apart by runtime are listed as alternatives. A version with all three conditions empty (such as DOD) has the same runtime as the regular release and can only be chosen by hand on the movie page. Choosing a version that has a matching product switches the runtime to that product and locks it",
     "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO",
     "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only",
+    "access": "Which devices can open this service. This computer always can; phones, tablets and other computers on the local network must be in one of the networks below, otherwise opening a page or calling the API is refused. From another device, open this computer's LAN IP and port (for example http://192.168.1.20:5173). With the API token off (the default in development mode), any device in these networks can open the app and change settings",
     "series_shelf": "In the poster view of the library's Series tab, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie"
   },
   "config": {
@@ -3690,6 +3692,12 @@
       "proxy": {
         "label": "Proxy",
         "description": "Proxy used for 115. Leave empty to connect directly"
+      }
+    },
+    "access": {
+      "allowed_networks": {
+        "label": "Allowed Networks",
+        "description": "One network per line (such as 192.168.0.0/16 or 10.0.0.0/8); a single address also works. Default 192.168.0.0/16. Empty = only this computer. Takes effect immediately; if you remove the network a device is on, that device can no longer open the app, so change it back from this computer"
       }
     },
     "ui": {

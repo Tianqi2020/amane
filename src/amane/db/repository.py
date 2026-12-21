@@ -68,6 +68,7 @@ class Repository(
     repos.FacetCoversRepoMixin,  # (fork)
     repos.Cloud115RepoMixin,  # (fork) 115 网盘整理
     repos.SeriesShelfRepoMixin,  # (fork)
+    repos.SeriesActorHintsRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

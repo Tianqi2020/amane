@@ -443,6 +443,8 @@ export const SETTINGS_LAYOUT = [
         id: "ui",
         blocks: [
           { section: "ui" },
+          // (fork) 允许访问的网段 (局域网访问)
+          { section: "access" },
           // (fork) 片库「系列」页签的左右翻
           { section: "series_shelf" },
           // (fork) 原「测试模式」页
