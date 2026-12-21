@@ -141,6 +141,8 @@ from .identity import (
     FALLBACK_DIMENSION,
     OVERRIDE_DECISIONS,
     RESCUE_UNVERIFIED_DIMENSION,
+    USER_WITNESS_BASIS,
+    WITNESS_BASIS,
     DurationRelation,
     FileWitness,
     Relation,
@@ -3378,8 +3380,8 @@ def _nfo_tainted_marked(snapshot: Mapping[str, Any]) -> bool:
 
 
 def _rescue_class_marked(snapshot: Mapping[str, Any]) -> bool:
-    """(fork) 排除标记是兜底判定留下的 (``rescue_unsure`` / ``rescue_no_reference`` / ``rescue_conflict``: 兜底结果只有日期之类对上、没核实, 或与参照冲突),
-    且结论里没有掺旧 NFO 证人: 离线重判不放行 (放行后这个站会被选成标题 / 发行日的来源, 整部片报「身份重判冲突」, NHDTB-432 的 hmv)."""
+    """(fork) 排除标记是兜底判定「没核实」留下的 (``rescue_unsure`` / ``rescue_no_reference``), 且结论里没有掺旧 NFO 证人: 离线重判不放行
+    (放行后这个站会被选成标题 / 发行日的来源, 整部片报「身份重判冲突」, NHDTB-432 的 hmv). 因冲突被丢的 (``rescue_conflict``) 不在此列, 照旧重判."""
     mark = snapshot.get(IDENTITY_MARK)
     return (
         isinstance(mark, Mapping)
@@ -3388,7 +3390,17 @@ def _rescue_class_marked(snapshot: Mapping[str, Any]) -> bool:
     )
 
 
-_RESCUE_MARK_REASONS = frozenset({str(r) for r in RescueReason})
+def _rescue_conflict_marked(snapshot: Mapping[str, Any]) -> bool:
+    """排除标记是兜底结果与参照冲突留下的 (``rescue_conflict``), 且不是用户文件证据 / 手改值定的."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return (
+        isinstance(mark, Mapping)
+        and mark.get("reason") == str(RescueReason.CONFLICT)
+        and mark.get("basis") not in (WITNESS_BASIS, USER_WITNESS_BASIS)
+    )
+
+
+_RESCUE_MARK_REASONS = frozenset({str(RescueReason.UNSURE), str(RescueReason.NO_REFERENCE)})
 
 
 def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
@@ -3471,14 +3483,17 @@ async def _fetch_one(
             and (
                 (is_rescue_rejudgeable(snap) and not _REJUDGE_MARKS.get())
                 or (
-                    keep_marked and _REJUDGE_MARKS.get() and _nfo_tainted_marked(snap) and _rescue_rejudge_offline(snap)
+                    keep_marked
+                    and _REJUDGE_MARKS.get()
+                    and (_nfo_tainted_marked(snap) or _rescue_conflict_marked(snap))
+                    and _rescue_rejudge_offline(snap)
                 )
             )
         ):
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
-            # (fork) 离线重算 (``rejudge_identity_marks``) 时兜底类排除标记 (``rescue_unsure`` / ``rescue_no_reference`` / ``rescue_conflict``) 不放行:
-            # 兜底站的结果没核实, 放行后会被选成标题 / 发行日的来源, 与旧标记冲突 (NHDTB-432 的 hmv). 只有结论里掺了旧 NFO 证人的 (``_nfo_tainted_marked``,
-            # 旧 NFO 不参与身份判断) 去掉标记重判; ``_stale`` 不让用的 (``_rescue_rejudge_offline``) 与用户手改锁判出的排除照旧.
+            # (fork) 离线重算 (``rejudge_identity_marks``): 兜底站结果没核实 (``rescue_unsure`` / ``rescue_no_reference``) 的排除标记不放行 (放行后会被选成
+            # 标题 / 发行日的来源, 与旧标记冲突, NHDTB-432 的 hmv); 因冲突被丢的 (``rescue_conflict``, 参照里后来清掉了占位名等) 照旧按现行规则重判;
+            # 掺了旧 NFO 证人的 (``_nfo_tainted_marked``) 去标记重判; ``_stale`` 不让用的 (``_rescue_rejudge_offline``) 与用户手改锁判出的排除照旧.
             try:
                 return node, _normalize_source_text(
                     MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK}), site
