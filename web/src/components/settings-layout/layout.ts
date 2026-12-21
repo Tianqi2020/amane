@@ -331,6 +331,39 @@ export const SETTINGS_LAYOUT = [
         ],
       },
       {
+        id: "cloud115", // (fork) 115 网盘整理
+        blocks: [
+          {
+            section: "cloud115",
+            fields: [
+              "login_app",
+              "exclude_paths",
+              "archive_root",
+              "junk_extensions",
+              "junk_keywords",
+              "junk_keyword_max_mb",
+              "ops_per_run",
+              "video_extensions",
+              "subtitle_extensions",
+              "list_api",
+              "page_size",
+              "request_gap_min_s",
+              "request_gap_max_s",
+              "proxy",
+            ],
+            advanced: [
+              "video_extensions",
+              "subtitle_extensions",
+              "list_api",
+              "page_size",
+              "request_gap_min_s",
+              "request_gap_max_s",
+              "proxy",
+            ],
+          },
+        ],
+      },
+      {
         id: "javlibrary_sync",
         hidden: true,
         blocks: [

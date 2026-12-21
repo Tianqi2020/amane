@@ -76,6 +76,7 @@ import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
+import { Cloud115MoviePanel } from "@/components/cloud115/movie-panel"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -1069,7 +1070,6 @@ function TitleDetailPage() {
           )}
         </Stack>
       </Group>
-
       {item.discarded_at ? (
         <DiscardedPanel item={item} />
       ) : showPlayback ? (
@@ -1080,7 +1080,6 @@ function TitleDetailPage() {
           onCanSeekChange={setCanSeek}
         />
       ) : null}
-
       {/* 宽屏下并排, 窄屏落回上下叠放; 各自保持自然高度, 拉平会把空白挪进较短的一栏. */}
       <SimpleGrid
         cols={{ base: 1, lg: showComments ? 2 : 1 }}
@@ -1152,14 +1151,12 @@ function TitleDetailPage() {
           />
         )}
       </SimpleGrid>
-
+      <Cloud115MoviePanel metadataId={id} /> {/* (fork) 115 原档 */}
       <LineagePanel metadataId={id} />
       <PinnedUrlsPanel metadataId={id} />
       <OutputsPanel metadataId={id} />
       <UnmaskEvidenceCard metadataId={id} />
-
       {sitesPicker.modal}
-
       <Modal
         opened={editOpen}
         onClose={() => setEditOpen(false)}
@@ -1191,14 +1188,12 @@ function TitleDetailPage() {
           </Text>
         )}
       </Modal>
-
       <MergeDialog
         metadata={item}
         opened={mergeOpen}
         onClose={() => setMergeOpen(false)}
         onMerged={invalidateDetail}
       />
-
       {thumbSrc && (
         <PosterCropDialog
           opened={cropOpen}
@@ -1213,7 +1208,6 @@ function TitleDetailPage() {
           }}
         />
       )}
-
       {coverLightboxOpen && coverSrc && (
         <FanartLightbox images={[coverSrc]} onClose={coverLightbox.close} />
       )}

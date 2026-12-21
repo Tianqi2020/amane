@@ -33,6 +33,7 @@
     "r18": "r18.dev database",
     "javlibrary_sync": "JavLibrary sync",
     "forum": "Forum download",
+    "cloud115": "115 drive",
     "ui": "Visible features",
     "reviews": "Review re-judge",
     "release_versions": "Release versions",
@@ -62,6 +63,7 @@
       "cleanup": "Discard & trash",
       "library_view": "Library display",
       "forum": "Forum download",
+      "cloud115": "115 drive",
       "llm": "LLM services",
       "ruling": "Review & rulings",
       "ui": "General",
@@ -115,6 +117,7 @@
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check",
     "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Forum links page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link",
+    "cloud115": "Organizes the files on your 115 drive. Sign-in, inventory and runs are on the \"115 drive\" page. The sign-in is stored in the local data folder, not in settings",
     "release_versions": "The movie page shows which release this movie is (DMM digital, DVD, Blu-ray, MGSTAGE bonus edition, DOD, ...), and you can change it. Used inside the app only; never written to NFO. Auto detection first finds the source products whose runtime fits the file, then takes the first version below whose conditions all match; versions that cannot be told apart by runtime are listed as alternatives. A version with all three conditions empty (such as DOD) has the same runtime as the regular release and can only be chosen by hand on the movie page. Choosing a version that has a matching product switches the runtime to that product and locks it",
     "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO",
     "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only",
@@ -2058,6 +2061,8 @@
           "javlibrary_sync": "Sync JavLibrary account",
           "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
+          "cloud115_scan": "Inventory 115 drive",
+          "cloud115_apply": "Organize 115 drive",
           "name_localize": "Generate Chinese names"
         },
         "$": {
@@ -2105,6 +2110,8 @@
             "javlibrary_sync": "Sync JavLibrary account",
             "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
+            "cloud115_scan": "Inventory 115 drive",
+            "cloud115_apply": "Organize 115 drive",
             "name_localize": "Generate Chinese names"
           }
         }
@@ -2153,7 +2160,9 @@
           "nfo_tag_repair": "Clean legacy NFO tags",
           "javlibrary_sync": "Sync JavLibrary account",
           "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
-          "forum_search": "Forum search and download"
+          "forum_search": "Forum search and download",
+          "cloud115_scan": "Inventory 115 drive",
+          "cloud115_apply": "Organize 115 drive"
         }
       },
       "start_interval_exempt_types": {
@@ -2203,6 +2212,8 @@
           "javlibrary_sync": "Sync JavLibrary account",
           "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
+          "cloud115_scan": "Inventory 115 drive",
+          "cloud115_apply": "Organize 115 drive",
           "name_localize": "Generate Chinese names"
         },
         "$": {
@@ -2250,6 +2261,8 @@
             "javlibrary_sync": "Sync JavLibrary account",
             "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
+            "cloud115_scan": "Inventory 115 drive",
+            "cloud115_apply": "Organize 115 drive",
             "name_localize": "Generate Chinese names"
           }
         }
@@ -3610,6 +3623,73 @@
       "stop_require_subtitle": {
         "label": "Also require Chinese subtitles to stop",
         "description": "On = quality must be met and Chinese subtitles must be present (a subtitle file on the forum, a title that says so, or a library video with them) before tracking stops; off = quality only"
+      }
+    },
+    "cloud115": {
+      "login_app": {
+        "label": "Sign-in slot",
+        "description": "Which 115 slot the QR sign-in uses. A slot can be online in one place only, a later sign-in replaces the earlier one. The default TV slot is usually free, so 115 Browser and your phone stay signed in. Scan again after changing it",
+        "options": {
+          "tv": "TV",
+          "wechatmini": "WeChat mini program",
+          "alipaymini": "Alipay mini program"
+        }
+      },
+      "exclude_paths": {
+        "label": "Folders to skip",
+        "description": "Paths from the root, such as /Received. Their content is not listed, organized or cleaned"
+      },
+      "archive_root": {
+        "label": "Archive folder",
+        "description": "Created in the 115 root. Videos are stored as archive folder/prefix/number"
+      },
+      "junk_extensions": {
+        "label": "Junk extensions",
+        "description": "Web shortcuts, installers, web pages and so on. Decides what is listed as junk"
+      },
+      "junk_keywords": {
+        "label": "Junk keywords",
+        "description": "A file whose name contains one of these and is within the size below also counts as junk"
+      },
+      "junk_keyword_max_mb": {
+        "label": "Size limit for the keyword rule (MB)",
+        "description": "Larger files are never judged by keyword, so a movie with such a word in its name is not deleted. 0 turns the keyword rule off"
+      },
+      "ops_per_run": {
+        "label": "Steps per run",
+        "description": "Each delete, move, rename and new folder is one step. Run again to continue"
+      },
+      "video_extensions": {
+        "label": "Video extensions",
+        "description": "Only videos get a number and are filed"
+      },
+      "subtitle_extensions": {
+        "label": "Subtitle extensions",
+        "description": "Listed in the inventory only, not organized yet"
+      },
+      "list_api": {
+        "label": "Listing API",
+        "description": "The web API returns all fields. Switch to the app API when the web one is restricted",
+        "options": {
+          "web": "Web API",
+          "app": "App API"
+        }
+      },
+      "page_size": {
+        "label": "Items per page",
+        "description": "115 allows at most 1150"
+      },
+      "request_gap_min_s": {
+        "label": "Minimum request gap (s)",
+        "description": "A random wait between two requests to 115, between the minimum and the maximum"
+      },
+      "request_gap_max_s": {
+        "label": "Maximum request gap (s)",
+        "description": "Must not be below the minimum"
+      },
+      "proxy": {
+        "label": "Proxy",
+        "description": "Proxy used for 115. Leave empty to connect directly"
       }
     },
     "ui": {
