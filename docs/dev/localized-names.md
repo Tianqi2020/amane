@@ -19,6 +19,6 @@
 
 ## 使用
 
-- NFO: `nfo.nfo_view` 按字段设置 (`nfo_*`) 换出写盘用的 `Metadata` 副本, `handlers/file.py`、`nfo_field_sync.py`、`outputs_stale_check.py` 共用同一口径; 传了下载种类 (`scraping.download_resources`) 时, 副本里这些种类的外链只留拿到的 (有资源行且不是占位图, `media/nfo_obtained.py`), 库里的地址不变, 整理在图片落盘后才取副本; 片名写中文时 `originaltitle` 写原名; 演员写中文时头像推送 (`actor_push.py`) 也按同一名字找人. 文件夹名与路径模板不读中文版.
+- NFO: `nfo.nfo_view` 按字段设置 (`nfo_*`) 换出写盘用的 `Metadata` 副本, `handlers/file.py`、`nfo_field_sync.py`、`outputs_stale_check.py` 共用同一口径; 副本里图片 / 预告片外链按种类取舍 (`media/nfo_obtained.py`): 复制进库路径的 (`Library.copy_resources` 或整理覆盖) 一个不写, 只下载的 (`scraping.download_resources`) 只留拿到的 (有资源行且不是占位图), 库里的地址不变; 整理在图片落盘后才取副本, 过期检查按各行所在库的 `copy_resources`; 片名写中文时 `originaltitle` 写原名; 演员写中文时头像推送 (`actor_push.py`) 也按同一名字找人. 文件夹名与路径模板不读中文版.
 - 搜索: 片库关键词、演员与分类名的搜索额外匹配中文版 (`repos/localized_names.py::localized_match`).
 - 界面: `web/src/lib/localized-names.ts` 一次取齐四种名字的表, 片名按需合批查; 链接、筛选参数仍用 id / 原名. 接入点 (标 `(fork)`): `FacetBadge`、海报卡片、片库表格、演员卡片 / 表格 / 详情页头、分类表格 / 标签云 / 详情页头、影片详情片名; 手动改名在详情页头 (`components/localized-names/`).
