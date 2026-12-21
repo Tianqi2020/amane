@@ -118,7 +118,7 @@ def test_ambiguous_goes_to_review(value: str, options: list[str], suggestion: st
     ],
 )
 def test_not_a_censor_mask_is_left_alone(value: str) -> None:
-    """值原样不动, 没有一处被还原; (fork) 每一处仍记一条判定 (保留 / 判不出待审, 见 ``test_unrecognized_masks_are_recorded``)."""
+    """值原样不动, 没有一处被还原; (fork) 每一处仍记一条判定 (都保留, 见 ``test_unrecognized_masks_are_recorded``)."""
     got, spans = unmask_text(value, {}, DEFAULT)
     assert got == value
     assert all(span.status in (S.KEPT, S.REVIEW) and span.fill is None and span.reason for span in spans)
@@ -139,9 +139,9 @@ def test_not_a_censor_mask_is_left_alone(value: str) -> None:
         # 英文品牌里的打码
         ("Y●uTuber", S.KEPT, UNRECOGNIZED_LATIN),
         ("T●KT●K", S.KEPT, UNRECOGNIZED_LATIN),
-        # 站点审查的打码, 词表没有能填的词: 判不出, 待审 (没有候选)
-        ("新●区●落合", S.REVIEW, UNRECOGNIZED_UNKNOWN),
-        ("●●は、僕達の性処理", S.REVIEW, UNRECOGNIZED_UNKNOWN),
+        # 站点审查的打码, 词表没有能填的词: 无源可还原, 保留 (没有候选不进待审)
+        ("新●区●落合", S.KEPT, UNRECOGNIZED_UNKNOWN),
+        ("●●は、僕達の性処理", S.KEPT, UNRECOGNIZED_UNKNOWN),
     ],
 )
 def test_unrecognized_masks_are_recorded(value: str, status: UnmaskStatus, reason: str) -> None:

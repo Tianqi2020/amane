@@ -845,7 +845,7 @@ UNRECOGNIZED_SEPARATOR = "分隔符或品牌名里的符号 (×、*), 不是打�
 UNRECOGNIZED_PLACEHOLDER = "片商原样写的泛指占位 (○ 类), 不还原, 原样保留"
 UNRECOGNIZED_MARK = "表示强调或分隔的符号 (■ ◎ 类), 不当打码, 原样保留"
 UNRECOGNIZED_LATIN = "英文品牌或缩写里的打码, 不是词表里的敏感词, 原样保留"
-UNRECOGNIZED_UNKNOWN = "站点打码 (●), 词表里没有能填的词、也没有来源给明文, 判不出写法, 待人工审"
+UNRECOGNIZED_UNKNOWN = "无源可还原, 保留: 站点打码 (●), 词表里没有能填的词、也没有来源给明文"
 
 
 _UNRECOGNIZED_REASONS = frozenset(
@@ -860,7 +860,7 @@ def _unrecognized(where: _Where, text: str, s: int, e: int) -> UnmaskSpan:
     - ``○ 〇 ◯``: 片商自己写的泛指占位 (「○○を、飼いならす」「毎回○発」), 用户 12-10: 通配一致、只有多种意思才人工审, 不还原: 保留.
     - ``■ ◎ □``: 强调 / 分隔符号: 保留.
     - ``●``: 紧挨拉丁字母的 (「Y●uTuber」「F●CK」「T●KT●K」) 是英文品牌 / 缩写里的打码, 不是词表里的敏感词: 保留;
-      其余是站点审查的打码 (「女子●生」「新●区」), 词表没有能填的词: 判不出, 进审核 (``REVIEW``, 没有候选, 由人填或保留).
+      其余是站点审查的打码 (「女子●生」「新●区」), 词表没有能填的词: 无源可还原, 保留 (``KEPT``), 不进审核 (用户 12-10: 只有多种意思才人工审).
     """
     masked = where.masked
     if all(ch in _SEPARATOR_MASKS for ch in masked):
@@ -871,7 +871,7 @@ def _unrecognized(where: _Where, text: str, s: int, e: int) -> UnmaskSpan:
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK)
     if _LATIN.search(text[s - 1 : s] + text[e : e + 1]):
         return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_LATIN)
-    return where.span(UnmaskStatus.REVIEW, reason=UNRECOGNIZED_UNKNOWN)
+    return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_UNKNOWN)
 
 
 def _judge(
