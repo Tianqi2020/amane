@@ -1,13 +1,13 @@
 import { Badge, Button, Group, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { IconAlertCircle, IconInfoCircle, IconSearch, IconTrash } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
-import { filter, LiqeError, parse } from "liqe";
 import { useMemo, useRef, type RefObject } from "react";
 import { useLocalPref } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { exhaustiveRecord } from "@/lib/exhaustive";
+import { filterLogEntries } from "@/lib/log-filter"; // (fork)
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { LogKvPairs } from "@/components/log/log-kv";
 import { LogRowBreak } from "@/components/log/log-row-break";
@@ -39,21 +39,6 @@ const LEVEL_I18N_KEY = exhaustiveRecord<LogLevel>()({
   ERROR: "logs:levels.error",
   CRITICAL: "logs:levels.critical",
 } as const satisfies Record<LogLevel, ParseKeys<["logs", "common"]>>);
-
-function matchesText(entry: LogEntry, query: string): boolean {
-  try {
-    const ast = parse(query);
-    return filter(ast, [entry]).length > 0;
-  } catch (err) {
-    if (err instanceof LiqeError) {
-      const needle = query.toLowerCase();
-      return (
-        entry.message.toLowerCase().includes(needle) || entry.source.toLowerCase().includes(needle)
-      );
-    }
-    throw err;
-  }
-}
 
 function renderLogRow(_index: number, entry: LogEntry) {
   return <LogRow entry={entry} />;
@@ -159,21 +144,11 @@ export function LogsPage() {
     );
   }
 
-  const { items: filtered, error: queryError } = useMemo(() => {
-    const byLevel =
-      levelFilter.length === 0 ? entries : entries.filter((e) => levelFilter.includes(e.level));
-    const q = query.trim();
-    if (!q) return { items: byLevel, error: null };
-    try {
-      parse(q);
-    } catch (err) {
-      return {
-        items: byLevel,
-        error: err instanceof LiqeError ? err.message : t("common:status.error"),
-      };
-    }
-    return { items: byLevel.filter((e) => matchesText(e, q)), error: null };
-  }, [entries, levelFilter, query, t]);
+  // (fork) 等级按钮选的是「显示哪些等级」, 一个都不选就什么都不显示 (`lib/log-filter.ts`).
+  const { items: filtered, queryError } = useMemo(
+    () => filterLogEntries(entries, levelFilter, query, t("common:status.error")),
+    [entries, levelFilter, query, t],
+  );
 
   function handleAutoScrollChange(checked: boolean) {
     setAutoScroll(checked);
@@ -183,6 +158,13 @@ export function LogsPage() {
   return (
     <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
       <TabToolbar
+        start={
+          entries.length > 0 ? (
+            <Text size="sm" c="dimmed">
+              {t("shownCount", { shown: filtered.length, total: entries.length })}
+            </Text>
+          ) : null
+        }
         end={
           <>
             <Switch
@@ -245,7 +227,11 @@ export function LogsPage() {
           <Group justify="center" py="xl">
             <IconAlertCircle size={16} style={{ opacity: 0.5 }} />
             <Text c="dimmed" size="sm">
-              {entries.length === 0 ? t("empty") : t("noMatch")}
+              {entries.length === 0
+                ? t("empty")
+                : levelFilter.length === 0
+                  ? t("noLevel")
+                  : t("noMatch")}
             </Text>
           </Group>
         ) : (

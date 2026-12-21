@@ -87,6 +87,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | CI 的 `pull_request` 触发不限制 base 分支 (`.github/workflows/ci.yaml`), 叠加 PR 也跑 CI | 只对 `main`、`develop` 为 base 的 PR 跑 CI | [ci.yaml](../../.github/workflows/ci.yaml) |
 | NFO 按类别设定标签写法与写入元素 (`HotSettings.nfo`) | NFO 内容自定义已排期 (#102) | [decisions.md](decisions.md) |
 | 超分成品另存 `resources-sr/`, 原图保留 | 超分就地覆盖原图 | [architecture.md](architecture.md), [data-model.md](data-model.md) |
+| 日志页等级按钮选的是「显示哪些等级」, 默认信息及以上 (`lib/log-levels.ts`, 读回 `stores/ui.ts::logLevelFilter` 时空数组回到默认) | 一个都不选 = 全部显示, 默认不选 | [frontend.md](frontend.md) |
 | 下载改为单连接流式, 删除分块下载配置 | 分块下载 | [decisions.md](decisions.md) |
 | 综合评分按人数加权并做贝叶斯修正 (`Metadata.rating`) | 评分取来源顺序第一个 | [data-model.md](data-model.md) |
 | 测试模式账本 `library/journal.py` 为进程级单例 | 禁止全局变量 | [architecture.md](architecture.md) |
