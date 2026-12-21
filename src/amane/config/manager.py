@@ -21,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from ..cloud115.api import ListApi as Cloud115ListApi  # (fork) 115 网盘整理
+from ..cloud115.api import LoginApp as Cloud115LoginApp  # (fork) 115 网盘整理
 from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.editions import EditionKind  # (fork) 版本登记表
@@ -3967,6 +3969,146 @@ class ForumConfig(SettingsModel):
         return [*listed, *(s for s in ForumSource if s not in listed)]
 
 
+_CLOUD115_BAD_NAME_CHARS = frozenset('\\/:*?"<>|')
+"""115 不允许出现在文件夹名里的字符."""
+
+
+def _cloud115_folder_path(value: str) -> str:
+    """规范成 ``/a/b`` (去首尾空白与多余的斜杠); 根目录本身不能填."""
+    parts = [part.strip() for part in value.replace("\\", "/").split("/") if part.strip()]
+    if not parts:
+        raise ValueError("文件夹路径不能为空, 也不能是根目录")
+    return "/" + "/".join(parts)
+
+
+class Cloud115Config(SettingsModel):
+    """(fork) 115 网盘整理: 扫码登录、盘点、清理垃圾与完全相同的副本、按番号归档. 登录信息存在数据目录的会话文件里, 不进设置.
+    说明见 ``docs/dev/cloud115.md``."""
+
+    login_app: Cloud115LoginApp = Field(
+        default=Cloud115LoginApp.TV,
+        description=(
+            "扫码登录占用 115 的哪个登录位 (同一登录位同时只能一处在线, 后登录的把先登录的挤下线): "
+            "tv = 电视端 (默认), wechatmini / alipaymini = 微信 / 支付宝小程序. 网页端与 115浏览器、手机 App 的登录位不提供"
+        ),
+    )
+    list_api: Cloud115ListApi = Field(
+        default=Cloud115ListApi.WEB,
+        description="列目录用的接口: web = 网页接口 (默认, 字段全); app = 手机接口 (网页接口被风控时的备选)",
+    )
+    exclude_paths: list[str] = Field(
+        default_factory=list,
+        description="盘点跳过的 115 文件夹 (从根目录写起的路径, 如 /我的接收): 里面的东西不列出、不整理、不清理",
+    )
+    archive_root: str = Field(
+        default="原档",
+        min_length=1,
+        max_length=80,
+        description="归档的根文件夹 (在 115 根目录下): 影片按 <根文件夹>/<番号前缀>/<番号>/ 存放",
+    )
+    page_size: int = Field(default=500, ge=32, le=1150, description="列目录时每页取多少项 (115 每页最多 1150)")
+    request_gap_min_s: float = Field(
+        default=2.0, ge=0.5, le=120.0, description="两次请求 115 之间间隔的下限 (秒, 随机取值)"
+    )
+    request_gap_max_s: float = Field(
+        default=5.0, ge=0.5, le=120.0, description="两次请求 115 之间间隔的上限 (秒, 随机取值)"
+    )
+    ops_per_run: int = Field(
+        default=300,
+        ge=1,
+        le=5000,
+        description="执行整理时一次最多做多少步 (删除、移动、改名、新建文件夹各算一步); 没做完的再点一次「执行」接着做",
+    )
+    video_extensions: list[str] = Field(
+        default_factory=lambda: [
+            ".mp4",
+            ".mkv",
+            ".avi",
+            ".wmv",
+            ".flv",
+            ".mov",
+            ".ts",
+            ".m2ts",
+            ".iso",
+            ".rmvb",
+            ".rm",
+            ".mpg",
+            ".mpeg",
+            ".m4v",
+            ".webm",
+            ".vob",
+            ".3gp",
+        ],
+        description="算作视频的扩展名",
+    )
+    subtitle_extensions: list[str] = Field(
+        default_factory=lambda: [".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"],
+        description="算作字幕的扩展名 (这一版只盘点, 不整理)",
+    )
+    junk_extensions: list[str] = Field(
+        default_factory=lambda: [
+            ".url",
+            ".lnk",
+            ".apk",
+            ".exe",
+            ".mht",
+            ".chm",
+            ".bat",
+            ".cmd",
+            ".scr",
+            ".vbs",
+            ".htm",
+            ".html",
+        ],
+        description="算作垃圾的扩展名 (网址快捷方式、安装包、网页等); 「清理垃圾」把它们删到 115 回收站",
+    )
+    junk_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "最新地址",
+            "防屏蔽",
+            "地址发布",
+            "永久地址",
+            "宣传",
+            "广告",
+            "扫码",
+            "加群",
+            "直播",
+            "福利",
+        ],
+        description="文件名含这些词且不超过下面的大小上限时算作垃圾 (下载站夹带的宣传文件)",
+    )
+    junk_keyword_max_mb: int = Field(
+        default=200,
+        ge=0,
+        le=100_000,
+        description="按关键词判垃圾时的文件大小上限 (MB): 更大的不算, 免得把名字里恰好带这些词的正片删掉; 0 = 关键词规则不生效",
+    )
+    proxy: str | None = Field(
+        default=None,
+        json_schema_extra={"x-secret": "url"},
+        description="访问 115 用的代理; 空 = 直连",
+    )
+
+    @field_validator("exclude_paths")
+    @classmethod
+    def _normalize_exclude_paths(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(_cloud115_folder_path(item) for item in value if item.strip()))
+
+    @field_validator("archive_root")
+    @classmethod
+    def _valid_archive_root(cls, value: str) -> str:
+        text = value.strip()
+        if not text or text in {".", ".."} or any(ch in _CLOUD115_BAD_NAME_CHARS for ch in text):
+            raise ValueError('归档根文件夹只写一个文件夹名, 不能含 \\ / : * ? " < > |')
+        return text
+
+    @model_validator(mode="after")
+    def _ordered_gap(self) -> Self:
+        if self.request_gap_max_s < self.request_gap_min_s:
+            raise ValueError("request_gap_max_s 不能小于 request_gap_min_s")
+        return self
+
+
 class HotSettings(SettingsModel):
     """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
@@ -4046,6 +4188,7 @@ class HotSettings(SettingsModel):
     series_shelf: SeriesShelfConfig = Field(default_factory=SeriesShelfConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
+    cloud115: Cloud115Config = Field(default_factory=Cloud115Config)  # (fork) 115 网盘整理
     series_catalog: SeriesCatalogConfig = Field(default_factory=SeriesCatalogConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)

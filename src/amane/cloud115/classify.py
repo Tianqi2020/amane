@@ -1,0 +1,177 @@
+"""115 上每个文件的分类、番号识别与命名规则 (纯函数, 不联网).
+
+分类只看扩展名、文件名与大小. 垃圾规则可在设置里调: 扩展名命中即算垃圾; 名字含关键词且不超过大小上限才算垃圾
+(大小上限挡住名字里恰好带「社区」「论坛」之类字样的正片).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
+
+from ..db.repos.cloud115 import Derived, library_key
+from ..parsing.file_info import parse_file_info
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Sequence
+
+    from ..config.manager import Cloud115Config
+
+IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"})
+ATTACHMENT_EXTENSIONS = frozenset({".torrent", ".txt", ".nfo", ".md5", ".sfv"})
+"""下载附带的种子与说明文件."""
+ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z", ".tar", ".gz", ".tgz"})
+_ARCHIVE_VOLUME = re.compile(r"\.(?:r\d{2,3}|\d{3}|z\d{2})$", re.IGNORECASE)
+"""分卷压缩包的后续卷: ``.r00`` / ``.001`` / ``.z01``."""
+
+_COPY_SUFFIX = re.compile(r"\s*[(（]\s*\d{1,3}\s*[)）]$")
+"""115 给同名文件自动加的编号: 「名字(1)」「名字（2）」, 前面可能有空格."""
+
+
+class Category(StrEnum):
+    DIR = "dir"
+    VIDEO = "video"
+    SUBTITLE = "subtitle"
+    IMAGE = "image"
+    ATTACHMENT = "attachment"
+    ARCHIVE = "archive"
+    JUNK = "junk"
+    OTHER = "other"
+
+
+@dataclass(frozen=True, slots=True)
+class Classifier:
+    video_extensions: frozenset[str]
+    subtitle_extensions: frozenset[str]
+    junk_extensions: frozenset[str]
+    junk_keywords: tuple[str, ...]
+    junk_keyword_max_bytes: int
+
+    @property
+    def fingerprint(self) -> str:
+        """规则的指纹: 规则变了, 已存的分类要重算."""
+        text = "|".join(
+            [
+                ",".join(sorted(self.video_extensions)),
+                ",".join(sorted(self.subtitle_extensions)),
+                ",".join(sorted(self.junk_extensions)),
+                ",".join(self.junk_keywords),
+                str(self.junk_keyword_max_bytes),
+            ]
+        )
+        return hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+
+    @classmethod
+    def from_config(cls, cfg: Cloud115Config) -> Classifier:
+        return cls(
+            video_extensions=normalize_extensions(cfg.video_extensions),
+            subtitle_extensions=normalize_extensions(cfg.subtitle_extensions),
+            junk_extensions=normalize_extensions(cfg.junk_extensions),
+            junk_keywords=tuple(word.strip() for word in cfg.junk_keywords if word.strip()),
+            junk_keyword_max_bytes=cfg.junk_keyword_max_mb * 1024 * 1024,
+        )
+
+    def junk_reason(self, name: str, size: int) -> str | None:
+        """判为垃圾的依据 (给人看的); 不是垃圾为空."""
+        ext = PurePosixPath(name).suffix.lower()
+        if ext in self.junk_extensions:
+            return f"扩展名 {ext}"
+        word = self.junk_keyword(name, size)
+        return f"名字含「{word}」" if word is not None else None
+
+    def junk_keyword(self, name: str, size: int) -> str | None:
+        """命中的垃圾关键词 (超过大小上限的不算)."""
+        if self.junk_keyword_max_bytes <= 0 or size > self.junk_keyword_max_bytes:
+            return None
+        folded = name.casefold()
+        return next((word for word in self.junk_keywords if word and word.casefold() in folded), None)
+
+    def classify(self, name: str, size: int, *, is_dir: bool) -> Category:
+        if is_dir:
+            return Category.DIR
+        ext = PurePosixPath(name).suffix.lower()
+        if ext in self.junk_extensions or self.junk_keyword(name, size) is not None:
+            return Category.JUNK
+        if ext in self.video_extensions:
+            return Category.VIDEO
+        if ext in self.subtitle_extensions:
+            return Category.SUBTITLE
+        if ext in IMAGE_EXTENSIONS:
+            return Category.IMAGE
+        if ext in ATTACHMENT_EXTENSIONS:
+            return Category.ATTACHMENT
+        if ext in ARCHIVE_EXTENSIONS or _ARCHIVE_VOLUME.search(name):
+            return Category.ARCHIVE
+        return Category.OTHER
+
+
+def normalize_extensions(values: Collection[str]) -> frozenset[str]:
+    return frozenset(v if v.startswith(".") else f".{v}" for v in (x.strip().lower() for x in values) if v.strip("."))
+
+
+@dataclass(frozen=True, slots=True)
+class Recognized:
+    number: str | None
+    source: str | None
+    """``name`` (文件名) 或 ``folder`` (上级文件夹名); 没认出为空."""
+    cd: int | None
+
+
+def derive(classifier: Classifier, name: str, size: int, *, is_dir: bool, folders: Sequence[str]) -> Derived:
+    """一项的分类与番号. 目录只认自己的名字; 垃圾不认番号."""
+    category = classifier.classify(name, size, is_dir=is_dir)
+    if category is Category.JUNK:
+        return Derived(category=category.value, number=None, number_from=None, cd=None)
+    if is_dir:
+        number = parse_file_info(text=name).number
+        return Derived(category=category.value, number=number, number_from="name" if number else None, cd=None)
+    found = recognize(name, folders)
+    return Derived(category=category.value, number=found.number, number_from=found.source, cd=found.cd)
+
+
+def recognize(name: str, folders: Sequence[str]) -> Recognized:
+    """先认文件名, 认不出再从近到远认上级文件夹名. 分集号只取文件名上的. 认不出不猜 (不把原文当番号)."""
+    stem = PurePosixPath(name).stem
+    info = parse_file_info(text=stem)
+    if info.number:
+        return Recognized(info.number, "name", info.cd)
+    for folder in reversed(folders):
+        found = parse_file_info(text=folder).number
+        if found:
+            return Recognized(found, "folder", info.cd)
+    return Recognized(None, None, info.cd)
+
+
+match_key = library_key
+"""番号的比对键 (与 ``javlibrary_sync.codes.fold_key``、``crawlers.parsing.fold_number`` 同口径)."""
+
+
+def number_prefix(number: str) -> str:
+    prefix = parse_file_info(text=number).prefix
+    return (prefix or number.split("-", 1)[0]).upper()
+
+
+def has_copy_suffix(name: str) -> bool:
+    """115 自动加编号的副本名 (「x(1).mp4」「x（2）.mp4」)."""
+    return _COPY_SUFFIX.search(PurePosixPath(name).stem) is not None
+
+
+def looks_truncated(name: str) -> bool:
+    """115 把超长名字截断后补「..」."""
+    stem = PurePosixPath(name).stem
+    return stem.endswith("..") or name.endswith("..")
+
+
+def target_name(number: str, cd: int | None, original: str) -> str:
+    """归档后的文件名: ``<番号>[-CD<n>].<扩展名>``; 扩展名小写, 保留原扩展名."""
+    ext = PurePosixPath(original).suffix.lower()
+    return f"{number.upper()}{f'-CD{cd}' if cd else ''}{ext}"
+
+
+def target_folders(root: str, number: str) -> tuple[str, str, str]:
+    """归档目录: ``<根目录>/<番号前缀>/<番号>``."""
+    return (root, number_prefix(number), number.upper())

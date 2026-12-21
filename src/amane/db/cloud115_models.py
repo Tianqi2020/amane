@@ -1,0 +1,94 @@
+"""115 网盘整理的三张表 (fork 自有; 业务见 ``amane.cloud115``).
+
+- ``cloud115_files``: 115 文件索引, 每个文件或目录一行 (根目录 id 为 ``"0"``), 由盘点写入. 不对 ``metadata`` 建外键:
+  文件与影片按番号的比对键 (``match_key``) 在查询时对上, 片库里还没有的番号同样要留着.
+- ``cloud115_scans``: 每次盘点一行; 没做完的盘点下次接着列.
+- ``cloud115_ops``: 整理时对 115 做的每一步 (新建目录、移动、改名、删到回收站), 按批次 (任务 id) 撤销.
+"""
+
+from datetime import UTC, datetime
+
+import sqlalchemy as sa
+from sqlmodel import Field, SQLModel
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Cloud115File(SQLModel, table=True):
+    __tablename__ = "cloud115_files"  # type: ignore[assignment]
+
+    id: str = Field(primary_key=True)
+    """115 的文件或目录 id."""
+    parent_id: str = Field(index=True)
+    is_dir: bool
+    name: str
+    path: str = Field(index=True)
+    """从根目录算起的完整路径 (``/a/b/c.mp4``; 根目录为 ``/``), 盘点时按上级目录拼出."""
+    size: int = Field(default=0, sa_type=sa.BigInteger)
+    sha1: str | None = Field(default=None, index=True)
+    pick_code: str | None = None
+    duration_s: int | None = None
+    definition: int | None = None
+    """115 的清晰度档位 (见 ``cloud115.api.Entry.definition``)."""
+    uploaded_at: datetime | None = None
+    category: str = Field(default="other", index=True)
+    """``cloud115.classify.Category``; 规则变了会整表重算."""
+    number: str | None = None
+    """从文件名或上级文件夹名认出的番号."""
+    number_from: str | None = None
+    cd: int | None = None
+    manual_number: str | None = None
+    """用户手动认领的番号, 优先于 ``number``; 空串表示用户确认「这不是影片」."""
+    match_key: str | None = Field(default=None, index=True)
+    """生效番号的比对键 (``classify.match_key``), 与片库番号对上用."""
+    hold: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    """用户标了「不整理」: 整理清单不动它."""
+    excluded: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    """目录在「不盘点的文件夹」里: 只留这一行, 下面的内容不列."""
+    seen_scan: int = Field(default=0, index=True)
+    """最近一次列到它的盘点 id; 盘点做完时没列到的行删除."""
+    listed_scan: int | None = None
+    """目录: 哪一次盘点把它下面全部列完了."""
+
+
+class Cloud115Scan(SQLModel, table=True):
+    __tablename__ = "cloud115_scans"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    started_at: datetime = Field(default_factory=_utcnow)
+    finished_at: datetime | None = None
+    dirs_listed: int = 0
+    entries_seen: int = 0
+    stopped: str | None = None
+    """最近一次中途停下的原因类别 (``cloud115.errors.StopReason``); 做完后清空."""
+    rules_fp: str | None = None
+    """写入 ``category`` 时用的分类规则指纹; 与当前规则不一致时整表重算."""
+
+
+class Cloud115Op(SQLModel, table=True):
+    __tablename__ = "cloud115_ops"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    batch: int = Field(index=True)
+    """所属批次: 执行它的 CLOUD115_APPLY 任务 id."""
+    kind: str
+    """``mkdir`` / ``move`` / ``rename`` / ``delete``."""
+    reason: str
+    """``junk`` / ``identical`` / ``organize``."""
+    file_id: str
+    name_before: str | None = None
+    name_after: str | None = None
+    parent_before: str | None = None
+    parent_after: str | None = None
+    path_before: str | None = None
+    path_after: str | None = None
+    size: int = Field(default=0, sa_type=sa.BigInteger)
+    sha1: str | None = None
+    status: str = "done"
+    """``done`` / ``undone`` / ``undo_failed``."""
+    error: str | None = None
+    """撤销失败的原因 (115 的错误码与提示)."""
+    created_at: datetime = Field(default_factory=_utcnow)
+    undone_at: datetime | None = None
