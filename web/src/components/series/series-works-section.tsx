@@ -381,7 +381,7 @@ function WorkCardView({
   const { t } = useTranslation("seriesGaps");
   const release = formatReleaseYearMonth(work.release);
   return (
-    <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
+    <Card padding={0} radius="md" withBorder h="100%" style={{ overflow: "hidden" }}>
       <Box pos="relative">
         <SeriesWorkCover work={work} readOnly={readOnly} />
         <Group gap={4} pos="absolute" top={6} left={6}>
@@ -423,7 +423,7 @@ function WorkCardView({
           )}
         </Group>
       </Box>
-      <Stack gap={4} p="xs">
+      <Stack gap={4} p="xs" flex={1}>
         <Group gap="xs" justify="space-between" wrap="nowrap" data-testid="work-number-row">
           <Text size="sm" fw={600} ff="monospace">
             {work.number}
@@ -455,7 +455,12 @@ function WorkCardView({
             {t("notInSource")}
           </Text>
         )}
-        {footer}
+        {footer && (
+          // 标题、演员等行可有可无: 按钮行贴卡片底部, 同一行的卡片按钮对齐
+          <Box mt="auto" data-testid="work-card-footer">
+            {footer}
+          </Box>
+        )}
       </Stack>
     </Card>
   );

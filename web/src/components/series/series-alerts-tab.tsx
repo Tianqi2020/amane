@@ -43,9 +43,9 @@ function AlertCard({
   });
   const release = formatReleaseYearMonth(item.release);
   return (
-    <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
+    <Card padding={0} radius="md" withBorder h="100%" style={{ overflow: "hidden" }}>
       <SeriesWorkCover work={item} />
-      <Stack gap={4} p="xs">
+      <Stack gap={4} p="xs" flex={1}>
         {ui.badge && (
           <Group gap={4}>
             <DownloadBadge
@@ -75,7 +75,8 @@ function AlertCard({
             time: new Date(item.first_seen_at).toLocaleString(),
           })}
         </Text>
-        <Group gap={6}>
+        {/* 下载角标、标题可有可无: 按钮行贴卡片底部, 同一行的卡片按钮对齐 */}
+        <Group gap={6} mt="auto">
           <Button
             size="compact-xs"
             variant="light"
