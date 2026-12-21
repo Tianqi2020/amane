@@ -1476,9 +1476,10 @@ async def test_fetch_switches_even_when_the_standard_page_is_within_the_user_tol
 
 @pytest.mark.asyncio
 async def test_fetch_does_not_switch_when_the_two_editions_cannot_be_told_apart() -> None:
-    """普通 120 / 特典 125, 文件 123.7: 两版只差 5 分 (<= 2 x 贴合窗口), 分不开; 普通版在用户容差内, 不换."""
+    """普通 120 / 特典 125, 文件 122.8: 两版只差 5 分 (<= 2 x 贴合窗口), 分不开, 离两版的差距 2.8 / 2.2 分相差不到 1 分; 不换.
+    (fork) 文件 123.7 时特典版明显更近 (差 1.3 分 对 3.7 分), 最接近的最优先, 会换.)"""
     client = _edition_client((_DIGITAL_URL, _MONO_URL, _DIGITAL_V_URL), v_minutes=125)
-    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(123.7)))
+    meta = await DmmCrawler(client).fetch(SearchQuery("START-331", file_duration=_file(122.8)))
     assert meta is not None and meta.title != "特典版" and meta.edition is None
 
 
