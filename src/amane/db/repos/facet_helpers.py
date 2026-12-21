@@ -90,6 +90,7 @@ from ..repo_types import (
     _facet_primary_order,
     _utcnow,
 )
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
@@ -2534,7 +2535,7 @@ def _favorite_entity(
 
 def _scalar_match(name: Any, zh_kind: NameKind | None, pattern: str) -> Any:
     """(fork) 分类名命中, 或它的中文版命中."""
-    match = col(name).ilike(pattern)
+    match = col(name).ilike(pattern, escape=LIKE_ESCAPE)
     return match if zh_kind is None else or_(match, localized_match(zh_kind, name, pattern))
 
 
@@ -2600,20 +2601,22 @@ async def _list_link_facets(
 
     def _match(pattern: str) -> Any:
         """展示名命中; Actor 额外以 EXISTS 命中别名行, 不产生重复行."""
-        match = col(entity.name).ilike(pattern)
+        match = col(entity.name).ilike(pattern, escape=LIKE_ESCAPE)
         if (zh_kind := FACET_NAME_KINDS.get(spec.kind)) is not None:  # (fork) 中文版也能搜到
             match = or_(match, localized_match(zh_kind, entity.name, pattern))
         if spec.alias_model is not None:
             alias = spec.alias_model
             match = or_(
                 match,
-                select(alias.id).where(col(alias.actor_id) == col(entity.id), col(alias.name).ilike(pattern)).exists(),
+                select(alias.id)
+                .where(col(alias.actor_id) == col(entity.id), col(alias.name).ilike(pattern, escape=LIKE_ESCAPE))
+                .exists(),
             )
         return match
 
     base = select(entity)
     if search:
-        base = base.where(_match(f"%{search}%"))
+        base = base.where(_match(contains_pattern(search)))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
@@ -2633,7 +2636,7 @@ async def _list_link_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(_match(f"%{search}%"))
+        stmt = stmt.where(_match(contains_pattern(search)))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()
@@ -2658,7 +2661,7 @@ async def _list_scalar_facets(
     base = select(entity)
     zh_kind = FACET_NAME_KINDS.get(spec.kind)  # (fork) 中文版也能搜到
     if search:
-        base = base.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
+        base = base.where(_scalar_match(entity.name, zh_kind, contains_pattern(search)))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
@@ -2678,7 +2681,7 @@ async def _list_scalar_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
+        stmt = stmt.where(_scalar_match(entity.name, zh_kind, contains_pattern(search)))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()
