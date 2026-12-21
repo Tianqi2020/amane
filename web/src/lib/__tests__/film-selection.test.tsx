@@ -1,7 +1,10 @@
-import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { MantineProvider } from "@mantine/core";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { useEffect } from "react";
+import { afterEach, describe, expect, it } from "vitest";
 
 import type { MetadataListItem } from "@/client/types.gen";
+import { FilmGroupCheckbox } from "@/components/media/film-selection";
 import { useAddFilms, useFilmSelection, usePosterSelection } from "@/hooks/use-film-selection";
 
 function film(id: number): MetadataListItem {
@@ -85,5 +88,48 @@ describe("海报墙多选", () => {
     });
     expect(picked()).toEqual([3]);
     expect(result.current.adder.busy).toBe(false);
+  });
+});
+
+describe("系列行的全选", () => {
+  afterEach(cleanup);
+
+  it("一行没加载完时每次都重新取整个系列: 再选上的是影片现在的状态", async () => {
+    const versions = [null, "2026-01-02T00:00:00Z"];
+    const picked: (string | null | undefined)[][] = [];
+    function Row() {
+      const selection = useFilmSelection("a");
+      const { active, toggleMode } = selection;
+      useEffect(() => {
+        if (!active) toggleMode();
+      });
+      picked.push(selection.films.map((item) => item.discarded_at));
+      return (
+        <FilmGroupCheckbox
+          selection={selection}
+          loaded={[film(1)]}
+          all={{
+            total: 2,
+            fetch: () => {
+              const discarded_at = versions.shift();
+              return Promise.resolve([film(1), film(2)].map((item) => ({ ...item, discarded_at })));
+            },
+          }}
+          label="选中系列"
+        />
+      );
+    }
+    render(
+      <MantineProvider>
+        <Row />
+      </MantineProvider>,
+    );
+    const click = () => act(async () => void fireEvent.click(screen.getByLabelText("选中系列")));
+    await click();
+    expect(picked.at(-1)).toEqual([null, null]);
+    await click();
+    expect(picked.at(-1)).toEqual([]);
+    await click();
+    expect(picked.at(-1)).toEqual(["2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z"]);
   });
 });

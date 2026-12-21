@@ -131,7 +131,8 @@ export function FilmGroupCheckbox({
       disabled={busy || loaded.length === 0}
       onChange={() => {
         if (checked) selection.remove(films);
-        else void addFilms(films.length >= all.total ? films : fetchWhole);
+        // 上次取回的不拿来再选: 其间影片可能弃置或撤销过, 选中的要是现在的状态.
+        else void addFilms(loaded.length >= all.total ? loaded : fetchWhole);
       }}
     />
   );
