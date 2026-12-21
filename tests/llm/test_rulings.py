@@ -1,6 +1,5 @@
 """大模型裁决答复的留存与复用 (``llm/rulings.py`` 与 ``_BaseAdjudicator._ask_kept``). 模型经 ``FunctionModel`` 驱动, 不触网."""
 
-import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator
@@ -22,7 +21,6 @@ from amane.llm.adjudicator import (
     call_signature,
 )
 from amane.llm.claude_cli import answer_model
-from amane.llm.offline import OfflineGate, offline_gate
 from amane.llm.rulings import CallSignature, RulingStore, attach_scope_metadata, redact_url, ruling_scope
 
 F = MetadataField
@@ -273,57 +271,3 @@ def test_scrape_payload_readjudicate_is_off_and_hidden_by_default() -> None:
     assert payload.readjudicate is False
     assert "readjudicate" not in payload.model_dump()
     assert ScrapePayload(number="ABC-123", readjudicate=True).model_dump()["readjudicate"] is True
-
-
-WORDS = ["女子校生", "女子高生"]
-WORD_OK = '{"choice": "女子高生", "confidence": 0.9, "reason": "常见"}'
-
-
-@pytest.mark.asyncio
-async def test_word_question_is_asked_once_across_films_and_kept_even_when_forced(store: RulingStore) -> None:
-    """全库同一打码: 同一组候选词只问一次; 别的片 (另一个裁决器实例、强制重问) 都取留存."""
-    scripted = _Scripted(WORD_OK, WORD_OK)
-    first = await _adjudicator(scripted, store).adjudicate_unmask_word("ABC-1", WORDS)
-    with ruling_scope(force=True):
-        second = await _adjudicator(scripted, store).adjudicate_unmask_word("ABC-2", list(reversed(WORDS)))
-    assert first == second and first is not None and first.choice == "女子高生"
-    assert scripted.calls == 1
-
-
-@pytest.mark.asyncio
-async def test_concurrent_word_questions_share_one_request() -> None:
-    """没配留存时也只问一次; 同一时刻几部片问同一个键, 排队后后面的直接用前面的答案."""
-    scripted = _Scripted(WORD_OK, WORD_OK, WORD_OK)
-    adjudicator = _adjudicator(scripted, None)
-    answers = await asyncio.gather(*(adjudicator.adjudicate_unmask_word(f"ABC-{i}", WORDS) for i in range(3)))
-    assert scripted.calls == 1 and len({a.choice for a in answers if a is not None}) == 1
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [None, "我不能回答这个问题"],  # 请求失败 / 拒答 (答复不合规)
-)
-@pytest.mark.asyncio
-async def test_failed_word_question_is_not_retried_for_a_while(store: RulingStore, bad: str | None) -> None:
-    scripted = _Scripted(bad, WORD_OK)
-    adjudicator = _adjudicator(scripted, store)
-    assert await adjudicator.adjudicate_unmask_word("ABC-1", WORDS) is None
-    assert await adjudicator.adjudicate_unmask_word("ABC-2", WORDS) is None
-    assert scripted.calls == 1
-    # 重建裁决器 (改设置 / 重启) 后再问
-    again = await _adjudicator(scripted, store).adjudicate_unmask_word("ABC-3", WORDS)
-    assert again is not None and scripted.calls == 2
-
-
-@pytest.mark.asyncio
-async def test_offline_word_question_uses_kept_answer_and_does_not_block_later_asks(store: RulingStore) -> None:
-    """离线重算 (不调模型): 有留存就用, 没有返回 None 且不进「暂不再问」, 之后允许调模型时照常问."""
-    scripted = _Scripted(WORD_OK)
-    adjudicator = _adjudicator(scripted, store)
-    with offline_gate(OfflineGate()) as gate:
-        assert await adjudicator.adjudicate_unmask_word("ABC-1", WORDS) is None
-    assert gate.needs_model and scripted.calls == 0
-    assert await adjudicator.adjudicate_unmask_word("ABC-1", WORDS) is not None
-    with offline_gate(OfflineGate()):
-        kept = await _adjudicator(scripted, store).adjudicate_unmask_word("ABC-2", WORDS)
-    assert kept is not None and scripted.calls == 1

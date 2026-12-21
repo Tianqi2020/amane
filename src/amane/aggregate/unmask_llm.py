@@ -6,15 +6,13 @@
   补的字 (旧 NFO 不是真源, 题面里把它的补字换回打码) 都照样问或不问, 但**不把旧 NFO 的补字当提示**.
 - 答案必须落在候选里, 把握度不低于门槛 (``nfo_import.min_confidence``); 否则这一处仍待审. 采用的记 ``method=llm``、把握度与理由,
   审核页能看到, 人工判定 (第二层) 优先于它, 用户可以改判.
-- (fork) 几个整词都能填的处 (有 ``unmask_word.word_key``) 全库同一个判定: 裁决器能按键作答 (``UnmaskWordAsker``) 时每个键问一次,
-  不再逐部问; 这次没问成 (请求失败、离线重算没有留存) 的只沿用这部上次的答案, 不改为逐部发问 (免得同一个词各部答得不一样).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -22,7 +20,6 @@ from pydantic import BaseModel, Field
 
 from ..enums import MetadataField
 from .unmask import FieldUnmask, UnmaskMethod, UnmaskSpan, UnmaskStatus
-from .unmask_word import WordAnswer, apply_word_answers, key_words, word_key
 
 _WINDOW = 40
 """题面里打码两侧各取几个字."""
@@ -40,8 +37,6 @@ class UnmaskQuestion:
     window: str
     """打码处前后的原文 (打码原样保留)."""
     options: tuple[str, ...]
-    keyed: bool = False
-    """(fork) 这一处有全库同一打码的键 (``unmask_word.word_key``)."""
 
 
 class UnmaskRuling(BaseModel):
@@ -81,27 +76,21 @@ def _window(record: FieldUnmask, span: UnmaskSpan) -> str:
     return text[max(0, begin - _WINDOW) : finish + _WINDOW]
 
 
-def build_questions(records: Sequence[FieldUnmask], skip: Collection[str] = ()) -> list[UnmaskQuestion]:
-    """可问的处逐个出题; 键在 ``skip`` 里的处 (全库判定已答过) 不出."""
+def build_questions(records: Sequence[FieldUnmask]) -> list[UnmaskQuestion]:
     out: list[UnmaskQuestion] = []
     for record in records:
         for span in record.spans:
-            if not askable(span):
-                continue
-            key = word_key(span)
-            if key is not None and key in skip:
-                continue
-            out.append(
-                UnmaskQuestion(
-                    id=len(out) + 1,
-                    field=record.field,
-                    start=span.start,
-                    masked=span.masked,
-                    window=_window(record, span),
-                    options=tuple(span.options),
-                    keyed=key is not None,
+            if askable(span):
+                out.append(
+                    UnmaskQuestion(
+                        id=len(out) + 1,
+                        field=record.field,
+                        start=span.start,
+                        masked=span.masked,
+                        window=_window(record, span),
+                        options=tuple(span.options),
+                    )
                 )
-            )
     return out
 
 
@@ -238,19 +227,8 @@ class UnmaskAsker(Protocol):
         ...
 
 
-@runtime_checkable
-class UnmaskWordAsker(Protocol):
-    """(fork) 能按全库同一打码的键作答的裁决器."""
-
-    async def adjudicate_unmask_word(self, number: str, words: Sequence[str]) -> WordAnswer | None:
-        """``number`` 只用于记录是哪部片触发的; 请求失败或答复不是约定的 JSON 返回 None."""
-        ...
-
-
 @dataclass
 class LlmUnmaskStats:
-    words: int = 0
-    """(fork) 按全库同一打码的键问 (或取留存) 的键数."""
     asked: int = 0
     adopted: int = 0
     failed: int = 0
@@ -271,19 +249,12 @@ async def resolve_with_llm(
 
     ``prior`` 是库里这部当前的还原记录: 原文与候选没变的处沿用上次大模型的答案, 不再问 (``stats.cached`` 计数)."""
     stats = LlmUnmaskStats()
-    original = list(records)
-    if asker is None or not build_questions(original):
-        return original, stats
-    records = original
-    word_keys: set[str] = set()
-    by_word = isinstance(asker, UnmaskWordAsker)
-    if by_word:
-        records, word_keys = await _resolve_words(asker, number, records, min_confidence, stats)
-    questions = build_questions(records, skip=word_keys)
+    questions = build_questions(records)
+    if asker is None or not questions:
+        return list(records), stats
     rulings: dict[int, UnmaskRuling] = cached_rulings(records, questions, prior)
     stats.cached = len(rulings)
-    # 有键而这次没问成的处只沿用上次的答案, 不逐部问
-    to_ask = [q for q in questions if q.id not in rulings and not (by_word and q.keyed)]
+    to_ask = [q for q in questions if q.id not in rulings]
     for i in range(0, len(to_ask), _BATCH):
         batch = to_ask[i : i + _BATCH]
         stats.asked += len(batch)
@@ -294,33 +265,6 @@ async def resolve_with_llm(
         rulings.update(answered)
     out = apply_rulings(records, questions, rulings, min_confidence)
     stats.adopted = sum(
-        1 for a, b in zip(original, out, strict=True) for x, y in zip(a.spans, b.spans, strict=True) if x is not y
+        1 for a, b in zip(records, out, strict=True) for x, y in zip(a.spans, b.spans, strict=True) if x is not y
     )
     return out, stats
-
-
-async def _resolve_words(
-    asker: UnmaskWordAsker,
-    number: str,
-    records: list[FieldUnmask],
-    min_confidence: float,
-    stats: LlmUnmaskStats,
-) -> tuple[list[FieldUnmask], set[str]]:
-    """可问且有键的处按键各问一次并套答案; 返回 (新记录, 得到答复的键). 答「定不了」或把握度不够的键也算答过 (那些处仍待审, 不再逐部问)."""
-    spans: dict[str, int] = {}
-    ids: set[int] = set()
-    for record in records:
-        for span in record.spans:
-            key = word_key(span) if askable(span) else None
-            if key is not None:
-                spans[key] = spans.get(key, 0) + 1
-                ids.add(id(span))
-    answers: dict[str, WordAnswer] = {}
-    for key, count in spans.items():
-        stats.words += 1
-        answer = await asker.adjudicate_unmask_word(number, key_words(key))
-        if answer is None:
-            stats.failed += count
-            continue
-        answers[key] = answer
-    return apply_word_answers(records, answers, min_confidence, ids), set(answers)

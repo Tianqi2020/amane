@@ -1,4 +1,4 @@
-"""全库同一打码只定一次: 键、全库人工判定、按键问一次大模型 (假裁决器)、答复解析."""
+"""全库同一打码: 键、全库人工判定; 大模型照旧逐部问 (假裁决器)."""
 
 from __future__ import annotations
 
@@ -8,14 +8,7 @@ import pytest
 
 from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskSpan, UnmaskStatus, unmask_text
 from amane.aggregate.unmask_llm import UnmaskQuestion, UnmaskRuling, resolve_with_llm
-from amane.aggregate.unmask_word import (
-    WordAnswer,
-    WordDecision,
-    apply_word_decisions,
-    build_word_prompt,
-    parse_word_answer,
-    word_key,
-)
+from amane.aggregate.unmask_word import WordDecision, apply_word_decisions, word_key
 from amane.enums import MetadataField, UnmaskDecisionAction
 
 A = UnmaskDecisionAction
@@ -88,95 +81,26 @@ def test_apply_word_decisions_leaves_decided_spans() -> None:
     assert out.spans == [kept]
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        (
-            '{"choice": "女子高生", "confidence": 0.8, "reason": "常见"}',
-            WordAnswer(choice="女子高生", confidence=0.8, reason="常见"),
-        ),
-        ('<think>x</think>答: {"choice": null, "confidence": 0.1}', WordAnswer(choice=None, confidence=0.1)),
-        ('{"choice": "女子大生", "confidence": 0.9}', WordAnswer(choice=None, confidence=0, reason="答案不在候选词里")),
-        ('{"choice": "女子高生", "confidence": 3}', None),  # 把握度超出 0..1
-        ("我不能回答", None),
-        ("", None),
-        (None, None),
-    ],
-)
-def test_parse_word_answer(text: str | None, expected: WordAnswer | None) -> None:
-    assert parse_word_answer(text, ["女子校生", "女子高生"]) == expected
+class _Asker:
+    """逐部作答的假裁决器: 记下每次的题 (测「有键的处也逐部、带上下文问」)."""
 
-
-def test_word_prompt_has_only_the_sorted_words() -> None:
-    assert build_word_prompt(["女子高生", "女子校生"]) == build_word_prompt(["女子校生", "女子高生"])
-    assert "●" not in build_word_prompt(["女子高生", "女子校生"])
-
-
-class _WordAsker:
-    """能按键作答的假裁决器; 逐部的题一律记下 (测「有键的处不逐部问」)."""
-
-    def __init__(self, answer: WordAnswer | None) -> None:
-        self.answer = answer
-        self.words: list[list[str]] = []
+    def __init__(self) -> None:
         self.per_film: list[Sequence[UnmaskQuestion]] = []
 
     async def adjudicate_unmask(
         self, number: str, title: str, questions: Sequence[UnmaskQuestion]
     ) -> dict[int, UnmaskRuling] | None:
         self.per_film.append(questions)
-        return {q.id: UnmaskRuling(id=q.id, choice=q.options[0], confidence=0.99) for q in questions}
-
-    async def adjudicate_unmask_word(self, number: str, words: Sequence[str]) -> WordAnswer | None:
-        self.words.append(list(words))
-        return self.answer
+        return {q.id: UnmaskRuling(id=q.id, choice=q.options[-1], confidence=0.99) for q in questions}
 
 
-@pytest.mark.parametrize(
-    ("answer", "applied", "failed"),
-    [
-        (WordAnswer(choice="女子高生", confidence=0.9, reason="常见"), 2, 0),
-        (WordAnswer(choice="女子高生", confidence=0.5), 0, 0),  # 把握度不够: 仍待审, 不逐部问
-        (WordAnswer(choice=None, confidence=0.2), 0, 0),  # 定不了: 仍待审, 不逐部问
-        (None, 0, 2),  # 没问成: 仍待审, 不改为逐部问
-    ],
-)
 @pytest.mark.asyncio
-async def test_resolve_asks_each_word_key_once(answer: WordAnswer | None, applied: int, failed: int) -> None:
+async def test_keyed_spans_are_still_asked_per_film_with_their_context() -> None:
+    """全库判定只由人定: 有键的处大模型照旧逐部问, 题面带这部的上下文 (同一组候选在不同片里该填的字不同)."""
     record = _record("女子●生と女子●生")
-    asker = _WordAsker(answer)
+    assert all(word_key(span) is not None for span in record.spans)
+    asker = _Asker()
     [out], stats = await resolve_with_llm(asker, "ABC-1", "", [record], 0.7)
-    assert len(asker.words) == 1 and asker.per_film == []
-    assert (stats.words, stats.adopted, stats.failed) == (1, applied, failed)
-    picked = [s for s in out.spans if s.status is UnmaskStatus.APPLIED]
-    assert len(picked) == applied
-    assert all(s.method is UnmaskMethod.LLM and s.by_word and s.fill == "高" for s in picked)
-    if applied:
-        assert out.restored == "女子高生と女子高生"
-
-
-@pytest.mark.asyncio
-async def test_resolve_keeps_last_answer_when_the_word_question_fails() -> None:
-    """这次没问成 (离线重算没有留存等): 原文与候选没变的处沿用这部上次大模型的答案."""
-    record = _record("女子●生")
-    [span] = record.spans
-    prior = record.model_copy(
-        update={
-            "spans": [
-                span.model_copy(
-                    update={"status": UnmaskStatus.APPLIED, "fill": "校", "method": UnmaskMethod.LLM, "confidence": 0.9}
-                )
-            ]
-        }
-    )
-    [out], stats = await resolve_with_llm(_WordAsker(None), "ABC-1", "", [record], 0.7, [prior])
-    assert (out.spans[0].fill, stats.cached) == ("校", 1)
-
-
-@pytest.mark.asyncio
-async def test_spans_without_a_word_key_are_still_asked_per_film() -> None:
-    span = UnmaskSpan(start=0, end=1, masked="●", context="", status=UnmaskStatus.REVIEW, options=["校", "高"])
-    record = FieldUnmask(field=MetadataField.TITLE, original="●", restored="●", spans=[span])
-    asker = _WordAsker(WordAnswer(choice="女子高生", confidence=0.9))
-    [out], stats = await resolve_with_llm(asker, "ABC-1", "", [record], 0.7)
-    assert asker.words == [] and len(asker.per_film) == 1
-    assert (out.restored, stats.asked) == ("校", 1)
+    [questions] = asker.per_film
+    assert [q.window for q in questions] == ["女子●生と女子●生"] * 2
+    assert stats.asked == 2 and all(s.method is UnmaskMethod.LLM and not s.by_word for s in out.spans)

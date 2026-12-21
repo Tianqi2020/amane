@@ -8,12 +8,10 @@
 简介组被模型明确拒答 (正文或「无法判断」的理由开头是拒绝) 时, 按固定规则保留 NFO 简介 (``PLOT_REFUSAL_REASON``), 不转人工.
 """
 
-import asyncio
 import functools
 import hashlib
 import json
 import re
-import time
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -45,7 +43,6 @@ from ..aggregate.unmask_llm import (
 )
 from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
 from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
-from ..aggregate.unmask_word import WORD_SYSTEM_PROMPT, WordAnswer, build_word_prompt, parse_word_answer
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..db.models import ReviewSuggestionKind
@@ -348,12 +345,6 @@ class _BaseAdjudicator:
 
     _store: RulingStore | None = None
     _signature: CallSignature | None = None
-    _word_locks: dict[str, asyncio.Lock] | None = None
-    """(fork) 全库同一打码的键 → 进程内排队的锁 (同一时刻只一路问同一个键)."""
-    _word_failed: dict[str, float] | None = None
-    """(fork) 键 → 这次没答成 (请求失败、拒答、答复不合规) 后暂不再问的截止时刻 (``time.monotonic``)."""
-    _word_answers: dict[str, WordAnswer] | None = None
-    """(fork) 键 → 已得到的答案 (没配留存时也只问一次)."""
 
     def keep_rulings(self, store: RulingStore | None, signature: CallSignature) -> None:
         """启用答复留存; ``store`` 为 None 时不留存也不复用."""
@@ -395,17 +386,15 @@ class _BaseAdjudicator:
         fields: Sequence[str],
         kind: str,
         accept: Callable[[str], bool],
-        reuse_when_forced: bool = False,
     ) -> str | None:
-        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``accept`` 认可的答复追加留存.
-        ``reuse_when_forced``: (fork) 强制重问时也复用留存 (全库同一个判定的题, 不随某部片重刮而改)."""
+        """带留存的请求: 同键已有答复且不强制重问时直接返回它; 否则调用模型, ``accept`` 认可的答复追加留存."""
         store, signature = self._store, self._signature
         _last_failure.set("")
         if store is None or signature is None:
             return await self._ask_plain(number, system, user, fields)
         scope = current_scope()
         key = signature.key(system, user)
-        if scope is None or not scope.force or reuse_when_forced:
+        if scope is None or not scope.force:
             try:
                 kept = await store.get_current(key)
             except Exception:
@@ -508,36 +497,6 @@ class _BaseAdjudicator:
         )
         return parse_unmask_rulings(text, questions)
 
-    async def adjudicate_unmask_word(self, number: str, words: Sequence[str]) -> WordAnswer | None:
-        """(fork) 全库同一打码的一次裁决 (``aggregate/unmask_word.py``): 同一组候选词全库只问一次, 之后取留存 (强制重问也不重问).
-
-        同一个键在进程内与重算子进程之间都排队问 (拿到锁后先查留存); 没答成的键 ``WORD_RETRY_SECONDS`` 内不再问, 那些处仍待审."""
-        user = build_word_prompt(words)
-        if self._word_locks is None or self._word_failed is None or self._word_answers is None:
-            self._word_locks, self._word_failed, self._word_answers = {}, {}, {}
-        failed, answers = self._word_failed, self._word_answers
-        lock = self._word_locks.setdefault(user, asyncio.Lock())
-        async with lock, offline.ask_once(user):
-            if user in answers:
-                return answers[user]
-            if time.monotonic() < failed.get(user, 0.0):
-                return None
-            text = await self._ask_kept(
-                number,
-                WORD_SYSTEM_PROMPT,
-                user,
-                fields=["unmask_word"],
-                kind="unmask_word",
-                accept=lambda t: parse_word_answer(t, words) is not None,
-                reuse_when_forced=True,
-            )
-            answer = parse_word_answer(text, words)
-            if answer is not None:
-                answers[user] = answer
-            elif _last_failure.get() != OFFLINE_FAILURE:
-                failed[user] = time.monotonic() + WORD_RETRY_SECONDS
-            return answer
-
     async def suggest_reviews(
         self, kind: ReviewSuggestionKind, questions: Sequence[SuggestQuestion]
     ) -> dict[int, SuggestRuling] | None:
@@ -565,10 +524,6 @@ def _api_failure(exc: BaseException) -> str:
     if status is not None:
         return BLOCKED_CATEGORY if status == 400 and "safeguard" in str(exc).lower() else f"接口返回 {status}"
     return "接口异常"
-
-
-WORD_RETRY_SECONDS = 6 * 3600.0
-"""(fork) 全库同一打码的题没答成后多久内不再问 (同一个键别让每部片都白问一遍); 重建裁决器 (改设置、重启) 即清零."""
 
 
 class LLMAdjudicator(_BaseAdjudicator):

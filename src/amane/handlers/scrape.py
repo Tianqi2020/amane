@@ -2175,10 +2175,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
                 set_field_value(result.metadata, after.field, after.restored)
-        if stats.asked or stats.words:
+        if stats.asked:
             current().info(
                 "llm unmask adjudicated",
-                words=stats.words,
                 asked=stats.asked,
                 cached=stats.cached,
                 adopted=stats.adopted,
