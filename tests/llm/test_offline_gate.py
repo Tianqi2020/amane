@@ -217,7 +217,11 @@ async def test_shared_slot_limits_only_when_the_gate_carries_slots(
 async def test_shared_slot_paces_request_starts_only_with_shared_state(
     gate: offline.OfflineGate | None, interval: float, min_gap: float
 ) -> None:
-    """(fork) 带跨进程状态时同一客户端的发起按它的限速间隔错开 (名额够也一样); 其余情况什么也不做, 由客户端自己的限速器管."""
+    """(fork) 带跨进程状态时同一客户端的发起按它的限速间隔错开 (名额够也一样); 其余情况什么也不做, 由客户端自己的限速器管.
+
+    间隔按排定的时刻算: 第 i 次不早于第一次之后 i 个间隔. 前一次醒得晚 (Windows 定时器精度约 16 ms) 时它与下一次的实际间隔会变短,
+    所以只核对相对第一次的偏移, 不核对相邻两次的间隔.
+    """
     starts: list[float] = []
 
     async def call() -> None:
@@ -235,6 +239,6 @@ async def test_shared_slot_paces_request_starts_only_with_shared_state(
     gaps = [b - a for a, b in pairwise(starts)]
     assert len(starts) == 3
     if min_gap:
-        assert min(gaps) >= min_gap
+        assert all(start - starts[0] >= i * min_gap for i, start in enumerate(starts)), starts
     else:
         assert max(gaps) < 0.04

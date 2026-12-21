@@ -787,12 +787,13 @@ class TestTurns:
     async def test_films_take_turns_and_waiting_for_a_turn_does_not_use_up_the_budget(
         self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", 0.45)  # 一部自己用约 0.3 秒; 后一部从开始算要 0.6 秒
+        # 一部自己用约 0.5 秒; 后一部从开始算要 1 秒. 两边各留 0.25 秒, 负载高的 CI 机器上定时器醒得晚也不误判
+        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", 0.75)
         fake = FakeWeb()
         answer = fake.get_json
 
         async def slow_answer(url: str, **kw: object) -> Any:
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.25)
             return await answer(url, **kw)
 
         fake.get_json = slow_answer  # type: ignore[method-assign]
