@@ -1707,8 +1707,8 @@ def merge_actor_checked(
     """
     kept = dict(resolution.kept)
     weak = weak_sites(resolution, kept)
-    for site in weak:  # (fork, 用户 12-21 第 8 项) 只凭名字规则采用的页面只补展示: 不写别名 / 生日 / 外部编号
-        kept[site] = kept[site].model_copy(update={"aliases": [], "birthday": None, "provider_ids": {}})
+    for site in weak:  # (fork, 用户 12-21 第 8 项) 只凭名字规则采用的页面只补展示: 不写生日 / 外部编号, 别名要印证才写
+        kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": {}})
     sites_profile = [s for s in profile_sites if s in kept]
     sites_image = [s for s in image_sites if s in kept]
     out = merge_actor_metadata(
@@ -1748,12 +1748,19 @@ def merge_actor_checked(
         for n in (kept[site].name, kept[site].current_name, *kept[site].aliases)
         if n and (key := identity_key(n))
     }
+    listed: dict[str, set[str]] = {}  # 别名 -> 列过它的独立来源组 (印证用)
+    for site in sites_profile:
+        for n in (kept[site].name, *kept[site].aliases):
+            if n and (key := identity_key(n)):
+                listed.setdefault(key, set()).add(source_group(site))
     for site in sites_profile:
         meta = kept[site]
-        indirect = bool(resolution.assessments[site].detail.get("cross_site_with")) and bool(direct)
+        # (fork) 名字规则采用的弱页面 / 转一手确认的页面: 别名要直接确认的页面也有, 或至少两个独立来源组都列着才写 (它自己的主名照写)
+        doubtful = site in weak or (bool(resolution.assessments[site].detail.get("cross_site_with")) and bool(direct))
         for alias in ([meta.name] if meta.name else []) + list(meta.aliases):
-            if indirect and alias != meta.name and identity_key(alias) not in proven:
-                continue  # (fork) 转一手确认的页面: 别名要直接确认的页面也有才写
+            key = identity_key(alias)
+            if doubtful and alias != meta.name and key not in proven and len(listed.get(key, ())) < 2:
+                continue
             if alias not in aliases:
                 aliases.append(alias)
     out.aliases = aliases

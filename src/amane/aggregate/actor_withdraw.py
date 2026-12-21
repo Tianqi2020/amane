@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorField, ActorGender
 from .actor_dup import normalize_id
-from .actor_identity import SiteStatus, identity_key, known_name_origins
+from .actor_identity import SiteStatus, identity_key, known_name_origins, source_group
 
 __all__ = [
     "POSITIVE_EVIDENCE_STATUSES",
@@ -196,6 +196,8 @@ def plan_withdrawal(
         sites = origins.get(name, frozenset())
         if not sites or not sites <= alias_bad:
             continue  # 没有站点列过 (手工) 或还有可信的站列着: 不动
+        if not sites <= bad and len({source_group(site) for site in sites}) >= 2:
+            continue  # (fork) 只因弱页面才算不可信的别名: 两个以上独立来源组都列着就算印证, 与合并时同口径
         if alias_locked:
             plan.skipped_locked.append(f"别名:{name}")
             continue

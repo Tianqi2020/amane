@@ -1333,3 +1333,13 @@ class TestAliasMixing:
         assert resolution.assessments["minnano"].detail["birthday_contradiction"] == 1990
         near = {**results, "minnano": results["minnano"].model_copy(update={"birthday": "1988-01-28"})}
         assert _resolve(near, LIBRARY).status.get("minnano") is not SiteStatus.FOREIGN
+
+    def test_weak_page_alias_kept_when_two_independent_groups_list_it(self):
+        results = {
+            "javdb": ActorMetadata(name="つぼみ", film_numbers=["AAA-001", "AAA-002"], height=160),
+            "minnano": ActorMetadata(name="つぼみ", aliases=["蕾", "独有"], height=160),
+            "avbase": ActorMetadata(name="つぼみ", aliases=["蕾"], height=160),
+        }
+        resolution = _resolve(results, LIBRARY)
+        merged = _merge(results, resolution)
+        assert "蕾" in merged.aliases and "独有" not in merged.aliases
