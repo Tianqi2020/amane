@@ -1707,6 +1707,7 @@ def merge_actor_checked(
     """
     kept = dict(resolution.kept)
     weak = weak_sites(resolution, kept)
+    originals = {site: kept[site] for site in weak}
     for site in weak:  # (fork, 用户 12-21 第 8 项) 只凭名字规则采用的页面只补展示: 不写生日 / 外部编号, 别名要印证才写
         kept[site] = kept[site].model_copy(update={"birthday": None, "provider_ids": {}})
     sites_profile = [s for s in profile_sites if s in kept]
@@ -1716,6 +1717,10 @@ def merge_actor_checked(
         profile_sites=cast("list[SiteName]", sites_profile),
         image_sites=cast("list[SiteName]", sites_image),
     )
+
+    for site, meta in originals.items():  # 原始数据不因判定而删改: 快照里照旧记着弱页面给过的生日 / 外部编号
+        if site in out.raw:
+            out.raw[site] = {**out.raw[site], "birthday": meta.birthday, "provider_ids": dict(meta.provider_ids)}
 
     for name in VOTE_FIELDS:
         setattr(out, name, None)

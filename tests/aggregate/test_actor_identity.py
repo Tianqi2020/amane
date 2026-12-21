@@ -1343,3 +1343,13 @@ class TestAliasMixing:
         resolution = _resolve(results, LIBRARY)
         merged = _merge(results, resolution)
         assert "蕾" in merged.aliases and "独有" not in merged.aliases
+
+    def test_weak_page_snapshot_keeps_its_original_birthday_and_ids(self):
+        results = {
+            "javdb": ActorMetadata(name="つぼみ", film_numbers=["AAA-001", "AAA-002"], height=160),
+            "minnano": ActorMetadata(name="つぼみ", birthday="1967-01-28", provider_ids={"imdb": "nm1"}, height=160),
+        }
+        merged = _merge(results, _resolve(results, LIBRARY))
+        assert merged.birthday is None and merged.provider_ids == {}
+        assert merged.raw["minnano"]["birthday"] == "1967-01-28"
+        assert merged.raw["minnano"]["provider_ids"] == {"imdb": "nm1"}
