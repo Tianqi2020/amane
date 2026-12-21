@@ -98,6 +98,11 @@ class _Repo:
         self.saved = list(entries)
         self.stamp = datetime.now(UTC)
 
+    async def create_tasks(
+        self, *args: object, **kwargs: object
+    ) -> None:  # 占位写法变了时给受影响的演员排的离线重算: 这里不关心
+        return None
+
     async def list_birthday_placeholders(self) -> tuple[list[PlaceholderEntry], datetime | None]:
         return self.saved, self.stamp
 
