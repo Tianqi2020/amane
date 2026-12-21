@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import append_only as ao
@@ -30,7 +31,9 @@ async def _connection(store: LineageStore) -> aiosqlite.Connection:
 
 
 async def rerun_rule_ids(store: LineageStore) -> set[str]:
-    """已重跑过的登记编号."""
+    """已重跑过的登记编号. 第二层还没建时就是没有记录: 只读不建库 (启动时的判断、状态接口都走这里, 建出空库会让别处以为第二层可读)."""
+    if not Path(store.path).exists():
+        return set()
     conn = await _connection(store)
     return {str(row["rule_change_id"]) for row in await ao.current_rows(conn, RERUNS)}
 
