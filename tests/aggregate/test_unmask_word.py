@@ -1,0 +1,106 @@
+"""全库同一打码: 键、全库人工判定; 大模型照旧逐部问 (假裁决器)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import pytest
+
+from amane.aggregate.unmask import FieldUnmask, UnmaskMethod, UnmaskOptions, UnmaskSpan, UnmaskStatus, unmask_text
+from amane.aggregate.unmask_llm import UnmaskQuestion, UnmaskRuling, resolve_with_llm
+from amane.aggregate.unmask_word import WordDecision, apply_word_decisions, word_key
+from amane.enums import MetadataField, UnmaskDecisionAction
+
+A = UnmaskDecisionAction
+
+
+def _record(value: str) -> FieldUnmask:
+    restored, spans = unmask_text(value, {}, UnmaskOptions())
+    return FieldUnmask(field=MetadataField.TITLE, original=value, restored=restored, spans=spans)
+
+
+def _span(options: list[str], words: list[str], status: UnmaskStatus = UnmaskStatus.REVIEW) -> UnmaskSpan:
+    return UnmaskSpan(start=2, end=3, masked="●", context="", status=status, options=options, words=words)
+
+
+@pytest.mark.parametrize(
+    ("options", "words", "expected"),
+    [
+        (["高", "校"], ["女子高生", "女子校生"], "女子校生/女子高生"),  # 排序后相连, 与顺序无关
+        (["校", "高"], ["女子校生", "女子高生"], "女子校生/女子高生"),
+        (["校"], ["女子校生"], None),  # 只有一个候选: 不是「几个词都能填」
+        (["校", "高"], [], None),  # 没有整词 (来源写法不一等)
+        (["校", "高"], ["女子校生", "女子校生"], None),  # 重复
+        (["校", "高", "中"], ["女子校生", "女子高生"], None),  # 对不齐
+        (["校", "高"], ["女子/校生", "女子高生"], None),  # 整词里有分隔符
+        (["校", "高"], ["", "女子高生"], None),
+    ],
+)
+def test_word_key(options: list[str], words: list[str], expected: str | None) -> None:
+    assert word_key(_span(options, words)) == expected
+
+
+def test_real_ambiguous_span_carries_aligned_words() -> None:
+    [span] = [s for s in _record("女子●生と").spans if s.status is UnmaskStatus.REVIEW]
+    assert len(span.words) == len(span.options) >= 2
+    assert word_key(span) is not None
+
+
+@pytest.mark.parametrize(
+    ("decision", "status", "fill", "reason_tail"),
+    [
+        (WordDecision(A.FILL, "女子高生"), UnmaskStatus.APPLIED, "高", "全库同一打码)"),
+        (WordDecision(A.KEEP_MASKED), UnmaskStatus.KEPT, None, "全库同一打码)"),
+        (WordDecision(A.FILL, "女子大生"), UnmaskStatus.REVIEW, None, ""),  # 候选里没有这个词: 不套
+        (WordDecision(A.FILL, None), UnmaskStatus.REVIEW, None, ""),
+        (WordDecision(A.SKIP_CATEGORY), UnmaskStatus.REVIEW, None, ""),  # 标签用的动作: 不套
+    ],
+)
+def test_apply_word_decisions(decision: WordDecision, status: UnmaskStatus, fill: str | None, reason_tail: str) -> None:
+    record = FieldUnmask(
+        field=MetadataField.TITLE,
+        original="女子●生",
+        restored="女子●生",
+        spans=[_span(["校", "高"], ["女子校生", "女子高生"])],
+    )
+    [out] = apply_word_decisions([record], {"女子校生/女子高生": decision})
+    [span] = out.spans
+    assert (span.status, span.fill) == (status, fill)
+    assert out.restored == ("女子高生" if fill else "女子●生")
+    if status is not UnmaskStatus.REVIEW:
+        assert span.method is UnmaskMethod.MANUAL and span.by_word and span.reason.endswith(reason_tail)
+    else:
+        assert out is record  # 没套上的记录原样返回
+
+
+def test_apply_word_decisions_leaves_decided_spans() -> None:
+    """单部判定已套过 (不再待审) 的处不受全库判定影响."""
+    kept = _span(["校", "高"], ["女子校生", "女子高生"], UnmaskStatus.KEPT)
+    record = FieldUnmask(field=MetadataField.TITLE, original="女子●生", restored="女子●生", spans=[kept])
+    [out] = apply_word_decisions([record], {"女子校生/女子高生": WordDecision(A.FILL, "女子高生")})
+    assert out.spans == [kept]
+
+
+class _Asker:
+    """逐部作答的假裁决器: 记下每次的题 (测「有键的处也逐部、带上下文问」)."""
+
+    def __init__(self) -> None:
+        self.per_film: list[Sequence[UnmaskQuestion]] = []
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        self.per_film.append(questions)
+        return {q.id: UnmaskRuling(id=q.id, choice=q.options[-1], confidence=0.99) for q in questions}
+
+
+@pytest.mark.asyncio
+async def test_keyed_spans_are_still_asked_per_film_with_their_context() -> None:
+    """全库判定只由人定: 有键的处大模型照旧逐部问, 题面带这部的上下文 (同一组候选在不同片里该填的字不同)."""
+    record = _record("女子●生と女子●生")
+    assert all(word_key(span) is not None for span in record.spans)
+    asker = _Asker()
+    [out], stats = await resolve_with_llm(asker, "ABC-1", "", [record], 0.7)
+    [questions] = asker.per_film
+    assert [q.window for q in questions] == ["女子●生と女子●生"] * 2
+    assert stats.asked == 2 and all(s.method is UnmaskMethod.LLM and not s.by_word for s in out.spans)

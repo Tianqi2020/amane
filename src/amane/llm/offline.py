@@ -15,18 +15,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
+
+from .shared_slots import PaceKey, SharedModelSlots, SlotKind, hold
 
 __all__ = [
     "ModelCallSkipped",
     "OfflineGate",
     "blocking",
     "check",
+    "cli_timeout",
     "current_gate",
     "offline_gate",
+    "publish_cli_cooldown",
+    "shared_cli_cooldown",
+    "shared_slot",
 ]
 
 
@@ -40,6 +47,10 @@ class OfflineGate:
     """为真时照常调用模型 (重算任务的「允许调模型」); 默认不允许."""
     needs_model: list[str] = field(default_factory=list)
     """被闸门拦下的步骤, 形如 ``translate:title`` / ``adjudicate:plot,title`` / ``genre_judge``; 去重保序."""
+    slots: SharedModelSlots | None = None
+    """(fork) 重算子进程里跨进程共用的模型并发名额 (``shared_slots``); 本进程重算与普通刮削为 None."""
+    cli_timeout: float | None = None
+    """(fork) 本机 CLI 单次调用的时限 (秒), 比客户端自己的时限短时用它; None = 用客户端的."""
 
     def note(self, label: str) -> None:
         if label not in self.needs_model:
@@ -75,3 +86,38 @@ def check(label: str) -> None:
         return
     gate.note(label)
     raise ModelCallSkipped(label)
+
+
+@asynccontextmanager
+async def shared_slot(kind: SlotKind, pace: PaceKey | None = None, interval: float = 0.0) -> AsyncGenerator[None]:
+    """(fork) 发模型请求时包在外面: 当前闸门带跨进程状态 (重算子进程) 时先拿一个名额, 再按 ``pace`` 客户端的间隔
+    (它进程内限速器的 ``time_period``) 与其它子进程错开发起; 否则什么也不做."""
+    gate = _GATE.get()
+    if gate is None or gate.slots is None:
+        yield
+        return
+    async with hold(gate.slots.of(kind)):
+        if pace is not None:
+            await gate.slots.pace(pace, interval)
+        yield
+
+
+def shared_cli_cooldown() -> datetime | None:
+    """(fork) 别的重算子进程登记的 CLI 额度冷却结束时刻; 不在重算子进程里或没有时为 None."""
+    gate = _GATE.get()
+    return gate.slots.cooldown_until() if gate is not None and gate.slots is not None else None
+
+
+def publish_cli_cooldown(until: datetime) -> None:
+    """(fork) 撞上 CLI 额度时登记给其它重算子进程; 不在重算子进程里时什么也不做."""
+    gate = _GATE.get()
+    if gate is not None and gate.slots is not None:
+        gate.slots.publish_cooldown(until)
+
+
+def cli_timeout(default: float) -> float:
+    """(fork) 本机 CLI 这次调用的时限: 闸门给了更短的时限就用它."""
+    gate = _GATE.get()
+    if gate is None or gate.cli_timeout is None:
+        return default
+    return min(default, gate.cli_timeout)

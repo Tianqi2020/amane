@@ -17,7 +17,8 @@ from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
 from amane.handlers.scrape import _kana_residue
 from amane.handlers.translate_terms import film_terms, split_parenthetical
-from amane.llm.failures import TranslationFailureKind, collect_failures
+from amane.llm import offline
+from amane.llm.failures import TranslationFailureKind, collect_failures, record_failure
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -130,20 +131,36 @@ async def test_plot_altered_names_keeps_existing_chinese_plot(repo: Repository, 
     assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
 
 
+@pytest.mark.parametrize(
+    ("kind", "keeps_existing"),
+    [
+        (None, False),
+        (TranslationFailureKind.TIMEOUT, False),
+        (TranslationFailureKind.UNREACHABLE, False),
+        (TranslationFailureKind.INVALID_OUTPUT, True),
+    ],
+    ids=["没记原因", "超时", "连不上", "(fork) 译文不合格"],
+)
 @pytest.mark.asyncio
-async def test_plot_other_failure_does_not_use_existing_plot(repo: Repository, resource_store: ResourceStore) -> None:
-    """只有改名失败才留旧简介; 服务失败等照旧记失败并保留原文 (由重刮重试)."""
+async def test_plot_failure_keeps_existing_plot_only_when_the_output_was_unusable(
+    repo: Repository, resource_store: ResourceStore, kind: TranslationFailureKind | None, keeps_existing: bool
+) -> None:
+    """改名失败与模型答了但译文不合格 (如把外文原样吐回) 才留库里已有的中文简介; 服务失败等照旧保留原文 (由重刮重试). 都记翻译失败."""
 
     class Down:
         async def translate(self, *a: object, **k: object) -> None:
-            return None
+            if kind is not None:
+                record_failure(MetadataField.PLOT, kind)
+            return
 
     hot = _hot()
     meta = _meta()
-    failed = await _handler(repo, resource_store)._translate_metadata(
-        meta, hot.scraping.field_language, True, translator=Down(), hot=hot, existing_plot="库里已有的中文简介。"
-    )
-    assert meta.plot == PLOT and failed == [str(MetadataField.PLOT)]
+    with collect_failures():
+        failed = await _handler(repo, resource_store)._translate_metadata(
+            meta, hot.scraping.field_language, True, translator=Down(), hot=hot, existing_plot="库里已有的中文简介。"
+        )
+    assert meta.plot == ("库里已有的中文简介。" if keeps_existing else PLOT)
+    assert failed == [str(MetadataField.PLOT)]
 
 
 @pytest.mark.asyncio
@@ -324,6 +341,49 @@ async def test_plot_untranslated_segment_retry_altering_names_keeps_first(
 
     assert meta.plot == "【成人式マジックはあります】木下ひまり与春陽モカ共演。" and failed == []
     assert len(translator.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actors", "plot", "output", "expected"),
+    [
+        # 带演员名 (占位符那条路).
+        (
+            [FilmActor(name="木下ひまり"), FilmActor(name="春陽モカ")],
+            PLOT,
+            "【成人式マジックはあります】⟦T1⟧与⟦T2⟧共演。",
+            "【成人式マジックはあります】木下ひまり与春陽モカ共演。",
+        ),
+        # 不带演员名 (直接翻译那条路).
+        (
+            [],
+            "二人が共演するマドンナ作品。",
+            "【成人式マジックはあります】两人共演。",
+            "【成人式マジックはあります】两人共演。",
+        ),
+    ],
+)
+async def test_offline_gate_without_calls_does_not_retry_an_untranslated_segment(
+    repo: Repository,
+    resource_store: ResourceStore,
+    actors: list[FilmActor],
+    plot: str,
+    output: str,
+    expected: str,
+) -> None:
+    """离线采用 (闸门不放行): 缓存里的译文残留一段日文也不跳过缓存重译 (重译要调模型, 会被拦成「需要模型」),
+    直接按这份判定, 与调模型的那次重算写回缓存的结果一致."""
+    hot = _hot()
+    meta = AggregatedMetadata(number="XVSR-807", plot=plot, studio="マドンナ", actors=actors)
+    translator = Replay([output, "不应重译"])
+
+    with offline.offline_gate(offline.OfflineGate()) as gate:
+        failed = await _handler(repo, resource_store)._translate_metadata(
+            meta, hot.scraping.field_language, True, translator=translator, hot=hot
+        )
+
+    assert [use_cache for _, use_cache in translator.calls] == [True]
+    assert meta.plot == expected and failed == [] and gate.needs_model == []
 
 
 @pytest.mark.asyncio

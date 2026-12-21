@@ -3,7 +3,9 @@
 组装与 ``app/bootstrap.py::start_app`` 同一份配置、同一个 ``build_handlers`` (取其中的 RECOMPUTE 处理器), 区别只在只读:
 - 主库不跑迁移、不刷新统计, 主库与 ``lineage.db`` 的连接开 ``query_only`` (沙盒漏拦的写操作在这里直接报错, 该片记 failed, 不会写进库);
 - 不清扫中断任务、不启动 worker / 观察器 / 定时任务, 会话与 Cookie 不回写设置;
-- 日志只到控制台且只记 warning 以上 (多个进程写同一个 app.log 会在轮转时互相冲突; 单部失败的原因已在结果行里).
+- 日志按父进程的级别记, 经 ``observability/process_logs.py`` 转回父进程写进 app.log (多个进程直接写同一个 app.log 会在轮转时互相冲突).
+
+允许调模型时子进程照常翻译与裁决 (译文缓存、裁决留存各进程直接写, 都是 WAL), 并发名额用父进程交来的 ``WorkerJob.slots``.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from ..media import ResourceStore
 from ..net.proxy_pool import ExitHealth
 from ..net.site_session import STATE_FILE, SessionStore
 from ..observability import setup_logging
+from ..observability.process_logs import forward_logs
 from ..plugins.manager import PluginManager
 from ..semantic import SemanticService
 from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
@@ -157,7 +160,7 @@ async def _serve(conn: PipeEnd, job: WorkerJob) -> None:
                     rules.clear()
                     rules[batch_no] = await runtime.repo.load_facet_rules()
                 return await runtime.handler.compute(
-                    ids, payload, runtime.sources, rating, job.run_id, rules[batch_no], gate=gate
+                    ids, payload, runtime.sources, rating, job.run_id, rules[batch_no], gate=gate, slots=job.slots
                 )
 
             await serve(conn, compute)
@@ -168,5 +171,8 @@ async def _serve(conn: PipeEnd, job: WorkerJob) -> None:
 
 def worker_main(conn: PipeEnd, job: WorkerJob) -> None:
     """子进程入口 (spawn 按名字导入): 组装、报告就绪, 然后按父进程交来的影片计算, 直到父进程让它退出或断开."""
-    setup_logging("WARNING")
+    if job.logs is not None:
+        forward_logs(job.logs)
+    else:
+        setup_logging("WARNING")
     asyncio.run(_serve(conn, job))

@@ -78,6 +78,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "library_defaults.thumb_template",
         "library_defaults.trailer_template",
         "library_defaults.video_template",
+        "llm.english_model",
         "llm.field_prompts.*",
         "llm.local_service.command",
         "llm.local_service.log_file",

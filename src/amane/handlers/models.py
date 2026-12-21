@@ -905,14 +905,14 @@ class RecomputePayload(BaseModel):
         default=4,
         ge=1,
         le=16,
-        description="(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时不超过 llm.max_concurrency",
+        description="(fork) 同时重算几部 (分给子进程时是每个子进程几部): 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型且只在本进程算时不超过 llm.max_concurrency",
     )
     processes: int | None = Field(
         default=None,
         ge=1,
         le=16,
-        description="(fork) 分给几个子进程算 (一个进程只用得上一个 CPU 核); 空 = 自动 (影片够多时取逻辑核数的四分之一, 最多 4), "
-        "1 = 只在本进程算. 允许调模型时一律只在本进程算",
+        description="(fork) 分给几个子进程算 (一个进程只用得上一个 CPU 核); 空 = 自动 (影片够多时取逻辑核数的三分之一, 最多 6), "
+        "1 = 只在本进程算. 允许调模型时子进程共用一份模型并发名额 (llm.max_concurrency 与 CLI 并发上限)",
     )
     batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
     run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")

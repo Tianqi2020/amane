@@ -77,6 +77,7 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "llm.api_type",
         "llm.base_url",
         "llm.model",
+        "llm.english_model",  # (fork) 罗马字原文改用的模型
         "scraping.field_language.title",
         "scraping.field_language.plot",
         "scraping.field_language.tags",

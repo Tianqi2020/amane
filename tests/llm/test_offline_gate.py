@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import AsyncIterator
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,7 @@ from amane.enums import Language, MetadataField
 from amane.llm import LLMTranslator, TranslationCache, offline
 from amane.llm.adjudicator import OFFLINE_FAILURE, LLMAdjudicator, is_failure_reason
 from amane.llm.rulings import CallSignature, RulingStore
+from amane.llm.shared_slots import SharedModelSlots
 
 F = MetadataField
 JA_TITLE = "テスト題名の作品"
@@ -93,12 +97,20 @@ async def test_translator_allowed_gate_calls_model(cache: TranslationCache) -> N
 
 
 @pytest.mark.asyncio
-async def test_translator_remember_is_read_only_under_gate(cache: TranslationCache) -> None:
+@pytest.mark.parametrize(
+    ("allow_calls", "written"),
+    [
+        (False, False),  # 离线不放行: 只读
+        (True, True),  # 放行调模型的重算: 与模型译文写缓存同口径, 回退首译时要盖掉更差的重译
+    ],
+)
+async def test_translator_remember_under_gate(cache: TranslationCache, allow_calls: bool, written: bool) -> None:
     translator = LLMTranslator(_Counting().model(), cache, rate_limit=1000)
-    with offline.offline_gate(offline.OfflineGate()):
-        await translator.remember(JA_TITLE, Language.ZH_CN, F.PLOT, "不该写进缓存")
+    with offline.offline_gate(offline.OfflineGate(allow_calls=allow_calls)):
+        await translator.remember(JA_TITLE, Language.ZH_CN, F.PLOT, "首译")
     system, _ = translator._field_system(JA_TITLE, Language.ZH_CN, F.PLOT, ())
-    assert await cache.get(JA_TITLE, Language.ZH_CN, F.PLOT, system, translator.model_name) is None
+    hit = await cache.get(JA_TITLE, Language.ZH_CN, F.PLOT, system, translator.model_name)
+    assert (hit.translation if hit is not None else None) == ("首译" if written else None)
 
 
 @pytest_asyncio.fixture
@@ -143,3 +155,86 @@ async def test_adjudicator_without_store_is_gated_too() -> None:
         assert await adjudicator.try_adjudicate("ABC-123", CONFLICTS) is None
     assert counting.calls == 0
     assert gate.needs_model == ["adjudicate:title"]
+
+
+@pytest.mark.parametrize(
+    ("gate", "expected_peak"),
+    [
+        (None, 3),
+        (offline.OfflineGate(allow_calls=True), 3),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=1, cli=2)), 1),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=2, cli=1)), 2),
+    ],
+    ids=["没有闸门: 不限", "闸门不带名额: 不限", "名额 1: 一个一个来", "名额 2: 最多两个"],
+)
+@pytest.mark.asyncio
+async def test_shared_slot_limits_only_when_the_gate_carries_slots(
+    gate: offline.OfflineGate | None, expected_peak: int
+) -> None:
+    """(fork) ``shared_slot`` 只在闸门带跨进程名额 (重算子进程) 时限并发; 普通刮削与本进程重算什么也不做. 被占满时取消不会漏掉名额."""
+    running = peak = 0
+
+    async def call() -> None:
+        nonlocal running, peak
+        async with offline.shared_slot("llm"):
+            running += 1
+            peak = max(peak, running)
+            try:
+                await asyncio.sleep(0.03)
+            finally:
+                running -= 1
+
+    async def all_calls() -> None:
+        await asyncio.gather(*(call() for _ in range(3)))
+
+    if gate is None:
+        await all_calls()
+    else:
+        with offline.offline_gate(gate):
+            await all_calls()
+            if gate.slots is not None:  # 等名额时被取消: 名额不丢, 之后照样拿得到
+                async with offline.shared_slot("llm"):
+                    blocked = [asyncio.create_task(call()) for _ in range(3)]
+                    await asyncio.sleep(0.05)
+                    for task in blocked:
+                        task.cancel()
+                    await asyncio.gather(*blocked, return_exceptions=True)
+                await asyncio.wait_for(all_calls(), 2)
+    assert peak == expected_peak
+
+
+@pytest.mark.parametrize(
+    ("gate", "interval", "min_gap"),
+    [
+        (None, 0.05, 0.0),
+        (offline.OfflineGate(allow_calls=True), 0.05, 0.0),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=3, cli=1)), 0.05, 0.045),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=3, cli=1)), 0.0, 0.0),
+    ],
+    ids=["没有闸门: 不错开", "闸门不带共享状态: 不错开", "带共享状态: 按间隔错开", "间隔 0: 不错开"],
+)
+@pytest.mark.asyncio
+async def test_shared_slot_paces_request_starts_only_with_shared_state(
+    gate: offline.OfflineGate | None, interval: float, min_gap: float
+) -> None:
+    """(fork) 带跨进程状态时同一客户端的发起按它的限速间隔错开 (名额够也一样); 其余情况什么也不做, 由客户端自己的限速器管."""
+    starts: list[float] = []
+
+    async def call() -> None:
+        async with offline.shared_slot("llm", "translate", interval):
+            starts.append(time.monotonic())
+
+    async def all_calls() -> None:
+        await asyncio.gather(*(call() for _ in range(3)))
+
+    if gate is None:
+        await all_calls()
+    else:
+        with offline.offline_gate(gate):
+            await all_calls()
+    gaps = [b - a for a, b in pairwise(starts)]
+    assert len(starts) == 3
+    if min_gap:
+        assert min(gaps) >= min_gap
+    else:
+        assert max(gaps) < 0.04

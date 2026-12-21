@@ -18,11 +18,15 @@ import sys
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from logging.handlers import QueueListener
 from multiprocessing.process import BaseProcess
 from typing import Any, Literal
 
 import structlog
+
+from ..llm.shared_slots import SharedModelSlots
+from ..observability.process_logs import LogChannel, open_channel
 
 # 管道两端的类型随平台不同 (Windows 上 ``Pipe()`` 给的是 ``PipeConnection``, 不是 ``Connection`` 的子类).
 if sys.platform == "win32":
@@ -47,12 +51,16 @@ type Reply = tuple[Literal["ready", "rows", "error"], Any]
 
 @dataclass(frozen=True, slots=True)
 class WorkerJob:
-    """交给子进程的说明 (可 pickle). ``payload`` / ``rating`` 是 JSON, 子进程按同一份载荷与评分设置算; 其余设置由子进程从 ``data_dir`` 读."""
+    """交给子进程的说明 (随启动参数 pickle). ``payload`` / ``rating`` 是 JSON, 子进程按同一份载荷与评分设置算; 其余设置由子进程从 ``data_dir`` 读.
+    ``slots``: 允许调模型时各子进程共用的模型请求状态 (``llm/shared_slots.py``); ``logs``: 日志转回父进程的通道 (``RecomputePool.start`` 填);
+    这两样只能这样在启动时交过去."""
 
     data_dir: str
     run_id: str
     payload: str
     rating: str
+    slots: SharedModelSlots | None = None
+    logs: LogChannel | None = None
 
 
 type WorkerEntry = Callable[[PipeEnd, WorkerJob], None]
@@ -67,14 +75,11 @@ class PoolBroken(RuntimeError):
     """运行中子进程出错或意外退出: 这一批作废, 任务按失败收尾 (已落表的批次可用 run_id 续跑)."""
 
 
-def auto_processes(movies: int, requested: int | None, *, allow_model_calls: bool) -> int:
-    """本次用几个子进程; 1 表示不开子进程, 在本进程里算.
+def auto_processes(movies: int, requested: int | None) -> int:
+    """本次用几个子进程; 1 表示不开子进程, 在本进程里算. 允许调模型时同样开: 模型并发名额由父进程建、各子进程共用 (``WorkerJob.slots``).
 
-    允许调模型时一律 1: 子进程各有一个翻译器, 并发名额就不再是整个应用一份 (本机模型的显存按整个应用算).
     ``requested`` 为空时自动: 影片够多才开, 取逻辑核数的三分之一, 不超过 ``AUTO_MAX_PROCESSES`` (每个子进程常驻约 0.5 GB 内存).
     """
-    if allow_model_calls:
-        return 1
     if requested is not None:
         return max(1, requested)
     if movies < AUTO_MIN_MOVIES:
@@ -98,19 +103,22 @@ class RecomputePool:
         self._processes = processes
         self._piece = max(1, piece)
         self._workers: list[_Worker] = []
+        self._listener: QueueListener | None = None
 
     @property
     def size(self) -> int:
         return len(self._workers)
 
     async def start(self) -> None:
-        """起子进程并等每个报告组装完成; 任何一个起不来就全部结束并抛 ``PoolUnavailable``."""
+        """起子进程并等每个报告组装完成; 任何一个起不来就全部结束并抛 ``PoolUnavailable``. 子进程的日志经 ``job.logs`` 转回本进程."""
         ctx = multiprocessing.get_context("spawn")
         began = time.monotonic()
+        channel, self._listener = open_channel()
+        job = replace(self._job, logs=channel)
         try:
             for _ in range(self._processes):
                 parent, child = ctx.Pipe()
-                process = ctx.Process(target=self._entry, args=(child, self._job), daemon=True)
+                process = ctx.Process(target=self._entry, args=(child, job), daemon=True)
                 process.start()
                 child.close()  # 子进程那一端只留给子进程: 子进程退出时父进程的 recv 才会收到 EOF
                 self._workers.append(_Worker(process, parent))
@@ -191,6 +199,9 @@ class RecomputePool:
                 worker.process.kill()
             await asyncio.to_thread(worker.process.join, STOP_TIMEOUT_SECONDS)
             worker.conn.close()
+        if self._listener is not None:  # 子进程都退出了: 收完队列里剩下的日志再停
+            listener, self._listener = self._listener, None
+            await asyncio.to_thread(listener.stop)
 
 
 async def serve(conn: PipeEnd, compute: Callable[[int, list[int]], Awaitable[Sequence[Mapping[str, Any]]]]) -> None:

@@ -8,12 +8,14 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.unmask import Decisions, FieldUnmask, SpanDecision
 from ...aggregate.unmask_tags import TagRestore
+from ...aggregate.unmask_word import WordDecision
 from ...build_info import code_version
 from ...enums import MetadataField, UnmaskDecisionAction
 from ..models import Metadata, SortOrder, UnmaskDecision, UnmaskRecord
 from ..raw_archive import payload_sha256
 from ..repo_types import _utcnow
 from ..review_sort import UnmaskSortField, order_clauses
+from ..unmask_word_models import UnmaskWordDecision
 from .base import RepositoryMixinBase, acquire_write_lock
 
 REVOKED = 0
@@ -295,6 +297,60 @@ class UnmaskRepoMixin(RepositoryMixinBase):
             for _, row in replaced:
                 await session.refresh(row)
             return [row for _, row in replaced], revoked
+
+    async def list_unmask_word_decisions(self) -> dict[str, WordDecision]:
+        """(fork) 全库人工判定 (当前有效的): 键 → 判定."""
+        async with self._session() as session:
+            rows = await session.exec(select(UnmaskWordDecision).where(col(UnmaskWordDecision.superseded_at).is_(None)))
+            return {row.word_key: WordDecision(action=row.action, word=row.word) for row in rows.all()}
+
+    async def record_unmask_word_decision(
+        self,
+        word_key: str,
+        action: UnmaskDecisionAction | None,
+        word: str | None = None,
+        note: str | None = None,
+        *,
+        decided_by: str = "user",
+    ) -> bool:
+        """(fork) 写一个键的全库人工判定 (只追加, 同单部判定的约定); ``action=None`` 撤销. 与当前判定相同时不写, 返回是否有变化."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            old = (
+                await session.exec(
+                    select(UnmaskWordDecision).where(
+                        col(UnmaskWordDecision.word_key) == word_key, col(UnmaskWordDecision.superseded_at).is_(None)
+                    )
+                )
+            ).first()
+            word = word if action is UnmaskDecisionAction.FILL else None
+            if old is None and action is None:
+                return False
+            if old is not None and action is not None and (old.action, old.word, old.note) == (action, word, note):
+                return False
+            now = _utcnow()
+            if old is not None:
+                old.superseded_at = now
+                old.superseded_by = REVOKED
+                session.add(old)
+                await session.flush()  # 先落下取代: 部分唯一索引不许同一个键同时有两条当前判定
+            if action is not None:
+                row = UnmaskWordDecision(
+                    word_key=word_key,
+                    action=action,
+                    word=word,
+                    decided_by=decided_by,
+                    note=note,
+                    code_version=record_code_version(),
+                    created_at=now,
+                )
+                session.add(row)
+                await session.flush()
+                if old is not None:
+                    old.superseded_by = row.id
+                    session.add(old)
+            await session.commit()
+            return True
 
     async def list_unmask_history(self, metadata_id: int) -> list[UnmaskRecord]:
         """这部全部还原记录, 含已被取代的, 按写入先后."""

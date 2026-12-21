@@ -15,8 +15,8 @@ from structlog.testing import capture_logs
 from amane.aggregate.reconcile import compare_field
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import FacetKind
-from amane.enums import MetadataField
-from amane.llm import claude_cli
+from amane.enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE, MetadataField
+from amane.llm import claude_cli, offline
 from amane.llm import facet_dedup as facet_dedup_llm
 from amane.llm.adjudicator import (
     Choice,
@@ -26,6 +26,7 @@ from amane.llm.adjudicator import (
 )
 from amane.llm.claude_cli import ClaudeCliClient, parse_reset_time, parse_result
 from amane.llm.facet_dedup import ClaudeCliFacetGrouper, DedupItem, LLMFacetGrouper, build_facet_grouper
+from amane.llm.shared_slots import SharedModelSlots
 
 F = MetadataField
 
@@ -159,6 +160,25 @@ async def test_usage_limit_enters_cooldown_once(fake_run: Any, tmp_path: Any) ->
     assert client.cooling_down()
     assert client.cooldown_until is not None  # 冷却结束时刻对外可读 (冷却后自动重裁据此等到结束)
     assert (await client.ask_answer("A-4", "s", "u")).failure == "额度冷却中"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_usage_limit_cooldown_is_shared_between_recompute_workers(fake_run: Any, tmp_path: Any) -> None:
+    """(fork) 重算子进程之间共用 CLI 额度冷却: 一个客户端撞上限额后登记, 同一份共享状态下的另一个客户端 (另一个子进程) 不再起进程;
+    闸门不带共享状态时 (普通刮削) 各管各的."""
+    fake = fake_run(_done(_stdout("You've hit your limit · resets 3pm (America/New_York)", is_error=True), 1))
+    slots = SharedModelSlots.create(llm=1, cli=1)
+    with offline.offline_gate(offline.OfflineGate(allow_calls=True, slots=slots)):
+        assert (await _client(tmp_path).ask_answer("A-1", "s", "u")).failure == QUOTA_EXHAUSTED_FAILURE
+        until = slots.cooldown_until()
+        assert until is not None
+        other = _client(tmp_path)
+        assert (await other.ask_answer("A-2", "s", "u")).failure == QUOTA_COOLDOWN_FAILURE
+        assert other.cooldown_until == until
+    assert len(fake.calls) == 1
+    assert not _client(tmp_path).cooling_down()  # 没有闸门: 看不到重算子进程的冷却
+    slots.publish_cooldown(until - timedelta(seconds=30))  # 登记更早的结束时刻不会缩短冷却
+    assert slots.cooldown_until() == until
 
 
 @pytest.mark.parametrize(
@@ -570,3 +590,43 @@ def test_env_strips_inherited_claude_session_vars(monkeypatch: pytest.MonkeyPatc
     assert not [k for k in env if k.startswith(("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_"))]
     assert "CLAUDECODE" not in env and "ANTHROPIC_API_KEY" not in env
     assert env["CLAUDE_CONFIG_DIR"] == "C:/cfg" and env["AMANE_KEEP_ME"] == "1"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("gate_timeout", "expected"),
+    [(None, 180.0), (60.0, 60.0), (300.0, 180.0)],
+    ids=["闸门没给时限: 用客户端的", "闸门的更短: 用闸门的", "闸门的更长: 仍用客户端的"],
+)
+async def test_offline_gate_can_only_shorten_the_cli_timeout(
+    fake_run: Any, tmp_path: Any, gate_timeout: float | None, expected: float
+) -> None:
+    """(fork) 重算给闸门设了更短的 CLI 时限时按它; 普通路径 (没有闸门) 照旧用客户端的."""
+    fake = fake_run(_done(_stdout("ok")))
+    with offline.offline_gate(offline.OfflineGate(allow_calls=True, cli_timeout=gate_timeout)):
+        assert await _client(tmp_path).ask("A-1", "s", "u") == "ok"
+    assert await _client(tmp_path).ask("A-2", "s", "u") == "ok"
+    assert [c["timeout"] for c in fake.calls] == [expected, 180.0]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("first", "partial"),
+    [
+        (subprocess.TimeoutExpired("claude", 1), "no output"),
+        (subprocess.TimeoutExpired("claude", 1, output=b'{"type":"system"}'), 'stdout 17 bytes: {"type":"system"}'),
+        (subprocess.TimeoutExpired("claude", 1, output=b"", stderr="连接中".encode()), "stderr 9 bytes: 连接中"),
+        (subprocess.TimeoutExpired("claude", 1, output=b"x" * 1000), "stdout 1000 bytes: " + "x" * 300),
+        (_done(b"", 1, b"boom"), None),
+    ],
+    ids=["一点输出都没有", "只收到开头", "只有 stderr", "输出很长只留结尾", "不是超时: 不记"],
+)
+async def test_timeout_logs_the_output_received_before_it(
+    fake_run: Any, tmp_path: Any, first: Any, partial: str | None
+) -> None:
+    """(fork) 超时被结束时, 已经收到的输出摘要写进「attempt failed」日志, 分得清卡在拿到回应之前还是输出到一半."""
+    fake_run(first, _done(_stdout("ok")))
+    with capture_logs() as logs:
+        assert await _client(tmp_path).ask("A-1", "s", "u") == "ok"
+    failed = next(e for e in logs if e["event"] == "claude cli attempt failed")
+    assert failed.get("partial") == partial

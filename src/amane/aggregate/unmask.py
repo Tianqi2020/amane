@@ -15,6 +15,7 @@
 5. 仍有几个候选时, 看同一部片别的字段与各来源的原始文本 (标题、简介、系列、标签的原文) 里有没有同一处上下文的未打码写法
    (打码两侧各取几个字原样对上、中间正好是一个候选), 有就按它填 (``UnmaskMethod.EVIDENCE``, 记来源). 旧 NFO 不当证据.
 6. 再定不了的, 由调用方问大模型 (``aggregate/unmask_llm.py``, ``UnmaskMethod.LLM``): 只接受落在候选里且把握度达到门槛的答案.
+   几个整词都能填的处全库同一个判定 (``aggregate/unmask_word.py``): 全库人工判定先套, 再按候选整词问一次大模型.
 
 「中学生」「JK」「ロリ」等词 (词表 ``minor``) 是片商的营销话术: 日本影片的出演者都是成年人 (用户 12-18), 与别的词一样按依据还原,
 不再有任何特殊对待 (设置 ``unmask.minor_words`` 已弃用、恒为开).
@@ -204,6 +205,10 @@ class UnmaskSpan(BaseModel):
     confidence: float | None = None
     """大模型裁决时的把握度."""
     reason: str = ""
+    words: list[str] = Field(default_factory=list)
+    """(fork) 候选写法各自补成的整词 (与 ``options`` 一一对应, 只在词表定不下而待审时有): 全库同一打码的键, 见 ``unmask_word.word_key``."""
+    by_word: bool = False
+    """(fork) 这一处按全库同一打码的判定 (人工或大模型) 定的, 不是这部片单独定的."""
 
 
 class FieldUnmask(BaseModel):
@@ -885,6 +890,7 @@ def _judge(
             options=list(decision.options),
             suggestion=_suggest(decision.options, decision.words, lexicon),
             reason=decision.reason or "词表里不止一个词能填",
+            words=list(decision.words),  # (fork) 全库同一打码只定一次
         )
     method = {
         _Verdict.UNIQUE: UnmaskMethod.LEXICON,

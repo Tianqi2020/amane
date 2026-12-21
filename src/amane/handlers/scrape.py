@@ -93,6 +93,7 @@ from ..aggregate.unmask import (
 )
 from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
+from ..aggregate.unmask_word import apply_word_decisions
 from ..config import NfoConfig
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
@@ -133,11 +134,13 @@ from ..llm.adjudicator import (
 )
 from ..llm.cache import BASIS_RANK, BASIS_UNKNOWN, basis_rank
 from ..llm.failures import (
+    OUTPUT_KINDS,
     UNAVAILABLE_KINDS,
     FailureEvent,
     TranslationFailureKind,
     collect_failures,
     record_failure,
+    recorded_failures,
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
@@ -986,6 +989,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         restored_tags: TagRestore | None = None
         if scope.reads_text:  # (fork) 只重做图片时文本字段不动, 还原打码字词与它的记录都不碰
             unmasked = self._unmask(result, start_hot, text_decisions)
+            unmasked = await self._word_unmask(result, unmasked)  # (fork) 全库同一打码的人工判定
             unmasked = self._swap_masked_sources(
                 result,
                 unmasked,
@@ -2181,6 +2185,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         return done
 
+    async def _word_unmask(self, result: AggregateResult, unmasked: list[FieldUnmask]) -> list[FieldUnmask]:
+        """(fork) 全库人工判定 (``aggregate/unmask_word.py``) 套到还待审的处, 本次取值同步改; 单部判定已在 ``_unmask`` 里先套."""
+        if not any(record.pending for record in unmasked):
+            return unmasked
+        done = apply_word_decisions(unmasked, await self._repo.list_unmask_word_decisions())
+        for before, after in zip(unmasked, done, strict=True):
+            if after.restored != before.restored:
+                set_field_value(result.metadata, after.field, after.restored)
+        return done
+
     async def _prior_unmask(self, metadata_id: int | None) -> list[FieldUnmask]:
         """库里这部当前的打码还原记录 (取大模型答案的缓存用); 读不出的记录跳过."""
         if metadata_id is None:
@@ -3152,8 +3166,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 旧 NFO 不是可靠来源: 库里简介来自旧 NFO (或来源不明) 时不立基线, 在线照常翻译, 离线算「需要模型」并保留库里原值.
             # 缓存里已有这部片旧原文的译文行 (原文换过) 同样说明库里的简介可能是旧原文的译文, 不立基线.
             baseline = (
-                existing_plot
-                if use_cache
+                (strip_promo_boilerplate(existing_plot) or existing_plot)  # (fork) 沿用的库内译文同样去掉宣传套话
+                if existing_plot
+                and use_cache
                 and not plot_has_record
                 and plot_source
                 and plot_source != NFO_SOURCE
@@ -3181,29 +3196,39 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 current().info(
                     "plot translation kept: stored translation, source text unchanged", number=metadata.number
                 )
-                metadata.plot = existing_plot
+                # (fork) 沿用的库内译文同样去掉宣传套话 (清理规则改过后, 旧译文里可能还留着)
+                metadata.plot = strip_promo_boilerplate(existing_plot) or existing_plot
                 return failed
+            failures_before = len(recorded_failures())  # (fork)
             translated, names_altered = await self._translate_plot(
                 translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
             )
+            # (fork) 模型答了但译文不合格 (把外文原样吐回等, 重试仍不合格) 与改了人名同样处理; 服务不可用不算, 照旧保留原文由重刮重试
+            output_failed = any(
+                event.field is MetadataField.PLOT and event.kind in OUTPUT_KINDS
+                for event in recorded_failures()[failures_before:]
+            )
             if (
                 translated is None
-                and names_altered
+                and (names_altered or output_failed)
                 and existing_plot
                 and plot_source
                 != NFO_SOURCE  # (fork, 2026-12-19) 来自旧 NFO 的库内译文不顶替网上原文 (旧 NFO 不是可信来源)
                 and target is not None
                 and self._usable_existing_plot(existing_plot, target, terms)
             ):
-                # 译文改了人名且重试仍不合格: 库里已有目标语言的简介就留着, 不用外语原文去覆盖它 (简介要全是中文).
+                # 译文改了人名或不合格且重试仍不合格: 库里已有目标语言的简介就留着, 不用外语原文去覆盖它 (简介要全是中文).
                 # 仍记进翻译失败字段, 不静默保留 (旧简介是这次翻译之前留下的, 没通过这次的校验).
-                current().warning("plot translation altered names, kept existing plot", number=metadata.number)
+                current().warning(
+                    "plot translation failed, kept existing plot", number=metadata.number, names_altered=names_altered
+                )
                 metadata.plot = existing_plot
                 failed.append(str(MetadataField.PLOT))
                 return failed
-            if translated and offline.blocking() and has_word_mask(metadata.plot) and has_word_mask(translated):
+            if translated and _unmask_blocked() and has_word_mask(metadata.plot) and has_word_mask(translated):
                 # 原文里还有没还原的打码字, 缓存里的译文是按带打码的原文译的, 打码原样带进了译文: 不采用. 离线只记「需要模型」, 保留原文,
-                # 等打码还原之后再译 (译文里没有打码字的照常采用).
+                # 等打码还原之后再译 (译文里没有打码字的照常采用). (fork) 只在这次打码还原本身因离线被拦下时: 还原没被拦 (沿用了留存的答复,
+                # 或那几处本来就不问模型) 时调模型也只会得到同样带打码的原文, 在线照样采用这份译文, 离线也采用, 两边一致.
                 with contextlib.suppress(offline.ModelCallSkipped):
                     offline.check(f"translate:{MetadataField.PLOT}")
                 if self._translation_missed(metadata.plot, field_language, MetadataField.PLOT):
@@ -3328,10 +3353,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         known = await translator.known_translation_rank(guarded.text, target, MetadataField.PLOT, glossary=glossary)
         if known is None:
             return False
-        rank, from_record = known
         existing_rank = _existing_plot_rank(plot_records, existing_plot, input_hash, guarded.restore)
         # 同级时缓存里的不覆盖库里的; 第二层记着同一份原文译过 (系统自己的记录) 同级时照旧采用它.
-        return rank < existing_rank or (rank == existing_rank and not from_record)
+        # (fork) 同级的缓存译文比库里译文的记录新 (这份原文在库里译文之后又译过, 如调模型的离线重算写回的那份) 也照旧采用:
+        # 重算因缓存里没有译文而重译, 采用时缓存里有了这份, 两次的结论一样.
+        newer = _later(
+            known.translated_at, _existing_plot_translated_at(plot_records, existing_plot, input_hash, guarded.restore)
+        )
+        return known.rank < existing_rank or (known.rank == existing_rank and not known.from_record and not newer)
 
     @staticmethod
     async def _translation_history(prior: Metadata | None) -> set[str]:
@@ -3536,8 +3565,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translator, plot, field_language, MetadataField.PLOT, use_cache, glossary=glossary
             )
             both: tuple[str, ...] = ()
-            if raw is not None and _kana_residue(raw, terms):
+            if raw is not None and _kana_residue(raw, terms) and not offline.blocking():
                 # 有一段没译 (START-253「【成人式マジックはあります】」): 跳过缓存重译一次, 再按口径判定.
+                # (fork) 离线闸门不放行时不重译: 重译要调模型, 拿到的就是上次 (重算调模型那次) 定下写回缓存的那份, 采用与重算得一样
                 current().info("plot translation left Japanese, retrying", number=metadata.number)
                 retry = await self._translate_field(
                     translator, plot, field_language, MetadataField.PLOT, False, glossary=glossary
@@ -3571,8 +3601,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 return fallback, False
             restored = guarded.restore(raw)
             if restored is not None and not guarded.missing(restored):
-                if attempt == 1 and _kana_residue(restored, terms):
-                    # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的.
+                if attempt == 1 and _kana_residue(restored, terms) and not offline.blocking():
+                    # 有一段没译: 跳过缓存重译一次; 重译若改坏了人名, 仍用这一次的. (fork) 离线闸门不放行时不重译, 同上.
                     current().info("plot translation left Japanese, retrying", number=metadata.number)
                     fallback, fallback_raw = restored, raw
                     continue
@@ -3662,14 +3692,14 @@ def _plot_records(prior_records: Mapping[tuple[str, str], PriorTranslation]) -> 
     return {sha: rec for (name, sha), rec in prior_records.items() if name == str(MetadataField.PLOT)}
 
 
-def _existing_plot_rank(
+def _existing_plot_records(
     plot_records: Mapping[str, PriorTranslation],
     existing_plot: str,
     input_hash: str,
     restore: Callable[[str], str | None] | None = None,
-) -> int:
-    """库里已有简介译文的等级 (``llm/cache.py basis_rank``): 只认第二层里能说明「库里这份简介就是它」的记录 —— 输出 (还原占位符后) 就是库里的简介,
-    或输入哈希就是当前原文 (``input_hash``) 的那条; 别的记录 (同片别的原文、旧译文) 的等级不算. 没有这样的记录按最低档."""
+) -> list[PriorTranslation]:
+    """第二层里能说明「库里这份简介就是它」的记录: 输出 (还原占位符后) 就是库里的简介, 或输入哈希就是当前原文 (``input_hash``) 的那条;
+    别的记录 (同片别的原文、旧译文) 不算."""
     wanted = existing_plot.strip()
 
     def describes(sha: str, rec: PriorTranslation) -> bool:
@@ -3678,8 +3708,50 @@ def _existing_plot_rank(
         restored = restore(rec.output) if restore is not None else None
         return restored is not None and restored.strip() == wanted
 
-    ranks = [basis_rank(rec.basis) for sha, rec in plot_records.items() if describes(sha, rec)]
+    return [rec for sha, rec in plot_records.items() if describes(sha, rec)]
+
+
+def _existing_plot_rank(
+    plot_records: Mapping[str, PriorTranslation],
+    existing_plot: str,
+    input_hash: str,
+    restore: Callable[[str], str | None] | None = None,
+) -> int:
+    """库里已有简介译文的等级 (``llm/cache.py basis_rank``), 按 ``_existing_plot_records``; 没有这样的记录按最低档."""
+    ranks = [basis_rank(rec.basis) for rec in _existing_plot_records(plot_records, existing_plot, input_hash, restore)]
     return max(ranks, default=BASIS_RANK[BASIS_UNKNOWN])
+
+
+def _existing_plot_translated_at(
+    plot_records: Mapping[str, PriorTranslation],
+    existing_plot: str,
+    input_hash: str,
+    restore: Callable[[str], str | None] | None = None,
+) -> str | None:
+    """(fork) 库里已有简介译文最新一条记录的译文时间 (按 ``_existing_plot_records``); 没有记录或时间不详为 None."""
+    times = [
+        (parsed, rec.translated_at)
+        for rec in _existing_plot_records(plot_records, existing_plot, input_hash, restore)
+        if (parsed := _parse_time(rec.translated_at)) is not None and rec.translated_at
+    ]
+    return max(times)[1] if times else None
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    """ISO 8601 时间 (不带时区按 UTC); 空或读不出为 None."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _later(value: str | None, than: str | None) -> bool:
+    """(fork) ``value`` 晚于 ``than``; 任一不详或读不出为 False."""
+    left, right = _parse_time(value), _parse_time(than)
+    return left is not None and right is not None and left > right
 
 
 def _prior_plots(prior: Metadata | None) -> list[str]:
@@ -3696,6 +3768,12 @@ def _prior_plots(prior: Metadata | None) -> list[str]:
     return [p.strip() for p in cleaned if p and p.strip()]
 
 
+def _unmask_blocked() -> bool:
+    """(fork) 当前离线闸门不放行, 且这次打码还原的大模型裁决被它拦下 (``adjudicate:unmask``)."""
+    gate = offline.current_gate()
+    return gate is not None and not gate.allow_calls and "adjudicate:unmask" in gate.needs_model
+
+
 def _source_plot(prior: Metadata | None) -> str | None:
     """库里简介的来源站 (``field_sources['plot']``) 在库里快照里的原文: 判断「原文没变」只认它 (``ScrapeHandler._keep_existing_plot``).
     来源是旧 NFO / 不明、快照里没有原文时为 ``None``."""
@@ -3707,8 +3785,13 @@ def _source_plot(prior: Metadata | None) -> str | None:
     raw = prior.raw or {}
     snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
     plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
-    plot = strip_promo_boilerplate(plot) if isinstance(plot, str) else None  # (fork) 与取值同口径
-    return plot.strip() if plot and plot.strip() else None
+    if not isinstance(plot, str):
+        return None
+    cleaned = strip_promo_boilerplate(plot)  # (fork) 与取值同口径
+    if (cleaned or "").strip() != plot.strip():
+        # (fork) 快照里有宣传套话: 库里的译文可能是按没去套话的原文 (清理规则改之前) 译的, 不能凭原文相同就认定没变; 只认第二层的输入哈希
+        return None
+    return cleaned.strip() if cleaned and cleaned.strip() else None
 
 
 def _lock_field(name: str) -> MetadataField | None:

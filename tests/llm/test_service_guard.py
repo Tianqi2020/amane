@@ -187,7 +187,7 @@ async def test_translator_reports_404_and_stops_requesting_while_gate_is_closed(
         assert len(calls) == 1  # 闸合着: 不再发请求
         gate.clear()
         # 开闸后 (模型回来了) 立刻恢复请求, 不必等固定时长的冷却
-        translator._model_missing_until = 0.0
+        translator._model_missing_until.clear()
         assert await translator.translate(_TEXT + " 3", T, F) is None
         assert len(calls) == 2
     assert [f.kind for f in rec.failures] == [K.MODEL_NOT_FOUND] * 3
