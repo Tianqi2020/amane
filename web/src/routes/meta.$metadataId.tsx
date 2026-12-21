@@ -76,6 +76,7 @@ import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
+import { useWideStills } from "@/components/metadata/wide-stills"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -177,6 +178,7 @@ function TitleDetailPage() {
   const [cropOpen, setCropOpen] = useState(false);
   const [coverLightboxOpen, coverLightbox] = useDisclosure(false);
   const [shownStills, setShownStills] = useState(0); // (fork) 剧照里能加载的张数
+  const stillsLayout = useWideStills(); // (fork) 剧照够低时占整页宽
   const [playingTrailer, setPlayingTrailer] = useState(false);
   // 播放失败的预告片地址: 只对该地址有效, 记录之外 (条目切换或重新刮削换了地址) 一律不算失败.
   const [failedTrailerUrl, setFailedTrailerUrl] = useState<string | null>(null);
@@ -571,6 +573,16 @@ function TitleDetailPage() {
       </HintedActionIcon>
     ) : null;
 
+  // (fork) 可用/总数: 只显示能加载的图, 下不到的不出框.
+  const stills = (
+    <FieldBlock
+      label={`${t("detail.fields.extrafanart")} (${shownStills}/${item.extrafanart?.length})`}
+      lock={lockProps("extrafanart")}
+    >
+      <FanartStrip images={item.extrafanart ?? []} hideFailed onShownChange={setShownStills} />
+    </FieldBlock>
+  );
+
   return (
     // 下沿留出的空白比其余三边大得多: 滚到底时末尾的卡片不贴视口底边, 还能再滚一截.
     <Stack gap="md" pb="calc(var(--amane-vh) * 0.1)">
@@ -714,7 +726,7 @@ function TitleDetailPage() {
         }
       />
       <Group align="flex-start" wrap="wrap" gap="lg" style={{ flexDirection: "row-reverse" }}>
-        <Stack gap="xs" style={{ flex: "3 1 360px", minWidth: 280 }}>
+        <Stack ref={stillsLayout.coverRef} gap="xs" style={{ flex: "3 1 360px", minWidth: 280 }}>
           <div
             style={{
               position: "relative",
@@ -1054,21 +1066,11 @@ function TitleDetailPage() {
               </Text>
             </FieldBlock>
           )}
-          {hasExtrafanart && (
-            <FieldBlock
-              // (fork) 可用/总数: 只显示能加载的图, 下不到的不出框.
-              label={`${t("detail.fields.extrafanart")} (${shownStills}/${item.extrafanart?.length})`}
-              lock={lockProps("extrafanart")}
-            >
-              <FanartStrip
-                images={item.extrafanart ?? []}
-                hideFailed
-                onShownChange={setShownStills}
-              />
-            </FieldBlock>
-          )}
+          {/* (fork) 剧照的位置: 比封面栏低 3 行以上时剧照搬到两栏下面占整页宽, 这里只留定位用的空块 */}
+          {hasExtrafanart && <div ref={stillsLayout.anchorRef}>{!stillsLayout.wide && stills}</div>}
         </Stack>
       </Group>
+      {hasExtrafanart && stillsLayout.wide && stills /* (fork) */}
 
       {item.discarded_at ? (
         <DiscardedPanel item={item} />
