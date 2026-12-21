@@ -193,6 +193,7 @@ from .conflict_rules import (
     male_actor_names,
 )
 from .cover_review import check_covers
+from .duplicates import register_duplicates
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import (
     build_file_witness,
@@ -1615,6 +1616,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 不 fail-open: 没核对成就不排自动整理 (否则片长不符的文件可能在审核记录建出来之前被整理走), 留待下次刮削或核对.
             duration_checked = False
             current().error("duration check failed; auto organize skipped", metadata_id=meta.id, exc_info=True)
+        if self._hot().nfo.duplicate_check:
+            try:
+                # (fork) 同番号同版本的库内重复在这里就登记进重复审核 (之前要等到整理时才发现, STSK-031 一部片在单集库与系列库各有一份)
+                held = await register_duplicates(self._repo, meta)
+                if held:
+                    current().info("duplicate copies registered for review", number=meta.number, media_file_ids=held)
+            except Exception:
+                current().error("duplicate registration failed", metadata_id=meta.id, exc_info=True)
         if duration_checked and payload.media_file_id is not None and not payload.no_organize:
             try:
                 # 多段副本的最后一段刮完、核对通过: 先刮完、被自动整理暂缓的其余分段补排整理.

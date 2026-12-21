@@ -104,6 +104,23 @@ async def duplicate_gate(repo: Repository, media_file: MediaFile, metadata: Meta
     return first
 
 
+async def register_duplicates(repo: Repository, metadata: Metadata) -> list[int]:
+    """(fork) 刮削 / 重算采用之后就把库内重复登记进待确认的重复审核 (不等到整理时才发现): 这部片绑定的每个文件按整理时同一套规则
+    (``duplicate_gate``: 同番号同版本、内容不明显不同、已有文件还在磁盘上) 查一遍. 文件按 id 从大到小查, 同一批里两份相同的只拦下较新的那份
+    (``find_duplicates`` 不把已待确认的当候选); 不再重复的待确认项记为 ``SOURCE_CHANGED``. 返回被拦下的文件 id."""
+    if metadata.id is None:
+        return []
+    held: list[int] = []
+    for media_file in sorted(await repo.get_media_by_metadata_id(metadata.id), key=lambda m: m.id or 0, reverse=True):
+        if media_file.id is None or is_in_reserved_dir(Path(media_file.path)):
+            continue
+        if await existing_disk_path(Path(media_file.path)) is None:
+            continue
+        if await duplicate_gate(repo, media_file, metadata) is not None:
+            held.append(media_file.id)
+    return held
+
+
 def _trash_sync(video: Path, subtitles: Sequence[Path], batch: TrashBatch, library_root: Path) -> Path:
     moved: list[tuple[Path, Path]] = []
     try:
