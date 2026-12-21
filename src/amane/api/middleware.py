@@ -11,6 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
 from ..secret_scrub import is_secret_key
+from .client_access import remote_client_host  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -49,6 +50,7 @@ _TRUSTED_FETCH_SITES = frozenset({"same-origin", "none"})
 
 #: 未配置 ``AMANE_TRUSTED_ORIGINS`` 时信任的开发来源: Vite 代理改写 Host,
 #: 浏览器 Origin 仍是 :5173, 而后端看到的是 :8000.
+#: (fork) 本 fork 的 Vite 代理不改写 Host (``web/vite-lan-access.ts``), 两者本就一致; 保留供自行改回的情形.
 _DEV_TRUSTED_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 
 _UNTRUSTED_WRITE_DETAIL = "写请求来源不受信任, 已拒绝."
@@ -270,6 +272,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         extra: dict[str, str] = {}
         if response.status_code >= 400 and (query := _loggable_query(request)):
             extra["query"] = query
+        if (client := remote_client_host(request.scope)) is not None:  # (fork) 别的设备来的请求记下来源地址
+            extra["client"] = client
         log(
             "request completed",
             method=request.method,

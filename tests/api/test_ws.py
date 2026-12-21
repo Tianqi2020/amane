@@ -137,7 +137,8 @@ class TestWorkerEventBroadcast:
         scan_dir = safe_path / "videos"
         scan_dir.mkdir()
 
-        with TestClient(app) as tc:
+        # (fork) 允许访问的网段: TestClient 默认的客户端地址 "testclient" 不是 IP, 会被拒; 用本机地址
+        with TestClient(app, client=("127.0.0.1", 50000)) as tc:
             # 先创建归属 library (FK + library-scoped scan)
             lib_resp = tc.post("/api/libraries", json={"path": str(scan_dir)})
             assert lib_resp.status_code == 201

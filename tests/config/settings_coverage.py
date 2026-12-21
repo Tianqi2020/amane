@@ -600,6 +600,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
         "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
     ),
+    "access.allowed_networks": (  # (fork)
+        "tests/api/test_client_access.py::TestCreateApp::test_allowed_networks_setting_decides_access",
+        "tests/api/test_client_access.py::TestMiddleware::test_setting_applies_without_restart",
+    ),
     "network.rate_limits": ("tests/net/test_http.py::TestRateLimiters::test_from_config_network_rate_overrides",),
     "network.default_rate_limit": (
         "tests/api/test_rate_limiters.py::test_build_network_stack_propagates_default_rate",
