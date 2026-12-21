@@ -40,7 +40,7 @@ export interface SweepCount {
 
 /**
  * 依次操作 `locator` 匹配到的每一个控件. 每次都按序号重新取: 点一个控件常会让别的控件重新渲染,
- * 事先取好的引用会失效. 看不见或不可用的跳过.
+ * 事先取好的引用会失效. 看不见或不可用的跳过. 控件带去了别的页面 (如 RSS 的「阅读 / 订阅源」) 时先退回来再点下一个.
  */
 async function eachControl(
   page: Page,
@@ -50,6 +50,7 @@ async function eachControl(
   act: (item: Locator) => Promise<void>,
 ): Promise<number> {
   let done = 0;
+  const home = new URL(page.url()).pathname;
   const total = await locator.count();
   for (let index = 0; index < total; index += 1) {
     const item = locator.nth(index);
@@ -57,6 +58,10 @@ async function eachControl(
     issues.during(`${kind}「${await labelOf(item)}」`);
     await act(item);
     await settle(page);
+    if (new URL(page.url()).pathname !== home) {
+      await page.goBack();
+      await settle(page);
+    }
     done += 1;
   }
   return done;
