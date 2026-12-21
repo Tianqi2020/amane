@@ -493,10 +493,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             )
     # (fork) 上次删除弃置片数据没清完的部分补做; 旧弃置记录里只有密码指纹的, 补上钥匙编号
     try:
+        await backfill_discard_key_ids(repo, config.hot.discard)
+        await repo.sync_discard_packs()  # (fork) 存量弃置记录补进包登记 (可重复跑), 须在补做删除之前
         pending = await finish_pending_deletes(repo, resource_store, DeleteStores(lineage_store, sources_store))
         if pending.lineage_error or pending.sources_error or pending.resource_failures:
             logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
-        await backfill_discard_key_ids(repo, config.hot.discard)
     except Exception:
         logger.warning("pending discarded data cleanup failed", exc_info=True)
     reopened_images = await repo.recover_processing_image_reviews()

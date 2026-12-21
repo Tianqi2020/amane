@@ -62,14 +62,26 @@ async def backfill_discard_key_ids(repo: Repository, config: DiscardConfig) -> i
     return changed
 
 
-async def pack_key_usage(repo: Repository) -> dict[str, dict[DiscardPackKind, int]]:
-    """钥匙编号 -> 各种包里还有多少个在用它 (弃置记录里记的)."""
+async def pack_key_usage(repo: Repository, config: DiscardConfig) -> dict[str, dict[DiscardPackKind, int]]:
+    """钥匙编号 -> 各种包里还有多少个在用它. 按包登记数 (删掉弃置片数据后仍在); 只有指纹的旧行按指纹认钥匙."""
+    packs = await repo.list_discard_packs()
+    fingerprints = {p.password_id for p in packs if p.key_id is None and p.password_id is not None}
+
+    def resolve() -> dict[str, str]:
+        found: dict[str, str] = {}
+        for fingerprint in fingerprints:
+            word = config.find_password(None, fingerprint)
+            key_id = config.key_id_for(word) if word else None
+            if key_id is not None:
+                found[fingerprint] = key_id
+        return found
+
+    by_fingerprint = await asyncio.to_thread(resolve)
     usage: dict[str, dict[DiscardPackKind, int]] = {}
-    for _film, record in await _discarded(repo):
-        for archive in record.archives:
-            for kind, (_fingerprint, key_field) in _FIELDS.items():
-                key_id = getattr(archive, key_field)
-                if key_id is not None:
-                    counts = usage.setdefault(key_id, {})
-                    counts[kind] = counts.get(kind, 0) + 1
+    for pack in packs:
+        key_id = pack.key_id or by_fingerprint.get(pack.password_id or "")
+        if key_id is not None:
+            counts = usage.setdefault(key_id, {})
+            kind = DiscardPackKind(pack.kind)
+            counts[kind] = counts.get(kind, 0) + 1
     return usage

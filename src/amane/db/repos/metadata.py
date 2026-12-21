@@ -5,6 +5,7 @@ from pathlib import PurePath
 from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
+from pydantic import ValidationError
 from sqlalchemy import ColumnElement, func, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm.attributes import flag_modified
@@ -37,6 +38,7 @@ from ..facet_rules import RulesByKind
 from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
 from ..models import (
     Comment,
+    DiscardPack,
     FacetFilmRule,
     FacetFilmRuleRemoval,
     FacetKind,
@@ -266,6 +268,34 @@ def _locked_fields_of(meta: Metadata) -> set[MetadataField]:
         except ValueError:
             continue
     return locked
+
+
+def _discard_record(film: Metadata) -> DiscardRecord | None:
+    try:
+        return DiscardRecord.model_validate(film.discard or {})
+    except ValidationError:
+        return None
+
+
+async def _register_packs(session: AsyncSession, film: Metadata, record: DiscardRecord) -> None:
+    """(fork) 弃置记录里的每个包写进 ``discard_packs`` (按路径, 有则更新), 由调用方提交."""
+    for archive in record.archives:
+        for kind, path, key_id, password_id in (
+            ("video", archive.archive_path, archive.key_id, archive.password_id),
+            ("data", archive.data_path, archive.data_key_id, archive.data_password_id),
+            ("internal", archive.internal_path, archive.internal_key_id, archive.internal_password_id),
+        ):
+            if not path:
+                continue
+            row = (await session.exec(select(DiscardPack).where(col(DiscardPack.path) == path))).first()
+            if row is None:
+                written = film.discarded_at or _utcnow()
+                row = DiscardPack(number=film.number, variant=film.variant, kind=kind, path=path, written_at=written)
+            elif row.password_id != password_id:  # 同一路径换了密码重写过
+                row.written_at = _utcnow()
+            row.number, row.variant, row.kind = film.number, film.variant, kind
+            row.key_id, row.password_id = key_id, password_id
+            session.add(row)
 
 
 def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
@@ -1568,6 +1598,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata.discard = record.model_dump(mode="json")
             metadata.updated_at = now
             session.add(metadata)
+            await _register_packs(session, metadata, record)
             for chunk in chunks(list(media_file_ids)):
                 gone = (
                     await session.exec(
@@ -1584,6 +1615,19 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(metadata)
             return metadata
+
+    async def sync_discard_packs(self) -> None:
+        """(fork) 按现有弃置记录把包登记补齐 (可重复跑). 只增改, 从不删登记."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for film in (await session.exec(select(Metadata).where(col(Metadata.discarded_at).is_not(None)))).all():
+                if record := _discard_record(film):
+                    await _register_packs(session, film, record)
+            await session.commit()
+
+    async def list_discard_packs(self) -> list[DiscardPack]:
+        async with self._session() as session:
+            return list((await session.exec(select(DiscardPack))).all())
 
     async def numbers_present(self, numbers: Collection[str]) -> set[str]:
         """(fork) 这些番号 (忽略大小写) 里库里还有条目的那些 (返回大写)."""
@@ -1606,6 +1650,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 return None
             metadata.discard = record.model_dump(mode="json")
             session.add(metadata)
+            await _register_packs(session, metadata, record)
             await session.commit()
             await session.refresh(metadata)
             return metadata
@@ -1825,6 +1870,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 rows = [one] if one is not None and one.discarded_at is not None else []
             if not rows:
                 return []
+            for film in rows:  # 包还在 115 上: 删影片数据前确保登记齐
+                if record := _discard_record(film):
+                    await _register_packs(session, film, record)
             snapshots = [
                 DeletedFilm(
                     id=int(m.id),

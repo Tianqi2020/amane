@@ -1712,6 +1712,29 @@ class IdentityReview(SQLModel, table=True):
 
 
 INTENT_MOVING = "move"
+
+
+class DiscardPack(SQLModel, table=True):
+    """(fork) 弃置时写出的每个压缩包 (视频 rar / ``.data`` / ``.internal``) 的登记: 在哪、用哪把钥匙.
+
+    与影片没有外键: 「删除弃置片数据」和撤销弃置都不删行 —— 包还在 115 上, 钥匙不能因为软件里没了记录就被删掉.
+    """
+
+    __tablename__ = "discard_packs"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    number: str
+    variant: str = ""
+    kind: str
+    """``video`` / ``data`` / ``internal`` (``DiscardPackKind``)."""
+    path: str = Field(unique=True)
+    """同一路径重写 (撤销后再次弃置) 时按新的钥匙覆盖这一行."""
+    key_id: str | None = None
+    password_id: str | None = None
+    """密码指纹; 没加密两项都空."""
+    written_at: datetime = Field(default_factory=_utcnow)
+
+
 INTENT_SIDECARS_PENDING = "sidecars_pending"
 
 

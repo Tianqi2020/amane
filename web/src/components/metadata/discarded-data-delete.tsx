@@ -1,6 +1,6 @@
 import { Button } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconTrash } from "@tabler/icons-react";
+import { IconDatabaseX, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { DiscardedDataDeleteResponse } from "@/client/types.gen";
@@ -9,6 +9,7 @@ import {
   deleteDiscardedDataOfMutation,
   discardedDataSummaryOptions,
 } from "@/client/@tanstack/react-query.gen";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 
@@ -30,11 +31,14 @@ export function DeleteDiscardedDataButton({
   metadataId,
   number,
   disabled,
+  compact,
   onDeleted,
 }: {
   metadataId: number;
   number: string;
   disabled?: boolean;
+  /** 卡片与表格行里只显示图标. */
+  compact?: boolean;
   onDeleted?: () => void;
 }) {
   const { t } = useTranslation(["metadata", "common"]);
@@ -66,6 +70,21 @@ export function DeleteDiscardedDataButton({
     });
     if (!ok) return;
     mutation.mutate({ path: { metadata_id: metadataId } });
+  }
+
+  if (compact) {
+    return (
+      <HintedActionIcon
+        variant="filled"
+        color="red"
+        size="sm"
+        label={t("discard.deleteData.action")}
+        loading={mutation.isPending}
+        onClick={() => void handleDelete()}
+      >
+        <IconDatabaseX size={14} />
+      </HintedActionIcon>
+    );
   }
 
   return (
