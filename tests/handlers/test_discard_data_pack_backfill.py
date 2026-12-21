@@ -81,3 +81,22 @@ async def test_backfill_skips_when_archive_is_gone(repo: Repository, tmp_path: P
     assert not list(case.root.rglob("*.data"))
     record = DiscardRecord.model_validate((await case.refreshed()).discard)
     assert record.archives[0].data_path is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_adopts_a_data_pack_left_without_a_record(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await _make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success is True
+    [pack] = sorted(case.root.rglob("*.data"))
+    fresh = await case.refreshed()
+    record = DiscardRecord.model_validate(fresh.discard)
+    record.archives[0].data_path = None  # 模拟: 包写好了、记录没落库
+    assert fresh.id is not None
+    await case.repo.set_discard_record(fresh.id, record)
+
+    run = await DiscardDataPackHandler(case.repo, case.hot).handle(DiscardDataPackPayload())
+
+    assert run.result is not None and run.result.skipped == 0 and run.result.written == 0
+    assert DiscardRecord.model_validate((await case.refreshed()).discard).archives[0].data_path == str(pack)

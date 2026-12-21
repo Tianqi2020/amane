@@ -26,11 +26,13 @@ from ..library.discard_pack import (
     internal_path_for,
     open_tool,
     pack_tool,
+    remove_pack,
     write_pack,
 )
 from ..library.rar import RarError, password_fingerprint
 from .discard_data import film_resource_refs, live_refs
 from .resource_store import (
+    DISCARDED_DIRNAME,
     DISCARDED_RESOURCES,
     DISCARDED_SR,
     META_SR_LEGACY,
@@ -173,6 +175,34 @@ def _covers(pack: Path, tool: Any, items: list[CachedRow]) -> bool:
     return True
 
 
+def _transit(store: ResourceStore, items: list[CachedRow]) -> list[CachedRow]:
+    root = store.data_dir / DISCARDED_DIRNAME
+    kept = [CachedRow(item.row, [f for f in item.files if f.path.is_relative_to(root)]) for item in items]
+    return [item for item in kept if item.files]
+
+
+async def _check_covers(pack: Path, tool: Any, items: list[CachedRow]) -> None:
+    try:
+        ok = await asyncio.to_thread(_covers, pack, tool, items)
+    except (KeyError, ValueError, OSError) as exc:
+        raise RarError(f"{pack.name}: 包读不出来, 没有删任何东西 ({exc})") from exc
+    if not ok:
+        raise RarError(f"{pack.name}: 包里不含本机现在的文件 (不一致), 没有删任何东西")
+
+
+async def _shielded(written: list[Path], target: Path, members: list[tuple[str, bytes | Path]], tool: Any) -> None:
+    """写包整段不被取消打断 (线程停不下来); 写成的登记进 ``written``."""
+    task = asyncio.ensure_future(asyncio.to_thread(write_pack, target, members, tool))
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        if task.exception() is None:
+            written.append(target)
+        raise
+    written.append(target)
+
+
 async def _still_needed(repo: Repository, film_id: int) -> set[str]:
     """别的弃置片还没打包、却也引用着的资源: 本机文件留给它打包, 打完再删."""
     from ..db.discard import DiscardRecord
@@ -201,6 +231,7 @@ async def pack_internal(
     record: DiscardRecord,
     *,
     live: set[str] | None = None,
+    transit_only: bool = False,
 ) -> PackOutcome:
     """把 ``film`` (已弃置) 在本机的缓存文件打成每个 rar 旁一份 ``.internal``, 校验通过并记录后删掉本机那份. 可重复跑.
 
@@ -212,35 +243,49 @@ async def pack_internal(
     items = await collect_cached(store, film_resource_refs(film), shared)
     if not items or not record.archives:
         return outcome
+    if transit_only:  # 补写: 只处理 discarded/ 中转里的, 不拿后来重下到原处的图片去核对已有的包
+        items = _transit(store, items)
+        if not items:
+            return outcome
     tool = await asyncio.to_thread(pack_tool, config, DiscardPackKind.INTERNAL)
     fingerprint = await asyncio.to_thread(password_fingerprint, tool.password)
     members = await asyncio.to_thread(_members, film, items)
     changed = False
-    for archive in record.archives:
-        rar = Path(archive.archive_path)
-        if archive.internal_path and await asyncio.to_thread(Path(archive.internal_path).is_file):
-            opener = await asyncio.to_thread(
-                open_tool,
-                config,
-                archive.internal_key_id,
-                archive.internal_password_id,
-                Path(archive.internal_path).name,
-            )
-            if not await asyncio.to_thread(_covers, Path(archive.internal_path), opener, items):
-                raise RarError(f"{Path(archive.internal_path).name}: 已有的包里不含本机现在的文件, 没有删任何东西")
-            continue
-        target = internal_path_for(rar)
-        await asyncio.to_thread(write_pack, target, members, tool)
-        outcome.packs.append(target)
-        if not await asyncio.to_thread(_covers, target, tool, items):
-            raise RarError(f"{target.name}: 写出的包核对不一致, 没有删任何东西")
-        archive.internal_path = str(target)
-        archive.internal_password_id = fingerprint
-        archive.internal_key_id = config.key_id_for(tool.password)
-        changed = True
-    # 记录先落库: 记录里指不到包时绝不删本机的文件
-    if changed and await repo.set_discard_record(film.id, record) is None:
-        raise RarError("写入弃置记录失败 (影片已不是弃置状态), 没有删任何东西")
+    written: list[Path] = []
+    try:
+        for archive in record.archives:
+            rar = Path(archive.archive_path)
+            if archive.internal_path and await asyncio.to_thread(Path(archive.internal_path).is_file):
+                opener = await asyncio.to_thread(
+                    open_tool,
+                    config,
+                    archive.internal_key_id,
+                    archive.internal_password_id,
+                    Path(archive.internal_path).name,
+                )
+                await _check_covers(Path(archive.internal_path), opener, items)
+                continue
+            target = internal_path_for(rar)
+            if await asyncio.to_thread(target.exists):  # 上次中断留下、记录里没有的包: 核对通过就收编
+                await _check_covers(target, tool, items)
+            else:
+                await _shielded(written, target, members, tool)
+                outcome.packs.append(target)
+                await _check_covers(target, tool, items)
+            archive.internal_path = str(target)
+            archive.internal_password_id = fingerprint
+            archive.internal_key_id = config.key_id_for(tool.password)
+            changed = True
+        # 记录先落库: 记录里指不到包时绝不删本机的文件
+        if changed and await repo.set_discard_record(film.id, record) is None:
+            raise RarError("写入弃置记录失败 (影片已不是弃置状态), 没有删任何东西")
+    except BaseException:
+        for path in written:  # 本次写出、还没进记录的包撤掉, 不留孤包
+            try:
+                await asyncio.to_thread(remove_pack, path)
+            except OSError as exc:
+                logger.warning("unrecorded internal pack removal failed", path=str(path), error=str(exc))
+        raise
     keep = await _still_needed(repo, film.id)
     for item in items:
         url = item.row.url

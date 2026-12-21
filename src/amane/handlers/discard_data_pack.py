@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import tempfile
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC
@@ -24,10 +26,12 @@ from ..db.discard import DiscardedArchive, DiscardRecord
 from ..db.models import Metadata, MetadataSortField, SortOrder
 from ..library.discard import ArchiveState, RootProbe, check_archive
 from ..library.discard_pack import (
+    METADATA_NAME,
     PackImage,
     build_payload,
     data_members,
     data_path_for,
+    extract_pack,
     image_entry_name,
     pack_tool,
     write_pack,
@@ -245,6 +249,12 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             target = data_path_for(Path(archive.archive_path))
             try:
                 if await asyncio.to_thread(target.exists):
+                    if adopted := await asyncio.to_thread(_adoptable, config, target, film):
+                        archive.data_password_id, archive.data_key_id = adopted
+                        archive.data_path = str(target)
+                        result.already += 1
+                        changed = True
+                        continue
                     result.skipped += 1
                     self._note(result, film, archive.archive_path, ".data 的位置已被别的文件占着, 没有覆盖")
                     continue
@@ -264,7 +274,7 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
         if self._store is None:
             return
         try:
-            outcome = await pack_internal(self._repo, self._store, self._hot.discard, film, record)
+            outcome = await pack_internal(self._repo, self._store, self._hot.discard, film, record, transit_only=True)
         except (OSError, RarError, ValueError, KeyError) as exc:
             result.failed += 1
             self._note(result, film, "", f".internal 打包失败, 本机文件没有删: {exc}")
@@ -272,6 +282,20 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
         result.internal_written += len(outcome.packs)
         if outcome.failures:
             self._note(result, film, "", f"{outcome.failures} 条缓存文件打包后没删掉, 下次再跑会清")
+
+
+def _adoptable(config: DiscardConfig, pack: Path, film: Metadata) -> tuple[str | None, str | None] | None:
+    """(同步) 记录里没有、位置上已有的 ``.data`` 是不是这部片上次中断留下的: 用当前钥匙能打开且番号版本一致时返回指纹与钥匙编号."""
+    try:
+        tool = pack_tool(config, DiscardPackKind.DATA)
+        with tempfile.TemporaryDirectory(prefix="amane-adopt-") as temp:
+            extract_pack(pack, Path(temp), tool)
+            payload = json.loads((Path(temp) / METADATA_NAME).read_text(encoding="utf-8"))
+        if (payload.get("number"), payload.get("variant")) != (film.number, film.variant):
+            return None
+    except OSError, RarError, ValueError, KeyError, AttributeError:
+        return None
+    return password_fingerprint(tool.password), config.key_id_for(tool.password)
 
 
 def _within_root(rar: Path, root: str) -> bool:

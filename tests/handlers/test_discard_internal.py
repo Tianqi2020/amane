@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -11,14 +12,17 @@ from amane.config import ColdSettings, ConfigManager
 from amane.config.manager import DiscardConfig
 from amane.db.discard import DiscardRecord
 from amane.handlers import DiscardHandler, DiscardRestoreHandler, DiscardRestorePayload
+from amane.library.discard_pack import write_pack
+from amane.library.rar import RarError
+from amane.media.discard_data import discard_film_resources
+from amane.media.discard_internal import pack_internal
 from amane.media.resource_store import DISCARDED_DIRNAME
 from tests.handlers.discard_packs import read_pack
 from tests.handlers.test_discard import _make
 from tests.media.test_discard_data import COVER, POSTER, TRAILER, _put
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
+    from amane.db.models import Metadata
     from amane.db.repository import Repository
     from amane.media import ResourceStore
     from tests.handlers.test_discard import _Case
@@ -182,3 +186,76 @@ async def test_unknown_key_stops_before_touching_anything(
     assert back.success is False and "pw-i" not in (back.error or "")
     assert not case.videos[0].exists() and not paths[COVER].exists()
     assert (await case.refreshed()).discarded_at is not None
+
+
+async def _two_versions(case: _Case, store: ResourceStore) -> Metadata:
+    """弃置一次 (不打缓存包), 记录里补第二个版本的 rar, 缓存文件挪进中转: 多版本补打包的起点."""
+    assert (await DiscardHandler(case.repo, case.hot).handle(case.payload())).success is True
+    film = await case.refreshed()
+    record = DiscardRecord.model_validate(film.discard)
+    second = record.archives[0].model_copy(deep=True)
+    second.archive_path = str(Path(second.archive_path).with_name("ABC-123-cd2.rar"))
+    record.archives.append(second)
+    assert film.id is not None
+    await case.repo.set_discard_record(film.id, record)
+    await discard_film_resources(case.repo, store, film)
+    return await case.refreshed()
+
+
+async def _pack(case: _Case, store: ResourceStore) -> None:
+    film = await case.refreshed()
+    await pack_internal(case.repo, store, case.hot.discard, film, DiscardRecord.model_validate(film.discard))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_second_pack_leaves_no_orphan_and_retry_succeeds(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, _, _ = await _film(repo, resource_store, tmp_path, fake_rar)
+    await _two_versions(case, resource_store)
+    calls = 0
+
+    def second_fails(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disk full")
+        write_pack(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("amane.media.discard_internal.write_pack", second_fails)
+        with pytest.raises(OSError, match="disk full"):
+            await _pack(case, resource_store)
+
+    assert not list(case.root.rglob("*.internal"))
+    await _pack(case, resource_store)
+    assert len(list(case.root.rglob("*.internal"))) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unrecorded_pack_left_by_a_crash_is_adopted_only_if_it_matches(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str
+) -> None:
+    case, _, _ = await _film(repo, resource_store, tmp_path, fake_rar)
+    film = await _two_versions(case, resource_store)
+    before = DiscardRecord.model_validate(film.discard)
+    pack = Path(before.archives[0].archive_path).with_suffix(".internal")
+    pack.parent.mkdir(parents=True, exist_ok=True)
+    pack.write_bytes(b"something else")
+    with pytest.raises(RarError):
+        await _pack(case, resource_store)
+    assert pack.read_bytes() == b"something else"
+    pack.unlink()
+    await _pack(case, resource_store)  # 写出两个包
+    assert film.id is not None
+    await case.repo.set_discard_record(film.id, before)  # 模拟: 包写好了、记录没落库
+    for url, data in FILES.items():
+        await _put(resource_store, url, data)
+    await discard_film_resources(case.repo, resource_store, await case.refreshed())
+
+    await _pack(case, resource_store)
+
+    record = DiscardRecord.model_validate((await case.refreshed()).discard)
+    assert [a.internal_path for a in record.archives] == [
+        str(Path(a.archive_path).with_suffix(".internal")) for a in record.archives
+    ]
