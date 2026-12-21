@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import zipfile
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,6 +10,7 @@ import pytest
 from amane.db.discard import DiscardRecord
 from amane.handlers import DiscardHandler, DiscardRestoreHandler, DiscardRestorePayload
 from amane.library.discard_pack import FORMAT_VERSION, METADATA_NAME, NFO_NAME
+from tests.handlers.discard_packs import read_pack
 from tests.handlers.test_discard import _make
 from tests.media.test_discard_data import COVER, POSTER, _put
 
@@ -58,11 +58,11 @@ async def test_discard_writes_data_pack_next_to_rar(
     [pack] = _packs(case.root)
     assert pack.parent == archive.parent and pack.stem == archive.stem  # 紧挨 rar, 同名
     assert not [p for p in case.root.rglob("*") if ".partial" in p.name]
-    with zipfile.ZipFile(pack) as zf:
-        assert sorted(zf.namelist()) == sorted([METADATA_NAME, NFO_NAME, "cover.jpg", "poster.jpg"])
-        data = json.loads(zf.read(METADATA_NAME))
-        assert zf.read("cover.jpg") == b"cover-bytes" and zf.read("poster.jpg") == b"poster-bytes"
-        nfo = zf.read(NFO_NAME).decode("utf-8")
+    members = read_pack(pack, fake_rar)
+    assert sorted(members) == sorted([METADATA_NAME, NFO_NAME, "cover.jpg", "poster.jpg"])
+    data = json.loads(members[METADATA_NAME])
+    assert members["cover.jpg"] == b"cover-bytes" and members["poster.jpg"] == b"poster-bytes"
+    nfo = members[NFO_NAME].decode("utf-8")
     fresh = await case.refreshed()
     assert fresh.discarded_at is not None
     assert data["format_version"] == FORMAT_VERSION
@@ -93,8 +93,7 @@ async def test_data_pack_without_resource_store_has_no_images(repo: Repository, 
 
     assert result.success is True, result.error
     [pack] = _packs(case.root)
-    with zipfile.ZipFile(pack) as zf:
-        assert sorted(zf.namelist()) == sorted([METADATA_NAME, NFO_NAME])
+    assert sorted(read_pack(pack, fake_rar)) == sorted([METADATA_NAME, NFO_NAME])
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -119,7 +118,7 @@ async def test_data_pack_failure_removes_rar_and_leaves_originals(
     def boom(*_a: object, **_k: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr("amane.handlers.discard.write_data_pack", boom)
+    monkeypatch.setattr("amane.handlers.discard.write_data", boom)
 
     result = await DiscardHandler(case.repo, case.hot).handle(case.payload())
 

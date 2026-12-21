@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import UTC
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,25 +19,39 @@ import structlog
 from pydantic import ValidationError
 
 from ..build_info import code_version
+from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardRecord
 from ..db.models import Metadata, MetadataSortField, SortOrder
-from ..library.discard_pack import PackImage, build_payload, data_path_for, image_entry_name, write_data_pack
+from ..library.discard import ArchiveState, RootProbe, check_archive
+from ..library.discard_pack import (
+    PackImage,
+    build_payload,
+    data_members,
+    data_path_for,
+    image_entry_name,
+    pack_tool,
+    write_pack,
+)
+from ..library.rar import RarError, password_fingerprint
+from ..media.discard_internal import pack_internal
 from ..media.nfo import render_nfo_text
+from ..utils.path import path_is_under, resolved_path
 from ..version import get_version
+from ._common import LibraryTaskLocks
 from .models import DiscardDataPackItem, DiscardDataPackPayload, DiscardDataPackResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from datetime import datetime
 
-    from ..config import HotSettings
+    from ..config import DiscardConfig, HotSettings
     from ..db.repository import Repository
     from ..media.resource_store import ResourceStore
 
 logger = structlog.get_logger()
 
-__all__ = ["DiscardDataPackHandler", "PackMaterial", "build_pack_material", "project_version"]
+__all__ = ["DiscardDataPackHandler", "PackMaterial", "build_pack_material", "project_version", "write_data"]
 
 _PAGE = 500
 DISCARD_DATA_PACK_ITEM_LIMIT = 500
@@ -103,15 +119,37 @@ async def build_pack_material(
     return PackMaterial(payload, nfo_text, await pack_images(store, metadata))
 
 
+async def write_data(config: DiscardConfig, target: Path, material: PackMaterial) -> tuple[str | None, str | None]:
+    """写 ``target`` (``.data`` rar), 返回 ``(密码指纹, 钥匙编号)``; 不加密为 ``(None, None)``."""
+    tool = await asyncio.to_thread(pack_tool, config, DiscardPackKind.DATA)
+    fingerprint = await asyncio.to_thread(password_fingerprint, tool.password)
+    members = data_members(material.payload, material.nfo_text, material.images)
+    await asyncio.to_thread(write_pack, target, members, tool)
+    return fingerprint, config.key_id_for(tool.password)
+
+
 class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPackResult]):
-    def __init__(self, repo: Repository, hot: HotSettings, *, resource_store: ResourceStore | None = None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        *,
+        resource_store: ResourceStore | None = None,
+        library_locks: LibraryTaskLocks | None = None,
+        rehold: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(payload_t=DiscardDataPackPayload, result_t=DiscardDataPackResult)
         self._repo = repo
         self._hot = hot
         self._store = resource_store
+        self._locks = library_locks if library_locks is not None else LibraryTaskLocks()
+        self._rehold = rehold
 
     async def handle(self, payload: DiscardDataPackPayload) -> TaskResult[DiscardDataPackResult]:
         del payload
+        # 用户放行的是这一次: 开跑就重新挡上, 之后排进来的 (含重试) 仍要用户放行
+        if self._rehold is not None:
+            self._rehold()
         result = DiscardDataPackResult()
         # 先一次取全部弃置片再逐个处理: 运行中别的任务改了更新时间也不会让分页漏掉或重复.
         films: list[Metadata] = []
@@ -132,8 +170,9 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             await self._one(film, result)
         await self.report_progress(total, total, "")
         logger.info(
-            "discard data packs backfilled",
+            "discard packs backfilled",
             written=result.written,
+            internal=result.internal_written,
             already=result.already,
             skipped=result.skipped,
             failed=result.failed,
@@ -158,14 +197,40 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             result.failed += 1
             self._note(result, film, "", "弃置记录已损坏")
             return
+        async with AsyncExitStack() as stack:
+            for library_id in sorted({a.library_id for a in record.archives}):
+                await stack.enter_async_context(await self._locks.get(library_id))
+            # 锁内重读: 排队期间可能已撤销弃置
+            fresh = await self._repo.get_metadata(film.id)
+            if fresh is None or fresh.discarded_at is None:
+                return
+            record = DiscardRecord.model_validate(fresh.discard or {})
+            if await self._data_packs(fresh, record, result):
+                await self._internal_pack(fresh, record, result)
+
+    async def _data_packs(self, film: Metadata, record: DiscardRecord, result: DiscardDataPackResult) -> bool:
+        """补缺的 ``.data``; 返回压缩包是否都在当前待上传目录里 (不在就不打 ``.internal``)."""
+        assert film.id is not None and film.discarded_at is not None
+        config = self._hot.discard
+        probe = RootProbe()
+        all_present = True
         todo: list[DiscardedArchive] = []
         for archive in record.archives:
-            if archive.data_path:
+            check = await asyncio.to_thread(check_archive, archive.archive_path, config.archive_root, probe)
+            if check.state is not ArchiveState.PRESENT or not await asyncio.to_thread(
+                _within_root, Path(archive.archive_path), config.archive_root
+            ):
+                all_present = False
+                result.skipped += 1
+                self._note(
+                    result, film, archive.archive_path, "压缩包不在当前待上传目录里 (或所在位置连不上), 没有补写"
+                )
+            elif archive.data_path and await asyncio.to_thread(Path(archive.data_path).is_file):
                 result.already += 1
             else:
                 todo.append(archive)
-        if not todo or film.discarded_at is None:
-            return
+        if not todo:
+            return all_present
         material = await build_pack_material(
             self._repo,
             self._hot,
@@ -173,23 +238,18 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             film,
             reasons=record.reasons,
             comment=record.comment,
-            discarded_at=film.discarded_at,
+            discarded_at=film.discarded_at.replace(tzinfo=film.discarded_at.tzinfo or UTC),
         )
         changed = False
         for archive in todo:
-            rar = Path(archive.archive_path)
-            target = data_path_for(rar)
+            target = data_path_for(Path(archive.archive_path))
             try:
-                if not await asyncio.to_thread(rar.is_file):
-                    result.skipped += 1
-                    self._note(result, film, archive.archive_path, "压缩包不在原位置 (或所在位置连不上), 没有补写")
-                    continue
                 if await asyncio.to_thread(target.exists):
                     result.skipped += 1
                     self._note(result, film, archive.archive_path, ".data 的位置已被别的文件占着, 没有覆盖")
                     continue
-                await asyncio.to_thread(write_data_pack, target, material.payload, material.nfo_text, material.images)
-            except OSError as exc:
+                archive.data_password_id, archive.data_key_id = await write_data(config, target, material)
+            except (OSError, RarError) as exc:
                 result.failed += 1
                 self._note(result, film, archive.archive_path, f"写入失败: {exc}")
                 continue
@@ -198,3 +258,22 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             changed = True
         if changed:
             await self._repo.set_discard_record(film.id, record)
+        return all_present
+
+    async def _internal_pack(self, film: Metadata, record: DiscardRecord, result: DiscardDataPackResult) -> None:
+        if self._store is None:
+            return
+        try:
+            outcome = await pack_internal(self._repo, self._store, self._hot.discard, film, record)
+        except (OSError, RarError, ValueError, KeyError) as exc:
+            result.failed += 1
+            self._note(result, film, "", f".internal 打包失败, 本机文件没有删: {exc}")
+            return
+        result.internal_written += len(outcome.packs)
+        if outcome.failures:
+            self._note(result, film, "", f"{outcome.failures} 条缓存文件打包后没删掉, 下次再跑会清")
+
+
+def _within_root(rar: Path, root: str) -> bool:
+    """``rar`` 解析后 (链接、``..``) 仍在当前待上传目录里."""
+    return bool(root) and path_is_under(resolved_path(rar), resolved_path(Path(root)))

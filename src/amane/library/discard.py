@@ -25,7 +25,7 @@ import structlog
 
 from ..utils.path import nfc_path, path_is_under, resolved_path
 from . import fsops
-from .discard_pack import data_path_for, remove_data_pack
+from .discard_pack import data_path_for, internal_path_for, remove_pack
 from .rar import RarCancelled, RarError, RarTool, nfc
 from .rules import is_in_reserved_dir
 
@@ -311,6 +311,9 @@ def precheck_sources(sources: Sequence[SourceFile], archive_root: Path, recovery
         if key in seen:
             raise DiscardError(f"两个视频会打成同一个压缩包 ({archive}), 请先处理同名文件: {source.video}")
         seen[key] = source.video
+        for companion in (data_path_for(archive), internal_path_for(archive)):
+            if os.path.lexists(companion):
+                raise DiscardError(f"包已存在, 不覆盖: {companion}. 请先把它移走或删除, 再重新弃置")
         if os.path.lexists(archive):
             raise DiscardError(
                 f"压缩包已存在, 不覆盖: {archive}. 可能是上次弃置后撤销留下的, 请先把它移走或删除, 再重新弃置"
@@ -450,7 +453,7 @@ def remove_archives(plans: Sequence[PackPlan]) -> None:
             logger.warning("discard archive removal failed", path=str(plan.archive), error=str(exc))
         if plan.data_written:
             try:
-                remove_data_pack(plan.data_path)
+                remove_pack(plan.data_path)
                 plan.data_written = False
             except OSError as exc:
                 logger.warning("discard data pack removal failed", path=str(plan.data_path), error=str(exc))

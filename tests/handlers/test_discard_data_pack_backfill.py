@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import zipfile
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,6 +10,7 @@ import pytest
 from amane.db.discard import DiscardRecord
 from amane.handlers import DiscardDataPackHandler, DiscardDataPackPayload
 from amane.library.discard_pack import METADATA_NAME
+from tests.handlers.discard_packs import read_pack
 from tests.handlers.test_discard import _make
 
 if TYPE_CHECKING:
@@ -48,8 +48,7 @@ async def test_backfill_writes_missing_packs_and_records_paths(repo: Repository,
     assert result.result is not None and result.result.written == 2
     packs = sorted(case.root.rglob("*.data"))
     assert [p.name for p in packs] == [p.name for p in expected]
-    with zipfile.ZipFile(packs[0]) as zf:
-        data = json.loads(zf.read(METADATA_NAME))
+    data = json.loads(read_pack(packs[0], fake_rar)[METADATA_NAME])
     assert data["number"] == "ABC-123" and data["discard"]["reasons"] == ["画质差"]
     record = DiscardRecord.model_validate((await case.refreshed()).discard)
     assert sorted(a.data_path or "" for a in record.archives) == sorted(str(p) for p in packs)

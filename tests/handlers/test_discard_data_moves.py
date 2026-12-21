@@ -20,8 +20,14 @@ if TYPE_CHECKING:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_discard_then_restore_moves_cached_files(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``.internal`` 打不成 (115 目录不可用等) 时文件留在 ``discarded/`` 中转, 撤销时挪回."""
+
+    async def unavailable(*_a: object, **_k: object) -> None:
+        raise OSError("upload folder unavailable")
+
+    monkeypatch.setattr("amane.handlers.discard.pack_internal", unavailable)
     case = await _make(repo, tmp_path, fake_rar)
     await repo.upsert_metadata(number="ABC-123", thumb_urls=[COVER])
     cover = await _put(resource_store, COVER, b"cover-bytes")
@@ -46,8 +52,12 @@ async def test_discard_then_restore_moves_cached_files(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_clear_only_also_moves_cached_files_back(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    async def unavailable(*_a: object, **_k: object) -> None:
+        raise OSError("upload folder unavailable")
+
+    monkeypatch.setattr("amane.handlers.discard.pack_internal", unavailable)
     case = await _make(repo, tmp_path, fake_rar)
     await repo.upsert_metadata(number="ABC-123", thumb_urls=[COVER])
     cover = await _put(resource_store, COVER, b"cover-bytes")

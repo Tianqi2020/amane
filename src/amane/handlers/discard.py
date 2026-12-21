@@ -19,21 +19,23 @@ import structlog
 from pydantic import ValidationError
 
 from ..config import DiscardConfig, HotSettings
+from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
-from ..library.discard_pack import write_data_pack
+from ..library.discard_pack import pack_tool
 from ..library.outputs import output_owner
-from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
+from ..library.rar import RarError, RarTool, password_fingerprint
 from ..media.discard_data import discard_film_resources, restore_film_resources
+from ..media.discard_internal import PreparedRestore, apply_restore, pack_internal, prepare_restore
 from ..media.movie_nfo import MirrorOutcome
 from ..media.nfo import hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
-from .discard_data_pack import build_pack_material
+from .discard_data_pack import build_pack_material, write_data
 from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
 from .duration_review import recheck_after_removal
 from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult, DiscardResult
@@ -63,24 +65,23 @@ async def _in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args
 
 def build_tool(config: DiscardConfig) -> RarTool:
     """按设置组装 rar 调用; 找不到程序抛 ``RarError``."""
-    return RarTool(exe=locate_rar(config.rar_path), password=config.password, recovery_percent=config.recovery_percent)
+    return pack_tool(config, DiscardPackKind.VIDEO)
 
 
 def _restore_tools(base: RarTool, config: DiscardConfig, archive: DiscardedArchive) -> tuple[RarTool, list[RarTool]]:
-    """撤销时这个压缩包该用的 rar 工具: ``(确定的工具, 待逐个试的工具)``, 二者只有一个有内容.
+    """撤销时这个视频包该用的 rar 工具: ``(确定的工具, 待逐个试的工具)``, 二者只有一个有内容.
 
-    记录里有密码指纹就在「当前密码 + 历史密码」里找指纹相同的; 找不到不动压缩包, 直接报错.
-    没有指纹 (未加密或旧记录) 就依次试当前密码、历史密码与空密码.
+    记录里有钥匙编号或密码指纹就按它找 (编号优先); 找不到不动压缩包, 直接报错, 不拿别的钥匙试.
+    两样都没有 (未加密或早于指纹的旧记录) 依次试已知密码与空密码.
     """
-    known = config.known_passwords()
-    if archive.password_id is not None:
-        for password in known:
-            if password_matches_fingerprint(password, archive.password_id):
-                return replace(base, password=password), []
-        raise files.DiscardError(
-            f"{Path(archive.archive_path).name}: 这个压缩包用的密码已不在设置里, 请把当时的密码填回 rar 密码后重试"
-        )
-    return base, [replace(base, password=password) for password in [*known, ""]]
+    if archive.key_id is not None or archive.password_id is not None:
+        password = config.find_password(archive.key_id, archive.password_id)
+        if password is None:
+            raise files.DiscardError(
+                f"{Path(archive.archive_path).name}: 这个压缩包用的密码已不在设置里, 请把当时的密码填回 rar 密码后重试"
+            )
+        return replace(base, password=password), []
+    return base, [replace(base, password=password) for password in [*config.known_passwords(), ""]]
 
 
 async def _lock_libraries(stack: AsyncExitStack, locks: LibraryTaskLocks, library_ids: Sequence[int]) -> None:
@@ -234,7 +235,6 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         total = len(plans)
         cancel = threading.Event()
         password_id = await asyncio.to_thread(password_fingerprint, tool.password)  # 慢哈希, 不在不可取消段里算
-        discarded_at = datetime.now(UTC)
         try:
             for index, plan in enumerate(plans, start=1):
                 await self.report_progress(index - 1, total, plan.source.video.name)
@@ -254,15 +254,20 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             raise
         logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
         # (fork) 每个 rar 旁再放一个 .data 包 (项目数据); 写不成就连 rar 一起撤掉, 原文件还没动
+        discarded_at = datetime.now(UTC)
+        writing = asyncio.ensure_future(self._write_data_packs(payload, metadata, plans, discarded_at))
         try:
-            await self._write_data_packs(payload, metadata, plans, discarded_at)
+            data_keys = await asyncio.shield(writing)
         except BaseException as exc:
+            # 取消时先等写包那一步做完, 否则撤 rar 之后它还会留下一个孤立的包
+            await asyncio.wait({writing})
             await asyncio.shield(asyncio.to_thread(files.remove_archives, plans))
-            if isinstance(exc, (OSError, ValueError)):
+            if isinstance(exc, (OSError, ValueError, RarError)):
                 raise files.DiscardError(f"写 .data 包失败, 已撤掉压缩包, 原文件未动: {exc}") from exc
             raise
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, password_id, discarded_at))
+        keys = (password_id, config.key_id_for(tool.password), data_keys)
+        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, keys, discarded_at))
 
     async def _commit(
         self,
@@ -270,7 +275,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         media_files: Sequence[MediaFile],
         libraries: dict[int, Library],
         plans: list[files.PackPlan],
-        password_id: str | None,
+        keys: tuple[str | None, str | None, tuple[str | None, str | None]],
         discarded_at: datetime,
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
@@ -282,7 +287,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             record = DiscardRecord(
                 reasons=payload.reasons,
                 comment=payload.comment,
-                archives=[self._archive_record(plan, password_id) for plan in plans],
+                archives=[self._archive_record(plan, keys) for plan in plans],
             )
             media_ids = [m.id for m in media_files if m.id is not None]
             updated = await self._repo.apply_metadata_discard(payload.metadata_id, record, media_ids, at=discarded_at)
@@ -296,6 +301,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         # 文件行随弃置删掉 (连带删了挂在上面的片长审核): 这部影片若还剩没弃置的文件, 重判它们的片长.
         await recheck_after_removal(self._repo, self._hot.video_info, [payload.metadata_id])
         await self._move_cached_files(payload.metadata_id)
+        pack_notes = await self._pack_cached_files(payload.metadata_id, record)
         leftovers = await asyncio.to_thread(files.delete_staged, staged, plans)
         for problem in leftovers:
             logger.error("discard staged file not removed", detail=problem)
@@ -321,7 +327,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             bytes_moved=sum(plan.total_size for plan in plans),
             nfo=_combine(marks),
             movie_nfo=combine_mirror(mirrors),
-            notes=mirror_notes(mirrors),
+            notes=[*mirror_notes(mirrors), *pack_notes],
             leftovers=leftovers,
         )
         logger.info("discard done", metadata_id=payload.metadata_id, archives=len(plans), moved=len(staged))
@@ -338,11 +344,24 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         except Exception:
             logger.warning("discarded film resources move failed", metadata_id=metadata_id, exc_info=True)
 
+    async def _pack_cached_files(self, metadata_id: int, record: DiscardRecord) -> list[str]:
+        """(fork) 本机缓存打成 ``.internal`` 放到 rar 旁, 校验通过后删本机. 打不成文件留在 ``discarded/``, 提示用户补写."""
+        if self._store is None:
+            return []
+        try:
+            meta = await self._repo.get_metadata(metadata_id)
+            if meta is not None:
+                await pack_internal(self._repo, self._store, self._hot.discard, meta, record)
+        except Exception as exc:
+            logger.warning("discarded film cache not packed", metadata_id=metadata_id, error=str(exc))
+            return [f"本机缓存文件还没打成 .internal (留在数据目录的 discarded/), 可在任务页补写: {exc}"]
+        return []
+
     async def _write_data_packs(
         self, payload: DiscardPayload, metadata: Metadata, plans: Sequence[files.PackPlan], discarded_at: datetime
-    ) -> None:
+    ) -> tuple[str | None, str | None]:
         """(fork) 在每个 rar 旁写 ``.data`` 包: ``metadata.json`` (字段与来源、演员与别名、分类、弃置原因与评价与时间、项目版本、格式版本)、
-        项目生成的 NFO、封面和海报. 各个 rar 旁的包内容相同, 靠文件名 (同 rar) 区分多版本."""
+        项目生成的 NFO、封面和海报. 各个 rar 旁的包内容相同, 靠文件名 (同 rar) 区分多版本. 返回 (密码指纹, 钥匙编号)."""
         material = await build_pack_material(
             self._repo,
             self._hot,
@@ -352,15 +371,18 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             comment=payload.comment,
             discarded_at=discarded_at,
         )
+        keys: tuple[str | None, str | None] = (None, None)
         for plan in plans:
-            await asyncio.to_thread(
-                write_data_pack, plan.data_path, material.payload, material.nfo_text, material.images
-            )
+            keys = await write_data(self._hot.discard, plan.data_path, material)
             plan.data_written = True
             logger.info("discard data pack written", path=str(plan.data_path), images=len(material.images))
+        return keys
 
     @staticmethod
-    def _archive_record(plan: files.PackPlan, password_id: str | None) -> DiscardedArchive:
+    def _archive_record(
+        plan: files.PackPlan, keys: tuple[str | None, str | None, tuple[str | None, str | None]]
+    ) -> DiscardedArchive:
+        password_id, key_id, (data_password_id, data_key_id) = keys
         source = plan.source
         return DiscardedArchive(
             library_id=source.library_id,
@@ -369,6 +391,9 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             video=DiscardedMember(path=str(source.video), size=plan.snapshots[source.video].size),
             subtitles=[DiscardedMember(path=str(sub), size=plan.snapshots[sub].size) for sub in source.subtitles],
             password_id=password_id,
+            key_id=key_id,
+            data_password_id=data_password_id,
+            data_key_id=data_key_id,
         )
 
     @staticmethod
@@ -461,8 +486,14 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 await self._repo.download_keep_archives(
                     meta.number, [a.model_dump(mode="json") for a in record.archives], datetime.now(UTC)
                 )
-        await self._repo.clear_metadata_discard(payload.metadata_id)
-        await self._move_cached_files_back(payload.metadata_id)
+        prepared, notes = await self._prepare_internal(record)
+        try:
+            await self._repo.clear_metadata_discard(payload.metadata_id)
+            await self._move_cached_files_back(payload.metadata_id)
+            notes = [*notes, *await self._apply_internal(prepared)]
+        finally:
+            if prepared is not None:
+                prepared.close()
         logger.info("discard state cleared without restoring files", metadata_id=payload.metadata_id)
         return TaskResult(
             True,
@@ -471,6 +502,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 cleared_only=True,
                 nfo=_combine(marks),
                 movie_nfo=str(MirrorOutcome.UNCHANGED),
+                notes=notes,
             ),
         )
 
@@ -494,6 +526,8 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         cancel = threading.Event()
         temps: list[Path] = []
         total = len(record.archives)
+        # (fork) .internal 先解开 (密码找不到就在动任何文件之前停下)
+        prepared, notes = await self._prepare_internal(record)
         try:
             moves: list[tuple[Path, Path]] = []
             for index, (archive, (tool, probe)) in enumerate(zip(record.archives, resolved, strict=True), start=1):
@@ -514,8 +548,10 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     logger.info("discard restore step", archive=archive.archive_path, detail=line)
                 moves.extend((temp / Path(m.path).name, Path(m.path)) for m in archive.members)
             # 放回、登记与清状态不可被取消打断, 否则会停在「文件已放回、状态还是弃置」.
-            return await asyncio.shield(self._place_and_finish(payload, record, libraries, moves))
+            return await asyncio.shield(self._place_and_finish(payload, record, libraries, moves, prepared, notes))
         finally:
+            if prepared is not None:
+                prepared.close()
             for temp in temps:
                 await asyncio.shield(asyncio.to_thread(files.remove_restore_dir, temp))
 
@@ -525,6 +561,8 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         record: DiscardRecord,
         libraries: dict[int, Library],
         moves: Sequence[tuple[Path, Path]],
+        prepared: PreparedRestore | None,
+        notes: list[str],
     ) -> TaskResult[DiscardRestoreResult]:
         total = len(record.archives)
         library_roots = [Path(root) for lib in libraries.values() for root in lib.roots]
@@ -544,6 +582,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         ]
         await self._repo.clear_metadata_discard(payload.metadata_id)
         await self._move_cached_files_back(payload.metadata_id)
+        notes = [*notes, *await self._apply_internal(prepared)]
         await self.report_progress(total, total, "")
         logger.info("discard restore done", metadata_id=payload.metadata_id, restored=len(restored))
         return TaskResult(
@@ -553,9 +592,32 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 restored=restored,
                 nfo=_combine(marks),
                 movie_nfo=combine_mirror(mirrors),
-                notes=mirror_notes(mirrors),
+                notes=[*mirror_notes(mirrors), *notes],
             ),
         )
+
+    async def _prepare_internal(self, record: DiscardRecord) -> tuple[PreparedRestore | None, list[str]]:
+        """(fork) 解开 ``.internal``. 包不在了 (传走后本机清了) 照常撤销并提示; 密码找不到、包坏了抛错, 什么都不动."""
+        if self._store is None:
+            return None, []
+        try:
+            return await asyncio.to_thread(prepare_restore, self._hot.discard, record), []
+        except FileNotFoundError as exc:
+            return None, [f".internal 不在原位置, 缓存的图片与预告没有还原 (之后会按需重新下载): {exc}"]
+        except (OSError, ValueError, KeyError) as exc:
+            raise files.DiscardError(f"读 .internal 包失败: {exc}") from exc
+
+    async def _apply_internal(self, prepared: PreparedRestore | None) -> list[str]:
+        if prepared is None or self._store is None:
+            return []
+        try:
+            outcome = await apply_restore(self._store, prepared)
+        except Exception as exc:
+            logger.warning("internal pack restore failed", error=str(exc), exc_info=True)
+            return [f"从 .internal 还原缓存文件失败, 包仍保留: {exc}"]
+        if outcome.conflicts:
+            return [f"{outcome.conflicts} 个缓存文件原位置已有不同内容或清单项不可用, 保留现有的"]
+        return []
 
     async def _move_cached_files_back(self, metadata_id: int) -> None:
         """(fork) 取消弃置: 数据目录里这部片的缓存文件从 ``discarded/`` 挪回原处; 失败只记日志 (下次启动的对账会补)."""

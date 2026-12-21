@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -191,6 +191,11 @@ def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
         return size
     reduced = (size[0] // scale, size[1] // scale)
     return reduced if reduced[0] > 0 and reduced[1] > 0 else size
+
+
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _prune_empty_dirs(start: Path, stop: Path) -> None:
@@ -372,6 +377,37 @@ class ResourceStore:
     def _relative_path(self, full_path: Path) -> str:
         # 必须用 POSIX 分隔符; 否则 Windows 反斜杠路径与 GLOB '{h[:2]}/{h}.*' 匹配不到.
         return full_path.relative_to(self._base_dir).as_posix()
+
+    # ---- (fork) 弃置片的文件: 允许读写的根与打包 / 还原用的查询 ----
+
+    def tree_root(self, tree: str) -> Path | None:
+        """``resources`` / ``resources-sr`` 两棵缓存树的根目录."""
+        return {"resources": self._base_dir, "resources-sr": self.sr_dir}.get(tree)
+
+    def contains(self, path: Path) -> bool:
+        """``path`` (解析后, 含 ``..``、盘符、链接) 是否在缓存目录之内: 两棵原树与 ``discarded/`` 里对应的两棵."""
+        try:
+            real = path.resolve()
+            roots = (self._base_dir, self.sr_dir, self.data_dir / DISCARDED_RESOURCES, self.data_dir / DISCARDED_SR)
+            return any(real != root.resolve() and real.is_relative_to(root.resolve()) for root in roots)
+        except OSError, ValueError:
+            return False
+
+    async def list_discarded_rows(self) -> list[Resource]:
+        """文件路径在 ``discarded/`` 里的资源行 (启动对账用, 不扫全表)."""
+        async with self._session() as session:
+            stmt = select(Resource).where(col(Resource.file_path).op("GLOB")(f"{DISCARDED_DIRNAME}/*"))
+            return list((await session.exec(stmt)).all())
+
+    async def adopt_row(self, values: dict[str, Any]) -> bool:
+        """从 ``.internal`` 清单把一条资源记录放回库里; 网址已有记录则不动 (返回假)."""
+        url = str(values["url"])
+        async with self._serialized(url), self._write_session() as session:
+            if (await session.exec(select(Resource).where(Resource.url == url))).first() is not None:
+                return False
+            session.add(Resource.model_validate(values))
+            await session.commit()
+            return True
 
     def full_path(self, resource: Resource) -> Path:
         rel = resource.file_path
@@ -2103,7 +2139,7 @@ class ResourceStore:
                 return 0
             return await self._offload_locked(session, record, reason) or 0
 
-    async def relocate(self, url: str, *, to_discarded: bool) -> bool:
+    async def relocate(self, url: str, *, to_discarded: bool, on_conflict: Callable[[], None] | None = None) -> bool:
         """(fork) 把这条资源在数据目录里的文件 (原图与超分成品) 挪进 ``discarded/`` (``to_discarded``) 或挪回原处, 记录里的路径一起改.
 
         只在数据目录内换位置 (同一磁盘, 改名), 保持 ``resources/<分片>/<文件>`` 的相对结构; 返回是否动了东西.
@@ -2122,12 +2158,21 @@ class ResourceStore:
             def plan(rel: str, src_root: Path, dst_rel: str, dst_root: Path) -> bool:
                 """登记一条要挪的文件; 返回记录里的相对路径要不要改成 ``dst_rel``."""
                 src, dst = src_root / rel, dst_root / dst_rel
+                if not (self.contains(src) and self.contains(dst)):
+                    logger.warning("resource relocate skipped: path escapes the cache directories", url=url, path=rel)
+                    return False
                 if src.is_file() and not dst.exists():
                     moves.append((src, dst))
                     return True
                 if not src.exists() and dst.is_file():
                     return True  # 文件已在目标位置, 只补改记录
                 if src.exists() and dst.exists():
+                    # 挪回时原处已有同样的内容 (重下过): 删掉 discarded/ 里那份、改记录
+                    if not to_discarded and record.content_hash and _sha256_file(dst) == record.content_hash:
+                        src.unlink(missing_ok=True)
+                        return True
+                    if on_conflict is not None:
+                        on_conflict()
                     logger.warning("resource relocate skipped: target exists", url=url, target=str(dst))
                 return False
 
@@ -2174,8 +2219,15 @@ class ResourceStore:
                 raise
             for src, _ in moves:
                 with suppress(OSError):
-                    _prune_empty_dirs(src.parent, self._base_dir.parent)
+                    _prune_empty_dirs(src.parent, self._prune_stop(src))
             return True
+
+    def _prune_stop(self, path: Path) -> Path:
+        """清空目录时停在哪: 缓存树根本身保留."""
+        for root in (self._base_dir, self.sr_dir):
+            if path.is_relative_to(root):
+                return root
+        return self.data_dir
 
     def _sr_base(self, rel: str) -> Path:
         """成品记录里的相对路径所相对的根: ``discarded/`` 开头的是数据目录, 其余是 ``sr_dir``."""

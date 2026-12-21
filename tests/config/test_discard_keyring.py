@@ -7,7 +7,7 @@ from amane.config.manager import DiscardConfig, DiscardPackKind
 from amane.library.rar import password_fingerprint
 
 
-def _manager(tmp_path) -> ConfigManager:  # noqa: ANN001
+def _manager(tmp_path) -> ConfigManager:
     return ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=HotSettings())
 
 
@@ -22,7 +22,7 @@ def test_password_for_each_kind_falls_back_to_default() -> None:
     ]
 
 
-def test_every_password_gets_a_key_and_old_ones_stay(tmp_path) -> None:  # noqa: ANN001
+def test_every_password_gets_a_key_and_old_ones_stay(tmp_path) -> None:
     manager = _manager(tmp_path)
     manager.update({"discard": {"password": "p1", "data_password": "d1"}})
     first = {k.password: k.id for k in manager.hot.discard.keys}
@@ -36,7 +36,7 @@ def test_every_password_gets_a_key_and_old_ones_stay(tmp_path) -> None:  # noqa:
     assert set(keys) == {"p1", "d1", "p2"} and keys["p1"] == first["p1"] and keys["d1"] == first["d1"]
 
 
-def test_previous_passwords_migrate_into_keys_and_migration_repeats(tmp_path) -> None:  # noqa: ANN001
+def test_previous_passwords_migrate_into_keys_and_migration_repeats(tmp_path) -> None:
     manager = ConfigManager(
         cold=ColdSettings(data_dir=tmp_path),
         hot=HotSettings(discard=DiscardConfig(password="new", previous_passwords=["old1", "old2"])),
@@ -48,7 +48,7 @@ def test_previous_passwords_migrate_into_keys_and_migration_repeats(tmp_path) ->
     assert {k.password: k.id for k in manager.hot.discard.keys} == ids
 
 
-def test_find_password_by_key_id_then_fingerprint(tmp_path) -> None:  # noqa: ANN001
+def test_find_password_by_key_id_then_fingerprint(tmp_path) -> None:
     manager = _manager(tmp_path)
     manager.update({"discard": {"password": "a"}})
     manager.update({"discard": {"password": "b"}})

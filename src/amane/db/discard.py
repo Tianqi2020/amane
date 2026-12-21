@@ -25,6 +25,16 @@ class DiscardedArchive(BaseModel):
     password_id: str | None = None
     """打包所用密码的指纹 (``library/rar.py::password_fingerprint``, 新旧两种格式见该函数); 未加密、或早于该字段的旧记录为 ``None``."""
 
+    key_id: str | None = None
+    """(fork) 视频包用的钥匙编号 (``discard.keys``); 旧记录只有指纹."""
+    data_password_id: str | None = None
+    data_key_id: str | None = None
+    """(fork) ``.data`` 包的密码指纹与钥匙编号; 没加密为 ``None``."""
+    internal_path: str | None = None
+    """(fork) ``.internal`` 包 (本机缓存文件) 的路径; 还没打包 (115 不可用、存量) 为 ``None``."""
+    internal_password_id: str | None = None
+    internal_key_id: str | None = None
+
     @property
     def members(self) -> list[DiscardedMember]:
         return [self.video, *self.subtitles]

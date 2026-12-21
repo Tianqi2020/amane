@@ -732,6 +732,8 @@ class DiscardDataPackResult(BaseModel):
     type: Literal[TaskType.DISCARD_DATA_PACK] = TaskType.DISCARD_DATA_PACK
     written: int = 0
     """补写的 .data 数."""
+    internal_written: int = 0
+    """写出的 .internal 数."""
     already: int = 0
     """记录里已有 .data 的压缩包数 (不动)."""
     skipped: int = 0
