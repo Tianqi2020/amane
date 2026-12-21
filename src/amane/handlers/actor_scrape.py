@@ -101,7 +101,7 @@ from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_site_backfill import avbase_credit_mark  # (fork)
-from .actor_stage_name import StageNameUpdater
+from .actor_stage_name import StageNameUpdater, is_actor_scraped
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .birthday_placeholders import load_placeholder_table  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
@@ -180,10 +180,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         except asyncio.CancelledError:
             raise
         except Exception:
-            await self._finished(payload.actor_id, organize=not (payload.no_organize or payload.offline))
+            await self._finished(
+                payload.actor_id, organize=not (payload.no_organize or payload.offline), stamp=not payload.offline
+            )
             raise
-        await self._finished(payload.actor_id, organize=not (payload.no_organize or payload.offline))
+        stamp = True
+        if (
+            payload.offline
+        ):  # (fork, 审计 P3) 离线重算只给真处理过的演员盖章: 跳过的 / 失败的 / 没有真站点快照的不算「已按新规则处理」
+            done = result.success and not (result.result is not None and result.result.skipped)
+            stamp = done and await self._has_profile_snapshot(payload.actor_id)
+        await self._finished(payload.actor_id, organize=not (payload.no_organize or payload.offline), stamp=stamp)
         return result
+
+    async def _has_profile_snapshot(self, actor_id: int) -> bool:
+        """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""
+        actor = await self._repo.get_actor(actor_id)
+        return actor is not None and is_actor_scraped(actor.raw)
 
     async def _romaji_names(self, names: Sequence[str]) -> list[str]:  # (fork) javdatabase 罗马字查找名
         """查找名里含汉字的那些在本地 r18dev 库里的罗马字读音 (只读本地库, 不发网络请求); 没有来源 / 查不到 / 出错都是空."""
@@ -204,10 +217,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         out.append(folded)
         return out
 
-    async def _finished(self, actor_id: int, *, organize: bool = True) -> None:
-        """``organize`` 为假 (自动排出的任务: 站点重试 / 离线重算 / 补抓, B7) 时只记刮削时间, 不补排整理."""
+    async def _finished(self, actor_id: int, *, organize: bool = True, stamp: bool = True) -> None:
+        """``organize`` 为假 (自动排出的任务: 站点重试 / 离线重算 / 补抓, B7) 时只记刮削时间, 不补排整理; ``stamp`` 为假不记刮削时间 (离线重算没处理到的演员)."""
         try:
-            if await self._repo.mark_actor_scraped(actor_id) and organize:
+            if stamp and await self._repo.mark_actor_scraped(actor_id) and organize:
                 await requeue_organize_for_actor(self._repo, self._config, actor_id)
         except Exception:
             current().warning("actor scrape follow-up failed", actor_id=actor_id, exc_info=True)
