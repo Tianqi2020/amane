@@ -24,6 +24,8 @@ from typing import Any, Literal
 
 import structlog
 
+from ..llm.shared_slots import SharedModelSlots
+
 # 管道两端的类型随平台不同 (Windows 上 ``Pipe()`` 给的是 ``PipeConnection``, 不是 ``Connection`` 的子类).
 if sys.platform == "win32":
     from multiprocessing.connection import PipeConnection as PipeEnd
@@ -47,12 +49,14 @@ type Reply = tuple[Literal["ready", "rows", "error"], Any]
 
 @dataclass(frozen=True, slots=True)
 class WorkerJob:
-    """交给子进程的说明 (可 pickle). ``payload`` / ``rating`` 是 JSON, 子进程按同一份载荷与评分设置算; 其余设置由子进程从 ``data_dir`` 读."""
+    """交给子进程的说明 (随启动参数 pickle). ``payload`` / ``rating`` 是 JSON, 子进程按同一份载荷与评分设置算; 其余设置由子进程从 ``data_dir`` 读.
+    ``slots``: 允许调模型时各子进程共用的模型并发名额 (``llm/shared_slots.py``), 只能这样在启动时交过去."""
 
     data_dir: str
     run_id: str
     payload: str
     rating: str
+    slots: SharedModelSlots | None = None
 
 
 type WorkerEntry = Callable[[PipeEnd, WorkerJob], None]
@@ -67,14 +71,11 @@ class PoolBroken(RuntimeError):
     """运行中子进程出错或意外退出: 这一批作废, 任务按失败收尾 (已落表的批次可用 run_id 续跑)."""
 
 
-def auto_processes(movies: int, requested: int | None, *, allow_model_calls: bool) -> int:
-    """本次用几个子进程; 1 表示不开子进程, 在本进程里算.
+def auto_processes(movies: int, requested: int | None) -> int:
+    """本次用几个子进程; 1 表示不开子进程, 在本进程里算. 允许调模型时同样开: 模型并发名额由父进程建、各子进程共用 (``WorkerJob.slots``).
 
-    允许调模型时一律 1: 子进程各有一个翻译器, 并发名额就不再是整个应用一份 (本机模型的显存按整个应用算).
     ``requested`` 为空时自动: 影片够多才开, 取逻辑核数的三分之一, 不超过 ``AUTO_MAX_PROCESSES`` (每个子进程常驻约 0.5 GB 内存).
     """
-    if allow_model_calls:
-        return 1
     if requested is not None:
         return max(1, requested)
     if movies < AUTO_MIN_MOVIES:

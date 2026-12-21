@@ -209,7 +209,7 @@ class LLMSeriesKindJudge:
             )
         ]
         offline.check("series_kind")
-        async with self._limiter:
+        async with offline.shared_slot("llm"), self._limiter:  # (fork) shared_slot: 重算子进程共用名额
             try:
                 response = await model_request(self._model, messages)
             except Exception as e:

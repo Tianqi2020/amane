@@ -16,7 +16,7 @@ from amane.aggregate.reconcile import compare_field
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import FacetKind
 from amane.enums import MetadataField
-from amane.llm import claude_cli
+from amane.llm import claude_cli, offline
 from amane.llm import facet_dedup as facet_dedup_llm
 from amane.llm.adjudicator import (
     Choice,
@@ -570,3 +570,43 @@ def test_env_strips_inherited_claude_session_vars(monkeypatch: pytest.MonkeyPatc
     assert not [k for k in env if k.startswith(("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_"))]
     assert "CLAUDECODE" not in env and "ANTHROPIC_API_KEY" not in env
     assert env["CLAUDE_CONFIG_DIR"] == "C:/cfg" and env["AMANE_KEEP_ME"] == "1"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("gate_timeout", "expected"),
+    [(None, 180.0), (60.0, 60.0), (300.0, 180.0)],
+    ids=["闸门没给时限: 用客户端的", "闸门的更短: 用闸门的", "闸门的更长: 仍用客户端的"],
+)
+async def test_offline_gate_can_only_shorten_the_cli_timeout(
+    fake_run: Any, tmp_path: Any, gate_timeout: float | None, expected: float
+) -> None:
+    """(fork) 重算给闸门设了更短的 CLI 时限时按它; 普通路径 (没有闸门) 照旧用客户端的."""
+    fake = fake_run(_done(_stdout("ok")))
+    with offline.offline_gate(offline.OfflineGate(allow_calls=True, cli_timeout=gate_timeout)):
+        assert await _client(tmp_path).ask("A-1", "s", "u") == "ok"
+    assert await _client(tmp_path).ask("A-2", "s", "u") == "ok"
+    assert [c["timeout"] for c in fake.calls] == [expected, 180.0]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("first", "partial"),
+    [
+        (subprocess.TimeoutExpired("claude", 1), "no output"),
+        (subprocess.TimeoutExpired("claude", 1, output=b'{"type":"system"}'), 'stdout 17 bytes: {"type":"system"}'),
+        (subprocess.TimeoutExpired("claude", 1, output=b"", stderr="连接中".encode()), "stderr 9 bytes: 连接中"),
+        (subprocess.TimeoutExpired("claude", 1, output=b"x" * 1000), "stdout 1000 bytes: " + "x" * 300),
+        (_done(b"", 1, b"boom"), None),
+    ],
+    ids=["一点输出都没有", "只收到开头", "只有 stderr", "输出很长只留结尾", "不是超时: 不记"],
+)
+async def test_timeout_logs_the_output_received_before_it(
+    fake_run: Any, tmp_path: Any, first: Any, partial: str | None
+) -> None:
+    """(fork) 超时被结束时, 已经收到的输出摘要写进「attempt failed」日志, 分得清卡在拿到回应之前还是输出到一半."""
+    fake_run(first, _done(_stdout("ok")))
+    with capture_logs() as logs:
+        assert await _client(tmp_path).ask("A-1", "s", "u") == "ok"
+    failed = next(e for e in logs if e["event"] == "claude cli attempt failed")
+    assert failed.get("partial") == partial

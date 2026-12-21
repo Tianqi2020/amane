@@ -66,6 +66,8 @@ _RESET_DATED = re.compile(
 _RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")
 
 _CREATE_NO_WINDOW = 0x08000000
+_PARTIAL_TAIL_CHARS = 300
+"""(fork) 超时日志里每路输出只留结尾这么多字符."""
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ class _Outcome:
     model: str | None = None
     category: str = ""
     """失败类别 (给调用方写进裁决记录的短词, 不含原始报错): 超时 / 内容审核拦截 / CLI 退出码 N / 空结果 / 无法运行 claude."""
+    partial: str = ""
+    """(fork) 超时时已经收到的 stdout / stderr 摘要 (``_partial_output``), 只写日志."""
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,17 @@ class CliAnswer:
 
 
 _BLOCK_MARKERS = ("safeguards flagged", "flagged this message", "usage policy")
+
+
+def _partial_output(error: subprocess.TimeoutExpired) -> str:
+    """(fork) 超时前收到的输出: 各路的字节数与结尾片段; 两路都没有输出时写明, 说明卡在拿到任何回应之前."""
+    parts: list[str] = []
+    for name, data in (("stdout", error.stdout), ("stderr", error.stderr)):
+        raw = data.encode("utf-8", errors="replace") if isinstance(data, str) else (data or b"")
+        if raw:
+            tail = raw.decode("utf-8", errors="replace")[-_PARTIAL_TAIL_CHARS:]
+            parts.append(f"{name} {len(raw)} bytes: {tail}")
+    return "; ".join(parts) or "no output"
 
 
 def is_content_blocked(text: str) -> bool:
@@ -242,7 +257,7 @@ class ClaudeCliClient:
             args += ["--model", self._model]
         return args
 
-    def _run(self, exe: str, system: str, user: str) -> _Outcome:
+    def _run(self, exe: str, system: str, user: str, timeout: float) -> _Outcome:
         """在工作线程里跑一次; 不抛异常."""
         try:
             self._workdir.mkdir(parents=True, exist_ok=True)
@@ -250,14 +265,15 @@ class ClaudeCliClient:
                 self._args(exe, system),
                 input=user.encode("utf-8"),
                 capture_output=True,
-                timeout=self._timeout,
+                timeout=timeout,
                 cwd=self._workdir,
                 env=self._env(),
                 creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
                 check=False,
             )
-        except subprocess.TimeoutExpired:
-            return _Outcome(error=f"timeout after {self._timeout:g}s", category="超时")
+        except subprocess.TimeoutExpired as e:
+            # (fork) 超时前已经收到的输出一并带回 (分清卡在启动、等回应还是输出到一半)
+            return _Outcome(error=f"timeout after {timeout:g}s", category="超时", partial=_partial_output(e))
         except OSError as e:
             return _Outcome(error=f"cannot run claude: {e}", category="无法运行 claude")
         stderr = proc.stderr.decode("utf-8", errors="replace")
@@ -322,13 +338,14 @@ class ClaudeCliClient:
                 self._missing_logged = True
                 logger.warning("claude executable not found", path=self._path or "claude")
             return CliAnswer(None, failure="找不到 claude")
-        async with self._semaphore:
+        timeout = offline.cli_timeout(self._timeout)  # (fork) 重算里时限更短
+        async with self._semaphore, offline.shared_slot("cli"):  # (fork) shared_slot: 重算子进程共用名额
             outcome = _Outcome()
             for attempt in range(1, _ATTEMPTS + 1):
                 if self.cooling_down():
                     return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
                 started = time.monotonic()
-                outcome = await asyncio.to_thread(self._run, exe, system, user)
+                outcome = await asyncio.to_thread(self._run, exe, system, user, timeout)
                 if outcome.text is not None:
                     return CliAnswer(outcome.text, outcome.model)
                 if outcome.limited:
@@ -344,6 +361,7 @@ class ClaudeCliClient:
                     attempt=attempt,
                     elapsed=round(time.monotonic() - started, 1),
                     error=outcome.error,
+                    **({"partial": outcome.partial} if outcome.partial else {}),  # (fork)
                 )
             logger.warning("claude cli request failed", label=label, error=outcome.error)
             return CliAnswer(None, failure=outcome.category or "请求失败")

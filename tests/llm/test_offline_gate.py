@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from amane.enums import Language, MetadataField
 from amane.llm import LLMTranslator, TranslationCache, offline
 from amane.llm.adjudicator import OFFLINE_FAILURE, LLMAdjudicator, is_failure_reason
 from amane.llm.rulings import CallSignature, RulingStore
+from amane.llm.shared_slots import SharedModelSlots
 
 F = MetadataField
 JA_TITLE = "テスト題名の作品"
@@ -143,3 +145,49 @@ async def test_adjudicator_without_store_is_gated_too() -> None:
         assert await adjudicator.try_adjudicate("ABC-123", CONFLICTS) is None
     assert counting.calls == 0
     assert gate.needs_model == ["adjudicate:title"]
+
+
+@pytest.mark.parametrize(
+    ("gate", "expected_peak"),
+    [
+        (None, 3),
+        (offline.OfflineGate(allow_calls=True), 3),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=1, cli=2)), 1),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=2, cli=1)), 2),
+    ],
+    ids=["没有闸门: 不限", "闸门不带名额: 不限", "名额 1: 一个一个来", "名额 2: 最多两个"],
+)
+@pytest.mark.asyncio
+async def test_shared_slot_limits_only_when_the_gate_carries_slots(
+    gate: offline.OfflineGate | None, expected_peak: int
+) -> None:
+    """(fork) ``shared_slot`` 只在闸门带跨进程名额 (重算子进程) 时限并发; 普通刮削与本进程重算什么也不做. 被占满时取消不会漏掉名额."""
+    running = peak = 0
+
+    async def call() -> None:
+        nonlocal running, peak
+        async with offline.shared_slot("llm"):
+            running += 1
+            peak = max(peak, running)
+            try:
+                await asyncio.sleep(0.03)
+            finally:
+                running -= 1
+
+    async def all_calls() -> None:
+        await asyncio.gather(*(call() for _ in range(3)))
+
+    if gate is None:
+        await all_calls()
+    else:
+        with offline.offline_gate(gate):
+            await all_calls()
+            if gate.slots is not None:  # 等名额时被取消: 名额不丢, 之后照样拿得到
+                async with offline.shared_slot("llm"):
+                    blocked = [asyncio.create_task(call()) for _ in range(3)]
+                    await asyncio.sleep(0.05)
+                    for task in blocked:
+                        task.cancel()
+                    await asyncio.gather(*blocked, return_exceptions=True)
+                await asyncio.wait_for(all_calls(), 2)
+    assert peak == expected_peak

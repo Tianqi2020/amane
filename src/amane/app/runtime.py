@@ -1330,6 +1330,9 @@ def build_handlers(
         worker=(recompute_worker, state_dir)
         if recompute_worker is not None and state_dir is not None
         else None,  # (fork)
+        cli_concurrency=lambda: (
+            (hot_source.hot() if hot_source is not None else hot).nfo_import.cli_max_concurrency
+        ),  # (fork)
     )
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
         config=hot.r18,

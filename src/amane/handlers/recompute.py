@@ -5,7 +5,8 @@
 
 按影片 id 升序分批; 每批结束写一次结果与进度 (含 ``last_id``), 取消 / 中断后用 ``run_id`` 续跑; 单部片失败只记 ``failed``, 不影响其它.
 (fork) 批内同时跑 ``concurrency`` 部 (沙盒、模型闸门、记录器都是 ContextVar, 各部互不串); 结果按 id 顺序落表, 游标仍只在整批落表后推进.
-(fork) 不调模型时可分给几个子进程算 (``recompute_pool``, 本进程只分发与落表); 子进程起不来时退回本进程计算.
+(fork) 可分给几个子进程算 (``recompute_pool``, 本进程只分发与落表); 子进程起不来时退回本进程计算. 允许调模型时各子进程共用父进程建的模型并发名额
+(``llm/shared_slots.py``), 合起来不超过 ``llm.max_concurrency`` 与 CLI 的并发上限.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
 from ..lineage.rule_changes import RULE_CHANGES, _last_judgment_times
 from ..llm.offline import OfflineGate, offline_gate
+from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
 from ..sources import runtime as sources_runtime
 from .models import RecomputePayload, RecomputeResult, ScrapePayload
@@ -48,6 +50,10 @@ logger = structlog.get_logger()
 
 __all__ = ["RecomputeHandler"]
 
+CLI_TIMEOUT_SECONDS = 60.0
+"""(fork) 重算里本机 Claude CLI 单次调用的时限 (设置里的更短时用设置的). 12-21 全库重算 81 次打码还原裁决中位 7 秒、P90 10 秒;
+卡住的那一次 180 秒没有任何输出, 重试 5 秒就答完. 到时限后照旧由 CLI 客户端马上重试一次, 同批其它片不受影响."""
+
 
 class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
     def __init__(
@@ -58,6 +64,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         llm_concurrency: Callable[[], int] = lambda: 2,
         *,
         worker: tuple[WorkerEntry, Path] | None = None,
+        cli_concurrency: Callable[[], int] = lambda: 5,
     ) -> None:
         super().__init__(payload_t=RecomputePayload, result_t=RecomputeResult)
         self._repo = repo
@@ -67,6 +74,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             llm_concurrency  # (fork) 调模型时同时重算几部的上限: 跟翻译器的并发名额 (llm.max_concurrency)
         )
         self._worker = worker  # (fork) 子进程入口与数据目录; 不给 (精简构造、测试) 时只在本进程计算
+        self._cli_concurrency = cli_concurrency  # (fork) 子进程共用的 CLI 并发名额 (``nfo_import.cli_max_concurrency``)
 
     async def _select(self, payload: RecomputePayload, lineage: LineageStore) -> list[int]:
         """范围 (``scope``) 再按字段组 (``fields``) 与来源站 (``sites``) 缩小; 几类条件取交集, 字段组与来源站内部取并集."""
@@ -151,7 +159,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             limit = min(payload.concurrency, max(1, self._llm_concurrency())) if payload.allow_model_calls else None
             gate = asyncio.Semaphore(limit or payload.concurrency)
             pacer = _Pacer(payload.max_per_second)
-            processes = auto_processes(len(ids), payload.processes, allow_model_calls=payload.allow_model_calls)
+            processes = auto_processes(len(ids), payload.processes)
             if processes > 1:
                 pool = await self._open_pool(processes, run_id, payload, rating_cfg)
             params["processes_used"] = pool.size if pool is not None else 1
@@ -288,7 +296,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
     async def _open_pool(
         self, processes: int, run_id: str, payload: RecomputePayload, rating_cfg: RatingConfig
     ) -> RecomputePool | None:
-        """(fork) 起子进程; 没配入口或起不来时返回 ``None`` (退回本进程计算), 原因记 warning."""
+        """(fork) 起子进程; 没配入口或起不来时返回 ``None`` (退回本进程计算), 原因记 warning. 允许调模型时建各子进程共用的模型并发名额."""
         if self._worker is None:
             return None
         entry, data_dir = self._worker
@@ -297,6 +305,9 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             run_id=run_id,
             payload=payload.model_dump_json(),
             rating=rating_cfg.model_dump_json(),
+            slots=SharedModelSlots.create(llm=self._llm_concurrency(), cli=self._cli_concurrency())
+            if payload.allow_model_calls
+            else None,
         )
         pool = RecomputePool(entry, job, processes, piece=payload.concurrency * 2)
         try:
@@ -317,14 +328,16 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         *,
         gate: asyncio.Semaphore,
         pacer: _Pacer | None = None,
+        slots: SharedModelSlots | None = None,
     ) -> list[dict[str, Any]]:
-        """算一批影片的结果行 (按 ``ids`` 的顺序), 不落表; 同时在算的不超过 ``gate``. 本进程计算与子进程 (``app/recompute_worker.py``) 共用."""
+        """算一批影片的结果行 (按 ``ids`` 的顺序), 不落表; 同时在算的不超过 ``gate``. 本进程计算与子进程 (``app/recompute_worker.py``) 共用;
+        ``slots`` 是子进程共用的模型并发名额 (只在子进程里给)."""
 
         async def run_one(metadata_id: int) -> dict[str, Any]:
             async with gate:
                 if pacer is not None:
                     await pacer.wait()
-                return await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
+                return await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules, slots)
 
         # 等同批每一部都结束再处理异常: 不让某一部自己抛出时其余几部留在后台接着跑
         results = await asyncio.gather(*(run_one(i) for i in ids), return_exceptions=True)
@@ -343,6 +356,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         rating_cfg: RatingConfig,
         run_id: str,
         rules: RulesByKind | None = None,
+        slots: SharedModelSlots | None = None,
     ) -> dict[str, Any]:
         number, variant = "", ""
         try:
@@ -354,9 +368,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             number, variant = meta.number, meta.variant or ""
             snapshots = await current_snapshots(sources, self._repo, metadata_id, number)
             built = build_sandbox_raw(meta.raw or {}, snapshots)
-            sb = Sandbox(
-                raw=built.raw, number=number, variant=variant, gate=OfflineGate(allow_calls=payload.allow_model_calls)
-            )
+            sb = Sandbox(raw=built.raw, number=number, variant=variant, gate=_model_gate(payload, slots))
             scrape_payload = ScrapePayload(
                 number=number, content_type=meta.content_type, variant=variant, no_organize=True
             )
@@ -458,6 +470,13 @@ async def _legacy_review_fields_of(repo: Any, metadata_id: int) -> list[str]:
         for row in rows
         if row.review.status is not NfoReviewStatus.MANUAL and not row.review.reason.startswith(RULE_REASON_PREFIX)
     ]
+
+
+def _model_gate(payload: RecomputePayload, slots: SharedModelSlots | None) -> OfflineGate:
+    """(fork) 这部片的模型闸门: 允许调模型时带上子进程共用的名额, 并把 CLI 单次时限缩到 ``CLI_TIMEOUT_SECONDS``."""
+    if not payload.allow_model_calls:
+        return OfflineGate(allow_calls=False)
+    return OfflineGate(allow_calls=True, slots=slots, cli_timeout=CLI_TIMEOUT_SECONDS)
 
 
 class _Pacer:

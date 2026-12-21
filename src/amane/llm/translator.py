@@ -704,7 +704,7 @@ class LLMTranslator:
         # 请求失败 (含超时) 自动重试一次; 重试同样先拿并发名额, 不在占着名额时等待.
         response = None
         for attempt in (1, 2):
-            async with self._slots, self._limiter:
+            async with self._slots, offline.shared_slot("llm"), self._limiter:  # (fork) shared_slot: 重算子进程共用名额
                 try:
                     response = await model_request(self._model, messages, model_settings=settings)
                     break

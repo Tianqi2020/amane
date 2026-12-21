@@ -4,6 +4,8 @@
 - 主库不跑迁移、不刷新统计, 主库与 ``lineage.db`` 的连接开 ``query_only`` (沙盒漏拦的写操作在这里直接报错, 该片记 failed, 不会写进库);
 - 不清扫中断任务、不启动 worker / 观察器 / 定时任务, 会话与 Cookie 不回写设置;
 - 日志只到控制台且只记 warning 以上 (多个进程写同一个 app.log 会在轮转时互相冲突; 单部失败的原因已在结果行里).
+
+允许调模型时子进程照常翻译与裁决 (译文缓存、裁决留存各进程直接写, 都是 WAL), 并发名额用父进程交来的 ``WorkerJob.slots``.
 """
 
 from __future__ import annotations
@@ -157,7 +159,7 @@ async def _serve(conn: PipeEnd, job: WorkerJob) -> None:
                     rules.clear()
                     rules[batch_no] = await runtime.repo.load_facet_rules()
                 return await runtime.handler.compute(
-                    ids, payload, runtime.sources, rating, job.run_id, rules[batch_no], gate=gate
+                    ids, payload, runtime.sources, rating, job.run_id, rules[batch_no], gate=gate, slots=job.slots
                 )
 
             await serve(conn, compute)
