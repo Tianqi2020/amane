@@ -1000,6 +1000,7 @@ class WebClient:
                         retry_after=failure.retry_after,
                         owns_429=bool(fail_fast_statuses and 429 in fail_fast_statuses),
                         challenged=challenged and not rotate_first,
+                        fingerprint_trial=rotate_first,
                     )
                 if rotate_first:
                     challenge_rotated += 1
