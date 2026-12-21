@@ -361,19 +361,53 @@ async def test_no_web_source_keeps_existing_values(
 
 
 @pytest.mark.parametrize(
-    ("stored_source", "with_nfo"),
+    ("stored_source", "with_nfo", "stored_plot", "expected_plot"),
     [
-        pytest.param("local_nfo", True, id="库里简介取自旧 NFO"),
-        pytest.param("wayback_dmm", False, id="库里简介的来源站这次没有快照"),
+        pytest.param("local_nfo", True, "库里简介", "库里简介", id="库里简介取自旧 NFO"),
+        pytest.param("wayback_dmm", False, "库里简介", "库里简介", id="库里简介的来源站这次没有快照"),
+        # 保持的库里值同样按现行规则去宣传套话 (库里留着的是规则改之前的写法), 来源照旧
+        pytest.param("local_nfo", True, "库里简介。 *本作品中没有18岁以下的表演者。", "库里简介。", id="年龄声明去掉"),
+        pytest.param(
+            "local_nfo",
+            False,
+            "库里简介。\n\n[*图像和音频可能会失真，但这不是产品本身的缺陷，请理解]*",
+            "库里简介。",
+            id="画质声明去掉-没有旧NFO文件",
+        ),
+        pytest.param(
+            "wayback_dmm",
+            False,
+            "库里简介。 ※当作品において18歳未満の出演者はおりません。",
+            "库里简介。",
+            id="日文声明去掉",
+        ),
+        # 编辑说明 (版本、特典内容) 不是套话, 不动
+        pytest.param(
+            "local_nfo",
+            True,
+            "库里简介。【附MGS专属特典视频】40分钟",
+            "库里简介。【附MGS专属特典视频】40分钟",
+            id="编辑说明保留",
+        ),
+        # 只有套话: 去完为空, 保持库里原值 (不清空)
+        pytest.param(
+            "local_nfo", True, "*本作品中没有18岁以下的表演者。", "*本作品中没有18岁以下的表演者。", id="去完为空不清空"
+        ),
     ],
 )
 @pytest.mark.asyncio
 async def test_field_no_web_source_gives_keeps_the_stored_value(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, stored_source: str, with_nfo: bool
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    stored_source: str,
+    with_nfo: bool,
+    stored_plot: str,
+    expected_plot: str,
 ) -> None:
     """网上有这部片、简介却没有一个网上来源给值: 旧 NFO 不供值, 库里已有的简介也不清空、不改记来源 (用户 12-19)."""
     await repo.upsert_metadata(
-        "ABC-123", title="旧标题", plot="库里简介", field_sources={"title": "javdb", "plot": stored_source}
+        "ABC-123", title="旧标题", plot=stored_plot, field_sources={"title": "javdb", "plot": stored_source}
     )
     handler = _handler(repo, resource_store, OnlineCrawler())
 
@@ -382,7 +416,7 @@ async def test_field_no_web_source_gives_keeps_the_stored_value(
     assert result.success is True
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
-    assert (meta.title, meta.plot) == ("日本語タイトル", "库里简介")  # 网上给了标题: 照常替换
+    assert (meta.title, meta.plot) == ("日本語タイトル", expected_plot)  # 网上给了标题: 照常替换
     assert meta.field_sources.get("plot") == stored_source
 
 

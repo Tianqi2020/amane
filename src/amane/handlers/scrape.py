@@ -1132,6 +1132,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         offline_kept: frozenset[MetadataField] = IMAGE_FIELDS if sb is None and payload.offline else frozenset()
         kept_offline = sorted(map(str, offline_kept))
         adopt_kept = model_kept | offline_kept  # 写库时保持库里现值的字段 (需要模型的 + 离线不联网的)
+        # (fork) 保持库里现值的简介 (取自旧 NFO / 网上没给值) 也按现行规则去宣传套话: 去过的库里值照写, 不再整列保持.
+        plot_cleaned = _clean_kept_plot(
+            result,
+            prior,
+            {*_legacy_nfo_fields(result.field_sources), *unsupplied_kept}
+            - adopt_kept
+            - set(scope.keep_fields)
+            - held_by_lock
+            - preserved_by_scope
+            - {f for f in map(_lock_field, locked_now) if f is not None},
+        )
+        if plot_cleaned:
+            unsupplied_kept = [f for f in unsupplied_kept if f is not MetadataField.PLOT]
         if sb is None and payload.offline and MetadataField.ACTORS not in model_kept:
             await self._record_year_namesakes(result, payload.number)  # 会写演员别名 / 待审: 离线采用放在闸门判定之后做
 
@@ -1437,7 +1450,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep_fields=[
                     *scope.keep_fields,
                     *adopt_kept,
-                    *_legacy_nfo_fields(result.field_sources),
+                    *(
+                        f
+                        for f in _legacy_nfo_fields(result.field_sources)
+                        if not (plot_cleaned and f is MetadataField.PLOT)
+                    ),
                     *unsupplied_kept,
                 ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段与图片字段也保持; 取自旧 NFO 的字段、网上没给值的字段保持现值
                 keep_links=scope.keep_links or model_kept_links,
@@ -3827,6 +3844,20 @@ def _lock_field(name: str) -> MetadataField | None:
         return MetadataField(name)
     except ValueError:
         return None
+
+
+def _clean_kept_plot(result: AggregateResult, prior: Metadata | None, kept: Collection[MetadataField]) -> bool:
+    """(fork) 要保持库里现值的简介 (``kept`` 含简介) 去过宣传套话后与库里不同时: 去过的库里值与库里的来源填回 ``result``, 返回真 (写库照写这份,
+    不列入 ``keep_fields``). 保持的是库里的值, 不是旧 NFO 快照的值; 套话规则只在取值时用, 库里留下的旧值也照现行规则去, 否则规则改过后永远去不掉."""
+    if prior is None or not prior.plot or MetadataField.PLOT not in kept:
+        return False
+    cleaned = strip_promo_boilerplate(prior.plot)
+    if not cleaned or cleaned.strip() == prior.plot.strip():
+        return False
+    result.metadata.plot = cleaned
+    if source := (prior.field_sources or {}).get(str(MetadataField.PLOT)):
+        result.field_sources[str(MetadataField.PLOT)] = source
+    return True
 
 
 def _legacy_nfo_fields(field_sources: Mapping[Any, str]) -> list[MetadataField]:
