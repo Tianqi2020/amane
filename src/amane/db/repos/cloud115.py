@@ -438,6 +438,18 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             ).all()
         return {category: (int(count), int(size)) for category, count, size in rows}
 
+    async def cloud115_video_keys(self) -> dict[str | None, int]:
+        """视频按番号比对键的个数; 键为空 = 没认出番号 (或确认不是影片)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Cloud115File.match_key), func.count())
+                    .where(col(Cloud115File.category) == "video")
+                    .group_by(col(Cloud115File.match_key))
+                )
+            ).all()
+        return {key: int(count) for key, count in rows}
+
     async def cloud115_library_films(self) -> dict[str, list[LibraryFilm]]:
         """片库每个番号的比对键 → 条目 (同号多个条目都列出)."""
         films: dict[str, list[LibraryFilm]] = {}

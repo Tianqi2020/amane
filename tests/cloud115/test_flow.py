@@ -218,7 +218,7 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
         batch=8,
         scan_id=1,
         archive_root="原档",
-        step_limit=300,
+        step_limit=1,
         page_size=2,
     )
     undone = await undo.undo(7)

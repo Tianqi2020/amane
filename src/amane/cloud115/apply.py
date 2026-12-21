@@ -400,7 +400,10 @@ class Applier:
     # --- 撤销 ---
 
     async def undo(self, batch: int) -> ApplyReport:
-        """把批次 ``batch`` 做过的步骤倒序做回去; 已撤销的跳过, 上次撤销失败的再试一次."""
+        """把批次 ``batch`` 做过的步骤倒序做回去; 已撤销的跳过, 上次撤销失败的再试一次.
+
+        不受每次步数上限约束: 一批本来就是按上限做出来的, 撤到一半停下会留下半批.
+        """
         report = self.report
         report.undo = True
         ops = [op for op in await self._repo.cloud115_ops(batch) if op.status != Cloud115OpStatus.UNDONE]
@@ -409,8 +412,6 @@ class Applier:
         done = 0
         try:
             for op in reversed(ops):
-                if not self._budget_left():
-                    raise _Stop(StopReason.LIMIT)
                 label = op.path_before or op.path_after or op.file_id
                 problems_before = len(report.problems)
                 ok = await self._guarded(label, self._undo_op(op, refresh))

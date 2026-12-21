@@ -99,11 +99,10 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
     finished = await repo.cloud115_latest_scan(finished=True)
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY])
     totals = await repo.cloud115_category_totals()
-    rows = await repo.cloud115_files()
+    video_keys = await repo.cloud115_video_keys()
+    unrecognized = video_keys.pop(None, 0)
     films = await repo.cloud115_library_films()
-    videos = [row for row in rows if row.category == Cloud115Category.VIDEO.value]
-    recognized = [row for row in videos if row.effective_number]
-    in_library = [row for row in recognized if row.match_key in films]
+    in_library = {key: count for key, count in video_keys.items() if key in films}
     last_scan = await repo.list_tasks(task_types=[TaskType.CLOUD115_SCAN], limit=1)
     last_apply = await repo.list_tasks(task_types=[TaskType.CLOUD115_APPLY], limit=1)
     scan_task = last_scan[0] if last_scan else None
@@ -144,10 +143,10 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
         if apply_task is not None and apply_task.id is not None
         else None,
         categories={name: Cloud115CategoryTotal(count=count, size=size) for name, (count, size) in totals.items()},
-        videos_recognized=len(recognized),
-        videos_unrecognized=len(videos) - len(recognized),
-        videos_in_library=len(in_library),
-        library_films_with_original=len({row.match_key for row in in_library}),
+        videos_recognized=sum(video_keys.values()),
+        videos_unrecognized=unrecognized,
+        videos_in_library=sum(in_library.values()),
+        library_films_with_original=len(in_library),
     )
 
 
