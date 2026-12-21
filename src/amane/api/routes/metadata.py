@@ -37,10 +37,15 @@ from ...handlers.scrape import pick_bound_file
 from ...javlibrary_sync.codes import number_key
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
-from ...lineage import runtime as lineage_runtime
 from ...media import manual_crop_image
 from ...media.cover_orient import crop_source
-from ...media.discard_data import delete_discarded_data
+from ...media.discard_data import (
+    DeleteStores,
+    DiscardedDeleteUnavailable,
+    delete_discarded_data,
+    discarded_films,
+    ids_digest,
+)
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import ResourceStore
 from ...media.user_import import import_upload
@@ -62,6 +67,7 @@ from ..models import (
     DiscardBatchSkipped,
     DiscardedDataDeleteRequest,
     DiscardedDataDeleteResponse,
+    DiscardedDataSummaryResponse,
     DiscardRestoreMode,
     DiscardSkipReason,
     FilePhaseSummary,
@@ -105,7 +111,9 @@ from ..support.site_dedupe import recent_ok_indexes
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
+    from ...app.runtime import AppRuntime
     from ...db.repo_types import MetadataFields
+    from ...db.repository import Repository
 
 logger = structlog.get_logger()
 
@@ -631,26 +639,80 @@ async def set_metadata_locks(metadata_id: int, req: MetadataLocksRequest, repo: 
     return to_resp(MetadataResponse, metadata)
 
 
+_DISCARD_BUSY_TYPES = (
+    TaskType.DISCARD,
+    TaskType.DISCARD_RESTORE,
+    TaskType.DISCARD_DATA_PACK,
+    TaskType.TEST_MODE_UNDO,
+)
+
+
+async def _refuse_if_discard_busy(repo: Repository, film_ids: set[int]) -> None:
+    """(fork) 这些片有排队或运行中的弃置 / 撤销任务, 或有补写 / 测试撤回任务时 409: 删除和它们并发会丢数据."""
+    tasks = await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=_DISCARD_BUSY_TYPES, limit=1000
+    )
+    for task in tasks:
+        if task.type in (TaskType.DISCARD, TaskType.DISCARD_RESTORE):
+            if (task.payload or {}).get("metadata_id") in film_ids:
+                raise HTTPException(status_code=409, detail="这部片有弃置或撤销任务在排队或运行, 请等它结束")
+        else:
+            raise HTTPException(
+                status_code=409, detail="有补写弃置包或测试模式撤回任务在排队或运行, 请等它结束或在任务页取消"
+            )
+
+
+def _delete_stores(runtime: AppRuntime) -> DeleteStores:
+    return DeleteStores(lineage=runtime.lineage_store, sources=runtime.sources_store)
+
+
+@router.get("/discarded-data/summary")
+async def discarded_data_summary(repo: RepoDep) -> DiscardedDataSummaryResponse:
+    """(fork) 删除全部前的确认信息: 弃置片数量与它们 id 的摘要 (请求里原样带回)."""
+    films = await discarded_films(repo)
+    return DiscardedDataSummaryResponse(count=len(films), ids_digest=ids_digest(m.id or 0 for m in films))
+
+
 @router.delete("/discarded-data")
 async def delete_all_discarded_data(
     req: DiscardedDataDeleteRequest, repo: RepoDep, runtime: RuntimeDep
 ) -> DiscardedDataDeleteResponse:
-    """(fork) 删除全部弃置片的项目数据: 数据库里它们的影片与关联、第二层记录, 数据目录 ``discarded/`` 里它们的缓存文件.
+    """(fork) 删除全部弃置片的项目数据: 主库影片与关联、第二层记录、第一层专属快照与原始页面、数据目录里的缓存文件.
 
-    **不动 NAS / 115 上的任何文件** (视频、字幕、rar、``.data`` 包、NFO、图片都留着); 不能恢复.
-    二次确认: ``confirm`` 须等于此刻弃置片的数量 (字符串), 对不上 409 且什么也不删 (数量在删除的事务里核对).
-    只对已弃置的片生效. 必须声明在 ``/{metadata_id}`` 之前, 否则 ``discarded-data`` 会被当成影片 ID.
+    **不动 NAS / 115 上的任何文件** (视频、字幕、rar、``.data`` / ``.internal``、NFO、图片都留着); 不能恢复
+    (本机 ``archive/`` 里留有 jsonl 备份). ``confirm`` 须等于弃置片数量, ``ids_digest`` 须等于摘要接口给的值, 对不上 409.
+    这些片有排队 / 运行中的相关任务 409; 第一层或第二层不可写 503; 什么都不删.
+    必须声明在 ``/{metadata_id}`` 之前, 否则 ``discarded-data`` 会被当成影片 ID.
     """
     try:
         expected = int(req.confirm.strip())
     except ValueError:
         raise HTTPException(status_code=422, detail="confirm 须是弃置片数量 (整数)") from None
+    await _refuse_if_discard_busy(repo, {m.id or 0 for m in await discarded_films(repo)})
+    return await _run_delete(repo, runtime, expect_count=expected, expect_digest=req.ids_digest)
+
+
+async def _run_delete(
+    repo: Repository,
+    runtime: AppRuntime,
+    *,
+    metadata_id: int | None = None,
+    expect_count: int | None = None,
+    expect_digest: str | None = None,
+) -> DiscardedDataDeleteResponse:
     try:
         report = await delete_discarded_data(
-            repo, runtime.resource_store, lineage_runtime.get_store(), expect_count=expected
+            repo,
+            runtime.resource_store,
+            _delete_stores(runtime),
+            metadata_id=metadata_id,
+            expect_count=expect_count,
+            expect_digest=expect_digest,
         )
     except DiscardedCountMismatch as exc:
-        raise HTTPException(status_code=409, detail=f"{exc}; 请刷新后按现有数量重新确认") from exc
+        raise HTTPException(status_code=409, detail=f"{exc}; 请刷新后重新确认") from exc
+    except DiscardedDeleteUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return DiscardedDataDeleteResponse(**asdict(report))
 
 
@@ -662,12 +724,11 @@ async def delete_discarded_data_of(metadata_id: int, repo: RepoDep, runtime: Run
         raise HTTPException(status_code=404, detail="影片不存在")
     if metadata.discarded_at is None:
         raise HTTPException(status_code=409, detail="这部片没有被弃置, 只有弃置片的数据可以单独删除")
-    report = await delete_discarded_data(
-        repo, runtime.resource_store, lineage_runtime.get_store(), metadata_id=metadata_id
-    )
-    if report.deleted == 0:  # 判定之后被撤销弃置或已被删
+    await _refuse_if_discard_busy(repo, {metadata_id})
+    response = await _run_delete(repo, runtime, metadata_id=metadata_id)
+    if response.deleted == 0:  # 判定之后被撤销弃置或已被删
         raise HTTPException(status_code=409, detail="这部片已不是弃置状态, 没有删除任何数据")
-    return DiscardedDataDeleteResponse(**asdict(report))
+    return response
 
 
 @router.delete("/{metadata_id}", status_code=204)

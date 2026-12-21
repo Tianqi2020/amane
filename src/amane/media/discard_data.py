@@ -12,20 +12,27 @@ NAS / 115 上的文件一概不碰, 这里只动数据目录.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
 
+from ..db import raw_archive
+from ..db.discard import DiscardedCountMismatch
+from ..library import fsops, outputs
+from ..sources.film_delete import delete_film_sources
+from ..sources.purge import _read_lineage_shas
 from .archive_still import archive_refs
 from .resource_store import (
     DISCARDED_DIRNAME,
     RESOURCE_URL_PREFIX,
     ResourceStore,
     _url_hash,
-    is_discarded_rel,
 )
 
 if TYPE_CHECKING:
@@ -34,6 +41,7 @@ if TYPE_CHECKING:
     from ..db.models import Metadata, Resource
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
+    from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()
 
@@ -180,15 +188,25 @@ async def restore_film_resources(repo: Repository, store: ResourceStore, meta: M
     return report
 
 
+def _packed(meta: Metadata) -> bool:
+    """这部弃置片的缓存已打成 ``.internal`` (每个压缩包旁都记了)."""
+    archives = (meta.discard or {}).get("archives") or []
+    return bool(archives) and all(a.get("internal_path") for a in archives)
+
+
 async def migrate_discarded_resources(repo: Repository, store: ResourceStore) -> MoveReport:
     """启动时对账 (可重复跑): 已弃置的片的文件都在 ``discarded/``; 已挪进去、却被没弃置的片或演员引用的挪回去.
 
     顺序: 先把 ``discarded/`` 里被没弃置的引用着的挪回 (含上次中断留下的), 再把每部弃置片没挪的挪进去. 两步都对已到位的不动.
     """
-    live = await live_refs(repo)
     total = MoveReport()
+    moved_rows = await store.list_discarded_rows()
+    _films, discarded_total = await repo.list_metadata(limit=1, discarded=True)
+    if not moved_rows and not discarded_total:
+        return total
+    live = await live_refs(repo)
     # 1. 没弃置的片 / 演员在用、却躺在 discarded/ 里的资源挪回原处
-    pulled = [row for row in await store.list_all() if is_discarded_rel(row.file_path) and _aliases(row) & live]
+    pulled = [row for row in moved_rows if _aliases(row) & live]
     total.add(await _relocate_all(store, pulled, to_discarded=False, shared=set()))
     # 2. 弃置片的文件挪进去
     offset = 0
@@ -197,6 +215,8 @@ async def migrate_discarded_resources(repo: Repository, store: ResourceStore) ->
         if not batch:
             break
         for meta in batch:
+            if _packed(meta):  # 本机缓存已打成 .internal: 之后按需重下的图片 (同「没下载的片」) 留在原处
+                continue
             total.add(await discard_film_resources(repo, store, meta, live=live))
         offset += len(batch)
         if len(batch) < _PAGE:
@@ -216,10 +236,44 @@ class DeleteReport:
     resource_failures: int = 0
     lineage_rows: int = 0
     lineage_error: str | None = None
+    sources_rows: int = 0
+    sources_error: str | None = None
+
+
+class DiscardedDeleteUnavailable(RuntimeError):
+    """第一层 / 第二层 / 备份目录此刻不可写: 什么都没删 (接口返回 503)."""
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteStores:
+    """删除要动的另外两层."""
+
+    lineage: LineageStore | None
+    sources: SourcesStore | None
+
+
+PENDING_FILE = "discard-pending-deletes.json"
+"""数据目录里「主库已删、别处还没清完」的清单; 启动时补做."""
+
+
+def ids_digest(ids: Iterable[int]) -> str:
+    """弃置片 id 集合的摘要: 确认「删全部」时靠它发现「数量没变、换了一批」."""
+    return hashlib.sha256(json.dumps(sorted(ids), separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+async def discarded_films(repo: Repository) -> list[Metadata]:
+    films: list[Metadata] = []
+    while True:
+        batch, _total = await repo.list_metadata(offset=len(films), limit=_PAGE, discarded=True)
+        films.extend(batch)
+        if len(batch) < _PAGE:
+            return films
 
 
 async def _all_film_refs(repo: Repository) -> set[str]:
-    """库里现存的全部影片 (弃置的也算) 与演员引用的资源地址."""
+    """库里现存的全部影片 (弃置的也算) 与演员引用的资源地址 (同清理缓存用的归一方式)."""
+    from ..handlers.file import collect_live_resource_refs  # 处理器层引用本模块, 这里按需导入避免成环
+
     found: set[str] = set()
     offset = 0
     while True:
@@ -231,16 +285,9 @@ async def _all_film_refs(repo: Repository) -> set[str]:
         offset += len(batch)
         if len(batch) < _PAGE:
             break
-    offset = 0
-    while True:
-        actors = await repo.list_actors(offset=offset, limit=_PAGE)
-        if not actors:
-            break
-        for actor in actors:
-            found.update(u for u in (actor.image_urls or []) if u)
-        offset += len(actors)
-        if len(actors) < _PAGE:
-            break
+    urls, hashes = await collect_live_resource_refs(repo)
+    found.update(urls)
+    found.update(f"{RESOURCE_URL_PREFIX}/{h}" for h in hashes)
     return found
 
 
@@ -255,52 +302,180 @@ def _prune_discarded_dirs(root: Path) -> None:
             continue
 
 
+def _load_pending(data_dir: Path) -> list[dict[str, Any]]:
+    try:
+        return json.loads((data_dir / PENDING_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+
+
+def _save_pending(data_dir: Path, entries: list[dict[str, Any]]) -> None:
+    path = data_dir / PENDING_FILE
+    if not entries:
+        path.unlink(missing_ok=True)
+        return
+    temp = path.with_name(f"{path.name}.tmp")
+    temp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+    temp.replace(path)
+
+
+async def _preflight(stores: DeleteStores) -> None:
+    """删主库之前确认另外两层能写, 备份目录已设好; 否则什么都不删."""
+    if stores.lineage is None or stores.sources is None or raw_archive.get_archive_dir() is None:
+        raise DiscardedDeleteUnavailable("第一层、第二层或备份目录此刻不可用, 没有删任何数据")
+    try:
+        await stores.lineage.check_writable()
+        conn = await stores.sources.connection()
+        async with stores.sources.write_lock:
+            await conn.execute("BEGIN IMMEDIATE")
+            await conn.rollback()
+        if stores.sources.pages is not None:
+            await stores.sources.pages.list_shas(None, 1)
+    except Exception as exc:
+        raise DiscardedDeleteUnavailable(f"第一层或第二层不可写, 没有删任何数据: {exc}") from exc
+
+
 async def delete_discarded_data(
     repo: Repository,
     store: ResourceStore,
-    lineage: LineageStore | None,
+    stores: DeleteStores,
     *,
     metadata_id: int | None = None,
     expect_count: int | None = None,
+    expect_digest: str | None = None,
 ) -> DeleteReport:
-    """删除弃置片的项目数据 (只对已弃置的片): 数据库里影片与关联 (``repo.delete_discarded_metadata``)、第二层里属于它们的记录、
-    数据目录里它们的缓存文件 (``discarded/`` 里的, 以及别处没人再引用的资源记录).
+    """删除弃置片的项目数据 (只对已弃置的片): 主库影片与关联、第二层记录、第一层专属快照与原始页面、数据目录里的缓存文件.
 
-    **不碰 NAS / 115 上的任何文件**: 这里只经过资源库 (数据目录) 与两个数据库. 没弃置的片、演员也在引用的资源保留.
-    ``metadata_id`` 为 ``None`` 即删全部, 此时 ``expect_count`` 是用户确认的数量 (对不上抛 ``DiscardedCountMismatch``).
+    顺序: 确认另外两层可写 -> 整批备份进本机 jsonl (写不成不删) -> 记待清清单 -> 删主库 -> 第二层 -> 第一层 -> 缓存文件.
+    主库删掉之后任一步没做完, 清单里留着它, 启动时补做 (``finish_pending_deletes``).
+    **不碰 NAS / 115 上的任何文件** (``.data`` / ``.internal`` / rar 原样). ``metadata_id`` 为 ``None`` 即删全部,
+    此时必须给 ``expect_count`` (缺了抛 ``ValueError``); 数量或 ``expect_digest`` 对不上抛 ``DiscardedCountMismatch``.
     """
-    deleted = await repo.delete_discarded_metadata(metadata_id, expect_count=expect_count)
+    if metadata_id is None and expect_count is None:
+        raise ValueError("删除全部弃置片必须给出确认数量")
+    await _preflight(stores)
+    if metadata_id is None:
+        films = await discarded_films(repo)
+        if len(films) != expect_count or (
+            expect_digest is not None and ids_digest(m.id or 0 for m in films) != expect_digest
+        ):
+            raise DiscardedCountMismatch(len(films))
+    else:
+        one = await repo.get_metadata(metadata_id)
+        films = [one] if one is not None and one.discarded_at is not None else []
+    if not films:
+        return DeleteReport()
+    now = datetime.now(UTC).isoformat()
+    backup = [
+        {
+            "archived_at": now,
+            "kind": "discard_delete:metadata",
+            "reason": "discard_delete",
+            "subject_id": m.id,
+            "subject": m.number,
+            "row": m.model_dump(mode="json"),
+        }
+        for m in films
+    ]
+    if not await asyncio.to_thread(raw_archive.archive_rows, backup):
+        raise DiscardedDeleteUnavailable("删除前的备份写入失败, 没有删任何数据")
+    entries = [{"id": m.id, "number": m.number, "variant": m.variant, "refs": film_resource_refs(m)} for m in films]
+    data_dir = store.data_dir
+    await asyncio.to_thread(_save_pending, data_dir, _load_pending(data_dir) + entries)
+    deleted = await repo.delete_discarded_metadata(
+        metadata_id, expect_count=expect_count, only_ids={m.id for m in films if m.id is not None}
+    )
     report = DeleteReport(
         deleted=len(deleted), numbers=[f"{f.number}|{f.variant}" if f.variant else f.number for f in deleted]
     )
-    if not deleted:
-        return report
-    if lineage is not None:
+    gone = {f.id for f in deleted}
+    await _cleanup(repo, store, stores, [e for e in entries if e["id"] in gone], report)
+    keep_ids = {e["id"] for e in entries} - gone
+    if keep_ids:
+        await asyncio.to_thread(
+            _save_pending, data_dir, [e for e in _load_pending(data_dir) if e["id"] not in keep_ids]
+        )
+    logger.warning(
+        "discarded films data deleted",
+        deleted=report.deleted,
+        resources=report.resources_removed,
+        lineage_rows=report.lineage_rows,
+        sources_rows=report.sources_rows,
+        failures=report.resource_failures,
+    )
+    return report
+
+
+async def _cleanup(
+    repo: Repository,
+    store: ResourceStore,
+    stores: DeleteStores,
+    entries: list[dict[str, Any]],
+    report: DeleteReport,
+) -> None:
+    """主库之外的清理 (可重复跑). 全部做完的条目从待清清单里去掉."""
+    if not entries:
+        return
+    films = [(int(e["id"]), str(e["number"]), str(e["variant"])) for e in entries]
+    if stores.lineage is None:
+        report.lineage_error = "第二层不可用, 下次启动时补清"
+    else:
         try:
-            report.lineage_rows = await lineage.delete_film_records((f.id, f.number, f.variant) for f in deleted)
+            report.lineage_rows = await stores.lineage.delete_film_records(films)
         except Exception as exc:
             report.lineage_error = str(exc)
             logger.warning("discarded films lineage cleanup failed", error=str(exc), exc_info=True)
     remaining = await _all_film_refs(repo)
+    if stores.sources is None or stores.lineage is None or report.lineage_error:
+        report.sources_error = "第一层要等第二层清完才能清, 下次启动时补清"
+    else:
+        try:
+            lineage_shas = await asyncio.to_thread(_read_lineage_shas, Path(stores.lineage.path))
+            report.sources_rows = await delete_film_sources(
+                stores.sources,
+                [(f[0], f[1]) for f in films],
+                numbers_with_siblings=await repo.numbers_present([f[1] for f in films]),
+                urls_still_used=remaining,
+                lineage_shas=lineage_shas,
+            )
+        except Exception as exc:
+            report.sources_error = str(exc)
+            logger.warning("discarded films sources cleanup failed", error=str(exc), exc_info=True)
     victims: dict[str, Resource] = {}
-    for film in deleted:
-        for row in await _rows(store, film_resource_refs(film)):
+    for entry in entries:
+        for row in await _rows(store, entry["refs"]):
             if not (_aliases(row) & remaining):
                 victims.setdefault(row.url, row)
-    for url in victims:
+    for url, row in victims.items():
         try:
+            path = store.full_path(row)
+            if store.contains(path):
+                size = path.stat().st_size if path.is_file() else 0
+                await asyncio.to_thread(fsops.remove, path, missing_ok=True, kind=outputs.OutputKind.OTHER)
+                report.bytes_freed += size
             report.bytes_freed += await store.invalidate(url)
             report.resources_removed += 1
         except OSError as exc:
             report.resource_failures += 1
             logger.warning("discarded resource delete failed", url=url, error=str(exc))
     await asyncio.to_thread(_prune_discarded_dirs, store.data_dir / DISCARDED_DIRNAME)
-    logger.warning(
-        "discarded films data deleted",
-        deleted=report.deleted,
-        resources=report.resources_removed,
-        bytes=report.bytes_freed,
-        lineage_rows=report.lineage_rows,
-        failures=report.resource_failures,
-    )
+    if report.lineage_error is None and report.sources_error is None and not report.resource_failures:
+        done = {f[0] for f in films}
+        await asyncio.to_thread(
+            _save_pending, store.data_dir, [e for e in _load_pending(store.data_dir) if e["id"] not in done]
+        )
+
+
+async def finish_pending_deletes(repo: Repository, store: ResourceStore, stores: DeleteStores) -> DeleteReport:
+    """启动时补做上次没清完的部分. 主库里还在的条目说明删除没发生, 只从清单里去掉."""
+    pending = await asyncio.to_thread(_load_pending, store.data_dir)
+    report = DeleteReport()
+    if not pending:
+        return report
+    present = [e for e in pending if await repo.get_metadata(int(e["id"])) is not None]
+    if present:
+        ids = {e["id"] for e in present}
+        pending = [e for e in pending if e["id"] not in ids]
+        await asyncio.to_thread(_save_pending, store.data_dir, pending)
+    await _cleanup(repo, store, stores, pending, report)
     return report

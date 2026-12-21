@@ -457,6 +457,14 @@ class DiscardedDataDeleteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirm: str = Field(description="弃置片数量 (十进制字符串); 与服务端此刻数出的数量不符时 409")
+    ids_digest: str = Field(
+        description="``GET /metadata/discarded-data/summary`` 给的弃置片 id 摘要; 换了一批 (数量没变) 时 409"
+    )
+
+
+class DiscardedDataSummaryResponse(BaseModel):
+    count: int
+    ids_digest: str
 
 
 class DiscardedDataDeleteResponse(BaseModel):
@@ -468,7 +476,9 @@ class DiscardedDataDeleteResponse(BaseModel):
     bytes_freed: int = 0
     resource_failures: int = 0
     lineage_rows: int = Field(default=0, description="第二层里一并删掉的记录行数")
-    lineage_error: str | None = Field(default=None, description="第二层清理失败的原因 (数据库里的数据已删)")
+    lineage_error: str | None = Field(default=None, description="第二层清理失败的原因 (主库已删, 启动时补清)")
+    sources_rows: int = Field(default=0, description="第一层里删掉 (并备份) 的行数")
+    sources_error: str | None = Field(default=None, description="第一层清理没做完的原因 (启动时补清)")
 
 
 class DiscardBatchSkipped(BaseModel):

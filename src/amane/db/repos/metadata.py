@@ -1567,6 +1567,18 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.refresh(metadata)
             return metadata
 
+    async def numbers_present(self, numbers: Collection[str]) -> set[str]:
+        """(fork) 这些番号 (忽略大小写) 里库里还有条目的那些 (返回大写)."""
+        wanted = sorted({n.upper() for n in numbers})
+        if not wanted:
+            return set()
+        async with self._session() as session:
+            found: set[str] = set()
+            for chunk in chunks(wanted):
+                stmt = select(Metadata.number).where(func.upper(col(Metadata.number)).in_(chunk))
+                found.update(n.upper() for n in (await session.exec(stmt)).all())
+            return found
+
     async def set_discard_record(self, metadata_id: int, record: DiscardRecord) -> Metadata | None:
         """(fork) 只改已弃置片的弃置记录 (如补写 ``.data`` 包后登记路径); 没弃置或不存在返回 None. 不动弃置时间."""
         async with self._write_session() as session:
@@ -1758,7 +1770,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         return True
 
     async def delete_discarded_metadata(
-        self, metadata_id: int | None = None, *, expect_count: int | None = None
+        self,
+        metadata_id: int | None = None,
+        *,
+        expect_count: int | None = None,
+        only_ids: Collection[int] | None = None,
     ) -> list[DeletedFilm]:
         """(fork) 删除弃置片的数据库数据 (影片行、关联、挂在它名下的审核等记录), 只对已弃置的片生效.
 
@@ -1767,7 +1783,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
         是否弃置、数量都在写事务里重新判定: 判定之后被撤销弃置的片不会被删. 返回删掉的片的快照 (按 id).
         不碰任何文件: 数据目录的缓存文件与第二层记录由调用方在这之后清, NAS / 115 上的文件不属于这里.
         删前的各站快照照常归档 (同普通删除), 编号与数量先写一行日志.
+
+        删全部时必须给 ``expect_count`` (缺了抛 ``ValueError``, 默认参数不能等于「不确认删全部」); 给了 ``only_ids``
+        (已写进备份的那一批) 时事务内的弃置片集合必须与它完全一致.
         """
+        if metadata_id is None and expect_count is None:
+            raise ValueError("删除全部弃置片必须给出确认数量")
         async with self._write_session() as session:
             await acquire_write_lock(session)
             if metadata_id is None:
@@ -1778,7 +1799,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                         )
                     ).all()
                 )
-                if expect_count is not None and len(rows) != expect_count:
+                if len(rows) != expect_count or (only_ids is not None and {m.id for m in rows} != set(only_ids)):
                     raise DiscardedCountMismatch(len(rows))
             else:
                 one = await session.get(Metadata, metadata_id)

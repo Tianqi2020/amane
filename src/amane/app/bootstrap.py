@@ -30,6 +30,7 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.actor_site_backfill import queue_avbase_credit_backfill, sync_new_profile_sites
+from ..handlers.discard_keys import backfill_discard_key_ids
 from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
@@ -49,7 +50,7 @@ from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
-from ..media.discard_data import migrate_discarded_resources
+from ..media.discard_data import DeleteStores, finish_pending_deletes, migrate_discarded_resources
 from ..media.trailer_retention import (
     begin_sweep_shutdown,
     cancel_background_sweeps,
@@ -489,6 +490,14 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 shared=moved.shared,
                 failed=moved.failed,
             )
+    # (fork) 上次删除弃置片数据没清完的部分补做; 旧弃置记录里只有密码指纹的, 补上钥匙编号
+    try:
+        pending = await finish_pending_deletes(repo, resource_store, DeleteStores(lineage_store, sources_store))
+        if pending.lineage_error or pending.sources_error or pending.resource_failures:
+            logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
+        await backfill_discard_key_ids(repo, config.hot.discard)
+    except Exception:
+        logger.warning("pending discarded data cleanup failed", exc_info=True)
     reopened_images = await repo.recover_processing_image_reviews()
     if reopened_images:
         logger.warning("image reviews left processing reopened", count=reopened_images)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -9,8 +11,15 @@ import pytest_asyncio
 
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from amane.db.models import FacetKind
+from amane.enums import TaskType
+from amane.handlers import DiscardRestorePayload
 from amane.lineage.runtime import get_store as get_lineage_store
-from amane.media.discard_data import discard_film_resources
+from amane.media.discard_data import (
+    PENDING_FILE,
+    DeleteStores,
+    discard_film_resources,
+    finish_pending_deletes,
+)
 from amane.media.resource_store import DISCARDED_DIRNAME
 from tests.media.test_discard_data import COVER, POSTER, STILL, TRAILER, _put
 
@@ -142,13 +151,21 @@ async def test_delete_one_refuses_when_not_discarded_or_missing(client: AsyncCli
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_delete_all_requires_matching_confirm(client: AsyncClient, world: _World) -> None:
-    for body in ({}, {"confirm": "2"}, {"confirm": "0"}, {"confirm": "abc"}):
+    digest = (await client.get("metadata/discarded-data/summary")).json()["ids_digest"]
+    for body in (
+        {},
+        {"confirm": "2", "ids_digest": digest},
+        {"confirm": "0", "ids_digest": digest},
+        {"confirm": "abc", "ids_digest": digest},
+        {"confirm": "1"},
+        {"confirm": "1", "ids_digest": "0" * 64},
+    ):
         response = await client.request("DELETE", "metadata/discarded-data", json=body)
         assert response.status_code in (409, 422), (body, response.text)
     assert await world.repo.get_metadata(world.gone.id or 0) is not None  # 一部都没删
     world.nas_untouched()
 
-    response = await client.request("DELETE", "metadata/discarded-data", json={"confirm": "1"})
+    response = await client.request("DELETE", "metadata/discarded-data", json={"confirm": "1", "ids_digest": digest})
 
     assert response.status_code == 200, response.text
     assert response.json()["deleted"] == 1
@@ -161,7 +178,8 @@ async def test_delete_all_requires_matching_confirm(client: AsyncClient, world: 
 async def test_delete_all_with_no_discarded_films_is_a_noop(client: AsyncClient, repo: Repository) -> None:
     await repo.upsert_metadata(number="KEEP-001")
 
-    response = await client.request("DELETE", "metadata/discarded-data", json={"confirm": "0"})
+    digest = (await client.get("metadata/discarded-data/summary")).json()["ids_digest"]
+    response = await client.request("DELETE", "metadata/discarded-data", json={"confirm": "0", "ids_digest": digest})
 
     assert response.status_code == 200 and response.json()["deleted"] == 0
     assert await repo.get_metadata(1) is not None
@@ -201,3 +219,131 @@ async def test_lineage_records_of_the_film_are_deleted_too(client: AsyncClient, 
     assert response.json()["lineage_error"] is None and response.json()["lineage_rows"] >= 2, response.text
     assert {r["number"] for r in await lineage.rows("identity_judgments", current=False)} == {"KEEP-001"}
     assert {r["number"] for r in await lineage.rows("field_values", current=False)} == {"KEEP-001"}
+
+
+async def _first_layer(app, *, number: str, film_id: int | None, url: str, body: bytes) -> None:
+    store = app.state.runtime.sources_store
+    conn = await store.connection()
+    sha = (await store.pages.put_many([(body, "text/html")]))[0]
+    async with store.write_lock:
+        cur = await conn.execute(
+            "INSERT INTO snapshots (created_at, code_version, source, subject_kind, subject_key, metadata_id, site_key, payload_sha256, "
+            "payload, detail_url, fetched_at, page_shas) VALUES ('2026-01-01', 'v', 't', 'movie', ?, ?, 'dmm', ?, ?, ?, "
+            "'2026-01-01', ?)",
+            (number, film_id, sha, b"x", url, json.dumps([sha])),
+        )
+        await conn.execute(
+            "INSERT INTO page_fetches (created_at, code_version, source, snapshot_id, url, fetched_at, page_sha256) "
+            "VALUES ('2026-01-01', 'v', 't', ?, ?, '2026-01-01', ?)",
+            (cur.lastrowid, url, sha),
+        )
+        await conn.commit()
+
+
+async def _subjects(app, table: str) -> set[str]:
+    conn = await app.state.runtime.sources_store.connection()
+    async with conn.execute(f"SELECT subject_key FROM {table}") as cur:
+        return {r[0] async for r in cur}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_first_layer_only_loses_what_belongs_to_the_film_and_is_backed_up(
+    client: AsyncClient, world: _World, app, repo: Repository
+) -> None:
+    assert world.gone.id is not None and world.kept.id is not None
+    await _first_layer(app, number="ABC-123", film_id=world.gone.id, url="https://s/abc", body=b"<abc>")
+    await _first_layer(app, number="ABC-123", film_id=None, url="https://s/abc-nfo", body=b"<abc-nfo>")
+    await _first_layer(app, number="KEEP-001", film_id=world.kept.id, url="https://s/keep", body=b"<keep>")
+    await _first_layer(app, number="SHARED-1", film_id=None, url="https://s/other", body=b"<abc>")  # 同一页面别处也引用
+
+    response = await client.delete(f"metadata/{world.gone.id}/discarded-data")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["sources_error"] is None
+    assert await _subjects(app, "snapshots") == {"KEEP-001", "SHARED-1"}
+    pages = app.state.runtime.sources_store.pages
+    stored = set(await pages.list_shas(None, 100))
+    assert stored == {hashlib.sha256(b).hexdigest() for b in (b"<abc>", b"<keep>")}  # 只有专属页面没了
+    backups = "".join(p.read_text(encoding="utf-8") for p in (world.store.data_dir / "archive").glob("*.jsonl"))
+    assert '"discard_delete:metadata"' in backups and '"discard_delete:snapshots"' in backups
+    assert '"discard_delete:pages"' in backups
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nothing_is_deleted_when_layers_or_backup_are_unavailable(
+    client: AsyncClient, world: _World, app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert world.gone.id is not None
+    for target, value in (
+        ("amane.db.raw_archive.archive_rows", lambda rows: False),
+        ("amane.lineage.store.LineageStore.check_writable", _boom),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, value)
+            response = await client.delete(f"metadata/{world.gone.id}/discarded-data")
+        assert response.status_code == 503, (target, response.text)
+        assert await world.repo.get_metadata(world.gone.id) is not None
+
+
+async def _boom(*_a: object, **_k: object) -> None:
+    raise OSError("locked")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cleanup_left_over_is_finished_on_startup(
+    client: AsyncClient, world: _World, app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert world.gone.id is not None
+    with monkeypatch.context() as patch:
+        patch.setattr("amane.lineage.store.LineageStore.delete_film_records", _boom)
+        response = await client.delete(f"metadata/{world.gone.id}/discarded-data")
+    assert response.status_code == 200 and response.json()["lineage_error"]
+    pending = world.store.data_dir / PENDING_FILE
+    assert pending.is_file()
+
+    runtime = app.state.runtime
+    await finish_pending_deletes(world.repo, world.store, DeleteStores(runtime.lineage_store, runtime.sources_store))
+
+    assert not pending.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_busy_film_refuses_deletion(client: AsyncClient, world: _World, stop_worker: None) -> None:
+    assert world.gone.id is not None
+    await world.repo.create_task(
+        task_type=TaskType.DISCARD_RESTORE, payload=DiscardRestorePayload(metadata_id=world.gone.id)
+    )
+
+    response = await client.delete(f"metadata/{world.gone.id}/discarded-data")
+
+    assert response.status_code == 409, response.text
+    assert await world.repo.get_metadata(world.gone.id) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_deleting_all_without_a_count_is_refused_in_code(world: _World) -> None:
+    with pytest.raises(ValueError, match="确认数量"):
+        await world.repo.delete_discarded_metadata()
+    assert await world.repo.get_metadata(world.gone.id or 0) is not None
+
+
+@pytest.mark.parametrize("rel", ["../../outside.jpg", "C:/outside.jpg"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_crafted_resource_paths_never_touch_outside_files(
+    client: AsyncClient, world: _World, tmp_path: Path, rel: str
+) -> None:
+    assert world.gone.id is not None
+    outside = tmp_path / "outside.jpg"
+    outside.write_bytes(b"precious")
+    row = await world.store.get_by_url(POSTER)
+    assert row is not None
+    target = outside.as_posix() if rel.startswith("C:") else rel
+    async with world.store._write_session() as session:  # pyright: ignore[reportPrivateUsage]
+        row.file_path = target
+        session.add(row)
+        await session.commit()
+    await world.store.relocate(POSTER, to_discarded=False)
+
+    await client.delete(f"metadata/{world.gone.id}/discarded-data")
+
+    assert outside.read_bytes() == b"precious"

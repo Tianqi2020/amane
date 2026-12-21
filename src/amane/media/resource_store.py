@@ -2106,8 +2106,9 @@ class ResourceStore:
     async def _invalidate_locked(self, session: AsyncSession, record: Resource) -> int:
         """已在 URL 锁与写会话内: 删记录与文件, 返回释放的字节数. 文件删不掉时抛 ``OSError``, 记录保留."""
         path = self.full_path(record)
+        inside = self.contains(path)
         try:
-            freed = path.stat().st_size
+            freed = path.stat().st_size if inside else 0
         except FileNotFoundError:
             freed = 0
         await session.delete(record)
@@ -2117,7 +2118,10 @@ class ResourceStore:
             with suppress(OSError):
                 freed += product.stat().st_size
                 product.unlink(missing_ok=True)
-        path.unlink(missing_ok=True)
+        if inside:  # (fork) 记录里的路径越出缓存目录 (``..``、盘符) 时只删记录, 不碰那个文件
+            path.unlink(missing_ok=True)
+        else:
+            logger.warning("resource file outside the cache directories left alone", url=record.url)
         await session.commit()
         return freed
 

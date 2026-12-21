@@ -1,0 +1,75 @@
+"""(fork) 弃置记录与钥匙表: 旧记录只有密码指纹的补钥匙编号, 按编号统计每把钥匙还有多少个包在用."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+from pydantic import ValidationError
+
+from ..config.manager import DiscardPackKind
+from ..db.discard import DiscardedArchive, DiscardRecord
+
+if TYPE_CHECKING:
+    from ..config import DiscardConfig
+    from ..db.models import Metadata
+    from ..db.repository import Repository
+
+_FIELDS = {
+    DiscardPackKind.VIDEO: ("password_id", "key_id"),
+    DiscardPackKind.DATA: ("data_password_id", "data_key_id"),
+    DiscardPackKind.INTERNAL: ("internal_password_id", "internal_key_id"),
+}
+
+
+async def _discarded(repo: Repository) -> list[tuple[Metadata, DiscardRecord]]:
+    found: list[tuple[Metadata, DiscardRecord]] = []
+    offset = 0
+    while True:
+        batch, _total = await repo.list_metadata(offset=offset, limit=500, discarded=True)
+        for film in batch:
+            try:
+                found.append((film, DiscardRecord.model_validate(film.discard or {})))
+            except ValidationError:
+                continue
+        offset += len(batch)
+        if len(batch) < 500:
+            return found
+
+
+def _fill(config: DiscardConfig, archive: DiscardedArchive) -> bool:
+    changed = False
+    for fingerprint_field, key_field in _FIELDS.values():
+        fingerprint = getattr(archive, fingerprint_field)
+        if fingerprint is None or getattr(archive, key_field) is not None:
+            continue
+        word = config.find_password(None, fingerprint)
+        key_id = config.key_id_for(word) if word else None
+        if key_id is not None:
+            setattr(archive, key_field, key_id)
+            changed = True
+    return changed
+
+
+async def backfill_discard_key_ids(repo: Repository, config: DiscardConfig) -> int:
+    """旧记录按指纹补钥匙编号 (可重复跑), 返回改了几部."""
+    changed = 0
+    for film, record in await _discarded(repo):
+        results = [await asyncio.to_thread(_fill, config, archive) for archive in record.archives]
+        if any(results) and film.id is not None:
+            await repo.set_discard_record(film.id, record)
+            changed += 1
+    return changed
+
+
+async def pack_key_usage(repo: Repository) -> dict[str, dict[DiscardPackKind, int]]:
+    """钥匙编号 -> 各种包里还有多少个在用它 (弃置记录里记的)."""
+    usage: dict[str, dict[DiscardPackKind, int]] = {}
+    for _film, record in await _discarded(repo):
+        for archive in record.archives:
+            for kind, (_fingerprint, key_field) in _FIELDS.items():
+                key_id = getattr(archive, key_field)
+                if key_id is not None:
+                    counts = usage.setdefault(key_id, {})
+                    counts[kind] = counts.get(kind, 0) + 1
+    return usage

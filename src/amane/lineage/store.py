@@ -611,16 +611,24 @@ class LineageStore:
             return await ao.current_rows(conn, table, where, order_by=order_by)
         return await ao.history_rows(conn, table, where, order_by=order_by)
 
+    async def check_writable(self) -> None:
+        """(fork) 能拿到写事务才算可写; 打不开、只读、锁着抛异常. 删除弃置片数据前先问一次."""
+        if self._read_only:
+            raise RuntimeError("第二层是只读打开的")
+        conn = await self.connection()
+        async with self._lock:
+            await conn.execute("BEGIN IMMEDIATE")
+            await conn.rollback()
+
     async def delete_film_records(self, films: Iterable[tuple[int, str, str]]) -> int:
         """(fork) 删掉这些影片名下的第二层记录, 返回删掉的行数. ``films`` 是 ``(影片 id, 番号, 版本)``.
 
-        第二层平时只追加、不删行; 这是唯一的例外, 只给「删除弃置片的数据」用 (用户 12-21 批准: 弃置片的数据单独成一类、可单独删除).
-        一行算这部片的: ``metadata_id`` 等于它的 id, 或者行里没有 ``metadata_id`` (改动记录按番号、版本记, 不带 id)
-        而番号 (忽略大小写) 与版本和它相同; 条目的 (番号, 版本) 唯一, 所以同号的别的版本不会被误删.
-        不属于影片的表 (名称中文版等)、批量行 (番号 ``*``) 都不碰.
+        第二层平时只追加、不删行; 这是唯一的例外, 只给「删除弃置片的数据」用 (用户 12-21 批准).
+        带 ``number`` / ``variant`` 的表按番号 (原样与大写) 与版本走索引, 再筛 ``metadata_id`` 等于这部片或为空
+        (改动记录不带 id); 条目的 (番号, 版本) 唯一, 同号的别的版本不会被误删. 批量行 (番号 ``*``)、不属于影片的表不碰.
         """
         wanted = sorted({(int(i), str(n), str(v)) for i, n, v in films})
-        if not wanted or self._read_only:
+        if not wanted:
             return 0
         conn = await self.connection()
         removed = 0
@@ -633,21 +641,16 @@ class LineageStore:
                         continue
                     async with conn.execute(f"PRAGMA table_info({table})") as cur:
                         columns = {row[1] async for row in cur}
-                    by_id = "metadata_id" in columns
-                    by_key = {"number", "variant"} <= columns
-                    if not by_id and not by_key:
+                    if not {"number", "variant"} <= columns:
                         continue
+                    guard = " AND (metadata_id = ? OR metadata_id IS NULL)" if "metadata_id" in columns else ""
                     for film_id, number, variant in wanted:
-                        clauses: list[str] = []
-                        args: list[Any] = []
-                        if by_id:
-                            clauses.append("metadata_id = ?")
+                        args: list[Any] = [number, number.upper(), variant]
+                        if guard:
                             args.append(film_id)
-                        if by_key:
-                            guard = " AND metadata_id IS NULL" if by_id else ""
-                            clauses.append(f"(number = ? COLLATE NOCASE AND variant = ?{guard})")
-                            args.extend([number, variant])
-                        result = await conn.execute(f"DELETE FROM {table} WHERE {' OR '.join(clauses)}", args)
+                        result = await conn.execute(
+                            f"DELETE FROM {table} WHERE number IN (?, ?) AND variant = ?{guard}", args
+                        )
                         removed += max(result.rowcount, 0)
                 await conn.commit()
             except Exception:
