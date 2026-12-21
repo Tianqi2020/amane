@@ -241,13 +241,21 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
         return actor.name, aliases, views
 
     async def page_official_conflicts(
-        self, actor_id: int, numbers: Collection[str], page_names: Collection[str] = ()
+        self,
+        actor_id: int,
+        numbers: Collection[str],
+        page_names: Collection[str] = (),
+        *,
+        library_aliases: bool = True,
     ) -> tuple[int, tuple[str, ...]]:
         """(fork, 用户 12-21) 页面作品表 ``numbers`` 里库里有**完整**官方出演者名单的影片 (可核对片, 判法见 ``aggregate/official_conflict``) 里,
         官方名单没有这位演员 (主名 / 别名 / ``page_names``)、列的是库里另一位确认不是同一人的演员的影片. 返回 ``(可核对片数, 冲突片番号)``.
 
         另一位演员: 官方署名 (整个或括号 / 顿号拆出的各段) 精确等于库里某演员的展示名或别名, 该演员不是 ``actor_id``、名字与这位演员互不重合、
-        两人不在「可能同一人」待审里."""
+        两人不在「可能同一人」待审里.
+
+        ``library_aliases=False`` (fork, 用户 12-21 第 2 轮): 她的名字只认展示名与 ``page_names`` (调用方给页面名字与已证实的名字),
+        不读库里她的别名: 那些别名每遍重算都可能变, 拿来判冲突结果不收敛."""
         folded = {fold_number(n) for n in numbers if n}
         if not folded:
             return 0, ()
@@ -255,11 +263,12 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
             actor = await session.get(Actor, actor_id)
             if actor is None:
                 return 0, ()
-            own_names = [
-                actor.name,
-                *(await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all(),
-                *page_names,
-            ]
+            stored_aliases = (
+                (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all()
+                if library_aliases
+                else []
+            )
+            own_names = [actor.name, *stored_aliases, *page_names]
             own = {key for n in own_names if n and (key := identity_key(str(n)))}
             wanted = sorted({n for n in numbers if n} | folded)
             films: list[tuple[str, Any, Any]] = []
