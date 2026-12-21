@@ -3252,6 +3252,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 # (fork) 沿用的库内译文同样去掉宣传套话 (清理规则改过后, 旧译文里可能还留着)
                 metadata.plot = strip_promo_boilerplate(existing_plot) or existing_plot
                 return failed
+            # (fork) 库里已有的目标语言译文只是结尾带着宣传套话 (清理规则后加, 译文缓存键因原文去套话而失效): 去套话是确定性的处理, 不需要模型,
+            # 去完仍是完整的目标语言简介就直接采用 (KNMB-015 / FTHTD-066); 去完是空的或不是目标语言的, 才走下面的翻译 (离线算「需要模型」).
+            cleaned = strip_promo_boilerplate(existing_plot) if existing_plot else None
+            if (
+                cleaned
+                and existing_plot
+                and cleaned != existing_plot
+                and use_cache
+                and plot_source
+                and plot_source != NFO_SOURCE
+                and target is not None
+                and self._usable_existing_plot(cleaned, target, terms)
+                and not is_garbled(cleaned)
+                and not is_refusal(cleaned)
+                and invalid_translation_reason(cleaned, metadata.plot, "", target) is None
+                and not await self._old_plot_cached(translator, prior_plots, target, terms)
+            ):
+                current().info(
+                    "plot translation kept: stored translation minus promo boilerplate", number=metadata.number
+                )
+                metadata.plot = cleaned
+                return failed
             failures_before = len(recorded_failures())  # (fork)
             translated, names_altered = await self._translate_plot(
                 translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
