@@ -1,0 +1,112 @@
+"""CLOUD115_SCAN / CLOUD115_APPLY 任务: 登录信息的读取与失效清理、前置条件、结果翻译、负载校验."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from pydantic import ValidationError
+
+from amane.cloud115.api import Cloud115Api, LoginApp, LoginLost, Session
+from amane.cloud115.plan import PlanKind
+from amane.cloud115.session_store import load_session, save_session
+from amane.config import HotSettings
+from amane.handlers.cloud115 import Cloud115ApplyHandler, Cloud115ScanHandler
+from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
+
+from .fake import FakeCloud115
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.config.manager import Cloud115Config
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+SESSION = Session(
+    cookies={"UID": "1_T1_x", "CID": "c", "SEID": "s"},
+    user_id="1",
+    user_name="tester",
+    app=LoginApp.TV,
+    logged_in_at=datetime(2026, 1, 1, tzinfo=UTC),
+)
+
+
+def _drive() -> FakeCloud115:
+    fake = FakeCloud115()
+    fake.add("/下载/SSIS-001/SSIS-001.mp4", size=10, sha1="A" * 40)
+    fake.add("/下载/SSIS-001/最新地址.url", size=1)
+    return fake
+
+
+def _handlers(repo: Repository, data_dir: Path, fake: FakeCloud115, batch: int | None = 5) -> tuple[Any, Any]:
+    def factory(session: Session, cfg: Cloud115Config) -> Cloud115Api:
+        assert session.cookies == SESSION.cookies and cfg.archive_root == "原档"
+        return fake
+
+    scan = Cloud115ScanHandler(repo, HotSettings(), data_dir=data_dir, api_factory=factory)
+    apply = Cloud115ApplyHandler(repo, HotSettings(), data_dir=data_dir, api_factory=factory, batch_id=lambda: batch)
+    return scan, apply
+
+
+async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, tmp_path: Path) -> None:
+    fake = _drive()
+    scan, apply = _handlers(repo, tmp_path, fake)
+    for handler, payload in ((scan, Cloud115ScanPayload()), (apply, Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))):
+        result = await handler.handle(payload)
+        assert not result.success and "扫码登录" in (result.error or "")
+        assert result.result is not None and result.result.stopped == "not_logged_in"
+    assert fake.calls == []
+
+    save_session(tmp_path, SESSION)
+    result = await apply.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))
+    assert not result.success and "还没盘点过" in (result.error or "")
+
+    fake.fail["list_page"] = LoginLost("请重新登录", code=99)
+    result = await scan.handle(Cloud115ScanPayload())
+    assert not result.success and "重新扫码" in (result.error or "") and "错误码 99" in (result.error or "")
+    assert load_session(tmp_path) is None, "登录失效后会话文件删掉, 界面提示重新扫码"
+    assert fake.closed
+    save_session(tmp_path, SESSION)
+    result = await apply.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))
+    assert not result.success and "盘点还没做完" in (result.error or "")
+
+    _, no_batch = _handlers(repo, tmp_path, fake, batch=None)
+    result = await no_batch.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK]))
+    assert not result.success and "任务" in (result.error or "")
+
+
+async def test_scan_apply_and_undo_report_results(repo: Repository, tmp_path: Path) -> None:
+    fake = _drive()
+    save_session(tmp_path, SESSION)
+    scan, apply = _handlers(repo, tmp_path, fake)
+    scanned = await scan.handle(Cloud115ScanPayload())
+    assert scanned.success and scanned.result is not None and scanned.result.finished
+    assert scanned.result.entries_seen == 4
+
+    done = await apply.handle(Cloud115ApplyPayload(kinds=[PlanKind.JUNK, PlanKind.ORGANIZE_OTHER]))
+    assert done.success and done.result is not None
+    assert (done.result.batch, done.result.deleted, done.result.moved, done.result.renamed) == (5, 1, 1, 0)
+    assert set(fake.tree()) == {"/原档/SSIS/SSIS-001/SSIS-001.mp4"}
+
+    _, undo = _handlers(repo, tmp_path, fake, batch=6)
+    undone = await undo.handle(Cloud115ApplyPayload(undo_batch=5))
+    assert undone.success and undone.result is not None and undone.result.undo_batch == 5
+    assert set(fake.tree()) == {"/下载/SSIS-001/SSIS-001.mp4", "/下载/SSIS-001/最新地址.url"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ({}, "没有选要做的整理"),
+        ({"kinds": ["junk"], "undo_batch": 3}, "撤销时不能同时执行整理"),
+        ({"kinds": ["junk", "junk"]}, "不能重复"),
+        ({"kinds": ["everything"]}, "junk"),
+        ({"undo_batch": 0}, "greater than or equal"),
+    ],
+)
+async def test_apply_payload_validation(raw: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        Cloud115ApplyPayload.model_validate(raw)

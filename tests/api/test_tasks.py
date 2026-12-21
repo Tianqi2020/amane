@@ -209,6 +209,8 @@ class TestSubmitTask:
                 TaskType.RECOMPUTE,  # 只经 /recompute 提交
                 TaskType.OUTPUTS_STALE_CHECK,  # 只经 /outputs/stale-check 提交
                 TaskType.NAME_LOCALIZE,  # 只经 /localized-names/generate 提交
+                TaskType.CLOUD115_SCAN,  # 只经 /cloud115/scan 提交
+                TaskType.CLOUD115_APPLY,  # 只经 /cloud115/apply 与 /cloud115/batches/{batch}/undo 提交
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
