@@ -755,11 +755,12 @@
       "testMode": "测试模式期间写入: 写 JavLibrary 账号不进测试模式记账, 一键还原不会撤"
     },
     "discardDataPack": {
-      "written": "补写 {{value}}",
+      "written": "数据包 {{value}}",
       "already": "已有 {{value}}",
       "skipped": "跳过 {{value}}",
       "failed": "失败 {{value}}",
-      "truncated": "只列出了前 500 条, 其余只计数."
+      "truncated": "只列出了前 500 条, 其余只计数.",
+      "internalWritten": "缓存包 {{value}}"
     }
   },
   "status": {

@@ -15,6 +15,7 @@ import { notifications } from "@mantine/notifications";
 import { IconArchive, IconArrowBackUp } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   discardMetadataMutation,
@@ -25,7 +26,7 @@ import {
   restoreDiscardMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { getTask } from "@/client/sdk.gen";
-import type { MetadataResponse } from "@/client/types.gen";
+import type { MetadataResponse, DiscardPackStatus } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -199,10 +200,38 @@ export function DiscardButton({
   );
 }
 
+/** 一个包: 文件名、是否加密 (钥匙编号)、文件还在不在. */
+function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | null }) {
+  const { t } = useTranslation("metadata");
+  if (!pack) return null;
+  const name = pack.path.split(/[\\/]/).pop();
+  return (
+    <Group gap={6} wrap="nowrap">
+      <Text size="xs" c="dimmed">
+        {label}
+      </Text>
+      <Text size="xs" ff="monospace" truncate="end" title={pack.path}>
+        {name}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {pack.encrypted
+          ? t("discard.pack.encrypted", { key: pack.key_id ?? "?" })
+          : t("discard.pack.plain")}
+      </Text>
+      {!pack.exists && (
+        <Badge size="xs" color="yellow" variant="light">
+          {t("discard.pack.notFound")}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
 /** 弃置态: 原因、评价、时间、压缩包位置, 以及「撤销弃置」. */
 export function DiscardedPanel({ item }: { item: MetadataResponse }) {
   const { t } = useTranslation(["metadata", "common"]);
   const refresh = useRefreshDetail(item.id);
+  const navigate = useNavigate();
   const { data: archives } = useQuery(
     getDiscardArchivesOptions({ path: { metadata_id: item.id } }),
   );
@@ -269,7 +298,12 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
             )}
           </Group>
           <Group gap="xs">
-            <DeleteDiscardedDataButton metadataId={item.id} number={item.number} />
+            <DeleteDiscardedDataButton
+              metadataId={item.id}
+              number={item.number}
+              disabled={task.watching || mutation.isPending}
+              onDeleted={() => void navigate({ to: "/meta" })}
+            />
             <Button
               size="xs"
               variant="light"
@@ -318,21 +352,26 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
           </Alert>
         )}
         {list.map((archive) => (
-          <Group key={archive.archive_path} gap="xs" wrap="nowrap">
-            <Text size="xs" ff="monospace" truncate="end" style={{ flex: 1, minWidth: 0 }}>
-              {archive.archive_path}
-            </Text>
-            {archive.state === "missing" && (
-              <Badge size="xs" color="red" variant="light">
-                {t("discard.archiveMissing")}
-              </Badge>
-            )}
-            {(archive.state === "unreachable" || archive.state === "relocated") && (
-              <Badge size="xs" color="yellow" variant="light">
-                {t("discard.archiveUnreachable")}
-              </Badge>
-            )}
-          </Group>
+          <Stack key={archive.archive_path} gap={2}>
+            <Group gap="xs" wrap="nowrap">
+              <Text size="xs" ff="monospace" truncate="end" style={{ flex: 1, minWidth: 0 }}>
+                {archive.archive_path}
+              </Text>
+              {archive.state === "missing" && (
+                <Badge size="xs" color="red" variant="light">
+                  {t("discard.archiveMissing")}
+                </Badge>
+              )}
+              {(archive.state === "unreachable" || archive.state === "relocated") && (
+                <Badge size="xs" color="yellow" variant="light">
+                  {t("discard.archiveUnreachable")}
+                </Badge>
+              )}
+            </Group>
+            <PackLine label={t("discard.pack.video")} pack={archive.video_pack} />
+            <PackLine label={t("discard.pack.data")} pack={archive.data_pack} />
+            <PackLine label={t("discard.pack.internal")} pack={archive.internal_pack} />
+          </Stack>
         ))}
       </Stack>
     </Card>

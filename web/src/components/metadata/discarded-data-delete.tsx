@@ -3,10 +3,11 @@ import { notifications } from "@mantine/notifications";
 import { IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import type { DiscardedDataDeleteResponse } from "@/client/types.gen";
 import {
   deleteAllDiscardedDataMutation,
   deleteDiscardedDataOfMutation,
-  listMetadataOptions,
+  discardedDataSummaryOptions,
 } from "@/client/@tanstack/react-query.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -17,22 +18,35 @@ function useRefreshAll() {
   return () => void queryClient.invalidateQueries();
 }
 
+/** 删完后有没清干净的部分 (启动时补清) 时如实提示. */
+function incomplete(response: DiscardedDataDeleteResponse): boolean {
+  return Boolean(
+    response.lineage_error || response.sources_error || (response.resource_failures ?? 0) > 0,
+  );
+}
+
 /** 单部弃置片: 删除这部片的项目数据 (不动 NAS 和 115 上的文件). */
 export function DeleteDiscardedDataButton({
   metadataId,
   number,
+  disabled,
   onDeleted,
 }: {
   metadataId: number;
   number: string;
+  disabled?: boolean;
   onDeleted?: () => void;
 }) {
   const { t } = useTranslation(["metadata", "common"]);
   const refresh = useRefreshAll();
   const mutation = useMutation({
     ...deleteDiscardedDataOfMutation(),
-    onSuccess: () => {
-      notifications.show({ message: t("discard.deleteData.done"), color: "teal" });
+    onSuccess: (response) => {
+      notifications.show(
+        incomplete(response)
+          ? { message: t("discard.deleteData.incomplete"), color: "yellow", autoClose: false }
+          : { message: t("discard.deleteData.done"), color: "teal" },
+      );
       refresh();
       onDeleted?.();
     },
@@ -61,6 +75,7 @@ export function DeleteDiscardedDataButton({
       color="red"
       leftSection={<IconTrash size={14} />}
       loading={mutation.isPending}
+      disabled={disabled}
       onClick={() => void handleDelete()}
     >
       {t("discard.deleteData.action")}
@@ -72,8 +87,9 @@ export function DeleteDiscardedDataButton({
 export function DeleteAllDiscardedDataButton() {
   const { t } = useTranslation(["metadata", "common"]);
   const refresh = useRefreshAll();
-  const { data } = useQuery(listMetadataOptions({ query: { discarded: true, limit: 1 } }));
-  const count = data?.total ?? 0;
+  const { data } = useQuery(discardedDataSummaryOptions());
+  const count = data?.count ?? 0;
+  const digest = data?.ids_digest ?? "";
   const mutation = useMutation({
     ...deleteAllDiscardedDataMutation(),
     onSuccess: (response) => {
@@ -81,6 +97,13 @@ export function DeleteAllDiscardedDataButton() {
         message: t("discard.deleteData.doneAll", { count: response.deleted }),
         color: "teal",
       });
+      if (incomplete(response)) {
+        notifications.show({
+          message: t("discard.deleteData.incomplete"),
+          color: "yellow",
+          autoClose: false,
+        });
+      }
       refresh();
     },
     onError: (err) =>
@@ -101,7 +124,7 @@ export function DeleteAllDiscardedDataButton() {
       confirmLabel: t("discard.deleteData.confirmAllLabel", { count }),
     });
     if (!ok) return;
-    mutation.mutate({ body: { confirm: String(count) } });
+    mutation.mutate({ body: { confirm: String(count), ids_digest: digest } });
   }
 
   return (

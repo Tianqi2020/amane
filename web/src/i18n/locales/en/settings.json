@@ -3069,8 +3069,8 @@
         "description": "Where the rar of a discarded film is placed. Must be an existing absolute directory, outside every library and not containing one; leave empty to disable discarding"
       },
       "password": {
-        "label": "rar password",
-        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records. After a change, the old password is kept automatically to open earlier archives."
+        "label": "Default password",
+        "description": "Used by every pack type without its own password; leave all four empty for no encryption. Old passwords are kept in the key list to open earlier packs"
       },
       "previous_passwords": {
         "label": "Previous rar passwords",
@@ -3083,6 +3083,32 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      },
+      "video_password": {
+        "label": "Video pack password",
+        "description": "Empty: use the default password"
+      },
+      "data_password": {
+        "label": "Data pack password",
+        "description": "Empty: use the default password"
+      },
+      "internal_password": {
+        "label": "Cache pack password",
+        "description": "Empty: use the default password"
+      },
+      "keys": {
+        "label": "Keys",
+        "$": {
+          "id": {
+            "label": "Id"
+          },
+          "password": {
+            "label": "Password"
+          },
+          "added_at": {
+            "label": "Added"
+          }
+        }
       }
     },
     "file_marks": {
@@ -4254,9 +4280,23 @@
     }
   },
   "discardDataPack": {
-    "confirmTitle": "Backfill .data packs",
-    "confirmBody": "Writes a .data pack (project-data zip, next to the rar in the 115 upload folder) for films discarded earlier. Only archives whose record has no .data and whose rar is still in place are filled; videos and rars are untouched. The task is queued on hold and only runs after you release it on the tasks page. Continue?",
-    "run": "Backfill .data packs",
+    "confirmTitle": "Backfill data and cache packs",
+    "confirmBody": "Writes the missing data and cache packs beside the rar of previously discarded movies; local caches are removed only after the pack is verified. Videos and rars are untouched. The task is held until you release it. Continue?",
+    "run": "Backfill data and cache packs",
     "running": "Submitted; the task is on hold until you release it on the tasks page"
+  },
+  "discardKeys": {
+    "title": "Keys",
+    "note": "Every password used has an id; only ids are shown. Keys in use or still used by a pack cannot be deleted.",
+    "kind": {
+      "video": "Video packs",
+      "data": "Data packs",
+      "internal": "Cache packs"
+    },
+    "delete": "Delete",
+    "deleteTitle": "Delete key",
+    "deleteBody": "Delete key {{id}}. Older packs on 115 encrypted with it can no longer be opened by the app. Continue?",
+    "packs_one": "{{count}} pack",
+    "packs_other": "{{count}} packs"
   }
 }

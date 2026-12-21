@@ -56,7 +56,9 @@
       "release": "发售日",
       "number": "番号"
     },
-    "showLimited": "显示非正片 ({{count}})"
+    "showLimited": "显示非正片 ({{count}})",
+    "onlyDiscarded_other": "只看已弃置 ({{count}})",
+    "onlyDiscarded": "只看已弃置 ({{count}})"
   },
   "edition": {
     "bluray": "蓝光版",
@@ -161,5 +163,6 @@
     "any": "不限",
     "yes": "有",
     "no": "没有"
-  }
+  },
+  "discarded": "已弃置"
 }

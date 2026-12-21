@@ -490,7 +490,10 @@ function TitleDetailPage() {
   const coverFailed = Boolean((thumbSrc || posterSrc) && !coverUrl);
   // 取成局部量, 供播放分支在回调里引用 (属性访问的收窄不进闭包).
   // 本地已下载的预告片优先: 断网或换了出口时线上地址放不了.
-  const trailerUrl = data.trailer_local_url ?? item.trailer_url ?? null;
+  // (fork) 弃置片不提供播放: 本机预告片已打进 .internal
+  const trailerUrl = item.discarded_at
+    ? null
+    : (data.trailer_local_url ?? item.trailer_url ?? null);
   const hasExtrafanart = item.extrafanart && item.extrafanart.length > 0;
   const runtime = formatRuntime(item.runtime);
   const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));

@@ -3069,8 +3069,8 @@
         "description": "弃置影片的 rar 放在这里. 必须是已存在的目录的绝对路径, 不能在任何媒体库之内, 也不能把媒体库包在里面; 留空时弃置功能不可用"
       },
       "password": {
-        "label": "rar 密码",
-        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包"
+        "label": "默认密码",
+        "description": "各种包没单独设密码时用它; 四个都留空则不加密. 改密码后旧密码自动进钥匙表, 用来解开之前的包"
       },
       "previous_passwords": {
         "label": "历史 rar 密码",
@@ -3083,6 +3083,32 @@
       "preset_reasons": {
         "label": "预设原因",
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
+      },
+      "video_password": {
+        "label": "视频包密码",
+        "description": "留空用默认密码"
+      },
+      "data_password": {
+        "label": "数据包 (.data) 密码",
+        "description": "留空用默认密码"
+      },
+      "internal_password": {
+        "label": "缓存包 (.internal) 密码",
+        "description": "留空用默认密码"
+      },
+      "keys": {
+        "label": "钥匙表",
+        "$": {
+          "id": {
+            "label": "编号"
+          },
+          "password": {
+            "label": "密码"
+          },
+          "added_at": {
+            "label": "启用时间"
+          }
+        }
       }
     },
     "file_marks": {
@@ -4225,9 +4251,23 @@
     }
   },
   "discardDataPack": {
-    "confirmTitle": "补写 .data 包",
-    "confirmBody": "给之前弃置的片补写 .data 包 (项目数据 zip, 放在 115 待上传文件夹里的 rar 旁). 只补记录里没有 .data 而 rar 还在原位置的, 不动视频和 rar. 任务排进队列后先搁置, 要到任务页放行才会跑. 继续?",
-    "run": "补写 .data 包",
+    "confirmTitle": "补写数据包和缓存包",
+    "confirmBody": "给之前弃置的片补写数据包和缓存包 (放在 115 待上传文件夹里的 rar 旁). 只补记录里缺的、rar 还在原位置的; 缓存包校验通过后删掉本机缓存. 不动视频和 rar. 任务排进队列后先搁置, 要到任务页放行才会跑. 继续?",
+    "run": "补写数据包和缓存包",
     "running": "已提交, 任务搁置中, 请在任务页放行后开始运行"
+  },
+  "discardKeys": {
+    "title": "钥匙表",
+    "note": "用过的密码各有一个编号; 只显示编号, 不显示密码. 现在在用或还有压缩包用着的不能删.",
+    "kind": {
+      "video": "视频包在用",
+      "data": "数据包在用",
+      "internal": "缓存包在用"
+    },
+    "delete": "删除",
+    "deleteTitle": "删除钥匙",
+    "deleteBody": "删除钥匙 {{id}}. 如果 115 上还有用它加密的旧包, 删掉后软件解不开. 继续?",
+    "packs_other": "{{count}} 个包",
+    "packs": "{{count}} 个包"
   }
 }

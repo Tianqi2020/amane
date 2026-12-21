@@ -12,6 +12,9 @@ export function DiscardDataPackResultView({ result }: { result: DiscardDataPackR
         <Badge variant="light" color="teal">
           {t("result.discardDataPack.written", { value: result.written ?? 0 })}
         </Badge>
+        <Badge variant="light" color="teal">
+          {t("result.discardDataPack.internalWritten", { value: result.internal_written ?? 0 })}
+        </Badge>
         <Badge variant="light" color="gray">
           {t("result.discardDataPack.already", { value: result.already ?? 0 })}
         </Badge>

@@ -26,7 +26,7 @@ import {
   IconTag,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode, useState } from "react";
 import type { ParseKeys, TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -385,9 +385,15 @@ function WorkCardView({
       <Box pos="relative">
         <SeriesWorkCover work={work} readOnly={readOnly} />
         <Group gap={4} pos="absolute" top={6} left={6}>
-          <Badge size="sm" color={STATUS_COLOR[work.status]} variant="filled">
-            {t(STATUS_I18N_KEY[work.status])}
-          </Badge>
+          {work.discarded ? (
+            <Badge size="sm" color="red" variant="filled">
+              {t("discarded")}
+            </Badge>
+          ) : (
+            <Badge size="sm" color={STATUS_COLOR[work.status]} variant="filled">
+              {t(STATUS_I18N_KEY[work.status])}
+            </Badge>
+          )}
           {work.kind !== "original" ? (
             <Tooltip
               label={work.kind_reason ?? ""}
@@ -678,8 +684,12 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   const pendingSources = setSources.isPending ? setSources.variables.body.sources : null;
   const shownSources: readonly WorkSource[] =
     pendingSources ?? catalog?.sources.shown ?? WORK_SOURCES;
+  // (fork) 已弃置的作品可单独筛出来 (和没下载的分开)
+  const [onlyDiscarded, setOnlyDiscarded] = useState(false);
+  const discardedCount = (catalogWorks ?? []).filter((work) => work.discarded).length;
   const allWorks = (catalogWorks ?? []).filter(
     (work) =>
+      (!onlyDiscarded || discardedCount === 0 || work.discarded) &&
       shownFormats.includes(work.format) &&
       work.sources.some((source) => shownSources.includes(source)),
   );
@@ -710,6 +720,14 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
       <Group gap="xs" align="center" justify="space-between" wrap="wrap">
         <Group gap="xs" align="center">
           <Title order={3}>{t("section.title")}</Title>
+          {discardedCount > 0 && (
+            <Switch
+              size="xs"
+              checked={onlyDiscarded}
+              onChange={(event) => setOnlyDiscarded(event.currentTarget.checked)}
+              label={t("section.onlyDiscarded", { count: discardedCount })}
+            />
+          )}
           {catalog && (
             <SeriesCounts
               counts={onlyLimited ? shownCounts(catalog.counts, allWorks) : catalog.counts}

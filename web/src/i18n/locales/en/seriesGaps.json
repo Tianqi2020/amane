@@ -63,7 +63,9 @@
       "number": "Number"
     },
     "showLimited_one": "Show non-regular work ({{count}})",
-    "showLimited_other": "Show non-regular works ({{count}})"
+    "showLimited_other": "Show non-regular works ({{count}})",
+    "onlyDiscarded_one": "Only discarded ({{count}})",
+    "onlyDiscarded_other": "Only discarded ({{count}})"
   },
   "edition": {
     "bluray": "Blu-ray",
@@ -174,5 +176,6 @@
     "any": "Any",
     "yes": "Yes",
     "no": "No"
-  }
+  },
+  "discarded": "Discarded"
 }
