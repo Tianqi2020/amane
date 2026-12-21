@@ -676,6 +676,8 @@ _STATE_REASON = {
     _STATE_LOWCONF: "名字相近, 大模型判不同但把握不足 ({}), 需要人工确认 (模型理由: {})",
     _STATE_SHARED: "名字相近, 大模型判不同, 但两边有相同的 DMM 系列编号 ({}), 需要人工确认 (模型理由: {})",
 }
+MODEL_FAILED_REASON = _STATE_REASON[_STATE_FAILED]
+"""(12-21 审计 P7) 待审理由: 送了大模型但请求失败 / 答复无法解析. ``scheduler/auto_dedup_retry.py`` 据此在模型可用时自动重判."""
 _UNDECIDED_STATES = frozenset({_STATE_SILENT, _STATE_TWICE, _STATE_LOWCONF, _STATE_UNSURE})
 """问过大模型却没有结论的状态: 进审核页 (来源 ``llm_undecided``), 但不挡落盘."""
 

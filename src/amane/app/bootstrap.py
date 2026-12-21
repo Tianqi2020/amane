@@ -63,6 +63,7 @@ from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
+from ..scheduler.auto_dedup_retry import AutoDedupRetry  # (fork)
 from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
@@ -167,6 +168,7 @@ class AppSession:
     _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _downloads_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _dedup_retry_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
@@ -197,6 +199,10 @@ class AppSession:
             self._retranslate_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._retranslate_task
+        if self._dedup_retry_task is not None:  # (fork)
+            self._dedup_retry_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._dedup_retry_task
         if self._name_localize_task is not None:  # (fork)
             self._name_localize_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -656,6 +662,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
     retranslate_task = asyncio.create_task(AutoRetranslate(repo, lambda: config.hot).run())  # (fork) 翻译失败的自动重译
+    dedup_retry_task = asyncio.create_task(
+        AutoDedupRetry(repo, lambda: config.hot).run()
+    )  # (fork) 查重待审因模型失败的自动重判
 
     logger.info("amane service ready")
     return AppSession(
@@ -673,5 +682,6 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _forum_task=forum_task,  # (fork)
         _downloads_task=downloads_task,  # (fork)
         _retranslate_task=retranslate_task,  # (fork)
+        _dedup_retry_task=dedup_retry_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
     )
