@@ -1293,3 +1293,43 @@ class TestMixedPage:
         assert _resolve(own, mixed, name="展示名").status["avbase"] is SiteStatus.ACCEPTED
         # 冲突不够多: 照常采用
         assert _resolve(pages, _conflicting(LIBRARY, 4, 1), name="展示名").status["avbase"] is SiteStatus.ACCEPTED
+
+
+class TestAliasMixing:
+    """(用户 12-21 第 8 项) 别名混人: 弱页面只补展示、转一手确认的页面别名要印证、生日反证."""
+
+    def test_name_rule_only_page_does_not_write_aliases_birthday_or_ids(self):
+        results = {
+            "javdb": ActorMetadata(name="つぼみ", aliases=["蕾"], film_numbers=["AAA-001", "AAA-002"], height=160),
+            "minnano": ActorMetadata(
+                name="つぼみ",
+                aliases=["混进来的人", "另一个人"],
+                birthday="1967-01-28",
+                provider_ids={"imdb": "nm1"},
+                height=160,
+            ),
+        }
+        resolution = _resolve(results, LIBRARY)
+        assert resolution.assessments["javdb"].evidence is Evidence.CONFIRMED
+        assert resolution.assessments["minnano"].evidence is Evidence.NONE
+        merged = _merge(results, resolution)
+        assert merged.aliases == ["つぼみ", "蕾"]
+        assert merged.birthday is None and merged.provider_ids == {}
+
+    def test_sole_name_rule_page_is_still_adopted(self):
+        results = {"minnano": ActorMetadata(name="つぼみ", aliases=["蕾"], birthday="1987-12-25")}
+        merged = _merge(results, _resolve(results, LIBRARY))
+        assert merged.aliases == ["つぼみ", "蕾"] and merged.birthday == "1987-12-25"
+
+    def test_birthday_far_from_two_confirmed_independent_sources_is_not_her(self):
+        numbers = ["AAA-001", "AAA-002"]
+        results = {
+            "avbase": ActorMetadata(name="つぼみ", birthday="1990-05-05", film_numbers=numbers),
+            "javdb": ActorMetadata(name="つぼみ", birthday="1990-05-05", film_numbers=numbers),
+            "minnano": ActorMetadata(name="つぼみ", birthday="1967-01-28", film_numbers=numbers),
+        }
+        resolution = _resolve(results, LIBRARY)
+        assert resolution.status["minnano"] is SiteStatus.FOREIGN
+        assert resolution.assessments["minnano"].detail["birthday_contradiction"] == 1990
+        near = {**results, "minnano": results["minnano"].model_copy(update={"birthday": "1988-01-28"})}
+        assert _resolve(near, LIBRARY).status.get("minnano") is not SiteStatus.FOREIGN

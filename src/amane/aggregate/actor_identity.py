@@ -1270,6 +1270,7 @@ def resolve_site_results(
             # 性别认番号证据; 女演员专门站作品核对通过 (含标题加日期) 也算.
             res.female_evidence = site
             res.gender_basis = f"female_only_site:{site}" if site in female_only else f"作品番号核对通过:{site}"
+    _apply_birthday_contradiction(res, present, evidence)
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
     # 不在场的站看 prior_anchors) 才作数:
@@ -1300,7 +1301,9 @@ def resolve_site_results(
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
-    voting, library = _demote_birthdays(usable, library, res, placeholders)
+    weak = weak_sites(res, usable)
+    voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
+    voting, library = _demote_birthdays(voting_input, library, res, placeholders)
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
@@ -1419,6 +1422,58 @@ def _unsettled_verdict(
         name_linked=name_linked,
         exclusive=not rivals,
     )
+
+
+BIRTHDAY_CONTRADICTION_YEARS = 5
+"""页面生日与更强来源定下的生日年份相差至少这么多年, 页面不是她 (``_apply_birthday_contradiction``)."""
+
+
+def weak_sites(res: Resolution, usable: Mapping[str, object]) -> set[str]:
+    """(fork, 用户 12-21 第 8 项 A) 只靠名字规则采用 (``Evidence.NONE``) 的页面, 在已有作品核对通过 (``CONFIRMED``) 的页面时只用来补展示:
+    不往别名、生日、外部编号里写 (名字规则通过的页面, 名字本身已经是她的名字, 不算新别名). 它是唯一来源 (没有别的作品核对通过的页面) 时照旧采用."""
+    if not any(a.evidence is Evidence.CONFIRMED and site in usable for site, a in res.assessments.items()):
+        return set()
+    return {site for site in usable if res.assessments[site].evidence is Evidence.NONE} if usable else set()
+
+
+def _year(value: object) -> int | None:
+    text = str(value or "")
+    return int(text[:4]) if len(text) >= 4 and text[:4].isdigit() else None
+
+
+def _apply_birthday_contradiction(
+    res: Resolution, present: Mapping[str, ActorMetadata], evidence: Mapping[str, Evidence]
+) -> None:
+    """(fork, 用户 12-21 第 8 项 3) 生日反证: 更强来源 (官方档, 或两个以上作品核对通过的独立来源组年份一致) 定下的年份与某页面生日相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年,
+    这个页面不是她: 按「不是同一人」处置 (``FOREIGN``). 只有弱来源、定不了年份的不做这一步; 官方档来源自己不被反证."""
+    pages = {site: _year(meta.birthday) for site, meta in present.items() if site not in res.status}
+    pages = {site: year for site, year in pages.items() if year is not None}
+    official = {year for site, year in pages.items() if tier_rank(None, site) <= OFFICIAL_RANK_MAX}
+    strong: int | None = next(iter(official)) if len(official) == 1 else None
+    if strong is None and not official:
+        years_of: dict[str, set[int]] = {}
+        for site, year in pages.items():
+            if evidence.get(site) is Evidence.CONFIRMED:  # 只数作品核对通过的页面: 互相抄的没锚定页面不算「更强来源」
+                years_of.setdefault(source_group(site), set()).add(year)
+        groups: dict[int, set[str]] = {}
+        for group, years in years_of.items():
+            if len(years) == 1:  # 组内年份不一致 (抄录站没抄对) 的来源组不算一票
+                groups.setdefault(next(iter(years)), set()).add(group)
+        backed = [year for year, g in groups.items() if len(g) >= 2]
+        strong = backed[0] if len(backed) == 1 else None
+    if strong is None:
+        return
+    for site, year in pages.items():
+        if abs(year - strong) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
+            res.status[site] = SiteStatus.FOREIGN
+            res.reasons[site] = (
+                f"页面生日年份 {year} 与更强来源定下的 {strong} 相差 {abs(year - strong)} 年: 不是同一人"
+            )
+            res.assessments[site] = dataclasses.replace(
+                res.assessments[site],
+                evidence=Evidence.FOREIGN,
+                detail={**res.assessments[site].detail, "birthday_contradiction": strong},
+            )
 
 
 def _demote_birthdays(
@@ -1651,6 +1706,9 @@ def merge_actor_checked(
     被丢弃的站 (作品零重合、疑似错人) 的原始结果照常写进 ``raw`` (原始数据不因判定而删改), 只是不影响任何字段; 判定另存 (``actor_identity_records``).
     """
     kept = dict(resolution.kept)
+    weak = weak_sites(resolution, kept)
+    for site in weak:  # (fork, 用户 12-21 第 8 项) 只凭名字规则采用的页面只补展示: 不写别名 / 生日 / 外部编号
+        kept[site] = kept[site].model_copy(update={"aliases": [], "birthday": None, "provider_ids": {}})
     sites_profile = [s for s in profile_sites if s in kept]
     sites_image = [s for s in image_sites if s in kept]
     out = merge_actor_metadata(
@@ -1678,13 +1736,27 @@ def merge_actor_checked(
                     )
 
     aliases: list[str] = []
+    direct = {  # 直接作品核对通过的页面认得的名字 (转一手确认的页面的别名要它们交叉印证才写)
+        site
+        for site in sites_profile
+        if resolution.assessments[site].evidence is Evidence.CONFIRMED
+        and not resolution.assessments[site].detail.get("cross_site_with")
+    }
+    proven = {
+        key
+        for site in direct
+        for n in (kept[site].name, kept[site].current_name, *kept[site].aliases)
+        if n and (key := identity_key(n))
+    }
     for site in sites_profile:
         meta = kept[site]
+        indirect = bool(resolution.assessments[site].detail.get("cross_site_with")) and bool(direct)
         for alias in ([meta.name] if meta.name else []) + list(meta.aliases):
+            if indirect and alias != meta.name and identity_key(alias) not in proven:
+                continue  # (fork) 转一手确认的页面: 别名要直接确认的页面也有才写
             if alias not in aliases:
                 aliases.append(alias)
     out.aliases = aliases
-
     for site in kept:
         if site in out.raw and out.raw[site].get("identity_unchecked"):
             out.raw[site] = {**out.raw[site], "identity_unchecked": False}
