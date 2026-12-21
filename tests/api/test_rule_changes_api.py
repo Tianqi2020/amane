@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
 from amane.db.models import Actor, Metadata, Task, TaskStatus, TaskType
-from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, rule_change_statuses
+from amane.lineage.rule_changes import (
+    RULE_CHANGES,
+    RuleChange,
+    Subject,
+    processed_before_latest_rule,
+    rule_change_statuses,
+)
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -21,6 +28,34 @@ _MOVIE = RuleChange(
 _ACTOR = RuleChange(
     id="T-ACTOR", title="t", effective_at=_EFFECTIVE, commit="abc", subject="actor", rerun_task=TaskType.ACTOR_SCRAPE
 )
+
+
+@pytest.mark.parametrize(
+    ("subject", "processed_at", "changes", "expected"),
+    [
+        pytest.param("actor", None, (_ACTOR,), True, id="never-processed"),
+        pytest.param("actor", _EFFECTIVE - timedelta(seconds=1), (_ACTOR,), True, id="just-before"),
+        pytest.param("actor", _EFFECTIVE, (_ACTOR,), False, id="at-the-change"),
+        pytest.param("actor", _EFFECTIVE.replace(tzinfo=None) - timedelta(hours=1), (_ACTOR,), True, id="naive-is-utc"),
+        pytest.param("actor", _EFFECTIVE.replace(tzinfo=None), (_ACTOR,), False, id="naive-at-the-change"),
+        pytest.param("actor", None, (_MOVIE,), False, id="no-rule-for-this-subject"),
+        pytest.param("actor", None, (), False, id="empty-registry"),
+        pytest.param(
+            "movie",
+            _EFFECTIVE + timedelta(days=1),
+            (_MOVIE, replace(_MOVIE, id="T2", effective_at=_EFFECTIVE + timedelta(days=2))),
+            True,
+            id="the-latest-of-several-counts",
+        ),
+    ],
+)
+def test_processed_before_latest_rule(
+    subject: Subject,
+    processed_at: datetime | None,
+    changes: tuple[RuleChange, ...],
+    expected: bool,
+) -> None:
+    assert processed_before_latest_rule(subject, processed_at, changes) is expected
 
 
 async def _movie(app: FastAPI, number: str, *, judged_at: datetime | None, discarded: bool = False) -> int:
@@ -110,7 +145,7 @@ async def test_rule_changes_endpoint_lists_registered_rules(client: HttpxClient,
     resp = await client.get("lineage/rule-changes")
     assert resp.status_code == 200, resp.text
     items = {i["id"]: i for i in resp.json()["items"]}
-    assert set(items) == {c.id for c in RULE_CHANGES} == {"PR125", "PR142"}
+    assert set(items) == {c.id for c in RULE_CHANGES} == {"PR125", "PR142", "PR313", "PR319", "PR321", "PR332", "PR343"}
     assert items["PR142"]["subject"] == "movie" and items["PR142"]["rerun_task"] == "scrape"
     assert items["PR142"]["total"] == 1 and items["PR142"]["pending"] == 1
     assert items["PR125"]["subject"] == "actor" and items["PR125"]["pending"] == 0

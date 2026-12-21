@@ -22,6 +22,7 @@ from ...db.models import (
 from ...db.repo_types import ActorBrowseItem, ActorBrowseParams, ActorPersonFields, WriteMode
 from ...enums import MetadataField
 from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
+from ...handlers.actor_refresh import ActorRefreshPayload, queue_actor_refresh  # (fork)
 from ...handlers.actor_site_backfill import queue_site_backfill
 from ...media import manual_crop_image
 from ...media.user_import import import_upload
@@ -43,6 +44,8 @@ from ..models import (
     ActorLocksRequest,
     ActorOverviewSourceResponse,
     ActorOverviewTranslationResponse,
+    ActorRecomputeRequest,  # (fork)
+    ActorRecomputeResponse,  # (fork)
     ActorResponse,
     ActorScrapeRequest,
     ActorSiteBackfillRequest,
@@ -221,6 +224,15 @@ async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> 
         raise HTTPException(status_code=422, detail=f"不是演员资料来源: {', '.join(unknown)}")
     queued = await queue_site_backfill(repo, req.sites, only_with_works=req.only_with_works)
     return ActorSiteBackfillResponse(queued=queued)
+
+
+@router.post("/recompute", status_code=202)
+async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRecomputeResponse:
+    """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上."""
+    queued = await queue_actor_refresh(
+        repo, ActorRefreshPayload(only_with_works=req.only_with_works, offline=True), group_id=None
+    )
+    return ActorRecomputeResponse(queued=queued)
 
 
 @router.post("/batch/user-tags")

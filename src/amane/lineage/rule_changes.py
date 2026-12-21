@@ -67,7 +67,66 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="movie",
         rerun_task=TaskType.SCRAPE,
     ),
+    # (fork) 之后改演员身份 / 取值 / 改名合并规则的合入 (演员按当前规则离线重算: ``POST /actors/recompute``)
+    RuleChange(
+        id="PR313",
+        title="演员身份第二轮 (零重合门槛、单一来源采用)",
+        effective_at=datetime(2026, 12, 19, 2, 58, 25, tzinfo=UTC),
+        commit="dd8d38a1",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="PR319",
+        title="没作品演员的核查与清理口径",
+        effective_at=datetime(2026, 12, 20, 0, 30, 31, tzinfo=UTC),
+        commit="12ef770f",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="PR321",
+        title="泛称署名按全名认人、演员名去年份括号",
+        effective_at=datetime(2026, 12, 20, 5, 32, 26, tzinfo=UTC),
+        commit="40fae85d",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="PR332",
+        title="演员展示名按 avbase 最新原创作品署名定",
+        effective_at=datetime(2026, 12, 20, 18, 17, 27, tzinfo=UTC),
+        commit="cb250a33",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="PR343",
+        title="演员资料与共演人数核对 (第十六批)",
+        effective_at=datetime(2026, 12, 21, 1, 35, 36, tzinfo=UTC),
+        commit="6a570334",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
 )
+
+
+def latest_rule_change(subject: Subject, changes: tuple[RuleChange, ...] = RULE_CHANGES) -> datetime | None:
+    """(fork) 这类对象最近一条规则变更的生效时间; 早于它处理过的对象是按旧规则算的."""
+    return max((c.effective_at for c in changes if c.subject == subject), default=None)
+
+
+def processed_before_latest_rule(
+    subject: Subject, processed_at: datetime | None, changes: tuple[RuleChange, ...] = RULE_CHANGES
+) -> bool:
+    """(fork) 对象最近一次处理早于这类对象最新的规则变更 (没处理过也算); 库里读回的时间不带时区, 按 UTC."""
+    latest = latest_rule_change(subject, changes)
+    if latest is None:
+        return False
+    if processed_at is None:
+        return True
+    when = processed_at if processed_at.tzinfo else processed_at.replace(tzinfo=UTC)
+    return when < latest
 
 
 @dataclass(frozen=True, slots=True)
