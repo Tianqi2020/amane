@@ -3670,7 +3670,9 @@ def _prior_plots(prior: Metadata | None) -> list[str]:
         for key, snap in (prior.raw or {}).items()
         if isinstance(snap, Mapping) and key.split(":", 1)[0] != NFO_SOURCE
     )
-    return [p.strip() for p in plots if isinstance(p, str) and p.strip()]
+    # (fork) 快照里是来源原文, 与取值同口径去掉宣传套话再比.
+    cleaned = (strip_promo_boilerplate(p) for p in plots if isinstance(p, str))
+    return [p.strip() for p in cleaned if p and p.strip()]
 
 
 def _source_plot(prior: Metadata | None) -> str | None:
@@ -3684,7 +3686,8 @@ def _source_plot(prior: Metadata | None) -> str | None:
     raw = prior.raw or {}
     snapshot = raw.get(source) or raw.get(source.split(":", 1)[0])
     plot = snapshot.get("plot") if isinstance(snapshot, Mapping) else None
-    return plot.strip() if isinstance(plot, str) and plot.strip() else None
+    plot = strip_promo_boilerplate(plot) if isinstance(plot, str) else None  # (fork) 与取值同口径
+    return plot.strip() if plot and plot.strip() else None
 
 
 def _lock_field(name: str) -> MetadataField | None:

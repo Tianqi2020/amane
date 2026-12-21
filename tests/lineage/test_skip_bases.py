@@ -33,7 +33,7 @@ FULL = {
     "title": "T",
     "actors": ["Actor A"],
     "studio": "S",
-    "plot": "P",
+    "plot": "あらすじ",  # 日文: 简介目标语言下纯拉丁字母不算有值
     "release": "2018-08-19",
     "runtime": 120,
     "poster_urls": ["http://x/p.jpg"],

@@ -16,6 +16,7 @@ from ..crawlers.editions import is_remaster_series
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..utils.text import strip_promo_boilerplate
 from .actor_merge import ActorEntity
 from .models import AggregatedMetadata
 
@@ -121,7 +122,7 @@ def _field_value(meta: MediaMetadata | AggregatedMetadata, name: MetadataField) 
         case MetadataField.PUBLISHER:
             value = meta.publisher
         case MetadataField.PLOT:
-            value = meta.plot
+            value = strip_promo_boilerplate(meta.plot)  # (fork) 快照里是原文, 与取值同口径去掉宣传套话再比
         case _:
             raise ValueError(f"field {name} is not reconciled")
     if isinstance(value, str):

@@ -22,7 +22,7 @@ from amane.aggregate.rescue import (
 )
 from amane.aggregate.stale import is_rescue_rejudgeable
 from amane.crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchQuery
-from amane.enums import ActorGender, MetadataField
+from amane.enums import ActorGender, Language, MetadataField
 from amane.net.errors import FailureReason, SourceError
 from tests.aggregate.test_engine import FailingCrawler, MockCrawler, RecordingCrawler
 
@@ -1005,3 +1005,56 @@ class TestEmptyFields:
         assert MetadataField.ACTORS not in out and MetadataField.PLOT not in out and MetadataField.TITLE not in out
         # 只有男优的名单仍算空.
         assert MetadataField.ACTORS in empty_fields(AggregatedMetadata(number=NUMBER, actors=[MALE]))
+
+
+ENGLISH_PLOT = "An English description from a multi-language site."
+
+
+@pytest.mark.parametrize(
+    ("desc", "main_plot", "rescue_plot", "expected_plot", "expected_source", "expected_note"),
+    [
+        ("链上只有英文: 兜底站的日文原文胜出", ENGLISH_PLOT, "存档里的あらすじ", "存档里的あらすじ", WB, None),
+        (
+            "兜底站也只有英文: 取链上的英文并记备注",
+            ENGLISH_PLOT,
+            "English from the archive.",
+            ENGLISH_PLOT,
+            DB,
+            f"foreign_language_only:{DB}",
+        ),
+        (
+            "链上没有简介、兜底站只有英文: 取兜底站的英文并记备注",
+            None,
+            "English from the archive.",
+            "English from the archive.",
+            WB,
+            f"foreign_language_only:{WB}",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_english_only_plot_waits_for_rescue(
+    desc: str,
+    main_plot: str | None,
+    rescue_plot: str,
+    expected_plot: str,
+    expected_source: str,
+    expected_note: str | None,
+) -> None:
+    crawlers = {
+        DMM: MockCrawler(None),
+        DB: MockCrawler(_film(plot=main_plot, thumb_urls=["http://db/t.jpg"])),
+        BUS: MockCrawler(_film(thumb_urls=["http://bus/t.jpg"])),
+        WB: MockCrawler(_film(plot=rescue_plot, source_url="https://www.dmm.co.jp/x")),
+    }
+    result = await aggregate(
+        SearchQuery(NUMBER),
+        crawlers,
+        _priority([DMM, DB, BUS, WB]),
+        rescue_sites=frozenset({WB}),
+        field_language={MetadataField.PLOT: Language.ZH_CN},
+    )
+    meta = result.metadata
+    assert meta.plot == expected_plot, desc
+    assert meta.field_sources["plot"] == expected_source, desc
+    assert result.field_notes.get("plot", []) == ([expected_note] if expected_note else []), desc
