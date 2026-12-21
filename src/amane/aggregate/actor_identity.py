@@ -59,6 +59,7 @@ from .actor_identity_rules import (
     profile_field_count,
 )
 from .birthday_precision import PlaceholderTable, earliest_birth_date
+from .name_strength import is_generic_name
 
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
@@ -1138,11 +1139,15 @@ def resolve_site_results(
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
     # 不在场的站看 prior_anchors) 才作数:
     # 几个错配的站一起把别人的名字并进别名后, 不能再拿这个别名互相作证 (Q181). 没有站点记录过的 (手工、旧 NFO) 照旧.
+    # (fork) 只凭通用名 (短假名、太短或不含汉字假名, ``is_generic_name``) 对上展示名的页面不当锚: 同名的人多, 不能替页面上的别名作证.
     anchors = {
         site
         for site, meta in present.items()
         if site not in res.status
-        and (evidence[site] is Evidence.CONFIRMED or (meta.name and identity_key(meta.name) in display_keys))
+        and (
+            evidence[site] is Evidence.CONFIRMED
+            or (meta.name and identity_key(meta.name) in display_keys and not is_generic_name(meta.name))
+        )
     }
     trusted: dict[str, frozenset[str]] = {}
     for key, origin in known.items():
@@ -1189,6 +1194,12 @@ def resolve_site_results(
         for site, meta in usable.items()
         if evidence[site] is Evidence.CONFIRMED or _main_name_known(site, meta, display_keys, known)
     }
+    # (fork) 只凭通用名主名锚定的页面自己照常采用, 但不替别的页面的主名作证 (通用名页面上的别名常是同名的另一个人).
+    vouchers = {
+        site: meta
+        for site, meta in anchored.items()
+        if evidence[site] is Evidence.CONFIRMED or not (meta.name and is_generic_name(meta.name))
+    }
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
     for site, meta in usable.items():
@@ -1197,7 +1208,9 @@ def resolve_site_results(
             continue
         key = identity_key(meta.name)
         group = source_group(site)
-        if any(key in _identity_keys(other) for s, other in anchored.items() if source_group(s) != group):
+        if not is_generic_name(meta.name) and any(
+            key in _identity_keys(other) for s, other in vouchers.items() if source_group(s) != group
+        ):  # (fork) 通用名 (罗马字、短假名) 主名出现在别的页面别名里不算佐证: 不同汉字的名字罗马字相同
             continue
         a = res.assessments[site]
         named_linked = _alias_supported(site, meta, display_keys, known)
@@ -1363,7 +1376,7 @@ def prior_anchor_sites(
     """存着的快照里能当锚的站 (本次不在场时用, 见 ``resolve_site_results`` 的 ``prior_anchors``).
 
     要有这份快照的判定记录 (取得时间对得上), 判定为采用 (同名异人的 ``foreign``、未采用的 ``held`` 都不算),
-    且作品核对通过或页面主名就是展示名; 快照带 ``_stale`` (这次没取到) 不影响.
+    且作品核对通过或页面主名就是展示名 (fork: 通用名主名不算, 同 ``resolve_site_results``); 快照带 ``_stale`` (这次没取到) 不影响.
     ``refs`` 给了某站的影片比对依据时, 「作品核对通过」按当前库里影片对这份快照重算, 不沿用上次的判定 (上次靠错挂的片
     判过通过、之后一直不在场的站不能一直作证); 重算不通过 (含零重合) 就只剩「页面主名是展示名」这一条路.
     """
@@ -1373,7 +1386,7 @@ def prior_anchor_sites(
         verdict = verdicts.get(site)
         if verdict is None or not prior_anchor_eligible(meta, verdict):
             continue
-        named = bool(key and meta.name and identity_key(meta.name) == key)
+        named = bool(key and meta.name and identity_key(meta.name) == key and not is_generic_name(meta.name))
         if refs is not None and site in refs:
             confirmed = assess_film_overlap(meta, refs[site]).evidence is Evidence.CONFIRMED
         else:
@@ -1394,11 +1407,13 @@ def known_name_origins(aliases: Iterable[str], stored: Mapping[str, ActorMetadat
 def _main_name_known(
     site: str, meta: ActorMetadata, display_keys: set[str], known: Mapping[str, frozenset[str]]
 ) -> bool:
-    """页面主名是库里的展示名, 或可信的已有别名."""
+    """页面主名是库里的展示名, 或可信的已有别名 (fork: 通用名别名不算, 见 ``is_generic_name``)."""
     if not meta.name:
         return False
     key = identity_key(meta.name)
-    return key in display_keys or (key in known and _trusted(key, known[key], source_group(site)))
+    return key in display_keys or (
+        key in known and _trusted(key, known[key], source_group(site)) and not is_generic_name(meta.name)
+    )
 
 
 def _trusted(key: str, origin: frozenset[str], group: str) -> bool:

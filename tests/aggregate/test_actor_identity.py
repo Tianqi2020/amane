@@ -377,14 +377,22 @@ class TestRenamedPageIsNotIsolated:
         )
         assert resolution.status["minnano"] is SiteStatus.ACCEPTED
 
-    def test_romanized_name_in_another_word_order(self):
-        """設楽ゆうひ: 页面只有罗马字, 顺序与库里的别名相反."""
-        page = ActorMetadata(name="Shitara Yuhi", birthday="1993-11-11", height=150)
+    @pytest.mark.parametrize(
+        ("films", "accepted"),
+        [
+            pytest.param(["AAA-001"], True, id="works-confirmed"),
+            pytest.param([], False, id="romanized-alias-alone-is-not-an-anchor"),
+        ],
+    )
+    def test_romanized_name_in_another_word_order(self, films: list[str], accepted: bool):
+        """設楽ゆうひ: 页面只有罗马字, 顺序与库里的别名相反. (fork) 罗马字是通用名 (不同汉字的名字罗马字相同),
+        只凭它对上已有别名不当锚; 作品核对通过的照常采用."""
+        page = ActorMetadata(name="Shitara Yuhi", birthday="1993-11-11", height=150, film_numbers=films)
         known = known_name_origins(["Yuhi Shitara"], {})
         resolution = resolve_site_results(
             self._results(page, "設楽ゆうひ"), LIBRARY, display_name="設楽ゆうひ", order=ORDER, known_names=known
         )
-        assert resolution.status["minnano"] is SiteStatus.ACCEPTED
+        assert (resolution.status["minnano"] is SiteStatus.ACCEPTED) is accepted
         assert identity_key("Yomogi Mochino") == identity_key("Mochino Yomogi")
 
     def test_mismatched_page_is_still_suspect(self):
@@ -600,8 +608,8 @@ class TestTsubomiMismatchedPage:
                 {"wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
                 ActorMetadata(name="アンナ", aliases=["桃谷りり"]),
                 (),
-                [],
-                id="anchor-still-lists-alias",
+                ["minnano", "javdb", "sougouwiki"],
+                id="generic-name-anchor-still-lists-alias-does-not-vouch",
             ),
             pytest.param(
                 {"wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
@@ -678,6 +686,54 @@ class TestTsubomiMismatchedPage:
         )
         assert merged.birthday is None
 
+    def test_alias_recorded_by_a_page_named_after_a_full_display_name_still_vouches(self):
+        """展示名是全名 (不是通用名) 的锚定页仍列着已有别名: 照常作证."""
+        stored = {"wikipedia": ActorMetadata(name="鷲尾めい", aliases=["筧純"])}
+        results: dict[str, ActorMetadata | None] = {
+            "minnano": ActorMetadata(name="筧純", birthplace="東京都"),
+            "wikipedia": ActorMetadata(name="鷲尾めい", aliases=["筧純"]),
+        }
+        resolution = resolve_site_results(
+            results,
+            LIBRARY,
+            display_name="鷲尾めい",
+            order=["minnano", "wikipedia"],
+            known_names=known_name_origins(["筧純"], stored),
+        )
+        assert resolution.status["minnano"] is SiteStatus.ACCEPTED
+
+    @pytest.mark.parametrize(
+        ("display", "anchor", "other"),
+        [
+            pytest.param(
+                "Alice",
+                ActorMetadata(name="Alice", aliases=["鈴木ありす"]),
+                ActorMetadata(name="鈴木ありす", birthday="1990-01-01"),
+                id="latin-display-name-page-lists-a-full-name",
+            ),
+            pytest.param(
+                "モカ",
+                ActorMetadata(name="モカ", aliases=["別人もか"]),
+                ActorMetadata(name="別人もか", birthday="1990-01-01"),
+                id="short-kana-display-name-page-lists-a-full-name",
+            ),
+            pytest.param(
+                "佐倉あやめ",
+                ActorMetadata(name="佐倉あやめ", aliases=["Sakura Ayame"]),
+                ActorMetadata(name="Ayame Sakura", birthday="1990-01-01"),
+                id="romanized-page-name-in-another-pages-aliases",
+            ),
+        ],
+    )
+    def test_generic_names_do_not_vouch(self, display: str, anchor: ActorMetadata, other: ActorMetadata):
+        """(fork) 通用名 (罗马字、短假名) 两头都不作证: 叫通用展示名的页面上的别名不替别的页面作证 (3130 Alice 并掉 鈴木ありす),
+        罗马字主名出现在别的页面别名里也不算 (不同汉字的名字罗马字相同). 叫展示名的页面自己照常采用."""
+        resolution = resolve_site_results(
+            {"avbase": anchor, "minnano": other}, LIBRARY, display_name=display, order=["avbase", "minnano"]
+        )
+        assert resolution.status["avbase"] is SiteStatus.ACCEPTED
+        assert resolution.status["minnano"] is not SiteStatus.ACCEPTED
+
     def test_anchor_in_same_group_does_not_vouch(self):
         """avbase 与 wikipedia 同组: 同组锚定页列着的名字不算佐证."""
         results: dict[str, ActorMetadata | None] = {
@@ -740,26 +796,35 @@ _ACCEPTED = PriorVerdict("accepted", "none", None)
 @pytest.mark.parametrize(
     ("meta", "verdict", "expect"),
     [
-        pytest.param(ActorMetadata(name="アンナ"), _ACCEPTED, True, id="accepted-named-as-display"),
+        pytest.param(ActorMetadata(name="杏野アンナ"), _ACCEPTED, True, id="accepted-named-as-display"),
         pytest.param(ActorMetadata(name="桃谷りり"), _ACCEPTED, False, id="accepted-other-name-no-works"),
         pytest.param(
             ActorMetadata(name="桃谷りり"), PriorVerdict("accepted", "confirmed", None), True, id="works-confirmed"
         ),
-        pytest.param(ActorMetadata(name="アンナ"), PriorVerdict("foreign", "foreign", None), False, id="foreign"),
-        pytest.param(ActorMetadata(name="アンナ"), PriorVerdict("held", "none", None), False, id="held"),
-        pytest.param(ActorMetadata(name="アンナ"), None, False, id="no-record"),
+        pytest.param(ActorMetadata(name="杏野アンナ"), PriorVerdict("foreign", "foreign", None), False, id="foreign"),
+        pytest.param(ActorMetadata(name="杏野アンナ"), PriorVerdict("held", "none", None), False, id="held"),
+        pytest.param(ActorMetadata(name="杏野アンナ"), None, False, id="no-record"),
         pytest.param(
-            ActorMetadata(name="アンナ", fetched_at="2026-12-02"),
+            ActorMetadata(name="杏野アンナ", fetched_at="2026-12-02"),
             PriorVerdict("accepted", "none", "2026-12-01"),
             False,
             id="record-is-about-another-snapshot",
         ),
-        pytest.param(ActorMetadata(name="アンナ", identity_unchecked=True), _ACCEPTED, False, id="marked-unchecked"),
+        pytest.param(
+            ActorMetadata(name="杏野アンナ", identity_unchecked=True), _ACCEPTED, False, id="marked-unchecked"
+        ),
     ],
 )
 def test_prior_anchor_sites(meta: ActorMetadata, verdict: PriorVerdict | None, expect: bool) -> None:
     verdicts = {"wikipedia": verdict} if verdict else {}
-    assert prior_anchor_sites({"wikipedia": meta}, "アンナ", verdicts) == ({"wikipedia"} if expect else set())
+    assert prior_anchor_sites({"wikipedia": meta}, "杏野アンナ", verdicts) == ({"wikipedia"} if expect else set())
+
+
+def test_prior_anchor_named_after_a_generic_display_name_is_not_an_anchor() -> None:
+    """(fork) 展示名是通用名 (短假名): 只凭主名对上的不在场站不当锚; 作品核对通过的照旧."""
+    assert prior_anchor_sites({"wikipedia": ActorMetadata(name="アンナ")}, "アンナ", {"wikipedia": _ACCEPTED}) == set()
+    confirmed = {"wikipedia": PriorVerdict("accepted", "confirmed", None)}
+    assert prior_anchor_sites({"wikipedia": ActorMetadata(name="アンナ")}, "アンナ", confirmed) == {"wikipedia"}
 
 
 def test_prior_anchor_recomputes_works_evidence_against_current_films() -> None:
@@ -769,14 +834,16 @@ def test_prior_anchor_recomputes_works_evidence_against_current_films() -> None:
     stored = {"wikipedia": meta}
 
     # 当前影片已与快照零重合: 过期判定不作数.
-    assert prior_anchor_sites(stored, "アンナ", verdicts, {"wikipedia": _refs(["ZZZ-001"])}) == frozenset()
+    assert prior_anchor_sites(stored, "杏野アンナ", verdicts, {"wikipedia": _refs(["ZZZ-001"])}) == frozenset()
     # 当前影片仍对得上: 照旧作证.
-    assert prior_anchor_sites(stored, "アンナ", verdicts, {"wikipedia": _refs(["AAA-001", "AAA-002"])}) == {"wikipedia"}
+    assert prior_anchor_sites(stored, "杏野アンナ", verdicts, {"wikipedia": _refs(["AAA-001", "AAA-002"])}) == {
+        "wikipedia"
+    }
     # 没给这个站的比对依据 (快照没有作品列表): 沿用上次的判定.
-    assert prior_anchor_sites(stored, "アンナ", verdicts, {}) == {"wikipedia"}
+    assert prior_anchor_sites(stored, "杏野アンナ", verdicts, {}) == {"wikipedia"}
     # 页面主名就是展示名仍可作锚, 与作品重算无关.
-    named = {"wikipedia": ActorMetadata(name="アンナ", film_numbers=["AAA-001"])}
-    assert prior_anchor_sites(named, "アンナ", verdicts, {"wikipedia": _refs(["ZZZ-001"])}) == {"wikipedia"}
+    named = {"wikipedia": ActorMetadata(name="杏野アンナ", film_numbers=["AAA-001"])}
+    assert prior_anchor_sites(named, "杏野アンナ", verdicts, {"wikipedia": _refs(["ZZZ-001"])}) == {"wikipedia"}
 
 
 class TestPageEntityNames:
