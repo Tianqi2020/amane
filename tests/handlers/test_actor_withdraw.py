@@ -12,6 +12,7 @@ from amane.aggregate.actor_withdraw import plan_withdrawal
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
 from amane.db.models import FacetKind
+from amane.db.repos import ActorCorrectionDraft
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_withdraw import APPLIED_BY, untrusted_sites_of
@@ -48,8 +49,14 @@ def _plan(**kw: object):
         pytest.param(
             {"display_shared": False},
             [],
+            ["birthday"],
+            id="held 的站: 展示名不是多人共用的短名就不撤别名 (页面主名多半只是译名 / 异体); 字段照撤",
+        ),
+        pytest.param(
+            {"untrusted": {"minnano": "unused"}, "display_shared": False},
             [],
-            id="held 的站: 展示名不是多人共用的短名就不撤 (页面主名多半只是译名 / 异体)",
+            ["birthday"],
+            id="unused 的站同样撤字段, 别名照 held 的口径",
         ),
         pytest.param(
             {"untrusted": {"minnano": "foreign"}, "display_shared": False},
@@ -76,8 +83,8 @@ def _plan(**kw: object):
         pytest.param(
             {"snapshots": {"minnano": _WRONG, "avbase": ActorMetadata(name="アンナ", aliases=["桃谷りり"])}},
             [],
-            [],
-            id="页面与可信站除展示名外还有共同名字 (多半就是同一个人): held 的内容一条都不撤",
+            ["birthday"],
+            id="页面与可信站除展示名外还有共同名字 (多半就是同一个人): held 的别名不撤, 字段按当前规则照撤",
         ),
         pytest.param({"aliases": ["アンナ"]}, [], ["birthday"], id="展示名本身不当别名撤"),
         pytest.param(
@@ -119,6 +126,36 @@ def test_plan_falls_back_to_trusted_site_or_clears() -> None:
         snapshots={"minnano": ActorMetadata(name="桃谷りり", gender=ActorGender.FEMALE)},
     )
     assert [(f.field, f.new_value) for f in gender.fields] == [("gender", "female")]
+
+
+@pytest.mark.parametrize(
+    ("current", "kept", "expected"),
+    [
+        pytest.param(["https://a/1.jpg"], {}, ([], None), id="only-the-untrusted-page-had-it-clears"),
+        pytest.param(
+            ["https://a/1.jpg"],
+            {"gfriends": ActorMetadata(name="アンナ", image_urls=["https://g/1.jpg"])},
+            (["https://g/1.jpg"], "gfriends"),
+            id="falls-back-to-a-kept-site",
+        ),
+        pytest.param(["https://other/9.jpg"], {}, None, id="image-not-from-this-page-stays"),
+    ],
+)
+def test_plan_withdraws_images_from_an_untrusted_site(
+    current: list[str], kept: dict[str, ActorMetadata], expected: tuple[list[str], str | None] | None
+) -> None:
+    """(fork) 头像整份按来源站回退: 库里的地址都出自这一页才撤."""
+    page = ActorMetadata(name="桃谷りり", image_urls=["https://a/1.jpg", "https://a/2.jpg"])
+    plan = _plan(
+        field_sources={"image_urls": "javdb"},
+        values={"image_urls": current},
+        untrusted={"javdb": "held"},
+        display_shared=False,
+        snapshots={"javdb": page},
+        kept=kept,
+    )
+    got = [(f.new_value, f.new_site) for f in plan.fields if f.field == "image_urls"]
+    assert got == ([] if expected is None else [expected])
 
 
 def test_untrusted_sites_of_uses_prior_verdict_for_absent_sites() -> None:
@@ -277,3 +314,31 @@ async def test_withdrawing_overview_clears_its_translation(repo: Repository) -> 
     async with repo._session() as session:
         left = await session.get(ActorOverviewTranslation, (actor_id, source_hash(_WRONG.overview)))
     assert left is None
+
+
+@pytest.mark.asyncio
+async def test_image_withdrawal_applies_and_reverts(repo: Repository) -> None:
+    """(fork) 头像走同一张纠正表: 回退成空列表并删来源记录, 按批次还原回原地址与来源."""
+    await repo.upsert_metadata("IMG-001", actors=["頭像テスト"])
+    [actor] = await repo.get_actors_by_names(["頭像テスト"])
+    assert actor.id is not None
+    actor.image_urls = ["https://a/1.jpg"]
+    actor.field_sources = {"image_urls": "javdb"}
+    await repo.save_actor(actor)
+    draft = ActorCorrectionDraft(
+        kind="field",
+        actor_id=actor.id,
+        target="image_urls",
+        new_value=[],
+        reason="来源站点身份不可信, 字段回退",
+        evidence={"source": "javdb", "fallback": None},
+        sync_source=True,
+    )
+
+    assert (await repo.apply_actor_corrections("b1", [draft], applied_by=APPLIED_BY)).done == 1
+    after = await repo.get_actor(actor.id)
+    assert after is not None and after.image_urls == [] and "image_urls" not in (after.field_sources or {})
+    assert (await repo.revert_actor_corrections("b1")).done == 1
+    back = await repo.get_actor(actor.id)
+    assert back is not None and back.image_urls == ["https://a/1.jpg"]
+    assert (back.field_sources or {}).get("image_urls") == "javdb"

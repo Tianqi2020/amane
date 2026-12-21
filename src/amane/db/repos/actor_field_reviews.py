@@ -106,7 +106,7 @@ class ActorCorrectionDraft:
     kind: str  # "alias" | "field"
     actor_id: int
     target: str
-    new_value: str | int | None
+    new_value: str | int | list[str] | None
     reason: str
     evidence: dict[str, object]
     new_source: str | None = None
@@ -119,8 +119,10 @@ class ActorCorrectionDraft:
 SCALAR_CORRECTION_FIELDS = frozenset({"birthday", "height", "bust", "waist", "hip"})
 """``actor_corrections`` 能回退的演员标量字段."""
 
-CORRECTION_FIELDS = SCALAR_CORRECTION_FIELDS | frozenset({"cup", "birthplace", "overview", "tagline", "gender"})
-"""(fork) 回撤不可信站点 (``aggregate/actor_withdraw.py``) 另能回退的字段; 性别按枚举写回."""
+CORRECTION_FIELDS = SCALAR_CORRECTION_FIELDS | frozenset(
+    {"cup", "birthplace", "overview", "tagline", "gender", "image_urls"}
+)
+"""(fork) 回撤不可信站点 (``aggregate/actor_withdraw.py``) 另能回退的字段; 性别按枚举写回, 头像是整份地址列表."""
 
 
 def _coerce_correction_value(target: str, value: object) -> object:

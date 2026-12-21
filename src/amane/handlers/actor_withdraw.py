@@ -1,7 +1,7 @@
 """(fork) 演员刮削核对之后, 回撤不可信站点此前写进库里的别名与字段 (计划见 ``aggregate/actor_withdraw.py``).
 
-接在 ``ActorScrapeHandler._scrape`` 写完演员与身份记录之后: 本次判为整条不用的站 (``HELD`` / ``SUSPECT`` / ``FOREIGN`` / ``UNCHECKED``),
-以及本次不在场、上次判定记录也是这几种的站, 它们出过的别名移进 ``actor_corrections``, 字段回退到本次被采用的来源或清空并删掉来源记录.
+接在 ``ActorScrapeHandler._scrape`` 写完演员与身份记录之后: 本次判为整条不用的站 (``HELD`` / ``SUSPECT`` / ``FOREIGN`` / ``UNCHECKED`` / ``UNUSED``),
+以及本次不在场、上次判定记录也是这几种的站, 它们出过的别名移进 ``actor_corrections``, 字段 (含头像) 回退到本次被采用的来源或清空并删掉来源记录.
 原值与依据记在 ``actor_corrections`` (``applied_by=APPLIED_BY``), 可按批次还原; 设置 ``actor_scraping.withdraw_untrusted`` 关掉即回到旧行为.
 """
 
@@ -82,6 +82,7 @@ async def plan_actor_withdrawal(
     aliases = await repo.get_actor_aliases(actor.id)
     values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
     values |= {name: getattr(actor, name) for name in ("birthplace", "overview", "tagline", "gender")}
+    values["image_urls"] = list(actor.image_urls or [])  # (fork)
     # 只有 HELD / UNCHECKED 的站要看「展示名是不是多人共用的短名」, 有正面证据的站不需要, 省一次查询.
     needs_shared = any(status not in POSITIVE_EVIDENCE_STATUSES for status in untrusted.values())
     return plan_withdrawal(
