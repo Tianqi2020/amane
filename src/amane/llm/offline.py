@@ -19,8 +19,9 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
 
-from .shared_slots import SharedModelSlots, SlotKind, hold
+from .shared_slots import PaceKey, SharedModelSlots, SlotKind, hold
 
 __all__ = [
     "ModelCallSkipped",
@@ -30,6 +31,8 @@ __all__ = [
     "cli_timeout",
     "current_gate",
     "offline_gate",
+    "publish_cli_cooldown",
+    "shared_cli_cooldown",
     "shared_slot",
 ]
 
@@ -86,14 +89,30 @@ def check(label: str) -> None:
 
 
 @asynccontextmanager
-async def shared_slot(kind: SlotKind) -> AsyncGenerator[None]:
-    """(fork) 发模型请求时包在外面: 当前闸门带跨进程名额 (重算子进程) 时先拿一个, 否则什么也不做."""
+async def shared_slot(kind: SlotKind, pace: PaceKey | None = None, interval: float = 0.0) -> AsyncGenerator[None]:
+    """(fork) 发模型请求时包在外面: 当前闸门带跨进程状态 (重算子进程) 时先拿一个名额, 再按 ``pace`` 客户端的间隔
+    (它进程内限速器的 ``time_period``) 与其它子进程错开发起; 否则什么也不做."""
     gate = _GATE.get()
     if gate is None or gate.slots is None:
         yield
         return
     async with hold(gate.slots.of(kind)):
+        if pace is not None:
+            await gate.slots.pace(pace, interval)
         yield
+
+
+def shared_cli_cooldown() -> datetime | None:
+    """(fork) 别的重算子进程登记的 CLI 额度冷却结束时刻; 不在重算子进程里或没有时为 None."""
+    gate = _GATE.get()
+    return gate.slots.cooldown_until() if gate is not None and gate.slots is not None else None
+
+
+def publish_cli_cooldown(until: datetime) -> None:
+    """(fork) 撞上 CLI 额度时登记给其它重算子进程; 不在重算子进程里时什么也不做."""
+    gate = _GATE.get()
+    if gate is not None and gate.slots is not None:
+        gate.slots.publish_cooldown(until)
 
 
 def cli_timeout(default: float) -> float:

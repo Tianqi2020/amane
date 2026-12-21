@@ -309,6 +309,7 @@ class ClaudeCliClient:
         if self._cooldown_until is not None and self._cooldown_until > now:
             return  # 并发请求同时撞上限额: 只记一次
         self._cooldown_until = until
+        offline.publish_cli_cooldown(until)  # (fork) 重算子进程之间共用冷却
         logger.warning(
             "claude cli usage limited, falling back to manual review until " + until.isoformat(timespec="minutes"),
             raw_error=raw_error[:_LIMIT_LOG_CHARS],  # 原始报错 (排查是真到顶还是误判)
@@ -321,6 +322,10 @@ class ClaudeCliClient:
         return until if until is not None and datetime.now().astimezone() < until else None
 
     def cooling_down(self) -> bool:
+        if (shared := offline.shared_cli_cooldown()) is not None and (
+            self._cooldown_until is None or shared > self._cooldown_until
+        ):
+            self._cooldown_until = shared  # (fork) 别的重算子进程撞上了额度
         return self._cooldown_until is not None and datetime.now().astimezone() < self._cooldown_until
 
     async def ask(self, label: str, system: str, user: str) -> str | None:

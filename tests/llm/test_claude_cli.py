@@ -15,7 +15,7 @@ from structlog.testing import capture_logs
 from amane.aggregate.reconcile import compare_field
 from amane.config import NfoImportConfig, NfoLlmProvider
 from amane.db.models import FacetKind
-from amane.enums import MetadataField
+from amane.enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE, MetadataField
 from amane.llm import claude_cli, offline
 from amane.llm import facet_dedup as facet_dedup_llm
 from amane.llm.adjudicator import (
@@ -26,6 +26,7 @@ from amane.llm.adjudicator import (
 )
 from amane.llm.claude_cli import ClaudeCliClient, parse_reset_time, parse_result
 from amane.llm.facet_dedup import ClaudeCliFacetGrouper, DedupItem, LLMFacetGrouper, build_facet_grouper
+from amane.llm.shared_slots import SharedModelSlots
 
 F = MetadataField
 
@@ -159,6 +160,25 @@ async def test_usage_limit_enters_cooldown_once(fake_run: Any, tmp_path: Any) ->
     assert client.cooling_down()
     assert client.cooldown_until is not None  # 冷却结束时刻对外可读 (冷却后自动重裁据此等到结束)
     assert (await client.ask_answer("A-4", "s", "u")).failure == "额度冷却中"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_usage_limit_cooldown_is_shared_between_recompute_workers(fake_run: Any, tmp_path: Any) -> None:
+    """(fork) 重算子进程之间共用 CLI 额度冷却: 一个客户端撞上限额后登记, 同一份共享状态下的另一个客户端 (另一个子进程) 不再起进程;
+    闸门不带共享状态时 (普通刮削) 各管各的."""
+    fake = fake_run(_done(_stdout("You've hit your limit · resets 3pm (America/New_York)", is_error=True), 1))
+    slots = SharedModelSlots.create(llm=1, cli=1)
+    with offline.offline_gate(offline.OfflineGate(allow_calls=True, slots=slots)):
+        assert (await _client(tmp_path).ask_answer("A-1", "s", "u")).failure == QUOTA_EXHAUSTED_FAILURE
+        until = slots.cooldown_until()
+        assert until is not None
+        other = _client(tmp_path)
+        assert (await other.ask_answer("A-2", "s", "u")).failure == QUOTA_COOLDOWN_FAILURE
+        assert other.cooldown_until == until
+    assert len(fake.calls) == 1
+    assert not _client(tmp_path).cooling_down()  # 没有闸门: 看不到重算子进程的冷却
+    slots.publish_cooldown(until - timedelta(seconds=30))  # 登记更早的结束时刻不会缩短冷却
+    assert slots.cooldown_until() == until
 
 
 @pytest.mark.parametrize(

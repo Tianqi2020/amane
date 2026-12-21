@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -191,3 +193,40 @@ async def test_shared_slot_limits_only_when_the_gate_carries_slots(
                     await asyncio.gather(*blocked, return_exceptions=True)
                 await asyncio.wait_for(all_calls(), 2)
     assert peak == expected_peak
+
+
+@pytest.mark.parametrize(
+    ("gate", "interval", "min_gap"),
+    [
+        (None, 0.05, 0.0),
+        (offline.OfflineGate(allow_calls=True), 0.05, 0.0),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=3, cli=1)), 0.05, 0.045),
+        (offline.OfflineGate(allow_calls=True, slots=SharedModelSlots.create(llm=3, cli=1)), 0.0, 0.0),
+    ],
+    ids=["没有闸门: 不错开", "闸门不带共享状态: 不错开", "带共享状态: 按间隔错开", "间隔 0: 不错开"],
+)
+@pytest.mark.asyncio
+async def test_shared_slot_paces_request_starts_only_with_shared_state(
+    gate: offline.OfflineGate | None, interval: float, min_gap: float
+) -> None:
+    """(fork) 带跨进程状态时同一客户端的发起按它的限速间隔错开 (名额够也一样); 其余情况什么也不做, 由客户端自己的限速器管."""
+    starts: list[float] = []
+
+    async def call() -> None:
+        async with offline.shared_slot("llm", "translate", interval):
+            starts.append(time.monotonic())
+
+    async def all_calls() -> None:
+        await asyncio.gather(*(call() for _ in range(3)))
+
+    if gate is None:
+        await all_calls()
+    else:
+        with offline.offline_gate(gate):
+            await all_calls()
+    gaps = [b - a for a, b in pairwise(starts)]
+    assert len(starts) == 3
+    if min_gap:
+        assert min(gaps) >= min_gap
+    else:
+        assert max(gaps) < 0.04
