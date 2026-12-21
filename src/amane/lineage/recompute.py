@@ -225,6 +225,9 @@ class Comparison:
     source_changes: dict[str, dict[str, str | None]] = field(default_factory=dict)
     """值没变、来源变了的字段 (库里记着取自旧 NFO 或这次身份核对挡在外面的站, 重算后取自别的站): 字段 -> ``{stored, candidate}`` 来源名.
     采用后写库刮削把来源改记成现在的站, 所以也算 ``differs``."""
+    identity_marks: list[str] = field(default_factory=list)
+    """(fork) 库里还留着以前用旧 NFO 当证人判出来的排除 / 搁置标记的站 (``voided_witness_marks``): 离线重判已作废它们, 但重算结果「相同」时没有任何东西去改写库里的标记;
+    算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
 
@@ -293,7 +296,8 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
-    if result.changed or result.source_changes or result.legacy_reviews:
+    result.identity_marks = sorted(getattr(outcome, "voided_witness_marks", None) or ())
+    if result.changed or result.source_changes or result.legacy_reviews or result.identity_marks:
         result.status = "differs"
     elif labels:
         result.status = "needs_model"
@@ -421,6 +425,8 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_sources"] = cmp.source_changes
     if cmp.legacy_reviews:
         body["_legacy_reviews"] = cmp.legacy_reviews
+    if cmp.identity_marks:
+        body["_identity_marks"] = cmp.identity_marks
     text = json.dumps(body, ensure_ascii=False, default=str, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 

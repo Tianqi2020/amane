@@ -1216,6 +1216,16 @@ def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
     )
 
 
+def is_nfo_tainted_mark(mark: Mapping[str, Any]) -> bool:
+    """(fork) 结论里掺了旧 NFO 当证人的排除 / 搁置标记: ``is_nfo_witness_mark`` (只靠旧 NFO 判的), 或没写 ``basis``、冲突对象里除了别的站还有
+    ``file_witness`` 的 (12-15 那批 "旧 NFO 加别的站" 一起判的, 如 27ID-009 的 javdb). 用户 12-19 定旧 NFO 不参与身份判断: 这样的标记不是站与站之间
+    核对的结论, 离线重判时视为作废 (不放进「重判冲突」的保险、一律重新核对), 采用时用这次的判定改写. 用户手改锁判出的 (``user_witness``) 不算."""
+    if is_nfo_witness_mark(mark):
+        return True
+    conflicts = mark.get("conflicts_with")
+    return not mark.get("basis") and isinstance(conflicts, list) and WITNESS_SITE in conflicts
+
+
 class WitnessStrength(StrEnum):
     USER = "user"
     """用户本人的判断: 手改锁."""

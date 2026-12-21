@@ -730,8 +730,9 @@ def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
         ({"basis": "file_witness", "conflicts_with": ["javbus"]}, True),
         # 12-15 那批没写 basis: 冲突对象只有旧 NFO 的同样作废
         ({"conflicts_with": ["file_witness"], "dimensions": ["runtime", "actors", "title"]}, True),
-        # 与别的站一起判的: 去掉旧 NFO 后站与站的冲突仍在, 不作废
-        ({"conflicts_with": ["file_witness", "javbus"], "dimensions": ["date"]}, False),
+        # (fork) 与别的站一起判的 (旧 NFO 也算证人): 结论掺了旧 NFO, 同样作废 (重判不拿它挡, 采用时改写), 27ID-009 的 javdb 就是这样
+        ({"conflicts_with": ["file_witness", "javbus"], "dimensions": ["date"]}, True),
+        ({"conflicts_with": ["javbus", "file_witness", "avwiki"], "dimensions": ["date", "runtime"]}, True),
         ({"basis": "user_witness", "conflicts_with": ["file_witness"]}, False),
         ({"conflicts_with": [], "dimensions": ["date"]}, False),
         ({"dimensions": ["date"]}, False),

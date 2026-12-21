@@ -558,8 +558,15 @@ class TestEngineThirdPhase:
     @pytest.mark.parametrize(
         ("mark", "stale", "rejudge", "adopted"),
         [
-            # 离线重算: 因冲突被丢的兜底结果按现行规则重判 (当时的冲突来自参照里后来清掉的占位名).
-            ({"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["actors"]}, None, True, True),
+            # (fork) 离线重算: 兜底类排除标记 (rescue_conflict / rescue_unsure / rescue_no_reference) 不放行: 兜底站的结果没核实, 放行后会被选成
+            # 标题 / 发行日的来源 (NHDTB-432 的 hmv), 与旧标记冲突.
+            ({"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["actors"]}, None, True, False),
+            ({"reason": "rescue_unsure", "conflicts_with": [], "dimensions": []}, None, True, False),
+            ({"reason": "rescue_no_reference", "conflicts_with": [], "dimensions": []}, None, True, False),
+            # 但结论掺了旧 NFO 证人 (冲突对象里有 file_witness) 的兜底标记要重判: 旧 NFO 不参与身份判断.
+            ({"conflicts_with": [DB, "file_witness"], "dimensions": ["actors"]}, None, True, True),
+            # 用户手改锁判出的排除不动.
+            ({"basis": "user_witness", "conflicts_with": ["file_witness"], "dimensions": ["date"]}, None, True, False),
             # 不是离线重算 (只读快照重新合并) 照旧不重判.
             ({"reason": "rescue_conflict", "conflicts_with": [DB], "dimensions": ["actors"]}, None, False, False),
             # 大模型窄化的排除重算不出来, 不动.

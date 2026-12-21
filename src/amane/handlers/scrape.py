@@ -42,7 +42,7 @@ from ..aggregate.engine import (
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
 )
-from ..aggregate.identity import WitnessDecision, build_views, is_nfo_witness_mark, released_status
+from ..aggregate.identity import WitnessDecision, build_views, is_nfo_tainted_mark, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.pinned import pinned_urls  # (fork)
@@ -2581,7 +2581,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
         """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
-        # (fork) 以前用旧 NFO 当证人判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
+        # (fork) 以前用旧 NFO 当证人判出来的旧标记 (``is_nfo_tainted_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
         # 重判后不再被它挡回; 只保留站与站之间核对得出的标记. 作废了哪些站见 ``_voided_witness_marks``.
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
@@ -2589,7 +2589,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
-            and not is_nfo_witness_mark(snap[IDENTITY_MARK])
+            and not is_nfo_tainted_mark(snap[IDENTITY_MARK])
         }
         if not marked:
             return []
@@ -2607,14 +2607,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     @staticmethod
     def _voided_witness_marks(old_raw: Mapping[str, Any]) -> list[str]:
-        """旧标记里「用旧 NFO 当证人判出来的」(``is_nfo_witness_mark``, 排除 / 搁置) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
+        """旧标记里「用旧 NFO 当证人判出来的」(``is_nfo_tainted_mark``, 排除 / 搁置; 含旧 NFO 与别的站一起判的) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
         return sorted(
             key
             for key, snap in old_raw.items()
             if isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
-            and is_nfo_witness_mark(snap[IDENTITY_MARK])
+            and is_nfo_tainted_mark(snap[IDENTITY_MARK])
         )
 
     @staticmethod

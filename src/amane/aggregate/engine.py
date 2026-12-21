@@ -141,8 +141,6 @@ from .identity import (
     FALLBACK_DIMENSION,
     OVERRIDE_DECISIONS,
     RESCUE_UNVERIFIED_DIMENSION,
-    USER_WITNESS_BASIS,
-    WITNESS_BASIS,
     DurationRelation,
     FileWitness,
     Relation,
@@ -159,6 +157,7 @@ from .identity import (
     exclude_by_witness,
     exclusions_by_key,
     image_barred_sites,
+    is_nfo_tainted_mark,
     is_nfo_witness_mark,
     judge_new_sites,
     judge_sites,
@@ -3372,10 +3371,10 @@ def _with_known_url(
     return dataclasses.replace(base, known_url=known_url, known_fields=present)
 
 
-def _witness_marked(snapshot: Mapping[str, Any]) -> bool:
-    """排除标记是用户文件证据 / 用户手改值定的 (``WITNESS_BASIS`` / ``USER_WITNESS_BASIS``): 站级核对重算不出来, 离线重判兜底来源时保留."""
+def _nfo_tainted_marked(snapshot: Mapping[str, Any]) -> bool:
+    """(fork) 排除 / 搁置标记的结论里掺了旧 NFO 当证人 (``is_nfo_tainted_mark``, 已作废; 用户手改锁判出的 ``user_witness`` 不算)."""
     mark = snapshot.get(IDENTITY_MARK)
-    return isinstance(mark, Mapping) and mark.get("basis") in (WITNESS_BASIS, USER_WITNESS_BASIS)
+    return isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark)
 
 
 def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
@@ -3456,15 +3455,16 @@ async def _fetch_one(
             and site in RESCUE_SOURCE_IDS
             and site not in on_demand
             and (
-                is_rescue_rejudgeable(snap)
+                (is_rescue_rejudgeable(snap) and not _REJUDGE_MARKS.get())
                 or (
-                    keep_marked and _REJUDGE_MARKS.get() and _rescue_rejudge_offline(snap) and not _witness_marked(snap)
+                    keep_marked and _REJUDGE_MARKS.get() and _nfo_tainted_marked(snap) and _rescue_rejudge_offline(snap)
                 )
             )
         ):
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
-            # (fork) 离线重算 (``rejudge_identity_marks``) 时因冲突被丢的也重判: 旧标记是旧规则 (或旧快照时的参照) 的结论, 参照这次可能变了
-            # (占位名清掉、日期口径放宽); 去掉标记后 ``_stale`` 不让用的 (``_rescue_rejudge_offline``) 与用户文件证据定的排除 (``_witness_marked``) 照旧.
+            # (fork) 离线重算 (``rejudge_identity_marks``) 时兜底类排除标记 (``rescue_unsure`` / ``rescue_no_reference`` / ``rescue_conflict``) 不放行:
+            # 兜底站的结果没核实, 放行后会被选成标题 / 发行日的来源, 与旧标记冲突 (NHDTB-432 的 hmv). 只有结论里掺了旧 NFO 证人的 (``_nfo_tainted_marked``,
+            # 旧 NFO 不参与身份判断) 去掉标记重判; ``_stale`` 不让用的 (``_rescue_rejudge_offline``) 与用户手改锁判出的排除照旧.
             try:
                 return node, _normalize_source_text(
                     MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK}), site
@@ -3993,7 +3993,8 @@ async def _collect_rescue(
                     node.site, node.cache_key, RescueStatus.SKIPPED, "runtime_not_needed"
                 )
                 continue
-            wanted = frozenset({MetadataField.RUNTIME})
+            # (fork) 简介为空时也补简介: 这页就是文件对应的 MGS 配信版 (含特典) 的商品页, 简介比旧 NFO 里存的更可靠 (旧 NFO 不是真源); 其它字段只供核对.
+            wanted = frozenset({MetadataField.RUNTIME}) | (wanted & {MetadataField.PLOT})
         if not wanted and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             # (fork) 按需站只记报告, 不动 ``state.fetched``: 旧快照留在 usable 与 raw 里由 ``_freeze_unrequested_on_demand`` 冻结
