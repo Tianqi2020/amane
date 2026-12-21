@@ -12,6 +12,7 @@ from .config import router as config_router
 from .connections import router as connections_router
 from .costars import router as costars_router
 from .data_usage import router as data_usage_router
+from .discard_keys import router as discard_keys_router  # (fork)
 from .downloads import router as downloads_router  # (fork)
 from .duplicate_reviews import router as duplicate_reviews_router
 from .facet_dedup_reviews import router as facet_dedup_reviews_router
@@ -80,6 +81,7 @@ router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
+router.include_router(discard_keys_router)
 router.include_router(files_router)
 router.include_router(maintenance_router)
 router.include_router(pinned_urls_router)  # (fork)

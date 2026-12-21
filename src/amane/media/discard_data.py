@@ -57,12 +57,15 @@ class MoveReport:
     shared: int = 0
     films: int = 0
     failed: int = 0
+    conflicts: int = 0
+    """挪回时原处已有不同内容、两份都留着的资源数."""
 
     def add(self, other: MoveReport) -> None:
         self.moved += other.moved
         self.restored += other.restored
         self.shared += other.shared
         self.failed += other.failed
+        self.conflicts += other.conflicts
 
 
 class HasResourceRefs(Protocol):
@@ -146,8 +149,12 @@ async def _relocate_all(
         if to_discarded and _aliases(row) & shared:
             report.shared += 1
             continue
+
+        def conflict() -> None:
+            report.conflicts += 1
+
         try:
-            moved = await store.relocate(row.url, to_discarded=to_discarded)
+            moved = await store.relocate(row.url, to_discarded=to_discarded, on_conflict=conflict)
         except OSError as exc:
             report.failed += 1
             logger.warning("discarded resource relocate failed", url=row.url, error=str(exc))

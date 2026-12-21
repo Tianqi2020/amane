@@ -68,6 +68,7 @@ from ..models import (
     DiscardedDataDeleteRequest,
     DiscardedDataDeleteResponse,
     DiscardedDataSummaryResponse,
+    DiscardPackStatus,
     DiscardRestoreMode,
     DiscardSkipReason,
     FilePhaseSummary,
@@ -278,7 +279,7 @@ async def list_metadata(
         library_ids=filters.library_id,
         has_files=filters.has_files,
         has_subtitle=filters.has_subtitle,
-        discarded=filters.discarded,
+        discarded=filters.effective_discarded(search),
         vr=filters.vr,
         mosaic=filters.mosaic,
         uncensored=filters.uncensored,
@@ -336,7 +337,7 @@ async def _semantic_list(
             library_ids=filters.library_id,
             has_files=filters.has_files,
             has_subtitle=filters.has_subtitle,
-            discarded=filters.discarded,
+            discarded=filters.effective_discarded(search, semantic_query),
             vr=filters.vr,
             mosaic=filters.mosaic,
             uncensored=filters.uncensored,
@@ -1124,6 +1125,17 @@ async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo
     return await list_costars(metadata_id, repo)
 
 
+async def _pack_status(path: str | None, fingerprint: str | None, key_id: str | None) -> DiscardPackStatus | None:
+    if path is None:
+        return None
+    return DiscardPackStatus(
+        path=path,
+        exists=await asyncio.to_thread(Path(path).is_file),
+        encrypted=fingerprint is not None or key_id is not None,
+        key_id=key_id,
+    )
+
+
 @router.get("/{metadata_id}/discard/archives")
 async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDep) -> MetadataDiscardArchivesResponse:
     """弃置记录里每个压缩包现在的状态: 在原位置 / 缺失 / 无法访问 (盘符或共享未连接, 判不了, 不能当成缺失)."""
@@ -1145,6 +1157,9 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
                 exists=check.state is ArchiveState.PRESENT,
                 state=check.state,
                 cause=check.cause,
+                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id),
+                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id),
+                internal_pack=await _pack_status(a.internal_path, a.internal_password_id, a.internal_key_id),
             )
             for a, check in zip(record.archives, checks, strict=True)
         ]

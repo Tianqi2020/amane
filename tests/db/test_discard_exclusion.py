@@ -94,3 +94,21 @@ async def test_series_shelf_counts_only_kept_films(repo: Repository) -> None:
 
 def test_not_discarded_predicate_is_the_single_condition() -> None:
     assert str(metadata_not_discarded()) == str(Metadata.discarded_at.is_(None))  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_facet_cover_never_comes_from_a_discarded_film(repo: Repository) -> None:
+    kept = await repo.upsert_metadata(
+        number="KEEP-9", studio="片商封面", release="2020-01-01", poster_urls=["https://i/k.jpg"]
+    )
+    gone = await repo.upsert_metadata(
+        number="GONE-9", studio="片商封面", release="2024-01-01", poster_urls=["https://i/g.jpg"]
+    )
+    assert gone.id is not None and kept.id is not None
+    await repo.apply_metadata_discard(gone.id, DiscardRecord(), [])
+    items, _ = await repo.list_facets(FacetKind.STUDIO, limit=10)
+    facet_id = next(i.id for i in items if i.name == "片商封面")
+
+    covers = await repo.facet_covers(FacetKind.STUDIO, [facet_id])
+
+    assert covers[facet_id].number == "KEEP-9"

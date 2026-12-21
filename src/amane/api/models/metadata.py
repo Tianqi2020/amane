@@ -501,7 +501,19 @@ class MetadataDiscardRestoreBatchResponse(MetadataDiscardBatchResponse):
     clear_only_ids: list[int] = Field(default_factory=list, description="只清状态的影片 id (dry_run 时是将要清除的)")
 
 
+class DiscardPackStatus(BaseModel):
+    """(fork) 一个包 (视频 rar / ``.data`` / ``.internal``) 在哪、是否加密、用哪把钥匙 (只给编号)."""
+
+    path: str
+    exists: bool
+    encrypted: bool
+    key_id: str | None = None
+
+
 class DiscardArchiveStatus(BaseModel):
+    video_pack: DiscardPackStatus | None = None
+    data_pack: DiscardPackStatus | None = None
+    internal_pack: DiscardPackStatus | None = None
     archive_path: str
     video_path: str
     exists: bool

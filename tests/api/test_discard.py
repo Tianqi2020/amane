@@ -148,7 +148,9 @@ async def test_archives_status_and_restore_rules(
     await _mark_discarded(repo, meta, video, archive)
     status = await client.get(f"metadata/{meta.id}/discard/archives")
     assert status.status_code == 200
-    assert status.json()["archives"] == [
+    packs = [{k: v for k, v in a.items() if not k.endswith("_pack")} for a in status.json()["archives"]]
+    assert [a["video_pack"]["encrypted"] for a in status.json()["archives"]] == [False] * len(packs)
+    assert packs == [
         {"archive_path": str(archive), "video_path": str(video), "exists": False, "state": "missing", "cause": None}
     ]
 
@@ -211,7 +213,7 @@ async def test_list_discarded_filter_combines_with_search_and_paging(
     assert await numbers_of(discarded="true") == (["ABC-002", "XYZ-002"], 2)
     assert await numbers_of(discarded="false") == (["ABC-001", "ABC-003", "XYZ-001"], 3)
     # 与搜索组合
-    assert await numbers_of(search="ABC") == (["ABC-001", "ABC-003"], 2)
+    assert await numbers_of(search="ABC") == (["ABC-001", "ABC-002", "ABC-003"], 3)  # (fork) 搜索时弃置片可搜到
     assert await numbers_of(search="ABC", discarded="true") == (["ABC-002"], 1)
     assert await numbers_of(search="ABC", discarded="false") == (["ABC-001", "ABC-003"], 2)
     # 与其它筛选组合
@@ -752,3 +754,32 @@ async def test_batch_discard_endpoints_reject_unknown_fields(
     assert await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=10) == []
     ok = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": meta.id}]})
     assert ok.status_code == 202
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_search_finds_discarded_films_while_plain_listing_hides_them(
+    client: AsyncClient, repo: Repository
+) -> None:
+    meta = await repo.upsert_metadata(number="GONE-7", title="找得到")
+    assert meta.id is not None
+    await repo.apply_metadata_discard(meta.id, DiscardRecord(), [])
+
+    plain = await client.get("metadata")
+    searched = await client.get("metadata", params={"search": "GONE-7"})
+    excluded = await client.get("metadata", params={"search": "GONE-7", "discarded": "false"})
+
+    assert plain.json()["total"] == 0 and excluded.json()["total"] == 0
+    assert [(i["number"], i["discarded_at"] is not None) for i in searched.json()["items"]] == [("GONE-7", True)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_data_pack_refused_while_test_mode_undo_is_active(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    from amane.handlers import TestModeUndoPayload
+
+    await repo.create_task(task_type=TaskType.TEST_MODE_UNDO, payload=TestModeUndoPayload())
+
+    response = await client.post("metadata/discard/data-pack/backfill")
+
+    assert response.status_code == 409

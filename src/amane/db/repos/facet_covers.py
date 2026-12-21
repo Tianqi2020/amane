@@ -12,7 +12,7 @@ from sqlalchemy import func
 from sqlmodel import col, select
 
 from ...utils.collections import unique_ids
-from ..models import FacetKind, Metadata
+from ..models import FacetKind, Metadata, metadata_not_discarded
 from .base import RepositoryMixinBase
 from .facet_helpers import LINK_FACETS, SCALAR_FACETS
 
@@ -50,7 +50,11 @@ class FacetCoversRepoMixin(RepositoryMixinBase):
             select(facet_col.label("facet_id"), col(Metadata.id).label("metadata_id"), rank.label("rank"))
             .select_from(facet_table)
             .join(Metadata, on)
-            .where(facet_col.in_(ids), func.json_array_length(col(Metadata.poster_urls)) > 0)
+            .where(
+                facet_col.in_(ids),
+                func.json_array_length(col(Metadata.poster_urls)) > 0,
+                metadata_not_discarded(),  # (fork) 弃置片不当代表封面
+            )
             .subquery()
         )
         stmt = (
