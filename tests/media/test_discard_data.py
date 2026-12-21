@@ -279,3 +279,19 @@ def test_discarded_rows_are_never_counted_as_image_or_trailer_cache() -> None:
 
     assert classify_resource(row, {row.url}, set()) is DataUsageType.DISCARDED_DATA
     assert classify_resource(row, set(), set()) is DataUsageType.DISCARDED_DATA
+
+
+@pytest.mark.parametrize("form", ["url", "internal"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resource_used_by_an_actor_stays(repo: Repository, resource_store: ResourceStore, form: str) -> None:
+    gone = await _gone(repo)
+    cover = await _put(resource_store, COVER, b"shared-with-actor")
+    ref = COVER if form == "url" else f"/api/resources/{ResourceStore.url_hash(COVER)}?v=1"
+    await repo.upsert_metadata(number="ACT-001", actors=["演员乙"])
+    actor = (await repo.list_actors(limit=10))[0]
+    assert actor.id is not None
+    await repo.update_actor(actor.id, image_urls=[ref])
+
+    report = await discard_film_resources(repo, resource_store, gone)
+
+    assert report.shared == 1 and cover.is_file()

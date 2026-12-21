@@ -33,6 +33,7 @@ from .resource_store import (
     RESOURCE_URL_PREFIX,
     ResourceStore,
     _url_hash,
+    internal_url_hash,
 )
 
 if TYPE_CHECKING:
@@ -129,6 +130,8 @@ async def live_refs(repo: Repository) -> set[str]:
         offset += len(actors)
         if len(actors) < _PAGE:
             break
+    # 内部地址带查询串 / 后缀的写法归一成 ``/api/resources/{hash}`` (同清理缓存的判定)
+    found.update(f"{RESOURCE_URL_PREFIX}/{h}" for ref in list(found) if (h := internal_url_hash(ref)) is not None)
     return found
 
 

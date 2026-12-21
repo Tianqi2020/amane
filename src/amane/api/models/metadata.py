@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from ...db import Metadata
 from ...db.completeness import ActorsUnknown, CompletenessState
@@ -110,6 +110,15 @@ class MetadataResponse(MetadataListItem):
     field_sources: dict = {}
     raw: dict = {}
     discard: DiscardRecord | None = None
+
+    @field_serializer("discard")
+    def _hide_password_fingerprints(self, record: DiscardRecord | None):
+        """(fork) 密码指纹只留在库里和弃置包里, 接口只给钥匙编号."""
+        if record is None:
+            return None
+        hidden = {"password_id", "data_password_id", "internal_password_id"}
+        return record.model_dump(mode="json", exclude={"archives": {"__all__": hidden}})
+
     """弃置的原因、评价与压缩包位置; 只在弃置状态下有值."""
 
 

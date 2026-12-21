@@ -347,3 +347,22 @@ async def test_crafted_resource_paths_never_touch_outside_files(
     await client.delete(f"metadata/{world.gone.id}/discarded-data")
 
     assert outside.read_bytes() == b"precious"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_lineage_rows_of_a_sibling_variant_are_kept(client: AsyncClient, world: _World) -> None:
+    lineage = get_lineage_store()
+    assert lineage is not None and world.gone.id is not None
+    sibling = await world.repo.upsert_metadata(number="ABC-123", variant="2009")
+    for meta in (world.gone, sibling):
+        await lineage.record_judgment(
+            {"number": meta.number, "variant": meta.variant, "metadata_id": meta.id},
+            [{"site_key": "dmm", "verdict": "ok"}],
+            [{"field": "title", "value_hash": "h", "origin": "scrape", "value": '"t"'}],
+            source="test",
+        )
+
+    response = await client.delete(f"metadata/{world.gone.id}/discarded-data")
+
+    assert response.status_code == 200, response.text
+    assert {r["variant"] for r in await lineage.rows("identity_judgments", current=False)} == {"2009"}

@@ -37,6 +37,9 @@ async def test_key_list_and_delete(client: AsyncClient, repo: Repository) -> Non
     )
     await repo.apply_metadata_discard(meta.id, record, [])
 
+    detail = (await client.get(f"metadata/{meta.id}")).json()["discard"]["archives"][0]
+    assert detail["key_id"] == old and "password_id" not in detail  # 指纹不出接口
+
     again = {i["id"]: i for i in (await client.get("discard/keys")).json()["items"]}
     assert again[old]["packs"] == 1 and again[old]["pack_kinds"] == ["video"]
     assert (await client.delete(f"discard/keys/{old}")).status_code == 409  # 有包在用
