@@ -231,11 +231,12 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
     assert "/备份/SSIS-001(1).mp4" in paths and "/杂/abp-123/1.mp4" in paths
 
 
-async def test_apply_never_overwrites_and_skips_files_changed_since_scan(repo: Repository) -> None:
+@pytest.mark.parametrize("occupant", ["ABP-123.mp4", "abp-123.MP4"])
+async def test_apply_never_overwrites_and_skips_files_changed_since_scan(repo: Repository, occupant: str) -> None:
     fake = _messy()
     await _scan(fake, repo)
-    # 盘点之后: 归档位置被别的文件占了 (索引里没有), 另一个文件被换了内容.
-    fake.add("/原档/ABP/ABP-123/ABP-123.mp4", size=1, sha1="9" * 40)
+    # 盘点之后: 归档位置被别的文件占了 (索引里没有; 只差大小写的也算), 另一个文件被换了内容.
+    fake.add(f"/原档/ABP/ABP-123/{occupant}", size=1, sha1="9" * 40)
     changed = next(node for node in fake.nodes.values() if node.name == "MIDE-500-cd1.mp4")
     changed.size = 999
 
@@ -244,7 +245,7 @@ async def test_apply_never_overwrites_and_skips_files_changed_since_scan(repo: R
     assert (report.skipped, report.failed, report.moved) == (2, 0, 2)
     assert any("已有同名文件" in text for text in report.problems)
     assert any("不一样了" in text for text in report.problems)
-    assert fake.tree()["/原档/ABP/ABP-123/ABP-123.mp4"] == (1, "9" * 40)
+    assert fake.tree()[f"/原档/ABP/ABP-123/{occupant}"] == (1, "9" * 40)
     assert "/杂/abp-123/1.mp4" in fake.tree()
 
 

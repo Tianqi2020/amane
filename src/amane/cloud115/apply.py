@@ -84,8 +84,13 @@ class _Listing:
     def __init__(self, entries: list[Entry]) -> None:
         self.by_id = {entry.id: entry for entry in entries}
 
-    def named(self, name: str, *, other_than: str | None = None) -> Entry | None:
-        return next((e for e in self.by_id.values() if e.name == name and e.id != other_than), None)
+    def named(self, name: str) -> Entry | None:
+        return next((e for e in self.by_id.values() if e.name == name), None)
+
+    def taken(self, name: str, *, by_other_than: str) -> bool:
+        """名字是否被别的项占着. 不分大小写: 115 是否把只差大小写的算同名没有文档, 误判的代价只是跳过, 漏判会被覆盖."""
+        folded = name.casefold()
+        return any(e.name.casefold() == folded and e.id != by_other_than for e in self.by_id.values())
 
     def add(self, entry: Entry) -> None:
         self.by_id[entry.id] = entry
@@ -305,12 +310,12 @@ class Applier:
         source = await self._listing(row.parent_id)
         live = self._live(source, row.id, name=row.name, size=row.size, sha1=row.sha1)
         target = await self._listing(target_id)
-        if target.named(step.name, other_than=row.id) is not None:
+        if target.taken(step.name, by_other_than=row.id):
             raise _Skip(f"{step.target_path} 已有同名文件")
         source_path = _parent_path(row.path)
         current_path = row.path
         if live.name != step.name:
-            if source.named(step.name, other_than=row.id) is not None:
+            if source.taken(step.name, by_other_than=row.id):
                 raise _Skip(f"原文件夹里已有叫 {step.name} 的文件, 没改名")
             await self._api.rename(row.id, step.name)
             live = replace(live, name=step.name)
@@ -490,7 +495,7 @@ class Applier:
             back = await self._listing(op.parent_before)
         except Rejected as exc:
             raise _Skip("原来的文件夹已不在") from exc
-        if back.named(live.name, other_than=op.file_id) is not None:
+        if back.taken(live.name, by_other_than=op.file_id):
             raise _Skip(f"原来的文件夹里已有叫 {live.name} 的文件")
         await self._api.move(op.file_id, op.parent_before)
         here.pop(op.file_id)
@@ -517,7 +522,7 @@ class Applier:
             raise _Skip("文件已不在原位置")
         if live.name != op.name_after:
             raise _Skip("名字之后又被改过, 不动")
-        if listing.named(op.name_before, other_than=op.file_id) is not None:
+        if listing.taken(op.name_before, by_other_than=op.file_id):
             raise _Skip(f"同一文件夹里已有叫 {op.name_before} 的文件")
         await self._api.rename(op.file_id, op.name_before)
         listing.add(replace(live, name=op.name_before))
