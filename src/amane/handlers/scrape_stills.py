@@ -55,8 +55,11 @@ async def run_stills_round(
     task_id: int | None,
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
     revalidate_remote: bool = True,
+    stored_only: Collection[str] = (),
 ) -> dict[str, str]:
-    """跑一次「只补剧照」回合 (不满足触发条件时什么都不做); 返回本回合写进第一层的 ``{站键: 快照哈希}``. 不抛异常."""
+    """跑一次「只补剧照」回合 (不满足触发条件时什么都不做); 返回本回合写进第一层的 ``{站键: 快照哈希}``. 不抛异常.
+
+    ``stored_only``: ``rescue_sites`` 里这次不许请求的站 (限定范围的刮削), 只读 ``snapshots`` 里它们的快照."""
     if report is None or not report.all_gone:
         return {}
     if str(MetadataField.EXTRAFANART) in locked:
@@ -81,6 +84,7 @@ async def run_stills_round(
             task_id=task_id,
             record_sources=record_sources,
             revalidate_remote=revalidate_remote,
+            stored_only=stored_only,
         )
     except Exception:
         logger.exception("stills rescue round failed", number=query.number)
@@ -106,6 +110,7 @@ async def _run(
     task_id: int | None,
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
     revalidate_remote: bool = True,
+    stored_only: Collection[str] = (),
 ) -> dict[str, str]:
     attempted = report.attempted
     blacklist = start_hot.scraping.field_blacklist
@@ -117,6 +122,7 @@ async def _run(
         blacklist=blacklist,
         dmm_gone=any(is_dmm_url(u) for u in attempted),
     )
+    skipped = {site: why for site, why in skipped.items() if site not in stored_only}  # 这次本来就不请求它们
     scenes = scene_sources(blacklist)
     if not sites and not any(isinstance(result.raw.get(s), Mapping) for s in scenes):
         logger.info("stills rescue: no source offers stills", number=query.number, skipped=dict(skipped))
@@ -155,6 +161,7 @@ async def _run(
         snapshots=snapshots,
         attempted=attempted,
         download=download,
+        stored_only=stored_only,
     )
     # 兜底补到的站排在分组最前: 显示与 NFO 取首组, 不能让失效的原分组继续排在前面 (与物化阶段的 winner_site_first 同一规则).
     if (reordered := winner_site_first(result.metadata.extrafanart_urls, outcome.winner)) is not None:

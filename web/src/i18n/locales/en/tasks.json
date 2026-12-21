@@ -1549,5 +1549,31 @@
     "descendants_one": "Translation failed {{count}}",
     "descendants_other": "Translation failed {{count}}",
     "filterHint": "Combined with the status / type filters (all must match). Lists only films still in their original text; they drop off after a successful retranslate or rescrape."
+  },
+  "groupCancel": {
+    "open": "Cancel the unfinished tasks of this request",
+    "title": "Cancel tasks in this request",
+    "message": "Pick the task types to cancel. Only queued and running tasks of this request are cancelled; finished ones are kept.",
+    "typeRow": "{{type}}: {{queued}} queued · {{running}} running",
+    "nothing": "This request has no queued or running tasks left.",
+    "runningHint": "{{count}} running tasks will be interrupted right away.",
+    "runningHint_one": "{{count}} running task will be interrupted right away.",
+    "runningHint_other": "{{count}} running tasks will be interrupted right away.",
+    "submit": "Cancel {{count}} tasks",
+    "submit_one": "Cancel {{count}} task",
+    "submit_other": "Cancel {{count}} tasks",
+    "close": "Back",
+    "selectRow": "Select task #{{id}}",
+    "selectPage": "Select page",
+    "selectedCount": "{{count}} selected",
+    "selectedCount_one": "{{count}} selected",
+    "selectedCount_other": "{{count}} selected",
+    "cancelSelected": "Cancel selected",
+    "clearSelection": "Clear selection",
+    "selectedTitle": "Cancel selected tasks",
+    "selectedMessage": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
+    "selectedMessage_one": "Cancel the unfinished work of {{count}} selected item? It is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
+    "selectedMessage_other": "Cancel the unfinished work of {{count}} selected items? Each one is cancelled together with its queued or running follow-ups (organize, actor info, ...); running tasks are interrupted right away. Finished tasks are kept.",
+    "selectedConfirm": "Cancel these tasks"
   }
 }

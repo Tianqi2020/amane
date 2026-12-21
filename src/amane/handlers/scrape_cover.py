@@ -63,8 +63,11 @@ async def run_cover_round(
     snapshots: Mapping[str, dict] | None,
     rematerialize: Rematerialize,
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
+    stored_only: Collection[str] = (),
 ) -> CoverOutcome:
-    """跑一次「只补封面」回合 (``missing`` 为假或封面锁着时什么都不做). 不抛异常."""
+    """跑一次「只补封面」回合 (``missing`` 为假或封面锁着时什么都不做). 不抛异常.
+
+    ``stored_only``: ``rescue_sites`` 里这次不许请求的站 (限定范围的刮削), 只读 ``snapshots`` 里它们的快照."""
     out = CoverOutcome()
     if not missing:
         return out
@@ -94,6 +97,7 @@ async def run_cover_round(
             snapshots=snapshots,
             attempted=result.metadata.thumb_urls,
             retry=retry,
+            stored_only=stored_only,
         )
         if outcome.observations or outcome.attempts:
             collector = ObservationCollector()

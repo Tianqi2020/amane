@@ -137,6 +137,8 @@ class TaskGroupStats:
     total: StatusCounts = field(default_factory=StatusCounts)
     phases: dict[TaskPhase, StatusCounts] = field(default_factory=lambda: {p: StatusCounts() for p in TaskPhase})
     eta_seconds: int | None = None
+    by_type: dict[TaskType, StatusCounts] = field(default_factory=dict)  # (fork)
+    """按任务类型的计数, 不含已取消与已重试的 (任务页按请求取消时按类型勾选, 只用排队 / 运行中)."""
 
     @property
     def percent(self) -> int:
@@ -332,6 +334,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 if rest:
                     stats.total.add(st, rest)
                     stats.phases[phase_of(tt)].add(st, rest)
+                    stats.by_type.setdefault(tt, StatusCounts()).add(st, rest)  # (fork)
 
             ranked = (
                 select(

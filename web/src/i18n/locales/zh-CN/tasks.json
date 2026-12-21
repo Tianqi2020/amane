@@ -1440,5 +1440,23 @@
     "descendantsTooltip": "后续刮削里有 {{count}} 部翻译失败；补译或重刮成功后不再计入",
     "filter": "有翻译失败",
     "filterHint": "已叠加状态 / 类型条件（须同时满足）。只列影片目前仍是原文的；补译或重刮成功后不再列出。"
+  },
+  "groupCancel": {
+    "open": "取消这个请求里还没做完的任务",
+    "title": "取消请求里的任务",
+    "message": "勾选要取消的任务类型：只取消这个请求里排队中和运行中的, 已完成的不受影响。",
+    "typeRow": "{{type}}：排队 {{queued}} · 运行中 {{running}}",
+    "nothing": "这个请求里已经没有排队或运行中的任务。",
+    "runningHint": "运行中的 {{count}} 个会立即中断。",
+    "submit": "取消 {{count}} 个任务",
+    "close": "返回",
+    "selectRow": "勾选任务 #{{id}}",
+    "selectPage": "本页全选",
+    "selectedCount": "已选 {{count}} 项",
+    "cancelSelected": "取消所选",
+    "clearSelection": "清空选择",
+    "selectedTitle": "取消所选任务",
+    "selectedMessage": "取消所选 {{count}} 项还没做完的任务？每项连同它排队中或运行中的后续任务（整理、演员资料等）一起取消, 运行中的会立即中断；已完成的不受影响。",
+    "selectedConfirm": "取消这些任务"
   }
 }

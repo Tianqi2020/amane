@@ -98,6 +98,8 @@ async def execute_task_batch(
     statuses: Sequence[TaskStatus] | None,
     task_types: Sequence[TaskType] | None,
     cancel_error: str = CANCEL_ERROR,  # (fork) 系统取消时由路由传入「已由系统取消（原因）」
+    group_id: int | None = None,  # (fork) 筛选时只动这个请求分组
+    include_descendants: bool = False,  # (fork) 按 id 取消时连同排队 / 运行中的后续任务
 ) -> TaskBatchResponse:
     """有 ``task_ids`` 则精确匹配, 否则按状态/类型筛选; CANCEL 区分 queued/running."""
     allowed = _ACTION_STATUSES[action]
@@ -105,6 +107,10 @@ async def execute_task_batch(
         ids = unique_ids(task_ids)
         found = await repo.find_tasks(task_ids=ids)
         missing = len(ids) - len(found)
+        if include_descendants and action == TaskBatchAction.CANCEL:  # (fork)
+            extra = await repo.pending_descendant_ids(task.id for task in found if task.id is not None)
+            known = {task.id for task in found}
+            found = [*found, *await repo.find_tasks(task_ids=[tid for tid in extra if tid not in known])]
         return await _apply_found(
             action=action,
             repo=repo,
@@ -124,14 +130,17 @@ async def execute_task_batch(
     if action == TaskBatchAction.CANCEL:
         queued_n = 0
         if TaskStatus.QUEUED in effective:
-            queued_n = await repo.fail_queued_tasks(error=cancel_error, task_types=task_types)
+            queued_n = await repo.fail_queued_tasks(error=cancel_error, task_types=task_types, group_id=group_id)
         running: list[Task] = []
         if TaskStatus.RUNNING in effective:
-            running = await repo.find_tasks(statuses=[TaskStatus.RUNNING], task_types=task_types)
+            running = await repo.find_tasks(statuses=[TaskStatus.RUNNING], task_types=task_types, group_id=group_id)
         running_n = await _cancel_running(cancel_task, repo, running, cancel_error) if running else 0
+        if group_id is not None and TaskStatus.QUEUED in effective:
+            # (fork) 按请求取消: 在跑的任务若在两步之间刚好完成, 会往同组派生排队的后继; 再扫一遍收掉.
+            queued_n += await repo.fail_queued_tasks(error=cancel_error, task_types=task_types, group_id=group_id)
         return TaskBatchResponse(affected=queued_n + running_n)
 
-    found = await repo.find_tasks(statuses=effective, task_types=task_types)
+    found = await repo.find_tasks(statuses=effective, task_types=task_types, group_id=group_id)
     return await _apply_found(
         action=action,
         repo=repo,

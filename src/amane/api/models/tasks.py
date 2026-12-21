@@ -271,11 +271,19 @@ class TaskBatchRequest(BaseModel):
     """仅 cancel: 谁取消的. ``user`` (默认) 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. Claude 线程 / 脚本取消必须传 ``system``."""
     reason: str | None = Field(default=None, max_length=100)  # (fork)
     """仅 cancel 且 ``by=system``: 取消原因 (短文本), 写进错误文案."""
+    group_id: int | None = None  # (fork)
+    """与 status/type 同为筛选条件, 只动这个请求分组里的任务 (任务页按请求取消); 与 task_ids 互斥."""
+    include_descendants: bool = False  # (fork)
+    """仅 cancel 且按 task_ids: 连同这些任务排队 / 运行中的后续任务 (整理、演员资料等) 一起取消 (任务页按影片勾选取消)."""
 
     @model_validator(mode="after")
     def _exclusive_scope(self) -> Self:
         if self.task_ids is not None and (self.status is not None or self.type is not None):
             raise ValueError("task_ids 与 status/type 不能同时指定")
+        if self.task_ids is not None and self.group_id is not None:  # (fork)
+            raise ValueError("task_ids 与 group_id 不能同时指定")
+        if self.include_descendants and (self.action != TaskBatchAction.CANCEL or self.task_ids is None):  # (fork)
+            raise ValueError("include_descendants 只能用于按 task_ids 取消")
         return self
 
 

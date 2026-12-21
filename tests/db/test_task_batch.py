@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import update
+from sqlmodel import col
 
 from amane.api.models.tasks import TaskBatchAction
 from amane.api.support.task_batch import cleanup_task_artifacts, execute_task_batch
@@ -588,3 +590,152 @@ async def test_retry_done_scrape_with_translation_failure_retranslates(repo: Rep
         task_types=None,
     )
     assert again.affected == 0  # 已重试过的不再重复克隆
+
+
+async def _set_status(repo: Repository, task_id: int, status: TaskStatus) -> None:  # (fork)
+    async with repo._write_session() as session:
+        await session.exec(update(Task).where(col(Task.id) == task_id).values(status=status))
+        await session.commit()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("statuses", "types", "affected", "left_in_group"),
+    [
+        # 整个请求: 排队与在跑的都取消, 已完成的不动
+        (None, None, 4, {"done"}),
+        # 只取消某一类: 别的类型照常
+        (None, [TaskType.ACTOR_SCRAPE], 1, {"queued", "running", "done"}),
+        # 只取消排队的: 在跑的继续
+        ([TaskStatus.QUEUED], None, 3, {"running", "done"}),
+        # 组里没有的类型: 什么也不动
+        (None, [TaskType.ORGANIZE], 0, {"queued", "running", "done"}),
+        # 只给不可取消的状态: 求交为空
+        ([TaskStatus.DONE], None, 0, {"queued", "running", "done"}),
+    ],
+)
+async def test_batch_cancel_scoped_to_group(  # (fork)
+    repo: Repository,
+    tmp_path: Path,
+    statuses: list[TaskStatus] | None,
+    types: list[TaskType] | None,
+    affected: int,
+    left_in_group: set[str],
+) -> None:
+    group = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "a")
+    other = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "b")
+    assert group.id is not None and other.id is not None
+    ids = []
+    for task_type in (TaskType.SCRAPE, TaskType.SCRAPE, TaskType.SCRAPE, TaskType.ACTOR_SCRAPE, TaskType.CLEANUP):
+        task = await repo.create_task(task_type=task_type, payload={}, group_id=group.id)
+        assert task.id is not None
+        ids.append(task.id)
+    await _set_status(repo, ids[2], TaskStatus.RUNNING)
+    await finish_task(repo, ids[4])
+    outside = await repo.create_task(task_type=TaskType.SCRAPE, payload={}, group_id=other.id)
+    loose = await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload={})
+    assert outside.id is not None and loose.id is not None
+
+    body = await execute_task_batch(
+        action=TaskBatchAction.CANCEL,
+        repo=repo,
+        cancel_task=_cancel(ok=False),
+        log_dir=tmp_path,
+        task_ids=None,
+        statuses=statuses,
+        task_types=types,
+        group_id=group.id,
+    )
+    assert body.affected == affected
+    remaining = {t.status.value for t in await repo.find_tasks(task_ids=ids) if t.error != CANCEL_ERROR}
+    assert remaining == left_in_group
+    # 别的请求与零散任务一律不动
+    for tid in (outside.id, loose.id):
+        task = await repo.get_task(tid)
+        assert task is not None and task.status == TaskStatus.QUEUED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_cancel_sweeps_followups_spawned_while_cancelling(
+    repo: Repository, tmp_path: Path
+) -> None:  # (fork)
+    """在跑的任务在两步之间刚好完成、往同组派生了排队后继: 也一并取消; 别的组的不碰."""
+    group = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "a")
+    other = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "b")
+    assert group.id is not None and other.id is not None
+    running = await repo.create_task(task_type=TaskType.SCRAPE, payload={}, group_id=group.id)
+    assert running.id is not None
+    await _set_status(repo, running.id, TaskStatus.RUNNING)
+    spawned: list[int] = []
+
+    async def finish_then_spawn(task_id: int) -> bool:
+        followups = await repo.complete_task_with_followups(
+            task_id, result={}, followups=[("organize:1", TaskType.ORGANIZE, {}, 0)]
+        )
+        spawned.extend(t.id for t in followups if t.id is not None)
+        elsewhere = await repo.create_task(task_type=TaskType.ORGANIZE, payload={}, group_id=other.id)
+        assert elsewhere.id is not None
+        spawned.append(elsewhere.id)
+        return False
+
+    body = await execute_task_batch(
+        action=TaskBatchAction.CANCEL,
+        repo=repo,
+        cancel_task=finish_then_spawn,
+        log_dir=tmp_path,
+        task_ids=None,
+        statuses=None,
+        task_types=None,
+        group_id=group.id,
+    )
+    assert body.affected == 1  # 跑完的不算取消, 只有它派生的后继
+    followup, elsewhere = (await repo.get_task(spawned[0])), (await repo.get_task(spawned[1]))
+    assert followup is not None and followup.group_id == group.id and followup.error == CANCEL_ERROR
+    assert elsewhere is not None and elsewhere.status == TaskStatus.QUEUED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancel_by_id_with_descendants(repo: Repository, tmp_path: Path) -> None:  # (fork)
+    """按影片勾选取消: 点名的任务已完成时取消它还没做完的后续 (含多层); 已结束的后续不动; 不带开关时照旧只看点名的任务."""
+    parent, kids = await _done_parent_with_children(repo, 3)
+    first = await repo.claim_next_task()
+    assert first is not None and first.id == kids[0]
+    grand = await repo.complete_task_with_followups(
+        kids[0], result={}, followups=[("organize:1", TaskType.ORGANIZE, {}, 0)]
+    )
+    assert len(grand) == 1 and grand[0].id is not None
+    await finish_task(repo, kids[1])
+    running = await repo.claim_next_task()
+    assert running is not None and running.id == kids[2]
+    assert await repo.pending_descendant_ids([parent]) == sorted([kids[2], grand[0].id])
+    assert await repo.pending_descendant_ids([kids[1]]) == []
+    assert await repo.pending_descendant_ids([]) == []
+
+    plain = await execute_task_batch(
+        action=TaskBatchAction.CANCEL,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=[parent],
+        statuses=None,
+        task_types=None,
+    )
+    assert (plain.affected, plain.skipped_status) == (0, 1)
+
+    body = await execute_task_batch(
+        action=TaskBatchAction.CANCEL,
+        repo=repo,
+        cancel_task=_cancel(ok=False),
+        log_dir=tmp_path,
+        task_ids=[parent, grand[0].id],  # 后裔本身也被点名时不重复计
+        statuses=None,
+        task_types=None,
+        include_descendants=True,
+    )
+    assert (body.affected, body.skipped_status, body.missing) == (2, 1, 0)
+    for tid in (kids[2], grand[0].id):
+        task = await repo.get_task(tid)
+        assert task is not None and task.status == TaskStatus.FAILED and task.error == CANCEL_ERROR
+    for tid in (parent, kids[0], kids[1]):
+        task = await repo.get_task(tid)
+        assert task is not None and task.status == TaskStatus.DONE
