@@ -1,19 +1,19 @@
-// (fork) 媒体库「清理」: 原来是菜单里四个独立项 (清理失效记录 / 清理无效文件与残留目录 / 清除整理后的旧文件 / 旧图片回收站),
-// 合成一个弹窗四个页签. 各页签的内容与确认流程沿用原来的面板, 只是不再各自开一个弹窗.
+// (fork) 媒体库「清理」: 清理失效记录 / 清理无效文件与残留目录, 一个弹窗两个页签.
+// 整理后的旧文件与旧图片回收站在 数据 › 回收站, 这里留一条带着本库的直达.
 import { Button, Stack, Tabs, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { IconExternalLink } from "@tabler/icons-react";
 import { useMutation } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { submitTaskMutation } from "@/client/@tanstack/react-query.gen";
 import type { LibraryResponse } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { CleanupPanel } from "@/components/library/cleanup-panel";
-import { ImageTrashPanel } from "@/components/library/image-trash-panel";
-import { LegacyCleanupDialog } from "@/components/library/legacy-cleanup-dialog";
 import { extractErrorMessage } from "@/lib/api-error";
 
-const TABS = ["records", "files", "legacy", "imageTrash"] as const;
+const TABS = ["records", "files"] as const;
 type CleanupTab = (typeof TABS)[number];
 
 /** 清理失效记录: 删除磁盘上已不存在的文件记录 (原扫描菜单里的「清理失效记录」, 动作不变, 没有确认步骤). */
@@ -54,6 +54,7 @@ interface LibraryCleanupDialogProps {
 
 export function LibraryCleanupDialog({ library, opened, onClose }: LibraryCleanupDialogProps) {
   const { t } = useTranslation(["library", "common"]);
+  const navigate = useNavigate();
   const [tab, setTab] = useState<CleanupTab>("records");
   return (
     <FormModal
@@ -70,8 +71,6 @@ export function LibraryCleanupDialog({ library, opened, onClose }: LibraryCleanu
         <Tabs.List mb="sm" style={{ flexWrap: "nowrap", overflowX: "auto" }}>
           <Tabs.Tab value="records">{t("cleanupDialog.tabs.records")}</Tabs.Tab>
           <Tabs.Tab value="files">{t("cleanupDialog.tabs.files")}</Tabs.Tab>
-          <Tabs.Tab value="legacy">{t("cleanupDialog.tabs.legacy")}</Tabs.Tab>
-          <Tabs.Tab value="imageTrash">{t("cleanupDialog.tabs.imageTrash")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="records">
           <InvalidRecordsTab library={library} />
@@ -79,13 +78,19 @@ export function LibraryCleanupDialog({ library, opened, onClose }: LibraryCleanu
         <Tabs.Panel value="files">
           <CleanupPanel library={library} opened={opened} onClose={onClose} embedded />
         </Tabs.Panel>
-        <Tabs.Panel value="legacy">
-          <LegacyCleanupDialog library={library} opened={opened} onClose={onClose} embedded />
-        </Tabs.Panel>
-        <Tabs.Panel value="imageTrash">
-          <ImageTrashPanel library={library} opened={opened} onClose={onClose} embedded />
-        </Tabs.Panel>
       </Tabs>
+      <Button
+        mt="md"
+        size="compact-sm"
+        variant="light"
+        leftSection={<IconExternalLink size={14} />}
+        onClick={() => {
+          onClose();
+          void navigate({ to: "/data", search: { tab: "trash", library: library.id } });
+        }}
+      >
+        {t("cleanupDialog.toTrash")}
+      </Button>
     </FormModal>
   );
 }

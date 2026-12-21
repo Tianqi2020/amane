@@ -76,7 +76,7 @@
     "system": "System",
     "logs": "Logs",
     "networkCheck": "Network Check",
-    "dataUsage": "Data Management",
+    "dataUsage": "Usage & cleanup",
     "meta": "Films",
     "actors": "Actors",
     "catalog": "Catalog",
@@ -84,17 +84,26 @@
     "feeds": "Feeds",
     "feedSources": "Feed sources",
     "savedQueries": "Saved queries",
-    "forumLinks": "Forum links",
+    "forumLinks": "Downloads",
     "manual": "User manual",
     "agent": "Amane",
     "groups": {
       "browse": "Browse",
       "manage": "Manage",
-      "ops": "Run"
+      "ops": "Run",
+      "fetch": "Get",
+      "process": "Process",
+      "system": "System"
     },
-    "nfoReviews": "NFO conflict review",
+    "nfoReviews": "To review",
     "seriesGaps": "Series gaps",
-    "lineage": "Source trace"
+    "lineage": "Source trace",
+    "rss": "RSS feeds",
+    "feedsRead": "Read",
+    "data": "Data",
+    "trash": "Recycle bin",
+    "recompute": "Offline recompute",
+    "connections": "Connections & network"
   },
   "defaults": {
     "set": "Set as default",
@@ -309,7 +318,6 @@
   },
   "settingsLink": {
     "open": "Settings",
-    "toNetwork": "Go to Network check",
     "dedupSettings": "Duplicate-name settings",
     "namesSettings": "Studio / label name settings",
     "unmaskSettings": "Unmask settings",
@@ -325,8 +333,13 @@
     "tagPage": "tag page",
     "actorsPage": "actors page",
     "unmaskReviews": "Review unmasked names",
-    "discardMovieNfoAt": "Back-fill movie.nfo for discarded films (Tasks page)",
-    "dataPage": "Clean up in Data"
+    "discardMovieNfoAt": "Rewrite movie.nfo for discarded films in Data › Usage & cleanup",
+    "dataPage": "Open usage & cleanup",
+    "toConnections": "See login & connection status",
+    "toLogs": "Open logs",
+    "toTrash": "Open the recycle bin",
+    "toDownloads": "Open Downloads",
+    "networkSettings": "Network & proxy settings"
   },
   "featureHidden": {
     "notice": "This feature is hidden from the navigation in Settings. You can still use it from this address.",
@@ -339,5 +352,9 @@
     "placeholder": "Choose sites to request",
     "none": "No sites available",
     "submit": "Start scraping"
+  },
+  "pages": {
+    "system": "Whether sites, keys and local services work right now, network checks and logs",
+    "data": "What the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
   }
 }

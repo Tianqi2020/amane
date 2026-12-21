@@ -76,7 +76,7 @@
     "system": "系统",
     "logs": "日志",
     "networkCheck": "网络检测",
-    "dataUsage": "数据管理",
+    "dataUsage": "占用与清理",
     "meta": "片库",
     "actors": "演员",
     "catalog": "分类",
@@ -84,17 +84,26 @@
     "feeds": "订阅",
     "feedSources": "订阅源",
     "savedQueries": "查询预设",
-    "forumLinks": "链接清单",
+    "forumLinks": "下载",
     "manual": "用户手册",
     "agent": "Amane",
     "groups": {
       "browse": "浏览",
       "manage": "管理",
-      "ops": "运行"
+      "ops": "运行",
+      "fetch": "获取",
+      "process": "处理",
+      "system": "系统"
     },
-    "nfoReviews": "冲突审核",
+    "nfoReviews": "待处理",
     "seriesGaps": "系列补全",
-    "lineage": "来源追溯"
+    "lineage": "来源追溯",
+    "rss": "RSS 订阅",
+    "feedsRead": "阅读",
+    "data": "数据",
+    "trash": "回收站",
+    "recompute": "离线重算",
+    "connections": "连接与网络"
   },
   "defaults": {
     "set": "设为默认",
@@ -298,7 +307,6 @@
   },
   "settingsLink": {
     "open": "设置",
-    "toNetwork": "去网络检测",
     "dedupSettings": "重名查重设置",
     "namesSettings": "片商 / 厂牌名设置",
     "unmaskSettings": "打码还原设置",
@@ -314,8 +322,13 @@
     "tagPage": "标签分类页",
     "actorsPage": "演员页",
     "unmaskReviews": "去审核打码还原",
-    "discardMovieNfoAt": "去任务页补写已弃置影片的 movie.nfo",
-    "dataPage": "去数据管理页清理"
+    "discardMovieNfoAt": "去 数据 › 占用与清理 补写已弃置影片的 movie.nfo",
+    "dataPage": "去看占用与清理",
+    "toConnections": "看登录与连接状态",
+    "toLogs": "去看日志",
+    "toTrash": "去回收站",
+    "toDownloads": "去下载页",
+    "networkSettings": "网络与代理设置"
   },
   "featureHidden": {
     "notice": "此功能已在设置中隐藏入口, 仍可通过当前地址使用.",
@@ -328,5 +341,9 @@
     "placeholder": "选择要请求的站",
     "none": "没有可选的站",
     "submit": "开始刮削"
+  },
+  "pages": {
+    "system": "各站点、密钥与本机服务现在能不能用, 网络检测, 运行日志",
+    "data": "程序自己存的东西: 占用与清理、回收站、每个值的来源、按新规则重算"
   }
 }

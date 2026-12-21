@@ -1,43 +1,59 @@
-import { Stack } from "@mantine/core";
-import { useEffect, useRef } from "react";
+import { Button, Group, Stack, Text } from "@mantine/core";
+import { IconWorldSearch } from "@tabler/icons-react";
+import { useTranslation } from "react-i18next";
+import { SettingsLink } from "@/components/common/settings-link"; // (fork)
 import { BrowserBackendPanel } from "@/components/network-check/browser-backend-panel";
 import { NetworkCheckPanel } from "@/components/network-check/network-check-panel";
 import { useNetworkCheck } from "@/hooks/use-network-check";
 
 /**
  * 网络检测.
- * 进入即检测: 没有结论时首屏直接是检测中 (圈 + 骨架行), 不留一个只有按钮、不承载信息的屏.
- * 页头 (标题「系统」+ 分页切换) 由系统页统一渲染; 检测入口跟随结果 —— 有结果时在汇总里挨着「上次检测」,
- * 只有请求本身失败 (端点 4xx/5xx) 时才回到正中那个按钮, 同屏只有一个.
+ * (fork) 是 系统 › 连接与网络 的下半部分, 点「开始检测」才逐个来源探测: 这一页是「系统」的首屏, 进来多半是看登录与连接,
+ * 不该每次都把所有站点请求一遍. 有结果后, 重新检测的入口在汇总里挨着「上次检测」, 同屏只有一个.
  */
 export function NetworkCheckPage() {
+  const { t } = useTranslation(["networkCheck", "common"]);
   const { report, checking, retryingSourceId, failed, check, retry } = useNetworkCheck();
   // 全量检测与行内重试共用同一个 mutation: 任一在途时就禁止发起第二个请求, 否则行状态会与实际请求错位.
   const busy = checking || retryingSourceId != null;
-  // 只在进入页面时判断一次; ref 挡住 StrictMode 的第二次 effect 与后续重渲染.
-  const autoStarted = useRef(false);
-
-  useEffect(() => {
-    if (autoStarted.current || report != null || failed || checking) {
-      return;
-    }
-    autoStarted.current = true;
-    check();
-  }, [check, checking, failed, report]);
+  const idle = report == null && !checking && !failed;
 
   return (
-    <Stack gap="lg">
+    <Stack gap="md" data-testid="network-check">
+      <Group justify="space-between" wrap="wrap" gap="sm">
+        <Stack gap={0}>
+          <Text fw={600}>{t("title")}</Text>
+          <Text size="sm" c="dimmed">
+            {t("intro")}
+          </Text>
+        </Stack>
+        <Group gap="xs">
+          <SettingsLink
+            section="network"
+            variant="text"
+            label={t("common:settingsLink.networkSettings")}
+          />
+          {idle && (
+            <Button size="sm" leftSection={<IconWorldSearch size={16} />} onClick={check}>
+              {t("start")}
+            </Button>
+          )}
+        </Group>
+      </Group>
+
       <BrowserBackendPanel />
 
-      <NetworkCheckPanel
-        report={report}
-        checking={checking}
-        busy={busy}
-        failed={failed}
-        retryingSourceId={retryingSourceId}
-        onCheck={check}
-        onRetry={retry}
-      />
+      {!idle && (
+        <NetworkCheckPanel
+          report={report}
+          checking={checking}
+          busy={busy}
+          failed={failed}
+          retryingSourceId={retryingSourceId}
+          onCheck={check}
+          onRetry={retry}
+        />
+      )}
     </Stack>
   );
 }

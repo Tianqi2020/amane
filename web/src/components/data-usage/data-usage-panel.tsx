@@ -32,6 +32,7 @@ import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { UsageTable } from "@/components/data-usage/usage-table";
+import { useDiscardMovieNfo } from "@/components/metadata/discard-movie-nfo-card"; // (fork)
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useDataUsage } from "@/hooks/use-data-usage";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
@@ -113,6 +114,8 @@ export function DataUsagePanel() {
     mutationOptions: lineageBackfillMutation(),
     successToast: t("maintenance.submitted"),
   });
+
+  const discardNfo = useDiscardMovieNfo(); // (fork)
 
   function toggleItem(key: string) {
     setSelected((prev) => {
@@ -213,7 +216,16 @@ export function DataUsagePanel() {
             {t("maintenance.lineageBackfill")}
           </Button>
         </Tooltip>
+        <Button
+          size="xs"
+          variant="default"
+          loading={discardNfo.pending}
+          onClick={() => void discardNfo.start()}
+        >
+          {discardNfo.label}
+        </Button>
       </Group>
+      {discardNfo.dialog}
 
       <OrphanCleanupCard busy={runningTasks > 0} />
 

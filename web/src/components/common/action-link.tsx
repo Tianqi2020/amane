@@ -4,8 +4,9 @@ import { IconExternalLink } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 
 export type ActionTarget =
-  | { to: "/system"; tab: "logs" | "network" | "data" }
-  | { to: "/tasks" }
+  | { to: "/system"; tab: "logs" | "network" }
+  | { to: "/data"; tab: "usage" | "trash" }
+  | { to: "/forum-links" }
   | { to: "/actors" }
   | { to: "/catalog/$kind"; kind: "studio" | "publisher" | "tag" | "series" | "director" }
   | { to: "/nfo-reviews"; tab: "unmask" | "facetDedup" };
@@ -25,6 +26,9 @@ export function ActionLink({ target, label }: ActionLinkProps) {
         return;
       case "/system":
         void navigate({ to: "/system", search: { tab: target.tab } });
+        return;
+      case "/data":
+        void navigate({ to: "/data", search: { tab: target.tab } });
         return;
       case "/nfo-reviews":
         void navigate({ to: "/nfo-reviews", search: { tab: target.tab } });

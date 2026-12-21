@@ -1,0 +1,23 @@
+/* 分页按组排: 组名在上, 分页在下, 组间一条竖线. 整条超宽时照常横向滚动. */
+.groups {
+  gap: var(--mantine-spacing-md);
+  align-items: flex-end;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+}
+
+.group + .group {
+  border-inline-start: 1px solid var(--mantine-color-default-border);
+  padding-inline-start: var(--mantine-spacing-md);
+}
+
+.groupLabel {
+  line-height: 1.4;
+}
+
+.groupTabs {
+  display: flex;
+}

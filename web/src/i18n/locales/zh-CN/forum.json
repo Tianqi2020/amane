@@ -58,8 +58,8 @@
     }
   },
   "links": {
-    "title": "链接清单",
-    "description": "论坛搜到的下载链接, 按番号分组. 只复制、不自动打开或提交任何链接 (可点图标打开原帖, 新标签页). 帖子顺序与清晰度顺序在设置 > 论坛里改",
+    "title": "下载",
+    "description": "论坛搜到的下载链接、下载列表、追踪中的片, 以及和 JavLibrary 的同步",
     "quality": {
       "8k_60fps": "8K 60FPS",
       "8k": "8K",
@@ -78,7 +78,8 @@
     "tabs": {
       "links": "链接",
       "tracking": "追踪列表",
-      "downloads": "下载列表"
+      "downloads": "下载列表",
+      "javlibrary": "JavLibrary 同步"
     },
     "filter": {
       "number": "按番号筛选",

@@ -13,10 +13,9 @@
     "title": "清理",
     "tabs": {
       "records": "失效记录",
-      "files": "无效文件与残留目录",
-      "legacy": "整理后的旧文件",
-      "imageTrash": "旧图片回收站"
-    }
+      "files": "无效文件与残留目录"
+    },
+    "toTrash": "旧图片回收站与整理后的旧文件, 在 数据 › 回收站"
   },
   "actionGroups": {
     "menuLabel": "更多操作",
@@ -478,5 +477,13 @@
     "add": "添加文件夹",
     "remove": "移除这个文件夹",
     "dialogTitle": "选择额外文件夹（可多选）"
+  },
+  "trashPage": {
+    "noLibrary": "还没有媒体库",
+    "library": "媒体库",
+    "views": {
+      "images": "旧图片回收站",
+      "legacy": "整理后的旧文件"
+    }
   }
 }
