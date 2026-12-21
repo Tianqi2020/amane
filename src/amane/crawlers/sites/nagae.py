@@ -52,7 +52,10 @@ class NagaeCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
-            name=SiteName.NAGAE, base_url="https://www.nagae-style.com", number_prefixes=NAGAE_PREFIXES
+            name=SiteName.NAGAE,
+            studio_official=True,
+            base_url="https://www.nagae-style.com",
+            number_prefixes=NAGAE_PREFIXES,
         )
 
     def _candidates(self, html: Selector, wanted: tuple[str, int]) -> list[tuple[str, str | None]]:

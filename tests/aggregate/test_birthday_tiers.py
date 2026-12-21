@@ -238,3 +238,46 @@ def test_previous_default_table_saved_in_settings_is_replaced_by_the_new_default
     cfg = ActorScrapingConfig.model_validate({"birthday_source_tiers": dict(PREV_BIRTHDAY_TIERS)})
     assert cfg.birthday_source_tiers == DEFAULT_BIRTHDAY_TIERS
     assert cfg.birthday_source_tiers["wikidata"] == "wiki"
+
+
+# --- 官方档按站类别匹配 (不写死片商站名) ---
+
+import pytest  # noqa: E402
+
+from amane.crawlers import site_roles  # noqa: E402
+from amane.crawlers.registry import registry  # noqa: E402
+
+
+def test_studio_official_sites_and_their_archives_rank_as_official_without_being_named() -> None:
+    studio = {s for s in registry.sites() if (cls := registry.get(s)) is not None and cls.profile().studio_official}
+    assert {"official", "mgstage", "prestige", "sod_select"} <= studio
+    assert not studio & {"dmm", "javdb", "javbus", "wayback_dmm"}  # 发行方 / 聚合站不是片商官网
+    for site in studio:
+        assert site not in DEFAULT_BIRTHDAY_TIERS or site == "official"  # 默认表不再逐站点名
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, site) == 0, site
+    for archive in ("wayback_official", "wayback_mgstage"):
+        assert tier_rank(DEFAULT_BIRTHDAY_TIERS, archive) == 0, archive
+    assert tier_rank(DEFAULT_BIRTHDAY_TIERS, "javdb") > tier_rank(DEFAULT_BIRTHDAY_TIERS, "wayback_dmm")
+
+
+def test_category_tiers_are_adjustable_and_explicit_site_entry_wins() -> None:
+    assert tier_rank({**DEFAULT_BIRTHDAY_TIERS, "official": "wiki"}, "mgstage") == tier_rank(
+        DEFAULT_BIRTHDAY_TIERS, "wikipedia"
+    )
+    assert tier_rank({**DEFAULT_BIRTHDAY_TIERS, "wayback_official": "low"}, "wayback_mgstage") == tier_rank(
+        DEFAULT_BIRTHDAY_TIERS, "javdb"
+    )
+    assert tier_rank({**DEFAULT_BIRTHDAY_TIERS, "mgstage": "low"}, "mgstage") == tier_rank(
+        DEFAULT_BIRTHDAY_TIERS, "javdb"
+    )
+
+
+def test_new_studio_site_is_filed_under_official_automatically(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert tier_rank(DEFAULT_BIRTHDAY_TIERS, "newstudio") == tier_rank(DEFAULT_BIRTHDAY_TIERS, "javdb")
+    monkeypatch.setattr(site_roles, "STUDIO_OFFICIAL_SITES", site_roles.STUDIO_OFFICIAL_SITES | {"newstudio"})
+    assert tier_rank(DEFAULT_BIRTHDAY_TIERS, "newstudio") == 0
+
+
+def test_official_studio_birthday_outvotes_aggregators() -> None:
+    results = {"mgstage": _m("1990-08-14"), "minnano": _m("1991-08-14"), "av_league": _m("1991-08-14")}
+    assert _vote(results).winner == "1990-08-14"

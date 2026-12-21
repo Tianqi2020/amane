@@ -65,3 +65,22 @@ def test_birthday_tiers_merge_with_defaults_and_ignore_unknown_keys() -> None:
     assert tiers["minnano"] == "official" and tiers["avbase"] == "low"  # 保存的覆盖默认, 其余取默认
     assert "nope" not in tiers
     assert set(config_manager.DEFAULT_BIRTHDAY_TIERS) <= {str(s) for s in SiteName}
+
+
+def test_category_keys_and_studio_sites_in_saved_tiers_do_not_warn_and_unknown_warns_once() -> None:
+    import structlog.testing
+
+    config_manager._WARNED_TIER_SITES.clear()
+    saved = {"official": "official", "wayback_official": "official", "mgstage": "official", "minnano": "high"}
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(3):
+            hot = HotSettings.load_lenient({"actor_scraping": {"birthday_source_tiers": saved}})
+    assert [e for e in logs if "birthday_source_tiers" in e["event"]] == []
+    assert hot.actor_scraping.birthday_source_tiers["official"] == "official"
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(3):
+            HotSettings.load_lenient({"actor_scraping": {"birthday_source_tiers": {"nope": "low"}}})
+    assert len([e for e in logs if "birthday_source_tiers" in e["event"]]) == 1
+    with structlog.testing.capture_logs() as logs:
+        HotSettings.load_lenient({"actor_scraping": {"birthday_source_tiers": {"nope": "low", "nope2": "low"}}})
+    assert [e["site"] for e in logs if "birthday_source_tiers" in e["event"]] == ["nope2"]

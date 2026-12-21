@@ -336,6 +336,7 @@ class OfficialCrawler(Crawler):
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
             name=SiteName.OFFICIAL,
+            studio_official=True,
             base_url="",
             urls=[f"https://{d}" for d in MANUFACTURER_DOMAINS.values()],
             traits=frozenset({SourceTrait.NEEDS_PARTIAL}),

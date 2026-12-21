@@ -46,7 +46,9 @@ def _row(label: str) -> str:
 class DeepsCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.DEEPS, base_url="https://deeps.net", number_prefixes=DEEPS_PREFIXES)
+        return CrawlerProfile(
+            name=SiteName.DEEPS, studio_official=True, base_url="https://deeps.net", number_prefixes=DEEPS_PREFIXES
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         slug = page_slug(query.number)

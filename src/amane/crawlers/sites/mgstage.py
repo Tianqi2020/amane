@@ -147,6 +147,7 @@ class MGStageCrawler(Crawler):
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
             name=SiteName.MGSTAGE,
+            studio_official=True,
             base_url="https://www.mgstage.com",
             cookies={"adc": "1"},
             number_prefixes=MGSTAGE_PREFIXES,

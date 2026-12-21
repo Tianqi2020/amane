@@ -27,8 +27,11 @@ from ..crawlers.editions import EditionKind  # (fork) 版本登记表
 from ..crawlers.site_roles import (
     ACTOR_IMAGE_SITES,
     ACTOR_PROFILE_SITES,
+    BIRTHDAY_CATEGORY_KEYS,
     FILM_METADATA_SITES,
+    OFFICIAL_ARCHIVE_SITES,
     RESCUE_SITES,
+    STUDIO_OFFICIAL_SITES,
     assert_sites_allowed,
     site_list_schema,
     site_list_value_schema,
@@ -3211,18 +3214,11 @@ PREV_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
 """12-19 的默认档次表 (官方 / 高可信 / 低可信三档): 设置里存着的恰好是它就当没改过, 换成 12-20 的五档表 (用户 12-20 定)."""
 
 DEFAULT_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
-    # 1 片商官方页面 (作品页 / 女优介绍页; 用户 12-20 定). 目前没有演员资料来源爬虫产出这些站的结果, 先把键写全, 接入后直接按官方档计票.
+    # 1 片商官方页面 (作品页 / 女优介绍页; 用户 12-20 定). 这两个键是站类别, 不是站名: ``official`` 涵盖全部声明了
+    # ``CrawlerProfile.studio_official`` 的片商官方站, ``wayback_official`` 涵盖它们的网页存档镜像 (``mirror_of``);
+    # 新增片商站声明标记就自动归档 (见 ``crawlers/site_roles.birthday_category``), 不在这里逐站点名. 单个站点写进表里则覆盖类别.
     "official": "official",
     "wayback_official": "official",
-    "mgstage": "official",
-    "prestige": "official",
-    "deeps": "official",
-    "gloryquest": "official",
-    "nagae": "official",
-    "waap": "official",
-    "mousouzoku": "official",
-    "aurora": "official",
-    "sod_select": "official",
     # 2 女优本人 X / Instagram (personal 档)、3 事务所官网模特介绍页 (agency 档): 还没有爬虫, 表键必须是已有的站名, 先只在档次名里留位置
     # 4 FANZA / DMM 女优档案 (r18dev 的女优资料取自 DMM)
     "dmm": "dmm_profile",
@@ -3246,6 +3242,10 @@ DEFAULT_BIRTHDAY_TIERS: dict[str, BirthdayTier] = {
 """各演员资料站的生日可信度默认表 (``actor_scraping.birthday_source_tiers`` 可改); 不在表里的站按低可信算 (其余聚合站). 生日先比档次, 同档内按独立来源组多数表决."""
 
 
+_WARNED_TIER_SITES: set[str] = set()
+"""``birthday_source_tiers`` 里已警告过的未知键 (进程内): 设置每次加载都会过校验, 同一个键只记一次."""
+
+
 class ActorScrapingConfig(SettingsModel):
     """资料来源顺序填空, 头像来源优先."""
 
@@ -3265,7 +3265,7 @@ class ActorScrapingConfig(SettingsModel):
         description=(
             "演员生日来源的可信度档次, 由高到低: official 片商官方页面 > personal 女优本人 X / Instagram > agency 事务所官网 > dmm_profile FANZA / DMM 女优档案 > "
             "high 高可信聚合站 > low 低可信聚合站 > wiki Wikipedia / Wikidata. 先比档次, 同档内按独立来源组多数表决; "
-            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按低可信. 前四档 (官方档) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
+            "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; official 与 wayback_official 是站类别 (全部片商官方站 / 它们的网页存档, 新增片商站自动归入), 单个站写进表里则覆盖类别; 表里没有的站按低可信. 前四档 (官方档) 只差年份时以官方为准; 单一来源与别的取值差一年以上仍转人工审"
         ),
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
@@ -3486,13 +3486,19 @@ class ActorScrapingConfig(SettingsModel):
         """落盘的档次表与默认表合并 (保存的值覆盖默认, 此后新增的站自动有默认档次); 键限定为演员资料站, 不认识的键记 warning 后忽略."""
         if not isinstance(v, dict):
             return v
-        allowed = {str(site) for site in ACTOR_PROFILE_SITES}
+        allowed = {str(site) for site in ACTOR_PROFILE_SITES} | set(BIRTHDAY_CATEGORY_KEYS)
+        derived = STUDIO_OFFICIAL_SITES | OFFICIAL_ARCHIVE_SITES
         kept: dict[str, Any] = {}
         for key, tier in v.items():
             name = _site_value(key)
             if name in allowed:
                 kept[name] = tier
-            else:
+            elif name in derived:
+                # 旧版把片商站逐个写进默认表 (值都是 official): 与类别一致的当没改过, 丢掉让类别生效; 用户改过的当单站覆盖留下.
+                if tier != "official":
+                    kept[name] = tier
+            elif name not in _WARNED_TIER_SITES:
+                _WARNED_TIER_SITES.add(name)  # 同一个未知键只在它出现 (设置改动) 时记一次, 不随每次加载重复
                 logger.warning("birthday_source_tiers: unknown site ignored", site=name)
         if {_site_value(key): tier for key, tier in v.items()} in (LEGACY_BIRTHDAY_TIERS, PREV_BIRTHDAY_TIERS):
             return dict(DEFAULT_BIRTHDAY_TIERS)  # 存着的恰好是旧默认表: 当没改过, 用新的默认表

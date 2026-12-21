@@ -40,6 +40,7 @@ from fractions import Fraction
 from typing import NamedTuple, cast
 from urllib.parse import urlsplit
 
+from ..crawlers import site_roles
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..enums import LIBRARY_SITE, SiteName
@@ -143,7 +144,11 @@ TIERED_FIELDS: tuple[str, ...] = ("birthday", "height")
 def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
     """站点的档次序号 (``BIRTHDAY_TIER_NAMES`` 下标, 0 最高); 不在表里按低可信 (其余聚合站, 用户 12-19)."""
     table = DEFAULT_BIRTHDAY_TIERS if tiers is None else tiers  # 仅供 ``apply_year_only_rule`` 取档次排序
-    name = table.get(site, table.get(source_group(site), "low"))
+    name = table.get(site) or table.get(source_group(site))
+    if name is None:
+        category = site_roles.birthday_category(site)  # 片商官方站 / 其网页存档按站类别归档, 不逐站点名
+        name = table.get(category) if category is not None else None
+    name = name or "low"
     return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else _LOW_RANK
 
 

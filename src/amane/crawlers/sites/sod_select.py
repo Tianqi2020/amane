@@ -95,7 +95,10 @@ class SodSelectCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
-            name=SiteName.SOD_SELECT, base_url="https://sod-select.com", number_prefixes=SOD_SELECT_PREFIXES
+            name=SiteName.SOD_SELECT,
+            studio_official=True,
+            base_url="https://sod-select.com",
+            number_prefixes=SOD_SELECT_PREFIXES,
         )
 
     def _keep(self, url: str, text: str) -> None:
