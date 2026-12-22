@@ -66,6 +66,7 @@ from ..crawlers.parsing import is_same_name  # (fork)
 from ..crawlers.priority_lock import fetch_as_actor
 from ..crawlers.queue_clock import QueueClock  # (fork)
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
+from ..crawlers.stashbox.site import is_stashbox_image  # (fork)
 from ..db.actor_person import (
     actor_to_aggregated,
     apply_aggregated_to_actor,
@@ -737,9 +738,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ):
                 landed = False
                 for url in merged.image_urls:
-                    if landed and is_minnano_thumbnail(url):
-                        # (fork) 前面已有图落盘: 125px 缩略图 (minnano 主机门每 6 秒一次) 留在候选里, 界面要用时经图片代理按需下载
-                        rec.info("actor image skipped: minnano thumbnail (earlier image landed)", url=url)
+                    if landed and (is_minnano_thumbnail(url) or is_stashbox_image(url)):
+                        # (fork) 前面已有图落盘: 125px 缩略图 (minnano 主机门每 6 秒一次) 与 stash-box 的图 (占查询额度) 留在候选里,
+                        # 界面要用时经图片代理按需下载
+                        rec.info("actor image skipped: slow image host (earlier image landed)", url=url)
                         continue
                     got = await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
                     landed = landed or got is not None

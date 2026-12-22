@@ -11,6 +11,15 @@ if TYPE_CHECKING:
     from ...config import SiteConfig
 
 
+_IMAGE_DOMAINS = ("javstash.org", "stashdb.org")
+
+
+def is_stashbox_image(url: str) -> bool:
+    """(fork) 图在 stash-box 站上: 与查询共用每分钟 60 次的额度, 同一位演员已有图时不必再下."""
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == domain or host.endswith(f".{domain}") for domain in _IMAGE_DOMAINS)
+
+
 def missing_credential(config: SiteConfig | None) -> str | None:
     """缺的设置项名 (``api_token`` / ``api_user``); 都已填写时为 None. 缺任一项都不发请求."""
     if config is None or not (config.api_token or "").strip():

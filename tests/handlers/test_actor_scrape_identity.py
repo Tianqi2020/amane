@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -573,3 +574,45 @@ async def test_female_only_wiki_cast_settles_an_unknown_gender(
     assert actor is not None
     assert actor.gender is gender and actor.birthday is None and actor.height == 158
     assert actor.field_sources.get("gender") == ("film_side:female_only_cast" if gender is ActorGender.FEMALE else None)
+
+
+@pytest.mark.parametrize(
+    ("landed", "expected"),
+    [
+        (True, ["https://img.example/a.jpg", "https://img.example/b.jpg"]),
+        (
+            False,
+            [
+                "https://img.example/a.jpg",
+                "https://javstash.org/images/1",
+                "https://cdn.stashdb.org/images/2",
+                "https://img.example/b.jpg",
+            ],
+        ),
+    ],
+    ids=["已有图: 不下 stash-box 的图", "前面的图都没下到: 照常下"],
+)
+async def test_stashbox_images_are_fetched_only_without_another_avatar(
+    repo: Repository, landed: bool, expected: list[str]
+) -> None:
+    """stash-box 的图与查询共用每分钟 60 次的额度: 有头像的演员不为它们多发请求, 网址仍留在候选里."""
+    actor_id = await _actor_with_films(repo, "甲野花", ["GD-1"])
+    urls = [
+        "https://img.example/a.jpg",
+        "https://javstash.org/images/1",
+        "https://cdn.stashdb.org/images/2",
+        "https://img.example/b.jpg",
+    ]
+    meta = ActorMetadata(name="甲野花", film_numbers=["GD-1"], films_complete=True, image_urls=urls)
+    store = AsyncMock()
+    store.acquire.return_value = Path("a.jpg") if landed else None
+    hot = _hot(SiteName.AVBASE)
+    hot = hot.model_copy(update={"actor_scraping": hot.actor_scraping.model_copy(update={"download_images": True})})
+    handler = ActorScrapeHandler(
+        repo, _Factory({str(SiteName.AVBASE): _Crawler(meta)}), store, hot, web_client=AsyncMock()
+    )
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert result.success, result.error
+    assert [call.args[0] for call in store.acquire.await_args_list] == expected
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.image_urls == urls
