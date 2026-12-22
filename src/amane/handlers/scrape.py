@@ -114,6 +114,8 @@ from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_sourc
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     RULE_REASON_PREFIX,
+    DuplicateResolution,
+    DuplicateReviewStatus,
     FacetDedupSource,
     FacetKind,
     IdentityResolution,
@@ -260,6 +262,21 @@ from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
+
+
+async def _register_library_duplicates(repo: Repository, meta: Metadata) -> list[int]:
+    """(fork) 库内重复登记 (``register_duplicates``). 影片绑定的文件不足 2 个时谈不上重复: 不去读磁盘 (离线采用一批上千部, 逐部到 NAS 上核对文件在不在
+    是白费), 只把留着的待确认项记为 ``SOURCE_CHANGED``."""
+    if meta.id is None:
+        return []
+    files = await repo.get_media_by_metadata_id(meta.id)
+    if len(files) > 1:
+        return await register_duplicates(repo, meta)
+    for media in files:
+        review = await repo.get_duplicate_review_by_media(media.id) if media.id is not None else None
+        if review is not None and review.id is not None and review.status is DuplicateReviewStatus.PENDING:
+            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+    return []
 
 
 def _scope_answered(site: object, frozen_sites: Collection[str], payload: ScrapePayload) -> bool:
@@ -1650,7 +1667,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if self._hot().nfo.duplicate_check:
             try:
                 # (fork) 同番号同版本的库内重复在这里就登记进重复审核 (之前要等到整理时才发现, STSK-031 一部片在单集库与系列库各有一份)
-                held = await register_duplicates(self._repo, meta)
+                held = await _register_library_duplicates(self._repo, meta)
                 if held:
                     current().info("duplicate copies registered for review", number=meta.number, media_file_ids=held)
             except Exception:
