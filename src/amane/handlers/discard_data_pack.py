@@ -24,7 +24,6 @@ from ..build_info import code_version
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardRecord, PackFile
 from ..db.models import Metadata, MetadataSortField, SortOrder
-from ..library.discard import ArchiveState, RootProbe, check_archive
 from ..library.discard_pack import (
     METADATA_NAME,
     PackImage,
@@ -215,15 +214,10 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
         """补缺的 ``.data``; 返回压缩包是否都在当前待上传目录里 (不在就不打 ``.internal``)."""
         assert film.id is not None and film.discarded_at is not None
         config = self._hot.discard
-        probe = RootProbe()
         all_present = True
         todo: list[DiscardedArchive] = []
         for archive in record.archives:
-            check = await asyncio.to_thread(check_archive, archive.archive_path, config.archive_root, probe)
-            in_place = check.state is ArchiveState.PRESENT and check.path == archive.archive_path
-            if not in_place or not await asyncio.to_thread(
-                _within_root, Path(archive.archive_path), config.archive_root
-            ):
+            if not await asyncio.to_thread(_in_place, Path(archive.archive_path), config.archive_root):
                 all_present = False
                 result.skipped += 1
                 self._note(
@@ -316,6 +310,9 @@ def _adoptable(config: DiscardConfig, pack: Path, film: Metadata) -> tuple[str |
     return password_fingerprint(tool.password), config.key_id_for(tool.password)
 
 
-def _within_root(rar: Path, root: str) -> bool:
-    """``rar`` 解析后 (链接、``..``) 仍在当前待上传目录里."""
-    return bool(root) and path_is_under(resolved_path(rar), resolved_path(Path(root)))
+def _in_place(rar: Path, root: str) -> bool:
+    """``rar`` 还在弃置时的位置, 解析后 (链接、``..``) 也在当前等待上传文件夹里."""
+    try:
+        return bool(root) and rar.is_file() and path_is_under(resolved_path(rar), resolved_path(Path(root)))
+    except OSError:
+        return False
