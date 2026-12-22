@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
@@ -586,5 +587,5 @@ class Applier:
             except Cloud115Error as exc:
                 logger.info("cloud115 refresh after undo failed", dir_path=path, error=str(exc))
                 continue
-            listed = listed_entries(entries, path, self._classifier, self._scope)
+            listed = await asyncio.to_thread(listed_entries, entries, path, self._classifier, self._scope)
             await self._repo.cloud115_store_listing(self._scan_id, dir_id, path, listed)

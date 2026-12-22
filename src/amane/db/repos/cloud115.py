@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable
 
     from sqlalchemy import ColumnElement
+    from sqlalchemy.ext.asyncio import AsyncConnection
+    from sqlalchemy.orm import Mapped
     from sqlmodel.ext.asyncio.session import AsyncSession
 
     from ...parsing import ContentType
@@ -203,6 +205,12 @@ def _under(path: str) -> ColumnElement[bool]:
     """``path`` 之下 (不含它自己) 的行: 用前缀比较, 不用 LIKE (名字里可能有 ``%`` ``_``)."""
     prefix = f"{path.rstrip('/')}/"
     return func.substr(col(Cloud115File.path), 1, len(prefix)) == prefix
+
+
+async def _metadata_column[T](connection: AsyncConnection, column: Mapped[T]) -> dict[int, T]:
+    """``metadata`` 一列的全部值, 按条目 id. 列上要有索引, 才不读整行."""
+    rows = await connection.execute(sa_select(col(Metadata.id), column))
+    return {metadata_id: value for metadata_id, value in rows if metadata_id is not None}
 
 
 class Cloud115RepoMixin(RepositoryMixinBase):
@@ -612,40 +620,33 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         return {key: int(count) for key, count in rows}
 
     async def cloud115_library_films(self) -> dict[str, list[LibraryFilm]]:
-        """片库每个番号的比对键 → 条目 (同号多个条目都列出)."""
+        """片库每个番号的比对键 → 条目 (同号多个条目都列出).
+
+        逐列各走自己的索引: 一次选多列就要读整行, 而 ``content_type``、``discarded_at`` 排在体积很大的 ``raw`` 之后,
+        等于把全部抓取结果从磁盘读一遍. 115 页在盘点时每几秒取一次状态, 读整行会一直占着磁盘和连接.
+        """
+        async with self._session() as session:
+            connection = await session.connection()
+            numbers = await _metadata_column(connection, col(Metadata.number))
+            types = await _metadata_column(connection, col(Metadata.content_type))
+            series = await _metadata_column(connection, col(Metadata.series))
+            studios = await _metadata_column(connection, col(Metadata.studio))
+            gone = select(Metadata.id).where(col(Metadata.discarded_at).is_not(None))
+            discarded = set((await session.exec(gone)).all())
         films: dict[str, list[LibraryFilm]] = {}
-        after = 0
-        while True:
-            async with self._session() as session:
-                stmt = (
-                    sa_select(
-                        col(Metadata.id),
-                        col(Metadata.number),
-                        col(Metadata.discarded_at),
-                        col(Metadata.content_type),
-                        col(Metadata.series),
-                        col(Metadata.studio),
+        for metadata_id, number in sorted(numbers.items()):
+            content_type = types.get(metadata_id)
+            if number and content_type is not None:
+                films.setdefault(library_key(number), []).append(
+                    LibraryFilm(
+                        metadata_id=metadata_id,
+                        number=number,
+                        discarded=metadata_id in discarded,
+                        content_type=content_type,
+                        series=(series.get(metadata_id) or "").strip(),
+                        studio=(studios.get(metadata_id) or "").strip(),
                     )
-                    .where(col(Metadata.id) > after)
-                    .order_by(col(Metadata.id))
-                    .limit(_PAGE)
                 )
-                rows = (await (await session.connection()).execute(stmt)).all()
-            if not rows:
-                break
-            after = rows[-1][0]
-            for metadata_id, number, discarded_at, content_type, series, studio in rows:
-                if number and metadata_id is not None:
-                    films.setdefault(library_key(number), []).append(
-                        LibraryFilm(
-                            metadata_id=metadata_id,
-                            number=number,
-                            discarded=discarded_at is not None,
-                            content_type=content_type,
-                            series=(series or "").strip(),
-                            studio=(studio or "").strip(),
-                        )
-                    )
         return films
 
     async def cloud115_vr_films(self) -> set[int]:
