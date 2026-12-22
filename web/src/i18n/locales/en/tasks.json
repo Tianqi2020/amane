@@ -427,6 +427,8 @@
     },
     "fileMarksDeferred_one": "{{count}} subtitle was just modified or could not be read; scan again shortly",
     "fileMarksDeferred_other": "{{count}} subtitles were just modified or could not be read; scan again shortly",
+    "missingKept_one": "{{count}} file could not be seen, but the library folder was unreadable or too many were missing at once, so its record was kept. Check that the network drive is connected, then run \"Remove dead entries\" on that library; if you emptied the folder yourself, put any file in it first",
+    "missingKept_other": "{{count}} files could not be seen, but the library folder was unreadable or too many were missing at once, so their records were kept. Check that the network drive is connected, then run \"Remove dead entries\" on that library; if you emptied the folder yourself, put any file in it first",
     "fileMarks": {
       "trigger": "Why: {{value}}",
       "skipped": "Not run: {{value}}",

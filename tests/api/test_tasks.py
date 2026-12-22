@@ -645,6 +645,7 @@ class TestTaskResult:
                     "scrape": 1,
                     "file_marks": 0,
                     "file_marks_deferred": 0,
+                    "kept_missing": 0,
                     "duplicates": 0,
                 },
             ),

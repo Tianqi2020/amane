@@ -361,6 +361,7 @@
       "nameCheckUnavailable": "sougouwiki 来源不可用, 没有核对艺名"
     },
     "fileMarksDeferred": "{{count}} 个字幕刚改过或暂时读不出, 稍后再扫描一次",
+    "missingKept": "{{count}} 个文件看不到, 但库文件夹读不到或数量异常, 没有删除记录. 先确认网络盘已连上, 再对该库运行「清理失效记录」; 库文件夹是自己清空的, 先往里放任意一个文件再运行",
     "fileMarks": {
       "trigger": "触发原因: {{value}}",
       "skipped": "没有执行: {{value}}",

@@ -291,6 +291,11 @@
       "title": "Library \"{{library}}\" has {{groups}} group(s) of same-number files",
       "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and version (version/source); the notice clears on the next scan once the duplicates are gone."
     },
+    "missingFilesHeld": {
+      "title": "{{files}} files in \"{{library}}\" disappeared at once",
+      "body": "That is unusually many, so their records were kept, and so are any others that go missing from this library meanwhile. The network drive may not be connected properly, or its permissions changed. This notice clears within 15 minutes once the files are back, or after you choose \"Remove dead entries\" for this library on the Libraries page (if you deleted them yourself).",
+      "bodyEmptyRoot": "The library folder is empty, which looks the same as a network drive that is not mounted, so the records were kept. This notice clears within 15 minutes once the files are back. If you emptied it yourself, put any file in the library folder, then choose \"Remove dead entries\" for this library on the Libraries page."
+    },
     "forumLoginRequired": {
       "title": "Forum login has expired",
       "body": "Forum download has stopped (no more requests). Open Settings › Forum download and click Login to sign in again in the window; the next search resumes by itself."

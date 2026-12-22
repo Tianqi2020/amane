@@ -6,16 +6,26 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..db import TaskType
-from ..library import MEDIA_EXTENSIONS, InventoryStore, LibraryHit, LibraryScan, OrphanScan, scan_inventory
+from ..library import (
+    MEDIA_EXTENSIONS,
+    InventoryStore,
+    LibraryFileKind,
+    LibraryHit,
+    LibraryScan,
+    OrphanScan,
+    scan_inventory,
+)
+from ..library.cleanup import JunkKind, classify_junk
 from ..library.rules import POINTER_EXTENSIONS
 from ..library.subtitle_judgement import SubtitleOutcome, is_read_error
 from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
-from ..utils.threads import path_exists, path_is_dir
+from ..utils.threads import in_thread, path_is_dir
 from ._common import ExternalSubtitleState, judge_external_subtitle, register_media_file
 from .duration_review import check_durations
 from .file_marks import auto_marks_ineligible_reason
+from .missing_files import RemovalBasis, judge_missing
 from .models import FileMarksPayload, RefreshPayload, RefreshResult, ScanMode, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .scan_duplicates import refresh_scan_only_alerts, related_library_ids
@@ -108,6 +118,18 @@ def subtitle_rules_changed(previous: Mapping[str, Any] | None, current: Mapping[
     return "extensions" in previous and previous["extensions"] != current.get("extensions")
 
 
+@in_thread
+def _is_ruled_out(path: Path, scope: Path, scan: LibraryScan) -> bool:
+    """文件还在、扫描 ``scope`` 却没命中: 是不是被库规则, 或遍历不进入的目录排除的."""
+    if scan.classify(path) is not LibraryFileKind.MEDIA:
+        return True
+    return any(
+        classify_junk(parent, is_dir=True) is JunkKind.VETO
+        for parent in path.parents
+        if parent != scope and path_is_under(parent, scope)
+    )
+
+
 class _ScanMarks:
     """一次扫描里自动更新文件标记的收集: 要排的任务与推迟 (字幕还在写入或暂时读不出) 的个数."""
 
@@ -152,7 +174,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             subtitle_extensions=library.subtitle_extensions if library is not None else None,
         )
 
-        added = removed = scrape = subtitles = 0
+        added = removed = scrape = subtitles = kept_missing = 0
         duration_changed: set[int] = set()
         marks = _ScanMarks()
 
@@ -204,6 +226,9 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 ):
                     # 子目录范围的巡检不代表整库, 因此不覆盖面板用的清单.
                     self._inventory_store.put(inventory)
+                hit_paths = {nfc_path(str(hit.path)) for hit in inventory.media_hits}
+                # (fork) 只改了大小写的路径 (不分大小写的盘): 仍是同一个文件, 改原来的行, 不另建一行.
+                renamed = {path_key(path): media for path, media in existing_by_path.items() if path not in hit_paths}
                 for hit in inventory.media_hits:
                     file_path = hit.path
                     file_key = nfc_path(str(file_path))
@@ -212,6 +237,11 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         seen.add(file_key)
                     if walked % _WALK_LOG_EVERY == 0:
                         logger.info("scan walking", path=payload.path, seen=walked, added=added)
+                    if file_key not in existing_by_path and (old := renamed.pop(path_key(file_path), None)) is not None:
+                        assert old.id is not None
+                        write = await self._repo.update_media_file_path(old.id, str(file_path))
+                        if write.updated is not None:
+                            existing_by_path[file_key] = write.updated
                     if file_key not in existing_by_path:
                         media = await register_media_file(
                             self._repo, payload.library_id, file_path, library=library, scan_hit=hit
@@ -236,11 +266,38 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         and (recursive or path_key(Path(f.path).parent) == scope_key)
                     ]
                 else:
-                    missing = []
-                    for f in existing:
-                        still_there = await path_exists(Path(f.path))
-                        if not still_there:
+                    missing = existing
+                # (fork) 读不到的不算失效 (网络盘断开时整库都看不到); 用户点名移除, 不限数量.
+                verdict = await judge_missing(library, missing, total=len(existing), basis=RemovalBasis.REQUESTED)
+                missing = verdict.removable
+                if seen is not None:
+                    # 文件在、遍历却没命中: 确实被库规则排除的照旧移除, 仍是媒体的保留. 「没有读取失败」不说明遍历完整:
+                    # 遍历时露出空挂载点、核对前又挂回, 整库都是这种情形.
+                    unseen = 0
+                    seen_keys = {path_key(path) for path in seen}
+                    for f in verdict.present:
+                        # 同一个文件已按现在的大小写登记着另一行, 或被规则排除.
+                        if path_key(f.path) in seen_keys or await _is_ruled_out(Path(f.path), scan_dir, scan):
                             missing.append(f)
+                        else:
+                            unseen += 1
+                    if unseen:
+                        logger.warning(
+                            "scan walk missed existing files, kept in db",
+                            library_id=payload.library_id,
+                            path=payload.path,
+                            count=unseen,
+                        )
+                if verdict.held:
+                    kept_missing = len(verdict.held)
+                    logger.warning(
+                        "missing files kept in db",
+                        library_id=payload.library_id,
+                        path=payload.path,
+                        held=kept_missing,
+                        total=len(existing),
+                        reasons=verdict.reasons,
+                    )
                 if missing:
                     logger.info("remove invalid db entries", count=len(missing))
                     for media in missing:
@@ -330,6 +387,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             path=payload.path,
             added=added,
             removed=removed,
+            kept_missing=kept_missing,
             scrape=scrape,
             subtitles=subtitles,
             file_marks=len(marks.payloads),
@@ -343,6 +401,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             result=RefreshResult(
                 added=added,
                 removed=removed,
+                kept_missing=kept_missing,
                 scrape=scrape,
                 file_marks=len(marks.payloads),
                 file_marks_deferred=marks.deferred,
