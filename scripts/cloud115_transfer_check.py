@@ -1,0 +1,55 @@
+"""(fork) 用已登录的 115 账号跑一次传输自检 (``cloud115/transfer/check.py``). 只打印每一步的结果, 不打印账号与 cookie.
+
+用法: uv run python scripts/cloud115_transfer_check.py --data-dir <数据目录> --workdir <临时文件夹>
+代理默认取设置里的 ``cloud115.proxy``, 用 ``--proxy`` 换一个, ``--direct`` 直连; ``--speed-mb`` 另外测一次速度.
+"""
+
+import argparse
+import asyncio
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from curl_cffi.requests import AsyncSession
+
+from amane.cloud115.session_store import load_session
+from amane.cloud115.transfer.api import TransferApi
+from amane.cloud115.transfer.check import TransferCheck
+from amane.cloud115.web_api import WebApi
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--workdir", type=Path, required=True)
+    parser.add_argument("--proxy")
+    parser.add_argument("--direct", action="store_true")
+    parser.add_argument("--speed-mb", type=int, default=0)
+    args = parser.parse_args()
+    session = load_session(args.data_dir)
+    if session is None:
+        print("还没登录 115")
+        return 2
+    config = tomllib.loads((args.data_dir / "config.toml").read_text(encoding="utf-8")).get("cloud115", {})
+    proxy = None if args.direct else args.proxy or config.get("proxy") or None
+    web = WebApi(session, gap=(1.5, 3.0), proxy=proxy)
+    http: AsyncSession[Any] = AsyncSession(proxy=proxy)
+    try:
+        report = await TransferCheck(
+            web,
+            TransferApi(web),
+            http,
+            root=str(config.get("archive_root") or "Amane").strip("/"),
+            workdir=args.workdir,
+            speed_size=args.speed_mb * 1024 * 1024,
+        ).run()
+    finally:
+        await http.close()
+        await web.close()
+    for step in report.steps:
+        print("通过" if step.ok else "失败", step.name, step.detail, sep=" | ")
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))
