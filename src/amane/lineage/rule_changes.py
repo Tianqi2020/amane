@@ -29,7 +29,7 @@ from ..db.models import TaskType
 from .recompute import RESULTS as RECOMPUTE_RESULTS
 from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
 from .rule_changes_movie import MOVIE_RULES, MOVIE_RULES_AFTER  # (fork) 影片规则登记数据
-from .rule_reruns import rerun_rule_ids
+from .rule_reruns import first_seen_times, rerun_rule_ids
 from .store import JUDGMENTS
 
 if TYPE_CHECKING:
@@ -260,6 +260,7 @@ async def rule_change_statuses(
         if store is not None and any(c.subject != "movie" or c.after for c in changes)
         else None
     )
+    seen = await first_seen_times(store) if store is not None and recorded is not None else {}
     for change in changes:
         if change.subject == "facet":  # (fork) 分类登记不按对象时间比: 只看这条登记有没有记过「已重跑」
             out.append(RuleChangeStatus(change, 1, None if recorded is None else int(change.id not in recorded)))
@@ -279,6 +280,8 @@ async def rule_change_statuses(
         if times is None:
             out.append(RuleChangeStatus(change, len(ids), None if ids else 0))
             continue
-        pending = sum(1 for i in ids if (t := times.get(i)) is None or t < change.effective_at)
+        # (fork) 演员的自动重跑从第一次见到这条登记的时刻算起 (``rule_reruns.note_first_seen``), 这里同一口径
+        since = max(change.effective_at, seen.get(change.id, change.effective_at))
+        pending = sum(1 for i in ids if (t := times.get(i)) is None or t < since)
         out.append(RuleChangeStatus(change, len(ids), pending))
     return out

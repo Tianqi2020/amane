@@ -34,7 +34,7 @@ import structlog
 
 from ..db.models import FacetKind, TaskStatus, TaskType
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
-from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids
+from ..lineage.rule_reruns import mark_rerun, note_first_seen, rerun_rule_ids
 from .models import (
     ActorScrapePayload,
     FacetDedupPayload,
@@ -229,7 +229,9 @@ class FacetRuleRerun:
         if groups and not retry and groups[0][1].get(_UNFINISHED_PARAM):
             return _ActorStep(blocks=False)
         outcomes = await self._repo.actor_rerun_outcomes([group_id for group_id, _ in groups])
-        stale = await self._repo.stale_actor_ids(max(c.effective_at for c in pending))
+        # 旧版在生效时刻之后、换上新版之前处理过的也算没按新规则算过
+        seen = await note_first_seen(store, ids, self.started_at)
+        stale = await self._repo.stale_actor_ids(max(max(c.effective_at, seen[c.id]) for c in pending))
         left = [i for i in stale if outcomes.get(i) is not TaskStatus.DONE]
         failed = [i for i in left if i in outcomes]
         untried = [i for i in left if i not in outcomes]

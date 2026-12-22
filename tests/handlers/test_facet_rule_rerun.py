@@ -217,6 +217,25 @@ async def _actor(repo: Repository, name: str = "虚构演员", *, snapshot: bool
         return row.id
 
 
+@pytest.mark.asyncio
+async def test_actors_the_old_version_touched_after_the_registered_time_are_rerun_too(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    """登记的生效时刻早于换上新版的时刻: 两者之间被旧版处理过的演员也要重算; 之后重启仍按第一次见到登记的时刻, 不重来."""
+    late = await _actor(repo, "虚构演员甲", at=_AT + timedelta(hours=6))
+    boot = _AT + timedelta(days=1)
+    rerun = FacetRuleRerun(repo, lambda: lineage, (_actor_change("A1"),), started_at=boot)
+    group = await rerun.queue()
+    assert group is not None
+    assert [t.payload["actor_id"] for t in await repo.find_tasks(group_id=group)] == [late]
+    done_by_new = await _actor(repo, "虚构演员乙", at=boot + timedelta(minutes=5))
+    await _finish_all(repo, group)  # 做完但没盖章: 按任务结果认, 不再排
+    again = FacetRuleRerun(repo, lambda: lineage, (_actor_change("A1"),), started_at=boot + timedelta(days=1))
+    assert await again.queue() is None
+    assert await rerun_rule_ids(lineage) == {"A1"}
+    assert done_by_new not in {t.payload["actor_id"] for t in await repo.find_tasks(task_types=[TaskType.ACTOR_SCRAPE])}
+
+
 async def _finish_all(repo: Repository, group_id: int) -> None:
     for _ in await repo.find_tasks(group_id=group_id):
         claimed = await repo.claim_next_task()
@@ -336,7 +355,8 @@ async def test_only_actors_processed_before_the_rule_with_a_profile_snapshot_are
     old = await _actor(repo, "旧的", at=_AT - timedelta(days=1))
     await _actor(repo, "已按新规则处理的", at=_AT + timedelta(hours=1))
     await _actor(repo, "没有资料站快照的", snapshot=False)
-    rerun = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
+    changes = (_actor_change("A1"), _facet("F1", "dedup"))
+    rerun = FacetRuleRerun(repo, lambda: lineage, changes, started_at=_AT)  # 换上新版的时刻
     group = await rerun.queue()
     assert group is not None
     tasks = await repo.find_tasks(group_id=group)
