@@ -39,6 +39,7 @@ USER_ENTRIES = {
     "api/routes/unresolved_reviews.py": "审核页确认「就是这个演员」",
     "api/routes/facet_dedup_reviews.py": "审核页撤销合并, 查询参数",
     "api/support/task_resolve.py": "任务页提交的演员刮削",
+    "db/repos/tasks.py": "刮一位演员牵连到别人的重核: 照传引起它的那条任务的值 (用户发起的才带)",
     "config/manager.py": "设置项 facet_dedup.sync_nfo 本身",
     "handlers/review_suggest.py": "用户批量确认建议",
 }

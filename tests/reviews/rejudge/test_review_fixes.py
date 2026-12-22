@@ -147,8 +147,9 @@ async def test_auto_merge_uses_current_name_and_undo_returns_to_pending(repo: Re
     b = await _actor(repo, "川北メイサ旧")
     for n in ("B-1", "B-2"):
         await repo.upsert_metadata(n, actors=["川北メイサ旧"])
+    await repo.upsert_metadata("A-9", actors=["川北めいさ"])  # 页面列着她自己的片: 页面确是她的
     meta = ActorMetadata(
-        name="川北めいさ", aliases=["川北メイサ旧"], current_name="川北メイサ", film_numbers=["B-1", "B-2"]
+        name="川北めいさ", aliases=["川北メイサ旧"], current_name="川北メイサ", film_numbers=["A-9", "B-1", "B-2"]
     )
     await _snapshot(repo, a, meta, "accepted")
     row = await _pending(repo, "川北めいさ", "川北メイサ旧")

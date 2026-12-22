@@ -41,7 +41,7 @@ from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupSt
 from ...db.repo_types import _utcnow
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
-from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
+from ...handlers.actor_stage_name import MIN_MERGE_FILMS, UNBACKED_PAGE, StageNameUpdater
 from ...handlers.facet_dedup import (
     FacetDedupHandler,
     SeriesEvidence,
@@ -305,6 +305,7 @@ class FacetDedupRejudger(RowRejudger):
         other: Actor | None = None
         meta: ActorMetadata | None = None
         untrusted: list[str] = []
+        page_backed = False
         for candidate, peer, cand_meta in hits:
             assert candidate.id is not None
             record = next(
@@ -316,8 +317,12 @@ class FacetDedupRejudger(RowRejudger):
             if record is None and not await updater.films_match(candidate.id, cand_meta):
                 untrusted.append(f"{candidate.name} (无身份记录且作品对不上)")
                 continue
-            owner, other, meta = candidate, peer, cand_meta
-            break
+            # (fork, 审查第 3 轮) 页面得有本演员自己的身份证据才能据此合并 (与刮削同口径); 两个方向都命中时先用有证据的那一页
+            page_backed = await updater.page_backs(candidate, cand_meta)
+            if page_backed or owner is None:
+                owner, other, meta = candidate, peer, cand_meta
+            if page_backed:
+                break
         if owner is None or other is None or meta is None:
             return (
                 RejudgeOutcome.KEEP,
@@ -344,6 +349,8 @@ class FacetDedupRejudger(RowRejudger):
                 f"有冲突: {'; '.join(hard)}, 现行规则不自动合并, 仍交人工",
                 {"evidence": evidence, "contradictions": hard},
             )
+        if not page_backed:
+            return RejudgeOutcome.KEEP, f"有冲突: {UNBACKED_PAGE}, 现行规则不自动合并, 仍交人工", {"evidence": evidence}
         second_summary = ""
         backed = updater.profile_backs(meta)  # (fork) 页面有资料 / 头像、不是占位: 不再要求独立作品数 (#9)
         if evidence < need and not backed:

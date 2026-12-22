@@ -965,7 +965,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
         withdrawn = WithdrawOutcome(WithdrawPlan())
         final_overview = saved.overview
-        blocked_aliases = await self._keep_confirmed_aliases(saved, blocked_aliases, resolution, by_site)
+        blocked_aliases, likely_same = await self._keep_confirmed_aliases(saved, blocked_aliases, resolution, by_site)
         if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
             withdrawn = await withdraw_untrusted(
                 self._repo,
@@ -999,6 +999,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._propose_cast_name_merges(
             actor, resolution, by_site
         )  # 放在改名 / 现名待审之后: 同一对名字已有待审时不再重复提
+        await self._propose_listed_pairs(pushed_actor_id, likely_same)  # 同上: 艺名那一步能直接合并的先合并
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -1457,10 +1458,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         blocked: Sequence[str],
         resolution: Resolution,
         results: Mapping[str, ActorMetadata | None],
-    ) -> list[str]:
-        """(fork, 审查第 3 轮) 拦下的别名 (另一位的展示名) 有作品核对通过的页面列着: 两条实体可能是同一个人, 不撤, 记一条待审. 返回仍要撤的.
+    ) -> tuple[list[str], dict[int, list[str]]]:
+        """(fork, 审查第 3 轮) 拦下的别名 (另一位的展示名) 有作品核对通过的页面列着: 两条实体可能是同一个人, 不撤, 之后记待审 (``_propose_listed_pairs``).
+        返回 ``(仍要撤的, 另一位的 id -> 列着她名字的站)``.
         混了别人作品的页面 (``PAGE_MIXED``) 不算核对通过; 通用名多人共用, 列着它说明不了是同一人."""
         left: list[str] = []
+        pairs: dict[int, list[str]] = {}
         for name in blocked:
             key = identity_key(name)
             sites = [
@@ -1481,18 +1484,27 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 left.append(name)
                 continue
             for other in others:
-                if await self._stage_names.has_no_films([actor.name, other.name]):  # 合并不影响片库, 不值得请人看
-                    continue
-                draft = FacetGroupDraft(
-                    kind=FacetKind.ACTOR,
-                    names=[actor.name, other.name],
-                    suggested_canonical=actor.name,
-                    reason=f"{' / '.join(sorted(sites))} 的页面作品与这位核对通过, 又把另一位的展示名列为她的别名: 疑似同一人, 需要人工确认",
-                    source=FacetDedupSource.CAST_NAME,
-                )
-                if await self._repo.add_pending_facet_dedup(draft) is not None:
-                    current().info("actor alias pair proposed", actor_id=actor.id, other_id=other.id, sites=sites)
-        return left
+                if other.id is not None:
+                    pairs[other.id] = sorted({*pairs.get(other.id, ()), *sites})
+        return left, pairs
+
+    async def _propose_listed_pairs(self, actor_id: int, pairs: Mapping[int, Sequence[str]]) -> None:
+        """``_keep_confirmed_aliases`` 认出的可能同一人各记一条待审; 已经合并掉的、任何一方在库里没有影片的不提."""
+        for other_id, sites in sorted(pairs.items()):
+            actor, other = await self._repo.get_actor(actor_id), await self._repo.get_actor(other_id)
+            if actor is None or other is None or actor_id == other_id:
+                continue
+            if await self._stage_names.has_no_films([actor.name, other.name]):
+                continue
+            draft = FacetGroupDraft(
+                kind=FacetKind.ACTOR,
+                names=[actor.name, other.name],
+                suggested_canonical=actor.name,
+                reason=f"{' / '.join(sites)} 的页面作品与这位核对通过, 又把另一位的展示名列为她的别名: 疑似同一人, 需要人工确认",
+                source=FacetDedupSource.CAST_NAME,
+            )
+            if await self._repo.add_pending_facet_dedup(draft) is not None:
+                current().info("actor alias pair proposed", actor_id=actor_id, other_id=other_id, sites=list(sites))
 
     async def _propose_cast_name_merges(
         self, actor: Actor, resolution: Resolution, results: Mapping[str, ActorMetadata | None]
