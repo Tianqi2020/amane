@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
 
 from ..crawlers.parsing import fc2_article_id, parse_western_number
 from ..crawlers.work_number import canonical_number
@@ -36,16 +39,75 @@ class ProcessingHoldUnavailable(RuntimeError):
     """标记读不出来 (读库失败、清单文件坏了), 或要求清单已就绪而还没就绪. 调用方必须停下, 不能当作「没有标记」."""
 
 
+#: 各种长横线、减号、长音符都按短横线认 (NFKC 之后).
+_DASHES = str.maketrans(dict.fromkeys("‐‑‒–—―−﹘﹣ー・", "-"))
+#: 番号后面的版本 / 分段尾巴 (``-C`` ``-V`` ``-UC`` ``-4K`` ``-CD1`` ``中字``): 去掉后按本体也认.
+_VERSION_TAIL = re.compile(
+    r"^(?P<base>(?=.*[A-Za-z])(?:.*\d)|\d+-\d+)(?:[- ]?(?:CD\d+|PART\d+|4K|8K|[A-Za-z]{1,4}|[^\x00-\x7f]+))+$", re.IGNORECASE
+)
+
+
+def _normalize(number: str) -> str:
+    return unicodedata.normalize("NFKC", number).translate(_DASHES).strip()
+
+
 def hold_key(number: str) -> str:
-    """番号的归一键: 大小写、短横线、空格、补零、门店码写法视为同一番号; FC2 的 ``PPV`` 词缀不参与; 空串不命中任何标记."""
-    text = unicodedata.normalize("NFKC", number).strip()
-    if not text:
+    """番号直接归一的键: 大小写、各种横线、点、下划线、空格、补零、门店码写法视为同一番号; FC2 的 ``PPV`` 词缀不参与.
+
+    不含字母数字的串没有键 (空串). 比对不要直接用它, 用 ``touches`` / ``match_keys``.
+    """
+    text = _normalize(number)
+    if not any(c.isalnum() for c in text):
         return ""
-    if (article := fc2_article_id(text)) is not None:
-        return f"fc2:{article}"
     if (western := parse_western_number(text)) is not None:
         return f"date:{western.studio}:{western.date}"
+    text = text.replace(".", "-").replace("_", "-")
+    if (article := fc2_article_id(text)) is not None:
+        return f"fc2:{article}"
     return fold_key(canonical_number(text))
+
+
+def _without_version(number: str) -> str:
+    text = _normalize(number).replace("_", "-").replace(".", "-")
+    match = _VERSION_TAIL.match(text)
+    return match["base"] if match else text
+
+
+@lru_cache(maxsize=65536)
+def match_keys(number: str) -> frozenset[str]:
+    """一个番号写法的全部比对键: 直接归一、去掉版本尾巴、按文件名规则解析后归一. 宁可多认, 不漏认.
+
+    标记和要处理的番号两边都这样取键, 有任一相同即算同一番号 (所以同号的全部版本一起命中).
+    """
+    if not hold_key(number):
+        return frozenset()
+    forms = [number, _without_version(number)]
+    if parsed := parse_file_info(text=_normalize(number)).number:
+        forms += [parsed, _without_version(parsed)]
+    return frozenset(key for form in forms if (key := hold_key(form)))
+
+
+def touches(number: str | None, keys: frozenset[str]) -> bool:
+    """``number`` 是否命中这批键. 全部比对 (仓库层、快照、路径) 都走这里."""
+    return bool(number) and not keys.isdisjoint(match_keys(number))
+
+
+def path_numbers(path: str) -> list[str]:
+    """路径里可能是番号的串: 每一段 (文件名去扩展名、目录名) 本身, 以及按规则解析出来的番号."""
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if not parts:
+        return []
+    last = parts[-1]
+    out = [*parts[:-1], Path(last).stem if Path(last).suffix else last]
+    out += [parsed for part in parts if (parsed := parse_file_info(text=part).number)]
+    if parsed := parse_file_info(path).number:
+        out.append(parsed)
+    return out
+
+
+def path_recognized(path: str) -> bool:
+    """按番号规则能从路径里认出番号."""
+    return any(part and parse_file_info(text=part).number for part in path.replace("\\", "/").split("/"))
 
 
 class ProcessingHeld(RuntimeError):
@@ -56,13 +118,8 @@ class ProcessingHeld(RuntimeError):
 
 
 def paths_touch_holds(paths: Iterable[str], keys: frozenset[str]) -> bool:
-    """这些路径的任一段 (文件名或目录名) 解析出的番号是否在 ``keys`` 里."""
-    for path in paths:
-        for part in path.replace("\\", "/").split("/"):
-            number = parse_file_info(text=part).number if part else None
-            if number and hold_key(number) in keys:
-                return True
-    return False
+    """这些路径的任一段 (文件名或目录名) 是否命中 ``keys``."""
+    return any(touches(number, keys) for path in paths for number in path_numbers(path))
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,4 +132,4 @@ class ProcessingHoldSnapshot:
         """``number`` 是否暂停中. 清单还没初始化时抛 ``ProcessingHoldUnavailable``, 不返回假."""
         if self.state is not HoldListState.READY:
             raise ProcessingHoldUnavailable("暂停处理清单还没初始化")
-        return hold_key(number) in self.keys
+        return touches(number, self.keys)

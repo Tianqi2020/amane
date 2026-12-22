@@ -15,6 +15,7 @@ class ProcessingHoldItem(BaseModel):
     created_at: datetime
     released_at: datetime | None = None
     release_basis: str | None = None
+    matched: bool = Field(default=True, description="片库里有没有对得上这个番号的影片或文件; false 多半是写法有误")
 
 
 class ProcessingHoldList(BaseModel):
@@ -33,6 +34,7 @@ class ProcessingHoldAddRequest(BaseModel):
 
 class ProcessingHoldAddResponse(BaseModel):
     added: int = Field(description="新加的条数; 已有没解除的同号跳过")
+    unmatched: list[str] = Field(default_factory=list, description="本次请求里在片库中没有对上的番号 (照样已加标记)")
 
 
 class ProcessingHoldReleaseRequest(BaseModel):

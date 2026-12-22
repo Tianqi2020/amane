@@ -41,8 +41,8 @@ async def test_holds_endpoints(client: AsyncClient, stop_worker: None) -> None:
     empty = (await client.get("holds")).json()
     assert empty == {"state": "NOT_INITIALIZED", "import_error": None, "items": []}
 
-    added = await client.post("holds", json={"numbers": ["ZZT-901", "zzt901", " "], "note": "n"})
-    assert added.status_code == 200 and added.json() == {"added": 1}
+    added = await client.post("holds", json={"numbers": ["ZZT-901", "zzt901"], "note": "n"})
+    assert added.status_code == 200 and added.json() == {"added": 1, "unmatched": ["ZZT-901", "zzt901"]}
     assert (await client.get("holds")).json()["state"] == "NOT_INITIALIZED"
     assert (await client.post("holds", json={"numbers": [" "]})).status_code == 422
     assert (await client.post("holds/initialize")).status_code == 204
@@ -129,3 +129,15 @@ async def test_holds_file_is_imported_before_tasks_are_recovered(
         assert await app.state.runtime.repo.is_held("ZZT-901")
 
     assert order[:2] == ["holds", "recover"]
+
+
+@pytest.mark.asyncio
+async def test_add_reports_numbers_not_in_library_and_rejects_blank_rows(
+    client: AsyncClient, stop_worker: None
+) -> None:
+    bad = await client.post("holds", json={"numbers": ["ZZT-950", "–"]})
+    assert bad.status_code == 422
+    assert (await client.get("holds")).json()["items"] == []
+    added = (await client.post("holds", json={"numbers": ["ZZT-950"]})).json()
+    assert added == {"added": 1, "unmatched": ["ZZT-950"]}
+    assert (await client.get("holds")).json()["items"][0]["matched"] is False

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..db.holds import HoldReason
+from ..db.holds import HoldReason, match_keys
 from ..db.repos import HoldEntry
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ def read_holds_file(path: Path) -> list[HoldEntry]:
             entries: list[HoldEntry] = []
             for line, row in enumerate(reader, start=2):
                 number = (row.get("number") or "").strip()
-                if not number:
+                if not match_keys(number):  # 空的或只有横线标点: 认不出任何片, 按坏行算
                     raise HoldFileError(f"第 {line} 行番号为空")
                 try:
                     reason = HoldReason((row.get("reason") or "").strip())
@@ -69,5 +69,6 @@ async def import_holds_file(repo: Repository, data_dir: Path) -> bool:
         added = await repo.add_processing_holds(entries, initialize=True)
         done = path.with_name(f"processing-holds.imported-{datetime.now(UTC):%Y%m%d-%H%M%S}.csv")
         await asyncio.to_thread(path.replace, done)
-        logger.info("processing holds imported", rows=len(entries), added=added)
+        unmatched = await repo.unmatched_numbers([e.number for e in entries])
+        logger.info("processing holds imported", rows=len(entries), added=added, unmatched=len(unmatched))
     return (await repo.processing_hold_status()).import_error is None

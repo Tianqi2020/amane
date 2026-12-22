@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.holds import hold_key
+from ...db.holds import match_keys, touches
 from ...db.repos import HoldEntry
 from ..deps import RepoDep
 from ..models.holds import (
@@ -29,21 +29,27 @@ async def list_processing_holds(
     status = await repo.processing_hold_status()
     rows = await repo.list_processing_holds(include_released=include_released)
     if number is not None:
-        rows = [row for row in rows if row.key == hold_key(number)]
+        keys = match_keys(number)
+        rows = [row for row in rows if touches(row.number, keys)]
+    unmatched = set(await repo.unmatched_numbers([row.number for row in rows]))
+    items = [ProcessingHoldItem.model_validate(row, from_attributes=True) for row in rows]
+    for item in items:
+        item.matched = item.number not in unmatched
     return ProcessingHoldList(
         state=status.state,
         import_error=status.import_error,
-        items=[ProcessingHoldItem.model_validate(row, from_attributes=True) for row in rows],
+        items=items,
     )
 
 
 @router.post("")
 async def add_processing_holds(req: ProcessingHoldAddRequest, repo: RepoDep) -> ProcessingHoldAddResponse:
     """批量加. 不改清单就绪状态 (就绪只由清单文件导入或 ``/holds/initialize`` 决定)."""
-    entries = [HoldEntry(number, req.reason, req.note) for number in req.numbers if number.strip()]
-    if not entries:
-        raise HTTPException(status_code=422, detail="番号不能为空")
-    return ProcessingHoldAddResponse(added=await repo.add_processing_holds(entries))
+    if bad := [number for number in req.numbers if not match_keys(number)]:
+        raise HTTPException(status_code=422, detail=f"认不出番号 (空的或只有符号), 整批没有加: 共 {len(bad)} 条")
+    entries = [HoldEntry(number, req.reason, req.note) for number in req.numbers]
+    added = await repo.add_processing_holds(entries)
+    return ProcessingHoldAddResponse(added=added, unmatched=await repo.unmatched_numbers(req.numbers))
 
 
 @router.post("/initialize", status_code=204)
