@@ -182,7 +182,7 @@ async def test_rule_changes_endpoint_lists_registered_rules(client: HttpxClient,
     assert (
         set(items)
         == {c.id for c in RULE_CHANGES}
-        >= {"PR125", "PR142", "PR313", "PR319", "PR321", "PR332", "PR343", "PR351"}
+        >= {"PR125", "PR142", "PR313", "PR319", "PR321", "PR332", "PR343", "PR351", "PR366"}
     )
     assert items["PR142"]["subject"] == "movie" and items["PR142"]["rerun_task"] == "scrape"
     assert items["PR142"]["total"] == 1 and items["PR142"]["pending"] == 1
