@@ -150,6 +150,16 @@ class Versions:
             return self._entries.get(CRACKED)
         return self._entries.get(LEAKED) if mosaic is Mosaic.LEAKED else None
 
+    def crack_model(self, parts: Iterable[str]) -> str | None:
+        """路径各级名字 (文件名去掉扩展名, 由近到远) 里写着哪个破解模型; 没有或分不清为空."""
+        for part in parts:
+            entry, ambiguous = self._by_words(part, self._cracks)
+            if entry is not None:
+                return entry.name.removeprefix(f"{AI_CRACKED}{SEPARATOR}")
+            if ambiguous:
+                return None
+        return None
+
     def is_transcoded(self, path: str) -> bool:
         """在标明「转码后」的文件夹里, 或在转码后的版本文件夹里."""
         folders = path.split("/")[1:-1]
