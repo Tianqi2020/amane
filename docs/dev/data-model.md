@@ -259,4 +259,4 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 **演员「各站已查、来源没有资料」(`actors.data_exhausted_at`)**: 演员刮削 (含 `offline` 离线重算, 同条件、不联网) 结束时, 该查的站都查过 (没有失败、没有退回旧快照), 有站点身份核对通过 (`accepted`), 而头像、生日、简介仍都为空 (单片演员、新人), 就记下判定时间; 之后不再满足则清掉. 期内 (`actor_scraping.cache_max_age_days`, 默认 30 天) 缓存复用不再因快照过期 / 没有取得时间重抓 (`ActorScrapeHandler._expired_snapshot_sites`), 满期照常重查. 演员列表 / 详情接口返回该字段; 演员详情在「暂无头像」处提示「各站已查, 来源没有」.
 
-**演员站点失败重排次数 (`actor_site_retries`)**: `(actor_id, site)` 主键, `retries` / `last_retry_at`; 见 task-system.md「演员站点失败定期重排」. 站点后来取到数据 (快照不再带失败标记) 时清掉对应行.
+**演员站点失败重排次数 (`actor_site_retries`)**: `(actor_id, site)` 主键, `retries` / `last_retry_at`; 见 task-system.md「演员站点失败定期重排」. 0 次的行 = 第一次请求就失败、没有快照可标. 站点后来取到数据或确定查无此人时清掉对应行.
