@@ -17,7 +17,7 @@ import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle, IconSearch } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { useLocalPref } from "@/lib/ui-prefs";
+import { useVisitText } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
   getImageTrashOptions,
@@ -105,7 +105,7 @@ export function ImageTrashPanel({
 }: ImageTrashPanelProps) {
   const { t } = useTranslation(["library", "common"]);
   const queryClient = useQueryClient();
-  const [search, setSearch] = useLocalPref("library.imageTrash.search", ""); // (fork) 搜索词刷新后还在
+  const [search, setSearch] = useVisitText("library.imageTrash.search"); // (fork) 搜索词刷新后还在, 离开后清空
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [failures, setFailures] = useState<RestoreResult[]>([]);
 

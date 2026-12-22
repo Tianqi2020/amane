@@ -468,6 +468,8 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.post_order": ("tests/api/test_forum.py::test_quality_example_quality_first",),
     "forum.quality_priority": ("tests/api/test_forum.py::test_quality_priority_setting_reorders_and_is_validated",),
     "forum.proxy": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
+    "cloud115.login_username": ("tests/cloud115/test_password_login.py::test_password_login_uses_settings",),
+    "cloud115.login_password": ("tests/cloud115/test_password_login.py::test_password_login_uses_settings",),
     "cloud115.login_app": ("tests/api/test_cloud115.py::test_qr_login_status_and_logout",),
     "cloud115.list_api": ("tests/cloud115/test_rules.py::test_build_web_api_follows_settings",),
     "cloud115.exclude_paths": ("tests/cloud115/test_flow.py::test_scan_and_plan_follow_settings",),

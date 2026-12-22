@@ -10,15 +10,13 @@ const OVERVIEW = "overview";
 
 /**
  * 分类页签: 最前面是「总览」, 后面是各个种类. 总览页与种类页共用, 一进「分类」就能直接切到任一种类.
+ * 换种类时沿用上次的显示方式与排序 (各种类共用一份), 由 lib/last-view.ts 补进地址.
  * 放不进一行时 (ScrollTabsList) 横向滚动, 不换行也不被相邻控件盖住.
  */
 export function CatalogKindTabs({
   active,
-  view,
 }: {
   active: (typeof CATALOG_FACET_KINDS)[number] | "overview";
-  /** 切换种类时沿用的视图 (词云 / 列表 / (fork) 海报). */
-  view?: "cloud" | "list" | "grid";
 }) {
   const { t } = useTranslation("metadata");
 
@@ -40,14 +38,7 @@ export function CatalogKindTabs({
               value={k}
               leftSection={<Icon size={16} stroke={1.5} />}
               style={{ flexShrink: 0 }}
-              renderRoot={(props) => (
-                <Link
-                  to="/catalog/$kind"
-                  params={{ kind: k }}
-                  search={{ view, page: 1 }}
-                  {...props}
-                />
-              )}
+              renderRoot={(props) => <Link to="/catalog/$kind" params={{ kind: k }} {...props} />}
             >
               {t(`browse.kinds.${k}`)}
             </Tabs.Tab>

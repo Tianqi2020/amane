@@ -217,8 +217,8 @@ export function RecomputePanel() {
   const { selected, selectedIds, toggleOne, clear } = useIdSelection(
     `${activeScopeKey(runId, status, fieldFilter)}`,
   );
-  const runSort = useLocalSort<RunSortField>();
-  const resultSort = useLocalSort<ResultSortField>();
+  const runSort = useLocalSort("recompute.runs", RUN_COLUMNS);
+  const resultSort = useLocalSort("recompute.results", RESULT_COLUMNS);
   const onResultSort = (field: ResultSortField) => {
     resultSort.onSort(field);
     setPage(1);

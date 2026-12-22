@@ -11,6 +11,7 @@ import {
   isEnum,
   isHidden,
   isLibrary,
+  isModelPicker,
   isNumeric,
   isObject,
   isPath,
@@ -25,6 +26,7 @@ import { EnumArrayField } from "./enum-array-field";
 import { EnumField } from "./enum-field";
 import classes from "./field-router.module.css";
 import { LibraryField } from "./library-field";
+import { ModelField } from "./model-field"; // (fork)
 import { NumericField } from "./numeric-field";
 import { ObjectArrayField } from "./object-array-field";
 import { PathField } from "./path-field";
@@ -118,6 +120,12 @@ function FieldRouterBody({
   if (isHidden(schema)) {
     devLog.debug(TAG, `Skip hidden field: ${name}`);
     return null;
+  }
+
+  if (isModelPicker(schema)) {
+    // (fork) 模型名: 可选「最新 Opus」等
+    devLog.info(TAG, `→ ModelField: ${name}`);
+    return <ModelField schema={schema} {...basic} />;
   }
 
   if (isText(schema)) {

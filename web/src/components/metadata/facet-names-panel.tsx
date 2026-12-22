@@ -367,7 +367,7 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
   const [kind, setKind] = useState<string>(panelKind);
   const [page, setPage] = useState(0);
   // 弹窗里服务端分页的表: 排序状态在组件内, 同时交给接口; 改排序回第 1 页
-  const sort = useLocalSort<(typeof FILM_RULE_SORT_FIELDS)[number]>();
+  const sort = useLocalSort("facet.filmRules", FILM_RULE_SORT_FIELDS);
   const onSort = (field: (typeof FILM_RULE_SORT_FIELDS)[number]) => {
     sort.onSort(field);
     setPage(0);
@@ -505,13 +505,14 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
   );
 }
 
-type UnmappedSortKey = "name" | "films" | "reason";
+const UNMAPPED_SORT_KEYS = ["name", "films", "reason"] as const;
+type UnmappedSortKey = (typeof UNMAPPED_SORT_KEYS)[number];
 
 function UnmappedTab({ kind }: { kind: NameKind }) {
   const { t } = useTranslation("metadata");
   const query = useQuery(listUnmappedFacetsOptions({ path: { kind } }));
   // 清单一次取全 (弹窗里的小表): 前端排序, 状态不进地址
-  const sort = useLocalSort<UnmappedSortKey>();
+  const sort = useLocalSort("facet.unmapped", UNMAPPED_SORT_KEYS);
   // 原因列按显示出来的文字排, 不按内部代码
   const accessors = useMemo<SortAccessors<UnmappedFacetName, UnmappedSortKey>>(
     () => ({

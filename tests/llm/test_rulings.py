@@ -132,6 +132,41 @@ async def test_changed_input_or_model_asks_again(store: RulingStore) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kept", "current", "asked"),
+    [
+        ("claude_cli/claude-opus-5-5", "claude_cli/claude-opus-5-6", 1),
+        ("claude_cli/claude-opus-5-5", "claude_cli/claude-opus-latest", 1),
+        ("claude_cli/claude-opus-5-5", "claude_cli/claude-sonnet-5-6", 2),
+        ("anthropic/claude-opus-5-5", "claude_cli/claude-opus-5-5", 2),
+        ("chat/qwen3:14b", "chat/qwen3:30b", 2),
+    ],
+)
+async def test_kept_answer_survives_a_model_version_upgrade(
+    store: RulingStore, kept: str, current: str, asked: int
+) -> None:
+    """同一接口、同一档 Claude 换型号版本: 沿用旧答复; 换档、换接口、换别家模型: 重问."""
+    scripted = _Scripted(_answer("nfo"), _answer("online"))
+    await _adjudicator(scripted, store, CallSignature(model=kept)).adjudicate("ABC-123", CONFLICTS)
+    after = await _adjudicator(scripted, store, CallSignature(model=current)).adjudicate("ABC-123", CONFLICTS)
+    assert scripted.calls == asked
+    assert after[F.TITLE].choice is (Choice.NFO if asked == 1 else Choice.ONLINE)
+
+
+@pytest.mark.asyncio
+async def test_version_upgrade_reuses_the_newest_kept_answer(store: RulingStore) -> None:
+    """强制重问过的, 换型号版本后沿用的是新答复, 不是被它取代的那条."""
+    scripted = _Scripted(_answer("nfo"), _answer("online"))
+    old = _adjudicator(scripted, store, CallSignature(model="claude_cli/claude-opus-5-5"))
+    await old.adjudicate("ABC-123", CONFLICTS)
+    with ruling_scope(force=True):
+        await old.adjudicate("ABC-123", CONFLICTS)
+    upgraded = _adjudicator(scripted, store, CallSignature(model="claude_cli/claude-opus-latest"))
+    assert (await upgraded.adjudicate("ABC-123", CONFLICTS))[F.TITLE].choice is Choice.ONLINE
+    assert scripted.calls == 2
+
+
+@pytest.mark.asyncio
 async def test_force_asks_again_appends_and_keeps_old(store: RulingStore, tmp_path: Path) -> None:
     scripted = _Scripted(_answer("nfo", "union"), _answer("online", "nfo"))
     adjudicator = _adjudicator(scripted, store)

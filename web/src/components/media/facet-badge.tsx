@@ -93,7 +93,13 @@ export function FacetBadge({
   }
 
   return (
-    <Link to="/meta" search={metaSearchForFacet(kind, id)} style={BADGE_LINK_STYLE}>
+    // (fork) 在片库页里点也当作从别处进入: 不改掉记住的筛选, 见 lib/last-view.ts
+    <Link
+      to="/meta"
+      search={metaSearchForFacet(kind, id)}
+      state={{ lastView: "arrive" }}
+      style={BADGE_LINK_STYLE}
+    >
       <Badge
         component="span"
         color={color}

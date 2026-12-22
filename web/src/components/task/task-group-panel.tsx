@@ -55,6 +55,7 @@ import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { ListPagination } from "@/components/common/list-pagination";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
+import { useLocalEnumPref } from "@/lib/ui-prefs";
 
 const TASK_VIEWS = ["films", "all"] as const;
 const GROUP_FILTERS = ["all", "active", "finished"] as const;
@@ -99,7 +100,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const queryClient = useQueryClient();
   const progressByTask = useProgressStore((s) => s.byTask);
   const [page, setPage] = useState(1);
-  const [view, setView] = useState<"films" | "all">("films");
+  const [view, setView] = useLocalEnumPref("tasks.group.view", TASK_VIEWS, "films");
   const [translationFailedOnly, setTranslationFailedOnly] = useState(false);
   const [rescueFailedOnly, setRescueFailedOnly] = useState(false);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());

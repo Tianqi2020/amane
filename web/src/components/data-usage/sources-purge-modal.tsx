@@ -38,7 +38,8 @@ const STATUS_COLOR: Record<PurgePackage["status"], string> = {
   missing: toneColor("danger"),
 };
 
-type PackageSortKey = "time" | "content" | "status";
+const PACKAGE_SORT_KEYS = ["time", "content", "status"] as const;
+type PackageSortKey = (typeof PACKAGE_SORT_KEYS)[number];
 
 interface SourcesPurgeModalProps {
   opened: boolean;
@@ -59,7 +60,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
 
   const packages = useQuery({ ...listSourcePurgesOptions(), enabled: opened });
   // 清除记录一次取全 (弹窗里的小表): 前端排序; 「内容」按清掉的字节数排, 「状态」按显示的文字排
-  const sort = useLocalSort<PackageSortKey>();
+  const sort = useLocalSort("sources.packages", PACKAGE_SORT_KEYS);
   const accessors = useMemo<SortAccessors<PurgePackage, PackageSortKey>>(
     () => ({
       time: (entry) => entry.created_at,

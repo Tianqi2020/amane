@@ -1778,7 +1778,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used for rulings; used when the ruling method is API, always used for facet dedup"
+        "description": "Model used for adjudication by both request methods, and for facet deduplication. Pick \"Latest Opus\" etc. so new models need no change here"
       },
       "rate_limit": {
         "label": "Requests per second",
@@ -2455,7 +2455,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used for translation; must exist on the server (e.g. an Ollama model tag)"
+        "description": "Model used for translation; must exist on the server (for example an Ollama model tag). With the Anthropic API type you can pick \"Latest Opus\" etc."
       },
       "english_model": {
         "label": "Model for English source",
@@ -2564,7 +2564,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used by the agent"
+        "description": "Model used by the agent. With the Anthropic API type you can pick \"Latest Opus\" etc., so new models need no change here"
       },
       "thinking": {
         "label": "Default Thinking Level",
@@ -3658,9 +3658,17 @@
       }
     },
     "cloud115": {
+      "login_username": {
+        "label": "Account",
+        "description": "Phone number, email or user name on 115. Used to sign in, and to sign in again when the session expires. Shown as set only, never displayed"
+      },
+      "login_password": {
+        "label": "Password",
+        "description": "Same as above, write-only"
+      },
       "login_app": {
         "label": "Sign-in slot",
-        "description": "Which 115 slot the QR sign-in uses. A slot can be online in one place only, a later sign-in replaces the earlier one. The default TV slot is usually free, so 115 Browser and your phone stay signed in. Scan again after changing it",
+        "description": "Which 115 slot the sign-in uses. A slot can be online in one place only, a later sign-in replaces the earlier one. The default TV slot is usually free, so 115 Browser and your phone stay signed in. Sign in again after changing it",
         "options": {
           "tv": "TV",
           "wechatmini": "WeChat mini program",
@@ -4405,5 +4413,11 @@
       "file": "Choose file",
       "note": "Generate and keep the master key in Vaultwarden; the app does not store it."
     }
+  },
+  "modelField": {
+    "latest": "Latest {{line}}",
+    "byClaudeCode": "Always uses the newest {{line}}, chosen by the local Claude Code; update Claude Code when a new model comes out",
+    "byApi": "Always uses the newest {{line}}; the Anthropic API is asked every 6 hours which model that is",
+    "unsupported": "The current API type does not understand this name: switch to the Anthropic API or enter an exact model name"
   }
 }

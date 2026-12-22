@@ -2442,8 +2442,8 @@ class LLMConfig(SettingsModel):
 
     api_type: ApiType = ApiType.CHAT
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
-    model: str = ""
-    english_model: str = ""
+    model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})  # (fork) 可选「最新型号」
+    english_model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})
     """(fork) 原文是罗马字 (英文等, 没有假名与汉字) 时改用的模型, 与 ``model`` 同一服务地址与密钥; 空 = 都用 ``model``.
     只会日译中的模型 (如 sakura, 模板把一切原文当日文) 遇到英文常原样吐回. 本机服务一次只装得下一个模型时, 换模型要先卸再装 (各数秒)."""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
@@ -2499,7 +2499,7 @@ class AgentConfig(SettingsModel):
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     """可指向自建/第三方代理; anthropic 须填 Anthropic 端点."""
 
-    model: str = "gpt-4o-mini"
+    model: str = Field(default="gpt-4o-mini", json_schema_extra={"x-widget": "ModelPicker"})  # (fork) 可选「最新型号」
     thinking: AgentThinkingMode | None = None
     """新建会话的回退默认; None 表示不传 thinking. 会话可在 meta 覆盖."""
 
@@ -2725,7 +2725,8 @@ class NfoImportConfig(SettingsModel):
     api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     api_type: ApiType = ApiType.ANTHROPIC
     base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
-    model: str = "claude-opus-5-5"
+    model: str = Field(default="claude-opus-latest", json_schema_extra={"x-widget": "ModelPicker"})
+    """``claude-<档>-latest`` 总是用这一档的最新型号 (``utils/claude_models.py``)."""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
@@ -4070,13 +4071,23 @@ def _cloud115_folder_path(value: str) -> str:
 
 
 class Cloud115Config(SettingsModel):
-    """(fork) 115 网盘整理: 扫码登录、盘点、清理垃圾与完全相同的副本、按番号归档. 登录信息存在数据目录的会话文件里, 不进设置.
+    """(fork) 115 网盘整理: 登录、盘点、清理垃圾与完全相同的副本、按番号归档. 登录得到的 cookie 存在数据目录的会话文件里, 不进设置.
     说明见 ``docs/dev/cloud115.md``."""
 
+    login_username: str | None = Field(
+        default=None,
+        description="115 账号或手机号. 和密码都填了就能用账号密码登录, 登录过期时自动重新登录一次",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "proxy"},
+    )
+    login_password: str | None = Field(
+        default=None,
+        description="115 密码",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "proxy"},
+    )
     login_app: Cloud115LoginApp = Field(
         default=Cloud115LoginApp.TV,
         description=(
-            "扫码登录占用 115 的哪个登录位 (同一登录位同时只能一处在线, 后登录的把先登录的挤下线): "
+            "登录占用 115 的哪个登录位 (同一登录位同时只能一处在线, 后登录的把先登录的挤下线): "
             "tv = 电视端 (默认), wechatmini / alipaymini = 微信 / 支付宝小程序. 网页端与 115浏览器、手机 App 的登录位不提供"
         ),
     )

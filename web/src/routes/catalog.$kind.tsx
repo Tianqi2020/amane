@@ -115,7 +115,8 @@ function CatalogKindPage() {
 
   const [searchInput, setSearchInput] = useState(search.q ?? "");
   // 带筛选进入时直接展开高级筛选区, 否则筛选项藏在折叠面板里而列表已被过滤.
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // (fork) 带着上次的筛选进来时直接展开, 看得见才好清除.
+  const [advancedOpen, setAdvancedOpen] = useState(search.favorite != null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const validKind = isOneOf(CATALOG_FACET_KINDS, rawKind);
@@ -190,7 +191,7 @@ function CatalogKindPage() {
     <BrowsePageShell
       fill={isList}
       title={<Title order={2}>{t("browse.title")}</Title>}
-      tabs={<CatalogKindTabs active={kind} view={search.view} />}
+      tabs={<CatalogKindTabs active={kind} />}
       viewSwitch={
         <EnumToggle
           options={CATALOG_VIEWS}

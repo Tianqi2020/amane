@@ -10,6 +10,7 @@ import { ForumLinksTab } from "@/components/forum/forum-links-tab";
 import { ForumTrackingTab } from "@/components/forum/forum-tracking-tab";
 import { JavlibrarySyncPanel } from "@/components/javlibrary-sync/javlibrary-sync-panel";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { tabView } from "@/lib/last-view";
 import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
 const PANEL_STYLE: CSSProperties = {
@@ -66,6 +67,9 @@ function ForumLinksPage() {
             page: undefined,
             sort: undefined,
             order: undefined,
+            number: undefined,
+            sources: undefined,
+            ...tabView("/forum-links", next), // 那个页签自己上次的筛选与排序
           });
         }}
       >

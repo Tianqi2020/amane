@@ -48,6 +48,7 @@ import {
 } from "@/lib/data-usage";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
+import { useLocalEnumPref } from "@/lib/ui-prefs";
 
 const VIEWS = ["location", "type"] as const satisfies readonly UsageView[];
 
@@ -63,7 +64,7 @@ export function DataUsagePanel() {
   const { t } = useTranslation("dataUsage");
   const labels = useUsageLabels();
   const queryClient = useQueryClient();
-  const [view, setView] = useState<UsageView>("location");
+  const [view, setView] = useLocalEnumPref("data.usage.view", VIEWS, "location");
   const [withLibraries, setWithLibraries] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);

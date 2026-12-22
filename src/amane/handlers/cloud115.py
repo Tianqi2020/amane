@@ -1,7 +1,7 @@
 """CLOUD115_SCAN / CLOUD115_APPLY (fork): 115 网盘的盘点与整理. 只经 ``/api/cloud115`` 的路由提交.
 
 逻辑在 ``amane.cloud115`` (``scan`` / ``plan`` / ``apply``); 这里只做装配: 读登录信息、按当前设置建接口, 把报告翻成任务结果.
-登录失效时删掉会话文件, 界面随即提示重新扫码.
+登录失效时, 设置里存了账号密码就先自动重新登录一次 (``password_login.relogin``); 仍不行才删掉会话文件, 界面随即提示重新登录.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import structlog
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
+from ..cloud115.password_login import has_credentials, relogin
 from ..cloud115.plan import build_plan
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.session_store import clear_session, load_session
@@ -43,11 +44,11 @@ __all__ = [
     "Cloud115ScanResult",
 ]
 
-type ApiFactory = Callable[[Session, Cloud115Config], Cloud115Api]
+type ApiFactory = Callable[[Session, Cloud115Config, Path], Cloud115Api]
 
 STOP_TEXT: dict[StopReason, str] = {
-    StopReason.NOT_LOGGED_IN: "还没登录 115: 请到「115 网盘」页扫码登录",
-    StopReason.LOGIN_LOST: "115 登录已失效 (被挤下线或过期): 请到「115 网盘」页重新扫码, 之后接着做",
+    StopReason.NOT_LOGGED_IN: "还没登录 115: 请到「115 网盘」页登录",
+    StopReason.LOGIN_LOST: "115 登录已失效 (被挤下线或过期): 请到「115 网盘」页重新登录, 之后接着做",
     StopReason.THROTTLED: "115 拒绝了请求 (风控或操作太频繁), 已停下: 过一段时间再来, 会接着做",
     StopReason.UNREACHABLE: "连不上 115, 已停下: 网络恢复后再来, 会接着做",
     StopReason.TOO_MANY_REJECTED: "连续多项被 115 拒绝, 已停下: 多半是接口或登录出了问题, 详见结果里的说明",
@@ -55,12 +56,16 @@ STOP_TEXT: dict[StopReason, str] = {
 """停下的原因给用户看的说明; 步数用完 (``LIMIT``) 不算失败, 不在这里."""
 
 
-def build_web_api(session: Session, cfg: Cloud115Config) -> Cloud115Api:
+def build_web_api(session: Session, cfg: Cloud115Config, data_dir: Path) -> Cloud115Api:
+    async def again() -> Session:
+        return await relogin(cfg, data_dir, session)
+
     return WebApi(
         session,
         list_api=cfg.list_api,
         gap=(cfg.request_gap_min_s, cfg.request_gap_max_s),
         proxy=cfg.proxy,
+        relogin=again if has_credentials(cfg) else None,
     )
 
 
@@ -145,7 +150,7 @@ class Cloud115ScanHandler(TaskHandler[Cloud115ScanPayload, Cloud115ScanResult]):
             result = Cloud115ScanResult(stopped=StopReason.NOT_LOGGED_IN.value)
             return TaskResult(False, result=result, error=STOP_TEXT[StopReason.NOT_LOGGED_IN])
         cfg = self._ctx.cfg()
-        api = self._ctx.api_factory(session, cfg)
+        api = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
         try:
             scanner = Scanner(
                 api,
@@ -202,7 +207,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
             return TaskResult(False, error="盘点还没做完: 先把盘点做完再整理 (清单按盘点结果算)")
         cfg = self._ctx.cfg()
         classifier = Classifier.from_config(cfg)
-        api = self._ctx.api_factory(session, cfg)
+        api = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
         try:
             applier = Applier(
                 api,

@@ -11,7 +11,7 @@ class ProvenanceStageSummary(BaseModel):
     fingerprint: str = Field(description="当前设置下该步骤的指纹")
     recorded: int = Field(description="该步骤有记录的影片数")
     unrecorded: int = Field(description="该步骤没有记录的影片数; 可选步骤未执行过的影片同样计入")
-    stale_settings: int = Field(description="记录的指纹与当前不同的影片数")
+    stale_settings: int = Field(description="记录后改过会影响结果的设置的影片数; 同一档 Claude 型号之间的版本升级不算")
     stale_code: int = Field(description="记录的代码版本与当前不同的影片数")
 
 
@@ -29,7 +29,7 @@ class StaleProvenanceItem(BaseModel):
     recorded_at: datetime | None
     task_id: int | None
     code_version: str | None
-    changed_keys: list[str] = Field(description="记录时与当前取值不同的设置路径, 升序")
+    changed_keys: list[str] = Field(description="记录后改过、且会影响结果的设置路径, 升序")
 
 
 class StaleProvenanceResponse(BaseModel):

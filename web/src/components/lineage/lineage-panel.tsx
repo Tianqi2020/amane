@@ -86,8 +86,10 @@ const searchKeyOf = (q: LineageSearch) => JSON.stringify(SEARCH_KEYS.map((k) => 
 
 type Preset = (typeof PRESETS)[number];
 
-type RowSortKey = "number" | "field" | "value" | "source" | "verdict" | "judgedAt";
-type IssueSortKey = "number" | "field" | "issue" | "detail";
+const ROW_SORT_KEYS = ["number", "field", "value", "source", "verdict", "judgedAt"] as const;
+type RowSortKey = (typeof ROW_SORT_KEYS)[number];
+const ISSUE_SORT_KEYS = ["number", "field", "issue", "detail"] as const;
+type IssueSortKey = (typeof ISSUE_SORT_KEYS)[number];
 const ISSUE_ACCESSORS: SortAccessors<LineageSelfCheckIssue, IssueSortKey> = {
   number: (i) => i.number,
   field: (i) => i.field,
@@ -304,8 +306,8 @@ export function LineagePanel({
   const numbersInResult = useMemo(() => Object.keys(result?.suspect_sites ?? {}), [result]);
 
   // 两张结果表都是一次取全的查询结果, 前端排序; 状态不进地址 (地址只记查询条件, 提交时整体替换)
-  const rowSort = useLocalSort<RowSortKey>();
-  const issueSort = useLocalSort<IssueSortKey>();
+  const rowSort = useLocalSort("lineage.rows", ROW_SORT_KEYS);
+  const issueSort = useLocalSort("lineage.issues", ISSUE_SORT_KEYS);
   const rowAccessors = useMemo<SortAccessors<LineageTraceRow, RowSortKey>>(
     () => ({
       number: (r) => r.number,

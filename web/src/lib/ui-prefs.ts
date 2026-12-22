@@ -1,7 +1,7 @@
 // (fork) 个人界面偏好: 跨次打开也该保持的开关 (例: 链接清单的「只显示第一个有结果的源」), 存在本机 localStorage.
-// 分工: 页面的筛选 / 排序 / 页码这类「当前看什么」放地址 (`lib/url-state.ts`, 可分享、可回退);
-// 「我习惯怎么看」放这里, 下次打开沿用, 不进地址.
-import { useCallback, useSyncExternalStore } from "react";
+// 分工: 页面的筛选 / 排序 / 页码这类「当前看什么」放地址 (`lib/url-state.ts`, 可分享、可回退), 由 `lib/last-view.ts` 记住并恢复;
+// 不进地址的 (弹窗与面板里的显示方式、排序、开关) 放这里, 下次打开沿用.
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 const PREFIX = "amane.pref.";
 const listeners = new Set<() => void>();
@@ -53,6 +53,38 @@ export function useLocalPref<T extends string | number | boolean>(
     [key, fallback],
   );
   return [value, setValue];
+}
+
+/**
+ * 这次访问的搜索词: 刷新后还在, 离开这块界面再回来时清空 (刷新不触发卸载). 用于没有地址参数可用的面板.
+ */
+export function useVisitText(key: string): [string, (value: string) => void] {
+  const [text, setText] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(PREFIX + key) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  useEffect(() => {
+    try {
+      if (text === "") window.sessionStorage.removeItem(PREFIX + key);
+      else window.sessionStorage.setItem(PREFIX + key, text);
+    } catch {
+      // 写不进去: 刷新后不在
+    }
+  }, [key, text]);
+  useEffect(
+    () => () => {
+      try {
+        window.sessionStorage.removeItem(PREFIX + key);
+      } catch {
+        // 同上
+      }
+    },
+    [key],
+  );
+  return [text, setText];
 }
 
 /**

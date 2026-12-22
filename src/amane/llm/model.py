@@ -10,6 +10,8 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from ..enums import ApiType
+from ..utils.claude_models import latest_line  # (fork)
+from .latest_model import LatestClaudeModel  # (fork)
 from .tolerant import TolerantChatModel, TolerantResponsesModel
 
 _RESPONSES_PROFILE = OpenAIModelProfile(tool_addition_mode=None)
@@ -49,6 +51,7 @@ def build_model(
                 profile=_responses_profile(base_url),
             )
         case ApiType.ANTHROPIC:
-            return AnthropicModel(
-                model, provider=AnthropicProvider(api_key=api_key, base_url=base_url, http_client=http_client)
-            )
+            provider = AnthropicProvider(api_key=api_key, base_url=base_url, http_client=http_client)
+            if (line := latest_line(model)) is not None:  # (fork) claude-opus-latest 这类写法
+                return LatestClaudeModel(line, provider)
+            return AnthropicModel(model, provider=provider)

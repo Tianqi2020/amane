@@ -1778,7 +1778,7 @@
       },
       "model": {
         "label": "模型",
-        "description": "裁决用的模型名; 裁决方式为 API 时使用, 分类查重始终使用"
+        "description": "裁决用的模型名, 两种裁决方式都用它, 分类查重也用它. 可选「最新 Opus」等, 出新型号后不用再改"
       },
       "rate_limit": {
         "label": "每秒请求上限",
@@ -2455,7 +2455,7 @@
       },
       "model": {
         "label": "模型",
-        "description": "翻译用的模型名, 须是服务端已有的模型 (如 Ollama 里的模型标签)"
+        "description": "翻译用的模型名, 须是服务端已有的模型 (如 Ollama 里的模型标签); 接口类型为 Anthropic 时可选「最新 Opus」等"
       },
       "english_model": {
         "label": "英文原文用的模型",
@@ -2564,7 +2564,7 @@
       },
       "model": {
         "label": "模型",
-        "description": "智能体用的模型名"
+        "description": "智能体用的模型名; 接口类型为 Anthropic 时可选「最新 Opus」等, 出新型号后不用再改"
       },
       "retry_initial_s": {
         "label": "重试退避起始 (秒)",
@@ -3658,9 +3658,17 @@
       }
     },
     "cloud115": {
+      "login_username": {
+        "label": "账号",
+        "description": "115 的手机号、邮箱或用户名. 用来登录, 登录过期时自动重新登录; 保存后只显示已设置, 不回显"
+      },
+      "login_password": {
+        "label": "密码",
+        "description": "同上, 只写不回显"
+      },
       "login_app": {
         "label": "登录位",
-        "description": "扫码登录占用 115 的哪个登录位. 同一登录位只能一处在线, 后登录的把先登录的挤下线; 默认的电视端一般没人用, 不影响 115浏览器和手机. 改了之后要重新扫码",
+        "description": "登录占用 115 的哪个登录位. 同一登录位只能一处在线, 后登录的把先登录的挤下线; 默认的电视端一般没人用, 不影响 115浏览器和手机. 改了之后要重新登录",
         "options": {
           "tv": "电视端",
           "wechatmini": "微信小程序",
@@ -4376,5 +4384,11 @@
       "file": "选择文件",
       "note": "主密钥请在 Vaultwarden 生成并保存, 程序不保留."
     }
+  },
+  "modelField": {
+    "latest": "最新 {{line}}",
+    "byClaudeCode": "总是用最新的 {{line}}, 由本机 Claude Code 决定是哪个型号; 出新型号后更新 Claude Code 即可",
+    "byApi": "总是用最新的 {{line}}, 每 6 小时向 Anthropic 接口查一次是哪个型号",
+    "unsupported": "当前接口类型不认识这种写法: 改用 Anthropic 接口, 或填具体的模型名"
   }
 }
