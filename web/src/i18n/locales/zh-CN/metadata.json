@@ -336,10 +336,6 @@
     },
     "tagFilms": "影片",
     "tagActors": "演员",
-    "overviewSummary": {
-      "badge": "程序整理",
-      "note": "没有找到网站写的简介, 这段由程序按库里的资料与作品整理"
-    },
     "overviewTranslation": {
       "filterLabel": "简介翻译",
       "filter": {

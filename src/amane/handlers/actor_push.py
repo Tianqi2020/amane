@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.actor_overview import display_overview
-from ..db.actor_summary import writes_summary  # (fork)
 from ..enums import ActorGender
 from ..localized_names.nfo import nfo_actor_name  # (fork) 名称中文版
 from ..media.file_type import IMAGE_MIME_PREFIX, detect_media_type_bytes
@@ -138,15 +137,9 @@ class ActorPushHandler(TaskHandler[ActorPushPayload, ActorPushResult]):
         # 简介取显示值 (译文对应当前原文且 ok 时是译文); 记录上次推送的摘要, 摘要变了就覆盖服务器上的简介.
         translations = await self._repo.live_overview_translations(actors)
         digests = await self._repo.get_overview_push_digests(actor_ids)
-        # (fork) 没有简介的写整理的说明; 别名在资料块里已经列出, 说明里不再写
-        summaries = await self._repo.actor_summaries(actors) if writes_summary(self._config) else {}
         overviews = {
             actor.id: _OverviewPush.build(
-                actor,
-                aliases.get(actor.id or 0, []),
-                translations.get(actor.id or 0),
-                digests.get(actor.id or 0),
-                summary=summaries.get(actor.id),
+                actor, aliases.get(actor.id or 0, []), translations.get(actor.id or 0), digests.get(actor.id or 0)
             )
             for actor in actors
             if actor.id is not None
@@ -381,15 +374,9 @@ class _OverviewPush:
 
     @classmethod
     def build(
-        cls,
-        actor: Actor,
-        aliases: Sequence[str],
-        translation: ActorOverviewTranslation | None,
-        last_digest: str | None,
-        *,
-        summary: str | None = None,
+        cls, actor: Actor, aliases: Sequence[str], translation: ActorOverviewTranslation | None, last_digest: str | None
     ) -> _OverviewPush:
-        text = _overview_text(actor, aliases, translation, summary=summary)
+        text = _overview_text(actor, aliases, translation)
         return cls(
             text=text,
             digest=_text_digest(text),
@@ -472,11 +459,7 @@ def _is_pushed_placeholder_date(actor: Actor, server_date: str | None) -> bool:
 
 
 def _overview_text(
-    actor: Actor,
-    aliases: Sequence[str],
-    translation: ActorOverviewTranslation | None = None,
-    *,
-    summary: str | None = None,
+    actor: Actor, aliases: Sequence[str], translation: ActorOverviewTranslation | None = None
 ) -> str | None:
     """简介与资料块合成的写入文本; 两者皆空时为 ``None``.
 
@@ -484,9 +467,8 @@ def _overview_text(
     排版只用换行与斜杠: 每项字段一行, 不假定服务器解析 Markdown 或 HTML.
     简介取显示值 (``display_overview``): 译文对应当前原文且 ok 时是译文.
     每次由 Amane 的数据重建, 不读取服务器上的现有文本, 重复推送不会累积.
-    (fork) ``summary``: 没有简介时写的整理说明 (``db/actor_summary.py``).
     """
-    return _compose_overview(actor, aliases, display_overview(actor, translation) or summary)
+    return _compose_overview(actor, aliases, display_overview(actor, translation))
 
 
 def _compose_overview(actor: Actor, aliases: Sequence[str], shown: str | None) -> str | None:

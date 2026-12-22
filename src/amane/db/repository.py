@@ -31,7 +31,6 @@ class Repository(
     repos.ActorTrustRepoMixin,  # (fork) 须在它继承的 ActorFieldReviewsRepoMixin 之前
     repos.ActorFieldReviewsRepoMixin,
     repos.ActorOverviewRepoMixin,
-    repos.ActorSummaryRepoMixin,  # (fork)
     repos.AgentRepoMixin,
     repos.DuplicateReviewsRepoMixin,
     repos.FacetNamesRepoMixin,
