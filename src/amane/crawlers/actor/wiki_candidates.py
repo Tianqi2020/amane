@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ...net.errors import SourceError
+from ...utils.language import has_han, has_kana
 from ..parsing import is_same_name
 
 MAX_OTHERS = 10
@@ -44,6 +45,12 @@ class WikidataHits:
     def other_ids(self) -> list[str]:
         """后来在别的语言里命中描述的已归 ``matched``, 不重复核对."""
         return [qid for qid in self.others if qid not in self.matched][:MAX_OTHERS]
+
+
+def search_languages(name: str) -> tuple[str, ...]:
+    """检索语言. ``wbsearchentities`` 查一种语言时连同它的后备语言 (最后都是英文) 一起查, 所以日文一次已包括英文写法;
+    只有全汉字的名字可能只写在中文里, 要另查中文. 描述是哪种语言不影响结果: 名字相同的条目都取回来核对全部语言的描述."""
+    return ("ja", "zh") if has_han(name) and not has_kana(name) else ("ja",)
 
 
 def _named(item: Mapping[str, Any], name: str) -> bool:

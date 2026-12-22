@@ -140,6 +140,9 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
 
+PASSIVE_SITES: frozenset[str] = frozenset({"tmdb"})
+"""(fork) 只接受核对的站 (志愿者编辑、多半抄自别处): 不替别的页面作证, 不算「另有来源」, 生日只在库里与别的站都没有时参与计票."""
+
 from ..config.manager import DEFAULT_BIRTHDAY_TIERS  # noqa: E402
 
 BIRTHDAY_TIER_NAMES: tuple[str, ...] = ("official", "personal", "agency", "dmm_profile", "high", "low", "wiki")
@@ -1368,6 +1371,7 @@ def resolve_site_results(
         site
         for site, meta in present.items()
         if site not in res.status
+        and site not in PASSIVE_SITES
         and (
             evidence[site] is Evidence.CONFIRMED
             or (meta.name and identity_key(meta.name) in display_keys and not is_generic_name(meta.name))
@@ -1390,6 +1394,10 @@ def resolve_site_results(
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     weak = weak_sites(res, usable)
+    if "birthday" in {**(library or {}), **(stored or {})} or any(
+        meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES
+    ):
+        weak |= PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
     voting, library = _demote_birthdays(voting_input, library, res, placeholders)
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
@@ -1424,7 +1432,8 @@ def resolve_site_results(
     vouchers = {
         site: meta
         for site, meta in anchored.items()
-        if evidence[site] is Evidence.CONFIRMED or not (meta.name and is_generic_name(meta.name))
+        if site not in PASSIVE_SITES
+        and (evidence[site] is Evidence.CONFIRMED or not (meta.name and is_generic_name(meta.name)))
     }
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
@@ -1497,9 +1506,11 @@ def _unsettled_verdict(
     name_linked: bool = True,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
-    others = [s for s, other in anchored.items() if s != site and profile_field_count(other) > 0]
+    others = [
+        s for s, other in anchored.items() if s != site and s not in PASSIVE_SITES and profile_field_count(other) > 0
+    ]
     rivals = [
-        s for s in (others_with_profile or {}) if s != site and s not in anchored
+        s for s in (others_with_profile or {}) if s != site and s not in anchored and s not in PASSIVE_SITES
     ]  # 别的没锚定的页面: 互相报同一个人不算佐证
     return judge_unsettled_source(
         listed=a.listed,

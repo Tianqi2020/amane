@@ -20,6 +20,7 @@ from amane.utils.glyphs import SHINJITAI_FOLD
 from ...base import CrawlerProfile
 from ...parsing import extract_text, is_same_name
 from ..base import ActorCrawler
+from ..known_person import current_person  # (fork)
 from ..models import ActorMetadata
 from ..wiki_candidates import (  # (fork)
     MAX_LEAD_CHECKS,
@@ -30,6 +31,7 @@ from ..wiki_candidates import (  # (fork)
     lead_says,
     may_be_person,
     same_birthday,
+    search_languages,
 )
 
 if TYPE_CHECKING:
@@ -63,8 +65,7 @@ _AV_KEYWORDS: tuple[str, ...] = (
 _AV_INDUSTRY_RE = re.compile(r"\b(?:av|adult|porn|xxx)\b", re.IGNORECASE)
 _AV_ROLE_RE = re.compile(r"\b(?:actress|actor|idol|model|star)\b", re.IGNORECASE)
 
-_SEARCH_LANGUAGES: tuple[str, ...] = ("ja", "zh", "en")
-_SEARCH_CANDIDATE_LIMIT = 5
+_SEARCH_CANDIDATE_LIMIT = 10
 
 # 词条语言只决定取哪一版正文, 不参与上面的实体检索; 取值集合与默认优先级同源, SiteConfig.languages 的枚举从这里收窄.
 WIKI_LANGUAGES: tuple[str, ...] = ("zh", "ja", "en")
@@ -211,6 +212,8 @@ class WikipediaActorCrawler(ActorCrawler):
         )
 
     async def fetch(self, name: str) -> ActorMetadata | None:
+        if not current_person().worth_asking(name):  # (fork)
+            return None
         hits = await self._wikidata_search(name)
         spare: tuple[str, dict[str, Any], str | None] | None = None  # (fork) 本人但没有词条的条目
         # 逐候选校验实体 (描述 / P106 职业), 并要求名字相符.
@@ -218,15 +221,22 @@ class WikipediaActorCrawler(ActorCrawler):
             entity = await self._entity_data(qid)
             if entity is None:
                 continue
-            if _is_av_entity(entity) and _name_matches(entity, name):
+            if _is_av_entity(entity) and _name_matches(entity, name) and _may_be_her(entity, name):
                 if has_entry(entity) and (spare is None or _same_person(spare[1], entity)):
-                    return await self._build_metadata(qid, entity, desc)
+                    if (meta := await self._confirmed(name, qid, entity, desc)) is not None:
+                        return meta
+                    continue
                 spare = spare or (qid, entity, desc)
         if (found := await self._from_others(hits, name, spare[1] if spare else None)) is not None:  # (fork)
             return found
         if spare is None and not hits.matched and hits.error is not None:  # (fork) 有语言没查成, 不能当作没有这个人
             raise hits.error
-        return await self._build_metadata(*spare) if spare else None
+        return await self._confirmed(name, *spare) if spare else None
+
+    async def _confirmed(self, name: str, qid: str, entity: dict[str, Any], desc: str | None) -> ActorMetadata | None:
+        """(fork) 生日对不上的不是她 (``actor/known_person.py``); 条目没写生日的以词条信息框为准."""
+        meta = await self._build_metadata(qid, entity, desc)
+        return meta if current_person().may_be(name, meta.birthday) else None
 
     async def _from_others(self, hits: WikidataHits, name: str, spare: dict[str, Any] | None) -> ActorMetadata | None:
         """(fork) 描述没写职业的同名条目: 凭 P106 或词条导语第一句确认 (``actor/wiki_candidates.py``); ``spare`` 是已认出的无词条条目."""
@@ -241,15 +251,18 @@ class WikipediaActorCrawler(ActorCrawler):
         named = [
             (qid, e)
             for qid, e in entities_of(data, qids)
-            if _name_matches(e, name) and (spare is None or (has_entry(e) and _same_person(spare, e)))
+            if _name_matches(e, name)
+            and _may_be_her(e, name)
+            and (spare is None or (has_entry(e) and _same_person(spare, e)))
         ]
-        if sure := [(qid, e) for qid, e in named if _is_av_entity(e)]:
-            qid, entity = next((item for item in sure if has_entry(item[1])), sure[0])
-            return await self._build_metadata(qid, entity, hits.others[qid])
-        unsure = [(qid, e) for qid, e in named if has_entry(e) and may_be_person(e)]
+        sure = [(qid, e) for qid, e in named if _is_av_entity(e)]
+        for qid, entity in sorted(sure, key=lambda item: not has_entry(item[1])):
+            if (meta := await self._confirmed(name, qid, entity, hits.others[qid])) is not None:
+                return meta
+        unsure = [(qid, e) for qid, e in named if not _is_av_entity(e) and has_entry(e) and may_be_person(e)]
         for qid, entity in unsure[:MAX_LEAD_CHECKS]:
-            meta = await self._build_metadata(qid, entity, hits.others[qid])
-            if lead_says(meta.overview, _match_av_keyword):
+            meta = await self._confirmed(name, qid, entity, hits.others[qid])
+            if meta is not None and lead_says(meta.overview, _match_av_keyword):
                 return meta
         return None
 
@@ -260,14 +273,14 @@ class WikipediaActorCrawler(ActorCrawler):
         raise NotImplementedError("WikipediaActorCrawler overrides fetch()")
 
     async def _wikidata_search(self, name: str) -> WikidataHits:
-        """ja/zh/en wbsearchentities; 描述命中 AV 关键词者按语言顺序去重, (fork) 没命中但名字完全相同的另列.
+        """逐语言 (``search_languages``) wbsearchentities; 描述命中 AV 关键词者按语言顺序去重, (fork) 没命中但名字完全相同的另列.
 
         单语言失败不阻断; 全部失败时冒泡最后一次异常.
         """
         hits = WikidataHits()
         out = hits.matched
         last_error: SourceError | None = None
-        for lang in _SEARCH_LANGUAGES:
+        for lang in search_languages(name):  # (fork)
             url = (
                 f"{self.base_url}/w/api.php?action=wbsearchentities&search={quote(name)}"
                 f"&language={lang}&uselang={lang}&limit={_SEARCH_CANDIDATE_LIMIT}&format=json"
@@ -411,6 +424,12 @@ def _match_av_keyword(description: str) -> bool:
 def _same_person(left: dict[str, Any], right: dict[str, Any]) -> bool:
     """(fork) 同名的两个条目可能是同一人的重复条目: 生日不冲突."""
     return same_birthday(_claim_time(left, "P569"), _claim_time(right, "P569"))
+
+
+def _may_be_her(entity: dict[str, Any], name: str) -> bool:
+    """(fork) 条目写明的生日排除得了的不取词条; 没写的留给 ``_confirmed``."""
+    birthday = _claim_time(entity, "P569")
+    return birthday is None or current_person().may_be(name, birthday)
 
 
 def _is_av_entity(entity: dict[str, Any]) -> bool:

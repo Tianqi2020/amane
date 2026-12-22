@@ -12,6 +12,7 @@ import pytest
 
 from amane.config import SiteConfig
 from amane.crawlers.actor.base import known_site_ids
+from amane.crawlers.actor.known_person import KnownPerson, known_person
 from amane.crawlers.actor.sites.tmdb import TmdbActorCrawler, TmdbPerson, clean_biography, to_metadata
 from amane.crawlers.http import HttpClient
 from amane.enums import ActorGender
@@ -82,10 +83,11 @@ def _crawler(pages: Mapping[str, object], *, token: str | None = TOKEN, **site: 
 
 
 @pytest.fixture(autouse=True)
-def _reset_ids():
-    token = known_site_ids.set(None)
+def _reset_known():
+    ids, person = known_site_ids.set(None), known_person.set(None)
     yield
-    known_site_ids.reset(token)
+    known_site_ids.reset(ids)
+    known_person.reset(person)
 
 
 @pytest.mark.parametrize(
@@ -114,7 +116,7 @@ class TestToMetadata:
     def test_native_spelling_becomes_the_page_name(self) -> None:
         meta = to_metadata(TmdbPerson.model_validate(_person()), "試験花子")
         assert meta is not None
-        assert meta.name == "試験花子" and meta.aliases == ["Hanako Shiken", "试验花子"]
+        assert meta.name == "試験花子" and meta.aliases == []
         assert meta.gender is ActorGender.FEMALE and meta.birthday == "1998-04-05"
         assert meta.provider_ids == {"tmdb": "7"} and meta.source_url == "https://www.themoviedb.org/person/7"
 
@@ -122,8 +124,8 @@ class TestToMetadata:
         """日文主名是别人、查找名只在别名里: 主名照实给出; 按编号取的已确定是本人, 取查找名的写法."""
         person = TmdbPerson.model_validate(_person(name="別名良子"))
         by_name, by_id = to_metadata(person, "試験花子"), to_metadata(person, "試験花子", by_id=True)
-        assert by_name is not None and by_name.name == "別名良子"
-        assert by_id is not None and by_id.name == "試験花子"
+        assert by_name is not None and (by_name.name, by_name.aliases) == ("別名良子", ["試験花子"])
+        assert by_id is not None and (by_id.name, by_id.aliases) == ("試験花子", [])
 
     @pytest.mark.parametrize(
         ("languages", "texts", "expected"),
@@ -186,6 +188,26 @@ class TestFetch:
         assert (meta.provider_ids["tmdb"] if meta else None) == found
         assert requested == list(pages)
 
+    async def test_same_name_with_another_birthday_is_skipped(self) -> None:
+        known_person.set(KnownPerson("試験花子", "1998-04-05"))
+        others = _person(8, birthday="1990-04-05")
+        pages = {_search(HANAKO): {"results": [_hit(8), _hit(7)]}, _detail(8): others, _detail(7): _person()}
+        crawler, _ = _crawler(pages)
+        meta = await crawler.fetch("試験花子")
+        assert meta is not None and meta.provider_ids == {"tmdb": "7"}
+
+    async def test_known_id_of_someone_else_is_not_used(self) -> None:
+        known_site_ids.set({"tmdb": "8"})
+        known_person.set(KnownPerson("試験花子", "1998-04-05"))
+        pages = {_detail(8): _person(8, birthday="1980-04-05"), _search(HANAKO): {"results": []}}
+        crawler, requested = _crawler(pages)
+        assert await crawler.fetch("試験花子") is None and requested == list(pages)
+
+    async def test_generic_alias_without_a_known_birthday_sends_nothing(self) -> None:
+        known_person.set(KnownPerson("試験花子", None, frozenset({"Hanako"})))
+        crawler, requested = _crawler({})
+        assert await crawler.fetch("Hanako") is None and requested == []
+
     async def test_candidates_are_capped_with_exact_names_first(self) -> None:
         hits = [_hit(i, f"Other {i}") for i in range(1, 5)] + [_hit(7, "試験花子")]
         people = {_detail(i): _person(i, also_known_as=[]) for i in (1, 2)}
@@ -201,7 +223,12 @@ class TestFetch:
 
     @pytest.mark.parametrize(
         ("token", "reason"),
-        [(None, "没有设置"), ("  ", "没有设置"), ("0123456789abcdef0123456789abcdef", "读访问令牌")],
+        [
+            (None, "没有设置"),
+            ("  ", "没有设置"),
+            ("0123456789abcdef0123456789abcdef", "读访问令牌"),
+            ("head.bo\ndy.sign", "读访问令牌"),
+        ],
     )
     async def test_unusable_token_sends_nothing(self, token: str | None, reason: str) -> None:
         crawler, requested = _crawler({}, token=token)
@@ -209,6 +236,12 @@ class TestFetch:
         assert await crawler.fetch("試験花子") is None and requested == []
         outcome = await crawler.check_connectivity()
         assert (outcome.status, outcome.skip_reason) == (ConnectivityStatus.SKIPPED, SkipReason.MISSING_CREDENTIAL)
+
+
+@pytest.mark.asyncio
+async def test_token_is_trimmed() -> None:
+    crawler, _ = _crawler({_search(HANAKO): {"results": []}}, token=f"  {TOKEN}\n")
+    assert await crawler.fetch("試験花子") is None  # 请求头的核对在 ``_crawler`` 里
 
 
 def test_known_ids_carry_the_tmdb_number() -> None:

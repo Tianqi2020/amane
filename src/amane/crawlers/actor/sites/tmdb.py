@@ -4,10 +4,10 @@
 「API 密钥」只能写进网址, 会随网址进入日志, 不支持.
 
 查人: 库里已有 TMDB 编号 (维基数据条目给的) 时直接按编号取; 没有时按名字搜, 只看标记为成人演员的结果 (TMDB 以影视演员为主, 同名的人多),
-名字或别名与查找名相同的恰好一位才采用.
+名字或别名与查找名相同的恰好一位才采用. 两种查法都用库里的生日排除同名的别人 (``actor/known_person.py``).
 
-简介按站点设置的 ``languages`` 依序取第一个有正文的语言. 另取性别、生日与别名, 由志愿者编辑、部分抄自维基, 可信度低, 因此声明 ``fill_only``;
-头像与社交帐号不取, 别的来源更全.
+简介按站点设置的 ``languages`` 依序取第一个有正文的语言. 另取性别与生日, 由志愿者编辑、部分抄自维基, 可信度低: 声明 ``fill_only``, 别的站
+有生日时它的生日也不参与计票 (``aggregate/actor_identity.py::PASSIVE_SITES``). 别名、头像与社交帐号不取: 别的来源更全, 别名里还会混入别人的名字.
 
 接口条款: 非商业使用免费, 须在界面注明来源 (``web/src/components/layout/tmdb-credit.tsx``).
 """
@@ -29,6 +29,7 @@ from ....utils.language import has_han, has_kana
 from ...base import CrawlerProfile
 from ...parsing import is_same_name
 from ..base import ActorCrawler, known_site_ids
+from ..known_person import current_person
 from ..models import ActorMetadata
 from .wikipedia import WIKI_LANGUAGES
 
@@ -40,7 +41,7 @@ MAX_CANDIDATES = 3
 
 _GENDER = {1: ActorGender.FEMALE, 2: ActorGender.MALE}
 _FULL_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_LATIN_ONLY = re.compile(r"[\u0020-\u024f]+")
+_TOKEN = re.compile(r"[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
 _CHINESE_REGIONS = ("CN", "SG")
 """同是中文时简体地区在前."""
 
@@ -78,6 +79,10 @@ class TmdbPerson(BaseModel):
     gender: int | None = None
     birthday: str | None = None
     translations: _Translations = Field(default_factory=_Translations)
+
+    @property
+    def full_birthday(self) -> str | None:
+        return self.birthday if self.birthday and _FULL_DATE.fullmatch(self.birthday) else None
 
     def names(self) -> list[str]:
         """主名、别名与各语言的名字, 去重保序."""
@@ -118,11 +123,6 @@ def _is_east_asian(name: str) -> bool:
     return has_kana(name) or has_han(name)
 
 
-def _is_usable_alias(name: str) -> bool:
-    """只收日文 / 中文与拉丁字母写法 (同 ``wikidata``); 韩文、西里尔等音译不收."""
-    return _is_east_asian(name) or _LATIN_ONLY.fullmatch(name) is not None
-
-
 def _main_name(person: TmdbPerson, wanted: str, *, by_id: bool) -> str | None:
     """页面主名. TMDB 多以罗马字为主名、日文名写在别名栏: 主名没有日文写法时, 与查找名相同的那个日文名就是主名.
 
@@ -144,12 +144,12 @@ def to_metadata(
     name = _main_name(person, wanted, by_id=by_id)
     if not name:
         return None
-    birthday = person.birthday if person.birthday and _FULL_DATE.fullmatch(person.birthday) else None
+    matched = wanted if not is_same_name(name, wanted) and _same(wanted, person.names()) else None
     return ActorMetadata(
         name=name,
-        aliases=[n for n in person.names() if not is_same_name(n, name) and _is_usable_alias(n)],
+        aliases=[matched] if matched else [],  # 只带查到她的那个名字, 供身份核对
         gender=_GENDER.get(person.gender or 0),
-        birthday=birthday,
+        birthday=person.full_birthday,
         overview=pick_biography(person.translations.translations, languages),
         provider_ids={"tmdb": str(person.id)},
         source_url=f"https://www.themoviedb.org/person/{person.id}",
@@ -175,7 +175,7 @@ class TmdbActorCrawler(ActorCrawler):
         token = self._token()
         if not token:
             return "没有设置 API token"
-        if token.count(".") != 2:
+        if not _TOKEN.fullmatch(token):
             return "API token 要填 TMDB 的「API 读访问令牌」(API Read Access Token), 不是较短的「API 密钥」"
         return None
 
@@ -207,7 +207,11 @@ class TmdbActorCrawler(ActorCrawler):
         languages = WIKI_LANGUAGES if self.config is None else tuple(self.config.languages)
         known = (known_site_ids.get() or {}).get("tmdb", "")
         if known.isdigit() and (person := await self._person(known)) is not None:
-            return to_metadata(person, name, languages=languages, by_id=True)
+            if not current_person().is_far(person.full_birthday):
+                return to_metadata(person, name, languages=languages, by_id=True)
+            self.logger.warning("tmdb id belongs to someone with another birthday, ignored", name=name, id=known)
+        if not current_person().worth_asking(name.strip()):
+            return None
         person = await self._by_name(name.strip())
         return to_metadata(person, name, languages=languages) if person is not None else None
 
@@ -221,7 +225,8 @@ class TmdbActorCrawler(ActorCrawler):
             return None
         adults.sort(key=lambda hit: not _same(name, (hit.name, hit.original_name)))
         people = [await self._person(str(hit.id)) for hit in adults[:MAX_CANDIDATES]]
-        matched = [p for p in people if p is not None and _same(name, p.names())]
+        may_be = current_person().may_be
+        matched = [p for p in people if p is not None and _same(name, p.names()) and may_be(name, p.full_birthday)]
         if len(matched) > 1:
             self.logger.info("several tmdb people match the name exactly, skipped", name=name, count=len(matched))
         return matched[0] if len(matched) == 1 else None

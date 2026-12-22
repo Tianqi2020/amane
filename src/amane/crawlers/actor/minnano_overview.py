@@ -4,9 +4,10 @@
 
 - 「プロフィールは…（1）生年月日…（2）サイズ…としていた。」: 旧艺名时期自报的生日与三围, 与现在的资料对不上.
 - 艺名与事务所的箭头链 (「A」[…]→(…)→「B」[…]) 与没有句号的罗列.
+- 写着生日或三围数值的句子: 资料栏另有, 多半也是旧值.
 - 写本名的句子 (不公开的个人信息)、「…は不明。」.
 
-只剩「所属事務所は「…」。」这样的句子时算没有简介.
+只剩「所属事務所は「…」。」这样的句子, 或通篇没有平假名 (「所属事務所変遷。」一类的小标题) 时算没有简介.
 """
 
 from __future__ import annotations
@@ -24,10 +25,19 @@ _TAIL = r"と(?:して|なって)(?:いた|いる)。?|とする。?"
 _OLD_PROFILE = re.compile(rf"[^。\n]*プロフィールは[^。\n]*\n?(?>[^\S\n]*{_NUMBER}[^。\n]*\n?)*(?:{_TAIL})?。?")
 _OLD_ITEM = re.compile(rf"^{_NUMBER}[^。\n]*(?:生年月日|サイズ|カップ)|^(?:{_TAIL})$")
 _CHAIN = re.compile(r"[→↓⇒⇨➡]")
-_SENTENCE = re.compile(r"[^。]*(?:。[）)」』]*|$)")
+_NOTE = r"(?:[^\S\n]*[（(][^（()）。\n]{1,40}[）)])*"
+# 句号后面紧跟的括号注记 (「…へ移籍。（2015年3月）」) 属于前一句.
+_SENTENCE = re.compile(rf"[^。]*(?:。[）)」』]*{_NOTE}|$)")
 _NO_CONTENT = re.compile(r"本名|^[^、。]{1,16}は(?:不明|非公開|未公表)(?:である)?。$")
+_STATS = re.compile(
+    r"(?:生年月日|誕生日)[^。]*?\d{1,2}\s*月\s*\d{1,2}\s*日|スリーサイズ[^。]*?\d{2}|[BＢ]\s*\d{2,3}[^。]{0,16}?[WＷ]\s*\d{2}"
+)
+_URL = re.compile(r"\s*https?://[!-~]+")
+_ITEM_NUMBER = re.compile(rf"^{_NUMBER}\s*")
 _AFFILIATION = re.compile(r"^所属(?:事務所)?は[^。]*。$")
-_SENTENCE_END = ("。", "！", "？", "!", "?", "…")
+_ENDING = re.compile(rf"(?:[。！？!?…][）)」』]*|(?:た|いる|ある|なる|する|です|ます|である|だった|ない)){_NOTE}$")
+"""一行算不算成句: 以句末标点结尾, 或没写句号但以谓语结尾; 名词结尾的是罗列与小标题."""
+_HIRAGANA = re.compile(r"[ぁ-ゖ]")
 _CONTINUES = ("、", "，", ",")
 
 
@@ -42,12 +52,13 @@ def parse_minnano_overview(page: Selector) -> str | None:
             sections.append(lines)
     if all(_AFFILIATION.match(line) for lines in sections for line in lines):
         return None
-    return "\n\n".join("\n".join(lines) for lines in sections)
+    text = "\n\n".join("\n".join(lines) for lines in sections)
+    return text if _HIRAGANA.search(text) else None
 
 
 def narrative_lines(text: str) -> list[str]:
     """一个区块的原文 → 成句的行."""
-    rows = (row.strip() for row in _BREAK.sub("\n", text).split("\n"))
+    rows = (_URL.sub("", row).strip() for row in _BREAK.sub("\n", text).split("\n"))
     text = _OLD_PROFILE.sub("", "\n".join(row for row in rows if row))
     out: list[str] = []
     pending = ""  # 句子中途换行 (行尾是顿号) 的前半句
@@ -59,7 +70,8 @@ def narrative_lines(text: str) -> list[str]:
         if line.endswith(_CONTINUES):
             pending = line
             continue
-        kept = "".join(s for s in _SENTENCE.findall(line) if s and not _NO_CONTENT.search(s.strip()))
-        if kept.rstrip().endswith(_SENTENCE_END):
-            out.append(kept.strip())
+        sentences = (s for s in _SENTENCE.findall(_ITEM_NUMBER.sub("", line)) if s)
+        kept = "".join(s for s in sentences if not _NO_CONTENT.search(s.strip()) and not _STATS.search(s)).strip()
+        if _ENDING.search(kept):
+            out.append(kept)
     return out

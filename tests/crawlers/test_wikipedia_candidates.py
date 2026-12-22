@@ -9,12 +9,14 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
+from amane.crawlers.actor.known_person import KnownPerson, known_person
 from amane.crawlers.actor.sites.wikipedia import WikipediaActorCrawler
-from amane.crawlers.actor.wiki_candidates import lead_says, same_birthday
+from amane.crawlers.actor.wiki_candidates import lead_says, same_birthday, search_languages
 from amane.crawlers.http import HttpClient
 from amane.net.errors import RequestError, SourceError
 
 _NAME = "桜井あゆ"
+_HAN = "桜井花"
 _AV = "Q1079215"
 _LEAD = "<p>桜井 あゆ（さくらい あゆ、1990年1月2日 - ）は、日本のAV女優。</p><h2>来歴</h2><p>2012年に出道。</p>"
 
@@ -104,10 +106,10 @@ _CASES: list[tuple[str, list[_Item], str | None, list[str]]] = [
         ["batch", "page:Q1"],
     ),
     (
-        "只有一种语言的描述写明职业: 不重复核对",
+        "只有英文描述写明职业",
         [_Item("Q1", desc={"en": "Japanese AV idol"}, page=_LEAD)],
         "Q1",
-        ["Q1", "page:Q1"],
+        ["batch", "page:Q1"],
     ),
     ("条目什么都没写, 导语第一句写明", [_Item("Q1", kind=None, page=_LEAD)], "Q1", ["batch", "page:Q1"]),
     (
@@ -171,12 +173,106 @@ async def test_which_entity_is_used(items: list[_Item], expected: str | None, re
     assert sent == requests
 
 
+_HERS = "1990-01-02"
+_BIRTHDAY_CASES: list[tuple[str, KnownPerson, str, list[_Item], str | None, list[str]]] = [
+    (
+        "短别名: 生日相同的才是她, 接着看下一个",
+        KnownPerson(_NAME, _HERS, frozenset({"なな"})),
+        "なな",
+        [
+            _Item("Q1", name="なな", desc={"ja": "AV女優"}, birthday="1985-05-05", page=_LEAD),
+            _Item("Q2", name="なな", job=_AV, birthday=_HERS, page=_LEAD),
+        ],
+        "Q2",
+        ["Q1", "batch", "page:Q2"],
+    ),
+    (
+        "罗马字别名: 条目没写生日, 以词条为准",
+        KnownPerson(_NAME, _HERS, frozenset({"Ayu"})),
+        "Ayu",
+        [_Item("Q1", name="Ayu", desc={"ja": "AV女優"}, page=_LEAD)],
+        None,
+        ["Q1", "page:Q1"],
+    ),
+    (
+        "通用别名, 库里没有可用的生日: 不请求",
+        KnownPerson(_NAME, None, frozenset({"なな"})),
+        "なな",
+        [_Item("Q1", name="なな", desc={"ja": "AV女優"}, page=_LEAD)],
+        None,
+        [],
+    ),
+    (
+        "展示名本身是短名: 差几天照用",
+        KnownPerson("なな", _HERS, frozenset({"なな"})),
+        "なな",
+        [_Item("Q1", name="なな", desc={"ja": "AV女優"}, birthday="1990-01-03", page=_LEAD)],
+        "Q1",
+        ["Q1", "page:Q1"],
+    ),
+    (
+        "展示名本身是短名: 差一年不是她",
+        KnownPerson("なな", _HERS, frozenset({"なな"})),
+        "なな",
+        [_Item("Q1", name="なな", desc={"ja": "AV女優"}, birthday="1991-01-02", page=_LEAD)],
+        None,
+        ["Q1"],
+    ),
+    (
+        "全名: 生日差几年照用, 交给身份核对",
+        KnownPerson(_NAME, _HERS),
+        _NAME,
+        [_Item("Q1", desc={"ja": "AV女優"}, birthday="1993-01-02", page=_LEAD)],
+        "Q1",
+        ["Q1", "page:Q1"],
+    ),
+    (
+        "全名相同的另一代人: 换下一个",
+        KnownPerson(_NAME, _HERS),
+        _NAME,
+        [
+            _Item("Q1", desc={"ja": "AV女優"}, birthday="1970-01-02", page=_LEAD),
+            _Item("Q2", desc={"ja": "AV女優"}, birthday=_HERS, page=_LEAD),
+        ],
+        "Q2",
+        ["Q1", "Q2", "page:Q2"],
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("person", "name", "items", "expected", "requests"),
+    [c[1:] for c in _BIRTHDAY_CASES],
+    ids=[c[0] for c in _BIRTHDAY_CASES],
+)
+async def test_birthday_rules_out_namesakes(
+    person: KnownPerson, name: str, items: list[_Item], expected: str | None, requests: list[str]
+) -> None:
+    crawler, sent = _crawler(items)
+    token = known_person.set(person)
+    try:
+        meta = await crawler.fetch(name)
+    finally:
+        known_person.reset(token)
+    assert (meta.provider_ids["wikidata"] if meta else None) == expected
+    assert sent == requests
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("桜井あゆ", ("ja",)), ("桜井花", ("ja", "zh")), ("Ayu", ("ja",)), ("", ("ja",))],
+)
+def test_search_languages(name: str, expected: tuple[str, ...]) -> None:
+    assert search_languages(name) == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("items", "broken", "expected"),
     [
-        ([_Item("Q1")], frozenset({"en"}), None),
-        ([_Item("Q1", job=_AV)], frozenset({"en"}), "Q1"),
+        ([_Item("Q1", name=_HAN)], frozenset({"zh"}), None),
+        ([_Item("Q1", name=_HAN, job=_AV)], frozenset({"zh"}), "Q1"),
         ([_Item("Q1", job=_AV)], frozenset({"batch"}), None),
         ([_Item("Q1", desc={"ja": "AV女優"}), _Item("Q2", job=_AV, page=_LEAD)], frozenset({"batch"}), "Q1"),
     ],
@@ -193,9 +289,9 @@ async def test_failed_requests_are_not_reported_as_absent(
     crawler, _ = _crawler(items, broken=broken)
     if expected is None:
         with pytest.raises(SourceError):
-            await crawler.fetch(_NAME)
+            await crawler.fetch(items[0].name)
         return
-    meta = await crawler.fetch(_NAME)
+    meta = await crawler.fetch(items[0].name)
     assert meta is not None
     assert meta.provider_ids["wikidata"] == expected
 
