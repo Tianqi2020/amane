@@ -22,7 +22,7 @@ from .slots import Lane, Slots
 from .upload import Upload, Uploaded
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
     from pathlib import Path
 
     from curl_cffi.requests import AsyncSession
@@ -111,7 +111,7 @@ class TransferCheck:
             self._on_step(step)
 
     @asynccontextmanager
-    async def _step(self, name: str) -> AsyncIterator[list[str]]:
+    async def _step(self, name: str) -> AsyncGenerator[list[str]]:
         """一步的结果记进报告. 核对不通过只记这一步失败; 风控、登录失效与断网时后面的步骤都不再做."""
         detail: list[str] = []
         try:

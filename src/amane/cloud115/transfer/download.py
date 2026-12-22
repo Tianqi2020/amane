@@ -208,11 +208,14 @@ class Download:
     def _length(self, index: int) -> int:
         return min(self._segment, self._size - index * self._segment)
 
+    def _open_part(self) -> BinaryIO:
+        return self._part.open("r+b")
+
     async def _fetch(self, index: int) -> None:
         start = index * self._segment
         cursor = _Cursor(start, start + self._length(index))
         failures = 0
-        handle = await asyncio.to_thread(self._part.open, "r+b")
+        handle = await asyncio.to_thread(self._open_part)
         try:
             while True:
                 before = cursor.position

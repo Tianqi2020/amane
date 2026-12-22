@@ -10,7 +10,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
 
 class Lane(IntEnum):
@@ -65,7 +65,7 @@ class Slots:
         heapq.heapify(self._waiting)
 
     @asynccontextmanager
-    async def take(self, lane: Lane) -> AsyncIterator[None]:
+    async def take(self, lane: Lane) -> AsyncGenerator[None]:
         future = asyncio.get_running_loop().create_future()
         heapq.heappush(self._waiting, (lane, next(self._order), future))
         self._wake()
