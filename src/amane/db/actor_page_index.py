@@ -17,16 +17,19 @@ from sqlalchemy.orm import Session, object_session
 from sqlmodel import col, select
 
 from ..aggregate.actor_dup import normalize_id
+from ..utils.name_key import match_key
 from .models import Actor
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
     from sqlmodel.ext.asyncio.session import AsyncSession
 
-__all__ = ["MERGED", "ActorPageIndex", "actor_page_index"]
+__all__ = ["MERGED", "TITLES", "ActorPageIndex", "actor_page_index"]
 
 MERGED = ""
 """``Actor.provider_ids`` (合并后写进库里的编号) 在索引里的「站」名."""
+TITLES = "sougouwiki#title"
+"""sougouwiki 页面标题里的艺名在索引里的「站」名: 键 ``name``, 值是比对键."""
 
 _TOUCHED_KEY = "actor_page_index_touched"
 _CHUNK = 500
@@ -60,7 +63,7 @@ class ActorPageIndex:
             return {
                 i
                 for (site, k, v), owners in self._owners.items()
-                if site != MERGED and k == key and v == value
+                if site not in (MERGED, TITLES) and k == key and v == value
                 for i in owners
             }
 
@@ -97,16 +100,22 @@ class ActorPageIndex:
             .where(snapshots.c.type == "object")
             .scalar_subquery()
         )
-        stmt = select(Actor.id, Actor.provider_ids, pages)
+        titles = func.json_array(
+            *(func.json_extract(col(Actor.raw), f"$.sougouwiki.{part}") for part in ("name", "current_name", "aliases"))
+        )
+        stmt = select(Actor.id, Actor.provider_ids, pages, titles)
         if actor_ids is not None:
             stmt = stmt.where(col(Actor.id).in_(actor_ids))
-        for actor_id, merged, listed in (await session.exec(stmt)).all():
+        for actor_id, merged, listed, titled in (await session.exec(stmt)).all():
             self.rows_read += 1
             if actor_id is None:
                 continue
             keys: set[PageKey] = set()
             if isinstance(merged, dict):
                 keys |= {(MERGED, k, norm) for k, value in merged.items() if (norm := normalize_id(k, value))}
+            name, current, aliases = json.loads(titled)
+            names = [name, current, *(aliases if isinstance(aliases, list) else json.loads(aliases or "[]"))]
+            keys |= {(TITLES, "name", key) for n in names if isinstance(n, str) and (key := match_key(n))}
             for site, raw_ids in json.loads(listed or "[]"):
                 ids: Any = json.loads(raw_ids) if isinstance(raw_ids, str) and raw_ids.startswith("{") else raw_ids
                 if isinstance(ids, dict):

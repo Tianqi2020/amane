@@ -24,6 +24,7 @@ __all__ = [
     "PARTNER_RECHECK_KEY",
     "PartnerRecheck",
     "actor_recheck_scope",
+    "in_recheck_scope",
     "note_partner_recheck",
     "pending_partner_ids",
 ]
@@ -59,6 +60,12 @@ def actor_recheck_scope(actor_id: int, *, depth: int, sync_nfo: bool) -> Generat
         yield
     finally:
         _SCOPE.reset(token)
+
+
+def in_recheck_scope() -> bool:
+    """现在是不是在刮演员 (还没到层数上限), 牵连到的人要不要找."""
+    scope = _SCOPE.get()
+    return scope is not None and scope.depth < MAX_RECHECK_DEPTH
 
 
 def note_partner_recheck(session: AsyncSession, actor_ids: Iterable[int | None]) -> None:

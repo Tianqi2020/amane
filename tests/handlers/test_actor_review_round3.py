@@ -230,3 +230,41 @@ async def test_pending_pair_linked_by_a_withdrawn_alias_does_not_stay(repo: Repo
     assert await repo.get_actor_aliases(wrong) == []
     assert await repo.find_pending_facet_dedup(FacetKind.ACTOR, ["甲野はなこ", "乙野みく"]) is None
     assert await repo.find_pending_facet_dedup(FacetKind.ACTOR, ["乙野みく", "丙野うめ"]) is not None  # 仍连着的不动
+
+
+async def test_withdrawn_alias_rechecks_the_pages_listing_that_name(repo: Repository) -> None:
+    """一个名字多人共用时, 只靠它连到别人的页面标题不提待审; 混进来的那几位撤掉它之后不再共用, 当遍就提, 不等下一遍."""
+    owner = await _actor(repo, "乙野みく", "RT-101", gender=ActorGender.FEMALE)
+    holders = [
+        await _actor(repo, n, f"RT-2{i}1", gender=ActorGender.FEMALE) for i, n in enumerate(("甲野はな", "戊野さき"))
+    ]
+    real = await _actor(repo, "己野ゆき", "RT-301", gender=ActorGender.FEMALE)
+    await _actor(repo, "丙野うめ", "RT-401", gender=ActorGender.FEMALE)
+    pages: dict[int, tuple[str, ActorMetadata]] = {
+        owner: ("sougouwiki", ActorMetadata(name="乙野みく", aliases=["丙野うめ"], film_numbers=["RT-777"])),
+        real: ("minnano", ActorMetadata(name="己野ゆき", aliases=["丙野うめ"], film_numbers=["RT-301"])),
+    }
+    names = dict(zip(holders, ("甲野はな", "戊野さき"), strict=True))
+    pages |= {i: ("minnano", ActorMetadata(name=n, aliases=["丙野うめ"])) for i, n in names.items()}
+    for actor_id, (site, page) in pages.items():
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.raw = {site: page.model_dump(mode="json")}
+        await repo.save_actor(actor, aliases=[] if actor_id == owner else ["丙野うめ"])
+    hot = _hot(SiteName.MINNANO, SiteName.SOUGOUWIKI)
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), hot, web_client=None)
+
+    async def pairs() -> set[frozenset[str]]:
+        rows, _ = await repo.list_facet_dedup_reviews()
+        return {frozenset(r.names) for r in rows if r.status is FacetDedupStatus.PENDING}
+
+    everyone = [owner, *holders, real]
+    for actor_id in everyone:
+        assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, offline=True))).success
+    assert owner in await drain_rechecks(repo, handler)
+    once = await pairs()
+    assert frozenset({"乙野みく", "己野ゆき"}) in once
+    for actor_id in everyone:
+        assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, offline=True))).success
+    await drain_rechecks(repo, handler)
+    assert await pairs() == once

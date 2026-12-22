@@ -11,9 +11,9 @@ from ...aggregate.actor_dup import normalize_id
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
-from ..actor_page_index import actor_page_index
+from ..actor_page_index import TITLES, actor_page_index
 from ..actor_person import locked_fields_of
-from ..actor_recheck import note_partner_recheck, pending_partner_ids
+from ..actor_recheck import in_recheck_scope, note_partner_recheck, pending_partner_ids
 from ..models import (
     Actor,
     ActorAlias,
@@ -348,6 +348,10 @@ async def apply_corrections_in_session(
             session.add(alias_fix)
             await session.delete(row)
             await session.flush()
+            # (审查第 3 轮) 这个名字少了一位持有者, 可能不再是「多人共用」: 页面标题列着它的人, 与别人的艺名配对要重看
+            if in_recheck_scope() and (name_key := match_key(draft.target)):
+                listing = await actor_page_index(session).owners(session, TITLES, {"name": name_key})
+                note_partner_recheck(session, listing)
             if alias_fix.id is not None:
                 result.ids.append(alias_fix.id)
                 result.targets.append(draft.target)
