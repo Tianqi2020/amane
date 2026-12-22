@@ -140,7 +140,7 @@ function ScanCard({ status }: { status: Cloud115Status }) {
         </Text>
         {!status.scanning && unfinished && !paused && scan.stopped != null && (
           <Text size="sm" c={toneColor("warning")}>
-            {stoppedLabel(scan.stopped)}
+            {t("scan.lastStopped", { reason: stoppedLabel(scan.stopped) })}
           </Text>
         )}
         {scan !== null && !unfinished && !abandoned && status.unlisted_paths.length > 0 && (
