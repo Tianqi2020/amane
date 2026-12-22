@@ -38,6 +38,7 @@ from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
+from ..handlers.video_info_backfill import queue_subtitle_rejudge  # (fork)
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore
 from ..library.discard_export import sweep_leftovers  # (fork)
@@ -584,6 +585,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
     worker.start()
+    try:  # (fork) 中字判定规则升版: 存量字幕只读重判一次 (平时只有用户扫描媒体库才重判)
+        with as_system_origin():
+            await queue_subtitle_rejudge(repo)
+    except Exception:
+        logger.warning("subtitle rejudge queue failed", exc_info=True)
     await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
     try:

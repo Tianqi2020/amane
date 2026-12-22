@@ -1648,14 +1648,30 @@ function VideoInfoCounts({
   const unreadable = result.unreadable ?? 0;
   const flagged = result.duration_flagged ?? 0;
   const untrusted = result.untrusted ?? 0;
+  const subtitlesJudged = result.subtitles_judged ?? 0; // (fork) 只重判字幕的任务
   return (
     <Group gap="xs">
-      <Badge variant="light" color="teal">
-        {t("result.videoInfo.probed", { value: result.probed ?? 0 })}
-      </Badge>
-      <Badge variant="light" color="gray">
-        {t("result.videoInfo.skipped", { value: result.skipped ?? 0 })}
-      </Badge>
+      {subtitlesJudged > 0 ? (
+        <>
+          <Badge variant="light" color="teal">
+            {t("result.videoInfo.subtitlesJudged", { value: subtitlesJudged })}
+          </Badge>
+          <Badge variant="light" color="gray">
+            {t("result.videoInfo.subtitlesChanged", {
+              value: result.subtitles_changed ?? 0,
+            })}
+          </Badge>
+        </>
+      ) : (
+        <>
+          <Badge variant="light" color="teal">
+            {t("result.videoInfo.probed", { value: result.probed ?? 0 })}
+          </Badge>
+          <Badge variant="light" color="gray">
+            {t("result.videoInfo.skipped", { value: result.skipped ?? 0 })}
+          </Badge>
+        </>
+      )}
       {unreadable > 0 && (
         <Badge variant="light" color="yellow">
           {t("result.videoInfo.unreadable", { value: unreadable })}

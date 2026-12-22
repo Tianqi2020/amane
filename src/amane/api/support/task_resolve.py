@@ -191,7 +191,9 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
         case NfoTagRepairSubmission():
             return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
         case VideoInfoBackfillSubmission():
-            return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(library_id=req.library_id)
+            return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(
+                library_id=req.library_id, subtitles_only=req.subtitles_only
+            )
         case TagTranslationRepairSubmission():
             return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
         case TagTranslateLeftoverSubmission():

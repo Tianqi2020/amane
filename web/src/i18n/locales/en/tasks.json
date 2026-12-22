@@ -583,7 +583,9 @@
       "skipped": "Already had duration {{value}}",
       "unreadable": "Unreadable {{value}}",
       "untrusted": "TS / PS etc. skipped {{value}}",
-      "flagged": "Duration mismatch {{value}}"
+      "flagged": "Duration mismatch {{value}}",
+      "subtitlesJudged": "Subtitles re-checked {{value}}",
+      "subtitlesChanged": "Chinese subtitle result changed {{value}}"
     },
     "nfoTagRepair": {
       "filmsChanged": "Films changed {{value}}",
@@ -1299,6 +1301,10 @@
       "library_id": {
         "label": "Library",
         "description": "Only read files of this library; leave empty for all libraries. Files that already have a duration are skipped"
+      },
+      "subtitles_only": {
+        "label": "Re-check subtitles only",
+        "description": "Do not read the videos; judge again, with the current rules, whether the external subtitles are Chinese. Only reads subtitle files and updates the database; library files are not changed"
       }
     },
     "facet_dedup": {

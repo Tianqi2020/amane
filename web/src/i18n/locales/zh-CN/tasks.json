@@ -495,7 +495,9 @@
       "skipped": "已有片长 {{value}}",
       "unreadable": "读不出 {{value}}",
       "untrusted": "TS / PS 等格式未读 {{value}}",
-      "flagged": "片长不符 {{value}}"
+      "flagged": "片长不符 {{value}}",
+      "subtitlesJudged": "重判字幕 {{value}}",
+      "subtitlesChanged": "中字结论变了 {{value}}"
     },
     "tagLeftover": {
       "dryRun": "试跑, 未改动",
@@ -1221,6 +1223,10 @@
       "library_id": {
         "label": "媒体库",
         "description": "只补这个库的文件; 留空为全部库. 已有片长的文件跳过"
+      },
+      "subtitles_only": {
+        "label": "只重判字幕",
+        "description": "不读视频, 只把外挂字幕按现行规则重新判定是不是中文; 只读字幕文件、写库, 不改媒体库里的文件"
       }
     },
     "facet_dedup": {

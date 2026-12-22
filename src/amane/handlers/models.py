@@ -1941,6 +1941,11 @@ class VideoInfoBackfillResult(BaseModel):
     """已有片长, 没有再读的文件数."""
     probed: int = 0
     """本次读到片长并写入的文件数."""
+    subtitles_only: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description="(fork) 不读视频, 只把外挂字幕按现行规则重新判定是不是中文 (结论是旧规则版本给的那些); 只读字幕文件、写库, 不改媒体库里的文件",
+    )
     unreadable: int = 0
     """读不出片长的文件数 (文件不在盘上、容器没有时长、不是视频等); 下次提交会再试."""
     untrusted: int = 0
@@ -1959,6 +1964,10 @@ class FileMarksImageOutcome(StrEnum):
 
     UPDATED = "updated"
     UNCHANGED = "unchanged"
+    subtitles_judged: int = Field(default=0, exclude_if=lambda v: not v)
+    """(fork) ``subtitles_only``: 按现行规则重新判定的文件数."""
+    subtitles_changed: int = Field(default=0, exclude_if=lambda v: not v)
+    """(fork) 其中「有没有中文字幕」变了的."""
     SKIPPED_NO_SOURCE = "skipped_no_source"
     SKIPPED_NO_TARGET = "skipped_no_target"
     SKIPPED_WATERMARK_OFF = "skipped_watermark_off"
