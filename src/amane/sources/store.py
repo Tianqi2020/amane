@@ -582,6 +582,22 @@ class SourcesStore:
             logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
             return {}
 
+    async def last_actor_attempts(self) -> dict[tuple[int, str], tuple[str, datetime]]:
+        """(fork) 每位演员每站最近一次没取到资料的尝试: (演员, 站) → (``miss`` / ``error`` / ``http_error``, 时刻); 库不可用 / 出错返回空."""
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                f"SELECT actor_id, site_key, outcome, MAX(fetched_at) FROM {FETCH_ATTEMPTS} "
+                "WHERE subject_kind = 'actor' AND actor_id IS NOT NULL GROUP BY actor_id, site_key"
+            ) as cur:
+                rows = await cur.fetchall()
+            return {(int(i), str(site)): (str(kind), datetime.fromisoformat(str(at))) for i, site, kind, at in rows}
+        except DatabaseUnavailable:
+            return {}
+        except Exception:
+            logger.error("sources actor attempts lookup failed", exc_info=True)
+            return {}
+
     async def live_since(self) -> datetime | None:
         """来源库开始实时记录刮削的时刻: 最早一条刮削写入的快照或失败尝试 (``source = 'scrape'``) 的写入时间.
 
