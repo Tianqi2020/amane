@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import pytest_asyncio
 
 from amane.config import ForumConfig
 from amane.db.javlibrary_sync_models import JavlibraryWantedEntry
@@ -30,6 +31,13 @@ LENIENT: dict[str, Any] = {"stop_min_quality": ForumQuality.UNKNOWN, "stop_requi
 """旧用例只关心「找到链接就停」: 停止条件放到最宽 (任何清晰度、不要字幕); 停止条件本身见 test_target.py 与下面的用例."""
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _holds_ready(repo: Repository) -> None:
+    """(fork) 暂停处理清单就绪 (没有要暂停的), 否则这类流程不执行."""
+    await repo.initialize_processing_holds()
+
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
 MAGNET = "magnet:?xt=urn:btih:" + "b" * 40

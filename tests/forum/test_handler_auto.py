@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import pytest_asyncio
 import structlog
 
 from amane.config import ForumConfig, HotSettings
@@ -25,6 +26,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from amane.db.repository import Repository
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _holds_ready(repo: Repository) -> None:
+    """(fork) 暂停处理清单就绪 (没有要暂停的), 否则这类流程不执行."""
+    await repo.initialize_processing_holds()
 
 
 class _Config:
