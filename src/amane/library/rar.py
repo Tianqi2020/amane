@@ -265,9 +265,9 @@ def parse_listing(output: str) -> list[RarEntry]:
 
 
 def _value(line: str) -> str:
-    """``标签: 值`` 取值 (只按第一个冒号切, 文件名里可以有冒号以外的任何字符)."""
+    """``标签: 值`` 取值 (只按第一个冒号切, 文件名里可以有冒号以外的任何字符; 只去半角空白, 全角空格是文件名的一部分)."""
     _, _, value = line.partition(": ")
-    return value.strip()
+    return value.strip(" \t\r\n")
 
 
 def locate_rar(configured: str) -> str:

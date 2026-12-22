@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -70,7 +71,7 @@ async def test_an_archive_of_a_film_not_in_the_library_is_packed_and_registered(
     assert sorted(names) == sorted([SECRET_NAME, "读我.txt"])
     out = tmp_path / "out"
     out.mkdir()
-    files = await unpack(config, job.path, out, key_id=row.key_id, password_id=None)
+    files = await unpack(config, job.path, out, key_id=row.key_id, password_id=None, require_sums=row.sha1 is not None)
     assert sorted(p.name for p in files) == sorted([SECRET_NAME, "读我.txt"])
     with pytest.raises(RarError, match="密码已不在设置里"):
         await check_pack(DiscardConfig(rar_path=fake_rar), job.path, key_id=row.key_id, password_id=row.password_id)
@@ -170,5 +171,47 @@ async def test_real_rar_hides_file_names_without_the_password(
     assert SECRET_NAME.encode() in listed.stdout and SUMS_NAME.encode() in listed.stdout
     out = tmp_path / "out"
     out.mkdir()
-    files = await unpack(config, job.path, out, key_id=packed.key_id, password_id=packed.password_id)
+    files = await unpack(config, job.path, out, key_id=packed.key_id, password_id=packed.password_id, require_sums=True)
     assert (out / SECRET_NAME).read_bytes() == b"old video " * 500 and len(files) == 2
+
+
+@needs_rar
+@pytest.mark.asyncio(loop_scope="function")
+async def test_real_rar_keeps_japanese_names_with_wide_spaces(repo: Repository, tmp_path: Path) -> None:
+    assert REAL_RAR is not None
+    names = ["ABC-123\u3000日本語.mp4", "\u3000前置.srt", "ABC-123\u00a0が.srt", "ABC-123 か\u3099.txt"]
+    for name in names:
+        (tmp_path / name).write_bytes(name.encode())
+    job = PackJob(
+        kind=DiscardPackKind.VIDEO,
+        path=tmp_path / "ABC-123.rar",
+        members=tuple((name, tmp_path / name) for name in names),
+        number="ABC-123",
+    )
+    config = _config(REAL_RAR)
+
+    [packed] = await pack_files(repo, config, [job])
+
+    out = tmp_path / "out"
+    out.mkdir()
+    await unpack(config, job.path, out, key_id=packed.key_id, password_id=packed.password_id, require_sums=True)
+    assert all((out / name).read_bytes() == name.encode() for name in names)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unpacking_a_foreign_pack_with_folders(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
+    """别人打的旧包可以带子文件夹 (没有清单, 照旧解); 清单列的名字解出来是文件夹时报 ``RarError``."""
+    old = tmp_path / "old.rar"
+    files = {"sub/a.mp4": b"a".hex()}
+    old.write_text(json.dumps({"password": None, "files": files}), encoding="utf-8")
+    config = DiscardConfig(rar_path=fake_rar)
+    out = tmp_path / "out"
+    out.mkdir()
+    await unpack(config, old, out, key_id=None, password_id=None, require_sums=False)
+    assert (out / "sub" / "a.mp4").read_bytes() == b"a"
+
+    sums = f"{'A' * 40} 1 sub\n".encode().hex()
+    old.write_text(json.dumps({"password": None, "files": {**files, SUMS_NAME: sums}}), encoding="utf-8")
+    (tmp_path / "out2").mkdir()
+    with pytest.raises(RarError, match="子文件夹"):
+        await unpack(config, old, tmp_path / "out2", key_id=None, password_id=None, require_sums=True)

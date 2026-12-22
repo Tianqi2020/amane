@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 from ...aggregate import compute_merge_updates
 from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
-from ...db.discard import DiscardedCountMismatch, DiscardRecord
+from ...db.discard import DiscardedCountMismatch, DiscardRecord, PackFile
 from ...db.embeddings import EmbeddingKind
 from ...db.models import (
     MediaFile,
@@ -949,9 +949,11 @@ async def _archive_checks(
     repo: RepoDep, record: DiscardRecord, archive_root: str, probe: RootProbe
 ) -> list[ArchiveCheck]:
     """逐个压缩包判断状态; ``probe`` 在一个请求内共用, 盘符 / 共享根 / 等待上传文件夹的可达性只判一次."""
-    sizes = await repo.discard_pack_sizes([a.archive_path for a in record.archives])  # (fork) 换了位置的要核对大小
+    known = await repo.discard_pack_files([a.archive_path for a in record.archives])  # (fork) 换了位置的要核对大小
     return [
-        await asyncio.to_thread(check_archive, a.archive_path, archive_root, probe, size=sizes.get(a.archive_path))
+        await asyncio.to_thread(
+            check_archive, a.archive_path, archive_root, probe, size=known.get(a.archive_path, PackFile()).size
+        )
         for a in record.archives
     ]
 
@@ -1146,11 +1148,11 @@ async def _pack_status(
     key_id: str | None,
     archive_root: str,
     probe: RootProbe,
-    sizes: Mapping[str, int],
+    known: Mapping[str, PackFile],
 ) -> DiscardPackStatus | None:
     if path is None:
         return None
-    check = await asyncio.to_thread(check_archive, path, archive_root, probe, size=sizes.get(path))
+    check = await asyncio.to_thread(check_archive, path, archive_root, probe, size=known.get(path, PackFile()).size)
     return DiscardPackStatus(
         path=path,
         state=check.state,
@@ -1195,7 +1197,7 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
     root, probe = config.hot.discard.archive_root, RootProbe()
     checks = await _archive_checks(repo, record, root, probe)
-    sizes = await repo.discard_pack_sizes(
+    known = await repo.discard_pack_files(
         [path for a in record.archives for path in (a.archive_path, a.data_path, a.internal_path) if path]
     )
     return MetadataDiscardArchivesResponse(
@@ -1206,10 +1208,10 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
                 exists=check.state is ArchiveState.PRESENT,
                 state=check.state,
                 cause=check.cause,
-                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id, root, probe, sizes),
-                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id, root, probe, sizes),
+                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id, root, probe, known),
+                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id, root, probe, known),
                 internal_pack=await _pack_status(
-                    a.internal_path, a.internal_password_id, a.internal_key_id, root, probe, sizes
+                    a.internal_path, a.internal_password_id, a.internal_key_id, root, probe, known
                 ),
             )
             for a, check in zip(record.archives, checks, strict=True)

@@ -301,7 +301,7 @@ def _adoptable(config: DiscardConfig, pack: Path, film: Metadata) -> tuple[str |
     try:
         tool = pack_tool(config, DiscardPackKind.DATA)
         with tempfile.TemporaryDirectory(prefix="amane-adopt-") as temp:
-            extract_pack(pack, Path(temp), tool)
+            extract_pack(pack, Path(temp), tool, require_sums=True)
             payload = json.loads((Path(temp) / METADATA_NAME).read_text(encoding="utf-8"))
         if (payload.get("number"), payload.get("variant")) != (film.number, film.variant):
             return None

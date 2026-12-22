@@ -150,7 +150,9 @@ def _extract(destination: Path, data: dict, mode: str) -> int:
         body = bytes.fromhex(hexed)
         if mode == "extract_short":
             body = body[:-1]
-        (destination / name).write_bytes(body)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)  # 替身包可以带子文件夹 (别人打的旧包)
+        target.write_bytes(body)
     if mode == "extract_extra":
         (destination / "extra.bin").write_bytes(b"x")
     return 0

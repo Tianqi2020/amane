@@ -83,7 +83,9 @@ async def test_export_opens_with_the_master_key_only_and_imports_back(
     assert row.id is not None
     remote = {"remote_id": "115-id", "remote_path": "/Amane/x/nine.rar"}
     uploaded_at = datetime(2026, 12, 22, 1, 2, 3, tzinfo=UTC)
-    assert await repo.record_discard_pack_upload(row.id, written_at=row.written_at, uploaded_at=uploaded_at, **remote)
+    assert await repo.record_discard_pack_upload(
+        row.id, written_at=row.written_at, uploaded_at=uploaded_at, sha1="ab12", **remote
+    )
 
     exported = await client.post("discard/keys/export", json={"master_key": MASTER})
 

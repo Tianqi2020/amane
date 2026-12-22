@@ -96,7 +96,22 @@ def test_pack_has_a_sums_file_and_sources_are_read_once(world: _World, monkeypat
     assert sorted(entry.name for entry in listed) == ["ABC-123.mp4", "cover.jpg", "note.txt"]
 
 
-@pytest.mark.parametrize("name", ["sub/a.mp4", "sub\\a.mp4", "", "SHA1SUMS", "sha1sums", "a\nb", "NOTE.TXT"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sub/a.mp4",
+        "sub\\a.mp4",
+        "",
+        "SHA1SUMS",
+        "sha1sums",
+        "a\nb",
+        "a\rb",
+        "a\x85b",
+        "a\u2028b",
+        "a\u2029b",
+        "NOTE.TXT",
+    ],
+)
 def test_member_names_that_cannot_be_checked_are_refused(world: _World, name: str) -> None:
     with pytest.raises(RarError):
         world.draft(members=(("note.txt", b"1"), (name, b"2")))
@@ -222,13 +237,14 @@ def _tampered(world: _World, change: dict[str, bytes | None]) -> Path:
     ("change", "message"),
     [
         ({}, None),
-        ({SUMS_NAME: None}, None),  # 早先的包没有清单
-        ({SUMS_NAME: None, "ABC-123.mp4": b"other"}, None),
+        ({SUMS_NAME: None}, "没有 SHA1SUMS"),
         ({"ABC-123.mp4": b"w" * 5000}, "SHA-1"),
         ({"ABC-123.mp4": b"v"}, "字节数"),
         ({"note.txt": None}, "不符"),
         ({"extra.bin": b"x"}, "不符"),
         ({SUMS_NAME: b"garbage"}, "看不懂"),
+        ({"note.txt": None, "note.txt/inner.bin": b"hi"}, "子文件夹"),
+        ({"dir/inner.bin": b"x"}, "子文件夹"),
     ],
 )
 def test_extracting_checks_against_the_sums_file(
@@ -240,8 +256,50 @@ def test_extracting_checks_against_the_sums_file(
 
     if message is not None:
         with pytest.raises(RarError, match=message):
-            extract_pack(archive, out, world.tool)
+            extract_pack(archive, out, world.tool, require_sums=True)
         return
-    extract_pack(archive, out, world.tool)
+    extract_pack(archive, out, world.tool, require_sums=True)
 
     assert sorted(p.name for p in out.iterdir()) == ["ABC-123.mp4", "note.txt"]
+
+
+@pytest.mark.parametrize("change", [{}, {"ABC-123.mp4": b"other", "dir/inner.bin": b"x"}])
+def test_old_packs_without_a_sums_file_are_extracted_as_before(world: _World, change: dict[str, bytes | None]) -> None:
+    archive = _tampered(world, {SUMS_NAME: None, **change})
+    out = world.tmp / "out"
+    out.mkdir()
+
+    extract_pack(archive, out, world.tool, require_sums=False)
+
+    assert (out / "ABC-123.mp4").is_file() and not (out / SUMS_NAME).exists()
+
+
+def test_members_that_differ_only_in_unicode_form_are_not_merged(world: _World) -> None:
+    """两个文件名只差 NFC / NFD 写法: 归一后是同一个名字, 不能拿其中一个顶两个."""
+    nfc_name, nfd_name = "\u304c.txt", "\u304b\u3099.txt"
+    with pytest.raises(RarError):
+        world.draft(members=((nfc_name, b"1"), (nfd_name, b"2")))
+    sums = render_sums([("ABC-123.mp4", RarSum(hashlib.sha1(VIDEO).hexdigest().upper(), len(VIDEO)))])
+    good = hashlib.sha1(b"right").hexdigest().upper()
+    sums += f"{good} 5 {nfc_name}\n".encode()
+    archive = _tampered(world, {SUMS_NAME: sums, "note.txt": None, nfd_name: b"wrong", nfc_name: b"right"})
+    out = world.tmp / "out"
+    out.mkdir()
+
+    with pytest.raises(RarError, match="不符"):
+        extract_pack(archive, out, world.tool, require_sums=True)
+
+
+@pytest.mark.parametrize("name", ["ABC-123\u3000日本語.mp4", "\u3000ABC-123.mp4", "ABC-123\u00a0x.mp4"])
+def test_full_width_and_no_break_spaces_in_names_survive(world: _World, name: str) -> None:
+    source = world.src / name
+    source.write_bytes(b"jp")
+    draft = world.draft(members=((name, source), ("note.txt", b"hi")))
+    world.write(draft)
+    place_drafts([draft])
+    out = world.tmp / "out"
+    out.mkdir()
+
+    extract_pack(draft.path, out, world.tool, require_sums=True)
+
+    assert (out / name).read_bytes() == b"jp"

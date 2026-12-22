@@ -1718,28 +1718,41 @@ class MetadataRepoMixin(RepositoryMixinBase):
             return result.rowcount
 
     async def record_discard_pack_upload(
-        self, pack_id: int, *, written_at: datetime, remote_id: str, remote_path: str, uploaded_at: datetime
+        self,
+        pack_id: int,
+        *,
+        written_at: datetime,
+        sha1: str,
+        remote_id: str,
+        remote_path: str,
+        uploaded_at: datetime,
     ) -> bool:
-        """(fork) 上传到 115 并核对后回填. ``written_at`` 传上传之前读到的那一行的值: 其间包重新写过 (或行不在了) 就不填, 返回假."""
+        """(fork) 上传到 115 并核对后回填; 返回假表示没有填.
+
+        ``written_at`` 传上传之前读到的那一行的值, ``sha1`` 传**实际上传的那个文件**的 SHA-1 (大小写不论): 有一样和这一行现在的不同
+        就不填 (其间包重新写过, 或传的不是登记的那个文件). 登记里没有 SHA-1 的、正在写的、已被替换的行也不收.
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(DiscardPack, pack_id)
-            if row is None or row.state == "writing" or row.written_at != written_at:
+            if row is None or row.state not in ("active", "restore_pending") or row.written_at != written_at:
+                return False
+            if row.sha1 is None or row.sha1.upper() != sha1.upper():
                 return False
             row.remote_id, row.remote_path, row.uploaded_at = remote_id, remote_path, uploaded_at
             session.add(row)
             await session.commit()
             return True
 
-    async def discard_pack_sizes(self, paths: Collection[str]) -> dict[str, int]:
-        """(fork) 这些登记路径上现在那个包的字节数; 没登记大小的不在结果里."""
+    async def discard_pack_files(self, paths: Collection[str]) -> dict[str, PackFile]:
+        """(fork) 这些登记路径上现在那个包登记的字节数与 SHA-1; 没有登记行的不在结果里."""
         async with self._session() as session:
             rows = await session.exec(
-                select(DiscardPack.path, DiscardPack.size).where(
+                select(DiscardPack.path, DiscardPack.size, DiscardPack.sha1).where(
                     col(DiscardPack.path).in_(list(paths)), col(DiscardPack.state).in_(("active", "restore_pending"))
                 )
             )
-            return {path: size for path, size in rows.all() if size is not None}
+            return {path: PackFile(size, sha1) for path, size, sha1 in rows.all()}
 
     async def import_discard_packs(self, packs: Sequence[DiscardPack]) -> int:
         """(fork) 导入的包登记: 缺的补上 (按路径加钥匙认), 已有的不动. 返回新增行数."""

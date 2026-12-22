@@ -1746,7 +1746,7 @@ class DiscardPack(SQLModel, table=True):
     remote_path: str | None = None
     uploaded_at: datetime | None = None
     """包在 115 上的文件 id (同 ``Cloud115File.id``)、完整路径 (同 ``Cloud115File.path``) 与上传核对完的时间: 由上传方经
-    ``record_discard_pack_upload`` 填, 弃置流程不写. 本机那份之后移走不影响这一行; 同一位置重新写了包时三项清空."""
+    ``record_discard_pack_upload`` 填 (实际上传的文件与 ``sha1`` 一致才收), 弃置流程不写. 本机那份之后移走不影响这一行; 同一位置重新写了包时三项清空."""
 
 
 INTENT_SIDECARS_PENDING = "sidecars_pending"
