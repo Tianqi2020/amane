@@ -45,7 +45,7 @@ export interface PosterGridBodyProps extends PosterEntriesSource {
 }
 
 export interface PosterSelection {
-  selected: ReadonlySet<number>;
+  selected: { has: (id: number) => boolean };
   onToggle: (id: number) => void;
 }
 

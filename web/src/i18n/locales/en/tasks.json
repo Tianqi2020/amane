@@ -706,8 +706,8 @@
     "forumSearch": {
       "skipped": "Skipped: {{value}}",
       "stopped": {
-        "login_required": "Stopped: the forum login has expired. Click Login under Settings > Forum",
-        "challenge_required": "Stopped: the human check was not passed. Click Login under Settings > Forum to pass it once",
+        "login_required": "Stopped: the forum login has expired. Click Login under Settings › Forum download",
+        "challenge_required": "Stopped: the human check was not passed. Click Login under Settings › Forum download to pass it once",
         "browser_busy": "Skipped: the login window is using the browser",
         "user_active": "Postponed: you are using the computer (a manual search also waits until you are away); will retry in 15 minutes",
         "screen_locked": "Postponed: the screen is locked (a manual search also waits until you are away); will retry in 15 minutes",

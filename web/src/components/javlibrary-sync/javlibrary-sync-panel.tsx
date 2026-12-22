@@ -13,7 +13,7 @@ import { extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
 export const JAVLIBRARY_SYNC_PAGE_ID = "javlibrary_sync";
 
 /**
- * 订阅源页「JavLibrary 同步」抽屉里的内容: 顶部面板 (总开关、删掉的片、立即同步、状态),
+ * 「下载」页「JavLibrary 同步」分页的内容: 顶部面板 (总开关、删掉的片、立即同步、状态),
  * 下面是 `javlibrary_sync` 这一节的设置字段.
  * 字段块直接取设置页登记表 (settings-layout) 解析出的同一页, 用同一个 SchemaForm 与保存接口,
  * 所以字段、说明文字与「高级」分组和以前在设置页里完全一样; 只是不再占设置页的位置.

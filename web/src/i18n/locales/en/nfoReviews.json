@@ -1,5 +1,5 @@
 {
-  "title": "NFO conflict review",
+  "title": "To review",
   "empty": "No conflicts to review",
   "status": {
     "pending": "Pending",
@@ -662,5 +662,12 @@
       "costar": "Apply the {{total}} suggestions the LLM is at least {{threshold}}% sure of: adopt the ones it judged to be real co-stars and revoke the rest. Each basis is kept and every row can be undone one by one; the cast list changes at the next re-scrape.",
       "actor_source": "Keep the library value for the {{total}} pages the LLM is at least {{threshold}}% sure belong to another person. Pages judged to be the same person are not included and are still reviewed one by one."
     }
+  },
+  "description": "Things that need your decision, grouped by what is being decided",
+  "tabGroups": {
+    "identity": "Film identity",
+    "fields": "Fields & names",
+    "images": "Images",
+    "landing": "Writing out"
   }
 }

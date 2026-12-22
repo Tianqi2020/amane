@@ -15,14 +15,12 @@ import {
 import { useDisclosure } from "@mantine/hooks";
 import {
   IconBook,
-  IconBooks,
   IconBookmark,
-  IconLink,
   IconBrandGithub,
   IconCategory,
-  IconCloud,
-  IconGitCompare,
+  IconClock,
   IconDeviceMobile,
+  IconFileText,
   IconFlask,
   IconFolders,
   IconLanguage,
@@ -35,11 +33,10 @@ import {
   IconMovie,
   IconPuzzle,
   IconRss,
-  IconServerCog,
-  IconSettings,
   IconSun,
   IconSunMoon,
   IconUsers,
+  IconWorldSearch,
   type Icon,
 } from "@tabler/icons-react";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
@@ -48,6 +45,8 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_SHELL_HEADER_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { ManualLink } from "@/components/layout/manual-link"; // (fork)
+import { arrangeNav } from "@/components/layout/nav-layout"; // (fork)
 import { VersionMenu } from "@/components/layout/version-menu";
 import { GlobalSearch } from "@/components/layout/global-search"; // (fork)
 import { ConnectionAlertBadge, ConnectionNavDot } from "@/components/connections/connection-alert"; // (fork)
@@ -67,20 +66,20 @@ import { useUIStore } from "@/stores/ui";
 
 type CommonKey = ParseKeys<"common">;
 
-interface NavItem {
+// (fork) 两个类型导出给 nav-layout.ts.
+export interface NavItem {
   to: string;
   labelKey: CommonKey;
   icon: Icon;
   end?: boolean;
 }
 
-interface NavGroup {
+export interface NavGroup {
   key: string;
   labelKey: CommonKey;
   items: NavItem[];
 }
 
-// (fork) 导出给 lib/origin.ts 取导航名称.
 export const NAV_GROUPS: NavGroup[] = [
   {
     key: "browse",
@@ -92,7 +91,6 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/catalog", labelKey: "nav.catalog", icon: IconCategory },
       { to: "/feeds", labelKey: "nav.feeds", icon: IconRss, end: true },
       { to: "/saved-queries", labelKey: "nav.savedQueries", icon: IconBookmark },
-      { to: "/forum-links", labelKey: "nav.forumLinks", icon: IconLink }, // (fork) 论坛链接清单
     ],
   },
   {
@@ -100,7 +98,6 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groups.manage",
     items: [
       { to: "/libraries", labelKey: "nav.libraries", icon: IconFolders },
-      { to: "/cloud115", labelKey: "nav.cloud115", icon: IconCloud }, // (fork) 115 网盘整理
       { to: "/plugins", labelKey: "nav.plugins", icon: IconPuzzle },
       { to: "/feeds/sources", labelKey: "nav.feedSources", icon: IconListTree },
       { to: "/manual", labelKey: "nav.manual", icon: IconBook },
@@ -111,13 +108,15 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groups.ops",
     items: [
       { to: "/tasks", labelKey: "nav.tasks", icon: IconListDetails },
-      { to: "/series-gaps", labelKey: "nav.seriesGaps", icon: IconBooks },
-      { to: "/nfo-reviews", labelKey: "nav.nfoReviews", icon: IconGitCompare },
-      // (fork) 日志 / 网络检测 / 数据管理 / 来源追溯合成「系统」(四个分页); 定时任务并入任务页的分页.
-      { to: "/system", labelKey: "nav.system", icon: IconServerCog },
+      { to: "/schedules", labelKey: "nav.schedules", icon: IconClock },
+      { to: "/logs", labelKey: "nav.logs", icon: IconFileText },
+      { to: "/network", labelKey: "nav.networkCheck", icon: IconWorldSearch },
     ],
   },
 ];
+
+// (fork) 侧栏按 nav-layout.ts 的登记表排, 上面的 NAV_GROUPS 保持上游原样 (只加了 export, 给测试核对); 这一份也供 lib/origin.ts 取导航名称.
+export const SIDEBAR_GROUPS = arrangeNav(NAV_GROUPS);
 
 function isNavActive(pathname: string, to: string, end = false): boolean {
   if (to === "/") return pathname === "/";
@@ -137,8 +136,8 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
     active: isNavActive(pathname, item.to, item.end),
     variant: "filled" as const,
     style: { borderRadius: "var(--mantine-radius-md)" },
-    // (fork) 「设置」旁的红点: 登录与连接里有现在用不了的项
-    rightSection: item.to === "/settings" ? <ConnectionNavDot /> : undefined,
+    // (fork) 「系统」旁的红点: 连接与网络里有现在用不了的项
+    rightSection: item.to === "/system" ? <ConnectionNavDot /> : undefined,
   };
   // 列表条目携带该页的默认参数: 入口地址不残留搜索词、页码与 agent 深链.
   // 路由的参数类型各不相同, 因此按 `to` 分支给字面量目标. 分类入口是种类索引页, 没有可承载的参数.
@@ -442,6 +441,7 @@ export function AppShellLayout(): ReactNode {
             <ThemeToggle />
             {/* 窄屏顶栏放不下语言切换 (会被右缘裁掉一半), 该入口收进侧栏底部. */}
             <LanguageMenu visibleFrom="sm" />
+            <ManualLink visibleFrom="sm" /> {/* (fork) */}
             <ClientSettingsLink available={shell != null} />
             {/* 窄屏顶栏放不下外链, 该入口收进侧栏底部. */}
             <GithubLink visibleFrom="sm" />
@@ -456,7 +456,7 @@ export function AppShellLayout(): ReactNode {
           // 侧栏滚到尽头时不许把滚动传给底下的页面 (触屏上尤其明显).
           viewportProps={{ style: { overscrollBehavior: "contain" } }}
         >
-          {NAV_GROUPS.map((group) => {
+          {SIDEBAR_GROUPS.map((group) => {
             // (fork) 设置里隐藏的功能不显示导航项; 整组都隐藏时连组名一起去掉.
             const items = group.items.filter((item) => isPathVisible(hiddenFeatures, item.to));
             if (items.length === 0) return null;
@@ -479,17 +479,15 @@ export function AppShellLayout(): ReactNode {
             );
           })}
         </ScrollArea>
-        <Divider mb="sm" />
-        <NavItemLink
-          item={{ to: "/settings", labelKey: "nav.settings", icon: IconSettings }}
-          onNavigate={closeMobile}
-        />
+        {/* (fork) 「设置」在「系统」组里, 不再单独放底部. */}
         {/* 窄屏顶栏放不下版本与外链, 收进侧栏底部. */}
+        <Divider hiddenFrom="sm" />
         <Group hiddenFrom="sm" gap="xs" px="xs" pt="sm" wrap="nowrap">
           <VersionMenu />
           <Box ml="auto">
-            <LanguageMenu />
+            <ManualLink onNavigate={closeMobile} /> {/* (fork) */}
           </Box>
+          <LanguageMenu />
           <GithubLink />
         </Group>
       </AppShell.Navbar>

@@ -25,7 +25,7 @@ export interface ReviewTabLayoutProps {
 }
 
 /**
- * 冲突审核各标签页的统一骨架 (fork): 说明段 / 汇总 / 子切换 + 工具行 / 列表区 (空状态) / 分页.
+ * 待处理页各标签页的统一骨架 (fork): 说明段 / 汇总 / 子切换 + 工具行 / 列表区 (空状态) / 分页.
  * 只管外壳, 数据与操作逻辑留在各标签页自己.
  */
 export function ReviewTabLayout({
