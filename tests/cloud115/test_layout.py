@@ -12,8 +12,9 @@ from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
+from amane.crawlers.series_facets import WorkFormat
 from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink, SeriesCatalogWork
-from amane.db.repos.cloud115 import LibraryFilm
+from amane.db.repos.cloud115 import LibraryFilm, ListedWork
 from amane.handlers.cloud115 import current_plan
 from amane.parsing import ContentType
 
@@ -41,6 +42,15 @@ GROUPS: dict[str, Any] = {
         ({}, "SSIS-001", FilmFacts(True, ContentType.CENSORED, "某系列"), "Amane/系列/某系列/SSIS-001"),
         ({}, "SSIS-001", FilmFacts(series="某系列"), "Amane/系列/某系列/SSIS-001"),
         ({}, "SSIS-001", FilmFacts(), "Amane/未分类/SSIS/SSIS-001"),
+        ({}, "DSVR-001", FilmFacts(True, None, "", WorkFormat.VR), "Amane/VR/单集/DSVR/DSVR-001"),
+        ({}, "DSVR-001", FilmFacts(True, None, "某系列", WorkFormat.VR), "Amane/VR/系列/某系列/DSVR-001"),
+        (
+            {},
+            "300MAAN-1",
+            FilmFacts(True, ContentType.AMATEUR, "", WorkFormat.FLAT),
+            "Amane/素人/单集/300MAAN/300MAAN-1",
+        ),
+        ({}, "DSVR-001", FilmFacts(), "Amane/未分类/DSVR/DSVR-001"),
         ({}, "FC2-1234567", FilmFacts(), "Amane/未分类/FC2/FC2-1234567"),
         # 系列名里的非法字符与末尾的点按本机整理的写法处理; 剩不下字符时按不知道系列.
         ({}, "SSIS-001", FilmFacts(True, None, ' A/B: "C"?.. '), "Amane/系列/A B  C/SSIS-001"),
@@ -74,24 +84,28 @@ def test_film_facts_prefer_library_and_drop_conflicts() -> None:
             "a2": [film(2, "甲"), film(3, "")],
             "a3": [film(4, "", ContentType.FC2), film(5, "")],
         },
-        {"a1": "清单里的名字", "b1": "乙", "b2": None},
+        {1, 4},
+        {"a1": ListedWork("清单里的名字", WorkFormat.FLAT), "b1": ListedWork("乙", WorkFormat.VR)},
     )
     assert facts == {
-        "a1": FilmFacts(True, ContentType.CENSORED, "甲"),
-        "a2": FilmFacts(True, ContentType.CENSORED, None),
-        "a3": FilmFacts(True, None, ""),
-        "b1": FilmFacts(False, None, "乙"),
-        "b2": FilmFacts(False, None, None),
+        "a1": FilmFacts(True, ContentType.CENSORED, "甲", WorkFormat.VR),
+        "a2": FilmFacts(True, ContentType.CENSORED, None, WorkFormat.FLAT),
+        "a3": FilmFacts(True, None, "", None),
+        "b1": FilmFacts(False, None, "乙", WorkFormat.VR),
     }
 
 
-async def _catalog(repo: Repository, dmm_id: str, name: str, numbers: list[str], *, linked: str | None = None) -> None:
+async def _catalog(
+    repo: Repository, dmm_id: str, name: str, numbers: list[str], *, linked: str | None = None, prefix: str = ""
+) -> None:
     async with repo._write_session() as session:
         catalog = SeriesCatalog(dmm_series_id=dmm_id, name=name)
         session.add(catalog)
         await session.flush()
         assert catalog.id is not None
-        session.add_all(SeriesCatalogWork(catalog_id=catalog.id, number=number) for number in numbers)
+        session.add_all(
+            SeriesCatalogWork(catalog_id=catalog.id, number=number, title=f"{prefix}片名") for number in numbers
+        )
         if linked is not None:
             series = Series(name=linked)
             session.add(series)
@@ -104,12 +118,40 @@ async def _catalog(repo: Repository, dmm_id: str, name: str, numbers: list[str],
 @pytest.mark.asyncio(loop_scope="function")
 async def test_series_of_films_missing_from_the_library_comes_from_catalogs(repo: Repository) -> None:
     await _catalog(repo, "1", "清单名", ["SSIS-001", "SSIS-002"], linked="片库里的名字")
-    await _catalog(repo, "2", "没关联的", ["SSIS-002", "ABP-001"])
-    assert await repo.cloud115_listed_series() == {
-        match_key("SSIS-001"): "片库里的名字",
-        match_key("SSIS-002"): None,
-        match_key("ABP-001"): "没关联的",
+    await _catalog(repo, "2", "没关联的", ["SSIS-002", "ABP-001"], prefix="【VR】")
+    assert await repo.cloud115_listed_works() == {
+        match_key("SSIS-001"): ListedWork("片库里的名字", WorkFormat.FLAT),
+        match_key("SSIS-002"): ListedWork(None, None),
+        match_key("ABP-001"): ListedWork("没关联的", WorkFormat.VR),
     }
+    tagged = await repo.upsert_metadata("DSVR-001", tags=["VR専用"])
+    titled = await repo.upsert_metadata("DSVR-002", title="【VR】片名")
+    await repo.upsert_metadata("SVR-003", title="片名")
+    assert await repo.cloud115_vr_films() == {tagged.id, titled.id}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_packed_originals_go_into_the_film_folder_unrenamed(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/好/来源甲/SSIS-001_8K.rar", size=9, sha1="A" * 40)
+    fake.add("/好/来源甲/SSIS-001.rar", size=8, sha1="B" * 40)
+    fake.add("/好/来源乙/ABP-001.part1.rar", size=7, sha1="C" * 40)
+    fake.add("/好/来源乙/ABP-001.part2.rar", size=6, sha1="D" * 40)
+    fake.add("/网上/SSIS-001.zip", size=5, sha1="E" * 40)
+    fake.add("/网上/DATA-001.zip", size=4, sha1="F" * 40)
+    await repo.upsert_metadata("SSIS-001", series="某系列")
+    cfg = Cloud115Config(include_paths=["/好", "/网上"], trusted_paths=["/好"])
+    await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
+    plan = await current_plan(repo, cfg, await repo.cloud115_library_films())
+    # 番号查不到的压缩包 (DATA-001) 又没核实过: 多半不是影片, 不动.
+    assert {(step.kind, step.target_path) for step in plan.moves} == {
+        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/SSIS-001_8K.rar"),
+        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/SSIS-001.rar"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/ABP-001.part1.rar"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/ABP-001.part2.rar"),
+        (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001.zip"),
+    }
+    assert plan.multi == [] and plan.blocked == []
 
 
 @pytest.mark.asyncio(loop_scope="function")

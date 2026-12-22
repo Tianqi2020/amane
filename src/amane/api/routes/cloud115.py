@@ -133,7 +133,8 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
     finished = await repo.cloud115_latest_scan(finished=True)
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY])
     totals = await repo.cloud115_category_totals()
-    video_keys = await repo.cloud115_video_keys()
+    video_keys = await repo.cloud115_keys(Cloud115Category.VIDEO.value)
+    packed_keys = await repo.cloud115_keys(Cloud115Category.ARCHIVE.value)
     unrecognized = video_keys.pop(None, 0)
     films = await repo.cloud115_library_films()
     in_library = {key: count for key, count in video_keys.items() if key in films}
@@ -184,7 +185,7 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
         videos_recognized=sum(video_keys.values()),
         videos_unrecognized=unrecognized,
         videos_in_library=sum(in_library.values()),
-        library_films_with_original=len(in_library),
+        library_films_with_original=len(films.keys() & (video_keys.keys() | packed_keys.keys())),
     )
 
 

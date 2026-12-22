@@ -30,6 +30,7 @@ from ..cloud115.api import (  # (fork) 115 网盘整理
 from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.editions import EditionKind  # (fork) 版本登记表
+from ..crawlers.series_facets import WorkFormat  # (fork) 115 归档分组
 from ..crawlers.site_roles import (
     ACTOR_IMAGE_SITES,
     ACTOR_PROFILE_SITES,
@@ -4017,6 +4018,7 @@ class Cloud115ArchiveGroup(BaseModel):
 
     folder: str = Field(default="", min_length=1, description="文件夹名; 要分两层时写成「无码/系列」")
     types: list[ContentType] = Field(default_factory=list, description="只收这些内容类型的片 (留空 = 不限)")
+    formats: list[WorkFormat] = Field(default_factory=list, description="只收 2d 或 vr 的片 (留空 = 不限)")
     series: Cloud115SeriesRule = Field(
         default=Cloud115SeriesRule.ANY, description="any = 不限; series = 只收有系列的; single = 只收单集片"
     )
@@ -4038,10 +4040,24 @@ class Cloud115ArchiveGroup(BaseModel):
 
 
 def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
-    return [
-        Cloud115ArchiveGroup(folder="系列", series=Cloud115SeriesRule.SERIES, split_by=Cloud115GroupSplit.SERIES),
-        Cloud115ArchiveGroup(folder="单集", series=Cloud115SeriesRule.SINGLE),
-    ]
+    def pair(
+        parent: str, types: list[ContentType] | None = None, formats: list[WorkFormat] | None = None
+    ) -> list[Cloud115ArchiveGroup]:
+        types, formats = types or [], formats or []
+        return [
+            Cloud115ArchiveGroup(
+                folder=f"{parent}系列",
+                types=types,
+                formats=formats,
+                series=Cloud115SeriesRule.SERIES,
+                split_by=Cloud115GroupSplit.SERIES,
+            ),
+            Cloud115ArchiveGroup(
+                folder=f"{parent}单集", types=types, formats=formats, series=Cloud115SeriesRule.SINGLE
+            ),
+        ]
+
+    return [*pair("VR/", formats=[WorkFormat.VR]), *pair("素人/", types=[ContentType.AMATEUR]), *pair("")]
 
 
 class Cloud115Config(SettingsModel):

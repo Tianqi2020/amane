@@ -14,8 +14,16 @@ from sqlalchemy import delete, func, or_
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
+from ...crawlers.series_facets import WorkFormat, work_format
 from ..cloud115_models import Cloud115File, Cloud115Op, Cloud115OpStatus, Cloud115Scan
-from ..models import Metadata, Series, SeriesCatalog, SeriesCatalogLink, SeriesCatalogWork
+from ..models import (
+    Metadata,
+    Series,
+    SeriesCatalog,
+    SeriesCatalogLink,
+    SeriesCatalogWork,
+    metadata_vr_predicate,
+)
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -103,6 +111,14 @@ class LibraryFilm:
     content_type: ContentType
     series: str
     """空串 = 没有系列 (单集片)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ListedWork:
+    """系列补全清单里的一部作品. 同一番号的几条不一致的那一项为 ``None``."""
+
+    series: str | None
+    form: WorkFormat | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,13 +538,13 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             ).all()
         return {category: (int(count), int(size)) for category, count, size in rows}
 
-    async def cloud115_video_keys(self) -> dict[str | None, int]:
-        """视频按番号比对键的个数; 键为空 = 没认出番号 (或确认不是影片)."""
+    async def cloud115_keys(self, category: str) -> dict[str | None, int]:
+        """一类文件按番号比对键的个数; 键为空 = 没认出番号 (或确认不是影片)."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(col(Cloud115File.match_key), func.count())
-                    .where(col(Cloud115File.category) == "video")
+                    .where(col(Cloud115File.category) == category)
                     .group_by(col(Cloud115File.match_key))
                 )
             ).all()
@@ -569,8 +585,16 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                     )
         return films
 
-    async def cloud115_listed_series(self) -> dict[str, str | None]:
-        """系列补全清单里每部作品的番号比对键 → 系列名 (清单关联到片库系列时用片库的名字). 同时列在几个系列里的为 ``None``."""
+    async def cloud115_vr_films(self) -> set[int]:
+        """片库里 VR 片的条目 id: 标签 (``Metadata.vr`` 的口径) 或标题上的【VR】."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Metadata.id).where(or_(metadata_vr_predicate(), col(Metadata.title).contains("【VR】")))
+            )
+            return {metadata_id for metadata_id in found.all() if metadata_id is not None}
+
+    async def cloud115_listed_works(self) -> dict[str, ListedWork]:
+        """系列补全清单里每部作品的番号比对键 → 系列名 (清单关联到片库系列时用片库的名字) 与 2D / VR."""
         async with self._session() as session:
             catalogs = (await session.exec(select(SeriesCatalog.id, SeriesCatalog.name))).all()
             names = {catalog_id: name for catalog_id, name in catalogs if catalog_id is not None}
@@ -581,11 +605,19 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 .order_by(col(Series.id).desc())
             )
             names.update((catalog_id, name) for catalog_id, name in linked.all() if catalog_id is not None)
-            works = (await session.exec(select(col(SeriesCatalogWork.number), col(SeriesCatalogWork.catalog_id)))).all()
-        listed: dict[str, str | None] = {}
-        for number, catalog_id in works:
-            key, name = library_key(number), names[catalog_id]
-            listed[key] = name if listed.get(key, name) == name else None
+            works = (
+                await session.exec(
+                    select(SeriesCatalogWork.number, SeriesCatalogWork.catalog_id, SeriesCatalogWork.title)
+                )
+            ).all()
+        listed: dict[str, ListedWork] = {}
+        for number, catalog_id, title in works:
+            key, work = library_key(number), ListedWork(names[catalog_id], work_format(title))
+            known = listed.get(key, work)
+            listed[key] = ListedWork(
+                series=work.series if known.series == work.series else None,
+                form=work.form if known.form == work.form else None,
+            )
         return listed
 
     async def cloud115_metadata_number(self, metadata_id: int) -> str | None:

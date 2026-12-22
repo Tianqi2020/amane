@@ -137,6 +137,7 @@ def test_target_naming() -> None:
         ({"archive_groups": [{"folder": ""}]}, "at least 1"),
         ({"archive_groups": [{"folder": "甲", "split_by": "series"}]}, "只能收有系列的片"),
         ({"archive_groups": [{"folder": "甲", "types": ["nope"]}]}, "censored"),
+        ({"archive_groups": [{"folder": "甲", "formats": ["3d"]}]}, "2d"),
         ({"archive_root": ".."}, "只写一个文件夹名"),
         ({"archive_root": ""}, "at least 1"),
         ({"request_gap_min_s": 5, "request_gap_max_s": 2}, "不能小于"),

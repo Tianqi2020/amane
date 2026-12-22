@@ -75,7 +75,7 @@ class Cloud115Status(BaseModel):
     videos_recognized: int = Field(description="认出番号的视频个数 (含手动认领)")
     videos_unrecognized: int
     videos_in_library: int = Field(description="番号在片库里的视频个数")
-    library_films_with_original: int = Field(description="在 115 上有视频的片库番号数")
+    library_films_with_original: int = Field(description="在 115 上有视频或压缩包的片库番号数")
 
 
 class Cloud115PasswordState(StrEnum):

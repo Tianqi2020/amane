@@ -6,6 +6,7 @@
 - 完全相同的副本: 视频与压缩包里 SHA-1 与大小都相同的文件, 每组留一个 (优先留核实过的、已在归档目录里的、名字不带 115 自动编号的、上传最早的), 其余删.
 - 归档: 只有核实过的视频 (``Scope.verified``) 按番号归档. 一个番号只有一个视频 (相同副本算一个) 时移到它的归档位置 (``layout.ArchiveLayout``), 文件名为番号; 几个视频各自标了不同分集号
   (CD1 / CD2 ...) 时同样归档并保留分集号; 同一番号有几个不同的视频 (片源) 的不动, 列在「多片源」里等片源取舍.
+- 压缩包: 移到同一个影片文件夹, 保留原文件名 (分卷不能单独改名, 名字里常带清晰度). 没核实过的压缩包, 番号在片库与系列补全清单里都查不到时不动.
 - 没核实过的视频: 移到「未核实」的文件夹, 保留原文件名; 同番号的几个都移到一起, 不和核实过的比较.
 - 已归档的片换了位置 (系列改名、分组改了、新片刮到了系列) 时, 它文件夹里的其它文件 (字幕、弃置包) 跟着视频一起移; 里面还有视频留在原处时不带.
 
@@ -31,7 +32,8 @@ if TYPE_CHECKING:
     from .layout import ArchiveLayout, FilmFacts
     from .scope import Scope
 
-_DEDUP_CATEGORIES = frozenset({Cloud115Category.VIDEO.value, Cloud115Category.ARCHIVE.value})
+_FILM_CATEGORIES = frozenset({Cloud115Category.VIDEO.value, Cloud115Category.ARCHIVE.value})
+"""装着影片的文件: 视频与压缩包 (压缩包可能是打包的原片)."""
 _FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
 
 
@@ -45,7 +47,7 @@ class Cloud115PlanKind(StrEnum):
     ORGANIZE_OTHER = "organize_other"
     """归档片库里没有的番号."""
     ORGANIZE_UNVERIFIED = "organize_unverified"
-    """没核实过的视频移到「未核实」的文件夹, 不改名."""
+    """没核实过的视频与压缩包移到「未核实」的文件夹, 不改名."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +99,7 @@ class Plan:
     multi: list[MultiSource] = field(default_factory=list)
     blocked: list[Blocked] = field(default_factory=list)
     in_place: int = 0
-    """已经在归档位置、名字也对的视频数."""
+    """已经在归档位置、名字也对的视频与压缩包数."""
 
     def counts(self) -> dict[str, int]:
         result = Counter(step.kind.value for step in self.deletes)
@@ -181,7 +183,7 @@ def _companions(plan: Plan, rows: Collection[FileRow], archive_root: str) -> lis
     }
     moving = {step.file.id for step in plan.moves}
     for row in rows:
-        if row.category == Cloud115Category.VIDEO.value and row.id not in moving:
+        if row.category in _FILM_CATEGORIES and row.id not in moving:
             leaving.pop(_parent(row.path), None)
     handled = {step.file.id for step in (*plan.moves, *plan.deletes)}
     return [
@@ -189,6 +191,10 @@ def _companions(plan: Plan, rows: Collection[FileRow], archive_root: str) -> lis
         for row in rows
         if row.id not in handled and not row.hold and (step := leaving.get(_parent(row.path))) is not None
     ]
+
+
+def _organize_kind(facts: FilmFacts) -> Cloud115PlanKind:
+    return Cloud115PlanKind.ORGANIZE_LIBRARY if facts.in_library else Cloud115PlanKind.ORGANIZE_OTHER
 
 
 def build_plan(
@@ -209,7 +215,7 @@ def build_plan(
         if row.category == Cloud115Category.JUNK.value and not row.hold and in_film_folder(row):
             plan.deletes.append(DeleteStep(Cloud115PlanKind.JUNK, row, junk=classifier.junk_hit(row.name, row.size)))
 
-    _, copies = _keepers((r for r in rows if r.category in _DEDUP_CATEGORIES), scope)
+    _, copies = _keepers((r for r in rows if r.category in _FILM_CATEGORIES), scope)
     copy_ids: set[str] = set()
     for copy, keeper in copies:
         copy_ids.add(copy.id)
@@ -217,12 +223,15 @@ def build_plan(
             plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, copy, keeper=keeper))
 
     videos: dict[str, list[FileRow]] = {}
+    packed: list[FileRow] = []
     unverified: list[FileRow] = []
     for row in rows:
         number = row.effective_number
-        if row.category != Cloud115Category.VIDEO.value or number is None or row.id in copy_ids:
+        if row.category not in _FILM_CATEGORIES or number is None or row.id in copy_ids:
             continue
-        if scope.verified(row.path, row.manual_number):
+        if row.category == Cloud115Category.ARCHIVE.value:
+            packed.append(row)
+        elif scope.verified(row.path, row.manual_number):
             videos.setdefault(match_key(number), []).append(row)
         else:
             unverified.append(row)
@@ -243,16 +252,23 @@ def build_plan(
     for key, members in sorted(videos.items()):
         number = Counter((r.effective_number or "").upper() for r in members).most_common(1)[0][0]
         facts = films.get(key, UNKNOWN_FILM)
-        in_library = facts.in_library
-        kind = Cloud115PlanKind.ORGANIZE_LIBRARY if in_library else Cloud115PlanKind.ORGANIZE_OTHER
         cds = [r.cd for r in members]
         if len(members) > 1 and (None in cds or len(set(cds)) != len(cds)):
-            plan.multi.append(MultiSource(number, sorted(members, key=lambda r: r.path), in_library))
+            plan.multi.append(MultiSource(number, sorted(members, key=lambda r: r.path), facts.in_library))
             continue
         folders = layout.folders(number, facts)
         for row in members:
             if not row.hold:
-                place(MoveStep(kind, row, number, folders, target_name(number, row.cd, row.name)))
+                place(MoveStep(_organize_kind(facts), row, number, folders, target_name(number, row.cd, row.name)))
+    for row in sorted(packed, key=lambda r: r.path):
+        number = (row.effective_number or "").upper()
+        facts = films.get(match_key(number))
+        if scope.verified(row.path, row.manual_number):
+            if not row.hold:
+                facts = facts or UNKNOWN_FILM
+                place(MoveStep(_organize_kind(facts), row, number, layout.folders(number, facts), row.name))
+        elif facts is not None:
+            unverified.append(row)
     for row in sorted(unverified, key=lambda r: r.path):
         if not row.hold and row.effective_number is not None:
             number = row.effective_number.upper()

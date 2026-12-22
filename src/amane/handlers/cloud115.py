@@ -253,7 +253,7 @@ async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str
         Classifier.from_config(cfg),
         scope=Scope.from_config(cfg),
         layout=ArchiveLayout.from_config(cfg),
-        films=film_facts(films, await repo.cloud115_listed_series()),
+        films=film_facts(films, await repo.cloud115_vr_films(), await repo.cloud115_listed_works()),
     )
 
 
