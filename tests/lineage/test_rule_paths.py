@@ -50,8 +50,8 @@ def test_every_file_in_a_value_directory_is_a_rule_file_or_explicitly_excluded(d
         "src/amane/handlers/tag_translate_leftover.py",
         "src/amane/handlers/translate_terms.py",
         "src/amane/handlers/genre_canon.py",
-        "src/amane/handlers/series_mask_naming.py",
-        "src/amane/handlers/series_classify.py",
+        "src/amane/parsing/genre_canon.py",
+        "src/amane/db/series_census.py",
         "src/amane/media/images.py",
         "src/amane/media/pipeline.py",
         "src/amane/lineage/image_drift.py",
@@ -73,6 +73,9 @@ def test_files_that_change_movie_values_are_rule_files(path: str) -> None:
     [
         "src/amane/handlers/actor_scrape.py",
         "src/amane/handlers/facet_dedup.py",
+        "src/amane/handlers/series_classify.py",
+        "src/amane/handlers/series_mask_naming.py",
+        "src/amane/handlers/nfo_follow.py",
         "src/amane/handlers/outputs_stale_check.py",
         "src/amane/crawlers/actor/base.py",
         "src/amane/lineage/store.py",
@@ -81,6 +84,18 @@ def test_files_that_change_movie_values_are_rule_files(path: str) -> None:
 )
 def test_actor_facet_and_plumbing_files_are_not_movie_rule_files(path: str) -> None:
     assert not _is_rule(path)
+
+
+def test_a_file_belongs_to_one_registry_unless_listed_with_a_reason() -> None:
+    """(整批审查 建议改 8) 同一个文件在两张表里, 改一处就要两边登记、全库影片白重算一遍: 真两边都影响的才放两张, 并写明理由."""
+    facet = runpy.run_path(str(ROOT / check.FACET_REGISTRY))
+    paths = [f for d in ("src/amane",) for f in _files(d)]
+    movie_files = set(check.rule_files(paths, PREFIXES, EXCLUDES))
+    facet_files = set(check.rule_files(paths, facet["FACET_RULE_PATHS"], facet["FACET_RULE_EXCLUDES"]))
+    shared: dict[str, str] = facet["SHARED_RULE_PATHS"]
+    assert movie_files & facet_files == set(shared) and all(shared.values())
+    missing = [p for p in facet["FACET_RULE_PATHS"] if not (ROOT / p).exists()]
+    assert missing == []
 
 
 def test_no_stale_exclude_patterns() -> None:

@@ -23,9 +23,10 @@ MOVIE_RULE_PATHS: tuple[str, ...] = (
     "src/amane/data/",
     "src/amane/parsing/",
     "src/amane/reviews/rejudge/",
+    "src/amane/db/series_census.py",
 )
 """影响影片取值的规则所在 (前缀匹配). (12-21 审计) 逐文件列漏了不少 (封面 / 剧照 / 部件、沙盒、共演名单、系列与标签相关、``media/``、模型裁决等),
-改成目录级覆盖 + 下面的显式排除: 新文件默认算规则文件, 确实与影片取值无关的才进排除表."""
+改成目录级覆盖 + 下面的显式排除: 新文件默认算规则文件, 确实与影片取值无关的才进排除表. ``db/series_census.py`` 决定系列闸拿什么佐证, 系列取不取看它."""
 
 MOVIE_RULE_DIRS: tuple[str, ...] = (
     "src/amane/aggregate/",
@@ -41,7 +42,7 @@ MOVIE_RULE_DIRS: tuple[str, ...] = (
 _HANDLERS_OTHER = (
     r"__init__|_common|models|protocol|actor_\w+|facet_\w+|series_folder|"
     r"discard\w*|delete|duplicates|scan_duplicates|scan_invalid|duration_review|file|file_marks\w*|forum_search|javlibrary_\w+|legacy_cleanup|"
-    r"name_localize|nfo_field_sync|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|poster_upscale|upscale|semantic|test_mode|"
+    r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|poster_upscale|upscale|semantic|test_mode|"
     r"unresolved|untouched_context|video_info_backfill|sources_backfill|sources_pages_check|rule_rerun|recompute_pool|review_\w+|"
     r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|archive_gap|birthday_placeholders"
 )

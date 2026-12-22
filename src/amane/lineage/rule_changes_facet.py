@@ -12,7 +12,9 @@
 排一组任务, 全部做完才记已重跑 (``handlers/facet_rule_rerun.py``, 复用 ``rule_reruns``).
 
 **改了下面 ``FACET_RULE_PATHS`` 里的文件就要在 ``FACET_RULES`` 末尾登记一行**, 确实不改变已有分类取值的在 PR 正文写 ``rule-change: none <理由>``
-(CI 由 ``scripts/check_rule_registration.py`` 检查). 只放纯数据、只用标准库: CI 脚本不装依赖, 直接执行本文件取路径.
+(CI 由 ``scripts/check_rule_registration.py`` 检查). 一个文件只归一张表 (按它影响谁): 放进两张的, 改一处就要两边登记、全库影片白重算一遍;
+真两边都影响的写进 ``SHARED_RULE_PATHS`` 并说明理由. 标签收敛的规则 (``handlers/genre_canon.py`` / ``parsing/genre_canon.py``) 是刮削管线的一步,
+改了影片标签就变, 归影片表; 只有旧 NFO、没有网上快照的片离线重算算不了, 要一并跟上时在这里另登记一行 ``genre`` 方案. 只放纯数据、只用标准库: CI 脚本不装依赖, 直接执行本文件取路径.
 """
 
 from __future__ import annotations
@@ -20,7 +22,6 @@ from __future__ import annotations
 FACET_RULE_PATHS: tuple[str, ...] = (
     "src/amane/handlers/facet_dedup.py",
     "src/amane/handlers/facet_names_sync.py",
-    "src/amane/handlers/genre_canon.py",
     "src/amane/handlers/series_classify.py",
     "src/amane/handlers/series_mask_naming.py",
     "src/amane/crawlers/series_kinds.py",
@@ -28,7 +29,6 @@ FACET_RULE_PATHS: tuple[str, ...] = (
     "src/amane/db/facet_rules.py",
     "src/amane/db/repos/facet_names.py",
     "src/amane/db/repos/genres.py",
-    "src/amane/parsing/genre_canon.py",
     "src/amane/utils/name_key.py",
     "src/amane/utils/name_variant_key.py",
     "src/amane/utils/name_variants.py",
@@ -37,6 +37,11 @@ FACET_RULE_PATHS: tuple[str, ...] = (
 """影响分类取名 / 合并 / 收敛的规则所在 (前缀匹配)."""
 
 FACET_RULE_EXCLUDES: tuple[str, ...] = ()
+
+SHARED_RULE_PATHS: dict[str, str] = {
+    "src/amane/crawlers/series_kinds.py": "主要定系列清单作品的种类; 其中合集关键词与长片门槛也被 aggregate/special_edition.py 用来认影片是不是合集版次",
+}
+"""同时在影片表与这张表里的文件 → 为什么两边都影响 (``tests/lineage/test_rule_paths.py`` 核对没有多也没有少)."""
 
 PLANS: tuple[str, ...] = ("dedup", "names_sync", "genre", "series_reclassify")
 
