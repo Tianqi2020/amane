@@ -313,8 +313,8 @@ async def cloud115_logout(config: ConfigDep) -> None:
 
 
 async def _ask[T](config: ConfigDep, session: Session, label: str, call: Callable[[Cloud115Api], Awaitable[T]]) -> T:
-    """在请求里直接问一次 115; 发现登录失效时清掉本机的登录信息."""
-    api = build_web_api(session, config.hot.cloud115, config.cold.data_dir)
+    """在请求里直接问一次 115 (连不上时不重发, 由用户再点); 发现登录失效时清掉本机的登录信息."""
+    api = build_web_api(session, config.hot.cloud115, config.cold.data_dir, retry_waits=())
     try:
         return await call(api)
     except LoginLost as exc:

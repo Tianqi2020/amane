@@ -271,6 +271,59 @@ async def test_web_api_paces_requests_and_sends_cookie(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("write", "failures", "retry_waits", "sent", "waits", "ok"),
+    [
+        (False, 2, (5.0, 15.0), 3, [5.0, 15.0], True),
+        (False, 3, (5.0, 15.0), 3, [5.0, 15.0], False),
+        (False, 1, (), 1, [], False),
+        (True, 1, (5.0, 15.0), 1, [], False),
+    ],
+    ids=["read-recovers", "read-gives-up", "read-without-retry", "write-never-resent"],
+)
+async def test_web_api_resends_only_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    write: bool,
+    failures: int,
+    retry_waits: tuple[float, ...],
+    sent: int,
+    waits: list[float],
+    ok: bool,
+) -> None:
+    calls: list[str] = []
+    slept: list[float] = []
+
+    async def fake_request(http: object, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append(method)
+        if len(calls) <= failures:
+            raise Unreachable("连不上 115: Timeout")
+        return {"state": True, "data": [], "count": 0}
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(web_api, "request_json", fake_request)
+    session = Session(
+        cookies={"UID": "1_A1_x"},
+        user_id="1",
+        user_name=None,
+        app=Cloud115LoginApp.TV,
+        logged_in_at=datetime.now(UTC),
+    )
+    api = WebApi(session, gap=(0.0, 0.0), sleep=fake_sleep, retry_waits=retry_waits)
+    call = api.delete("1") if write else api.list_page("0", 0, 10)
+    try:
+        if ok:
+            await call
+        else:
+            with pytest.raises(Unreachable, match="Timeout"):
+                await call
+    finally:
+        await api.close()
+    assert (len(calls), slept) == (sent, waits)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_qr_flow_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     replies: dict[str, dict[str, Any]] = {
         "token/": {"data": {"uid": "u1", "time": 1700000000, "sign": "s", "qrcode": "https://115.com/scan/dg-u1"}},

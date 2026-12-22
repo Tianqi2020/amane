@@ -317,7 +317,7 @@ async def test_folders_lists_subfolders_live(client: AsyncClient, monkeypatch: p
     assert (await client.get("cloud115/folders")).status_code == 409
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
-    monkeypatch.setattr(routes, "build_web_api", lambda *_: fake)
+    monkeypatch.setattr(routes, "build_web_api", lambda *_, **__: fake)
 
     top = (await client.get("cloud115/folders")).json()
     assert [(item["name"], item["path"]) for item in top] == [("云下载", "/云下载")]

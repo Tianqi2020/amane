@@ -19,7 +19,7 @@ from ..cloud115.plan import Plan, build_plan
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
-from ..cloud115.web_api import WebApi
+from ..cloud115.web_api import RETRY_WAITS, WebApi
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -60,7 +60,9 @@ STOP_TEXT: dict[StopReason, str] = {
 NO_SCOPE_TEXT = "还没选要整理的文件夹: 先在「115 网盘」页选好, 再盘点"
 
 
-def build_web_api(session: Session, cfg: Cloud115Config, data_dir: Path) -> Cloud115Api:
+def build_web_api(
+    session: Session, cfg: Cloud115Config, data_dir: Path, *, retry_waits: tuple[float, ...] = RETRY_WAITS
+) -> Cloud115Api:
     async def again() -> Session:
         return await relogin(cfg, data_dir, session)
 
@@ -70,6 +72,7 @@ def build_web_api(session: Session, cfg: Cloud115Config, data_dir: Path) -> Clou
         gap=(cfg.request_gap_min_s, cfg.request_gap_max_s),
         proxy=cfg.proxy,
         relogin=again if has_credentials(cfg) else None,
+        retry_waits=retry_waits,
     )
 
 
