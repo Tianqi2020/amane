@@ -1,6 +1,7 @@
 """传输自检: 用自己生成的小文件在当前账号上走一遍上传与下载, 核对每一步的结果.
 
 只在 ``归档文件夹/打包暂存/传输自检`` 里读写, 结束后把这次生成的文件与文件夹删到 115 回收站; 不读取也不改动其他内容.
+上次停下时没清理的, 开始前先删; 里面有不是自检生成的文件就不开始.
 遇到风控或登录失效立刻停下, 不再向 115 发任何请求 (包括清理); 网络断开时停下并只尝试清理.
 """
 
@@ -9,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
+import re
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -16,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..scan import list_all
-from .download import ChecksumMismatch, Download
+from .download import ChecksumMismatch, Download, run_together
 from .oss import OssClient
 from .slots import Lane, Slots
 from .upload import Upload, Uploaded
@@ -32,6 +34,8 @@ if TYPE_CHECKING:
 
 STAGING = "打包暂存"
 FOLDER = "传输自检"
+_GENERATED = re.compile(r"(?:自检|自检 \(另一份\)|测速)(?:\(\d+\))?\.bin")
+"""自检传上去的文件名; 115 遇到同名会加「(1)」."""
 _MIB = 1024 * 1024
 
 
@@ -182,8 +186,14 @@ class TransferCheck:
         root, _ = await self._folder(ROOT_ID, self._root)
         staging, _ = await self._folder(root, STAGING)
         folder, created = await self._folder(staging, FOLDER)
-        if not created and await list_all(self._api, folder, 1000):
-            self._record("准备", False, f"115 上的「{FOLDER}」文件夹里已有内容, 请先移走")
+        left = [] if created else await list_all(self._api, folder, 1000)
+        if any(entry.is_dir or _GENERATED.fullmatch(entry.name) is None for entry in left):
+            self._record("准备", False, f"115 上的「{FOLDER}」文件夹里有别的内容, 请先移走")
+            return self.report
+        for entry in left:
+            await self._api.delete(entry.id)
+        if left and not await self._emptied(folder):
+            self._record("准备", False, "上次留下的文件已删, 115 还没更新, 过一会再试")
             return self.report
         try:
             await self._steps(folder)
@@ -194,6 +204,13 @@ class TransferCheck:
         with suppress(_Halt):
             await self._clean(folder)
         return self.report
+
+    async def _emptied(self, folder: str) -> bool:
+        for wait in (1.0, 3.0, 8.0):
+            await self._settle(wait)
+            if not await list_all(self._api, folder, 1000):
+                return True
+        return False
 
     async def _steps(self, folder: str) -> None:
         local = self._workdir / "自检.bin"
@@ -223,6 +240,9 @@ class TransferCheck:
             return
         target = self._workdir / "下载.bin"
         async with self._step("下载中断后接着下") as detail:
+            assert stored.pick_code is not None, "115 没有给出提取码"
+            limit = (await self._transfer.download_link(stored.pick_code)).open_limit
+            detail.append(f"一个文件最多同时开几条连接: {'没写' if limit is None else limit or '不限'}")
             got = await self._interrupted_download(stored, target)
             resumed = []
             await self._download(stored, target, on_bytes=resumed.append).run()
@@ -236,6 +256,14 @@ class TransferCheck:
                 pass
             else:
                 raise AssertionError("SHA-1 不一致却没有报错")
+        async with self._step("几个文件同时下载") as detail:
+            entries = await list_all(self._api, folder, 1000)
+            started = time.monotonic()
+            await run_together(
+                self._download(entry, self._workdir / f"同时{index}.bin").run() for index, entry in enumerate(entries)
+            )
+            total = sum(entry.size for entry in entries)
+            detail.append(f"{len(entries)} 个文件, 内容一致, 共 {_rate(total, time.monotonic() - started)}")
         if self._speed_size:
             await self._speed(folder)
 

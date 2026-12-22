@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from base64 import b64decode, b64encode
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -71,6 +72,12 @@ class Fake115:
     ranges: list[tuple[int, int]] = field(default_factory=list)
     active: int = 0
     most_active: int = 0
+    open_limit: int | None = None
+    """同一个地址同时最多打开几次, 超过的返回 403."""
+    link_query: str = ""
+    """加在下载地址后面的参数, 如 ``?c=2``."""
+    open_by_link: Counter[str] = field(default_factory=Counter)
+    refused: int = 0
     delay_s: float = 0.0
     private: rsa.RSAPrivateNumbers = field(
         default_factory=lambda: rsa.generate_private_key(65537, 1024).private_numbers()
@@ -185,13 +192,23 @@ def _handler(fake: Fake115) -> type[BaseHTTPRequestHandler]:
             if code in fake.files:
                 fake.link_generation += 1
                 host = self.headers["Host"]
-                address = f"http://{host}/cdn/{fake.link_generation}/{code}"
+                address = f"http://{host}/cdn/{fake.link_generation}/{code}{fake.link_query}"
                 found = {"1": {"pick_code": code, "url": {"url": address}}}
             self._json({"state": True, "data": fake.seal_response(found)}, headers={"Set-Cookie": "link=ok; Path=/cdn"})
 
         def do_cdn(self, path: str, query: dict[str, str], body: bytes) -> None:
+            with fake.lock:
+                crowded = fake.open_limit is not None and fake.open_by_link[path] >= fake.open_limit
+                fake.refused += crowded
+                fake.open_by_link[path] += not crowded
+            if crowded:
+                self._reply(b"<h1>403 Forbidden</h1> /a.rar?t=1&u=2", status=403, headers={"Set-Cookie": "x=secret"})
+                return
+            self._send_file(path)
+
+        def _send_file(self, path: str) -> None:
             _, _, generation, code = path.split("/")
-            ok = self.headers.get("User-Agent") == "Mozilla/5.0" and self.headers.get("Cookie") == "link=ok"
+            ok = self.headers.get("User-Agent") == "Mozilla/5.0" and self.headers.get_all("Cookie") == ["link=ok"]
             if not ok or int(generation) < fake.links_valid_from:
                 self._reply(b"", status=403)
                 return
@@ -214,6 +231,7 @@ def _handler(fake: Fake115) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             with fake.lock:
                 fake.active -= 1
+                fake.open_by_link[path] -= 1
             self.wfile.write(piece if cut is None else piece[:cut])
             if cut is not None:
                 self.wfile.flush()

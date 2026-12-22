@@ -34,6 +34,7 @@ STEPS = [
     "同名文件的处理",
     "下载中断后接着下",
     "内容不对时能发现",
+    "几个文件同时下载",
     "速度",
     "清理",
 ]
@@ -121,7 +122,9 @@ async def test_check_reports_corrupt_download(rig: Rig) -> None:
     rig.cloud.server.corrupt = True
     report = await rig.make().run()
     failed = [step for step in report.steps if not step.ok]
-    assert [step.name for step in failed] == ["下载中断后接着下", "速度"] and "不一致" in failed[0].detail
+    assert [step.name for step in failed] == ["下载中断后接着下", "几个文件同时下载", "速度"] and "不一致" in failed[
+        0
+    ].detail
     assert not report.ok
 
 
@@ -156,6 +159,15 @@ async def test_check_refuses_folder_with_existing_content(rig: Rig) -> None:
     report = await rig.make().run()
     assert [(step.name, step.ok) for step in report.steps] == [("准备", False)]
     assert "/归档/打包暂存/传输自检/别人的.bin" in rig.cloud.tree()
+
+
+async def test_check_clears_what_an_earlier_run_left(rig: Rig) -> None:
+    rig.cloud.server.status_once["cdn"] = [429]
+    assert not (await rig.make().run()).ok
+    assert any("传输自检" in path for path in rig.cloud.tree())
+    report = await rig.make().run()
+    assert report.ok, report.steps
+    assert list(rig.cloud.tree()) == ["/别的/不要动.mp4"]
 
 
 async def test_check_propagates_errors_before_it_starts(rig: Rig) -> None:

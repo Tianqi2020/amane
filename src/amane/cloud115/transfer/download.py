@@ -2,6 +2,9 @@
 
 下载内容写进 ``<目标>.part``, 已写完的分段记在 ``<目标>.part.json``; 核对通过才改名为目标文件.
 核对不通过时两者都删除并抛 ``ChecksumMismatch``, 由调用方决定是否重新下载.
+
+115 限制同一个下载地址同时打开几次, 超过的连接收到 403, 与地址失效、风控的应答相同. 所以一个文件的连接数以地址里写明的为准;
+还有别的连接开着时收到 403, 只减少连接数, 不当成风控.
 """
 
 from __future__ import annotations
@@ -11,21 +14,21 @@ import hashlib
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlsplit
 
 import structlog
 from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, ValidationError
 
 from ..api import Cloud115Error, Rejected, Throttled, Unreachable
+from .slots import Lane, Slots
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Mapping
     from pathlib import Path
     from typing import BinaryIO
 
-    from curl_cffi.requests import AsyncSession
-
-    from .slots import Lane, Slots
+    from curl_cffi.requests import AsyncSession, Response
 
 logger = structlog.get_logger()
 
@@ -37,6 +40,10 @@ _WRITE_BYTES = 1024 * 1024
 _HASH_BYTES = 4 * 1024 * 1024
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
 _LINK_EXPIRED = frozenset({401, 403, 404, 410})
+_CONNECTIONS = 2
+"""地址里没写能同时打开几次时用的连接数: 实测开五条只有两条拿到数据."""
+_REFUSAL_CHARS = 300
+_ADDRESS_QUERY = re.compile(r"\?[^\s\"'<>]+")
 
 
 class ChecksumMismatch(Cloud115Error):
@@ -49,6 +56,26 @@ class DownloadLink:
     headers: dict[str, str]
     """取地址时用的 User-Agent 与 115 随地址下发的 cookie; 下载时必须原样带上."""
 
+    @property
+    def open_limit(self) -> int | None:
+        """115 允许同时打开几次 (地址里的参数 ``c``), 0 = 不限, 空 = 没写."""
+        value = parse_qs(urlsplit(self.url).query).get("c", [""])[0]
+        return int(value) if value.isdecimal() else None
+
+    def connections(self, wanted: int) -> int:
+        limit = _CONNECTIONS if self.open_limit is None else self.open_limit
+        return min(wanted, limit) if limit else wanted
+
+
+def refusal(headers: Mapping[str, str | None], body: bytes) -> dict[str, str]:
+    """被拒绝时的应答, 写进日志用来分辨原因. 不含 cookie 与地址里的参数."""
+    kept = "; ".join(f"{name}: {value}" for name, value in headers.items() if "cookie" not in name.lower())
+    text = body[: _REFUSAL_CHARS * 4].decode(errors="replace")
+    return {
+        "headers": _ADDRESS_QUERY.sub("?…", kept),
+        "body": _ADDRESS_QUERY.sub("?…", " ".join(text.split()))[:_REFUSAL_CHARS],
+    }
+
 
 class _Progress(BaseModel):
     size: int
@@ -57,7 +84,7 @@ class _Progress(BaseModel):
     done: list[int] = []
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class _Cursor:
     """一段里下一个要写的位置."""
 
@@ -68,8 +95,9 @@ class _Cursor:
 class _LinkHolder:
     """多个分段共用一个下载地址. 地址失效时只重新取一次, 取到新地址仍被拒绝则按风控处理."""
 
-    def __init__(self, fetch: Callable[[], Awaitable[DownloadLink]]) -> None:
+    def __init__(self, fetch: Callable[[], Awaitable[DownloadLink]], on_new: Callable[[DownloadLink], None]) -> None:
         self._fetch = fetch
+        self._on_new = on_new
         self._lock = asyncio.Lock()
         self._link: DownloadLink | None = None
         self._good = False
@@ -81,19 +109,34 @@ class _LinkHolder:
                 self._link = await self._fetch()
                 self.generation += 1
                 self._good = False
+                self._on_new(self._link)
             return self._link, self.generation
+
+    def in_use(self, generation: int) -> bool:
+        return self._link is not None and generation == self.generation
 
     def worked(self, generation: int) -> None:
         if generation == self.generation:
             self._good = True
 
     def refused(self, generation: int, status: int) -> None:
-        if generation != self.generation:
+        if not self.in_use(generation):  # 同一个旧地址的另一条连接已经报过
             return
         if not self._good:
             raise Throttled("115 拒绝了下载", code=status)
         self._link = None
         self._good = False
+
+
+async def run_together(jobs: Iterable[Coroutine[Any, Any, object]]) -> None:
+    """同时进行. 有一个出错就取消其余的, 等它们都停下再抛出那个错误."""
+    tasks = [asyncio.create_task(job) for job in jobs]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def file_sha1(path: Path) -> str:
@@ -146,7 +189,7 @@ class Download:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._http = http
-        self._link = _LinkHolder(fetch_link)
+        self._link = _LinkHolder(fetch_link, self._allow)
         self._target = target
         self._part = target.with_name(target.name + ".part")
         self._state = target.with_name(target.name + ".part.json")
@@ -155,6 +198,11 @@ class Download:
         self._slots = slots
         self._lane = lane
         self._workers = workers
+        """最多几条连接; 收到「开得太多」的 403 后调低, 换了地址也不再调回去."""
+        self._connections = Slots(1)
+        """这个文件能同时开几条连接, 拿到地址后才知道."""
+        self._open: set[_Cursor] = set()
+        """开着的连接, 被拒绝的不算."""
         self._segment = segment
         self._on_bytes = on_bytes
         self._sleep = sleep
@@ -171,21 +219,17 @@ class Download:
 
         async def worker() -> None:
             for index in queue:
-                async with self._slots.take(self._lane):
-                    await self._fetch(index)
+                await self._fetch(index)
                 self._progress.done.append(index)
                 async with saving:
                     await asyncio.to_thread(_save, self._state, self._progress.model_copy(deep=True))
 
-        tasks = [asyncio.create_task(worker()) for _ in range(min(self._workers, len(todo)))]
-        try:
-            await asyncio.gather(*tasks)
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await run_together(worker() for _ in range(min(self._workers, len(todo))))
         await self._verify()
         return self._target
+
+    def _allow(self, link: DownloadLink) -> None:
+        self._connections.resize(link.connections(self._workers))
 
     def _prepare(self) -> None:
         self._target.parent.mkdir(parents=True, exist_ok=True)
@@ -219,7 +263,9 @@ class Download:
         try:
             while True:
                 before = cursor.position
-                problem = await self._stream(handle, cursor)
+                # 先等这个文件的连接, 再占全部传输共用的名额: 等前者时不占后者
+                async with self._connections.take(Lane.USER), self._slots.take(self._lane):
+                    problem = await self._connect(handle, cursor)
                 if problem is None:
                     return
                 failures = 0 if cursor.position > before else failures
@@ -233,6 +279,31 @@ class Download:
         finally:
             await asyncio.to_thread(handle.close)
 
+    async def _connect(self, handle: BinaryIO, cursor: _Cursor) -> str | None:
+        self._open.add(cursor)
+        try:
+            return await self._stream(handle, cursor)
+        finally:
+            self._open.discard(cursor)
+
+    async def _refused(self, response: Response, generation: int, cursor: _Cursor) -> None:
+        self._open.discard(cursor)
+        status, others = response.status_code, len(self._open)
+        crowded = status == 403 and others > 0 and self._link.in_use(generation)
+        if crowded:
+            # 地址真的失效时, 等别的连接传完后单独再试还是 403, 那时再换地址
+            self._workers = others
+            self._connections.resize(others)
+        try:
+            body = await anext(aiter(response.aiter_content()), b"")
+        except RequestException:
+            body = b""
+        logger.warning(
+            "cloud115 download refused", status=status, open_connections=others, **refusal(response.headers, body)
+        )
+        if not crowded:
+            self._link.refused(generation, status)
+
     async def _stream(self, handle: BinaryIO, cursor: _Cursor) -> str | None:
         """从 ``cursor`` 处接着读并写盘. 读完整段返回 ``None``, 否则返回中断的原因."""
         link, generation = await self._link.get()
@@ -242,10 +313,13 @@ class Download:
             "accept-encoding": "identity",
         }
         try:
-            async with self._http.stream("GET", link.url, headers=headers, timeout=_TIMEOUT) as response:
+            # 下载服务器自己设的 cookie 不留: 留下的话, 下一次请求会和地址的 cookie 一起发出去
+            async with self._http.stream(
+                "GET", link.url, headers=headers, timeout=_TIMEOUT, discard_cookies=True
+            ) as response:
                 status = response.status_code
                 if status in _LINK_EXPIRED:
-                    self._link.refused(generation, status)
+                    await self._refused(response, generation, cursor)
                     return f"HTTP {status}"
                 if status in (405, 429):
                     raise Throttled("115 拒绝了下载", code=status)

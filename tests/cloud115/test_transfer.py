@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 from curl_cffi.requests import AsyncSession
+from structlog.testing import capture_logs
 
 from amane.cloud115.api import Cloud115LoginApp, Rejected, Session, Throttled, Unreachable
 from amane.cloud115.transfer.api import TransferApi
-from amane.cloud115.transfer.download import RETRY_WAITS, ChecksumMismatch, Download
+from amane.cloud115.transfer.download import RETRY_WAITS, ChecksumMismatch, Download, run_together
 from amane.cloud115.transfer.oss import OssClient
 from amane.cloud115.transfer.slots import Lane, Slots
 from amane.cloud115.transfer.upload import Upload, part_size_for
@@ -100,7 +101,7 @@ async def bench(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Bench]:
 
 
 async def test_download_in_parallel_within_slots(bench: Bench, tmp_path: Path) -> None:
-    bench.fake.delay_s = 0.02
+    bench.fake.delay_s, bench.fake.link_query = 0.02, "?c=5"
     target = tmp_path / "新文件夹" / "示例.rar"
     assert await bench.download(target, slots=Slots(3)).run() == target
     assert target.read_bytes() == CONTENT
@@ -165,6 +166,69 @@ async def test_download_renews_expired_link_once(bench: Bench, tmp_path: Path) -
     await first.run()
     assert (tmp_path / "a.rar").read_bytes() == CONTENT
     assert bench.fake.requests.count("downurl") == 2
+
+
+@pytest.mark.parametrize(
+    ("query", "server_allows", "most", "refused"),
+    [
+        ("?t=1&c=2&f=3", 2, 2, 0),
+        ("?t=1&c=1", 1, 1, 0),
+        ("?t=1&c=0", None, 5, 0),
+        ("?t=1", 2, 2, 0),
+        ("?c=坏", 2, 2, 0),
+        ("?c=0", 2, 2, 3),
+    ],
+    ids=["written-in-link", "single", "unlimited", "not-written", "malformed", "link-is-wrong"],
+)
+async def test_download_opens_link_no_more_than_allowed(
+    bench: Bench, tmp_path: Path, query: str, server_allows: int | None, most: int, refused: int
+) -> None:
+    bench.fake.link_query, bench.fake.open_limit, bench.fake.delay_s = query, server_allows, 0.05
+    target = tmp_path / "a.rar"
+    await bench.download(target).run()
+    assert target.read_bytes() == CONTENT
+    assert bench.fake.most_active == most
+    assert bench.fake.refused == refused
+    assert bench.fake.requests.count("downurl") == 1  # 地址没有失效, 不重新取
+
+
+async def test_download_waiting_for_its_own_link_leaves_slots_to_others(bench: Bench, tmp_path: Path) -> None:
+    bench.fake.link_query, bench.fake.open_limit, bench.fake.delay_s = "?c=1", 1, 0.03
+    slots = Slots(3)
+    await run_together(bench.download(tmp_path / f"{name}.rar", slots=slots).run() for name in "甲乙丙")
+    assert bench.fake.most_active == 3 and bench.fake.refused == 0
+
+
+async def test_download_refused_on_every_connection_stops(bench: Bench, tmp_path: Path) -> None:
+    bench.fake.link_query, bench.fake.open_limit = "?c=5", 0
+    with pytest.raises(Throttled):
+        await bench.download(tmp_path / "a.rar").run()
+    assert bench.fake.refused <= 6 and bench.fake.requests.count("downurl") == 1
+
+
+async def test_download_renews_link_expired_for_all_connections_once(bench: Bench, tmp_path: Path) -> None:
+    bench.fake.link_query, bench.fake.delay_s = "?c=5", 0.02
+    download = bench.download(tmp_path / "a.rar")
+    fetch = download._stream
+
+    async def expire_midway(*args: Any) -> str | None:
+        if len(bench.fake.ranges) >= 5:
+            bench.fake.links_valid_from = 2
+        return await fetch(*args)
+
+    download._stream = expire_midway  # type: ignore[method-assign]
+    await download.run()
+    assert (tmp_path / "a.rar").read_bytes() == CONTENT
+    assert bench.fake.requests.count("downurl") == 2
+
+
+async def test_refusal_is_logged_without_address_or_cookie(bench: Bench, tmp_path: Path) -> None:
+    bench.fake.link_query, bench.fake.open_limit = "?c=1&u=2", 0
+    with capture_logs() as logs, pytest.raises(Throttled):
+        await bench.download(tmp_path / "a.rar").run()
+    [entry] = [log for log in logs if log["event"] == "cloud115 download refused"]
+    assert entry["status"] == 403 and entry["body"] == "<h1>403 Forbidden</h1> /a.rar?…"
+    assert "secret" not in str(entry) and "u=2" not in str(entry)
 
 
 @pytest.mark.parametrize(
