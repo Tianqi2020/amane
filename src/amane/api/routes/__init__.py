@@ -23,6 +23,7 @@ from .files import router as files_router
 from .forum import router as forum_router  # (fork)
 from .genres import router as genres_router
 from .health import router as health_router
+from .holds import router as holds_router  # (fork)
 from .identity_reviews import router as identity_reviews_router
 from .javlibrary_sync import router as javlibrary_sync_router  # (fork)
 from .legacy_cleanup import router as legacy_cleanup_router
@@ -84,6 +85,7 @@ router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
 router.include_router(discard_keys_router)
 router.include_router(files_router)
+router.include_router(holds_router)  # (fork) 暂停处理
 router.include_router(maintenance_router)
 router.include_router(pinned_urls_router)  # (fork)
 router.include_router(placeholders_router)

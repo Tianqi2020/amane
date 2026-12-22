@@ -53,6 +53,7 @@ from ..models.unresolved_reviews import (
     UnresolvedSummaryResponse,
     UnresolvedUnreleaseResponse,
 )
+from ..support.holds import require_not_held
 from ..support.media_type import media_type_and_headers
 
 logger = structlog.get_logger()
@@ -308,6 +309,8 @@ async def resolve_image_review_group(
     rows = await repo.pending_image_reviews(metadata_id)
     if not rows:
         raise HTTPException(status_code=409, detail="这部片没有待审的封面问题 (已处理)")
+    if req.action is ImageReviewAction.CHOOSE:  # (fork) 换封面要取图重做
+        await require_not_held(repo, metadata_id)
     has_local = any(row.kind is ImageReviewKind.LOCAL_DIFFERS for row in rows)
     if req.action is ImageReviewAction.KEEP_LOCAL and not has_local:
         raise HTTPException(status_code=422, detail="只有「与已有图片不同」可以选保留本地图")
@@ -454,6 +457,8 @@ async def resolve_image_review(
         raise HTTPException(status_code=422, detail="只有「与已有图片不同」可以选保留本地图")
     if req.action is ImageReviewAction.KEEP and local_kind:
         raise HTTPException(status_code=422, detail="「与已有图片不同」要选「用新图」或「保留本地图」")
+    if req.action is ImageReviewAction.CHOOSE:  # (fork)
+        await require_not_held(repo, review.metadata_id)
     url = _chosen(review, req.url) if req.action is ImageReviewAction.CHOOSE else None
     resolution = {
         ImageReviewAction.CHOOSE: ImageReviewResolution.CHOSEN,

@@ -99,6 +99,7 @@ from .alerts import (
     refresh_dependency_alerts,
     suspension_listener,
 )
+from .holds_import import import_holds_file  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -470,6 +471,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
     # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
+    # (fork) 暂停处理清单文件: 须先于任何后台任务与自动重跑; 文件坏了时下面的自动重跑都不启动
+    holds_ok = await import_holds_file(repo, cold.data_dir)
     requeued, failed = await repo.recover_interrupted_tasks(
         REQUEUE_ON_SHUTDOWN,
         count_types=RESTART_COUNTED,
@@ -581,11 +584,13 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
     try:  # (fork) 影片规则登记还没重跑过的: 排一次全库离线重算并自动采用
-        await queue_rule_rerun(repo, lineage_store)
+        if holds_ok:
+            await queue_rule_rerun(repo, lineage_store)
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
     try:  # (fork) 分类规则登记还没重跑过的: 排一组不调模型的查重 / 同步任务 (影片重算在跑时推迟到它结束)
-        await facet_rule_rerun.queue()
+        if holds_ok:
+            await facet_rule_rerun.queue()
     except Exception:
         logger.error("facet rule rerun queue failed", exc_info=True)
     worker.start()
@@ -705,19 +710,23 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
     schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
-    runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
-    runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
+    if holds_ok:  # (fork) 暂停处理清单有问题时, 下面的自动重跑一个都不启动
+        runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
+        runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起
     runtime.start_connection_checker()  # 每 30 分钟检查一次需要登录的站 (状态页的「上次验证」)
-    runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
+    if holds_ok:  # (fork) 暂停处理清单有问题时不自动重裁
+        runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
-    retranslate_task = asyncio.create_task(AutoRetranslate(repo, lambda: config.hot).run())  # (fork) 翻译失败的自动重译
+    retranslate_task = asyncio.create_task(  # (fork) 翻译失败的自动重译
+        AutoRetranslate(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
+    )
     dedup_retry_task = asyncio.create_task(
-        AutoDedupRetry(repo, lambda: config.hot).run()
+        AutoDedupRetry(repo, lambda: config.hot).run() if holds_ok else asyncio.sleep(0)
     )  # (fork) 查重待审因模型失败的自动重判
     model_rerun_task = asyncio.create_task(
-        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store).run()
+        AutoModelRerun(repo, lambda: config.hot, lambda: runtime.lineage_store).run() if holds_ok else asyncio.sleep(0)
     )  # (fork) 自动重跑里「要模型」的片, 模型可用时补一次带模型的重算
 
     logger.info("amane service ready")

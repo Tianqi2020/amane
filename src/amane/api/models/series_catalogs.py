@@ -133,6 +133,8 @@ class SeriesWorkItem(BaseModel):
     release: str | None
     cover_url: str | None
     """来源给的封面网址 (下架片可能已换成占位图); 页面优先用 ``cover_local``."""
+    held: bool = False
+    """(fork) 番号暂停处理中."""
     metadata_id: int | None
     """片库里已有同号影片时它的 id (系列补全页点封面可进影片详情)."""
     library_cover_url: str | None

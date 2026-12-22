@@ -43,6 +43,8 @@ class MetadataListItem(BaseModel):
     variant: str = ""
     """同号不同片的区分值 (年份或序号), 主条目为空; 只读, 只用于详情页在番号旁区分显示."""
     content_type: ContentType
+    held: bool = False
+    """(fork) 番号暂停处理中."""
     title: str | None = None
     actors: list[str] = []
     studio: str | None = None

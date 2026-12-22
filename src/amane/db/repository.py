@@ -69,6 +69,7 @@ class Repository(
     repos.Cloud115RepoMixin,  # (fork) 115 网盘整理
     repos.SeriesShelfRepoMixin,  # (fork)
     repos.SeriesActorHintsRepoMixin,  # (fork)
+    repos.ProcessingHoldsRepoMixin,  # (fork) 暂停处理标记
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

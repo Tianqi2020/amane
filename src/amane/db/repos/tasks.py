@@ -905,7 +905,8 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         group_id: int | None = None,
     ) -> Task:
-        tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id)
+        # (fork) 单个提交不在这里过滤: 照常建任务, 执行时按「暂停处理」跳过并在结果里写明
+        tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id, skip_held=False)
         return tasks[0]
 
     async def queue_performer_flag_recompute(self) -> int | None:  # (fork)
@@ -1014,8 +1015,13 @@ class TasksRepoMixin(RepositoryMixinBase):
         priority: int = 0,
         *,
         group_id: int | None = None,
+        skip_held: bool = True,
     ) -> list[Task]:
-        """``group_id`` 缺省时: 在任务内入队的继承当前任务的组, 其余归「零散任务」组."""
+        """``group_id`` 缺省时: 在任务内入队的继承当前任务的组, 其余归「零散任务」组.
+
+        (fork) 批量排刮削时不排暂停处理中的影片 (``skip_held``), 返回的任务数可能少于载荷数."""
+        if skip_held and task_type is TaskType.SCRAPE:
+            payloads = await self.drop_held_scrapes([_payload_dict(p) for p in payloads])
         if not payloads:
             return []
         async with self._write_session() as session:
@@ -1047,6 +1053,11 @@ class TasksRepoMixin(RepositoryMixinBase):
         """
         data = _payload_dict(payload)
         ids = list(dict.fromkeys(_organize_file_ids(data)))
+        if ids and (held := await self.held_media_ids(ids)):  # (fork) 排任务时过滤暂停处理的影片
+            ids = [i for i in ids if i not in held]
+            if not ids:
+                return []
+            data = {**data, "media_file_ids": ids}
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
