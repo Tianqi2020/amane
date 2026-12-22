@@ -203,6 +203,7 @@ from .conflict_rules import (
     male_actor_names,
 )
 from .cover_review import check_covers
+from .crack_tags import apply_crack_tags, save_crack_tags  # (fork)
 from .duplicates import register_duplicates
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import (
@@ -1144,6 +1145,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             elif sb is not None:
                 sb.block("note_translation_health")
+
+        # (fork) AI 破解片的标签: 在类别收敛之后加, 模型名不会被拿去翻译或送待审
+        if scope.reads_text:
+            crack_tags = await apply_crack_tags(self._repo, result.metadata, prior, file, start_hot.cloud115)
+            if sb is None and not payload.offline:
+                await save_crack_tags(self._repo, crack_tags)
 
         # 简介里合法保留的原文词 (译不好就保留) 记进取值留痕, 核对工具据此不把它们当漏译; 简介锁着时库里原值不换, 不记.
         plot_name = str(MetadataField.PLOT)

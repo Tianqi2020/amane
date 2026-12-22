@@ -23,21 +23,24 @@ from amane.cloud115.api import (
     Unreachable,
 )
 from amane.cloud115.classify import (
+    MAX_NAME_BYTES,
     Classifier,
     Cloud115Category,
     JunkHit,
     JunkRule,
+    archived_name,
     derive,
     has_copy_suffix,
     looks_truncated,
     match_key,
-    target_name,
 )
 from amane.cloud115.session_store import clear_session, load_session, save_session, session_path
 from amane.cloud115.web_api import WebApi, check, parse_app_entry, parse_page, parse_recycled, parse_web_entry
 from amane.config.manager import Cloud115Config
 from amane.handlers.cloud115 import build_web_api
 from amane.javlibrary_sync.codes import fold_key
+
+from .fake import file_row
 
 MB = 1024 * 1024
 RULES = Classifier.from_config(Cloud115Config())
@@ -54,6 +57,10 @@ RULES = Classifier.from_config(Cloud115Config())
         ("SSIS-001.part2.rar", 1, False, Cloud115Category.ARCHIVE),
         ("SSIS-001.r00", 1, False, Cloud115Category.ARCHIVE),
         ("SSIS-001.7z.001", 1, False, Cloud115Category.ARCHIVE),
+        # 弃置时打的元数据包与附加内容包不是影片.
+        ("SSIS-001.data.rar", 1, False, Cloud115Category.OTHER),
+        ("SSIS-001.internal.part1.rar", 1, False, Cloud115Category.OTHER),
+        ("data.rar", 1, False, Cloud115Category.ARCHIVE),
         ("最新地址.url", 1, False, Cloud115Category.JUNK),
         ("安装包.APK", 1, False, Cloud115Category.JUNK),
         ("加群看更多.mp4", 10 * MB, False, Cloud115Category.JUNK),
@@ -113,11 +120,26 @@ def test_copy_suffix_and_truncation(name: str, copy: bool, truncated: bool) -> N
     assert (has_copy_suffix(name), looks_truncated(name)) == (copy, truncated)
 
 
-def test_target_naming() -> None:
-    assert target_name("ssis-001", None, "[x]SSIS-001.MP4") == "SSIS-001.mp4"
-    assert target_name("MIDE-500", 2, "a.mkv") == "MIDE-500-CD2.mkv"
-    assert target_name("FC2-1234567", None, "noext") == "FC2-1234567"
-    # 与 JavLibrary 同步的折叠键同口径: 片库番号与 115 文件靠它对上.
+@pytest.mark.parametrize(
+    ("name", "folders", "number", "expected"),
+    [
+        ("[x]ssis-001_SP2.MP4", [], "SSIS-001", "[x]ssis-001_SP2.MP4"),
+        ("1.mp4", ["abp-123"], "ABP-123", "ABP-123 1.mp4"),
+        # 手动填的番号和名字里认出的不同.
+        ("IPX-777.mp4", [], "ipx-778", "IPX-778 IPX-777.mp4"),
+        # 名字里有, 只是程序没当番号认.
+        ("abp123预告.rar", ["别的 XYZ-009"], "ABP-123", "abp123预告.rar"),
+        (f"{'長' * 82}.mp4", ["ABP-123"], "ABP-123", f"{'長' * 82}.mp4"),
+    ],
+)
+def test_archived_name_adds_only_a_missing_number(name: str, folders: list[str], number: str, expected: str) -> None:
+    derived = derive(RULES, name, 10 * MB, is_dir=False, folders=folders)
+    result = archived_name(file_row("1", f"/{name}", number=derived.number, number_from=derived.number_from), number)
+    assert result == expected and len(result.encode()) <= MAX_NAME_BYTES
+
+
+def test_match_key_agrees_with_javlibrary_sync() -> None:
+    # 片库番号与 115 文件靠它对上.
     for number in ("SSIS-001", "ssis 001", "FC2-PPV-1234567", "ＡＢＰ-123"):
         assert match_key(number) == fold_key(number)
 
@@ -138,6 +160,14 @@ def test_target_naming() -> None:
         ({"archive_groups": [{"folder": "甲", "split_by": "series"}]}, "只能收有系列的片"),
         ({"archive_groups": [{"folder": "甲", "types": ["nope"]}]}, "censored"),
         ({"archive_groups": [{"folder": "甲", "formats": ["3d"]}]}, "2d"),
+        ({"sources": [{"name": "甲"}, {"name": "甲", "label": "x"}]}, "来源名不能重复"),
+        ({"sources": [{"name": "甲-乙", "label": ""}, {"name": "甲", "label": "乙"}]}, "文件夹名不能重复"),
+        ({"sources": [{"name": "a/b"}]}, "只写一个文件夹名"),
+        ({"sources": [{"name": "甲", "label": "a:b"}]}, "只写一个文件夹名"),
+        ({"sources": [{"name": "AI破解-X"}]}, "破解模型"),
+        ({"crack_models": [{"name": "l2dx"}, {"name": "L2DX"}]}, "破解模型名不能重复"),
+        ({"folder_rules": [{"path": "/a"}, {"path": "a/"}]}, "定了来源的文件夹不能重复"),
+        ({"folder_rules": [{"path": "/"}]}, "不能是根目录"),
         ({"archive_root": ".."}, "只写一个文件夹名"),
         ({"archive_root": ""}, "at least 1"),
         ({"request_gap_min_s": 5, "request_gap_max_s": 2}, "不能小于"),

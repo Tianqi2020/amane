@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-import pytest_asyncio
 
 from amane.cloud115.api import LoginLost, Rejected, StopReason, Throttled, Unreachable
 from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, Applier
@@ -15,21 +14,16 @@ from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.handlers.cloud115 import current_plan, ensure_rules
+from amane.parsing import ContentType
 
 from .fake import FakeCloud115
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
-pytestmark = pytest.mark.asyncio(loop_scope="function")
+pytestmark = [pytest.mark.asyncio(loop_scope="function"), pytest.mark.usefixtures("holds_ready")]
 
 A, B, C, D, E, F, G = (f"{c * 40}" for c in "ABCDEFG")
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def _holds_ready(repo: Repository) -> None:
-    """(fork) 暂停处理清单就绪 (没有要暂停的), 否则这类流程不执行."""
-    await repo.initialize_processing_holds()
 
 
 ALL_KINDS = set(Cloud115PlanKind)
@@ -46,7 +40,7 @@ def _messy() -> FakeCloud115:
     fake.add("/杂/MIDE-500-cd2.mp4", size=61, sha1=F)
     fake.add("/杂/IPX-777.mp4", size=70, sha1="1" * 40)
     fake.add("/杂/IPX-777 4K.mp4", size=71, sha1="2" * 40)
-    fake.add("/原档/未分类/SSNI/SSNI-100/SSNI-100.mp4", size=80, sha1=G)
+    fake.add("/原档/未分类/SSNI/SSNI-100/DMM-原版/SSNI-100.mp4", size=80, sha1=G)
     fake.add("/我的接收/广告.url", size=1)
     fake.add("/空/")
     return fake
@@ -57,6 +51,7 @@ def _cfg(**changes: object) -> Cloud115Config:
     defaults: dict[str, object] = {
         "include_paths": folders,
         "trusted_paths": folders,
+        "folder_rules": [{"path": folder, "version": "DMM"} for folder in folders],
         "archive_root": "原档",
         "junk_keyword_max_mb": 0,
     }
@@ -75,9 +70,15 @@ async def _plan(repo: Repository, cfg: Cloud115Config | None = None) -> Plan:
 
 
 async def _apply(
-    fake: FakeCloud115, repo: Repository, kinds: set[Cloud115PlanKind], *, batch: int = 7, limit: int = 300
+    fake: FakeCloud115,
+    repo: Repository,
+    kinds: set[Cloud115PlanKind],
+    *,
+    batch: int = 7,
+    limit: int | None = None,
+    cfg: Cloud115Config | None = None,
 ) -> Applier:
-    cfg = _cfg()
+    cfg = cfg or _cfg()
     classifier = Classifier.from_config(cfg)
     latest = await repo.cloud115_latest_scan(finished=True)
     assert latest is not None and latest.id is not None
@@ -95,6 +96,22 @@ async def _apply(
     deletes, moves = plan.selected(kinds)
     await applier.run(deletes, moves)
     return applier
+
+
+async def _undo(fake: FakeCloud115, repo: Repository, batch: int) -> None:
+    cfg = _cfg()
+    undo = Applier(
+        fake,
+        repo,
+        Classifier.from_config(cfg),
+        batch=batch + 100,
+        scan_id=1,
+        scope=Scope.from_config(cfg),
+        step_limit=None,
+        page_size=100,
+    )
+    report = await undo.undo(batch)
+    assert (report.stopped, report.skipped, report.failed) == (None, 0, 0), report.problems
 
 
 async def test_scan_lists_only_the_scope_and_resumes(repo: Repository) -> None:
@@ -150,7 +167,7 @@ async def test_scan_stops_on_login_lost_and_unreachable(repo: Repository) -> Non
         assert report.error
 
 
-async def test_plan_lists_junk_copies_moves_and_multi_sources(repo: Repository) -> None:
+async def test_plan_lists_junk_copies_and_moves(repo: Repository) -> None:
     fake = _messy()
     await _scan(fake, repo)
     await repo.upsert_metadata("SSIS-001")
@@ -160,36 +177,44 @@ async def test_plan_lists_junk_copies_moves_and_multi_sources(repo: Repository) 
         (Cloud115PlanKind.IDENTICAL, "/备份/旧/SSIS-001(1).mp4"),
     ]
     assert plan.deletes[1].keeper is not None and plan.deletes[1].keeper.name == "[色花堂]SSIS-001-C.mp4"
+    library, other = Cloud115PlanKind.ORGANIZE_LIBRARY, Cloud115PlanKind.ORGANIZE_OTHER
+    folder = "/下载/[色花堂]SSIS-001-C"
+    # 文件名照旧, 只有名字里认不出番号的补上; 同一番号的几个清晰度都归档; 旁边的字幕跟着走.
     assert sorted((s.kind, s.file.path, s.target_path) for s in plan.moves) == [
-        (
-            Cloud115PlanKind.ORGANIZE_LIBRARY,
-            "/下载/[色花堂]SSIS-001-C/[色花堂]SSIS-001-C.mp4",
-            "/原档/单集/SSIS/SSIS-001/SSIS-001.mp4",
-        ),
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/杂/MIDE-500-cd1.mp4", "/原档/未分类/MIDE/MIDE-500/MIDE-500-CD1.mp4"),
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/杂/MIDE-500-cd2.mp4", "/原档/未分类/MIDE/MIDE-500/MIDE-500-CD2.mp4"),
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/杂/abp-123/1.mp4", "/原档/未分类/ABP/ABP-123/ABP-123.mp4"),
+        (library, f"{folder}/SSIS-001.srt", "/原档/单集/SSIS/SSIS-001/DMM-原版/SSIS-001.srt"),
+        (library, f"{folder}/[色花堂]SSIS-001-C.mp4", "/原档/单集/SSIS/SSIS-001/DMM-原版/[色花堂]SSIS-001-C.mp4"),
+        (other, "/杂/IPX-777 4K.mp4", "/原档/未分类/IPX/IPX-777/DMM-原版/IPX-777 4K.mp4"),
+        (other, "/杂/IPX-777.mp4", "/原档/未分类/IPX/IPX-777/DMM-原版/IPX-777.mp4"),
+        (other, "/杂/MIDE-500-cd1.mp4", "/原档/未分类/MIDE/MIDE-500/DMM-原版/MIDE-500-cd1.mp4"),
+        (other, "/杂/MIDE-500-cd2.mp4", "/原档/未分类/MIDE/MIDE-500/DMM-原版/MIDE-500-cd2.mp4"),
+        (other, "/杂/abp-123/1.mp4", "/原档/未分类/ABP/ABP-123/DMM-原版/ABP-123 1.mp4"),
     ]
-    assert [(m.number, len(m.files)) for m in plan.multi] == [("IPX-777", 2)]
-    assert plan.in_place == 1 and plan.blocked == []
+    assert (plan.in_place, plan.blocked, plan.undecided) == (1, [], [])
 
 
-async def test_identical_keeper_prefers_archive_then_plain_name(repo: Repository) -> None:
+async def test_identical_keeper_prefers_clear_source_then_archive_then_plain_name(repo: Repository) -> None:
     fake = FakeCloud115()
     fake.add("/a/SSIS-002 (1).mp4", size=9, sha1=A)
     fake.add("/b/SSIS-002.mp4", size=9, sha1=A)
-    fake.add("/原档/未分类/SSIS/SSIS-002/SSIS-002.mp4", size=9, sha1=A)
+    fake.add("/原档/未分类/SSIS/SSIS-002/DMM-原版/SSIS-002.mp4", size=9, sha1=A)
     fake.add("/c/SSIS-003 (2).mp4", size=8, sha1=B)
     fake.add("/d/SSIS-003.mp4", size=8, sha1=B)
-    await _scan(fake, repo)
-    plan = await _plan(repo)
+    # 同一个文件放在几个来源里: 认不出来源的不如认得出的, 登记表里靠前的优先.
+    fake.add("/好/别的/ABP-004.rar", size=7, sha1=C)
+    fake.add("/好/原版 - 1080官方/ABP-004.rar", size=7, sha1=C)
+    fake.add("/好/原版 - R18官方/ABP-004 (1).rar", size=7, sha1=C)
+    cfg = _cfg(include_paths=["/a", "/b", "/c", "/d", "/好"], trusted_paths=["/a", "/b", "/c", "/d", "/好"])
+    await _scan(fake, repo, cfg)
+    plan = await _plan(repo, cfg)
     kept = {s.file.path: s.keeper.path for s in plan.deletes if s.keeper is not None}
     assert kept == {
-        "/a/SSIS-002 (1).mp4": "/原档/未分类/SSIS/SSIS-002/SSIS-002.mp4",
-        "/b/SSIS-002.mp4": "/原档/未分类/SSIS/SSIS-002/SSIS-002.mp4",
+        "/a/SSIS-002 (1).mp4": "/原档/未分类/SSIS/SSIS-002/DMM-原版/SSIS-002.mp4",
+        "/b/SSIS-002.mp4": "/原档/未分类/SSIS/SSIS-002/DMM-原版/SSIS-002.mp4",
         "/c/SSIS-003 (2).mp4": "/d/SSIS-003.mp4",
+        "/好/别的/ABP-004.rar": "/好/原版 - R18官方/ABP-004 (1).rar",
+        "/好/原版 - 1080官方/ABP-004.rar": "/好/原版 - R18官方/ABP-004 (1).rar",
     }
-    assert [s.file.path for s in plan.moves] == ["/d/SSIS-003.mp4"]
+    assert {s.file.path for s in plan.moves} == {"/d/SSIS-003.mp4", "/好/原版 - R18官方/ABP-004 (1).rar"}
 
 
 async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
@@ -203,24 +228,25 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
     assert fake.overwritten == []
     after = fake.tree()
     assert {
-        "/原档/未分类/SSIS/SSIS-001/SSIS-001.mp4",
-        "/原档/未分类/MIDE/MIDE-500/MIDE-500-CD1.mp4",
-        "/原档/未分类/MIDE/MIDE-500/MIDE-500-CD2.mp4",
-        "/原档/未分类/ABP/ABP-123/ABP-123.mp4",
-        "/原档/未分类/SSNI/SSNI-100/SSNI-100.mp4",
-        "/杂/IPX-777.mp4",
-        "/杂/IPX-777 4K.mp4",
-        "/下载/[色花堂]SSIS-001-C/SSIS-001.srt",
+        "/原档/未分类/SSIS/SSIS-001/DMM-原版/[色花堂]SSIS-001-C.mp4",
+        "/原档/未分类/SSIS/SSIS-001/DMM-原版/SSIS-001.srt",
+        "/原档/未分类/MIDE/MIDE-500/DMM-原版/MIDE-500-cd1.mp4",
+        "/原档/未分类/IPX/IPX-777/DMM-原版/IPX-777 4K.mp4",
+        "/原档/未分类/ABP/ABP-123/DMM-原版/ABP-123 1.mp4",
+        "/原档/未分类/SSNI/SSNI-100/DMM-原版/SSNI-100.mp4",
     } <= set(after)
     assert "/备份/旧/SSIS-001(1).mp4" not in after and "/下载/[色花堂]SSIS-001-C/最新地址.url" not in after
-    # 整理腾空的文件夹删到回收站; 原来就空的文件夹不动, 还有字幕的文件夹留着.
-    assert "/备份/旧" not in fake.dirs() and "/杂/abp-123" not in fake.dirs()
+    # 整理腾空的文件夹删到回收站; 原来就空的文件夹不动.
+    assert not {"/备份/旧", "/杂/abp-123", "/下载/[色花堂]SSIS-001-C"} & fake.dirs()
     # 设置里指定的文件夹 (/备份) 空了也留着.
-    assert {"/空", "/备份", "/下载/[色花堂]SSIS-001-C"} <= fake.dirs()
-    assert (report.deleted, report.dirs_removed) == (2, 2)
+    assert {"/空", "/备份"} <= fake.dirs()
+    assert (report.deleted, report.dirs_removed) == (2, 3)
     # 索引跟着改了: 不用重新盘点就能看到新位置.
     paths = {row.path for row in await repo.cloud115_files()}
-    assert "/原档/未分类/ABP/ABP-123/ABP-123.mp4" in paths and "/杂/abp-123/1.mp4" not in paths
+    assert "/原档/未分类/ABP/ABP-123/DMM-原版/ABP-123 1.mp4" in paths and "/杂/abp-123/1.mp4" not in paths
+    # 再算一次清单: 没有要做的.
+    again = await _plan(repo)
+    assert (again.deletes, again.moves, again.undecided, again.blocked) == ([], [], [], [])
     batches = await repo.cloud115_batches()
     assert [b.batch for b in batches] == [7] and batches[0].done == report.steps
 
@@ -238,27 +264,28 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
     assert undone.stopped is None and (undone.skipped, undone.failed) == (0, 0)
     assert fake.tree() == before_files and fake.dirs() == before_dirs
     # 撤销时删掉的是本批新建的空文件夹 (115 上同样进回收站).
-    assert {node.name for _, node, _ in fake.recycle} == {"SSIS", "SSIS-001", "MIDE", "MIDE-500", "ABP", "ABP-123"}
+    films = {"SSIS", "SSIS-001", "MIDE", "MIDE-500", "ABP", "ABP-123", "IPX", "IPX-777"}
+    assert {node.name for _, node, _ in fake.recycle} == films | {"DMM-原版"}
     assert {op.status for op in await repo.cloud115_ops(7)} == {"undone"}
     paths = {row.path for row in await repo.cloud115_files()}
     assert "/备份/旧/SSIS-001(1).mp4" in paths and "/杂/abp-123/1.mp4" in paths
 
 
-@pytest.mark.parametrize("occupant", ["ABP-123.mp4", "abp-123.MP4"])
+@pytest.mark.parametrize("occupant", ["ABP-123 1.mp4", "abp-123 1.MP4"])
 async def test_apply_never_overwrites_and_skips_files_changed_since_scan(repo: Repository, occupant: str) -> None:
     fake = _messy()
     await _scan(fake, repo)
     # 盘点之后: 归档位置被别的文件占了 (索引里没有; 只差大小写的也算), 另一个文件被换了内容.
-    fake.add(f"/原档/未分类/ABP/ABP-123/{occupant}", size=1, sha1="9" * 40)
+    fake.add(f"/原档/未分类/ABP/ABP-123/DMM-原版/{occupant}", size=1, sha1="9" * 40)
     changed = next(node for node in fake.nodes.values() if node.name == "MIDE-500-cd1.mp4")
     changed.size = 999
 
     report = (await _apply(fake, repo, {Cloud115PlanKind.ORGANIZE_OTHER})).report
     assert fake.overwritten == []
-    assert (report.skipped, report.failed, report.moved) == (2, 0, 2)
+    assert (report.skipped, report.failed, report.moved) == (2, 0, 5)
     assert any("已有同名文件" in text for text in report.problems)
     assert any("不一样了" in text for text in report.problems)
-    assert fake.tree()[f"/原档/未分类/ABP/ABP-123/{occupant}"] == (1, "9" * 40)
+    assert fake.tree()[f"/原档/未分类/ABP/ABP-123/DMM-原版/{occupant}"] == (1, "9" * 40)
     assert "/杂/abp-123/1.mp4" in fake.tree()
 
 
@@ -298,7 +325,7 @@ async def test_step_limit_stops_and_next_run_continues(repo: Repository) -> None
     assert first.stopped is StopReason.LIMIT and first.remaining > 0 and first.steps >= 3
     second = (await _apply(fake, repo, ALL_KINDS, batch=8)).report
     assert second.stopped is None and second.remaining == 0
-    assert "/原档/未分类/ABP/ABP-123/ABP-123.mp4" in fake.tree() and fake.overwritten == []
+    assert "/原档/未分类/ABP/ABP-123/DMM-原版/ABP-123 1.mp4" in fake.tree() and fake.overwritten == []
 
 
 async def test_undo_reports_what_it_could_not_put_back(repo: Repository) -> None:
@@ -333,10 +360,10 @@ async def test_manual_number_and_hold_change_the_plan(repo: Repository) -> None:
     await repo.cloud115_annotate(rows["/杂/MIDE-500-cd1.mp4"].id, hold=True)
     plan = await _plan(repo)
     targets = {s.file.path: s.target_path for s in plan.moves}
-    assert targets["/杂/IPX-777 4K.mp4"] == "/原档/未分类/IPX/IPX-778/IPX-778.mp4"
-    assert targets["/杂/IPX-777.mp4"] == "/原档/未分类/IPX/IPX-777/IPX-777.mp4"
+    assert targets["/杂/IPX-777 4K.mp4"] == "/原档/未分类/IPX/IPX-778/DMM-原版/IPX-778 IPX-777 4K.mp4"
+    assert targets["/杂/IPX-777.mp4"] == "/原档/未分类/IPX/IPX-777/DMM-原版/IPX-777.mp4"
     assert "/杂/abp-123/1.mp4" not in targets and "/杂/MIDE-500-cd1.mp4" not in targets
-    assert targets["/杂/MIDE-500-cd2.mp4"] == "/原档/未分类/MIDE/MIDE-500/MIDE-500-CD2.mp4"
+    assert targets["/杂/MIDE-500-cd2.mp4"] == "/原档/未分类/MIDE/MIDE-500/DMM-原版/MIDE-500-cd2.mp4"
     cleared = await repo.cloud115_annotate(rows["/杂/abp-123/1.mp4"].id, clear_manual=True)
     assert cleared is not None and cleared.effective_number == "ABP-123"
     assert await repo.cloud115_annotate("missing", hold=True) is None
@@ -364,10 +391,16 @@ async def test_rules_change_reclassifies_without_rescan(repo: Repository) -> Non
     ("changes", "listed_ads", "list_calls", "target"),
     [
         (
-            {"include_paths": ["/杂", "/我的接收"], "trusted_paths": ["/杂"], "page_size": 500},
+            {
+                "include_paths": ["/杂", "/我的接收"],
+                "trusted_paths": ["/杂"],
+                "sources": [{"name": "甲站", "label": "正片"}],
+                "folder_rules": [{"path": "/杂", "version": "甲站"}],
+                "page_size": 500,
+            },
             True,
-            8,
-            "/Amane/未分类/ABP/ABP-123/ABP-123.mp4",
+            9,
+            "/Amane/未分类/ABP/ABP-123/甲站-正片/ABP-123 1.mp4",
         ),
         (
             {
@@ -379,7 +412,7 @@ async def test_rules_change_reclassifies_without_rescan(repo: Repository) -> Non
             },
             False,
             5,
-            "/115原档/待核实/ABP/ABP-123/1.mp4",
+            "/115原档/待核实/ABP/ABP-123/ABP-123 1.mp4",
         ),
     ],
 )
@@ -389,7 +422,7 @@ async def test_scan_and_plan_follow_settings(
     fake = _messy()
     for index in range(70):
         fake.add(f"/杂/abp-123/预览{index}.jpg", size=1)
-    fake.add("/Amane/未分类/SSNI/SSNI-101/SSNI-101.mp4", size=81, sha1="4" * 40)
+    fake.add("/Amane/未分类/SSNI/SSNI-101/DMM-原版/SSNI-101.mp4", size=81, sha1="4" * 40)
     cfg = Cloud115Config.model_validate(changes)
     await _scan(fake, repo, cfg, page_size=cfg.page_size)
     paths = {row.path for row in await repo.cloud115_files()}
@@ -441,7 +474,12 @@ async def test_unverified_films_are_kept_apart(repo: Repository) -> None:
     # 早先放进「未核实」的同一份内容: 留核实过的那份.
     fake.add("/Amane/未核实/ABP/ABP-001/ABP-001.mp4", size=8, sha1=B)
     cfg = Cloud115Config.model_validate(
-        {"include_paths": ["/好", "/网上"], "trusted_paths": ["/好"], "junk_keyword_max_mb": 0}
+        {
+            "include_paths": ["/好", "/网上"],
+            "trusted_paths": ["/好"],
+            "folder_rules": [{"path": "/好", "version": "MGSTAGE"}, {"path": "/网上/另存", "version": "ISO"}],
+            "junk_keyword_max_mb": 0,
+        }
     )
     await _scan(fake, repo, cfg)
     await repo.cloud115_annotate("claimed", manual_number="ipx-009")
@@ -452,15 +490,97 @@ async def test_unverified_films_are_kept_apart(repo: Repository) -> None:
         ("/Amane/未核实/ABP/ABP-001/ABP-001.mp4", "/好/ABP-001.mp4"),
     }
     assert {(step.kind, step.target_path) for step in plan.moves} == {
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/SSIS/SSIS-001/SSIS-001.mp4"),
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/ABP-001.mp4"),
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/IPX/IPX-009/IPX-009.mp4"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/SSIS/SSIS-001/MGSTAGE-原版/SSIS-001.mp4"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/MGSTAGE-原版/ABP-001.mp4"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/[某站]SSIS-001.mp4"),
+        (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/ISO-原版/[某站]SSIS-001.mp4"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001 4K.mp4"),
     }
-    # 两个没核实过的文件同名: 只移一个, 另一个列出来不动. 核实过的不受它们影响, 不算多片源.
-    assert [entry.target_path for entry in plan.blocked] == ["/Amane/未核实/SSIS/SSIS-001/[某站]SSIS-001.mp4"]
-    assert plan.multi == []
+    # 手动填过番号的算核实过, 但来源要另外定.
+    assert [row.name for row in plan.undecided] == ["认领.mp4"] and plan.blocked == []
+
+
+async def test_trusting_a_folder_later_moves_its_films_out_of_unverified(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/片/FC2系列/某卖家/原版 - DMM官方/FC2-1234567.mp4", size=9, sha1=A)
+    fake.add("/片/FC2系列/另一家/FC2-7654321_SP.mp4", size=8, sha1=B)
+    fake.add("/片/FC2系列/原版 - DMM官方/FC2-7777777.mp4", size=7, sha1=C)
+    paths: dict[str, object] = {"include_paths": ["/片"], "trusted_paths": [], "folder_rules": []}
+    await _scan(fake, repo, _cfg(**paths))
+    before = fake.tree()
+    await repo.upsert_metadata("FC2-7777777", studio="片库里的卖家", content_type=ContentType.FC2)
+    await _apply(fake, repo, ALL_KINDS, cfg=_cfg(**paths))
+    unverified = {
+        "/原档/未核实/FC2/某卖家/FC2-1234567/DMM-原版/FC2-1234567.mp4",
+        "/原档/未核实/FC2/另一家/FC2-7654321/FC2-7654321_SP.mp4",
+        "/原档/未核实/FC2/片库里的卖家/FC2-7777777/DMM-原版/FC2-7777777.mp4",
+    }
+    assert set(fake.tree()) == unverified
+
+    # 重新盘点 (索引行重建) 之后再标成来源可信: 按原来的文件夹名归档; 定不了来源的那部等用户选.
+    trusted = _cfg(**{**paths, "trusted_paths": ["/片"]})
+    assert await repo.cloud115_abandon_scan() is False
+    await _scan(fake, repo, trusted)
+    plan = await _plan(repo, trusted)
+    assert [row.name for row in plan.undecided] == ["FC2-7654321_SP.mp4"]
+    await repo.cloud115_annotate(plan.undecided[0].id, version="MGSTAGE-月额")
+    await _apply(fake, repo, ALL_KINDS, batch=8, cfg=trusted)
+    assert set(fake.tree()) == {
+        "/原档/FC2/某卖家/FC2-1234567/DMM-原版/FC2-1234567.mp4",
+        "/原档/FC2/另一家/FC2-7654321/MGSTAGE-月额-原版/FC2-7654321_SP.mp4",
+        "/原档/FC2/片库里的卖家/FC2-7777777/DMM-原版/FC2-7777777.mp4",
+    }
+    assert fake.overwritten == []
+    # 之后又不再标可信: 已归档的不搬回去.
+    settled = await _plan(repo, _cfg(**paths))
+    assert (settled.moves, settled.undecided) == ([], [])
+    for batch in (8, 7):
+        await _undo(fake, repo, batch)
+    assert fake.tree() == before
+
+
+async def test_manual_marks_survive_a_rename_on_115(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/a/旧名/x.mp4", size=9, sha1=A, node_id="x")
+    fake.add("/a/旧名/y.mp4", size=8, sha1=B, node_id="y")
+    await _scan(fake, repo)
+    await repo.cloud115_annotate("x", manual_number="abp-001", version="R18")
+    await repo.cloud115_annotate("y", hold=True)
+    next(node for node in fake.nodes.values() if node.name == "旧名").name = "新名"
+    await _scan(fake, repo)
+    rows = {row.id: row for row in await repo.cloud115_files()}
+    assert (rows["x"].path, rows["x"].effective_number, rows["y"].hold) == ("/a/新名/x.mp4", "ABP-001", True)
+    plan = await _plan(repo)
+    assert [step.target_path for step in plan.moves] == ["/原档/未分类/ABP/ABP-001/R18-原版/ABP-001 x.mp4"]
+
+
+async def test_partial_scan_lists_one_folder_and_keeps_the_rest(repo: Repository) -> None:
+    fake = FakeCloud115()
+    fake.add("/a/甲/SSIS-001.mp4", size=9, sha1=A)
+    fake.add("/a/乙/SSIS-002.mp4", size=8, sha1=B)
+    fake.add("/b/SSIS-003.mp4", size=7, sha1=C)
+    narrow = _cfg(include_paths=["/a"])
+    assert not await repo.cloud115_partial_scan(), "还没盘点过"
+    await _scan(fake, repo, narrow)
+
+    async def listed(cfg: Cloud115Config, path: str | None) -> tuple[set[str], int]:
+        assert await repo.cloud115_partial_scan(path)
+        assert not await repo.cloud115_partial_scan(path), "没做完时不能再开"
+        fake.calls.clear()
+        report = await _scan(fake, repo, cfg, page_size=100)
+        assert report.finished
+        return {row.path for row in await repo.cloud115_files()}, len(fake.calls)
+
+    # 两处都变了, 只列其中一个文件夹: 另一处的变化看不到.
+    fake.add("/a/甲/ABP-001.mp4", size=6, sha1=D)
+    fake.add("/a/乙/ABP-002.mp4", size=5, sha1=E)
+    paths, _ = await listed(narrow, "/a/甲")
+    assert paths == {"/a/甲/SSIS-001.mp4", "/a/甲/ABP-001.mp4", "/a/乙/SSIS-002.mp4"}
+    # 新加进范围的只列它 (根目录与范围的起点总要重列).
+    paths, calls = await listed(_cfg(include_paths=["/a", "/b"]), None)
+    assert paths == {"/a/甲/SSIS-001.mp4", "/a/甲/ABP-001.mp4", "/a/乙/SSIS-002.mp4", "/b/SSIS-003.mp4"}
+    assert calls == 3
+    assert (await repo.cloud115_latest_scan(finished=True)) == (await repo.cloud115_latest_scan())
 
 
 async def test_junk_outside_film_folders_and_files_out_of_scope_stay(repo: Repository) -> None:

@@ -23,18 +23,21 @@ from ...cloud115.api import (
     TwoStepNeeded,
 )
 from ...cloud115.classify import Classifier, Cloud115Category, JunkRule, match_key
+from ...cloud115.holds import HoldsUnavailable
 from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
-from ...cloud115.plan import Cloud115PlanKind, DeleteStep, Plan
+from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate
 from ...cloud115.scan import list_all
 from ...cloud115.scope import Scope
 from ...cloud115.session_store import clear_session, load_session, save_session
+from ...cloud115.source_folders import source_folders
+from ...cloud115.versions import Versions
 from ...cloud115.web_api import new_http, qr_image, qr_login, qr_status, qr_token
 from ...db import TaskStatus
 from ...db.cloud115_models import SCAN_PAUSED, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ...db.models import TaskType
-from ...db.repos.cloud115 import ROOT_ID, BatchSummary, FileQuery, FileRow, LibraryFilm, child_path
+from ...db.repos.cloud115 import ROOT_ID, BatchSummary, FileMark, FileQuery, FileRow, LibraryFilm, child_path
 from ...handlers import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
-from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, ensure_rules
+from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, ensure_rules, located_films
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115 import (
@@ -66,8 +69,11 @@ from ..models.cloud115 import (
     Cloud115ScanRequest,
     Cloud115ScanStopRequest,
     Cloud115SmsRequest,
+    Cloud115SourceFolder,
+    Cloud115Sources,
     Cloud115Status,
     Cloud115TaskSubmitted,
+    Cloud115VersionChoice,
 )
 from ..models.tasks import TaskBatchAction
 from ..support.task_batch import execute_task_batch
@@ -99,17 +105,29 @@ def _login(config: ConfigDep) -> Cloud115Login | None:
 
 @dataclass(frozen=True, slots=True)
 class _Lookup:
-    """把索引里的行翻成界面条目要查的两样."""
+    """把索引里的行翻成界面条目要查的."""
 
     films: dict[str, list[LibraryFilm]]
     scope: Scope
+    versions: Versions
+    marks: dict[str, FileMark]
 
 
-async def _lookup(repo: RepoDep, config: ConfigDep) -> _Lookup:
-    return _Lookup(await repo.cloud115_library_films(), Scope.from_config(config.hot.cloud115))
+async def _lookup(repo: RepoDep, config: ConfigDep, rows: list[FileRow] | None = None) -> _Lookup:
+    """``rows`` 是要翻的行; 不传时按全部准备."""
+    cfg = config.hot.cloud115
+    return _Lookup(
+        films=await repo.cloud115_library_films(),
+        scope=Scope.from_config(cfg),
+        versions=Versions.from_config(cfg),
+        marks=await repo.cloud115_marks({row.id for row in rows} if rows is not None else None),
+    )
 
 
 def _item(row: FileRow, lookup: _Lookup) -> Cloud115FileItem:
+    mark = lookup.marks.get(row.id)
+    located = locate(row, mark, lookup.scope, lookup.versions)
+    is_film = row.category in FILM_CATEGORIES
     return Cloud115FileItem(
         id=row.id,
         parent_id=row.parent_id,
@@ -129,7 +147,10 @@ def _item(row: FileRow, lookup: _Lookup) -> Cloud115FileItem:
         not_film=row.manual_number == "",
         cd=row.cd,
         hold=row.hold,
-        verified=lookup.scope.verified(row.path, row.manual_number),
+        verified=located.verified,
+        version=located.version.folder if is_film and located.version is not None else None,
+        picked_version=mark.version if mark is not None else None,
+        origin=located.origin if located.origin != row.path else None,
         metadata_ids=[film.metadata_id for film in lookup.films.get(row.match_key or "", [])],
         folder_url=_FOLDER_URL.format(cid=row.parent_id),
     )
@@ -409,13 +430,19 @@ async def _submit(
 async def cloud115_scan(
     req: Cloud115ScanRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> Cloud115TaskSubmitted:
-    """盘点设置里指定的文件夹 (只读). 默认接着上次没做完的; ``restart`` 从头来, 在跑的先停下."""
+    """盘点设置里指定的文件夹 (只读). 默认接着上次没做完的; ``restart`` 从头来, 在跑的先停下; ``only_new`` / ``path`` 只列一部分."""
     if not config.hot.cloud115.include_paths:
         raise HTTPException(status_code=422, detail=NO_SCOPE_TEXT)
     if req.restart:
         await _stop_scan(repo, config, runtime)
         await _require_idle(repo, config)
         await repo.cloud115_abandon_scan()
+    elif req.only_new or req.path is not None:
+        if req.path is not None and not Scope.from_config(config.hot.cloud115).covers(req.path):
+            raise HTTPException(status_code=422, detail="这个文件夹不在整理范围里")
+        await _require_idle(repo, config)
+        if not await repo.cloud115_partial_scan(req.path):
+            raise HTTPException(status_code=409, detail="上次盘点还没做完: 先把它做完, 才能只列一部分")
     return await _submit(repo, config, TaskType.CLOUD115_SCAN, Cloud115ScanPayload())
 
 
@@ -441,7 +468,7 @@ async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: Confi
     latest = await repo.cloud115_latest_scan()
     if latest is None or not latest.completed:
         raise HTTPException(status_code=409, detail="盘点还没做完: 先把盘点做完再整理")
-    payload = Cloud115ApplyPayload(kinds=list(dict.fromkeys(req.kinds)))
+    payload = Cloud115ApplyPayload(kinds=list(dict.fromkeys(req.kinds)), until_done=req.until_done)
     return await _submit(repo, config, TaskType.CLOUD115_APPLY, payload)
 
 
@@ -526,7 +553,7 @@ async def cloud115_files(
         held=held,
     )
     rows, total = await repo.cloud115_query(query, offset=offset, limit=limit)
-    lookup = await _lookup(repo, config)
+    lookup = await _lookup(repo, config, rows)
     return Cloud115FilePage(items=[_item(row, lookup) for row in rows], total=total)
 
 
@@ -534,16 +561,20 @@ async def cloud115_files(
 async def cloud115_annotate(
     file_id: str, req: Cloud115FileAnnotation, repo: RepoDep, config: ConfigDep
 ) -> Cloud115FileItem:
-    """手动认领番号 (空串 = 不是影片) / 撤销认领 / 标「不整理」."""
+    """手动认领番号 (空串 = 不是影片) / 撤销认领 / 标「不整理」 / 选来源."""
     if req.clear_manual and req.manual_number is not None:
         raise HTTPException(status_code=422, detail="撤销认领时不能同时填番号")
     manual = req.manual_number.strip() if req.manual_number is not None else None
     if manual and not match_key(manual):
         raise HTTPException(status_code=422, detail="番号不能只有符号")
-    row = await repo.cloud115_annotate(file_id, manual_number=manual, clear_manual=req.clear_manual, hold=req.hold)
+    if req.version and Versions.from_config(config.hot.cloud115).named(req.version) is None:
+        raise HTTPException(status_code=422, detail=f"登记表里没有「{req.version}」")
+    row = await repo.cloud115_annotate(
+        file_id, manual_number=manual, clear_manual=req.clear_manual, hold=req.hold, version=req.version
+    )
     if row is None:
         raise HTTPException(status_code=404, detail="索引里没有这个文件 (重新盘点后再试)")
-    return _item(row, await _lookup(repo, config))
+    return _item(row, await _lookup(repo, config, [row]))
 
 
 _JUNK_REASON = {
@@ -567,11 +598,9 @@ def _delete_item(step: DeleteStep, lookup: _Lookup) -> Cloud115PlanItem:
 
 
 def _plan_items(plan: Plan, view: Cloud115PlanView, lookup: _Lookup) -> list[Cloud115PlanItem]:
-    if view is Cloud115PlanView.MULTI:
+    if view is Cloud115PlanView.UNDECIDED:
         return [
-            Cloud115PlanItem(file=_item(row, lookup), reason=Cloud115PlanReason.MULTI, group=group.number)
-            for group in plan.multi
-            for row in group.files
+            Cloud115PlanItem(file=_item(row, lookup), reason=Cloud115PlanReason.UNDECIDED) for row in plan.undecided
         ]
     if view is Cloud115PlanView.BLOCKED:
         return [
@@ -609,15 +638,60 @@ async def cloud115_plan(
     latest = await repo.cloud115_latest_scan()
     await ensure_rules(repo, classifier, latest.rules_fp if latest is not None else None)
     lookup = await _lookup(repo, config)
-    plan = await current_plan(repo, cfg, lookup.films)
+    try:
+        plan = await current_plan(repo, cfg, lookup.films)
+    except HoldsUnavailable as exc:
+        return Cloud115PlanPreview(ready=True, unavailable=str(exc), counts={}, sizes={}, view=view, items=[], total=0)
     counts = plan.counts()
     sizes = {kind.value: 0 for kind in Cloud115PlanKind}
     for step in [*plan.deletes, *plan.moves]:
         sizes[step.kind.value] += step.file.size
-    counts.update(multi=len(plan.multi), blocked=len(plan.blocked), in_place=plan.in_place)
+    counts.update(undecided=len(plan.undecided), blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused)
     items = _plan_items(plan, view, lookup)
     return Cloud115PlanPreview(
         ready=True, counts=counts, sizes=sizes, view=view, items=items[offset : offset + limit], total=len(items)
+    )
+
+
+@router.get("/sources")
+async def cloud115_sources(
+    repo: RepoDep,
+    config: ConfigDep,
+    parent: Annotated[str | None, Query(max_length=1000, description="列它的下一级; 不传时列选中的文件夹")] = None,
+    undecided_only: Annotated[bool, Query(description="只列里面有定不了来源的")] = False,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Cloud115Sources:
+    """按文件夹列出里面的片认成了什么来源, 供用户给文件夹定来源 (存在设置 ``cloud115.folder_rules``)."""
+    cfg = config.hot.cloud115
+    scope, versions = Scope.from_config(cfg), Versions.from_config(cfg)
+    files = await located_films(repo, cfg)
+    folders = source_folders(files, scope.archive, scope.include, parent)
+    if undecided_only:
+        folders = [folder for folder in folders if folder.undecided > 0]
+    rules = {rule.path: rule for rule in cfg.folder_rules}
+    return Cloud115Sources(
+        ready=await repo.cloud115_latest_scan() is not None,
+        choices=[
+            Cloud115VersionChoice(name=name, folder=version.folder)
+            for name in versions.names
+            if (version := versions.named(name)) is not None
+        ],
+        folders=[
+            Cloud115SourceFolder(
+                path=folder.path,
+                name=folder.name,
+                files=folder.files,
+                versions=dict(folder.versions.most_common()),
+                undecided=folder.undecided,
+                expandable=folder.expandable,
+                rule=rules.get(folder.path),
+            )
+            for folder in folders[offset : offset + limit]
+        ],
+        total=len(folders),
+        undecided=sum(file.undecided for file in files),
+        rules=cfg.folder_rules,
     )
 
 
@@ -629,7 +703,7 @@ async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> 
         raise HTTPException(status_code=404, detail="没有这部影片")
     scanned = await repo.cloud115_latest_scan(finished=True) is not None
     rows = await repo.cloud115_for_keys([match_key(number)])
-    lookup = await _lookup(repo, config)
+    lookup = await _lookup(repo, config, rows)
     files = [_item(row, lookup) for row in rows]
     return Cloud115MovieOriginals(
         number=number,
@@ -651,7 +725,7 @@ async def cloud115_originals(
             films.setdefault(row.match_key, []).append(row)
     if not films:
         return []
-    lookup = await _lookup(repo, config)
+    lookup = await _lookup(repo, config, [row for rows in films.values() for row in rows])
     return [
         Cloud115NumberOriginals(
             number=number,

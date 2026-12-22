@@ -50,13 +50,23 @@ class Scope:
             return False
         return any(_within(path, folder) for folder in self.roots)
 
-    def verified(self, path: str, manual_number: str | None) -> bool:
-        """内容是否核实过: 手动填过番号, 在核实过的文件夹里, 或已在归档分组里 (只有核实过的会归到那里)."""
+    def archived(self, path: str) -> bool:
+        """在归档文件夹里."""
+        return _within(path, self.archive)
+
+    def verified(self, path: str, manual_number: str | None, origin: str | None = None) -> bool:
+        """内容是否核实过: 手动填过番号, 在核实过的文件夹里, 或已在归档分组里 (只有核实过的会归到那里).
+
+        已放进「未核实」的看它归档前的位置 ``origin``: 那个文件夹后来标成核实过时, 它也算.
+        """
         if manual_number:
             return True
         if self.unverified and _within(path, self.unverified):
-            return False
-        return any(_within(path, folder) for folder in (self.archive, *self.trusted))
+            return origin is not None and self._trusts(origin)
+        return self.archived(path) or self._trusts(path)
+
+    def _trusts(self, path: str) -> bool:
+        return any(_within(path, folder) for folder in self.trusted)
 
     def enters(self, path: str) -> bool:
         """盘点要不要列这个文件夹: 它在范围内, 或是某个指定文件夹的上级."""
