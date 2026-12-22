@@ -20,7 +20,7 @@
 |---|---|---|
 | `web/src/components/settings-layout/layout.ts` | fork 新增 | 登记表: 大类 → 页 → 块 (某个 section 的一部分字段) → 哪些字段收进「高级」. 文件末尾有编译期检查: 每个可见字段必须恰好登记一次 |
 | `web/src/components/settings-layout/resolve.ts` | fork 新增 | 把登记表套到运行时 schema 上; 没登记的字段落到「其它」页, schema 里没有的登记项跳过; 旧链接 `?section=<section 名>` 落到该 section 第一次出现的页; 已并入别页的旧页 id 在 `LEGACY_PAGE_IDS` 登记 (页 id + 块锚点), `findSettingsTarget` 返回落点页与要滚到的块; `routes/settings.tsx` 发现 `?section=` 与落点页 id 不同时把地址改写成 `?section=<新页 id>&block=<块锚点>` |
-| `web/src/components/settings-layout/settings-layout-view.tsx` | fork 新增 | 分组导航 (窄屏是带分组的下拉框) 与页面内容; section 专属卡片 (测试模式、本机翻译服务、变性类演员标记) 在 `SECTION_CARDS` 里挂; `javlibrary_sync` 页例外: 登记表里标 `hidden`, 不进侧栏与分页, 界面在「下载」页的 JavLibrary 同步分页 (见 [javlibrary-sync.md](javlibrary-sync.md)) |
+| `web/src/components/settings-layout/settings-layout-view.tsx` | fork 新增 | 分组导航 (窄屏是带分组的下拉框) 与页面内容; section 专属卡片 (测试模式、本机翻译服务、变性类演员标记) 在 `SECTION_CARDS` 里挂, 具名块的卡片 (代理池、Surfshark 节点) 在 `BLOCK_CARDS` 里挂; `javlibrary_sync` 页例外: 登记表里标 `hidden`, 不进侧栏与分页, 界面在「下载」页的 JavLibrary 同步分页 (见 [javlibrary-sync.md](javlibrary-sync.md)) |
 | `web/src/routes/settings.tsx` | 上游文件, 改了 | 只把原来的「section 列表 + 逐节渲染」换成上面两个组件; 取数、保存、地址改动确认、受影响的片提示都没动; 侧栏只取非 `hidden` 的页 (fork) |
 | `web/src/components/schema-form/schema-form.tsx` | 上游文件, 改了 | 加了两个可选属性 `advancedKeys` / `advancedLabel` (注释标 `(fork)`), 不传时行为与上游相同 |
 | `web/src/i18n/locales/*/settings.json` | 上游文件, 加了键 | `layout` 组 (大类、页、块的名字与块说明、「高级」「其它」) 和 `tabs.r18`, 以及补的十几条字段说明 |
@@ -32,7 +32,7 @@
 | 大类 | 页 id | 页名 (zh) | 块 (锚点) |
 |---|---|---|---|
 | 刮削 | `sources` | 来源与取值 | sourceOrder, rating |
-| | `sites` | 网站与网络 | sites, hostRateLimits, network, proxyExits, r18 |
+| | `sites` | 网站与网络 | sites, hostRateLimits, network, proxyExits, surfshark, r18 |
 | | `images` | 图片与水印 | images, existingImages, watermark, sr |
 | | `actor_scraping` | 演员 | actor_scraping, performer_flag |
 | | `names` | 名称 | unmask, facet_names, facet_dedup |

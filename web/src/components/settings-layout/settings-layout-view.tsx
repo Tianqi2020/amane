@@ -11,6 +11,7 @@ import { ForumCard } from "@/components/forum/forum-card"; // (fork)
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-card"; // (fork)
+import { SurfsharkStatusCard } from "@/components/proxy-exits/surfshark-status-card"; // (fork)
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { FeatureVisibilityCard } from "@/components/ui-features/feature-visibility-card"; // (fork)
@@ -26,6 +27,12 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   forum: () => <ForumCard />, // (fork)
   discard: () => <DiscardKeysCard />, // (fork)
   name_zh: () => <NameZhCard />, // (fork)
+};
+
+/** (fork) 挂在具名块上的卡片, 键是登记表里的块标题. */
+const BLOCK_CARDS: Partial<Record<string, () => ReactNode>> = {
+  proxyExits: () => <ProxyExitStatusCard />, // 代理池的出口状态
+  surfshark: () => <SurfsharkStatusCard />,
 };
 
 const blockDomId = (anchor: string) => `settings-block-${anchor}`;
@@ -164,11 +171,8 @@ export function SettingsPageBody({
             ? label.sectionNote(block.section)
             : "";
         const card =
-          block.title === "proxyExits" // (fork) 代理池的出口状态卡片挂在「代理池」块上
-            ? () => <ProxyExitStatusCard />
-            : block.primary
-              ? SECTION_CARDS[block.section]
-              : undefined;
+          BLOCK_CARDS[block.title ?? ""] ?? // (fork)
+          (block.primary ? SECTION_CARDS[block.section] : undefined);
         return (
           <Paper
             key={block.key}

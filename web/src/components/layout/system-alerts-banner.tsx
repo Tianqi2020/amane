@@ -101,10 +101,10 @@ export function SystemAlertsBanner() {
 
 type CommonT = ReturnType<typeof useTranslation<"common">>["t"];
 
-/** 「打开设置」落到哪一节: 论坛告警 -> 论坛; 角落小窗 (设置在网络 / 浏览器里) -> 网络; 其余 -> 刮削. */
+/** 「打开设置」落到哪一节: 论坛告警 -> 论坛; 角落小窗 (设置在网络 / 浏览器里)、Surfshark 节点 -> 网络; 其余 -> 刮削. */
 function settingsSection(code: string): string {
   if (code.startsWith("forum_")) return "forum";
-  if (code === "corner_window_required") return "network";
+  if (code === "corner_window_required" || code === "surfshark_unavailable") return "network";
   return "scraping";
 }
 
@@ -131,6 +131,9 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "corner_window_required") {
     return t("systemAlerts.cornerWindowRequired.title", { site });
+  }
+  if (alert.code === "surfshark_unavailable") {
+    return t("systemAlerts.surfsharkUnavailable.title"); // (fork)
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
@@ -173,6 +176,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "corner_window_required") {
     return t("systemAlerts.cornerWindowRequired.body", { site });
+  }
+  if (alert.code === "surfshark_unavailable") {
+    // (fork)
+    return t("systemAlerts.surfsharkUnavailable.body", { reason: alert.params.reason ?? "" });
   }
   if (alert.code === "processing_hold_trash_kept") {
     return t("systemAlerts.holdTrashKept.body", {

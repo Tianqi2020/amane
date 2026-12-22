@@ -308,6 +308,10 @@
       "failed": "{{site}} did not pass this time ({{code}}); you can try again",
       "unavailable": "This computer cannot open the verification window (Windows with camoufox only)"
     },
+    "surfsharkUnavailable": {
+      "title": "Surfshark nodes cannot connect",
+      "body": "{{reason}}. Tasks continue on the usual route; the app retries every 10 minutes."
+    },
     "forumChallengeRequired": {
       "title": "Forum needs the human check again",
       "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings › Forum download and click Login to pass the check once in the window."
