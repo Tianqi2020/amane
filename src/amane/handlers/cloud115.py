@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 import structlog
@@ -254,8 +255,9 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
 
 
 async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str, Sequence[LibraryFilm]]) -> Plan:
-    """按当时的索引、设置与片库算整理清单 (预览与执行共用). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
-    return build_plan(
+    """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
+    return await asyncio.to_thread(
+        build_plan,
         await repo.cloud115_files(),
         Classifier.from_config(cfg),
         scope=Scope.from_config(cfg),
@@ -270,11 +272,16 @@ async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str
 async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFile]:
     """范围里的视频与压缩包, 连同归档前的位置与认出的版本."""
     scope, versions, marks = Scope.from_config(cfg), Versions.from_config(cfg), await repo.cloud115_marks()
-    return [
-        locate(row, marks.get(row.id), scope, versions)
-        for row in await repo.cloud115_files()
-        if row.category in FILM_CATEGORIES and not is_side_pack(row.name) and scope.covers(row.path)
-    ]
+    rows = await repo.cloud115_files()
+
+    def located() -> list[LocatedFile]:
+        return [
+            locate(row, marks.get(row.id), scope, versions)
+            for row in rows
+            if row.category in FILM_CATEGORIES and not is_side_pack(row.name) and scope.covers(row.path)
+        ]
+
+    return await asyncio.to_thread(located)
 
 
 async def ensure_rules(repo: Repository, classifier: Classifier, stored_fp: str | None) -> int:

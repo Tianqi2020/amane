@@ -10,6 +10,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -166,6 +167,7 @@ match_key = library_key
 """番号的比对键 (与 ``javlibrary_sync.codes.fold_key``、``crawlers.parsing.fold_number`` 同口径)."""
 
 
+@lru_cache(maxsize=65536)
 def number_prefix(number: str) -> str:
     prefix = parse_file_info(text=number).prefix
     return (prefix or number.split("-", 1)[0]).upper()

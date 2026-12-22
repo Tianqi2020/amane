@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from ..crawlers.series_facets import WorkFormat
@@ -64,6 +65,11 @@ def film_facts(
     return facts
 
 
+@lru_cache(maxsize=65536)
+def _content_type(number: str) -> ContentType:
+    return infer_content_type(number)
+
+
 @dataclass(frozen=True, slots=True)
 class _Group:
     folders: tuple[str, ...]
@@ -97,7 +103,7 @@ class ArchiveLayout:
         # 系列名里只有不能作文件夹名的字符时, 按不知道系列处理.
         series = field_as_folder(facts.series) or None if facts.series else facts.series
         film = number.upper()
-        content_type = facts.content_type or infer_content_type(number)
+        content_type = facts.content_type or _content_type(number)
         for group in self.groups:
             if group.types and content_type not in group.types:
                 continue
@@ -122,7 +128,7 @@ class ArchiveLayout:
     def unverified_folders(self, number: str, facts: FilmFacts, seller: str | None = None) -> tuple[str, ...]:
         """没核实过的片: 不按系列分, 免得和核实过的混在一起."""
         middle = (number_prefix(number),)
-        if (facts.content_type or infer_content_type(number)) is ContentType.FC2:
+        if (facts.content_type or _content_type(number)) is ContentType.FC2:
             middle = (*middle, _seller_folder(seller, facts))
         return (self.root, self.unverified, *middle, number.upper())
 
