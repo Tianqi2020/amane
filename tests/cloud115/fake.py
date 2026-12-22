@@ -19,6 +19,7 @@ from amane.cloud115.api import (
 )
 from amane.cloud115.classify import match_key
 from amane.cloud115.holds import HoldsUnavailable
+from amane.db.repos.cloud115 import FileRow
 
 
 @dataclass
@@ -201,3 +202,23 @@ class FakeHolds:
     def holds(self, number: str) -> bool:
         assert self.numbers is not None
         return match_key(number) in {match_key(item) for item in self.numbers}
+
+
+def file_row(file_id: str, path: str, **changes: object) -> FileRow:
+    """索引里的一行; 没写的字段取视频文件的默认值."""
+    values: dict[str, object] = {
+        "id": file_id,
+        "parent_id": "p",
+        "is_dir": False,
+        "name": path.rsplit("/", 1)[-1],
+        "path": path,
+        "size": 1,
+        "category": "video",
+        "number": "ABC-001",
+        "number_from": "name",
+        "match_key": "abc001",
+        "hold": False,
+        "excluded": False,
+    }
+    empty = ("sha1", "pick_code", "duration_s", "definition", "uploaded_at", "cd", "manual_number")
+    return FileRow(**{**dict.fromkeys(empty), **values, **changes})  # type: ignore[arg-type]

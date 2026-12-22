@@ -37,9 +37,10 @@ from amane.cloud115.classify import (
 from amane.cloud115.session_store import clear_session, load_session, save_session, session_path
 from amane.cloud115.web_api import WebApi, check, parse_app_entry, parse_page, parse_recycled, parse_web_entry
 from amane.config.manager import Cloud115Config
-from amane.db.cloud115_models import Cloud115File
 from amane.handlers.cloud115 import build_web_api
 from amane.javlibrary_sync.codes import fold_key
+
+from .fake import file_row
 
 MB = 1024 * 1024
 RULES = Classifier.from_config(Cloud115Config())
@@ -129,16 +130,7 @@ def test_copy_suffix_and_truncation(name: str, copy: bool, truncated: bool) -> N
 )
 def test_archived_name_adds_only_a_missing_number(name: str, folders: list[str], number: str, expected: str) -> None:
     derived = derive(RULES, name, 10 * MB, is_dir=False, folders=folders)
-    row = Cloud115File(
-        id="1",
-        parent_id="0",
-        is_dir=False,
-        name=name,
-        path=f"/{name}",
-        number=derived.number,
-        number_from=derived.number_from,
-    )
-    result = archived_name(row, number)
+    result = archived_name(file_row("1", f"/{name}", number=derived.number, number_from=derived.number_from), number)
     assert result == expected and len(result.encode()) <= MAX_NAME_BYTES
 
 

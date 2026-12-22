@@ -11,7 +11,9 @@ from amane.cloud115.scope import Scope
 from amane.cloud115.source_folders import source_folders
 from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
-from amane.db.repos.cloud115 import FileMark, FileRow
+from amane.db.repos.cloud115 import FileMark
+
+from .fake import file_row
 
 RULES = [
     {"path": "/片/杂", "version": "IKOA"},
@@ -107,37 +109,18 @@ def test_choices_follow_the_registry() -> None:
     assert VERSIONS.named("没有") is None
 
 
-def _row(file_id: str, path: str, **changes: object) -> FileRow:
-    values: dict[str, object] = {
-        "id": file_id,
-        "parent_id": "p",
-        "is_dir": False,
-        "name": path.rsplit("/", 1)[-1],
-        "path": path,
-        "size": 1,
-        "category": "video",
-        "number": "ABC-001",
-        "number_from": "name",
-        "match_key": "abc001",
-        "hold": False,
-        "excluded": False,
-    }
-    empty = ("sha1", "pick_code", "duration_s", "definition", "uploaded_at", "cd", "manual_number")
-    return FileRow(**{**dict.fromkeys(empty), **values, **changes})  # type: ignore[arg-type]
-
-
 def test_source_folders_count_by_the_place_before_archiving() -> None:
     scope = Scope.from_config(CONFIG)
     marks = {"5": FileMark(origin="/片/甲/ABC-005.rar")}
     rows = [
-        _row("1", "/片/甲/DMM/ABC-001.rar"),
-        _row("2", "/片/甲/ABC-002.rar"),
-        _row("3", "/片/ABC-003.rar"),
-        _row("4", "/片/甲/ABC-004.rar", hold=True),
-        _row("5", "/Amane/未分类/ABC/ABC-005/DMM-原版/ABC-005.rar"),
-        _row("6", "/另/ABC-006.rar"),
-        _row("7", "/Amane/未分类/ABC/ABC-007/ABC-007.rar"),
-        _row("8", "/片/甲/没有番号.mp4", number=None, match_key=None),
+        file_row("1", "/片/甲/DMM/ABC-001.rar"),
+        file_row("2", "/片/甲/ABC-002.rar"),
+        file_row("3", "/片/ABC-003.rar"),
+        file_row("4", "/片/甲/ABC-004.rar", hold=True),
+        file_row("5", "/Amane/未分类/ABC/ABC-005/DMM-原版/ABC-005.rar"),
+        file_row("6", "/另/ABC-006.rar"),
+        file_row("7", "/Amane/未分类/ABC/ABC-007/ABC-007.rar"),
+        file_row("8", "/片/甲/没有番号.mp4", number=None, match_key=None),
     ]
     files = [locate(row, marks.get(row.id), scope, VERSIONS) for row in rows]
 
