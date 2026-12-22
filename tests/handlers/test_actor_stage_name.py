@@ -941,16 +941,18 @@ async def test_merge_needs_the_actors_own_evidence_for_the_page(
     [
         pytest.param("モカ", False, False, id="generic-display-name-without-own-films-keeps-the-name"),
         pytest.param("モカ", True, True, id="generic-display-name-with-own-film-on-the-page"),
-        pytest.param("本庄ひな", False, True, id="page-named-after-a-full-display-name"),
+        pytest.param("本庄ひな", False, False, id="full-display-name-but-the-listed-films-are-not-hers"),
+        pytest.param("本庄ひな", None, True, id="page-named-after-a-full-display-name-lists-nothing"),
     ],
 )
 @pytest.mark.asyncio
 async def test_sougouwiki_rename_needs_the_actors_own_evidence(
-    repo: Repository, display: str, own_listed: bool, renamed: bool
+    repo: Repository, display: str, own_listed: bool | None, renamed: bool
 ) -> None:
-    """(fork) 只凭 sougouwiki 记载的最新艺名改名: 页面主名是她的通用展示名 (短假名、罗马字) 而作品又对不上时不改."""
+    """(fork) 只凭 sougouwiki 记载的最新艺名改名: 页面列了作品却都不是她的 (可能是同名的另一个人)、或主名是通用展示名又没有作品可对时不改."""
     actor_id = await _actor(repo, display, ["OWN-001"])
-    meta = _meta(names=[display, "新名字"], current="新名字", films=["OTHER-001", *(["OWN-001"] if own_listed else [])])
+    films = [] if own_listed is None else ["OTHER-001", *(["OWN-001"] if own_listed else [])]
+    meta = _meta(names=[display, "新名字"], current="新名字", films=films)
 
     outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
 

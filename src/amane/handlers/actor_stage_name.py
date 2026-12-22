@@ -326,13 +326,13 @@ class StageNameUpdater:
         )
 
     async def _page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:
-        """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部, 或页面主名就是她的展示名且不是通用名 (``is_generic_name``).
-        没有时这一页带出的合并只提待审 (``UNBACKED_PAGE``)."""
+        """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部; 页面没列作品时, 主名就是她的展示名且不是通用名 (``is_generic_name``) 也算.
+        没有时这一页带出的合并只提待审 (``UNBACKED_PAGE``). (审查第 3 轮) 页面列了作品却与她零重合, 主名是全名也不算: 可能是同名的另一个人."""
         assert actor.id is not None
-        if meta.name and match_key(meta.name) == match_key(actor.name) and not is_generic_name(actor.name):
-            return True
-        films = await self._repo.get_actor_film_numbers(actor.id)
-        return bool(meta.film_numbers) and common_film_count(films, meta.film_numbers) >= 1
+        if meta.film_numbers:
+            films = await self._repo.get_actor_film_numbers(actor.id)
+            return common_film_count(films, meta.film_numbers) >= 1
+        return bool(meta.name) and match_key(meta.name) == match_key(actor.name) and not is_generic_name(actor.name)
 
     def _merged_name(self, final: str, other: str, meta: ActorMetadata) -> str:
         """(fork) 合并后的展示名: 本演员的名字是通用名、而对方的名字是页面标题里的全名时取对方的, 否则取本演员的."""
