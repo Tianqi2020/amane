@@ -22,7 +22,7 @@
 | JavLibrary 状态同步 (已拥有 / 看过了 / 想要清单、过盾 POST、账本) | [javlibrary-sync.md](javlibrary-sync.md) |
 | 加入下载 (下载列表、请求状态机、JavLibrary 想要写入、示例截图的数据来源) | [downloads.md](downloads.md) |
 | 论坛下载 (x1080x / x999x 按番号搜帖、下载附件抽链接、登录窗口、排期与配额) | [forum-download.md](forum-download.md) |
-| 115 网盘整理 (扫码登录、盘点、按番号归档、清理垃圾与相同副本、撤销) | [cloud115.md](cloud115.md) |
+| 115 网盘整理 (登录、盘点、按番号与版本归档、清理垃圾与相同副本、撤销、传输层) | [cloud115.md](cloud115.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |
 | API 端点 | [api.md](api.md) |

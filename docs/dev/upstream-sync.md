@@ -148,6 +148,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 整理前拦截空占位符: 视频与附属文件路径里有字段没有值就不落盘、写进整理记录 (`organize/template.py::TemplateEngine.unknown_fields`, `organize/path_templates.py::missing_template_fields`, `handlers/file.py`); 系列库里 `(自定义)` 文件夹的单集片不再豁免, 算放错 (`organize/misfit.py::is_misfit`) | 渲染成 `Unknown` 照常落盘; `(自定义)` 文件夹豁免 | [data-model.md](data-model.md) |
 | `web/openapi.json` 与 `web/src/client/` 不入库 (`.gitignore`), `Justfile` 删除 `_check-openapi`、`check-web` 依赖 `generate`, `Dockerfile` 增加 `openapi` 阶段 | 生成物入库, CI 比对漂移 | [frontend.md](frontend.md) |
 | 选路径弹窗: `GET /files/roots` 列盘符 (含映射网络盘的目标)、放行文件夹; 前端「此电脑」、后退 / 前进 / 向上、未放行的盘灰显 (`api/routes/files.py`, `web/src/components/path-picker/`) | 只能在安全目录里浏览 | [api.md](api.md) |
+| 破解影片的「AI破解」与模型名两个标签 (`handlers/crack_tags.py`, 模型表 `cloud115.crack_models`; 接入点在 `handlers/scrape.py` 类别收敛之后, `data/genre_seed.json` 一条) | 破解来源标识并入识别关键词, 不写标签 (#583) | [cloud115.md](cloud115.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 
