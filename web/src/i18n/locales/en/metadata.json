@@ -726,6 +726,11 @@
       "encrypted": "Encrypted, key {{key}}",
       "plain": "Not encrypted",
       "notFound": "File missing"
+    },
+    "restoreInternal": {
+      "note": "Cached images and trailers were not restored from the cache pack.",
+      "action": "Restore from cache pack",
+      "done": "Restored"
     }
   },
   "retranslate": {

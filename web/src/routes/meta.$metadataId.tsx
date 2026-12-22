@@ -71,7 +71,7 @@ import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase
 import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { MetaDownloadControl } from "@/components/downloads/meta-download";
-import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
+import { DiscardButton, DiscardedPanel, RestoreInternalCard } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
@@ -1072,6 +1072,8 @@ function TitleDetailPage() {
           )}
         </Stack>
       </Group>
+
+      {data.internal_restore_pending && <RestoreInternalCard metadataId={id} />}
 
       {item.discarded_at ? (
         <DiscardedPanel item={item} />

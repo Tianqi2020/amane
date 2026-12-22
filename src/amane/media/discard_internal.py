@@ -45,7 +45,7 @@ from .resource_store import (
 if TYPE_CHECKING:
     from ..config import DiscardConfig
     from ..db.discard import DiscardRecord
-    from ..db.models import Metadata, Resource
+    from ..db.models import DiscardPack, Metadata, Resource
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -361,6 +361,46 @@ def _trusted(store: ResourceStore, resource: dict[str, Any]) -> bool:
         if entry["tree"] == "resources" and entry["rel"] != file_path:
             return False
     return True
+
+
+async def pending_internal_packs(repo: Repository, film: Metadata) -> list[DiscardPack]:
+    return [
+        pack
+        for pack in await repo.list_discard_packs()
+        if pack.state == "restore_pending" and (pack.number, pack.variant) == (film.number, film.variant)
+    ]
+
+
+async def restore_pending_internal(
+    repo: Repository, store: ResourceStore, config: DiscardConfig, film: Metadata
+) -> RestoreOutcome:
+    """撤销弃置时没还原成的缓存, 按包登记补做. 没有待补的抛 ``LookupError``; 包不在 / 打不开抛 ``FileNotFoundError`` / ``RarError``."""
+    from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
+
+    packs = await pending_internal_packs(repo, film)
+    if not packs:
+        raise LookupError("没有待还原的缓存包")
+    record = DiscardRecord(
+        archives=[
+            DiscardedArchive(
+                library_id=0,
+                archive_path=pack.path,
+                video=DiscardedMember(path="", size=0),
+                internal_path=pack.path,
+                internal_key_id=pack.key_id,
+                internal_password_id=pack.password_id,
+            )
+            for pack in packs
+        ]
+    )
+    prepared = await asyncio.to_thread(prepare_restore, config, record)
+    assert prepared is not None
+    try:
+        outcome = await apply_restore(store, prepared)
+    finally:
+        prepared.close()
+    await repo.set_internal_pack_state(film.number, film.variant, "active")
+    return outcome
 
 
 async def apply_restore(store: ResourceStore, prepared: PreparedRestore) -> RestoreOutcome:

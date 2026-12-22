@@ -682,6 +682,11 @@
       "encrypted": "已加密, 钥匙 {{key}}",
       "plain": "未加密",
       "notFound": "文件不在"
+    },
+    "restoreInternal": {
+      "note": "撤销弃置时, 缓存包里的图片与预告片没有还原成.",
+      "action": "从缓存包还原",
+      "done": "已还原"
     }
   },
   "retranslate": {

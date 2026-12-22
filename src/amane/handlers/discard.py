@@ -504,11 +504,18 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 await self._repo.download_keep_archives(
                     meta.number, [a.model_dump(mode="json") for a in record.archives], datetime.now(UTC)
                 )
-        prepared, notes = await self._prepare_internal(record)
         try:
+            prepared, notes = await self._prepare_internal(record)
+            failed = False
+        except (files.DiscardError, RarError) as exc:
+            prepared, notes, failed = None, [f".internal 里的缓存没有还原, 包仍保留, 可稍后补做: {exc}"], True
+        try:
+            applied, apply_failed = await self._apply_internal(prepared)
+            notes = [*notes, *applied]
             await self._repo.clear_metadata_discard(payload.metadata_id)
             await self._move_cached_files_back(payload.metadata_id)
-            notes = [*notes, *await self._apply_internal(prepared)]
+            if failed or apply_failed:
+                await self._mark_restore_pending(payload.metadata_id)
         finally:
             if prepared is not None:
                 prepared.close()
@@ -598,9 +605,12 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             await _nfo_mark(Path(archive.video.path), libraries[archive.library_id], self._hot, discarded=False)
             for archive in record.archives
         ]
+        applied, failed = await self._apply_internal(prepared)
+        notes = [*notes, *applied]
         await self._repo.clear_metadata_discard(payload.metadata_id)
         await self._move_cached_files_back(payload.metadata_id)
-        notes = [*notes, *await self._apply_internal(prepared)]
+        if failed:
+            await self._mark_restore_pending(payload.metadata_id)
         await self.report_progress(total, total, "")
         logger.info("discard restore done", metadata_id=payload.metadata_id, restored=len(restored))
         return TaskResult(
@@ -625,17 +635,23 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         except (OSError, ValueError, KeyError) as exc:
             raise files.DiscardError(f"读 .internal 包失败: {exc}") from exc
 
-    async def _apply_internal(self, prepared: PreparedRestore | None) -> list[str]:
+    async def _mark_restore_pending(self, metadata_id: int) -> None:
+        meta = await self._repo.get_metadata(metadata_id)
+        if meta is not None:
+            await self._repo.set_internal_pack_state(meta.number, meta.variant, "restore_pending")
+
+    async def _apply_internal(self, prepared: PreparedRestore | None) -> tuple[list[str], bool]:
+        """返回 ``(提示, 是否没还原成)``."""
         if prepared is None or self._store is None:
-            return []
+            return [], False
         try:
             outcome = await apply_restore(self._store, prepared)
         except Exception as exc:
             logger.warning("internal pack restore failed", error=str(exc), exc_info=True)
-            return [f"从 .internal 还原缓存文件失败, 包仍保留: {exc}"]
+            return [f"从 .internal 还原缓存文件失败, 包仍保留, 可在详情页补做: {exc}"], True
         if outcome.conflicts:
-            return [f"{outcome.conflicts} 个缓存文件原位置已有不同内容或清单项不可用, 保留现有的"]
-        return []
+            return [f"{outcome.conflicts} 个缓存文件原位置已有不同内容或清单项不可用, 保留现有的"], False
+        return [], False
 
     async def _move_cached_files_back(self, metadata_id: int) -> None:
         """(fork) 取消弃置: 数据目录里这部片的缓存文件从 ``discarded/`` 挪回原处; 失败只记日志 (下次启动的对账会补)."""

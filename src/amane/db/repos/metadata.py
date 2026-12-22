@@ -1674,6 +1674,22 @@ class MetadataRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
 
+    async def set_internal_pack_state(self, number: str, variant: str, state: str) -> None:
+        """(fork) 这部片的 ``.internal`` 登记行在 ``active`` / ``restore_pending`` 之间切换 (被替换的旧行不动)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(
+                update(DiscardPack)
+                .where(
+                    col(DiscardPack.number) == number,
+                    col(DiscardPack.variant) == variant,
+                    col(DiscardPack.kind) == "internal",
+                    col(DiscardPack.state).in_(("active", "restore_pending")),
+                )
+                .values(state=state)
+            )
+            await session.commit()
+
     async def list_discard_packs(self) -> list[DiscardPack]:
         async with self._session() as session:
             return list((await session.exec(select(DiscardPack))).all())

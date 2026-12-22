@@ -46,6 +46,7 @@ from ...media.discard_data import (
     discarded_films,
     ids_digest,
 )
+from ...media.discard_internal import pending_internal_packs, restore_pending_internal
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import ResourceStore
 from ...media.user_import import import_upload
@@ -68,6 +69,7 @@ from ..models import (
     DiscardedDataDeleteRequest,
     DiscardedDataDeleteResponse,
     DiscardedDataSummaryResponse,
+    DiscardInternalRestoreResponse,
     DiscardPackStatus,
     DiscardRestoreMode,
     DiscardSkipReason,
@@ -567,6 +569,7 @@ async def get_metadata(
     missing, missing_source_none = _completeness_marks(metadata, required, obtained)
     unknown = actors_unknown(metadata)  # (fork)
     return MetadataDetailResponse(
+        internal_restore_pending=metadata.discarded_at is None and bool(await pending_internal_packs(repo, metadata)),
         completeness=[
             CompletenessEntry(
                 item=item,
@@ -1125,15 +1128,36 @@ async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo
     return await list_costars(metadata_id, repo)
 
 
-async def _pack_status(path: str | None, fingerprint: str | None, key_id: str | None) -> DiscardPackStatus | None:
+async def _pack_status(
+    path: str | None, fingerprint: str | None, key_id: str | None, archive_root: str, probe: RootProbe
+) -> DiscardPackStatus | None:
     if path is None:
         return None
     return DiscardPackStatus(
         path=path,
-        exists=await asyncio.to_thread(Path(path).is_file),
+        state=(await asyncio.to_thread(check_archive, path, archive_root, probe)).state,
         encrypted=fingerprint is not None or key_id is not None,
         key_id=key_id,
     )
+
+
+@router.post("/{metadata_id}/discard/restore-internal")
+async def restore_internal_cache(
+    metadata_id: int, repo: RepoDep, runtime: RuntimeDep
+) -> DiscardInternalRestoreResponse:
+    """(fork) 补做撤销弃置时没还原成的缓存包. 仍是弃置状态或没有待补的 409; 包不在、打不开 409 并说明."""
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if metadata.discarded_at is not None:
+        raise HTTPException(status_code=409, detail="这部片还是弃置状态, 请直接撤销弃置")
+    try:
+        outcome = await restore_pending_internal(repo, runtime.resource_store, runtime.config.hot.discard, metadata)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=409, detail=f"缓存包不在原位置: {exc}") from exc
+    except (LookupError, RarError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return DiscardInternalRestoreResponse(files=outcome.files, rows=outcome.rows, conflicts=outcome.conflicts)
 
 
 @router.get("/{metadata_id}/discard/archives")
@@ -1148,7 +1172,8 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
         record = DiscardRecord.model_validate(metadata.discard or {})
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
-    checks = await _archive_checks(record, config.hot.discard.archive_root, RootProbe())
+    root, probe = config.hot.discard.archive_root, RootProbe()
+    checks = await _archive_checks(record, root, probe)
     return MetadataDiscardArchivesResponse(
         archives=[
             DiscardArchiveStatus(
@@ -1157,9 +1182,11 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
                 exists=check.state is ArchiveState.PRESENT,
                 state=check.state,
                 cause=check.cause,
-                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id),
-                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id),
-                internal_pack=await _pack_status(a.internal_path, a.internal_password_id, a.internal_key_id),
+                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id, root, probe),
+                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id, root, probe),
+                internal_pack=await _pack_status(
+                    a.internal_path, a.internal_password_id, a.internal_key_id, root, probe
+                ),
             )
             for a, check in zip(record.archives, checks, strict=True)
         ]

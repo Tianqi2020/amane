@@ -24,6 +24,7 @@ import {
   getMetadataQueryKey,
   listMetadataQueryKey,
   restoreDiscardMutation,
+  restoreInternalCacheMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { getTask } from "@/client/sdk.gen";
 import type { MetadataResponse, DiscardPackStatus } from "@/client/types.gen";
@@ -200,7 +201,7 @@ export function DiscardButton({
   );
 }
 
-/** 一个包: 文件名、是否加密 (钥匙编号)、文件还在不在. */
+/** 一个包: 文件名、是否加密 (钥匙编号)、在 / 缺失 / 连不上. */
 function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | null }) {
   const { t } = useTranslation("metadata");
   if (!pack) return null;
@@ -218,9 +219,14 @@ function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | n
           ? t("discard.pack.encrypted", { key: pack.key_id ?? "?" })
           : t("discard.pack.plain")}
       </Text>
-      {!pack.exists && (
-        <Badge size="xs" color="yellow" variant="light">
+      {pack.state === "missing" && (
+        <Badge size="xs" color="red" variant="light">
           {t("discard.pack.notFound")}
+        </Badge>
+      )}
+      {(pack.state === "unreachable" || pack.state === "relocated") && (
+        <Badge size="xs" color="yellow" variant="light">
+          {t("discard.archiveUnreachable")}
         </Badge>
       )}
     </Group>
@@ -375,5 +381,39 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
         ))}
       </Stack>
     </Card>
+  );
+}
+
+/** (fork) 撤销弃置时缓存包没还原成: 在详情页补做. */
+export function RestoreInternalCard({ metadataId }: { metadataId: number }) {
+  const { t } = useTranslation(["metadata", "common"]);
+  const refresh = useRefreshDetail(metadataId);
+  const mutation = useMutation({
+    ...restoreInternalCacheMutation(),
+    onSuccess: () => {
+      notifications.show({ message: t("discard.restoreInternal.done"), color: "teal" });
+      refresh();
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+        autoClose: false,
+      }),
+  });
+  return (
+    <Alert color="yellow" variant="light">
+      <Group justify="space-between" align="center">
+        <Text size="sm">{t("discard.restoreInternal.note")}</Text>
+        <Button
+          size="xs"
+          variant="light"
+          loading={mutation.isPending}
+          onClick={() => mutation.mutate({ path: { metadata_id: metadataId } })}
+        >
+          {t("discard.restoreInternal.action")}
+        </Button>
+      </Group>
+    </Alert>
   );
 }

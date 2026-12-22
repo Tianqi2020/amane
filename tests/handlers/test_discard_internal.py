@@ -16,7 +16,7 @@ from amane.handlers import DiscardHandler, DiscardRestoreHandler, DiscardRestore
 from amane.library.discard_pack import write_pack
 from amane.library.rar import RarError
 from amane.media.discard_data import discard_film_resources
-from amane.media.discard_internal import PreparedRestore, apply_restore, pack_internal
+from amane.media.discard_internal import PreparedRestore, apply_restore, pack_internal, restore_pending_internal
 from amane.media.resource_store import DISCARDED_DIRNAME
 from tests.handlers.discard_packs import read_pack
 from tests.handlers.test_discard import _make
@@ -328,3 +328,49 @@ async def test_key_is_reserved_while_packing_and_released_on_failure(
     assert result.success is False
     assert seen == [("writing", manager.hot.discard.key_id_for("pw-1"))] * 3
     assert await repo.list_discard_packs() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_cache_restore_keeps_the_pack_pending_and_can_be_redone(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, paths, _ = await _film(repo, resource_store, tmp_path, fake_rar)
+    assert (await _discard(case, resource_store).handle(case.payload())).success is True
+
+    async def broken(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("amane.handlers.discard.apply_restore", broken)
+        back = await _restore(case, resource_store)
+
+    assert back.success is True, back.error
+    film = await case.refreshed()
+    assert film.discarded_at is None and not paths[COVER].exists()
+    [pending] = [p for p in await repo.list_discard_packs() if p.state == "restore_pending"]
+    assert pending.kind == "internal"
+
+    outcome = await restore_pending_internal(repo, resource_store, case.hot.discard, film)
+
+    assert outcome.files == len(FILES) and paths[COVER].read_bytes() == b"cover-bytes"
+    assert not [p for p in await repo.list_discard_packs() if p.state == "restore_pending"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_clearing_the_state_only_notes_a_missing_cache_key(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str
+) -> None:
+    case, _, _ = await _film(repo, resource_store, tmp_path, fake_rar, internal_password="pw-i")
+    assert (await _discard(case, resource_store).handle(case.payload())).success is True
+    for archive in case.archives():
+        archive.unlink()  # 视频包没了: 只能清状态
+    case.hot.discard = DiscardConfig(rar_path=fake_rar, archive_root=str(case.root), recovery_percent=0)
+    assert case.metadata.id is not None
+    handler = DiscardRestoreHandler(case.repo, case.hot, resource_store=resource_store)
+
+    result = await handler.handle(DiscardRestorePayload(metadata_id=case.metadata.id, clear_only=True))
+
+    assert result.success is True, result.error
+    assert result.result is not None and any(".internal" in note for note in result.result.notes)
+    assert (await case.refreshed()).discarded_at is None
+    assert [p.kind for p in await repo.list_discard_packs() if p.state == "restore_pending"] == ["internal"]

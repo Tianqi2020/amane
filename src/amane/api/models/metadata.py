@@ -203,6 +203,8 @@ class CompletenessStatsResponse(BaseModel):
 
 class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
+    internal_restore_pending: bool = False
+    """(fork) 撤销弃置时缓存包没还原成, 可经 ``POST /metadata/{id}/discard/restore-internal`` 补做."""
     trailer_local_url: str | None = None
     """预告片已下载在本地资源库时的站内地址; 播放优先用它, 断网或换了出口也能看. 本地没有 (未下载 / 已清理) 为空."""
     poster_crop_source: str | None = None
@@ -510,11 +512,17 @@ class MetadataDiscardRestoreBatchResponse(MetadataDiscardBatchResponse):
     clear_only_ids: list[int] = Field(default_factory=list, description="只清状态的影片 id (dry_run 时是将要清除的)")
 
 
+class DiscardInternalRestoreResponse(BaseModel):
+    files: int
+    rows: int
+    conflicts: int
+
+
 class DiscardPackStatus(BaseModel):
     """(fork) 一个包 (视频 rar / ``.data`` / ``.internal``) 在哪、是否加密、用哪把钥匙 (只给编号)."""
 
     path: str
-    exists: bool
+    state: ArchiveState = Field(description="同视频包的 state: present / missing / unreachable / relocated")
     encrypted: bool
     key_id: str | None = None
 
