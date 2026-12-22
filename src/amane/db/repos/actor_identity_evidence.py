@@ -22,7 +22,7 @@ from ...enums import ActorGender
 from ...utils.name_key import match_key
 from ..models import Actor, ActorAlias, ActorSiteId, FacetKind, Metadata, MetadataActor
 from ..performer_flag_models import ActorPerformerFlag
-from .base import RepositoryMixinBase
+from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
 
 _FILMS = 300
 """最多读演员最近这么多部影片的快照."""
@@ -99,7 +99,7 @@ def female_cast_site(raw: Mapping[str, Any] | None, names: set[str], rules: Iden
     return None
 
 
-class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
+class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
     async def get_actor_gender_signals(self, actor_id: int, rules: IdentityRules) -> GenderSignals:
         """性别推断用的信号 (``aggregate/actor_identity_rules.infer_gender``)."""
         async with self._session() as session:
@@ -390,6 +390,6 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
     async def _pending_same_person(self, own_name: str, other_names: Collection[str]) -> bool:
         """这位演员与其中某位已在「可能同一人」(演员查重) 待审里."""
         for other in other_names:
-            if await self.find_pending_facet_dedup(FacetKind.ACTOR, [own_name, other]):  # type: ignore[attr-defined]
+            if await self.find_pending_facet_dedup(FacetKind.ACTOR, [own_name, other]):
                 return True
         return False
