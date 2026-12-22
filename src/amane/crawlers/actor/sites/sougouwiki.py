@@ -3,6 +3,7 @@
 页面是 EUC-JP (站点实际是 eucJP-ms, 带 NEC 选定扩展, Python 里按 ``euc_jis_2004`` 才能严格解码), 地址里的名字按同一编码; 站点禁止站内搜索 (robots), 因此只直接取 ``/d/<名字>`` 页.
 改名的旧名页是跳转页 (「リダイレクト：目标名」), 只跟一次. 正文第一行标题列出同一人的全部艺名 (``／`` 分隔,
 末尾可带读音括号); 之后是按日期倒序的作品条目 (``日期 番号``, 下一行标题, 可选「出演者：」行). FC2 作品写成「日期 FC2 PPV 商品 ID」.
+素人 / 企划演员的页面常不写日期与番号, 只有商品链接, 见 ``actor/sougouwiki_items.py``.
 
 最新艺名: 只有查询的名字是跳转页 (改名时站点把旧名页改成跳转页、指向新名页) 时, 才取跳转之后的页面名; 直接命中的页面不给最新艺名.
 演员刮削会依次用正式名和各别名去查, 用别名 (常是企划单名「あん」「葵」) 直接命中该别名自己的页面不说明改过名;
@@ -30,6 +31,7 @@ from ...parsing import fc2_number, is_same_name
 from ...seesaawiki import ENCODING, encode_page_name  # (fork) 与 avwiki_perfect 共用页名编码
 from ..base import ActorCrawler
 from ..models import ActorMetadata
+from ..sougouwiki_items import linked_items  # (fork)
 
 _PAGE_PATH = "/w/sougouwiki/d/"
 _ENCODING = ENCODING
@@ -52,7 +54,7 @@ _MAX_NUMBERS = 200
 
 @dataclass(frozen=True)
 class SougouWork:
-    """页面上的一条作品: 日期 (``YYYY/MM/DD``)、大写番号、标题与出演者."""
+    """页面上的一条作品: 日期 (``YYYY/MM/DD``, 页面没写时为空)、大写番号、标题与出演者."""
 
     date: str
     number: str
@@ -172,6 +174,15 @@ def _entry_head(line: str) -> tuple[str, str] | None:
     return None
 
 
+def _cast_of(lines: list[str]) -> list[str]:
+    """条目里「出演者：」行的名字, 备注与连写已清洗 (台账 Q213); 没有这一行时为空."""
+    line = next((line for line in lines if _CAST_HEAD_RE.match(line)), None)
+    if line is None:
+        return []
+    names = _NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line))
+    return [clean for name in names for clean in clean_cast_names(name, known=names)]
+
+
 def _parse_works(html: Selector) -> list[SougouWork]:
     works: list[SougouWork] = []
     for lines in _body_lines(html):
@@ -184,22 +195,14 @@ def _parse_works(html: Selector) -> list[SougouWork]:
             elif groups and line:
                 groups[-1][1].append(line)
         for (date, number), rest in groups:
-            cast = next(
-                (
-                    [
-                        clean  # (fork) 备注与连写的清洗 (台账 Q213)
-                        for names in [_NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line))]
-                        for name in names
-                        for clean in clean_cast_names(name, known=names)
-                    ]
-                    for line in rest
-                    if _CAST_HEAD_RE.match(line)
-                ),
-                [],
-            )
+            cast = _cast_of(rest)
             title = next((_NAV_LINKS_RE.sub("", line).strip() for line in rest if not _CAST_HEAD_RE.match(line)), "")
             works.append(SougouWork(date=date, number=number, title=title, cast=cast))
-    return works
+    # (fork) 没有「日期 番号」行的版式: 番号从商品链接里取
+    return works or [
+        SougouWork(date="", number=item.number, title=item.title, cast=_cast_of(item.lines))
+        for item in linked_items(html)
+    ]
 
 
 def parse_page(text: str) -> SougouPage:
@@ -219,10 +222,13 @@ def film_numbers_of(works: list[SougouWork]) -> list[str]:
 
 
 def film_window_of(works: list[SougouWork]) -> tuple[bool, str | None]:
-    """``film_numbers_of`` 截断后的覆盖范围: (是否列全, 留下的作品里最早的日期 ``YYYY-MM-DD``)."""
+    """``film_numbers_of`` 截断后的覆盖范围: (是否列全, 留下的作品里最早的日期 ``YYYY-MM-DD``).
+
+    不写日期的版式一律算没列全: 有的条目只有片名, 认不出番号."""
     kept = set(film_numbers_of(works))
     dates = [work.date.replace("/", "-") for work in works if work.number in kept and work.date]
-    return len({work.number for work in works}) <= _MAX_NUMBERS, (min(dates) if dates else None)
+    listed = len({work.number for work in works}) <= _MAX_NUMBERS and all(work.date for work in works)
+    return listed, (min(dates) if dates else None)
 
 
 class SougouWikiActorCrawler(ActorCrawler):
