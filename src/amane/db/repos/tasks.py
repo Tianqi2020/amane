@@ -36,7 +36,7 @@ from ..models import (
     metadata_not_discarded,
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
-from ..series_state import SERIES_TOUCHED_KEY, activate_due
+from ..series_state import SERIES_INHERITED_KEY, SERIES_TOUCHED_KEY, activate_due
 from ..task_group_context import current_group_id, system_origin
 from .actor_field_reviews import IDENTITY_INPUTS_KEY, actor_inputs_fingerprints  # (fork)
 from .base import (
@@ -824,9 +824,10 @@ class TasksRepoMixin(RepositoryMixinBase):
         """(fork, 12-21 系列门槛) 提交前钩子: 本事务涉及的系列里, 没弃置的影片到了 2 部的写 ``activated_at``; 刚激活的系列 NFO 要从「不写系列」
         变成「写系列」, 给它下面每部片排一次 NFO 过期检查 (只读清单与主库, 不读 NAS, 不排整理). 与写入同一事务."""
         touched = session.info.pop(SERIES_TOUCHED_KEY, None)
-        if not touched:
+        inherited = session.info.pop(SERIES_INHERITED_KEY, None)
+        if not touched and not inherited:
             return
-        activated = await activate_due(session, touched)
+        activated = await activate_due(session, touched or (), inherited or ())
         if not activated:
             return
         ids = sorted({i for item in activated for i in item.metadata_ids})

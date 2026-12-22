@@ -331,7 +331,13 @@ async def _restore_named_entities(session: AsyncSession, kind: FacetKind, record
     existing = await _entities_by_name(session, kind, wanted)
     for name in wanted:
         if name not in existing:
-            session.add(model(name=name))
+            entity = model(name=name)
+            if isinstance(entity, Series) and name in record.series_activated:
+                entity.activated_at = record.series_activated[name]  # (fork) 激活只升不降: 撤销后不丢
+            session.add(entity)
+        elif isinstance(row := existing[name], Series) and row.activated_at is None and name in record.series_activated:
+            row.activated_at = record.series_activated[name]  # (fork) 改回影片时已经建出来的
+            session.add(row)
     await session.flush()
     if not record.renamed_from:
         return
@@ -1221,6 +1227,11 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             target = found.get(canonical)
             renamed_from: str | None = None
             change = FacetChange()
+            activated = {  # (fork) 合并 / 改名前取: 之后来源实体就删了
+                name: entity.activated_at
+                for name, entity in found.items()
+                if isinstance(entity, Series) and entity.activated_at is not None and name != canonical
+            }
             if target is None:
                 if len(members) < (1 if rename_single else 2):
                     return None
@@ -1263,6 +1274,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 added_aliases=combined.added_aliases,
                 source_aliases=combined.source_aliases,
                 actor_archive=actor_archive,
+                series_activated=activated,
             )
             now = _utcnow()
             if existing is not None:

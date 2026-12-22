@@ -145,3 +145,107 @@ async def test_facet_list_marks_inactive_series(repo: Repository) -> None:
     assert single is not None and single.inactive is True
     studios, _ = await repo.list_facets(FacetKind.STUDIO)
     assert all(not s.inactive for s in studios)
+
+
+async def _facet_id(repo: Repository, name: str) -> int:
+    row = await _series(repo, name)
+    assert row.id is not None
+    return row.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merging_two_single_film_series_activates_the_target(repo: Repository) -> None:
+    """(整批审查 必须改 2) 两个各 1 部的系列合并成 2 部: 合并也要判激活, 不等下次启动补算."""
+    from amane.db.models import FacetKind
+
+    first = await repo.upsert_metadata(number="AAA-001", series="系列甲")
+    second = await repo.upsert_metadata(number="AAA-002", series="系列乙")
+    await repo.merge_facets(FacetKind.SERIES, await _facet_id(repo, "系列甲"), [await _facet_id(repo, "系列乙")])
+    assert (await _series(repo, "系列甲")).activated_at is not None
+    assert first.id is not None and second.id is not None
+    assert await _stale_checks(repo) == sorted([first.id, second.id])
+
+
+async def _activated_then_one_film_left(repo: Repository, name: str, prefix: str) -> None:
+    """造一个激活过、现在名下只剩 1 部的系列 (第二部后来改到了别的系列)."""
+    await repo.upsert_metadata(number=f"{prefix}-001", series=name)
+    await repo.upsert_metadata(number=f"{prefix}-002", series=name)
+    await repo.upsert_metadata(number=f"{prefix}-002", series="别的系列")
+    for task in await repo.find_tasks(task_types=[TaskType.OUTPUTS_STALE_CHECK]):
+        assert task.id is not None
+        await repo.delete_task(task.id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merge_carries_the_earliest_activation_into_the_target(repo: Repository) -> None:
+    """激活过的系列并进没激活的: 激活只升不降, 目标继承 (较早的) 激活时间, 目标名下的片 NFO 要重看."""
+    from amane.db.models import FacetKind
+
+    await _activated_then_one_film_left(repo, "旧名", "AAA")
+    stamp = (await _series(repo, "旧名")).activated_at
+    assert stamp is not None
+    async with repo._write_session() as session:
+        session.add(Series(name="新名"))
+        await session.commit()
+    await repo.merge_facets(FacetKind.SERIES, await _facet_id(repo, "新名"), [await _facet_id(repo, "旧名")])
+    assert (await _series(repo, "新名")).activated_at == stamp
+    assert len(await _stale_checks(repo)) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_merge_keeps_the_target_activation_when_it_is_earlier(repo: Repository) -> None:
+    from amane.db.models import FacetKind
+
+    await repo.upsert_metadata(number="AAA-001", series="系列甲")
+    await repo.upsert_metadata(number="AAA-002", series="系列甲")
+    stamp = (await _series(repo, "系列甲")).activated_at
+    await repo.upsert_metadata(number="BBB-001", series="系列乙")
+    await repo.upsert_metadata(number="BBB-002", series="系列乙")
+    before = len(await _stale_checks(repo))
+    await repo.merge_facets(FacetKind.SERIES, await _facet_id(repo, "系列甲"), [await _facet_id(repo, "系列乙")])
+    assert (await _series(repo, "系列甲")).activated_at == stamp
+    assert len(await _stale_checks(repo)) == before  # 目标本来就激活着: 不是「从未激活变成激活」
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rule_rewrite_of_a_series_name_carries_activation(repo: Repository) -> None:
+    """治理规则把存量影片的系列名改写成另一个 (这里由标签改名带出的整片套规则触发): 新名继承激活状态."""
+    from amane.db.models import FacetKind, FacetRule, FacetRuleAction
+
+    await _activated_then_one_film_left(repo, "旧名", "AAA")
+    stamp = (await _series(repo, "旧名")).activated_at
+    await repo.upsert_metadata(number="AAA-001", series="旧名", tags=["标签甲"])
+    async with repo._write_session() as session:
+        session.add(
+            FacetRule(kind=FacetKind.SERIES, source_name="旧名", action=FacetRuleAction.ALIAS, target_name="新名")
+        )
+        await session.commit()
+    tags, _ = await repo.list_facets(FacetKind.TAG)
+    await repo.rename_facet(FacetKind.TAG, tags[0].id, "标签乙")
+    film = await repo.get_metadata_by_number("AAA-001")
+    assert film is not None and film.series == "新名"
+    assert (await _series(repo, "新名")).activated_at == stamp
+    assert await _stale_checks(repo) == [film.id]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_undoing_a_merge_gives_the_source_its_activation_back(repo: Repository) -> None:
+    from amane.db.models import FacetDedupSource, FacetDedupStatus, FacetKind
+    from amane.db.repo_types import FacetGroupDraft
+
+    await _activated_then_one_film_left(repo, "旧名", "AAA")
+    stamp = (await _series(repo, "旧名")).activated_at
+    await repo.upsert_metadata(number="BBB-001", series="新名")
+    draft = FacetGroupDraft(
+        kind=FacetKind.SERIES,
+        names=["旧名", "新名"],
+        suggested_canonical="新名",
+        reason="t",
+        source=FacetDedupSource.RULE,
+    )
+    merged = await repo.merge_facet_group(
+        FacetKind.SERIES, ["旧名", "新名"], "新名", review=(draft, FacetDedupStatus.AUTO_MERGED)
+    )
+    assert merged is not None and merged.review.id is not None
+    await repo.undo_facet_group(merged.review.id)
+    assert (await _series(repo, "旧名")).activated_at == stamp

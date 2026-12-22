@@ -92,7 +92,7 @@ from ..repo_types import (
     _utcnow,
 )
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
-from ..series_state import note_series  # (fork)
+from ..series_state import carry_activation, note_series  # (fork)
 from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
@@ -614,6 +614,9 @@ async def _write_facet_values(
             }
         )
     await note_changes(session, noted, noted, noted_before)
+    note_series(  # (fork, 系列门槛) 改写后的系列部数可能到 2 部: 提交前判断是否激活
+        session, [after.series for _id, before, after in rows if after.series != before.series]
+    )
     connection = await session.connection()
     for columns, params in groups.items():
         statement = (
@@ -881,13 +884,30 @@ async def _align_link_positions(
 
 
 async def _ensure_scalar_entities(
-    session: AsyncSession, rows: Sequence[tuple[int, FacetFieldValues, FacetFieldValues]]
+    session: AsyncSession, rows: Sequence[tuple[int, FacetFieldValues, FacetFieldValues]], *, carry: bool = True
 ) -> None:
-    """规则可能把标量分类改成还没建过的新名字; 标量投影没有关联行, 只需补实体."""
+    """规则可能把标量分类改成还没建过的新名字; 标量投影没有关联行, 只需补实体.
+
+    (fork) ``carry``: 系列被规则改派到另一个名字时, 新名继承旧名的激活时间; 撤销合并 (改回旧名) 不继承."""
     for kind, model in ((FacetKind.STUDIO, Studio), (FacetKind.PUBLISHER, Publisher), (FacetKind.SERIES, Series)):
         names = {after.names(kind)[0] for _metadata_id, _before, after in rows if after.names(kind)}
         if names:
             await _ensure_named_entities(session, model, names)
+    if carry:
+        await _carry_series_activation(
+            session, {(b.series, a.series) for _id, b, a in rows if b.series and a.series and b.series != a.series}
+        )
+
+
+async def _carry_series_activation(session: AsyncSession, moves: Collection[tuple[str, str]]) -> None:
+    """(fork, 系列门槛) 规则把影片的系列从旧名改派到新名 (``moves``: 旧名, 新名): 新名继承激活时间."""
+    names = sorted({name for move in moves for name in move})
+    found: dict[str, Series] = {}
+    for chunk in chunks(names):
+        found.update({s.name: s for s in (await session.exec(select(Series).where(col(Series.name).in_(chunk)))).all()})
+    for old, new in sorted(moves):
+        if old in found and new in found:
+            carry_activation(session, found[new], [found[old]])
 
 
 def _is_in_place_rename(
@@ -2126,6 +2146,7 @@ async def _bulk_set_scalar_field(
         await session.exec(
             update(Metadata).where(col(Metadata.series).in_(names)).values(series=new_name, updated_at=now)
         )
+        note_series(session, [new_name])  # (fork, 系列门槛)
     else:
         raise ValueError(f"not a scalar facet kind: {kind}")
 
@@ -2300,7 +2321,7 @@ async def restore_facet_values(
             rows,
             alias_names=await _adopted_link_names(session, spec, rows) if adopt_aliases else None,
         )
-    await _ensure_scalar_entities(session, rewrites)
+    await _ensure_scalar_entities(session, rewrites, carry=False)
     return restored
 
 
@@ -2519,6 +2540,8 @@ async def merge_scalar_facets(
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     if spec.kind == FacetKind.SERIES:
         await carry_links_on_merge(session, target_id, source_id_set)  # (fork) 清单关联跟着目标走
+        assert isinstance(target, Series)
+        carry_activation(session, target, [s for s in sources if isinstance(s, Series)])  # (fork) 激活状态也跟着走
     for src in sources:
         await session.delete(src)
     change.item = await get_facet(session, spec.kind, target_id)

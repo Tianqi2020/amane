@@ -3,14 +3,16 @@
 规则 (用户 12-21): 影片有合规的系列名就在项目里记成系列; 本库没弃置的影片 (同一部的多个文件算 1 部, 各库合计) >= 2 部时系列「激活」,
 NFO 写系列、整理去向系列库; 只有 1 部时「未成系列」, 项目里照常显示, NFO 不写系列、整理按单集处理. 激活后不降级: ``activated_at`` 只写一次、不清空.
 
-部数一律用查询算, 不存死数. 写入时机: 影片写库 (``sync_metadata_facets``)、弃置 / 取消弃置落库时记下涉及的系列名 (``note_series``),
-提交前钩子 (``repos/tasks.py::_enqueue_created_actors``) 对它们做 ``activate_due``, 与写入同一事务; 启动时 ``backfill_activation`` 补算存量.
+部数一律用查询算, 不存死数. 写入时机: 影片写库 (``sync_metadata_facets``)、分类治理改写系列名 (合并 / 改名 / 规则改派, ``facet_helpers`` 的两个写真值入口)、
+弃置 / 取消弃置落库时记下涉及的系列名 (``note_series``), 提交前钩子 (``repos/tasks.py::_enqueue_created_actors``) 对它们做 ``activate_due``, 与写入同一事务;
+启动时 ``backfill_activation`` 补算存量. 合并 / 改派时目标继承来源的激活时间 (``carry_activation``, 取较早的), 否则激活过的系列一合并就降级.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func
@@ -24,11 +26,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MIN_FILMS",
+    "SERIES_INHERITED_KEY",
     "SERIES_TOUCHED_KEY",
     "Activation",
     "BackfillResult",
     "activate_due",
     "backfill_activation",
+    "carry_activation",
     "is_active",
     "note_series",
 ]
@@ -37,6 +41,8 @@ MIN_FILMS = 2
 """系列激活的门槛: 没弃置的影片数."""
 SERIES_TOUCHED_KEY = "series_touched_names"
 """写会话 ``info`` 里本事务涉及的系列名 (``set[str]``): 提交前钩子据此判断激活."""
+SERIES_INHERITED_KEY = "series_inherited_names"
+"""写会话 ``info`` 里本事务因合并 / 改派继承了激活时间、之前没激活的系列名 (``set[str]``): 提交前钩子给它们名下的片排 NFO 过期检查."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,29 +76,49 @@ async def is_active(session: AsyncSession, name: str | None) -> bool:
     return stamp is not None
 
 
-async def activate_due(session: AsyncSession, names: Collection[str]) -> list[Activation]:
-    """``names`` 里还没激活、且没弃置的影片已有 >= ``MIN_FILMS`` 部的系列写 ``activated_at`` (只写一次); 返回这次新激活的."""
-    out: list[Activation] = []
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def carry_activation(session: AsyncSession, target: Series, sources: Iterable[Series]) -> None:
+    """系列 ``sources`` 并进 (或被规则改派到) ``target``: 激活只升不降, 目标取各方里最早的激活时间; 都没激活的不动.
+    目标原来没激活的记进会话, 提交前钩子当作「从未激活变成激活」处理."""
+    stamps = [s.activated_at for s in (target, *sources) if s.activated_at is not None]
+    if not stamps:
+        return
+    if target.activated_at is None:
+        session.info.setdefault(SERIES_INHERITED_KEY, set()).add(target.name)
+    target.activated_at = min(stamps, key=_aware)
+    session.add(target)
+
+
+async def _live_film_ids(session: AsyncSession, name: str) -> tuple[int, ...]:
+    rows = await session.exec(
+        select(col(Metadata.id))
+        .where(col(Metadata.series) == name, col(Metadata.discarded_at).is_(None))
+        .order_by(col(Metadata.id))
+    )
+    return tuple(i for i in rows.all() if i is not None)
+
+
+async def activate_due(
+    session: AsyncSession, names: Collection[str], inherited: Collection[str] = ()
+) -> list[Activation]:
+    """``names`` 里还没激活、且没弃置的影片已有 >= ``MIN_FILMS`` 部的系列写 ``activated_at`` (只写一次); 返回这次新激活的.
+    ``inherited``: 本事务里已由 ``carry_activation`` 写好激活时间的, 只要名下有片就一并返回."""
+    out = [Activation(name, ids) for name in sorted(inherited) if (ids := await _live_film_ids(session, name))]
     for name in sorted(names):
         row = (
             await session.exec(select(Series).where(col(Series.name) == name, col(Series.activated_at).is_(None)))
         ).first()
         if row is None:
             continue
-        ids = tuple(
-            (
-                await session.exec(
-                    select(col(Metadata.id))
-                    .where(col(Metadata.series) == name, col(Metadata.discarded_at).is_(None))
-                    .order_by(col(Metadata.id))
-                )
-            ).all()
-        )
+        ids = await _live_film_ids(session, name)
         if len(ids) < MIN_FILMS:
             continue
         row.activated_at = _utcnow()
         session.add(row)
-        out.append(Activation(name, tuple(i for i in ids if i is not None)))
+        out.append(Activation(name, ids))
     if out:
         await session.flush()
     return out
