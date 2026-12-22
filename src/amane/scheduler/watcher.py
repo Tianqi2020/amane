@@ -1,3 +1,5 @@
+import contextlib
+import errno
 import os
 import sys
 import time
@@ -82,7 +84,8 @@ class _Handler(FileSystemEventHandler):
             self._pending_deletes.pop(src_str, None)
 
             if self._matches(dest):
-                # 目标匹配: 记录为移动
+                # 目标匹配: 记录为移动. 先移除再写入: 处理按先后顺序进行, 覆盖原键会留在旧位置.
+                self._pending_moves.pop(dest_str, None)
                 self._pending_moves[dest_str] = (src_str, time.time())
             else:
                 # 目标不匹配: 源若为媒体则记录为删除
@@ -190,6 +193,13 @@ class _WatchSpec:
     recursive: bool
     watch: ObservedWatch | None = None
     """None 表示当前没有挂上 (库根不可达)."""
+    deferred: bool = False
+    """上次没挂上, 已写过日志."""
+
+
+def _is_watch_limit(exc: OSError) -> bool:
+    """inotify 的 watch / 实例数耗尽: 配置问题, 重试没有用, 须报给用户."""
+    return exc.errno in (errno.ENOSPC, errno.EMFILE) or "inotify" in str(exc).lower()
 
 
 class FileWatcher:
@@ -266,25 +276,43 @@ class FileWatcher:
         observer_class = GuardedPollingObserver if self._use_polling else _NativeObserver
         return observer_class(timeout=self._observer_timeout)
 
-    def _schedule(self, spec: _WatchSpec) -> None:
-        """挂上一条监控. 库根不可达时留待 ``revive``, 不抛错; 轮询观察器自己处理不可达的库根."""
+    def _schedule(self, spec: _WatchSpec) -> bool:
+        """挂上一条监控, 返回是否挂上. 库根不可达或挂的瞬间断开时留待 ``revive``, 不影响其它库; 轮询观察器自己处理不可达的库根."""
         assert self._observer is not None
-        if not self._use_polling and probe_root(spec.path) is RootState.UNREACHABLE:
+        error = "library root unreadable"
+        if self._use_polling or probe_root(spec.path) is not RootState.UNREACHABLE:
+            try:
+                spec.watch = self._observer.schedule(spec.handler, spec.path, recursive=spec.recursive)
+            except OSError as exc:
+                if _is_watch_limit(exc):
+                    raise
+                error = str(exc)
+            else:
+                spec.deferred = False
+                return True
+        if not spec.deferred:
+            spec.deferred = True
             logger.warning(
-                "library root unreadable, watch deferred", library_id=spec.handler.library_id, path=spec.path
+                "library watch deferred, will retry",
+                library_id=spec.handler.library_id,
+                path=spec.path,
+                error=error,
             )
-            return
-        spec.watch = self._observer.schedule(spec.handler, spec.path, recursive=spec.recursive)
+        return False
 
-    def _is_dead(self, spec: _WatchSpec) -> bool:
-        if spec.watch is None:
-            return True
-        assert self._observer is not None
-        return not any(emitter.watch == spec.watch and emitter.is_alive() for emitter in self._observer.emitters)
+    def _specs(self) -> list[_WatchSpec]:
+        # 热增删在后台线程里改这个字典: 先整个复制, 直接遍历会撞上「迭代中大小改变」.
+        return [spec for specs in list(self._watches.values()) for spec in list(specs)]
+
+    def _dead_specs(self) -> list[_WatchSpec]:
+        if self._observer is None:
+            return []
+        alive = {emitter.watch for emitter in list(self._observer.emitters) if emitter.is_alive()}
+        return [spec for spec in self._specs() if spec.watch is None or spec.watch not in alive]
 
     def has_dead_watches(self) -> bool:
         """(fork) 有监控没有挂上, 或它的线程已结束 (原生观察器在目录句柄作废后自行停止)."""
-        return self.is_running and any(self._is_dead(spec) for specs in self._watches.values() for spec in specs)
+        return self.is_running and bool(self._dead_specs())
 
     def revive(self) -> None:
         """(fork) 重新挂上失效的监控. 会阻塞, 在后台线程调用.
@@ -293,23 +321,25 @@ class FileWatcher:
         """
         if self._observer is None:
             return
-        for spec in [spec for specs in self._watches.values() for spec in specs if self._is_dead(spec)]:
-            if probe_root(spec.path) is RootState.UNREACHABLE:
-                continue
+        dead = self._dead_specs()
+        # 先全部摘下再逐条挂: 两个库指向同一文件夹时共用一条 watch, 边摘边挂会把刚挂上的另一个库摘掉.
+        for spec in dead:
             if spec.watch is not None:
-                self._observer.unschedule(spec.watch)
+                with contextlib.suppress(KeyError):  # 共用的 watch 已随另一个库摘下
+                    self._observer.unschedule(spec.watch)
                 spec.watch = None
+        for spec in dead:
             try:
-                self._schedule(spec)
+                restored = self._schedule(spec)
             except OSError as exc:
-                logger.warning(
-                    "library watch not restored, will retry",
+                logger.error(
+                    "library watch not restored, system watch limit reached",
                     library_id=spec.handler.library_id,
                     path=spec.path,
                     error=str(exc),
                 )
                 continue
-            if spec.watch is not None:
+            if restored:
                 logger.warning(
                     "library watch restored, changes made meanwhile need a library scan",
                     library_id=spec.handler.library_id,
@@ -320,7 +350,8 @@ class FileWatcher:
         """取消该 library_id 的监控; 未在监控中则为无操作."""
         for spec in self._watches.pop(library_id, []):
             if self._observer is not None and spec.watch is not None:
-                self._observer.unschedule(spec.watch)
+                with contextlib.suppress(KeyError):  # 与另一个库共用的 watch 已摘下
+                    self._observer.unschedule(spec.watch)
         self._handlers = [h for h in self._handlers if h.library_id != library_id]
 
     def start(self) -> None:
@@ -328,15 +359,15 @@ class FileWatcher:
             return
         try:
             self._observer.start()
-        except OSError:
-            specs = [spec for specs in self._watches.values() for spec in specs]
-            if all(probe_root(spec.path) is not RootState.UNREACHABLE for spec in specs):
+        except OSError as exc:
+            if _is_watch_limit(exc):
                 raise
-            # (fork) 有库根在登记之后断开: 观察器线程只能启动一次, 换一个新的, 可达的逐条挂上.
+            # (fork) 有库根在登记之后断开 (此刻可能又通了): 观察器线程只能启动一次, 换一个新的, 逐条挂上, 挂不上的留待 revive.
+            logger.warning("native observer start failed, retrying per library", error=str(exc))
             self._observer.unschedule_all()
             observer = self._observer = self._new_observer()
             observer.start()
-            for spec in specs:
+            for spec in self._specs():
                 spec.watch = None
                 self._schedule(spec)
 

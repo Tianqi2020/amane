@@ -18,8 +18,10 @@ from amane.handlers import (
     OrganizePayload,
     RefreshHandler,
     RefreshPayload,
+    missing_files,
 )
-from amane.handlers.missing_files import HoldReason, judge_missing, removal_limit
+from amane.handlers.file import IntentOutcome, commit_organized_media_file, reconcile_organize_intent
+from amane.handlers.missing_files import HoldReason, RemovalBasis, judge_missing, removal_limit
 from amane.handlers.models import CleanupResult, RefreshResult, ScanMode
 from amane.library.delete import delete_target
 from amane.library.presence import Presence, RootState, confirm_missing, probe_path, probe_root
@@ -99,6 +101,28 @@ def test_confirm_missing_stops_querying_after_disconnect(root: Path, monkeypatch
     assert share.queries < 10
 
 
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("down_at", [{2}, {2, 3}, {4}, {5}, {4, 5}, {2, 4, 5}])
+def test_confirm_missing_with_flapping_share(root: Path, monkeypatch, kind: str, down_at: set[int]):
+    """时断时续: 两遍查询与每遍前后的库根核对缺一不可. 一个文件时查询依次为 根、文件、根、文件、根."""
+    path = root / "a.mp4"
+    path.write_bytes(b"x")
+    FlakyShare(root, monkeypatch, kind).down_at = down_at
+    assert confirm_missing.sync({0: str(path)}, str(root)).absent == []
+
+
+def test_confirm_missing_needs_second_look(root: Path, monkeypatch):
+    """确实不在的文件, 第二遍时读不到或断开: 不算确认."""
+    (root / "keep.txt").write_bytes(b"x")
+    share = FlakyShare(root, monkeypatch, "name_deleted")
+    gone = {0: str(root / "gone.mp4")}
+    assert confirm_missing.sync(gone, str(root)).absent == [0]
+    for offset, state in ((4, RootState.READABLE), (5, RootState.UNREACHABLE)):
+        share.down_at = {share.queries + offset}
+        report = confirm_missing.sync(gone, str(root))
+        assert (report.root, report.absent, report.unknown) == (state, [], [0])
+
+
 # --- 数量判定 ---
 
 
@@ -109,39 +133,72 @@ def test_removal_limit(total: int, limit: int):
 
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
-    ("gone", "recent", "by_user", "removable", "reason"),
+    ("gone", "recent", "basis", "held"),
     [
-        (5, 0, False, 5, None),
-        (6, 0, False, 0, HoldReason.MASS),
-        (3, 2, False, 3, None),
-        (3, 3, False, 0, HoldReason.MASS),
-        (11, 0, True, 11, None),
+        (5, 0, RemovalBasis.REPORTED, False),
+        (6, 0, RemovalBasis.REPORTED, True),
+        (3, 2, RemovalBasis.REPORTED, False),
+        (3, 3, RemovalBasis.REPORTED, True),
+        (5, 0, RemovalBasis.SIGHT, False),
+        (6, 0, RemovalBasis.SIGHT, True),
+        (11, 0, RemovalBasis.REQUESTED, False),
     ],
 )
-async def test_judge_missing_by_count(repo, root, gone, recent, by_user, removable, reason):
+async def test_judge_missing_by_count(repo, root, monkeypatch, gone, recent, basis, held):
+    monkeypatch.setattr(missing_files, "_CHUNK", 4)
     lib, paths = await _library(repo, root)
     for path in paths[:gone]:
         path.unlink()
     rows = await repo.list_media_files(limit=None)
-    verdict = await judge_missing(lib, rows, total=len(rows), recently_removed=recent, requested_by_user=by_user)
-    assert len(verdict.removable) == removable
-    assert verdict.reason is reason
-    assert len(verdict.held) == (0 if reason is None else gone)
+    verdict = await judge_missing(lib, rows, total=len(rows), recently_removed=recent, basis=basis)
+    assert len(verdict.removable) == (0 if held else gone)
+    assert {reason: len(rows) for reason, rows in verdict.held_by.items()} == ({HoldReason.MASS: gone} if held else {})
     assert len(verdict.present) == len(paths) - gone
 
 
 @pytest.mark.asyncio(loop_scope="function")
-@pytest.mark.parametrize(("count", "held"), [(5, 0), (6, 6)])
-@pytest.mark.parametrize("by_user", [True, False])
-async def test_empty_root_is_not_trusted(repo, root, count: int, held: int, by_user: bool):
-    """库根变空与挂载掉了无法区分: 用户点名移除也保留 (少量除外)."""
+@pytest.mark.parametrize("basis", list(RemovalBasis))
+@pytest.mark.parametrize("drop_after", range(0, 20, 3))
+async def test_judge_missing_across_chunks(repo, root, monkeypatch, basis, drop_after):
+    """分块核对的任何一步断开: 之前几块确认不在的也不删."""
+    monkeypatch.setattr(missing_files, "_CHUNK", 4)
+    lib, paths = await _library(repo, root)
+    paths[0].unlink()
+    paths[-1].unlink()  # 首尾两块各一个
+    rows = await repo.list_media_files(limit=None)
+    share = FlakyShare(root, monkeypatch, "drive_gone")
+    share.drop_after(drop_after)
+    verdict = await judge_missing(lib, rows, total=len(rows), basis=basis)
+    assert share.down
+    assert verdict.removable == []
+    assert len(verdict.present) + len(verdict.held) == len(paths)
+    assert verdict.reasons == ["unreachable"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("basis", "count", "held"),
+    [
+        (RemovalBasis.REQUESTED, 5, 0),
+        (RemovalBasis.REQUESTED, 6, 6),
+        (RemovalBasis.REPORTED, 5, 0),
+        (RemovalBasis.REPORTED, 6, 6),
+        (RemovalBasis.SIGHT, 1, 1),
+    ],
+)
+async def test_empty_root_is_not_trusted(repo, root, basis: RemovalBasis, count: int, held: int):
+    """库根变空与挂载掉了无法区分: 用户点名移除也保留 (少量除外); 只凭看不到的一行不删."""
     lib, paths = await _library(repo, root, count)
     for path in paths:
         shutil.rmtree(path.parent)
     rows = await repo.list_media_files(limit=None)
-    verdict = await judge_missing(lib, rows, total=len(rows), requested_by_user=by_user)
+    verdict = await judge_missing(lib, rows, total=len(rows), basis=basis)
     assert len(verdict.held) == held
-    assert verdict.reason is (HoldReason.EMPTY_ROOT if held else None)
+    assert verdict.reasons == (["empty_root"] if held else [])
+    # 告警里给用户的出路: 确认是自己清空的, 就在库文件夹里放一个文件再点名移除.
+    (root / "keep.txt").write_bytes(b"x")
+    verdict = await judge_missing(lib, rows, total=len(rows), basis=RemovalBasis.REQUESTED)
+    assert len(verdict.removable) == count
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -155,10 +212,21 @@ async def test_judge_missing_per_root(repo, tmp_path):
     await repo.create_media_file(library_id=lib.id, path=str(main / "A-001.mp4"))
     await repo.create_media_file(library_id=lib.id, path=str(extra / "B-001.mp4"))
     rows = await repo.list_media_files(limit=None)
-    verdict = await judge_missing(lib, rows, total=len(rows))
+    verdict = await judge_missing(lib, rows, total=len(rows), basis=RemovalBasis.REPORTED)
     assert [Path(m.path).name for m in verdict.removable] == ["A-001.mp4"]
-    assert [Path(m.path).name for m in verdict.held] == ["B-001.mp4"]
-    assert verdict.reason is HoldReason.UNREACHABLE
+    assert [Path(m.path).name for m in verdict.held_by[HoldReason.UNREACHABLE]] == ["B-001.mp4"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_judge_missing_with_one_unreadable_directory(repo, root, monkeypatch):
+    """库根可读、个别路径读不到: 只留那几行, 别的照删."""
+    lib, paths = await _library(repo, root)
+    paths[1].unlink()
+    FlakyShare(root, monkeypatch).unreadable.add(str(paths[0].parent))
+    rows = await repo.list_media_files(limit=None)
+    verdict = await judge_missing(lib, rows, total=len(rows), basis=RemovalBasis.SIGHT)
+    assert [Path(m.path) for m in verdict.removable] == [paths[1]]
+    assert [Path(m.path) for m in verdict.held_by[HoldReason.UNREADABLE]] == [paths[0]]
 
 
 # --- 扫描的移除模式 ---
@@ -203,6 +271,39 @@ async def test_refresh_keeps_rows_whose_directory_was_unreadable_during_walk(rep
     result = await RefreshHandler(repo).handle(_refresh(lib, ScanMode.add, ScanMode.remove))
     assert result.result is not None and result.result.removed == 1
     assert await _left(repo) == {path.name for path in paths} - {paths[1].name}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_keeps_rows_when_walk_saw_empty_mount_point(repo, root, tmp_path, monkeypatch):
+    """遍历时露出空挂载点 (没有任何读取失败)、核对前又挂回: 文件都在, 一行不删."""
+    lib, paths = await _library(repo, root)
+    aside = tmp_path / "aside"
+    root.rename(aside)
+    root.mkdir()
+    real_judge = judge_missing
+
+    async def judge(*args, **kwargs):
+        root.rmdir()
+        aside.rename(root)
+        return await real_judge(*args, **kwargs)
+
+    monkeypatch.setattr("amane.handlers.refresh.judge_missing", judge)
+    result = await RefreshHandler(repo).handle(_refresh(lib, ScanMode.add, ScanMode.remove))
+    assert result.result is not None and result.result.removed == 0
+    assert await _left(repo) == {path.name for path in paths}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_remove_drops_files_in_skipped_directories(repo, root):
+    """遍历不进入的系统目录里的行: 文件在也照旧移除."""
+    lib, paths = await _library(repo, root, 2)
+    assert lib.id is not None
+    hidden = root / "#recycle" / "OLD-001.mp4"
+    hidden.parent.mkdir()
+    hidden.write_bytes(b"x")
+    await repo.create_media_file(library_id=lib.id, path=str(hidden))
+    await RefreshHandler(repo).handle(_refresh(lib, ScanMode.add, ScanMode.remove))
+    assert await _left(repo) == {path.name for path in paths}
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -285,6 +386,56 @@ async def test_organize_aborts_when_share_drops_during_prune(repo, root, monkeyp
     assert share.down
     assert not result.success and result.error is not None and "读不到" in result.error
     assert await _left(repo) == {path.name for path in paths}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_skips_only_unreadable_rows(repo, root, monkeypatch):
+    """一个子目录读不到不妨碍整理其余文件."""
+    lib, paths = await _library(repo, root)
+    assert lib.id is not None
+    paths[1].unlink()
+    FlakyShare(root, monkeypatch).unreadable.add(str(paths[0].parent))
+    result = await _organizer(repo).handle(OrganizePayload(library_id=lib.id, path=lib.path))
+    assert result.success
+    assert await _left(repo) == {path.name for path in paths} - {paths[1].name}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("kind", KINDS)
+async def test_commit_outside_library_keeps_row_when_unreadable(repo, root, tmp_path, monkeypatch, kind):
+    """文件被整理到库外时按「源不在」删行: 断开时看不到不算."""
+    _, paths = await _library(repo, root, 2)
+    rows = {Path(media.path): media for media in await repo.list_media_files(limit=None)}
+    placed = tmp_path / "elsewhere" / "ABC-000.mp4"
+    share = FlakyShare(root, monkeypatch, kind)
+    share.disconnect()
+    assert await commit_organized_media_file(repo, rows[paths[0]], placed, root)
+    assert len(await _left(repo)) == 2
+    share.reconnect()
+    paths[0].unlink()
+    assert await commit_organized_media_file(repo, rows[paths[0]], placed, root)
+    assert await _left(repo) == {paths[1].name}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("pending", [True, False])
+async def test_reconcile_keeps_intent_when_file_unreadable(repo, root, monkeypatch, pending: bool):
+    """意图对账: 库根可读但文件读不到时保留意图; 清掉后这一行会被当成缺失删掉."""
+    lib, paths = await _library(repo, root, 1)
+    [media] = await repo.list_media_files(limit=None)
+    assert media.id is not None
+    dest = str(paths[0]) if pending else str(root / "new" / "ABC-000.mp4")
+    await repo.begin_organize_intent(
+        media.id, source_path=media.path, dest_path=dest, library_root=lib.path, dest_library_id=None, move_mode="move"
+    )
+    if pending:
+        await repo.mark_organize_intent_pending(media.id)
+    intent = await repo.get_organize_intent(media.id)
+    assert intent is not None
+    share = FlakyShare(root, monkeypatch)
+    share.unreadable.add(str(paths[0].parent))
+    assert await reconcile_organize_intent(repo, intent, enqueue=False) is IntentOutcome.KEPT
+    assert await repo.get_organize_intent(media.id) is not None
 
 
 # --- 清单删除 ---

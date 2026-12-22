@@ -21,7 +21,7 @@ from watchdog.observers.api import DEFAULT_EMITTER_TIMEOUT, DEFAULT_OBSERVER_TIM
 from watchdog.observers.polling import PollingEmitter, PollingObserver
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from watchdog.events import FileSystemEvent
     from watchdog.observers.api import EventQueue, ObservedWatch
@@ -74,8 +74,6 @@ class TreeSnapshot:
         return S_ISDIR(self.entries[path].st_mode)
 
     def _walk(self, directory: str) -> Iterator[tuple[str, os.stat_result]]:
-        if self._stopped():
-            raise _WalkStoppedError
         try:
             paths = _list_dir(directory)
         except OSError:
@@ -86,6 +84,9 @@ class TreeSnapshot:
             return
         subdirs: list[str] = []
         for path in paths:
+            # 平铺目录可以有上万个文件, 只在进目录时检查会让停止等上几十秒.
+            if self._stopped():
+                raise _WalkStoppedError
             try:
                 st = os.stat(path)  # noqa: PTH116
             except OSError:
@@ -140,7 +141,8 @@ def compare(old: TreeSnapshot, new: TreeSnapshot) -> TreeChanges:
     """两次快照的差异.
 
     同一路径的文件编号变了但大小与修改时间没变, 不算变化: NAS 重启后共享的设备号与文件编号可能整体改变.
-    目录整个消失只报最外层, 子孙由消费方按前缀处理; 其中移到别处的文件仍逐个报移动.
+    目录整个消失只报最外层, 子孙由消费方按前缀处理. 有文件移到别处的目录 (改名、移走) 不能这样报: 移动逐个生效,
+    比前缀删除慢, 还没改好路径的行会被当成删除. 对它只逐个报没有配上移动的内容.
     """
     vanished = old.entries.keys() - new.entries.keys()
     appeared = {path for path in new.entries.keys() - old.entries.keys() if not new.is_dir(path)}
@@ -149,23 +151,48 @@ def compare(old: TreeSnapshot, new: TreeSnapshot) -> TreeChanges:
     vanished_dirs = {path for path in vanished if old.is_dir(path)}
     arrived = {new.identity(path): path for path in appeared | replaced}
     moved: dict[str, str] = {}
-    for path in vanished - vanished_dirs:
-        dest = arrived.get(old.identity(path))
-        # 部分网络文件系统不提供文件编号 (恒为 0), 不能据此配对.
-        if dest is not None and old.entries[path].st_ino and old.entries[path].st_size == new.entries[dest].st_size:
+    for path in [*(vanished - vanished_dirs), *replaced]:
+        # 部分网络文件系统不提供文件编号 (恒为 0), 不能据此配对. 一个目标只配一个来源 (同时消失的几个硬链接编号相同).
+        dest = arrived.pop(old.identity(path), None) if old.entries[path].st_ino else None
+        if dest is not None and old.entries[path].st_size == new.entries[dest].st_size:
             moved[path] = dest
+    moved = _vacated_first(moved)
 
+    gone_whole = vanished_dirs - _dirs_above(moved, vanished_dirs)
     created = (appeared | replaced) - set(moved.values())
     return TreeChanges(
         files_deleted=[
             path
             for path in (vanished - vanished_dirs) | replaced
-            if path not in moved and os.path.dirname(path) not in vanished_dirs  # noqa: PTH120
+            if path not in moved and os.path.dirname(path) not in gone_whole  # noqa: PTH120
         ],
-        dirs_deleted=[path for path in vanished_dirs if os.path.dirname(path) not in vanished_dirs],  # noqa: PTH120
+        dirs_deleted=[path for path in gone_whole if os.path.dirname(path) not in gone_whole],  # noqa: PTH120
         files_created=list(created),
         files_moved=list(moved.items()),
     )
+
+
+def _vacated_first(moved: dict[str, str]) -> dict[str, str]:
+    """排好移动的先后: B 移到 C、A 又移到 B 时先报 B, 否则 A 会顶掉 B 的登记. 互换 (成环) 排不出先后, 不算移动."""
+    source_of = {dest: src for src, dest in moved.items()}
+    ordered: dict[str, str] = {}
+    for last in [src for src, dest in moved.items() if dest not in moved]:
+        src: str | None = last
+        while src is not None:
+            ordered[src] = moved[src]
+            src = source_of.get(src)
+    return ordered
+
+
+def _dirs_above(paths: Iterable[str], dirs: set[str]) -> set[str]:
+    """``dirs`` 里含有 ``paths`` 任一项的目录."""
+    found: set[str] = set()
+    for path in paths:
+        parent = os.path.dirname(path)  # noqa: PTH120
+        while parent in dirs and parent not in found:
+            found.add(parent)
+            parent = os.path.dirname(parent)  # noqa: PTH120
+    return found
 
 
 def _replaced(path: str, old: TreeSnapshot, new: TreeSnapshot) -> bool:
@@ -221,7 +248,7 @@ class GuardedPollingEmitter(PollingEmitter):
         if old is None or self._mounted(old, snapshot):
             return
         changes = compare(old, snapshot)
-        # 目录删除先于移动: 消费方按前缀丢弃待处理事件, 反过来会把移出该目录的文件一并丢掉.
+        # 删除先于创建与移动: 消费方按前缀丢弃待处理事件, 反过来会把同一批里刚报的一并丢掉.
         for path in changes.files_deleted:
             self.queue_event(FileDeletedEvent(path))
         for path in changes.dirs_deleted:

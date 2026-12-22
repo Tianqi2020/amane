@@ -176,7 +176,11 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
       detail: alert.params.detail ?? "",
     });
   }
-  if (alert.code === "missing_files_held") return t("systemAlerts.missingFilesHeld.body");
+  if (alert.code === "missing_files_held") {
+    return alert.params.reason === "empty_root"
+      ? t("systemAlerts.missingFilesHeld.bodyEmptyRoot")
+      : t("systemAlerts.missingFilesHeld.body");
+  }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",

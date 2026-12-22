@@ -293,7 +293,8 @@
     },
     "missingFilesHeld": {
       "title": "{{files}} files in \"{{library}}\" disappeared at once",
-      "body": "That is unusually many, so their records were kept. The network drive may not be connected properly, or its permissions changed; this notice clears by itself when the files are back. If you deleted them yourself, choose \"Remove dead entries\" for this library on the Libraries page."
+      "body": "That is unusually many, so their records were kept, and so are any others that go missing from this library meanwhile. The network drive may not be connected properly, or its permissions changed. This notice clears within 15 minutes once the files are back, or after you choose \"Remove dead entries\" for this library on the Libraries page (if you deleted them yourself).",
+      "bodyEmptyRoot": "The library folder is empty, which looks the same as a network drive that is not mounted, so the records were kept. This notice clears within 15 minutes once the files are back. If you emptied it yourself, put any file in the library folder, then choose \"Remove dead entries\" for this library on the Libraries page."
     },
     "forumLoginRequired": {
       "title": "Forum login has expired",

@@ -15,16 +15,17 @@ from ..library import (
     OrphanScan,
     scan_inventory,
 )
+from ..library.cleanup import JunkKind, classify_junk
 from ..library.rules import POINTER_EXTENSIONS
 from ..library.subtitle_judgement import SubtitleOutcome, is_read_error
 from ..media.video_probe import probe_video_size
 from ..parsing import effective_definition, parse_file_info
 from ..utils.path import nfc_path, path_is_under, path_key
-from ..utils.threads import path_is_dir
+from ..utils.threads import in_thread, path_is_dir
 from ._common import ExternalSubtitleState, judge_external_subtitle, register_media_file
 from .duration_review import check_durations
 from .file_marks import auto_marks_ineligible_reason
-from .missing_files import judge_missing
+from .missing_files import RemovalBasis, judge_missing
 from .models import FileMarksPayload, RefreshPayload, RefreshResult, ScanMode, ScrapePayload
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .scan_duplicates import refresh_scan_only_alerts, related_library_ids
@@ -117,6 +118,18 @@ def subtitle_rules_changed(previous: Mapping[str, Any] | None, current: Mapping[
     return "extensions" in previous and previous["extensions"] != current.get("extensions")
 
 
+@in_thread
+def _is_ruled_out(path: Path, scope: Path, scan: LibraryScan) -> bool:
+    """文件还在、扫描 ``scope`` 却没命中: 是不是被库规则, 或遍历不进入的目录排除的."""
+    if scan.classify(path) is not LibraryFileKind.MEDIA:
+        return True
+    return any(
+        classify_junk(parent, is_dir=True) is JunkKind.VETO
+        for parent in path.parents
+        if parent != scope and path_is_under(parent, scope)
+    )
+
+
 class _ScanMarks:
     """一次扫描里自动更新文件标记的收集: 要排的任务与推迟 (字幕还在写入或暂时读不出) 的个数."""
 
@@ -175,7 +188,6 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             want_remove = ScanMode.remove in payload.scan
             # 仅 remove 时逐条检查库内记录, 不遍历磁盘树.
             seen: set[str] | None = set() if want_add and want_remove else None
-            walk_incomplete = False
 
             # 扫描磁盘并注册未见过的媒体.
             if want_add:
@@ -214,7 +226,6 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 ):
                     # 子目录范围的巡检不代表整库, 因此不覆盖面板用的清单.
                     self._inventory_store.put(inventory)
-                walk_incomplete = inventory.skipped_dirs > 0 or inventory.skipped_files > 0
                 for hit in inventory.media_hits:
                     file_path = hit.path
                     file_key = nfc_path(str(file_path))
@@ -249,15 +260,24 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 else:
                     missing = existing
                 # (fork) 读不到的不算失效 (网络盘断开时整库都看不到); 用户点名移除, 不限数量.
-                verdict = await judge_missing(library, missing, total=len(existing), requested_by_user=True)
+                verdict = await judge_missing(library, missing, total=len(existing), basis=RemovalBasis.REQUESTED)
                 missing = verdict.removable
                 if seen is not None:
-                    # 文件在、遍历却没命中: 遍历完整时是被库规则排除的, 照旧移除; 有目录没读到时按规则复核, 仍是媒体的保留.
-                    missing = missing + [
-                        f
-                        for f in verdict.present
-                        if not walk_incomplete or scan.classify(Path(f.path)) is not LibraryFileKind.MEDIA
-                    ]
+                    # 文件在、遍历却没命中: 确实被库规则排除的照旧移除, 仍是媒体的保留. 「没有读取失败」不说明遍历完整:
+                    # 遍历时露出空挂载点、核对前又挂回, 整库都是这种情形.
+                    unseen = 0
+                    for f in verdict.present:
+                        if await _is_ruled_out(Path(f.path), scan_dir, scan):
+                            missing.append(f)
+                        else:
+                            unseen += 1
+                    if unseen:
+                        logger.warning(
+                            "scan walk missed existing files, kept in db",
+                            library_id=payload.library_id,
+                            path=payload.path,
+                            count=unseen,
+                        )
                 if verdict.held:
                     kept_missing = len(verdict.held)
                     logger.warning(
@@ -266,7 +286,7 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         path=payload.path,
                         held=kept_missing,
                         total=len(existing),
-                        reason=verdict.reason,
+                        reasons=verdict.reasons,
                     )
                 if missing:
                     logger.info("remove invalid db entries", count=len(missing))

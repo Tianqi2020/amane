@@ -41,6 +41,8 @@ class FlakyShare:
         self.unreadable: set[str] = set()
         """库根可达、但读不到的路径 (权限变了、下层挂载掉了)."""
         self._drop_at: int | None = None
+        self.down_at: set[int] = set()
+        """只有第几次查询 (从 1 起) 断开, 其余正常: 时断时续."""
         for name in ("stat", "lstat", "scandir", "listdir"):
             monkeypatch.setattr(os, name, self._raising(getattr(os, name)))
         for name in ("exists", "lexists", "isdir", "isfile"):
@@ -66,7 +68,11 @@ class FlakyShare:
         self.queries += 1
         if self._drop_at is not None and self.queries > self._drop_at:
             self.down = True
-        if self.down or any(path_is_under(path, blocked) for blocked in self.unreadable):
+        if (
+            self.down
+            or self.queries in self.down_at
+            or any(path_is_under(path, blocked) for blocked in self.unreadable)
+        ):
             return disconnect_error(self.kind, path)
         return None
 

@@ -103,7 +103,7 @@ from .duration_review import recheck_after_removal
 from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
 from .legacy_cleanup import clean_after_organize
-from .missing_files import HoldReason, judge_missing
+from .missing_files import HoldReason, RemovalBasis, judge_missing
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
     CleanupPayload,
@@ -408,6 +408,15 @@ async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
     return True
 
 
+async def _on_disk(path: str | Path, library: Library | None, intent: OrganizeIntent) -> bool | None:
+    """(fork) 文件在不在磁盘上; 读不到 (网络盘断开、权限) 为 ``None``, 不能当作不在: 意图一清, 这一行随后会按缺失删掉."""
+    root = library.root_for(path) if library is not None else intent.library_root
+    report = await confirm_missing({0: str(path)}, root)
+    if report.present:
+        return True
+    return False if report.absent else None
+
+
 async def _reconcile_pending(
     repo: Repository,
     intent: OrganizeIntent,
@@ -424,7 +433,11 @@ async def _reconcile_pending(
     (补排的整理写下的新目标作废) 并保留; ``enqueue`` 时确保有一个整理在排队补写附属文件.
     """
     assert media.id is not None
-    if await existing_disk_path(Path(media.path), follow_symlinks=False) is None:
+    there = await _on_disk(media.path, source_library, intent)
+    if there is None:
+        logger.warning("organize intent kept, pending file unreadable", media_file_id=media.id, path=media.path)
+        return IntentOutcome.KEPT
+    if not there:
         logger.warning("organize intent: pending file no longer on disk, cleared", media_file_id=media.id)
         await _note_intent_problem(
             intent,
@@ -534,8 +547,17 @@ async def reconcile_organize_intent(
         await repo.clear_organize_intent(media_id)
         return IntentOutcome.CLEARED
 
-    source_there = await existing_disk_path(source, follow_symlinks=False) is not None
-    dest_there = await existing_disk_path(dest, follow_symlinks=False) is not None
+    dest_library = await repo.get_library(intent.dest_library_id) if intent.dest_library_id is not None else None
+    source_there = await _on_disk(source, source_library, intent)
+    dest_there = await _on_disk(dest, dest_library or source_library, intent)
+    if source_there is None or dest_there is None:
+        logger.warning(
+            "organize intent kept, source or dest unreadable",
+            media_file_id=media_id,
+            source=str(source),
+            dest=str(dest),
+        )
+        return IntentOutcome.KEPT
     if not dest_there:
         if not source_there:
             logger.error("organize intent: neither source nor dest on disk", media_file_id=media_id, dest=str(dest))
@@ -602,7 +624,6 @@ async def reconcile_organize_intent(
                     library_root=Path(intent.library_root),
                     note="启动对账: 补删源文件",
                 )
-    dest_library = await repo.get_library(intent.dest_library_id) if intent.dest_library_id is not None else None
     # 先标「附属文件待补」再提交路径: 提交写库期间被取消 (run_uncancellable 让提交做完再抛取消) 或进程被杀时,
     # 记录已是 sidecars_pending, 下次对账走待补分支照样排补写; 反过来顺序则会停在 move,
     # 被当成「库记录已指向目标、已提交」清掉, NFO / 链接 / 图片再也不补.
@@ -2086,7 +2107,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             unreachable = False
             if vanished:
                 verdict = await judge_missing(
-                    library, vanished, total=await self._repo.count_media_files(library_id=library.id)
+                    library,
+                    vanished,
+                    total=await self._repo.count_media_files(library_id=library.id),
+                    basis=RemovalBasis.SIGHT,
                 )
                 for mf in verdict.removable:
                     await self._drop_indexed(mf, removed, settled_ids)
@@ -2098,9 +2122,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         library_id=library.id,
                         held=len(verdict.held),
                         reappeared=len(verdict.present),
-                        reason=verdict.reason,
+                        reasons=verdict.reasons,
                     )
-                unreachable = verdict.reason is HoldReason.UNREACHABLE
+                # 个别路径读不到只跳过那几行, 库文件夹读不到才中止.
+                unreachable = HoldReason.UNREACHABLE in verdict.held_by
             if not await recheck_after_removal(self._repo, self._hot().video_info, removed):
                 # 重判出错: 剩下的分段可能刚失去挂在被删文件上的片长审核, 这次不放行它们. 之后的整理不会再为此重判
                 # (要等启动、库扫描或改容差时的核对), 所以记 warning 带文件 id.
@@ -2952,7 +2977,9 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
                 by_library.setdefault(mf.library_id, []).append(mf)
             removed: list[RemovedMediaFiles] = []
             for library_id, rows in by_library.items():
-                verdict = await judge_missing(await self._repo.get_library(library_id), rows, total=len(rows))
+                verdict = await judge_missing(
+                    await self._repo.get_library(library_id), rows, total=len(rows), basis=RemovalBasis.SIGHT
+                )
                 for mf in verdict.removable:
                     assert mf.id is not None
                     # 路径已被整理改走或有未收尾的整理意图的行不删.
@@ -2966,7 +2993,7 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
                         library_id=library_id,
                         held=len(verdict.held),
                         total=len(rows),
-                        reason=verdict.reason,
+                        reasons=verdict.reasons,
                     )
             await recheck_after_removal(self._repo, self._video_info, removed)
 

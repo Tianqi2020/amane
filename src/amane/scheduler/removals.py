@@ -8,14 +8,14 @@ import asyncio
 import contextlib
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
 import structlog
 
-from ..handlers.missing_files import HoldReason, judge_missing, removal_limit
+from ..handlers.missing_files import HoldReason, MissingVerdict, RemovalBasis, judge_missing, removal_limit
 from ..handlers.scrape import alert_sink
 from ..library.watch_suspension import get_watch_suspension
 from ..utils.path import path_key
@@ -27,7 +27,9 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 MISSING_FILES_HELD_ALERT = "missing_files_held"
-"""系统告警 code: 消失的文件数量异常, 登记没有删除; ``params = {"library", "count"}``, key 按库区分."""
+"""系统告警 code: 消失的文件数量异常, 登记没有删除; key 按库区分.
+
+``params = {"library", "count", "reason"}``, ``reason`` 为 ``mass`` 或 ``empty_root``."""
 
 SETTLE_SECONDS = 1.0
 """收到事件后等这么久再核对: 同一批里的移动先改好路径, 不会被当成删除."""
@@ -43,8 +45,8 @@ class _Pending:
     paths: set[str] = field(default_factory=set)
     due: float = 0.0
     recheck: float = RECHECK_MIN_SECONDS
-    held: tuple[int, HoldReason | None] = (0, None)
-    """上次核对留下的行数与原因, 有变化才写日志."""
+    held: dict[str, int] = field(default_factory=dict)
+    """上次核对留下的行数, 按原因分; 有变化才写日志."""
 
 
 class RemovalQueue:
@@ -114,10 +116,10 @@ class RemovalQueue:
             return
         batch, entry.paths = entry.paths, set()
         try:
-            kept, reason = await self._check(library_id, batch)
+            kept, held = await self._check(library_id, batch)
         except Exception:
             logger.exception("missing file check failed, will retry", library_id=library_id)
-            kept, reason = batch, entry.held[1]
+            kept, held = batch, entry.held
         if self._pending.get(library_id) is not entry:
             return  # 核对期间库被移除
         entry.paths |= kept
@@ -125,28 +127,35 @@ class RemovalQueue:
             del self._pending[library_id]
             return
         if kept:
-            entry.held = (len(kept), reason)
+            entry.held = held
             # 核对期间又收到的事件已把 due 设好, 不推迟.
             if entry.due <= time.monotonic():
                 entry.due = time.monotonic() + entry.recheck
                 entry.recheck = min(entry.recheck * 2, RECHECK_MAX_SECONDS)
 
-    async def _check(self, library_id: int, batch: set[str]) -> tuple[set[str], HoldReason | None]:
-        """核对一批路径并删掉确认不在的行; 返回须继续等待的路径与原因."""
+    async def _check(self, library_id: int, batch: set[str]) -> tuple[set[str], dict[str, int]]:
+        """核对一批路径并删掉确认不在的行; 返回须继续等待的路径与各原因的行数.
+
+        已搁置的与新到的一起判断: 掉线的目录分批报上来时, 后到的几条单看都在上限以内.
+        """
         library = await self._repo.get_library(library_id)
         if library is None:
             self._clear_alert(library_id)
-            return set(), None
+            return set(), {}
         rows = await self._repo.list_media_files(library_id=library_id, limit=None)
-        keys = {path_key(path) for path in batch}
+        targets = await asyncio.to_thread(_covered_rows, rows, batch)
         suspension = get_watch_suspension()
-        targets = [media for media in rows if _covered(media.path, keys) and not suspension.is_suspended(media.path)]
+        targets = [media for media in targets if not suspension.is_suspended(media.path)]
         if not targets:
             self._clear_alert(library_id)
-            return set(), None
+            return set(), {}
 
         verdict = await judge_missing(
-            library, targets, total=len(rows), recently_removed=self._recently_removed(library_id)
+            library,
+            targets,
+            total=len(rows),
+            basis=RemovalBasis.REPORTED,
+            recently_removed=self._recently_removed(library_id),
         )
         removed = 0
         for media in verdict.removable:
@@ -161,14 +170,15 @@ class RemovalQueue:
                 sample=[media.path for media in verdict.present[:3]],
             )
             await self._on_present(library, verdict.present)
-        self._report(library, len(verdict.held), verdict.reason, total=len(rows))
-        return {media.path for media in verdict.held}, verdict.reason
+        held = {reason: len(verdict.held_by[HoldReason(reason)]) for reason in verdict.reasons}
+        self._report(library, verdict, held, total=len(rows))
+        return {media.path for media in verdict.held}, held
 
-    def _report(self, library: Library, held: int, reason: HoldReason | None, *, total: int) -> None:
+    def _report(self, library: Library, verdict: MissingVerdict, held: dict[str, int], *, total: int) -> None:
         assert library.id is not None
         entry = self._pending.get(library.id)
-        previous = entry.held if entry is not None else (0, None)
-        if held and previous != (held, reason):
+        previous = entry.held if entry is not None else {}
+        if held and previous != held:
             logger.warning(
                 "missing files kept in db",
                 library_id=library.id,
@@ -176,18 +186,22 @@ class RemovalQueue:
                 held=held,
                 total=total,
                 limit=removal_limit(total),
-                reason=reason,
             )
-        elif not held and previous[0]:
-            logger.info("held missing files settled", library_id=library.id, previously_held=previous[0])
-        if held and reason is not HoldReason.UNREACHABLE:
-            # 读不到的等库根恢复即可, 不必提醒; 数量异常的只有用户知道是不是自己删的.
-            if (sink := alert_sink()) is not None:
+        elif not held and previous:
+            logger.info("held missing files settled", library_id=library.id, previously_held=previous)
+        # 读不到的等恢复即可, 不必提醒; 数量异常的只有用户知道是不是自己删的.
+        for reason in (HoldReason.EMPTY_ROOT, HoldReason.MASS):
+            if (rows := verdict.held_by.get(reason)) and (sink := alert_sink()) is not None:
                 sink.raise_alert(
-                    _alert_key(library.id), MISSING_FILES_HELD_ALERT, "warning", library=library.name, count=str(held)
+                    _alert_key(library.id),
+                    MISSING_FILES_HELD_ALERT,
+                    "warning",
+                    library=library.name,
+                    count=str(len(rows)),
+                    reason=reason.value,
                 )
-        else:
-            self._clear_alert(library.id)
+                return
+        self._clear_alert(library.id)
 
     def _recently_removed(self, library_id: int) -> int:
         recent = self._recent.get(library_id)
@@ -208,7 +222,12 @@ def _alert_key(library_id: int) -> str:
     return f"{MISSING_FILES_HELD_ALERT}:{library_id}"
 
 
-def _covered(path: str, keys: set[str]) -> bool:
-    """路径等于某一项或在其下. 逐级查集合: 行数与事件数都可能上万, 不能两两比较."""
-    key = PurePath(path_key(path))
-    return str(key) in keys or any(str(parent) in keys for parent in key.parents)
+def _covered_rows(rows: Sequence[MediaFile], batch: set[str]) -> list[MediaFile]:
+    """路径等于 ``batch`` 某一项或在其下的行. 逐级查集合: 行数与事件数都可能上万, 不能两两比较."""
+    keys = {path_key(path) for path in batch}
+
+    def covered(path: str) -> bool:
+        key = PurePath(path_key(path))
+        return str(key) in keys or any(str(parent) in keys for parent in key.parents)
+
+    return [media for media in rows if covered(media.path)]

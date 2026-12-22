@@ -10,9 +10,12 @@ from pathlib import Path
 import pytest
 
 from amane.scheduler.watcher import FileWatcher
-from amane.scheduler.watcher_polling import TreeSnapshot, compare
+from amane.scheduler.watcher_polling import TreeSnapshot, _WalkStoppedError, compare
 from tests.flaky_share import DISCONNECT_ERRORS, FlakyShare
 from tests.helpers import wait_for
+
+if sys.platform == "win32":
+    from amane.scheduler.watcher_win import _HandleOwnerEmitter
 
 _ROUNDS = 0.6
 """观察「没有发生」时等待的秒数: 轮询间隔 0.05 秒, 足够走完多轮."""
@@ -154,10 +157,36 @@ def test_mount_appearing_over_empty_root_only_sets_baseline(tmp_path, watch, roo
             lambda r: (r / "d0" / "ABC-000.mp4").rename(r / "d1" / "M.mp4"),
             {"files_moved": [("d0/ABC-000.mp4", "d1/M.mp4")]},
         ),
-        # 移出后删掉原目录: 目录删除与移动都要报.
+        # 移出后删掉原目录: 不报目录删除, 否则比移动先生效, 按前缀删掉移出文件的行.
         (
             lambda r: ((r / "d0" / "ABC-000.mp4").rename(r / "d1" / "M.mp4"), (r / "d0").rmdir()),
-            {"dirs_deleted": ["d0"], "files_moved": [("d0/ABC-000.mp4", "d1/M.mp4")]},
+            {"files_moved": [("d0/ABC-000.mp4", "d1/M.mp4")]},
+        ),
+        # 目录改名, 改名后又删了其中一部分: 删掉的逐个报, 整个没了的子目录仍按目录报.
+        (
+            lambda r: (
+                (r / "deep").rename(r / "moved"),
+                shutil.rmtree(r / "moved" / "c"),
+                (r / "moved/x.mp4").unlink(),
+            ),
+            {
+                "files_deleted": ["deep/x.mp4"],
+                "dirs_deleted": ["deep/c"],
+                "files_moved": [("deep/a/b.mp4", "moved/a/b.mp4")],
+            },
+        ),
+        # 移过去盖掉已有文件.
+        (
+            lambda r: (r / "d0" / "ABC-000.mp4").replace(r / "d1" / "ABC-001.mp4"),
+            {"files_deleted": ["d1/ABC-001.mp4"], "files_moved": [("d0/ABC-000.mp4", "d1/ABC-001.mp4")]},
+        ),
+        # 接力改名: 腾出位置的先报.
+        (
+            lambda r: (
+                (r / "d1" / "ABC-001.mp4").rename(r / "d1" / "N.mp4"),
+                (r / "d0" / "ABC-000.mp4").rename(r / "d1" / "ABC-001.mp4"),
+            ),
+            {"files_moved": [("d1/ABC-001.mp4", "d1/N.mp4"), ("d0/ABC-000.mp4", "d1/ABC-001.mp4")]},
         ),
         # 同名换成别的内容.
         (
@@ -168,7 +197,9 @@ def test_mount_appearing_over_empty_root_only_sets_baseline(tmp_path, watch, roo
     ],
 )
 def test_compare(root: Path, change, expected):
-    _touch(root / "deep" / "a" / "b.mp4")
+    # 大小各不相同: 只有编号与大小都对得上才算移动.
+    for i, name in enumerate(("deep/a/b.mp4", "deep/c/d.mp4", "deep/x.mp4", "d1/ABC-001.mp4"), start=20):
+        _touch(root / name, i)
     old = TreeSnapshot(str(root), recursive=True)
     change(root)
     changes = compare(old, TreeSnapshot(str(root), recursive=True, previous=old))
@@ -180,8 +211,9 @@ def test_compare(root: Path, change, expected):
 
     actual = {
         name: sorted(rel(item) for item in getattr(changes, name))
-        for name in ("files_deleted", "dirs_deleted", "files_created", "files_moved")
+        for name in ("files_deleted", "dirs_deleted", "files_created")
     }
+    actual["files_moved"] = [rel(item) for item in changes.files_moved]
     assert {name: items for name, items in actual.items() if items} == expected
 
 
@@ -193,6 +225,41 @@ def test_compare_ignores_changed_file_ids(root: Path):
         path: os.stat_result((st.st_mode, st.st_ino + 7, st.st_dev + 1, *st[3:])) for path, st in new.entries.items()
     }
     assert compare(old, new) == compare(old, old)
+
+
+def test_compare_treats_swapped_files_as_replaced(root: Path):
+    """两个文件互换名字排不出先后, 不报移动."""
+    a, b, aside = root / "d0" / "ABC-000.mp4", root / "d1" / "ABC-001.mp4", root / "t"
+    b.write_bytes(b"y" * 30)
+    old = TreeSnapshot(str(root), recursive=True)
+    a.rename(aside)
+    b.rename(a)
+    aside.rename(b)
+    changes = compare(old, TreeSnapshot(str(root), recursive=True, previous=old))
+    assert changes.files_moved == []
+    assert sorted(changes.files_deleted) == sorted(changes.files_created) == sorted([str(a), str(b)])
+
+
+def test_compare_pairs_one_source_per_destination(root: Path):
+    """两个硬链接一起消失、留下一个新名字: 只有一个算移动, 另一个报删除."""
+    first, second = root / "d0" / "ABC-000.mp4", root / "d1" / "LINK.mp4"
+    os.link(first, second)
+    old = TreeSnapshot(str(root), recursive=True)
+    first.rename(root / "d2" / "N.mp4")
+    second.unlink()
+    changes = compare(old, TreeSnapshot(str(root), recursive=True, previous=old))
+    [(src, dest)] = changes.files_moved
+    assert dest == str(root / "d2" / "N.mp4")
+    assert {src, *changes.files_deleted} == {str(first), str(second)}
+
+
+def test_stop_interrupts_walk_inside_flat_directory(tmp_path: Path):
+    """平铺目录里有很多文件时, 停止不必等这一层走完."""
+    for i in range(50):
+        _touch(tmp_path / f"{i}.mp4")
+    checks = iter([False] * 5)
+    with pytest.raises(_WalkStoppedError):
+        TreeSnapshot(str(tmp_path), recursive=True, stopped=lambda: next(checks, True))
 
 
 def test_non_recursive_snapshot(root: Path):
@@ -243,6 +310,60 @@ class TestNativeRevive:
             assert watcher.has_dead_watches()
             watcher.revive()
             assert not watcher.has_dead_watches()
+            self._assert_detects(watcher, root)
+        finally:
+            watcher.stop()
+
+    def test_two_libraries_on_same_folder_are_both_restored(self, root):
+        watcher = self._watcher(root)
+        watcher.watch(str(root), library_id=2)
+        watcher.start()
+        try:
+            assert watcher._observer is not None
+            emitter = next(iter(watcher._observer.emitters))
+            emitter.stop()
+            emitter.join(timeout=5)
+            watcher.revive()
+            assert not watcher.has_dead_watches()
+
+            def both() -> bool:
+                _touch(root / f"NEW-{time.monotonic_ns()}.mp4")
+                return all(handler._pending for handler in watcher._handlers)
+
+            wait_for(both)
+            # 其中一个库取消监控时共用的 watch 一起没了, 另一个随后恢复.
+            watcher.unwatch(1)
+            assert watcher.has_dead_watches()
+            watcher.revive()
+            assert not watcher.has_dead_watches()
+            self._assert_detects(watcher, root)
+        finally:
+            watcher.stop()
+
+    @pytest.mark.parametrize("fails", [1, 2])
+    def test_blip_while_starting_does_not_abandon_other_libraries(self, root, tmp_path, monkeypatch, fails: int):
+        """启动的瞬间断开、随即恢复: 不放弃监控, 没挂上的稍后补上."""
+        other = tmp_path / "other"
+        other.mkdir()
+        watcher = self._watcher(root)
+        watcher.watch(str(other), library_id=2)
+        left = iter(range(fails))
+        original = _HandleOwnerEmitter.start
+
+        def flaky(emitter: _HandleOwnerEmitter) -> None:
+            if emitter.watch.path == str(root) and next(left, None) is not None:
+                raise OSError(22, "share disconnected", str(root), 64)
+            original(emitter)
+
+        monkeypatch.setattr(_HandleOwnerEmitter, "start", flaky)
+        watcher.start()
+        try:
+            assert watcher.is_running
+            assert watcher.has_dead_watches() is (fails == 2)
+            watcher.revive()
+            assert not watcher.has_dead_watches()
+            new = _touch(other / "NEW-002.mp4")
+            wait_for(lambda: new in watcher._handlers[1]._pending)
             self._assert_detects(watcher, root)
         finally:
             watcher.stop()
