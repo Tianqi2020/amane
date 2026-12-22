@@ -471,8 +471,8 @@ class TestNativeRevive:
             assert watcher.has_dead_watches() is (fails == 2)
             watcher.revive()
             assert not watcher.has_dead_watches()
-            new = _touch(other / "NEW-002.mp4")
-            wait_for(lambda: new in watcher._handlers[1]._pending)
+            # 反复写: 线程刚启动、还没开始读事件时写的那次不会上报
+            wait_for(lambda: _touch(other / "NEW-002.mp4") in watcher._handlers[1]._pending)
             self._assert_detects(watcher, root)
         finally:
             watcher.stop()
@@ -486,8 +486,8 @@ class TestNativeRevive:
         watcher.start()
         try:
             assert watcher.has_dead_watches()
-            new = _touch(other / "NEW-002.mp4")
-            wait_for(lambda: new in watcher._handlers[1]._pending)
+            # 反复写: 线程刚启动、还没开始读事件时写的那次不会上报
+            wait_for(lambda: _touch(other / "NEW-002.mp4") in watcher._handlers[1]._pending)
             (tmp_path / "aside").rename(root)
             watcher.revive()
             assert not watcher.has_dead_watches()
