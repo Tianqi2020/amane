@@ -36,7 +36,7 @@ async def trust_site(actor_id: int, req: TrustedSiteRequest, repo: RepoDep) -> T
 
 @router.delete("/{actor_id}/trusted-sites/{site}")
 async def untrust_site(actor_id: int, site: str, repo: RepoDep) -> TrustedSitesResponse:
-    """取消采信 (已还原的内容不动; 之后的刮削重新按规则判断)."""
+    """取消采信 (已还原的内容当场不动; 之后的刮削重新按规则判断, 因采信而还原的会再撤)."""
     if not await repo.untrust_actor_site(actor_id, site):
         raise HTTPException(status_code=404, detail="没有采信过这个站")
     return TrustedSitesResponse(sites=sorted(await repo.trusted_actor_sites(actor_id)))

@@ -831,6 +831,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         merged = merge_actor_scrape_result(site_agg, current_agg)
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
+        restored = await self._repo.restored_actor_values(payload.actor_id)
+        if restored.manual_ids:  # (fork, 审查第 5 轮) 用户手填的编号优先于各站给的
+            merged = merged.model_copy(update={"provider_ids": {**merged.provider_ids, **restored.manual_ids}})
         if merged.provider_ids:  # (fork, 审计 P4) 外部编号全库唯一: 已被另一位演员采用着的不写 (同一外部页两人共用编号)
             # (fork, 用户 12-21 第 2 轮) 同一外部页两人都照用着 (``SHARED_PAGE``): 这一页自己的人物编号谁都不新写 (交查重)
             shared_keys = {
@@ -923,7 +926,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 payload.actor_id,
                 raw=old_raw,
                 work_titles={SiteName.MINNANO.value: minnano_titles} if minnano_titles else None,
-                reverted=(await self._repo.restored_actor_values(payload.actor_id)).aliases,
+                reverted=restored.aliases,
             )
             batch = new_batch_id(payload.actor_id)
             saved, corrected = await self._repo.save_actor_rebasing_aliases(
