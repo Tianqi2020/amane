@@ -535,9 +535,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     else:
         logger.info("durations rechecked", changed=duration_summary.changed)
 
-    post_batch_dedup = PostBatchDedup(repo, lambda: config.hot)  # (fork)
-    outputs_stale_auto = OutputsStaleAuto(repo)  # (fork) 自动重跑做完后的 NFO 过期检查
-    facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 分类规则登记的自动重跑
+    facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 规则登记的自动重跑
+    post_batch_dedup = PostBatchDedup(repo, lambda: config.hot, facet_rule_rerun.underway)  # (fork)
+    outputs_stale_auto = OutputsStaleAuto(repo, facet_rule_rerun.underway)  # (fork) 自动重跑做完后的 NFO 过期检查
     worker = AsyncWorker(
         repo=repo,
         handlers=handlers,
@@ -550,8 +550,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=settled_hooks(
-            post_batch_dedup.on_groups, facet_rule_rerun.on_groups, outputs_stale_auto.on_groups
-        ),  # (fork) 批量刮削后自动查重、分类重跑收尾 (启动时的 worker 也要挂)
+            facet_rule_rerun.on_groups, post_batch_dedup.on_groups, outputs_stale_auto.on_groups
+        ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
+        on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
         unavailable_sites=lambda: unavailable_sites_of(sessions, stack.browser),  # (fork) 与重建 worker 时同一个构造
     )
@@ -699,6 +700,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         alerts=alerts,
         forum=forum_hub,
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
+        started_at=facet_rule_rerun.started_at,  # (fork)
         llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)

@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -534,6 +534,8 @@ class AppRuntime:
     """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
     recompute_worker: WorkerEntry | None = None
     """(fork) 离线重算子进程入口 (``app/recompute_worker.py::worker_main``), 由 bootstrap 注入, 热重载重建处理器时传回."""
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    """(fork) 程序这次启动的时刻 (规则自动重跑据此判断失败的能不能补排); 重建 worker 时沿用."""
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
@@ -793,6 +795,10 @@ class AppRuntime:
             self._bind_semantic_bridge()
 
         # 使用新处理器与并发数重建 worker
+        facet_rule_rerun = FacetRuleRerun(  # (fork) 状态全在库里, 重建不丢
+            self.repo, lambda: self.lineage_store, started_at=self.started_at
+        )
+        post_batch_dedup = PostBatchDedup(self.repo, lambda: self.config.hot, facet_rule_rerun.underway)  # (fork)
         self.worker = AsyncWorker(
             repo=self.repo,
             handlers=build_handlers(
@@ -827,11 +833,12 @@ class AppRuntime:
             event_bus=self.event_bus,
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
-            on_groups_settled=settled_hooks(  # (fork)
-                PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,
-                FacetRuleRerun(self.repo, lambda: self.lineage_store).on_groups,
-                OutputsStaleAuto(self.repo).on_groups,
+            on_groups_settled=settled_hooks(  # (fork) 先后与启动时相同 (app/bootstrap.py)
+                facet_rule_rerun.on_groups,
+                post_batch_dedup.on_groups,
+                OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
             ),
+            on_groups_closing=post_batch_dedup.defer,  # (fork)
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
             unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )

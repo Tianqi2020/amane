@@ -49,9 +49,16 @@ IDLE_SWEEP_COOLDOWN = timedelta(minutes=10)
 class PostBatchDedup:
     """挂在 worker 的分组通知上: 通知里的分组若刚做完一批刮削, 就排自动查重."""
 
-    def __init__(self, repo: Repository, get_hot: Callable[[], HotSettings]) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        get_hot: Callable[[], HotSettings],
+        rerun_underway: Callable[[], Awaitable[bool]] | None = None,
+    ) -> None:
         self._repo = repo
         self._get_hot = get_hot
+        self._rerun_underway = rerun_underway
+        """规则重跑整串走完没有 (``FacetRuleRerun.underway``): 没走完先等, 它的分类步骤会查同样几类."""
 
     def wanted(self) -> list[tuple[TaskType, dict[str, object]]]:
         return [
@@ -95,31 +102,50 @@ class PostBatchDedup:
             logger.info("idle facet dedup queued", kinds=changed, task_ids=[t.id for t in created])
         return [t.id for t in created if t.id is not None]
 
+    async def defer(self, group_ids: Sequence[int]) -> None:
+        """程序在关闭: 不排任务, 够一批的分组只记「待查重」, 启动时 ``resume`` 补."""
+        if not self._get_hot().facet_dedup.auto_after_batch:
+            return
+        held = self._get_hot().worker.held_types
+        for group_id in dict.fromkeys(group_ids):
+            await self._repo.queue_post_batch_dedup(group_id, MIN_BATCH_TASKS, self.wanted(), held, hold=True)
+
     async def on_groups(self, group_ids: Sequence[int]) -> None:
         if not self._get_hot().facet_dedup.auto_after_batch:
             return
-        try:
-            await self.sweep_idle()
-        except Exception:
-            logger.warning("idle facet dedup sweep failed", exc_info=True)
+        hold = self._rerun_underway is not None and await self._rerun_underway()
+        if not hold:
+            try:
+                await self.sweep_idle()
+            except Exception:
+                logger.warning("idle facet dedup sweep failed", exc_info=True)
         held = self._get_hot().worker.held_types
         # 推迟的分组 (条件满足但全局还有刮削在跑) 的「待查重」标记写在库里: 下一次任何分组通知 (那些刮削结束时会来) 或启动时再试,
         # 重启 / 重建 worker 都不丢, 保证最终触发 (PR 226 遗留).
         for group_id in dict.fromkeys([*await self._repo.pending_post_dedup_groups(), *group_ids]):
-            outcome = await self._repo.queue_post_batch_dedup(group_id, MIN_BATCH_TASKS, self.wanted(), held)
+            outcome = await self._repo.queue_post_batch_dedup(group_id, MIN_BATCH_TASKS, self.wanted(), held, hold=hold)
             if outcome.created:
                 logger.info("post-batch dedup queued", group_id=group_id, task_ids=[t.id for t in outcome.created])
 
 
 def chain_after(
-    refresh: Callable[[Sequence[int]], Awaitable[None]], after: Callable[[Sequence[int]], Awaitable[None]]
+    refresh: Callable[[Sequence[int]], Awaitable[None]],
+    after: Callable[[Sequence[int]], Awaitable[None]],
+    *,
+    closing: Callable[[], bool] = lambda: False,
+    on_closing: Callable[[Sequence[int]], Awaitable[None]] | None = None,
 ) -> Callable[[Sequence[int]], Awaitable[None]]:
-    """先刷新分组状态, 再跑 ``after``; ``after`` 出错只记日志, 不影响状态推送."""
+    """先刷新分组状态, 再跑 ``after``; ``after`` 出错只记日志, 不影响状态推送.
+
+    程序在关闭 (``closing``) 时不跑 ``after``: 被取消的任务也会发通知, 照常往下排就会把没做完的一步当成做完了. 改跑 ``on_closing``."""
 
     async def run(group_ids: Sequence[int]) -> None:
         await refresh(group_ids)
+        hook = on_closing if closing() else after
+        if hook is None:
+            return
         try:
-            await after(group_ids)
+            await hook(group_ids)
         except Exception:
             logger.warning("post-batch dedup failed", exc_info=True)
 

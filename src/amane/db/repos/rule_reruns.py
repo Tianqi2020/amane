@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
-from sqlalchemy import func, or_, text, update
+from sqlalchemy import exists, func, or_, text, update
 from sqlmodel import col, select
 
 from ...enums import SiteName
@@ -32,6 +32,7 @@ class RuleRecompute(NamedTuple):
     status: TaskStatus
     rule_ids: frozenset[str]
     run_id: str
+    finished_at: datetime | None
 
 
 class RerunTask(NamedTuple):
@@ -39,6 +40,7 @@ class RerunTask(NamedTuple):
     type: TaskType
     payload: dict[str, Any]
     status: TaskStatus
+    finished_at: datetime | None
 
 
 def _source_in(sources: Collection[str]) -> ColumnElement[bool]:
@@ -92,7 +94,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
         """替规则登记重跑的离线重算任务 (载荷带 ``rule_change_ids``), 新的在前. 按任务而不按分组找: 用户在任务页点「重试」克隆出来的在别的分组里."""
         async with self._session() as session:
             rows = await session.exec(
-                select(col(Task.id), col(Task.status), col(Task.payload), col(Task.result))
+                select(Task)
                 .where(
                     col(Task.type) == TaskType.RECOMPUTE,
                     func.json_array_length(col(Task.payload), "$.rule_change_ids") > 0,
@@ -101,13 +103,14 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             return [
                 RuleRecompute(
-                    task_id,
-                    status,
-                    frozenset(map(str, payload["rule_change_ids"])),
-                    str((result or {}).get("run_id") or ""),
+                    t.id,
+                    t.status,
+                    frozenset(map(str, t.payload["rule_change_ids"])),
+                    str((t.result or {}).get("run_id") or ""),
+                    t.finished_at,
                 )
-                for task_id, status, payload, result in rows.all()
-                if task_id is not None
+                for t in rows.all()
+                if t.id is not None
             ]
 
     async def rerun_groups(self, source: str, rule_ids: Collection[str]) -> list[tuple[int, dict[str, Any]]]:
@@ -126,7 +129,7 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             ]
 
     async def rerun_groups_without_flag(self, kind: TaskGroupKind, sources: Collection[str], flag: str) -> list[int]:
-        """``params.source`` 在 ``sources`` 里、参数里还没有 ``flag`` 标记的分组, 升序."""
+        """``params.source`` 在 ``sources`` 里、有任务做成过、参数里还没有 ``flag`` 标记的分组, 升序."""
         async with self._session() as session:
             rows = await session.exec(
                 select(col(TaskGroup.id))
@@ -134,20 +137,34 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                     col(TaskGroup.kind) == kind,
                     _source_in(sources),
                     func.json_extract(col(TaskGroup.params), f"$.{flag}").is_(None),
+                    exists().where(col(Task.group_id) == col(TaskGroup.id), col(Task.status) == TaskStatus.DONE),
                 )
                 .order_by(col(TaskGroup.id))
             )
             return [i for i in rows.all() if i is not None]
 
     async def rerun_tasks(self, source: str) -> list[RerunTask]:
-        """``source`` 的分组里的任务 (分类重跑一组只有几条)."""
+        """``source`` 的分组里的任务 (分类重跑一组只有几条), 按 id 升序."""
         async with self._session() as session:
             rows = await session.exec(
-                select(col(Task.group_id), col(Task.type), col(Task.payload), col(Task.status))
+                select(Task)
                 .join(TaskGroup, col(Task.group_id) == col(TaskGroup.id))
                 .where(col(TaskGroup.kind) == TaskGroupKind.SYSTEM, _source_in([source]))
+                .order_by(col(Task.id))
             )
-            return [RerunTask(g, t, dict(p or {}), s) for g, t, p, s in rows.all() if g is not None]
+            return [
+                RerunTask(t.group_id, t.type, dict(t.payload or {}), t.status, t.finished_at)
+                for t in rows.all()
+                if t.group_id is not None
+            ]
+
+    async def group_finished_since(self, group_id: int, since: datetime) -> bool:
+        """这一组有没有任务在 ``since`` 之后才做完 / 失败."""
+        async with self._session() as session:
+            row = await session.exec(
+                select(col(Task.id)).where(col(Task.group_id) == group_id, col(Task.finished_at) > since).limit(1)
+            )
+            return row.first() is not None
 
     async def actor_rerun_outcomes(self, group_ids: Sequence[int]) -> dict[int, TaskStatus]:
         """这几组演员任务里每位演员最近一次的状态."""

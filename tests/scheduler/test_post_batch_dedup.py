@@ -10,11 +10,13 @@ from sqlalchemy import delete, update
 from sqlmodel import col, select
 
 from amane.config import HotSettings
-from amane.db.models import Series, Task, TaskGroupKind, TaskStatus, TaskType
-from amane.handlers.models import ScrapePayload
-from amane.scheduler.post_batch_dedup import DETERMINISTIC_KINDS, MIN_BATCH_TASKS, PostBatchDedup
+from amane.db.models import FacetKind, Series, Task, TaskGroupKind, TaskStatus, TaskType
+from amane.handlers.models import FacetDedupPayload, ScrapePayload
+from amane.scheduler.post_batch_dedup import DETERMINISTIC_KINDS, MIN_BATCH_TASKS, PostBatchDedup, chain_after
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from amane.db.models import TaskGroup
     from amane.db.repository import Repository
 
@@ -324,6 +326,85 @@ async def test_pending_group_scan_is_limited_newest_first(repo: Repository) -> N
 
 async def _new_series(repo: Repository, number: str, series: str) -> None:
     await repo.upsert_metadata(number, series=series)
+
+
+async def test_kinds_already_checked_after_the_batch_are_not_checked_again(repo: Repository) -> None:
+    """这批刮削做完之后已经有同类查重排上 / 查过 (规则重跑的分类步骤): 不再各查一遍; 只补没人查的."""
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    await _finish(repo, tasks)
+    others = [
+        FacetDedupPayload(kind=FacetKind.SERIES, deterministic_only=True),
+        FacetDedupPayload(kind=FacetKind.DIRECTOR, name_check=False, auto_only_key=True),
+        FacetDedupPayload(kind=FacetKind.TAG, deterministic_only=True),
+    ]
+    rerun = await repo.create_tasks(TaskType.FACET_DEDUP, others)
+    done, failed = await repo.claim_next_task(), await repo.claim_next_task()
+    assert done is not None and done.id is not None and failed is not None and failed.id is not None
+    await repo.complete_task(done.id, {})
+    await repo.fail_task(failed.id, error="x")  # 没查成的不算
+    assert group.id is not None
+    await _dedup(repo).on_groups([group.id])
+    known = {t.id for t in rerun}
+    added = {(t.type, t.payload.get("kind")) for t in await _auto_tasks(repo) if t.id not in known}
+    checked = {(t.type, t.payload.get("kind")) for t in rerun if t.id != failed.id}
+    everything = {(t, p.get("kind")) for t, p in _dedup(repo).wanted()}
+    assert added == everything - checked
+
+
+async def test_waits_for_the_rule_rerun_chain_and_then_only_adds_what_it_left(repo: Repository) -> None:
+    """规则重跑还没走完 (演员、分类还在后面): 批量查重与兜底查重都先等, 标记写在库里; 走完了再补."""
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    await _finish(repo, tasks)
+    await _new_series(repo, "AAA-001", "虚構系列甲")
+    chain = [True]
+
+    async def underway() -> bool:
+        return chain[0]
+
+    hot = HotSettings()
+    dedup = PostBatchDedup(repo, lambda: hot, underway)
+    assert group.id is not None
+    await dedup.on_groups([group.id])
+    assert await _auto_tasks(repo) == [] and await repo.pending_post_dedup_groups() == [group.id]
+    chain[0] = False
+    await dedup.on_groups([])
+    assert len(await _auto_tasks(repo)) == _AUTO_COUNT
+    assert await repo.pending_post_dedup_groups() == []
+
+
+async def test_nothing_is_queued_while_shutting_down_but_the_batch_is_remembered(repo: Repository) -> None:
+    """关闭时被取消的任务也会发分组通知: 不接着往下排, 够一批的记成待查重, 启动时补."""
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    await _finish(repo, tasks)
+    assert group.id is not None
+    dedup = _dedup(repo)
+    refreshed: list[int] = []
+    closing = [True]
+
+    async def refresh(group_ids: Sequence[int]) -> None:
+        refreshed.extend(group_ids)
+
+    settled = chain_after(refresh, dedup.on_groups, closing=lambda: closing[0], on_closing=dedup.defer)
+    await settled([group.id])
+    assert refreshed == [group.id]
+    assert await _auto_tasks(repo) == [] and await repo.pending_post_dedup_groups() == [group.id]
+    closing[0] = False
+    await dedup.resume()
+    assert len(await _auto_tasks(repo)) == _AUTO_COUNT
+
+
+async def test_a_dedup_from_before_the_batch_finished_does_not_count(repo: Repository) -> None:
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    (early,) = await repo.create_tasks(
+        TaskType.FACET_DEDUP, [FacetDedupPayload(kind=FacetKind.SERIES, deterministic_only=True)], priority=5
+    )
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == early.id and early.id is not None
+    await repo.complete_task(early.id, {})
+    await _finish(repo, tasks)
+    assert group.id is not None
+    await _dedup(repo).on_groups([group.id])
+    assert len(await _auto_tasks(repo)) == _AUTO_COUNT + 1
 
 
 async def _ago(repo: Repository, task_id: int, **delta: float) -> None:

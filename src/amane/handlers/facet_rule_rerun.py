@@ -8,7 +8,7 @@
 
 **状态全在库里**: 改设置会重建 worker 连同这里的实例, 开发版每次合入都重启, 所以不留「已推迟」「在等谁」之类的内存标志. 启动时 (``queue``, worker 启动前)
 与每次分组通知 (``on_groups``) 走同一个 ``_advance``: 先把已经全部做完、还没记的补记 (任务刚做完、通知还没到就重启也不会重跑), 再排下一类.
-两处只差一点: 上一次以失败 / 取消告终的, 通知里不重排 (持续失败时会反复排), 启动时才重排.
+失败 / 被打断的看失败的时刻: 在程序这次启动 (``started_at``) 之前的补排一次, 之后的等下一次启动 (持续失败时不会反复排).
 
 - **影片**: 重算任务完成、且它采用出来的刮削也都做完才记. 有别的离线重算在排队 / 运行时先等, 它结束的通知里再排.
 - **演员**: 只排上次处理早于规则生效、有资料站快照的 (没有快照的离线重算处理不了, 不算「还没跑完」), 做完过的不再排. 已有别处排的刮削的等它做完再看.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -123,24 +124,47 @@ class FacetRuleRerun:
         repo: Repository,
         get_store: Callable[[], LineageStore | None],
         changes: Sequence[RuleChange] = RULE_CHANGES,
+        *,
+        started_at: datetime | None = None,
     ) -> None:
         self._repo = repo
         self._get_store = get_store
         self._all = tuple(changes)
         self._changes = tuple(c for c in changes if c.subject == "facet")
         self._actor_changes = tuple(c for c in changes if c.subject == "actor")
+        self.started_at = started_at or datetime.now(UTC)
+        """程序这次启动的时刻 (重建 worker 时沿用). 失败 / 被打断在它之前的可以再排一次, 之后的等下一次启动: 同一次运行里不反复重排."""
         self._finished = False
         """全部登记都记完了: 只是省掉之后每次分组通知的查询, 换了实例会重新查出同样的结论."""
 
     async def queue(self) -> int | None:
         """启动时调用: 按「影片 → 演员 → 分类」的先后排还没重跑过的登记, 返回新排的演员 / 分类分组 id; 没排返回 ``None``."""
-        return await self._advance(startup=True)
+        return await self._advance()
 
     async def on_groups(self, group_ids: Sequence[int]) -> None:
         """分组通知: 有任务做完了, 看看能不能往下走. 判断只看库里的状态, 不看是哪一组."""
-        await self._advance(startup=False)
+        await self._advance()
 
-    async def _advance(self, *, startup: bool) -> int | None:
+    def _retryable(self, finished_at: datetime | None) -> bool:
+        return finished_at is None or finished_at < self.started_at
+
+    async def _busy(self) -> bool:
+        return await self._repo.recompute_busy() or await self._repo.rerun_active(
+            (ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE)
+        )
+
+    async def underway(self) -> bool:
+        """整串重跑 (影片 → 演员 → 分类) 还没走完: 给要等它走完的钩子 (批量刮削后的查重、NFO 过期检查) 问.
+
+        没有在跑的就先往下排一步再看: 光看「有没有在跑」, 会在两步之间的空当误以为走完了."""
+        if self._get_store() is None or self._finished:
+            return False
+        if await self._busy():
+            return True
+        await self._advance()
+        return await self._busy()
+
+    async def _advance(self) -> int | None:
         store = self._get_store()
         if store is None or self._finished:
             return None
@@ -151,20 +175,20 @@ class FacetRuleRerun:
         if await self._repo.recompute_busy():
             return None
         if pending_movie_rules(done, self._all):
-            done |= await self._advance_movies(store, done, startup=startup)
+            done |= await self._advance_movies(store, done)
             if pending_movie_rules(done, self._all):
                 return None
         if pending := [c for c in self._actor_changes if c.id not in done]:
-            step = await self._advance_actors(store, pending, startup=startup)
+            step = await self._advance_actors(store, pending)
             if step.blocks:
                 return step.group_id
-        return await self._advance_facets(store, done, startup=startup)
+        return await self._advance_facets(store, done)
 
     async def _mark(self, store: LineageStore, ids: Sequence[str], *, run_id: str, task_id: int | None = None) -> None:
         if ids and Path(store.path).exists():
             await mark_rerun(store, ids, run_id=run_id, task_id=task_id)
 
-    async def _advance_movies(self, store: LineageStore, done: set[str], *, startup: bool) -> set[str]:
+    async def _advance_movies(self, store: LineageStore, done: set[str]) -> set[str]:
         """记下已经重算并采用完的影片登记; 还有剩的就排重算. 返回这次记下的. 调用时没有离线重算与采用在跑."""
         recomputes = await self._repo.rule_recomputes()
         marked: set[str] = set()
@@ -180,16 +204,19 @@ class FacetRuleRerun:
         if not left:
             return marked
         latest = next((r for r in recomputes if r.rule_ids & left), None)
-        if (startup or latest is None) and await queue_rule_rerun(self._repo, store, self._all) is None:
+        if (latest is None or self._retryable(latest.finished_at)) and await queue_rule_rerun(
+            self._repo, store, self._all
+        ) is None:
             return marked if await self._repo.has_live_metadata() else marked | left  # 库里没有影片: 没有可重算的
         return marked
 
-    async def _advance_actors(self, store: LineageStore, pending: Sequence[RuleChange], *, startup: bool) -> _ActorStep:
+    async def _advance_actors(self, store: LineageStore, pending: Sequence[RuleChange]) -> _ActorStep:
         if await self._repo.rerun_active([ACTOR_RERUN_SOURCE]):
             return _ActorStep(blocks=True)
         ids = [c.id for c in pending]
         groups = await self._repo.rerun_groups(ACTOR_RERUN_SOURCE, ids)
-        if groups and not startup and groups[0][1].get(_UNFINISHED_PARAM):
+        retry = bool(groups) and not await self._repo.group_finished_since(groups[0][0], self.started_at)
+        if groups and not retry and groups[0][1].get(_UNFINISHED_PARAM):
             return _ActorStep(blocks=False)
         outcomes = await self._repo.actor_rerun_outcomes([group_id for group_id, _ in groups])
         stale = await self._repo.stale_actor_ids(max(c.effective_at for c in pending))
@@ -203,7 +230,7 @@ class FacetRuleRerun:
             if await self._repo.actors_with_snapshots([i for i in untried if i in elsewhere], limit=1):
                 return _ActorStep(blocks=True)  # 在别处排着: 入队层会复用那条, 等它做完再看
         few = len(failed) <= _tolerance(len(outcomes)) or len(groups) >= MAX_ACTOR_ATTEMPTS
-        if failed and not few and startup:
+        if failed and not few and retry:
             return await self._queue_actors(ids, failed)
         if groups:
             await self._note_failures(groups[0][0], outcomes, unfinished=bool(failed) and not few)
@@ -236,7 +263,7 @@ class FacetRuleRerun:
         await self._repo.update_group_params(group_id, {FAILED_ACTORS_PARAM: people, _UNFINISHED_PARAM: unfinished})
         logger.warning("actor rule rerun left failures", group_id=group_id, failed=people, unfinished=unfinished)
 
-    async def _advance_facets(self, store: LineageStore, done: set[str], *, startup: bool) -> int | None:
+    async def _advance_facets(self, store: LineageStore, done: set[str]) -> int | None:
         await self._mark(store, [c.id for c in self._changes if not c.plans and c.id not in done], run_id="verified")
         pending = [c for c in self._changes if c.plans and c.id not in done]
         if not pending or await self._repo.rerun_active([FACET_RERUN_SOURCE]):
@@ -249,7 +276,7 @@ class FacetRuleRerun:
         waiting: list[str] = []
         for change in pending:
             groups = {group_id for group_id, _ in await self._repo.rerun_groups(FACET_RERUN_SOURCE, [change.id])}
-            tried = {_task_key(r.type, r.payload): r.status for r in rows if r.group_id in groups}
+            tried = {_task_key(r.type, r.payload): r.finished_at for r in rows if r.group_id in groups}
             finished = {
                 _task_key(r.type, r.payload) for r in rows if r.group_id in groups and r.status is TaskStatus.DONE
             }
@@ -259,7 +286,7 @@ class FacetRuleRerun:
                 await self._mark(store, [change.id], run_id=f"group:{max(groups)}" if groups else "")
                 logger.info("rule rerun finished", source=FACET_RERUN_SOURCE, rule_changes=[change.id])
                 continue
-            queueable = {key: task for key, task in left.items() if startup or key not in tried}
+            queueable = {key: task for key, task in left.items() if key not in tried or self._retryable(tried[key])}
             if queueable:
                 waiting.append(change.id)
                 missing |= queueable

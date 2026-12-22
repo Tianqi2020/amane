@@ -70,7 +70,7 @@
 
 ## 过期检查 `OUTPUTS_STALE_CHECK`
 
-`POST /outputs/stale-check` 提交 (同类只许一个, 已有时 409); `GET /outputs/stale?status=` 分页看逐条结果 (`needs_rewrite` = `stale_values` + `stale_settings`). 只读 `outputs.db` / `lineage.db` / 主库, **不读 NAS** (所以不与整理等互斥), 不改文件, **不排整理** (整理只由用户本人发起). 每份当前 NFO 得到状态 (`lineage/basis.py::classify`), 写进 `output_staleness`:
+`POST /outputs/stale-check` 提交 (同类只许一个, 已有时 409); `GET /outputs/stale?status=` 分页看逐条结果 (`needs_rewrite` = `stale_values` + `stale_settings`). 只读 `outputs.db` / `lineage.db` / 主库, **不读 NAS** (所以不与整理等互斥), 不改文件, **不排整理** (整理只由用户本人发起). 自动重跑 (规则登记、模型恢复后的补算) 整串做完会自动排一次全量检查 (`scheduler/outputs_stale_auto.py`); 自动入口合并 / 改名后只查受影响的片 (载荷 `metadata_ids`, `handlers/nfo_follow.py`), 不写媒体库. 每份当前 NFO 得到状态 (`lineage/basis.py::classify`), 写进 `output_staleness`:
 
 | 状态 | 含义 |
 |---|---|

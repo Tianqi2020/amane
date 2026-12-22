@@ -170,6 +170,8 @@ class AsyncWorker:
         get_hot: Callable[[], HotSettings] | None = None,
         external_active: Callable[[], int] | None = None,
         on_groups_settled: Callable[[Sequence[int]], Awaitable[None]] | None = None,  # (fork)
+        on_groups_closing: Callable[[Sequence[int]], Awaitable[None]]
+        | None = None,  # (fork) 程序关闭时代替 on_groups_settled
         max_parked: int = 0,
         extra_held_types: Callable[[], Collection[TaskType]]
         | None = None,  # (fork) 运行时才知道的搁置类型 (翻译后端在等条件)
@@ -207,7 +209,12 @@ class AsyncWorker:
                 event_bus,
                 before_emit=repo.refresh_task_group_status
                 if on_groups_settled is None  # (fork) 分组状态刷新后再挂批量刮削后的自动查重
-                else chain_after(repo.refresh_task_group_status, on_groups_settled),
+                else chain_after(
+                    repo.refresh_task_group_status,
+                    on_groups_settled,
+                    closing=lambda: self._shutting_down,
+                    on_closing=on_groups_closing,
+                ),
             )
             if event_bus
             else None

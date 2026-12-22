@@ -112,6 +112,27 @@ async def test_queues_one_check_after_the_whole_rerun_chain_finishes_when_nfo_re
     assert len(await _stale_tasks(repo)) == 1  # 同一分组只排一次
 
 
+@pytest.mark.asyncio
+async def test_the_next_step_is_queued_before_deciding_the_chain_is_over(repo: Repository, store: OutputsStore) -> None:
+    """重跑的钩子刚看完「还有一条采用在跑」它就做完了: 这里先让重跑往下走一步, 真没有下一步了才查."""
+    _record_nfo(store)
+    await _rerun_group(repo, finish=True)
+    steps: list[int] = []
+
+    async def underway() -> bool:
+        if steps:
+            return False
+        steps.append(await _rerun_group(repo, finish=False, source=FACET_RERUN_SOURCE, kind=TaskGroupKind.SYSTEM))
+        return True
+
+    auto = OutputsStaleAuto(repo, underway)
+    await auto.on_groups([])
+    assert len(steps) == 1 and await _stale_tasks(repo) == []
+    await _finish_all(repo)
+    await auto.on_groups([])
+    assert len(await _stale_tasks(repo)) == 1
+
+
 @pytest.mark.parametrize(
     ("source", "kind"),
     [
@@ -133,13 +154,26 @@ async def test_every_automatic_rerun_is_followed_by_a_check_even_after_a_restart
 
 
 @pytest.mark.asyncio
+async def test_a_rerun_that_was_interrupted_before_doing_anything_needs_no_check(
+    repo: Repository, store: OutputsStore
+) -> None:
+    _record_nfo(store)
+    await _rerun_group(repo, finish=False)
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id is not None
+    await repo.fail_task(claimed.id, error="重启")
+    await OutputsStaleAuto(repo).on_groups([])
+    assert await _stale_tasks(repo) == []
+
+
+@pytest.mark.asyncio
 async def test_a_check_already_running_does_not_swallow_the_new_one(repo: Repository, store: OutputsStore) -> None:
     _record_nfo(store)
     await repo.queue_outputs_stale_check()
     assert await repo.claim_next_task() is not None
     await _rerun_group(repo, finish=False)
     await repo.claim_next_task()
-    scrape = (await repo.find_tasks(task_types=[TaskType.SCRAPE]))[0]
+    (scrape,) = await repo.find_tasks(task_types=[TaskType.SCRAPE])
     assert scrape.id is not None
     await repo.complete_task(scrape.id, {})
     await OutputsStaleAuto(repo).on_groups([])

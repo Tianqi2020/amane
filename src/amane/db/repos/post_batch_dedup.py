@@ -9,7 +9,7 @@ from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import case, func, update
+from sqlalchemy import and_, case, func, or_, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -98,6 +98,25 @@ async def _verdict(
     return (_Verdict(False, True) if busy is not None else _Verdict(True)), group
 
 
+async def _already_checked(session: AsyncSession, group_id: int) -> set[tuple[TaskType, str | None]]:
+    """(fork) 这个分组的任务都做完之后才开始 (或还在排队) 的查重: (类型, 分类). 规则重跑的分类步骤常常刚查过同样几类, 不必再查一遍.
+    失败的不算; ``ACTOR_DUP_MERGE`` 只试跑的不算."""
+    since = (await session.exec(select(func.max(col(Task.finished_at))).where(col(Task.group_id) == group_id))).one()
+    if since is None:
+        return set()
+    rows = await session.exec(
+        select(col(Task.type), func.json_extract(col(Task.payload), "$.kind")).where(
+            col(Task.type).in_((TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE)),
+            or_(
+                col(Task.status) == TaskStatus.QUEUED,
+                and_(col(Task.status).in_((TaskStatus.RUNNING, TaskStatus.DONE)), col(Task.started_at) >= since),
+            ),
+            func.coalesce(func.json_extract(col(Task.payload), "$.dry_run"), 0) == 0,
+        )
+    )
+    return {(task_type, None if kind is None else str(kind)) for task_type, kind in rows.all()}
+
+
 class PostBatchDedupRepoMixin(RepositoryMixinBase):
     async def _mark_post_dedup_pending(self, group_id: int, *, session: AsyncSession | None = None) -> None:
         """给推迟的分组写「待查重」标记 (已排过 / 已有标记的不动); 传入 ``session`` 时在它的写事务里写 (调用方负责持锁)."""
@@ -152,15 +171,20 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         min_tasks: int,
         wanted: Sequence[tuple[TaskType, dict[str, object]]],
         ignore_types: Collection[TaskType] = (),
+        *,
+        hold: bool = False,
     ) -> PostBatchOutcome:
         """分组 ``group_id`` 已没有排队 / 运行中的任务 (``ignore_types`` 里的不算)、做完的刮削类任务不少于 ``min_tasks``、
         全局没有在跑的刮削、还没排过自动查重时, 排 ``wanted``.
 
-        先只读判断 (不拿写锁), 满足了再拿写锁复核并写. 同类型同载荷已有排队 / 运行中的不重复排.
+        ``hold``: 满足条件也先推迟 (规则重跑还没走完, 它的分类步骤会查同样几类). 先只读判断 (不拿写锁), 满足了再拿写锁复核并写.
+        这批做完之后已经有同类查重的那几类不再排 (``_already_checked``).
         满足前几条才写标记: 分组还没做完时不动它; 全局还有刮削在跑时 ``deferred`` 为真, 调用方等下一次通知再来.
         """
         async with self._session() as session:
             verdict, _group = await _verdict(session, group_id, min_tasks, ignore_types)
+        if hold and verdict.ready:
+            verdict = _Verdict(False, True)
         if not verdict.ready:
             if verdict.deferred:
                 await self._mark_post_dedup_pending(group_id)
@@ -185,20 +209,13 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
                     }
                 )
             )
-            pending: list[_PendingTask] = []
+            checked = await _already_checked(session, group_id)
             target_group = await _loose_group_id(session, system=True)
-            for task_type, payload in wanted:
-                body = _payload_dict(payload)
-                running = (
-                    await session.exec(
-                        select(col(Task.payload)).where(
-                            col(Task.type) == task_type, col(Task.status).in_(_ACTIVE_STATUSES)
-                        )
-                    )
-                ).all()
-                if any(existing == body for existing in running):
-                    continue
-                pending.append(_PendingTask(task_type, body, 0, None, target_group))
+            pending = [
+                _PendingTask(task_type, _payload_dict(payload), 0, None, target_group)
+                for task_type, payload in wanted
+                if (task_type, payload.get("kind")) not in checked
+            ]
             created = await _insert_tasks(session, pending)
             await session.commit()
         if created:
@@ -213,7 +230,9 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             kind_of = func.json_extract(col(Task.payload), "$.kind")
             covered = case(
-                (col(Task.status).in_((TaskStatus.DONE, TaskStatus.RUNNING)), col(Task.started_at)), else_=None
+                (col(Task.status).in_((TaskStatus.DONE, TaskStatus.RUNNING)), col(Task.started_at)),
+                (col(Task.status) == TaskStatus.QUEUED, now),  # 还没开始的会查到现在为止的全部
+                else_=None,
             )
             rows = await session.exec(
                 select(kind_of, func.max(col(Task.created_at)), func.max(covered))

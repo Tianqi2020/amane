@@ -486,14 +486,41 @@ async def test_next_start_after_a_facet_failure_runs_only_what_is_missing(
             await repo.fail_task(claimed.id, error="boom")
         else:
             await repo.complete_task(claimed.id, {})
-    rerun = _rerun(repo, lineage, *changes)
-    await rerun.on_groups([group_id])
+    rebuilt = FacetRuleRerun(repo, lambda: lineage, changes, started_at=datetime(2026, 1, 1, tzinfo=UTC))
+    await rebuilt.on_groups([group_id])  # 改设置重建的 worker 沿用程序启动的时刻: 本次运行里失败的不重排
     assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
-    again = await rerun.queue()
+    again = await _rerun(repo, lineage, *changes).queue()
     assert again is not None
     assert [t.payload for t in await repo.find_tasks(group_id=again)] == [failed]
     await _finish_all(repo, again)
     await _rerun(repo, lineage, *changes).on_groups([again])
+    assert await rerun_rule_ids(lineage) == {"N1"}
+
+
+@pytest.mark.asyncio
+async def test_facets_interrupted_by_a_restart_are_queued_again_after_the_leftover_one(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    """分类做到一半重启: 在跑的标成失败, 还在排队的照常做. 启动时因为「还有在排队的」不能补, 等它做完的通知一到就要补, 不等下一次启动."""
+    await _movie(repo)
+    changes = (_facet("N1", "dedup"),)
+    group = await _rerun(repo, lineage, *changes).queue()
+    assert group is not None
+    for _ in range(5):
+        claimed = await repo.claim_next_task()
+        assert claimed is not None
+    await repo.recover_interrupted_tasks([TaskType.SCRAPE])
+    restarted = _rerun(repo, lineage, *changes)
+    assert await restarted.queue() is None  # 还有一条在排队
+    leftover = await repo.claim_next_task()
+    assert leftover is not None and leftover.id is not None
+    await repo.complete_task(leftover.id, {})
+    await restarted.on_groups([group])
+    (again,) = {t.group_id for t in await repo.find_tasks(statuses=[TaskStatus.QUEUED])}
+    assert again is not None and again != group
+    assert len(await repo.find_tasks(group_id=again)) == 5
+    await _finish_all(repo, again)
+    await restarted.on_groups([again])
     assert await rerun_rule_ids(lineage) == {"N1"}
 
 
@@ -514,6 +541,22 @@ async def test_group_notifications_never_load_whole_groups(
     monkeypatch.setattr(repo, "find_tasks", forbidden)
     monkeypatch.setattr(repo, "stale_actor_ids", forbidden)
     await rerun.on_groups([group])
+
+
+@pytest.mark.asyncio
+async def test_underway_pushes_the_chain_on_before_saying_it_is_over(repo: Repository, lineage: LineageStore) -> None:
+    """别的钩子 (批量查重、过期检查) 问「重跑走完没有」: 没有在跑的就先往下排一步, 不会夹在两步之间误以为走完了."""
+    await _movie(repo)
+    await _actor(repo)
+    rerun = _rerun(repo, lineage, _movie_change("M1"), _actor_change("A1"), _facet("F1", "dedup"))
+    await rerun.queue()
+    for task_type in (TaskType.RECOMPUTE, TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP):
+        assert await rerun.underway() is True
+        tasks = await repo.find_tasks(task_types=[task_type], statuses=[TaskStatus.QUEUED])
+        assert tasks and tasks[0].group_id is not None
+        await _finish_all(repo, tasks[0].group_id)
+    assert await rerun.underway() is False
+    assert await rerun_rule_ids(lineage) == {"M1", "A1", "F1"}
 
 
 @pytest.mark.asyncio

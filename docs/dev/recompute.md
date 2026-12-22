@@ -52,7 +52,15 @@
 
 ## 规则登记与自动重跑
 
-改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change: none <理由>`. 开发版启动时 (`app/bootstrap.py`, worker 启动前) `handlers/rule_rerun.py::queue_rule_rerun` 对还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 跑完记下这些登记已重跑, 并对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 取消 / 失败不记已重跑 (下次启动再排), 已有离线重算在排队 / 运行时这次不排. 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
+改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change: none <理由>`. 还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 由 `handlers/rule_rerun.py::queue_rule_rerun` 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
+
+演员登记 (`subject=actor`) 与分类登记 (`lineage/rule_changes_facet.py`) 同样自动重跑, 三类依次排: **影片 → 演员 → 分类 → NFO 过期检查**, 由 `handlers/facet_rule_rerun.py::FacetRuleRerun` 调度. 启动时 (worker 启动前) 与每次分组通知走同一段代码, 只看库里的状态 (任务、分组、已重跑记录), 重启与改设置 (重建 worker) 都接着做:
+
+- 影片登记在重算与它采用出来的刮削都做完之后才记已重跑; 有别的离线重算在跑就等它. 重算被打断的从那次运行记下的位置续跑 (规则与代码都没变时).
+- 演员只排上次处理早于规则生效、有资料站快照的. 失败不超过 5 位或 5% (取大的), 或已试满 3 组, 照样记已重跑, 名单写进分组参数 `failed_actors`; 失败更多的不记, 下次启动只补失败的. 两种都不挡分类.
+- 分类有任务失败的不记, 下次启动只补没做成的几条.
+- 失败 / 被打断的看失败时刻: 早于程序这次启动的补排一次, 之后的等下次启动, 同一次运行里不反复重排.
+- 整串没走完时批量刮削后的查重与过期检查都先等 (`FacetRuleRerun.underway`); 分类步骤查过的几类不再另查. 过期检查整串只做一次. 程序关闭过程中不排新任务.
 
 ## 存量与验收
 

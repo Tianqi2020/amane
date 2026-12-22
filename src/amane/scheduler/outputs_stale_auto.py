@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING
 
 import structlog
@@ -43,8 +43,10 @@ SOURCES: dict[TaskGroupKind, tuple[str, ...]] = {
 
 
 class OutputsStaleAuto:
-    def __init__(self, repo: Repository) -> None:
+    def __init__(self, repo: Repository, underway: Callable[[], Awaitable[bool]] | None = None) -> None:
         self._repo = repo
+        self._underway = underway
+        """规则重跑整串走完没有 (``FacetRuleRerun.underway``)."""
 
     @staticmethod
     async def _has_nfo_records() -> bool:
@@ -61,6 +63,8 @@ class OutputsStaleAuto:
             for group_id in await self._repo.rerun_groups_without_flag(kind, sources, STALE_CHECK_FLAG)
         ]
         if not unchecked or await self._repo.rerun_active([s for sources in SOURCES.values() for s in sources]):
+            return
+        if self._underway is not None and await self._underway():
             return
         if not await self._has_nfo_records():
             return  # 没有整理记录 (落盘前): 没有可过期的; 不写标记, 之后落盘了仍会触发
