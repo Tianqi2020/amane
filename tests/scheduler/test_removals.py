@@ -362,15 +362,60 @@ class TestMoves:
         await _until_idle(service._removals, 1)
         assert {task.payload["path"] for task in await repo.list_tasks()} == {str(paths[1].parent)}
 
+    async def test_many_targets_registered_first_do_not_alert(self, service, repo, root, alerts):
+        """改名后先扫描、移动事件后到, 数量超过自动删除的上限: 旧行并入新行, 不搁置也不提醒."""
+        lib_id, paths = await _library(repo, root, 12)
+        moved = [root / "new" / path.name for path in paths]
+        moved[0].parent.mkdir()
+        for path, dest in zip(paths, moved, strict=True):
+            path.rename(dest)
+            await repo.create_media_file(library_id=lib_id, path=str(dest), size=16)
+        for path, dest in zip(paths, moved, strict=True):
+            await service._on_file_moved(path, dest, lib_id)
+        await _until_idle(service._removals, lib_id)
+        assert set(await self._ids(repo)) == {str(dest) for dest in moved}
+        assert alerts.items() == []
+
+    async def test_source_still_on_disk_is_not_merged(self, service, repo, root):
+        """报了移动但源文件还在 (同样大小): 两行都留着, 不搬刮削关联."""
+        lib_id, paths = await _library(repo, root, 6)
+        ids = await self._ids(repo)
+        meta = await repo.upsert_metadata("ABC-000", title="t")
+        source, target = ids[str(paths[0])], ids[str(paths[1])]
+        assert source is not None and target is not None
+        await repo.update_media_file(source, metadata_id=meta.id, status=MediaFileStatus.SCRAPED)
+        await service._on_file_moved(paths[0], paths[1], lib_id)
+        await _until_idle(service._removals, lib_id)
+        assert await self._ids(repo) == ids
+        kept = await repo.get_media_file(target)
+        assert kept is not None and kept.metadata_id is None
+
+    async def test_late_event_registers_untracked_target(self, service, repo, root):
+        """迟到的 A→B: A 上已是别的文件 (那一行不动), B 上的文件还没登记过则登记."""
+        lib_id, paths = await _library(repo, root, 6)
+        ids = await self._ids(repo)
+        target = root / "B-001.mp4"
+        target.write_bytes(b"y" * 30)
+        await service._on_file_moved(paths[0], target, lib_id)
+        after = await self._ids(repo)
+        assert after.keys() == {*ids, str(target)}
+        assert {path: after[path] for path in ids} == ids
+
+    @pytest.mark.parametrize("size", [16, None])
     @pytest.mark.parametrize("same_file", [True, False])
-    async def test_target_registered_first_inherits_scrape(self, service, repo, root, same_file: bool):
-        """扫描先登记了移动后的位置 (还没刮削), 移动事件后到: 补上原行的刮削关联. 目标不是这份文件时不补."""
+    async def test_target_registered_first_inherits_scrape(
+        self, service, repo, root, same_file: bool, size: int | None
+    ):
+        """扫描先登记了移动后的位置 (还没刮削), 移动事件后到: 补上原行的刮削关联. 目标不是这份文件时不补.
+
+        没有大小可比的行 (``.strm``) 只看目标在、源不在.
+        """
         lib_id, paths = await _library(repo, root, 6)
         meta = await repo.upsert_metadata("ABC-000", title="t")
         source = await repo.get_media_file_by_path(str(paths[0]))
         target = await repo.get_media_file_by_path(str(paths[1]))
         assert source is not None and source.id is not None and target is not None and target.id is not None
-        await repo.update_media_file(source.id, metadata_id=meta.id, status=MediaFileStatus.SCRAPED)
+        await repo.update_media_file(source.id, metadata_id=meta.id, status=MediaFileStatus.SCRAPED, size=size)
         paths[0].unlink() if same_file else paths[0].replace(paths[1])
         if not same_file:
             paths[1].write_bytes(b"y" * 30)
@@ -378,7 +423,7 @@ class TestMoves:
         await _until_left(repo, paths[1:])
         kept = await repo.get_media_file(target.id)
         assert kept is not None
-        assert kept.metadata_id == (meta.id if same_file else None)
+        assert kept.metadata_id == (meta.id if same_file or size is None else None)
 
     @pytest.mark.parametrize("moved_on", [False, True])
     async def test_late_events_after_organize_relay(self, service, repo, root, moved_on: bool):
@@ -463,7 +508,7 @@ class TestMoves:
         )
 
     async def test_moved_over_file_being_organized(self, service, repo, root):
-        """目标行有未收尾的整理意图: 照样留着, 源路径核对后删除."""
+        """目标行有未收尾的整理意图: 照样留着, 源行并入."""
         lib_id, paths = await _library(repo, root, 6)
         ids = await self._ids(repo)
         busy = ids[str(paths[1])]
@@ -478,7 +523,6 @@ class TestMoves:
         )
         paths[0].replace(paths[1])
         await service._on_file_moved(paths[0], paths[1], lib_id)
-        assert service._removals.waiting(lib_id) == {str(paths[0]), str(paths[1])}
         await self._until_ids(repo, {p: ids[str(p)] for p in paths[1:]})
         assert await repo.get_organize_intent(busy) is not None
 
@@ -593,8 +637,28 @@ class TestCloudDrive:
         left = {media.path: media.id for media in await repo.list_media_files(limit=None)}
         assert left == {str(paths[1]): ids[str(paths[0])], **{str(p): ids[str(p)] for p in paths[2:]}}
 
-    async def test_relayed_directory_renames(self, service, repo, root):
-        """d1 改成 d2、d0 又改成 d1, 分两次通知, 目录里有同名文件: 各行跟各的文件."""
+    async def test_overwriting_upload_before_mount_refreshes(self, service, repo, seeded):
+        """本地挂载还是旧样子 (A 与 B 都在, 大小各不相同): 照通知改路径, 不当成迟到的事件."""
+        _, paths = seeded
+        ids = {media.path: media.id for media in await repo.list_media_files(limit=None)}
+        paths[1].write_bytes(b"y" * 30)
+        await service.ingest_clouddrive(self._delete("/d01/ABC-001.mp4", is_dir=False))
+        await service.ingest_clouddrive(
+            [
+                CloudDriveChange(
+                    action="rename",
+                    is_dir=False,
+                    source_file="/115open/lib/d00/ABC-000.mp4",
+                    destination_file="/115open/lib/d01/ABC-001.mp4",
+                )
+            ]
+        )
+        left = {media.path: media.id for media in await repo.list_media_files(limit=None)}
+        assert left == {str(paths[1]): ids[str(paths[0])], **{str(p): ids[str(p)] for p in paths[2:]}}
+
+    @pytest.mark.parametrize("mount_refreshed", [True, False])
+    async def test_relayed_directory_renames(self, service, repo, root, mount_refreshed: bool):
+        """d1 改成 d2、d0 又改成 d1, 分两次通知, 目录里有同名文件: 各行跟各的文件, 本地挂载刷新没有都一样."""
         lib = await repo.create_library(
             name="lib",
             path=str(root),
@@ -612,8 +676,9 @@ class TestCloudDrive:
                 media = await repo.create_media_file(library_id=lib.id, path=str(path), size=16 + number)
                 ids[str(root / f"d{number + 1}" / path.name)] = media.id
         await service.start()
-        (root / "d1").rename(root / "d2")
-        (root / "d0").rename(root / "d1")
+        if mount_refreshed:
+            (root / "d1").rename(root / "d2")
+            (root / "d0").rename(root / "d1")
 
         def renamed(number: int) -> list[CloudDriveChange]:
             source, dest = f"/115open/lib/d{number}", f"/115open/lib/d{number + 1}"

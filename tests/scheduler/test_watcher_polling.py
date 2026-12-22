@@ -11,14 +11,12 @@ from pathlib import Path
 
 import pytest
 from watchdog.events import DirDeletedEvent, FileCreatedEvent, FileMovedEvent
+from watchdog.observers.api import EventEmitter
 
 from amane.scheduler.watcher import FileWatcher, _Handler
 from amane.scheduler.watcher_polling import TreeSnapshot, _WalkStoppedError, compare
 from tests.flaky_share import DISCONNECT_ERRORS, FlakyShare
 from tests.helpers import wait_for
-
-if sys.platform == "win32":
-    from amane.scheduler.watcher_win import _HandleOwnerEmitter
 
 _ROUNDS = 0.6
 """观察「没有发生」时等待的秒数: 轮询间隔 0.05 秒, 足够走完多轮."""
@@ -316,6 +314,19 @@ def test_move_survives_removal_of_source_directory():
     assert list(handler._pending_dir_deletes) == ["/lib/old"]
 
 
+def test_relay_through_removed_directory_keeps_both_moves():
+    """在一个目录里中转后移走, 中转目录随后被删: 两步移动都要生效, 不能把源路径记成删除."""
+    handler = _Handler(library_id=1, root="/lib")
+    handler.on_moved(FileMovedEvent("/lib/in/a.mp4", "/lib/tmp/a.mp4"))
+    handler.on_moved(FileMovedEvent("/lib/tmp/a.mp4", "/lib/out/a.mp4"))
+    handler.on_deleted(DirDeletedEvent("/lib/tmp"))
+    assert [(src, dest) for dest, (src, _) in handler._pending_moves.items()] == [
+        ("/lib/in/a.mp4", "/lib/tmp/a.mp4"),
+        ("/lib/tmp/a.mp4", "/lib/out/a.mp4"),
+    ]
+    assert handler._pending_deletes == {}
+
+
 def test_move_into_directory_removed_afterwards_reports_source():
     """移进去的目录随后被删: 源路径上的文件也没了."""
     handler = _Handler(library_id=1, root="/lib")
@@ -443,15 +454,17 @@ class TestNativeRevive:
         other.mkdir()
         watcher = self._watcher(root)
         watcher.watch(str(other), library_id=2)
+        assert watcher._observer is not None
+        emitter_class = type(next(iter(watcher._observer.emitters)))
         left = iter(range(fails))
-        original = _HandleOwnerEmitter.start
+        original = emitter_class.start
 
-        def flaky(emitter: _HandleOwnerEmitter) -> None:
+        def flaky(emitter: EventEmitter) -> None:
             if emitter.watch.path == str(root) and next(left, None) is not None:
                 raise OSError(22, "share disconnected", str(root), 64)
             original(emitter)
 
-        monkeypatch.setattr(_HandleOwnerEmitter, "start", flaky)
+        monkeypatch.setattr(emitter_class, "start", flaky)
         watcher.start()
         try:
             assert watcher.is_running

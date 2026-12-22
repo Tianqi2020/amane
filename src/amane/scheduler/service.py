@@ -18,7 +18,7 @@ from ..handlers._common import inherit_scrape, refresh_external_subtitle, regist
 from ..handlers.duration_review import recheck_after_removal
 from ..handlers.models import RefreshPayload, ScanMode, ScrapePayload
 from ..library import LibraryFileKind, LibraryScan
-from ..library.presence import Presence, RootState, probe_path, probe_root
+from ..library.presence import Presence, RootState, confirm_missing, probe_path, probe_root
 from ..library.rules import POINTER_EXTENSIONS, media_file_size
 from ..library.watch_suspension import get_watch_suspension, grace_for_debounce
 from ..parsing import parse_file_info
@@ -758,44 +758,50 @@ class WatcherService:
             pass
 
     @staticmethod
-    async def _still_in_place(media: MediaFile, src: Path, dest: Path, *, lagging: bool) -> bool:
+    async def _still_in_place(media: MediaFile, src: Path, dest: Path) -> bool:
         """(fork) ``src`` 的行说的就是现在 ``src`` 上的文件, 不是移走的那份.
 
         整理把 A 挪到 B、又把 Z 挪到 A 并各自改好了路径, 监控随后才报告 A→B: 此时 A 上登记的是 Z.
-        ``lagging``: 本地挂载的目录缓存可能滞后, 看不到 ``dest`` 不说明问题.
         """
         if media.size is None or await asyncio.to_thread(probe_path, src) is not Presence.PRESENT:
             return False
         if await media_file_size(src) != media.size:
             return False
-        dest_size = await media_file_size(dest)
-        return not lagging if dest_size is None else dest_size != media.size
+        return await media_file_size(dest) != media.size
 
     async def _keep_occupant(self, media: MediaFile, occupant: MediaFile, library_id: int) -> None:
         """(fork) 移动的目标路径已登记着另一行: 不凭移动事件删任何一行.
 
         那一行可能就是这份文件 (整理或扫描先登记了), 也可能是用新文件原位替换, 它的刮削关联要留着.
-        源路径交给核对队列, 确认不在才删; 确实是这份文件时, 目标行缺少的刮削字段从源行补上.
+        目标上确实是移来的这份、源路径确认不在时, 目标行缺少的刮削字段从源行补上, 源行并入目标行; 否则源路径交给核对队列.
         """
         logger.info("move target already tracked, kept", path=occupant.path, media_file_id=occupant.id, src=media.path)
+        library = await self._repo.get_library(library_id)
+        root = library.root_for(media.path) if library is not None else Path(media.path).anchor
         if (
-            media.size is not None
-            and await media_file_size(Path(occupant.path)) == media.size
-            and await asyncio.to_thread(probe_path, media.path) is Presence.ABSENT
+            # ``.strm`` 与还没读到大小的行没有大小可比, 目标在、源不在即可: 只补缺少的字段, 不覆盖已有关联.
+            (media.size is None or await media_file_size(Path(occupant.path)) == media.size)
+            and await asyncio.to_thread(probe_path, occupant.path) is Presence.PRESENT
+            and (await confirm_missing({0: media.path}, root)).absent
         ):
             await inherit_scrape(self._repo, occupant, media)
+            await self._delete_row(media)
+        else:
+            self._removals.submit(library_id, media.path)
         # 目标路径一并核对: 文件在, 大小变了就排扫描更新 (见 ``_sync_replaced``).
-        self._removals.submit(library_id, media.path)
         self._removals.submit(library_id, occupant.path)
 
     async def _move_row(self, src: Path, dest: Path, library_id: int, *, lagging: bool = False) -> bool:
-        """把 ``src`` 的行改到 ``dest``. 没有可改的行时返回假, 调用方把 ``dest`` 当新文件登记."""
+        """把 ``src`` 的行改到 ``dest``. 没有可改的行时返回假, 调用方把 ``dest`` 当新文件登记.
+
+        ``lagging``: 本地挂载的目录缓存可能滞后, 两个路径都还是移动之前的样子, 不能据磁盘判断事件是不是迟到的.
+        """
         src_str, dest_str = str(src), str(dest)
         async with self._move_lock:
             media = await self._repo.get_media_file_by_path(src_str)
             if media is None:
                 return False
-            if await self._still_in_place(media, src, dest, lagging=lagging):
+            if not lagging and await self._still_in_place(media, src, dest):
                 logger.info("late move ignored, row matches current file", path=src_str, media_file_id=media.id)
                 return await asyncio.to_thread(probe_path, dest) is not Presence.PRESENT
             assert media.id is not None

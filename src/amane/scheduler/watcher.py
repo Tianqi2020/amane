@@ -115,10 +115,11 @@ class _Handler(FileSystemEventHandler):
         self._pending_deletes = {
             path: ts for path, ts in self._pending_deletes.items() if not path_is_under(path, root)
         }
-        # (fork) 移到别处之后原目录被删: 移动仍要生效. 移进来之后目标被删: 源路径上的文件也没了, 改记为删除.
+        # (fork) 移到别处之后原目录被删: 移动仍要生效, 在其中中转过的也是. 移进来之后目标被删: 源路径上的文件也没了, 改记为删除.
         moves, self._pending_moves = self._pending_moves, {}
+        relayed = {src for src, _ in moves.values()}
         for dest, (src, ts) in moves.items():
-            if not path_is_under(dest, root):
+            if dest in relayed or not path_is_under(dest, root):
                 self._pending_moves[dest] = (src, ts)
             elif not path_is_under(src, root):
                 self._pending_deletes[src] = ts
