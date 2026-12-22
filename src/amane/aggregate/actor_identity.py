@@ -64,6 +64,7 @@ from .actor_identity_rules import (
     judge_unsettled_source,
     profile_field_count,
 )
+from .actor_overview_pick import prefer_wiki_overview  # (fork)
 from .birthday_precision import PlaceholderTable
 from .name_strength import is_generic_name, is_weak_name
 
@@ -1989,6 +1990,7 @@ def merge_actor_checked(
         profile_sites=cast("list[SiteName]", sites_profile),
         image_sites=cast("list[SiteName]", sites_image),
     )
+    prefer_wiki_overview(out, {site: kept[site] for site in sites_profile})  # (fork)
 
     for site, meta in originals.items():  # 原始数据不因判定而删改: 快照里照旧记着弱页面给过的生日 / 外部编号
         if site in out.raw:

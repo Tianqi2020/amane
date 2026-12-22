@@ -110,6 +110,7 @@ from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_f
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_first_fetch import note_first_fetches  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
+from .actor_minnano_overview import add_stored_minnano_overview  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -753,6 +754,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 
+        if SiteName.MINNANO.value in cache_hits | stale_fallback:  # (fork) 旧快照没取过的经历从留存的演员页补
+            await add_stored_minnano_overview(results, payload.actor_id, actor.raw)
         # (fork) minnano 「別名」行里的作品名入库时空格已收掉: 用第一层留存的演员页原文重新认, 走缓存 / 退回旧快照的结果也剔掉
         minnano_titles = await stored_minnano_work_titles(payload.actor_id, actor.raw)
         if minnano_titles and (minnano_meta := results.get(SiteName.MINNANO)) is not None:
