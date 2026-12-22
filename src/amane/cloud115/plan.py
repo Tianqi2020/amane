@@ -30,6 +30,7 @@ from .versions import SUBTITLE
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
 
+    from ..db.cloud115_models import Cloud115OpReason
     from ..db.holds import ProcessingHoldSnapshot
     from ..db.repos.cloud115 import FileMark, FileRow
     from .classify import Classifier, JunkHit
@@ -57,17 +58,19 @@ class Cloud115PlanKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class DeleteStep:
-    kind: Cloud115PlanKind
+    kind: Cloud115PlanKind | Cloud115OpReason
     file: FileRow
     junk: JunkHit | None = None
     """垃圾: 命中的规则."""
     keeper: FileRow | None = None
     """完全相同的副本: 留下的那一份."""
+    in_pack: bool = False
+    """留下的是装着这个文件的新包."""
 
 
 @dataclass(frozen=True, slots=True)
 class MoveStep:
-    kind: Cloud115PlanKind
+    kind: Cloud115PlanKind | Cloud115OpReason
     file: FileRow
     number: str
     folders: tuple[str, ...]
@@ -253,7 +256,9 @@ def build_plan(
     films: Mapping[str, FilmFacts],
     marks: Mapping[str, FileMark],
     holds: ProcessingHoldSnapshot,
+    packed: Mapping[str, str],
 ) -> Plan:
+    """``packed``: 哪些文件原样装在重新打包的新包里 (文件 id → 新包的文件 id)."""
     rows = [row for row in files if not row.is_dir and scope.covers(row.path)]
     by_path = {row.path: row for row in rows}
     paused = paused_files(rows, holds)
@@ -268,7 +273,14 @@ def build_plan(
 
     originals = [locate(row, marks.get(row.id), scope, versions) for row in rows if row.category in FILM_CATEGORIES]
     copy_ids: set[str] = set()
-    for copy, keeper in _copies((f for f in originals if _content_key(f.row) not in untouchable), scope):
+    by_id = {row.id: row for row in rows}
+    free = [file for file in originals if _content_key(file.row) not in untouchable]
+    for file in free:
+        pack = by_id.get(packed.get(file.row.id, ""))
+        if pack is not None and not file.row.hold:
+            copy_ids.add(file.row.id)
+            plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, file.row, keeper=pack, in_pack=True))
+    for copy, keeper in _copies((f for f in free if f.row.id not in copy_ids), scope):
         copy_ids.add(copy.id)
         if not copy.hold:
             plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, copy, keeper=keeper))

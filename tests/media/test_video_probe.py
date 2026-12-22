@@ -8,7 +8,7 @@ import pytest
 from pymediainfo import MediaInfo
 from structlog.testing import capture_logs
 
-from amane.media.video_probe import _duration_seconds, _HeadReader, probe_video_size
+from amane.media.video_probe import _duration_seconds, _HeadReader, media_report, probe_video_size
 from amane.parsing import VideoSize
 
 SAMPLES = Path(__file__).parent / "video_samples"
@@ -168,3 +168,27 @@ async def test_probe_does_not_trust_duration_of_transport_stream() -> None:
 )
 def test_duration_seconds(raw: object, expected: float | None) -> None:
     assert _duration_seconds(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("sample", "has", "lacks"),
+    [
+        ("mp4_tail_3840x2160.mp4", ["3 840 pixels", "23.976", "AVC", "File size", "Overall bit rate"], []),
+        ("mkv_1280x720.mkv", ["1 280 pixels", "25.000", "Matroska"], []),
+        # 只读开头一段: 大小与时长都不是整个文件的, 不写
+        ("ts_1920x1080.ts", ["1 920 pixels", "25.000", "MPEG-TS"], ["File size", "Duration", "Overall bit rate"]),
+    ],
+)
+def test_media_report(sample: str, has: list[str], lacks: list[str]) -> None:
+    report = media_report(SAMPLES / sample, "图/示例.mp4")
+    assert report is not None and "图/示例.mp4" in report
+    assert str(SAMPLES) not in report and sample not in report
+    assert [text for text in has if text not in report] == [] and [text for text in lacks if text in report] == []
+
+
+def test_media_report_unreadable(tmp_path: Path) -> None:
+    assert media_report(tmp_path / "没有.mp4", "没有.mp4") is None
+    empty = tmp_path / "空.mp4"
+    empty.write_bytes(b"")
+    report = media_report(empty, "空.mp4")
+    assert report is None or "Video" not in report

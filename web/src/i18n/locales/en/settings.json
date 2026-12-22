@@ -3854,6 +3854,42 @@
       "proxy": {
         "label": "Proxy",
         "description": "Proxy used for 115. Leave empty to connect directly"
+      },
+      "repack_downloads": {
+        "label": "Repacking: download threads",
+        "description": "Parallel downloads, 115 allows 5. Halved while other tasks use the disk"
+      },
+      "repack_uploads": {
+        "label": "Repacking: upload threads",
+        "description": "Parallel uploads, up to 10. 115's own client stops at 5, but 10 were accepted in a test and roughly doubled the speed. Stays the same while other tasks use the disk"
+      },
+      "repack_daily_gb": {
+        "label": "Repacking: daily upload limit (GB)",
+        "description": "Waits once this much was uploaded in 24 hours; 0 = no limit. Uploading too much may get the account restricted"
+      },
+      "repack_folder": {
+        "label": "Repacking: temporary folder",
+        "description": "Downloading, extracting and packing happen here, in an amane-repack subfolder. It must exist and must not be inside a library; empty uses the data folder"
+      },
+      "repack_max_gb": {
+        "label": "Repacking: temporary folder limit (GB)",
+        "description": "Uses at most this much and always leaves 5 GB free. A single original bigger than this is marked as a problem"
+      },
+      "repack_proxy": {
+        "label": "Repacking: proxy",
+        "description": "Proxy for background downloads and uploads; empty uses the 115 proxy above. Not used for files when the dedicated line below is set. Compare speeds with Test transfer under 115 › Originals"
+      },
+      "repack_download_direct": {
+        "label": "Repacking: download without proxy",
+        "description": "Only uploads go through the proxy or dedicated line; downloads connect directly. Saves half the traffic when direct downloads are fast enough"
+      },
+      "repack_line_program": {
+        "label": "Repacking: mihomo program for the dedicated line",
+        "description": "Fill in together with the next setting. Amane starts it while repacking, only for 115 downloads and uploads, on its own temporary port, and stops it afterwards; your other proxy apps are not affected. The same node is faster than with common proxy apps. Leave both empty to use the proxy above"
+      },
+      "repack_line_node": {
+        "label": "Repacking: node for the dedicated line",
+        "description": "WireGuard config file (.conf) from your VPN provider's website. Do not use the node your proxy app is connected to. The file is only read on this computer"
       }
     },
     "access": {

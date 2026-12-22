@@ -48,6 +48,7 @@ from amane.db.repository import Repository
 from amane.enums import TaskType
 from amane.parsing.file_info import ContentType
 from scripts.docs_screenshots.seed import ACTORS, MOVIES, VR_NUMBERS, find_font, seed
+from scripts.e2e.seed_cloud115 import CLOUD115, add_originals, cloud115_config
 from scripts.e2e.seed_reviews import DEDUP_NAMES, FORUM_NUMBER, REVIEWS, TRACKED_NUMBER, add_reviews
 
 logger = logging.getLogger("e2e.seed")
@@ -78,9 +79,15 @@ def _config_toml(data_dir: Path) -> str:
     held = ", ".join(json.dumps(t.value) for t in TaskType)
     # 弃置的等待上传文件夹与 rar 程序: 没有时批量弃置提交不了. 任务都留队, 不会真去打包, rar 用解释器顶替.
     archive_root = json.dumps(str((data_dir / "archive").resolve()), ensure_ascii=False)
+    cloud115 = cloud115_config()
+    cloud115_paths = "\n".join(
+        f"{key} = {json.dumps(paths, ensure_ascii=False)}"
+        for key, paths in (("include_paths", cloud115.include_paths), ("trusted_paths", cloud115.trusted_paths))
+    )
     return (
         f'[worker]\nheld_types = [{held}]\nresume_on_start = "continue"\n\n'
-        f"[discard]\narchive_root = {archive_root}\nrar_path = {json.dumps(sys.executable, ensure_ascii=False)}\n"
+        f"[discard]\narchive_root = {archive_root}\nrar_path = {json.dumps(sys.executable, ensure_ascii=False)}\n\n"
+        f"[cloud115]\n{cloud115_paths}\n"
     )
 
 
@@ -110,6 +117,7 @@ async def _apply_states(data_dir: Path, metadata_ids: dict[str, int]) -> None:
             await add_reviews(session, metadata_ids, (data_dir / "media").resolve())
             await session.commit()
         await repo.apply_feature_user_tag(actor_ids, name=favorite_tag, action="attach", scope="actor")
+        await add_originals(engine, repo)
     finally:
         await engine.dispose()
 
@@ -188,6 +196,7 @@ async def _manifest(data_dir: Path, metadata_ids: dict[str, int]) -> dict[str, o
         "reviews": REVIEWS,
         "dedup_names": list(DEDUP_NAMES),
         "forum": {"number": FORUM_NUMBER, "tracked": TRACKED_NUMBER},
+        "cloud115": CLOUD115,
     }
 
 

@@ -492,6 +492,26 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "cloud115.junk_keywords": ("tests/cloud115/test_rules.py::test_extension_and_keyword_settings",),
     "cloud115.junk_keyword_max_mb": ("tests/cloud115/test_rules.py::test_extension_and_keyword_settings",),
     "cloud115.proxy": ("tests/cloud115/test_rules.py::test_build_web_api_follows_settings",),
+    "cloud115.repack_downloads": ("tests/cloud115/repack/test_service.py::test_lines_follow_settings_while_running",),
+    "cloud115.repack_uploads": ("tests/cloud115/repack/test_service.py::test_lines_follow_settings_while_running",),
+    "cloud115.repack_daily_gb": ("tests/cloud115/repack/test_service.py::test_daily_limit_waits_until_raised",),
+    "cloud115.repack_folder": (
+        "tests/cloud115/repack/test_service.py::test_moved_work_folder_leaves_nothing_behind",
+        "tests/cloud115/repack/test_service.py::test_not_ready",
+    ),
+    "cloud115.repack_max_gb": ("tests/cloud115/repack/test_service.py::test_too_big_for_the_work_folder",),
+    "cloud115.repack_proxy": ("tests/cloud115/repack/test_service.py::test_each_connection_uses_the_set_proxy",),
+    "cloud115.repack_download_direct": (
+        "tests/cloud115/repack/test_service.py::test_each_connection_uses_the_set_proxy",
+    ),
+    "cloud115.repack_line_program": (
+        "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",
+        "tests/cloud115/test_mihomo_line.py::test_line_settings_that_cannot_work",
+    ),
+    "cloud115.repack_line_node": (
+        "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",
+        "tests/cloud115/test_mihomo_line.py::test_line_settings_that_cannot_work",
+    ),
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
         "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",

@@ -2741,15 +2741,17 @@ class Cloud115ScanResult(BaseModel):
 
 
 class Cloud115ApplyPayload(BaseModel):
-    """执行整理清单里选中的几类, 或撤销一批 (``undo_batch`` = 那次整理任务的 id)."""
+    """执行整理清单里选中的几类, 或撤销一批 (``undo_batch`` = 那次整理任务的 id; 重新打包换掉的一份为负数)."""
 
     kinds: list[Cloud115PlanKind] = Field(default_factory=list)
     until_done: bool = False
     """不受每次步数上限约束, 一直做到清单做完."""
-    undo_batch: int | None = Field(default=None, ge=1)
+    undo_batch: int | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if self.undo_batch == 0:
+            raise ValueError("批次号不能是 0")
         if self.undo_batch is None and not self.kinds:
             raise ValueError("没有选要做的整理")
         if self.undo_batch is not None and self.kinds:

@@ -41,6 +41,8 @@ export interface Manifest {
   /** 分类重名待审的一组写法. */
   dedup_names: string[];
   forum: { number: string; tracked: string };
+  /** 115 核实表里的几份: 待处理、有问题的番号, 认不出番号的文件名. */
+  cloud115: { pending: string; problem: string; unnamed: string };
 }
 
 export function loadManifest(dataDir: string): Manifest {

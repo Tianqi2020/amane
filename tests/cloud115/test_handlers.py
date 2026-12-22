@@ -148,7 +148,7 @@ async def test_until_done_ignores_the_step_limit(repo: Repository, tmp_path: Pat
         ({"kinds": ["junk"], "undo_batch": 3}, "撤销时不能同时执行整理"),
         ({"kinds": ["junk", "junk"]}, "不能重复"),
         ({"kinds": ["everything"]}, "junk"),
-        ({"undo_batch": 0}, "greater than or equal"),
+        ({"undo_batch": 0}, "批次号不能是 0"),
     ],
 )
 async def test_apply_payload_validation(raw: dict[str, Any], message: str) -> None:

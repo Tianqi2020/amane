@@ -156,6 +156,7 @@ async def export_discard_keys(req: DiscardKeyExportRequest, repo: RepoDep, confi
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except RarError, OSError:
         raise HTTPException(status_code=409, detail="打包失败, 请检查 rar 程序设置") from None
+    await repo.note_keys_exported([key.id for key in discard.keys])  # 115 重新打包只用导出过的钥匙
     name = f"amane-discard-keys-{datetime.now(UTC):%Y%m%d-%H%M%S}.rar"
     headers = {"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"}
     return Response(content=content, media_type="application/vnd.rar", headers=headers)

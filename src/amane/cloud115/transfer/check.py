@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
-from ..scan import list_all
+from ..scan import ensure_folder, list_all
+from ..scope import STAGING
 from .download import SEGMENT_BYTES, ChecksumMismatch, Download, run_together
 from .oss import OssClient
 from .slots import Lane, Slots
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
     from ..api import Cloud115Api, Entry
     from .api import TransferApi
 
-STAGING = "打包暂存"
 FOLDER = "传输自检"
 _GENERATED = re.compile(r"(?:自检|自检 \(另一份\)|测速\d*)(?:\(\d+\))?\.bin")
 """自检传上去的文件名; 115 遇到同名会加「(1)」."""
@@ -136,10 +136,7 @@ class TransferCheck:
             self._record(name, True, *detail)
 
     async def _folder(self, parent: str, name: str) -> tuple[str, bool]:
-        for entry in await list_all(self._api, parent, 1000):
-            if entry.is_dir and entry.name == name:
-                return entry.id, False
-        return await self._api.mkdir(parent, name), True
+        return await ensure_folder(self._api, parent, name, 1000)
 
     def _upload(
         self,

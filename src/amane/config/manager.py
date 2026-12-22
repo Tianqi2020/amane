@@ -4397,6 +4397,55 @@ class Cloud115Config(SettingsModel):
         json_schema_extra={"x-secret": "url"},
         description="访问 115 用的代理; 空 = 直连",
     )
+    repack_downloads: int = Field(
+        default=5,
+        ge=1,
+        le=5,
+        description="后台重新打包时同时下载的线程数 (115 最多 5 个). 别的任务在用硬盘时自动减半",
+    )
+    repack_uploads: int = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="后台重新打包时同时上传的线程数 (115 的客户端最多 5 个, 实测 10 个也收). 别的任务在用硬盘时不降",
+    )
+    repack_daily_gb: int = Field(
+        default=0,
+        ge=0,
+        le=100_000,
+        description="后台重新打包 24 小时内最多上传多少 GB, 到了就等; 0 = 不限. 上传太多可能被 115 限制",
+    )
+    repack_folder: str = Field(
+        default="",
+        description=(
+            "后台重新打包的本机临时文件夹, 下载、解压、打包都在里面 (自动建一个 amane-repack 子文件夹). "
+            "必须是已存在的文件夹, 不能在媒体库里; 留空放在程序的数据文件夹里"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    repack_max_gb: int = Field(default=200, ge=1, le=100_000, description="临时文件夹最多占多少 GB")
+    repack_proxy: str | None = Field(
+        default=None,
+        json_schema_extra={"x-secret": "url"},
+        description="后台下载和上传用的代理; 空 = 用上面访问 115 的代理. 填了专用线路时不用它传文件",
+    )
+    repack_download_direct: bool = Field(
+        default=False,
+        description="后台下载不走代理或专用线路, 只有上传走; 直连下载够快时可以省一半流量",
+    )
+    repack_line_program: str = Field(
+        default="",
+        description=(
+            "mihomo 程序的位置. 和下面的 WireGuard 配置文件一起填, 后台打包时由本程序启动它、单独占一个临时端口, 用完就停, "
+            "不影响其他代理软件; 下载和上传都走它; 都留空 = 用上面的代理"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
+    )
+    repack_line_node: str = Field(
+        default="",
+        description="专用线路的 WireGuard 配置文件 (.conf), 从 VPN 服务商的网站下载. 只在本机读取",
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
+    )
 
     @field_validator("include_paths", "exclude_paths", "trusted_paths")
     @classmethod
@@ -4407,6 +4456,11 @@ class Cloud115Config(SettingsModel):
     @classmethod
     def _valid_folder_name(cls, value: str) -> str:
         return _cloud115_folder_name(value)
+
+    @field_validator("repack_folder", "repack_line_program", "repack_line_node")
+    @classmethod
+    def _strip_repack_paths(cls, value: str) -> str:
+        return value.strip()
 
     @model_validator(mode="after")
     def _distinct_groups(self) -> Self:
