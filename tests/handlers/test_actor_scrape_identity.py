@@ -554,7 +554,7 @@ async def test_female_only_wiki_cast_settles_an_unknown_gender(
     repo: Repository, site: str, gender: ActorGender
 ) -> None:
     """没有 DMM 编号、官方出演者栏也空: 只收女演员的站在她的影片出演栏列了她, 判女并记影片侧依据; 别人的页面 (主名不同) 给的性别不用."""
-    cast = {"actors": [{"name": "甲野花", "gender": "unknown"}]}
+    cast: dict[str, object] = {"actors": [{"name": "甲野花", "gender": "unknown"}]}
     await repo.upsert_metadata(number="GD-1", actors=["甲野花"], release="2015-12-10", raw={site: cast})
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
     actor_id = next(a.id for a in actors if a.name == "甲野花" and a.id is not None)
