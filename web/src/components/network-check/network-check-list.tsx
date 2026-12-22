@@ -60,7 +60,7 @@ export function NetworkCheckList({
 }: NetworkCheckListProps) {
   const { t } = useTranslation("networkCheck");
   // 点表头排序; 取消后回到父组件给的「不可访问优先」顺序. 窄屏的卡片没有表头, 也就没有排序.
-  const { sortBy, order, onSort } = useLocalSort<SortField>();
+  const { sortBy, order, onSort } = useLocalSort("network.check", SORT_FIELDS);
   const items = useSortedRows(unsortedItems, SORT_ACCESSORS, sortBy, order);
   const narrow = useNarrowViewport("md");
 

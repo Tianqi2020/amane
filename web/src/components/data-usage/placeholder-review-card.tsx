@@ -32,7 +32,7 @@ export function PlaceholderReviewCard() {
     invalidates: [getPlaceholderReviewQueryKey()],
   });
 
-  const { sortBy, order, onSort } = useLocalSort<SortField>();
+  const { sortBy, order, onSort } = useLocalSort("placeholders", SORT_FIELDS);
   const rawSuspects = data?.suspects ?? [];
   const suspects = useSortedRows(rawSuspects, SORT_ACCESSORS, sortBy, order);
   // 只让被点的那一行转圈 (按哈希认: 同哈希的几行一起裁决, 一起转).

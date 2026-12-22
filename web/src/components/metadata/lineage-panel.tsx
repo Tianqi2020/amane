@@ -29,7 +29,8 @@ function shown(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-type PanelSortKey = "field" | "value" | "source" | "verdict";
+const PANEL_SORT_KEYS = ["field", "value", "source", "verdict"] as const;
+type PanelSortKey = (typeof PANEL_SORT_KEYS)[number];
 
 /** 影片详情「字段来源」: 每个字段、每张图的来源站、判定和依据; 悬停看依据. */
 export function LineagePanel({ metadataId }: { metadataId: number }) {
@@ -37,7 +38,7 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
   const labels = useLineageLabels();
   const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
-  const sort = useLocalSort<PanelSortKey>();
+  const sort = useLocalSort("lineage.panel", PANEL_SORT_KEYS);
   // 提示与分歧卡片不能藏在折叠里: 一直查 (只读、很轻), 表格才跟着展开.
   const { data, isLoading } = useQuery({
     ...lineageMovieOptions({ path: { metadata_id: metadataId } }),
