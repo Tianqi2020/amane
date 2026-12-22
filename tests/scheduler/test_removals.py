@@ -9,7 +9,7 @@ import pytest
 import pytest_asyncio
 
 from amane.app.alerts import AlertBoard
-from amane.db.models import Library, TaskType
+from amane.db.models import TaskType
 from amane.db.repository import Repository
 from amane.enums import LibraryAutomation, LibraryIngest
 from amane.events import EventBus
@@ -56,7 +56,7 @@ async def service(repo: Repository) -> AsyncIterator[WatcherService]:
     await service.stop()
 
 
-async def _library(repo: Repository, root: Path, count: int = 12, **kwargs) -> tuple[Library, list[Path]]:
+async def _library(repo: Repository, root: Path, count: int = 12, **kwargs) -> tuple[int, list[Path]]:
     lib = await repo.create_library(name="lib", path=str(root), automation=LibraryAutomation.WATCH, **kwargs)
     assert lib.id is not None
     paths = [root / f"d{i:02}" / f"ABC-{i:03}.mp4" for i in range(count)]
@@ -64,7 +64,7 @@ async def _library(repo: Repository, root: Path, count: int = 12, **kwargs) -> t
         path.parent.mkdir(parents=True)
         path.write_bytes(b"x" * 16)
         await repo.create_media_file(library_id=lib.id, path=str(path), size=16)
-    return lib, paths
+    return lib.id, paths
 
 
 async def _left(repo: Repository) -> set[str]:
@@ -90,7 +90,7 @@ async def _until_idle(queue: RemovalQueue, library_id: int) -> None:
 @pytest.mark.parametrize("kind", sorted(DISCONNECT_ERRORS))
 async def test_poll_disconnect_keeps_rows_then_real_delete_works(service, repo, root, monkeypatch, kind):
     """整条链路: 遍历中途断线一行不删; 恢复后新文件入库, 删一个文件与一个目录都从库里移除."""
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     share = FlakyShare(root, monkeypatch, kind)
     await service.start()
     await service.wait_native_ready()
@@ -105,35 +105,35 @@ async def test_poll_disconnect_keeps_rows_then_real_delete_works(service, repo, 
     paths[1].unlink()
     shutil.rmtree(paths[2].parent)
     await _until_left(repo, [new, *(p for p in paths if p not in (paths[1], paths[2]))])
-    assert not service._removals.waiting(lib.id)
+    assert not service._removals.waiting(lib_id)
 
 
 async def test_delete_events_during_disconnect_wait_for_recovery(service, repo, root, monkeypatch, alerts):
     """删除事件在断线期间到达 (原生观察器的情形): 留着, 恢复后发现文件都在就作罢."""
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     share = FlakyShare(root, monkeypatch, "bad_netpath")
     share.disconnect()
     for path in paths:
-        service._on_dir_deleted_sync(path.parent, lib.id)
+        service._on_dir_deleted_sync(path.parent, lib_id)
     await asyncio.sleep(0.5)
     assert len(await _left(repo)) == len(paths)
-    assert service._removals.waiting(lib.id) == {str(path) for path in paths}
+    assert service._removals.waiting(lib_id) == {str(path) for path in paths}
     assert alerts.items() == []  # 读不到的等恢复即可, 不提醒
 
     share.reconnect()
     paths[3].unlink()
     await _until_left(repo, [p for p in paths if p != paths[3]])
-    await _until_idle(service._removals, lib.id)
+    await _until_idle(service._removals, lib_id)
 
 
 async def test_mass_disappearance_is_held_and_alerted(service, repo, root, tmp_path, alerts):
     """库根可达但一次少了一大批: 不删并提醒; 文件回来后提醒消失, 行都在."""
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     aside = tmp_path / "aside"
     aside.mkdir()
     for path in paths[:8]:
         path.parent.rename(aside / path.parent.name)
-        service._on_dir_deleted_sync(path.parent, lib.id)
+        service._on_dir_deleted_sync(path.parent, lib_id)
 
     async def alerted() -> bool:
         return bool(alerts.items())
@@ -145,19 +145,19 @@ async def test_mass_disappearance_is_held_and_alerted(service, repo, root, tmp_p
 
     for path in paths[:8]:
         (aside / path.parent.name).rename(path.parent)
-    await _until_idle(service._removals, lib.id)
+    await _until_idle(service._removals, lib_id)
     assert alerts.items() == []
     assert len(await _left(repo)) == len(paths)
 
 
 async def test_held_rows_are_removed_once_count_is_normal(service, repo, root, tmp_path, alerts):
     """回来一部分、剩下的数量正常: 确认不在的照删."""
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     aside = tmp_path / "aside"
     aside.mkdir()
     for path in paths[:8]:
         path.parent.rename(aside / path.parent.name)
-        service._on_dir_deleted_sync(path.parent, lib.id)
+        service._on_dir_deleted_sync(path.parent, lib_id)
 
     async def held() -> bool:
         return bool(alerts.items())
@@ -166,20 +166,20 @@ async def test_held_rows_are_removed_once_count_is_normal(service, repo, root, t
     for path in paths[:6]:
         (aside / path.parent.name).rename(path.parent)
     await _until_left(repo, [*paths[:6], *paths[8:]])
-    await _until_idle(service._removals, lib.id)
+    await _until_idle(service._removals, lib_id)
     assert alerts.items() == []
 
 
 async def test_trickling_deletes_are_counted_together(service, repo, root, monkeypatch):
     """分批到达、每批都在上限以内: 窗口内合计超限即停, 窗口过去后继续."""
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     for path in paths[:3]:
         path.unlink()
-        service._on_file_deleted_sync(path, lib.id)
+        service._on_file_deleted_sync(path, lib_id)
     await _until_left(repo, paths[3:])
     for path in paths[3:6]:
         path.unlink()
-        service._on_file_deleted_sync(path, lib.id)
+        service._on_file_deleted_sync(path, lib_id)
     await asyncio.sleep(0.5)
     assert len(await _left(repo)) == len(paths) - 3
     monkeypatch.setattr(removals, "RECENT_WINDOW_SECONDS", 0.0)
@@ -188,11 +188,11 @@ async def test_trickling_deletes_are_counted_together(service, repo, root, monke
 
 async def test_file_replaced_in_place_keeps_row_and_rescans(service, repo, root):
     """报了删除但同名文件已换成别的内容: 不删行 (不丢刮削关联), 排一次扫描更新大小."""
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     paths[0].write_bytes(b"y" * 99)
-    service._on_file_deleted_sync(paths[0], lib.id)
-    service._on_file_deleted_sync(paths[1], lib.id)  # 内容没变, 不排扫描
-    await _until_idle(service._removals, lib.id)
+    service._on_file_deleted_sync(paths[0], lib_id)
+    service._on_file_deleted_sync(paths[1], lib_id)  # 内容没变, 不排扫描
+    await _until_idle(service._removals, lib_id)
     assert len(await _left(repo)) == len(paths)
     tasks = await repo.list_tasks()
     assert [(task.type, task.payload["path"]) for task in tasks] == [(TaskType.REFRESH, str(paths[0].parent))]
@@ -200,25 +200,25 @@ async def test_file_replaced_in_place_keeps_row_and_rescans(service, repo, root)
 
 async def test_suspended_paths_are_ignored(service, repo, root):
     """测试模式还原期间的删除事件照旧忽略, 不留到之后再删."""
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     paths[0].unlink()
     async with get_watch_suspension().suspend([str(root)], grace=0):
-        service._on_file_deleted_sync(paths[0], lib.id)
-    assert not service._removals.waiting(lib.id)
+        service._on_file_deleted_sync(paths[0], lib_id)
+    assert not service._removals.waiting(lib_id)
     assert len(await _left(repo)) == len(paths)
 
 
 async def test_removed_library_is_forgotten(service, repo, root, monkeypatch):
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     FlakyShare(root, monkeypatch).disconnect()
-    service._on_dir_deleted_sync(paths[0].parent, lib.id)
-    assert service._removals.waiting(lib.id)
-    service.remove_library(lib.id)
-    assert not service._removals.waiting(lib.id)
+    service._on_dir_deleted_sync(paths[0].parent, lib_id)
+    assert service._removals.waiting(lib_id)
+    service.remove_library(lib_id)
+    assert not service._removals.waiting(lib_id)
 
 
 async def test_database_error_is_retried(service, repo, root, monkeypatch):
-    lib, paths = await _library(repo, root)
+    lib_id, paths = await _library(repo, root)
     paths[0].unlink()
     real = repo.list_media_files
     failures = iter([RuntimeError("database is locked")])
@@ -229,13 +229,13 @@ async def test_database_error_is_retried(service, repo, root, monkeypatch):
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(repo, "list_media_files", flaky)
-    service._on_file_deleted_sync(paths[0], lib.id)
+    service._on_file_deleted_sync(paths[0], lib_id)
     await _until_left(repo, paths[1:])
 
 
 class TestCloudDrive:
     @pytest_asyncio.fixture(loop_scope="function")
-    async def seeded(self, service, repo, root) -> tuple[Library, list[Path]]:
+    async def seeded(self, service, repo, root) -> tuple[int, list[Path]]:
         seeded = await _library(repo, root, ingest=LibraryIngest.CLOUDDRIVE, cloud_path="/115open/lib")
         await service.start()
         return seeded
@@ -245,7 +245,7 @@ class TestCloudDrive:
         return [CloudDriveChange(action="delete", is_dir=is_dir, source_file=f"/115open/lib{name}")]
 
     async def test_delete_waits_while_mount_is_down(self, service, repo, root, seeded, monkeypatch):
-        lib, paths = seeded
+        lib_id, paths = seeded
         share = FlakyShare(root, monkeypatch, "drive_gone")
         share.disconnect()
         await service.ingest_clouddrive(self._delete("/d00", is_dir=True))
@@ -254,7 +254,7 @@ class TestCloudDrive:
         share.reconnect()
         shutil.rmtree(paths[0].parent)
         await _until_left(repo, paths[1:])  # d01 里的文件其实还在
-        await _until_idle(service._removals, lib.id)
+        await _until_idle(service._removals, lib_id)
 
     async def test_delete_applies_immediately_when_reachable(self, service, repo, seeded):
         """明确的删除事件不核对磁盘: 本地挂载的目录缓存可能还列着它."""

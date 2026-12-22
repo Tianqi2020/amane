@@ -236,6 +236,7 @@ class TestNativeRevive:
         watcher = self._watcher(root)
         watcher.start()
         try:
+            assert watcher._observer is not None
             emitter = next(iter(watcher._observer.emitters))
             emitter.stop()
             emitter.join(timeout=5)
