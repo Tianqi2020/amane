@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 from sqlalchemy import String, cast, func
@@ -11,6 +12,8 @@ from sqlmodel import col, select
 
 from ..models import Actor, ActorSiteRetry, Task, TaskStatus, TaskType
 from .base import RepositoryMixinBase, acquire_write_lock
+
+_INSERT_CHUNK = 500
 
 
 class ActorRetryRepoMixin(RepositoryMixinBase):
@@ -32,6 +35,40 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = await session.exec(select(ActorSiteRetry))
             return {(r.actor_id, r.site): (r.retries, r.last_retry_at) for r in rows.all()}
+
+    async def never_fetched_pairs(self, pairs: Iterable[tuple[int, str]]) -> set[tuple[int, str]]:
+        """给出的 (演员, 站) 里, 演员仍在、而 ``raw`` 还没有该站快照 (连「查无此人」的空快照都没有) 的."""
+        by_site: dict[str, set[int]] = {}
+        for actor_id, site in pairs:
+            by_site.setdefault(site, set()).add(actor_id)
+        missing: set[tuple[int, str]] = set()
+        async with self._session() as session:
+            for site, ids in by_site.items():
+                rows = await session.exec(
+                    select(Actor.id)
+                    .where(func.json_type(col(Actor.raw), f'$."{site}"').is_(None))
+                    .where(col(Actor.id).in_(ids))
+                )
+                missing |= {(int(i), site) for i in rows.all() if i is not None}
+        return missing
+
+    async def note_actor_sites_never_fetched(self, failed_at: Mapping[tuple[int, str], datetime]) -> None:
+        """请求失败又没有旧快照可标 ``_stale`` 的 (演员, 站) → 失败时刻: 各记一行 0 次. 已有的行不动 (次数与时刻由重试调度管)."""
+        rows = [
+            {"actor_id": i, "site": site, "retries": 0, "last_retry_at": at}
+            for (i, site), at in sorted(failed_at.items())
+        ]
+        if not rows:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for start in range(0, len(rows), _INSERT_CHUNK):
+                await session.exec(  # type: ignore[call-overload]
+                    sqlite_insert(ActorSiteRetry)
+                    .values(rows[start : start + _INSERT_CHUNK])
+                    .on_conflict_do_nothing(index_elements=["actor_id", "site"])
+                )
+            await session.commit()
 
     async def active_actor_scrape_ids(self) -> set[int]:
         """已有排队中 / 在跑的 ``ACTOR_SCRAPE`` 的演员 id (只认 JSON 整数的 ``actor_id``)."""

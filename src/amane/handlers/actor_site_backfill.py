@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Protocol
 import structlog
 
 from ..config.manager import LEGACY_SEEN_PROFILE_SITES
-from ..enums import TaskType
+from ..enums import SiteName, TaskType
 from .models import ActorScrapePayload
 
 if TYPE_CHECKING:
@@ -33,13 +33,17 @@ __all__ = [
     "AVBASE_CREDIT_MARK",
     "BACKFILL_PRIORITY",
     "BASELINE_SITES",
+    "KEYED_SITES",
     "queue_avbase_credit_backfill",
     "queue_site_backfill",
     "sync_new_profile_sites",
 ]
 
-BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES)
-"""本机制之前就有的资料站: 存量演员早已对它们刮过, 只记基线、不补."""
+KEYED_SITES: frozenset[str] = frozenset({SiteName.THEPORNDB, SiteName.JAVSTASH, SiteName.STASHDB})
+"""要填密钥才请求的站 (实现了 ``not_configured_reason``)."""
+
+BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES) - KEYED_SITES
+"""本机制之前就有的资料站: 存量演员早已对它们刮过, 只记基线、不补. 要密钥的站不算: 列在默认来源里不等于请求过, 填好密钥那天起才有数据."""
 
 BACKFILL_PRIORITY = -2
 """与失败重试 (``actor_retry.PRIORITY``) 同级, 低于演员刮削后继."""
@@ -123,7 +127,9 @@ async def sync_new_profile_sites(
     if not cfg.auto_scrape:
         return {}
     now = datetime.now(UTC)
-    known = await repo.list_backfilled_sites()
+    origins = await repo.site_backfill_origins()
+    # 旧版本把要密钥的站也记成了基线: 那条记录不作数, 照新站补一次 (补过后改记 ``backfill``)
+    known = {site for site, origin in origins.items() if origin != "baseline" or site in BASELINE_SITES}
     enabled = [str(site) for site in cfg.profile_sites]
     for site in sorted(BASELINE_SITES - known):
         await repo.record_site_backfill(site, origin="baseline", actors=0, now=now)
