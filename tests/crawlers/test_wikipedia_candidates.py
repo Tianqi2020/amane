@@ -227,7 +227,26 @@ _BIRTHDAY_CASES: list[tuple[str, KnownPerson, str, list[_Item], str | None, list
         ["Q1", "page:Q1"],
     ),
     (
-        "全名相同的另一代人: 换下一个",
+        "全名相同, 只有生日差得多的: 照用, 交给身份核对",
+        KnownPerson(_NAME, _HERS),
+        _NAME,
+        [_Item("Q1", desc={"ja": "AV女優"}, birthday="1970-01-02", page=_LEAD)],
+        "Q1",
+        ["Q1", "page:Q1"],
+    ),
+    (
+        "描述没写职业的里面, 也先用生日差得少的",
+        KnownPerson(_NAME, _HERS),
+        _NAME,
+        [
+            _Item("Q1", job=_AV, birthday="1970-01-02", page=_LEAD),
+            _Item("Q2", job=_AV, birthday="1991-01-02", page=_LEAD),
+        ],
+        "Q2",
+        ["batch", "page:Q2"],
+    ),
+    (
+        "全名相同的另一代人: 有更合适的候选时不用",
         KnownPerson(_NAME, _HERS),
         _NAME,
         [

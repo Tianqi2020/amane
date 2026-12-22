@@ -4,7 +4,7 @@
 「API 密钥」只能写进网址, 会随网址进入日志, 不支持.
 
 查人: 库里已有 TMDB 编号 (维基数据条目给的) 时直接按编号取; 没有时按名字搜, 只看标记为成人演员的结果 (TMDB 以影视演员为主, 同名的人多),
-名字或别名与查找名相同的恰好一位才采用. 两种查法都用库里的生日排除同名的别人 (``actor/known_person.py``).
+名字或别名与查找名相同的恰好一位才采用, 同名的别人以库里的生日排除 (``actor/known_person.py``).
 
 简介按站点设置的 ``languages`` 依序取第一个有正文的语言. 另取性别与生日, 由志愿者编辑、部分抄自维基, 可信度低: 声明 ``fill_only``, 别的站
 有生日时它的生日也不参与计票 (``aggregate/actor_identity.py::PASSIVE_SITES``). 别名、头像与社交帐号不取: 别的来源更全, 别名里还会混入别人的名字.
@@ -207,9 +207,7 @@ class TmdbActorCrawler(ActorCrawler):
         languages = WIKI_LANGUAGES if self.config is None else tuple(self.config.languages)
         known = (known_site_ids.get() or {}).get("tmdb", "")
         if known.isdigit() and (person := await self._person(known)) is not None:
-            if not current_person().is_far(person.full_birthday):
-                return to_metadata(person, name, languages=languages, by_id=True)
-            self.logger.warning("tmdb id belongs to someone with another birthday, ignored", name=name, id=known)
+            return to_metadata(person, name, languages=languages, by_id=True)
         if not current_person().worth_asking(name.strip()):
             return None
         person = await self._by_name(name.strip())
@@ -225,8 +223,9 @@ class TmdbActorCrawler(ActorCrawler):
             return None
         adults.sort(key=lambda hit: not _same(name, (hit.name, hit.original_name)))
         people = [await self._person(str(hit.id)) for hit in adults[:MAX_CANDIDATES]]
-        may_be = current_person().may_be
-        matched = [p for p in people if p is not None and _same(name, p.names()) and may_be(name, p.full_birthday)]
+        her = current_person()
+        matched = [p for p in people if p is not None and _same(name, p.names()) and her.may_be(name, p.full_birthday)]
+        matched = [p for p in matched if not her.is_far(p.full_birthday)] or matched
         if len(matched) > 1:
             self.logger.info("several tmdb people match the name exactly, skipped", name=name, count=len(matched))
         return matched[0] if len(matched) == 1 else None
