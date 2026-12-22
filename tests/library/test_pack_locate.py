@@ -10,7 +10,7 @@ import pytest
 
 from amane.db.discard import PackFile
 from amane.library.discard import ArchiveState, RootProbe, check_archive
-from amane.library.discard_pack import measure_pack
+from amane.library.pack_io import measure_pack
 from amane.library.pack_locate import PackNotFound, locate_pack
 
 if TYPE_CHECKING:

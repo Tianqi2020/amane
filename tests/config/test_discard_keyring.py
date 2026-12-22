@@ -12,14 +12,15 @@ def _manager(tmp_path) -> ConfigManager:
 
 
 def test_password_for_each_kind_falls_back_to_default() -> None:
-    assert [DiscardConfig().password_for(k) for k in DiscardPackKind] == ["", "", ""]
-    assert [DiscardConfig(password="p").password_for(k) for k in DiscardPackKind] == ["p", "p", "p"]
-    split = DiscardConfig(password="p", video_password="v", data_password="d")
-    assert [split.password_for(k) for k in (DiscardPackKind.VIDEO, DiscardPackKind.DATA, DiscardPackKind.INTERNAL)] == [
-        "v",
-        "d",
-        "p",
-    ]
+    assert [DiscardConfig().password_for(k) for k in DiscardPackKind] == [""] * 4
+    assert [DiscardConfig(password="p").password_for(k) for k in DiscardPackKind] == ["p"] * 4
+    split = DiscardConfig(password="p", video_password="v", data_password="d", internal_password="i")
+    assert split.current_passwords() == {
+        DiscardPackKind.VIDEO: "v",
+        DiscardPackKind.DATA: "d",
+        DiscardPackKind.INTERNAL: "i",
+        DiscardPackKind.ARCHIVE: "p",  # 网盘原档没有单独的密码
+    }
 
 
 def test_every_password_gets_a_key_and_old_ones_stay(tmp_path) -> None:

@@ -4378,7 +4378,8 @@
     "kind": {
       "video": "Video packs",
       "data": "Data packs",
-      "internal": "Cache packs"
+      "internal": "Cache packs",
+      "archive": "Cloud archives"
     },
     "delete": "Delete",
     "deleteTitle": "Delete key",
@@ -4395,6 +4396,8 @@
       "submit": "Retire",
       "all": "Select all",
       "warning": "Confirm these packs are already deleted on 115 first. After retiring, the key can be deleted and these packs can no longer be opened.",
+      "restorePending": "The cache in this pack has not been restored yet; retiring it gives that up",
+      "uploaded": "Uploaded: {{path}}",
       "confirm": "Type the number of packs ({{total}}) to confirm"
     },
     "master": {

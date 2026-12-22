@@ -20,6 +20,7 @@ const KIND_KEYS = {
   video: "discardKeys.kind.video",
   data: "discardKeys.kind.data",
   internal: "discardKeys.kind.internal",
+  archive: "discardKeys.kind.archive",
 } as const satisfies Record<DiscardPackKind, string>;
 
 /** (fork) 弃置压缩包用过的钥匙 (只读): 编号、启用时间、谁在用; 不再用的可以删. 不显示密码. */

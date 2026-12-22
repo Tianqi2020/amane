@@ -31,16 +31,14 @@ from ..library.discard_pack import (
     build_payload,
     data_members,
     data_path_for,
-    extract_pack,
     image_entry_name,
-    internal_path_for,
-    measure_pack,
     pack_tool,
-    write_pack,
 )
+from ..library.pack_io import extract_pack, measure_pack
 from ..library.rar import RarError, password_fingerprint
 from ..media.discard_internal import pack_internal
 from ..media.nfo import render_nfo_text
+from ..media.packs import Packed, PackJob, pack_files, withdraw_packs
 from ..utils.path import path_is_under, resolved_path
 from ..version import get_version
 from ._common import LibraryTaskLocks
@@ -57,7 +55,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-__all__ = ["DiscardDataPackHandler", "PackMaterial", "build_pack_material", "project_version", "write_data"]
+__all__ = ["DiscardDataPackHandler", "PackMaterial", "build_pack_material", "data_job", "project_version"]
 
 _PAGE = 500
 DISCARD_DATA_PACK_ITEM_LIMIT = 500
@@ -125,13 +123,12 @@ async def build_pack_material(
     return PackMaterial(payload, nfo_text, await pack_images(store, metadata))
 
 
-async def write_data(config: DiscardConfig, target: Path, material: PackMaterial) -> tuple[str | None, str | None]:
-    """写 ``target`` (``.data`` rar), 返回 ``(密码指纹, 钥匙编号)``; 不加密为 ``(None, None)``."""
-    tool = await asyncio.to_thread(pack_tool, config, DiscardPackKind.DATA)
-    fingerprint = await asyncio.to_thread(password_fingerprint, tool.password)
+def data_job(film: Metadata, target: Path, material: PackMaterial) -> PackJob:
+    """``target`` (``.data``) 这个包该怎么打."""
     members = data_members(material.payload, material.nfo_text, material.images)
-    await asyncio.to_thread(write_pack, target, members, tool)
-    return fingerprint, config.key_id_for(tool.password)
+    return PackJob(
+        kind=DiscardPackKind.DATA, path=target, members=tuple(members), number=film.number, variant=film.variant
+    )
 
 
 class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPackResult]):
@@ -211,22 +208,8 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             if fresh is None or fresh.discarded_at is None:
                 return
             record = DiscardRecord.model_validate(fresh.discard or {})
-            config = self._hot.discard
-            packs: list[tuple[str, str, str | None]] = []
-            for archive in record.archives:
-                rar = Path(archive.archive_path)
-                for kind, target, recorded in (
-                    (DiscardPackKind.DATA, data_path_for(rar), archive.data_path),
-                    (DiscardPackKind.INTERNAL, internal_path_for(rar), archive.internal_path),
-                ):
-                    if recorded is None:
-                        packs.append((kind.value, str(target), config.key_id_for(config.password_for(kind))))
-            await self._repo.reserve_discard_packs(fresh.number, fresh.variant, packs)
-            try:
-                if await self._data_packs(fresh, record, result):
-                    await self._internal_pack(fresh, record, result)
-            finally:
-                await asyncio.shield(self._repo.release_discard_packs([path for _kind, path, _key in packs]))
+            if await self._data_packs(fresh, record, result):
+                await self._internal_pack(fresh, record, result)
 
     async def _data_packs(self, film: Metadata, record: DiscardRecord, result: DiscardDataPackResult) -> bool:
         """补缺的 ``.data``; 返回压缩包是否都在当前待上传目录里 (不在就不打 ``.internal``)."""
@@ -261,6 +244,7 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             discarded_at=film.discarded_at.replace(tzinfo=film.discarded_at.tzinfo or UTC),
         )
         packs: dict[str, PackFile] = {}
+        written: list[Packed] = []
         for archive in todo:
             target = data_path_for(Path(archive.archive_path))
             try:
@@ -274,17 +258,31 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
                     result.skipped += 1
                     self._note(result, film, archive.archive_path, ".data 的位置已被别的文件占着, 没有覆盖")
                     continue
-                archive.data_password_id, archive.data_key_id = await write_data(config, target, material)
+                [pack] = await pack_files(self._repo, config, [data_job(film, target, material)], register=False)
             except (OSError, RarError) as exc:
                 result.failed += 1
                 self._note(result, film, archive.archive_path, f"写入失败: {exc}")
                 continue
+            written.append(pack)
+            archive.data_password_id, archive.data_key_id = pack.password_id, pack.key_id
             archive.data_path = str(target)
-            packs[str(target)] = await asyncio.to_thread(measure_pack, target)
+            packs[str(target)] = pack.file
             result.written += 1
         if packs:
-            await self._repo.set_discard_record(film.id, record, packs)
+            await self._save(film.id, record, packs, written)
         return all_present
+
+    async def _save(
+        self, metadata_id: int, record: DiscardRecord, packs: dict[str, PackFile], written: list[Packed]
+    ) -> None:
+        """补写的包记进弃置记录; 记不成就把它们撤掉, 不留没有记录指向的包."""
+        try:
+            saved = await self._repo.set_discard_record(metadata_id, record, packs)
+        except BaseException:
+            await withdraw_packs(self._repo, written)
+            raise
+        if saved is None:
+            await withdraw_packs(self._repo, written)
 
     async def _internal_pack(self, film: Metadata, record: DiscardRecord, result: DiscardDataPackResult) -> None:
         if self._store is None:

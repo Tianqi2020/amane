@@ -13,7 +13,7 @@ from amane.config import ColdSettings, ConfigManager
 from amane.config.manager import DiscardConfig
 from amane.db.discard import DiscardRecord
 from amane.handlers import DiscardHandler, DiscardRestoreHandler, DiscardRestorePayload
-from amane.library.discard_pack import write_pack
+from amane.library.pack_io import write_draft
 from amane.library.rar import RarError
 from amane.media.discard_data import discard_film_resources
 from amane.media.discard_internal import PreparedRestore, apply_restore, pack_internal, restore_pending_internal
@@ -221,10 +221,10 @@ async def test_failed_second_pack_leaves_no_orphan_and_retry_succeeds(
         calls += 1
         if calls == 2:
             raise OSError("disk full")
-        write_pack(*args, **kwargs)
+        write_draft(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr("amane.media.discard_internal.write_pack", second_fails)
+        patch.setattr("amane.media.packs.write_draft", second_fails)
         with pytest.raises(OSError, match="disk full"):
             await _pack(case, resource_store)
 
@@ -321,12 +321,12 @@ async def test_key_is_reserved_while_packing_and_released_on_failure(
         seen.extend((p.state, p.key_id) for p in await repo.list_discard_packs())
         raise OSError("disk full")
 
-    monkeypatch.setattr("amane.handlers.discard.write_data", failing)
+    monkeypatch.setattr("amane.handlers.discard.build_pack_material", failing)
 
     result = await _discard(case, resource_store).handle(case.payload())
 
     assert result.success is False
-    assert seen == [("writing", manager.hot.discard.key_id_for("pw-1"))] * 3
+    assert seen == [("writing", manager.hot.discard.key_id_for("pw-1"))]
     assert await repo.list_discard_packs() == []
 
 

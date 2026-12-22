@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.db.discard import DiscardRecord
 from amane.handlers import DiscardHandler, DiscardRestoreHandler, DiscardRestorePayload
 from amane.library.discard_pack import FORMAT_VERSION, METADATA_NAME, NFO_NAME
+from amane.library.pack_io import SUMS_NAME, PackDraft, write_draft
 from tests.handlers.discard_packs import read_pack
 from tests.handlers.test_discard import _make
 from tests.media.test_discard_data import COVER, POSTER, _put
@@ -59,7 +60,7 @@ async def test_discard_writes_data_pack_next_to_rar(
     assert pack.parent == archive.parent and pack.stem == archive.stem  # 紧挨 rar, 同名
     assert not [p for p in case.root.rglob("*") if ".partial" in p.name]
     members = read_pack(pack, fake_rar)
-    assert sorted(members) == sorted([METADATA_NAME, NFO_NAME, "cover.jpg", "poster.jpg"])
+    assert sorted(members) == sorted([METADATA_NAME, NFO_NAME, "cover.jpg", "poster.jpg", SUMS_NAME])
     data = json.loads(members[METADATA_NAME])
     assert members["cover.jpg"] == b"cover-bytes" and members["poster.jpg"] == b"poster-bytes"
     nfo = members[NFO_NAME].decode("utf-8")
@@ -93,7 +94,7 @@ async def test_data_pack_without_resource_store_has_no_images(repo: Repository, 
 
     assert result.success is True, result.error
     [pack] = _packs(case.root)
-    assert sorted(read_pack(pack, fake_rar)) == sorted([METADATA_NAME, NFO_NAME])
+    assert sorted(read_pack(pack, fake_rar)) == sorted([METADATA_NAME, NFO_NAME, SUMS_NAME])
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -115,10 +116,12 @@ async def test_data_pack_failure_removes_rar_and_leaves_originals(
 ) -> None:
     case = await _make(repo, tmp_path, fake_rar)
 
-    def boom(*_a: object, **_k: object) -> None:
-        raise OSError("disk full")
+    def boom(draft: PackDraft, *args: Any, **kwargs: Any) -> None:
+        if draft.path.suffix == ".data":
+            raise OSError("disk full")
+        write_draft(draft, *args, **kwargs)
 
-    monkeypatch.setattr("amane.handlers.discard.write_data", boom)
+    monkeypatch.setattr("amane.media.packs.write_draft", boom)
 
     result = await DiscardHandler(case.repo, case.hot).handle(case.payload())
 

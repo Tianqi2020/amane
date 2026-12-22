@@ -700,7 +700,7 @@
       "root_missing": "The upload staging folder does not exist, so the discard cannot be undone for now. Create it first (or change the setting back).",
       "disk_offline": "The drive or share holding the archives is not connected, so the discard cannot be undone for now. Reconnect and refresh."
     },
-    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Move the files back or change the setting back, then retry.",
+    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Put the files into the current upload staging folder (any subfolder works) or change the setting back, then retry. If they were already uploaded to 115, fetch them from the Amane folder there first.",
     "deleteData": {
       "action": "Delete data",
       "title": "Delete discarded film data",
@@ -725,7 +725,8 @@
       "internal": "Cache pack (.internal)",
       "encrypted": "Encrypted, key {{key}}",
       "plain": "Not encrypted",
-      "notFound": "File missing"
+      "notFound": "File missing",
+      "foundAt": "Now at {{path}}"
     },
     "restoreInternal": {
       "note": "Cached images and trailers were not restored from the cache pack.",

@@ -219,6 +219,11 @@ function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | n
           ? t("discard.pack.encrypted", { key: pack.key_id ?? "?" })
           : t("discard.pack.plain")}
       </Text>
+      {pack.found_path && (
+        <Text size="xs" c="dimmed" truncate="end" title={pack.found_path}>
+          {t("discard.pack.foundAt", { path: pack.found_path })}
+        </Text>
+      )}
       {pack.state === "missing" && (
         <Badge size="xs" color="red" variant="light">
           {t("discard.pack.notFound")}

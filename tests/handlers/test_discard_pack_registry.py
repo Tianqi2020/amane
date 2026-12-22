@@ -75,7 +75,7 @@ async def test_failed_hash_does_not_stop_the_discard(
     def broken(*_a: object) -> str:
         raise OSError("read error")
 
-    monkeypatch.setattr("amane.library.discard_pack.sha1_of", broken)
+    monkeypatch.setattr("amane.library.pack_io.sha1_of", broken)
 
     result = await _discard(case, resource_store).handle(case.payload())
 
@@ -95,7 +95,7 @@ async def test_startup_never_hashes_and_keeps_rows_of_uploaded_packs(
     def never(*_a: object) -> str:
         raise AssertionError("启动时不读大文件")
 
-    monkeypatch.setattr("amane.library.discard_pack.sha1_of", never)
+    monkeypatch.setattr("amane.library.pack_io.sha1_of", never)
     Path(before.path).unlink()  # 上传后本机那份移走了
 
     await repo.sync_discard_packs()

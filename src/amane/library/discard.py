@@ -1,9 +1,9 @@
-"""弃置影片的文件侧: 压缩包位置、预检、打包与校验、暂存与放回. 不碰数据库, 同步实现, 调用方放进线程池.
+"""弃置影片的文件侧: 压缩包位置、预检、暂存与放回 (打包与核对见 ``pack_io.py``). 不碰数据库, 同步实现, 调用方放进线程池.
 
 安全不变量 (任何一条不满足都不得动原文件):
 
 - rar 只读源文件 (不带 ``-df``), 先写到同目录的唯一临时名, 校验全部通过后才改成正式名.
-- 校验 = ``rar t`` 退出码 0 + 列表里的文件名与字节数逐个等于源文件 + 打包期间源文件的大小与修改时间没变.
+- 校验 = ``rar t`` 退出码 0 + 列表里的文件名与字节数逐个等于源文件 + 从预检到移走之前源文件的大小与修改时间没变.
 - 目标 rar 已存在一律失败, 不覆盖, 不追加.
 - 原文件的移走分两步: 先在原目录里改成唯一的暂存名 (整批要么全部成功, 要么全部放回, 同时验证文件没被占用),
   数据库写好之后才真正删除暂存文件.
@@ -17,7 +17,7 @@ import stat
 import threading
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -25,7 +25,8 @@ import structlog
 
 from ..utils.path import nfc_path, path_is_under, resolved_path
 from . import fsops, pack_locate
-from .discard_pack import data_path_for, internal_path_for, remove_pack
+from .discard_pack import data_path_for, internal_path_for
+from .pack_io import FileSnapshot, content_entries, extract_checked, rar_timeout, snapshot_of
 from .rar import RarCancelled, RarError, RarTool, nfc
 from .rules import is_in_reserved_dir
 
@@ -37,9 +38,6 @@ STAGE_MARK = ".amane-discard-"
 RESTORE_DIRNAME_PREFIX = ".amane-restore-"
 
 _MIN_FREE_RATIO = 1.05
-_BASE_TIMEOUT_SECONDS = 600.0
-_ASSUMED_THROUGHPUT = 4 * 1024 * 1024
-"""按每秒 4 MiB 估打包耗时, 外加固定余量: 超时只是兜底, 不能误杀慢速网盘上的大文件."""
 _REPARSE_POINT_ATTRIBUTE: int = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
 
@@ -187,25 +185,13 @@ class SourceFile:
         return (self.video, *self.subtitles)
 
 
-@dataclass(frozen=True, slots=True)
-class FileSnapshot:
-    """打包前记下的文件状态, 用于确认打包期间没有被改动."""
-
-    size: int
-    mtime_ns: int
-
-
 @dataclass(slots=True)
 class PackPlan:
-    """一个视频的打包计划: 正式 rar 位置、临时名与源文件快照."""
+    """一个视频的打包计划: 正式 rar 位置与源文件快照."""
 
     source: SourceFile
     archive: Path
-    partial: Path
     snapshots: dict[Path, FileSnapshot]
-    created_dirs: list[Path] = field(default_factory=list)
-    data_written: bool = False
-    """(fork) 本次已在 rar 旁写了 ``.data`` 包 (回退时据此撤掉)."""
 
     @property
     def data_path(self) -> Path:
@@ -224,11 +210,6 @@ def is_link(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT_ATTRIBUTE)
-
-
-def snapshot_of(path: Path) -> FileSnapshot:
-    info = path.stat()
-    return FileSnapshot(size=info.st_size, mtime_ns=info.st_mtime_ns)
 
 
 # ---- 等待上传文件夹与压缩包位置
@@ -337,146 +318,13 @@ def precheck_sources(
             raise DiscardError(
                 f"压缩包已存在, 不覆盖: {archive}. 可能是上次弃置后撤销留下的, 请先把它移走或删除, 再重新弃置"
             )
-        partial = archive.with_name(f".{archive.stem}.{uuid.uuid4().hex[:8]}.partial{RAR_SUFFIX}")
-        plans.append(PackPlan(source=source, archive=archive, partial=partial, snapshots=snapshots))
+        plans.append(PackPlan(source=source, archive=archive, snapshots=snapshots))
     total = sum(plan.total_size for plan in plans)
     needed = required_free_bytes(total, recovery_percent)
     free = shutil.disk_usage(_nearest_existing(archive_root)).free
     if free < needed:
         raise DiscardError(f"等待上传文件夹所在磁盘空间不足: 需要约 {needed} 字节, 剩余 {free} 字节")
     return plans
-
-
-def _make_target_dir(plan: PackPlan, archive_root: Path) -> None:
-    """建压缩包所在目录 (逐级, 记下新建的以便失败时清理), 并确认真实位置仍在等待上传文件夹内."""
-    missing: list[Path] = []
-    current = plan.archive.parent
-    while not current.exists() and current != archive_root and current != current.parent:
-        missing.append(current)
-        current = current.parent
-    for level in reversed(missing):
-        level.mkdir()
-        plan.created_dirs.append(level)
-    if not plan.archive.parent.is_dir() or not _within(plan.archive.parent, archive_root):
-        raise DiscardError(f"压缩包位置的真实路径越出等待上传文件夹: {plan.archive.parent}")
-
-
-def pack_timeout(plan: PackPlan) -> float:
-    return _BASE_TIMEOUT_SECONDS + plan.total_size / _ASSUMED_THROUGHPUT
-
-
-def pack_and_verify(
-    plan: PackPlan,
-    archive_root: Path,
-    tool: RarTool,
-    *,
-    cancel: threading.Event,
-    log: Callable[[str], None],
-) -> None:
-    """打包到临时名并校验; 成功时临时 rar 就绪, 失败时已清掉临时 rar (抛 ``DiscardError``). 源文件始终不动."""
-    try:
-        _make_target_dir(plan, archive_root)
-        timeout = pack_timeout(plan)
-        tool.pack(plan.partial, plan.source.members, cancel=cancel, timeout=timeout)
-        log(f"已打包: {plan.archive.name}")
-        tool.test(plan.partial, cancel=cancel, timeout=timeout)
-        log("rar t 校验通过")
-        entries = tool.list_entries(plan.partial, cancel=cancel, timeout=timeout)
-        verify_entries(plan, [(entry.name, entry.size) for entry in entries])
-        log("包内文件名与字节数与原文件一致")
-        verify_sources_unchanged(plan)
-    except RarCancelled:
-        discard_partial(plan)
-        raise
-    except (RarError, DiscardError, OSError) as exc:
-        discard_partial(plan)
-        if isinstance(exc, DiscardError):
-            raise
-        raise DiscardError(f"{plan.source.video.name}: {exc}") from exc
-
-
-def verify_entries(plan: PackPlan, listed: Sequence[tuple[str, int]]) -> None:
-    """压缩包里恰好是这些文件: 文件名与字节数逐个相等, 不多不少."""
-    expected = {nfc(member.name): plan.snapshots[member].size for member in plan.source.members}
-    actual: dict[str, int] = {}
-    for name, size in listed:
-        if name in actual:
-            raise DiscardError(f"压缩包里的文件名重复: {name}")
-        actual[name] = size
-    if actual.keys() != expected.keys():
-        raise DiscardError(f"压缩包内容与原文件不符: 应有 {sorted(expected)}, 实有 {sorted(actual)}")
-    for name, size in expected.items():
-        if actual[name] != size:
-            raise DiscardError(f"压缩包里 {name} 的字节数 {actual[name]} 与原文件 {size} 不符")
-
-
-def verify_sources_unchanged(plan: PackPlan) -> None:
-    """源文件的大小与修改时间仍是打包前的样子; 变了说明打包期间被改动, 压缩包不能代表它."""
-    for member, before in plan.snapshots.items():
-        try:
-            now = snapshot_of(member)
-        except OSError as exc:
-            raise DiscardError(f"打包期间无法读取原文件 {member}: {exc}") from exc
-        if now != before:
-            raise DiscardError(f"打包期间原文件被改动, 已放弃: {member}")
-
-
-def discard_partial(plan: PackPlan) -> None:
-    """删掉本次留下的临时 rar (名字带随机串, 只会是本次建的)."""
-    try:
-        plan.partial.unlink(missing_ok=True)
-    except OSError as exc:
-        logger.warning("discard partial archive cleanup failed", path=str(plan.partial), error=str(exc))
-
-
-def prune_created_dirs(plan: PackPlan) -> None:
-    for directory in reversed(plan.created_dirs):
-        try:
-            directory.rmdir()
-        except OSError:
-            break
-    plan.created_dirs.clear()
-
-
-def finalize_archives(plans: Sequence[PackPlan]) -> None:
-    """把全部临时 rar 改成正式名 (绝不覆盖); 中途失败时撤掉已改名的与剩下的临时文件, 抛 ``DiscardError``."""
-    done: list[PackPlan] = []
-    try:
-        for plan in plans:
-            fsops.raw_move(plan.partial, plan.archive)
-            done.append(plan)
-    except OSError as exc:
-        for plan in done:
-            try:
-                plan.archive.unlink()
-            except OSError as undo_exc:
-                logger.warning("discard archive rollback failed", path=str(plan.archive), error=str(undo_exc))
-        discard_all(plans)
-        raise DiscardError(f"压缩包改成正式名失败 ({exc}), 已全部撤掉, 原文件未动") from exc
-
-
-def discard_all(plans: Sequence[PackPlan]) -> None:
-    """撤掉全部临时 rar, 再清掉本次新建的空目录 (后建的先清, 共用的上级目录这样才删得掉)."""
-    for plan in plans:
-        discard_partial(plan)
-    for plan in reversed(plans):
-        prune_created_dirs(plan)
-
-
-def remove_archives(plans: Sequence[PackPlan]) -> None:
-    """撤掉本次生成的正式 rar 与 ``.data`` (只用于后续步骤失败时回退)."""
-    for plan in plans:
-        try:
-            plan.archive.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("discard archive removal failed", path=str(plan.archive), error=str(exc))
-        if plan.data_written:
-            try:
-                remove_pack(plan.data_path)
-                plan.data_written = False
-            except OSError as exc:
-                logger.warning("discard data pack removal failed", path=str(plan.data_path), error=str(exc))
-        prune_created_dirs(plan)
 
 
 # ---- 暂存与删除原文件 (经 fsops, 测试模式下可撤回)
@@ -553,7 +401,7 @@ def locate_archive(
     def holds(candidate: Path) -> bool:
         for tool in tools:
             try:
-                entries = tool.list_entries(candidate, cancel=cancel, timeout=_BASE_TIMEOUT_SECONDS)
+                entries = content_entries(tool, candidate, cancel=cancel)
             except RarCancelled:
                 raise
             except RarError:
@@ -586,14 +434,14 @@ def extract_for_restore(
     temp = archive.parent / f"{RESTORE_DIRNAME_PREFIX}{uuid.uuid4().hex[:8]}"
     temp.mkdir()
     try:
-        timeout = _BASE_TIMEOUT_SECONDS + sum(size for _, size in members) / _ASSUMED_THROUGHPUT
+        timeout = rar_timeout(archive.stat().st_size)
         if probe:
             tool = _first_passing_tool(archive, probe, cancel=cancel, timeout=timeout)
         else:
             tool.test(archive, cancel=cancel, timeout=timeout)
         log("rar t 校验通过")
-        tool.extract(archive, temp, cancel=cancel, timeout=timeout)
-        log("已解压到临时目录")
+        extract_checked(archive, temp, tool, cancel=cancel)
+        log("已解压到临时目录, 内容与包里的 SHA1SUMS 一致 (早先的包没有这份清单)")
         verify_extracted(temp, members)
     except (RarError, DiscardError, OSError) as exc:
         remove_restore_dir(temp)

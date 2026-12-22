@@ -4349,7 +4349,8 @@
     "kind": {
       "video": "视频包在用",
       "data": "数据包在用",
-      "internal": "缓存包在用"
+      "internal": "缓存包在用",
+      "archive": "网盘原档在用"
     },
     "delete": "删除",
     "deleteTitle": "删除钥匙",
@@ -4366,6 +4367,8 @@
       "submit": "退役",
       "all": "全选",
       "warning": "请先确认 115 上已删除这些包. 退役后这把钥匙可以删掉, 删掉后这些包解不开.",
+      "restorePending": "这部片的缓存还没还原, 退役后补不回来",
+      "uploaded": "已上传: {{path}}",
       "confirm": "输入要退役的包数 ({{total}}) 确认"
     },
     "master": {

@@ -20,31 +20,33 @@ from pydantic import ValidationError
 
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
-from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
+from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
-from ..library.discard_pack import internal_path_for, measure_pack, pack_stems, pack_tool
+from ..library.discard_pack import pack_stems, pack_tool
 from ..library.outputs import output_owner
+from ..library.pack_io import verify_unchanged
 from ..library.pack_locate import recorded_name
-from ..library.rar import RarError, RarTool, password_fingerprint
+from ..library.rar import RarError, RarTool, locate_rar
 from ..media.discard_data import discard_film_resources, restore_film_resources
 from ..media.discard_internal import PreparedRestore, apply_restore, pack_internal, prepare_restore
 from ..media.movie_nfo import MirrorOutcome
 from ..media.nfo import hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
+from ..media.packs import Packed, PackJob, in_thread, pack_files, withdraw_packs
 from ..organize.subtitles import discover_subtitles
 from ..parsing.file_info import parse_file_info
 from ..utils.threads import existing_disk_path
 from ._common import LibraryTaskLocks, finalize_media_file, register_media_file
-from .discard_data_pack import build_pack_material, write_data
+from .discard_data_pack import build_pack_material, data_job
 from .discard_movie_nfo import combine_mirror, ensure_movie_nfos, mirror_notes, remove_movie_nfos
 from .duration_review import recheck_after_removal
 from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult, DiscardResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
     from ..db.repository import Repository
     from ..media.resource_store import ResourceStore
@@ -52,17 +54,6 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 __all__ = ["DiscardHandler", "DiscardRestoreHandler", "build_tool"]
-
-
-async def _in_thread[**P, R](stop: threading.Event, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
-    """放进线程池执行; 任务被取消时通知 rar 结束, 并等线程真正停下后才继续抛出取消 (之后的清理不会和它抢文件)."""
-    task = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        stop.set()
-        await asyncio.wait({task})
-        raise
 
 
 def build_tool(config: DiscardConfig) -> RarTool:
@@ -208,7 +199,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         if metadata.discarded_at is not None:
             raise files.DiscardError("该影片已是弃置状态")
         config = self._hot.discard
-        tool = build_tool(config)
+        await asyncio.to_thread(locate_rar, config.rar_path)
         all_libraries = await self._repo.list_libraries()
         archive_root = await asyncio.to_thread(
             files.check_archive_root, config.archive_root, [Path(r) for lib in all_libraries for r in lib.roots]
@@ -224,11 +215,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             plans = await asyncio.to_thread(
                 files.precheck_sources, sources, archive_root, config.recovery_percent, names
             )
-            reserved = await self._reserve_packs(metadata, config, plans)
-            try:
-                return await self._execute(payload, metadata, config, tool, archive_root, media_files, libraries, plans)
-            finally:  # 正式登记过的占位已转正, 这里只撤没用上的
-                await asyncio.shield(self._repo.release_discard_packs(reserved))
+            return await self._execute(payload, metadata, config, archive_root, media_files, libraries, plans)
 
     async def _pack_names(self, metadata: Metadata, sources: Sequence[files.SourceFile]) -> list[str]:
         """(fork) 每个视频的包名 (规则见 ``pack_stems``); 避开这部片已经传到 115 的包名."""
@@ -242,77 +229,60 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         cds = [parse_file_info(text=source.video.stem).cd for source in sources]
         return pack_stems(metadata.number, metadata.variant, cds, uploaded)
 
-    async def _reserve_packs(
-        self, metadata: Metadata, config: DiscardConfig, plans: Sequence[files.PackPlan]
-    ) -> list[str]:
-        """(fork) 打包前把要写的每个包的钥匙占住, 返回占位路径."""
-        keys = {kind: config.key_id_for(config.password_for(kind)) for kind in DiscardPackKind}
-        packs: list[tuple[str, str, str | None]] = []
-        for plan in plans:
-            packs.append(("video", str(plan.archive), keys[DiscardPackKind.VIDEO]))
-            packs.append(("data", str(plan.data_path), keys[DiscardPackKind.DATA]))
-            if self._store is not None:
-                packs.append(("internal", str(internal_path_for(plan.archive)), keys[DiscardPackKind.INTERNAL]))
-        await self._repo.reserve_discard_packs(metadata.number, metadata.variant, packs)
-        return [path for _kind, path, _key in packs]
-
     async def _execute(
         self,
         payload: DiscardPayload,
         metadata: Metadata,
         config: DiscardConfig,
-        tool: RarTool,
         archive_root: Path,
         media_files: Sequence[MediaFile],
         libraries: dict[int, Library],
         plans: list[files.PackPlan],
     ) -> TaskResult[DiscardResult]:
-        total = len(plans)
-        cancel = threading.Event()
-        password_id = await asyncio.to_thread(password_fingerprint, tool.password)  # 慢哈希, 不在不可取消段里算
-        try:
-            for index, plan in enumerate(plans, start=1):
-                await self.report_progress(index - 1, total, plan.source.video.name)
-                logger.info("discard packing", video=str(plan.source.video), archive=str(plan.archive))
-                messages: list[str] = []
-                await _in_thread(
-                    cancel, files.pack_and_verify, plan, archive_root, tool, cancel=cancel, log=messages.append
-                )
-                for line in messages:
-                    logger.info("discard step", video=plan.source.video.name, detail=line)
-            for plan in plans:
-                await _in_thread(cancel, files.verify_sources_unchanged, plan)
-            await _in_thread(cancel, files.finalize_archives, plans)
-        except BaseException:
-            # 走到这里原文件一个都没动: 撤掉临时 rar 与新建的空目录 (正式名的由 finalize 自己回退).
-            await asyncio.shield(asyncio.to_thread(files.discard_all, plans))
-            raise
-        logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
-        # (fork) 每个 rar 旁再放一个 .data 包 (项目数据); 写不成就连 rar 一起撤掉, 原文件还没动
         discarded_at = datetime.now(UTC)
-        writing = asyncio.ensure_future(self._write_data_packs(payload, metadata, plans, discarded_at))
+        packed: list[Packed] = []
         try:
-            data_keys = await asyncio.shield(writing)
-            packs = await self._measure_packs(plans, cancel)
+            packed = await self._pack_videos(metadata, config, archive_root, plans)
+            logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
+            packed += await self._pack_data(payload, metadata, config, plans, discarded_at)
+            for plan in plans:  # 预检之后原文件一直没变过, 才能移走
+                await asyncio.to_thread(verify_unchanged, plan.snapshots)
         except BaseException as exc:
-            # 取消时先等写包那一步做完, 否则撤 rar 之后它还会留下一个孤立的包
-            await asyncio.wait({writing})
-            await asyncio.shield(asyncio.to_thread(files.remove_archives, plans))
+            # 走到这里原文件一个都没动: 写出的包全部撤掉
+            await withdraw_packs(self._repo, packed)
             if isinstance(exc, (OSError, ValueError, RarError)):
-                raise files.DiscardError(f"写 .data 包失败, 已撤掉压缩包, 原文件未动: {exc}") from exc
+                raise files.DiscardError(f"打包失败, 已撤掉写出的包, 原文件未动: {exc}") from exc
             raise
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        keys = (password_id, config.key_id_for(tool.password), data_keys)
-        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, keys, discarded_at, packs))
+        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, discarded_at, packed))
 
-    @staticmethod
-    async def _measure_packs(plans: Sequence[files.PackPlan], cancel: threading.Event) -> dict[str, PackFile]:
-        """(fork) 视频包与 ``.data`` 的大小和 SHA-1 (上传到 115 时用). 还没动原文件, 要读完整个大文件, 所以放在这里、可以取消."""
-        packs: dict[str, PackFile] = {}
-        for plan in plans:
-            for path in (plan.archive, plan.data_path):
-                packs[str(path)] = await _in_thread(cancel, measure_pack, path, cancel)
-        return packs
+    async def _pack_videos(
+        self, metadata: Metadata, config: DiscardConfig, archive_root: Path, plans: Sequence[files.PackPlan]
+    ) -> list[Packed]:
+        async def on_start(index: int, job: PackJob) -> None:
+            video = plans[index].source.video
+            await self.report_progress(index, len(plans), video.name)
+            logger.info("discard packing", video=str(video), archive=str(job.path))
+
+        jobs = [
+            PackJob(
+                kind=DiscardPackKind.VIDEO,
+                path=plan.archive,
+                members=tuple((member.name, member) for member in plan.source.members),
+                number=metadata.number,
+                variant=metadata.variant,
+                root=archive_root,
+            )
+            for plan in plans
+        ]
+        return await pack_files(
+            self._repo,
+            config,
+            jobs,
+            register=False,  # 随弃置状态在同一个事务里登记
+            on_start=on_start,
+            log=lambda line: logger.info("discard step", detail=line),
+        )
 
     async def _commit(
         self,
@@ -320,31 +290,35 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         media_files: Sequence[MediaFile],
         libraries: dict[int, Library],
         plans: list[files.PackPlan],
-        keys: tuple[str | None, str | None, tuple[str | None, str | None]],
         discarded_at: datetime,
-        packs: dict[str, PackFile],
+        packed: Sequence[Packed],
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
         staged: list[tuple[Path, Path]] = []
         committed = False
+        by_path = {pack.path: pack for pack in packed}
         try:
             staged = await asyncio.to_thread(files.stage_sources, plans)
             logger.info("discard sources staged", files=len(staged))
             record = DiscardRecord(
                 reasons=payload.reasons,
                 comment=payload.comment,
-                archives=[self._archive_record(plan, keys) for plan in plans],
+                archives=[self._archive_record(plan, by_path) for plan in plans],
             )
             media_ids = [m.id for m in media_files if m.id is not None]
             updated = await self._repo.apply_metadata_discard(
-                payload.metadata_id, record, media_ids, at=discarded_at, packs=packs
+                payload.metadata_id,
+                record,
+                media_ids,
+                at=discarded_at,
+                packs={str(path): pack.file for path, pack in by_path.items()},
             )
             if updated is None:
                 raise files.DiscardError("写入弃置状态失败 (影片已被删除或已是弃置状态), 原文件已放回")
             committed = True
         except BaseException:
             if not committed:
-                await asyncio.to_thread(self._rollback, staged, plans)
+                await self._rollback(staged, plans, packed)
             raise
         # 文件行随弃置删掉 (连带删了挂在上面的片长审核): 这部影片若还剩没弃置的文件, 重判它们的片长.
         await recheck_after_removal(self._repo, self._hot.video_info, [payload.metadata_id])
@@ -405,11 +379,16 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             return [f"本机缓存文件还没打成 .internal (留在数据目录的 discarded/), 可在任务页补写: {exc}"]
         return []
 
-    async def _write_data_packs(
-        self, payload: DiscardPayload, metadata: Metadata, plans: Sequence[files.PackPlan], discarded_at: datetime
-    ) -> tuple[str | None, str | None]:
+    async def _pack_data(
+        self,
+        payload: DiscardPayload,
+        metadata: Metadata,
+        config: DiscardConfig,
+        plans: Sequence[files.PackPlan],
+        discarded_at: datetime,
+    ) -> list[Packed]:
         """(fork) 在每个 rar 旁写 ``.data`` 包: ``metadata.json`` (字段与来源、演员与别名、分类、弃置原因与评价与时间、项目版本、格式版本)、
-        项目生成的 NFO、封面和海报. 各个 rar 旁的包内容相同, 靠文件名 (同 rar) 区分多版本. 返回 (密码指纹, 钥匙编号)."""
+        项目生成的 NFO、封面和海报. 各个 rar 旁的包内容相同, 靠文件名 (同 rar) 区分多版本."""
         material = await build_pack_material(
             self._repo,
             self._hot,
@@ -419,39 +398,36 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             comment=payload.comment,
             discarded_at=discarded_at,
         )
-        keys: tuple[str | None, str | None] = (None, None)
-        for plan in plans:
-            keys = await write_data(self._hot.discard, plan.data_path, material)
-            plan.data_written = True
-            logger.info("discard data pack written", path=str(plan.data_path), images=len(material.images))
-        return keys
+        jobs = [data_job(metadata, plan.data_path, material) for plan in plans]
+        packed = await pack_files(self._repo, config, jobs, register=False)
+        logger.info("discard data packs written", paths=[str(p.path) for p in packed], images=len(material.images))
+        return packed
 
     @staticmethod
-    def _archive_record(
-        plan: files.PackPlan, keys: tuple[str | None, str | None, tuple[str | None, str | None]]
-    ) -> DiscardedArchive:
-        password_id, key_id, (data_password_id, data_key_id) = keys
+    def _archive_record(plan: files.PackPlan, packed: dict[Path, Packed]) -> DiscardedArchive:
+        video, data = packed[plan.archive], packed[plan.data_path]
         source = plan.source
         return DiscardedArchive(
             library_id=source.library_id,
             archive_path=str(plan.archive),
-            data_path=str(plan.data_path) if plan.data_written else None,
+            data_path=str(plan.data_path),
             video=DiscardedMember(path=str(source.video), size=plan.snapshots[source.video].size),
             subtitles=[DiscardedMember(path=str(sub), size=plan.snapshots[sub].size) for sub in source.subtitles],
-            password_id=password_id,
-            key_id=key_id,
-            data_password_id=data_password_id,
-            data_key_id=data_key_id,
+            password_id=video.password_id,
+            key_id=video.key_id,
+            data_password_id=data.password_id,
+            data_key_id=data.key_id,
         )
 
-    @staticmethod
-    def _rollback(staged: list[tuple[Path, Path]], plans: Sequence[files.PackPlan]) -> None:
-        """数据库没写成: 暂存的原文件放回原名, 压缩包撤掉. 放不回的保留压缩包 (内容只剩这一份), 不撤."""
-        stuck = files.unstage(staged, plans)
+    async def _rollback(
+        self, staged: list[tuple[Path, Path]], plans: Sequence[files.PackPlan], packed: Sequence[Packed]
+    ) -> None:
+        """数据库没写成: 暂存的原文件放回原名, 压缩包撤掉. 放不回的保留压缩包 (内容只剩这一份) 和它占着的钥匙, 不撤."""
+        stuck = await asyncio.to_thread(files.unstage, staged, plans)
         if stuck:
             logger.error("discard rollback incomplete, archives kept", staged=[str(p) for p in stuck])
             return
-        files.remove_archives(plans)
+        await withdraw_packs(self._repo, packed)
 
 
 class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreResult]):
@@ -578,7 +554,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             # 指纹比对是慢哈希, 放进线程.
             tool, probe = await asyncio.to_thread(_restore_tools, base_tool, config, archive)
             # (fork) 登记位置没有时按文件名在等待上传文件夹下找 (从 115 取回的)
-            pack = await _in_thread(
+            pack = await in_thread(
                 cancel,
                 files.locate_archive,
                 archive.archive_path,
@@ -600,7 +576,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             ):
                 await self.report_progress(index - 1, total, archive.video.path)
                 messages: list[str] = []
-                temp = await _in_thread(
+                temp = await in_thread(
                     cancel,
                     files.extract_for_restore,
                     pack,

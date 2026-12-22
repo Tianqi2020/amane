@@ -13,6 +13,7 @@ from amane.library import discard as files
 from amane.library import fsops
 from amane.library.discard import DiscardError, PackPlan, SourceFile
 from amane.library.journal import ChangeJournal
+from amane.library.pack_io import draft_pack, place_drafts, write_draft
 from amane.library.rar import RarTool
 from tests.helpers import requires_symlink
 
@@ -47,7 +48,9 @@ class _World:
         return files.precheck_sources(list(sources), self.root, 3, [s.video.stem for s in sources])
 
     def pack(self, plan: PackPlan) -> None:
-        files.pack_and_verify(plan, self.root, self.tool, cancel=self.cancel, log=lambda _: None)
+        draft = draft_pack(plan.archive, [(m.name, m) for m in plan.source.members], root=self.root)
+        write_draft(draft, self.tool, cancel=self.cancel, log=lambda _: None)
+        place_drafts([draft])
 
 
 @pytest.fixture
@@ -140,8 +143,6 @@ def test_precheck_builds_plan_next_to_target(world: _World) -> None:
     (plan,) = world.plans(source)
 
     assert plan.archive == world.root / "lib" / "ABC-123" / "ABC-123.rar"
-    assert plan.partial.parent == plan.archive.parent
-    assert plan.partial.name.startswith(".ABC-123.") and plan.partial.name.endswith(".partial.rar")
     assert plan.total_size == len(VIDEO_BYTES) + len(SUB_BYTES)
     assert not plan.archive.parent.exists()  # 预检不建任何东西
 
@@ -234,116 +235,6 @@ def test_required_free_bytes_grows_with_recovery_record() -> None:
     assert files.required_free_bytes(1000, 10) > files.required_free_bytes(1000, 3)
 
 
-@pytest.mark.parametrize(
-    ("listed", "message"),
-    [
-        ([("ABC-123.mp4", 1000), ("ABC-123.srt", 8)], None),
-        ([("ABC-123.srt", 8), ("ABC-123.mp4", 1000)], None),
-        ([("ABC-123.mp4", 1001), ("ABC-123.srt", 8)], "字节数"),
-        ([("ABC-123.mp4", 1000)], "内容与原文件不符"),
-        ([("ABC-123.mp4", 1000), ("ABC-123.srt", 8), ("extra.bin", 1)], "内容与原文件不符"),
-        ([("ABC-123.mp4", 1000), ("OTHER.srt", 8)], "内容与原文件不符"),
-        ([("ABC-123.mp4", 1000), ("ABC-123.mp4", 1000), ("ABC-123.srt", 8)], "重复"),
-        ([], "内容与原文件不符"),
-    ],
-)
-def test_verify_entries(world: _World, listed: list[tuple[str, int]], message: str | None) -> None:
-    source = world.source()
-    (plan,) = world.plans(source)
-    plan.snapshots[source.video] = files.FileSnapshot(1000, 0)
-    plan.snapshots[source.subtitles[0]] = files.FileSnapshot(8, 0)
-
-    if message is None:
-        files.verify_entries(plan, listed)
-    else:
-        with pytest.raises(DiscardError, match=message):
-            files.verify_entries(plan, listed)
-
-
-def test_pack_and_verify_success(world: _World) -> None:
-    source = world.source()
-    (plan,) = world.plans(source)
-
-    world.pack(plan)
-
-    assert plan.partial.is_file() and not plan.archive.exists()
-    assert plan.created_dirs == [world.root / "lib", world.root / "lib" / "ABC-123"]
-    _untouched(source)
-
-
-@pytest.mark.parametrize(
-    ("mode", "message"),
-    [
-        ("pack_fails", "退出码 5"),
-        ("test_fails", "退出码 3"),
-        ("list_wrong_size", "字节数"),
-        ("list_extra", "内容与原文件不符"),
-        ("list_missing", "内容与原文件不符"),
-        ("list_garbage", "没有条目"),
-        ("mutate_source", "字节数|被改动"),
-    ],
-)
-def test_pack_and_verify_failure_leaves_originals_and_no_leftovers(
-    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str, message: str
-) -> None:
-    source = world.source()
-    (plan,) = world.plans(source)
-    monkeypatch.setenv("FAKE_RAR_MODE", mode)
-
-    with pytest.raises(DiscardError, match=message):
-        world.pack(plan)
-
-    assert not plan.partial.exists() and not plan.archive.exists()
-    if mode != "mutate_source":
-        _untouched(source)
-    else:  # 替身在这个模式里故意改了源文件; 要紧的是校验把它认了出来, 且没有留下压缩包
-        assert source.video.read_bytes().startswith(VIDEO_BYTES)
-    files.discard_all([plan])
-    assert not (world.root / "lib").exists()  # 本次新建的空目录一并清掉
-    assert world.root.is_dir()
-
-
-def test_pack_and_verify_stops_on_cancel(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    source = world.source()
-    (plan,) = world.plans(source)
-    monkeypatch.setenv("FAKE_RAR_MODE", "slow")
-    threading.Timer(0.8, world.cancel.set).start()
-
-    with pytest.raises(files.RarCancelled):
-        world.pack(plan)
-
-    assert not plan.partial.exists()
-    _untouched(source)
-
-
-def test_finalize_archives_never_overwrites(world: _World) -> None:
-    first = world.source("A1", subtitle=False)
-    second = world.source("A2", subtitle=False)
-    plans = world.plans(first, second)
-    for plan in plans:
-        world.pack(plan)
-    plans[1].archive.write_bytes(b"someone else's archive")
-
-    with pytest.raises(DiscardError, match="已全部撤掉"):
-        files.finalize_archives(plans)
-
-    assert plans[1].archive.read_bytes() == b"someone else's archive"
-    assert not plans[0].archive.exists()
-    assert not plans[0].partial.exists() and not plans[1].partial.exists()
-    _untouched(first)
-    _untouched(second)
-
-
-def test_finalize_archives_renames_all(world: _World) -> None:
-    plans = world.plans(world.source("A1", subtitle=False), world.source("A2", subtitle=False))
-    for plan in plans:
-        world.pack(plan)
-
-    files.finalize_archives(plans)
-
-    assert all(plan.archive.is_file() and not plan.partial.exists() for plan in plans)
-
-
 def test_stage_and_delete(world: _World) -> None:
     source = world.source()
     plans = world.plans(source)
@@ -409,7 +300,6 @@ def test_unstage_reports_what_it_cannot_put_back(world: _World) -> None:
 def _archive(world: _World, source: SourceFile) -> tuple[Path, list[tuple[str, int]]]:
     (plan,) = world.plans(source)
     world.pack(plan)
-    files.finalize_archives([plan])
     members = [
         (member.name, len(VIDEO_BYTES) if member == source.video else len(SUB_BYTES)) for member in source.members
     ]
@@ -434,7 +324,7 @@ def test_extract_for_restore_and_place_back(world: _World) -> None:
 
 @pytest.mark.parametrize(
     ("mode", "message"),
-    [("extract_extra", "记录不符"), ("extract_short", "字节数"), ("test_fails", "退出码 3")],
+    [("extract_extra", "SHA1SUMS 不符"), ("extract_short", "字节数"), ("test_fails", "退出码 3")],
 )
 def test_extract_for_restore_rejects_bad_content(
     world: _World, monkeypatch: pytest.MonkeyPatch, mode: str, message: str

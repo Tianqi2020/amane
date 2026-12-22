@@ -2053,11 +2053,12 @@ def _default_preset_reasons() -> list[str]:
 
 
 class DiscardPackKind(StrEnum):
-    """(fork) 弃置产生的三种压缩包; 各自可以单独设密码."""
+    """(fork) 用钥匙表加密的压缩包种类. 弃置产生前三种, 各自可以单独设密码; ``ARCHIVE`` 是网盘上的原档 (不是弃置片), 用默认密码."""
 
     VIDEO = "video"
     DATA = "data"
     INTERNAL = "internal"
+    ARCHIVE = "archive"
 
 
 class DiscardKey(SettingsModel):
@@ -2150,6 +2151,7 @@ class DiscardConfig(SettingsModel):
             DiscardPackKind.VIDEO: self.video_password,
             DiscardPackKind.DATA: self.data_password,
             DiscardPackKind.INTERNAL: self.internal_password,
+            DiscardPackKind.ARCHIVE: "",
         }[kind]
         return own or self.password
 

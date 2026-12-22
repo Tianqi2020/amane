@@ -77,6 +77,14 @@ export function RetirePacksModal({ keyId, onClose }: { keyId: string; onClose: (
           <Checkbox
             key={pack.id}
             label={`${pack.number} · ${pack.kind} · ${pack.path} · ${new Date(pack.written_at).toLocaleString()}`}
+            description={
+              pack.remote_path
+                ? t("discardKeys.retire.uploaded", { path: pack.remote_path })
+                : undefined
+            }
+            error={
+              pack.state === "restore_pending" ? t("discardKeys.retire.restorePending") : undefined
+            }
             checked={chosen.includes(pack.id)}
             onChange={(event) =>
               setChosen(

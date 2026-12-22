@@ -282,53 +282,63 @@ def _discard_record(film: Metadata) -> DiscardRecord | None:
 async def _register_packs(
     session: AsyncSession, film: Metadata, record: DiscardRecord, files: Mapping[str, PackFile] | None = None
 ) -> None:
-    """(fork) 弃置记录里的每个包写进 ``discard_packs``, 由调用方提交. ``files``: 这次刚写出的包 (路径 -> 大小与 SHA-1).
-
-    同一路径: 指纹或钥匙编号相同的行就地更新; 否则接手打包前占的 ``writing`` 行或新增, 原来的行标 ``replaced`` (不删).
-    重新写过的行丢掉旧文件的大小、SHA-1 与上传信息, 并从「待补还原」回到 ``active``.
-    """
-    files = files or {}
+    """(fork) 弃置记录里的每个包写进 ``discard_packs``, 由调用方提交. ``files``: 这次刚写出的包 (路径 -> 大小与 SHA-1)."""
     for archive in record.archives:
         for kind, path, key_id, password_id in (
             ("video", archive.archive_path, archive.key_id, archive.password_id),
             ("data", archive.data_path, archive.data_key_id, archive.data_password_id),
             ("internal", archive.internal_path, archive.internal_key_id, archive.internal_password_id),
         ):
-            if not path:
-                continue
-            rows = list((await session.exec(select(DiscardPack).where(col(DiscardPack.path) == path))).all())
-            writing = [r for r in rows if r.state == "writing"]
-            kept = [r for r in rows if r.state != "writing"]
-            row = next((r for r in kept if password_id is not None and r.password_id == password_id), None)
-            row = row or next((r for r in kept if key_id is not None and r.key_id == key_id), None)
-            if row is None and password_id is None and key_id is None:
-                row = next((r for r in kept if r.password_id is None and r.key_id is None), None)
-            if row is None:
-                row = writing.pop(0) if writing else None
-            rewritten = path in files
-            if row is None:
-                written = film.discarded_at or _utcnow()
-                row = DiscardPack(number=film.number, variant=film.variant, kind=kind, path=path, written_at=written)
-            elif rewritten or row.state == "writing" or row.password_id != password_id:
-                rewritten = True
-                row.written_at = _utcnow()
-                row.retired_at = None
-                row.remote_id = row.remote_path = row.uploaded_at = None
-            if rewritten:
-                fresh = files.get(path)
-                row.size, row.sha1 = (fresh.size, fresh.sha1) if fresh is not None else (None, None)
-            for other in kept:
-                if other is not row and other.state != "replaced":
-                    other.state = "replaced"
-                    session.add(other)
-            for leftover in writing:
-                await session.delete(leftover)
-            await session.flush()
-            if rewritten or row.state != "restore_pending":
-                row.state = "active"
-            row.number, row.variant, row.kind = film.number, film.variant, kind
-            row.key_id, row.password_id = key_id, password_id
-            session.add(row)
+            if path:
+                pack = DiscardPack(
+                    number=film.number,
+                    variant=film.variant,
+                    kind=kind,
+                    path=path,
+                    key_id=key_id,
+                    password_id=password_id,
+                    written_at=film.discarded_at or _utcnow(),
+                )
+                await _register_pack(session, pack, (files or {}).get(path))
+
+
+async def _register_pack(session: AsyncSession, pack: DiscardPack, fresh: PackFile | None) -> None:
+    """(fork) 登记一个包, 由调用方提交. ``fresh``: 这次刚写出时的大小与 SHA-1; 不是刚写的为 ``None``.
+
+    同一路径: 指纹或钥匙编号相同的行就地更新; 否则接手打包前占的 ``writing`` 行或新增, 原来的行标 ``replaced`` (不删).
+    重新写过的行丢掉旧文件的大小、SHA-1 与上传信息, 并从「待补还原」回到 ``active``.
+    """
+    rows = list((await session.exec(select(DiscardPack).where(col(DiscardPack.path) == pack.path))).all())
+    writing = [r for r in rows if r.state == "writing"]
+    kept = [r for r in rows if r.state != "writing"]
+    row = next((r for r in kept if pack.password_id is not None and r.password_id == pack.password_id), None)
+    row = row or next((r for r in kept if pack.key_id is not None and r.key_id == pack.key_id), None)
+    if row is None and pack.password_id is None and pack.key_id is None:
+        row = next((r for r in kept if r.password_id is None and r.key_id is None), None)
+    if row is None:
+        row = writing.pop(0) if writing else None
+    rewritten = fresh is not None
+    if row is None:
+        row = pack
+    elif rewritten or row.state == "writing" or row.password_id != pack.password_id:
+        rewritten = True
+        row.written_at = _utcnow()
+        row.retired_at = None
+        row.remote_id = row.remote_path = row.uploaded_at = None
+    if rewritten:
+        row.size, row.sha1 = (fresh.size, fresh.sha1) if fresh is not None else (None, None)
+    for other in kept:
+        if other is not row and other.state != "replaced":
+            other.state = "replaced"
+            session.add(other)
+    for leftover in writing:
+        await session.delete(leftover)
+    await session.flush()
+    if rewritten or row.state != "restore_pending":
+        row.state = "active"
+    row.number, row.variant, row.kind = pack.number, pack.variant, pack.kind
+    row.key_id, row.password_id = pack.key_id, pack.password_id
+    session.add(row)
 
 
 def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
@@ -1676,6 +1686,14 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 session.add(
                     DiscardPack(number=number, variant=variant, kind=kind, path=path, key_id=key_id, state="writing")
                 )
+            await session.commit()
+
+    async def activate_discard_packs(self, packs: Sequence[DiscardPack]) -> None:
+        """(fork) 刚写好并核对过的包 (带着大小与 SHA-1) 转成正式登记, 一个事务; 不经弃置记录的包 (如网盘原档) 用."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for pack in packs:
+                await _register_pack(session, pack, PackFile(pack.size, pack.sha1))
             await session.commit()
 
     async def release_discard_packs(self, paths: Sequence[str]) -> None:

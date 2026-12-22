@@ -23,18 +23,15 @@ from ..db.discard import PackFile
 from ..library import fsops, outputs
 from ..library.discard_pack import (
     INTERNAL_FORMAT_VERSION,
-    extract_pack,
     internal_path_for,
-    measure_pack,
     open_tool,
     pack_tool,
-    read_member,
-    remove_pack,
-    write_pack,
 )
+from ..library.pack_io import extract_pack, measure_pack, read_member
 from ..library.pack_locate import PackNotFound, locate_pack
 from ..library.rar import RarError, RarTool, password_fingerprint
 from .discard_data import film_resource_refs, live_refs
+from .packs import Packed, PackJob, pack_files, withdraw_packs
 from .resource_store import (
     DISCARDED_DIRNAME,
     DISCARDED_RESOURCES,
@@ -53,6 +50,7 @@ if TYPE_CHECKING:
     from ..db.discard import DiscardedArchive, DiscardRecord
     from ..db.models import DiscardPack, Metadata, Resource
     from ..db.repository import Repository
+    from ..library.pack_io import PackMember
 
 logger = structlog.get_logger()
 
@@ -141,8 +139,8 @@ def _row_json(row: Resource) -> dict[str, Any]:
     }
 
 
-def _members(film: Metadata, items: list[CachedRow]) -> list[tuple[str, bytes | Path]]:
-    entries: list[tuple[str, bytes | Path]] = []
+def _members(film: Metadata, items: list[CachedRow]) -> list[PackMember]:
+    entries: list[PackMember] = []
     resources = []
     number = 0
     for item in items:
@@ -196,19 +194,6 @@ async def _check_covers(pack: Path, tool: Any, items: list[CachedRow]) -> None:
         raise RarError(f"{pack.name}: 包里不含本机现在的文件 (不一致), 没有删任何东西")
 
 
-async def _shielded(written: list[Path], target: Path, members: list[tuple[str, bytes | Path]], tool: Any) -> None:
-    """写包整段不被取消打断 (线程停不下来); 写成的登记进 ``written``."""
-    task = asyncio.ensure_future(asyncio.to_thread(write_pack, target, members, tool))
-    try:
-        await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.wait({task})
-        if task.exception() is None:
-            written.append(target)
-        raise
-    written.append(target)
-
-
 async def _still_needed(repo: Repository, film_id: int) -> set[str]:
     """别的弃置片还没打包、却也引用着的资源: 本机文件留给它打包, 打完再删."""
     from ..db.discard import DiscardRecord
@@ -257,7 +242,7 @@ async def pack_internal(
     fingerprint = await asyncio.to_thread(password_fingerprint, tool.password)
     members = await asyncio.to_thread(_members, film, items)
     packs: dict[str, PackFile] = {}
-    written: list[Path] = []
+    written: list[Packed] = []
     try:
         for archive in record.archives:
             rar = Path(archive.archive_path)
@@ -274,23 +259,28 @@ async def pack_internal(
             target = internal_path_for(rar)
             if await asyncio.to_thread(target.exists):  # 上次中断留下、记录里没有的包: 核对通过就收编
                 await _check_covers(target, tool, items)
+                packs[str(target)] = await asyncio.to_thread(measure_pack, target)
             else:
-                await _shielded(written, target, members, tool)
+                job = PackJob(
+                    kind=DiscardPackKind.INTERNAL,
+                    path=target,
+                    members=tuple(members),
+                    number=film.number,
+                    variant=film.variant,
+                )
+                [pack] = await pack_files(repo, config, [job], register=False)
+                written.append(pack)
                 outcome.packs.append(target)
                 await _check_covers(target, tool, items)
+                packs[str(target)] = pack.file
             archive.internal_path = str(target)
             archive.internal_password_id = fingerprint
             archive.internal_key_id = config.key_id_for(tool.password)
-            packs[str(target)] = await asyncio.to_thread(measure_pack, target)
         # 记录先落库: 记录里指不到包时绝不删本机的文件
         if packs and await repo.set_discard_record(film.id, record, packs) is None:
             raise RarError("写入弃置记录失败 (影片已不是弃置状态), 没有删任何东西")
     except BaseException:
-        for path in written:  # 本次写出、还没进记录的包撤掉, 不留孤包
-            try:
-                await asyncio.to_thread(remove_pack, path)
-            except OSError as exc:
-                logger.warning("unrecorded internal pack removal failed", path=str(path), error=str(exc))
+        await withdraw_packs(repo, written)  # 本次写出、还没进记录的包撤掉, 不留孤包
         raise
     keep = await _still_needed(repo, film.id)
     for item in items:
