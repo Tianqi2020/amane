@@ -1,8 +1,9 @@
+import os
 import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
 import structlog
@@ -53,6 +54,8 @@ class _Handler(FileSystemEventHandler):
         self._pending: dict[str, float] = {}
         self._pending_deletes: dict[str, float] = {}
         self._pending_dir_deletes: dict[str, float] = {}
+        # (fork) _pending_dir_deletes 各路径的比较键 → 原路径. 一次可能有上千个目录消失, 逐条两两比较要数分钟.
+        self._dir_delete_keys: dict[str, str] = {}
         self._pending_moves: dict[str, tuple[str, float]] = {}  # dest -> (src, timestamp)
 
     def on_created(self, event):
@@ -92,14 +95,13 @@ class _Handler(FileSystemEventHandler):
         if is_in_reserved_dir(Path(dir_str)):
             return
         # 已有更外层路径待删除时不必再记; 同一路径则刷新时间戳.
-        if any(
-            path_is_under(dir_str, existing) and not path_is_under(existing, dir_str)
-            for existing in self._pending_dir_deletes
-        ):
-            self._drop_pending_under(dir_str)
-            return
+        key = path_key(dir_str)
+        covered = any(str(parent) in self._dir_delete_keys for parent in PurePath(key).parents)
         self._drop_pending_under(dir_str)
+        if covered:
+            return
         self._pending_dir_deletes[dir_str] = time.time()
+        self._dir_delete_keys[key] = dir_str
 
     def _drop_pending_under(self, root: str) -> None:
         self._pending = {path: ts for path, ts in self._pending.items() if not path_is_under(path, root)}
@@ -111,9 +113,10 @@ class _Handler(FileSystemEventHandler):
             for dest, src_ts in self._pending_moves.items()
             if not path_is_under(dest, root) and not path_is_under(src_ts[0], root)
         }
-        self._pending_dir_deletes = {
-            path: ts for path, ts in self._pending_dir_deletes.items() if not path_is_under(path, root)
-        }
+        root_key = path_key(root)
+        prefix = root_key.rstrip(os.sep) + os.sep
+        for key in [k for k in self._dir_delete_keys if k == root_key or k.startswith(prefix)]:
+            self._pending_dir_deletes.pop(self._dir_delete_keys.pop(key), None)
 
     def _handle(self, path_str: str) -> None:
         path = Path(path_str)
@@ -157,6 +160,7 @@ class _Handler(FileSystemEventHandler):
             else:
                 remaining[path_str] = timestamp
         self._pending_dir_deletes = remaining
+        self._dir_delete_keys = {key: raw for key, raw in self._dir_delete_keys.items() if raw in remaining}
         return ready
 
     def get_ready_moves(self) -> list[tuple[Path, Path]]:
