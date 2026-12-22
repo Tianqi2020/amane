@@ -805,7 +805,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 stored,
                 actor.name,
                 verdicts,
-                await self._prior_film_refs(actor.id or payload.actor_id, stored, by_site, verdicts),
+                await self._prior_film_refs(actor.id or payload.actor_id, actor.name, stored, by_site, verdicts),
             ),
             placeholders=await load_placeholder_table(self._repo, self._config.actor_scraping),
             rules=rules,
@@ -1085,16 +1085,24 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             note=note,
         )
 
-    async def _page_entities(self, names: Sequence[str], costars: Mapping[int, set[str]]) -> set[int]:
+    async def _page_entities(
+        self, meta: ActorMetadata, present: Sequence[ActorMetadata], display_name: str, costars: Mapping[int, set[str]]
+    ) -> set[int]:
         """库里「页面那位」的实体 (``entity_ids_named``). (fork, 用户 12-21 第 2 轮) 她的同片演员还按各自快照里的名字认 (通用名不算):
-        只看库里别名的话, 对方这一遍写进新别名就改变这里的排除, 结果随处理顺序变."""
-        keys = {key for name in names if not is_generic_name(name) and (key := identity_key(name))}
+        只看库里别名的话, 对方这一遍写进新别名就改变这里的排除, 结果随处理顺序变. 页面主名就是她展示名的不看同片的快照:
+        对方快照里存着列了两人的同一页时, 会把她自己的页面当成对方的."""
+        names = page_entity_names(meta, present)
         found = await self._stage_names.entity_ids_named(names)
+        own_key = identity_key(display_name)
+        if own_key and identity_key(meta.name or "") == own_key:
+            return found
+        keys = {key for name in names if not is_generic_name(name) and (key := identity_key(name))} - {own_key}
         return found | {other for other, own in costars.items() if own & keys}
 
     async def _prior_film_refs(
         self,
         actor_id: int,
+        display_name: str,
         stored: Mapping[str, ActorMetadata],
         results: Mapping[str, ActorMetadata | None],
         verdicts: Mapping[str, PriorVerdict],
@@ -1109,7 +1117,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 continue
             if not prior_anchor_eligible(meta, verdicts.get(site)):
                 continue
-            others = await self._page_entities(page_entity_names(meta, present), costars)
+            others = await self._page_entities(meta, present, display_name, costars)
             refs[site] = await self._repo.get_actor_film_refs(actor_id, [*others])
         return refs
 
@@ -1198,7 +1206,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if meta is None:
                 continue
             # 页面没有作品表的站也要查: 影片侧证据 (库里影片的网上出演名单写着页面上的名字) 不需要页面列出作品
-            others = frozenset(await self._page_entities(page_entity_names(meta, present), costars))
+            others = frozenset(await self._page_entities(meta, present, display_name, costars))
             if others not in by_others:
                 by_others[others] = replace(await self._repo.get_actor_film_refs(actor_id, [*others]), dmm_ids=dmm_ids)
             refs[site] = by_others[others]

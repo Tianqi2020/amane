@@ -227,6 +227,13 @@ async def test_page_listing_two_costars_does_not_blur_them(repo: Repository) -> 
     await _run(repo, _Factory({}), _hot(SiteName.SOUGOUWIKI), ActorScrapePayload(actor_id=me.id, offline=True))
     after = await repo.get_actor(me.id)
     assert after is not None and after.name == "若菜まゆみ"
+    # 另一位自己的页面 (主名就是她的展示名): 不因同片那位的快照里也写着她的名字就判成那位的
+    own = ActorMetadata(name="長谷川りせ", film_numbers=["TW-1"])
+    other.raw = {"avbase": own.model_dump(exclude_none=False)}
+    await repo.save_actor(other)
+    await _run(repo, _Factory({}), _hot(SiteName.AVBASE), ActorScrapePayload(actor_id=other.id, offline=True))
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(other.id)}
+    assert records["avbase"] == "accepted"
 
 
 async def test_partner_recheck_goes_back_when_the_partner_changed(repo: Repository) -> None:
