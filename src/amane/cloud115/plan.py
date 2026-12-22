@@ -8,7 +8,7 @@
   定不了来源的不动, 列在「来源待定」. 没核实过的移到「未核实」, 定不了来源也移; 其中压缩包的番号在片库与系列补全清单里都查不到时不动.
 - 文件名不改 (分卷不能单独改名, 名字里常带清晰度、分段与修正标记); 只有名字里认不出番号的在前面补上番号, 离开原文件夹后才认得出.
 - 跟着走的文件: 与影片同一文件夹、番号相同的字幕、图片、说明等, 影片全部去同一处时一起移. 弃置时打的 data / internal 包跟着番号文件夹走, 不当成原档.
-  单独存放的字幕移到番号文件夹的「字幕」里.
+  单独存放的字幕移到番号文件夹的「字幕」里; 几份同名时, 内容相同的留一份, 不同的都留, 后面的加序号.
 
 标了「不整理」的文件、用户确认不是影片的文件都不进清单; 「暂停处理」的影片 (``holds.paused_files``) 的全部文件, 连同与它们内容相同的, 一概不动. 清单每次执行前按当时的索引重算, 预览只是参考.
 """
@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
+from itertools import count
 from typing import TYPE_CHECKING
 
 from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_pack, looks_truncated, match_key
@@ -169,6 +170,11 @@ def _copies(files: Iterable[LocatedFile], scope: Scope) -> list[tuple[FileRow, F
     return copies
 
 
+def _numbered(name: str, order: int) -> str:
+    stem, dot, suffix = name.rpartition(".")
+    return f"{stem}-{order}{dot}{suffix}" if stem else f"{name}-{order}"
+
+
 def _parent(path: str) -> str:
     return path.rsplit("/", 1)[0] or "/"
 
@@ -291,19 +297,35 @@ def build_plan(
         if number is not None and file.row.id not in copy_ids:
             groups.setdefault(match_key(number), []).append(file)
 
-    targets: set[str] = set()
+    targets: dict[str, FileRow] = {}
+
+    def occupant(step: MoveStep) -> FileRow | None:
+        """已经在或将要移到这个位置的别的文件."""
+        row = targets.get(step.target_path) or by_path.get(step.target_path)
+        return row if row is not None and row.id != step.file.id else None
 
     def place(step: MoveStep) -> bool:
         """列进清单; 位置被别的文件占着时不动, 返回 ``False``."""
         if step.file.path == step.target_path:
             return True
-        occupant = by_path.get(step.target_path)
-        if (occupant is not None and occupant.id != step.file.id) or step.target_path in targets:
+        if occupant(step) is not None:
             plan.blocked.append(Blocked(step.file, step.target_path))
             return False
-        targets.add(step.target_path)
+        targets[step.target_path] = step.file
         plan.moves.append(step)
         return True
+
+    def place_subtitle(step: MoveStep) -> None:
+        content = _content_key(step.file)
+        for order in count(2):
+            other = occupant(step)
+            if other is None:
+                place(step)
+                return
+            if content is not None and content not in untouchable and content == _content_key(other):
+                plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, step.file, keeper=other))
+                return
+            step = replace(step, name=_numbered(archived_name(step.file, step.number), order))
 
     followers = _Followers(scope.archive)
     film_targets: dict[str, _Target] = {}
@@ -355,5 +377,5 @@ def build_plan(
             facts = films.get(key, UNKNOWN_FILM)
             film = film or _Target(_organize_kind(facts), number.upper(), layout.folders(number, facts))
             folders = (*film.folders, subtitles.folder)
-            place(MoveStep(film.kind, row, film.number, folders, archived_name(row, film.number)))
+            place_subtitle(MoveStep(film.kind, row, film.number, folders, archived_name(row, film.number)))
     return plan
