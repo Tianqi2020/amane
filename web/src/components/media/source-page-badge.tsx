@@ -1,4 +1,4 @@
-import { Badge } from "@mantine/core";
+import { Badge, Tooltip } from "@mantine/core";
 import { IconExternalLink } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 
@@ -21,18 +21,19 @@ export function SourcePageBadge({
     );
   }
   return (
-    <Badge
-      component="a"
-      href={url}
-      target="_blank"
-      rel="noreferrer"
-      title={t("actors.identity.openPage")}
-      color={color}
-      variant="light"
-      rightSection={<IconExternalLink size={12} />}
-      style={{ cursor: "pointer", textDecoration: "none" }}
-    >
-      {site}
-    </Badge>
+    <Tooltip label={t("actors.identity.openPage")}>
+      <Badge
+        component="a"
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        color={color}
+        variant="light"
+        rightSection={<IconExternalLink size={12} />}
+        style={{ cursor: "pointer", textDecoration: "none" }}
+      >
+        {site}
+      </Badge>
+    </Tooltip>
   );
 }
