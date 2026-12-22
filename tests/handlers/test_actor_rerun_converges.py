@@ -288,9 +288,9 @@ async def test_merge_during_a_recheck_is_rechecked_again(repo: Repository) -> No
     assert calls == [me, me, me]
 
 
-@pytest.mark.parametrize(("evidence", "blocked"), [("none", False), ("confirmed", True)])
-async def test_only_a_backed_birthday_blocks_a_generic_alias(repo: Repository, evidence: str, blocked: bool) -> None:
-    """通用名恰是另一位的展示名: 那位的生日只来自没有作品佐证的页面时不拿来比 (那个生日自己也会被撤, 结果随顺序变)."""
+@pytest.mark.parametrize(("site", "blocked"), [("wikipedia", False), ("minnano", True)])
+async def test_generic_alias_is_compared_with_snapshot_birthdays(repo: Repository, site: str, blocked: bool) -> None:
+    """通用名恰是另一位的展示名: 只看那位快照里自己页面的生日 (维基类不算), 不看库里现值 (同一遍里会变, 结果随顺序变)."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
@@ -298,16 +298,14 @@ async def test_only_a_backed_birthday_blocks_a_generic_alias(repo: Repository, e
 
     me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
     other = await _actor(repo, "RIN", "PQ-2", gender=ActorGender.FEMALE)
-    row = await repo.get_actor(other)
-    assert row is not None
-    row.birthday, row.field_sources = "2004-10-13", {"birthday": "wikipedia"}
-    await repo.save_actor(row)
-    repo.list_actor_identity_records = AsyncMock(  # type: ignore[method-assign]
-        return_value=[SimpleNamespace(site="wikipedia", evidence=evidence)]
-    )
     handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
-    actor = await repo.get_actor(me)
-    assert actor is not None
     resolution = SimpleNamespace(verified_names=(), strong_birth_year=1990, far_birthday_names=frozenset())
-    kept, dropped = await handler._clean_aliases(actor, ["RIN"], MagicMock(), resolution)  # type: ignore[arg-type]
-    assert (kept, dropped) == (([], ["RIN"]) if blocked else (["RIN"], []))
+    for stored in ("2004-10-13", None):
+        row = await repo.get_actor(other)
+        assert row is not None
+        row.birthday, row.raw = stored, {site: {"name": "RIN", "birthday": "2004-10-13"}}
+        await repo.save_actor(row)
+        actor = await repo.get_actor(me)
+        assert actor is not None
+        kept, dropped = await handler._clean_aliases(actor, ["RIN"], MagicMock(), resolution)  # type: ignore[arg-type]
+        assert (kept, dropped) == (([], ["RIN"]) if blocked else (["RIN"], []))

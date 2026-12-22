@@ -228,9 +228,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     others.add(key)
                 elif (
                     strong is not None
-                    and (other_year := _birth_year(other.birthday)) is not None
-                    and abs(other_year - strong) >= BIRTHDAY_CONTRADICTION_YEARS
-                    and await self._birthday_is_backed(other)
+                    and (years := _snapshot_birth_years(other))
+                    and all(abs(year - strong) >= BIRTHDAY_CONTRADICTION_YEARS for year in years)
                 ):
                     far.append(alias)  # 通用名正好是另一位的展示名, 两人生日差 5 年以上: 是那一位的名字
                     break
@@ -240,15 +239,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rec.info("site aliases filtered", dropped=[{"name": n, "reason": r} for n, r in dropped])
         # 只有别人的名字交给回撤; 重复写法 / 与展示名同键 / 含系列词的只是这次不重复写, 库里已有的不撤
         return kept, [name for name, reason in dropped if reason in ("other_actor_display_name", "far_birthday")]
-
-    async def _birthday_is_backed(self, actor: Actor) -> bool:
-        """这位的生日出自作品核对通过的页面 (或没有站点来源: 手工填的). 只靠名字采用的页面给的生日可能是同名的别人的, 本身也会被撤, 不拿来比."""
-        site = (actor.field_sources or {}).get(str(ActorField.BIRTHDAY))
-        if not site or actor.id is None:
-            return True
-        records = await self._repo.list_actor_identity_records(actor.id)
-        found = [r for r in records if r.site == site]
-        return not found or any(str(r.evidence) == "confirmed" for r in found)
 
     async def _has_profile_snapshot(self, actor_id: int) -> bool:
         """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""
@@ -1601,6 +1591,19 @@ MAX_SELF_RECHECKS = 3
 
 MAX_PARTNER_RECHECKS = 12
 """(fork) 一次刮削里因「可能同一人」待审配对而当场重核的上限 (``_scrape_settled``)."""
+
+
+def _snapshot_birth_years(actor: Actor) -> set[int]:
+    """(fork) 这位的快照里, 主名就是她展示名的页面给的出生年份 (维基类不算: 短名字的维基页多是同名的别人). 不读库里现值与判定记录:
+    它们在同一遍重算里也会变, 结果就随处理顺序变."""
+    key = identity_key(actor.name)
+    return {
+        year
+        for site, page in (actor.raw or {}).items()
+        if site not in ("wikipedia", "wikidata") and isinstance(page, dict)
+        if identity_key(str(page.get("name") or "")) == key
+        if (year := _birth_year(page.get("birthday"))) is not None
+    }
 
 
 def _birth_year(value: object) -> int | None:  # (fork)
