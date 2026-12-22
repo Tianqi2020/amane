@@ -47,7 +47,7 @@ async def _setup(repo: Repository) -> tuple[int, int]:
 async def test_choose_online_adopts_the_series(repo: Repository) -> None:
     _, review_id = await _setup(repo)
     review = await repo.get_nfo_review(review_id)
-    assert review is not None
+    assert review is not None and review.nfo_value is not None and review.online_value is not None
     value = chosen_value(NfoReviewChoice.ONLINE, review.nfo_value, review.online_value)
     done = await repo.resolve_nfo_review(
         review_id, NfoReviewChoice.ONLINE, metadata_update(MetadataField.SERIES, value)
@@ -59,7 +59,7 @@ async def test_choose_online_adopts_the_series(repo: Repository) -> None:
 async def test_choose_nfo_keeps_the_series_empty(repo: Repository) -> None:
     _, review_id = await _setup(repo)
     review = await repo.get_nfo_review(review_id)
-    assert review is not None
+    assert review is not None and review.nfo_value is not None and review.online_value is not None
     value = chosen_value(NfoReviewChoice.NFO, review.nfo_value, review.online_value)
     done = await repo.resolve_nfo_review(review_id, NfoReviewChoice.NFO, metadata_update(MetadataField.SERIES, value))
     assert done is not None and not done[0].series

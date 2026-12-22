@@ -21,7 +21,7 @@ from ..config import HotSettings
 from ..db.models import FacetDedupStatus, FacetKind, TaskStatus, TaskType
 from ..db.repository import Repository
 from ..handlers.facet_dedup import MODEL_FAILED_REASON
-from ..handlers.models import FacetDedupPayload
+from ..handlers.models import FacetDedupKind, FacetDedupPayload
 from ..llm.availability import translation_gate
 from ..llm.facet_dedup import NfoLlmProvider
 
@@ -32,7 +32,13 @@ __all__ = ["BACKOFF_BASE_SECONDS", "CHECK_INTERVAL_SECONDS", "MAX_ATTEMPTS", "Au
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_SECONDS = 1800.0
 CHECK_INTERVAL_SECONDS = 600.0
-KINDS = (FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES, FacetKind.TAG, FacetKind.DIRECTOR)
+KINDS: tuple[FacetDedupKind, ...] = (
+    FacetKind.STUDIO,
+    FacetKind.PUBLISHER,
+    FacetKind.SERIES,
+    FacetKind.TAG,
+    FacetKind.DIRECTOR,
+)
 _PAGE = 500
 
 
@@ -51,8 +57,8 @@ class AutoDedupRetry:
             return False
         return cfg.provider is NfoLlmProvider.CLAUDE_CLI or bool(cfg.api_key)
 
-    async def _failed_kinds(self) -> list[FacetKind]:
-        out: list[FacetKind] = []
+    async def _failed_kinds(self) -> list[FacetDedupKind]:
+        out: list[FacetDedupKind] = []
         for kind in KINDS:
             rows, _ = await self._repo.list_facet_dedup_reviews(
                 statuses=[FacetDedupStatus.PENDING], kind=kind, limit=_PAGE

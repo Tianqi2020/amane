@@ -23,9 +23,9 @@ async def _series(repo: Repository, name: str) -> Series:
     return row
 
 
-async def _stale_checks(repo: Repository) -> list[int | None]:
+async def _stale_checks(repo: Repository) -> list[int]:
     tasks = await repo.find_tasks(task_types=[TaskType.OUTPUTS_STALE_CHECK], statuses=_ACTIVE)
-    return sorted(t.payload.get("metadata_id") for t in tasks)
+    return sorted(int(t.payload["metadata_id"]) for t in tasks)
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -42,7 +42,7 @@ async def test_second_film_activates_and_queues_stale_checks(repo: Repository) -
     row = await _series(repo, "系列甲")
     assert row.activated_at is not None
     second = await repo.get_metadata_by_number("AAA-002")
-    assert second is not None and first.id is not None
+    assert second is not None and first.id is not None and second.id is not None
     assert await _stale_checks(repo) == sorted([first.id, second.id])
 
 
