@@ -13,9 +13,11 @@ import structlog
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
+from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import build_plan
+from ..cloud115.plan import Plan, build_plan
 from ..cloud115.scan import Scanner, ScanReport
+from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.web_api import WebApi
 from ..observability import get_task_id
@@ -23,13 +25,13 @@ from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPaylo
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
     from ..cloud115.api import Cloud115Api, Session
     from ..config import HotSettings
     from ..config.manager import Cloud115Config
-    from ..db.repos.cloud115 import Derived, FileRow
+    from ..db.repos.cloud115 import Derived, FileRow, LibraryFilm
     from ..db.repository import Repository
     from .hot_source import HotSource
 
@@ -54,6 +56,8 @@ STOP_TEXT: dict[StopReason, str] = {
     StopReason.TOO_MANY_REJECTED: "连续多项被 115 拒绝, 已停下: 多半是接口或登录出了问题, 详见结果里的说明",
 }
 """停下的原因给用户看的说明; 步数用完 (``LIMIT``) 不算失败, 不在这里."""
+
+NO_SCOPE_TEXT = "还没选要整理的文件夹: 先在「115 网盘」页选好, 再盘点"
 
 
 def build_web_api(session: Session, cfg: Cloud115Config, data_dir: Path) -> Cloud115Api:
@@ -150,13 +154,15 @@ class Cloud115ScanHandler(TaskHandler[Cloud115ScanPayload, Cloud115ScanResult]):
             result = Cloud115ScanResult(stopped=StopReason.NOT_LOGGED_IN.value)
             return TaskResult(False, result=result, error=STOP_TEXT[StopReason.NOT_LOGGED_IN])
         cfg = self._ctx.cfg()
+        if not cfg.include_paths:
+            return TaskResult(False, error=NO_SCOPE_TEXT)
         api = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
         try:
             scanner = Scanner(
                 api,
                 self._ctx.repo,
                 Classifier.from_config(cfg),
-                excluded=cfg.exclude_paths,
+                scope=Scope.from_config(cfg),
                 page_size=cfg.page_size,
                 progress=self.report_progress,
             )
@@ -207,6 +213,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
             return TaskResult(False, error="盘点还没做完: 先把盘点做完再整理 (清单按盘点结果算)")
         cfg = self._ctx.cfg()
         classifier = Classifier.from_config(cfg)
+        scope = Scope.from_config(cfg)
         api = self._ctx.api_factory(session, cfg, self._ctx.data_dir)
         try:
             applier = Applier(
@@ -215,10 +222,9 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 classifier,
                 batch=batch,
                 scan_id=latest.id,
-                archive_root=cfg.archive_root,
+                scope=scope,
                 step_limit=cfg.ops_per_run,
                 page_size=cfg.page_size,
-                excluded=cfg.exclude_paths,
                 progress=self.report_progress,
             )
             self._report = applier.report
@@ -226,12 +232,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 report = await applier.undo(payload.undo_batch)
             else:
                 await ensure_rules(self._ctx.repo, classifier, latest.rules_fp)
-                plan = build_plan(
-                    await self._ctx.repo.cloud115_files(),
-                    classifier,
-                    archive_root=cfg.archive_root,
-                    library_keys=set(await self._ctx.repo.cloud115_library_films()),
-                )
+                plan = await current_plan(self._ctx.repo, cfg, await self._ctx.repo.cloud115_library_films())
                 deletes, moves = plan.selected(set(payload.kinds))
                 report = await applier.run(deletes, moves)
         finally:
@@ -243,6 +244,17 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
     def failure_result(self, payload: Cloud115ApplyPayload) -> Cloud115ApplyResult | None:
         """取消或崩溃时留下已做的部分 (每一步都已记进操作记录, 可撤销)."""
         return _apply_result(self._report, self._undo_batch) if self._report is not None else None
+
+
+async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str, Sequence[LibraryFilm]]) -> Plan:
+    """按当时的索引、设置与片库算整理清单 (预览与执行共用)."""
+    return build_plan(
+        await repo.cloud115_files(),
+        Classifier.from_config(cfg),
+        scope=Scope.from_config(cfg),
+        layout=ArchiveLayout.from_config(cfg),
+        films=film_facts(films, await repo.cloud115_listed_series()),
+    )
 
 
 async def ensure_rules(repo: Repository, classifier: Classifier, stored_fp: str | None) -> int:

@@ -23,6 +23,7 @@ from amane.cloud115.api import (
 )
 from amane.cloud115.classify import Classifier
 from amane.cloud115.scan import Scanner
+from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.db.models import TaskType
 
@@ -163,6 +164,9 @@ async def test_password_login_with_sms(client: AsyncClient, monkeypatch: pytest.
 async def test_submit_requires_login_and_finished_scan(
     client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    unset = await client.post("cloud115/scan", json={"restart": True})
+    assert unset.status_code == 422 and "还没选要整理的文件夹" in unset.json()["detail"]
+    assert (await client.patch("config", json={"cloud115": {"include_paths": ["/下载"]}})).status_code == 200
     assert (await client.post("cloud115/scan", json={})).status_code == 409
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
@@ -191,13 +195,17 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     movie = (await client.get(f"cloud115/movie/{meta.id}")).json()
     assert movie == {"number": "SSIS-001", "logged_in": False, "scanned": False, "files": []}
 
-    cfg = Cloud115Config()
-    await Scanner(fake, repo, Classifier.from_config(cfg), excluded=[], page_size=100).run()
+    chosen = {"include_paths": ["/下载", "/没有"], "trusted_paths": ["/下载/SSIS-001"], "junk_keyword_max_mb": 0}
+    assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
+    assert (await client.get("cloud115/status")).json()["unlisted_paths"] == ["/下载", "/没有"]
+    cfg = Cloud115Config.model_validate(chosen)
+    await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
 
     files = (await client.get("cloud115/files", params={"category": "video"})).json()
     assert files["total"] == 2
     by_name = {item["name"]: item for item in files["items"]}
     assert by_name["SSIS-001.mp4"]["metadata_ids"] == [meta.id]
+    assert (by_name["SSIS-001.mp4"]["verified"], by_name["vid.mp4"]["verified"]) == (True, False)
     assert by_name["SSIS-001.mp4"]["folder_url"].startswith("https://115.com/?cid=")
     unknown = (await client.get("cloud115/files", params={"unrecognized": True})).json()
     assert [item["name"] for item in unknown["items"]] == ["vid.mp4"]
@@ -214,10 +222,11 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     assert (await client.patch("cloud115/files/missing", json={"hold": True})).status_code == 404
     claimed = (await client.get("cloud115/files", params={"number": "ABP-123"})).json()["items"]
     assert [(item["number"], item["recognized"], item["manual"]) for item in claimed] == [("ABP-123", None, True)]
+    assert (vid_item := claimed[0])["verified"] and vid_item["id"] == vid
 
     plan = (await client.get("cloud115/plan", params={"view": "organize_other"})).json()
     assert plan["ready"] and plan["counts"]["junk"] == 1 and plan["counts"]["organize_library"] == 1
-    assert [item["target_path"] for item in plan["items"]] == ["/原档/ABP/ABP-123/ABP-123.mp4"]
+    assert [item["target_path"] for item in plan["items"]] == ["/Amane/未分类/ABP/ABP-123/ABP-123.mp4"]
     junk = (await client.get("cloud115/plan", params={"view": "junk"})).json()
     assert (junk["items"][0]["reason"], junk["items"][0]["rule_value"]) == ("junk_extension", ".url")
 
@@ -226,6 +235,7 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     assert (await client.get("cloud115/movie/999999")).status_code == 404
 
     status = (await client.get("cloud115/status")).json()
+    assert (status["include_paths"], status["unlisted_paths"]) == (["/下载", "/没有"], ["/没有"])
     assert (status["videos_recognized"], status["videos_in_library"], status["library_films_with_original"]) == (
         2,
         1,
@@ -233,3 +243,23 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     )
     assert status["categories"]["junk"]["count"] == 1
     assert (await client.get("cloud115/batches")).json() == []
+
+
+async def test_folders_lists_subfolders_live(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeCloud115()
+    fake.add("/云下载/电影/a.mp4", size=1)
+    fake.add("/云下载/音乐/")
+    fake.add("/说明.txt", size=1)
+    assert (await client.get("cloud115/folders")).status_code == 409
+    _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
+    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    monkeypatch.setattr(routes, "build_web_api", lambda *_: fake)
+
+    top = (await client.get("cloud115/folders")).json()
+    assert [(item["name"], item["path"]) for item in top] == [("云下载", "/云下载")]
+    below = await client.get("cloud115/folders", params={"parent_id": top[0]["id"], "parent_path": top[0]["path"]})
+    assert [item["path"] for item in below.json()] == ["/云下载/电影", "/云下载/音乐"]
+    assert (await client.get("cloud115/folders", params={"parent_id": "a/b"})).status_code == 422
+    fake.fail["list_page"] = Throttled("操作太频繁", code=990009)
+    failed = await client.get("cloud115/folders")
+    assert failed.status_code == 502 and "操作太频繁" in failed.json()["detail"]

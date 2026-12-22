@@ -21,7 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-from ..cloud115.api import Cloud115ListApi, Cloud115LoginApp  # (fork) 115 网盘整理
+from ..cloud115.api import (  # (fork) 115 网盘整理
+    Cloud115GroupSplit,
+    Cloud115ListApi,
+    Cloud115LoginApp,
+    Cloud115SeriesRule,
+)
 from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.editions import EditionKind  # (fork) 版本登记表
@@ -3998,6 +4003,47 @@ def _cloud115_folder_path(value: str) -> str:
     return "/" + "/".join(parts)
 
 
+def _cloud115_folder_name(value: str) -> str:
+    text = value.strip()
+    if not text or text in {".", ".."} or any(ch in _CLOUD115_BAD_NAME_CHARS for ch in text):
+        raise ValueError('只写一个文件夹名, 不能含 \\ / : * ? " < > |')
+    return text
+
+
+class Cloud115ArchiveGroup(BaseModel):
+    """(fork) 归档文件夹下的一个分组. 填了的条件都符合的片归它."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(default="", min_length=1, description="文件夹名; 要分两层时写成「无码/系列」")
+    types: list[ContentType] = Field(default_factory=list, description="只收这些内容类型的片 (留空 = 不限)")
+    series: Cloud115SeriesRule = Field(
+        default=Cloud115SeriesRule.ANY, description="any = 不限; series = 只收有系列的; single = 只收单集片"
+    )
+    split_by: Cloud115GroupSplit = Field(
+        default=Cloud115GroupSplit.PREFIX,
+        description="里面再分一层文件夹: series = 按系列名; prefix = 按番号前缀; none = 不分, 直接放番号文件夹",
+    )
+
+    @field_validator("folder")
+    @classmethod
+    def _valid_folder(cls, value: str) -> str:
+        return "/".join(_cloud115_folder_name(part) for part in value.strip().strip("/").split("/"))
+
+    @model_validator(mode="after")
+    def _series_split_needs_series(self) -> Self:
+        if self.split_by is Cloud115GroupSplit.SERIES and self.series is not Cloud115SeriesRule.SERIES:
+            raise ValueError(f"「{self.folder}」按系列名分文件夹时, 只能收有系列的片")
+        return self
+
+
+def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
+    return [
+        Cloud115ArchiveGroup(folder="系列", series=Cloud115SeriesRule.SERIES, split_by=Cloud115GroupSplit.SERIES),
+        Cloud115ArchiveGroup(folder="单集", series=Cloud115SeriesRule.SINGLE),
+    ]
+
+
 class Cloud115Config(SettingsModel):
     """(fork) 115 网盘整理: 登录、盘点、清理垃圾与完全相同的副本、按番号归档. 登录得到的 cookie 存在数据目录的会话文件里, 不进设置.
     说明见 ``docs/dev/cloud115.md``."""
@@ -4023,15 +4069,50 @@ class Cloud115Config(SettingsModel):
         default=Cloud115ListApi.WEB,
         description="列目录用的接口: web = 网页接口 (默认, 字段全); app = 手机接口 (网页接口被风控时的备选)",
     )
+    include_paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "要盘点和整理的 115 文件夹 (从根目录写起的路径, 如 /影片). 只处理这些文件夹和归档文件夹, "
+            "别的文件夹不列出、不删、不移; 留空时不能盘点"
+        ),
+    )
     exclude_paths: list[str] = Field(
         default_factory=list,
-        description="盘点跳过的 115 文件夹 (从根目录写起的路径, 如 /我的接收): 里面的东西不列出、不整理、不清理",
+        description="上面这些文件夹里要跳过的子文件夹 (从根目录写起的路径, 如 /影片/游戏): 里面的东西不列出、不整理、不清理",
     )
     archive_root: str = Field(
-        default="原档",
+        default="Amane",
         min_length=1,
         max_length=80,
-        description="归档的根文件夹 (在 115 根目录下): 影片按 <根文件夹>/<番号前缀>/<番号>/ 存放",
+        description=(
+            "Amane 在 115 上的顶层文件夹 (建在根目录下), 整理好的片都放在里面: 先按下面的分组, 再一部片一个文件夹"
+        ),
+    )
+    trusted_paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "内容核实过的 115 文件夹 (连同子文件夹): 里面的片按番号归档到下面的分组. 别处的片只凭文件名认番号, 不保证内容对得上, "
+            "放进「未核实」的文件夹并保留原文件名. 手动填过番号的文件算核实过"
+        ),
+    )
+    archive_groups: list[Cloud115ArchiveGroup] = Field(
+        default_factory=_default_cloud115_groups,
+        description=(
+            "顶层文件夹下的分组, 按顺序匹配, 一部片归第一个符合的. 新增类别就加一行, 条件更窄的排前面. "
+            "改了以后, 已归档的片在下次整理时移到新位置"
+        ),
+    )
+    unsorted_folder: str = Field(
+        default="未分类",
+        min_length=1,
+        max_length=80,
+        description="哪个分组都不符合的片放在这个文件夹里, 多半是片库里没有、也查不到属于哪个系列的",
+    )
+    unverified_folder: str = Field(
+        default="未核实",
+        min_length=1,
+        max_length=80,
+        description="没核实过的片放在这个文件夹里, 按 <番号前缀>/<番号>/<原文件名> 存放",
     )
     page_size: int = Field(default=500, ge=32, le=1150, description="列目录时每页取多少项 (115 每页最多 1150)")
     request_gap_min_s: float = Field(
@@ -4116,18 +4197,30 @@ class Cloud115Config(SettingsModel):
         description="访问 115 用的代理; 空 = 直连",
     )
 
-    @field_validator("exclude_paths")
+    @field_validator("include_paths", "exclude_paths", "trusted_paths")
     @classmethod
-    def _normalize_exclude_paths(cls, value: list[str]) -> list[str]:
+    def _normalize_paths(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(_cloud115_folder_path(item) for item in value if item.strip()))
 
-    @field_validator("archive_root")
+    @field_validator("archive_root", "unsorted_folder", "unverified_folder")
     @classmethod
-    def _valid_archive_root(cls, value: str) -> str:
-        text = value.strip()
-        if not text or text in {".", ".."} or any(ch in _CLOUD115_BAD_NAME_CHARS for ch in text):
-            raise ValueError('归档根文件夹只写一个文件夹名, 不能含 \\ / : * ? " < > |')
-        return text
+    def _valid_folder_name(cls, value: str) -> str:
+        return _cloud115_folder_name(value)
+
+    @model_validator(mode="after")
+    def _distinct_groups(self) -> Self:
+        names = [group.folder for group in self.archive_groups] + [self.unsorted_folder, self.unverified_folder]
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError("归档分组、「未分类」与「未核实」的文件夹名不能重复")
+        if any(name.casefold().startswith(f"{self.unverified_folder.casefold()}/") for name in names):
+            raise ValueError(f"归档分组不能放在「{self.unverified_folder}」里面")
+        return self
+
+    @model_validator(mode="after")
+    def _archive_not_excluded(self) -> Self:
+        if f"/{self.archive_root}" in self.exclude_paths:
+            raise ValueError("归档文件夹不能同时设成跳过")
+        return self
 
     @model_validator(mode="after")
     def _ordered_gap(self) -> Self:

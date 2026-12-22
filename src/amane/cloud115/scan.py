@@ -1,4 +1,4 @@
-"""盘点: 只读地把整个 115 网盘 (排除的文件夹除外) 列进本地文件索引 (``cloud115_files``).
+"""盘点: 只读地把设置里指定的 115 文件夹列进本地文件索引 (``cloud115_files``). 范围见 ``scope.Scope``: 范围外的文件夹不请求, 文件不进索引.
 
 一次盘点 = ``cloud115_scans`` 一行. 从根目录起逐个目录列完全部分页, 列完一个目录写一次库 (中途停下不丢已列的),
 下次运行接着列本次还没列的目录; 全部列完才删掉本次没再见到的行 (被删或挪走的文件). 不改 115 上的任何东西.
@@ -16,11 +16,12 @@ from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
 from .classify import derive
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection
+    from collections.abc import Awaitable, Callable, Iterable
 
     from ..db.repository import Repository
     from .api import Cloud115Api
     from .classify import Classifier
+    from .scope import Scope
 
 logger = structlog.get_logger()
 
@@ -41,10 +42,6 @@ class ScanReport:
     error: str | None = None
 
 
-def is_excluded(path: str, excluded: Collection[str]) -> bool:
-    return any(path == item or path.startswith(f"{item}/") for item in excluded)
-
-
 async def list_all(api: Cloud115Api, dir_id: str, page_size: int) -> list[Entry]:
     """目录的全部内容 (逐页取完). 分页期间目录有变动时按 id 去重."""
     seen: dict[str, Entry] = {}
@@ -58,7 +55,16 @@ async def list_all(api: Cloud115Api, dir_id: str, page_size: int) -> list[Entry]
             return list(seen.values())
 
 
-def to_listed(entry: Entry, dir_path: str, classifier: Classifier, excluded: Collection[str]) -> ListedEntry:
+def listed_entries(entries: Iterable[Entry], dir_path: str, classifier: Classifier, scope: Scope) -> list[ListedEntry]:
+    """一个目录的内容里要写进索引的: 范围内的文件, 以及全部子文件夹 (范围外的标 ``excluded``, 不再往下列)."""
+    return [
+        _to_listed(entry, dir_path, classifier, scope)
+        for entry in entries
+        if entry.is_dir or scope.covers(child_path(dir_path, entry.name))
+    ]
+
+
+def _to_listed(entry: Entry, dir_path: str, classifier: Classifier, scope: Scope) -> ListedEntry:
     path = child_path(dir_path, entry.name)
     folders = [part for part in dir_path.split("/") if part]
     return ListedEntry(
@@ -72,7 +78,7 @@ def to_listed(entry: Entry, dir_path: str, classifier: Classifier, excluded: Col
         definition=entry.definition,
         uploaded_at=entry.created_at,
         derived=derive(classifier, entry.name, entry.size, is_dir=entry.is_dir, folders=folders),
-        excluded=entry.is_dir and is_excluded(path, excluded),
+        excluded=entry.is_dir and not scope.enters(path),
     )
 
 
@@ -83,14 +89,14 @@ class Scanner:
         repo: Repository,
         classifier: Classifier,
         *,
-        excluded: Collection[str],
+        scope: Scope,
         page_size: int,
         progress: Callable[[int, int, str], Awaitable[None]] | None = None,
     ) -> None:
         self._api = api
         self._repo = repo
         self._classifier = classifier
-        self._excluded = tuple(excluded)
+        self._scope = scope
         self._page_size = page_size
         self._progress = progress
         self.report = ScanReport()
@@ -102,6 +108,8 @@ class Scanner:
         report.scan_id = scan.id
         report.dirs_listed = scan.dirs_listed
         report.entries_seen = scan.entries_seen
+        # 接着上次的盘点时范围可能改过: 先按现在的范围清掉范围外的, 标好还要列的.
+        await self._repo.cloud115_apply_scope(enters=self._scope.enters, covers=self._scope.covers)
         try:
             while True:
                 pending = await self._repo.cloud115_dirs_to_list(scan.id, _DIRS_PER_ROUND)
@@ -135,7 +143,7 @@ class Scanner:
             await self._repo.cloud115_drop_dir(dir_id)
             self.report.vanished_dirs += 1
             return
-        listed = [to_listed(entry, dir_path, self._classifier, self._excluded) for entry in entries]
+        listed = listed_entries(entries, dir_path, self._classifier, self._scope)
         await self._repo.cloud115_store_listing(scan_id, dir_id, dir_path, listed)
         self.report.dirs_listed += 1
         self.report.entries_seen += len(listed)

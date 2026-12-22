@@ -182,8 +182,3 @@ def target_name(number: str, cd: int | None, original: str) -> str:
     """归档后的文件名: ``<番号>[-CD<n>].<扩展名>``; 扩展名小写, 保留原扩展名."""
     ext = PurePosixPath(original).suffix.lower()
     return f"{number.upper()}{f'-CD{cd}' if cd else ''}{ext}"
-
-
-def target_folders(root: str, number: str) -> tuple[str, str, str]:
-    """归档目录: ``<根目录>/<番号前缀>/<番号>``."""
-    return (root, number_prefix(number), number.upper())

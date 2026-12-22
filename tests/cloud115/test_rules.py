@@ -31,7 +31,6 @@ from amane.cloud115.classify import (
     has_copy_suffix,
     looks_truncated,
     match_key,
-    target_folders,
     target_name,
 )
 from amane.cloud115.session_store import clear_session, load_session, save_session, session_path
@@ -118,8 +117,6 @@ def test_target_naming() -> None:
     assert target_name("ssis-001", None, "[x]SSIS-001.MP4") == "SSIS-001.mp4"
     assert target_name("MIDE-500", 2, "a.mkv") == "MIDE-500-CD2.mkv"
     assert target_name("FC2-1234567", None, "noext") == "FC2-1234567"
-    assert target_folders("原档", "fc2-1234567") == ("原档", "FC2", "FC2-1234567")
-    assert target_folders("原档", "abp-123") == ("原档", "ABP", "ABP-123")
     # 与 JavLibrary 同步的折叠键同口径: 片库番号与 115 文件靠它对上.
     for number in ("SSIS-001", "ssis 001", "FC2-PPV-1234567", "ＡＢＰ-123"):
         assert match_key(number) == fold_key(number)
@@ -129,7 +126,17 @@ def test_target_naming() -> None:
     ("changes", "message"),
     [
         ({"exclude_paths": ["/"]}, "不能是根目录"),
+        ({"include_paths": ["/a", " / "]}, "不能是根目录"),
+        ({"archive_root": "原档", "exclude_paths": ["原档"]}, "不能同时设成跳过"),
         ({"archive_root": "a/b"}, "只写一个文件夹名"),
+        ({"unsorted_folder": "系列"}, "不能重复"),
+        ({"unverified_folder": "未分类"}, "不能重复"),
+        ({"archive_groups": [{"folder": "未核实/甲"}]}, "不能放在"),
+        ({"archive_groups": [{"folder": "甲"}, {"folder": "甲"}]}, "不能重复"),
+        ({"archive_groups": [{"folder": "甲//乙"}]}, "只写一个文件夹名"),
+        ({"archive_groups": [{"folder": ""}]}, "at least 1"),
+        ({"archive_groups": [{"folder": "甲", "split_by": "series"}]}, "只能收有系列的片"),
+        ({"archive_groups": [{"folder": "甲", "types": ["nope"]}]}, "censored"),
         ({"archive_root": ".."}, "只写一个文件夹名"),
         ({"archive_root": ""}, "at least 1"),
         ({"request_gap_min_s": 5, "request_gap_max_s": 2}, "不能小于"),
@@ -144,8 +151,13 @@ def test_config_rejects_bad_values(changes: dict[str, Any], message: str) -> Non
 
 def test_config_normalizes_paths() -> None:
     cfg = Cloud115Config.model_validate(
-        {"exclude_paths": ["我的接收/", " /a//b ", "\\c\\d", "", "/a/b"], "archive_root": " 原档 "}
+        {
+            "include_paths": ["云下载/", "/云下载"],
+            "exclude_paths": ["我的接收/", " /a//b ", "\\c\\d", "", "/a/b"],
+            "archive_root": " 原档 ",
+        }
     )
+    assert cfg.include_paths == ["/云下载"]
     assert cfg.exclude_paths == ["/我的接收", "/a/b", "/c/d"]
     assert cfg.archive_root == "原档"
 

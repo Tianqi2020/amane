@@ -20,6 +20,12 @@ class Cloud115Login(BaseModel):
     logged_in_at: datetime
 
 
+class Cloud115Folder(BaseModel):
+    id: str
+    name: str
+    path: str
+
+
 class Cloud115ScanInfo(BaseModel):
     id: int
     started_at: datetime
@@ -54,6 +60,9 @@ class Cloud115Status(BaseModel):
     login_app: Cloud115LoginApp = Field(description="设置里的登录位 (下次登录用)")
     password_saved: bool = Field(description="设置里填了账号和密码: 可以直接登录, 过期时也会自动重新登录")
     archive_root: str
+    include_paths: list[str] = Field(description="设置里要整理的文件夹; 空 = 还没选, 不能盘点")
+    trusted_paths: list[str] = Field(description="设置里标为内容核实过的文件夹")
+    unlisted_paths: list[str] = Field(description="其中还没盘点过或没盘点完的 (改过范围要重新盘点)")
     scan: Cloud115ScanInfo | None = Field(default=None, description="最近一次盘点")
     last_finished_scan_at: datetime | None = None
     scanning: bool
@@ -137,6 +146,7 @@ class Cloud115FileItem(BaseModel):
     not_film: bool = Field(description="用户确认不是影片")
     cd: int | None = None
     hold: bool
+    verified: bool = Field(description="内容核实过: 在设置里标为核实过的文件夹或归档分组里, 或手动填过番号")
     metadata_ids: list[int] = Field(default_factory=list, description="片库里同番号的条目")
     folder_url: str = Field(description="在 115 网页里打开所在文件夹")
 
@@ -159,6 +169,7 @@ class Cloud115PlanView(StrEnum):
     IDENTICAL = "identical"
     ORGANIZE_LIBRARY = "organize_library"
     ORGANIZE_OTHER = "organize_other"
+    ORGANIZE_UNVERIFIED = "organize_unverified"
     MULTI = "multi"
     BLOCKED = "blocked"
 
@@ -185,7 +196,7 @@ class Cloud115PlanItem(BaseModel):
 
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
-    counts: dict[str, int] = Field(description="各类的项数: 四种整理 + multi (多片源番号数) + blocked + in_place")
+    counts: dict[str, int] = Field(description="各类的项数: 五种整理 + multi (多片源番号数) + blocked + in_place")
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
     items: list[Cloud115PlanItem]

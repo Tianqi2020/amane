@@ -504,6 +504,11 @@ def _clean_segment(part: str) -> str:
     return _CONTROL_CHARS.sub(" ", part).rstrip(" .")
 
 
+def field_as_folder(value: str) -> str:
+    """(fork) 一个元数据字段单独作文件夹名时的写法, 与路径模板写出的相同 (过长的截断). 没有可用字符时为空串."""
+    return _clean_segment(_clip_field(_safe(value) or "")).strip(".")
+
+
 def _normalize_path_segments(rendered: str, *, keep_absolute: bool) -> str:
     """规范化每个路径段的字面值, 并丢弃空段: 空占位符不能把相对模板变成绝对路径.
 
