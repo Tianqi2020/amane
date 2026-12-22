@@ -29,7 +29,7 @@ from ..aggregate.actor_dup import (
     judge_actor_duplicates,
 )
 from ..aggregate.actor_merge import is_capped_javlibrary
-from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.raw_archive import REASON_MERGE_DISCARDED, archive_snapshot
 from ..db.repo_types import FacetGroupDraft, MergeRecord
 from ..enums import ActorGender
@@ -40,7 +40,7 @@ from ..sources.store import StoreClosedError
 from .actor_dup_refine import Refined, RefinedAction, conflicting_merges, demote, refine_group, weak_of
 from .actor_stage_name import StageNameUpdater
 from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult
-from .nfo_field_sync import nfo_sync_payload
+from .nfo_follow import follow_nfo
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
@@ -169,7 +169,7 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             if action in (RefinedAction.DECLINE, RefinedAction.WITHDRAW):
                 item.reasons = refined.reasons
             if not payload.dry_run:
-                await self._execute(group, by_id, names, item, result, refined)
+                await self._execute(group, by_id, names, item, result, refined, sync_nfo=payload.sync_nfo)
             if len(result.groups) < _RESULT_GROUP_LIMIT:
                 result.groups.append(item)
         await self.report_progress(total, total, "actor_dup_merge")
@@ -273,6 +273,8 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         item: ActorDupGroupItem,
         result: ActorDupMergeResult,
         refined: Refined,
+        *,
+        sync_nfo: bool,
     ) -> None:
         draft = self._draft(group, by_id, names)
         if refined.action in (RefinedAction.DECLINE, RefinedAction.WITHDRAW):
@@ -313,8 +315,5 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         item.outcome = "merged"
         result.merged_groups += 1
         result.merged_actors += len(group.sources)
-        if self._hot.facet_dedup.sync_nfo:
-            sync = nfo_sync_payload(merged.change.renames, merged.change.metadata_ids)
-            if sync is not None:
-                await self._repo.create_task(TaskType.NFO_FIELD_SYNC, sync, priority=-1)
-                result.nfo_sync_tasks += 1
+        if await follow_nfo(self._repo, merged.change, sync_nfo=sync_nfo, enabled=self._hot.facet_dedup.sync_nfo):
+            result.nfo_sync_tasks += 1

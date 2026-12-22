@@ -545,6 +545,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 # 换成补抓会让这位演员本月的核对丢掉; 点名先联网的站 (refresh_sites) 由下面并进去.
                 # (fork, B2) 新来的是离线重算 (只用快照) 时只复用已有任务、不改它的载荷: 已有任务本来就会做更多的事, 换成 offline 会让它不联网.
                 incoming_offline = row.payload.get("offline") is True
+                # (fork) 有一方是用户发起的 (sync_nfo) 就算用户发起的, 不论下面哪条分支替换载荷
+                sync_nfo = row.payload.get("sync_nfo") is True or existing.payload.get("sync_nfo") is True
                 # (fork) 点名先联网请求的站 (``refresh_sites``) 两边取并集, 不论下面哪条分支替换载荷都要并回去
                 refresh_union = list(
                     dict.fromkeys(
@@ -605,6 +607,14 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     and refresh_union != _str_list(existing.payload.get("refresh_sites"))
                 ):
                     existing.payload = {**existing.payload, "refresh_sites": refresh_union}
+                    session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and sync_nfo
+                    and not existing.payload.get("sync_nfo")
+                ):
+                    existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
                     session.add(existing)
                 slots[index] = existing
                 continue
@@ -1003,6 +1013,44 @@ class TasksRepoMixin(RepositoryMixinBase):
             group = await _resolve_group_id(session, group_id)
             (task,) = await _insert_tasks(
                 session, [_PendingTask(task_type, _payload_dict(payload), priority, None, group)]
+            )
+            await session.commit()
+        self._notify_groups([group])
+        return task
+
+    async def queue_outputs_stale_check(self, metadata_ids: Collection[int] | None = None) -> Task | None:
+        """(fork) 自动排一次 NFO 过期检查 (``metadata_ids`` 为 ``None`` = 全部), 归「系统任务」组; 返回排上的那条, 已有排队中的全量检查时返回 ``None``.
+
+        已有排队中的自动检查就并进去 (查重一次合并几十组, 不各排一条); 只有在跑的仍另排: 它可能已经看过这些片. 用户提交的
+        只查某库 / 某片的不动."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            queued = (
+                await session.exec(
+                    select(Task)
+                    .where(col(Task.type) == TaskType.OUTPUTS_STALE_CHECK, col(Task.status) == TaskStatus.QUEUED)
+                    .order_by(col(Task.id))
+                )
+            ).all()
+            mine: Task | None = None
+            for task in queued:
+                if task.payload.get("library_id") is not None or task.payload.get("metadata_id") is not None:
+                    continue
+                if not task.payload.get("metadata_ids"):
+                    return None
+                mine = task
+            wanted = None if metadata_ids is None else {int(i) for i in metadata_ids}
+            if wanted is not None and mine is not None:
+                wanted |= {int(i) for i in mine.payload["metadata_ids"]}
+            payload = {"metadata_ids": sorted(wanted)} if wanted is not None else {}
+            if mine is not None:
+                mine.payload = payload
+                session.add(mine)
+                await session.commit()
+                return mine
+            group = await _loose_group_id(session, system=True)
+            (task,) = await _insert_tasks(
+                session, [_PendingTask(TaskType.OUTPUTS_STALE_CHECK, dict(payload), -1, None, group)]
             )
             await session.commit()
         self._notify_groups([group])

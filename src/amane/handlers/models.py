@@ -1054,6 +1054,11 @@ class OutputsStaleCheckPayload(BaseModel):
 
     library_id: int | None = Field(default=None, description="只检查这个库 (留空: 全部库)")
     metadata_id: int | None = Field(default=None, description="只检查这部片 (留空: 全部)")
+    metadata_ids: list[int] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description="(fork) 只检查这些片: 自动合并 / 改名后按受影响的片排的 (handlers/nfo_follow.py), 多次合并并进同一条排队中的任务",
+    )
 
 
 class OutputsStaleProblem(BaseModel):
@@ -1706,6 +1711,11 @@ class ActorScrapePayload(BaseModel):
             "用户手动发起的演员刮削不带它. 离线重算 (``offline``) 一律视同带它"
         ),
     )
+    sync_nfo: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description="(fork) 换艺名时合并 / 改名后就地改媒体库里受影响影片的 NFO (还要看设置 facet_dedup.sync_nfo); 只有用户发起的才带. 自动排的不带: 不写媒体库, 只把这些 NFO 标成「需要重写」",
+    )
 
 
 class ActorScrapeResult(BaseModel):
@@ -1931,6 +1941,11 @@ class VideoInfoBackfillPayload(BaseModel):
     """给还没有实际片长的文件补读视频信息 (只读容器头); 已有片长的跳过, 中断后再提交即接着做."""
 
     library_id: int | None = Field(default=None, description="只补这个库的文件; 空表示全部库")
+    subtitles_only: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description="(fork) 不读视频, 只把外挂字幕按现行规则重新判定是不是中文 (结论是旧规则版本给的那些); 只读字幕文件、写库, 不改媒体库里的文件",
+    )
 
 
 class VideoInfoBackfillResult(BaseModel):
@@ -1941,11 +1956,6 @@ class VideoInfoBackfillResult(BaseModel):
     """已有片长, 没有再读的文件数."""
     probed: int = 0
     """本次读到片长并写入的文件数."""
-    subtitles_only: bool = Field(
-        default=False,
-        exclude_if=lambda v: not v,
-        description="(fork) 不读视频, 只把外挂字幕按现行规则重新判定是不是中文 (结论是旧规则版本给的那些); 只读字幕文件、写库, 不改媒体库里的文件",
-    )
     unreadable: int = 0
     """读不出片长的文件数 (文件不在盘上、容器没有时长、不是视频等); 下次提交会再试."""
     untrusted: int = 0
@@ -1954,6 +1964,10 @@ class VideoInfoBackfillResult(BaseModel):
     """补读后做了片长核对的影片数."""
     duration_flagged: int = 0
     """核对后新进身份审核的「片长不符」数."""
+    subtitles_judged: int = Field(default=0, exclude_if=lambda v: not v)
+    """(fork) ``subtitles_only``: 按现行规则重新判定的文件数."""
+    subtitles_changed: int = Field(default=0, exclude_if=lambda v: not v)
+    """(fork) 其中「有没有中文字幕」变了的."""
 
 
 # --- FILE MARKS (自动更新模式) ---
@@ -1964,10 +1978,6 @@ class FileMarksImageOutcome(StrEnum):
 
     UPDATED = "updated"
     UNCHANGED = "unchanged"
-    subtitles_judged: int = Field(default=0, exclude_if=lambda v: not v)
-    """(fork) ``subtitles_only``: 按现行规则重新判定的文件数."""
-    subtitles_changed: int = Field(default=0, exclude_if=lambda v: not v)
-    """(fork) 其中「有没有中文字幕」变了的."""
     SKIPPED_NO_SOURCE = "skipped_no_source"
     SKIPPED_NO_TARGET = "skipped_no_target"
     SKIPPED_WATERMARK_OFF = "skipped_watermark_off"
@@ -2035,6 +2045,11 @@ class FacetDedupPayload(BaseModel):
             "只做不靠大模型的合并 (批量刮削后系列 / 制作商 / 发行商 / 标签的自动查重): 比对键、DMM 系列编号、期号、复合片商、写法变体、"
             "打码还原这些已定为自动的照常合并; 相近写法 (要大模型) 与差一两个字的候选不找, 留给手动查重; 待审只追加不替换"
         ),
+    )
+    sync_nfo: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description="(fork) 合并 / 改名后就地改媒体库里受影响影片的 NFO (还要看设置 facet_dedup.sync_nfo); 只有用户发起的才带. 自动排的不带: 不写媒体库, 只把这些 NFO 标成「需要重写」",
     )
 
     @model_validator(mode="after")
@@ -2383,6 +2398,11 @@ class ActorDupMergePayload(BaseModel):
     dry_run: bool = Field(
         default=True,
         description="只预演: 列出每组的强弱、依据与计划动作, 不写库、不合并. 默认预演; 真合并须显式传 false (提交时另须 confirm_all)",
+    )
+    sync_nfo: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description="(fork) 合并 / 改名后就地改媒体库里受影响影片的 NFO (还要看设置 facet_dedup.sync_nfo); 只有用户发起的才带. 自动排的不带: 不写媒体库, 只把这些 NFO 标成「需要重写」",
     )
 
 

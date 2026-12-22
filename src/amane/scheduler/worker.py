@@ -121,6 +121,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
     TaskType.SCAN_INVALID: "只读遍历, 只产出清单",
     TaskType.OUTPUTS_CHECK: "只读核对, 只写核对结果行 (按行覆盖), 不改 NAS",
+    TaskType.OUTPUTS_STALE_CHECK: "(fork) 只读清单 / 第二层 / 主库, 只写过期状态行 (按行覆盖), 不读 NAS、不改文件; 自动合并后排的那条丢了就没人再标「需要重写」",
     TaskType.VIDEO_INFO_BACKFILL: "只读容器头, 每读完一个写库, 已有片长的跳过 (中断后重提即接着做)",
     TaskType.SOURCES_BACKFILL: "只读主库写 sources.db, 幂等 (重跑不多出行), 回填前另存新备份",
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",

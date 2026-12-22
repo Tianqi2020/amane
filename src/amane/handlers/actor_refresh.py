@@ -82,12 +82,17 @@ def snapshot_unchanged(stored: object, fresh: ActorMetadata) -> bool:
 
 
 async def queue_actor_refresh(
-    repo: Repository, payload: ActorRefreshPayload, *, group_id: int | None, offline: bool = False
+    repo: Repository,
+    payload: ActorRefreshPayload,
+    *,
+    group_id: int | None,
+    offline: bool = False,
+    sync_nfo: bool = False,
 ) -> int:
     """为选中的演员排 ``ACTOR_SCRAPE`` (只核对变化); 返回涉及的演员数 (含复用已排队任务的).
 
     (fork) ``offline``: 按当前规则离线重算 (``POST /actors/recompute``): 只用库里各站快照重新核对身份、取值、改名合并, 不联网;
-    不是定时载荷的字段, 定时的每月更新照旧联网核对."""
+    不是定时载荷的字段, 定时的每月更新照旧联网核对. ``sync_nfo``: 用户在页面上发起的才带 (见 ``ActorScrapePayload``)."""
     ids = await repo.list_actor_ids_for_refresh(only_with_works=payload.only_with_works)
     if not ids:
         logger.info("actor refresh: no actors")
@@ -95,7 +100,7 @@ async def queue_actor_refresh(
     await repo.create_tasks(
         TaskType.ACTOR_SCRAPE,
         [
-            ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True)
+            ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True, sync_nfo=sync_nfo)
             if offline
             else ActorScrapePayload(
                 actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, only_changed=True

@@ -56,7 +56,7 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
         libraries = await self._repo.list_libraries()
         self._copy_kinds = {lib.id: frozenset(lib.copy_resources) for lib in libraries if lib.id is not None}  # (fork)
         store.register_libraries([(root, lib.id) for lib in libraries if lib.id is not None for root in lib.roots])
-        query = OutputQuery(metadata_id=payload.metadata_id)
+        query = OutputQuery(metadata_id=payload.metadata_id, metadata_ids=payload.metadata_ids)
         if payload.library_id is not None:
             library = next((lib for lib in libraries if lib.id == payload.library_id), None)
             query.library_id = payload.library_id
@@ -130,6 +130,7 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
 def _nfo_present(query: OutputQuery) -> OutputQuery:
     return OutputQuery(
         metadata_id=query.metadata_id,
+        metadata_ids=query.metadata_ids,
         library_id=query.library_id,
         library_root_key=query.library_root_key,
         kind="nfo",

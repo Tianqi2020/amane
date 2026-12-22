@@ -223,13 +223,16 @@ class TestSubmitTask:
         # 默认预演: 空请求只出预演, 不合并 (监视线程复核要求: 改数据的任务默认不真跑).
         default = await client.post("tasks", json={"type": "actor_dup_merge"})
         assert default.status_code == 202
-        assert default.json()["type"] == "actor_dup_merge" and default.json()["payload"] == {"dry_run": True}
+        assert default.json()["type"] == "actor_dup_merge" and default.json()["payload"] == {
+            "dry_run": True,
+            "sync_nfo": True,  # 用户发起的: 合并后照设置同步 NFO
+        }
 
         refused = await client.post("tasks", json={"type": "actor_dup_merge", "dry_run": False})
         assert refused.status_code == 422
 
         real = await client.post("tasks", json={"type": "actor_dup_merge", "dry_run": False, "confirm_all": True})
-        assert real.status_code == 202 and real.json()["payload"] == {"dry_run": False}
+        assert real.status_code == 202 and real.json()["payload"] == {"dry_run": False, "sync_nfo": True}
 
     @pytest.mark.asyncio(loop_scope="function")
     @pytest.mark.parametrize(

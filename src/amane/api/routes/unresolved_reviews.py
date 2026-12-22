@@ -190,7 +190,9 @@ async def adopt_actor_field_review(review_id: int, repo: RepoDep) -> ActorFieldR
         raise HTTPException(status_code=404, detail="没有这条演员字段待审")
     await repo.create_task(
         task_type=TaskType.ACTOR_SCRAPE,
-        payload=ActorScrapePayload(actor_id=row.actor_id, use_cache={CacheKind.metadata, CacheKind.trans}),
+        payload=ActorScrapePayload(
+            actor_id=row.actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True
+        ),
     )
     return ActorFieldResolveResponse(id=review_id, status=row.status.value)
 

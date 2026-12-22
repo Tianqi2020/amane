@@ -208,7 +208,9 @@ class ReviewSuggestService:
         """确认「是同一人」后排一次按缓存的演员刮削 (不请求站点): 把这个站的资料按新的身份结论并进字段."""
         await self._repo.create_task(
             task_type=TaskType.ACTOR_SCRAPE,
-            payload=ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}),
+            payload=ActorScrapePayload(
+                actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True
+            ),
         )
 
     async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int] | None) -> ConfirmResult:

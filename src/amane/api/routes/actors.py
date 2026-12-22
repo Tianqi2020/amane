@@ -234,7 +234,7 @@ async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> 
 async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRecomputeResponse:
     """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上."""
     queued = await queue_actor_refresh(
-        repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True
+        repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True, sync_nfo=True
     )
     return ActorRecomputeResponse(queued=queued)
 
@@ -448,7 +448,7 @@ async def scrape_actor(actor_id: int, repo: RepoDep, req: ActorScrapeRequest | N
     task = await repo.create_task(
         task_type=TaskType.ACTOR_SCRAPE,
         payload=ActorScrapePayload(
-            actor_id=actor_id, use_cache=body.use_cache, ask_javdb=True
+            actor_id=actor_id, use_cache=body.use_cache, ask_javdb=True, sync_nfo=True
         ),  # (fork) javdb 按需: 手动重刮要问
     )
     logger.info("actor scrape task created", actor_id=actor_id, task_id=task.id)

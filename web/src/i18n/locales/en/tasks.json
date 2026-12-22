@@ -1331,6 +1331,10 @@
       "deterministic_only": {
         "label": "Deterministic merges only",
         "description": "No LLM is called: merges by match key, DMM series ID, issue number, composite makers, spelling variants and masked-name restores still happen, similar spellings are not searched for, and review items are only added (used for series, studios, publishers and tags after a scrape batch)"
+      },
+      "sync_nfo": {
+        "label": "Sync NFO after merging",
+        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "actor_dup_merge": {
@@ -1341,6 +1345,10 @@
       "confirm_all": {
         "label": "Confirm whole-library run",
         "description": "Merges actors judged to be the same person by site ids (strong evidence); weak evidence is only queued for review. Required for a real run; not needed for a dry run"
+      },
+      "sync_nfo": {
+        "label": "Sync NFO after merging",
+        "description": "Rewrite the affected films' NFO files after a merge or rename (also needs the \"Rewrite NFO after merging\" setting). When off, only the database changes and those NFO files are marked as needing a rewrite"
       }
     },
     "facet_names_sync": {

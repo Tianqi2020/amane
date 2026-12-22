@@ -845,7 +845,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     after = await self._repo.get_actor(payload.actor_id)
                     final_overview = after.overview if after is not None else None
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
-            payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI)
+            payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI), sync_nfo=payload.sync_nfo
         )
         await self._propose_cast_name_merges(
             actor, resolution, by_site
@@ -1258,14 +1258,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 if await self._repo.add_pending_facet_dedup(draft) is not None:
                     current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
 
-    async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> tuple[int, int]:
+    async def _apply_stage_name(
+        self, actor_id: int, meta: ActorMetadata | None, *, sync_nfo: bool = False
+    ) -> tuple[int, int]:
         """按最新艺名切换展示名 (``StageNameUpdater.apply``), sougouwiki 结果被采信时并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
         if meta is None or not (meta.current_name or meta.aliases):
             meta = (
                 ActorMetadata()
             )  # (fork) 没有 sougouwiki 结果也按 avbase / minnano 定最新艺名 (只改名, 没有页面标题里的别的艺名可并)
         try:
-            outcome = await self._stage_names.apply(actor_id, meta)
+            outcome = await self._stage_names.apply(actor_id, meta, sync_nfo=sync_nfo)
         except ValueError as exc:
             # 档案已经写好; 改名与合并遇到并发的名字冲突时不让整个刮削失败, 留给下一次.
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
