@@ -277,18 +277,47 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             current().warning("actor costar recheck failed", actor_id=actor_id, exc_info=True)
 
     async def _scrape_settled(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
-        """(fork, 用户 12-21 第 2 轮) 刮削中按最新艺名改了展示名时, 当场用刚存下的快照离线重核一次: 身份判定是按旧展示名做的,
-        不重核就要等下一遍重算才变."""
+        """(fork, 用户 12-21 第 2 轮) 刮削, 并把只有等下一遍重算才会变的当场重核 (都用库里快照离线做, 各最多一次):
+
+        - 这次按最新艺名改了展示名: 身份判定是按旧展示名做的;
+        - 这次回撤了字段: 计票时不可信来源的旧值还在库里当「库内值」, 回退的值也没按占位生日降精度;
+        - 身份判定变了, 而她与另一位在「可能同一人」待审里: 合并要看两人的判定, 另一位可能早已处理过."""
         before = await self._repo.get_actor(payload.actor_id)
         name = before.name if before is not None else None
+        verdicts = await self._identity_verdicts(payload.actor_id)
         result = await self._scrape(payload)
-        after = await self._repo.get_actor(payload.actor_id) if result.success else None
-        if name is not None and after is not None and after.name != name:
-            current().info("actor renamed, identity rechecked", actor_id=payload.actor_id, old=name, new=after.name)
-            again = await self._scrape(ActorScrapePayload(actor_id=payload.actor_id, offline=True, no_organize=True))
-            if not again.success:
-                current().warning("actor recheck after rename failed", actor_id=payload.actor_id, error=again.error)
+        if name is None or not result.success:
+            return result
+        after = await self._repo.get_actor(payload.actor_id)
+        renamed = after is not None and after.name != name
+        if renamed or (after is not None and result.result is not None and result.result.withdrawn_fields):
+            await self._recheck_offline(payload.actor_id, "renamed" if renamed else "fields withdrawn")
+            after = await self._repo.get_actor(payload.actor_id)
+        if after is None or await self._identity_verdicts(payload.actor_id) == verdicts:
+            return result
+        for partner_id in await self._repo.pending_same_person_ids(after.name):
+            if partner_id == payload.actor_id:
+                continue
+            again = await self._recheck_offline(partner_id, "pending partner settled")
+            if again is not None and await self._repo.get_actor(payload.actor_id) is None:
+                return replace(result, followups=again.followups)  # 她被并进了另一位: 后继 (推送等) 用另一位的
         return result
+
+    async def _identity_verdicts(self, actor_id: int) -> set[tuple[str, str, bool]]:
+        """各站的处置与有没有作品重合 (合并的第二条证据只看这两样)."""
+        return {
+            (r.site, str(r.status), r.common_films >= 1) for r in await self._repo.list_actor_identity_records(actor_id)
+        }
+
+    async def _recheck_offline(self, actor_id: int, reason: str) -> TaskResult[ActorScrapeResult] | None:
+        current().info("actor rechecked offline", recheck_actor_id=actor_id, reason=reason)
+        again = await self._scrape(ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True))
+        if not again.success:
+            current().warning(
+                "actor offline recheck failed", recheck_actor_id=actor_id, reason=reason, error=again.error
+            )
+            return None
+        return again
 
     async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         with cast_roster_scope(await self._cast_roster.keys()):  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)

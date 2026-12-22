@@ -149,3 +149,57 @@ async def test_costar_alias_written_later_does_not_change_the_verdict(repo: Repo
     await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=me, offline=True))
     [after] = await repo.list_actor_identity_records(me)
     assert (after.status, after.common_films, after.detail) == (before.status, before.common_films, before.detail)
+
+
+async def test_withdrawn_birthday_is_settled_in_the_same_pass(repo: Repository) -> None:
+    """库里生日来自这次判为不可信的站, 可信站给的是占位生日: 回撤后当场重核, 写降了精度的值, 第二遍没有变化."""
+    from amane.aggregate.birthday_precision import KIND_MONTH_DAY, PlaceholderEntry
+
+    actor_id = await _actor(repo, "河野花子", "WB-1", gender=ActorGender.FEMALE)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    good = ActorMetadata(name="河野花子", film_numbers=["WB-1"], birthday="1997-11-30")
+    wrong = ActorMetadata(name="別人桃子", aliases=["河野花子"], film_numbers=["ZZ-1"], birthday="1995-09-20")
+    actor.raw = {"avbase": good.model_dump(exclude_none=False), "minnano": wrong.model_dump(exclude_none=False)}
+    actor.birthday = "1995-09-20"
+    actor.field_sources = {"birthday": "minnano"}
+    await repo.save_actor(actor)
+    await repo.replace_birthday_placeholders([PlaceholderEntry("avbase", KIND_MONTH_DAY, "11-30", 99, 1000, 5.0)])
+    hot = _hot(SiteName.AVBASE, SiteName.MINNANO)
+    await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    once = await _state(repo, [actor_id])
+    assert once[actor_id][2] == "1997-00-00"  # type: ignore[index]
+    await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert await _state(repo, [actor_id]) == once
+
+
+async def test_pending_partner_is_rechecked_when_verdicts_change(repo: Repository) -> None:
+    """与她同在「可能同一人」待审里的另一位先处理过: 她的判定变了就当场重核那一位; 判定没变不重核."""
+    from unittest.mock import AsyncMock
+
+    from amane.db.models import FacetDedupSource, FacetKind
+    from amane.db.repos.facet_dedup_reviews import FacetGroupDraft
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+
+    me = await _actor(repo, "甲野花子", "PP-1", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "乙野桃子", "PP-2", gender=ActorGender.FEMALE)
+    for actor_id, name, film in ((me, "甲野花子", "PP-1"), (other, "乙野桃子", "PP-2")):
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.raw = {"minnano": ActorMetadata(name=name, film_numbers=[film]).model_dump(exclude_none=False)}
+        await repo.save_actor(actor)
+    await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["甲野花子", "乙野桃子"],
+            suggested_canonical="甲野花子",
+            reason="x",
+            source=FacetDedupSource.SITE_ID,
+        )
+    )
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=me, offline=True))).success
+    assert await repo.list_actor_identity_records(other)  # 当场重核过
+    handler._recheck_offline = AsyncMock()  # type: ignore[method-assign]
+    assert (await handler.handle(ActorScrapePayload(actor_id=me, offline=True))).success
+    handler._recheck_offline.assert_not_awaited()

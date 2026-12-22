@@ -1058,6 +1058,23 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 await session.refresh(row)
             return rows
 
+    async def pending_same_person_ids(self, name: str) -> list[int]:
+        """(fork, 用户 12-21 第 2 轮) 与展示名 ``name`` 的演员同在「可能同一人」待审里的演员 (含她自己) 的 id."""
+        async with self._session() as session:
+            groups = (
+                await session.exec(
+                    select(FacetDedupReview.names).where(
+                        col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                        col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                    )
+                )
+            ).all()
+            names = sorted({n for group in groups if name in group for n in group})
+            if not names:
+                return []
+            ids = (await session.exec(select(Actor.id).where(col(Actor.name).in_(names)))).all()
+        return sorted(int(i) for i in ids if i is not None)
+
     async def find_pending_facet_dedup(self, kind: FacetKind, names: Sequence[str]) -> FacetDedupReview | None:
         """同一组名字的待审行 (没有返回 ``None``)."""
         wanted = frozenset(names)
