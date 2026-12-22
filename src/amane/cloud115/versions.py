@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from ..config.manager import Cloud115Config
 
 SEPARATOR = "-"
-"""文件夹名与重新打包后的文件名各部分之间的分隔符."""
+"""文件夹名与重新打包后的文件名各部分之间的分隔符. 115 搜索要求写法与名字一致 (「_」或连写搜不到「-」连的), 因此全部用同一个, 与番号里的相同."""
 TRANSCODED_LABEL = "NAS版"
 """由原档转码来的 (本机 / NAS 上播放用的那份)."""
 CRACKED = "破解"
