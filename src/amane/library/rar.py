@@ -122,19 +122,29 @@ class RarTool:
     password: str = ""
     recovery_percent: int = 0
 
-    def pack(self, archive: Path, members: Sequence[Path], *, cancel: threading.Event, timeout: float) -> RarRun:
-        """把 ``members`` (绝对路径, 只存文件名) 存储 (不压缩) 进新建的 ``archive``; 不删源文件.
+    def pack(
+        self,
+        archive: Path,
+        members: Sequence[Path],
+        *,
+        cancel: threading.Event,
+        timeout: float,
+        base: Path | None = None,
+    ) -> RarRun:
+        """把 ``members`` (绝对路径) 存储 (不压缩) 进新建的 ``archive``; 不删源文件. 只存文件名, 给了 ``base`` 则存相对它的路径.
 
         ``archive`` 不能已存在: rar 会往已有压缩包里追加.
         """
         if archive.exists():
             raise RarError(f"压缩包已存在, 不追加: {archive}")
-        switches = ["-m0", "-ep1", "-idq"]
+        # 相对路径只能靠在 ``base`` 里运行得到: ``-ep1`` 去掉的是每个文件自己的上级, ``-ep4`` 要 7.20.
+        switches = ["-m0", "-idq"] if base is not None else ["-m0", "-ep1", "-idq"]
         if self.recovery_percent > 0:
             switches.append(f"-rr{self.recovery_percent}%")
         if self.password:
             switches.append(f"-hp{self.password}")
-        return self._run("a", switches, [str(archive), *map(str, members)], cancel=cancel, timeout=timeout)
+        names = [str(member if base is None else member.relative_to(base)) for member in members]
+        return self._run("a", switches, [str(archive.absolute()), *names], cancel=cancel, timeout=timeout, cwd=base)
 
     def test(self, archive: Path, *, cancel: threading.Event, timeout: float) -> RarRun:
         """``rar t``: 校验压缩包里全部数据."""
@@ -182,6 +192,7 @@ class RarTool:
         cancel: threading.Event,
         timeout: float,
         check: bool = False,
+        cwd: Path | None = None,
     ) -> RarRun:
         # ``--`` 之后的参数一律当文件名, 文件名以 "-" 开头也不会被当成开关.
         argv = [self.exe, command, "-scfr", *switches, "--", *operands]
@@ -193,6 +204,7 @@ class RarTool:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 creationflags=creationflags,
+                cwd=cwd,
             )
         except OSError as exc:
             raise RarError(f"无法启动 rar ({self.exe}): {self.scrub(str(exc))}") from exc
@@ -234,6 +246,15 @@ def tail(output: str, lines: int = _TAIL_LINES) -> str:
     return " | ".join(kept[-lines:]) if kept else "(无输出)"
 
 
+_SERVICE_NAMES = frozenset({"QO", "RR", "CMT", "ACL", "STM"})
+_FILE_TYPES = frozenset({"File", "文件"})
+
+
+def _is_service(name: str, kind: str) -> bool:
+    """rar 自己的记录 (快速打开、恢复记录等), 不是包里的文件: 从 7.30 起 ``lt`` 也列出它们."""
+    return name in _SERVICE_NAMES and kind not in _FILE_TYPES
+
+
 def parse_listing(output: str) -> list[RarEntry]:
     """解析 ``rar lt`` 的输出.
 
@@ -260,7 +281,9 @@ def parse_listing(output: str) -> list[RarEntry]:
         size_text = _value(block[2])
         if not name or not size_text.isdigit():
             raise RarError("无法解析 rar 的文件列表: 名称或大小的格式不符")
-        entries.append(RarEntry(name=nfc(name), size=int(size_text)))
+        if _is_service(name, _value(block[1])):
+            continue
+        entries.append(RarEntry(name=nfc(name).replace("\\", "/"), size=int(size_text)))  # Windows 上列出的是反斜杠
     return entries
 
 

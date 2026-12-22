@@ -46,6 +46,27 @@ _ZH_LISTING = """
           大小: 3000
       打包大小: 3000
 """
+_SERVICE_LISTING = """
+Archive: b.rar
+Details: RAR 5, recovery record, encrypted headers
+
+        Name: RR
+        Type: File
+        Size: 3
+ Packed size: 16
+
+        Name: QO
+        Type: Service
+        Size: 128
+ Packed size: 128
+
+        Name: RR
+        Type: Service
+        Size: 302
+ Packed size: 302
+       Ratio: 100%
+         RR%: 3%
+"""
 
 
 @pytest.mark.parametrize(
@@ -57,8 +78,13 @@ _ZH_LISTING = """
             "\nArchive: a.rar\nDetails: RAR 5\n\n  Name: a: b.mp4\n  Type: File\n  Size: 7\n  Packed: 7\n",
             [RarEntry("a: b.mp4", 7)],
         ),
+        (_SERVICE_LISTING, [RarEntry("RR", 3)]),
+        (
+            "\nArchive: a.rar\nDetails: RAR 5\n\n  Name: 图\\a.jpg\n  Type: File\n  Size: 7\n  Packed: 7\n",
+            [RarEntry("图/a.jpg", 7)],
+        ),
     ],
-    ids=["english", "chinese-labels", "colon-in-name"],
+    ids=["english", "chinese-labels", "colon-in-name", "service-records", "windows-folder"],
 )
 def test_parse_listing(text: str, expected: list[RarEntry]) -> None:
     assert parse_listing(text) == expected

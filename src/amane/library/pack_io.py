@@ -3,7 +3,7 @@
 写: ``draft_pack`` -> ``write_draft`` (打到同目录临时名并核对) -> ``place_drafts`` (一起改成正式名, 绝不覆盖); 任何时候都能
 ``drop_drafts`` 撤掉. 源文件始终不动. 每个包里都带一份 ``SHA1SUMS``, 每行 ``<SHA-1 大写> <字节数> <包内文件名>`` (UTF-8, LF);
 解的时候 (``extract_pack``) 按它逐个核对内容再删掉它; 早于这份清单的旧包照旧只靠 ``rar t``, 是不是旧包由调用方按登记说
-(``require_sums``). 我们打的包里只平铺文件, 不带子文件夹. 出错抛 ``RarError`` (取消时是 ``RarCancelled``) 或 ``OSError``, 信息里没有密码.
+(``require_sums``). 弃置的包只平铺文件; 给了 ``PackDraft.tree`` 的 (网盘原档) 带子文件夹, ``extract_pack`` 还不会解. 出错抛 ``RarError`` (取消时是 ``RarCancelled``) 或 ``OSError``, 信息里没有密码.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import os
 import tempfile
 import threading
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,7 +27,7 @@ from . import fsops, outputs
 from .rar import RarCancelled, RarEntry, RarError, RarTool, nfc
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Generator, Iterable, Sequence
 
 logger = structlog.get_logger()
 
@@ -66,6 +66,8 @@ class PackDraft:
     """给了就确认 ``path`` 所在目录的真实位置仍在它之内 (新建目录之后再判, 防止经链接写到外面)."""
     in_ledger: bool
     """新建与撤掉要不要记进测试模式的账本."""
+    tree: Path | None
+    """给了就保留文件夹: 包内文件名是相对它的路径 (``/`` 分隔), 来源文件都在那个位置. 现写的内容打包期间也放在里面."""
     partial: Path
     snapshots: dict[Path, FileSnapshot]
     created_dirs: list[Path] = field(default_factory=list)
@@ -81,16 +83,31 @@ def rar_timeout(size: int) -> float:
     return _BASE_TIMEOUT + size / _THROUGHPUT
 
 
+def _usable(name: str, *, nested: bool) -> bool:
+    parts = name.split("/") if nested else [name]
+    return all(
+        part not in ("", ".", "..") and Path(part).name == part and not any(category(ch) in _UNLISTABLE for ch in part)
+        for part in parts
+    )
+
+
 def draft_pack(
-    path: Path, members: Sequence[PackMember], *, root: Path | None = None, in_ledger: bool = False
+    path: Path,
+    members: Sequence[PackMember],
+    *,
+    root: Path | None = None,
+    in_ledger: bool = False,
+    tree: Path | None = None,
 ) -> PackDraft:
     """要写的一个包; 还没写任何东西. ``path`` 已存在抛 ``FileExistsError``, 包内名字不合用抛 ``RarError``."""
     if os.path.lexists(path):
         raise FileExistsError(f"包已存在, 不覆盖: {path}")
     seen = {SUMS_NAME.casefold()}
-    for name, _ in members:
-        if not name or Path(name).name != name or "\\" in name or any(category(ch) in _UNLISTABLE for ch in name):
-            raise RarError(f"{path.name}: 包里只能平铺文件, 名字不合用: {name!r}")
+    for name, source in members:
+        if "\\" in name or not _usable(name, nested=tree is not None):
+            raise RarError(f"{path.name}: {'包里只能平铺文件, ' if tree is None else ''}名字不合用: {name!r}")
+        if tree is not None and isinstance(source, Path) and source != tree / name:
+            raise RarError(f"{path.name}: {source} 不在包内路径 {name} 的位置")
         if (key := nfc(name).casefold()) in seen:
             raise RarError(f"{path.name}: 包里的文件名重复或占用了 {SUMS_NAME}: {name}")
         seen.add(key)
@@ -99,6 +116,7 @@ def draft_pack(
         members=tuple(members),
         root=root,
         in_ledger=in_ledger,
+        tree=tree,
         partial=path.with_name(f".{path.stem}.{uuid.uuid4().hex[:8]}.partial{path.suffix}"),
         snapshots={source: snapshot_of(source) for _, source in members if isinstance(source, Path)},
     )
@@ -143,6 +161,25 @@ def parse_sums(data: bytes) -> dict[str, RarSum]:
     return found
 
 
+@contextmanager
+def _written_files(draft: PackDraft) -> Generator[Path]:
+    """现写的文件放在哪个文件夹; 出来时删掉."""
+    if draft.tree is None:
+        with tempfile.TemporaryDirectory(prefix="amane-pack-") as folder:
+            yield Path(folder)
+        return
+    added = [
+        draft.tree / name for name in (SUMS_NAME, *(n for n, source in draft.members if isinstance(source, bytes)))
+    ]
+    if taken := next((path.name for path in added if os.path.lexists(path)), None):
+        raise RarError(f"{draft.path.name}: 源文件里已有 {taken}")
+    try:
+        yield draft.tree
+    finally:
+        for path in added:
+            path.unlink(missing_ok=True)
+
+
 def write_draft(draft: PackDraft, tool: RarTool, *, cancel: threading.Event, log: Callable[[str], None]) -> None:
     """打到临时名并核对: 每个源文件读一遍算 SHA-1 写进 ``SHA1SUMS``, 打包, ``rar t``, 包内名字与字节数逐个相等, 源文件没被改动.
 
@@ -150,8 +187,7 @@ def write_draft(draft: PackDraft, tool: RarTool, *, cancel: threading.Event, log
     """
     try:
         _make_parent(draft)
-        with tempfile.TemporaryDirectory(prefix="amane-pack-") as folder:
-            staging = Path(folder)
+        with _written_files(draft) as staging:
             packed: list[Path] = []
             sums: list[tuple[str, RarSum]] = []
             for name, source in draft.members:
@@ -161,7 +197,7 @@ def write_draft(draft: PackDraft, tool: RarTool, *, cancel: threading.Event, log
                     sums.append(
                         (name, RarSum(hashlib.sha1(source, usedforsecurity=False).hexdigest().upper(), len(source)))
                     )
-                elif source.name == name:  # 大文件不复制, rar 直接读原文件
+                elif draft.tree is not None or source.name == name:  # 大文件不复制, rar 直接读原文件
                     packed.append(source)
                     sums.append((name, _digest(source, cancel)))
                 else:
@@ -171,7 +207,7 @@ def write_draft(draft: PackDraft, tool: RarTool, *, cancel: threading.Event, log
             packed[-1].write_bytes(render_sums(sums))
             log(f"已算好 {len(sums)} 个文件的 SHA-1")
             timeout = rar_timeout(draft.total_size)
-            tool.pack(draft.partial, packed, cancel=cancel, timeout=timeout)
+            tool.pack(draft.partial, packed, cancel=cancel, timeout=timeout, base=draft.tree)
             log(f"已打包: {draft.path.name}")
             expected = {nfc(name): entry.size for name, entry in sums}
             expected[SUMS_NAME] = packed[-1].stat().st_size

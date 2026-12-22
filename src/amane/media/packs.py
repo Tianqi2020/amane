@@ -49,11 +49,13 @@ class PackJob:
     path: Path
     """正式位置 (含文件名); 已存在就失败, 绝不覆盖. 起名用 ``library.discard_pack.pack_stems``."""
     members: tuple[PackMember, ...]
-    """``(包内文件名, 来源文件或内容)``; 只能平铺. 来源文件与包内文件名相同时 rar 直接读原文件, 不复制."""
+    """``(包内文件名, 来源文件或内容)``; 没给 ``tree`` 时只能平铺. 来源文件与包内文件名相同时 rar 直接读原文件, 不复制."""
     number: str
     variant: str = ""
     root: Path | None = None
     """给了就要求 ``path`` 的真实位置在它之内; 缺的目录自动建, 撤掉时一并清."""
+    tree: Path | None = None
+    """给了就保留文件夹结构, 见 ``PackDraft.tree``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +107,9 @@ async def pack_files(
     await repo.ensure_not_held([job.number for job in jobs])  # (fork) 暂停处理的片不打包
     keys = {kind: await asyncio.to_thread(_choose_key, config, kind) for kind in {job.kind for job in jobs}}
     drafts = [
-        await asyncio.to_thread(draft_pack, job.path, job.members, root=job.root, in_ledger=job.kind in _IN_LEDGER)
+        await asyncio.to_thread(
+            draft_pack, job.path, job.members, root=job.root, in_ledger=job.kind in _IN_LEDGER, tree=job.tree
+        )
         for job in jobs
     ]
     try:
