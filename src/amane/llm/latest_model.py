@@ -67,9 +67,11 @@ class LatestClaudeModel(WrapperModel):
 
     async def _list_ids(self) -> list[str]:
         client = self._anthropic.client
-        if not isinstance(client, AsyncAnthropic):  # 云厂商的客户端没有型号列表; build_model 不会给出这种
+        # 云厂商的客户端没有型号列表 (Foundry 的 models 是 None); build_model 不会给出这种.
+        models = client.models if isinstance(client, AsyncAnthropic) else None
+        if models is None:
             return []
-        return [info.id async for info in client.models.list(timeout=_LOOKUP_TIMEOUT_S)]
+        return [info.id async for info in models.list(timeout=_LOOKUP_TIMEOUT_S)]
 
     async def _refresh(self) -> None:
         if time.monotonic() < self._next_check:
