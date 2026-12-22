@@ -17,7 +17,7 @@ from ..cloud115.classify import Classifier, derive
 from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, is_side_pack, locate
+from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, locate
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
@@ -284,7 +284,7 @@ async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFi
         return [
             locate(row, marks.get(row.id), scope, versions)
             for row in rows
-            if row.category in FILM_CATEGORIES and not is_side_pack(row.name) and scope.covers(row.path)
+            if row.category in FILM_CATEGORIES and scope.covers(row.path)
         ]
 
     return await asyncio.to_thread(located)

@@ -57,6 +57,10 @@ RULES = Classifier.from_config(Cloud115Config())
         ("SSIS-001.part2.rar", 1, False, Cloud115Category.ARCHIVE),
         ("SSIS-001.r00", 1, False, Cloud115Category.ARCHIVE),
         ("SSIS-001.7z.001", 1, False, Cloud115Category.ARCHIVE),
+        # 弃置时打的元数据包与附加内容包不是影片.
+        ("SSIS-001.data.rar", 1, False, Cloud115Category.OTHER),
+        ("SSIS-001.internal.part1.rar", 1, False, Cloud115Category.OTHER),
+        ("data.rar", 1, False, Cloud115Category.ARCHIVE),
         ("最新地址.url", 1, False, Cloud115Category.JUNK),
         ("安装包.APK", 1, False, Cloud115Category.JUNK),
         ("加群看更多.mp4", 10 * MB, False, Cloud115Category.JUNK),

@@ -29,6 +29,9 @@ ATTACHMENT_EXTENSIONS = frozenset({".torrent", ".txt", ".nfo", ".md5", ".sfv"})
 ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z", ".tar", ".gz", ".tgz"})
 _ARCHIVE_VOLUME = re.compile(r"\.(?:r\d{2,3}|\d{3}|z\d{2})$", re.IGNORECASE)
 """分卷压缩包的后续卷: ``.r00`` / ``.001`` / ``.z01``."""
+_SIDE_PACK = re.compile(r"\.(?:data|internal)(?:\.part\d+)?\.rar$", re.IGNORECASE)
+_RULES_VERSION = "2"
+"""改了 ``Classifier.classify`` 里写死的规则就加一, 已存的分类才会重算."""
 
 MAX_NAME_BYTES = 255
 """115 文件名的上限 (UTF-8 字节数)."""
@@ -73,6 +76,7 @@ class Classifier:
         """规则的指纹: 规则变了, 已存的分类要重算."""
         text = "|".join(
             [
+                _RULES_VERSION,
                 ",".join(sorted(self.video_extensions)),
                 ",".join(sorted(self.subtitle_extensions)),
                 ",".join(sorted(self.junk_extensions)),
@@ -121,9 +125,16 @@ class Classifier:
             return Cloud115Category.IMAGE
         if ext in ATTACHMENT_EXTENSIONS:
             return Cloud115Category.ATTACHMENT
+        if is_side_pack(name):
+            return Cloud115Category.OTHER
         if ext in ARCHIVE_EXTENSIONS or _ARCHIVE_VOLUME.search(name):
             return Cloud115Category.ARCHIVE
         return Cloud115Category.OTHER
+
+
+def is_side_pack(name: str) -> bool:
+    """弃置时打的包 (元数据与附加内容), 不是影片."""
+    return _SIDE_PACK.search(name) is not None
 
 
 def normalize_extensions(values: Collection[str]) -> frozenset[str]:

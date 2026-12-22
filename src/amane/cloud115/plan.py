@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -23,7 +22,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from .classify import Cloud115Category, archived_name, has_copy_suffix, looks_truncated, match_key
+from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_pack, looks_truncated, match_key
 from .holds import paused_files
 from .layout import UNKNOWN_FILM
 from .versions import SUBTITLE
@@ -41,8 +40,6 @@ if TYPE_CHECKING:
 FILM_CATEGORIES = frozenset({Cloud115Category.VIDEO.value, Cloud115Category.ARCHIVE.value})
 """装着影片的文件: 视频与压缩包 (压缩包可能是打包的原片)."""
 _FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
-_SIDE_PACK = re.compile(r"\.(?:data|internal)(?:\.part\d+)?\.rar$", re.IGNORECASE)
-"""弃置时打的包 (元数据与附加内容), 不是影片."""
 
 
 class Cloud115PlanKind(StrEnum):
@@ -110,10 +107,6 @@ class Plan:
 
     def selected(self, kinds: Collection[Cloud115PlanKind]) -> tuple[list[DeleteStep], list[MoveStep]]:
         return [s for s in self.deletes if s.kind in kinds], [s for s in self.moves if s.kind in kinds]
-
-
-def is_side_pack(name: str) -> bool:
-    return _SIDE_PACK.search(name) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,11 +266,7 @@ def build_plan(
         if row.category == Cloud115Category.JUNK.value and not row.hold and in_film_folder(row):
             plan.deletes.append(DeleteStep(Cloud115PlanKind.JUNK, row, junk=classifier.junk_hit(row.name, row.size)))
 
-    originals = [
-        locate(row, marks.get(row.id), scope, versions)
-        for row in rows
-        if row.category in FILM_CATEGORIES and not is_side_pack(row.name)
-    ]
+    originals = [locate(row, marks.get(row.id), scope, versions) for row in rows if row.category in FILM_CATEGORIES]
     copy_ids: set[str] = set()
     for copy, keeper in _copies((f for f in originals if _content_key(f.row) not in untouchable), scope):
         copy_ids.add(copy.id)
