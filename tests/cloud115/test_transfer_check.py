@@ -37,6 +37,7 @@ STEPS = [
     "几个文件同时下载",
     "速度 (1 个文件)",
     "速度 (5 个文件)",
+    "速度 (8 个文件)",
     "清理",
 ]
 
@@ -100,6 +101,7 @@ async def rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[
                 workdir=tmp_path / "自检",
                 size=800 * KIB,
                 speed_size=200 * KIB,
+                speed_files=(1, 5, 8),
                 part_size=100 * KIB,
                 oss=OssClient(http, endpoint=base, virtual_host=False),
                 settle=settle,
@@ -128,6 +130,7 @@ async def test_check_reports_corrupt_download(rig: Rig) -> None:
         "几个文件同时下载",
         "速度 (1 个文件)",
         "速度 (5 个文件)",
+        "速度 (8 个文件)",
     ] and "不一致" in failed[0].detail
     assert not report.ok
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import random
 import re
 import time
@@ -24,7 +25,7 @@ from .slots import Lane, Slots
 from .upload import PART_BYTES, Upload, Uploaded
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
     from pathlib import Path
 
     from curl_cffi.requests import AsyncSession
@@ -37,8 +38,8 @@ FOLDER = "传输自检"
 _GENERATED = re.compile(r"(?:自检|自检 \(另一份\)|测速\d*)(?:\(\d+\))?\.bin")
 """自检传上去的文件名; 115 遇到同名会加「(1)」."""
 _MIB = 1024 * 1024
-_TOGETHER = 5
-"""测速时同时传几个文件: 115 最多 5 个."""
+_LANES = 5
+"""115 客户端最多同时传 5 个文件."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,11 +92,13 @@ class TransferCheck:
         workdir: Path,
         size: int = 12 * _MIB,
         speed_size: int = 0,
+        speed_files: Sequence[int] = (1, _LANES),
         part_size: int = _MIB,
         oss: OssClient | None = None,
         settle: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_step: Callable[[CheckStep], None] | None = None,
     ) -> None:
+        """``speed_size`` 为 0 时不测速; ``speed_files`` 是每一轮同时传几个文件, 可以多于 115 客户端的上限."""
         self._on_step = on_step
         self._api = api
         self._transfer = transfer
@@ -105,9 +108,11 @@ class TransferCheck:
         self._workdir = workdir
         self._size = size
         self._speed_size = speed_size
+        self._speed_files = speed_files
         self._part_size = part_size
         self._settle = settle
-        self._slots = Slots(5)
+        self._downloads = Slots(_LANES)
+        self._uploads = Slots(max(_LANES, *speed_files))
         self.report = CheckReport()
 
     def _record(self, name: str, ok: bool, *detail: str) -> None:
@@ -153,7 +158,7 @@ class TransferCheck:
             folder_id=folder,
             name=name,
             sha1=sha1,
-            slots=self._slots,
+            slots=self._uploads,
             lane=Lane.USER,
             part_size=part_size or self._part_size,
             on_bytes=on_bytes,
@@ -177,7 +182,7 @@ class TransferCheck:
             target,
             size=entry.size,
             sha1=sha1 or entry.sha1 or "",
-            slots=self._slots,
+            slots=self._downloads,
             lane=Lane.USER,
             workers=workers,
             segment=segment or self._part_size,
@@ -275,8 +280,9 @@ class TransferCheck:
             )
             detail.append(f"{len(entries)} 个文件, 内容一致")
         if self._speed_size:
-            await self._speed(folder, [""])
-            await self._speed(folder, [str(number) for number in range(1, _TOGETHER + 1)])
+            numbers = itertools.count(1)  # 每一轮用新的文件名, 免得 115 加「(1)」后认错
+            for count in self._speed_files:
+                await self._speed(folder, list(itertools.islice(numbers, count)))
 
     async def _interrupted_upload(self, local: Path, folder: str, sha1: str) -> int:
         sent = 0
@@ -309,9 +315,9 @@ class TransferCheck:
             return max(received - self._part_size, 1)
         raise AssertionError("下载没有中断")
 
-    async def _speed(self, folder: str, tags: list[str]) -> None:
+    async def _speed(self, folder: str, numbers: list[int]) -> None:
         """同时传这几个文件. 分块大小与正式传输相同: 分块小时大部分时间花在等应答上, 测不出真实速度."""
-        files = {f"测速{tag}.bin": self._workdir / f"测速{tag}.bin" for tag in tags}
+        files = {f"测速{number}.bin": self._workdir / f"测速{number}.bin" for number in numbers}
         sha1s = {name: await asyncio.to_thread(_write_random, path, self._speed_size) for name, path in files.items()}
         total = self._speed_size * len(files)
         async with self._step(f"速度 ({len(files)} 个文件)") as detail:

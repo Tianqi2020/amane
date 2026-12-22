@@ -1,7 +1,8 @@
 """(fork) 用已登录的 115 账号跑一次传输自检 (``cloud115/transfer/check.py``). 只打印每一步的结果, 不打印账号与 cookie.
 
 用法: uv run python scripts/cloud115_transfer_check.py --data-dir <数据目录> --workdir <临时文件夹>
-代理默认取设置里的 ``cloud115.proxy``, 用 ``--proxy`` 换一个, ``--direct`` 直连; ``--speed-mb`` 另外测一次速度.
+代理默认取设置里的 ``cloud115.proxy``, 用 ``--proxy`` 换一个, ``--direct`` 直连; ``--speed-mb`` 另外测一次速度,
+``--speed-files`` 是每一轮同时传几个文件.
 """
 
 import argparse
@@ -30,6 +31,7 @@ async def main() -> int:
     parser.add_argument("--proxy")
     parser.add_argument("--direct", action="store_true")
     parser.add_argument("--speed-mb", type=int, default=0)
+    parser.add_argument("--speed-files", type=int, nargs="+", default=[1, 5])
     args = parser.parse_args()
     session = load_session(args.data_dir)
     if session is None:
@@ -38,7 +40,7 @@ async def main() -> int:
     config = tomllib.loads((args.data_dir / "config.toml").read_text(encoding="utf-8")).get("cloud115", {})
     proxy = None if args.direct else args.proxy or config.get("proxy") or None
     web = WebApi(session, gap=(1.5, 3.0), proxy=proxy)
-    http: AsyncSession[Any] = AsyncSession(proxy=proxy)
+    http: AsyncSession[Any] = AsyncSession(proxy=proxy, max_clients=max(10, *args.speed_files) * 2)
     try:
         report = await TransferCheck(
             web,
@@ -47,6 +49,7 @@ async def main() -> int:
             root=str(config.get("archive_root") or "Amane").strip("/"),
             workdir=args.workdir,
             speed_size=args.speed_mb * 1024 * 1024,
+            speed_files=args.speed_files,
             on_step=show,
         ).run()
     except Cloud115Error as exc:
