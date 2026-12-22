@@ -194,12 +194,13 @@ export const CLOUD115_CATEGORIES = exhaustiveTuple<Cloud115Category>()(
   "dir",
 );
 
-/** (fork) 115 整理的四种; 顺序即执行顺序. */
+/** (fork) 115 整理的几种; 顺序即执行顺序. */
 export const CLOUD115_PLAN_KINDS = exhaustiveTuple<Cloud115PlanKind>()(
   "junk",
   "identical",
   "organize_library",
   "organize_other",
+  "organize_unverified",
 );
 
 /** (fork) 整理清单的几类视图. */
@@ -208,6 +209,7 @@ export const CLOUD115_PLAN_VIEWS = exhaustiveTuple<Cloud115PlanView>()(
   "identical",
   "organize_library",
   "organize_other",
+  "organize_unverified",
   "multi",
   "blocked",
 );
@@ -218,6 +220,7 @@ export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
   "identical",
   "organize_library",
   "organize_other",
+  "organize_unverified",
   "organize",
   "empty_dir",
 );

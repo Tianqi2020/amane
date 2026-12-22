@@ -1,6 +1,6 @@
 {
   "title": "115 网盘",
-  "description": "盘点 115 上的文件, 按清单清理垃圾与重复、把影片按番号归档. 删除只进 115 回收站, 每一批都能撤销",
+  "description": "盘点 115 上选定的文件夹, 按清单清理垃圾与重复、把影片按番号归档. 删除只进 115 回收站, 每一批都能撤销",
   "settings": "115 设置",
   "loadFailed": "加载失败",
   "retry": "重试",
@@ -50,20 +50,44 @@
       "canceled": "手机上取消了登录"
     }
   },
+  "scope": {
+    "title": "整理范围",
+    "hint": "只盘点和整理选中的文件夹与归档文件夹「{{root}}」, 115 上别的文件夹不列出、不改动",
+    "choose": "选文件夹",
+    "empty": "还没选文件夹",
+    "busy": "盘点或整理进行中, 停下后才能改范围",
+    "modalHint": "勾选一个文件夹就包含它的全部子文件夹, 以后新出现的也算; 里面不想动的可以单独去掉. 只想要其中几个时逐个勾选. 内容核实过的再勾「来源可信」: 里面的片按番号归档; 其余的只凭文件名认番号, 放进「未核实」并保留原文件名",
+    "trusted": "来源可信",
+    "untrusted": "未核实",
+    "trust": "「{{name}}」来源可信",
+    "trustedInside": "其中来源可信: {{paths}}",
+    "skippedInside": "跳过: {{paths}}",
+    "unlisted": "还没盘点",
+    "noFolders": "没有子文件夹",
+    "expand": "展开「{{name}}」",
+    "collapse": "收起「{{name}}」"
+  },
   "scan": {
     "title": "盘点",
-    "hint": "只读: 逐个列出 115 上的文件夹, 记下文件名、大小和 SHA-1, 不改动任何文件",
+    "hint": "只读: 逐个列出选中的文件夹, 记下文件名、大小和 SHA-1, 不改动任何文件",
     "never": "还没盘点过",
-    "start": "盘点整个网盘",
-    "resume": "接着盘点",
+    "start": "开始盘点",
+    "resume": "继续盘点",
     "again": "重新盘点",
     "restart": "从头盘点",
-    "restartConfirm": "丢下没做完的这次盘点, 从根目录重新列",
+    "restartConfirm": "丢下没做完的这次盘点, 从头重新列一遍. 115 上的文件不受影响",
+    "pause": "暂停",
+    "abandon": "中止",
+    "abandonConfirm": "结束这次盘点, 已列的进度作废, 下次从头列. 115 上的文件不受影响",
+    "paused": "已暂停: 已列 {{dirs}} 个文件夹, {{entries}} 项. 点「继续盘点」接着列",
+    "abandoned": "上次盘点已中止, 下次从头列",
     "running": "盘点中: 已列 {{dirs}} 个文件夹, {{entries}} 项",
     "queued": "排队中",
     "finished": "{{time}} 盘点完成: {{dirs}} 个文件夹, {{entries}} 项",
     "unfinished": "没做完: 已列 {{dirs}} 个文件夹, {{entries}} 项",
-    "needLogin": "登录后才能盘点"
+    "needLogin": "登录后才能盘点",
+    "needScope": "先在上面选要整理的文件夹",
+    "outdated": "有 {{count}} 个选中的文件夹还没盘点, 重新盘点后才会出现在整理清单里"
   },
   "stopped": {
     "not_logged_in": "没有登录",
@@ -71,7 +95,9 @@
     "throttled": "115 拒绝了请求 (风控或太频繁), 过一段时间再接着做",
     "unreachable": "连不上 115",
     "too_many_rejected": "连续多项被 115 拒绝",
-    "limit": "到了每次步数上限"
+    "limit": "到了每次步数上限",
+    "paused": "已暂停",
+    "abandoned": "已中止"
   },
   "report": {
     "title": "盘点报告",
@@ -98,21 +124,23 @@
     "notReady": "还没有做完的盘点, 做完后这里列出要整理的内容",
     "goScan": "去盘点",
     "stale": "清单按最近一次盘点计算. 执行时逐个核对 115 上的现状, 变了的跳过",
-    "inPlace": "{{count}} 个视频已在归档位置",
+    "inPlace": "{{count}} 个视频和压缩包已在归档位置",
     "empty": "这一类没有要处理的",
     "view": {
       "junk": "垃圾",
       "identical": "完全相同的副本",
       "organize_library": "归档: 片库里有",
       "organize_other": "归档: 片库里没有",
+      "organize_unverified": "归档: 未核实",
       "multi": "同番号多片源",
       "blocked": "位置被占"
     },
     "viewHint": {
       "junk": "按扩展名和关键词判定, 规则可在设置里改. 执行后进 115 回收站",
       "identical": "SHA-1 和大小都相同, 只留一份, 其余进 115 回收站",
-      "organize_library": "移到「{{root}}/番号前缀/番号」并按番号改名",
-      "organize_other": "移到「{{root}}/番号前缀/番号」并按番号改名",
+      "organize_library": "来源可信、片库里有的片: 移到「{{root}}/分组/系列名或番号前缀/番号」, 视频按番号改名, 压缩包保留原名",
+      "organize_other": "来源可信、片库里没有的片: 移到「{{root}}/分组/系列名或番号前缀/番号」, 视频按番号改名, 压缩包保留原名",
+      "organize_unverified": "内容没核实过的片: 移到「{{root}}」下的「未核实」文件夹, 按番号分开, 保留原文件名",
       "multi": "同一番号有几个不同的视频, 这一版不动, 只列出来",
       "blocked": "归档位置已有同名的别的文件, 不动"
     },
@@ -187,6 +215,7 @@
       "identical": "副本",
       "organize_library": "归档 (片库里有)",
       "organize_other": "归档 (片库里没有)",
+      "organize_unverified": "归档 (未核实)",
       "organize": "新建归档文件夹",
       "empty_dir": "变空的文件夹"
     },
@@ -210,6 +239,11 @@
     "none": "115 上没有这个番号的文件",
     "count": "{{count}} 个文件",
     "open": "在 115 网页打开所在文件夹"
+  },
+  "originals": {
+    "title": "115 上已有原档",
+    "message": "有 {{count}} 部片在 115 上已有文件, 点路径可打开所在文件夹. 还要重新找下载链接吗?",
+    "continue": "仍要加入下载"
   },
   "definition": {
     "1": "标清",

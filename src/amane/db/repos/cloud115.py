@@ -528,17 +528,16 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             ).all()
         return [_row(row) for row in rows], int(total)
 
-    async def cloud115_for_key(self, key: str) -> list[FileRow]:
-        """生效番号比对键为 ``key`` 的文件 (影片详情的「115 原档」)."""
+    async def cloud115_for_keys(self, keys: Collection[str]) -> list[FileRow]:
+        """生效番号比对键在 ``keys`` 里的文件, 按路径排序 (影片详情的「115 原档」、加入下载前的提示)."""
+        result: list[FileRow] = []
         async with self._session() as session:
-            rows = (
-                await session.exec(
-                    select(Cloud115File)
-                    .where(col(Cloud115File.match_key) == key, col(Cloud115File.is_dir).is_(False))
-                    .order_by(col(Cloud115File.path))
+            for chunk in chunks(sorted(keys)):
+                stmt = select(Cloud115File).where(
+                    col(Cloud115File.match_key).in_(chunk), col(Cloud115File.is_dir).is_(False)
                 )
-            ).all()
-        return [_row(row) for row in rows]
+                result.extend(_row(row) for row in (await session.exec(stmt)).all())
+        return sorted(result, key=lambda row: row.path)
 
     async def cloud115_category_totals(self) -> dict[str, tuple[int, int]]:
         """各分类的 (个数, 总大小); 目录只计个数."""

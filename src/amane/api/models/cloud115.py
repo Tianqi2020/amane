@@ -63,6 +63,7 @@ class Cloud115Status(BaseModel):
     password_saved: bool = Field(description="设置里填了账号和密码: 可以直接登录, 过期时也会自动重新登录")
     archive_root: str
     include_paths: list[str] = Field(description="设置里要整理的文件夹; 空 = 还没选, 不能盘点")
+    exclude_paths: list[str] = Field(description="其中跳过的子文件夹")
     trusted_paths: list[str] = Field(description="设置里标为内容核实过的文件夹")
     unlisted_paths: list[str] = Field(description="其中还没盘点过或没盘点完的 (改过范围要重新盘点)")
     scan: Cloud115ScanInfo | None = Field(default=None, description="最近一次盘点")
@@ -235,6 +236,17 @@ class Cloud115BatchItem(BaseModel):
 
 class Cloud115BatchDetail(Cloud115BatchItem):
     ops: list[Cloud115OpItem]
+
+
+class Cloud115OriginalsRequest(BaseModel):
+    numbers: list[str] = Field(min_length=1, max_length=200, description="要查的番号")
+
+
+class Cloud115NumberOriginals(BaseModel):
+    """一个番号在 115 上已有的视频与压缩包, 核实过的排前面."""
+
+    number: str = Field(description="请求里的写法")
+    files: list[Cloud115FileItem]
 
 
 class Cloud115MovieOriginals(BaseModel):

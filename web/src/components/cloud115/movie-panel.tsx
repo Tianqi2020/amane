@@ -36,9 +36,18 @@ export function Cloud115MoviePanel({ metadataId }: { metadataId: number }) {
         {data.files.map((file) => (
           <Group key={file.id} gap="sm" wrap="nowrap" align="flex-start">
             <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
-              <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-                {file.path}
-              </Text>
+              <Group gap={6} wrap="wrap">
+                <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+                  {file.path}
+                </Text>
+                <Badge
+                  size="sm"
+                  variant="light"
+                  color={toneColor(file.verified ? "success" : "warning")}
+                >
+                  {t(file.verified ? "scope.trusted" : "scope.untrusted")}
+                </Badge>
+              </Group>
               <Text size="xs" c="dimmed">
                 {[t(`category.${file.category}`), formatFileSize(file.size), videoInfo(file)]
                   .filter(Boolean)

@@ -237,15 +237,22 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     fake.add("/下载/SSIS-001/SSIS-001.mp4", size=10, sha1="A" * 40)
     fake.add("/下载/SSIS-001/最新地址.url", size=1)
     fake.add("/下载/杂/vid.mp4", size=10, sha1="B" * 40)
+    fake.add("/下载/不要/SSIS-002.mp4", size=10, sha1="C" * 40)
     meta = await repo.upsert_metadata("SSIS-001")
 
     assert (await client.get("cloud115/plan")).json()["ready"] is False
     movie = (await client.get(f"cloud115/movie/{meta.id}")).json()
     assert movie == {"number": "SSIS-001", "logged_in": False, "scanned": False, "files": []}
 
-    chosen = {"include_paths": ["/下载", "/没有"], "trusted_paths": ["/下载/SSIS-001"], "junk_keyword_max_mb": 0}
+    chosen = {
+        "include_paths": ["/下载", "/没有"],
+        "exclude_paths": ["/下载/不要"],
+        "trusted_paths": ["/下载/SSIS-001"],
+        "junk_keyword_max_mb": 0,
+    }
     assert (await client.patch("config", json={"cloud115": chosen})).status_code == 200
-    assert (await client.get("cloud115/status")).json()["unlisted_paths"] == ["/下载", "/没有"]
+    before = (await client.get("cloud115/status")).json()
+    assert (before["unlisted_paths"], before["exclude_paths"]) == (["/下载", "/没有"], ["/下载/不要"])
     cfg = Cloud115Config.model_validate(chosen)
     await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
 
@@ -281,6 +288,15 @@ async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, r
     movie = (await client.get(f"cloud115/movie/{meta.id}")).json()
     assert movie["scanned"] and [item["path"] for item in movie["files"]] == ["/下载/SSIS-001/SSIS-001.mp4"]
     assert (await client.get("cloud115/movie/999999")).status_code == 404
+
+    # 加入下载前的提示: 写法不同也认得, 没有的不列, 带上是否核实过.
+    found = (await client.post("cloud115/originals", json={"numbers": ["ssis001", "ABP-123", "ABP-999"]})).json()
+    assert [(item["number"], [(f["path"], f["verified"]) for f in item["files"]]) for item in found] == [
+        ("ssis001", [("/下载/SSIS-001/SSIS-001.mp4", True)]),
+        ("ABP-123", [("/下载/杂/vid.mp4", True)]),
+    ]
+    for numbers in ([], ["X-1"] * 201):
+        assert (await client.post("cloud115/originals", json={"numbers": numbers})).status_code == 422
 
     status = (await client.get("cloud115/status")).json()
     assert (status["include_paths"], status["unlisted_paths"]) == (["/下载", "/没有"], ["/没有"])

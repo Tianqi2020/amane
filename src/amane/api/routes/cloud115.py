@@ -51,7 +51,9 @@ from ..models.cloud115 import (
     Cloud115LastScan,
     Cloud115Login,
     Cloud115MovieOriginals,
+    Cloud115NumberOriginals,
     Cloud115OpItem,
+    Cloud115OriginalsRequest,
     Cloud115PasswordLogin,
     Cloud115PasswordState,
     Cloud115PlanItem,
@@ -155,6 +157,7 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
         password_saved=has_credentials(cfg),
         archive_root=cfg.archive_root,
         include_paths=cfg.include_paths,
+        exclude_paths=cfg.exclude_paths,
         trusted_paths=cfg.trusted_paths,
         unlisted_paths=await repo.cloud115_unlisted_under(cfg.include_paths),
         scan=Cloud115ScanInfo(
@@ -625,7 +628,7 @@ async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> 
     if number is None:
         raise HTTPException(status_code=404, detail="没有这部影片")
     scanned = await repo.cloud115_latest_scan(finished=True) is not None
-    rows = await repo.cloud115_for_key(match_key(number))
+    rows = await repo.cloud115_for_keys([match_key(number)])
     lookup = await _lookup(repo, config)
     files = [_item(row, lookup) for row in rows]
     return Cloud115MovieOriginals(
@@ -634,3 +637,26 @@ async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> 
         scanned=scanned,
         files=sorted(files, key=lambda item: not item.verified),
     )
+
+
+@router.post("/originals")
+async def cloud115_originals(
+    body: Cloud115OriginalsRequest, repo: RepoDep, config: ConfigDep
+) -> list[Cloud115NumberOriginals]:
+    """这些番号在 115 上已有的视频与压缩包 (加入下载前提示用, 只查索引); 没有的番号不列."""
+    keys = {number: match_key(number) for number in dict.fromkeys(body.numbers)}
+    films: dict[str | None, list[FileRow]] = {}
+    for row in await repo.cloud115_for_keys(set(keys.values())):
+        if row.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE):
+            films.setdefault(row.match_key, []).append(row)
+    if not films:
+        return []
+    lookup = await _lookup(repo, config)
+    return [
+        Cloud115NumberOriginals(
+            number=number,
+            files=sorted((_item(row, lookup) for row in films[key]), key=lambda item: not item.verified),
+        )
+        for number, key in keys.items()
+        if key in films
+    ]

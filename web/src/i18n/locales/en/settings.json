@@ -3644,13 +3644,82 @@
           "alipaymini": "Alipay mini program"
         }
       },
+      "include_paths": {
+        "label": "Folders to organize",
+        "description": "Paths from the root, such as /Videos. They can be picked on the 115 page. Only these folders and the archive folder are handled. No inventory can run while this is empty"
+      },
+      "trusted_paths": {
+        "label": "Trusted folders",
+        "description": "Folders whose content has been verified, including subfolders. Their videos are filed by number. Everything else goes to the unverified folder and keeps its file name"
+      },
       "exclude_paths": {
-        "label": "Folders to skip",
-        "description": "Paths from the root, such as /Received. Their content is not listed, organized or cleaned"
+        "label": "Subfolders to skip",
+        "description": "Parts of the folders above to leave alone, as paths from the root, such as /Videos/Games. Their content is not listed, organized or cleaned"
       },
       "archive_root": {
         "label": "Archive folder",
-        "description": "Created in the 115 root. Videos are stored as archive folder/prefix/number"
+        "description": "Created in the 115 root. Everything filed goes here: first by the archive groups below, then one folder per movie"
+      },
+      "archive_groups": {
+        "label": "Archive groups",
+        "description": "Matched in order, a movie goes to the first group that fits. Add a row for a new category and put narrower ones first. After a change, filed movies move on the next run",
+        "$": {
+          "folder": {
+            "label": "Folder",
+            "description": "Write \"Uncensored/Series\" for two levels"
+          },
+          "types": {
+            "label": "Content types",
+            "description": "Only these types. Empty = any",
+            "$": {
+              "options": {
+                "censored": "Censored",
+                "uncensored": "Uncensored",
+                "chinese": "Chinese",
+                "western": "Western",
+                "fc2": "FC2",
+                "amateur": "Amateur",
+                "hentai": "Hentai"
+              }
+            }
+          },
+          "formats": {
+            "label": "2D / VR",
+            "description": "Empty = any",
+            "$": {
+              "options": {
+                "2d": "2D",
+                "vr": "VR"
+              }
+            }
+          },
+          "series": {
+            "label": "Series or single",
+            "description": "Single = no series in the library or in the series lists",
+            "options": {
+              "any": "Any",
+              "series": "Only with a series",
+              "single": "Only singles"
+            }
+          },
+          "split_by": {
+            "label": "Subfolders",
+            "description": "Splitting by series name needs \"Only with a series\" above",
+            "options": {
+              "series": "By series name",
+              "prefix": "By number prefix",
+              "none": "None"
+            }
+          }
+        }
+      },
+      "unsorted_folder": {
+        "label": "Unsorted folder",
+        "description": "For movies that fit no group, mostly ones that are not in the library and have no known series"
+      },
+      "unverified_folder": {
+        "label": "Unverified folder",
+        "description": "For movies from untrusted folders, stored as prefix/number/original file name"
       },
       "junk_extensions": {
         "label": "Junk extensions",
@@ -3670,7 +3739,7 @@
       },
       "video_extensions": {
         "label": "Video extensions",
-        "description": "Only videos get a number and are filed"
+        "description": "Videos get a number and are filed"
       },
       "subtitle_extensions": {
         "label": "Subtitle extensions",

@@ -226,6 +226,11 @@ function FileRow({ file, onClaim }: { file: Cloud115FileItem; onClaim: () => voi
               {t("files.inLibrary")}
             </Badge>
           )}
+          {!file.verified && (file.category === "video" || file.category === "archive") && (
+            <Badge size="sm" variant="light" color={toneColor("warning")}>
+              {t("scope.untrusted")}
+            </Badge>
+          )}
           {file.hold && (
             <Badge size="sm" variant="light" color={toneColor("neutral")}>
               {t("files.held")}
