@@ -53,6 +53,7 @@ async def _uploaded(repo: Repository, name: str) -> DiscardPack:
         pack.id,
         written_at=pack.written_at,
         sha1=pack.sha1.lower(),
+        size=pack.size or 0,
         remote_id="r1",
         remote_path=f"/Amane/x/{name}",
         uploaded_at=UPLOADED,
@@ -142,7 +143,7 @@ async def test_rewriting_a_pack_drops_what_belonged_to_the_old_file(repo: Reposi
     [new] = await repo.list_discard_packs()
     assert (new.size, new.sha1, new.remote_id, new.remote_path, new.uploaded_at) == (2, "BB", None, None, None)
     assert not await repo.record_discard_pack_upload(
-        old.id, written_at=old.written_at, sha1="AA", remote_id="r1", remote_path="/x", uploaded_at=UPLOADED
+        old.id, written_at=old.written_at, sha1="AA", size=1, remote_id="r1", remote_path="/x", uploaded_at=UPLOADED
     )
     assert (await repo.list_discard_packs())[0].remote_id is None
 
@@ -378,30 +379,44 @@ async def test_upload_is_recorded_only_for_the_very_file_registered(repo: Reposi
     """回填要带实际上传的那个文件的 SHA-1: 和登记的不一样、登记里没有 (旧包), 或这一行不是现在的包, 都不收."""
     meta = await repo.upsert_metadata(number="GONE-1")
     assert meta.id is not None
-    paths = ["ok.rar", "nosum.rar", "replaced.rar"]
+    paths = ["ok.rar", "nosum.rar", "replaced.rar", "nosize.rar"]
     archives = [
         DiscardedArchive(library_id=1, archive_path=p, video=DiscardedMember(path="v", size=1), key_id="k1")
         for p in paths
     ]
-    files = {"ok.rar": PackFile(1, "AA"), "nosum.rar": PackFile(1, None), "replaced.rar": PackFile(1, "AA")}
+    files = {
+        "ok.rar": PackFile(1, "AA"),
+        "nosum.rar": PackFile(1, None),
+        "replaced.rar": PackFile(1, "AA"),
+    }  # nosize.rar: 启动时补登记的, 两样都没有
     await repo.apply_metadata_discard(meta.id, DiscardRecord(archives=archives), [], packs=files)
     archives[2].key_id = "k2"  # 换钥匙重写过: 旧行标 replaced
     await repo.set_discard_record(meta.id, DiscardRecord(archives=archives), {"replaced.rar": PackFile(1, "BB")})
     await repo.reserve_discard_packs("GONE-1", "", [("video", "writing.rar", "k1")])
 
-    async def record(path: str, state: str, sha1: str) -> bool:
+    async def record(path: str, state: str, sha1: str, size: int = 1) -> bool:
         [row] = [p for p in await repo.list_discard_packs() if (p.path, p.state) == (path, state)]
         assert row.id is not None
         return await repo.record_discard_pack_upload(
-            row.id, written_at=row.written_at, sha1=sha1, remote_id="r", remote_path="/x", uploaded_at=UPLOADED
+            row.id,
+            written_at=row.written_at,
+            sha1=sha1,
+            size=size,
+            remote_id="r",
+            remote_path="/x",
+            uploaded_at=UPLOADED,
         )
 
     assert not await record("ok.rar", "active", "BB")
-    assert not await record("nosum.rar", "active", "AA")
+    assert not await record("nosum.rar", "active", "AA", size=2)  # 旧包没有 SHA-1: 比字节数
     assert not await record("replaced.rar", "replaced", "AA")
     assert not await record("writing.rar", "writing", "AA")
     assert {p.remote_id for p in await repo.list_discard_packs()} == {None}
     assert await record("ok.rar", "active", "aa")
+    assert await record("nosum.rar", "active", "AA")
+    assert await record("nosize.rar", "active", "AA", size=9)
+    old = {p.path: p.sha1 for p in await repo.list_discard_packs() if p.state == "active"}
+    assert old["nosum.rar"] is None and old["nosize.rar"] is None  # 不补 SHA-1: 旧包里没有 SHA1SUMS, 补了会挡住还原
 
 
 @pytest.mark.asyncio(loop_scope="function")

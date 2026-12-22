@@ -1723,21 +1723,28 @@ class MetadataRepoMixin(RepositoryMixinBase):
         *,
         written_at: datetime,
         sha1: str,
+        size: int,
         remote_id: str,
         remote_path: str,
         uploaded_at: datetime,
     ) -> bool:
         """(fork) 上传到 115 并核对后回填; 返回假表示没有填.
 
-        ``written_at`` 传上传之前读到的那一行的值, ``sha1`` 传**实际上传的那个文件**的 SHA-1 (大小写不论): 有一样和这一行现在的不同
-        就不填 (其间包重新写过, 或传的不是登记的那个文件). 登记里没有 SHA-1 的、正在写的、已被替换的行也不收.
+        ``written_at`` 传上传之前读到的那一行的值, ``sha1``、``size`` 传**实际上传的那个文件**的 SHA-1 (大小写不论) 与字节数: 和这一行现在的
+        不同就不填 (其间包重新写过, 或传的不是登记的那个文件). 正在写的、已被替换的行也不收.
+
+        登记里没有 SHA-1 的是旧包 (新写的包都有): 只比字节数, 字节数也没登记就只认 ``written_at``. 不把上传的 SHA-1 补进登记 ——
+        登记里有 SHA-1 表示包里有 ``SHA1SUMS``, 旧包没有, 补了以后还原会当成缺清单拒绝.
         """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(DiscardPack, pack_id)
             if row is None or row.state not in ("active", "restore_pending") or row.written_at != written_at:
                 return False
-            if row.sha1 is None or row.sha1.upper() != sha1.upper():
+            if row.sha1 is None:
+                if row.size is not None and row.size != size:
+                    return False
+            elif row.sha1.upper() != sha1.upper():
                 return False
             row.remote_id, row.remote_path, row.uploaded_at = remote_id, remote_path, uploaded_at
             session.add(row)

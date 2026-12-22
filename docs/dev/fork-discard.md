@@ -30,11 +30,11 @@
 | `size`、`sha1` | 写包并核对后的字节数与 SHA-1 (大写, 同 `cloud115_files.sha1`). 算不出来、旧包、启动时补登记的行为空 |
 | `remote_id`、`remote_path`、`uploaded_at` | 115 上的文件 id (同 `cloud115_files.id`)、从 115 根算起的完整路径 (同 `cloud115_files.path`)、上传核对完的时间. 弃置流程不写 |
 
-**上传后回填**: 上传前读一行 `DiscardPack`, 上传并核对后调 `repo.record_discard_pack_upload(pack.id, written_at=pack.written_at, sha1=…, remote_id=…, remote_path=…, uploaded_at=…)`. `sha1` 是**实际上传的那个文件**的 SHA-1 (上传时算的或 115 返回的, 大小写不论), 不要拿登记行里的值再传回来. 返回假就是没有回填, 有这几种:
+**上传后回填**: 上传前读一行 `DiscardPack`, 上传并核对后调 `repo.record_discard_pack_upload(pack.id, written_at=pack.written_at, sha1=…, size=…, remote_id=…, remote_path=…, uploaded_at=…)`. `sha1` 是**实际上传的那个文件**的 SHA-1 (上传时算的或 115 返回的, 大小写不论), 不要拿登记行里的值再传回来. 返回假就是没有回填, 有这几种:
 
 - 行不在了, 或 `written_at` 变了: 其间这个位置重新写了包, 刚传的是旧文件;
 - `sha1` 和登记的不一样: 传的不是登记的那个文件;
-- 登记行的 `sha1` 为空 (旧包、启动时补登记的行): 没有东西可以核对;
+- 登记行的 `sha1` 为空 (旧包、启动时补登记的行) 时改比 `size`, 对不上; `size` 也为空就只看 `written_at`. 回填后 `sha1` 仍为空 —— 登记里有 `sha1` 表示包里带 `SHA1SUMS`, 旧包没有;
 - 行是 `writing` 或 `replaced`.
 
 位置由上传方定, 这里不拼 115 路径.
