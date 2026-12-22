@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
     from ..config.manager import Cloud115Config
+    from ..db.repos.cloud115 import FileRow
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"})
 ATTACHMENT_EXTENSIONS = frozenset({".torrent", ".txt", ".nfo", ".md5", ".sfv"})
@@ -27,6 +28,9 @@ ATTACHMENT_EXTENSIONS = frozenset({".torrent", ".txt", ".nfo", ".md5", ".sfv"})
 ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z", ".tar", ".gz", ".tgz"})
 _ARCHIVE_VOLUME = re.compile(r"\.(?:r\d{2,3}|\d{3}|z\d{2})$", re.IGNORECASE)
 """分卷压缩包的后续卷: ``.r00`` / ``.001`` / ``.z01``."""
+
+MAX_NAME_BYTES = 255
+"""115 文件名的上限 (UTF-8 字节数)."""
 
 _COPY_SUFFIX = re.compile(r"\s*[(（]\s*\d{1,3}\s*[)）]$")
 """115 给同名文件自动加的编号: 「名字(1)」「名字（2）」, 前面可能有空格."""
@@ -178,7 +182,11 @@ def looks_truncated(name: str) -> bool:
     return stem.endswith("..") or name.endswith("..")
 
 
-def target_name(number: str, cd: int | None, original: str) -> str:
-    """归档后的文件名: ``<番号>[-CD<n>].<扩展名>``; 扩展名小写, 保留原扩展名."""
-    ext = PurePosixPath(original).suffix.lower()
-    return f"{number.upper()}{f'-CD{cd}' if cd else ''}{ext}"
+def archived_name(row: FileRow, number: str) -> str:
+    """归档后的文件名: 照旧; 名字里认不出番号 (或认出的不是它) 时在前面补上. 补上会超过 115 的上限就照旧."""
+    if row.number_from == "name" and row.number is not None and match_key(row.number) == match_key(number):
+        return row.name
+    if match_key(number) in match_key(row.name):
+        return row.name
+    name = f"{number.upper()} {row.name}"
+    return name if len(name.encode()) <= MAX_NAME_BYTES else row.name

@@ -4025,7 +4025,9 @@ class Cloud115ArchiveGroup(BaseModel):
     )
     split_by: Cloud115GroupSplit = Field(
         default=Cloud115GroupSplit.PREFIX,
-        description="里面再分一层文件夹: series = 按系列名; prefix = 按番号前缀; none = 不分, 直接放番号文件夹",
+        description=(
+            "里面再分一层文件夹: series = 按系列名; prefix = 按番号前缀; seller = 按 FC2 卖家; none = 不分, 直接放番号文件夹"
+        ),
     )
 
     @field_validator("folder")
@@ -4058,7 +4060,89 @@ def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
             ),
         ]
 
-    return [*pair("VR/", formats=[WorkFormat.VR]), *pair("素人/", types=[ContentType.AMATEUR]), *pair("")]
+    fc2 = Cloud115ArchiveGroup(folder="FC2", types=[ContentType.FC2], split_by=Cloud115GroupSplit.SELLER)
+    return [fc2, *pair("VR/", formats=[WorkFormat.VR]), *pair("素人/", types=[ContentType.AMATEUR]), *pair("")]
+
+
+class Cloud115Source(BaseModel):
+    """(fork) 片源的一种来源, 对应番号文件夹里的一个子文件夹 (``cloud115.versions``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        default="", min_length=1, description="来源名, 如 DMM. 改名后把旧名字加进识别词, 已归档的才认得出"
+    )
+    label: str = Field(default="原版", description="接在来源名后面合成文件夹名, 如「DMM-原版」; 留空时文件夹就叫来源名")
+    words: list[str] = Field(
+        default_factory=list, description="识别词: 文件夹名里有其中一个就算这个来源 (不分大小写); 留空 = 只能手动选"
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        return _cloud115_folder_name(value)
+
+    @field_validator("label")
+    @classmethod
+    def _valid_label(cls, value: str) -> str:
+        return _cloud115_folder_name(value) if value.strip() else ""
+
+    @field_validator("words")
+    @classmethod
+    def _clean_words(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(word.strip() for word in value if word.strip()))
+
+
+class Cloud115CrackModel(BaseModel):
+    """(fork) 一种 AI 破解模型, 文件夹为「AI破解-<名称>版」."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(default="", min_length=1, description="模型名, 如 L2DX; 文件名或文件夹名里有它就算")
+    words: list[str] = Field(default_factory=list, description="这个模型的别的写法")
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        return _cloud115_folder_name(value)
+
+    @field_validator("words")
+    @classmethod
+    def _clean_words(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(word.strip() for word in value if word.strip()))
+
+
+class Cloud115FolderRule(BaseModel):
+    """(fork) 用户给一个 115 文件夹定的来源, 对它的子文件夹也生效 (更近的优先)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(default="", min_length=1, description="从根目录写起的路径")
+    version: str = Field(default="", description="来源名, 或「AI破解-<模型名>」「破解」; 留空 = 不定来源")
+    transcoded: bool = Field(default=False, description="里面是转码后的文件 (NAS 备份), 归到来源的「NAS版」")
+
+    @field_validator("path")
+    @classmethod
+    def _valid_path(cls, value: str) -> str:
+        return _cloud115_folder_path(value)
+
+
+def _default_cloud115_sources() -> list[Cloud115Source]:
+    """次序就是内容相同的几份留哪一份的次序: 说得更具体的在前."""
+    return [
+        Cloud115Source(name="DMM", words=["DMM", "FANZA"]),
+        Cloud115Source(name="MGSTAGE-月额"),
+        Cloud115Source(name="MGSTAGE-非月额"),
+        Cloud115Source(name="MGSTAGE", words=["MGSTAGE", "MGS"]),
+        Cloud115Source(name="R18", words=["R18"]),
+        Cloud115Source(name="IKOA", words=["IKOA"]),
+        Cloud115Source(name="无码流出", words=["无码流出", "無碼流出"]),
+        Cloud115Source(name="ISO", words=["ISO"]),
+        Cloud115Source(name="1080", words=["1080官方"]),
+        Cloud115Source(name="JavBus", label="无水印版", words=["JavBus"]),
+        Cloud115Source(name="馒头论坛", label="无水印版", words=["馒头"]),
+        Cloud115Source(name="字幕", label="", words=["外挂字幕", "外掛字幕"]),
+    ]
 
 
 class Cloud115Config(SettingsModel):
@@ -4129,7 +4213,26 @@ class Cloud115Config(SettingsModel):
         default="未核实",
         min_length=1,
         max_length=80,
-        description="没核实过的片放在这个文件夹里, 按 <番号前缀>/<番号>/<原文件名> 存放",
+        description=(
+            "没核实过的片放在这个文件夹里, 按 <番号前缀>/<番号>/<原文件名> 存放 (FC2 先按卖家分; 认得出来源的多一层来源文件夹)"
+        ),
+    )
+    sources: list[Cloud115Source] = Field(
+        default_factory=_default_cloud115_sources,
+        description=(
+            "来源登记表: 番号文件夹里每个来源一个子文件夹, 如「DMM-原版」, 转码后的放「DMM-NAS版」. 按识别词看原来的文件夹名, "
+            "认不出的在「115 网盘」页的「来源」里定. 内容完全相同的几份留排在前面的来源"
+        ),
+    )
+    crack_models: list[Cloud115CrackModel] = Field(
+        default_factory=lambda: [Cloud115CrackModel(name="L2DX")],
+        description=(
+            "AI 破解模型: 115 上放「AI破解-L2DX版」, 片库里加「AI破解」和模型名两个标签. "
+            "看得出是破解、看不出模型的放「破解版」"
+        ),
+    )
+    folder_rules: list[Cloud115FolderRule] = Field(
+        default_factory=list, description="给 115 文件夹定的来源. 在「115 网盘」页的「来源」里改更方便"
     )
     page_size: int = Field(default=500, ge=32, le=1150, description="列目录时每页取多少项 (115 每页最多 1150)")
     request_gap_min_s: float = Field(
@@ -4231,6 +4334,23 @@ class Cloud115Config(SettingsModel):
             raise ValueError("归档分组、「未分类」与「未核实」的文件夹名不能重复")
         if any(name.casefold().startswith(f"{self.unverified_folder.casefold()}/") for name in names):
             raise ValueError(f"归档分组不能放在「{self.unverified_folder}」里面")
+        return self
+
+    @model_validator(mode="after")
+    def _distinct_versions(self) -> Self:
+        folders = [f"{source.name}-{source.label}" if source.label else source.name for source in self.sources]
+        for label, names in (
+            ("来源名", [source.name for source in self.sources]),
+            ("来源的文件夹名", folders),
+            ("破解模型名", [model.name for model in self.crack_models]),
+            ("定了来源的文件夹", [rule.path for rule in self.folder_rules]),
+        ):
+            repeated = sorted({name for name in names if [n.casefold() for n in names].count(name.casefold()) > 1})
+            if repeated:
+                raise ValueError(f"{label}不能重复: {', '.join(repeated)}")
+        reserved = [source.name for source in self.sources if source.name.casefold().startswith(("ai破解", "破解"))]
+        if reserved:
+            raise ValueError(f"破解的版本在「破解模型」里登记, 不能作来源: {', '.join(reserved)}")
         return self
 
     @model_validator(mode="after")

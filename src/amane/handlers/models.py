@@ -2617,7 +2617,7 @@ class NameLocalizeResult(BaseModel):
 
 
 class Cloud115ScanPayload(BaseModel):
-    """盘点 115 网盘 (只读): 接着最近一次没做完的盘点. 从头盘点由提交方先中止没做完的那次 (``cloud115_open_scan``)."""
+    """盘点 115 网盘 (只读): 接着最近一次没做完的盘点. 从头盘点由提交方先中止没做完的那次 (``cloud115_open_scan``), 只列一部分由提交方先开好 (``cloud115_partial_scan``)."""
 
 
 class Cloud115ScanResult(BaseModel):
@@ -2639,6 +2639,8 @@ class Cloud115ApplyPayload(BaseModel):
     """执行整理清单里选中的几类, 或撤销一批 (``undo_batch`` = 那次整理任务的 id)."""
 
     kinds: list[Cloud115PlanKind] = Field(default_factory=list)
+    until_done: bool = False
+    """不受每次步数上限约束, 一直做到清单做完."""
     undo_batch: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")

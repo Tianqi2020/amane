@@ -2,6 +2,7 @@
 
 - 每个目录在本次运行里第一次用到时现列一次, 之后随本次的改动在本地跟着改. 文件与盘点时对不上 (不在了、名字 / 大小 / SHA-1 变了) 就跳过.
 - 115 移动文件时目标目录里有同名文件会直接覆盖 (找不回): 改名与移动前都核对目标目录里没有同名项.
+- 移进归档文件夹之前先记下文件原来的位置 (``Cloud115Mark.origin``): 来源与卖家只写在原来的文件夹名里.
 - 删除只删到 115 回收站. 每一步成功后立即记进 ``cloud115_ops`` (批次 = 任务 id), 撤销按记录倒序做回去.
 - 整理腾空的来源文件夹一并删到回收站 (删前现列, 确认是空的).
 - 登录失效 / 风控 / 连不上就停, 连续 5 项被 115 拒绝也停; 已做的都已记账, 下次接着做.
@@ -110,7 +111,7 @@ class Applier:
         batch: int,
         scan_id: int,
         scope: Scope,
-        step_limit: int,
+        step_limit: int | None,
         page_size: int,
         progress: Callable[[int, int, str], Awaitable[None]] | None = None,
     ) -> None:
@@ -194,7 +195,7 @@ class Applier:
             raise _Stop(StopReason.TOO_MANY_REJECTED)
 
     def _budget_left(self) -> bool:
-        return self.report.steps < self._limit
+        return self._limit is None or self.report.steps < self._limit
 
     async def _tick(self, done: int, message: str) -> None:
         if self._progress is not None:
@@ -311,6 +312,8 @@ class Applier:
         target = await self._listing(target_id)
         if target.taken(step.name, by_other_than=row.id):
             raise _Skip(f"{step.target_path} 已有同名文件")
+        if not self._scope.archived(row.path):
+            await self._repo.cloud115_mark_origin(row.id, row.path)
         source_path = _parent_path(row.path)
         current_path = row.path
         if live.name != step.name:

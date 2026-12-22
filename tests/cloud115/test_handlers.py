@@ -12,7 +12,7 @@ from amane.cloud115.api import Cloud115Api, Cloud115LoginApp, LoginLost, Session
 from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.session_store import load_session, save_session
 from amane.config import HotSettings
-from amane.config.manager import Cloud115Config
+from amane.config.manager import Cloud115Config, Cloud115FolderRule
 from amane.handlers.cloud115 import Cloud115ApplyHandler, Cloud115ScanHandler
 from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
 
@@ -42,10 +42,21 @@ def _drive() -> FakeCloud115:
 
 
 def _handlers(
-    repo: Repository, data_dir: Path, fake: FakeCloud115, batch: int | None = 5, include: tuple[str, ...] = ("/下载",)
+    repo: Repository,
+    data_dir: Path,
+    fake: FakeCloud115,
+    batch: int | None = 5,
+    include: tuple[str, ...] = ("/下载",),
+    ops_per_run: int = 300,
 ) -> tuple[Any, Any]:
     hot = HotSettings(
-        cloud115=Cloud115Config(include_paths=list(include), trusted_paths=list(include), junk_keyword_max_mb=0)
+        cloud115=Cloud115Config(
+            include_paths=list(include),
+            trusted_paths=list(include),
+            folder_rules=[Cloud115FolderRule(path=path, version="DMM") for path in include],
+            junk_keyword_max_mb=0,
+            ops_per_run=ops_per_run,
+        )
     )
 
     def factory(session: Session, cfg: Cloud115Config, _data_dir: Path) -> Cloud115Api:
@@ -107,12 +118,26 @@ async def test_scan_apply_and_undo_report_results(repo: Repository, tmp_path: Pa
     done = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER]))
     assert done.success and done.result is not None
     assert (done.result.batch, done.result.deleted, done.result.moved, done.result.renamed) == (5, 1, 1, 0)
-    assert set(fake.tree()) == {"/Amane/未分类/SSIS/SSIS-001/SSIS-001.mp4"}
+    assert set(fake.tree()) == {"/Amane/未分类/SSIS/SSIS-001/DMM-原版/SSIS-001.mp4"}
 
     _, undo = _handlers(repo, tmp_path, fake, batch=6)
     undone = await undo.handle(Cloud115ApplyPayload(undo_batch=5))
     assert undone.success and undone.result is not None and undone.result.undo_batch == 5
     assert set(fake.tree()) == {"/下载/SSIS-001/SSIS-001.mp4", "/下载/SSIS-001/最新地址.url"}
+
+
+@pytest.mark.parametrize("until_done", [False, True])
+async def test_until_done_ignores_the_step_limit(repo: Repository, tmp_path: Path, until_done: bool) -> None:
+    fake = _drive()
+    save_session(tmp_path, SESSION)
+    scan, apply = _handlers(repo, tmp_path, fake, ops_per_run=1)
+    assert (await scan.handle(Cloud115ScanPayload())).success
+    kinds = [Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER]
+    done = await apply.handle(Cloud115ApplyPayload(kinds=kinds, until_done=until_done))
+    assert done.success and done.result is not None
+    assert (done.result.stopped, done.result.remaining, done.result.moved) == (
+        (None, 0, 1) if until_done else ("limit", 1, 0)
+    )
 
 
 @pytest.mark.parametrize(

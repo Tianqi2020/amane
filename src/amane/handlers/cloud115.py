@@ -15,10 +15,11 @@ from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import Plan, build_plan
+from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, is_side_pack, locate
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
+from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
@@ -226,7 +227,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 batch=batch,
                 scan_id=latest.id,
                 scope=scope,
-                step_limit=cfg.ops_per_run,
+                step_limit=None if payload.until_done else cfg.ops_per_run,
                 page_size=cfg.page_size,
                 progress=self.report_progress,
             )
@@ -256,8 +257,20 @@ async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str
         Classifier.from_config(cfg),
         scope=Scope.from_config(cfg),
         layout=ArchiveLayout.from_config(cfg),
+        versions=Versions.from_config(cfg),
+        marks=await repo.cloud115_marks(),
         films=film_facts(films, await repo.cloud115_vr_films(), await repo.cloud115_listed_works()),
     )
+
+
+async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFile]:
+    """范围里的视频与压缩包, 连同归档前的位置与认出的版本."""
+    scope, versions, marks = Scope.from_config(cfg), Versions.from_config(cfg), await repo.cloud115_marks()
+    return [
+        locate(row, marks.get(row.id), scope, versions)
+        for row in await repo.cloud115_files()
+        if row.category in FILM_CATEGORIES and not is_side_pack(row.name) and scope.covers(row.path)
+    ]
 
 
 async def ensure_rules(repo: Repository, classifier: Classifier, stored_fp: str | None) -> int:

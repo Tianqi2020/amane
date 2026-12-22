@@ -1,4 +1,4 @@
-"""(fork) 115 网盘整理的数据访问: 文件索引、盘点进度、操作记录. 业务见 ``amane.cloud115``.
+"""(fork) 115 网盘整理的数据访问: 文件索引、文件标注、盘点进度、操作记录. 业务见 ``amane.cloud115``.
 
 本模块不认番号、不分类: 写入的分类与番号由调用方算好传进来 (``cloud115.classify``), 这里只按比对键与片库对上.
 """
@@ -10,12 +10,19 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, func, or_
+from sqlalchemy import delete, func, or_, update
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from ...crawlers.series_facets import WorkFormat, work_format
-from ..cloud115_models import SCAN_ABANDONED, Cloud115File, Cloud115Op, Cloud115OpStatus, Cloud115Scan
+from ..cloud115_models import (
+    SCAN_ABANDONED,
+    Cloud115File,
+    Cloud115Mark,
+    Cloud115Op,
+    Cloud115OpStatus,
+    Cloud115Scan,
+)
 from ..models import (
     Metadata,
     Series,
@@ -104,6 +111,14 @@ class ListedEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class FileMark:
+    """一个文件归档前的位置与用户选的版本 (``Cloud115Mark``)."""
+
+    origin: str | None = None
+    version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LibraryFilm:
     metadata_id: int
     number: str
@@ -111,6 +126,8 @@ class LibraryFilm:
     content_type: ContentType
     series: str
     """空串 = 没有系列 (单集片)."""
+    studio: str = ""
+    """片商; FC2 作品是卖家."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +244,33 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             await session.refresh(latest)
             return latest
 
+    async def cloud115_partial_scan(self, path: str | None = None) -> bool:
+        """在做完的盘点上新开一次只列一部分的: ``path`` 与它下面的, 不传时只列从没列过的 (新加进范围的). 其余按已列过算.
+
+        最近一次盘点没做完时不动, 返回 ``False``.
+        """
+        async with self._write_session() as session:
+            latest = (await session.exec(select(Cloud115Scan).order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
+            if latest is None or not latest.completed:
+                return False
+            scan = Cloud115Scan(rules_fp=latest.rules_fp)
+            session.add(scan)
+            await session.flush()
+            await session.exec(update(Cloud115File).values(seen_scan=scan.id))  # type: ignore[call-overload]
+            await session.exec(
+                update(Cloud115File)
+                .where(col(Cloud115File.is_dir), col(Cloud115File.listed_scan).is_not(None))
+                .values(listed_scan=scan.id)
+            )  # type: ignore[call-overload]
+            if path is not None:
+                await session.exec(
+                    update(Cloud115File)
+                    .where(col(Cloud115File.is_dir), or_(col(Cloud115File.path) == path, _under(path)))
+                    .values(listed_scan=None)
+                )  # type: ignore[call-overload]
+            await session.commit()
+            return True
+
     async def cloud115_apply_scope(self, *, enters: Callable[[str], bool], covers: Callable[[str], bool]) -> int:
         """按现在的整理范围更新索引: 目录重标 ``excluded``, 范围外的文件与范围外目录下的行删除. 返回删除的行数.
 
@@ -332,11 +376,15 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             for chunk in chunks(ids):
                 for row in (await session.exec(select(Cloud115File).where(col(Cloud115File.id).in_(chunk)))).all():
                     existing[row.id] = row
+            marks = await self._marks(session, listed_ids - existing.keys())
             for entry in entries:
                 row = existing.get(entry.id)
                 path = child_path(dir_path, entry.name)
                 if row is None:
                     row = Cloud115File(id=entry.id, parent_id=dir_id, is_dir=entry.is_dir, name=entry.name, path=path)
+                    if (mark := marks.get(entry.id)) is not None:
+                        row.manual_number = mark.manual_number
+                        row.hold = mark.hold
                 elif row.is_dir and row.path != path:
                     # 目录改名或挪了位置: 其下已索引的路径作废, 等列到它时重建.
                     await session.exec(delete(Cloud115File).where(_under(row.path)))  # type: ignore[call-overload]
@@ -576,6 +624,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                         col(Metadata.discarded_at),
                         col(Metadata.content_type),
                         col(Metadata.series),
+                        col(Metadata.studio),
                     )
                     .where(col(Metadata.id) > after)
                     .order_by(col(Metadata.id))
@@ -585,7 +634,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             if not rows:
                 break
             after = rows[-1][0]
-            for metadata_id, number, discarded_at, content_type, series in rows:
+            for metadata_id, number, discarded_at, content_type, series, studio in rows:
                 if number and metadata_id is not None:
                     films.setdefault(library_key(number), []).append(
                         LibraryFilm(
@@ -594,6 +643,7 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                             discarded=discarded_at is not None,
                             content_type=content_type,
                             series=(series or "").strip(),
+                            studio=(studio or "").strip(),
                         )
                     )
         return films
@@ -640,10 +690,41 @@ class Cloud115RepoMixin(RepositoryMixinBase):
 
     # --- 用户标注 ---
 
+    async def _marks(self, session: AsyncSession, file_ids: Collection[str]) -> dict[str, Cloud115Mark]:
+        found: dict[str, Cloud115Mark] = {}
+        for chunk in chunks(sorted(file_ids)):
+            for mark in (await session.exec(select(Cloud115Mark).where(col(Cloud115Mark.file_id).in_(chunk)))).all():
+                found[mark.file_id] = mark
+        return found
+
+    async def cloud115_marks(self, file_ids: Collection[str] | None = None) -> dict[str, FileMark]:
+        """文件 id → 归档前的位置与用户选的版本; 不传 ``file_ids`` 时给全部."""
+        async with self._session() as session:
+            if file_ids is not None:
+                rows = list((await self._marks(session, file_ids)).values())
+            else:
+                rows = list((await session.exec(select(Cloud115Mark))).all())
+        return {row.file_id: FileMark(origin=row.origin, version=row.version) for row in rows}
+
+    async def cloud115_mark_origin(self, file_id: str, path: str) -> None:
+        """归档前记下文件原来在哪里."""
+        async with self._write_session() as session:
+            mark = await session.get(Cloud115Mark, file_id) or Cloud115Mark(file_id=file_id)
+            mark.origin = path
+            mark.updated_at = datetime.now(UTC)
+            session.add(mark)
+            await session.commit()
+
     async def cloud115_annotate(
-        self, file_id: str, *, manual_number: str | None = None, clear_manual: bool = False, hold: bool | None = None
+        self,
+        file_id: str,
+        *,
+        manual_number: str | None = None,
+        clear_manual: bool = False,
+        hold: bool | None = None,
+        version: str | None = None,
     ) -> FileRow | None:
-        """手动认领番号 (空串 = 不是影片) / 撤销认领 / 标「不整理」. 文件不在索引里返回 ``None``."""
+        """手动认领番号 (空串 = 不是影片) / 撤销认领 / 标「不整理」/ 选版本 (空串 = 不再手动选). 文件不在索引里返回 ``None``."""
         async with self._write_session() as session:
             row = await session.get(Cloud115File, file_id)
             if row is None:
@@ -656,6 +737,13 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 row.hold = hold
             row.match_key = _key_of(row.number, row.manual_number)
             session.add(row)
+            mark = await session.get(Cloud115Mark, file_id) or Cloud115Mark(file_id=file_id)
+            mark.manual_number = row.manual_number
+            mark.hold = row.hold
+            if version is not None:
+                mark.version = version or None
+            mark.updated_at = datetime.now(UTC)
+            session.add(mark)
             await session.commit()
             await session.refresh(row)
             return _row(row)
