@@ -24,6 +24,7 @@ from ...handlers import (
     Cloud115ScanResult,  # (fork)
     DeletePayload,
     DeleteResult,
+    DiscardDataPackResult,
     DiscardMovieNfoResult,
     DiscardRestoreResult,
     DiscardResult,
@@ -131,6 +132,7 @@ TaskResultPayload = Annotated[
     | DiscardResult
     | DiscardRestoreResult
     | DiscardMovieNfoResult
+    | DiscardDataPackResult
     | SourcesBackfillResult
     | LineageBackfillResult
     | SourcesPagesCheckResult

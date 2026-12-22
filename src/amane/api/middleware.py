@@ -106,6 +106,16 @@ def _token_matches(presented: str | None, expected: str) -> bool:
     return presented is not None and hmac.compare_digest(presented.encode(), expected.encode())
 
 
+def presents_api_token(request: Request) -> bool:
+    """(fork) 请求是不是已登录: Bearer 或同值 cookie 对得上; token 关闭时一律算是. 给免登录端点决定多给些什么."""
+    token = request.app.state.runtime.api_token
+    if token is None:
+        return True
+    return _token_matches(request.headers.get("authorization"), f"Bearer {token}") or _token_matches(
+        request.cookies.get(API_TOKEN_COOKIE), token
+    )
+
+
 class CORSPolicyMiddleware:
     """按 token 状态决定是否放开跨源.
 

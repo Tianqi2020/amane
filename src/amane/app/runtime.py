@@ -32,6 +32,7 @@ from ..handlers import (
     Cloud115ApplyHandler,  # (fork)
     Cloud115ScanHandler,  # (fork)
     DeleteHandler,
+    DiscardDataPackHandler,
     DiscardHandler,
     DiscardMovieNfoHandler,
     DiscardRestoreHandler,
@@ -815,6 +816,7 @@ class AppRuntime:
                 raw_page_store=self.raw_page_store,
                 forum=self.forum,
                 recompute_worker=self.recompute_worker,  # (fork)
+                rehold_data_pack=lambda: _hold_task_type(self.config, TaskType.DISCARD_DATA_PACK),  # (fork)
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -1124,6 +1126,13 @@ class AppRuntime:
         return manager
 
 
+def _hold_task_type(config: ConfigManager, task_type: TaskType) -> None:
+    """(fork) 把任务类型放进 ``worker.held_types`` (已在则不动)."""
+    held = list(config.hot.worker.held_types)
+    if task_type not in held:
+        config.update({"worker": {"held_types": [str(t) for t in [*held, task_type]]}})
+
+
 def build_handlers(
     repo: Repository,
     factory: CrawlerFactory,
@@ -1146,6 +1155,7 @@ def build_handlers(
     raw_page_store: RawPageStore | None = None,
     forum: ForumHub | None = None,
     recompute_worker: WorkerEntry | None = None,  # (fork) 离线重算的子进程入口; 不给时只在本进程算
+    rehold_data_pack: Callable[[], None] | None = None,  # (fork) 补写弃置包任务开跑时重新挡上自己的类型
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -1219,9 +1229,14 @@ def build_handlers(
             hot_source=hot_source,
         ),
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
-        TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
-        TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks, resource_store=resource_store),
+        TaskType.DISCARD_RESTORE: DiscardRestoreHandler(
+            repo, hot, library_locks=library_locks, resource_store=resource_store
+        ),
         TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD_DATA_PACK: DiscardDataPackHandler(
+            repo, hot, resource_store=resource_store, library_locks=library_locks, rehold=rehold_data_pack
+        ),  # (fork)
         TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(
             repo,
             data_dir=state_dir,

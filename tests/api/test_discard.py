@@ -13,6 +13,8 @@ from sqlmodel import select
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from amane.db.models import MediaFileStatus, TaskGroup, TaskStatus, TaskType
 from amane.db.models import Metadata as MetadataRow
+from amane.handlers import DiscardPayload, DiscardRestorePayload
+from amane.media.discard_internal import RestoreOutcome
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -148,7 +150,9 @@ async def test_archives_status_and_restore_rules(
     await _mark_discarded(repo, meta, video, archive)
     status = await client.get(f"metadata/{meta.id}/discard/archives")
     assert status.status_code == 200
-    assert status.json()["archives"] == [
+    packs = [{k: v for k, v in a.items() if not k.endswith("_pack")} for a in status.json()["archives"]]
+    assert [a["video_pack"]["encrypted"] for a in status.json()["archives"]] == [False] * len(packs)
+    assert packs == [
         {"archive_path": str(archive), "video_path": str(video), "exists": False, "state": "missing", "cause": None}
     ]
 
@@ -180,7 +184,9 @@ async def test_list_filter_and_detail_show_discard(client: AsyncClient, repo: Re
 
     assert [item["number"] for item in only.json()["items"]] == ["ABC-123"]
     assert [item["number"] for item in rest.json()["items"]] == ["KEEP-001"]
-    assert everything.json()["total"] == 2
+    # (fork) 弃置片的数据单独成一类: 不带 discarded 参数的默认列表不含弃置片, 只有 discarded=true 才看得到
+    assert [item["number"] for item in everything.json()["items"]] == ["KEEP-001"]
+    assert everything.json()["total"] == 1
     item = only.json()["items"][0]
     assert item["discarded_at"] is not None
     detail = (await client.get(f"metadata/{meta.id}")).json()["metadata"]
@@ -204,11 +210,12 @@ async def test_list_discarded_filter_combines_with_search_and_paging(
         body = response.json()
         return [item["number"] for item in body["items"]], body["total"]
 
-    assert (await numbers_of())[1] == 5
+    # (fork) 默认 (不带 discarded) 同 discarded=false: 弃置片的数据单独成一类
+    assert await numbers_of() == (["ABC-001", "ABC-003", "XYZ-001"], 3)
     assert await numbers_of(discarded="true") == (["ABC-002", "XYZ-002"], 2)
     assert await numbers_of(discarded="false") == (["ABC-001", "ABC-003", "XYZ-001"], 3)
     # 与搜索组合
-    assert await numbers_of(search="ABC") == (["ABC-001", "ABC-002", "ABC-003"], 3)
+    assert await numbers_of(search="ABC") == (["ABC-001", "ABC-002", "ABC-003"], 3)  # (fork) 搜索时弃置片可搜到
     assert await numbers_of(search="ABC", discarded="true") == (["ABC-002"], 1)
     assert await numbers_of(search="ABC", discarded="false") == (["ABC-001", "ABC-003"], 2)
     # 与其它筛选组合
@@ -439,7 +446,7 @@ async def test_batch_restore_modes_decided_per_film(
     for media in await repo.get_media_by_metadata_id(partial.id or 0):
         await repo.delete_media_file(media.id or 0)
     single = await client.post(f"metadata/{partial.id}/discard/restore", json={"clear_only": True})
-    assert single.status_code == 409 and "仍在原位置" in single.json()["detail"]
+    assert single.status_code == 409 and "压缩包还在" in single.json()["detail"]
     missing = await client.post(f"metadata/{partial.id}/discard/restore", json={})
     assert missing.status_code == 409 and missing.json()["detail"].startswith("压缩包不在原位置: ")
 
@@ -705,6 +712,23 @@ async def test_backfill_movie_nfo_is_a_user_triggered_task(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_data_pack_is_user_triggered_and_held_until_released(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    first = await client.post("metadata/discard/data-pack/backfill")
+
+    assert first.status_code == 202, first.text
+    task = await repo.get_task(first.json()["task_id"])
+    assert task is not None and task.type == TaskType.DISCARD_DATA_PACK and task.status == TaskStatus.QUEUED
+    held = await client.get("tasks/worker")
+    assert "discard_data_pack" in held.json()["held_types"]  # 排进队列但不会自己开跑, 要用户放行
+    again = await client.post("metadata/discard/data-pack/backfill")
+    assert again.status_code == 409
+    generic = await client.post("tasks", json={"type": "discard_data_pack"})
+    assert generic.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_backfill_refused_while_test_mode_undo_is_active(
     client: AsyncClient, stop_worker: None, repo: Repository
 ) -> None:
@@ -732,3 +756,77 @@ async def test_batch_discard_endpoints_reject_unknown_fields(
     assert await repo.list_tasks(task_types=(TaskType.DISCARD,), limit=10) == []
     ok = await client.post("metadata/discard/batch", json={"items": [{"metadata_id": meta.id}]})
     assert ok.status_code == 202
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_search_finds_discarded_films_while_plain_listing_hides_them(
+    client: AsyncClient, repo: Repository
+) -> None:
+    meta = await repo.upsert_metadata(number="GONE-7", title="找得到")
+    assert meta.id is not None
+    await repo.apply_metadata_discard(meta.id, DiscardRecord(), [])
+
+    plain = await client.get("metadata")
+    searched = await client.get("metadata", params={"search": "GONE-7"})
+    excluded = await client.get("metadata", params={"search": "GONE-7", "discarded": "false"})
+
+    assert plain.json()["total"] == 0 and excluded.json()["total"] == 0
+    assert [(i["number"], i["discarded_at"] is not None) for i in searched.json()["items"]] == [("GONE-7", True)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_data_pack_refused_while_test_mode_undo_is_active(
+    client: AsyncClient, stop_worker: None, repo: Repository
+) -> None:
+    from amane.handlers import TestModeUndoPayload
+
+    await repo.create_task(task_type=TaskType.TEST_MODE_UNDO, payload=TestModeUndoPayload())
+
+    response = await client.post("metadata/discard/data-pack/backfill")
+
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pack_brought_back_to_another_folder_counts_as_present(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    """等待上传文件夹换过、包取回后放在子文件夹里: 状态给出实际位置, 撤销可以提交, 只清状态仍被拒绝."""
+    meta, video = await _movie(repo, tmp_path)
+    old = tmp_path / "old" / "ABC-123.rar"
+    root = tmp_path / "upload"
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), root)
+    await _mark_discarded(repo, meta, video, old)
+    url = f"metadata/{meta.id}/discard"
+    assert (await client.get(f"{url}/archives")).json()["archives"][0]["state"] == "relocated"
+    back = root / "Amane" / "ABC-123.rar"
+    back.parent.mkdir(parents=True)
+    back.write_bytes(b"rar")
+
+    pack = (await client.get(f"{url}/archives")).json()["archives"][0]
+
+    assert (pack["state"], pack["exists"]) == ("present", True)
+    assert (pack["video_pack"]["path"], pack["video_pack"]["found_path"]) == (str(old), str(back))
+    batch = {"ids": [meta.id], "mode": "clear_only", "dry_run": True}
+    refused = (await client.post("metadata/discard/restore/batch", json=batch)).json()
+    assert [item["reason"] for item in refused["skipped"]] == ["archive_present"]
+    assert (await client.post(f"{url}/restore", json={})).status_code == 202
+
+
+@pytest.mark.parametrize("task_type", [TaskType.DISCARD, TaskType.DISCARD_RESTORE])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_internal_waits_for_discard_tasks_of_the_film(
+    client: AsyncClient, stop_worker: None, repo: Repository, monkeypatch: pytest.MonkeyPatch, task_type: TaskType
+) -> None:
+    async def restored(*_a: object) -> RestoreOutcome:
+        return RestoreOutcome(files=1)
+
+    monkeypatch.setattr("amane.api.routes.metadata.restore_pending_internal", restored)
+    meta = await repo.upsert_metadata(number="BUSY-001")
+    other = await repo.upsert_metadata(number="IDLE-001")
+    assert meta.id is not None and other.id is not None
+    payload_t = DiscardPayload if task_type is TaskType.DISCARD else DiscardRestorePayload
+    await repo.create_task(task_type=task_type, payload=payload_t(metadata_id=meta.id))
+
+    assert (await client.post(f"metadata/{meta.id}/discard/restore-internal")).status_code == 409
+    assert (await client.post(f"metadata/{other.id}/discard/restore-internal")).json()["files"] == 1

@@ -80,6 +80,7 @@
     "discard": "弃置影片",
     "discard_restore": "撤销弃置",
     "discard_movie_nfo": "补写 movie.nfo",
+    "discard_data_pack": "补写 .data 包",
     "sources_backfill": "补全来源库",
     "sources_pages_check": "核对页面原文",
     "lineage_backfill": "补记第二层",
@@ -754,6 +755,14 @@
       "done": "写入想要 {{added}}, 页面本来就想要 {{preexisting}}, 撤想要 {{removed}}, JavLibrary 上没有 {{notOnSite}}, 失败 {{failed}}",
       "failures": "失败: {{value}}",
       "testMode": "测试模式期间写入: 写 JavLibrary 账号不进测试模式记账, 一键还原不会撤"
+    },
+    "discardDataPack": {
+      "written": "数据包 {{value}}",
+      "already": "已有 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "failed": "失败 {{value}}",
+      "truncated": "只列出了前 500 条, 其余只计数.",
+      "internalWritten": "缓存包 {{value}}"
     }
   },
   "status": {
@@ -781,6 +790,7 @@
       "discard": "弃置影片",
       "discard_restore": "撤销弃置",
       "discard_movie_nfo": "补写 movie.nfo",
+      "discard_data_pack": "补写 .data 包",
       "sources_backfill": "补全来源库",
       "sources_pages_check": "核对页面原文",
       "lineage_backfill": "补记第二层",

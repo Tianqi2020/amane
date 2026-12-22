@@ -714,6 +714,36 @@ class DiscardMovieNfoResult(BaseModel):
     truncated: bool = False
 
 
+# --- DISCARD DATA PACK ---
+
+
+class DiscardDataPackPayload(BaseModel):
+    """给弃置记录里没有 ``.data`` 包的压缩包补写 ``.data`` (项目数据 zip). 只经 `POST /metadata/discard/data-pack/backfill` 提交,
+    且提交时该类型进 ``worker.held_types``, 要用户在任务页放行才会跑."""
+
+
+class DiscardDataPackItem(BaseModel):
+    metadata_id: int
+    number: str
+    archive: str = ""
+    reason: str
+
+
+class DiscardDataPackResult(BaseModel):
+    type: Literal[TaskType.DISCARD_DATA_PACK] = TaskType.DISCARD_DATA_PACK
+    written: int = 0
+    """补写的 .data 数."""
+    internal_written: int = 0
+    """写出的 .internal 数."""
+    already: int = 0
+    """记录里已有 .data 的压缩包数 (不动)."""
+    skipped: int = 0
+    """跳过的压缩包数: 压缩包不在原位置 / 待上传目录连不上 / .data 位置已被别的文件占着."""
+    failed: int = 0
+    items: list[DiscardDataPackItem] = Field(default_factory=list, description="跳过与失败的逐条说明 (补写成功的不列)")
+    truncated: bool = False
+
+
 # --- SOURCES BACKFILL ---
 
 

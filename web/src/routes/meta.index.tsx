@@ -51,6 +51,7 @@ import {
 } from "@/components/media/completeness-filter";
 import { MetaTable } from "@/components/media/meta-table";
 import { listMetadata } from "@/client/sdk.gen";
+import { DeleteAllDiscardedDataButton } from "@/components/metadata/discarded-data-delete";
 import { FilmSelectionBar, FilmSelectToggle } from "@/components/media/film-selection"; // (fork)
 import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-button";
 import { PosterGrid } from "@/components/media/poster-grid";
@@ -885,6 +886,12 @@ function MetaIndexPage() {
             label={t("retranslate.filtered", { count: total })}
             resolveIds={listFilteredIds}
           />
+        </Group>
+      )}
+
+      {discarded === true && !semanticActive && (
+        <Group>
+          <DeleteAllDiscardedDataButton />
         </Group>
       )}
 

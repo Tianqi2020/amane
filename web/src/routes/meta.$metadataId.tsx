@@ -71,7 +71,7 @@ import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase
 import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { MetaDownloadControl } from "@/components/downloads/meta-download";
-import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
+import { DiscardButton, DiscardedPanel, RestoreInternalCard } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
@@ -494,7 +494,10 @@ function TitleDetailPage() {
   const coverFailed = Boolean((thumbSrc || posterSrc) && !coverUrl);
   // 取成局部量, 供播放分支在回调里引用 (属性访问的收窄不进闭包).
   // 本地已下载的预告片优先: 断网或换了出口时线上地址放不了.
-  const trailerUrl = data.trailer_local_url ?? item.trailer_url ?? null;
+  // (fork) 弃置片不提供播放: 本机预告片已打进 .internal
+  const trailerUrl = item.discarded_at
+    ? null
+    : (data.trailer_local_url ?? item.trailer_url ?? null);
   const hasExtrafanart = item.extrafanart && item.extrafanart.length > 0;
   const runtime = formatRuntime(item.runtime);
   const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));
@@ -1073,6 +1076,8 @@ function TitleDetailPage() {
         </Stack>
       </Group>
       {hasExtrafanart && stillsLayout.wide && stills /* (fork) */}
+
+      {data.internal_restore_pending && <RestoreInternalCard metadataId={id} />}
 
       {item.discarded_at ? (
         <DiscardedPanel item={item} />

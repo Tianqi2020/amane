@@ -42,6 +42,7 @@ import {
   DiscardMovieNfoNote,
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
+import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
@@ -190,6 +191,8 @@ function resultBranch(
           <EmptyHint visible={!failed && !result.movie_nfo && (result.notes ?? []).length === 0} />
         </>
       );
+    case "discard_data_pack":
+      return <DiscardDataPackResultView result={result} />;
     case "discard_movie_nfo":
       return <DiscardMovieNfoResultView result={result} />;
     case "facet_dedup":

@@ -1,4 +1,5 @@
 import { AspectRatio, Box, Card, Center, Checkbox, Group, Stack, Text } from "@mantine/core";
+import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
 import { IconArchive, IconCalendar, IconStar, IconUser, IconUserStar } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
@@ -116,6 +117,18 @@ export const PosterCard = memo(function PosterCard({
               aria-label={t("batchDiscard.selectCard", { number: item.number })}
               style={{ position: "absolute", top: 8, left: 8, zIndex: 2 }}
             />
+          )}
+          {/* (fork) 弃置片卡片上直接删它的项目数据; 不跟着卡片链接跳转 */}
+          {item.discarded_at && !selectable && (
+            <Box
+              style={{ position: "absolute", top: 8, left: 8, zIndex: 2 }}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+            >
+              <DeleteDiscardedDataButton compact metadataId={item.id} number={item.number} />
+            </Box>
           )}
           <AspectRatio ratio={imageRatio}>{media}</AspectRatio>
           <FilePhaseOverlay

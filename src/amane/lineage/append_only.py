@@ -66,6 +66,11 @@ def _ident(name: str) -> str:
     return name
 
 
+def is_identifier(name: str) -> bool:
+    """能放进 SQL 当表名 / 列名的名字 (字母数字下划线)."""
+    return _IDENT.match(name) is not None
+
+
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 

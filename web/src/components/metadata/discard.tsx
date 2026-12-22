@@ -15,6 +15,7 @@ import { notifications } from "@mantine/notifications";
 import { IconArchive, IconArrowBackUp } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   discardMetadataMutation,
@@ -23,12 +24,14 @@ import {
   getMetadataQueryKey,
   listMetadataQueryKey,
   restoreDiscardMutation,
+  restoreInternalCacheMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { getTask } from "@/client/sdk.gen";
-import type { MetadataResponse } from "@/client/types.gen";
+import type { MetadataResponse, DiscardPackStatus } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { DeleteDiscardedDataButton } from "./discarded-data-delete";
 
 /** 弃置 / 撤销都是后台任务: 轮询到任务结束, 再交给调用方 (失败时带任务的原因). */
 function useWatchedTask(onSettled: (error: string | null) => void) {
@@ -198,10 +201,48 @@ export function DiscardButton({
   );
 }
 
+/** 一个包: 文件名、是否加密 (钥匙编号)、在 / 缺失 / 连不上. */
+function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | null }) {
+  const { t } = useTranslation("metadata");
+  if (!pack) return null;
+  const name = pack.path.split(/[\\/]/).pop();
+  return (
+    <Group gap={6} wrap="nowrap">
+      <Text size="xs" c="dimmed">
+        {label}
+      </Text>
+      <Text size="xs" ff="monospace" truncate="end" title={pack.path}>
+        {name}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {pack.encrypted
+          ? t("discard.pack.encrypted", { key: pack.key_id ?? "?" })
+          : t("discard.pack.plain")}
+      </Text>
+      {pack.found_path && (
+        <Text size="xs" c="dimmed" truncate="end" title={pack.found_path}>
+          {t("discard.pack.foundAt", { path: pack.found_path })}
+        </Text>
+      )}
+      {pack.state === "missing" && (
+        <Badge size="xs" color="red" variant="light">
+          {t("discard.pack.notFound")}
+        </Badge>
+      )}
+      {(pack.state === "unreachable" || pack.state === "relocated") && (
+        <Badge size="xs" color="yellow" variant="light">
+          {t("discard.archiveUnreachable")}
+        </Badge>
+      )}
+    </Group>
+  );
+}
+
 /** 弃置态: 原因、评价、时间、压缩包位置, 以及「撤销弃置」. */
 export function DiscardedPanel({ item }: { item: MetadataResponse }) {
   const { t } = useTranslation(["metadata", "common"]);
   const refresh = useRefreshDetail(item.id);
+  const navigate = useNavigate();
   const { data: archives } = useQuery(
     getDiscardArchivesOptions({ path: { metadata_id: item.id } }),
   );
@@ -267,16 +308,24 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
               </Text>
             )}
           </Group>
-          <Button
-            size="xs"
-            variant="light"
-            leftSection={<IconArrowBackUp size={14} />}
-            loading={task.watching || mutation.isPending}
-            disabled={blocked}
-            onClick={() => void handleRestore()}
-          >
-            {missing ? t("discard.clearOnly") : t("discard.restore")}
-          </Button>
+          <Group gap="xs">
+            <DeleteDiscardedDataButton
+              metadataId={item.id}
+              number={item.number}
+              disabled={task.watching || mutation.isPending}
+              onDeleted={() => void navigate({ to: "/meta" })}
+            />
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconArrowBackUp size={14} />}
+              loading={task.watching || mutation.isPending}
+              disabled={blocked}
+              onClick={() => void handleRestore()}
+            >
+              {missing ? t("discard.clearOnly") : t("discard.restore")}
+            </Button>
+          </Group>
         </Group>
         {record?.reasons && record.reasons.length > 0 && (
           <Group gap={6}>
@@ -314,23 +363,62 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
           </Alert>
         )}
         {list.map((archive) => (
-          <Group key={archive.archive_path} gap="xs" wrap="nowrap">
-            <Text size="xs" ff="monospace" truncate="end" style={{ flex: 1, minWidth: 0 }}>
-              {archive.archive_path}
-            </Text>
-            {archive.state === "missing" && (
-              <Badge size="xs" color="red" variant="light">
-                {t("discard.archiveMissing")}
-              </Badge>
-            )}
-            {(archive.state === "unreachable" || archive.state === "relocated") && (
-              <Badge size="xs" color="yellow" variant="light">
-                {t("discard.archiveUnreachable")}
-              </Badge>
-            )}
-          </Group>
+          <Stack key={archive.archive_path} gap={2}>
+            <Group gap="xs" wrap="nowrap">
+              <Text size="xs" ff="monospace" truncate="end" style={{ flex: 1, minWidth: 0 }}>
+                {archive.archive_path}
+              </Text>
+              {archive.state === "missing" && (
+                <Badge size="xs" color="red" variant="light">
+                  {t("discard.archiveMissing")}
+                </Badge>
+              )}
+              {(archive.state === "unreachable" || archive.state === "relocated") && (
+                <Badge size="xs" color="yellow" variant="light">
+                  {t("discard.archiveUnreachable")}
+                </Badge>
+              )}
+            </Group>
+            <PackLine label={t("discard.pack.video")} pack={archive.video_pack} />
+            <PackLine label={t("discard.pack.data")} pack={archive.data_pack} />
+            <PackLine label={t("discard.pack.internal")} pack={archive.internal_pack} />
+          </Stack>
         ))}
       </Stack>
     </Card>
+  );
+}
+
+/** (fork) 撤销弃置时缓存包没还原成: 在详情页补做. */
+export function RestoreInternalCard({ metadataId }: { metadataId: number }) {
+  const { t } = useTranslation(["metadata", "common"]);
+  const refresh = useRefreshDetail(metadataId);
+  const mutation = useMutation({
+    ...restoreInternalCacheMutation(),
+    onSuccess: () => {
+      notifications.show({ message: t("discard.restoreInternal.done"), color: "teal" });
+      refresh();
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+        autoClose: false,
+      }),
+  });
+  return (
+    <Alert color="yellow" variant="light">
+      <Group justify="space-between" align="center">
+        <Text size="sm">{t("discard.restoreInternal.note")}</Text>
+        <Button
+          size="xs"
+          variant="light"
+          loading={mutation.isPending}
+          onClick={() => mutation.mutate({ path: { metadata_id: metadataId } })}
+        >
+          {t("discard.restoreInternal.action")}
+        </Button>
+      </Group>
+    </Alert>
   );
 }

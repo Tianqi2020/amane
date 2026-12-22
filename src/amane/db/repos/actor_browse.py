@@ -17,9 +17,11 @@ from ..models import (
     ActorOverviewTranslation,
     ActorSortField,
     ActorUserTag,
+    Metadata,
     MetadataActor,
     OverviewTranslationStatus,
     SortOrder,
+    metadata_not_discarded,
 )
 from ..repo_types import ActorBrowseItem, ActorBrowseParams
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
@@ -137,9 +139,11 @@ def _build_browse_filters(
     if filmless != "include":
         # (fork) 隐藏零作品演员. 演员是一等实体, 零作品的不删除, 只在 include_filmless=false 时不列出 (计数与分页随之一致, 因为总数与分页共用这组条件).
         # 列表主查询已 outerjoin MetadataActor, 子查询只关联 Actor, 否则会被自动关联掉 FROM.
+        # (fork) 弃置片不算作品: 只演过弃置片的演员按零作品处理.
         has_films = (
             select(MetadataActor.metadata_id)
-            .where(col(MetadataActor.actor_id) == col(Actor.id))
+            .join(Metadata, col(Metadata.id) == col(MetadataActor.metadata_id))
+            .where(col(MetadataActor.actor_id) == col(Actor.id), metadata_not_discarded())
             .correlate(Actor)
             .exists()
         )
@@ -224,10 +228,11 @@ async def browse_actors(
         base = base.where(f)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
 
-    count_expr = count(col(MetadataActor.metadata_id))
+    count_expr = count(col(Metadata.id))  # (fork) 计数不含弃置片
     stmt = (
         select(Actor, count_expr)
         .outerjoin(MetadataActor, col(MetadataActor.actor_id) == col(Actor.id))
+        .outerjoin(Metadata, (col(Metadata.id) == col(MetadataActor.metadata_id)) & metadata_not_discarded())
         .group_by(col(Actor.id))
         .order_by(_actor_primary_order(params.sort_by, params.order, count_expr=count_expr), col(Actor.id).asc())
         .offset(params.offset)

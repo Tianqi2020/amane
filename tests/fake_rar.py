@@ -96,7 +96,9 @@ def main() -> int:
         data = _load(archive, password)
         if data is None:
             return 2
-        return _extract(Path(operands[1]), data, mode)
+        if operands[1:-1]:
+            data["files"] = {k: v for k, v in data["files"].items() if k in operands[1:-1]}
+        return _extract(Path(operands[-1]), data, mode)
     _out(f"unknown command {command}\r\n")
     return 255
 

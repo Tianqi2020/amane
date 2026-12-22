@@ -194,6 +194,7 @@ def _detail_response(
     include_hidden: bool = True,
     briefs: dict[str, DownloadBrief] | None = None,
     flags: dict[str, LibraryInfo] | None = None,
+    discarded: bool | None = None,
 ) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
@@ -262,7 +263,11 @@ def _detail_response(
                 download=(briefs or {}).get(number_key(row.work.number)),
             )
             for row in detail.works
-            if include_hidden or not row.limited
+            if (include_hidden or not row.limited)
+            and (  # (fork) 只看 / 不看已弃置; 计数不变
+                discarded is None
+                or bool((mark := (flags or {}).get(number_key(row.work.number))) and mark.discarded) is discarded
+            )
         ],
     )
 
@@ -327,7 +332,13 @@ async def list_series_catalogs(
 
 
 async def _catalog_response(
-    catalog_id: int, repo: RepoDep, images: ImagesDep, config: ConfigDep, *, include_hidden: bool
+    catalog_id: int,
+    repo: RepoDep,
+    images: ImagesDep,
+    config: ConfigDep,
+    *,
+    include_hidden: bool,
+    discarded: bool | None = None,
 ) -> SeriesGapsResponse:
     detail = await repo.get_series_catalog_detail(catalog_id)
     if detail is None:
@@ -343,7 +354,9 @@ async def _catalog_response(
     # (fork) 加入下载: 每部作品的弃置标记与下载请求摘要 (卡片角标 / 按钮用)
     briefs, flags = await build_briefs(repo, [row.work.number for row in detail.works], config.hot.forum)
     return SeriesGapsResponse(
-        catalog=_detail_response(detail, fields, library, include_hidden=include_hidden, briefs=briefs, flags=flags),
+        catalog=_detail_response(
+            detail, fields, library, include_hidden=include_hidden, briefs=briefs, flags=flags, discarded=discarded
+        ),
         unresolved_reason=None,
     )
 
@@ -355,11 +368,12 @@ async def get_series_catalog(
     images: ImagesDep,
     config: ConfigDep,
     include_hidden: Annotated[bool, Query(description="同 by-series")] = True,
+    discarded: Annotated[bool | None, Query(description="同 by-series")] = None,
 ) -> SeriesGapsResponse:
     """按清单取详情 (fork): 没有本地系列关联的清单 (孤儿清单) 也能进详情页."""
     if await repo.get_series_catalog(catalog_id) is None:
         raise HTTPException(status_code=404, detail="清单不存在")
-    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden)
+    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden, discarded=discarded)
 
 
 @router.get("/by-catalog/{catalog_id}/actor-hints")
@@ -389,13 +403,16 @@ async def get_series_catalog_by_series(
     include_hidden: Annotated[
         bool, Query(description="是否带上非正片 (分割版、合集、重发、各种版本); 不带时 works 只有正片, counts 不变")
     ] = True,
+    discarded: Annotated[
+        bool | None, Query(description="(fork) true 只要已弃置的作品, false 不要; 不传都给. counts 不变")
+    ] = None,
 ) -> SeriesGapsResponse:
     if await repo.get_series_ref(series_id) is None:
         raise HTTPException(status_code=404, detail="系列不存在")
     catalog_id = await repo.get_series_catalog_id(series_id)
     if catalog_id is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
-    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden)
+    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden, discarded=discarded)
 
 
 @router.put("/works/{work_id}/kind")

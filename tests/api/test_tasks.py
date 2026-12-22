@@ -194,6 +194,7 @@ class TestSubmitTask:
                 TaskType.DISCARD,
                 TaskType.DISCARD_RESTORE,
                 TaskType.DISCARD_MOVIE_NFO,
+                TaskType.DISCARD_DATA_PACK,
                 TaskType.SOURCES_BACKFILL,
                 TaskType.SOURCES_PAGES_CHECK,  # 只经 /sources/pages-check 提交
                 TaskType.LINEAGE_BACKFILL,  # 只经 /lineage/backfill 提交

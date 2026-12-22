@@ -41,6 +41,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { MetadataListItem, MetadataSortField, SortOrder } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { SelectionBar } from "@/components/common/selection-bar";
@@ -239,6 +240,9 @@ const MetaTableRow = memo(function MetaTableRow({
           >
             <IconArrowMerge size={16} />
           </HintedActionIcon>
+          {item.discarded_at && (
+            <DeleteDiscardedDataButton compact metadataId={item.id} number={item.number} />
+          )}
           <HintedActionIcon
             variant="subtle"
             color="red"

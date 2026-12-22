@@ -31,6 +31,7 @@ from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.actor_site_backfill import queue_avbase_credit_backfill, sync_new_profile_sites
+from ..handlers.discard_keys import backfill_discard_key_ids
 from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
@@ -40,16 +41,20 @@ from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_
 from ..handlers.scrape import set_alert_sink
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore
+from ..library.discard_export import sweep_leftovers  # (fork)
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_outputs
+from ..library.rar import rar_warnings  # (fork)
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.availability import translation_gate
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
+from ..llm.service_process import pid_alive
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
+from ..media.discard_data import DeleteStores, finish_pending_deletes, migrate_discarded_resources
 from ..media.trailer_retention import (
     begin_sweep_shutdown,
     cancel_background_sweeps,
@@ -284,6 +289,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     """按约定顺序组装并启动完整进程, 返回可 ``aclose`` 的会话."""
     reset_sweep_throttle()  # 同一进程内重启: 清掉上一轮的「正在关闭」标志与节流记录
     config = config if config is not None else ConfigManager.with_cold()
+    # (fork) 弃置压缩包的钥匙表: 当前与历史密码各补一把钥匙 (可重复跑)
+    config.ensure_discard_keys()
     cold = config.cold
     hot = config.hot
 
@@ -474,6 +481,38 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
     if committed or cleared or kept:
         logger.warning("organize intents reconciled", committed=committed, cleared=cleared, kept=kept)
+    # (fork) 弃置片在数据目录里的文件对账 (存量迁移进 discarded/, 重复跑无副作用); 失败不拦启动
+    try:
+        moved = await migrate_discarded_resources(repo, resource_store)
+    except Exception:
+        logger.warning("discarded resources migration failed", exc_info=True)
+    else:
+        if moved.moved or moved.restored or moved.failed:
+            logger.warning(
+                "discarded resources migrated",
+                films=moved.films,
+                moved=moved.moved,
+                restored=moved.restored,
+                shared=moved.shared,
+                failed=moved.failed,
+            )
+    # (fork) 导出 / 导入钥匙时被强杀的进程, 会把明文钥匙留在系统临时目录
+    try:
+        if leftovers := await asyncio.to_thread(sweep_leftovers, pid_alive):
+            logger.warning("discard key export leftovers removed", count=leftovers)
+    except Exception:
+        logger.warning("discard key export leftovers cleanup failed", exc_info=True)
+    # (fork) 上次删除弃置片数据没清完的部分补做; 旧弃置记录里只有密码指纹的, 补上钥匙编号
+    try:
+        await backfill_discard_key_ids(repo, config.hot.discard)
+        await repo.sync_discard_packs()  # (fork) 存量弃置记录补进包登记 (可重复跑), 须在补做删除之前
+        pending = await finish_pending_deletes(repo, resource_store, DeleteStores(lineage_store, sources_store))
+        if pending.lineage_error or pending.sources_error or pending.resource_failures:
+            logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
+    except Exception:
+        logger.warning("pending discarded data cleanup failed", exc_info=True)
+    for warning in await asyncio.to_thread(rar_warnings, config.hot.discard):  # (fork)
+        logger.warning("discard tool check", warning=warning)
     reopened_images = await repo.recover_processing_image_reviews()
     if reopened_images:
         logger.warning("image reviews left processing reopened", count=reopened_images)
