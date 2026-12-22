@@ -9,7 +9,7 @@ import pytest
 
 from amane.config import HotSettings, MediaServerConfig
 from amane.db.repo_types import ActorPersonFields, WriteMode
-from amane.enums import ActorGender
+from amane.enums import ActorGender, Language, MetadataField
 from amane.handlers import ActorPushHandler, ActorPushPayload
 from amane.media import ResourceStore
 from amane.media_server import SEARCH_LIMIT, MediaPerson, MediaServerError
@@ -340,6 +340,27 @@ class _OverviewCase:
     fields: ActorPersonFields
     server_overview: str | None = None
     force: bool = False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_without_overview_gets_the_compiled_summary(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """(fork) 没有简介的演员推送整理的说明; 别名只在资料块里列一次, 目标语言不是中文时只推资料块."""
+    name = "山田花子"
+    actor_id = await _actor(repo, name, height=160, aliases=["山田華子"])
+    await repo.upsert_metadata(number="PS-1", actors=[name], studio="A社", release="2015-03-01")
+    block = "别名 山田華子\n身高 160cm"
+    english = _hot()
+    english.scraping.field_language[MetadataField.PLOT] = Language.EN
+    for hot, expected in (
+        (_hot(), f"片库收录 2 部作品，发售于 2015 年 3 月，主要片商为 A社。\n\n{block}"),
+        (english, block),
+    ):
+        client = _FakeClient([_person(name)])
+        handler = ActorPushHandler(repo, resource_store, hot, client_factory=lambda _cfg, c=client: c)
+        assert (await handler.handle(ActorPushPayload(actor_ids=[actor_id]))).success
+        assert client.updates[0][1]["Overview"] == expected
 
 
 @pytest.mark.asyncio(loop_scope="function")

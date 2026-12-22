@@ -223,3 +223,19 @@ async def test_task_title_is_actor_name(client: AsyncClient, repo: Repository, s
     listed = (await client.get("tasks")).json()
     items = listed["items"] if isinstance(listed, dict) else listed
     assert next(t for t in items if t["id"] == task_id)["title"] == "Titled"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_detail_without_overview_has_a_compiled_summary(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """(fork) 没有简介: ``overview`` 仍为空, 另给整理的说明; 有简介的不给."""
+    await repo.upsert_metadata(number="CS-1", actors=["NoText"], studio="S1", release="2015-03-01")
+    actor = (await repo.get_actors_by_names(["NoText"]))[0]
+
+    body = (await client.get(f"actors/{actor.id}")).json()
+
+    assert body["overview"] is None and body["overview_source"] is None
+    assert body["overview_summary"] == "片库收录 1 部作品，发售于 2015 年 3 月，片商为 S1。"
+    with_text = await _actor(repo, "HasText", JA)
+    assert (await client.get(f"actors/{with_text}")).json()["overview_summary"] is None

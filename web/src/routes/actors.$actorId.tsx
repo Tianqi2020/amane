@@ -50,6 +50,7 @@ import { PosterGrid } from "@/components/media/poster-grid";
 import { LOCKABLE_ACTOR_FIELDS } from "@/lib/actors/fields";
 import { extractErrorMessage } from "@/lib/api-error";
 import { ActorOverviewBody } from "@/components/media/actor-overview-body";
+import { ActorOverviewSummary } from "@/components/media/actor-overview-summary";
 import { confirm } from "@/lib/confirm";
 import { birthdayLabel as formatBirthday } from "@/lib/format-birthday";
 import {
@@ -695,10 +696,12 @@ function ActorHero({
             </Group>
           </FieldBlock>
         )}
-        {(actor.overview || lockedFields.has("overview")) && (
+        {(actor.overview || actor.overview_summary || lockedFields.has("overview")) && (
           <FieldBlock label={t("browse.person.overview")} lock={lockProps("overview")}>
             {actor.overview ? (
               <ActorOverviewBody actor={actor} onQueued={onOverviewQueued} />
+            ) : actor.overview_summary ? (
+              <ActorOverviewSummary text={actor.overview_summary} /> /* (fork) 整理的说明 */
             ) : (
               <EmptyValue />
             )}

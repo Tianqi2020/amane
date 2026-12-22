@@ -82,6 +82,9 @@ class ActorResponse(BaseModel):
     hip: int | None = None
     cup: str | None = None
     overview: str | None = Field(default=None, description="简介显示值: 翻译成功时是译文, 否则是原文")
+    overview_summary: str | None = Field(  # (fork)
+        default=None, description="没有简介时按库里的资料与作品整理的一段说明, 读取时生成、不落库; 仅详情"
+    )
     overview_translation_status: ActorOverviewFilter | None = Field(
         default=None,
         description="简介翻译状态 (列表与详情同口径: 记录是否仍对应当前原文): ok / failed / skipped, pending 为有简介但还没有对应记录; "

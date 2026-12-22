@@ -344,6 +344,10 @@
     },
     "tagFilms": "Titles",
     "tagActors": "Actors",
+    "overviewSummary": {
+      "badge": "Compiled",
+      "note": "No written profile was found on any site; compiled from the stored profile and works"
+    },
     "overviewTranslation": {
       "filterLabel": "Bio translation",
       "filter": {

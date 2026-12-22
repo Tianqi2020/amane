@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from ...crawlers.actor import actor_registry
 from ...db.actor_overview import OverviewSource, display_overview, overview_source, overview_status
+from ...db.actor_summary import writes_summary  # (fork)
 from ...db.models import (
     Actor,
     ActorOverviewFilter,
@@ -311,8 +312,15 @@ async def get_actor(actor_id: int, repo: RepoDep, config: ConfigDep) -> ActorRes
     response = await _detail_response(repo, actor)
     favorites = await favorited_ids(repo, config.hot, [actor_id], scope="actor")
     flag = (await repo.actor_performer_flags([actor_id])).get(actor_id)  # (fork)
+    summary = (  # (fork) 没有简介时的整理说明
+        await repo.actor_summaries([actor], {actor_id: response.aliases}) if writes_summary(config.hot) else {}
+    )
     return response.model_copy(
-        update={"is_favorite": actor_id in favorites, "performer_flag": flag_info(flag) if flag is not None else None}
+        update={
+            "is_favorite": actor_id in favorites,
+            "performer_flag": flag_info(flag) if flag is not None else None,
+            "overview_summary": summary.get(actor_id),
+        }
     )
 
 
