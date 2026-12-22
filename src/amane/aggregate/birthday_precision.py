@@ -15,8 +15,7 @@ wikipedia 只知道年份时写 ``YYYY-01-01``. 抄这些站的站 (avbase / jav
 3. **最终取值**: 只有某个来源给出的、不是占位的确切日期, 且年份与表决出的年份一致才写完整日期; 否则只存年份 (或年月), 不编月日.
 
 精度编码在字符串里: ``YYYY-MM-DD`` (day) / ``YYYY-MM-00`` (month) / ``YYYY-00-00`` (year), 00 表示不知道, 见 ``utils.dates.date_precision``.
-年龄与 18 岁规则对不完整日期取「已知区间里最早的一天」(``earliest_birth_date``): 只在最年长的可能性下仍不满 18 岁时才算硬矛盾,
-不会因为只知道年份就误判; 界面年龄用同一口径 (年份精度的年龄是「约」).
+不拿年龄取舍生日: 生日只用来核对是不是同一个人.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ import calendar
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
 
 from ..utils.dates import date_precision
 
@@ -37,7 +35,6 @@ __all__ = [
     "PlaceholderTable",
     "demote_value",
     "detect_placeholders",
-    "earliest_birth_date",
     "table_from_entries",
 ]
 
@@ -221,21 +218,3 @@ def table_from_entries(entries: Iterable[PlaceholderEntry], manual: Iterable[str
     return PlaceholderTable(
         {k: frozenset(v) for k, v in month_days.items()}, {k: frozenset(v) for k, v in days.items()}
     )
-
-
-def earliest_birth_date(value: object) -> date | None:
-    """生日字符串里已知区间的最早一天 (``YYYY`` -> 1 月 1 日, ``YYYY-MM`` -> 1 日); 读不出返回 ``None``.
-
-    18 岁规则与年龄显示都按它: 只在「最年长的可能」下仍不满岁时才算硬矛盾 (见模块文档)."""
-    text = str(value)
-    precision = date_precision(text)
-    try:
-        if precision == "day":
-            return date.fromisoformat(text)
-        if precision == "month":
-            return date(int(text[:4]), int(text[5:7]), 1)
-        if precision == "year":
-            return date(int(text[:4]), 1, 1)
-    except ValueError:
-        return None
-    return None

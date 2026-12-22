@@ -294,8 +294,8 @@ async def test_library_value_from_a_copying_site_that_spoke_again_does_not_let_m
     assert actor is not None and actor.birthday == "1980-01-01"
 
 
-async def test_birthday_year_only_age18_rule_applies_offline(repo: Repository) -> None:
-    """离线改判也走最早作品不满 18 岁改选年份的规则 (与刮削路径一致): minnano / javdb 都给 2001, avbase 给 1998, 最早作品 2018-06-01."""
+async def test_birthday_year_is_not_switched_by_age_offline(repo: Repository) -> None:
+    """离线改判不按作品发行日算年龄换年份 (与刮削路径一致): minnano / javdb 都给 2001, avbase 给 1998, 最早作品 2018-06-01, 仍取 2001."""
     actor_id = await _actor(repo, "己", birthday="1980-01-01", raw=_raw("minnano", "javdb", "avbase"))
     await repo.upsert_metadata(number="AGE-001", actors=["己"], release="2018-06-01")
     await repo.replace_actor_field_reviews(
@@ -313,7 +313,7 @@ async def test_birthday_year_only_age18_rule_applies_offline(repo: Repository) -
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1998-05-05"
+    assert actor is not None and actor.birthday == "2001-05-05"
 
 
 async def test_library_birthday_from_a_single_real_site_is_not_a_vote_and_far_new_value_stays_pending(

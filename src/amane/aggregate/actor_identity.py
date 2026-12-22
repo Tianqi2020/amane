@@ -54,7 +54,7 @@ from ..utils.dates import date_precision
 from ..utils.name_key import has_han_or_kana, match_key
 from ..utils.name_variants import variant_matches
 from .actor import AggregatedActor, merge_actor_metadata
-from .actor_basis import KIND_AGE18, KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
+from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
 from .actor_identity_rules import (
     DEFAULT_FEMALE_ONLY_SITES,
     IdentityRules,
@@ -64,7 +64,7 @@ from .actor_identity_rules import (
     judge_unsettled_source,
     profile_field_count,
 )
-from .birthday_precision import PlaceholderTable, earliest_birth_date
+from .birthday_precision import PlaceholderTable
 from .name_strength import is_generic_name, is_weak_name
 
 __all__ = [
@@ -519,8 +519,6 @@ class FieldVote:
     """冲突的缘由: 新值只有一个来源、与库里没核对过的已有值差一年以上 (``SINGLE_SOURCE_REVIEW_FIELDS``), 保留库内值转人工审."""
     alt_years: tuple[tuple[str, tuple[str, ...]], ...] = ()
     """生日: 与胜者月日相同、只差年份的其它取值及给出它们的站点 (默认年份取档次高的来源; 另一个年份留在第二层, 标明来源)."""
-    year_rule: str = ""
-    """非空表示胜者是按年龄硬矛盾改选的 (``age18``): 按原胜者的生日算, 最早已知作品发行时不满 18 岁."""
     tiebreak: str = ""
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
 
@@ -537,10 +535,6 @@ def _tie_gap(name: str, values: list[object]) -> float:
     return max(numbers) - min(numbers) if len(numbers) == len(values) and numbers else float("inf")
 
 
-MIN_AGE_AT_FIRST_FILM = 18
-"""最早已知作品发行时至少要满的年龄; 按某个生日算不满这个岁数就是硬矛盾."""
-
-
 def _month_day(value: object) -> str | None:
     day = str(value)
     if date_precision(day) != "day":
@@ -550,34 +544,10 @@ def _month_day(value: object) -> str | None:
     return None
 
 
-def _adult_on(birthday: object, on: str) -> bool | None:
-    """按生日算, 在 ``on`` 这天是否已满 ``MIN_AGE_AT_FIRST_FILM`` 岁 (按日期比较, 2 月 29 日出生的算 3 月 1 日满岁); 读不出日期返回 ``None``."""
-    try:
-        born = earliest_birth_date(
-            birthday
-        )  # 只有年份 / 年月时取已知区间的最早一天: 只在最年长的可能下仍不满岁才算不满
-        if born is None:
-            return None
-        when = date.fromisoformat(on[:10])
-        year = born.year + MIN_AGE_AT_FIRST_FILM
-        try:
-            adult = born.replace(year=year)
-        except ValueError:  # 2 月 29 日出生, 满岁那年没有 2 月 29 日
-            adult = date(year, 3, 1)
-    except ValueError:
-        return None
-    return adult <= when
+def apply_year_only_rule(votes: dict[str, FieldVote]) -> None:
+    """生日只差年份 (月日相同) 的取值: 年份就是表决 (已先比档次) 的胜者, 另一个年份记进 ``alt_years``.
 
-
-def apply_year_only_rule(
-    votes: dict[str, FieldVote],
-    *,
-    earliest_release: str | None,
-    order: Sequence[str],
-    tiers: Mapping[str, str] | None = None,
-) -> None:
-    """生日只差年份 (月日相同) 的取值: 默认年份就是表决 (已先比档次) 的胜者, 另一个年份记进 ``alt_years``;
-    但按胜者算最早已知作品发行时不满 ``MIN_AGE_AT_FIRST_FILM`` 岁、而某个替代年份不矛盾时, 改用替代年份中档次最高的 (同档按来源顺序), 写 ``year_rule``."""
+    不拿作品发行日算年龄来换年份: 生日只用来核对是不是同一个人, 不当真实信息 (用户 12-22)."""
     vote = votes.get("birthday")
     if vote is None or vote.conflict or vote.winner is None:
         return
@@ -585,29 +555,8 @@ def apply_year_only_rule(
     if md is None:
         return
     alts = [(v, sites) for v, sites in vote.candidates.items() if v != str(vote.winner) and _month_day(v) == md]
-    if not alts:
-        return
-    vote = votes["birthday"] = dataclasses.replace(vote, alt_years=tuple(alts))
-    if earliest_release is None or vote.winner_site == LIBRARY_SITE:
-        return
-    if _adult_on(vote.winner, earliest_release) is not False:
-        return
-    rank = {site: i for i, site in enumerate(order)}
-    fits = [(v, sites) for v, sites in alts if _adult_on(v, earliest_release)]
-    if not fits:
-        return
-    value, sites = min(
-        fits, key=lambda item: (min(tier_rank(tiers, x) for x in item[1]), min(rank.get(x, 999) for x in item[1]))
-    )
-    old = (str(vote.winner), tuple(vote.candidates.get(str(vote.winner), ())))
-    votes["birthday"] = dataclasses.replace(
-        vote,
-        alt_years=(*(a for a in alts if a[0] != value), old),
-        winner=value,
-        winner_site=min(sites, key=lambda x: rank.get(x, 999)),
-        year_rule="age18",
-        groups=len({source_group(x) for x in sites}),  # 按新胜者重新数 (原胜者的支持组数不能带过来)
-    )
+    if alts:
+        votes["birthday"] = dataclasses.replace(vote, alt_years=tuple(alts))
 
 
 def _cluster_index(field_name: str, reps: list[object], value: object) -> int:
@@ -1527,8 +1476,7 @@ def resolve_site_results(
         tiers=tiers,
         height_gap=height_gap,
     )
-    all_dates = [d for r in ([refs] if isinstance(refs, FilmRefs) else refs.values()) for d in r.dates]
-    apply_year_only_rule(res.votes, earliest_release=min(all_dates) if all_dates else None, order=order, tiers=tiers)
+    apply_year_only_rule(res.votes)
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
@@ -2055,10 +2003,7 @@ def merge_actor_checked(
             setattr(out, name, vote.winner)
             if vote.winner_site:
                 out.field_sources[name] = vote.winner_site
-                if vote.year_rule:
-                    # 按年龄硬矛盾改选的年份: 另记依据 (不算多源核对, 不当库内一票)
-                    out.field_sources[basis_key(name)] = encode_basis(KIND_AGE18, vote.winner_site, vote.winner)
-                elif vote.groups >= 2 and not vote.tiebreak:
+                if vote.groups >= 2 and not vote.tiebreak:
                     # 多个独立来源给出同一个值: 记「多源核对采用」, 之后这个库内值才算一票 (aggregate.actor_basis)
                     out.field_sources[basis_key(name)] = encode_basis(
                         KIND_MULTI, vote.winner_site, vote.winner, vote.groups

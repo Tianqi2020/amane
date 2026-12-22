@@ -1,4 +1,4 @@
-"""生日占位日期 (B15): 按站数据驱动识别、降精度、年份 / 完整日期分开表决、18 岁规则按精度."""
+"""生日占位日期 (B15): 按站数据驱动识别、降精度、年份 / 完整日期分开表决."""
 
 import random
 from typing import TYPE_CHECKING, Any
@@ -18,7 +18,6 @@ from amane.aggregate.birthday_precision import (
     PlaceholderConfig,
     PlaceholderTable,
     detect_placeholders,
-    earliest_birth_date,
     table_from_entries,
 )
 from amane.crawlers.actor.models import ActorMetadata
@@ -91,8 +90,6 @@ def test_partial_date_helpers() -> None:
     assert normalize_partial_date("1993/05/06") == "1993-05-06"
     assert normalize_partial_date("abc") is None
     assert ActorMetadata(name="x", birthday="1993").birthday == "1993-00-00"  # 站点模型接受降精度的值
-    assert earliest_birth_date("1993-00-00").isoformat() == "1993-01-01"  # type: ignore[union-attr]
-    assert earliest_birth_date("1993-04-00").isoformat() == "1993-04-01"  # type: ignore[union-attr]
 
 
 if TYPE_CHECKING:
@@ -194,29 +191,11 @@ def test_resolve_site_results_keeps_raw_untouched_and_records_demotion() -> None
     assert res.kept["minnano"].birthday == "1993-11-30"  # 站点原始结果 (raw 用) 不改
 
 
-@pytest.mark.parametrize(
-    ("birthday", "release", "expected_adult"),
-    [
-        ("2000-06-15", "2018-06-14", False),
-        ("2000-06-15", "2018-06-15", True),
-        # 只知道年份: 按最早可能的一天 (1 月 1 日) 算, 只在最年长的可能下仍不满 18 岁才算不满
-        ("2000-00-00", "2018-01-01", True),
-        ("2000-00-00", "2017-12-31", False),
-        ("2000-06-00", "2018-06-01", True),
-        ("2000-06-00", "2018-05-31", False),
-    ],
-)
-def test_age18_rule_follows_precision(birthday: str, release: str, expected_adult: bool) -> None:
-    from amane.aggregate.actor_identity import _adult_on  # pyright: ignore[reportPrivateUsage]
-
-    assert _adult_on(birthday, release) is expected_adult
-
-
 def test_year_only_winner_does_not_break_year_only_rule() -> None:
     votes: dict[str, Any] = {
         "birthday": FieldVote("birthday", "1993-00-00", False, {"1993-00-00": ("minnano",)}, "minnano")
     }
-    apply_year_only_rule(votes, earliest_release="2012-01-01", order=["minnano"])
+    apply_year_only_rule(votes)
     assert votes["birthday"].winner == "1993-00-00"
 
 
