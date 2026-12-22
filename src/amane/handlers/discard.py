@@ -218,16 +218,23 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             return await self._execute(payload, metadata, config, archive_root, media_files, libraries, plans)
 
     async def _pack_names(self, metadata: Metadata, sources: Sequence[files.SourceFile]) -> list[str]:
-        """(fork) 每个视频的包名 (规则见 ``pack_stems``); 避开这部片已经传到 115 的包名."""
-        uploaded = {
-            Path(recorded_name(pack.path)).stem
+        """(fork) 每个视频的包名 (规则见 ``pack_stems``); 避开这部片没退役、又已传到 115 或本机已经没有的包名 (可能传走了没回填)."""
+        packs = [
+            pack
             for pack in await self._repo.list_discard_packs()
-            if pack.uploaded_at is not None
-            and pack.retired_at is None
+            if pack.retired_at is None
+            and pack.state != "writing"
             and (pack.number.casefold(), pack.variant) == (metadata.number.casefold(), metadata.variant)
-        }
+        ]
+        taken = await asyncio.to_thread(
+            lambda: {
+                Path(recorded_name(pack.path)).stem
+                for pack in packs
+                if pack.uploaded_at is not None or not Path(pack.path).is_file()
+            }
+        )
         cds = [parse_file_info(text=source.video.stem).cd for source in sources]
-        return pack_stems(metadata.number, metadata.variant, cds, uploaded)
+        return pack_stems(metadata.number, metadata.variant, cds, taken)
 
     async def _execute(
         self,

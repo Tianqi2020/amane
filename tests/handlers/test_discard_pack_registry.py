@@ -321,12 +321,15 @@ async def test_pending_pack_is_active_again_after_it_is_rewritten_or_restored(
     assert (await _packs(repo))["ABC-123.internal"].state == "restore_pending"
     for path in _files(case.root):
         path.unlink()
+    await repo.retire_discard_packs([p.id for p in await repo.list_discard_packs() if p.id is not None])
     for url, data in FILES.items():
         await _put(resource_store, url, data)
 
-    assert (await _discard(case, resource_store).handle(case.payload())).success is True  # 同路径同钥匙重写
+    # 用户确认旧包都删了 (退役), 名字才能再用: 同路径同钥匙重写
+    assert (await _discard(case, resource_store).handle(case.payload())).success is True
 
-    assert (await _packs(repo))["ABC-123.internal"].state == "active"
+    rewritten = (await _packs(repo))["ABC-123.internal"]
+    assert (rewritten.state, rewritten.retired_at) == ("active", None)
     await repo.set_internal_pack_state("ABC-123", "", "restore_pending")
     assert (await _restore(case, resource_store)).success is True  # 还原成功
     assert (await _packs(repo))["ABC-123.internal"].state == "active"
@@ -399,6 +402,23 @@ async def test_upload_is_recorded_only_for_the_very_file_registered(repo: Reposi
     assert not await record("writing.rar", "writing", "AA")
     assert {p.remote_id for p in await repo.list_discard_packs()} == {None}
     assert await record("ok.rar", "active", "aa")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_name_of_a_pack_no_longer_on_this_machine_is_not_reused(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str
+) -> None:
+    """没有回填上传信息、但本机文件已经不在: 可能传走了, 名字也避开; 用户退役之后才能再用."""
+    case, _, _ = await _film(repo, resource_store, tmp_path, fake_rar)
+    assert (await _discard(case, resource_store).handle(case.payload())).success is True
+    assert (await _restore(case, resource_store)).success is True
+    for path in _files(case.root):
+        path.unlink()
+
+    assert (await _discard(case, resource_store).handle(case.payload())).success is True
+
+    assert sorted(p.name for p in case.archives()) == ["ABC-123-CD1.rar"]
+    assert set(await _packs(repo)) >= {"ABC-123.rar", "ABC-123-CD1.rar"}
 
 
 async def _half_cached(
