@@ -230,6 +230,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     strong is not None
                     and (other_year := _birth_year(other.birthday)) is not None
                     and abs(other_year - strong) >= BIRTHDAY_CONTRADICTION_YEARS
+                    and await self._birthday_is_backed(other)
                 ):
                     far.append(alias)  # 通用名正好是另一位的展示名, 两人生日差 5 年以上: 是那一位的名字
                     break
@@ -239,6 +240,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rec.info("site aliases filtered", dropped=[{"name": n, "reason": r} for n, r in dropped])
         # 只有别人的名字交给回撤; 重复写法 / 与展示名同键 / 含系列词的只是这次不重复写, 库里已有的不撤
         return kept, [name for name, reason in dropped if reason in ("other_actor_display_name", "far_birthday")]
+
+    async def _birthday_is_backed(self, actor: Actor) -> bool:
+        """这位的生日出自作品核对通过的页面 (或没有站点来源: 手工填的). 只靠名字采用的页面给的生日可能是同名的别人的, 本身也会被撤, 不拿来比."""
+        site = (actor.field_sources or {}).get(str(ActorField.BIRTHDAY))
+        if not site or actor.id is None:
+            return True
+        records = await self._repo.list_actor_identity_records(actor.id)
+        found = [r for r in records if r.site == site]
+        return not found or any(str(r.evidence) == "confirmed" for r in found)
 
     async def _has_profile_snapshot(self, actor_id: int) -> bool:
         """库里有 sougouwiki 以外的站点快照 (``is_actor_scraped``): 只有艺名核对快照的演员没按档案处理过, 在线补刮还要排他."""
@@ -277,7 +287,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             current().warning("actor costar recheck failed", actor_id=actor_id, exc_info=True)
 
     async def _scrape_settled(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
-        """(fork, 用户 12-21 第 2 轮) 刮削, 并把只有等下一遍重算才会变的当场重核 (都用库里快照离线做, 各最多一次):
+        """(fork, 用户 12-21 第 2 轮) 刮削, 并把只有等下一遍重算才会变的当场重核 (都用库里快照离线做, 次数有上限):
 
         - 这次按最新艺名改了展示名: 身份判定是按旧展示名做的;
         - 这次回撤了字段: 计票时不可信来源的旧值还在库里当「库内值」, 回退的值也没按占位生日降精度;
@@ -295,9 +305,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await self._recheck_survivor(name)
             return result
         withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
-        merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
-        if after.name != name or withdrawn or merged:
+        for _ in range(MAX_SELF_RECHECKS):  # 重核时也可能合并或改名: 再核, 直到不变
+            now = set(await self._repo.get_actor_film_numbers(payload.actor_id))
+            if after is None or not (after.name != name or withdrawn or now != films):
+                break
             reason = "renamed" if after.name != name else "fields withdrawn" if withdrawn else "films merged"
+            name, films, withdrawn = after.name, now, False
             await self._recheck_offline(payload.actor_id, reason)
             after = await self._repo.get_actor(payload.actor_id)
         if after is None or await self._identity_verdicts(payload.actor_id) == verdicts:
@@ -1577,6 +1590,9 @@ def _word_key(name: str) -> tuple[str, ...]:  # (fork)
     """拉丁名的词集 (小写、去标点、排序): 姓名序不同的写法同键."""
     return tuple(sorted(re.findall(r"[a-z0-9]+", name.casefold())))
 
+
+MAX_SELF_RECHECKS = 3
+"""(fork) 一次刮削里她自己最多当场重核几次 (``_scrape_settled``)."""
 
 MAX_PARTNER_RECHECKS = 12
 """(fork) 一次刮削里因「可能同一人」待审配对而当场重核的上限 (``_scrape_settled``)."""

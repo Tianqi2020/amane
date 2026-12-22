@@ -262,3 +262,52 @@ async def test_partner_recheck_goes_back_when_the_partner_changed(repo: Reposito
     repo.pending_same_person_ids = AsyncMock(return_value=[me, other])  # type: ignore[method-assign]
     await handler._scrape_settled(ActorScrapePayload(actor_id=me, offline=True))
     assert calls == [me, other, me]
+
+
+async def test_merge_during_a_recheck_is_rechecked_again(repo: Repository) -> None:
+    """改名后的当场重核里又并入了另一位: 按合并后的影片再核一次, 不留到下一遍."""
+    from unittest.mock import AsyncMock
+
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+    from amane.handlers.protocol import TaskResult
+
+    me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    films = {"PQ-1"}
+    calls: list[int] = []
+
+    async def scrape(payload: ActorScrapePayload) -> TaskResult:
+        calls.append(payload.actor_id)
+        if len(calls) <= 2:  # 第一次与第一次重核各并入一位
+            films.add(f"PQ-{len(calls) + 1}")
+        return TaskResult(success=True)
+
+    handler._scrape = scrape  # type: ignore[method-assign]
+    repo.get_actor_film_numbers = AsyncMock(side_effect=lambda _id: sorted(films))  # type: ignore[method-assign]
+    await handler._scrape_settled(ActorScrapePayload(actor_id=me, offline=True))
+    assert calls == [me, me, me]
+
+
+@pytest.mark.parametrize(("evidence", "blocked"), [("none", False), ("confirmed", True)])
+async def test_only_a_backed_birthday_blocks_a_generic_alias(repo: Repository, evidence: str, blocked: bool) -> None:
+    """通用名恰是另一位的展示名: 那位的生日只来自没有作品佐证的页面时不拿来比 (那个生日自己也会被撤, 结果随顺序变)."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+
+    me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "RIN", "PQ-2", gender=ActorGender.FEMALE)
+    row = await repo.get_actor(other)
+    assert row is not None
+    row.birthday, row.field_sources = "2004-10-13", {"birthday": "wikipedia"}
+    await repo.save_actor(row)
+    repo.list_actor_identity_records = AsyncMock(  # type: ignore[method-assign]
+        return_value=[SimpleNamespace(site="wikipedia", evidence=evidence)]
+    )
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    actor = await repo.get_actor(me)
+    assert actor is not None
+    resolution = SimpleNamespace(verified_names=(), strong_birth_year=1990, far_birthday_names=frozenset())
+    kept, dropped = await handler._clean_aliases(actor, ["RIN"], MagicMock(), resolution)  # type: ignore[arg-type]
+    assert (kept, dropped) == (([], ["RIN"]) if blocked else (["RIN"], []))
