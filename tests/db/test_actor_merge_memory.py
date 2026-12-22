@@ -346,3 +346,31 @@ async def test_merged_spelling_stays_with_the_merge_target_on_rescrape(repo: Rep
 def test_merged_names_of_reads_only_this_film(changes: list[MetadataFacetChange], expected: dict[str, str]) -> None:
     record = MergeRecord(canonical="乙", sources=["甲"], changes=changes)
     assert merged_names_of(record, 1) == expected
+
+
+@pytest.mark.parametrize(
+    ("release", "listed", "expected"),
+    [
+        pytest.param("2010-01-01", False, "桃々", id="比她所有页面早得多, 页面也不列: 不归她"),
+        pytest.param("2010-01-01", True, "山田桃香", id="她的页面列着这部片"),
+        pytest.param("2021-06-01", False, "山田桃香", id="在她页面的年代里"),
+        pytest.param(None, False, "山田桃香", id="没有发行日, 比不出来"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_weak_alias_credit_needs_support_from_her_pages(
+    repo: Repository, release: str | None, listed: bool, expected: str
+) -> None:
+    actor_id = await _actor(repo, "山田桃香", aliases=["桃々"])
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        numbers = ["WEAK-001"] if listed else ["ZZZ-001"]
+        actor.raw = {"sougouwiki": {"name": "山田桃香", "film_numbers": numbers, "films_oldest": "2021-01-01"}}
+        session.add(actor)
+        await session.commit()
+    raw = {"dmm": {"actors": [{"name": "桃々"}]}}
+    preview = await repo.preview_facet_names("WEAK-001", None, {"actors": ["桃々"], "release": release}, raw=raw)
+    assert preview["actors"] == [expected]
+    await repo.upsert_metadata(number="WEAK-001", actors=["桃々"], raw=raw, release=release)
+    assert await _film(repo, "WEAK-001") == ([expected], [expected])

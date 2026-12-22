@@ -826,6 +826,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
             out = {name: getattr(probe, name) for name in names if name in values}
             if "actors" in values:
                 probe.actors = list(values["actors"] or [])
+                # (fork) 弱名别名的署名要看影片日期 (``weak_alias_unbacked``): 与写库时用的同一个
+                probe.release = values.get("release")
+                if probe.release is None and metadata_id is not None:
+                    probe.release = (
+                        await session.exec(select(Metadata.release).where(col(Metadata.id) == metadata_id))
+                    ).first()
                 out["actors"] = await clean_actor_names(
                     session, probe, None, rules_by_kind, align_keys=True, legacy_unlink=True, dry_run=True
                 )

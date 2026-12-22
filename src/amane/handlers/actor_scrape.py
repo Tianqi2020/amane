@@ -987,7 +987,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
                 kept=resolution.kept,
                 order=[str(s) for s in profile_sites],
-                blocked_aliases=blocked_aliases,
+                blocked_aliases=[*blocked_aliases, *resolution.predebut_names],
             )
             if withdrawn.plan:
                 rec.update_summary(

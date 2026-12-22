@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Collection, Mapping
+from datetime import date
 from typing import TYPE_CHECKING
 
 from sqlalchemy import event
@@ -17,12 +18,14 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..aggregate.actor_dup import normalize_provider_ids
+from ..aggregate.actor_identity import fold_number
+from ..aggregate.name_strength import is_weak_name
 from ..enums import ActorGender
 from ..parsing.actor_name import year_marked_base  # (fork)
 from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
-from .models import Actor, ActorAlias, MetadataActor
+from .models import Actor, ActorAlias, ActorIdentityRecord, MetadataActor
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -267,6 +270,38 @@ async def _alias_holders_are_one_person(session: AsyncSession, ids: set[int]) ->
     ).all():
         aliases_of.setdefault(int(actor_id), set()).add(name)
     return holders_are_one_person(found, aliases_of)
+
+
+WEAK_ALIAS_MARGIN_DAYS = 365
+"""影片早于她各页面最早作品超过这么多天, 只靠弱名别名的署名就不归她 (``weak_alias_unbacked``)."""
+
+
+async def weak_alias_unbacked(session: AsyncSession, actor: Actor, name: str, number: str, release: str | None) -> bool:
+    """(fork, 用户 12-22) 署名只靠太短的别名 (``桃々`` ``えみ``, ``is_weak_name``) 归到她名下, 而她的页面都不支持这部片:
+    没有一页列着它, 它又比每一页最早的作品早一年以上. 同名的人多, 这样的别名说明不了是她. 页面没有日期可比时返回 ``False``."""
+    if actor.name == name or not is_weak_name(name) or not release:
+        return False
+    wrong = {
+        site
+        for site, status in (
+            await session.exec(
+                select(ActorIdentityRecord.site, ActorIdentityRecord.status).where(
+                    ActorIdentityRecord.actor_id == actor.id
+                )
+            )
+        ).all()
+        if status in ("foreign", "suspect")
+    }
+    pages = [page for site, page in (actor.raw or {}).items() if isinstance(page, dict) and site not in wrong]
+    key = fold_number(number)
+    if any(fold_number(str(n)) == key for page in pages for n in page.get("film_numbers") or []):
+        return False
+    oldest = [str(day)[:10] for page in pages if (day := page.get("films_oldest"))]
+    try:
+        first = min(date.fromisoformat(day) for day in oldest)
+        return (first - date.fromisoformat(release[:10])).days > WEAK_ALIAS_MARGIN_DAYS
+    except ValueError:  # 没有日期 (空列表) 或日期不完整: 比不出来
+        return False
 
 
 async def generic_witness(

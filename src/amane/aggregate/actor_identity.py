@@ -65,7 +65,7 @@ from .actor_identity_rules import (
     profile_field_count,
 )
 from .birthday_precision import PlaceholderTable, earliest_birth_date
-from .name_strength import is_generic_name
+from .name_strength import is_generic_name, is_weak_name
 
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
@@ -1033,6 +1033,8 @@ class Resolution:
 
     strong_birth_year: int | None = None
     """(fork, 用户 12-21) 强来源定下的生日年份 (官方档, 或两个以上作品核对通过的独立来源组一致; ``_apply_birthday_contradiction``); 定不了为 ``None``."""
+    predebut_names: tuple[str, ...] = ()
+    """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
     far_birthday_names: frozenset[str] = frozenset()
     """(fork, 用户 12-21) 生日年份与 ``strong_birth_year`` 相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年的已采用页面的主名: 那是另一个人的名字, 不写进别名."""
     verified_names: tuple[str, ...] = ()
@@ -1341,6 +1343,7 @@ def resolve_site_results(
                 window=assessed.window,
                 detail={**assessed.detail, "adopted": True},
             )
+    _mark_predebut_pages(res, present, display_name)
     res.verified_names = _verify_by_direct_pages(res, present, refs, display_name, rules)
     _release_by_cross_site_numbers(present, res.assessments)
     for site, ids in (page_ids or {}).items():  # (fork) 站点自己的人物编号记进身份记录, 供别的演员核对「同一外部页」
@@ -1370,8 +1373,12 @@ def resolve_site_results(
                 page_name and page_name in own_keys
             ):  # (fork, 用户 12-21) 页面混了别人的作品, 主名又不是她: 判不了, 待核对
                 res.status[site] = SiteStatus.HELD
+                debut = a.detail.get("debut")
                 res.reasons[site] = (
-                    f"{a.reason}, 但官方出演者名单冲突超过比例, 页面混了别人的作品且主名不是她: 判不了, 待核对"
+                    f"{a.reason}, 但页面作品最早 {a.detail.get('films_oldest')}, 她 {debut} 才出道, 页面主名也没有别的来源提到:"
+                    " 页面混了别人的作品, 待核对"
+                    if debut
+                    else f"{a.reason}, 但官方出演者名单冲突超过比例, 页面混了别人的作品且主名不是她: 判不了, 待核对"
                 )
                 mixed_held.add(site)
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
@@ -1394,6 +1401,9 @@ def resolve_site_results(
             res.female_evidence = site
             res.gender_basis = f"female_only_site:{site}" if site in female_only else f"作品番号核对通过:{site}"
     _apply_birthday_contradiction(res, present, evidence)
+    _apply_occupation(res, present, display_name)
+    _apply_alias_only_contradiction(res, present)
+    _apply_namesake_page(res, present, display_name, refs)
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
     stored_known = known
     # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
@@ -1603,6 +1613,148 @@ def _apply_birthday_contradiction(
                 detail={**res.assessments[site].detail, "birthday_contradiction": strong},
             )
     res.far_birthday_names = frozenset(far)
+
+
+def _mark_foreign(res: Resolution, site: str, reason: str, **detail: object) -> None:
+    res.status[site] = SiteStatus.FOREIGN
+    res.reasons[site] = reason
+    a = res.assessments[site]
+    res.assessments[site] = dataclasses.replace(a, evidence=Evidence.FOREIGN, detail={**a.detail, **detail})
+
+
+_ADULT_WORK = re.compile(
+    r"AV|アダルト|ポルノ|porn|adult|セクシー女優|ストリッパー|風俗|ピンク|グラビア|gravure|着エロ|ヌード|erotic",
+    re.IGNORECASE,
+)
+_OTHER_WORK = re.compile(
+    r"アイドル|歌手|声優|シンガー|ミュージシャン|\b(?:idol|singer|musician|rapper)\b", re.IGNORECASE
+)
+_AV_DEBUT = re.compile(r"(\d{4})年(?:(\d{1,2})月)?[^。\n]{0,45}?AVデビュー")
+PREDEBUT_YEARS = 2
+"""页面最早的作品比她出道早这么多年以上才算混了别人的作品 (出道前后的合集、改名另计)."""
+
+
+def _apply_occupation(res: Resolution, present: Mapping[str, ActorMetadata], display_name: str | None) -> None:
+    """(fork, 用户 12-22) 维基页写明的职业是歌手 / 偶像, 通篇没有影片演员一类的职业, 又没有作品佐证: 只是同名的另一个人.
+    主名就是她的展示名且不是太短的名字时不判 (全名对上, 职业可能只是没写全). 同一条目的 wikidata 页一并处置."""
+    page = present.get("wikipedia")
+    if page is None or "wikipedia" in res.status or res.assessments["wikipedia"].evidence is not Evidence.NONE:
+        return
+    if display_name and not is_weak_name(display_name) and identity_key(page.name or "") == identity_key(display_name):
+        return
+    text = unicodedata.normalize("NFKC", f"{page.tagline or ''}\n{page.overview or ''}")
+    if _ADULT_WORK.search(text) or not (found := _OTHER_WORK.search(text)):
+        return
+    entry = page.provider_ids.get("wikidata")
+    for site in ("wikipedia", "wikidata"):
+        meta = present.get(site)
+        if meta is None or site in res.status or res.assessments[site].evidence is not Evidence.NONE:
+            continue
+        if site == "wikipedia" or (entry and meta.provider_ids.get("wikidata") == entry):
+            _mark_foreign(
+                res,
+                site,
+                f"维基页「{page.name}」的职业是「{found.group(0)}」, 不是影片演员, 没有作品佐证: 同名的另一个人",
+                occupation=found.group(0),
+            )
+
+
+def _mark_predebut_pages(res: Resolution, present: Mapping[str, ActorMetadata], display_name: str | None) -> None:
+    """(fork, 用户 12-22) 她自己的维基页写着 AV 出道年月, 而另一页最早的作品比它早 ``PREDEBUT_YEARS`` 年以上、主名不是她、
+    也没有别的来源提到这个主名: 这一页混了别人的作品 (``PAGE_MIXED``), 它独家列的别名不能算她的. 只看快照, 与库里影片挂在谁名下无关."""
+    wiki = present.get("wikipedia")
+    own = identity_key(display_name or "")
+    if wiki is None or not own or identity_key(wiki.name or "") != own:
+        return
+    found = [(int(y), int(m or 12)) for y, m in _AV_DEBUT.findall(unicodedata.normalize("NFKC", wiki.overview or ""))]
+    if not found:
+        return
+    year, month = min(found)
+    limit = f"{year - PREDEBUT_YEARS:04d}-{month:02d}-01"
+    for site, meta in present.items():
+        a = res.assessments[site]
+        key = identity_key(meta.name or "")
+        if a.evidence is not Evidence.CONFIRMED or not meta.films_oldest or meta.films_oldest >= limit:
+            continue
+        others = {
+            identity_key(n) for s, m in present.items() if s != site for n in (m.name, m.current_name, *m.aliases) if n
+        }
+        if key and key != own and key not in others:
+            res.assessments[site] = dataclasses.replace(
+                a, detail={**a.detail, PAGE_MIXED: True, "debut": f"{year}-{month:02d}"}
+            )
+            names = [n for n in (meta.name, meta.current_name, *meta.aliases) if n and identity_key(n) not in others]
+            res.predebut_names = (*res.predebut_names, *(n for n in names if identity_key(n) != own))
+
+
+def _apply_alias_only_contradiction(res: Resolution, present: Mapping[str, ActorMetadata]) -> None:
+    """(fork, 用户 12-22) 页面只靠它列的某个别名对上影片署名 (作品表没重合), 主名没有别的页面提到, 而主名就是那个署名的核对通过页面
+    生日都与它差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年: 是把这个名字列成别名的另一个人."""
+    for site, meta in present.items():
+        a = res.assessments[site]
+        cast_key = identity_key(str(a.detail.get("cast_name") or ""))
+        own = {k for n in (meta.name, meta.current_name) if n and (k := identity_key(n))}
+        year = _year(meta.birthday)
+        if site in res.status or not cast_key or not own or cast_key in own or year is None:
+            continue
+        others = {s: m for s, m in present.items() if s != site and s not in res.status}
+        if any(identity_key(n) in own for m in others.values() for n in (m.name, m.current_name, *m.aliases) if n):
+            continue
+        years = {
+            y
+            for s, m in others.items()
+            if res.assessments[s].evidence is Evidence.CONFIRMED
+            and identity_key(m.name or "") == cast_key
+            and (y := _year(m.birthday)) is not None
+        }
+        if years and all(abs(y - year) >= BIRTHDAY_CONTRADICTION_YEARS for y in years):
+            _mark_foreign(
+                res,
+                site,
+                f"页面主名「{meta.name}」没有别的来源提到, 只有页面别名对上影片署名, 生日年份 {year} 又与主名就是这个署名的页面"
+                f" ({', '.join(map(str, sorted(years)))}) 相差太多: 不是同一人",
+                alias_only_contradiction=sorted(years),
+            )
+
+
+def _apply_namesake_page(
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    display_name: str | None,
+    refs: FilmRefs | Mapping[str, FilmRefs],
+) -> None:
+    """(fork, 用户 12-22) 展示名太短、同名的人多时: 作品表完整的页面零重合, 库里她的影片又都早于这一页最早的作品,
+    而另一个同名页面的作品表列着她的影片 —— 这一页是同名的另一个人."""
+    if not display_name or not is_weak_name(display_name):
+        return
+    own_key = identity_key(display_name)
+    listing = {
+        s
+        for s, m in present.items()
+        if s not in res.status
+        and identity_key(m.name or "") == own_key
+        and res.assessments[s].evidence is Evidence.CONFIRMED
+        and res.assessments[s].detail.get("matched_numbers")
+    }
+    for site, meta in present.items():
+        a = res.assessments[site]
+        if site in res.status or a.evidence is not Evidence.NONE or not a.listed or not listing - {site}:
+            continue
+        dates = (refs if isinstance(refs, FilmRefs) else refs.get(site, FilmRefs())).dates
+        if (
+            meta.films_complete
+            and meta.films_oldest
+            and identity_key(meta.name or "") == own_key
+            and dates
+            and max(dates) < meta.films_oldest
+        ):
+            _mark_foreign(
+                res,
+                site,
+                f"页面作品表完整、最早 {meta.films_oldest}, 库里她的影片都更早且一部都不在表里;"
+                f" 同名的另一页 ({', '.join(sorted(listing))}) 列着她的影片: 是同名的另一个人",
+                namesake_page=True,
+            )
 
 
 def _demote_birthdays(

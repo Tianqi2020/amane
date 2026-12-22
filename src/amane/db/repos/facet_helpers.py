@@ -24,7 +24,13 @@ from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import has_han_or_kana
 from ...utils.name_key import match_key as compute_match_key
-from ..actor_lookup import RELINK_NAMES_KEY, generic_witness, list_actor_aliases, resolve_actor_by_name
+from ..actor_lookup import (
+    RELINK_NAMES_KEY,
+    generic_witness,
+    list_actor_aliases,
+    resolve_actor_by_name,
+    weak_alias_unbacked,
+)
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
     BRAND_ID_KEYS,
@@ -1912,6 +1918,17 @@ async def clean_actor_names(
         ) or await resolve_actor_by_name(
             session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=co_names
         )
+        if (
+            actor is not None
+            and name not in merged
+            and not co_names
+            and await weak_alias_unbacked(session, actor, name, meta.number, str(meta.release or ""))
+        ):  # (fork) 太短的别名、她的页面都不支持这部片: 不归她, 以署名本身建实体
+            actor = None
+            if name not in legacy_only and not dry_run:
+                actor = Actor(name=name)
+                session.add(actor)
+                await session.flush()
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
     for *_, actor in resolved:

@@ -1353,3 +1353,83 @@ class TestAliasMixing:
         assert merged.birthday is None and merged.provider_ids == {}
         assert merged.raw["minnano"]["birthday"] == "1967-01-28"
         assert merged.raw["minnano"]["provider_ids"] == {"imdb": "nm1"}
+
+
+def test_alias_only_credit_does_not_vouch_for_a_page_of_someone_else() -> None:
+    """只靠页面别名对上署名, 主名没人提到, 生日又与主名就是这个署名的页面差很多: 是另一个人. 主名就是署名的页面不受影响."""
+    refs = dataclasses.replace(LIBRARY, cast_hits=((identity_key("真野千春"), ("AAA-001", "AAA-002")),))
+    pages = {
+        "minnano": ActorMetadata(
+            name="和泉みなこ", aliases=["真野千春"], birthday="1998-03-30", film_titles=["別の作品"]
+        ),
+        "wikipedia": ActorMetadata(name="真野千春", birthday="1989-06-06"),
+        "sougouwiki": ActorMetadata(name="真野千春", film_numbers=["AAA-003"]),
+    }
+    res = _resolve(pages, refs, name="真野千春")
+    assert res.status["minnano"] is SiteStatus.FOREIGN
+    assert res.status["wikipedia"] is SiteStatus.ACCEPTED
+    near = {**pages, "minnano": pages["minnano"].model_copy(update={"birthday": "1990-03-30"})}
+    assert _resolve(near, refs, name="真野千春").status["minnano"] is SiteStatus.ACCEPTED
+
+
+@pytest.mark.parametrize(
+    ("change", "foreign"),
+    [
+        ({}, True),
+        ({"films_complete": False}, False),
+        ({"films_oldest": "2018-01-01"}, False),
+    ],
+)
+def test_complete_page_of_a_namesake_is_foreign(change: dict[str, object], foreign: bool) -> None:
+    """短展示名: 作品表完整、都晚于她的影片, 而另一个同名页列着她的影片, 这一页是同名的另一个人."""
+    page = ActorMetadata(
+        name="美空", birthday="1993-03-09", film_titles=["別の作品"], films_complete=True, films_oldest="2023-08-01"
+    )
+    pages = {
+        "minnano": page.model_copy(update=change),
+        "sougouwiki": ActorMetadata(name="美空", film_numbers=["AAA-001"]),
+    }
+    status = _resolve(pages, LIBRARY, name="美空").status["minnano"]
+    assert (status is SiteStatus.FOREIGN) is foreign
+
+
+@pytest.mark.parametrize(
+    ("display", "page_name", "text", "foreign"),
+    [
+        ("RIN", "RIN", "Japanese idol", True),
+        ("川田日菜乃", "川田ひなの", "日本のアイドル、歌手。", True),
+        ("RIN", "RIN", "日本のAV女優、歌手。", False),
+        ("RIN", "RIN", "", False),
+        ("川田日菜乃", "川田日菜乃", "Japanese idol", False),
+    ],
+)
+def test_wiki_page_of_a_singer_is_someone_else(display: str, page_name: str, text: str, foreign: bool) -> None:
+    ids = {"wikidata": "Q1"}
+    pages = {
+        "wikipedia": ActorMetadata(name=page_name, birthday="1990-01-01", overview=text, provider_ids=ids),
+        "wikidata": ActorMetadata(name=page_name, birthday="1990-01-01", provider_ids=ids),
+    }
+    status = _resolve(pages, LIBRARY, name=display).status
+    assert [status[s] is SiteStatus.FOREIGN for s in pages] == [foreign, foreign]
+
+
+@pytest.mark.parametrize(
+    ("oldest", "elsewhere", "status"),
+    [
+        ("2015-01-01", False, SiteStatus.HELD),
+        ("2015-01-01", True, SiteStatus.ACCEPTED),
+        ("2022-06-01", False, SiteStatus.ACCEPTED),
+    ],
+)
+def test_page_with_works_long_before_her_debut_is_mixed(oldest: str, elsewhere: bool, status: SiteStatus) -> None:
+    """页面作品早于她出道好几年、主名又没有别的来源提到: 混了另一个人, 它独家列的别名不算她的."""
+    pages = {
+        "wikipedia": ActorMetadata(name="川野舞", overview="2023年3月にAVデビュー。"),
+        "javdb": ActorMetadata(
+            name="田宮美里", aliases=["川野舞", "田宮みどり"], film_numbers=["AAA-001"], films_oldest=oldest
+        ),
+        "sougouwiki": ActorMetadata(name="川野舞", aliases=["田宮美里"] if elsewhere else [], film_numbers=["AAA-002"]),
+    }
+    res = _resolve(pages, LIBRARY, name="川野舞")
+    assert res.status["javdb"] is status
+    assert res.predebut_names == (("田宮美里", "田宮みどり") if status is SiteStatus.HELD else ())
