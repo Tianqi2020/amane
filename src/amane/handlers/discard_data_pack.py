@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from ..build_info import code_version
 from ..config.manager import DiscardPackKind
-from ..db.discard import DiscardedArchive, DiscardRecord
+from ..db.discard import DiscardedArchive, DiscardRecord, PackFile
 from ..db.models import Metadata, MetadataSortField, SortOrder
 from ..library.discard import ArchiveState, RootProbe, check_archive
 from ..library.discard_pack import (
@@ -34,6 +34,7 @@ from ..library.discard_pack import (
     extract_pack,
     image_entry_name,
     internal_path_for,
+    measure_pack,
     pack_tool,
     write_pack,
 )
@@ -259,7 +260,7 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             comment=record.comment,
             discarded_at=film.discarded_at.replace(tzinfo=film.discarded_at.tzinfo or UTC),
         )
-        changed = False
+        packs: dict[str, PackFile] = {}
         for archive in todo:
             target = data_path_for(Path(archive.archive_path))
             try:
@@ -267,8 +268,8 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
                     if adopted := await asyncio.to_thread(_adoptable, config, target, film):
                         archive.data_password_id, archive.data_key_id = adopted
                         archive.data_path = str(target)
+                        packs[str(target)] = await asyncio.to_thread(measure_pack, target)
                         result.already += 1
-                        changed = True
                         continue
                     result.skipped += 1
                     self._note(result, film, archive.archive_path, ".data 的位置已被别的文件占着, 没有覆盖")
@@ -279,10 +280,10 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
                 self._note(result, film, archive.archive_path, f"写入失败: {exc}")
                 continue
             archive.data_path = str(target)
+            packs[str(target)] = await asyncio.to_thread(measure_pack, target)
             result.written += 1
-            changed = True
-        if changed:
-            await self._repo.set_discard_record(film.id, record)
+        if packs:
+            await self._repo.set_discard_record(film.id, record, packs)
         return all_present
 
     async def _internal_pack(self, film: Metadata, record: DiscardRecord, result: DiscardDataPackResult) -> None:

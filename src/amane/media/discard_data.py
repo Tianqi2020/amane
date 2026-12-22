@@ -264,8 +264,8 @@ class DeleteStores:
 
 
 PENDING_FILE = "discard-pending-deletes.json"
-_DELETE_LOCK = asyncio.Lock()
 """数据目录里「主库已删、别处还没清完」的清单; 启动时补做."""
+_DELETE_LOCK = asyncio.Lock()
 
 
 def ids_digest(ids: Iterable[int]) -> str:

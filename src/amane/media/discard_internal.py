@@ -19,17 +19,21 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..config.manager import DiscardPackKind
+from ..db.discard import PackFile
 from ..library import fsops, outputs
 from ..library.discard_pack import (
     INTERNAL_FORMAT_VERSION,
     extract_pack,
     internal_path_for,
+    measure_pack,
     open_tool,
     pack_tool,
+    read_member,
     remove_pack,
     write_pack,
 )
-from ..library.rar import RarError, password_fingerprint
+from ..library.pack_locate import PackNotFound, locate_pack
+from ..library.rar import RarError, RarTool, password_fingerprint
 from .discard_data import film_resource_refs, live_refs
 from .resource_store import (
     DISCARDED_DIRNAME,
@@ -43,8 +47,10 @@ from .resource_store import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from ..config import DiscardConfig
-    from ..db.discard import DiscardRecord
+    from ..db.discard import DiscardedArchive, DiscardRecord
     from ..db.models import DiscardPack, Metadata, Resource
     from ..db.repository import Repository
 
@@ -250,7 +256,7 @@ async def pack_internal(
     tool = await asyncio.to_thread(pack_tool, config, DiscardPackKind.INTERNAL)
     fingerprint = await asyncio.to_thread(password_fingerprint, tool.password)
     members = await asyncio.to_thread(_members, film, items)
-    changed = False
+    packs: dict[str, PackFile] = {}
     written: list[Path] = []
     try:
         for archive in record.archives:
@@ -275,9 +281,9 @@ async def pack_internal(
             archive.internal_path = str(target)
             archive.internal_password_id = fingerprint
             archive.internal_key_id = config.key_id_for(tool.password)
-            changed = True
+            packs[str(target)] = await asyncio.to_thread(measure_pack, target)
         # 记录先落库: 记录里指不到包时绝不删本机的文件
-        if changed and await repo.set_discard_record(film.id, record) is None:
+        if packs and await repo.set_discard_record(film.id, record, packs) is None:
             raise RarError("写入弃置记录失败 (影片已不是弃置状态), 没有删任何东西")
     except BaseException:
         for path in written:  # 本次写出、还没进记录的包撤掉, 不留孤包
@@ -327,17 +333,48 @@ class RestoreOutcome:
     conflicts: int = 0
 
 
-def prepare_restore(config: DiscardConfig, record: DiscardRecord) -> PreparedRestore | None:
-    """(同步) 找一个还在的 ``.internal`` 解开读清单. 记录里没有包返回 ``None``; 密码找不到、包解不开抛 ``RarError``;
-    记录了包但文件都不在抛 ``FileNotFoundError`` (调用方决定是否照常继续)."""
-    recorded = [a for a in record.archives if a.internal_path]
-    if not recorded:
-        return None
-    archive = next((a for a in recorded if Path(a.internal_path or "").is_file()), None)
-    if archive is None:
-        raise FileNotFoundError(str(recorded[0].internal_path))
-    pack = Path(archive.internal_path or "")
-    tool = open_tool(config, archive.internal_key_id, archive.internal_password_id, pack.name)
+def _opener(config: DiscardConfig, archive: DiscardedArchive) -> RarTool:
+    name = Path(archive.internal_path or "").name
+    return open_tool(config, archive.internal_key_id, archive.internal_password_id, name)
+
+
+def _locate(
+    config: DiscardConfig, archive: DiscardedArchive, film: tuple[str, str], sizes: Mapping[str, int | None]
+) -> Path:
+    """这个 ``.internal`` 现在的位置; 不在登记位置时按文件名找, 清单里的番号与版本都得是这部片."""
+    recorded = archive.internal_path or ""
+
+    def is_ours(candidate: Path) -> bool:
+        tool = _opener(config, archive)  # 钥匙没了直接报出来, 不当成「没找到」
+        try:
+            manifest = json.loads(read_member(candidate, MANIFEST_NAME, tool))
+            return (str(manifest["number"]).casefold(), manifest["variant"]) == (film[0].casefold(), film[1])
+        except RarError, OSError, ValueError, KeyError, TypeError:
+            return False
+
+    return locate_pack(recorded, config.archive_root, size=sizes.get(recorded), accept=is_ours)
+
+
+def prepare_restore(
+    config: DiscardConfig, record: DiscardRecord, film: tuple[str, str], sizes: Mapping[str, int | None]
+) -> PreparedRestore | None:
+    """(同步) 找一个还在的 ``.internal`` 解开读清单 (各个 rar 旁的内容相同, 有一个就够). 记录里没有包返回 ``None``;
+    密码找不到、包解不开抛 ``RarError``; 记录了包但一个都定不下来抛 ``FileNotFoundError`` (调用方决定是否照常继续).
+    ``film`` 是番号与版本, ``sizes`` 是登记路径 -> 登记的字节数."""
+    missing: PackNotFound | None = None
+    for archive in record.archives:
+        if not archive.internal_path:
+            continue
+        try:
+            return _unpack(_locate(config, archive, film, sizes), _opener(config, archive))
+        except PackNotFound as exc:
+            missing = missing or exc
+    if missing is not None:
+        raise missing
+    return None
+
+
+def _unpack(pack: Path, tool: RarTool) -> PreparedRestore:
     temp = tempfile.TemporaryDirectory(prefix="amane-restore-")
     try:
         extract_pack(pack, Path(temp.name), tool)
@@ -364,10 +401,13 @@ def _trusted(store: ResourceStore, resource: dict[str, Any]) -> bool:
 
 
 async def pending_internal_packs(repo: Repository, film: Metadata) -> list[DiscardPack]:
+    """撤销弃置时没还原成、等用户补做的缓存包; 退役了的 (115 上也删了) 不算."""
     return [
         pack
         for pack in await repo.list_discard_packs()
-        if pack.state == "restore_pending" and (pack.number, pack.variant) == (film.number, film.variant)
+        if pack.state == "restore_pending"
+        and pack.retired_at is None
+        and (pack.number, pack.variant) == (film.number, film.variant)
     ]
 
 
@@ -393,7 +433,8 @@ async def restore_pending_internal(
             for pack in packs
         ]
     )
-    prepared = await asyncio.to_thread(prepare_restore, config, record)
+    sizes = {pack.path: pack.size for pack in packs}
+    prepared = await asyncio.to_thread(prepare_restore, config, record, (film.number, film.variant), sizes)
     assert prepared is not None
     try:
         outcome = await apply_restore(store, prepared)

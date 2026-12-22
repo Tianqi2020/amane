@@ -34,7 +34,7 @@ from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..completeness import missing_condition, stats_columns
-from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord
+from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord, PackFile
 from ..facet_rules import RulesByKind
 from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
 from ..models import (
@@ -279,11 +279,15 @@ def _discard_record(film: Metadata) -> DiscardRecord | None:
         return None
 
 
-async def _register_packs(session: AsyncSession, film: Metadata, record: DiscardRecord) -> None:
-    """(fork) 弃置记录里的每个包写进 ``discard_packs``, 由调用方提交.
+async def _register_packs(
+    session: AsyncSession, film: Metadata, record: DiscardRecord, files: Mapping[str, PackFile] | None = None
+) -> None:
+    """(fork) 弃置记录里的每个包写进 ``discard_packs``, 由调用方提交. ``files``: 这次刚写出的包 (路径 -> 大小与 SHA-1).
 
     同一路径: 指纹或钥匙编号相同的行就地更新; 否则接手打包前占的 ``writing`` 行或新增, 原来的行标 ``replaced`` (不删).
+    重新写过的行丢掉旧文件的大小、SHA-1 与上传信息, 并从「待补还原」回到 ``active``.
     """
+    files = files or {}
     for archive in record.archives:
         for kind, path, key_id, password_id in (
             ("video", archive.archive_path, archive.key_id, archive.password_id),
@@ -301,12 +305,18 @@ async def _register_packs(session: AsyncSession, film: Metadata, record: Discard
                 row = next((r for r in kept if r.password_id is None and r.key_id is None), None)
             if row is None:
                 row = writing.pop(0) if writing else None
+            rewritten = path in files
             if row is None:
                 written = film.discarded_at or _utcnow()
                 row = DiscardPack(number=film.number, variant=film.variant, kind=kind, path=path, written_at=written)
-            elif row.state == "writing" or row.password_id != password_id:  # 重新写过一次
+            elif rewritten or row.state == "writing" or row.password_id != password_id:
+                rewritten = True
                 row.written_at = _utcnow()
                 row.retired_at = None
+                row.remote_id = row.remote_path = row.uploaded_at = None
+            if rewritten:
+                fresh = files.get(path)
+                row.size, row.sha1 = (fresh.size, fresh.sha1) if fresh is not None else (None, None)
             for other in kept:
                 if other is not row and other.state != "replaced":
                     other.state = "replaced"
@@ -314,7 +324,7 @@ async def _register_packs(session: AsyncSession, film: Metadata, record: Discard
             for leftover in writing:
                 await session.delete(leftover)
             await session.flush()
-            if row.state != "restore_pending":
+            if rewritten or row.state != "restore_pending":
                 row.state = "active"
             row.number, row.variant, row.kind = film.number, film.variant, kind
             row.key_id, row.password_id = key_id, password_id
@@ -1601,8 +1611,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
         media_file_ids: Sequence[int],
         *,
         at: datetime | None = None,
+        packs: Mapping[str, PackFile] | None = None,
     ) -> Metadata | None:
-        """弃置落库: 同一事务里写弃置状态并删除已被移走的视频的文件行.
+        """弃置落库: 同一事务里写弃置状态并删除已被移走的视频的文件行. (fork) ``packs``: 这次写出的包的大小与 SHA-1.
 
         条目不存在或已处于弃置状态返回 None, 什么也不写; 这两种情形调用方先于动文件检查过,
         走到这里只可能是并发改动, 此时文件已移走, 由调用方放回.
@@ -1621,7 +1632,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata.discard = record.model_dump(mode="json")
             metadata.updated_at = now
             session.add(metadata)
-            await _register_packs(session, metadata, record)
+            await _register_packs(session, metadata, record, packs)
             for chunk in chunks(list(media_file_ids)):
                 gone = (
                     await session.exec(
@@ -1640,7 +1651,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             return metadata
 
     async def sync_discard_packs(self) -> None:
-        """(fork) 启动对账 (可重复跑): 按现有弃置记录把包登记补齐; 打包中断留下、文件也不在的占位删掉. 别的行从不删."""
+        """(fork) 启动对账 (可重复跑): 按现有弃置记录把包登记补齐 (大小与 SHA-1 留空, 不读包); 打包中断留下、文件也不在的占位删掉.
+        别的行从不删, 本机那份已移走 (上传后清掉) 的也留着."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             for film in (await session.exec(select(Metadata).where(col(Metadata.discarded_at).is_not(None)))).all():
@@ -1686,6 +1698,30 @@ class MetadataRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
             return result.rowcount
+
+    async def record_discard_pack_upload(
+        self, pack_id: int, *, written_at: datetime, remote_id: str, remote_path: str, uploaded_at: datetime
+    ) -> bool:
+        """(fork) 上传到 115 并核对后回填. ``written_at`` 传上传之前读到的那一行的值: 其间包重新写过 (或行不在了) 就不填, 返回假."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(DiscardPack, pack_id)
+            if row is None or row.state == "writing" or row.written_at != written_at:
+                return False
+            row.remote_id, row.remote_path, row.uploaded_at = remote_id, remote_path, uploaded_at
+            session.add(row)
+            await session.commit()
+            return True
+
+    async def discard_pack_sizes(self, paths: Collection[str]) -> dict[str, int]:
+        """(fork) 这些登记路径上现在那个包的字节数; 没登记大小的不在结果里."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(DiscardPack.path, DiscardPack.size).where(
+                    col(DiscardPack.path).in_(list(paths)), col(DiscardPack.state).in_(("active", "restore_pending"))
+                )
+            )
+            return {path: size for path, size in rows.all() if size is not None}
 
     async def import_discard_packs(self, packs: Sequence[DiscardPack]) -> int:
         """(fork) 导入的包登记: 缺的补上 (按路径加钥匙认), 已有的不动. 返回新增行数."""
@@ -1736,8 +1772,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 found.update(n.upper() for n in (await session.exec(stmt)).all())
             return found
 
-    async def set_discard_record(self, metadata_id: int, record: DiscardRecord) -> Metadata | None:
-        """(fork) 只改已弃置片的弃置记录 (如补写 ``.data`` 包后登记路径); 没弃置或不存在返回 None. 不动弃置时间."""
+    async def set_discard_record(
+        self, metadata_id: int, record: DiscardRecord, packs: Mapping[str, PackFile] | None = None
+    ) -> Metadata | None:
+        """(fork) 只改已弃置片的弃置记录 (如补写 ``.data`` 包后登记路径); 没弃置或不存在返回 None. 不动弃置时间.
+        ``packs``: 这次写出的包的大小与 SHA-1."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
@@ -1745,7 +1784,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 return None
             metadata.discard = record.model_dump(mode="json")
             session.add(metadata)
-            await _register_packs(session, metadata, record)
+            await _register_packs(session, metadata, record, packs)
             await session.commit()
             await session.refresh(metadata)
             return metadata

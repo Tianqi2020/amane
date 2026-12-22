@@ -44,7 +44,7 @@ class _World:
         return SourceFile(library_id=1, library_root=self.lib, video=video, subtitles=subtitles)
 
     def plans(self, *sources: SourceFile) -> list[PackPlan]:
-        return files.precheck_sources(list(sources), self.root, 3)
+        return files.precheck_sources(list(sources), self.root, 3, [s.video.stem for s in sources])
 
     def pack(self, plan: PackPlan) -> None:
         files.pack_and_verify(plan, self.root, self.tool, cancel=self.cancel, log=lambda _: None)
@@ -66,7 +66,7 @@ def test_plan_archive_path_under_parent_of_archive_root(tmp_path: Path) -> None:
     video = lib / "X" / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir(parents=True)
 
-    planned = files.plan_archive_path(video, lib, tmp_path / "upload")
+    planned = files.plan_archive_path(video, lib, tmp_path / "upload", "ABC-123")
 
     assert planned == tmp_path / "upload" / "lib" / "X" / "ABC-123" / "ABC-123.rar"
 
@@ -77,16 +77,18 @@ def test_plan_archive_path_outside_parent_uses_library_name(tmp_path: Path) -> N
     video.parent.mkdir(parents=True)
     root = tmp_path / "other" / "upload"
 
-    planned = files.plan_archive_path(video, lib, root)
+    planned = files.plan_archive_path(video, lib, root, "ABC-123-CD1")
 
-    assert planned == root / "JAV" / "X" / "ABC-123" / "ABC-123.cd1.rar"
+    assert planned == root / "JAV" / "X" / "ABC-123" / "ABC-123-CD1.rar"
 
 
 def test_plan_archive_path_video_directly_in_parent(tmp_path: Path) -> None:
     video = tmp_path / "ABC-123.mkv"
     video.write_bytes(b"x")
 
-    assert files.plan_archive_path(video, tmp_path / "lib", tmp_path / "upload") == tmp_path / "upload" / "ABC-123.rar"
+    planned = files.plan_archive_path(video, tmp_path / "lib", tmp_path / "upload", "ABC-123")
+
+    assert planned == tmp_path / "upload" / "ABC-123.rar"
 
 
 def test_plan_archive_path_rejects_video_outside_library(tmp_path: Path) -> None:
@@ -96,7 +98,7 @@ def test_plan_archive_path_rejects_video_outside_library(tmp_path: Path) -> None
     root = tmp_path / "elsewhere" / "upload"
 
     with pytest.raises(DiscardError, match="不在媒体库内"):
-        files.plan_archive_path(video, tmp_path / "lib", root)
+        files.plan_archive_path(video, tmp_path / "lib", root, "a")
 
 
 def test_check_archive_root(tmp_path: Path) -> None:

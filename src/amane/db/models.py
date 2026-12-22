@@ -3,7 +3,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, NoReturn
 
-from sqlalchemy import Column, Index, String, Text, UniqueConstraint, event, exists, func, text
+from sqlalchemy import BigInteger, Column, Index, String, Text, UniqueConstraint, event, exists, func, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper
 from sqlalchemy.sql.elements import ColumnElement
@@ -1739,6 +1739,14 @@ class DiscardPack(SQLModel, table=True):
     ``restore_pending`` (``.internal``) 撤销弃置时没还原成, 等用户补做."""
     retired_at: datetime | None = None
     """用户确认这个包在 115 上已删除的时间; 退役的包不再占着钥匙."""
+    size: int | None = Field(default=None, sa_type=BigInteger)
+    sha1: str | None = None
+    """写包并核对通过后记下的字节数与 SHA-1 (大写十六进制, 同 ``Cloud115File.sha1``). 早于这两列的旧包与启动补登记的行为空."""
+    remote_id: str | None = None
+    remote_path: str | None = None
+    uploaded_at: datetime | None = None
+    """包在 115 上的文件 id (同 ``Cloud115File.id``)、完整路径 (同 ``Cloud115File.path``) 与上传核对完的时间: 由上传方经
+    ``record_discard_pack_upload`` 填, 弃置流程不写. 本机那份之后移走不影响这一行; 同一位置重新写了包时三项清空."""
 
 
 INTENT_SIDECARS_PENDING = "sidecars_pending"

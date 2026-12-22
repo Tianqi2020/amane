@@ -33,6 +33,11 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
         sa.Column("state", text(), server_default="active", nullable=False),
         sa.Column("retired_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),
+        sa.Column("size", sa.BigInteger(), nullable=True),
+        sa.Column("sha1", text(), nullable=True),
+        sa.Column("remote_id", text(), nullable=True),
+        sa.Column("remote_path", text(), nullable=True),
+        sa.Column("uploaded_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True),
         sa.UniqueConstraint("path", "key_id"),
     )
 

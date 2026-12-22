@@ -103,8 +103,8 @@ async def test_multi_version_packs_are_named_like_their_rar(repo: Repository, tm
     result = await DiscardHandler(case.repo, case.hot).handle(case.payload())
 
     assert result.success is True, result.error
-    assert [p.name for p in case.archives()] == ["ABC-123.cd1.rar", "ABC-123.cd2.rar"]
-    assert [p.name for p in _packs(case.root)] == ["ABC-123.cd1.data", "ABC-123.cd2.data"]
+    assert [p.name for p in case.archives()] == ["ABC-123-CD1.rar", "ABC-123-CD2.rar"]
+    assert [p.name for p in _packs(case.root)] == ["ABC-123-CD1.data", "ABC-123-CD2.data"]
     record = DiscardRecord.model_validate((await case.refreshed()).discard)
     assert sorted(a.data_path or "" for a in record.archives) == sorted(str(p) for p in _packs(case.root))
 

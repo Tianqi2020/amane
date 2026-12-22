@@ -139,7 +139,7 @@ async def test_discard_multi_video_packs_each_once(repo: Repository, tmp_path: P
     result = await case.discard().handle(case.payload())
 
     assert result.success is True, result.error
-    assert [p.name for p in case.archives()] == ["ABC-123.cd1.rar", "ABC-123.cd2.rar"]
+    assert [p.name for p in case.archives()] == ["ABC-123-CD1.rar", "ABC-123-CD2.rar"]
     assert all(not v.exists() for v in case.videos)
     record = DiscardRecord.model_validate((await case.refreshed()).discard)
     assert [len(a.members) for a in record.archives] == [2, 2]
@@ -171,7 +171,7 @@ async def test_discard_second_video_failure_leaves_first_untouched(
 ) -> None:
     case = await _make(repo, tmp_path, fake_rar, stems=("ABC-123.cd1", "ABC-123.cd2"))
     monkeypatch.setenv("FAKE_RAR_MODE", "pack_fails")
-    monkeypatch.setenv("FAKE_RAR_MATCH", "cd2")
+    monkeypatch.setenv("FAKE_RAR_MATCH", "CD2")
 
     result = await case.discard().handle(case.payload())
 
@@ -431,7 +431,7 @@ async def test_restore_with_missing_archive_requires_clear_only(
         archive.unlink()
 
     refused = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id))
-    assert refused.success is False and "压缩包不存在" in (refused.error or "")
+    assert refused.success is False and "找不到 ABC-123.rar" in (refused.error or "")
     assert (await case.refreshed()).discarded_at is not None
 
     cleared = await case.restore().handle(DiscardRestorePayload(metadata_id=case.metadata.id, clear_only=True))
@@ -450,7 +450,7 @@ async def test_clear_only_is_allowed_with_archives_present_once_a_new_video_arri
     assert case.metadata.id is not None
     payload = DiscardRestorePayload(metadata_id=case.metadata.id, clear_only=True)
     refused = await case.restore().handle(payload)  # 还没有新视频: 照旧拒绝
-    assert refused.success is False and "仍在原位置" in (refused.error or "")
+    assert refused.success is False and "压缩包还在" in (refused.error or "")
     archives_before = case.archives()
     await repo.create_media_file(
         case.library.id or 0,
@@ -477,7 +477,7 @@ async def test_clear_only_rechecks_archives_at_execution(repo: Repository, tmp_p
 
     # 提交时包不在, 执行时包还在 (或回来了): 不清状态
     refused = await case.restore().handle(payload)
-    assert refused.success is False and "仍在原位置" in (refused.error or "")
+    assert refused.success is False and "压缩包还在" in (refused.error or "")
     assert (await case.refreshed()).discarded_at is not None
     assert case.archives() != []
 

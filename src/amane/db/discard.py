@@ -49,6 +49,14 @@ class DiscardRecord(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class PackFile:
+    """(fork) 刚写好的一个包: 字节数与 SHA-1 (大写十六进制, 与 ``cloud115_files.sha1`` 同写法); 读不出来的为 ``None``."""
+
+    size: int | None
+    sha1: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class DeletedFilm:
     """(fork) 「删除弃置片的数据」删掉的一部片的快照 (删之前取下): 清它在数据目录里的缓存文件要用它引用的资源地址."""
 

@@ -1,8 +1,8 @@
-"""(fork) 弃置片放在 115 待上传目录里、紧挨视频 rar 的两种包: ``.data`` (项目数据) 与 ``.internal`` (本机缓存文件).
+"""(fork) 弃置片放在等待上传文件夹里、紧挨视频 rar 的两种包: ``.data`` (项目数据) 与 ``.internal`` (本机缓存文件).
 
 两种包都是 rar (复用 ``library/rar.py``: 存储、按设置加密并连文件名一起加密、``rar t`` 与列表校验), 扩展名不变;
 ``metadata.json`` / ``manifest.json`` 里写格式版本. 写盘删除走 ``fsops``, 绝不覆盖已有的包.
-
+三种包的名字见 ``pack_stems``, 写好后的大小与 SHA-1 见 ``measure_pack``.
 
 规则 (用户 12-21 批准): 视频与字幕打成 rar 移到待上传目录时, 同一文件夹里另放一个 ``<rar 同名>.data``, 将来项目数据丢了,
 也能从文件名认出这是弃置的视频、并从 ``.data`` 里找回番号、标题、各字段的值与来源、演员、分类、弃置原因与评价.
@@ -12,7 +12,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import shutil
 import tempfile
 import threading
@@ -21,16 +23,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
+from ..db.discard import PackFile
 from . import fsops, outputs
 from .rar import RarError, RarTool, locate_rar, nfc
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from datetime import datetime
 
     from ..config import DiscardConfig
     from ..config.manager import DiscardPackKind
     from ..db.models import Metadata
+
+logger = structlog.get_logger()
 
 DATA_SUFFIX = ".data"
 INTERNAL_SUFFIX = ".internal"
@@ -42,6 +49,8 @@ NFO_NAME = "movie.nfo"
 
 _PACK_BASE_TIMEOUT = 600.0
 _PACK_THROUGHPUT = 5_000_000.0
+_HASH_CHUNK = 4 * 1024 * 1024
+_UNSAFE_IN_NAME = re.compile(r'[\x00-\x1f<>:"/\\|?*]+')
 
 _IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"})
 
@@ -54,8 +63,59 @@ class PackImage:
     source: Path
 
 
+def pack_stems(number: str, variant: str, cds: Sequence[int | None], taken: Collection[str] = ()) -> list[str]:
+    """一部片每个视频的包名 (不含扩展名), 与 ``cds`` (各视频文件名里的分集号) 一一对应.
+
+    ``<番号>[ [<同号区分值>]][-CD<n>]``: 三种包都以番号开头, 同一部片的几个视频、同番号的另一部片全部放进同一个文件夹也不重名
+    (115 上放到已有同名文件的文件夹会直接覆盖). 分集号齐全且不重复时用原来的; 几个视频没有分集号 (几份副本) 时依次编号; 只有一个
+    视频又没有分集号时不加后缀. ``taken``: 这部片已经传到 115 的包名, 避开不用.
+    """
+    base = _UNSAFE_IN_NAME.sub("_", number).strip(" .")
+    if variant:
+        base = f"{base} [{_UNSAFE_IN_NAME.sub('_', variant)}]"
+    used = {nfc(name).casefold() for name in taken}
+
+    def is_free(stem: str) -> bool:
+        return nfc(stem).casefold() not in used
+
+    if None not in cds and len(set(cds)) == len(cds):
+        stems = [f"{base}-CD{cd}" for cd in cds]
+    else:
+        stems = [base] if len(cds) == 1 else []
+    if stems and all(is_free(stem) for stem in stems):
+        return stems
+    stems, number_of_disc = [], 0
+    while len(stems) < len(cds):
+        number_of_disc += 1
+        if is_free(stem := f"{base}-CD{number_of_disc}"):
+            stems.append(stem)
+    return stems
+
+
+def sha1_of(path: Path, cancel: threading.Event) -> str | None:
+    """文件的 SHA-1 (大写十六进制); 边读边算, 中途要求取消时停下返回 ``None``."""
+    digest = hashlib.sha1(usedforsecurity=False)
+    with path.open("rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK):
+            if cancel.is_set():
+                return None
+            digest.update(chunk)
+    return digest.hexdigest().upper()
+
+
+def measure_pack(path: Path, cancel: threading.Event | None = None) -> PackFile:
+    """(同步, 要把整个包读一遍) 写好并核对过的包的字节数与 SHA-1, 上传到 115 时用; 读不出来记日志留空, 不算弃置失败."""
+    size: int | None = None
+    try:
+        size = path.stat().st_size
+        return PackFile(size, sha1_of(path, cancel or threading.Event()))
+    except OSError as exc:
+        logger.warning("discard pack hash failed", path=str(path), error=str(exc))
+        return PackFile(size, None)
+
+
 def data_path_for(archive: Path) -> Path:
-    """rar 路径对应的 ``.data`` 路径 (同目录同名, 多版本的片靠 rar 的文件名区分)."""
+    """rar 路径对应的 ``.data`` 路径 (同目录同名)."""
     return archive.with_name(f"{archive.stem}{DATA_SUFFIX}")
 
 
@@ -194,6 +254,13 @@ def extract_pack(archive: Path, dest: Path, tool: RarTool, *, cancel: threading.
     timeout = _PACK_BASE_TIMEOUT + archive.stat().st_size / _PACK_THROUGHPUT
     tool.test(archive, cancel=cancel, timeout=timeout)
     tool.extract(archive, dest, cancel=cancel, timeout=timeout)
+
+
+def read_member(archive: Path, name: str, tool: RarTool) -> bytes:
+    """只解出包里的 ``name`` 并返回内容 (核对这是哪部片的包时用, 不必解开整个包)."""
+    with tempfile.TemporaryDirectory(prefix="amane-peek-") as temp:
+        tool.extract(archive, Path(temp), cancel=threading.Event(), timeout=_PACK_BASE_TIMEOUT, members=(name,))
+        return (Path(temp) / name).read_bytes()
 
 
 def remove_pack(path: Path) -> None:

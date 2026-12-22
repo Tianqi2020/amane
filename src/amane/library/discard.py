@@ -24,7 +24,7 @@ from pathlib import Path
 import structlog
 
 from ..utils.path import nfc_path, path_is_under, resolved_path
-from . import fsops
+from . import fsops, pack_locate
 from .discard_pack import data_path_for, internal_path_for, remove_pack
 from .rar import RarCancelled, RarError, RarTool, nfc
 from .rules import is_in_reserved_dir
@@ -72,13 +72,15 @@ class UnreachableCause(StrEnum):
 class ArchiveCheck:
     state: ArchiveState
     cause: UnreachableCause | None = None
+    path: str | None = None
+    """(fork) ``PRESENT`` 时现在的位置; 不一定是登记位置 (从 115 取回后可以放在等待上传文件夹下任何地方)."""
 
     def describe(self, archive_path: str, archive_root: str) -> str:
         """面向用户的说明; 只用于 ``UNREACHABLE`` / ``RELOCATED``."""
         if self.state is ArchiveState.RELOCATED:
             return (
                 f"压缩包记录在旧的等待上传位置 {archive_path}, 当前设置是 {archive_root}; "
-                "请把文件挪回, 或改回设置后再处理"
+                "请把文件放到当前等待上传文件夹里 (子文件夹也行), 或改回设置后再处理"
             )
         match self.cause:
             case UnreachableCause.ROOT_UNSET:
@@ -90,10 +92,17 @@ class ArchiveCheck:
 
 
 class RootProbe:
-    """一个请求内各个根部 (盘符 / 共享根 / 等待上传文件夹) 能否访问只判一次, 结果缓存."""
+    """一个请求内各个根部 (盘符 / 共享根 / 等待上传文件夹) 能否访问只判一次, 等待上传文件夹里有哪些文件也只列一次, 结果缓存."""
 
     def __init__(self) -> None:
         self._cache: dict[str, bool] = {}
+        self._files: dict[str, dict[str, list[Path]]] = {}
+
+    def named(self, root: str, name: str) -> list[Path]:
+        """(fork) ``root`` 下叫这个名字的文件."""
+        if root not in self._files:
+            self._files[root] = pack_locate.list_files(Path(root))
+        return self._files[root].get(pack_locate.name_key(name), [])
 
     def is_dir(self, path: str) -> bool:
         if path not in self._cache:
@@ -129,24 +138,32 @@ def _is_under(path: str, root: str) -> bool:
     return n == r or n.startswith(r.rstrip("/") + "/")
 
 
-def check_archive(archive_path: str, archive_root: str, probe: RootProbe | None = None) -> ArchiveCheck:
+def check_archive(
+    archive_path: str, archive_root: str, probe: RootProbe | None = None, *, size: int | None = None
+) -> ArchiveCheck:
     """压缩包在不在; 同步, 调用方放进线程. ``probe`` 在同一个请求的多次调用间共用, 根部可达性只判一次.
 
-    找到文件就是 ``PRESENT``. 找不到时先确认能不能判: 没设置等待上传文件夹、它(或压缩包)所在的盘符 / 共享
-    不通、它不存在, 都是 ``UNREACHABLE``; 路径不在当前等待上传文件夹下面是 ``RELOCATED``; 都正常而文件不在
-    才算 ``MISSING``.
+    找到文件就是 ``PRESENT``. (fork) 登记位置没有时, 等待上传文件夹下有同名 (登记过 ``size`` 的还要大小相符) 的文件也算:
+    这里不打开包, 真正放回时再核对内容 (``locate_archive``). 都没有时先确认能不能判: 没设置等待上传文件夹、它(或压缩包)所在的
+    盘符 / 共享不通、它不存在, 都是 ``UNREACHABLE``; 路径不在当前等待上传文件夹下面是 ``RELOCATED``; 都正常而文件不在才算
+    ``MISSING``.
     """
     probe = probe if probe is not None else RootProbe()
     path = _strip_extended_prefix(archive_path)
     try:
         if Path(path).is_file():
-            return ArchiveCheck(ArchiveState.PRESENT)
+            return ArchiveCheck(ArchiveState.PRESENT, path=archive_path)
     except OSError:
         return ArchiveCheck(ArchiveState.UNREACHABLE, UnreachableCause.DISK_OFFLINE)
     if not archive_root:
         return ArchiveCheck(ArchiveState.UNREACHABLE, UnreachableCause.ROOT_UNSET)
     root = _strip_extended_prefix(archive_root)
-    for anchor in (Path(root).anchor, Path(path).anchor):
+    root_anchor = Path(root).anchor
+    if (not root_anchor or probe.is_dir(root_anchor)) and probe.is_dir(root):
+        elsewhere = pack_locate.of_size(probe.named(root, pack_locate.recorded_name(path)), size)
+        if elsewhere:
+            return ArchiveCheck(ArchiveState.PRESENT, path=str(elsewhere[0]))
+    for anchor in (root_anchor, Path(path).anchor):
         if anchor and not probe.is_dir(anchor):
             return ArchiveCheck(ArchiveState.UNREACHABLE, UnreachableCause.DISK_OFFLINE)
     if not probe.is_dir(root):
@@ -246,8 +263,8 @@ def ensure_outside_libraries(archive_root: Path, library_roots: Sequence[Path]) 
                 raise DiscardError(f"等待上传文件夹不能把媒体库包在里面: {library_root}")
 
 
-def plan_archive_path(video: Path, library_root: Path, archive_root: Path) -> Path:
-    """视频的 rar 应放的位置 (含文件名), 返回值在 ``archive_root`` 的字面路径之下.
+def plan_archive_path(video: Path, library_root: Path, archive_root: Path, stem: str) -> Path:
+    """视频的 rar 应放的位置, 返回值在 ``archive_root`` 的字面路径之下. ``stem`` 是不含扩展名的包名 (``discard_pack.pack_stems``).
 
     令 A 为 ``archive_root`` 的父目录, D 为视频所在目录 (均取真实路径比较): D 在 A 之下时放
     ``archive_root / D 相对 A 的路径``, 否则放 ``archive_root / 库目录名 / D 相对库根的路径``.
@@ -265,7 +282,7 @@ def plan_archive_path(video: Path, library_root: Path, archive_root: Path) -> Pa
     target_dir = archive_root / relative
     if ".." in target_dir.relative_to(archive_root).parts:
         raise DiscardError(f"压缩包位置越出等待上传文件夹: {target_dir}")
-    return target_dir / f"{video.stem}{RAR_SUFFIX}"
+    return target_dir / f"{stem}{RAR_SUFFIX}"
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -288,11 +305,13 @@ def required_free_bytes(total: int, recovery_percent: int) -> int:
 # ---- 预检与打包
 
 
-def precheck_sources(sources: Sequence[SourceFile], archive_root: Path, recovery_percent: int) -> list[PackPlan]:
-    """全部视频的预检与计划; 任何一项不满足抛 ``DiscardError``, 此时没有写过任何东西."""
+def precheck_sources(
+    sources: Sequence[SourceFile], archive_root: Path, recovery_percent: int, names: Sequence[str]
+) -> list[PackPlan]:
+    """全部视频的预检与计划 (``names`` 是各视频的包名); 任何一项不满足抛 ``DiscardError``, 此时没有写过任何东西."""
     plans: list[PackPlan] = []
     seen: dict[str, Path] = {}
-    for source in sources:
+    for source, name in zip(sources, names, strict=True):
         snapshots: dict[Path, FileSnapshot] = {}
         for member in source.members:
             if is_in_reserved_dir(member):
@@ -306,7 +325,7 @@ def precheck_sources(sources: Sequence[SourceFile], archive_root: Path, recovery
             if not _within(member, source.library_root):
                 raise DiscardError(f"文件的真实位置在媒体库之外: {member}")
             snapshots[member] = snapshot_of(member)
-        archive = plan_archive_path(source.video, source.library_root, archive_root)
+        archive = plan_archive_path(source.video, source.library_root, archive_root, name)
         key = nfc_path(os.path.normcase(str(archive)))
         if key in seen:
             raise DiscardError(f"两个视频会打成同一个压缩包 ({archive}), 请先处理同名文件: {source.video}")
@@ -517,6 +536,35 @@ def delete_staged(staged: Sequence[tuple[Path, Path]], plans: Sequence[PackPlan]
 
 
 # ---- 撤销: 解压到等待上传文件夹下的临时目录, 核对后放回
+
+
+def locate_archive(
+    recorded: str,
+    members: Sequence[tuple[str, int]],
+    tools: Sequence[RarTool],
+    archive_root: str,
+    size: int | None,
+    *,
+    cancel: threading.Event,
+) -> Path:
+    """(fork) 视频包现在的位置; 不在登记位置时按文件名找, 并核对包内的文件名与字节数正是记录里的那些. 定不下来抛 ``DiscardError``."""
+    expected = {nfc(name): member_size for name, member_size in members}
+
+    def holds(candidate: Path) -> bool:
+        for tool in tools:
+            try:
+                entries = tool.list_entries(candidate, cancel=cancel, timeout=_BASE_TIMEOUT_SECONDS)
+            except RarCancelled:
+                raise
+            except RarError:
+                continue
+            return {entry.name: entry.size for entry in entries} == expected
+        return False
+
+    try:
+        return pack_locate.locate_pack(recorded, archive_root, size=size, accept=holds)
+    except pack_locate.PackNotFound as exc:
+        raise DiscardError(str(exc)) from None
 
 
 def extract_for_restore(

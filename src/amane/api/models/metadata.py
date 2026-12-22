@@ -521,7 +521,10 @@ class DiscardInternalRestoreResponse(BaseModel):
 class DiscardPackStatus(BaseModel):
     """(fork) 一个包 (视频 rar / ``.data`` / ``.internal``) 在哪、是否加密、用哪把钥匙 (只给编号)."""
 
-    path: str
+    path: str = Field(description="写包时登记的位置")
+    found_path: str | None = Field(
+        default=None, description="不在登记位置、但在等待上传文件夹里按文件名找到时的位置 (从 115 取回的)"
+    )
     state: ArchiveState = Field(description="同视频包的 state: present / missing / unreachable / relocated")
     encrypted: bool
     key_id: str | None = None
@@ -535,7 +538,7 @@ class DiscardArchiveStatus(BaseModel):
     video_path: str
     exists: bool
     state: ArchiveState = Field(
-        description="present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 "
+        description="present 在原位置, 或在等待上传文件夹里按文件名找到; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 "
         "(原因见 cause); relocated 路径不在当前等待上传文件夹下面 (设置改过), 判不了"
     )
     cause: UnreachableCause | None = Field(

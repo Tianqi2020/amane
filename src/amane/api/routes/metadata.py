@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
@@ -945,13 +945,25 @@ async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, presets:
         await runtime.apply_rebuild()
 
 
-async def _archive_checks(record: DiscardRecord, archive_root: str, probe: RootProbe) -> list[ArchiveCheck]:
+async def _archive_checks(
+    repo: RepoDep, record: DiscardRecord, archive_root: str, probe: RootProbe
+) -> list[ArchiveCheck]:
     """逐个压缩包判断状态; ``probe`` 在一个请求内共用, 盘符 / 共享根 / 等待上传文件夹的可达性只判一次."""
-    return [await asyncio.to_thread(check_archive, a.archive_path, archive_root, probe) for a in record.archives]
+    sizes = await repo.discard_pack_sizes([a.archive_path for a in record.archives])  # (fork) 换了位置的要核对大小
+    return [
+        await asyncio.to_thread(check_archive, a.archive_path, archive_root, probe, size=sizes.get(a.archive_path))
+        for a in record.archives
+    ]
 
 
 async def _plan_restore(
-    metadata: Metadata, mode: DiscardRestoreMode, archive_root: str, probe: RootProbe, *, has_video: bool = False
+    repo: RepoDep,
+    metadata: Metadata,
+    mode: DiscardRestoreMode,
+    archive_root: str,
+    probe: RootProbe,
+    *,
+    has_video: bool = False,
 ) -> bool:
     """单部与批量撤销共用的逐部判断, 返回 ``clear_only`` (真 = 只清除弃置状态, 假 = 解压放回); 不能办的抛 ``_Refusal``.
 
@@ -966,7 +978,7 @@ async def _plan_restore(
             # 记录坏了就不知道压缩包在哪, 不替用户决定清除; 要清除须显式只清状态 (单部请求 clear_only).
             raise _Refusal(DiscardSkipReason.RECORD_CORRUPT, 409, "弃置记录已损坏, 只能清除弃置状态") from exc
         return True
-    checks = await _archive_checks(record, archive_root, probe)
+    checks = await _archive_checks(repo, record, archive_root, probe)
     # 判不了的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失: 缺失会引到「只清状态」,
     # 记录一丢压缩包就没人指向了.
     for archive, check in zip(record.archives, checks, strict=True):
@@ -987,7 +999,7 @@ async def _plan_restore(
             raise _Refusal(
                 DiscardSkipReason.ARCHIVE_PRESENT,
                 409,
-                "压缩包仍在原位置, 只清除弃置状态会让它没有记录指向; 请直接撤销弃置放回",
+                "压缩包还在, 只清除弃置状态会让它没有记录指向; 请直接撤销弃置放回",
             )
         return True
     if not any(present):
@@ -1129,13 +1141,20 @@ async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo
 
 
 async def _pack_status(
-    path: str | None, fingerprint: str | None, key_id: str | None, archive_root: str, probe: RootProbe
+    path: str | None,
+    fingerprint: str | None,
+    key_id: str | None,
+    archive_root: str,
+    probe: RootProbe,
+    sizes: Mapping[str, int],
 ) -> DiscardPackStatus | None:
     if path is None:
         return None
+    check = await asyncio.to_thread(check_archive, path, archive_root, probe, size=sizes.get(path))
     return DiscardPackStatus(
         path=path,
-        state=(await asyncio.to_thread(check_archive, path, archive_root, probe)).state,
+        state=check.state,
+        found_path=check.path if check.path != path else None,
         encrypted=fingerprint is not None or key_id is not None,
         key_id=key_id,
     )
@@ -1151,10 +1170,12 @@ async def restore_internal_cache(
         raise HTTPException(status_code=404, detail="影片不存在")
     if metadata.discarded_at is not None:
         raise HTTPException(status_code=409, detail="这部片还是弃置状态, 请直接撤销弃置")
+    try:  # 有弃置 / 撤销任务时会同时动这些缓存文件与包登记
+        _require_not_active(metadata_id, await _active_discard_ids(repo, [metadata_id]))
+    except _Refusal as exc:
+        raise exc.as_http() from exc
     try:
         outcome = await restore_pending_internal(repo, runtime.resource_store, runtime.config.hot.discard, metadata)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=409, detail=f"缓存包不在原位置: {exc}") from exc
     except (LookupError, RarError, OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return DiscardInternalRestoreResponse(files=outcome.files, rows=outcome.rows, conflicts=outcome.conflicts)
@@ -1173,7 +1194,10 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
     root, probe = config.hot.discard.archive_root, RootProbe()
-    checks = await _archive_checks(record, root, probe)
+    checks = await _archive_checks(repo, record, root, probe)
+    sizes = await repo.discard_pack_sizes(
+        [path for a in record.archives for path in (a.archive_path, a.data_path, a.internal_path) if path]
+    )
     return MetadataDiscardArchivesResponse(
         archives=[
             DiscardArchiveStatus(
@@ -1182,10 +1206,10 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
                 exists=check.state is ArchiveState.PRESENT,
                 state=check.state,
                 cause=check.cause,
-                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id, root, probe),
-                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id, root, probe),
+                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id, root, probe, sizes),
+                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id, root, probe, sizes),
                 internal_pack=await _pack_status(
-                    a.internal_path, a.internal_password_id, a.internal_key_id, root, probe
+                    a.internal_path, a.internal_password_id, a.internal_key_id, root, probe, sizes
                 ),
             )
             for a, check in zip(record.archives, checks, strict=True)
@@ -1265,6 +1289,7 @@ async def restore_discard(
     try:
         info = (await repo.download_library_info([metadata.number])).get(number_key(metadata.number))
         await _plan_restore(
+            repo,
             metadata,
             DiscardRestoreMode.CLEAR_ONLY if req.clear_only else DiscardRestoreMode.RESTORE,
             config.hot.discard.archive_root,
@@ -1308,7 +1333,7 @@ async def restore_discard_batch(
         try:
             if metadata is None:
                 raise _NOT_FOUND
-            clear_only = await _plan_restore(metadata, req.mode, archive_root, probe)
+            clear_only = await _plan_restore(repo, metadata, req.mode, archive_root, probe)
             if expected_clear is not None and clear_only != (mid in expected_clear):
                 raise _Refusal(
                     DiscardSkipReason.PLAN_CHANGED,

@@ -13,6 +13,8 @@ from sqlmodel import select
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from amane.db.models import MediaFileStatus, TaskGroup, TaskStatus, TaskType
 from amane.db.models import Metadata as MetadataRow
+from amane.handlers import DiscardPayload, DiscardRestorePayload
+from amane.media.discard_internal import RestoreOutcome
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -444,7 +446,7 @@ async def test_batch_restore_modes_decided_per_film(
     for media in await repo.get_media_by_metadata_id(partial.id or 0):
         await repo.delete_media_file(media.id or 0)
     single = await client.post(f"metadata/{partial.id}/discard/restore", json={"clear_only": True})
-    assert single.status_code == 409 and "仍在原位置" in single.json()["detail"]
+    assert single.status_code == 409 and "压缩包还在" in single.json()["detail"]
     missing = await client.post(f"metadata/{partial.id}/discard/restore", json={})
     assert missing.status_code == 409 and missing.json()["detail"].startswith("压缩包不在原位置: ")
 
@@ -783,3 +785,48 @@ async def test_backfill_data_pack_refused_while_test_mode_undo_is_active(
     response = await client.post("metadata/discard/data-pack/backfill")
 
     assert response.status_code == 409
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pack_brought_back_to_another_folder_counts_as_present(
+    client: AsyncClient, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    """等待上传文件夹换过、包取回后放在子文件夹里: 状态给出实际位置, 撤销可以提交, 只清状态仍被拒绝."""
+    meta, video = await _movie(repo, tmp_path)
+    old = tmp_path / "old" / "ABC-123.rar"
+    root = tmp_path / "upload"
+    await _configure(client, str(tmp_path / "no-such-rar.exe"), root)
+    await _mark_discarded(repo, meta, video, old)
+    url = f"metadata/{meta.id}/discard"
+    assert (await client.get(f"{url}/archives")).json()["archives"][0]["state"] == "relocated"
+    back = root / "Amane" / "ABC-123.rar"
+    back.parent.mkdir(parents=True)
+    back.write_bytes(b"rar")
+
+    pack = (await client.get(f"{url}/archives")).json()["archives"][0]
+
+    assert (pack["state"], pack["exists"]) == ("present", True)
+    assert (pack["video_pack"]["path"], pack["video_pack"]["found_path"]) == (str(old), str(back))
+    batch = {"ids": [meta.id], "mode": "clear_only", "dry_run": True}
+    refused = (await client.post("metadata/discard/restore/batch", json=batch)).json()
+    assert [item["reason"] for item in refused["skipped"]] == ["archive_present"]
+    assert (await client.post(f"{url}/restore", json={})).status_code == 202
+
+
+@pytest.mark.parametrize("task_type", [TaskType.DISCARD, TaskType.DISCARD_RESTORE])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_internal_waits_for_discard_tasks_of_the_film(
+    client: AsyncClient, stop_worker: None, repo: Repository, monkeypatch: pytest.MonkeyPatch, task_type: TaskType
+) -> None:
+    async def restored(*_a: object) -> RestoreOutcome:
+        return RestoreOutcome(files=1)
+
+    monkeypatch.setattr("amane.api.routes.metadata.restore_pending_internal", restored)
+    meta = await repo.upsert_metadata(number="BUSY-001")
+    other = await repo.upsert_metadata(number="IDLE-001")
+    assert meta.id is not None and other.id is not None
+    payload_t = DiscardPayload if task_type is TaskType.DISCARD else DiscardRestorePayload
+    await repo.create_task(task_type=task_type, payload=payload_t(metadata_id=meta.id))
+
+    assert (await client.post(f"metadata/{meta.id}/discard/restore-internal")).status_code == 409
+    assert (await client.post(f"metadata/{other.id}/discard/restore-internal")).json()["files"] == 1
