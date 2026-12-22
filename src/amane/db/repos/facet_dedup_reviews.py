@@ -14,6 +14,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput
+from ..actor_recheck import note_partner_recheck, pending_partner_ids
 from ..models import (
     Actor,
     ActorAlias,
@@ -1067,19 +1068,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
     async def pending_same_person_ids(self, name: str) -> list[int]:
         """(fork, 用户 12-21 第 2 轮) 与展示名 ``name`` 的演员同在「可能同一人」待审里的演员 (含她自己) 的 id."""
         async with self._session() as session:
-            groups = (
-                await session.exec(
-                    select(FacetDedupReview.names).where(
-                        col(FacetDedupReview.kind) == FacetKind.ACTOR,
-                        col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
-                    )
-                )
-            ).all()
-            names = sorted({n for group in groups if name in group for n in group})
-            if not names:
-                return []
-            ids = (await session.exec(select(Actor.id).where(col(Actor.name).in_(names)))).all()
-        return sorted(int(i) for i in ids if i is not None)
+            return await pending_partner_ids(session, name)
 
     async def find_pending_facet_dedup(self, kind: FacetKind, names: Sequence[str]) -> FacetDedupReview | None:
         """同一组名字的待审行 (没有返回 ``None``)."""
@@ -1293,6 +1282,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 actor_archive=actor_archive,
                 series_activated=activated,
             )
+            if kind == FacetKind.ACTOR:
+                note_partner_recheck(session, [target.id])  # (fork) 演员刮削里并进了另一位: 那一位的影片变了, 重核
             now = _utcnow()
             if existing is not None:
                 row = existing

@@ -1734,6 +1734,11 @@ class ActorScrapePayload(BaseModel):
             "用户手动发起的演员刮削不带它. 离线重算 (``offline``) 一律视同带它"
         ),
     )
+    recheck: int = Field(
+        default=0,
+        exclude_if=lambda v: not v,
+        description="(fork) 别的演员的判定 / 影片 / 编号变了而连带排的重核 (``db/actor_recheck.py``): 第几层, 到上限不再往下排. 0 = 不是",
+    )
     sync_nfo: bool = Field(
         default=False,
         exclude_if=lambda v: not v,

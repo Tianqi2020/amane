@@ -4,20 +4,24 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import select
 
 from amane.aggregate.models import SiteObservation
 from amane.crawlers.actor import ActorMetadata
-from amane.db.models import ActorCorrection, FacetKind
-from amane.db.repo_types import WriteMode
+from amane.db.actor_recheck import MAX_RECHECK_DEPTH, actor_recheck_scope, note_partner_recheck
+from amane.db.models import ActorCorrection, FacetDedupStatus, FacetKind, Task, TaskStatus, TaskType
+from amane.db.repo_types import FacetDedupSource, FacetGroupDraft, WriteMode
 from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.actor_withdraw import APPLIED_BY
 from amane.handlers.models import ActorScrapePayload
 from amane.sources import RawPageStore, SourcesStore
 from amane.sources import runtime as sources_runtime
 from tests.handlers.test_actor_identity_recheck import _actor, _Crawler, _Factory, _hot, _run
+from tests.handlers.test_actor_rerun_converges import drain_rechecks, queued_rechecks
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -130,3 +134,76 @@ async def test_alias_on_a_confirmed_page_goes_to_review_instead(repo: Repository
         await _run(repo, _Factory({}), _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=me, offline=True))
         assert await repo.get_actor_aliases(me) == ["乙野みく"]
         assert await repo.find_pending_facet_dedup(FacetKind.ACTOR, ["甲野はなこ", "乙野みく"]) is not None
+
+
+@pytest.mark.parametrize("owner_first", [True, False], ids=["owner-first", "taker-first"])
+async def test_id_held_by_the_wrong_actor_goes_back_in_one_pass(repo: Repository, owner_first: bool) -> None:
+    """编号被错页错占: 主人先处理也好、后处理也好, 一遍 (含连带重核) 之后都在主人那里."""
+    owner = await _actor(repo, "甲野はなこ", "RT-001", gender=ActorGender.FEMALE)
+    taker = await _actor(repo, "乙野みく", "RT-101", gender=ActorGender.FEMALE)
+    page = ActorMetadata(name="甲野はなこ", film_numbers=["RT-001"], provider_ids={"minnano": "4242"})
+    good = ActorMetadata(name="乙野みく", film_numbers=["RT-101"])
+    for actor_id, raw, ids in (
+        (owner, {"minnano": page}, {}),
+        (taker, {"minnano": page, "javdb": good}, {"minnano": "4242"}),
+    ):
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.raw = {site: meta.model_dump(mode="json") for site, meta in raw.items()}
+        actor.provider_ids = ids
+        await repo.save_actor(actor)
+    hot = _hot(SiteName.MINNANO, SiteName.JAVDB)
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), hot, web_client=None)
+    for actor_id in (owner, taker) if owner_first else (taker, owner):
+        assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, offline=True))).success
+    await drain_rechecks(repo, handler)
+    mine, hers = await repo.get_actor(owner), await repo.get_actor(taker)
+    assert mine is not None and hers is not None
+    assert (mine.provider_ids, hers.provider_ids) == ({"minnano": "4242"}, {})
+
+
+async def test_merge_queues_the_survivor_in_the_same_transaction(repo: Repository) -> None:
+    """刮削中并进了另一位: 那一位的重核与合并同一个事务排上; 界面上的合并 (不在刮削里) 不排."""
+    names = ["甲野はなこ", "乙野みく", "丙野うめ"]
+    ids = [await _actor(repo, n, f"RT-{i}01", gender=ActorGender.FEMALE) for i, n in enumerate(names)]
+
+    async def merge(source: str) -> None:
+        draft = FacetGroupDraft(kind=FacetKind.ACTOR, names=[source, names[0]], source=FacetDedupSource.SOUGOUWIKI)
+        review = (draft, FacetDedupStatus.AUTO_MERGED)
+        assert await repo.merge_facet_group(FacetKind.ACTOR, draft.names, names[0], review=review) is not None
+
+    await merge(names[1])
+    assert await queued_rechecks(repo) == []
+    with actor_recheck_scope(ids[2], depth=0, sync_nfo=True):
+        await merge(names[2])
+    [payload] = await queued_rechecks(repo)
+    assert payload == {
+        "actor_id": ids[0],
+        "offline": True,
+        "no_organize": True,
+        "recheck": 1,
+        "sync_nfo": True,
+    }
+
+
+async def test_recheck_waits_behind_a_running_task_and_stops_at_the_limit(repo: Repository) -> None:
+    """那一位的任务正在跑 (可能已读过旧数据): 重核另排一条, 不并进去; 到层数上限不再往下排."""
+    other = await _actor(repo, "乙野みく", "RT-101", gender=ActorGender.FEMALE)
+    running = await repo.create_task(TaskType.ACTOR_SCRAPE, ActorScrapePayload(actor_id=other))
+    async with repo._write_session() as session:
+        task = await session.get(Task, running.id)
+        assert task is not None
+        task.status = TaskStatus.RUNNING
+        session.add(task)
+        await session.commit()
+
+    async def note(depth: int) -> int:
+        with actor_recheck_scope(999, depth=depth, sync_nfo=False):
+            async with repo._write_session() as session:
+                note_partner_recheck(session, [other, 999, 12345])
+                await session.commit()
+        return len(await queued_rechecks(repo))
+
+    assert await note(MAX_RECHECK_DEPTH) == 0
+    assert await note(0) == 1
+    assert await note(0) == 1  # 已排着的复用

@@ -50,6 +50,12 @@ class ActorPageIndex:
             await self._refresh(session)
             return {owner for key, value in ids.items() for owner in self._owners.get((site, key, value), ())}
 
+    async def owners_anywhere(self, session: AsyncSession, key: str, value: str) -> set[int]:
+        """任何一站的快照给过 ``key`` 这个编号 (已归一) 的演员."""
+        async with self._lock:
+            await self._refresh(session)
+            return {i for (_, k, v), owners in self._owners.items() if k == key and v == value for i in owners}
+
     async def _refresh(self, session: AsyncSession) -> None:
         if self._built and not self._stale:
             return

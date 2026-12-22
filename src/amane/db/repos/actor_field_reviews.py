@@ -7,10 +7,13 @@ from typing import TYPE_CHECKING
 
 from sqlmodel import col, select
 
+from ...aggregate.actor_dup import normalize_id
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
+from ..actor_page_index import actor_page_index
 from ..actor_person import locked_fields_of
+from ..actor_recheck import note_partner_recheck, pending_partner_ids
 from ..models import (
     Actor,
     ActorAlias,
@@ -228,6 +231,13 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             for row in rows:
                 if row.site not in wanted:
                     await session.delete(row)
+            # (审查第 3 轮) 合并要看两人的判定: 她的判定变了, 与她同在「可能同一人」待审里的另一位要重核
+            before = {(row.site, str(row.status), row.common_films >= 1) for row in rows}
+            after = {(draft.site, str(draft.status), draft.common_films >= 1) for draft in drafts}
+            drafted = {draft.site for draft in drafts}
+            after |= {item for item in before if item[0] in keep_sites and item[0] not in drafted}
+            if before != after and (me := await session.get(Actor, actor_id)) is not None:
+                note_partner_recheck(session, await pending_partner_ids(session, me.name))
             now = _utcnow()
             fingerprint = (await actor_inputs_fingerprints(session, [actor_id])).get(actor_id)
             for draft in drafts:
@@ -367,6 +377,11 @@ async def apply_corrections_in_session(
             actor.provider_ids = ids
             actor.updated_at = _utcnow()
             session.add(actor)
+            # (审查第 3 轮) 被错占的编号让出来了: 自己的页面给着它、以前因此写不进的演员重核
+            if norm := normalize_id(draft.target, current_id):
+                note_partner_recheck(
+                    session, await actor_page_index(session).owners_anywhere(session, draft.target, norm)
+                )
         elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
             if ActorField(draft.target) in locked:
                 result.skipped.append(f"{label} 字段已锁")

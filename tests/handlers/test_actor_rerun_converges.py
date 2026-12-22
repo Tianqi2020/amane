@@ -5,9 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import col, select
 
 from amane.crawlers.actor import ActorMetadata
+from amane.db.models import Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
 from tests.handlers.test_actor_identity_recheck import _actor, _Crawler, _Factory, _hot, _run
 
@@ -32,6 +35,30 @@ async def _state(repo: Repository, ids: list[int]) -> dict[int, object]:
             records,
         )
     return out
+
+
+async def queued_rechecks(repo: Repository) -> list[dict[str, object]]:
+    """排着的「连带重核」任务的载荷."""
+    async with repo._session() as session:
+        rows = (await session.exec(select(Task).where(col(Task.status) == TaskStatus.QUEUED))).all()
+    return [dict(t.payload) for t in rows if t.type == TaskType.ACTOR_SCRAPE and t.payload.get("recheck")]
+
+
+async def drain_rechecks(repo: Repository, handler: ActorScrapeHandler) -> list[int]:
+    """像调度那样把连带重核跑完 (层数有上限, 一定会停); 返回依次跑过的演员."""
+    ran: list[int] = []
+    while True:
+        async with repo._write_session() as session:
+            rows = (await session.exec(select(Task).where(col(Task.status) == TaskStatus.QUEUED))).all()
+            task = next((t for t in rows if t.type == TaskType.ACTOR_SCRAPE and t.payload.get("recheck")), None)
+            if task is None:
+                return ran
+            payload = ActorScrapePayload.model_validate(task.payload)
+            task.status = TaskStatus.DONE
+            session.add(task)
+            await session.commit()
+        ran.append(payload.actor_id)
+        assert (await handler.handle(payload)).success
 
 
 async def test_second_offline_pass_changes_nothing(repo: Repository) -> None:
@@ -72,8 +99,6 @@ async def test_second_offline_pass_changes_nothing(repo: Repository) -> None:
 async def test_only_other_peoples_names_are_handed_to_withdrawal(repo: Repository) -> None:
     """重复写法 (罗马字词序不同)、与展示名同键的只是这次不重复写, 不交给回撤; 另一位的展示名才交."""
     from unittest.mock import AsyncMock, MagicMock
-
-    from amane.handlers.actor_scrape import ActorScrapeHandler
 
     me = await _actor(repo, "永瀬さとみ", "DK-1", gender=ActorGender.FEMALE)
     await _actor(repo, "別の女優", "DK-2", gender=ActorGender.FEMALE)
@@ -174,12 +199,11 @@ async def test_withdrawn_birthday_is_settled_in_the_same_pass(repo: Repository) 
 
 
 async def test_pending_partner_is_rechecked_when_verdicts_change(repo: Repository) -> None:
-    """与她同在「可能同一人」待审里的另一位先处理过: 她的判定变了就当场重核那一位; 判定没变不重核."""
+    """与她同在「可能同一人」待审里的另一位先处理过: 她的判定变了就给那一位排离线重算; 判定没变不排."""
     from unittest.mock import AsyncMock
 
     from amane.db.models import FacetDedupSource, FacetKind
     from amane.db.repos.facet_dedup_reviews import FacetGroupDraft
-    from amane.handlers.actor_scrape import ActorScrapeHandler
 
     me = await _actor(repo, "甲野花子", "PP-1", gender=ActorGender.FEMALE)
     other = await _actor(repo, "乙野桃子", "PP-2", gender=ActorGender.FEMALE)
@@ -199,10 +223,12 @@ async def test_pending_partner_is_rechecked_when_verdicts_change(repo: Repositor
     )
     handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
     assert (await handler.handle(ActorScrapePayload(actor_id=me, offline=True))).success
-    assert await repo.list_actor_identity_records(other)  # 当场重核过
-    handler._recheck_offline = AsyncMock()  # type: ignore[method-assign]
+    assert [(p["actor_id"], p["recheck"]) for p in await queued_rechecks(repo)] == [(other, 1)]
+    assert not await repo.list_actor_identity_records(other)  # 不在本任务里刮别人
+    await drain_rechecks(repo, handler)
+    assert await repo.list_actor_identity_records(other)
     assert (await handler.handle(ActorScrapePayload(actor_id=me, offline=True))).success
-    handler._recheck_offline.assert_not_awaited()
+    assert await queued_rechecks(repo) == []
 
 
 async def test_page_listing_two_costars_does_not_blur_them(repo: Repository) -> None:
@@ -236,39 +262,10 @@ async def test_page_listing_two_costars_does_not_blur_them(repo: Repository) -> 
     assert records["avbase"] == "accepted"
 
 
-async def test_partner_recheck_goes_back_when_the_partner_changed(repo: Repository) -> None:
-    """另一位当场重核后判定也变了: 再回头重核她自己, 都不变了才停."""
-    from unittest.mock import AsyncMock
-
-    from amane.handlers.actor_scrape import ActorScrapeHandler
-    from amane.handlers.protocol import TaskResult
-
-    me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
-    other = await _actor(repo, "乙野桃子", "PQ-2", gender=ActorGender.FEMALE)
-    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
-    state = {me: 0, other: 0}
-    calls: list[int] = []
-
-    async def scrape(payload: ActorScrapePayload) -> TaskResult:
-        calls.append(payload.actor_id)
-        state[payload.actor_id] = min(state[payload.actor_id] + 1, 1)  # 每位只在第一次处理时变
-        return TaskResult(success=True)
-
-    async def verdicts(actor_id: int) -> set[tuple[str, str, bool]]:
-        return {("minnano", str(state[actor_id]), False)}
-
-    handler._scrape = scrape  # type: ignore[method-assign]
-    handler._identity_verdicts = verdicts  # type: ignore[method-assign]
-    repo.pending_same_person_ids = AsyncMock(return_value=[me, other])  # type: ignore[method-assign]
-    await handler._scrape_settled(ActorScrapePayload(actor_id=me, offline=True))
-    assert calls == [me, other, me]
-
-
 async def test_merge_during_a_recheck_is_rechecked_again(repo: Repository) -> None:
     """改名后的当场重核里又并入了另一位: 按合并后的影片再核一次, 不留到下一遍."""
     from unittest.mock import AsyncMock
 
-    from amane.handlers.actor_scrape import ActorScrapeHandler
     from amane.handlers.protocol import TaskResult
 
     me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
@@ -294,8 +291,6 @@ async def test_generic_alias_is_compared_with_snapshot_birthdays(repo: Repositor
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
-    from amane.handlers.actor_scrape import ActorScrapeHandler
-
     me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
     other = await _actor(repo, "RIN", "PQ-2", gender=ActorGender.FEMALE)
     handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
@@ -315,7 +310,6 @@ async def test_recheck_keeps_the_nfo_sync_of_the_original_task(repo: Repository)
     """用户发起的刮削要同步 NFO: 当场重核时照样传下去."""
     from unittest.mock import AsyncMock
 
-    from amane.handlers.actor_scrape import ActorScrapeHandler
     from amane.handlers.protocol import TaskResult
 
     me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)

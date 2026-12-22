@@ -18,6 +18,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ...parsing.placeholder import is_placeholder
 from ...utils.language import is_romanized  # (fork)
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
+from ..actor_recheck import PARTNER_RECHECK_KEY, PartnerRecheck
 from ..models import (
     RESULT_RETRIED_BY_KEY,
     Actor,
@@ -53,6 +54,8 @@ logger = structlog.get_logger()
 
 #: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
 ACTOR_FOLLOWUP_PRIORITY = -1
+PARTNER_RECHECK_PRIORITY = -1
+"""(fork, 审查第 3 轮) 连带要重核的别的演员: 与演员刮削后继同级."""
 #: 身份没定的核对状态 (``handlers/actor_scrape.py::_has_unsettled_identity`` 同一口径): 性别 / 影片变了要重算.
 UNSETTLED_IDENTITY_STATUSES = ("held", "suspect", "unchecked")
 _ACTIVE_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
@@ -526,6 +529,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 and (
                     (existing.payload.get("only_sites") and not row.payload.get("only_sites"))
                     or (existing.payload.get("offline") is True and not row.payload.get("offline"))
+                    # (审查第 3 轮) 在跑的那条可能已读过旧的数据: 另一位的判定 / 影片变了引出的重核要在它之后再跑一次
+                    or row.payload.get("recheck")
                 )
             ):
                 # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务 / 只用快照的离线重算: 用户要的完整重刮 (要联网) 不能被它顶替
@@ -798,6 +803,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         刮削路径 (``upsert_metadata``) 在提交前丢弃该记录, 新演员由刮削任务的后继统一排.
         """
         await self._activate_touched_series(session)  # (fork, 12-21 系列门槛)
+        await self._enqueue_partner_rechecks(session)  # (fork, 审查第 3 轮)
         # (fork) 改了别名的演员: 记「待重算」 (重算按最短间隔另排, 见 ``performer_flag.auto``).
         pending_flags = session.info.pop(PERFORMER_FLAG_PENDING_KEY, None)  # (fork)
         flag_gate = self._performer_flag_gate  # (fork)
@@ -829,6 +835,33 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         )
         session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
         logger.info("new actor scrape enqueued", actor_ids=sorted(created))
+
+    async def _enqueue_partner_rechecks(self, session: AsyncSession) -> None:
+        """(fork, 审查第 3 轮) 提交前钩子: 本事务的写入影响到的别的演员 (``db/actor_recheck.py``) 排离线重算, 与写入同事务."""
+        noted: PartnerRecheck | None = session.info.pop(PARTNER_RECHECK_KEY, None)
+        if noted is None:
+            return
+        await session.flush()
+        ids = [i for i in sorted(noted.actor_ids) if await session.get(Actor, i) is not None]
+        if not ids:
+            return
+        group = await _resolve_group_id(session, None)
+        extra = {"sync_nfo": True} if noted.sync_nfo else {}
+        await _insert_tasks(
+            session,
+            [
+                _PendingTask(
+                    TaskType.ACTOR_SCRAPE,
+                    {"actor_id": i, "offline": True, "no_organize": True, "recheck": noted.depth, **extra},
+                    PARTNER_RECHECK_PRIORITY,
+                    None,
+                    group,
+                )
+                for i in ids
+            ],
+        )
+        session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
+        logger.info("actor partner rechecks enqueued", actor_ids=ids, depth=noted.depth)
 
     async def _activate_touched_series(self, session: AsyncSession) -> None:
         """(fork, 12-21 系列门槛) 提交前钩子: 本事务涉及的系列里, 没弃置的影片到了 2 部的写 ``activated_at``; 刚激活的系列 NFO 要从「不写系列」
