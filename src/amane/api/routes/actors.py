@@ -59,6 +59,7 @@ from ..models import (
 )
 from ..models.actors import normalize_actor_locks
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
+from ..support.actor_pages import snapshot_page_url  # (fork)
 from ..support.performer_flag import flag_info  # (fork)
 from .saved_queries import resolve_saved_query_id_subquery
 
@@ -317,12 +318,18 @@ async def get_actor(actor_id: int, repo: RepoDep, config: ConfigDep) -> ActorRes
 @router.get("/{actor_id}/identity")
 async def get_actor_identity(actor_id: int, repo: RepoDep) -> ActorIdentityResponse:
     """演员各站点结果的身份核对判定与依据、多来源取值无法定论的待审行 (只读)."""
-    if await repo.get_actor(actor_id) is None:
+    actor = await repo.get_actor(actor_id)
+    if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")
     records = await repo.list_actor_identity_records(actor_id)
     reviews = await repo.list_actor_field_reviews(actor_id=actor_id)
     return ActorIdentityResponse(
-        records=[to_resp(ActorIdentityRecordResponse, record) for record in records],
+        records=[
+            to_resp(ActorIdentityRecordResponse, record).model_copy(
+                update={"source_url": snapshot_page_url(actor.raw, record.site)}  # (fork)
+            )
+            for record in records
+        ],
         reviews=[to_resp(ActorFieldReviewResponse, review) for review in reviews],
     )
 
