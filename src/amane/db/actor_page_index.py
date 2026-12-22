@@ -71,12 +71,15 @@ class ActorPageIndex:
         if self._built and not self._stale:
             return
         pending, self._stale = self._stale, set()
+        # 本会话还没提交的写入也会被读进来: 读完放回待更新集合, 回滚 / 取消后下次重读, 不把没提交的值留在索引里
+        uncommitted = session.info.setdefault(_TOUCHED_KEY, set())
         try:
             if not self._built:
                 self._owners.clear()
                 self._keys_of.clear()
                 await self._load(session, None)
                 self._built = True
+                self._stale |= uncommitted
                 return
             ordered = sorted(pending)
             for start in range(0, len(ordered), _CHUNK):
@@ -84,6 +87,7 @@ class ActorPageIndex:
                 for actor_id in chunk:
                     self._drop(actor_id)
                 await self._load(session, chunk)
+            self._stale |= uncommitted
         except BaseException:
             self._stale |= pending  # 没读完 (出错 / 取消): 下次再补
             raise

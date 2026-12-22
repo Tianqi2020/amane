@@ -821,9 +821,11 @@ async def test_profile_backs_relaxes_the_solo_film_count_only_for_non_placeholde
     placeholder = ActorMetadata(name="甲", aliases=["乙"])
     with_image = ActorMetadata(name="甲", aliases=["乙"], image_urls=["https://example.invalid/a.jpg"])
     on = StageNameUpdater(repo, _hot(single_min=1))
-    assert on.profile_backs(profiled) and on.profile_backs(with_image) and not on.profile_backs(placeholder)
-    assert not StageNameUpdater(repo, _hot(single_min=0)).profile_backs(profiled)
-    assert not StageNameUpdater(repo, _hot(single_min=2)).profile_backs(profiled)  # 2 = 默认口径, 本来就要两部
+    assert on.profile_backs(profiled, 0) and on.profile_backs(with_image, 0) and not on.profile_backs(placeholder, 0)
+    assert not StageNameUpdater(repo, _hot(single_min=0)).profile_backs(profiled, 0)
+    assert not StageNameUpdater(repo, _hot(single_min=2)).profile_backs(profiled, 0)  # 2 = 默认口径, 本来就要两部
+    listed = profiled.model_copy(update={"film_numbers": ["ZZ-1"]})  # (审查第 3 轮) 列了作品却没有对方的: 不放宽
+    assert on.profile_backs(listed, 1) and not on.profile_backs(listed, 0)
 
 
 @pytest.mark.parametrize(

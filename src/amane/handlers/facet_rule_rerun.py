@@ -17,6 +17,7 @@
 - **演员**: 只排上次处理早于规则生效、有资料站快照的 (没有快照的离线重算处理不了, 不算「还没跑完」), 做完过的不再排. 已有别处排的刮削的等它做完再看.
   失败的不超过 ``_tolerance`` 位、或已经试过 ``MAX_ACTOR_ATTEMPTS`` 组的照样记已重跑, 失败的人写进分组参数 ``failed_actors``; 失败更多的不记, 下次启动只补排失败的.
   两种情况都不挡住分类.
+  记之前还要等连带重核 (载荷带 ``recheck`` 的演员任务, 不论在哪个分组) 做完或失败: 后面的影片重算与查重都读她们的结果.
 - **分类**: 没有方案的登记 (历史规则, 已核对) 直接记; 有方案的合成一组 (方案并集、同一方案只排一次). 有任务失败的不记, 下次启动只补排没做成的那几条.
 - 库里没有影片 (新装) 时影片与分类登记直接记成已重跑; 第二层没建时不记、也不去建库.
 """
@@ -165,7 +166,8 @@ class FacetRuleRerun:
         if await self._busy():
             return True
         await self._advance()
-        return await self._busy()
+        # 只等连带重核时上面几类都没有在跑, 但还没走完
+        return await self._busy() or (not self._finished and await self._repo.actor_rechecks_active())
 
     async def _advance(self) -> int | None:
         store = self._get_store()
@@ -240,6 +242,9 @@ class FacetRuleRerun:
         few = len(failed) <= _tolerance(len(outcomes)) or len(groups) >= MAX_ACTOR_ATTEMPTS
         if failed and not few and retry:
             return await self._queue_actors(ids, failed)
+        if await self._repo.actor_rechecks_active():
+            # 她们的重算牵连到的人 (``db/actor_recheck.py``) 还没重核完, 可能在别的分组里: 做完 / 失败 / 取消都会有分组通知, 那时再来
+            return _ActorStep(blocks=True)
         if groups:
             await self._note_failures(groups[0][0], outcomes, unfinished=bool(failed) and not few)
         if failed and not few:

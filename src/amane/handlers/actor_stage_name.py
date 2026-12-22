@@ -116,9 +116,12 @@ class StageNameUpdater:
         single = self._config.actor_single_source_min
         return single if 0 < single < MIN_MERGE_FILMS else MIN_MERGE_FILMS
 
-    def profile_backs(self, meta: ActorMetadata) -> bool:
+    def profile_backs(self, meta: ActorMetadata, evidence: int) -> bool:
         """(fork) 单一信息源放宽 (``actor_single_source_min`` 开着) 时, 页面不是占位 (有资料项或头像) 就不再要求独立作品数 (用户 12-18 #9:
-        「只有一个信息源, 不是只有名字、没资料没头像查不到作品的占位, 都可以使用, 除非跟其他信息源冲突」); 连接强弱与冲突 (性别 / 名单分列) 照旧要查."""
+        「只有一个信息源, 不是只有名字、没资料没头像查不到作品的占位, 都可以使用, 除非跟其他信息源冲突」); 连接强弱与冲突 (性别 / 名单分列) 照旧要查.
+        (审查第 3 轮) 页面列了作品却没有一部是对方的 (``evidence`` 为 0): 资料再全也不算, 照旧要第二条证据."""
+        if meta.film_numbers and evidence == 0:
+            return False
         return 0 < self._config.actor_single_source_min < MIN_MERGE_FILMS and has_real_profile(meta)
 
     def single_source_note(self, evidence: int, *, profile: bool = False) -> str:
@@ -196,7 +199,7 @@ class StageNameUpdater:
                     conflict = [*check.hard, *unbacked]
                     # 先看连接强弱 (与重审同口径: 弱连接不提也不并), 再看冲突
                     need = self.merge_min_films
-                    backed = self.profile_backs(meta)
+                    backed = self.profile_backs(meta, own_evidence)
                     skip = (  # 弱连接 (多人共用的短别名) 照旧不提也不并: 单一信息源放宽的只是作品数, 不是连接强弱
                         own_evidence < MIN_MERGE_FILMS
                         and await self._link_weakness(holder, meta, own_evidence, actor.name) is not None
@@ -253,7 +256,7 @@ class StageNameUpdater:
                     else:
                         outcome.shared_alias_skipped += 1
                     continue
-                backed = self.profile_backs(meta)
+                backed = self.profile_backs(meta, evidence)
                 reason = (
                     "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同"
                     if evidence >= self.merge_min_films or backed

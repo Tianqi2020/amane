@@ -234,6 +234,7 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         result: ActorDupMergeResult,
     ) -> None:
         """记为「不是同一人」(已有同组待审行就改记它, 没有就先记一条再改) 或撤回已有待审行; 都写重审日志, 可在日志页撤销."""
+        from ..db.repos.facet_dedup_reviews import pending_evidence
         from ..reviews.rejudge.facet_dedup import FacetDedupRejudger  # 惰性导入: 重审模块反过来依赖本包
         from ..reviews.rejudge.protocol import RejudgeContext, RejudgeOutcome, RejudgeVerdict
 
@@ -247,6 +248,9 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
                 result.stale += 1
             else:
                 item.outcome = "nothing"
+            return
+        if not decline and len(pending_evidence(row)) > 1:  # (审查第 3 轮) 行上还有别的来源的证据: 不撤
+            item.outcome = "nothing"
             return
         rejudger = FacetDedupRejudger(self._repo, self._hot)
         reason = "; ".join(refined.reasons) or ("明确不是同一人" if decline else "不构成候选")

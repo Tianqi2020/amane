@@ -39,6 +39,7 @@ from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ...db.repo_types import _utcnow
+from ...db.repos.facet_dedup_reviews import pending_evidence
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, UNBACKED_PAGE, StageNameUpdater
@@ -131,6 +132,10 @@ class FacetDedupRejudger(RowRejudger):
                     f"来源 {row.source.value} 的待审由分类查重任务整体重算, 重审不处理",
                     {},
                 )
+            if detail.pop("link_lost", False) and len(sources := [s.value for s, _ in pending_evidence(row)]) > 1:
+                # (fork, 审查第 3 轮) 这一来源的证据不成立了, 行上还有别的来源的证据: 不撤
+                outcome = RejudgeOutcome.KEEP
+                reason = f"{reason}; 但另有证据 ({'、'.join(sources[1:])}), 仍交人工"
             out.append(
                 RejudgeVerdict(
                     row_id=row.id,
@@ -266,7 +271,7 @@ class FacetDedupRejudger(RowRejudger):
                     )
                 weak.append(why)
         if weak:
-            return RejudgeOutcome.WITHDRAW, weak[0], {}
+            return RejudgeOutcome.WITHDRAW, weak[0], {"link_lost": True}
         return RejudgeOutcome.KEEP, "找不到命中对方的已采信页面快照, 离线不重判", {}
 
     async def _judge_sougouwiki(
@@ -299,7 +304,7 @@ class FacetDedupRejudger(RowRejudger):
             if cand_meta is not None and peer.id is not None and peer.id in await updater.page_entity_ids(cand_meta):
                 hits.append((candidate, peer, cand_meta))
         if not hits:
-            return RejudgeOutcome.WITHDRAW, "sougouwiki 快照的页面标题 / 别名已不再命中另一个演员", {}
+            return RejudgeOutcome.WITHDRAW, "sougouwiki 快照的页面标题 / 别名已不再命中另一个演员", {"link_lost": True}
         # 任一方采信且命中, 就按那一方判定.
         owner: Actor | None = None
         other: Actor | None = None
@@ -337,7 +342,7 @@ class FacetDedupRejudger(RowRejudger):
         need = updater.merge_min_films
         weak = await updater.link_weakness(other, meta, evidence, owner.name) if evidence < MIN_MERGE_FILMS else None
         if weak is not None:
-            return RejudgeOutcome.WITHDRAW, weak, {"evidence": evidence}
+            return RejudgeOutcome.WITHDRAW, weak, {"evidence": evidence, "link_lost": True}
         if ActorField.ALIASES in locked_fields_of(owner):
             return RejudgeOutcome.KEEP, f"{owner.name} 的别名被锁定, 现行规则不处理", {}
         if await self._repo.facet_name_pinned(FacetKind.ACTOR, owner.name):
@@ -352,7 +357,7 @@ class FacetDedupRejudger(RowRejudger):
         if not page_backed:
             return RejudgeOutcome.KEEP, f"有冲突: {UNBACKED_PAGE}, 现行规则不自动合并, 仍交人工", {"evidence": evidence}
         second_summary = ""
-        backed = updater.profile_backs(meta)  # (fork) 页面有资料 / 头像、不是占位: 不再要求独立作品数 (#9)
+        backed = updater.profile_backs(meta, evidence)  # (fork) 页面有资料 / 头像、不是占位: 不再要求独立作品数 (#9)
         if evidence < need and not backed:
             second = check.second
             if not second.ok:
@@ -422,7 +427,7 @@ class FacetDedupRejudger(RowRejudger):
             return (
                 RejudgeOutcome.WITHDRAW,
                 "现行规则下这两个演员已不是疑似重复 (站点 id 不再一致 / 别名关联已不成立)",
-                {},
+                {"link_lost": True},
             )
         if len(names) != 2 or len(group.members) != 2:
             return RejudgeOutcome.KEEP, "名字组不是两个名字 / 候选组多于两人, 离线不重判", {}
@@ -436,7 +441,7 @@ class FacetDedupRejudger(RowRejudger):
                     {"decline": True, "names": names, "evidence": evidence},
                 )
             case RefinedAction.WITHDRAW:
-                return RejudgeOutcome.WITHDRAW, "; ".join(refined.reasons), {"evidence": evidence}
+                return RejudgeOutcome.WITHDRAW, "; ".join(refined.reasons), {"evidence": evidence, "link_lost": True}
             case RefinedAction.MERGE:
                 merged = demote(refined.group, index.by_id, declined)
                 if merged.verdict is not Verdict.STRONG:

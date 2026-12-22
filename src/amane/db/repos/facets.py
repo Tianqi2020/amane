@@ -55,6 +55,7 @@ from ..models import (
     SCRAPE_FACET_KINDS,
     Actor,
     ActorAlias,
+    ActorCorrection,
     ActorIdentityRecord,
     ActorSortField,
     ActorUserTag,
@@ -98,7 +99,13 @@ from ..repo_types import (
     _utcnow,
 )
 from .actor_browse import browse_actors
-from .actor_field_reviews import ActorCorrectionDraft, ActorCorrectionResult, apply_corrections_in_session
+from .actor_field_reviews import (
+    MANUAL_ID_KIND,
+    ActorCorrectionDraft,
+    ActorCorrectionResult,
+    apply_corrections_in_session,
+    record_manual_ids,
+)
 from .actor_overview import delete_overview_records
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .costars import NFO_SOURCE, actor_has_profile
@@ -213,6 +220,8 @@ async def _apply_actor_updates(
     if "image_urls" in updates:
         actor.image_urls = updates["image_urls"]
     if "provider_ids" in updates:
+        if mode is WriteMode.MANUAL:
+            record_manual_ids(session, actor, updates["provider_ids"])
         actor.provider_ids = updates["provider_ids"]
     if "source_urls" in updates:
         actor.source_urls = updates["source_urls"]
@@ -232,6 +241,12 @@ async def _delete_identity_records(session: AsyncSession, actor_ids: Sequence[in
     (也影响共演判定). 一条 ``DELETE ... WHERE actor_id IN (...)``, 批量清空不逐条删."""
     if actor_ids:
         await session.exec(sqla_delete(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(actor_ids)))
+        # 手工写的编号也一起清空了: 以后站点写进来的同一个值不再算手填的
+        await session.exec(
+            sqla_delete(ActorCorrection).where(
+                col(ActorCorrection.actor_id).in_(actor_ids), col(ActorCorrection.kind) == MANUAL_ID_KIND
+            )
+        )
 
 
 async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:

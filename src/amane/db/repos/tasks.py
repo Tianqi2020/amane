@@ -562,7 +562,10 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     )
                 )
                 if incoming_offline:
-                    pass
+                    # (审查第 3 轮) 连带重核并进了排着的普通任务: 记上层数, 规则重跑据此等它做完 (``actor_rechecks_active``)
+                    if row.payload.get("recheck") and not existing.payload.get("recheck"):
+                        existing.payload = {**existing.payload, "recheck": row.payload["recheck"]}
+                        session.add(existing)
                 elif (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
