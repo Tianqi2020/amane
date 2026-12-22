@@ -158,7 +158,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     RuleChange(
         id="PR369",
         title="演员简介取 minnano 留存页的经历; 按名字查人以生日排除同名的别人",
-        effective_at=datetime(2026, 12, 22, 22, 30, 0, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 22, 22, 0, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
