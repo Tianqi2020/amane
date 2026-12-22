@@ -3644,13 +3644,82 @@
           "alipaymini": "支付宝小程序"
         }
       },
+      "include_paths": {
+        "label": "要整理的文件夹",
+        "description": "从根目录写起的路径, 如 /影片; 在「115 网盘」页可以直接勾选. 只处理这些文件夹和归档文件夹, 留空时不能盘点"
+      },
+      "trusted_paths": {
+        "label": "来源可信的文件夹",
+        "description": "内容核实过的文件夹, 连同子文件夹. 里面的片按番号归档; 别处的片放进「未核实」并保留原文件名"
+      },
       "exclude_paths": {
-        "label": "不盘点的文件夹",
-        "description": "从根目录写起的路径, 如 /我的接收. 里面的东西不列出、不整理、不清理"
+        "label": "要跳过的子文件夹",
+        "description": "上面这些文件夹里不想动的部分, 从根目录写起, 如 /影片/游戏. 里面的东西不列出、不整理、不清理"
       },
       "archive_root": {
         "label": "归档文件夹",
-        "description": "建在 115 根目录下, 影片按「归档文件夹/番号前缀/番号」存放"
+        "description": "建在 115 根目录下, 整理好的片都放在里面: 先按下面的归档分组, 再一部片一个文件夹"
+      },
+      "archive_groups": {
+        "label": "归档分组",
+        "description": "按顺序匹配, 一部片归第一个符合的. 要加类别就加一行, 条件窄的排前面. 改了以后, 已归档的片在下次整理时移到新位置",
+        "$": {
+          "folder": {
+            "label": "文件夹名",
+            "description": "要分两层时写成「无码/系列」"
+          },
+          "types": {
+            "label": "内容类型",
+            "description": "只收这些类型的片; 留空 = 不限",
+            "$": {
+              "options": {
+                "censored": "有码",
+                "uncensored": "无码",
+                "chinese": "国产",
+                "western": "欧美",
+                "fc2": "FC2",
+                "amateur": "素人",
+                "hentai": "动漫"
+              }
+            }
+          },
+          "formats": {
+            "label": "2D / VR",
+            "description": "留空 = 不限",
+            "$": {
+              "options": {
+                "2d": "2D",
+                "vr": "VR"
+              }
+            }
+          },
+          "series": {
+            "label": "系列或单集",
+            "description": "单集 = 片库和系列清单里都没有系列的片",
+            "options": {
+              "any": "不限",
+              "series": "只收有系列的",
+              "single": "只收单集"
+            }
+          },
+          "split_by": {
+            "label": "里面再分一层",
+            "description": "按系列名分时, 上一项要选「只收有系列的」",
+            "options": {
+              "series": "按系列名",
+              "prefix": "按番号前缀",
+              "none": "不分"
+            }
+          }
+        }
+      },
+      "unsorted_folder": {
+        "label": "未分类文件夹",
+        "description": "哪个分组都不符合的片放在这里, 多半是片库里没有、也查不到系列的"
+      },
+      "unverified_folder": {
+        "label": "未核实文件夹",
+        "description": "来源不可信的片放在这里, 按「番号前缀/番号/原文件名」存放"
       },
       "junk_extensions": {
         "label": "垃圾扩展名",
@@ -3670,7 +3739,7 @@
       },
       "video_extensions": {
         "label": "视频扩展名",
-        "description": "只有视频参与认番号和归档"
+        "description": "视频参与认番号和归档"
       },
       "subtitle_extensions": {
         "label": "字幕扩展名",

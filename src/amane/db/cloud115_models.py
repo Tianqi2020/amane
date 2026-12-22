@@ -26,12 +26,13 @@ class Cloud115OpKind(StrEnum):
 
 
 class Cloud115OpReason(StrEnum):
-    """一步操作出自哪类整理; 前四个与 ``cloud115.plan.Cloud115PlanKind`` 同值."""
+    """一步操作出自哪类整理; 前五个与 ``cloud115.plan.Cloud115PlanKind`` 同值."""
 
     JUNK = "junk"
     IDENTICAL = "identical"
     ORGANIZE_LIBRARY = "organize_library"
     ORGANIZE_OTHER = "organize_other"
+    ORGANIZE_UNVERIFIED = "organize_unverified"
     ORGANIZE = "organize"
     """为归档新建的文件夹."""
     EMPTY_DIR = "empty_dir"
@@ -81,6 +82,12 @@ class Cloud115File(SQLModel, table=True):
     """目录: 哪一次盘点把它下面全部列完了."""
 
 
+SCAN_PAUSED = "paused"
+"""用户暂停: 进度留着, 下次接着列."""
+SCAN_ABANDONED = "abandoned"
+"""用户中止或从头盘点: 这一次不再接着列, 下次从根目录重新列."""
+
+
 class Cloud115Scan(SQLModel, table=True):
     __tablename__ = "cloud115_scans"  # type: ignore[assignment]
 
@@ -90,9 +97,14 @@ class Cloud115Scan(SQLModel, table=True):
     dirs_listed: int = 0
     entries_seen: int = 0
     stopped: str | None = None
-    """最近一次中途停下的原因类别 (``cloud115.api.StopReason``, 另有 ``abandoned`` = 重新盘点时丢下); 做完后清空."""
+    """最近一次中途停下的原因类别 (``cloud115.api.StopReason``, 另有 ``SCAN_PAUSED`` / ``SCAN_ABANDONED``); 做完后清空."""
     rules_fp: str | None = None
     """写入 ``category`` 时用的分类规则指纹; 与当前规则不一致时整表重算."""
+
+    @property
+    def completed(self) -> bool:
+        """整个范围都列完了. 中止的那次也有 ``finished_at`` (不再接着列), 但不算做完."""
+        return self.finished_at is not None and self.stopped is None
 
 
 class Cloud115Op(SQLModel, table=True):

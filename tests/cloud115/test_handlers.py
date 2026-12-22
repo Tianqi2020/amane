@@ -12,6 +12,7 @@ from amane.cloud115.api import Cloud115Api, Cloud115LoginApp, LoginLost, Session
 from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.session_store import load_session, save_session
 from amane.config import HotSettings
+from amane.config.manager import Cloud115Config
 from amane.handlers.cloud115 import Cloud115ApplyHandler, Cloud115ScanHandler
 from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
 
@@ -20,7 +21,6 @@ from .fake import FakeCloud115
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from amane.config.manager import Cloud115Config
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -41,13 +41,19 @@ def _drive() -> FakeCloud115:
     return fake
 
 
-def _handlers(repo: Repository, data_dir: Path, fake: FakeCloud115, batch: int | None = 5) -> tuple[Any, Any]:
+def _handlers(
+    repo: Repository, data_dir: Path, fake: FakeCloud115, batch: int | None = 5, include: tuple[str, ...] = ("/下载",)
+) -> tuple[Any, Any]:
+    hot = HotSettings(
+        cloud115=Cloud115Config(include_paths=list(include), trusted_paths=list(include), junk_keyword_max_mb=0)
+    )
+
     def factory(session: Session, cfg: Cloud115Config, _data_dir: Path) -> Cloud115Api:
-        assert session.cookies == SESSION.cookies and cfg.archive_root == "原档"
+        assert session.cookies == SESSION.cookies and cfg.archive_root == "Amane"
         return fake
 
-    scan = Cloud115ScanHandler(repo, HotSettings(), data_dir=data_dir, api_factory=factory)
-    apply = Cloud115ApplyHandler(repo, HotSettings(), data_dir=data_dir, api_factory=factory, batch_id=lambda: batch)
+    scan = Cloud115ScanHandler(repo, hot, data_dir=data_dir, api_factory=factory)
+    apply = Cloud115ApplyHandler(repo, hot, data_dir=data_dir, api_factory=factory, batch_id=lambda: batch)
     return scan, apply
 
 
@@ -81,6 +87,15 @@ async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, t
     assert not result.success and "任务" in (result.error or "")
 
 
+async def test_scan_needs_a_chosen_folder(repo: Repository, tmp_path: Path) -> None:
+    fake = _drive()
+    save_session(tmp_path, SESSION)
+    scan, _ = _handlers(repo, tmp_path, fake, include=())
+    result = await scan.handle(Cloud115ScanPayload())
+    assert not result.success and "还没选要整理的文件夹" in (result.error or "")
+    assert fake.calls == [] and await repo.cloud115_files(include_dirs=True) == []
+
+
 async def test_scan_apply_and_undo_report_results(repo: Repository, tmp_path: Path) -> None:
     fake = _drive()
     save_session(tmp_path, SESSION)
@@ -92,7 +107,7 @@ async def test_scan_apply_and_undo_report_results(repo: Repository, tmp_path: Pa
     done = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK, Cloud115PlanKind.ORGANIZE_OTHER]))
     assert done.success and done.result is not None
     assert (done.result.batch, done.result.deleted, done.result.moved, done.result.renamed) == (5, 1, 1, 0)
-    assert set(fake.tree()) == {"/原档/SSIS/SSIS-001/SSIS-001.mp4"}
+    assert set(fake.tree()) == {"/Amane/未分类/SSIS/SSIS-001/SSIS-001.mp4"}
 
     _, undo = _handlers(repo, tmp_path, fake, batch=6)
     undone = await undo.handle(Cloud115ApplyPayload(undo_batch=5))

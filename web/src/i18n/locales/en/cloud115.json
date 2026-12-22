@@ -1,6 +1,6 @@
 {
   "title": "115 drive",
-  "description": "Inventory the files on 115, clean up junk and duplicates from a list, and file videos by number. Deletions only go to the 115 recycle bin, and every batch can be undone",
+  "description": "Inventory the folders you choose on 115, clean up junk and duplicates from a list, and file videos by number. Deletions only go to the 115 recycle bin, and every batch can be undone",
   "settings": "115 settings",
   "loadFailed": "Failed to load",
   "retry": "Retry",
@@ -50,20 +50,45 @@
       "canceled": "Sign-in was canceled on the phone"
     }
   },
+  "scope": {
+    "title": "Folders to organize",
+    "hint": "Only the chosen folders and the archive folder \"{{root}}\" are listed and organized. Everything else on 115 is neither listed nor changed",
+    "choose": "Choose folders",
+    "empty": "No folder chosen yet",
+    "busy": "An inventory or run is in progress. Stop it to change the folders",
+    "modalHint": "Checking a folder includes all of its subfolders, also ones added later. Uncheck the ones to leave alone, or check single subfolders instead. Check \"Trusted source\" when the content has been verified: its videos are filed by number. Everything else is matched by file name only, goes to the unverified folder and keeps its file name",
+    "trusted": "Trusted source",
+    "untrusted": "Unverified",
+    "trust": "{{name}} is a trusted source",
+    "trustedInside": "Trusted inside: {{paths}}",
+    "skippedInside": "Skipped: {{paths}}",
+    "unlisted": "Not listed yet",
+    "noFolders": "No subfolders",
+    "expand": "Expand {{name}}",
+    "collapse": "Collapse {{name}}"
+  },
   "scan": {
     "title": "Inventory",
-    "hint": "Read-only: lists every folder on 115 and records names, sizes and SHA-1. No file is changed",
+    "hint": "Read-only: lists the chosen folders and records names, sizes and SHA-1. No file is changed",
     "never": "No inventory yet",
-    "start": "Inventory the whole drive",
+    "start": "Start inventory",
     "resume": "Resume inventory",
     "again": "Run inventory again",
     "restart": "Start over",
-    "restartConfirm": "Drops the unfinished inventory and lists again from the root",
+    "restartConfirm": "Drops the unfinished inventory and lists everything again. Files on 115 are not affected",
+    "pause": "Pause",
+    "abandon": "Stop",
+    "abandonConfirm": "Ends this inventory and discards its progress. The next one starts from the beginning. Files on 115 are not affected",
+    "paused": "Paused: {{dirs}} folders listed, {{entries}} items. Resume to continue",
+    "abandoned": "The last inventory was stopped. The next one starts from the beginning",
     "running": "Running: {{dirs}} folders listed, {{entries}} items",
     "queued": "Queued",
     "finished": "Finished {{time}}: {{dirs}} folders, {{entries}} items",
     "unfinished": "Unfinished: {{dirs}} folders listed, {{entries}} items",
-    "needLogin": "Sign in to run an inventory"
+    "needLogin": "Sign in to run an inventory",
+    "needScope": "Choose the folders to organize first",
+    "outdated_one": "{{count}} chosen folder has not been listed yet. Run the inventory again to include it",
+    "outdated_other": "{{count}} chosen folders have not been listed yet. Run the inventory again to include them"
   },
   "stopped": {
     "not_logged_in": "Not signed in",
@@ -71,7 +96,9 @@
     "throttled": "115 refused the request (risk control or too frequent), continue later",
     "unreachable": "Cannot reach 115",
     "too_many_rejected": "115 rejected several items in a row",
-    "limit": "Reached the step limit per run"
+    "limit": "Reached the step limit per run",
+    "paused": "Paused",
+    "abandoned": "Stopped"
   },
   "report": {
     "title": "Inventory report",
@@ -98,22 +125,24 @@
     "notReady": "No finished inventory yet. What can be organized is listed here once it finishes",
     "goScan": "Go to inventory",
     "stale": "The list is based on the latest inventory. Each file is checked against 115 when it runs, and changed ones are skipped",
-    "inPlace_one": "{{count}} video is already filed",
-    "inPlace_other": "{{count}} videos are already filed",
+    "inPlace_one": "{{count}} video or archive is already filed",
+    "inPlace_other": "{{count}} videos and archives are already filed",
     "empty": "Nothing to do in this group",
     "view": {
       "junk": "Junk",
       "identical": "Identical copies",
       "organize_library": "File: in library",
       "organize_other": "File: not in library",
+      "organize_unverified": "File: unverified",
       "multi": "Several sources",
       "blocked": "Name taken"
     },
     "viewHint": {
       "junk": "Matched by extension and keyword, adjustable in settings. Goes to the 115 recycle bin",
       "identical": "Same SHA-1 and size. One copy is kept, the rest go to the 115 recycle bin",
-      "organize_library": "Moves to \"{{root}}/prefix/number\" and renames by number",
-      "organize_other": "Moves to \"{{root}}/prefix/number\" and renames by number",
+      "organize_library": "Trusted and in the library: moves to \"{{root}}/group/series or prefix/number\". Videos are renamed by number, archives keep their name",
+      "organize_other": "Trusted and not in the library: moves to \"{{root}}/group/series or prefix/number\". Videos are renamed by number, archives keep their name",
+      "organize_unverified": "Content not verified: moves to the unverified folder in \"{{root}}\", one folder per number, and keeps the file name",
       "multi": "The number has several different videos. Listed only, not touched in this version",
       "blocked": "Another file already has this name at the target, left alone"
     },
@@ -195,6 +224,7 @@
       "identical": "Copies",
       "organize_library": "Filed (in library)",
       "organize_other": "Filed (not in library)",
+      "organize_unverified": "Filed (unverified)",
       "organize": "New target folders",
       "empty_dir": "Emptied folders"
     },
@@ -219,6 +249,12 @@
     "count_one": "{{count}} file",
     "count_other": "{{count}} files",
     "open": "Open the folder on 115"
+  },
+  "originals": {
+    "title": "Already on 115",
+    "message_one": "{{count}} movie already has files on 115. Click a path to open its folder. Look for a new download anyway?",
+    "message_other": "{{count}} movies already have files on 115. Click a path to open its folder. Look for new downloads anyway?",
+    "continue": "Add anyway"
   },
   "definition": {
     "1": "SD",

@@ -18,15 +18,16 @@ import structlog
 from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ..db.repos.cloud115 import ROOT_ID, child_path
 from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
-from .scan import list_all, to_listed
+from .scan import list_all, listed_entries
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection
+    from collections.abc import Awaitable, Callable
 
     from ..db.repository import Repository
     from .api import Cloud115Api, RecycledEntry
     from .classify import Classifier
     from .plan import DeleteStep, MoveStep
+    from .scope import Scope
 
 logger = structlog.get_logger()
 
@@ -108,20 +109,18 @@ class Applier:
         *,
         batch: int,
         scan_id: int,
-        archive_root: str,
+        scope: Scope,
         step_limit: int,
         page_size: int,
-        excluded: Collection[str] = (),
         progress: Callable[[int, int, str], Awaitable[None]] | None = None,
     ) -> None:
         self._api = api
         self._repo = repo
         self._classifier = classifier
         self._scan_id = scan_id
-        self._archive_root = archive_root
+        self._scope = scope
         self._limit = step_limit
         self._page_size = page_size
-        self._excluded = tuple(excluded)
         self._progress = progress
         self._listings: dict[str, _Listing] = {}
         self._dir_ids: dict[str, str] = {"/": ROOT_ID}
@@ -362,13 +361,13 @@ class Applier:
             self._emptied[row.parent_id] = source_path
 
     async def _remove_emptied(self) -> None:
-        """整理腾空的来源文件夹删到回收站, 再往上看它的上级是否也空了. 根目录与归档根不删."""
-        protected = {"/", f"/{self._archive_root}"}
+        """整理腾空的来源文件夹删到回收站, 再往上看它的上级是否也空了. 范围的起点 (归档文件夹、指定的文件夹) 与范围外的不删."""
+        roots = self._scope.roots
         pending = dict(self._emptied)
         while pending:
             dir_id, path = max(pending.items(), key=lambda item: item[1].count("/"))
             del pending[dir_id]
-            if dir_id == ROOT_ID or path in protected or not self._budget_left():
+            if dir_id == ROOT_ID or path in roots or not self._scope.covers(path) or not self._budget_left():
                 continue
             row = await self._repo.cloud115_file(dir_id)
             if row is None or not row.is_dir or row.excluded:
@@ -557,5 +556,5 @@ class Applier:
             except Cloud115Error as exc:
                 logger.info("cloud115 refresh after undo failed", dir_path=path, error=str(exc))
                 continue
-            listed = [to_listed(entry, path, self._classifier, self._excluded) for entry in entries]
+            listed = listed_entries(entries, path, self._classifier, self._scope)
             await self._repo.cloud115_store_listing(self._scan_id, dir_id, path, listed)

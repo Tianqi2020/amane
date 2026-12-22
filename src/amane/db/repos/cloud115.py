@@ -11,10 +11,19 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, func, or_
+from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
-from ..cloud115_models import Cloud115File, Cloud115Op, Cloud115OpStatus, Cloud115Scan
-from ..models import Metadata
+from ...crawlers.series_facets import WorkFormat, work_format
+from ..cloud115_models import SCAN_ABANDONED, Cloud115File, Cloud115Op, Cloud115OpStatus, Cloud115Scan
+from ..models import (
+    Metadata,
+    Series,
+    SeriesCatalog,
+    SeriesCatalogLink,
+    SeriesCatalogWork,
+    metadata_vr_predicate,
+)
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -22,6 +31,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy import ColumnElement
     from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from ...parsing import ContentType
 
 ROOT_ID = "0"
 ROOT_PATH = "/"
@@ -97,6 +108,17 @@ class LibraryFilm:
     metadata_id: int
     number: str
     discarded: bool
+    content_type: ContentType
+    series: str
+    """空串 = 没有系列 (单集片)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ListedWork:
+    """系列补全清单里的一部作品. 同一番号的几条不一致的那一项为 ``None``."""
+
+    series: str | None
+    form: WorkFormat | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +178,10 @@ def child_path(parent_path: str, name: str) -> str:
     return f"{parent_path.rstrip('/')}/{name}"
 
 
+def _parent(path: str) -> str:
+    return path.rsplit("/", 1)[0] or ROOT_PATH
+
+
 def _under(path: str) -> ColumnElement[bool]:
     """``path`` 之下 (不含它自己) 的行: 用前缀比较, 不用 LIKE (名字里可能有 ``%`` ``_``)."""
     prefix = f"{path.rstrip('/')}/"
@@ -169,18 +195,17 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             stmt = select(Cloud115Scan)
             if finished:
-                stmt = stmt.where(col(Cloud115Scan.finished_at).is_not(None))
+                stmt = stmt.where(col(Cloud115Scan.finished_at).is_not(None), col(Cloud115Scan.stopped).is_(None))
             return (await session.exec(stmt.order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
 
-    async def cloud115_open_scan(self, *, restart: bool = False) -> Cloud115Scan:
-        """接着最近一次没做完的盘点; 没有 (或 ``restart``) 就新开一次. 根目录行随之标成本次已见、待列."""
+    async def cloud115_open_scan(self) -> Cloud115Scan:
+        """接着最近一次没做完的盘点; 没有就新开一次. 根目录行随之标成本次已见、待列.
+
+        「从头盘点」由提交方先 ``cloud115_abandon_scan``, 不作为任务参数: 任务被程序重启打断后会重跑, 带着参数就会每次都从头来.
+        """
         async with self._write_session() as session:
             latest = (await session.exec(select(Cloud115Scan).order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
-            if latest is None or latest.finished_at is not None or restart:
-                if latest is not None and latest.finished_at is None:
-                    latest.finished_at = datetime.now(UTC)
-                    latest.stopped = "abandoned"
-                    session.add(latest)
+            if latest is None or latest.finished_at is not None:
                 latest = Cloud115Scan(rules_fp=latest.rules_fp if latest is not None else None)
                 session.add(latest)
                 await session.flush()
@@ -201,6 +226,80 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(latest)
             return latest
+
+    async def cloud115_apply_scope(self, *, enters: Callable[[str], bool], covers: Callable[[str], bool]) -> int:
+        """按现在的整理范围更新索引: 目录重标 ``excluded``, 范围外的文件与范围外目录下的行删除. 返回删除的行数.
+
+        ``enters`` = 这个目录要列, ``covers`` = 这个路径在范围内. 只被「要列」而不在范围内的 (指定文件夹的上级) 与范围的起点
+        改成未列: 上次列它们时的范围可能更窄, 当时没写进索引的文件要补上.
+        """
+        removed = 0
+        async with self._write_session() as session:
+            dirs = (
+                await session.exec(
+                    select(Cloud115File)
+                    .where(col(Cloud115File.is_dir), col(Cloud115File.id) != ROOT_ID)
+                    .order_by(col(Cloud115File.path))
+                )
+            ).all()
+            dropped: set[str] = set()
+            for row in dirs:
+                if _parent(row.path) in dropped:
+                    dropped.add(row.path)
+                    continue
+                row.excluded = not enters(row.path)
+                if row.excluded:
+                    result = await session.exec(delete(Cloud115File).where(_under(row.path)))  # type: ignore[call-overload]
+                    removed += result.rowcount or 0
+                    dropped.add(row.path)
+                    row.listed_scan = None
+                elif not covers(row.path) or not covers(_parent(row.path)):
+                    row.listed_scan = None
+                    if not covers(row.path):
+                        removed += await self._drop_files_in(session, row.id)
+                session.add(row)
+            root = await session.get(Cloud115File, ROOT_ID)
+            if root is not None:
+                root.listed_scan = None
+                session.add(root)
+                removed += await self._drop_files_in(session, ROOT_ID)
+            await session.commit()
+        return removed
+
+    async def _drop_files_in(self, session: AsyncSession, dir_id: str) -> int:
+        """删掉目录里直接放着的文件行 (子目录不动)."""
+        result = await session.exec(
+            delete(Cloud115File).where(col(Cloud115File.parent_id) == dir_id, col(Cloud115File.is_dir).is_(False))
+        )  # type: ignore[call-overload]
+        return result.rowcount or 0
+
+    async def cloud115_unlisted_under(self, paths: Collection[str]) -> list[str]:
+        """``paths`` 里还没盘点完的文件夹: 索引里没有它, 或它与它下面还有没列过的目录 (跳过的不算)."""
+        result: list[str] = []
+        async with self._session() as session:
+            for path in paths:
+                listed = (
+                    await session.exec(
+                        select(col(Cloud115File.listed_scan)).where(
+                            col(Cloud115File.path) == path, col(Cloud115File.is_dir)
+                        )
+                    )
+                ).first()
+                below = (
+                    await session.exec(
+                        select(col(Cloud115File.id))
+                        .where(
+                            _under(path),
+                            col(Cloud115File.is_dir),
+                            col(Cloud115File.listed_scan).is_(None),
+                            col(Cloud115File.excluded).is_(False),
+                        )
+                        .limit(1)
+                    )
+                ).first()
+                if listed is None or below is not None:
+                    result.append(path)
+        return result
 
     async def cloud115_dirs_to_list(self, scan_id: int, limit: int) -> list[tuple[str, str]]:
         """本次已见、还没列完、不在排除范围的目录 ``(id, path)``, 按路径排序 (由浅入深地往下列)."""
@@ -312,12 +411,27 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             return result.rowcount or 0
 
     async def cloud115_mark_scan_stopped(self, scan_id: int, reason: str) -> None:
+        """记下没做完的盘点为什么停下; 已经做完或中止的不动."""
+        await self._close_scan(scan_id, reason, finished=False)
+
+    async def cloud115_abandon_scan(self) -> bool:
+        """中止没做完的盘点: 下次从根目录重新列. 没有没做完的返回 ``False``."""
+        latest = await self.cloud115_latest_scan()
+        if latest is None or latest.id is None:
+            return False
+        return await self._close_scan(latest.id, SCAN_ABANDONED, finished=True)
+
+    async def _close_scan(self, scan_id: int, reason: str, *, finished: bool) -> bool:
         async with self._write_session() as session:
             scan = await session.get(Cloud115Scan, scan_id)
-            if scan is not None:
-                scan.stopped = reason
-                session.add(scan)
-                await session.commit()
+            if scan is None or scan.finished_at is not None:
+                return False
+            scan.stopped = reason
+            if finished:
+                scan.finished_at = datetime.now(UTC)
+            session.add(scan)
+            await session.commit()
+            return True
 
     async def cloud115_reclassify(self, derive: Callable[[FileRow, list[str]], Derived], rules_fp: str) -> int:
         """分类规则变了: 按新规则整表重算分类与番号 (不联网), 记到最近一次盘点上. 返回改动的行数."""
@@ -414,17 +528,16 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             ).all()
         return [_row(row) for row in rows], int(total)
 
-    async def cloud115_for_key(self, key: str) -> list[FileRow]:
-        """生效番号比对键为 ``key`` 的文件 (影片详情的「115 原档」)."""
+    async def cloud115_for_keys(self, keys: Collection[str]) -> list[FileRow]:
+        """生效番号比对键在 ``keys`` 里的文件, 按路径排序 (影片详情的「115 原档」、加入下载前的提示)."""
+        result: list[FileRow] = []
         async with self._session() as session:
-            rows = (
-                await session.exec(
-                    select(Cloud115File)
-                    .where(col(Cloud115File.match_key) == key, col(Cloud115File.is_dir).is_(False))
-                    .order_by(col(Cloud115File.path))
+            for chunk in chunks(sorted(keys)):
+                stmt = select(Cloud115File).where(
+                    col(Cloud115File.match_key).in_(chunk), col(Cloud115File.is_dir).is_(False)
                 )
-            ).all()
-        return [_row(row) for row in rows]
+                result.extend(_row(row) for row in (await session.exec(stmt)).all())
+        return sorted(result, key=lambda row: row.path)
 
     async def cloud115_category_totals(self) -> dict[str, tuple[int, int]]:
         """各分类的 (个数, 总大小); 目录只计个数."""
@@ -438,13 +551,13 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             ).all()
         return {category: (int(count), int(size)) for category, count, size in rows}
 
-    async def cloud115_video_keys(self) -> dict[str | None, int]:
-        """视频按番号比对键的个数; 键为空 = 没认出番号 (或确认不是影片)."""
+    async def cloud115_keys(self, category: str) -> dict[str | None, int]:
+        """一类文件按番号比对键的个数; 键为空 = 没认出番号 (或确认不是影片)."""
         async with self._session() as session:
             rows = (
                 await session.exec(
                     select(col(Cloud115File.match_key), func.count())
-                    .where(col(Cloud115File.category) == "video")
+                    .where(col(Cloud115File.category) == category)
                     .group_by(col(Cloud115File.match_key))
                 )
             ).all()
@@ -456,23 +569,69 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         after = 0
         while True:
             async with self._session() as session:
-                rows = (
-                    await session.exec(
-                        select(col(Metadata.id), col(Metadata.number), col(Metadata.discarded_at))
-                        .where(col(Metadata.id) > after)
-                        .order_by(col(Metadata.id))
-                        .limit(_PAGE)
+                stmt = (
+                    sa_select(
+                        col(Metadata.id),
+                        col(Metadata.number),
+                        col(Metadata.discarded_at),
+                        col(Metadata.content_type),
+                        col(Metadata.series),
                     )
-                ).all()
+                    .where(col(Metadata.id) > after)
+                    .order_by(col(Metadata.id))
+                    .limit(_PAGE)
+                )
+                rows = (await (await session.connection()).execute(stmt)).all()
             if not rows:
                 break
             after = rows[-1][0]
-            for metadata_id, number, discarded_at in rows:
+            for metadata_id, number, discarded_at, content_type, series in rows:
                 if number and metadata_id is not None:
                     films.setdefault(library_key(number), []).append(
-                        LibraryFilm(metadata_id=metadata_id, number=number, discarded=discarded_at is not None)
+                        LibraryFilm(
+                            metadata_id=metadata_id,
+                            number=number,
+                            discarded=discarded_at is not None,
+                            content_type=content_type,
+                            series=(series or "").strip(),
+                        )
                     )
         return films
+
+    async def cloud115_vr_films(self) -> set[int]:
+        """片库里 VR 片的条目 id: 标签 (``Metadata.vr`` 的口径) 或标题上的【VR】."""
+        async with self._session() as session:
+            found = await session.exec(
+                select(Metadata.id).where(or_(metadata_vr_predicate(), col(Metadata.title).contains("【VR】")))
+            )
+            return {metadata_id for metadata_id in found.all() if metadata_id is not None}
+
+    async def cloud115_listed_works(self) -> dict[str, ListedWork]:
+        """系列补全清单里每部作品的番号比对键 → 系列名 (清单关联到片库系列时用片库的名字) 与 2D / VR."""
+        async with self._session() as session:
+            catalogs = (await session.exec(select(SeriesCatalog.id, SeriesCatalog.name))).all()
+            names = {catalog_id: name for catalog_id, name in catalogs if catalog_id is not None}
+            linked = await session.exec(
+                select(col(SeriesCatalogLink.catalog_id), col(Series.name))
+                .join(Series, col(Series.id) == col(SeriesCatalogLink.series_id))
+                .where(col(SeriesCatalogLink.catalog_id).is_not(None))
+                .order_by(col(Series.id).desc())
+            )
+            names.update((catalog_id, name) for catalog_id, name in linked.all() if catalog_id is not None)
+            works = (
+                await session.exec(
+                    select(SeriesCatalogWork.number, SeriesCatalogWork.catalog_id, SeriesCatalogWork.title)
+                )
+            ).all()
+        listed: dict[str, ListedWork] = {}
+        for number, catalog_id, title in works:
+            key, work = library_key(number), ListedWork(names[catalog_id], work_format(title))
+            known = listed.get(key, work)
+            listed[key] = ListedWork(
+                series=work.series if known.series == work.series else None,
+                form=work.form if known.form == work.form else None,
+            )
+        return listed
 
     async def cloud115_metadata_number(self, metadata_id: int) -> str | None:
         async with self._session() as session:

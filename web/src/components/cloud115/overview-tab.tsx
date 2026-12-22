@@ -1,5 +1,5 @@
 import { Button, Center, Group, Loader, Paper, Stack, Table, Text, Title } from "@mantine/core";
-import { IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
+import { IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRefresh } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { Cloud115Category, Cloud115Status } from "@/client/types.gen";
 import { confirm } from "@/lib/confirm";
@@ -10,6 +10,7 @@ import { formatFileSize } from "@/lib/utils";
 import { formatTime, useStoppedLabel } from "./format";
 import { LoginCard } from "./login-card";
 import { QueryError } from "./query-error";
+import { ScopeCard } from "./scope-card";
 import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
 
 export function Cloud115OverviewTab() {
@@ -30,6 +31,7 @@ export function Cloud115OverviewTab() {
         loginApp={data.login_app}
         passwordSaved={data.password_saved}
       />
+      <ScopeCard status={data} />
       <ScanCard status={data} />
       {data.scan != null && <ReportCard status={data} />}
     </Stack>
@@ -39,11 +41,14 @@ export function Cloud115OverviewTab() {
 function ScanCard({ status }: { status: Cloud115Status }) {
   const { t } = useTranslation("cloud115");
   const stoppedLabel = useStoppedLabel();
-  const { scan: submit } = useCloud115Tasks();
+  const { scan: submit, stopScan } = useCloud115Tasks();
   const scan = status.scan ?? null;
   const unfinished = scan !== null && scan.finished_at == null;
+  const paused = unfinished && scan.stopped === "paused";
+  const abandoned = scan?.stopped === "abandoned";
   const loggedIn = status.login != null;
-  const busy = status.scanning || status.applying;
+  const chosen = status.include_paths.length > 0;
+  const pending = submit.isPending || stopScan.isPending;
   const counts = { dirs: scan?.dirs_listed ?? 0, entries: scan?.entries_seen ?? 0 };
   const line = status.scanning
     ? status.last_scan?.status === "queued"
@@ -51,10 +56,23 @@ function ScanCard({ status }: { status: Cloud115Status }) {
       : t("scan.running", counts)
     : scan === null
       ? t("scan.never")
-      : unfinished
-        ? t("scan.unfinished", counts)
-        : t("scan.finished", { ...counts, time: formatTime(scan.finished_at) });
-  const run = (restart: boolean) => submit.mutate({ body: { restart } });
+      : abandoned
+        ? t("scan.abandoned")
+        : paused
+          ? t("scan.paused", counts)
+          : unfinished
+            ? t("scan.unfinished", counts)
+            : t("scan.finished", { ...counts, time: formatTime(scan.finished_at) });
+  const ask = (key: "restart" | "abandon", run: () => void) => {
+    void confirm({
+      title: t(`scan.${key}`),
+      message: t(`scan.${key}Confirm`),
+      confirmLabel: t(`scan.${key}`),
+      danger: false,
+    }).then((ok) => {
+      if (ok) run();
+    });
+  };
   return (
     <Paper withBorder radius="md" p="md">
       <Stack gap="sm">
@@ -66,48 +84,73 @@ function ScanCard({ status }: { status: Cloud115Status }) {
             </Text>
           </Stack>
           <Group gap="xs" style={{ flexShrink: 0 }}>
-            {unfinished && !busy && (
+            {(status.scanning || unfinished) && (
+              <>
+                <Button
+                  size="sm"
+                  variant="default"
+                  leftSection={<IconPlayerStop size={16} />}
+                  disabled={pending || status.applying}
+                  onClick={() => ask("abandon", () => stopScan.mutate({ body: { abandon: true } }))}
+                >
+                  {t("scan.abandon")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="default"
+                  leftSection={<IconRefresh size={16} />}
+                  disabled={!loggedIn || !chosen || pending || status.applying}
+                  onClick={() => ask("restart", () => submit.mutate({ body: { restart: true } }))}
+                >
+                  {t("scan.restart")}
+                </Button>
+              </>
+            )}
+            {status.scanning ? (
               <Button
                 size="sm"
-                variant="default"
-                leftSection={<IconRefresh size={16} />}
-                disabled={!loggedIn}
-                onClick={() => {
-                  void confirm({
-                    title: t("scan.restart"),
-                    message: t("scan.restartConfirm"),
-                    confirmLabel: t("scan.restart"),
-                    danger: false,
-                  }).then((ok) => {
-                    if (ok) run(true);
-                  });
-                }}
+                leftSection={<IconPlayerPause size={16} />}
+                loading={stopScan.isPending}
+                disabled={submit.isPending}
+                onClick={() => stopScan.mutate({ body: { abandon: false } })}
               >
-                {t("scan.restart")}
+                {t("scan.pause")}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                leftSection={<IconPlayerPlay size={16} />}
+                loading={submit.isPending}
+                disabled={!loggedIn || !chosen || stopScan.isPending || status.applying}
+                onClick={() => submit.mutate({ body: { restart: false } })}
+              >
+                {t(
+                  scan === null || abandoned
+                    ? "scan.start"
+                    : unfinished
+                      ? "scan.resume"
+                      : "scan.again",
+                )}
               </Button>
             )}
-            <Button
-              size="sm"
-              leftSection={<IconPlayerPlay size={16} />}
-              loading={submit.isPending || status.scanning}
-              disabled={!loggedIn || status.applying}
-              onClick={() => run(false)}
-            >
-              {scan === null ? t("scan.start") : unfinished ? t("scan.resume") : t("scan.again")}
-            </Button>
           </Group>
         </Group>
         <Text size="sm" data-testid="cloud115-scan-line">
           {line}
         </Text>
-        {!busy && scan?.stopped != null && scan.stopped !== "" && (
+        {!status.scanning && unfinished && !paused && scan.stopped != null && (
           <Text size="sm" c={toneColor("warning")}>
             {stoppedLabel(scan.stopped)}
           </Text>
         )}
-        {!loggedIn && (
+        {scan !== null && !unfinished && !abandoned && status.unlisted_paths.length > 0 && (
+          <Text size="sm" c={toneColor("warning")} data-testid="cloud115-scan-outdated">
+            {t("scan.outdated", { count: status.unlisted_paths.length })}
+          </Text>
+        )}
+        {(!loggedIn || !chosen) && (
           <Text size="xs" c="dimmed">
-            {t("scan.needLogin")}
+            {t(loggedIn ? "scan.needScope" : "scan.needLogin")}
           </Text>
         )}
       </Stack>
