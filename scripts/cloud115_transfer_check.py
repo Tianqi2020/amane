@@ -2,7 +2,7 @@
 
 用法: uv run python scripts/cloud115_transfer_check.py --data-dir <数据目录> --workdir <临时文件夹>
 代理默认取设置里的 ``cloud115.proxy``, 用 ``--proxy`` 换一个, ``--direct`` 直连; ``--speed-mb`` 另外测一次速度,
-``--speed-files`` 是每一轮同时传几个文件.
+``--speed-files`` 是每一轮同时传几个文件. ``--download-direct``: 上传照用代理, 下载直连.
 """
 
 import argparse
@@ -17,6 +17,7 @@ from amane.cloud115.api import Cloud115Error
 from amane.cloud115.session_store import load_session
 from amane.cloud115.transfer.api import TransferApi
 from amane.cloud115.transfer.check import CheckStep, TransferCheck
+from amane.cloud115.transfer.oss import OssClient
 from amane.cloud115.web_api import WebApi
 
 
@@ -30,6 +31,7 @@ async def main() -> int:
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--proxy")
     parser.add_argument("--direct", action="store_true")
+    parser.add_argument("--download-direct", action="store_true")
     parser.add_argument("--speed-mb", type=int, default=0)
     parser.add_argument("--speed-files", type=int, nargs="+", default=[1, 5])
     args = parser.parse_args()
@@ -40,12 +42,15 @@ async def main() -> int:
     config = tomllib.loads((args.data_dir / "config.toml").read_text(encoding="utf-8")).get("cloud115", {})
     proxy = None if args.direct else args.proxy or config.get("proxy") or None
     web = WebApi(session, gap=(1.5, 3.0), proxy=proxy)
-    http: AsyncSession[Any] = AsyncSession(proxy=proxy, max_clients=max(10, *args.speed_files) * 2)
+    clients = max(10, *args.speed_files) * 2
+    uploads: AsyncSession[Any] = AsyncSession(proxy=proxy, max_clients=clients)
+    downloads: AsyncSession[Any] = AsyncSession(proxy=None if args.download_direct else proxy, max_clients=clients)
     try:
         report = await TransferCheck(
             web,
             TransferApi(web),
-            http,
+            downloads,
+            oss=OssClient(uploads),
             root=str(config.get("archive_root") or "Amane").strip("/"),
             workdir=args.workdir,
             speed_size=args.speed_mb * 1024 * 1024,
@@ -56,7 +61,8 @@ async def main() -> int:
         print(f"没有开始: {exc}")  # noqa: T201
         return 1
     finally:
-        await http.close()
+        await uploads.close()
+        await downloads.close()
         await web.close()
     return 0 if report.ok else 1
 
