@@ -138,6 +138,12 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
       groups: alert.params.count ?? "",
     });
   }
+  if (alert.code === "missing_files_held") {
+    return t("systemAlerts.missingFilesHeld.title", {
+      library: alert.params.library ?? "",
+      files: alert.params.count ?? "",
+    });
+  }
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -170,6 +176,7 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
       detail: alert.params.detail ?? "",
     });
   }
+  if (alert.code === "missing_files_held") return t("systemAlerts.missingFilesHeld.body");
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",

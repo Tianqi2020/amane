@@ -94,6 +94,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 下载改为单连接流式, 删除分块下载配置 | 分块下载 | [decisions.md](decisions.md) |
 | 综合评分按人数加权并做贝叶斯修正 (`Metadata.rating`) | 评分取来源顺序第一个 | [data-model.md](data-model.md) |
 | 测试模式账本 `library/journal.py` 为进程级单例 | 禁止全局变量 | [architecture.md](architecture.md) |
+| 网络盘断开保护: 轮询 observer 换成 `scheduler/watcher_polling.py`, native 删除经 `scheduler/removals.py` 核对, 按「磁盘上没有」删行一律经 `handlers/missing_files.py::judge_missing` | 看不到即删行, 库根读不开时监控停止. 上游新增删 `media_files` 行的路径、改 `PollingEmitter` 用法或 `FileWatcher.watch` 时受影响 | [watcher.md](watcher.md) |
 | 数据三层的独立存储 (`sources.db`、`raw-pages.db`、`lineage.db`) 与 `raw` 快照的保留规则 | 无对应设计; 上游修改刮削写库与 `raw` 合并时受影响 | [database.md](database.md), [lineage.md](lineage.md) |
 | 设置页布局登记表 | 设置页按 section 平铺 | [fork-settings-layout.md](fork-settings-layout.md) |
 | 侧栏按 `components/layout/nav-layout.ts` 归组, `NAV_GROUPS` 原样保留只供取名称与图标; 日志、网络检测、定时任务并进别页的分页, 旧路由文件只剩空壳 (`lib/moved-pages.ts` 跳转) | 侧栏即 `NAV_GROUPS`, 每页一个路由 | [fork-settings-layout.md](fork-settings-layout.md) |
