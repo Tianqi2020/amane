@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import SecretStr
 
-from ...config.manager import DiscardKey, DiscardPackKind
+from ...config.manager import DiscardConfig, DiscardKey, DiscardPackKind
 from ...db.models import DiscardPack, TaskStatus
 from ...enums import TaskType
 from ...handlers.discard_keys import pack_key_usage, packs_by_key
@@ -28,7 +31,32 @@ from ..models.discard_keys import (
     DiscardRetireResponse,
 )
 
-router = APIRouter(prefix="/discard/keys", tags=["discard"])
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
+
+    from fastapi import Request
+
+
+class _NoEchoRoute(APIRoute):
+    """请求体不合格时只回字段位置与错误类型: 默认的 422 带着原始输入 (``input``), 主密钥会原样回到响应里."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def run(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                detail = [
+                    {"loc": list(error["loc"]), "type": error["type"], "msg": f"不合要求 ({error['type']})"}
+                    for error in exc.errors()
+                ]
+                raise HTTPException(status_code=422, detail=detail) from None
+
+        return run
+
+
+router = APIRouter(prefix="/discard/keys", tags=["discard"], route_class=_NoEchoRoute)
 
 
 @router.get("")
@@ -52,14 +80,18 @@ async def list_discard_keys(repo: RepoDep, config: ConfigDep) -> DiscardKeyList:
     return DiscardKeyList(items=items)
 
 
+def _require_not_current(key_id: str, discard: DiscardConfig) -> None:
+    if key_id in {discard.key_id_for(word) for word in discard.current_passwords().values()}:
+        raise HTTPException(status_code=409, detail="这把钥匙现在还在用 (设置里的密码), 改掉密码后才能删")
+
+
 @router.delete("/{key_id}", status_code=204)
 async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep) -> None:
     """删掉一把不再用的钥匙. 现在打包还在用它、有打包任务、或还有没退役的包用它时 409; 删了就解不开用它打的包了."""
     discard = config.hot.discard
     if all(key.id != key_id for key in discard.keys):
         raise HTTPException(status_code=404, detail="没有这把钥匙")
-    if key_id in {discard.key_id_for(word) for word in discard.current_passwords().values()}:
-        raise HTTPException(status_code=409, detail="这把钥匙现在还在用 (设置里的密码), 改掉密码后才能删")
+    _require_not_current(key_id, discard)
     pending = await repo.list_tasks(
         statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING),
         task_types=(TaskType.DISCARD, TaskType.DISCARD_DATA_PACK),
@@ -69,6 +101,9 @@ async def delete_discard_key(key_id: str, repo: RepoDep, config: ConfigDep) -> N
         raise HTTPException(status_code=409, detail="有弃置或补写任务在排队或运行, 等它结束 (或在任务页取消) 再删钥匙")
     if (await pack_key_usage(repo, discard)).get(key_id):
         raise HTTPException(status_code=409, detail="还有压缩包用这把钥匙, 删了就解不开了")
+    # 上面等待的时候设置可能改过: 按现在的重新判断再写, 从这里到写回不再等待
+    discard = config.hot.discard
+    _require_not_current(key_id, discard)
     remaining = [key.model_dump() for key in discard.keys if key.id != key_id]
     config.update({"discard": {"keys": remaining}}, confirm_clear=["discard.keys"])
 
@@ -132,10 +167,9 @@ async def import_discard_keys(
 ) -> DiscardKeyImportResponse:
     """按编号合并钥匙 (同编号密码不同则整个拒绝, 什么都不改), 缺的包登记补上, 已有的不动."""
     master = _master_key(req.master_key)
-    discard = config.hot.discard
     try:
         data = base64.b64decode(req.file_base64, validate=True)
-        raw_keys, raw_packs = await asyncio.to_thread(read_export, discard.rar_path, master, data)
+        raw_keys, raw_packs = await asyncio.to_thread(read_export, config.hot.discard.rar_path, master, data)
         keys = [DiscardKey.model_validate({k: item[k] for k in ("id", "password", "added_at")}) for item in raw_keys]
         packs = [_pack_from(item) for item in raw_packs]
     except ExportError as exc:
@@ -144,19 +178,42 @@ async def import_discard_keys(
         raise HTTPException(status_code=409, detail="找不到 rar 程序, 请检查设置") from None
     except ValueError, KeyError, TypeError:  # 不带原因: 校验错误里会有密码
         raise HTTPException(status_code=422, detail="导出文件内容不对, 什么都没改") from None
+    incoming: dict[str, DiscardKey] = {}
+    if any(incoming.setdefault(key.id, key).password != key.password for key in keys):
+        raise HTTPException(status_code=422, detail="导出文件里有编号相同但密码不同的钥匙, 什么都没改")
+    discard = config.hot.discard  # 解文件时设置可能改过, 按现在的合并; 从这里到写回不再等待
     existing = {key.id: key for key in discard.keys}
     if any(key.id in existing and existing[key.id].password != key.password for key in keys):
         raise HTTPException(status_code=409, detail="有编号相同但密码不同的钥匙, 什么都没改")
-    added = [key for key in {key.id: key for key in keys}.values() if key.id not in existing]
+    added = [key for key in incoming.values() if key.id not in existing]
     if added:
         merged = [key.model_dump() for key in (*discard.keys, *added)]
         config.update({"discard": {"keys": merged}})
     return DiscardKeyImportResponse(keys_added=len(added), packs_added=await repo.import_discard_packs(packs))
 
 
-def _pack_from(item: dict[str, object]) -> DiscardPack:
-    fields = ("number", "variant", "kind", "path", "key_id", "password_id", "written_at", "retired_at")
-    pack = DiscardPack.model_validate({k: item[k] for k in fields if item.get(k) is not None})
+#: 从导出文件带过来的登记字段; ``state`` 另外处理, ``id`` 用本机自己的.
+_PACK_FIELDS = (
+    "number",
+    "variant",
+    "kind",
+    "path",
+    "key_id",
+    "password_id",
+    "written_at",
+    "retired_at",
+    "size",
+    "sha1",
+    "remote_id",
+    "remote_path",
+    "uploaded_at",
+)
+
+
+def _pack_from(item: object) -> DiscardPack:
+    if not isinstance(item, dict):
+        raise TypeError("pack entry is not an object")
+    pack = DiscardPack.model_validate({k: item[k] for k in _PACK_FIELDS if item.get(k) is not None})
     DiscardPackKind(pack.kind)
     # 打包中 / 待还原是本机当时的状态, 不带过来
     pack.state = "replaced" if item.get("state") == "replaced" else "active"

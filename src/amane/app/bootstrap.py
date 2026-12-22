@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..agent import AgentService, ResultCache
-from ..api.routes.health import rar_warnings
 from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
@@ -42,14 +41,17 @@ from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_
 from ..handlers.scrape import set_alert_sink
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
 from ..library import InventoryStore
+from ..library.discard_export import sweep_leftovers  # (fork)
 from ..library.journal import ChangeJournal, journal_path_for, set_journal
 from ..library.outputs import OUTPUTS_DB_NAME, OutputsStore, get_outputs, set_outputs
+from ..library.rar import rar_warnings  # (fork)
 from ..lineage import runtime as lineage_runtime
 from ..lineage.store import LINEAGE_DB_NAME, LineageStore
 from ..llm import TranslationCache, TranslationCoalescer
 from ..llm.availability import translation_gate
 from ..llm.local_service import LocalServiceManager
 from ..llm.rulings import RulingStore
+from ..llm.service_process import pid_alive
 from ..localized_names.auto import NameLocalizeAuto  # (fork)
 from ..media import ResourceStore
 from ..media.discard_data import DeleteStores, finish_pending_deletes, migrate_discarded_resources
@@ -494,6 +496,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 shared=moved.shared,
                 failed=moved.failed,
             )
+    # (fork) 导出 / 导入钥匙时被强杀的进程, 会把明文钥匙留在系统临时目录
+    try:
+        if leftovers := await asyncio.to_thread(sweep_leftovers, pid_alive):
+            logger.warning("discard key export leftovers removed", count=leftovers)
+    except Exception:
+        logger.warning("discard key export leftovers cleanup failed", exc_info=True)
     # (fork) 上次删除弃置片数据没清完的部分补做; 旧弃置记录里只有密码指纹的, 补上钥匙编号
     try:
         await backfill_discard_key_ids(repo, config.hot.discard)

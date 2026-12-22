@@ -1,28 +1,18 @@
 import asyncio
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
-from ...config import DiscardConfig
-from ...library.rar import RarError, exe_warning, locate_rar
+from ...library.rar import rar_warnings  # (fork)
 from ...version import get_version
 from ..deps import ConfigDep
+from ..middleware import presents_api_token  # (fork)
 from ..models import HealthResponse
 
 router = APIRouter(tags=["health"])
 
 
-def rar_warnings(config: DiscardConfig) -> list[str]:
-    """(fork) 弃置功能在用 (设了等待上传文件夹) 时检查 rar 版本; 没装 rar 由弃置任务自己报."""
-    if not config.archive_root:
-        return []
-    try:
-        warning = exe_warning(locate_rar(config.rar_path))
-    except RarError:
-        return []
-    return [warning] if warning else []
-
-
 @router.get("/health", response_model=HealthResponse)
-async def health_check(config: ConfigDep) -> HealthResponse:
-    warnings = await asyncio.to_thread(rar_warnings, config.hot.discard)
+async def health_check(request: Request, config: ConfigDep) -> HealthResponse:
+    # (fork) 这个端点免登录: 本机 rar 版本有没有漏洞只告诉已登录的
+    warnings = await asyncio.to_thread(rar_warnings, config.hot.discard) if presents_api_token(request) else []
     return HealthResponse(status="ok", version=get_version(), warnings=warnings)

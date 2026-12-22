@@ -24,8 +24,12 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import structlog
+
+if TYPE_CHECKING:
+    from ..config import DiscardConfig
 
 logger = structlog.get_logger()
 
@@ -319,3 +323,14 @@ def exe_warning(exe: str) -> str | None:
         return _version_cache[key]
     except OSError, subprocess.TimeoutExpired:
         return None
+
+
+def rar_warnings(config: DiscardConfig) -> list[str]:
+    """(同步) 弃置功能在用 (设了等待上传文件夹) 时检查 rar 版本; 没装 rar 由弃置任务自己报. 启动日志与健康检查共用."""
+    if not config.archive_root:
+        return []
+    try:
+        warning = exe_warning(locate_rar(config.rar_path))
+    except RarError:
+        return []
+    return [warning] if warning else []

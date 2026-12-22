@@ -7,14 +7,18 @@ import json
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlmodel import delete
 
-from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
+from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
+from amane.db.models import DiscardPack
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -37,7 +41,8 @@ async def _two_keys(client: AsyncClient, repo: Repository, **extra: str) -> tupl
     assert meta.id is not None
     video = DiscardedMember(path="v", size=1)
     archive = DiscardedArchive(library_id=1, archive_path="nine.rar", video=video, password_id="p", key_id=old)
-    await repo.apply_metadata_discard(meta.id, DiscardRecord(archives=[archive]), [])
+    files = {"nine.rar": PackFile(7, "AB12")}
+    await repo.apply_metadata_discard(meta.id, DiscardRecord(archives=[archive]), [], packs=files)
     return old, new
 
 
@@ -74,6 +79,11 @@ async def test_export_opens_with_the_master_key_only_and_imports_back(
     assert REAL_RAR is not None
     caplog.set_level("DEBUG")
     old, new = await _two_keys(client, repo, rar_path=REAL_RAR)
+    [row] = await repo.list_discard_packs()
+    assert row.id is not None
+    remote = {"remote_id": "115-id", "remote_path": "/Amane/x/nine.rar"}
+    uploaded_at = datetime(2026, 12, 22, 1, 2, 3, tzinfo=UTC)
+    assert await repo.record_discard_pack_upload(row.id, written_at=row.written_at, uploaded_at=uploaded_at, **remote)
 
     exported = await client.post("discard/keys/export", json={"master_key": MASTER})
 
@@ -95,8 +105,10 @@ async def test_export_opens_with_the_master_key_only_and_imports_back(
     keys = {k["id"]: k for k in json.loads((out / "keys.json").read_text(encoding="utf-8"))["keys"]}
     assert keys[old]["password"] == "FAKE-OLD" and "video" in keys[new]["current_for"]
     packs = json.loads((out / "packs.json").read_text(encoding="utf-8"))["packs"]
-    assert [(p["number"], p["key_id"]) for p in packs] == [("GONE-9", old)]
-    assert old in (out / "README.txt").read_text(encoding="utf-8")
+    assert [(p["number"], p["key_id"], p["size"], p["sha1"]) for p in packs] == [("GONE-9", old, 7, "AB12")]
+    assert packs[0]["remote_id"] == "115-id" and packs[0]["uploaded_at"].startswith("2026-12-22T01:02:03")
+    readme = (out / "README.txt").read_text(encoding="utf-8")
+    assert old in readme and "/Amane/x/nine.rar" in readme
 
     body = {"master_key": MASTER, "file_base64": base64.b64encode(exported.content).decode()}
     bad = await client.post("discard/keys/import", json={**body, "master_key": "FAKE-wrong-master-key-000000"})
@@ -110,6 +122,12 @@ async def test_export_opens_with_the_master_key_only_and_imports_back(
     restored = await client.post("discard/keys/import", json=body)
     assert restored.json() == {"keys_added": 1, "packs_added": 0}
     assert old in {i["id"] for i in (await client.get("discard/keys")).json()["items"]}
+    before = [p.model_dump(exclude={"id", "retired_at"}) for p in await repo.list_discard_packs()]
+    async with repo._write_session() as session:  # pyright: ignore[reportPrivateUsage]  # 登记表清空了 (换了机器)
+        await session.exec(delete(DiscardPack))
+        await session.commit()
+    assert (await client.post("discard/keys/import", json=body)).json() == {"keys_added": 0, "packs_added": 1}
+    assert [p.model_dump(exclude={"id", "retired_at"}) for p in await repo.list_discard_packs()] == before
     assert MASTER not in caplog.text and "FAKE-OLD" not in caplog.text
 
 
@@ -133,3 +151,120 @@ async def test_import_refuses_the_same_id_with_another_password(
     merged = await client.post("discard/keys/import", json=body)
 
     assert merged.json() == {"keys_added": 1, "packs_added": 1}, merged.text
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("import", {"master_key": MASTER}),  # 漏了文件
+        ("import", {"master_key": MASTER, "file_base64": 5}),
+        ("import", {"master_key": [MASTER], "file_base64": ""}),
+        ("export", {"master_key": [MASTER]}),
+        ("export", {"master_key": {"value": MASTER}}),
+        ("export", [MASTER]),
+        ("export", MASTER),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_invalid_body_never_echoes_the_master_key(client: AsyncClient, path: str, body: object) -> None:
+    response = await client.post(f"discard/keys/{path}", json=body)
+
+    assert response.status_code == 422
+    assert MASTER not in response.text
+    errors = response.json()["detail"]
+    assert errors and all(e["type"] and e["loc"][0] == "body" and "input" not in e for e in errors)
+
+
+@pytest.mark.parametrize("path", ["export", "import"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unparsable_body_never_echoes_the_master_key(client: AsyncClient, path: str) -> None:
+    for headers in ({"content-type": "application/json"}, {"content-type": "text/plain"}):
+        response = await client.post(f"discard/keys/{path}", content=f'{{"master_key": "{MASTER}"', headers=headers)
+
+        assert response.status_code == 422 and MASTER not in response.text
+
+
+@pytest.mark.parametrize(
+    ("keys", "packs"),
+    [
+        (
+            [
+                {"id": "aaaaaaaa", "password": "FAKE-A", "added_at": ""},
+                {"id": "aaaaaaaa", "password": "FAKE-B", "added_at": ""},
+            ],
+            [],
+        ),
+        ([{"id": "aaaaaaaa", "password": "FAKE-A", "added_at": ""}], ["FAKE-not-an-object"]),
+        ([{"id": "aaaaaaaa", "password": "FAKE-A", "added_at": ""}], [None]),
+        (["FAKE-not-an-object"], []),
+    ],
+    ids=["same-id-twice", "pack-is-text", "pack-is-null", "key-is-text"],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_import_rejects_inconsistent_files_whole(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch, keys: list[object], packs: list[object]
+) -> None:
+    monkeypatch.setattr("amane.api.routes.discard_keys.read_export", lambda *_: (keys, packs))
+
+    response = await client.post("discard/keys/import", json={"master_key": MASTER, "file_base64": ""})
+
+    assert response.status_code == 422, response.text
+    assert "FAKE" not in response.text
+    assert (await client.get("discard/keys")).json()["items"] == []
+    assert await repo.list_discard_packs() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_import_merges_into_the_keys_present_at_write_time(
+    client: AsyncClient, app: FastAPI, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """解文件的时候用户又改了密码: 新钥匙不能被等待之前的旧快照盖掉."""
+
+    def slow_read(*_a: object) -> tuple[list[object], list[object]]:
+        app.state.runtime.config.update({"discard": {"password": "FAKE-DURING"}})
+        return [{"id": "aaaaaaaa", "password": "FAKE-A", "added_at": ""}], []
+
+    monkeypatch.setattr("amane.api.routes.discard_keys.read_export", slow_read)
+
+    response = await client.post("discard/keys/import", json={"master_key": MASTER, "file_base64": ""})
+
+    assert response.status_code == 200, response.text
+    assert {key.password for key in app.state.runtime.config.hot.discard.keys} == {"FAKE-DURING", "FAKE-A"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_keeps_keys_added_while_it_was_checking(
+    client: AsyncClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = app.state.runtime.config
+    config.update({"discard": {"password": "FAKE-1"}})
+    config.update({"discard": {"password": "FAKE-2"}})
+    unused = config.hot.discard.key_id_for("FAKE-1")
+
+    async def slow_usage(*_a: object) -> dict[str, object]:
+        config.update({"discard": {"password": "FAKE-3"}})
+        return {}
+
+    monkeypatch.setattr("amane.api.routes.discard_keys.pack_key_usage", slow_usage)
+
+    assert (await client.delete(f"discard/keys/{unused}")).status_code == 204
+    assert {key.password for key in config.hot.discard.keys} == {"FAKE-2", "FAKE-3"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_delete_refuses_a_key_that_became_current_while_it_was_checking(
+    client: AsyncClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = app.state.runtime.config
+    config.update({"discard": {"password": "FAKE-1"}})
+    config.update({"discard": {"password": "FAKE-2"}})
+    unused = config.hot.discard.key_id_for("FAKE-1")
+
+    async def slow_usage(*_a: object) -> dict[str, object]:
+        config.update({"discard": {"password": "FAKE-1"}})
+        return {}
+
+    monkeypatch.setattr("amane.api.routes.discard_keys.pack_key_usage", slow_usage)
+
+    assert (await client.delete(f"discard/keys/{unused}")).status_code == 409
+    assert config.hot.discard.key_id_for("FAKE-1") == unused

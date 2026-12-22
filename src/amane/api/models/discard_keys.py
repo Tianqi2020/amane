@@ -28,8 +28,15 @@ class DiscardPackInfo(BaseModel):
     kind: DiscardPackKind
     path: str
     written_at: datetime
-    state: str
+    state: str = Field(
+        description="active / writing 正在写 / replaced 同一位置换钥匙重写过 / restore_pending 缓存待补还原"
+    )
     retired_at: datetime | None = None
+    size: int | None = Field(default=None, description="字节数")
+    sha1: str | None = Field(default=None, description="大写十六进制; 旧包没有")
+    remote_id: str | None = Field(default=None, description="115 上的文件 id, 上传后才有")
+    remote_path: str | None = Field(default=None, description="115 上的完整路径, 上传后才有")
+    uploaded_at: datetime | None = Field(default=None, description="上传到 115 并核对完的时间")
 
 
 class DiscardPackList(BaseModel):
