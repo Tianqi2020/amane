@@ -69,6 +69,7 @@ from ..aggregate.stale import (
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
+from ..crawlers.actor.known_person import known_person  # (fork)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
@@ -110,6 +111,7 @@ from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_f
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_first_fetch import note_first_fetches  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
+from .actor_known_person import known_person_of  # (fork)
 from .actor_minnano_overview import add_stored_minnano_overview  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
@@ -655,6 +657,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # (fork) 按编号查人的站 (wikidata、tmdb): 把库里已知的编号交给它们
         if {SiteName.WIKIDATA, SiteName.TMDB}.intersection((*sites, *deferred)) and actor.id is not None:
             known_site_ids.set(known_ids_for(actor.provider_ids, await self._repo.get_actor_site_ids(actor.id)))
+        known_person.set(
+            known_person_of(actor, names, locked=locked_fields_of(actor))
+        )  # (fork) 按名字查人时排除同名的别人
 
         await _fetch_phase(sites)
 
