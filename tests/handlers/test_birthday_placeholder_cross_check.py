@@ -23,6 +23,9 @@ class _Repo:
     async def collect_actor_site_birthdays(self) -> dict[int, dict[str, str]]:
         return {i: {"minnano": f"{1990 + i % 9}-07-07", "javdb": f"{1990 + i % 9}-07-07"} for i in range(20)}
 
+    async def list_birthday_placeholders(self) -> tuple[list[object], None]:
+        return [], None  # 第一次统计: 没有上一份, 不排重算
+
     async def replace_birthday_placeholders(self, entries: object) -> None:
         self.saved = [(e.site, e.value) for e in entries]  # type: ignore[attr-defined]
 
