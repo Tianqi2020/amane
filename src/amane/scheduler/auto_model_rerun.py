@@ -4,9 +4,9 @@
 与 ``scheduler/auto_retranslate.py`` / ``auto_dedup_retry.py`` 同一思路).
 
 - 对象: 当前重算结果里「要模型」标签以 ``translate`` 开头的片 (``lineage.recompute.needs_model_movie_ids``), 只重算这些片 (``fields=["translation"]``), 关掉沿用上次结果 (``reuse_cache=False``, 否则「输入没变且上次要模型」会原样沿用), 带模型, 跑完离线采用差异;
-- 条件: 大模型已启用且配好, 翻译后端的闸合着 (连不上 / 模型不在列表) 时等, 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看;
+- 条件: 翻译模型已启用、配好、简介在翻译字段里 (与 ``AutoRetranslate`` 同一口径, 看 ``hot.llm``, 不看旧 NFO 裁决用的 ``nfo_import``), 翻译后端的闸合着 (连不上 / 模型不在列表) 时等, 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看;
 - 退避: 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (进程内计数, 重启清零);
-- ``llm.english_model`` 为空而这批片的原文是罗马字时, 日志给一条提示 (不改设置).
+- ``llm.english_model`` 为空而这批片里有原文是罗马字的, 日志提示一次 (同一次运行里不重复, 不改设置).
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from ..db.models import TaskGroupKind, TaskStatus, TaskType
 from ..handlers.models import RecomputePayload
 from ..lineage import recompute as store_api
 from ..llm.availability import translation_gate
-from ..llm.facet_dedup import NfoLlmProvider
+from .auto_retranslate import plot_translation_configured
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -54,12 +54,23 @@ class AutoModelRerun:
         self._clock = clock
         self._attempts = 0
         self._last = 0.0
+        self._english_hinted = False
 
-    def model_configured(self) -> bool:
-        cfg = self._get_hot().nfo_import
-        if not cfg.llm_enabled:
-            return False
-        return cfg.provider is NfoLlmProvider.CLAUDE_CLI or bool(cfg.api_key)
+    def enabled(self) -> bool:
+        return plot_translation_configured(self._get_hot())
+
+    async def _hint_english_model(self, pending: set[int]) -> None:
+        """没设英译模型、而待译的片里有原文是罗马字的: 提示一次 (这类简介会交给日译模型, 译不好)."""
+        if self._english_hinted or self._get_hot().llm.english_model:
+            return
+        romanized = len(pending & await self._repo.romanized_plot_ids())
+        if romanized:
+            self._english_hinted = True
+            logger.warning(
+                "english_model empty, romanized originals translate with the default model",
+                romanized=romanized,
+                pending=len(pending),
+            )
 
     async def tick(self) -> int | None:
         """有「要模型」的片且模型可用时排一次带模型的重算, 返回任务 id; 没排返回 ``None``."""
@@ -69,12 +80,11 @@ class AutoModelRerun:
         pending = await store_api.needs_model_movie_ids(store, "translate")
         if not pending:
             return None
-        if not self._get_hot().llm.english_model:
-            logger.warning(
-                "english_model empty, romanized originals translate with the default model", pending=len(pending)
-            )
-        if not self.model_configured() or translation_gate().reason is not None:
-            return None  # 模型还不能用: 下一轮再看
+        if not self.enabled():
+            return None  # 翻译没开 / 没配好: 下一轮再看
+        await self._hint_english_model(pending)
+        if translation_gate().reason is not None:
+            return None  # 翻译后端连不上 / 模型不在列表: 下一轮再看
         if self._attempts >= MAX_ATTEMPTS or (
             self._attempts and self._last + BACKOFF_BASE_SECONDS * 2 ** (self._attempts - 1) > self._clock()
         ):
