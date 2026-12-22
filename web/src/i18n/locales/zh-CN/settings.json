@@ -2038,6 +2038,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2087,6 +2088,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "discard_data_pack": "补写 .data 包",
             "sources_backfill": "补全来源库",
             "sources_pages_check": "核对页面原文",
             "lineage_backfill": "补记第二层",
@@ -2140,6 +2142,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2189,6 +2192,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2238,6 +2242,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "discard_data_pack": "补写 .data 包",
             "sources_backfill": "补全来源库",
             "sources_pages_check": "核对页面原文",
             "lineage_backfill": "补记第二层",
@@ -2868,7 +2873,11 @@
       },
       "identity_min_foreign_films": {
         "label": "页面作品对不上几部就判不是同一人",
-        "description": "资料站页面有作品表、库里页面日期窗口内至少有这么多部影片却一部都对不上时, 直接判「不是同一人」, 不进审核"
+        "description": "(已停用) 旧口径按零重合部数判; 现按官方名单冲突比例判"
+      },
+      "identity_foreign_conflict_ratio": {
+        "label": "页面作品与官方名单冲突多少比例就判不是同一人",
+        "description": "页面作品表里库里有完整官方名单的影片中, 官方名单列的是别的演员的片数超过这个比例 (且不少于 2 部) 就判「不是同一人」; 零重合本身不算冲突"
       },
       "identity_female_only_sites": {
         "label": "只收女演员的资料站",
@@ -3078,8 +3087,8 @@
         "description": "弃置影片的 rar 放在这里. 必须是已存在的目录的绝对路径, 不能在任何媒体库之内, 也不能把媒体库包在里面; 留空时弃置功能不可用"
       },
       "password": {
-        "label": "rar 密码",
-        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包"
+        "label": "默认密码",
+        "description": "各种包没单独设密码时用它; 四个都留空则不加密. 改密码后旧密码自动进钥匙表, 用来解开之前的包"
       },
       "previous_passwords": {
         "label": "历史 rar 密码",
@@ -3092,6 +3101,32 @@
       "preset_reasons": {
         "label": "预设原因",
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
+      },
+      "video_password": {
+        "label": "视频包密码",
+        "description": "留空用默认密码"
+      },
+      "data_password": {
+        "label": "数据包 (.data) 密码",
+        "description": "留空用默认密码"
+      },
+      "internal_password": {
+        "label": "缓存包 (.internal) 密码",
+        "description": "留空用默认密码"
+      },
+      "keys": {
+        "label": "钥匙表",
+        "$": {
+          "id": {
+            "label": "编号"
+          },
+          "password": {
+            "label": "密码"
+          },
+          "added_at": {
+            "label": "启用时间"
+          }
+        }
       }
     },
     "file_marks": {
@@ -3129,7 +3164,7 @@
       },
       "sync_nfo": {
         "label": "合并后同步改写 NFO",
-        "description": "合并或改名后, 自动改写受影响影片 NFO 里的名字 (制作商、发行商、系列、演员)"
+        "description": "你自己发起的合并或改名后, 改写受影响影片 NFO 里的名字 (制作商、发行商、系列、演员); 自动排的查重不写媒体库, 只把这些 NFO 标成「需要重写」"
       },
       "actor_name_check": {
         "label": "查重时核对演员艺名",
@@ -4432,6 +4467,46 @@
         "label": "在线播放",
         "hint": "影片详情页里直接播放视频的播放器面板."
       }
+    }
+  },
+  "discardDataPack": {
+    "confirmTitle": "补写数据包和缓存包",
+    "confirmBody": "给之前弃置的片补写数据包和缓存包 (放在 115 待上传文件夹里的 rar 旁). 只补记录里缺的、rar 还在原位置的; 缓存包校验通过后删掉本机缓存. 不动视频和 rar. 任务排进队列后先搁置, 要到任务页放行才会跑. 继续?",
+    "run": "补写数据包和缓存包",
+    "running": "已提交, 任务搁置中, 请在任务页放行后开始运行"
+  },
+  "discardKeys": {
+    "title": "钥匙表",
+    "note": "用过的密码各有一个编号; 只显示编号, 不显示密码. 现在在用或还有压缩包用着的不能删.",
+    "kind": {
+      "video": "视频包在用",
+      "data": "数据包在用",
+      "internal": "缓存包在用",
+      "archive": "网盘原档在用"
+    },
+    "delete": "删除",
+    "deleteTitle": "删除钥匙",
+    "deleteBody": "删除钥匙 {{id}}. 如果 115 上还有用它加密的旧包, 删掉后软件解不开. 继续?",
+    "packs_other": "{{count}} 个包",
+    "packs": "{{count}} 个包",
+    "cancel": "取消",
+    "export": "导出钥匙",
+    "import": "导入钥匙",
+    "importFile": "选择导出文件 (.rar)",
+    "imported": "已导入 {{keys}} 把钥匙, 补了 {{packs}} 条包登记",
+    "retire": {
+      "title": "退役包",
+      "submit": "退役",
+      "all": "全选",
+      "warning": "请先确认 115 上已删除这些包. 退役后这把钥匙可以删掉, 删掉后这些包解不开.",
+      "restorePending": "这部片的缓存还没还原, 退役后补不回来",
+      "uploaded": "已上传: {{path}}",
+      "confirm": "输入要退役的包数 ({{total}}) 确认"
+    },
+    "master": {
+      "label": "主密钥",
+      "file": "选择文件",
+      "note": "主密钥请在 Vaultwarden 生成并保存, 程序不保留."
     }
   },
   "modelField": {

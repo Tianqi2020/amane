@@ -3,7 +3,8 @@
 阈值与站点清单都集中在 ``IdentityRules`` (默认值与 ``ActorScrapingConfig`` 里 ``identity_*`` 设置一致, 由调用方从配置构造).
 
 1. **性别推断** (``infer_gender``): 性别未知时, 不能因为「站点没被采用 -> 没有性别 -> 站点不被采用」一直卡住. 下列任一成立就判为女性并记依据:
-   DMM 女优编号对得上 (``dmm_actress_id``); 官方影片页的出演者栏列了她 (``official_cast``); 只收女演员的资料站用作品对上身份 (``female_only_site``).
+   DMM 女优编号对得上 (``dmm_actress_id``); 官方影片页的出演者栏列了她 (``official_cast``); 只收女演员的资料站用作品对上身份 (``female_only_site``);
+   (fork) 只收女演员的站在她的影片出演栏列了她 (``female_only_cast``), 且没有变性 / 伪娘信号.
    只是同名、没有作品证据的不算. JavLibrary 的演员栏只列女演员, 但 TS / 伪娘也会列进去, 所以它只算
    参考 (``javlibrary_cast``), (fork) 不再单凭它判女性; 有变性 / 伪娘标记 (confirmed / suspected) 或影片带官方类型标签 (``ts_genres``) 时说明里点明.
 2. **单一来源的处置** (``judge_unsettled_source``): 作用于没有作品证据、本来要进审核的来源.
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 __all__ = [
     "AUTO_VIRTUAL_SOURCE",
     "DEFAULT_FEMALE_ONLY_SITES",
+    "FEMALE_CAST_EVIDENCE",
     "GenderSignals",
     "GenderVerdict",
     "IdentityRules",
@@ -73,12 +75,18 @@ DEFAULT_ANONYMOUS_PATTERNS: tuple[str, ...] = (
 )
 
 
+MIN_TITLE_ONLY_FOREIGN_FILMS = 3
+"""只靠标题比对的站点 (``judge_unsettled_source``): 窗口内库里至少这么多部一部都对不上才判不是同一人 (用户 12-21 改口径前的老规则, 只留给这一条)."""
+
+
 @dataclass(frozen=True)
 class IdentityRules:
     """身份核对的可配置规则 (设置 ``actor_scraping.identity_*``)."""
 
-    min_foreign_films: int = 3
-    """页面有作品表、库里窗口内至少这么多部单独出演的影片却一部都对不上, 就判不是同一人; 不到这么多部 (至少 1 部) 的转待核对."""
+    foreign_conflict_ratio: float = 0.25
+    """(fork, 用户 12-21) 页面作品表里库里有完整官方名单的影片 (可核对片) 中, 官方名单列的是别的演员的片数占比超过它, 就判页面不是同一人."""
+    foreign_min_conflicts: int = 2
+    """冲突片数至少这么多才判不是同一人 (只有 1 部冲突样本太小, 只记进身份记录)."""
     female_only_sites: frozenset[str] = frozenset(DEFAULT_FEMALE_ONLY_SITES)
     ts_genres: tuple[str, ...] = DEFAULT_TS_GENRES
     """官方类型标签: 影片带这些标签时, 只凭 JavLibrary 演员栏不判女性."""
@@ -94,7 +102,7 @@ class IdentityRules:
     @classmethod
     def from_config(cls, cfg: ActorScrapingConfig) -> IdentityRules:
         return cls(
-            min_foreign_films=cfg.identity_min_foreign_films,
+            foreign_conflict_ratio=cfg.identity_foreign_conflict_ratio,
             female_only_sites=frozenset(cfg.identity_female_only_sites),
             ts_genres=tuple(cfg.identity_ts_genres),
             virtual_genres=tuple(cfg.identity_virtual_genres),
@@ -109,6 +117,10 @@ class IdentityRules:
 # ---------------------------------------------------------------- 性别
 
 
+FEMALE_CAST_EVIDENCE = "female_only_cast"
+"""(fork) ``infer_gender`` 的依据名: 只收女演员的站的影片出演栏列了她 (影片侧依据, 不算演员资料站证实)."""
+
+
 class GenderVerdict(StrEnum):
     FEMALE = "female"
     UNDECIDED = "undecided"
@@ -121,6 +133,8 @@ class GenderSignals:
     """官方来源 (DMM / 片商官网等) 的出演者栏列了她的影片数."""
     female_only_site: str | None = None
     """作品核对通过的女演员专门站."""
+    female_cast_site: str | None = None
+    """(fork) 影片的来源快照里, 只收女演员的站 (设置 ``identity_female_only_sites``) 的出演栏列了她: 那个来源的站键."""
     javlibrary_films: int = 0
     """JavLibrary 演员栏列了她的影片数."""
     flag_level: str | None = None
@@ -136,7 +150,7 @@ class GenderSignals:
 
 
 def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
-    """``(结论, 依据, 说明)``. 依据: ``dmm_actress_id`` / ``official_cast`` / ``female_only_site:<站>`` / ``javlibrary_cast`` / ``""``."""
+    """``(结论, 依据, 说明)``. 依据: ``dmm_actress_id`` / ``official_cast`` / ``female_only_site:<站>`` / ``female_only_cast`` / ``javlibrary_cast`` / ``""``."""
     ts_signal = signals.flag_level in ("confirmed", "suspected") or signals.ts_genre_films > 0
     if signals.dmm_actress_ids:
         return GenderVerdict.FEMALE, "dmm_actress_id", f"DMM 女优编号 {signals.dmm_actress_ids[0]}"
@@ -147,6 +161,13 @@ def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
             GenderVerdict.FEMALE,
             f"female_only_site:{signals.female_only_site}",
             "只收女演员的资料站用作品对上了身份",
+        )
+    if signals.female_cast_site and not ts_signal:
+        # (fork) 只收女演员的站在这部片的出演栏列了她: 栏里没有男优 (那类站不收), 但可能有 TS / 伪娘, 有那类信号时不判.
+        return (
+            GenderVerdict.FEMALE,
+            FEMALE_CAST_EVIDENCE,
+            f"只收女演员的站 {signals.female_cast_site} 在她的影片出演栏列了她",
         )
     if signals.javlibrary_films > 0:
         # (fork) JavLibrary 演员栏只作参考 (用户 12-18: 「可以做一个参考」「有可能有 TS」): 它不单独把人判成女性 (栏里可能列着 TS / 伪娘),
@@ -216,7 +237,7 @@ def judge_unsettled_source(
     placeholder = placeholder_entry or (not has_profile and listed == 0)
     can_use = sole_info_source and exclusive and has_profile and name_linked and not placeholder_entry
     if listed > 0:
-        if window >= rules.min_foreign_films:
+        if window >= MIN_TITLE_ONLY_FOREIGN_FILMS:
             return (
                 SourceVerdict.NOT_SAME,
                 f"页面列出 {listed} 部作品, 库里窗口内 {window} 部影片一部都对不上: 不是同一人",

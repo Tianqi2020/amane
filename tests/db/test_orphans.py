@@ -332,7 +332,7 @@ async def test_gender_only_field_source_is_not_person_data(
         pytest.param("flag_name_only", False, True, False, id="只撞名的变性标记: 同上"),
         pytest.param("flag_confirmed", True, True, True, id="有硬证据的变性标记: 都保留"),
         pytest.param("review_pending", False, False, False, id="程序生成的待审: 都不保留"),
-        pytest.param("review_auto", False, True, True, id="自动合并记录: 只写名不保留, 全名保留"),
+        pytest.param("review_auto", False, True, False, id="自动合并记录: 只在局部清理时保留全名"),
         pytest.param("review_withdrawn", False, False, False, id="重审撤回的记录: 都不保留"),
         pytest.param("review_rejected", True, True, True, id="用户判过不是同一个: 都保留"),
         pytest.param("review_merged", True, True, True, id="用户确认合并: 都保留"),
@@ -346,7 +346,7 @@ async def test_given_name_only_actor_is_kept_only_by_user_actions(
     repo: Repository, touch: str, given_kept: bool, full_kept: bool, full_kept_bulk: bool
 ) -> None:
     """(fork) 只写名的短假名演员 (りか): 换成全名后没有影片, 按名字搜来的资料 / 别名 / 撞名标记 / 程序生成的查重记录都不保留它;
-    用户自己的动作照常保留. 全名演员 (逢見リカ) 在影片写入时的局部清理里仍按资料保留, 整类清理 (用户 12-21) 不再按刮削写入的资料保留."""
+    用户自己的动作照常保留. 全名演员 (逢見リカ) 在影片写入时的局部清理里仍按资料保留, 整类清理 (用户 12-21) 不再按刮削写入的资料与程序自动合并的记录保留."""
     statuses = {
         "review_pending": FacetDedupStatus.PENDING,
         "review_auto": FacetDedupStatus.AUTO_MERGED,
@@ -523,6 +523,36 @@ async def test_alias_that_is_another_actors_display_name_is_not_a_reference(repo
     await _add(repo, ActorAlias(actor_id=_must(shell.id), name="カナ"))
     scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
     assert [item.name for item in scan.items] == ["かな"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_auto_generated_rule_names_do_not_protect_empty_entities(repo: Repository) -> None:
+    """(12-21 审计 P4) r18dev 同步自动生成的规则不是「用户动过」: 它的目标名 / 来源名没有影片时可清; 手动规则照旧保护."""
+    from amane.db.models import FacetRuleOrigin
+
+    await _add(
+        repo,
+        Studio(name="自动目标"),
+        Studio(name="自动来源"),
+        Studio(name="手动目标"),
+        FacetRule(
+            kind=FacetKind.STUDIO,
+            source_name="自动来源",
+            action=FacetRuleAction.ALIAS,
+            target_name="自动目标",
+            origin=FacetRuleOrigin.R18DEV,
+        ),
+        FacetRule(
+            kind=FacetKind.STUDIO,
+            source_name="手动来源",
+            action=FacetRuleAction.ALIAS,
+            target_name="手动目标",
+            origin=FacetRuleOrigin.MANUAL,
+        ),
+    )
+    got = await _names(repo, FacetKind.STUDIO)
+    assert got["items"] == ["自动来源", "自动目标"]
+    assert got["protected"] == ["facet_rule"]
 
 
 @pytest.mark.asyncio(loop_scope="function")

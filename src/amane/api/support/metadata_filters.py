@@ -56,6 +56,12 @@ class MetadataFilters:
             wanted.update(required)
         return [item for item in CompletenessItem if item in wanted]
 
+    def effective_discarded(self, *search_terms: str | None) -> bool | None:
+        """(fork) 没指定 ``discarded`` 时: 有搜索词就连弃置片一起找 (可搜索), 否则默认不含."""
+        if self.discarded is not None:
+            return self.discarded
+        return None if any(term and term.strip() for term in search_terms) else False
+
     @property
     def active(self) -> bool:
         """任一项非空才需要查询候选 id; 全空时语义检索直接扫描整个索引."""
@@ -129,7 +135,11 @@ async def parse_metadata_filters(
     has_files: Annotated[bool | None, Query(description="Filter by presence of linked MediaFile(s)")] = None,
     has_subtitle: Annotated[bool | None, Query(description="Filter by linked file subtitle marker")] = None,
     discarded: Annotated[
-        bool | None, Query(description="Filter by discard state (true: only discarded; false: exclude discarded)")
+        bool | None,
+        Query(
+            description="Filter by discard state (true: only discarded; false: exclude discarded; omitted: exclude discarded "
+            "unless a search term is given, searches include discarded films)"
+        ),
     ] = None,
     vr: Annotated[bool | None, Query(description="Filter by VR marker (entry tag vocabulary)")] = None,
     mosaic: Annotated[Mosaic | None, Query(description="Filter by linked file mosaic marker")] = None,
@@ -184,7 +194,7 @@ async def parse_metadata_filters(
         match_any=frozenset(match_any or ()),
         has_files=has_files,
         has_subtitle=has_subtitle,
-        discarded=discarded,
+        discarded=discarded,  # (fork) 没指定时见 ``effective_discarded``
         vr=vr,
         mosaic=mosaic,
         uncensored=uncensored,

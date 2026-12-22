@@ -55,11 +55,13 @@ from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindSc
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .pinned_urls import PinnedUrlsRepoMixin  # (fork)
 from .post_batch_dedup import PostBatchDedupRepoMixin  # (fork)
+from .processing_holds import HoldEntry, HoldStatus, ProcessingHoldsRepoMixin  # (fork) 暂停处理
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .release_versions import ReleaseVersionsRepoMixin  # (fork)
 from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .review_suggestions import ReviewSuggestionsRepoMixin, SuggestionDraft  # (fork)
+from .rule_reruns import RuleRerunsRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
 from .series_actor_hints import SeriesActorHintsRepoMixin  # (fork)
 from .series_catalog_links import FilmCatalogMatch, LinkPruneReport
@@ -123,6 +125,8 @@ __all__ = [
     "FilmCatalogMatch",
     "ForumRepoMixin",
     "GenresRepoMixin",
+    "HoldEntry",
+    "HoldStatus",
     "IdentityAlreadyResolved",
     "IdentityNotRejudgeable",
     "IdentityReviewRow",
@@ -155,6 +159,7 @@ __all__ = [
     "PerformerFlagsRepoMixin",
     "PinnedUrlsRepoMixin",  # (fork)
     "PostBatchDedupRepoMixin",  # (fork)
+    "ProcessingHoldsRepoMixin",
     "ProvenanceCounts",
     "ProvenanceRepoMixin",
     "ReadjudicateFile",
@@ -168,6 +173,7 @@ __all__ = [
     "ResourceRow",
     "ReviewRejudgeRepoMixin",  # (fork)
     "ReviewSuggestionsRepoMixin",
+    "RuleRerunsRepoMixin",  # (fork)
     "SchedulesRepoMixin",
     "SeriesActorHintsRepoMixin",  # (fork)
     "SeriesAlert",

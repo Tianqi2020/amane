@@ -144,7 +144,7 @@ async def _run(
     )  # 这个文件测旧口径 (至少两个站点组)
     if cross:
         await _cross_sign(repo, store)
-    result = await ActorDupMergeHandler(repo, hot, store).handle(ActorDupMergePayload(dry_run=dry_run))
+    result = await ActorDupMergeHandler(repo, hot, store).handle(ActorDupMergePayload(dry_run=dry_run, sync_nfo=True))
     assert result.success and result.result is not None
     return result.result
 

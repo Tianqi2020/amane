@@ -67,6 +67,8 @@ async def run_frozen(
             if verdict is None or not _same(frozen[row_id], verdict):
                 result.skipped_changed += 1  # 预估之后这一行变了 (或已不在待审): 只跳过它
                 skipped_ids.append(row_id)
+            elif await ctx.repo.held_metadata_ids([verdict.metadata_id]):  # (fork) 暂停处理
+                result.held += 1
             else:
                 counter[verdict.outcome.value] += 1
                 if verdict.outcome in WRITING_OUTCOMES:

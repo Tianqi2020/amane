@@ -9,7 +9,8 @@ from sqlalchemy import delete as sqla_delete
 from sqlmodel import col
 
 from amane.aggregate.actor_identity import CLAIM_HELD, PageClaim
-from amane.db.models import MetadataActor
+from amane.db.actor_page_index import actor_page_index
+from amane.db.models import Actor, MetadataActor
 from amane.db.repos.actor_field_reviews import ActorIdentityDraft
 
 if TYPE_CHECKING:
@@ -55,7 +56,8 @@ async def _record(repo: Repository, actor_id: int, *, status: str, evidence: str
         pytest.param("adopted-id", [PageClaim(2, "桜あやめ", True)], id="provider-ids-and-confirmed-record"),
         pytest.param("record-only", [PageClaim(2, "桜あやめ", False)], id="accepted-record-without-the-merged-id"),
         pytest.param("claim-held", [PageClaim(2, "桜あやめ", False)], id="held-because-of-a-claim-still-counts"),
-        pytest.param("held-other-reason", [], id="held-for-another-reason-is-no-claim"),
+        pytest.param("held-other-reason", [PageClaim(2, "桜あやめ", False)], id="any-status-counts"),
+        pytest.param("snapshot-only", [PageClaim(2, "桜あやめ", False)], id="snapshot-without-any-record"),
         pytest.param("other-id", [], id="different-page"),
         pytest.param("no-films", [], id="actor-without-films-is-ignored"),
     ],
@@ -76,6 +78,9 @@ async def test_find_page_claims(repo: Repository, setup: str, expected: list[Pag
         await _record(repo, other, status="held", evidence="none", **{CLAIM_HELD: True})
     elif setup == "held-other-reason":
         await _record(repo, other, status="held", evidence="none")
+    elif setup == "snapshot-only":
+        actor.raw = {"javdatabase": {"name": "Ayame Sakura", "provider_ids": {"javdatabase": "Sakura-Ayame"}}}
+        await repo.save_actor(actor)
     else:
         actor.provider_ids = {"javdatabase": "yuna-mizuki"}
         await repo.save_actor(actor)
@@ -84,3 +89,43 @@ async def test_find_page_claims(repo: Repository, setup: str, expected: list[Pag
 
     assert claims.get("javdatabase", []) == expected
     assert await repo.find_page_claims(me, {}) == {}
+
+
+async def test_snapshots_are_not_rescanned_for_every_actor(repo: Repository) -> None:
+    """(fork, 审查第 3 轮) 快照只整表读一次, 之后只重读改过的演员; 改过的马上查得到, 换掉的编号不再算."""
+    me = await _actor(repo, "佐倉あやめ")
+    others = [await _actor(repo, f"桜あやめ{i}") for i in range(5)]
+
+    async def snapshot(actor_id: int, slug: str) -> None:
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.raw = {"javdatabase": {"name": "x", "provider_ids": {"javdatabase": slug}}, "_note": {"k": 1}}
+        await repo.save_actor(actor)
+
+    await snapshot(others[0], "Sakura-Ayame")
+    assert [c.actor_id for c in (await repo.find_page_claims(me, PAGE))["javdatabase"]] == [others[0]]
+    async with repo._session() as session:
+        index = actor_page_index(session)
+    read = index.rows_read
+    for _ in range(3):
+        await repo.find_page_claims(me, PAGE)
+    assert index.rows_read == read
+
+    await snapshot(others[1], "https://www.javdatabase.com/idols/sakura-ayame/")
+    await snapshot(others[0], "someone-else")
+    assert [c.actor_id for c in (await repo.find_page_claims(me, PAGE))["javdatabase"]] == [others[1]]
+    assert index.rows_read == read + 2
+
+
+async def test_rolled_back_snapshot_is_not_indexed(repo: Repository) -> None:
+    me = await _actor(repo, "佐倉あやめ")
+    other = await _actor(repo, "桜あやめ")
+    assert await repo.find_page_claims(me, PAGE) == {}
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, other)
+        assert actor is not None
+        actor.raw = {"javdatabase": {"provider_ids": {"javdatabase": "sakura-ayame"}}}
+        session.add(actor)
+        await session.flush()
+        await session.rollback()
+    assert await repo.find_page_claims(me, PAGE) == {}

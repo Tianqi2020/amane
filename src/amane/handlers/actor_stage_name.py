@@ -33,14 +33,14 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
-from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
-from .nfo_field_sync import nfo_sync_payload
+from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
 
@@ -49,8 +49,8 @@ __all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_fi
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
 
-UNBACKED_PAGE = "本演员的影片与这一页的作品表对不上, 页面主名也不是她的展示名 (或是通用名)"
-"""(fork) 本演员自己对 sougouwiki 页没有身份证据时记进待审的冲突说明 (``StageNameUpdater._page_backs``)."""
+UNBACKED_PAGE = "本演员的影片与这一页的作品表对不上 (或页面没列作品、主名又不是她的全名展示名)"
+"""(fork) 本演员自己对 sougouwiki 页没有身份证据时记进待审的冲突说明 (``StageNameUpdater.page_backs``; 重审同口径)."""
 
 
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
@@ -116,9 +116,12 @@ class StageNameUpdater:
         single = self._config.actor_single_source_min
         return single if 0 < single < MIN_MERGE_FILMS else MIN_MERGE_FILMS
 
-    def profile_backs(self, meta: ActorMetadata) -> bool:
+    def profile_backs(self, meta: ActorMetadata, evidence: int) -> bool:
         """(fork) 单一信息源放宽 (``actor_single_source_min`` 开着) 时, 页面不是占位 (有资料项或头像) 就不再要求独立作品数 (用户 12-18 #9:
-        「只有一个信息源, 不是只有名字、没资料没头像查不到作品的占位, 都可以使用, 除非跟其他信息源冲突」); 连接强弱与冲突 (性别 / 名单分列) 照旧要查."""
+        「只有一个信息源, 不是只有名字、没资料没头像查不到作品的占位, 都可以使用, 除非跟其他信息源冲突」); 连接强弱与冲突 (性别 / 名单分列) 照旧要查.
+        (审查第 3 轮) 页面列了作品却没有一部是对方的 (``evidence`` 为 0): 资料再全也不算, 照旧要第二条证据."""
+        if meta.film_numbers and evidence == 0:
+            return False
         return 0 < self._config.actor_single_source_min < MIN_MERGE_FILMS and has_real_profile(meta)
 
     def single_source_note(self, evidence: int, *, profile: bool = False) -> str:
@@ -137,10 +140,10 @@ class StageNameUpdater:
             return True
         return await self._evidence(actor_id, await self._page_entity_ids(meta), meta.film_numbers) >= 1
 
-    async def apply(self, actor_id: int, meta: ActorMetadata) -> StageNameOutcome:
+    async def apply(self, actor_id: int, meta: ActorMetadata, *, sync_nfo: bool = False) -> StageNameOutcome:
         """切换展示名为最新艺名, 并处理标题里其它艺名对应的别的演员 (独立作品够多并入, 否则待审).
 
-        演员的别名被锁时一概不动 (切换展示名会改别名行).
+        演员的别名被锁时一概不动 (切换展示名会改别名行). ``sync_nfo``: 用户发起的, 改名 / 合并后同步媒体库的 NFO (``nfo_follow.py``).
         """
         actor = await self._repo.get_actor(actor_id)
         if actor is None:
@@ -152,7 +155,7 @@ class StageNameUpdater:
         page_ids = await self._page_entity_ids(meta)
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         # (fork) 自动合并还要本演员自己对这一页有身份证据, 否则只提待审 (3130 Alice 经通用名页的别名链并掉 鈴木ありす)
-        unbacked = [] if await self._page_backs(actor, meta) else [UNBACKED_PAGE]
+        unbacked = [] if await self.page_backs(actor, meta) else [UNBACKED_PAGE]
         final = actor.name
         handled: set[int] = set()
 
@@ -185,7 +188,7 @@ class StageNameUpdater:
                 if renamed is not None:
                     final = current
                     outcome.renamed += 1
-                    await self._queue_sync(renamed.change)
+                    await self._follow_nfo(renamed.change, sync_nfo)
             else:
                 assert holder.id is not None
                 handled.add(holder.id)
@@ -196,7 +199,7 @@ class StageNameUpdater:
                     conflict = [*check.hard, *unbacked]
                     # 先看连接强弱 (与重审同口径: 弱连接不提也不并), 再看冲突
                     need = self.merge_min_films
-                    backed = self.profile_backs(meta)
+                    backed = self.profile_backs(meta, own_evidence)
                     skip = (  # 弱连接 (多人共用的短别名) 照旧不提也不并: 单一信息源放宽的只是作品数, 不是连接强弱
                         own_evidence < MIN_MERGE_FILMS
                         and await self._link_weakness(holder, meta, own_evidence, actor.name) is not None
@@ -230,7 +233,7 @@ class StageNameUpdater:
                             final = current
                             outcome.merged += 1
                             outcome.actor_id = holder.id
-                            await self._queue_sync(merged.change)
+                            await self._follow_nfo(merged.change, sync_nfo)
                     else:
                         await self._add_pending(outcome, [actor.name, holder.name], conflict)
 
@@ -253,7 +256,7 @@ class StageNameUpdater:
                     else:
                         outcome.shared_alias_skipped += 1
                     continue
-                backed = self.profile_backs(meta)
+                backed = self.profile_backs(meta, evidence)
                 reason = (
                     "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同"
                     if evidence >= self.merge_min_films or backed
@@ -286,7 +289,7 @@ class StageNameUpdater:
                         outcome.merged += 1
                         if canonical != final:  # 并进了对方 (它的名字留下), 之后这个人就是对方那条
                             final, outcome.actor_id = canonical, other.id
-                        await self._queue_sync(merged.change)
+                        await self._follow_nfo(merged.change, sync_nfo)
                 elif sound:
                     await self._add_pending(outcome, [final, other.name])
                 else:
@@ -325,14 +328,14 @@ class StageNameUpdater:
             trusted_snapshots(actor.raw, {r.site: r.status for r in records}), meta, actor.name, credited
         )
 
-    async def _page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:
-        """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部, 或页面主名就是她的展示名且不是通用名 (``is_generic_name``).
-        没有时这一页带出的合并只提待审 (``UNBACKED_PAGE``)."""
+    async def page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:
+        """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部; 页面没列作品时, 主名就是她的展示名且不是通用名 (``is_generic_name``) 也算.
+        没有时这一页带出的合并只提待审 (``UNBACKED_PAGE``). (审查第 3 轮) 页面列了作品却与她零重合, 主名是全名也不算: 可能是同名的另一个人."""
         assert actor.id is not None
-        if meta.name and match_key(meta.name) == match_key(actor.name) and not is_generic_name(actor.name):
-            return True
-        films = await self._repo.get_actor_film_numbers(actor.id)
-        return bool(meta.film_numbers) and common_film_count(films, meta.film_numbers) >= 1
+        if meta.film_numbers:
+            films = await self._repo.get_actor_film_numbers(actor.id)
+            return common_film_count(films, meta.film_numbers) >= 1
+        return bool(meta.name) and match_key(meta.name) == match_key(actor.name) and not is_generic_name(actor.name)
 
     def _merged_name(self, final: str, other: str, meta: ActorMetadata) -> str:
         """(fork) 合并后的展示名: 本演员的名字是通用名、而对方的名字是页面标题里的全名时取对方的, 否则取本演员的."""
@@ -441,13 +444,8 @@ class StageNameUpdater:
         if await self._repo.add_pending_facet_dedup(draft) is not None:
             outcome.pending += 1
 
-    async def _queue_sync(self, change: FacetChange) -> None:
-        """改名或合并后提交 NFO 同步 (``facet_dedup.sync_nfo`` 开着时)."""
-        if not self._config.sync_nfo:
-            return
-        payload = nfo_sync_payload(change.renames, change.metadata_ids)
-        if payload is not None:
-            await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
+    async def _follow_nfo(self, change: FacetChange, sync_nfo: bool) -> None:
+        await follow_nfo(self._repo, change, sync_nfo=sync_nfo, enabled=self._config.sync_nfo)
 
     async def _alias_is_shared(self, name: str, ignore: Collection[str] = ()) -> bool:
         return await alias_is_shared(self._repo, name, ignore=ignore)

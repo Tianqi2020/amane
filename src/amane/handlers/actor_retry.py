@@ -7,6 +7,8 @@
 - 每 ``POLL_SECONDS`` (10 分钟) 一轮; 任务队列暂停、或排队的演员刮削多于 ``BUSY_QUEUED`` (20) 个时这一轮不排; 每轮最多 ``BATCH`` (20) 个;
 - 对象: 快照带失败类 ``_stale`` 标记、冷却已过 (``retry_decision == "retry"``) 的 (演员, 站); 「查无此人 / 没有可用资料」(``not_found`` /
   ``no_usable_metadata``) 不是请求问题, 不排 (它们走每月更新);
+- 从没取到过的站失败时没有快照可标: ``actor_first_fetch.py`` 在 ``actor_site_retries`` 记 0 次, 这里一并重排;
+- 整站不通时只探路: 某站上一轮排的没有一位取到, 这一轮只排一位 (``probe_only_sites``), 恢复后再成批排. 否则一次封锁就把全部演员的次数用完;
 - 每位演员每站最多 ``MAX_RETRIES`` (3) 次, 次数落库 (``actor_site_retries``); 站点后来取到了 (标记消失) 清零;
 - 退避 (B4): 距上次排的时刻满 ``BACKOFF`` (1 / 6 / 24 小时) 才再排; 同一演员已有排队 / 在跑的演员刮削时不排、不计次数 (只数真正新建的);
   同一演员多个站到期时合成一条 ``only_sites=[...]``;
@@ -17,16 +19,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
 
-from ..aggregate.stale import is_failure_reason, retry_decision, stale_reason
+from ..aggregate.stale import DEFAULT_COOLDOWN, is_failure_reason, retry_decision, stale_reason
 from ..db.models import TaskStatus
 from ..db.task_group_context import as_system_origin
 from ..enums import TaskType
+from .actor_first_fetch import NOT_REQUEST_PROBLEMS
 from .actor_site_backfill import CrawlerSource, sync_new_profile_sites
 from .models import ActorScrapePayload
 
@@ -43,8 +46,30 @@ PRIORITY = -2
 MAX_RETRIES = 3
 BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
 """第 n 次 (n >= 1) 排过之后要等多久才排下一次 (同影片兜底的 ``rescue_backoff.BACKOFF`` 档位); 超过档数沿用最后一档."""
-NOT_REQUEST_PROBLEMS = frozenset({"not_found", "no_usable_metadata"})
-"""页面本身没有这个人 / 没有可用资料: 重试没有意义."""
+
+
+def probe_only_sites(
+    last_round: Mapping[str, Collection[int]], failing: Collection[tuple[int, str]], busy: Collection[int]
+) -> set[str]:
+    """还没恢复的站: 上一轮排过的演员里, 跑完的没有一位取到 (都没跑完也算没恢复)."""
+    return {
+        site
+        for site, ids in last_round.items()
+        if ids and all((actor_id, site) in failing for actor_id in ids if actor_id not in busy)
+    }
+
+
+def limit_probes(
+    due: Mapping[int, Collection[str]], probing: Collection[str], tried: Callable[[int, str], int]
+) -> dict[int, list[str]]:
+    """``probing`` 里的站各只留一位演员 (排过次数最少的先), 其余站照旧."""
+    chosen = {
+        site: min((actor_id for actor_id, sites in due.items() if site in sites), key=lambda i: (tried(i, site), i))
+        for site in probing
+        if any(site in sites for sites in due.values())
+    }
+    kept = {i: sorted(s for s in sites if chosen.get(s, i) == i) for i, sites in due.items()}
+    return {i: sites for i, sites in kept.items() if sites}
 
 
 def _aware(value: datetime) -> datetime:
@@ -59,13 +84,19 @@ def retry_due(retries: int, last_retry_at: datetime | None, now: datetime) -> bo
 
 
 async def schedule_actor_retries(
-    repo: Repository, hot: HotSettings, *, now: datetime | None = None, limit: int = BATCH
+    repo: Repository,
+    hot: HotSettings,
+    *,
+    now: datetime | None = None,
+    limit: int = BATCH,
+    last_round: dict[str, set[int]] | None = None,
 ) -> int:
     """为到期的失败站点排只请求这些站的演员刮削; 返回排了几个任务.
 
     - 同一演员有多个站到期时合成一条 ``only_sites=[站, ...]``;
     - 按上次排的时刻退避 (``BACKOFF``), 避免每轮 (10 分钟) 都给次数 +1;
-    - 同一演员已有排队中 / 在跑的演员刮削时这一轮不排、不计次数 (并入已有任务的不算新建).
+    - 同一演员已有排队中 / 在跑的演员刮削时这一轮不排、不计次数 (并入已有任务的不算新建);
+    - ``last_round`` (站 → 上一轮排过的演员, 调度器持有, 就地更新): 给出时整站不通的站只探一位.
     """
     if not hot.actor_scraping.auto_scrape:
         return 0
@@ -87,11 +118,23 @@ async def schedule_actor_retries(
             ):
                 continue
             due.setdefault(actor_id, []).append(site)
-    # 站点后来取到了 (不再带失败标记): 次数清零
+    enabled = {str(site) for site in hot.actor_scraping.profile_sites}
+    for actor_id, site in sorted(await repo.never_fetched_pairs(pair for pair in state if pair not in failing)):
+        failing.add((actor_id, site))
+        retries, last = state[(actor_id, site)]
+        rested = stamp >= _aware(last) + DEFAULT_COOLDOWN if retries <= 0 else retry_due(retries, last, stamp)
+        if site in enabled and retries < MAX_RETRIES and rested:
+            due.setdefault(actor_id, []).append(site)
+    # 站点后来取到了 (有快照且不再带失败标记): 次数清零
     await repo.clear_actor_site_retries([pair for pair in state if pair not in failing])
     if not due:
         return 0
     busy = await repo.active_actor_scrape_ids()
+    if last_round is not None:
+        free = {actor_id: sites for actor_id, sites in due.items() if actor_id not in busy}
+        due = limit_probes(
+            free, probe_only_sites(last_round, failing, busy), lambda i, s: state.get((i, s), (0, None))[0]
+        )
     picked = [actor_id for actor_id in sorted(due) if actor_id not in busy][:limit]
     if not picked:
         return 0
@@ -102,6 +145,9 @@ async def schedule_actor_retries(
             priority=PRIORITY,
         )
     await repo.mark_actor_sites_retried([(i, site) for i in picked for site in sorted(due[i])], now=stamp)
+    if last_round is not None:
+        for site in {site for i in picked for site in due[i]}:
+            last_round[site] = {i for i in picked if site in due[i]}
     return len(picked)
 
 
@@ -121,6 +167,8 @@ class ActorRetryScheduler:
         self._worker_paused = worker_paused
         self._poll = poll_seconds
         self._task: asyncio.Task[None] | None = None
+        self._last_round: dict[str, set[int]] = {}
+        """每站上一轮排过的演员, 判断整站是否恢复; 只在内存里, 重启后第一轮照常成批排."""
 
     def start(self) -> None:
         if self._task is None:
@@ -157,7 +205,7 @@ class ActorRetryScheduler:
                 await sync_new_profile_sites(self._repo, self._get_hot(), self._crawlers)
         except Exception:
             logger.warning("actor site backfill failed", exc_info=True)
-        queued = await schedule_actor_retries(self._repo, self._get_hot())
+        queued = await schedule_actor_retries(self._repo, self._get_hot(), last_round=self._last_round)
         if queued:
             logger.info("actor site retries queued", count=queued)
         return queued

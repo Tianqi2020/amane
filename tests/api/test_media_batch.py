@@ -90,6 +90,7 @@ class TestMediaBatchRestoreNfo:
             "ambiguous": [ids[2]],
             "failed": [],
             "missing": [999_999],
+            "held": [],
         }
         assert (restored_dir / "ABC-001.nfo").read_text(encoding="utf-8") == "原件"
         assert not (restored_dir / "ABC-001.nfo.bak").exists()

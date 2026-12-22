@@ -7,6 +7,7 @@ from amane.llm.term_guard import (
     PLACEHOLDER_NOTE,
     glossary_note,
     has_placeholders,
+    lost_glossary,
     protect,
     unromanized_glossary,
 )
@@ -142,6 +143,17 @@ def test_unromanized_glossary_warns_only_when_name_vanished_without_latin() -> N
     assert unromanized_glossary("マドンナ出品。", ["マドンナ"]) == []
     assert unromanized_glossary("出品。", ["SODクリエイト"]) == []  # 非纯片假名不判
     assert glossary_note(["b", "a", "b"]) == glossary_note(["a", "b"])  # 排序去重, 提示词稳定
+
+
+def test_lost_glossary_flags_title_like_names_that_were_paraphrased() -> None:
+    """(fork) 片名式的系列名被意译 (素人ホイホイえろきゅん -> 素人诱惑美少年) 要查出来; 原样保留、字间多一个空格不算丢;
+    全片假名名字 (可写成拉丁字母)、太短的名字、空名字不判."""
+    series = "素人ホイホイえろきゅん"
+    assert lost_glossary("素人诱惑美少年第2弹", [series]) == [series]
+    assert lost_glossary(f"{series}第2弹", [series]) == []
+    assert lost_glossary("素人ホイホイ えろきゅん第2弹", [series]) == []
+    assert lost_glossary("玛当劳出品", ["マドンナ", "AB", "", "  "]) == []  # 片假名 / 太短 / 空
+    assert lost_glossary("没有", ["SODクリエイト", "SODクリエイト"]) == ["SODクリエイト"]  # 去重
 
 
 def test_known_names_in_matches_names_containing_spaces() -> None:

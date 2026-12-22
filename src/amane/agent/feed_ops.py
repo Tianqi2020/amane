@@ -384,6 +384,12 @@ def build_feed_ops_capability() -> Capability[AgentDeps]:
             )
         except ValueError as exc:
             return {"error": str(exc)}
+        if (hidden := await ctx.deps.repo.hidden_films()) is not None:  # (fork) 暂停处理的条目不给大模型
+            rows = [
+                (item, metadata_id)
+                for item, metadata_id in rows
+                if not (hidden.asks_about(item.title or "") or hidden.asks_about(item.number or ""))
+            ]
         out = FeedItemListResult(
             items=[_feed_item_info(item, metadata_id) for item, metadata_id in rows],
             total=total,

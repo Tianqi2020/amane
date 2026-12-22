@@ -223,6 +223,8 @@ class FacetItem(BaseModel):
     count: int
     #: 不支持收藏的分类恒为假.
     is_favorite: bool = False
+    #: (fork, 12-21 系列门槛) 仅系列: 系列还没激活 (本库没弃置的影片只有 1 部, 「1 部, 未成系列」); 别的分类恒为假.
+    inactive: bool = False
 
 
 class FacetRename(BaseModel):
@@ -253,6 +255,16 @@ class RuleChange(BaseModel):
     after_target: str | None = None
 
 
+class MovedActorProtections(BaseModel):
+    """(fork, 审查第 5 轮) 合并时从被并方改挂到留下那位的用户决定 (``repos/actor_protections.py``); 撤销合并时还回去."""
+
+    corrections: list[dict[str, Any]] = Field(default_factory=list)
+    """还原过的与现行手填编号的 ``actor_corrections`` 行."""
+    trusted_sites: list[dict[str, Any]] = Field(default_factory=list)
+    added_sites: list[str] = Field(default_factory=list)
+    """``trusted_sites`` 里留下那位原来没有、这次加上的."""
+
+
 class FacetChange(BaseModel):
     """改名 / 合并的结果: 实体项, 以及受影响影片与名字变化 (撤销与同步 NFO 要用)."""
 
@@ -265,6 +277,8 @@ class FacetChange(BaseModel):
     """演员: 并入目标的别名行."""
     source_aliases: dict[str, list[str]] = Field(default_factory=dict)
     """演员: 被并掉的演员展示名 → 它原来的别名 (撤销时挂回去)."""
+    actor_protections: dict[str, MovedActorProtections] = Field(default_factory=dict)
+    """(fork) 演员: 被并掉的演员展示名 → 改挂到目标的用户决定."""
     rule_changes: list[RuleChange] = Field(default_factory=list)
     """爬取侧分类: 本次写下或改写的规则, 按发生顺序 (撤销时倒着还原)."""
 
@@ -381,6 +395,9 @@ class FacetNameSources(BaseModel):
     films: list[FacetNameFilm]
 
 
+PENDING_EVIDENCE_KEY = "evidence"
+"""(fork, 审查第 3 轮) 待审行 ``affected`` 里的键: 这一对的各条证据 ``[{"source", "reason"}]``, 第一条就是行上的来源; 只有一条时不记."""
+
 BATCH_HOLD_KEY = "batch_hold"
 """待审行 ``affected`` 里记「不进建议批量确认」原因的键 (``FacetGroupDraft.batch_hold``)."""
 
@@ -451,6 +468,10 @@ class MergeRecord(BaseModel):
     """标签: 合并后译名表里跟着改名的行改动前的值; 合并时的译名表跟随结束后才写入."""
     actor_archive: ActorMergeArchive | None = None
     """演员: 合并前双方的存档 (只有要求存档的合并才有, 见 ``merge_facet_group(archive_actors=True)``); 撤销按它还原."""
+    actor_protections: dict[str, MovedActorProtections] = Field(default_factory=dict)
+    """(fork) 演员: 被并掉的名字 → 合并时改挂走的用户决定 (还原过的值、手填编号、可信站); 撤销时还回去."""
+    series_activated: dict[str, datetime] = Field(default_factory=dict)
+    """(fork) 系列: 被并掉的名字合并前的激活时间 (没激活的不记); 撤销时建回的实体带上它 (激活只升不降)."""
 
 
 class UndoConflictError(ValueError):

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from PIL import Image
 from sqlmodel import delete
 
 from amane.db.models import Actor, ActorFieldReviewKind, FacetKind, Task, TaskType
+from amane.db.repo_types import WriteMode
 from amane.db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from amane.enums import ActorGender
 from amane.handlers.models import ActorScrapePayload
@@ -397,6 +398,7 @@ class TestActorIdentityApi:
         actors, _ = await repo.list_facets(FacetKind.ACTOR)
         actor_id = next(a.id for a in actors if a.name == "Someone")
         assert actor_id is not None
+        await repo.update_actor(actor_id, raw={"minnano": {"name": "別人", "source_url": "https://example.com/a/1"}})
         await repo.replace_actor_identity_records(
             actor_id,
             [
@@ -430,6 +432,7 @@ class TestActorIdentityApi:
         assert resp.status_code == 200
         body = resp.json()
         assert body["records"][0]["site"] == "minnano" and body["records"][0]["detail"] == {"films_in_window": 5}
+        assert body["records"][0]["source_url"] == "https://example.com/a/1"
         assert body["reviews"][0]["field"] == "birthday" and body["reviews"][0]["status"] == "pending"
         assert (await client.get("actors/99999/identity")).status_code == 404
 
@@ -471,3 +474,20 @@ async def test_recompute_queues_offline_scrapes(
 async def test_recompute_rejects_a_malformed_body(client: AsyncClient) -> None:
     resp = await client.post("actors/recompute", json={"only_with_works": "maybe"})
     assert resp.status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_null_provider_ids_never_crash(client: AsyncClient, repo: Repository) -> None:
+    """(fork, 审查第 5 轮) 编号传空值: 接口回 422 (该列不许空), 助手工具走的仓库层当作清空, 都不抛 TypeError."""
+    async with repo._write_session() as session:
+        actor = Actor(name="虚构演员", provider_ids={"tmdb": "1"})
+        session.add(actor)
+        await session.commit()
+        await session.refresh(actor)
+    assert actor.id is not None
+    assert (await client.patch(f"actors/{actor.id}", json={"provider_ids": None})).status_code == 422
+    empty = await client.patch(f"actors/{actor.id}", json={"provider_ids": {}})
+    assert empty.status_code == 200 and empty.json()["provider_ids"] == {}
+    updates: dict[str, Any] = {"provider_ids": None}
+    updated = await repo.update_actor(actor.id, mode=WriteMode.MANUAL, **updates)
+    assert updated is not None and updated.provider_ids == {}

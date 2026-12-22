@@ -13,9 +13,9 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 
 from ..parsing.actor_name import split_actor_aliases
-from .actor_merge import ActorEntity, is_alias_note
+from .actor_merge import ActorEntity, is_alias_note, is_note_word, live_web_cast_lists
 
-__all__ = ["GIVEN_KANA_MAX", "GIVEN_LATIN_MAX", "given_fits", "given_only", "is_given_name"]
+__all__ = ["GIVEN_KANA_MAX", "GIVEN_LATIN_MAX", "given_fits", "given_only", "is_given_name", "web_credits"]
 
 GIVEN_KANA_MAX = 4
 """只写名的假名署名最多几个字: 艺名的名多为两到三个假名, 再长的多半是整个艺名."""
@@ -65,3 +65,14 @@ def given_fits(
         for name in given_names
         if name
     )
+
+
+def web_credits(raw: Mapping[str, object]) -> list[tuple[str, ...]]:
+    """同片网上来源 (不含旧 NFO) 名单里的每个署名: ``(括号外的写法, 括号里的写法...)``, 注记不算. 一个署名里的几个写法是同一个人."""
+    credits: dict[tuple[str, ...], None] = {}
+    for names in live_web_cast_lists(raw):
+        for name in names:
+            head, spelled = split_actor_aliases(name)
+            if head:
+                credits[(head, *(s for s in spelled if not is_note_word(s)))] = None
+    return list(credits)

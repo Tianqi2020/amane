@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import pytest_asyncio
 from pydantic import ValidationError
 
 from amane.cloud115.api import Cloud115Api, Cloud115LoginApp, LoginLost, Session
@@ -24,6 +25,13 @@ if TYPE_CHECKING:
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _holds_ready(repo: Repository) -> None:
+    """(fork) 暂停处理清单就绪 (没有要暂停的), 否则这类流程不执行."""
+    await repo.initialize_processing_holds()
+
 
 SESSION = Session(
     cookies={"UID": "1_T1_x", "CID": "c", "SEID": "s"},

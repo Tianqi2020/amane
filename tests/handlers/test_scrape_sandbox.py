@@ -641,9 +641,13 @@ async def test_conflict_fallback_still_voids_old_nfo_witness_marks(
 ) -> None:
     """重判冲突退回沿用旧标记时, 沿用的只是站与站之间的标记: 12-15 那批没写依据、只和旧 NFO 冲突的标记照样作废 (那个站照常供值)."""
     jdb = "javdb"
+    # 补认口径 (12-21 系列门槛): 系列名只有第三方给时, 要库里别的片上官方给过同名系列、且相似点够才取; 这里放一部同片商同前缀的官方片
+    await repo.upsert_metadata(
+        number="MOON-001", studio="Studio B", raw={"dmm": {"title": "前作", "series": "真夜中シリーズ"}}
+    )
     data = {
         DMM: yonaka(directors=["マサルパンサー"]),
-        BUS: yonaka(studio="Studio B"),
+        BUS: yonaka(studio="Studio B", series="真夜中シリーズ"),
         jdb: yonaka(series="真夜中シリーズ"),
     }
     metadata_id = await _scrape(repo, resource_store, data)
@@ -730,8 +734,6 @@ def test_voided_witness_marks_are_skipped_by_the_conflict_guard() -> None:
         ({"basis": "file_witness", "conflicts_with": ["javbus"]}, True),
         # 12-15 那批没写 basis: 冲突对象只有旧 NFO 的同样作废
         ({"conflicts_with": ["file_witness"], "dimensions": ["runtime", "actors", "title"]}, True),
-        # 与别的站一起判的: 去掉旧 NFO 后站与站的冲突仍在, 不作废
-        ({"conflicts_with": ["file_witness", "javbus"], "dimensions": ["date"]}, False),
         ({"basis": "user_witness", "conflicts_with": ["file_witness"]}, False),
         ({"conflicts_with": [], "dimensions": ["date"]}, False),
         ({"dimensions": ["date"]}, False),
@@ -758,6 +760,141 @@ def test_user_witness_marks_are_not_voided() -> None:
     assert ScrapeHandler._voided_witness_marks(old) == ["javdb"]
     assert check(SimpleNamespace(field_sources={"title": "dmm"}, witness=None), old)
     assert check(SimpleNamespace(field_sources={"title": "javdb"}, witness=None), old) == []
+
+
+@pytest.mark.parametrize(
+    "conflicts", [["file_witness", "javbus"], ["javbus", "file_witness", "avwiki"]], ids=["one-site", "two-sites"]
+)
+def test_marks_judged_with_a_web_site_still_guard_the_identity_fields(conflicts: list[str]) -> None:
+    """(fork) 旧 NFO 与网上的站一起判出的排除 (27ID-009 的 javdb): 站与站之间的冲突仍在, 身份字段改取自这个站时照旧算冲突;
+    标记里的旧 NFO 依据要去掉, 所以仍列进要改写的站."""
+    from types import SimpleNamespace
+
+    old = {"javdb": {"_identity": {"state": "excluded", "conflicts_with": conflicts, "dimensions": ["date"]}}}
+    check: Any = ScrapeHandler._rejudge_conflict
+    for name in ("title", "studio", "release", "runtime"):
+        assert check(SimpleNamespace(field_sources={name: "javdb"}, witness=None), old), name
+    assert check(SimpleNamespace(field_sources={"title": "javbus"}, witness=None), old) == []
+    assert ScrapeHandler._voided_witness_marks(old) == ["javdb"]
+
+
+JDB = "javdb"
+_WRONG_FILM = {
+    "title": "愛しのお嬢さんを呼んだらやってきた奥さま",
+    "actors": ["丙野花"],
+    "studio": "別の会社",
+    "release": "2018-08-01",
+    "runtime": 120,
+    "directors": ["別の片の監督"],
+}
+_RIGHT_FILM = {
+    "title": "人間の牧場のような物語その二",
+    "actors": ["甲野花", "乙野花"],
+    "studio": "正しい会社",
+    "release": "2019-02-22",
+    "runtime": 144,
+}
+
+
+async def _one_against_one(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, file_minutes: float | None
+) -> tuple[int, ScrapeHandler]:
+    """27ID-009 形状: 库里的值取自 javbus (144 分), javdb 是另一部片 (120 分), 它的旧排除标记是旧 NFO 与 javbus 一起判的; 取值顺序 javdb 在前."""
+    from amane.db.models import MediaFileStatus
+    from tests.helpers import NUMBER_ONLY_TEMPLATE
+
+    data = {
+        JDB: MediaMetadata.model_validate({"number": NUMBER, **_WRONG_FILM}),
+        BUS: MediaMetadata.model_validate({"number": NUMBER, **_RIGHT_FILM}),
+    }
+    metadata_id = await _scrape(repo, resource_store, {BUS: data[BUS]})
+    await repo.upsert_metadata(
+        number=NUMBER,
+        raw={
+            **(await _raw_of(repo, metadata_id)),
+            JDB: {
+                **data[JDB].source_dump(),
+                IDENTITY_MARK: identity_mark(
+                    "excluded",
+                    "2026-12-15T15:52:15+00:00",
+                    {
+                        "site": JDB,
+                        "conflicts_with": [BUS, "file_witness"],
+                        "dimensions": ["date", "runtime"],
+                        "main_sites": [BUS, "file_witness"],
+                    },
+                ),
+            },
+        },
+    )
+    if file_minutes is not None:
+        lib = await repo.create_library(
+            video_template=NUMBER_ONLY_TEMPLATE, name="lib", path=str(tmp_path / "lib"), write_nfo=False
+        )
+        assert lib.id is not None
+        await repo.create_media_file(
+            lib.id,
+            path=str(tmp_path / "lib" / f"{NUMBER}.mp4"),
+            number=NUMBER,
+            status=MediaFileStatus.SCRAPED,
+            metadata_id=metadata_id,
+            duration=file_minutes * 60,
+        )
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([JDB, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    return metadata_id, handler
+
+
+async def _raw_of(repo: Repository, metadata_id: int) -> dict[str, Any]:
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    return dict(meta.raw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_minutes", [143.6, None], ids=["file-matches-one-site", "no-file-duration"])
+async def test_one_against_one_never_turns_the_film_into_the_excluded_one(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    tmp_path: Path,
+    file_minutes: float | None,
+) -> None:
+    """27ID-009: 重算与采用后标题 / 片商 / 发行日 / 片长都不变成被排除的那部; 有文件片长时由吻合的站胜出 (不算冲突), 没有时旧的站间标记挡回重判.
+    采用后标记里不再有旧 NFO, 再重算一遍不再报要改写."""
+    metadata_id, handler = await _one_against_one(repo, resource_store, tmp_path, file_minutes)
+    before = await repo.get_metadata(metadata_id)
+    assert before is not None
+    payload = ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True)
+
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(payload)
+    assert sb.outcome is not None
+    assert bool(sb.outcome.rejudge_conflict) is (file_minutes is None)
+    assert (sb.outcome.metadata.title, sb.outcome.metadata.runtime) == (before.title, before.runtime)
+    assert sb.outcome.metadata.directors == [] and sb.outcome.voided_witness_marks == [JDB]
+
+    result = await handler.handle(payload.model_copy(update={"offline": True}))
+    assert result.success
+    after = await repo.get_metadata(metadata_id)
+    assert after is not None
+    for name in ("title", "studio", "release", "runtime", "directors", "actors"):
+        assert getattr(after, name) == getattr(before, name), name
+    mark = after.raw[JDB][IDENTITY_MARK]
+    assert mark["state"] == "excluded" and mark["conflicts_with"] == [BUS]
+    assert "file_witness" not in str(mark)
+    assert after.raw[JDB]["title"] == _WRONG_FILM["title"]  # 快照本身照旧保留
+
+    again = await _sandbox_for(repo, layers[1], metadata_id)
+    with sandbox(again), offline.offline_gate(again.gate):
+        await handler.handle(payload)
+    assert again.outcome is not None and again.outcome.voided_witness_marks == []
 
 
 @pytest.mark.asyncio
@@ -930,3 +1067,13 @@ async def test_sandbox_lists_undecided_masks_and_recompute_detail_carries_the_ca
     cmp = store_api.compare(current, sb.outcome, HotSettings().rating)
     assert "title" in cmp.changed and cmp.detail["title"]["unmask_review"] == review
     assert "unmask_review" not in cmp.detail.get("studio", {})
+
+
+def test_voided_witness_marks_only_count_sites_judged_again_this_time() -> None:
+    """(fork) 这次没重新判的站 (过期的兜底站等) 旧标记没被改写, 不算作废, 否则采用后每次重算都再报一次差异."""
+    from amane.aggregate.identity import WITNESS_BASIS
+
+    mark = {"state": "excluded", "conflicts_with": ["avbase"], "basis": WITNESS_BASIS}
+    old = {"javdatabase": {"_identity": mark}, "javdb": {"_identity": mark}}
+    assert ScrapeHandler._voided_witness_marks(old, {"javdb"}) == ["javdb"]
+    assert ScrapeHandler._voided_witness_marks(old) == ["javdatabase", "javdb"]

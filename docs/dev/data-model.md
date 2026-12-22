@@ -122,7 +122,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 每个 Library 持有 `move_mode` (move / copy / hardlink / symlink)、一组按资源类型独立的路径模板与整理默认 (`write_nfo` / `copy_resources`), 因此同一进程里各库可以不同; 剧照另有一个文件名模板. `copy_resources` 与刮削热配置 `scraping.download_resources` 共用 `DownloadableResource` 枚举但互不读写 — 前者控制复制到库路径, 后者控制写入 Resource 目录. ORGANIZE payload 上对应字段为 `None` 时在执行时取去向库设置 (提交时不快照), 非空则对该次任务全部文件生效.
 
-整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空为系列片), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 单集库的任一模板不得引用 `{series}` (无系列时渲染为 Unknown), 保存时按合并后的最终状态拒绝, 判定见 `organize/path_templates.py::single_library_series_template_error`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
+整理去向 (`series_kind` / `organize_target_id` / `misfit_target_id`): 目标是库 id, 无外键, 删库时应用层置空. 放错库只看条目 `metadata.series` (去空白后非空、且系列已激活为系列片; 系列只有 1 部时按单集片算, 见下「系列门槛」), 规则见 `organize/misfit.py`, 组合约束见 `db/repos/libraries.py::_validate_organize_targets`. 单集库的任一模板不得引用 `{series}` (无系列时渲染为 Unknown), 保存时按合并后的最终状态拒绝, 判定见 `organize/path_templates.py::single_library_series_template_error`. 设了去向的库必须用移动: 复制 / 链接会让同一文件在两个库各留一行, 本功能不支持. 写入请求另可只写 `*_target_path` (与 id 互斥; 空串 / null 清空): 文件夹正好是某库的根就复用, 否则同一写事务里按本库配置新建去向库 (只整理、不监控、模板按布局改写, 规则见 `organize/target_library.py`), 目录在其余校验通过后经 `library/fsops.py` 创建, 响应回显去向库的根目录.
 
 `trailer_pattern` 只在库上: 对**文件名 (含扩展名)** 做正则搜索, 命中则 REFRESH 扫描与 watcher 都不把该文件当正片入库; 空串关闭. `min_file_size` (字节, 默认 0 关闭) 只过滤**扫描视频**: 只比较白名单内视频的磁盘大小, 与登记共用 `library/rules.py::media_file_size`, 不读库内快照. 低于阈值与文件黑名单同语义: REFRESH / watcher 不入库, 整库扫描列为清理候选.
 
@@ -151,6 +151,12 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 `link_template` 为空则不创建链接, 非空时 ORGANIZE 在视频就位后按该模板写一条指向真实视频的链接 (`link_mode=strm` 写 `.strm`, `symlink` 做符号链接). 链接必须在库外, 否则 REFRESH 会把链接再扫描为媒体. `.strm` 正文由库级 `strm_content_template` 决定 (空则写一行视频绝对路径); 模板引用 `{video_relpath}` 且整理后路径不在本库内时失败, 不写出错误正文. 默认附属模板用 `{link_dir}`, 因此填链接模板后 NFO / 海报自动跟随链接.
 
 模板语言在 `organize/template.py`, 只约束以下几点: 占位符分相位注入 (`metadata` → file 相位 → `apply_video` → `apply_link`), file 相位未检出是**空串**不是 `Unknown`; `{index}` / `{index_padded}` 不在这些相位里, 只在剧照文件名模板的写盘渲染中有值 (补零宽度取本轮张数位数), 其它模板输出 `Unknown`, 因此剧照文件名由复制阶段渲染并依赖 `ResolvedPaths.context` 携带同一份取值, 不由 `resolve_paths` 产出; 渲染时把 `{title}` / `{actor}` 等分量截到 200 UTF-8 字节 (不切开多字节字符), 但不截断渲染后的路径分量; 可选组 `[...]` 内直接占位符全空则整段丢弃, 有一个非空时其余输出空串. 普通占位符缺失回退 `Unknown`. **段名按 Windows 创建结果对齐**: 每个路径段去掉段尾的 `.` 与空格, 控制字符替换为空格 — 创建与 `os.path.abspath` 对段尾字符的处理不同, 不对齐会让索引记录磁盘上不存在的名字; `.` / `..` 原样保留给逃逸检查. **逃逸防护**: 校验对渲染结果做 realpath (跟随符号链接), 相对模板的真实写出路径必须在本库内 (`ALLOW_ALL` 也不例外), 绝对模板必须位于本库或 `safe_dirs` 内, 否则 `ValueError`; 多盘分存要求目标盘在 `safe_dirs` 内. 细则见 `organize/path_templates.py`.
+
+## 系列门槛
+
+(fork, 用户 2026-12-21) 系列的门槛是 2 部. 影片有合规的系列名就在项目里记成系列 (片库、分类页照常显示, 分类页标「1 部, 未成系列」, 接口 `FacetResponse.inactive`); 系列实体 `series.activated_at` 记「激活」: 本库没弃置的影片 (同一部的多个文件算 1 部, 各库合计; 部数用查询算, 不存死数) >= 2 部时写一次, 之后不清空 (只升不降, 弃置 / 删除到只剩 1 部仍算已激活). 未激活时: NFO 不写系列 (`<series>` 与 `<set>`; 写 NFO、算依据、过期检查共用的副本 `localized_names/nfo.py::nfo_view` 把系列去掉), 整理按单集处理 (`organize/misfit.py`: 单集库里的不算放错库, 系列库里的算放错库, 去单集库 `番号\`). 激活后已在单集库的那部下次整理预演自然判成放错库, 并给这个系列下每部片排一次 `OUTPUTS_STALE_CHECK` 让 NFO 标「需要重写」; 程序不自己落盘, 整理只由用户本人发起. 写入时机: 影片写库 (`sync_metadata_facets`)、弃置与取消弃置落库时记下涉及的系列名, 提交前钩子 (`repos/tasks.py::_activate_touched_series`) 与写入同一事务判断; 启动时 `app/series_backfill.py` 补算存量 (`activated_at` 空的按现状补, 补出新激活的排一次全量过期检查). 状态与判定见 `db/series_state.py`.
+
+**补认第一部** (`aggregate/series_gate.py`): 官方有时忘了给系列的第一部打系列标签, 第三方来源给了系列名、且官方给过同名系列 (库里别的番号上官方来源给过, 或官方系列清单 `series_catalogs` 里有) 时, 拿本片与官方同名系列里相似点最多的一部比四项: 同片商、同厂牌 (发行商)、番号前缀相同 (含满 999 后换的新前缀: 同厂牌下旧前缀最大号 >= 900、新前缀最早发行日落在旧前缀最后发行日之后 1 年内)、同导演 (双方都有导演名). 相似点 >= 2 直接取, 1 个转人工审 (旧 NFO 字段待审表里 `规则: 补认第一部待审` 行, 选「网上」补认, 选「NFO」不补认), 0 个不取 (字段笔记 `gate_rejected`, 离线重算自动采用). 没有官方同名系列的一律不取 (不再有「两个独立站一致」放行).
 
 ## 系列补全
 
@@ -204,7 +210,7 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 `Metadata` 上的 `actors` / `tags` / `directors` (JSON list) 与 `studio` / `publisher` / `series` (标量) **仍是刮削聚合、NFO、路径模板的真值来源**. 分类实体表 + 关联表是**查询投影**: `upsert_metadata` / `update_metadata` 写入后重建 (按 name get-or-create; list 字段带 `position` 保序, 值等于真值列表下标).
 
-写入时先清洗 `Metadata.actors` 的 `name(alias1, alias2)` 形式: 展示名留真值, 别名并入对应演员的 `ActorAlias` 行. 名字已在爬虫侧收成落库取值 (见 [crawlers.md](crawlers.md) 影片出演者), 聚合与落库拿到的是同一份规范名. 每个名字经 `resolve_actor_by_name` 解析 (展示名精确命中 → 别名唯一命中 → 歧义 / 无命中以名字本身为展示名新建实体), 因此站点给的**裸别名**会折到已认定演员, 不再另建重复实体; (fork) 两处补充, 都为了合并过的人重刮后不再分出一条: 这部片被演员合并改写过的写法先归给合并成的演员 (`db/repos/actor_merge_memory.py`, 按合并记录逐片记, 撤销的不算), 共用别名或几位演员共用的泛称时, 署名括号里的别的写法 (`co_names`) 恰好只指向一位就归她 (泛称实体自己挂着括号写法也不算数, 括号写法恰是另一位的展示名就归那一位, 括号外的名字随之进她的别名); 没有括号的泛称署名 (含一条演员的展示名、另有演员当别名的写法) 看同片网上来源 (不含旧 NFO) 名单里的别的名字: 恰有一位把这个写法当别名、且展示名不是名单里另一个署名, 就归她 (`actor_lookup.generic_witness`); 括号里的说明词与年龄 (`actor_merge.is_note_word`) 不当写法, 不定人也不进别名; 拉丁字母名只差全角 / 半角也按同一人解析; block 判定在解析前后各执行一次. 影片名单顺序由第一成功源锁定, 其后已抓源按展示名填空性别. 写入时若带 `FilmActor.gender`, 只对 `Actor.gender == unknown` 且 gender 未锁的行填空, 不覆盖已有值, 不写入 `field_sources`. `Metadata.actors` 存库始终是展示名, 站点 `raw` 快照保留原始带括号形式.
+写入时先清洗 `Metadata.actors` 的 `name(alias1, alias2)` 形式: 展示名留真值, 别名并入对应演员的 `ActorAlias` 行. 名字已在爬虫侧收成落库取值 (见 [crawlers.md](crawlers.md) 影片出演者), 聚合与落库拿到的是同一份规范名. 每个名字经 `resolve_actor_by_name` 解析 (展示名精确命中 → 别名唯一命中 → 歧义 / 无命中以名字本身为展示名新建实体), 因此站点给的**裸别名**会折到已认定演员, 不再另建重复实体; (fork) 两处补充, 都为了合并过的人重刮后不再分出一条: 这部片被演员合并改写过的写法先归给合并成的演员 (`db/repos/actor_merge_memory.py`, 按合并记录逐片记, 撤销的不算), 共用别名或几位演员共用的泛称时, 署名括号里的别的写法 (`co_names`) 恰好只指向一位就归她 (泛称实体自己挂着括号写法也不算数, 括号写法恰是另一位的展示名就归那一位, 括号外的名字随之进她的别名); 没有括号的泛称署名 (含一条演员的展示名、另有演员当别名的写法) 看同片网上来源 (不含旧 NFO) 的名单: 别的站给同一个写法加了括号的按括号写法认, 否则看别的署名, 恰有一位把这个写法当别名、且展示名不是名单里另一个署名, 就归她 (`actor_lookup.generic_witness`; 一个署名里括号内外的写法指向不同的人时不作数); 括号里的说明词与年龄 (`actor_merge.is_note_word`) 不当写法, 不定人也不进别名; 拉丁字母名只差全角 / 半角也按同一人解析; block 判定在解析前后各执行一次. 影片名单顺序由第一成功源锁定, 其后已抓源按展示名填空性别. 写入时若带 `FilmActor.gender`, 只对 `Actor.gender == unknown` 且 gender 未锁的行填空, 不覆盖已有值, 不写入 `field_sources`. `Metadata.actors` 存库始终是展示名, 站点 `raw` 快照保留原始带括号形式.
 
 用户对爬取侧分类的改名 / 合并 / 删除意图落在 `FacetRule` (按 `(kind, source_name)` 唯一), **不**修改投影表本身:
 
@@ -259,4 +265,4 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 **演员「各站已查、来源没有资料」(`actors.data_exhausted_at`)**: 演员刮削 (含 `offline` 离线重算, 同条件、不联网) 结束时, 该查的站都查过 (没有失败、没有退回旧快照), 有站点身份核对通过 (`accepted`), 而头像、生日、简介仍都为空 (单片演员、新人), 就记下判定时间; 之后不再满足则清掉. 期内 (`actor_scraping.cache_max_age_days`, 默认 30 天) 缓存复用不再因快照过期 / 没有取得时间重抓 (`ActorScrapeHandler._expired_snapshot_sites`), 满期照常重查. 演员列表 / 详情接口返回该字段; 演员详情在「暂无头像」处提示「各站已查, 来源没有」.
 
-**演员站点失败重排次数 (`actor_site_retries`)**: `(actor_id, site)` 主键, `retries` / `last_retry_at`; 见 task-system.md「演员站点失败定期重排」. 站点后来取到数据 (快照不再带失败标记) 时清掉对应行.
+**演员站点失败重排次数 (`actor_site_retries`)**: `(actor_id, site)` 主键, `retries` / `last_retry_at`; 见 task-system.md「演员站点失败定期重排」. 0 次的行 = 第一次请求就失败、没有快照可标. 站点后来取到数据或确定查无此人时清掉对应行.

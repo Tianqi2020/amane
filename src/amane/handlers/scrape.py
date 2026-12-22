@@ -42,7 +42,14 @@ from ..aggregate.engine import (
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
 )
-from ..aggregate.identity import WitnessDecision, build_views, is_nfo_witness_mark, released_status
+from ..aggregate.identity import (
+    WitnessDecision,
+    build_views,
+    is_nfo_tainted_mark,
+    is_nfo_witness_mark,
+    released_status,
+    without_nfo_witness,
+)
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.pinned import pinned_urls  # (fork)
@@ -105,8 +112,11 @@ from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
+from ..db.holds import HELD_SKIP_REASON
 from ..db.models import (
     RULE_REASON_PREFIX,
+    DuplicateResolution,
+    DuplicateReviewStatus,
     FacetDedupSource,
     FacetKind,
     IdentityResolution,
@@ -126,7 +136,7 @@ from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
-from ..lineage.image_drift import image_drift  # (fork)
+from ..lineage.image_drift import image_drift, inputs_digest, last_materialized, record_materialized  # (fork)
 from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..lineage.store import TRANSLATIONS
@@ -146,7 +156,7 @@ from ..llm.failures import (
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
-from ..llm.term_guard import compiled_term, protect, unromanized_glossary
+from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
@@ -194,6 +204,7 @@ from .conflict_rules import (
 )
 from .cover_review import check_covers
 from .crack_tags import apply_crack_tags, save_crack_tags  # (fork)
+from .duplicates import register_duplicates
 from .duration_review import check_durations, release_completed_copy
 from .file_witness import (
     build_file_witness,
@@ -246,12 +257,28 @@ from .scrape_sandbox import (
     current_sandbox,
     current_snapshots,
     unmask_review_of,
+    unmask_spans_of,
 )  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
+
+
+async def _register_library_duplicates(repo: Repository, meta: Metadata) -> list[int]:
+    """(fork) 库内重复登记 (``register_duplicates``). 影片绑定的文件不足 2 个时谈不上重复: 不去读磁盘 (离线采用一批上千部, 逐部到 NAS 上核对文件在不在
+    是白费), 只把留着的待确认项记为 ``SOURCE_CHANGED``."""
+    if meta.id is None:
+        return []
+    files = await repo.get_media_by_metadata_id(meta.id)
+    if len(files) > 1:
+        return await register_duplicates(repo, meta)
+    for media in files:
+        review = await repo.get_duplicate_review_by_media(media.id) if media.id is not None else None
+        if review is not None and review.id is not None and review.status is DuplicateReviewStatus.PENDING:
+            await repo.resolve_duplicate(review.id, DuplicateResolution.SOURCE_CHANGED)
+    return []
 
 
 def _scope_answered(site: object, frozen_sites: Collection[str], payload: ScrapePayload) -> bool:
@@ -262,8 +289,8 @@ def _scope_answered(site: object, frozen_sites: Collection[str], payload: Scrape
 
 
 def _residue_names(terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> tuple[str, ...]:
-    """残留假名核对时要先去掉的人名: 必需与别名."""
-    return (*terms[0], *terms[1])
+    """残留假名核对时要先去掉的名字: 必需与别名, (fork) 以及简介里出现的片商 / 系列 / 厂牌名 (原样保留的专名, 如「素人ホイホイえろきゅん」, 不算漏译)."""
+    return (*terms[0], *terms[1], *terms[2])
 
 
 def _kana_residue(text: str, terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> list[str]:
@@ -306,6 +333,7 @@ if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.models import MediaFile
     from ..db.repository import Repository
+    from ..lineage.image_drift import Materialized
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
     from ..media import ResourceStore
@@ -392,7 +420,9 @@ def year_alias(original: str, bare: str) -> str:
     return f"{bare}（{match.group(1)}）" if match else original
 
 
-_RULE_REVIEW_FIELDS = frozenset(str(f) for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS))
+_RULE_REVIEW_FIELDS = frozenset(
+    str(f) for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS, MetadataField.SERIES)
+)
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -501,7 +531,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             success=True, result=ScrapeResult(field_sources={}, failed_sites=[], skipped="fresh_result_exists")
         )
 
+    async def _held_skip(self, payload: ScrapePayload) -> TaskResult[ScrapeResult] | None:
+        """(fork) 这部片暂停处理时的结果 (跳过, 不算失败); 离线重算的沙盒不在这里判 (重算任务自己过滤)."""
+        if current_sandbox() is not None:
+            return None
+        if not (
+            await self._store_repo.is_held(payload.number)
+            or await self._store_repo.held_media_ids([payload.media_file_id])
+        ):
+            return None
+        current().info("scrape skipped, processing hold", number=payload.number)
+        return TaskResult(
+            success=True, result=ScrapeResult(field_sources={}, failed_sites=[], skipped=HELD_SKIP_REASON, held=1)
+        )
+
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork)
+            return skipped
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
         roster = await self._cast_roster.keys()  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
         with (
@@ -1029,6 +1075,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
 
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork) 排队 / 抓取期间才加的标记
+            return skipped
+
         # 翻译文本字段; 失败不阻断刮削.
         # 翻译步开始前重取设置与翻译器; 来历记这一步实际用的那份.
         translate_hot = self._hot()
@@ -1201,9 +1250,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     sb.raw, current_undecided(), current_refetch_deferred(), current_refetch_hints()
                 ),
                 unmask_review=unmask_review_of(unmasked),
+                field_notes={k: list(v) for k, v in result.field_notes.items()},
+                unmask_spans=unmask_spans_of(unmasked),
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
-                voided_witness_marks=self._voided_witness_marks(cache_raw or {}) if rejudge_on else [],
+                voided_witness_marks=(
+                    self._voided_witness_marks(
+                        cache_raw or {},
+                        {*result.raw, *result.identity_raw, *self._witness_free_marks(cache_raw or {}, result)},
+                    )
+                    if rejudge_on
+                    else []
+                ),
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 written_raw={  # (fork) 与下面真写库的 raw 同一口径
                     **sb.raw,
@@ -1222,11 +1280,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             return TaskResult(success=True)
 
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork)
+            return skipped
+
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
+        image_inputs: str | None = None  # (fork) 这次物化的输入 (聚合给的候选), 物化成功写库后记进第二层
         # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
         # 只有网址变了 / 文件缺失 / 损坏 / 用户要求强制刷新 (use_cache 不含 metadata) 才请求.
         revalidate_images = not use_metadata_cache
@@ -1235,6 +1297,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         web_client = self._current_web_client()
         log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
+            image_inputs = inputs_digest(result.metadata)  # (fork) 探测封面、兜底回合加进来的不算输入: 离线算不出它们
             await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
                 # 封面字段锁着 (用户选定过) 时库里那张才是封面: 用它来裁海报、核对, 不用这次刮到的主图 (可能就是被换掉的错图).
@@ -1411,7 +1474,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         prior = latest if latest is not None else prior
         # (fork) 离线采用不动图片: 现值已不在按当前规则算出的候选里的, 写库后排一次「只重做图片」(先用缓存, 联网只为下载图片)
         image_drifted = (
-            image_drift(prior, result.metadata, set(prior.locked_fields or []))
+            image_drift(
+                prior,
+                result.metadata,
+                set(prior.locked_fields or []),
+                materialized=await self._last_materialized(prior),
+            )
             if payload.offline and scope.images and prior is not None
             else {}
         )
@@ -1443,6 +1511,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         written_raw = {
             key: snap for key, snap in result.raw.items() if not (snapshot_import is not None and key == NFO_SOURCE)
         }
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork) 写库前紧挨着再查一次
+            return skipped
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,
@@ -1470,7 +1540,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 source_urls=result.metadata.source_urls,
                 field_sources=result.field_sources,
                 # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
-                raw=self._carry_released({**written_raw, **result.identity_raw}, prior),
+                raw={
+                    **self._carry_released({**written_raw, **result.identity_raw}, prior),
+                    # (fork) 离线采用: 沿用的旧标记里去掉旧 NFO 这个依据
+                    **(
+                        self._witness_free_marks((prior.raw if prior is not None else None) or {}, result)
+                        if rejudge_on
+                        else {}
+                    ),
+                },
                 # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
                 # 失败的站在旧快照里记「最近失败」. 不删任何快照.
                 merge_raw=True,
@@ -1502,6 +1580,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             kept_links=model_kept_links,
             no_translator=translator is None,
         )
+        if images_materialized and image_inputs is not None:  # (fork)
+            await self._record_materialized(meta, image_inputs)
         self._check_layer_hashes(source_hashes, meta, payload.number)
         await self._record_actor_site_ids(written_raw, [item.name for item in cast])
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
@@ -1616,6 +1696,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 不 fail-open: 没核对成就不排自动整理 (否则片长不符的文件可能在审核记录建出来之前被整理走), 留待下次刮削或核对.
             duration_checked = False
             current().error("duration check failed; auto organize skipped", metadata_id=meta.id, exc_info=True)
+        if self._hot().nfo.duplicate_check:
+            try:
+                # (fork) 同番号同版本的库内重复在这里就登记进重复审核 (之前要等到整理时才发现, STSK-031 一部片在单集库与系列库各有一份)
+                held = await _register_library_duplicates(self._repo, meta)
+                if held:
+                    current().info("duplicate copies registered for review", number=meta.number, media_file_ids=held)
+            except Exception:
+                current().error("duplicate registration failed", metadata_id=meta.id, exc_info=True)
         if duration_checked and payload.media_file_id is not None and not payload.no_organize:
             try:
                 # 多段副本的最后一段刮完、核对通过: 先刮完、被自动整理暂缓的其余分段补排整理.
@@ -2565,7 +2653,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for name in (*held_by_lock, *preserved_by_scope, *(scope.keep_fields if scope.active else ()))
             if str(name) in _RULE_REVIEW_FIELDS
         }
-        skip |= {f for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS) if str(f) in locked}
+        skip |= {
+            f
+            for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS, MetadataField.SERIES)
+            if str(f) in locked
+        }
         reviews = [
             NfoFieldReview(
                 metadata_id=0,
@@ -2581,15 +2673,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for item in result.rule_reviews
         ]
         await self._repo.sync_rule_reviews(
-            meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS), skip=skip
+            meta.id,
+            reviews,
+            managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS, MetadataField.SERIES),
+            skip=skip,
         )
 
     @staticmethod
     def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
         """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
-        # (fork) 以前用旧 NFO 当证人判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
-        # 重判后不再被它挡回; 只保留站与站之间核对得出的标记. 作废了哪些站见 ``_voided_witness_marks``.
+        # (fork) 只靠旧 NFO 判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
+        # 重判后不再被它挡回. 旧 NFO 与网上的站一起判的 (27ID-009 的 javdb) 站与站之间的冲突仍在, 照旧计入. 见 ``_voided_witness_marks``.
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
@@ -2613,16 +2708,38 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return reasons
 
     @staticmethod
-    def _voided_witness_marks(old_raw: Mapping[str, Any]) -> list[str]:
-        """旧标记里「用旧 NFO 当证人判出来的」(``is_nfo_witness_mark``, 排除 / 搁置) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
+    def _voided_witness_marks(old_raw: Mapping[str, Any], judged: Collection[str] | None = None) -> list[str]:
+        """旧标记里掺了旧 NFO 当证人的 (``is_nfo_tainted_mark``, 排除 / 搁置; 含旧 NFO 与别的站一起判的) 的站: 采用时标记要改写 (按这次的判定,
+        或只去掉旧 NFO 这个依据, 见 ``_witness_free_marks``). 只靠旧 NFO 判的整条作废, 不挡重判 (``_rejudge_conflict``)."""
         return sorted(
             key
             for key, snap in old_raw.items()
             if isinstance(snap, Mapping)
+            and (judged is None or key in judged)  # (fork) 这次没重新判的站 (如过期的兜底站) 旧标记没被改写, 不算
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
-            and is_nfo_witness_mark(snap[IDENTITY_MARK])
+            and is_nfo_tainted_mark(snap[IDENTITY_MARK])
         )
+
+    @staticmethod
+    def _witness_free_marks(old_raw: Mapping[str, Any], result: AggregateResult) -> dict[str, dict[str, Any]]:
+        """(fork) 离线采用时照旧沿用的旧标记 (重判冲突退回旧标记, 这个站没重新判) 里, 旧 NFO 与别的站一起判的那些: 快照原样, 标记去掉旧 NFO 这个依据.
+
+        只看这次没发请求、库里快照整份保留的站 (``frozen_sites``); 别的 (不在路由里的兜底站等) 标记没人改写, 也不列进 ``_voided_witness_marks``."""
+        frozen = set(result.frozen_sites)
+        out: dict[str, dict[str, Any]] = {}
+        for key, snap in old_raw.items():
+            if key in result.raw or key in result.identity_raw or base_site(key) not in frozen:
+                continue
+            mark = snap.get(IDENTITY_MARK) if isinstance(snap, Mapping) else None
+            if (
+                isinstance(mark, Mapping)
+                and mark.get("state") in ("excluded", "held")
+                and is_nfo_tainted_mark(mark)
+                and not is_nfo_witness_mark(mark)
+            ):
+                out[key] = {**snap, IDENTITY_MARK: without_nfo_witness(mark)}
+        return out
 
     @staticmethod
     def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult, *, rejudged: bool = False) -> dict[str, str]:
@@ -3252,6 +3369,32 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 # (fork) 沿用的库内译文同样去掉宣传套话 (清理规则改过后, 旧译文里可能还留着)
                 metadata.plot = strip_promo_boilerplate(existing_plot) or existing_plot
                 return failed
+            # (fork) 库里已有的目标语言译文只是结尾带着宣传套话 (清理规则后加, 译文缓存键因原文去套话而失效): 去套话是确定性的处理, 不需要模型,
+            # 去完仍是完整的目标语言简介就直接采用 (KNMB-015 / FTHTD-066); 去完是空的或不是目标语言的, 才走下面的翻译 (离线算「需要模型」).
+            cleaned = strip_promo_boilerplate(existing_plot) if existing_plot else None
+            if (
+                cleaned
+                and existing_plot
+                and cleaned != existing_plot
+                and use_cache
+                and plot_source
+                and plot_source != NFO_SOURCE
+                and target is not None
+                and self._usable_existing_plot(cleaned, target, terms)
+                and not is_garbled(cleaned)
+                and not is_refusal(cleaned)
+                and invalid_translation_reason(cleaned, metadata.plot, "", target) is None
+                # 原文只是去了套话 (旧原文去套话后就是现在的原文) 时, 缓存里有旧原文的译文行正说明库里译文就是它的译文
+                and (
+                    any((strip_promo_boilerplate(old) or old) == metadata.plot for old in prior_plots)
+                    or not await self._old_plot_cached(translator, prior_plots, target, terms)
+                )
+            ):
+                current().info(
+                    "plot translation kept: stored translation minus promo boilerplate", number=metadata.number
+                )
+                metadata.plot = cleaned
+                return failed
             failures_before = len(recorded_failures())  # (fork)
             translated, names_altered = await self._translate_plot(
                 translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
@@ -3414,6 +3557,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             known.translated_at, _existing_plot_translated_at(plot_records, existing_plot, input_hash, guarded.restore)
         )
         return known.rank < existing_rank or (known.rank == existing_rank and not known.from_record and not newer)
+
+    @staticmethod
+    async def _record_materialized(meta: Metadata, inputs: str) -> None:
+        """(fork) 第二层: 联网物化的输入与写进库的图片 (``lineage/image_drift.py``). 写失败只记 warning, 不挡刮削 (之后重算按图片现值判)."""
+        store = lineage_runtime.get_store()
+        if store is None:
+            return
+        try:
+            await record_materialized(store, meta, inputs, task_id=get_task_id())
+        except Exception:
+            current().warning("image materialization record failed", number=meta.number, exc_info=True)
+
+    @staticmethod
+    async def _last_materialized(prior: Metadata) -> Materialized | None:
+        """(fork) 这部片最近一次联网物化的记录; 没启用 / 没记录 / 出错都当没有."""
+        try:
+            return await last_materialized(lineage_runtime.get_store(), prior.number, prior.variant or "")
+        except Exception:
+            current().warning("image materialization lookup failed", number=prior.number, exc_info=True)
+            return None
 
     @staticmethod
     async def _translation_history(prior: Metadata | None) -> set[str]:
@@ -3631,6 +3794,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         await self._recache_first(translator, plot, raw, field_language, glossary)
                     else:
                         raw = retry
+            if raw is not None and lost_glossary(raw, glossary) and not offline.blocking():
+                # (fork) 简介原文里的片名式系列名 / 片商名被意译了 (「素人ホイホイえろきゅん」→「素人诱惑美少年」): 跳过缓存重译一次, 取丢得少的
+                current().info("plot translation altered glossary names, retrying", number=metadata.number)
+                retry = await self._translate_field(
+                    translator, plot, field_language, MetadataField.PLOT, False, glossary=glossary
+                )
+                if retry and len(lost_glossary(retry, glossary)) < len(lost_glossary(raw, glossary)):
+                    raw = retry
+                else:
+                    await self._recache_first(translator, plot, raw, field_language, glossary)
+            if raw is not None and (lost := lost_glossary(raw, glossary)):
+                current().info("plot translation altered glossary names", number=metadata.number, names=lost)
             if raw is not None:
                 self._settle_residue(raw, plot, terms, number=metadata.number, also_in=both, kept_out=kept_out)
             return raw, False
@@ -3659,10 +3834,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     current().info("plot translation left Japanese, retrying", number=metadata.number)
                     fallback, fallback_raw = restored, raw
                     continue
+                if attempt == 1 and lost_glossary(restored, glossary) and not offline.blocking():
+                    # (fork) 片名式的系列名 / 片商名被意译了: 同样跳过缓存重译一次
+                    current().info("plot translation altered glossary names, retrying", number=metadata.number)
+                    fallback, fallback_raw = restored, raw
+                    continue
+                if fallback is not None and len(lost_glossary(fallback, glossary)) < len(
+                    lost_glossary(restored, glossary)
+                ):
+                    # (fork) 重译丢的专名比首译还多: 用首译
+                    await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
+                    restored, raw = fallback, fallback_raw
+                if lost := lost_glossary(restored, glossary):
+                    current().info("plot translation altered glossary names", number=metadata.number, names=lost)
                 both = ()
                 if fallback is not None:
                     both = (fallback, restored)
-                    if self._retry_worse(plot, fallback, restored, terms):
+                    if len(lost_glossary(restored, glossary)) >= len(
+                        lost_glossary(fallback, glossary)
+                    ) and self._retry_worse(plot, fallback, restored, terms):
                         await self._recache_first(translator, guarded.text, fallback_raw, field_language, glossary)
                         restored = fallback
                         raw = fallback_raw

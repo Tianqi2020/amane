@@ -1,0 +1,137 @@
+"""(12-21 审计) 自动重跑里「要模型」的片: 模型可用时补一次带模型的重算 (只翻译字段、不沿用上次结果), 不可用不排, 有退避与上限."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from structlog.testing import capture_logs
+
+from amane.config import HotSettings
+from amane.db.models import TaskType
+from amane.enums import MetadataField
+from amane.lineage import recompute as store_api
+from amane.llm.availability import Pause, translation_gate
+from amane.scheduler.auto_model_rerun import BACKOFF_BASE_SECONDS, MAX_ATTEMPTS, AutoModelRerun
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+class _Clock:
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _rerun(repo: Repository, *, configured: bool = True, clock: _Clock | None = None) -> AutoModelRerun:
+    """补的是翻译: 看的是翻译模型 (``hot.llm``), 与旧 NFO 裁决用的模型 (``nfo_import``) 无关."""
+    return _with(repo, _hot(configured=configured), clock)
+
+
+def _hot(*, configured: bool = True, english_model: str = "") -> HotSettings:
+    hot = HotSettings()
+    hot.nfo_import.llm_enabled = not configured  # 故意与翻译模型相反: 判断错对象时用例会失败
+    hot.nfo_import.api_key = "" if configured else "k"
+    hot.llm.enabled = configured
+    hot.llm.api_key = "k" if configured else ""
+    hot.llm.english_model = english_model
+    return hot
+
+
+def _with(repo: Repository, hot: HotSettings, clock: _Clock | None = None) -> AutoModelRerun:
+    return AutoModelRerun(repo, lambda: hot, lambda: object(), clock or _Clock())  # type: ignore[arg-type, return-value]
+
+
+@pytest.fixture(autouse=True)
+def pending_translate(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    ids = [1, 2]
+
+    async def fake(_store: Any, prefix: str) -> set[int]:
+        assert prefix == "translate"
+        return set(ids)
+
+    monkeypatch.setattr(store_api, "needs_model_movie_ids", fake)
+    return ids
+
+
+async def _recomputes(repo: Repository) -> list:
+    return await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
+
+
+@pytest.mark.asyncio
+async def test_queues_a_model_recompute_for_the_translation_pending_films(repo: Repository) -> None:
+    assert await _rerun(repo).tick() is not None
+    [task] = await _recomputes(repo)
+    payload = task.payload
+    assert payload["allow_model_calls"] is True and payload["adopt_differs"] is True
+    assert payload["fields"] == ["translation"] and payload["reuse_cache"] is False
+
+
+@pytest.mark.asyncio
+async def test_nothing_pending_or_model_unavailable_queues_nothing(
+    repo: Repository, pending_translate: list[int]
+) -> None:
+    assert await _rerun(repo, configured=False).tick() is None
+    gate = translation_gate()
+    gate.supervised = True
+    gate.set(Pause.MODEL_MISSING)
+    try:
+        assert await _rerun(repo).tick() is None
+    finally:
+        gate.clear()
+        gate.supervised = False
+    pending_translate.clear()
+    assert await _rerun(repo).tick() is None
+    assert await _recomputes(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_backoff_and_attempt_limit(repo: Repository) -> None:
+    clock = _Clock()
+    rerun = _rerun(repo, clock=clock)
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        assert await rerun.tick() is not None
+        for task in await _recomputes(repo):
+            assert task.id is not None
+            await repo.delete_task(task.id)
+        assert await rerun.tick() is None  # 退避中
+        clock.now += BACKOFF_BASE_SECONDS * 2 ** (attempt - 1) + 1
+    assert await rerun.tick() is None  # 次数用完
+
+
+@pytest.mark.asyncio
+async def test_waits_when_plot_is_not_in_the_translated_fields(repo: Repository) -> None:
+    hot = _hot()
+    hot.llm.translate_fields = [f for f in hot.llm.translate_fields if f is not MetadataField.PLOT]
+    assert await _with(repo, hot).tick() is None
+
+
+async def _films(repo: Repository, pending: list[int], plot: str) -> None:
+    ids = [(await repo.upsert_metadata(number=f"AAA-00{i}", plot=plot)).id for i in (1, 2)]
+    pending[:] = [i for i in ids if i is not None]
+
+
+def _warnings(logs: Any) -> list:
+    return [entry for entry in logs if "english_model" in entry["event"]]
+
+
+@pytest.mark.asyncio
+async def test_missing_english_model_is_reported_once_and_only_for_romanized_originals(
+    repo: Repository, pending_translate: list[int]
+) -> None:
+    await _films(repo, pending_translate, "日本語のあらすじ。")
+    with capture_logs() as logs:
+        await _with(repo, _hot()).tick()
+    assert _warnings(logs) == []  # 原文是日文: 与英译模型无关
+
+    await _films(repo, pending_translate, "An office worker stays late and meets someone.")
+    rerun = _with(repo, _hot())
+    with capture_logs() as logs:
+        for _ in range(3):
+            await rerun.tick()
+    assert [entry["romanized"] for entry in _warnings(logs)] == [2]  # 每 10 分钟查一次, 只提示一次
+    with capture_logs() as logs:
+        await _with(repo, _hot(english_model="m")).tick()
+    assert _warnings(logs) == []

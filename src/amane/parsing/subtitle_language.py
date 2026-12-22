@@ -23,7 +23,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 #: 判定规则版本: 改规则或阈值时手动加一, 库里已有的判定记录随之作废重判.
-SUBTITLE_RULE_VERSION = 5
+SUBTITLE_RULE_VERSION = (
+    6  # 6: (12-21 审计 O2) 中文特有字表用简繁 / 日文编码表对照扩充, 加「几乎没有假名的纯汉字字幕判中文」
+)
 #: 读字幕正文的字节上限; 文件更大时只取开头, 末尾被截断的多字节字符按未完成处理.
 SUBTITLE_READ_LIMIT_BYTES = 64 * 1024
 #: 去掉标记后的文字 (字母类字符) 少于此数无从判定, 记为「其它」.
@@ -31,7 +33,41 @@ MIN_LETTER_COUNT = 20
 #: 汉字数少于 ``MIN_HAN_FOR_ZH_ONLY`` 时, 汉字占文字的比例达到此值才算有中文 (同时必须有中文特有字).
 HAN_RATIO_CHINESE = 0.20
 #: 只在中文里用 (简体常用字, 以及日文不用的繁体字) 的字. 日文汉字与中文共用的字不放进来.
-ZH_ONLY_CHARS = frozenset("们們这這吗嗎呢吧么麼沒个你她哪怎咱啥给还让讓说說")
+#: 原先手写的 29 字 (``_LEGACY_ZH_ONLY``) 加上按编码表对照生成的 (``_generate_zh_only``).
+_LEGACY_ZH_ONLY = "们們这這吗嗎呢吧么麼沒个你她哪怎咱啥给还让讓说說"
+
+
+def _generate_zh_only() -> frozenset[str]:
+    """(12-21 审计 O2) 简体中文字符集 GB2312 与繁体 Big5 的汉字里, 日文编码 (cp932, 含 JIS X 0208 全部与 NEC / IBM 扩充) 编不出来的字:
+    简体专用字形 (``们这吗`` 一类) 与日文不用的繁体字. 日文汉字与中文共用的字 (``個給没還``) 日文编码里有, 自然不在其中. 只依赖标准库编码表, 没有手写长串."""
+
+    def japanese(ch: str) -> bool:
+        try:
+            ch.encode("cp932")
+        except UnicodeEncodeError:
+            return False
+        return True
+
+    found: set[str] = set()
+    for lead in range(0xB0, 0xF8):  # GB2312 一二级汉字区
+        for trail in range(0xA1, 0xFF):
+            try:
+                ch = bytes((lead, trail)).decode("gb2312")
+            except UnicodeDecodeError:
+                continue
+            if not japanese(ch):
+                found.add(ch)
+    for lead in range(0xA4, 0xFA):  # Big5 常用字与次常用字
+        for trail in (*range(0x40, 0x7F), *range(0xA1, 0xFF)):
+            try:
+                ch = bytes((lead, trail)).decode("big5")
+            except UnicodeDecodeError:
+                continue
+            if is_han(ch) and not japanese(ch):
+                found.add(ch)
+    return frozenset(found)
+
+
 #: 汉字数不少于此值时看特有字占汉字的比例, 少于此值时看汉字占文字的比例.
 MIN_HAN_FOR_ZH_ONLY = 20
 #: 至少命中几种不同的特有字才算信号 (日文里偶尔出现的单个字重复多次不够).
@@ -54,6 +90,11 @@ UTF8_DAMAGED_CJK_SHARE_MIN = 0.8
 STRAY_NUL_RATIO_TOLERATED = 0.001
 #: 假名占文字的比例达到此值判为日文, 优先于汉字比例 (日文也有大量汉字).
 KANA_RATIO_JAPANESE = 0.10
+#: (12-21 审计 O2) 几乎没有假名的纯汉字字幕: 日文字幕必有假名, 假名比低于此值且汉字比不低于 ``PURE_HAN_RATIO``、文字不少于
+#: ``PURE_HAN_MIN_LETTERS`` 时直接认作中文字符层 (不要求特有字; 文件名里的「中字」仍不作依据).
+PURE_HAN_KANA_MAX = 0.01
+PURE_HAN_RATIO = 0.90
+PURE_HAN_MIN_LETTERS = 40
 #: 控制字符 (不含换行与制表) 占全部字符的比例超过此值视为二进制或乱码.
 CONTROL_RATIO_BINARY = 0.02
 #: 无 BOM 时判 UTF-16 的条件: 全是 ASCII 的内容里偶 / 奇数位置的 NUL 占该位置字节的比例至少为此值.
@@ -166,6 +207,9 @@ def is_kana(ch: str) -> bool:
     """平假名与片假名 (含假名扩展与长音符); 半角假名不算, 它是单字节编码解错的常见产物."""
     cp = ord(ch)
     return (0x3041 <= cp <= 0x30FF and cp not in (0x3099, 0x309A)) or 0x31F0 <= cp <= 0x31FF
+
+
+ZH_ONLY_CHARS = _generate_zh_only() | frozenset(_LEGACY_ZH_ONLY)
 
 
 def _japanese_legacy(data: bytes, *, truncated: bool) -> tuple[str, float] | None:
@@ -339,7 +383,8 @@ def judge_subtitle_text(text: str) -> TextStats:
     has_chinese = zh_only_kinds >= MIN_ZH_ONLY_DISTINCT and (
         zh_only >= ZH_ONLY_RATIO_CHINESE if han_count >= MIN_HAN_FOR_ZH_ONLY else han >= HAN_RATIO_CHINESE
     )
-    if has_chinese and line_share >= ZH_LINE_SHARE_CHINESE:
+    pure_han = kana < PURE_HAN_KANA_MAX and han >= PURE_HAN_RATIO and total >= PURE_HAN_MIN_LETTERS
+    if (has_chinese or pure_han) and line_share >= ZH_LINE_SHARE_CHINESE:
         return stats(SubtitleVerdict.CHINESE)
     if kana >= KANA_RATIO_JAPANESE:
         return stats(SubtitleVerdict.JAPANESE)
@@ -351,7 +396,8 @@ def subtitle_rule_fingerprint() -> str:
     parts = [
         f"MIN_LETTER_COUNT={MIN_LETTER_COUNT}",
         f"HAN_RATIO_CHINESE={HAN_RATIO_CHINESE}",
-        f"ZH_ONLY_CHARS={''.join(sorted(ZH_ONLY_CHARS))}",
+        f"ZH_ONLY_CHARS=gb2312+big5-minus-cp932+{_LEGACY_ZH_ONLY}",  # 生成规则, 不哈希生成结果 (各 Python 版本的编码表可能有细微出入)
+        f"PURE_HAN={PURE_HAN_KANA_MAX},{PURE_HAN_RATIO},{PURE_HAN_MIN_LETTERS}",
         f"MIN_HAN_FOR_ZH_ONLY={MIN_HAN_FOR_ZH_ONLY}",
         f"MIN_ZH_ONLY_DISTINCT={MIN_ZH_ONLY_DISTINCT}",
         f"ZH_ONLY_RATIO_CHINESE={ZH_ONLY_RATIO_CHINESE}",

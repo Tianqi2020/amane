@@ -16,6 +16,7 @@ from sqlmodel import SQLModel
 from amane.db.models import FacetKind, MediaFileStatus
 from amane.db.repository import Repository
 from amane.handlers import CleanupHandler, CleanupPayload
+from amane.library import presence
 from amane.media import ResourceStore
 from amane.media.resource_store import RESOURCE_URL_PREFIX
 
@@ -83,7 +84,7 @@ async def test_removes_missing_media_files_keeps_metadata(cleanup_env):
 
 @pytest.mark.asyncio
 async def test_missing_file_exists_does_not_block_event_loop(cleanup_env, monkeypatch):
-    """exists 在线程池: 库路径在 FUSE 上时 CLEANUP 不能阻塞事件循环."""
+    """查询磁盘在线程池: 库路径在 FUSE 上时 CLEANUP 不能阻塞事件循环."""
     repo, store, tmp_path = cleanup_env
     lib = await repo.create_library(name="L", path=str(tmp_path / "lib"))
     assert lib.id is not None
@@ -91,15 +92,15 @@ async def test_missing_file_exists_does_not_block_event_loop(cleanup_env, monkey
     await repo.create_media_file(lib.id, path=str(ghost))
 
     order: list[str] = []
-    real_exists = Path.exists
+    real_probe = presence.probe_path
 
-    def slow_exists(self, *args, **kwargs):
-        order.append("exists_start")
+    def slow_probe(path):
+        order.append("probe_start")
         time.sleep(0.2)
-        order.append("exists_end")
-        return real_exists(self, *args, **kwargs)
+        order.append("probe_end")
+        return real_probe(path)
 
-    monkeypatch.setattr(Path, "exists", slow_exists)
+    monkeypatch.setattr(presence, "probe_path", slow_probe)
 
     async def marker() -> None:
         await asyncio.sleep(0.05)
@@ -111,7 +112,7 @@ async def test_missing_file_exists_does_not_block_event_loop(cleanup_env, monkey
     )
     assert result.success
     assert "marker" in order
-    assert order.index("marker") < order.index("exists_end")
+    assert order.index("marker") < order.index("probe_end")
 
 
 @pytest.mark.asyncio

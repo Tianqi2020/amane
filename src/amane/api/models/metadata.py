@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from ...db import Metadata
 from ...db.completeness import ActorsUnknown, CompletenessState
@@ -43,6 +43,8 @@ class MetadataListItem(BaseModel):
     variant: str = ""
     """同号不同片的区分值 (年份或序号), 主条目为空; 只读, 只用于详情页在番号旁区分显示."""
     content_type: ContentType
+    held: bool = False
+    """(fork) 番号暂停处理中."""
     title: str | None = None
     actors: list[str] = []
     studio: str | None = None
@@ -110,6 +112,15 @@ class MetadataResponse(MetadataListItem):
     field_sources: dict = {}
     raw: dict = {}
     discard: DiscardRecord | None = None
+
+    @field_serializer("discard")
+    def _hide_password_fingerprints(self, record: DiscardRecord | None):
+        """(fork) 密码指纹只留在库里和弃置包里, 接口只给钥匙编号."""
+        if record is None:
+            return None
+        hidden = {"password_id", "data_password_id", "internal_password_id"}
+        return record.model_dump(mode="json", exclude={"archives": {"__all__": hidden}})
+
     """弃置的原因、评价与压缩包位置; 只在弃置状态下有值."""
 
 
@@ -194,6 +205,8 @@ class CompletenessStatsResponse(BaseModel):
 
 class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
+    internal_restore_pending: bool = False
+    """(fork) 撤销弃置时缓存包没还原成, 可经 ``POST /metadata/{id}/discard/restore-internal`` 补做."""
     trailer_local_url: str | None = None
     """预告片已下载在本地资源库时的站内地址; 播放优先用它, 断网或换了出口也能看. 本地没有 (未下载 / 已清理) 为空."""
     poster_crop_source: str | None = None
@@ -451,6 +464,36 @@ class MetadataDiscardRestoreBatchRequest(BaseModel):
     )
 
 
+class DiscardedDataDeleteRequest(BaseModel):
+    """删除全部弃置片的数据: ``confirm`` 须等于此刻弃置片的数量 (字符串), 对不上就拒绝, 什么也不删."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: str = Field(description="弃置片数量 (十进制字符串); 与服务端此刻数出的数量不符时 409")
+    ids_digest: str = Field(
+        description="``GET /metadata/discarded-data/summary`` 给的弃置片 id 摘要; 换了一批 (数量没变) 时 409"
+    )
+
+
+class DiscardedDataSummaryResponse(BaseModel):
+    count: int
+    ids_digest: str
+
+
+class DiscardedDataDeleteResponse(BaseModel):
+    """删除弃置片的数据的结果. 只涉及项目数据 (数据库、数据目录), NAS / 115 上的文件不在其中."""
+
+    deleted: int = Field(description="删掉的影片数")
+    numbers: list[str] = Field(default_factory=list, description="删掉的番号 (有版本区分的带 |版本)")
+    resources_removed: int = 0
+    bytes_freed: int = 0
+    resource_failures: int = 0
+    lineage_rows: int = Field(default=0, description="第二层里一并删掉的记录行数")
+    lineage_error: str | None = Field(default=None, description="第二层清理失败的原因 (主库已删, 启动时补清)")
+    sources_rows: int = Field(default=0, description="第一层里删掉 (并备份) 的行数")
+    sources_error: str | None = Field(default=None, description="第一层清理没做完的原因 (启动时补清)")
+
+
 class DiscardBatchSkipped(BaseModel):
     metadata_id: int
     reason: DiscardSkipReason
@@ -471,12 +514,33 @@ class MetadataDiscardRestoreBatchResponse(MetadataDiscardBatchResponse):
     clear_only_ids: list[int] = Field(default_factory=list, description="只清状态的影片 id (dry_run 时是将要清除的)")
 
 
+class DiscardInternalRestoreResponse(BaseModel):
+    files: int
+    rows: int
+    conflicts: int
+
+
+class DiscardPackStatus(BaseModel):
+    """(fork) 一个包 (视频 rar / ``.data`` / ``.internal``) 在哪、是否加密、用哪把钥匙 (只给编号)."""
+
+    path: str = Field(description="写包时登记的位置")
+    found_path: str | None = Field(
+        default=None, description="不在登记位置、但在等待上传文件夹里按文件名找到时的位置 (从 115 取回的)"
+    )
+    state: ArchiveState = Field(description="同视频包的 state: present / missing / unreachable / relocated")
+    encrypted: bool
+    key_id: str | None = None
+
+
 class DiscardArchiveStatus(BaseModel):
+    video_pack: DiscardPackStatus | None = None
+    data_pack: DiscardPackStatus | None = None
+    internal_pack: DiscardPackStatus | None = None
     archive_path: str
     video_path: str
     exists: bool
     state: ArchiveState = Field(
-        description="present 在原位置; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 "
+        description="present 在原位置, 或在等待上传文件夹里按文件名找到; missing 盘符和等待上传文件夹都能访问但文件不在; unreachable 无法访问, 判不了 "
         "(原因见 cause); relocated 路径不在当前等待上传文件夹下面 (设置改过), 判不了"
     )
     cause: UnreachableCause | None = Field(

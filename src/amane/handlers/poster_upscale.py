@@ -60,6 +60,7 @@ from .file import LibraryImagePlacer, PlaceResult
 from .hot_source import HotSource, log_hot_change
 from .models import PosterUpscalePayload, PosterUpscaleResult
 from .protocol import TaskHandler, TaskResult
+from .upscale import held_resource_locators
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -382,6 +383,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             cfg = self._hot()
             if log_hot_change("poster", baseline, cfg, _POSTER_SCOPES, url=cand.resource.url):
                 baseline = cfg
+            if await self._held(cand):  # (fork) 暂停处理: 不超分、不换图
+                result.held += 1
+                done = i
+                continue
             reason = self._stop_reason(payload, deadline)
             if reason is None and not cand.place_only:
                 # 先判断是否确实要做 (判定到现在可能已变), 要做才过显存守卫.
@@ -408,6 +413,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
         if result.stop_reason is not None or (payload.limit is not None and attempted >= payload.limit):
             result.remaining = max(total - done, 0)
         return self._finish(result)
+
+    async def _held(self, cand: PosterCandidate) -> bool:
+        """(fork) 用这张海报的任一影片暂停处理中."""
+        return bool(await self._repo.held_media_ids([media.id for media, _ in cand.media]))
 
     async def _still_needed(self, cand: PosterCandidate, force: bool, cfg: HotSettings) -> bool:
         record = await self._store.get_by_url(cand.resource.url)
@@ -488,6 +497,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             if not store.restore_due(res, now=self._clock()):
                 result.repair_backoff += 1
                 continue
+            held_urls = await held_resource_locators(self._repo, store)  # (fork)
+            if res.url in held_urls:
+                result.held += 1
+                continue
             attempts += 1
             try:
                 # 先给以它为源的裁切海报打上「待重建」, 原图写回后清不掉的标记也能在下次接着重建.
@@ -532,6 +545,10 @@ class PosterUpscaleHandler(TaskHandler[PosterUpscalePayload, PosterUpscaleResult
             reason = self._stop_reason(payload, deadline)
             if reason is not None:
                 return reason
+            held_urls = await held_resource_locators(self._repo, store)  # (fork)
+            if res.url in held_urls or meta.get("src") in held_urls:
+                result.held += 1
+                continue
             failure, permanent = await self._recrop_one(res)
             if failure is None:
                 result.recropped += 1

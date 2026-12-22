@@ -42,6 +42,7 @@ import {
   DiscardMovieNfoNote,
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
+import { DiscardDataPackResultView } from "@/components/task/discard-data-pack-result";
 import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
@@ -70,9 +71,18 @@ export function TaskResultPanel({
   return (
     <Stack gap="md">
       <ResultHeadline headline={headline} failed={failed} />
+      {result != null && "held" in result && result.held ? (
+        <HeldSkipped count={result.held} />
+      ) : null}
       {result == null ? null : resultBranch(result, failed, taskId, rescueFailures ?? [])}
     </Stack>
   );
+}
+
+/** (fork) 因暂停处理跳过的数量; 不算失败. */
+function HeldSkipped({ count }: { count: number }) {
+  const { t } = useTranslation("tasks");
+  return <Text size="sm">{t("result.heldSkipped", { count })}</Text>;
 }
 
 /** 演员排队期间被合并或删除时的「已跳过」说明 (Q202); 文案走 i18n, 不直接显示后端的中文原因. */
@@ -172,10 +182,21 @@ function resultBranch(
       return (
         <>
           <RefreshDeferred count={result.file_marks_deferred ?? 0} />
-          <EmptyHint visible={!failed && (result.file_marks_deferred ?? 0) === 0} />
+          <MissingKept count={result.kept_missing ?? 0} />
+          <EmptyHint
+            visible={
+              !failed && (result.file_marks_deferred ?? 0) === 0 && (result.kept_missing ?? 0) === 0
+            }
+          />
         </>
       );
     case "cleanup":
+      return (
+        <>
+          <MissingKept count={result.files_kept ?? 0} />
+          <EmptyHint visible={!failed && (result.files_kept ?? 0) === 0} />
+        </>
+      );
     case "upscale":
     case "r18_import":
     case "rescrape":
@@ -190,6 +211,8 @@ function resultBranch(
           <EmptyHint visible={!failed && !result.movie_nfo && (result.notes ?? []).length === 0} />
         </>
       );
+    case "discard_data_pack":
+      return <DiscardDataPackResultView result={result} />;
     case "discard_movie_nfo":
       return <DiscardMovieNfoResultView result={result} />;
     case "facet_dedup":
@@ -1645,14 +1668,30 @@ function VideoInfoCounts({
   const unreadable = result.unreadable ?? 0;
   const flagged = result.duration_flagged ?? 0;
   const untrusted = result.untrusted ?? 0;
+  const subtitlesJudged = result.subtitles_judged ?? 0; // (fork) 只重判字幕的任务
   return (
     <Group gap="xs">
-      <Badge variant="light" color="teal">
-        {t("result.videoInfo.probed", { value: result.probed ?? 0 })}
-      </Badge>
-      <Badge variant="light" color="gray">
-        {t("result.videoInfo.skipped", { value: result.skipped ?? 0 })}
-      </Badge>
+      {subtitlesJudged > 0 ? (
+        <>
+          <Badge variant="light" color="teal">
+            {t("result.videoInfo.subtitlesJudged", { value: subtitlesJudged })}
+          </Badge>
+          <Badge variant="light" color="gray">
+            {t("result.videoInfo.subtitlesChanged", {
+              value: result.subtitles_changed ?? 0,
+            })}
+          </Badge>
+        </>
+      ) : (
+        <>
+          <Badge variant="light" color="teal">
+            {t("result.videoInfo.probed", { value: result.probed ?? 0 })}
+          </Badge>
+          <Badge variant="light" color="gray">
+            {t("result.videoInfo.skipped", { value: result.skipped ?? 0 })}
+          </Badge>
+        </>
+      )}
       {unreadable > 0 && (
         <Badge variant="light" color="yellow">
           {t("result.videoInfo.unreadable", { value: unreadable })}
@@ -1678,6 +1717,17 @@ function RefreshDeferred({ count }: { count: number }) {
   return (
     <Text size="sm" c="dimmed">
       {t("result.fileMarksDeferred", { count })}
+    </Text>
+  );
+}
+
+/** (fork) 看不到但没删的文件记录: 库文件夹读不到, 或一次消失的数量异常. */
+function MissingKept({ count }: { count: number }) {
+  const { t } = useTranslation("tasks");
+  if (count <= 0) return null;
+  return (
+    <Text size="sm" c="orange">
+      {t("result.missingKept", { count })}
     </Text>
   );
 }

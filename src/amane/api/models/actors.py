@@ -136,6 +136,8 @@ class ActorIdentityRecordResponse(BaseModel):
     """一个站点结果的身份核对判定与依据 (只读)."""
 
     site: str
+    source_url: str | None = None
+    """(fork) 该站快照里的页面网址, 没采用的站也给, 供人打开核对; 快照没有网址时为空."""
     evidence: str
     status: str
     common_films: int

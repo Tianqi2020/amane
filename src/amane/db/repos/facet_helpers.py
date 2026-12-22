@@ -15,7 +15,9 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names, live_web_cast_lists
+from ...aggregate.actor_identity_rules import FEMALE_CAST_EVIDENCE  # (fork)
+from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names
+from ...aggregate.given_name import web_credits  # (fork)
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language, NameKind
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
@@ -24,7 +26,13 @@ from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import has_han_or_kana
 from ...utils.name_key import match_key as compute_match_key
-from ..actor_lookup import RELINK_NAMES_KEY, generic_witness, list_actor_aliases, resolve_actor_by_name
+from ..actor_lookup import (
+    RELINK_NAMES_KEY,
+    generic_witness,
+    list_actor_aliases,
+    resolve_actor_by_name,
+    weak_alias_unbacked,
+)
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
     BRAND_ID_KEYS,
@@ -73,6 +81,7 @@ from ..models import (
     Studio,
     Tag,
     UserTag,
+    metadata_not_discarded,
 )
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
 from ..release_version_models import MetadataReleaseVersion  # (fork)
@@ -91,8 +100,10 @@ from ..repo_types import (
     _utcnow,
 )
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
+from ..series_state import carry_activation, note_series  # (fork)
 from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
+from .actor_protections import move_actor_protections  # (fork)
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
@@ -108,7 +119,7 @@ FILM_CAST_GENDER_SOURCE = "film_cast"
 FILM_SIDE_GENDER_PREFIX = "film_side:"
 """影片侧推断出的女性依据 (DMM 女优编号 / 官方出演者栏 / JavLibrary 演员栏) 写进 ``field_sources['gender']`` 时加的前缀: 它们来自影片名单,
 不是演员资料站对这个人的证实, 同样按「未证实」看 (角色名保护、官方名单对账都不能把它当成查得到的真人)."""
-FILM_SIDE_GENDER_EVIDENCE = frozenset({"dmm_actress_id", "official_cast", "javlibrary_cast"})
+FILM_SIDE_GENDER_EVIDENCE = frozenset({"dmm_actress_id", "official_cast", "javlibrary_cast", FEMALE_CAST_EVIDENCE})
 """``infer_gender`` 里影片侧依据的名字; 没加前缀的存量记录也按未证实看."""
 
 
@@ -612,6 +623,9 @@ async def _write_facet_values(
             }
         )
     await note_changes(session, noted, noted, noted_before)
+    note_series(  # (fork, 系列门槛) 改写后的系列部数可能到 2 部: 提交前判断是否激活
+        session, [after.series for _id, before, after in rows if after.series != before.series]
+    )
     connection = await session.connection()
     for columns, params in groups.items():
         statement = (
@@ -879,13 +893,30 @@ async def _align_link_positions(
 
 
 async def _ensure_scalar_entities(
-    session: AsyncSession, rows: Sequence[tuple[int, FacetFieldValues, FacetFieldValues]]
+    session: AsyncSession, rows: Sequence[tuple[int, FacetFieldValues, FacetFieldValues]], *, carry: bool = True
 ) -> None:
-    """规则可能把标量分类改成还没建过的新名字; 标量投影没有关联行, 只需补实体."""
+    """规则可能把标量分类改成还没建过的新名字; 标量投影没有关联行, 只需补实体.
+
+    (fork) ``carry``: 系列被规则改派到另一个名字时, 新名继承旧名的激活时间; 撤销合并 (改回旧名) 不继承."""
     for kind, model in ((FacetKind.STUDIO, Studio), (FacetKind.PUBLISHER, Publisher), (FacetKind.SERIES, Series)):
         names = {after.names(kind)[0] for _metadata_id, _before, after in rows if after.names(kind)}
         if names:
             await _ensure_named_entities(session, model, names)
+    if carry:
+        await _carry_series_activation(
+            session, {(b.series, a.series) for _id, b, a in rows if b.series and a.series and b.series != a.series}
+        )
+
+
+async def _carry_series_activation(session: AsyncSession, moves: Collection[tuple[str, str]]) -> None:
+    """(fork, 系列门槛) 规则把影片的系列从旧名改派到新名 (``moves``: 旧名, 新名): 新名继承激活时间."""
+    names = sorted({name for move in moves for name in move})
+    found: dict[str, Series] = {}
+    for chunk in chunks(names):
+        found.update({s.name: s for s in (await session.exec(select(Series).where(col(Series.name).in_(chunk)))).all()})
+    for old, new in sorted(moves):
+        if old in found and new in found:
+            carry_activation(session, found[new], [found[old]])
 
 
 def _is_in_place_rename(
@@ -1896,9 +1927,9 @@ async def clean_actor_names(
     )
     resolved: list[tuple[str, str, list[str], Actor | None]] = []
     merged = await merged_actor_names(session, meta.id)  # (fork)
-    # (fork) 同片网上来源 (不含旧 NFO) 名单里别的名字: 泛称署名靠它定人 (``generic_witness``)
+    # (fork) 同片网上来源 (不含旧 NFO) 名单里别的署名: 泛称署名靠它定人 (``generic_witness``)
     heads = {split_actor_aliases(raw)[0] for raw in raw_names}
-    web_names = {split_actor_aliases(n)[0] for names in live_web_cast_lists(meta.raw or {}) for n in names} - heads
+    credited = web_credits(meta.raw or {})
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
@@ -1906,13 +1937,26 @@ async def clean_actor_names(
         # (fork) 「（仮）」「（20歳）」之类注记不是写法, 不定人、不进别名
         aliases = [a for a in aliases if not is_note_word(a)]
         # (fork) 这部片里被演员合并并掉的写法先归给合并成的演员 (``actor_merge_memory``); 括号里的别的写法帮共用的别名定人,
-        # 没有括号时共用的写法看同片别的来源写的名字.
-        co_names = aliases or [w for w in [await generic_witness(session, name, web_names, heads - {name})] if w]
+        # 没有括号时先看别的来源给同一个写法加的括号, 再看同片别的来源写的名字.
+        co_names = aliases or [s for credit in credited if credit[0] == name for s in credit[1:] if s not in heads]
+        if not co_names:
+            others = [credit for credit in credited if credit[0] not in heads]
+            co_names = [w for w in [await generic_witness(session, name, others, heads - {name})] if w]
         actor = (
             await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
         ) or await resolve_actor_by_name(
             session, name, by_key=align_keys, create=name not in legacy_only and not dry_run, co_names=co_names
         )
+        if (
+            actor is not None
+            and name not in merged
+            and await weak_alias_unbacked(session, actor, name, meta.number, str(meta.release or ""), co_names)
+        ):  # (fork) 太短的别名、她的页面都不支持这部片: 不归她, 以署名本身建实体
+            actor = None
+            if name not in legacy_only and not dry_run:
+                actor = Actor(name=name)
+                session.add(actor)
+                await session.flush()
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
     for *_, actor in resolved:
@@ -2079,6 +2123,7 @@ async def sync_metadata_facets(session: AsyncSession, meta: Metadata) -> None:
         await _get_or_create_named(session, Publisher, meta.publisher)
     if meta.series:
         await _get_or_create_named(session, Series, meta.series)
+        note_series(session, [meta.series])  # (fork, 12-21 系列门槛) 提交前判断是否激活
 
 
 async def _load_named_sources[T: _NamedEntity](
@@ -2123,6 +2168,7 @@ async def _bulk_set_scalar_field(
         await session.exec(
             update(Metadata).where(col(Metadata.series).in_(names)).values(series=new_name, updated_at=now)
         )
+        note_series(session, [new_name])  # (fork, 系列门槛)
     else:
         raise ValueError(f"not a scalar facet kind: {kind}")
 
@@ -2297,7 +2343,7 @@ async def restore_facet_values(
             rows,
             alias_names=await _adopted_link_names(session, spec, rows) if adopt_aliases else None,
         )
-    await _ensure_scalar_entities(session, rewrites)
+    await _ensure_scalar_entities(session, rewrites, carry=False)
     return restored
 
 
@@ -2479,6 +2525,7 @@ async def merge_link_facets(
         await session.flush()
         # 源标签挂载与别名行已并入 target, 须显式删除 (不依赖 FK pragma).
         await move_actor_user_tag_links(session, target_id, {s.id for s in actor_sources if s.id is not None})
+        change.actor_protections = await move_actor_protections(session, target, actor_sources)  # (fork)
         await move_overview_records(session, [s.id for s in actor_sources if s.id is not None], target_id)
         for src in actor_sources:
             await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == src.id))
@@ -2516,6 +2563,8 @@ async def merge_scalar_facets(
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     if spec.kind == FacetKind.SERIES:
         await carry_links_on_merge(session, target_id, source_id_set)  # (fork) 清单关联跟着目标走
+        assert isinstance(target, Series)
+        carry_activation(session, target, [s for s in sources if isinstance(s, Series)])  # (fork) 激活状态也跟着走
     for src in sources:
         await session.delete(src)
     change.item = await get_facet(session, spec.kind, target_id)
@@ -2620,7 +2669,8 @@ async def _list_link_facets(
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
-    count_expr = count(col(link.metadata_id))
+    # (fork) 计数不含弃置片: 关联行再连影片行, 只数没弃置的
+    count_expr = count(col(Metadata.id))
     group_by: list[Any] = [col(entity.id), col(entity.name)]
     if favorite_column is not None:
         # group_by 与 select 必须同步扩列; 常量占位不进 group_by.
@@ -2628,6 +2678,7 @@ async def _list_link_facets(
     stmt = (
         select(col(entity.id), col(entity.name), count_expr, favorite_expr)
         .outerjoin(link, col(link_fk) == col(entity.id))
+        .outerjoin(Metadata, (col(Metadata.id) == col(link.metadata_id)) & metadata_not_discarded())
         .group_by(*group_by)
         .order_by(
             _facet_primary_order(sort_by, order, name_col=col(entity.name), count_expr=count_expr), col(entity.id).asc()
@@ -2672,7 +2723,7 @@ async def _list_scalar_facets(
         group_by.append(favorite_column)
     stmt = (
         select(col(entity.id), col(entity.name), count_expr, favorite_expr)
-        .outerjoin(Metadata, meta_col == col(entity.name))
+        .outerjoin(Metadata, (meta_col == col(entity.name)) & metadata_not_discarded())  # (fork) 计数不含弃置片
         .group_by(*group_by)
         .order_by(
             _facet_primary_order(sort_by, order, name_col=col(entity.name), count_expr=count_expr), col(entity.id).asc()
@@ -2689,6 +2740,37 @@ async def _list_scalar_facets(
 
 
 async def list_facets(
+    session: AsyncSession,
+    kind: FacetKind,
+    *,
+    search: str | None,
+    favorite: bool | None = None,
+    offset: int,
+    limit: int,
+    sort_by: FacetSortField,
+    order: SortOrder,
+) -> tuple[list[FacetItem], int]:
+    items, total = await _list_facets_plain(
+        session, kind, search=search, favorite=favorite, offset=offset, limit=limit, sort_by=sort_by, order=order
+    )
+    if kind is FacetKind.SERIES and items:
+        inactive = await _inactive_series_ids(session, [i.id for i in items])
+        items = [i.model_copy(update={"inactive": True}) if i.id in inactive else i for i in items]
+    return items, total
+
+
+async def _inactive_series_ids(session: AsyncSession, ids: Sequence[int]) -> set[int]:
+    """(fork, 12-21 系列门槛) ``ids`` 里还没激活的系列实体 id."""
+    found: set[int] = set()
+    for chunk in chunks(list(ids)):
+        rows = await session.exec(
+            select(col(Series.id)).where(col(Series.id).in_(chunk), col(Series.activated_at).is_(None))
+        )
+        found.update(int(i) for i in rows.all() if i is not None)
+    return found
+
+
+async def _list_facets_plain(
     session: AsyncSession,
     kind: FacetKind,
     *,
@@ -2739,7 +2821,14 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
         entity = await session.get(spec.entity, facet_id)
         if entity is None or entity.id is None:
             return None
-        cnt = (await session.exec(select(count()).where(col(spec.link_fk) == facet_id))).one() or 0
+        cnt = (
+            await session.exec(
+                select(count())
+                .select_from(spec.link)
+                .join(Metadata, col(Metadata.id) == col(spec.link.metadata_id))
+                .where(col(spec.link_fk) == facet_id, metadata_not_discarded())
+            )
+        ).one() or 0
         # tag 是 link 分类, 收藏列同样取自实体行.
         favorite = await _facet_favorite(session, kind, facet_id)
         return FacetItem(id=entity.id, name=entity.name, count=int(cnt), is_favorite=favorite)
@@ -2748,9 +2837,18 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
         entity = await session.get(spec.entity, facet_id)
         if entity is None or entity.id is None:
             return None
-        cnt = (await session.exec(select(count()).where(spec.meta_col == entity.name))).one() or 0
+        cnt = (
+            await session.exec(select(count()).where(spec.meta_col == entity.name, metadata_not_discarded()))
+        ).one() or 0
         favorite = await _facet_favorite(session, kind, facet_id)
-        return FacetItem(id=entity.id, name=entity.name, count=int(cnt), is_favorite=favorite)
+        return FacetItem(
+            id=entity.id,
+            name=entity.name,
+            count=int(cnt),
+            is_favorite=favorite,
+            inactive=kind is FacetKind.SERIES
+            and getattr(entity, "activated_at", None) is None,  # (fork, 12-21 系列门槛)
+        )
     return None
 
 

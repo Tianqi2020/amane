@@ -92,7 +92,9 @@ async def _seed(repo: Repository) -> None:
         studio="ムーディーズ",
         publisher="BAZOOKA（バズーカ）",
     )
-    await repo.upsert_metadata("ABC-002", title="BEST 100", actors=["涼森れむ"], studio="MOODYZ")
+    await repo.upsert_metadata(
+        "ABC-002", title="BEST 100", actors=["涼森れむ"], studio="MOODYZ", series="ナンパ連れ込みSEX"
+    )
 
 
 async def _wiki(repo: Repository, name: str, labels: dict[str, str]) -> None:

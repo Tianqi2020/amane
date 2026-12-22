@@ -480,6 +480,8 @@ def _like_escape(text: str) -> str:
 @dataclass
 class OutputQuery:
     metadata_id: int | None = None
+    metadata_ids: Sequence[int] = ()
+    """(fork) 只要这些片的; 空 = 不按它筛."""
     media_file_id: int | None = None
     library_id: int | None = None
     library_root_key: str | None = None
@@ -834,6 +836,7 @@ class OutputsStore:
         where, params = self._where(
             OutputQuery(
                 metadata_id=query.metadata_id,
+                metadata_ids=query.metadata_ids,
                 library_id=query.library_id,
                 library_root_key=query.library_root_key,
                 kind=OutputKind.NFO.value,
@@ -866,6 +869,9 @@ class OutputsStore:
         if query.metadata_id is not None:
             clauses.append("o.metadata_id = ?")
             params.append(query.metadata_id)
+        if query.metadata_ids:  # 走 JSON 参数: 一次几千部也只占一个绑定变量
+            clauses.append("o.metadata_id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(sorted(set(query.metadata_ids))))
         if query.media_file_id is not None:
             clauses.append("o.media_file_id = ?")
             params.append(query.media_file_id)
@@ -895,6 +901,18 @@ class OutputsStore:
             clauses.append("c.status = ?")
             params.append(query.check_status)
         return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+    def films_with_nfo(self, metadata_ids: Sequence[int]) -> list[int]:
+        """(fork) ``metadata_ids`` 里现有 NFO 整理记录的影片 id."""
+        where, params = self._where(
+            OutputQuery(metadata_ids=metadata_ids, kind=OutputKind.NFO.value, present_only=True)
+        )
+        with self._lock:
+            conn = self._connect(create=False)
+            if conn is None or not metadata_ids:
+                return []
+            rows = conn.execute(f"SELECT DISTINCT o.metadata_id {_ROW_FROM}{where}", params).fetchall()
+            return sorted(int(r[0]) for r in rows)
 
     def list_rows(
         self,

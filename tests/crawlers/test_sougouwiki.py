@@ -19,6 +19,7 @@ from amane.crawlers.actor.sites.sougouwiki import (
     SougouWikiActorCrawler,
     SougouWork,
     film_numbers_of,
+    film_window_of,
     page_url,
     parse_page,
     split_title_names,
@@ -410,3 +411,79 @@ def test_bracketed_entry_on_a_page_yields_both_numbers() -> None:
         "SBNR-012",
         "SBNS-012",
     ]
+
+
+_ACTOR = "https://seesaawiki.jp/w/sougouwiki/d/x"
+
+
+def _shop_entry(url: str, title: str, cover: str = "", cast: str = "") -> str:
+    """素人 / 企划演员页的一个条目: 商品链接、封面、可选的出演者行, 以空行结束."""
+    image = f'<a href="{cover}" class="outlink"><img src="{cover}" border="0"/></a><br />\n' if cover else ""
+    line = f"出演者：{cast}<br />\n" if cast else ""
+    return f'<a href="{url}" class="outlink">{title}</a>　<a href="{_ACTOR}">(レーベル一覧)</a><br />\n{image}{line}<br />\n'
+
+
+def _undated_page(*entries: str) -> str:
+    return (
+        '<div class="user-area"><div class="wiki-section-1"><div class="title-1"><h3>試験花子（しけんはなこ）</h3></div>'
+        f'<div id="b" class="wiki-section-body-1">\n{"".join(entries)}</div></div></div>'
+    )
+
+
+_DMM = "http://www.dmm.co.jp/mono/dvd/-/detail/=/cid="
+_COVER = "http://pics.dmm.co.jp/mono/movie/adult"
+
+# (id, 商品链接, 封面, 期望番号)
+_SHOP_CASES: list[tuple[str, str, str, list[str]]] = [
+    ("DMM 门店码", f"{_DMM}118test109/", "", ["TEST-109"]),
+    ("DMM 带下划线前缀", f"{_DMM}h_1605test029/", "", ["TEST-029"]),
+    (
+        "DMM 联盟跳转",
+        "https://al.dmm.co.jp/?lurl=http%3A%2F%2Fwww.dmm.co.jp%2F-%2Fdetail%2F%3D%2Fcid%3Dtest788%2F",
+        "",
+        ["TEST-788"],
+    ),
+    ("MGS 商品页", "https://www.mgstage.com/product/product_detail/200TEST-1234/", "", ["200TEST-1234"]),
+    ("MGS 月額", "http://www.mgstage.com/monthly/shiroutotv/video/TEST-2483/", "", ["TEST-2483"]),
+    ("别的店退到封面地址", "https://shop.example/product/731178284", f"{_COVER}/test045/test045pl.jpg", ["TEST-045"]),
+    ("别的店又没有 DMM 封面", "https://shop.example/product/cid=test045", "https://shop.example/1.jpg", []),
+    ("DMM 女优页不是商品", "http://www.dmm.co.jp/mono/dvd/-/list/=/article=actress/id=1001/", "", []),
+]
+
+
+@pytest.mark.parametrize(
+    ("url", "cover", "expected"), [case[1:] for case in _SHOP_CASES], ids=[case[0] for case in _SHOP_CASES]
+)
+def test_undated_layout_takes_numbers_from_shop_links(url: str, cover: str, expected: list[str]) -> None:
+    works = parse_page(_undated_page(_shop_entry(url, "作品甲", cover))).works
+    assert [work.number for work in works] == expected
+    assert all(work.date == "" and work.title == "作品甲" for work in works)
+
+
+def test_undated_layout_keeps_each_entry_with_its_own_cast() -> None:
+    no_page = '<span style="color:gray">試験三子</span><small><a href="https://seesaawiki.jp/w/sougouwiki/e/add?pagename=x">?</a></small>'
+    page = parse_page(
+        _undated_page(
+            _shop_entry(
+                f"{_DMM}testa001/",
+                "作品甲",
+                f"{_COVER}/testa001/testa001pl.jpg",
+                f'<a href="{_ACTOR}">試験花子</a>／{no_page}',
+            ),
+            _shop_entry("https://shop.example/1", "番号不明の作品"),
+            _shop_entry(f"{_DMM}testb002/", "作品乙", "", "(みく)・(さや)／試験花子(りょうこ)・試験二子(えみり)"),
+            _shop_entry(f"{_DMM}testa001/", "作品甲 再掲"),
+        )
+    )
+    assert page.names == ["試験花子"]
+    assert [(w.number, w.title, w.cast) for w in page.works] == [
+        ("TESTA-001", "作品甲", ["試験花子", "試験三子"]),
+        ("TESTB-002", "作品乙", ["試験花子", "試験二子"]),
+    ]
+    assert film_window_of(page.works) == (False, None)  # 有的条目认不出番号: 不能当作列全
+
+
+def test_shop_links_are_ignored_when_the_page_lists_dated_numbers() -> None:
+    entry = f'2020/01/02 TESTA-001<br />\n<a href="{_DMM}testa001/">作品甲</a><br />\n<br />\n'
+    page = parse_page(_undated_page(entry, _shop_entry(f"{_DMM}testb002/", "関連商品")))
+    assert [(w.date, w.number) for w in page.works] == [("2020/01/02", "TESTA-001")]

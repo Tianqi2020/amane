@@ -58,6 +58,7 @@ WRITERS = {
     "ensure_oshash",
     "finalize_media_file",
     "check_durations",
+    "_register_library_duplicates",  # (fork) 库内重复登记进重复审核
     "release_completed_copy",
     "queue_performer_flag_recompute",
     "record_provenance_by_stage",

@@ -96,7 +96,9 @@ def main() -> int:
         data = _load(archive, password)
         if data is None:
             return 2
-        return _extract(Path(operands[1]), data, mode)
+        if operands[1:-1]:
+            data["files"] = {k: v for k, v in data["files"].items() if k in operands[1:-1]}
+        return _extract(Path(operands[-1]), data, mode)
     _out(f"unknown command {command}\r\n")
     return 255
 
@@ -148,7 +150,9 @@ def _extract(destination: Path, data: dict, mode: str) -> int:
         body = bytes.fromhex(hexed)
         if mode == "extract_short":
             body = body[:-1]
-        (destination / name).write_bytes(body)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)  # 替身包可以带子文件夹 (别人打的旧包)
+        target.write_bytes(body)
     if mode == "extract_extra":
         (destination / "extra.bin").write_bytes(b"x")
     return 0

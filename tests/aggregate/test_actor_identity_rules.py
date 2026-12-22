@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from amane.aggregate.actor_identity import (
@@ -14,6 +16,7 @@ from amane.aggregate.actor_identity import (
 )
 from amane.aggregate.actor_identity_rules import (
     AUTO_VIRTUAL_SOURCE,
+    FEMALE_CAST_EVIDENCE,
     GenderSignals,
     GenderVerdict,
     IdentityRules,
@@ -31,8 +34,8 @@ from amane.aggregate.placeholder_crosscheck import CrossCheckConfig, cross_check
 from amane.config import ActorScrapingConfig
 from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.models import FilmActor
-from amane.db.repos.actor_identity_evidence import film_gender_hits
-from amane.db.repos.facet_helpers import gender_source_confirmed
+from amane.db.repos.actor_identity_evidence import female_cast_site, film_gender_hits
+from amane.db.repos.facet_helpers import gender_source_confirmed, gender_source_label
 from amane.enums import ActorGender
 
 
@@ -75,6 +78,10 @@ def _snapshot(site: str, names: list[str], tags: list[str] | None = None, **extr
     return {site: {"actors": [{"name": n, "gender": "female"} for n in names], "tags": tags or [], **extra}}
 
 
+def _cast_of(site: str, name: str, gender: str = "unknown") -> dict[str, Any]:
+    return {site: {"actors": [{"name": name, "gender": gender}]}}
+
+
 def test_film_gender_hits_reads_official_javlibrary_and_ts_tags() -> None:
     rules = IdentityRules()
     names = {"演员甲"}
@@ -84,6 +91,43 @@ def test_film_gender_hits_reads_official_javlibrary_and_ts_tags() -> None:
     assert film_gender_hits(plain, names, rules) == (False, True, False, False)
     # 设置里的 TS 类型标签列表决定是否算 TS
     assert film_gender_hits(raw, names, IdentityRules(ts_genres=("无关",)))[2] is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "rules", "expected"),
+    [
+        (_cast_of("sougouwiki_film", "甲"), IdentityRules(), "sougouwiki_film"),
+        (_cast_of("minnano_film", "甲"), IdentityRules(), "minnano_film"),
+        (_cast_of("sougouwiki_film", "乙"), IdentityRules(), None),  # 出演栏列的是别人
+        (_cast_of("avbase", "甲"), IdentityRules(), None),  # 男女都收的站
+        (_cast_of("sougouwiki_film", "甲", "male"), IdentityRules(), None),
+        (_cast_of("sougouwiki_film", "甲"), IdentityRules(female_only_sites=frozenset()), None),
+        ({"sougouwiki_film": "坏快照"}, IdentityRules(), None),
+        ({"sougouwiki_film": {"actors": None}}, IdentityRules(), None),
+        ({}, IdentityRules(), None),
+        (None, IdentityRules(), None),
+    ],
+)
+def test_female_cast_site_reads_only_female_only_sources(
+    raw: dict[str, Any] | None, rules: IdentityRules, expected: str | None
+) -> None:
+    assert female_cast_site(raw, {"甲"}, rules) == expected
+
+
+@pytest.mark.parametrize(
+    ("signals", "verdict"),
+    [
+        (GenderSignals(female_cast_site="sougouwiki_film"), GenderVerdict.FEMALE),
+        (GenderSignals(female_cast_site="sougouwiki_film", flag_level="name_only"), GenderVerdict.FEMALE),
+        (GenderSignals(female_cast_site="sougouwiki_film", flag_level="suspected"), GenderVerdict.UNDECIDED),
+        (GenderSignals(female_cast_site="sougouwiki_film", ts_genre_films=1), GenderVerdict.UNDECIDED),
+    ],
+)
+def test_female_only_cast_decides_female_unless_ts_signal(signals: GenderSignals, verdict: GenderVerdict) -> None:
+    got, basis, _ = infer_gender(signals)
+    assert got is verdict
+    assert basis == (FEMALE_CAST_EVIDENCE if verdict is GenderVerdict.FEMALE else "")
+    assert not gender_source_confirmed(gender_source_label(FEMALE_CAST_EVIDENCE))  # 影片侧依据, 不算资料站证实
 
 
 def test_female_only_sites_setting_controls_female_evidence() -> None:
@@ -143,12 +187,17 @@ def test_dmm_actress_id_is_work_evidence() -> None:
     assert assess_film_overlap(meta, FilmRefs(dmm_ids=frozenset({"9"}))).evidence is Evidence.NONE
 
 
-def test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable() -> None:
+def test_official_conflict_ratio_decides_foreign_and_is_configurable() -> None:
+    import dataclasses
+
     meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=True)
     refs = build_film_refs([("AAA-001", ["a"], "2020-01-01")])
-    assert assess_film_overlap(meta, refs, IdentityRules(min_foreign_films=1)).evidence is Evidence.FOREIGN
-    held = assess_film_overlap(meta, refs)  # (fork, 用户 12-21) 默认 3 部: 只有 1 部对不上转待核对, 不判不是同一人
-    assert held.evidence is Evidence.NONE and held.detail.get("thin_zero_overlap") is True
+    conflicting = dataclasses.replace(refs, official_checkable=4, official_conflicts=("C-1", "C-2"))  # 2/4 = 50%
+    assert assess_film_overlap(meta, conflicting).evidence is Evidence.FOREIGN
+    assert assess_film_overlap(meta, conflicting, IdentityRules(foreign_conflict_ratio=0.5)).evidence is Evidence.NONE
+    assert assess_film_overlap(meta, conflicting, IdentityRules(foreign_min_conflicts=3)).evidence is Evidence.NONE
+    quiet = assess_film_overlap(meta, refs)  # 零重合本身不算冲突, 不再转待核对
+    assert quiet.evidence is Evidence.NONE and not quiet.detail.get("thin_zero_overlap")
 
 
 @pytest.mark.parametrize(
@@ -518,7 +567,7 @@ def test_simplified_spelling_variant_is_fixed_with_one_film() -> None:
 
 
 def _entry(site: str, value: str, kind: str = KIND_MONTH_DAY) -> PlaceholderEntry:
-    return PlaceholderEntry(site, kind, value, 30, 500, 1.0)
+    return PlaceholderEntry(site, kind, value, 30, 500, 20.0)
 
 
 def test_cross_check_drops_genuine_dates_and_keeps_placeholders() -> None:

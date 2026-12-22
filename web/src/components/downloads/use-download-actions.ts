@@ -57,6 +57,13 @@ export function useDownloadActions(source: AddSource = "list") {
     onSuccess: (res: DownloadActionResponse) => {
       const inLibrary = res.results.filter((r) => r.result === "in_library").length;
       const added = res.results.filter((r) => r.result === "added").length;
+      if (res.results.some((r) => r.result === "held")) {
+        notifications.show({
+          message: t("forum:download.toast.held"),
+          color: notificationColor("warning"),
+        });
+        if (added === 0) return refresh();
+      }
       if (inLibrary > 0 && added === 0) {
         notifications.show({
           message: t("forum:download.toast.inLibrary"),

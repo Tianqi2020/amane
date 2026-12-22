@@ -4,6 +4,7 @@
  */
 
 import { NavLink, Paper, Select, Stack, Text } from "@mantine/core";
+import { DiscardKeysCard } from "@/components/metadata/discard-keys-card"; // (fork)
 import { type ReactNode, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { ForumCard } from "@/components/forum/forum-card"; // (fork)
@@ -23,6 +24,7 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   llm: () => <LlmServiceCard />,
   performer_flag: () => <PerformerFlagCard />,
   forum: () => <ForumCard />, // (fork)
+  discard: () => <DiscardKeysCard />, // (fork)
   name_zh: () => <NameZhCard />, // (fork)
 };
 

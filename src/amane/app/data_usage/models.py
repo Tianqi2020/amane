@@ -28,6 +28,7 @@ class DataUsageType(StrEnum):
     UNREFERENCED_RESOURCES = "unreferenced_resources"
     UNTRACKED_RESOURCES = "untracked_resources"
     ARCHIVE = "archive"
+    DISCARDED_DATA = "discarded_data"
     RAW_PAGES = "raw_pages"
     SOURCES = "sources"
     TRANSLATION_CACHE = "translation_cache"
@@ -64,6 +65,8 @@ POLICIES: dict[DataUsageType, TypePolicy] = {
     DataUsageType.OTHER_DATA: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.UNTRACKED_RESOURCES: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.ARCHIVE: TypePolicy(DataUsageLevel.PROTECTED),
+    # (fork) 弃置片的数据只经「删除弃置片的数据」接口 (只删弃置片的数据库数据和这个文件夹里它的文件) 清除
+    DataUsageType.DISCARDED_DATA: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.RAW_PAGES: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.SOURCES: TypePolicy(DataUsageLevel.PROTECTED),
     DataUsageType.LIBRARY_UNDO: TypePolicy(DataUsageLevel.PROTECTED),
@@ -100,6 +103,7 @@ DATA_TYPES = frozenset(
         DataUsageType.UNREFERENCED_RESOURCES,
         DataUsageType.UNTRACKED_RESOURCES,
         DataUsageType.ARCHIVE,
+        DataUsageType.DISCARDED_DATA,
         DataUsageType.RAW_PAGES,
         DataUsageType.SOURCES,
         DataUsageType.TRANSLATION_CACHE,

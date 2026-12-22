@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -75,6 +76,21 @@ async def _scrape(repo: Repository, actor_id: int, sites: Mapping[SiteName, Acto
 async def test_same_name_other_person_is_blocked(repo: Repository) -> None:
     """minnano 查到的是别人 (作品零重合): 资料与别名都不进库, 库内的生日保留."""
     actor_id = await _actor_with_films(repo, "つぼみ", ["AAA-001", "AAA-002", "AAA-003"])
+    for number in (
+        "ZZZ-001",
+        "ZZZ-002",
+    ):  # (用户 12-21) 页面作品在库里, 官方名单 (2 人收录, 完整) 署的是另一位演员: 冲突片
+        await repo.upsert_metadata(
+            number=number,
+            actors=["他人甲", "他人乙"],
+            release="2020-03-01",
+            raw={
+                "dmm": {
+                    "title": "対決 2人収録",
+                    "actors": [{"name": n, "gender": "female"} for n in ("他人甲", "他人乙")],
+                }
+            },
+        )
     foreign = ActorMetadata(
         name="真希瀬るな",
         aliases=["吉瀬晴美", "小林涼子"],
@@ -541,3 +557,77 @@ async def test_replace_field_reviews_tolerates_two_drafts_for_one_field(repo: Re
     await repo.replace_actor_field_reviews(actor_id, [first, second])
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.reason == "乙"
+
+
+@pytest.mark.parametrize(
+    ("site", "gender"),
+    [
+        ("sougouwiki_film", ActorGender.FEMALE),
+        ("avbase", ActorGender.UNKNOWN),  # 男女都收的站列了她, 不算性别依据
+    ],
+)
+async def test_female_only_wiki_cast_settles_an_unknown_gender(
+    repo: Repository, site: str, gender: ActorGender
+) -> None:
+    """没有 DMM 编号、官方出演者栏也空: 只收女演员的站在她的影片出演栏列了她, 判女并记影片侧依据; 别人的页面 (主名不同) 给的性别不用."""
+    cast: dict[str, object] = {"actors": [{"name": "甲野花", "gender": "unknown"}]}
+    await repo.upsert_metadata(number="GD-1", actors=["甲野花"], release="2015-12-10", raw={site: cast})
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = next(a.id for a in actors if a.name == "甲野花" and a.id is not None)
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.AVBASE: ActorMetadata(name="甲野花", film_numbers=["GD-1"], films_complete=True),
+            SiteName.WIKIPEDIA: ActorMetadata(
+                name="乙野花", aliases=["甲野花"], gender=ActorGender.FEMALE, birthday="2001-08-12"
+            ),
+            SiteName.MINNANO: ActorMetadata(name="甲野花", height=158),
+        },
+    )
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    assert actor.gender is gender and actor.birthday is None and actor.height == 158
+    assert actor.field_sources.get("gender") == ("film_side:female_only_cast" if gender is ActorGender.FEMALE else None)
+
+
+@pytest.mark.parametrize(
+    ("landed", "expected"),
+    [
+        (True, ["https://img.example/a.jpg", "https://img.example/b.jpg"]),
+        (
+            False,
+            [
+                "https://img.example/a.jpg",
+                "https://javstash.org/images/1",
+                "https://cdn.stashdb.org/images/2",
+                "https://img.example/b.jpg",
+            ],
+        ),
+    ],
+    ids=["已有图: 不下 stash-box 的图", "前面的图都没下到: 照常下"],
+)
+async def test_stashbox_images_are_fetched_only_without_another_avatar(
+    repo: Repository, landed: bool, expected: list[str]
+) -> None:
+    """stash-box 的图与查询共用每分钟 60 次的额度: 有头像的演员不为它们多发请求, 网址仍留在候选里."""
+    actor_id = await _actor_with_films(repo, "甲野花", ["GD-1"])
+    urls = [
+        "https://img.example/a.jpg",
+        "https://javstash.org/images/1",
+        "https://cdn.stashdb.org/images/2",
+        "https://img.example/b.jpg",
+    ]
+    meta = ActorMetadata(name="甲野花", film_numbers=["GD-1"], films_complete=True, image_urls=urls)
+    store = AsyncMock()
+    store.acquire.return_value = Path("a.jpg") if landed else None
+    hot = _hot(SiteName.AVBASE)
+    hot = hot.model_copy(update={"actor_scraping": hot.actor_scraping.model_copy(update={"download_images": True})})
+    handler = ActorScrapeHandler(
+        repo, _Factory({str(SiteName.AVBASE): _Crawler(meta)}), store, hot, web_client=AsyncMock()
+    )
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert result.success, result.error
+    assert [call.args[0] for call in store.acquire.await_args_list] == expected
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.image_urls == urls

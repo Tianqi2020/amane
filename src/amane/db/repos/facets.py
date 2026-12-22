@@ -12,7 +12,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, identity_key, listed_apart
+from ...aggregate.actor_identity import (
+    FilmCast,
+    FilmRefs,
+    build_film_refs,
+    cast_list_keys,
+    identity_key,
+    listed_apart,
+)
 from ...aggregate.actor_merge import (
     FEMALE_ONLY_ACTOR_SITES,
     GenderEvidence,
@@ -23,7 +30,8 @@ from ...aggregate.actor_merge import (
 from ...aggregate.actor_second_evidence import PairCast
 from ...aggregate.rescue import ESTABLISHED_MIN_FILMS
 from ...aggregate.stale import current_sources
-from ...enums import ActorField, ActorGender
+from ...crawlers.parsing import fold_number
+from ...enums import ActorField, ActorGender, SiteName
 from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
 from ...utils.collections import unique_ids
@@ -47,6 +55,7 @@ from ..models import (
     SCRAPE_FACET_KINDS,
     Actor,
     ActorAlias,
+    ActorCorrection,
     ActorIdentityRecord,
     ActorSortField,
     ActorUserTag,
@@ -71,6 +80,7 @@ from ..models import (
     TaskStatus,
     TaskType,
     UserTag,
+    metadata_not_discarded,
 )
 from ..raw_archive import REASON_ACTOR_CLEARED, archive_raw_changes
 from ..repo_types import (
@@ -89,8 +99,14 @@ from ..repo_types import (
     _utcnow,
 )
 from .actor_browse import browse_actors
-from .actor_field_reviews import ActorCorrectionDraft, ActorCorrectionResult, apply_corrections_in_session
+from .actor_field_reviews import (
+    ActorCorrectionDraft,
+    ActorCorrectionResult,
+    apply_corrections_in_session,
+    record_manual_ids,
+)
 from .actor_overview import delete_overview_records
+from .actor_protections import MANUAL_ID_KIND
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .costars import NFO_SOURCE, actor_has_profile
 from .facet_helpers import (
@@ -204,7 +220,9 @@ async def _apply_actor_updates(
     if "image_urls" in updates:
         actor.image_urls = updates["image_urls"]
     if "provider_ids" in updates:
-        actor.provider_ids = updates["provider_ids"]
+        if mode is WriteMode.MANUAL:
+            record_manual_ids(session, actor, updates["provider_ids"])
+        actor.provider_ids = updates["provider_ids"] or {}
     if "source_urls" in updates:
         actor.source_urls = updates["source_urls"]
     if "field_sources" in updates:
@@ -223,6 +241,12 @@ async def _delete_identity_records(session: AsyncSession, actor_ids: Sequence[in
     (也影响共演判定). 一条 ``DELETE ... WHERE actor_id IN (...)``, 批量清空不逐条删."""
     if actor_ids:
         await session.exec(sqla_delete(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(actor_ids)))
+        # 手工写的编号也一起清空了: 以后站点写进来的同一个值不再算手填的
+        await session.exec(
+            sqla_delete(ActorCorrection).where(
+                col(ActorCorrection.actor_id).in_(actor_ids), col(ActorCorrection.kind) == MANUAL_ID_KIND
+            )
+        )
 
 
 async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
@@ -778,9 +802,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ).all()
         }
 
-    @staticmethod
     async def _film_cast_hits(
-        session: AsyncSession, actor_id: int, films: Sequence[tuple[int, str]]
+        self, session: AsyncSession, actor_id: int, films: Sequence[tuple[int, str]]
     ) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """影片侧证据 (``FilmRefs.cast_hits``): 库里这位演员的影片, 某个网上来源快照的出演名单里, 去掉这位演员自己的名字 / 别名与这部片挂着的
         别的演员的名字之后, **只剩一个**名字: 名单写的是这位演员的另一个写法. 返回 ``(身份比对键, 影片番号)``.
@@ -790,12 +813,11 @@ class FacetsRepoMixin(RepositoryMixinBase):
             return ()
         by_id = dict(films[:_CAST_HIT_FILMS])
         film_ids = sorted(by_id)
+        # (fork, 用户 12-21 第 2 轮) 她自己的名字只去掉展示名: 库里她的别名每遍重算都可能变, 拿来判结果不收敛;
+        # 名单里写着她别名的那一格本来就是她, 记成影片侧佐证也对
         own = {
             key
-            for name in [
-                *(await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all(),
-                *(await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all(),
-            ]
+            for name in (await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all()
             if (key := identity_key(name))
         }
         linked: dict[int, set[int]] = {}
@@ -808,25 +830,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         ).all():
             linked.setdefault(int(film_id), set()).add(int(other))
         every_other = sorted(set().union(*linked.values())) if linked else []
-        names: list[tuple[int, str]] = []
-        for chunk in chunks(every_other):
-            names.extend(
-                (int(i), str(n))
-                for i, n in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))).all()
-                if i is not None
-            )
-            names.extend(
-                (int(i), str(n))
-                for i, n in (
-                    await session.exec(
-                        select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
-                    )
-                ).all()
-            )
-        other_keys: dict[int, set[str]] = {}
-        for owner, name in names:
-            if key := identity_key(name):
-                other_keys.setdefault(owner, set()).add(key)
+        other_keys = await self._costar_name_keys(session, every_other)
         hits: dict[str, set[str]] = {}
         for film_id, raw in (
             await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(film_ids)))
@@ -849,24 +853,133 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     hits.setdefault(next(iter(left)), set()).add(by_id[int(film_id)])
         return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
 
+    async def get_costar_name_keys(self, actor_id: int) -> dict[int, set[str]]:
+        """(fork, 用户 12-21 第 2 轮) 与她同片的别的演员 -> 名字的身份比对键 (``_costar_name_keys``)."""
+        own = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == actor_id)
+        async with self._session() as session:
+            ids = (
+                await session.exec(
+                    select(MetadataActor.actor_id)
+                    .where(col(MetadataActor.metadata_id).in_(own), col(MetadataActor.actor_id) != actor_id)
+                    .distinct()
+                )
+            ).all()
+            return await self._costar_name_keys(session, sorted(int(i) for i in ids))
+
     @staticmethod
-    async def _films_sharing_a_cast_list(session: AsyncSession, actor_id: int, excluded: Sequence[int]) -> set[int]:
-        """``actor_id`` 与 ``excluded`` 里的实体在同一个来源快照的出演名单里同时出现的影片 id."""
-        names: dict[int, set[str]] = {}
-        for owner, name in (
-            await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_([actor_id, *excluded])))
-        ).all():
-            if owner is not None:
-                names.setdefault(owner, set()).add(match_key(name))
-        for owner, name in (
-            await session.exec(
-                select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_([actor_id, *excluded]))
+    async def _costar_name_keys(
+        session: AsyncSession,
+        actor_ids: list[int],
+        key_of: Callable[[str], str] = identity_key,
+        *,
+        aliases: bool = True,
+    ) -> dict[int, set[str]]:
+        """(fork, 用户 12-21 第 2 轮) 同片别的演员的名字 (身份比对键): 展示名、别名, 加上她们自己站点快照里的名字.
+        只看别名的话, 对方这一遍写进 / 撤掉别名会改变她的判定, 结果随处理顺序变; 快照离线重算不变. 没提到对方展示名的快照 (多半是错人) 不取.
+        ``aliases=False`` (审查第 3 轮): 库里的别名不算, 只要不随重算变的那些."""
+        display: dict[int, str] = {}
+        keys: dict[int, set[str]] = {}
+        snapshots = func.json_each(col(Actor.raw)).table_valued("value")
+        for chunk in chunks(actor_ids):
+            for owner, name in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))).all():
+                if owner is not None and (key := key_of(name)):
+                    display[owner] = key
+                    keys.setdefault(owner, set()).add(key)
+            stored = select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
+            for owner, name in (await session.exec(stored)).all() if aliases else ():
+                if key := key_of(name):
+                    keys.setdefault(owner, set()).add(key)
+            page_names = (
+                select(
+                    func.json_group_array(
+                        func.json_array(
+                            func.json_extract(snapshots.c.value, "$.name"),
+                            func.json_extract(snapshots.c.value, "$.current_name"),
+                            func.json_extract(snapshots.c.value, "$.aliases"),
+                        )
+                    )
+                )
+                .select_from(snapshots)
+                .scalar_subquery()
             )
-        ).all():
-            if owner is not None:
-                names.setdefault(owner, set()).add(match_key(name))
-        mine = names.get(actor_id, set())
-        theirs = set().union(*(names.get(other, set()) for other in excluded))
+            for owner, pages in (
+                await session.exec(select(Actor.id, page_names).where(col(Actor.id).in_(chunk)))
+            ).all():
+                for name, current_name, page_aliases in json.loads(pages or "[]"):
+                    listed = json.loads(page_aliases) if isinstance(page_aliases, str) else page_aliases or []
+                    page = {key for n in (name, current_name, *listed) if isinstance(n, str) and (key := key_of(n))}
+                    if owner is not None and display.get(owner) in page:
+                        keys.setdefault(owner, set()).update(page)
+        return keys
+
+    async def get_actor_film_casts(self, actor_id: int) -> list[FilmCast]:
+        """(fork, 用户 12-21 第 2 轮) 她的多人影片 (还挂着别的非男演员, 性别未定也算) 的出演情况, 供 ``unproven_films`` 判共演巧合.
+        单体片不给 (单体片的重合照算). 同片别的演员的名字见 ``_costar_name_keys``; 出演名单取网上来源快照 (旧 NFO、过期与身份未放行的不算)."""
+        async with self._session() as session:
+            shared = await self._films_with_other_actresses(session, actor_id)
+            if not shared:
+                return []
+            film_ids = sorted(shared)
+            linked: dict[int, set[int]] = {}
+            for chunk in chunks(film_ids):
+                for film_id, other in (
+                    await session.exec(
+                        select(MetadataActor.metadata_id, MetadataActor.actor_id)
+                        .join(Actor, col(Actor.id) == col(MetadataActor.actor_id))
+                        .where(
+                            col(MetadataActor.metadata_id).in_(chunk),
+                            col(MetadataActor.actor_id) != actor_id,
+                            col(Actor.gender) != ActorGender.MALE,
+                        )
+                    )
+                ).all():
+                    linked.setdefault(int(film_id), set()).add(int(other))
+            names = await self._costar_name_keys(session, sorted(set().union(*linked.values())) if linked else [])
+            out: list[FilmCast] = []
+            for chunk in chunks(film_ids):
+                for film_id, number, raw in (
+                    await session.exec(
+                        select(Metadata.id, Metadata.number, Metadata.raw).where(col(Metadata.id).in_(chunk))
+                    )
+                ).all():
+                    if film_id is None:
+                        continue
+                    lists = []
+                    for source, snapshot in sorted(current_sources(raw).items()):
+                        entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+                        if source.split(":", 1)[0] == SiteName.LOCAL_NFO or not isinstance(entries, list):
+                            continue
+                        keys = frozenset(
+                            key
+                            for entry in entries
+                            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+                            if (key := identity_key(entry["name"]))
+                        )
+                        if keys:
+                            lists.append(keys)
+                    costars = tuple(
+                        frozenset(names.get(other, set())) for other in sorted(linked.get(int(film_id), ()))
+                    )
+                    out.append(FilmCast(fold_number(str(number)), costars, tuple(lists)))
+        return out
+
+    async def _films_sharing_a_cast_list(
+        self, session: AsyncSession, actor_id: int, excluded: Sequence[int]
+    ) -> set[int]:
+        """``actor_id`` 与 ``excluded`` 里的实体在同一个来源快照的出演名单里同时出现的影片 id."""
+        # (fork, 用户 12-21 第 2 轮) 两边的名字都并入各自快照里的: 只看库里别名, 这一遍写进新别名就改变排除
+        names = await self._costar_name_keys(session, [actor_id, *excluded], match_key)
+        ids = [actor_id, *excluded]
+        display = {
+            int(i): match_key(n)
+            for i, n in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(ids)))).all()
+            if i is not None
+        }
+        wide_mine = names.get(actor_id, set())
+        wide_theirs = set().union(*(names.get(other, set()) for other in excluded))
+        # 双方共有的名字两边都不算, 但展示名永远算各自的: 被核对的那一页同时列着两人时, 两人的快照里都有对方的名字
+        mine = (wide_mine - wide_theirs) | {display.get(actor_id, "")} - {""}
+        theirs = (wide_theirs - wide_mine) | {display.get(other, "") for other in excluded} - {""}
         co_films = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(excluded))
         candidates = select(col(MetadataActor.metadata_id)).where(
             col(MetadataActor.actor_id) == actor_id, col(MetadataActor.metadata_id).in_(co_films)
@@ -1234,7 +1347,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 films = (
                     select(col(MetadataActor.actor_id), col(Metadata.field_sources))
                     .join(Metadata, col(Metadata.id) == col(MetadataActor.metadata_id))
-                    .where(col(MetadataActor.actor_id).in_(batch), col(Metadata.discarded_at).is_(None))
+                    .where(col(MetadataActor.actor_id).in_(batch), metadata_not_discarded())
                 )
                 if exclude_metadata_id is not None:
                     films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)

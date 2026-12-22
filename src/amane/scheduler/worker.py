@@ -121,6 +121,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
     TaskType.SCAN_INVALID: "只读遍历, 只产出清单",
     TaskType.OUTPUTS_CHECK: "只读核对, 只写核对结果行 (按行覆盖), 不改 NAS",
+    TaskType.OUTPUTS_STALE_CHECK: "(fork) 只读清单 / 第二层 / 主库, 只写过期状态行 (按行覆盖), 不读 NAS、不改文件; 自动合并后排的那条丢了就没人再标「需要重写」",
     TaskType.VIDEO_INFO_BACKFILL: "只读容器头, 每读完一个写库, 已有片长的跳过 (中断后重提即接着做)",
     TaskType.SOURCES_BACKFILL: "只读主库写 sources.db, 幂等 (重跑不多出行), 回填前另存新备份",
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
@@ -169,6 +170,8 @@ class AsyncWorker:
         get_hot: Callable[[], HotSettings] | None = None,
         external_active: Callable[[], int] | None = None,
         on_groups_settled: Callable[[Sequence[int]], Awaitable[None]] | None = None,  # (fork)
+        on_groups_closing: Callable[[Sequence[int]], Awaitable[None]]
+        | None = None,  # (fork) 程序关闭时代替 on_groups_settled
         max_parked: int = 0,
         extra_held_types: Callable[[], Collection[TaskType]]
         | None = None,  # (fork) 运行时才知道的搁置类型 (翻译后端在等条件)
@@ -206,7 +209,12 @@ class AsyncWorker:
                 event_bus,
                 before_emit=repo.refresh_task_group_status
                 if on_groups_settled is None  # (fork) 分组状态刷新后再挂批量刮削后的自动查重
-                else chain_after(repo.refresh_task_group_status, on_groups_settled),
+                else chain_after(
+                    repo.refresh_task_group_status,
+                    on_groups_settled,
+                    closing=lambda: self._shutting_down,
+                    on_closing=on_groups_closing,
+                ),
             )
             if event_bus
             else None

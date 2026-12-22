@@ -33,7 +33,6 @@ class Repository(
     repos.ActorOverviewRepoMixin,
     repos.AgentRepoMixin,
     repos.DuplicateReviewsRepoMixin,
-    repos.FacetDedupReviewsRepoMixin,
     repos.FacetNamesRepoMixin,
     repos.FacetsRepoMixin,
     repos.FeedsRepoMixin,
@@ -57,12 +56,14 @@ class Repository(
     repos.BirthdayPlaceholdersRepoMixin,  # (fork)
     repos.BudgetRetryRepoMixin,  # (fork)
     repos.ActorIdentityEvidenceRepoMixin,  # (fork)
+    repos.FacetDedupReviewsRepoMixin,  # 须在继承它的 ActorIdentityEvidenceRepoMixin 之后
     repos.ActorPageClaimsRepoMixin,  # (fork)
     repos.PinnedUrlsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
     repos.CastRosterRepoMixin,  # (fork)
     repos.RescueFailuresRepoMixin,  # (fork)
     repos.ReviewRejudgeRepoMixin,  # (fork)
+    repos.RuleRerunsRepoMixin,  # (fork)
     repos.ReleaseVersionsRepoMixin,  # (fork)
     repos.LocalizedNamesRepoMixin,  # (fork)
     repos.FacetCoversRepoMixin,  # (fork)
@@ -77,6 +78,7 @@ class Repository(
     repos.TagTranslationsRepoMixin,
     repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
+    repos.ProcessingHoldsRepoMixin,  # (fork) 暂停处理标记; 须在继承它的 TasksRepoMixin 之后
     repos.CostarsRepoMixin,
     repos.ReviewSuggestionsRepoMixin,  # (fork)
     repos.UnmaskRepoMixin,

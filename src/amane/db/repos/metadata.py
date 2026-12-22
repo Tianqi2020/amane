@@ -1,10 +1,12 @@
+import asyncio
 import copy
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
+from pydantic import ValidationError
 from sqlalchemy import ColumnElement, func, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm.attributes import flag_modified
@@ -32,11 +34,13 @@ from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..completeness import missing_condition, stats_columns
-from ..discard import DiscardRecord
+from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord, PackFile
 from ..facet_rules import RulesByKind
 from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
 from ..models import (
+    Actor,
     Comment,
+    DiscardPack,
     FacetFilmRule,
     FacetFilmRuleRemoval,
     FacetKind,
@@ -57,6 +61,7 @@ from ..models import (
     SortOrder,
     Studio,
     has_subtitle_predicate,
+    metadata_not_discarded,
     metadata_number_predicate,
     metadata_vr_predicate,
 )
@@ -84,6 +89,8 @@ from ..repo_types import (
 from ..review_rejudge_models import RejudgeSettleHook  # (fork)
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from ..series_census import load_series_census  # (fork)
+from ..series_state import BackfillResult, backfill_activation, note_series
+from ..series_state import is_active as series_is_active
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     apply_facet_rules_in_memory,
@@ -162,6 +169,21 @@ def _without_raw_sites(raw: Mapping[str, Any], sites: Collection[str]) -> dict[s
         return dict(raw)
     drop = set(sites)
     return {key: value for key, value in raw.items() if key.split(":", 1)[0] not in drop}
+
+
+async def _delete_cascading_children(session: AsyncSession, metadata_ids: list[int]) -> None:
+    """(fork) 外键声明了 ``ON DELETE CASCADE`` 指向 ``metadata.id`` 的子表, 显式删这些影片的行 (不依赖连接上的外键开关).
+    子表由表定义枚举, 新增的子表自动带上; 只删 ``ON DELETE CASCADE`` 的, 其它引用 (如 ``media_files``) 不动."""
+    from sqlmodel import SQLModel
+
+    for table in SQLModel.metadata.sorted_tables:
+        for fk in table.foreign_keys:
+            if fk.column.table.name != "metadata" or fk.column.name != "id":
+                continue
+            if (fk.ondelete or "").upper() != "CASCADE":
+                continue
+            for chunk in chunks(metadata_ids):
+                await session.exec(sqla_delete(table).where(fk.parent.in_(chunk)))  # type: ignore[call-overload]
 
 
 def _archive_deleted_film(metadata: Metadata) -> None:
@@ -249,6 +271,75 @@ def _locked_fields_of(meta: Metadata) -> set[MetadataField]:
         except ValueError:
             continue
     return locked
+
+
+def _discard_record(film: Metadata) -> DiscardRecord | None:
+    try:
+        return DiscardRecord.model_validate(film.discard or {})
+    except ValidationError:
+        return None
+
+
+async def _register_packs(
+    session: AsyncSession, film: Metadata, record: DiscardRecord, files: Mapping[str, PackFile] | None = None
+) -> None:
+    """(fork) 弃置记录里的每个包写进 ``discard_packs``, 由调用方提交. ``files``: 这次刚写出的包 (路径 -> 大小与 SHA-1)."""
+    for archive in record.archives:
+        for kind, path, key_id, password_id in (
+            ("video", archive.archive_path, archive.key_id, archive.password_id),
+            ("data", archive.data_path, archive.data_key_id, archive.data_password_id),
+            ("internal", archive.internal_path, archive.internal_key_id, archive.internal_password_id),
+        ):
+            if path:
+                pack = DiscardPack(
+                    number=film.number,
+                    variant=film.variant,
+                    kind=kind,
+                    path=path,
+                    key_id=key_id,
+                    password_id=password_id,
+                    written_at=film.discarded_at or _utcnow(),
+                )
+                await _register_pack(session, pack, (files or {}).get(path))
+
+
+async def _register_pack(session: AsyncSession, pack: DiscardPack, fresh: PackFile | None) -> None:
+    """(fork) 登记一个包, 由调用方提交. ``fresh``: 这次刚写出时的大小与 SHA-1; 不是刚写的为 ``None``.
+
+    同一路径: 指纹或钥匙编号相同的行就地更新; 否则接手打包前占的 ``writing`` 行或新增, 原来的行标 ``replaced`` (不删).
+    重新写过的行丢掉旧文件的大小、SHA-1 与上传信息, 并从「待补还原」回到 ``active``.
+    """
+    rows = list((await session.exec(select(DiscardPack).where(col(DiscardPack.path) == pack.path))).all())
+    writing = [r for r in rows if r.state == "writing"]
+    kept = [r for r in rows if r.state != "writing"]
+    row = next((r for r in kept if pack.password_id is not None and r.password_id == pack.password_id), None)
+    row = row or next((r for r in kept if pack.key_id is not None and r.key_id == pack.key_id), None)
+    if row is None and pack.password_id is None and pack.key_id is None:
+        row = next((r for r in kept if r.password_id is None and r.key_id is None), None)
+    if row is None:
+        row = writing.pop(0) if writing else None
+    rewritten = fresh is not None
+    if row is None:
+        row = pack
+    elif rewritten or row.state == "writing" or row.password_id != pack.password_id:
+        rewritten = True
+        row.written_at = _utcnow()
+        row.retired_at = None
+        row.remote_id = row.remote_path = row.uploaded_at = None
+    if rewritten:
+        row.size, row.sha1 = (fresh.size, fresh.sha1) if fresh is not None else (None, None)
+    for other in kept:
+        if other is not row and other.state != "replaced":
+            other.state = "replaced"
+            session.add(other)
+    for leftover in writing:
+        await session.delete(leftover)
+    await session.flush()
+    if rewritten or row.state != "restore_pending":
+        row.state = "active"
+    row.number, row.variant, row.kind = pack.number, pack.variant, pack.kind
+    row.key_id, row.password_id = pack.key_id, pack.password_id
+    session.add(row)
 
 
 def _derive_rating(meta: Metadata, cfg: RatingConfig) -> float | None:
@@ -347,6 +438,15 @@ async def _user_locked_names(session: AsyncSession, meta: Metadata) -> set[str]:
     ).all()
     evidence = user_evidence_fields(meta.user_locked_fields, meta.field_sources, [str(f) for f in manual])
     return {name for name in meta.locked_fields or [] if name in evidence}
+
+
+class FilmResourceRefs(NamedTuple):
+    """(fork) 一部片引用的资源地址 (只取这几列, 见 ``live_resource_columns``)."""
+
+    poster_urls: list[str]
+    thumb_urls: list[str]
+    trailer_urls: list[str]
+    extrafanart_urls: dict[str, list[str]]
 
 
 class UntranslatedPlotFile(NamedTuple):
@@ -457,7 +557,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if discarded is True:
             conditions.append(col(Metadata.discarded_at).is_not(None))
         elif discarded is False:
-            conditions.append(col(Metadata.discarded_at).is_(None))
+            conditions.append(metadata_not_discarded())
         if mosaic is not None:
             conditions.append(_metadata_linked_file_exists(col(MediaFile.mosaic) == mosaic))
         if uncensored is not None:
@@ -640,7 +740,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             row = (
                 await session.exec(
-                    select(*stats_columns(downloaded)).select_from(Metadata).where(col(Metadata.discarded_at).is_(None))  # type: ignore[call-overload]
+                    select(*stats_columns(downloaded)).select_from(Metadata).where(metadata_not_discarded())  # type: ignore[call-overload]
                 )
             ).one()
         values = list(row)
@@ -766,6 +866,19 @@ class MetadataRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
             return {row_id: bool(vr) for row_id, vr in rows if row_id is not None}
 
+    async def series_active(self, name: str | None) -> bool:  # (fork, 12-21 系列门槛)
+        """这个系列名的系列已激活 (本库没弃置的影片 >= 2 部过, 只升不降). 没有这个系列 / 名字为空返回 False."""
+        async with self._session() as session:
+            return await series_is_active(session, name)
+
+    async def backfill_series_activation(self) -> BackfillResult:  # (fork, 12-21 系列门槛)
+        """启动时补算存量系列的激活状态 (升级前没有 ``activated_at``). 不排 NFO 过期检查: 存量 NFO 的核对由启动自动重算后的那一次全量检查负责."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            result = await backfill_activation(session)
+            await session.commit()
+        return result
+
     async def maker_lexicon(self, *, fresh: bool = False) -> MakerLexicon:  # (fork)
         """库里已有的片商 / 发行商写法, 判定复合写法「品牌/上级」能不能拆用 (``aggregate/maker_composite``); 只读, 短时间内共用缓存."""
         async with self._session() as session:
@@ -827,6 +940,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
             out = {name: getattr(probe, name) for name in names if name in values}
             if "actors" in values:
                 probe.actors = list(values["actors"] or [])
+                # (fork) 弱名别名的署名要看影片日期 (``weak_alias_unbacked``): 与写库时用的同一个
+                probe.release = values.get("release")
+                if probe.release is None and metadata_id is not None:
+                    probe.release = (
+                        await session.exec(select(Metadata.release).where(col(Metadata.id) == metadata_id))
+                    ).first()
                 out["actors"] = await clean_actor_names(
                     session, probe, None, rules_by_kind, align_keys=True, legacy_unlink=True, dry_run=True
                 )
@@ -1512,9 +1631,15 @@ class MetadataRepoMixin(RepositoryMixinBase):
         return list(folders)
 
     async def apply_metadata_discard(
-        self, metadata_id: int, record: DiscardRecord, media_file_ids: Sequence[int]
+        self,
+        metadata_id: int,
+        record: DiscardRecord,
+        media_file_ids: Sequence[int],
+        *,
+        at: datetime | None = None,
+        packs: Mapping[str, PackFile] | None = None,
     ) -> Metadata | None:
-        """弃置落库: 同一事务里写弃置状态并删除已被移走的视频的文件行.
+        """弃置落库: 同一事务里写弃置状态并删除已被移走的视频的文件行. (fork) ``packs``: 这次写出的包的大小与 SHA-1.
 
         条目不存在或已处于弃置状态返回 None, 什么也不写; 这两种情形调用方先于动文件检查过,
         走到这里只可能是并发改动, 此时文件已移走, 由调用方放回.
@@ -1524,11 +1649,16 @@ class MetadataRepoMixin(RepositoryMixinBase):
             metadata = await session.get(Metadata, metadata_id)
             if metadata is None or metadata.discarded_at is not None:
                 return None
+            note_series(
+                session, [metadata.series]
+            )  # (fork, 12-21 系列门槛) 部数变了: 提交前判断 (只升不降, 弃置不会降级)
             now = _utcnow()
-            metadata.discarded_at = now
+            # (fork) ``at``: 调用方已写进 ``.data`` 包的弃置时间, 库里与包里同一个时刻
+            metadata.discarded_at = at if at is not None else now
             metadata.discard = record.model_dump(mode="json")
             metadata.updated_at = now
             session.add(metadata)
+            await _register_packs(session, metadata, record, packs)
             for chunk in chunks(list(media_file_ids)):
                 gone = (
                     await session.exec(
@@ -1546,6 +1676,173 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.refresh(metadata)
             return metadata
 
+    async def sync_discard_packs(self) -> None:
+        """(fork) 启动对账 (可重复跑): 按现有弃置记录把包登记补齐 (大小与 SHA-1 留空, 不读包); 打包中断留下、文件也不在的占位删掉.
+        别的行从不删, 本机那份已移走 (上传后清掉) 的也留着."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for film in (await session.exec(select(Metadata).where(col(Metadata.discarded_at).is_not(None)))).all():
+                if record := _discard_record(film):
+                    await _register_packs(session, film, record)
+            for row in (await session.exec(select(DiscardPack).where(col(DiscardPack.state) == "writing"))).all():
+                if not await asyncio.to_thread(Path(row.path).is_file):
+                    await session.delete(row)
+            await session.commit()
+
+    async def reserve_discard_packs(
+        self, number: str, variant: str, packs: Sequence[tuple[str, str, str | None]]
+    ) -> None:
+        """(fork) 打包前把 ``(种类, 路径, 钥匙编号)`` 占住: 包还没进记录时钥匙也删不掉. 已有同路径同钥匙的行不再插."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for kind, path, key_id in packs:
+                stmt = select(DiscardPack).where(col(DiscardPack.path) == path)
+                if any(row.key_id == key_id for row in (await session.exec(stmt)).all()):
+                    continue
+                session.add(
+                    DiscardPack(number=number, variant=variant, kind=kind, path=path, key_id=key_id, state="writing")
+                )
+            await session.commit()
+
+    async def activate_discard_packs(self, packs: Sequence[DiscardPack]) -> None:
+        """(fork) 刚写好并核对过的包 (带着大小与 SHA-1) 转成正式登记, 一个事务; 不经弃置记录的包 (如网盘原档) 用."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for pack in packs:
+                await _register_pack(session, pack, PackFile(pack.size, pack.sha1))
+            await session.commit()
+
+    async def release_discard_packs(self, paths: Sequence[str]) -> None:
+        """(fork) 撤掉这些路径上还没转正的占位."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(
+                sqla_delete(DiscardPack).where(col(DiscardPack.path).in_(paths), col(DiscardPack.state) == "writing")
+            )
+            await session.commit()
+
+    async def retire_discard_packs(self, ids: Collection[int]) -> int:
+        """(fork) 用户确认这些包在 115 上已删除: 记退役时间, 不删行."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            result = await session.exec(
+                update(DiscardPack)
+                .where(col(DiscardPack.id).in_(list(ids)), col(DiscardPack.retired_at).is_(None))
+                .values(retired_at=_utcnow())
+            )
+            await session.commit()
+            return result.rowcount
+
+    async def record_discard_pack_upload(
+        self,
+        pack_id: int,
+        *,
+        written_at: datetime,
+        sha1: str,
+        size: int,
+        remote_id: str,
+        remote_path: str,
+        uploaded_at: datetime,
+    ) -> bool:
+        """(fork) 上传到 115 并核对后回填; 返回假表示没有填.
+
+        ``written_at`` 传上传之前读到的那一行的值, ``sha1``、``size`` 传**实际上传的那个文件**的 SHA-1 (大小写不论) 与字节数: 和这一行现在的
+        不同就不填 (其间包重新写过, 或传的不是登记的那个文件). 正在写的、已被替换的行也不收.
+
+        登记里没有 SHA-1 的是旧包 (新写的包都有): 只比字节数, 字节数也没登记就只认 ``written_at``. 不把上传的 SHA-1 补进登记 ——
+        登记里有 SHA-1 表示包里有 ``SHA1SUMS``, 旧包没有, 补了以后还原会当成缺清单拒绝.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(DiscardPack, pack_id)
+            if row is None or row.state not in ("active", "restore_pending") or row.written_at != written_at:
+                return False
+            if row.sha1 is None:
+                if row.size is not None and row.size != size:
+                    return False
+            elif row.sha1.upper() != sha1.upper():
+                return False
+            row.remote_id, row.remote_path, row.uploaded_at = remote_id, remote_path, uploaded_at
+            session.add(row)
+            await session.commit()
+            return True
+
+    async def discard_pack_files(self, paths: Collection[str]) -> dict[str, PackFile]:
+        """(fork) 这些登记路径上现在那个包登记的字节数与 SHA-1; 没有登记行的不在结果里."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(DiscardPack.path, DiscardPack.size, DiscardPack.sha1).where(
+                    col(DiscardPack.path).in_(list(paths)), col(DiscardPack.state).in_(("active", "restore_pending"))
+                )
+            )
+            return {path: PackFile(size, sha1) for path, size, sha1 in rows.all()}
+
+    async def import_discard_packs(self, packs: Sequence[DiscardPack]) -> int:
+        """(fork) 导入的包登记: 缺的补上 (按路径加钥匙认), 已有的不动. 返回新增行数."""
+        added = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            seen = {
+                (row.path, row.key_id or row.password_id) for row in (await session.exec(select(DiscardPack))).all()
+            }
+            for pack in packs:
+                identity = (pack.path, pack.key_id or pack.password_id)
+                if identity not in seen:
+                    seen.add(identity)
+                    session.add(pack)
+                    added += 1
+            await session.commit()
+        return added
+
+    async def set_internal_pack_state(self, number: str, variant: str, state: str) -> None:
+        """(fork) 这部片的 ``.internal`` 登记行在 ``active`` / ``restore_pending`` 之间切换 (被替换的旧行不动)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            await session.exec(
+                update(DiscardPack)
+                .where(
+                    col(DiscardPack.number) == number,
+                    col(DiscardPack.variant) == variant,
+                    col(DiscardPack.kind) == "internal",
+                    col(DiscardPack.state).in_(("active", "restore_pending")),
+                )
+                .values(state=state)
+            )
+            await session.commit()
+
+    async def list_discard_packs(self) -> list[DiscardPack]:
+        async with self._session() as session:
+            return list((await session.exec(select(DiscardPack))).all())
+
+    async def numbers_present(self, numbers: Collection[str]) -> set[str]:
+        """(fork) 这些番号 (忽略大小写) 里库里还有条目的那些 (返回大写)."""
+        wanted = sorted({n.upper() for n in numbers})
+        if not wanted:
+            return set()
+        async with self._session() as session:
+            found: set[str] = set()
+            for chunk in chunks(wanted):
+                stmt = select(Metadata.number).where(func.upper(col(Metadata.number)).in_(chunk))
+                found.update(n.upper() for n in (await session.exec(stmt)).all())
+            return found
+
+    async def set_discard_record(
+        self, metadata_id: int, record: DiscardRecord, packs: Mapping[str, PackFile] | None = None
+    ) -> Metadata | None:
+        """(fork) 只改已弃置片的弃置记录 (如补写 ``.data`` 包后登记路径); 没弃置或不存在返回 None. 不动弃置时间.
+        ``packs``: 这次写出的包的大小与 SHA-1."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            metadata = await session.get(Metadata, metadata_id)
+            if metadata is None or metadata.discarded_at is None:
+                return None
+            metadata.discard = record.model_dump(mode="json")
+            session.add(metadata)
+            await _register_packs(session, metadata, record, packs)
+            await session.commit()
+            await session.refresh(metadata)
+            return metadata
+
     async def clear_metadata_discard(self, metadata_id: int) -> Metadata | None:
         """清除弃置状态. 条目不存在返回 None; 本来就不是弃置状态时原样返回."""
         async with self._write_session() as session:
@@ -1556,21 +1853,33 @@ class MetadataRepoMixin(RepositoryMixinBase):
             if metadata.discarded_at is not None:
                 metadata.discarded_at = None
                 metadata.discard = None
+                note_series(session, [metadata.series])  # (fork, 12-21 系列门槛) 取消弃置: 部数回升, 可能激活
                 metadata.updated_at = _utcnow()
                 session.add(metadata)
                 await session.commit()
                 await session.refresh(metadata)
             return metadata
 
+    async def live_resource_columns(self) -> tuple[list[FilmResourceRefs], list[list[str]]]:
+        """(fork) 没弃置的影片与全部演员引用的资源地址. 只取地址那几列: 整行读全库要一分钟, 而启动对账和每次弃置都要这一份."""
+        async with self._session() as session:
+            films = await session.exec(
+                select(
+                    col(Metadata.poster_urls),
+                    col(Metadata.thumb_urls),
+                    col(Metadata.trailer_urls),
+                    col(Metadata.extrafanart_urls),
+                ).where(metadata_not_discarded())
+            )
+            refs = [FilmResourceRefs(p or [], t or [], v or [], e or {}) for p, t, v, e in films.all()]
+            actors = await session.exec(select(col(Actor.image_urls)))
+            return refs, [urls for urls in actors.all() if urls]
+
     async def list_metadata_raw(self, *, offset: int = 0, limit: int = 200) -> list[dict[str, Any]]:
         """站点快照状态用 (只读, 按 id 分页, 不含已弃置的): 条目的身份键、内容类型与全部站点快照 ``raw``."""
         async with self._session() as session:
             result = await session.exec(
-                select(Metadata)
-                .where(col(Metadata.discarded_at).is_(None))
-                .order_by(col(Metadata.id))
-                .offset(offset)
-                .limit(limit)
+                select(Metadata).where(metadata_not_discarded()).order_by(col(Metadata.id)).offset(offset).limit(limit)
             )
             return [
                 {
@@ -1726,6 +2035,73 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await session.commit()
         await self._drop_embeddings([metadata_id])
         return True
+
+    async def delete_discarded_metadata(
+        self,
+        metadata_id: int | None = None,
+        *,
+        expect_count: int | None = None,
+        only_ids: Collection[int] | None = None,
+    ) -> list[DeletedFilm]:
+        """(fork) 删除弃置片的数据库数据 (影片行、关联、挂在它名下的审核等记录), 只对已弃置的片生效.
+
+        ``metadata_id`` 给出时只删这一部 (不存在或没弃置返回空表); ``None`` 时删全部弃置片, 此时 ``expect_count``
+        必须等于事务内数出的弃置片数量, 否则抛 ``DiscardedCountMismatch``、什么也不删.
+        是否弃置、数量都在写事务里重新判定: 判定之后被撤销弃置的片不会被删. 返回删掉的片的快照 (按 id).
+        不碰任何文件: 数据目录的缓存文件与第二层记录由调用方在这之后清, NAS / 115 上的文件不属于这里.
+        删前的各站快照照常归档 (同普通删除), 编号与数量先写一行日志.
+
+        删全部时必须给 ``expect_count`` (缺了抛 ``ValueError``, 默认参数不能等于「不确认删全部」); 给了 ``only_ids``
+        (已写进备份的那一批) 时事务内的弃置片集合必须与它完全一致.
+        """
+        if metadata_id is None and expect_count is None:
+            raise ValueError("删除全部弃置片必须给出确认数量")
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            if metadata_id is None:
+                rows = list(
+                    (
+                        await session.exec(
+                            select(Metadata).where(col(Metadata.discarded_at).is_not(None)).order_by(col(Metadata.id))
+                        )
+                    ).all()
+                )
+                if len(rows) != expect_count or (only_ids is not None and {m.id for m in rows} != set(only_ids)):
+                    raise DiscardedCountMismatch(len(rows))
+            else:
+                one = await session.get(Metadata, metadata_id)
+                rows = [one] if one is not None and one.discarded_at is not None else []
+            if not rows:
+                return []
+            for film in rows:  # 包还在 115 上: 删影片数据前确保登记齐
+                if record := _discard_record(film):
+                    await _register_packs(session, film, record)
+            snapshots = [
+                DeletedFilm(
+                    id=int(m.id),
+                    number=m.number,
+                    variant=m.variant,
+                    poster_urls=list(m.poster_urls or []),
+                    thumb_urls=list(m.thumb_urls or []),
+                    trailer_urls=list(m.trailer_urls or []),
+                    extrafanart_urls={k: list(v) for k, v in (m.extrafanart_urls or {}).items()},
+                )
+                for m in rows
+                if m.id is not None
+            ]
+            logger.warning(
+                "discarded films data deleting",
+                count=len(snapshots),
+                numbers=[f"{f.number}|{f.variant}" if f.variant else f.number for f in snapshots],
+            )
+            ids = [f.id for f in snapshots]
+            for m in rows:
+                _archive_deleted_film(m)
+                await cascade_delete_metadata(session, m)
+            await _delete_cascading_children(session, ids)
+            await session.commit()
+        await self._drop_embeddings(ids)
+        return snapshots
 
     async def batch_delete_metadata(self, ids: list[int]) -> tuple[int, int]:
         """级联与 :meth:`delete_metadata` 一致, 单个事务. 不存在的 id 计入 missing."""

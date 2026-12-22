@@ -1,8 +1,9 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "./support/fixtures";
-import { facetId, movie, seriesNumbers } from "./support/manifest";
+import { facetId, movie, seriesNumbers, shelfMovies } from "./support/manifest";
 import { settle, shownNumbers } from "./support/page";
+import { toSearch } from "./support/search";
 
 /** UAT · 片库: 找片、收藏、批量弃置、默认视图. 会改数据, 用自己的后端. */
 test.use({ dataGroup: "uat-library" });
@@ -16,11 +17,11 @@ const cardNumbers = (page: Page) =>
 
 test("搜番号只剩那一部, 清空后恢复", async ({ page, manifest }) => {
   await page.goto("/meta?view=list");
-  await expect.poll(() => shownNumbers(page)).toHaveLength(manifest.movies.length);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
   await searchBox(page).fill("abc-005");
   await expect.poll(() => shownNumbers(page)).toEqual(["ABC-005"]);
   await searchBox(page).fill("");
-  await expect.poll(() => shownNumbers(page)).toHaveLength(manifest.movies.length);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
 });
 
 test("收藏按钮: 影片与系列都只剩收藏的, 海报与列表一致, 再按恢复", async ({ page, manifest }) => {
@@ -45,7 +46,7 @@ test("收藏按钮: 影片与系列都只剩收藏的, 海报与列表一致, �
 
   await page.getByRole("tab", { name: "影片" }).click();
   await toggle.first().click();
-  await expect.poll(() => shownNumbers(page)).toHaveLength(manifest.movies.length);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
 });
 
 test("在详情页收藏后, 片库的收藏里能看到; 取消后消失", async ({ page, manifest }) => {
@@ -71,7 +72,8 @@ test.describe("批量弃置", () => {
   const PICKED = ["ABC-003", "ABC-014", "XYZ-006"];
 
   async function pickInPosters(page: Page): Promise<void> {
-    await page.goto("/meta");
+    // 弃置的影片平时不列出, 搜索结果里才有: 用全部标题共有的词把三部放到一页.
+    await page.goto(`/meta${toSearch({ q: "标题" })}`);
     await page.getByRole("button", { name: "多选", exact: true }).click();
     for (const number of PICKED) {
       await page.getByRole("checkbox", { name: `选择 ${number}` }).click();

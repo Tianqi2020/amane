@@ -75,7 +75,8 @@ class ReviewSuggestService:
             out.extend((r.record, r.number) for r in rows)
             offset += PAGE
             if offset >= total:
-                return out
+                on_hold = await self._repo.held_numbers([number for _, number in out])  # (fork) 暂停处理的不问、不采纳
+                return [(record, number) for record, number in out if number not in on_hold]
 
     async def _pending_sources(self) -> list[ActorFieldReview]:
         rows = await self._repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)
@@ -208,7 +209,9 @@ class ReviewSuggestService:
         """确认「是同一人」后排一次按缓存的演员刮削 (不请求站点): 把这个站的资料按新的身份结论并进字段."""
         await self._repo.create_task(
             task_type=TaskType.ACTOR_SCRAPE,
-            payload=ActorScrapePayload(actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}),
+            payload=ActorScrapePayload(
+                actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, sync_nfo=True
+            ),
         )
 
     async def confirm(self, kind: ReviewSuggestionKind, ids: Sequence[int] | None) -> ConfirmResult:

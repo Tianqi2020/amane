@@ -75,6 +75,7 @@ class Outcome(StrEnum):
 
 @dataclass(slots=True)
 class SyncReport:
+    held: int = 0  # (fork) 暂停处理而没有写账号的片数
     owned_listed: int = 0
     watched_listed: int = 0
     wanted_listed: int = 0
@@ -205,6 +206,9 @@ class SyncExecutor:
         if spiking:
             report.delete_spike = len(spiking)
             actions = [a for a in actions if a.status is not FilmStatus.DELETED]
+        on_hold = await self._repo.held_numbers([a.number for a in actions])  # (fork) 暂停处理: 不往账号写
+        report.held = len(on_hold)
+        actions = [a for a in actions if a.number not in on_hold]
         report.planned_add = sum(1 for a in actions if a.add)
         report.planned_remove = sum(1 for a in actions if not a.add)
         logger.info(
@@ -231,6 +235,9 @@ class SyncExecutor:
             if self._progress is not None:
                 await self._progress(done, total, key)
             await self._sleep_between_films()
+            if await self._repo.is_held(key):  # (fork) 排队期间才加的标记
+                report.held += 1
+                continue
             folded = fold_key(key)
             outcome = await self._sync_film(
                 key,

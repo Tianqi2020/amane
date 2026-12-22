@@ -409,3 +409,34 @@ async def test_offline_cached_translation_without_the_mask_is_adopted(
         )
 
     assert meta.plot == "与朋友的孩子一起出门。在车站前碰头。" and failed == [] and gate.needs_model == []
+
+
+@pytest.mark.asyncio
+async def test_stored_translation_minus_boilerplate_is_adopted_without_the_model(
+    repo: Repository, resource_store: ResourceStore, cache: TranslationCache
+) -> None:
+    """(fork) 译文缓存键因原文去套话而失效、库里译文只是结尾带套话 (KNMB-015 / FTHTD-066): 去套话是确定性的处理, 直接采用, 不调模型 (离线也不算「需要模型」);
+    去完是空的才走翻译."""
+    model = CountingModel("不应调用")
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+
+    meta, failed = await _run(
+        repo,
+        resource_store,
+        translator,
+        existing_plot=f"{STORED}\n\n※本作品中所有出演者均年满18岁。",
+        plot_source="dmm",
+    )
+    assert meta.plot == STORED and failed == [] and model.calls == 0
+
+    # 来自旧 NFO 的库内译文不顶替 (旧 NFO 不是可信来源), 照旧走翻译
+    model = CountingModel(CACHED_RESTORED)
+    translator = LLMTranslator(model.model(), cache, rate_limit=1000)
+    meta, _ = await _run(
+        repo,
+        resource_store,
+        translator,
+        existing_plot=f"{STORED}\n\n※本作品中所有出演者均年满18岁。",
+        plot_source="local_nfo",
+    )
+    assert model.calls >= 1
