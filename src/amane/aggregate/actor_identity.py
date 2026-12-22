@@ -135,6 +135,8 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
     "wikipedia": "wikipedia",
     # (fork) wikidata 按编号取的生日等与 wikipedia 同出自维基数据条目: 不算两票.
     "wikidata": "wikipedia",
+    # (fork) tmdb 的编号由维基数据条目给出, 资料也多抄自维基: 不算两票.
+    "tmdb": "wikipedia",
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
 

@@ -155,6 +155,7 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 | javdb | 资料来源 | 女、男 | 无码演员的档案需要登录 Cookie |
 | wikipedia | 资料来源 | 女、男 | Wikidata 与维基百科, 提供简介与身材信息, 见 [维基简介](#wikipedia) |
 | theporndb | 资料来源 | 女、男 | 与影片共用 API Token |
+| tmdb | 资料来源 | 女、男 | TMDB 官方接口, 主要补简介; 需要 API Token, 见 [站点登录与凭据](network.md#credentials) |
 | avbase | 资料来源 | 女、男 | 资料字段较少, 默认排在最后 |
 | sougouwiki | 资料来源 | 女 | seesaawiki.jp 上的素人系総合 wiki, 只提供艺名与作品番号, 用来判断演员改名; 限速约每 3 秒一次 |
 | gfriends | 头像来源 | 女 | GitHub 上的 gFriends 头像仓库 |
@@ -497,11 +498,11 @@ r18dev 是离线数据源: r18.dev 以 PostgreSQL 数据包的形式发布完整
 | 浏览器策略 | 自适应 | 见 [浏览器渲染](network.md#browser) |
 | Cookie | 空 | 用于需要登录的站点, 见 [站点登录](network.md#credentials) |
 | 速率限制 | 2 | 该站点每秒请求上限, 范围 0.1–100, 见 [限速](network.md#rate-limit) |
-| API Token | 空 | 仅 theporndb |
+| API Token | 空 | theporndb 与 tmdb, 见 [站点登录与凭据](network.md#credentials) |
 | 制作商路由 | 空 | 仅 official, 按番号前缀指定制作商官网 |
 | 按番号路由 | 开启 | 仅片商专属站 (见上文站点表): 只有番号前缀落在内置前缀表或「补充前缀」内才查该站; 关闭后每部片都查 (旧行为) |
 | 补充前缀 | 空 | 仅片商专属站: 并入内置前缀表. 填厂牌字母前缀 (如 `ABW`, 不分大小写, `200GANA-123` 取 `GANA`); 以 `re:` 开头的项按正则匹配整个番号 |
-| 语言优先级 | 中文 → 日文 → 英文 | 仅 wikipedia, 见 [维基简介](#wikipedia) |
+| 语言优先级 | 中文 → 日文 → 英文 | wikipedia 与 tmdb 的简介, 见 [维基简介](#wikipedia) |
 
 ### 设置 → 演员刮削
 

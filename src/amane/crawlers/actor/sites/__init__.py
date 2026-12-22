@@ -9,6 +9,7 @@ from .minnano import MinnanoActorCrawler
 from .sougouwiki import SougouWikiActorCrawler
 from .stashbox import JavStashActorCrawler, StashDbActorCrawler  # (fork) stash-box 来源
 from .theporndb import ThePornDBActorCrawler
+from .tmdb import TmdbActorCrawler  # (fork) tmdb
 from .wikidata import WikidataActorCrawler  # (fork) wikidata
 from .wikipedia import WikipediaActorCrawler
 
@@ -25,6 +26,7 @@ __all__ = [
     "SougouWikiActorCrawler",
     "StashDbActorCrawler",  # (fork) stash-box 来源
     "ThePornDBActorCrawler",
+    "TmdbActorCrawler",  # (fork) tmdb
     "WikidataActorCrawler",  # (fork) wikidata
     "WikipediaActorCrawler",
 ]

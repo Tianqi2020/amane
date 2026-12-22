@@ -166,6 +166,7 @@ Cloudflare 人机验证页只能通过执行 JavaScript 越过. 启用浏览器�
 |------|------|--------|
 | javdb | Cookie | 无码影片与无码演员的档案无法获取, 结果为「需要登录」; 有码影片与搜索页不受影响 |
 | theporndb | API Token | 影片与演员刮削均跳过该站点 |
+| tmdb | API Token (账号设置「API」页的「API 读访问令牌」, 不是较短的「API 密钥」) | 演员刮削跳过该站点 |
 
 dmm、mgstage 的年龄确认 Cookie 已内置, 不需要填写. 填写的 Cookie 与内置 Cookie 合并, 同名时以填写的为准.
 

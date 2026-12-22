@@ -9,6 +9,7 @@ import {
   healthCheckOptions,
 } from "@/client/@tanstack/react-query.gen";
 import { useRestartServer } from "@/hooks/use-restart-server";
+import { TmdbCredit } from "./tmdb-credit"; // (fork)
 
 function displayTag(tag: string): string {
   return tag.replace(/^v/i, "");
@@ -87,6 +88,8 @@ export function VersionMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
             {t("about.restart")}
           </Menu.Item>
         ) : null}
+        <Menu.Divider />
+        <TmdbCredit />
       </Menu.Dropdown>
     </Menu>
   );

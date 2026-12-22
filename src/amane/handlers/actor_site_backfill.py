@@ -39,7 +39,7 @@ __all__ = [
     "sync_new_profile_sites",
 ]
 
-KEYED_SITES: frozenset[str] = frozenset({SiteName.THEPORNDB, SiteName.JAVSTASH, SiteName.STASHDB})
+KEYED_SITES: frozenset[str] = frozenset({SiteName.THEPORNDB, SiteName.JAVSTASH, SiteName.STASHDB, SiteName.TMDB})
 """要填密钥才请求的站 (实现了 ``not_configured_reason``)."""
 
 BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES) - KEYED_SITES
