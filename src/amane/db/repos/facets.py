@@ -951,8 +951,17 @@ class FacetsRepoMixin(RepositoryMixinBase):
         """``actor_id`` 与 ``excluded`` 里的实体在同一个来源快照的出演名单里同时出现的影片 id."""
         # (fork, 用户 12-21 第 2 轮) 两边的名字都并入各自快照里的: 只看库里别名, 这一遍写进新别名就改变排除
         names = await self._costar_name_keys(session, [actor_id, *excluded], match_key)
-        mine = names.get(actor_id, set())
-        theirs = set().union(*(names.get(other, set()) for other in excluded))
+        ids = [actor_id, *excluded]
+        display = {
+            int(i): match_key(n)
+            for i, n in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(ids)))).all()
+            if i is not None
+        }
+        wide_mine = names.get(actor_id, set())
+        wide_theirs = set().union(*(names.get(other, set()) for other in excluded))
+        # 双方共有的名字两边都不算, 但展示名永远算各自的: 被核对的那一页同时列着两人时, 两人的快照里都有对方的名字
+        mine = (wide_mine - wide_theirs) | {display.get(actor_id, "")} - {""}
+        theirs = (wide_theirs - wide_mine) | {display.get(other, "") for other in excluded} - {""}
         co_films = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(excluded))
         candidates = select(col(MetadataActor.metadata_id)).where(
             col(MetadataActor.actor_id) == actor_id, col(MetadataActor.metadata_id).in_(co_films)

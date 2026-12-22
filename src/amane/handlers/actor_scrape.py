@@ -281,27 +281,50 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         - 这次按最新艺名改了展示名: 身份判定是按旧展示名做的;
         - 这次回撤了字段: 计票时不可信来源的旧值还在库里当「库内值」, 回退的值也没按占位生日降精度;
+        - 刮削中发生了合并: 留下的那位影片变了;
         - 身份判定变了, 而她与另一位在「可能同一人」待审里: 合并要看两人的判定, 另一位可能早已处理过."""
         before = await self._repo.get_actor(payload.actor_id)
         name = before.name if before is not None else None
         verdicts = await self._identity_verdicts(payload.actor_id)
+        films = set(await self._repo.get_actor_film_numbers(payload.actor_id))
         result = await self._scrape(payload)
         if name is None or not result.success:
             return result
         after = await self._repo.get_actor(payload.actor_id)
-        renamed = after is not None and after.name != name
-        if renamed or (after is not None and result.result is not None and result.result.withdrawn_fields):
-            await self._recheck_offline(payload.actor_id, "renamed" if renamed else "fields withdrawn")
+        if after is None:
+            await self._recheck_survivor(name)
+            return result
+        withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
+        merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
+        if after.name != name or withdrawn or merged:
+            reason = "renamed" if after.name != name else "fields withdrawn" if withdrawn else "films merged"
+            await self._recheck_offline(payload.actor_id, reason)
             after = await self._repo.get_actor(payload.actor_id)
         if after is None or await self._identity_verdicts(payload.actor_id) == verdicts:
             return result
-        for partner_id in await self._repo.pending_same_person_ids(after.name):
-            if partner_id == payload.actor_id:
-                continue
+        queue = [i for i in await self._repo.pending_same_person_ids(after.name) if i != payload.actor_id]
+        for _ in range(MAX_PARTNER_RECHECKS):  # 另一位重核后判定也变了的, 再重核与它配对的 (含她自己), 直到都不变
+            if not queue:
+                break
+            partner_id = queue.pop(0)
+            seen = await self._identity_verdicts(partner_id)
             again = await self._recheck_offline(partner_id, "pending partner settled")
             if again is not None and await self._repo.get_actor(payload.actor_id) is None:
+                await self._recheck_survivor(after.name)
                 return replace(result, followups=again.followups)  # 她被并进了另一位: 后继 (推送等) 用另一位的
+            partner = await self._repo.get_actor(partner_id)
+            if partner is None:  # 另一位被并进了她 (或别人)
+                await self._recheck_offline(payload.actor_id, "merged")
+            elif await self._identity_verdicts(partner_id) != seen:
+                pairs = await self._repo.pending_same_person_ids(partner.name)
+                queue += [i for i in pairs if i != partner_id and i not in queue]
         return result
+
+    async def _recheck_survivor(self, name: str) -> None:
+        """``name`` 的演员被并进了另一位 (名字成了那一位的别名): 那一位按合并后的影片重核."""
+        for survivor in await self._repo.find_actors_like_name(name):
+            if survivor.id is not None:
+                await self._recheck_offline(survivor.id, "merged")
 
     async def _identity_verdicts(self, actor_id: int) -> set[tuple[str, str, bool]]:
         """各站的处置与有没有作品重合 (合并的第二条证据只看这两样)."""
@@ -1545,6 +1568,10 @@ def _names_for(crawler: object, names: Sequence[str], romaji: Sequence[str]) -> 
 def _word_key(name: str) -> tuple[str, ...]:  # (fork)
     """拉丁名的词集 (小写、去标点、排序): 姓名序不同的写法同键."""
     return tuple(sorted(re.findall(r"[a-z0-9]+", name.casefold())))
+
+
+MAX_PARTNER_RECHECKS = 12
+"""(fork) 一次刮削里因「可能同一人」待审配对而当场重核的上限 (``_scrape_settled``)."""
 
 
 def _birth_year(value: object) -> int | None:  # (fork)

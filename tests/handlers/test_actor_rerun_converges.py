@@ -203,3 +203,55 @@ async def test_pending_partner_is_rechecked_when_verdicts_change(repo: Repositor
     handler._recheck_offline = AsyncMock()  # type: ignore[method-assign]
     assert (await handler.handle(ActorScrapePayload(actor_id=me, offline=True))).success
     handler._recheck_offline.assert_not_awaited()
+
+
+async def test_page_listing_two_costars_does_not_blur_them(repo: Repository) -> None:
+    """同一份名单里分两格列着的两位, 被核对的那一页却把两人都列成别名: 两人仍是不同的人, 这部片不算证据, 也不据此改名."""
+    raw = {"avbase": {"actors": [{"name": "若菜まゆみ"}, {"name": "長谷川りせ"}]}}
+    await repo.upsert_metadata(number="TW-1", actors=["若菜まゆみ", "長谷川りせ"], raw=raw)
+    [me] = await repo.get_actors_by_names(["若菜まゆみ"])
+    [other] = await repo.get_actors_by_names(["長谷川りせ"])
+    page = ActorMetadata(
+        name="石原のぞみ",
+        current_name="石原のぞみ",
+        aliases=["若菜まゆみ", "長谷川りせ"],
+        film_numbers=["TW-1", "ZZ-1"],
+    )
+    for actor in (me, other):  # 两人都存着这一页的快照
+        actor.gender = ActorGender.FEMALE
+        actor.raw = {"sougouwiki": page.model_dump(exclude_none=False)}
+        await repo.save_actor(actor)
+    assert me.id is not None and other.id is not None
+    refs = await repo.get_actor_film_refs(me.id, [other.id])
+    assert refs.shared_only
+    await _run(repo, _Factory({}), _hot(SiteName.SOUGOUWIKI), ActorScrapePayload(actor_id=me.id, offline=True))
+    after = await repo.get_actor(me.id)
+    assert after is not None and after.name == "若菜まゆみ"
+
+
+async def test_partner_recheck_goes_back_when_the_partner_changed(repo: Repository) -> None:
+    """另一位当场重核后判定也变了: 再回头重核她自己, 都不变了才停."""
+    from unittest.mock import AsyncMock
+
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+    from amane.handlers.protocol import TaskResult
+
+    me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "乙野桃子", "PQ-2", gender=ActorGender.FEMALE)
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    state = {me: 0, other: 0}
+    calls: list[int] = []
+
+    async def scrape(payload: ActorScrapePayload) -> TaskResult:
+        calls.append(payload.actor_id)
+        state[payload.actor_id] = min(state[payload.actor_id] + 1, 1)  # 每位只在第一次处理时变
+        return TaskResult(success=True)
+
+    async def verdicts(actor_id: int) -> set[tuple[str, str, bool]]:
+        return {("minnano", str(state[actor_id]), False)}
+
+    handler._scrape = scrape  # type: ignore[method-assign]
+    handler._identity_verdicts = verdicts  # type: ignore[method-assign]
+    repo.pending_same_person_ids = AsyncMock(return_value=[me, other])  # type: ignore[method-assign]
+    await handler._scrape_settled(ActorScrapePayload(actor_id=me, offline=True))
+    assert calls == [me, other, me]
