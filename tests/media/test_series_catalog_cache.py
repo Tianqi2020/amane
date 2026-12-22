@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from amane.crawlers.models import SeriesWork
 from amane.media.series_catalog_cache import (
     FAILED_RETRY_AFTER,
     INFO_NAME,
+    JACKET_RETRY_AFTER,
     NOT_FOUND_RULE,
     RETRY_AFTER,
     SeriesCatalogImageCache,
@@ -596,3 +598,132 @@ async def test_pause_runs_before_each_request(
     cache = _cache(tmp_path, _Logged(payloads), max_work_bytes=300_000)
     await cache.fill(_work(covers, [stills]), pause=pause)
     assert events == [e for url in requests for e in ("pause", url)]
+
+
+# --- 竖版封面换 DVD 封套 ---
+
+JACKET = "https://pics.dmm.co.jp/mono/movie/adult/abc001dod/abc001dodpl.jpg"
+STILL = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001jp-1.jpg"
+
+
+def _image(width: int, height: int) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), "green").save(buf, format="JPEG")
+    return buf.getvalue() + b"\0" * 40_000
+
+
+PORTRAIT, LANDSCAPE = _image(40, 60), _image(60, 40)
+
+
+def _portrait_work() -> SeriesWork:
+    return SeriesWork(number="ABC-001", cover_url=DIGITAL, dvd_covers=[MONO, JACKET], still_sets=[[STILL]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payloads", "cover", "source", "landscape", "calls"),
+    [
+        pytest.param({DIGITAL: LANDSCAPE}, "cover.jpg", DIGITAL, True, [DIGITAL], id="横版封面不找封套"),
+        pytest.param({DIGITAL: PORTRAIT, MONO: LANDSCAPE}, "jacket.jpg", MONO, True, [DIGITAL, MONO], id="竖图换封套"),
+        pytest.param(
+            {DIGITAL: PORTRAIT, MONO: PORTRAIT, JACKET: LANDSCAPE},
+            "jacket.jpg",
+            JACKET,
+            True,
+            [DIGITAL, MONO, JACKET],
+            id="候选也是竖图就看下一个",
+        ),
+        pytest.param(
+            {DIGITAL: PORTRAIT, MONO: _Redirect(NOW_PRINTING)},
+            "cover.jpg",
+            DIGITAL,
+            False,
+            [DIGITAL, MONO, JACKET],
+            id="没出过 DVD 留竖图",
+        ),
+        pytest.param(
+            {DIGITAL: PORTRAIT, MONO: _Fail(503), JACKET: LANDSCAPE},
+            "cover.jpg",
+            DIGITAL,
+            None,
+            [DIGITAL, MONO],
+            id="临时失败下次再找",
+        ),
+    ],
+)
+async def test_portrait_cover_is_replaced_by_dvd_jacket(
+    tmp_path: Path,
+    payloads: dict[str, bytes | _Redirect | _Fail],
+    cover: str,
+    source: str,
+    landscape: bool | None,
+    calls: list[str],
+) -> None:
+    client = _Client({STILL: LANDSCAPE, **payloads})
+    cache = _cache(tmp_path, client)
+    got = await cache.fill(_portrait_work())
+    assert got is not None
+    assert (got.cover, got.cover_source, got.landscape) == (cover, source, landscape)
+    assert client.calls == [*calls, STILL]
+    assert got.stills == ("still-01.jpg",)
+    assert {p.name for p in cache.work_dir("ABC-001").iterdir()} == {INFO_NAME, cover, "still-01.jpg"}
+    assert cache.read("ABC-001") == got
+    assert cache.file("ABC-001", cover) is not None
+    assert cache.due("ABC-001") is (landscape is None)
+
+
+async def _old_cache(tmp_path: Path, cover: bytes) -> None:
+    """没记过横竖的旧缓存 (``info.json`` 没有 ``landscape``)."""
+    cache = _cache(tmp_path, _Client({DIGITAL: cover, STILL: LANDSCAPE}))
+    await cache.fill(_portrait_work().model_copy(update={"dvd_covers": []}))
+    path = cache.work_dir("ABC-001") / INFO_NAME
+    info = json.loads(path.read_text(encoding="utf-8"))
+    del info["landscape"]
+    path.write_text(json.dumps(info), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_old_landscape_cache_is_only_marked(tmp_path: Path) -> None:
+    await _old_cache(tmp_path, LANDSCAPE)
+    client = _Client({})
+    cache = _cache(tmp_path, client)
+    before = cache.read("ABC-001")
+    assert before is not None and before.landscape is None and cache.due("ABC-001")
+    assert await cache.fill(_portrait_work()) is None
+    after = cache.read("ABC-001")
+    assert after == replace(before, landscape=True)
+    assert client.calls == [] and not cache.due("ABC-001")
+
+
+@pytest.mark.asyncio
+async def test_old_portrait_cache_gets_jacket_without_redownloading_stills(tmp_path: Path) -> None:
+    await _old_cache(tmp_path, PORTRAIT)
+    client = _Client({MONO: LANDSCAPE})
+    cache = _cache(tmp_path, client)
+    got = await cache.fill(_portrait_work())
+    assert got is not None and got.cover == "jacket.jpg" and got.stills == ("still-01.jpg",)
+    assert client.calls == [MONO]
+    assert cache.file("ABC-001", "cover.jpg") is None
+    assert {p.name for p in cache.work_dir("ABC-001").iterdir()} == {INFO_NAME, "jacket.jpg", "still-01.jpg"}
+
+
+@pytest.mark.asyncio
+async def test_portrait_without_dvd_is_looked_up_again_later(tmp_path: Path) -> None:
+    await _old_cache(tmp_path, PORTRAIT)
+    cache = _cache(tmp_path, _Client({}))
+    assert await cache.fill(_portrait_work()) is None
+    looked = cache.read("ABC-001")
+    assert looked is not None and looked.landscape is False and looked.cover == "cover.jpg"
+    assert looked.fetched_at is not None
+    assert not cache.due("ABC-001", now=looked.fetched_at + JACKET_RETRY_AFTER - timedelta(minutes=1))
+    assert cache.due("ABC-001", now=looked.fetched_at + JACKET_RETRY_AFTER)
+
+
+@pytest.mark.asyncio
+async def test_failed_jacket_lookup_keeps_old_images_and_retries(tmp_path: Path) -> None:
+    await _old_cache(tmp_path, PORTRAIT)
+    cache = _cache(tmp_path, _Client({MONO: _Fail()}))
+    assert await cache.fill(_portrait_work()) is None
+    kept = cache.read("ABC-001")
+    assert kept is not None and kept.cover == "cover.jpg" and kept.landscape is None and kept.stills
+    assert cache.due("ABC-001")

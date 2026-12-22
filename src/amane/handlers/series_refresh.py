@@ -17,6 +17,7 @@ from ..aggregate.unmask import wildcard_either
 from ..config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from ..crawlers.editions import image_cid, parse_cid
 from ..crawlers.models import SeriesRef as SourceSeries
+from ..crawlers.series_dvd_covers import dvd_cover_candidates
 from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import LinkPruneReport, SeriesRef
 from ..enums import SiteName
@@ -389,7 +390,16 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         # (fork) 同一系列在 MGStage 的一览并进来 (只在 MGStage 有的作品也要分类、下图)
         mgstage_only = await sync_mgstage(self._repo, source, catalog, {w.number.upper() for w in works}, run.mgstage)
         await self._classify(source, catalog_id, run)
+        works = await self._with_dvd_covers(catalog_id, works)
         await self._cache_images([(SiteName.DMM, works), (SiteName.MGSTAGE, mgstage_only)], run)
+
+    async def _with_dvd_covers(self, catalog_id: int, works: Sequence[SeriesWork]) -> list[SeriesWork]:
+        """(fork) 带上同一部片的 DVD 封套候选, 给只有竖版封面的作品用; 原片番号取刚判好的种类."""
+        if self._images is None:
+            return list(works)
+        origins = {row.number.upper(): row.kind_of for row in await self._repo.list_series_catalog_works(catalog_id)}
+        covers = dvd_cover_candidates(works, origins)
+        return [work.model_copy(update={"dvd_covers": covers.get(work.number, [])}) for work in works]
 
     async def _cache_images(self, groups: Sequence[tuple[SiteName, Sequence[SeriesWork]]], run: _Run) -> None:
         """清单里还没缓存 (或到了重试时间) 的作品下图; 下图失败不影响清单刷新的结果.
