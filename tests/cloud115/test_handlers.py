@@ -16,7 +16,7 @@ from amane.config.manager import Cloud115Config, Cloud115FolderRule
 from amane.handlers.cloud115 import Cloud115ApplyHandler, Cloud115ScanHandler
 from amane.handlers.models import Cloud115ApplyPayload, Cloud115ScanPayload
 
-from .fake import FakeCloud115
+from .fake import FakeCloud115, FakeHolds
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -124,6 +124,20 @@ async def test_scan_apply_and_undo_report_results(repo: Repository, tmp_path: Pa
     undone = await undo.handle(Cloud115ApplyPayload(undo_batch=5))
     assert undone.success and undone.result is not None and undone.result.undo_batch == 5
     assert set(fake.tree()) == {"/下载/SSIS-001/SSIS-001.mp4", "/下载/SSIS-001/最新地址.url"}
+
+
+async def test_nothing_runs_while_the_paused_films_are_unknown(
+    repo: Repository, tmp_path: Path, film_holds: FakeHolds
+) -> None:
+    fake = _drive()
+    save_session(tmp_path, SESSION)
+    scan, apply = _handlers(repo, tmp_path, fake)
+    assert (await scan.handle(Cloud115ScanPayload())).success
+    before = fake.tree()
+    film_holds.numbers = None
+    done = await apply.handle(Cloud115ApplyPayload(kinds=list(Cloud115PlanKind)))
+    assert not done.success and "先不执行" in (done.error or "")
+    assert fake.tree() == before
 
 
 @pytest.mark.parametrize("until_done", [False, True])

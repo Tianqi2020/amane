@@ -23,6 +23,7 @@ from ...cloud115.api import (
     TwoStepNeeded,
 )
 from ...cloud115.classify import Classifier, Cloud115Category, JunkRule, match_key
+from ...cloud115.holds import HoldsUnavailable
 from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
 from ...cloud115.plan import FILM_CATEGORIES, Cloud115PlanKind, DeleteStep, Plan, locate
 from ...cloud115.scan import list_all
@@ -637,12 +638,15 @@ async def cloud115_plan(
     latest = await repo.cloud115_latest_scan()
     await ensure_rules(repo, classifier, latest.rules_fp if latest is not None else None)
     lookup = await _lookup(repo, config)
-    plan = await current_plan(repo, cfg, lookup.films)
+    try:
+        plan = await current_plan(repo, cfg, lookup.films)
+    except HoldsUnavailable as exc:
+        return Cloud115PlanPreview(ready=True, unavailable=str(exc), counts={}, sizes={}, view=view, items=[], total=0)
     counts = plan.counts()
     sizes = {kind.value: 0 for kind in Cloud115PlanKind}
     for step in [*plan.deletes, *plan.moves]:
         sizes[step.kind.value] += step.file.size
-    counts.update(undecided=len(plan.undecided), blocked=len(plan.blocked), in_place=plan.in_place)
+    counts.update(undecided=len(plan.undecided), blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused)
     items = _plan_items(plan, view, lookup)
     return Cloud115PlanPreview(
         ready=True, counts=counts, sizes=sizes, view=view, items=items[offset : offset + limit], total=len(items)

@@ -10,7 +10,7 @@
 - 跟着走的文件: 与影片同一文件夹、番号相同的字幕、图片、说明等, 影片全部去同一处时一起移. 弃置时打的 data / internal 包跟着番号文件夹走, 不当成原档.
   单独存放的字幕移到番号文件夹的「字幕」里.
 
-标了「不整理」的文件、用户确认不是影片的文件都不进清单. 清单每次执行前按当时的索引重算, 预览只是参考.
+标了「不整理」的文件、用户确认不是影片的文件都不进清单; 「暂停处理」的影片 (``holds.FilmHolds``) 的全部文件, 连同与它们内容相同的, 一概不动. 清单每次执行前按当时的索引重算, 预览只是参考.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     from ..db.repos.cloud115 import FileMark, FileRow
     from .classify import Classifier, JunkHit
+    from .holds import FilmHolds
     from .layout import ArchiveLayout, FilmFacts
     from .scope import Scope
     from .versions import Version, Versions
@@ -98,6 +99,8 @@ class Plan:
     blocked: list[Blocked] = field(default_factory=list)
     in_place: int = 0
     """已经在归档位置的视频与压缩包数."""
+    paused: int = 0
+    """「暂停处理」的影片的视频与压缩包数."""
 
     def counts(self) -> dict[str, int]:
         result = Counter(step.kind.value for step in self.deletes)
@@ -194,6 +197,20 @@ def _in_film_folder(rows: Iterable[FileRow], classifier: Classifier, scope: Scop
     return check
 
 
+def _paused_ids(rows: Iterable[FileRow], holds: FilmHolds) -> set[str]:
+    """「暂停处理」的影片的文件: 认出的与手动填的番号有一个对上就算."""
+    answers: dict[str, bool] = {}
+
+    def held(number: str | None) -> bool:
+        if not number:
+            return False
+        if number not in answers:
+            answers[number] = holds.holds(number)
+        return answers[number]
+
+    return {row.id for row in rows if held(row.number) or held(row.manual_number)}
+
+
 def _organize_kind(facts: FilmFacts) -> Cloud115PlanKind:
     return Cloud115PlanKind.ORGANIZE_LIBRARY if facts.in_library else Cloud115PlanKind.ORGANIZE_OTHER
 
@@ -255,11 +272,15 @@ def build_plan(
     versions: Versions,
     films: Mapping[str, FilmFacts],
     marks: Mapping[str, FileMark],
+    holds: FilmHolds,
 ) -> Plan:
     rows = [row for row in files if not row.is_dir and scope.covers(row.path)]
-    in_film_folder = _in_film_folder(rows, classifier, scope)
     by_path = {row.path: row for row in rows}
-    plan = Plan()
+    paused = _paused_ids(rows, holds)
+    untouchable = {_content_key(row) for row in rows if row.id in paused}
+    plan = Plan(paused=sum(row.id in paused and row.category in FILM_CATEGORIES for row in rows))
+    rows = [row for row in rows if row.id not in paused]
+    in_film_folder = _in_film_folder(rows, classifier, scope)
 
     for row in rows:
         if row.category == Cloud115Category.JUNK.value and not row.hold and in_film_folder(row):
@@ -271,7 +292,7 @@ def build_plan(
         if row.category in FILM_CATEGORIES and not is_side_pack(row.name)
     ]
     copy_ids: set[str] = set()
-    for copy, keeper in _copies(originals, scope):
+    for copy, keeper in _copies((f for f in originals if _content_key(f.row) not in untouchable), scope):
         copy_ids.add(copy.id)
         if not copy.hold:
             plan.deletes.append(DeleteStep(Cloud115PlanKind.IDENTICAL, copy, keeper=keeper))

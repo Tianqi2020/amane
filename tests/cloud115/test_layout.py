@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.cloud115.classify import Classifier, match_key
+from amane.cloud115.holds import HoldsUnavailable
 from amane.cloud115.layout import ArchiveLayout, FilmFacts, film_facts
 from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.scan import Scanner
@@ -18,7 +19,7 @@ from amane.db.repos.cloud115 import LibraryFilm, ListedWork
 from amane.handlers.cloud115 import current_plan
 from amane.parsing import ContentType
 
-from .fake import FakeCloud115
+from .fake import FakeCloud115, FakeHolds
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -224,3 +225,37 @@ async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> No
         for name in ("DMM-原版/ABP-009.mp4", "DMM-原版/ABP-009.srt")
     } | {("/下载/DMM/SSIS-003.mp4", "/Amane/未分类/SSIS/SSIS-003/DMM-原版/SSIS-003.mp4", other)}
     assert plan.in_place == 1 and [row.name for row in plan.undecided] == ["ABP-009 4K.mp4"]
+
+
+@pytest.mark.asyncio
+async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Repository, film_holds: FakeHolds) -> None:
+    fake = FakeCloud115()
+    for path, sha1 in {
+        "/下载/DMM/SSIS-001/SSIS-001.mp4": "A",
+        "/下载/DMM/SSIS-001/SSIS-001.srt": "1",
+        "/下载/DMM/SSIS-001/广告.url": "2",
+        "/下载/DMM/手动认领的.mp4": "B",
+        "/下载/DMM/认错的 ABP-777.mp4": "C",
+        # 与暂停的那部内容相同、番号不同的几份: 不知道哪份对, 都不删.
+        "/下载/R18/IPX-100.mp4": "A",
+        "/下载/R18/IPX-100(1).mp4": "A",
+        "/下载/DMM/SSIS-002/SSIS-002.mp4": "D",
+        "/下载/DMM/SSIS-002/广告.url": "3",
+    }.items():
+        fake.add(path, size=900, sha1=sha1 * 40)
+    cfg = Cloud115Config(include_paths=["/下载"], trusted_paths=["/下载"], junk_keyword_max_mb=0)
+    await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
+    ids = {row.name: row.id for row in await repo.cloud115_files()}
+    await repo.cloud115_annotate(ids["手动认领的.mp4"], manual_number="SSIS-001")
+    await repo.cloud115_annotate(ids["认错的 ABP-777.mp4"], manual_number="ABP-778")
+
+    film_holds.numbers = {"ssis001", "ABP-777"}
+    plan = await current_plan(repo, cfg, {})
+    assert plan.paused == 3
+    assert {step.file.path for step in plan.deletes} == {"/下载/DMM/SSIS-002/广告.url"}
+    assert {step.number for step in plan.moves} == {"SSIS-002", "IPX-100"}
+    assert all("SSIS-001" not in step.target_path and "ABP" not in step.target_path for step in plan.moves)
+
+    film_holds.numbers = None
+    with pytest.raises(HoldsUnavailable, match="先不执行"):
+        await current_plan(repo, cfg, {})

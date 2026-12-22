@@ -13,6 +13,7 @@ import structlog
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
+from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
 from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, is_side_pack, locate
@@ -239,6 +240,8 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 plan = await current_plan(self._ctx.repo, cfg, await self._ctx.repo.cloud115_library_films())
                 deletes, moves = plan.selected(set(payload.kinds))
                 report = await applier.run(deletes, moves)
+        except HoldsUnavailable as exc:
+            return TaskResult(False, error=str(exc))
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
@@ -251,7 +254,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
 
 
 async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str, Sequence[LibraryFilm]]) -> Plan:
-    """按当时的索引、设置与片库算整理清单 (预览与执行共用)."""
+    """按当时的索引、设置与片库算整理清单 (预览与执行共用). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
     return build_plan(
         await repo.cloud115_files(),
         Classifier.from_config(cfg),
@@ -259,6 +262,7 @@ async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str
         layout=ArchiveLayout.from_config(cfg),
         versions=Versions.from_config(cfg),
         marks=await repo.cloud115_marks(),
+        holds=await film_holds(repo),
         films=film_facts(films, await repo.cloud115_vr_films(), await repo.cloud115_listed_works()),
     )
 

@@ -17,6 +17,8 @@ from amane.cloud115.api import (
     RecycledEntry,
     Rejected,
 )
+from amane.cloud115.classify import match_key
+from amane.cloud115.holds import HoldsUnavailable
 
 
 @dataclass
@@ -183,3 +185,19 @@ class FakeCloud115:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class FakeHolds:
+    """「暂停处理」的番号; ``numbers`` 为空值 (``None``) 时当作清单读不出."""
+
+    def __init__(self) -> None:
+        self.numbers: set[str] | None = set()
+
+    async def __call__(self, repo: object) -> FakeHolds:
+        if self.numbers is None:
+            raise HoldsUnavailable
+        return self
+
+    def holds(self, number: str) -> bool:
+        assert self.numbers is not None
+        return match_key(number) in {match_key(item) for item in self.numbers}

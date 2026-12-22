@@ -221,7 +221,10 @@ class Cloud115PlanItem(BaseModel):
 
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
-    counts: dict[str, int] = Field(description="各类的项数: 五种整理 + undecided + blocked + in_place")
+    unavailable: str | None = Field(default=None, description="现在算不出清单、也不能执行的原因")
+    counts: dict[str, int] = Field(
+        description="各类的项数: 五种整理 + undecided + blocked + in_place + paused (暂停处理的影片)"
+    )
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
     items: list[Cloud115PlanItem]
