@@ -12,12 +12,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import structlog
 from sqlmodel import col, select
 
 from .models import Actor, FacetDedupReview, FacetDedupStatus, FacetKind
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
+
+logger = structlog.get_logger()
 
 __all__ = [
     "MAX_RECHECK_DEPTH",
@@ -63,18 +66,24 @@ def actor_recheck_scope(actor_id: int, *, depth: int, sync_nfo: bool) -> Generat
 
 
 def in_recheck_scope() -> bool:
-    """现在是不是在刮演员 (还没到层数上限), 牵连到的人要不要找."""
-    scope = _SCOPE.get()
-    return scope is not None and scope.depth < MAX_RECHECK_DEPTH
+    """现在是不是在刮演员, 牵连到的人要不要找."""
+    return _SCOPE.get() is not None
 
 
 def note_partner_recheck(session: AsyncSession, actor_ids: Iterable[int | None]) -> None:
     """这次写入影响到这些演员: 提交时一起排上她们的离线重算 (本人不算, 由本任务当场重核)."""
     scope = _SCOPE.get()
-    if scope is None or scope.depth >= MAX_RECHECK_DEPTH:
+    if scope is None:
         return
     ids = {int(i) for i in actor_ids if i is not None and i != scope.actor_id}
-    if ids:
+    if ids and scope.depth >= MAX_RECHECK_DEPTH:
+        logger.warning(
+            "actor partner recheck depth limit reached",
+            actor_id=scope.actor_id,
+            depth=scope.depth,
+            not_rechecked=sorted(ids),
+        )
+    elif ids:
         noted = session.info.setdefault(PARTNER_RECHECK_KEY, PartnerRecheck(scope.depth + 1, scope.sync_nfo, set()))
         noted.actor_ids |= ids
 
