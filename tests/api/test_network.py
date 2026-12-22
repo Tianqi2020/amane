@@ -12,9 +12,13 @@ from amane.net.browser import DEFAULT_BACKEND_ORDER
 from amane.net.bucket_stats import BUCKET_STATS_KEY, BucketStats
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 from amane.net.proxy_pool import ExitSpec
+from amane.net.surfshark import ServerListError
+from amane.net.surfshark_line import NodeLine, attach_node_line
+from tests.net.surfshark_fakes import server_list
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from fastapi import FastAPI
     from httpx2 import AsyncClient as HttpxClient
@@ -172,7 +176,13 @@ async def test_browser_backend_report(client: HttpxClient, app: FastAPI, monkeyp
 async def test_exit_status_lists_names_and_cooling_but_never_addresses(app: FastAPI, client: HttpxClient) -> None:
     """GET /network/exits: 池里出口的冷却与不可达状态; 只有名字与秒数."""
     empty = await client.get("network/exits")
-    assert empty.status_code == 200 and empty.json() == {"exits": [], "buckets": [], "rate_headers": []}
+    assert empty.status_code == 200 and empty.json() == {
+        "exits": [],
+        "buckets": [],
+        "rate_headers": [],
+        "surfshark": {"state": "off", "problem": None, "retry_in_s": 0, "list_problem": None, "nodes": []},
+        "paused": {},
+    }
     health = app.state.runtime.exit_health
     spec = ExitSpec("jp1", "http://FAKE-USER:FAKE-PW-1@jp1.exit.test:1", "jp", "g", "jp1-key")
     health.cool(spec, "web.archive.org", 90)
@@ -196,3 +206,35 @@ async def test_exit_status_lists_rate_buckets_by_queue_then_usage(app: FastAPI, 
         {"host": "javdb.com", "exit": "site", "waiting": 1, "sent_1h": 1, "sent_24h": 1},
         {"host": "img.example.test", "exit": "jp1", "waiting": 0, "sent_1h": 2, "sent_24h": 2},
     ]
+
+
+@pytest.mark.asyncio
+async def test_surfshark_nodes_can_be_listed_for_picking(app: FastAPI, client: HttpxClient, tmp_path: Path) -> None:
+    """(fork) GET /network/exits/surfshark-nodes: 节点短名、城市与负载; 不含地址与公钥. 取不到列表时说明原因."""
+    replies: list[bytes | ServerListError] = [ServerListError("取不到 Surfshark 服务器列表: HTTP 503"), server_list()]
+
+    async def download() -> bytes:
+        item = replies.pop(0)
+        if isinstance(item, ServerListError):
+            raise item
+        return item
+
+    attach_node_line(app.state.runtime.exit_health, NodeLine(tmp_path / "nodes", download=download))
+    failed = await client.get("network/exits/surfshark-nodes")
+    assert failed.status_code == 502 and "HTTP 503" in failed.json()["detail"]
+    body = (await client.get("network/exits/surfshark-nodes")).json()
+    assert body["nodes"][0] == {"code": "aa-one", "country_code": "AA", "city": "one", "load": 0, "virtual": False}
+    assert "example.com" not in str(body) and "KEY-" not in str(body)
+
+
+@pytest.mark.asyncio
+async def test_exit_status_shows_paused_sites_and_why_nodes_are_unavailable(app: FastAPI, client: HttpxClient) -> None:
+    """(fork) 整站暂停的剩余时间, 以及启用了节点却没填位置时的原因 (告警栏同样提示)."""
+    app.state.runtime.exit_health.pause_host("www.av-league.com", 600)
+    saved = await client.patch("config", json={"network": {"surfshark": {"enabled": True}}})
+    assert saved.status_code == 200
+    body = (await client.get("network/exits")).json()
+    assert 0 < body["paused"]["www.av-league.com"] <= 600
+    assert body["surfshark"]["problem"] == "没有填写 mihomo 程序或 WireGuard 配置文件的位置"
+    alerts = (await client.get("system/alerts")).json()["items"]
+    assert [a["code"] for a in alerts if a["code"].startswith("surfshark")] == ["surfshark_unavailable"]

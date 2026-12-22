@@ -100,9 +100,10 @@ from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..net.login_window import LoginWindowManager
 from ..net.proxied_egress import site_domains  # (fork) 经代理的站点域名不按本机解析判内网
-from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
+from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
+from ..net.surfshark_exits import build_exit_router  # (fork) 代理池与 Surfshark 节点
 from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -240,10 +241,11 @@ def build_network_stack(
     # (fork) 代理池: 不配置出口时为 None, WebClient 完全走原路径
     if exit_health is None:
         exit_health = ExitHealth()
-    exit_router = ExitRouter.from_config(hot, site_urls, site_asset_domains, exit_health, limiters)
+    proxy_overrides = site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains)
+    exit_router = build_exit_router(hot, site_urls, site_asset_domains, exit_health, limiters, proxy_overrides)
     web_client = WebClient(
         proxy=hot.network.proxy,
-        proxy_overrides=site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains),
+        proxy_overrides=proxy_overrides,
         timeout=hot.network.timeout,
         max_retries=hot.network.max_retries,
         max_clients=hot.network.max_clients,

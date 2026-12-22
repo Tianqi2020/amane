@@ -144,6 +144,7 @@ async def test_fingerprint_only_challenge_does_not_pause_the_exit(monkeypatch: p
     class Lease:
         name = "jp1"
         proxy = None
+        rotates_fingerprint = True
         plan = type("P", (), {"max_failovers": 0})()
 
         def slot(self):  # type: ignore[no-untyped-def]
@@ -163,7 +164,7 @@ async def test_fingerprint_only_challenge_does_not_pause_the_exit(monkeypatch: p
             return
 
     class Router:
-        async def begin(self, host: str | None) -> Lease:
+        async def begin(self, host: str | None, *, after: object = None) -> Lease:
             return Lease()
 
     client.exit_router = Router()  # type: ignore[assignment]

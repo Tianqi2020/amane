@@ -57,6 +57,8 @@ def all_leaf_fields() -> list[str]:
 
 _PIPELINE = "tests/media/test_pipeline.py"
 _PROXY_POOL = "tests/net/test_proxy_pool.py"
+_SURFSHARK = "tests/net/test_surfshark_exits.py"
+_SURFSHARK_LINE = "tests/net/test_surfshark_line.py"
 _SCRAPER = "tests/handlers/test_scraper.py"
 _FILE_OPS = "tests/handlers/test_file_ops.py"
 _NFO_WRITE = "tests/media/test_nfo_write.py"
@@ -291,6 +293,39 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.default_exits": (
         "tests/net/test_rate_buckets.py::test_default_exits_apply_only_to_sites_without_account_or_own_route",
         "tests/net/test_rate_buckets.py::test_empty_default_exits_changes_nothing",
+    ),
+    "network.surfshark.enabled": (f"{_SURFSHARK}::test_original_route_is_untouched",),
+    "network.surfshark.program": (
+        f"{_SURFSHARK}::test_missing_paths_are_reported",
+        f"{_SURFSHARK_LINE}::test_connects_on_first_use_and_disconnects_when_idle",
+    ),
+    "network.surfshark.key_file": (
+        f"{_SURFSHARK}::test_original_route_is_untouched",
+        f"{_SURFSHARK_LINE}::test_unusable_key_file",
+    ),
+    "network.surfshark.sites": (
+        f"{_SURFSHARK}::test_original_route_is_untouched",
+        f"{_SURFSHARK}::test_archive_429_pauses_both_archive_hosts_without_switching",
+    ),
+    "network.surfshark.node_count": (
+        f"{_SURFSHARK}::test_settings_reach_the_line",
+        f"{_SURFSHARK_LINE}::test_same_settings_keep_the_connection_and_changes_reconnect",
+    ),
+    "network.surfshark.total_multiple": (
+        f"{_SURFSHARK}::test_total_rate_of_a_site",
+        "tests/handlers/test_actor_retry.py::test_round_size_follows_the_total_rate_of_surfshark_nodes",
+    ),
+    "network.surfshark.nodes": (
+        f"{_SURFSHARK}::test_settings_reach_the_line",
+        f"{_SURFSHARK_LINE}::test_same_settings_keep_the_connection_and_changes_reconnect",
+    ),
+    "network.surfshark.skip_nodes": (
+        f"{_SURFSHARK}::test_settings_reach_the_line",
+        f"{_SURFSHARK_LINE}::test_same_settings_keep_the_connection_and_changes_reconnect",
+    ),
+    "network.surfshark.idle_minutes": (
+        f"{_SURFSHARK}::test_settings_reach_the_line",
+        f"{_SURFSHARK_LINE}::test_connects_on_first_use_and_disconnects_when_idle",
     ),
     "scraping.site_config.*.exit_region": (f"{_PROXY_POOL}::TestPlanExpansion::test_expansion",),
     "scraping.site_config.*.rate_limit_scope": (

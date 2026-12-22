@@ -1,0 +1,389 @@
+"""(fork) 使用 Surfshark 节点的网站: 请求怎么分配、被拦时停用节点还是整站暂停、合计限速, 以及没启用时不改变原来的线路."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+from curl_cffi import CurlError
+
+from amane.config import HotSettings
+from amane.crawlers import archive
+from amane.crawlers.actor.sites import av_league
+from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler
+from amane.crawlers.archive import find_snapshot
+from amane.crawlers.http import HttpClient
+from amane.net.errors import RequestError, SourceError
+from amane.net.exit_errors import ExitsUnavailable
+from amane.net.http import RateLimiters, SpacedLimiter, WebClient, site_proxy_overrides
+from amane.net.proxy_pool import PAUSE_FORGET_S, PAUSE_LADDER, ExitHealth, ExitRouter
+from amane.net.surfshark_exits import NodeExitRouter, build_exit_router, line_settings
+from amane.net.surfshark_line import LOST_AFTER, TRIAL_PASSES, NodeLine, attach_node_line
+from tests.helpers import stub_web_session
+from tests.net.surfshark_fakes import CODES, KEY_FILE, Clock, FakeMihomo, server_list
+from tests.net.test_http import _StubResponse, _StubSession
+
+HOST = "www.av-league.com"
+URL = f"https://{HOST}/actress/1.html"
+ARCHIVE_URLS = ["https://archive.org/wayback/available", "https://web.archive.org/web"]
+SITE_URLS = {"av_league": [f"https://{HOST}"], "wayback_dmm": ARCHIVE_URLS, "wayback_official": ARCHIVE_URLS}
+GLOBAL = "http://global.exit.test:9"
+AA, BB = FakeMihomo.url("aa-one"), FakeMihomo.url("bb-two")
+CHALLENGE = {"cf-mitigated": "challenge"}
+
+
+class Page(_StubResponse):
+    def __init__(self, text: str = "<html></html>") -> None:
+        super().__init__(content=text.encode())
+        self.text = text
+
+
+class ByProxy(_StubSession):
+    """每个出口按给出的应答依次回应, 用完后都是 200; 异常照样抛出."""
+
+    def __init__(self, replies: dict[str | None, list[_StubResponse | Exception]] | None = None) -> None:
+        super().__init__()
+        self.replies = replies or {}
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+        self.calls.append({"method": method, "url": url, **kwargs})
+        queue = self.replies.get(kwargs["proxy"])
+        item = queue.pop(0) if queue else Page()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    @property
+    def proxies(self) -> list[str | None]:
+        return [call["proxy"] for call in self.calls]
+
+
+class Rig:
+    """接好节点的 ``WebClient``: 真的路由与 ``NodeLine``, 假的 mihomo 与网站."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.clock = Clock()
+        self.health = ExitHealth(self.clock)
+        self.mihomo = FakeMihomo()
+        self._monkeypatch = monkeypatch
+        self._key = tmp_path / "key.conf"
+        self._key.write_text(KEY_FILE, encoding="utf-8")
+
+        async def download() -> bytes:
+            return server_list()
+
+        self.line = NodeLine(
+            tmp_path / "home",
+            clock=self.clock,
+            open_exits=self.mihomo,
+            download=download,
+            address=self.mihomo.address,
+        )
+        attach_node_line(self.health, self.line)
+
+    def hot(
+        self,
+        *,
+        surfshark: dict[str, Any] | None = None,
+        site: dict[str, Any] | None = None,
+        network: dict[str, Any] | None = None,
+    ) -> HotSettings:
+        nodes = {"enabled": True, "program": "mihomo", "key_file": str(self._key), "node_count": 2}
+        fast = {"rate_limit": 100, "jitter_seconds": 0, "max_concurrency": 0}
+        return HotSettings.model_validate(
+            {
+                "network": {"proxy": GLOBAL, "surfshark": {**nodes, **(surfshark or {})}, **(network or {})},
+                "scraping": {"site_config": {"av_league": {**fast, **(site or {})}, "wayback_dmm": fast}},
+            }
+        )
+
+    def router(self, hot: HotSettings) -> ExitRouter | None:
+        overrides = site_proxy_overrides(hot.scraping.site_config, SITE_URLS)
+        return build_exit_router(hot, SITE_URLS, {}, self.health, RateLimiters(default_rate=1000), overrides)
+
+    def unconnected(self, session: _StubSession, hot: HotSettings | None = None) -> WebClient:
+        hot = hot or self.hot()
+        client = WebClient(
+            proxy=hot.network.proxy,
+            limiters=RateLimiters(default_rate=1000),
+            exit_router=self.router(hot),
+            max_retries=0,
+        )
+        stub_web_session(self._monkeypatch, client, session)
+        return client
+
+    async def client(self, session: _StubSession, hot: HotSettings | None = None, site: str = "av_league") -> WebClient:
+        client = self.unconnected(session, hot)
+        self.line.exits(site)
+        async with asyncio.timeout(5):
+            while self.line.status().state != "running":
+                await asyncio.sleep(0.001)
+        return client
+
+
+@pytest.fixture
+def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
+    return Rig(tmp_path, monkeypatch)
+
+
+def _barred(rig: Rig) -> dict[str, list[str]]:
+    return {n.code: n.barred_sites for n in rig.line.status().nodes if n.barred_sites}
+
+
+@pytest.mark.asyncio
+class TestRouting:
+    async def test_requests_take_turns_on_the_original_route_and_the_nodes(self, rig: Rig) -> None:
+        session = ByProxy()
+        client = await rig.client(session)
+        for _ in range(6):
+            await client.request("GET", URL)
+            rig.clock.now += 1
+        assert Counter(session.proxies) == {GLOBAL: 2, AA: 2, BB: 2}
+        await client.request("GET", "https://elsewhere.example.test/x")
+        assert session.proxies[-1] == GLOBAL
+
+    async def test_original_route_is_used_until_the_nodes_are_connected(self, rig: Rig) -> None:
+        rig.mihomo.dead = set(CODES)
+        session = ByProxy()
+        client = rig.unconnected(session)
+        for _ in range(3):
+            await client.request("GET", URL)
+            await asyncio.sleep(0.01)
+        assert session.proxies == [GLOBAL] * 3
+        assert rig.line.status().state == "failed"
+
+    @pytest.mark.parametrize(
+        ("site", "network", "original"),
+        [
+            pytest.param({}, {}, GLOBAL, id="全局代理"),
+            pytest.param({"use_proxy": False}, {}, None, id="直连"),
+            pytest.param({"proxy": "http://site.test:1"}, {}, "http://site.test:1", id="站点代理"),
+            pytest.param(
+                {"proxy_exits": ["jp"]},
+                {"proxy_exits": {"jp": {"url": "http://jp.test:1"}}},
+                "http://jp.test:1",
+                id="代理池",
+            ),
+        ],
+    )
+    async def test_original_route_follows_the_site_settings(
+        self, rig: Rig, site: dict[str, Any], network: dict[str, Any], original: str | None
+    ) -> None:
+        router = rig.router(rig.hot(site=site, network=network))
+        assert isinstance(router, NodeExitRouter)
+        plan = router.plan_for(HOST)
+        assert plan is not None and [e.proxy for e in plan.exits] == [original]
+
+    async def test_a_single_reload_keeps_connection_and_pause(self, rig: Rig) -> None:
+        await rig.client(ByProxy())
+        router = rig.router(rig.hot())
+        assert router is not None and router.pause_site(HOST, 900)
+        again = rig.router(rig.hot())
+        assert again is not None and rig.mihomo.running == 1
+        with pytest.raises(ExitsUnavailable):
+            await again.begin(HOST)
+
+
+@pytest.mark.asyncio
+class TestBlocked:
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param(_StubResponse(status=403), id="403"),
+            pytest.param(_StubResponse(status=403, headers=CHALLENGE), id="人机验证"),
+        ],
+    )
+    async def test_node_blocked_during_trial_is_dropped_and_original_route_answers(
+        self, rig: Rig, reply: _StubResponse
+    ) -> None:
+        session = ByProxy({AA: [reply]})
+        client = await rig.client(session)
+        await client.request("GET", URL)
+        rig.clock.now += 1
+        response = await client.request("GET", URL)
+        assert response.status_code == 200
+        assert session.proxies == [GLOBAL, AA, GLOBAL]  # 不换到别的节点
+        assert len({call["impersonate"] for call in session.calls}) == 1  # 也不靠换指纹再试
+        assert _barred(rig) == {"aa-one": ["av_league"]}
+        assert rig.health.paused_hosts() == {}
+
+    async def test_challenge_after_trial_drops_the_node_without_pausing(self, rig: Rig) -> None:
+        client = await rig.client(ByProxy({AA: [_StubResponse(status=403, headers=CHALLENGE)]}))
+        for _ in range(TRIAL_PASSES):
+            rig.line.answered("av_league", "aa-one")
+        for _ in range(3):
+            await client.request("GET", URL)
+            rig.clock.now += 1
+        assert _barred(rig) == {"aa-one": ["av_league"]} and rig.health.paused_hosts() == {}
+
+    @pytest.mark.parametrize(
+        ("blocked", "reply", "pause"),
+        [
+            pytest.param(GLOBAL, _StubResponse(status=429), PAUSE_LADDER[0], id="原线路429"),
+            pytest.param(AA, _StubResponse(status=429), PAUSE_LADDER[0], id="节点429"),
+            pytest.param(AA, _StubResponse(status=429, headers={"Retry-After": "90"}), 90, id="按站点给的时间"),
+            pytest.param(AA, _StubResponse(status=403), PAUSE_LADDER[0], id="试用通过后403"),
+        ],
+    )
+    async def test_site_pauses_as_a_whole(self, rig: Rig, blocked: str, reply: _StubResponse, pause: float) -> None:
+        session = ByProxy({blocked: [reply]})
+        client = await rig.client(session)
+        for _ in range(TRIAL_PASSES):
+            rig.line.answered("av_league", "aa-one")
+        with pytest.raises(RequestError):
+            for _ in range(3):
+                await client.request("GET", URL)
+                rig.clock.now += 1
+        assert session.proxies[-1] == blocked
+        sent = len(session.calls)
+        with pytest.raises(ExitsUnavailable) as err:
+            await client.request("GET", URL)
+        assert err.value.http_status == 429 and err.value.failure is not None
+        assert err.value.failure.retry_after == pytest.approx(pause, abs=3)
+        assert len(session.calls) == sent
+        rig.clock.now += pause + 1
+        assert (await client.request("GET", URL)).status_code == 200
+
+    async def test_repeated_403_on_the_original_route_pauses_instead_of_moving_to_nodes(self, rig: Rig) -> None:
+        session = ByProxy({GLOBAL: [_StubResponse(status=403)] * 20})
+        client = await rig.client(session)
+        with pytest.raises(ExitsUnavailable):
+            for _ in range(20):
+                try:
+                    await client.request("GET", URL)
+                except ExitsUnavailable:
+                    raise
+                except RequestError:
+                    pass
+                rig.clock.now += 1
+        assert rig.health.paused_hosts()
+
+    async def test_unreachable_node_falls_back_and_is_replaced_by_a_spare(self, rig: Rig) -> None:
+        broken: list[_StubResponse | Exception] = [CurlError("CONNECT tunnel failed, response 502", 56)] * LOST_AFTER
+        session = ByProxy({AA: broken})
+        client = await rig.client(session)
+        for _ in range(12):
+            assert (await client.request("GET", URL)).status_code == 200
+            rig.clock.now += 1
+        assert session.proxies.count(AA) == LOST_AFTER
+        assert FakeMihomo.url("cc-tri") in session.proxies
+        for index, proxy in enumerate(session.proxies):
+            if proxy == AA:
+                assert session.proxies[index + 1] == GLOBAL
+
+    async def test_challenge_page_with_status_200_is_retried_on_the_original_route(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(av_league, "MIN_INTERVAL", 0)
+        page = Page("<title>One moment, please...</title>")
+        session = ByProxy({AA: [page]})
+        client = await rig.client(session)
+        crawler = AvLeagueActorCrawler(HttpClient(web=client))
+        assert await crawler.fetch("葵つかさ") is None
+        rig.clock.now += 1
+        assert await crawler.fetch("葵つかさ") is None
+        assert session.proxies == [GLOBAL, AA, GLOBAL] and _barred(rig) == {"aa-one": ["av_league"]}
+        session.replies[GLOBAL] = [page]
+        session.replies[BB] = [page]
+        rig.clock.now += 1
+        with pytest.raises(SourceError):  # 原线路也要验证: 按原来的办法处理, 不再换节点
+            await crawler.fetch("葵つかさ")
+        assert session.proxies[-2:] == [BB, GLOBAL]
+
+
+@pytest.mark.asyncio
+async def test_archive_429_pauses_both_archive_hosts_without_switching(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(archive, "ARCHIVE_MIN_INTERVAL", 0.0)
+    session = ByProxy({None: [_StubResponse(status=429)], GLOBAL: [_StubResponse(status=429)]})
+    client = await rig.client(session, rig.hot(surfshark={"sites": ["archive"]}), site="archive")
+    http = HttpClient(web=client)
+    with pytest.raises(RequestError) as err:
+        await find_snapshot(http, "https://www.example.com/a")
+    assert err.value.http_status == 429 and len(session.calls) == 1
+    assert rig.health.paused_hosts() == dict.fromkeys(("archive.org", "web.archive.org"), PAUSE_LADDER[0])
+    with pytest.raises(SourceError):
+        await find_snapshot(http, "https://www.example.com/b")
+    assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("surfshark", "site"),
+    [
+        pytest.param({"enabled": False}, {}, id="没启用"),
+        pytest.param({"sites": []}, {}, id="没选网站"),
+        pytest.param({"sites": ["archive"]}, {}, id="没选这个网站"),
+        pytest.param({"program": ""}, {}, id="没填程序"),
+        pytest.param({"key_file": " "}, {}, id="没填密钥文件"),
+        pytest.param({}, {"cookie": {"sid": "x"}}, id="填了cookie"),
+        pytest.param({}, {"exit_region": "jp"}, id="限定日本出口"),
+    ],
+)
+def test_original_route_is_untouched(rig: Rig, surfshark: dict[str, Any], site: dict[str, Any]) -> None:
+    router = rig.router(rig.hot(surfshark=surfshark, site=site))
+    assert router is None or router.plan_for(HOST) is None
+
+
+def test_missing_paths_are_reported(rig: Rig) -> None:
+    rig.router(rig.hot(surfshark={"program": ""}))
+    assert rig.line.status().problem == "没有填写 mihomo 程序或 WireGuard 配置文件的位置"
+    rig.router(rig.hot(surfshark={"enabled": False}))
+    assert rig.line.status().problem is None
+
+
+def test_process_without_a_line_never_uses_nodes(rig: Rig) -> None:
+    rig.health = ExitHealth(rig.clock)
+    assert rig.router(rig.hot()) is None
+
+
+def test_settings_reach_the_line(rig: Rig) -> None:
+    hot = rig.hot(
+        surfshark={"node_count": 5, "nodes": [" US-NYC ", "us-nyc"], "skip_nodes": ["ca-tor"], "idle_minutes": 3}
+    )
+    settings, problem = line_settings(hot)
+    assert settings is not None and problem is None
+    assert (settings.count, settings.prefer, settings.skip, settings.idle_s) == (5, ("us-nyc",), {"ca-tor"}, 180)
+
+
+@pytest.mark.parametrize(
+    ("network", "site", "interval", "jitter"),
+    [
+        pytest.param({}, {}, 10 / 3, 20 / 3, id="单个IP的三倍"),
+        pytest.param({"surfshark": {"total_multiple": 1}}, {}, 10, 20, id="一倍等于不加快"),
+        pytest.param(
+            {"proxy_exits": {f"e{i}": {"url": f"http://e{i}.test:1"} for i in range(5)}},
+            {"proxy_exits": ["@pool"], "sticky_exit": False, "rate_limit_scope": "exit"},
+            2,
+            4,
+            id="原来的出口更多时不变慢",
+        ),
+    ],
+)
+def test_total_rate_of_a_site(
+    rig: Rig, network: dict[str, Any], site: dict[str, Any], interval: float, jitter: float
+) -> None:
+    surfshark = network.pop("surfshark", {})
+    hot = rig.hot(surfshark=surfshark, site={"rate_limit": 0.1, "jitter_seconds": 20, **site}, network=network)
+    router = rig.router(hot)
+    assert isinstance(router, NodeExitRouter)
+    total = router.node_hosts[HOST].total
+    assert isinstance(total, SpacedLimiter)
+    assert (total.base_interval, total.jitter) == (pytest.approx(interval), pytest.approx(jitter))
+
+
+def test_pause_gets_longer_when_repeated_and_resets_after_a_while() -> None:
+    clock = Clock()
+    health = ExitHealth(clock)
+    for expected in (*PAUSE_LADDER, PAUSE_LADDER[-1]):
+        assert health.pause_host(HOST, None) == expected
+        assert health.pause_host(HOST, None) == expected  # 暂停期间陆续失败的请求不升档
+        clock.now += expected + 1
+    clock.now += PAUSE_FORGET_S
+    assert health.pause_host(HOST, None) == PAUSE_LADDER[0]
+    clock.now += PAUSE_LADDER[0] + 1
+    assert health.pause_host(HOST, 1e9) == 3600  # 站点给的时间也封顶
+    assert health.paused_in("other.example.test") == 0

@@ -7,13 +7,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from copy import copy
-from typing import TYPE_CHECKING, Any
+from typing import Any, Literal
 
 from ..enums import SiteName
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 PROXY_EXITS_PATH = "/network.proxy_exits.*.url"
 """代理池出口的地址: 站点 cookie 与 api_token 经池出口发出时同样会被它截获, 绑定它们 (见 ``net/proxy_pool.py``)."""
@@ -28,6 +26,14 @@ SITES_WITHOUT_EXIT_SCOPE: tuple[SiteName, ...] = (
 )
 """账号站 (请求预算与停用按账号算): 只能整站一个限速, 不允许按出口各限一份. stash-box 两站按 API key 限每分钟 60 次, 分到多个出口会超."""
 SITES_WITH_EXIT_SCOPE: list[Any] = [s for s in SiteName if s not in SITES_WITHOUT_EXIT_SCOPE]
+
+NodeSite = Literal["av_league", "archive"]
+"""可以使用 Surfshark 节点的网站 (``network.surfshark.sites`` 的取值): 不需要登录, 允许程序访问, 不要求日本 IP."""
+NODE_SITE_SOURCES: Mapping[NodeSite, tuple[SiteName, ...]] = {
+    "av_league": (SiteName.AV_LEAGUE,),
+    "archive": (SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL, SiteName.WAYBACK_MGSTAGE),
+}
+"""网站 -> 它对应的来源. 增加网站时先逐个节点实测是否被拦; 账号站不得加入."""
 
 EXIT_VISIBLE_WHEN: dict[str, Any] = {"field": "proxy_exits", "in": [], "non_empty": True}
 """``x-visible-when`` 的扩展写法: 站点配了出口才显示 (前端 ``field-router.tsx`` 认 ``non_empty``)."""

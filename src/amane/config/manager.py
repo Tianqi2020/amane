@@ -85,6 +85,7 @@ from .proxy_exits import (  # (fork) 代理池
     PROXY_EXITS_PATH,
     SITES_WITH_EXIT_SCOPE,
     SITES_WITHOUT_EXIT_SCOPE,
+    NodeSite,
     apply_site_field_omission,
     check_account_sites_scope,
     fill_missing_site_fields,
@@ -703,6 +704,57 @@ class ProxyExit(SettingsModel):
         checked = _validate_proxy_url(v)
         assert checked is not None
         return checked
+
+
+class SurfsharkConfig(SettingsModel):
+    """(fork) 用 Surfshark 的多个节点访问不登录的网站. 说明见 ``docs/dev/proxy-pool.md``「Surfshark 节点」."""
+
+    enabled: bool = Field(
+        default=False,
+        description="有任务访问下面的网站时, 由本程序启动 mihomo 连接几个 Surfshark 节点, 和原线路轮流使用; 没有任务时自动断开",
+    )
+    program: str = Field(
+        default="",
+        description="mihomo 程序的位置",
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
+    )
+    key_file: str = Field(
+        default="",
+        description="任一 Surfshark 节点的 WireGuard 配置文件 (.conf), 从 Surfshark 网站下载. 程序只读取其中的密钥, 不存进设置",
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
+    )
+    sites: list[NodeSite] = Field(
+        default=["av_league"],
+        description="哪些网站使用这些节点",
+    )
+    node_count: int = Field(default=4, ge=1, le=16, description="同时使用几个节点")
+    total_multiple: float = Field(
+        default=3.0,
+        ge=1.0,
+        le=10.0,
+        description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变",
+    )
+    nodes: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
+        description="优先使用的节点; 留空或数量不够时, 按负载从低到高自动挑选 (不选日本节点和虚拟位置)",
+    )
+    skip_nodes: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
+        description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
+    )
+    idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
+
+    @field_validator("program", "key_file")
+    @classmethod
+    def _strip_paths(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("nodes", "skip_nodes")
+    @classmethod
+    def _tidy_nodes(cls, value: list[str]) -> list[str]:
+        return [code for code in dict.fromkeys(item.strip().lower() for item in value) if code]
 
 
 class SiteConfig(SettingsModel):
@@ -1803,6 +1855,7 @@ class NetworkConfig(SettingsModel):
         description="无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用",
     )
     """(fork) 见 ``net/proxy_pool.py::ExitRouter.from_config`` 与 ``docs/dev/proxy-pool.md``「无账号站的默认出口」; 写法同站点的 ``proxy_exits``."""
+    surfshark: SurfsharkConfig = Field(default_factory=SurfsharkConfig)  # (fork)
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
