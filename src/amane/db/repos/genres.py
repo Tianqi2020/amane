@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Sequence
+from typing import cast
 
 from sqlalchemy import func
 from sqlmodel import col, select
@@ -12,6 +13,7 @@ from ...parsing.genre_canon import LEARNED_MAPPING_REASON, SeedMapping, genre_ke
 from ..models import GenreMapping, GenreNameOverride, LearnedGenre, Metadata, MetadataTag, Tag, TagTranslation
 from ..repo_types import GenreEvidence, GenreReviewDraft, TagFilmRaw, _utcnow, parse_genre_codes
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .processing_holds import ProcessingHoldsRepoMixin
 
 _PENDING_REASON = "库里出现但类别表与种子都没有收录"
 PENDING_CONFIDENCE = 0.0
@@ -320,7 +322,8 @@ class GenresRepoMixin(RepositoryMixinBase):
         """待判标签的证据: 译名表里以它为译名的日文原文、挂这个标签的影片 (番号与标题) 样本、同片常见的其它标签."""
         out: dict[str, GenreEvidence] = {}
         # (fork) 暂停处理的片不进证据 (样例片名与同片标签都是要送大模型的)
-        held_ids = [film.id for film in await self.held_films() if film.id is not None]
+        holds = cast("ProcessingHoldsRepoMixin", self)
+        held_ids = [film.id for film in await holds.held_films() if film.id is not None]
         async with self._session() as session:
             for name in names:
                 tag_id = (await session.exec(select(col(Tag.id)).where(Tag.name == name))).first()
