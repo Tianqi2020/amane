@@ -67,6 +67,11 @@ export function isPath(schema: JSONSchemaObject): schema is PathJSONSchema {
   return "x-widget" in schema && schema["x-widget"] === "PathPicker";
 }
 
+/** (fork) 模型名 (x-widget: "ModelPicker"): 可填任意名字, 用 Claude 时另有「最新型号」选项 */
+export function isModelPicker(schema: JSONSchemaObject): schema is TextJSONSchema {
+  return isText(schema) && schema["x-widget"] === "ModelPicker";
+}
+
 /** (fork) 代理池的出口选择器 (x-widget: "ProxyExitPicker"): 有序的出口名列表, 选项来自已保存的 network.proxy_exits */
 export function isProxyExitPicker(schema: JSONSchemaObject): schema is ArrayJSONSchema {
   return schema.type === "array" && schema["x-widget"] === "ProxyExitPicker";

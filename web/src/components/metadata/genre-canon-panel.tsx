@@ -14,7 +14,7 @@ import { notifications } from "@mantine/notifications";
 import { IconCheck, IconPencil, IconRestore, IconSearch, IconX } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { useLocalPref } from "@/lib/ui-prefs";
+import { useVisitText } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
   getTaskOptions,
@@ -39,13 +39,15 @@ import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sor
 const PAGE_SIZE = 20;
 
 // (fork) 两张表接口一次取全, 前端排序 (类别表的分页在排序、搜索之后切).
-type ReviewSortField = "tag" | "films" | "suggest";
+const REVIEW_SORT_FIELDS = ["tag", "films", "suggest"] as const;
+type ReviewSortField = (typeof REVIEW_SORT_FIELDS)[number];
 const REVIEW_ACCESSORS: SortAccessors<GenreReviewItem, ReviewSortField> = {
   tag: (item) => item.source_name,
   films: (item) => item.film_count,
   suggest: (item) => item.suggested_name,
 };
-type CatalogSortField = "ja" | "zh_cn" | "zh_tw";
+const CATALOG_SORT_FIELDS = ["ja", "zh_cn", "zh_tw"] as const;
+type CatalogSortField = (typeof CATALOG_SORT_FIELDS)[number];
 const CATALOG_ACCESSORS: SortAccessors<GenreItem, CatalogSortField> = {
   ja: (item) => item.ja,
   zh_cn: (item) => item.zh_cn,
@@ -273,7 +275,7 @@ function ReviewTab() {
     return [...base, ...mapped];
   }, [genres.data, t]);
   const rawItems = reviews.data?.items ?? [];
-  const { sortBy, order, onSort } = useLocalSort<ReviewSortField>();
+  const { sortBy, order, onSort } = useLocalSort("genre.review", REVIEW_SORT_FIELDS);
   const items = useSortedRows(rawItems, REVIEW_ACCESSORS, sortBy, order);
   return (
     <Stack gap="sm">
@@ -453,10 +455,10 @@ function GenreRow({ item }: { item: GenreItem }) {
 
 function CatalogTab() {
   const { t } = useTranslation("metadata");
-  const [search, setSearch] = useLocalPref("genre.canon.search", ""); // (fork) 搜索词刷新后还在
+  const [search, setSearch] = useVisitText("genre.canon.search"); // (fork) 搜索词刷新后还在, 离开后清空
   const [page, setPage] = useState(1);
   const genres = useQuery(listGenresOptions());
-  const { sortBy, order, onSort: toggleSort } = useLocalSort<CatalogSortField>();
+  const { sortBy, order, onSort: toggleSort } = useLocalSort("genre.catalog", CATALOG_SORT_FIELDS);
   const onSort = (field: CatalogSortField) => {
     toggleSort(field);
     setPage(1);

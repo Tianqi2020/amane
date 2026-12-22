@@ -23,6 +23,7 @@ import structlog
 
 from ..config import NfoImportConfig
 from ..enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE
+from ..utils.claude_models import latest_line
 from . import offline
 
 logger = structlog.get_logger()
@@ -254,7 +255,8 @@ class ClaudeCliClient:
             system,
         ]
         if self._model:
-            args += ["--model", self._model]
+            # claude-opus-latest → opus: Claude Code 的别名总是指向它认得的最新型号.
+            args += ["--model", latest_line(self._model) or self._model]
         return args
 
     def _run(self, exe: str, system: str, user: str, timeout: float) -> _Outcome:

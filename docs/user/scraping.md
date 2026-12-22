@@ -525,7 +525,7 @@ r18dev 是离线数据源: r18.dev 以 PostgreSQL 数据包的形式发布完整
 | API 密钥 | 空 | 为空时即使启用也不翻译; 保存在数据目录的配置文件中 |
 | API 类型 | Chat | Chat / Responses / Anthropic |
 | API 端点 | `https://api.openai.com/v1` | 上游服务地址 |
-| 模型 | 空 | 模型名称 |
+| 模型 | 空 | 模型名称. API 类型为 Anthropic 时可在下拉里选「最新 Opus」等, 总是使用这一档的最新型号 |
 | 每秒请求上限 | 2 | 范围 0.1–100, 与站点限速相互独立 |
 
 ### 设置 → 图像超分

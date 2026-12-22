@@ -17,6 +17,7 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { formatRelativeTime } from "@/lib/format-relative-time";
+import { useLocalEnumPref } from "@/lib/ui-prefs";
 
 import { CommentBody } from "./comment-body";
 import classes from "./comment-section.module.css";
@@ -122,7 +123,7 @@ function CommentPreview({ body, emptyLabel }: { body: string; emptyLabel: string
 export function CommentSection({ metadataId, comments, canSeek, onSeek }: CommentSectionProps) {
   const { t, i18n } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
-  const [sort, setSort] = useState<CommentSort>("newest");
+  const [sort, setSort] = useLocalEnumPref<CommentSort>("comments.sort", SORTS, "newest"); // (fork) 记住排序
   const [body, setBody] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editBody, setEditBody] = useState("");

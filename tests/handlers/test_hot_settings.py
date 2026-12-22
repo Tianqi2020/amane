@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 from structlog.testing import capture_logs
 
+from amane.api.support.provenance_redo import stale_fingerprints
 from amane.app.runtime import LiveHotSource
 from amane.config import ColdSettings, ConfigManager, HotSettings
 from amane.crawlers.models import MediaMetadata
@@ -29,7 +30,7 @@ from amane.handlers import (
 from amane.handlers import file as file_mod
 from amane.handlers import poster_upscale as poster_mod
 from amane.media.pipeline import MaterializedImages
-from amane.observability.provenance import ProvenanceStage, snapshots
+from amane.observability.provenance import ProvenanceStage, StageJudge, snapshots
 from amane.parsing import ContentType
 from amane.sr.run import SrResult
 
@@ -266,7 +267,7 @@ async def test_rescrape_without_translation_drops_old_translate_and_images_recor
     metadata_id, _ = await _run_scrape(repo, resource_store, source, lambda: None)
     row = await repo.get_provenance(metadata_id)
     assert row is not None and set(row.stages) == {"aggregate", "translate", "images"}
-    assert await repo.list_stale_provenance_ids("translate", snapshots(new)[S.TRANSLATE].fingerprint) == []
+    assert await stale_fingerprints(repo, StageJudge(new), S.TRANSLATE) == set()
 
     # 关翻译 (translator 为 None) 且没有网络栈 (图片没物化): 两步都没执行.
     off = _with(new, llm={"translate_fields": [], "api_key": None})
@@ -275,8 +276,8 @@ async def test_rescrape_without_translation_drops_old_translate_and_images_recor
     row = await repo.get_provenance(metadata_id)
     assert row is not None
     assert set(row.stages) == {"aggregate"} and set(row.values) == {"aggregate"}
-    assert await repo.list_stale_provenance_ids("translate", snapshots(off)[S.TRANSLATE].fingerprint) == []
-    assert await repo.list_stale_provenance_ids("images", snapshots(off)[S.IMAGES].fingerprint) == []
+    assert await stale_fingerprints(repo, StageJudge(off), S.TRANSLATE) == set()
+    assert await stale_fingerprints(repo, StageJudge(off), S.IMAGES) == set()
 
 
 @pytest.mark.asyncio(loop_scope="function")

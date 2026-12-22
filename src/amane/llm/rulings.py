@@ -1,7 +1,8 @@
 """大模型裁决答复的留存. 独立 SQLite (``llm_rulings.db``), 不写入主 ``amane.db``, 不经 Alembic.
 
 同样的输入 (模型标识 + 调用参数 + system + user 提示词) 再次裁决时直接复用留存的答复, 不再调用模型:
-同一部片重刮结果可复现, 也省时间和额度. 答复只存原文, 每次照当前代码重新解析, 改解析规则不用作废留存.
+同一部片重刮结果可复现, 也省时间和额度. 同一档 Claude 型号之间的版本升级 (opus 5.5 → 5.6) 照旧复用, 换档或换别家模型才重问.
+答复只存原文, 每次照当前代码重新解析, 改解析规则不用作废留存.
 
 属于「项目处理结果」(第二层): 只追加, 不覆盖、不删除, 数据管理页不提供清空.
 强制重新裁决 (刮削载荷 ``readjudicate``) 时照常调用模型, 新答复追加一条, 同键的旧答复标 ``superseded_by`` 指向新的.
@@ -19,7 +20,7 @@ import json
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ import aiosqlite
 import structlog
 
 from ..observability import get_task_id
+from ..utils.claude_models import model_line
 
 logger = structlog.get_logger()
 
@@ -57,6 +59,7 @@ CREATE TABLE IF NOT EXISTS rulings (
 _INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_rulings_key ON rulings(key)",
     "CREATE INDEX IF NOT EXISTS ix_rulings_task ON rulings(task_id)",
+    "CREATE INDEX IF NOT EXISTS ix_rulings_user ON rulings(user_hash)",
 )
 
 
@@ -82,6 +85,12 @@ class CallSignature:
     def key(self, system: str, user: str) -> str:
         extra = _sha256(self.key_extra)
         return _sha256(f"{self.model}\x00{self.params_json()}\x00{extra}\x00{system}\x00{user}")
+
+
+def _line_of(model: str) -> tuple[str, str]:
+    """``claude_cli/claude-opus-5-5`` → (请求方式, 模型的档)."""
+    method, _, name = model.partition("/")
+    return method, model_line(name)
 
 
 def redact_url(url: str) -> str:
@@ -191,6 +200,21 @@ class RulingStore:
         ) as cur:
             row = await cur.fetchone()
         return KeptRuling(id=int(row[0]), response=str(row[1])) if row else None
+
+    async def get_same_line(self, signature: CallSignature, system: str, user: str) -> KeptRuling | None:
+        """同样的提示词与参数, 由同一档的另一个型号留下的答复 (取最新). 只在 ``get_current`` 没有时问."""
+        conn = await self._ensure()
+        wanted = _line_of(signature.model)
+        async with conn.execute(
+            "SELECT id, response, model, key FROM rulings WHERE user_hash=? AND superseded_by IS NULL ORDER BY id DESC",
+            (_sha256(user),),
+        ) as cur:
+            async for row in cur:
+                model = str(row[2])
+                # 除型号外都相同 (含只以摘要进键的接口凭据): 换回那条的型号算出来就是那条的键.
+                if _line_of(model) == wanted and replace(signature, model=model).key(system, user) == row[3]:
+                    return KeptRuling(id=int(row[0]), response=str(row[1]))
+        return None
 
     async def append(self, record: RulingRecord) -> int:
         """追加一条; 同键里原先没被取代的各条都标为被它取代. 返回新 id."""

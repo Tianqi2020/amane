@@ -147,3 +147,15 @@ test.describe("没保存就离开", () => {
     await expect(dialog(page)).toBeHidden();
   });
 });
+
+test("模型: 填着具体型号时也能从下拉里换成「最新」, 保存后刷新仍在", async ({ page }) => {
+  await open(page, "ruling");
+  const model = field(page, "nfo_import.model");
+  await model.fill("claude-opus-5-5");
+  await model.click();
+  await page.getByRole("option", { name: "最新 Sonnet" }).click();
+  await expect(model).toHaveValue("claude-sonnet-latest");
+  await save(page);
+  await open(page, "ruling");
+  await expect(field(page, "nfo_import.model")).toHaveValue("claude-sonnet-latest");
+});

@@ -71,7 +71,12 @@ export function GlobalSearch() {
 
   function searchFilms() {
     reset();
-    void navigate({ to: "/meta", search: { q: term || undefined } });
+    // (fork) 在片库页里搜也当作从别处进入: 不改掉记住的筛选, 见 lib/last-view.ts
+    void navigate({
+      to: "/meta",
+      search: { q: term || undefined },
+      state: { lastView: "arrive" },
+    });
   }
 
   function submit(option: string) {

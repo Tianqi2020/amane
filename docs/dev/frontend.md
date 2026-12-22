@@ -42,9 +42,11 @@ Settings 的表单由 `HotSettings` schema 自动生成; 左侧的分组、每�
 
 片库 / 演员 / 分类无独立「管理」路由, list 视图才有多选与破坏性操作 (fork 例外: 影片海报墙与分类详情有「多选」, 见 `hooks/use-film-selection.ts`, 片库影片 / 片库系列 / 分类详情共用, 批量动作在 `components/media/film-selection.tsx`); 多选批量一律走批量端点 (一次请求一次落库, 不逐条发请求), 单行按钮复用同一入口. 多选只作用于可见集合: 筛选 / 排序 / 页大小变化即清空, 翻页不清空; 不得用 key 重挂载重置多选, 那会连带销毁表格内的批量标志与弹窗. 订阅阅读器例外, 它用于跨源多选, 切换来源时不清空. Feed 相反, 阅读器与源表不共用布局. 查询预设是管理页例外: `/saved-queries` 只列已保留的预设, 全选与批量操作作用于过滤后的可见集合; 会话页的预设面板反过来只列当前会话的临时预设. 侧栏「全部 / 未分组」不经深链进入. 
 
-**列表默认**: 侧栏「片库 / 演员 / RSS 订阅」按钮携带 `lib/nav-defaults.ts` 白名单内的默认列表参数 (排序、筛选、视图; 存于 ui store), 点击时经路由跳转整体替换 search, 因此 URL 仍是列表态的唯一事实来源 —— 页面内清除的筛选不会被默认重新写入. 随机排序的种子不进默认: 它是当次浏览的临时态, 每次从侧栏进入都重新抽取. 随机排序只在片库栅格视图有入口 (排序菜单), 列表视图经表头排序没有该项; 演员详情页复用同一份排序项但会过滤掉需要种子的项 (`lib/media/browse.ts` 的 `sortOptionsWithoutSeeded`), 新增消费方须照此处理. Mantine 的多态 props 把 `component={Link}` 的 `search` 收窄成 `never`, 参数只能这样送入; 中键与修饰键保留浏览器行为, 打开的地址因此不带默认参数.
+**列表默认**: 「设为默认」把 `lib/nav-defaults.ts` 白名单内的列表参数 (排序、筛选、视图) 存进 ui store, 只在进入页面时补进地址, 因此 URL 仍是列表态的唯一事实来源 —— 页面内清除的筛选不会被默认重新写入. 随机排序的种子不进默认: 它是当次浏览的临时态, 每次从侧栏进入都重新抽取. 随机排序只在片库栅格视图有入口 (排序菜单), 列表视图经表头排序没有该项; 演员详情页复用同一份排序项但会过滤掉需要种子的项 (`lib/media/browse.ts` 的 `sortOptionsWithoutSeeded`), 新增消费方须照此处理.
 
-**表头排序**: 数据表一律用 `SortableTh`; 状态写进 URL 的 `sort` / `order` (`lib/url-state.ts::useUrlSort`, 路由须在 `validateSearch` 声明, 改排序回第 1 页, 取消排序回到接口默认顺序). 服务端分页的表必须把 `sort` / `order` 交给接口 (只排当前页会误导), 白名单字段枚举在 `db/review_sort.py`; 一次取全的表用 `lib/table-sort.ts` 前端排序 (空值恒排最后). 弹窗与嵌在别页的小表用 `useLocalSort`, 不进地址. 弹窗 / 嵌入卡片里服务端分页的表 (标签译名、成果清单问题明细、受影响的片) 用 `useLocalSort` 取状态, 同时把 `sort` / `order` 传给接口, 改排序回第 1 页. 动态列的结果表 (查询预设结果) 的列名即白名单, 服务端按结果里的列校验 (不在则 422); 分组树表 (数据占用) 只排组内条目, 组标题行不动; 查询结果表 (来源追溯) 的排序状态不进地址, 因为地址只记查询条件且提交时整体替换.
+(fork) **上次的选择**: 各页的显示方式、排序、筛选与页签由 `lib/last-view.ts` 统一记住, 页面自己不存也不读. 页内改了地址参数就记变了的那几个; 从别处进入页面时由 `routes/__root.tsx` 补进地址, 设了「设为默认」就只补默认. 后退 / 前进与刷新沿用地址原样; 带筛选或搜索词的链接只补显示方式与排序. 每个参数算哪一类登记在 `lib/last-view-pages.ts` (分类口径见文件注释), 路由新增地址参数或新增带参数的页面必须登记, 漏了由 `last-view.test.tsx` 报错. 记住的筛选必须在页面上看得见、能一键清除. 已在本页时仍要当作「进入」的链接 (侧栏、`FacetBadge`、全局搜索) 须带 `state: { lastView: "arrive" }`; 页内切换页签的跳转须并上 `tabView()`, 否则新页签拿不到自己的筛选.
+
+**表头排序**: 数据表一律用 `SortableTh`; 状态写进 URL 的 `sort` / `order` (`lib/url-state.ts::useUrlSort`, 路由须在 `validateSearch` 声明, 改排序回第 1 页, 取消排序回到接口默认顺序). 服务端分页的表必须把 `sort` / `order` 交给接口 (只排当前页会误导), 白名单字段枚举在 `db/review_sort.py`; 一次取全的表用 `lib/table-sort.ts` 前端排序 (空值恒排最后). 弹窗与嵌在别页的小表用 `useLocalSort`, 不进地址, 按表名存本机. 弹窗 / 嵌入卡片里服务端分页的表 (标签译名、成果清单问题明细、受影响的片) 用 `useLocalSort` 取状态, 同时把 `sort` / `order` 传给接口, 改排序回第 1 页. 动态列的结果表 (查询预设结果) 的列名即白名单, 服务端按结果里的列校验 (不在则 422); 分组树表 (数据占用) 只排组内条目, 组标题行不动; 查询结果表 (来源追溯) 的排序状态不进地址, 因为地址只记查询条件且提交时整体替换.
 
 **列表筛选**: 片库与演员筛选写入 URL, 桌面面板开关按页持久化. 演员范围实时校验, 按 Enter 或离开输入组提交. 单项组不保留匹配方式; 清空保留排序与视图, 演员空性别表示不限.
 
@@ -60,7 +62,7 @@ Settings 的表单由 `HotSettings` schema 自动生成; 左侧的分组、每�
 
 (fork) **收藏按钮与片库页签** (`components/library-shelf/`): 片库与演员页视图切换右边的「收藏」按钮写 URL `favorite=true`, 列表请求带同名参数, 与筛选同时生效, 清除筛选时保留. 片库的「系列」页签 (`tab=series`) 由路由组件分流到 `library-series-page.tsx`, 与影片页签共用 `metaSearchSchema` (排序另记 `series_sort` / `series_order`), 行取自 `GET /series-shelf`; 海报模式每行滚到附近才按 `series_id` 取影片. 左右翻的计时在 `shelf-carousel.tsx`: 两端悬停挂在位置格上 (翻页只换格里的影片, 鼠标不动就不触发离开), 只认鼠标指针; 等待秒数与开关读设置 `series_shelf`. 分类收藏写入后同时失效 `listSeriesShelf`.
 
-**评论**: 排序与编辑态只在组件内, 不写地址栏. 正文按 GFM 渲染; 时间戳经 rehype 插件改写, 链接与代码内的文本不参与; 预览与正式渲染共用组件, 预览中的时间戳不响应点击; 图片直接内联. 编辑与预览按阅读态的正文高度对齐, 模式切换与保存/取消位于 header; 内容超出在正文区内滚动. 自动链接边界由 GFM 决定, 全角标点后的中文会并入地址. 影片详情与演员详情的用户标签与刮削标签分栏; 加减菜单一次提交多名, 但固定为两次请求 — 待新建的名称先经 `POST /api/facets/user_tag` 换成 id, 再与已选 id 一起交给所在页的挂载端点 (影片 `/api/metadata/batch/user-tags`, 演员 `/api/actors/batch/user-tags`), 端点语义见 [api.md](api.md). 演员浏览经由 `/api/actors`, 身份治理仍调用 `/api/facets/actor`, 筛选字段的单一事实源是 `lib/actors/browse.ts`; 演员详情出演作品的排序项与片库同源 (`lib/media/browse.ts` 的 `METADATA_SORT_OPTIONS`), 记忆落在 ui store 的 `actorWorksSort`.
+**评论**: 排序存本机, 编辑态只在组件内, 都不写地址栏. 正文按 GFM 渲染; 时间戳经 rehype 插件改写, 链接与代码内的文本不参与; 预览与正式渲染共用组件, 预览中的时间戳不响应点击; 图片直接内联. 编辑与预览按阅读态的正文高度对齐, 模式切换与保存/取消位于 header; 内容超出在正文区内滚动. 自动链接边界由 GFM 决定, 全角标点后的中文会并入地址. 影片详情与演员详情的用户标签与刮削标签分栏; 加减菜单一次提交多名, 但固定为两次请求 — 待新建的名称先经 `POST /api/facets/user_tag` 换成 id, 再与已选 id 一起交给所在页的挂载端点 (影片 `/api/metadata/batch/user-tags`, 演员 `/api/actors/batch/user-tags`), 端点语义见 [api.md](api.md). 演员浏览经由 `/api/actors`, 身份治理仍调用 `/api/facets/actor`, 筛选字段的单一事实源是 `lib/actors/browse.ts`; 演员详情出演作品的排序项与片库同源 (`lib/media/browse.ts` 的 `METADATA_SORT_OPTIONS`), 记忆落在 ui store 的 `actorWorksSort`.
 
 **播放**: 面板先取来源列表 (不调用插件因此立刻渲染), 流列表按需加载; 两级选择经 `EnumToggle` 平铺, 失败信息条给出重试入口. 来源顺序由用户在插件页 `PlaybackOrderSection` 维护, 面板按它重排, **位置 0 即默认探测的来源**. 详情页的预告片与点播经 `playback-player-lazy.ts` 共用同一份播放器声明, 播放画面只由该播放器渲染; 主机侧契约见 [plugins.md](plugins.md), 手势、全屏与浮层的约定见 `components/media/playback-panel.tsx` 与 `playback-player.tsx` 的文件注释. 画面的右键菜单可把当前进度发成一条评论, 写入入口在播放面板 (播放器不加载评论区的 chunk); 触屏没有右键, **暂停态长按**是它的替代入口, 播放态长按仍是倍速.
 
@@ -113,6 +115,8 @@ Settings、任务提交、定时创建、metadata 编辑共用 `components/schem
 | 对话增量 | AG-UI 事件流 (与 WS 正交) |
 | 导航态 (筛选 / 排序 / page / view) | URL search |
 | 列表密度 / 列宽 / 主题 / 播放源顺序 / 列表默认参数 | Zustand (`amane-web`) |
+| (fork) 上次的选择: 地址里的列表参数 | `lib/last-view.ts` (`amane.last.*`) |
+| (fork) 上次的选择: 不进地址的显示方式、小表排序、开关 | `lib/ui-prefs.ts` (`amane.pref.*`); 搜索词用 `useVisitText`, 离开即清空 |
 
 (fork) 三条公共约定, 新页面沿用现成的件即生效: 列表分页一律用 `components/common/list-pagination.tsx`, 地址里的页码超界时由它退回末页 (`hooks/use-page-in-range.ts`, 退回用 replace, 不占后退记录); 地址参数解析失败由路由级 `components/route-error.tsx` 只去掉坏的那个 (`lib/search-repair.ts`), 其余条件保留; 带 `UnsavedChangesBar` 的表单在离开前确认 (`hooks/use-unsaved-guard.ts`). 浏览器测试见 [testing.md](testing.md).
 

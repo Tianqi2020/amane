@@ -22,7 +22,7 @@ class StageCounts:
     recorded: int
     """该步骤有记录的影片数."""
     stale_settings: int
-    """记录的指纹与当前不同."""
+    """记录的指纹属于「设置已更改」的那些."""
     stale_code: int
     """记录的代码版本与当前不同."""
 
@@ -113,13 +113,28 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(ScrapeProvenance, metadata_id)
 
-    async def provenance_counts(self, current_fingerprints: Mapping[str, str], current_code: str) -> ProvenanceCounts:
-        """各步骤的记录数与过期数; 指纹按步骤独立比较, 影片没有该步骤的记录时不计入过期."""
+    async def recorded_stage_values(self, stage: str) -> dict[str, dict[str, Any]]:
+        """该步骤记过的每种指纹 -> 当时的设置值 (指纹相同则值相同, 各取一部影片的). 一种指纹对应一份设置, 种数很少."""
+        recorded_fp = _fingerprint_of(stage)
+        sample = (
+            select(func.max(col(ScrapeProvenance.metadata_id))).where(recorded_fp.is_not(None)).group_by(recorded_fp)
+        )
+        async with self._session() as session:
+            rows = (
+                await session.exec(select(ScrapeProvenance).where(col(ScrapeProvenance.metadata_id).in_(sample)))
+            ).all()
+        return {str(row.stages[stage]["fingerprint"]): row.values.get(stage, {}) for row in rows}
+
+    async def provenance_counts(
+        self, stale_fingerprints: Mapping[str, Collection[str]], current_code: str
+    ) -> ProvenanceCounts:
+        """各步骤的记录数与过期数; 哪些指纹算过期由调用方判定 (``observability/provenance.py::StageJudge``),
+        影片没有该步骤的记录时不计入过期."""
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(Metadata))).one()
             with_row = (await session.exec(select(func.count()).select_from(ScrapeProvenance))).one()
             stages: dict[str, StageCounts] = {}
-            for stage, fingerprint in current_fingerprints.items():
+            for stage, stale in stale_fingerprints.items():
                 recorded_fp = _fingerprint_of(stage)
                 recorded_code = _code_of(stage)
                 recorded = (
@@ -129,9 +144,7 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
                 ).one()
                 stale_settings = (
                     await session.exec(
-                        select(func.count())
-                        .select_from(ScrapeProvenance)
-                        .where(recorded_fp.is_not(None), recorded_fp != fingerprint)
+                        select(func.count()).select_from(ScrapeProvenance).where(recorded_fp.in_(list(stale)))
                     )
                 ).one()
                 stale_code = (
@@ -147,22 +160,22 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
     async def list_stale_provenance(
         self,
         stage: str,
-        current_fingerprint: str,
+        stale_fingerprints: Collection[str],
         *,
         limit: int,
         offset: int,
         sort: StaleProvenanceSortField | None = None,
         order: SortOrder | None = None,
     ) -> tuple[list[StaleRow], int]:
-        """该步骤指纹与当前不同的影片, 默认按影片 id 升序 (``sort`` 给定时按所选字段, 同键仍按影片 id); 同时返回总数."""
+        """该步骤的指纹在 ``stale_fingerprints`` 里的影片, 默认按影片 id 升序 (``sort`` 给定时按所选字段, 同键仍按影片 id); 同时返回总数."""
         recorded_fp = _fingerprint_of(stage)
-        condition = (recorded_fp.is_not(None), recorded_fp != current_fingerprint)
+        condition = recorded_fp.in_(list(stale_fingerprints))
         async with self._session() as session:
-            total = (await session.exec(select(func.count()).select_from(ScrapeProvenance).where(*condition))).one()
+            total = (await session.exec(select(func.count()).select_from(ScrapeProvenance).where(condition))).one()
             stmt = (
                 select(ScrapeProvenance, col(Metadata.number))
                 .join(Metadata, col(Metadata.id) == col(ScrapeProvenance.metadata_id))
-                .where(*condition)
+                .where(condition)
                 .order_by(
                     *order_clauses(
                         {
@@ -195,13 +208,13 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
                 )
         return rows, total
 
-    async def list_stale_provenance_ids(self, stage: str, current_fingerprint: str) -> list[int]:
-        """该步骤指纹与当前不同的全部影片 id, 升序 (不分页, 供按步骤整批重做)."""
+    async def list_stale_provenance_ids(self, stage: str, stale_fingerprints: Collection[str]) -> list[int]:
+        """该步骤的指纹在 ``stale_fingerprints`` 里的全部影片 id, 升序 (不分页, 供按步骤整批重做)."""
         recorded_fp = _fingerprint_of(stage)
         async with self._session() as session:
             stmt = (
                 select(col(ScrapeProvenance.metadata_id))
-                .where(recorded_fp.is_not(None), recorded_fp != current_fingerprint)
+                .where(recorded_fp.in_(list(stale_fingerprints)))
                 .order_by(col(ScrapeProvenance.metadata_id))
             )
             return list((await session.exec(stmt)).all())
