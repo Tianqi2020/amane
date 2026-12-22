@@ -1254,6 +1254,10 @@
         "label": "Reclassify works only",
         "description": "Re-judge each work's kind (original / split / compilation / reissue / edition) without refreshing the listing online; leave the catalog empty for all catalogs"
       },
+      "use_llm": {
+        "label": "Ask the LLM",
+        "description": "When reclassifying, send works the rules cannot decide to the LLM; when off, those works are left as they are"
+      },
       "prune_links": {
         "label": "Clean up series-catalog links only",
         "description": "Remove links that point to series with no films, deleted series or catalogs, or to another series' catalog (collaboration works); no online refresh, cannot be combined with other targets"
