@@ -270,16 +270,17 @@ async def _alias_holders_are_one_person(session: AsyncSession, ids: set[int]) ->
 
 
 async def generic_witness(
-    session: AsyncSession, name: str, candidates: Collection[str], taken: Collection[str] = ()
+    session: AsyncSession, name: str, candidates: Collection[tuple[str, ...]], taken: Collection[str] = ()
 ) -> str | None:
     """(fork) 共用署名的佐证: ``name`` 指向不止一位演员 (除展示名实体外至少有两位演员当别名, 与 ``actor_stage_name.alias_is_shared`` 同口径;
-    或是一位演员的展示名、另有演员当别名) 时, ``candidates`` (同片网上来源名单里的别的名字) 里恰有一位演员 (按展示名或别名认)
+    或是一位演员的展示名、另有演员当别名) 时, ``candidates`` (同片网上来源名单里的别的署名, 每个是括号内外的几个写法) 里恰有一位演员 (按展示名或别名认)
     把 ``name`` 当别名, 就返回她的展示名; 否则 ``None``. 只写名不写姓的官方署名 (``ゆり``) 说明不了是谁, 别的站同一部片写的全名
     (``紗々原ゆり``) 能; 同一个写法分属两条演员时, 同片别的站写的那一位的名字同样能. ``taken`` 是这部片名单里别的署名:
     展示名就是其中之一的演员已经另有署名, 不拿来当佐证.
 
     能当佐证的名字要能分出是谁: 与 ``name`` 只是写法不同 (比对键相同: 全角 / 半角、大小写、异体字, ``ＡＳＵＫＡ`` 之于 ``ASUKA``)
-    的不算 (说的还是这个写法); 它本身也是展示名实体的写法、或同时是几位共用者的写法 (``香月みお`` 同是展示名实体与别名拥有者的别名) 的也不算."""
+    的不算 (说的还是这个写法); 它本身也是展示名实体的写法、或同时是几位共用者的写法 (``香月みお`` 同是展示名实体与别名拥有者的别名) 的也不算.
+    一个署名里的几个写法 (``Arisu（鈴木ありす）``) 是同一个人: 只认每个写法都指向的那位, 指向的人互相矛盾时整个署名不算."""
     owners = {int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()}
     display = (await session.exec(select(Actor.id).where(Actor.name == name))).first()
     others = owners - {display}
@@ -294,9 +295,11 @@ async def generic_witness(
     key = compute_match_key(name)
     pool = others | ({display} if display is not None else set())
     found: set[int] = set()
-    witnesses = [c for c in candidates if c != name and compute_match_key(c) != key]
-    for holders in (await _actor_ids_holding_each(session, witnesses)).values():
-        pointed = holders & pool
+    witnesses = [[s for s in credit if s != name and compute_match_key(s) != key] for credit in candidates]
+    holding = await _actor_ids_holding_each(session, [s for credit in witnesses for s in credit])
+    for credit in witnesses:
+        known = [holding[s] for s in credit if s in holding]
+        pointed = set.intersection(*known) & pool if known else set()
         if len(pointed) == 1 and pointed <= others:
             found |= pointed
     found -= elsewhere
