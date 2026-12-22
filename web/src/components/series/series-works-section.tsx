@@ -435,6 +435,11 @@ function WorkCardView({
               {t(STATUS_I18N_KEY[work.status])}
             </Badge>
           )}
+          {work.held && (
+            <Badge size="sm" color="yellow" variant="filled">
+              {t("held")}
+            </Badge>
+          )}
           {work.kind !== "original" ? (
             <Tooltip
               label={work.kind_reason ?? ""}

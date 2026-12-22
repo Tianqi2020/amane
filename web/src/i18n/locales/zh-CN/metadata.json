@@ -1120,5 +1120,20 @@
     "noFavoriteSeries": "还没有收藏的系列。在系列行或系列页点星标即可收藏。",
     "noFavoriteMovies": "还没有收藏的影片。在影片页点星标即可收藏。",
     "noFavoriteActors": "还没有收藏的演员。在演员页点星标即可收藏。"
+  },
+  "hold": {
+    "title": "暂停处理",
+    "effect": "刮削、图片、写 NFO、整理、打包、上传、下载都会跳过这个番号。",
+    "release": "解除",
+    "releaseTitle": "解除暂停处理",
+    "basis": "核实依据",
+    "add": "暂停处理",
+    "reason": "原因",
+    "note": "说明",
+    "importError": "暂停处理清单没能导入, 刮削、整理等已停下",
+    "reasons": {
+      "age_unverified": "年龄待核实",
+      "other": "其它"
+    }
   }
 }
