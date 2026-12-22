@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..agent import AgentService, ResultCache
+from ..api.routes.health import rar_warnings
 from ..build_info import code_version
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
@@ -500,6 +501,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             logger.warning("pending discarded data cleanup still incomplete", sources_error=pending.sources_error)
     except Exception:
         logger.warning("pending discarded data cleanup failed", exc_info=True)
+    for warning in await asyncio.to_thread(rar_warnings, config.hot.discard):  # (fork)
+        logger.warning("discard tool check", warning=warning)
     reopened_images = await repo.recover_processing_image_reviews()
     if reopened_images:
         logger.warning("image reviews left processing reopened", count=reopened_images)

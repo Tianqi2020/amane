@@ -15,6 +15,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -278,3 +279,40 @@ def locate_rar(configured: str) -> str:
     if found is None:
         raise RarError(f"在 PATH 里找不到 rar 程序: {value}")
     return found
+
+
+MIN_RAR_VERSION = (7, 12)
+"""解外来的包 (从 115 取回) 要的最低版本: 更早的版本有目录穿越漏洞."""
+
+
+def version_warning(banner: str) -> str | None:
+    """rar 无参数运行打出的抬头里版本低于 ``MIN_RAR_VERSION`` (或认不出) 时的提示."""
+    found = re.search(r"RAR (\d+)\.(\d+)", banner)
+    if found is None:
+        return "认不出 rar 的版本; 解弃置包请用 7.12 及以上"
+    version = (int(found[1]), int(found[2]))
+    if version < MIN_RAR_VERSION:
+        return f"rar 版本 {found[1]}.{found[2]} 过旧 (有目录穿越漏洞), 请升级到 7.12 及以上"
+    return None
+
+
+_version_cache: dict[tuple[str, float], str | None] = {}
+
+
+def exe_warning(exe: str) -> str | None:
+    """(同步) 这个 rar 程序的版本提示; 按路径与修改时间缓存."""
+    try:
+        key = (exe, Path(exe).stat().st_mtime)
+        if key not in _version_cache:
+            run = subprocess.run(
+                [exe],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=10,
+                check=False,
+                creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+            _version_cache[key] = version_warning(run.stdout.decode("utf-8", errors="replace"))
+        return _version_cache[key]
+    except OSError, subprocess.TimeoutExpired:
+        return None
