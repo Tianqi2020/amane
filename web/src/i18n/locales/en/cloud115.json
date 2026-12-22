@@ -86,7 +86,7 @@
     "finished": "Finished {{time}}: {{dirs}} folders, {{entries}} items",
     "unfinished": "Unfinished: {{dirs}} folders listed, {{entries}} items",
     "needLogin": "Sign in to run an inventory",
-    "needScope": "Choose the folders to organize first",
+    "needScope": "Cannot start yet: click \"Choose folders\" above, pick some and save",
     "outdated_one": "{{count}} chosen folder has not been listed yet. Run the inventory again to include it",
     "outdated_other": "{{count}} chosen folders have not been listed yet. Run the inventory again to include them"
   },

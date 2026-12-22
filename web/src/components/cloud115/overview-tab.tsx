@@ -149,7 +149,7 @@ function ScanCard({ status }: { status: Cloud115Status }) {
           </Text>
         )}
         {(!loggedIn || !chosen) && (
-          <Text size="xs" c="dimmed">
+          <Text size="sm" c={toneColor("warning")}>
             {t(loggedIn ? "scan.needScope" : "scan.needLogin")}
           </Text>
         )}

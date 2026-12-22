@@ -86,7 +86,7 @@
     "finished": "{{time}} 盘点完成: {{dirs}} 个文件夹, {{entries}} 项",
     "unfinished": "没做完: 已列 {{dirs}} 个文件夹, {{entries}} 项",
     "needLogin": "登录后才能盘点",
-    "needScope": "先在上面选要整理的文件夹",
+    "needScope": "还不能盘点: 先点上面的「选文件夹」, 选好并保存",
     "outdated": "有 {{count}} 个选中的文件夹还没盘点, 重新盘点后才会出现在整理清单里"
   },
   "stopped": {
