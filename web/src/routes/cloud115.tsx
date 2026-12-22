@@ -1,4 +1,4 @@
-// (fork) 「115 网盘」: 概况 (登录、盘点、报告) / 整理清单 / 文件 / 操作记录四个分页, 分页与筛选都进地址.
+// (fork) 「115 网盘」: 概况 (登录、盘点、报告) / 来源 / 整理清单 / 文件 / 操作记录五个分页, 分页与筛选都进地址.
 import { Stack, Tabs } from "@mantine/core";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import type { CSSProperties } from "react";
@@ -8,6 +8,7 @@ import { Cloud115BatchesTab } from "@/components/cloud115/batches-tab";
 import { CLOUD115_FILE_STATES, Cloud115FilesTab } from "@/components/cloud115/files-tab";
 import { Cloud115OverviewTab } from "@/components/cloud115/overview-tab";
 import { Cloud115PlanTab } from "@/components/cloud115/plan-tab";
+import { CLOUD115_SOURCE_SHOWS, Cloud115SourcesTab } from "@/components/cloud115/sources-tab";
 import { useRefreshWhenDone } from "@/components/cloud115/use-cloud115";
 import { PageHeader } from "@/components/common/page-header";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
@@ -17,9 +18,9 @@ import { CLOUD115_CATEGORIES, CLOUD115_PLAN_VIEWS } from "@/lib/exhaustive-maps"
 import { tabView } from "@/lib/last-view";
 import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
-const TABS = ["overview", "plan", "files", "batches"] as const;
+const TABS = ["overview", "sources", "plan", "files", "batches"] as const;
 
-/** 清单与文件两页钉高, 表格在内部滚动、分页贴底; 概况与操作记录整块滚动. */
+/** 来源、清单与文件三页钉高, 表格在内部滚动、分页贴底; 概况与操作记录整块滚动. */
 const PANEL_STYLE: CSSProperties = {
   flex: 1,
   minHeight: 0,
@@ -37,6 +38,9 @@ const cloud115SearchSchema = z.object({
   q: z.union([z.string(), z.number()]).transform(String).optional().catch(undefined),
   category: z.enum(CLOUD115_CATEGORIES).optional().catch(undefined),
   state: z.enum(CLOUD115_FILE_STATES).optional().catch(undefined),
+  /** 来源页看哪些文件夹, 在哪个文件夹里. */
+  show: z.enum(CLOUD115_SOURCE_SHOWS).optional().catch(undefined),
+  folder: z.union([z.string(), z.number()]).transform(String).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/cloud115")({
@@ -71,6 +75,8 @@ function Cloud115Page() {
             q: undefined,
             category: undefined,
             state: undefined,
+            show: undefined,
+            folder: undefined,
             ...tabView("/cloud115", next), // 那个页签自己上次的筛选
           });
         }}
@@ -84,6 +90,9 @@ function Cloud115Page() {
         </ScrollTabsList>
         <Tabs.Panel value="overview" pt="md" style={SCROLL_PANEL_STYLE}>
           <Cloud115OverviewTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="sources" pt="md" style={PANEL_STYLE}>
+          <Cloud115SourcesTab />
         </Tabs.Panel>
         <Tabs.Panel value="plan" pt="md" style={PANEL_STYLE}>
           <Cloud115PlanTab />

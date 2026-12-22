@@ -40,6 +40,11 @@ export function Cloud115MoviePanel({ metadataId }: { metadataId: number }) {
                 <Text size="sm" style={{ overflowWrap: "anywhere" }}>
                   {file.path}
                 </Text>
+                {file.version != null && (
+                  <Badge size="sm" variant="light" color={toneColor("neutral")}>
+                    {file.version}
+                  </Badge>
+                )}
                 <Badge
                   size="sm"
                   variant="light"

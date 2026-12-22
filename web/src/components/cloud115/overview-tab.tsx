@@ -144,9 +144,20 @@ function ScanCard({ status }: { status: Cloud115Status }) {
           </Text>
         )}
         {scan !== null && !unfinished && !abandoned && status.unlisted_paths.length > 0 && (
-          <Text size="sm" c={toneColor("warning")} data-testid="cloud115-scan-outdated">
-            {t("scan.outdated", { count: status.unlisted_paths.length })}
-          </Text>
+          <Group gap="sm" wrap="wrap">
+            <Text size="sm" c={toneColor("warning")} data-testid="cloud115-scan-outdated">
+              {t("scan.outdated", { count: status.unlisted_paths.length })}
+            </Text>
+            <Button
+              size="compact-sm"
+              variant="light"
+              style={{ flexShrink: 0 }}
+              disabled={!loggedIn || pending || status.scanning || status.applying}
+              onClick={() => submit.mutate({ body: { only_new: true } })}
+            >
+              {t("scan.onlyNew")}
+            </Button>
+          </Group>
         )}
         {(!loggedIn || !chosen) && (
           <Text size="sm" c={toneColor("warning")}>

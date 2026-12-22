@@ -175,6 +175,8 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       view: "filter",
       category: "filter",
       state: "filter",
+      show: "filter",
+      folder: "once",
       q: "once",
       page: "once",
     },

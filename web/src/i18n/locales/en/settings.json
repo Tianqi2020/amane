@@ -3650,7 +3650,7 @@
       },
       "trusted_paths": {
         "label": "Trusted folders",
-        "description": "Folders whose content has been verified, including subfolders. Their videos are filed by number. Everything else goes to the unverified folder and keeps its file name"
+        "description": "Folders whose content has been verified, including subfolders. Their videos are filed by number and source. Everything else goes to the unverified folder and keeps its file name"
       },
       "exclude_paths": {
         "label": "Subfolders to skip",
@@ -3708,6 +3708,7 @@
             "options": {
               "series": "By series name",
               "prefix": "By number prefix",
+              "seller": "By FC2 seller",
               "none": "None"
             }
           }
@@ -3719,7 +3720,57 @@
       },
       "unverified_folder": {
         "label": "Unverified folder",
-        "description": "For movies from untrusted folders, stored as prefix/number/original file name"
+        "description": "For movies from untrusted folders, stored as prefix/number/original file name, FC2 by seller first. A known source adds one more folder"
+      },
+      "sources": {
+        "label": "Sources",
+        "description": "Each source gets a subfolder in the number folder, such as \"DMM-原版\", transcoded files go to \"DMM-NAS版\". Read from the original folder names by keyword; set the rest in Sources on the 115 page. Among identical files the one from the source listed first is kept. After a change, filed movies move on the next run",
+        "$": {
+          "name": {
+            "label": "Name",
+            "description": "Such as DMM. After renaming, add the old name to the keywords so filed movies are still recognized"
+          },
+          "label": {
+            "label": "Suffix",
+            "description": "Added to the name to form the folder, such as \"DMM-原版\". Empty = the name alone"
+          },
+          "words": {
+            "label": "Keywords",
+            "description": "A folder name with one of them counts as this source, case ignored. Empty = only set by hand"
+          }
+        }
+      },
+      "crack_models": {
+        "label": "AI decensoring models",
+        "description": "Folders like \"AI破解-L2DX版\" on 115, plus the tags \"AI破解\" and the model name in the library. Files known to be cracked with an unknown model go to \"破解版\". Kept apart from uncensored leaks",
+        "$": {
+          "name": {
+            "label": "Model",
+            "description": "Such as L2DX. Matches when a file or folder name has it"
+          },
+          "words": {
+            "label": "Other spellings",
+            "description": "Other names of the same model"
+          }
+        }
+      },
+      "folder_rules": {
+        "label": "Sources set for folders",
+        "description": "Easier to change in Sources on the 115 page",
+        "$": {
+          "path": {
+            "label": "115 folder",
+            "description": "Path from the root. Applies to subfolders, the nearest one wins"
+          },
+          "version": {
+            "label": "Source",
+            "description": "A source name, \"AI破解-model\" or \"破解\". Empty = not set"
+          },
+          "transcoded": {
+            "label": "Transcoded",
+            "description": "Holds transcoded files, filed under the source's \"NAS版\""
+          }
+        }
       },
       "junk_extensions": {
         "label": "Junk extensions",
