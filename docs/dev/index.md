@@ -16,6 +16,7 @@
 | 爬虫 / 采集 fixture | [crawlers.md](crawlers.md) (含番号入参) · [crawler-testing.md](crawler-testing.md) |
 | 特典版 / 同号多商品 (按文件片长选版) | [fork-special-edition.md](fork-special-edition.md) |
 | 弃置片的包、钥匙与包登记 (fork) | [fork-discard.md](fork-discard.md) |
+| 暂停处理标记与别的模块怎么判断 (fork) | [processing-hold.md](processing-hold.md) |
 | 变性/伪娘类演员标记 (变性人 / 伪娘 / 女装男性: 来源、证据等级、存储) | [performer-flag.md](performer-flag.md) |
 | FC2 社区记载出演者 (FC2CMADB 反查、登录、艺名对照) | [community-cast.md](community-cast.md) |
 | 名称中文版 (演员 / 系列 / 片商 / 厂牌 / 片名的中文显示与 NFO 写法, 原名不变) | [localized-names.md](localized-names.md) |
