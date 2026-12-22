@@ -111,7 +111,9 @@ async def test_counts_and_stale_list(repo: Repository) -> None:
     await repo.record_provenance(ids[1], code_version="old", task_id=2, stages={"aggregate": _entry("a-old", x=1)})
     await repo.record_provenance(ids[2], code_version="cur", task_id=3, stages={"translate": _entry("t-old", y=1)})
 
-    counts = await repo.provenance_counts({"aggregate": "a", "translate": "t", "images": "i"}, "cur")
+    assert await repo.recorded_stage_values("aggregate") == {"a": {}, "a-old": {"x": 1}}
+    assert await repo.recorded_stage_values("images") == {}
+    counts = await repo.provenance_counts({"aggregate": {"a-old"}, "translate": {"t-old"}, "images": set()}, "cur")
     assert counts.total == 4
     assert counts.without_row == 1
     assert (counts.stages["aggregate"].recorded, counts.stages["aggregate"].stale_settings) == (2, 1)
@@ -120,10 +122,12 @@ async def test_counts_and_stale_list(repo: Repository) -> None:
     assert counts.stages["translate"].stale_code == 0
     assert (counts.stages["images"].recorded, counts.stages["images"].stale_settings) == (0, 0)
 
-    rows, total = await repo.list_stale_provenance("aggregate", "a", limit=10, offset=0)
+    rows, total = await repo.list_stale_provenance("aggregate", {"a-old"}, limit=10, offset=0)
     assert total == 1
     assert [(r.metadata_id, r.number, r.fingerprint, r.task_id, r.values) for r in rows] == [
         (ids[1], "ABC-011", "a-old", 2, {"x": 1})
     ]
-    rows, total = await repo.list_stale_provenance("translate", "t", limit=1, offset=1)
+    rows, total = await repo.list_stale_provenance("translate", {"t-old"}, limit=1, offset=1)
     assert (rows, total) == ([], 1)
+    assert await repo.list_stale_provenance_ids("translate", {"t-old", "unknown"}) == [ids[2]]
+    assert await repo.list_stale_provenance_ids("translate", set()) == []

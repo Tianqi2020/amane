@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from ...db.models import MediaFile, MediaSortField, SortOrder, TaskGroupKind
 from ...db.repository import Repository
 from ...handlers.models import CacheKind, OrganizePayload, ScrapePart, ScrapePayload
-from ...observability.provenance import ProvenanceStage
+from ...observability.provenance import ProvenanceStage, StageJudge
 from ...utils.collections import unique_ids
 
 _BOTH = {CacheKind.metadata, CacheKind.trans}
@@ -36,6 +36,12 @@ class RedoOutcome:
     no_file: int = 0
     missing: int = 0
     task_ids: list[int] = field(default_factory=list)
+
+
+async def stale_fingerprints(repo: Repository, judge: StageJudge, stage: ProvenanceStage) -> set[str]:
+    """该步骤记过的指纹里, 哪些对应的设置与当前比算「改过」."""
+    recorded = await repo.recorded_stage_values(stage.value)
+    return {fingerprint for fingerprint, values in recorded.items() if judge.affecting_keys(stage, values)}
 
 
 def _cache_strength(payload: dict[str, object]) -> int:
