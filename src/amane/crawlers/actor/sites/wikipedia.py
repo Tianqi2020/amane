@@ -21,6 +21,16 @@ from ...base import CrawlerProfile
 from ...parsing import extract_text, is_same_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
+from ..wiki_candidates import (  # (fork)
+    MAX_LEAD_CHECKS,
+    WikidataHits,
+    entities_of,
+    entities_url,
+    has_entry,
+    lead_says,
+    may_be_person,
+    same_birthday,
+)
 
 if TYPE_CHECKING:
     from ....config import SiteConfig
@@ -201,14 +211,46 @@ class WikipediaActorCrawler(ActorCrawler):
         )
 
     async def fetch(self, name: str) -> ActorMetadata | None:
-        candidates = await self._wikidata_search(name)
+        hits = await self._wikidata_search(name)
+        spare: tuple[str, dict[str, Any], str | None] | None = None  # (fork) 本人但没有词条的条目
         # 逐候选校验实体 (描述 / P106 职业), 并要求名字相符.
-        for qid, desc in candidates:
+        for qid, desc in hits.matched.items():
             entity = await self._entity_data(qid)
             if entity is None:
                 continue
             if _is_av_entity(entity) and _name_matches(entity, name):
-                return await self._build_metadata(qid, entity, desc)
+                if has_entry(entity) and (spare is None or _same_person(spare[1], entity)):
+                    return await self._build_metadata(qid, entity, desc)
+                spare = spare or (qid, entity, desc)
+        if (found := await self._from_others(hits, name, spare[1] if spare else None)) is not None:  # (fork)
+            return found
+        if spare is None and not hits.matched and hits.error is not None:  # (fork) 有语言没查成, 不能当作没有这个人
+            raise hits.error
+        return await self._build_metadata(*spare) if spare else None
+
+    async def _from_others(self, hits: WikidataHits, name: str, spare: dict[str, Any] | None) -> ActorMetadata | None:
+        """(fork) 描述没写职业的同名条目: 凭 P106 或词条导语第一句确认 (``actor/wiki_candidates.py``); ``spare`` 是已认出的无词条条目."""
+        if not (qids := hits.other_ids()):
+            return None
+        try:
+            data = await self.client.get_json(entities_url(self.base_url, qids), cookies=self.cookies)
+        except SourceError:
+            if spare is not None:
+                return None
+            raise
+        named = [
+            (qid, e)
+            for qid, e in entities_of(data, qids)
+            if _name_matches(e, name) and (spare is None or (has_entry(e) and _same_person(spare, e)))
+        ]
+        if sure := [(qid, e) for qid, e in named if _is_av_entity(e)]:
+            qid, entity = next((item for item in sure if has_entry(item[1])), sure[0])
+            return await self._build_metadata(qid, entity, hits.others[qid])
+        unsure = [(qid, e) for qid, e in named if has_entry(e) and may_be_person(e)]
+        for qid, entity in unsure[:MAX_LEAD_CHECKS]:
+            meta = await self._build_metadata(qid, entity, hits.others[qid])
+            if lead_says(meta.overview, _match_av_keyword):
+                return meta
         return None
 
     async def _search(self, name: str) -> str | None:
@@ -217,12 +259,13 @@ class WikipediaActorCrawler(ActorCrawler):
     async def _scrape(self, url: str) -> ActorMetadata | None:
         raise NotImplementedError("WikipediaActorCrawler overrides fetch()")
 
-    async def _wikidata_search(self, name: str) -> list[tuple[str, str | None]]:
-        """ja/zh/en wbsearchentities; 描述命中 AV 关键词者按语言顺序去重.
+    async def _wikidata_search(self, name: str) -> WikidataHits:
+        """ja/zh/en wbsearchentities; 描述命中 AV 关键词者按语言顺序去重, (fork) 没命中但名字完全相同的另列.
 
         单语言失败不阻断; 全部失败时冒泡最后一次异常.
         """
-        out: dict[str, str | None] = {}
+        hits = WikidataHits()
+        out = hits.matched
         last_error: SourceError | None = None
         for lang in _SEARCH_LANGUAGES:
             url = (
@@ -232,7 +275,7 @@ class WikipediaActorCrawler(ActorCrawler):
             try:
                 data = await self.client.get_json(url, cookies=self.cookies)
             except SourceError as exc:
-                last_error = exc
+                last_error = hits.error = exc
                 continue
             if not isinstance(data, dict):
                 continue
@@ -244,11 +287,12 @@ class WikipediaActorCrawler(ActorCrawler):
                     continue
                 desc = str(item.get("description") or "")
                 if not _match_av_keyword(desc):
+                    hits.add_other(item, name)  # (fork)
                     continue
                 out[qid] = desc or None
-        if not out and last_error is not None:
+        if not out and not hits.others and last_error is not None:
             raise last_error
-        return list(out.items())
+        return hits
 
     async def _entity_data(self, qid: str) -> dict[str, Any] | None:
         url = f"{self.base_url}/wiki/Special:EntityData/{qid}.json"
@@ -362,6 +406,11 @@ def _match_av_keyword(description: str) -> bool:
     if any(k.lower() in lower for k in _AV_KEYWORDS):
         return True
     return bool(_AV_INDUSTRY_RE.search(description) and _AV_ROLE_RE.search(description))
+
+
+def _same_person(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """(fork) 同名的两个条目可能是同一人的重复条目: 生日不冲突."""
+    return same_birthday(_claim_time(left, "P569"), _claim_time(right, "P569"))
 
 
 def _is_av_entity(entity: dict[str, Any]) -> bool:
