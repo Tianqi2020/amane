@@ -103,6 +103,23 @@ def test_seller_comes_from_the_folder_below_the_fc2_one(path: str, seller: str |
     assert VERSIONS.seller(path) == seller
 
 
+@pytest.mark.parametrize(
+    ("settings", "path", "folder"),
+    [
+        ({}, "/片/甲站/ABC-001.rar", None),
+        ({"sources": [{"name": "甲", "label": "正片", "words": ["甲站"]}]}, "/片/甲站/ABC-001.rar", "甲-正片"),
+        ({"sources": [{"name": "甲", "label": "", "words": ["甲站"]}]}, "/片/甲站/ABC-001.rar", "甲"),
+        ({}, "/片/DMM/ABC-001-模型乙.mp4", "DMM-原版"),
+        ({"crack_models": [{"name": "模型乙"}]}, "/片/DMM/ABC-001-模型乙.mp4", "AI破解-模型乙版"),
+        ({"folder_rules": [{"path": "/片/DMM", "version": "R18"}]}, "/片/DMM/ABC-001.rar", "R18-原版"),
+        ({"folder_rules": [{"path": "/片", "transcoded": True}]}, "/片/DMM/ABC-001.rar", None),
+    ],
+)
+def test_version_follows_the_settings(settings: dict[str, object], path: str, folder: str | None) -> None:
+    version = Versions.from_config(Cloud115Config.model_validate(settings)).resolve(path)
+    assert (version.folder if version is not None else None) == folder
+
+
 def test_choices_follow_the_registry() -> None:
     names = VERSIONS.names
     assert names[0] == "DMM" and names[-3:] == ["AI破解-L2DX", "AI破解-LADA", "破解"]
