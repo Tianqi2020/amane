@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import col, select
 
 from ..holds import (
+    HiddenFilms,
     HoldListState,
     HoldReason,
     ProcessingHeld,
@@ -181,6 +182,26 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
             for raw in paths
             if str(Path(raw).parent).casefold() in held_dirs or paths_touch_holds([raw], keys)
         }
+
+    async def hidden_films(self) -> HiddenFilms | None:
+        """智能助手要略去的内容; 没有生效标记时 ``None``. 读不出标记时抛异常 (不放行)."""
+        keys = await self.processing_hold_keys()
+        if not keys:
+            return None
+        films = await self.held_films()
+        async with _guarded_read(), self._session() as session:
+            marked = (
+                await session.exec(select(ProcessingHold.number).where(col(ProcessingHold.released_at).is_(None)))
+            ).all()
+            files = (await session.exec(select(MediaFile.id))).all()
+        media = await self.held_media_ids(files)
+        texts = [*marked, *(film.number for film in films), *(film.title for film in films if film.title)]
+        return HiddenFilms(
+            keys=keys,
+            metadata_ids=frozenset(film.id for film in films if film.id is not None),
+            media_ids=frozenset(media),
+            needles=tuple(sorted({t.strip().casefold() for t in texts if len(t.strip()) >= 4})),
+        )
 
     async def drop_held_scrapes(self, payloads: Sequence[dict[str, object]]) -> list[dict[str, object]]:
         """(排任务时过滤) 去掉番号或视频暂停中的刮削载荷."""

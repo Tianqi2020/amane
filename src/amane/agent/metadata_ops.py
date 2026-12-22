@@ -5,6 +5,7 @@ from typing import Any, Literal, cast
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
+from ..db.holds import HELD_LABEL
 from ..aggregate import compute_merge_updates
 from ..db.models import TaskType
 from ..db.repo_types import MetadataFields, WriteMode, check_user_rating
@@ -111,6 +112,8 @@ def build_metadata_ops_capability() -> Capability[AgentDeps]:
         metadata = await ctx.deps.repo.get_metadata(metadata_id)
         if metadata is None:
             return {"error": f"metadata {metadata_id} 不存在"}
+        if await ctx.deps.repo.is_held(metadata.number):  # (fork)
+            return {"error": HELD_LABEL}
         try:
             updates = compute_merge_updates(metadata.raw, metadata.field_sources, selections)
         except ValueError as exc:

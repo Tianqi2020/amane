@@ -130,6 +130,34 @@ def keeps_trash_batch(originals: Sequence[str], keys: frozenset[str]) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class HiddenFilms:
+    """不给智能助手 (大模型) 看的内容: 暂停影片的条目、文件, 与认得出它们的文字."""
+
+    keys: frozenset[str]
+    metadata_ids: frozenset[int]
+    media_ids: frozenset[int]
+    needles: tuple[str, ...]
+    """番号写法与片名 (已 casefold): 出现在任何文字列里的行都不给."""
+
+    @property
+    def count(self) -> int:
+        return len(self.metadata_ids)
+
+    def mentions(self, value: object) -> bool:
+        if not isinstance(value, str):
+            return False
+        text = value.casefold()
+        return any(needle in text for needle in self.needles)
+
+    def asks_about(self, text: str) -> bool:
+        """这段话 / 这条查询是不是点名问暂停的片."""
+        return self.mentions(text) or any(touches(word, self.keys) for word in _WORD.findall(text))
+
+
+_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-‐-―−]*[A-Za-z0-9]")
+
+
+@dataclass(frozen=True, slots=True)
 class ProcessingHoldSnapshot:
     state: HoldListState
     keys: frozenset[str]
