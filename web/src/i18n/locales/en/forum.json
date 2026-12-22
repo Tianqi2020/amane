@@ -180,7 +180,8 @@
       "canceled": "Download canceled",
       "researched": "Back to waiting for a search: Start now or the schedule will search it again",
       "startedNow": "Queued: searching the forum now",
-      "scheduled": "Added to the schedule: searched at the configured time"
+      "scheduled": "Added to the schedule: searched at the configured time",
+      "held": "Numbers on hold were not added"
     },
     "list": {
       "view": {

@@ -6,13 +6,14 @@
 """
 
 from collections.abc import Collection, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import func, update
+from sqlalchemy import and_, case, func, or_, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType
+from ..models import Director, Publisher, Series, Studio, Tag, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType
 from .base import RepositoryMixinBase, acquire_write_lock
 from .tasks import _ACTIVE_STATUSES, _insert_tasks, _loose_group_id, _payload_dict, _PendingTask
 
@@ -32,13 +33,19 @@ BATCH_TASK_TYPES = (TaskType.SCRAPE, TaskType.REFRESH)
 BUSY_TYPES = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
 """全局还有这些类型排队 / 运行中时先不查重: 它们还会新建导演、演员实体, 这时查一遍等于白查."""
 
+# (fork, 12-21 审计 P1) RECOMPUTE 组不再整体跳过: 启动自动重算 (PR 352) 采用出来的离线刮削沿用重算的组, 它们做完同样是「一批刮削」,
+# 新写法分叉 (MUDR-141) 要自动并掉. 重算任务本身不是 SCRAPE / REFRESH, 不会被数进批量; 没有采用后继的重算组做完的刮削为 0, 不触发.
 _SKIP_KINDS = (
     TaskGroupKind.LOOSE,
     TaskGroupKind.SYSTEM,
-    TaskGroupKind.RECOMPUTE,
     TaskGroupKind.HISTORY,
     TaskGroupKind.RETRANSLATE,
 )
+
+
+def _utc(value: datetime) -> datetime:
+    """库里的时刻按 UTC 存、读出来不带时区."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 class PostBatchOutcome(NamedTuple):
@@ -89,6 +96,25 @@ async def _verdict(
         )
     ).first()
     return (_Verdict(False, True) if busy is not None else _Verdict(True)), group
+
+
+async def _already_checked(session: AsyncSession, group_id: int) -> set[tuple[TaskType, str | None]]:
+    """(fork) 这个分组的任务都做完之后才开始 (或还在排队) 的查重: (类型, 分类). 规则重跑的分类步骤常常刚查过同样几类, 不必再查一遍.
+    失败的不算; ``ACTOR_DUP_MERGE`` 只试跑的不算."""
+    since = (await session.exec(select(func.max(col(Task.finished_at))).where(col(Task.group_id) == group_id))).one()
+    if since is None:
+        return set()
+    rows = await session.exec(
+        select(col(Task.type), func.json_extract(col(Task.payload), "$.kind")).where(
+            col(Task.type).in_((TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE)),
+            or_(
+                col(Task.status) == TaskStatus.QUEUED,
+                and_(col(Task.status).in_((TaskStatus.RUNNING, TaskStatus.DONE)), col(Task.started_at) >= since),
+            ),
+            func.coalesce(func.json_extract(col(Task.payload), "$.dry_run"), 0) == 0,
+        )
+    )
+    return {(task_type, None if kind is None else str(kind)) for task_type, kind in rows.all()}
 
 
 class PostBatchDedupRepoMixin(RepositoryMixinBase):
@@ -145,15 +171,20 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         min_tasks: int,
         wanted: Sequence[tuple[TaskType, dict[str, object]]],
         ignore_types: Collection[TaskType] = (),
+        *,
+        hold: bool = False,
     ) -> PostBatchOutcome:
         """分组 ``group_id`` 已没有排队 / 运行中的任务 (``ignore_types`` 里的不算)、做完的刮削类任务不少于 ``min_tasks``、
         全局没有在跑的刮削、还没排过自动查重时, 排 ``wanted``.
 
-        先只读判断 (不拿写锁), 满足了再拿写锁复核并写. 同类型同载荷已有排队 / 运行中的不重复排.
+        ``hold``: 满足条件也先推迟 (规则重跑还没走完, 它的分类步骤会查同样几类). 先只读判断 (不拿写锁), 满足了再拿写锁复核并写.
+        这批做完之后已经有同类查重的那几类不再排 (``_already_checked``).
         满足前几条才写标记: 分组还没做完时不动它; 全局还有刮削在跑时 ``deferred`` 为真, 调用方等下一次通知再来.
         """
         async with self._session() as session:
             verdict, _group = await _verdict(session, group_id, min_tasks, ignore_types)
+        if hold and verdict.ready:
+            verdict = _Verdict(False, True)
         if not verdict.ready:
             if verdict.deferred:
                 await self._mark_post_dedup_pending(group_id)
@@ -178,8 +209,73 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
                     }
                 )
             )
-            pending: list[_PendingTask] = []
+            checked = await _already_checked(session, group_id)
             target_group = await _loose_group_id(session, system=True)
+            pending = [
+                _PendingTask(task_type, _payload_dict(payload), 0, None, target_group)
+                for task_type, payload in wanted
+                if (task_type, payload.get("kind")) not in checked
+            ]
+            created = await _insert_tasks(session, pending)
+            await session.commit()
+        if created:
+            self._notify_groups([target_group])
+        return PostBatchOutcome(created)
+
+    async def kinds_awaiting_dedup(self, *, now: datetime, cooldown: timedelta) -> list[str]:
+        """(fork, 12-21 审计 P3) 五类分类里, 上一次查重开始之后又新建了实体的. ``cooldown`` 内排过查重的先不算.
+
+        比建立时间, 不比最大 id: 合并会删掉实体, SQLite 把删掉的最大 id 再发给下一个新建的. 做完或在跑的查重才算查过, 失败 / 被重启打断的不算."""
+        out: list[str] = []
+        async with self._session() as session:
+            kind_of = func.json_extract(col(Task.payload), "$.kind")
+            covered = case(
+                (col(Task.status).in_((TaskStatus.DONE, TaskStatus.RUNNING)), col(Task.started_at)),
+                (col(Task.status) == TaskStatus.QUEUED, now),  # 还没开始的会查到现在为止的全部
+                else_=None,
+            )
+            rows = await session.exec(
+                select(kind_of, func.max(col(Task.created_at)), func.max(covered))
+                .where(col(Task.type) == TaskType.FACET_DEDUP)
+                .group_by(kind_of)
+            )
+            runs = {str(kind): (created, started) for kind, created, started in rows.all()}
+            for kind, model in (
+                ("director", Director),
+                ("tag", Tag),
+                ("studio", Studio),
+                ("publisher", Publisher),
+                ("series", Series),
+            ):
+                newest = (await session.exec(select(func.max(col(model.created_at))))).one()
+                created, started = runs.get(kind, (None, None))
+                if newest is None or (started is not None and _utc(newest) <= _utc(started)):
+                    continue
+                if created is not None and now - _utc(created) < cooldown:
+                    continue
+                out.append(kind)
+        return out
+
+    async def any_active_task(self, task_types: Collection[TaskType]) -> bool:
+        """这些类型有没有排队 / 运行中的任务."""
+        if not task_types:
+            return False
+        async with self._session() as session:
+            row = (
+                await session.exec(
+                    select(col(Task.id))
+                    .where(col(Task.type).in_(list(task_types)), col(Task.status).in_(_ACTIVE_STATUSES))
+                    .limit(1)
+                )
+            ).first()
+        return row is not None
+
+    async def queue_unique_system_tasks(self, wanted: Sequence[tuple[TaskType, dict[str, object]]]) -> list[Task]:
+        """把 ``wanted`` 排进「系统任务」组; 同类型同载荷已有排队 / 运行中的不重复排."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            target_group = await _loose_group_id(session, system=True)
+            pending: list[_PendingTask] = []
             for task_type, payload in wanted:
                 body = _payload_dict(payload)
                 running = (
@@ -196,4 +292,18 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
             await session.commit()
         if created:
             self._notify_groups([target_group])
-        return PostBatchOutcome(created)
+        return created
+
+    async def claim_group_flag(self, group_id: int, key: str) -> bool:
+        """(fork, 12-21 审计 O3) 给分组参数写一个一次性标记; 第一次写成功返回 ``True``, 已有标记或分组不存在返回 ``False`` (写在同一个写事务里, 并发只会有一个赢)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            group = await session.get(TaskGroup, group_id)
+            params = dict(group.params or {}) if group is not None else {}
+            if group is None or params.get(key):
+                return False
+            await session.exec(
+                update(TaskGroup).where(col(TaskGroup.id) == group_id).values(params={**params, key: True})
+            )
+            await session.commit()
+            return True

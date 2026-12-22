@@ -146,15 +146,33 @@ def _canon():
     return canon_key_function(GenreCanonicalizer(Language.JP))
 
 
-def _census(films: dict[str, dict[str, list[str]]], titles: dict[str, set[str]] | None = None):
-    from amane.aggregate.series_gate import SeriesCensus
+def _census(
+    films: dict[str, dict[str, list[str]]],
+    titles: dict[str, set[str]] | None = None,
+    official: dict[str, set[str]] | None = None,
+):
+    from amane.aggregate.series_gate import FilmFacts, SeriesCensus
     from amane.utils.name_key import match_key
 
+    # 官方给了系列的片都与本片 (AAA-001 / SSIS-001 的 ``_SIMILAR``) 同片商、同厂牌: 只测系列名本身的过滤, 不测补认第一部的相似点
+    peer_facts = {
+        n.upper(): FilmFacts(n, frozenset({"片商甲"}), frozenset({"厂牌乙"}))
+        for numbers in (official or {}).values()
+        for n in numbers
+    }
     return SeriesCensus(
         {match_key(s): {n: tuple(match_key(t) for t in ts) for n, ts in by.items()} for s, by in films.items()},
         {match_key(t): frozenset(ns) for t, ns in (titles or {}).items()},
         _canon(),
+        official={match_key(s): frozenset(ns) for s, ns in (official or {}).items()},
+        facts=peer_facts,
     )
+
+
+def _similar(number: str = "AAA-001"):
+    from amane.aggregate.series_gate import FilmFacts
+
+    return FilmFacts(number, frozenset({"片商甲"}), frozenset({"厂牌乙"}))
 
 
 def test_official_series_equal_to_a_source_title_passes() -> None:
@@ -182,14 +200,27 @@ def test_official_single_character_is_still_rejected() -> None:
 
 def test_unofficial_whole_title_series_used_by_other_films_passes() -> None:
     """非官方来源的系列值与本片片名相同, 但库里别的番号也用它做系列、且那部片的片名不同: 是真系列."""
-    census = _census({"上司と部下の妻": {"AAA-001": ["上司と部下の妻 2"], "AAA-002": ["別の片名"]}})
+    census = _census(
+        {"上司と部下の妻": {"AAA-001": ["上司と部下の妻 2"], "AAA-002": ["別の片名"]}},
+        official={"上司と部下の妻": {"AAA-002"}},
+    )
     gate = build_series_gate(
-        [("javdb", "上司と部下の妻")], titles=["上司と部下の妻"], tags=[], census=census, number="AAA-001"
+        [("javdb", "上司と部下の妻")],
+        titles=["上司と部下の妻"],
+        tags=[],
+        census=census,
+        number="AAA-001",
+        facts=_similar("AAA-001"),
     )
     assert gate.allowed == {"javdb"}
     # 本片还没进库 (census 里只有别的番号) 也一样
     gate = build_series_gate(
-        [("javdb", "上司と部下の妻")], titles=["上司と部下の妻"], tags=[], census=census, number="AAA-009"
+        [("javdb", "上司と部下の妻")],
+        titles=["上司と部下の妻"],
+        tags=[],
+        census=census,
+        number="AAA-009",
+        facts=_similar("AAA-009"),
     )
     assert gate.allowed == {"javdb"}
 
@@ -214,11 +245,13 @@ def test_unofficial_series_equal_to_another_film_title_is_rejected() -> None:
 
 def test_genre_spelling_is_compared_by_canonical_genre() -> None:
     """「AV Debut」与标签「デビュー作品」「出道作品」是同一个类别 (分类归一词表): 是类别不是系列."""
-    census = _census({})
+    census = _census({}, official={"AV Debut": {"AAA-002"}})
     for tag in ("デビュー作品", "出道作品"):
         gate = build_series_gate([("javdb", "AV Debut")], titles=["別の片名"], tags=[tag], census=census, number="X-1")
         assert gate.allowed == set() and "类型标签" in gate.rejected["javdb"]
-    ok = build_series_gate([("javdb", "AV Debut")], titles=["別の片名"], tags=["熟女"], census=census, number="X-1")
+    ok = build_series_gate(
+        [("javdb", "AV Debut")], titles=["別の片名"], tags=["熟女"], census=census, number="X-1", facts=_similar("X-1")
+    )
     assert ok.allowed == {"javdb"}
 
 
@@ -291,9 +324,9 @@ async def test_concurrent_series_census_loads_run_once(repo, monkeypatch) -> Non
     calls: list[int] = []
     real = module.census_from_rows
 
-    def counting(rows, canon):
+    def counting(rows, canon, **kwargs):
         calls.append(1)
-        return real(rows, canon)
+        return real(rows, canon, **kwargs)
 
     monkeypatch.setattr(module, "census_from_rows", counting)
     await repo.series_census(fresh=True)
@@ -418,3 +451,262 @@ async def test_engine_completes_truncated_series_from_census() -> None:
     )
     assert result.metadata.series == _FULL
     assert "truncated_completed" in result.field_notes.get("series", [])
+
+
+def _facts(number: str = "SSIS-001", *, studio=(), publisher=(), directors=(), release=None):
+    from amane.aggregate.series_gate import FilmFacts, name_keys
+
+    return FilmFacts(
+        number,
+        frozenset(k for v in studio for k in name_keys(v)),
+        frozenset(k for v in publisher for k in name_keys(v)),
+        frozenset(k for v in directors for k in name_keys(v)),
+        release,
+    )
+
+
+def _peer_census(series: str, peers: list, *, runs=None, catalog=()):
+    """官方给了 ``series`` 的几部片 (``peers``) 与它们的资料."""
+    from amane.aggregate.series_gate import SeriesCensus
+    from amane.utils.name_key import match_key
+
+    key = match_key(series)
+    return SeriesCensus(
+        {key: {p.number: () for p in peers}},
+        {},
+        _canon(),
+        official={key: frozenset(p.number for p in peers)},
+        facts={p.number.upper(): p for p in peers},
+        catalog={key: tuple(catalog)},
+        runs=runs or {},
+    )
+
+
+def _third_party(value: str, census, facts, number: str = "SSIS-001", key: str = "javdb"):
+    return build_series_gate([(key, value)], titles=["本片の片名"], tags=[], census=census, number=number, facts=facts)
+
+
+def test_unofficial_single_site_series_without_official_backing_is_rejected() -> None:
+    """(12-21 审计 P5, 用户 A-20/A-21) 官方没给、只有 javdb 单站给的系列名, 库里也没有官方来源的同名系列: 不取."""
+    census = _census({"単独系列": {"AAA-002": ["別の片名"]}})  # 别的片也只是非官方站给的
+    gate = _third_party("単独系列", census, _facts())
+    assert gate.allowed == set()
+    assert "官方" in gate.rejected["javdb"]
+    assert _third_party("単独系列", _census({}), _facts()).allowed == set()  # 库里完全没有这个系列名
+
+
+def test_series_agreed_by_two_unofficial_sites_is_not_enough_without_official_backing() -> None:
+    """用户口径里没有「两个独立站一致」这条路 (上一版自己加的解读, 12-21 去掉): 没有官方同名系列, 几个站说都不取."""
+    gate = build_series_gate(
+        [("javdb", "多站系列"), ("avbase", "多站系列")],
+        titles=["本片の片名"],
+        tags=[],
+        census=_census({}),
+        number="SSIS-001",
+        facts=_facts(),
+    )
+    assert gate.allowed == set() and set(gate.rejected) == {"javdb", "avbase"}
+
+
+def test_first_part_with_two_likenesses_is_adopted() -> None:
+    """补认第一部: 第三方给了系列名、官方给过同名系列, 同片商 + 同前缀 (2 项) 直接取."""
+    peer = _facts("SSIS-050", studio=["エスワン"], publisher=["エスワン"], directors=["監督乙"])
+    census = _peer_census("有佐証系列", [peer])
+    gate = _third_party("有佐証系列", census, _facts(studio=["エスワン"], directors=["監督甲"]))
+    assert gate.allowed == {"javdb"} and gate.pending == {}
+
+
+def test_first_part_with_one_likeness_goes_to_review() -> None:
+    peer = _facts("ABC-050", studio=["エスワン"], directors=["監督乙"])
+    census = _peer_census("有佐証系列", [peer])
+    gate = _third_party("有佐証系列", census, _facts(studio=["エスワン"]))
+    assert gate.allowed == set()
+    assert set(gate.pending) == {"javdb"}
+    pending = gate.pending["javdb"]
+    assert pending.value == "有佐証系列" and pending.points == ("同片商",) and pending.peer == "ABC-050"
+    assert "同片商" in gate.rejected["javdb"] and "待审" in gate.rejected["javdb"]
+
+
+def test_first_part_with_no_likeness_is_rejected() -> None:
+    peer = _facts("ABC-050", studio=["エスワン"], publisher=["甲社"], directors=["監督乙"])
+    census = _peer_census("有佐証系列", [peer])
+    gate = _third_party("有佐証系列", census, _facts(studio=["別片商"], publisher=["乙社"], directors=["監督丙"]))
+    assert gate.allowed == set() and gate.pending == {}
+    assert "相似" in gate.rejected["javdb"]
+
+
+def test_same_director_needs_both_sides_to_have_one() -> None:
+    peer = _facts("ABC-050", directors=[])
+    census = _peer_census("有佐証系列", [peer])
+    gate = _third_party("有佐証系列", census, _facts("SSIS-001", directors=[]))
+    assert gate.pending == {} and gate.allowed == set()
+
+
+def test_official_catalog_gives_the_backing_and_the_prefix() -> None:
+    """官方系列清单 (没有片商 / 导演资料, 只有番号) 也算官方给过同名系列; 前缀相同算一项."""
+    from amane.aggregate.series_gate import FilmFacts
+
+    census = _peer_census("清单系列", [], catalog=[FilmFacts("SSIS-070")])
+    gate = _third_party("清单系列", census, _facts())
+    assert set(gate.pending) == {"javdb"} and gate.pending["javdb"].points == ("番号前缀相同",)
+
+
+def test_new_prefix_after_999_counts_as_the_same_prefix() -> None:
+    """满 999 以后换新前缀: 同厂牌下旧前缀最大号 >= 900, 新前缀最早发行日落在旧前缀最后发行日之后 1 年内."""
+    from datetime import date
+
+    from amane.aggregate.series_gate import PrefixRun
+
+    old = _facts("ABC-100", publisher=["甲社"])
+    runs = {("甲社", "ABC"): PrefixRun(999, date(2015, 1, 1), date(2018, 6, 1))}
+    census = _peer_census("接续系列", [old], runs=runs)
+    mine = _facts("ABD-001", publisher=["甲社"], release=date(2018, 9, 1))
+    likeness = census.likeness("接续系列", mine)
+    assert likeness is not None and likeness.points[0] == "同厂牌" and "接续" in likeness.points[1]
+    assert _third_party("接续系列", census, mine, number="ABD-001").allowed == {"javdb"}  # 同厂牌 + 前缀接续 = 2 项
+    # 隔了一年多不算接续 (只剩同厂牌 1 项, 进待审)
+    late = _facts("ABD-001", publisher=["甲社"], release=date(2019, 9, 1))
+    assert _third_party("接续系列", census, late, number="ABD-001").pending["javdb"].points == ("同厂牌",)
+    # 旧前缀最大号不到 900 不算
+    short = {("甲社", "ABC"): PrefixRun(300, date(2015, 1, 1), date(2018, 6, 1))}
+    gate = _third_party("接续系列", _peer_census("接续系列", [old], runs=short), mine, number="ABD-001")
+    assert gate.pending["javdb"].points == ("同厂牌",)
+
+
+def test_series_backing_only_counts_other_numbers() -> None:
+    own = _facts("SSIS-001", studio=["エスワン"], publisher=["エスワン"])
+    census = _peer_census("有佐証系列", [own])
+    assert _third_party("有佐証系列", census, own).allowed == set()
+
+
+def test_without_census_series_gate_keeps_the_old_lenient_behaviour() -> None:
+    assert build_series_gate([("javdb", "単独系列")], titles=[], tags=[]).allowed == {"javdb"}
+
+
+def test_census_records_which_numbers_have_the_series_from_an_official_source() -> None:
+    from amane.db.series_census import census_from_rows
+
+    rows = [
+        ("AAA-001", {"dmm": {"series": "系列甲", "title": "一"}, "javdb": {"series": "系列乙", "title": "一"}}),
+        ("AAA-002", {"javdb": {"series": "系列甲", "title": "二"}}),
+    ]
+    census = census_from_rows(rows, None)
+    assert census.official_elsewhere("系列甲", "AAA-002") is True
+    assert census.official_elsewhere("系列甲", "AAA-001") is False
+    assert census.official_elsewhere("系列乙", "AAA-002") is False
+
+
+@pytest.mark.asyncio
+async def test_engine_notes_the_gate_rejection_when_a_single_unofficial_site_series_is_refused() -> None:
+    """(12-21) 闸门明确拒绝的系列写进字段笔记 ``gate_rejected:<来源>:<理由>``, 离线重算据此把「变空」当成规则的结果自动采用."""
+    from amane.db.series_census import census_from_rows
+
+    meta = MediaMetadata.model_validate({"number": "SSIS-001", "title": "片名", "series": "只有一个站说的系列"})
+    result = await aggregate(
+        SearchQuery("SSIS-001"),
+        {"javdb": MockCrawler(meta)},
+        defaultdict(lambda: ["javdb"]),
+        series_census=census_from_rows([], None),
+    )
+    assert not result.metadata.series
+    assert any(n.startswith("gate_rejected:javdb:") for n in result.field_notes.get("series", []))
+
+
+@pytest.mark.asyncio
+async def test_repository_census_carries_peer_facts_catalog_and_prefix_runs(repo) -> None:
+    """(12-21 补认第一部) 载入库内统计时带上官方同名系列里各片的片商 / 厂牌 / 导演 / 发行日、官方系列清单作品、(厂牌, 前缀) 的发行范围."""
+    from datetime import date
+
+    from amane.aggregate.series_gate import PrefixRun, number_serial
+    from amane.db.models import SeriesCatalog, SeriesCatalogWork
+    from amane.utils.name_key import match_key
+
+    for number, release in (("ABC-998", "2018-05-01"), ("ABC-999", "2018-06-01")):
+        await repo.upsert_metadata(
+            number,
+            studio="片商甲",
+            publisher="厂牌乙",
+            directors=["監督丙"],
+            release=release,
+            raw={"dmm": {"series": "系列甲", "title": f"片名{number}"}},
+        )
+    async with repo._write_session() as session:
+        catalog = SeriesCatalog(dmm_series_id="9", name="清单系列")
+        session.add(catalog)
+        await session.flush()
+        assert catalog.id is not None
+        session.add(SeriesCatalogWork(catalog_id=catalog.id, number="XYZ-010", release="2019-01-01"))
+        await session.commit()
+
+    census = await repo.series_census(fresh=True)
+    peers = {p.number: p for p in census.official_peers("系列甲", "ABC-001")}
+    assert set(peers) == {"ABC-998", "ABC-999"}
+    assert peers["ABC-999"].studios == {match_key("片商甲")} and peers["ABC-999"].directors == {match_key("監督丙")}
+    assert peers["ABC-999"].release == date(2018, 6, 1)
+    assert census.runs[(match_key("厂牌乙"), "ABC")] == PrefixRun(999, date(2018, 5, 1), date(2018, 6, 1))
+    assert [w.number for w in census.official_peers("清单系列", "SSIS-001")] == ["XYZ-010"]
+    assert number_serial("ABC-999") == 999
+
+
+@pytest.mark.asyncio
+async def test_engine_turns_a_one_likeness_candidate_into_a_pending_review_not_a_value() -> None:
+    """补认第一部: 相似点只有 1 项的第三方系列名不取, 转人工审 (系列规则待审, 选「网上」补认, 选「NFO」不补认)."""
+    from amane.aggregate.series_gate import FilmFacts, SeriesCensus
+    from amane.utils.name_key import match_key
+
+    key = match_key("第一部系列")
+    census = SeriesCensus(
+        {key: {"ZZZ-002": ()}},
+        {},
+        _canon(),
+        official={key: frozenset({"ZZZ-002"})},
+        facts={"ZZZ-002": FilmFacts("ZZZ-002", frozenset({match_key("片商甲")}))},
+    )
+    meta = MediaMetadata.model_validate(
+        {"number": "SSIS-001", "title": "片名", "series": "第一部系列", "studio": "片商甲", "publisher": "别厂牌"}
+    )
+    result = await aggregate(
+        SearchQuery("SSIS-001"), {"javdb": MockCrawler(meta)}, defaultdict(lambda: ["javdb"]), series_census=census
+    )
+    assert not result.metadata.series
+    review = next(r for r in result.rule_reviews if r["field"] == "series")
+    assert review["value"] == "第一部系列" and review["alternative"] == ""
+    assert "同片商" in review["reason"] and "补认第一部待审" in review["reason"]
+    assert any(n.startswith("gate_rejected:javdb:") for n in result.field_notes.get("series", []))
+
+
+@pytest.mark.asyncio
+async def test_engine_adopts_a_two_likeness_candidate() -> None:
+    from amane.aggregate.series_gate import FilmFacts, SeriesCensus
+    from amane.utils.name_key import match_key
+
+    key = match_key("第一部系列")
+    census = SeriesCensus(
+        {key: {"SSIS-002": ()}},
+        {},
+        _canon(),
+        official={key: frozenset({"SSIS-002"})},
+        facts={"SSIS-002": FilmFacts("SSIS-002", frozenset({match_key("片商甲")}))},
+    )
+    meta = MediaMetadata.model_validate(
+        {"number": "SSIS-001", "title": "片名", "series": "第一部系列", "studio": "片商甲"}
+    )
+    result = await aggregate(
+        SearchQuery("SSIS-001"), {"javdb": MockCrawler(meta)}, defaultdict(lambda: ["javdb"]), series_census=census
+    )
+    assert result.metadata.series == "第一部系列"
+    assert not [r for r in result.rule_reviews if r["field"] == "series"]
+
+
+def test_film_facts_follow_the_facet_rules_so_names_match_the_stored_spelling() -> None:
+    """本片的片商 / 导演先按分类治理规则收敛 (别名改成标准名), 才与库里别的片落库后的写法对得上."""
+    from amane.aggregate.engine import _film_facts
+    from amane.db.facet_rules import rules_from_rows
+    from amane.db.models import FacetKind, FacetRuleAction
+    from amane.utils.name_key import match_key
+
+    rules = rules_from_rows([(FacetKind.STUDIO, "別名片商", FacetRuleAction.ALIAS, "標準片商", None)])
+    meta = MediaMetadata.model_validate({"number": "SSIS-001", "studio": "別名片商", "directors": ["監督甲"]})
+    facts = _film_facts("SSIS-001", [meta], rules)
+    assert facts.studios == {match_key("標準片商")} and facts.directors == {match_key("監督甲")}
+    assert _film_facts("SSIS-001", [meta]).studios == {match_key("別名片商")}

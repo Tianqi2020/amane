@@ -24,6 +24,7 @@ KNOWN_WRITERS = {
     "record_actor_site_ids",
     "replace_image_reviews",
     "replace_nfo_reviews",
+    "resolve_duplicate",
     "set_lineage_judgment",
     "sync_rule_reviews",
     "upsert_metadata",

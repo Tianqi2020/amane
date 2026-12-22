@@ -4,6 +4,11 @@ import pytest
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.unmask import (
+    UNRECOGNIZED_LATIN,
+    UNRECOGNIZED_MARK,
+    UNRECOGNIZED_PLACEHOLDER,
+    UNRECOGNIZED_SEPARATOR,
+    UNRECOGNIZED_UNKNOWN,
     DecisionAction,
     LexiconClass,
     SourceGrade,
@@ -113,7 +118,39 @@ def test_ambiguous_goes_to_review(value: str, options: list[str], suggestion: st
     ],
 )
 def test_not_a_censor_mask_is_left_alone(value: str) -> None:
-    assert unmask_text(value, {}, DEFAULT) == (value, [])
+    """值原样不动, 没有一处被还原; (fork) 每一处仍记一条判定 (都保留, 见 ``test_unrecognized_masks_are_recorded``)."""
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == value
+    assert all(span.status in (S.KEPT, S.REVIEW) and span.fill is None and span.reason for span in spans)
+
+
+@pytest.mark.parametrize(
+    ("value", "status", "reason"),
+    [
+        # 分隔符 / 品牌名
+        ("人妻×ギャル", S.KEPT, UNRECOGNIZED_SEPARATOR),
+        ("kawaii*NTRドラマ", S.KEPT, UNRECOGNIZED_SEPARATOR),
+        # 片商留的泛指空位
+        ("○○を、飼いならす。", S.KEPT, UNRECOGNIZED_PLACEHOLDER),
+        ("毎回〇発", S.KEPT, UNRECOGNIZED_PLACEHOLDER),
+        ("広○涼子", S.KEPT, UNRECOGNIZED_PLACEHOLDER),
+        # 强调符号
+        ("性格◎ 初撮り", S.KEPT, UNRECOGNIZED_MARK),
+        # 英文品牌里的打码
+        ("Y●uTuber", S.KEPT, UNRECOGNIZED_LATIN),
+        ("T●KT●K", S.KEPT, UNRECOGNIZED_LATIN),
+        # 站点审查的打码, 词表没有能填的词: 无源可还原, 保留 (没有候选不进待审)
+        ("新●区●落合", S.KEPT, UNRECOGNIZED_UNKNOWN),
+        ("●●は、僕達の性処理", S.KEPT, UNRECOGNIZED_UNKNOWN),
+    ],
+)
+def test_unrecognized_masks_are_recorded(value: str, status: UnmaskStatus, reason: str) -> None:
+    """(fork) 词表里没有能填的词、也没有来源给明文的打码也记一条判定, 不再什么都不留: 剩下的每一处打码字都能查到是保留还是待审."""
+    got, spans = unmask_text(value, {}, DEFAULT)
+    assert got == value and spans
+    assert {span.status for span in spans} == {status}
+    assert {span.reason for span in spans} == {reason}
+    assert all(span.options == [] and span.fill is None for span in spans)
 
 
 @pytest.mark.parametrize(

@@ -53,6 +53,7 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       performer_flag: "filter",
       performer_category: "filter",
       plot_translation: "filter",
+      processing_hold: "filter",
       q: "once",
       semantic: "once",
       kind: "once",

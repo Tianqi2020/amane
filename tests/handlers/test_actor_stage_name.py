@@ -83,10 +83,11 @@ async def _female(repo: Repository, name: str) -> int:
 
 
 async def _scrape(
-    repo: Repository, hot: HotSettings, actor_id: int, meta: ActorMetadata | None
+    repo: Repository, hot: HotSettings, actor_id: int, meta: ActorMetadata | None, *, user: bool = True
 ) -> TaskResult[ActorScrapeResult]:
+    """``user``: 用户在页面上发起的重刮 (带 ``sync_nfo``); 假 = 自动排的."""
     handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), hot, web_client=None)
-    result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, sync_nfo=user))
     assert result.success, result.error
     return result
 
@@ -115,6 +116,18 @@ def test_common_film_count(library: list[str], listed: list[str], expected: int)
 @pytest.mark.asyncio
 async def test_gate_drops_result_without_common_films(repo: Repository) -> None:
     actor_id = await _actor(repo, "同名人", ["MY-1", "MY-2", "MY-3"])
+    for number in (
+        "OTHER-1",
+        "OTHER-2",
+    ):  # (用户 12-21) 页面作品在库里, 官方名单 (2 人收录, 完整) 署的是别的演员: 冲突片, 页面不是她
+        await repo.upsert_metadata(
+            number=number,
+            actors=["他人甲", "他人乙"],
+            release="2020-03-01",
+            raw={
+                "dmm": {"title": "x 2人収録", "actors": [{"name": n, "gender": "female"} for n in ("他人甲", "他人乙")]}
+            },
+        )
     meta = _meta(names=["同名人", "别的艺名"], current="别的艺名", films=["OTHER-1", "OTHER-2"], complete=True)
 
     await _scrape(repo, _hot(), actor_id, meta)
@@ -288,13 +301,14 @@ async def test_manual_display_name_is_not_overridden(repo: Repository) -> None:
 
 
 @pytest.mark.parametrize(
-    ("case", "hot", "current", "locked", "expected_name", "sync_tasks"),
+    ("case", "hot", "current", "locked", "expected_name", "user"),
     [
-        ("最新艺名与现名相同", _hot(), "甲", False, "甲", 0),
-        ("最新艺名只差全半角", _hot(), "ＡＢＣ", False, "ABC", 0),
-        ("没有最新艺名", _hot(), None, False, "甲", 0),
-        ("别名被锁不改名", _hot(), "乙", True, "甲", 0),
-        ("关了 NFO 同步只改库", _hot(sync_nfo=False), "乙", False, "乙", 0),
+        ("最新艺名与现名相同", _hot(), "甲", False, "甲", True),
+        ("最新艺名只差全半角", _hot(), "ＡＢＣ", False, "ABC", True),
+        ("没有最新艺名", _hot(), None, False, "甲", True),
+        ("别名被锁不改名", _hot(), "乙", True, "甲", True),
+        ("关了 NFO 同步只改库", _hot(sync_nfo=False), "乙", False, "乙", True),
+        ("自动排的刮削不写媒体库", _hot(), "乙", False, "乙", False),
     ],
 )
 @pytest.mark.asyncio
@@ -305,7 +319,7 @@ async def test_stage_name_not_applied_or_unsynced(
     current: str | None,
     locked: bool,
     expected_name: str,
-    sync_tasks: int,
+    user: bool,
 ) -> None:
     start = "ABC" if current == "ＡＢＣ" else "甲"
     actor_id = await _actor(repo, start, ["MY-1"])
@@ -313,10 +327,10 @@ async def test_stage_name_not_applied_or_unsynced(
         await repo.set_actor_locks(actor_id, [ActorField.ALIASES])
     meta = _meta(names=[start, "乙"], current=current, films=["MY-1"])
 
-    await _scrape(repo, hot, actor_id, meta)
+    await _scrape(repo, hot, actor_id, meta, user=user)
 
     assert await _name(repo, actor_id) == expected_name, case
-    assert len(await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])) == sync_tasks, case
+    assert await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC]) == [], case
 
 
 @pytest.mark.asyncio
@@ -807,9 +821,11 @@ async def test_profile_backs_relaxes_the_solo_film_count_only_for_non_placeholde
     placeholder = ActorMetadata(name="甲", aliases=["乙"])
     with_image = ActorMetadata(name="甲", aliases=["乙"], image_urls=["https://example.invalid/a.jpg"])
     on = StageNameUpdater(repo, _hot(single_min=1))
-    assert on.profile_backs(profiled) and on.profile_backs(with_image) and not on.profile_backs(placeholder)
-    assert not StageNameUpdater(repo, _hot(single_min=0)).profile_backs(profiled)
-    assert not StageNameUpdater(repo, _hot(single_min=2)).profile_backs(profiled)  # 2 = 默认口径, 本来就要两部
+    assert on.profile_backs(profiled, 0) and on.profile_backs(with_image, 0) and not on.profile_backs(placeholder, 0)
+    assert not StageNameUpdater(repo, _hot(single_min=0)).profile_backs(profiled, 0)
+    assert not StageNameUpdater(repo, _hot(single_min=2)).profile_backs(profiled, 0)  # 2 = 默认口径, 本来就要两部
+    listed = profiled.model_copy(update={"film_numbers": ["ZZ-1"]})  # (审查第 3 轮) 列了作品却没有对方的: 不放宽
+    assert on.profile_backs(listed, 1) and not on.profile_backs(listed, 0)
 
 
 @pytest.mark.parametrize(
@@ -927,16 +943,18 @@ async def test_merge_needs_the_actors_own_evidence_for_the_page(
     [
         pytest.param("モカ", False, False, id="generic-display-name-without-own-films-keeps-the-name"),
         pytest.param("モカ", True, True, id="generic-display-name-with-own-film-on-the-page"),
-        pytest.param("本庄ひな", False, True, id="page-named-after-a-full-display-name"),
+        pytest.param("本庄ひな", False, False, id="full-display-name-but-the-listed-films-are-not-hers"),
+        pytest.param("本庄ひな", None, True, id="page-named-after-a-full-display-name-lists-nothing"),
     ],
 )
 @pytest.mark.asyncio
 async def test_sougouwiki_rename_needs_the_actors_own_evidence(
-    repo: Repository, display: str, own_listed: bool, renamed: bool
+    repo: Repository, display: str, own_listed: bool | None, renamed: bool
 ) -> None:
-    """(fork) 只凭 sougouwiki 记载的最新艺名改名: 页面主名是她的通用展示名 (短假名、罗马字) 而作品又对不上时不改."""
+    """(fork) 只凭 sougouwiki 记载的最新艺名改名: 页面列了作品却都不是她的 (可能是同名的另一个人)、或主名是通用展示名又没有作品可对时不改."""
     actor_id = await _actor(repo, display, ["OWN-001"])
-    meta = _meta(names=[display, "新名字"], current="新名字", films=["OTHER-001", *(["OWN-001"] if own_listed else [])])
+    films = [] if own_listed is None else ["OTHER-001", *(["OWN-001"] if own_listed else [])]
+    meta = _meta(names=[display, "新名字"], current="新名字", films=films)
 
     outcome = await StageNameUpdater(repo, _hot()).apply(actor_id, meta)
 

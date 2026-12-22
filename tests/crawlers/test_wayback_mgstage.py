@@ -67,12 +67,12 @@ class TestUrls:
 
 
 class TestCrawler:
-    def test_profile_is_a_rescue_source_that_only_fills_runtime(self) -> None:
+    def test_profile_is_a_rescue_source_that_fills_runtime_and_an_empty_plot(self) -> None:
         profile = WaybackMgstageCrawler.profile()
         assert SourceTrait.RESCUE in profile.traits
         assert profile.base_url == "https://web.archive.org"
         assert profile.rescue_fields is not None
-        assert {str(f) for f in profile.rescue_fields} == {"runtime"}
+        assert {str(f) for f in profile.rescue_fields} == {"runtime", "plot"}  # (fork) 简介为空时也补
 
     def test_accepts_only_mgs_prefix_and_censored(self) -> None:
         crawler = _crawler(AsyncMock())

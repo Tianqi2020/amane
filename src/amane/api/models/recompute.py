@@ -88,7 +88,7 @@ class RecomputeResultDetail(RecomputeResultItem):
     )
     voided_witness_marks: list[str] = Field(
         default_factory=list,
-        description="旧证人标记已作废的站键: 以前用旧 NFO 当证人判出来的排除 / 搁置 (basis=file_witness; 用户手改锁判出的排除 basis=user_witness 不在此列), 离线重判时不再算数, 也不再挡住重判结果",
+        description="旧证人标记已作废的站键: 以前用旧 NFO 当证人判出来的排除 / 搁置 (basis=file_witness; 用户手改锁判出的排除 basis=user_witness 不在此列), 只靠旧 NFO 判的离线重判时整条不算数; 冲突对象里还有网上的站的, 只去掉旧 NFO 这一项依据, 身份字段改取自这个站时照旧算重判冲突",
     )
     source_changes: dict[str, dict[str, str | None]] = Field(
         default_factory=dict,
@@ -97,6 +97,10 @@ class RecomputeResultDetail(RecomputeResultItem):
     legacy_reviews: list[str] = Field(
         default_factory=list,
         description="库里还留着旧 NFO 判定行的字段 (非人工处理): 旧 NFO 不再参与判断, 采用后这些行结案",
+    )
+    unmask_records: list[str] = Field(
+        default_factory=list,
+        description="打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 采用后补记每一处的判定 (保留 / 待审)",
     )
 
 

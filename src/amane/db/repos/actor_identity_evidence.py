@@ -5,7 +5,7 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from sqlalchemy import Text, type_coerce
@@ -14,13 +14,18 @@ from sqlmodel import col, select
 from ...aggregate.actor_identity import identity_key
 from ...aggregate.actor_identity_rules import GenderSignals, IdentityRules, is_virtual_work
 from ...aggregate.actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES
+from ...aggregate.name_strength import is_generic_name, is_weak_name
 from ...aggregate.official_cast import FilmOfficialView
+from ...aggregate.official_conflict import credit_parts, judge_film
 from ...aggregate.stale import current_sources
-from ...enums import ActorGender  # (fork)
+from ...crawlers.parsing import fold_number
+from ...enums import ActorGender
 from ...utils.name_key import match_key
 from ..models import Actor, ActorAlias, ActorSiteId, Metadata, MetadataActor
 from ..performer_flag_models import ActorPerformerFlag
-from .base import RepositoryMixinBase
+from .base import chunks
+from .facet_dedup_reviews import FacetDedupReviewsRepoMixin
+from .facets import FacetsRepoMixin
 
 _FILMS = 300
 """最多读演员最近这么多部影片的快照."""
@@ -97,7 +102,7 @@ def female_cast_site(raw: Mapping[str, Any] | None, names: set[str], rules: Iden
     return None
 
 
-class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
+class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
     async def get_actor_gender_signals(self, actor_id: int, rules: IdentityRules) -> GenderSignals:
         """性别推断用的信号 (``aggregate/actor_identity_rules.infer_gender``)."""
         async with self._session() as session:
@@ -258,3 +263,121 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
                 )
             )
         return actor.name, aliases, views
+
+    async def page_official_conflicts(
+        self,
+        actor_id: int,
+        numbers: Collection[str],
+        page_names: Collection[str] = (),
+        *,
+        library_aliases: bool = True,
+    ) -> tuple[int, tuple[str, ...]]:
+        """(fork, 用户 12-21) 页面作品表 ``numbers`` 里库里有**完整**官方出演者名单的影片 (可核对片, 判法见 ``aggregate/official_conflict``) 里,
+        官方名单没有这位演员 (主名 / 别名 / ``page_names``)、列的是库里另一位确认不是同一人的演员的影片. 返回 ``(可核对片数, 冲突片番号)``.
+
+        另一位演员: 官方署名 (整个或括号 / 顿号拆出的各段) 是这部片挂着的、或展示名就是这个署名的库里某演员的名字, 该演员不是 ``actor_id``、
+        名字与这位演员互不重合、两人不同在任何一条「可能同一人」待审里 (审查第 3 轮). 她们的名字只认展示名与自己站点快照里的名字: 库里的别名每遍重算都可能变,
+        先算谁会改变结果. 通用名 / 弱名 (短假名、罗马字、两个字以下) 的署名多人共用, 说明不了官方列的是谁, 不算冲突.
+
+        ``library_aliases=False`` (fork, 用户 12-21 第 2 轮): 她的名字也只认展示名与 ``page_names`` (调用方给页面名字与已证实的名字), 不读库里她的别名."""
+        folded = {fold_number(n) for n in numbers if n}
+        if not folded:
+            return 0, ()
+        async with self._session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return 0, ()
+            stored_aliases = (
+                (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all()
+                if library_aliases
+                else []
+            )
+            own_names = [actor.name, *stored_aliases, *page_names]
+            own = {key for n in own_names if n and (key := identity_key(str(n)))}
+            wanted = sorted({n for n in numbers if n} | folded)
+            films: list[tuple[str, Any, Any]] = []
+            for start in range(0, len(wanted), 400):
+                rows = (
+                    await session.exec(
+                        select(Metadata.number, Metadata.title, Metadata.raw).where(
+                            col(Metadata.number).in_(wanted[start : start + 400])
+                        )
+                    )
+                ).all()
+                films.extend((str(n), t, raw) for n, t, raw in rows if fold_number(str(n)) in folded)
+        checkable = 0
+        candidates: list[tuple[str, frozenset[str]]] = []
+        for number, title, raw in films:
+            official: list[tuple[str, ActorGender]] = []
+            titles = [title] if isinstance(title, str) and title else []
+            tags: set[str] = set()
+            for key, snapshot in current_sources(raw).items():
+                if not isinstance(snapshot, Mapping):
+                    continue
+                if isinstance(snapshot.get("title"), str):
+                    titles.append(snapshot["title"])
+                tags.update(str(t) for t in (snapshot.get("tags") or []) if isinstance(t, str))
+                entries = snapshot.get("actors")
+                if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and not official and isinstance(entries, list):
+                    for e in entries:
+                        if isinstance(e, Mapping) and isinstance(e.get("name"), str) and e["name"]:
+                            try:
+                                gender = ActorGender(str(e.get("gender") or "unknown"))
+                            except ValueError:
+                                gender = ActorGender.UNKNOWN
+                            official.append((e["name"], gender))
+            verdict = judge_film(titles, official, tags, own)
+            if not verdict.checkable:
+                continue
+            checkable += 1
+            if verdict.agrees:
+                continue
+            credited = frozenset(
+                key
+                for name in verdict.others
+                for part in credit_parts(name)
+                if not is_generic_name(part) and not is_weak_name(part) and (key := identity_key(part))
+            )
+            if credited:
+                candidates.append((number, credited))
+        if not candidates:
+            return checkable, ()
+        people = await self._people_of_films(actor_id, candidates)
+        pending = set(await self.pending_same_person_ids(actor.name))
+        conflicts = [
+            number
+            for number, credited in candidates
+            if any(
+                names & credited and not names & own and other not in pending for other, names in people[number].items()
+            )
+        ]
+        return checkable, tuple(sorted(conflicts))
+
+    async def _people_of_films(
+        self, actor_id: int, films: Collection[tuple[str, frozenset[str]]]
+    ) -> dict[str, dict[int, set[str]]]:
+        """影片 -> 可能就是官方所列那一位的别的演员 (片上挂着的, 或展示名的比对键就在署名里的) 与她们的名字 (展示名加自己站点快照里的名字)."""
+        out: dict[str, set[int]] = {number: set() for number, _ in films}
+        wanted = sorted({key for _, credited in films for key in credited})
+        async with self._session() as session:
+            for chunk in chunks(sorted(out)):
+                for number, other in (
+                    await session.exec(
+                        select(Metadata.number, MetadataActor.actor_id)
+                        .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                        .where(col(Metadata.number).in_(chunk))
+                    )
+                ).all():
+                    out[str(number)].add(int(other))
+            by_name: dict[str, set[int]] = {}
+            for chunk in chunks(wanted):
+                for owner, key in (
+                    await session.exec(select(Actor.id, Actor.match_key).where(col(Actor.match_key).in_(chunk)))
+                ).all():
+                    if owner is not None:
+                        by_name.setdefault(key, set()).add(int(owner))
+            for number, credited in films:
+                out[number] |= {owner for key in credited for owner in by_name.get(key, ())}
+                out[number].discard(actor_id)
+            names = await FacetsRepoMixin._costar_name_keys(session, sorted(set().union(*out.values())), aliases=False)
+        return {number: {other: names.get(other, set()) for other in others} for number, others in out.items()}

@@ -2038,6 +2038,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2087,6 +2088,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "discard_data_pack": "Backfill .data packs",
             "sources_backfill": "Backfill source store",
             "sources_pages_check": "Verify page originals",
             "lineage_backfill": "Backfill lineage layer",
@@ -2140,6 +2142,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2189,6 +2192,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2238,6 +2242,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "discard_data_pack": "Backfill .data packs",
             "sources_backfill": "Backfill source store",
             "sources_pages_check": "Verify page originals",
             "lineage_backfill": "Backfill lineage layer",
@@ -2868,7 +2873,11 @@
       },
       "identity_min_foreign_films": {
         "label": "Films that must mismatch to reject a page",
-        "description": "When a site page lists works and at least this many library films inside the page's date window all fail to match, the page is judged a different person without review"
+        "description": "(Retired) Old rule judged by zero-overlap count; now judged by official-cast conflict share"
+      },
+      "identity_foreign_conflict_ratio": {
+        "label": "Official-cast conflict share that marks a page as another person",
+        "description": "Among the page's films that have a complete official cast list in the library, a page is judged another person when the share whose official cast lists a different actor exceeds this (and at least 2 films); zero overlap alone is not a conflict"
       },
       "identity_female_only_sites": {
         "label": "Female-only profile sites",
@@ -3078,8 +3087,8 @@
         "description": "Where the rar of a discarded film is placed. Must be an existing absolute directory, outside every library and not containing one; leave empty to disable discarding"
       },
       "password": {
-        "label": "rar password",
-        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records. After a change, the old password is kept automatically to open earlier archives."
+        "label": "Default password",
+        "description": "Used by every pack type without its own password; leave all four empty for no encryption. Old passwords are kept in the key list to open earlier packs"
       },
       "previous_passwords": {
         "label": "Previous rar passwords",
@@ -3092,6 +3101,32 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      },
+      "video_password": {
+        "label": "Video pack password",
+        "description": "Empty: use the default password"
+      },
+      "data_password": {
+        "label": "Data pack password",
+        "description": "Empty: use the default password"
+      },
+      "internal_password": {
+        "label": "Cache pack password",
+        "description": "Empty: use the default password"
+      },
+      "keys": {
+        "label": "Keys",
+        "$": {
+          "id": {
+            "label": "Id"
+          },
+          "password": {
+            "label": "Password"
+          },
+          "added_at": {
+            "label": "Added"
+          }
+        }
       }
     },
     "file_marks": {
@@ -3129,7 +3164,7 @@
       },
       "sync_nfo": {
         "label": "Rewrite NFO after merging",
-        "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
+        "description": "After a merge or rename you start, rewrite the names in the affected films' NFO files (studio, publisher, series, actor). Automatic duplicate checks never write to the library; they only mark those NFO files as needing a rewrite"
       },
       "actor_name_check": {
         "label": "Check actor names when finding duplicates",
@@ -4410,6 +4445,46 @@
         "label": "Online playback",
         "hint": "The player panel on a title's detail page that streams the video."
       }
+    }
+  },
+  "discardDataPack": {
+    "confirmTitle": "Backfill data and cache packs",
+    "confirmBody": "Writes the missing data and cache packs beside the rar of previously discarded movies; local caches are removed only after the pack is verified. Videos and rars are untouched. The task is held until you release it. Continue?",
+    "run": "Backfill data and cache packs",
+    "running": "Submitted; the task is on hold until you release it on the tasks page"
+  },
+  "discardKeys": {
+    "title": "Keys",
+    "note": "Every password used has an id; only ids are shown. Keys in use or still used by a pack cannot be deleted.",
+    "kind": {
+      "video": "Video packs",
+      "data": "Data packs",
+      "internal": "Cache packs",
+      "archive": "Cloud archives"
+    },
+    "delete": "Delete",
+    "deleteTitle": "Delete key",
+    "deleteBody": "Delete key {{id}}. Older packs on 115 encrypted with it can no longer be opened by the app. Continue?",
+    "packs_one": "{{count}} pack",
+    "packs_other": "{{count}} packs",
+    "cancel": "Cancel",
+    "export": "Export keys",
+    "import": "Import keys",
+    "importFile": "Choose export file (.rar)",
+    "imported": "Imported {{keys}} keys, added {{packs}} pack records",
+    "retire": {
+      "title": "Retire packs",
+      "submit": "Retire",
+      "all": "Select all",
+      "warning": "Confirm these packs are already deleted on 115 first. After retiring, the key can be deleted and these packs can no longer be opened.",
+      "restorePending": "The cache in this pack has not been restored yet; retiring it gives that up",
+      "uploaded": "Uploaded: {{path}}",
+      "confirm": "Type the number of packs ({{total}}) to confirm"
+    },
+    "master": {
+      "label": "Master key",
+      "file": "Choose file",
+      "note": "Generate and keep the master key in Vaultwarden; the app does not store it."
     }
   },
   "modelField": {

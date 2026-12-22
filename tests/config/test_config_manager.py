@@ -1132,15 +1132,15 @@ def test_tag_glyph_target_requires_tag_translation_and_chinese_target(llm: dict,
 
 def test_discard_password_change_keeps_old_one(mgr: ConfigManager) -> None:
     mgr.update({"discard": {"password": "A"}})
-    assert mgr.hot.discard.previous_passwords == []
+    assert [k.password for k in mgr.hot.discard.keys] == ["A"]
 
     mgr.update({"discard": {"password": "B"}})
     mgr.update({"discard": {"recovery_percent": 4}})  # 不动密码: 不再追加
     mgr.update({"discard": {"password": "A"}})
-    mgr.update({"discard": {"password": "B"}})  # 回到旧值再换走: 去重保序
+    mgr.update({"discard": {"password": "B"}})  # 回到旧值再换走: 不重复
 
     assert mgr.hot.discard.password == "B"
-    assert mgr.hot.discard.previous_passwords == ["A", "B"]
+    assert [k.password for k in mgr.hot.discard.keys] == ["A", "B"]
     assert mgr.hot.discard.known_passwords() == ["B", "A"]
 
 
@@ -1148,9 +1148,10 @@ def test_discard_password_cleared_keeps_old_one_and_survives_reload(mgr: ConfigM
     mgr.update({"discard": {"password": "A"}})
     mgr.update({"discard": {"password": ""}}, confirm_clear=["discard.password"])
 
-    assert mgr.hot.discard.previous_passwords == ["A"]
+    ids = [k.id for k in mgr.hot.discard.keys]
+    assert [k.password for k in mgr.hot.discard.keys] == ["A"]
     reloaded = ConfigManager.with_cold(mgr.cold)
-    assert reloaded.hot.discard.previous_passwords == ["A"]
+    assert [(k.id, k.password) for k in reloaded.hot.discard.keys] == [(ids[0], "A")]
 
 
 def test_discard_password_preview_does_not_touch_current(mgr: ConfigManager) -> None:
@@ -1158,8 +1159,8 @@ def test_discard_password_preview_does_not_touch_current(mgr: ConfigManager) -> 
 
     preview = mgr.preview({"discard": {"password": "B"}})
 
-    assert preview.discard.previous_passwords == ["A"]
-    assert mgr.hot.discard.previous_passwords == []
+    assert [k.password for k in preview.discard.keys] == ["A", "B"]
+    assert [k.password for k in mgr.hot.discard.keys] == ["A"]
 
 
 def test_discard_previous_passwords_hidden_in_schema() -> None:

@@ -32,6 +32,7 @@ import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { UsageTable } from "@/components/data-usage/usage-table";
+import { useDiscardDataPack } from "@/components/metadata/discard-data-pack-card"; // (fork)
 import { useDiscardMovieNfo } from "@/components/metadata/discard-movie-nfo-card"; // (fork)
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useDataUsage } from "@/hooks/use-data-usage";
@@ -117,6 +118,7 @@ export function DataUsagePanel() {
   });
 
   const discardNfo = useDiscardMovieNfo(); // (fork)
+  const discardPack = useDiscardDataPack(); // (fork) 存量弃置片补写数据包与缓存包
 
   function toggleItem(key: string) {
     setSelected((prev) => {
@@ -224,6 +226,14 @@ export function DataUsagePanel() {
           onClick={() => void discardNfo.start()}
         >
           {discardNfo.label}
+        </Button>
+        <Button
+          size="xs"
+          variant="default"
+          loading={discardPack.pending}
+          onClick={() => void discardPack.start()}
+        >
+          {discardPack.label}
         </Button>
       </Group>
       {discardNfo.dialog}

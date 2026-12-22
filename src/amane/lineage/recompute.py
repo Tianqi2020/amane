@@ -20,14 +20,17 @@ import json
 from collections.abc import Mapping, Sequence
 from compression import zstd
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.rating import compute_rating, score_counts_from_raw
+from ..aggregate.unmask import wildcard_equal
 from ..enums import MetadataField
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
 from . import append_only as ao
-from .image_drift import image_drift
+from .image_drift import Materialized, image_drift
 
 if TYPE_CHECKING:
     from ..config import RatingConfig
@@ -225,6 +228,12 @@ class Comparison:
     source_changes: dict[str, dict[str, str | None]] = field(default_factory=dict)
     """值没变、来源变了的字段 (库里记着取自旧 NFO 或这次身份核对挡在外面的站, 重算后取自别的站): 字段 -> ``{stored, candidate}`` 来源名.
     采用后写库刮削把来源改记成现在的站, 所以也算 ``differs``."""
+    identity_marks: list[str] = field(default_factory=list)
+    """(fork) 库里还留着以前用旧 NFO 当证人判出来的排除 / 搁置标记的站 (``voided_witness_marks``): 重算结果「相同」时没有任何东西去改写库里的标记;
+    算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定, 或 (旧 NFO 与别的站一起判的、这次照旧沿用的) 去掉旧 NFO 这个依据."""
+    unmask_records: list[str] = field(default_factory=list)
+    """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
+    采用 (离线刮削) 时补记."""
     legacy_reviews: list[str] = field(default_factory=list)
     """库里还留着的旧 NFO 判定行 (非人工处理、不是聚合规则待审、字段没锁) 的字段: 按新规则 (旧 NFO 不参与判断) 这些行会结案; 采用后写库刮削的 ``replace_nfo_reviews`` 才真正清掉它们."""
     stale_costars: list[str] = field(default_factory=list)
@@ -238,6 +247,42 @@ def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:
     return frozenset(sites)
 
 
+GATE_REJECTED_PREFIX = "gate_rejected:"
+"""字段笔记的写法 ``gate_rejected:<来源键>:<理由>`` (``aggregate/engine.py`` 的 ``GATE_REJECTED_NOTE``)."""
+
+
+def _gate_rejection(outcome: SandboxOutcome, name: str, stored: Any, candidate: Any) -> dict[str, str]:
+    """(fork, 12-21) 候选是空、且库里这个值正是登记过的规则闸门明确拒绝的 (字段笔记 ``gate_rejected:<来源>:<理由>``, 那个来源快照里的值与库里的
+    是同一个): 返回 ``{"gate_rejected": 那一条的理由}``, 自动重跑采用时这类「有值变空」照常采用 (``handlers/rule_rerun.py::lost_fields``).
+
+    仍留给人审的 (返回空): 来源没了 / 抓取失败; 闸门拒的是别的值; 官方来源也给过这个值 (官方给的被拒多半是规则判错)."""
+    if candidate not in (None, "", [], {}):
+        return {}
+    snapshots: Mapping[str, Any] = getattr(outcome, "written_raw", None) or {}
+    keys = sorted(snapshots, key=len, reverse=True)  # 键可能带语言 (``r18dev:jp``), 先认长的
+    reasons: list[str] = []
+    for note in (getattr(outcome, "field_notes", None) or {}).get(name, ()):
+        if not note.startswith(GATE_REJECTED_PREFIX):
+            continue
+        body = note.removeprefix(GATE_REJECTED_PREFIX)
+        key = next((k for k in keys if body.startswith(f"{k}:")), None)
+        if key is None or not _same_value(stored, snapshots[key].get(name)):
+            continue
+        if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES:
+            return {}
+        reasons.append(body.removeprefix(f"{key}:"))
+    return {"gate_rejected": reasons[0]} if reasons else {}
+
+
+def _same_value(stored: Any, refused: Any) -> bool:
+    """来源的值与库里的值是同一个名字: 只有写法不同 (全半角 / 大小写 / 简繁), 或库里存的是来源打码写法还原后的 (「女子●生」存成「女子校生」, 通配对得上)."""
+    ours, theirs = _text(stored), _text(refused)
+    if ours is None or theirs is None:
+        return False
+    a, b = match_key(ours), match_key(theirs)
+    return a == b or wildcard_equal(b, a)
+
+
 def compare(
     stored: Metadata,
     outcome: SandboxOutcome,
@@ -247,6 +292,8 @@ def compare(
     raw: Mapping[str, Any] | None = None,
     facet_preview: Mapping[str, Any] | None = None,
     legacy_review_fields: Sequence[str] = (),
+    materialized: Materialized | None = None,
+    stored_unmask: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     stale_costar_names: Sequence[str] = (),
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异; 值没变但来源从旧 NFO 或被挡的站改成别的站、或有按新规则要结案的旧 NFO 判定行, 也算) >
@@ -271,6 +318,7 @@ def compare(
             **({"spelling_only": True} if spelling else {}),
             # (fork) 候选里还有定不下的打码处: 列出候选写法, 采用后进「打码还原」审核由人定
             **({"unmask_review": outcome.unmask_review[name]} if name in outcome.unmask_review else {}),
+            **_gate_rejection(outcome, name, have[name], want[name]),
         }
         if lock_name(name) in locked_now:
             result.locked.append(name)
@@ -278,7 +326,7 @@ def compare(
         result.changed.append(name)
         if spelling:
             result.spelling_only.append(name)
-    for name, diff in image_drift(stored, outcome.metadata, locked_now).items():  # (fork)
+    for name, diff in image_drift(stored, outcome.metadata, locked_now, materialized=materialized).items():  # (fork)
         result.detail[name] = diff
         result.changed.append(name)
     stored_sources = dict(getattr(stored, "field_sources", None) or {})
@@ -296,8 +344,25 @@ def compare(
                 continue
             result.source_changes[name] = {"stored": was, "candidate": now}
     result.legacy_reviews = sorted({f for f in legacy_review_fields if lock_name(f) not in locked_now})
+    result.identity_marks = sorted(getattr(outcome, "voided_witness_marks", None) or ())
+    if stored_unmask is not None:  # (fork) None = 调用方没给库里的记录, 不比
+        result.unmask_records = sorted(
+            name
+            for name, spans in (getattr(outcome, "unmask_spans", None) or {}).items()
+            if lock_name(name) not in locked_now
+            and name not in blocked
+            and {(item["start"], item["masked"]) for item in spans}
+            - {(item.get("start"), item.get("masked")) for item in stored_unmask.get(name, ())}
+        )
     result.stale_costars = sorted(set(stale_costar_names))
-    if result.changed or result.source_changes or result.legacy_reviews or result.stale_costars:
+    if (
+        result.changed
+        or result.source_changes
+        or result.legacy_reviews
+        or result.identity_marks
+        or result.unmask_records
+        or result.stale_costars
+    ):
         result.status = "differs"
     elif labels:
         result.status = "needs_model"
@@ -425,6 +490,10 @@ def candidate_digest(cmp: Comparison) -> str:
         body["_sources"] = cmp.source_changes
     if cmp.legacy_reviews:
         body["_legacy_reviews"] = cmp.legacy_reviews
+    if cmp.identity_marks:
+        body["_identity_marks"] = cmp.identity_marks
+    if cmp.unmask_records:
+        body["_unmask_records"] = cmp.unmask_records
     if cmp.stale_costars:
         body["_stale_costars"] = cmp.stale_costars
     text = json.dumps(body, ensure_ascii=False, default=str, sort_keys=True)
@@ -454,11 +523,12 @@ def result_row(
         {
             "source_changes": cmp.source_changes,
             "legacy_reviews": cmp.legacy_reviews,
+            "unmask_records": cmp.unmask_records,
             "stale_costars": cmp.stale_costars,
         }
         if cmp is not None
         and cmp.status == "differs"
-        and (cmp.source_changes or cmp.legacy_reviews or cmp.stale_costars)
+        and (cmp.source_changes or cmp.legacy_reviews or cmp.unmask_records or cmp.stale_costars)
         else {}
     )
     return {
@@ -506,6 +576,8 @@ async def previous_needs_model(store: LineageStore, metadata_ids: Sequence[int])
 
 async def needs_model_movie_ids(store: LineageStore, prefix: str) -> set[int]:
     """当前结果行里「要模型」标签以 ``prefix`` 开头的片 (如 ``translate`` = 上次重算因为没开模型而没法翻译的片)."""
+    if not Path(store.path).exists():  # (fork) 第二层还没建: 没有结果行, 不为查一下去建库
+        return set()
     conn = await store.connection()
     async with conn.execute(
         f"SELECT metadata_id FROM {RESULTS} WHERE superseded_by IS NULL AND status = 'needs_model' "
@@ -552,6 +624,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["voided_witness_marks"] = unpacked.get("voided_witness_marks", [])
         out["source_changes"] = unpacked.get("source_changes", {})
         out["legacy_reviews"] = unpacked.get("legacy_reviews", [])
+        out["unmask_records"] = unpacked.get("unmask_records", [])
         out["stale_costars"] = unpacked.get("stale_costars", [])
     return out
 

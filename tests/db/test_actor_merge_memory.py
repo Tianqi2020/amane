@@ -198,6 +198,36 @@ async def test_generic_credit_follows_the_full_name_from_other_sites(
     assert await _film(repo, "SGA-073") == ([expected], [expected])
 
 
+@pytest.mark.parametrize(
+    ("others", "expected"),
+    [
+        pytest.param({"dmm": ["Alice（鈴木ありす）"]}, "鈴木ありす", id="别的站给同一个写法加了括号: 归括号里的人"),
+        pytest.param(
+            {"dmm": ["Alice（鈴木ありす）"], "javbus": ["Arisu（鈴木ありす）"], "waap": ["鈴木ありす"]},
+            "鈴木ありす",
+            id="几个站都指向同一人, 括号外的写法另有人当别名: 仍归括号里的人",
+        ),
+        pytest.param({"javbus": ["Arisu（鈴木ありす）"]}, "Alice", id="一个署名里两个写法指向不同的人: 不算佐证"),
+        pytest.param({"dmm": ["Alice（鈴木ありす）", "Alice（月乃ルナ）"]}, "Alice", id="括号指向两个人: 不猜"),
+        pytest.param({"dmm": ["Alice（仮）"]}, "Alice", id="括号里是注记: 不算写法"),
+        pytest.param({"local_nfo": ["Alice（鈴木ありす）"]}, "Alice", id="只有旧 NFO 写了括号: 不算"),
+        pytest.param({"javbus": ["Arisu"]}, "月乃ルナ", id="只有另一位的别名: 照旧归她"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_bracketed_credit_from_other_sites_settles_a_shared_name(
+    repo: Repository, others: dict[str, list[str]], expected: str
+) -> None:
+    """名单只写共用的写法「Alice」(重复建档的展示名, 另有两位当别名); 别的站的署名带括号时, 括号内外是同一个人."""
+    await _actor(repo, "Alice", aliases=["鈴木ありす"])
+    await _actor(repo, "鈴木ありす", aliases=["Alice"])
+    await _actor(repo, "月乃ルナ", aliases=["Alice", "Arisu"])
+    raw: dict[str, dict[str, object]] = {"waap": {"actors": ["Alice"]}}
+    raw |= {site: {"actors": [*names]} for site, names in others.items()}
+    await repo.upsert_metadata("QBD-011", actors=["Alice"], raw=raw)
+    assert await _film(repo, "QBD-011") == ([expected], [expected])
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_shared_credit_ignores_a_witness_already_credited_in_the_film(repo: Repository) -> None:
     """名单里另有她的署名 (展示名): 别的站写的她的别名不能再把共用的写法也拉到她身上, 两个人照旧是两个人."""
@@ -346,3 +376,61 @@ async def test_merged_spelling_stays_with_the_merge_target_on_rescrape(repo: Rep
 def test_merged_names_of_reads_only_this_film(changes: list[MetadataFacetChange], expected: dict[str, str]) -> None:
     record = MergeRecord(canonical="乙", sources=["甲"], changes=changes)
     assert merged_names_of(record, 1) == expected
+
+
+@pytest.mark.parametrize(
+    ("release", "listed", "expected"),
+    [
+        pytest.param("2010-01-01", False, "桃々", id="比她所有页面早得多, 页面也不列: 不归她"),
+        pytest.param("2010-01-01", True, "山田桃香", id="她的页面列着这部片"),
+        pytest.param("2021-06-01", False, "山田桃香", id="在她页面的年代里"),
+        pytest.param(None, False, "山田桃香", id="没有发行日, 比不出来"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_weak_alias_credit_needs_support_from_her_pages(
+    repo: Repository, release: str | None, listed: bool, expected: str
+) -> None:
+    actor_id = await _actor(repo, "山田桃香", aliases=["桃々"])
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        numbers = ["WEAK-001"] if listed else ["ZZZ-001"]
+        actor.raw = {"sougouwiki": {"name": "山田桃香", "film_numbers": numbers, "films_oldest": "2021-01-01"}}
+        session.add(actor)
+        await session.commit()
+    raw: dict[str, dict[str, object]] = {"dmm": {"actors": [{"name": "桃々"}]}}
+    preview = await repo.preview_facet_names("WEAK-001", None, {"actors": ["桃々"], "release": release}, raw=raw)
+    assert preview["actors"] == [expected]
+    await repo.upsert_metadata(number="WEAK-001", actors=["桃々"], raw=raw, release=release)
+    assert await _film(repo, "WEAK-001") == ([expected], [expected])
+
+
+@pytest.mark.parametrize(
+    ("display", "alias", "credit", "sites", "locked", "expected"),
+    [
+        pytest.param("ＡＩＫＡ", None, "AIKA", [], False, "ＡＩＫＡ", id="署名与展示名只差全半角"),
+        pytest.param("山田桃香", "桃々", "桃々", [], True, "山田桃香", id="用户锁了别名"),
+        pytest.param("山田桃香", "桃々", "桃々", ["桃々（佐藤うみ）"], False, "桃々", id="别的站写明是另一位"),
+        pytest.param("山田桃香", "桃々", "桃々", ["桃々（山田桃香）"], False, "山田桃香", id="别的站写明就是她"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_weak_alias_rule_only_splits_real_aliases(
+    repo: Repository, display: str, alias: str | None, credit: str, sites: list[str], locked: bool, expected: str
+) -> None:
+    """(审查第 3 轮) 影片比她所有页面早得多、页面也不列时, 哪些署名拆、哪些不拆."""
+    actor_id = await _actor(repo, display, aliases=[alias] if alias else [])
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        actor.raw = {"sougouwiki": {"name": display, "film_numbers": ["ZZZ-001"], "films_oldest": "2021-01-01"}}
+        actor.locked_fields = ["aliases"] if locked else []
+        session.add(actor)
+        await session.commit()
+    raw: dict[str, dict[str, object]] = {"dmm": {"actors": [{"name": credit}]}}
+    raw |= {"javdb": {"actors": [{"name": n} for n in sites]}} if sites else {}
+    preview = await repo.preview_facet_names("WEAK-001", None, {"actors": [credit], "release": "2010-01-01"}, raw=raw)
+    assert preview["actors"] == [expected]
+    await repo.upsert_metadata(number="WEAK-001", actors=[credit], raw=raw, release="2010-01-01")
+    assert await _film(repo, "WEAK-001") == ([expected], [expected])

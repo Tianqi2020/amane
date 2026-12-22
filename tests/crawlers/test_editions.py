@@ -151,7 +151,7 @@ class TestPickByDuration:
                 _SDDE_STANDARDS,
                 _SDDE_SPECIALS,
                 145,
-                ("1sdde00733", EditionKind.STANDARD),
+                ("1sdde733", EditionKind.STANDARD),  # (fork) 最接近优先: 实体 145 差 0, 配信 149 差 4
                 id="sdde733-145-both-standards",
             ),
             # FSDSS-887: 有 180 分的 SP 版, 文件 133 分 = 普通版, 不换.
@@ -267,13 +267,13 @@ class TestPickByDuration:
                 ("cawb00078", EditionKind.SPECIAL),
                 id="other-number",
             ),
-            # 普通 120 / 特典 125 的文件 123.7: 特典版单独贴合, 但两版只差 5 分 (<= 2 x 窗口 3.75), 分不开 -> 回落: 普通版在容差内, 选普通版 (不换).
+            # 普通 120 / 特典 125 的文件 123.7: 两版只差 5 分 (<= 2 x 窗口 3.75), 分不开; 特典版更近 2.4 分 (>= 1 分), 选特典版 (fork: 最接近优先).
             pytest.param(
                 [_p("x00020", 120)],
                 [_p("x00020v", 125, "v")],
                 123.7,
-                ("x00020", EditionKind.STANDARD),
-                id="indistinguishable-falls-back-to-standard",
+                ("x00020v", EditionKind.SPECIAL),
+                id="indistinguishable-but-clearly-closer",
             ),
             # 两版刚好能分开 (差 > 2 x 窗口): 特典版贴合就选特典版. 130 与 120 差 10 分 > 2 x max(3, 3.9) = 7.8.
             pytest.param(
@@ -282,6 +282,65 @@ class TestPickByDuration:
                 129,
                 ("x00021v", EditionKind.SPECIAL),
                 id="distinguishable-picks-the-special",
+            ),
+            # (fork) M7: 容差内最接近的最优先. 同一档口径里普通版与特典版都吻合时, 谁的片长更接近文件选谁.
+            # 普通 100 / 特典 120, 文件 118: 特典版 (差 2) 比普通版 (差 18, 不在紧窗口) 近, 选特典版.
+            pytest.param(
+                [_p("x00030", 100)],
+                [_p("x00030v", 120, "v")],
+                118,
+                ("x00030v", EditionKind.SPECIAL),
+                id="closest-special",
+            ),
+            # 容差档 (都不贴合): 普通 100 / 特典 112, 文件 108 (用户容差 10.8): 特典差 4, 普通差 8 -> 特典更近.
+            pytest.param(
+                [_p("x00031", 100)],
+                [_p("x00031v", 112, "v")],
+                108,
+                ("x00031v", EditionKind.SPECIAL),
+                id="tolerance-closer-special",
+            ),
+            # 容差档反过来: 文件 103, 普通差 3 (贴合), 特典差 9 -> 普通版.
+            pytest.param(
+                [_p("x00032", 100)],
+                [_p("x00032v", 112, "v")],
+                103,
+                ("x00032", EditionKind.STANDARD),
+                id="closer-standard",
+            ),
+            # 配信不再压过更接近: 配信普通 149 / 实体普通 145, 文件 145 -> 实体普通版.
+            pytest.param(
+                [_p("d00033", 149), _p("m00033", 145, service="mono")],
+                [],
+                145,
+                ("m00033", EditionKind.STANDARD),
+                id="closer-mono-beats-digital",
+            ),
+            # 差距相同: 实体版先于配信版 (同一版次).
+            pytest.param(
+                [_p("d00034", 148), _p("m00034", 152, service="mono")],
+                [],
+                150,
+                ("m00034", EditionKind.STANDARD),
+                id="tie-prefers-mono",
+            ),
+            # 差距相同且是不同版次 (普通 100 / 特典 120, 文件 110, 可分开): 分不出, 不换.
+            pytest.param([_p("x00035", 100)], [_p("x00035v", 120, "v")], 110, None, id="tie-different-editions"),
+            # 分不开的一对 (普通 120 / 特典 125) 都贴合, 文件 122.8 (普通差 2.8, 特典差 2.2, 相差 36 秒 < 1 分): 不换, 保持普通版.
+            pytest.param(
+                [_p("x00036", 120)],
+                [_p("x00036v", 125, "v")],
+                122.8,
+                ("x00036", EditionKind.STANDARD),
+                id="indistinguishable-within-1min",
+            ),
+            # 同一对, 文件 124.4 (普通差 4.4 不贴合, 特典差 0.6): 相差 3.8 分 >= 1 分, 特典版更近.
+            pytest.param(
+                [_p("x00037", 120)],
+                [_p("x00037v", 125, "v")],
+                124.4,
+                ("x00037v", EditionKind.SPECIAL),
+                id="indistinguishable-far-margin",
             ),
             # 普通版没有片长 / 没有任何吻合.
             pytest.param([_p("x00008", None)], [], 100, None, id="no-runtime"),

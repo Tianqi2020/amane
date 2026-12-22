@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Collection, Mapping
+from datetime import date
 from typing import TYPE_CHECKING
 
 from sqlalchemy import event
@@ -17,12 +18,15 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..aggregate.actor_dup import normalize_provider_ids
-from ..enums import ActorGender
+from ..aggregate.actor_identity import fold_number
+from ..aggregate.name_strength import is_weak_name
+from ..enums import ActorField, ActorGender
 from ..parsing.actor_name import year_marked_base  # (fork)
 from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
-from .models import Actor, ActorAlias, MetadataActor
+from .actor_person import locked_fields_of
+from .models import Actor, ActorAlias, ActorIdentityRecord, MetadataActor
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -269,17 +273,67 @@ async def _alias_holders_are_one_person(session: AsyncSession, ids: set[int]) ->
     return holders_are_one_person(found, aliases_of)
 
 
+WEAK_ALIAS_MARGIN_DAYS = 365
+"""影片早于她各页面最早作品超过这么多天, 只靠弱名别名的署名就不归她 (``weak_alias_unbacked``)."""
+
+
+async def weak_alias_unbacked(
+    session: AsyncSession,
+    actor: Actor,
+    name: str,
+    number: str,
+    release: str | None,
+    co_names: Collection[str] = (),
+) -> bool:
+    """(fork, 用户 12-22) 署名只靠太短的别名 (``桃々`` ``えみ``, ``is_weak_name``) 归到她名下, 而她的页面都不支持这部片:
+    没有一页列着它, 它又比每一页最早的作品早一年以上. 同名的人多, 这样的别名说明不了是她. 页面没有日期可比时返回 ``False``.
+
+    (审查第 3 轮) 署名与展示名只差写法 (全半角等, 比对键相同) 不算别名; 用户锁了别名的不拆; ``co_names`` (同一个署名括号里、别的站写的别的写法)
+    有一个就是她的名字时有佐证, 不拆 —— 写的是另一位时照样要看页面支不支持."""
+    key_name = compute_match_key(name)
+    if key_name == compute_match_key(actor.name) or not is_weak_name(name) or not release:
+        return False
+    if ActorField.ALIASES in locked_fields_of(actor):
+        return False
+    if co_keys := {compute_match_key(n) for n in co_names} - {key_name, ""}:
+        mine = (await session.exec(select(ActorAlias.match_key).where(ActorAlias.actor_id == actor.id))).all()
+        if co_keys & {compute_match_key(actor.name), *mine}:
+            return False
+    wrong = {
+        site
+        for site, status in (
+            await session.exec(
+                select(ActorIdentityRecord.site, ActorIdentityRecord.status).where(
+                    ActorIdentityRecord.actor_id == actor.id
+                )
+            )
+        ).all()
+        if status in ("foreign", "suspect")
+    }
+    pages = [page for site, page in (actor.raw or {}).items() if isinstance(page, dict) and site not in wrong]
+    key = fold_number(number)
+    if any(fold_number(str(n)) == key for page in pages for n in page.get("film_numbers") or []):
+        return False
+    oldest = [str(day)[:10] for page in pages if (day := page.get("films_oldest"))]
+    try:
+        first = min(date.fromisoformat(day) for day in oldest)
+        return (first - date.fromisoformat(release[:10])).days > WEAK_ALIAS_MARGIN_DAYS
+    except ValueError:  # 没有日期 (空列表) 或日期不完整: 比不出来
+        return False
+
+
 async def generic_witness(
-    session: AsyncSession, name: str, candidates: Collection[str], taken: Collection[str] = ()
+    session: AsyncSession, name: str, candidates: Collection[tuple[str, ...]], taken: Collection[str] = ()
 ) -> str | None:
     """(fork) 共用署名的佐证: ``name`` 指向不止一位演员 (除展示名实体外至少有两位演员当别名, 与 ``actor_stage_name.alias_is_shared`` 同口径;
-    或是一位演员的展示名、另有演员当别名) 时, ``candidates`` (同片网上来源名单里的别的名字) 里恰有一位演员 (按展示名或别名认)
+    或是一位演员的展示名、另有演员当别名) 时, ``candidates`` (同片网上来源名单里的别的署名, 每个是括号内外的几个写法) 里恰有一位演员 (按展示名或别名认)
     把 ``name`` 当别名, 就返回她的展示名; 否则 ``None``. 只写名不写姓的官方署名 (``ゆり``) 说明不了是谁, 别的站同一部片写的全名
     (``紗々原ゆり``) 能; 同一个写法分属两条演员时, 同片别的站写的那一位的名字同样能. ``taken`` 是这部片名单里别的署名:
     展示名就是其中之一的演员已经另有署名, 不拿来当佐证.
 
     能当佐证的名字要能分出是谁: 与 ``name`` 只是写法不同 (比对键相同: 全角 / 半角、大小写、异体字, ``ＡＳＵＫＡ`` 之于 ``ASUKA``)
-    的不算 (说的还是这个写法); 它本身也是展示名实体的写法、或同时是几位共用者的写法 (``香月みお`` 同是展示名实体与别名拥有者的别名) 的也不算."""
+    的不算 (说的还是这个写法); 它本身也是展示名实体的写法、或同时是几位共用者的写法 (``香月みお`` 同是展示名实体与别名拥有者的别名) 的也不算.
+    一个署名里的几个写法 (``Arisu（鈴木ありす）``) 是同一个人: 只认每个写法都指向的那位, 指向的人互相矛盾时整个署名不算."""
     owners = {int(i) for i in (await session.exec(select(ActorAlias.actor_id).where(ActorAlias.name == name))).all()}
     display = (await session.exec(select(Actor.id).where(Actor.name == name))).first()
     others = owners - {display}
@@ -294,9 +348,11 @@ async def generic_witness(
     key = compute_match_key(name)
     pool = others | ({display} if display is not None else set())
     found: set[int] = set()
-    witnesses = [c for c in candidates if c != name and compute_match_key(c) != key]
-    for holders in (await _actor_ids_holding_each(session, witnesses)).values():
-        pointed = holders & pool
+    witnesses = [[s for s in credit if s != name and compute_match_key(s) != key] for credit in candidates]
+    holding = await _actor_ids_holding_each(session, [s for credit in witnesses for s in credit])
+    for credit in witnesses:
+        known = [holding[s] for s in credit if s in holding]
+        pointed = set.intersection(*known) & pool if known else set()
         if len(pointed) == 1 and pointed <= others:
             found |= pointed
     found -= elsewhere

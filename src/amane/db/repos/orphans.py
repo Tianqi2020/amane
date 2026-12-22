@@ -31,6 +31,7 @@ from ..models import (
     FacetDedupStatus,
     FacetKind,
     FacetRule,
+    FacetRuleOrigin,
     Metadata,
     MetadataActor,
     MetadataDirector,
@@ -193,12 +194,17 @@ _USER_REVIEW_STATUSES: Final = frozenset(
 async def _rule_and_review_names(
     session: AsyncSession, kinds: Collection[FacetKind]
 ) -> tuple[dict[FacetKind, set[str]], dict[FacetKind, set[str]], dict[FacetKind, set[str]]]:
-    """分类规则 (别名 / 屏蔽) 与重名查重记录里出现过的名字, 按种类. (fork) 查重记录只算判过 / 执行过的 (``UNJUDGED_REVIEW_STATUSES`` 不算);
+    """分类规则 (别名 / 屏蔽, 不含 r18dev 自动生成的; 12-21 审计 P4) 与重名查重记录里出现过的名字, 按种类. (fork) 查重记录只算判过 / 执行过的 (``UNJUDGED_REVIEW_STATUSES`` 不算);
     第三项只算用户判过的 (``_USER_REVIEW_STATUSES``)."""
     conn = await session.connection()
     rule_names: dict[FacetKind, set[str]] = {}
     for kind, source, target in (
-        await conn.execute(select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)))
+        await conn.execute(
+            select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)).where(
+                col(FacetRule.origin)
+                != FacetRuleOrigin.R18DEV  # (fork) 自动生成的规则不是「用户动过」, 不保护没有影片的实体
+            )
+        )
     ).all():
         if kind in kinds:
             bucket = rule_names.setdefault(kind, set())
@@ -318,7 +324,7 @@ async def scan_orphans(
     「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算, (fork) 别名是另一位演员的展示名时不算: 影片挂的是那一位); 二者有一即保留.
     「用户动过」(任一成立即保留, 拿不准一律算动过):
     - 收藏 (``is_favorite``): 导演 / 标签 / 制作商 / 发行商 / 系列;
-    - 出现在分类规则 (``FacetRule`` 的源名或目标名) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
+    - 出现在分类规则 (``FacetRule`` 的源名或目标名; r18dev 自动生成的规则不算) 或重名查重记录 (``FacetDedupReview``) 里: 全部种类;
       (fork) 查重自动生成、还没人判过的待审与撤回的记录不算 (``UNJUDGED_REVIEW_STATUSES``); 整类清理演员时自动合并的记录也不算;
     - 演员: 挂过用户标签 (``ActorUserTag``)、有锁定字段 (手动改过人物字段 / 头像都会加锁)、被明确列入某个演员推送任务、
       用户认定过某站可信 (fork, ``ActorTrustedSite``)、(fork) 名字或别名在待审共演里、有硬证据的变性 / 伪娘标记;

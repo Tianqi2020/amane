@@ -11,6 +11,8 @@
    (这样的存量由 ``handlers/actor_site_backfill.py::queue_avbase_credit_backfill`` 排 avbase 重刮补齐, 补齐后再按本规则定名).
    这条有两道护栏 (调用方传入当前展示名 ``display`` 时生效): 展示名要出现在两站任一页面的别名里 (证明是同一个人改的名, 不是两个人);
    官方出演者栏 (DMM) 现在仍署着展示名的不改 (影片署名还在用这个名字, 归官方署名的规则 ``official_cast.decide_official_name`` 管).
+   展示名本身就是这个一致的主名时不用护栏 (结果就是不改): 护栏不能把「已经是现艺名」判成不通过再退到第 3 条改回旧名,
+   否则每重算一遍来回翻 (审计 P2: 结果不能以当前展示名为输入翻转).
 3. sougouwiki 页面跳转到的页面名 (``ActorMetadata.current_name``).
 
 纯函数, 不读库. 调用方: ``handlers/actor_stage_name.py::StageNameUpdater.apply``.
@@ -73,6 +75,8 @@ def _main_name_is_safe(display: str, official_names: Sequence[str], *pages: Acto
     shown = match_key(display)
     if not shown:
         return True
+    if any(match_key(page.name) == shown for page in pages):
+        return True  # (fork, 审计 P2) 展示名本身就是两站一致的主名: 不改名, 不受官方署名与别名护栏影响 (否则 f(A)=B 而 f(B)=A, 每算一遍翻一次)
     if any(match_key(n) == shown for n in official_names):
         return False
     return any(match_key(n) == shown for page in pages for n in (page.name, page.current_name, *page.aliases) if n)

@@ -108,6 +108,7 @@ class MediaBatchRestoreNfoResponse(BaseModel):
     ambiguous: list[int] = Field(description="没有同名备份且其它备份不止一个, 未还原")
     failed: list[int] = Field(description="改名失败")
     missing: list[int] = Field(description="不存在的 id")
+    held: list[int] = Field(default_factory=list, description="番号暂停处理而跳过的 MediaFile ID")
 
 
 class MediaBatchUpdateFileMarksRequest(BaseModel):
@@ -145,6 +146,7 @@ class MediaBatchUpdateFileMarksResponse(BaseModel):
     nfo_counts: FileMarksNfoCounts
     image_counts: FileMarksImageCounts
     missing: list[int] = Field(description="不存在的 id")
+    held: list[int] = Field(default_factory=list, description="番号暂停处理而跳过的 MediaFile ID")
 
 
 class MediaBatchUpdateNfoRatingRequest(BaseModel):
@@ -170,6 +172,7 @@ class MediaBatchUpdateNfoRatingResponse(BaseModel):
     results: list[NfoRatingItem] = Field(description="每个存在的视频一项, 按请求顺序")
     counts: NfoRatingCounts
     missing: list[int] = Field(description="不存在的 id")
+    held: list[int] = Field(default_factory=list, description="番号暂停处理而跳过的 MediaFile ID")
 
 
 class MediaBatchStereoFormatRequest(BaseModel):

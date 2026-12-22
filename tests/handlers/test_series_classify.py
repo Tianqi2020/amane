@@ -11,7 +11,9 @@ from amane.crawlers.models import SeriesWork
 from amane.crawlers.r18dev.models import R18WorkTraits
 from amane.crawlers.series import SeriesCatalogSource
 from amane.crawlers.series_kinds import RULE_VERSION
+from amane.db.holds import HoldReason
 from amane.db.models import SeriesKindSource, SeriesWorkKind
+from amane.db.repos import HoldEntry
 from amane.db.repository import Repository
 from amane.handlers import SeriesKindClassifier, SeriesRefreshHandler, SeriesRefreshPayload
 from amane.llm.series_kind import KindQuestion, KindRuling
@@ -26,9 +28,11 @@ class _Judge:
         self.answers = answers or {}
         self.fail = fail
         self.batches: list[list[str]] = []
+        self.questions: list[KindQuestion] = []
 
     async def judge(self, questions: Sequence[KindQuestion]) -> list[KindRuling] | None:
         self.batches.append([q.number for q in questions])
+        self.questions.extend(questions)
         if self.fail:
             return None
         return [self.answers[q.number] for q in questions if q.number in self.answers]
@@ -389,3 +393,45 @@ async def test_llm_undecided_keeps_original_with_reason_and_is_asked_again(repo:
     assert row.kind is SeriesWorkKind.ORIGINAL and row.kind_version == 0  # 版本 0: 下次分类再问
     assert row.kind_reason is not None and "拿不准" in row.kind_reason and "缺演员证据" in row.kind_reason
     assert report.undecided == 1
+
+
+@pytest.mark.asyncio
+async def test_use_llm_false_leaves_uncertain_works_untouched(repo: Repository) -> None:
+    """(12-21 审计 P2) 规则登记的自动重跑不问模型, 规则判不出的作品原样不动 (不写「待大模型判定」); 规则判得出的照写."""
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge()
+    report = await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS), use_llm=False)
+    assert judge.batches == [] and report.asked == 0
+    kinds = await _kinds(repo, catalog_id)
+    assert kinds["BBB-001"] is SeriesWorkKind.COMPILATION
+    untouched = await _work(repo, catalog_id, "DUP-010")
+    assert untouched.kind_reason is None or "待大模型" not in untouched.kind_reason
+
+
+@pytest.mark.asyncio
+async def test_held_works_are_never_sent_to_the_model(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    baseline = _Judge()
+    await SeriesKindClassifier(repo, baseline).classify([catalog_id], _source(_TRAITS), dry_run=False)
+    asked = baseline.questions
+    target = next(q for q in asked if q.origin)
+    assert target.origin_title
+
+    # 被问的作品暂停: 整题不送
+    await repo.add_processing_holds([HoldEntry(target.number, HoldReason.OTHER)], initialize=True)
+    judge = _Judge()
+    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS))
+    assert target.number not in [q.number for q in judge.questions]
+
+    # 它的「疑似原片」暂停: 题照送, 但不带那部的番号、片名、演员
+    assert target.origin is not None
+    held = (await repo.list_processing_holds())[0]
+    assert held.id is not None
+    await repo.release_processing_hold(held.id, "x")
+    await repo.add_processing_holds([HoldEntry(target.origin, HoldReason.OTHER)])
+    judge = _Judge()
+    await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS))
+    sent = judge.questions
+    question = next(q for q in sent if q.number == target.number)
+    assert (question.origin, question.origin_title, question.origin_actors) == (None, None, ())
+    assert all(target.origin not in repr(q) for q in sent)

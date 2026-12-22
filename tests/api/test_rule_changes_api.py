@@ -17,6 +17,7 @@ from amane.lineage.rule_changes import (
     processed_before_latest_rule,
     rule_change_statuses,
 )
+from amane.lineage.rule_reruns import mark_rerun
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -79,9 +80,9 @@ async def _movie(app: FastAPI, number: str, *, judged_at: datetime | None, disca
     return movie_id
 
 
-async def _actor(app: FastAPI, name: str, *, scraped_at: datetime | None) -> int:
+async def _actor(app: FastAPI, name: str, *, scraped_at: datetime | None, site: str = "minnano") -> int:
     async with app.state.runtime.repo._write_session() as session:
-        actor = Actor(name=name)
+        actor = Actor(name=name, raw={site: {"name": name}})
         session.add(actor)
         await session.commit()
         await session.refresh(actor)
@@ -160,6 +161,19 @@ async def test_actor_pending_counts_by_last_scraped_at(client: HttpxClient, app:
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_actor_pending_reaches_zero(client: HttpxClient, app: FastAPI) -> None:
+    """没有资料站快照的演员离线重算处理不了, 不数; 整批重跑记过之后, 没盖处理时刻的 (被跳过的) 也不再算没跑完."""
+    runtime = app.state.runtime
+    await _actor(app, "旧", scraped_at=None)
+    await _actor(app, "没有快照", scraped_at=None, site="sougouwiki")
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
+    assert (status.total, status.pending) == (1, 1)
+    await mark_rerun(runtime.lineage_store, [_ACTOR.id], run_id="group:1", task_id=None)
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
+    assert (status.total, status.pending) == (1, 0)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_actor_pending_survives_task_cleanup(client: HttpxClient, app: FastAPI) -> None:
     """任务记录被清掉 (清除任务 / 保留期清理) 后, 演员的已重跑数不变: 依据是 ``Actor.last_scraped_at``, 不是任务表."""
     runtime = app.state.runtime
@@ -188,3 +202,16 @@ async def test_rule_changes_endpoint_lists_registered_rules(client: HttpxClient,
     assert items["PR142"]["total"] == 1 and items["PR142"]["pending"] == 1
     assert items["PR125"]["subject"] == "actor" and items["PR125"]["pending"] == 0
     assert items["PR125"]["effective_at"].startswith("2026-12-10T05:04")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_movie_rule_waiting_for_actors_is_pending_until_recorded(client: HttpxClient, app: FastAPI) -> None:
+    """(审查第 3 轮) 要等演员做完的影片登记: 之前那遍重算不算数, 记了已重跑才按时间看."""
+    runtime = app.state.runtime
+    await _movie(app, "WAIT-001", judged_at=_EFFECTIVE + timedelta(hours=1))
+    waits = replace(_MOVIE, id="T-WAIT", after=("T-ACTOR",))
+    (plain, status) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_MOVIE, waits))
+    assert (plain.pending, status.pending) == (0, 1)
+    await mark_rerun(runtime.lineage_store, ["T-WAIT"], run_id="r", task_id=None)
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (waits,))
+    assert status.pending == 0

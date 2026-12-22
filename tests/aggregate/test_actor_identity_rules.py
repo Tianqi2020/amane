@@ -187,12 +187,17 @@ def test_dmm_actress_id_is_work_evidence() -> None:
     assert assess_film_overlap(meta, FilmRefs(dmm_ids=frozenset({"9"}))).evidence is Evidence.NONE
 
 
-def test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable() -> None:
+def test_official_conflict_ratio_decides_foreign_and_is_configurable() -> None:
+    import dataclasses
+
     meta = ActorMetadata(name="X", film_numbers=["ZZZ-001"], films_complete=True)
     refs = build_film_refs([("AAA-001", ["a"], "2020-01-01")])
-    assert assess_film_overlap(meta, refs, IdentityRules(min_foreign_films=1)).evidence is Evidence.FOREIGN
-    held = assess_film_overlap(meta, refs)  # (fork, 用户 12-21) 默认 3 部: 只有 1 部对不上转待核对, 不判不是同一人
-    assert held.evidence is Evidence.NONE and held.detail.get("thin_zero_overlap") is True
+    conflicting = dataclasses.replace(refs, official_checkable=4, official_conflicts=("C-1", "C-2"))  # 2/4 = 50%
+    assert assess_film_overlap(meta, conflicting).evidence is Evidence.FOREIGN
+    assert assess_film_overlap(meta, conflicting, IdentityRules(foreign_conflict_ratio=0.5)).evidence is Evidence.NONE
+    assert assess_film_overlap(meta, conflicting, IdentityRules(foreign_min_conflicts=3)).evidence is Evidence.NONE
+    quiet = assess_film_overlap(meta, refs)  # 零重合本身不算冲突, 不再转待核对
+    assert quiet.evidence is Evidence.NONE and not quiet.detail.get("thin_zero_overlap")
 
 
 @pytest.mark.parametrize(
@@ -562,7 +567,7 @@ def test_simplified_spelling_variant_is_fixed_with_one_film() -> None:
 
 
 def _entry(site: str, value: str, kind: str = KIND_MONTH_DAY) -> PlaceholderEntry:
-    return PlaceholderEntry(site, kind, value, 30, 500, 1.0)
+    return PlaceholderEntry(site, kind, value, 30, 500, 20.0)
 
 
 def test_cross_check_drops_genuine_dates_and_keeps_placeholders() -> None:

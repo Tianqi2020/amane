@@ -21,7 +21,7 @@ from ...parsing import (
 )
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under
-from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
+from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
 from ..repo_types import (
     _MEDIA_SORT_COLUMNS,
     MediaFileUpdates,
@@ -164,6 +164,28 @@ class MediaRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (await session.exec(stmt)).all()
         return [(i, path, duration, mid) for i, path, duration, mid in rows if i is not None]
+
+    async def media_with_outdated_subtitles(
+        self, rule_version: int, *, library_id: int | None = None, limit: int | None = None
+    ) -> list[MediaFile]:
+        """(fork) 有外挂字幕、中字结论不是 ``rule_version`` 这一版规则判的视频文件 (还没判定过的也算), 按 id 升序; 关了字幕发现的库不算."""
+        stmt = (
+            select(MediaFile)
+            .join(Library, col(MediaFile.library_id) == col(Library.id))
+            .where(
+                col(MediaFile.has_external_subtitle).is_(True),
+                func.json_array_length(col(Library.subtitle_extensions)) > 0,
+                func.coalesce(func.json_extract(col(MediaFile.subtitle_judgement), "$.rule_version"), 0)
+                != rule_version,
+            )
+            .order_by(col(MediaFile.id))
+        )
+        if library_id is not None:
+            stmt = stmt.where(col(MediaFile.library_id) == library_id)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        async with self._session() as session:
+            return list((await session.exec(stmt)).all())
 
     async def list_media_files(
         self,

@@ -72,6 +72,7 @@ type Progress = Callable[[int, int, str], Awaitable[None]]
 
 @dataclass(slots=True)
 class WantReport:
+    held: int = 0  # (fork) 暂停处理而没有写的片数
     due: int = 0
     added: int = 0
     preexisting: int = 0
@@ -136,6 +137,9 @@ class WantExecutor:
             if self._started:
                 await self._sleep(self._uniform(self._cfg.interval_min_s, self._cfg.interval_max_s))
             self._started = True
+            if await self._repo.is_held(row.number):  # (fork) 暂停处理
+                self.report.held += 1
+                continue
             ok = await self._one(row, codes.get(row.number))
             consecutive = 0 if ok else consecutive + 1
             if consecutive >= MAX_ATTEMPTS:

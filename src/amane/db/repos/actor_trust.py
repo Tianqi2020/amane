@@ -58,7 +58,7 @@ class ActorTrustRepoMixin(ActorFieldReviewsRepoMixin):
                 by_batch.setdefault(row.batch_id, []).append(row.id)
         total = ActorCorrectionResult()
         for batch_id, ids in by_batch.items():
-            part = await self.revert_actor_corrections(batch_id, only_ids=ids)
+            part = await self.revert_actor_corrections(batch_id, only_ids=ids, trusted_site=site)
             total.done += part.done
             total.skipped += part.skipped
         return total

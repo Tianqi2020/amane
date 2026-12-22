@@ -406,17 +406,6 @@ def tight(product: EditionProduct, file_duration: FileDuration) -> bool:
     return tight_runtime(product.runtime, file_duration)
 
 
-def _distinguishable(product: EditionProduct, standards: Sequence[EditionProduct]) -> bool:
-    """商品片长与所有普通版片长之差都大于 2 倍贴合窗口: 两个版本从片长上能分开. 否则贴合只是巧合 (普通 120 / 特典 125 的文件 123.7 分)."""
-    for standard in standards:
-        if standard.runtime is None or standard.runtime <= 0 or product.runtime is None:
-            continue
-        window = tight_window(max(standard.runtime, product.runtime))
-        if abs(product.runtime - standard.runtime) <= 2 * window:
-            return False
-    return True
-
-
 def classify(product: EditionProduct, standards: Sequence[EditionProduct]) -> EditionKind:
     """商品的版次.
 
@@ -451,24 +440,54 @@ def _gap(product: EditionProduct, file_duration: FileDuration) -> float:
     return abs((product.runtime or 0) * 60.0 - file_duration.seconds)
 
 
-def _order(product: EditionProduct, file_duration: FileDuration) -> tuple[float, bool, str]:
-    return (_gap(product, file_duration), product.service != "digital", product.product_id)
+_TIE_SECONDS = 1.0
+"""两个候选与文件的片长差在这个秒数内算「差距相同」."""
+_AMBIGUOUS_SECONDS = 60.0
+"""片长分不开的两个版次, 离文件的差距相差不超过这么多秒就分不出谁更接近, 不换版."""
 
 
-def _best_standard(standards: Sequence[EditionProduct], file_duration: FileDuration) -> EditionPick:
-    # 配信优先 (与 r18.dev 的主行选择一致), 其次最接近.
-    best = min(standards, key=lambda s: (s.service != "digital", _gap(s, file_duration), s.product_id))
-    return EditionPick(best, EditionKind.STANDARD)
+def _pool_pick(pool: Sequence[tuple[EditionProduct, EditionKind]], file_duration: FileDuration) -> EditionPick | None:
+    """(fork) 同一档口径里的候选 (普通版与内容不同的版次一起) 选片长最接近文件的; 没有结论返回 ``None``.
 
-
-def _single_edition(
-    picks: Sequence[tuple[EditionProduct, EditionKind]], file_duration: FileDuration
-) -> EditionPick | None:
-    """候选都是同一个版次 (同一版次的配信与实体算一个) 时取最接近的 (配信优先), 否则 ``None``: 分不出该是哪一个就不选."""
-    if not picks or not _one_edition([p for p, _ in picks]):
+    - 差距相同 (``_TIE_SECONDS`` 内) 且是不同版次: 分不出, 不选 (调用方保持原来的选择).
+    - 差距相同的是同一版次的实体与配信: 实体 (非 ``digital``) 先; 再按商品编号.
+    - 与最接近的候选不是同一版次、片长又分不开 (差不超过 2 倍贴合窗口, 见 ``_roughly_same_length``) 的候选, 离文件的差距相差不到
+      ``_AMBIGUOUS_SECONDS`` 时, 贴合只是巧合: 最接近的是普通版就选它; 是特典 / 分割版而对手里有普通版则退回最接近的普通版;
+      两个都不是普通版就不选.
+    """
+    items = sorted(pool, key=lambda item: (_gap(item[0], file_duration), item[0].product_id))
+    top = _gap(items[0][0], file_duration)
+    tied = [item for item in items if _gap(item[0], file_duration) - top <= _TIE_SECONDS]
+    if len({kind is EditionKind.STANDARD for _, kind in tied}) > 1 or not _one_edition([p for p, _ in tied]):
         return None
-    product, kind = min(picks, key=lambda item: _order(item[0], file_duration))
-    return EditionPick(product, kind)
+    best, best_kind = min(tied, key=lambda item: (item[0].service == "digital", item[0].product_id))
+    for other, other_kind in items:
+        if (other, other_kind) in tied:
+            continue
+        if _gap(other, file_duration) - top > _AMBIGUOUS_SECONDS:
+            break
+        if _same_edition(best, best_kind, other, other_kind):
+            continue
+        if _roughly_same_length(best, other):
+            if best_kind is EditionKind.STANDARD:
+                continue
+            if other_kind is EditionKind.STANDARD:
+                return EditionPick(other, EditionKind.STANDARD)
+            return None
+    return EditionPick(best, best_kind)
+
+
+def _same_edition(a: EditionProduct, a_kind: EditionKind, b: EditionProduct, b_kind: EditionKind) -> bool:
+    if (a_kind is EditionKind.STANDARD) != (b_kind is EditionKind.STANDARD):
+        return False
+    return a_kind is EditionKind.STANDARD or _one_edition([a, b])
+
+
+def _roughly_same_length(a: EditionProduct, b: EditionProduct) -> bool:
+    """两个商品的片长差不超过 2 倍贴合窗口 (从片长上分不开). 缺片长时当作分得开."""
+    if not a.runtime or not b.runtime:
+        return False
+    return abs(a.runtime - b.runtime) <= 2 * tight_window(max(a.runtime, b.runtime))
 
 
 def pick_by_duration(
@@ -476,28 +495,27 @@ def pick_by_duration(
 ) -> EditionPick | None:
     """按文件片长选商品; 没有结论返回 ``None`` (调用方保持原来的选择). 内容相同的包装版与重制版从不参与换版.
 
-    先用紧的口径 (``tight``, 差不超过 ``max(3 分, 3%)``): 用户设的容差 (默认 10%) 宽到普通版和特典版会同时吻合, 分不出文件是哪一个.
+    (fork) 容差内最接近的最优先 (用户 12-21: 「如果有多部在容差范围以内，最接近的最优先」). 分两档口径, 先紧后宽:
 
-    1. 有普通版贴合: 选它 (配信优先, 其次最接近).
-    2. 否则内容不同的版次 (特典版 / 分割版) 里贴合的: 恰好一个版次 (同一版次的配信与实体算一个) 才选它; 多个不同版次同时贴合不换.
-       贴合还要求该版次与所有普通版的片长之差大于 2 倍贴合窗口 (两版能分开); 分不开的不算贴合, 走第 3 条.
-    3. 都不贴合时回落到用户的容差: 普通版吻合选普通版; 否则内容不同的版次里吻合的, 同样要求恰好一个版次; 否则不换.
+    1. 紧窗口 (``tight``, 差不超过 ``max(3 分, 3%)``): 普通版与内容不同的版次 (特典版 / 分割版) 里贴合的一起比, 选片长离文件最近的 (``_pool_pick``).
+    2. 没有一个贴合时回落到用户的容差: 同样一起比, 选最接近的.
+
+    不再「普通版贴合就先选普通版」「配信压过更接近」: 配信 149 与实体 145 的普通版对 145 分的文件选实体. 差距相同时先实体版; 差距相同又是不同版次、
+    或两个版次片长分不开而差距相差不到 1 分钟时不换版 (``_pool_pick``).
     """
     different = [
         (p, kind)
         for p in editions
         if not p.evidence_only and (kind := classify(p, standards)) in (EditionKind.SPECIAL, EditionKind.SPLIT)
     ]
-    close = [s for s in standards if tight(s, file_duration)]
+    candidates = [(s, EditionKind.STANDARD) for s in standards if s.runtime is not None and s.runtime > 0] + different
+    close = [(p, k) for p, k in candidates if tight(p, file_duration)]
     if close:
-        return _best_standard(close, file_duration)
-    close_different = [(p, k) for p, k in different if tight(p, file_duration) and _distinguishable(p, standards)]
-    if close_different:
-        return _single_edition(close_different, file_duration)
-    within = [s for s in standards if file_duration.matches(s.runtime) is True]
+        return _pool_pick(close, file_duration)
+    within = [(p, k) for p, k in candidates if file_duration.matches(p.runtime) is True]
     if within:
-        return _best_standard(within, file_duration)
-    return _single_edition([(p, k) for p, k in different if file_duration.matches(p.runtime) is True], file_duration)
+        return _pool_pick(within, file_duration)
+    return None
 
 
 def _one_edition(products: Sequence[EditionProduct]) -> bool:

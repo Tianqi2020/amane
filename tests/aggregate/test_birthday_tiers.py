@@ -63,22 +63,32 @@ def test_same_tier_uses_majority_and_tiers_are_configurable() -> None:
 def test_year_only_difference_keeps_default_year_and_records_the_other() -> None:
     vote = _vote({"minnano": _m("1990-08-14"), "avbase": _m("1992-08-14")})
     votes = {"birthday": vote}
-    apply_year_only_rule(votes, earliest_release="2010-01-01", order=["minnano", "avbase"])
+    apply_year_only_rule(votes)
     assert votes["birthday"].winner == "1990-08-14" and votes["birthday"].alt_years == (("1992-08-14", ("avbase",)),)
-    assert votes["birthday"].year_rule == ""
 
 
-def test_age_contradiction_switches_to_other_year() -> None:
-    vote = _vote({"minnano": _m("1995-08-14"), "avbase": _m("1990-08-14")})
-    votes = {"birthday": vote}
-    # 按 1995 算, 2010 年首作时才 14 岁: 硬矛盾, 改用 avbase 的年份
-    apply_year_only_rule(votes, earliest_release="2010-01-01", order=["minnano", "avbase"])
-    got = votes["birthday"]
-    assert got.winner == "1990-08-14" and got.year_rule == "age18" and got.alt_years == (("1995-08-14", ("minnano",)),)
-    # 另一个年份同样矛盾时不改
-    votes = {"birthday": _vote({"minnano": _m("1995-08-14"), "avbase": _m("1996-08-14")})}
-    apply_year_only_rule(votes, earliest_release="2010-01-01", order=["minnano", "avbase"])
-    assert votes["birthday"].winner == "1995-08-14" and votes["birthday"].year_rule == ""
+def test_year_is_never_switched_by_the_age_it_implies() -> None:
+    """生日只用来核对是不是同一个人 (用户 12-22): 按胜者的年份算首作时不满 18 岁, 也不改用别的年份, 两个年份都留着."""
+    from amane.aggregate.actor_basis import basis_key
+    from amane.aggregate.actor_identity import FilmRefs, merge_actor_checked
+
+    results: dict[str, ActorMetadata | None] = {
+        "minnano": _m("2001-05-05"),
+        "av_league": _m("2001-05-05"),
+        "wikipedia": _m("1998-05-05"),
+    }
+    res = resolve_site_results(
+        results,
+        FilmRefs(dates=("2018-06-01",)),
+        display_name="某人",
+        order=["minnano", "av_league", "wikipedia"],
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    )
+    vote = res.votes["birthday"]
+    assert vote.winner == "2001-05-05" and vote.alt_years == (("1998-05-05", ("wikipedia",)),)
+    merged = merge_actor_checked(results, res, profile_sites=["minnano", "av_league", "wikipedia"], image_sites=[])
+    assert merged.birthday == "2001-05-05"
+    assert not merged.field_sources.get(basis_key("birthday"), "").startswith("age18")
 
 
 # --- 审核修补 (PR 308) ---
@@ -130,41 +140,6 @@ def test_low_tier_copy_site_does_not_leak_into_the_high_tier_count() -> None:
     assert vote.winner == "1990-05-05" and vote.tiebreak == "priority" and vote.groups == 1
 
 
-def test_age18_switch_recounts_groups_and_records_another_basis() -> None:
-    from amane.aggregate.actor_basis import KIND_AGE18, basis_key, parse_basis
-    from amane.aggregate.actor_identity import FilmRefs, merge_actor_checked
-
-    results: dict[str, ActorMetadata | None] = {
-        "minnano": _m("2001-05-05"),
-        "av_league": _m("2001-05-05"),
-        "wikipedia": _m("1998-05-05"),
-    }
-    res = resolve_site_results(
-        results,
-        FilmRefs(dates=("2018-06-01",)),
-        display_name="某人",
-        order=_ORDER,
-        tiers=DEFAULT_BIRTHDAY_TIERS,
-    )
-    vote = res.votes["birthday"]
-    assert vote.winner == "1998-05-05" and vote.year_rule == "age18" and vote.groups == 1
-    merged = merge_actor_checked(results, res, profile_sites=_ORDER, image_sites=[])
-    basis = parse_basis(merged.field_sources[basis_key("birthday")])
-    assert basis is not None and basis[0] == KIND_AGE18
-
-
-def test_eighteenth_birthday_is_compared_by_date() -> None:
-    votes = {"birthday": _v({"minnano": _m("2000-03-01"), "avbase": _m("1990-03-01")})}
-    apply_year_only_rule(votes, earliest_release="2018-03-01", order=_ORDER, tiers=DEFAULT_BIRTHDAY_TIERS)
-    assert votes["birthday"].winner == "2000-03-01" and votes["birthday"].year_rule == ""  # 当天恰满 18 岁
-    votes = {"birthday": _v({"minnano": _m("2000-03-02"), "avbase": _m("1990-03-02")})}
-    apply_year_only_rule(votes, earliest_release="2018-03-01", order=_ORDER, tiers=DEFAULT_BIRTHDAY_TIERS)
-    assert votes["birthday"].year_rule == "age18"
-    votes = {"birthday": _v({"minnano": _m("2000-02-29"), "avbase": _m("1992-02-29")})}
-    apply_year_only_rule(votes, earliest_release="2018-02-28", order=_ORDER, tiers=DEFAULT_BIRTHDAY_TIERS)
-    assert votes["birthday"].year_rule == "age18"  # 2 月 29 日出生的 3 月 1 日满岁, 2 月 28 日还不满
-
-
 def test_year_only_exemption_needs_an_official_tier_source() -> None:
     """只差年份的免审只在有官方档来源参与时生效; 没有官方档来源时少数来源差一年以上照常转审."""
     results = {"minnano": _m("1990-05-05"), "av_league": _m("1990-05-05"), "avbase": _m("1992-05-05")}
@@ -193,7 +168,7 @@ def test_official_source_wins_year_only_difference_over_high_tier() -> None:
     """只差年份以官方为准: 官方档来源参与时取它的年份 (官方档此前一个站都没有, 这条永远用不上)."""
     vote = _vote({"dmm": _m("1992-08-14"), "minnano": _m("1990-08-14"), "av_league": _m("1990-08-14")})
     votes = {"birthday": vote}
-    apply_year_only_rule(votes, earliest_release="2015-01-01", order=["minnano", "av_league", "dmm"])
+    apply_year_only_rule(votes)
     assert votes["birthday"].winner == "1992-08-14"
     assert votes["birthday"].alt_years == (("1990-08-14", ("minnano", "av_league")),)
 

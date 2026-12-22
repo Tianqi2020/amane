@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from amane.aggregate.models import AggregatedMetadata
 from amane.db.models import Metadata
-from amane.lineage.image_drift import image_drift
+from amane.lineage.image_drift import (
+    Materialized,
+    image_drift,
+    inputs_digest,
+    last_materialized,
+    outputs_digest,
+    record_materialized,
+)
+from amane.lineage.store import LineageStore
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 OLD = "https://old.invalid/a.jpg"
 NEW = "https://new.invalid/a.jpg"
@@ -51,6 +62,20 @@ LOCAL = "/api/resources/0123456789abcdef"
             {},
             id="剧照有一张还在候选里",
         ),
+        pytest.param(
+            {"extrafanart_urls": {"javdb": [OLD], "dmm": [NEW]}},
+            {"extrafanart_urls": {"dmm": [NEW], "javdb": [OLD]}},
+            (),
+            {"extrafanart_urls": {"stored": OLD, "candidate": NEW}},
+            id="正在用的那组不是候选首组-别组有也算",
+        ),
+        pytest.param(
+            {"extrafanart_urls": {"javdb": [], "dmm": [LOCAL, NEW]}},
+            {"extrafanart_urls": {"dmm": [NEW]}},
+            (),
+            {},
+            id="剧照空组与本地图跳过-看第一张来源站地址",
+        ),
         pytest.param({"extrafanart_urls": {"dmm": [OLD]}}, {"extrafanart_urls": {}}, (), {}, id="剧照候选为空不算"),
         pytest.param(
             {"extrafanart_urls": {"dmm": [OLD]}},
@@ -67,3 +92,71 @@ def test_image_drift(
     meta = Metadata(number="X-1", **stored)
     cand = AggregatedMetadata(number="X-1", **candidate)
     assert image_drift(meta, cand, locked) == expected
+
+
+PROBED = "https://probe.invalid/cover.jpg"
+"""物化时候选之外用上的图 (探测 / 兜底站补的封面): 离线候选里没有."""
+
+
+def _pair() -> tuple[Metadata, AggregatedMetadata]:
+    stored = Metadata(number="X-1", thumb_urls=[PROBED, NEW], extrafanart_urls={"javdb": [OLD]})
+    candidate = AggregatedMetadata(number="X-1", thumb_urls=[NEW], extrafanart_urls={"dmm": [NEW], "javdb": [OLD]})
+    return stored, candidate
+
+
+@pytest.mark.parametrize(
+    ("inputs_changed", "outputs_changed", "drifts"),
+    [
+        pytest.param(False, False, False, id="上次就按这些候选物化出这些图"),
+        pytest.param(True, False, True, id="候选变了"),
+        pytest.param(False, True, True, id="库里的图后来变了"),
+    ],
+)
+def test_image_drift_skips_what_the_last_materialization_made_from_the_same_candidates(
+    inputs_changed: bool, outputs_changed: bool, drifts: bool
+) -> None:
+    stored, candidate = _pair()
+    record = Materialized(inputs=inputs_digest(candidate), outputs=outputs_digest(stored))
+    if inputs_changed:
+        candidate.thumb_urls = [NEW, "https://new.invalid/b.jpg"]
+    if outputs_changed:
+        stored.poster_urls = [LOCAL]
+    drift = image_drift(stored, candidate, materialized=record)
+    assert sorted(drift) == (["extrafanart_urls", "thumb_urls"] if drifts else [])
+
+
+def test_digests_follow_order() -> None:
+    """候选的先后与剧照分组的先后都影响物化挑哪张: 换了顺序就不是同样的输入."""
+    a = AggregatedMetadata(number="X-1", thumb_urls=[OLD, NEW], extrafanart_urls={"dmm": [OLD], "javdb": [NEW]})
+    b = AggregatedMetadata(number="X-1", thumb_urls=[NEW, OLD], extrafanart_urls={"dmm": [OLD], "javdb": [NEW]})
+    c = AggregatedMetadata(number="X-1", thumb_urls=[OLD, NEW], extrafanart_urls={"javdb": [NEW], "dmm": [OLD]})
+    d = AggregatedMetadata(number="X-1", thumb_urls=[OLD, NEW], extrafanart_urls={"dmm": [OLD], "javdb": [NEW]})
+    d.poster_fallback = {NEW: "fanza"}
+    assert len({inputs_digest(x) for x in (a, b, c, d)}) == 4
+    assert inputs_digest(a) == inputs_digest(
+        AggregatedMetadata(number="X-1", thumb_urls=[OLD, NEW], extrafanart_urls={"dmm": [OLD], "javdb": [NEW]})
+    )
+
+
+@pytest.mark.asyncio
+async def test_materialization_record_round_trip(tmp_path: Path) -> None:
+    store = LineageStore(tmp_path / "lineage.db")
+    try:
+        assert await last_materialized(None, "X-1", "") is None  # 没启用第二层
+        assert await last_materialized(store, "X-1", "") is None  # 还没建表
+        stored, candidate = _pair()
+        stored.id = 7
+        await record_materialized(store, stored, "first", task_id=1)
+        stored.thumb_urls = [NEW]
+        await record_materialized(store, stored, inputs_digest(candidate), task_id=2)
+        assert await last_materialized(store, "X-1", "") == Materialized(
+            inputs=inputs_digest(candidate), outputs=outputs_digest(stored)
+        )  # 同一部片新记录取代旧的
+        assert await last_materialized(store, "X-1", "B") is None  # 同号别的条目不共用
+        reader = LineageStore(tmp_path / "lineage.db", read_only=True)  # 重算子进程只读打开
+        try:
+            assert (await last_materialized(reader, "X-1", "")) is not None
+        finally:
+            await reader.close()
+    finally:
+        await store.close()

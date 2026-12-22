@@ -1,16 +1,22 @@
 """演员刮削多来源取值无法定论的待审记录."""
 
 import hashlib
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING
 
+from sqlalchemy import or_
 from sqlmodel import col, select
 
+from ...aggregate.actor_dup import normalize_id
 from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
+from ..actor_page_index import TITLES, actor_page_index
 from ..actor_person import locked_fields_of
+from ..actor_recheck import in_recheck_scope, note_partner_recheck, pending_partner_ids
+from ..actor_trust_models import ActorTrustedSite
 from ..models import (
     Actor,
     ActorAlias,
@@ -23,6 +29,7 @@ from ..models import (
     MetadataActor,
 )
 from ..repo_types import _utcnow
+from .actor_protections import MANUAL_ID_KIND, manual_ids_of
 from .base import RepositoryMixinBase, acquire_write_lock
 
 if TYPE_CHECKING:
@@ -132,6 +139,26 @@ def _coerce_correction_value(target: str, value: object) -> object:
     return value
 
 
+RESTORED_BY_TRUST_KEY = "restored_by_trust"
+"""(fork, 审查第 5 轮) ``ActorCorrection.evidence`` 里的键: 这条是认定某站可信时连带还原的 (值是站名), 取消认定后不再算用户还原."""
+
+
+@dataclass
+class RestoredValues:
+    """(fork, 审查第 3 轮) 用户还原过的「目标 + 值」与手工写的外部编号 (``restored_actor_values``)."""
+
+    aliases: set[str] = field(default_factory=set)
+    fields: dict[str, list[object]] = field(default_factory=dict)
+    provider_ids: set[tuple[str, str]] = field(default_factory=set)
+    """(键, 归一后的值)."""
+    manual_ids: dict[str, str] = field(default_factory=dict)
+    """现行的手填编号: 键 -> 原样的值."""
+
+    def holds_field(self, name: str, value: object) -> bool:
+        plain = value.value if isinstance(value, Enum) else value
+        return plain is not None and plain in self.fields.get(name, ())
+
+
 @dataclass
 class ActorCorrectionResult:
     done: int = 0
@@ -228,6 +255,13 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             for row in rows:
                 if row.site not in wanted:
                     await session.delete(row)
+            # (审查第 3 轮) 合并要看两人的判定: 她的判定变了, 与她同在「可能同一人」待审里的另一位要重核
+            before = {(row.site, str(row.status), row.common_films >= 1) for row in rows}
+            after = {(draft.site, str(draft.status), draft.common_films >= 1) for draft in drafts}
+            drafted = {draft.site for draft in drafts}
+            after |= {item for item in before if item[0] in keep_sites and item[0] not in drafted}
+            if before != after and (me := await session.get(Actor, actor_id)) is not None:
+                note_partner_recheck(session, await pending_partner_ids(session, me.name))
             now = _utcnow()
             fingerprint = (await actor_inputs_fingerprints(session, [actor_id])).get(actor_id)
             for draft in drafts:
@@ -271,30 +305,72 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
         return result
 
-    async def reverted_alias_corrections(self, actor_id: int, *, applied_by: str) -> set[str]:
-        """(fork) 这位演员被 ``applied_by`` 移出、之后又被还原的别名: 用户撤回过的, 同一道清洗不再删它."""
+    async def restored_actor_values(self, actor_id: int) -> RestoredValues:
+        """(fork) 这位演员被程序移出 / 改掉、之后又被用户还原的值 (不限哪一道动的), 与用户手工写的外部编号: 自动清洗与回撤都不再动它们."""
         async with self._session() as session:
             rows = await session.exec(
-                select(ActorCorrection.target).where(
+                select(ActorCorrection)
+                .where(
                     col(ActorCorrection.actor_id) == actor_id,
-                    col(ActorCorrection.applied_by) == applied_by,
-                    col(ActorCorrection.kind) == "alias",
-                    col(ActorCorrection.reverted_at).is_not(None),
+                    or_(col(ActorCorrection.reverted_at).is_not(None), col(ActorCorrection.kind) == MANUAL_ID_KIND),
                 )
+                .order_by(col(ActorCorrection.id))
             )
-            return set(rows.all())
+            found = rows.all()
+            trusted = set(
+                (
+                    await session.exec(select(ActorTrustedSite.site).where(col(ActorTrustedSite.actor_id) == actor_id))
+                ).all()
+            )
+            out = RestoredValues(manual_ids=manual_ids_of(found))
+            for row in found:
+                by_trust = row.evidence.get(RESTORED_BY_TRUST_KEY)
+                if by_trust is not None and by_trust not in trusted:
+                    continue
+                old = row.old_value.get("value") if isinstance(row.old_value, dict) else row.old_value
+                if row.kind == "alias":
+                    out.aliases.add(str(old))
+                elif row.kind == "field":
+                    out.fields.setdefault(row.target, []).append(old)
+                elif row.kind == "provider_id" and (norm := normalize_id(row.target, old)):
+                    out.provider_ids.add((row.target, norm))
+            out.provider_ids |= {(k, norm) for k, v in out.manual_ids.items() if (norm := normalize_id(k, v))}
+            return out
 
     async def revert_actor_corrections(
-        self, batch_id: str, *, only_ids: Collection[int] | None = None
+        self, batch_id: str, *, only_ids: Collection[int] | None = None, trusted_site: str | None = None
     ) -> ActorCorrectionResult:
         """按批次还原 (后做的先还原). 字段当前值不再是当时写入的值、别名名字已被占用的项跳过并报告, 不覆盖之后的改动.
 
-        ``only_ids`` (fork): 只还原这批里这些纠正行 (按站还原用)."""
+        ``only_ids`` (fork): 只还原这批里这些纠正行 (按站还原用). ``trusted_site`` (fork): 因认定这个站可信而还原."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            result = await revert_corrections_in_session(session, batch_id, only_ids=only_ids)
+            result = await revert_corrections_in_session(
+                session, batch_id, only_ids=only_ids, trusted_site=trusted_site
+            )
             await session.commit()
         return result
+
+
+def record_manual_ids(session: AsyncSession, actor: Actor, wanted: Mapping[str, str] | None) -> None:
+    """(fork, 审查第 3 轮) 用户手工改外部编号: 改了的键各记一条 (编号没有锁, 靠它认出手填的). 与写入同一事务; 在改 ``actor`` 之前调用."""
+    current, wanted = dict(actor.provider_ids or {}), wanted or {}
+    now = _utcnow()
+    for key in sorted({*current, *wanted}):
+        if actor.id is None or normalize_id(key, current.get(key)) == normalize_id(key, wanted.get(key)):
+            continue
+        session.add(
+            ActorCorrection(
+                batch_id=f"manual-{actor.id}-{now:%Y%m%d%H%M%S}",
+                actor_id=actor.id,
+                kind=MANUAL_ID_KIND,
+                target=key,
+                old_value={"value": current.get(key)},
+                new_value={"value": wanted.get(key)},
+                reason="用户手工写的外部编号",
+                applied_by="manual",
+            )
+        )
 
 
 async def apply_corrections_in_session(
@@ -338,6 +414,10 @@ async def apply_corrections_in_session(
             session.add(alias_fix)
             await session.delete(row)
             await session.flush()
+            # (审查第 3 轮) 这个名字少了一位持有者, 可能不再是「多人共用」: 页面标题列着它的人, 与别人的艺名配对要重看
+            if in_recheck_scope() and (name_key := match_key(draft.target)):
+                listing = await actor_page_index(session).owners(session, TITLES, {"name": name_key})
+                note_partner_recheck(session, listing)
             if alias_fix.id is not None:
                 result.ids.append(alias_fix.id)
                 result.targets.append(draft.target)
@@ -367,6 +447,11 @@ async def apply_corrections_in_session(
             actor.provider_ids = ids
             actor.updated_at = _utcnow()
             session.add(actor)
+            # (审查第 3 轮) 被错占的编号让出来了: 自己的页面给着它、以前因此写不进的演员重核
+            if norm := normalize_id(draft.target, current_id):
+                note_partner_recheck(
+                    session, await actor_page_index(session).owners_anywhere(session, draft.target, norm)
+                )
         elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
             if ActorField(draft.target) in locked:
                 result.skipped.append(f"{label} 字段已锁")
@@ -415,8 +500,18 @@ async def apply_corrections_in_session(
     return result
 
 
+def _mark_reverted(row: ActorCorrection, trusted_site: str | None) -> None:
+    row.reverted_at = _utcnow()
+    if trusted_site is not None:
+        row.evidence = {**(row.evidence or {}), RESTORED_BY_TRUST_KEY: trusted_site}
+
+
 async def revert_corrections_in_session(
-    session: AsyncSession, batch_id: str, *, only_ids: Collection[int] | None = None
+    session: AsyncSession,
+    batch_id: str,
+    *,
+    only_ids: Collection[int] | None = None,
+    trusted_site: str | None = None,
 ) -> ActorCorrectionResult:
     """``revert_actor_corrections`` 的核心: 在调用方已持写锁的会话里还原, 不提交 (调用方与别的写入同一事务)."""
     result = ActorCorrectionResult()
@@ -446,7 +541,7 @@ async def revert_corrections_in_session(
                 continue
             if taken is not None or name == actor.name:
                 # 名字已经在了, 等同已还原: 标记处理过, 不再每次重报.
-                row.reverted_at = _utcnow()
+                _mark_reverted(row, trusted_site)
                 session.add(row)
                 result.skipped.append(f"{label} 名字已存在, 视为已还原")
                 continue
@@ -479,7 +574,7 @@ async def revert_corrections_in_session(
         else:
             result.skipped.append(f"{label} 不支持")
             continue
-        row.reverted_at = _utcnow()
+        _mark_reverted(row, trusted_site)
         session.add(row)
         result.done += 1
     return result

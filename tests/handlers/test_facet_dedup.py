@@ -68,7 +68,7 @@ async def _entity_names(repo: Repository, kind: FacetKind = FacetKind.STUDIO) ->
 async def test_same_key_groups_merge_without_llm(repo: Repository) -> None:
     await _studios(repo, {"SWITCH（SWITCH）": 1, "SWITCH(SWITCH)": 3, "Other": 1})
 
-    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO, sync_nfo=True))
 
     assert result.success and result.result is not None
     assert (result.result.auto_merged, result.result.pending, result.result.skipped) == (1, 0, 0)
@@ -125,7 +125,7 @@ async def test_sync_nfo_off_queues_nothing(repo: Repository) -> None:
     await _studios(repo, {"Foo Bar": 1, "FooBar": 2})
 
     result = await FacetDedupHandler(repo, _hot(FacetDedupConfig(sync_nfo=False))).handle(
-        FacetDedupPayload(kind=FacetKind.STUDIO)
+        FacetDedupPayload(kind=FacetKind.STUDIO, sync_nfo=True)
     )
 
     assert result.result is not None and result.result.auto_merged == 1 and await _sync_payloads(repo) == []
@@ -371,7 +371,7 @@ async def test_completed_merges_queue_sync_even_if_the_run_fails_later(repo: Rep
 
     with pytest.raises(RuntimeError):
         await FacetDedupHandler(repo, _hot(), grouper=Exploding()).handle(  # type: ignore[arg-type]
-            FacetDedupPayload(kind=FacetKind.STUDIO)
+            FacetDedupPayload(kind=FacetKind.STUDIO, sync_nfo=True)
         )
 
     [sync] = await _sync_payloads(repo)
@@ -472,7 +472,7 @@ async def _tags(repo: Repository, spec: dict[str, int]) -> None:
 async def test_tag_key_groups_merge_and_sync_nfo(repo: Repository) -> None:
     await _tags(repo, {"3P・4P": 3, "3P、4P": 1, "3P,4P": 1, "4时间以上作品": 2, "4時間以上作品": 1, "剧情": 1})
 
-    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.TAG, sync_nfo=True))
 
     assert result.result is not None and (result.result.auto_merged, result.result.pending) == (2, 0)
     assert await _entity_names(repo, FacetKind.TAG) == ["3P・4P", "4时间以上作品", "剧情"]
@@ -589,7 +589,7 @@ async def test_chinese_target_picks_target_glyph_as_canonical_and_never_aliases_
 ) -> None:
     await _tags(repo, tags)
 
-    result = await FacetDedupHandler(repo, _zh_hot()).handle(FacetDedupPayload(kind=FacetKind.TAG))
+    result = await FacetDedupHandler(repo, _zh_hot()).handle(FacetDedupPayload(kind=FacetKind.TAG, sync_nfo=True))
 
     assert result.result is not None and result.result.auto_merged == 1
     assert await _entity_names(repo, FacetKind.TAG) == left

@@ -7,6 +7,7 @@
   held / suspect) 时不提前结束, 走完整流程. 请求不到的站 (下架 / 404 / 网络) 退回库里旧快照, 有其它站变化而写库时才给它打 ``_stale`` 标记,
   字段由库内值兜底, 不清空. 上次处理早于最新的演员规则变更 (``lineage/rule_changes.py``) 的同样不提前结束.
 - (fork) ``queue_actor_refresh(offline=True)``: 按当前规则离线重算 (``POST /actors/recompute``), 每位排一条离线演员刮削, 不联网; 不是定时载荷的字段.
+- (fork) 排之前把生日占位统计标成过期, 这一批按当前快照重新统计 (``handlers/birthday_placeholders.py``).
 """
 
 from __future__ import annotations
@@ -82,20 +83,27 @@ def snapshot_unchanged(stored: object, fresh: ActorMetadata) -> bool:
 
 
 async def queue_actor_refresh(
-    repo: Repository, payload: ActorRefreshPayload, *, group_id: int | None, offline: bool = False
+    repo: Repository,
+    payload: ActorRefreshPayload,
+    *,
+    group_id: int | None,
+    offline: bool = False,
+    sync_nfo: bool = False,
 ) -> int:
     """为选中的演员排 ``ACTOR_SCRAPE`` (只核对变化); 返回涉及的演员数 (含复用已排队任务的).
 
     (fork) ``offline``: 按当前规则离线重算 (``POST /actors/recompute``): 只用库里各站快照重新核对身份、取值、改名合并, 不联网;
-    不是定时载荷的字段, 定时的每月更新照旧联网核对."""
+    不是定时载荷的字段, 定时的每月更新照旧联网核对. ``sync_nfo``: 用户在页面上发起的才带 (见 ``ActorScrapePayload``)."""
     ids = await repo.list_actor_ids_for_refresh(only_with_works=payload.only_with_works)
     if not ids:
         logger.info("actor refresh: no actors")
         return 0
+    # 生日占位统计按这一批开始时的快照重算 (第一个演员查表时), 不沿用缓存天数内的旧表 (见 ``birthday_placeholders``)
+    await repo.expire_birthday_placeholders()
     await repo.create_tasks(
         TaskType.ACTOR_SCRAPE,
         [
-            ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True)
+            ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True, sync_nfo=sync_nfo)
             if offline
             else ActorScrapePayload(
                 actor_id=actor_id, use_cache={CacheKind.metadata, CacheKind.trans}, only_changed=True

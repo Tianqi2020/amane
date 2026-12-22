@@ -152,8 +152,10 @@ async def batch_restore_nfo(
     async with AsyncExitStack() as stack:
         for lock in locks:
             await stack.enter_async_context(lock)
+        held = await repo.held_media_ids([media.id for media in files])  # (fork) 暂停处理
+        result.held = sorted(held)
         for media in files:
-            if media.id is None:
+            if media.id is None or media.id in held:
                 continue
             lib = libraries.get(media.library_id)
             root = Path(lib.root_for(media.path)) if lib is not None else None
@@ -219,8 +221,10 @@ async def batch_update_file_marks(
     logger.info(
         "file marks updated", nfo=nfo_counts.model_dump(), images=image_counts.model_dump(), missing=len(missing)
     )
+    done = {item.id for item in results}
+    held = [media.id for media in ordered if media.id is not None and media.id not in done]  # (fork)
     return MediaBatchUpdateFileMarksResponse(
-        results=results, nfo_counts=nfo_counts, image_counts=image_counts, missing=missing
+        results=results, nfo_counts=nfo_counts, image_counts=image_counts, missing=missing, held=held
     )
 
 
@@ -237,7 +241,9 @@ async def batch_update_nfo_rating(
     outcomes = Counter(item.nfo for item in results)
     counts = NfoRatingCounts(**{k.value: outcomes[k] for k in NfoRatingOutcome})
     logger.info("nfo rating updated", counts=counts.model_dump(), missing=len(missing))
-    return MediaBatchUpdateNfoRatingResponse(results=results, counts=counts, missing=missing)
+    done = {item.id for item in results}
+    held = [media.id for media in ordered if media.id is not None and media.id not in done]  # (fork)
+    return MediaBatchUpdateNfoRatingResponse(results=results, counts=counts, missing=missing, held=held)
 
 
 @router.post("/batch/stereo-format")

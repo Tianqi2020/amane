@@ -204,7 +204,8 @@ def build_actor_ops_capability() -> Capability[AgentDeps]:
                 missing += 1
                 continue
             await ctx.deps.repo.create_task(
-                task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id, use_cache=cache_kinds)
+                task_type=TaskType.ACTOR_SCRAPE,
+                payload=ActorScrapePayload(actor_id=actor_id, use_cache=cache_kinds, sync_nfo=True),
             )
             submitted += 1
         return {"submitted": submitted, "missing": missing}

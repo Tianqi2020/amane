@@ -80,6 +80,7 @@
     "discard": "弃置影片",
     "discard_restore": "撤销弃置",
     "discard_movie_nfo": "补写 movie.nfo",
+    "discard_data_pack": "补写 .data 包",
     "sources_backfill": "补全来源库",
     "sources_pages_check": "核对页面原文",
     "lineage_backfill": "补记第二层",
@@ -495,7 +496,9 @@
       "skipped": "已有片长 {{value}}",
       "unreadable": "读不出 {{value}}",
       "untrusted": "TS / PS 等格式未读 {{value}}",
-      "flagged": "片长不符 {{value}}"
+      "flagged": "片长不符 {{value}}",
+      "subtitlesJudged": "重判字幕 {{value}}",
+      "subtitlesChanged": "中字结论变了 {{value}}"
     },
     "tagLeftover": {
       "dryRun": "试跑, 未改动",
@@ -755,7 +758,17 @@
       "done": "写入想要 {{added}}, 页面本来就想要 {{preexisting}}, 撤想要 {{removed}}, JavLibrary 上没有 {{notOnSite}}, 失败 {{failed}}",
       "failures": "失败: {{value}}",
       "testMode": "测试模式期间写入: 写 JavLibrary 账号不进测试模式记账, 一键还原不会撤"
-    }
+    },
+    "discardDataPack": {
+      "written": "数据包 {{value}}",
+      "already": "已有 {{value}}",
+      "skipped": "跳过 {{value}}",
+      "failed": "失败 {{value}}",
+      "truncated": "只列出了前 500 条, 其余只计数.",
+      "internalWritten": "缓存包 {{value}}"
+    },
+    "heldSkipped_other": "暂停处理：跳过 {{count}} 项",
+    "heldSkipped": "result.heldSkipped"
   },
   "status": {
     "queued": "排队中",
@@ -782,6 +795,7 @@
       "discard": "弃置影片",
       "discard_restore": "撤销弃置",
       "discard_movie_nfo": "补写 movie.nfo",
+      "discard_data_pack": "补写 .data 包",
       "sources_backfill": "补全来源库",
       "sources_pages_check": "核对页面原文",
       "lineage_backfill": "补记第二层",
@@ -1177,6 +1191,10 @@
         "label": "只重新判定作品种类",
         "description": "重新判定每部作品是正片、分割版、合集、重发还是版本, 不联网刷新清单; 清单留空表示全部清单"
       },
+      "use_llm": {
+        "label": "问大模型",
+        "description": "重新判定时把规则判不出的作品交给大模型; 关掉时这些作品原样不动"
+      },
       "prune_links": {
         "label": "只清理系列与清单的关联",
         "description": "清掉指向没有影片的系列、已删除的系列或清单、以及错挂到别的系列清单上的关联 (联动作品); 不联网刷新, 不能与其它目标同用"
@@ -1208,6 +1226,10 @@
       "library_id": {
         "label": "媒体库",
         "description": "只补这个库的文件; 留空为全部库. 已有片长的文件跳过"
+      },
+      "subtitles_only": {
+        "label": "只重判字幕",
+        "description": "不读视频, 只把外挂字幕按现行规则重新判定是不是中文; 只读字幕文件、写库, 不改媒体库里的文件"
       }
     },
     "facet_dedup": {
@@ -1234,6 +1256,10 @@
       "deterministic_only": {
         "label": "只做确定性合并",
         "description": "不调大模型: 比对键、DMM 系列编号、期号、复合片商、写法变体、打码还原这些自动合并照做, 相近写法不找, 待审只追加 (批量刮削后系列、制作商、发行商、标签的自动查重用)"
+      },
+      "sync_nfo": {
+        "label": "合并后同步 NFO",
+        "description": "合并或改名后改写受影响影片的 NFO (还要看设置里的「合并后同步改写 NFO」); 关掉只改库, 相关 NFO 标成「需要重写」"
       }
     },
     "actor_dup_merge": {
@@ -1244,6 +1270,10 @@
       "confirm_all": {
         "label": "确认全库真跑",
         "description": "会合并演员库里站点 id 判为同一人的实体 (强证据), 弱证据只记待审: 真跑须开启; 只试跑时不需要"
+      },
+      "sync_nfo": {
+        "label": "合并后同步 NFO",
+        "description": "合并或改名后改写受影响影片的 NFO (还要看设置里的「合并后同步改写 NFO」); 关掉只改库, 相关 NFO 标成「需要重写」"
       }
     },
     "facet_names_sync": {

@@ -132,6 +132,9 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "corner_window_required") {
     return t("systemAlerts.cornerWindowRequired.title", { site });
   }
+  if (alert.code === "processing_hold_trash_kept") {
+    return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
+  }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
@@ -170,6 +173,12 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "corner_window_required") {
     return t("systemAlerts.cornerWindowRequired.body", { site });
+  }
+  if (alert.code === "processing_hold_trash_kept") {
+    return t("systemAlerts.holdTrashKept.body", {
+      batches: alert.params.count ?? "",
+      detail: alert.params.detail ?? "",
+    });
   }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.body", {

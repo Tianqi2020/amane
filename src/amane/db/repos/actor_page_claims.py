@@ -8,63 +8,60 @@ from sqlalchemy import func, or_
 from sqlmodel import col, select
 
 from ...aggregate.actor_dup import normalize_id
-from ...aggregate.actor_identity import CLAIM_HELD, PageClaim
+from ...aggregate.actor_identity import PageClaim
+from ..actor_page_index import MERGED, actor_page_index
 from ..models import Actor, ActorIdentityRecord, MetadataActor
 from .base import RepositoryMixinBase
 
 __all__ = ["ActorPageClaimsRepoMixin"]
 
 
-def _shares(ids: Mapping[str, str], other: Mapping[str, object] | None) -> bool:
-    """两份编号 (``ids`` 已归一) 有没有同一个键的同一个值."""
-    if not isinstance(other, Mapping):
-        return False
-    return any(normalize_id(key, other.get(key)) == value for key, value in ids.items())
-
-
 class ActorPageClaimsRepoMixin(RepositoryMixinBase):
+    async def taken_provider_ids(self, actor_id: int, ids: Mapping[str, str]) -> dict[str, list[int]]:
+        """(fork, 审计 P4) 外部编号 ``ids`` (键 -> 值) 里已被库里别的演员写在 ``provider_ids`` 里的: 键 -> 那些演员的 id. 写入前查, 已被别人采用的不写."""
+        wanted = {key: norm for key, value in ids.items() if (norm := normalize_id(key, value)) is not None}
+        if not wanted:
+            return {}
+        out: dict[str, list[int]] = {}
+        async with self._session() as session:
+            index = actor_page_index(session)
+            for key, norm in wanted.items():
+                others = await index.owners(session, MERGED, {key: norm}) - {actor_id}
+                if others:  # 再查一遍人还在不在: 整批清空条目不经 ORM, 索引里可能还留着
+                    alive = (await session.exec(select(Actor.id).where(col(Actor.id).in_(sorted(others))))).all()
+                    if ids_left := sorted(int(i) for i in alive if i is not None):
+                        out[key] = ids_left
+        return out
+
     async def find_page_claims(
         self, actor_id: int, page_ids: Mapping[str, Mapping[str, str]]
     ) -> dict[str, list[PageClaim]]:
         """站 -> 库里也采用着这一页的别的演员 (有影片的才算; 没影片的多半是重复建的空壳, 交查重).
 
         「采用着」: 合并后的 ``Actor.provider_ids`` 里有同一个编号 (以前采用时写进去的), 或这个站的身份记录 ``detail.page_ids``
-        有同一个编号且判定是采用、或是因互斥没采用 (``CLAIM_HELD``, 两边都没有证据时互相都不采). ``page_ids`` 的值已归一 (``own_page_ids``)."""
+        有同一个编号. (fork, 用户 12-21 第 2 轮) 不看对方上次的判定状态, 并直接在演员的站点快照里找同一个编号 (旧记录没记 ``page_ids`` 的也找得到):
+        否则结果随谁先处理变. 对方对这一页有没有证据、是不是已判定不是她, 由调用方当场核对. ``page_ids`` 的值已归一 (``own_page_ids``)."""
         wanted = {site: ids for site, ids in page_ids.items() if ids}
         if not wanted:
             return {}
-        keys = sorted({key for ids in wanted.values() for key in ids})
-        found: dict[str, dict[int, str]] = {}
+        found: dict[str, set[int]] = {}
         async with self._session() as session:
-            people = (
-                await session.exec(
-                    select(Actor.id, Actor.name, Actor.provider_ids).where(
-                        col(Actor.id) != actor_id,
-                        or_(*(func.json_extract(col(Actor.provider_ids), f'$."{key}"').is_not(None) for key in keys)),
-                    )
+            index = actor_page_index(session)  # 整表的编号只建一次索引, 之后只重读改过的演员
+            for site, mine in wanted.items():
+                found[site] = await index.owners(session, MERGED, mine) | await index.owners(session, site, mine)
+                # 记录里的 ``page_ids`` 写入时已归一 (``own_page_ids``): 在库里直接比, 不必把每条依据都读出来解析
+                adopted = select(ActorIdentityRecord.actor_id).where(
+                    col(ActorIdentityRecord.site) == site,
+                    or_(
+                        *(
+                            func.json_extract(col(ActorIdentityRecord.detail), f'$.page_ids."{key}"') == value
+                            for key, value in mine.items()
+                        )
+                    ),
                 )
-            ).all()
-            names = {int(pid): str(name) for pid, name, _ in people if pid is not None}
-            for pid, _, ids in people:
-                for site, mine in wanted.items():
-                    if pid is not None and _shares(mine, ids):
-                        found.setdefault(site, {})[int(pid)] = names[int(pid)]
-            records = (
-                await session.exec(
-                    select(ActorIdentityRecord.actor_id, ActorIdentityRecord.site, ActorIdentityRecord.detail).where(
-                        col(ActorIdentityRecord.actor_id) != actor_id,
-                        col(ActorIdentityRecord.site).in_(sorted(wanted)),
-                        func.json_extract(col(ActorIdentityRecord.detail), "$.page_ids").is_not(None),
-                        or_(
-                            col(ActorIdentityRecord.status) == "accepted",
-                            func.json_extract(col(ActorIdentityRecord.detail), f"$.{CLAIM_HELD}") == 1,
-                        ),
-                    )
-                )
-            ).all()
-            for other, site, detail in records:
-                if _shares(wanted[site], (detail or {}).get("page_ids")):
-                    found.setdefault(site, {})[int(other)] = ""
+                found[site] |= {int(i) for i in (await session.exec(adopted)).all()}
+                found[site].discard(actor_id)
+            found = {site: owners for site, owners in found.items() if owners}
             others = sorted({pid for by_site in found.values() for pid in by_site})
             if not others:
                 return {}
@@ -75,15 +72,13 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
                     )
                 ).all()
             )
-            missing = [pid for pid in others if pid not in names]
-            if missing:
-                names |= {
-                    int(pid): str(name)
-                    for pid, name in (
-                        await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(missing)))
-                    ).all()
-                    if pid is not None
-                }
+            names = {
+                int(pid): str(name)
+                for pid, name in (
+                    await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(others)))
+                ).all()
+                if pid is not None
+            }
             confirmed = {
                 (int(other), str(site))
                 for other, site in (

@@ -13,13 +13,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import PriorVerdict, Resolution, identity_key
-from ..aggregate.actor_withdraw import POSITIVE_EVIDENCE_STATUSES, UNTRUSTED_STATUSES, WithdrawPlan, plan_withdrawal
+from ..aggregate.actor_withdraw import (
+    POSITIVE_EVIDENCE_STATUSES,
+    UNTRUSTED_STATUSES,
+    WithdrawPlan,
+    plan_withdrawal,
+    unsupported_ids,
+)
 from ..crawlers.actor import ActorMetadata
 from ..db.actor_person import locked_fields_of
 from ..db.models import Actor
 from ..db.repos import ActorCorrectionDraft
 from ..observability import current
+from ..sources import runtime as sources_runtime
 from ..utils.language import has_han
 from .actor_stage_name import alias_is_shared
 
@@ -71,24 +79,46 @@ async def plan_actor_withdrawal(
     snapshots: Mapping[str, ActorMetadata],
     kept: Mapping[str, ActorMetadata],
     order: Sequence[str],
+    blocked_aliases: Collection[str] = (),
 ) -> WithdrawPlan:
     """只算计划不写库 (预演与执行共用同一条路径)."""
-    if actor.id is None or not untrusted:
+    if actor.id is None or (not untrusted and not blocked_aliases):
         return WithdrawPlan()
     user_trusted = await repo.trusted_actor_sites(actor.id)
     untrusted = {site: status for site, status in untrusted.items() if site not in user_trusted}
-    if not untrusted:
+    if not untrusted and not blocked_aliases:
         return WithdrawPlan()
-    aliases = await repo.get_actor_aliases(actor.id)
+    # (审查第 3 轮) 用户还原过的「目标 + 值」(别名 / 字段 / 外部编号, 不限哪一道撤的) 与手工写的编号不再撤; 用户认定可信的站列着的, 拦下的也不撤
+    pinned = await repo.restored_actor_values(actor.id)
+    restored = {identity_key(n) for n in pinned.aliases}
+    aliases = [n for n in await repo.get_actor_aliases(actor.id) if identity_key(n) not in restored]
+    vouched = {
+        identity_key(n)
+        for site in user_trusted
+        if (meta := snapshots.get(site)) is not None
+        for n in (meta.name, meta.current_name, *meta.aliases)
+        if n
+    }
+    blocked_aliases = [n for n in blocked_aliases if identity_key(n) not in vouched]
     values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
     values |= {name: getattr(actor, name) for name in ("birthplace", "overview", "tagline", "gender")}
     values["image_urls"] = list(actor.image_urls or [])  # (fork)
+    field_sources = {
+        name: site
+        for name, site in (actor.field_sources or {}).items()
+        if name not in values or not pinned.holds_field(name, values[name])
+    }
+    provider_ids = {
+        key: value
+        for key, value in (actor.provider_ids or {}).items()
+        if (key, normalize_id(key, value)) not in pinned.provider_ids
+    }
     # 只有 HELD / UNCHECKED 的站要看「展示名是不是多人共用的短名」, 有正面证据的站不需要, 省一次查询.
     needs_shared = any(status not in POSITIVE_EVIDENCE_STATUSES for status in untrusted.values())
     return plan_withdrawal(
         display_name=actor.name,
         aliases=aliases,
-        field_sources=dict(actor.field_sources or {}),
+        field_sources=field_sources,
         values=values,
         untrusted=untrusted,
         snapshots=snapshots,
@@ -96,8 +126,23 @@ async def plan_actor_withdrawal(
         order=order,
         locked=locked_fields_of(actor),
         display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
-        provider_ids=dict(actor.provider_ids or {}),
+        provider_ids=provider_ids,
+        blocked_aliases=blocked_aliases,
+        archived_ids=await _archived_ids(actor.id, unsupported_ids(provider_ids, snapshots)),
     )
+
+
+async def _archived_ids(actor_id: int, wanted: Mapping[str, str]) -> dict[str, dict[str, str]]:
+    """``wanted`` (键 -> 归一后的值) 里归档的旧快照给过的: 键 -> {值: 给过它的站}."""
+    store = sources_runtime.get_store()
+    if not wanted or store is None:
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for site, ids in await store.actor_snapshot_ids(actor_id):
+        for key, norm in wanted.items():
+            if normalize_id(key, ids.get(key)) == norm:
+                out.setdefault(key, {}).setdefault(norm, site)
+    return out
 
 
 async def withdraw_untrusted(
@@ -109,9 +154,12 @@ async def withdraw_untrusted(
     kept: Mapping[str, ActorMetadata],
     order: Sequence[str],
     batch_id: str | None = None,
+    blocked_aliases: Collection[str] = (),
 ) -> WithdrawOutcome:
     """按计划回撤并返回计划与批次号 (空计划不写库); 被锁、已不在的项由仓库层跳过并记日志."""
-    plan = await plan_actor_withdrawal(repo, actor, untrusted=untrusted, snapshots=snapshots, kept=kept, order=order)
+    plan = await plan_actor_withdrawal(
+        repo, actor, untrusted=untrusted, snapshots=snapshots, kept=kept, order=order, blocked_aliases=blocked_aliases
+    )
     if actor.id is None or not plan:
         return WithdrawOutcome(plan)
     batch = batch_id or f"withdraw-{actor.id}-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"

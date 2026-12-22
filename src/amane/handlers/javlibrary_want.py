@@ -43,6 +43,7 @@ _STOP_TEXT = {
 
 def _result(report: WantReport, *, test_mode: bool = False) -> JavlibraryWantResult:
     return JavlibraryWantResult(
+        held=report.held,
         stopped=report.stopped.value if report.stopped else None,
         due=report.due,
         added=report.added,

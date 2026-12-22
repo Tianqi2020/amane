@@ -62,7 +62,6 @@ def vote_for_candidates(
     library: LibraryValue | None = None,
     stored: LibraryValue | None = None,
     tiers: Mapping[str, str] | None = None,
-    earliest_release: str | None = None,
     placeholders: PlaceholderTable | None = None,
     height_gap: int = 10,
 ) -> FieldVote | None:
@@ -109,8 +108,8 @@ def vote_for_candidates(
         tiers=tiers,
         height_gap=height_gap,
     )
-    # 生日只差年份 / 最早作品不满 18 岁的年份规则与刮削路径一致 (``aggregate/actor_identity.py::apply_year_only_rule``)
-    apply_year_only_rule(votes, earliest_release=earliest_release, order=full_order, tiers=tiers)
+    # 生日只差年份的规则与刮削路径一致 (``aggregate/actor_identity.py::apply_year_only_rule``)
+    apply_year_only_rule(votes)
     return votes.get(field)
 
 
@@ -129,15 +128,12 @@ class ActorFieldRejudger(RowRejudger):
         out: list[RejudgeVerdict] = []
         actors: dict[int, Any] = {}
         records: dict[int, list[Any]] = {}
-        earliest: dict[int, str | None] = {}
         for row in rows:
             assert row.id is not None
             row_id = row.id
             if row.actor_id not in actors:
                 actors[row.actor_id] = await self._repo.get_actor(row.actor_id)
                 records[row.actor_id] = await self._repo.list_actor_identity_records(row.actor_id)
-                dates = (await self._repo.get_actor_film_refs(row.actor_id)).dates if row.field == "birthday" else ()
-                earliest[row.actor_id] = min(dates) if dates else None
             actor = actors[row.actor_id]
             subject = f"{actor.name if actor else row.actor_id} · {row.field}"
             outcome, reason, detail = RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
@@ -147,7 +143,7 @@ class ActorFieldRejudger(RowRejudger):
                 raw = actor.raw or {}
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     outcome, reason, detail = self._judge_conflict(
-                        row, actor, records[row.actor_id], order, earliest.get(row.actor_id), placeholders
+                        row, actor, records[row.actor_id], order, placeholders
                     )
                 elif row.kind is ActorFieldReviewKind.UNVERIFIED:
                     outcome, reason = await self._judge_unverified(row, actor)
@@ -173,7 +169,6 @@ class ActorFieldRejudger(RowRejudger):
         actor: Any,
         records: Sequence[Any],
         order: Sequence[str],
-        earliest_release: str | None = None,
         placeholders: PlaceholderTable | None = None,
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         raw = actor.raw or {}
@@ -199,7 +194,6 @@ class ActorFieldRejudger(RowRejudger):
             library=library,
             stored=stored,
             tiers=self._hot.actor_scraping.birthday_source_tiers,
-            earliest_release=earliest_release,
             placeholders=placeholders,
             height_gap=self._hot.actor_scraping.height_review_gap_cm,
         )

@@ -57,6 +57,23 @@ async def actor_avatar_locators(repo: Repository, store: ResourceStore) -> set[s
             return out
 
 
+async def held_resource_locators(repo: Repository, store: ResourceStore) -> set[str]:
+    """(fork) 暂停处理影片引用的图片资源 locator (内部 URL 按 hash 解回; 派生图按它的源图一起算)."""
+    out: set[str] = set()
+    for film in await repo.held_films():
+        urls = [*(film.poster_urls or []), *(film.thumb_urls or [])]
+        for group in (film.extrafanart_urls or {}).values():
+            urls.extend(group)
+        for url in urls:
+            token = internal_url_hash(url)
+            found = await store.get_by_url_hash(token) if token is not None else None
+            record = found[0] if found is not None else await store.get_by_url(url)
+            out.add(record.url if record is not None else url)
+            if record is not None and isinstance(src := (record.meta or {}).get("src"), str):
+                out.add(src)
+    return out
+
+
 class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
     def __init__(
         self,
@@ -102,7 +119,7 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
                 logger.warning(
                     "sr.actor_avatar is off but no repo given: actor avatars cannot be told apart, not filtered"
                 )
-        scanned = upscaled = skipped = failed = 0
+        scanned = upscaled = skipped = failed = held = 0
         stop_reason: str | None = None
         unloaded: list[str] = []
 
@@ -114,6 +131,12 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
             if res.url in avatars:
                 skipped += 1
                 continue
+
+            if self._repo is not None:  # (fork) 暂停处理影片的图不超分
+                held_urls = await held_resource_locators(self._repo, self._store)
+                if res.url in held_urls or (res.meta or {}).get("src") in held_urls:
+                    held += 1
+                    continue
 
             full = self._store.full_path(res)
             if not _is_image(res.mime_type, full):
@@ -152,6 +175,11 @@ class UpscaleHandler(TaskHandler[UpscalePayload, UpscaleResult]):
         return TaskResult(
             success=failed == 0,
             result=UpscaleResult(
-                scanned=scanned, upscaled=upscaled, skipped=skipped, failed=failed, stop_reason=stop_reason
+                scanned=scanned,
+                upscaled=upscaled,
+                skipped=skipped,
+                failed=failed,
+                stop_reason=stop_reason,
+                held=held,
             ),
         )

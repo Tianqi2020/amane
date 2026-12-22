@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import weakref
 from collections import Counter
@@ -14,7 +15,15 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
-from ..aggregate.series_gate import SeriesCensus
+from ..aggregate.series_gate import (
+    FilmFacts,
+    PrefixRun,
+    SeriesCensus,
+    name_keys,
+    number_prefix,
+    number_serial,
+    parse_day,
+)
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
 from ..enums import Language, SiteName
 from ..parsing.genre_canon import (
@@ -47,6 +56,18 @@ _ROWS_SQL = text(
       AND j.type = 'object'
     """
 )
+# (12-21 补认第一部) 库里没弃置的片的片商 / 厂牌 / 导演 / 发行日, 与官方系列清单里的作品 (清单名 + 关联的本地系列名都算同名)
+_FACTS_SQL = text("SELECT number, studio, publisher, directors, release FROM metadata WHERE discarded_at IS NULL")
+_CATALOG_SQL = text(
+    """
+    SELECT c.name, w.number, w.release FROM series_catalog_works AS w
+    JOIN series_catalogs AS c ON c.id = w.catalog_id WHERE w.kind = 'ORIGINAL'
+    UNION
+    SELECT s.name, w.number, w.release FROM series_catalog_links AS l
+    JOIN series AS s ON s.id = l.series_id
+    JOIN series_catalog_works AS w ON w.catalog_id = l.catalog_id WHERE w.kind = 'ORIGINAL'
+    """
+)
 _NAME_PREFIX = "name:"
 _CODE_PREFIX = "code:"
 
@@ -73,10 +94,45 @@ def _usable(snapshot: object) -> bool:
     return mark is None or (isinstance(mark, Mapping) and mark.get("state") == "released")
 
 
-def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon) -> SeriesCensus:
+def _film_facts(number: str, studio: Any, publisher: Any, directors: Any, release: Any) -> FilmFacts:
+    names = directors if isinstance(directors, list) else []
+    return FilmFacts(
+        number,
+        name_keys(studio if isinstance(studio, str) else None),
+        name_keys(publisher if isinstance(publisher, str) else None),
+        frozenset(k for d in names if isinstance(d, str) for k in name_keys(d)),
+        parse_day(release if isinstance(release, str) else None),
+    )
+
+
+def _prefix_runs(films: Sequence[FilmFacts]) -> dict[tuple[str, str], PrefixRun]:
+    """(厂牌比对键, 番号前缀) -> 最大序号与最早 / 最后发行日."""
+    acc: dict[tuple[str, str], list[Any]] = {}
+    for film in films:
+        prefix, serial = number_prefix(film.number), number_serial(film.number)
+        if not prefix or serial is None:
+            continue
+        for publisher in film.publishers:
+            slot = acc.setdefault((publisher, prefix), [0, None, None])
+            slot[0] = max(slot[0], serial)
+            if film.release is not None:
+                slot[1] = film.release if slot[1] is None else min(slot[1], film.release)
+                slot[2] = film.release if slot[2] is None else max(slot[2], film.release)
+    return {key: PrefixRun(*slot) for key, slot in acc.items()}
+
+
+def census_from_rows(
+    rows: Sequence[tuple[str, Mapping[str, Any] | None]],
+    canon,
+    *,
+    film_rows: Sequence[Sequence[Any]] = (),
+    catalog_rows: Sequence[Sequence[Any]] = (),
+) -> SeriesCensus:
+    """``film_rows``: (番号, 片商, 厂牌, 导演列表, 发行日), 库里没弃置的片 (补认第一部比相似点用); ``catalog_rows``: (系列名, 番号, 发行日), 官方系列清单的作品."""
     films: dict[str, dict[str, tuple[str, ...]]] = {}
     titles: dict[str, set[str]] = {}
     spellings: dict[str, Counter[tuple[bool, str]]] = {}
+    official_films: dict[str, set[str]] = {}  # (12-21 审计 P5) 系列比对键 -> 官方来源给了它的番号
     for number, raw in rows:
         if not number or not raw:
             continue
@@ -94,13 +150,29 @@ def census_from_rows(rows: Sequence[tuple[str, Mapping[str, Any] | None]], canon
                 series_keys.add(series_key)
                 official = str(key).split(":", 1)[0] in OFFICIAL_ACTOR_SITES
                 spellings.setdefault(series_key, Counter())[(official, series.strip())] += 1
+                if official:
+                    official_films.setdefault(series_key, set()).add(number)
         unique_titles = tuple(dict.fromkeys(film_titles))
         for series_key in series_keys:
             films.setdefault(series_key, {})[number] = unique_titles
     writings = {
         key: max(counts.items(), key=lambda kv: (kv[0][0], kv[1]))[0][1] for key, counts in spellings.items() if counts
     }
-    return SeriesCensus(films, {k: frozenset(v) for k, v in titles.items()}, canon, writings)
+    film_facts = [_film_facts(*row) for row in film_rows]
+    catalog: dict[str, list[FilmFacts]] = {}
+    for name, number, release in catalog_rows:
+        if isinstance(name, str) and isinstance(number, str) and (key := match_key(name)):
+            catalog.setdefault(key, []).append(FilmFacts(number, release=parse_day(release)))
+    return SeriesCensus(
+        films,
+        {k: frozenset(v) for k, v in titles.items()},
+        canon,
+        writings,
+        {k: frozenset(v) for k, v in official_films.items()},
+        {f.number.upper(): f for f in film_facts},
+        {k: tuple(v) for k, v in catalog.items()},
+        _prefix_runs(film_facts),
+    )
 
 
 def _rows_from_sql(records: Sequence[Sequence[Any]]) -> list[tuple[str, dict[str, Any]]]:
@@ -116,6 +188,16 @@ def _rows_from_sql(records: Sequence[Sequence[Any]]) -> list[tuple[str, dict[str
             snap[IDENTITY_MARK] = identity_type  # 不是对象的标记: 按没放行处理 (``_usable``)
         films.setdefault(number, {})[key] = snap
     return list(films.items())
+
+
+def _json_list(value: Any) -> list[Any]:
+    """SQL 直接取回的 JSON 列是文本: 还原成列表; 不是列表的当空."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    return value if isinstance(value, list) else []
 
 
 async def load_series_census(session: AsyncSession, *, fresh: bool = False) -> SeriesCensus:
@@ -147,6 +229,10 @@ async def load_series_census(session: AsyncSession, *, fresh: bool = False) -> S
         records = (
             await connection.execute(_ROWS_SQL, {"nfo": str(SiteName.LOCAL_NFO), "nfo_lang": f"{SiteName.LOCAL_NFO}:%"})
         ).all()
-        census = census_from_rows(_rows_from_sql(records), canon_key_function(canon))
+        film_rows = [(n, st, pb, _json_list(d), r) for n, st, pb, d, r in (await connection.execute(_FACTS_SQL)).all()]
+        catalog_rows = (await connection.execute(_CATALOG_SQL)).all()
+        census = census_from_rows(
+            _rows_from_sql(records), canon_key_function(canon), film_rows=film_rows, catalog_rows=catalog_rows
+        )
         _CACHE[engine] = (time.monotonic(), census)
         return census

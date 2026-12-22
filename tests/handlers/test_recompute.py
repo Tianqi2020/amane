@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
@@ -19,6 +19,7 @@ from amane.lineage import recompute as store_api
 from amane.lineage import runtime as lineage_runtime
 from amane.lineage.rule_reruns import rerun_rule_ids
 from amane.lineage.store import LineageStore
+from amane.media.pipeline import MaterializedImages
 from amane.observability.recorder import _recorder_ctx
 from amane.parsing import ContentType
 from amane.parsing.genre_canon import load_genres
@@ -172,10 +173,11 @@ async def test_rule_change_shows_up_as_a_tags_difference_and_adopting_writes_the
 
 
 @pytest.mark.asyncio
-async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrations(
+async def test_rule_rerun_run_queues_adoption_of_differs(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    """(fork) 规则登记的自动重跑: 跑完对有差异的片排离线采用 (后继任务), 记下替哪些登记重跑过; 不带这两项的运行照旧不排后续."""
+    """(fork) 规则登记的自动重跑: 跑完对有差异的片排离线采用 (后继任务); 不带这一项的运行照旧不排后续.
+    「已重跑」不在这里记: 这时采用还没做 (且任务完成与记录不在一个事务里), 由调度在重算与采用都做完后记 (test_facet_rule_rerun)."""
     lineage, _ = layers
     metadata_id = await _first_scrape(repo, resource_store)
     code = next(g.code for g in load_genres() if g.ja == "尻フェチ")
@@ -184,7 +186,6 @@ async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrat
 
     plain = await handler.handle(RecomputePayload(scope="all", max_per_second=200))
     assert plain.result is not None and plain.result.differs == 1 and plain.followups == []
-    assert await rerun_rule_ids(lineage) == set()
 
     outcome = await handler.handle(
         RecomputePayload(scope="all", max_per_second=200, adopt_differs=True, rule_change_ids=["PR142", "PR266"])
@@ -195,7 +196,7 @@ async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrat
     (followup,) = outcome.followups
     assert followup.key == f"adopt:{metadata_id}" and followup.task_type is TaskType.SCRAPE
     assert followup.payload["offline"] is True and followup.payload["no_organize"] is True
-    assert await rerun_rule_ids(lineage) == {"PR142", "PR266"}
+    assert await rerun_rule_ids(lineage) == set()
     assert factory.total_fetches() == 0
 
 
@@ -204,9 +205,21 @@ async def test_offline_rejudge_drops_the_old_exclusion_of_a_site_judged_usable(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     """离线重判去掉旧标记按现行规则再核对, 判为可用、字段取自它时库里不再留着旧的排除标记 (没重判的标记见 test_scrape_frozen_sites)."""
+    # 补认口径 (12-21 系列门槛): 系列名只有第三方给时, 要库里别的片上官方给过同名系列、且相似点够才取; 这里放一部同片商同前缀的官方片
+    await repo.upsert_metadata(
+        number="MOON-001", studio="Studio A", raw={"dmm": {"title": "前作", "series": "シリーズB"}}
+    )
     # 片商取自 dmm: 被排除的 javbus 只供系列, 重判不触发「身份字段取自原本被排除的站」的保险
-    factory = Factory({DMM: yonaka(studio="Studio A"), BUS: yonaka(studio="Studio A", series="シリーズB")})
-    handler = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS]))
+    factory = Factory(
+        {
+            DMM: yonaka(studio="Studio A"),
+            BUS: yonaka(studio="Studio A", series="シリーズB"),
+            "javdb": yonaka(studio="Studio A", series="シリーズB"),
+        }
+    )
+    handler = ScrapeHandler(
+        repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot([DMM, BUS, "javdb"])
+    )
     first = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
     assert first.success and first.result is not None and first.result.metadata_id is not None
     meta = await repo.get_metadata(first.result.metadata_id)
@@ -435,6 +448,54 @@ def test_compare_counts_an_image_that_left_the_candidates_as_a_difference() -> N
     assert store_api.compare(kept, outcome, HotSettings().rating).status == "same"
     still_there = Metadata(number="X-1", title="T", thumb_urls=[new])
     assert store_api.compare(still_there, outcome, HotSettings().rating).status == "same"
+
+
+@pytest.mark.asyncio
+async def test_cover_picked_outside_the_candidates_by_the_last_materialization_is_not_a_difference(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """联网物化用上了候选外的封面 (探测 / 兜底站补的): 重算的候选与库里的图都还和那次一样时不算差异, 免得每次重跑都排重做图片."""
+    rescued = "https://rescue.invalid/cover.jpg"
+
+    async def materialize(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **__: Any) -> Any:
+        return MaterializedImages(poster_urls=posters, thumb_urls=[rescued], trailer_urls=trailers)
+
+    monkeypatch.setattr("amane.handlers.scrape.materialize_images", materialize)
+    factory = Factory({DMM: yonaka(plot="あらすじ", thumb_urls=["https://dmm.invalid/t.jpg"]), BUS: yonaka()})
+    online = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=object(),  # type: ignore[arg-type]
+    )
+    first = await online.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    metadata_id = first.result.metadata_id
+    sandboxed = ScrapeHandler(
+        repo=SpyRepo(repo),  # type: ignore[arg-type]
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    handler = RecomputeHandler(repo, sandboxed, lambda: HotSettings().rating)
+
+    async def status() -> str:
+        outcome = await handler.handle(
+            RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+        )
+        assert outcome.success
+        row = await store_api.get_result(layers[0], metadata_id)
+        assert row is not None
+        return str(row["status"])
+
+    assert await status() == "same"
+    await repo.upsert_metadata(number=NUMBER, thumb_urls=["https://old.invalid/a.jpg"])  # 库里的图后来变了
+    assert await status() == "differs"
 
 
 def test_needs_model_label_mapping_covers_unmask_and_identity() -> None:
@@ -841,6 +902,57 @@ def test_compare_counts_a_source_change_and_old_nfo_reviews_as_differs() -> None
     )
     cmp3 = store_api.compare(locked, outcome, HotSettings().rating, legacy_review_fields=["title"])
     assert cmp3.status == "same" and cmp3.source_changes == {} and cmp3.legacy_reviews == []
+
+
+def test_compare_counts_voided_witness_marks_as_differs() -> None:
+    """(fork) 值与来源都没变、但库里还留着以前用旧 NFO 当证人判出来的排除标记 (``voided_witness_marks``): 算 differs, 采用 (离线刮削重判)
+    才把旧标记让位给这次的判定; 摘要随之变, 采用时能核对。采用后标记没了就回到 same。"""
+    from amane.db.models import Metadata
+
+    stored = Metadata(number="X-1", title="T", field_sources={"title": "dmm"})
+    _, outcome = _outcome(title="T")
+    outcome.field_sources = {"title": "dmm"}
+    same = store_api.compare(stored, outcome, HotSettings().rating)
+    assert same.status == "same" and same.identity_marks == []
+    outcome.voided_witness_marks = ["javdb", "r18dev:jp"]
+    cmp = store_api.compare(stored, outcome, HotSettings().rating)
+    assert cmp.status == "differs" and cmp.changed == [] and cmp.identity_marks == ["javdb", "r18dev:jp"]
+    assert store_api.candidate_digest(cmp) != store_api.candidate_digest(same)
+    row = store_api.result_row(
+        run_id="r",
+        metadata_id=1,
+        number="X-1",
+        variant="",
+        status=cmp.status,
+        comparison=cmp,
+        voided_witness_marks=outcome.voided_witness_marks,
+    )
+    assert store_api._decode(row, with_detail=True)["voided_witness_marks"] == ["javdb", "r18dev:jp"]
+    # 字段被锁与否不影响: 标记不是字段.
+    locked = Metadata(number="X-1", title="T", locked_fields=["title"], field_sources={"title": "dmm"})
+    assert store_api.compare(locked, outcome, HotSettings().rating).status == "differs"
+
+
+def test_compare_counts_missing_unmask_records_as_differs() -> None:
+    """(fork) 这次的还原判定里有库里的还原记录没覆盖的打码处 (旧记录只记了能还原 / 待审的, 保留的泛指与判不出的没有记): 算 differs, 采用后补记;
+    库里记录已覆盖 (含更多处) 就是 same; 没给库里记录 (None) 不比; 字段被锁不比."""
+    from amane.db.models import Metadata
+
+    stored = Metadata(number="X-1", title="○○を、飼いならす", field_sources={"title": "dmm"})
+    _, outcome = _outcome(title="○○を、飼いならす")
+    outcome.field_sources = {"title": "dmm"}
+    outcome.unmask_spans = {"title": [{"start": 0, "masked": "○○", "status": "kept"}]}
+    rating = HotSettings().rating
+    assert store_api.compare(stored, outcome, rating).status == "same"  # 没给记录: 不比
+    cmp = store_api.compare(stored, outcome, rating, stored_unmask={})
+    assert cmp.status == "differs" and cmp.unmask_records == ["title"] and cmp.changed == []
+    assert store_api.candidate_digest(cmp) != store_api.candidate_digest(store_api.compare(stored, outcome, rating))
+    covered = {
+        "title": [{"start": 0, "masked": "○○", "status": "kept"}, {"start": 9, "masked": "●", "status": "review"}]
+    }
+    assert store_api.compare(stored, outcome, rating, stored_unmask=covered).status == "same"
+    locked = Metadata(number="X-1", title="○○を、飼いならす", locked_fields=["title"], field_sources={"title": "dmm"})
+    assert store_api.compare(locked, outcome, rating, stored_unmask={}).status == "same"
 
 
 @pytest.mark.parametrize(

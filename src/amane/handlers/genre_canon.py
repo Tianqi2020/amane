@@ -560,6 +560,9 @@ class GenreCanonicalizeHandler(TaskHandler[GenreCanonicalizePayload, GenreCanoni
         await self.report_progress(0, 3, "读取影片标签")
         # 标签规范化不受 tags 锁限制、也不改锁 (锁只挡刮削覆盖).
         films = await self._scope(payload)
+        on_hold = await self._repo.held_metadata_ids([film.metadata_id for film in films])  # (fork) 暂停处理
+        result.held = len(on_hold)
+        films = [film for film in films if film.metadata_id not in on_hold]
         for film in films:
             await service.learn(film.genre_codes, film.number)
         raw_names = {genre_key(row.source_name): row.raw_names for row in await self._repo.list_genre_mappings()}

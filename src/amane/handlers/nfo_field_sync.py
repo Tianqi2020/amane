@@ -134,7 +134,9 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             for library_id, group in sorted(by_library.items()):
                 library = libraries.get(library_id)
                 for media in group:
-                    if library is not None and library.organize_target_id is not None:
+                    if await self._repo.held_media_ids([media.id]):  # (fork) 暂停处理: NFO 不改, 也不为它排整理
+                        result.held += 1
+                    elif library is not None and library.organize_target_id is not None:
                         result.skipped_unorganized += 1
                     else:
                         outcome = await self._patch_one(media, metadata.get(media.metadata_id or 0), library, renames)
@@ -142,6 +144,8 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                     done += 1
                     await self.report_progress(done, len(files), f"{done}/{len(files)}")
 
+        held = await self._repo.held_media_ids([m.id for group in by_library.values() for m in group])
+        by_library = {lib: [m for m in group if m.id not in held] for lib, group in by_library.items()}
         followups = self._organize_followups(payload, renames, by_library, libraries)
         result.reorganize_tasks = len(followups)
         return TaskResult(success=True, result=result, followups=followups)

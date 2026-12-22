@@ -115,7 +115,7 @@
     "hasFilesYes": "Has files",
     "hasFilesNo": "No files",
     "discarded": "Discarded",
-    "discardedAny": "Show all",
+    "discardedAny": "Default (no discarded)",
     "discardedOnly": "Discarded only",
     "discardedExclude": "Hide discarded",
     "hasSubtitle": "Chinese subtitles",
@@ -301,6 +301,8 @@
     "searchPlaceholder": "Search facet names…",
     "count_one": "{{count}} title",
     "count_other": "{{count}} titles",
+    "inactiveSeries": "Not a series yet",
+    "inactiveSeriesHint": "1 title, not a series yet: it becomes a series with a second title (NFO writes the series then)",
     "kinds": {
       "actor": "Actors",
       "director": "Directors",
@@ -671,7 +673,7 @@
   "discard": {
     "action": "Discard",
     "title": "Discard film",
-    "notice": "The video and its external subtitles are packed into a rar in the upload staging folder and removed from the library only after the archive verifies. Metadata and the trailer are kept.",
+    "notice": "Video and subtitles are packed into a rar in the upload folder, local caches into a pack beside it; nothing is moved or removed until verified. The movie record is kept.",
     "reasons": "Reasons (presets)",
     "customReasons": "Other reasons",
     "customReasonsHint": "Press Enter to add; new reasons are added to the presets automatically",
@@ -681,7 +683,7 @@
     "done": "Discarded",
     "failed": "Discard failed",
     "state": "Discarded",
-    "trailerOnly": "The video has left the library; only metadata and the trailer remain here",
+    "trailerOnly": "The video has left the library and local caches are packed; only the movie record is kept here",
     "archiveMissing": "Archive not at its location",
     "restore": "Undo discard",
     "restoreSubmitted": "Undo task submitted",
@@ -700,7 +702,39 @@
       "root_missing": "The upload staging folder does not exist, so the discard cannot be undone for now. Create it first (or change the setting back).",
       "disk_offline": "The drive or share holding the archives is not connected, so the discard cannot be undone for now. Reconnect and refresh."
     },
-    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Move the files back or change the setting back, then retry."
+    "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Put the files into the current upload staging folder (any subfolder works) or change the setting back, then retry. If they were already uploaded to 115, fetch them from the Amane folder there first.",
+    "deleteData": {
+      "action": "Delete data",
+      "title": "Delete discarded film data",
+      "confirmOne": "Deletes all data of {{number}} in the app (movie record, links, cached and manually imported images and trailers, processing records, scraped pages that belong only to it). A local backup is written first, but it cannot be restored from the UI. Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?",
+      "confirm": "Delete data",
+      "done": "Film data deleted",
+      "failed": "Delete failed",
+      "actionAll_one": "Delete data of the discarded film (1)",
+      "actionAll_other": "Delete data of all discarded films ({{count}})",
+      "confirmAll_one": "This deletes everything the app holds for all 1 discarded film (film info, links, cached images and trailers, processing records). Files on the NAS and 115 are not touched. This cannot be undone. Continue?",
+      "confirmAll_other": "This deletes everything the app holds for all {{count}} discarded films (film info, links, cached images and trailers, processing records). Files on the NAS and 115 are not touched. This cannot be undone. Continue?",
+      "confirmAllLabel_one": "Delete data of 1",
+      "confirmAllLabel_other": "Delete data of {{count}}",
+      "doneAll_one": "Data of 1 discarded film deleted",
+      "doneAll_other": "Data of {{count}} discarded films deleted",
+      "incomplete": "Some data could not be removed yet; it will be retried at next start (see logs)",
+      "confirmAll": "Deletes the data of all {{count}} discarded movies in the app (records, links, cached and imported images and trailers, processing records, their own scraped pages). A local backup is written first, but it cannot be restored from the UI. Nothing on the NAS or 115 is touched. Key records are kept, so the packs on 115 can still be opened later. Continue?"
+    },
+    "pack": {
+      "video": "Video pack",
+      "data": "Data pack (.data)",
+      "internal": "Cache pack (.internal)",
+      "encrypted": "Encrypted, key {{key}}",
+      "plain": "Not encrypted",
+      "notFound": "File missing",
+      "foundAt": "Now at {{path}}"
+    },
+    "restoreInternal": {
+      "note": "Cached images and trailers were not restored from the cache pack.",
+      "action": "Restore from cache pack",
+      "done": "Restored"
+    }
   },
   "retranslate": {
     "selected": "Re-translate synopsis",
@@ -1159,5 +1193,20 @@
     "noFavoriteSeries": "No favorite series yet. Star a series row or series page to add one.",
     "noFavoriteMovies": "No favorite movies yet. Star a movie on its page to add one.",
     "noFavoriteActors": "No favorite actors yet. Star an actor on their page to add one."
+  },
+  "hold": {
+    "title": "On hold",
+    "effect": "Scraping, images, NFO writing, organizing, packing, uploading and downloading all skip this number.",
+    "release": "Release",
+    "releaseTitle": "Release hold",
+    "basis": "Verification basis",
+    "add": "Put on hold",
+    "reason": "Reason",
+    "note": "Note",
+    "importError": "The hold list could not be imported; scraping, organizing and similar work is stopped",
+    "reasons": {
+      "age_unverified": "Age not verified",
+      "other": "Other"
+    }
   }
 }

@@ -541,7 +541,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_birthday_precision.py::test_detection_parameters_change_the_result",
     ),
     "actor_scraping.identity_min_foreign_films": (
-        "tests/aggregate/test_actor_identity_rules.py::test_zero_overlap_inside_window_is_not_the_same_person_and_threshold_is_configurable",
+        "tests/aggregate/test_actor_identity_rules.py::test_official_conflict_ratio_decides_foreign_and_is_configurable",
+    ),
+    "actor_scraping.identity_foreign_conflict_ratio": (
+        "tests/aggregate/test_actor_identity_rules.py::test_official_conflict_ratio_decides_foreign_and_is_configurable",
     ),
     "actor_scraping.identity_female_only_sites": (
         "tests/aggregate/test_actor_identity_rules.py::test_female_only_sites_setting_controls_female_evidence",
@@ -795,6 +798,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "discard.archive_root": (f"{_DISCARD}::test_discard_refuses_bad_archive_root",),
     "discard.password": (f"{_DISCARD}::test_restore_after_password_change_uses_old_password",),
     "discard.previous_passwords": (f"{_DISCARD}::test_restore_after_password_change_uses_old_password",),
+    "discard.video_password": (
+        "tests/config/test_discard_keyring.py::test_password_for_each_kind_falls_back_to_default",
+    ),
+    "discard.data_password": (
+        "tests/config/test_discard_keyring.py::test_password_for_each_kind_falls_back_to_default",
+    ),
+    "discard.internal_password": (
+        "tests/config/test_discard_keyring.py::test_password_for_each_kind_falls_back_to_default",
+    ),
+    "discard.keys": ("tests/config/test_discard_keyring.py::test_every_password_gets_a_key_and_old_ones_stay",),
     "discard.recovery_percent": ("tests/library/test_rar.py::test_command_line_shape",),
     "discard.preset_reasons": ("tests/api/test_discard.py::test_discard_queues_once_and_merges_new_reasons",),
     # --- 插件 ---

@@ -385,21 +385,27 @@ class TestGetDetailByDuration:
         assert not any("service_code" in sql and "ANY(:keys)" in sql for sql, _ in session.calls)
 
     @pytest.mark.parametrize(
-        ("standard", "special", "minutes"),
+        ("standard", "special", "minutes", "switched"),
         [
-            # 普通 120 / 特典 125 的文件 123.7 分: 特典版单独贴合, 但两版片长差 5 分 <= 2 x 窗口 3.75, 分不开, 回落到容差: 普通版吻合, 不换
-            (120, 125, 123.7),
-            (120, 125, 124.5),
+            # (fork) 普通 120 / 特典 125 两版片长分不开 (差 5 分 <= 2 x 窗口 3.75): 文件 122.8 离两版差 2.8 / 2.2 分, 相差不到 1 分, 不换.
+            (120, 125, 122.8, False),
+            # 文件 123.7 / 124.5: 特典版明显更近 (差 1.3 / 0.5 分, 普通版 3.7 / 4.5 分), 最接近的最优先, 换成特典版.
+            (120, 125, 123.7, True),
+            (120, 125, 124.5, True),
         ],
     )
-    async def test_indistinguishable_editions_are_not_switched(
-        self, standard: int, special: int, minutes: float
+    async def test_indistinguishable_editions_switch_only_when_clearly_closer(
+        self, standard: int, special: int, minutes: float, switched: bool
     ) -> None:
         std = _row("1abcd00001", "digital", standard, date(2024, 1, 1))
         spc = _row("1abcd00001v", "digital", special, date(2024, 1, 1))
         session = _FakeSession(by_dvd=[], by_key=[std, spc])
         detail = await _Detail(session, [std]).get_detail("ABCD-001", None, _file(minutes))
-        assert detail is not None and detail.edition is None and detail.video.content_id == "1abcd00001"
+        assert detail is not None
+        if switched:
+            assert detail.edition is not None and detail.video.content_id == "1abcd00001v"
+        else:
+            assert detail.edition is None and detail.video.content_id == "1abcd00001"
 
     async def test_year_limits_the_reselect_to_products_released_within_a_year(self) -> None:
         """hint 给了年份: 别的年代的商品即使片长吻合也不能被选 (同号复用)."""

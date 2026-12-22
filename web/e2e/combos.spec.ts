@@ -193,7 +193,8 @@ const DIMENSIONS: Dimension<Filter>[] = [
   {
     name: "弃置",
     values: [
-      ANY,
+      // 不选弃置状态时片库不列弃置的影片 (这里没有搜索词).
+      { label: ANY.label, value: { params: () => ({}), keep: (x) => !x.discarded } },
       {
         label: "已弃置",
         value: { params: () => ({ discarded: "true" }), keep: (x) => x.discarded },

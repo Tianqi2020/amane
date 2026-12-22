@@ -24,6 +24,7 @@ from ...community_cast.service import (
 from ...community_cast.store import STORE_FILENAME, ActressWorksRecord, CommunityCastStore, FilmCastRecord
 from ...crawlers.parsing import fc2_number
 from ...crawlers.sites.fc2cmadb import CastState, CommunityActress, FC2CMADBCrawler
+from ...db.holds import HELD_LABEL
 from ...db.models import Actor
 from ...net.errors import SourceError
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -130,6 +131,8 @@ async def refresh_film_community_cast(
     key = film_key(number)
     if key is None:
         return await _film_response(number, repo, config, runtime)
+    if await repo.is_held(key) or await repo.is_held(number):  # (fork) 暂停处理: 不向站点补查
+        raise HTTPException(status_code=409, detail=HELD_LABEL)
     store = _store(config)
     try:
         outcome = await refresh_film(await _crawler(runtime), store, key)

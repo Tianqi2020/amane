@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from amane.crawlers.models import SeriesWork
+from amane.db.discard import DiscardRecord
 from amane.db.models import Actor, SeriesKindSource, SeriesWorkKind, TaskType
 from amane.db.repos import WorkKindUpdate
 from amane.media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
@@ -799,3 +800,19 @@ async def test_formats_endpoint_rejects_bad_requests(
 ) -> None:
     catalog_id = await _mixed_format_catalog(repo) if catalog == "exists" else 999
     assert (await client.put(f"series-catalogs/{catalog_id}/formats", json=body)).status_code == status
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discarded_works_are_flagged_and_filterable(client: AsyncClient, repo: Repository) -> None:
+    series_id, _ = await _seed(repo)
+    url = f"series-catalogs/by-series/{series_id}"
+    before = (await client.get(url)).json()["catalog"]
+    target = next(w for w in before["works"] if w["number"] == "A-2")
+    await repo.apply_metadata_discard(target["metadata_id"], DiscardRecord(), [])
+
+    only = (await client.get(url, params={"discarded": "true"})).json()["catalog"]
+    rest = (await client.get(url, params={"discarded": "false"})).json()["catalog"]
+
+    assert [(w["number"], w["discarded"]) for w in only["works"]] == [("A-2", True)]
+    assert "A-2" not in {w["number"] for w in rest["works"]} and len(rest["works"]) == len(before["works"]) - 1
+    assert only["counts"] == before["counts"]

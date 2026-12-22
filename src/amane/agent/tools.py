@@ -9,6 +9,7 @@ from pydantic_ai import ApprovalRequired, RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from ..db.embeddings import EmbeddingKind
+from ..db.holds import HELD_LABEL, HiddenFilms
 from ..db.models import SavedQueryEntity
 from ..db.repository import Repository
 from .bridge import AgentRuntimeBridge
@@ -72,6 +73,16 @@ class AgentDeps:
     bridge: AgentRuntimeBridge = field(default_factory=AgentRuntimeBridge)
 
 
+#: (fork) 点名问到暂停处理的片时只回这一句, 片名、演员等一律不给大模型.
+HELD_ANSWER = {"held": True, "message": HELD_LABEL}
+
+
+def _noted(out: dict[str, Any], hidden: HiddenFilms | None) -> dict[str, Any]:
+    if hidden is not None and hidden.count:
+        out["note"] = f"另有 {hidden.count} 部{HELD_LABEL}, 不在结果和计数里"
+    return out
+
+
 def require_approval(
     ctx: RunContext[AgentDeps],
     *,
@@ -109,6 +120,7 @@ async def materialize_saved_query(
     description: str | None = None,
     persisted: bool = False,
     result: SqlResult,
+    cache: bool = True,
 ) -> tuple[int, str, list[int]]:
     """把全量 SQL 结果写成会话 SavedQuery 并入缓存.
 
@@ -136,7 +148,10 @@ async def materialize_saved_query(
         persisted=persisted,
     )
     assert saved.id is not None
-    deps.executor.cache.put(CachedResult(saved_query_id=saved.id, sql=sql, columns=result.columns, rows=result.rows))
+    if cache:  # (fork) 略去过暂停影片的结果不缓存: 界面读同一份缓存, 不该少片
+        deps.executor.cache.put(
+            CachedResult(saved_query_id=saved.id, sql=sql, columns=result.columns, rows=result.rows)
+        )
     return saved.id, saved.name, entity_ids
 
 
@@ -157,6 +172,9 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
         instead of hand-written LIMIT/OFFSET probes. Views are just row arrays — no entity
         or `id` column requirement. Views are not shown as UI chips.
         """
+        hidden = await ctx.deps.repo.hidden_films()  # (fork) 暂停处理
+        if hidden is not None and hidden.asks_about(sql):
+            return dict(HELD_ANSWER)
         try:
             result = await ctx.deps.executor.run_sql(
                 sql,
@@ -164,6 +182,7 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
                 allow_slow=allow_slow,
                 approved=ctx.tool_call_approved,
                 max_rows=None if create_view else ctx.deps.sample_limit,
+                hidden=hidden,
             )
         except SqlNeedsApproval:
             require_approval(
@@ -185,6 +204,7 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
                     entity=None,
                     name=name,
                     result=result,
+                    cache=hidden is None,
                 )
             except ValueError as exc:
                 return {"error": str(exc)}
@@ -202,7 +222,7 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
                 row_count=result.row_count if result.row_count >= 0 else len(result.rows),
                 truncated=result.row_count < 0,
             )
-        return out.model_dump(mode="json")
+        return _noted(out.model_dump(mode="json"), hidden)
 
     @toolset.tool
     async def sql_deliver(
@@ -221,12 +241,16 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
         filter in /meta or /actors AND can be opened as a data table.
         Omit entity (or use data): any read-only result, rendered only as a data table.
         """
+        hidden = await ctx.deps.repo.hidden_films()  # (fork) 暂停处理
+        if hidden is not None and hidden.asks_about(sql):
+            return dict(HELD_ANSWER)
         try:
             result = await ctx.deps.executor.run_sql(
                 sql,
                 timeout_ms=ctx.deps.sql_timeout_ms,
                 allow_slow=allow_slow,
                 approved=ctx.tool_call_approved,
+                hidden=hidden,
             )
         except SqlNeedsApproval:
             require_approval(ctx, sql=sql, tool="sql_deliver", entity=entity, name=name)
@@ -243,6 +267,7 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
                 description=description,
                 persisted=ctx.deps.session_id is None,
                 result=result,
+                cache=hidden is None,
             )
         except ValueError as exc:
             return {"error": str(exc)}
@@ -252,7 +277,7 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
             name=display_name,
             row_count=len(result.rows),
         )
-        return out.model_dump(mode="json")
+        return _noted(out.model_dump(mode="json"), hidden)
 
     @toolset.tool
     async def semantic_search(
@@ -278,6 +303,9 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
         if search is None:
             return {"error": "语义检索未启用"}
 
+        hidden = await ctx.deps.repo.hidden_films()  # (fork) 暂停处理
+        if hidden is not None and (hidden.asks_about(text) or (sql is not None and hidden.asks_about(sql))):
+            return dict(HELD_ANSWER)
         allowed_ids: list[int] | None = None
         if sql is not None:
             try:
@@ -285,6 +313,7 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
                     sql,
                     timeout_ms=ctx.deps.sql_timeout_ms,
                     approved=ctx.tool_call_approved,
+                    hidden=hidden,
                 )
             except SqlNeedsApproval:
                 require_approval(
@@ -327,9 +356,9 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
                 similarity=round(hit.score, 4),
             )
             for hit in hits
-            if hit.metadata_id in by_id
+            if hit.metadata_id in by_id and (hidden is None or hit.metadata_id not in hidden.metadata_ids)
         ]
-        return SemanticSearchResult(total=len(rows), items=rows).model_dump(mode="json")
+        return _noted(SemanticSearchResult(total=len(rows), items=rows).model_dump(mode="json"), hidden)
 
     @toolset.tool
     async def inspect_result(
@@ -344,8 +373,15 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
         query = await ctx.deps.repo.get_saved_query(saved_query_id)
         if query is None:
             return {"error": f"saved_query {saved_query_id} 不存在"}
+        hidden = await ctx.deps.repo.hidden_films()  # (fork) 暂停处理: 不用缓存 (可能是加标记之前或界面的结果)
+        if hidden is not None and hidden.asks_about(query.sql):
+            return dict(HELD_ANSWER)
         try:
-            cached = await ctx.deps.executor.ensure_cached(query, timeout_ms=ctx.deps.sql_timeout_ms)
+            cached = (
+                await ctx.deps.executor.ensure_cached(query, timeout_ms=ctx.deps.sql_timeout_ms)
+                if hidden is None
+                else await ctx.deps.executor.run_sql(query.sql, timeout_ms=ctx.deps.sql_timeout_ms, hidden=hidden)
+            )
         except (SqlSandboxError, SqlTimeoutError) as exc:
             return {"error": str(exc)}
 
@@ -354,6 +390,6 @@ def build_explore_toolset() -> FunctionToolset[AgentDeps]:
             rows=cached.rows[offset : offset + limit],
             total=len(cached.rows),
         )
-        return out.model_dump(mode="json")
+        return _noted(out.model_dump(mode="json"), hidden)
 
     return toolset

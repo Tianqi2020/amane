@@ -9,7 +9,7 @@
   写一条判定, 所以它就是「最后一次按规则处理」的时间; 不用 ``Metadata.updated_at`` (任何手改都会动它). (fork) 离线重算的当前结果是
   「相同」的也算处理过 (取那一行的时间, 与判定时间取晚的): 按当时的规则算出来与库里一致, 不用采用. 都没有的 (旧数据、第二层写失败)
   一律算「还没重跑」.
-- 演员: 第二层不记演员, 用 ``Actor.last_scraped_at``. ``ActorScrapeHandler.handle`` 在演员刮削结束时写它 (成功、失败、抛错都写, 取消不写; 离线重算排出的演员刮削也一样会写, 只是那一次没有联网拿新资料),
+- 演员: 第二层不记演员, 用 ``Actor.last_scraped_at``. ``ActorScrapeHandler.handle`` 在演员刮削结束时写它 (成功、失败、抛错都写, 取消不写; 离线重算排出的演员刮削只在真处理过 (成功、没跳过、库里有 sougouwiki 以外的快照) 时才写 —— (fork, 审计 P3) 没有快照被跳过的、出错的不盖章, 免得被算成「已按新规则处理」并推迟在线补刮; 离线那一次没有联网拿新资料),
   所以它是「最近一次演员刮削结束」的时间, 不依赖任务记录 (任务记录会被清理, 清掉之后不再丢).
 
 比较口径是 ``对象最近处理时间 < 规则生效时间`` (生效时间取合入主线的时刻). **局限**: 这是时间比较, 不是「这次处理确实用了这条规则」的记录:
@@ -27,14 +27,16 @@ from typing import TYPE_CHECKING, Literal
 
 from ..db.models import TaskType
 from .recompute import RESULTS as RECOMPUTE_RESULTS
-from .rule_changes_movie import MOVIE_RULES  # (fork) 影片规则登记数据
+from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
+from .rule_changes_movie import MOVIE_RULES, MOVIE_RULES_AFTER  # (fork) 影片规则登记数据
+from .rule_reruns import first_seen_times, rerun_rule_ids
 from .store import JUDGMENTS
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
     from .store import LineageStore
 
-Subject = Literal["movie", "actor"]
+Subject = Literal["movie", "actor", "facet"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,10 +49,15 @@ class RuleChange:
     commit: str
     """合入提交 (主线上的 merge 提交短哈希); 登记随规则本身一起合入时为空 (按编号找)."""
     subject: Subject
-    """影响的对象: 影片 / 演员."""
+    """影响的对象: 影片 / 演员 / 分类 (系列、片商、厂牌、标签、导演; (fork) 登记在 ``rule_changes_facet.py``)."""
     rerun_task: TaskType
     """要重跑的任务类型."""
     note: str = ""
+    plans: tuple[str, ...] = ()
+    """(fork) 分类登记要重跑的方案 (``rule_changes_facet.PLANS``); 为空 = 已核对不重跑. 影片 / 演员登记不用."""
+    after: tuple[str, ...] = ()
+    """(fork, 审查第 3 轮) 要等这些登记重跑完才能排的影片登记 (登记在 ``rule_changes_movie.MOVIE_RULES_AFTER``): 自动重跑先影片后演员,
+    用到演员重算结果的影片规则要在演员做完之后再重算一遍. 为空 = 不等."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -120,10 +127,31 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
     RuleChange(
+        id="PR354-actor",
+        title="名字连写拆分不切括号里的分隔符 (演员实体创建侧)",
+        effective_at=datetime(2026, 12, 21, 16, 13, 21, tzinfo=UTC),
+        commit="27dac8bb",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+        note="PR 354 的影片侧登记在 rule_changes_movie.py; 它也影响演员实体的创建 / 别名拆分, 演员侧补登",
+    ),
+    RuleChange(
         id="PR366",
         title="演员性别依据与 sougouwiki 素人版作品表",
         effective_at=datetime(2026, 12, 22, 5, 10, 34, tzinfo=UTC),
         commit="bf806108",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="PR367-actor",
+        title=(
+            "演员审计修复第二轮 (生日占位统计、现艺名收敛、离线重算不盖章、官方名单冲突判不是同一人、别名清洁与混人、生日反证;"
+            " 共演巧合不算作品证据、名字印证只用快照、名字规则页面的别名照写、同页认领对称、同页两人互为别名进待审、不按年龄换生日年份、"
+            "维基页职业不符 / 只靠页面别名 / 同名页作品年代不符 / 作品早于出道多年的页面不采用)"
+        ),
+        effective_at=datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC),
+        commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
@@ -135,8 +163,21 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             commit=commit,
             subject="movie",
             rerun_task=TaskType.SCRAPE,
+            after=MOVIE_RULES_AFTER.get(rule_id, ()),
         )
         for rule_id, at, commit, title in MOVIE_RULES
+    ),
+    *(  # (fork) 分类规则登记 (``lineage/rule_changes_facet.py``)
+        RuleChange(
+            id=rule_id,
+            title=title,
+            effective_at=datetime.fromisoformat(at),
+            commit=commit,
+            subject="facet",
+            rerun_task=TaskType.FACET_DEDUP,
+            plans=plans,
+        )
+        for rule_id, at, commit, title, plans in FACET_RULES
     ),
 )
 
@@ -209,18 +250,38 @@ async def rule_change_statuses(
 ) -> list[RuleChangeStatus]:
     """每条规则变更的未重跑对象数 (只读)."""
     movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
-    actor_ids = await repo.all_actor_ids() if any(c.subject == "actor" for c in changes) else []
+    # (fork) 只数有资料站快照的: 没有快照的演员离线重算处理不了, 算进来「还没重跑」永远归不了零
+    actor_ids = sorted(await repo.recomputable_actor_ids()) if any(c.subject == "actor" for c in changes) else []
     movie_times = await _last_processed_times(store) if store is not None and movie_ids else None
     actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
+    recorded = (
+        await rerun_rule_ids(store)
+        if store is not None and any(c.subject != "movie" or c.after for c in changes)
+        else None
+    )
+    seen = await first_seen_times(store) if store is not None and recorded is not None else {}
     for change in changes:
+        if change.subject == "facet":  # (fork) 分类登记不按对象时间比: 只看这条登记有没有记过「已重跑」
+            out.append(RuleChangeStatus(change, 1, None if recorded is None else int(change.id not in recorded)))
+            continue
+        if change.subject == "actor" and recorded is not None and change.id in recorded:
+            # (fork) 演员已整批重跑过: 离线重算只给真处理到的演员写处理时刻, 被它跳过的与个别失败的 (列在分组参数里) 不算还没跑完
+            out.append(RuleChangeStatus(change, len(actor_ids), 0))
+            continue
         if change.subject == "movie":
             ids, times = movie_ids, movie_times
         else:
             ids, times = actor_ids, actor_times
+        if change.after and recorded is not None and change.id not in recorded:
+            # (fork, 审查第 3 轮) 要等别的登记做完的: 之前的重算不算数, 没记已重跑就是全部还没跑
+            out.append(RuleChangeStatus(change, len(ids), len(ids)))
+            continue
         if times is None:
             out.append(RuleChangeStatus(change, len(ids), None if ids else 0))
             continue
-        pending = sum(1 for i in ids if (t := times.get(i)) is None or t < change.effective_at)
+        # (fork) 演员的自动重跑从第一次见到这条登记的时刻算起 (``rule_reruns.note_first_seen``), 这里同一口径
+        since = max(change.effective_at, seen.get(change.id, change.effective_at))
+        pending = sum(1 for i in ids if (t := times.get(i)) is None or t < since)
         out.append(RuleChangeStatus(change, len(ids), pending))
     return out

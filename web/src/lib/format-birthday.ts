@@ -18,7 +18,7 @@ export function birthdayPrecision(birthday: string | null | undefined): Birthday
 
 /**
  * 从生日字符串估算年龄 (周岁); 无法解析返回 null. `asOf` 为计算基准日 (默认今天).
- * 只有年份 / 年月时按已知区间里最早的一天算 (与后端 18 岁规则同一口径, 是「最大可能年龄」), 界面要标「约」.
+ * 只有年份 / 年月时按已知区间里最早的一天算 (是「最大可能年龄」), 界面要标「约」.
  */
 export function ageFromBirthday(
   birthday: string | null | undefined,

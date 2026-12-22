@@ -8,11 +8,13 @@ import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 
+from ..aggregate.unmask import MASK_CHARS  # (fork) 打码还原认的打码字符 (●○〇◯■□◎ 等), 不另写一份
 from ..utils.name_key import match_key
 from ..utils.path import path_is_under, path_key
 from .template import PATH_FIELD_ELLIPSIS
 
 _EXEMPT_PREFIXES = ("(自定义)", "（自定义）")
+_MIN_PLAIN_CHARS = 2
 _STRIPPED = re.compile(r'[\s\\/:*?"<>|]+')
 
 
@@ -41,6 +43,20 @@ def folder_key(value: str) -> str:
     return _STRIPPED.sub("", folded).rstrip(".")
 
 
+def _wildcard_matches(key: str, other: str, *, prefix: bool) -> bool:
+    """(12-21 审计 O1, 用户 12-10「打码还原通配一致」) 文件夹名比对键 ``key`` 里的打码字是单字通配, 其余字符须与 ``other`` 逐字一致.
+
+    旧 MDCx 的文件夹是和谐写法 (``チ●ポ``), 项目已还原成完整系列名 (``チンポ``): 只差打码处, 整理后文件夹会改成新系列名, 不丢信息.
+    打码字太多 (一半以上或不足两个明字) 的名字不当通配, 免得几乎什么系列名都对得上; 只看文件夹名一侧, 别的差异 (标点、用字) 仍要确认.
+    """
+    masks = sum(ch in MASK_CHARS for ch in key)
+    if not masks or len(key) - masks < _MIN_PLAIN_CHARS or masks > len(key) - masks:
+        return False
+    if len(other) < len(key) or (not prefix and len(other) != len(key)):
+        return False
+    return all(k in MASK_CHARS or k == o for k, o in zip(key, other, strict=False))
+
+
 def folder_matches(folder: str, candidates: Sequence[str | None]) -> bool:
     """文件夹名与任一非空候选一致 (``folder_key`` 或 ``match_key`` 相等). 文件夹名以 ``…`` 结尾时 (整理会截断超长字段) 按前缀比对."""
     truncated = folder.endswith(PATH_FIELD_ELLIPSIS)
@@ -57,6 +73,8 @@ def folder_matches(folder: str, candidates: Sequence[str | None]) -> bool:
             return True
         # 比对键更宽: 连字符、点、引号、各式括号的差异也算一致.
         if not truncated and match_key(candidate) == match_key(folder) != "":
+            return True
+        if _wildcard_matches(key, other, prefix=truncated):
             return True
     return False
 

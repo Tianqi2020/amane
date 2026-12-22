@@ -27,11 +27,23 @@ from ..llm.availability import translation_gate
 
 logger = structlog.get_logger()
 
-__all__ = ["BACKOFF_BASE_SECONDS", "CHECK_INTERVAL_SECONDS", "MAX_ATTEMPTS", "AutoRetranslate"]
+__all__ = [
+    "BACKOFF_BASE_SECONDS",
+    "CHECK_INTERVAL_SECONDS",
+    "MAX_ATTEMPTS",
+    "AutoRetranslate",
+    "plot_translation_configured",
+]
 
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_SECONDS = 1800.0
 CHECK_INTERVAL_SECONDS = 600.0
+
+
+def plot_translation_configured(hot: HotSettings) -> bool:
+    """翻译模型 (``hot.llm``) 已启用、配好, 且简介在翻译字段里: 自动重译与「要模型」的自动补算共用."""
+    llm = hot.llm
+    return bool(llm.enabled and llm.api_key and MetadataField.PLOT in llm.translate_fields)
 
 
 def _aware(value: datetime) -> datetime:
@@ -50,8 +62,7 @@ class AutoRetranslate:
         self._clock = clock
 
     def enabled(self) -> bool:
-        llm = self._get_hot().llm
-        return bool(llm.enabled and llm.api_key and MetadataField.PLOT in llm.translate_fields)
+        return plot_translation_configured(self._get_hot())
 
     async def _idle(self) -> bool:
         return await self._repo.count_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]) == 0

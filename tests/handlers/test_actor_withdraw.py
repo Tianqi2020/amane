@@ -373,6 +373,18 @@ async def test_image_withdrawal_applies_and_reverts(repo: Repository) -> None:
             id="a-kept-site-gives-it-too",
         ),
         pytest.param({"wikidata": "Q999"}, {}, [], id="not-from-any-snapshot-stays"),
+        pytest.param(
+            {"imdb": "nm17330617"},
+            {"avbase": ActorMetadata(name="展示名")},
+            [],
+            id="no-snapshot-ever-gave-it-stays",
+        ),
+        pytest.param(
+            {"imdb": "nm17330617"},
+            {"avbase": ActorMetadata(name="展示名", provider_ids={"imdb": "nm17330617"})},
+            [],
+            id="adopted-snapshot-supports-it",
+        ),
     ],
 )
 def test_plan_withdraws_provider_ids_only_untrusted_pages_gave(
@@ -423,3 +435,55 @@ async def test_provider_id_withdrawal_applies_and_reverts(repo: Repository) -> N
     assert (await repo.revert_site_withdrawals(actor.id, "wikipedia")).done == 1
     back = await repo.get_actor(actor.id)
     assert back is not None and back.provider_ids == {"minnano": "123", "wikidata": "Q1"}
+
+
+def test_blocked_site_aliases_are_withdrawn_but_manual_ones_stay() -> None:
+    """(用户 12-21 第 2 轮) 写入前被拦下的别名 (另一位的展示名 / 生日差 5 年以上的页面主名): 站点列过的撤, 手工加的不动;
+    第 1 轮「只有弱页面列过的别名也撤」已取消."""
+    weak = ActorMetadata(name="展示名", aliases=["混进来的人", "只有弱页面有的读音"])
+    plan = plan_withdrawal(
+        display_name="展示名",
+        aliases=["混进来的人", "只有弱页面有的读音", "手工加的人"],
+        field_sources={},
+        values={},
+        untrusted={},
+        snapshots={"minnano": weak},
+        blocked_aliases=["混进来的人", "手工加的人"],
+    )
+    assert [a.name for a in plan.aliases] == ["混进来的人"]
+
+
+def test_blocked_aliases_alone_do_not_withdraw_provider_ids() -> None:
+    """拦下的别名只撤别名; 没有整条不用的站时, 快照以外来源的外部编号不动."""
+    plan = plan_withdrawal(
+        display_name="展示名",
+        aliases=[],
+        field_sources={},
+        values={},
+        untrusted={},
+        snapshots={"minnano": ActorMetadata(name="展示名")},
+        kept={"minnano": ActorMetadata(name="展示名")},
+        provider_ids={"fanza": "1045817"},
+        blocked_aliases=["別人"],
+    )
+    assert not plan.provider_ids
+
+
+@pytest.mark.parametrize(
+    ("archived", "expected"),
+    [({"imdb": {"nm17330617": "wikipedia"}}, ["imdb"]), ({"imdb": {"nm9": "wikipedia"}}, [])],
+    ids=["an-archived-snapshot-gave-it", "archive-has-another-value"],
+)
+def test_leftover_id_needs_archived_proof(archived: dict[str, dict[str, str]], expected: list[str]) -> None:
+    """(审查第 3 轮) 现存快照都没给过的编号: 归档证明是站点写进来的才清, 手填的不动."""
+    kept = {"avbase": ActorMetadata(name="展示名")}
+    plan = _plan(
+        untrusted={"wikipedia": "held"},
+        display_shared=False,
+        snapshots={"wikipedia": ActorMetadata(name="Rio"), **kept},
+        kept=kept,
+        provider_ids={"imdb": "nm17330617"},
+        field_sources={},
+        archived_ids=archived,
+    )
+    assert [p.key for p in plan.provider_ids] == expected

@@ -2160,6 +2160,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 already_organized = sum(1 for mf in live if mf.id in done_ids)
                 live = [mf for mf in live if mf.id not in done_ids]
         organized = 0
+        held_count = 0  # (fork) 暂停处理而跳过
         misfit = 0
         conflicted = 0
         conflicts: list[OrganizeConflict] = []
@@ -2202,6 +2203,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         if media_file.metadata_id is not None
                         else None
                     )
+                    if await self._repo.held_media_ids([media_file.id]):  # (fork) 暂停处理: 原处不动
+                        held_count += 1
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+
                     if metadata is None:
                         skipped += 1
                         if worklog is not None:
@@ -2314,7 +2320,11 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         continue
 
                     # 放错库的影片去纠错库, 不再套本库的系列文件夹校验 (它按本库的布局判断).
-                    is_misplaced = misfit_target is not None and is_misfit(library.series_kind, metadata.series)
+                    # (fork, 12-21 系列门槛) 系列没激活 (本库只有 1 部) 按单集片算; 激活后已在单集库的那部下次整理判成放错库.
+                    series_active = await self._repo.series_active(metadata.series)
+                    is_misplaced = misfit_target is not None and is_misfit(
+                        library.series_kind, metadata.series, active=series_active
+                    )
                     dest_library = misfit_target if is_misplaced else organize_target
 
                     if (
@@ -2345,7 +2355,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
 
                     # 路径模板、库根、NFO 与资源复制取去向库; payload 显式给出的值优先.
                     target_library = dest_library if dest_library is not None else library
-                    if not is_series_entry(metadata.series) and (
+                    if not is_series_entry(metadata.series, active=series_active) and (
                         series_error := single_library_series_template_error(target_library)
                     ):
                         # 已存在的违规库: 不落盘, 免得写出 Unknown 系列目录.
@@ -2407,6 +2417,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             else (result.error or ""),
                         )
 
+                    if await self._repo.held_media_ids([media_file.id]):  # (fork) 挪动 / 写盘前紧挨着再查一次
+                        held_count += 1
+                        await self.report_progress(i, total, file_path.name)
+                        continue
                     await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
                     prefer_token = PREFER_LOCAL_IMAGES.set(keep_local_cover)
                     try:
@@ -2585,6 +2599,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             True,
             result=OrganizeResult(
                 organized=organized,
+                held=held_count,
                 misfit=misfit,
                 skipped=skipped,
                 already_organized=already_organized,
@@ -2976,6 +2991,7 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         files_removed = 0
         files_kept = 0
         resources_removed = 0
+        held = 0
 
         # 删除磁盘上不存在的 MediaFile 记录.
         if payload.remove_missing_files:
@@ -2987,8 +3003,12 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
                 verdict = await judge_missing(
                     await self._repo.get_library(library_id), rows, total=len(rows), basis=RemovalBasis.SIGHT
                 )
+                on_hold = await self._repo.held_media_ids([mf.id for mf in verdict.removable])  # (fork)
+                held += len(on_hold)
                 for mf in verdict.removable:
                     assert mf.id is not None
+                    if mf.id in on_hold:  # 暂停处理的记录不自动删
+                        continue
                     # 路径已被整理改走或有未收尾的整理意图的行不删.
                     if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
                         files_removed += gone.count
@@ -3027,6 +3047,6 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
         return TaskResult(
             True,
             result=CleanupResult(
-                files_removed=files_removed, files_kept=files_kept, resources_removed=resources_removed
+                files_removed=files_removed, files_kept=files_kept, resources_removed=resources_removed, held=held
             ),
         )

@@ -761,3 +761,45 @@ async def test_translated_plot_without_residue_is_untouched(repo: Repository, re
 
     assert len(translator.calls) == 1 and failed == [] and kept == []
     assert plot_out.startswith("木下ひまり在深夜")
+
+
+SERIES = "素人ホイホイえろきゅん"
+SERIES_PLOT = f"{SERIES}レーベルDVD第2弾。木下ひまりが登場。"
+
+
+def _series_meta() -> AggregatedMetadata:
+    return AggregatedMetadata(number="HERK-002", plot=SERIES_PLOT, series=SERIES, actors=[FilmActor(name="木下ひまり")])
+
+
+async def _run_series(
+    repo: Repository, resource_store: ResourceStore, translator: Replay
+) -> tuple[AggregatedMetadata, list[str]]:
+    hot = _hot()
+    meta = _series_meta()
+    failed = await _handler(repo, resource_store)._translate_metadata(
+        meta, hot.scraping.field_language, True, translator=translator, hot=hot
+    )
+    return meta, failed
+
+
+@pytest.mark.asyncio
+async def test_plot_paraphrased_series_name_retries_without_cache_and_keeps_the_name(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """(fork) 译文把片名式的系列名意译了: 跳过缓存重译一次, 重译留着原样的系列名就用重译."""
+    translator = Replay(["素人诱惑美少年标签DVD第2弹。⟦T1⟧登场。", f"{SERIES}厂牌DVD第2弹。⟦T1⟧登场。"])
+
+    meta, failed = await _run_series(repo, resource_store, translator)
+
+    assert [use_cache for _, use_cache in translator.calls] == [True, False]
+    assert meta.plot == f"{SERIES}厂牌DVD第2弹。木下ひまり登场。" and failed == []
+
+
+@pytest.mark.asyncio
+async def test_plot_paraphrased_series_name_twice_keeps_the_better_translation_and_warns(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """两次都丢了系列名: 不把整段简介退回日文, 用译文并记 warning (丢得少的优先: 这里首译留着, 重译没有)."""
+    translator = Replay([f"{SERIES}标签DVD第2弹。⟦T1⟧登场。（另有别名）", "素人诱惑美少年标签DVD第2弹。⟦T1⟧登场。"])
+    meta, failed = await _run_series(repo, resource_store, translator)
+    assert meta.plot is not None and SERIES in meta.plot and failed == []
