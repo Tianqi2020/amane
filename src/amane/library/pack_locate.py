@@ -53,15 +53,26 @@ def of_size(paths: Sequence[Path], size: int | None) -> list[Path]:
     return kept
 
 
-def locate_pack(recorded: str, archive_root: str, *, size: int | None, accept: Callable[[Path], bool]) -> Path:
-    """``recorded`` 这个包现在的位置. 登记位置上有就用它, 不再核对 (解包时本来就要校验)."""
+def locate_pack(
+    recorded: str,
+    archive_root: str,
+    *,
+    size: int | None,
+    accept: Callable[[Path], bool],
+    accept_recorded: Callable[[Path], bool] | None = None,
+) -> Path:
+    """``recorded`` 这个包现在的位置. 登记位置上有就用它; 不给 ``accept_recorded`` 时不再核对 (解包时本来就要校验),
+    给了而返回假 (放错了, 是别的片的) 就照没有处理, 到别处找."""
     path = Path(recorded)
+    where = f"不在原位置 {recorded}"
     if path.is_file():
-        return path
+        if accept_recorded is None or accept_recorded(path):
+            return path
+        where = f"原位置 {recorded} 上的不是这部片的"
     name = recorded_name(recorded)
     root = Path(archive_root)
     if not archive_root or not root.is_dir():
-        raise PackNotFound(f"找不到 {name}: 不在原位置 {recorded}, 等待上传文件夹没有设置或不存在")
+        raise PackNotFound(f"找不到 {name}: {where}, 等待上传文件夹没有设置或不存在")
     named = list_files(root).get(name_key(name), [])
     matches = [candidate for candidate in of_size(named, size) if accept(candidate)]
     if len(matches) == 1:
@@ -71,6 +82,6 @@ def locate_pack(recorded: str, archive_root: str, *, size: int | None, accept: C
         raise PackNotFound(f"{name} 在等待上传文件夹下找到 {len(matches)} 个, 请只留一个: {listed}")
     why = f"有 {len(named)} 个同名文件, 但大小或内容不是这部片的" if named else "也没有同名文件"
     raise PackNotFound(
-        f"找不到 {name}: 不在原位置 {recorded}, 等待上传文件夹 {archive_root} 下{why}. "
+        f"找不到 {name}: {where}, 等待上传文件夹 {archive_root} 下{why}. "
         "已经传到 115 的, 先从 115 上的 Amane 文件夹取回, 放到等待上传文件夹里 (子文件夹也行) 再试"
     )

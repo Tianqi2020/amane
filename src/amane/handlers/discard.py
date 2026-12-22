@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
-from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
+from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
@@ -218,16 +218,23 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             return await self._execute(payload, metadata, config, archive_root, media_files, libraries, plans)
 
     async def _pack_names(self, metadata: Metadata, sources: Sequence[files.SourceFile]) -> list[str]:
-        """(fork) 每个视频的包名 (规则见 ``pack_stems``); 避开这部片已经传到 115 的包名."""
-        uploaded = {
-            Path(recorded_name(pack.path)).stem
+        """(fork) 每个视频的包名 (规则见 ``pack_stems``); 避开这部片没退役、又已传到 115 或本机已经没有的包名 (可能传走了没回填)."""
+        packs = [
+            pack
             for pack in await self._repo.list_discard_packs()
-            if pack.uploaded_at is not None
-            and pack.retired_at is None
+            if pack.retired_at is None
+            and pack.state != "writing"
             and (pack.number.casefold(), pack.variant) == (metadata.number.casefold(), metadata.variant)
-        }
+        ]
+        taken = await asyncio.to_thread(
+            lambda: {
+                Path(recorded_name(pack.path)).stem
+                for pack in packs
+                if pack.uploaded_at is not None or not Path(pack.path).is_file()
+            }
+        )
         cds = [parse_file_info(text=source.video.stem).cd for source in sources]
-        return pack_stems(metadata.number, metadata.variant, cds, uploaded)
+        return pack_stems(metadata.number, metadata.variant, cds, taken)
 
     async def _execute(
         self,
@@ -485,11 +492,10 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         probe = files.RootProbe()
         # (fork) 重新下载到手 (这部片在库里又有视频了): 压缩包还在也允许只清状态, 压缩包不碰, 指向另记在下载请求表里
         redownloaded = await self._has_video(payload.metadata_id)
-        sizes = await self._repo.discard_pack_sizes([a.archive_path for a in record.archives])
+        known = await self._repo.discard_pack_files([a.archive_path for a in record.archives])
         for archive in record.archives:
-            check = await asyncio.to_thread(
-                files.check_archive, archive.archive_path, archive_root, probe, size=sizes.get(archive.archive_path)
-            )
+            size = known.get(archive.archive_path, PackFile()).size
+            check = await asyncio.to_thread(files.check_archive, archive.archive_path, archive_root, probe, size=size)
             if check.state is files.ArchiveState.PRESENT and redownloaded:
                 continue
             if check.state is files.ArchiveState.PRESENT:
@@ -545,7 +551,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         base_tool = build_tool(config)
         resolved: list[tuple[Path, RarTool, list[RarTool]]] = []
         cancel = threading.Event()
-        sizes = await self._repo.discard_pack_sizes([a.archive_path for a in record.archives])
+        known = await self._repo.discard_pack_files([a.archive_path for a in record.archives])
         for archive in record.archives:
             if archive.library_id not in libraries:
                 raise files.DiscardError(f"视频原所属的媒体库已不存在: {archive.video.path}")
@@ -561,7 +567,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 [(Path(m.path).name, m.size) for m in archive.members],
                 probe or [tool],
                 config.archive_root,
-                sizes.get(archive.archive_path),
+                known.get(archive.archive_path, PackFile()).size,
                 cancel=cancel,
             )
             resolved.append((pack, tool, probe))
@@ -585,6 +591,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                     cancel=cancel,
                     log=messages.append,
                     probe=probe,
+                    require_sums=known.get(archive.archive_path, PackFile()).has_sums,
                 )
                 temps.append(temp)
                 for line in messages:
@@ -653,10 +660,10 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         if self._store is None or meta is None:
             return None, [], False
         paths = [a.internal_path for a in record.archives if a.internal_path]
-        sizes = await self._repo.discard_pack_sizes(paths)
+        known = await self._repo.discard_pack_files(paths)
         try:
             prepared = await asyncio.to_thread(
-                prepare_restore, self._hot.discard, record, (meta.number, meta.variant), sizes
+                prepare_restore, self._hot.discard, record, (meta.number, meta.variant), known
             )
         except FileNotFoundError as exc:
             return None, [f".internal 不在本机, 缓存的图片与预告没有还原, 取回后可在详情页补做: {exc}"], True

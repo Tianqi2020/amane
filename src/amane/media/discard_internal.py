@@ -77,6 +77,8 @@ class CachedRow:
 class PackOutcome:
     packs: list[Path] = field(default_factory=list)
     """本次写出的包."""
+    moved_away: list[Path] = field(default_factory=list)
+    """记录过、现在不在本机的包 (多半传到 115 了): 有一个就整部跳过, 什么都没写、没删."""
     files_removed: int = 0
     failures: int = 0
 
@@ -161,11 +163,11 @@ def _members(film: Metadata, items: list[CachedRow]) -> list[PackMember]:
     return [(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2, default=str).encode("utf-8")), *entries]
 
 
-def _covers(pack: Path, tool: Any, items: list[CachedRow]) -> bool:
+def _covers(pack: Path, tool: Any, items: list[CachedRow], require_sums: bool) -> bool:
     """解开 ``pack`` 核对: 要删的每个本机文件在包里都有一份内容相同的."""
     with tempfile.TemporaryDirectory(prefix="amane-verify-") as temp:
         root = Path(temp)
-        extract_pack(pack, root, tool)
+        extract_pack(pack, root, tool, require_sums=require_sums)
         manifest = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
         packed: dict[tuple[str, str, str], Path] = {}
         for resource in manifest["resources"]:
@@ -185,9 +187,9 @@ def _transit(store: ResourceStore, items: list[CachedRow]) -> list[CachedRow]:
     return [item for item in kept if item.files]
 
 
-async def _check_covers(pack: Path, tool: Any, items: list[CachedRow]) -> None:
+async def _check_covers(pack: Path, tool: Any, items: list[CachedRow], *, require_sums: bool) -> None:
     try:
-        ok = await asyncio.to_thread(_covers, pack, tool, items)
+        ok = await asyncio.to_thread(_covers, pack, tool, items, require_sums)
     except (KeyError, ValueError, OSError) as exc:
         raise RarError(f"{pack.name}: 包读不出来, 没有删任何东西 ({exc})") from exc
     if not ok:
@@ -226,7 +228,8 @@ async def pack_internal(
 ) -> PackOutcome:
     """把 ``film`` (已弃置) 在本机的缓存文件打成每个 rar 旁一份 ``.internal``, 校验通过并记录后删掉本机那份. 可重复跑.
 
-    任何一步失败抛异常, 本机文件一个不删. 没有可打包的文件时什么都不写.
+    任何一步失败抛异常, 本机文件一个不删. 没有可打包的文件时什么都不写. 记录过的包已经不在本机时整部跳过 (``moved_away``): 本机剩下
+    的往往只是零星几个文件, 同名再写一个残包, 上传时会盖掉 115 上完整的那个.
     """
     assert film.id is not None
     outcome = PackOutcome()
@@ -238,6 +241,12 @@ async def pack_internal(
         items = _transit(store, items)
         if not items:
             return outcome
+    recorded = [archive.internal_path for archive in record.archives if archive.internal_path]
+    outcome.moved_away = await asyncio.to_thread(lambda: [Path(p) for p in recorded if not Path(p).is_file()])
+    if outcome.moved_away:
+        logger.info("film cache not packed, earlier packs moved away", number=film.number, packs=recorded)
+        return outcome
+    known = await repo.discard_pack_files(recorded)
     tool = await asyncio.to_thread(pack_tool, config, DiscardPackKind.INTERNAL)
     fingerprint = await asyncio.to_thread(password_fingerprint, tool.password)
     members = await asyncio.to_thread(_members, film, items)
@@ -246,7 +255,7 @@ async def pack_internal(
     try:
         for archive in record.archives:
             rar = Path(archive.archive_path)
-            if archive.internal_path and await asyncio.to_thread(Path(archive.internal_path).is_file):
+            if archive.internal_path:
                 opener = await asyncio.to_thread(
                     open_tool,
                     config,
@@ -254,11 +263,12 @@ async def pack_internal(
                     archive.internal_password_id,
                     Path(archive.internal_path).name,
                 )
-                await _check_covers(Path(archive.internal_path), opener, items)
+                has_sums = known.get(archive.internal_path, PackFile()).has_sums
+                await _check_covers(Path(archive.internal_path), opener, items, require_sums=has_sums)
                 continue
             target = internal_path_for(rar)
             if await asyncio.to_thread(target.exists):  # 上次中断留下、记录里没有的包: 核对通过就收编
-                await _check_covers(target, tool, items)
+                await _check_covers(target, tool, items, require_sums=True)
                 packs[str(target)] = await asyncio.to_thread(measure_pack, target)
             else:
                 job = PackJob(
@@ -271,7 +281,7 @@ async def pack_internal(
                 [pack] = await pack_files(repo, config, [job], register=False)
                 written.append(pack)
                 outcome.packs.append(target)
-                await _check_covers(target, tool, items)
+                await _check_covers(target, tool, items, require_sums=True)
                 packs[str(target)] = pack.file
             archive.internal_path = str(target)
             archive.internal_password_id = fingerprint
@@ -328,35 +338,42 @@ def _opener(config: DiscardConfig, archive: DiscardedArchive) -> RarTool:
     return open_tool(config, archive.internal_key_id, archive.internal_password_id, name)
 
 
-def _locate(
-    config: DiscardConfig, archive: DiscardedArchive, film: tuple[str, str], sizes: Mapping[str, int | None]
-) -> Path:
-    """这个 ``.internal`` 现在的位置; 不在登记位置时按文件名找, 清单里的番号与版本都得是这部片."""
+def _locate(config: DiscardConfig, archive: DiscardedArchive, film: tuple[str, str], known: PackFile) -> Path:
+    """这个 ``.internal`` 现在的位置; 登记位置上没有 (或放的是别的片的) 时按文件名找. 哪里找到的都要看清单里的番号与版本是不是这部片;
+    登记位置上的打不开直接报错, 别处的打不开就当不是."""
     recorded = archive.internal_path or ""
+    tool = _opener(config, archive)  # 钥匙没了直接报出来, 不当成「没找到」
 
     def is_ours(candidate: Path) -> bool:
-        tool = _opener(config, archive)  # 钥匙没了直接报出来, 不当成「没找到」
+        raw = read_member(candidate, MANIFEST_NAME, tool)
         try:
-            manifest = json.loads(read_member(candidate, MANIFEST_NAME, tool))
+            manifest = json.loads(raw)
             return (str(manifest["number"]).casefold(), manifest["variant"]) == (film[0].casefold(), film[1])
-        except RarError, OSError, ValueError, KeyError, TypeError:
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RarError(f"{candidate.name}: 清单读不出来 ({exc})") from exc
+
+    def looks_ours(candidate: Path) -> bool:
+        try:
+            return is_ours(candidate)
+        except RarError, OSError:
             return False
 
-    return locate_pack(recorded, config.archive_root, size=sizes.get(recorded), accept=is_ours)
+    return locate_pack(recorded, config.archive_root, size=known.size, accept=looks_ours, accept_recorded=is_ours)
 
 
 def prepare_restore(
-    config: DiscardConfig, record: DiscardRecord, film: tuple[str, str], sizes: Mapping[str, int | None]
+    config: DiscardConfig, record: DiscardRecord, film: tuple[str, str], known: Mapping[str, PackFile]
 ) -> PreparedRestore | None:
     """(同步) 找一个还在的 ``.internal`` 解开读清单 (各个 rar 旁的内容相同, 有一个就够). 记录里没有包返回 ``None``;
     密码找不到、包解不开抛 ``RarError``; 记录了包但一个都定不下来抛 ``FileNotFoundError`` (调用方决定是否照常继续).
-    ``film`` 是番号与版本, ``sizes`` 是登记路径 -> 登记的字节数."""
+    ``film`` 是番号与版本, ``known`` 是登记路径 -> 登记的字节数与 SHA-1."""
     missing: PackNotFound | None = None
     for archive in record.archives:
         if not archive.internal_path:
             continue
         try:
-            return _unpack(_locate(config, archive, film, sizes), _opener(config, archive))
+            file = known.get(archive.internal_path, PackFile())
+            return _unpack(_locate(config, archive, film, file), _opener(config, archive), file.has_sums)
         except PackNotFound as exc:
             missing = missing or exc
     if missing is not None:
@@ -364,10 +381,10 @@ def prepare_restore(
     return None
 
 
-def _unpack(pack: Path, tool: RarTool) -> PreparedRestore:
+def _unpack(pack: Path, tool: RarTool, require_sums: bool) -> PreparedRestore:
     temp = tempfile.TemporaryDirectory(prefix="amane-restore-")
     try:
-        extract_pack(pack, Path(temp.name), tool)
+        extract_pack(pack, Path(temp.name), tool, require_sums=require_sums)
         manifest = json.loads((Path(temp.name) / MANIFEST_NAME).read_text(encoding="utf-8"))
         if manifest.get("format_version") != INTERNAL_FORMAT_VERSION:
             raise RarError(f"{pack.name}: 清单格式版本不认识")
@@ -423,8 +440,8 @@ async def restore_pending_internal(
             for pack in packs
         ]
     )
-    sizes = {pack.path: pack.size for pack in packs}
-    prepared = await asyncio.to_thread(prepare_restore, config, record, (film.number, film.variant), sizes)
+    known = {pack.path: PackFile(pack.size, pack.sha1) for pack in packs}
+    prepared = await asyncio.to_thread(prepare_restore, config, record, (film.number, film.variant), known)
     assert prepared is not None
     try:
         outcome = await apply_restore(store, prepared)

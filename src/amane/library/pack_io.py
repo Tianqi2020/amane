@@ -2,8 +2,8 @@
 
 写: ``draft_pack`` -> ``write_draft`` (打到同目录临时名并核对) -> ``place_drafts`` (一起改成正式名, 绝不覆盖); 任何时候都能
 ``drop_drafts`` 撤掉. 源文件始终不动. 每个包里都带一份 ``SHA1SUMS``, 每行 ``<SHA-1 大写> <字节数> <包内文件名>`` (UTF-8, LF);
-解的时候 (``extract_pack``) 按它逐个核对内容再删掉它, 早于这份清单的旧包照旧只靠 ``rar t``.
-包里只平铺文件, 不带子文件夹. 出错抛 ``RarError`` (取消时是 ``RarCancelled``) 或 ``OSError``, 信息里没有密码.
+解的时候 (``extract_pack``) 按它逐个核对内容再删掉它; 早于这份清单的旧包照旧只靠 ``rar t``, 是不是旧包由调用方按登记说
+(``require_sums``). 我们打的包里只平铺文件, 不带子文件夹. 出错抛 ``RarError`` (取消时是 ``RarCancelled``) 或 ``OSError``, 信息里没有密码.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unicodedata import category
 
 import structlog
 
@@ -38,6 +39,8 @@ _BASE_TIMEOUT = 600.0
 _THROUGHPUT = 4 * 1024 * 1024
 """每个 rar 步骤的超时按这个速度估, 宁长勿短: 目标常是网络盘."""
 _CHUNK = 4 * 1024 * 1024
+_UNLISTABLE = frozenset({"Cc", "Cs", "Zl", "Zp"})
+"""文件名里不收的字符 (Unicode 类别): 控制字符 (含换行、U+0085)、孤立代理、行分隔符、段分隔符. 全角空格等照收."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +89,7 @@ def draft_pack(
         raise FileExistsError(f"包已存在, 不覆盖: {path}")
     seen = {SUMS_NAME.casefold()}
     for name, _ in members:
-        if not name or Path(name).name != name or "\\" in name or not name.isprintable():
+        if not name or Path(name).name != name or "\\" in name or any(category(ch) in _UNLISTABLE for ch in name):
             raise RarError(f"{path.name}: 包里只能平铺文件, 名字不合用: {name!r}")
         if (key := nfc(name).casefold()) in seen:
             raise RarError(f"{path.name}: 包里的文件名重复或占用了 {SUMS_NAME}: {name}")
@@ -130,7 +133,7 @@ def parse_sums(data: bytes) -> dict[str, RarSum]:
     """``SHA1SUMS`` 的内容 -> ``{包内文件名: 校验值}``; 有一行看不懂就抛 ``RarError``."""
     found: dict[str, RarSum] = {}
     try:
-        for line in data.decode("utf-8").splitlines():
+        for line in filter(None, data.decode("utf-8").split("\n")):  # 只认 LF, 不用会按别的字符断开的 splitlines
             sha1, size, name = line.split(" ", 2)
             if len(sha1) != 40 or not name or nfc(name) in found:
                 raise ValueError(name)
@@ -301,24 +304,35 @@ def content_entries(tool: RarTool, archive: Path, *, cancel: threading.Event) ->
     return [entry for entry in listed if entry.name != SUMS_NAME]
 
 
-def extract_pack(archive: Path, dest: Path, tool: RarTool, *, cancel: threading.Event | None = None) -> None:
+def extract_pack(
+    archive: Path, dest: Path, tool: RarTool, *, require_sums: bool, cancel: threading.Event | None = None
+) -> None:
     """``rar t`` 通过后把 ``archive`` 解到空目录 ``dest``, 并按包里的 ``SHA1SUMS`` 核对 (见 ``extract_checked``)."""
     cancel = cancel or threading.Event()
     tool.test(archive, cancel=cancel, timeout=rar_timeout(archive.stat().st_size))
-    extract_checked(archive, dest, tool, cancel=cancel)
+    extract_checked(archive, dest, tool, require_sums=require_sums, cancel=cancel)
 
 
-def extract_checked(archive: Path, dest: Path, tool: RarTool, *, cancel: threading.Event) -> None:
+def extract_checked(archive: Path, dest: Path, tool: RarTool, *, require_sums: bool, cancel: threading.Event) -> None:
     """解到空目录 ``dest`` 并核对: 解出来的恰好是 ``SHA1SUMS`` 列的文件, 大小与 SHA-1 都对得上, 然后删掉这份清单 (不会被放回
-    媒体库). 对不上抛 ``RarError``, ``dest`` 由调用方清. 没有清单的旧包不核对."""
+    媒体库). 对不上抛 ``RarError``, ``dest`` 由调用方清.
+
+    ``require_sums``: 这个包该有清单 (登记里有 SHA-1 的, ``PackFile.has_sums``), 没有就报错; 为假时没有清单的旧包不核对.
+    """
     tool.extract(archive, dest, cancel=cancel, timeout=rar_timeout(archive.stat().st_size))
     listing = dest / SUMS_NAME
     if not listing.is_file():
+        if require_sums:
+            raise RarError(f"包里没有 {SUMS_NAME}, 这个包应该带着它 (登记过 SHA-1 的包都有), 内容可能被换过")
         return
     expected = parse_sums(listing.read_bytes())
-    found = {nfc(child.name): child for child in dest.iterdir() if child.name != SUMS_NAME}
-    if found.keys() != expected.keys():
-        raise RarError(f"解压内容与 {SUMS_NAME} 不符: 应有 {sorted(expected)}, 实有 {sorted(found)}")
+    children = [child for child in dest.iterdir() if child.name != SUMS_NAME]
+    if odd := sorted(child.name for child in children if child.is_symlink() or not child.is_file()):
+        raise RarError(f"解出了子文件夹或链接, 与 {SUMS_NAME} 不符: {odd}")
+    found = {nfc(child.name): child for child in children}
+    if len(children) != len(expected) or found.keys() != expected.keys():
+        names = sorted(child.name for child in children)
+        raise RarError(f"解压内容与 {SUMS_NAME} 不符: 应有 {sorted(expected)}, 实有 {names}")
     for name, entry in expected.items():
         actual = _digest(found[name], cancel)
         if actual != entry:

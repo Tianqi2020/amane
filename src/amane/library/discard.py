@@ -406,7 +406,7 @@ def locate_archive(
                 raise
             except RarError:
                 continue
-            return {entry.name: entry.size for entry in entries} == expected
+            return len(entries) == len(expected) and {entry.name: entry.size for entry in entries} == expected
         return False
 
     try:
@@ -423,10 +423,12 @@ def extract_for_restore(
     cancel: threading.Event,
     log: Callable[[str], None],
     probe: Sequence[RarTool] = (),
+    require_sums: bool = False,
 ) -> Path:
     """校验 (``rar t``) 并解压 ``archive`` 到它所在目录 (等待上传文件夹内) 下新建的临时目录, 核对内容与记录一致后返回该目录.
 
     ``probe`` 非空时 (旧记录不知道密码) 按顺序用其中每个工具做 ``rar t``, 第一个通过的用来解压, 全不通过则失败.
+    ``require_sums``: 包里该有 ``SHA1SUMS`` (见 ``pack_io.extract_checked``).
     失败时临时目录整个删掉 (是本次新建的), 抛 ``DiscardError``.
     """
     if not archive.is_file():
@@ -440,7 +442,7 @@ def extract_for_restore(
         else:
             tool.test(archive, cancel=cancel, timeout=timeout)
         log("rar t 校验通过")
-        extract_checked(archive, temp, tool, cancel=cancel)
+        extract_checked(archive, temp, tool, require_sums=require_sums, cancel=cancel)
         log("已解压到临时目录, 内容与包里的 SHA1SUMS 一致 (早先的包没有这份清单)")
         verify_extracted(temp, members)
     except (RarError, DiscardError, OSError) as exc:

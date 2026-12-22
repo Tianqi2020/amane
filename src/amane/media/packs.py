@@ -149,6 +149,7 @@ async def check_pack(
     cancel: threading.Event | None = None,
 ) -> list[RarEntry]:
     """测一个包 (``rar t``) 并列出里面的文件 (不含 ``SHA1SUMS``). 密码按钥匙编号、再按指纹找; 两个都不给即没加密的旧包.
+    不解开, 所以不核对 ``SHA1SUMS``.
 
     密码找不到、打不开、数据坏了抛 ``RarError``.
     """
@@ -169,16 +170,20 @@ async def unpack(
     *,
     key_id: str | None,
     password_id: str | None,
+    require_sums: bool,
     cancel: threading.Event | None = None,
 ) -> list[Path]:
     """测包、解到空目录 ``dest``、按包里的 ``SHA1SUMS`` 逐个核对大小与 SHA-1, 返回解出的文件 (不含清单, 它已删掉).
 
-    没有清单的旧包只有 ``rar t``. 找密码同 ``check_pack``; 核对不符也抛 ``RarError``. ``dest`` 由调用方建、出错时由调用方清.
+    ``require_sums``: 登记行有 ``sha1`` 的是带清单的新包, 传真, 清单不见了就报错; 没有登记或登记里没有 ``sha1`` 的旧包传假, 没有清单
+    时只有 ``rar t``, 返回 ``dest`` 下第一层的文件与文件夹 (旧包可能带子文件夹). 找密码同 ``check_pack``; 核对不符 (含解出了子文件夹)
+    也抛 ``RarError``. ``dest`` 由调用方建、出错时由调用方清.
     """
     stop = cancel or threading.Event()
 
     def extract() -> list[Path]:
-        extract_pack(path, dest, open_tool(config, key_id, password_id, path.name), cancel=stop)
+        tool = open_tool(config, key_id, password_id, path.name)
+        extract_pack(path, dest, tool, require_sums=require_sums, cancel=stop)
         return sorted(dest.iterdir())
 
     return await in_thread(stop, extract)

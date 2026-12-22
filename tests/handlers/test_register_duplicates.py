@@ -5,8 +5,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import DuplicateReviewStatus, MediaFileStatus
+from amane.db.models import DuplicateResolution, DuplicateReviewStatus, MediaFileStatus
 from amane.handlers.duplicates import register_duplicates
+from amane.handlers.scrape import _register_library_duplicates
 from amane.organize import duplicates as duplicates_module
 from amane.parsing.nfo_files import is_nfo_backup
 from tests.helpers import NUMBER_ONLY_TEMPLATE
@@ -69,3 +70,36 @@ async def test_single_copy_registers_nothing(repo: Repository, tmp_path: Path) -
     assert meta.id is not None
     await _file(repo, lib, root, meta.id, f"{NUMBER}/{NUMBER}.mp4")
     assert await register_duplicates(repo, meta) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scrape_skips_the_disk_for_a_film_with_fewer_than_two_files(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """刮削 / 采用写库后的登记: 只绑定一个文件 (或没有文件) 时不到磁盘上核对, 但留着的待确认项照样结案; 两个文件时照常登记."""
+    from amane.handlers import duplicates as handler_module
+
+    lib, root = await _library(repo, tmp_path, "single")
+    meta = await repo.upsert_metadata(number=NUMBER)
+    assert meta.id is not None
+    probed: list[Path] = []
+    real = handler_module.existing_disk_path
+
+    async def probe(path: Path) -> Path | None:
+        probed.append(path)
+        return await real(path)
+
+    monkeypatch.setattr(handler_module, "existing_disk_path", probe)
+    assert await _register_library_duplicates(repo, meta) == []
+
+    first = await _file(repo, lib, root, meta.id, f"{NUMBER}/{NUMBER}.mp4")
+    second = await _file(repo, lib, root, meta.id, f"另一份/{NUMBER}/{NUMBER}.mp4")
+    assert await _register_library_duplicates(repo, meta) == [second] and probed
+    probed.clear()
+
+    await repo.delete_media_file(first)
+    assert await _register_library_duplicates(repo, meta) == []
+    review = await repo.get_duplicate_review_by_media(second)
+    assert review is not None and review.status is DuplicateReviewStatus.RESOLVED
+    assert review.resolution is DuplicateResolution.SOURCE_CHANGED
+    assert probed == []

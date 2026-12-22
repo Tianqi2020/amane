@@ -80,6 +80,26 @@ def test_movie_registrations_are_unique_in_time_order_and_belong_to_movies() -> 
         # 规则闸门明确拒绝造成的变空照常采用; 没有拒绝理由 (来源没了 / 抓取失败) 的仍留给人审
         ({"series": {"stored": "旧", "candidate": None, "gate_rejected": "官方没给系列, 单站不取"}}, ["series"], []),
         ({"series": {"stored": "旧", "candidate": None}}, ["series"], ["series"]),
+        # (fork) 身份字段 (标题 / 片商 / 发行日 / 片长) 一起变了: 可能是换成了另一部片, 闸门拒绝也留给人审 (27ID-009)
+        *(
+            (
+                {
+                    "series": {"stored": "旧", "candidate": None, "gate_rejected": "理由"},
+                    name: {"stored": 1, "candidate": 2},
+                },
+                ["series", name],
+                ["series"],
+            )
+            for name in ("title", "studio", "release", "runtime")
+        ),
+        (
+            {
+                "series": {"stored": "旧", "candidate": None, "gate_rejected": "理由"},
+                "title": {"stored": 1, "candidate": 2},
+            },
+            ["series"],  # 标题锁着, 采用不改它
+            [],
+        ),
         ({"tags": "broken"}, ["tags"], []),  # 明细坏了不当丢值
         ({}, ["tags"], []),
     ],
@@ -167,12 +187,51 @@ async def test_mark_rerun_keeps_one_current_row_per_registration(lineage: Lineag
     assert sorted((r["rule_change_id"], r["run_id"]) for r in rows) == [("T1", "r1"), ("T2", "r2")]
 
 
-def test_compare_marks_a_gate_rejected_blank_but_not_a_vanished_source() -> None:
+@pytest.mark.parametrize(
+    ("notes", "snapshots", "stored", "expected"),
+    [
+        # 被拒的就是库里这个值: 放行, 理由取这一条的
+        (["gate_rejected:javdb:理由甲"], {"javdb": "系列甲"}, "系列甲", "理由甲"),
+        # 第一条拒的是别的值, 第二条才是库里的值: 理由对应第二条, 不是第一条
+        (
+            ["gate_rejected:javbus:理由乙", "gate_rejected:javdb:理由甲"],
+            {"javbus": "乙", "javdb": "甲"},
+            "甲",
+            "理由甲",
+        ),
+        # 来源键带语言: 键与理由要分得开
+        (["gate_rejected:jav321:jp:理由甲"], {"jav321:jp": "甲"}, "甲", "理由甲"),
+        # 只有写法不同 (全半角) 算同一个值
+        (["gate_rejected:javdb:理由甲"], {"javdb": "ＡＢＣシリーズ"}, "ABCシリーズ", "理由甲"),
+        # 库里存的是还原过打码字的写法: 与来源的打码写法是同一个值 (T28-595); 打码处以外不同的不是
+        (
+            ["gate_rejected:javdb:理由甲"],
+            {"javdb": "びしょ濡れ女子●生の雨宿り"},
+            "びしょ濡れ女子校生の雨宿り",
+            "理由甲",
+        ),
+        (["gate_rejected:javdb:理由甲"], {"javdb": "びしょ濡れ女子●生の雨宿り"}, "びしょ濡れ女子校生の夏休み", None),
+        # 被拒的是别的值: 库里这个值不是闸门拒掉的, 是来源没了, 留给人审
+        (["gate_rejected:javdb:理由甲"], {"javdb": "另一个系列"}, "系列甲", None),
+        # 官方站给过这个值而被拒: 留给人审 (别的站同时被拒也一样)
+        (["gate_rejected:dmm:理由甲"], {"dmm": "系列甲"}, "系列甲", None),
+        (["gate_rejected:r18dev:jp:理由甲"], {"r18dev:jp": "系列甲"}, "系列甲", None),
+        (["gate_rejected:javdb:理由甲", "gate_rejected:dmm:理由丙"], {"javdb": "甲", "dmm": "甲"}, "甲", None),
+        # 快照里查不到被拒的值: 核对不了, 留给人审
+        (["gate_rejected:javdb:理由甲"], {}, "系列甲", None),
+        (["edition_label:javdb"], {"javdb": "系列甲"}, "系列甲", None),
+        ([], {"javdb": "系列甲"}, "系列甲", None),
+    ],
+)
+def test_gate_rejection_only_covers_the_stored_value_refused_from_an_unofficial_site(
+    notes: list[str], snapshots: dict[str, str], stored: str, expected: str | None
+) -> None:
     from types import SimpleNamespace
 
     from amane.lineage.recompute import _gate_rejection
 
-    rejected = SimpleNamespace(field_notes={"series": ["gate_rejected:javdb:官方没给系列, 单站不取"]})
-    assert _gate_rejection(rejected, "series", None) == {"gate_rejected": "官方没给系列, 单站不取"}  # type: ignore[arg-type]
-    assert _gate_rejection(rejected, "series", "别的值") == {}  # type: ignore[arg-type]
-    assert _gate_rejection(SimpleNamespace(field_notes={}), "series", None) == {}  # type: ignore[arg-type]
+    outcome: Any = SimpleNamespace(
+        field_notes={"series": notes}, written_raw={key: {"series": value} for key, value in snapshots.items()}
+    )
+    assert _gate_rejection(outcome, "series", stored, None) == ({"gate_rejected": expected} if expected else {})
+    assert _gate_rejection(outcome, "series", stored, "别的值") == {}  # 没有变空

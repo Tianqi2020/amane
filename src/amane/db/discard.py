@@ -52,8 +52,13 @@ class DiscardRecord(BaseModel):
 class PackFile:
     """(fork) 刚写好的一个包: 字节数与 SHA-1 (大写十六进制, 与 ``cloud115_files.sha1`` 同写法); 读不出来的为 ``None``."""
 
-    size: int | None
-    sha1: str | None
+    size: int | None = None
+    sha1: str | None = None
+
+    @property
+    def has_sums(self) -> bool:
+        """登记过 SHA-1 的都是打包时带 ``SHA1SUMS`` 的新包; 解开时没有清单就是坏了, 不能当旧包."""
+        return self.sha1 is not None
 
 
 @dataclass(frozen=True, slots=True)

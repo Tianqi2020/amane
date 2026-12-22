@@ -4,9 +4,11 @@
 
 与视频 rar 同目录同主名: `<名>.rar` (视频与字幕)、`<名>.data` (项目数据: `metadata.json`、`movie.nfo`、封面海报)、`<名>.internal` (本机缓存文件, `manifest.json` 记番号、版本与原路径). 都是 rar (存储, 不压缩), 有密码时用 `-hp`, 文件名一起加密. `.internal` 校验通过并记进弃置记录后才删本机那份.
 
-**名字** (`library/discard_pack.py::pack_stems`): `<番号>[ [<同号区分值>]][-CD<n>]`. 一律以番号开头, 同一部片的几个视频、同番号的另一部片全部放进同一个文件夹也不重名 (115 上放到已有同名文件的文件夹会直接覆盖). 分集号取自视频文件名, 几个视频没有分集号时依次编号, 只有一个视频又没有分集号时不加后缀; 这部片已经传到 115 的包名避开不用. 这条规则之前打的包名字不改, 照登记的路径认.
+**名字** (`library/discard_pack.py::pack_stems`): `<番号>[ [<同号区分值>]][-CD<n>]`. 一律以番号开头, 同一部片的几个视频、同番号的另一部片全部放进同一个文件夹也不重名 (115 上放到已有同名文件的文件夹会直接覆盖). 分集号取自视频文件名, 几个视频没有分集号时依次编号, 只有一个视频又没有分集号时不加后缀; 这部片没退役的包里, 已经传到 115 的 (`uploaded_at` 有值) 和本机已经没有的 (可能传走了没回填) 名字都避开不用; 用户退役之后才能再用. 这条规则之前打的包名字不改, 照登记的路径认. 包内文件名不收控制字符与换行类字符, 全角空格等照收.
 
-**`SHA1SUMS`**: 每个包里都有一份, 每行 `<SHA-1 大写> <字节数> <包内文件名>` (UTF-8, LF). 打包前每个源文件读一遍算出 (rar 打包时自己还要读一遍). 解包时按它核对每个文件的大小与 SHA-1, 不符就报错, 核对完删掉, 不放回媒体库. 没有这份清单的旧包只有 `rar t`.
+**补写** (`handlers/discard_data_pack.py`) 只补没有记录过的包. 弃置记录里写着、本机却没有的 `.data` / `.internal` 多半传走了: 跳过并写进任务结果, 登记不动, 本机剩下的缓存文件留着 (本机往往只剩零星几个文件, 同名再写一个残包, 上传时会盖掉 115 上完整的那个). `.internal` 各份内容相同, 有一份不在本机就整部跳过.
+
+**`SHA1SUMS`**: 每个包里都有一份, 每行 `<SHA-1 大写> <字节数> <包内文件名>` (UTF-8, LF). 打包前每个源文件读一遍算出 (rar 打包时自己还要读一遍). 解包时按它核对每个文件的大小与 SHA-1, 不符就报错, 核对完删掉, 不放回媒体库. 登记里有 `sha1` 的都是带清单的新包, 清单不见了就报错; 登记里没有 `sha1` 的旧包可以没有清单, 那时只有 `rar t`.
 
 ## 钥匙与包登记
 
@@ -28,13 +30,20 @@
 | `size`、`sha1` | 写包并核对后的字节数与 SHA-1 (大写, 同 `cloud115_files.sha1`). 算不出来、旧包、启动时补登记的行为空 |
 | `remote_id`、`remote_path`、`uploaded_at` | 115 上的文件 id (同 `cloud115_files.id`)、从 115 根算起的完整路径 (同 `cloud115_files.path`)、上传核对完的时间. 弃置流程不写 |
 
-**上传后回填**: 上传前读一行 `DiscardPack`, 上传并按 `size` / `sha1` 核对后调 `repo.record_discard_pack_upload(pack.id, written_at=pack.written_at, remote_id=…, remote_path=…, uploaded_at=…)`. 返回假表示其间这个位置重新写了包 (或行不在了), 刚传的是旧文件, 没有回填. 位置由上传方定, 这里不拼 115 路径.
+**上传后回填**: 上传前读一行 `DiscardPack`, 上传并核对后调 `repo.record_discard_pack_upload(pack.id, written_at=pack.written_at, sha1=…, size=…, remote_id=…, remote_path=…, uploaded_at=…)`. `sha1` 是**实际上传的那个文件**的 SHA-1 (上传时算的或 115 返回的, 大小写不论), 不要拿登记行里的值再传回来. 返回假就是没有回填, 有这几种:
+
+- 行不在了, 或 `written_at` 变了: 其间这个位置重新写了包, 刚传的是旧文件;
+- `sha1` 和登记的不一样: 传的不是登记的那个文件;
+- 登记行的 `sha1` 为空 (旧包、启动时补登记的行) 时改比 `size`, 对不上; `size` 也为空就只看 `written_at`. 回填后 `sha1` 仍为空 —— 登记里有 `sha1` 表示包里带 `SHA1SUMS`, 旧包没有;
+- 行是 `writing` 或 `replaced`.
+
+位置由上传方定, 这里不拼 115 路径.
 
 `discard.archive_root` 是**本机**的等待上传文件夹; `cloud115.archive_root` 是 **115 上**的归档根. 两个设置互不相干.
 
 ## 取回后还原
 
-撤销弃置、补做缓存还原先看登记的 `path`; 那里没有时, 在当前 `discard.archive_root` 下 (含任意子文件夹) 按文件名找 (`library/pack_locate.py`), 登记过 `size` 的先比大小, 再打开核对: 视频包看里面的文件名与字节数是不是记录里那些, `.internal` 看清单里的番号与版本. 恰好一个对得上才用; 没有或不止一个都报出包名, 不猜. 所以从 115 取回的包放进等待上传文件夹的哪个子文件夹都行, 名字不能改. `GET /metadata/{id}/discard/archives` 里每个包的 `found_path` 是找到的位置.
+撤销弃置、补做缓存还原先看登记的 `path` (`.internal` 在这里也核对番号与版本, 是别的片的就当没有); 那里没有时, 在当前 `discard.archive_root` 下 (含任意子文件夹) 按文件名找 (`library/pack_locate.py`), 登记过 `size` 的先比大小, 再打开核对: 视频包看里面的文件名与字节数是不是记录里那些, `.internal` 看清单里的番号与版本. 恰好一个对得上才用; 没有或不止一个都报出包名, 不猜. 所以从 115 取回的包放进等待上传文件夹的哪个子文件夹都行, 名字不能改. `GET /metadata/{id}/discard/archives` 里每个包的 `found_path` 是找到的位置.
 
 撤销弃置时 `.internal` 不在本机, 视频照常放回, 缓存包标 `restore_pending`; 取回后在详情页补做 (`POST /metadata/{id}/discard/restore-internal`).
 
@@ -51,12 +60,19 @@ job = PackJob(
     root=folder,
 )
 [packed] = await pack_files(repo, config.hot.discard, [job], cancel=stop, log=log)
-files = await unpack(config.hot.discard, path, empty_dir, key_id=row.key_id, password_id=row.password_id)
+files = await unpack(
+    config.hot.discard,
+    path,
+    empty_dir,
+    key_id=row.key_id,
+    password_id=row.password_id,
+    require_sums=row.sha1 is not None,
+)
 ```
 
 - `pack_files` 选钥匙、占住登记、打包加密 (带 `SHA1SUMS`)、核对、算包的 SHA-1、转成正式登记; 一批全成或全撤. 返回 `Packed` (路径、钥匙编号、指纹、大小与 SHA-1). 抛 `RarError`、`OSError` (位置被占是 `FileExistsError`)、`asyncio.CancelledError`; 抛出时写出的包、新建的目录和占住的登记都已撤掉. 源文件不动、不删.
 - `register=False` 时登记停在 `writing`, 由调用方在自己的事务里转正; 之后的步骤失败时调 `withdraw_packs`.
-- `check_pack` 只测包并列出文件; `unpack` 测包、解到空目录并核对. 两者按 `key_id`、再按 `password_id` 找密码, 都为 `None` 即没加密的旧包; 失败抛 `RarError`.
+- `check_pack` 只测包并列出文件; `unpack` 测包、解到空目录并核对. 两者按 `key_id`、再按 `password_id` 找密码, 都为 `None` 即没加密的旧包; 失败抛 `RarError`. `unpack` 的 `require_sums` 必填: 登记行有 `sha1` 传真 (没有 `SHA1SUMS` 就报错), 没有登记或 `sha1` 为空的旧包传假. 有清单而解出了子文件夹也是 `RarError`; `check_pack` 不解开, 不核对清单.
 - 用它打包的新任务类型要加进 `DELETE /discard/keys/{id}` 检查的在跑任务里 (`api/routes/discard_keys.py`), 免得选好钥匙到占住登记之间钥匙被删.
 
 ## 退役、导出与导入

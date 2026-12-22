@@ -5,7 +5,7 @@
 ``rule_change_ids``, 不调模型); 重算跑完时 (``handlers/recompute.py``) 用 ``adopt_followups`` 对这次运行「有差异」的片排离线采用
 (后继任务, 与 ``POST /api/recompute/adopt`` 同一份载荷 ``adopt_payload``); 重算与采用都做完才记这些登记已重跑 (``handlers/facet_rule_rerun.py``).
 
-- **不自动采用的**: 有字段从有值变成空 (``lost_fields``, 登记过的规则闸门明确拒绝造成的除外: 差异明细带 ``gate_rejected`` 理由, 如系列闸) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
+- **不自动采用的**: 有字段从有值变成空 (``lost_fields``, 登记过的规则闸门明确拒绝造成、且标题 / 片商 / 发行日 / 片长都不变的除外: 差异明细带 ``gate_rejected`` 理由, 如系列闸) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
   规则缺陷最常见的样子就是把一批片的某个字段清空, 这类改动要人看过.
 - **不排的**: 库里没有影片时直接记成已重跑 (第二层还没建时不记, 也不建库); 已有离线重算在排队 / 运行时这次不排, 它结束的分组通知里再排;
   重算被取消 / 失败 / 重启打断不记已重跑, 下次启动接着那次运行记下的位置做 (代码没变时; ``resumable_run_id``).
@@ -54,8 +54,15 @@ def _empty(value: Any) -> bool:
     return value is None or value == "" or (isinstance(value, Sequence | Mapping) and not value)
 
 
+FILM_FIELDS = frozenset({"title", "studio", "release", "runtime"})
+"""(fork) 认「是哪一部片」的字段: 它们会改时, 别的字段变空可能是换成了另一部片的后果, 不能只凭闸门的理由放行."""
+
+
 def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str]:
-    """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算."""
+    """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算.
+
+    (fork) 规则闸门明确拒绝造成的变空 (明细带 ``gate_rejected``) 不算, 但只在标题 / 片商 / 发行日 / 片长都不变时: 它们也要变的留给人审 (27ID-009)."""
+    same_film = FILM_FIELDS.isdisjoint(changed)
     return sorted(
         name
         for name, diff in detail.items()
@@ -63,7 +70,7 @@ def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str
         and isinstance(diff, Mapping)
         and not _empty(diff.get("stored"))
         and _empty(diff.get("candidate"))
-        and not diff.get("gate_rejected")  # (fork) 规则闸门明确拒绝造成的变空照常采用
+        and not (same_film and diff.get("gate_rejected"))
     )
 
 
