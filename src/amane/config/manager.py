@@ -709,19 +709,17 @@ class ProxyExit(SettingsModel):
 class SurfsharkConfig(SettingsModel):
     """(fork) 用 Surfshark 的多个节点访问不登录的网站. 说明见 ``docs/dev/proxy-pool.md``「Surfshark 节点」."""
 
+    private_key: str = Field(
+        default="",
+        description="Surfshark 的 WireGuard 私钥 (PrivateKey), 在 Surfshark 网站的手动设置里生成",
+        json_schema_extra={"x-secret": True},
+    )
+    address: str = Field(
+        default="10.14.0.2", description="隧道地址 (Address), 不带掩码; Surfshark 各节点相同, 一般不用修改"
+    )
     enabled: bool = Field(
         default=False,
         description="有任务访问下面的网站时, 由本程序启动 mihomo 连接几个 Surfshark 节点, 和原线路轮流使用; 没有任务时自动断开",
-    )
-    program: str = Field(
-        default="",
-        description="mihomo 程序的位置",
-        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
-    )
-    key_file: str = Field(
-        default="",
-        description="任一 Surfshark 节点的 WireGuard 配置文件 (.conf), 从 Surfshark 网站下载. 程序只读取其中的密钥, 不存进设置",
-        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "file"},
     )
     sites: list[NodeSite] = Field(
         default=["av_league"],
@@ -737,7 +735,7 @@ class SurfsharkConfig(SettingsModel):
     nodes: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
-        description="优先使用的节点; 留空或数量不够时, 按负载从低到高自动挑选 (不选日本节点和虚拟位置)",
+        description="优先使用的节点 (日本节点除外); 留空或数量不够时, 按负载从低到高自动挑选, 不选虚拟位置",
     )
     skip_nodes: list[str] = Field(
         default_factory=list,
@@ -746,9 +744,9 @@ class SurfsharkConfig(SettingsModel):
     )
     idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
 
-    @field_validator("program", "key_file")
+    @field_validator("private_key", "address")
     @classmethod
-    def _strip_paths(cls, value: str) -> str:
+    def _strip_account(cls, value: str) -> str:
         return value.strip()
 
     @field_validator("nodes", "skip_nodes")

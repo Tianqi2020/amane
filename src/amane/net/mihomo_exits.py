@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +25,6 @@ from .mihomo_line import (
     fetch_through,
     free_port,
     node_addresses,
-    parse_wireguard,
     start_mihomo,
 )
 
@@ -37,35 +36,26 @@ _REMOTE_DNS = ("1.1.1.1", "8.8.8.8")
 
 
 @dataclass(frozen=True, slots=True)
-class ExitNode:
-    """要连接的节点. ``name`` 在一次启动里不重复."""
-
-    name: str
-    host: str = field(repr=False)
-    public_key: str = field(repr=False)
-    port: int
-
-
-@dataclass(frozen=True, slots=True)
 class _Resolved:
-    node: ExitNode
+    name: str
+    node: WireGuardNode
     server: str = field(repr=False)
     listen: int
 
 
-def exits_config(identity: WireGuardNode, resolved: Sequence[_Resolved]) -> str:
-    """mihomo 的配置 (JSON 也是合法的 YAML). ``identity`` 只取用户自己的密钥、隧道地址与 MTU."""
+def exits_config(resolved: Sequence[_Resolved]) -> str:
+    """mihomo 的配置 (JSON 也是合法的 YAML)."""
     proxies: list[dict[str, object]] = [
         {
-            "name": item.node.name,
+            "name": item.name,
             "type": "wireguard",
             "server": item.server,
             "port": item.node.port,
-            "ip": identity.address,
+            "ip": item.node.address,
             "allowed-ips": ["0.0.0.0/0"],
-            "private-key": identity.private_key,
+            "private-key": item.node.private_key,
             "public-key": item.node.public_key,
-            "mtu": identity.mtu,
+            "mtu": item.node.mtu,
             "udp": True,
             "remote-dns-resolve": True,
             "dns": list(_REMOTE_DNS),
@@ -82,11 +72,11 @@ def exits_config(identity: WireGuardNode, resolved: Sequence[_Resolved]) -> str:
             "dns": {"enable": True, "nameserver": ["system"]},
             "listeners": [
                 {
-                    "name": f"in-{item.node.name}",
+                    "name": f"in-{item.name}",
                     "type": "mixed",
                     "listen": "127.0.0.1",
                     "port": item.listen,
-                    "proxy": item.node.name,
+                    "proxy": item.name,
                 }
                 for item in resolved
             ],
@@ -135,20 +125,11 @@ async def _wait_ready(
     return problem if line.alive else f"mihomo 已退出: {line.said()}"
 
 
-def read_identity(key_file: Path) -> WireGuardNode:
-    """(同步) 从用户任一节点的 WireGuard 配置文件读取账号的密钥与隧道地址."""
-    try:
-        return parse_wireguard(key_file.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError) as exc:
-        raise LineError(f"读不出 WireGuard 配置文件: {type(exc).__name__}") from None
-
-
 @asynccontextmanager
 async def mihomo_exits(
     program: Path,
-    identity: WireGuardNode,
     home: Path,
-    nodes: Sequence[ExitNode],
+    nodes: Mapping[str, WireGuardNode],
     probe_url: str,
     *,
     timeout: float = _READY_S,
@@ -156,13 +137,11 @@ async def mihomo_exits(
     resolve: Callable[[str], Awaitable[list[str]]] = node_addresses,
     probe: Callable[[str, str, float], Awaitable[str | None]] = fetch_through,
 ) -> AsyncGenerator[MihomoExits]:
-    """启动一个 mihomo 连接 ``nodes``, 逐个确认能访问 ``probe_url`` 后给出可用的出口; 退出时结束进程.
+    """启动一个 mihomo 连接 ``nodes`` (名字 → 节点), 逐个确认能访问 ``probe_url`` 后给出可用的出口; 退出时结束进程.
 
-    ``identity`` 只使用属于账号的部分 (密钥、隧道地址、MTU). ``stagger``: 相邻两个节点开始连接的间隔 (秒),
+    ``stagger``: 相邻两个节点开始连接的间隔 (秒),
     mihomo 在端口第一次收到请求时才与节点握手, 间隔由发出探测的时刻决定. 全部不通时仍给出空的 ``urls``, 由调用方判断.
     """
-    if len({node.name for node in nodes}) != len(nodes):
-        raise ValueError("节点名重复")
     if not probe_url.startswith("https://"):  # 节点不通时 mihomo 对 http 请求自行回答 502, 会被当成接通
         raise ValueError("探测网址必须是 https")
     if not await asyncio.to_thread(program.is_file):
@@ -170,25 +149,26 @@ async def mihomo_exits(
     failed: dict[str, str] = {}
     resolved: list[_Resolved] = []
     ports: set[int] = set()
-    answers = await asyncio.gather(*(resolve(node.host) for node in nodes), return_exceptions=True)
-    for node, answer in zip(nodes, answers, strict=True):
+    answers = await asyncio.gather(*(resolve(node.host) for node in nodes.values()), return_exceptions=True)
+    for (name, node), answer in zip(nodes.items(), answers, strict=True):
         if isinstance(answer, LineError):
-            failed[node.name] = str(answer)
+            failed[name] = str(answer)
             continue
         if isinstance(answer, BaseException):
             raise answer
         while (listen := await asyncio.to_thread(free_port)) in ports:
             pass
         ports.add(listen)
-        resolved.append(_Resolved(node, answer[0], listen))
+        resolved.append(_Resolved(name, node, answer[0], listen))
     if not resolved:
         yield MihomoExits(None, {}, failed)
         return
-    secrets = (identity.private_key, identity.address, identity.preshared_key or "", identity.host)
-    secrets += tuple(text for item in resolved for text in (item.server, item.node.host, item.node.public_key))
-    line = await asyncio.to_thread(
-        start_mihomo, program, exits_config(identity, resolved), home, resolved[0].listen, secrets
+    secrets = tuple(
+        text
+        for item in resolved
+        for text in (item.server, item.node.host, item.node.public_key, item.node.private_key, item.node.address)
     )
+    line = await asyncio.to_thread(start_mihomo, program, exits_config(resolved), home, resolved[0].listen, secrets)
     try:
 
         async def check(index: int, item: _Resolved) -> str | None:
@@ -199,9 +179,9 @@ async def mihomo_exits(
         urls: dict[str, str] = {}
         for item, problem in zip(resolved, problems, strict=True):
             if problem is None:
-                urls[item.node.name] = f"http://127.0.0.1:{item.listen}"
+                urls[item.name] = f"http://127.0.0.1:{item.listen}"
             else:
-                failed[item.node.name] = problem
+                failed[item.name] = problem
         logger.info("mihomo exits ready", ready=sorted(urls), failed=sorted(failed))
         yield MihomoExits(line, urls, failed)
     finally:

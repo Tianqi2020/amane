@@ -24,7 +24,7 @@ from amane.net.surfshark import NodeCatalog
 from amane.net.surfshark_exits import NodeExitRouter, build_exit_router, line_settings
 from amane.net.surfshark_line import LOST_AFTER, TRIAL_PASSES, NodeLine, attach_node_line
 from tests.helpers import stub_web_session
-from tests.net.surfshark_fakes import CODES, KEY_FILE, Clock, FakeMihomo, server_list
+from tests.net.surfshark_fakes import CODES, Clock, FakeMihomo, server_list
 from tests.net.test_http import _StubResponse, _StubSession
 
 HOST = "www.av-league.com"
@@ -70,15 +70,17 @@ class Rig:
         self.health = ExitHealth(self.clock)
         self.mihomo = FakeMihomo()
         self._monkeypatch = monkeypatch
-        self._key = tmp_path / "key.conf"
-        self._key.write_text(KEY_FILE, encoding="utf-8")
 
         async def download() -> bytes:
             return server_list()
 
+        async def program() -> Path:
+            return Path("mihomo")
+
         self.line = NodeLine(
             tmp_path / "home",
             NodeCatalog(tmp_path / "servers.json", download),
+            program,
             clock=self.clock,
             open_exits=self.mihomo,
             address=self.mihomo.address,
@@ -92,7 +94,7 @@ class Rig:
         site: dict[str, Any] | None = None,
         network: dict[str, Any] | None = None,
     ) -> HotSettings:
-        nodes = {"enabled": True, "program": "mihomo", "key_file": str(self._key), "node_count": 2}
+        nodes = {"enabled": True, "private_key": "FAKE-KEY=", "node_count": 2}
         fast = {"rate_limit": 100, "jitter_seconds": 0, "max_concurrency": 0}
         return HotSettings.model_validate(
             {
@@ -318,8 +320,7 @@ async def test_archive_429_pauses_both_archive_hosts_without_switching(
         pytest.param({"enabled": False}, {}, id="没启用"),
         pytest.param({"sites": []}, {}, id="没选网站"),
         pytest.param({"sites": ["archive"]}, {}, id="没选这个网站"),
-        pytest.param({"program": ""}, {}, id="没填程序"),
-        pytest.param({"key_file": " "}, {}, id="没填密钥文件"),
+        pytest.param({"private_key": " "}, {}, id="没填私钥"),
         pytest.param({}, {"cookie": {"sid": "x"}}, id="填了cookie"),
         pytest.param({}, {"exit_region": "jp"}, id="限定日本出口"),
     ],
@@ -329,9 +330,9 @@ def test_original_route_is_untouched(rig: Rig, surfshark: dict[str, Any], site: 
     assert router is None or router.plan_for(HOST) is None
 
 
-def test_missing_paths_are_reported(rig: Rig) -> None:
-    rig.router(rig.hot(surfshark={"program": ""}))
-    assert rig.line.status().problem == "没有填写 mihomo 程序或 WireGuard 配置文件的位置"
+def test_missing_key_is_reported(rig: Rig) -> None:
+    rig.router(rig.hot(surfshark={"private_key": ""}))
+    assert rig.line.status().problem == "没有填写 Surfshark 的 WireGuard 私钥"
     rig.router(rig.hot(surfshark={"enabled": False}))
     assert rig.line.status().problem is None
 
@@ -343,10 +344,18 @@ def test_process_without_a_line_never_uses_nodes(rig: Rig) -> None:
 
 def test_settings_reach_the_line(rig: Rig) -> None:
     hot = rig.hot(
-        surfshark={"node_count": 5, "nodes": [" US-NYC ", "us-nyc"], "skip_nodes": ["ca-tor"], "idle_minutes": 3}
+        surfshark={
+            "address": "10.9.9.9",
+            "node_count": 5,
+            "nodes": [" US-NYC ", "us-nyc"],
+            "skip_nodes": ["ca-tor"],
+            "idle_minutes": 3,
+        }
     )
     settings, problem = line_settings(hot)
     assert settings is not None and problem is None
+    assert (settings.private_key, settings.address) == ("FAKE-KEY=", "10.9.9.9")
+    assert "FAKE-KEY" not in repr(settings)
     assert (settings.count, settings.prefer, settings.skip, settings.idle_s) == (5, ("us-nyc",), {"ca-tor"}, 180)
 
 

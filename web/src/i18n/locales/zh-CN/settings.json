@@ -1972,17 +1972,17 @@
       },
       "surfshark": {
         "label": "Surfshark 节点",
+        "private_key": {
+          "label": "WireGuard 私钥",
+          "description": "在 Surfshark 网站的「手动设置 → WireGuard」生成. 已有 .conf 配置文件时, 填写其中 PrivateKey 一行等号后面的内容. 保存后不再显示, 不写进日志"
+        },
+        "address": {
+          "label": "隧道地址",
+          "description": ".conf 配置文件里 Address 一行的地址, 不带 /16. Surfshark 各节点相同, 一般不用修改"
+        },
         "enabled": {
           "label": "启用",
-          "description": "有任务访问下面的网站时, 由本程序启动 mihomo 连接节点; 没有任务时自动断开. 需要先填 mihomo 程序和 WireGuard 配置文件"
-        },
-        "program": {
-          "label": "mihomo 程序",
-          "description": "mihomo 可执行文件的位置"
-        },
-        "key_file": {
-          "label": "WireGuard 配置文件",
-          "description": "任一 Surfshark 节点的 .conf 文件, 从 Surfshark 网站下载. 程序只读取其中的密钥, 用来连接下面的节点; 密钥不存进设置, 也不写进日志"
+          "description": "有任务访问下面的网站时, 由本程序启动 mihomo 连接节点; 没有任务时自动断开. 需要先填写上面的私钥; mihomo 由本程序自动下载"
         },
         "sites": {
           "label": "使用节点的网站",
@@ -2000,15 +2000,15 @@
         },
         "total_multiple": {
           "label": "整站合计上限 (倍)",
-          "description": "一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内; 每个 IP 自己的频率不变"
+          "description": "一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内; 每个 IP 自己的频率不变. AV-LEAGUE 相邻两次请求至少隔 3 秒, 倍数再高也不会更快"
         },
         "nodes": {
           "label": "指定节点",
-          "description": "优先使用选中的节点. 留空或数量不够时, 按负载从低到高自动挑选, 不选日本节点和虚拟位置"
+          "description": "优先使用选中的节点, 日本节点除外. 留空或数量不够时, 按负载从低到高自动挑选, 不选虚拟位置"
         },
         "skip_nodes": {
           "label": "不使用的节点",
-          "description": "其他程序 (如 v2rayN) 正在用的节点必须选在这里, 否则两边会互相断线"
+          "description": "其他程序 (如 v2rayN) 正在用的节点必须选在这里, 否则两边会互相断线. 115 专用线路的节点自动排除, 不用选"
         },
         "idle_minutes": {
           "label": "空闲多久断开 (分钟)",

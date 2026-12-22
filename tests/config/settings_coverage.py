@@ -295,13 +295,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_rate_buckets.py::test_empty_default_exits_changes_nothing",
     ),
     "network.surfshark.enabled": (f"{_SURFSHARK}::test_original_route_is_untouched",),
-    "network.surfshark.program": (
-        f"{_SURFSHARK}::test_missing_paths_are_reported",
+    "network.surfshark.private_key": (
+        f"{_SURFSHARK}::test_missing_key_is_reported",
         f"{_SURFSHARK_LINE}::test_connects_on_first_use_and_disconnects_when_idle",
     ),
-    "network.surfshark.key_file": (
-        f"{_SURFSHARK}::test_original_route_is_untouched",
-        f"{_SURFSHARK_LINE}::test_unusable_key_file",
+    "network.surfshark.address": (
+        f"{_SURFSHARK}::test_settings_reach_the_line",
+        f"{_SURFSHARK_LINE}::test_connects_on_first_use_and_disconnects_when_idle",
     ),
     "network.surfshark.sites": (
         f"{_SURFSHARK}::test_original_route_is_untouched",

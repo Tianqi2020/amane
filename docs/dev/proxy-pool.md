@@ -29,8 +29,8 @@
 
 - **分工**: `net/surfshark.py` 取服务器列表并挑选节点 (非官方文档的接口, 无需登录; 缓存一天, 取不到时沿用旧缓存), 不依赖代理池, 115 的专用线路用同一份 (`node_catalog`); `net/mihomo_exits.py` 用一个 mihomo 进程给每个节点开一个本机端口, 逐个确认能连接、公网 IP 互不相同; `net/surfshark_line.py::NodeLine` 管连接的起停与节点的好坏; `net/surfshark_exits.py` 把节点接到路由上. 启停 mihomo 的 `net/mihomo_line.py` 与 115 共用.
 - **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路; `idle_minutes` 内没有请求就断开. 连接失败 10 分钟后再试, 期间告警 `surfshark_unavailable`.
-- **密钥**: 只在启动时从 `key_file` 读取, 不进设置、日志与接口. 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点, 所以别的程序在用的节点必须填进 `skip_nodes`.
-- **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点.
+- **密钥与程序**: 私钥 `private_key` 按机密项存储, 与 115 专用线路共用; mihomo 由 `net/mihomo_program.py` 下载. 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点: 115 专用线路的节点自动排除, 别的程序在用的节点必须填进 `skip_nodes`.
+- **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 来源自己的主机门 (AV-LEAGUE 为上次请求结束后 3 秒) 仍然有效, 倍数过高时由它决定速度. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点.
 - **被拦时不换 IP 接着访问**: 429 (不论哪条线路) 与已通过试用的节点遇到 403 时, 整站暂停 (`ExitHealth.pause_host`: `Retry-After` 优先, 否则 10 / 30 / 60 分钟); 人机验证与试用期 (前 3 次) 内的 403 使该节点 24 小时内不再用于这个网站, 当次请求退回原线路, 不换别的节点, 也不换指纹. 钉住出口的存档请求遇到 403 不处理: 那是网页自己的限制. 质询页要到解析时才认得出的站点 (AV-LEAGUE) 由来源调用 `net/original_route.py::challenged_on_node` 处理.
 - **网络错误**: 当次请求退回原线路; 同一节点连续 3 次即视为断线, 由备用节点接替, 6 小时内不再选它.
 - `net/original_route.py` 独立成模块是为了避免循环导入: 来源代码不能导入 `surfshark_exits` (经 `mihomo_line` 会绕回配置).

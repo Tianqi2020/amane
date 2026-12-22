@@ -206,12 +206,12 @@ async def test_exit_status_lists_rate_buckets_by_queue_then_usage(app: FastAPI, 
 
 @pytest.mark.asyncio
 async def test_exit_status_shows_paused_sites_and_why_nodes_are_unavailable(app: FastAPI, client: HttpxClient) -> None:
-    """(fork) 整站暂停的剩余时间, 以及启用了节点却没填位置时的原因 (告警栏同样提示)."""
+    """(fork) 整站暂停的剩余时间, 以及启用了节点却没填私钥时的原因 (告警栏同样提示)."""
     app.state.runtime.exit_health.pause_host("www.av-league.com", 600)
     saved = await client.patch("config", json={"network": {"surfshark": {"enabled": True}}})
     assert saved.status_code == 200
     body = (await client.get("network/exits")).json()
     assert 0 < body["paused"]["www.av-league.com"] <= 600
-    assert body["surfshark"]["problem"] == "没有填写 mihomo 程序或 WireGuard 配置文件的位置"
+    assert body["surfshark"]["problem"] == "没有填写 Surfshark 的 WireGuard 私钥"
     alerts = (await client.get("system/alerts")).json()["items"]
     assert [a["code"] for a in alerts if a["code"].startswith("surfshark")] == ["surfshark_unavailable"]

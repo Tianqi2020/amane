@@ -1972,17 +1972,17 @@
       },
       "surfshark": {
         "label": "Surfshark nodes",
+        "private_key": {
+          "label": "WireGuard private key",
+          "description": "Generate it on the Surfshark website under Manual setup → WireGuard. If you already have a .conf file, enter the text after the equals sign on its PrivateKey line. It is hidden once saved and never written to logs"
+        },
+        "address": {
+          "label": "Tunnel address",
+          "description": "The address on the Address line of the .conf file, without /16. It is the same for every Surfshark node and rarely needs changing"
+        },
         "enabled": {
           "label": "Enabled",
-          "description": "The app starts mihomo and connects the nodes while tasks visit the sites below, and disconnects when none do. Set the mihomo program and the WireGuard config file first"
-        },
-        "program": {
-          "label": "mihomo program",
-          "description": "Location of the mihomo executable"
-        },
-        "key_file": {
-          "label": "WireGuard config file",
-          "description": "The .conf file of any Surfshark node, downloaded from the Surfshark website. Only its key is read, to connect the nodes below; the key is never stored in settings or written to logs"
+          "description": "The app starts mihomo and connects the nodes while tasks visit the sites below, and disconnects when none do. Fill in the private key above first; the app downloads mihomo by itself"
         },
         "sites": {
           "label": "Sites that use the nodes",
@@ -2000,15 +2000,15 @@
         },
         "total_multiple": {
           "label": "Site total limit (times)",
-          "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate"
+          "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate. AV-LEAGUE requests are at least 3 seconds apart, so a very high multiple is no faster"
         },
         "nodes": {
           "label": "Preferred nodes",
-          "description": "Selected nodes are used first. When empty or not enough, the lowest load is picked automatically, leaving out Japan and virtual locations"
+          "description": "Selected nodes are used first, except those in Japan. When empty or not enough, the lowest load is picked automatically, leaving out virtual locations"
         },
         "skip_nodes": {
           "label": "Nodes not to use",
-          "description": "Nodes that other programs (such as v2rayN) are using must be selected here, otherwise the two connections cut each other off"
+          "description": "Nodes that other programs (such as v2rayN) are using must be selected here, otherwise the two connections cut each other off. The node of the dedicated 115 line is left out automatically"
         },
         "idle_minutes": {
           "label": "Disconnect after idle (minutes)",

@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from curl_cffi.requests.exceptions import RequestException
 
-from amane.net.mihomo_exits import ExitNode, MihomoExits
+from amane.net.mihomo_exits import MihomoExits
 from amane.net.mihomo_line import WireGuardNode
 
-KEY_FILE = (
-    "[Interface]\nPrivateKey = FAKE-KEY=\nAddress = 10.0.0.2/16\n\n"
-    "[Peer]\nPublicKey = OWN\nEndpoint = own.example.com:51820\n"
-)
 CODES = ("aa-one", "bb-two", "cc-tri", "dd-for", "ee-fiv", "ff-six", "gg-sev", "hh-ate")
 
 
@@ -53,7 +49,7 @@ class FakeMihomo:
         self.addresses = addresses or {}
         self.opened: list[list[str]] = []
         self.programs: list[Path] = []
-        self.keys: list[str] = []
+        self.keys: set[tuple[str, str]] = set()
         self.running = 0
         self.alive = True
 
@@ -71,18 +67,17 @@ class FakeMihomo:
     async def __call__(
         self,
         program: Path,
-        identity: WireGuardNode,
         home: Path,
-        nodes: Sequence[ExitNode],
+        nodes: Mapping[str, WireGuardNode],
         probe_url: str,
         *,
         stagger: float,
         probe: Callable[[str, str, float], Awaitable[str | None]],
     ) -> AsyncGenerator[MihomoExits]:
-        self.opened.append([n.name for n in nodes])
+        self.opened.append(list(nodes))
         self.programs.append(program)
-        self.keys.append(identity.private_key)
-        problems = {n.name: await probe(self.url(n.name), probe_url, 1.0) for n in nodes}
+        self.keys |= {(node.private_key, node.address) for node in nodes.values()}
+        problems = {name: await probe(self.url(name), probe_url, 1.0) for name in nodes}
         fake = self
 
         class Running(MihomoExits):

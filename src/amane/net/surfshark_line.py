@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +20,7 @@ import structlog
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 
-from .mihomo_exits import ExitNode, MihomoExits, mihomo_exits, read_identity
+from .mihomo_exits import MihomoExits, mihomo_exits
 from .mihomo_line import LineError, WireGuardNode
 from .proxy_pool import ExitHealth, ExitSpec
 from .surfshark import WIREGUARD_PORT, NodeCatalog, ServerListError, SurfsharkNode, choose_nodes
@@ -49,8 +49,8 @@ type NodeState = Literal["ready", "spare", "lost"]
 
 @dataclass(frozen=True, slots=True)
 class LineSettings:
-    program: Path
-    key_file: Path
+    private_key: str = field(repr=False)
+    address: str = field(repr=False)
     count: int
     prefer: tuple[str, ...] = ()
     skip: frozenset[str] = frozenset()
@@ -86,9 +86,8 @@ class OpenExits(Protocol):
     def __call__(
         self,
         program: Path,
-        identity: WireGuardNode,
         home: Path,
-        nodes: Sequence[ExitNode],
+        nodes: Mapping[str, WireGuardNode],
         probe_url: str,
         *,
         stagger: float,
@@ -108,6 +107,7 @@ class NodeLine:
         self,
         home: Path,
         catalog: NodeCatalog,
+        program: Callable[[], Awaitable[Path]],
         *,
         on_problem: Callable[[str | None], None] = lambda _: None,
         clock: Callable[[], float] = time.monotonic,
@@ -116,6 +116,7 @@ class NodeLine:
     ) -> None:
         self._home = home
         self._catalog = catalog
+        self._program = program
         self._on_problem = on_problem
         self._clock = clock
         self._open = open_exits
@@ -170,13 +171,15 @@ class NodeLine:
 
     async def _run(self, settings: LineSettings) -> None:
         try:
-            identity = await asyncio.to_thread(read_identity, settings.key_file)
+            program = await self._program()
             chosen = await self._choose(settings)
             async with self._open(
-                settings.program,
-                identity,
+                program,
                 self._home,
-                [ExitNode(n.code, n.host, n.public_key, WIREGUARD_PORT) for n in chosen],
+                {
+                    n.code: WireGuardNode(settings.address, settings.private_key, n.public_key, n.host, WIREGUARD_PORT)
+                    for n in chosen
+                },
                 TRACE_URL,
                 stagger=STAGGER_S,
                 probe=self._probe,

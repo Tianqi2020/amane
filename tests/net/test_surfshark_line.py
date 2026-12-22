@@ -11,9 +11,10 @@ import pytest
 import pytest_asyncio
 
 from amane.net import surfshark_line
+from amane.net.mihomo_line import LineError
 from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import BARRED_S, LOST_AFTER, RETRY_S, TRIAL_PASSES, LineSettings, NodeLine
-from tests.net.surfshark_fakes import CODES, KEY_FILE, Clock, FakeMihomo, server_list
+from tests.net.surfshark_fakes import CODES, Clock, FakeMihomo, server_list
 
 pytestmark = pytest.mark.asyncio
 
@@ -22,10 +23,8 @@ type Make = Callable[..., NodeLine]
 
 
 @pytest.fixture
-def settings(tmp_path: Path) -> LineSettings:
-    key = tmp_path / "key.conf"
-    key.write_text(KEY_FILE, encoding="utf-8")
-    return LineSettings(program=tmp_path / "mihomo", key_file=key, count=2, idle_s=60)
+def settings() -> LineSettings:
+    return LineSettings(private_key="FAKE-KEY=", address="10.0.0.2", count=2, idle_s=60)
 
 
 @pytest.fixture
@@ -41,15 +40,20 @@ async def make(tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) ->
     async def listed() -> bytes:
         return server_list()
 
+    async def installed() -> Path:
+        return Path("mihomo")
+
     def build(
         mihomo: FakeMihomo,
         *,
         problems: list[str | None] | None = None,
         download: Callable[[], Awaitable[bytes]] = listed,
+        program: Callable[[], Awaitable[Path]] = installed,
     ) -> NodeLine:
         line = NodeLine(
             tmp_path / "home",
             NodeCatalog(tmp_path / "servers.json", download),
+            program,
             on_problem=(problems if problems is not None else []).append,
             clock=clock,
             open_exits=mihomo,
@@ -93,7 +97,7 @@ async def test_connects_on_first_use_and_disconnects_when_idle(
     assert line.exits(SITE) == ()  # 第一次请求只触发连接, 不等待
     assert await _settled(line) == ["aa-one", "bb-two"]
     assert mihomo.opened == [["aa-one", "bb-two", "cc-tri", "dd-for"]]  # 多连接两个备用
-    assert mihomo.programs == [settings.program] and mihomo.keys == ["FAKE-KEY="]
+    assert mihomo.programs == [Path("mihomo")] and mihomo.keys == {("FAKE-KEY=", "10.0.0.2")}
     assert [n.state for n in line.status().nodes] == ["ready", "ready", "spare", "spare"]
     clock.now += settings.idle_s + 1
     await _until(line, "idle")
@@ -151,21 +155,15 @@ async def test_failure_is_reported_and_retried_later(make: Make, settings: LineS
     assert problems == ["4 个节点都连接不上", None]
 
 
-@pytest.mark.parametrize(
-    ("break_it", "expected"),
-    [
-        pytest.param(lambda s: s.key_file.unlink(), "读不出 WireGuard 配置文件: FileNotFoundError", id="没有密钥文件"),
-        pytest.param(lambda s: s.key_file.write_text("hello"), "不是 WireGuard 的配置文件", id="密钥文件不对"),
-    ],
-)
-async def test_unusable_key_file(
-    make: Make, settings: LineSettings, break_it: Callable[[LineSettings], object], expected: str
-) -> None:
-    break_it(settings)
-    line = make(FakeMihomo())
+async def test_program_that_cannot_be_installed_is_reported(make: Make, settings: LineSettings) -> None:
+    async def missing() -> Path:
+        raise LineError("下载 mihomo 失败: HTTP 503")
+
+    mihomo = FakeMihomo()
+    line = make(mihomo, program=missing)
     line.configure(settings)
     await _settled(line)
-    assert expected in (line.status().problem or "")
+    assert line.status().problem == "下载 mihomo 失败: HTTP 503" and mihomo.opened == []
 
 
 async def test_program_that_quits_is_reported(make: Make, settings: LineSettings) -> None:

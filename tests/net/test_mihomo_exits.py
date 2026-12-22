@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from amane.net.mihomo_exits import ExitNode, mihomo_exits, read_identity
-from amane.net.mihomo_line import LineError, parse_wireguard
+from amane.net.mihomo_exits import mihomo_exits
+from amane.net.mihomo_line import LineError, WireGuardNode
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,14 +39,10 @@ def home(tmp_path: Path) -> Path:
     return folder
 
 
-_KEY = parse_wireguard(
-    f"[Interface]\nPrivateKey = {_PRIVATE_KEY}\nAddress = 10.0.0.2/16\n\n"
-    "[Peer]\nPublicKey = OWN\nEndpoint = own.example.com:51820\n"
-)
-
-
-def _node(name: str) -> ExitNode:
-    return ExitNode(name, f"{name}.example.com", f"KEY-{name}", 51820)
+def _nodes(*names: str) -> dict[str, WireGuardNode]:
+    return {
+        name: WireGuardNode("10.0.0.2", _PRIVATE_KEY, f"KEY-{name}", f"{name}.example.com", 51820) for name in names
+    }
 
 
 async def _resolve(host: str) -> list[str]:
@@ -61,9 +57,9 @@ async def test_each_node_gets_its_own_port_and_bad_ones_are_reported(home: Path)
         name = next(i["proxy"] for i in config["listeners"] if url.endswith(f":{i['port']}"))
         return "Timeout" if name == "deaf" else None
 
-    nodes = [_node("one"), _node("deaf"), _node("nodns"), _node("two")]
+    nodes = _nodes("one", "deaf", "nodns", "two")
     async with mihomo_exits(
-        Path(sys.executable), _KEY, home, nodes, _PROBE, timeout=1, resolve=_resolve, probe=probe
+        Path(sys.executable), home, nodes, _PROBE, timeout=1, resolve=_resolve, probe=probe
     ) as exits:
         assert exits.alive
         assert set(exits.urls) == {"one", "two"}
@@ -80,36 +76,28 @@ async def test_each_node_gets_its_own_port_and_bad_ones_are_reported(home: Path)
 
 
 async def test_nothing_starts_when_no_node_has_an_address(home: Path) -> None:
-    async with mihomo_exits(Path(sys.executable), _KEY, home, [_node("nodns")], _PROBE, resolve=_resolve) as exits:
+    async with mihomo_exits(Path(sys.executable), home, _nodes("nodns"), _PROBE, resolve=_resolve) as exits:
         assert (exits.alive, exits.urls, set(exits.failed)) == (False, {}, {"nodns"})
     assert not (home / "config.json").exists()
 
 
 async def test_program_that_quits_is_explained_without_the_key(home: Path) -> None:
-    async with mihomo_exits(
-        Path(sys.executable), _KEY, home, [_node("broken")], _PROBE, timeout=5, resolve=_resolve
-    ) as exits:
+    async with mihomo_exits(Path(sys.executable), home, _nodes("broken"), _PROBE, timeout=5, resolve=_resolve) as exits:
         assert exits.urls == {}
         assert "已退出" in exits.failed["broken"]
         assert _PRIVATE_KEY not in exits.failed["broken"]
 
 
 @pytest.mark.parametrize(
-    ("program", "nodes", "site", "error", "says"),
+    ("program", "site", "error", "says"),
     [
-        pytest.param("/nowhere/mihomo", ["a"], _PROBE, LineError, "找不到 mihomo", id="程序不在"),
-        pytest.param(sys.executable, ["a", "a"], _PROBE, ValueError, "重复", id="同一个节点写了两次"),
-        pytest.param(sys.executable, ["a"], "http://probe.example/", ValueError, "https", id="探测网址不加密"),
+        pytest.param("/nowhere/mihomo", _PROBE, LineError, "找不到 mihomo", id="程序不在"),
+        pytest.param(sys.executable, "http://probe.example/", ValueError, "https", id="探测网址不加密"),
     ],
 )
 async def test_settings_that_cannot_work(
-    home: Path, program: str, nodes: list[str], site: str, error: type[Exception], says: str
+    home: Path, program: str, site: str, error: type[Exception], says: str
 ) -> None:
     with pytest.raises(error, match=says):
-        async with mihomo_exits(Path(program), _KEY, home, [_node(n) for n in nodes], site, resolve=_resolve):
+        async with mihomo_exits(Path(program), home, _nodes("a"), site, resolve=_resolve):
             pass
-
-
-async def test_missing_key_file_is_named(tmp_path: Path) -> None:
-    with pytest.raises(LineError, match="读不出 WireGuard"):
-        read_identity(tmp_path / "key.conf")

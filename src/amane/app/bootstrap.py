@@ -63,6 +63,7 @@ from ..media.trailer_retention import (
     schedule_trailer_sweep,
     sweep_test_mode_state,
 )
+from ..net.mihomo_program import ensure_mihomo  # (fork)
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
 from ..net.surfshark import node_catalog  # (fork)
@@ -367,6 +368,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         NodeLine(
             cold.data_dir / "surfshark" / "run",
             node_catalog(exit_health, cold.data_dir),
+            lambda: ensure_mihomo(cold.data_dir, config.hot.network.proxy),
             on_problem=node_problem_listener(alerts),
         ),
     )

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx2 as httpx
@@ -206,11 +205,11 @@ def line_settings(hot: HotSettings) -> tuple[LineSettings | None, str | None]:
     cfg = hot.network.surfshark
     if not cfg.enabled or not cfg.sites:
         return None, None
-    if not cfg.program or not cfg.key_file:
-        return None, "没有填写 mihomo 程序或 WireGuard 配置文件的位置"
+    if not cfg.private_key:
+        return None, "没有填写 Surfshark 的 WireGuard 私钥"
     settings = LineSettings(
-        program=Path(cfg.program),
-        key_file=Path(cfg.key_file),
+        private_key=cfg.private_key,
+        address=cfg.address,
         count=cfg.node_count,
         prefer=tuple(cfg.nodes),
         skip=frozenset(cfg.skip_nodes),
