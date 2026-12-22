@@ -18,6 +18,23 @@ Windows observer 依赖 watchdog 私有字段与 `stop()` 时序, 因此 `watchd
 
 native 通道只在**库内**路径上认定索引失效: 监控根自身被删不触发清理 (watchdog 在读取目录失败时合成这类事件), 整库记录失效由 REFRESH 的 `remove` 模式处理.
 
+## 网络盘断开 (fork)
+
+「看不到」不等于「已删除」. 两层各自独立, 改动其中一层时不得依赖另一层:
+
+- **事件层**: 轮询用 `watcher_polling.py`, 读不到的路径沿用上次快照, 库根不可达则整趟作废、保留基线, 每个轮询间隔重试, 恢复后接着比较. 原生 observer 的线程在目录句柄作废后自行结束, 由 `FileWatcher.revive` 定期重新挂上; 失效期间的变化没有事件, 须由库扫描补上. 库根在启动时不可达同样照此恢复, 不影响其它库. 这只对 Windows 成立: inotify 不报告网络挂载上别处的改动, 挂载掉了线程也不结束, Linux 上的网络盘必须用轮询.
+- **删行层**: native 通道的删除事件只进 `removals.py::RemovalQueue`, 核对后才删; 读不到与数量异常的留着重查 (只在内存, 重启后由扫描处理), 数量异常另发系统告警 `missing_files_held`.
+
+凡以「磁盘上没有」为由删 `media_files` 行的路径 (监控、REFRESH 的 `remove`、CLEANUP、整理前清行) 必须经 `handlers/missing_files.py::judge_missing`, 禁止直接用 `Path.exists` 的假值删行. 依据的强弱由 `RemovalBasis` 区分: 只凭此刻看不到的 (CLEANUP 可由定时任务触发) 受数量上限约束, 库根变空时一行不删; 数量上限不约束 REFRESH 的 `remove`, 它由用户点名执行 (界面, 或智能体按用户的要求), 是确认大批删除的唯一出口, 不得由程序自动排入.
+
+轮询把一个目录整个消失报成一条目录删除, 但目录里有文件移到别处 (改名、移走) 时只逐个报: 移动要逐个改路径, 比按前缀删除慢, 同时报会把还没改好路径的行删掉. 移动在服务端按先后逐个执行, 核对删除前先等它们改完.
+
+移动的目标路径已登记着另一行时, **不凭移动事件删任何一行**: 那一行可能就是这份文件 (整理或扫描先登记了), 也可能是用新文件原位替换, 它的刮削关联要留着. 两个路径都交给核对队列, 源路径确认不在才删它的行. 程序自己整理时也会接力改名 (A 挪到 B, Z 又挪到 A), 监控事后才报告 A→B, 因此改路径前还要核对这一行说的是不是移走的那份 (`WatcherService._still_in_place`). CloudDrive 通道不做这项核对: 本地挂载可能还没刷新, 磁盘上仍是移动之前的样子. 已知仍会丢一行刮削关联的情形: CloudDrive 库整理时接力三步以上 (A→B→C 且 Z→A) 而通知都在其后到达; 原生 observer 监控 SMB、改名来自别的机器而本机目录缓存未刷新.
+
+webhook 的通知串行处理: 覆盖上传分「删 B」与「A 改名为 B」两次到达, 同时处理时删除会落到刚改过来的行上.
+
+CloudDrive webhook 的删除与移出库是明确事件, 不核对磁盘 (本地挂载的目录缓存可能滞后); 只有库根自身的删除与改名被忽略, 以及本地挂载不可达时转入上述队列.
+
 ## CloudDrive 路径
 
 Webhook 的 `source_file` / `destination_file` 是 CloudDrive **虚拟路径** (POSIX, 以 `/` 分段), 不是宿主挂载路径; Windows 上同样是这套 VFS 字符串, **不允许用本机 `pathlib.Path` 去解析**. `Library.cloud_path` 是该库根在 VFS 里的对应前缀, `ingest=clouddrive` 时必填; 本地 `Library.path` 仍是可扫描的挂载目录.
@@ -34,7 +51,7 @@ native Observer 启动失败 (如 inotify 配额) 只停掉 FileWatcher, 已登�
 - 所有 native 变更 (启动期建立、`add_library` / `sync_library` / `remove_library` 热增删) 经 `_native_lock` 串行, asyncio 锁 FIFO, 因此执行顺序等于提交顺序; 初始化期间的热增删排在初始化之后. 这几个方法仍是同步签名, 只负责提交任务, 不阻塞调用方 (路由先返回, 监控稍后生效).
 - `stop()` 先置取消标志, 再取消所有排队 / 进行中的任务并停 watcher; 已卡在线程里的 `watch()` 无法打断, 线程在下一个库之前看到标志就收手, 不再起 observer 与防抖循环.
 - 耗时日志: 每库 `library watch registered`、`native observer started`、`native watcher ready` (总用时); 超过 10 秒升为 warning.
-- 失败处理不变: `_log_observer_start_error` + `_abandon_watcher`, 后台任务里同样清掉未启动的实例. 其他异常记 error, 不影响应用.
+- 库根不可达不算失败 (见「网络盘断开」). 其余启动失败走 `_log_observer_start_error` + `_abandon_watcher`, 后台任务里同样清掉未启动的实例. 其他异常记 error, 不影响应用.
 - 测试要等后台任务完成时用 `await service.wait_native_ready()`.
 
 ## Webhook 载荷
@@ -46,7 +63,7 @@ native Observer 启动失败 (如 inotify 配额) 只停掉 FileWatcher, 已登�
 | 文件 create | `LibraryScan.classify` 为媒体则 `register_media_file` (已存在则跳过) |
 | 目录 create | 防抖后对该子树 `scan_library` (只扫事件路径, 不是整库 REFRESH); `recursive=false` 的库只接受库根上的目录事件 |
 | 文件 delete | 按本地路径删索引 |
-| 目录 delete | 按路径前缀删该库索引, 不遍历磁盘 |
+| 目录 delete | 按路径前缀删该库索引, 不遍历磁盘; 库根自身忽略 |
 | 文件 rename | 更新路径; 源不在索引则按目标登记; 跨库则删源索引并在目标库登记 |
 | 目录 rename | 前缀改写索引路径; 移出库当删除, 移入库与目录 create 同一批防抖后再扫; 跨库按目标库规则重新分类 |
 

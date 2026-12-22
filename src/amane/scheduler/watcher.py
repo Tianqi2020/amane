@@ -1,15 +1,22 @@
+import contextlib
+import errno
+import os
 import sys
+import threading
 import time
 from collections.abc import Sequence
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
+import structlog
 from watchdog.events import FileSystemEventHandler
-from watchdog.observers.polling import PollingObserver
 
 from ..library import MEDIA_EXTENSIONS, LibraryFileKind, LibraryScan
+from ..library.presence import RootState, probe_root
 from ..library.rules import is_in_reserved_dir
 from ..utils.path import path_is_under, path_key
+from .watcher_polling import GuardedPollingObserver
 
 if sys.platform == "win32":
     from .watcher_win import WindowsObserver as _NativeObserver
@@ -22,6 +29,8 @@ if TYPE_CHECKING:
     from watchdog.observers.api import BaseObserver, ObservedWatch
 
     from ..config.manager import WatcherConfig
+
+logger = structlog.get_logger()
 
 _DEFAULT_DEBOUNCE_SECONDS = 3.0
 _DEFAULT_OBSERVER_TIMEOUT = 1.0  # 与 watchdog Observer/PollingObserver 构造默认一致
@@ -42,12 +51,16 @@ class _Handler(FileSystemEventHandler):
     ):
         super().__init__()
         self.library_id = library_id
+        # (fork) 事件在 observer 线程里记录, 到期的在事件循环里取走; 判断文件类型要读盘, 不得在锁内做.
+        self.lock = threading.Lock()
         self._root_key = path_key(root)
         self._scan = scan if scan is not None else LibraryScan()
         self._debounce_seconds = debounce_seconds
         self._pending: dict[str, float] = {}
         self._pending_deletes: dict[str, float] = {}
         self._pending_dir_deletes: dict[str, float] = {}
+        # (fork) _pending_dir_deletes 各路径的比较键 → 原路径. 一次可能有上千个目录消失, 逐条两两比较要数分钟.
+        self._dir_delete_keys: dict[str, str] = {}
         self._pending_moves: dict[str, tuple[str, float]] = {}  # dest -> (src, timestamp)
 
     def on_created(self, event):
@@ -69,17 +82,18 @@ class _Handler(FileSystemEventHandler):
             dest_str = str(event.dest_path)
             dest = Path(dest_str)
 
-            # 源路径上的创建/删除待处理一律丢弃
-            self._pending.pop(src_str, None)
-            self._pending_deletes.pop(src_str, None)
-
-            if self._matches(dest):
-                # 目标匹配: 记录为移动
-                self._pending_moves[dest_str] = (src_str, time.time())
-            else:
-                # 目标不匹配: 源若为媒体则记录为删除
-                src = Path(src_str)
-                if self._matches(src):
+            to_media = self._matches(dest)
+            from_media = to_media or self._matches(Path(src_str))
+            with self.lock:
+                # 源路径上的创建/删除待处理一律丢弃
+                self._pending.pop(src_str, None)
+                self._pending_deletes.pop(src_str, None)
+                if to_media:
+                    # 目标匹配: 记录为移动. 先移除再写入: 处理按先后顺序进行, 覆盖原键会留在旧位置.
+                    self._pending_moves.pop(dest_str, None)
+                    self._pending_moves[dest_str] = (src_str, time.time())
+                elif from_media:
+                    # 目标不匹配: 源若为媒体则记录为删除
                     self._pending_deletes[src_str] = time.time()
 
     def _record_prefix_delete(self, dir_str: str) -> None:
@@ -87,33 +101,38 @@ class _Handler(FileSystemEventHandler):
         if is_in_reserved_dir(Path(dir_str)):
             return
         # 已有更外层路径待删除时不必再记; 同一路径则刷新时间戳.
-        if any(
-            path_is_under(dir_str, existing) and not path_is_under(existing, dir_str)
-            for existing in self._pending_dir_deletes
-        ):
+        key = path_key(dir_str)
+        with self.lock:
+            covered = any(str(parent) in self._dir_delete_keys for parent in PurePath(key).parents)
             self._drop_pending_under(dir_str)
-            return
-        self._drop_pending_under(dir_str)
-        self._pending_dir_deletes[dir_str] = time.time()
+            if covered:
+                return
+            self._pending_dir_deletes[dir_str] = time.time()
+            self._dir_delete_keys[key] = dir_str
 
     def _drop_pending_under(self, root: str) -> None:
         self._pending = {path: ts for path, ts in self._pending.items() if not path_is_under(path, root)}
         self._pending_deletes = {
             path: ts for path, ts in self._pending_deletes.items() if not path_is_under(path, root)
         }
-        self._pending_moves = {
-            dest: src_ts
-            for dest, src_ts in self._pending_moves.items()
-            if not path_is_under(dest, root) and not path_is_under(src_ts[0], root)
-        }
-        self._pending_dir_deletes = {
-            path: ts for path, ts in self._pending_dir_deletes.items() if not path_is_under(path, root)
-        }
+        # (fork) 移到别处之后原目录被删: 移动仍要生效, 在其中中转过的也是. 移进来之后目标被删: 源路径上的文件也没了, 改记为删除.
+        moves, self._pending_moves = self._pending_moves, {}
+        relayed = {src for src, _ in moves.values()}
+        for dest, (src, ts) in moves.items():
+            if dest in relayed or not path_is_under(dest, root):
+                self._pending_moves[dest] = (src, ts)
+            elif not path_is_under(src, root):
+                self._pending_deletes[src] = ts
+        root_key = path_key(root)
+        prefix = root_key.rstrip(os.sep) + os.sep
+        for key in [k for k in self._dir_delete_keys if k == root_key or k.startswith(prefix)]:
+            self._pending_dir_deletes.pop(self._dir_delete_keys.pop(key), None)
 
     def _handle(self, path_str: str) -> None:
         path = Path(path_str)
         if self._matches(path):
-            self._pending[path_str] = time.time()
+            with self.lock:
+                self._pending[path_str] = time.time()
 
     def _matches(self, path: Path) -> bool:
         return self._scan.classify(path) is LibraryFileKind.MEDIA
@@ -152,6 +171,7 @@ class _Handler(FileSystemEventHandler):
             else:
                 remaining[path_str] = timestamp
         self._pending_dir_deletes = remaining
+        self._dir_delete_keys = {key: raw for key, raw in self._dir_delete_keys.items() if raw in remaining}
         return ready
 
     def get_ready_moves(self) -> list[tuple[Path, Path]]:
@@ -170,6 +190,24 @@ class _Handler(FileSystemEventHandler):
 def watcher_observer_timeout(cfg: WatcherConfig) -> float:
     """(fork) 观察器的 timeout: 轮询模式下就是轮询间隔 (``poll_interval_seconds``); 原生观察器的 timeout 是事件队列等待, 保持默认."""
     return cfg.poll_interval_seconds if cfg.use_polling else _DEFAULT_OBSERVER_TIMEOUT
+
+
+@dataclass(slots=True)
+class _WatchSpec:
+    """(fork) 一条监控的登记参数, 失效后据此重新挂上."""
+
+    handler: _Handler
+    path: str
+    recursive: bool
+    watch: ObservedWatch | None = None
+    """None 表示当前没有挂上 (库根不可达)."""
+    deferred: bool = False
+    """上次没挂上, 已写过日志."""
+
+
+def _is_watch_limit(exc: OSError) -> bool:
+    """inotify 的 watch / 实例数耗尽: 配置问题, 重试没有用, 须报给用户."""
+    return exc.errno in (errno.ENOSPC, errno.EMFILE) or "inotify" in str(exc).lower()
 
 
 class FileWatcher:
@@ -203,7 +241,7 @@ class FileWatcher:
         self._handlers: list[_Handler] = []
         self._watching: list[tuple[str, bool, list[str] | None]] = []
         # (fork) 一个库可有多个文件夹, 每个文件夹一条监控.
-        self._watches: dict[int, list[ObservedWatch]] = {}
+        self._watches: dict[int, list[_WatchSpec]] = {}
 
     @property
     def is_running(self) -> bool:
@@ -237,20 +275,114 @@ class FileWatcher:
         self._handlers.append(handler)
         self._watching.append((path, recursive, patterns))
         if self._observer is None:
-            observer_class = PollingObserver if self._use_polling else _NativeObserver
-            self._observer = observer_class(timeout=self._observer_timeout)
-        self._watches.setdefault(library_id, []).append(self._observer.schedule(handler, path, recursive=recursive))
+            self._observer = self._new_observer()
+        spec = _WatchSpec(handler, path, recursive)
+        self._watches.setdefault(library_id, []).append(spec)
+        self._schedule(spec)
+
+    def _new_observer(self) -> BaseObserver:
+        observer_class = GuardedPollingObserver if self._use_polling else _NativeObserver
+        return observer_class(timeout=self._observer_timeout)
+
+    def _schedule(self, spec: _WatchSpec) -> bool:
+        """挂上一条监控, 返回是否挂上. 库根不可达或挂的瞬间断开时留待 ``revive``, 不影响其它库; 轮询观察器自己处理不可达的库根."""
+        assert self._observer is not None
+        error = "library root unreadable"
+        if self._use_polling or probe_root(spec.path) is not RootState.UNREACHABLE:
+            try:
+                spec.watch = self._observer.schedule(spec.handler, spec.path, recursive=spec.recursive)
+            except OSError as exc:
+                if _is_watch_limit(exc):
+                    raise
+                error = str(exc)
+            else:
+                spec.deferred = False
+                return True
+        if not spec.deferred:
+            spec.deferred = True
+            logger.warning(
+                "library watch deferred, will retry",
+                library_id=spec.handler.library_id,
+                path=spec.path,
+                error=error,
+            )
+        return False
+
+    def _specs(self) -> list[_WatchSpec]:
+        # 热增删在后台线程里改这个字典: 先整个复制, 直接遍历会撞上「迭代中大小改变」.
+        return [spec for specs in list(self._watches.values()) for spec in list(specs)]
+
+    def _dead_specs(self) -> list[_WatchSpec]:
+        if self._observer is None:
+            return []
+        alive = {emitter.watch for emitter in list(self._observer.emitters) if emitter.is_alive()}
+        return [spec for spec in self._specs() if spec.watch is None or spec.watch not in alive]
+
+    def has_dead_watches(self) -> bool:
+        """(fork) 有监控没有挂上, 或它的线程已结束 (原生观察器在目录句柄作废后自行停止)."""
+        return self.is_running and bool(self._dead_specs())
+
+    def revive(self) -> None:
+        """(fork) 重新挂上失效的监控. 会阻塞, 在后台线程调用.
+
+        原生观察器失效期间的变化没有事件, 须由库扫描补上; 不在这里扫描登记, 否则从未扫描过的库会被整批登记并刮削.
+        """
+        if self._observer is None:
+            return
+        dead = self._dead_specs()
+        # 先全部摘下再逐条挂: 两个库指向同一文件夹时共用一条 watch, 边摘边挂会把刚挂上的另一个库摘掉.
+        for spec in dead:
+            if spec.watch is not None:
+                with contextlib.suppress(KeyError):  # 共用的 watch 已随另一个库摘下
+                    self._observer.unschedule(spec.watch)
+                spec.watch = None
+        for spec in dead:
+            try:
+                restored = self._schedule(spec)
+            except OSError as exc:
+                logger.error(
+                    "library watch not restored, system watch limit reached",
+                    library_id=spec.handler.library_id,
+                    path=spec.path,
+                    error=str(exc),
+                )
+                continue
+            if restored:
+                logger.warning(
+                    "library watch restored, changes made meanwhile need a library scan",
+                    library_id=spec.handler.library_id,
+                    path=spec.path,
+                )
 
     def unwatch(self, library_id: int) -> None:
         """取消该 library_id 的监控; 未在监控中则为无操作."""
-        for watch in self._watches.pop(library_id, []):
-            if self._observer is not None:
-                self._observer.unschedule(watch)
+        for spec in self._watches.pop(library_id, []):
+            if self._observer is None or spec.watch is None:
+                continue
+            with contextlib.suppress(KeyError):  # 已随另一条共用的登记摘下
+                # (fork) 两个库指向同一文件夹时共用一条 watch, 只摘自己的 handler.
+                if any(other.watch == spec.watch for other in self._specs()):
+                    self._observer.remove_handler_for_watch(spec.handler, spec.watch)
+                else:
+                    self._observer.unschedule(spec.watch)
         self._handlers = [h for h in self._handlers if h.library_id != library_id]
 
     def start(self) -> None:
-        if self._observer:
+        if self._observer is None:
+            return
+        try:
             self._observer.start()
+        except OSError as exc:
+            if _is_watch_limit(exc):
+                raise
+            # (fork) 有库根在登记之后断开 (此刻可能又通了): 观察器线程只能启动一次, 换一个新的, 逐条挂上, 挂不上的留待 revive.
+            logger.warning("native observer start failed, retrying per library", error=str(exc))
+            self._observer.unschedule_all()
+            observer = self._observer = self._new_observer()
+            observer.start()
+            for spec in self._specs():
+                spec.watch = None
+                self._schedule(spec)
 
     def stop(self) -> None:
         if self._observer:
@@ -263,17 +395,22 @@ class FileWatcher:
         """刷新已过防抖窗口的事件并调用对应回调."""
         ready_files = []
         for handler in self._handlers:
+            with handler.lock:
+                dir_deletes = handler.get_ready_dir_deletes() if self._on_dir_deleted else []
+                deletes = handler.get_ready_deletes() if self._on_file_deleted else []
+                moves = handler.get_ready_moves() if self._on_file_moved else []
+                files = handler.get_ready_files()
             # 目录前缀删除须先于创建: 同窗口内重建的文件应在清索引之后重新登记.
             if self._on_dir_deleted:
-                for path in handler.get_ready_dir_deletes():
+                for path in dir_deletes:
                     self._on_dir_deleted(path, handler.library_id)
             if self._on_file_deleted:
-                for path in handler.get_ready_deletes():
+                for path in deletes:
                     self._on_file_deleted(path, handler.library_id)
             if self._on_file_moved:
-                for src, dest in handler.get_ready_moves():
+                for src, dest in moves:
                     self._on_file_moved(src, dest, handler.library_id)
-            for path in handler.get_ready_files():
+            for path in files:
                 self._on_file_found(path, handler.library_id)
                 ready_files.append(path)
         return ready_files

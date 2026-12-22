@@ -60,12 +60,20 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "amane"
 
 # --- 收口: 每个删 media_files 行的调用都接了重判 ---
 
-_DELETERS = {"delete_media_file", "batch_delete_media_files", "delete_missing_media_file", "apply_metadata_discard"}
+_DELETERS = {
+    "delete_media_file",
+    "batch_delete_media_files",
+    "delete_missing_media_file",
+    "apply_metadata_discard",
+    "_drop_indexed",  # 整理前清一行: 由它的调用方重判
+}
 _RECHECKS = {"recheck_after_removal", "check_durations"}
 # 不重判的删除点及理由 (改这里要写清为什么剩下的分段不需要重判).
 _EXEMPT = {
     # 整理提交: 文件被挪走 / 行被占用行接替, 不是少了一段; 整理途中重判会把同一份副本还没挪的分段误判成不符.
     ("handlers/file.py", "commit_organized_media_file"),
+    # 只清一行并把结果交给调用方, 调用方全部清完后一起重判 (它在 _DELETERS 里, 漏判由调用方那一条报出).
+    ("handlers/file.py", "_drop_indexed"),
 }
 # 直接写 DELETE media_files 的仓储方法: 都要在 _DELETERS 里 (返回 RemovedMediaFiles), 删库除外 (整库删, 副本按库分组).
 _ROW_DELETE_METHODS = {"batch_delete_media_files", "delete_missing_media_file", "apply_metadata_discard"}

@@ -172,10 +172,21 @@ function resultBranch(
       return (
         <>
           <RefreshDeferred count={result.file_marks_deferred ?? 0} />
-          <EmptyHint visible={!failed && (result.file_marks_deferred ?? 0) === 0} />
+          <MissingKept count={result.kept_missing ?? 0} />
+          <EmptyHint
+            visible={
+              !failed && (result.file_marks_deferred ?? 0) === 0 && (result.kept_missing ?? 0) === 0
+            }
+          />
         </>
       );
     case "cleanup":
+      return (
+        <>
+          <MissingKept count={result.files_kept ?? 0} />
+          <EmptyHint visible={!failed && (result.files_kept ?? 0) === 0} />
+        </>
+      );
     case "upscale":
     case "r18_import":
     case "rescrape":
@@ -1678,6 +1689,17 @@ function RefreshDeferred({ count }: { count: number }) {
   return (
     <Text size="sm" c="dimmed">
       {t("result.fileMarksDeferred", { count })}
+    </Text>
+  );
+}
+
+/** (fork) 看不到但没删的文件记录: 库文件夹读不到, 或一次消失的数量异常. */
+function MissingKept({ count }: { count: number }) {
+  const { t } = useTranslation("tasks");
+  if (count <= 0) return null;
+  return (
+    <Text size="sm" c="orange">
+      {t("result.missingKept", { count })}
     </Text>
   );
 }
