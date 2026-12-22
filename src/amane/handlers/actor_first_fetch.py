@@ -43,7 +43,7 @@ async def note_first_fetches(
 async def note_past_first_fetch_failures(
     repo: Repository, store: SourcesStore | None, enabled_sites: Iterable[object]
 ) -> int:
-    """启动时补记存量: 来源库里最近一次尝试是请求失败、至今没有快照的 (演员, 站); 返回几对. 重复调用不改已有的行."""
+    """启动时补记存量: 来源库里最近一次尝试是请求失败、至今没有快照的 (演员, 站); 返回新记了几对, 已有的行不动."""
     if store is None:
         return 0
     enabled = {str(site) for site in enabled_sites}
@@ -52,6 +52,7 @@ async def note_past_first_fetch_failures(
         for pair, (outcome, at) in (await store.last_actor_attempts()).items()
         if outcome != "miss" and pair[1] in enabled
     }
-    pending = await repo.never_fetched_pairs(failed)
+    noted = await repo.actor_site_retry_state()
+    pending = set(await repo.never_fetched_pairs(failed)) - noted.keys()
     await repo.note_actor_sites_never_fetched({pair: failed[pair] for pair in pending})
     return len(pending)

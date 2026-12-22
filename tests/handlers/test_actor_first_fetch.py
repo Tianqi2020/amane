@@ -127,6 +127,7 @@ async def test_past_failures_are_noted_from_the_source_library(repo: Repository,
         )
     try:
         assert await note_past_first_fetch_failures(repo, store, [SITE]) == 1
+        assert await note_past_first_fetch_failures(repo, store, [SITE]) == 0  # 记过的不重复计数
         assert await note_past_first_fetch_failures(repo, store, ["minnano"]) == 0
         assert await repo.actor_site_retry_counts() == {(failed, SITE): 0}
         assert await note_past_first_fetch_failures(repo, None, [SITE]) == 0
