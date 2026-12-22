@@ -36,6 +36,7 @@ from ..library import (
 )
 from ..library.journal import JournalOp, get_journal
 from ..library.outputs import OutputKind, OutputOwner, output_owner, owned_by
+from ..library.presence import confirm_missing
 from ..library.rules import WORK_LOG_FILENAME, is_in_reserved_dir
 from ..lineage.basis import basis_for
 from ..localized_names.nfo import NfoView, nfo_view  # (fork) 名称中文版
@@ -88,7 +89,6 @@ from ..organize.path_templates import (
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..sources.resource_context import resource_context, sites_from_raw
-from ..utils.path import existing_disk_path as existing_disk_path_sync
 from ..utils.path import is_descendant, nfc_path, path_is_under, path_key
 from ..utils.threads import existing_disk_path, in_thread, path_is_dir
 from ._common import (
@@ -103,6 +103,7 @@ from .duration_review import recheck_after_removal
 from .hot_source import HotSource, log_hot_change
 from .identity import identity_gate
 from .legacy_cleanup import clean_after_organize
+from .missing_files import HoldReason, judge_missing
 from .models import (
     ORGANIZE_CONFLICT_LIMIT,
     CleanupPayload,
@@ -1125,7 +1126,10 @@ async def commit_organized_media_file(
         return True
     library = dest_library if dest_library is not None else await repo.get_library(media.library_id)
     if not is_descendant(placed, library_root):
-        if await existing_disk_path(Path(media.path), follow_symlinks=False) is None:
+        source_library = await repo.get_library(media.library_id)
+        source_root = source_library.root_for(media.path) if source_library is not None else str(library_root)
+        # (fork) 读不到不等于不在: 网络盘此刻断开时保留这一行.
+        if (await confirm_missing({media.id: media.path}, source_root)).absent:
             await repo.delete_media_file(media.id)
         return True
 
@@ -2000,6 +2004,22 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         schedule_trailer_sweep(self._resource_store, self._repo, self._hot)
         return result
 
+    async def _drop_indexed(self, mf: MediaFile, removed: list[RemovedMediaFiles], settled_ids: set[int]) -> None:
+        """整理前清掉一行已不在库里的文件. 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删."""
+        assert mf.id is not None
+        if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
+            removed.append(gone)
+        elif (intent := await self._repo.get_organize_intent(mf.id)) is not None:
+            # 本任务就在处理这个文件: 待补记录不再另排整理 (否则排出的整理又走到这里, 循环).
+            outcome = await reconcile_organize_intent(self._repo, intent, safe_dirs=self._safe_dirs, enqueue=False)
+            if outcome is IntentOutcome.COMMITTED:
+                settled_ids.add(mf.id)
+            elif outcome is IntentOutcome.CLEARED and (
+                gone := await self._repo.delete_missing_media_file(mf.id, mf.path)
+            ):
+                # 记录已清 (视频确实不在了): 行按缺失删掉, 不留给下一次.
+                removed.append(gone)
+
     async def _handle_unlocked(
         self,
         payload: OrganizePayload,
@@ -2041,29 +2061,17 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             )
         live: list[MediaFile] = []
         removed: list[RemovedMediaFiles] = []  # 删掉的行: 删完重判片长 (副本少了一份)
+        vanished: list[MediaFile] = []  # (fork) 看不到的行: 逐个看完再一起判断是真的不在还是读不到
         prune_total = len(indexed)
         if prune_total:
             await self.report_progress(0, prune_total, "prune")
             for i, mf in enumerate(indexed, start=1):
                 if mf.id is not None:
                     mf_path = Path(mf.path)
-                    missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
-                    if missing or not library.contains(mf_path) or is_in_reserved_dir(mf_path):
-                        # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
-                        if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
-                            removed.append(gone)
-                        elif (intent := await self._repo.get_organize_intent(mf.id)) is not None:
-                            # 本任务就在处理这个文件: 待补记录不再另排整理 (否则排出的整理又走到这里, 循环).
-                            outcome = await reconcile_organize_intent(
-                                self._repo, intent, safe_dirs=self._safe_dirs, enqueue=False
-                            )
-                            if outcome is IntentOutcome.COMMITTED:
-                                settled_ids.add(mf.id)
-                            elif outcome is IntentOutcome.CLEARED and (
-                                gone := await self._repo.delete_missing_media_file(mf.id, mf.path)
-                            ):
-                                # 记录已清 (视频确实不在了): 行按缺失删掉, 不留给下一次.
-                                removed.append(gone)
+                    if not library.contains(mf_path) or is_in_reserved_dir(mf_path):
+                        await self._drop_indexed(mf, removed, settled_ids)
+                    elif await existing_disk_path(mf_path, follow_symlinks=False) is None:
+                        vanished.append(mf)
                     else:
                         kind = await _classify_indexed(mf_path, scan)
                         if kind is LibraryFileKind.UNWANTED or kind is LibraryFileKind.SKIP:
@@ -2075,6 +2083,24 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             # 例如库曾用 patterns 收过 .txt). 仍按索引落盘, 不按扫描 glob 再裁一次.
                             live.append(mf)
                 await self.report_progress(i, prune_total, "prune")
+            unreachable = False
+            if vanished:
+                verdict = await judge_missing(
+                    library, vanished, total=await self._repo.count_media_files(library_id=library.id)
+                )
+                for mf in verdict.removable:
+                    await self._drop_indexed(mf, removed, settled_ids)
+                if left := [*verdict.present, *verdict.held]:
+                    skipped += len(left)
+                    settled_ids.update(mf.id for mf in left if mf.id is not None)
+                    logger.warning(
+                        "missing files kept in db",
+                        library_id=library.id,
+                        held=len(verdict.held),
+                        reappeared=len(verdict.present),
+                        reason=verdict.reason,
+                    )
+                unreachable = verdict.reason is HoldReason.UNREACHABLE
             if not await recheck_after_removal(self._repo, self._hot().video_info, removed):
                 # 重判出错: 剩下的分段可能刚失去挂在被删文件上的片长审核, 这次不放行它们. 之后的整理不会再为此重判
                 # (要等启动、库扫描或改容差时的核对), 所以记 warning 带文件 id.
@@ -2088,6 +2114,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                     )
                     skipped += len(held_back)
                     live = [mf for mf in live if mf.metadata_id not in affected]
+            if unreachable:
+                return TaskResult(success=False, error=f"媒体库文件夹读不到, 整理已中止: {library.path}")
         else:
             live = indexed
 
@@ -2896,12 +2924,6 @@ async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[st
     return live_urls, live_hashes
 
 
-@in_thread
-def _missing_media_ids(rows: Sequence[tuple[int, str]]) -> list[tuple[int, str]]:
-    """不跟随符号链接判断存在; 带上读到的路径, 删除时据此核对."""
-    return [(media_id, path) for media_id, path in rows if existing_disk_path_sync(path, follow_symlinks=False) is None]
-
-
 class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
     """不因缺少 MediaFile 而删除 Metadata."""
 
@@ -2920,28 +2942,32 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
 
     async def handle(self, payload: CleanupPayload) -> TaskResult[CleanupResult]:
         files_removed = 0
+        files_kept = 0
         resources_removed = 0
 
         # 删除磁盘上不存在的 MediaFile 记录.
         if payload.remove_missing_files:
-            missing_ids: list[tuple[int, str]] = []
-            offset = 0
-            page = 500
-            while True:
-                batch = await self._repo.list_media_files(limit=page, offset=offset)
-                if not batch:
-                    break
-                found = await _missing_media_ids([(mf.id, mf.path) for mf in batch if mf.id is not None])
-                missing_ids.extend(found)
-                offset += len(batch)
-                if len(batch) < page:
-                    break
+            by_library: dict[int, list[MediaFile]] = {}
+            for mf in await self._repo.list_media_files(limit=None):
+                by_library.setdefault(mf.library_id, []).append(mf)
             removed: list[RemovedMediaFiles] = []
-            for media_id, media_path in missing_ids:
-                # 路径已被整理改走或有未收尾的整理意图的行不删.
-                if gone := await self._repo.delete_missing_media_file(media_id, media_path):
-                    files_removed += gone.count
-                    removed.append(gone)
+            for library_id, rows in by_library.items():
+                verdict = await judge_missing(await self._repo.get_library(library_id), rows, total=len(rows))
+                for mf in verdict.removable:
+                    assert mf.id is not None
+                    # 路径已被整理改走或有未收尾的整理意图的行不删.
+                    if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
+                        files_removed += gone.count
+                        removed.append(gone)
+                if verdict.held:
+                    files_kept += len(verdict.held)
+                    logger.warning(
+                        "missing files kept in db",
+                        library_id=library_id,
+                        held=len(verdict.held),
+                        total=len(rows),
+                        reason=verdict.reason,
+                    )
             await recheck_after_removal(self._repo, self._video_info, removed)
 
         # 删除不被 Metadata / Actor URL 引用的 Resource.
@@ -2957,6 +2983,16 @@ class CleanupHandler(TaskHandler[CleanupPayload, CleanupResult]):
             orphan_products, _ = await self._resource_store.purge_orphan_products()
             resources_removed += orphan_products
 
-        logger.info("cleanup completed", files_removed=files_removed, resources_removed=resources_removed)
+        logger.info(
+            "cleanup completed",
+            files_removed=files_removed,
+            files_kept=files_kept,
+            resources_removed=resources_removed,
+        )
 
-        return TaskResult(True, result=CleanupResult(files_removed=files_removed, resources_removed=resources_removed))
+        return TaskResult(
+            True,
+            result=CleanupResult(
+                files_removed=files_removed, files_kept=files_kept, resources_removed=resources_removed
+            ),
+        )

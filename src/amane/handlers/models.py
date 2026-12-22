@@ -118,6 +118,8 @@ class RefreshResult(BaseModel):
     """(fork) 已整理影片的中字生效值变了、因此排了「更新文件标记」的个数 (``file_marks.auto_update`` 关闭时恒为 0)."""
     file_marks_deferred: int = 0
     """(fork) 字幕刚改过 (可能还在复制) 或暂时读不出, 这次扫描先不记录中字变化、留到下次扫描的影片数."""
+    kept_missing: int = 0
+    """(fork) 看不到、但因库文件夹读不到或是空的而没有移除的记录数."""
     duplicates: int = 0
     """本库与它的整理 / 纠错去向库中, 只扫描库的同番号重复组数合计 (只提醒); 同一组出现在几个库就计几次.
     这些库都不是只扫描库时为 0."""
@@ -1066,6 +1068,8 @@ class CleanupResult(BaseModel):
     type: Literal[TaskType.CLEANUP] = TaskType.CLEANUP
     files_removed: int
     resources_removed: int
+    files_kept: int = 0
+    """(fork) 看不到、但因库文件夹读不到或数量异常而没有删除的记录数."""
 
 
 # --- UPSCALE ---
