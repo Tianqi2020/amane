@@ -1,0 +1,143 @@
+"""(fork, 审查第 3 轮) 站点快照里人物编号的内存索引: ``(站, 键, 归一后的编号) -> 演员``.
+
+``find_page_claims`` 每刮一位都要问「别人的快照里有没有这个编号」, 整表扫 ``Actor.raw`` (每位几十 KB) 一次要几秒. 这里每个引擎建一次索引,
+之后只重读改过的演员: 演员行的 ORM 写入 (全部写入路径都经 ORM) 在**提交后**记进待更新集合, 下次查询前先补上; 回滚的不记. 进程重启后重建, 不落库.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
+
+from sqlalchemy import event, func
+from sqlalchemy.orm import Session, object_session
+from sqlmodel import col, select
+
+from ..aggregate.actor_dup import normalize_id
+from .models import Actor
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection, Engine
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+__all__ = ["ActorPageIndex", "actor_page_index"]
+
+_TOUCHED_KEY = "actor_page_index_touched"
+_CHUNK = 500
+
+type PageKey = tuple[str, str, str]
+
+
+class ActorPageIndex:
+    def __init__(self) -> None:
+        self._owners: dict[PageKey, set[int]] = {}
+        self._keys_of: dict[int, set[PageKey]] = {}
+        self._stale: set[int] = set()
+        self._built = False
+        self._lock = asyncio.Lock()
+        self.rows_read = 0
+        """累计读过的演员快照行数 (测试据此确认没有整表重扫)."""
+
+    def mark(self, actor_ids: Iterable[int]) -> None:
+        self._stale.update(actor_ids)
+
+    async def owners(self, session: AsyncSession, site: str, ids: Mapping[str, str]) -> set[int]:
+        """快照里 ``site`` 这一站给过 ``ids`` (已归一) 任一编号的演员."""
+        async with self._lock:
+            await self._refresh(session)
+            return {owner for key, value in ids.items() for owner in self._owners.get((site, key, value), ())}
+
+    async def _refresh(self, session: AsyncSession) -> None:
+        if self._built and not self._stale:
+            return
+        pending, self._stale = self._stale, set()
+        try:
+            if not self._built:
+                self._owners.clear()
+                self._keys_of.clear()
+                await self._load(session, None)
+                self._built = True
+                return
+            ordered = sorted(pending)
+            for start in range(0, len(ordered), _CHUNK):
+                chunk = ordered[start : start + _CHUNK]
+                for actor_id in chunk:
+                    self._drop(actor_id)
+                await self._load(session, chunk)
+        except BaseException:
+            self._stale |= pending  # 没读完 (出错 / 取消): 下次再补
+            raise
+
+    async def _load(self, session: AsyncSession, actor_ids: list[int] | None) -> None:
+        snapshots = func.json_each(col(Actor.raw)).table_valued("key", "value", "type")
+        pages = (
+            select(
+                func.json_group_array(
+                    func.json_array(snapshots.c.key, func.json_extract(snapshots.c.value, "$.provider_ids"))
+                )
+            )
+            .select_from(snapshots)
+            .where(snapshots.c.type == "object")
+            .scalar_subquery()
+        )
+        stmt = select(Actor.id, pages)
+        if actor_ids is not None:
+            stmt = stmt.where(col(Actor.id).in_(actor_ids))
+        for actor_id, listed in (await session.exec(stmt)).all():
+            self.rows_read += 1
+            if actor_id is None:
+                continue
+            keys: set[PageKey] = set()
+            for site, raw_ids in json.loads(listed or "[]"):
+                ids: Any = json.loads(raw_ids) if isinstance(raw_ids, str) and raw_ids.startswith("{") else raw_ids
+                if isinstance(ids, dict):
+                    keys |= {(site, k, norm) for k, value in ids.items() if (norm := normalize_id(k, value))}
+            if keys:
+                self._keys_of[int(actor_id)] = keys
+                for key in keys:
+                    self._owners.setdefault(key, set()).add(int(actor_id))
+
+    def _drop(self, actor_id: int) -> None:
+        for key in self._keys_of.pop(actor_id, ()):
+            owners = self._owners.get(key)
+            if owners is not None:
+                owners.discard(actor_id)
+                if not owners:
+                    del self._owners[key]
+
+
+_INDEXES: WeakKeyDictionary[Engine, ActorPageIndex] = WeakKeyDictionary()
+
+
+def _engine_of(bind: Engine | Connection) -> Engine:
+    return bind.engine
+
+
+def actor_page_index(session: AsyncSession) -> ActorPageIndex:
+    """这个会话所连数据库的索引 (每个引擎一份)."""
+    return _INDEXES.setdefault(_engine_of(session.sync_session.get_bind()), ActorPageIndex())
+
+
+def _touched(_mapper: object, _connection: object, target: Actor) -> None:
+    session = object_session(target)
+    if session is not None and target.id is not None:
+        session.info.setdefault(_TOUCHED_KEY, set()).add(target.id)
+
+
+def _committed(session: Session) -> None:
+    touched = session.info.pop(_TOUCHED_KEY, None)
+    if touched and (index := _INDEXES.get(_engine_of(session.get_bind()))) is not None:
+        index.mark(touched)
+
+
+def _rolled_back(session: Session) -> None:
+    session.info.pop(_TOUCHED_KEY, None)
+
+
+for _name in ("after_insert", "after_update", "after_delete"):
+    event.listen(Actor, _name, _touched)
+event.listen(Session, "after_commit", _committed)
+event.listen(Session, "after_rollback", _rolled_back)

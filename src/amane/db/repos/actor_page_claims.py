@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 
 from sqlalchemy import func, or_
@@ -10,6 +9,7 @@ from sqlmodel import col, select
 
 from ...aggregate.actor_dup import normalize_id
 from ...aggregate.actor_identity import PageClaim
+from ..actor_page_index import actor_page_index
 from ..models import Actor, ActorIdentityRecord, MetadataActor
 from .base import RepositoryMixinBase
 
@@ -86,22 +86,11 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
             for other, site, detail in records:
                 if _shares(wanted[site], (detail or {}).get("page_ids")):
                     found.setdefault(site, {})[int(other)] = ""
+            index = actor_page_index(session)  # 整表的快照只建一次索引, 之后只重读改过的演员
             for site, mine in wanted.items():
-                # 先按编号原文粗筛 (不解析 JSON), 再归一比对; 网址写法的编号由上面的记录覆盖
-                snapshot = func.json_extract(col(Actor.raw), f'$."{site}".provider_ids')
-                for other, ids in (
-                    await session.exec(
-                        select(Actor.id, snapshot).where(
-                            col(Actor.id) != actor_id,
-                            or_(
-                                *(func.instr(func.lower(col(Actor.raw)), value.lower()) > 0 for value in mine.values())
-                            ),
-                            snapshot.is_not(None),
-                        )
-                    )
-                ).all():
-                    if other is not None and _shares(mine, json.loads(ids)):
-                        found.setdefault(site, {}).setdefault(int(other), "")
+                for other in await index.owners(session, site, mine):
+                    if other != actor_id:
+                        found.setdefault(site, {}).setdefault(other, "")
             others = sorted({pid for by_site in found.values() for pid in by_site})
             if not others:
                 return {}
