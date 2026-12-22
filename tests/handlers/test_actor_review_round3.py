@@ -207,3 +207,26 @@ async def test_recheck_waits_behind_a_running_task_and_stops_at_the_limit(repo: 
     assert await note(MAX_RECHECK_DEPTH) == 0
     assert await note(0) == 1
     assert await note(0) == 1  # 已排着的复用
+
+
+@pytest.mark.parametrize("wrong_first", [True, False], ids=["wrong-alias-first", "page-owner-first"])
+async def test_pending_pair_linked_by_a_withdrawn_alias_does_not_stay(repo: Repository, wrong_first: bool) -> None:
+    """甲身上有个混进来的别名, 正是乙的页面标题里的名字: 先处理乙会提一条待审, 甲的错别名撤掉后它失去依据, 一并撤回; 两种顺序都不留."""
+    wrong = await _actor(repo, "甲野はなこ", "RT-001", gender=ActorGender.FEMALE)
+    owner = await _actor(repo, "乙野みく", "RT-101", gender=ActorGender.FEMALE)
+    await _actor(repo, "丙野うめ", "RT-201", gender=ActorGender.FEMALE)
+    pages: dict[int, dict[str, ActorMetadata]] = {
+        wrong: {"minnano": ActorMetadata(name="甲野はなこ", aliases=["丙野うめ"])},
+        owner: {"sougouwiki": ActorMetadata(name="乙野みく", aliases=["丙野うめ"], film_numbers=["RT-777"])},
+    }
+    for actor_id, raw in pages.items():
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.raw = {site: meta.model_dump(mode="json") for site, meta in raw.items()}
+        await repo.save_actor(actor, aliases=["丙野うめ"] if actor_id == wrong else [])
+    hot = _hot(SiteName.MINNANO, SiteName.SOUGOUWIKI)
+    for actor_id in (wrong, owner) if wrong_first else (owner, wrong):
+        await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert await repo.get_actor_aliases(wrong) == []
+    assert await repo.find_pending_facet_dedup(FacetKind.ACTOR, ["甲野はなこ", "乙野みく"]) is None
+    assert await repo.find_pending_facet_dedup(FacetKind.ACTOR, ["乙野みく", "丙野うめ"]) is not None  # 仍连着的不动

@@ -989,6 +989,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
                     after = await self._repo.get_actor(payload.actor_id)
                     final_overview = after.overview if after is not None else None
+        gone = [*(a.name for a in withdrawn.plan.aliases), *(d.alias for d in cleaned_aliases)]
+        if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
+            rec.info("actor pending pairs lost their link", actor_id=payload.actor_id, withdrawn=unlinked)
         await self._propose_same_person(saved, resolution)
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
             payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI), sync_nfo=payload.sync_nfo
