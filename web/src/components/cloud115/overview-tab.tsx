@@ -25,7 +25,11 @@ export function Cloud115OverviewTab() {
   const data = status.data;
   return (
     <Stack gap="lg">
-      <LoginCard login={data.login ?? null} loginApp={data.login_app} />
+      <LoginCard
+        login={data.login ?? null}
+        loginApp={data.login_app}
+        passwordSaved={data.password_saved}
+      />
       <ScanCard status={data} />
       {data.scan != null && <ReportCard status={data} />}
     </Stack>

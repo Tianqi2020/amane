@@ -234,7 +234,7 @@ async def test_web_api_paces_requests_and_sends_cookie(monkeypatch: pytest.Monke
     async def fake_sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    monkeypatch.setattr(web_api, "_request", fake_request)
+    monkeypatch.setattr(web_api, "request_json", fake_request)
     session = Session(
         cookies={"UID": "1_A1_x", "CID": "c"},
         user_id="1",
@@ -268,7 +268,7 @@ async def test_qr_flow_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_request(http: object, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         return next(reply for suffix, reply in replies.items() if url.endswith(suffix))
 
-    monkeypatch.setattr(web_api, "_request", fake_request)
+    monkeypatch.setattr(web_api, "request_json", fake_request)
     http = web_api.new_http()
     try:
         token = await web_api.qr_token(http)
@@ -321,7 +321,12 @@ def test_session_file_roundtrip_and_tolerates_damage(tmp_path: Path) -> None:
 )
 @pytest.mark.asyncio(loop_scope="function")
 async def test_build_web_api_follows_settings(
-    monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any], url: str, gap: tuple[float, float], proxy: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    changes: dict[str, Any],
+    url: str,
+    gap: tuple[float, float],
+    proxy: str | None,
 ) -> None:
     proxies: list[str | None] = []
     urls: list[str] = []
@@ -338,11 +343,11 @@ async def test_build_web_api_follows_settings(
         return {"data": [], "count": 0}
 
     monkeypatch.setattr(web_api, "AsyncSession", RecordingSession)
-    monkeypatch.setattr(web_api, "_request", fake_request)
+    monkeypatch.setattr(web_api, "request_json", fake_request)
     session = Session(
         cookies={"UID": "1"}, user_id="1", user_name=None, app=Cloud115LoginApp.TV, logged_in_at=datetime.now(UTC)
     )
-    api = build_web_api(session, Cloud115Config.model_validate(changes))
+    api = build_web_api(session, Cloud115Config.model_validate(changes), tmp_path)
     assert isinstance(api, WebApi)
     waits: list[float] = []
 

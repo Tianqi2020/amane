@@ -1,6 +1,6 @@
 """115 网页接口 (登录 cookie) 的实现. 接口地址与参数按 p115client (MIT) 的文档整理, 不引入该库.
 
-只用到目录列表、新建目录、移动、改名、删到回收站、回收站列表与还原、账号信息, 以及扫码登录的四个接口.
+只用到目录列表、新建目录、移动、改名、删到回收站、回收站列表与还原、账号信息, 以及扫码登录的四个接口; 账号密码登录见 ``password_login.py``.
 每个实例串行发请求, 相邻两次之间随机等待 ``gap`` 秒 (扫码登录不等待). cookie 只放在请求头里, 不写日志.
 """
 
@@ -29,6 +29,7 @@ from .api import (
     Rejected,
     Session,
     Throttled,
+    TwoStepNeeded,
     Unreachable,
 )
 
@@ -37,17 +38,19 @@ if TYPE_CHECKING:
 
 _WEBAPI = "https://webapi.115.com"
 _PROAPI = "https://proapi.115.com"
-_QRAPI = "https://qrcodeapi.115.com"
+QR_API = "https://qrcodeapi.115.com"
 _MY = "https://my.115.com"
 _HEADERS = {"accept": "*/*", "user-agent": "Mozilla/5.0"}
 _TIMEOUT = 30.0
 _QR_STATUS_TIMEOUT = 40.0
 """二维码状态接口会挂起到状态变化或约 30 秒后才应答."""
 
-_LOGIN_CODES = frozenset({99, 911, 990001})
-"""请重新登录 / 请验证账号 / 登录超时."""
-_BUSY_CODES = frozenset({590075, 990005, 990009, 990019})
-"""操作太频繁 / 有类似任务在处理 / 删除、还原、移动尚未完成."""
+_LOGIN_CODES = frozenset({99, 911, 990001, 40101032})
+"""请重新登录 / 请验证账号 / 登录超时 / 请重新登录."""
+_BUSY_CODES = frozenset({590075, 990005, 990009, 990019, 40101004})
+"""操作太频繁 / 有类似任务在处理 / 删除、还原、移动尚未完成 / IP 登录异常, 请稍候再登录."""
+_TWO_STEP_CODE = 40101010
+"""账号开了两步验证, 要短信验证码."""
 _QR_STATES = {
     0: Cloud115QrStatus.WAITING,
     1: Cloud115QrStatus.SCANNED,
@@ -114,6 +117,9 @@ def check(body: object, *, status: int = 200) -> dict[str, Any]:
         raise LoginLost(text, code=code)
     if code in _BUSY_CODES:
         raise Throttled(text, code=code)
+    if code == _TWO_STEP_CODE:
+        data = body.get("data")
+        raise TwoStepNeeded(text, code=code, user_id=_str(data.get("user_id")) if isinstance(data, dict) else None)
     raise Rejected(text, code=code)
 
 
@@ -212,7 +218,7 @@ def _cookie_header(cookies: Mapping[str, str]) -> str:
     return "; ".join(f"{name}={value}" for name, value in cookies.items())
 
 
-async def _request(
+async def request_json(
     http: AsyncSession[Any],
     method: str,
     url: str,
@@ -241,7 +247,10 @@ async def _request(
 
 
 class WebApi:
-    """``Cloud115Api`` 的实现. 构造即带上登录信息; ``close`` 关闭底层连接."""
+    """``Cloud115Api`` 的实现. 构造即带上登录信息; ``close`` 关闭底层连接.
+
+    ``relogin`` 给出时, 第一次遇到登录失效会调用它重新登录并重发该请求 (登录失效的请求没有被执行, 重发安全); 每个实例只试一次.
+    """
 
     def __init__(
         self,
@@ -253,7 +262,9 @@ class WebApi:
         http: AsyncSession[Any] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rng: random.Random | None = None,
+        relogin: Callable[[], Awaitable[Session]] | None = None,
     ) -> None:
+        self._relogin = relogin
         self._cookie = _cookie_header(session.cookies)
         self._user_id = session.user_id
         self._list_api = list_api
@@ -279,7 +290,20 @@ class WebApi:
         data: Mapping[str, object] | None = None,
     ) -> dict[str, Any]:
         await self._pace()
-        return await _request(self._http, method, url, params=params, data=data, headers={"cookie": self._cookie})
+        try:
+            return await self._send(method, url, params, data)
+        except LoginLost:
+            if self._relogin is None:
+                raise
+            relogin, self._relogin = self._relogin, None
+            self._cookie = _cookie_header((await relogin()).cookies)
+        await self._pace()
+        return await self._send(method, url, params, data)
+
+    async def _send(
+        self, method: str, url: str, params: Mapping[str, object] | None, data: Mapping[str, object] | None
+    ) -> dict[str, Any]:
+        return await request_json(self._http, method, url, params=params, data=data, headers={"cookie": self._cookie})
 
     async def account(self) -> Account:
         nav = await self._call("GET", _MY, params={"ct": "ajax", "ac": "nav"})
@@ -360,7 +384,7 @@ def new_http(proxy: str | None = None) -> AsyncSession[Any]:
 
 
 async def qr_token(http: AsyncSession[Any]) -> QrToken:
-    body = await _request(http, "GET", f"{_QRAPI}/api/1.0/web/1.0/token/")
+    body = await request_json(http, "GET", f"{QR_API}/api/1.0/web/1.0/token/")
     data = body.get("data")
     if not isinstance(data, dict):
         raise Unreachable("115 没有返回二维码")
@@ -371,10 +395,10 @@ async def qr_token(http: AsyncSession[Any]) -> QrToken:
 
 
 async def qr_status(http: AsyncSession[Any], token: QrToken) -> Cloud115QrStatus:
-    body = await _request(
+    body = await request_json(
         http,
         "GET",
-        f"{_QRAPI}/get/status/",
+        f"{QR_API}/get/status/",
         params={"uid": token.uid, "time": token.time, "sign": token.sign},
         timeout=_QR_STATUS_TIMEOUT,
     )
@@ -386,7 +410,7 @@ async def qr_status(http: AsyncSession[Any], token: QrToken) -> Cloud115QrStatus
 async def qr_image(http: AsyncSession[Any], uid: str) -> bytes:
     try:
         response = await http.get(
-            f"{_QRAPI}/api/1.0/web/1.0/qrcode", params={"uid": uid}, headers=_HEADERS, timeout=_TIMEOUT
+            f"{QR_API}/api/1.0/web/1.0/qrcode", params={"uid": uid}, headers=_HEADERS, timeout=_TIMEOUT
         )
     except RequestException as exc:
         raise Unreachable(f"连不上 115: {type(exc).__name__}") from None
@@ -397,11 +421,24 @@ async def qr_image(http: AsyncSession[Any], uid: str) -> bytes:
 
 async def qr_login(http: AsyncSession[Any], uid: str, app: Cloud115LoginApp, *, now: datetime | None = None) -> Session:
     """用户在手机上确认之后取登录结果 (cookie); 绑定到 ``app`` 这个登录位."""
-    body = await _request(http, "POST", f"{_QRAPI}/app/1.0/{app.value}/1.0/login/qrcode/", data={"account": uid})
+    body = await request_json(http, "POST", f"{QR_API}/app/1.0/{app.value}/1.0/login/qrcode/", data={"account": uid})
+    return session_from_login(body, app, now=now)
+
+
+def session_from_login(
+    body: Mapping[str, Any],
+    app: Cloud115LoginApp,
+    *,
+    fallback: Mapping[str, str] | None = None,
+    now: datetime | None = None,
+) -> Session:
+    """登录成功的应答转成会话. cookie 取自应答正文, 正文没有时取 ``fallback`` (应答头下发的)."""
     data = body.get("data")
-    raw = data.get("cookie") if isinstance(data, dict) else None
-    if not isinstance(data, dict) or not isinstance(raw, dict):
+    if not isinstance(data, dict):
         raise Unreachable("115 没有返回登录信息")
+    raw = data.get("cookie")
+    if not isinstance(raw, dict):
+        raw = fallback or {}
     cookies = {str(name): str(value) for name, value in raw.items() if isinstance(value, str | int) and str(value)}
     if "UID" not in cookies:
         raise Unreachable("115 返回的登录信息缺少 UID")

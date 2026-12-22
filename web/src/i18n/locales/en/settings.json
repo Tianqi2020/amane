@@ -3627,9 +3627,17 @@
       }
     },
     "cloud115": {
+      "login_username": {
+        "label": "Account",
+        "description": "Phone number, email or user name on 115. Used to sign in, and to sign in again when the session expires. Shown as set only, never displayed"
+      },
+      "login_password": {
+        "label": "Password",
+        "description": "Same as above, write-only"
+      },
       "login_app": {
         "label": "Sign-in slot",
-        "description": "Which 115 slot the QR sign-in uses. A slot can be online in one place only, a later sign-in replaces the earlier one. The default TV slot is usually free, so 115 Browser and your phone stay signed in. Scan again after changing it",
+        "description": "Which 115 slot the sign-in uses. A slot can be online in one place only, a later sign-in replaces the earlier one. The default TV slot is usually free, so 115 Browser and your phone stay signed in. Sign in again after changing it",
         "options": {
           "tv": "TV",
           "wechatmini": "WeChat mini program",
