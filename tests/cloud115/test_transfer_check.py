@@ -35,7 +35,8 @@ STEPS = [
     "下载中断后接着下",
     "内容不对时能发现",
     "几个文件同时下载",
-    "速度",
+    "速度 (1 个文件)",
+    "速度 (5 个文件)",
     "清理",
 ]
 
@@ -122,9 +123,12 @@ async def test_check_reports_corrupt_download(rig: Rig) -> None:
     rig.cloud.server.corrupt = True
     report = await rig.make().run()
     failed = [step for step in report.steps if not step.ok]
-    assert [step.name for step in failed] == ["下载中断后接着下", "几个文件同时下载", "速度"] and "不一致" in failed[
-        0
-    ].detail
+    assert [step.name for step in failed] == [
+        "下载中断后接着下",
+        "几个文件同时下载",
+        "速度 (1 个文件)",
+        "速度 (5 个文件)",
+    ] and "不一致" in failed[0].detail
     assert not report.ok
 
 

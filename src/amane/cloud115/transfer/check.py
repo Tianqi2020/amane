@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING, Any
 
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..scan import list_all
-from .download import ChecksumMismatch, Download, run_together
+from .download import SEGMENT_BYTES, ChecksumMismatch, Download, run_together
 from .oss import OssClient
 from .slots import Lane, Slots
-from .upload import Upload, Uploaded
+from .upload import PART_BYTES, Upload, Uploaded
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -34,9 +34,11 @@ if TYPE_CHECKING:
 
 STAGING = "打包暂存"
 FOLDER = "传输自检"
-_GENERATED = re.compile(r"(?:自检|自检 \(另一份\)|测速)(?:\(\d+\))?\.bin")
+_GENERATED = re.compile(r"(?:自检|自检 \(另一份\)|测速\d*)(?:\(\d+\))?\.bin")
 """自检传上去的文件名; 115 遇到同名会加「(1)」."""
 _MIB = 1024 * 1024
+_TOGETHER = 5
+"""测速时同时传几个文件: 115 最多 5 个."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +136,16 @@ class TransferCheck:
                 return entry.id, False
         return await self._api.mkdir(parent, name), True
 
-    def _upload(self, path: Path, folder: str, name: str, sha1: str, on_bytes: Callable[[int], None] | None) -> Upload:
+    def _upload(
+        self,
+        path: Path,
+        folder: str,
+        name: str,
+        sha1: str,
+        on_bytes: Callable[[int], None] | None = None,
+        *,
+        part_size: int | None = None,
+    ) -> Upload:
         return Upload(
             self._transfer,
             self._oss,
@@ -144,7 +155,7 @@ class TransferCheck:
             sha1=sha1,
             slots=self._slots,
             lane=Lane.USER,
-            part_size=self._part_size,
+            part_size=part_size or self._part_size,
             on_bytes=on_bytes,
         )
 
@@ -156,6 +167,7 @@ class TransferCheck:
         sha1: str | None = None,
         on_bytes: Callable[[int], None] | None = None,
         workers: int = 5,
+        segment: int | None = None,
     ) -> Download:
         code = entry.pick_code
         assert code is not None, "115 没有给出提取码"
@@ -168,7 +180,7 @@ class TransferCheck:
             slots=self._slots,
             lane=Lane.USER,
             workers=workers,
-            segment=self._part_size,
+            segment=segment or self._part_size,
             on_bytes=on_bytes,
         )
 
@@ -227,12 +239,12 @@ class TransferCheck:
             stored = await self._find(folder, "自检.bin")
             assert (stored.size, stored.sha1) == (self._size, sha1), "115 登记的大小或 SHA-1 与本机不一致"
         async with self._step("相同内容不重复传数据") as detail:
-            again: Uploaded = await self._upload(local, folder, "自检 (另一份).bin", sha1, None).run()
+            again: Uploaded = await self._upload(local, folder, "自检 (另一份).bin", sha1).run()
             detail.append("115 直接建好了文件" if again.reused else "115 仍要求传一遍数据")
         async with self._step("同名文件的处理") as detail:
             other = self._workdir / "同名.bin"
             other_sha1 = await asyncio.to_thread(_write_random, other, self._part_size)
-            await self._upload(other, folder, "自检.bin", other_sha1, None).run()
+            await self._upload(other, folder, "自检.bin", other_sha1).run()
             await self._settle(3.0)
             names = sorted(entry.name for entry in await list_all(self._api, folder, 1000))
             detail.append("文件夹里现在有: " + "、".join(names))
@@ -258,14 +270,13 @@ class TransferCheck:
                 raise AssertionError("SHA-1 不一致却没有报错")
         async with self._step("几个文件同时下载") as detail:
             entries = await list_all(self._api, folder, 1000)
-            started = time.monotonic()
             await run_together(
                 self._download(entry, self._workdir / f"同时{index}.bin").run() for index, entry in enumerate(entries)
             )
-            total = sum(entry.size for entry in entries)
-            detail.append(f"{len(entries)} 个文件, 内容一致, 共 {_rate(total, time.monotonic() - started)}")
+            detail.append(f"{len(entries)} 个文件, 内容一致")
         if self._speed_size:
-            await self._speed(folder)
+            await self._speed(folder, [""])
+            await self._speed(folder, [str(number) for number in range(1, _TOGETHER + 1)])
 
     async def _interrupted_upload(self, local: Path, folder: str, sha1: str) -> int:
         sent = 0
@@ -298,17 +309,25 @@ class TransferCheck:
             return max(received - self._part_size, 1)
         raise AssertionError("下载没有中断")
 
-    async def _speed(self, folder: str) -> None:
-        local = self._workdir / "测速.bin"
-        sha1 = await asyncio.to_thread(_write_random, local, self._speed_size)
-        async with self._step("速度") as detail:
+    async def _speed(self, folder: str, tags: list[str]) -> None:
+        """同时传这几个文件. 分块大小与正式传输相同: 分块小时大部分时间花在等应答上, 测不出真实速度."""
+        files = {f"测速{tag}.bin": self._workdir / f"测速{tag}.bin" for tag in tags}
+        sha1s = {name: await asyncio.to_thread(_write_random, path, self._speed_size) for name, path in files.items()}
+        total = self._speed_size * len(files)
+        async with self._step(f"速度 ({len(files)} 个文件)") as detail:
             started = time.monotonic()
-            await self._upload(local, folder, "测速.bin", sha1, None).run()
-            detail.append(f"上传 {_rate(self._speed_size, time.monotonic() - started)}")
-            stored = await self._find(folder, "测速.bin")
+            await run_together(
+                self._upload(path, folder, name, sha1s[name], part_size=PART_BYTES).run()
+                for name, path in files.items()
+            )
+            detail.append(f"上传 {_rate(total, time.monotonic() - started)}")
+            stored = [await self._find(folder, name) for name in files]
             started = time.monotonic()
-            await self._download(stored, self._workdir / "测速下载.bin").run()
-            detail.append(f"下载 {_rate(self._speed_size, time.monotonic() - started)}")
+            await run_together(
+                self._download(entry, self._workdir / f"下载-{entry.name}", segment=SEGMENT_BYTES).run()
+                for entry in stored
+            )
+            detail.append(f"下载 {_rate(total, time.monotonic() - started)}")
 
     async def _clean(self, folder: str) -> None:
         async with self._step("清理") as detail:
