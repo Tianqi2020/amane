@@ -3,7 +3,8 @@
 阈值与站点清单都集中在 ``IdentityRules`` (默认值与 ``ActorScrapingConfig`` 里 ``identity_*`` 设置一致, 由调用方从配置构造).
 
 1. **性别推断** (``infer_gender``): 性别未知时, 不能因为「站点没被采用 -> 没有性别 -> 站点不被采用」一直卡住. 下列任一成立就判为女性并记依据:
-   DMM 女优编号对得上 (``dmm_actress_id``); 官方影片页的出演者栏列了她 (``official_cast``); 只收女演员的资料站用作品对上身份 (``female_only_site``).
+   DMM 女优编号对得上 (``dmm_actress_id``); 官方影片页的出演者栏列了她 (``official_cast``); 只收女演员的资料站用作品对上身份 (``female_only_site``);
+   (fork) 只收女演员的站在她的影片出演栏列了她 (``female_only_cast``), 且没有变性 / 伪娘信号.
    只是同名、没有作品证据的不算. JavLibrary 的演员栏只列女演员, 但 TS / 伪娘也会列进去, 所以它只算
    参考 (``javlibrary_cast``), (fork) 不再单凭它判女性; 有变性 / 伪娘标记 (confirmed / suspected) 或影片带官方类型标签 (``ts_genres``) 时说明里点明.
 2. **单一来源的处置** (``judge_unsettled_source``): 作用于没有作品证据、本来要进审核的来源.
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 __all__ = [
     "AUTO_VIRTUAL_SOURCE",
     "DEFAULT_FEMALE_ONLY_SITES",
+    "FEMALE_CAST_EVIDENCE",
     "GenderSignals",
     "GenderVerdict",
     "IdentityRules",
@@ -109,6 +111,10 @@ class IdentityRules:
 # ---------------------------------------------------------------- 性别
 
 
+FEMALE_CAST_EVIDENCE = "female_only_cast"
+"""(fork) ``infer_gender`` 的依据名: 只收女演员的站的影片出演栏列了她 (影片侧依据, 不算演员资料站证实)."""
+
+
 class GenderVerdict(StrEnum):
     FEMALE = "female"
     UNDECIDED = "undecided"
@@ -121,6 +127,8 @@ class GenderSignals:
     """官方来源 (DMM / 片商官网等) 的出演者栏列了她的影片数."""
     female_only_site: str | None = None
     """作品核对通过的女演员专门站."""
+    female_cast_site: str | None = None
+    """(fork) 影片的来源快照里, 只收女演员的站 (设置 ``identity_female_only_sites``) 的出演栏列了她: 那个来源的站键."""
     javlibrary_films: int = 0
     """JavLibrary 演员栏列了她的影片数."""
     flag_level: str | None = None
@@ -136,7 +144,7 @@ class GenderSignals:
 
 
 def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
-    """``(结论, 依据, 说明)``. 依据: ``dmm_actress_id`` / ``official_cast`` / ``female_only_site:<站>`` / ``javlibrary_cast`` / ``""``."""
+    """``(结论, 依据, 说明)``. 依据: ``dmm_actress_id`` / ``official_cast`` / ``female_only_site:<站>`` / ``female_only_cast`` / ``javlibrary_cast`` / ``""``."""
     ts_signal = signals.flag_level in ("confirmed", "suspected") or signals.ts_genre_films > 0
     if signals.dmm_actress_ids:
         return GenderVerdict.FEMALE, "dmm_actress_id", f"DMM 女优编号 {signals.dmm_actress_ids[0]}"
@@ -147,6 +155,13 @@ def infer_gender(signals: GenderSignals) -> tuple[GenderVerdict, str, str]:
             GenderVerdict.FEMALE,
             f"female_only_site:{signals.female_only_site}",
             "只收女演员的资料站用作品对上了身份",
+        )
+    if signals.female_cast_site and not ts_signal:
+        # (fork) 只收女演员的站在这部片的出演栏列了她: 栏里没有男优 (那类站不收), 但可能有 TS / 伪娘, 有那类信号时不判.
+        return (
+            GenderVerdict.FEMALE,
+            FEMALE_CAST_EVIDENCE,
+            f"只收女演员的站 {signals.female_cast_site} 在她的影片出演栏列了她",
         )
     if signals.javlibrary_films > 0:
         # (fork) JavLibrary 演员栏只作参考 (用户 12-18: 「可以做一个参考」「有可能有 TS」): 它不单独把人判成女性 (栏里可能列着 TS / 伪娘),

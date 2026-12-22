@@ -16,6 +16,7 @@ from ...aggregate.actor_identity_rules import GenderSignals, IdentityRules, is_v
 from ...aggregate.actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES
 from ...aggregate.official_cast import FilmOfficialView
 from ...aggregate.stale import current_sources
+from ...enums import ActorGender  # (fork)
 from ...utils.name_key import match_key
 from ..models import Actor, ActorAlias, ActorSiteId, Metadata, MetadataActor
 from ..performer_flag_models import ActorPerformerFlag
@@ -78,6 +79,24 @@ def film_gender_hits(
     return official, javlibrary, ts, virtual
 
 
+def female_cast_site(raw: Mapping[str, Any] | None, names: set[str], rules: IdentityRules) -> str | None:
+    """(fork) 一部影片的来源快照里, 出演栏列了她的「只收女演员的站」(设置 ``identity_female_only_sites``; 按作品查的来源
+    ``<站>_film`` 与它的演员资料来源是同一个站): 返回来源站键, 没有为 ``None``. 来源自己把她标成男性的不算."""
+    for key, snapshot in current_sources(raw).items():
+        base = key.split(":", 1)[0]
+        if base.removesuffix("_film") not in rules.female_only_sites or not isinstance(snapshot, Mapping):
+            continue
+        entries = snapshot.get("actors")
+        kept = [
+            e
+            for e in (entries if isinstance(entries, list) else [])
+            if isinstance(e, Mapping) and e.get("gender") != ActorGender.MALE
+        ]
+        if names & _listed_keys({"actors": kept}):
+            return base
+    return None
+
+
 class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
     async def get_actor_gender_signals(self, actor_id: int, rules: IdentityRules) -> GenderSignals:
         """性别推断用的信号 (``aggregate/actor_identity_rules.infer_gender``)."""
@@ -98,7 +117,9 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
                 )
             ).all()
         official = jl = ts = virtual = strong = 0
+        female_cast: str | None = None  # (fork)
         for raw in films:
+            female_cast = female_cast or female_cast_site(raw, names, rules)
             o, j, t, v = film_gender_hits(raw, names, rules)
             official += o
             jl += j
@@ -117,6 +138,7 @@ class ActorIdentityEvidenceRepoMixin(RepositoryMixinBase):
         return GenderSignals(
             dmm_actress_ids=dmm_ids,
             official_cast_films=official,
+            female_cast_site=female_cast,
             javlibrary_films=jl,
             flag_level=flag.level if flag is not None else None,
             ts_genre_films=ts,

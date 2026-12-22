@@ -58,8 +58,8 @@ from ..models import (
     UserTagResponse,
 )
 from ..models.actors import normalize_actor_locks
+from ..support.actor_pages import snapshot_page_url, used_page_urls  # (fork)
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
-from ..support.actor_pages import snapshot_page_url  # (fork)
 from ..support.performer_flag import flag_info  # (fork)
 from .saved_queries import resolve_saved_query_id_subquery
 
@@ -175,9 +175,10 @@ async def _detail_response(repo: RepoDep, actor: Actor) -> ActorResponse:
     aliases = await repo.get_actor_aliases(actor.id)
     user_tags = await _actor_user_tags(repo, actor.id)
     translation = (await repo.live_overview_translations([actor])).get(actor.id)
+    records = await repo.list_actor_identity_records(actor.id)  # (fork)
     return _from_actor(
         actor, count=count, aliases=aliases, user_tags=user_tags, include_raw=True, translation=translation
-    )
+    ).model_copy(update={"source_urls": used_page_urls(actor, {r.site: r.status for r in records})})  # (fork)
 
 
 @router.get("")
