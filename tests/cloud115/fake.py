@@ -17,6 +17,7 @@ from amane.cloud115.api import (
     RecycledEntry,
     Rejected,
 )
+from amane.db.repos.cloud115 import FileRow
 
 
 @dataclass
@@ -27,6 +28,7 @@ class Node:
     is_dir: bool
     size: int = 0
     sha1: str | None = None
+    pick_code: str | None = None
 
 
 @dataclass
@@ -94,7 +96,13 @@ class FakeCloud115:
 
     def _entry(self, node: Node) -> Entry:
         return Entry(
-            id=node.id, parent_id=node.parent_id, name=node.name, is_dir=node.is_dir, size=node.size, sha1=node.sha1
+            id=node.id,
+            parent_id=node.parent_id,
+            name=node.name,
+            is_dir=node.is_dir,
+            size=node.size,
+            sha1=node.sha1,
+            pick_code=node.pick_code,
         )
 
     # --- 接口 ---
@@ -176,3 +184,23 @@ class FakeCloud115:
 
     async def close(self) -> None:
         self.closed = True
+
+
+def file_row(file_id: str, path: str, **changes: object) -> FileRow:
+    """索引里的一行; 没写的字段取视频文件的默认值."""
+    values: dict[str, object] = {
+        "id": file_id,
+        "parent_id": "p",
+        "is_dir": False,
+        "name": path.rsplit("/", 1)[-1],
+        "path": path,
+        "size": 1,
+        "category": "video",
+        "number": "ABC-001",
+        "number_from": "name",
+        "match_key": "abc001",
+        "hold": False,
+        "excluded": False,
+    }
+    empty = ("sha1", "pick_code", "duration_s", "definition", "uploaded_at", "cd", "manual_number")
+    return FileRow(**{**dict.fromkeys(empty), **values, **changes})  # type: ignore[arg-type]

@@ -32,6 +32,7 @@ const DATA_QUERIES = [
   "cloud115Batches",
   "cloud115Batch",
   "cloud115Movie",
+  "cloud115Sources",
 ] as const;
 
 /** 索引、清单或操作记录变了: 115 页与影片详情的查询 (不管参数) 全部重取. */

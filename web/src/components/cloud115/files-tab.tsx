@@ -24,7 +24,11 @@ import {
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { cloud115AnnotateMutation, cloud115FilesOptions } from "@/client/@tanstack/react-query.gen";
+import {
+  cloud115AnnotateMutation,
+  cloud115FilesOptions,
+  cloud115SourcesOptions,
+} from "@/client/@tanstack/react-query.gen";
 import type { Cloud115FileItem } from "@/client/types.gen";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { EmptyState } from "@/components/common/empty-state";
@@ -191,6 +195,7 @@ function FileRow({ file, onClaim }: { file: Cloud115FileItem; onClaim: () => voi
   });
   const info = videoInfo(file);
   const metadataId = file.metadata_ids?.[0];
+  const film = file.category === "video" || file.category === "archive";
   return (
     <Table.Tr>
       <Table.Td>
@@ -200,6 +205,11 @@ function FileRow({ file, onClaim }: { file: Cloud115FileItem; onClaim: () => voi
         <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
           {[file.path.slice(0, -file.name.length - 1) || "/", info].filter(Boolean).join(" · ")}
         </Text>
+        {file.origin != null && (
+          <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+            {t("files.origin", { path: file.origin })}
+          </Text>
+        )}
       </Table.Td>
       <Table.Td>
         <Group gap={6} wrap="wrap">
@@ -221,12 +231,17 @@ function FileRow({ file, onClaim }: { file: Cloud115FileItem; onClaim: () => voi
               </Badge>
             )
           )}
+          {file.version != null && (
+            <Badge size="sm" variant="light" color={toneColor("neutral")}>
+              {file.version}
+            </Badge>
+          )}
           {metadataId !== undefined && (
             <Badge size="sm" variant="light" color={toneColor("success")}>
               {t("files.inLibrary")}
             </Badge>
           )}
-          {!file.verified && (file.category === "video" || file.category === "archive") && (
+          {!file.verified && film && (
             <Badge size="sm" variant="light" color={toneColor("warning")}>
               {t("scope.untrusted")}
             </Badge>
@@ -243,7 +258,7 @@ function FileRow({ file, onClaim }: { file: Cloud115FileItem; onClaim: () => voi
       </Table.Td>
       <Table.Td>
         <Group gap={4} wrap="nowrap" justify="flex-end">
-          {file.category === "video" && (
+          {film && (
             <HintedActionIcon variant="subtle" label={t("files.claim")} onClick={onClaim}>
               <IconEdit size={16} />
             </HintedActionIcon>
@@ -276,11 +291,13 @@ function FileRow({ file, onClaim }: { file: Cloud115FileItem; onClaim: () => voi
   );
 }
 
-/** 手动认领番号 / 标「不是影片」/ 撤销认领. */
+/** 手动认领番号与来源 / 标「不是影片」/ 撤销认领. */
 function ClaimModal({ file, onClose }: { file: Cloud115FileItem; onClose: () => void }) {
   const { t } = useTranslation("cloud115");
   const refresh = useRefreshCloud115();
   const [number, setNumber] = useState(file.number ?? "");
+  const [version, setVersion] = useState(file.picked_version ?? "");
+  const sources = useQuery(cloud115SourcesOptions({ query: { limit: 1 } }));
   const save = useAppMutation({
     mutationOptions: cloud115AnnotateMutation(),
     successToast: t("files.saved"),
@@ -290,6 +307,8 @@ function ClaimModal({ file, onClose }: { file: Cloud115FileItem; onClose: () => 
     },
   });
   const path = { file_id: file.id };
+  const numberChanged = number.trim() !== (file.number ?? "");
+  const versionChanged = version !== (file.picked_version ?? "");
   return (
     <FormModal
       opened
@@ -297,8 +316,20 @@ function ClaimModal({ file, onClose }: { file: Cloud115FileItem; onClose: () => 
       size="simple"
       title={t("files.claimTitle")}
       submitting={save.isPending}
-      submitDisabled={number.trim() === ""}
-      onSubmit={() => save.mutate({ path, body: { manual_number: number.trim() } })}
+      submitDisabled={number.trim() === "" && !versionChanged}
+      onSubmit={() =>
+        save.mutate({
+          path,
+          // 只改了来源时不提交番号: 手动填过番号算核实过, 不能顺带记上
+          body: {
+            manual_number:
+              number.trim() !== "" && (numberChanged || !versionChanged)
+                ? number.trim()
+                : undefined,
+            version: versionChanged ? version : undefined,
+          },
+        })
+      }
       footerStart={
         <Group gap="xs">
           <Button
@@ -335,6 +366,23 @@ function ClaimModal({ file, onClose }: { file: Cloud115FileItem; onClose: () => 
           value={number}
           onChange={(event) => setNumber(event.currentTarget.value)}
           data-autofocus
+        />
+        <Select
+          label={t("files.sourceLabel")}
+          description={t("files.sourceHint")}
+          placeholder={
+            file.picked_version == null && file.version != null
+              ? t("files.sourceAuto", { name: file.version })
+              : t("sources.byName")
+          }
+          clearable
+          searchable
+          data={(sources.data?.choices ?? []).map((choice) => ({
+            value: choice.name,
+            label: choice.folder,
+          }))}
+          value={version || null}
+          onChange={(next) => setVersion(next ?? "")}
         />
       </Stack>
     </FormModal>

@@ -1,7 +1,8 @@
-"""115 网盘整理的三张表 (fork 自有; 业务见 ``amane.cloud115``).
+"""115 网盘整理的四张表 (fork 自有; 业务见 ``amane.cloud115``).
 
 - ``cloud115_files``: 115 文件索引, 每个文件或目录一行 (根目录 id 为 ``"0"``), 由盘点写入. 不对 ``metadata`` 建外键:
   文件与影片按番号的比对键 (``match_key``) 在查询时对上, 片库里还没有的番号同样要留着.
+- ``cloud115_marks``: 每个文件要一直留着的事 (归档前的位置、用户的标注). 索引行会随重新盘点、改名、改范围删掉重建, 这里不会.
 - ``cloud115_scans``: 每次盘点一行; 没做完的盘点下次接着列.
 - ``cloud115_ops``: 整理时对 115 做的每一步 (新建目录、移动、改名、删到回收站), 按批次 (任务 id) 撤销.
 """
@@ -80,6 +81,22 @@ class Cloud115File(SQLModel, table=True):
     """最近一次列到它的盘点 id; 盘点做完时没列到的行删除."""
     listed_scan: int | None = None
     """目录: 哪一次盘点把它下面全部列完了."""
+
+
+class Cloud115Mark(SQLModel, table=True):
+    """没有要记的就没有行. ``manual_number`` / ``hold`` 在索引行上也有一份 (查询用), 索引行重建时从这里补回去."""
+
+    __tablename__ = "cloud115_marks"  # type: ignore[assignment]
+
+    file_id: str = Field(primary_key=True)
+    """115 的文件 id: 改名、移动都不变."""
+    origin: str | None = None
+    """归档之前的完整路径. 来源、FC2 卖家与系列线索只写在原来的文件夹名里."""
+    version: str | None = None
+    """用户选的来源或破解模型 (``cloud115.versions.Versions.names``)."""
+    manual_number: str | None = None
+    hold: bool = Field(default=False, sa_column_kwargs={"server_default": sa.false()})
+    updated_at: datetime = Field(default_factory=_utcnow)
 
 
 SCAN_PAUSED = "paused"

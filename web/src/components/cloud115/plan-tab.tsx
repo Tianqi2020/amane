@@ -1,4 +1,15 @@
-import { Alert, Button, Center, Group, Loader, Paper, Stack, Table, Text } from "@mantine/core";
+import {
+  Alert,
+  Button,
+  Center,
+  Checkbox,
+  Group,
+  Loader,
+  Paper,
+  Stack,
+  Table,
+  Text,
+} from "@mantine/core";
 import { IconPlayerPlay } from "@tabler/icons-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -58,6 +69,13 @@ export function Cloud115PlanTab() {
       />
     );
 
+  if (data.unavailable != null)
+    return (
+      <Alert color={toneColor("warning")} variant="light">
+        {data.unavailable}
+      </Alert>
+    );
+
   const archiveRoot = status.data?.archive_root ?? "";
   // 切换种类时旧数据还在 (keepPreviousData): 表格按数据自己的种类说明, 不按刚点的
   const shown = data.view;
@@ -80,9 +98,32 @@ export function Cloud115PlanTab() {
           />
         }
         end={
-          <Text size="sm" c="dimmed">
-            {t("plan.inPlace", { count: data.counts.in_place ?? 0 })}
-          </Text>
+          <>
+            {view === "undecided" && (
+              <Button
+                size="sm"
+                variant="default"
+                onClick={() =>
+                  patchSearch({
+                    tab: "sources",
+                    show: "undecided",
+                    view: undefined,
+                    page: undefined,
+                  })
+                }
+              >
+                {t("plan.setSources")}
+              </Button>
+            )}
+            <Text size="sm" c="dimmed">
+              {t("plan.inPlace", { count: data.counts.in_place ?? 0 })}
+            </Text>
+            {(data.counts.paused ?? 0) > 0 && (
+              <Text size="sm" c="dimmed">
+                {t("plan.paused", { count: data.counts.paused ?? 0 })}
+              </Text>
+            )}
+          </>
         }
       />
       <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
@@ -132,7 +173,6 @@ function PlanRow({ item }: { item: Cloud115PlanItem }) {
           {t(`plan.reason.${item.reason}`, {
             value: item.rule_value ?? "",
             path: item.keeper_path ?? item.target_path ?? "",
-            number: item.group ?? "",
           })}
         </Text>
       </Table.Td>
@@ -162,6 +202,7 @@ function ExecutePanel({
   const { data: config } = useConfig();
   const { apply } = useCloud115Tasks();
   const [picked, setPicked] = useState<Cloud115PlanKind[]>([]);
+  const [untilDone, setUntilDone] = useState(false);
   const available = CLOUD115_PLAN_KINDS.filter((kind) => (counts[kind] ?? 0) > 0);
   // 执行完一类后它会从清单里消失: 只算还有内容的
   const kinds = available.filter((kind) => picked.includes(kind));
@@ -181,14 +222,16 @@ function ExecutePanel({
             </Text>
           ))}
           <Text size="sm">
-            {t("plan.executeNote", { limit: config?.cloud115?.ops_per_run ?? "" })}
+            {t(untilDone ? "plan.executeNoteUntilDone" : "plan.executeNote", {
+              limit: config?.cloud115?.ops_per_run ?? "",
+            })}
           </Text>
         </Stack>
       ),
       confirmLabel: t("plan.execute"),
       danger: kinds.some((kind) => kind === "junk" || kind === "identical"),
     }).then((ok) => {
-      if (ok) apply.mutate({ body: { kinds } });
+      if (ok) apply.mutate({ body: { kinds, until_done: untilDone } });
     });
   };
   return (
@@ -208,6 +251,12 @@ function ExecutePanel({
             onChange={setPicked}
             getLabel={(kind) => t(`plan.view.${kind}`)}
             ariaLabel={t("plan.select")}
+          />
+          <Checkbox
+            size="sm"
+            label={t("plan.untilDone")}
+            checked={untilDone}
+            onChange={(event) => setUntilDone(event.currentTarget.checked)}
           />
           <Button
             size="sm"

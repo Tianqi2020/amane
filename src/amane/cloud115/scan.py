@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -143,7 +144,8 @@ class Scanner:
             await self._repo.cloud115_drop_dir(dir_id)
             self.report.vanished_dirs += 1
             return
-        listed = listed_entries(entries, dir_path, self._classifier, self._scope)
+        # 认番号是纯计算, 一个文件夹上千项时要零点几秒到几秒: 放线程里, 免得别的任务和界面跟着等.
+        listed = await asyncio.to_thread(listed_entries, entries, dir_path, self._classifier, self._scope)
         await self._repo.cloud115_store_listing(scan_id, dir_id, dir_path, listed)
         self.report.dirs_listed += 1
         self.report.entries_seen += len(listed)

@@ -66,6 +66,7 @@ from ..media.trailer_retention import (
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
 from ..observability import get_task_id, setup_logging
+from ..observability.loop_watch import watch_event_loop  # (fork)
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -182,6 +183,7 @@ class AppSession:
     _dedup_retry_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _model_rerun_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _name_localize_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _loop_watch_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -223,6 +225,10 @@ class AppSession:
             self._name_localize_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._name_localize_task
+        if self._loop_watch_task is not None:  # (fork)
+            self._loop_watch_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._loop_watch_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -643,6 +649,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     forum_task = asyncio.create_task(ForumAuto(repo, config, forum_hub).run_forever())  # (fork)
     downloads_task = asyncio.create_task(DownloadsAuto(repo, config).run_forever())  # (fork)
     name_localize_task = asyncio.create_task(NameLocalizeAuto(repo, config).run_forever())  # (fork)
+    loop_watch_task = asyncio.create_task(watch_event_loop())  # (fork) 事件循环停住时记下停在哪
 
     watcher_service = None
     try:
@@ -761,4 +768,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _dedup_retry_task=dedup_retry_task,  # (fork)
         _model_rerun_task=model_rerun_task,  # (fork)
         _name_localize_task=name_localize_task,  # (fork)
+        _loop_watch_task=loop_watch_task,  # (fork)
     )
