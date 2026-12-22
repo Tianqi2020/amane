@@ -71,9 +71,18 @@ export function TaskResultPanel({
   return (
     <Stack gap="md">
       <ResultHeadline headline={headline} failed={failed} />
+      {result != null && "held" in result && result.held ? (
+        <HeldSkipped count={result.held} />
+      ) : null}
       {result == null ? null : resultBranch(result, failed, taskId, rescueFailures ?? [])}
     </Stack>
   );
+}
+
+/** (fork) 因暂停处理跳过的数量; 不算失败. */
+function HeldSkipped({ count }: { count: number }) {
+  const { t } = useTranslation("tasks");
+  return <Text size="sm">{t("result.heldSkipped", { count })}</Text>;
 }
 
 /** 演员排队期间被合并或删除时的「已跳过」说明 (Q202); 文案走 i18n, 不直接显示后端的中文原因. */

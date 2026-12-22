@@ -444,7 +444,7 @@ async def update_file_marks(
     本次请求共用一个 ``FILE_MARKS`` 回收批次: 被替换的旧图都归入其中, 可在回收站还原.
     """
     trash_batch = TrashBatch.start(TrashBatchKind.FILE_MARKS)
-    return [
+    return [  # (fork) 暂停处理的不改、不出现在结果里
         await _update_guarded(
             repo,
             media,
@@ -456,4 +456,5 @@ async def update_file_marks(
             trash_batch=trash_batch,
         )
         for media in media_files
+        if not await repo.held_media_ids([media.id])
     ]

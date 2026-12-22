@@ -1193,5 +1193,20 @@
     "noFavoriteSeries": "No favorite series yet. Star a series row or series page to add one.",
     "noFavoriteMovies": "No favorite movies yet. Star a movie on its page to add one.",
     "noFavoriteActors": "No favorite actors yet. Star an actor on their page to add one."
+  },
+  "hold": {
+    "title": "On hold",
+    "effect": "Scraping, images, NFO writing, organizing, packing, uploading and downloading all skip this number.",
+    "release": "Release",
+    "releaseTitle": "Release hold",
+    "basis": "Verification basis",
+    "add": "Put on hold",
+    "reason": "Reason",
+    "note": "Note",
+    "importError": "The hold list could not be imported; scraping, organizing and similar work is stopped",
+    "reasons": {
+      "age_unverified": "Age not verified",
+      "other": "Other"
+    }
   }
 }

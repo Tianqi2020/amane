@@ -78,6 +78,7 @@ class Repository(
     repos.TagTranslationsRepoMixin,
     repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
+    repos.ProcessingHoldsRepoMixin,  # (fork) 暂停处理标记; 须在继承它的 TasksRepoMixin 之后
     repos.CostarsRepoMixin,
     repos.ReviewSuggestionsRepoMixin,  # (fork)
     repos.UnmaskRepoMixin,

@@ -225,8 +225,11 @@ async def migrate_discarded_resources(repo: Repository, store: ResourceStore) ->
         batch, _count = await repo.list_metadata(offset=offset, limit=_PAGE, discarded=True)
         if not batch:
             break
+        held = await repo.held_metadata_ids([meta.id for meta in batch])  # (fork) 暂停处理的片文件不挪
         for meta in batch:
-            if _packed(meta):  # 本机缓存已打成 .internal: 之后按需重下的图片 (同「没下载的片」) 留在原处
+            if meta.id in held or _packed(
+                meta
+            ):  # 本机缓存已打成 .internal: 之后按需重下的图片 (同「没下载的片」) 留在原处
                 continue
             total.add(await discard_film_resources(repo, store, meta, live=live))
         offset += len(batch)

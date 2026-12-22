@@ -65,6 +65,7 @@ import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { CompletenessDetail } from "@/components/media/completeness-detail";
+import { ProcessingHoldNotice } from "@/components/metadata/processing-hold"; // (fork)
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilmCommunityCast } from "@/components/community-cast/community-cast"; // (fork)
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
@@ -905,6 +906,7 @@ function TitleDetailPage() {
               </Group>
             )}
           </div>
+          <ProcessingHoldNotice number={item.number} held={item.held === true} />
           <PerformerFlagNotice flag={item.performer_flag} />
           <Group gap="lg" wrap="wrap">
             {item.studio && (

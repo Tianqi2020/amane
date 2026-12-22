@@ -195,6 +195,7 @@ def _detail_response(
     briefs: dict[str, DownloadBrief] | None = None,
     flags: dict[str, LibraryInfo] | None = None,
     discarded: bool | None = None,
+    on_hold: set[str] | None = None,
 ) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
@@ -232,6 +233,7 @@ def _detail_response(
             SeriesWorkItem(
                 id=row.work.id or 0,
                 number=row.work.number,
+                held=row.work.number in (on_hold or ()),  # (fork) 暂停处理
                 content_id=row.work.content_id,
                 title=row.work.title,
                 release=row.work.release,
@@ -355,7 +357,14 @@ async def _catalog_response(
     briefs, flags = await build_briefs(repo, [row.work.number for row in detail.works], config.hot.forum)
     return SeriesGapsResponse(
         catalog=_detail_response(
-            detail, fields, library, include_hidden=include_hidden, briefs=briefs, flags=flags, discarded=discarded
+            detail,
+            fields,
+            library,
+            include_hidden=include_hidden,
+            briefs=briefs,
+            flags=flags,
+            discarded=discarded,
+            on_hold=await repo.marked_numbers([row.work.number for row in detail.works]),
         ),
         unresolved_reason=None,
     )

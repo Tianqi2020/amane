@@ -58,6 +58,7 @@ type GatewayFactory = Callable[[ForumConfig], ForumGateway]
 
 def _result(report: ForumReport, *, skipped: str | None = None) -> ForumSearchResult:
     return ForumSearchResult(
+        held=report.held,
         skipped=skipped,
         stopped=report.stopped.value if report.stopped else None,
         numbers_total=report.numbers_total,

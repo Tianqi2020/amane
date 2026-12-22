@@ -108,6 +108,7 @@ from ..models import (
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.costars import costar_item
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
+from ..support.holds import require_not_held
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
@@ -131,12 +132,14 @@ async def build_metadata_responses(
     favorites = await favorited_ids(repo, config.hot, [m.id for m in items if m.id is not None])
     flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])  # (fork)
     obtained = await _ObtainedImages.load(repo, config, items)  # (fork)
+    on_hold = await repo.marked_numbers([m.number for m in items])  # (fork)
     responses: list[MetadataListItem] = []
     for m in items:
         summary = summaries.get(m.id) if m.id is not None else None
         missing, missing_source_none = _completeness_marks(m, config.hot.completeness.required, obtained)
         response = to_resp(MetadataListItem, m).model_copy(
             update={
+                "held": m.number in on_hold,  # (fork)
                 "is_favorite": m.id is not None and m.id in favorites,
                 "missing": missing,
                 "missing_source_none": missing_source_none,
@@ -236,7 +239,9 @@ async def list_metadata(
         int | None,
         Query(ge=0, le=0xFFFFFFFF, description="sort_by=random 时的随机种子, 32 位无符号; 该排序必须提供"),
     ] = None,
+    processing_hold: Annotated[bool | None, Query(description="(fork) true: 只看暂停处理的影片")] = None,
 ) -> MetadataListResponse:
+    held_ids = await repo.marked_metadata_ids() if processing_hold else None
     definition = require_known_definition(filters.definition)
     missing_items = filters.missing_items(config.hot.completeness.required)
     id_subquery_sql = None
@@ -259,6 +264,7 @@ async def list_metadata(
             id_subquery_sql=id_subquery_sql,
             offset=offset,
             limit=limit,
+            held_ids=held_ids,
         )
     # 随机顺序必须由调用方给种子: 每次都换种子会让翻页与滚动加载重复取到同一条.
     # 语义参数出现时排序被接管, 种子即使缺失也不构成错误.
@@ -268,6 +274,7 @@ async def list_metadata(
         keyword=search,
         offset=offset,
         limit=limit,
+        ids=held_ids,  # (fork)
         sort_by=sort_by,
         order=order,
         actor_ids=filters.actor_id,
@@ -319,14 +326,16 @@ async def _semantic_list(
     id_subquery_sql: str | None,
     offset: int,
     limit: int,
+    held_ids: list[int] | None = None,
 ) -> MetadataListResponse:
     """语义参数出现时接管排序: 候选集来自同一套筛选, 返回结构与普通列表一致."""
     service = runtime.semantic
     if service is None or not service.enabled:
         raise HTTPException(status_code=503, detail="语义检索未启用")
     allowed_ids = None
-    if filters.active or search:
+    if filters.active or search or held_ids is not None:
         allowed_ids = await repo.list_metadata_ids(
+            ids=held_ids,
             keyword=search,
             actor_ids=filters.actor_id,
             director_ids=filters.director_id,
@@ -592,6 +601,7 @@ async def get_metadata(
                 ),
                 "is_favorite": metadata_id in favorites,
                 "performer_flag": await _performer_flag_of(repo, metadata_id),  # (fork)
+                "held": bool(await repo.marked_numbers([metadata.number])),  # (fork)
             }
         ),
         files=[to_media_file_response(f, metadata.content_type) for f in files],
@@ -763,6 +773,7 @@ async def import_metadata_image(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
+    await require_not_held(repo, metadata_id)  # (fork) 暂停处理
     try:
         url = await import_upload(runtime.resource_store, file, kind=kind)
     except ValueError as e:
@@ -818,6 +829,7 @@ async def crop_poster_from_thumb(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
+    await require_not_held(repo, metadata_id)  # (fork) 暂停处理
     if not metadata.thumb_urls:
         raise HTTPException(status_code=400, detail="无封面图可裁切")
 
@@ -1170,6 +1182,7 @@ async def restore_internal_cache(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
+    await require_not_held(repo, metadata_id)  # (fork) 暂停处理
     if metadata.discarded_at is not None:
         raise HTTPException(status_code=409, detail="这部片还是弃置状态, 请直接撤销弃置")
     try:  # 有弃置 / 撤销任务时会同时动这些缓存文件与包登记

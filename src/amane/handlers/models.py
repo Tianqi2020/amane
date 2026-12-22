@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
@@ -25,6 +25,11 @@ from ..utils.path import is_descendant, is_resolved_path, resolved_path
 
 if TYPE_CHECKING:
     from ..db.models import Feed
+
+
+HeldCount = Annotated[
+    int, Field(exclude_if=lambda v: not v, description="番号暂停处理而跳过的个数 (不算失败, 不自动重试).")
+]
 
 
 class LibraryBase(BaseModel):
@@ -111,6 +116,7 @@ class RefreshPayload(LibraryScanBase):
 
 class RefreshResult(BaseModel):
     type: Literal[TaskType.REFRESH] = TaskType.REFRESH
+    held: HeldCount = 0
     added: int
     removed: int
     scrape: int
@@ -318,6 +324,7 @@ class TranslationFailure(BaseModel):
 
 class ScrapeResult(BaseModel):
     type: Literal[TaskType.SCRAPE] = TaskType.SCRAPE
+    held: HeldCount = 0
     metadata_id: int | None = None
     """刮削失败时没有元数据行, 为 None."""
     field_sources: dict[str, str]
@@ -455,6 +462,7 @@ ORGANIZE_CONFLICT_LIMIT = 200
 
 class OrganizeResult(BaseModel):
     type: Literal[TaskType.ORGANIZE] = TaskType.ORGANIZE
+    held: HeldCount = 0
     organized: int
     misfit: int = 0
     """放错库而整理到纠错库的影片数, 不计入 ``organized``."""
@@ -568,6 +576,7 @@ LEGACY_CLEANUP_SKIP_LIMIT = 200
 
 class LegacyCleanupResult(BaseModel):
     type: Literal[TaskType.LEGACY_CLEANUP] = TaskType.LEGACY_CLEANUP
+    held: HeldCount = 0
     library_id: int = 0
     """源媒体库; 挪走的文件到这个库的旧图片回收站还原."""
     films: int = 0
@@ -606,6 +615,7 @@ class TestModeUndoResult(BaseModel):
     __test__ = False
 
     type: Literal[TaskType.TEST_MODE_UNDO] = TaskType.TEST_MODE_UNDO
+    held: HeldCount = 0
     undone: int = 0
     noop: int = 0
     """磁盘上已是撤回后的样子, 或该操作当时没有生效的条目数."""
@@ -633,6 +643,7 @@ class DiscardPayload(BaseModel):
 
 class DiscardResult(BaseModel):
     type: Literal[TaskType.DISCARD] = TaskType.DISCARD
+    held: HeldCount = 0
     metadata_id: int
     archives: list[str] = Field(default_factory=list, description="生成的 rar 路径")
     moved_files: int = 0
@@ -665,6 +676,7 @@ class DiscardRestorePayload(BaseModel):
 
 class DiscardRestoreResult(BaseModel):
     type: Literal[TaskType.DISCARD_RESTORE] = TaskType.DISCARD_RESTORE
+    held: HeldCount = 0
     metadata_id: int
     restored: list[str] = Field(default_factory=list, description="放回媒体库的文件")
     cleared_only: bool = False
@@ -697,6 +709,7 @@ class DiscardMovieNfoItem(BaseModel):
 
 class DiscardMovieNfoResult(BaseModel):
     type: Literal[TaskType.DISCARD_MOVIE_NFO] = TaskType.DISCARD_MOVIE_NFO
+    held: HeldCount = 0
     written: int = 0
     """补写 (或改写) 的文件夹数."""
     unchanged: int = 0
@@ -731,6 +744,7 @@ class DiscardDataPackItem(BaseModel):
 
 class DiscardDataPackResult(BaseModel):
     type: Literal[TaskType.DISCARD_DATA_PACK] = TaskType.DISCARD_DATA_PACK
+    held: HeldCount = 0
     written: int = 0
     """补写的 .data 数."""
     internal_written: int = 0
@@ -961,6 +975,7 @@ class RecomputePayload(BaseModel):
 
 class RecomputeResult(BaseModel):
     type: Literal[TaskType.RECOMPUTE] = TaskType.RECOMPUTE
+    held: HeldCount = 0
     run_id: str = ""
     scope: str = "all"
     total: int = 0
@@ -1100,6 +1115,7 @@ class CleanupPayload(BaseModel):
 
 class CleanupResult(BaseModel):
     type: Literal[TaskType.CLEANUP] = TaskType.CLEANUP
+    held: HeldCount = 0
     files_removed: int
     resources_removed: int
 
@@ -1118,6 +1134,7 @@ class UpscalePayload(BaseModel):
 
 class UpscaleResult(BaseModel):
     type: Literal[TaskType.UPSCALE] = TaskType.UPSCALE
+    held: HeldCount = 0
     scanned: int
     upscaled: int
     skipped: int
@@ -1177,6 +1194,7 @@ class PosterUpscalePayload(BaseModel):
 
 class PosterUpscaleResult(BaseModel):
     type: Literal[TaskType.POSTER_UPSCALE] = TaskType.POSTER_UPSCALE
+    held: HeldCount = 0
     enabled: bool = True
     """``sr.enabled`` 关闭时为假: 只做旧资源修复 (取回被就地覆盖的原图, 与超分开关无关), 不超分."""
     candidates: int = 0
@@ -1231,6 +1249,7 @@ class SemanticIndexPayload(BaseModel):
 
 class SemanticIndexResult(BaseModel):
     type: Literal[TaskType.SEMANTIC_INDEX] = TaskType.SEMANTIC_INDEX
+    held: HeldCount = 0
     scanned: int
     indexed: int
     skipped: int
@@ -1808,6 +1827,7 @@ class RescrapePayload(BaseModel):
 
 class RescrapeResult(BaseModel):
     type: Literal[TaskType.RESCRAPE] = TaskType.RESCRAPE
+    held: HeldCount = 0
     submitted: int
     metadata: int = 0
     actors: int = 0
@@ -1870,6 +1890,7 @@ class SeriesRefreshPayload(BaseModel):
 
 class SeriesRefreshResult(BaseModel):
     type: Literal[TaskType.SERIES_REFRESH] = TaskType.SERIES_REFRESH
+    held: HeldCount = 0
     resolved: int
     """本次新解析出 DMM 系列 ID 并建立清单的本地系列数."""
     unresolved: int
@@ -1921,6 +1942,7 @@ class NfoFieldSyncPayload(BaseModel):
 
 class NfoFieldSyncResult(BaseModel):
     type: Literal[TaskType.NFO_FIELD_SYNC] = TaskType.NFO_FIELD_SYNC
+    held: HeldCount = 0
     patched: int = 0
     """NFO 有改动并已写回的文件数."""
     unchanged: int = 0
@@ -1950,6 +1972,7 @@ class VideoInfoBackfillPayload(BaseModel):
 
 class VideoInfoBackfillResult(BaseModel):
     type: Literal[TaskType.VIDEO_INFO_BACKFILL] = TaskType.VIDEO_INFO_BACKFILL
+    held: HeldCount = 0
     total: int = 0
     """范围内的文件数 (含已有片长的)."""
     skipped: int = 0
@@ -1998,6 +2021,7 @@ class FileMarksPayload(BaseModel):
 
 class FileMarksTaskResult(BaseModel):
     type: Literal[TaskType.FILE_MARKS] = TaskType.FILE_MARKS
+    held: HeldCount = 0
     media_file_id: int
     path: str | None = None
     skipped: str | None = None
@@ -2108,6 +2132,7 @@ class NfoTagRepairPayload(BaseModel):
 
 class NfoTagRepairResult(BaseModel):
     type: Literal[TaskType.NFO_TAG_REPAIR] = TaskType.NFO_TAG_REPAIR
+    held: HeldCount = 0
     films_changed: int = 0
     """标签有改动的影片数."""
     marks_removed: int = 0
@@ -2149,6 +2174,7 @@ class GenreCanonicalizePayload(BaseModel):
 
 class GenreCanonicalizeResult(BaseModel):
     type: Literal[TaskType.GENRE_CANONICALIZE] = TaskType.GENRE_CANONICALIZE
+    held: HeldCount = 0
     dry_run: bool = False
     backup: str | None = None
     """真跑前的数据库备份路径 (dry_run 不备份; 没有数据目录时为空)."""
@@ -2460,6 +2486,7 @@ class JavlibrarySyncPayload(BaseModel):
 
 class JavlibrarySyncResult(BaseModel):
     type: Literal[TaskType.JAVLIBRARY_SYNC] = TaskType.JAVLIBRARY_SYNC
+    held: HeldCount = 0
     skipped: str | None = None
     """没有同步的原因 (如总开关关闭); 同步了为空."""
     stopped: str | None = None
@@ -2499,6 +2526,7 @@ class JavlibraryWantPayload(BaseModel):
 
 class JavlibraryWantResult(BaseModel):
     type: Literal[TaskType.JAVLIBRARY_WANT] = TaskType.JAVLIBRARY_WANT
+    held: HeldCount = 0
     skipped: str | None = None
     stopped: str | None = None
     """中途停下的原因类别 (登录失效 / 被拦 / 预算用完 / 过盾不可用 ...); 做完为空. 站点级原因不计单部失败, 稍后自动再来."""
@@ -2536,6 +2564,7 @@ class ForumBoardQuota(BaseModel):
 
 class ForumSearchResult(BaseModel):
     type: Literal[TaskType.FORUM_SEARCH] = TaskType.FORUM_SEARCH
+    held: HeldCount = 0
     skipped: str | None = None
     """没有运行的原因 (总开关关闭 / 登录窗口占着浏览器 / 用户在用电脑而推迟); 运行了为空."""
     stopped: str | None = None
@@ -2613,6 +2642,7 @@ class RejudgePreviewSnapshot(BaseModel):  # (fork)
 
 class ReviewRejudgeResult(BaseModel):
     type: Literal[TaskType.REVIEW_REJUDGE] = TaskType.REVIEW_REJUDGE
+    held: HeldCount = 0
     kind: RejudgeKind | None = None
     counts: dict[str, int] = Field(default_factory=dict)
     """判定的各结果计数 (自动处理 / 撤回 / 改写 / 保持 / 需重刮 / 需大模型 / 跳过)."""
@@ -2670,6 +2700,7 @@ class NameLocalizeKindCounts(BaseModel):
 
 class NameLocalizeResult(BaseModel):
     type: Literal[TaskType.NAME_LOCALIZE] = TaskType.NAME_LOCALIZE
+    held: HeldCount = 0
     kinds: dict[NameKind, NameLocalizeKindCounts] = Field(default_factory=dict)
     stopped_early: bool = False
     """机翻到了时限, 剩下的留到下一次."""
@@ -2719,6 +2750,7 @@ class Cloud115ApplyPayload(BaseModel):
 
 class Cloud115ApplyResult(BaseModel):
     type: Literal[TaskType.CLOUD115_APPLY] = TaskType.CLOUD115_APPLY
+    held: HeldCount = 0
     batch: int = 0
     """这一批的编号 (= 任务 id); 撤销时填它."""
     undo_batch: int | None = None

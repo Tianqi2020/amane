@@ -102,6 +102,7 @@ async def pack_files(
     之后才到的取消不撤: 包和登记都完整.
     """
     cancel = cancel or threading.Event()
+    await repo.ensure_not_held([job.number for job in jobs])  # (fork) 暂停处理的片不打包
     keys = {kind: await asyncio.to_thread(_choose_key, config, kind) for kind in {job.kind for job in jobs}}
     drafts = [
         await asyncio.to_thread(draft_pack, job.path, job.members, root=job.root, in_ledger=job.kind in _IN_LEDGER)
@@ -114,6 +115,7 @@ async def pack_files(
         for index, (job, draft) in enumerate(zip(jobs, drafts, strict=True)):
             if on_start is not None:
                 await on_start(index, job)
+            await repo.ensure_not_held([job.number])  # (fork) 每个包开打前紧挨着再查一次
             await in_thread(cancel, write_draft, draft, keys[job.kind].tool, cancel=cancel, log=log or _ignore)
         await in_thread(cancel, place_drafts, drafts)
         packed = [

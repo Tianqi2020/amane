@@ -75,7 +75,8 @@ class ReviewSuggestService:
             out.extend((r.record, r.number) for r in rows)
             offset += PAGE
             if offset >= total:
-                return out
+                on_hold = await self._repo.held_numbers([number for _, number in out])  # (fork) 暂停处理的不问、不采纳
+                return [(record, number) for record, number in out if number not in on_hold]
 
     async def _pending_sources(self) -> list[ActorFieldReview]:
         rows = await self._repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING)

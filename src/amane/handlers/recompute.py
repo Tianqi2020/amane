@@ -124,6 +124,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             ids = await self._select(payload, lineage)
         except ValueError as exc:
             return TaskResult(success=False, error=str(exc))
+        on_hold = await self._repo.held_metadata_ids(ids)  # (fork) 暂停处理的不重算
+        ids = [i for i in ids if i not in on_hold]
         run_id = payload.run_id or uuid.uuid4().hex[:12]
         previous = await store_api.get_run(lineage, run_id) if payload.run_id else None
         counts: Counter[str] = Counter((previous or {}).get("counts") or {})
@@ -225,6 +227,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 await asyncio.shield(pool.close(force=state != "done"))
             await asyncio.shield(save(state, last_id))
         result = RecomputeResult(
+            held=len(on_hold),
             run_id=run_id,
             scope=payload.scope,
             total=total,

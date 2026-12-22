@@ -765,7 +765,9 @@
       "failed": "失败 {{value}}",
       "truncated": "只列出了前 500 条, 其余只计数.",
       "internalWritten": "缓存包 {{value}}"
-    }
+    },
+    "heldSkipped_other": "暂停处理：跳过 {{count}} 项",
+    "heldSkipped": "result.heldSkipped"
   },
   "status": {
     "queued": "排队中",

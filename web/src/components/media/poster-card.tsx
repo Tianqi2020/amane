@@ -1,6 +1,13 @@
 import { AspectRatio, Box, Card, Center, Checkbox, Group, Stack, Text } from "@mantine/core";
 import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
-import { IconArchive, IconCalendar, IconStar, IconUser, IconUserStar } from "@tabler/icons-react";
+import {
+  IconArchive,
+  IconCalendar,
+  IconPlayerPause,
+  IconStar,
+  IconUser,
+  IconUserStar,
+} from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -151,8 +158,15 @@ export const PosterCard = memo(function PosterCard({
               item.vr ||
               item.score != null ||
               item.discarded_at ||
+              item.held ||
               (item.missing?.length ?? 0) > 0 ? (
                 <>
+                  {item.held && (
+                    <OverlayChip>
+                      <IconPlayerPause size={11} color="var(--mantine-color-yellow-4)" />
+                      <OverlayChipLabel>{t("hold.title")}</OverlayChipLabel>
+                    </OverlayChip>
+                  )}
                   <CompletenessOverlayChip marks={item} />
                   {item.discarded_at && (
                     <OverlayChip>

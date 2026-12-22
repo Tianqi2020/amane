@@ -43,10 +43,10 @@ from .base import (
     ENQUEUED_GROUPS_KEY,
     PERFORMER_FLAG_PENDING_KEY,
     RELINK_AFTER_COMMIT_KEY,
-    RepositoryMixinBase,
     acquire_write_lock,
     chunks,
 )
+from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
 
 logger = structlog.get_logger()
@@ -764,7 +764,7 @@ async def _without_placeholder_actors(session: AsyncSession, actor_ids: Collecti
     return [i for i in ids if i not in names or not is_placeholder(names[i])]
 
 
-class TasksRepoMixin(RepositoryMixinBase):
+class TasksRepoMixin(ProcessingHoldsRepoMixin):
     async def _relink_after_commit(self, names: Iterable[str]) -> None:
         """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
 
@@ -916,7 +916,8 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         group_id: int | None = None,
     ) -> Task:
-        tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id)
+        # (fork) 单个提交不在这里过滤: 照常建任务, 执行时按「暂停处理」跳过并在结果里写明
+        tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id, skip_held=False)
         return tasks[0]
 
     async def queue_performer_flag_recompute(self) -> int | None:  # (fork)
@@ -1063,8 +1064,13 @@ class TasksRepoMixin(RepositoryMixinBase):
         priority: int = 0,
         *,
         group_id: int | None = None,
+        skip_held: bool = True,
     ) -> list[Task]:
-        """``group_id`` 缺省时: 在任务内入队的继承当前任务的组, 其余归「零散任务」组."""
+        """``group_id`` 缺省时: 在任务内入队的继承当前任务的组, 其余归「零散任务」组.
+
+        (fork) 批量排刮削时不排暂停处理中的影片 (``skip_held``), 返回的任务数可能少于载荷数."""
+        if skip_held and task_type is TaskType.SCRAPE:
+            payloads = await self.drop_held_scrapes([_payload_dict(p) for p in payloads])
         if not payloads:
             return []
         async with self._write_session() as session:
@@ -1096,6 +1102,11 @@ class TasksRepoMixin(RepositoryMixinBase):
         """
         data = _payload_dict(payload)
         ids = list(dict.fromkeys(_organize_file_ids(data)))
+        if ids and (held := await self.held_media_ids(ids)):  # (fork) 排任务时过滤暂停处理的影片
+            ids = [i for i in ids if i not in held]
+            if not ids:
+                return []
+            data = {**data, "media_file_ids": ids}
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")

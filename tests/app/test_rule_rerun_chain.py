@@ -252,7 +252,9 @@ async def _check(runtime: AppRuntime, tasks: list[Task], probe: Probe, ids: dict
     assert len(studios) == 1
     checks = [t for t in tasks if t.type is TaskType.OUTPUTS_STALE_CHECK]
     assert checks and all(t.status is TaskStatus.DONE for t in checks)
-    assert checks[-1].id == max(t.id or 0 for t in tasks if t.type is not TaskType.VIDEO_INFO_BACKFILL)
+    # 全量检查排在整串最后. 批后自动查重 (演员站点核对) 与这一串没有先后约定, 可能更晚; 它真合并了会自己排受影响影片的检查
+    trailing = {TaskType.VIDEO_INFO_BACKFILL, TaskType.ACTOR_DUP_MERGE}
+    assert checks[-1].id == max(t.id or 0 for t in tasks if t.type not in trailing)
     assert len([t for t in checks if not t.payload.get("metadata_ids")]) == 1
 
 

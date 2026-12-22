@@ -839,7 +839,9 @@
       "failed": "Failed {{value}}",
       "truncated": "Only the first 500 are listed; the rest are counted.",
       "internalWritten": "Cache packs {{value}}"
-    }
+    },
+    "heldSkipped_one": "On hold: {{count}} item skipped",
+    "heldSkipped_other": "On hold: {{count}} items skipped"
   },
   "status": {
     "queued": "Queued",

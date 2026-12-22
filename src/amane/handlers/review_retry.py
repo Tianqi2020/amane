@@ -178,6 +178,11 @@ class ReviewRetryService:
                 identities = await self._repo.list_pending_identity_reviews(want_identities)
             not_pending = len(want_fields) - len(fields) + len(want_identities) - len(identities)
 
+        # (fork) 暂停处理影片的审核不重试 (不问大模型、不重刮)
+        on_hold = await self._repo.held_metadata_ids([r.metadata_id for r in (*fields, *identities)])
+        fields = [r for r in fields if r.metadata_id not in on_hold]
+        identities = [r for r in identities if r.metadata_id not in on_hold]
+
         # 认领与排重之间不跨 await, 并发提交同一条目只会有一方认领到.
         in_flight = 0
         claimed_fields: list[NfoFieldReview] = []

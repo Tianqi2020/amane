@@ -17,6 +17,7 @@ import structlog
 
 from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ..db.repos.cloud115 import ROOT_ID, child_path
+from ..parsing import parse_file_info
 from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
 from .scan import list_all, listed_entries
 
@@ -41,6 +42,7 @@ _RECYCLE_PAGES = 20
 @dataclass
 class ApplyReport:
     batch: int
+    held: int = 0  # (fork) 暂停处理而没有动的步数
     undo: bool = False
     total: int = 0
     steps: int = 0
@@ -218,6 +220,14 @@ class Applier:
             for step in deletes:
                 if not self._budget_left():
                     raise _Stop(StopReason.LIMIT)
+                keeper = step.keeper
+                if await self._held(  # (fork) 暂停处理: 这一份或要留下的那一份是暂停的片, 都不动
+                    step.file.effective_number,
+                    keeper.effective_number if keeper else None,
+                    paths=(step.file.path, keeper.path if keeper else None),
+                ):
+                    done += 1
+                    continue
                 await self._guarded(step.file.path, self._delete(step))
                 done += 1
                 self._check_streak()
@@ -225,6 +235,9 @@ class Applier:
             for step in moves:
                 if not self._budget_left():
                     raise _Stop(StopReason.LIMIT)
+                if await self._held(step.number, step.file.effective_number, paths=(step.file.path,)):  # (fork)
+                    done += 1
+                    continue
                 await self._guarded(step.file.path, self._move(step))
                 done += 1
                 self._check_streak()
@@ -239,6 +252,15 @@ class Applier:
         if report.stopped is not None and report.stopped is not StopReason.LIMIT:
             logger.warning("cloud115 apply stopped", reason=report.stopped.value, error=report.error)
         return report
+
+    async def _held(self, *numbers: str | None, paths: tuple[str | None, ...] = ()) -> bool:
+        """(fork) 这一步碰不碰暂停处理的番号; 每步现取快照 (执行途中才加的标记也生效). 清单没就绪时抛异常, 不执行."""
+        snapshot = await self._repo.processing_hold_snapshot()
+        parsed = (parse_file_info(text=part).number for path in paths if path for part in path.split("/") if part)
+        if not any(snapshot.holds(n) for n in (*numbers, *parsed) if n):
+            return False
+        self.report.held += 1
+        return True
 
     async def _delete(self, step: DeleteStep) -> None:
         row = step.file
@@ -417,6 +439,9 @@ class Applier:
         try:
             for op in reversed(ops):
                 label = op.path_before or op.path_after or op.file_id
+                if await self._held(paths=(op.path_before, op.path_after, op.name_before, op.name_after)):  # (fork)
+                    done += 1
+                    continue
                 problems_before = len(report.problems)
                 ok = await self._guarded(label, self._undo_op(op, refresh))
                 assert op.id is not None

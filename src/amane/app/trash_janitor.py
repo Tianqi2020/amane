@@ -8,11 +8,13 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.holds import paths_touch_holds
 from ..db.models import TaskStatus
 from ..library.trash_janitor import PurgeSummary, purge_expired
 from ..observability import log_retention
@@ -97,6 +99,8 @@ class TrashJanitor:
         if settings.retention_days <= 0 and settings.max_gb <= 0:
             return {}
         results: dict[int, PurgeSummary] = {}
+        keys = await self._repo.processing_hold_keys()  # (fork) 读不出标记时抛异常, 这一轮什么都不删
+        keep = partial(paths_touch_holds, keys=keys) if keys else None
         for library in await self._repo.list_libraries():
             if library.id is None:
                 continue
@@ -110,6 +114,7 @@ class TrashJanitor:
                         Path(root),
                         retention_days=settings.retention_days,
                         max_bytes=int(settings.max_gb * _BYTES_PER_GB),
+                        keep=keep,
                     )
                     summary.batches += part.batches
                     summary.bytes += part.bytes
