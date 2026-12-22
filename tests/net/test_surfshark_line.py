@@ -14,7 +14,7 @@ from amane.net import surfshark_line
 from amane.net.mihomo_line import LineError
 from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import BARRED_S, LOST_AFTER, RETRY_S, TRIAL_PASSES, LineSettings, NodeLine
-from tests.net.surfshark_fakes import CODES, Clock, FakeMihomo, server_list
+from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 
 pytestmark = pytest.mark.asyncio
 
@@ -24,7 +24,7 @@ type Make = Callable[..., NodeLine]
 
 @pytest.fixture
 def settings() -> LineSettings:
-    return LineSettings(private_key="FAKE-KEY=", address="10.0.0.2", count=2, idle_s=60)
+    return LineSettings(private_key=PRIVATE_KEY, address="10.0.0.2", count=2, idle_s=60)
 
 
 @pytest.fixture
@@ -97,7 +97,7 @@ async def test_connects_on_first_use_and_disconnects_when_idle(
     assert line.exits(SITE) == ()  # 第一次请求只触发连接, 不等待
     assert await _settled(line) == ["aa-one", "bb-two"]
     assert mihomo.opened == [["aa-one", "bb-two", "cc-tri", "dd-for"]]  # 多连接两个备用
-    assert mihomo.programs == [Path("mihomo")] and mihomo.keys == {("FAKE-KEY=", "10.0.0.2")}
+    assert mihomo.programs == [Path("mihomo")] and mihomo.keys == {(PRIVATE_KEY, "10.0.0.2")}
     assert [n.state for n in line.status().nodes] == ["ready", "ready", "spare", "spare"]
     clock.now += settings.idle_s + 1
     await _until(line, "idle")

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
@@ -21,15 +22,17 @@ from ..db.cloud115_models import Cloud115Op, Cloud115OpKind, Cloud115OpReason, C
 from ..db.repos.cloud115 import ROOT_ID, child_path
 from ..parsing import parse_file_info
 from .api import Cloud115Error, Entry, Rejected, StopReason, stop_reason
+from .plan import DeleteStep
 from .scan import list_all, listed_entries
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Generator, Sequence
 
+    from ..db.repos.cloud115 import FileRow
     from ..db.repository import Repository
     from .api import Cloud115Api, RecycledEntry
     from .classify import Classifier
-    from .plan import DeleteStep, MoveStep
+    from .plan import MoveStep
     from .scope import Scope
 
 logger = structlog.get_logger()
@@ -68,8 +71,20 @@ class ApplyReport:
             self.problems.append(text)
 
 
+class StepRefused(Exception):
+    """换包时有一步做不了 (现状与记录对不上、会撞名等); 之后的步骤没有做."""
+
+
 class _Skip(Exception):
     """这一项不做 (现状与记录对不上、会撞名等), 其余照常."""
+
+
+@contextmanager
+def _refusals() -> Generator[None]:
+    try:
+        yield
+    except _Skip as exc:
+        raise StepRefused(str(exc)) from None
 
 
 class _Stop(Exception):
@@ -257,6 +272,36 @@ class Applier:
             logger.warning("cloud115 apply stopped", reason=report.stopped.value, error=report.error)
         return report
 
+    async def place(self, new: MoveStep, old: Sequence[FileRow]) -> str:
+        """换包的前一半: 确认旧文件都还在、都没变, 再把已经传到 115 的新包移到位, 返回它所在文件夹的 id.
+
+        已经移过去的 (中断后再来一次) 直接返回. 做不了就抛 ``StepRefused``, 旧文件没动.
+        """
+        with _refusals():
+            for row in old:
+                self._live(await self._listing(row.parent_id), row.id, name=row.name, size=row.size, sha1=row.sha1)
+            folder_id = await self.folder(new.folders)
+            if new.file.id not in (await self._listing(folder_id)).by_id:
+                await self._move(new)
+            return folder_id
+
+    async def folder(self, folders: Sequence[str]) -> str:
+        """从根目录逐级找到 (没有就建) 这个文件夹, 返回它的 id."""
+        folder_id, path = ROOT_ID, "/"
+        for name in folders:
+            folder_id = await self._ensure_dir(folder_id, path, name)
+            path = child_path(path, name)
+        return folder_id
+
+    async def retire(self, old: Sequence[FileRow], reason: Cloud115OpReason) -> None:
+        """换包的后一半: 逐个删旧文件, 腾空的文件夹一并删. 已经不在的算删过 (中断后再来一次). 变了的不删, 抛 ``StepRefused``."""
+        with _refusals():
+            for row in old:
+                if row.id in (await self._listing(row.parent_id)).by_id:
+                    await self._delete(DeleteStep(reason, row))
+        with suppress(_Stop):  # 旧文件夹删不掉不要紧
+            await self._remove_emptied()
+
     async def _held(self, *numbers: str | None, paths: tuple[str | None, ...] = ()) -> bool:
         """(fork) 这一步碰不碰暂停处理的番号; 每步现取快照 (执行途中才加的标记也生效). 清单没就绪时抛异常, 不执行."""
         snapshot = await self._repo.processing_hold_snapshot()
@@ -273,7 +318,7 @@ class Applier:
         if step.keeper is not None:
             keeper = step.keeper
             kept = (await self._listing(keeper.parent_id)).by_id.get(keeper.id)
-            if kept is None or kept.size != row.size or not kept.sha1 or kept.sha1 != row.sha1:
+            if kept is None or not kept.sha1 or (kept.size, kept.sha1) != (keeper.size, keeper.sha1):
                 raise _Skip(f"要留下的那一份 ({keeper.path}) 不在了或内容变了, 这份不删")
         await self._api.delete(row.id)
         listing.pop(row.id)
@@ -327,11 +372,7 @@ class Applier:
 
     async def _move(self, step: MoveStep) -> None:
         row = step.file
-        parent_id, parent_path = ROOT_ID, "/"
-        for name in step.folders:
-            parent_id = await self._ensure_dir(parent_id, parent_path, name)
-            parent_path = child_path(parent_path, name)
-        target_id = parent_id
+        target_id = await self.folder(step.folders)
         source = await self._listing(row.parent_id)
         live = self._live(source, row.id, name=row.name, size=row.size, sha1=row.sha1)
         target = await self._listing(target_id)

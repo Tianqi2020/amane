@@ -2,7 +2,7 @@ import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   getSystemAlertsQueryKey,
@@ -150,6 +150,13 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
       files: alert.params.count ?? "",
     });
   }
+  if (alert.code === "cloud115_repack_stopped") {
+    return t(
+      alert.params.reason === "trial_done"
+        ? "systemAlerts.repackStopped.trialDone"
+        : "systemAlerts.repackStopped.title",
+    );
+  }
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -197,6 +204,11 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
       ? t("systemAlerts.missingFilesHeld.bodyEmptyRoot")
       : t("systemAlerts.missingFilesHeld.body");
   }
+  if (alert.code === "cloud115_repack_stopped") {
+    return alert.params.reason === "trial_done"
+      ? t("systemAlerts.repackStopped.trialDoneBody")
+      : t("systemAlerts.repackStopped.body", { detail: alert.params.detail ?? "" });
+  }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -219,6 +231,18 @@ function AlertActions({
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
+  if (alert.code === "cloud115_repack_stopped") {
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        color="white"
+        renderRoot={(props) => <Link to="/cloud115" search={{ tab: "originals" }} {...props} />}
+      >
+        {t("systemAlerts.repackStopped.open")}
+      </Button>
+    );
+  }
   if (alert.code === "corner_window_required") {
     // (fork) 用户点了才开窗: 开窗前先问 (设置 corner_window.confirm)
     return (

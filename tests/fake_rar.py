@@ -104,7 +104,9 @@ def main() -> int:
 
 
 def _add(archive: Path, files: list[str], switches: list[str], mode: str) -> int:
-    assert "-df" not in switches and "-ep1" in switches, switches
+    assert "-df" not in switches, switches
+    if "-ep1" not in switches:  # 在源文件夹里运行, 存相对路径
+        assert not any(Path(name).is_absolute() for name in files), files
     if archive.exists():
         _out("refusing to append\r\n")
         return 255
@@ -113,7 +115,10 @@ def _add(archive: Path, files: list[str], switches: list[str], mode: str) -> int
     if mode == "mutate_source":
         with open(files[0], "ab") as handle:
             handle.write(b"changed during packing")
-    content = {Path(name).name: Path(name).read_bytes().hex() for name in files}
+    content = {
+        Path(name).name if "-ep1" in switches else Path(name).as_posix(): Path(name).read_bytes().hex()
+        for name in files
+    }
     if mode == "pack_fails":
         archive.write_text("{broken", encoding="utf-8")
         _out("Write error in the archive " + " ".join(switches) + "\r\n")

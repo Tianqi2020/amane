@@ -1,4 +1,4 @@
-// (fork) 「115 网盘」: 概况 (登录、盘点、报告) / 来源 / 整理清单 / 文件 / 操作记录五个分页, 分页与筛选都进地址.
+// (fork) 「115 网盘」: 概况 (登录、盘点、报告) / 来源 / 整理清单 / 原版核实 / 文件 / 操作记录六个分页, 分页与筛选都进地址.
 import { Stack, Tabs } from "@mantine/core";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import type { CSSProperties } from "react";
@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { Cloud115BatchesTab } from "@/components/cloud115/batches-tab";
 import { CLOUD115_FILE_STATES, Cloud115FilesTab } from "@/components/cloud115/files-tab";
+import { Cloud115OriginalsTab } from "@/components/cloud115/originals-tab";
 import { Cloud115OverviewTab } from "@/components/cloud115/overview-tab";
 import { Cloud115PlanTab } from "@/components/cloud115/plan-tab";
 import { CLOUD115_SOURCE_SHOWS, Cloud115SourcesTab } from "@/components/cloud115/sources-tab";
@@ -14,13 +15,18 @@ import { PageHeader } from "@/components/common/page-header";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { SettingsLink } from "@/components/common/settings-link";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
-import { CLOUD115_CATEGORIES, CLOUD115_PLAN_VIEWS } from "@/lib/exhaustive-maps";
+import {
+  CLOUD115_CATEGORIES,
+  CLOUD115_ORIGINAL_PROBLEMS,
+  CLOUD115_ORIGINAL_STATUSES,
+  CLOUD115_PLAN_VIEWS,
+} from "@/lib/exhaustive-maps";
 import { tabView } from "@/lib/last-view";
 import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
-const TABS = ["overview", "sources", "plan", "files", "batches"] as const;
+const TABS = ["overview", "sources", "plan", "originals", "files", "batches"] as const;
 
-/** 来源、清单与文件三页钉高, 表格在内部滚动、分页贴底; 概况与操作记录整块滚动. */
+/** 来源、清单、原版核实与文件四页钉高, 表格在内部滚动、分页贴底; 概况与操作记录整块滚动. */
 const PANEL_STYLE: CSSProperties = {
   flex: 1,
   minHeight: 0,
@@ -41,6 +47,9 @@ const cloud115SearchSchema = z.object({
   /** 来源页看哪些文件夹, 在哪个文件夹里. */
   show: z.enum(CLOUD115_SOURCE_SHOWS).optional().catch(undefined),
   folder: z.union([z.string(), z.number()]).transform(String).optional().catch(undefined),
+  /** 原版核实页的筛选. */
+  status: z.enum(CLOUD115_ORIGINAL_STATUSES).optional().catch(undefined),
+  problem: z.enum(CLOUD115_ORIGINAL_PROBLEMS).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/cloud115")({
@@ -77,6 +86,8 @@ function Cloud115Page() {
             state: undefined,
             show: undefined,
             folder: undefined,
+            status: undefined,
+            problem: undefined,
             ...tabView("/cloud115", next), // 那个页签自己上次的筛选
           });
         }}
@@ -96,6 +107,9 @@ function Cloud115Page() {
         </Tabs.Panel>
         <Tabs.Panel value="plan" pt="md" style={PANEL_STYLE}>
           <Cloud115PlanTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="originals" pt="md" style={SCROLL_PANEL_STYLE}>
+          <Cloud115OriginalsTab />
         </Tabs.Panel>
         <Tabs.Panel value="files" pt="md" style={PANEL_STYLE}>
           <Cloud115FilesTab />

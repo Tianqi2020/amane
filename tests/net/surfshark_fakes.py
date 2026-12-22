@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -12,6 +13,13 @@ from curl_cffi.requests.exceptions import RequestException
 from amane.net.mihomo_exits import MihomoExits
 from amane.net.mihomo_line import WireGuardNode
 
+
+def fake_key(text: str) -> str:
+    """格式正确的假密钥: 44 个字符的 base64."""
+    return base64.b64encode(text.encode().ljust(32, b"-")).decode()
+
+
+PRIVATE_KEY = fake_key("FAKE-PRIVATE")
 CODES = ("aa-one", "bb-two", "cc-tri", "dd-for", "ee-fiv", "ff-six", "gg-sev", "hh-ate")
 
 
@@ -21,7 +29,7 @@ def server_list(codes: Sequence[str] = CODES) -> bytes:
         [
             {
                 "connectionName": f"{code}.example.com",
-                "pubKey": f"KEY-{code}",
+                "pubKey": fake_key(code),
                 "country": code[:2],
                 "countryCode": code[:2].upper(),
                 "location": code[3:],

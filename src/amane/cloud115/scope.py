@@ -17,6 +17,10 @@ def _within(path: str, folder: str) -> bool:
     return path == folder or path.startswith(f"{folder}/")
 
 
+STAGING = "打包暂存"
+"""归档文件夹里放传到一半的新包的文件夹: 不盘点、不整理."""
+
+
 @dataclass(frozen=True, slots=True)
 class Scope:
     include: tuple[str, ...]
@@ -41,11 +45,17 @@ class Scope:
         )
 
     @property
+    def staging(self) -> str:
+        return f"{self.archive}/{STAGING}"
+
+    @property
     def roots(self) -> tuple[str, ...]:
         return (self.archive, *self.include)
 
     def covers(self, path: str) -> bool:
         """``path`` 是否在范围内 (排除的文件夹优先)."""
+        if _within(path, self.staging):
+            return False
         if any(_within(path, folder) for folder in self.exclude):
             return False
         return any(_within(path, folder) for folder in self.roots)

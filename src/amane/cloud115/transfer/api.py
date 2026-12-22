@@ -127,11 +127,12 @@ class TransferApi:
         payload = json.dumps({"pickcode": pick_code, "user_id": self._web.user_id}, separators=(",", ":"))
         data = {"data": cipher.encrypt_request(payload.encode())}
         headers = {"user-agent": _USER_AGENT}
+        used = self._web.logins
         reply = await self._web.raw("POST", self._to.downurl, data=data, headers=headers)
         try:
             body = reply.json()
         except LoginLost:
-            if not await self._web.relogin():
+            if not await self._web.relogin(used):
                 raise
             reply = await self._web.raw("POST", self._to.downurl, data=data, headers=headers)
             body = reply.json()

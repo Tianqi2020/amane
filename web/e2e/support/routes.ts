@@ -46,7 +46,7 @@ export const PAGE_URLS: Record<string, string[]> = {
     "/catalog/tag/{tag:标签 1}",
   ],
   "/client": ["/client"],
-  "/cloud115": ["/cloud115"],
+  "/cloud115": ["/cloud115", "/cloud115?tab=originals"],
   "/data": ["/data", "/data?tab=trash", "/data?tab=lineage", "/data?tab=recompute"],
   "/feeds": ["/feeds"],
   "/feeds/sources": ["/feeds/sources"],

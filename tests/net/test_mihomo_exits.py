@@ -10,11 +10,12 @@ import pytest
 
 from amane.net.mihomo_exits import mihomo_exits
 from amane.net.mihomo_line import LineError, WireGuardNode
+from tests.net.surfshark_fakes import fake_key
 
 pytestmark = pytest.mark.asyncio
 
 _PROBE = "https://probe.example/"
-_PRIVATE_KEY = "FAKE-PRIVATE-KEY="
+_PRIVATE_KEY = fake_key("PRIVATE")
 _MAIN = """
 import json, select, socket, sys
 from pathlib import Path
@@ -41,7 +42,7 @@ def home(tmp_path: Path) -> Path:
 
 def _nodes(*names: str) -> dict[str, WireGuardNode]:
     return {
-        name: WireGuardNode("10.0.0.2", _PRIVATE_KEY, f"KEY-{name}", f"{name}.example.com", 51820) for name in names
+        name: WireGuardNode("10.0.0.2", _PRIVATE_KEY, fake_key(name), f"{name}.example.com", 51820) for name in names
     }
 
 
@@ -67,7 +68,7 @@ async def test_each_node_gets_its_own_port_and_bad_ones_are_reported(home: Path)
         assert exits.failed.keys() == {"deaf", "nodns"}
         assert exits.failed["deaf"] == "Timeout"
         config = json.loads((home / "config.json").read_text())
-        assert [p["public-key"] for p in config["proxies"]] == ["KEY-one", "KEY-deaf", "KEY-two"]
+        assert [p["public-key"] for p in config["proxies"]] == [fake_key(n) for n in ("one", "deaf", "two")]
         assert {i["listen"] for i in config["listeners"]} == {"127.0.0.1"}
         assert config["rules"] == ["MATCH,REJECT"]
         assert all(p["remote-dns-resolve"] for p in config["proxies"])

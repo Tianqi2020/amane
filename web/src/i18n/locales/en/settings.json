@@ -81,7 +81,7 @@
       "existingImages": "Existing images",
       "ruling": "LLM rulings & dedup",
       "proxyExits": "Proxy pool",
-      "surfshark": "Surfshark nodes",
+      "surfshark": "Surfshark",
       "nfoImport": "Legacy NFO import",
       "nameZh": "Chinese names",
       "nameZhNfo": "NFO: original or Chinese names",
@@ -96,7 +96,7 @@
       "existingImages": "What to do with images already at the library path when organizing.",
       "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own settings on the LLM services page; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
       "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
-      "surfshark": "While tasks visit the sites selected below, the app connects several Surfshark nodes and takes turns between them and the usual route; it disconnects when no task needs them. Only for sites that need no login. When a site limits the rate (429) or refuses access, the whole site pauses instead of moving to another node; after a human verification page, that node is not used for the site for 24 hours.",
+      "surfshark": "Every feature that uses Surfshark shares the key below. The mihomo program used to connect is downloaded automatically on first use, and proxy apps on this computer are not affected. When enabled, the app connects several Surfshark nodes while tasks visit the sites selected below and takes turns between them and the usual route; it disconnects when no task needs them. Only for sites that need no login. When a site limits the rate (429) or refuses access, the whole site pauses instead of moving to another node; after a human verification page, that node is not used for the site for 24 hours.",
       "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below.",
       "nameZh": "Adds a Chinese version for actors, series, studios and labels (titles optional), used only for display and NFO output; scraping, dedup, mapping and series completion keep using the original names. Order: manual > recognized (at least two independent sources agree) > glyph conversion (names without kana) > machine translation, which is marked in the UI.",
       "nameZhNfo": "Choose per field. \"Reliable only\" skips machine translations; the original is written when there is no Chinese version. Folder names and paths are not affected; with a Chinese title, originaltitle keeps the Japanese title; with Chinese actor names, avatar push looks people up by the Chinese name. After a change, written NFOs show up as stale in the NFO stale check.",
@@ -1986,18 +1986,18 @@
         }
       },
       "surfshark": {
-        "label": "Surfshark nodes",
+        "label": "Surfshark",
         "private_key": {
           "label": "WireGuard private key",
-          "description": "Generate it on the Surfshark website under Manual setup → WireGuard. If you already have a .conf file, enter the text after the equals sign on its PrivateKey line. It is hidden once saved and never written to logs"
+          "description": "44 characters, the same for every city. Create it on the Surfshark website under Manual setup › WireGuard, or copy the private key you already use in your proxy app. It is stored only on this computer and is not shown again after saving"
         },
         "address": {
           "label": "Tunnel address",
-          "description": "The address on the Address line of the .conf file, without /16. It is the same for every Surfshark node and rarely needs changing"
+          "description": "The Address value in a Surfshark config file, without /16. Usually no need to change"
         },
         "enabled": {
           "label": "Enabled",
-          "description": "The app starts mihomo and connects the nodes while tasks visit the sites below, and disconnects when none do. Fill in the private key above first; the app downloads mihomo by itself"
+          "description": "Connects the nodes while tasks visit the sites below, and disconnects when none do. Fill in the private key above first"
         },
         "sites": {
           "label": "Sites that use the nodes",
@@ -3922,6 +3922,38 @@
       "proxy": {
         "label": "Proxy",
         "description": "Proxy used for 115. Leave empty to connect directly"
+      },
+      "repack_downloads": {
+        "label": "Repacking: download threads",
+        "description": "Parallel downloads, 115 allows 5. Halved while other tasks use the disk"
+      },
+      "repack_uploads": {
+        "label": "Repacking: upload threads",
+        "description": "Parallel uploads, up to 10. 115's own client stops at 5, but 10 were accepted in a test and roughly doubled the speed. Stays the same while other tasks use the disk"
+      },
+      "repack_daily_gb": {
+        "label": "Repacking: daily upload limit (GB)",
+        "description": "Waits once this much was uploaded in 24 hours; 0 = no limit. Uploading too much may get the account restricted"
+      },
+      "repack_folder": {
+        "label": "Repacking: temporary folder",
+        "description": "Downloading, extracting and packing happen here, in an amane-repack subfolder. It must exist and must not be inside a library; empty uses the data folder"
+      },
+      "repack_max_gb": {
+        "label": "Repacking: temporary folder limit (GB)",
+        "description": "Uses at most this much and always leaves 5 GB free. A single original bigger than this is marked as a problem"
+      },
+      "repack_proxy": {
+        "label": "Repacking: proxy",
+        "description": "Proxy for background downloads and uploads; empty uses the 115 proxy above. Not used for files when the dedicated line below is set. Compare speeds with Test transfer under 115 › Originals"
+      },
+      "repack_download_direct": {
+        "label": "Repacking: download without proxy",
+        "description": "Only uploads go through the proxy or dedicated line; downloads connect directly. Saves half the traffic when direct downloads are fast enough"
+      },
+      "repack_line_city": {
+        "label": "Repacking: city for the dedicated line",
+        "description": "While repacking, this app connects to this Surfshark city, sends downloads and uploads through it, and disconnects when done. Your proxy app is not affected. This is much faster than uploading through a proxy app. Enter your key first in Settings › Sites & network › Surfshark. Do not pick the city your proxy app is using: one key on the same city twice disconnects both. Leave empty to use the proxy above"
       }
     },
     "access": {

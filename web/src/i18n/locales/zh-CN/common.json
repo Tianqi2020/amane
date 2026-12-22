@@ -312,6 +312,13 @@
     "holdTrashKept": {
       "title": "回收目录有批次没有自动清理: {{library}}",
       "body": "有「暂停处理」标记时, 认不出番号或属于暂停影片的批次 ({{batches}} 个) 不自动永久删除, 请到库的清理页手动处理: {{detail}}"
+    },
+    "repackStopped": {
+      "title": "115 后台重新打包停下了",
+      "body": "{{detail}}",
+      "trialDone": "115 重新打包: 试做的几份做完了",
+      "trialDoneBody": "到「115 网盘 › 原版核实」看一下结果, 没问题再点「继续」",
+      "open": "去看看"
     }
   },
   "dictField": {

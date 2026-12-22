@@ -12,6 +12,8 @@ import type {
   CacheKind,
   Cloud115Category,
   Cloud115OpReason,
+  Cloud115OriginalProblem,
+  Cloud115OriginalStatus,
   Cloud115PlanKind,
   Cloud115PlanView,
   CompletenessItem,
@@ -216,6 +218,36 @@ export const CLOUD115_PLAN_VIEWS = exhaustiveTuple<Cloud115PlanView>()(
   "blocked",
 );
 
+/** (fork) 原档核实的几种状态. */
+export const CLOUD115_ORIGINAL_STATUSES = exhaustiveTuple<Cloud115OriginalStatus>()(
+  "pending",
+  "working",
+  "verified",
+  "packed",
+  "problem",
+  "ignored",
+);
+
+/** (fork) 原档停下来等用户处理的原因. */
+export const CLOUD115_ORIGINAL_PROBLEMS = exhaustiveTuple<Cloud115OriginalProblem>()(
+  "no_number",
+  "number_mismatch",
+  "missing_volume",
+  "unsupported",
+  "wrong_password",
+  "bad_archive",
+  "bad_download",
+  "no_video",
+  "duration_mismatch",
+  "same_name",
+  "already_packed",
+  "too_big",
+  "pack_failed",
+  "bad_upload",
+  "changed",
+  "key_not_exported",
+);
+
 /** (fork) 操作记录里每一步出自哪类整理. */
 export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
   "junk",
@@ -225,6 +257,7 @@ export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
   "organize_unverified",
   "organize",
   "empty_dir",
+  "repack",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(

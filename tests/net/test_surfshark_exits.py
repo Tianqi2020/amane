@@ -24,7 +24,7 @@ from amane.net.surfshark import NodeCatalog
 from amane.net.surfshark_exits import NodeExitRouter, build_exit_router, line_settings
 from amane.net.surfshark_line import LOST_AFTER, TRIAL_PASSES, NodeLine, attach_node_line
 from tests.helpers import stub_web_session
-from tests.net.surfshark_fakes import CODES, Clock, FakeMihomo, server_list
+from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 from tests.net.test_http import _StubResponse, _StubSession
 
 HOST = "www.av-league.com"
@@ -93,13 +93,15 @@ class Rig:
         surfshark: dict[str, Any] | None = None,
         site: dict[str, Any] | None = None,
         network: dict[str, Any] | None = None,
+        cloud115: dict[str, Any] | None = None,
     ) -> HotSettings:
-        nodes = {"enabled": True, "private_key": "FAKE-KEY=", "node_count": 2}
+        nodes = {"enabled": True, "private_key": PRIVATE_KEY, "node_count": 2}
         fast = {"rate_limit": 100, "jitter_seconds": 0, "max_concurrency": 0}
         return HotSettings.model_validate(
             {
                 "network": {"proxy": GLOBAL, "surfshark": {**nodes, **(surfshark or {})}, **(network or {})},
                 "scraping": {"site_config": {"av_league": {**fast, **(site or {})}, "wayback_dmm": fast}},
+                "cloud115": cloud115 or {},
             }
         )
 
@@ -350,13 +352,19 @@ def test_settings_reach_the_line(rig: Rig) -> None:
             "nodes": [" US-NYC ", "us-nyc"],
             "skip_nodes": ["ca-tor"],
             "idle_minutes": 3,
-        }
+        },
+        cloud115={"repack_line_city": "US-BOS"},
     )
     settings, problem = line_settings(hot)
     assert settings is not None and problem is None
-    assert (settings.private_key, settings.address) == ("FAKE-KEY=", "10.9.9.9")
-    assert "FAKE-KEY" not in repr(settings)
-    assert (settings.count, settings.prefer, settings.skip, settings.idle_s) == (5, ("us-nyc",), {"ca-tor"}, 180)
+    assert (settings.private_key, settings.address) == (PRIVATE_KEY, "10.9.9.9")
+    assert PRIVATE_KEY not in repr(settings)
+    assert (settings.count, settings.prefer, settings.skip, settings.idle_s) == (
+        5,
+        ("us-nyc",),
+        {"ca-tor", "us-bos"},
+        180,
+    )
 
 
 @pytest.mark.parametrize(

@@ -55,7 +55,7 @@
 job = PackJob(
     kind=DiscardPackKind.ARCHIVE,
     path=folder / f"{pack_stems(number, '', [cd])[0]}.rar",
-    members=(("ABC-123.mp4", video), ("ABC-123.srt", subtitle)),  # (包内文件名, 来源文件或 bytes), 只能平铺
+    members=(("ABC-123.mp4", video), ("ABC-123.srt", subtitle)),  # (包内文件名, 来源文件或 bytes); 没给 tree 时只能平铺
     number="ABC-123",
     root=folder,
 )

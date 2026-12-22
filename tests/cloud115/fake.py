@@ -43,6 +43,8 @@ class FakeCloud115:
     overwritten: list[str] = field(default_factory=list)
     """被同名移动覆盖掉 (找不回) 的文件 id; 整理永远不该让它非空."""
     closed: bool = False
+    space: tuple[int, int] | None = None
+    """(总空间, 已用) 字节; 空 = 115 没给."""
     _ids: itertools.count[int] = field(default_factory=lambda: itertools.count(1000))
 
     # --- 搭建 ---
@@ -109,7 +111,8 @@ class FakeCloud115:
 
     async def account(self) -> Account:
         self._check("account")
-        return Account(user_id="1", user_name="tester")
+        total, used = self.space or (None, None)
+        return Account(user_id="1", user_name="tester", space_total=total, space_used=used)
 
     async def list_page(self, dir_id: str, offset: int, limit: int) -> Page:
         self._check("list_page")

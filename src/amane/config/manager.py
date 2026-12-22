@@ -707,55 +707,6 @@ class ProxyExit(SettingsModel):
         return checked
 
 
-class SurfsharkConfig(SettingsModel):
-    """(fork) 用 Surfshark 的多个节点访问不登录的网站. 说明见 ``docs/dev/proxy-pool.md``「Surfshark 节点」."""
-
-    private_key: str = Field(
-        default="",
-        description="Surfshark 的 WireGuard 私钥 (PrivateKey), 在 Surfshark 网站的手动设置里生成",
-        json_schema_extra={"x-secret": True},
-    )
-    address: str = Field(
-        default="10.14.0.2", description="隧道地址 (Address), 不带掩码; Surfshark 各节点相同, 一般不用修改"
-    )
-    enabled: bool = Field(
-        default=False,
-        description="有任务访问下面的网站时, 由本程序启动 mihomo 连接几个 Surfshark 节点, 和原线路轮流使用; 没有任务时自动断开",
-    )
-    sites: list[NodeSite] = Field(
-        default=["av_league"],
-        description="哪些网站使用这些节点",
-    )
-    node_count: int = Field(default=4, ge=1, le=16, description="同时使用几个节点")
-    total_multiple: float = Field(
-        default=3.0,
-        ge=1.0,
-        le=10.0,
-        description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变",
-    )
-    nodes: list[str] = Field(
-        default_factory=list,
-        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
-        description="优先使用的节点 (日本节点除外); 留空或数量不够时, 按负载从低到高自动挑选, 不选虚拟位置",
-    )
-    skip_nodes: list[str] = Field(
-        default_factory=list,
-        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
-        description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
-    )
-    idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
-
-    @field_validator("private_key", "address")
-    @classmethod
-    def _strip_account(cls, value: str) -> str:
-        return value.strip()
-
-    @field_validator("nodes", "skip_nodes")
-    @classmethod
-    def _tidy_nodes(cls, value: list[str]) -> list[str]:
-        return [code for code in dict.fromkeys(item.strip().lower() for item in value) if code]
-
-
 class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
@@ -1839,6 +1790,61 @@ class BrowserConfig(SettingsModel):
         return self
 
 
+class SurfsharkConfig(SettingsModel):
+    """(fork) Surfshark 账号的 WireGuard 密钥, 以及用多个节点访问不登录的网站的设置 (``enabled`` 起).
+
+    密钥由用到 Surfshark 的功能共用, 都经程序自带的 mihomo 连接. 说明见 ``docs/dev/proxy-pool.md``「Surfshark 节点」."""
+
+    private_key: str = Field(
+        default="",
+        json_schema_extra={"x-secret": True},
+        description=(
+            "Surfshark 的 WireGuard 私钥, 44 个字符, 各个城市通用. 在 Surfshark 网站的手动设置 (Manual setup) 里选 WireGuard 生成; "
+            "已经在别的软件里用着的, 复制那里的私钥即可"
+        ),
+    )
+    address: str = Field(
+        default="10.14.0.2",
+        description="Surfshark 分配的隧道地址, 就是它的配置文件里 Address 那一项 (不带 /16). 一般不用改",
+    )
+    enabled: bool = Field(
+        default=False,
+        description="有任务访问下面的网站时, 由本程序启动 mihomo 连接几个 Surfshark 节点, 和原线路轮流使用; 没有任务时自动断开",
+    )
+    sites: list[NodeSite] = Field(
+        default=["av_league"],
+        description="哪些网站使用这些节点",
+    )
+    node_count: int = Field(default=4, ge=1, le=16, description="同时使用几个节点")
+    total_multiple: float = Field(
+        default=3.0,
+        ge=1.0,
+        le=10.0,
+        description="一个网站的合计访问频率最多是单个 IP 的几倍, 原线路也计算在内. 每个 IP 自己的频率不变",
+    )
+    nodes: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
+        description="优先使用的节点 (日本节点除外); 留空或数量不够时, 按负载从低到高自动挑选, 不选虚拟位置",
+    )
+    skip_nodes: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
+        description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
+    )
+    idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
+
+    @field_validator("private_key", "address")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("nodes", "skip_nodes")
+    @classmethod
+    def _tidy_nodes(cls, value: list[str]) -> list[str]:
+        return [code for code in dict.fromkeys(item.strip().lower() for item in value) if code]
+
+
 class NetworkConfig(SettingsModel):
     proxy: str | None = Field(
         default=None,
@@ -1856,7 +1862,6 @@ class NetworkConfig(SettingsModel):
         description="无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用",
     )
     """(fork) 见 ``net/proxy_pool.py::ExitRouter.from_config`` 与 ``docs/dev/proxy-pool.md``「无账号站的默认出口」; 写法同站点的 ``proxy_exits``."""
-    surfshark: SurfsharkConfig = Field(default_factory=SurfsharkConfig)  # (fork)
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
@@ -1875,6 +1880,7 @@ class NetworkConfig(SettingsModel):
     rate_header_max_wait_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
     """(fork) 按响应头单次最多等多久 (秒); 站点说要等更久也只等这么久."""
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
+    surfshark: SurfsharkConfig = Field(default_factory=SurfsharkConfig)  # (fork)
 
     rate_limits: dict[str, Annotated[float, Field(gt=0, le=100)]] = Field(default_factory=dict)
     """主机名 → 每秒请求数. 优先级高于站点配置; 键规范化为小写主机名 (去掉协议、路径与端口), 与出站请求的限速查找同一写法."""
@@ -4451,6 +4457,50 @@ class Cloud115Config(SettingsModel):
         json_schema_extra={"x-secret": "url"},
         description="访问 115 用的代理; 空 = 直连",
     )
+    repack_downloads: int = Field(
+        default=5,
+        ge=1,
+        le=5,
+        description="后台重新打包时同时下载的线程数 (115 最多 5 个). 别的任务在用硬盘时自动减半",
+    )
+    repack_uploads: int = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="后台重新打包时同时上传的线程数 (115 的客户端最多 5 个, 实测 10 个也收). 别的任务在用硬盘时不降",
+    )
+    repack_daily_gb: int = Field(
+        default=0,
+        ge=0,
+        le=100_000,
+        description="后台重新打包 24 小时内最多上传多少 GB, 到了就等; 0 = 不限. 上传太多可能被 115 限制",
+    )
+    repack_folder: str = Field(
+        default="",
+        description=(
+            "后台重新打包的本机临时文件夹, 下载、解压、打包都在里面 (自动建一个 amane-repack 子文件夹). "
+            "必须是已存在的文件夹, 不能在媒体库里; 留空放在程序的数据文件夹里"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    repack_max_gb: int = Field(default=200, ge=1, le=100_000, description="临时文件夹最多占多少 GB")
+    repack_proxy: str | None = Field(
+        default=None,
+        json_schema_extra={"x-secret": "url"},
+        description="后台下载和上传用的代理; 空 = 用上面访问 115 的代理. 填了专用线路时不用它传文件",
+    )
+    repack_download_direct: bool = Field(
+        default=False,
+        description="后台下载不走代理或专用线路, 只有上传走; 直连下载够快时可以省一半流量",
+    )
+    repack_line_city: str = Field(
+        default="",
+        description=(
+            "后台打包的专用线路连 Surfshark 的哪个城市, 要先在「网络」里填 Surfshark 的密钥. 打包时由本程序连接、单独占一个临时端口, "
+            "用完就停, 不影响其他代理软件; 下载和上传都走它. 留空 = 用上面的代理. 不要选别的软件正在用的城市: 同一把密钥连同一个城市会互相断线"
+        ),
+        json_schema_extra={"x-widget": "SurfsharkNodePicker"},
+    )
 
     @field_validator("include_paths", "exclude_paths", "trusted_paths")
     @classmethod
@@ -4461,6 +4511,16 @@ class Cloud115Config(SettingsModel):
     @classmethod
     def _valid_folder_name(cls, value: str) -> str:
         return _cloud115_folder_name(value)
+
+    @field_validator("repack_folder")
+    @classmethod
+    def _strip_repack_folder(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("repack_line_city")
+    @classmethod
+    def _tidy_line_city(cls, value: str) -> str:
+        return value.strip().lower()
 
     @model_validator(mode="after")
     def _distinct_groups(self) -> Self:

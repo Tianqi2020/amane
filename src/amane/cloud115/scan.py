@@ -56,6 +56,14 @@ async def list_all(api: Cloud115Api, dir_id: str, page_size: int) -> list[Entry]
             return list(seen.values())
 
 
+async def ensure_folder(api: Cloud115Api, parent_id: str, name: str, page_size: int) -> tuple[str, bool]:
+    """``parent_id`` 下叫 ``name`` 的文件夹的 id, 没有就建; 第二项表示是不是新建的."""
+    for entry in await list_all(api, parent_id, page_size):
+        if entry.is_dir and entry.name == name:
+            return entry.id, False
+    return await api.mkdir(parent_id, name), True
+
+
 def listed_entries(entries: Iterable[Entry], dir_path: str, classifier: Classifier, scope: Scope) -> list[ListedEntry]:
     """一个目录的内容里要写进索引的: 范围内的文件, 以及全部子文件夹 (范围外的标 ``excluded``, 不再往下列)."""
     return [

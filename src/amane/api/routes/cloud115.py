@@ -111,6 +111,8 @@ class _Lookup:
     scope: Scope
     versions: Versions
     marks: dict[str, FileMark]
+    checked: set[str]
+    """重新打包时核实过内容的新包."""
 
 
 async def _lookup(repo: RepoDep, config: ConfigDep, rows: list[FileRow] | None = None) -> _Lookup:
@@ -121,6 +123,7 @@ async def _lookup(repo: RepoDep, config: ConfigDep, rows: list[FileRow] | None =
         scope=Scope.from_config(cfg),
         versions=Versions.from_config(cfg),
         marks=await repo.cloud115_marks({row.id for row in rows} if rows is not None else None),
+        checked=await repo.cloud115_checked_packs({row.id for row in rows}) if rows is not None else set(),
     )
 
 
@@ -148,12 +151,18 @@ def _item(row: FileRow, lookup: _Lookup) -> Cloud115FileItem:
         cd=row.cd,
         hold=row.hold,
         verified=located.verified,
+        checked=row.id in lookup.checked,
         version=located.version.folder if is_film and located.version is not None else None,
         picked_version=mark.version if mark is not None else None,
         origin=located.origin if located.origin != row.path else None,
         metadata_ids=[film.metadata_id for film in lookup.films.get(row.match_key or "", [])],
         folder_url=_FOLDER_URL.format(cid=row.parent_id),
     )
+
+
+def _trust(item: Cloud115FileItem) -> int:
+    """排序用: 已核实的在最前, 来源可信的其次."""
+    return 0 if item.checked else 1 if item.verified else 2
 
 
 @router.get("/status")
@@ -385,7 +394,8 @@ async def cloud115_account(config: ConfigDep) -> Cloud115Account:
 # --- 盘点与整理 ---
 
 
-async def _require_idle(repo: RepoDep, config: ConfigDep) -> None:
+async def require_idle(repo: RepoDep, config: ConfigDep) -> None:
+    """盘点、整理、试传同一时间只能有一个, 且要先登录."""
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY])
     if active:
         raise HTTPException(status_code=409, detail="已有盘点或整理任务在排队或运行")
@@ -411,10 +421,10 @@ async def _stop_scan(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> N
     raise HTTPException(status_code=409, detail="盘点还在收尾, 过几秒再试")
 
 
-async def _submit(
+async def submit(
     repo: RepoDep, config: ConfigDep, task_type: TaskType, payload: Cloud115ScanPayload | Cloud115ApplyPayload
 ) -> Cloud115TaskSubmitted:
-    await _require_idle(repo, config)
+    await require_idle(repo, config)
     task = await repo.create_task_if_none_active(
         task_type,
         payload,
@@ -435,15 +445,15 @@ async def cloud115_scan(
         raise HTTPException(status_code=422, detail=NO_SCOPE_TEXT)
     if req.restart:
         await _stop_scan(repo, config, runtime)
-        await _require_idle(repo, config)
+        await require_idle(repo, config)
         await repo.cloud115_abandon_scan()
     elif req.only_new or req.path is not None:
         if req.path is not None and not Scope.from_config(config.hot.cloud115).covers(req.path):
             raise HTTPException(status_code=422, detail="这个文件夹不在整理范围里")
-        await _require_idle(repo, config)
+        await require_idle(repo, config)
         if not await repo.cloud115_partial_scan(req.path):
             raise HTTPException(status_code=409, detail="上次盘点还没做完: 先把它做完, 才能只列一部分")
-    return await _submit(repo, config, TaskType.CLOUD115_SCAN, Cloud115ScanPayload())
+    return await submit(repo, config, TaskType.CLOUD115_SCAN, Cloud115ScanPayload())
 
 
 @router.post("/scan/stop", status_code=204)
@@ -469,7 +479,7 @@ async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: Confi
     if latest is None or not latest.completed:
         raise HTTPException(status_code=409, detail="盘点还没做完: 先把盘点做完再整理")
     payload = Cloud115ApplyPayload(kinds=list(dict.fromkeys(req.kinds)), until_done=req.until_done)
-    return await _submit(repo, config, TaskType.CLOUD115_APPLY, payload)
+    return await submit(repo, config, TaskType.CLOUD115_APPLY, payload)
 
 
 @router.post("/batches/{batch}/undo", status_code=202)
@@ -480,7 +490,7 @@ async def cloud115_undo(batch: int, repo: RepoDep, config: ConfigDep) -> Cloud11
         raise HTTPException(status_code=404, detail="没有这一批整理")
     if all(op.status == Cloud115OpStatus.UNDONE for op in ops):
         raise HTTPException(status_code=409, detail="这一批已经全部撤销了")
-    return await _submit(repo, config, TaskType.CLOUD115_APPLY, Cloud115ApplyPayload(undo_batch=batch))
+    return await submit(repo, config, TaskType.CLOUD115_APPLY, Cloud115ApplyPayload(undo_batch=batch))
 
 
 def _batch_item(summary: BatchSummary) -> Cloud115BatchItem:
@@ -559,7 +569,7 @@ async def cloud115_files(
 
 @router.patch("/files/{file_id}")
 async def cloud115_annotate(
-    file_id: str, req: Cloud115FileAnnotation, repo: RepoDep, config: ConfigDep
+    file_id: str, req: Cloud115FileAnnotation, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
 ) -> Cloud115FileItem:
     """手动认领番号 (空串 = 不是影片) / 撤销认领 / 标「不整理」 / 选来源."""
     if req.clear_manual and req.manual_number is not None:
@@ -574,6 +584,8 @@ async def cloud115_annotate(
     )
     if row is None:
         raise HTTPException(status_code=404, detail="索引里没有这个文件 (重新盘点后再试)")
+    if runtime.cloud115_repack is not None:  # 来源、番号定了新包的位置与名字
+        runtime.cloud115_repack.touch()
     return _item(row, await _lookup(repo, config, [row]))
 
 
@@ -586,7 +598,9 @@ _JUNK_REASON = {
 def _delete_item(step: DeleteStep, lookup: _Lookup) -> Cloud115PlanItem:
     if step.keeper is not None:
         return Cloud115PlanItem(
-            file=_item(step.file, lookup), reason=Cloud115PlanReason.IDENTICAL, keeper_path=step.keeper.path
+            file=_item(step.file, lookup),
+            reason=Cloud115PlanReason.IN_PACK if step.in_pack else Cloud115PlanReason.IDENTICAL,
+            keeper_path=step.keeper.path,
         )
     # 垃圾都是同一套规则分出来的 (规则变了会先重分类), 不会没有命中
     hit = step.junk
@@ -709,7 +723,7 @@ async def cloud115_movie(metadata_id: int, repo: RepoDep, config: ConfigDep) -> 
         number=number,
         logged_in=load_session(config.cold.data_dir) is not None,
         scanned=scanned,
-        files=sorted(files, key=lambda item: not item.verified),
+        files=sorted(files, key=_trust),
     )
 
 
@@ -729,7 +743,7 @@ async def cloud115_originals(
     return [
         Cloud115NumberOriginals(
             number=number,
-            files=sorted((_item(row, lookup) for row in films[key]), key=lambda item: not item.verified),
+            files=sorted((_item(row, lookup) for row in films[key]), key=_trust),
         )
         for number, key in keys.items()
         if key in films

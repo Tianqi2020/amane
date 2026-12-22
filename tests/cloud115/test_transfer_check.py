@@ -121,6 +121,18 @@ async def test_check_passes_and_leaves_only_recycled_files(rig: Rig) -> None:
     assert rig.cloud.dirs() == {"/别的", "/归档", "/归档/打包暂存"}
 
 
+async def test_speed_starts_after_every_file_is_registered(rig: Rig) -> None:
+    """测速不含向 115 的接口排队: 几个文件都登记完才一起传, 下载地址都取好才一起下. 看最后一轮 (8 个文件)."""
+    await rig.make().run()
+    requests = rig.cloud.server.requests
+    last_link = max(index for index, name in enumerate(requests) if name == "downurl")
+    before = max(index for index, name in enumerate(requests[:last_link]) if name == "cdn")
+    last_round = requests[before + 1 : last_link + 1]
+    assert last_round.count("downurl") == 8
+    registering = last_round[: max(index for index, name in enumerate(last_round) if name == "init")]
+    assert registering.count("bucket") < 8  # 只有各文件的开始请求, 还没有传数据
+
+
 async def test_check_reports_corrupt_download(rig: Rig) -> None:
     rig.cloud.server.corrupt = True
     report = await rig.make().run()
