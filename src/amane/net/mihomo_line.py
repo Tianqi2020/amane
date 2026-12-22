@@ -134,7 +134,15 @@ class MihomoLine:
 
     def said(self) -> str:
         """最后一行输出, 去掉密钥与节点地址."""
-        text = next((line for line in reversed(self._output) if line), "没有输出")
+        return self._hide(next((line for line in reversed(self._output) if line), "没有输出"))
+
+    def complaint(self) -> str | None:
+        """最后一条警告或错误; 没有为空. 启动成功之类的消息不算."""
+        marks = ("level=warning", "level=error", "level=fatal")
+        line = next((line for line in reversed(self._output) if any(mark in line for mark in marks)), None)
+        return self._hide(line) if line is not None else None
+
+    def _hide(self, text: str) -> str:
         for secret in self._secrets:
             text = text.replace(secret, "***")
         return text[:300]
@@ -256,7 +264,9 @@ async def _ready(
         if problem is None:
             return None
         await asyncio.sleep(0.2)
-    return f"{problem}, {line.said()}" if line.alive else f"mihomo 一启动就退出了: {line.said()}"
+    if not line.alive:
+        return f"mihomo 一启动就退出了: {line.said()}"
+    return f"{problem}; {line.complaint() or '私钥不对、节点停用或网络不通都会这样'}"
 
 
 @asynccontextmanager

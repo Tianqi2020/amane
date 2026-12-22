@@ -14,7 +14,7 @@ import pytest
 from amane.llm.service_process import pid_alive
 from amane.net.mihomo_line import LineError, drop_leftover, mihomo_line
 
-from .fake_mihomo import BROKEN, DEAF, GOOD, PRIVATE_KEY, node
+from .fake_mihomo import BROKEN, COMPLAINING, DEAF, GOOD, PRIVATE_KEY, node
 
 if TYPE_CHECKING:
     from .fake_mihomo import Mihomo
@@ -81,7 +81,11 @@ async def test_line_tries_each_address_until_one_really_connects(mihomo: Mihomo,
 
 @pytest.mark.parametrize(
     ("server", "says"),
-    [pytest.param(BROKEN, "一启动就退出了: fatal", id="起不来"), pytest.param(DEAF, "Timeout", id="连不通")],
+    [
+        pytest.param(BROKEN, "一启动就退出了: fatal", id="起不来"),
+        pytest.param(DEAF, "Timeout; 私钥不对、节点停用", id="连不通"),
+        pytest.param(COMPLAINING, "Timeout; .*level=error .*handshake", id="连不通且说了原因"),
+    ],
 )
 @pytest.mark.asyncio
 async def test_line_that_never_connects_says_why_without_secrets(
