@@ -463,6 +463,7 @@
     "viewAll": "查看全部 {{count}} 位",
     "identity": {
       "title": "资料来源核对",
+      "openPage": "打开该站页面",
       "suspect": "疑似错人",
       "unverified": "页面主名无佐证,未采用,待核实",
       "conflict": "取值冲突待审",
@@ -477,7 +478,8 @@
         "foreign": "作品零重合,未采用",
         "suspect": "疑似错人,未采用",
         "held": "页面主名无佐证,未采用",
-        "unchecked": "未核对,未采用"
+        "unchecked": "未核对,未采用",
+        "unused": "无作品可对照,未采用"
       }
     },
     "importImage": {

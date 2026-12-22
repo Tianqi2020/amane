@@ -18,14 +18,23 @@ class ActorSiteBackfillRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return {str(site) for site in (await session.exec(select(ActorSiteBackfill.site))).all()}
 
+    async def site_backfill_origins(self) -> dict[str, str]:
+        """已记录的站 → ``baseline`` / ``backfill``."""
+        async with self._session() as session:
+            rows = await session.exec(select(ActorSiteBackfill.site, ActorSiteBackfill.origin))
+            return {str(site): str(origin) for site, origin in rows.all()}
+
     async def record_site_backfill(self, site: str, *, origin: str, actors: int, now: datetime) -> None:
-        """记一个站已处理 (已有记录不覆盖: 重复调用不改首次的时间与人数)."""
+        """记一个站已处理 (已有记录不覆盖: 重复调用不改首次的时间与人数); 唯一例外是 ``baseline`` 改成真补过的 ``backfill``."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
+            stmt = sqlite_insert(ActorSiteBackfill).values(site=site, origin=origin, actors=actors, queued_at=now)
             await session.exec(  # type: ignore[call-overload]
-                sqlite_insert(ActorSiteBackfill)
-                .values(site=site, origin=origin, actors=actors, queued_at=now)
-                .on_conflict_do_nothing(index_elements=["site"])
+                stmt.on_conflict_do_update(
+                    index_elements=["site"],
+                    set_={"origin": origin, "actors": actors, "queued_at": now},
+                    where=(col(ActorSiteBackfill.origin) == "baseline") & (stmt.excluded.origin != "baseline"),
+                )
             )
             await session.commit()
 

@@ -29,6 +29,7 @@ from ..forum.auto import ForumAuto  # (fork)
 from ..forum.hub import ForumHub  # (fork)
 from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
+from ..handlers.actor_first_fetch import note_past_first_fetch_failures  # (fork)
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.actor_site_backfill import queue_avbase_credit_backfill, sync_new_profile_sites
 from ..handlers.discard_keys import backfill_discard_key_ids
@@ -605,6 +606,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     try:  # 新增 / 新启用的资料站对存量演员补抓一次 (之后的变化由演员站点重排调度每轮检查)
         with as_system_origin():  # 启动补抓是系统自动排的: 归当天「系统任务」组, 不进手动零散组
             await sync_new_profile_sites(repo, hot, factory)
+            await note_past_first_fetch_failures(repo, sources_runtime.get_store(), hot.actor_scraping.profile_sites)
             await queue_avbase_credit_backfill(repo, hot)  # avbase 旧快照补作品署名 (只一次); 补齐后由最新艺名规则定名
     except Exception:
         logger.warning("actor site backfill failed", exc_info=True)

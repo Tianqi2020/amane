@@ -123,6 +123,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
     ),
+    RuleChange(
+        id="PR366",
+        title="演员性别依据与 sougouwiki 素人版作品表",
+        effective_at=datetime(2026, 12, 22, 5, 10, 34, tzinfo=UTC),
+        commit="bf806108",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,

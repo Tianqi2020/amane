@@ -15,6 +15,7 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ...aggregate.actor_identity_rules import FEMALE_CAST_EVIDENCE  # (fork)
 from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names, live_web_cast_lists
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language, NameKind
@@ -110,7 +111,7 @@ FILM_CAST_GENDER_SOURCE = "film_cast"
 FILM_SIDE_GENDER_PREFIX = "film_side:"
 """影片侧推断出的女性依据 (DMM 女优编号 / 官方出演者栏 / JavLibrary 演员栏) 写进 ``field_sources['gender']`` 时加的前缀: 它们来自影片名单,
 不是演员资料站对这个人的证实, 同样按「未证实」看 (角色名保护、官方名单对账都不能把它当成查得到的真人)."""
-FILM_SIDE_GENDER_EVIDENCE = frozenset({"dmm_actress_id", "official_cast", "javlibrary_cast"})
+FILM_SIDE_GENDER_EVIDENCE = frozenset({"dmm_actress_id", "official_cast", "javlibrary_cast", FEMALE_CAST_EVIDENCE})
 """``infer_gender`` 里影片侧依据的名字; 没加前缀的存量记录也按未证实看."""
 
 

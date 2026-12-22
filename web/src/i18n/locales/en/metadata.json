@@ -488,6 +488,7 @@
     "viewAll_other": "View all {{count}}",
     "identity": {
       "title": "Source identity check",
+      "openPage": "Open the page on this site",
       "suspect": "Possible wrong person",
       "unverified": "Page name not corroborated, not used, needs review",
       "conflict": "Conflicting values (pending review)",
@@ -501,7 +502,8 @@
         "foreign": "No overlapping works, not used",
         "suspect": "Possibly another person, not used",
         "held": "Page name not corroborated, not used",
-        "unchecked": "Unverified, not used"
+        "unchecked": "Unverified, not used",
+        "unused": "No works to compare, not used"
       },
       "trusted_one": "Trusted; {{count}} item restored",
       "trusted_other": "Trusted; {{count}} items restored"
