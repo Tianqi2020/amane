@@ -787,24 +787,33 @@ class TestTurns:
     async def test_films_take_turns_and_waiting_for_a_turn_does_not_use_up_the_budget(
         self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # 一部自己用约 0.5 秒; 后一部从开始算要 1 秒. 两边各留 0.25 秒, 负载高的 CI 机器上定时器醒得晚也不误判
-        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", 0.75)
+        # 名额先被别的片占住, 占得比预算久; 轮到之后一部自己只用约 0.1 秒, 离预算还有近 2 秒, CI 机器再慢也不误判
+        budget = 2.0
+        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", budget)
         fake = FakeWeb()
         answer = fake.get_json
 
         async def slow_answer(url: str, **kw: object) -> Any:
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.05)
             return await answer(url, **kw)
 
         fake.get_json = slow_answer  # type: ignore[method-assign]
         reports = [ExtrafanartReport(), ExtrafanartReport()]
 
-        got = await asyncio.gather(
+        turn = ast._ADMISSIONS[web_of(fake)] = asyncio.Semaphore(1)
+        await turn.acquire()
+        films_done = asyncio.gather(
             *(
                 self.fallback(resource_store, fake, cid, report)
                 for cid, report in zip(("aaa00001", "bbb00002"), reports, strict=True)
             )
         )
+        try:
+            await asyncio.sleep(budget + 0.2)
+            assert fake.queries == []  # 没轮到就没开始查
+        finally:
+            turn.release()
+        got = await films_done
 
         assert [len(paths) for paths in got] == [2, 2]
         assert all(r.archive_stop is None for r in reports)
