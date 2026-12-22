@@ -628,7 +628,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         emitter_task = asyncio.create_task(run_random_logging())
 
     janitor_task = asyncio.create_task(
-        TrashJanitor(repo, config, library_locks, sources_purger=sources_purger).run_forever()
+        TrashJanitor(repo, config, library_locks, sources_purger=sources_purger, alerts=alerts).run_forever()
     )
 
     performer_flag_task = asyncio.create_task(  # (fork)

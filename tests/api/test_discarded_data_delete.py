@@ -11,7 +11,9 @@ import pytest
 import pytest_asyncio
 
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
+from amane.db.holds import HoldReason
 from amane.db.models import FacetKind
+from amane.db.repos import HoldEntry
 from amane.enums import TaskType
 from amane.handlers import DiscardRestorePayload
 from amane.lineage.runtime import get_store as get_lineage_store
@@ -431,3 +433,28 @@ async def test_resource_fetches_referenced_by_hash_elsewhere_are_kept(client: As
 
     async with conn.execute("SELECT url FROM resource_fetches") as cur:
         assert [r[0] async for r in cur] == ["https://i/shared.jpg"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_startup_leaves_held_entries_pending(
+    client: AsyncClient, world: _World, app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert world.gone.id is not None
+    with monkeypatch.context() as patch:
+        patch.setattr("amane.lineage.store.LineageStore.delete_film_records", _boom)
+        response = await client.delete(f"metadata/{world.gone.id}/discarded-data")
+    assert response.status_code == 200 and response.json()["lineage_error"]
+    pending = world.store.data_dir / PENDING_FILE
+    before = pending.read_text(encoding="utf-8")
+    await world.repo.add_processing_holds([HoldEntry(world.gone.number, HoldReason.OTHER)], initialize=True)
+
+    runtime = app.state.runtime
+    stores = DeleteStores(runtime.lineage_store, runtime.sources_store)
+    await finish_pending_deletes(world.repo, world.store, stores)
+    assert pending.read_text(encoding="utf-8") == before
+
+    hold = (await world.repo.list_processing_holds())[0]
+    assert hold.id is not None
+    await world.repo.release_processing_hold(hold.id, "x")
+    await finish_pending_deletes(world.repo, world.store, stores)
+    assert not pending.exists()

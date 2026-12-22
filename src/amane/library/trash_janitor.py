@@ -40,6 +40,8 @@ class PurgeSummary:
     """清理掉的字节数."""
     failed: list[str] = field(default_factory=list)
     """没清理掉的批次及原因."""
+    kept: list[str] = field(default_factory=list)
+    """(fork) 因暂停处理标记没有自动清的批次名, 由人处理."""
 
 
 def _remove_batch(batch_dir: Path) -> None:
@@ -89,6 +91,7 @@ def purge_expired(
         manifest = read_manifest(child)
         if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
             if keep is not None and keep(batch_originals(child)):  # (fork) 里面有暂停处理的片: 不自动永久删除
+                summary.kept.append(child.name)
                 continue
             batches.append((manifest.started_at, child))
     batches.sort(key=lambda item: (item[0], item[1].name))

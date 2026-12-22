@@ -310,6 +310,10 @@
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
       "body": "The settings use a browser backend that needs {{package}}, but it is not installed (a plain `uv sync` removes the browser extra). Fix: {{fix}}. Challenge solving will fail until then."
+    },
+    "holdTrashKept": {
+      "title": "Trash batches not cleaned automatically: {{library}}",
+      "body": "While holds are active, batches that belong to held films or cannot be identified ({{batches}}) are not purged automatically. Handle them on the library cleanup page: {{detail}}"
     }
   },
   "dictField": {

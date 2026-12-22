@@ -548,5 +548,7 @@ async def finish_pending_deletes(repo: Repository, store: ResourceStore, stores:
         if present:
             pending = [e for e in pending if e["id"] not in present]
             await asyncio.to_thread(_save_pending, store.data_dir, pending)
-        await _cleanup(repo, store, stores, pending, report, before=cutoffs)
+        held = await repo.held_numbers([str(e["number"]) for e in pending])  # (fork) 暂停处理的留在清单里不删
+        if due := [e for e in pending if str(e["number"]) not in held]:
+            await _cleanup(repo, store, stores, due, report, before=cutoffs)
         return report

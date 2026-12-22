@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -120,6 +120,13 @@ class ProcessingHeld(RuntimeError):
 def paths_touch_holds(paths: Iterable[str], keys: frozenset[str]) -> bool:
     """这些路径的任一段 (文件名或目录名) 是否命中 ``keys``."""
     return any(touches(number, keys) for path in paths for number in path_numbers(path))
+
+
+def keeps_trash_batch(originals: Sequence[str], keys: frozenset[str]) -> bool:
+    """回收批次能不能自动永久删除的反面: 有生效标记时, 含暂停的片、有认不出番号的路径、或没有台账的批次都留给人处理."""
+    if not keys:
+        return False
+    return not originals or paths_touch_holds(originals, keys) or not all(map(path_recognized, originals))
 
 
 @dataclass(frozen=True, slots=True)

@@ -37,6 +37,10 @@ CODE_MISSING_DEPENDENCY = "missing_dependency"
 """设置里用到的浏览器后端缺可选依赖: ``params = {"package": 包名, "fix": 修复命令}``."""
 
 
+CODE_PROCESSING_HOLD_TRASH_KEPT = "processing_hold_trash_kept"
+"""(fork) 暂停处理中, 回收目录有批次没自动清: ``params = {"library": 库名, "count": 批次数, "detail": 批次名}``."""
+
+
 @dataclass(frozen=True, slots=True)
 class SystemAlert:
     key: str
