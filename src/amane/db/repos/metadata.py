@@ -1674,6 +1674,35 @@ class MetadataRepoMixin(RepositoryMixinBase):
             )
             await session.commit()
 
+    async def retire_discard_packs(self, ids: Collection[int]) -> int:
+        """(fork) 用户确认这些包在 115 上已删除: 记退役时间, 不删行."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            result = await session.exec(
+                update(DiscardPack)
+                .where(col(DiscardPack.id).in_(list(ids)), col(DiscardPack.retired_at).is_(None))
+                .values(retired_at=_utcnow())
+            )
+            await session.commit()
+            return result.rowcount
+
+    async def import_discard_packs(self, packs: Sequence[DiscardPack]) -> int:
+        """(fork) 导入的包登记: 缺的补上 (按路径加钥匙认), 已有的不动. 返回新增行数."""
+        added = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            seen = {
+                (row.path, row.key_id or row.password_id) for row in (await session.exec(select(DiscardPack))).all()
+            }
+            for pack in packs:
+                identity = (pack.path, pack.key_id or pack.password_id)
+                if identity not in seen:
+                    seen.add(identity)
+                    session.add(pack)
+                    added += 1
+            await session.commit()
+        return added
+
     async def set_internal_pack_state(self, number: str, variant: str, state: str) -> None:
         """(fork) 这部片的 ``.internal`` 登记行在 ``active`` / ``restore_pending`` 之间切换 (被替换的旧行不动)."""
         async with self._write_session() as session:

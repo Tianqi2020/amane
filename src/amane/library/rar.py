@@ -148,13 +148,16 @@ class RarTool:
         )
         return parse_listing(run.output)
 
-    def extract(self, archive: Path, dest_dir: Path, *, cancel: threading.Event, timeout: float) -> RarRun:
+    def extract(
+        self, archive: Path, dest_dir: Path, *, cancel: threading.Event, timeout: float, members: Sequence[str] = ()
+    ) -> RarRun:
         """``rar x``: 解压到 ``dest_dir`` (已存在, 应为空目录); 不覆盖已有文件."""
         destination = os.path.join(dest_dir, "")  # noqa: PTH118 - 要结尾带分隔符的字符串, rar 才把它当目录
         return self._run(
             "x",
-            ["-idq", "-o-", self._read_password_switch()],
-            [str(archive), destination],
+            # 只取指定成员时丢掉包内路径 (``-ep``), 写不到目录外面
+            ["-idq", "-o-", *(["-ep"] if members else []), self._read_password_switch()],
+            [str(archive), *members, destination],
             cancel=cancel,
             timeout=timeout,
         )

@@ -12,7 +12,7 @@ from ..db.discard import DiscardedArchive, DiscardRecord
 
 if TYPE_CHECKING:
     from ..config import DiscardConfig
-    from ..db.models import Metadata
+    from ..db.models import DiscardPack, Metadata
     from ..db.repository import Repository
 
 _FIELDS = {
@@ -62,8 +62,8 @@ async def backfill_discard_key_ids(repo: Repository, config: DiscardConfig) -> i
     return changed
 
 
-async def pack_key_usage(repo: Repository, config: DiscardConfig) -> dict[str, dict[DiscardPackKind, int]]:
-    """钥匙编号 -> 各种包里还有多少个在用它. 按包登记数 (删掉弃置片数据后仍在); 只有指纹的旧行按指纹认钥匙."""
+async def packs_by_key(repo: Repository, config: DiscardConfig) -> dict[str, list[DiscardPack]]:
+    """钥匙编号 -> 用它的包登记 (含已退役). 只有指纹的旧行按指纹认钥匙."""
     packs = await repo.list_discard_packs()
     fingerprints = {p.password_id for p in packs if p.key_id is None and p.password_id is not None}
 
@@ -77,11 +77,21 @@ async def pack_key_usage(repo: Repository, config: DiscardConfig) -> dict[str, d
         return found
 
     by_fingerprint = await asyncio.to_thread(resolve)
-    usage: dict[str, dict[DiscardPackKind, int]] = {}
+    owned: dict[str, list[DiscardPack]] = {}
     for pack in packs:
         key_id = pack.key_id or by_fingerprint.get(pack.password_id or "")
         if key_id is not None:
-            counts = usage.setdefault(key_id, {})
-            kind = DiscardPackKind(pack.kind)
-            counts[kind] = counts.get(kind, 0) + 1
+            owned.setdefault(key_id, []).append(pack)
+    return owned
+
+
+async def pack_key_usage(repo: Repository, config: DiscardConfig) -> dict[str, dict[DiscardPackKind, int]]:
+    """钥匙编号 -> 各种包里还有多少个在用它. 按包登记数 (删掉弃置片数据后仍在), 已退役的不算."""
+    usage: dict[str, dict[DiscardPackKind, int]] = {}
+    for key_id, packs in (await packs_by_key(repo, config)).items():
+        for pack in packs:
+            if pack.retired_at is None:
+                counts = usage.setdefault(key_id, {})
+                kind = DiscardPackKind(pack.kind)
+                counts[kind] = counts.get(kind, 0) + 1
     return usage
