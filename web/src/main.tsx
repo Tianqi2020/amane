@@ -17,6 +17,7 @@ import { createRoot } from "react-dom/client";
 
 import { client } from "@/client/client.gen";
 import { LoginGate } from "@/components/auth/login-gate";
+import { NotFound } from "@/components/not-found"; // (fork)
 import { RouteError } from "@/components/route-error"; // (fork)
 import { ConfirmHost } from "@/lib/confirm";
 import { apiFetch, AUTH_EXPIRED_EVENT } from "@/lib/api-token";
@@ -76,6 +77,7 @@ const router = createRouter({
   scrollRestoration: true,
   defaultPreload: "intent",
   defaultErrorComponent: RouteError, // (fork)
+  defaultNotFoundComponent: NotFound, // (fork)
 });
 
 declare module "@tanstack/react-router" {

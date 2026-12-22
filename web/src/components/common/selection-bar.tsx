@@ -9,6 +9,8 @@ export interface SelectionBarProps {
   hint?: ReactNode;
   /** 常驻批量动作; 无选中时由调用方 `disabled`. */
   children?: ReactNode;
+  /** (fork) 无选中时也有可用的按钮 (如「全选」), 窄屏照常显示. */
+  usableWhenEmpty?: boolean;
 }
 
 /**
@@ -16,11 +18,16 @@ export interface SelectionBarProps {
  * 不因选中态增删整行, 避免把下方表格顶下去. 窄屏是例外: 无选中时整条不渲染 — 按钮本就全部禁用, 那一行
  * 只是占位.
  */
-export function SelectionBar({ count, hint, children }: SelectionBarProps) {
+export function SelectionBar({
+  count,
+  hint,
+  children,
+  usableWhenEmpty = false,
+}: SelectionBarProps) {
   const { t } = useTranslation("common");
   const narrowViewport = useNarrowViewport();
 
-  if (narrowViewport && count === 0) {
+  if (narrowViewport && count === 0 && !usableWhenEmpty) {
     return null;
   }
 

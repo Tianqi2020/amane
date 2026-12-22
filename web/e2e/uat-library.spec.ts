@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "./support/fixtures";
-import { movie } from "./support/manifest";
+import { facetId, movie, seriesNumbers } from "./support/manifest";
 import { settle, shownNumbers } from "./support/page";
 
 /** UAT · 片库: 找片、收藏、批量弃置、默认视图. 会改数据, 用自己的后端. */
@@ -72,7 +72,7 @@ test.describe("批量弃置", () => {
 
   async function pickInPosters(page: Page): Promise<void> {
     await page.goto("/meta");
-    await page.getByRole("button", { name: "选择", exact: true }).click();
+    await page.getByRole("button", { name: "多选", exact: true }).click();
     for (const number of PICKED) {
       await page.getByRole("checkbox", { name: `选择 ${number}` }).click();
     }
@@ -111,6 +111,80 @@ test.describe("批量弃置", () => {
     await expect(page.getByRole("button", { name: "批量弃置" })).toBeDisabled();
     await page.goto("/tasks");
     await expect(page.locator("main").getByText(/弃置/).first()).toBeVisible();
+  });
+});
+
+test.describe("按系列批量弃置", () => {
+  const SERIES = "系列 1";
+  const main = (page: Page) => page.locator("main");
+  const discard = (page: Page) => page.getByRole("button", { name: "批量弃置", exact: true });
+  const dialogOf = (page: Page) => page.getByRole("dialog", { name: "批量弃置影片" });
+
+  test("系列页签 · 海报: 一次选中整个系列, 退出多选就清空", async ({ page, manifest }) => {
+    const numbers = seriesNumbers(manifest, SERIES);
+    await page.goto("/meta?tab=series");
+    await page.getByRole("button", { name: "多选", exact: true }).click();
+    const whole = page.getByRole("checkbox", { name: `选择系列「${SERIES}」` });
+    await whole.click();
+    await expect(main(page).getByText(`已选 ${numbers.length} 项`)).toBeVisible();
+    // 去掉一部后变半选, 再点补齐.
+    await page.getByRole("checkbox", { name: `选择 ${numbers[0] ?? ""}`, exact: true }).click();
+    await expect(whole).toHaveJSProperty("indeterminate", true);
+    await whole.click();
+    await discard(page).click();
+    for (const number of numbers) {
+      await expect(dialogOf(page).getByRole("checkbox", { name: number })).toBeVisible();
+    }
+    await dialogOf(page).getByRole("button", { name: "取消" }).click();
+    await page.getByRole("button", { name: "退出多选", exact: true }).click();
+    await page.getByRole("button", { name: "多选", exact: true }).click();
+    await expect(main(page).getByText(/已选/)).toHaveText("已选 0 项");
+  });
+
+  test("系列页签 · 列表: 勾选系列后弹窗列出它们的全部影片, 换搜索条件就清空", async ({
+    page,
+    manifest,
+  }) => {
+    const names = Object.keys(manifest.facets.series);
+    await page.goto("/meta?tab=series&view=list");
+    await page.getByRole("checkbox", { name: "全选本页系列" }).click();
+    const numbers = names.flatMap((name) => seriesNumbers(manifest, name));
+    await expect(main(page).getByText(`这些系列共 ${numbers.length} 部影片`)).toBeVisible();
+    await discard(page).click();
+    for (const number of numbers) {
+      await expect(dialogOf(page).getByRole("checkbox", { name: number })).toBeVisible();
+    }
+    await dialogOf(page).getByRole("button", { name: "取消" }).click();
+    await main(page).getByPlaceholder("搜索系列名…").fill(SERIES);
+    await expect(main(page).getByText(/已选/)).toHaveText("已选 0 项");
+    await expect(discard(page)).toBeDisabled();
+  });
+
+  test("系列详情: 全选后在弹窗里只留一部, 只提交这一部", async ({ page, manifest }) => {
+    const numbers = seriesNumbers(manifest, SERIES);
+    const kept = numbers.find((number) => {
+      const film = movie(manifest, number);
+      return film.library_ids.length > 0 && !film.discarded;
+    });
+    if (kept === undefined) throw new Error(`合成数据的「${SERIES}」里没有能弃置的影片`);
+    await page.goto(`/catalog/series/${facetId(manifest, "series", SERIES)}`);
+    await page.getByRole("button", { name: "多选", exact: true }).click();
+    await page.getByRole("button", { name: `全选这 ${numbers.length} 部` }).click();
+    await discard(page).click();
+    const dialog = dialogOf(page);
+    for (const number of numbers) {
+      const box = dialog.getByRole("checkbox", { name: number });
+      if (number !== kept && (await box.isEnabled())) await box.click();
+    }
+    const request = page.waitForRequest(
+      (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/discard/batch"),
+    );
+    await dialog.getByRole("button", { name: "弃置 1 部" }).click();
+    expect((await request).postDataJSON().items).toEqual([
+      expect.objectContaining({ metadata_id: movie(manifest, kept).id }),
+    ]);
+    await expect(dialog).toBeHidden();
+    await expect(main(page).getByText(/已选/)).toHaveText("已选 0 项");
   });
 });
 

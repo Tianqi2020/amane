@@ -23,7 +23,6 @@ import {
   IconChevronDown,
   IconChevronUp,
   IconDots,
-  IconFileText,
   IconFilter,
   IconLanguageOff,
   IconPlugConnectedX,
@@ -63,7 +62,6 @@ import { ConnectionTasksHint } from "@/components/connections/connection-alert";
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
-import { useDiscardMovieNfo } from "@/components/metadata/discard-movie-nfo-card"; // (fork)
 import { SchedulesPage } from "@/components/schedule/schedules-page"; // (fork)
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
 import { TabToolbar } from "@/components/common/tab-toolbar"; // (fork)
@@ -121,7 +119,6 @@ function TasksRoute() {
   const { tab, view } = Route.useSearch();
   const queryClient = useQueryClient();
   const [submitOpen, setSubmitOpen] = useState(false);
-  const discardNfo = useDiscardMovieNfo(); // (fork) 原在设置页「弃置」一节
   const [batchOpen, setBatchOpen] = useState(false);
   const [template, setTemplate] = useState("");
   const [preview, setPreview] = useState<string[]>([]);
@@ -261,13 +258,6 @@ function TasksRoute() {
                 <Menu.Item leftSection={<IconPlus size={14} />} onClick={() => setSubmitOpen(true)}>
                   {t("common:actions.submit")}
                 </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconFileText size={14} />}
-                  disabled={discardNfo.pending}
-                  onClick={() => void discardNfo.start()}
-                >
-                  {discardNfo.label}
-                </Menu.Item>
               </Menu.Dropdown>
             </Menu>
           </Group>
@@ -316,13 +306,6 @@ function TasksRoute() {
                       >
                         {t("actions.submit")}
                       </Menu.Item>
-                      <Menu.Item
-                        leftSection={<IconFileText size={14} />}
-                        disabled={discardNfo.pending}
-                        onClick={() => void discardNfo.start()}
-                      >
-                        {discardNfo.label}
-                      </Menu.Item>
                     </Menu.Dropdown>
                   </Menu>
                 </>
@@ -355,7 +338,6 @@ function TasksRoute() {
       ) : null}
 
       <TaskSubmitModal opened={submitOpen} onClose={() => setSubmitOpen(false)} />
-      {discardNfo.dialog}
     </Stack>
   );
 }

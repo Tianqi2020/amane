@@ -14,8 +14,7 @@ const POLL_MS = 1500;
 
 /**
  * 给已弃置的影片补写 movie.nfo (只在用户点击时才排任务), 对话框里跟进进度并显示结果.
- * (fork) 一次性维护动作, 原是设置页「弃置」一节顶部的卡片, 现在挂在任务页的「更多」菜单里:
- * `start` 先确认再排任务, `dialog` 要渲染在菜单之外 (菜单收起会卸载下拉内容).
+ * (fork) 一次性维护动作, 入口在 数据 › 占用与清理 的维护按钮行: `start` 先确认再排任务, `dialog` 跟进进度.
  */
 export function useDiscardMovieNfo() {
   const { t } = useTranslation("settings");

@@ -31,7 +31,7 @@ const DEFAULT_PAGES = [
   { name: "plugins", path: "/plugins" },
   { name: "manual", path: "/manual" },
   { name: "tasks", path: "/tasks" },
-  { name: "schedules", path: "/schedules" },
+  { name: "schedules", path: "/tasks?tab=schedules" },
   { name: "series-gaps", path: "/series-gaps" },
   { name: "series-gaps-subscriptions", path: "/series-gaps?tab=subscriptions" },
   { name: "series-gaps-new", path: "/series-gaps?tab=new" },
@@ -44,10 +44,15 @@ const DEFAULT_PAGES = [
   { name: "nfo-reviews-unmask", path: "/nfo-reviews?tab=unmask" },
   { name: "nfo-reviews-unresolved", path: "/nfo-reviews?tab=unresolved" },
   { name: "nfo-reviews-images", path: "/nfo-reviews?tab=images" },
-  { name: "lineage", path: "/lineage" },
-  { name: "logs", path: "/logs" },
+  { name: "nfo-reviews-placeholders", path: "/nfo-reviews?tab=placeholders" },
+  { name: "nfo-reviews-outputs", path: "/nfo-reviews?tab=outputs" },
+  { name: "javlibrary", path: "/forum-links?tab=javlibrary" },
+  { name: "system", path: "/system" },
+  { name: "logs", path: "/system?tab=logs" },
   { name: "data", path: "/data" },
-  { name: "network", path: "/network" },
+  { name: "trash", path: "/data?tab=trash" },
+  { name: "lineage", path: "/data?tab=lineage" },
+  { name: "recompute", path: "/data?tab=recompute" },
 ];
 
 const VIEWPORTS = {

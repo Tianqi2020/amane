@@ -2178,7 +2178,7 @@ class SourcesPurgeScope(StrEnum):
 class SourcesConfig(SettingsModel):
     """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
 
-    清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    清理默认只在「数据」页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
     保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
     """
 
@@ -2198,7 +2198,7 @@ class SourcesConfig(SettingsModel):
     auto_purge: bool = Field(
         default=False,
         description=(
-            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. "
+            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在「数据 › 占用与清理」手动清. "
             '范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认'
         ),
     )
@@ -2554,14 +2554,14 @@ class NfoConfig(SettingsModel):
         default=False,
         description=(
             "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, "
-            "转入冲突审核; 「(自定义)」开头的文件夹不检查"
+            "转入待处理; 「(自定义)」开头的文件夹不检查"
         ),
     )
     duplicate_check: bool = Field(
         default=True,
         description=(
             "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: "
-            "有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留"
+            "有则暂不整理, 转入待处理, 由人工决定替换 / 保留旧的 / 两个都留"
         ),
     )
     gate_disabled_kinds: list[UnresolvedGateKind] = Field(
@@ -2833,7 +2833,7 @@ class FacetDedupConfig(SettingsModel):
         ge=0,
         le=1,
         description=(
-            "冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
+            "待处理页「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
             "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看. 实际取它与「自动合并所需把握」(min_confidence) 里较小的一个, 两道门槛之间不留空档"
         ),
     )
@@ -3888,12 +3888,12 @@ class ForumConfig(SettingsModel):
             ForumSource.BAIDU_LINK,
             ForumSource.FICHIER,
         ],
-        description="链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取",
+        description="链接来源的优先级 (靠前的优先); 下载页的「只显示第一个有结果的源」按这个顺序取",
         json_schema_extra={"x-ordered": True},
     )
     post_order: ForumPostOrder = Field(
         default=ForumPostOrder.QUALITY_FIRST,
-        description="链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
+        description="下载页里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
     )
     quality_priority: list[ForumQuality] = Field(
         default_factory=lambda: [

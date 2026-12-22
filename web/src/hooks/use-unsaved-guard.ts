@@ -8,17 +8,18 @@ interface Destination {
   search: unknown;
 }
 
+/** 换设置分页 (`section`) 或页内分页 (`tab`) 会卸载表单, 和换页一样算离开. */
 function pageKey({ pathname, search }: Destination): string {
-  const section: unknown =
-    typeof search === "object" && search !== null && "section" in search ? search.section : "";
-  return `${pathname}#${String(section)}`;
+  const params: { section?: unknown; tab?: unknown } =
+    typeof search === "object" && search !== null ? search : {};
+  return [pathname, params.section, params.tab].map(String).join("#");
 }
 
 /** 同一次跳转只问一次: 一页里有几张没保存的表单时, 各自的守卫共用这一个回答. */
 let pending: { target: string; stay: Promise<boolean> } | null = null;
 
 /**
- * 有未保存的更改时, 离开本页 (含切换设置分页) 先确认 (fork). 只改同页的其它网址参数不算离开.
+ * 有未保存的更改时, 离开本页 (含切换分页) 先确认 (fork). 只改同页的其它网址参数不算离开.
  * 关闭或刷新浏览器标签页由浏览器自己的提示拦下.
  */
 export function useUnsavedGuard(dirty: boolean): void {

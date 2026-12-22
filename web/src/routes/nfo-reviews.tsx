@@ -52,23 +52,24 @@ import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { OriginLink } from "@/components/common/origin-link";
+import classes from "./nfo-reviews.module.css";
 
-const TABS = [
-  "nfo",
-  "series",
-  "duplicates",
-  "identity",
-  "facetDedup",
-  "costars",
-  "unmask",
-  "unresolved",
-  "images",
-  "outputs",
-  "placeholders",
+/** (fork) 11 个分页按「要你定的是什么」归成 4 组; 组内按处理先后排. */
+const TAB_GROUPS = [
+  { key: "identity", tabs: ["identity", "duplicates", "series"] },
+  { key: "fields", tabs: ["nfo", "unmask", "costars", "facetDedup"] },
+  { key: "images", tabs: ["images", "placeholders"] },
+  { key: "landing", tabs: ["unresolved", "outputs"] },
 ] as const;
+type ReviewTab = (typeof TAB_GROUPS)[number]["tabs"][number];
+
+const TABS = TAB_GROUPS.flatMap((group): readonly ReviewTab[] => group.tabs);
+
+/** 有待办就挡着落盘的分页, 计数用警示色. */
+const BLOCKING_TABS: ReadonlySet<ReviewTab> = new Set(["unresolved", "placeholders"]);
 
 const nfoReviewsSearchSchema = z.object({
-  tab: z.enum(TABS).catch("nfo").default("nfo"),
+  tab: z.enum(TABS).catch("identity").default("identity"),
   /** 从「落盘前确认」跳来时要定位的审核条目 id (所在标签页的行 ``review-<标签>-<id>``). */
   focus: z.coerce.number().int().optional().catch(undefined),
   /** 只看这部片的审核条目 (影片 id): 待审多、目标条目不在第一页时用它定位; 审核页上可点掉. */
@@ -93,7 +94,7 @@ const nfoReviewsSearchSchema = z.object({
 
 export const Route = createFileRoute("/nfo-reviews")({
   validateSearch: nfoReviewsSearchSchema,
-  search: { middlewares: [stripSearchParams({ tab: "nfo" })] },
+  search: { middlewares: [stripSearchParams({ tab: "identity" })] },
   component: NfoReviewsPage,
 });
 
@@ -321,9 +322,18 @@ function NfoReviewsPage() {
   const imagePending = useImageReviewPendingCount();
   const unresolvedBlocked = useUnresolvedBlockedCount();
   const placeholderPending = useQuery(getPlaceholderReviewOptions()).data?.suspects.length ?? 0;
+  /** 分页上的待办数; 没列的分页自己在内容里报数. */
+  const counts: Partial<Record<ReviewTab, number>> = {
+    facetDedup: dedupPending,
+    costars: costarPending,
+    unmask: unmaskPending,
+    images: imagePending,
+    unresolved: unresolvedBlocked,
+    placeholders: placeholderPending,
+  };
   return (
     <Stack gap="md">
-      <PageHeader title={t("title")} />
+      <PageHeader title={t("title")} description={t("description")} />
       <Tabs
         value={tab}
         onChange={(v) => {
@@ -332,56 +342,36 @@ function NfoReviewsPage() {
         }}
         keepMounted={false}
       >
-        <ScrollTabsList>
-          <Tabs.Tab value="nfo">{t("tabs.nfo")}</Tabs.Tab>
-          <Tabs.Tab value="series">{t("tabs.series")}</Tabs.Tab>
-          <Tabs.Tab value="duplicates">{t("tabs.duplicates")}</Tabs.Tab>
-          <Tabs.Tab value="identity">{t("tabs.identity")}</Tabs.Tab>
-          <Tabs.Tab
-            value="facetDedup"
-            rightSection={dedupPending > 0 ? <CountBadge count={dedupPending} /> : undefined}
-          >
-            {t("tabs.facetDedup")}
-          </Tabs.Tab>
-          <Tabs.Tab
-            value="costars"
-            rightSection={costarPending > 0 ? <CountBadge count={costarPending} /> : undefined}
-          >
-            {t("tabs.costars")}
-          </Tabs.Tab>
-          <Tabs.Tab
-            value="unmask"
-            rightSection={unmaskPending > 0 ? <CountBadge count={unmaskPending} /> : undefined}
-          >
-            {t("tabs.unmask")}
-          </Tabs.Tab>
-          <Tabs.Tab
-            value="unresolved"
-            rightSection={
-              unresolvedBlocked > 0 ? (
-                <CountBadge count={unresolvedBlocked} color={toneColor("warning")} />
-              ) : undefined
-            }
-          >
-            {t("tabs.unresolved")}
-          </Tabs.Tab>
-          <Tabs.Tab
-            value="images"
-            rightSection={imagePending > 0 ? <CountBadge count={imagePending} /> : undefined}
-          >
-            {t("tabs.images")}
-          </Tabs.Tab>
-          <Tabs.Tab value="outputs">{t("tabs.outputs")}</Tabs.Tab>
-          <Tabs.Tab
-            value="placeholders"
-            rightSection={
-              placeholderPending > 0 ? (
-                <CountBadge count={placeholderPending} color={toneColor("warning")} />
-              ) : undefined
-            }
-          >
-            {t("tabs.placeholders")}
-          </Tabs.Tab>
+        <ScrollTabsList className={classes.groups}>
+          {TAB_GROUPS.map((group) => (
+            <div key={group.key} role="presentation" className={classes.group}>
+              <Text size="xs" c="dimmed" px="xs" className={classes.groupLabel}>
+                {t(`tabGroups.${group.key}`)}
+              </Text>
+              <div role="presentation" className={classes.groupTabs}>
+                {group.tabs.map((item) => {
+                  const count = counts[item] ?? 0;
+                  return (
+                    <Tabs.Tab
+                      key={item}
+                      value={item}
+                      px="xs"
+                      rightSection={
+                        count > 0 ? (
+                          <CountBadge
+                            count={count}
+                            color={BLOCKING_TABS.has(item) ? toneColor("warning") : undefined}
+                          />
+                        ) : undefined
+                      }
+                    >
+                      {t(`tabs.${item}`)}
+                    </Tabs.Tab>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </ScrollTabsList>
         {film != null && tab !== "unresolved" && (
           <Group gap="xs" pt="md">
@@ -424,7 +414,7 @@ function NfoReviewsPage() {
         <Tabs.Panel value="images" pt="md">
           <ImageReviews film={film} />
         </Tabs.Panel>
-        {/* (fork) 原在数据管理页: 成果清单核对、占位图审核. */}
+        {/* (fork) 成果清单核对、占位图审核. */}
         <Tabs.Panel value="outputs" pt="md">
           <OutputsCard />
         </Tabs.Panel>

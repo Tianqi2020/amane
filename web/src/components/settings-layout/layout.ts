@@ -58,7 +58,7 @@ export interface LayoutPage {
   /** 页 id, 也是网址参数 `?section=`; 与 section 同名的页, 旧链接 `?section=<section>` 直接落在这里. */
   id: string;
   blocks: readonly LayoutBlock[];
-  /** (fork) 不在设置侧栏与分页里显示 (字段仍登记, 由别处的面板取用, 如订阅源页的 JavLibrary 同步). */
+  /** (fork) 不在设置侧栏与分页里显示 (字段仍登记, 由别处的面板取用, 如「下载」页的 JavLibrary 同步). */
   hidden?: boolean;
 }
 

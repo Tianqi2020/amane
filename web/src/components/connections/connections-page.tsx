@@ -135,7 +135,7 @@ function Section({
   );
 }
 
-/** 设置里的「登录与连接」页: 需要登录的站、需要密钥的来源、本机服务现在是否可用, 以及原因与处理入口. 判定全在后端, 这里只渲染. */
+/** 系统 › 连接与网络 的上半部分 (登录与连接): 需要登录的站、需要密钥的来源、本机服务现在是否可用, 以及原因与处理入口. 判定全在后端, 这里只渲染. */
 export function ConnectionsPage() {
   const { t } = useTranslation("connections");
   const queryClient = useQueryClient();

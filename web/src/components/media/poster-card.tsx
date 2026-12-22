@@ -120,6 +120,7 @@ export const PosterCard = memo(function PosterCard({
           <AspectRatio ratio={imageRatio}>{media}</AspectRatio>
           <FilePhaseOverlay
             phase={item.file_phase}
+            topLeftInset={selectable ? 26 : 0}
             bottomExtra={
               ageThen != null ? (
                 <OverlayChip>

@@ -18,7 +18,6 @@ import { Route as DataRouteImport } from './routes/data'
 import { Route as FeedsRouteImport } from './routes/feeds'
 import { Route as ForumLinksRouteImport } from './routes/forum-links'
 import { Route as LibrariesRouteImport } from './routes/libraries'
-import { Route as LineageRouteImport } from './routes/lineage'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as ManualRouteImport } from './routes/manual'
 import { Route as MetaRouteImport } from './routes/meta'
@@ -90,11 +89,6 @@ const ForumLinksRoute = ForumLinksRouteImport.update({
 const LibrariesRoute = LibrariesRouteImport.update({
   id: '/libraries',
   path: '/libraries',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LineageRoute = LineageRouteImport.update({
-  id: '/lineage',
-  path: '/lineage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LogsRoute = LogsRouteImport.update({
@@ -244,7 +238,6 @@ export interface FileRoutesByFullPath {
   '/feeds': typeof FeedsRouteWithChildren
   '/forum-links': typeof ForumLinksRoute
   '/libraries': typeof LibrariesRouteWithChildren
-  '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
   '/meta': typeof MetaRouteWithChildren
@@ -279,7 +272,6 @@ export interface FileRoutesByTo {
   '/cloud115': typeof Cloud115Route
   '/data': typeof DataRoute
   '/forum-links': typeof ForumLinksRoute
-  '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
   '/network': typeof NetworkRoute
@@ -317,7 +309,6 @@ export interface FileRoutesById {
   '/feeds': typeof FeedsRouteWithChildren
   '/forum-links': typeof ForumLinksRoute
   '/libraries': typeof LibrariesRouteWithChildren
-  '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
   '/meta': typeof MetaRouteWithChildren
@@ -358,7 +349,6 @@ export interface FileRouteTypes {
     | '/feeds'
     | '/forum-links'
     | '/libraries'
-    | '/lineage'
     | '/logs'
     | '/manual'
     | '/meta'
@@ -393,7 +383,6 @@ export interface FileRouteTypes {
     | '/cloud115'
     | '/data'
     | '/forum-links'
-    | '/lineage'
     | '/logs'
     | '/manual'
     | '/network'
@@ -430,7 +419,6 @@ export interface FileRouteTypes {
     | '/feeds'
     | '/forum-links'
     | '/libraries'
-    | '/lineage'
     | '/logs'
     | '/manual'
     | '/meta'
@@ -470,7 +458,6 @@ export interface RootRouteChildren {
   FeedsRoute: typeof FeedsRouteWithChildren
   ForumLinksRoute: typeof ForumLinksRoute
   LibrariesRoute: typeof LibrariesRouteWithChildren
-  LineageRoute: typeof LineageRoute
   LogsRoute: typeof LogsRoute
   ManualRoute: typeof ManualRoute
   MetaRoute: typeof MetaRouteWithChildren
@@ -550,13 +537,6 @@ declare module '@tanstack/react-router' {
       path: '/libraries'
       fullPath: '/libraries'
       preLoaderRoute: typeof LibrariesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/lineage': {
-      id: '/lineage'
-      path: '/lineage'
-      fullPath: '/lineage'
-      preLoaderRoute: typeof LineageRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/logs': {
@@ -841,7 +821,6 @@ const rootRouteChildren: RootRouteChildren = {
   FeedsRoute: FeedsRouteWithChildren,
   ForumLinksRoute: ForumLinksRoute,
   LibrariesRoute: LibrariesRouteWithChildren,
-  LineageRoute: LineageRoute,
   LogsRoute: LogsRoute,
   ManualRoute: ManualRoute,
   MetaRoute: MetaRouteWithChildren,
