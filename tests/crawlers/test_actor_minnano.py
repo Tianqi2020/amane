@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import html
+
 import pytest
 
 from amane.crawlers.actor.sites.minnano import (
@@ -15,6 +17,7 @@ from amane.crawlers.actor.sites.minnano import (
     parse_minnano_detail,
 )
 from amane.parsing.actor_name import normalize_actor_name
+from amane.utils.text import normalize_long_text
 
 # (id, 原始名字行, 同页标签, 期望展示名, 期望读音)
 _NAME_CASES: list[tuple[str, str, frozenset[str], str, list[str]]] = [
@@ -181,3 +184,128 @@ def test_spaced_hiragana_reading_is_not_a_work_title() -> None:
     assert not _is_work_title("あいかわ ゆら")
     assert not _is_work_title("アイカワ ユラ")
     assert _is_work_title("あいかわ ゆら と 夏休み")  # 三段以上仍是称呼 / 留言
+
+
+def _wiki_page(**sections: str) -> str:
+    """演员页的三个读者区块; 正文按站点的写法转义 (换行是 ``&lt;br /&gt;`` 加真换行)."""
+    blocks = "".join(
+        f'<h4>{title}\n<!-- Edit Area --><span class="tip"><span class="btnlnk">編集</span></span>\n</h4>\n'
+        f'<p class="wiki">{html.escape(body)}</p>\n'
+        for title, body in sections.items()
+    )
+    return (
+        '<div class="act-profile"><table><tr><td><h2>山田花子</h2></td></tr></table></div>'
+        f'<div id="profile-data"><h3>プロフィールデータ</h3>{blocks}</div>'
+    )
+
+
+_OLD_PROFILE = (
+    "（１）生年月日：1990年1月2日<br />\n<br />\n"
+    "（２）サイズ：Ｔ１６０ｃｍ・Ｂ８５ｃｍ(Ｅカップ)・Ｗ５８ｃｍ・Ｈ８６ｃｍ<br />\n"
+)
+
+# (id, 区块, 期望简介)
+_OVERVIEW_CASES: list[tuple[str, dict[str, str], str | None]] = [
+    ("都空着", {"人物": "", "来歴・略歴": "", "エピソード": ""}, None),
+    (
+        "成句的经历, 空行不留",
+        {
+            "来歴・略歴": "2015年3月1日、「山田花子」でＡＶデビュー。<br />\n<br />\n<br />\n所属事務所は「A社」。<br />\n"
+        },
+        "2015年3月1日、「山田花子」でＡＶデビュー。\n所属事務所は「A社」。",
+    ),
+    (
+        "旧三围旧生日整段不要, 前后的正文照留",
+        {
+            "来歴・略歴": "2015年3月、「旧名」名義でＡＶデビュー。<br />\nプロフィールは所属事務所によれば<br />\n"
+            f"{_OLD_PROFILE}としていた。<br />\n2017年5月、「山田花子」に改名。"
+        },
+        "2015年3月、「旧名」名義でＡＶデビュー。\n2017年5月、「山田花子」に改名。",
+    ),
+    (
+        "引子接在句尾",
+        {
+            "来歴・略歴": f"2015年にデビュー。所属は不明。プロフィールは<br />\n{_OLD_PROFILE}となっている。<br />\n2016年に引退。"
+        },
+        "2015年にデビュー。\n2016年に引退。",
+    ),
+    (
+        "没有收尾句",
+        {"来歴・略歴": f"プロフィールは<br />\n{_OLD_PROFILE}2016年に引退。"},
+        "2016年に引退。",
+    ),
+    (
+        "半角括号、只写年龄、缺值",
+        {
+            "人物": "プロフィールは自身のブログによれば<br />\n(1)生年月日:20歳(1990年生まれ)<br />\n"
+            "(2)サイズ:T**cm・B(カップ)・W・H<br />\nとする。<br />\n趣味は料理。"
+        },
+        "趣味は料理。",
+    ),
+    (
+        "连写成一行",
+        {
+            "来歴・略歴": "2015年にデビュー。プロフィールは（１）生年月日：1990年1月2日（２）サイズ：Ｔ１６０としていた。2016年に引退。"
+        },
+        "2015年にデビュー。2016年に引退。",
+    ),
+    (
+        "没有引子的条目",
+        {"人物": "（１）生年月日：1990年1月2日<br />\n（２）サイズ：Ｔ１６０ｃｍ<br />\nとしていた。"},
+        None,
+    ),
+    ("箭头链", {"来歴・略歴": "「旧名」[A社]→(2015年3月)→「山田花子」[B社]"}, None),
+    ("罗列", {"来歴・略歴": "旧名 (20)：160 / B85(Eカップ) / W58 / H86<br />\n↓改名<br />\n山田花子 (21)：160"}, None),
+    (
+        "句子中途换行",
+        {"来歴・略歴": "2017年5月、「山田花子」に改名し、<br />\n所属事務所も「B社」に移籍。"},
+        "2017年5月、「山田花子」に改名し、所属事務所も「B社」に移籍。",
+    ),
+    ("本名那一句不要", {"人物": "2015年にデビュー。本名は「田中」。趣味は料理。"}, "2015年にデビュー。趣味は料理。"),
+    ("只剩所属", {"来歴・略歴": "所属事務所は「A社」。<br />\nＡＶデビュー時芸名：旧名"}, None),
+    (
+        "句号后面的括号注记属于前一句",
+        {
+            "来歴・略歴": "「A社」より「B社」へ移籍。（2015年3月）<br />\n2016年に引退した。（A社公式、B社公式）本名は「田中」。（自称）"
+        },
+        "「A社」より「B社」へ移籍。（2015年3月）\n2016年に引退した。（A社公式、B社公式）",
+    ),
+    (
+        "写着生日、三围数值的句子不要, 只提到的照留",
+        {
+            "人物": "生年月日は1990年1月2日。身長160cm、スリーサイズはB85・W58・H86。誕生日に写真集を発売。<br />\n"
+            "Ｂ８５・Ｗ５８・Ｈ８６のスタイル。<br />\nスリーサイズの公表をやめた。"
+        },
+        "誕生日に写真集を発売。\nスリーサイズの公表をやめた。",
+    ),
+    (
+        "条目编号去掉, 句子照留",
+        {"来歴・略歴": "（１）2015年3月1日「A社」に移籍。<br />\n(2)2016年に「B社」へ。"},
+        "2015年3月1日「A社」に移籍。\n2016年に「B社」へ。",
+    ),
+    (
+        "没写句号、行尾带网址",
+        {
+            "エピソード": "2015年に写真集を発売した<br />\n現在は飲食店を経営している（2020年時点）<br />\n"
+            "2016年に引退。https://example.com/news?id=1<br />\nhttps://example.com/<br />\n出演作一覧"
+        },
+        "2015年に写真集を発売した\n現在は飲食店を経営している（2020年時点）\n2016年に引退。",
+    ),
+    ("只有小标题", {"来歴・略歴": "所属事務所変遷。<br />\n改名と所属の変遷。<br />\n改名(所属事務所)履歴。"}, None),
+    ("没有假名的经历", {"来歴・略歴": "2015年、所属事務所移籍。"}, "2015年、所属事務所移籍。"),
+    (
+        "几个区块之间空一行, 别的区块不取",
+        {"人物": "趣味は料理。", "エピソード": "大食いで知られる！", "AV以外への出演・掲載": "雑誌に掲載。"},
+        "趣味は料理。\n\n大食いで知られる！",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("sections", "expected"), [case[1:] for case in _OVERVIEW_CASES], ids=[case[0] for case in _OVERVIEW_CASES]
+)
+def test_overview(sections: dict[str, str], expected: str | None) -> None:
+    meta = parse_minnano_detail(_wiki_page(**sections), page_url="u", base_url="https://www.minnano-av.com")
+    assert meta is not None
+    assert meta.overview == expected
+    assert normalize_long_text(meta.overview) == expected  # 落库归一不再改一次

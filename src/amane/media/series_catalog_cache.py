@@ -5,6 +5,8 @@
 刷新系列清单时这里把每部作品的封面与剧照下到本地:
 
 - 封面按来源给的候选顺序试 (``SeriesWork.covers``: DMM 配信 → r18 镜像的配信 / 通販行), 取第一张真图;
+- 取到的是竖图时接着试其余封面候选与同一部片的 DVD 封套 (``SeriesWork.dvd_covers``), 有横图就换成它 (存成 ``jacket``: 文件名变了, 浏览器不会继续用
+  旧封面); 都没有就留竖图, ``info.json`` 的 ``landscape`` 记假, 隔 ``JACKET_RETRY_AFTER`` 再找. 没记过横竖的旧缓存下次刷新时量一次, 横图只补记;
 - 剧照按组试 (``SeriesWork.still_sets``), 取第一组能下到的; 组内遇到第一张下不到或是占位图就停 (DMM 的剧照张数未知, 按序号推导);
 - 占位图的判据与片库图片相同 (``media/placeholders.py``): 重定向终址标记、已知哈希与用户确认的占位哈希、
   已下架状态码, 以及实测校准过的主机上低于类别下限的小图;
@@ -39,6 +41,7 @@ import structlog
 from ..net.egress import EgressPolicy
 from ..net.http import FAILURE_PERMANENT, FAILURE_SIZE_CAP
 from .file_type import detect_media_type, is_image_mime
+from .images import probe_oriented_size
 from .placeholders import SizePolicy, is_placeholder_sha256, is_placeholder_url, size_calibrated
 
 if TYPE_CHECKING:
@@ -56,6 +59,10 @@ RETRY_AFTER = timedelta(days=7)
 """``not_found`` 的作品隔多久再试."""
 FAILED_RETRY_AFTER = timedelta(hours=1)
 """``failed`` (临时失败没拿到封面) 与剧照没下全的作品首次隔多久再试; 之后每连续失败一次翻倍, 封顶 ``RETRY_AFTER``."""
+JACKET_RETRY_AFTER = timedelta(days=30)
+"""只有竖版封面的作品隔多久再找一次 DVD 封套 (配信在先、DVD 后出的作品)."""
+LANDSCAPE_MIN_RATIO = 1.2
+"""宽高比低于它的封面算竖图; 与 ``web/src/components/series/series-work-cover.tsx`` 的同名常量一致."""
 INFO_NAME = "info.json"
 NOT_FOUND_RULE = 2
 """「确定没有」的判定口径版本, 写进 ``info.json`` 的 ``rule``; 口径收紧时加一, 旧口径记的 ``not_found`` 不等 ``RETRY_AFTER`` 立即重试.
@@ -64,7 +71,7 @@ NOT_FOUND_RULE = 2
 ImageStatus = Literal["cached", "not_found", "failed", "pending"]
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
-_FILE_NAME = re.compile(r"(cover|still-\d{2})\.(jpg|png|webp|gif)")
+_FILE_NAME = re.compile(r"(cover|jacket|still-\d{2})\.(jpg|png|webp|gif)")
 _EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
 _EGRESS = EgressPolicy()
 _SIZES = SizePolicy()
@@ -103,6 +110,8 @@ class CachedWork:
     cover_source: str | None = None
     fetched_at: datetime | None = None
     sources_tried: tuple[str, ...] = field(default=())
+    landscape: bool | None = None
+    """封面是横图; 假是找过 DVD 封套仍只有竖图; None 是没量过 (旧缓存) 或找封套时遇到临时失败, 下次刷新再找."""
     rule: int = NOT_FOUND_RULE
     """写这份结果时的判定口径 (``NOT_FOUND_RULE``); 没写这个键的旧文件按 1."""
 
@@ -114,6 +123,7 @@ class _Fetch:
     name: str | None = None
     size: int = 0
     transient: bool = False
+    source: str | None = None
 
 
 def _is_transient_status(status: int) -> bool:
@@ -128,6 +138,12 @@ def retry_delay(failures: int) -> timedelta:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _is_landscape(path: Path) -> bool:
+    """量不出尺寸的 (能下到但解不开的图) 按横图处理, 不为它反复找封套."""
+    size = probe_oriented_size(path)
+    return size is None or size[1] <= 0 or size[0] / size[1] >= LANDSCAPE_MIN_RATIO
 
 
 class SeriesCatalogImageCache:
@@ -167,6 +183,7 @@ class SeriesCatalogImageCache:
         failures = data.get("failures")
         still_set = data.get("still_set")
         rule = data.get("rule")
+        tried = data.get("sources_tried")
         try:
             fetched_at = datetime.fromisoformat(fetched) if isinstance(fetched, str) else None
         except ValueError:
@@ -182,6 +199,8 @@ class SeriesCatalogImageCache:
             failures=failures if isinstance(failures, int) and failures > 0 else 0,
             cover_source=data.get("cover_source") if isinstance(data.get("cover_source"), str) else None,
             fetched_at=fetched_at,
+            sources_tried=tuple(u for u in tried if isinstance(u, str)) if isinstance(tried, list) else (),
+            landscape=landscape if isinstance(landscape := data.get("landscape"), bool) else None,
             rule=rule if isinstance(rule, int) and not isinstance(rule, bool) and rule > 0 else 1,
         )
 
@@ -204,12 +223,15 @@ class SeriesCatalogImageCache:
         return path if path.is_file() else None
 
     def due(self, number: str, *, now: datetime | None = None) -> bool:
-        """这部作品要不要 (再) 下载: 没缓存过; 或没找到已过 ``RETRY_AFTER`` (旧口径记的立即); 或临时失败 / 剧照不全已过 ``retry_delay``."""
+        """这部作品要不要 (再) 下载: 没缓存过; 或没找到已过 ``RETRY_AFTER`` (旧口径记的立即); 或临时失败 / 剧照不全已过 ``retry_delay``;
+        或封面没量过横竖, 或只有竖图已过 ``JACKET_RETRY_AFTER``."""
         cached = self.read(number)
         if cached is None:
             return True
         if cached.status == "cached" and cached.cover is not None and not cached.stills_incomplete:
-            return False
+            if cached.landscape is not False or cached.fetched_at is None:
+                return cached.landscape is not True
+            return (now or _now()) - cached.fetched_at >= JACKET_RETRY_AFTER
         if cached.status == "not_found" and cached.rule < NOT_FOUND_RULE:
             return True
         if cached.fetched_at is None:
@@ -234,6 +256,8 @@ class SeriesCatalogImageCache:
             and (target / prev.cover).is_file()
             else None
         )
+        if keep_cover is not None and prev is not None and not prev.stills_incomplete and not force:
+            return await self._recheck_cover(work, target, prev, keep_cover, pause)
         budget = self._max
         tried: list[str] = []
         cover: str | None = None
@@ -274,6 +298,12 @@ class SeriesCatalogImageCache:
             self._remove_stale(target, {INFO_NAME})
             logger.info("series work image not found", number=work.number, tried=len(tried), status=result.status)
             return result
+        landscape = prev.landscape if keep_cover is not None and prev is not None and not force else None
+        if landscape is None:
+            jacket, landscape = await self._find_jacket(work, target, cover, cover_source, budget, pause, tried)
+            if jacket is not None:
+                cover, cover_source = jacket.name or cover, jacket.source
+                budget -= jacket.size
         stills: list[str] = []
         stills_incomplete = False
         candidates = list(enumerate(work.still_sets))
@@ -322,10 +352,71 @@ class SeriesCatalogImageCache:
             failures=prior + 1 if stills_incomplete else 0,
             cover_source=cover_source,
             fetched_at=_now(),
+            landscape=landscape,
             sources_tried=tuple(tried),
         )
         self._write_info(target, work, result)
         self._remove_stale(target, {INFO_NAME, *(n for n in (cover, *stills) if n)})
+        return result
+
+    async def _find_jacket(
+        self,
+        work: SeriesWork,
+        target: Path,
+        cover: str,
+        cover_source: str | None,
+        budget: int,
+        pause: Callable[[], Awaitable[None]] | None,
+        tried: list[str],
+    ) -> tuple[_Fetch | None, bool | None]:
+        """封面是竖图时在其余封面候选与 DVD 封套候选里找第一张横图, 返回 (横图或 None, 该记的 ``landscape``).
+        遇到临时失败就停 (网络不通时不逐个候选等超时), 下次刷新再找."""
+        if _is_landscape(target / cover):
+            return None, True
+        skip = {*tried, cover_source}
+        for url in dict.fromkeys(u for u in (*work.covers(), *work.dvd_covers) if u not in skip):
+            tried.append(url)
+            got = await self._download(url, target, "jacket", "cover", budget, pause)
+            if got.transient:
+                return None, None
+            if got.name is None:
+                continue
+            if _is_landscape(target / got.name):
+                logger.info("series work jacket found", number=work.number, url=url)
+                return replace(got, source=url), True
+            with suppress(OSError):
+                (target / got.name).unlink()
+        return None, False
+
+    async def _recheck_cover(
+        self,
+        work: SeriesWork,
+        target: Path,
+        prev: CachedWork,
+        cover: str,
+        pause: Callable[[], Awaitable[None]] | None,
+    ) -> CachedWork | None:
+        """图都下全的作品只看封面横竖: 竖图找 DVD 封套, 找到就换上并返回结果; 没有换图返回 None. 剧照不动."""
+        tried: list[str] = []
+        used = sum(path.stat().st_size for name in prev.stills if (path := target / name).is_file())
+        jacket, landscape = await self._find_jacket(
+            work, target, cover, prev.cover_source, self._max - used, pause, tried
+        )
+        all_tried = tuple(dict.fromkeys((*prev.sources_tried, *tried)))
+        if jacket is None:
+            looked = prev if landscape else replace(prev, fetched_at=_now(), sources_tried=all_tried)
+            self._write_info(target, work, replace(looked, landscape=landscape))
+            return None
+        result = replace(
+            prev,
+            cover=jacket.name,
+            cover_source=jacket.source,
+            landscape=True,
+            fetched_at=_now(),
+            sources_tried=all_tried,
+        )
+        self._write_info(target, work, result)
+        self._remove_stale(target, {INFO_NAME, *(n for n in (result.cover, *result.stills) if n)})
         return result
 
     async def _download(
@@ -398,6 +489,7 @@ class SeriesCatalogImageCache:
             "status": result.status,
             "cover": result.cover,
             "cover_source": result.cover_source,
+            "landscape": result.landscape,
             "stills": list(result.stills),
             "stills_incomplete": result.stills_incomplete,
             "still_set": result.still_set,

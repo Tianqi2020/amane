@@ -34,8 +34,8 @@ film_window_start: ContextVar[str | None] = ContextVar("actor_film_window_start"
 才能判断「库里的影片都在页面窗口内」. 没设 (None) 不翻页."""
 
 known_site_ids: ContextVar[Mapping[str, str] | None] = ContextVar("actor_known_site_ids", default=None)
-"""(fork) 演员刮削设成库里已知的这位演员的站点编号 (键对齐 ``aggregate/actor_dup.py::SITE_KEYS``: ``wikidata`` 的 Q 号、``fanza`` 的女优编号);
-按编号查人的来源 (``wikidata``) 读它, 没设或没有对应编号时不请求."""
+"""(fork) 演员刮削设成库里已知的这位演员的站点编号 (键对齐 ``aggregate/actor_dup.py::SITE_KEYS``: ``wikidata`` 的 Q 号、``fanza`` 的女优编号、
+``tmdb`` 的人物编号); 按编号查人的来源读它: ``wikidata`` 没有编号时不请求, ``tmdb`` 改按名字搜."""
 
 MAX_EXTRA_FILM_PAGES = 3
 """为覆盖库里影片的日期最多多翻几页. 每翻一页多 1 次请求 (同一个站点主机、同样的限速), 一位演员最多多 3 次, 只发生在作品表没列全、

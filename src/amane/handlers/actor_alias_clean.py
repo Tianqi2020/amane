@@ -43,6 +43,7 @@ __all__ = [
     "new_batch_id",
     "plan_alias_cleaning",
     "scraped_alias_sites",
+    "stored_minnano_page",
     "stored_minnano_work_titles",
 ]
 
@@ -151,7 +152,13 @@ def plan_alias_cleaning(
 
 
 async def stored_minnano_work_titles(actor_id: int, raw: Mapping[str, object] | None) -> frozenset[str] | None:
-    """第一层留存的这位演员的 minnano 演员页里, 「別名」行判为作品名的写法; 没有快照网址 / 没有留存页 / 来源库不可用时 ``None``."""
+    """第一层留存的这位演员的 minnano 演员页里, 「別名」行判为作品名的写法; 没有留存页时 ``None``."""
+    page = await stored_minnano_page(actor_id, raw)
+    return None if page is None else minnano_work_title_aliases(page)
+
+
+async def stored_minnano_page(actor_id: int, raw: Mapping[str, object] | None) -> str | None:
+    """第一层留存的这位演员的 minnano 演员页原文; 没有快照网址 / 没有留存页 / 来源库不可用时 ``None``."""
     url = known_minnano_url(raw)
     store = sources_runtime.get_store()
     if url is None or store is None:
@@ -159,9 +166,7 @@ async def stored_minnano_work_titles(actor_id: int, raw: Mapping[str, object] | 
     found = await store.stored_detail_page(
         subject_kind="actor", subject_key=str(actor_id), site_key=SiteName.MINNANO.value, detail_url=url
     )
-    if found is None:
-        return None
-    return minnano_work_title_aliases(found[0].decode("utf-8", errors="replace"))
+    return None if found is None else found[0].decode("utf-8", errors="replace")
 
 
 def new_batch_id(actor_id: int) -> str:

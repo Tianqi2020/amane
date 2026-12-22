@@ -26,6 +26,7 @@ from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
 from ...http import capture_detail, discard_captured
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
+from ..minnano_overview import parse_minnano_overview  # (fork)
 from ..models import ActorMetadata
 
 # 名字后面可能有多个括号组; 从右往左剥, 圆括号组里只有最右边一组是读音, 其余与角括号组都是注记.
@@ -256,6 +257,7 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         waist=waist,
         hip=hip,
         cup=cup,
+        overview=parse_minnano_overview(html),  # (fork)
         image_urls=image_urls,
         source_url=source,
         provider_ids={"minnano": source} if source else {},

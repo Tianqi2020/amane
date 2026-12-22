@@ -64,6 +64,7 @@ from .actor_identity_rules import (
     judge_unsettled_source,
     profile_field_count,
 )
+from .actor_overview_pick import prefer_wiki_overview  # (fork)
 from .birthday_precision import PlaceholderTable
 from .name_strength import is_generic_name, is_weak_name
 
@@ -134,8 +135,13 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
     "wikipedia": "wikipedia",
     # (fork) wikidata 按编号取的生日等与 wikipedia 同出自维基数据条目: 不算两票.
     "wikidata": "wikipedia",
+    # (fork) tmdb 的编号由维基数据条目给出, 资料也多抄自维基: 不算两票.
+    "tmdb": "wikipedia",
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
+
+PASSIVE_SITES: frozenset[str] = frozenset({"tmdb"})
+"""(fork) 只接受核对的站 (志愿者编辑、多半抄自别处): 不替别的页面作证, 不算「另有来源」, 生日只在库里与别的站都没有时参与计票."""
 
 from ..config.manager import DEFAULT_BIRTHDAY_TIERS  # noqa: E402
 
@@ -1365,6 +1371,7 @@ def resolve_site_results(
         site
         for site, meta in present.items()
         if site not in res.status
+        and site not in PASSIVE_SITES
         and (
             evidence[site] is Evidence.CONFIRMED
             or (meta.name and identity_key(meta.name) in display_keys and not is_generic_name(meta.name))
@@ -1387,6 +1394,10 @@ def resolve_site_results(
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     weak = weak_sites(res, usable)
+    if "birthday" in {**(library or {}), **(stored or {})} or any(
+        meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES
+    ):
+        weak |= PASSIVE_SITES  # (fork)
     voting_input = {s: m.model_copy(update={"birthday": None}) if s in weak else m for s, m in usable.items()}
     voting, library = _demote_birthdays(voting_input, library, res, placeholders)
     votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
@@ -1421,7 +1432,8 @@ def resolve_site_results(
     vouchers = {
         site: meta
         for site, meta in anchored.items()
-        if evidence[site] is Evidence.CONFIRMED or not (meta.name and is_generic_name(meta.name))
+        if site not in PASSIVE_SITES
+        and (evidence[site] is Evidence.CONFIRMED or not (meta.name and is_generic_name(meta.name)))
     }
     unvouched: set[str] = set()
     removed_sites: set[str] = set()
@@ -1494,9 +1506,11 @@ def _unsettled_verdict(
     name_linked: bool = True,
 ) -> tuple[SourceVerdict, str]:
     """没被采用的来源按新规则处置 (``actor_identity_rules.judge_unsettled_source``): 不是同一人 / 不用不审 / 仍审."""
-    others = [s for s, other in anchored.items() if s != site and profile_field_count(other) > 0]
+    others = [
+        s for s, other in anchored.items() if s != site and s not in PASSIVE_SITES and profile_field_count(other) > 0
+    ]
     rivals = [
-        s for s in (others_with_profile or {}) if s != site and s not in anchored
+        s for s in (others_with_profile or {}) if s != site and s not in anchored and s not in PASSIVE_SITES
     ]  # 别的没锚定的页面: 互相报同一个人不算佐证
     return judge_unsettled_source(
         listed=a.listed,
@@ -1989,6 +2003,7 @@ def merge_actor_checked(
         profile_sites=cast("list[SiteName]", sites_profile),
         image_sites=cast("list[SiteName]", sites_image),
     )
+    prefer_wiki_overview(out, {site: kept[site] for site in sites_profile})  # (fork)
 
     for site, meta in originals.items():  # 原始数据不因判定而删改: 快照里照旧记着弱页面给过的生日 / 外部编号
         if site in out.raw:
