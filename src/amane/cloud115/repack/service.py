@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from curl_cffi.requests import AsyncSession
 
-from ...app.alerts import CODE_CLOUD115_REPACK_STOPPED
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
 from ...db.models import TaskStatus
@@ -70,7 +69,8 @@ _REMOTE_FREE = 50 * _GB
 _SPEED_SIZE = 50 * 1024**2
 _CHECK_FOLDER = "check"
 WORK_FOLDER = "amane-repack"
-_ALERT = CODE_CLOUD115_REPACK_STOPPED
+_ALERT = "cloud115_repack_stopped"
+"""告警的类别与键: ``params = {"reason": Cloud115PauseReason, "detail": 说明}``."""
 
 BUSY_TASKS = (
     TaskType.DISCARD,

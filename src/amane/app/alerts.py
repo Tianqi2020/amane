@@ -40,9 +40,6 @@ CODE_MISSING_DEPENDENCY = "missing_dependency"
 CODE_PROCESSING_HOLD_TRASH_KEPT = "processing_hold_trash_kept"
 """(fork) 暂停处理中, 回收目录有批次没自动清: ``params = {"library": 库名, "count": 批次数, "detail": 批次名}``."""
 
-CODE_CLOUD115_REPACK_STOPPED = "cloud115_repack_stopped"
-"""(fork) 115 后台重新打包自己停下了, 要用户处理后再开始: ``params = {"reason": Cloud115PauseReason, "detail": 说明}``."""
-
 
 @dataclass(frozen=True, slots=True)
 class SystemAlert:
