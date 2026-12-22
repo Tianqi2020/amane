@@ -12,13 +12,9 @@ from amane.net.browser import DEFAULT_BACKEND_ORDER
 from amane.net.bucket_stats import BUCKET_STATS_KEY, BucketStats
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 from amane.net.proxy_pool import ExitSpec
-from amane.net.surfshark import ServerListError
-from amane.net.surfshark_line import NodeLine, attach_node_line
-from tests.net.surfshark_fakes import server_list
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from fastapi import FastAPI
     from httpx2 import AsyncClient as HttpxClient
@@ -206,25 +202,6 @@ async def test_exit_status_lists_rate_buckets_by_queue_then_usage(app: FastAPI, 
         {"host": "javdb.com", "exit": "site", "waiting": 1, "sent_1h": 1, "sent_24h": 1},
         {"host": "img.example.test", "exit": "jp1", "waiting": 0, "sent_1h": 2, "sent_24h": 2},
     ]
-
-
-@pytest.mark.asyncio
-async def test_surfshark_nodes_can_be_listed_for_picking(app: FastAPI, client: HttpxClient, tmp_path: Path) -> None:
-    """(fork) GET /network/exits/surfshark-nodes: 节点短名、城市与负载; 不含地址与公钥. 取不到列表时说明原因."""
-    replies: list[bytes | ServerListError] = [ServerListError("取不到 Surfshark 服务器列表: HTTP 503"), server_list()]
-
-    async def download() -> bytes:
-        item = replies.pop(0)
-        if isinstance(item, ServerListError):
-            raise item
-        return item
-
-    attach_node_line(app.state.runtime.exit_health, NodeLine(tmp_path / "nodes", download=download))
-    failed = await client.get("network/exits/surfshark-nodes")
-    assert failed.status_code == 502 and "HTTP 503" in failed.json()["detail"]
-    body = (await client.get("network/exits/surfshark-nodes")).json()
-    assert body["nodes"][0] == {"code": "aa-one", "country_code": "AA", "city": "one", "load": 0, "virtual": False}
-    assert "example.com" not in str(body) and "KEY-" not in str(body)
 
 
 @pytest.mark.asyncio

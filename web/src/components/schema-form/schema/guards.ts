@@ -77,9 +77,11 @@ export function isProxyExitPicker(schema: JSONSchemaObject): schema is ArrayJSON
   return schema.type === "array" && schema["x-widget"] === "ProxyExitPicker";
 }
 
-/** (fork) Surfshark 节点选择器 (x-widget: "SurfsharkNodePicker"): 节点短名的列表, 选项来自服务器列表 */
-export function isSurfsharkNodePicker(schema: JSONSchemaObject): schema is ArrayJSONSchema {
-  return schema.type === "array" && schema["x-widget"] === "SurfsharkNodePicker";
+/** (fork) Surfshark 节点选择器 (x-widget: "SurfsharkNodePicker"): 节点短名, 选项来自服务器列表. 列表字段多选, 字符串字段单选 */
+export function isSurfsharkNodePicker(
+  schema: JSONSchemaObject,
+): schema is ArrayJSONSchema | TextJSONSchema {
+  return (isText(schema) || isArray(schema)) && schema["x-widget"] === "SurfsharkNodePicker";
 }
 
 /** Check if schema represents an array type */

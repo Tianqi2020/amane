@@ -130,6 +130,12 @@ function FieldRouterBody({
     return <ModelField schema={schema} {...basic} />;
   }
 
+  if (isSurfsharkNodePicker(schema)) {
+    // (fork) Surfshark 节点
+    devLog.info(TAG, `→ SurfsharkNodePicker: ${name}`);
+    return <SurfsharkNodePicker schema={schema} {...basic} />;
+  }
+
   if (isText(schema)) {
     devLog.info(TAG, `→ TextField: ${name}`);
     return <TextField schema={schema} {...basic} />;
@@ -201,12 +207,6 @@ function FieldRouterBody({
     // (fork) 代理池: 站点的出口列表
     devLog.info(TAG, `→ ProxyExitPicker: ${name}`);
     return <ProxyExitPicker schema={schema} {...basic} />;
-  }
-
-  if (isSurfsharkNodePicker(schema)) {
-    // (fork) Surfshark 节点
-    devLog.info(TAG, `→ SurfsharkNodePicker: ${name}`);
-    return <SurfsharkNodePicker schema={schema} {...basic} />;
   }
 
   if (isArray(schema)) {

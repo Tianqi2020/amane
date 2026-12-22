@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +11,7 @@ import pytest
 import pytest_asyncio
 
 from amane.net import surfshark_line
-from amane.net.surfshark import ServerListError
+from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import BARRED_S, LOST_AFTER, RETRY_S, TRIAL_PASSES, LineSettings, NodeLine
 from tests.net.surfshark_fakes import CODES, KEY_FILE, Clock, FakeMihomo, server_list
 
@@ -50,10 +49,10 @@ async def make(tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch) ->
     ) -> NodeLine:
         line = NodeLine(
             tmp_path / "home",
+            NodeCatalog(tmp_path / "servers.json", download),
             on_problem=(problems if problems is not None else []).append,
             clock=clock,
             open_exits=mihomo,
-            download=download,
             address=mihomo.address,
         )
         lines.append(line)
@@ -223,48 +222,11 @@ async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: Lin
     assert await _settled(line) == ["aa-one", "cc-tri"]  # 过了一天可以再用
 
 
-class TestServerList:
-    async def test_cache_is_used_for_a_day_then_refreshed(self, make: Make, tmp_path: Path) -> None:
-        replies = [server_list(["aa-one"]), server_list(["bb-two"])]
+async def test_without_a_list_the_line_reports_why(make: Make, settings: LineSettings) -> None:
+    async def download() -> bytes:
+        raise ServerListError("取不到 Surfshark 服务器列表: HTTP 503")
 
-        async def download() -> bytes:
-            return replies.pop(0)
-
-        line = make(FakeMihomo(), download=download)
-        for _ in range(2):
-            assert [n.code for n in (await line.server_list()).nodes] == ["aa-one"]
-        _age(tmp_path)
-        assert [n.code for n in (await line.server_list()).nodes] == ["bb-two"]
-
-    @pytest.mark.parametrize("reply", [b"<html>", b"[]", ServerListError("取不到")], ids=["格式变了", "空", "取不到"])
-    async def test_old_list_is_kept_when_refresh_fails(
-        self, make: Make, tmp_path: Path, reply: bytes | ServerListError
-    ) -> None:
-        replies: list[bytes | ServerListError] = [server_list(["aa-one"]), reply]
-
-        async def download() -> bytes:
-            item = replies.pop(0)
-            if isinstance(item, ServerListError):
-                raise item
-            return item
-
-        line = make(FakeMihomo(), download=download)
-        await line.server_list()
-        _age(tmp_path)
-        assert [n.code for n in (await line.server_list()).nodes] == ["aa-one"]
-        assert line.status().list_problem
-
-    async def test_without_a_list_the_line_reports_why(self, make: Make, settings: LineSettings) -> None:
-        async def download() -> bytes:
-            raise ServerListError("取不到 Surfshark 服务器列表: HTTP 503")
-
-        line = make(FakeMihomo(), download=download)
-        line.configure(settings)
-        await _settled(line)
-        assert line.status().problem == "取不到 Surfshark 服务器列表: HTTP 503"
-
-
-def _age(tmp_path: Path) -> None:
-    path = tmp_path / "home" / "servers.json"
-    old = path.stat().st_mtime - 2 * 86400
-    os.utime(path, (old, old))
+    line = make(FakeMihomo(), download=download)
+    line.configure(settings)
+    await _settled(line)
+    assert line.status().problem == line.status().list_problem == "取不到 Surfshark 服务器列表: HTTP 503"

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from amane.net.proxy_pool import ExitHealth
 from amane.net.surfshark import (
+    NodeCatalog,
     ServerListError,
     SurfsharkNode,
     choose_nodes,
+    node_catalog,
     parse_server_list,
     read_cache,
     write_cache,
@@ -97,3 +102,67 @@ def test_cache_round_trip_and_damage(tmp_path: Path) -> None:
     assert abs((datetime.now(UTC) - cached.fetched_at).total_seconds()) < 60
     path.write_text("[{", encoding="utf-8")
     assert read_cache(path) is None
+
+
+class _Replies:
+    """依次给出的下载结果; 用完再下载就报错."""
+
+    def __init__(self, *items: bytes | ServerListError) -> None:
+        self.items = list(items)
+
+    async def __call__(self) -> bytes:
+        item = self.items.pop(0)
+        if isinstance(item, ServerListError):
+            raise item
+        return item
+
+
+def _list_of(code: str) -> bytes:
+    return json.dumps([_row(code, "US")]).encode()
+
+
+def _make_old(path: Path) -> None:
+    old = path.stat().st_mtime - 2 * 86400
+    os.utime(path, (old, old))
+
+
+@pytest.mark.asyncio
+class TestCatalog:
+    async def test_cache_is_used_for_a_day_then_refreshed(self, tmp_path: Path) -> None:
+        path = tmp_path / "nested" / "servers.json"
+        catalog = NodeCatalog(path, _Replies(_list_of("us-bos"), _list_of("us-nyc")))
+        both = await asyncio.gather(catalog.nodes(), catalog.nodes())  # 同时调用只下载一次
+        assert [[n.code for n in nodes] for nodes in both] == [["us-bos"], ["us-bos"]]
+        _make_old(path)
+        assert [n.code for n in await catalog.nodes()] == ["us-nyc"]
+
+    @pytest.mark.parametrize("reply", [b"<html>", b"[]", ServerListError("取不到")], ids=["格式变了", "空", "取不到"])
+    async def test_old_list_is_kept_when_refresh_fails(self, tmp_path: Path, reply: bytes | ServerListError) -> None:
+        path = tmp_path / "servers.json"
+        catalog = NodeCatalog(path, _Replies(_list_of("us-bos"), reply, _list_of("us-nyc")))
+        await catalog.nodes()
+        _make_old(path)
+        assert [n.code for n in await catalog.nodes()] == ["us-bos"]
+        assert catalog.problem
+        assert [n.code for n in await catalog.nodes()] == ["us-nyc"]
+        assert catalog.problem is None
+
+    async def test_nothing_to_fall_back_on(self, tmp_path: Path) -> None:
+        catalog = NodeCatalog(tmp_path / "servers.json", _Replies(ServerListError("取不到列表")))
+        with pytest.raises(ServerListError, match="取不到列表"):
+            await catalog.nodes()
+
+    @pytest.mark.parametrize("code", ["us-bos", " US-BOS "])
+    async def test_find(self, tmp_path: Path, code: str) -> None:
+        catalog = NodeCatalog(tmp_path / "servers.json", _Replies(_list_of("us-bos")))
+        assert (await catalog.find(code)).host == "us-bos.prod.example.com"
+
+    @pytest.mark.parametrize("code", ["us-nyc", "", "us"])
+    async def test_find_unknown_node(self, tmp_path: Path, code: str) -> None:
+        catalog = NodeCatalog(tmp_path / "servers.json", _Replies(_list_of("us-bos")))
+        with pytest.raises(ServerListError, match="没有节点"):
+            await catalog.find(code)
+
+    async def test_one_catalog_per_process(self, tmp_path: Path) -> None:
+        health = ExitHealth()
+        assert node_catalog(health, tmp_path) is node_catalog(health, tmp_path)

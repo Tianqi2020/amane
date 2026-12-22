@@ -60,6 +60,7 @@ from .site_cookies import router as site_cookies_router
 from .site_pauses import router as site_pauses_router
 from .sources import router as sources_router
 from .sr import router as sr_router
+from .surfshark import router as surfshark_router  # (fork)
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
 from .task_groups import router as task_groups_router
@@ -115,6 +116,7 @@ router.include_router(unresolved_reviews_router)
 router.include_router(review_rejudge_router)  # (fork)
 router.include_router(network_router)
 router.include_router(proxy_exits_router)  # (fork)
+router.include_router(surfshark_router)  # (fork) Surfshark 节点列表
 router.include_router(release_versions_router)  # (fork)
 router.include_router(localized_names_router)  # (fork)
 router.include_router(playback_router)

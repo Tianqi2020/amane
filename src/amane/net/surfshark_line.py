@@ -13,7 +13,6 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -24,18 +23,7 @@ from curl_cffi.requests.exceptions import RequestException
 from .mihomo_exits import ExitNode, MihomoExits, mihomo_exits, read_identity
 from .mihomo_line import LineError, WireGuardNode
 from .proxy_pool import ExitHealth, ExitSpec
-from .surfshark import (
-    LIST_MAX_AGE,
-    WIREGUARD_PORT,
-    CachedList,
-    ServerListError,
-    SurfsharkNode,
-    choose_nodes,
-    download_server_list,
-    parse_server_list,
-    read_cache,
-    write_cache,
-)
+from .surfshark import WIREGUARD_PORT, NodeCatalog, ServerListError, SurfsharkNode, choose_nodes
 
 logger = structlog.get_logger()
 
@@ -119,18 +107,18 @@ class NodeLine:
     def __init__(
         self,
         home: Path,
+        catalog: NodeCatalog,
         *,
         on_problem: Callable[[str | None], None] = lambda _: None,
         clock: Callable[[], float] = time.monotonic,
         open_exits: OpenExits = mihomo_exits,
-        download: Callable[[], Awaitable[bytes]] = download_server_list,
         address: Callable[[str, str, float], Awaitable[str]] = public_address,
     ) -> None:
         self._home = home
+        self._catalog = catalog
         self._on_problem = on_problem
         self._clock = clock
         self._open = open_exits
-        self._download = download
         self._address = address
         self._settings: LineSettings | None = None
         self._task: asyncio.Task[None] | None = None
@@ -139,8 +127,6 @@ class NodeLine:
         self._wanted_at = float("-inf")
         self._retry_at = float("-inf")
         self._problem: str | None = None
-        self._list_problem: str | None = None
-        self._list_lock = asyncio.Lock()
         self._last_used: tuple[str, ...] = ()
         self._dead: dict[str, float] = {}
         self._barred: dict[tuple[str, str], float] = {}
@@ -189,7 +175,7 @@ class NodeLine:
             async with self._open(
                 settings.program,
                 identity,
-                self._home / "run",
+                self._home,
                 [ExitNode(n.code, n.host, n.public_key, WIREGUARD_PORT) for n in chosen],
                 TRACE_URL,
                 stagger=STAGGER_S,
@@ -224,7 +210,7 @@ class NodeLine:
         self._barred = {key: until for key, until in self._barred.items() if until > now}
         skip = settings.skip | self._dead.keys() | {code for _, code in self._barred}
         nodes = choose_nodes(
-            (await self.server_list()).nodes,
+            await self._catalog.nodes(),
             settings.count + SPARE,
             skip=skip,
             prefer=(*settings.prefer, *self._last_used),
@@ -270,29 +256,6 @@ class NodeLine:
                 raise LineError("节点全部断线")
             await asyncio.sleep(CHECK_S)
 
-    # -- 服务器列表 --
-
-    async def server_list(self) -> CachedList:
-        """一天内的缓存直接使用, 过期重新取. 取不到或格式变了时沿用旧缓存, 没有缓存才抛 ``ServerListError``."""
-        path = self._home / "servers.json"
-        async with self._list_lock:
-            cached = await asyncio.to_thread(read_cache, path)
-            now = datetime.now(UTC)
-            if cached is not None and now - cached.fetched_at < LIST_MAX_AGE:
-                return cached
-            try:
-                content = await self._download()
-                nodes = parse_server_list(content)
-            except ServerListError as exc:
-                self._list_problem = str(exc)
-                if cached is None:
-                    raise
-                logger.warning("surfshark server list not refreshed", problem=str(exc), kept=cached.fetched_at)
-                return cached
-            await asyncio.to_thread(write_cache, path, content)
-            self._list_problem = None
-            return CachedList(nodes, now)
-
     # -- 各节点的表现 --
 
     def _is_barred(self, site: str, node: _Node) -> bool:
@@ -326,7 +289,7 @@ class NodeLine:
         """脱敏状态: 没有节点地址、公网 IP 与密钥."""
         settings = self._settings
         if settings is None:
-            return LineStatus("off", problem=self._problem, list_problem=self._list_problem)
+            return LineStatus("off", problem=self._problem, list_problem=self._catalog.problem)
         running = self._task is not None and not self._task.done()
         retry_in = max(0.0, self._retry_at - self._clock())
         state: LineState = "idle"
@@ -344,7 +307,7 @@ class NodeLine:
             now = self._clock()
             barred = sorted(site for (site, c), until in self._barred.items() if c == code and until > now)
             rows.append(NodeStatus(code, node.info.country_code, node.info.city, node_state, barred))
-        return LineStatus(state, self._problem, retry_in, self._list_problem, rows)
+        return LineStatus(state, self._problem, retry_in, self._catalog.problem, rows)
 
 
 @dataclass(slots=True)

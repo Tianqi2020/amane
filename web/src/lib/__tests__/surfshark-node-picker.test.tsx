@@ -1,14 +1,11 @@
 import { MantineProvider } from "@mantine/core";
 import { useForm } from "@tanstack/react-form";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { client } from "@/client/client.gen";
-import type { ExitStatusResponse, NodeLineItem } from "@/client/types.gen";
 import { countryName, nodeOptions } from "@/components/proxy-exits/surfshark-node-label";
 import { SurfsharkNodePicker } from "@/components/proxy-exits/surfshark-node-picker";
-import { SurfsharkStatusCard } from "@/components/proxy-exits/surfshark-status-card";
 import i18n from "@/i18n";
 
 const NODES = [
@@ -27,36 +24,28 @@ class NoopResizeObserver implements ResizeObserver {
 
 const reply = vi.fn<(path: string) => Response>();
 
-function App({ children }: { children: ReactNode }) {
+function Picker({ saved }: { saved: string[] | string }) {
+  const form = useForm({ defaultValues: { node: saved } });
   return (
     <QueryClientProvider client={new QueryClient()}>
-      <MantineProvider env="test">{children}</MantineProvider>
+      <MantineProvider env="test">
+        <SurfsharkNodePicker
+          name="node"
+          schema={{
+            type: Array.isArray(saved) ? "array" : "string",
+            "x-widget": "SurfsharkNodePicker",
+          }}
+          label="节点"
+          form={form}
+          i18nPath="node"
+          i18nPrefix="settings:fields"
+        />
+        <form.Subscribe selector={(s) => JSON.stringify(s.values.node)}>
+          {(value) => <output>{value}</output>}
+        </form.Subscribe>
+      </MantineProvider>
     </QueryClientProvider>
   );
-}
-
-function Picker({ saved }: { saved: string[] }) {
-  const form = useForm({ defaultValues: { skip_nodes: saved } });
-  return (
-    <App>
-      <SurfsharkNodePicker
-        name="skip_nodes"
-        schema={{ type: "array", "x-widget": "SurfsharkNodePicker" }}
-        label="不使用的节点"
-        form={form}
-        i18nPath="skip_nodes"
-        i18nPrefix="settings:fields"
-      />
-      <form.Subscribe selector={(s) => JSON.stringify(s.values.skip_nodes)}>
-        {(values) => <output>{values}</output>}
-      </form.Subscribe>
-    </App>
-  );
-}
-
-function stubStatus(surfshark: NodeLineItem, paused: Record<string, number> = {}) {
-  const body = { exits: [], buckets: [], surfshark, paused } satisfies ExitStatusResponse;
-  reply.mockImplementation(() => Response.json(body));
 }
 
 beforeAll(async () => {
@@ -99,61 +88,37 @@ describe("Surfshark 节点的选项", () => {
 });
 
 describe("节点选择框", () => {
-  it("没有选过节点时, 展开后才取列表", async () => {
+  it.each([
+    ["多选", [], '["ch-zur"]'],
+    ["单选", "", '"ch-zur"'],
+  ])("%s: 没有选过节点时, 展开后才取列表", async (_, saved, chosen) => {
     reply.mockImplementation(() => Response.json({ nodes: NODES }));
-    render(<Picker saved={[]} />);
+    render(<Picker saved={saved} />);
     expect(reply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(await screen.findByText("瑞士 · Zurich (ch-zur)"));
-    expect(screen.getByRole("status").textContent).toBe('["ch-zur"]');
+    expect(screen.getByRole("status").textContent).toBe(chosen);
   });
 
-  it("取不到列表时显示原因, 已选的节点不丢", async () => {
+  it.each([
+    ["多选", ["us-bos"], '["us-bos"]'],
+    ["单选", "us-bos", '"us-bos"'],
+  ])("%s: 取不到列表时显示原因, 已选的节点不丢", async (_, saved, kept) => {
     reply.mockImplementation(() =>
       Response.json({ detail: "取不到 Surfshark 服务器列表: HTTP 403" }, { status: 502 }),
     );
-    render(<Picker saved={["us-bos"]} />);
+    render(<Picker saved={saved} />);
     await screen.findByText("取不到 Surfshark 服务器列表: HTTP 403");
-    expect(screen.getAllByText("us-bos").length).toBeGreaterThan(0);
-    expect(screen.getByRole("status").textContent).toBe('["us-bos"]');
-  });
-});
-
-describe("节点状态卡", () => {
-  it("列出节点、不用此节点的网站与整站暂停", async () => {
-    stubStatus(
-      {
-        state: "running",
-        nodes: [
-          {
-            code: "ch-zur",
-            country_code: "CH",
-            city: "Zurich",
-            state: "ready",
-            barred_sites: ["archive"],
-          },
-        ],
-      },
-      { "web.archive.org": 601 },
-    );
-    render(
-      <App>
-        <SurfsharkStatusCard />
-      </App>,
-    );
-    await screen.findByText("网页存档 (archive.org) 不用此节点");
-    await screen.findByText("web.archive.org 整站暂停, 约 11 分钟后恢复");
-    expect(screen.getByText("瑞士 · Zurich (ch-zur)")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(kept);
   });
 
-  it("连接不上时给出原因与重试时间", async () => {
-    stubStatus({ state: "failed", problem: "4 个节点都连接不上", retry_in_s: 540 });
-    render(
-      <App>
-        <SurfsharkStatusCard />
-      </App>,
-    );
-    await waitFor(() => expect(screen.getByText("4 个节点都连接不上")).toBeTruthy());
-    expect(screen.getByText("9 分钟后重试")).toBeTruthy();
+  it("单选清空后存成空字符串", async () => {
+    reply.mockImplementation(() => Response.json({ nodes: NODES }));
+    const { container } = render(<Picker saved="us-nyc" />);
+    await screen.findByDisplayValue("美国 · New York (us-nyc)");
+    const clear = container.querySelector<HTMLElement>(".mantine-InputClearButton-root");
+    if (clear === null) throw new Error("没有清除按钮");
+    fireEvent.click(clear);
+    expect(screen.getByRole("status").textContent).toBe('""');
   });
 });

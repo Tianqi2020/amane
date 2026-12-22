@@ -6,13 +6,12 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ...config.proxy_exits import NodeSite
 from ...net.bucket_stats import BUCKET_STATS_KEY, BucketStats
 from ...net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker
-from ...net.surfshark import ServerListError
 from ...net.surfshark_line import node_line
 from ..deps import RuntimeDep
 
@@ -114,33 +113,3 @@ async def get_exit_status(runtime: RuntimeDep) -> ExitStatusResponse:
         surfshark=NodeLineItem.model_validate(asdict(line.status())) if line is not None else NodeLineItem(state="off"),
         paused=health.paused_hosts(),
     )
-
-
-class NodeOption(BaseModel):
-    code: str
-    country_code: str
-    city: str
-    load: float
-    virtual: bool
-    """虚拟位置: IP 登记在该国家, 机器在别处; 自动挑选时不选."""
-
-
-class NodeListResponse(BaseModel):
-    nodes: list[NodeOption]
-
-
-@router.get("/surfshark-nodes")
-async def list_surfshark_nodes(runtime: RuntimeDep) -> NodeListResponse:
-    """(fork) Surfshark 的节点列表, 供设置页挑选. 本机缓存超过一天时重新取; 取不到且没有缓存时返回 502."""
-    line = node_line(runtime.exit_health) if runtime.exit_health is not None else None
-    if line is None:
-        raise HTTPException(status_code=503, detail="节点列表还没有准备好")
-    try:
-        listed = await line.server_list()
-    except ServerListError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from None
-    options = [
-        NodeOption(code=n.code, country_code=n.country_code, city=n.city, load=n.load, virtual=n.virtual)
-        for n in listed.nodes
-    ]
-    return NodeListResponse(nodes=sorted(options, key=lambda n: (n.country_code, n.city)))

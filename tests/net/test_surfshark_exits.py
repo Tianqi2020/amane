@@ -20,6 +20,7 @@ from amane.net.errors import RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, SpacedLimiter, WebClient, site_proxy_overrides
 from amane.net.proxy_pool import PAUSE_FORGET_S, PAUSE_LADDER, ExitHealth, ExitRouter
+from amane.net.surfshark import NodeCatalog
 from amane.net.surfshark_exits import NodeExitRouter, build_exit_router, line_settings
 from amane.net.surfshark_line import LOST_AFTER, TRIAL_PASSES, NodeLine, attach_node_line
 from tests.helpers import stub_web_session
@@ -77,9 +78,9 @@ class Rig:
 
         self.line = NodeLine(
             tmp_path / "home",
+            NodeCatalog(tmp_path / "servers.json", download),
             clock=self.clock,
             open_exits=self.mihomo,
-            download=download,
             address=self.mihomo.address,
         )
         attach_node_line(self.health, self.line)

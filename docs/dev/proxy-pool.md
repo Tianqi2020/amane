@@ -27,7 +27,7 @@
 
 `network.surfshark` 让不登录的网站 (`sites`, 可选范围是 `config/proxy_exits.py::NodeSite`) 在原线路之外再使用几个 Surfshark 节点. 节点由 `net/surfshark_exits.py::NodeExitRouter` 追加在站点原有的出口之后, 不进 `network.proxy_exits`, `@pool` 与出口选择器里都没有它.
 
-- **分工**: `net/surfshark.py` 取服务器列表并挑选节点 (非官方文档的接口, 无需登录; 缓存一天, 取不到时沿用旧缓存); `net/mihomo_exits.py` 用一个 mihomo 进程给每个节点开一个本机端口, 逐个确认能连接、公网 IP 互不相同; `net/surfshark_line.py::NodeLine` 管连接的起停与节点的好坏; `net/surfshark_exits.py` 把节点接到路由上. 启停 mihomo 的 `net/mihomo_line.py` 与 115 共用.
+- **分工**: `net/surfshark.py` 取服务器列表并挑选节点 (非官方文档的接口, 无需登录; 缓存一天, 取不到时沿用旧缓存), 不依赖代理池, 115 的专用线路用同一份 (`node_catalog`); `net/mihomo_exits.py` 用一个 mihomo 进程给每个节点开一个本机端口, 逐个确认能连接、公网 IP 互不相同; `net/surfshark_line.py::NodeLine` 管连接的起停与节点的好坏; `net/surfshark_exits.py` 把节点接到路由上. 启停 mihomo 的 `net/mihomo_line.py` 与 115 共用.
 - **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路; `idle_minutes` 内没有请求就断开. 连接失败 10 分钟后再试, 期间告警 `surfshark_unavailable`.
 - **密钥**: 只在启动时从 `key_file` 读取, 不进设置、日志与接口. 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点, 所以别的程序在用的节点必须填进 `skip_nodes`.
 - **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点.
@@ -57,5 +57,5 @@
 ## 观测与界面
 
 - http exchange 的 `exit` 字段: 池内记出口名, 池外记 `direct` / `site` / `global`. 日志只写出口名, 不写地址; `ExitSpec.proxy` 不进 `repr`; 池出口地址里的 `?token=` 之类 query 凭据由 `secret_scrub` 登记脱敏.
-- `GET /api/network/exits` 返回当前路由在用的出口的不可达秒数 (取各 host 的最大值) 与各主机冷却秒数 (进程内状态, 重启清空), 以及 `buckets`: 各限速桶 (主机 × 出口标签) 现在的排队数与近 1 小时 / 24 小时发出数 (排队多的在前; 24 小时内没发过、也没人排队的不列); 网络设置页「代理池」块顶部的「出口状态」卡片每 15 秒刷新, 限速桶最多列 20 行. 同一接口的 `surfshark` 与 `paused` (整站暂停的主机) 由「Surfshark 节点」块顶部的卡片显示; 节点选择框的选项取自 `GET /api/network/exits/surfshark-nodes`, 没有选过节点时展开才取.
+- `GET /api/network/exits` 返回当前路由在用的出口的不可达秒数 (取各 host 的最大值) 与各主机冷却秒数 (进程内状态, 重启清空), 以及 `buckets`: 各限速桶 (主机 × 出口标签) 现在的排队数与近 1 小时 / 24 小时发出数 (排队多的在前; 24 小时内没发过、也没人排队的不列); 网络设置页「代理池」块顶部的「出口状态」卡片每 15 秒刷新, 限速桶最多列 20 行. 同一接口的 `surfshark` 与 `paused` (整站暂停的主机) 由「Surfshark 节点」块顶部的卡片显示; 节点选择框 (`x-widget: SurfsharkNodePicker`, 列表字段多选, 字符串字段单选) 的选项取自 `GET /api/network/surfshark/nodes`, 没有选过节点时展开才取.
 - 站点设置的出口选择器 (`ProxyExitPicker`, 也用于 `network.default_exits`) 与「浏览器后端」同形态: 可拖动排序的芯片, 未选项是虚线「+ 名字」芯片. 选项取自**已保存**的 `network.proxy_exits`; 名字不在池里时黄色提示, 条目照留.

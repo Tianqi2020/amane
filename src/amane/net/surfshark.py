@@ -6,14 +6,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import asyncio
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import structlog
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+if TYPE_CHECKING:
+    from .proxy_pool import ExitHealth
+
+logger = structlog.get_logger()
 
 SERVER_LIST_URL = "https://api.surfshark.com/v4/server/clusters/generic"
 WIREGUARD_PORT = 51820
@@ -98,6 +106,49 @@ def write_cache(path: Path, content: bytes) -> None:
     partial = path.with_suffix(".tmp")
     partial.write_bytes(content)
     partial.replace(path)
+
+
+class NodeCatalog:
+    """带缓存的服务器列表. 一个进程共用一份 (``node_catalog``)."""
+
+    def __init__(self, path: Path, download: Callable[[], Awaitable[bytes]] = download_server_list) -> None:
+        self._path = path
+        self._download = download
+        self._lock = asyncio.Lock()
+        self.problem: str | None = None
+        """最近一次没有更新成功的原因; 更新成功后清空."""
+
+    async def nodes(self) -> list[SurfsharkNode]:
+        """一天内的缓存直接使用, 过期重新取. 取不到或格式变了时沿用旧缓存, 没有缓存才抛 ``ServerListError``."""
+        async with self._lock:
+            cached = await asyncio.to_thread(read_cache, self._path)
+            if cached is not None and datetime.now(UTC) - cached.fetched_at < LIST_MAX_AGE:
+                return cached.nodes
+            try:
+                content = await self._download()
+                nodes = parse_server_list(content)
+            except ServerListError as exc:
+                self.problem = str(exc)
+                if cached is None:
+                    raise
+                logger.warning("surfshark server list not refreshed", problem=str(exc), kept=cached.fetched_at)
+                return cached.nodes
+            await asyncio.to_thread(write_cache, self._path, content)
+            self.problem = None
+            return nodes
+
+    async def find(self, code: str) -> SurfsharkNode:
+        """按短名 (如 ``us-bos``) 找节点. 列表里没有时抛 ``ServerListError``."""
+        wanted = code.strip().lower()
+        for node in await self.nodes():
+            if node.code == wanted:
+                return node
+        raise ServerListError(f"Surfshark 服务器列表里没有节点 {wanted}")
+
+
+def node_catalog(health: ExitHealth, data_dir: Path) -> NodeCatalog:
+    """本进程共用的列表, 挂在会话级的 ``health`` 上. 缓存在 ``data_dir/surfshark/servers.json``."""
+    return health.extra("surfshark_catalog", lambda: NodeCatalog(data_dir / "surfshark" / "servers.json"))
 
 
 def choose_nodes(

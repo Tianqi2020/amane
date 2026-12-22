@@ -65,6 +65,7 @@ from ..media.trailer_retention import (
 )
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
+from ..net.surfshark import node_catalog  # (fork)
 from ..net.surfshark_line import NodeLine, attach_node_line, close_node_line  # (fork) Surfshark 节点
 from ..observability import get_task_id, setup_logging
 from ..observability.loop_watch import watch_event_loop  # (fork)
@@ -362,7 +363,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
     exit_health = ExitHealth()  # (fork) 代理池出口的冷却记录: 会话级, AppRuntime 持有并在热重载时传回
     attach_node_line(  # (fork) Surfshark 节点: 会话级, 用到时才连接
-        exit_health, NodeLine(cold.data_dir / "surfshark", on_problem=node_problem_listener(alerts))
+        exit_health,
+        NodeLine(
+            cold.data_dir / "surfshark" / "run",
+            node_catalog(exit_health, cold.data_dir),
+            on_problem=node_problem_listener(alerts),
+        ),
     )
     set_alert_sink(alerts)  # 刮削处理器的告警 (按需站退回主路由) 也进告警栏
     # 设置里用到的浏览器引擎包没装 (如开发环境被不带参数的 uv sync 删掉 browser extra): 只告警, 不拦启动.
