@@ -16,6 +16,7 @@ from typing import Any, ClassVar
 from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from ...net.errors import FailureReason, SourceError, parse_detail
+from ...parsing.actor_name import split_outside_brackets
 from ..base import Crawler
 from ..models import FetchOptions, MediaMetadata, ResponseModel, SearchQuery, film_actors
 
@@ -88,7 +89,7 @@ def split_actors(value: str | None) -> list[str]:
     """出演女優字段由 ``/``、 ``、`` 或空白分隔, 允许整段为空."""
     if not value:
         return []
-    return [name for name in (part.strip() for part in _ACTORS.split(value)) if name]
+    return [name for name in (part.strip() for part in split_outside_brackets(value, _ACTORS)) if name]
 
 
 def strip_actor_suffix(title: str, actors: list[str]) -> str:

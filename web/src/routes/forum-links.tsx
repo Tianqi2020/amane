@@ -8,6 +8,7 @@ import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { ForumDownloadsTab } from "@/components/forum/forum-downloads-tab";
 import { ForumLinksTab } from "@/components/forum/forum-links-tab";
 import { ForumTrackingTab } from "@/components/forum/forum-tracking-tab";
+import { JavlibrarySyncPanel } from "@/components/javlibrary-sync/javlibrary-sync-panel";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
@@ -18,7 +19,10 @@ const PANEL_STYLE: CSSProperties = {
   flexDirection: "column",
 };
 
-const TABS = ["links", "downloads", "tracking"] as const;
+/** JavLibrary 同步的分页较长, 又没有自己的滚动表, 整个分页滚动. */
+const SCROLL_PANEL_STYLE: CSSProperties = { flex: 1, minHeight: 0, overflowY: "auto" };
+
+const TABS = ["links", "downloads", "tracking", "javlibrary"] as const;
 
 const forumLinksSearchSchema = z.object({
   tab: z.enum(TABS).catch("links").default("links"),
@@ -80,6 +84,9 @@ function ForumLinksPage() {
         </Tabs.Panel>
         <Tabs.Panel value="tracking" pt="md" style={PANEL_STYLE}>
           <ForumTrackingTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="javlibrary" pt="md" style={SCROLL_PANEL_STYLE}>
+          {tab === "javlibrary" && <JavlibrarySyncPanel />}
         </Tabs.Panel>
       </Tabs>
     </Stack>

@@ -19,6 +19,7 @@ from .base import RepositoryMixinBase
 from .birthday_placeholders import BirthdayPlaceholdersRepoMixin  # (fork)
 from .budget_retry import BudgetRetryRepoMixin  # (fork)
 from .cast_roster import CastRosterRepoMixin  # (fork)
+from .cloud115 import Cloud115RepoMixin  # (fork) 115 网盘整理
 from .costars import CostarsRepoMixin
 from .downloads import DownloadRow, DownloadsRepoMixin, LibraryInfo  # (fork)
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
@@ -60,6 +61,7 @@ from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecor
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .review_suggestions import ReviewSuggestionsRepoMixin, SuggestionDraft  # (fork)
 from .schedules import SchedulesRepoMixin
+from .series_actor_hints import SeriesActorHintsRepoMixin  # (fork)
 from .series_catalog_links import FilmCatalogMatch, LinkPruneReport
 from .series_catalogs import (
     LibraryCover,
@@ -106,6 +108,7 @@ __all__ = [
     "BirthdayPlaceholdersRepoMixin",  # (fork)
     "BudgetRetryRepoMixin",  # (fork)
     "CastRosterRepoMixin",  # (fork)
+    "Cloud115RepoMixin",  # (fork)
     "CostarsRepoMixin",
     "DownloadRow",
     "DownloadsRepoMixin",  # (fork)
@@ -166,6 +169,7 @@ __all__ = [
     "ReviewRejudgeRepoMixin",  # (fork)
     "ReviewSuggestionsRepoMixin",
     "SchedulesRepoMixin",
+    "SeriesActorHintsRepoMixin",  # (fork)
     "SeriesAlert",
     "SeriesCatalogDetail",
     "SeriesCatalogSummary",

@@ -1156,3 +1156,18 @@ async def test_needs_model_result_is_reused_while_inputs_are_unchanged(
     await repo.update_metadata(metadata_id, plot="库里改了简介")  # 输入变了
     fourth = await go()
     assert (fourth.reused, runs) == (0, 3)
+
+
+def test_compare_counts_stale_bracket_costar_rows_as_differs() -> None:
+    """(fork) 影片字段都没变、库里待审共演行还留着括号不配对的残段: 算 differs (采用后整组替换共演记录才换得掉), 摘要随之变化."""
+    from amane.db.models import Metadata
+
+    _, outcome = _outcome(title="T")
+    stored = Metadata(number="X-1", title="T")
+    same = store_api.compare(stored, outcome, HotSettings().rating)
+    cmp = store_api.compare(
+        stored, outcome, HotSettings().rating, stale_costar_names=["甲子（乙子", "丙子）", "甲子（乙子"]
+    )
+    assert same.status == "same" and cmp.status == "differs"
+    assert cmp.changed == [] and cmp.stale_costars == ["丙子）", "甲子（乙子"]
+    assert store_api.candidate_digest(cmp) != store_api.candidate_digest(same)

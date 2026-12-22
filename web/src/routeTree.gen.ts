@@ -13,11 +13,11 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as ActorsRouteImport } from './routes/actors'
 import { Route as CatalogRouteImport } from './routes/catalog'
 import { Route as ClientRouteImport } from './routes/client'
+import { Route as Cloud115RouteImport } from './routes/cloud115'
 import { Route as DataRouteImport } from './routes/data'
 import { Route as FeedsRouteImport } from './routes/feeds'
 import { Route as ForumLinksRouteImport } from './routes/forum-links'
 import { Route as LibrariesRouteImport } from './routes/libraries'
-import { Route as LineageRouteImport } from './routes/lineage'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as ManualRouteImport } from './routes/manual'
 import { Route as MetaRouteImport } from './routes/meta'
@@ -66,6 +66,11 @@ const ClientRoute = ClientRouteImport.update({
   path: '/client',
   getParentRoute: () => rootRouteImport,
 } as any)
+const Cloud115Route = Cloud115RouteImport.update({
+  id: '/cloud115',
+  path: '/cloud115',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DataRoute = DataRouteImport.update({
   id: '/data',
   path: '/data',
@@ -84,11 +89,6 @@ const ForumLinksRoute = ForumLinksRouteImport.update({
 const LibrariesRoute = LibrariesRouteImport.update({
   id: '/libraries',
   path: '/libraries',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const LineageRoute = LineageRouteImport.update({
-  id: '/lineage',
-  path: '/lineage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LogsRoute = LogsRouteImport.update({
@@ -233,11 +233,11 @@ export interface FileRoutesByFullPath {
   '/actors': typeof ActorsRouteWithChildren
   '/catalog': typeof CatalogRouteWithChildren
   '/client': typeof ClientRoute
+  '/cloud115': typeof Cloud115Route
   '/data': typeof DataRoute
   '/feeds': typeof FeedsRouteWithChildren
   '/forum-links': typeof ForumLinksRoute
   '/libraries': typeof LibrariesRouteWithChildren
-  '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
   '/meta': typeof MetaRouteWithChildren
@@ -269,9 +269,9 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/client': typeof ClientRoute
+  '/cloud115': typeof Cloud115Route
   '/data': typeof DataRoute
   '/forum-links': typeof ForumLinksRoute
-  '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
   '/network': typeof NetworkRoute
@@ -304,11 +304,11 @@ export interface FileRoutesById {
   '/actors': typeof ActorsRouteWithChildren
   '/catalog': typeof CatalogRouteWithChildren
   '/client': typeof ClientRoute
+  '/cloud115': typeof Cloud115Route
   '/data': typeof DataRoute
   '/feeds': typeof FeedsRouteWithChildren
   '/forum-links': typeof ForumLinksRoute
   '/libraries': typeof LibrariesRouteWithChildren
-  '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
   '/meta': typeof MetaRouteWithChildren
@@ -344,11 +344,11 @@ export interface FileRouteTypes {
     | '/actors'
     | '/catalog'
     | '/client'
+    | '/cloud115'
     | '/data'
     | '/feeds'
     | '/forum-links'
     | '/libraries'
-    | '/lineage'
     | '/logs'
     | '/manual'
     | '/meta'
@@ -380,9 +380,9 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/client'
+    | '/cloud115'
     | '/data'
     | '/forum-links'
-    | '/lineage'
     | '/logs'
     | '/manual'
     | '/network'
@@ -414,11 +414,11 @@ export interface FileRouteTypes {
     | '/actors'
     | '/catalog'
     | '/client'
+    | '/cloud115'
     | '/data'
     | '/feeds'
     | '/forum-links'
     | '/libraries'
-    | '/lineage'
     | '/logs'
     | '/manual'
     | '/meta'
@@ -453,11 +453,11 @@ export interface RootRouteChildren {
   ActorsRoute: typeof ActorsRouteWithChildren
   CatalogRoute: typeof CatalogRouteWithChildren
   ClientRoute: typeof ClientRoute
+  Cloud115Route: typeof Cloud115Route
   DataRoute: typeof DataRoute
   FeedsRoute: typeof FeedsRouteWithChildren
   ForumLinksRoute: typeof ForumLinksRoute
   LibrariesRoute: typeof LibrariesRouteWithChildren
-  LineageRoute: typeof LineageRoute
   LogsRoute: typeof LogsRoute
   ManualRoute: typeof ManualRoute
   MetaRoute: typeof MetaRouteWithChildren
@@ -504,6 +504,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ClientRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/cloud115': {
+      id: '/cloud115'
+      path: '/cloud115'
+      fullPath: '/cloud115'
+      preLoaderRoute: typeof Cloud115RouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/data': {
       id: '/data'
       path: '/data'
@@ -530,13 +537,6 @@ declare module '@tanstack/react-router' {
       path: '/libraries'
       fullPath: '/libraries'
       preLoaderRoute: typeof LibrariesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/lineage': {
-      id: '/lineage'
-      path: '/lineage'
-      fullPath: '/lineage'
-      preLoaderRoute: typeof LineageRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/logs': {
@@ -816,11 +816,11 @@ const rootRouteChildren: RootRouteChildren = {
   ActorsRoute: ActorsRouteWithChildren,
   CatalogRoute: CatalogRouteWithChildren,
   ClientRoute: ClientRoute,
+  Cloud115Route: Cloud115Route,
   DataRoute: DataRoute,
   FeedsRoute: FeedsRouteWithChildren,
   ForumLinksRoute: ForumLinksRoute,
   LibrariesRoute: LibrariesRouteWithChildren,
-  LineageRoute: LineageRoute,
   LogsRoute: LogsRoute,
   ManualRoute: ManualRoute,
   MetaRoute: MetaRouteWithChildren,

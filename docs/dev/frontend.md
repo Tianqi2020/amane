@@ -4,7 +4,7 @@
 
 ## 信息架构
 
-导航按域拆分, 不是扁平功能列表. 首页 `/` 是产品对话 (Amane), 不是片库.
+导航按域拆分, 不是扁平功能列表. 首页 `/` 是产品对话 (Amane), 不是片库. 每个页面在侧栏或别页分页里的归处、旧地址跳转见 [fork-settings-layout.md](fork-settings-layout.md) (fork).
 
 | 域 | 路由 | 页面文件 | 主要协作文件 |
 |----|------|---------|-------------|
@@ -16,17 +16,19 @@
 | **Browse** | `/catalog/...` | `routes/catalog.tsx` + `catalog.index.tsx` + `catalog.$kind.tsx` + `catalog.$kind_.$facetId.tsx` | `components/media/catalog-facet-table.tsx`, `facet-rules-panel.tsx`; 「查找重复」`components/metadata/facet-dedup-button.tsx` (分类页与演员页共用) |
 | **Browse** | `/saved-queries` | `routes/saved-queries.index.tsx` | `components/saved-query/`, `lib/saved-query/` |
 | **Browse** | `/saved-queries/$queryId` | `routes/saved-queries.$queryId.tsx` | `components/saved-query/`, `lib/saved-query/` |
-| **Browse** | `/feeds` | `routes/feeds.tsx` + `feeds.index.tsx` | `components/feeds/feed-reader.tsx` / `feed-sidebar.tsx`, `lib/feeds/` |
-| **Manage** | `/libraries` | `routes/libraries.tsx` + `libraries.index.tsx` | `components/library/library-form.tsx` |
-| **Manage** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
-| **Manage** | `/plugins` | `routes/plugins.tsx` | `components/plugins/`, `components/path-picker/` |
-| **Manage** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
-| **Browse** | `/forum-links` | `routes/forum-links.tsx` | `components/forum/` (见 [forum-download.md](forum-download.md)) |
-| **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`); 旧地址 `/schedules` 重定向到这里 |
-| **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览 / 订阅 (共用 `series-filter-bar.tsx` 与 `lib/series-list-filter.ts`: 搜索、种类多选、缺口 / 订阅 / 新片 / 出错筛选都存进地址, 查询、排序、分页在 `GET /series-catalogs` 接口层, 详情页靠 `from` 返回原状态); 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
-| **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页 (`?tab=`): NFO 冲突、系列文件夹、重复影片、视频身份、分类重名 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
-| **Ops** | `/system` | `routes/system.tsx` | 分页 (`?tab=logs\|network\|data\|lineage`): 日志 (`components/log/logs-page.tsx`, `stores/logs.ts`; 等级按钮是「显示哪些等级」, 默认信息及以上, `lib/log-levels.ts` / `lib/log-filter.ts`)、网络检测 (`components/network-check/`, `hooks/use-network-check.ts`)、数据管理 (`components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求)、来源追溯 (`components/lineage/lineage-panel.tsx`, 查询条件也在地址里, 参数定义由该组件导出、系统页并入自己的 search, 切换分页只留 `tab`); 旧地址 `/logs` `/network` `/data` `/lineage` 重定向到这里 |
-| **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
+| **Process** | `/libraries` | `routes/libraries.tsx` + `libraries.index.tsx` | `components/library/library-form.tsx` |
+| **Process** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
+| **Process** | `/cloud115` | `routes/cloud115.tsx` | (fork) `components/cloud115/` (见 [cloud115.md](cloud115.md)) |
+| **System** | `/plugins` | `routes/plugins.tsx` | `components/plugins/`, `components/path-picker/` |
+| **Fetch** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
+| **Fetch** | `/feeds` | `routes/feeds.tsx` (页头与「阅读 / 订阅源」切换) + `feeds.index.tsx` | `components/feeds/feed-reader.tsx` / `feed-sidebar.tsx`, `lib/feeds/` |
+| **Fetch** | `/forum-links` | `routes/forum-links.tsx` | 分页 (`?tab=`): 链接、追踪列表、下载列表 (`components/forum/`, 见 [forum-download.md](forum-download.md)), JavLibrary 同步 (`components/javlibrary-sync/`) |
+| **Process** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`) |
+| **Fetch** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览 / 订阅 (共用 `series-filter-bar.tsx` 与 `lib/series-list-filter.ts`: 搜索、种类多选、缺口 / 订阅 / 新片 / 出错筛选都存进地址, 查询、排序、分页在 `GET /series-catalogs` 接口层, 详情页靠 `from` 返回原状态); 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
+| **Process** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 「待处理」: 分页 (`?tab=`) 按要定的是什么分组 (`TAB_GROUPS`; `components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
+| **System** | `/system` | `routes/system.tsx` | 分页: 连接与网络 (`components/connections/` 各站、密钥、本机服务能不能用; `components/network-check/`, `hooks/use-network-check.ts` 各来源连不连得上)、日志 (`components/log/logs-page.tsx`, `stores/logs.ts`; 等级按钮是「显示哪些等级」, 默认信息及以上, `lib/log-levels.ts` / `lib/log-filter.ts`) |
+| **System** | `/data` | `routes/data.tsx` | 分页: 占用与清理 (`components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求)、回收站 (`components/data-usage/trash-panel.tsx`: 按库看旧图片与整理后的旧文件)、来源追溯 (`components/lineage/lineage-panel.tsx`, 查询条件也在地址里, 参数定义由该组件导出、数据页并入自己的 search, 切换分页只留 `tab`)、离线重算 (`components/lineage/recompute-panel.tsx`) |
+| **System** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
 
 弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选 (选项名「都显示 / 只显示弃置 / 不显示弃置」, 对应不传 / `true` / `false`, 存在 URL 搜索参数里, 默认都显示).
 
@@ -38,9 +40,9 @@ Settings 的表单由 `HotSettings` schema 自动生成; 左侧的分组、每�
 
 路由由 `@tanstack/router-vite-plugin` 从 `routes/` 生成 (`routeTree.gen.ts` 不手改): 文件名的点号即路径层级, 需要独立 URL 又共享布局的一层写成 `xxx.tsx` + `xxx.index.tsx`, 叶页与父级同段时用尾随 `_`. `tanstackRouter()` 必须排在 JSX 转换插件之前, 顺序颠倒时构建失败.
 
-片库 / 演员 / 分类无独立「管理」路由, list 视图才有多选与破坏性操作; 多选批量一律走批量端点 (一次请求一次落库, 不逐条发请求), 单行按钮复用同一入口. 多选只作用于可见集合: 筛选 / 排序 / 页大小变化即清空, 翻页不清空; 不得用 key 重挂载重置多选, 那会连带销毁表格内的批量标志与弹窗. 订阅阅读器例外, 它用于跨源多选, 切换来源时不清空. Feed 相反, 阅读器与源表不共用布局. 查询预设是管理页例外: `/saved-queries` 只列已保留的预设, 全选与批量操作作用于过滤后的可见集合; 会话页的预设面板反过来只列当前会话的临时预设. 侧栏「全部 / 未分组」不经深链进入. `/feeds` 的选中态必须 `activeOptions.exact` 且忽略 search, 否则打开 `/feeds/sources` 时「订阅」也会亮.
+片库 / 演员 / 分类无独立「管理」路由, list 视图才有多选与破坏性操作 (fork 例外: 影片海报墙与分类详情有「多选」, 见 `hooks/use-film-selection.ts`, 片库影片 / 片库系列 / 分类详情共用, 批量动作在 `components/media/film-selection.tsx`); 多选批量一律走批量端点 (一次请求一次落库, 不逐条发请求), 单行按钮复用同一入口. 多选只作用于可见集合: 筛选 / 排序 / 页大小变化即清空, 翻页不清空; 不得用 key 重挂载重置多选, 那会连带销毁表格内的批量标志与弹窗. 订阅阅读器例外, 它用于跨源多选, 切换来源时不清空. Feed 相反, 阅读器与源表不共用布局. 查询预设是管理页例外: `/saved-queries` 只列已保留的预设, 全选与批量操作作用于过滤后的可见集合; 会话页的预设面板反过来只列当前会话的临时预设. 侧栏「全部 / 未分组」不经深链进入. 
 
-**列表默认**: 侧栏「片库 / 演员 / 订阅」按钮携带 `lib/nav-defaults.ts` 白名单内的默认列表参数 (排序、筛选、视图; 存于 ui store), 点击时经路由跳转整体替换 search, 因此 URL 仍是列表态的唯一事实来源 —— 页面内清除的筛选不会被默认重新写入. 随机排序的种子不进默认: 它是当次浏览的临时态, 每次从侧栏进入都重新抽取. 随机排序只在片库栅格视图有入口 (排序菜单), 列表视图经表头排序没有该项; 演员详情页复用同一份排序项但会过滤掉需要种子的项 (`lib/media/browse.ts` 的 `sortOptionsWithoutSeeded`), 新增消费方须照此处理. Mantine 的多态 props 把 `component={Link}` 的 `search` 收窄成 `never`, 参数只能这样送入; 中键与修饰键保留浏览器行为, 打开的地址因此不带默认参数.
+**列表默认**: 侧栏「片库 / 演员 / RSS 订阅」按钮携带 `lib/nav-defaults.ts` 白名单内的默认列表参数 (排序、筛选、视图; 存于 ui store), 点击时经路由跳转整体替换 search, 因此 URL 仍是列表态的唯一事实来源 —— 页面内清除的筛选不会被默认重新写入. 随机排序的种子不进默认: 它是当次浏览的临时态, 每次从侧栏进入都重新抽取. 随机排序只在片库栅格视图有入口 (排序菜单), 列表视图经表头排序没有该项; 演员详情页复用同一份排序项但会过滤掉需要种子的项 (`lib/media/browse.ts` 的 `sortOptionsWithoutSeeded`), 新增消费方须照此处理. Mantine 的多态 props 把 `component={Link}` 的 `search` 收窄成 `never`, 参数只能这样送入; 中键与修饰键保留浏览器行为, 打开的地址因此不带默认参数.
 
 **表头排序**: 数据表一律用 `SortableTh`; 状态写进 URL 的 `sort` / `order` (`lib/url-state.ts::useUrlSort`, 路由须在 `validateSearch` 声明, 改排序回第 1 页, 取消排序回到接口默认顺序). 服务端分页的表必须把 `sort` / `order` 交给接口 (只排当前页会误导), 白名单字段枚举在 `db/review_sort.py`; 一次取全的表用 `lib/table-sort.ts` 前端排序 (空值恒排最后). 弹窗与嵌在别页的小表用 `useLocalSort`, 不进地址. 弹窗 / 嵌入卡片里服务端分页的表 (标签译名、成果清单问题明细、受影响的片) 用 `useLocalSort` 取状态, 同时把 `sort` / `order` 传给接口, 改排序回第 1 页. 动态列的结果表 (查询预设结果) 的列名即白名单, 服务端按结果里的列校验 (不在则 422); 分组树表 (数据占用) 只排组内条目, 组标题行不动; 查询结果表 (来源追溯) 的排序状态不进地址, 因为地址只记查询条件且提交时整体替换.
 
@@ -111,6 +113,8 @@ Settings、任务提交、定时创建、metadata 编辑共用 `components/schem
 | 对话增量 | AG-UI 事件流 (与 WS 正交) |
 | 导航态 (筛选 / 排序 / page / view) | URL search |
 | 列表密度 / 列宽 / 主题 / 播放源顺序 / 列表默认参数 | Zustand (`amane-web`) |
+
+(fork) 三条公共约定, 新页面沿用现成的件即生效: 列表分页一律用 `components/common/list-pagination.tsx`, 地址里的页码超界时由它退回末页 (`hooks/use-page-in-range.ts`, 退回用 replace, 不占后退记录); 地址参数解析失败由路由级 `components/route-error.tsx` 只去掉坏的那个 (`lib/search-repair.ts`), 其余条件保留; 带 `UnsavedChangesBar` 的表单在离开前确认 (`hooks/use-unsaved-guard.ts`). 浏览器测试见 [testing.md](testing.md).
 
 OpenAPI 字符串联合若需运行时迭代, 集中放置于 `lib/exhaustive-maps.ts`, 禁止在路由里再手抄一份.
 

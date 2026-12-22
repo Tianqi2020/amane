@@ -29,6 +29,8 @@ from ..handlers import (
     ActorPushHandler,
     ActorScrapeHandler,
     CleanupHandler,
+    Cloud115ApplyHandler,  # (fork)
+    Cloud115ScanHandler,  # (fork)
     DeleteHandler,
     DiscardHandler,
     DiscardMovieNfoHandler,
@@ -1294,6 +1296,12 @@ def build_handlers(
             repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
         ),
         TaskType.JAVLIBRARY_WANT: JavlibraryWantHandler(repo, hot, factory, hot_source=hot_source),  # (fork)
+        TaskType.CLOUD115_SCAN: Cloud115ScanHandler(  # (fork) 115 网盘整理
+            repo, hot, data_dir=state_dir if state_dir is not None else Path("./data"), hot_source=hot_source
+        ),
+        TaskType.CLOUD115_APPLY: Cloud115ApplyHandler(  # (fork) 115 网盘整理
+            repo, hot, data_dir=state_dir if state_dir is not None else Path("./data"), hot_source=hot_source
+        ),
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,
             hot,

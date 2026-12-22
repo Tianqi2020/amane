@@ -22,10 +22,12 @@
 | JavLibrary 状态同步 (已拥有 / 看过了 / 想要清单、过盾 POST、账本) | [javlibrary-sync.md](javlibrary-sync.md) |
 | 加入下载 (下载列表、请求状态机、JavLibrary 想要写入、示例截图的数据来源) | [downloads.md](downloads.md) |
 | 论坛下载 (x1080x / x999x 按番号搜帖、下载附件抽链接、登录窗口、排期与配额) | [forum-download.md](forum-download.md) |
+| 115 网盘整理 (扫码登录、盘点、按番号归档、清理垃圾与相同副本、撤销) | [cloud115.md](cloud115.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |
 | API 端点 | [api.md](api.md) |
 | 前端文件索引 (路由 → 文件) | [frontend.md](frontend.md) |
+| 侧栏归组、页面并到哪、旧地址跳转、设置页分组 (fork) | [fork-settings-layout.md](fork-settings-layout.md) |
 | 界面规范 / 界面审查 / 截图对比 (fork) | [ui-guidelines.md](ui-guidelines.md) |
 | 表结构 / 迁移 | [database.md](database.md) |
 | 第二层: 字段来源 / 身份判定记录 / 来源追溯 | [lineage.md](lineage.md) |
@@ -39,7 +41,7 @@
 | 文件发现 / CloudDrive webhook | [watcher.md](watcher.md) |
 | 桌面菜单栏 / 托盘 / 打包 | [desktop.md](desktop.md) |
 | Android 壳 (WebView / APK) | [android.md](android.md) |
-| 后端测试 | [testing.md](testing.md) |
+| 后端测试、浏览器测试 | [testing.md](testing.md) |
 | 同步上游 / fork 改动写法 / fork 偏离上游之处 | [upstream-sync.md](upstream-sync.md) |
 
 同一事实只出现在一个文档; 其它位置用相对链接.

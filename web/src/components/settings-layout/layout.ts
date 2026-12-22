@@ -58,7 +58,7 @@ export interface LayoutPage {
   /** 页 id, 也是网址参数 `?section=`; 与 section 同名的页, 旧链接 `?section=<section>` 直接落在这里. */
   id: string;
   blocks: readonly LayoutBlock[];
-  /** (fork) 不在设置侧栏与分页里显示 (字段仍登记, 由别处的面板取用, 如订阅源页的 JavLibrary 同步). */
+  /** (fork) 不在设置侧栏与分页里显示 (字段仍登记, 由别处的面板取用, 如「下载」页的 JavLibrary 同步). */
   hidden?: boolean;
 }
 
@@ -331,6 +331,39 @@ export const SETTINGS_LAYOUT = [
         ],
       },
       {
+        id: "cloud115", // (fork) 115 网盘整理
+        blocks: [
+          {
+            section: "cloud115",
+            fields: [
+              "login_app",
+              "exclude_paths",
+              "archive_root",
+              "junk_extensions",
+              "junk_keywords",
+              "junk_keyword_max_mb",
+              "ops_per_run",
+              "video_extensions",
+              "subtitle_extensions",
+              "list_api",
+              "page_size",
+              "request_gap_min_s",
+              "request_gap_max_s",
+              "proxy",
+            ],
+            advanced: [
+              "video_extensions",
+              "subtitle_extensions",
+              "list_api",
+              "page_size",
+              "request_gap_min_s",
+              "request_gap_max_s",
+              "proxy",
+            ],
+          },
+        ],
+      },
+      {
         id: "javlibrary_sync",
         hidden: true,
         blocks: [
@@ -410,6 +443,8 @@ export const SETTINGS_LAYOUT = [
         id: "ui",
         blocks: [
           { section: "ui" },
+          // (fork) 允许访问的网段 (局域网访问)
+          { section: "access" },
           // (fork) 片库「系列」页签的左右翻
           { section: "series_shelf" },
           // (fork) 原「测试模式」页

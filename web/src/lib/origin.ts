@@ -5,7 +5,7 @@ import type { ParseKeys } from "i18next";
 import { createContext, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
-import { NAV_GROUPS } from "@/components/layout/app-shell";
+import { SIDEBAR_GROUPS } from "@/components/layout/app-shell";
 
 /** 只接受站内相对地址: 以 `/` 开头, 不能是 `//` 或 `/\` (协议相对, 会跳到别的站点). */
 export function isSafeOrigin(from: string): boolean {
@@ -29,11 +29,24 @@ const NFO_TAB_KEYS = {
   placeholders: "tabs.placeholders",
 } as const satisfies Record<string, ParseKeys<"nfoReviews">>;
 
-const SYSTEM_TAB_KEYS = {
-  logs: "common:nav.logs",
-  network: "common:nav.networkCheck",
-  data: "common:nav.dataUsage",
-} as const;
+/** 带分页的页面: 面包屑写成「系统 › 日志」「任务 › 定时任务」. 没列的分页只写页名. */
+const PAGE_TAB_KEYS = {
+  "/system": { logs: "nav.logs", network: "nav.connections" },
+  "/data": {
+    usage: "nav.dataUsage",
+    trash: "nav.trash",
+    lineage: "nav.lineage",
+    recompute: "nav.recompute",
+  },
+  "/tasks": { schedules: "nav.schedules" },
+} as const satisfies Record<string, Record<string, ParseKeys<"common">>>;
+
+function pageTabKey(to: string, tab: string | null): ParseKeys<"common"> | undefined {
+  const pages: Readonly<Record<string, Readonly<Record<string, ParseKeys<"common">>>>> =
+    PAGE_TAB_KEYS;
+  const keys = Object.hasOwn(pages, to) ? pages[to] : undefined;
+  return keys != null && tab != null && Object.hasOwn(keys, tab) ? keys[tab] : undefined;
+}
 
 function isNfoTab(tab: string | null): tab is keyof typeof NFO_TAB_KEYS {
   return tab != null && Object.hasOwn(NFO_TAB_KEYS, tab);
@@ -84,7 +97,7 @@ export function useResolvedOrigin(from: string | undefined): ResolvedOrigin | nu
     }
     const path = url.pathname;
     let best: { to: string; label: string } | null = null;
-    for (const group of NAV_GROUPS) {
+    for (const group of SIDEBAR_GROUPS) {
       for (const item of group.items) {
         const hit =
           item.to === "/" ? path === "/" : path === item.to || path.startsWith(`${item.to}/`);
@@ -95,19 +108,11 @@ export function useResolvedOrigin(from: string | undefined): ResolvedOrigin | nu
     }
     let label = best?.label ?? t("common:detailOrigin.back");
     if (best?.to === "/nfo-reviews") {
-      const tab = url.searchParams.get("tab") ?? "nfo";
+      const tab = url.searchParams.get("tab") ?? "identity";
       if (isNfoTab(tab)) label = `${label} › ${t(NFO_TAB_KEYS[tab], { ns: "nfoReviews" })}`;
     }
-    // (fork) 并入别的页的分页: 面包屑写成「系统 › 日志」「任务 › 定时任务」.
-    if (best?.to === "/system") {
-      const tab = url.searchParams.get("tab");
-      if (tab === "logs" || tab === "network" || tab === "data") {
-        label = `${label} › ${t(SYSTEM_TAB_KEYS[tab])}`;
-      }
-    }
-    if (best?.to === "/tasks" && url.searchParams.get("tab") === "schedules") {
-      label = `${label} › ${t("common:nav.schedules")}`;
-    }
+    const tabKey = best == null ? undefined : pageTabKey(best.to, url.searchParams.get("tab"));
+    if (tabKey != null) label = `${label} › ${t(tabKey)}`;
     return { href: `${path}${url.search}`, label };
   }, [from, t]);
 }

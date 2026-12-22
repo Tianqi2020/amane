@@ -8,7 +8,7 @@
     "lineageBackfillHint": "Fill group snapshot hashes and record existing translations from the translation cache. Safe to re-run."
   },
   "moved": {
-    "prefix": "Output manifest check and placeholder review moved to NFO conflict review:",
+    "prefix": "Output manifest check and placeholder review moved to the To review page:",
     "outputs": "Output manifest",
     "placeholders": "Placeholders"
   },

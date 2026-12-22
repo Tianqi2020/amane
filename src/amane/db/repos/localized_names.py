@@ -17,6 +17,7 @@ from ...enums import NameKind
 from ...localized_names.rules import source_key
 from ..localized_name_models import LocalizedName, LocalizedNameStatus, NameOrigin
 from ..models import Actor, ActorAlias, FacetKind, Metadata, MetadataActor, Publisher, Series, Studio
+from ..search_pattern import LIKE_ESCAPE  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 _FACET_MODELS: dict[NameKind, type[Series] | type[Studio] | type[Publisher]] = {
@@ -186,7 +187,7 @@ class LocalizedNamesRepoMixin(RepositoryMixinBase):
                     col(LocalizedName.kind) == kind,
                     col(LocalizedName.target) == target,
                     col(LocalizedName.status) == LocalizedNameStatus.OK,
-                    col(LocalizedName.value).contains(text),
+                    col(LocalizedName.value).contains(text, autoescape=True),
                 )
                 .limit(limit)
             )
@@ -204,12 +205,12 @@ FACET_NAME_KINDS: dict[FacetKind, NameKind] = {
 
 
 def localized_match(kind: NameKind, column: str | None, pattern: str) -> ColumnElement[bool]:
-    """原名列 ``column`` (模型的列属性, 如 ``Actor.name``) 的中文版 (成功的行, 不分简繁) 匹配 ``pattern`` (LIKE):
+    """原名列 ``column`` (模型的列属性, 如 ``Actor.name``) 的中文版 (成功的行, 不分简繁) 匹配 ``pattern`` (``contains_pattern`` 的产物):
     片库、演员与分类的搜索框用中文也能找到."""
     return col(column).in_(
         select(LocalizedName.source_text).where(
             col(LocalizedName.kind) == kind,
             col(LocalizedName.status) == LocalizedNameStatus.OK,
-            col(LocalizedName.value).ilike(pattern),
+            col(LocalizedName.value).ilike(pattern, escape=LIKE_ESCAPE),
         )
     )

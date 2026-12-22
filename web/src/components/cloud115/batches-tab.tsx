@@ -1,0 +1,200 @@
+import { Badge, Button, Center, Group, Loader, Stack, Table, Text } from "@mantine/core";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { cloud115BatchesOptions, cloud115BatchOptions } from "@/client/@tanstack/react-query.gen";
+import type { Cloud115BatchItem, Cloud115OpStatus } from "@/client/types.gen";
+import { EmptyState } from "@/components/common/empty-state";
+import { FormModal } from "@/components/common/form-modal";
+import { ListPagination } from "@/components/common/list-pagination";
+import { confirm } from "@/lib/confirm";
+import { CLOUD115_OP_REASONS } from "@/lib/exhaustive-maps";
+import { toneColor, type StatusTone } from "@/lib/ui-colors";
+import { formatTime } from "./format";
+import { QueryError } from "./query-error";
+import { useCloud115Status, useCloud115Tasks } from "./use-cloud115";
+
+const OPS_PER_PAGE = 50;
+
+const OP_TONE: Record<Cloud115OpStatus, StatusTone> = {
+  done: "success",
+  undone: "neutral",
+  undo_failed: "danger",
+};
+
+export function Cloud115BatchesTab() {
+  const { t } = useTranslation("cloud115");
+  const status = useCloud115Status();
+  const query = useQuery(cloud115BatchesOptions());
+  const { undo } = useCloud115Tasks();
+  const [opened, setOpened] = useState<Cloud115BatchItem | null>(null);
+  if (query.error) return <QueryError error={query.error} onRetry={() => void query.refetch()} />;
+  if (!query.data)
+    return (
+      <Center>
+        <Loader size="sm" />
+      </Center>
+    );
+  if (query.data.length === 0) return <EmptyState message={t("batches.empty")} />;
+  const blocked =
+    status.data?.login == null || status.data.scanning || status.data.applying || undo.isPending;
+  const askUndo = (batch: number) => {
+    void confirm({
+      title: t("batches.undoTitle"),
+      message: t("batches.undoConfirm"),
+      confirmLabel: t("batches.undo"),
+      danger: false,
+    }).then((ok) => {
+      if (ok) undo.mutate({ path: { batch } });
+    });
+  };
+  return (
+    <>
+      <Table.ScrollContainer minWidth={640}>
+        <Table verticalSpacing="xs">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{t("batches.time")}</Table.Th>
+              <Table.Th>{t("batches.content")}</Table.Th>
+              <Table.Th>{t("batches.state")}</Table.Th>
+              <Table.Th />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {query.data.map((batch) => (
+              <Table.Tr key={batch.batch}>
+                <Table.Td style={{ whiteSpace: "nowrap" }}>{formatTime(batch.created_at)}</Table.Td>
+                <Table.Td>
+                  {CLOUD115_OP_REASONS.filter((reason) => (batch.reasons[reason] ?? 0) > 0)
+                    .map((reason) =>
+                      t("batches.reasonCount", {
+                        name: t(`batches.reason.${reason}`),
+                        count: batch.reasons[reason] ?? 0,
+                      }),
+                    )
+                    .join(", ")}
+                </Table.Td>
+                <Table.Td>
+                  <Group gap={6} wrap="wrap">
+                    {batch.done > 0 && (
+                      <Badge size="sm" variant="light" color={toneColor("success")}>
+                        {t("batches.done", { count: batch.done })}
+                      </Badge>
+                    )}
+                    {batch.undone > 0 && (
+                      <Badge size="sm" variant="light" color={toneColor("neutral")}>
+                        {t("batches.undone", { count: batch.undone })}
+                      </Badge>
+                    )}
+                    {batch.undo_failed > 0 && (
+                      <Badge size="sm" variant="light" color={toneColor("danger")}>
+                        {t("batches.undoFailed", { count: batch.undo_failed })}
+                      </Badge>
+                    )}
+                  </Group>
+                </Table.Td>
+                <Table.Td>
+                  <Group gap="xs" wrap="nowrap" justify="flex-end">
+                    <Button
+                      size="compact-xs"
+                      variant="light"
+                      style={{ flexShrink: 0 }}
+                      onClick={() => setOpened(batch)}
+                    >
+                      {t("batches.details")}
+                    </Button>
+                    {batch.done + batch.undo_failed > 0 && (
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        color={toneColor("warning")}
+                        style={{ flexShrink: 0 }}
+                        disabled={blocked}
+                        onClick={() => askUndo(batch.batch)}
+                      >
+                        {t("batches.undo")}
+                      </Button>
+                    )}
+                  </Group>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+      {opened !== null && (
+        <BatchDetails key={opened.batch} batch={opened} onClose={() => setOpened(null)} />
+      )}
+    </>
+  );
+}
+
+function BatchDetails({ batch, onClose }: { batch: Cloud115BatchItem; onClose: () => void }) {
+  const { t } = useTranslation("cloud115");
+  const query = useQuery(cloud115BatchOptions({ path: { batch: batch.batch } }));
+  const [page, setPage] = useState(1);
+  const ops = query.data?.ops ?? [];
+  return (
+    <FormModal
+      opened
+      onClose={onClose}
+      title={t("batches.detailsTitle", { time: formatTime(batch.created_at) })}
+      cancelLabel={t("batches.close")}
+    >
+      {query.error && <QueryError error={query.error} onRetry={() => void query.refetch()} />}
+      {query.isLoading && (
+        <Center>
+          <Loader size="sm" />
+        </Center>
+      )}
+      {ops.length > 0 && (
+        <Stack gap="sm">
+          <Table.ScrollContainer minWidth={560}>
+            <Table verticalSpacing={4}>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>{t("batches.step")}</Table.Th>
+                  <Table.Th>{t("batches.path")}</Table.Th>
+                  <Table.Th>{t("batches.state")}</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {ops.slice((page - 1) * OPS_PER_PAGE, page * OPS_PER_PAGE).map((op) => (
+                  <Table.Tr key={op.id}>
+                    <Table.Td style={{ whiteSpace: "nowrap" }}>
+                      {t(`batches.kind.${op.kind}`)}
+                    </Table.Td>
+                    <Table.Td>
+                      {[op.path_before, op.path_after]
+                        .filter((path) => path != null)
+                        .map((path) => (
+                          <Text key={path} size="xs" style={{ overflowWrap: "anywhere" }}>
+                            {path}
+                          </Text>
+                        ))}
+                    </Table.Td>
+                    <Table.Td>
+                      <Badge size="sm" variant="light" color={toneColor(OP_TONE[op.status])}>
+                        {t(`batches.status.${op.status}`)}
+                      </Badge>
+                      {op.error != null && op.error !== "" && (
+                        <Text size="xs" c={toneColor("danger")}>
+                          {op.error}
+                        </Text>
+                      )}
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+          <ListPagination
+            totalPages={Math.max(1, Math.ceil(ops.length / OPS_PER_PAGE))}
+            page={page}
+            onChange={setPage}
+          />
+        </Stack>
+      )}
+    </FormModal>
+  );
+}

@@ -1,7 +1,7 @@
 """series.activated_at: (fork) 系列门槛, 本库 >= 2 部时激活, 只升不降
 
 Revision ID: c5e2a7d91f36
-Revises: 4a864285e72b
+Revises: 09f14b8e0ad9
 Create Date: 2026-12-21 21:00:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c5e2a7d91f36"
-down_revision: str | None = "4a864285e72b"
+down_revision: str | None = "09f14b8e0ad9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

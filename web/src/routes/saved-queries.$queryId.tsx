@@ -362,15 +362,13 @@ function SavedQueryDataPage() {
               </Table.Tbody>
             </Table>
           </ScrollArea>
-          {totalPages > 1 && (
-            <Group justify="center">
-              <ListPagination
-                totalPages={totalPages}
-                page={search.page}
-                onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
-              />
-            </Group>
-          )}
+          <ListPagination
+            totalPages={totalPages}
+            page={search.page}
+            onChange={(page, options) =>
+              void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+            }
+          />
         </>
       )}
 

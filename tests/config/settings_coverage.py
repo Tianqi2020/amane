@@ -468,6 +468,20 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.post_order": ("tests/api/test_forum.py::test_quality_example_quality_first",),
     "forum.quality_priority": ("tests/api/test_forum.py::test_quality_priority_setting_reorders_and_is_validated",),
     "forum.proxy": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
+    "cloud115.login_app": ("tests/api/test_cloud115.py::test_qr_login_status_and_logout",),
+    "cloud115.list_api": ("tests/cloud115/test_rules.py::test_build_web_api_follows_settings",),
+    "cloud115.exclude_paths": ("tests/cloud115/test_flow.py::test_scan_and_plan_follow_settings",),
+    "cloud115.archive_root": ("tests/cloud115/test_flow.py::test_scan_and_plan_follow_settings",),
+    "cloud115.page_size": ("tests/cloud115/test_flow.py::test_scan_and_plan_follow_settings",),
+    "cloud115.request_gap_min_s": ("tests/cloud115/test_rules.py::test_build_web_api_follows_settings",),
+    "cloud115.request_gap_max_s": ("tests/cloud115/test_rules.py::test_build_web_api_follows_settings",),
+    "cloud115.ops_per_run": ("tests/cloud115/test_flow.py::test_step_limit_stops_and_next_run_continues",),
+    "cloud115.video_extensions": ("tests/cloud115/test_rules.py::test_extension_and_keyword_settings",),
+    "cloud115.subtitle_extensions": ("tests/cloud115/test_rules.py::test_extension_and_keyword_settings",),
+    "cloud115.junk_extensions": ("tests/cloud115/test_rules.py::test_extension_and_keyword_settings",),
+    "cloud115.junk_keywords": ("tests/cloud115/test_rules.py::test_extension_and_keyword_settings",),
+    "cloud115.junk_keyword_max_mb": ("tests/cloud115/test_rules.py::test_extension_and_keyword_settings",),
+    "cloud115.proxy": ("tests/cloud115/test_rules.py::test_build_web_api_follows_settings",),
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
         "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",
@@ -599,6 +613,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.tls_insecure_hosts": (
         "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
         "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
+    ),
+    "access.allowed_networks": (  # (fork)
+        "tests/api/test_client_access.py::TestCreateApp::test_allowed_networks_setting_decides_access",
+        "tests/api/test_client_access.py::TestMiddleware::test_setting_applies_without_restart",
     ),
     "network.rate_limits": ("tests/net/test_http.py::TestRateLimiters::test_from_config_network_rate_overrides",),
     "network.default_rate_limit": (

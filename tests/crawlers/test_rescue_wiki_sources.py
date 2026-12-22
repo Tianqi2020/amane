@@ -113,6 +113,16 @@ class TestAvWiki:
         assert MetadataField.ACTORS in (profile.rescue_fields or ())  # 按解析得出的字段声明
         assert MetadataField.PLOT not in (profile.rescue_fields or ())
 
+    def test_unlinked_cast_keeps_bracket_alias_list_together(self) -> None:
+        page = _avwiki_page().replace(
+            '<a href="https://av-wiki.net/av-actress/x0/" rel="tag">試験花子</a>'
+            '<a href="https://av-wiki.net/av-actress/x1/" rel="tag">試験二郎子</a>',
+            "晶エリー（新井エリー、大沢佑香）、永井マリア/甲子",
+        )
+        meta = parse_work_page(page, "https://av-wiki.net/tsta-123/")
+        assert meta is not None
+        assert [a.name for a in meta.actors] == ["晶エリー（新井エリー、大沢佑香）", "永井マリア", "甲子"]
+
     def test_parse_fields(self) -> None:
         meta = parse_work_page(_avwiki_page(), "https://av-wiki.net/tsta-123/")
         assert meta is not None

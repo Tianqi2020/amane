@@ -40,6 +40,7 @@ import { useUIStore } from "@/stores/ui";
 import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
 import { InactiveSeriesBadge } from "./inactive-series-badge"; // (fork)
 import classes from "./catalog-facet-table.module.css";
+import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
 
 /**
  * 单行. 收藏切换后列表重新取数, 未变行因 structuralSharing 保持对象引用, memo 后只重绘被点的那行.
@@ -161,7 +162,7 @@ export interface CatalogFacetTableProps {
   order: SortOrder | undefined;
   /** 可见集合的标识; 变化时清空多选. 见 useIdSelection. */
   selectionScope: string;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   onSort: (field: FacetSortField) => void;
 }
 
@@ -241,9 +242,9 @@ export function CatalogFacetTable({
   const effectiveOrder = order ?? "asc";
   const allSelected = isAllSelected(pageIds);
 
-  function handlePageChange(p: number) {
+  function handlePageChange(...args: Parameters<PageChange>) {
     clear();
-    onPageChange(p);
+    onPageChange(...args);
   }
 
   return (

@@ -16,8 +16,12 @@ interface ActionEntry {
 
 /** 整页的入口 (页 id). */
 const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
-  data: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
-  cleanup: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
+  data: [
+    { target: { to: "/data", tab: "usage" }, labelKey: "dataPage" },
+    { target: { to: "/system", tab: "logs" }, labelKey: "toLogs" },
+  ],
+  cleanup: [{ target: { to: "/data", tab: "trash" }, labelKey: "toTrash" }],
+  sites: [{ target: { to: "/system", tab: "network" }, labelKey: "toConnections" }],
 };
 
 /** 挂在某个块上的入口 (块锚点, 即该块的 title 或 section 名; 合并页里各块各自带自己的入口). */
@@ -48,9 +52,8 @@ const BLOCK_ACTIONS: Record<string, readonly ActionEntry[]> = {
     },
   ],
   unmask: [{ target: { to: "/nfo-reviews", tab: "unmask" }, labelKey: "unmaskReviews" }],
-  // (fork) 「给已弃置影片补写 movie.nfo」从设置页挪到任务页的「更多」菜单
-  discard: [{ target: { to: "/tasks" }, labelKey: "discardMovieNfoAt" }],
-  network: [{ target: { to: "/system", tab: "network" }, labelKey: "toNetwork" }],
+  discard: [{ target: { to: "/data", tab: "usage" }, labelKey: "discardMovieNfoAt" }],
+  forum: [{ target: { to: "/forum-links" }, labelKey: "toDownloads" }],
 };
 
 export function SettingsActionLinks({

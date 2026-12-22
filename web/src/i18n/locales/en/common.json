@@ -57,6 +57,12 @@
     "reconnecting": "Reconnecting",
     "unsavedChanges": "You have unsaved changes"
   },
+  "unsavedGuard": {
+    "title": "Unsaved changes",
+    "message": "These changes are lost if you leave now.",
+    "leave": "Leave without saving",
+    "stay": "Stay"
+  },
   "detailOrigin": {
     "back": "Back"
   },
@@ -70,7 +76,7 @@
     "system": "System",
     "logs": "Logs",
     "networkCheck": "Network Check",
-    "dataUsage": "Data Management",
+    "dataUsage": "Usage & cleanup",
     "meta": "Films",
     "actors": "Actors",
     "catalog": "Catalog",
@@ -78,17 +84,27 @@
     "feeds": "Feeds",
     "feedSources": "Feed sources",
     "savedQueries": "Saved queries",
-    "forumLinks": "Forum links",
+    "forumLinks": "Downloads",
+    "cloud115": "115 drive",
     "manual": "User manual",
     "agent": "Amane",
     "groups": {
       "browse": "Browse",
       "manage": "Manage",
-      "ops": "Run"
+      "ops": "Run",
+      "fetch": "Get",
+      "process": "Process",
+      "system": "System"
     },
-    "nfoReviews": "NFO conflict review",
+    "nfoReviews": "To review",
     "seriesGaps": "Series gaps",
-    "lineage": "Source trace"
+    "lineage": "Source trace",
+    "rss": "RSS feeds",
+    "feedsRead": "Read",
+    "data": "Data",
+    "trash": "Recycle bin",
+    "recompute": "Offline recompute",
+    "connections": "Connections & network"
   },
   "defaults": {
     "set": "Set as default",
@@ -210,7 +226,12 @@
     "title": "Page error",
     "description": "Rendering this page threw an uncaught exception; details below",
     "retry": "Retry",
-    "switchServer": "Switch server"
+    "switchServer": "Switch server",
+    "invalidParams": "Ignored invalid URL parameters: {{params}}"
+  },
+  "notFound": {
+    "message": "This page does not exist. The address may be mistyped or out of date",
+    "toLibrary": "Open the library"
   },
   "testMode": {
     "badge": "Test mode",
@@ -272,7 +293,7 @@
     },
     "forumLoginRequired": {
       "title": "Forum login has expired",
-      "body": "Forum download has stopped (no more requests). Open Settings > Forum and click Login to sign in again in the window; the next search resumes by itself."
+      "body": "Forum download has stopped (no more requests). Open Settings › Forum download and click Login to sign in again in the window; the next search resumes by itself."
     },
     "cornerWindowRequired": {
       "title": "{{site}} needs a human verification",
@@ -284,7 +305,7 @@
     },
     "forumChallengeRequired": {
       "title": "Forum needs the human check again",
-      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings > Forum and click Login to pass the check once in the window."
+      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings › Forum download and click Login to pass the check once in the window."
     },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",
@@ -302,7 +323,6 @@
   },
   "settingsLink": {
     "open": "Settings",
-    "toNetwork": "Go to Network check",
     "dedupSettings": "Duplicate-name settings",
     "namesSettings": "Studio / label name settings",
     "unmaskSettings": "Unmask settings",
@@ -318,8 +338,13 @@
     "tagPage": "tag page",
     "actorsPage": "actors page",
     "unmaskReviews": "Review unmasked names",
-    "discardMovieNfoAt": "Back-fill movie.nfo for discarded films (Tasks page)",
-    "dataPage": "Clean up in Data"
+    "discardMovieNfoAt": "Rewrite movie.nfo for discarded films in Data › Usage & cleanup",
+    "dataPage": "Open usage & cleanup",
+    "toConnections": "See login & connection status",
+    "toLogs": "Open logs",
+    "toTrash": "Open the recycle bin",
+    "toDownloads": "Open Downloads",
+    "networkSettings": "Network & proxy settings"
   },
   "featureHidden": {
     "notice": "This feature is hidden from the navigation in Settings. You can still use it from this address.",
@@ -332,5 +357,9 @@
     "placeholder": "Choose sites to request",
     "none": "No sites available",
     "submit": "Start scraping"
+  },
+  "pages": {
+    "system": "Whether sites, keys and local services work right now, network checks and logs",
+    "data": "What the app stores itself: usage and cleanup, recycle bin, where values came from, recompute with new rules"
   }
 }

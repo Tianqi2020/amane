@@ -25,10 +25,13 @@ from ...db.models import CostarRecord, CostarStatus
 from ...handlers.cast_roster import CastRosterCache  # (fork)
 from ...handlers.conflict_rules import load_actor_identity  # (fork)
 from ...handlers.legacy_nfo import NFO_SOURCE
+from ...parsing.actor_name import has_unbalanced_brackets
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
 ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
+
+UNBALANCED_REASON = "名字括号不配对, 是旧规则拆开的括号残段, 按缓存重算 (不联网) 后会接回"
 
 _HEADCOUNT_REASONS = frozenset({CostarReason.COUNT_MISMATCH, CostarReason.OFFICIAL_COUNT_MATCHED})
 """(fork) 人数核对 (``aggregate/cast_count.py``) 转出来的待审: 重审不改判, 只做前面的撤回判断."""
@@ -80,6 +83,10 @@ class CostarRejudger(RowRejudger):
     async def _judge(self, row: CostarRecord, meta: Any) -> tuple[RejudgeOutcome, str, str | None]:
         if meta is None:
             return RejudgeOutcome.KEEP, "影片已不存在", None
+        if has_unbalanced_brackets(
+            row.name
+        ):  # (fork) 旧规则拆开的括号残段: 按缓存重算后接回「现名（旧名、旧名）」, 这行由整组替换换掉
+            return RejudgeOutcome.NEEDS_RESCRAPE, UNBALANCED_REASON, None
         listed = list(meta.actors or [])
         noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
         if noted is not None:

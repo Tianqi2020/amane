@@ -6,6 +6,8 @@ import {
   IconArrowMerge,
   IconArrowsDiagonal,
   IconBooks,
+  IconCloudCog,
+  IconCloudSearch,
   IconCloudUpload,
   IconDatabase,
   IconFileCheck,
@@ -83,6 +85,8 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   actor_overview_translate: IconLanguage,
   review_rejudge: IconArrowBackUp,
   name_localize: IconLanguage, // (fork)
+  cloud115_scan: IconCloudSearch, // (fork)
+  cloud115_apply: IconCloudCog, // (fork)
 });
 
 const EMPTY_CHILD_STATUS: Required<TaskChildStatusCounts> = {

@@ -13,10 +13,9 @@
     "title": "Clean up",
     "tabs": {
       "records": "Invalid records",
-      "files": "Invalid files and leftover folders",
-      "legacy": "Old files after organizing",
-      "imageTrash": "Old image trash"
-    }
+      "files": "Invalid files and leftover folders"
+    },
+    "toTrash": "Old images and files left after organizing are in Data › Recycle bin"
   },
   "actionGroups": {
     "menuLabel": "More actions",
@@ -500,5 +499,13 @@
     "add": "Add folders",
     "remove": "Remove this folder",
     "dialogTitle": "Choose extra folders (multi-select)"
+  },
+  "trashPage": {
+    "noLibrary": "No library yet",
+    "library": "Library",
+    "views": {
+      "images": "Replaced images",
+      "legacy": "Files left after organizing"
+    }
   }
 }

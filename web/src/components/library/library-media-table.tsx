@@ -77,6 +77,7 @@ import { buildNfoRatingNotice } from "./nfo-rating-result";
 import classes from "./library-media-table.module.css";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 import { OriginLink } from "@/components/common/origin-link";
+import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
 
 function statusColor(status: MediaFileStatus): string {
   switch (status) {
@@ -183,7 +184,7 @@ export interface LibraryMediaTableProps {
   statusFilter?: MediaFileStatus;
   /** (fork) 有搜索词时服务端无法按词批量刮削, 不提供「选全部」. */
   searchActive?: boolean;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   onSort: (field: MediaSortField) => void;
   trailing?: ReactNode;
 }
@@ -675,9 +676,9 @@ export function LibraryMediaTable({
     setDeleteTargets({ ids, workDir: includeWorkDir });
   }
 
-  function handlePageChange(p: number) {
+  function handlePageChange(...args: Parameters<PageChange>) {
     clear();
-    onPageChange(p);
+    onPageChange(...args);
   }
 
   /** 「更多」菜单 (宽屏) 与窄屏操作菜单共用的次要批量动作; 全部只作用于本页勾选的行. */

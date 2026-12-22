@@ -6,6 +6,7 @@ from .agent import router as agent_router
 from .agent_agui import router as agent_agui_router
 from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
+from .cloud115 import router as cloud115_router  # (fork) 115 网盘整理
 from .comments import router as comments_router
 from .community_cast import router as community_cast_router  # (fork) FC2 社区记载出演者
 from .config import router as config_router
@@ -103,6 +104,7 @@ router.include_router(performer_flag_router)  # (fork)
 router.include_router(community_cast_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
+router.include_router(cloud115_router)  # (fork) 115 网盘整理
 router.include_router(downloads_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(unresolved_reviews_router)

@@ -58,8 +58,8 @@
     }
   },
   "links": {
-    "title": "Forum links",
-    "description": "Download links found on the forum, grouped by film number. They are only copied, never opened or submitted automatically (use the icon to open the original post in a new tab). Post order and quality order are set in Settings > Forum",
+    "title": "Downloads",
+    "description": "Download links found on the forum, the download list, tracked films and JavLibrary sync",
     "quality": {
       "8k_60fps": "8K 60FPS",
       "8k": "8K",
@@ -78,13 +78,14 @@
     "tabs": {
       "links": "Links",
       "tracking": "Tracking",
-      "downloads": "Download list"
+      "downloads": "Download list",
+      "javlibrary": "JavLibrary sync"
     },
     "filter": {
       "number": "Filter by number",
       "sources": "Source",
       "firstOnly": "First source with results only",
-      "firstOnlyHint": "Keep only the highest-priority source that has results for each number (the source order is set in Settings > Forum)",
+      "firstOnlyHint": "Keep only the highest-priority source that has results for each number (the source order is set in Settings › Forum download)",
       "title": "Filter"
     },
     "source": {
@@ -107,7 +108,7 @@
     "qrAlt": "Baidu Netdisk QR code",
     "qrDecodedLink": "Link decoded from the QR code (text only)",
     "qrDecodedCode": "Code from the QR code",
-    "empty": "No links found yet. Add a number above, or enable the forum under Settings > Forum and search now",
+    "empty": "No links found yet. Add a number above, or enable the forum under Settings › Forum download and search now",
     "add": {
       "placeholder": "Film numbers, separated by spaces or commas",
       "button": "Add and search",
@@ -220,7 +221,7 @@
       "scheduleAll_one": "Add {{count}} to schedule",
       "scheduleAll_other": "Add all {{count}} to schedule",
       "forumOff": "The forum schedule is off: Start now and Add to schedule will ask whether to turn it on.",
-      "needsVerify": "The forum needs a human verification: open Settings > Forum and click Log in once, or searches will fail.",
+      "needsVerify": "The forum needs a human verification: open Settings › Forum download and click Log in once, or searches will fail.",
       "empty": "The download list is empty. Use Add to downloads on a series page, new releases or a film page"
     },
     "enable": {

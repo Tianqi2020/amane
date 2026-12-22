@@ -705,11 +705,17 @@
     "nothingToRestore": "没有可撤销的影片 (跳过 {{count}} 部)",
     "clearList": "只清状态的番号: {{numbers}}{{more}}",
     "chunkFailed": "第 {{batch}}/{{batches}} 批失败: {{reason}}. 前面已提交 {{done}} 部, 重试时已入队的会自动跳过.",
-    "selectMode": "选择",
-    "selectModeExit": "退出选择",
+    "selectMode": "多选",
+    "selectModeExit": "退出多选",
     "selectAllLoaded": "全选已加载",
     "clearSelection": "清除选择",
-    "selectCard": "选择 {{number}}"
+    "selectCard": "选择 {{number}}",
+    "selectAllFilms": "全选这 {{count}} 部",
+    "selectSeries": "全选 {{count}} 部",
+    "selectSeriesNamed": "选择系列「{{name}}」",
+    "seriesFilms": "这些系列共 {{count}} 部影片",
+    "seriesFilmsLoading": "正在读取这些系列的影片…",
+    "selectAllSeries": "全选本页系列"
   },
   "userTagCreate": {
     "open": "新建用户标签",

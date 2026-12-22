@@ -369,6 +369,14 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             raise next((e for e in errors if isinstance(e, asyncio.CancelledError)), errors[0])
         return [r for r in results if not isinstance(r, BaseException)]
 
+    async def _stale_costar_names(self, metadata_id: int) -> list[str]:
+        """库里这部片待审共演行里括号不配对的名字 (旧规则拆开的括号残段), 见 ``Comparison.stale_costars``."""
+        from ..db.models import CostarStatus
+        from ..parsing.actor_name import has_unbalanced_brackets
+
+        rows = await self._repo.list_costar_records(metadata_id)
+        return [r.name for r in rows if r.status is CostarStatus.PENDING and has_unbalanced_brackets(r.name)]
+
     async def _legacy_review_fields(self, metadata_id: int) -> list[str]:
         return await _legacy_review_fields_of(self._repo, metadata_id)
 
@@ -453,6 +461,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 legacy_review_fields=legacy,
                 materialized=materialized,
                 stored_unmask=stored_unmask,
+                stale_costar_names=await self._stale_costar_names(metadata_id),
             )
             row = store_api.result_row(
                 run_id=run_id,

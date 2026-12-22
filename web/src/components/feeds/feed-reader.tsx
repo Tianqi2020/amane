@@ -49,6 +49,7 @@ import { useUIStore } from "@/stores/ui";
 import { FeedArticle } from "./feed-article";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
 
 type DateGroup = { key: string; label: string; items: DedupedFeedItem[] };
 
@@ -188,7 +189,7 @@ export function FeedReader({
   onQueryChange: (q: string | undefined) => void;
   onStateChange: (state: FeedItemState) => void;
   onReadChange: (read: FeedItemReadState) => void;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   onDedupeChange: (dedupe: boolean) => void;
   onOpenFeed: (feed: FeedResponse) => void;
 }) {
@@ -885,9 +886,9 @@ export function FeedReader({
         <ListPagination
           totalPages={totalPages}
           page={page}
-          onChange={(next) => {
+          onChange={(next, options) => {
             clear();
-            onPageChange(next);
+            onPageChange(next, options);
           }}
         />
       </Group>

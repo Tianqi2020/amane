@@ -335,6 +335,8 @@ class TaskType(StrEnum):
         "recompute"  # (fork) 离线重算: 按当前规则与来源库快照重算第二层 / 第三层, 与库里当前值比对 (只算不写主库)
     )
     NAME_LOCALIZE = "name_localize"  # (fork) 生成名称中文版 (手动 / 公认 / 字形 / 机翻), 只写中文版表
+    CLOUD115_SCAN = "cloud115_scan"  # (fork) 115 网盘盘点: 只读地列出整个网盘, 写本地文件索引
+    CLOUD115_APPLY = "cloud115_apply"  # (fork) 115 网盘整理: 删垃圾与相同副本到回收站、按番号归档, 或撤销一批
 
 
 class GenreMappingAction(StrEnum):
