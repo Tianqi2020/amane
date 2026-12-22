@@ -14,14 +14,17 @@ from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.crawlers.series_facets import WorkFormat
+from amane.db.holds import ProcessingHoldUnavailable
 from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink, SeriesCatalogWork
+from amane.db.repos import HoldEntry
 from amane.db.repos.cloud115 import LibraryFilm, ListedWork
 from amane.handlers.cloud115 import current_plan
 from amane.parsing import ContentType
 
-from .fake import FakeCloud115, FakeHolds
+from .fake import FakeCloud115
 
 if TYPE_CHECKING:
+    from amane.db.holds import ProcessingHoldSnapshot
     from amane.db.repository import Repository
 
 LIBRARY = FilmFacts(in_library=True, content_type=ContentType.CENSORED, series="")
@@ -149,6 +152,7 @@ async def test_series_of_films_missing_from_the_library_comes_from_catalogs(repo
     assert await repo.cloud115_vr_films() == {tagged.id, titled.id}
 
 
+@pytest.mark.usefixtures("holds_ready")
 @pytest.mark.asyncio(loop_scope="function")
 async def test_packed_originals_go_into_their_source_folder_unrenamed(repo: Repository) -> None:
     fake = FakeCloud115()
@@ -183,6 +187,7 @@ async def test_packed_originals_go_into_their_source_folder_unrenamed(repo: Repo
     assert [row.name for row in plan.undecided] == ["ABP-002.rar"] and plan.blocked == []
 
 
+@pytest.mark.usefixtures("holds_ready")
 @pytest.mark.asyncio(loop_scope="function")
 async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> None:
     fake = FakeCloud115()
@@ -228,7 +233,7 @@ async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> No
 
 
 @pytest.mark.asyncio
-async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Repository, film_holds: FakeHolds) -> None:
+async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Repository) -> None:
     fake = FakeCloud115()
     for path, sha1 in {
         "/下载/DMM/SSIS-001/SSIS-001.mp4": "A",
@@ -236,6 +241,8 @@ async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Rep
         "/下载/DMM/SSIS-001/广告.url": "2",
         "/下载/DMM/手动认领的.mp4": "B",
         "/下载/DMM/认错的 ABP-777.mp4": "C",
+        # 文件名认成别的番号, 只有文件夹名对得上.
+        "/下载/DMM/ABP-777 合集/IPX-555.mp4": "E",
         # 与暂停的那部内容相同、番号不同的几份: 不知道哪份对, 都不删.
         "/下载/R18/IPX-100.mp4": "A",
         "/下载/R18/IPX-100(1).mp4": "A",
@@ -249,13 +256,21 @@ async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Rep
     await repo.cloud115_annotate(ids["手动认领的.mp4"], manual_number="SSIS-001")
     await repo.cloud115_annotate(ids["认错的 ABP-777.mp4"], manual_number="ABP-778")
 
-    film_holds.numbers = {"ssis001", "ABP-777"}
+    with pytest.raises(HoldsUnavailable, match="还没导入"):
+        await current_plan(repo, cfg, {})
+    await repo.add_processing_holds([HoldEntry("ssis001"), HoldEntry("ABP-777")], initialize=True)
     plan = await current_plan(repo, cfg, {})
-    assert plan.paused == 3
+    assert plan.paused == 4
     assert {step.file.path for step in plan.deletes} == {"/下载/DMM/SSIS-002/广告.url"}
     assert {step.number for step in plan.moves} == {"SSIS-002", "IPX-100"}
     assert all("SSIS-001" not in step.target_path and "ABP" not in step.target_path for step in plan.moves)
 
-    film_holds.numbers = None
-    with pytest.raises(HoldsUnavailable, match="先不执行"):
-        await current_plan(repo, cfg, {})
+
+@pytest.mark.asyncio
+async def test_unreadable_marks_are_not_taken_for_no_marks(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail() -> ProcessingHoldSnapshot:
+        raise ProcessingHoldUnavailable("database is locked")
+
+    monkeypatch.setattr(repo, "processing_hold_snapshot", fail)
+    with pytest.raises(HoldsUnavailable, match=r"读不出.*先不执行"):
+        await current_plan(repo, Cloud115Config(include_paths=["/下载"]), {})

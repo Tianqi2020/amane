@@ -43,7 +43,7 @@ _RECYCLE_PAGES = 20
 @dataclass
 class ApplyReport:
     batch: int
-    held: int = 0  # (fork) 暂停处理而没有动的步数
+    held: int = 0  # (fork) 暂停处理而没有动的文件数
     undo: bool = False
     total: int = 0
     steps: int = 0
@@ -213,8 +213,10 @@ class Applier:
 
     # --- 执行 ---
 
-    async def run(self, deletes: list[DeleteStep], moves: list[MoveStep]) -> ApplyReport:
+    async def run(self, deletes: list[DeleteStep], moves: list[MoveStep], *, paused: int = 0) -> ApplyReport:
+        """``paused``: 列清单时已经跳过的暂停处理的文件数."""
         report = self.report
+        report.held = paused
         report.total = len(deletes) + len(moves)
         done = 0
         try:

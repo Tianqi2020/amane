@@ -23,7 +23,6 @@ from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
-from ..db.holds import HoldListState
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -210,9 +209,11 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         batch = self._batch_id()
         if batch is None:
             return TaskResult(False, error="整理必须作为任务运行 (批次号取任务 id)")
-        # (fork) 要动网盘上文件的流程: 暂停处理清单没就绪就不执行 (读不出来直接抛, 任务失败)
-        if (await self._ctx.repo.processing_hold_snapshot()).state is not HoldListState.READY:
-            return TaskResult(False, error="暂停处理清单还没初始化: 先导入清单或确认目前没有要暂停的")
+        # (fork) 撤销同样会动文件: 不知道哪些影片暂停处理时都不执行.
+        try:
+            await film_holds(self._ctx.repo)
+        except HoldsUnavailable as exc:
+            return TaskResult(False, error=str(exc))
         session = load_session(self._ctx.data_dir)
         if session is None:
             result = Cloud115ApplyResult(batch=batch, stopped=StopReason.NOT_LOGGED_IN.value)
@@ -245,7 +246,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 await ensure_rules(self._ctx.repo, classifier, latest.rules_fp)
                 plan = await current_plan(self._ctx.repo, cfg, await self._ctx.repo.cloud115_library_films())
                 deletes, moves = plan.selected(set(payload.kinds))
-                report = await applier.run(deletes, moves)
+                report = await applier.run(deletes, moves, paused=plan.paused)
         except HoldsUnavailable as exc:
             return TaskResult(False, error=str(exc))
         finally:

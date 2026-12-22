@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-import pytest_asyncio
 
 from amane.cloud115.api import LoginLost, Rejected, StopReason, Throttled, Unreachable
 from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, Applier
@@ -22,15 +21,9 @@ from .fake import FakeCloud115
 if TYPE_CHECKING:
     from amane.db.repository import Repository
 
-pytestmark = pytest.mark.asyncio(loop_scope="function")
+pytestmark = [pytest.mark.asyncio(loop_scope="function"), pytest.mark.usefixtures("holds_ready")]
 
 A, B, C, D, E, F, G = (f"{c * 40}" for c in "ABCDEFG")
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def _holds_ready(repo: Repository) -> None:
-    """(fork) 暂停处理清单就绪 (没有要暂停的), 否则这类流程不执行."""
-    await repo.initialize_processing_holds()
 
 
 ALL_KINDS = set(Cloud115PlanKind)

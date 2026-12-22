@@ -1,7 +1,7 @@
 """cloud115_marks: 115 文件归档前的位置与用户的标注
 
 Revision ID: 17d8e9a904a1
-Revises: 09f14b8e0ad9
+Revises: a4d1f7c2b908
 Create Date: 2026-12-22 04:01:44.362564
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "17d8e9a904a1"
-down_revision: str | None = "09f14b8e0ad9"
+down_revision: str | None = "a4d1f7c2b908"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

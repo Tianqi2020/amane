@@ -10,7 +10,7 @@
 - 跟着走的文件: 与影片同一文件夹、番号相同的字幕、图片、说明等, 影片全部去同一处时一起移. 弃置时打的 data / internal 包跟着番号文件夹走, 不当成原档.
   单独存放的字幕移到番号文件夹的「字幕」里.
 
-标了「不整理」的文件、用户确认不是影片的文件都不进清单; 「暂停处理」的影片 (``holds.FilmHolds``) 的全部文件, 连同与它们内容相同的, 一概不动. 清单每次执行前按当时的索引重算, 预览只是参考.
+标了「不整理」的文件、用户确认不是影片的文件都不进清单; 「暂停处理」的影片 (``holds.paused_files``) 的全部文件, 连同与它们内容相同的, 一概不动. 清单每次执行前按当时的索引重算, 预览只是参考.
 """
 
 from __future__ import annotations
@@ -24,15 +24,16 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from .classify import Cloud115Category, archived_name, has_copy_suffix, looks_truncated, match_key
+from .holds import paused_files
 from .layout import UNKNOWN_FILM
 from .versions import SUBTITLE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
 
+    from ..db.holds import ProcessingHoldSnapshot
     from ..db.repos.cloud115 import FileMark, FileRow
     from .classify import Classifier, JunkHit
-    from .holds import FilmHolds
     from .layout import ArchiveLayout, FilmFacts
     from .scope import Scope
     from .versions import Version, Versions
@@ -197,20 +198,6 @@ def _in_film_folder(rows: Iterable[FileRow], classifier: Classifier, scope: Scop
     return check
 
 
-def _paused_ids(rows: Iterable[FileRow], holds: FilmHolds) -> set[str]:
-    """「暂停处理」的影片的文件: 认出的与手动填的番号有一个对上就算."""
-    answers: dict[str, bool] = {}
-
-    def held(number: str | None) -> bool:
-        if not number:
-            return False
-        if number not in answers:
-            answers[number] = holds.holds(number)
-        return answers[number]
-
-    return {row.id for row in rows if held(row.number) or held(row.manual_number)}
-
-
 def _organize_kind(facts: FilmFacts) -> Cloud115PlanKind:
     return Cloud115PlanKind.ORGANIZE_LIBRARY if facts.in_library else Cloud115PlanKind.ORGANIZE_OTHER
 
@@ -272,11 +259,11 @@ def build_plan(
     versions: Versions,
     films: Mapping[str, FilmFacts],
     marks: Mapping[str, FileMark],
-    holds: FilmHolds,
+    holds: ProcessingHoldSnapshot,
 ) -> Plan:
     rows = [row for row in files if not row.is_dir and scope.covers(row.path)]
     by_path = {row.path: row for row in rows}
-    paused = _paused_ids(rows, holds)
+    paused = paused_files(rows, holds)
     untouchable = {_content_key(row) for row in rows if row.id in paused}
     plan = Plan(paused=sum(row.id in paused and row.category in FILM_CATEGORIES for row in rows))
     rows = [row for row in rows if row.id not in paused]

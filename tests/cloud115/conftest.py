@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import pytest
+from typing import TYPE_CHECKING
 
-from tests.cloud115.fake import FakeHolds
+import pytest_asyncio
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
 
 
-@pytest.fixture(autouse=True)
-def film_holds(monkeypatch: pytest.MonkeyPatch) -> FakeHolds:
-    holds = FakeHolds()
-    monkeypatch.setattr("amane.handlers.cloud115.film_holds", holds)
-    return holds
+@pytest_asyncio.fixture
+async def holds_ready(repo: Repository) -> None:
+    """「暂停处理」清单已导入, 没有要暂停的: 否则整理清单算不出, 也不执行."""
+    await repo.initialize_processing_holds()
