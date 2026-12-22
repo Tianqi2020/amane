@@ -261,7 +261,7 @@ async def test_birthday_rules_out_namesakes(
 
 @pytest.mark.parametrize(
     ("name", "expected"),
-    [("桜井あゆ", ("ja",)), ("桜井花", ("ja", "zh")), ("Ayu", ("ja",)), ("", ("ja",))],
+    [("桜井あゆ", ("ja",)), ("桜井花", ("ja", "zh")), ("Ayu", ("ja", "en")), ("桜井Ayu", ("ja", "zh"))],
 )
 def test_search_languages(name: str, expected: tuple[str, ...]) -> None:
     assert search_languages(name) == expected
