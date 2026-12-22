@@ -71,6 +71,11 @@ export function movie(manifest: Manifest, number: string): SeedMovie {
   return found;
 }
 
+/** 片库不加筛选、不搜索时列出的影片: 弃置的不在里面 (搜索或选「已弃置」才列出). */
+export function shelfMovies(manifest: Manifest): SeedMovie[] {
+  return manifest.movies.filter((m) => !m.discarded);
+}
+
 /** 一个系列里的全部番号. */
 export function seriesNumbers(manifest: Manifest, name: string): string[] {
   return manifest.movies.filter((m) => m.series === name).map((m) => m.number);

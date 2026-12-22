@@ -56,7 +56,7 @@ logger = logging.getLogger("e2e.seed")
 FAVORITE_NUMBERS: tuple[str, ...] = ("ABC-001", "ABC-004", "XYZ-002")
 FAVORITE_ACTORS: tuple[str, ...] = ("演员 A", "演员 C")
 FAVORITE_SERIES: tuple[str, ...] = ("系列 2",)
-#: 已弃置的影片 (挂着媒体库文件); 片库不加弃置筛选时照常列出.
+#: 已弃置的影片 (挂着媒体库文件); 片库不加筛选时不列出, 搜索或选「已弃置」才列出.
 DISCARDED_NUMBERS: tuple[str, ...] = ("ABC-014",)
 #: 已订阅的系列清单: 系列名, (番号, 是否新片); 库里没有的番号在系列补全页算缺片.
 SERIES_CATALOG: tuple[str, tuple[tuple[str, bool], ...]] = (

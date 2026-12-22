@@ -816,9 +816,10 @@ def _tie_by_duration(
     别的群也有落在容差内的, 胜者自己要差不超过 3 分钟. 其余群里有用户放行过的站 (在 ``proven`` 里、片长却对不上文件) 时不定: 用户本人的判断优先."""
     if fd is None:
         return None
+    seconds = fd.seconds
 
     def gaps(group: Sequence[str]) -> list[float]:
-        return [abs(r * 60 - fd.seconds) / 60 for s in group if (r := by_site[s].runtime) and r > 0]
+        return [abs(r * 60 - seconds) / 60 for s in group if (r := by_site[s].runtime) and r > 0]
 
     def matched(group: Sequence[str]) -> bool:
         return any(duration_relation(fd, by_site[s].runtime) is DurationRelation.MATCH for s in group)

@@ -1,4 +1,5 @@
 import { expect, test } from "./support/fixtures";
+import { shelfMovies } from "./support/manifest";
 import { settle, shownNumbers } from "./support/page";
 import { PAGE_URLS, resolveUrl } from "./support/routes";
 import { toSearch } from "./support/search";
@@ -28,21 +29,21 @@ for (const [name, term] of [
   ["超长文本", "长".repeat(500)],
   ["未闭合括号", "(标题"],
 ] as const) {
-  test(`片库搜索 ${name}`, async ({ page }) => {
+  test(`片库搜索 ${name}`, async ({ page, manifest }) => {
     await page.goto("/meta?view=list");
-    await expect.poll(() => shownNumbers(page)).toHaveLength(24);
+    await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
     await page.locator("main").getByPlaceholder("搜索番号、标题…").fill(term);
     await expect(page.getByText(NO_MATCH)).toBeVisible();
     expect(await shownNumbers(page)).toEqual([]);
   });
 }
 
-test("片库搜索 只有空格等于没搜", async ({ page }) => {
+test("片库搜索 只有空格等于没搜", async ({ page, manifest }) => {
   await page.goto("/meta?view=list");
-  await expect.poll(() => shownNumbers(page)).toHaveLength(24);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
   await page.locator("main").getByPlaceholder("搜索番号、标题…").fill("   ");
   await settle(page);
-  await expect.poll(() => shownNumbers(page)).toHaveLength(24);
+  await expect.poll(() => shownNumbers(page)).toHaveLength(shelfMovies(manifest).length);
 });
 
 // 手改坏或从旧书签带来的参数: 认不出的一律当没给, 列出全部影片.
@@ -87,7 +88,7 @@ test("地址里坏掉的参数只丢它自己, 其余条件保留", async ({ pag
 test("手写成 true 的筛选参数照常生效", async ({ page, manifest, issues }) => {
   issues.allowConsole(INVALID_PARAMS);
   await page.goto("/meta?view=list&has_files=true");
-  const expected = manifest.movies.filter((m) => m.library_ids.length > 0).length;
+  const expected = shelfMovies(manifest).filter((m) => m.library_ids.length > 0).length;
   await expect.poll(async () => (await shownNumbers(page)).length).toBe(Math.min(expected, 24));
 });
 

@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "./support/fixtures";
+import { shelfMovies } from "./support/manifest";
 import { settle } from "./support/page";
 
 /** UAT · 演员、分类、系列补全、媒体库. 会改数据, 用自己的后端. */
@@ -30,7 +31,7 @@ test("演员: 点进去看到他的作品, 返回仍在原来的筛选", async (
     .then(() => actorNames(page));
   await page.locator('main a[href^="/actors/"]').filter({ hasText: "演员 A" }).first().click();
   await expect(page.getByRole("heading", { name: "演员 A" })).toBeVisible();
-  const works = manifest.movies.filter((m) => m.actors.includes("演员 A")).length;
+  const works = shelfMovies(manifest).filter((m) => m.actors.includes("演员 A")).length;
   await expect(page.getByText(`出演作品(${works})`)).toBeVisible();
   await page.goBack();
   await expect.poll(() => actorNames(page)).toEqual(before);
