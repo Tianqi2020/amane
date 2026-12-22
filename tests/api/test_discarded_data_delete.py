@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from typing import TYPE_CHECKING
@@ -20,7 +21,8 @@ from amane.media.discard_data import (
     discard_film_resources,
     finish_pending_deletes,
 )
-from amane.media.resource_store import DISCARDED_DIRNAME
+from amane.media.resource_store import DISCARDED_DIRNAME, ResourceStore
+from amane.sources.film_delete import delete_film_sources
 from tests.media.test_discard_data import COVER, POSTER, STILL, TRAILER, _put
 
 if TYPE_CHECKING:
@@ -30,7 +32,6 @@ if TYPE_CHECKING:
 
     from amane.db.models import Metadata
     from amane.db.repository import Repository
-    from amane.media import ResourceStore
 
 NAS_VIDEO = b"nas-video-bytes"
 NAS_RAR = b"rar-on-115"
@@ -366,3 +367,67 @@ async def test_lineage_rows_of_a_sibling_variant_are_kept(client: AsyncClient, w
 
     assert response.status_code == 200, response.text
     assert {r["variant"] for r in await lineage.rows("identity_judgments", current=False)} == {"2009"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_startup_cleanup_spares_records_of_a_film_added_after_the_delete(
+    client: AsyncClient, world: _World, app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lineage = get_lineage_store()
+    assert lineage is not None and world.gone.id is not None
+
+    async def judge(meta: Metadata) -> None:
+        await lineage.record_judgment(
+            {"number": meta.number, "variant": "", "metadata_id": None},
+            [{"site_key": "dmm", "verdict": "ok"}],
+            [{"field": "title", "value_hash": f"h{meta.id}", "origin": "scrape", "value": '"t"'}],
+            source="test",
+        )
+
+    await judge(world.gone)
+    await asyncio.sleep(1.1)  # 记录时间只到秒
+    with monkeypatch.context() as patch:
+        patch.setattr("amane.lineage.store.LineageStore.delete_film_records", _boom)
+        assert (await client.delete(f"metadata/{world.gone.id}/discarded-data")).status_code == 200
+    again = await world.repo.upsert_metadata(number="ABC-123")  # 同号又入库
+    await judge(again)
+    total = len(await lineage.rows("identity_judgments", current=False))
+
+    runtime = app.state.runtime
+    await finish_pending_deletes(world.repo, world.store, DeleteStores(runtime.lineage_store, runtime.sources_store))
+
+    left = await lineage.rows("identity_judgments", current=False)
+    assert 0 < len(left) < total
+    assert not (world.store.data_dir / PENDING_FILE).exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_broken_pending_file_is_set_aside(client: AsyncClient, world: _World, app) -> None:
+    path = world.store.data_dir / PENDING_FILE
+    path.write_text("{not json", encoding="utf-8")
+    runtime = app.state.runtime
+
+    await finish_pending_deletes(world.repo, world.store, DeleteStores(runtime.lineage_store, runtime.sources_store))
+
+    assert not path.exists()
+    assert [p.read_text(encoding="utf-8") for p in path.parent.glob(f"{PENDING_FILE}.broken-*")] == ["{not json"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_resource_fetches_referenced_by_hash_elsewhere_are_kept(client: AsyncClient, app) -> None:
+    store = app.state.runtime.sources_store
+    conn = await store.connection()
+    async with store.write_lock:
+        for url in ("https://i/shared.jpg", "https://i/own.jpg"):
+            await conn.execute(
+                "INSERT INTO resource_fetches (created_at, code_version, source, subject_kind, subject_key, metadata_id, "
+                "url, fetched_at, outcome) VALUES ('2026-01-01', 'v', 't', 'movie', 'ABC-1', 1, ?, '2026-01-01', 'ok')",
+                (url,),
+            )
+        await conn.commit()
+    used = {f"/api/resources/{ResourceStore.url_hash('https://i/shared.jpg')}"}
+
+    await delete_film_sources(store, [(1, "ABC-1")], numbers_with_siblings=(), urls_still_used=used, lineage_shas=())
+
+    async with conn.execute("SELECT url FROM resource_fetches") as cur:
+        assert [r[0] async for r in cur] == ["https://i/shared.jpg"]

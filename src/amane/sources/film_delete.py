@@ -7,17 +7,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ..db import raw_archive
+from ..media.resource_store import RESOURCE_URL_PREFIX, ResourceStore
 from .purge import delete_by_ids
 from .store import FETCH_ATTEMPTS, PAGE_FETCHES, RESOURCE_FETCHES, SNAPSHOT_SEEN, SNAPSHOTS, decode_payload
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     import aiosqlite
 
@@ -87,6 +89,21 @@ async def _referenced_outside(
     return found
 
 
+def _aware(text: str) -> datetime:
+    value = datetime.fromisoformat(text)
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _not_after(row: dict[str, Any], before: Mapping[int, str], film_id: int) -> bool:
+    cutoff = before.get(film_id)
+    if cutoff is None:
+        return True
+    try:
+        return _aware(str(row["created_at"])) < _aware(cutoff)
+    except ValueError:
+        return False  # 时间读不出来: 不删
+
+
 async def delete_film_sources(
     store: SourcesStore,
     films: Sequence[tuple[int, str]],
@@ -94,91 +111,103 @@ async def delete_film_sources(
     numbers_with_siblings: Collection[str],
     urls_still_used: Collection[str],
     lineage_shas: Collection[str],
+    before: Mapping[int, str] | None = None,
 ) -> int:
-    """删掉 ``films`` (``(id, 番号)``) 专属的第一层数据, 返回删掉的行数. 备份写不成抛 ``BackupFailed``."""
+    """删掉 ``films`` (``(id, 番号)``) 专属的第一层数据, 返回删掉的行数. 备份写不成抛 ``BackupFailed``.
+
+    ``before``: 启动补做时同号又有片了, 这些影片只删该时间之前写的行.
+    """
     if not films:
         return 0
     pages = store.pages
     conn = await store.connection()
     siblings = {n.upper() for n in numbers_with_siblings}
+    used = set(urls_still_used)
+    cutoffs = before or {}
+    ids = [film_id for film_id, _number in films]
+    owners = {key: film_id for film_id, n in films if n.upper() not in siblings for key in (n, n.upper())}
+    found: dict[str, dict[int, dict[str, Any]]] = {}
+    # 先读、备份 (在线程里, 不占写锁), 再在写锁里删; 影片已删, 这期间不会再有它的新行.
+    for table in (SNAPSHOTS, FETCH_ATTEMPTS, RESOURCE_FETCHES):
+        mine: dict[int, dict[str, Any]] = {}
+        for chunk in _chunks(ids):
+            sql = f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND metadata_id IN ({_marks(len(chunk))})"
+            for row in await _select(conn, sql, chunk):
+                if _not_after(row, cutoffs, int(row["metadata_id"])):
+                    mine[int(row["id"])] = row
+        for chunk in _chunks(sorted(owners)):
+            sql = (
+                f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND metadata_id IS NULL "
+                f"AND subject_key IN ({_marks(len(chunk))})"
+            )
+            for row in await _select(conn, sql, chunk):
+                if _not_after(row, cutoffs, owners[str(row["subject_key"])]):
+                    mine[int(row["id"])] = row
+        found[table] = mine
+    used_shas = set(lineage_shas)
+    snapshots = {i: r for i, r in found[SNAPSHOTS].items() if r["payload_sha256"] not in used_shas}
+    attempts = found[FETCH_ATTEMPTS]
+    resources = {
+        i: r
+        for i, r in found[RESOURCE_FETCHES].items()
+        if r["url"] not in used and f"{RESOURCE_URL_PREFIX}/{ResourceStore.url_hash(str(r['url']))}" not in used
+    }
+    seen: list[dict[str, Any]] = []
+    fetches: dict[int, dict[str, Any]] = {}
+    for chunk in _chunks(list(snapshots)):
+        seen += await _select(conn, f"SELECT * FROM {SNAPSHOT_SEEN} WHERE snapshot_id IN ({_marks(len(chunk))})", chunk)
+    for column, owned in (
+        ("snapshot_id", list(snapshots)),
+        ("seen_id", [r["id"] for r in seen]),
+        ("attempt_id", list(attempts)),
+    ):
+        for chunk in _chunks(owned):
+            rows = await _select(conn, f"SELECT * FROM {PAGE_FETCHES} WHERE {column} IN ({_marks(len(chunk))})", chunk)
+            fetches.update({int(r["id"]): r for r in rows})
+
+    shas: set[str] = {r["page_sha256"] for r in fetches.values() if r.get("page_sha256")}
+    for row in (*snapshots.values(), *seen, *attempts.values()):
+        shas.update(str(s) for s in json.loads(row.get("page_shas") or "[]"))
+
+    async def orphaned() -> list[str]:
+        if not shas or pages is None:
+            return []
+        referenced = await _referenced_outside(
+            conn,
+            sorted(shas),
+            snapshots=list(snapshots),
+            seen=[r["id"] for r in seen],
+            fetches=list(fetches),
+            attempts=list(attempts),
+        )
+        return sorted(shas - referenced)
+
+    orphan = await orphaned()
+    now = datetime.now(UTC).isoformat()
+    backup: list[dict[str, Any]] = [
+        {"archived_at": now, "kind": f"discard_delete:{table}", "reason": "discard_delete", "row": _plain(row)}
+        for table, rows in (
+            (SNAPSHOTS, list(snapshots.values())),
+            (SNAPSHOT_SEEN, seen),
+            (PAGE_FETCHES, list(fetches.values())),
+            (FETCH_ATTEMPTS, list(attempts.values())),
+            (RESOURCE_FETCHES, list(resources.values())),
+        )
+        for row in rows
+    ]
+    if orphan and pages is not None:
+        backup.extend(
+            {
+                "archived_at": now,
+                "kind": "discard_delete:pages",
+                "reason": "discard_delete",
+                "row": {k: base64.b64encode(v).decode() if isinstance(v, bytes) else v for k, v in row.items()},
+            }
+            for row in await pages.stored_rows(orphan)
+        )
+    if not await asyncio.to_thread(raw_archive.archive_rows, backup):
+        raise BackupFailed("第一层备份写入失败, 第一层没有删任何数据")
     async with store.write_lock:
-        snapshots: dict[int, dict[str, Any]] = {}
-        attempts: dict[int, dict[str, Any]] = {}
-        resources: dict[int, dict[str, Any]] = {}
-        for film_id, number in films:
-            keys = [number, number.upper()]
-            orphan_ok = number.upper() not in siblings
-            for table, found in ((SNAPSHOTS, snapshots), (FETCH_ATTEMPTS, attempts), (RESOURCE_FETCHES, resources)):
-                rows = await _select(
-                    conn, f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND metadata_id = ?", [film_id]
-                )
-                if orphan_ok:
-                    rows += await _select(
-                        conn,
-                        f"SELECT * FROM {table} WHERE subject_kind = 'movie' AND subject_key IN (?, ?) "
-                        "AND metadata_id IS NULL",
-                        keys,
-                    )
-                found.update({int(r["id"]): r for r in rows})
-        used_shas = set(lineage_shas)
-        snapshots = {i: r for i, r in snapshots.items() if r["payload_sha256"] not in used_shas}
-        resources = {i: r for i, r in resources.items() if r["url"] not in set(urls_still_used)}
-        seen: list[dict[str, Any]] = []
-        fetches: dict[int, dict[str, Any]] = {}
-        for chunk in _chunks(list(snapshots)):
-            seen += await _select(
-                conn, f"SELECT * FROM {SNAPSHOT_SEEN} WHERE snapshot_id IN ({_marks(len(chunk))})", chunk
-            )
-        for column, ids in (
-            ("snapshot_id", list(snapshots)),
-            ("seen_id", [r["id"] for r in seen]),
-            ("attempt_id", list(attempts)),
-        ):
-            for chunk in _chunks(ids):
-                rows = await _select(
-                    conn, f"SELECT * FROM {PAGE_FETCHES} WHERE {column} IN ({_marks(len(chunk))})", chunk
-                )
-                fetches.update({int(r["id"]): r for r in rows})
-
-        shas: set[str] = {r["page_sha256"] for r in fetches.values() if r.get("page_sha256")}
-        for row in (*snapshots.values(), *seen, *attempts.values()):
-            shas.update(str(s) for s in json.loads(row.get("page_shas") or "[]"))
-        orphan: list[str] = []
-        if shas and pages is not None:
-            kept = await _referenced_outside(
-                conn,
-                sorted(shas),
-                snapshots=list(snapshots),
-                seen=[r["id"] for r in seen],
-                fetches=list(fetches),
-                attempts=list(attempts),
-            )
-            orphan = sorted(shas - kept)
-
-        now = datetime.now(UTC).isoformat()
-        backup: list[dict[str, Any]] = [
-            {"archived_at": now, "kind": f"discard_delete:{table}", "reason": "discard_delete", "row": _plain(row)}
-            for table, rows in (
-                (SNAPSHOTS, list(snapshots.values())),
-                (SNAPSHOT_SEEN, seen),
-                (PAGE_FETCHES, list(fetches.values())),
-                (FETCH_ATTEMPTS, list(attempts.values())),
-                (RESOURCE_FETCHES, list(resources.values())),
-            )
-            for row in rows
-        ]
-        if orphan and pages is not None:
-            backup.extend(
-                {
-                    "archived_at": now,
-                    "kind": "discard_delete:pages",
-                    "reason": "discard_delete",
-                    "row": {k: base64.b64encode(v).decode() if isinstance(v, bytes) else v for k, v in row.items()},
-                }
-                for row in await pages.stored_rows(orphan)
-            )
-        if not raw_archive.archive_rows(backup):
-            raise BackupFailed("第一层备份写入失败, 第一层没有删任何数据")
         try:
             await delete_by_ids(
                 conn,
@@ -194,6 +223,6 @@ async def delete_film_sources(
         except BaseException:
             await conn.rollback()
             raise
-        if orphan and pages is not None:
-            await pages.delete(orphan)
+        if orphan and pages is not None:  # 备份期间又被别处引用的不删
+            await pages.delete(sorted(set(orphan) & set(await orphaned())))
     return len(backup)

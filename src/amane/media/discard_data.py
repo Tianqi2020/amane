@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import os
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -263,6 +264,7 @@ class DeleteStores:
 
 
 PENDING_FILE = "discard-pending-deletes.json"
+_DELETE_LOCK = asyncio.Lock()
 """数据目录里「主库已删、别处还没清完」的清单; 启动时补做."""
 
 
@@ -313,10 +315,19 @@ def _prune_discarded_dirs(root: Path) -> None:
 
 
 def _load_pending(data_dir: Path) -> list[dict[str, Any]]:
+    path = data_dir / PENDING_FILE
     try:
-        return json.loads((data_dir / PENDING_FILE).read_text(encoding="utf-8"))
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(entries, list) or not all(isinstance(e, dict) and "id" in e for e in entries):
+            raise ValueError("格式不对")
     except FileNotFoundError:
         return []
+    except ValueError as exc:  # 坏文件放到一边 (留着排查), 当没有继续
+        aside = path.with_name(f"{path.name}.broken-{uuid.uuid4().hex[:8]}")
+        path.replace(aside)
+        logger.warning("pending delete list unreadable, set aside", path=str(aside), error=str(exc))
+        return []
+    return entries
 
 
 def _save_pending(data_dir: Path, entries: list[dict[str, Any]]) -> None:
@@ -324,7 +335,7 @@ def _save_pending(data_dir: Path, entries: list[dict[str, Any]]) -> None:
     if not entries:
         path.unlink(missing_ok=True)
         return
-    temp = path.with_name(f"{path.name}.tmp")
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     temp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
     temp.replace(path)
 
@@ -346,6 +357,22 @@ async def _preflight(stores: DeleteStores) -> None:
 
 
 async def delete_discarded_data(
+    repo: Repository,
+    store: ResourceStore,
+    stores: DeleteStores,
+    *,
+    metadata_id: int | None = None,
+    expect_count: int | None = None,
+    expect_digest: str | None = None,
+) -> DeleteReport:
+    """``_delete_discarded_data`` 加锁版: 删除与启动补做整个流程串行 (待清清单是读改写)."""
+    async with _DELETE_LOCK:
+        return await _delete_discarded_data(
+            repo, store, stores, metadata_id=metadata_id, expect_count=expect_count, expect_digest=expect_digest
+        )
+
+
+async def _delete_discarded_data(
     repo: Repository,
     store: ResourceStore,
     stores: DeleteStores,
@@ -389,7 +416,17 @@ async def delete_discarded_data(
     ]
     if not await asyncio.to_thread(raw_archive.archive_rows, backup):
         raise DiscardedDeleteUnavailable("删除前的备份写入失败, 没有删任何数据")
-    entries = [{"id": m.id, "number": m.number, "variant": m.variant, "refs": film_resource_refs(m)} for m in films]
+    entries = [
+        {
+            "id": m.id,
+            "number": m.number,
+            "variant": m.variant,
+            "refs": film_resource_refs(m),
+            "created_at": m.created_at.isoformat(),
+            "deleted_at": now,
+        }
+        for m in films
+    ]
     data_dir = store.data_dir
     await asyncio.to_thread(_save_pending, data_dir, _load_pending(data_dir) + entries)
     deleted = await repo.delete_discarded_metadata(
@@ -422,6 +459,8 @@ async def _cleanup(
     stores: DeleteStores,
     entries: list[dict[str, Any]],
     report: DeleteReport,
+    *,
+    before: dict[int, str] | None = None,
 ) -> None:
     """主库之外的清理 (可重复跑). 全部做完的条目从待清清单里去掉."""
     if not entries:
@@ -431,7 +470,7 @@ async def _cleanup(
         report.lineage_error = "第二层不可用, 下次启动时补清"
     else:
         try:
-            report.lineage_rows = await stores.lineage.delete_film_records(films)
+            report.lineage_rows = await stores.lineage.delete_film_records(films, before=before)
         except Exception as exc:
             report.lineage_error = str(exc)
             logger.warning("discarded films lineage cleanup failed", error=str(exc), exc_info=True)
@@ -447,6 +486,7 @@ async def _cleanup(
                 numbers_with_siblings=await repo.numbers_present([f[1] for f in films]),
                 urls_still_used=remaining,
                 lineage_shas=lineage_shas,
+                before=before,
             )
         except Exception as exc:
             report.sources_error = str(exc)
@@ -477,15 +517,33 @@ async def _cleanup(
 
 
 async def finish_pending_deletes(repo: Repository, store: ResourceStore, stores: DeleteStores) -> DeleteReport:
-    """启动时补做上次没清完的部分. 主库里还在的条目说明删除没发生, 只从清单里去掉."""
-    pending = await asyncio.to_thread(_load_pending, store.data_dir)
-    report = DeleteReport()
-    if not pending:
+    """启动时补做上次没清完的部分.
+
+    主库里还是同一部片 (id、番号、版本、入库时间都对) 说明删除没发生, 只从清单里去掉. 删除之后同号又入了库 (或 id 被
+    别的片占了) 时, 第一、二层只删删除时间之前写的行, 不动新片的记录.
+    """
+    async with _DELETE_LOCK:
+        pending = await asyncio.to_thread(_load_pending, store.data_dir)
+        report = DeleteReport()
+        if not pending:
+            return report
+        cutoffs: dict[int, str] = {}
+        present: set[int] = set()
+        for entry in pending:
+            film = await repo.get_metadata(int(entry["id"]))
+            if film is not None and (film.number, film.variant, film.created_at.isoformat()) == (
+                entry.get("number"),
+                entry.get("variant"),
+                entry.get("created_at"),
+            ):
+                present.add(entry["id"])
+                continue
+            if entry.get("deleted_at") and (film is not None or await repo.numbers_present([str(entry["number"])])):
+                # 记录的时间只到秒: 按整秒比, 删除那一秒内的宁可留着
+                at = datetime.fromisoformat(str(entry["deleted_at"])).replace(microsecond=0)
+                cutoffs[int(entry["id"])] = at.isoformat()
+        if present:
+            pending = [e for e in pending if e["id"] not in present]
+            await asyncio.to_thread(_save_pending, store.data_dir, pending)
+        await _cleanup(repo, store, stores, pending, report, before=cutoffs)
         return report
-    present = [e for e in pending if await repo.get_metadata(int(e["id"])) is not None]
-    if present:
-        ids = {e["id"] for e in present}
-        pending = [e for e in pending if e["id"] not in ids]
-        await asyncio.to_thread(_save_pending, store.data_dir, pending)
-    await _cleanup(repo, store, stores, pending, report)
-    return report

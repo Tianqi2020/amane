@@ -620,7 +620,9 @@ class LineageStore:
             await conn.execute("BEGIN IMMEDIATE")
             await conn.rollback()
 
-    async def delete_film_records(self, films: Iterable[tuple[int, str, str]]) -> int:
+    async def delete_film_records(
+        self, films: Iterable[tuple[int, str, str]], *, before: Mapping[int, str] | None = None
+    ) -> int:
         """(fork) 删掉这些影片名下的第二层记录, 返回删掉的行数. ``films`` 是 ``(影片 id, 番号, 版本)``.
 
         第二层平时只追加、不删行; 这是唯一的例外, 只给「删除弃置片的数据」用 (用户 12-21 批准).
@@ -648,8 +650,12 @@ class LineageStore:
                         args: list[Any] = [number, number.upper(), variant]
                         if guard:
                             args.append(film_id)
+                        cutoff = ""
+                        if before is not None and film_id in before:  # 同号又有片了: 只删删除之前写的行
+                            cutoff = " AND julianday(created_at) < julianday(?)"
+                            args.append(before[film_id])
                         result = await conn.execute(
-                            f"DELETE FROM {table} WHERE number IN (?, ?) AND variant = ?{guard}", args
+                            f"DELETE FROM {table} WHERE number IN (?, ?) AND variant = ?{guard}{cutoff}", args
                         )
                         removed += max(result.rowcount, 0)
                 await conn.commit()
