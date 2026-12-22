@@ -38,6 +38,7 @@ from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord, PackFi
 from ..facet_rules import RulesByKind
 from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
 from ..models import (
+    Actor,
     Comment,
     DiscardPack,
     FacetFilmRule,
@@ -437,6 +438,15 @@ async def _user_locked_names(session: AsyncSession, meta: Metadata) -> set[str]:
     ).all()
     evidence = user_evidence_fields(meta.user_locked_fields, meta.field_sources, [str(f) for f in manual])
     return {name for name in meta.locked_fields or [] if name in evidence}
+
+
+class FilmResourceRefs(NamedTuple):
+    """(fork) 一部片引用的资源地址 (只取这几列, 见 ``live_resource_columns``)."""
+
+    poster_urls: list[str]
+    thumb_urls: list[str]
+    trailer_urls: list[str]
+    extrafanart_urls: dict[str, list[str]]
 
 
 class UntranslatedPlotFile(NamedTuple):
@@ -1843,6 +1853,21 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 await session.commit()
                 await session.refresh(metadata)
             return metadata
+
+    async def live_resource_columns(self) -> tuple[list[FilmResourceRefs], list[list[str]]]:
+        """(fork) 没弃置的影片与全部演员引用的资源地址. 只取地址那几列: 整行读全库要一分钟, 而启动对账和每次弃置都要这一份."""
+        async with self._session() as session:
+            films = await session.exec(
+                select(
+                    col(Metadata.poster_urls),
+                    col(Metadata.thumb_urls),
+                    col(Metadata.trailer_urls),
+                    col(Metadata.extrafanart_urls),
+                ).where(metadata_not_discarded())
+            )
+            refs = [FilmResourceRefs(p or [], t or [], v or [], e or {}) for p, t, v, e in films.all()]
+            actors = await session.exec(select(col(Actor.image_urls)))
+            return refs, [urls for urls in actors.all() if urls]
 
     async def list_metadata_raw(self, *, offset: int = 0, limit: int = 200) -> list[dict[str, Any]]:
         """站点快照状态用 (只读, 按 id 分页, 不含已弃置的): 条目的身份键、内容类型与全部站点快照 ``raw``."""

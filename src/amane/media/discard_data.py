@@ -110,27 +110,12 @@ def _aliases(row: Resource) -> set[str]:
 
 async def live_refs(repo: Repository) -> set[str]:
     """没弃置的影片与全部演员引用的资源地址 (原样字符串): 这些资源不能挪进 ``discarded/``."""
+    films, actor_images = await repo.live_resource_columns()
     found: set[str] = set()
-    offset = 0
-    while True:
-        batch, _total = await repo.list_metadata(offset=offset, limit=_PAGE, discarded=False)
-        if not batch:
-            break
-        for meta in batch:
-            found.update(film_resource_refs(meta))
-        offset += len(batch)
-        if len(batch) < _PAGE:
-            break
-    offset = 0
-    while True:
-        actors = await repo.list_actors(offset=offset, limit=_PAGE)
-        if not actors:
-            break
-        for actor in actors:
-            found.update(u for u in (actor.image_urls or []) if u)
-        offset += len(actors)
-        if len(actors) < _PAGE:
-            break
+    for film in films:
+        found.update(film_resource_refs(film))
+    for urls in actor_images:
+        found.update(u for u in urls if u)
     # 内部地址带查询串 / 后缀的写法归一成 ``/api/resources/{hash}`` (同清理缓存的判定)
     found.update(f"{RESOURCE_URL_PREFIX}/{h}" for ref in list(found) if (h := internal_url_hash(ref)) is not None)
     return found
