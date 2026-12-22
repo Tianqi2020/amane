@@ -125,3 +125,27 @@ async def test_costar_names_come_from_her_own_snapshots(repo: Repository) -> Non
     costar.raw = {"minnano": {"name": "別人", "aliases": ["丙野旧名"]}}  # 没提到她展示名的快照不取
     await repo.save_actor(costar)
     assert [key for key, _ in (await repo.get_actor_film_refs(me)).cast_hits] == ["丙野旧名"]
+
+
+async def test_costar_alias_written_later_does_not_change_the_verdict(repo: Repository) -> None:
+    """页面别名里有同片另一位的旧名, 她的快照里有、这一遍才写成别名: 处理她之前之后, 这位的判定 (含佐证片数) 一样."""
+    me = await _actor(repo, "月島花子", "CA-11", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "月宮春子", "CA-12", gender=ActorGender.FEMALE)
+    raw = {"javbus": {"actors": [{"name": "小川桃子"}, {"name": "月宮春子"}]}}
+    await repo.upsert_metadata(number="CA-13", actors=["月島花子", "月宮春子"], raw=raw)
+    await repo.upsert_metadata(number="CA-14", actors=["月島花子"], raw={"javbus": {"actors": [{"name": "小川桃子"}]}})
+    hot = _hot(SiteName.MINNANO)
+    mine = ActorMetadata(name="小川桃子", aliases=["月島花子", "横田まり子"], film_numbers=["ZZ-9"])
+    hers = ActorMetadata(name="月宮春子", aliases=["横田まり子"])
+    costar = await repo.get_actor(other)
+    assert costar is not None
+    costar.raw = {"minnano": hers.model_dump(exclude_none=False)}
+    await repo.save_actor(costar)
+    await _run(repo, _Factory({"minnano": _Crawler(mine)}), hot, ActorScrapePayload(actor_id=me))
+    await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=me, offline=True))
+    [before] = await repo.list_actor_identity_records(me)
+    await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=other, offline=True))
+    assert "横田まり子" in await repo.get_actor_aliases(other)
+    await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=me, offline=True))
+    [after] = await repo.list_actor_identity_records(me)
+    assert (after.status, after.common_films, after.detail) == (before.status, before.common_films, before.detail)

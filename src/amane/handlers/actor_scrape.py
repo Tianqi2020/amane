@@ -1033,6 +1033,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             note=note,
         )
 
+    async def _page_entities(self, names: Sequence[str], costars: Mapping[int, set[str]]) -> set[int]:
+        """库里「页面那位」的实体 (``entity_ids_named``). (fork, 用户 12-21 第 2 轮) 她的同片演员还按各自快照里的名字认 (通用名不算):
+        只看库里别名的话, 对方这一遍写进新别名就改变这里的排除, 结果随处理顺序变."""
+        keys = {key for name in names if not is_generic_name(name) and (key := identity_key(name))}
+        found = await self._stage_names.entity_ids_named(names)
+        return found | {other for other, own in costars.items() if own & keys}
+
     async def _prior_film_refs(
         self,
         actor_id: int,
@@ -1044,12 +1051,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         没有资格当锚的快照 (没有判定记录、未采用等, 见 ``prior_anchor_eligible``) 不查库."""
         refs: dict[str, FilmRefs] = {}
         present = [meta for meta in results.values() if meta is not None]
+        costars = await self._repo.get_costar_name_keys(actor_id)
         for site, meta in stored.items():
             if results.get(site) is not None or not (meta.film_numbers or meta.film_titles):
                 continue
             if not prior_anchor_eligible(meta, verdicts.get(site)):
                 continue
-            others = await self._stage_names.entity_ids_named(page_entity_names(meta, present))
+            others = await self._page_entities(page_entity_names(meta, present), costars)
             refs[site] = await self._repo.get_actor_film_refs(actor_id, [*others])
         return refs
 
@@ -1132,12 +1140,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         refs: dict[str, FilmRefs] = {}
         present = [meta for meta in results.values() if meta is not None]
         by_others: dict[frozenset[int], FilmRefs] = {}
+        costars = await self._repo.get_costar_name_keys(actor_id)
         dmm_ids = frozenset((await self._repo.get_actor_site_ids(actor_id)).get("dmm", ()))
         for site, meta in results.items():
             if meta is None:
                 continue
             # 页面没有作品表的站也要查: 影片侧证据 (库里影片的网上出演名单写着页面上的名字) 不需要页面列出作品
-            others = frozenset(await self._stage_names.entity_ids_named(page_entity_names(meta, present)))
+            others = frozenset(await self._page_entities(page_entity_names(meta, present), costars))
             if others not in by_others:
                 by_others[others] = replace(await self._repo.get_actor_film_refs(actor_id, [*others]), dmm_ids=dmm_ids)
             refs[site] = by_others[others]

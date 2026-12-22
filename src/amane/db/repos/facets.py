@@ -837,8 +837,23 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     hits.setdefault(next(iter(left)), set()).add(by_id[int(film_id)])
         return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
 
+    async def get_costar_name_keys(self, actor_id: int) -> dict[int, set[str]]:
+        """(fork, 用户 12-21 第 2 轮) 与她同片的别的演员 -> 名字的身份比对键 (``_costar_name_keys``)."""
+        own = select(MetadataActor.metadata_id).where(col(MetadataActor.actor_id) == actor_id)
+        async with self._session() as session:
+            ids = (
+                await session.exec(
+                    select(MetadataActor.actor_id)
+                    .where(col(MetadataActor.metadata_id).in_(own), col(MetadataActor.actor_id) != actor_id)
+                    .distinct()
+                )
+            ).all()
+            return await self._costar_name_keys(session, sorted(int(i) for i in ids))
+
     @staticmethod
-    async def _costar_name_keys(session: AsyncSession, actor_ids: list[int]) -> dict[int, set[str]]:
+    async def _costar_name_keys(
+        session: AsyncSession, actor_ids: list[int], key_of: Callable[[str], str] = identity_key
+    ) -> dict[int, set[str]]:
         """(fork, 用户 12-21 第 2 轮) 同片别的演员的名字 (身份比对键): 展示名、别名, 加上她们自己站点快照里的名字.
         只看别名的话, 对方这一遍写进 / 撤掉别名会改变她的判定, 结果随处理顺序变; 快照离线重算不变. 没提到对方展示名的快照 (多半是错人) 不取."""
         display: dict[int, str] = {}
@@ -846,7 +861,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         snapshots = func.json_each(col(Actor.raw)).table_valued("value")
         for chunk in chunks(actor_ids):
             for owner, name in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))).all():
-                if owner is not None and (key := identity_key(name)):
+                if owner is not None and (key := key_of(name)):
                     display[owner] = key
                     keys.setdefault(owner, set()).add(key)
             for owner, name in (
@@ -854,7 +869,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
                 )
             ).all():
-                if key := identity_key(name):
+                if key := key_of(name):
                     keys.setdefault(owner, set()).add(key)
             page_names = (
                 select(
@@ -874,9 +889,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ).all():
                 for name, current_name, aliases in json.loads(pages or "[]"):
                     listed = json.loads(aliases) if isinstance(aliases, str) else aliases or []
-                    page = {
-                        key for n in (name, current_name, *listed) if isinstance(n, str) and (key := identity_key(n))
-                    }
+                    page = {key for n in (name, current_name, *listed) if isinstance(n, str) and (key := key_of(n))}
                     if owner is not None and display.get(owner) in page:
                         keys.setdefault(owner, set()).update(page)
         return keys
@@ -932,22 +945,12 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     out.append(FilmCast(fold_number(str(number)), costars, tuple(lists)))
         return out
 
-    @staticmethod
-    async def _films_sharing_a_cast_list(session: AsyncSession, actor_id: int, excluded: Sequence[int]) -> set[int]:
+    async def _films_sharing_a_cast_list(
+        self, session: AsyncSession, actor_id: int, excluded: Sequence[int]
+    ) -> set[int]:
         """``actor_id`` 与 ``excluded`` 里的实体在同一个来源快照的出演名单里同时出现的影片 id."""
-        names: dict[int, set[str]] = {}
-        for owner, name in (
-            await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_([actor_id, *excluded])))
-        ).all():
-            if owner is not None:
-                names.setdefault(owner, set()).add(match_key(name))
-        for owner, name in (
-            await session.exec(
-                select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_([actor_id, *excluded]))
-            )
-        ).all():
-            if owner is not None:
-                names.setdefault(owner, set()).add(match_key(name))
+        # (fork, 用户 12-21 第 2 轮) 两边的名字都并入各自快照里的: 只看库里别名, 这一遍写进新别名就改变排除
+        names = await self._costar_name_keys(session, [actor_id, *excluded], match_key)
         mine = names.get(actor_id, set())
         theirs = set().union(*(names.get(other, set()) for other in excluded))
         co_films = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(excluded))
