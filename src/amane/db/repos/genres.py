@@ -319,6 +319,8 @@ class GenresRepoMixin(RepositoryMixinBase):
     ) -> dict[str, GenreEvidence]:
         """待判标签的证据: 译名表里以它为译名的日文原文、挂这个标签的影片 (番号与标题) 样本、同片常见的其它标签."""
         out: dict[str, GenreEvidence] = {}
+        # (fork) 暂停处理的片不进证据 (样例片名与同片标签都是要送大模型的)
+        held_ids = [film.id for film in await self.held_films() if film.id is not None]
         async with self._session() as session:
             for name in names:
                 tag_id = (await session.exec(select(col(Tag.id)).where(Tag.name == name))).first()
@@ -334,7 +336,7 @@ class GenresRepoMixin(RepositoryMixinBase):
                         (
                             await session.exec(
                                 select(col(MetadataTag.metadata_id))
-                                .where(MetadataTag.tag_id == tag_id)
+                                .where(MetadataTag.tag_id == tag_id, col(MetadataTag.metadata_id).not_in(held_ids))
                                 .order_by(col(MetadataTag.metadata_id))
                                 .limit(50)
                             )
