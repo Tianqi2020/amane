@@ -16,11 +16,14 @@ from amane.config.manager import DiscardConfig
 from amane.db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
 from amane.db.models import DiscardPack, MediaFileStatus, Metadata
 from amane.handlers import (
+    DiscardDataPackHandler,
+    DiscardDataPackPayload,
     DiscardHandler,
     DiscardPayload,
     DiscardRestoreHandler,
     DiscardRestorePayload,
 )
+from amane.media.discard_data import discard_film_resources
 from amane.media.discard_internal import restore_pending_internal
 from tests.handlers.test_discard import VIDEO, _make
 from tests.handlers.test_discard_internal import FILES, _discard, _film, _restore
@@ -396,6 +399,40 @@ async def test_upload_is_recorded_only_for_the_very_file_registered(repo: Reposi
     assert not await record("writing.rar", "writing", "AA")
     assert {p.remote_id for p in await repo.list_discard_packs()} == {None}
     assert await record("ok.rar", "active", "aa")
+
+
+async def _half_cached(
+    repo: Repository, store: ResourceStore, tmp_path: Path, rar: str
+) -> tuple[_Case, Path, list[DiscardPack]]:
+    """弃置后的 rar 留在本机, 缓存包与数据包传走了, 本机中转里又剩一个文件. 返回 (现场, 剩下的文件, 登记)."""
+    case, _, _ = await _film(repo, store, tmp_path, rar)
+    assert (await _discard(case, store).handle(case.payload())).success is True
+    for name in ("ABC-123.internal", "ABC-123.data"):
+        Path((await _uploaded(repo, name)).path).unlink()
+    await _put(store, COVER, b"cover-bytes")
+    await discard_film_resources(repo, store, await case.refreshed())
+    [left] = _files(store.data_dir / "discarded")
+    return case, left, await repo.list_discard_packs()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_never_replaces_packs_that_were_moved_away(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str
+) -> None:
+    """完整的包传走后本机还剩一两个缓存文件: 补写不能在原路径写一个残包 (再上传会盖掉 115 上完整的那个)."""
+    case, left, before = await _half_cached(repo, resource_store, tmp_path, fake_rar)
+
+    run = await DiscardDataPackHandler(case.repo, case.hot, resource_store=resource_store).handle(
+        DiscardDataPackPayload()
+    )
+
+    assert run.success is True and run.result is not None
+    assert (run.result.written, run.result.internal_written, run.result.failed) == (0, 0, 0)
+    notes = [item.reason for item in run.result.items]
+    assert any(".internal" in note for note in notes) and any(".data" in note for note in notes)
+    assert [p.model_dump() for p in await repo.list_discard_packs()] == [p.model_dump() for p in before]
+    assert [p.name for p in _files(case.root)] == ["ABC-123.rar"]
+    assert left.read_bytes() == b"cover-bytes"
 
 
 @pytest.mark.asyncio(loop_scope="function")

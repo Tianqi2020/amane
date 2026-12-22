@@ -58,6 +58,7 @@ __all__ = ["DiscardDataPackHandler", "PackMaterial", "build_pack_material", "dat
 
 _PAGE = 500
 DISCARD_DATA_PACK_ITEM_LIMIT = 500
+MOVED_AWAY = "之前打过、现在不在本机 (可能已传到 115), 没有重写"
 
 
 def project_version() -> str:
@@ -226,8 +227,12 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
                     archive.archive_path,
                     "压缩包不在弃置时的位置, 或不在当前等待上传文件夹里 (也可能连不上), 没有补写",
                 )
-            elif archive.data_path and await asyncio.to_thread(Path(archive.data_path).is_file):
-                result.already += 1
+            elif archive.data_path:
+                if await asyncio.to_thread(Path(archive.data_path).is_file):
+                    result.already += 1
+                else:  # 记录过、本机没有了: 多半传走了, 同名再写一个会盖掉 115 上的
+                    result.skipped += 1
+                    self._note(result, film, archive.archive_path, f".data {MOVED_AWAY}: {archive.data_path}")
             else:
                 todo.append(archive)
         if not todo:
@@ -292,6 +297,9 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             self._note(result, film, "", f".internal 打包失败, 本机文件没有删: {exc}")
             return
         result.internal_written += len(outcome.packs)
+        for path in outcome.moved_away:
+            result.skipped += 1
+            self._note(result, film, "", f".internal {MOVED_AWAY}, 本机剩下的缓存文件留着: {path}")
         if outcome.failures:
             self._note(result, film, "", f"{outcome.failures} 条缓存文件打包后没删掉, 下次再跑会清")
 

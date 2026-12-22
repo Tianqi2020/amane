@@ -77,6 +77,8 @@ class CachedRow:
 class PackOutcome:
     packs: list[Path] = field(default_factory=list)
     """本次写出的包."""
+    moved_away: list[Path] = field(default_factory=list)
+    """记录过、现在不在本机的包 (多半传到 115 了): 有一个就整部跳过, 什么都没写、没删."""
     files_removed: int = 0
     failures: int = 0
 
@@ -226,7 +228,8 @@ async def pack_internal(
 ) -> PackOutcome:
     """把 ``film`` (已弃置) 在本机的缓存文件打成每个 rar 旁一份 ``.internal``, 校验通过并记录后删掉本机那份. 可重复跑.
 
-    任何一步失败抛异常, 本机文件一个不删. 没有可打包的文件时什么都不写.
+    任何一步失败抛异常, 本机文件一个不删. 没有可打包的文件时什么都不写. 记录过的包已经不在本机时整部跳过 (``moved_away``): 本机剩下
+    的往往只是零星几个文件, 同名再写一个残包, 上传时会盖掉 115 上完整的那个.
     """
     assert film.id is not None
     outcome = PackOutcome()
@@ -239,6 +242,10 @@ async def pack_internal(
         if not items:
             return outcome
     recorded = [archive.internal_path for archive in record.archives if archive.internal_path]
+    outcome.moved_away = await asyncio.to_thread(lambda: [Path(p) for p in recorded if not Path(p).is_file()])
+    if outcome.moved_away:
+        logger.info("film cache not packed, earlier packs moved away", number=film.number, packs=recorded)
+        return outcome
     known = await repo.discard_pack_files(recorded)
     tool = await asyncio.to_thread(pack_tool, config, DiscardPackKind.INTERNAL)
     fingerprint = await asyncio.to_thread(password_fingerprint, tool.password)
@@ -248,7 +255,7 @@ async def pack_internal(
     try:
         for archive in record.archives:
             rar = Path(archive.archive_path)
-            if archive.internal_path and await asyncio.to_thread(Path(archive.internal_path).is_file):
+            if archive.internal_path:
                 opener = await asyncio.to_thread(
                     open_tool,
                     config,
