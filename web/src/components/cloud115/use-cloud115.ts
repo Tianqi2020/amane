@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import {
   cloud115ApplyMutation,
   cloud115ScanMutation,
+  cloud115ScanStopMutation,
   cloud115StatusOptions,
   cloud115UndoMutation,
   listTasksQueryKey,
@@ -55,7 +56,7 @@ export function useRefreshWhenDone(): void {
   }, [running, refresh]);
 }
 
-/** 提交盘点、执行、撤销. 三者都只是排进后台, 用「已提交」的颜色提示. */
+/** 提交盘点、执行、撤销 (都只是排进后台, 用「已提交」的颜色提示), 以及停下盘点. */
 export function useCloud115Tasks() {
   const { t } = useTranslation("cloud115");
   const refresh = useRefreshCloud115();
@@ -79,5 +80,11 @@ export function useCloud115Tasks() {
     invalidates,
     onSuccess,
   });
-  return { scan, apply, undo };
+  // 停下是当场完成的 (接口等到任务真正停住才返回), 不提示「已提交」
+  const stopScan = useAppMutation({
+    mutationOptions: cloud115ScanStopMutation(),
+    invalidates,
+    onSuccess: refresh,
+  });
+  return { scan, apply, undo, stopScan };
 }

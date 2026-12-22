@@ -31,6 +31,24 @@ class Cloud115LoginApp(StrEnum):
     """115生活_支付宝小程序端."""
 
 
+class Cloud115SeriesRule(StrEnum):
+    """归档分组收哪些片 (按系列)."""
+
+    ANY = "any"
+    SERIES = "series"
+    """只收有系列的."""
+    SINGLE = "single"
+    """只收单集片."""
+
+
+class Cloud115GroupSplit(StrEnum):
+    """归档分组里再按什么分一层文件夹."""
+
+    SERIES = "series"
+    PREFIX = "prefix"
+    NONE = "none"
+
+
 class Cloud115ListApi(StrEnum):
     """列目录用的接口. 两者都可能被风控; ``web`` 字段更全, ``app`` 是备选."""
 

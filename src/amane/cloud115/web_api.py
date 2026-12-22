@@ -12,6 +12,7 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+import structlog
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 
@@ -36,6 +37,8 @@ from .api import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
+logger = structlog.get_logger()
+
 _WEBAPI = "https://webapi.115.com"
 _PROAPI = "https://proapi.115.com"
 QR_API = "https://qrcodeapi.115.com"
@@ -44,6 +47,8 @@ _HEADERS = {"accept": "*/*", "user-agent": "Mozilla/5.0"}
 _TIMEOUT = 30.0
 _QR_STATUS_TIMEOUT = 40.0
 """二维码状态接口会挂起到状态变化或约 30 秒后才应答."""
+RETRY_WAITS = (5.0, 15.0, 45.0, 90.0)
+"""后台任务的只读请求连不上时, 每次重发之前等待的秒数; 用完仍连不上才报 ``Unreachable``."""
 
 _LOGIN_CODES = frozenset({99, 911, 990001, 40101032})
 """请重新登录 / 请验证账号 / 登录超时 / 请重新登录."""
@@ -250,6 +255,7 @@ class WebApi:
     """``Cloud115Api`` 的实现. 构造即带上登录信息; ``close`` 关闭底层连接.
 
     ``relogin`` 给出时, 第一次遇到登录失效会调用它重新登录并重发该请求 (登录失效的请求没有被执行, 重发安全); 每个实例只试一次.
+    ``retry_waits`` 只用于只读请求. 移动、改名、删除、还原与新建目录连不上时不重发: 无法确定 115 是否已经执行.
     """
 
     def __init__(
@@ -263,7 +269,9 @@ class WebApi:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rng: random.Random | None = None,
         relogin: Callable[[], Awaitable[Session]] | None = None,
+        retry_waits: tuple[float, ...] = (),
     ) -> None:
+        self._retry_waits = retry_waits
         self._relogin = relogin
         self._cookie = _cookie_header(session.cookies)
         self._user_id = session.user_id
@@ -300,19 +308,28 @@ class WebApi:
         await self._pace()
         return await self._send(method, url, params, data)
 
+    async def _get(self, url: str, *, params: Mapping[str, object] | None = None) -> dict[str, Any]:
+        for wait in self._retry_waits:
+            try:
+                return await self._call("GET", url, params=params)
+            except Unreachable as exc:
+                logger.warning("cloud115 request failed, retrying", error=str(exc), wait_s=wait)
+                await self._sleep(wait)
+        return await self._call("GET", url, params=params)
+
     async def _send(
         self, method: str, url: str, params: Mapping[str, object] | None, data: Mapping[str, object] | None
     ) -> dict[str, Any]:
         return await request_json(self._http, method, url, params=params, data=data, headers={"cookie": self._cookie})
 
     async def account(self) -> Account:
-        nav = await self._call("GET", _MY, params={"ct": "ajax", "ac": "nav"})
+        nav = await self._get(_MY, params={"ct": "ajax", "ac": "nav"})
         info = nav.get("data") if isinstance(nav.get("data"), dict) else {}
         assert isinstance(info, dict)
         vip = info.get("vip")
         space_total = space_used = None
         try:
-            index = await self._call("GET", f"{_WEBAPI}/files/index_info")
+            index = await self._get(f"{_WEBAPI}/files/index_info")
         except Rejected:
             index = {}
         data = index.get("data")
@@ -343,7 +360,7 @@ class WebApi:
             "custom_order": 1,
         }
         url = f"{_WEBAPI}/files" if self._list_api is Cloud115ListApi.WEB else f"{_PROAPI}/android/2.0/ufile/files"
-        body = await self._call("GET", url, params=params)
+        body = await self._get(url, params=params)
         return parse_page(body, dir_id, self._list_api)
 
     async def mkdir(self, parent_id: str, name: str) -> str:
@@ -363,7 +380,7 @@ class WebApi:
         await self._call("POST", f"{_WEBAPI}/rb/delete", data={"fid[0]": file_id})
 
     async def recycled(self, offset: int, limit: int) -> list[RecycledEntry]:
-        body = await self._call("GET", f"{_WEBAPI}/rb", params={"aid": 7, "cid": 0, "offset": offset, "limit": limit})
+        body = await self._get(f"{_WEBAPI}/rb", params={"aid": 7, "cid": 0, "offset": offset, "limit": limit})
         items = body.get("data")
         if not isinstance(items, list):
             raise Unreachable("115 回收站列表的格式认不出")

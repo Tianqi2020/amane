@@ -2682,10 +2682,7 @@ class NameLocalizeResult(BaseModel):
 
 
 class Cloud115ScanPayload(BaseModel):
-    """盘点 115 网盘 (只读). 默认接着最近一次没做完的盘点."""
-
-    restart: bool = False
-    """丢下没做完的那次, 从根目录重新列."""
+    """盘点 115 网盘 (只读): 接着最近一次没做完的盘点. 从头盘点由提交方先中止没做完的那次 (``cloud115_open_scan``)."""
 
 
 class Cloud115ScanResult(BaseModel):

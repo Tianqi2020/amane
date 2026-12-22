@@ -8,6 +8,7 @@ import {
   startDownloadsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { DownloadActionResponse } from "@/client/types.gen";
+import { useConfirmOriginals } from "@/components/cloud115/use-confirm-originals";
 import { invalidateSeriesQueries } from "@/components/series/series-queries";
 import { useConfig } from "@/hooks/use-config";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -50,6 +51,7 @@ export function useDownloadActions(source: AddSource = "list") {
       danger: false,
     });
   };
+  const confirmOriginals = useConfirmOriginals();
   const add = useMutation({
     ...addDownloadsMutation(),
     onSuccess: (res: DownloadActionResponse) => {
@@ -111,7 +113,8 @@ export function useDownloadActions(source: AddSource = "list") {
   });
   return {
     add: async (numbers: string[]) => {
-      if (await confirmExternalWrite()) add.mutate({ body: { numbers, source } });
+      if ((await confirmOriginals(numbers)) && (await confirmExternalWrite()))
+        add.mutate({ body: { numbers, source } });
     },
     cancel: async (numbers: string[]) => {
       if (await confirmExternalWrite()) cancel.mutate({ body: { numbers } });

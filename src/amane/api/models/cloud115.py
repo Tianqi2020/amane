@@ -20,13 +20,21 @@ class Cloud115Login(BaseModel):
     logged_in_at: datetime
 
 
+class Cloud115Folder(BaseModel):
+    id: str
+    name: str
+    path: str
+
+
 class Cloud115ScanInfo(BaseModel):
     id: int
     started_at: datetime
     finished_at: datetime | None = None
     dirs_listed: int
     entries_seen: int
-    stopped: str | None = Field(default=None, description="最近一次中途停下的原因 (``StopReason``); 做完为空")
+    stopped: str | None = Field(
+        default=None, description="最近一次中途停下的原因 (``StopReason``, 或 paused 暂停 / abandoned 中止); 做完为空"
+    )
 
 
 class Cloud115TaskInfo(BaseModel):
@@ -54,6 +62,10 @@ class Cloud115Status(BaseModel):
     login_app: Cloud115LoginApp = Field(description="设置里的登录位 (下次登录用)")
     password_saved: bool = Field(description="设置里填了账号和密码: 可以直接登录, 过期时也会自动重新登录")
     archive_root: str
+    include_paths: list[str] = Field(description="设置里要整理的文件夹; 空 = 还没选, 不能盘点")
+    exclude_paths: list[str] = Field(description="其中跳过的子文件夹")
+    trusted_paths: list[str] = Field(description="设置里标为内容核实过的文件夹")
+    unlisted_paths: list[str] = Field(description="其中还没盘点过或没盘点完的 (改过范围要重新盘点)")
     scan: Cloud115ScanInfo | None = Field(default=None, description="最近一次盘点")
     last_finished_scan_at: datetime | None = None
     scanning: bool
@@ -66,7 +78,7 @@ class Cloud115Status(BaseModel):
     videos_recognized: int = Field(description="认出番号的视频个数 (含手动认领)")
     videos_unrecognized: int
     videos_in_library: int = Field(description="番号在片库里的视频个数")
-    library_films_with_original: int = Field(description="在 115 上有视频的片库番号数")
+    library_films_with_original: int = Field(description="在 115 上有视频或压缩包的片库番号数")
 
 
 class Cloud115PasswordState(StrEnum):
@@ -107,7 +119,11 @@ class Cloud115QrState(BaseModel):
 
 
 class Cloud115ScanRequest(BaseModel):
-    restart: bool = Field(default=False, description="丢下没做完的那次盘点, 从根目录重新列")
+    restart: bool = Field(default=False, description="丢下没做完的那次盘点 (在跑的先停下), 从根目录重新列")
+
+
+class Cloud115ScanStopRequest(BaseModel):
+    abandon: bool = Field(default=False, description="中止: 丢下进度, 下次从头列; 否则是暂停, 下次接着列")
 
 
 class Cloud115ApplyRequest(BaseModel):
@@ -137,6 +153,7 @@ class Cloud115FileItem(BaseModel):
     not_film: bool = Field(description="用户确认不是影片")
     cd: int | None = None
     hold: bool
+    verified: bool = Field(description="内容核实过: 在设置里标为核实过的文件夹或归档分组里, 或手动填过番号")
     metadata_ids: list[int] = Field(default_factory=list, description="片库里同番号的条目")
     folder_url: str = Field(description="在 115 网页里打开所在文件夹")
 
@@ -159,6 +176,7 @@ class Cloud115PlanView(StrEnum):
     IDENTICAL = "identical"
     ORGANIZE_LIBRARY = "organize_library"
     ORGANIZE_OTHER = "organize_other"
+    ORGANIZE_UNVERIFIED = "organize_unverified"
     MULTI = "multi"
     BLOCKED = "blocked"
 
@@ -185,7 +203,7 @@ class Cloud115PlanItem(BaseModel):
 
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
-    counts: dict[str, int] = Field(description="各类的项数: 四种整理 + multi (多片源番号数) + blocked + in_place")
+    counts: dict[str, int] = Field(description="各类的项数: 五种整理 + multi (多片源番号数) + blocked + in_place")
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
     items: list[Cloud115PlanItem]
@@ -218,6 +236,17 @@ class Cloud115BatchItem(BaseModel):
 
 class Cloud115BatchDetail(Cloud115BatchItem):
     ops: list[Cloud115OpItem]
+
+
+class Cloud115OriginalsRequest(BaseModel):
+    numbers: list[str] = Field(min_length=1, max_length=200, description="要查的番号")
+
+
+class Cloud115NumberOriginals(BaseModel):
+    """一个番号在 115 上已有的视频与压缩包, 核实过的排前面."""
+
+    number: str = Field(description="请求里的写法")
+    files: list[Cloud115FileItem]
 
 
 class Cloud115MovieOriginals(BaseModel):
