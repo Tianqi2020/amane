@@ -24,7 +24,7 @@ import amane.app.runtime as runtime_module
 from amane.api.routes import API_PREFIX
 from amane.config import HotSettings
 from amane.config.manager import WorkerConfig
-from amane.db.models import Actor, Metadata, Studio, Task, TaskGroup, TaskStatus, TaskType
+from amane.db.models import Actor, Metadata, Studio, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType
 from amane.enums import GenreMappingAction, GenreMappingOrigin
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE
@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from amane.app.runtime import AppRuntime
+    from amane.db.repository import Repository
 
 FILMS = [f"MOON-{i:03d}" for i in range(1, 7)]
 ACTORS = [f"虚构演员{i}" for i in "甲乙丙丁"]
@@ -62,6 +63,10 @@ class Probe:
     recomputed: list[int] = field(default_factory=list)
     """每次重算处理的片 (按先后)."""
     hold_after_films: int = 0
+    recheck: int | None = None
+    """这位演员的连带重核由第一条演员重算引出, 排在别的分组里."""
+    hold_recheck: bool = False
+    fail_recheck: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         original = runtime_module.build_handlers
@@ -73,6 +78,15 @@ class Probe:
 
             async def scrape(payload: Any) -> Any:
                 await self.gate(TaskType.ACTOR_SCRAPE)
+                if payload.recheck:
+                    if self.hold_recheck:
+                        self.reached.set()
+                        await self.release.wait()
+                    if self.fail_recheck:
+                        raise RuntimeError("造的失败")
+                elif self.recheck is not None:
+                    other, self.recheck = self.recheck, None
+                    await _queue_recheck(actor._repo, other)
                 self.runs[payload.actor_id] += 1
                 if payload.actor_id in self.failing:
                     raise RuntimeError("造的失败")
@@ -112,6 +126,16 @@ class Probe:
         if self.hold is task_type:
             self.reached.set()
             await self.release.wait()
+
+
+async def _queue_recheck(repo: Repository, actor_id: int) -> None:
+    async with repo._write_session() as session:
+        group = TaskGroup(kind=TaskGroupKind.BATCH_SUBMIT, title="别处的批量")
+        session.add(group)
+        await session.commit()
+        await session.refresh(group)
+    payload = {"actor_id": actor_id, "offline": True, "no_organize": True, "recheck": 1}
+    await repo.create_task(TaskType.ACTOR_SCRAPE, payload, -5, group_id=group.id)
 
 
 @pytest.fixture(autouse=True)
@@ -367,3 +391,41 @@ async def test_one_failed_actor_neither_blocks_nor_repeats(tmp_path: Path, monke
         assert group.params["failed_actors"] == [{"id": bad, "name": ACTORS[1]}]
     await _restart_changes_nothing(tmp_path, tasks)
     assert probe.runs[bad] == 1
+
+
+@pytest.mark.parametrize("how", ["done", "failed", "restart"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_movies_after_actors_wait_for_partner_rechecks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """(审查第 3 轮) 演员那组做完了、连带重核还在别的分组里排着: 要等演员的影片重算不抢跑; 它做完 / 失败 / 中途重启后都能接着走完."""
+    ids = await _seed(tmp_path, monkeypatch)
+    partner = ids["没有快照的"]
+    probe = Probe(recheck=partner, hold_recheck=True, fail_recheck=how == "failed")
+    probe.install(monkeypatch)
+
+    async def finish(runtime: AppRuntime) -> None:
+        tasks = await _settled(runtime)
+        actors = [t for t in tasks if t.type is TaskType.ACTOR_SCRAPE]
+        rechecks = [t for t in actors if t.payload.get("recheck")]
+        assert rechecks and all(t.status in (TaskStatus.DONE, TaskStatus.FAILED) for t in rechecks)
+        _first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
+        assert second.payload["rule_change_ids"] == ["PR367-weak-alias"]
+        assert all(t.finished_at and second.started_at and t.finished_at <= second.started_at for t in actors)
+        ours = {ids[n] for n in ACTORS}
+        assert {i: n for i, n in probe.runs.items() if i in ours} == dict.fromkeys(ours, 1)
+
+    async with _running(tmp_path) as (_client, runtime):
+        await asyncio.wait_for(probe.reached.wait(), 90)
+        await asyncio.sleep(2)  # 演员那组早做完了, 分组通知也到过
+        tasks = await _tasks(runtime)
+        assert len([t for t in tasks if t.type is TaskType.RECOMPUTE]) == 1
+        active = [t for t in tasks if t.status in (TaskStatus.QUEUED, TaskStatus.RUNNING)]
+        assert [t.payload.get("recheck") for t in active if t.type is TaskType.ACTOR_SCRAPE] == [1]
+        if how != "restart":
+            probe.release.set()
+            await finish(runtime)
+    if how == "restart":
+        probe.hold_recheck = False
+        async with _running(tmp_path) as (_client, runtime):
+            await finish(runtime)

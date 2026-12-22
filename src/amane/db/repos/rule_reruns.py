@@ -212,6 +212,20 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
             )
             return {int(i) for i in rows.all() if i is not None}
 
+    async def actor_rechecks_active(self) -> bool:
+        """有连带重核 (``ActorScrapePayload.recheck``, 不论在哪个分组) 在排队 / 运行."""
+        async with self._session() as session:
+            row = await session.exec(
+                select(col(Task.id))
+                .where(
+                    col(Task.type) == TaskType.ACTOR_SCRAPE,
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    func.json_extract(col(Task.payload), "$.recheck") > 0,
+                )
+                .limit(1)
+            )
+            return row.first() is not None
+
     async def recomputable_actor_ids(self) -> set[int]:
         """有资料站快照、离线重算处理得了的演员 id (规则登记的「还没重跑」只数他们)."""
         async with self._session() as session:
