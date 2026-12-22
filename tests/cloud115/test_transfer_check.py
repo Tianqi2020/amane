@@ -125,11 +125,30 @@ async def test_check_reports_corrupt_download(rig: Rig) -> None:
     assert not report.ok
 
 
-async def test_check_reports_refused_upload(rig: Rig) -> None:
-    rig.cloud.server.status_once["init"] = [405] * 20
-    report = await rig.make().run()
-    assert not report.steps[0].ok and "风控" in report.steps[0].detail
-    assert report.steps[-1].name == "清理" and report.steps[-1].ok
+@pytest.mark.parametrize(
+    ("endpoint", "status", "failed", "cleaned"),
+    [
+        ("init", 405, "上传中断后接着传", False),
+        ("cdn", 429, "下载中断后接着下", False),
+        ("init", 502, "上传中断后接着传", True),
+    ],
+    ids=["throttled-upload", "throttled-download", "server-down"],
+)
+async def test_check_stops_at_once_when_refused(
+    rig: Rig, endpoint: str, status: int, failed: str, cleaned: bool
+) -> None:
+    server = rig.cloud.server
+    server.status_once[endpoint] = [status] * 20
+    seen: list[str] = []
+    check = rig.make()
+    check._on_step = lambda step: seen.append(step.name)
+    report = await check.run()
+    assert next(step.name for step in report.steps if not step.ok) == failed
+    assert [step.name for step in report.steps][-2:] == [failed, "清理"]
+    assert report.steps[-1].ok is cleaned and ("/归档/打包暂存/传输自检" in rig.cloud.dirs()) is not cleaned
+    assert server.requests[-1] == endpoint and server.status_once[endpoint] == [status] * 19
+    assert ("delete" in rig.cloud.calls) is cleaned
+    assert seen == [step.name for step in report.steps]
 
 
 async def test_check_refuses_folder_with_existing_content(rig: Rig) -> None:

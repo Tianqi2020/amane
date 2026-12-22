@@ -12,10 +12,15 @@ from typing import Any
 
 from curl_cffi.requests import AsyncSession
 
+from amane.cloud115.api import Cloud115Error
 from amane.cloud115.session_store import load_session
 from amane.cloud115.transfer.api import TransferApi
-from amane.cloud115.transfer.check import TransferCheck
+from amane.cloud115.transfer.check import CheckStep, TransferCheck
 from amane.cloud115.web_api import WebApi
+
+
+def show(step: CheckStep) -> None:
+    print("通过" if step.ok else "失败", step.name, step.detail, sep=" | ", flush=True)  # noqa: T201
 
 
 async def main() -> int:
@@ -42,12 +47,14 @@ async def main() -> int:
             root=str(config.get("archive_root") or "Amane").strip("/"),
             workdir=args.workdir,
             speed_size=args.speed_mb * 1024 * 1024,
+            on_step=show,
         ).run()
+    except Cloud115Error as exc:
+        print(f"没有开始: {exc}")  # noqa: T201
+        return 1
     finally:
         await http.close()
         await web.close()
-    for step in report.steps:
-        print("通过" if step.ok else "失败", step.name, step.detail, sep=" | ")  # noqa: T201
     return 0 if report.ok else 1
 
 

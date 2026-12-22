@@ -1,6 +1,7 @@
 """传输自检: 用自己生成的小文件在当前账号上走一遍上传与下载, 核对每一步的结果.
 
 只在 ``归档文件夹/打包暂存/传输自检`` 里读写, 结束后把这次生成的文件与文件夹删到 115 回收站; 不读取也不改动其他内容.
+遇到风控或登录失效立刻停下, 不再向 115 发任何请求 (包括清理); 网络断开时停下并只尝试清理.
 """
 
 from __future__ import annotations
@@ -9,11 +10,11 @@ import asyncio
 import hashlib
 import random
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from ..api import ROOT_ID, Cloud115Error, Rejected
+from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..scan import list_all
 from .download import ChecksumMismatch, Download
 from .oss import OssClient
@@ -54,6 +55,15 @@ class _Interrupted(Exception):
     """自检自己制造的中断."""
 
 
+class _Halt(Exception):
+    """后面的步骤不能再做."""
+
+    def __init__(self, *, silent: bool) -> None:
+        self.silent = silent
+        """不能再向 115 发请求."""
+        super().__init__()
+
+
 def _write_random(path: Path, size: int) -> str:
     content = random.randbytes(size)
     path.write_bytes(content)
@@ -78,7 +88,9 @@ class TransferCheck:
         part_size: int = _MIB,
         oss: OssClient | None = None,
         settle: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        on_step: Callable[[CheckStep], None] | None = None,
     ) -> None:
+        self._on_step = on_step
         self._api = api
         self._transfer = transfer
         self._http = http
@@ -92,16 +104,25 @@ class TransferCheck:
         self._slots = Slots(5)
         self.report = CheckReport()
 
+    def _record(self, name: str, ok: bool, *detail: str) -> None:
+        step = CheckStep(name, ok, "; ".join(detail))
+        self.report.steps.append(step)
+        if self._on_step is not None:
+            self._on_step(step)
+
     @asynccontextmanager
     async def _step(self, name: str) -> AsyncIterator[list[str]]:
-        """一步的结果记进报告. 登录失效、风控等 115 的错误同样只记这一步失败, 其余步骤照做."""
+        """一步的结果记进报告. 核对不通过只记这一步失败; 风控、登录失效与断网时后面的步骤都不再做."""
         detail: list[str] = []
         try:
             yield detail
+        except (LoginLost, Throttled, Unreachable) as exc:
+            self._record(name, False, *detail, str(exc))
+            raise _Halt(silent=not isinstance(exc, Unreachable)) from exc
         except (Cloud115Error, AssertionError, OSError) as exc:
-            self.report.steps.append(CheckStep(name, False, "; ".join([*detail, str(exc) or type(exc).__name__])))
+            self._record(name, False, *detail, str(exc) or type(exc).__name__)
         else:
-            self.report.steps.append(CheckStep(name, True, "; ".join(detail)))
+            self._record(name, True, *detail)
 
     async def _folder(self, parent: str, name: str) -> tuple[str, bool]:
         for entry in await list_all(self._api, parent, 1000):
@@ -162,11 +183,15 @@ class TransferCheck:
         staging, _ = await self._folder(root, STAGING)
         folder, created = await self._folder(staging, FOLDER)
         if not created and await list_all(self._api, folder, 1000):
-            self.report.steps.append(CheckStep("准备", False, f"115 上的「{FOLDER}」文件夹里已有内容, 请先移走"))
+            self._record("准备", False, f"115 上的「{FOLDER}」文件夹里已有内容, 请先移走")
             return self.report
         try:
             await self._steps(folder)
-        finally:
+        except _Halt as halt:
+            if halt.silent:
+                self._record("清理", False, f"已停下, 没有清理: 115 上可能留有「{STAGING}/{FOLDER}」文件夹")
+                return self.report
+        with suppress(_Halt):
             await self._clean(folder)
         return self.report
 
