@@ -383,6 +383,9 @@ class FacetNameSources(BaseModel):
     films: list[FacetNameFilm]
 
 
+PENDING_EVIDENCE_KEY = "evidence"
+"""(fork, 审查第 3 轮) 待审行 ``affected`` 里的键: 这一对的各条证据 ``[{"source", "reason"}]``, 第一条就是行上的来源; 只有一条时不记."""
+
 BATCH_HOLD_KEY = "batch_hold"
 """待审行 ``affected`` 里记「不进建议批量确认」原因的键 (``FacetGroupDraft.batch_hold``)."""
 

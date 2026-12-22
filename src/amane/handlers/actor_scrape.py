@@ -923,9 +923,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 payload.actor_id,
                 raw=old_raw,
                 work_titles={SiteName.MINNANO.value: minnano_titles} if minnano_titles else None,
-                reverted=await self._repo.reverted_alias_corrections(
-                    payload.actor_id, applied_by=ALIAS_CLEAN_APPLIED_BY
-                ),
+                reverted=(await self._repo.restored_actor_values(payload.actor_id)).aliases,
             )
             batch = new_batch_id(payload.actor_id)
             saved, corrected = await self._repo.save_actor_rebasing_aliases(
@@ -1461,7 +1459,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     ) -> tuple[list[str], dict[int, list[str]]]:
         """(fork, 审查第 3 轮) 拦下的别名 (另一位的展示名) 有作品核对通过的页面列着: 两条实体可能是同一个人, 不撤, 之后记待审 (``_propose_listed_pairs``).
         返回 ``(仍要撤的, 另一位的 id -> 列着她名字的站)``.
-        混了别人作品的页面 (``PAGE_MIXED``) 不算核对通过; 通用名多人共用, 列着它说明不了是同一人."""
+        混了别人作品的页面 (``PAGE_MIXED``) 不算核对通过; 通用名多人共用, 列着它说明不了是同一人; 用户判过不是同一个的照撤."""
+        declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR) if blocked else []
         left: list[str] = []
         pairs: dict[int, list[str]] = {}
         for name in blocked:
@@ -1478,7 +1477,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             others = [
                 other
                 for other in (await self._repo.find_actors_like_name(name, exclude_id=actor.id) if sites else ())
-                if other.id != actor.id and identity_key(other.name) == key and not is_generic_name(other.name)
+                if other.id != actor.id
+                and identity_key(other.name) == key
+                and not is_generic_name(other.name)
+                and not self._stage_names.is_declined([actor.name, other.name], declined)
             ]
             if not others:
                 left.append(name)

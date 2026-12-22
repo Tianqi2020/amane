@@ -39,6 +39,7 @@ from ..models import (
 )
 from ..repo_types import (
     BATCH_HOLD_KEY,
+    PENDING_EVIDENCE_KEY,
     FacetChange,
     FacetDedupEntity,
     FacetGroupDraft,
@@ -382,6 +383,24 @@ def _combine_changes(
             else MetadataFacetChange(metadata_id=change.metadata_id, before=earlier.before, after=change.after)
         )
     return [merged[metadata_id] for metadata_id in sorted(merged)]
+
+
+def pending_evidence(row: FacetDedupReview) -> list[tuple[FacetDedupSource, str]]:
+    """(fork, 审查第 3 轮) 待审行上的各条证据 (来源, 理由), 第一条就是行上的来源."""
+    stored = (row.affected or {}).get(PENDING_EVIDENCE_KEY)
+    if not isinstance(stored, list) or not stored:
+        return [(row.source, row.reason or "")]
+    return [(FacetDedupSource(item["source"]), str(item["reason"])) for item in stored]
+
+
+def _set_pending_evidence(row: FacetDedupReview, evidence: Sequence[tuple[FacetDedupSource, str]]) -> None:
+    """改写待审行的证据: 来源与理由跟着第一条, 其余的写在理由后面给人看."""
+    row.source, first = evidence[0]
+    row.reason = " | ".join([first, *(f"另有证据 ({source.value}): {reason}" for source, reason in evidence[1:])])
+    rest = {k: v for k, v in (row.affected or {}).items() if k != PENDING_EVIDENCE_KEY}
+    if len(evidence) > 1:
+        rest[PENDING_EVIDENCE_KEY] = [{"source": source.value, "reason": reason} for source, reason in evidence]
+    row.affected = rest
 
 
 class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
@@ -1082,7 +1101,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
 
     async def withdraw_unlinked_actor_pending(self, actor_id: int, gone: Collection[str]) -> int:
         """(fork, 审查第 3 轮) 演员 ``actor_id`` 刚撤掉别名 ``gone``: 只靠其中某个名字连到她的 sougouwiki 待审 (另一位的页面标题列着它) 失去依据, 记撤回; 返回条数.
-        两边还有别的名字连着的不动. 不撤的话, 另一位在错别名撤掉之前处理过就多一条待审, 之后处理就没有, 结果随顺序变; 口径与重审同
+        两边还有别的名字连着的不动; 行上还有别的来源的证据的只去掉这一条证据, 不撤. 不撤的话, 另一位在错别名撤掉之前处理过就多一条待审, 之后处理就没有, 结果随顺序变; 口径与重审同
         (``reviews/rejudge/facet_dedup.py``: 页面标题已不再命中另一个演员)."""
 
         def title_keys(actor: Actor) -> set[str]:
@@ -1106,17 +1125,23 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             stmt = select(FacetDedupReview).where(
                 col(FacetDedupReview.kind) == FacetKind.ACTOR,
                 col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
-                col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
             )
             withdrawn = 0
             for row in (await session.exec(stmt)).all():
+                evidence = pending_evidence(row)
                 if actor.name not in row.names or len(row.names) != 2:
+                    continue
+                if FacetDedupSource.SOUGOUWIKI not in [source for source, _ in evidence]:
                     continue
                 other_name = next((n for n in row.names if n != actor.name), "")
                 other = (await session.exec(select(Actor).where(col(Actor.name) == other_name))).first()
                 if other is None or not (listed := title_keys(other)) & lost:
                     continue
                 if listed & await known(actor) or title_keys(actor) & await known(other):
+                    continue
+                if left := [item for item in evidence if item[0] is not FacetDedupSource.SOUGOUWIKI]:
+                    _set_pending_evidence(row, left)
+                    session.add(row)
                     continue
                 row.status = FacetDedupStatus.WITHDRAWN
                 row.reason = f"连着两人的别名已撤掉, 页面标题不再命中另一个演员 | {row.reason}"
@@ -1138,13 +1163,13 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             return withdrawn
 
     async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
-        """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
+        """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行 (演员的把这条证据并进去)、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             wanted = frozenset(draft.names)
             known = (
                 await session.exec(
-                    select(FacetDedupReview.names, FacetDedupReview.status).where(
+                    select(FacetDedupReview.names, FacetDedupReview.status, FacetDedupReview.id).where(
                         col(FacetDedupReview.kind) == draft.kind,
                         col(FacetDedupReview.status).in_(
                             [FacetDedupStatus.PENDING, FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE]
@@ -1153,12 +1178,22 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     )
                 )
             ).all()
-            for names, status in known:
-                if (status is FacetDedupStatus.PENDING and frozenset(names) == wanted) or (
-                    status is not FacetDedupStatus.PENDING
-                    and (wanted <= frozenset(names) if len(wanted) > 1 else wanted == frozenset(names))
-                ):
-                    return None
+            if any(
+                status is not FacetDedupStatus.PENDING
+                and (wanted <= frozenset(names) if len(wanted) > 1 else wanted == frozenset(names))
+                for names, status, _ in known
+            ):
+                return None
+            if same := [i for names, status, i in known if status is FacetDedupStatus.PENDING and set(names) == wanted]:
+                # (审查第 3 轮) 别的来源的证据并进已有的行: 原来那条证据以后不成立了, 这一条还在
+                row = await session.get(FacetDedupReview, same[0])
+                if row is not None and draft.kind is FacetKind.ACTOR:
+                    evidence = pending_evidence(row)
+                    if draft.source not in [source for source, _ in evidence]:
+                        _set_pending_evidence(row, [*evidence, (draft.source, draft.reason)])
+                        session.add(row)
+                        await session.commit()
+                return None
             found = await _entities_by_name(session, draft.kind, draft.names)
             if len(found) < len(wanted):
                 return None

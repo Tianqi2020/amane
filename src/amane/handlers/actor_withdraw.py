@@ -88,8 +88,9 @@ async def plan_actor_withdrawal(
     untrusted = {site: status for site, status in untrusted.items() if site not in user_trusted}
     if not untrusted and not blocked_aliases:
         return WithdrawPlan()
-    # (审查第 3 轮) 用户还原过的别名不再撤; 用户认定可信的站列着的, 拦下的也不撤
-    restored = {identity_key(n) for n in await repo.reverted_alias_corrections(actor.id, applied_by=APPLIED_BY)}
+    # (审查第 3 轮) 用户还原过的「目标 + 值」(别名 / 字段 / 外部编号, 不限哪一道撤的) 与手工写的编号不再撤; 用户认定可信的站列着的, 拦下的也不撤
+    pinned = await repo.restored_actor_values(actor.id)
+    restored = {identity_key(n) for n in pinned.aliases}
     aliases = [n for n in await repo.get_actor_aliases(actor.id) if identity_key(n) not in restored]
     vouched = {
         identity_key(n)
@@ -102,12 +103,22 @@ async def plan_actor_withdrawal(
     values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
     values |= {name: getattr(actor, name) for name in ("birthplace", "overview", "tagline", "gender")}
     values["image_urls"] = list(actor.image_urls or [])  # (fork)
+    field_sources = {
+        name: site
+        for name, site in (actor.field_sources or {}).items()
+        if name not in values or not pinned.holds_field(name, values[name])
+    }
+    provider_ids = {
+        key: value
+        for key, value in (actor.provider_ids or {}).items()
+        if (key, normalize_id(key, value)) not in pinned.provider_ids
+    }
     # 只有 HELD / UNCHECKED 的站要看「展示名是不是多人共用的短名」, 有正面证据的站不需要, 省一次查询.
     needs_shared = any(status not in POSITIVE_EVIDENCE_STATUSES for status in untrusted.values())
     return plan_withdrawal(
         display_name=actor.name,
         aliases=aliases,
-        field_sources=dict(actor.field_sources or {}),
+        field_sources=field_sources,
         values=values,
         untrusted=untrusted,
         snapshots=snapshots,
@@ -115,9 +126,9 @@ async def plan_actor_withdrawal(
         order=order,
         locked=locked_fields_of(actor),
         display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
-        provider_ids=dict(actor.provider_ids or {}),
+        provider_ids=provider_ids,
         blocked_aliases=blocked_aliases,
-        archived_ids=await _archived_ids(actor.id, unsupported_ids(actor.provider_ids or {}, snapshots)),
+        archived_ids=await _archived_ids(actor.id, unsupported_ids(provider_ids, snapshots)),
     )
 
 

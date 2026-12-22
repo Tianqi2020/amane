@@ -985,7 +985,7 @@ class ActorCorrection(SQLModel, table=True):
     """同一次执行的批次号 (``--revert --batch`` 按它还原)."""
     actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
     kind: str
-    """``alias`` (别名行移出) / ``field`` (字段回退)."""
+    """``alias`` (别名行移出) / ``field`` (字段回退) / ``provider_id`` (外部编号移出) / ``manual_id`` (用户手工写的外部编号, 只作凭据, 不可还原)."""
     target: str
     """别名, 或字段名."""
     old_value: Any = Field(default=None, sa_column=Column(JSON))

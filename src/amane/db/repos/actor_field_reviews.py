@@ -1,10 +1,12 @@
 """演员刮削多来源取值无法定论的待审记录."""
 
 import hashlib
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING
 
+from sqlalchemy import or_
 from sqlmodel import col, select
 
 from ...aggregate.actor_dup import normalize_id
@@ -133,6 +135,24 @@ def _coerce_correction_value(target: str, value: object) -> object:
     if target == "gender" and isinstance(value, str):
         return ActorGender(value.lower())
     return value
+
+
+MANUAL_ID_KIND = "manual_id"
+"""(fork, 审查第 3 轮) ``ActorCorrection.kind``: 用户手工写的外部编号."""
+
+
+@dataclass
+class RestoredValues:
+    """(fork, 审查第 3 轮) 用户还原过的「目标 + 值」与手工写的外部编号 (``restored_actor_values``)."""
+
+    aliases: set[str] = field(default_factory=set)
+    fields: dict[str, list[object]] = field(default_factory=dict)
+    provider_ids: set[tuple[str, str]] = field(default_factory=set)
+    """(键, 归一后的值)."""
+
+    def holds_field(self, name: str, value: object) -> bool:
+        plain = value.value if isinstance(value, Enum) else value
+        return plain is not None and plain in self.fields.get(name, ())
 
 
 @dataclass
@@ -281,18 +301,32 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
         return result
 
-    async def reverted_alias_corrections(self, actor_id: int, *, applied_by: str) -> set[str]:
-        """(fork) 这位演员被 ``applied_by`` 移出、之后又被还原的别名: 用户撤回过的, 同一道清洗不再删它."""
+    async def restored_actor_values(self, actor_id: int) -> RestoredValues:
+        """(fork) 这位演员被程序移出 / 改掉、之后又被用户还原的值 (不限哪一道动的), 与用户手工写的外部编号: 自动清洗与回撤都不再动它们."""
         async with self._session() as session:
             rows = await session.exec(
-                select(ActorCorrection.target).where(
+                select(ActorCorrection)
+                .where(
                     col(ActorCorrection.actor_id) == actor_id,
-                    col(ActorCorrection.applied_by) == applied_by,
-                    col(ActorCorrection.kind) == "alias",
-                    col(ActorCorrection.reverted_at).is_not(None),
+                    or_(col(ActorCorrection.reverted_at).is_not(None), col(ActorCorrection.kind) == MANUAL_ID_KIND),
                 )
+                .order_by(col(ActorCorrection.id))
             )
-            return set(rows.all())
+            out = RestoredValues()
+            manual: dict[str, str] = {}
+            for row in rows.all():
+                old = row.old_value.get("value") if isinstance(row.old_value, dict) else row.old_value
+                if row.kind == "alias":
+                    out.aliases.add(str(old))
+                elif row.kind == "field":
+                    out.fields.setdefault(row.target, []).append(old)
+                elif row.kind == "provider_id" and (norm := normalize_id(row.target, old)):
+                    out.provider_ids.add((row.target, norm))
+                elif row.kind == MANUAL_ID_KIND:  # 同一个键以最后一次手工写的为准 (删掉的记空)
+                    new = row.new_value.get("value") if isinstance(row.new_value, dict) else None
+                    manual[row.target] = normalize_id(row.target, new) or ""
+            out.provider_ids |= {(key, norm) for key, norm in manual.items() if norm}
+            return out
 
     async def revert_actor_corrections(
         self, batch_id: str, *, only_ids: Collection[int] | None = None
@@ -305,6 +339,27 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             result = await revert_corrections_in_session(session, batch_id, only_ids=only_ids)
             await session.commit()
         return result
+
+
+def record_manual_ids(session: AsyncSession, actor: Actor, wanted: Mapping[str, str]) -> None:
+    """(fork, 审查第 3 轮) 用户手工改外部编号: 改了的键各记一条 (编号没有锁, 靠它认出手填的). 与写入同一事务; 在改 ``actor`` 之前调用."""
+    current = dict(actor.provider_ids or {})
+    now = _utcnow()
+    for key in sorted({*current, *wanted}):
+        if actor.id is None or normalize_id(key, current.get(key)) == normalize_id(key, wanted.get(key)):
+            continue
+        session.add(
+            ActorCorrection(
+                batch_id=f"manual-{actor.id}-{now:%Y%m%d%H%M%S}",
+                actor_id=actor.id,
+                kind=MANUAL_ID_KIND,
+                target=key,
+                old_value={"value": current.get(key)},
+                new_value={"value": wanted.get(key)},
+                reason="用户手工写的外部编号",
+                applied_by="manual",
+            )
+        )
 
 
 async def apply_corrections_in_session(
