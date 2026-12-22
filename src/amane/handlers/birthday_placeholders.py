@@ -26,7 +26,6 @@ from ..aggregate.birthday_precision import (
     table_from_entries,
 )
 from ..aggregate.placeholder_crosscheck import CrossCheckConfig, cross_check_placeholders
-from ..db import TaskType
 from ..observability import current
 from ..utils.dates import date_precision
 from .models import ActorScrapePayload
@@ -124,17 +123,18 @@ async def recompute_placeholders(repo: Repository, cfg: ActorScrapingConfig) -> 
                     agree=stat.agree,
                     conflict=stat.conflict,
                 )
-    await repo.replace_birthday_placeholders(entries)
     changed = placeholder_keys(previous) ^ placeholder_keys(entries)
+    ids: list[int] = []
     if stamp is not None and changed:
         if per_actor is None:
             per_actor = await repo.collect_actor_site_birthdays()
         ids = actors_hit(per_actor, changed)
-        await repo.create_tasks(
-            TaskType.ACTOR_SCRAPE,
-            [ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True) for actor_id in ids],
-            priority=RERUN_PRIORITY,
-        )
+    await repo.replace_birthday_placeholders(
+        entries,
+        rescrape=[ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True) for actor_id in ids],
+        priority=RERUN_PRIORITY,
+    )
+    if stamp is not None and changed:
         current().info(
             "birthday placeholders changed, actors requeued",
             changed=sorted(":".join(key) for key in changed),

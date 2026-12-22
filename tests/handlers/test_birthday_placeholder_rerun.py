@@ -111,3 +111,34 @@ async def test_actor_batch_expires_the_table_so_it_is_recomputed(repo: Repositor
 async def test_expire_without_a_table_is_a_no_op(repo: Repository) -> None:
     await repo.expire_birthday_placeholders()
     assert await repo.list_birthday_placeholders() == ([], None)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_table_and_tasks_are_written_together(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(审查第 3 轮) 排任务失败 (或中途被杀) 时新表也不落库: 下次重算仍看得出变了, 照样排."""
+    from amane.db.repos import birthday_placeholders as module
+
+    await _seed(repo, wikidata_1130=0)
+    await recompute_placeholders(repo, _CFG)
+    await _seed_more(repo)
+    before, _ = await repo.list_birthday_placeholders()
+
+    async def broken(*_args: object) -> None:
+        raise RuntimeError("造的失败")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_insert_tasks", broken)
+        with pytest.raises(RuntimeError, match="造的失败"):
+            await recompute_placeholders(repo, _CFG)
+    assert (await repo.list_birthday_placeholders())[0] == before
+    await recompute_placeholders(repo, _CFG)
+    assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE])
+
+
+async def _seed_more(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        session.add_all(
+            Actor(name=f"新{i}", raw={"wikidata": {"name": f"新{i}", "birthday": f"{1980 + i}-11-30"}})
+            for i in range(12)
+        )
+        await session.commit()
