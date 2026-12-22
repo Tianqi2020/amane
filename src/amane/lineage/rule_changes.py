@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Literal
 from ..db.models import TaskType
 from .recompute import RESULTS as RECOMPUTE_RESULTS
 from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
-from .rule_changes_movie import MOVIE_RULES  # (fork) 影片规则登记数据
+from .rule_changes_movie import MOVIE_RULES, MOVIE_RULES_AFTER  # (fork) 影片规则登记数据
 from .rule_reruns import rerun_rule_ids
 from .store import JUDGMENTS
 
@@ -55,6 +55,9 @@ class RuleChange:
     note: str = ""
     plans: tuple[str, ...] = ()
     """(fork) 分类登记要重跑的方案 (``rule_changes_facet.PLANS``); 为空 = 已核对不重跑. 影片 / 演员登记不用."""
+    after: tuple[str, ...] = ()
+    """(fork, 审查第 3 轮) 要等这些登记重跑完才能排的影片登记 (登记在 ``rule_changes_movie.MOVIE_RULES_AFTER``): 自动重跑先影片后演员,
+    用到演员重算结果的影片规则要在演员做完之后再重算一遍. 为空 = 不等."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -160,6 +163,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             commit=commit,
             subject="movie",
             rerun_task=TaskType.SCRAPE,
+            after=MOVIE_RULES_AFTER.get(rule_id, ()),
         )
         for rule_id, at, commit, title in MOVIE_RULES
     ),
@@ -251,7 +255,11 @@ async def rule_change_statuses(
     movie_times = await _last_processed_times(store) if store is not None and movie_ids else None
     actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
-    recorded = await rerun_rule_ids(store) if store is not None and any(c.subject != "movie" for c in changes) else None
+    recorded = (
+        await rerun_rule_ids(store)
+        if store is not None and any(c.subject != "movie" or c.after for c in changes)
+        else None
+    )
     for change in changes:
         if change.subject == "facet":  # (fork) 分类登记不按对象时间比: 只看这条登记有没有记过「已重跑」
             out.append(RuleChangeStatus(change, 1, None if recorded is None else int(change.id not in recorded)))
@@ -264,6 +272,10 @@ async def rule_change_statuses(
             ids, times = movie_ids, movie_times
         else:
             ids, times = actor_ids, actor_times
+        if change.after and recorded is not None and change.id not in recorded:
+            # (fork, 审查第 3 轮) 要等别的登记做完的: 之前的重算不算数, 没记已重跑就是全部还没跑
+            out.append(RuleChangeStatus(change, len(ids), len(ids)))
+            continue
         if times is None:
             out.append(RuleChangeStatus(change, len(ids), None if ids else 0))
             continue

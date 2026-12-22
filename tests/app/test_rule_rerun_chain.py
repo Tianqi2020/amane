@@ -1,6 +1,6 @@
 """(整批审查 修补) 规则合入后的自动重跑, 从启动到过期检查端到端跑一遍: 真起应用 (lifespan)、真 worker、真处理器, 小库造数, 不联网.
 
-启动 → 影片离线重算并采用 → 演员离线重算 → 分类查重 → NFO 过期检查. 中途分别插入重启、改设置、一条演员任务失败, 都要能收尾、
+启动 → 影片离线重算并采用 → 演员离线重算 → 要等演员的影片登记再重算一遍 → 分类查重 → NFO 过期检查. 中途分别插入重启、改设置、一条演员任务失败, 都要能收尾、
 每一步只跑一次、不写媒体库.
 """
 
@@ -273,10 +273,17 @@ async def test_chain_runs_each_step_once(tmp_path: Path, monkeypatch: pytest.Mon
     async with _running(tmp_path) as (_client, runtime):
         tasks = await _settled(runtime)
         await _check(runtime, tasks, probe, ids)
-    first = {k: min(t.id or 0 for t in tasks if t.type is k) for k in (TaskType.RECOMPUTE, TaskType.ACTOR_SCRAPE)}
+    actors = [t for t in tasks if t.type is TaskType.ACTOR_SCRAPE]
     facets = min(t.id or 0 for t in tasks if t.payload.get("deterministic_only"))
-    assert first[TaskType.RECOMPUTE] < first[TaskType.ACTOR_SCRAPE] < facets or first[TaskType.RECOMPUTE] < facets
-    assert len([t for t in tasks if t.type is TaskType.RECOMPUTE]) == 1
+    first, second = [t for t in tasks if t.type is TaskType.RECOMPUTE]
+    waiting = [c.id for c in RULE_CHANGES if c.after]
+    assert waiting == ["PR367-weak-alias"]
+    assert not set(waiting) & set(first.payload["rule_change_ids"])
+    assert second.payload["rule_change_ids"] == waiting
+    # (审查第 3 轮) 用到演员结果的影片登记在每位演员都做完之后才重算, 分类又在它之后
+    assert (first.id or 0) < min(t.id or 0 for t in actors)
+    assert all(t.finished_at and second.started_at and t.finished_at <= second.started_at for t in actors)
+    assert max(t.id or 0 for t in actors) < (second.id or 0) < facets
     await _restart_changes_nothing(tmp_path, tasks)
 
 
@@ -301,7 +308,28 @@ async def test_restart_in_the_middle_of_every_step(tmp_path: Path, monkeypatch: 
         tasks = await _settled(runtime)
         await _check(runtime, tasks, probe, ids)
     recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
-    assert [t.status for t in recomputes] == [TaskStatus.FAILED, TaskStatus.DONE]
+    assert [t.status for t in recomputes] == [TaskStatus.FAILED, TaskStatus.DONE, TaskStatus.DONE]
+    await _restart_changes_nothing(tmp_path, tasks)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restart_during_the_recompute_that_waits_for_actors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(审查第 3 轮) 演员做完后的那遍影片重算做到一半重启: 接着做完, 演员与第一遍不重来."""
+    ids = await _seed(tmp_path, monkeypatch)
+    probe = Probe(hold=TaskType.RECOMPUTE, hold_after_films=12)
+    probe.install(monkeypatch)
+    async with _running(tmp_path):
+        await asyncio.wait_for(probe.reached.wait(), 90)
+    probe.hold, probe.hold_after_films = None, 0
+    async with _running(tmp_path) as (_client, runtime):
+        tasks = await _settled(runtime)
+        await _check(runtime, tasks, probe, ids)
+    recomputes = [t for t in tasks if t.type is TaskType.RECOMPUTE]
+    assert [t.status for t in recomputes] == [TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.DONE]
+    assert recomputes[2].payload["rule_change_ids"] == ["PR367-weak-alias"]
+    assert len(probe.recomputed) == 16  # 两遍各 8 部, 重启前做过的不再算
     await _restart_changes_nothing(tmp_path, tasks)
 
 
@@ -322,7 +350,7 @@ async def test_changing_settings_while_a_step_runs(
         probe.release.set()
         tasks = await _settled(runtime)
         await _check(runtime, tasks, probe, ids)
-    assert len([t for t in tasks if t.type is TaskType.RECOMPUTE]) == 1
+    assert len([t for t in tasks if t.type is TaskType.RECOMPUTE]) == 2
     await _restart_changes_nothing(tmp_path, tasks)
 
 
