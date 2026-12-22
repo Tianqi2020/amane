@@ -100,13 +100,13 @@ from ..repo_types import (
 )
 from .actor_browse import browse_actors
 from .actor_field_reviews import (
-    MANUAL_ID_KIND,
     ActorCorrectionDraft,
     ActorCorrectionResult,
     apply_corrections_in_session,
     record_manual_ids,
 )
 from .actor_overview import delete_overview_records
+from .actor_protections import MANUAL_ID_KIND
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .costars import NFO_SOURCE, actor_has_profile
 from .facet_helpers import (
@@ -222,7 +222,7 @@ async def _apply_actor_updates(
     if "provider_ids" in updates:
         if mode is WriteMode.MANUAL:
             record_manual_ids(session, actor, updates["provider_ids"])
-        actor.provider_ids = updates["provider_ids"]
+        actor.provider_ids = updates["provider_ids"] or {}
     if "source_urls" in updates:
         actor.source_urls = updates["source_urls"]
     if "field_sources" in updates:

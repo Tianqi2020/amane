@@ -103,6 +103,7 @@ from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from ..series_state import carry_activation, note_series  # (fork)
 from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
+from .actor_protections import move_actor_protections  # (fork)
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
@@ -2524,6 +2525,7 @@ async def merge_link_facets(
         await session.flush()
         # 源标签挂载与别名行已并入 target, 须显式删除 (不依赖 FK pragma).
         await move_actor_user_tag_links(session, target_id, {s.id for s in actor_sources if s.id is not None})
+        change.actor_protections = await move_actor_protections(session, target, actor_sources)  # (fork)
         await move_overview_records(session, [s.id for s in actor_sources if s.id is not None], target_id)
         for src in actor_sources:
             await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id) == src.id))
