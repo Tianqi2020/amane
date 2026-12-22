@@ -167,7 +167,7 @@ class Cloud115ScanHandler(TaskHandler[Cloud115ScanPayload, Cloud115ScanResult]):
                 progress=self.report_progress,
             )
             self._report = scanner.report
-            report = await scanner.run(restart=payload.restart)
+            report = await scanner.run()
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
@@ -209,7 +209,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         latest = await self._ctx.repo.cloud115_latest_scan()
         if latest is None or latest.id is None:
             return TaskResult(False, error="还没盘点过 115: 先点「盘点」把网盘列一遍")
-        if payload.undo_batch is None and latest.finished_at is None:
+        if payload.undo_batch is None and not latest.completed:
             return TaskResult(False, error="盘点还没做完: 先把盘点做完再整理 (清单按盘点结果算)")
         cfg = self._ctx.cfg()
         classifier = Classifier.from_config(cfg)

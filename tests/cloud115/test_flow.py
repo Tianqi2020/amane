@@ -122,7 +122,7 @@ async def test_scan_lists_only_the_scope_and_resumes(repo: Repository) -> None:
     folder.name = "ABP-123 已看"
     again = await Scanner(
         fake, repo, Classifier.from_config(_cfg()), scope=Scope.from_config(_cfg()), page_size=500
-    ).run(restart=True)
+    ).run()
     assert again.finished and again.scan_id > resumed.scan_id
     paths = {row.path for row in await repo.cloud115_files()}
     assert "/杂/IPX-777 4K.mp4" not in paths and "/杂/abp-123/1.mp4" not in paths

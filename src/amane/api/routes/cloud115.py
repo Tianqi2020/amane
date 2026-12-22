@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated
 
@@ -29,13 +30,13 @@ from ...cloud115.scope import Scope
 from ...cloud115.session_store import clear_session, load_session, save_session
 from ...cloud115.web_api import new_http, qr_image, qr_login, qr_status, qr_token
 from ...db import TaskStatus
-from ...db.cloud115_models import Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
+from ...db.cloud115_models import SCAN_PAUSED, Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ...db.models import TaskType
 from ...db.repos.cloud115 import ROOT_ID, BatchSummary, FileQuery, FileRow, LibraryFilm, child_path
 from ...handlers import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from ...handlers.cloud115 import NO_SCOPE_TEXT, build_web_api, current_plan, ensure_rules
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115 import (
     Cloud115Account,
     Cloud115ApplyRequest,
@@ -61,10 +62,13 @@ from ..models.cloud115 import (
     Cloud115QrToken,
     Cloud115ScanInfo,
     Cloud115ScanRequest,
+    Cloud115ScanStopRequest,
     Cloud115SmsRequest,
     Cloud115Status,
     Cloud115TaskSubmitted,
 )
+from ..models.tasks import TaskBatchAction
+from ..support.task_batch import execute_task_batch
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -76,6 +80,9 @@ logger = structlog.get_logger()
 router = APIRouter(prefix="/cloud115", tags=["cloud115"])
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+_STOP_WAIT_S = 20.0
+"""停盘点时等正在列的那个文件夹收尾的上限; 一次请求的间隔加应答通常几秒."""
+_STOP_POLL_S = 0.1
 _FOLDER_URL = "https://115.com/?cid={cid}&offset=0&mode=wangpan"
 
 
@@ -354,14 +361,36 @@ async def cloud115_account(config: ConfigDep) -> Cloud115Account:
 # --- 盘点与整理 ---
 
 
-async def _submit(
-    repo: RepoDep, config: ConfigDep, task_type: TaskType, payload: Cloud115ScanPayload | Cloud115ApplyPayload
-) -> Cloud115TaskSubmitted:
+async def _require_idle(repo: RepoDep, config: ConfigDep) -> None:
     active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY])
     if active:
         raise HTTPException(status_code=409, detail="已有盘点或整理任务在排队或运行")
     if load_session(config.cold.data_dir) is None:
         raise HTTPException(status_code=409, detail="还没登录 115: 先登录")
+
+
+async def _stop_scan(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> None:
+    """取消排队或在跑的盘点, 等它真正停下 (之后才能改盘点记录或重新提交). 取消过的任务重启后不会自己再跑."""
+    await execute_task_batch(
+        action=TaskBatchAction.CANCEL,
+        repo=repo,
+        cancel_task=runtime.cancel_task,
+        log_dir=config.cold.log_dir,
+        task_ids=None,
+        statuses=_ACTIVE,
+        task_types=[TaskType.CLOUD115_SCAN],
+    )
+    for _ in range(round(_STOP_WAIT_S / _STOP_POLL_S)):
+        if not await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.CLOUD115_SCAN]):
+            return
+        await asyncio.sleep(_STOP_POLL_S)
+    raise HTTPException(status_code=409, detail="盘点还在收尾, 过几秒再试")
+
+
+async def _submit(
+    repo: RepoDep, config: ConfigDep, task_type: TaskType, payload: Cloud115ScanPayload | Cloud115ApplyPayload
+) -> Cloud115TaskSubmitted:
+    await _require_idle(repo, config)
     task = await repo.create_task_if_none_active(
         task_type,
         payload,
@@ -374,18 +403,40 @@ async def _submit(
 
 
 @router.post("/scan", status_code=202)
-async def cloud115_scan(req: Cloud115ScanRequest, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
-    """盘点设置里指定的文件夹 (只读). 默认接着上次没做完的."""
+async def cloud115_scan(
+    req: Cloud115ScanRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> Cloud115TaskSubmitted:
+    """盘点设置里指定的文件夹 (只读). 默认接着上次没做完的; ``restart`` 从头来, 在跑的先停下."""
     if not config.hot.cloud115.include_paths:
         raise HTTPException(status_code=422, detail=NO_SCOPE_TEXT)
-    return await _submit(repo, config, TaskType.CLOUD115_SCAN, Cloud115ScanPayload(restart=req.restart))
+    if req.restart:
+        await _stop_scan(repo, config, runtime)
+        await _require_idle(repo, config)
+        await repo.cloud115_abandon_scan()
+    return await _submit(repo, config, TaskType.CLOUD115_SCAN, Cloud115ScanPayload())
+
+
+@router.post("/scan/stop", status_code=204)
+async def cloud115_scan_stop(
+    req: Cloud115ScanStopRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> None:
+    """暂停盘点 (进度留着, 下次接着列) 或中止 (``abandon``: 下次从头列). 没在跑时也可以中止没做完的那次."""
+    await _stop_scan(repo, config, runtime)
+    if req.abandon:
+        abandoned = await repo.cloud115_abandon_scan()
+        logger.info("cloud115 scan abandoned", abandoned=abandoned)
+        return
+    latest = await repo.cloud115_latest_scan()
+    if latest is not None and latest.id is not None:
+        await repo.cloud115_mark_scan_stopped(latest.id, SCAN_PAUSED)
+    logger.info("cloud115 scan paused")
 
 
 @router.post("/apply", status_code=202)
 async def cloud115_apply(req: Cloud115ApplyRequest, repo: RepoDep, config: ConfigDep) -> Cloud115TaskSubmitted:
     """执行整理清单里选中的几类 (删除只进 115 回收站; 每一步记账, 可按批撤销)."""
     latest = await repo.cloud115_latest_scan()
-    if latest is None or latest.finished_at is None:
+    if latest is None or not latest.completed:
         raise HTTPException(status_code=409, detail="盘点还没做完: 先把盘点做完再整理")
     payload = Cloud115ApplyPayload(kinds=list(dict.fromkeys(req.kinds)))
     return await _submit(repo, config, TaskType.CLOUD115_APPLY, payload)

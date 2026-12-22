@@ -25,7 +25,7 @@ from amane.cloud115.classify import Classifier
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
-from amane.db.models import TaskType
+from amane.db.models import TaskStatus, TaskType
 
 from ..cloud115.fake import FakeCloud115
 
@@ -175,13 +175,61 @@ async def test_submit_requires_login_and_finished_scan(
     assert (await client.post("cloud115/apply", json={"kinds": []})).status_code == 422
     assert (await client.post("cloud115/batches/3/undo")).status_code == 404
 
-    submitted = await client.post("cloud115/scan", json={"restart": True})
+    submitted = await client.post("cloud115/scan", json={})
     assert submitted.status_code == 202
     task = await repo.get_task(submitted.json()["task_id"])
-    assert task is not None and task.type == TaskType.CLOUD115_SCAN and task.payload == {"restart": True}
+    assert task is not None and task.type == TaskType.CLOUD115_SCAN
     again = await client.post("cloud115/scan", json={})
     assert again.status_code == 409 and "排队或运行" in again.json()["detail"]
     assert (await client.get("cloud115/status")).json()["scanning"] is True
+
+
+async def test_scan_can_be_paused_abandoned_and_restarted(
+    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scan_info() -> dict[str, object]:
+        status = (await client.get("cloud115/status")).json()
+        return {"scanning": status["scanning"], **{k: status["scan"][k] for k in ("id", "stopped", "finished_at")}}
+
+    assert (await client.patch("config", json={"cloud115": {"include_paths": ["/下载"]}})).status_code == 200
+    _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
+    await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
+    # 什么都没有时暂停、中止都不出错, 也不留下记录.
+    for abandon in (False, True):
+        assert (await client.post("cloud115/scan/stop", json={"abandon": abandon})).status_code == 204
+    assert (await client.get("cloud115/status")).json()["scan"] is None
+
+    # 列到一半: 任务在跑, 盘点没做完.
+    first = (await client.post("cloud115/scan", json={})).json()["task_id"]
+    assert (await repo.claim_next_task()) is not None
+    scan = await repo.cloud115_open_scan()
+    assert (await client.post("cloud115/scan/stop", json={})).status_code == 204
+    assert await scan_info() == {"scanning": False, "id": scan.id, "stopped": "paused", "finished_at": None}
+    task = await repo.get_task(first)
+    assert task is not None and task.status == TaskStatus.FAILED
+    assert (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 409
+    # 暂停后接着列的是同一次.
+    assert (await client.post("cloud115/scan", json={})).status_code == 202
+    assert (await repo.cloud115_open_scan()).id == scan.id
+
+    # 在跑时直接「从头盘点」: 停掉在跑的, 丢下那次的进度; 新任务不带「从头」, 被程序重启打断再跑也接着列.
+    restarted = await client.post("cloud115/scan", json={"restart": True})
+    assert restarted.status_code == 202
+    task = await repo.get_task(restarted.json()["task_id"])
+    assert task is not None and task.status == TaskStatus.QUEUED and not task.payload
+    fresh = await repo.cloud115_open_scan()
+    assert fresh.id != scan.id and (await repo.cloud115_open_scan()).id == fresh.id
+
+    # 中止不算做完: 不能整理, 下次新开一次.
+    assert (await client.post("cloud115/scan/stop", json={"abandon": True})).status_code == 204
+    info = await scan_info()
+    assert (info["scanning"], info["id"], info["stopped"]) == (False, fresh.id, "abandoned")
+    assert (await client.get("cloud115/status")).json()["last_finished_scan_at"] is None
+    assert (await client.post("cloud115/apply", json={"kinds": ["junk"]})).status_code == 409
+    # 已经中止的再点暂停, 不会变回「没做完」.
+    assert (await client.post("cloud115/scan/stop", json={})).status_code == 204
+    assert (await scan_info())["stopped"] == "abandoned"
+    assert (await repo.cloud115_open_scan()).id != fresh.id
 
 
 async def test_files_annotations_plan_and_movie_originals(client: AsyncClient, repo: Repository, app: FastAPI) -> None:

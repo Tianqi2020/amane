@@ -32,7 +32,9 @@ class Cloud115ScanInfo(BaseModel):
     finished_at: datetime | None = None
     dirs_listed: int
     entries_seen: int
-    stopped: str | None = Field(default=None, description="最近一次中途停下的原因 (``StopReason``); 做完为空")
+    stopped: str | None = Field(
+        default=None, description="最近一次中途停下的原因 (``StopReason``, 或 paused 暂停 / abandoned 中止); 做完为空"
+    )
 
 
 class Cloud115TaskInfo(BaseModel):
@@ -116,7 +118,11 @@ class Cloud115QrState(BaseModel):
 
 
 class Cloud115ScanRequest(BaseModel):
-    restart: bool = Field(default=False, description="丢下没做完的那次盘点, 从根目录重新列")
+    restart: bool = Field(default=False, description="丢下没做完的那次盘点 (在跑的先停下), 从根目录重新列")
+
+
+class Cloud115ScanStopRequest(BaseModel):
+    abandon: bool = Field(default=False, description="中止: 丢下进度, 下次从头列; 否则是暂停, 下次接着列")
 
 
 class Cloud115ApplyRequest(BaseModel):

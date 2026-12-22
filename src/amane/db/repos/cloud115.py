@@ -15,7 +15,7 @@ from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from ...crawlers.series_facets import WorkFormat, work_format
-from ..cloud115_models import Cloud115File, Cloud115Op, Cloud115OpStatus, Cloud115Scan
+from ..cloud115_models import SCAN_ABANDONED, Cloud115File, Cloud115Op, Cloud115OpStatus, Cloud115Scan
 from ..models import (
     Metadata,
     Series,
@@ -195,18 +195,17 @@ class Cloud115RepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             stmt = select(Cloud115Scan)
             if finished:
-                stmt = stmt.where(col(Cloud115Scan.finished_at).is_not(None))
+                stmt = stmt.where(col(Cloud115Scan.finished_at).is_not(None), col(Cloud115Scan.stopped).is_(None))
             return (await session.exec(stmt.order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
 
-    async def cloud115_open_scan(self, *, restart: bool = False) -> Cloud115Scan:
-        """接着最近一次没做完的盘点; 没有 (或 ``restart``) 就新开一次. 根目录行随之标成本次已见、待列."""
+    async def cloud115_open_scan(self) -> Cloud115Scan:
+        """接着最近一次没做完的盘点; 没有就新开一次. 根目录行随之标成本次已见、待列.
+
+        「从头盘点」由提交方先 ``cloud115_abandon_scan``, 不作为任务参数: 任务被程序重启打断后会重跑, 带着参数就会每次都从头来.
+        """
         async with self._write_session() as session:
             latest = (await session.exec(select(Cloud115Scan).order_by(col(Cloud115Scan.id).desc()).limit(1))).first()
-            if latest is None or latest.finished_at is not None or restart:
-                if latest is not None and latest.finished_at is None:
-                    latest.finished_at = datetime.now(UTC)
-                    latest.stopped = "abandoned"
-                    session.add(latest)
+            if latest is None or latest.finished_at is not None:
                 latest = Cloud115Scan(rules_fp=latest.rules_fp if latest is not None else None)
                 session.add(latest)
                 await session.flush()
@@ -412,12 +411,27 @@ class Cloud115RepoMixin(RepositoryMixinBase):
             return result.rowcount or 0
 
     async def cloud115_mark_scan_stopped(self, scan_id: int, reason: str) -> None:
+        """记下没做完的盘点为什么停下; 已经做完或中止的不动."""
+        await self._close_scan(scan_id, reason, finished=False)
+
+    async def cloud115_abandon_scan(self) -> bool:
+        """中止没做完的盘点: 下次从根目录重新列. 没有没做完的返回 ``False``."""
+        latest = await self.cloud115_latest_scan()
+        if latest is None or latest.id is None:
+            return False
+        return await self._close_scan(latest.id, SCAN_ABANDONED, finished=True)
+
+    async def _close_scan(self, scan_id: int, reason: str, *, finished: bool) -> bool:
         async with self._write_session() as session:
             scan = await session.get(Cloud115Scan, scan_id)
-            if scan is not None:
-                scan.stopped = reason
-                session.add(scan)
-                await session.commit()
+            if scan is None or scan.finished_at is not None:
+                return False
+            scan.stopped = reason
+            if finished:
+                scan.finished_at = datetime.now(UTC)
+            session.add(scan)
+            await session.commit()
+            return True
 
     async def cloud115_reclassify(self, derive: Callable[[FileRow, list[str]], Derived], rules_fp: str) -> int:
         """分类规则变了: 按新规则整表重算分类与番号 (不联网), 记到最近一次盘点上. 返回改动的行数."""

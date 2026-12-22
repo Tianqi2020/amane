@@ -101,8 +101,8 @@ class Scanner:
         self._progress = progress
         self.report = ScanReport()
 
-    async def run(self, *, restart: bool = False) -> ScanReport:
-        scan = await self._repo.cloud115_open_scan(restart=restart)
+    async def run(self) -> ScanReport:
+        scan = await self._repo.cloud115_open_scan()
         assert scan.id is not None
         report = self.report
         report.scan_id = scan.id
