@@ -23,7 +23,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.rating import compute_rating, score_counts_from_raw
+from ..aggregate.unmask import wildcard_equal
 from ..enums import MetadataField
 from ..utils.name_key import match_key
 from ..utils.text import normalize_long_text
@@ -227,8 +229,8 @@ class Comparison:
     """值没变、来源变了的字段 (库里记着取自旧 NFO 或这次身份核对挡在外面的站, 重算后取自别的站): 字段 -> ``{stored, candidate}`` 来源名.
     采用后写库刮削把来源改记成现在的站, 所以也算 ``differs``."""
     identity_marks: list[str] = field(default_factory=list)
-    """(fork) 库里还留着以前用旧 NFO 当证人判出来的排除 / 搁置标记的站 (``voided_witness_marks``): 离线重判已作废它们, 但重算结果「相同」时没有任何东西去改写库里的标记;
-    算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定."""
+    """(fork) 库里还留着以前用旧 NFO 当证人判出来的排除 / 搁置标记的站 (``voided_witness_marks``): 重算结果「相同」时没有任何东西去改写库里的标记;
+    算 ``differs``, 采用 (离线刮削重判) 时旧标记让位给这次的判定, 或 (旧 NFO 与别的站一起判的、这次照旧沿用的) 去掉旧 NFO 这个依据."""
     unmask_records: list[str] = field(default_factory=list)
     """(fork) 打码字没有被库里的还原记录完整覆盖的字段 (标题 / 系列 / 简介): 这次的判定里有记录里没有的打码处 (词表与来源都定不了的保留 / 待审也要有一条判定);
     采用 (离线刮削) 时补记."""
@@ -245,15 +247,40 @@ def barred_sites(outcome: SandboxOutcome) -> frozenset[str]:
     return frozenset(sites)
 
 
-def _gate_rejection(outcome: SandboxOutcome, name: str, candidate: Any) -> dict[str, str]:
-    """(fork, 12-21) 候选是空、且有来源给的值被登记过的规则闸门明确拒绝 (字段笔记 ``gate_rejected:<来源>:<理由>``): 返回 ``{"gate_rejected": 理由}``,
-    自动重跑采用时这类「有值变空」照常采用 (``handlers/rule_rerun.py::lost_fields``); 来源没了 / 抓取失败的变空没有这条, 仍留给人审."""
+GATE_REJECTED_PREFIX = "gate_rejected:"
+"""字段笔记的写法 ``gate_rejected:<来源键>:<理由>`` (``aggregate/engine.py`` 的 ``GATE_REJECTED_NOTE``)."""
+
+
+def _gate_rejection(outcome: SandboxOutcome, name: str, stored: Any, candidate: Any) -> dict[str, str]:
+    """(fork, 12-21) 候选是空、且库里这个值正是登记过的规则闸门明确拒绝的 (字段笔记 ``gate_rejected:<来源>:<理由>``, 那个来源快照里的值与库里的
+    是同一个): 返回 ``{"gate_rejected": 那一条的理由}``, 自动重跑采用时这类「有值变空」照常采用 (``handlers/rule_rerun.py::lost_fields``).
+
+    仍留给人审的 (返回空): 来源没了 / 抓取失败; 闸门拒的是别的值; 官方来源也给过这个值 (官方给的被拒多半是规则判错)."""
     if candidate not in (None, "", [], {}):
         return {}
+    snapshots: Mapping[str, Any] = getattr(outcome, "written_raw", None) or {}
+    keys = sorted(snapshots, key=len, reverse=True)  # 键可能带语言 (``r18dev:jp``), 先认长的
+    reasons: list[str] = []
     for note in (getattr(outcome, "field_notes", None) or {}).get(name, ()):
-        if note.startswith("gate_rejected:"):
-            return {"gate_rejected": note.split(":", 2)[2] if note.count(":") >= 2 else note}
-    return {}
+        if not note.startswith(GATE_REJECTED_PREFIX):
+            continue
+        body = note.removeprefix(GATE_REJECTED_PREFIX)
+        key = next((k for k in keys if body.startswith(f"{k}:")), None)
+        if key is None or not _same_value(stored, snapshots[key].get(name)):
+            continue
+        if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES:
+            return {}
+        reasons.append(body.removeprefix(f"{key}:"))
+    return {"gate_rejected": reasons[0]} if reasons else {}
+
+
+def _same_value(stored: Any, refused: Any) -> bool:
+    """来源的值与库里的值是同一个名字: 只有写法不同 (全半角 / 大小写 / 简繁), 或库里存的是来源打码写法还原后的 (「女子●生」存成「女子校生」, 通配对得上)."""
+    ours, theirs = _text(stored), _text(refused)
+    if ours is None or theirs is None:
+        return False
+    a, b = match_key(ours), match_key(theirs)
+    return a == b or wildcard_equal(b, a)
 
 
 def compare(
@@ -291,7 +318,7 @@ def compare(
             **({"spelling_only": True} if spelling else {}),
             # (fork) 候选里还有定不下的打码处: 列出候选写法, 采用后进「打码还原」审核由人定
             **({"unmask_review": outcome.unmask_review[name]} if name in outcome.unmask_review else {}),
-            **_gate_rejection(outcome, name, want[name]),
+            **_gate_rejection(outcome, name, have[name], want[name]),
         }
         if lock_name(name) in locked_now:
             result.locked.append(name)
