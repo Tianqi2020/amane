@@ -185,13 +185,14 @@ async def test_submit_requires_login_and_finished_scan(
 
 
 async def test_scan_can_be_paused_abandoned_and_restarted(
-    client: AsyncClient, repo: Repository, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, repo: Repository, app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def scan_info() -> dict[str, object]:
         status = (await client.get("cloud115/status")).json()
         return {"scanning": status["scanning"], **{k: status["scan"][k] for k in ("id", "stopped", "finished_at")}}
 
     assert (await client.patch("config", json={"cloud115": {"include_paths": ["/下载"]}})).status_code == 200
+    await app.state.runtime.stop_workers(closing=False)  # 改设置会重建并启动 worker: 改完再停, 免得它先认领了任务
     _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     await client.get("cloud115/login/status", params={"uid": "u1", "time": 1, "sign": "s"})
     # 什么都没有时暂停、中止都不出错, 也不留下记录.
