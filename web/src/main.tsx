@@ -22,6 +22,7 @@ import { RouteError } from "@/components/route-error"; // (fork)
 import { ConfirmHost } from "@/lib/confirm";
 import { apiFetch, AUTH_EXPIRED_EVENT } from "@/lib/api-token";
 import { initConnection } from "@/lib/connection";
+import { installLastView } from "@/lib/last-view"; // (fork)
 import { queryClient } from "@/lib/query-client";
 import { shellEnvironment, shellSwitchServer } from "@/lib/shell";
 import { useUIStore } from "@/stores/ui";
@@ -79,6 +80,7 @@ const router = createRouter({
   defaultErrorComponent: RouteError, // (fork)
   defaultNotFoundComponent: NotFound, // (fork)
 });
+installLastView(router); // (fork) 记住并恢复每页上次的选择
 
 declare module "@tanstack/react-router" {
   interface Register {

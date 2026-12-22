@@ -50,6 +50,7 @@ import {
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
+import { tabView } from "@/lib/last-view";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { OriginLink } from "@/components/common/origin-link";
 import classes from "./nfo-reviews.module.css";
@@ -338,7 +339,10 @@ function NfoReviewsPage() {
         value={tab}
         onChange={(v) => {
           const next = TABS.find((x) => x === v);
-          if (next != null) void navigate({ search: { tab: next } });
+          // 各页签的排序各记各的, 换过去时带上那边上次的.
+          if (next != null) {
+            void navigate({ search: { ...tabView("/nfo-reviews", next), tab: next } });
+          }
         }}
         keepMounted={false}
       >
@@ -381,7 +385,7 @@ function NfoReviewsPage() {
             <Button
               size="compact-xs"
               variant="subtle"
-              onClick={() => void navigate({ search: { tab } })}
+              onClick={() => void navigate({ search: { ...tabView("/nfo-reviews", tab), tab } })}
             >
               {t("filmFilterClear")}
             </Button>

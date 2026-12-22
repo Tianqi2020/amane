@@ -124,6 +124,9 @@ function isNavActive(pathname: string, to: string, end = false): boolean {
   return pathname === to || pathname.startsWith(`${to}/`);
 }
 
+/** (fork) 点侧栏当作重新进入页面: 没有「设为默认」时恢复上次的选择, 见 lib/last-view.ts. */
+const NAV_STATE = { lastView: "arrive" } as const;
+
 function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }) {
   const { t } = useTranslation("common");
   const { pathname } = useLocation();
@@ -150,7 +153,7 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
           navItemClick(
             event,
             onNavigate,
-            () => void navigate({ to: "/meta", search: listDefaults.meta ?? {} }),
+            () => void navigate({ to: "/meta", search: listDefaults.meta ?? {}, state: NAV_STATE }),
           )
         }
         {...shell}
@@ -166,7 +169,8 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
           navItemClick(
             event,
             onNavigate,
-            () => void navigate({ to: "/actors", search: listDefaults.actors ?? {} }),
+            () =>
+              void navigate({ to: "/actors", search: listDefaults.actors ?? {}, state: NAV_STATE }),
           )
         }
         {...shell}
@@ -182,7 +186,8 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
           navItemClick(
             event,
             onNavigate,
-            () => void navigate({ to: "/feeds", search: listDefaults.feeds ?? {} }),
+            () =>
+              void navigate({ to: "/feeds", search: listDefaults.feeds ?? {}, state: NAV_STATE }),
           )
         }
         {...shell}
@@ -194,6 +199,7 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
     <NavLink
       component={Link}
       to={item.to}
+      state={NAV_STATE} // (fork)
       onClick={onNavigate}
       {...shell}
       activeOptions={item.end ? { exact: true, includeSearch: false } : undefined}
