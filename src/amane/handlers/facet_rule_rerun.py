@@ -3,33 +3,41 @@
 与影片的自动重跑 (``handlers/rule_rerun.py``) 同一套记录 (``lineage/rule_reruns.py``) 与互斥, 区别在任务: 登记 (``lineage/rule_changes_facet.py``)
 指明要重跑哪些「方案」, 每个方案是几条不调模型的任务 (``plan_tasks``).
 
-- 启动时 (``app/bootstrap.py``, worker 启动前) ``queue``: 没有方案的登记 (历史规则, 已核对) 直接记成已重跑; 有方案、还没记录的合成一组 (系统分组,
-  方案并集、同一方案只排一次, 与手动任务一样受 worker 的互斥与串行规则管).
-- **跑完才记**: 分组里的任务全部做完 (``on_groups``, 挂在 worker 的分组通知上) 才记已重跑; 有任务失败 / 被取消就不记, 下次启动再排.
-- **互斥**: 影片的离线重算 (含它采用出来的刮削) 在排队 / 运行时这次不排 (它会改系列 / 片商等写法, 要等采用做完再查重), 分组通知到来时补排;
-  上一组还没做完 (含重启后仍在队列里) 不重排.
-- 库里没有影片 (新装) 时直接记成已重跑; 第二层没建时什么都不做.
+**三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 全库离线重算 + 采用) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
+(上面的方案). 前一类还在跑不排后一类: 重算采用会改系列 / 片商写法、演员重算会改名合并, 都要等它们做完再查重.
 
-**三类登记的先后** (规则变更自动重跑, 通用调度): 影片 (``rule_rerun.queue_rule_rerun``, 全库离线重算 + 采用) → 演员 (``subject=actor`` 且没记录的:
-全部演员各排一条离线演员刮削, 与 ``POST /actors/recompute`` 同一入口 ``queue_actor_refresh``, 不联网) → 分类 (上面的方案). 前一类还没跑完不排后一类:
-影片登记没记完 (含重算与它采用的刮削还在队列) 时演员与分类都等; 演员登记没记完 (含上一组还在跑) 时分类等. 等待的在分组通知到来时重试.
-每一类都是「跑完才记已重跑」: 分组里的任务全部做完才记, 失败 / 取消的不记, 下次启动再排 (失败的不在同一次运行里反复重排).
+**状态全在库里**: 改设置会重建 worker 连同这里的实例, 开发版每次合入都重启, 所以不留「已推迟」「在等谁」之类的内存标志. 启动时 (``queue``, worker 启动前)
+与每次分组通知 (``on_groups``) 走同一个 ``_advance``: 先把已经全部做完、还没记的补记 (任务刚做完、通知还没到就重启也不会重跑), 再排下一类.
+两处只差一点: 上一次以失败 / 取消告终的, 通知里不重排 (持续失败时会反复排), 启动时才重排.
+
+- **影片**: 重算任务完成、且它采用出来的刮削也都做完才记. 有别的离线重算在排队 / 运行时先等, 它结束的通知里再排.
+- **演员**: 只排上次处理早于规则生效、有资料站快照的 (没有快照的离线重算处理不了, 不算「还没跑完」), 做完过的不再排. 已有别处排的刮削的等它做完再看.
+  失败的不超过 ``_tolerance`` 位、或已经试过 ``MAX_ACTOR_ATTEMPTS`` 组的照样记已重跑, 失败的人写进分组参数 ``failed_actors``; 失败更多的不记, 下次启动只补排失败的.
+  两种情况都不挡住分类.
+- **分类**: 没有方案的登记 (历史规则, 已核对) 直接记; 有方案的合成一组 (方案并集、同一方案只排一次). 有任务失败的不记, 下次启动只补排没做成的那几条.
+- 库里没有影片 (新装) 时影片与分类登记直接记成已重跑; 第二层没建时不记、也不去建库.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 import structlog
 
-from ..db.models import FacetKind, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
+from ..db.models import FacetKind, TaskStatus, TaskType
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
 from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids
-from .actor_refresh import ActorRefreshPayload, queue_actor_refresh
-from .models import FacetDedupPayload, FacetNamesSyncPayload, GenreCanonicalizePayload, SeriesRefreshPayload
-from .rule_rerun import pending_movie_rules
+from .models import (
+    ActorScrapePayload,
+    FacetDedupPayload,
+    FacetNamesSyncPayload,
+    GenreCanonicalizePayload,
+    SeriesRefreshPayload,
+)
+from .rule_rerun import pending_movie_rules, queue_rule_rerun
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
@@ -43,9 +51,14 @@ FACET_RERUN_SOURCE = "facet_rule_rerun"
 """分组参数 ``source`` 的取值: 认出分类重跑分组."""
 ACTOR_RERUN_SOURCE = "actor_rule_rerun"
 """演员登记的自动重跑分组."""
-_SOURCES = (FACET_RERUN_SOURCE, ACTOR_RERUN_SOURCE)
+FAILED_ACTORS_PARAM = "failed_actors"
+"""演员重跑分组的参数: 没重算成的演员 ``[{"id", "name"}]``."""
+_UNFINISHED_PARAM = "unfinished"
+"""演员重跑分组的参数: 失败的太多, 没记已重跑; 之后的分组通知不再逐人核对, 等下次启动补排."""
+MAX_ACTOR_ATTEMPTS = 3
+_ACTOR_PRIORITY = -1
+"""与刮削后继的演员任务同级, 不抢影片任务."""
 
-_ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _DETERMINISTIC = (FacetKind.SERIES, FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.TAG)
 _BY_KEY = (FacetKind.DIRECTOR, FacetKind.ACTOR)
 
@@ -89,6 +102,21 @@ def plan_tasks(plan: str) -> list[PlannedTask]:
     raise ValueError(f"没有这个分类重跑方案: {plan}")
 
 
+def _tolerance(total: int) -> int:
+    """一批里失败多少位以内算「个别失败」."""
+    return max(5, total // 20)
+
+
+def _task_key(task_type: TaskType, payload: object) -> tuple[TaskType, str]:
+    return task_type, json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
+class _ActorStep(NamedTuple):
+    blocks: bool
+    """分类还要等演员."""
+    group_id: int | None = None
+
+
 class FacetRuleRerun:
     def __init__(
         self,
@@ -101,121 +129,143 @@ class FacetRuleRerun:
         self._all = tuple(changes)
         self._changes = tuple(c for c in changes if c.subject == "facet")
         self._actor_changes = tuple(c for c in changes if c.subject == "actor")
-        self._deferred = False
-        """上一次 ``queue`` 因影片重算在跑而推迟: 分组通知时再试 (失败 / 取消的分类重跑不在这里重排, 等下次启动, 免得持续失败时反复排)."""
-        self._waiting = True
-        """还有登记没记完: 分组通知时才值得看一眼分类重跑分组 (全记完后不再读库)."""
-
-    async def _has_active_task(self, group_id: int) -> bool:
-        """按组内任务的实际状态判断 (分组的缓存状态可能还没刷新)."""
-        return bool(await self._repo.find_tasks(group_id=group_id, statuses=_ACTIVE))
-
-    async def _recompute_active(self) -> bool:
-        if await self._repo.count_tasks(statuses=_ACTIVE, task_types=[TaskType.RECOMPUTE]):
-            return True
-        groups, _ = await self._repo.list_task_groups(
-            statuses=[TaskGroupStatus.ACTIVE], kinds=[TaskGroupKind.RECOMPUTE], limit=50
-        )
-        return any([g.id is not None and await self._has_active_task(g.id) for g in groups])
-
-    async def _active_group(self, source: str = FACET_RERUN_SOURCE) -> int | None:
-        """上一次排的、还有任务没做完的这类重跑分组."""
-        groups, _ = await self._repo.list_task_groups(kinds=[TaskGroupKind.SYSTEM], limit=200)
-        for group in groups:
-            if (
-                (group.params or {}).get("source") == source
-                and group.id is not None
-                and await self._has_active_task(group.id)
-            ):
-                return group.id
-        return None
+        self._finished = False
+        """全部登记都记完了: 只是省掉之后每次分组通知的查询, 换了实例会重新查出同样的结论."""
 
     async def queue(self) -> int | None:
-        """按「影片 → 演员 → 分类」的先后排还没重跑过的登记, 返回新排的分组 id; 没排返回 ``None``."""
-        store = self._get_store()
-        if store is None:
-            return None
-        done = await rerun_rule_ids(store)
-        if pending_movie_rules(done, self._all) or await self._recompute_active():
-            self._deferred = True  # 影片先: 它没记完 (含重算与采用还在队列) 时演员与分类都等
-            return None
-        actor_pending = [c for c in self._actor_changes if c.id not in done]
-        if actor_pending:
-            queued = await self._queue_actors(store, actor_pending)
-            if queued is not None or await self._active_group(ACTOR_RERUN_SOURCE) is not None:
-                return queued  # 演员先: 它做完 (记已重跑) 之后分类才排
-            done = await rerun_rule_ids(store)
-            if any(c.id not in done for c in self._actor_changes):
-                return None  # 没排成也没记上 (失败的分组等下次启动): 分类也等
-        return await self._queue_facets(store, done)
-
-    async def _queue_actors(self, store: LineageStore, pending: Sequence[RuleChange]) -> int | None:
-        if await self._active_group(ACTOR_RERUN_SOURCE) is not None:
-            return None
-        ids = [c.id for c in pending]
-        group = await self._repo.create_task_group(
-            TaskGroupKind.SYSTEM, "", {"source": ACTOR_RERUN_SOURCE, "rule_change_ids": ids}
-        )
-        queued = await queue_actor_refresh(
-            self._repo, ActorRefreshPayload(only_with_works=False), group_id=group.id, offline=True
-        )
-        if not queued:  # 库里没有演员: 记成已重跑
-            if group.id is not None:
-                await self._repo.delete_task_group_if_empty(group.id)
-            if Path(store.path).exists():
-                await mark_rerun(store, ids, run_id="", task_id=None)
-            return None
-        self._deferred = False
-        logger.info("actor rule rerun queued", group_id=group.id, rule_changes=ids, actors=queued)
-        return group.id
-
-    async def _queue_facets(self, store: LineageStore, done: set[str]) -> int | None:
-        """有还没重跑过的分类登记时排一组任务."""
-        if not self._changes:
-            return None
-        verified = [c.id for c in self._changes if not c.plans and c.id not in done]
-        if verified and Path(store.path).exists():
-            await mark_rerun(store, verified, run_id="verified", task_id=None)
-        pending = [c for c in self._changes if c.plans and c.id not in done]
-        if not pending:
-            self._waiting = False
-            return None
-        if not await self._repo.live_metadata_ids():
-            if Path(store.path).exists():
-                await mark_rerun(store, [c.id for c in pending], run_id="", task_id=None)
-            self._waiting = False
-            return None
-        if await self._active_group() is not None:
-            return None
-        self._deferred = False
-        plans = list(dict.fromkeys(plan for c in pending for plan in c.plans))
-        ids = [c.id for c in pending]
-        group = await self._repo.create_task_group(
-            TaskGroupKind.SYSTEM, "", {"source": FACET_RERUN_SOURCE, "rule_change_ids": ids}
-        )
-        for plan in plans:
-            for task in plan_tasks(plan):
-                await self._repo.create_tasks(task.type, [task.payload], group_id=group.id)
-        logger.info("facet rule rerun queued", group_id=group.id, rule_changes=ids, plans=plans)
-        return group.id
+        """启动时调用: 按「影片 → 演员 → 分类」的先后排还没重跑过的登记, 返回新排的演员 / 分类分组 id; 没排返回 ``None``."""
+        return await self._advance(startup=True)
 
     async def on_groups(self, group_ids: Sequence[int]) -> None:
-        """分组通知: 分类重跑分组全部做完就记已重跑; 影片重算结束后补排被推迟的."""
+        """分组通知: 有任务做完了, 看看能不能往下走. 判断只看库里的状态, 不看是哪一组."""
+        await self._advance(startup=False)
+
+    async def _advance(self, *, startup: bool) -> int | None:
         store = self._get_store()
-        if store is None:
-            return
-        progressed = self._deferred  # 失败 / 取消的分组不触发重排 (持续失败时会反复排); 只有推迟的与刚记完的才接着排
-        for group_id in dict.fromkeys(group_ids):
-            group = await self._repo.get_task_group(group_id)
-            params = (group.params or {}) if group is not None else {}
-            if params.get("source") not in _SOURCES:
+        if store is None or self._finished:
+            return None
+        done = await rerun_rule_ids(store)
+        if all(c.id in done for c in self._all):
+            self._finished = True
+            return None
+        if await self._repo.recompute_busy():
+            return None
+        if pending_movie_rules(done, self._all):
+            done |= await self._advance_movies(store, done, startup=startup)
+            if pending_movie_rules(done, self._all):
+                return None
+        if pending := [c for c in self._actor_changes if c.id not in done]:
+            step = await self._advance_actors(store, pending, startup=startup)
+            if step.blocks:
+                return step.group_id
+        return await self._advance_facets(store, done, startup=startup)
+
+    async def _mark(self, store: LineageStore, ids: Sequence[str], *, run_id: str, task_id: int | None = None) -> None:
+        if ids and Path(store.path).exists():
+            await mark_rerun(store, ids, run_id=run_id, task_id=task_id)
+
+    async def _advance_movies(self, store: LineageStore, done: set[str], *, startup: bool) -> set[str]:
+        """记下已经重算并采用完的影片登记; 还有剩的就排重算. 返回这次记下的. 调用时没有离线重算与采用在跑."""
+        recomputes = await self._repo.rule_recomputes()
+        marked: set[str] = set()
+        for recompute in recomputes:
+            if recompute.status is not TaskStatus.DONE:
                 continue
-            tasks = await self._repo.find_tasks(group_id=group_id)
-            if tasks and all(t.status is TaskStatus.DONE for t in tasks):
-                ids = [str(i) for i in params.get("rule_change_ids") or []]
-                await mark_rerun(store, ids, run_id=f"group:{group_id}", task_id=None)
-                progressed = True
-                logger.info("rule rerun finished", source=params.get("source"), group_id=group_id, rule_changes=ids)
-        # 一类记完后接着排下一类 (演员做完才排分类); 推迟的 (影片还在重算) 也在这里重试
-        if progressed:
-            await self.queue()
+            ids = [i for i in pending_movie_rules(done | marked, self._all) if i in recompute.rule_ids]
+            if ids:
+                await self._mark(store, ids, run_id=recompute.run_id, task_id=recompute.task_id)
+                marked |= set(ids)
+                logger.info("rule rerun finished", source="rule_rerun", rule_changes=ids, task_id=recompute.task_id)
+        left = set(pending_movie_rules(done | marked, self._all))
+        if not left:
+            return marked
+        latest = next((r for r in recomputes if r.rule_ids & left), None)
+        if (startup or latest is None) and await queue_rule_rerun(self._repo, store, self._all) is None:
+            return marked if await self._repo.has_live_metadata() else marked | left  # 库里没有影片: 没有可重算的
+        return marked
+
+    async def _advance_actors(self, store: LineageStore, pending: Sequence[RuleChange], *, startup: bool) -> _ActorStep:
+        if await self._repo.rerun_active([ACTOR_RERUN_SOURCE]):
+            return _ActorStep(blocks=True)
+        ids = [c.id for c in pending]
+        groups = await self._repo.rerun_groups(ACTOR_RERUN_SOURCE, ids)
+        if groups and not startup and groups[0][1].get(_UNFINISHED_PARAM):
+            return _ActorStep(blocks=False)
+        outcomes = await self._repo.actor_rerun_outcomes([group_id for group_id, _ in groups])
+        stale = await self._repo.stale_actor_ids(max(c.effective_at for c in pending))
+        left = [i for i in stale if outcomes.get(i) is not TaskStatus.DONE]
+        failed = [i for i in left if i in outcomes]
+        untried = [i for i in left if i not in outcomes]
+        if untried:
+            elsewhere = await self._repo.active_actor_ids()
+            if ready := await self._repo.actors_with_snapshots([i for i in untried if i not in elsewhere]):
+                return await self._queue_actors(ids, ready)
+            if await self._repo.actors_with_snapshots([i for i in untried if i in elsewhere], limit=1):
+                return _ActorStep(blocks=True)  # 在别处排着: 入队层会复用那条, 等它做完再看
+        few = len(failed) <= _tolerance(len(outcomes)) or len(groups) >= MAX_ACTOR_ATTEMPTS
+        if failed and not few and startup:
+            return await self._queue_actors(ids, failed)
+        if groups:
+            await self._note_failures(groups[0][0], outcomes, unfinished=bool(failed) and not few)
+        if failed and not few:
+            return _ActorStep(blocks=False)
+        await self._mark(store, ids, run_id=f"group:{groups[0][0]}" if groups else "")
+        logger.info("rule rerun finished", source=ACTOR_RERUN_SOURCE, rule_changes=ids, actors=len(outcomes))
+        return _ActorStep(blocks=False)
+
+    async def _queue_actors(self, rule_ids: Sequence[str], actor_ids: Sequence[int]) -> _ActorStep:
+        tasks = [
+            (
+                TaskType.ACTOR_SCRAPE,
+                ActorScrapePayload(actor_id=i, offline=True, no_organize=True).model_dump(mode="json"),
+            )
+            for i in actor_ids
+        ]
+        group_id = await self._repo.create_rerun_group(ACTOR_RERUN_SOURCE, rule_ids, tasks, priority=_ACTOR_PRIORITY)
+        if group_id is not None:
+            logger.info("actor rule rerun queued", group_id=group_id, rule_changes=rule_ids, actors=len(tasks))
+        return _ActorStep(blocks=True, group_id=group_id)
+
+    async def _note_failures(self, group_id: int, outcomes: dict[int, TaskStatus], *, unfinished: bool) -> None:
+        """没重算成的演员写进分组参数并记一条警告: 记不记已重跑都让人看得见是谁."""
+        failed = sorted(i for i, status in outcomes.items() if status is TaskStatus.FAILED)
+        if not failed:
+            return
+        names = await self._repo.get_actor_names(failed)
+        people = [{"id": i, "name": names.get(i, "")} for i in failed]
+        await self._repo.update_group_params(group_id, {FAILED_ACTORS_PARAM: people, _UNFINISHED_PARAM: unfinished})
+        logger.warning("actor rule rerun left failures", group_id=group_id, failed=people, unfinished=unfinished)
+
+    async def _advance_facets(self, store: LineageStore, done: set[str], *, startup: bool) -> int | None:
+        await self._mark(store, [c.id for c in self._changes if not c.plans and c.id not in done], run_id="verified")
+        pending = [c for c in self._changes if c.plans and c.id not in done]
+        if not pending or await self._repo.rerun_active([FACET_RERUN_SOURCE]):
+            return None
+        if not await self._repo.has_live_metadata():
+            await self._mark(store, [c.id for c in pending], run_id="")
+            return None
+        rows = await self._repo.rerun_tasks(FACET_RERUN_SOURCE)
+        missing: dict[tuple[TaskType, str], PlannedTask] = {}
+        waiting: list[str] = []
+        for change in pending:
+            groups = {group_id for group_id, _ in await self._repo.rerun_groups(FACET_RERUN_SOURCE, [change.id])}
+            tried = {_task_key(r.type, r.payload): r.status for r in rows if r.group_id in groups}
+            finished = {
+                _task_key(r.type, r.payload) for r in rows if r.group_id in groups and r.status is TaskStatus.DONE
+            }
+            planned = {_task_key(t.type, t.payload): t for plan in change.plans for t in plan_tasks(plan)}
+            left = {key: task for key, task in planned.items() if key not in finished}
+            if not left:
+                await self._mark(store, [change.id], run_id=f"group:{max(groups)}" if groups else "")
+                logger.info("rule rerun finished", source=FACET_RERUN_SOURCE, rule_changes=[change.id])
+                continue
+            queueable = {key: task for key, task in left.items() if startup or key not in tried}
+            if queueable:
+                waiting.append(change.id)
+                missing |= queueable
+        if not missing:
+            return None
+        group_id = await self._repo.create_rerun_group(FACET_RERUN_SOURCE, waiting, list(missing.values()))
+        if group_id is not None:
+            logger.info("facet rule rerun queued", group_id=group_id, rule_changes=waiting, tasks=len(missing))
+        return group_id

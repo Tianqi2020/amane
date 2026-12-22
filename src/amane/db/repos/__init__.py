@@ -60,6 +60,7 @@ from .release_versions import ReleaseVersionsRepoMixin  # (fork)
 from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .review_suggestions import ReviewSuggestionsRepoMixin, SuggestionDraft  # (fork)
+from .rule_reruns import RuleRerunsRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
 from .series_actor_hints import SeriesActorHintsRepoMixin  # (fork)
 from .series_catalog_links import FilmCatalogMatch, LinkPruneReport
@@ -168,6 +169,7 @@ __all__ = [
     "ResourceRow",
     "ReviewRejudgeRepoMixin",  # (fork)
     "ReviewSuggestionsRepoMixin",
+    "RuleRerunsRepoMixin",  # (fork)
     "SchedulesRepoMixin",
     "SeriesActorHintsRepoMixin",  # (fork)
     "SeriesAlert",

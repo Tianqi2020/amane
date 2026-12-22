@@ -17,6 +17,7 @@ from amane.lineage.rule_changes import (
     processed_before_latest_rule,
     rule_change_statuses,
 )
+from amane.lineage.rule_reruns import mark_rerun
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -79,9 +80,9 @@ async def _movie(app: FastAPI, number: str, *, judged_at: datetime | None, disca
     return movie_id
 
 
-async def _actor(app: FastAPI, name: str, *, scraped_at: datetime | None) -> int:
+async def _actor(app: FastAPI, name: str, *, scraped_at: datetime | None, site: str = "minnano") -> int:
     async with app.state.runtime.repo._write_session() as session:
-        actor = Actor(name=name)
+        actor = Actor(name=name, raw={site: {"name": name}})
         session.add(actor)
         await session.commit()
         await session.refresh(actor)
@@ -157,6 +158,19 @@ async def test_actor_pending_counts_by_last_scraped_at(client: HttpxClient, app:
 
     (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
     assert (status.total, status.pending) == (3, 2)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_pending_reaches_zero(client: HttpxClient, app: FastAPI) -> None:
+    """没有资料站快照的演员离线重算处理不了, 不数; 整批重跑记过之后, 没盖处理时刻的 (被跳过的) 也不再算没跑完."""
+    runtime = app.state.runtime
+    await _actor(app, "旧", scraped_at=None)
+    await _actor(app, "没有快照", scraped_at=None, site="sougouwiki")
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
+    assert (status.total, status.pending) == (1, 1)
+    await mark_rerun(runtime.lineage_store, [_ACTOR.id], run_id="group:1", task_id=None)
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
+    assert (status.total, status.pending) == (1, 0)
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -63,6 +63,7 @@ class Repository(
     repos.CastRosterRepoMixin,  # (fork)
     repos.RescueFailuresRepoMixin,  # (fork)
     repos.ReviewRejudgeRepoMixin,  # (fork)
+    repos.RuleRerunsRepoMixin,  # (fork)
     repos.ReleaseVersionsRepoMixin,  # (fork)
     repos.LocalizedNamesRepoMixin,  # (fork)
     repos.FacetCoversRepoMixin,  # (fork)

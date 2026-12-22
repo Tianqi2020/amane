@@ -28,7 +28,6 @@ from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
 from ..lineage.image_drift import last_materialized
 from ..lineage.rule_changes import RULE_CHANGES, _last_processed_times
-from ..lineage.rule_reruns import mark_rerun
 from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
@@ -250,8 +249,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
             followups, result.auto_held = await adopt_followups(self._repo, lineage, run_id)
             result.auto_adopted = len(followups)
-        if payload.rule_change_ids:
-            await mark_rerun(lineage, payload.rule_change_ids, run_id=run_id, task_id=task_id)
         # 离线重算跑完的汇总 (逐片的结果在结果表里, 日志里只留这一条: 范围、各状态数、改动最多的字段、耗时)
         logger.info(
             "recompute finished",

@@ -217,16 +217,19 @@ async def rule_change_statuses(
 ) -> list[RuleChangeStatus]:
     """每条规则变更的未重跑对象数 (只读)."""
     movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
-    actor_ids = await repo.all_actor_ids() if any(c.subject == "actor" for c in changes) else []
+    # (fork) 只数有资料站快照的: 没有快照的演员离线重算处理不了, 算进来「还没重跑」永远归不了零
+    actor_ids = sorted(await repo.recomputable_actor_ids()) if any(c.subject == "actor" for c in changes) else []
     movie_times = await _last_processed_times(store) if store is not None and movie_ids else None
     actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
-    facet_done = (
-        await rerun_rule_ids(store) if store is not None and any(c.subject == "facet" for c in changes) else None
-    )
+    recorded = await rerun_rule_ids(store) if store is not None and any(c.subject != "movie" for c in changes) else None
     for change in changes:
         if change.subject == "facet":  # (fork) 分类登记不按对象时间比: 只看这条登记有没有记过「已重跑」
-            out.append(RuleChangeStatus(change, 1, None if facet_done is None else int(change.id not in facet_done)))
+            out.append(RuleChangeStatus(change, 1, None if recorded is None else int(change.id not in recorded)))
+            continue
+        if change.subject == "actor" and recorded is not None and change.id in recorded:
+            # (fork) 演员已整批重跑过: 离线重算只给真处理到的演员写处理时刻, 被它跳过的与个别失败的 (列在分组参数里) 不算还没跑完
+            out.append(RuleChangeStatus(change, len(actor_ids), 0))
             continue
         if change.subject == "movie":
             ids, times = movie_ids, movie_times

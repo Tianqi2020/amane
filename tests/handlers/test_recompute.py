@@ -173,10 +173,11 @@ async def test_rule_change_shows_up_as_a_tags_difference_and_adopting_writes_the
 
 
 @pytest.mark.asyncio
-async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrations(
+async def test_rule_rerun_run_queues_adoption_of_differs(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    """(fork) 规则登记的自动重跑: 跑完对有差异的片排离线采用 (后继任务), 记下替哪些登记重跑过; 不带这两项的运行照旧不排后续."""
+    """(fork) 规则登记的自动重跑: 跑完对有差异的片排离线采用 (后继任务); 不带这一项的运行照旧不排后续.
+    「已重跑」不在这里记: 这时采用还没做 (且任务完成与记录不在一个事务里), 由调度在重算与采用都做完后记 (test_facet_rule_rerun)."""
     lineage, _ = layers
     metadata_id = await _first_scrape(repo, resource_store)
     code = next(g.code for g in load_genres() if g.ja == "尻フェチ")
@@ -185,7 +186,6 @@ async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrat
 
     plain = await handler.handle(RecomputePayload(scope="all", max_per_second=200))
     assert plain.result is not None and plain.result.differs == 1 and plain.followups == []
-    assert await rerun_rule_ids(lineage) == set()
 
     outcome = await handler.handle(
         RecomputePayload(scope="all", max_per_second=200, adopt_differs=True, rule_change_ids=["PR142", "PR266"])
@@ -196,7 +196,7 @@ async def test_rule_rerun_run_queues_adoption_of_differs_and_marks_its_registrat
     (followup,) = outcome.followups
     assert followup.key == f"adopt:{metadata_id}" and followup.task_type is TaskType.SCRAPE
     assert followup.payload["offline"] is True and followup.payload["no_organize"] is True
-    assert await rerun_rule_ids(lineage) == {"PR142", "PR266"}
+    assert await rerun_rule_ids(lineage) == set()
     assert factory.total_fetches() == 0
 
 

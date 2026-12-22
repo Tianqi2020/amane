@@ -954,7 +954,8 @@ class RecomputePayload(BaseModel):
         description="(fork) 跑完后对「有差异」的片排离线采用 (有字段从有值变成空的不采用, 留给人审); 规则登记的自动重跑用 (handlers/rule_rerun.py)",
     )
     rule_change_ids: list[str] = Field(
-        default_factory=list, description="(fork) 这次重算替哪些规则登记重跑: 跑完记成已重跑 (lineage/rule_reruns.py)"
+        default_factory=list,
+        description="(fork) 这次重算替哪些规则登记重跑: 重算与采用都做完后记成已重跑 (handlers/facet_rule_rerun.py)",
     )
 
 

@@ -36,7 +36,6 @@ from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.file import reconcile_organize_intents
 from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
-from ..handlers.rule_rerun import queue_rule_rerun  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
@@ -580,14 +579,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )  # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
     await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
-    try:  # (fork) 影片规则登记还没重跑过的: 排一次全库离线重算并自动采用
-        await queue_rule_rerun(repo, lineage_store)
-    except Exception:
-        logger.error("rule rerun queue failed", exc_info=True)
-    try:  # (fork) 分类规则登记还没重跑过的: 排一组不调模型的查重 / 同步任务 (影片重算在跑时推迟到它结束)
+    try:  # (fork) 规则登记还没重跑过的: 影片 → 演员 → 分类依次排上 (不调模型); 上次做完没来得及记的先补记
         await facet_rule_rerun.queue()
     except Exception:
-        logger.error("facet rule rerun queue failed", exc_info=True)
+        logger.error("rule rerun queue failed", exc_info=True)
     worker.start()
     await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).

@@ -1,0 +1,236 @@
+"""(fork) 规则登记自动重跑 (``handlers/facet_rule_rerun.py``) 用的库内状态: 哪一步还在跑、哪些对象做过 / 失败过, 都从任务与分组里查.
+
+调度不留内存状态: 改设置会重建 worker (连同挂在它上面的钩子)、开发版每次合入都重启, 内存里的「已推迟」「在等谁」都会丢.
+这里的查询只数数或只取需要的几列, 不把整组任务 (演员重跑一组近三千条) 读出来.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
+
+from sqlalchemy import func, or_, text, update
+from sqlmodel import col, select
+
+from ...enums import SiteName
+from ..models import Actor, Metadata, Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType, metadata_not_discarded
+from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .tasks import _ACTIVE_STATUSES, _insert_tasks, _payload_dict, _PendingTask
+
+if TYPE_CHECKING:
+    from sqlalchemy import ColumnElement
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+__all__ = ["RuleRecompute", "RuleRerunsRepoMixin"]
+
+
+class RuleRecompute(NamedTuple):
+    """一条替规则登记重跑的离线重算任务."""
+
+    task_id: int
+    status: TaskStatus
+    rule_ids: frozenset[str]
+    run_id: str
+
+
+class RerunTask(NamedTuple):
+    group_id: int
+    type: TaskType
+    payload: dict[str, Any]
+    status: TaskStatus
+
+
+def _source_in(sources: Collection[str]) -> ColumnElement[bool]:
+    return func.json_extract(col(TaskGroup.params), "$.source").in_(sorted(sources))
+
+
+def _has_profile_snapshot() -> ColumnElement[bool]:
+    """演员有 sougouwiki 以外的站点快照 (``handlers/actor_stage_name.py::is_actor_scraped`` 同一口径): 离线重算只处理得了这种."""
+    clause = text("EXISTS (SELECT 1 FROM json_each(actors.raw) AS j WHERE j.key != :sougouwiki)")
+    return cast("ColumnElement[bool]", clause.bindparams(sougouwiki=str(SiteName.SOUGOUWIKI)))
+
+
+async def _source_active(session: AsyncSession, sources: Collection[str]) -> bool:
+    row = await session.exec(
+        select(col(Task.id))
+        .join(TaskGroup, col(Task.group_id) == col(TaskGroup.id))
+        .where(col(Task.status).in_(_ACTIVE_STATUSES), _source_in(sources))
+        .limit(1)
+    )
+    return row.first() is not None
+
+
+class RuleRerunsRepoMixin(RepositoryMixinBase):
+    async def has_live_metadata(self) -> bool:
+        """库里有没有未弃置的影片."""
+        async with self._session() as session:
+            return (
+                await session.exec(select(col(Metadata.id)).where(metadata_not_discarded()).limit(1))
+            ).first() is not None
+
+    async def recompute_busy(self) -> bool:
+        """有离线重算在排队 / 运行, 或某次重算采用出来的刮削还没做完 (它们沿用重算的分组)."""
+        async with self._session() as session:
+            row = await session.exec(
+                select(col(Task.id))
+                .join(TaskGroup, col(Task.group_id) == col(TaskGroup.id), isouter=True)
+                .where(
+                    col(Task.status).in_(_ACTIVE_STATUSES),
+                    or_(col(Task.type) == TaskType.RECOMPUTE, col(TaskGroup.kind) == TaskGroupKind.RECOMPUTE),
+                )
+                .limit(1)
+            )
+            return row.first() is not None
+
+    async def rerun_active(self, sources: Collection[str]) -> bool:
+        """``params.source`` 在 ``sources`` 里的分组还有没做完的任务."""
+        async with self._session() as session:
+            return await _source_active(session, sources)
+
+    async def rule_recomputes(self) -> list[RuleRecompute]:
+        """替规则登记重跑的离线重算任务 (载荷带 ``rule_change_ids``), 新的在前. 按任务而不按分组找: 用户在任务页点「重试」克隆出来的在别的分组里."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Task.id), col(Task.status), col(Task.payload), col(Task.result))
+                .where(
+                    col(Task.type) == TaskType.RECOMPUTE,
+                    func.json_array_length(col(Task.payload), "$.rule_change_ids") > 0,
+                )
+                .order_by(col(Task.id).desc())
+            )
+            return [
+                RuleRecompute(
+                    task_id,
+                    status,
+                    frozenset(map(str, payload["rule_change_ids"])),
+                    str((result or {}).get("run_id") or ""),
+                )
+                for task_id, status, payload, result in rows.all()
+                if task_id is not None
+            ]
+
+    async def rerun_groups(self, source: str, rule_ids: Collection[str]) -> list[tuple[int, dict[str, Any]]]:
+        """``source`` 的分组里, 替 ``rule_ids`` 每一条都重跑的 (id, 参数), 新的在前. 只覆盖其中几条的不算: 剩下的规则没落到那次处理的对象上."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(TaskGroup.id), col(TaskGroup.params))
+                .where(col(TaskGroup.kind) == TaskGroupKind.SYSTEM, _source_in([source]))
+                .order_by(col(TaskGroup.id).desc())
+            )
+            wanted = set(rule_ids)
+            return [
+                (group_id, dict(params))
+                for group_id, params in rows.all()
+                if group_id is not None and wanted <= set(map(str, (params or {}).get("rule_change_ids") or []))
+            ]
+
+    async def rerun_tasks(self, source: str) -> list[RerunTask]:
+        """``source`` 的分组里的任务 (分类重跑一组只有几条)."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Task.group_id), col(Task.type), col(Task.payload), col(Task.status))
+                .join(TaskGroup, col(Task.group_id) == col(TaskGroup.id))
+                .where(col(TaskGroup.kind) == TaskGroupKind.SYSTEM, _source_in([source]))
+            )
+            return [RerunTask(g, t, dict(p or {}), s) for g, t, p, s in rows.all() if g is not None]
+
+    async def actor_rerun_outcomes(self, group_ids: Sequence[int]) -> dict[int, TaskStatus]:
+        """这几组演员任务里每位演员最近一次的状态."""
+        out: dict[int, TaskStatus] = {}
+        async with self._session() as session:
+            for chunk in chunks(sorted(group_ids)):
+                rows = await session.exec(
+                    select(func.json_extract(col(Task.payload), "$.actor_id"), col(Task.status))
+                    .where(col(Task.group_id).in_(chunk), col(Task.type) == TaskType.ACTOR_SCRAPE)
+                    .order_by(col(Task.id))
+                )
+                out.update({int(actor_id): status for actor_id, status in rows.all() if actor_id is not None})
+        return out
+
+    async def stale_actor_ids(self, before: datetime) -> list[int]:
+        """上次处理早于 ``before`` (或没处理过) 的演员 id, 升序."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Actor.id))
+                .where(or_(col(Actor.last_scraped_at).is_(None), col(Actor.last_scraped_at) < before))
+                .order_by(col(Actor.id))
+            )
+            return [i for i in rows.all() if i is not None]
+
+    async def actors_with_snapshots(self, actor_ids: Sequence[int], *, limit: int | None = None) -> list[int]:
+        """``actor_ids`` 里有资料站快照、离线重算处理得了的; ``limit``: 找到这么多位就停 (快照列很大, 只问「有没有」时不逐人读)."""
+        out: list[int] = []
+        async with self._session() as session:
+            for chunk in chunks(list(actor_ids)):
+                stmt = select(col(Actor.id)).where(col(Actor.id).in_(chunk), _has_profile_snapshot())
+                if limit is not None:
+                    stmt = stmt.limit(limit - len(out))
+                out.extend(i for i in (await session.exec(stmt)).all() if i is not None)
+                if limit is not None and len(out) >= limit:
+                    break
+        return sorted(out)
+
+    async def active_actor_ids(self) -> set[int]:
+        """有演员刮削在排队 / 运行的演员 id."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(func.json_extract(col(Task.payload), "$.actor_id")).where(
+                    col(Task.type) == TaskType.ACTOR_SCRAPE, col(Task.status).in_(_ACTIVE_STATUSES)
+                )
+            )
+            return {int(i) for i in rows.all() if i is not None}
+
+    async def recomputable_actor_ids(self) -> set[int]:
+        """有资料站快照、离线重算处理得了的演员 id (规则登记的「还没重跑」只数他们)."""
+        async with self._session() as session:
+            return {
+                i
+                for i in (await session.exec(select(col(Actor.id)).where(_has_profile_snapshot()))).all()
+                if i is not None
+            }
+
+    async def create_rerun_group(
+        self,
+        source: str,
+        rule_ids: Sequence[str],
+        tasks: Sequence[tuple[TaskType, dict[str, object]]],
+        *,
+        priority: int = 0,
+    ) -> int | None:
+        """建一个重跑分组并排上它的全部任务; 同一 ``source`` 还有没做完的返回 ``None``, 什么都不建.
+
+        判断、建组、入队在同一个写事务里: 新旧两个 worker 的钩子同时到只建出一组; 建到一半崩溃不会留下缺任务的组 (缺的会被当成做完了)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            if await _source_active(session, [source]):
+                return None
+            group = TaskGroup(
+                kind=TaskGroupKind.SYSTEM, title="", params={"source": source, "rule_change_ids": list(rule_ids)}
+            )
+            session.add(group)
+            await session.flush()
+            assert group.id is not None
+            group_id = group.id
+            created = await _insert_tasks(
+                session, [_PendingTask(t, _payload_dict(p), priority, None, group_id) for t, p in tasks]
+            )
+            if all(task.group_id != group_id for task in created):
+                await session.rollback()  # 全部复用了别处已排的: 不留空组
+                return None
+            await session.commit()
+        self._notify_groups([group_id])
+        return group_id
+
+    async def update_group_params(self, group_id: int, values: Mapping[str, object]) -> bool:
+        """往分组参数里并入 ``values``; 分组不存在返回假."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            group = await session.get(TaskGroup, group_id)
+            if group is None:
+                return False
+            await session.exec(
+                update(TaskGroup).where(col(TaskGroup.id) == group_id).values(params={**(group.params or {}), **values})
+            )
+            await session.commit()
+            return True

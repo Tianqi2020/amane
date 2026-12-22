@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -202,11 +203,13 @@ def _movie_change(rule_id: str) -> RuleChange:
     return RuleChange(id=rule_id, title="t", effective_at=_AT, commit="", subject="movie", rerun_task=TaskType.SCRAPE)
 
 
-async def _actor(repo: Repository, name: str = "虚构演员") -> int:
+async def _actor(repo: Repository, name: str = "虚构演员", *, snapshot: bool = True, at: datetime | None = None) -> int:
+    """``snapshot``: 有资料站快照 (离线重算只处理得了这种); ``at``: 上次处理的时刻."""
     from amane.db.models import Actor
 
+    raw = {"minnano": {"name": name}} if snapshot else {"sougouwiki": {"name": name}}
     async with repo._write_session() as session:
-        row = Actor(name=name)
+        row = Actor(name=name, raw=raw, last_scraped_at=at)
         session.add(row)
         await session.commit()
         await session.refresh(row)
@@ -227,10 +230,17 @@ async def test_order_is_movie_then_actor_then_facet(repo: Repository, lineage: L
     await _actor(repo)
     changes = (_movie_change("M1"), _actor_change("A1"), _facet("F1", "dedup"))
     rerun = _rerun(repo, lineage, *changes)
-    assert await rerun.queue() is None  # 影片登记还没重跑 (启动时 queue_rule_rerun 先排): 演员与分类都等
+    assert await rerun.queue() is None  # 影片登记还没重跑: 只排影片重算, 演员与分类都等
+    (recompute,) = await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
+    assert recompute.payload["rule_change_ids"] == ["M1"]
     assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE, TaskType.FACET_DEDUP]) == 0
-    await mark_rerun(lineage, ["M1"], run_id="r", task_id=None)
-    actor_group = await rerun.queue()
+    assert recompute.group_id is not None
+    await _finish_all(repo, recompute.group_id)
+    assert await rerun_rule_ids(lineage) == set()
+    await rerun.on_groups([recompute.group_id])
+    assert await rerun_rule_ids(lineage) == {"M1"}
+    (actor_task,) = await repo.find_tasks(task_types=[TaskType.ACTOR_SCRAPE])
+    actor_group = actor_task.group_id
     assert actor_group is not None
     tasks = await repo.find_tasks(group_id=actor_group)
     assert [t.type for t in tasks] == [TaskType.ACTOR_SCRAPE] and tasks[0].payload["offline"] is True
@@ -243,22 +253,276 @@ async def test_order_is_movie_then_actor_then_facet(repo: Repository, lineage: L
     assert len(facet_tasks) == 6  # 演员记完后接着排分类
 
 
+async def _run_actors(repo: Repository, group_id: int, failing: set[int]) -> None:
+    """跑完一组演员任务; ``failing`` 里的演员失败 (不盖处理时刻), 其余成功并盖章 (同 ``ActorScrapeHandler``)."""
+    for _ in await repo.find_tasks(group_id=group_id, statuses=[TaskStatus.QUEUED]):
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and claimed.id is not None
+        actor_id = int(claimed.payload["actor_id"])
+        if actor_id in failing:
+            await repo.fail_task(claimed.id, error="boom")
+        else:
+            await repo.mark_actor_scraped(actor_id)
+            await repo.complete_task(claimed.id, {})
+
+
 @pytest.mark.asyncio
-async def test_failed_actor_group_blocks_facets_this_run_and_is_not_requeued(
+async def test_a_few_failed_actors_are_recorded_and_do_not_hold_up_facets(
     repo: Repository, lineage: LineageStore
 ) -> None:
+    """(整批审查 必须改 4) 一条演员任务失败: 照样记已重跑、列出失败的人, 分类接着排; 下次启动不再全体重排."""
+    await _movie(repo)
+    bad = await _actor(repo, "虚构演员乙")
+    for name in ("虚构演员甲", "虚构演员丙"):
+        await _actor(repo, name)
+    rerun = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
+    group = await rerun.queue()
+    assert group is not None and len(await repo.find_tasks(group_id=group)) == 3
+    await _run_actors(repo, group, {bad})
+    await rerun.on_groups([group])
+    assert await rerun_rule_ids(lineage) == {"A1"}
+    row = await repo.get_task_group(group)
+    assert row is not None and row.params["failed_actors"] == [{"id": bad, "name": "虚构演员乙"}]
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
+    restarted = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
+    await restarted.queue()
+    assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == 3
+
+
+@pytest.mark.asyncio
+async def test_when_most_actors_fail_facets_go_on_and_the_next_start_retries_only_those(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    await _movie(repo)
+    ids = [await _actor(repo, f"虚构演员{i}") for i in range(12)]
+    changes = (_actor_change("A1"), _facet("F1", "dedup"))
+    rerun = _rerun(repo, lineage, *changes)
+    group = await rerun.queue()
+    assert group is not None
+    await _run_actors(repo, group, set(ids[2:]))
+    await rerun.on_groups([group])
+    assert await rerun_rule_ids(lineage) == set()  # 不是个别失败: 不记
+    facets = await repo.find_tasks(task_types=[TaskType.FACET_DEDUP])
+    assert len(facets) == 6  # 也不挡住分类
+    await rerun.on_groups([group])
+    assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == 12  # 同一次运行里不反复重排
+    assert facets[0].group_id is not None
+    await _finish_all(repo, facets[0].group_id)
+    await rerun.on_groups([facets[0].group_id])
+    again = await _rerun(repo, lineage, *changes).queue()  # 下次启动
+    assert again is not None and again != group
+    retried = await repo.find_tasks(group_id=again)
+    assert sorted(int(t.payload["actor_id"]) for t in retried) == ids[2:]
+    await _run_actors(repo, again, set())
+    await _rerun(repo, lineage, *changes).on_groups([again])
+    assert await rerun_rule_ids(lineage) == {"A1", "F1"}
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
+
+
+@pytest.mark.asyncio
+async def test_only_actors_processed_before_the_rule_with_a_profile_snapshot_are_queued(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    """只排处理时刻早于规则生效的; 没有资料站快照的离线重算处理不了, 不排、也不让「还有没跑完的」一直成立."""
+    await _movie(repo)
+    never = await _actor(repo, "没处理过的")
+    old = await _actor(repo, "旧的", at=_AT - timedelta(days=1))
+    await _actor(repo, "已按新规则处理的", at=_AT + timedelta(hours=1))
+    await _actor(repo, "没有资料站快照的", snapshot=False)
+    rerun = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
+    group = await rerun.queue()
+    assert group is not None
+    tasks = await repo.find_tasks(group_id=group)
+    assert sorted(int(t.payload["actor_id"]) for t in tasks) == [never, old]
+    await _run_actors(repo, group, set())
+    await rerun.on_groups([group])
+    assert await rerun_rule_ids(lineage) == {"A1"}
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
+
+
+@pytest.mark.asyncio
+async def test_no_actor_to_process_marks_and_goes_straight_to_facets(repo: Repository, lineage: LineageStore) -> None:
+    await _movie(repo)
+    await _actor(repo, "没有资料站快照的", snapshot=False)
+    rerun = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
+    group = await rerun.queue()
+    assert await rerun_rule_ids(lineage) == {"A1"}
+    assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == 0
+    assert group is not None and len(await repo.find_tasks(group_id=group, task_types=[TaskType.FACET_DEDUP])) == 6
+
+
+@pytest.mark.asyncio
+async def test_an_actor_already_queued_elsewhere_is_waited_for(repo: Repository, lineage: LineageStore) -> None:
+    """演员已有别处排的刮削: 入队层会复用那条, 不在本组里; 等它跑完再收尾, 没跑成就补排."""
+    await _movie(repo)
+    shared, own = await _actor(repo, "甲"), await _actor(repo, "乙")
+    other = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "", {})
+    await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": shared}], priority=-5, group_id=other.id)
+    rerun = _rerun(repo, lineage, _actor_change("A1"))
+    group = await rerun.queue()
+    assert group is not None
+    assert [int(t.payload["actor_id"]) for t in await repo.find_tasks(group_id=group)] == [own]
+    await _run_actors(repo, group, set())
+    await rerun.on_groups([group])
+    assert await rerun_rule_ids(lineage) == set()  # 甲还在别的组里排队
+    assert other.id is not None
+    await _run_actors(repo, other.id, {shared})
+    await rerun.on_groups([other.id])
+    retried = await repo.find_tasks(task_types=[TaskType.ACTOR_SCRAPE], statuses=[TaskStatus.QUEUED])
+    assert [int(t.payload["actor_id"]) for t in retried] == [shared]
+
+
+@pytest.mark.asyncio
+async def test_rebuilding_the_worker_while_the_recompute_runs_loses_nothing(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    """(整批审查 必须改 3) 影片重算期间改设置会重建 worker, 钩子换成新的实例: 推迟的演员与分类照样在重算结束后排上."""
+    await _movie(repo)
+    await _actor(repo)
+    changes = (_movie_change("M1"), _actor_change("A1"), _facet("F1", "dedup"))
+    await _rerun(repo, lineage, *changes).queue()
+    (recompute,) = await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
+    assert recompute.group_id is not None
+    await _finish_all(repo, recompute.group_id)
+    await _rerun(repo, lineage, *changes).on_groups([recompute.group_id])  # 新实例
+    (actor_task,) = await repo.find_tasks(task_types=[TaskType.ACTOR_SCRAPE])
+    assert actor_task.group_id is not None
+    await _run_actors(repo, actor_task.group_id, set())
+    await _rerun(repo, lineage, *changes).on_groups([actor_task.group_id])  # 又换一次
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
+
+
+@pytest.mark.asyncio
+async def test_restart_right_after_a_group_finished_records_it_without_running_it_again(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    """(整批审查 建议改 2) 任务刚全部做完、分组通知还没到就重启: 启动时直接补记, 不整组重跑."""
+    await _movie(repo)
+    await _actor(repo)
+    changes = (_movie_change("M1"), _actor_change("A1"), _facet("F1", "dedup"))
+    await _rerun(repo, lineage, *changes).queue()
+    (recompute,) = await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
+    assert recompute.group_id is not None
+    await _finish_all(repo, recompute.group_id)
+    actor_group = await _rerun(repo, lineage, *changes).queue()  # 重启: 通知没到
+    assert await rerun_rule_ids(lineage) == {"M1"} and actor_group is not None
+    await _finish_all(repo, actor_group)  # 没盖处理时刻 (处理器跳过的): 任务做完了就不再排
+    facet_group = await _rerun(repo, lineage, *changes).queue()
+    assert await rerun_rule_ids(lineage) == {"M1", "A1"} and facet_group is not None
+    await _finish_all(repo, facet_group)
+    assert await _rerun(repo, lineage, *changes).queue() is None
+    assert await rerun_rule_ids(lineage) == {"M1", "A1", "F1"}
+    counts = [await repo.count_tasks(task_types=[t]) for t in (TaskType.RECOMPUTE, TaskType.ACTOR_SCRAPE)]
+    assert counts == [1, 1] and await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
+
+
+@pytest.mark.asyncio
+async def test_movie_rerun_waits_for_a_running_recompute_and_is_queued_when_it_ends(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    """(整批审查 建议改 6) 启动时已有用户手动的重算在排队: 它结束的分组通知里就补排影片重跑, 不等下次启动."""
+    await _movie(repo)
+    group = await repo.create_task_group(TaskGroupKind.RECOMPUTE, "", {})
+    manual = await repo.create_task_if_none_active(TaskType.RECOMPUTE, RecomputePayload(scope="all"), group_id=group.id)
+    assert manual is not None and group.id is not None
+    rerun = _rerun(repo, lineage, _movie_change("M1"))
+    await rerun.queue()
+    assert await repo.count_tasks(task_types=[TaskType.RECOMPUTE]) == 1
+    await _finish_all(repo, group.id)
+    await rerun.on_groups([group.id])
+    queued = await repo.find_tasks(task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED])
+    assert [t.payload["rule_change_ids"] for t in queued] == [["M1"]]
+    assert await rerun_rule_ids(lineage) == set()  # 手动那次没有替登记重跑, 不能拿它记
+
+
+@pytest.mark.asyncio
+async def test_failed_movie_recompute_waits_for_the_next_start_and_continues_the_same_run(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    """重算被打断 / 取消: 同一次运行里不反复重排; 下次启动从它记下的位置接着做 (规则与代码都没变时), 不从头再算."""
+    from amane.lineage import recompute as store_api
+
+    await _movie(repo)
+    changes = (_movie_change("M1"), _facet("F1", "dedup"))
+    rerun = _rerun(repo, lineage, *changes)
+    await rerun.queue()
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id is not None and claimed.group_id is not None
+    await store_api.save_run(
+        lineage,
+        run_id="run1",
+        scope="all",
+        params={"rule_change_ids": ["M1"]},
+        state="interrupted",
+        total=10,
+        done=4,
+        counts={"done": 4},
+        last_id=4,
+        task_id=claimed.id,
+    )
+    await repo.fail_task(claimed.id, error="重启")
+    await rerun.on_groups([claimed.group_id])
+    assert await repo.count_tasks(task_types=[TaskType.RECOMPUTE]) == 1
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 0
+    await _rerun(repo, lineage, *changes).queue()  # 下次启动
+    (again,) = await repo.find_tasks(task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED])
+    assert again.payload["run_id"] == "run1" and again.payload["rule_change_ids"] == ["M1"]
+
+
+@pytest.mark.asyncio
+async def test_next_start_after_a_facet_failure_runs_only_what_is_missing(
+    repo: Repository, lineage: LineageStore
+) -> None:
+    await _movie(repo)
+    changes = (_facet("N1", "dedup"),)
+    group_id = await _rerun(repo, lineage, *changes).queue()
+    assert group_id is not None
+    failed: dict | None = None
+    for index in range(6):
+        claimed = await repo.claim_next_task()
+        assert claimed is not None and claimed.id is not None
+        if index == 2:
+            failed = claimed.payload
+            await repo.fail_task(claimed.id, error="boom")
+        else:
+            await repo.complete_task(claimed.id, {})
+    rerun = _rerun(repo, lineage, *changes)
+    await rerun.on_groups([group_id])
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
+    again = await rerun.queue()
+    assert again is not None
+    assert [t.payload for t in await repo.find_tasks(group_id=again)] == [failed]
+    await _finish_all(repo, again)
+    await _rerun(repo, lineage, *changes).on_groups([again])
+    assert await rerun_rule_ids(lineage) == {"N1"}
+
+
+@pytest.mark.asyncio
+async def test_group_notifications_never_load_whole_groups(
+    repo: Repository, lineage: LineageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(整批审查 建议改 7) 通知很频繁 (每 1.5 秒一次): 演员在跑时只数数, 不把几千条任务读出来."""
     await _movie(repo)
     await _actor(repo)
     rerun = _rerun(repo, lineage, _actor_change("A1"), _facet("F1", "dedup"))
     group = await rerun.queue()
     assert group is not None
-    claimed = await repo.claim_next_task()
-    assert claimed is not None and claimed.id is not None
-    await repo.fail_task(claimed.id, error="boom")
+
+    async def forbidden(*_args: object, **_kwargs: object) -> list:
+        raise AssertionError("分组通知里不读整组任务")
+
+    monkeypatch.setattr(repo, "find_tasks", forbidden)
+    monkeypatch.setattr(repo, "stale_actor_ids", forbidden)
     await rerun.on_groups([group])
-    assert await rerun_rule_ids(lineage) == set()
-    assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == 1  # 不在同一次运行里反复重排
-    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 0
+
+
+@pytest.mark.asyncio
+async def test_two_hooks_at_once_queue_one_facet_group(repo: Repository, lineage: LineageStore) -> None:
+    """重建 worker 时新旧两个钩子可能同时收到通知: 判断与建组在同一个写事务里, 只建出一组."""
+    await _movie(repo)
+    changes = (_facet("F1", "dedup"),)
+    await asyncio.gather(*(_rerun(repo, lineage, *changes).on_groups([]) for _ in range(4)))
+    assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
 
 
 @pytest.mark.asyncio
