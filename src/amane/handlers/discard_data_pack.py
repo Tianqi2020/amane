@@ -220,13 +220,17 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
         todo: list[DiscardedArchive] = []
         for archive in record.archives:
             check = await asyncio.to_thread(check_archive, archive.archive_path, config.archive_root, probe)
-            if check.state is not ArchiveState.PRESENT or not await asyncio.to_thread(
+            in_place = check.state is ArchiveState.PRESENT and check.path == archive.archive_path
+            if not in_place or not await asyncio.to_thread(
                 _within_root, Path(archive.archive_path), config.archive_root
             ):
                 all_present = False
                 result.skipped += 1
                 self._note(
-                    result, film, archive.archive_path, "压缩包不在当前待上传目录里 (或所在位置连不上), 没有补写"
+                    result,
+                    film,
+                    archive.archive_path,
+                    "压缩包不在弃置时的位置, 或不在当前等待上传文件夹里 (也可能连不上), 没有补写",
                 )
             elif archive.data_path and await asyncio.to_thread(Path(archive.data_path).is_file):
                 result.already += 1

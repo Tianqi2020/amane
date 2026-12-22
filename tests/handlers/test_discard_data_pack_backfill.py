@@ -100,3 +100,20 @@ async def test_backfill_adopts_a_data_pack_left_without_a_record(
 
     assert run.result is not None and run.result.skipped == 0 and run.result.written == 0
     assert DiscardRecord.model_validate((await case.refreshed()).discard).archives[0].data_path == str(pack)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_backfill_skips_an_archive_that_only_sits_in_another_folder(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    """rar 从 115 取回后放在别的子文件夹: 算还在, 但不往登记的旧位置写包 (那里没有 rar)."""
+    case = await _make(repo, tmp_path, fake_rar)
+    await _discard_without_pack(case)
+    [archive] = case.archives()
+    (case.root / "fetched").mkdir()
+    archive.rename(case.root / "fetched" / archive.name)
+
+    run = await DiscardDataPackHandler(case.repo, case.hot).handle(DiscardDataPackPayload())
+
+    assert run.result is not None and run.result.written == 0 and run.result.skipped == 1
+    assert not list(case.root.rglob("*.data"))
