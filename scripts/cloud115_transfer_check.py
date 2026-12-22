@@ -28,7 +28,7 @@ async def main() -> int:
     args = parser.parse_args()
     session = load_session(args.data_dir)
     if session is None:
-        print("还没登录 115")
+        print("还没登录 115")  # noqa: T201
         return 2
     config = tomllib.loads((args.data_dir / "config.toml").read_text(encoding="utf-8")).get("cloud115", {})
     proxy = None if args.direct else args.proxy or config.get("proxy") or None
@@ -47,7 +47,7 @@ async def main() -> int:
         await http.close()
         await web.close()
     for step in report.steps:
-        print("通过" if step.ok else "失败", step.name, step.detail, sep=" | ")
+        print("通过" if step.ok else "失败", step.name, step.detail, sep=" | ")  # noqa: T201
     return 0 if report.ok else 1
 
 
