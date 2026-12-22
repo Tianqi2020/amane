@@ -134,6 +134,12 @@ async def test_past_failures_are_noted_from_the_source_library(repo: Repository,
         await store.close()
 
 
+async def test_startup_check_does_not_create_the_source_library(repo: Repository, tmp_path: Path) -> None:
+    path = tmp_path / "sources" / "sources.db"
+    assert await note_past_first_fetch_failures(repo, SourcesStore(path), [SITE]) == 0
+    assert not path.exists()
+
+
 async def test_blocked_site_is_probed_by_one_actor_until_it_recovers(repo: Repository) -> None:
     ids = [await _actor(repo, name) for name in "甲乙丙丁"]
     await repo.note_actor_sites_never_fetched({(i, SITE): NOW for i in ids})

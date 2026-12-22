@@ -47,6 +47,7 @@ from compression import zstd
 from contextlib import suppress
 from datetime import UTC, datetime
 from itertools import pairwise
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import aiosqlite
@@ -60,8 +61,6 @@ from .pages import sha256_hex
 from .safeopen import DatabaseUnavailable, OpenBackoff, open_guarded
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from ..aggregate.models import FetchAttempt, SiteObservation
     from ..crawlers.http import CapturedPage
     from .pages import RawPageStore
@@ -583,7 +582,11 @@ class SourcesStore:
             return {}
 
     async def last_actor_attempts(self) -> dict[tuple[int, str], tuple[str, datetime]]:
-        """(fork) 每位演员每站最近一次没取到资料的尝试: (演员, 站) → (``miss`` / ``error`` / ``http_error``, 时刻); 库不可用 / 出错返回空."""
+        """(fork) 每位演员每站最近一次没取到资料的尝试: (演员, 站) → (``miss`` / ``error`` / ``http_error``, 时刻); 库不可用 / 出错返回空.
+
+        启动时调用: 还没有来源库文件时直接返回空, 不为查询去建库."""
+        if self._conn is None and not Path(self._db_path).exists():
+            return {}
         try:
             conn = await self.connection()
             async with conn.execute(
