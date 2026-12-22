@@ -137,6 +137,8 @@ class SeriesWork(BaseModel):
     下架片的配信封面常被换成占位图, 同号通販行的封面可能还在."""
     still_sets: list[list[str]] = Field(default_factory=list)
     """各来源行给的剧照网址, 每行一组 (组内按序号), 只给系列图片缓存用, 不落库."""
+    dvd_covers: list[str] = Field(default_factory=list)
+    """(fork) 同一部片的 DVD 封套候选 (``series_dvd_covers.py``), 只在封面是竖图时试, 只给系列图片缓存用, 不落库."""
 
     def covers(self) -> list[str]:
         """``cover_url`` 与 ``cover_candidates`` 去重后的封面候选, 保持顺序."""

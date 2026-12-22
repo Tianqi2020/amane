@@ -69,6 +69,7 @@ from ..aggregate.stale import (
 )
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.actor.base import film_window_start, known_site_ids, searched_urls  # (fork, Q230)
+from ..crawlers.actor.known_person import known_person  # (fork)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
@@ -110,6 +111,8 @@ from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_f
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_first_fetch import note_first_fetches  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
+from .actor_known_person import known_person_of  # (fork)
+from .actor_minnano_overview import add_stored_minnano_overview  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -651,9 +654,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 作品表分页的站 (minnano / javdb) 为覆盖库里最早一部影片的日期多翻页 (最多 ``MAX_EXTRA_FILM_PAGES`` 页, 见 crawlers/actor/base.py)
             own_films = await self._repo.get_actor_film_refs(actor.id or payload.actor_id)
             film_window_start.set(own_films.dates[0] if own_films.dates else None)
-        # (fork) wikidata 按编号查人: 把库里已知的 Q 号 / FANZA 女优编号交给它 (没有编号它不发请求)
-        if SiteName.WIKIDATA in (*sites, *deferred) and actor.id is not None:
+        # (fork) 按编号查人的站 (wikidata、tmdb): 把库里已知的编号交给它们
+        if {SiteName.WIKIDATA, SiteName.TMDB}.intersection((*sites, *deferred)) and actor.id is not None:
             known_site_ids.set(known_ids_for(actor.provider_ids, await self._repo.get_actor_site_ids(actor.id)))
+        known_person.set(
+            known_person_of(actor, names, locked=locked_fields_of(actor))
+        )  # (fork) 按名字查人时排除同名的别人
 
         await _fetch_phase(sites)
 
@@ -753,6 +759,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 
+        if SiteName.MINNANO.value in cache_hits | stale_fallback:  # (fork) 旧快照没取过的经历从留存的演员页补
+            await add_stored_minnano_overview(results, payload.actor_id, actor.raw)
         # (fork) minnano 「別名」行里的作品名入库时空格已收掉: 用第一层留存的演员页原文重新认, 走缓存 / 退回旧快照的结果也剔掉
         minnano_titles = await stored_minnano_work_titles(payload.actor_id, actor.raw)
         if minnano_titles and (minnano_meta := results.get(SiteName.MINNANO)) is not None:
@@ -1588,7 +1596,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
 
 def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:
-    """(fork) 这位演员已知的站点编号 (给 wikidata 查人): ``wikidata`` 的 Q 号与 ``fanza`` 女优编号.
+    """(fork) 这位演员已知的站点编号 (给 wikidata 与 tmdb 查人): ``wikidata`` 的 Q 号、``fanza`` 女优编号与 ``tmdb`` 人物编号.
 
     FANZA 编号先取演员档案里记的 (取自 wikipedia 快照的 P9781), 没有再取影片署名里 DMM 给的 (只有一个编号才用: 两个以上是实体里混了同名的人);
     r18dev 的编号对应没逐一核对, 不用."""
@@ -1602,6 +1610,8 @@ def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str,
         fanza = next(iter(dmm)) if len(dmm) == 1 else None
     if fanza:
         out["fanza"] = fanza
+    if tmdb := normalize_id("tmdb", (provider_ids or {}).get("tmdb")):
+        out["tmdb"] = tmdb
     return out
 
 

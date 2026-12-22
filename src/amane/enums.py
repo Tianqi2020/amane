@@ -75,6 +75,7 @@ class SiteName(StrEnum):
     STASHDB = "stashdb"  # (fork) stash-box 来源 (StashDB)
     SURUGAYA = "surugaya"  # (fork) surugaya 兜底来源
     THEPORNDB = "theporndb"
+    TMDB = "tmdb"  # (fork) TMDB 官方接口, 只作演员来源 (主要补简介)
     WAAP = "waap"
     WAYBACK_DMM = "wayback_dmm"
     WAYBACK_MGSTAGE = "wayback_mgstage"  # (fork) 网页存档里的 MGS 旧详情页 (只补片长)
