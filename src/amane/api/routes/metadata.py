@@ -1,6 +1,6 @@
 import asyncio
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 from ...aggregate import compute_merge_updates
 from ...db.completeness import CompletenessState, actors_unknown, downloaded_items, resource_keys
 from ...db.completeness import evaluate as completeness_states
-from ...db.discard import DiscardRecord
+from ...db.discard import DiscardedCountMismatch, DiscardRecord, PackFile
 from ...db.embeddings import EmbeddingKind
 from ...db.models import (
     MediaFile,
@@ -26,13 +26,27 @@ from ...db.models import (
 from ...db.repo_types import MANUAL_FIELD_SOURCE, WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
 from ...enums import CompletenessItem, MetadataField
-from ...handlers import DiscardMovieNfoPayload, DiscardPayload, DiscardRestorePayload, ScrapePayload
+from ...handlers import (
+    DiscardDataPackPayload,
+    DiscardMovieNfoPayload,
+    DiscardPayload,
+    DiscardRestorePayload,
+    ScrapePayload,
+)
 from ...handlers.scrape import pick_bound_file
 from ...javlibrary_sync.codes import number_key
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
 from ...media.cover_orient import crop_source
+from ...media.discard_data import (
+    DeleteStores,
+    DiscardedDeleteUnavailable,
+    delete_discarded_data,
+    discarded_films,
+    ids_digest,
+)
+from ...media.discard_internal import pending_internal_packs, restore_pending_internal
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import ResourceStore
 from ...media.user_import import import_upload
@@ -52,6 +66,11 @@ from ..models import (
     CropPosterRequest,
     DiscardArchiveStatus,
     DiscardBatchSkipped,
+    DiscardedDataDeleteRequest,
+    DiscardedDataDeleteResponse,
+    DiscardedDataSummaryResponse,
+    DiscardInternalRestoreResponse,
+    DiscardPackStatus,
     DiscardRestoreMode,
     DiscardSkipReason,
     FilePhaseSummary,
@@ -89,13 +108,16 @@ from ..models import (
 from ..models.performer_flag import PerformerFlagInfo  # (fork)
 from ..support.costars import costar_item
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
+from ..support.holds import require_not_held
 from ..support.metadata_filters import MetadataFilters, parse_metadata_filters, require_known_definition
 from ..support.performer_flag import flag_info  # (fork)
 from ..support.site_dedupe import recent_ok_indexes
 from .saved_queries import resolve_saved_query_id_subquery
 
 if TYPE_CHECKING:
+    from ...app.runtime import AppRuntime
     from ...db.repo_types import MetadataFields
+    from ...db.repository import Repository
 
 logger = structlog.get_logger()
 
@@ -110,12 +132,14 @@ async def build_metadata_responses(
     favorites = await favorited_ids(repo, config.hot, [m.id for m in items if m.id is not None])
     flags = await repo.movie_performer_flags([m.id for m in items if m.id is not None])  # (fork)
     obtained = await _ObtainedImages.load(repo, config, items)  # (fork)
+    on_hold = await repo.marked_numbers([m.number for m in items])  # (fork)
     responses: list[MetadataListItem] = []
     for m in items:
         summary = summaries.get(m.id) if m.id is not None else None
         missing, missing_source_none = _completeness_marks(m, config.hot.completeness.required, obtained)
         response = to_resp(MetadataListItem, m).model_copy(
             update={
+                "held": m.number in on_hold,  # (fork)
                 "is_favorite": m.id is not None and m.id in favorites,
                 "missing": missing,
                 "missing_source_none": missing_source_none,
@@ -215,7 +239,9 @@ async def list_metadata(
         int | None,
         Query(ge=0, le=0xFFFFFFFF, description="sort_by=random 时的随机种子, 32 位无符号; 该排序必须提供"),
     ] = None,
+    processing_hold: Annotated[bool | None, Query(description="(fork) true: 只看暂停处理的影片")] = None,
 ) -> MetadataListResponse:
+    held_ids = await repo.marked_metadata_ids() if processing_hold else None
     definition = require_known_definition(filters.definition)
     missing_items = filters.missing_items(config.hot.completeness.required)
     id_subquery_sql = None
@@ -238,6 +264,7 @@ async def list_metadata(
             id_subquery_sql=id_subquery_sql,
             offset=offset,
             limit=limit,
+            held_ids=held_ids,
         )
     # 随机顺序必须由调用方给种子: 每次都换种子会让翻页与滚动加载重复取到同一条.
     # 语义参数出现时排序被接管, 种子即使缺失也不构成错误.
@@ -247,6 +274,7 @@ async def list_metadata(
         keyword=search,
         offset=offset,
         limit=limit,
+        ids=held_ids,  # (fork)
         sort_by=sort_by,
         order=order,
         actor_ids=filters.actor_id,
@@ -260,7 +288,7 @@ async def list_metadata(
         library_ids=filters.library_id,
         has_files=filters.has_files,
         has_subtitle=filters.has_subtitle,
-        discarded=filters.discarded,
+        discarded=filters.effective_discarded(search),
         vr=filters.vr,
         mosaic=filters.mosaic,
         uncensored=filters.uncensored,
@@ -298,14 +326,16 @@ async def _semantic_list(
     id_subquery_sql: str | None,
     offset: int,
     limit: int,
+    held_ids: list[int] | None = None,
 ) -> MetadataListResponse:
     """语义参数出现时接管排序: 候选集来自同一套筛选, 返回结构与普通列表一致."""
     service = runtime.semantic
     if service is None or not service.enabled:
         raise HTTPException(status_code=503, detail="语义检索未启用")
     allowed_ids = None
-    if filters.active or search:
+    if filters.active or search or held_ids is not None:
         allowed_ids = await repo.list_metadata_ids(
+            ids=held_ids,
             keyword=search,
             actor_ids=filters.actor_id,
             director_ids=filters.director_id,
@@ -318,7 +348,7 @@ async def _semantic_list(
             library_ids=filters.library_id,
             has_files=filters.has_files,
             has_subtitle=filters.has_subtitle,
-            discarded=filters.discarded,
+            discarded=filters.effective_discarded(search, semantic_query),
             vr=filters.vr,
             mosaic=filters.mosaic,
             uncensored=filters.uncensored,
@@ -548,6 +578,7 @@ async def get_metadata(
     missing, missing_source_none = _completeness_marks(metadata, required, obtained)
     unknown = actors_unknown(metadata)  # (fork)
     return MetadataDetailResponse(
+        internal_restore_pending=metadata.discarded_at is None and bool(await pending_internal_packs(repo, metadata)),
         completeness=[
             CompletenessEntry(
                 item=item,
@@ -570,6 +601,7 @@ async def get_metadata(
                 ),
                 "is_favorite": metadata_id in favorites,
                 "performer_flag": await _performer_flag_of(repo, metadata_id),  # (fork)
+                "held": bool(await repo.marked_numbers([metadata.number])),  # (fork)
             }
         ),
         files=[to_media_file_response(f, metadata.content_type) for f in files],
@@ -621,6 +653,98 @@ async def set_metadata_locks(metadata_id: int, req: MetadataLocksRequest, repo: 
     return to_resp(MetadataResponse, metadata)
 
 
+_DISCARD_BUSY_TYPES = (
+    TaskType.DISCARD,
+    TaskType.DISCARD_RESTORE,
+    TaskType.DISCARD_DATA_PACK,
+    TaskType.TEST_MODE_UNDO,
+)
+
+
+async def _refuse_if_discard_busy(repo: Repository, film_ids: set[int]) -> None:
+    """(fork) 这些片有排队或运行中的弃置 / 撤销任务, 或有补写 / 测试撤回任务时 409: 删除和它们并发会丢数据."""
+    tasks = await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=_DISCARD_BUSY_TYPES, limit=1000
+    )
+    for task in tasks:
+        if task.type in (TaskType.DISCARD, TaskType.DISCARD_RESTORE):
+            if (task.payload or {}).get("metadata_id") in film_ids:
+                raise HTTPException(status_code=409, detail="这部片有弃置或撤销任务在排队或运行, 请等它结束")
+        else:
+            raise HTTPException(
+                status_code=409, detail="有补写弃置包或测试模式撤回任务在排队或运行, 请等它结束或在任务页取消"
+            )
+
+
+def _delete_stores(runtime: AppRuntime) -> DeleteStores:
+    return DeleteStores(lineage=runtime.lineage_store, sources=runtime.sources_store)
+
+
+@router.get("/discarded-data/summary")
+async def discarded_data_summary(repo: RepoDep) -> DiscardedDataSummaryResponse:
+    """(fork) 删除全部前的确认信息: 弃置片数量与它们 id 的摘要 (请求里原样带回)."""
+    films = await discarded_films(repo)
+    return DiscardedDataSummaryResponse(count=len(films), ids_digest=ids_digest(m.id or 0 for m in films))
+
+
+@router.delete("/discarded-data")
+async def delete_all_discarded_data(
+    req: DiscardedDataDeleteRequest, repo: RepoDep, runtime: RuntimeDep
+) -> DiscardedDataDeleteResponse:
+    """(fork) 删除全部弃置片的项目数据: 主库影片与关联、第二层记录、第一层专属快照与原始页面、数据目录里的缓存文件.
+
+    **不动 NAS / 115 上的任何文件** (视频、字幕、rar、``.data`` / ``.internal``、NFO、图片都留着); 不能恢复
+    (本机 ``archive/`` 里留有 jsonl 备份). ``confirm`` 须等于弃置片数量, ``ids_digest`` 须等于摘要接口给的值, 对不上 409.
+    这些片有排队 / 运行中的相关任务 409; 第一层或第二层不可写 503; 什么都不删.
+    必须声明在 ``/{metadata_id}`` 之前, 否则 ``discarded-data`` 会被当成影片 ID.
+    """
+    try:
+        expected = int(req.confirm.strip())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="confirm 须是弃置片数量 (整数)") from None
+    await _refuse_if_discard_busy(repo, {m.id or 0 for m in await discarded_films(repo)})
+    return await _run_delete(repo, runtime, expect_count=expected, expect_digest=req.ids_digest)
+
+
+async def _run_delete(
+    repo: Repository,
+    runtime: AppRuntime,
+    *,
+    metadata_id: int | None = None,
+    expect_count: int | None = None,
+    expect_digest: str | None = None,
+) -> DiscardedDataDeleteResponse:
+    try:
+        report = await delete_discarded_data(
+            repo,
+            runtime.resource_store,
+            _delete_stores(runtime),
+            metadata_id=metadata_id,
+            expect_count=expect_count,
+            expect_digest=expect_digest,
+        )
+    except DiscardedCountMismatch as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}; 请刷新后重新确认") from exc
+    except DiscardedDeleteUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return DiscardedDataDeleteResponse(**asdict(report))
+
+
+@router.delete("/{metadata_id}/discarded-data")
+async def delete_discarded_data_of(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) -> DiscardedDataDeleteResponse:
+    """(fork) 删除一部弃置片的项目数据 (范围与不动 NAS / 115 同 ``DELETE /metadata/discarded-data``). 没弃置的片 409, 不存在 404."""
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    if metadata.discarded_at is None:
+        raise HTTPException(status_code=409, detail="这部片没有被弃置, 只有弃置片的数据可以单独删除")
+    await _refuse_if_discard_busy(repo, {metadata_id})
+    response = await _run_delete(repo, runtime, metadata_id=metadata_id)
+    if response.deleted == 0:  # 判定之后被撤销弃置或已被删
+        raise HTTPException(status_code=409, detail="这部片已不是弃置状态, 没有删除任何数据")
+    return response
+
+
 @router.delete("/{metadata_id}", status_code=204)
 async def delete_metadata(metadata_id: int, repo: RepoDep) -> None:
     deleted = await repo.delete_metadata(metadata_id)
@@ -649,6 +773,7 @@ async def import_metadata_image(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
+    await require_not_held(repo, metadata_id)  # (fork) 暂停处理
     try:
         url = await import_upload(runtime.resource_store, file, kind=kind)
     except ValueError as e:
@@ -704,6 +829,7 @@ async def crop_poster_from_thumb(
     metadata = await repo.get_metadata(metadata_id)
     if metadata is None:
         raise HTTPException(status_code=404, detail="影片不存在")
+    await require_not_held(repo, metadata_id)  # (fork) 暂停处理
     if not metadata.thumb_urls:
         raise HTTPException(status_code=400, detail="无封面图可裁切")
 
@@ -831,13 +957,27 @@ async def _merge_preset_reasons(config: ConfigDep, runtime: RuntimeDep, presets:
         await runtime.apply_rebuild()
 
 
-async def _archive_checks(record: DiscardRecord, archive_root: str, probe: RootProbe) -> list[ArchiveCheck]:
+async def _archive_checks(
+    repo: RepoDep, record: DiscardRecord, archive_root: str, probe: RootProbe
+) -> list[ArchiveCheck]:
     """逐个压缩包判断状态; ``probe`` 在一个请求内共用, 盘符 / 共享根 / 等待上传文件夹的可达性只判一次."""
-    return [await asyncio.to_thread(check_archive, a.archive_path, archive_root, probe) for a in record.archives]
+    known = await repo.discard_pack_files([a.archive_path for a in record.archives])  # (fork) 换了位置的要核对大小
+    return [
+        await asyncio.to_thread(
+            check_archive, a.archive_path, archive_root, probe, size=known.get(a.archive_path, PackFile()).size
+        )
+        for a in record.archives
+    ]
 
 
 async def _plan_restore(
-    metadata: Metadata, mode: DiscardRestoreMode, archive_root: str, probe: RootProbe, *, has_video: bool = False
+    repo: RepoDep,
+    metadata: Metadata,
+    mode: DiscardRestoreMode,
+    archive_root: str,
+    probe: RootProbe,
+    *,
+    has_video: bool = False,
 ) -> bool:
     """单部与批量撤销共用的逐部判断, 返回 ``clear_only`` (真 = 只清除弃置状态, 假 = 解压放回); 不能办的抛 ``_Refusal``.
 
@@ -852,7 +992,7 @@ async def _plan_restore(
             # 记录坏了就不知道压缩包在哪, 不替用户决定清除; 要清除须显式只清状态 (单部请求 clear_only).
             raise _Refusal(DiscardSkipReason.RECORD_CORRUPT, 409, "弃置记录已损坏, 只能清除弃置状态") from exc
         return True
-    checks = await _archive_checks(record, archive_root, probe)
+    checks = await _archive_checks(repo, record, archive_root, probe)
     # 判不了的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失: 缺失会引到「只清状态」,
     # 记录一丢压缩包就没人指向了.
     for archive, check in zip(record.archives, checks, strict=True):
@@ -873,7 +1013,7 @@ async def _plan_restore(
             raise _Refusal(
                 DiscardSkipReason.ARCHIVE_PRESENT,
                 409,
-                "压缩包仍在原位置, 只清除弃置状态会让它没有记录指向; 请直接撤销弃置放回",
+                "压缩包还在, 只清除弃置状态会让它没有记录指向; 请直接撤销弃置放回",
             )
         return True
     if not any(present):
@@ -1014,6 +1154,48 @@ async def revoke_costar(metadata_id: int, req: MetadataCostarRevokeRequest, repo
     return await list_costars(metadata_id, repo)
 
 
+async def _pack_status(
+    path: str | None,
+    fingerprint: str | None,
+    key_id: str | None,
+    archive_root: str,
+    probe: RootProbe,
+    known: Mapping[str, PackFile],
+) -> DiscardPackStatus | None:
+    if path is None:
+        return None
+    check = await asyncio.to_thread(check_archive, path, archive_root, probe, size=known.get(path, PackFile()).size)
+    return DiscardPackStatus(
+        path=path,
+        state=check.state,
+        found_path=check.path if check.path != path else None,
+        encrypted=fingerprint is not None or key_id is not None,
+        key_id=key_id,
+    )
+
+
+@router.post("/{metadata_id}/discard/restore-internal")
+async def restore_internal_cache(
+    metadata_id: int, repo: RepoDep, runtime: RuntimeDep
+) -> DiscardInternalRestoreResponse:
+    """(fork) 补做撤销弃置时没还原成的缓存包. 仍是弃置状态或没有待补的 409; 包不在、打不开 409 并说明."""
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    await require_not_held(repo, metadata_id)  # (fork) 暂停处理
+    if metadata.discarded_at is not None:
+        raise HTTPException(status_code=409, detail="这部片还是弃置状态, 请直接撤销弃置")
+    try:  # 有弃置 / 撤销任务时会同时动这些缓存文件与包登记
+        _require_not_active(metadata_id, await _active_discard_ids(repo, [metadata_id]))
+    except _Refusal as exc:
+        raise exc.as_http() from exc
+    try:
+        outcome = await restore_pending_internal(repo, runtime.resource_store, runtime.config.hot.discard, metadata)
+    except (LookupError, RarError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return DiscardInternalRestoreResponse(files=outcome.files, rows=outcome.rows, conflicts=outcome.conflicts)
+
+
 @router.get("/{metadata_id}/discard/archives")
 async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDep) -> MetadataDiscardArchivesResponse:
     """弃置记录里每个压缩包现在的状态: 在原位置 / 缺失 / 无法访问 (盘符或共享未连接, 判不了, 不能当成缺失)."""
@@ -1026,7 +1208,11 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
         record = DiscardRecord.model_validate(metadata.discard or {})
     except ValueError as exc:
         raise HTTPException(status_code=409, detail="弃置记录已损坏, 只能清除弃置状态") from exc
-    checks = await _archive_checks(record, config.hot.discard.archive_root, RootProbe())
+    root, probe = config.hot.discard.archive_root, RootProbe()
+    checks = await _archive_checks(repo, record, root, probe)
+    known = await repo.discard_pack_files(
+        [path for a in record.archives for path in (a.archive_path, a.data_path, a.internal_path) if path]
+    )
     return MetadataDiscardArchivesResponse(
         archives=[
             DiscardArchiveStatus(
@@ -1035,6 +1221,11 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
                 exists=check.state is ArchiveState.PRESENT,
                 state=check.state,
                 cause=check.cause,
+                video_pack=await _pack_status(a.archive_path, a.password_id, a.key_id, root, probe, known),
+                data_pack=await _pack_status(a.data_path, a.data_password_id, a.data_key_id, root, probe, known),
+                internal_pack=await _pack_status(
+                    a.internal_path, a.internal_password_id, a.internal_key_id, root, probe, known
+                ),
             )
             for a, check in zip(record.archives, checks, strict=True)
         ]
@@ -1069,6 +1260,35 @@ async def backfill_discard_movie_nfo(repo: RepoDep, config: ConfigDep) -> Metada
     return MetadataDiscardTaskResponse(task_id=task.id)
 
 
+@router.post("/discard/data-pack/backfill", status_code=202)
+async def backfill_discard_data_pack(repo: RepoDep, config: ConfigDep) -> MetadataDiscardTaskResponse:
+    """(fork) 给存量弃置片补写 ``.data`` 包 (项目数据 zip, 放在 rar 旁); 提交 ``DISCARD_DATA_PACK`` (只经此端点入队).
+
+    只补弃置记录里没有 ``.data`` 而压缩包还在原位置的; 已有的不动, 视频与 rar 不碰. 补写会在 115 待上传目录里新建文件,
+    所以提交时该类型同时进 ``worker.held_types``: 任务排进队列后不会自己开跑, 要到任务页放行 (只能用户放行). 已有同类任务
+    在排队或运行时 409.
+    """
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.TEST_MODE_UNDO,), limit=1
+    ):
+        raise HTTPException(status_code=409, detail="测试模式撤回在排队或运行, 请等它结束后再补写 .data")
+    if await repo.list_tasks(
+        statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING), task_types=(TaskType.DISCARD_DATA_PACK,), limit=1
+    ):
+        raise HTTPException(status_code=409, detail="已有补写 .data 的任务在排队或运行")
+    held = list(config.hot.worker.held_types)
+    if TaskType.DISCARD_DATA_PACK not in held:
+        config.update({"worker": {"held_types": [str(t) for t in [*held, TaskType.DISCARD_DATA_PACK]]}})
+    task = await repo.create_task(
+        task_type=TaskType.DISCARD_DATA_PACK,
+        payload=DiscardDataPackPayload(),
+        priority=interactive_priority(config.hot, TaskType.DISCARD_DATA_PACK),
+    )
+    assert task.id is not None
+    logger.info("discard data pack backfill submitted", task_id=task.id)
+    return MetadataDiscardTaskResponse(task_id=task.id)
+
+
 @router.post("/{metadata_id}/discard/restore", status_code=202)
 async def restore_discard(
     metadata_id: int, req: MetadataDiscardRestoreRequest, repo: RepoDep, config: ConfigDep
@@ -1084,6 +1304,7 @@ async def restore_discard(
     try:
         info = (await repo.download_library_info([metadata.number])).get(number_key(metadata.number))
         await _plan_restore(
+            repo,
             metadata,
             DiscardRestoreMode.CLEAR_ONLY if req.clear_only else DiscardRestoreMode.RESTORE,
             config.hot.discard.archive_root,
@@ -1127,7 +1348,7 @@ async def restore_discard_batch(
         try:
             if metadata is None:
                 raise _NOT_FOUND
-            clear_only = await _plan_restore(metadata, req.mode, archive_root, probe)
+            clear_only = await _plan_restore(repo, metadata, req.mode, archive_root, probe)
             if expected_clear is not None and clear_only != (mid in expected_clear):
                 raise _Refusal(
                     DiscardSkipReason.PLAN_CHANGED,

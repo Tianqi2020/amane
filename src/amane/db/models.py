@@ -3,7 +3,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, NoReturn
 
-from sqlalchemy import Column, Index, String, Text, UniqueConstraint, event, exists, func, text
+from sqlalchemy import BigInteger, Column, Index, String, Text, UniqueConstraint, event, exists, func, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper
 from sqlalchemy.sql.elements import ColumnElement
@@ -446,6 +446,12 @@ class Metadata(SQLModel, table=True):
         ``MediaFile.definition`` 依赖它: 合并条目与解绑时由仓库重算; 标签手动编辑、分类规则改名合并与重新刮削改了标签都不重算, 整理与更新文件标记按当前值现算兜底.
         """
         return is_vr(self.tags or [])
+
+
+def metadata_not_discarded() -> ColumnElement[bool]:
+    """(fork) 影片没被弃置. 片库列表、分类页与演员 / 系列的计数、统计默认只算这一类, 弃置片的数据单独成一类 (规则: 弃置片的数据分离);
+    各处统一用这个条件, 不各写各的 ``discarded_at IS NULL``."""
+    return col(Metadata.discarded_at).is_(None)
 
 
 def metadata_vr_predicate() -> ColumnElement[bool]:
@@ -1055,6 +1061,9 @@ class Series(SQLModel, table=True):
     #: ``utils/name_key.py::match_key(name)``, 由 ORM 写入事件维护; 只用于判断「是不是同一个」, 不唯一.
     match_key: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     is_favorite: bool = Field(default=False, nullable=False)
+    #: (fork, 12-21 系列门槛) 系列激活时间: 本库没弃置的影片 >= 2 部时写一次, 之后不清空 (只升不降); 空为「未成系列」.
+    #: 部数用查询算 (``db/series_state.py``), 不存死数.
+    activated_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -1352,6 +1361,7 @@ RULE_REVIEW_RELEASE = "发售日单一来源"
 RULE_REVIEW_EDITION = "版次待定"
 RULE_REVIEW_MALE = "男演员待审"
 RULE_REVIEW_LEGACY_ONLY = "旧 NFO 演员待审"
+RULE_REVIEW_SERIES_FIRST = "补认第一部待审"
 """(fork) 聚合规则直接转人工的待审行 (没有旧 NFO 也建; ``reason`` 以 ``规则: <标记>`` 开头, 重刮时只替换这类行)."""
 
 
@@ -1702,6 +1712,43 @@ class IdentityReview(SQLModel, table=True):
 
 
 INTENT_MOVING = "move"
+
+
+class DiscardPack(SQLModel, table=True):
+    """(fork) 弃置时写出的每个压缩包 (视频 rar / ``.data`` / ``.internal``) 的登记: 在哪、用哪把钥匙.
+
+    与影片没有外键: 「删除弃置片数据」和撤销弃置都不删行 —— 包还在 115 上, 钥匙不能因为软件里没了记录就被删掉.
+    """
+
+    __tablename__ = "discard_packs"  # type: ignore[assignment]
+    __table_args__ = (UniqueConstraint("path", "key_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    number: str
+    variant: str = ""
+    kind: str
+    """``video`` / ``data`` / ``internal`` (``DiscardPackKind``)."""
+    path: str
+    """路径加钥匙唯一: 同一路径用别的钥匙重写时旧行保留 (``replaced``), 旧包可能已经上传走了."""
+    key_id: str | None = None
+    password_id: str | None = None
+    """密码指纹; 没加密两项都空."""
+    written_at: datetime = Field(default_factory=_utcnow)
+    state: str = Field(default="active", sa_column_kwargs={"server_default": "active"})
+    """``writing`` 打包前先占住钥匙; ``active`` 正式登记; ``replaced`` 同一路径被别的钥匙重写过;
+    ``restore_pending`` (``.internal``) 撤销弃置时没还原成, 等用户补做."""
+    retired_at: datetime | None = None
+    """用户确认这个包在 115 上已删除的时间; 退役的包不再占着钥匙."""
+    size: int | None = Field(default=None, sa_type=BigInteger)
+    sha1: str | None = None
+    """写包并核对通过后记下的字节数与 SHA-1 (大写十六进制, 同 ``Cloud115File.sha1``). 早于这两列的旧包与启动补登记的行为空."""
+    remote_id: str | None = None
+    remote_path: str | None = None
+    uploaded_at: datetime | None = None
+    """包在 115 上的文件 id (同 ``Cloud115File.id``)、完整路径 (同 ``Cloud115File.path``) 与上传核对完的时间: 由上传方经
+    ``record_discard_pack_upload`` 填 (实际上传的文件与 ``sha1`` 一致才收), 弃置流程不写. 本机那份之后移走不影响这一行; 同一位置重新写了包时三项清空."""
+
+
 INTENT_SIDECARS_PENDING = "sidecars_pending"
 
 
@@ -2128,12 +2175,14 @@ _install_lineage_guard()
 from . import actor_trust_models as _actor_trust_models  # noqa: E402, F401
 from . import birthday_placeholder_models as _birthday_placeholder_models  # noqa: E402, F401  (fork)
 from . import budget_retry_models as _budget_retry_models  # noqa: E402, F401  (fork)
+from . import cloud115_models as _cloud115_models  # noqa: E402, F401  (fork) 115 网盘整理
 from . import download_models as _download_models  # noqa: E402, F401  (fork)
 from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import localized_name_models as _localized_name_models  # noqa: E402, F401  (fork)
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401
 from . import pinned_url_models as _pinned_url_models  # noqa: E402, F401
+from . import processing_hold_models as _processing_hold_models  # noqa: E402, F401  (fork) 暂停处理标记
 from . import release_version_models as _release_version_models  # noqa: E402, F401  (fork)
 from . import rescue_failure_models as _rescue_failure_models  # noqa: E402, F401
 from . import review_rejudge_models as _review_rejudge_models  # noqa: E402, F401

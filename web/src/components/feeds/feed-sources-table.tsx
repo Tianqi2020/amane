@@ -42,6 +42,7 @@ import { feedDisplayName, feedGroup, type FeedSourceSortField } from "@/lib/feed
 import { parseIgnoreKeywordsText } from "@/lib/feeds/keywords";
 import { useUIStore } from "@/stores/ui";
 import classes from "./feed-sources-table.module.css";
+import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
 
 const CELL_OVERFLOW = { overflow: "hidden", maxWidth: 0 } as const;
 
@@ -106,7 +107,7 @@ export interface FeedSourcesTableProps {
   order: SortOrder;
   /** 可见集合的标识; 变化时清空多选. 见 useIdSelection. */
   selectionScope: string;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   onSort: (field: FeedSourceSortField) => void;
   onEdit: (feed: FeedResponse) => void;
   onCopyConfig: (feed: FeedResponse) => void;
@@ -172,9 +173,9 @@ export function FeedSourcesTable({
     });
   }
 
-  function handlePageChange(next: number) {
+  function handlePageChange(...args: Parameters<PageChange>) {
     clear();
-    onPageChange(next);
+    onPageChange(...args);
   }
 
   async function handlePoll(ids: readonly number[]) {

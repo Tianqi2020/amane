@@ -33,9 +33,12 @@ INTERACTIVE_TYPES: frozenset[TaskType] = frozenset(
         TaskType.PERFORMER_FLAG_SYNC,
         TaskType.JAVLIBRARY_SYNC,
         TaskType.FORUM_SEARCH,
+        TaskType.CLOUD115_SCAN,  # (fork)
+        TaskType.CLOUD115_APPLY,  # (fork)
         TaskType.DISCARD,
         TaskType.DISCARD_RESTORE,
         TaskType.DISCARD_MOVIE_NFO,
+        TaskType.DISCARD_DATA_PACK,  # (fork)
         TaskType.TEST_MODE_UNDO,
         TaskType.SERIES_REFRESH,
         TaskType.ACTOR_SCRAPE,

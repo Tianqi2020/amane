@@ -10,7 +10,7 @@
 
 ## 存储
 
-独立 SQLite `outputs.db` (数据目录下, 与 `lineage.db` 同类): 不经 Alembic, 表结构版本用 `PRAGMA user_version` 自管 (现为 2, 见下「依据 (schema v2)」), 数据管理页归「其他数据」(受保护, 不可清), 同步 `sqlite3` 单连接加锁 (`library.outputs.OutputsStore`), WAL, 首次有东西要记才建文件, 只读接口在文件不存在时给空且不建文件. 打开走 `sources.safeopen` 的预检与退避; 打不开时写盘照常, 记不进的次数计入 `unrecorded` (见下).
+独立 SQLite `outputs.db` (数据目录下, 与 `lineage.db` 同类): 不经 Alembic, 表结构版本用 `PRAGMA user_version` 自管 (现为 2, 见下「依据 (schema v2)」), 「数据」页归「其他数据」(受保护, 不可清), 同步 `sqlite3` 单连接加锁 (`library.outputs.OutputsStore`), WAL, 首次有东西要记才建文件, 只读接口在文件不存在时给空且不建文件. 打开走 `sources.safeopen` 的预检与退避; 打不开时写盘照常, 记不进的次数计入 `unrecorded` (见下).
 
 `outputs` 表 (一行是一次写盘动作):
 
@@ -33,7 +33,7 @@
 
 ## 记录点
 
-记录放在**磁盘动作成功之后**、`journal.done` 之前; 动作中途出错按实况记: 挪动抛异常但目标新出现记 `move_in` 并注明「半成功」, 非测试模式下写入失败留下半成品记 `create` 并注明. 所有 `record_*` 吞掉异常: **记清单失败绝不会让写盘失败**, 只记 ERROR 日志 (前 10 次逐条, 之后每 100 次一条)、`unrecorded` 计数加一、往 `outputs.unrecorded.jsonl` 追加一行 (在锁内追加, 重启后计数不丢). 数据管理页显示「上次核对以来 N 次 (累计 M 次)」: 每次核对把当时的累计数记进任务结果, 之后新增的才算「上次核对以来」, 所以核对一次就清零 (`GET /outputs/summary` 的 `unrecorded_since_check`). 外部进程长时间锁住 `outputs.db` 时, 一次写入等满超时 (默认 1 秒) 失败后 10 秒内的写入直接放弃 (照样计数进备忘), 免得每次写盘都白等.
+记录放在**磁盘动作成功之后**、`journal.done` 之前; 动作中途出错按实况记: 挪动抛异常但目标新出现记 `move_in` 并注明「半成功」, 非测试模式下写入失败留下半成品记 `create` 并注明. 所有 `record_*` 吞掉异常: **记清单失败绝不会让写盘失败**, 只记 ERROR 日志 (前 10 次逐条, 之后每 100 次一条)、`unrecorded` 计数加一、往 `outputs.unrecorded.jsonl` 追加一行 (在锁内追加, 重启后计数不丢). 「数据」页显示「上次核对以来 N 次 (累计 M 次)」: 每次核对把当时的累计数记进任务结果, 之后新增的才算「上次核对以来」, 所以核对一次就清零 (`GET /outputs/summary` 的 `unrecorded_since_check`). 外部进程长时间锁住 `outputs.db` 时, 一次写入等满超时 (默认 1 秒) 失败后 10 秒内的写入直接放弃 (照样计数进备忘), 免得每次写盘都白等.
 
 - `fsops.create / move / remove / remove_tree / purge`: 整理视频、strm / 软链 (`organize/link.py`)、图片 (`handlers/file._write_into_library`)、字幕与 bif (经 `execute_organize`)、回收 / 清理.
 - 回收目录 `.amane_trash` 与测试模式存放处 `.amane_undo` 里的东西不是成果: 挪进去只在原路径记 `remove` (`to_path` 是去向), 挪出来只在新路径记 `move_in`; 永久清理 (`purge`) 只发生在这两个目录里, 不记行 (原路径那行 `remove` 的 `to_path` 已指向回收位置). 挪进去时只 `lstat` 判断是不是目录, 不读文件内容.
@@ -55,7 +55,7 @@
 | `replaced` | 被换了: 文件变成链接 / 目录, 或反过来 |
 | `unreadable` | 读不了: 库根不可达 (NAS 掉线) 时整库记此状态, 不误报「丢了」. 核对中途掉线同样处理: 读到「路径不存在」(Windows 网络路径断开在 Python 里就是 `FileNotFoundError`) 时先不带缓存重探库根 (行没记库根的, 如无库根的 strm / 软链、`.nfo.bak`, 探路径的盘符根或 `\\server\share\`), 探不到记 `unreadable` 并把这个根标成不可达, 后面的行直接 `unreadable` |
 
-任务不修复、不改 NAS; 结果与明细落进 `output_checks`, 数据管理页与影片详情页可查看. 任务结果里的问题明细最多 200 条、每条说明最多 300 字, 完整说明留在 `output_checks` (数据管理页「问题明细」分页查看, 走 `GET /outputs?check_status=problem`). strm 的原文可能带签名或令牌 (`strm_content_template`), 差异摘要只给增删行数, 不列内容.
+任务不修复、不改 NAS; 结果与明细落进 `output_checks`, 「数据」页与影片详情页可查看. 任务结果里的问题明细最多 200 条、每条说明最多 300 字, 完整说明留在 `output_checks` (「数据」页「问题明细」分页查看, 走 `GET /outputs?check_status=problem`). strm 的原文可能带签名或令牌 (`strm_content_template`), 差异摘要只给增删行数, 不列内容.
 
 **读文件的副作用**: 核对要读文件内容 (哈希、差异摘要), 客户端避免不了让 NAS 按 DSM 的设置更新访问时间 (atime); 读文件还可能与同一时刻的改名撞上共享冲突 (Windows / SMB), 所以 `OUTPUTS_CHECK` 与会改名 / 挪动库内文件的任务 (整理、删除、弃置、撤销弃置、遗留清理、测试模式撤回) 两两互斥 (`scheduler/worker.py` 的 `MUTUALLY_EXCLUSIVE_TYPES`, 成对写而不并成一组, 免得整理与删除同时在跑时把整理自己也挡住): 核对在跑时这些任务留在队列里, 反之核对等它们跑完. 核对一大个库要跑很久, 期间整理会排队. 同样的成对互斥还有会在库里原地替换 / 清理文件的 `POSTER_UPSCALE`、`NFO_FIELD_SYNC`、`NFO_TAG_REPAIR`、`DISCARD_MOVIE_NFO`、`SCAN_INVALID`, 以及刷新 (`REFRESH`, 里面有清理). 局限 (与 `FACET_NAMES_SYNC` / `FACET_DEDUP` 互斥组相同): 互斥只看当前 worker 在跑的任务, 热重载期间正在退役的旧 worker 手上的任务不计入, 这段时间核对可能与它们重叠一次.
 
@@ -70,7 +70,7 @@
 
 ## 过期检查 `OUTPUTS_STALE_CHECK`
 
-`POST /outputs/stale-check` 提交 (同类只许一个, 已有时 409); `GET /outputs/stale?status=` 分页看逐条结果 (`needs_rewrite` = `stale_values` + `stale_settings`). 只读 `outputs.db` / `lineage.db` / 主库, **不读 NAS** (所以不与整理等互斥), 不改文件, **不排整理** (整理只由用户本人发起). 每份当前 NFO 得到状态 (`lineage/basis.py::classify`), 写进 `output_staleness`:
+`POST /outputs/stale-check` 提交 (同类只许一个, 已有时 409); `GET /outputs/stale?status=` 分页看逐条结果 (`needs_rewrite` = `stale_values` + `stale_settings`). 只读 `outputs.db` / `lineage.db` / 主库, **不读 NAS** (所以不与整理等互斥), 不改文件, **不排整理** (整理只由用户本人发起). 自动重跑 (规则登记、模型恢复后的补算) 整串做完会自动排一次全量检查 (`scheduler/outputs_stale_auto.py`); 自动入口合并 / 改名后只查受影响的片 (载荷 `metadata_ids`, `handlers/nfo_follow.py`), 不写媒体库. 每份当前 NFO 得到状态 (`lineage/basis.py::classify`), 写进 `output_staleness`:
 
 | 状态 | 含义 |
 |---|---|
@@ -82,8 +82,8 @@
 | `metadata_gone` | 影片已不在主库 |
 | `lineage_unavailable` | 第二层读不到, 无法比对来源 |
 
-界面: 数据管理页「成果清单」卡片有「检查 NFO 是否过期」按钮、按状态计数, 展开「需要重写」列片与变了的字段 (链接到片库, 不自动排整理); 影片详情「已写到 NAS」的 NFO 行带「需要重写: 标题、标签」标记. 建议在用户第一次落盘之后再跑 (此前所有行都是 `no_basis`).
+界面: 待处理页「成果清单」卡片有「检查 NFO 是否过期」按钮、按状态计数, 展开「需要重写」列片与变了的字段 (链接到片库, 不自动排整理); 影片详情「已写到 NAS」的 NFO 行带「需要重写: 标题、标签」标记. 建议在用户第一次落盘之后再跑 (此前所有行都是 `no_basis`).
 
 ## 接口与界面
 
-`GET /outputs` (按影片 / 库 / 种类 / 核对状态过滤, `include_history` 含历史行, `present_only` 只列应有东西的当前行)、`GET /outputs/summary`、`POST /outputs/check`, 见 [api.md](api.md). 前端: 数据管理页「成果清单」卡片 (总条数、上次核对以来没记进清单的次数、最近核对结果、问题明细分页、发起核对), 影片详情「已写到 NAS」折叠表 (只列现在应在 NAS 上的当前产物, 带写它的任务号). 清单未启用时列表与汇总返回空, 不报错. 「上次核对以来的未记次数」(`unrecorded_since_check`) 的基线是最近一次**全库**核对 (没带 `library_id` / `metadata_id` / `kind`) 时的累计数: 只核对一部片 / 一个库 / 一种成果的核对没看过别处, 不清零基线; 没做过全库核对时等于累计数. 增 / 删 / 改库路径 (接口与代理工具) 后会重读库列表并刷新清单的库登记 (`refresh_library_registry`), 此后按库根补库 id 与新库一致.
+`GET /outputs` (按影片 / 库 / 种类 / 核对状态过滤, `include_history` 含历史行, `present_only` 只列应有东西的当前行)、`GET /outputs/summary`、`POST /outputs/check`, 见 [api.md](api.md). 前端: 待处理页「成果清单」卡片 (总条数、上次核对以来没记进清单的次数、最近核对结果、问题明细分页、发起核对), 影片详情「已写到 NAS」折叠表 (只列现在应在 NAS 上的当前产物, 带写它的任务号). 清单未启用时列表与汇总返回空, 不报错. 「上次核对以来的未记次数」(`unrecorded_since_check`) 的基线是最近一次**全库**核对 (没带 `library_id` / `metadata_id` / `kind`) 时的累计数: 只核对一部片 / 一个库 / 一种成果的核对没看过别处, 不清零基线; 没做过全库核对时等于累计数. 增 / 删 / 改库路径 (接口与代理工具) 后会重读库列表并刷新清单的库登记 (`refresh_library_registry`), 此后按库根补库 id 与新库一致.

@@ -397,6 +397,7 @@ class TestActorIdentityApi:
         actors, _ = await repo.list_facets(FacetKind.ACTOR)
         actor_id = next(a.id for a in actors if a.name == "Someone")
         assert actor_id is not None
+        await repo.update_actor(actor_id, raw={"minnano": {"name": "別人", "source_url": "https://example.com/a/1"}})
         await repo.replace_actor_identity_records(
             actor_id,
             [
@@ -430,6 +431,7 @@ class TestActorIdentityApi:
         assert resp.status_code == 200
         body = resp.json()
         assert body["records"][0]["site"] == "minnano" and body["records"][0]["detail"] == {"films_in_window": 5}
+        assert body["records"][0]["source_url"] == "https://example.com/a/1"
         assert body["reviews"][0]["field"] == "birthday" and body["reviews"][0]["status"] == "pending"
         assert (await client.get("actors/99999/identity")).status_code == 404
 

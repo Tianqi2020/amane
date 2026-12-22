@@ -135,6 +135,7 @@ class RejudgeRunResult:
     applied: dict[str, int] = field(default_factory=dict)
     """真写库的各结果计数."""
     skipped_changed: int = 0
+    held: int = 0  # (fork) 暂停处理而跳过的行
     """判定到落库之间行已被改动而跳过的条数."""
     skipped_ids: list[int] = field(default_factory=list)  # (fork) 冻结范围: 预估后变动而跳过的行 id (有上限)
     skipped_groups: list[str] = field(default_factory=list)
@@ -259,8 +260,12 @@ async def run(
             done += len(group_ids)
             logger.info("review rejudge group changed, skipped", group=key, rows=len(group_ids))
             continue
+        held = await ctx.repo.held_metadata_ids([v.metadata_id for v in verdicts])  # (fork) 暂停处理
         for verdict in verdicts:
             done += 1
+            if verdict.metadata_id in held:
+                result.held += 1
+                continue
             counter[verdict.outcome.value] += 1
             if verdict.outcome in WRITING_OUTCOMES:
                 outcome = await rejudger.apply(verdict, ctx)

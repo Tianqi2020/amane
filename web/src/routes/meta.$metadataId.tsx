@@ -65,17 +65,20 @@ import { UserRatingInput } from "@/components/media/user-rating-input";
 import { VrBadge } from "@/components/media/vr-badge";
 import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox";
 import { CompletenessDetail } from "@/components/media/completeness-detail";
+import { ProcessingHoldNotice } from "@/components/metadata/processing-hold"; // (fork)
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilmCommunityCast } from "@/components/community-cast/community-cast"; // (fork)
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
 import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { MetaDownloadControl } from "@/components/downloads/meta-download";
-import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
+import { DiscardButton, DiscardedPanel, RestoreInternalCard } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
 import { ReleaseVersionField } from "@/components/metadata/release-version-field"; // (fork) 影片版本
 import { OutputsPanel } from "@/components/metadata/outputs-panel";
 import { PinnedUrlsPanel } from "@/components/metadata/pinned-urls-panel"; // (fork)
+import { Cloud115MoviePanel } from "@/components/cloud115/movie-panel"; // (fork)
+import { useWideStills } from "@/components/metadata/wide-stills"; // (fork)
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { SchemaForm } from "@/components/schema-form/schema-form";
@@ -177,6 +180,7 @@ function TitleDetailPage() {
   const [cropOpen, setCropOpen] = useState(false);
   const [coverLightboxOpen, coverLightbox] = useDisclosure(false);
   const [shownStills, setShownStills] = useState(0); // (fork) 剧照里能加载的张数
+  const stillsLayout = useWideStills(); // (fork) 剧照够低时占整页宽
   const [playingTrailer, setPlayingTrailer] = useState(false);
   // 播放失败的预告片地址: 只对该地址有效, 记录之外 (条目切换或重新刮削换了地址) 一律不算失败.
   const [failedTrailerUrl, setFailedTrailerUrl] = useState<string | null>(null);
@@ -223,7 +227,8 @@ function TitleDetailPage() {
   const id = Number(metadataId);
   const validId = Number.isInteger(id) && id > 0;
   const [prevId, setPrevId] = useState(id);
-  if (id !== prevId) {
+  // (fork) 网址里的编号不是数字时 id 为 NaN, 须按 Object.is 比较.
+  if (!Object.is(id, prevId)) {
     setPrevId(id);
     setPlayingTrailer(false);
     setThumbBroken(false);
@@ -490,7 +495,10 @@ function TitleDetailPage() {
   const coverFailed = Boolean((thumbSrc || posterSrc) && !coverUrl);
   // 取成局部量, 供播放分支在回调里引用 (属性访问的收窄不进闭包).
   // 本地已下载的预告片优先: 断网或换了出口时线上地址放不了.
-  const trailerUrl = data.trailer_local_url ?? item.trailer_url ?? null;
+  // (fork) 弃置片不提供播放: 本机预告片已打进 .internal
+  const trailerUrl = item.discarded_at
+    ? null
+    : (data.trailer_local_url ?? item.trailer_url ?? null);
   const hasExtrafanart = item.extrafanart && item.extrafanart.length > 0;
   const runtime = formatRuntime(item.runtime);
   const allLocked = LOCKABLE_FIELDS.every((field) => lockedFields.has(field));
@@ -570,6 +578,16 @@ function TitleDetailPage() {
         <IconPlayerPlay size={28} />
       </HintedActionIcon>
     ) : null;
+
+  // (fork) 可用/总数: 只显示能加载的图, 下不到的不出框.
+  const stills = (
+    <FieldBlock
+      label={`${t("detail.fields.extrafanart")} (${shownStills}/${item.extrafanart?.length})`}
+      lock={lockProps("extrafanart")}
+    >
+      <FanartStrip images={item.extrafanart ?? []} hideFailed onShownChange={setShownStills} />
+    </FieldBlock>
+  );
 
   return (
     // 下沿留出的空白比其余三边大得多: 滚到底时末尾的卡片不贴视口底边, 还能再滚一截.
@@ -714,7 +732,7 @@ function TitleDetailPage() {
         }
       />
       <Group align="flex-start" wrap="wrap" gap="lg" style={{ flexDirection: "row-reverse" }}>
-        <Stack gap="xs" style={{ flex: "3 1 360px", minWidth: 280 }}>
+        <Stack ref={stillsLayout.coverRef} gap="xs" style={{ flex: "3 1 360px", minWidth: 280 }}>
           <div
             style={{
               position: "relative",
@@ -888,6 +906,7 @@ function TitleDetailPage() {
               </Group>
             )}
           </div>
+          <ProcessingHoldNotice number={item.number} held={item.held === true} />
           <PerformerFlagNotice flag={item.performer_flag} />
           <Group gap="lg" wrap="wrap">
             {item.studio && (
@@ -1054,21 +1073,13 @@ function TitleDetailPage() {
               </Text>
             </FieldBlock>
           )}
-          {hasExtrafanart && (
-            <FieldBlock
-              // (fork) 可用/总数: 只显示能加载的图, 下不到的不出框.
-              label={`${t("detail.fields.extrafanart")} (${shownStills}/${item.extrafanart?.length})`}
-              lock={lockProps("extrafanart")}
-            >
-              <FanartStrip
-                images={item.extrafanart ?? []}
-                hideFailed
-                onShownChange={setShownStills}
-              />
-            </FieldBlock>
-          )}
+          {/* (fork) 剧照的位置: 比封面栏低 3 行以上时剧照搬到两栏下面占整页宽, 这里只留定位用的空块 */}
+          {hasExtrafanart && <div ref={stillsLayout.anchorRef}>{!stillsLayout.wide && stills}</div>}
         </Stack>
       </Group>
+      {hasExtrafanart && stillsLayout.wide && stills /* (fork) */}
+
+      {data.internal_restore_pending && <RestoreInternalCard metadataId={id} />}
 
       {item.discarded_at ? (
         <DiscardedPanel item={item} />
@@ -1153,6 +1164,8 @@ function TitleDetailPage() {
         )}
       </SimpleGrid>
 
+      {/* (fork) 115 原档 */}
+      <Cloud115MoviePanel metadataId={id} />
       <LineagePanel metadataId={id} />
       <PinnedUrlsPanel metadataId={id} />
       <OutputsPanel metadataId={id} />

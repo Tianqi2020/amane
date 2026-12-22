@@ -8,7 +8,8 @@ import pytest
 from PIL import Image
 
 from amane.crawlers.models import SeriesWork
-from amane.db.models import SeriesKindSource, SeriesWorkKind, TaskType
+from amane.db.discard import DiscardRecord
+from amane.db.models import Actor, SeriesKindSource, SeriesWorkKind, TaskType
 from amane.db.repos import WorkKindUpdate
 from amane.media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 
@@ -416,6 +417,27 @@ async def test_by_catalog_works_without_any_local_series(client: AsyncClient, re
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_actor_hints_endpoint(client: AsyncClient, repo: Repository) -> None:
+    """接口只给有推测的作品, 清单详情里的演员仍为空 (推测不写进清单); 不存在的清单 404."""
+    await repo.upsert_metadata("SEED-001", series="种子")
+    [seed] = await repo.list_series_without_catalog()
+    catalog = await repo.link_series_catalog(seed.id, "149", "清单")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number=n) for n in ("ABC-001", "ABC-002")])
+    url = f"series-catalogs/by-catalog/{catalog.id}"
+    assert (await client.get(f"{url}/actor-hints")).json() == {"items": []}
+
+    async with repo._write_session() as session:
+        session.add(Actor(name="甲", raw={"sougouwiki": {"film_numbers": ["abc001"]}}))
+        await session.commit()
+    assert (await client.get(f"{url}/actor-hints")).json() == {
+        "items": [{"number": "ABC-001", "actors": [{"name": "甲", "sites": ["sougouwiki"]}], "agreed": False}]
+    }
+    assert [w["actors"] for w in (await client.get(url)).json()["catalog"]["works"]] == [[], []]
+    assert (await client.get("series-catalogs/by-catalog/99999/actor-hints")).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_overview_counts_limited_by_kind(client: AsyncClient, repo: Repository) -> None:
     """总览的 limited 按种类分开: 全是 AI 重制的清单 total 为 0, limited_kinds 里是 reissue."""
     await repo.upsert_metadata("SEED-001", series="种子")
@@ -778,3 +800,19 @@ async def test_formats_endpoint_rejects_bad_requests(
 ) -> None:
     catalog_id = await _mixed_format_catalog(repo) if catalog == "exists" else 999
     assert (await client.put(f"series-catalogs/{catalog_id}/formats", json=body)).status_code == status
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discarded_works_are_flagged_and_filterable(client: AsyncClient, repo: Repository) -> None:
+    series_id, _ = await _seed(repo)
+    url = f"series-catalogs/by-series/{series_id}"
+    before = (await client.get(url)).json()["catalog"]
+    target = next(w for w in before["works"] if w["number"] == "A-2")
+    await repo.apply_metadata_discard(target["metadata_id"], DiscardRecord(), [])
+
+    only = (await client.get(url, params={"discarded": "true"})).json()["catalog"]
+    rest = (await client.get(url, params={"discarded": "false"})).json()["catalog"]
+
+    assert [(w["number"], w["discarded"]) for w in only["works"]] == [("A-2", True)]
+    assert "A-2" not in {w["number"] for w in rest["works"]} and len(rest["works"]) == len(before["works"]) - 1
+    assert only["counts"] == before["counts"]

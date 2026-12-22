@@ -8,20 +8,24 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.holds import keeps_trash_batch
 from ..db.models import TaskStatus
 from ..library.trash_janitor import PurgeSummary, purge_expired
 from ..observability import log_retention
+from .alerts import CODE_PROCESSING_HOLD_TRASH_KEPT
 
 if TYPE_CHECKING:
     from ..config import ConfigManager
     from ..db.repository import Repository
     from ..handlers import LibraryTaskLocks
     from ..sources.purge import SourcesPurger
+    from .alerts import AlertBoard
 
 logger = structlog.get_logger()
 
@@ -42,11 +46,13 @@ class TrashJanitor:
         library_locks: LibraryTaskLocks,
         *,
         sources_purger: SourcesPurger | None = None,
+        alerts: AlertBoard | None = None,
     ) -> None:
         self._repo = repo
         self._config = config
         self._library_locks = library_locks
         self._sources_purger = sources_purger
+        self._alerts = alerts
 
     async def run_forever(self) -> None:
         await asyncio.sleep(FIRST_RUN_DELAY_SECONDS)
@@ -91,12 +97,33 @@ class TrashJanitor:
             scope=hot.sources.purge_scope,
         )
 
+    def _report_kept(self, library_id: int, name: str, kept: list[str]) -> None:
+        """(fork) 因暂停处理没自动清的回收批次列进告警栏, 由人处理."""
+        key = f"processing_hold_trash:{library_id}"
+        if kept:
+            logger.warning("trash batches kept for processing hold", library_id=library_id, batches=kept)
+        if self._alerts is None:
+            return
+        if not kept:
+            self._alerts.clear(key)
+            return
+        self._alerts.raise_alert(
+            key,
+            CODE_PROCESSING_HOLD_TRASH_KEPT,
+            "warning",
+            library=name,
+            count=str(len(kept)),
+            detail=", ".join(sorted(kept)[:10]),
+        )
+
     async def run_once(self) -> dict[int, PurgeSummary]:
         """跑一轮, 返回各库的清理结果 (没清理过的库不在其中)."""
         settings = self._config.hot.trash
         if settings.retention_days <= 0 and settings.max_gb <= 0:
             return {}
         results: dict[int, PurgeSummary] = {}
+        keys = await self._repo.processing_hold_keys()  # (fork) 读不出标记时抛异常, 这一轮什么都不删
+        keep = partial(keeps_trash_batch, keys=keys) if keys else None
         for library in await self._repo.list_libraries():
             if library.id is None:
                 continue
@@ -110,10 +137,13 @@ class TrashJanitor:
                         Path(root),
                         retention_days=settings.retention_days,
                         max_bytes=int(settings.max_gb * _BYTES_PER_GB),
+                        keep=keep,
                     )
                     summary.batches += part.batches
                     summary.bytes += part.bytes
                     summary.failed.extend(part.failed)
+                    summary.kept.extend(part.kept)
+                self._report_kept(library.id, library.name, summary.kept)  # (fork)
             if summary.batches or summary.failed:
                 results[library.id] = summary
                 logger.info(

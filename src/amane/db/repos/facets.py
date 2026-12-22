@@ -79,6 +79,7 @@ from ..models import (
     TaskStatus,
     TaskType,
     UserTag,
+    metadata_not_discarded,
 )
 from ..raw_archive import REASON_ACTOR_CLEARED, archive_raw_changes
 from ..repo_types import (
@@ -1329,7 +1330,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 films = (
                     select(col(MetadataActor.actor_id), col(Metadata.field_sources))
                     .join(Metadata, col(Metadata.id) == col(MetadataActor.metadata_id))
-                    .where(col(MetadataActor.actor_id).in_(batch), col(Metadata.discarded_at).is_(None))
+                    .where(col(MetadataActor.actor_id).in_(batch), metadata_not_discarded())
                 )
                 if exclude_metadata_id is not None:
                     films = films.where(col(MetadataActor.metadata_id) != exclude_metadata_id)

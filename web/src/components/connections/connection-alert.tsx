@@ -6,13 +6,13 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { useConnectionErrorCount, useConnections } from "@/hooks/use-connections";
 import { toneColor } from "@/lib/ui-colors";
 
-/** 顶栏提示: 有红色项时显示, 点击跳到设置里的「登录与连接」页; 窄屏只留图标. */
+/** 顶栏提示: 有红色项时显示, 点击跳到 系统 › 连接与网络; 窄屏只留图标. */
 export function ConnectionAlertBadge() {
   const { t } = useTranslation("connections");
   const navigate = useNavigate();
   const count = useConnectionErrorCount();
   if (count === 0) return null;
-  const open = () => void navigate({ to: "/settings", search: { section: "connections" } });
+  const open = () => void navigate({ to: "/system", search: { tab: "network" } });
   const label = t("alert.topbar", { count });
   return (
     <>
@@ -46,7 +46,7 @@ export function ConnectionAlertBadge() {
   );
 }
 
-/** 侧栏「设置」条目右侧的红点: 有红色项时亮. */
+/** 侧栏「系统」条目右侧的红点: 有红色项时亮. */
 export function ConnectionNavDot() {
   const count = useConnectionErrorCount();
   if (count === 0) return null;
@@ -64,7 +64,7 @@ export function ConnectionNavDot() {
   );
 }
 
-/** 任务页顶部的提示: 有站点 / 服务因登录或连接问题暂停时, 说明相关任务会停在队列里, 并指向「登录与连接」页. */
+/** 任务页顶部的提示: 有站点 / 服务因登录或连接问题暂停时, 说明相关任务会停在队列里, 并指向 系统 › 连接与网络. */
 export function ConnectionTasksHint() {
   const { t } = useTranslation("connections");
   const navigate = useNavigate();
@@ -88,7 +88,7 @@ export function ConnectionTasksHint() {
           size="compact-xs"
           variant="light"
           color={toneColor("danger")}
-          onClick={() => void navigate({ to: "/settings", search: { section: "connections" } })}
+          onClick={() => void navigate({ to: "/system", search: { tab: "network" } })}
         >
           {t("alert.tasksHintOpen")}
         </Button>

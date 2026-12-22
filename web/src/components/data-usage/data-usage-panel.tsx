@@ -32,6 +32,8 @@ import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { OrphanCleanupCard } from "@/components/data-usage/orphan-cleanup-card";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { UsageTable } from "@/components/data-usage/usage-table";
+import { useDiscardDataPack } from "@/components/metadata/discard-data-pack-card"; // (fork)
+import { useDiscardMovieNfo } from "@/components/metadata/discard-movie-nfo-card"; // (fork)
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useDataUsage } from "@/hooks/use-data-usage";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
@@ -46,6 +48,7 @@ import {
 } from "@/lib/data-usage";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
+import { useLocalEnumPref } from "@/lib/ui-prefs";
 
 const VIEWS = ["location", "type"] as const satisfies readonly UsageView[];
 
@@ -61,7 +64,7 @@ export function DataUsagePanel() {
   const { t } = useTranslation("dataUsage");
   const labels = useUsageLabels();
   const queryClient = useQueryClient();
-  const [view, setView] = useState<UsageView>("location");
+  const [view, setView] = useLocalEnumPref("data.usage.view", VIEWS, "location");
   const [withLibraries, setWithLibraries] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
@@ -113,6 +116,9 @@ export function DataUsagePanel() {
     mutationOptions: lineageBackfillMutation(),
     successToast: t("maintenance.submitted"),
   });
+
+  const discardNfo = useDiscardMovieNfo(); // (fork)
+  const discardPack = useDiscardDataPack(); // (fork) 存量弃置片补写数据包与缓存包
 
   function toggleItem(key: string) {
     setSelected((prev) => {
@@ -213,7 +219,24 @@ export function DataUsagePanel() {
             {t("maintenance.lineageBackfill")}
           </Button>
         </Tooltip>
+        <Button
+          size="xs"
+          variant="default"
+          loading={discardNfo.pending}
+          onClick={() => void discardNfo.start()}
+        >
+          {discardNfo.label}
+        </Button>
+        <Button
+          size="xs"
+          variant="default"
+          loading={discardPack.pending}
+          onClick={() => void discardPack.start()}
+        >
+          {discardPack.label}
+        </Button>
       </Group>
+      {discardNfo.dialog}
 
       <OrphanCleanupCard busy={runningTasks > 0} />
 

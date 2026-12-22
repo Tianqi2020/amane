@@ -105,6 +105,7 @@ from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minn
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
+from .actor_first_fetch import note_first_fetches  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
@@ -292,13 +293,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             return result
         after = await self._repo.get_actor(payload.actor_id)
         if after is None:
-            await self._recheck_survivor(name)
+            await self._recheck_survivor(name, sync_nfo=payload.sync_nfo)
             return result
         withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
         merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
         if after.name != name or withdrawn or merged:
             reason = "renamed" if after.name != name else "fields withdrawn" if withdrawn else "films merged"
-            await self._recheck_offline(payload.actor_id, reason)
+            await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo)
             after = await self._repo.get_actor(payload.actor_id)
         if after is None or await self._identity_verdicts(payload.actor_id) == verdicts:
             return result
@@ -308,23 +309,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 break
             partner_id = queue.pop(0)
             seen = await self._identity_verdicts(partner_id)
-            again = await self._recheck_offline(partner_id, "pending partner settled")
+            again = await self._recheck_offline(partner_id, "pending partner settled", sync_nfo=payload.sync_nfo)
             if again is not None and await self._repo.get_actor(payload.actor_id) is None:
-                await self._recheck_survivor(after.name)
+                await self._recheck_survivor(after.name, sync_nfo=payload.sync_nfo)
                 return replace(result, followups=again.followups)  # 她被并进了另一位: 后继 (推送等) 用另一位的
             partner = await self._repo.get_actor(partner_id)
             if partner is None:  # 另一位被并进了她 (或别人)
-                await self._recheck_offline(payload.actor_id, "merged")
+                await self._recheck_offline(payload.actor_id, "merged", sync_nfo=payload.sync_nfo)
             elif await self._identity_verdicts(partner_id) != seen:
                 pairs = await self._repo.pending_same_person_ids(partner.name)
                 queue += [i for i in pairs if i != partner_id and i not in queue]
         return result
 
-    async def _recheck_survivor(self, name: str) -> None:
+    async def _recheck_survivor(self, name: str, *, sync_nfo: bool = False) -> None:
         """``name`` 的演员被并进了另一位 (名字成了那一位的别名): 那一位按合并后的影片重核."""
         for survivor in await self._repo.find_actors_like_name(name):
             if survivor.id is not None:
-                await self._recheck_offline(survivor.id, "merged")
+                await self._recheck_offline(survivor.id, "merged", sync_nfo=sync_nfo)
 
     async def _identity_verdicts(self, actor_id: int) -> set[tuple[str, str, bool]]:
         """各站的处置与有没有作品重合 (合并的第二条证据只看这两样)."""
@@ -332,13 +333,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             (r.site, str(r.status), r.common_films >= 1) for r in await self._repo.list_actor_identity_records(actor_id)
         }
 
-    async def _recheck_offline(self, actor_id: int, reason: str) -> TaskResult[ActorScrapeResult] | None:
-        """用库里快照重核一位; 重核时又并入了别人 (影片变了) 的再核, 最多 ``MAX_SELF_RECHECKS`` 次."""
+    async def _recheck_offline(
+        self, actor_id: int, reason: str, *, sync_nfo: bool = False
+    ) -> TaskResult[ActorScrapeResult] | None:
+        """用库里快照重核一位 (``sync_nfo`` 照原任务传: 重核里改名 / 合并也要同步 NFO); 重核时又并入了别人 (影片变了) 的再核, 最多 ``MAX_SELF_RECHECKS`` 次."""
         films = set(await self._repo.get_actor_film_numbers(actor_id))
         again: TaskResult[ActorScrapeResult] | None = None
         for _ in range(MAX_SELF_RECHECKS):
             current().info("actor rechecked offline", recheck_actor_id=actor_id, reason=reason)
-            again = await self._scrape(ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True))
+            again = await self._scrape(
+                ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True, sync_nfo=sync_nfo)
+            )
             if not again.success:
                 current().warning(
                     "actor offline recheck failed", recheck_actor_id=actor_id, reason=reason, error=again.error
@@ -759,6 +764,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
             await self._record_sources(actor, observations, attempts)
             await self._mark_avbase_credit(payload, observations, attempts)  # (fork) 取到的 avbase 页与库里相同也算补过
+            await note_first_fetches(self._repo, payload.actor_id, actor.raw, current().site_outcomes())  # (fork)
             rec.info("actor scrape unchanged", unchanged_sites=sorted(cache_hits), failed_sites=failed_sites)
             return TaskResult(
                 success=True,
@@ -968,6 +974,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
         # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
         await self._mark_avbase_credit(payload, observations, attempts)
+        await note_first_fetches(self._repo, payload.actor_id, saved.raw, current().site_outcomes())  # (fork)
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
         exhausted = (
             not failed_sites
@@ -1010,7 +1017,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     final_overview = after.overview if after is not None else None
         await self._propose_same_person(saved, resolution)
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
-            payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI)
+            payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI), sync_nfo=payload.sync_nfo
         )
         await self._propose_cast_name_merges(
             actor, resolution, by_site
@@ -1511,14 +1518,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 if await self._repo.add_pending_facet_dedup(draft) is not None:
                     current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
 
-    async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> tuple[int, int]:
+    async def _apply_stage_name(
+        self, actor_id: int, meta: ActorMetadata | None, *, sync_nfo: bool = False
+    ) -> tuple[int, int]:
         """按最新艺名切换展示名 (``StageNameUpdater.apply``), sougouwiki 结果被采信时并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
         if meta is None or not (meta.current_name or meta.aliases):
             meta = (
                 ActorMetadata()
             )  # (fork) 没有 sougouwiki 结果也按 avbase / minnano 定最新艺名 (只改名, 没有页面标题里的别的艺名可并)
         try:
-            outcome = await self._stage_names.apply(actor_id, meta)
+            outcome = await self._stage_names.apply(actor_id, meta, sync_nfo=sync_nfo)
         except ValueError as exc:
             # 档案已经写好; 改名与合并遇到并发的名字冲突时不让整个刮削失败, 留给下一次.
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))

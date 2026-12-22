@@ -15,6 +15,7 @@ from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ...aggregate.actor_identity_rules import FEMALE_CAST_EVIDENCE  # (fork)
 from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names, live_web_cast_lists
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language, NameKind
@@ -79,6 +80,7 @@ from ..models import (
     Studio,
     Tag,
     UserTag,
+    metadata_not_discarded,
 )
 from ..performer_flag_models import ActorPerformerFlag, MoviePerformerFlag  # (fork)
 from ..release_version_models import MetadataReleaseVersion  # (fork)
@@ -96,6 +98,8 @@ from ..repo_types import (
     _facet_primary_order,
     _utcnow,
 )
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
+from ..series_state import carry_activation, note_series  # (fork)
 from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
@@ -113,7 +117,7 @@ FILM_CAST_GENDER_SOURCE = "film_cast"
 FILM_SIDE_GENDER_PREFIX = "film_side:"
 """影片侧推断出的女性依据 (DMM 女优编号 / 官方出演者栏 / JavLibrary 演员栏) 写进 ``field_sources['gender']`` 时加的前缀: 它们来自影片名单,
 不是演员资料站对这个人的证实, 同样按「未证实」看 (角色名保护、官方名单对账都不能把它当成查得到的真人)."""
-FILM_SIDE_GENDER_EVIDENCE = frozenset({"dmm_actress_id", "official_cast", "javlibrary_cast"})
+FILM_SIDE_GENDER_EVIDENCE = frozenset({"dmm_actress_id", "official_cast", "javlibrary_cast", FEMALE_CAST_EVIDENCE})
 """``infer_gender`` 里影片侧依据的名字; 没加前缀的存量记录也按未证实看."""
 
 
@@ -617,6 +621,9 @@ async def _write_facet_values(
             }
         )
     await note_changes(session, noted, noted, noted_before)
+    note_series(  # (fork, 系列门槛) 改写后的系列部数可能到 2 部: 提交前判断是否激活
+        session, [after.series for _id, before, after in rows if after.series != before.series]
+    )
     connection = await session.connection()
     for columns, params in groups.items():
         statement = (
@@ -884,13 +891,30 @@ async def _align_link_positions(
 
 
 async def _ensure_scalar_entities(
-    session: AsyncSession, rows: Sequence[tuple[int, FacetFieldValues, FacetFieldValues]]
+    session: AsyncSession, rows: Sequence[tuple[int, FacetFieldValues, FacetFieldValues]], *, carry: bool = True
 ) -> None:
-    """规则可能把标量分类改成还没建过的新名字; 标量投影没有关联行, 只需补实体."""
+    """规则可能把标量分类改成还没建过的新名字; 标量投影没有关联行, 只需补实体.
+
+    (fork) ``carry``: 系列被规则改派到另一个名字时, 新名继承旧名的激活时间; 撤销合并 (改回旧名) 不继承."""
     for kind, model in ((FacetKind.STUDIO, Studio), (FacetKind.PUBLISHER, Publisher), (FacetKind.SERIES, Series)):
         names = {after.names(kind)[0] for _metadata_id, _before, after in rows if after.names(kind)}
         if names:
             await _ensure_named_entities(session, model, names)
+    if carry:
+        await _carry_series_activation(
+            session, {(b.series, a.series) for _id, b, a in rows if b.series and a.series and b.series != a.series}
+        )
+
+
+async def _carry_series_activation(session: AsyncSession, moves: Collection[tuple[str, str]]) -> None:
+    """(fork, 系列门槛) 规则把影片的系列从旧名改派到新名 (``moves``: 旧名, 新名): 新名继承激活时间."""
+    names = sorted({name for move in moves for name in move})
+    found: dict[str, Series] = {}
+    for chunk in chunks(names):
+        found.update({s.name: s for s in (await session.exec(select(Series).where(col(Series.name).in_(chunk)))).all()})
+    for old, new in sorted(moves):
+        if old in found and new in found:
+            carry_activation(session, found[new], [found[old]])
 
 
 def _is_in_place_rename(
@@ -2095,6 +2119,7 @@ async def sync_metadata_facets(session: AsyncSession, meta: Metadata) -> None:
         await _get_or_create_named(session, Publisher, meta.publisher)
     if meta.series:
         await _get_or_create_named(session, Series, meta.series)
+        note_series(session, [meta.series])  # (fork, 12-21 系列门槛) 提交前判断是否激活
 
 
 async def _load_named_sources[T: _NamedEntity](
@@ -2139,6 +2164,7 @@ async def _bulk_set_scalar_field(
         await session.exec(
             update(Metadata).where(col(Metadata.series).in_(names)).values(series=new_name, updated_at=now)
         )
+        note_series(session, [new_name])  # (fork, 系列门槛)
     else:
         raise ValueError(f"not a scalar facet kind: {kind}")
 
@@ -2313,7 +2339,7 @@ async def restore_facet_values(
             rows,
             alias_names=await _adopted_link_names(session, spec, rows) if adopt_aliases else None,
         )
-    await _ensure_scalar_entities(session, rewrites)
+    await _ensure_scalar_entities(session, rewrites, carry=False)
     return restored
 
 
@@ -2532,6 +2558,8 @@ async def merge_scalar_facets(
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
     if spec.kind == FacetKind.SERIES:
         await carry_links_on_merge(session, target_id, source_id_set)  # (fork) 清单关联跟着目标走
+        assert isinstance(target, Series)
+        carry_activation(session, target, [s for s in sources if isinstance(s, Series)])  # (fork) 激活状态也跟着走
     for src in sources:
         await session.delete(src)
     change.item = await get_facet(session, spec.kind, target_id)
@@ -2551,7 +2579,7 @@ def _favorite_entity(
 
 def _scalar_match(name: Any, zh_kind: NameKind | None, pattern: str) -> Any:
     """(fork) 分类名命中, 或它的中文版命中."""
-    match = col(name).ilike(pattern)
+    match = col(name).ilike(pattern, escape=LIKE_ESCAPE)
     return match if zh_kind is None else or_(match, localized_match(zh_kind, name, pattern))
 
 
@@ -2617,24 +2645,27 @@ async def _list_link_facets(
 
     def _match(pattern: str) -> Any:
         """展示名命中; Actor 额外以 EXISTS 命中别名行, 不产生重复行."""
-        match = col(entity.name).ilike(pattern)
+        match = col(entity.name).ilike(pattern, escape=LIKE_ESCAPE)
         if (zh_kind := FACET_NAME_KINDS.get(spec.kind)) is not None:  # (fork) 中文版也能搜到
             match = or_(match, localized_match(zh_kind, entity.name, pattern))
         if spec.alias_model is not None:
             alias = spec.alias_model
             match = or_(
                 match,
-                select(alias.id).where(col(alias.actor_id) == col(entity.id), col(alias.name).ilike(pattern)).exists(),
+                select(alias.id)
+                .where(col(alias.actor_id) == col(entity.id), col(alias.name).ilike(pattern, escape=LIKE_ESCAPE))
+                .exists(),
             )
         return match
 
     base = select(entity)
     if search:
-        base = base.where(_match(f"%{search}%"))
+        base = base.where(_match(contains_pattern(search)))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
-    count_expr = count(col(link.metadata_id))
+    # (fork) 计数不含弃置片: 关联行再连影片行, 只数没弃置的
+    count_expr = count(col(Metadata.id))
     group_by: list[Any] = [col(entity.id), col(entity.name)]
     if favorite_column is not None:
         # group_by 与 select 必须同步扩列; 常量占位不进 group_by.
@@ -2642,6 +2673,7 @@ async def _list_link_facets(
     stmt = (
         select(col(entity.id), col(entity.name), count_expr, favorite_expr)
         .outerjoin(link, col(link_fk) == col(entity.id))
+        .outerjoin(Metadata, (col(Metadata.id) == col(link.metadata_id)) & metadata_not_discarded())
         .group_by(*group_by)
         .order_by(
             _facet_primary_order(sort_by, order, name_col=col(entity.name), count_expr=count_expr), col(entity.id).asc()
@@ -2650,7 +2682,7 @@ async def _list_link_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(_match(f"%{search}%"))
+        stmt = stmt.where(_match(contains_pattern(search)))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()
@@ -2675,7 +2707,7 @@ async def _list_scalar_facets(
     base = select(entity)
     zh_kind = FACET_NAME_KINDS.get(spec.kind)  # (fork) 中文版也能搜到
     if search:
-        base = base.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
+        base = base.where(_scalar_match(entity.name, zh_kind, contains_pattern(search)))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
@@ -2686,7 +2718,7 @@ async def _list_scalar_facets(
         group_by.append(favorite_column)
     stmt = (
         select(col(entity.id), col(entity.name), count_expr, favorite_expr)
-        .outerjoin(Metadata, meta_col == col(entity.name))
+        .outerjoin(Metadata, (meta_col == col(entity.name)) & metadata_not_discarded())  # (fork) 计数不含弃置片
         .group_by(*group_by)
         .order_by(
             _facet_primary_order(sort_by, order, name_col=col(entity.name), count_expr=count_expr), col(entity.id).asc()
@@ -2695,7 +2727,7 @@ async def _list_scalar_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(_scalar_match(entity.name, zh_kind, f"%{search}%"))
+        stmt = stmt.where(_scalar_match(entity.name, zh_kind, contains_pattern(search)))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()
@@ -2703,6 +2735,37 @@ async def _list_scalar_facets(
 
 
 async def list_facets(
+    session: AsyncSession,
+    kind: FacetKind,
+    *,
+    search: str | None,
+    favorite: bool | None = None,
+    offset: int,
+    limit: int,
+    sort_by: FacetSortField,
+    order: SortOrder,
+) -> tuple[list[FacetItem], int]:
+    items, total = await _list_facets_plain(
+        session, kind, search=search, favorite=favorite, offset=offset, limit=limit, sort_by=sort_by, order=order
+    )
+    if kind is FacetKind.SERIES and items:
+        inactive = await _inactive_series_ids(session, [i.id for i in items])
+        items = [i.model_copy(update={"inactive": True}) if i.id in inactive else i for i in items]
+    return items, total
+
+
+async def _inactive_series_ids(session: AsyncSession, ids: Sequence[int]) -> set[int]:
+    """(fork, 12-21 系列门槛) ``ids`` 里还没激活的系列实体 id."""
+    found: set[int] = set()
+    for chunk in chunks(list(ids)):
+        rows = await session.exec(
+            select(col(Series.id)).where(col(Series.id).in_(chunk), col(Series.activated_at).is_(None))
+        )
+        found.update(int(i) for i in rows.all() if i is not None)
+    return found
+
+
+async def _list_facets_plain(
     session: AsyncSession,
     kind: FacetKind,
     *,
@@ -2753,7 +2816,14 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
         entity = await session.get(spec.entity, facet_id)
         if entity is None or entity.id is None:
             return None
-        cnt = (await session.exec(select(count()).where(col(spec.link_fk) == facet_id))).one() or 0
+        cnt = (
+            await session.exec(
+                select(count())
+                .select_from(spec.link)
+                .join(Metadata, col(Metadata.id) == col(spec.link.metadata_id))
+                .where(col(spec.link_fk) == facet_id, metadata_not_discarded())
+            )
+        ).one() or 0
         # tag 是 link 分类, 收藏列同样取自实体行.
         favorite = await _facet_favorite(session, kind, facet_id)
         return FacetItem(id=entity.id, name=entity.name, count=int(cnt), is_favorite=favorite)
@@ -2762,9 +2832,18 @@ async def get_facet(session: AsyncSession, kind: FacetKind, facet_id: int) -> Fa
         entity = await session.get(spec.entity, facet_id)
         if entity is None or entity.id is None:
             return None
-        cnt = (await session.exec(select(count()).where(spec.meta_col == entity.name))).one() or 0
+        cnt = (
+            await session.exec(select(count()).where(spec.meta_col == entity.name, metadata_not_discarded()))
+        ).one() or 0
         favorite = await _facet_favorite(session, kind, facet_id)
-        return FacetItem(id=entity.id, name=entity.name, count=int(cnt), is_favorite=favorite)
+        return FacetItem(
+            id=entity.id,
+            name=entity.name,
+            count=int(cnt),
+            is_favorite=favorite,
+            inactive=kind is FacetKind.SERIES
+            and getattr(entity, "activated_at", None) is None,  # (fork, 12-21 系列门槛)
+        )
     return None
 
 

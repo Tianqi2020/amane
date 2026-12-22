@@ -12,6 +12,12 @@
   非官方来源还有两条库内佐证 (``SeriesCensus``, 只读): 同一系列值出现在库里别的番号上、且那部片的片名不是整句片名 → 它是真系列, 不做整句片名否决
   (两个番号的片名都等于系列值的, 是同一部片的两个番号, 仍挡); 值恰好等于库里另一部片的整句片名, 且没有别的片用它做系列 → 挡.
 
+官方没给系列、只有非官方站 (第三方) 给了系列名的, 是「补认第一部」(用户 12-21): 官方有时忘了给系列的第一部 (往往是很早以前出的) 打系列标签,
+靠第三方数据判断. 前提是官方给过同名系列 (库里别的番号上官方来源给过, 或官方系列清单 ``series_catalogs`` 里有这个系列); 没有官方同名系列的一律不取
+(「两个独立站一致」不是用户的口径, 12-21 去掉). 有前提时拿这部片与官方同名系列里的片逐部比四项相似点, 取相似点最多的那一部:
+同片商、同厂牌 (发行商)、番号前缀相同 (含满 999 后换的新前缀)、同导演 (双方都有导演名). 相似点 >= 2 直接取, 恰好 1 个进待审 (``SeriesGate.pending``), 0 个不取.
+没有库内统计 (``census`` 为 ``None``) 时不做这一关.
+
 官方都没给系列、别的来源说法不一时, 按独立站点组 (``site_group``) 多数取; 票数打平就不取 (留空), 由调用方写日志 (``SeriesGate.note``).
 """
 
@@ -20,12 +26,27 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 
 from ..utils.language import is_romanized
 from ..utils.name_key import match_key
 from .actor_merge import OFFICIAL_ACTOR_SITES, site_group
 
-__all__ = ["SeriesCensus", "SeriesGate", "build_series_gate", "not_a_series_reason", "title_reason"]
+__all__ = [
+    "FilmFacts",
+    "Likeness",
+    "PendingSeries",
+    "PrefixRun",
+    "SeriesCensus",
+    "SeriesGate",
+    "build_series_gate",
+    "name_keys",
+    "not_a_series_reason",
+    "number_prefix",
+    "number_serial",
+    "parse_day",
+    "title_reason",
+]
 
 _MIN_CONTAINED = 8
 """系列名包含在片名里时, 至少要有这么多个字、且占片名 ``_MIN_SHARE`` 以上才当作「整句片名」(短系列名常是片名的一部分: 「○○シリーズ」)."""
@@ -35,10 +56,74 @@ _MAX_TRUNCATED_KEY = 3
 """以省略号结尾、去掉省略号后比对键不超过这么多个字的系列名是截断的残片 (「in…」); 更长的 (「あの日…」) 可能是真名, 不挡."""
 _MIN_TITLE_KEY_FOR_CONTAINS = 3
 """片名比对键不到这么多个字时, 不做「系列名包含整个片名」的否决 (1~2 字的片名几乎什么系列名里都包含得了)."""
+_ADOPT_POINTS = 2
+"""补认第一部: 相似点至少这么多项直接取; 恰好 1 项进待审; 0 项不取."""
+_RUN_FULL_NO = 900
+"""满 999 换新前缀的判定: 旧前缀的最大号至少这么大."""
+_RUN_GAP = timedelta(days=366)
+"""新前缀最早发行日落在旧前缀最后发行日之后这么久之内."""
 _VOLUME_AFTER = re.compile(
     r"^\W*(?:vol|no|part|第)?\W*(?:\d+|[Ⅰ-Ⅻⅰ-ⅻ]+)(?:st|nd|rd|th|弾|巻|章|話|集|作|部)?(?!\w)", re.IGNORECASE
 )
 """片名里系列名后面紧接的独立卷号; 数字后面直接跟字 (``4時間``、``14人``) 的是片长 / 人数, 不算卷号."""
+
+
+_DAY = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
+_SERIAL = re.compile(r"(\d+)\D*$")
+_NAME_SPLIT = re.compile(r"[/／]")
+
+
+def parse_day(value: str | None) -> date | None:
+    """``2020-01-02`` 一类日期字符串取成日期; 取不出来为 ``None``."""
+    match = _DAY.search(value or "")
+    if match is None:
+        return None
+    try:
+        return date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return None
+
+
+def number_serial(number: str) -> int | None:
+    """番号末尾的序号 (``SSIS-999`` -> 999); 没有为 ``None``."""
+    match = _SERIAL.search(number.strip())
+    return int(match[1]) if match else None
+
+
+def name_keys(value: str | None) -> frozenset[str]:
+    """片商 / 厂牌 / 导演名的比对键; 「品牌/上级」复合写法按斜线拆开, 整体与各段都算."""
+    if not value or not value.strip():
+        return frozenset()
+    parts = [value, *_NAME_SPLIT.split(value)]
+    return frozenset(k for part in parts if (k := match_key(part)))
+
+
+@dataclass(frozen=True, slots=True)
+class FilmFacts:
+    """一部片拿来比相似点的资料: 番号 + 片商 / 厂牌 / 导演的比对键 + 发行日 (都可能缺)."""
+
+    number: str
+    studios: frozenset[str] = frozenset()
+    publishers: frozenset[str] = frozenset()
+    directors: frozenset[str] = frozenset()
+    release: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PrefixRun:
+    """一个厂牌下一个番号前缀的发行范围: 最大序号与最早 / 最后发行日 (库里没弃置的片统计)."""
+
+    max_no: int
+    first: date | None
+    last: date | None
+
+
+@dataclass(frozen=True, slots=True)
+class Likeness:
+    """这部片与官方同名系列里相似点最多的一部 (``peer``) 比出的相似点 (中文说明)."""
+
+    peer: str
+    points: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +138,91 @@ class SeriesCensus:
     """标签 / 系列值的分类归一键 (同一类别的各种写法给同一个键, 不是类别给 ``None``), 按项目的分类归一词表 (``parsing/genre_canon``)."""
     writings: Mapping[str, str] = field(default_factory=dict)
     """系列比对键 -> 库里的原写法 (官方来源给的优先, 再取出现最多的): 截断写法换成完整写法时写它 (``full_writing``)."""
+
+    official: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """(12-21 审计 P5) 系列比对键 -> 官方来源 (``OFFICIAL_ACTOR_SITES``) 给了这个系列值的番号."""
+
+    facts: Mapping[str, FilmFacts] = field(default_factory=dict)
+    """(12-21 补认第一部) 番号 (大写) -> 库里这部片的片商 / 厂牌 / 导演 / 发行日 (没弃置的)."""
+    catalog: Mapping[str, tuple[FilmFacts, ...]] = field(default_factory=dict)
+    """(12-21 补认第一部) 系列比对键 -> 官方系列清单 (``series_catalogs``) 里这个系列的作品 (只有番号与发行日)."""
+    runs: Mapping[tuple[str, str], PrefixRun] = field(default_factory=dict)
+    """(12-21 补认第一部) (厂牌比对键, 番号前缀) -> 这个厂牌下这个前缀的发行范围: 判断满 999 后换的新前缀."""
+
+    def official_elsewhere(self, value: str, number: str) -> bool:
+        """这个系列值在库里别的番号上有官方来源给的 (不含本片): 官方给过同名系列, 本片只是官方漏了."""
+        me = number.upper()
+        return any(n.upper() != me for n in self.official.get(match_key(value), frozenset()))
+
+    def official_peers(self, value: str, number: str) -> list[FilmFacts]:
+        """官方给过同名系列的别的片 (不含本片): 库里官方来源给了这个系列的片, 加官方系列清单里的作品 (库里没有的才用清单的)."""
+        key, me = match_key(value), number.upper()
+        peers = [
+            self.facts.get(n.upper(), FilmFacts(n))
+            for n in sorted(self.official.get(key, frozenset()))
+            if n.upper() != me
+        ]
+        seen = {p.number.upper() for p in peers}
+        peers.extend(w for w in self.catalog.get(key, ()) if w.number.upper() not in seen and w.number.upper() != me)
+        return peers
+
+    def likeness(self, value: str, mine: FilmFacts) -> Likeness | None:
+        """本片与官方同名系列里相似点最多的一部比出的相似点; 官方没给过这个系列名 (库里别的番号与官方清单都没有) 为 ``None``."""
+        peers = self.official_peers(value, mine.number)
+        if not peers:
+            return None
+        best = Likeness("", ())
+        for peer in peers:
+            points = self._points(mine, peer)
+            if len(points) > len(best.points):
+                best = Likeness(peer.number, points)
+        return best
+
+    def _points(self, mine: FilmFacts, peer: FilmFacts) -> tuple[str, ...]:
+        out: list[str] = []
+        if mine.studios & peer.studios:
+            out.append("同片商")
+        if mine.publishers & peer.publishers:
+            out.append("同厂牌")
+        if prefix_point := self._prefix_point(mine, peer):
+            out.append(prefix_point)
+        if mine.directors & peer.directors:
+            out.append("同导演")
+        return tuple(out)
+
+    def _prefix_point(self, mine: FilmFacts, peer: FilmFacts) -> str:
+        """番号前缀相同, 或满 999 后换了新前缀 (两个方向都认); 都不是返回空串."""
+        a, b = number_prefix(mine.number), number_prefix(peer.number)
+        if not a or not b:
+            return ""
+        if a == b:
+            return "番号前缀相同"
+        publishers = (mine.publishers & peer.publishers) or (mine.publishers if not peer.publishers else frozenset())
+        for old, new in ((b, a), (a, b)):
+            if self._continues(old, new, publishers, mine):
+                return f"番号前缀接续 ({old} 满 999 后换成 {new})"
+        return ""
+
+    def _run(self, publisher: str, prefix: str, mine: FilmFacts) -> PrefixRun | None:
+        run = self.runs.get((publisher, prefix))
+        if number_prefix(mine.number) != prefix or publisher not in mine.publishers:
+            return run
+        serial = number_serial(mine.number) or 0
+        if run is None:
+            return PrefixRun(serial, mine.release, mine.release)
+        firsts = [d for d in (run.first, mine.release) if d is not None]
+        lasts = [d for d in (run.last, mine.release) if d is not None]
+        return PrefixRun(max(run.max_no, serial), min(firsts, default=None), max(lasts, default=None))
+
+    def _continues(self, old: str, new: str, publishers: Collection[str], mine: FilmFacts) -> bool:
+        """同一厂牌下旧前缀最大号 >= 900, 新前缀最早发行日落在旧前缀最后发行日之后 1 年内."""
+        for publisher in publishers:
+            before, after = self._run(publisher, old, mine), self._run(publisher, new, mine)
+            if before is None or after is None or before.last is None or after.first is None:
+                continue
+            if before.max_no >= _RUN_FULL_NO and before.last < after.first <= before.last + _RUN_GAP:
+                return True
+        return False
 
     def other_films(self, value: str, number: str) -> Mapping[str, tuple[str, ...]]:
         """这个系列值在库里别的番号上的出现 (不含本片)."""
@@ -92,10 +262,13 @@ class SeriesCensus:
 _NUMBER_PREFIX = re.compile(r"^\d*([A-Za-z]+)")
 
 
-def _number_prefix(number: str) -> str:
+def number_prefix(number: str) -> str:
     """番号的字母前缀 (``MEYD-115`` -> ``MEYD``; 开头的数字段不算): 同一厂牌的番号共用它."""
     match = _NUMBER_PREFIX.match(number.strip())
     return match.group(1).upper() if match else ""
+
+
+_number_prefix = number_prefix
 
 
 def title_reason(key: str, titles: Iterable[str]) -> str | None:
@@ -178,6 +351,15 @@ def _truncated(value: str, others: Iterable[str]) -> bool:
     return bool(stem) and any((k := match_key(o)) != stem and k.startswith(stem) for o in others)
 
 
+@dataclass(frozen=True, slots=True)
+class PendingSeries:
+    """补认第一部待审的候选: 第三方给的系列名、相似点最多的那一部官方同名系列的片 (``peer``) 与比出的相似点."""
+
+    value: str
+    peer: str
+    points: tuple[str, ...]
+
+
 @dataclass
 class SeriesGate:
     """一部片系列字段的取舍结果: ``allowed`` 是链上可取的来源键, ``rejected`` 是被闸挡下的来源键 -> 理由."""
@@ -186,6 +368,8 @@ class SeriesGate:
     rejected: dict[str, str] = field(default_factory=dict)
     note: str = ""
     """(日志用) ``majority`` 非官方各站说法不同、按独立站点组多数取定 / ``tie`` 打平不取; 其余为空."""
+    pending: dict[str, PendingSeries] = field(default_factory=dict)
+    """(12-21 补认第一部) 来源键 -> 相似点恰好 1 项、进待审的候选 (值照常被拒; 调用方登记待审)."""
 
 
 def build_series_gate(
@@ -196,9 +380,11 @@ def build_series_gate(
     census: SeriesCensus | None = None,
     number: str = "",
     untrusted: Collection[str] = (),
+    facts: FilmFacts | None = None,
 ) -> SeriesGate:
     """``candidates``: 链上各来源 (来源键, 系列名), 按链顺序. 官方来源给的 (过形状关) 一律可取; 官方都没给时, 别的来源给的都可取 (各执一词时由字段链顺序定).
 
+    ``facts``: 本片的片商 / 厂牌 / 导演 / 发行日 (补认第一部比相似点用; 缺省只知道番号).
     ``untrusted``: 身份还没定下的来源键 (存疑的站, 或第一段没能定下主群): 即使是官方站也不享受「只认官方」的优先, 与别的来源一样按链顺序 / 多数取."""
     gate = SeriesGate()
     title_list, tag_list = list(titles), list(tags)
@@ -228,6 +414,32 @@ def build_series_gate(
         gate.allowed = {k for k, _ in official}
         gate.rejected.update({k: "官方来源有系列名, 只认官方的" for k, _ in shaped if k not in gate.allowed})
         return gate
+    if census is not None:
+        # (fork, 12-21 补认第一部, 用户 17:01Z) 官方没给: 第三方给的系列名要官方给过同名系列才可能补 (库里别的番号上官方给过, 或官方系列清单里有),
+        # 再拿本片与官方同名系列里的片比相似点: >= 2 项直接取, 1 项进待审, 0 项不取. 身份未定的官方站不查这一关.
+        mine = facts if facts is not None else FilmFacts(number)
+        kept: list[tuple[str, str]] = []
+        for key, value in shaped:
+            if key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES:
+                kept.append((key, value))
+                continue
+            likeness = census.likeness(value, mine)
+            if likeness is None:
+                gate.rejected[key] = "官方没给系列, 库里别的片上与官方系列清单里都没有官方给过的同名系列, 不取"
+            elif len(likeness.points) >= _ADOPT_POINTS:
+                kept.append((key, value))
+            elif likeness.points:
+                gate.pending[key] = PendingSeries(value, likeness.peer, likeness.points)
+                gate.rejected[key] = (
+                    f"补认第一部: 与官方同名系列的 {likeness.peer} 只有 1 项相似点 ({'、'.join(likeness.points)}), 进待审"
+                )
+            else:
+                gate.rejected[key] = (
+                    f"官方给过同名系列, 但本片与它 (最像的 {likeness.peer}) 在片商、厂牌、番号前缀、导演上都没有相似点, 不取"
+                )
+        shaped = kept
+        if not shaped:
+            return gate
     # 官方没给: 别的来源补. 各站说法不同时按独立站点组多数取, 票数打平就不取 (留空).
     # 罗马字写法与日文写法是同一个系列的两种写法 (后面按字段语言取日文), 不参与票数
     voters = [(k, v) for k, v in shaped if not is_romanized(v)]

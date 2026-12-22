@@ -10,7 +10,9 @@ import structlog
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse
 
+from ...db.holds import HELD_LABEL
 from ...db.models import Resource
+from ...handlers.upscale import held_resource_locators
 from ...media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
 from ...media.file_type import detect_media_type, is_image_mime
 from ...media.resource_store import (
@@ -88,6 +90,9 @@ async def proxy_image(
             return _image_response(request, url, *_served(store, await store.get_by_url(archived), archived_path))
     if request.state.via_image_token:
         raise HTTPException(status_code=404, detail="资源不在本地缓存")
+    # (fork) 暂停处理的片: 本机没有的图不联网取, 当作没有图
+    if url in await held_resource_locators(runtime.repo, store):
+        raise HTTPException(status_code=404, detail=HELD_LABEL)
 
     try:
         await runtime.web_client.ensure_egress(_PROXY_EGRESS, url)  # (fork) 经代理的站点域名不按本机解析判内网

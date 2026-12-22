@@ -9,8 +9,16 @@ import pytest
 from sqlmodel import col, select
 
 from amane.config import HotSettings
+from amane.config.manager import ACTOR_PROFILE_SITES
+from amane.crawlers.actor.base import ActorCrawler
+from amane.crawlers.actor.registry import actor_registry
 from amane.db.models import Actor, Task, TaskType
-from amane.handlers.actor_site_backfill import BASELINE_SITES, queue_site_backfill, sync_new_profile_sites
+from amane.handlers.actor_site_backfill import (
+    BASELINE_SITES,
+    KEYED_SITES,
+    queue_site_backfill,
+    sync_new_profile_sites,
+)
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -80,6 +88,34 @@ async def test_new_site_is_backfilled_once_and_baseline_sites_are_not(repo: Repo
     before = len(await _queued(repo))
     assert await sync_new_profile_sites(repo, hot) == {}
     assert len(await _queued(repo)) == before
+
+
+async def test_keyed_site_recorded_as_baseline_by_older_versions_is_backfilled_once(repo: Repository) -> None:
+    """要密钥的站曾被当成老站记了基线, 存量从没请求过: 那条记录不作数, 补一次后改记 ``backfill``."""
+    actor_id = await _actor(repo, "甲", {"minnano": {"name": "甲"}})
+    hot, now = HotSettings(), datetime.now(UTC)
+    for site in ("stashdb", "minnano"):
+        await repo.record_site_backfill(site, origin="baseline", actors=0, now=now)
+    waiting = await sync_new_profile_sites(repo, hot, _Crawlers(set(KEYED_SITES)))  # type: ignore[arg-type]
+    assert not set(waiting) & KEYED_SITES  # 没填密钥: 不补也不改记录
+    assert (await repo.site_backfill_origins())["stashdb"] == "baseline"
+    queued = await sync_new_profile_sites(repo, hot, _Crawlers())  # type: ignore[arg-type]
+    assert queued["stashdb"] == 1 and "minnano" not in queued
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == actor_id and "stashdb" in task.payload["only_sites"]
+    origins = await repo.site_backfill_origins()
+    assert origins["stashdb"] == "backfill" and origins["minnano"] == "baseline"
+    assert await sync_new_profile_sites(repo, hot, _Crawlers()) == {}  # type: ignore[arg-type]
+
+
+async def test_keyed_sites_are_exactly_those_that_can_be_unconfigured() -> None:
+    keyed = {
+        str(site)
+        for site in ACTOR_PROFILE_SITES
+        if (cls := actor_registry.get(site)) is not None
+        and cls.not_configured_reason is not ActorCrawler.not_configured_reason
+    }
+    assert keyed == {str(s) for s in KEYED_SITES}
 
 
 async def test_disabled_site_is_backfilled_when_it_gets_enabled_later(repo: Repository) -> None:

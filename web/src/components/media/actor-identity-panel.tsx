@@ -11,11 +11,15 @@ import {
   trustSiteMutation,
   untrustSiteMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { SourcePageBadge } from "@/components/media/source-page-badge";
 import { extractErrorMessage } from "@/lib/api-error";
+
+/** 整个站点待核对 (不是某个字段) 的待审行, ``field`` 的前缀, 后面是站名. */
+const SOURCE_FIELD = "source:";
 
 /**
  * 演员各站点结果的身份核对判定与待审字段. 没被采用的站可点「采信该站」(认定它对这位演员可信:
- * 以后不再撤它的内容, 并还原此前被撤的); 已采信的站可取消采信. 没有需要关注的记录时不显示.
+ * 以后不再撤它的内容, 并还原此前被撤的); 已采信的站可取消采信. 站名可点开该站页面核对. 没有需要关注的记录时不显示.
  */
 export function ActorIdentityPanel({ actorId }: { actorId: number }) {
   const { t } = useTranslation("metadata");
@@ -69,6 +73,7 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
   const flagged = data.records.filter((record) => record.status !== "accepted");
   const pending = data.reviews.filter((review) => review.status === "pending");
   if (flagged.length === 0 && pending.length === 0 && trusted.length === 0) return null;
+  const pageUrls = new Map(data.records.map((record) => [record.site, record.source_url]));
 
   return (
     <Stack gap="xs">
@@ -84,19 +89,28 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
                 ? t("actors.identity.unverified")
                 : t("actors.identity.conflict")}
           </Badge>
-          <Text size="sm">
-            {review.field}:{" "}
-            {Object.entries(review.candidates)
-              .map(([value, sites]) => `${value} (${sites.join(", ")})`)
-              .join(" / ")}
-          </Text>
+          {review.field.startsWith(SOURCE_FIELD) ? (
+            <SourcePageBadge
+              site={review.field.slice(SOURCE_FIELD.length)}
+              url={pageUrls.get(review.field.slice(SOURCE_FIELD.length))}
+              color="yellow"
+            />
+          ) : (
+            <Text size="sm">{review.field}:</Text>
+          )}
+          {Object.entries(review.candidates).map(([value, sites]) => (
+            <Group key={value} gap={4} wrap="wrap">
+              <Text size="sm">{value}</Text>
+              {sites.map((site) => (
+                <SourcePageBadge key={site} site={site} url={pageUrls.get(site)} color="yellow" />
+              ))}
+            </Group>
+          ))}
         </Group>
       ))}
       {flagged.map((record) => (
         <Group key={record.site} gap="xs" wrap="wrap">
-          <Badge color="red" variant="light">
-            {record.site}
-          </Badge>
+          <SourcePageBadge site={record.site} url={record.source_url} color="red" />
           <Text size="sm" c="dimmed">
             {t(`actors.identity.status.${record.status}`, { defaultValue: record.status })}
             {record.reason ? ` · ${record.reason}` : ""}
@@ -117,9 +131,7 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
       ))}
       {trusted.map((site) => (
         <Group key={`trusted-${site}`} gap="xs" wrap="wrap">
-          <Badge color="teal" variant="light">
-            {site}
-          </Badge>
+          <SourcePageBadge site={site} url={pageUrls.get(site)} color="teal" />
           <Text size="sm" c="dimmed">
             {t("actors.identity.trustedSite")}
           </Text>

@@ -142,7 +142,9 @@ async def refresh_wiki_labels(repo: RepoDep, config: ConfigDep) -> dict[str, int
             continue
         await repo.create_task(
             TaskType.ACTOR_SCRAPE,
-            ActorScrapePayload(actor_id=info.actor_id, use_cache={CacheKind.trans}, only_sites=list(_WIKI_SITES)),
+            ActorScrapePayload(
+                actor_id=info.actor_id, use_cache={CacheKind.trans}, only_sites=list(_WIKI_SITES), sync_nfo=True
+            ),
             priority=NAME_LOCALIZE_PRIORITY,
         )
         queued += 1

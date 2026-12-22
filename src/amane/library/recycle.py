@@ -377,6 +377,23 @@ def recycle(path: Path, *, library_root: Path | None, batch: RecycleBatch) -> Pa
     return dest
 
 
+def batch_originals(batch_dir: Path) -> list[str]:
+    """(fork) 批次台账里记下的原路径; 没有台账或读不出为空."""
+    try:
+        lines = (batch_dir / BATCH_LEDGER_NAME).read_bytes().splitlines()
+    except OSError:
+        return []
+    out: list[str] = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            out.append(TrashLedgerItem.model_validate_json(line).original)
+        except ValidationError:
+            continue
+    return out
+
+
 def remove_batch(batch_dir: Path, remove_child: Callable[[Path], None]) -> None:
     """永久删除一个批次: 先改名成 ``.purging-*``, 再逐个删内容 (``remove_child``), 最后才删台账与清单和目录.
 

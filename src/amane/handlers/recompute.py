@@ -26,8 +26,8 @@ from ..build_info import code_version
 from ..db.raw_archive import payload_sha256
 from ..lineage import recompute as store_api
 from ..lineage import runtime as lineage_runtime
+from ..lineage.image_drift import last_materialized
 from ..lineage.rule_changes import RULE_CHANGES, _last_processed_times
-from ..lineage.rule_reruns import mark_rerun
 from ..llm.offline import OfflineGate, offline_gate
 from ..llm.shared_slots import SharedModelSlots
 from ..observability.recorder import get_task_id, suppress_recorder
@@ -124,6 +124,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             ids = await self._select(payload, lineage)
         except ValueError as exc:
             return TaskResult(success=False, error=str(exc))
+        on_hold = await self._repo.held_metadata_ids(ids)  # (fork) 暂停处理的不重算
+        ids = [i for i in ids if i not in on_hold]
         run_id = payload.run_id or uuid.uuid4().hex[:12]
         previous = await store_api.get_run(lineage, run_id) if payload.run_id else None
         counts: Counter[str] = Counter((previous or {}).get("counts") or {})
@@ -225,6 +227,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 await asyncio.shield(pool.close(force=state != "done"))
             await asyncio.shield(save(state, last_id))
         result = RecomputeResult(
+            held=len(on_hold),
             run_id=run_id,
             scope=payload.scope,
             total=total,
@@ -249,8 +252,6 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
             followups, result.auto_held = await adopt_followups(self._repo, lineage, run_id)
             result.auto_adopted = len(followups)
-        if payload.rule_change_ids:
-            await mark_rerun(lineage, payload.rule_change_ids, run_id=run_id, task_id=task_id)
         # 离线重算跑完的汇总 (逐片的结果在结果表里, 日志里只留这一条: 范围、各状态数、改动最多的字段、耗时)
         logger.info(
             "recompute finished",
@@ -368,6 +369,14 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             raise next((e for e in errors if isinstance(e, asyncio.CancelledError)), errors[0])
         return [r for r in results if not isinstance(r, BaseException)]
 
+    async def _stale_costar_names(self, metadata_id: int) -> list[str]:
+        """库里这部片待审共演行里括号不配对的名字 (旧规则拆开的括号残段), 见 ``Comparison.stale_costars``."""
+        from ..db.models import CostarStatus
+        from ..parsing.actor_name import has_unbalanced_brackets
+
+        rows = await self._repo.list_costar_records(metadata_id)
+        return [r.name for r in rows if r.status is CostarStatus.PENDING and has_unbalanced_brackets(r.name)]
+
     async def _legacy_review_fields(self, metadata_id: int) -> list[str]:
         return await _legacy_review_fields_of(self._repo, metadata_id)
 
@@ -439,6 +448,9 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 rules_by_kind=rules,
             )
             legacy = await self._legacy_review_fields(metadata_id)
+            # (fork) 上次联网物化的输入与结果: 候选与库里的图都没变时, 候选外的图 (探测 / 兜底补的) 不算差异
+            materialized = await last_materialized(lineage_runtime.get_store(), number, variant)
+            stored_unmask = {str(r.field): list(r.spans) for r in await self._repo.list_unmask_records(metadata_id)}
             cmp = store_api.compare(
                 meta,
                 sb.outcome,
@@ -447,6 +459,9 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 raw=sb.raw,
                 facet_preview=facet_preview,
                 legacy_review_fields=legacy,
+                materialized=materialized,
+                stored_unmask=stored_unmask,
+                stale_costar_names=await self._stale_costar_names(metadata_id),
             )
             row = store_api.result_row(
                 run_id=run_id,

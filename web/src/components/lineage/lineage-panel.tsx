@@ -25,7 +25,6 @@ import type {
 } from "@/client/types.gen";
 import { BARRED_VERDICTS, useLineageLabels } from "@/components/metadata/lineage-labels";
 import { EmptyState } from "@/components/common/empty-state";
-import { RecomputePanel } from "@/components/lineage/recompute-panel";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -45,9 +44,9 @@ const PRESETS = [
 const optStr = z.string().optional().catch(undefined);
 const optBool = z.coerce.boolean().optional().catch(undefined);
 
-// (fork) 「来源追溯」: 系统页的分页 (`/system?tab=lineage`, 旧地址 /lineage 重定向过来).
+// (fork) 「来源追溯」: 数据页的分页 (`/data?tab=lineage`).
 // 查询提交后的条件写进地址: 打开带参数的地址会自动按参数查询, 后退 / 刷新后结果还在.
-// run = "query" 为手填条件, 其余为预设名; 输入中的草稿不进地址. 地址参数的定义在这里, 由系统页并进自己的 search.
+// run = "query" 为手填条件, 其余为预设名; 输入中的草稿不进地址. 地址参数的定义在这里, 由数据页并进自己的 search.
 export const lineageSearchSchema = z.object({
   run: z
     .enum(["query", ...PRESETS])
@@ -87,8 +86,10 @@ const searchKeyOf = (q: LineageSearch) => JSON.stringify(SEARCH_KEYS.map((k) => 
 
 type Preset = (typeof PRESETS)[number];
 
-type RowSortKey = "number" | "field" | "value" | "source" | "verdict" | "judgedAt";
-type IssueSortKey = "number" | "field" | "issue" | "detail";
+const ROW_SORT_KEYS = ["number", "field", "value", "source", "verdict", "judgedAt"] as const;
+type RowSortKey = (typeof ROW_SORT_KEYS)[number];
+const ISSUE_SORT_KEYS = ["number", "field", "issue", "detail"] as const;
+type IssueSortKey = (typeof ISSUE_SORT_KEYS)[number];
 const ISSUE_ACCESSORS: SortAccessors<LineageSelfCheckIssue, IssueSortKey> = {
   number: (i) => i.number,
   field: (i) => i.field,
@@ -180,7 +181,7 @@ const bodyFromSearch = (q: LineageSearch): LineageTraceRequest => {
   };
 };
 
-/** 页头与分页切换由系统页统一渲染; 地址的读写经 props, 本组件不绑定具体路由. */
+/** 页头与分页切换由数据页统一渲染; 地址的读写经 props, 本组件不绑定具体路由. */
 export function LineagePanel({
   search,
   onSearchChange,
@@ -305,8 +306,8 @@ export function LineagePanel({
   const numbersInResult = useMemo(() => Object.keys(result?.suspect_sites ?? {}), [result]);
 
   // 两张结果表都是一次取全的查询结果, 前端排序; 状态不进地址 (地址只记查询条件, 提交时整体替换)
-  const rowSort = useLocalSort<RowSortKey>();
-  const issueSort = useLocalSort<IssueSortKey>();
+  const rowSort = useLocalSort("lineage.rows", ROW_SORT_KEYS);
+  const issueSort = useLocalSort("lineage.issues", ISSUE_SORT_KEYS);
   const rowAccessors = useMemo<SortAccessors<LineageTraceRow, RowSortKey>>(
     () => ({
       number: (r) => r.number,
@@ -566,7 +567,6 @@ export function LineagePanel({
       {result && result.rows.length === 0 && result.issues.length === 0 && (
         <EmptyState message={t("empty")} />
       )}
-      <RecomputePanel />
     </Stack>
   );
 }

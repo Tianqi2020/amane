@@ -16,8 +16,10 @@ import { FacetHeadingName } from "@/components/localized-names/localized-name-ed
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ActorCardGrid } from "@/components/media/actor-grid";
 import { FacetFavoriteStar } from "@/components/media/facet-favorite-star";
+import { FilmSelectionBar, FilmSelectToggle } from "@/components/media/film-selection";
 import { PosterGrid } from "@/components/media/poster-grid";
 import { SeriesWorksSection } from "@/components/series/series-works-section";
+import { useFilmSelection, usePosterSelection } from "@/hooks/use-film-selection";
 import { isOneOf } from "@/lib/exhaustive";
 import { CATALOG_FACET_KINDS, FAVORITE_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_FILTER_PARAM, metaSearchForFacet } from "@/lib/facets";
@@ -27,6 +29,7 @@ import {
   GRID_PREFETCH_MARGIN,
   nextOffsetPageParam,
 } from "@/lib/infinite-list";
+import { fetchAllFilms } from "@/lib/media/fetch-films";
 
 const CHUNK = 30;
 
@@ -73,6 +76,8 @@ export function FacetDetailView({
 
   const items = useMemo(() => flattenUniquePages(data?.pages), [data]);
   const total = data?.pages[0]?.total ?? 0;
+  const selection = useFilmSelection(`${kind}/${facetId}`);
+  const posterSelection = usePosterSelection(selection, items);
 
   // 用户标签可挂在影片与演员两侧, 标签详情页同时列出两类; 某一类为空时整段不渲染.
   // 两个条数在各自查询 resolve 前都是 0, 因此加载期不能据此判定为空: 影片分区照常渲染
@@ -132,13 +137,25 @@ export function FacetDetailView({
             )}
           </Group>
         }
-        count={facet && !isUserTag ? t("browse.count", { count: facet.count }) : undefined}
+        count={
+          facet && !isUserTag
+            ? t("browse.count", { count: facet.count }) +
+              (facet.inactive ? ` · ${t("browse.inactiveSeries")}` : "")
+            : undefined
+        }
         actions={
-          <Link to="/meta" search={metaSearchForFacet(kind, id)} style={{ textDecoration: "none" }}>
-            <Button variant="default" leftSection={<IconFilter size={16} />} component="span">
-              {t("browse.filterInMeta")}
-            </Button>
-          </Link>
+          <>
+            {total > 0 && <FilmSelectToggle selection={selection} />}
+            <Link
+              to="/meta"
+              search={metaSearchForFacet(kind, id)}
+              style={{ textDecoration: "none" }}
+            >
+              <Button variant="default" leftSection={<IconFilter size={16} />} component="span">
+                {t("browse.filterInMeta")}
+              </Button>
+            </Link>
+          </>
         }
       />
 
@@ -150,7 +167,18 @@ export function FacetDetailView({
               {!isLoading && <Badge variant="light">{total}</Badge>}
             </Group>
           )}
+          <FilmSelectionBar
+            selection={selection}
+            loaded={items}
+            // 系列的影片有限, 「全选」选中整个系列; 标签、片商可能有上万部, 只选已加载的.
+            all={
+              kind === "series"
+                ? { total, fetch: () => fetchAllFilms({ series_id: [id] }) }
+                : undefined
+            }
+          />
           <PosterGrid
+            selection={posterSelection}
             items={items}
             loading={isLoading && items.length === 0}
             emptyMessage={t("empty")}

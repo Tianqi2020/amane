@@ -304,6 +304,23 @@ async def refresh_external_subtitle(repo: Repository, media: MediaFile, library:
     await repo.update_media_file(media.id, **changes)
 
 
+async def inherit_scrape(repo: Repository, occupant: MediaFile, media: MediaFile) -> None:
+    """``media`` 的文件落到了 ``occupant`` 登记的路径上: 占用行缺少的刮削字段从 ``media`` 补上, 已有的不动."""
+    assert occupant.id is not None
+    updates: MediaFileUpdates = {}
+    if occupant.metadata_id is None and media.metadata_id is not None:
+        updates["metadata_id"] = media.metadata_id
+        updates["status"] = media.status
+    if occupant.oshash is None and media.oshash is not None:
+        updates["oshash"] = media.oshash
+    if occupant.number is None and media.number is not None:
+        updates["number"] = media.number
+    if occupant.mosaic is None and media.mosaic is not None:
+        updates["mosaic"] = media.mosaic
+    if updates:
+        await repo.update_media_file(occupant.id, **updates)
+
+
 async def ensure_oshash(repo: Repository, media: MediaFile) -> str | None:
     """已有指纹直接返回; 计算失败留 None, 不阻断刮削."""
     if media.oshash is not None:

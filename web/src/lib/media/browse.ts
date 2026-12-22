@@ -169,6 +169,8 @@ export const metaSearchSchema = z.object({
   plot_translation: z.enum(PLOT_TRANSLATION_STATES).optional().catch(undefined),
   /** (fork) 收藏按钮: 只看收藏的影片 / 系列, 两个页签共用. */
   favorite: favoriteFlagSchema,
+  /** (fork) 只看暂停处理的影片. */
+  processing_hold: z.enum(["true"]).optional().catch(undefined),
   /** (fork) 页签; 缺省是影片, 系列页签见 `components/library-shelf/`. */
   tab: z.enum(["series"]).optional().catch(undefined),
   /** (fork) 系列页签的排序, 与影片的 sort_by / order 分开记. */

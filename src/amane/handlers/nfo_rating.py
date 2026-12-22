@@ -106,4 +106,8 @@ async def update_nfo_rating(
     repo: Repository, media_files: Sequence[MediaFile], *, config: HotSettings, safe_dirs: Sequence[Path] | None
 ) -> list[NfoRatingItem]:
     """逐个视频把 NFO 的 ``<rating>`` 校正为所属条目的生效分; 调用方负责持有各库的任务锁."""
-    return [await _update_guarded(repo, media, config=config, safe_dirs=safe_dirs) for media in media_files]
+    return [
+        await _update_guarded(repo, media, config=config, safe_dirs=safe_dirs)
+        for media in media_files
+        if not await repo.held_media_ids([media.id])  # (fork) 暂停处理的不改、不出现在结果里
+    ]

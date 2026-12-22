@@ -12,16 +12,18 @@
   前面是人名的「○○ほか計N名」「○○他多数」(wiki 的署名写法) 不在这里动, 由聚合读来源时的 ``crawlers/cast_names.py`` 清洗 (第一层保留原样);
 - 描述词: ``黒人`` ``白人`` ``外国人`` ``汁男優`` ``汁系`` ``男優`` ``女優`` ``男性`` ``女性``, 以及标为男性的 ``ザーメン○○``;
 - 匿名素人: 名字里有单个拉丁字母且以ちゃん / さん结尾 (``A・Mさん`` ``池袋Rちゃん``); ``さくらちゃん`` 没有拉丁字母, 保留;
-- 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` / ``、`` / 连续两个以上的 ``・`` 拆成几个名字 (各段至少 2 字、没有数字、不是占位词才拆); 外国名字里的单个 ``・`` 与括号里的分隔符 (别名注记) 不拆;
+- 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` / ``、`` / 连续两个以上的 ``・`` 拆成几个名字 (各段至少 2 字、没有数字、不是占位词才拆); 外国名字里的单个 ``・`` 不拆; 括号里的分隔符不拆 (``晶エリー（新井エリー、大沢佑香）`` 是一个人带两个旧名);
 - 符号残片: 不含汉字假名、字母不到 2 个、夹着符号字符 (颜文字 ``(≥o≤)`` 之类) 的滤掉; 单个字母 (``A``)、字母加数字是真实艺名或代号, 保留.
 """
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from ..enums import ActorGender
 from ..utils.name_key import has_han_or_kana
+from .actor_name import normalize_actor_name, split_outside_brackets
 from .placeholder import is_placeholder
 
 DESCRIPTOR_WORDS: frozenset[str] = frozenset(
@@ -71,8 +73,6 @@ _COUNT_TAIL = re.compile(
 _LATIN_SINGLE = re.compile(r"(?<![A-Za-z])[A-ZＡ-Ｚ](?![A-Za-z])")
 _ANON_SUFFIX = ("ちゃん", "さん")
 _JOIN = re.compile(r"\s*(?:[＆&、]|・{2,})\s*")
-_OPEN_BRACKETS = "（([［【"
-_CLOSE_BRACKETS = "）)]］】"
 
 
 @dataclass
@@ -96,26 +96,6 @@ def _is_symbol_debris(text: str) -> bool:
     categories = [unicodedata.category(ch) for ch in text]
     letters = sum(1 for c in categories if c.startswith("L"))
     return letters < 2 and any(c.startswith("S") for c in categories) and not has_han_or_kana(text)
-
-
-def _split_joined(text: str) -> list[str]:
-    """按 ``_JOIN`` 切开连成一串的名字; 括号里的分隔符不切: 「名（别名、别名）」是一个人带别名注记, 由 ``cast_names`` 处理."""
-    depth_at: list[int] = []
-    depth = 0
-    for ch in text:
-        if ch in _OPEN_BRACKETS:
-            depth += 1
-        elif ch in _CLOSE_BRACKETS:
-            depth = max(0, depth - 1)
-        depth_at.append(depth)
-    parts: list[str] = []
-    begin = 0
-    for match in _JOIN.finditer(text):
-        if depth_at[match.start()] == 0:
-            parts.append(text[begin : match.start()])
-            begin = match.end()
-    parts.append(text[begin:])
-    return [part for part in parts if part]
 
 
 def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> ScrubResult:
@@ -157,9 +137,82 @@ def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> Sc
     if _is_symbol_debris(text):
         result.reason = "symbol_debris"
         return result
-    parts = _split_joined(text)
+    parts = [part.strip() for part in split_outside_brackets(text, _JOIN) if part.strip()]
     if len(parts) > 1 and all(_is_person_like(part) for part in parts):
         result.names = list(dict.fromkeys(parts))
         return result
     result.names = [text]
     return result
+
+
+_PAREN_OPEN = "（("
+_PAREN_CLOSE = "）)"
+_FRAGMENT_JOIN = "、"
+_FRAGMENT_MAX = 6
+
+
+def _paren_balance(text: str) -> int:
+    return sum(1 for ch in text if ch in _PAREN_OPEN) - sum(1 for ch in text if ch in _PAREN_CLOSE)
+
+
+def rejoin_bracket_fragments(names: Sequence[str]) -> list[list[int]]:
+    """(fork) 旧版清洗把「现名（旧名、旧名）」按括号里的「、」拆成括号不配对的两三段 (``晶エリー（新井エリー`` + ``大沢佑香）``), 存进了来源快照;
+    读快照时按这个特征接回去: 一段开着括号 (左括号多于右括号)、紧跟的几段里补上右括号, 合起来恰好配对, 就是同一个名字被拆开了.
+
+    返回要合并的下标组 (每组至少 2 个、连续); 不满足条件的段不动. 接回去的写法用 ``、`` 连接 (``join_bracket_fragments``).
+    """
+    groups: list[list[int]] = []
+    i = 0
+    while i < len(names):
+        balance = _paren_balance(names[i])
+        if balance > 0:
+            run = [i]
+            for j in range(i + 1, min(len(names), i + _FRAGMENT_MAX)):
+                step = _paren_balance(names[j])
+                if balance + step < 0:
+                    break
+                run.append(j)
+                balance += step
+                if balance == 0:
+                    break
+            if balance == 0 and len(run) > 1:
+                groups.append(run)
+                i = run[-1] + 1
+                continue
+        i += 1
+    return groups
+
+
+def join_bracket_fragments(parts: Sequence[str]) -> str:
+    """``rejoin_bracket_fragments`` 找出的几段合成一个名字."""
+    return _FRAGMENT_JOIN.join(part.strip() for part in parts)
+
+
+def restore_split_names(names: Sequence[str], records: Sequence[str]) -> list[tuple[list[int], str]]:
+    """(fork) 先按追溯记录 (``actors_rewritten``: ``原文→甲＆乙``) 把旧规则拆开的名字接回原文, 再用括号配对推断兜底.
+
+    记录里「箭头右边」的几段正好连续出现在名单里、而现行规则不再把原文拆成这几段 (规则改过了), 就换回箭头左边的原文; 原文里的分隔符 (＆ ・・ 空格) 原样保留.
+    名字两边都先 ``normalize_actor_name`` 再比 (记录里的原文可能带空格). 没有记录的片 / 记录对不上的段, 用 ``rejoin_bracket_fragments`` 的括号配对推断.
+
+    返回 ``(要合并的下标, 合并后的名字)``, 下标连续、组与组不相交.
+    """
+    normalized = [normalize_actor_name(name) for name in names]
+    used: set[int] = set()
+    out: list[tuple[list[int], str]] = []
+    for record in records:
+        left, _, right = record.partition("→")
+        parts = [normalize_actor_name(part) for part in right.split("＆") if part.strip()]
+        original = normalize_actor_name(left)
+        if len(parts) < 2 or not original or scrub_actor_name(original).names == parts:
+            continue  # 不是拆分记录, 或现行规则照样会拆 (不是规则改变造成的)
+        for start in range(len(normalized) - len(parts) + 1):
+            span = list(range(start, start + len(parts)))
+            if normalized[start : start + len(parts)] == parts and not used.intersection(span):
+                used.update(span)
+                out.append((span, original))
+                break
+    for group in rejoin_bracket_fragments(names):
+        if not used.intersection(group):
+            used.update(group)
+            out.append((group, join_bracket_fragments([names[i] for i in group])))
+    return sorted(out)

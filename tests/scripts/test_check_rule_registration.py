@@ -47,9 +47,21 @@ def test_failure_message_lists_only_rule_files() -> None:
 def test_paths_load_from_the_registry_file_without_importing_the_package() -> None:
     root = Path(check.__file__).resolve().parent.parent
     prefixes, excludes = check.load_paths(root)
-    assert "src/amane/handlers/scrape.py" in prefixes and excludes
+    assert "src/amane/handlers/" in prefixes and excludes
     assert not check.rule_files([check.REGISTRY], prefixes, excludes)  # 登记表自己不是规则文件
 
 
 def test_main_rejects_wrong_arguments() -> None:
     assert check.main(["check_rule_registration.py"]) == 2
+
+
+def test_facet_rule_files_need_the_facet_registry() -> None:
+    root = Path(check.__file__).resolve().parent.parent
+    prefixes, excludes = check.load_facet_paths(root)
+    assert "src/amane/handlers/facet_dedup.py" in prefixes
+    changed = ["src/amane/handlers/facet_dedup.py"]
+    ok, message = check.check(changed, "", prefixes, excludes, check.FACET_REGISTRY)
+    assert not ok and check.FACET_REGISTRY in message and "FACET_RULES" in message
+    assert check.check([*changed, check.FACET_REGISTRY], "", prefixes, excludes, check.FACET_REGISTRY)[0]
+    assert check.check(changed, "rule-change: none 只改日志", prefixes, excludes, check.FACET_REGISTRY)[0]
+    assert not check.rule_files([check.FACET_REGISTRY], prefixes, excludes)

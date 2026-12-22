@@ -45,6 +45,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "agent.model",
         "logging.debug_modules[]",  # 模块名列表 (如 amane.net.http), 不是凭据
         "actor_scraping.profile_sites_seen[]",  # 站点名列表 (内部记录: 用户见过的默认资料来源), 不是凭据
+        "discard.keys[].id",  # 钥匙编号: 随机串, 不能推出密码
+        "discard.keys[].added_at",  # 启用时间
         "actor_scraping.identity_female_only_sites[]",  # 站点名列表, 不是凭据
         "actor_scraping.identity_ts_genres[]",  # 类型标签列表, 不是凭据
         "actor_scraping.identity_virtual_genres[]",  # 类型标签列表, 不是凭据
@@ -55,10 +57,22 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "facet_dedup.serial_tag_exclude[]",  # 标签前缀列表, 不是凭据
         "actor_scraping.birthday_placeholder_manual[]",  # 「站点:MM-DD」占位日期写法, 不是凭据
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
+        "access.allowed_networks[]",  # (fork) 允许访问的网段, 不是凭据
         "release_versions.categories[].name",  # (fork) 版本名称
         "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据
         "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
         "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
+        "cloud115.archive_root",  # (fork) 115 归档根文件夹名, 不是凭据
+        "cloud115.archive_groups[].folder",  # (fork) 归档分组的文件夹名, 不是凭据
+        "cloud115.unverified_folder",  # (fork) 同上
+        "cloud115.trusted_paths[]",  # (fork) 115 上的文件夹路径, 不是凭据
+        "cloud115.unsorted_folder",  # (fork) 同上
+        "cloud115.include_paths[]",  # (fork) 115 上的文件夹路径, 不是凭据
+        "cloud115.exclude_paths[]",  # (fork) 115 上的文件夹路径, 不是凭据
+        "cloud115.junk_extensions[]",  # (fork) 扩展名列表, 不是凭据
+        "cloud115.junk_keywords[]",  # (fork) 文件名关键词列表, 不是凭据
+        "cloud115.subtitle_extensions[]",  # (fork) 扩展名列表, 不是凭据
+        "cloud115.video_extensions[]",  # (fork) 扩展名列表, 不是凭据
         "discard.archive_root",
         "discard.preset_reasons[]",
         "discard.rar_path",
@@ -185,6 +199,8 @@ def test_known_secret_fields_are_annotated() -> None:
         "discard.previous_passwords[]",
         "forum.login_username",
         "forum.login_password",
+        "cloud115.login_username",
+        "cloud115.login_password",
     ):
         assert paths.get(path) is True, path
     assert paths["forum.base_url"] == "url" and paths["forum.proxy"] == "url"
@@ -414,7 +430,9 @@ def test_redact_hides_every_secret_and_keeps_the_rest() -> None:
 def test_redacted_dump_round_trips_to_identical_settings() -> None:
     current = _current()
     restored = restore_secrets(HotSettings, redact_secrets(HotSettings, current), current)
-    current["discard"].pop("previous_passwords")  # 服务端维护, 提交时忽略
+    for name in ("previous_passwords", "keys"):  # 服务端维护, 提交时忽略
+        current["discard"].pop(name, None)
+        restored["discard"].pop(name, None)
     assert restored == current
 
 

@@ -270,11 +270,6 @@ function SettingsPage() {
   const loading = schemaLoading || valuesLoading;
   const error = schemaError ?? valuesError;
 
-  // (fork) 「JavLibrary 同步」已搬到订阅源页; 旧链接 (`?section=javlibrary_sync`) 直接转过去.
-  if (section === "javlibrary_sync") {
-    return <Navigate to="/feeds/sources" search={{ panel: "javlibrary" }} replace />;
-  }
-
   // (fork) 旧链接 (`?section=` 是已并走的旧页 id 或 section 名) 落到新位置后, 把地址改成新页 id.
   if (!loading && !error && section && currentPage && section !== currentPage.id) {
     return (

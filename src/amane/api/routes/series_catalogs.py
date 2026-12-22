@@ -32,6 +32,8 @@ from ...scheduler.interactive import interactive_priority  # (fork) 交互任务
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.downloads import DownloadBrief
 from ..models.series_catalogs import (
+    SeriesActorHint,
+    SeriesActorHintsResponse,
     SeriesAlertCountResponse,
     SeriesAlertItem,
     SeriesAlertsResponse,
@@ -52,6 +54,7 @@ from ..models.series_catalogs import (
     SeriesSourcesRequest,
     SeriesSubscriptionRequest,
     SeriesSubscriptionResponse,
+    SeriesWorkActorHints,
     SeriesWorkEdition,
     SeriesWorkItem,
     SeriesWorkKindRequest,
@@ -191,6 +194,8 @@ def _detail_response(
     include_hidden: bool = True,
     briefs: dict[str, DownloadBrief] | None = None,
     flags: dict[str, LibraryInfo] | None = None,
+    discarded: bool | None = None,
+    on_hold: set[str] | None = None,
 ) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
@@ -228,6 +233,7 @@ def _detail_response(
             SeriesWorkItem(
                 id=row.work.id or 0,
                 number=row.work.number,
+                held=row.work.number in (on_hold or ()),  # (fork) 暂停处理
                 content_id=row.work.content_id,
                 title=row.work.title,
                 release=row.work.release,
@@ -259,7 +265,11 @@ def _detail_response(
                 download=(briefs or {}).get(number_key(row.work.number)),
             )
             for row in detail.works
-            if include_hidden or not row.limited
+            if (include_hidden or not row.limited)
+            and (  # (fork) 只看 / 不看已弃置; 计数不变
+                discarded is None
+                or bool((mark := (flags or {}).get(number_key(row.work.number))) and mark.discarded) is discarded
+            )
         ],
     )
 
@@ -324,7 +334,13 @@ async def list_series_catalogs(
 
 
 async def _catalog_response(
-    catalog_id: int, repo: RepoDep, images: ImagesDep, config: ConfigDep, *, include_hidden: bool
+    catalog_id: int,
+    repo: RepoDep,
+    images: ImagesDep,
+    config: ConfigDep,
+    *,
+    include_hidden: bool,
+    discarded: bool | None = None,
 ) -> SeriesGapsResponse:
     detail = await repo.get_series_catalog_detail(catalog_id)
     if detail is None:
@@ -340,7 +356,16 @@ async def _catalog_response(
     # (fork) 加入下载: 每部作品的弃置标记与下载请求摘要 (卡片角标 / 按钮用)
     briefs, flags = await build_briefs(repo, [row.work.number for row in detail.works], config.hot.forum)
     return SeriesGapsResponse(
-        catalog=_detail_response(detail, fields, library, include_hidden=include_hidden, briefs=briefs, flags=flags),
+        catalog=_detail_response(
+            detail,
+            fields,
+            library,
+            include_hidden=include_hidden,
+            briefs=briefs,
+            flags=flags,
+            discarded=discarded,
+            on_hold=await repo.marked_numbers([row.work.number for row in detail.works]),
+        ),
         unresolved_reason=None,
     )
 
@@ -352,11 +377,30 @@ async def get_series_catalog(
     images: ImagesDep,
     config: ConfigDep,
     include_hidden: Annotated[bool, Query(description="同 by-series")] = True,
+    discarded: Annotated[bool | None, Query(description="同 by-series")] = None,
 ) -> SeriesGapsResponse:
     """按清单取详情 (fork): 没有本地系列关联的清单 (孤儿清单) 也能进详情页."""
     if await repo.get_series_catalog(catalog_id) is None:
         raise HTTPException(status_code=404, detail="清单不存在")
-    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden)
+    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden, discarded=discarded)
+
+
+@router.get("/by-catalog/{catalog_id}/actor-hints")
+async def get_series_actor_hints(catalog_id: int, repo: RepoDep) -> SeriesActorHintsResponse:
+    """(fork) 一览没给演员的作品, 按演员库里各站作品表推测的演员. 每次现算 (要扫全部演员的作品表, 约一两秒), 所以不并进清单详情."""
+    if await repo.get_series_catalog(catalog_id) is None:
+        raise HTTPException(status_code=404, detail="清单不存在")
+    hints = await repo.series_actor_hints(catalog_id)
+    return SeriesActorHintsResponse(
+        items=[
+            SeriesWorkActorHints(
+                number=number,
+                actors=[SeriesActorHint(name=actor.name, sites=actor.sites) for actor in found.actors],
+                agreed=found.agreed,
+            )
+            for number, found in hints.items()
+        ]
+    )
 
 
 @router.get("/by-series/{series_id}")
@@ -368,13 +412,16 @@ async def get_series_catalog_by_series(
     include_hidden: Annotated[
         bool, Query(description="是否带上非正片 (分割版、合集、重发、各种版本); 不带时 works 只有正片, counts 不变")
     ] = True,
+    discarded: Annotated[
+        bool | None, Query(description="(fork) true 只要已弃置的作品, false 不要; 不传都给. counts 不变")
+    ] = None,
 ) -> SeriesGapsResponse:
     if await repo.get_series_ref(series_id) is None:
         raise HTTPException(status_code=404, detail="系列不存在")
     catalog_id = await repo.get_series_catalog_id(series_id)
     if catalog_id is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
-    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden)
+    return await _catalog_response(catalog_id, repo, images, config, include_hidden=include_hidden, discarded=discarded)
 
 
 @router.put("/works/{work_id}/kind")

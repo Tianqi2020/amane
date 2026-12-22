@@ -66,6 +66,7 @@ class _Run:
     images_cached: int = 0
     images_not_found: int = 0
     consecutive_failures: int = 0
+    held: int = 0  # (fork) 暂停处理而不下图的作品数
     image_failures: int = 0
     """连续临时下不到封面 (``failed``) 的作品数; 下到或确定没有就清零."""
     classified: ClassifyReport = field(default_factory=ClassifyReport)
@@ -264,6 +265,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             mgstage_merged=run.mgstage.merged,
             mgstage_failed=run.mgstage.failed,
             images_cached=run.images_cached,
+            held=run.held,
             images_not_found=run.images_not_found,
             kind_counts=dict(report.kinds),
             kind_changed=report.changed,
@@ -287,7 +289,9 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             catalog_ids = [payload.catalog_id]
         else:
             catalog_ids = await self._repo.list_series_catalog_ids()
-        run.classified = await self._classifier.classify(catalog_ids, source, dry_run=payload.dry_run)
+        run.classified = await self._classifier.classify(
+            catalog_ids, source, dry_run=payload.dry_run, use_llm=payload.use_llm
+        )
         return TaskResult(success=True, result=self._result(run))
 
     async def _classify(self, source: SeriesCatalogSource, catalog_id: int, run: _Run) -> None:
@@ -402,7 +406,11 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         for site, works in groups:
             # 同号只下一次: 几部同时下时两份同号作品会同时写一个目录.
             todo: dict[str, SeriesWork] = {}
+            on_hold = await self._repo.held_numbers([work.number for work in works])  # (fork) 暂停处理的不下图
+            run.held += len(on_hold)
             for work in works:
+                if work.number in on_hold:
+                    continue
                 owned = library.get(work.number.upper())
                 if (owned is None or owned.cover_url is None) and work.number not in todo:
                     todo[work.number] = work

@@ -6,14 +6,19 @@ import { Link } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listMetadataOptions } from "@/client/@tanstack/react-query.gen";
-import type { SeriesShelfItem } from "@/client/types.gen";
+import type { MetadataListItem, SeriesShelfItem } from "@/client/types.gen";
 import { ShownName } from "@/components/localized-names/shown-name";
 import { FacetFavoriteStar } from "@/components/media/facet-favorite-star";
+import { FilmGroupCheckbox } from "@/components/media/film-selection";
+import { type FilmSelection, usePosterSelection } from "@/hooks/use-film-selection";
+import { fetchAllFilms } from "@/lib/media/fetch-films";
 import { SHELF_PER_ROW, SHELF_ROW_FILM_LIMIT } from "@/lib/series-shelf";
 import { type ShelfEdgeHover, ShelfCarousel } from "./shelf-carousel";
 
 /** 行进入视口前多少像素开始取影片. */
 const PREFETCH_MARGIN = "600px 0px";
+
+const NO_FILMS: readonly MetadataListItem[] = [];
 
 /** 元素第一次进入视口 (含预取边距) 后恒为真; 没有 IntersectionObserver 的环境直接算看到了. */
 function useSeenOnce(rootMargin: string) {
@@ -45,10 +50,12 @@ function SeriesShelfRow({
   row,
   perRow,
   edge,
+  selection,
 }: {
   row: SeriesShelfItem;
   perRow: number;
   edge: ShelfEdgeHover;
+  selection: FilmSelection;
 }) {
   const { t } = useTranslation("metadata");
   const { ref, seen } = useSeenOnce(PREFETCH_MARGIN);
@@ -64,11 +71,23 @@ function SeriesShelfRow({
     }),
     enabled: seen && row.count > 0,
   });
-  const items = films.data?.items ?? [];
+  const items = films.data?.items ?? NO_FILMS;
+  const posterSelection = usePosterSelection(selection, items);
 
   return (
     <Stack ref={ref} component="section" gap="xs">
       <Group gap="xs" wrap="nowrap">
+        {selection.active && row.count > 0 && (
+          <FilmGroupCheckbox
+            selection={selection}
+            loaded={items}
+            all={{
+              total: films.data?.total ?? row.count,
+              fetch: () => fetchAllFilms({ series_id: [row.id] }),
+            }}
+            label={t("batchDiscard.selectSeriesNamed", { name: row.name })}
+          />
+        )}
         <FacetFavoriteStar kind="series" facetId={row.id} isFavorite={row.is_favorite} />
         <Title order={4} lineClamp={1} style={{ minWidth: 0 }}>
           <ShownName kind="series" name={row.name} />
@@ -102,7 +121,7 @@ function SeriesShelfRow({
           {t("libraryShelf.noFilmsInSeries")}
         </Text>
       ) : films.isSuccess ? (
-        <ShelfCarousel items={items} perRow={perRow} edge={edge} />
+        <ShelfCarousel items={items} perRow={perRow} edge={edge} selection={posterSelection} />
       ) : (
         <Skeleton h={220} radius="md" />
       )}
@@ -115,11 +134,13 @@ export function SeriesShelfRows({
   loading,
   emptyMessage,
   edge,
+  selection,
 }: {
   rows: readonly SeriesShelfItem[];
   loading: boolean;
   emptyMessage: string;
   edge: ShelfEdgeHover;
+  selection: FilmSelection;
 }) {
   const perRow = useMatches(SHELF_PER_ROW);
   if (loading) {
@@ -144,7 +165,7 @@ export function SeriesShelfRows({
   return (
     <Stack gap="xl">
       {rows.map((row) => (
-        <SeriesShelfRow key={row.id} row={row} perRow={perRow} edge={edge} />
+        <SeriesShelfRow key={row.id} row={row} perRow={perRow} edge={edge} selection={selection} />
       ))}
     </Stack>
   );

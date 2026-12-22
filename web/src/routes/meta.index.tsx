@@ -1,9 +1,9 @@
 import { Alert, Button, Group, Text, TextInput, Title } from "@mantine/core";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import {
+  IconPlayerPause,
   IconArrowLeft,
   IconArrowRight,
-  IconChecks,
   IconFilter,
   IconRefresh,
   IconSearch,
@@ -37,7 +37,6 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ListDefaultActions } from "@/components/common/list-default-actions";
 import { PageSizeSelect } from "@/components/common/page-size-select";
-import { SelectionBar } from "@/components/common/selection-bar";
 import { SortMenu } from "@/components/common/sort-menu";
 import { BrowseAppliedFacetGroup } from "@/components/media/browse-applied-facet-group";
 import {
@@ -52,11 +51,12 @@ import {
   type CompletenessMode,
 } from "@/components/media/completeness-filter";
 import { MetaTable } from "@/components/media/meta-table";
-import { BatchDiscardActions } from "@/components/metadata/batch-discard";
 import { listMetadata } from "@/client/sdk.gen";
+import { DeleteAllDiscardedDataButton } from "@/components/metadata/discarded-data-delete";
+import { FilmSelectionBar, FilmSelectToggle } from "@/components/media/film-selection"; // (fork)
 import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-button";
 import { PosterGrid } from "@/components/media/poster-grid";
-import { useIdSelection } from "@/hooks/use-id-selection";
+import { useFilmSelection, usePosterSelection } from "@/hooks/use-film-selection"; // (fork)
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { EMBEDDING_KINDS, FACET_KINDS } from "@/lib/exhaustive-maps";
@@ -79,6 +79,7 @@ import {
 import { metaListDefaults } from "@/lib/nav-defaults";
 import { toneColor } from "@/lib/ui-colors";
 import { useUIStore } from "@/stores/ui";
+import { ProcessingHoldImportError } from "@/components/metadata/processing-hold"; // (fork)
 import { FavoriteToggle } from "@/components/library-shelf/favorite-toggle"; // (fork)
 import { LibrarySeriesPage } from "@/components/library-shelf/library-series-page"; // (fork)
 import { LibraryTabs } from "@/components/library-shelf/library-tabs"; // (fork)
@@ -210,6 +211,7 @@ function MetaIndexPage() {
     performer_category: performerFlag.category ? [performerFlag.category] : undefined,
     plot_translation: plotTranslation ?? undefined,
     favorite: search.favorite, // (fork) 收藏按钮
+    processing_hold: search.processing_hold != null ? true : undefined, // (fork) 暂停处理
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -289,9 +291,8 @@ function MetaIndexPage() {
 
   const gridItems = useMemo(() => flattenUniquePages(gridQuery.data?.pages), [gridQuery.data]);
   // 网格的多选 (表格视图自带多选, 见 MetaTable); 筛选条件变了就清空, 免得对屏幕外的影片批量操作.
-  const [selectMode, setSelectMode] = useState(false);
-  const gridSelection = useIdSelection(selectionScope);
-  const gridSelectedItems = gridItems.filter((item) => gridSelection.selected.has(item.id));
+  const gridSelection = useFilmSelection(selectionScope); // (fork)
+  const posterSelection = usePosterSelection(gridSelection, gridItems); // (fork)
   const total = isList ? (listQuery.data?.total ?? 0) : (gridQuery.data?.pages[0]?.total ?? 0);
   const semanticHits = useMemo(() => {
     const map = new Map<number, SemanticHitInfo>();
@@ -499,6 +500,7 @@ function MetaIndexPage() {
     completenessActive ||
     performerFlagActive ||
     plotTranslation !== null ||
+    search.processing_hold != null ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
     search.kind != null ||
@@ -529,6 +531,23 @@ function MetaIndexPage() {
               })
             }
           />
+          <Button
+            variant={search.processing_hold != null ? "light" : "default"}
+            color={search.processing_hold != null ? "yellow" : undefined}
+            aria-pressed={search.processing_hold != null}
+            leftSection={<IconPlayerPause size={16} />}
+            onClick={() =>
+              void navigate({
+                search: (prev) => ({
+                  ...prev,
+                  processing_hold: prev.processing_hold != null ? undefined : "true",
+                  page: 1,
+                }),
+              })
+            }
+          >
+            {t("hold.title")}
+          </Button>
           <FavoriteToggle
             active={search.favorite === true}
             onChange={(next) =>
@@ -624,20 +643,7 @@ function MetaIndexPage() {
               <IconFilter size={16} />
             </HintedActionIcon>
           )}
-          {!isList && (
-            <HintedActionIcon
-              variant={selectMode ? "filled" : "default"}
-              size={36}
-              aria-pressed={selectMode}
-              onClick={() => {
-                if (selectMode) gridSelection.clear();
-                setSelectMode(!selectMode);
-              }}
-              label={selectMode ? t("batchDiscard.selectModeExit") : t("batchDiscard.selectMode")}
-            >
-              <IconChecks size={16} />
-            </HintedActionIcon>
-          )}
+          {!isList && <FilmSelectToggle selection={gridSelection} />}
           {search.sort_by === "random" && !semanticMode && (
             <HintedActionIcon
               variant="default"
@@ -728,6 +734,7 @@ function MetaIndexPage() {
         />
       }
     >
+      <ProcessingHoldImportError />
       {hasActiveFilters && (
         <BrowseFilterSummary onClear={clearFilters}>
           {search.q && (
@@ -904,6 +911,12 @@ function MetaIndexPage() {
         </Group>
       )}
 
+      {discarded === true && !semanticActive && (
+        <Group>
+          <DeleteAllDiscardedDataButton />
+        </Group>
+      )}
+
       {semanticNotice != null ? (
         <Alert color="blue" title={t("semantic.unavailableTitle")} maw={720} mx="auto" w="100%">
           {semanticNotice}
@@ -917,44 +930,17 @@ function MetaIndexPage() {
           page={search.page}
           sortBy={search.sort_by}
           order={search.order}
-          onPageChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+          onPageChange={(page, options) =>
+            void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+          }
           onSort={handleSort}
         />
       ) : (
         <>
-          {selectMode && (
-            <SelectionBar count={gridSelection.selected.size}>
-              <Button
-                size="xs"
-                variant="light"
-                disabled={gridItems.length === 0}
-                onClick={() => gridSelection.toggleAll(gridItems.map((item) => item.id))}
-              >
-                {t("batchDiscard.selectAllLoaded")}
-              </Button>
-              <Button
-                size="xs"
-                variant="default"
-                disabled={gridSelection.selected.size === 0}
-                onClick={gridSelection.clear}
-              >
-                {t("batchDiscard.clearSelection")}
-              </Button>
-              <RetranslatePlotButton
-                label={t("retranslate.selected")}
-                disabled={gridSelection.selected.size === 0}
-                resolveIds={() => [...gridSelection.selected]}
-              />
-              <BatchDiscardActions items={gridSelectedItems} onSubmitted={gridSelection.clear} />
-            </SelectionBar>
-          )}
+          <FilmSelectionBar selection={gridSelection} loaded={gridItems} />
           <PosterGrid
             layout="adaptive"
-            selection={
-              selectMode
-                ? { selected: gridSelection.selected, onToggle: gridSelection.toggleOne }
-                : undefined
-            }
+            selection={posterSelection}
             items={gridItems}
             loading={!seedReady || (gridQuery.isLoading && gridItems.length === 0)}
             emptyMessage={search.favorite ? t("libraryShelf.noFavoriteMovies") : t("empty")} // (fork)

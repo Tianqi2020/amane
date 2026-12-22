@@ -33,14 +33,14 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
-from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
 from ..parsing.actor_name import split_actor_aliases, year_marked_base
 from ..utils.jp_variants import to_standard
 from ..utils.name_key import match_key
-from .nfo_field_sync import nfo_sync_payload
+from .nfo_follow import follow_nfo
 
 logger = structlog.get_logger()
 
@@ -137,10 +137,10 @@ class StageNameUpdater:
             return True
         return await self._evidence(actor_id, await self._page_entity_ids(meta), meta.film_numbers) >= 1
 
-    async def apply(self, actor_id: int, meta: ActorMetadata) -> StageNameOutcome:
+    async def apply(self, actor_id: int, meta: ActorMetadata, *, sync_nfo: bool = False) -> StageNameOutcome:
         """切换展示名为最新艺名, 并处理标题里其它艺名对应的别的演员 (独立作品够多并入, 否则待审).
 
-        演员的别名被锁时一概不动 (切换展示名会改别名行).
+        演员的别名被锁时一概不动 (切换展示名会改别名行). ``sync_nfo``: 用户发起的, 改名 / 合并后同步媒体库的 NFO (``nfo_follow.py``).
         """
         actor = await self._repo.get_actor(actor_id)
         if actor is None:
@@ -185,7 +185,7 @@ class StageNameUpdater:
                 if renamed is not None:
                     final = current
                     outcome.renamed += 1
-                    await self._queue_sync(renamed.change)
+                    await self._follow_nfo(renamed.change, sync_nfo)
             else:
                 assert holder.id is not None
                 handled.add(holder.id)
@@ -230,7 +230,7 @@ class StageNameUpdater:
                             final = current
                             outcome.merged += 1
                             outcome.actor_id = holder.id
-                            await self._queue_sync(merged.change)
+                            await self._follow_nfo(merged.change, sync_nfo)
                     else:
                         await self._add_pending(outcome, [actor.name, holder.name], conflict)
 
@@ -286,7 +286,7 @@ class StageNameUpdater:
                         outcome.merged += 1
                         if canonical != final:  # 并进了对方 (它的名字留下), 之后这个人就是对方那条
                             final, outcome.actor_id = canonical, other.id
-                        await self._queue_sync(merged.change)
+                        await self._follow_nfo(merged.change, sync_nfo)
                 elif sound:
                     await self._add_pending(outcome, [final, other.name])
                 else:
@@ -441,13 +441,8 @@ class StageNameUpdater:
         if await self._repo.add_pending_facet_dedup(draft) is not None:
             outcome.pending += 1
 
-    async def _queue_sync(self, change: FacetChange) -> None:
-        """改名或合并后提交 NFO 同步 (``facet_dedup.sync_nfo`` 开着时)."""
-        if not self._config.sync_nfo:
-            return
-        payload = nfo_sync_payload(change.renames, change.metadata_ids)
-        if payload is not None:
-            await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
+    async def _follow_nfo(self, change: FacetChange, sync_nfo: bool) -> None:
+        await follow_nfo(self._repo, change, sync_nfo=sync_nfo, enabled=self._config.sync_nfo)
 
     async def _alias_is_shared(self, name: str, ignore: Collection[str] = ()) -> bool:
         return await alias_is_shared(self._repo, name, ignore=ignore)

@@ -21,7 +21,7 @@ from ...parsing import (
 )
 from ...utils.collections import unique_ids
 from ...utils.path import nfc_path, path_is_under
-from ..models import MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
+from ..models import Library, MediaFile, MediaFileStatus, MediaSortField, Metadata, OrganizeIntent, SortOrder
 from ..repo_types import (
     _MEDIA_SORT_COLUMNS,
     MediaFileUpdates,
@@ -30,6 +30,7 @@ from ..repo_types import (
     _order_clause,
     _utcnow,
 )
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
@@ -164,6 +165,28 @@ class MediaRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [(i, path, duration, mid) for i, path, duration, mid in rows if i is not None]
 
+    async def media_with_outdated_subtitles(
+        self, rule_version: int, *, library_id: int | None = None, limit: int | None = None
+    ) -> list[MediaFile]:
+        """(fork) 有外挂字幕、中字结论不是 ``rule_version`` 这一版规则判的视频文件 (还没判定过的也算), 按 id 升序; 关了字幕发现的库不算."""
+        stmt = (
+            select(MediaFile)
+            .join(Library, col(MediaFile.library_id) == col(Library.id))
+            .where(
+                col(MediaFile.has_external_subtitle).is_(True),
+                func.json_array_length(col(Library.subtitle_extensions)) > 0,
+                func.coalesce(func.json_extract(col(MediaFile.subtitle_judgement), "$.rule_version"), 0)
+                != rule_version,
+            )
+            .order_by(col(MediaFile.id))
+        )
+        if library_id is not None:
+            stmt = stmt.where(col(MediaFile.library_id) == library_id)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        async with self._session() as session:
+            return list((await session.exec(stmt)).all())
+
     async def list_media_files(
         self,
         status: Iterable[MediaFileStatus] | None = None,
@@ -198,8 +221,13 @@ class MediaRepoMixin(RepositoryMixinBase):
                 if metadata_ids is not None:
                     stmt = stmt.where(col(MediaFile.metadata_id).in_(metadata_ids))
                 if search:
-                    pattern = f"%{search}%"
-                    stmt = stmt.where(or_(col(MediaFile.path).ilike(pattern), col(MediaFile.number).ilike(pattern)))
+                    pattern = contains_pattern(search)
+                    stmt = stmt.where(
+                        or_(
+                            col(MediaFile.path).ilike(pattern, escape=LIKE_ESCAPE),
+                            col(MediaFile.number).ilike(pattern, escape=LIKE_ESCAPE),
+                        )
+                    )
                 return _apply_media_phase_filters(
                     stmt,
                     has_subtitle=has_subtitle,
@@ -245,8 +273,13 @@ class MediaRepoMixin(RepositoryMixinBase):
             if library_id is not None:
                 base = base.where(col(MediaFile.library_id) == library_id)
             if search:
-                pattern = f"%{search}%"
-                base = base.where(or_(col(MediaFile.path).ilike(pattern), col(MediaFile.number).ilike(pattern)))
+                pattern = contains_pattern(search)
+                base = base.where(
+                    or_(
+                        col(MediaFile.path).ilike(pattern, escape=LIKE_ESCAPE),
+                        col(MediaFile.number).ilike(pattern, escape=LIKE_ESCAPE),
+                    )
+                )
             base = _apply_media_phase_filters(
                 base,
                 has_subtitle=has_subtitle,

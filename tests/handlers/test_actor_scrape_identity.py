@@ -556,3 +556,35 @@ async def test_replace_field_reviews_tolerates_two_drafts_for_one_field(repo: Re
     await repo.replace_actor_field_reviews(actor_id, [first, second])
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert row.reason == "乙"
+
+
+@pytest.mark.parametrize(
+    ("site", "gender"),
+    [
+        ("sougouwiki_film", ActorGender.FEMALE),
+        ("avbase", ActorGender.UNKNOWN),  # 男女都收的站列了她, 不算性别依据
+    ],
+)
+async def test_female_only_wiki_cast_settles_an_unknown_gender(
+    repo: Repository, site: str, gender: ActorGender
+) -> None:
+    """没有 DMM 编号、官方出演者栏也空: 只收女演员的站在她的影片出演栏列了她, 判女并记影片侧依据; 别人的页面 (主名不同) 给的性别不用."""
+    cast: dict[str, object] = {"actors": [{"name": "甲野花", "gender": "unknown"}]}
+    await repo.upsert_metadata(number="GD-1", actors=["甲野花"], release="2015-12-10", raw={site: cast})
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = next(a.id for a in actors if a.name == "甲野花" and a.id is not None)
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.AVBASE: ActorMetadata(name="甲野花", film_numbers=["GD-1"], films_complete=True),
+            SiteName.WIKIPEDIA: ActorMetadata(
+                name="乙野花", aliases=["甲野花"], gender=ActorGender.FEMALE, birthday="2001-08-12"
+            ),
+            SiteName.MINNANO: ActorMetadata(name="甲野花", height=158),
+        },
+    )
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    assert actor.gender is gender and actor.birthday is None and actor.height == 158
+    assert actor.field_sources.get("gender") == ("film_side:female_only_cast" if gender is ActorGender.FEMALE else None)

@@ -132,10 +132,19 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "corner_window_required") {
     return t("systemAlerts.cornerWindowRequired.title", { site });
   }
+  if (alert.code === "processing_hold_trash_kept") {
+    return t("systemAlerts.holdTrashKept.title", { library: alert.params.library ?? "" });
+  }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
       groups: alert.params.count ?? "",
+    });
+  }
+  if (alert.code === "missing_files_held") {
+    return t("systemAlerts.missingFilesHeld.title", {
+      library: alert.params.library ?? "",
+      files: alert.params.count ?? "",
     });
   }
   return t("systemAlerts.missingDependency.title", {
@@ -165,10 +174,21 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "corner_window_required") {
     return t("systemAlerts.cornerWindowRequired.body", { site });
   }
+  if (alert.code === "processing_hold_trash_kept") {
+    return t("systemAlerts.holdTrashKept.body", {
+      batches: alert.params.count ?? "",
+      detail: alert.params.detail ?? "",
+    });
+  }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.body", {
       detail: alert.params.detail ?? "",
     });
+  }
+  if (alert.code === "missing_files_held") {
+    return alert.params.reason === "empty_root"
+      ? t("systemAlerts.missingFilesHeld.bodyEmptyRoot")
+      : t("systemAlerts.missingFilesHeld.body");
   }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",

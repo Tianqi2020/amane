@@ -80,7 +80,6 @@ export function ForumLinksTab() {
     patch({ number: value === "" ? undefined : value, page: undefined });
   const setSources = (next: ForumSource[]) =>
     patch({ sources: next.length === 0 ? undefined : next.join(","), page: undefined });
-  const [filterOpen, setFilterOpen] = useState(false);
   const query = useQuery(
     listForumLinksOptions({
       query: {
@@ -94,6 +93,7 @@ export function ForumLinksTab() {
   );
   const data = query.data;
   const filtered = sources.length > 0 || firstOnly || number.trim().length > 0;
+  const [filterOpen, setFilterOpen] = useState(filtered); // 带着上次的筛选进来时直接展开, 看得见才清得掉
   const clearFilters = () => {
     patch({ sources: undefined, number: undefined, page: undefined });
     setFirstOnly(false);
@@ -178,14 +178,14 @@ export function ForumLinksTab() {
           </Group>
         </Alert>
       )}
-      {data && data.items.length === 0 && (
+      {data && data.total === 0 && (
         <EmptyState
           variant={filtered ? "filtered" : "empty"}
           message={filtered ? undefined : t("forum:links.empty")}
           onClearFilters={clearFilters}
         />
       )}
-      {data && data.items.length > 0 && (
+      {data && data.total > 0 && (
         <ListToolbar
           totalPages={Math.max(1, Math.ceil(data.total / PAGE_SIZE))}
           page={page}

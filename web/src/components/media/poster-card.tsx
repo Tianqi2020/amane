@@ -1,5 +1,13 @@
 import { AspectRatio, Box, Card, Center, Checkbox, Group, Stack, Text } from "@mantine/core";
-import { IconArchive, IconCalendar, IconStar, IconUser, IconUserStar } from "@tabler/icons-react";
+import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
+import {
+  IconArchive,
+  IconCalendar,
+  IconPlayerPause,
+  IconStar,
+  IconUser,
+  IconUserStar,
+} from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -117,9 +125,22 @@ export const PosterCard = memo(function PosterCard({
               style={{ position: "absolute", top: 8, left: 8, zIndex: 2 }}
             />
           )}
+          {/* (fork) 弃置片卡片上直接删它的项目数据; 不跟着卡片链接跳转 */}
+          {item.discarded_at && !selectable && (
+            <Box
+              style={{ position: "absolute", top: 8, left: 8, zIndex: 2 }}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+            >
+              <DeleteDiscardedDataButton compact metadataId={item.id} number={item.number} />
+            </Box>
+          )}
           <AspectRatio ratio={imageRatio}>{media}</AspectRatio>
           <FilePhaseOverlay
             phase={item.file_phase}
+            topLeftInset={selectable ? 26 : 0}
             bottomExtra={
               ageThen != null ? (
                 <OverlayChip>
@@ -137,8 +158,15 @@ export const PosterCard = memo(function PosterCard({
               item.vr ||
               item.score != null ||
               item.discarded_at ||
+              item.held ||
               (item.missing?.length ?? 0) > 0 ? (
                 <>
+                  {item.held && (
+                    <OverlayChip>
+                      <IconPlayerPause size={11} color="var(--mantine-color-yellow-4)" />
+                      <OverlayChipLabel>{t("hold.title")}</OverlayChipLabel>
+                    </OverlayChip>
+                  )}
                   <CompletenessOverlayChip marks={item} />
                   {item.discarded_at && (
                     <OverlayChip>

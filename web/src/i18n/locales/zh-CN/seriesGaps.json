@@ -27,6 +27,13 @@
   },
   "new": "新",
   "notInSource": "来源已无",
+  "actorHints": {
+    "agreed": "演员库: {{names}}",
+    "single": "仅 {{sites}}: {{names}}",
+    "agreedHint": "DMM 与 r18 都没写演员。演员库里有两个以上网站的作品表都列了这部, 仅供参考, 不写入资料",
+    "singleHint": "DMM 与 r18 都没写演员。演员库里只有一个网站的作品表列了这部, 没有第二个网站佐证, 仅供参考, 不写入资料",
+    "listedBy": "{{name}}: {{sites}}"
+  },
   "counts": {
     "owned": "有视频 {{count}}",
     "metadata_only": "只有资料 {{count}}",
@@ -56,7 +63,9 @@
       "release": "发售日",
       "number": "番号"
     },
-    "showLimited": "显示非正片 ({{count}})"
+    "showLimited": "显示非正片 ({{count}})",
+    "onlyDiscarded_other": "只看已弃置 ({{count}})",
+    "onlyDiscarded": "只看已弃置 ({{count}})"
   },
   "edition": {
     "bluray": "蓝光版",
@@ -161,5 +170,7 @@
     "any": "不限",
     "yes": "有",
     "no": "没有"
-  }
+  },
+  "discarded": "已弃置",
+  "held": "暂停处理"
 }

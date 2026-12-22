@@ -318,7 +318,25 @@ class R18Repository:
             "ORDER BY release_date ASC NULLS LAST, content_id LIMIT :limit"
         )
         rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
-        return [R18SeriesWork.model_validate(dict(row)) for row in rows]
+        cast = await self._series_actresses([str(row["content_id"]) for row in rows])  # (fork)
+        return [R18SeriesWork.model_validate({**row, "actresses": cast.get(row["content_id"], [])}) for row in rows]
+
+    async def _series_actresses(self, content_ids: Sequence[str]) -> dict[str, list[str]]:
+        """(fork) 一批 cid 的出演女优名 (日文名优先, 按片里的顺序); 没有女优的 cid 不在结果里."""
+        if not content_ids:
+            return {}
+        stmt = text(
+            "SELECT va.content_id, a.name_romaji, a.name_kanji, a.name_kana "
+            "FROM derived_video_actress va JOIN derived_actress a ON a.id = va.actress_id "
+            "WHERE va.content_id = ANY(:cids) ORDER BY va.content_id, va.ordinality NULLS LAST"
+        )
+        out: dict[str, list[str]] = {}
+        for row in (await self.session.execute(stmt, {"cids": list(content_ids)})).mappings().all():
+            name = R18Person.model_validate(dict(row)).best()
+            names = out.setdefault(str(row["content_id"]), [])
+            if name and name not in names:
+                names.append(name)
+        return out
 
     async def work_traits(self, content_ids: Sequence[str], category_ids: Sequence[int]) -> dict[str, R18WorkTraits]:
         """按 content_id 取片长与 ``category_ids`` 里给出的那几个分类 (系列清单判定作品种类用); 镜像里没有的 cid 不在结果里. (fork)"""

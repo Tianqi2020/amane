@@ -33,6 +33,7 @@ import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useUIStore } from "@/stores/ui";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ShownName } from "@/components/localized-names/shown-name"; // (fork)
+import { InactiveSeriesBadge } from "@/components/media/inactive-series-badge"; // (fork)
 
 // (fork) grid: 海报模式 (每个分类一张卡, 见 `CatalogFacetPosterGrid`).
 const CATALOG_VIEWS = ["cloud", "list", "grid"] as const;
@@ -97,6 +98,7 @@ function FacetChip({
         <Text span c="dimmed" size="xs" ml={6} style={{ fontSize: Math.max(10, size - 3) }}>
           ({facet.count})
         </Text>
+        <InactiveSeriesBadge inactive={facet.inactive} />
       </Badge>
     </Link>
   );
@@ -113,7 +115,8 @@ function CatalogKindPage() {
 
   const [searchInput, setSearchInput] = useState(search.q ?? "");
   // 带筛选进入时直接展开高级筛选区, 否则筛选项藏在折叠面板里而列表已被过滤.
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // (fork) 带着上次的筛选进来时直接展开, 看得见才好清除.
+  const [advancedOpen, setAdvancedOpen] = useState(search.favorite != null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const validKind = isOneOf(CATALOG_FACET_KINDS, rawKind);
@@ -188,7 +191,7 @@ function CatalogKindPage() {
     <BrowsePageShell
       fill={isList}
       title={<Title order={2}>{t("browse.title")}</Title>}
-      tabs={<CatalogKindTabs active={kind} view={search.view} />}
+      tabs={<CatalogKindTabs active={kind} />}
       viewSwitch={
         <EnumToggle
           options={CATALOG_VIEWS}
@@ -283,7 +286,9 @@ function CatalogKindPage() {
           page={search.page}
           sortBy={search.sort_by}
           order={search.order}
-          onPageChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
+          onPageChange={(page, options) =>
+            void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+          }
           onSort={handleSort}
         />
       ) : isGrid ? (
@@ -294,15 +299,15 @@ function CatalogKindPage() {
             covers={data?.covers}
             loading={isLoading}
           />
-          {totalPages > 1 && (
-            <Group justify="center" mt="md">
-              <ListPagination
-                totalPages={totalPages}
-                page={search.page}
-                onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
-              />
-            </Group>
-          )}
+          <Group justify="center" mt={totalPages > 1 ? "md" : 0}>
+            <ListPagination
+              totalPages={totalPages}
+              page={search.page}
+              onChange={(page, options) =>
+                void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+              }
+            />
+          </Group>
         </>
       ) : (
         <>
@@ -318,15 +323,15 @@ function CatalogKindPage() {
             </Text>
           )}
 
-          {totalPages > 1 && (
-            <Group justify="center" mt="md">
-              <ListPagination
-                totalPages={totalPages}
-                page={search.page}
-                onChange={(page) => void navigate({ search: (prev) => ({ ...prev, page }) })}
-              />
-            </Group>
-          )}
+          <Group justify="center" mt={totalPages > 1 ? "md" : 0}>
+            <ListPagination
+              totalPages={totalPages}
+              page={search.page}
+              onChange={(page, options) =>
+                void navigate({ search: (prev) => ({ ...prev, page }), ...options })
+              }
+            />
+          </Group>
         </>
       )}
     </BrowsePageShell>

@@ -223,6 +223,8 @@ class FacetItem(BaseModel):
     count: int
     #: 不支持收藏的分类恒为假.
     is_favorite: bool = False
+    #: (fork, 12-21 系列门槛) 仅系列: 系列还没激活 (本库没弃置的影片只有 1 部, 「1 部, 未成系列」); 别的分类恒为假.
+    inactive: bool = False
 
 
 class FacetRename(BaseModel):
@@ -451,6 +453,8 @@ class MergeRecord(BaseModel):
     """标签: 合并后译名表里跟着改名的行改动前的值; 合并时的译名表跟随结束后才写入."""
     actor_archive: ActorMergeArchive | None = None
     """演员: 合并前双方的存档 (只有要求存档的合并才有, 见 ``merge_facet_group(archive_actors=True)``); 撤销按它还原."""
+    series_activated: dict[str, datetime] = Field(default_factory=dict)
+    """(fork) 系列: 被并掉的名字合并前的激活时间 (没激活的不记); 撤销时建回的实体带上它 (激活只升不降)."""
 
 
 class UndoConflictError(ValueError):

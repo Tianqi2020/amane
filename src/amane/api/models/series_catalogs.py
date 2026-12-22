@@ -133,6 +133,8 @@ class SeriesWorkItem(BaseModel):
     release: str | None
     cover_url: str | None
     """来源给的封面网址 (下架片可能已换成占位图); 页面优先用 ``cover_local``."""
+    held: bool = False
+    """(fork) 番号暂停处理中."""
     metadata_id: int | None
     """片库里已有同号影片时它的 id (系列补全页点封面可进影片详情)."""
     library_cover_url: str | None
@@ -172,6 +174,28 @@ class SeriesWorkItem(BaseModel):
     """(fork) 片库里这部片已弃置 (``Metadata.discarded_at``): 状态仍是「只有资料」, 角标另标「弃置」, 按钮是「重新下载」."""
     download: DownloadBrief | None = None
     """(fork) 加入下载的请求摘要 (没有请求为空; 已取消 / 已完成的也给, ``status`` 区分)."""
+
+
+class SeriesActorHint(BaseModel):
+    """(fork) 按演员库作品表推测的一位演员."""
+
+    name: str
+    sites: list[str]
+    """作品表列了这部的站点名."""
+
+
+class SeriesWorkActorHints(BaseModel):
+    """(fork) 一部作品的推测演员; 只供显示, 不入库."""
+
+    number: str
+    actors: list[SeriesActorHint]
+    agreed: bool
+    """两个以上站一致; False 为只有一个站有线索 (页面写明是哪个站)."""
+
+
+class SeriesActorHintsResponse(BaseModel):
+    items: list[SeriesWorkActorHints]
+    """只含有推测的作品; 一览给了演员的、演员库没线索的、几个站各说各的都不在里面."""
 
 
 class SeriesWorkKindRequest(BaseModel):

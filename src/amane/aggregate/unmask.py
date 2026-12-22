@@ -703,7 +703,7 @@ def unmask_text(
     """还原 ``value`` 里的打码, 返回 (还原后的值, 每处判定). ``others`` = 来源 → 同一字段的值 (不含旧 NFO 与本值的来源).
     ``pool`` = 标签 (``站.字段``) → 同一部片别的字段 / 来源的原始文本, 候选不止一个时找同一处上下文的未打码写法 (见模块说明第 5 条).
 
-    词表里没有、也没有来源的打码 (人名品牌伏字、× 分隔符) 不记录. 原值里的空白与全角半角原样保留, 只替换打码字.
+    词表里没有、也没有来源的打码 (人名品牌伏字、× 分隔符) 也记一条判定 (``_unrecognized``: 保留或判不出待审). 原值里的空白与全角半角原样保留, 只替换打码字.
     ``decisions`` 是这份原文上的人工判定 (见 ``SpanDecision``), 对上的那处按人工的来.
     """
     lex = lexicon or load_lexicon()
@@ -841,6 +841,39 @@ def _evidence_span(
     )
 
 
+UNRECOGNIZED_SEPARATOR = "分隔符或品牌名里的符号 (×、*), 不是打码, 原样保留"
+UNRECOGNIZED_PLACEHOLDER = "片商原样写的泛指占位 (○ 类), 不还原, 原样保留"
+UNRECOGNIZED_MARK = "表示强调或分隔的符号 (■ ◎ 类), 不当打码, 原样保留"
+UNRECOGNIZED_LATIN = "英文品牌或缩写里的打码, 不是词表里的敏感词, 原样保留"
+UNRECOGNIZED_UNKNOWN = "无源可还原, 保留: 站点打码 (●), 词表里没有能填的词、也没有来源给明文"
+
+
+_UNRECOGNIZED_REASONS = frozenset(
+    {UNRECOGNIZED_SEPARATOR, UNRECOGNIZED_PLACEHOLDER, UNRECOGNIZED_MARK, UNRECOGNIZED_LATIN, UNRECOGNIZED_UNKNOWN}
+)
+
+
+def _unrecognized(where: _Where, text: str, s: int, e: int) -> UnmaskSpan:
+    """(fork) 词表里没有能填的词、也没有来源给明文的打码: 也记一条判定 (不再什么都不留), 这样「剩下的每一处打码字都有判定」能一条查询验出.
+
+    - ``× *`` : 分隔符 / 品牌名 (「人妻×ギャル」「kawaii*」), 不是打码: 保留 (``KEPT``).
+    - ``○ 〇 ◯``: 片商自己写的泛指占位 (「○○を、飼いならす」「毎回○発」), 用户 12-10: 通配一致、只有多种意思才人工审, 不还原: 保留.
+    - ``■ ◎ □``: 强调 / 分隔符号: 保留.
+    - ``●``: 紧挨拉丁字母的 (「Y●uTuber」「F●CK」「T●KT●K」) 是英文品牌 / 缩写里的打码, 不是词表里的敏感词: 保留;
+      其余是站点审查的打码 (「女子●生」「新●区」), 词表没有能填的词: 无源可还原, 保留 (``KEPT``), 不进审核 (用户 12-10: 只有多种意思才人工审).
+    """
+    masked = where.masked
+    if all(ch in _SEPARATOR_MASKS for ch in masked):
+        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_SEPARATOR)
+    if all(ch in "○〇◯" for ch in masked):
+        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_PLACEHOLDER)
+    if all(ch in "■□◎" for ch in masked):
+        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_MARK)
+    if _LATIN.search(text[s - 1 : s] + text[e : e + 1]):
+        return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_LATIN)
+    return where.span(UnmaskStatus.KEPT, reason=UNRECOGNIZED_UNKNOWN)
+
+
 def _judge(
     base: _Compact,
     s: int,
@@ -878,7 +911,7 @@ def _judge(
         return where.span(UnmaskStatus.REVIEW, sources=dict(fills), options=distinct, reason="来源之间写法不一")
     decision = _decide(base.text, s, e, lexicon, base.breaks)
     if decision.verdict is _Verdict.NONE:
-        return None
+        return _unrecognized(where, base.text, s, e)
     if decision.verdict is _Verdict.AMBIGUOUS:
         if pool and decision.options and not any(ch in _SEPARATOR_MASKS for ch in base.text[s:e]):
             found = _evidence_fills(base.text, s, e, pool, decision.options)
@@ -1018,6 +1051,8 @@ def _unmask_legacy(
     out: list[UnmaskSpan] = []
     for span in spans:
         positions = [i for i in range(span.start, span.end) if i in guessed]
+        if positions and span.method is None and span.reason in _UNRECOGNIZED_REASONS:
+            continue  # (fork) 词表里没有、也没有来源: 旧 NFO 补的字沿用并记为 LEGACY (下面按「没覆盖」处理)
         covered.update(range(span.start, span.end))
         if not positions or span.method is UnmaskMethod.MANUAL:
             out.append(span)

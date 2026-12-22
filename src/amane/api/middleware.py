@@ -11,6 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 
 from ..secret_scrub import is_secret_key
+from .client_access import remote_client_host  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -49,6 +50,7 @@ _TRUSTED_FETCH_SITES = frozenset({"same-origin", "none"})
 
 #: 未配置 ``AMANE_TRUSTED_ORIGINS`` 时信任的开发来源: Vite 代理改写 Host,
 #: 浏览器 Origin 仍是 :5173, 而后端看到的是 :8000.
+#: (fork) 本 fork 的 Vite 代理不改写 Host (``web/vite-lan-access.ts``), 两者本就一致; 保留供自行改回的情形.
 _DEV_TRUSTED_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 
 _UNTRUSTED_WRITE_DETAIL = "写请求来源不受信任, 已拒绝."
@@ -102,6 +104,16 @@ def browser_source_allowed(headers: Headers, configured_origins: Sequence[str]) 
 def _token_matches(presented: str | None, expected: str) -> bool:
     """常量时间比较. ``compare_digest`` 对非 ASCII 的 ``str`` 抛出 ``TypeError``, 故先按 UTF-8 编码."""
     return presented is not None and hmac.compare_digest(presented.encode(), expected.encode())
+
+
+def presents_api_token(request: Request) -> bool:
+    """(fork) 请求是不是已登录: Bearer 或同值 cookie 对得上; token 关闭时一律算是. 给免登录端点决定多给些什么."""
+    token = request.app.state.runtime.api_token
+    if token is None:
+        return True
+    return _token_matches(request.headers.get("authorization"), f"Bearer {token}") or _token_matches(
+        request.cookies.get(API_TOKEN_COOKIE), token
+    )
 
 
 class CORSPolicyMiddleware:
@@ -270,6 +282,8 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         extra: dict[str, str] = {}
         if response.status_code >= 400 and (query := _loggable_query(request)):
             extra["query"] = query
+        if (client := remote_client_host(request.scope)) is not None:  # (fork) 别的设备来的请求记下来源地址
+            extra["client"] = client
         log(
             "request completed",
             method=request.method,

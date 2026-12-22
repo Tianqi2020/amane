@@ -33,7 +33,9 @@
     "r18": "r18.dev 数据库",
     "javlibrary_sync": "JavLibrary 同步",
     "forum": "论坛下载",
+    "cloud115": "115 网盘",
     "ui": "显示的功能",
+    "access": "访问",
     "reviews": "审核重审",
     "release_versions": "影片版本",
     "community_cast": "FC2 社区记载",
@@ -53,7 +55,6 @@
     "pages": {
       "sources": "来源与取值",
       "sites": "网站与网络",
-      "connections": "登录与连接",
       "images": "图片与水印",
       "actor_scraping": "演员",
       "names": "名称",
@@ -62,6 +63,7 @@
       "cleanup": "弃置与回收站",
       "library_view": "片库显示",
       "forum": "论坛下载",
+      "cloud115": "115 网盘",
       "llm": "大模型服务",
       "ruling": "审核与裁决",
       "ui": "常规",
@@ -89,7 +91,7 @@
       "sites": "每个站的地址、代理、浏览器、限速与登录信息. 选一个站查看和修改它的各项.",
       "hostRateLimits": "按主机名单独限速, 优先级高于「站点设置」里各站的限速, 一般不用填. 默认请求速率只管没有在这里和站点设置里单独设过的主机 (如图片 CDN).",
       "images": "刮削时下载哪些图、怎样从封面裁切海报、怎样识别图源下架后换上的占位图, 以及预告片的本机缓存保留多久.",
-      "organizeChecks": "整理前发现下面的问题时, 这部影片暂不整理, 转入冲突审核.",
+      "organizeChecks": "整理前发现下面的问题时, 这部影片暂不整理, 转入待处理.",
       "existingImages": "整理时库路径上已有的图片怎么处理.",
       "ruling": "旧 NFO 导入的冲突裁决与分类重名查重共用这一组大模型设置. 翻译与智能体用「大模型服务」页里各自的设置, 三组互不影响. 要不要用大模型裁决在本页上方「旧 NFO 导入」块里开关.",
       "proxyExits": "多个代理出口组成的池. 站点在「站点设置」里按名字挑选出口, 或选「池里全部可用出口」. 不配置则不启用, 行为同旧版. 被限速 (429) 或连不上的出口会冷却, 但只有非粘性的站点会在 429 时立刻换下一个出口 (存档来源也会换); 粘性站点 (javdb、javlibrary 固定粘性) 遇 429 只冷却、不换出口, 连不上时才换. 存档来源默认使用池 (直连 + 池里全部出口).",
@@ -110,14 +112,16 @@
     "library_defaults": "新建媒体库时表单预填的路径模板. 在添加或编辑媒体库的表单里点「保存成模板」也会写到这里. 留空表示用内置默认; 不影响已有媒体库",
     "feature_tags": "某些功能 (如影片与演员收藏) 以用户标签实现, 可在此指定所用标签. 改名只影响后续标记, 既有标签与已标记的条目保持不变",
     "completeness": "片库的「缺必需项」筛选与卡片上的缺项标记按这里选的项计算. 不影响刮削与写出",
-    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 默认只在「数据管理」页手动清, 打开自动清理后每天最多自动清一次; 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围 (只删被替换的旧版本) 下当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
+    "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 默认只在「数据 › 占用与清理」手动清, 打开自动清理后每天最多自动清一次; 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围 (只删被替换的旧版本) 下当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
     "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理",
     "performer_flag": "标记可能含变性人、伪娘或女装男性演员的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示",
     "javlibrary_sync": "把片库里有的片在 JavLibrary 账号上标成「已拥有」「看过了」(弃置的片只留「已拥有」), 并把「我想要」清单存下来. 写入经过滤服务一部一部做, 每部间隔 15~30 秒, 与刮削共用站点的请求预算. 默认关闭: 写接口的参数还需要实测核对",
-    "forum": "到论坛 (x1080x / x999x) 按番号搜帖, 下载帖子的第一个附件 (几 KB 的压缩包), 抽出里面的下载链接放进「链接清单」页. 只用你自己的账号, 请求节奏慢 (两次请求之间随机等 15~30 秒), 每个板块每天最多自动下载 55 次 (站方的次数, 北京时间 0 点重置). 默认关闭. 不下载影片本身, 也不自动打开或提交任何链接",
+    "forum": "到论坛 (x1080x / x999x) 按番号搜帖, 下载帖子的第一个附件 (几 KB 的压缩包), 抽出里面的下载链接放进「下载」页. 只用你自己的账号, 请求节奏慢 (两次请求之间随机等 15~30 秒), 每个板块每天最多自动下载 55 次 (站方的次数, 北京时间 0 点重置). 默认关闭. 不下载影片本身, 也不自动打开或提交任何链接",
+    "cloud115": "整理 115 网盘里的文件. 登录、盘点和执行都在「115 网盘」页. 登录信息只存在本机的数据目录, 不进设置",
     "release_versions": "影片详情里显示这部片是哪个版本 (DMM 数字版、DVD、蓝光、MGSTAGE 特典版、DOD 等), 可以手动改. 只在程序内部用, 不写进 NFO. 自动识别: 先看文件实测片长与哪些来源的商品对得上, 再按下面的顺序找第一个条件都满足的版本; 片长相同分不出的列为「也可能是」. 三个条件都留空的版本 (如 DOD) 片长与普通版相同, 只能在影片详情里手动选. 手动选了有对应商品的版本时, 片长改用那件商品的片长并锁定",
     "community_cast": "演员页「FC2 作品 (社区记载)」一块的显示方式. 这些记载来自网友维护的资料站, 只用于参考, 不写进影片信息和 NFO",
     "name_zh": "演员、系列、片商、厂牌 (可选片名) 的中文版, 只用于显示和写 NFO",
+    "access": "哪些设备能打开本服务. 本机永远可以; 局域网里的手机、平板、别的电脑须在下面的网段里, 不在的打开页面、调用接口都会被拒绝. 用别的设备访问时, 地址写本机的局域网 IP 加端口 (例如 http://192.168.1.20:5173). API 口令没开时 (开发版默认不开), 网段里的任何设备都能打开并修改设置",
     "series_shelf": "片库「系列」页签海报模式里, 一行放不下时左右翻. 鼠标停在两边的箭头区上立即翻, 不用等; 下面是停在一行最左或最右那部影片上的自动翻"
   },
   "config": {
@@ -1700,11 +1704,11 @@
       },
       "series_folder_check": {
         "label": "检查系列文件夹",
-        "description": "整理前检查「系列文件夹\\番号文件夹」: 文件夹名与系列、制作商、发行商都对不上时暂不整理, 转入冲突审核. 「(自定义)」开头的文件夹不检查"
+        "description": "整理前检查「系列文件夹\\番号文件夹」: 文件夹名与系列、制作商、发行商都对不上时暂不整理, 转入待处理. 「(自定义)」开头的文件夹不检查"
       },
       "duplicate_check": {
         "label": "检查重复影片",
-        "description": "整理前检查所有媒体库里是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入冲突审核, 由人工决定替换、保留旧的或两个都留"
+        "description": "整理前检查所有媒体库里是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: 有则暂不整理, 转入待处理, 由人工决定替换、保留旧的或两个都留"
       },
       "lockdata": {
         "label": "锁定元数据",
@@ -1774,7 +1778,7 @@
       },
       "model": {
         "label": "模型",
-        "description": "裁决用的模型名; 裁决方式为 API 时使用, 分类查重始终使用"
+        "description": "裁决用的模型名, 两种裁决方式都用它, 分类查重也用它. 可选「最新 Opus」等, 出新型号后不用再改"
       },
       "rate_limit": {
         "label": "每秒请求上限",
@@ -2034,6 +2038,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2058,6 +2063,8 @@
           "javlibrary_sync": "同步 JavLibrary 账号",
           "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
           "forum_search": "论坛搜索与下载",
+          "cloud115_scan": "盘点 115 网盘",
+          "cloud115_apply": "整理 115 网盘",
           "name_localize": "生成名称中文版"
         },
         "$": {
@@ -2081,6 +2088,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "discard_data_pack": "补写 .data 包",
             "sources_backfill": "补全来源库",
             "sources_pages_check": "核对页面原文",
             "lineage_backfill": "补记第二层",
@@ -2105,6 +2113,8 @@
             "javlibrary_sync": "同步 JavLibrary 账号",
             "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
             "forum_search": "论坛搜索与下载",
+            "cloud115_scan": "盘点 115 网盘",
+            "cloud115_apply": "整理 115 网盘",
             "name_localize": "生成名称中文版"
           }
         }
@@ -2132,6 +2142,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2153,7 +2164,9 @@
           "nfo_tag_repair": "清理旧 NFO 标签",
           "javlibrary_sync": "同步 JavLibrary 账号",
           "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
-          "forum_search": "论坛搜索与下载"
+          "forum_search": "论坛搜索与下载",
+          "cloud115_scan": "盘点 115 网盘",
+          "cloud115_apply": "整理 115 网盘"
         }
       },
       "start_interval_exempt_types": {
@@ -2179,6 +2192,7 @@
           "discard": "弃置",
           "discard_restore": "弃置恢复",
           "discard_movie_nfo": "补写 movie.nfo",
+          "discard_data_pack": "补写 .data 包",
           "sources_backfill": "补全来源库",
           "sources_pages_check": "核对页面原文",
           "lineage_backfill": "补记第二层",
@@ -2203,6 +2217,8 @@
           "javlibrary_sync": "同步 JavLibrary 账号",
           "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
           "forum_search": "论坛搜索与下载",
+          "cloud115_scan": "盘点 115 网盘",
+          "cloud115_apply": "整理 115 网盘",
           "name_localize": "生成名称中文版"
         },
         "$": {
@@ -2226,6 +2242,7 @@
             "discard": "弃置",
             "discard_restore": "弃置恢复",
             "discard_movie_nfo": "补写 movie.nfo",
+            "discard_data_pack": "补写 .data 包",
             "sources_backfill": "补全来源库",
             "sources_pages_check": "核对页面原文",
             "lineage_backfill": "补记第二层",
@@ -2250,6 +2267,8 @@
             "javlibrary_sync": "同步 JavLibrary 账号",
             "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
             "forum_search": "论坛搜索与下载",
+            "cloud115_scan": "盘点 115 网盘",
+            "cloud115_apply": "整理 115 网盘",
             "name_localize": "生成名称中文版"
           }
         }
@@ -2436,7 +2455,7 @@
       },
       "model": {
         "label": "模型",
-        "description": "翻译用的模型名, 须是服务端已有的模型 (如 Ollama 里的模型标签)"
+        "description": "翻译用的模型名, 须是服务端已有的模型 (如 Ollama 里的模型标签); 接口类型为 Anthropic 时可选「最新 Opus」等"
       },
       "english_model": {
         "label": "英文原文用的模型",
@@ -2545,7 +2564,7 @@
       },
       "model": {
         "label": "模型",
-        "description": "智能体用的模型名"
+        "description": "智能体用的模型名; 接口类型为 Anthropic 时可选「最新 Opus」等, 出新型号后不用再改"
       },
       "retry_initial_s": {
         "label": "重试退避起始 (秒)",
@@ -3068,8 +3087,8 @@
         "description": "弃置影片的 rar 放在这里. 必须是已存在的目录的绝对路径, 不能在任何媒体库之内, 也不能把媒体库包在里面; 留空时弃置功能不可用"
       },
       "password": {
-        "label": "rar 密码",
-        "description": "留空不加密. 非空时同时加密数据与文件名, 任务日志与任务记录不会出现它. 改密码后, 旧密码会自动保留用于解开之前的压缩包"
+        "label": "默认密码",
+        "description": "各种包没单独设密码时用它; 四个都留空则不加密. 改密码后旧密码自动进钥匙表, 用来解开之前的包"
       },
       "previous_passwords": {
         "label": "历史 rar 密码",
@@ -3082,6 +3101,32 @@
       "preset_reasons": {
         "label": "预设原因",
         "description": "弃置对话框里可选的原因; 填写新原因时会自动加入这里"
+      },
+      "video_password": {
+        "label": "视频包密码",
+        "description": "留空用默认密码"
+      },
+      "data_password": {
+        "label": "数据包 (.data) 密码",
+        "description": "留空用默认密码"
+      },
+      "internal_password": {
+        "label": "缓存包 (.internal) 密码",
+        "description": "留空用默认密码"
+      },
+      "keys": {
+        "label": "钥匙表",
+        "$": {
+          "id": {
+            "label": "编号"
+          },
+          "password": {
+            "label": "密码"
+          },
+          "added_at": {
+            "label": "启用时间"
+          }
+        }
       }
     },
     "file_marks": {
@@ -3119,7 +3164,7 @@
       },
       "sync_nfo": {
         "label": "合并后同步改写 NFO",
-        "description": "合并或改名后, 自动改写受影响影片 NFO 里的名字 (制作商、发行商、系列、演员)"
+        "description": "你自己发起的合并或改名后, 改写受影响影片 NFO 里的名字 (制作商、发行商、系列、演员); 自动排的查重不写媒体库, 只把这些 NFO 标成「需要重写」"
       },
       "actor_name_check": {
         "label": "查重时核对演员艺名",
@@ -3189,7 +3234,7 @@
       },
       "batch_confirm_threshold": {
         "label": "建议批量确认的把握度门槛",
-        "description": "冲突审核里, 大模型给过建议名且把握度达到此值 (0 到 1) 的待审组单独列出, 可一键按建议名合并一整批; 低于它的逐条看"
+        "description": "待处理页里, 大模型给过建议名且把握度达到此值 (0 到 1) 的待审组单独列出, 可一键按建议名合并一整批; 低于它的逐条看"
       }
     },
     "performer_flag": {
@@ -3457,7 +3502,7 @@
       },
       "auto_purge": {
         "label": "自动清理",
-        "description": "开了每天最多自动清一次 (先打回收包); 关了 (默认) 只在「数据管理」页手动清. 清理范围与保留天数都按上面两项. 注意: 范围选「全部」时同时开着自动清理, 每天会自动清掉超期的当前版本, 不经预览和确认"
+        "description": "开了每天最多自动清一次 (先打回收包); 关了 (默认) 只在「数据 › 占用与清理」手动清. 清理范围与保留天数都按上面两项. 注意: 范围选「全部」时同时开着自动清理, 每天会自动清掉超期的当前版本, 不经预览和确认"
       }
     },
     "javlibrary_sync": {
@@ -3533,7 +3578,7 @@
       },
       "source_priority": {
         "label": "链接来源优先级",
-        "description": "靠前的优先. 链接清单的「只显示第一个有结果的源」按这个顺序取",
+        "description": "靠前的优先. 下载页「链接」页签的「只显示第一个有结果的源」按这个顺序取",
         "$": {
           "options": {
             "subtitle": "外挂字幕",
@@ -3547,7 +3592,7 @@
         }
       },
       "post_order": {
-        "label": "链接清单的帖子顺序",
+        "label": "下载页链接的帖子顺序",
         "description": "quality_first: 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first: 有外挂字幕的帖子在前. 「只显示第一个有结果的源」时字幕文件一律保留",
         "options": {
           "subtitle_first": "字幕优先",
@@ -3614,6 +3659,156 @@
       "stop_require_subtitle": {
         "label": "停止追踪还要中文字幕",
         "description": "开 = 清晰度够了还要有中文字幕 (论坛有外挂字幕文件、帖子标题标明中字, 或片库视频带中字) 才停; 关 = 只看清晰度"
+      }
+    },
+    "cloud115": {
+      "login_username": {
+        "label": "账号",
+        "description": "115 的手机号、邮箱或用户名. 用来登录, 登录过期时自动重新登录; 保存后只显示已设置, 不回显"
+      },
+      "login_password": {
+        "label": "密码",
+        "description": "同上, 只写不回显"
+      },
+      "login_app": {
+        "label": "登录位",
+        "description": "登录占用 115 的哪个登录位. 同一登录位只能一处在线, 后登录的把先登录的挤下线; 默认的电视端一般没人用, 不影响 115浏览器和手机. 改了之后要重新登录",
+        "options": {
+          "tv": "电视端",
+          "wechatmini": "微信小程序",
+          "alipaymini": "支付宝小程序"
+        }
+      },
+      "include_paths": {
+        "label": "要整理的文件夹",
+        "description": "从根目录写起的路径, 如 /影片; 在「115 网盘」页可以直接勾选. 只处理这些文件夹和归档文件夹, 留空时不能盘点"
+      },
+      "trusted_paths": {
+        "label": "来源可信的文件夹",
+        "description": "内容核实过的文件夹, 连同子文件夹. 里面的片按番号归档; 别处的片放进「未核实」并保留原文件名"
+      },
+      "exclude_paths": {
+        "label": "要跳过的子文件夹",
+        "description": "上面这些文件夹里不想动的部分, 从根目录写起, 如 /影片/游戏. 里面的东西不列出、不整理、不清理"
+      },
+      "archive_root": {
+        "label": "归档文件夹",
+        "description": "建在 115 根目录下, 整理好的片都放在里面: 先按下面的归档分组, 再一部片一个文件夹"
+      },
+      "archive_groups": {
+        "label": "归档分组",
+        "description": "按顺序匹配, 一部片归第一个符合的. 要加类别就加一行, 条件窄的排前面. 改了以后, 已归档的片在下次整理时移到新位置",
+        "$": {
+          "folder": {
+            "label": "文件夹名",
+            "description": "要分两层时写成「无码/系列」"
+          },
+          "types": {
+            "label": "内容类型",
+            "description": "只收这些类型的片; 留空 = 不限",
+            "$": {
+              "options": {
+                "censored": "有码",
+                "uncensored": "无码",
+                "chinese": "国产",
+                "western": "欧美",
+                "fc2": "FC2",
+                "amateur": "素人",
+                "hentai": "动漫"
+              }
+            }
+          },
+          "formats": {
+            "label": "2D / VR",
+            "description": "留空 = 不限",
+            "$": {
+              "options": {
+                "2d": "2D",
+                "vr": "VR"
+              }
+            }
+          },
+          "series": {
+            "label": "系列或单集",
+            "description": "单集 = 片库和系列清单里都没有系列的片",
+            "options": {
+              "any": "不限",
+              "series": "只收有系列的",
+              "single": "只收单集"
+            }
+          },
+          "split_by": {
+            "label": "里面再分一层",
+            "description": "按系列名分时, 上一项要选「只收有系列的」",
+            "options": {
+              "series": "按系列名",
+              "prefix": "按番号前缀",
+              "none": "不分"
+            }
+          }
+        }
+      },
+      "unsorted_folder": {
+        "label": "未分类文件夹",
+        "description": "哪个分组都不符合的片放在这里, 多半是片库里没有、也查不到系列的"
+      },
+      "unverified_folder": {
+        "label": "未核实文件夹",
+        "description": "来源不可信的片放在这里, 按「番号前缀/番号/原文件名」存放"
+      },
+      "junk_extensions": {
+        "label": "垃圾扩展名",
+        "description": "网址快捷方式、安装包、网页等; 「垃圾」一类按它判定"
+      },
+      "junk_keywords": {
+        "label": "垃圾关键词",
+        "description": "文件名含这些词, 且不超过下面的大小, 也算垃圾"
+      },
+      "junk_keyword_max_mb": {
+        "label": "关键词规则的大小上限 (MB)",
+        "description": "更大的文件不按关键词判垃圾, 免得误删名字里带这些词的正片; 0 = 关键词规则不生效"
+      },
+      "ops_per_run": {
+        "label": "每次最多做多少步",
+        "description": "删除、移动、改名、新建文件夹各算一步. 没做完的再点一次「执行」接着做"
+      },
+      "video_extensions": {
+        "label": "视频扩展名",
+        "description": "视频参与认番号和归档"
+      },
+      "subtitle_extensions": {
+        "label": "字幕扩展名",
+        "description": "目前只盘点, 不整理"
+      },
+      "list_api": {
+        "label": "列目录接口",
+        "description": "网页接口字段全; 被风控时换手机接口",
+        "options": {
+          "web": "网页接口",
+          "app": "手机接口"
+        }
+      },
+      "page_size": {
+        "label": "每页取多少项",
+        "description": "115 每页最多 1150"
+      },
+      "request_gap_min_s": {
+        "label": "请求间隔下限 (秒)",
+        "description": "两次请求 115 之间随机等待, 取值在下限与上限之间"
+      },
+      "request_gap_max_s": {
+        "label": "请求间隔上限 (秒)",
+        "description": "不能小于下限"
+      },
+      "proxy": {
+        "label": "代理",
+        "description": "访问 115 用的代理; 留空直连"
+      }
+    },
+    "access": {
+      "allowed_networks": {
+        "label": "允许访问的网段",
+        "description": "每行一个网段 (如 192.168.0.0/16、10.0.0.0/8), 也可以写单个地址. 默认 192.168.0.0/16. 留空 = 只有本机能用. 改完立即生效; 删掉自己所在的网段后, 那台设备就打不开了, 回本机改回来"
       }
     },
     "ui": {
@@ -4203,7 +4398,7 @@
       },
       "feeds": {
         "label": "订阅",
-        "hint": "跟踪新片的订阅阅读器与订阅源页."
+        "hint": "跟踪新片的RSS 阅读器与订阅源."
       },
       "saved_queries": {
         "label": "查询预设",
@@ -4222,5 +4417,51 @@
         "hint": "影片详情页里直接播放视频的播放器面板."
       }
     }
+  },
+  "discardDataPack": {
+    "confirmTitle": "补写数据包和缓存包",
+    "confirmBody": "给之前弃置的片补写数据包和缓存包 (放在 115 待上传文件夹里的 rar 旁). 只补记录里缺的、rar 还在原位置的; 缓存包校验通过后删掉本机缓存. 不动视频和 rar. 任务排进队列后先搁置, 要到任务页放行才会跑. 继续?",
+    "run": "补写数据包和缓存包",
+    "running": "已提交, 任务搁置中, 请在任务页放行后开始运行"
+  },
+  "discardKeys": {
+    "title": "钥匙表",
+    "note": "用过的密码各有一个编号; 只显示编号, 不显示密码. 现在在用或还有压缩包用着的不能删.",
+    "kind": {
+      "video": "视频包在用",
+      "data": "数据包在用",
+      "internal": "缓存包在用",
+      "archive": "网盘原档在用"
+    },
+    "delete": "删除",
+    "deleteTitle": "删除钥匙",
+    "deleteBody": "删除钥匙 {{id}}. 如果 115 上还有用它加密的旧包, 删掉后软件解不开. 继续?",
+    "packs_other": "{{count}} 个包",
+    "packs": "{{count}} 个包",
+    "cancel": "取消",
+    "export": "导出钥匙",
+    "import": "导入钥匙",
+    "importFile": "选择导出文件 (.rar)",
+    "imported": "已导入 {{keys}} 把钥匙, 补了 {{packs}} 条包登记",
+    "retire": {
+      "title": "退役包",
+      "submit": "退役",
+      "all": "全选",
+      "warning": "请先确认 115 上已删除这些包. 退役后这把钥匙可以删掉, 删掉后这些包解不开.",
+      "restorePending": "这部片的缓存还没还原, 退役后补不回来",
+      "uploaded": "已上传: {{path}}",
+      "confirm": "输入要退役的包数 ({{total}}) 确认"
+    },
+    "master": {
+      "label": "主密钥",
+      "file": "选择文件",
+      "note": "主密钥请在 Vaultwarden 生成并保存, 程序不保留."
+    }
+  },
+  "modelField": {
+    "latest": "最新 {{line}}",
+    "byClaudeCode": "总是用最新的 {{line}}, 由本机 Claude Code 决定是哪个型号; 出新型号后更新 Claude Code 即可",
+    "byApi": "总是用最新的 {{line}}, 每 6 小时向 Anthropic 接口查一次是哪个型号",
+    "unsupported": "当前接口类型不认识这种写法: 改用 Anthropic 接口, 或填具体的模型名"
   }
 }

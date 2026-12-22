@@ -17,7 +17,8 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...enums import NameKind
-from ..models import Metadata, Series, SortOrder
+from ..models import Metadata, Series, SortOrder, metadata_not_discarded
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import RepositoryMixinBase
 from .localized_names import localized_match
 
@@ -69,7 +70,7 @@ class SeriesShelfRepoMixin(RepositoryMixinBase):
                 func.min(release).label("first"),
                 func.max(release).label("last"),
             )
-            .where(col(Metadata.series).is_not(None))
+            .where(col(Metadata.series).is_not(None), metadata_not_discarded())  # (fork) 弃置片不计
             .group_by(col(Metadata.series))
             .subquery()
         )
@@ -83,9 +84,12 @@ class SeriesShelfRepoMixin(RepositoryMixinBase):
         else:
             base = base.join(films, films.c.name == col(Series.name))
         if search:
-            pattern = f"%{search}%"
+            pattern = contains_pattern(search)
             base = base.where(
-                or_(col(Series.name).ilike(pattern), localized_match(NameKind.SERIES, Series.name, pattern))
+                or_(
+                    col(Series.name).ilike(pattern, escape=LIKE_ESCAPE),
+                    localized_match(NameKind.SERIES, Series.name, pattern),
+                )
             )
         direction = asc if order is SortOrder.ASC else desc
         keys: list[Any]

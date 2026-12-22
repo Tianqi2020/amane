@@ -144,7 +144,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
             return TaskType.R18_IMPORT, R18ImportPayload(force=req.force)
         case ActorScrapeSubmission():
             return TaskType.ACTOR_SCRAPE, ActorScrapePayload(
-                actor_id=req.actor_id, use_cache=req.use_cache, ask_javdb=req.ask_javdb
+                actor_id=req.actor_id, use_cache=req.use_cache, ask_javdb=req.ask_javdb, sync_nfo=True
             )  # (fork) javdb 按需: 只有单个演员页手动重刮才问
         case ActorPushSubmission():
             return TaskType.ACTOR_PUSH, ActorPushPayload(actor_ids=req.actor_ids, force=req.force)
@@ -177,7 +177,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
         case PosterUpscaleSubmission():
             return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(req.model_dump(exclude={"type"}))
         case FacetDedupSubmission():
-            return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind)
+            return TaskType.FACET_DEDUP, FacetDedupPayload(kind=req.kind, sync_nfo=req.sync_nfo)
         case FacetNamesSyncSubmission():
             return TaskType.FACET_NAMES_SYNC, FacetNamesSyncPayload(
                 dry_run=req.dry_run, revert_task_id=req.revert_task_id
@@ -187,11 +187,13 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 dry_run=req.dry_run, use_llm=req.use_llm, tags=req.tags
             )
         case ActorDupMergeSubmission():
-            return TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=req.dry_run)
+            return TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=req.dry_run, sync_nfo=req.sync_nfo)
         case NfoTagRepairSubmission():
             return TaskType.NFO_TAG_REPAIR, NfoTagRepairPayload()
         case VideoInfoBackfillSubmission():
-            return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(library_id=req.library_id)
+            return TaskType.VIDEO_INFO_BACKFILL, VideoInfoBackfillPayload(
+                library_id=req.library_id, subtitles_only=req.subtitles_only
+            )
         case TagTranslationRepairSubmission():
             return TaskType.TAG_TRANSLATION_REPAIR, TagTranslationRepairPayload()
         case TagTranslateLeftoverSubmission():

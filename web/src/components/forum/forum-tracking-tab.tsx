@@ -127,8 +127,8 @@ export function ForumTrackingTab() {
           </Group>
         </Alert>
       )}
-      {data && data.items.length === 0 && <EmptyState message={t("forum:links.tracking.empty")} />}
-      {data && data.items.length > 0 && (
+      {data && data.total === 0 && <EmptyState message={t("forum:links.tracking.empty")} />}
+      {data && data.total > 0 && (
         <ListToolbar
           totalPages={Math.max(1, Math.ceil(data.total / PAGE_SIZE))}
           page={page}

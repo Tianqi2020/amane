@@ -21,7 +21,7 @@ from enum import StrEnum
 from typing import Any, NamedTuple
 
 from ..crawlers.models import FileDuration, MediaMetadata
-from ..crawlers.same_number import clearly_closer
+from ..crawlers.same_number import CLOSEST_MAX_MINUTES, RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO, clearly_closer
 from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .actor_merge import ActorEntity, site_group
@@ -804,6 +804,44 @@ def _anchors_clearly_closer(fd: FileDuration | None, anchors: Sequence[SiteView]
     return clearly_closer(fd, best, [other.runtime])
 
 
+def _tie_by_duration(
+    tied: Sequence[Sequence[str]],
+    by_site: Mapping[str, SiteView],
+    proven: Collection[str],
+    fd: FileDuration | None,
+) -> Sequence[str] | None:
+    """(fork) 没有权威站、站数打平的几个群里, 片长与文件吻合的是哪一群 (用户: 同号的几部片按文件片长挑, 容差内最接近的优先); 分不出为 ``None``.
+
+    口径同 ``crawlers.same_number`` 挑片: 胜出的群有站落在容差内; 其余每一群都有片长可比, 与文件的差都不少于 5 分钟且至少是胜者的 2 倍;
+    别的群也有落在容差内的, 胜者自己要差不超过 3 分钟. 其余群里有用户放行过的站 (在 ``proven`` 里、片长却对不上文件) 时不定: 用户本人的判断优先."""
+    if fd is None:
+        return None
+    seconds = fd.seconds
+
+    def gaps(group: Sequence[str]) -> list[float]:
+        return [abs(r * 60 - seconds) / 60 for s in group if (r := by_site[s].runtime) and r > 0]
+
+    def matched(group: Sequence[str]) -> bool:
+        return any(duration_relation(fd, by_site[s].runtime) is DurationRelation.MATCH for s in group)
+
+    measured = [(min(g), group) for group in tied if (g := gaps(group))]
+    if len(measured) != len(tied):
+        return None
+    best, winner = min(measured, key=lambda item: item[0])
+    rivals = [(gap, group) for gap, group in measured if group is not winner]
+    if not matched(winner) or any(gap < max(RUNNER_UP_MIN_MINUTES, RUNNER_UP_RATIO * best) for gap, _ in rivals):
+        return None
+    if best > CLOSEST_MAX_MINUTES and any(matched(group) for _, group in rivals):
+        return None
+    if any(
+        s in proven and duration_relation(fd, by_site[s].runtime) is not DurationRelation.MATCH
+        for _, group in rivals
+        for s in group
+    ):
+        return None
+    return winner
+
+
 def _kin(views: Sequence[SiteView], anchor: SiteView, rival: SiteView | None) -> list[SiteView]:
     """``anchor`` 与它的同源站 (``same_family``: dmm 与 r18dev 同一商品编号、没有硬冲突, 是同一份数据); 与 ``rival`` 判为同一片的同源站不算
     (它站在对手那边)."""
@@ -1001,6 +1039,7 @@ def _judge_plain(
       (扎堆的站自己也在 ``proven`` 里时, 时长分不出谁对, 保险照旧).
     - 没有权威来源: 多数群严格大于其它群、且不会排掉受保护的站 (``first_site``, 见 ``protected_first_site``; 默认
       ``views`` 的第一个; ``NO_PROTECTED_SITE`` 表示没有) 才排除少数站; 平票或会排掉受保护的站时不排除, 只记存疑.
+      (fork) 平票而只有一边的片长与文件吻合时, 吻合的一边胜出 (``_tie_by_duration``), 其余判为不同片的站排除.
     """
     if not views:
         return Judgement(main=(), excluded={})
@@ -1173,6 +1212,15 @@ def _judge_plain(
     # 平票时以受保护的站所在的群为参照; 没有受保护的站就以最大群为参照 (下面平票不会排除任何站).
     main_sites_list = ranked[0] if strict or first not in parent else groups[find(first)]
     by_site = {v.site: v for v in views}
+    # (fork) 平票时由片长与文件吻合的一群胜出 (27ID-009: 一站对一站, 文件 143.6 分, 一边 144 分一边 120 分); 受保护的站也不例外, 与
+    # ``duration_screen`` 同理: 文件片长是用户文件自己的证据, 站点在路由里排得靠前不是.
+    by_duration = (
+        None
+        if strict
+        else _tie_by_duration([g for g in ranked if len(g) == len(ranked[0])], by_site, proven, file_duration)
+    )
+    if by_duration is not None:
+        main_sites_list = list(by_duration)
     main_views = [by_site[s] for s in main_sites_list]
     candidates: dict[str, SiteExclusion] = {}
     for v in views:
@@ -1181,6 +1229,10 @@ def _judge_plain(
         cand = _candidate(v, main_views)
         if cand is not None:
             candidates[v.site] = cand
+    if by_duration is not None:
+        for cand in candidates.values():
+            cand.basis = "file_duration"
+        return Judgement(main=tuple(main_sites_list), excluded=candidates)
     if strict and first not in candidates:
         return Judgement(main=tuple(main_sites_list), excluded=candidates)
     return Judgement(
@@ -1214,6 +1266,28 @@ def is_nfo_witness_mark(mark: Mapping[str, Any]) -> bool:
         and bool(conflicts)
         and all(item == WITNESS_SITE for item in conflicts)
     )
+
+
+def is_nfo_tainted_mark(mark: Mapping[str, Any]) -> bool:
+    """(fork) 结论里掺了旧 NFO 当证人的排除 / 搁置标记: ``is_nfo_witness_mark`` (只靠旧 NFO 判的), 或没写 ``basis``、冲突对象里除了别的站还有
+    ``file_witness`` 的 (12-15 那批 "旧 NFO 加别的站" 一起判的, 如 27ID-009 的 javdb). 用户 12-19 定旧 NFO 不参与身份判断, 这样的标记离线时都重新核对,
+    采用时改写掉旧 NFO 这个依据. 但只有前一种整条作废; 后一种站与站之间的冲突仍在 (``without_nfo_witness`` 去掉旧 NFO 后剩下的那些站),
+    重判后身份字段改取自这个站时照旧算冲突 (``ScrapeHandler._rejudge_conflict``). 用户手改锁判出的 (``user_witness``) 不算."""
+    if is_nfo_witness_mark(mark):
+        return True
+    conflicts = mark.get("conflicts_with")
+    return not mark.get("basis") and isinstance(conflicts, list) and WITNESS_SITE in conflicts
+
+
+def without_nfo_witness(mark: Mapping[str, Any]) -> dict[str, Any]:
+    """(fork) 标记去掉旧 NFO 这个依据 (冲突对象、主群、逐站比对里的 ``file_witness``), 其余照旧; 返回新的标记."""
+    out = dict(mark)
+    for name in ("conflicts_with", "main_sites"):
+        if isinstance(out.get(name), list):
+            out[name] = [site for site in out[name] if site != WITNESS_SITE]
+    if isinstance(out.get("comparisons"), Mapping):
+        out["comparisons"] = {site: pair for site, pair in out["comparisons"].items() if site != WITNESS_SITE}
+    return out
 
 
 class WitnessStrength(StrEnum):

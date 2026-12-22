@@ -63,6 +63,8 @@ MODE_SCHEDULED = "scheduled"
 ADDED = "added"
 ALREADY = "already"
 IN_LIBRARY = "in_library"
+HELD = "held"
+"""(fork) 番号暂停处理, 没有加入 / 没有交给论坛."""
 EMPTY = "empty"
 
 
@@ -127,8 +129,12 @@ class DownloadService:
         now = self._now()
         library = await self._repo.download_library_info(keys)
         existing = await self._repo.download_get_many(keys)
+        held = await self._repo.held_numbers(keys)  # (fork) 暂停处理的不加入
         out: list[ActionResult] = []
         for key in keys:
+            if key in held:
+                out.append(ActionResult(key, HELD))
+                continue
             info = library.get(key)
             old = existing.get(key)
             if info is not None and info.has_video:
@@ -202,6 +208,14 @@ class DownloadService:
     # --- 交给论坛 ---
 
     async def schedule(self, numbers: Iterable[str]) -> list[ActionResult]:
+        """(fork) 暂停处理的番号不交给论坛."""
+        keys = list(dict.fromkeys(number_key(n) for n in numbers if n.strip()))
+        held = await self._repo.held_numbers(keys)
+        return [ActionResult(k, HELD) for k in keys if k in held] + await self._schedule(
+            k for k in keys if k not in held
+        )
+
+    async def _schedule(self, numbers: Iterable[str]) -> list[ActionResult]:
         """把下载列表里的番号交给论坛追踪 (立即到期): 马上开始 / 加入定时任务共用, 区别只在接口是否另外入队一个任务."""
         now = self._now()
         out: list[ActionResult] = []
@@ -326,6 +340,7 @@ __all__ = [
     "ADDED",
     "ALREADY",
     "EMPTY",
+    "HELD",
     "IN_LIBRARY",
     "KIND_DOWNLOAD",
     "KIND_REDOWNLOAD",

@@ -26,7 +26,8 @@ const ITEM_SETTINGS: Partial<Record<DataUsageItem["type"], { section: string; la
     library_undo: { section: "test_mode", labelKey: "testModeSettings" },
   };
 
-type UsageSortKey = "name" | "path" | "size" | "files" | "level";
+const USAGE_SORT_KEYS = ["name", "path", "size", "files", "level"] as const;
+type UsageSortKey = (typeof USAGE_SORT_KEYS)[number];
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 /** 徽标默认在窄列里被省略号截断; 级别文字必须完整显示. */
@@ -60,7 +61,7 @@ export function UsageTable({
   const { t: tc } = useTranslation("common");
   const labels = useUsageLabels();
   // 分组树里按列排序只排组内的条目 (组本身保持原顺序, 组标题行不动); 状态不进地址
-  const sort = useLocalSort<UsageSortKey>();
+  const sort = useLocalSort("data.usage", USAGE_SORT_KEYS);
   const accessors: SortAccessors<DataUsageItem, UsageSortKey> = {
     name: (item) => (view === "location" ? labels.typeName(item.type) : labels.locationName(item)),
     path: (item) => item.path,

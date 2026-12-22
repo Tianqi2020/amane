@@ -1,5 +1,6 @@
 import { Affix, Box, Button, Group, Paper, Text, Transition } from "@mantine/core";
 import { useTranslation } from "react-i18next";
+import { useUnsavedGuard } from "@/hooks/use-unsaved-guard"; // (fork)
 import classes from "./unsaved-changes-bar.module.css";
 
 export type UnsavedChangesBarPlacement = "affix" | "sticky";
@@ -34,6 +35,7 @@ export function UnsavedChangesBar({
   placement = "sticky",
 }: UnsavedChangesBarProps) {
   const { t } = useTranslation("common");
+  useUnsavedGuard(dirty && !saving); // (fork)
 
   const bar = (
     <Paper withBorder shadow="md" px="md" py="sm" radius="md">

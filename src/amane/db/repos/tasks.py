@@ -33,18 +33,20 @@ from ..models import (
     TaskSortField,
     TaskStatus,
     TaskType,
+    metadata_not_discarded,
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
+from ..series_state import SERIES_INHERITED_KEY, SERIES_TOUCHED_KEY, activate_due
 from ..task_group_context import current_group_id, system_origin
 from .actor_field_reviews import IDENTITY_INPUTS_KEY, actor_inputs_fingerprints  # (fork)
 from .base import (
     ENQUEUED_GROUPS_KEY,
     PERFORMER_FLAG_PENDING_KEY,
     RELINK_AFTER_COMMIT_KEY,
-    RepositoryMixinBase,
     acquire_write_lock,
     chunks,
 )
+from .processing_holds import ProcessingHoldsRepoMixin
 from .rescue_failures import rescue_failed_clause  # (fork)
 
 logger = structlog.get_logger()
@@ -543,6 +545,8 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 # 换成补抓会让这位演员本月的核对丢掉; 点名先联网的站 (refresh_sites) 由下面并进去.
                 # (fork, B2) 新来的是离线重算 (只用快照) 时只复用已有任务、不改它的载荷: 已有任务本来就会做更多的事, 换成 offline 会让它不联网.
                 incoming_offline = row.payload.get("offline") is True
+                # (fork) 有一方是用户发起的 (sync_nfo) 就算用户发起的, 不论下面哪条分支替换载荷
+                sync_nfo = row.payload.get("sync_nfo") is True or existing.payload.get("sync_nfo") is True
                 # (fork) 点名先联网请求的站 (``refresh_sites``) 两边取并集, 不论下面哪条分支替换载荷都要并回去
                 refresh_union = list(
                     dict.fromkeys(
@@ -603,6 +607,14 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     and refresh_union != _str_list(existing.payload.get("refresh_sites"))
                 ):
                     existing.payload = {**existing.payload, "refresh_sites": refresh_union}
+                    session.add(existing)
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and sync_nfo
+                    and not existing.payload.get("sync_nfo")
+                ):
+                    existing.payload = {**existing.payload, "sync_nfo": sync_nfo}
                     session.add(existing)
                 slots[index] = existing
                 continue
@@ -752,7 +764,7 @@ async def _without_placeholder_actors(session: AsyncSession, actor_ids: Collecti
     return [i for i in ids if i not in names or not is_placeholder(names[i])]
 
 
-class TasksRepoMixin(RepositoryMixinBase):
+class TasksRepoMixin(ProcessingHoldsRepoMixin):
     async def _relink_after_commit(self, names: Iterable[str]) -> None:
         """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
 
@@ -785,6 +797,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         开关关着 (或没挂接) 不排; 同一演员已有 queued / running 的 ACTOR_SCRAPE 时 ``_insert_tasks`` 复用、不另建 (L7).
         刮削路径 (``upsert_metadata``) 在提交前丢弃该记录, 新演员由刮削任务的后继统一排.
         """
+        await self._activate_touched_series(session)  # (fork, 12-21 系列门槛)
         # (fork) 改了别名的演员: 记「待重算」 (重算按最短间隔另排, 见 ``performer_flag.auto``).
         pending_flags = session.info.pop(PERFORMER_FLAG_PENDING_KEY, None)  # (fork)
         flag_gate = self._performer_flag_gate  # (fork)
@@ -816,6 +829,25 @@ class TasksRepoMixin(RepositoryMixinBase):
         )
         session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
         logger.info("new actor scrape enqueued", actor_ids=sorted(created))
+
+    async def _activate_touched_series(self, session: AsyncSession) -> None:
+        """(fork, 12-21 系列门槛) 提交前钩子: 本事务涉及的系列里, 没弃置的影片到了 2 部的写 ``activated_at``; 刚激活的系列 NFO 要从「不写系列」
+        变成「写系列」, 给它下面每部片排一次 NFO 过期检查 (只读清单与主库, 不读 NAS, 不排整理). 与写入同一事务."""
+        touched = session.info.pop(SERIES_TOUCHED_KEY, None)
+        inherited = session.info.pop(SERIES_INHERITED_KEY, None)
+        if not touched and not inherited:
+            return
+        activated = await activate_due(session, touched or (), inherited or ())
+        if not activated:
+            return
+        ids = sorted({i for item in activated for i in item.metadata_ids})
+        group = await _resolve_group_id(session, None, system=True)
+        await _insert_tasks(
+            session,
+            [_PendingTask(TaskType.OUTPUTS_STALE_CHECK, {"metadata_id": i}, -1, None, group) for i in ids],
+        )
+        session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
+        logger.info("series activated", series=[a.name for a in activated], films=len(ids))
 
     async def _enqueue_identity_rechecks(self, session: AsyncSession, actor_ids: set[int]) -> None:
         """性别刚定下来、或新挂上了影片的演员里, 身份没定 (有 held / suspect / unchecked 的站) 的, 排一次「用已存快照重算身份」
@@ -884,7 +916,8 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         group_id: int | None = None,
     ) -> Task:
-        tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id)
+        # (fork) 单个提交不在这里过滤: 照常建任务, 执行时按「暂停处理」跳过并在结果里写明
+        tasks = await self.create_tasks(task_type, [payload], priority=priority, group_id=group_id, skip_held=False)
         return tasks[0]
 
     async def queue_performer_flag_recompute(self) -> int | None:  # (fork)
@@ -986,6 +1019,44 @@ class TasksRepoMixin(RepositoryMixinBase):
         self._notify_groups([group])
         return task
 
+    async def queue_outputs_stale_check(self, metadata_ids: Collection[int] | None = None) -> Task | None:
+        """(fork) 自动排一次 NFO 过期检查 (``metadata_ids`` 为 ``None`` = 全部), 归「系统任务」组; 返回排上的那条, 已有排队中的全量检查时返回 ``None``.
+
+        已有排队中的自动检查就并进去 (查重一次合并几十组, 不各排一条); 只有在跑的仍另排: 它可能已经看过这些片. 用户提交的
+        只查某库 / 某片的不动."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            queued = (
+                await session.exec(
+                    select(Task)
+                    .where(col(Task.type) == TaskType.OUTPUTS_STALE_CHECK, col(Task.status) == TaskStatus.QUEUED)
+                    .order_by(col(Task.id))
+                )
+            ).all()
+            mine: Task | None = None
+            for task in queued:
+                if task.payload.get("library_id") is not None or task.payload.get("metadata_id") is not None:
+                    continue
+                if not task.payload.get("metadata_ids"):
+                    return None
+                mine = task
+            wanted = None if metadata_ids is None else {int(i) for i in metadata_ids}
+            if wanted is not None and mine is not None:
+                wanted |= {int(i) for i in mine.payload["metadata_ids"]}
+            payload = {"metadata_ids": sorted(wanted)} if wanted is not None else {}
+            if mine is not None:
+                mine.payload = payload
+                session.add(mine)
+                await session.commit()
+                return mine
+            group = await _loose_group_id(session, system=True)
+            (task,) = await _insert_tasks(
+                session, [_PendingTask(TaskType.OUTPUTS_STALE_CHECK, dict(payload), -1, None, group)]
+            )
+            await session.commit()
+        self._notify_groups([group])
+        return task
+
     async def create_tasks(
         self,
         task_type: TaskType,
@@ -993,8 +1064,13 @@ class TasksRepoMixin(RepositoryMixinBase):
         priority: int = 0,
         *,
         group_id: int | None = None,
+        skip_held: bool = True,
     ) -> list[Task]:
-        """``group_id`` 缺省时: 在任务内入队的继承当前任务的组, 其余归「零散任务」组."""
+        """``group_id`` 缺省时: 在任务内入队的继承当前任务的组, 其余归「零散任务」组.
+
+        (fork) 批量排刮削时不排暂停处理中的影片 (``skip_held``), 返回的任务数可能少于载荷数."""
+        if skip_held and task_type is TaskType.SCRAPE:
+            payloads = await self.drop_held_scrapes([_payload_dict(p) for p in payloads])
         if not payloads:
             return []
         async with self._write_session() as session:
@@ -1026,6 +1102,11 @@ class TasksRepoMixin(RepositoryMixinBase):
         """
         data = _payload_dict(payload)
         ids = list(dict.fromkeys(_organize_file_ids(data)))
+        if ids and (held := await self.held_media_ids(ids)):  # (fork) 排任务时过滤暂停处理的影片
+            ids = [i for i in ids if i not in held]
+            if not ids:
+                return []
+            data = {**data, "media_file_ids": ids}
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -2124,7 +2205,7 @@ class TasksRepoMixin(RepositoryMixinBase):
     async def live_metadata_ids(self) -> list[int]:
         """未弃置的条目 id."""
         async with self._session() as session:
-            result = await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_(None)))
+            result = await session.exec(select(Metadata.id).where(metadata_not_discarded()))
             return [i for i in result.all() if i is not None]
 
     async def metadata_ids_filtered(self, *, fields: Sequence[str] = (), sites: Sequence[str] = ()) -> set[int]:
@@ -2133,7 +2214,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         字段组: ``actors`` / ``tags`` (列表非空)、``studio`` (片商或发行商非空)、``dates`` (任一发行日期非空)、``rating`` (有综合评分);
         ``translation`` 不在这里 (依据是上次重算记下的「要模型」标签, 见 ``lineage.recompute.needs_model_movie_ids``).
         """
-        clauses: list[Any] = [col(Metadata.discarded_at).is_(None)]
+        clauses: list[Any] = [metadata_not_discarded()]
         by_field: dict[str, ColumnElement[bool]] = {
             "actors": func.json_array_length(col(Metadata.actors)) > 0,
             "tags": func.json_array_length(col(Metadata.tags)) > 0,
@@ -2163,7 +2244,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             result = await session.exec(
                 select(Metadata.id, Metadata.plot).where(
-                    col(Metadata.discarded_at).is_(None), col(Metadata.plot).op("GLOB")("*[A-Za-z]*")
+                    metadata_not_discarded(), col(Metadata.plot).op("GLOB")("*[A-Za-z]*")
                 )
             )
             return {i for i, plot in result.all() if i is not None and plot and is_romanized(plot)}

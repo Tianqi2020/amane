@@ -131,7 +131,7 @@ async def test_costar_alias_written_later_does_not_change_the_verdict(repo: Repo
     """页面别名里有同片另一位的旧名, 她的快照里有、这一遍才写成别名: 处理她之前之后, 这位的判定 (含佐证片数) 一样."""
     me = await _actor(repo, "月島花子", "CA-11", gender=ActorGender.FEMALE)
     other = await _actor(repo, "月宮春子", "CA-12", gender=ActorGender.FEMALE)
-    raw = {"javbus": {"actors": [{"name": "小川桃子"}, {"name": "月宮春子"}]}}
+    raw: dict[str, dict[str, object]] = {"javbus": {"actors": [{"name": "小川桃子"}, {"name": "月宮春子"}]}}
     await repo.upsert_metadata(number="CA-13", actors=["月島花子", "月宮春子"], raw=raw)
     await repo.upsert_metadata(number="CA-14", actors=["月島花子"], raw={"javbus": {"actors": [{"name": "小川桃子"}]}})
     hot = _hot(SiteName.MINNANO)
@@ -207,7 +207,7 @@ async def test_pending_partner_is_rechecked_when_verdicts_change(repo: Repositor
 
 async def test_page_listing_two_costars_does_not_blur_them(repo: Repository) -> None:
     """同一份名单里分两格列着的两位, 被核对的那一页却把两人都列成别名: 两人仍是不同的人, 这部片不算证据, 也不据此改名."""
-    raw = {"avbase": {"actors": [{"name": "若菜まゆみ"}, {"name": "長谷川りせ"}]}}
+    raw: dict[str, dict[str, object]] = {"avbase": {"actors": [{"name": "若菜まゆみ"}, {"name": "長谷川りせ"}]}}
     await repo.upsert_metadata(number="TW-1", actors=["若菜まゆみ", "長谷川りせ"], raw=raw)
     [me] = await repo.get_actors_by_names(["若菜まゆみ"])
     [other] = await repo.get_actors_by_names(["長谷川りせ"])
@@ -309,3 +309,26 @@ async def test_generic_alias_is_compared_with_snapshot_birthdays(repo: Repositor
         assert actor is not None
         kept, dropped = await handler._clean_aliases(actor, ["RIN"], MagicMock(), resolution)  # type: ignore[arg-type]
         assert (kept, dropped) == (([], ["RIN"]) if blocked else (["RIN"], []))
+
+
+async def test_recheck_keeps_the_nfo_sync_of_the_original_task(repo: Repository) -> None:
+    """用户发起的刮削要同步 NFO: 当场重核时照样传下去."""
+    from unittest.mock import AsyncMock
+
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+    from amane.handlers.protocol import TaskResult
+
+    me = await _actor(repo, "甲野花子", "PQ-1", gender=ActorGender.FEMALE)
+    handler = ActorScrapeHandler(repo, _Factory({}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None)
+    films = {"PQ-1"}
+    seen: list[bool] = []
+
+    async def scrape(payload: ActorScrapePayload) -> TaskResult:
+        seen.append(payload.sync_nfo)
+        films.add("PQ-2")
+        return TaskResult(success=True)
+
+    handler._scrape = scrape  # type: ignore[method-assign]
+    repo.get_actor_film_numbers = AsyncMock(side_effect=lambda _id: sorted(films))  # type: ignore[method-assign]
+    await handler._scrape_settled(ActorScrapePayload(actor_id=me, sync_nfo=True))
+    assert seen == [True, True]

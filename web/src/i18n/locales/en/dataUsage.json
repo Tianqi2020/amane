@@ -8,7 +8,7 @@
     "lineageBackfillHint": "Fill group snapshot hashes and record existing translations from the translation cache. Safe to re-run."
   },
   "moved": {
-    "prefix": "Output manifest check and placeholder review moved to NFO conflict review:",
+    "prefix": "Output manifest check and placeholder review moved to the To review page:",
     "outputs": "Output manifest",
     "placeholders": "Placeholders"
   },
@@ -120,6 +120,10 @@
     "archive": {
       "name": "Snapshot archive and change log",
       "note": "Per-site raw data saved before it was overwritten or removed, plus before/after records of field changes (monthly jsonl files). Needed for later migration. Cannot be cleared."
+    },
+    "discarded_data": {
+      "name": "Discarded films' data",
+      "note": "Cached files of discarded films (covers, posters, stills, trailers, upscaled products), kept in their original folder layout. Removable only through Delete data in the discarded view, not here."
     },
     "raw_pages": {
       "name": "Detail page originals",

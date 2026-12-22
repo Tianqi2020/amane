@@ -58,6 +58,7 @@ from ..models import (
     UserTagResponse,
 )
 from ..models.actors import normalize_actor_locks
+from ..support.actor_pages import snapshot_page_url, used_page_urls  # (fork)
 from ..support.feature_tags import favorite_id_subquery, favorited_ids, intersect_id_subqueries
 from ..support.performer_flag import flag_info  # (fork)
 from .saved_queries import resolve_saved_query_id_subquery
@@ -174,9 +175,10 @@ async def _detail_response(repo: RepoDep, actor: Actor) -> ActorResponse:
     aliases = await repo.get_actor_aliases(actor.id)
     user_tags = await _actor_user_tags(repo, actor.id)
     translation = (await repo.live_overview_translations([actor])).get(actor.id)
+    records = await repo.list_actor_identity_records(actor.id)  # (fork)
     return _from_actor(
         actor, count=count, aliases=aliases, user_tags=user_tags, include_raw=True, translation=translation
-    )
+    ).model_copy(update={"source_urls": used_page_urls(actor, {r.site: r.status for r in records})})  # (fork)
 
 
 @router.get("")
@@ -234,7 +236,7 @@ async def backfill_actor_sites(req: ActorSiteBackfillRequest, repo: RepoDep) -> 
 async def recompute_actors(req: ActorRecomputeRequest, repo: RepoDep) -> ActorRecomputeResponse:
     """(fork) 演员按当前规则离线重算: 每位排一条离线演员刮削 (只用库里各站快照, 不联网、不下图), 规则改了之后让存量跟上."""
     queued = await queue_actor_refresh(
-        repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True
+        repo, ActorRefreshPayload(only_with_works=req.only_with_works), group_id=None, offline=True, sync_nfo=True
     )
     return ActorRecomputeResponse(queued=queued)
 
@@ -317,12 +319,18 @@ async def get_actor(actor_id: int, repo: RepoDep, config: ConfigDep) -> ActorRes
 @router.get("/{actor_id}/identity")
 async def get_actor_identity(actor_id: int, repo: RepoDep) -> ActorIdentityResponse:
     """演员各站点结果的身份核对判定与依据、多来源取值无法定论的待审行 (只读)."""
-    if await repo.get_actor(actor_id) is None:
+    actor = await repo.get_actor(actor_id)
+    if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")
     records = await repo.list_actor_identity_records(actor_id)
     reviews = await repo.list_actor_field_reviews(actor_id=actor_id)
     return ActorIdentityResponse(
-        records=[to_resp(ActorIdentityRecordResponse, record) for record in records],
+        records=[
+            to_resp(ActorIdentityRecordResponse, record).model_copy(
+                update={"source_url": snapshot_page_url(actor.raw, record.site)}  # (fork)
+            )
+            for record in records
+        ],
         reviews=[to_resp(ActorFieldReviewResponse, review) for review in reviews],
     )
 
@@ -448,7 +456,7 @@ async def scrape_actor(actor_id: int, repo: RepoDep, req: ActorScrapeRequest | N
     task = await repo.create_task(
         task_type=TaskType.ACTOR_SCRAPE,
         payload=ActorScrapePayload(
-            actor_id=actor_id, use_cache=body.use_cache, ask_javdb=True
+            actor_id=actor_id, use_cache=body.use_cache, ask_javdb=True, sync_nfo=True
         ),  # (fork) javdb 按需: 手动重刮要问
     )
     logger.info("actor scrape task created", actor_id=actor_id, task_id=task.id)

@@ -1,0 +1,97 @@
+# (fork) 浏览器测试, 见 docs/dev/testing.md「浏览器测试」. 单独一个工作流, 不动上游的 ci.yaml.
+name: UI test
+
+on:
+  workflow_dispatch:
+  # 每晚跑更大的一轮: 三三组合与上万部影片的片库.
+  schedule:
+    - cron: "17 9 * * *"
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
+  pull_request:
+    branches: ["**"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "24"
+  PNPM_VERSION: "11"
+
+jobs:
+  ui:
+    name: just ci-ui
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 25 }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup UV
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: true
+          cache-python: true
+
+      - name: Install managed Python
+        run: uv python install
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Setup just
+        uses: extractions/setup-just@v4
+
+      # 合成图片要写中文; 断网要建用户命名空间, Ubuntu 24.04 默认不许普通进程建.
+      - name: Prepare fonts and user namespaces
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: just ci-ui
+        env:
+          AMANE_E2E_WORKERS: "3"
+          AMANE_E2E_STRENGTH: ${{ github.event_name == 'schedule' && '3' || '2' }}
+          AMANE_E2E_BULK: ${{ github.event_name == 'schedule' && '10000' || '0' }}
+        run: just ci-ui
+
+      # 界面控件的增减与搬动: 写进运行摘要, 只供核对, 失败也不影响结果.
+      - name: UI inventory
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          node web/scripts/ui-inventory.mjs --base "$BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-test-report
+          path: |
+            web/e2e-report/
+            web/e2e-results/

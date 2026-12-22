@@ -108,6 +108,18 @@ class TestJudge:
 
 class TestEngine:
     @pytest.mark.asyncio
+    async def test_archived_mgs_page_fills_an_empty_plot_but_not_other_fields(self) -> None:
+        """(fork) 别的站都没有简介时, 这页 (文件对应的 MGS 配信版商品页) 补简介, 不再留给旧 NFO; 有简介时不动."""
+        without_plot = _dmm().model_copy(update={"plot": None})
+        archived = _film(260, plot="MGS 配信版のあらすじ", thumb_urls=["http://wb/t.jpg"], series="別シリーズ")
+        result = await _run({DMM: MockCrawler(without_plot), MGS: MockCrawler(None), WBM: MockCrawler(archived)})
+        assert result.metadata.plot == "MGS 配信版のあらすじ"
+        assert result.metadata.field_sources["plot"] == WBM
+        assert result.metadata.series == "テストシリーズ" and result.metadata.thumb_urls == ["http://dmm/t.jpg"]
+        kept = await _run({DMM: MockCrawler(_dmm()), MGS: MockCrawler(None), WBM: MockCrawler(archived)})
+        assert kept.metadata.plot == "あらすじ" and kept.metadata.field_sources["plot"] == DMM
+
+    @pytest.mark.asyncio
     async def test_archived_mgs_runtime_matching_file_is_adopted_and_marked(self) -> None:
         archived = MockCrawler(_film(260, thumb_urls=["http://wb/t.jpg"]))
         result = await _run({DMM: MockCrawler(_dmm()), MGS: MockCrawler(None), WBM: archived})

@@ -144,8 +144,13 @@ class DiscardMovieNfoHandler(TaskHandler[DiscardMovieNfoPayload, DiscardMovieNfo
         total = len(discarded)
         for index, metadata in enumerate(discarded):
             await self.report_progress(index, total, metadata.number)
+            if await self._repo.is_held(metadata.number):  # (fork) 暂停处理
+                result.held += 1
+                continue
             for item in await self._one(metadata, libraries):
                 self._add(result, item)
+            if await self._repo.is_held(metadata.number):  # (fork) 处理途中才加的标记
+                result.held += 1
         await self.report_progress(total, total, "")
         logger.info(
             "discard movie nfo backfilled",
@@ -219,6 +224,8 @@ class DiscardMovieNfoHandler(TaskHandler[DiscardMovieNfoPayload, DiscardMovieNfo
                 )
                 continue
             async with lock:
+                if await self._repo.is_held(metadata.number):  # (fork) 写之前紧挨着再查
+                    break
                 mirror = await _ensure_one(
                     video, libraries[archive.library_id], self._hot, source=None, number=metadata.number
                 )

@@ -17,6 +17,7 @@ from amane.lineage import runtime as lineage_runtime
 from amane.lineage.store import LineageStore
 from amane.llm import LLMTranslator, TranslationCache, offline
 from amane.llm.cache import BASELINE_MODEL
+from amane.media.pipeline import MaterializedImages
 from amane.observability.recorder import _recorder_ctx
 from amane.parsing import ContentType
 from amane.sources import runtime as sources_runtime
@@ -228,6 +229,44 @@ async def test_offline_adopt_queues_an_image_redo_when_the_stored_image_left_the
         assert followups[0].task_type is TaskType.SCRAPE
         assert payload.parts == {ScrapePart.images} and payload.no_organize and not payload.offline
         assert payload.number == NUMBER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("touched_later", "redo"),
+    [
+        # 上次联网物化就是按这些候选挑出的这张 (兜底站 / 探测补的, 离线候选里没有): 重做只会挑出同一张, 不排
+        pytest.param(False, False, id="同样的候选物化过"),
+        # 库里的图后来被别的路径换掉: 记录对不上库值, 照常按现值判
+        pytest.param(True, True, id="物化之后库里的图变了"),
+    ],
+)
+async def test_offline_adopt_skips_an_image_redo_already_made_from_the_same_candidates(
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    monkeypatch: pytest.MonkeyPatch,
+    touched_later: bool,
+    redo: bool,
+) -> None:
+    thumb = "https://example.invalid/new.jpg"
+    rescued = "https://rescue.invalid/cover.jpg"
+
+    async def materialize(posters: list[str], thumbs: list[str], trailers: list[str], *_: Any, **__: Any) -> Any:
+        return MaterializedImages(poster_urls=posters, thumb_urls=[rescued], trailer_urls=trailers)
+
+    monkeypatch.setattr("amane.handlers.scrape.materialize_images", materialize)
+    online = await _handler(repo, resource_store, "あらすじ", None, client=object(), thumb=thumb).handle(_online())
+    assert online.success
+    meta = await repo.get_metadata_by_number(NUMBER, "")
+    assert meta is not None and meta.thumb_urls == [rescued]
+    if touched_later:
+        await repo.upsert_metadata(number=NUMBER, thumb_urls=["https://old.invalid/old.jpg"])
+    result = await _handler(repo, resource_store, "あらすじ", None, client=RecordingClient(), thumb=thumb).handle(
+        _adopt()
+    )
+    assert result.success
+    assert len([f for f in result.followups if f.key.startswith("image-redo:")]) == int(redo)
 
 
 NAMED_SOURCE = "松本いちか主演のあらすじ。"

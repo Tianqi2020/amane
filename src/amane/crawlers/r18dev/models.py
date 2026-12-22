@@ -5,7 +5,7 @@
 
 import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...enums import Language
 from ..editions import EditionRef
@@ -74,6 +74,8 @@ class R18SeriesWork(BaseModel):
     gallery_full_last: str | None = None
     gallery_thumb_first: str | None = None
     gallery_thumb_last: str | None = None
+    # (fork) 出演女优 (各取日文名优先), 按片里的顺序; DMM 一览已不列的作品只能从这里拿到演员.
+    actresses: list[str] = Field(default_factory=list)
 
 
 class R18WorkTraits(BaseModel):

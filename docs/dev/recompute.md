@@ -7,7 +7,7 @@
 - `handlers/scrape.py::ScrapeHandler._handle` 里取 `sb = current_sandbox()` (`handlers/scrape_sandbox.py`). `sb is None` (所有普通刮削) 时行为与以前完全一样; 非空时:
   - 快照来自 `SourcesStore.current_movie_raw` (站集合以库里 `raw` 为准, 内容取来源库当前行, 再叠加 `_stale` / `_identity` / `_rescue` / `_restored_from` 标记; 来源库没有当前行的站退回库里的快照, 记进 `raw_only_sites`);
   - 所有站只用缓存: 不请求网站、不请求兜底站、不读 NAS 上的旧 NFO、不算 oshash / 文件见证里的磁盘部分;
-  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`).
+  - 跑到「物化到 Resource」之前停下, 把算出的 `AggregatedMetadata` 等放进 `Sandbox.outcome`; 图片 / 预告 / 剧照地址要物化才定, 不逐值比较, 只看库里正在用的那张 (剧照是首组第一张) 还在不在候选里 (`lineage/image_drift.py`, 不在就算进 `changed`). 物化会用上离线算不出的图 (剧照当海报、探测封面、兜底站补图), 所以联网物化写库后在第二层记下这次的候选与库值 (`image_materializations`), 两者都没变时不算差异.
 - 沙盒里的仓库是 `SandboxRepo` 代理: 只读方法 (前缀 `get_` / `list_` / `has_` / `count_` / `find_` / `load_` 与 `READ_METHODS`) 照常转给真仓库, 其余方法抛 `SandboxWriteBlocked` 并记入 `blocked_writes` (出现就是程序缺陷, 该片记 `failed`).
 - 合同测试 `tests/handlers/test_scrape_sandbox_contract.py` 用 AST 检查: `_handle` 里每一处写操作 (仓库写方法、登记过的写函数、把 `self._repo` 交给未登记函数) 必须在 `if sb is None` 保护下, 或在「沙盒停点」之后. 新增写操作忘了挂保护, 测试就不过.
 
@@ -48,11 +48,19 @@
 
 **采用本身不联网**: 离线刮削 (`offline=True`) 只写文本字段, 图片字段保持库里现值; 同一判据 (`lineage/image_drift.py`) 判出图片现值已不在候选里时, 写库后排一个「只重做图片」的后继 (`handlers/scrape.py::_image_redo_followups`, `parts={images}`、先用缓存、不整理), 联网只为下载图片. 采用也可能排其它后续任务 (如 `ACTOR_SCRAPE`). 离线重算本身 (只算不采用) 完全不联网.
 
-界面在系统页「来源追溯」分页最下面的「离线重算」一节: 发起 (范围、每秒几部、「允许调用模型」默认关并说明)、运行列表、按状态 / 字段筛选的结果表、逐字段差异展开、多选「采用 (只刮削, 不整理)」.
+界面是「数据」页的「离线重算」分页: 发起 (范围、每秒几部、「允许调用模型」默认关并说明)、运行列表、按状态 / 字段筛选的结果表、逐字段差异展开、多选「采用 (只刮削, 不整理)」.
 
 ## 规则登记与自动重跑
 
-改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change: none <理由>`. 开发版启动时 (`app/bootstrap.py`, worker 启动前) `handlers/rule_rerun.py::queue_rule_rerun` 对还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 跑完记下这些登记已重跑, 并对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 取消 / 失败不记已重跑 (下次启动再排), 已有离线重算在排队 / 运行时这次不排. 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
+改了影片取值规则的 PR 在 `lineage/rule_changes_movie.py::MOVIE_RULES` 末尾登记一行 (规则文件范围见同文件 `MOVIE_RULE_PATHS`); CI (`scripts/check_rule_registration.py`) 检查漏登记, 不改已有取值的在 PR 正文写一行 `rule-change: none <理由>`. 还没重跑过的影片登记 (`lineage/rule_reruns.py` 没有记录的) 由 `handlers/rule_rerun.py::queue_rule_rerun` 排一次全库离线重算 (`adopt_differs` + `rule_change_ids`, 不调模型), 对这次运行「有差异」的片排离线采用 (后继任务, 优先级 -1, 载荷与 `POST /api/recompute/adopt` 同一份). 会改的字段里有从有值变成空的片不自动采用, 列进任务结果 `auto_held`, 留在结果表里等人审. 登记表的「待重跑」与 `scope=rule_change_id` / `stale_since` 把当前结果为 `same` 的重算行也算作按规则处理过 (`lineage/rule_changes.py::_last_processed_times`).
+
+演员登记 (`subject=actor`) 与分类登记 (`lineage/rule_changes_facet.py`) 同样自动重跑, 三类依次排: **影片 → 演员 → 分类 → NFO 过期检查**, 由 `handlers/facet_rule_rerun.py::FacetRuleRerun` 调度. 启动时 (worker 启动前) 与每次分组通知走同一段代码, 只看库里的状态 (任务、分组、已重跑记录), 重启与改设置 (重建 worker) 都接着做:
+
+- 影片登记在重算与它采用出来的刮削都做完之后才记已重跑; 有别的离线重算在跑就等它. 重算被打断的从那次运行记下的位置续跑 (规则与代码都没变时).
+- 演员只排上次处理早于规则生效、有资料站快照的. 失败不超过 5 位或 5% (取大的), 或已试满 3 组, 照样记已重跑, 名单写进分组参数 `failed_actors`; 失败更多的不记, 下次启动只补失败的. 两种都不挡分类.
+- 分类有任务失败的不记, 下次启动只补没做成的几条.
+- 失败 / 被打断的看失败时刻: 早于程序这次启动的补排一次, 之后的等下次启动, 同一次运行里不反复重排.
+- 整串没走完时批量刮削后的查重与过期检查都先等 (`FacetRuleRerun.underway`); 分类步骤查过的几类不再另查. 过期检查整串只做一次. 程序关闭过程中不排新任务.
 
 ## 存量与验收
 

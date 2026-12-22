@@ -3,18 +3,29 @@
 离线重算 (``lineage/recompute.py::compare``) 与离线采用 (``handlers/scrape.py``) 共用这一个判据: 重算据此把图片字段算进差异,
 采用据此排一次「只重做图片」的刮削 (先用缓存, 联网只为下载图片). 只看现值在不在候选里, 不看排第几: 物化按能否下载与清晰度在候选里再挑,
 现值不排第一不一定是错.
+
+物化还会用上候选之外的图 (封面不规范时借剧照首张当海报、按图床规律探测的 DVD 封面、候选都下不到时兜底站补的封面 / 剧照),
+离线算不出来. 所以联网物化成功后在第二层记下这次物化的输入 (聚合给的候选地址) 与写进库的结果 (表 ``image_materializations``,
+只追加, 键 ``(number, variant)``, 第一次用到时建表): 候选与库里的图都还和记录一样时, 重做只会挑出同样的图, 不算差异.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ..enums import MetadataField
+from . import append_only as ao
 
 if TYPE_CHECKING:
+    import aiosqlite
+
     from ..aggregate.models import AggregatedMetadata
     from ..db.models import Metadata
+    from .store import LineageStore
 
 LIST_FIELDS: tuple[MetadataField, ...] = (
     MetadataField.THUMB_URLS,
@@ -22,6 +33,21 @@ LIST_FIELDS: tuple[MetadataField, ...] = (
     MetadataField.TRAILER_URLS,
 )
 """现值是列表第一项的字段 (封面 / 海报 / 预告片)."""
+
+MATERIALIZED = "image_materializations"
+MATERIALIZED_COLUMNS = (
+    "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
+    "inputs_digest TEXT NOT NULL, outputs_digest TEXT NOT NULL"
+)
+MATERIALIZED_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{MATERIALIZED}_number ON {MATERIALIZED}(number, variant)",)
+
+
+@dataclass(frozen=True)
+class Materialized:
+    """最近一次联网物化: 输入是聚合给的候选地址 (``inputs_digest``), 结果是写进库的图片字段 (``outputs_digest``)."""
+
+    inputs: str
+    outputs: str
 
 
 def _remote(url: str) -> bool:
@@ -34,18 +60,104 @@ def _first_remote(urls: Iterable[str]) -> str | None:
     return first if first is not None and _remote(first) else None
 
 
-def _stills(urls: dict[str, list[str]]) -> list[str]:
-    return [url for items in urls.values() for url in items if _remote(url)]
+def _first_group(urls: dict[str, list[str]]) -> list[str]:
+    """剧照首组 (显示与 NFO 用的那组) 的来源站地址; 空组跳过."""
+    for items in urls.values():
+        if remote := [url for url in items if _remote(url)]:
+            return remote
+    return []
+
+
+def _digest(value: Any) -> str:
+    """保序的摘要: 候选的先后与剧照分组的先后都影响物化挑哪张."""
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def inputs_digest(candidate: AggregatedMetadata) -> str:
+    """物化的输入: 聚合给的封面 / 海报 / 预告片 / 剧照候选与降级站海报 (``poster_fallback``), 物化前算 (探测封面之前)."""
+    return _digest(
+        [
+            list(candidate.thumb_urls or []),
+            list(candidate.poster_urls or []),
+            list(candidate.trailer_urls or []),
+            [[site, list(urls)] for site, urls in (candidate.extrafanart_urls or {}).items()],
+            list(candidate.poster_fallback),
+        ]
+    )
+
+
+def outputs_digest(meta: Metadata) -> str:
+    """库里的图片字段."""
+    return _digest(
+        [
+            list(meta.thumb_urls or []),
+            list(meta.poster_urls or []),
+            list(meta.trailer_urls or []),
+            [[site, list(urls)] for site, urls in (meta.extrafanart_urls or {}).items()],
+        ]
+    )
+
+
+async def _has_table(conn: aiosqlite.Connection) -> bool:
+    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (MATERIALIZED,)) as cur:
+        return await cur.fetchone() is not None
+
+
+async def record_materialized(store: LineageStore, meta: Metadata, inputs: str, *, task_id: int | None) -> None:
+    """联网物化写库之后记一行; ``meta`` 是写库后的库值."""
+    conn = await store.connection()
+    await ao.ensure_table(conn, MATERIALIZED, MATERIALIZED_COLUMNS, indexes=MATERIALIZED_INDEXES)
+    await ao.append_rows(
+        conn,
+        MATERIALIZED,
+        [
+            {
+                "metadata_id": meta.id,
+                "number": meta.number,
+                "variant": meta.variant or "",
+                "task_id": task_id,
+                "inputs_digest": inputs,
+                "outputs_digest": outputs_digest(meta),
+            }
+        ],
+        key_columns=("number", "variant"),
+        source="scrape",
+    )
+
+
+async def last_materialized(store: LineageStore | None, number: str, variant: str) -> Materialized | None:
+    """这部片最近一次联网物化的记录; 没启用第二层、没建表 (只读打开时不建)、没有记录都是 ``None``."""
+    if store is None:
+        return None
+    conn = await store.connection()
+    if not await _has_table(conn):
+        return None
+    rows = await ao.current_rows(conn, MATERIALIZED, {"number": number, "variant": variant})
+    if not rows:
+        return None
+    row = rows[-1]
+    return Materialized(inputs=str(row["inputs_digest"]), outputs=str(row["outputs_digest"]))
 
 
 def image_drift(
-    stored: Metadata, candidate: AggregatedMetadata, locked: Collection[str] = ()
+    stored: Metadata,
+    candidate: AggregatedMetadata,
+    locked: Collection[str] = (),
+    *,
+    materialized: Materialized | None = None,
 ) -> dict[str, dict[str, Any]]:
     """图片字段 -> ``{stored, candidate}``: 库里的现值已不在当前候选里的字段.
 
-    封面 / 海报 / 预告片看列表第一项 (正在用的那张), 现值是本地资源 (海报由封面裁切等) 时不比; 剧照看全部地址, 一张都不在候选里才算.
-    候选为空的不算 (离线算不出候选, 不等于现值不对); 锁着的字段 (``locked``, 用户选定过的图) 不动.
+    封面 / 海报 / 预告片看列表第一项 (正在用的那张), 现值是本地资源 (海报由封面裁切等) 时不比; 剧照看首组 (正在用的那组)
+    的第一张在不在候选首组里. 候选为空的不算 (离线算不出候选, 不等于现值不对); 锁着的字段 (``locked``, 用户选定过的图) 不动.
+    ``materialized`` (``last_materialized``) 的输入与结果都和这次的候选、库值相同时整个不算: 上次就是按这些候选物化出的这些图.
     """
+    if (
+        materialized is not None
+        and materialized.inputs == inputs_digest(candidate)
+        and materialized.outputs == outputs_digest(stored)
+    ):
+        return {}
     out: dict[str, dict[str, Any]] = {}
     for field in LIST_FIELDS:
         name = str(field)
@@ -57,8 +169,8 @@ def image_drift(
             continue
         out[name] = {"stored": current, "candidate": options[0]}
     if str(MetadataField.EXTRAFANART) not in locked:
-        current_stills = _stills(stored.extrafanart_urls or {})
-        option_stills = _stills(candidate.extrafanart_urls or {})
-        if current_stills and option_stills and not set(current_stills) & set(option_stills):
+        current_stills = _first_group(stored.extrafanart_urls or {})
+        option_stills = _first_group(candidate.extrafanart_urls or {})
+        if current_stills and option_stills and current_stills[0] not in option_stills:
             out["extrafanart_urls"] = {"stored": current_stills[0], "candidate": option_stills[0]}
     return out

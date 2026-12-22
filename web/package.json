@@ -49,6 +49,7 @@
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "^0.99.0",
+    "@playwright/test": "^1.66.1",
     "@tanstack/router-cli": "^1.168.2",
     "@tanstack/router-vite-plugin": "^1.167.51",
     "@testing-library/dom": "^10.4.2",

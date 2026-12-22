@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +29,10 @@ from ..handlers import (
     ActorPushHandler,
     ActorScrapeHandler,
     CleanupHandler,
+    Cloud115ApplyHandler,  # (fork)
+    Cloud115ScanHandler,  # (fork)
     DeleteHandler,
+    DiscardDataPackHandler,
     DiscardHandler,
     DiscardMovieNfoHandler,
     DiscardRestoreHandler,
@@ -73,6 +76,7 @@ from ..handlers import (
     VideoInfoBackfillHandler,
 )
 from ..handlers.duration_review import check_durations
+from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..handlers.recompute_pool import WorkerEntry  # (fork)
 from ..library import InventoryStore
@@ -103,13 +107,15 @@ from ..observability.logging import apply_debug_modules
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
-from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
+from ..scheduler.outputs_stale_auto import OutputsStaleAuto  # (fork)
+from ..scheduler.post_batch_dedup import PostBatchDedup, settled_hooks  # (fork)
 from ..scheduler.site_hold import session_unavailable  # (fork)
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
 from ..sources.purge import SourcesPurger
 from .alerts import AlertBoard, corner_pending_listener, refresh_dependency_alerts
+from .holds_import import skip_while_holds_broken  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -529,6 +535,8 @@ class AppRuntime:
     """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
     recompute_worker: WorkerEntry | None = None
     """(fork) 离线重算子进程入口 (``app/recompute_worker.py::worker_main``), 由 bootstrap 注入, 热重载重建处理器时传回."""
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    """(fork) 程序这次启动的时刻 (规则自动重跑据此判断失败的能不能补排); 重建 worker 时沿用."""
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
@@ -788,6 +796,10 @@ class AppRuntime:
             self._bind_semantic_bridge()
 
         # 使用新处理器与并发数重建 worker
+        facet_rule_rerun = FacetRuleRerun(  # (fork) 状态全在库里, 重建不丢
+            self.repo, lambda: self.lineage_store, started_at=self.started_at
+        )
+        post_batch_dedup = PostBatchDedup(self.repo, lambda: self.config.hot, facet_rule_rerun.underway)  # (fork)
         self.worker = AsyncWorker(
             repo=self.repo,
             handlers=build_handlers(
@@ -811,6 +823,7 @@ class AppRuntime:
                 raw_page_store=self.raw_page_store,
                 forum=self.forum,
                 recompute_worker=self.recompute_worker,  # (fork)
+                rehold_data_pack=lambda: _hold_task_type(self.config, TaskType.DISCARD_DATA_PACK),  # (fork)
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -821,7 +834,17 @@ class AppRuntime:
             event_bus=self.event_bus,
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
-            on_groups_settled=PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,  # (fork)
+            on_groups_settled=settled_hooks(  # (fork) 先后与启动时相同 (app/bootstrap.py)
+                *(
+                    skip_while_holds_broken(self.repo, hook)
+                    for hook in (
+                        facet_rule_rerun.on_groups,
+                        post_batch_dedup.on_groups,
+                        OutputsStaleAuto(self.repo, facet_rule_rerun.underway).on_groups,
+                    )
+                )
+            ),
+            on_groups_closing=post_batch_dedup.defer,  # (fork)
             extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
             unavailable_sites=self._unavailable_sites,  # (fork) 只补抓这些站的刮削任务留队等站点恢复
         )
@@ -1116,6 +1139,13 @@ class AppRuntime:
         return manager
 
 
+def _hold_task_type(config: ConfigManager, task_type: TaskType) -> None:
+    """(fork) 把任务类型放进 ``worker.held_types`` (已在则不动)."""
+    held = list(config.hot.worker.held_types)
+    if task_type not in held:
+        config.update({"worker": {"held_types": [str(t) for t in [*held, task_type]]}})
+
+
 def build_handlers(
     repo: Repository,
     factory: CrawlerFactory,
@@ -1138,6 +1168,7 @@ def build_handlers(
     raw_page_store: RawPageStore | None = None,
     forum: ForumHub | None = None,
     recompute_worker: WorkerEntry | None = None,  # (fork) 离线重算的子进程入口; 不给时只在本进程算
+    rehold_data_pack: Callable[[], None] | None = None,  # (fork) 补写弃置包任务开跑时重新挡上自己的类型
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -1211,9 +1242,14 @@ def build_handlers(
             hot_source=hot_source,
         ),
         TaskType.TEST_MODE_UNDO: TestModeUndoHandler(repo, library_locks=library_locks),
-        TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
-        TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks, resource_store=resource_store),
+        TaskType.DISCARD_RESTORE: DiscardRestoreHandler(
+            repo, hot, library_locks=library_locks, resource_store=resource_store
+        ),
         TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
+        TaskType.DISCARD_DATA_PACK: DiscardDataPackHandler(
+            repo, hot, resource_store=resource_store, library_locks=library_locks, rehold=rehold_data_pack
+        ),  # (fork)
         TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(
             repo,
             data_dir=state_dir,
@@ -1288,6 +1324,12 @@ def build_handlers(
             repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
         ),
         TaskType.JAVLIBRARY_WANT: JavlibraryWantHandler(repo, hot, factory, hot_source=hot_source),  # (fork)
+        TaskType.CLOUD115_SCAN: Cloud115ScanHandler(  # (fork) 115 网盘整理
+            repo, hot, data_dir=state_dir if state_dir is not None else Path("./data"), hot_source=hot_source
+        ),
+        TaskType.CLOUD115_APPLY: Cloud115ApplyHandler(  # (fork) 115 网盘整理
+            repo, hot, data_dir=state_dir if state_dir is not None else Path("./data"), hot_source=hot_source
+        ),
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,
             hot,

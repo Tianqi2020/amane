@@ -102,7 +102,7 @@ Amane 内置一个对话式智能体, 在首页 (侧栏「浏览 → Amane」) �
 | API 类型 | Responses | 上游协议: Chat (OpenAI Chat Completions)、Responses (OpenAI Responses)、Anthropic (Anthropic Messages). 供应商支持时应优先使用 Responses 或 Anthropic |
 | API 密钥 | 空 | 供应商的密钥. 为空时首页对话不可用 |
 | API 端点 | `https://api.openai.com/v1` | 原样交给对应协议的客户端, 不做改写. 选择 Anthropic 时须填写 Anthropic 协议的端点 |
-| 模型 | `gpt-4o-mini` | 供应商的模型名 |
+| 模型 | `gpt-4o-mini` | 供应商的模型名. API 类型为 Anthropic 时可在下拉里选「最新 Opus」等, 出新型号后自动使用, 不用再改设置 |
 | 默认思考强度 | 不设置 | 新会话的思考强度; 不设置时请求中不携带思考参数. 可在对话中按会话修改 |
 | 最大输出 token | 128000 | 单次回复的输出上限. 超过模型上限时上游拒绝请求 |
 

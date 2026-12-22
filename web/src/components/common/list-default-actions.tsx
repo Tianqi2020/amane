@@ -1,8 +1,10 @@
 import { Button, Group } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPin, IconPinnedOff } from "@tabler/icons-react";
+import { useLocation } from "@tanstack/react-router"; // (fork)
 import { useTranslation } from "react-i18next";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { rememberView } from "@/lib/last-view"; // (fork)
 import type { NavListDefaultsUpdate } from "@/lib/nav-defaults";
 import { useUIStore } from "@/stores/ui";
 
@@ -18,6 +20,7 @@ export function ListDefaultActions({ update }: { update: NavListDefaultsUpdate }
   const stored = useUIStore((state) => state.listDefaults[update.key]);
   const setListDefault = useUIStore((state) => state.setListDefault);
   const clearListDefault = useUIStore((state) => state.clearListDefault);
+  const location = useLocation(); // (fork)
 
   return (
     <Group gap="xs" wrap="nowrap">
@@ -40,6 +43,7 @@ export function ListDefaultActions({ update }: { update: NavListDefaultsUpdate }
           size="sm"
           onClick={() => {
             clearListDefault(update.key);
+            rememberView(location.pathname, location.search); // (fork) 之后进来还是现在这样
             notifications.show({ message: t("defaults.cleared") });
           }}
         >

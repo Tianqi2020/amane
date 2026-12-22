@@ -61,6 +61,7 @@ _STOP_TEXT = {
 
 def _result(report: SyncReport) -> JavlibrarySyncResult:
     return JavlibrarySyncResult(
+        held=report.held,
         stopped=report.stopped.value if report.stopped else None,
         owned_listed=report.owned_listed,
         watched_listed=report.watched_listed,

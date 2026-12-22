@@ -58,7 +58,14 @@ from ..db.facet_rules import (
     r18_ids_from_snapshots,
     resolve_field_value,
 )
-from ..db.models import RULE_REASON_PREFIX, RULE_REVIEW_EDITION, RULE_REVIEW_MALE, RULE_REVIEW_RELEASE, FacetKind
+from ..db.models import (
+    RULE_REASON_PREFIX,
+    RULE_REVIEW_EDITION,
+    RULE_REVIEW_MALE,
+    RULE_REVIEW_RELEASE,
+    RULE_REVIEW_SERIES_FIRST,
+    FacetKind,
+)
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.anon_wall import SKIP_DETAILS_ALL as SKIP_DETAILS
 from ..net.errors import (
@@ -159,6 +166,7 @@ from .identity import (
     exclude_by_witness,
     exclusions_by_key,
     image_barred_sites,
+    is_nfo_tainted_mark,
     is_nfo_witness_mark,
     judge_new_sites,
     judge_sites,
@@ -222,7 +230,16 @@ from .same_number_consensus import (
     report_refetch_deferred,
     unproven_missing_sites,
 )
-from .series_gate import SeriesCensus, SeriesGate, build_series_gate, series_candidates
+from .series_gate import (
+    FilmFacts,
+    PendingSeries,
+    SeriesCensus,
+    SeriesGate,
+    build_series_gate,
+    name_keys,
+    parse_day,
+    series_candidates,
+)
 from .special_edition import apply_special_edition_tag
 from .stale import (
     CONSENSUS_MARK,
@@ -884,6 +901,8 @@ class ExecutionState:
     """(fork) 共演缺口触发的第三段少走一次 (``scraping.costar_gap_narrow``, 见 ``costar_gate``)."""
     series_census: SeriesCensus | None = None
     """(fork) 库里的系列 / 片名统计 (``series_gate.SeriesCensus``): 系列闸的跨片佐证."""
+    series_pending: dict[SourceKey, PendingSeries] = _f(default_factory=dict)
+    """(fork, 12-21 补认第一部) 第三方给的系列名与官方同名系列只有 1 项相似点的候选: 值不取, 转人工审 (``_rule_reviews``)."""
     maker_lexicon: MakerLexicon | None = None
     """(fork) 库里已有的片商 / 发行商写法 (``maker_composite``): 复合写法「品牌/上级」拆分时确认后段是一家片商用."""
     costar_record: bool = True
@@ -2032,6 +2051,7 @@ def _series_gate_for(
     number: str = "",
     census: SeriesCensus | None = None,
     untrusted_sites: Collection[str] = (),
+    rules: RulesByKind | None = None,
 ) -> SeriesGate:
     """(fork) 系列字段链上各来源的取舍 (``aggregate/series_gate.py``): 只认官方来源的系列名, 官方没给的别的来源不冲突可补, 明显不是系列名的不取."""
     values = {
@@ -2048,7 +2068,13 @@ def _series_gate_for(
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
     distrust = [k for k in keys if k.split(":", 1)[0] in untrusted_sites]
     gate = build_series_gate(
-        series_candidates(keys, values), titles=titles, tags=tags, census=census, number=number, untrusted=distrust
+        series_candidates(keys, values),
+        titles=titles,
+        tags=tags,
+        census=census,
+        number=number,
+        untrusted=distrust,
+        facts=_film_facts(number, web, rules),
     )
     if gate.note:
         current().info(
@@ -2057,6 +2083,30 @@ def _series_gate_for(
             sources=sorted(k for k in values if k in gate.allowed or k in gate.rejected),
         )
     return gate
+
+
+def _film_facts(number: str, web: Sequence[MediaMetadata], rules: RulesByKind | None = None) -> FilmFacts:
+    """(fork, 12-21 补认第一部) 本片拿来比相似点的资料: 网上各来源快照给的片商 / 厂牌 / 导演 (先按分类治理规则收敛, 与库里别的片落库后的写法对得上; 再取比对键)
+    与最早的发行日. 旧 NFO 的不算."""
+    shaped = rules or {}
+    studios = frozenset(
+        k for data in web for k in name_keys(resolve_field_value(MetadataField.STUDIO, data, shaped).value)
+    )
+    publishers = frozenset(
+        k for data in web for k in name_keys(resolve_field_value(MetadataField.PUBLISHER, data, shaped).value)
+    )
+    directors = frozenset(
+        k
+        for data in web
+        for d in (resolve_field_value(MetadataField.DIRECTORS, data, shaped).names or [])
+        for k in name_keys(d)
+    )
+    days = [day for data in web if (day := parse_day(data.release)) is not None]
+    return FilmFacts(number, studios, publishers, directors, min(days, default=None))
+
+
+GATE_REJECTED_NOTE = "gate_rejected"
+"""``field_notes`` 的前缀 ``gate_rejected:<来源键>:<理由>``: 登记过的规则闸门 (系列闸) 明确拒绝了这个来源给的值."""
 
 
 def _reopen_rejected_series(
@@ -2119,10 +2169,13 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 number=state.number,
                 census=state.series_census,
                 untrusted_sites=_identity_unsettled_sites(state),
+                rules=all_rules,
             )
             if field == MetadataField.SERIES
             else None
         )
+        if series_gate is not None:
+            state.series_pending = dict(series_gate.pending)
         for node in chain:
             cache_key = node.cache_key
             if cache_key not in fetched:
@@ -2143,6 +2196,13 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     value=data.series,
                     reason=series_gate.rejected[cache_key],
                 )
+                if (
+                    data.series
+                ):  # (fork) 12-21: 闸门明确拒绝的写进字段笔记, 离线重算据此区分「闸门拒绝变空」与「来源没了」
+                    notes = state.field_notes.setdefault(str(field), [])
+                    note = f"{GATE_REJECTED_NOTE}:{cache_key}:{series_gate.rejected[cache_key]}"
+                    if note not in notes:
+                        notes.append(note)
                 continue
             if field not in FACET_RULE_FIELDS:
                 value = getattr(data, field, None)
@@ -2992,6 +3052,25 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 ),
             }
         )
+    if getattr(state, "series_pending", None) and not state.result.series:
+        # (fork, 12-21 补认第一部) 第三方给了系列名、官方给过同名系列, 但本片与官方同名系列只有 1 项相似点: 值不取, 转人工审.
+        key, pending = next(iter(state.series_pending.items()))
+        site = key.split(":", 1)[0]
+        points = "、".join(pending.points)
+        out.append(
+            {
+                "field": str(MetadataField.SERIES),
+                "tag": RULE_REVIEW_SERIES_FIRST,
+                "value": pending.value,
+                "alternative": "",  # 选「NFO」= 不补认, 系列留空 (空串是候选值: 审核接口不接受缺值的候选)
+                "evidence": {site: pending.value, "相似点": f"{points} (对照官方同名系列的 {pending.peer})"},
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_SERIES_FIRST}: {site} 给了系列「{pending.value}」, 官方给过同名系列, "
+                    f"本片与它的 {pending.peer} 只有 1 项相似点 ({points}), 把握不足, 转人工审 (没有取值). "
+                    "选「网上」= 补认进这个系列, 选「NFO」= 不是"
+                ),
+            }
+        )
     male_disputes, trans_reviews = getattr(state, "male_disputes", []), getattr(state, "trans_reviews", [])
     if male_disputes or trans_reviews:
         names = [d.name for d in male_disputes]
@@ -3372,10 +3451,34 @@ def _with_known_url(
     return dataclasses.replace(base, known_url=known_url, known_fields=present)
 
 
-def _witness_marked(snapshot: Mapping[str, Any]) -> bool:
-    """排除标记是用户文件证据 / 用户手改值定的 (``WITNESS_BASIS`` / ``USER_WITNESS_BASIS``): 站级核对重算不出来, 离线重判兜底来源时保留."""
+def _nfo_tainted_marked(snapshot: Mapping[str, Any]) -> bool:
+    """(fork) 排除 / 搁置标记的结论里掺了旧 NFO 当证人 (``is_nfo_tainted_mark``, 已作废; 用户手改锁判出的 ``user_witness`` 不算)."""
     mark = snapshot.get(IDENTITY_MARK)
-    return isinstance(mark, Mapping) and mark.get("basis") in (WITNESS_BASIS, USER_WITNESS_BASIS)
+    return isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held") and is_nfo_tainted_mark(mark)
+
+
+def _rescue_class_marked(snapshot: Mapping[str, Any]) -> bool:
+    """(fork) 排除标记是兜底判定「没核实」留下的 (``rescue_unsure`` / ``rescue_no_reference``), 且结论里没有掺旧 NFO 证人: 离线重判不放行
+    (放行后这个站会被选成标题 / 发行日的来源, 整部片报「身份重判冲突」, NHDTB-432 的 hmv). 因冲突被丢的 (``rescue_conflict``) 不在此列, 照旧重判."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return (
+        isinstance(mark, Mapping)
+        and str(mark.get("reason") or "") in _RESCUE_MARK_REASONS
+        and not _nfo_tainted_marked(snapshot)
+    )
+
+
+def _rescue_conflict_marked(snapshot: Mapping[str, Any]) -> bool:
+    """排除标记是兜底结果与参照冲突留下的 (``rescue_conflict``), 且不是用户文件证据 / 手改值定的."""
+    mark = snapshot.get(IDENTITY_MARK)
+    return (
+        isinstance(mark, Mapping)
+        and mark.get("reason") == str(RescueReason.CONFLICT)
+        and mark.get("basis") not in (WITNESS_BASIS, USER_WITNESS_BASIS)
+    )
+
+
+_RESCUE_MARK_REASONS = frozenset({str(RescueReason.UNSURE), str(RescueReason.NO_REFERENCE)})
 
 
 def _nfo_witness_marked(snapshot: Mapping[str, Any]) -> bool:
@@ -3456,15 +3559,19 @@ async def _fetch_one(
             and site in RESCUE_SOURCE_IDS
             and site not in on_demand
             and (
-                is_rescue_rejudgeable(snap)
+                (is_rescue_rejudgeable(snap) and not _REJUDGE_MARKS.get())
                 or (
-                    keep_marked and _REJUDGE_MARKS.get() and _rescue_rejudge_offline(snap) and not _witness_marked(snap)
+                    keep_marked
+                    and _REJUDGE_MARKS.get()
+                    and (_nfo_tainted_marked(snap) or _rescue_conflict_marked(snap))
+                    and _rescue_rejudge_offline(snap)
                 )
             )
         ):
             # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
-            # (fork) 离线重算 (``rejudge_identity_marks``) 时因冲突被丢的也重判: 旧标记是旧规则 (或旧快照时的参照) 的结论, 参照这次可能变了
-            # (占位名清掉、日期口径放宽); 去掉标记后 ``_stale`` 不让用的 (``_rescue_rejudge_offline``) 与用户文件证据定的排除 (``_witness_marked``) 照旧.
+            # (fork) 离线重算 (``rejudge_identity_marks``): 兜底站结果没核实 (``rescue_unsure`` / ``rescue_no_reference``) 的排除标记不放行 (放行后会被选成
+            # 标题 / 发行日的来源, 与旧标记冲突, NHDTB-432 的 hmv); 因冲突被丢的 (``rescue_conflict``, 参照里后来清掉了占位名等) 照旧按现行规则重判;
+            # 掺了旧 NFO 证人的 (``_nfo_tainted_marked``) 去标记重判; ``_stale`` 不让用的 (``_rescue_rejudge_offline``) 与用户手改锁判出的排除照旧.
             try:
                 return node, _normalize_source_text(
                     MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK}), site
@@ -3476,7 +3583,10 @@ async def _fetch_one(
         if (
             keep_marked
             and snap
-            and (_REJUDGE_MARKS.get() or (_VOID_WITNESS_MARKS.get() and _nfo_witness_marked(snap)))
+            and (
+                (_REJUDGE_MARKS.get() and not _rescue_class_marked(snap))
+                or (_VOID_WITNESS_MARKS.get() and _nfo_witness_marked(snap))
+            )
             and site not in RESCUE_SOURCE_IDS
             and is_identity_marked_or_noted(snap)
         ):
@@ -3993,7 +4103,8 @@ async def _collect_rescue(
                     node.site, node.cache_key, RescueStatus.SKIPPED, "runtime_not_needed"
                 )
                 continue
-            wanted = frozenset({MetadataField.RUNTIME})
+            # (fork) 简介为空时也补简介: 这页就是文件对应的 MGS 配信版 (含特典) 的商品页, 简介比旧 NFO 里存的更可靠 (旧 NFO 不是真源); 其它字段只供核对.
+            wanted = frozenset({MetadataField.RUNTIME}) | (wanted & {MetadataField.PLOT})
         if not wanted and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             # (fork) 按需站只记报告, 不动 ``state.fetched``: 旧快照留在 usable 与 raw 里由 ``_freeze_unrequested_on_demand`` 冻结

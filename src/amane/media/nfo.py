@@ -286,6 +286,123 @@ def _write_tags(code: StringIO, opts: NfoConfig, items: list[tuple[NfoTagCategor
                 code.write(f"  <{element.value}>{_escape_xml(text)}</{element.value}>\n")
 
 
+def render_nfo_text(
+    metadata: Metadata,
+    options: NfoConfig | None = None,
+    *,
+    has_subtitle: bool = False,
+    definition_label: str | None = None,
+    frame_rate_label: str | None = None,
+    format3d: str | None = None,
+    actor_genders: Mapping[str, ActorGender] | None = None,
+    original_title: str | None = None,
+) -> str:
+    """``write_nfo`` 写出的那份 NFO 文本 (不落盘). 参数含义见 ``write_nfo``; 弃置片的 ``.data`` 包也用它生成项目的 NFO."""
+    opts = options if options is not None else NfoConfig()
+    code = StringIO()
+    code.write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n')
+    code.write("<movie>\n")
+
+    if metadata.plot:
+        # 长文本按纯文本写出: 转义后 "]]>" 不可能出现, CDATA 只带来非法 XML 的风险.
+        plot_escaped = _escape_xml(metadata.plot)
+        code.write(f"  <plot>{plot_escaped}</plot>\n")
+        code.write(f"  <outline>{plot_escaped}</outline>\n")
+
+    if metadata.release:
+        code.write(f"  <premiered>{metadata.release}</premiered>\n")
+        code.write(f"  <releasedate>{metadata.release}</releasedate>\n")
+        year_match = re.match(r"(\d{4})", metadata.release)
+        if year_match:
+            code.write(f"  <year>{year_match.group(1)}</year>\n")
+
+    code.write(f"  <num>{_escape_xml(metadata.number)}</num>\n")
+
+    if metadata.title:
+        title = _escape_xml(_title_with_number(metadata.number, metadata.title))
+        code.write(f"  <title>{title}</title>\n")
+        original = (
+            _escape_xml(_title_with_number(metadata.number, original_title)) if original_title else title
+        )  # (fork)
+        code.write(f"  <originaltitle>{original}</originaltitle>\n")
+        code.write(f"  <sorttitle>{title}</sorttitle>\n")
+
+    if opts.mpaa:
+        code.write(f"  <mpaa>{_escape_xml(opts.mpaa)}</mpaa>\n")
+
+    actors = metadata.actors or []
+    if not opts.male_actors:
+        actors = actress_names(actors, actor_genders)
+    if actors:
+        for actor in actors:
+            code.write("  <actor>\n")
+            code.write(f"    <name>{_escape_xml(actor)}</name>\n")
+            code.write("    <type>Actor</type>\n")
+            code.write("  </actor>\n")
+
+    if metadata.score is not None:
+        # scores 已归一到十分制, 保留两位小数. 项目没有影评人评分来源, 不写 <criticrating>.
+        code.write(f"  <rating>{metadata.score:.2f}</rating>\n")
+
+    if metadata.runtime is not None:
+        code.write(f"  <runtime>{metadata.runtime}</runtime>\n")
+
+    if metadata.series:
+        code.write(f"  <series>{_escape_xml(metadata.series)}</series>\n")
+        if opts.write_set:
+            code.write("  <set>\n")
+            code.write(f"    <name>{_escape_xml(metadata.series)}</name>\n")
+            code.write("  </set>\n")
+
+    if metadata.studio:
+        code.write(f"  <studio>{_escape_xml(metadata.studio)}</studio>\n")
+        code.write(f"  <maker>{_escape_xml(metadata.studio)}</maker>\n")
+
+    if metadata.publisher:
+        code.write(f"  <publisher>{_escape_xml(metadata.publisher)}</publisher>\n")
+        code.write(f"  <label>{_escape_xml(metadata.publisher)}</label>\n")
+
+    _write_tags(
+        code,
+        opts,
+        _tag_items(
+            metadata,
+            has_subtitle=has_subtitle,
+            definition_label=definition_label,
+            frame_rate_label=frame_rate_label,
+        ),
+    )
+
+    # 图片与预告片元素只写外部网址: 内部接口地址 (裁剪海报等) 在媒体库之外没有意义. 没有外部网址就不写 --
+    # 本地的 poster / thumb / trailer 文件由 Emby / Kodi 按文件名约定自己找到.
+    if poster := first_external_url(metadata.poster_urls or []):
+        code.write(f"  <poster>{_escape_xml(poster)}</poster>\n")
+
+    if cover := first_external_url(metadata.thumb_urls or []):
+        code.write(f"  <cover>{_escape_xml(cover)}</cover>\n")
+
+    if trailer := first_external_url(metadata.trailer_urls or []):
+        code.write(f"  <trailer>{_escape_xml(trailer)}</trailer>\n")
+
+    if metadata.directors:
+        for director in metadata.directors:
+            code.write(f"  <director>{_escape_xml(director)}</director>\n")
+
+    for tag, value in external_id_items(metadata).items():
+        code.write(f"  <{tag}>{_escape_xml(value)}</{tag}>\n")
+
+    if format3d and format3d != "NONE":
+        code.write("  <fileinfo>\n    <streamdetails>\n      <video>\n")
+        code.write(f"        <format3d>{_escape_xml(format3d)}</format3d>\n")
+        code.write("      </video>\n    </streamdetails>\n  </fileinfo>\n")
+
+    if opts.lockdata:
+        code.write("  <lockdata>true</lockdata>\n")
+
+    code.write("</movie>\n")
+    return code.getvalue()
+
+
 async def write_nfo(
     metadata: Metadata,
     nfo_path: Path,
@@ -314,110 +431,18 @@ async def write_nfo(
     try:
         fsops.mkdir(nfo_path.parent, library_root=library_root)
 
-        code = StringIO()
-        code.write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n')
-        code.write("<movie>\n")
-
-        if metadata.plot:
-            # 长文本按纯文本写出: 转义后 "]]>" 不可能出现, CDATA 只带来非法 XML 的风险.
-            plot_escaped = _escape_xml(metadata.plot)
-            code.write(f"  <plot>{plot_escaped}</plot>\n")
-            code.write(f"  <outline>{plot_escaped}</outline>\n")
-
-        if metadata.release:
-            code.write(f"  <premiered>{metadata.release}</premiered>\n")
-            code.write(f"  <releasedate>{metadata.release}</releasedate>\n")
-            year_match = re.match(r"(\d{4})", metadata.release)
-            if year_match:
-                code.write(f"  <year>{year_match.group(1)}</year>\n")
-
-        code.write(f"  <num>{_escape_xml(metadata.number)}</num>\n")
-
-        if metadata.title:
-            title = _escape_xml(_title_with_number(metadata.number, metadata.title))
-            code.write(f"  <title>{title}</title>\n")
-            original = (
-                _escape_xml(_title_with_number(metadata.number, original_title)) if original_title else title
-            )  # (fork)
-            code.write(f"  <originaltitle>{original}</originaltitle>\n")
-            code.write(f"  <sorttitle>{title}</sorttitle>\n")
-
-        if opts.mpaa:
-            code.write(f"  <mpaa>{_escape_xml(opts.mpaa)}</mpaa>\n")
-
-        actors = metadata.actors or []
-        if not opts.male_actors:
-            actors = actress_names(actors, actor_genders)
-        if actors:
-            for actor in actors:
-                code.write("  <actor>\n")
-                code.write(f"    <name>{_escape_xml(actor)}</name>\n")
-                code.write("    <type>Actor</type>\n")
-                code.write("  </actor>\n")
-
-        if metadata.score is not None:
-            # scores 已归一到十分制, 保留两位小数. 项目没有影评人评分来源, 不写 <criticrating>.
-            code.write(f"  <rating>{metadata.score:.2f}</rating>\n")
-
-        if metadata.runtime is not None:
-            code.write(f"  <runtime>{metadata.runtime}</runtime>\n")
-
-        if metadata.series:
-            code.write(f"  <series>{_escape_xml(metadata.series)}</series>\n")
-            if opts.write_set:
-                code.write("  <set>\n")
-                code.write(f"    <name>{_escape_xml(metadata.series)}</name>\n")
-                code.write("  </set>\n")
-
-        if metadata.studio:
-            code.write(f"  <studio>{_escape_xml(metadata.studio)}</studio>\n")
-            code.write(f"  <maker>{_escape_xml(metadata.studio)}</maker>\n")
-
-        if metadata.publisher:
-            code.write(f"  <publisher>{_escape_xml(metadata.publisher)}</publisher>\n")
-            code.write(f"  <label>{_escape_xml(metadata.publisher)}</label>\n")
-
-        _write_tags(
-            code,
+        text = render_nfo_text(
+            metadata,
             opts,
-            _tag_items(
-                metadata,
-                has_subtitle=has_subtitle,
-                definition_label=definition_label,
-                frame_rate_label=frame_rate_label,
-            ),
+            has_subtitle=has_subtitle,
+            definition_label=definition_label,
+            frame_rate_label=frame_rate_label,
+            format3d=format3d,
+            actor_genders=actor_genders,
+            original_title=original_title,
         )
 
-        # 图片与预告片元素只写外部网址: 内部接口地址 (裁剪海报等) 在媒体库之外没有意义. 没有外部网址就不写 --
-        # 本地的 poster / thumb / trailer 文件由 Emby / Kodi 按文件名约定自己找到.
-        if poster := first_external_url(metadata.poster_urls or []):
-            code.write(f"  <poster>{_escape_xml(poster)}</poster>\n")
-
-        if cover := first_external_url(metadata.thumb_urls or []):
-            code.write(f"  <cover>{_escape_xml(cover)}</cover>\n")
-
-        if trailer := first_external_url(metadata.trailer_urls or []):
-            code.write(f"  <trailer>{_escape_xml(trailer)}</trailer>\n")
-
-        if metadata.directors:
-            for director in metadata.directors:
-                code.write(f"  <director>{_escape_xml(director)}</director>\n")
-
-        for tag, value in external_id_items(metadata).items():
-            code.write(f"  <{tag}>{_escape_xml(value)}</{tag}>\n")
-
-        if format3d and format3d != "NONE":
-            code.write("  <fileinfo>\n    <streamdetails>\n      <video>\n")
-            code.write(f"        <format3d>{_escape_xml(format3d)}</format3d>\n")
-            code.write("      </video>\n    </streamdetails>\n  </fileinfo>\n")
-
-        if opts.lockdata:
-            code.write("  <lockdata>true</lockdata>\n")
-
-        code.write("</movie>\n")
-
         if get_journal().active:
-            text = code.getvalue()
             # 与下面的文本模式写入同一换行与编码规则.
             await asyncio.to_thread(
                 fsops.create,
@@ -426,7 +451,6 @@ async def write_nfo(
                 library_root=library_root,
             )
         else:
-            text = code.getvalue()
 
             def write_and_record() -> None:
                 # 判断「原来有没有」、写入、补记成果清单放在同一个线程里: 写完与记录之间被取消也不会漏记.

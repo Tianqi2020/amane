@@ -17,6 +17,7 @@ from ..models import (
     ActorIdentityRecord,
     CostarRecord,
     CostarStatus,
+    FacetKind,
     Metadata,
     MetadataActor,
     SortOrder,
@@ -24,6 +25,7 @@ from ..models import (
 from ..repo_types import _utcnow
 from ..review_sort import CostarSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .orphans import _delete_scanned, scan_orphans
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 """``field_sources`` 里旧 NFO 的来源名."""
@@ -126,6 +128,7 @@ class CostarsRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
             kept = [r for r in rows if _protected(r)]
             drop = [r.id for r in rows if not _protected(r) and r.id is not None]
+            dropped_names = {r.name for r in rows if not _protected(r) and r.id is not None}
             if drop:
                 await session.exec(delete(CostarRecord).where(col(CostarRecord.id).in_(drop)))
             now = _utcnow()
@@ -156,6 +159,13 @@ class CostarsRepoMixin(RepositoryMixinBase):
                         updated_at=now,
                     )
                 )
+            await session.flush()
+            if dropped_names:
+                # (fork) 这些待审行挡着的演员 (写入影片时名单换掉的旧名字, 例如被旧规则拆坏的写法) 现在没有人护着了: 按空条目清理, 判定与影片写入后的局部清理一致
+                scans = await scan_orphans(
+                    session, [FacetKind.ACTOR], only={FacetKind.ACTOR: dropped_names}, keep_scraped_actors=True
+                )
+                await _delete_scanned(session, scans)
             await session.commit()
 
     async def actor_strong_links(self, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:

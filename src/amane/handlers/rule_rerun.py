@@ -2,13 +2,13 @@
 
 形状: 启动时 (``app/bootstrap.py``, worker 启动前) ``queue_rule_rerun`` 找出还没重跑过的影片登记 (``RULE_CHANGES`` 里
 ``subject=movie`` 且 ``lineage/rule_reruns.py`` 没有记录的), 排一次全库离线重算 (``RecomputePayload`` 带 ``adopt_differs`` 与
-``rule_change_ids``, 不调模型); 重算跑完时 (``handlers/recompute.py``) 记下这些登记已重跑, 并用 ``adopt_followups`` 对这次运行
-「有差异」的片排离线采用 (后继任务, 与 ``POST /api/recompute/adopt`` 同一份载荷 ``adopt_payload``).
+``rule_change_ids``, 不调模型); 重算跑完时 (``handlers/recompute.py``) 用 ``adopt_followups`` 对这次运行「有差异」的片排离线采用
+(后继任务, 与 ``POST /api/recompute/adopt`` 同一份载荷 ``adopt_payload``); 重算与采用都做完才记这些登记已重跑 (``handlers/facet_rule_rerun.py``).
 
-- **不自动采用的**: 有字段从有值变成空 (``lost_fields``) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
+- **不自动采用的**: 有字段从有值变成空 (``lost_fields``, 登记过的规则闸门明确拒绝造成、且标题 / 片商 / 发行日 / 片长都不变的除外: 差异明细带 ``gate_rejected`` 理由, 如系列闸) 的片留在结果里等人在「离线重算」里审, 只列进任务结果的 ``auto_held``;
   规则缺陷最常见的样子就是把一批片的某个字段清空, 这类改动要人看过.
-- **不排的**: 库里没有影片时直接记成已重跑 (第二层还没建时不记, 也不建库); 已有离线重算在排队 / 运行时这次不排, 下次启动再看; 重算被取消 / 失败不记已重跑,
-  下次启动再排.
+- **不排的**: 库里没有影片时直接记成已重跑 (第二层还没建时不记, 也不建库); 已有离线重算在排队 / 运行时这次不排, 它结束的分组通知里再排;
+  重算被取消 / 失败 / 重启打断不记已重跑, 下次启动接着那次运行记下的位置做 (代码没变时; ``resumable_run_id``).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from ..db.models import TaskGroupKind, TaskType
 from ..lineage import append_only as ao
 from ..lineage import recompute as store_api
 from ..lineage.rule_changes import RULE_CHANGES, RuleChange
-from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids
+from ..lineage.rule_reruns import mark_rerun, rerun_rule_ids, resumable_run_id
 from .models import RecomputePayload, ScrapePayload
 from .protocol import FollowupTask
 
@@ -54,8 +54,15 @@ def _empty(value: Any) -> bool:
     return value is None or value == "" or (isinstance(value, Sequence | Mapping) and not value)
 
 
+FILM_FIELDS = frozenset({"title", "studio", "release", "runtime"})
+"""(fork) 认「是哪一部片」的字段: 它们会改时, 别的字段变空可能是换成了另一部片的后果, 不能只凭闸门的理由放行."""
+
+
 def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str]:
-    """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算."""
+    """会改的字段 (``changed``) 里库里有值、算出来是空的; 差异明细 (``{字段: {stored, candidate}}``) 还含锁定字段, 采用不改, 不算.
+
+    (fork) 规则闸门明确拒绝造成的变空 (明细带 ``gate_rejected``) 不算, 但只在标题 / 片商 / 发行日 / 片长都不变时: 它们也要变的留给人审 (27ID-009)."""
+    same_film = FILM_FIELDS.isdisjoint(changed)
     return sorted(
         name
         for name, diff in detail.items()
@@ -63,6 +70,7 @@ def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str
         and isinstance(diff, Mapping)
         and not _empty(diff.get("stored"))
         and _empty(diff.get("candidate"))
+        and not (same_film and diff.get("gate_rejected"))
     )
 
 
@@ -76,7 +84,7 @@ async def queue_rule_rerun(
     """有还没重跑过的影片登记时排一次全库离线重算 (带自动采用), 返回任务 id; 没排返回 ``None``."""
     if store is None:
         return None
-    if not await repo.live_metadata_ids():
+    if not await repo.has_live_metadata():
         # 库里没有影片: 记成已重跑; 第二层还没建 (新装) 时不为记这一笔去建库, 之后刮进来的片会让下次启动重算一遍 (结果都是相同)
         if Path(store.path).exists():
             await mark_rerun(store, pending_movie_rules(await rerun_rule_ids(store), changes), run_id="", task_id=None)
@@ -89,7 +97,12 @@ async def queue_rule_rerun(
     )
     task = await repo.create_task_if_none_active(
         TaskType.RECOMPUTE,
-        RecomputePayload(scope="all", adopt_differs=True, rule_change_ids=pending),
+        RecomputePayload(
+            scope="all",
+            adopt_differs=True,
+            rule_change_ids=pending,
+            run_id=await resumable_run_id(store, pending),
+        ),
         group_id=group.id,
     )
     if task is None:
@@ -107,8 +120,11 @@ async def adopt_followups(repo: Repository, store: LineageStore, run_id: str) ->
     rows = await ao.current_rows(conn, store_api.RESULTS, {"run_id": run_id, "status": "differs"})
     followups: list[FollowupTask] = []
     held: list[int] = []
+    on_hold = await repo.held_metadata_ids([int(row["metadata_id"]) for row in rows])  # (fork) 暂停处理的不采用
     for row in rows:
         metadata_id = int(row["metadata_id"])
+        if metadata_id in on_hold:
+            continue
         detail = store_api.unpack_detail(row.get("detail")).get("fields", {})
         if lost_fields(detail, json.loads(row.get("changed_fields") or "[]")):
             held.append(metadata_id)

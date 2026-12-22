@@ -83,10 +83,11 @@ async def _female(repo: Repository, name: str) -> int:
 
 
 async def _scrape(
-    repo: Repository, hot: HotSettings, actor_id: int, meta: ActorMetadata | None
+    repo: Repository, hot: HotSettings, actor_id: int, meta: ActorMetadata | None, *, user: bool = True
 ) -> TaskResult[ActorScrapeResult]:
+    """``user``: 用户在页面上发起的重刮 (带 ``sync_nfo``); 假 = 自动排的."""
     handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), hot, web_client=None)
-    result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, sync_nfo=user))
     assert result.success, result.error
     return result
 
@@ -300,13 +301,14 @@ async def test_manual_display_name_is_not_overridden(repo: Repository) -> None:
 
 
 @pytest.mark.parametrize(
-    ("case", "hot", "current", "locked", "expected_name", "sync_tasks"),
+    ("case", "hot", "current", "locked", "expected_name", "user"),
     [
-        ("最新艺名与现名相同", _hot(), "甲", False, "甲", 0),
-        ("最新艺名只差全半角", _hot(), "ＡＢＣ", False, "ABC", 0),
-        ("没有最新艺名", _hot(), None, False, "甲", 0),
-        ("别名被锁不改名", _hot(), "乙", True, "甲", 0),
-        ("关了 NFO 同步只改库", _hot(sync_nfo=False), "乙", False, "乙", 0),
+        ("最新艺名与现名相同", _hot(), "甲", False, "甲", True),
+        ("最新艺名只差全半角", _hot(), "ＡＢＣ", False, "ABC", True),
+        ("没有最新艺名", _hot(), None, False, "甲", True),
+        ("别名被锁不改名", _hot(), "乙", True, "甲", True),
+        ("关了 NFO 同步只改库", _hot(sync_nfo=False), "乙", False, "乙", True),
+        ("自动排的刮削不写媒体库", _hot(), "乙", False, "乙", False),
     ],
 )
 @pytest.mark.asyncio
@@ -317,7 +319,7 @@ async def test_stage_name_not_applied_or_unsynced(
     current: str | None,
     locked: bool,
     expected_name: str,
-    sync_tasks: int,
+    user: bool,
 ) -> None:
     start = "ABC" if current == "ＡＢＣ" else "甲"
     actor_id = await _actor(repo, start, ["MY-1"])
@@ -325,10 +327,10 @@ async def test_stage_name_not_applied_or_unsynced(
         await repo.set_actor_locks(actor_id, [ActorField.ALIASES])
     meta = _meta(names=[start, "乙"], current=current, films=["MY-1"])
 
-    await _scrape(repo, hot, actor_id, meta)
+    await _scrape(repo, hot, actor_id, meta, user=user)
 
     assert await _name(repo, actor_id) == expected_name, case
-    assert len(await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC])) == sync_tasks, case
+    assert await repo.list_tasks(task_types=[TaskType.NFO_FIELD_SYNC]) == [], case
 
 
 @pytest.mark.asyncio

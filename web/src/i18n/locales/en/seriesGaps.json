@@ -27,6 +27,13 @@
   },
   "new": "New",
   "notInSource": "Gone from source",
+  "actorHints": {
+    "agreed": "Actor library: {{names}}",
+    "single": "Only {{sites}}: {{names}}",
+    "agreedHint": "Neither DMM nor r18 lists the cast. Two or more sites' filmographies in the actor library list this work. For reference only, never saved.",
+    "singleHint": "Neither DMM nor r18 lists the cast. Only one site's filmography in the actor library lists this work, with no second site to confirm it. For reference only, never saved.",
+    "listedBy": "{{name}}: {{sites}}"
+  },
   "counts": {
     "owned_one": "{{count}} owned",
     "owned_other": "{{count}} owned",
@@ -63,7 +70,9 @@
       "number": "Number"
     },
     "showLimited_one": "Show non-regular work ({{count}})",
-    "showLimited_other": "Show non-regular works ({{count}})"
+    "showLimited_other": "Show non-regular works ({{count}})",
+    "onlyDiscarded_one": "Only discarded ({{count}})",
+    "onlyDiscarded_other": "Only discarded ({{count}})"
   },
   "edition": {
     "bluray": "Blu-ray",
@@ -174,5 +183,7 @@
     "any": "Any",
     "yes": "Yes",
     "no": "No"
-  }
+  },
+  "discarded": "Discarded",
+  "held": "On hold"
 }

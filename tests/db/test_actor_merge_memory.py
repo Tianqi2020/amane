@@ -369,7 +369,7 @@ async def test_weak_alias_credit_needs_support_from_her_pages(
         actor.raw = {"sougouwiki": {"name": "山田桃香", "film_numbers": numbers, "films_oldest": "2021-01-01"}}
         session.add(actor)
         await session.commit()
-    raw = {"dmm": {"actors": [{"name": "桃々"}]}}
+    raw: dict[str, dict[str, object]] = {"dmm": {"actors": [{"name": "桃々"}]}}
     preview = await repo.preview_facet_names("WEAK-001", None, {"actors": ["桃々"], "release": release}, raw=raw)
     assert preview["actors"] == [expected]
     await repo.upsert_metadata(number="WEAK-001", actors=["桃々"], raw=raw, release=release)

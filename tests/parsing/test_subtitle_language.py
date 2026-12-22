@@ -155,7 +155,7 @@ MIXED: list[tuple[str, bytes, SubtitleVerdict, str]] = [
     ("纯日文", srt(JA12).encode("utf-8"), J, "utf-8"),
     (
         "汉字很多的日文 (没有中文特有字)",
-        srt(["国際連合安全保障理事会決議採択後経過報告書提出済。" for _ in range(10)]).encode("utf-8"),
+        srt(["国際連合安全保障理事会決議採択後経過報告書提出済です。" for _ in range(10)]).encode("utf-8"),
         OT,
         "utf-8",
     ),
@@ -194,7 +194,10 @@ BOUNDARY: list[tuple[str, bytes, SubtitleVerdict]] = [
     ("特有字占比低于阈值, 假名比很高: 日文", _text(han=99, zh_only=1, kana=100), J),
     ("假名比恰为阈值, 汉字没有特有字: 日文", _text(han=50, kana=10, latin=40), J),
     ("假名比略低于阈值, 汉字没有特有字: 其它 (保护)", _text(han=50, kana=9, latin=41), OT),
-    ("汉字很多但一个特有字都没有: 其它 (保护)", _text(han=200, latin=20), OT),
+    ("汉字很多、有少量假名但一个特有字都没有: 其它 (保护)", _text(han=200, kana=5, latin=20), OT),
+    ("(O2) 无假名、汉字比恰为 0.9、文字够多: 中文", _text(han=200, latin=22), C),
+    ("(O2) 无假名、汉字比略低于 0.9: 其它", _text(han=197, latin=22), OT),
+    ("(O2) 无假名、汉字比够高但文字不足 40: 其它", _text(han=37, latin=2), OT),
 ]
 
 
@@ -330,9 +333,9 @@ def test_short_kanji_heavy_japanese_dialogue_is_japanese_or_other() -> None:
 def test_kanji_heavy_japanese_with_a_single_kind_of_special_char_is_not_chinese() -> None:
     """只命中一种特有字 (少于 MIN_ZH_ONLY_DISTINCT 种) 不够: 同一个字重复多次也不判中文."""
     assert MIN_ZH_ONLY_DISTINCT == 2
-    lines = ["国際連合安全保障理事会决議採択後経過報告書提出済这这这。"] * 6
+    lines = ["国際連合の安全保障理事会决議を採択後経過報告書提出済这这这。"] * 6
     assert judge_subtitle_bytes(srt(lines).encode("utf-8")).verdict is not C
-    two = ["国際連合安全保障理事会决議採択後経過報告书提出済这们这。"] * 6
+    two = ["国際連合の安全保障理事会决議を採択後経過報告书提出済这们这。"] * 6
     assert judge_subtitle_bytes(srt(two).encode("utf-8")).verdict is C
 
 
@@ -435,10 +438,66 @@ def test_shift_jis_with_only_half_width_katakana_is_readable() -> None:
 
 # --- 判据与规则版本绑定 ---
 #: 每个规则版本对应的判据指纹. 改了阈值 / 字集 / 编码顺序: ``SUBTITLE_RULE_VERSION`` 加一并在这里登记新指纹.
-RULE_FINGERPRINTS = {4: "ac101071b123d2ee", 5: "1959d74090aaa238"}
+RULE_FINGERPRINTS = {4: "ac101071b123d2ee", 5: "1959d74090aaa238", 6: "e273749a80cecd48"}
 
 
 def test_rule_fingerprint_is_bound_to_rule_version() -> None:
     assert subtitle_rule_fingerprint() == RULE_FINGERPRINTS[SUBTITLE_RULE_VERSION], (
         "判据变了: SUBTITLE_RULE_VERSION 加一, 并在 RULE_FINGERPRINTS 登记新指纹"
     )
+
+
+# --- (12-21 审计 O2) 中文特有字表扩充与纯汉字规则 ---
+#: 日文也在用的汉字写成的无假名字幕 (虚构): 旧规则要求特有字, 判不出; 日文字幕必有假名, 所以这是中文.
+PURE_HAN_BODY = [
+    "山川草木皆有情意",
+    "人生百年不過一夢",
+    "春夏秋冬四季輪回",
+    "天地自然無限廣大",
+    "古今多少興亡事",
+    "江河湖海萬里長流",
+    "風雨雷電皆是天象",
+]
+#: 夹着拟声假名的简体字幕 (虚构): 假名比低, 特有字不在原来的 29 字里.
+SIMPLIFIED_WITH_KANA = [
+    "东京的夜很静",
+    "车站里人少 あっ",
+    "远处有钟声",
+    "风吹过树林 うん",
+    "灯光照亮街道",
+    "桥下的水在流",
+    "鸟儿飞回了森林",
+]
+
+
+def test_zh_only_table_is_generated_from_codecs_and_keeps_the_legacy_chars() -> None:
+    assert len(ZH_ONLY_CHARS) > 5000
+    assert set("们們这這吗嗎呢吧么麼沒个你她哪怎咱啥给还让讓说說") <= ZH_ONLY_CHARS
+    assert set("东车远风鸟飞") <= ZH_ONLY_CHARS  # 简体专用字形
+    assert not set("個給没還山川春夏秋冬東京") & ZH_ONLY_CHARS  # 日文也用的汉字不算
+
+
+def test_simplified_subtitle_with_chars_outside_the_old_table_is_chinese() -> None:
+    result = judge_subtitle_bytes(srt(SIMPLIFIED_WITH_KANA).encode("utf-8"))
+    assert result.verdict is C
+
+
+def test_subtitle_without_kana_and_almost_all_han_is_chinese() -> None:
+    result = judge_subtitle_bytes(srt(PURE_HAN_BODY).encode("utf-8"))
+    assert result.kana_ratio == 0 and result.verdict is C
+
+
+def test_pure_han_needs_enough_text_and_enough_han() -> None:
+    assert judge_subtitle_bytes(srt(PURE_HAN_BODY[:1]).encode("utf-8")).verdict is OT  # 字数不够
+    mixed = [*PURE_HAN_BODY, "hello this is some english text", "another english line goes here for the ratio"]
+    assert judge_subtitle_bytes(srt(mixed).encode("utf-8")).verdict is not C  # 汉字比不到 0.9
+
+
+def test_japanese_dialogue_with_kana_stays_japanese() -> None:
+    body = [
+        "今日は天気がいいですね",
+        "そうですね、散歩に行きましょう",
+        "山川草木、春夏秋冬を感じます",
+        "ええ、とても綺麗です",
+    ]
+    assert judge_subtitle_bytes(srt(body).encode("utf-8")).verdict is J

@@ -196,6 +196,11 @@ def archive_snapshot(
         return False
 
 
+def archive_rows(rows: Sequence[dict[str, Any]]) -> bool:
+    """(fork) 删除前的整批备份追加进 ``raw-snapshots-YYYYMM.jsonl``; 写不成返回假 (调用方据此不删)."""
+    return _append_many("raw-snapshots", rows, now=datetime.now(UTC)) if rows else True
+
+
 _STALE_MARK = "_stale"
 """同 ``amane.aggregate.stale.STALE_MARK`` (不在此 import, 免得 db 层引入 aggregate 包); 测试守着两者一致."""
 _IDENTITY_MARK = "_identity"

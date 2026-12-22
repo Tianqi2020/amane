@@ -1,0 +1,125 @@
+"""(fork, 12-21 审计) 自动重跑里「要模型」的片没有任何任务重试: 模型可用时自动补一次带模型的重算并采用.
+
+自动重跑 (``handlers/rule_rerun.py``) 不调模型, 需要模型才算得出的字段 (主要是简介翻译) 只记「要模型」, 之前没人再回头做 (12-20 用户定: 模型不存在等条件满足后自动重试,
+与 ``scheduler/auto_retranslate.py`` / ``auto_dedup_retry.py`` 同一思路).
+
+- 对象: 当前重算结果里「要模型」标签以 ``translate`` 开头的片 (``lineage.recompute.needs_model_movie_ids``), 只重算这些片 (``fields=["translation"]``), 关掉沿用上次结果 (``reuse_cache=False``, 否则「输入没变且上次要模型」会原样沿用), 带模型, 跑完离线采用差异;
+- 条件: 翻译模型已启用、配好、简介在翻译字段里 (与 ``AutoRetranslate`` 同一口径, 看 ``hot.llm``, 不看旧 NFO 裁决用的 ``nfo_import``), 翻译后端的闸合着 (连不上 / 模型不在列表) 时等, 没有排队 / 运行中的重算; 不可用就不排, 下一轮 (启动后也会查一次) 再看;
+- 退避: 第 n 次后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒, 最多 ``MAX_ATTEMPTS`` 次 (进程内计数, 重启清零);
+- ``llm.english_model`` 为空而这批片里有原文是罗马字的, 日志提示一次 (同一次运行里不重复, 不改设置).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..config import HotSettings
+from ..db.models import TaskGroupKind, TaskStatus, TaskType
+from ..handlers.models import RecomputePayload
+from ..lineage import recompute as store_api
+from ..llm.availability import translation_gate
+from .auto_retranslate import plot_translation_configured
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
+    from ..lineage.store import LineageStore
+
+logger = structlog.get_logger()
+
+__all__ = ["BACKOFF_BASE_SECONDS", "CHECK_INTERVAL_SECONDS", "MAX_ATTEMPTS", "AutoModelRerun"]
+
+MAX_ATTEMPTS = 3
+BACKOFF_BASE_SECONDS = 1800.0
+CHECK_INTERVAL_SECONDS = 600.0
+FIRST_DELAY_SECONDS = 120.0
+SOURCE = "model_rerun"
+
+
+class AutoModelRerun:
+    def __init__(
+        self,
+        repo: Repository,
+        get_hot: Callable[[], HotSettings],
+        get_store: Callable[[], LineageStore | None],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._repo = repo
+        self._get_hot = get_hot
+        self._get_store = get_store
+        self._clock = clock
+        self._attempts = 0
+        self._last = 0.0
+        self._english_hinted = False
+
+    def enabled(self) -> bool:
+        return plot_translation_configured(self._get_hot())
+
+    async def _hint_english_model(self, pending: set[int]) -> None:
+        """没设英译模型、而待译的片里有原文是罗马字的: 提示一次 (这类简介会交给日译模型, 译不好)."""
+        if self._english_hinted or self._get_hot().llm.english_model:
+            return
+        romanized = len(pending & await self._repo.romanized_plot_ids())
+        if romanized:
+            self._english_hinted = True
+            logger.warning(
+                "english_model empty, romanized originals translate with the default model",
+                romanized=romanized,
+                pending=len(pending),
+            )
+
+    async def tick(self) -> int | None:
+        """有「要模型」的片且模型可用时排一次带模型的重算, 返回任务 id; 没排返回 ``None``."""
+        store = self._get_store()
+        if store is None:
+            return None
+        pending = await store_api.needs_model_movie_ids(store, "translate")
+        if not pending:
+            return None
+        if not self.enabled():
+            return None  # 翻译没开 / 没配好: 下一轮再看
+        await self._hint_english_model(pending)
+        if translation_gate().reason is not None:
+            return None  # 翻译后端连不上 / 模型不在列表: 下一轮再看
+        if self._attempts >= MAX_ATTEMPTS or (
+            self._attempts and self._last + BACKOFF_BASE_SECONDS * 2 ** (self._attempts - 1) > self._clock()
+        ):
+            return None
+        if await self._repo.find_tasks(
+            task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]
+        ):
+            return None
+        group = await self._repo.create_task_group(
+            TaskGroupKind.RECOMPUTE, "", {"source": SOURCE, "pending": len(pending)}
+        )
+        task = await self._repo.create_task_if_none_active(
+            TaskType.RECOMPUTE,
+            RecomputePayload(
+                scope="all", fields=["translation"], allow_model_calls=True, reuse_cache=False, adopt_differs=True
+            ),
+            priority=-1,
+            group_id=group.id,
+        )
+        if task is None:
+            if group.id is not None:
+                await self._repo.delete_task_group_if_empty(group.id)
+            return None
+        self._attempts += 1
+        self._last = self._clock()
+        logger.info("auto model rerun queued", pending=len(pending), attempt=self._attempts, task_id=task.id)
+        return task.id
+
+    async def run(self) -> None:
+        await asyncio.sleep(FIRST_DELAY_SECONDS)
+        while True:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("auto model rerun failed", exc_info=True)
+            await asyncio.sleep(CHECK_INTERVAL_SECONDS)

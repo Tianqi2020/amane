@@ -1,6 +1,6 @@
 # 同步上游与 fork 改动规范
 
-> 本仓库 (`example_user/amane`) 是 `sqzw-x/amane` 的 fork. 本文规定两件事: 上游更新如何并入, 以及 fork 内的改动如何写才能让以后的合并保持低冲突. 设置页的专项说明见 [fork-settings-layout.md](fork-settings-layout.md).
+> 本仓库 (`example_user/amane`) 是 `sqzw-x/amane` 的 fork. 本文规定两件事: 上游更新如何并入, 以及 fork 内的改动如何写才能让以后的合并保持低冲突. 导航与设置页的专项说明见 [fork-settings-layout.md](fork-settings-layout.md).
 
 ## 现状量化
 
@@ -18,6 +18,8 @@ comm -12 <(git diff --name-only $BASE origin/main | sort) <(git diff --name-only
 
 云端克隆默认是浅克隆, `merge-base` 为空时先 `git fetch --unshallow origin`.
 
+`$BASE` 须是上次并入的上游发版点. 早得多时说明那次合并丢了上游父提交 (squash 合入或改写历史), 直接合并会把已并入的改动重新冲突一遍: 先用 `git replace --graft <fork 上那次同步的提交> <它原来的父提交> <上游发版提交>` 接回, 合并完成后用 `git replace -d` 删除.
+
 ## 节奏
 
 - 每周检查一次 `git log $BASE..upstream/main`; 上游发版 (`release: x.y.z` 提交或 `vX.Y.Z` tag) 时安排一次合并.
@@ -27,7 +29,7 @@ comm -12 <(git diff --name-only $BASE origin/main | sort) <(git diff --name-only
 ## 合并方式: merge, 禁止 rebase 与 squash
 
 1. 从最新 `main` 创建分支 `sync/upstream-<上游版本>`, 执行 `git merge --no-ff <上游发版提交或 tag>`.
-2. 经 PR 合入 `main` 时**必须选「Create a merge commit」**. squash 与 rebase 会丢掉上游提交这一父节点, git 不再认为这些上游提交已经并入, 下一次合并会把同一批改动重新冲突一遍.
+2. PR 合入 `main` 时**必须在本地用 `git merge --no-ff`** (作者 amane-fork、时间 UTC, 不用 GitHub 网页合并). squash 与 rebase 会丢掉上游提交这一父节点, git 不再认为这些上游提交已经并入, 下一次合并会把同一批改动重新冲突一遍.
 3. 禁止把 fork 的提交 rebase 到上游之上: fork 的提交数量远大于上游增量, rebase 改写 `main` 的全部历史, 所有分支、worktree 与本机检出随之失效, 且同一处冲突要按提交逐个重复解决.
 
 ## 冲突处理
@@ -62,8 +64,9 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 2. `just generate` 成功.
 3. `just check` (lint、format、ty、pyright、web check、测试). 失败项与 `main` 上同一命令的结果对比, 只有 `main` 上同样失败的才算既有失败.
 4. 有迁移时: 空库升级与开发版库副本升级各执行一次.
-5. 逐条核对下节「fork 有意偏离上游之处」: 上游本次改动涉及其中某项时, 在 PR 正文写明处理方式.
-6. PR 正文列出: 上游提交范围、冲突文件与解决方式、为适配上游而修改的 fork 代码、迁移处理.
+5. `node web/scripts/ui-inventory.mjs --base origin/main`: 上游新加的页面与按钮定下放哪, 补上浏览器测试 ([testing.md](testing.md)「浏览器测试」); 列为「减少」的逐条确认不是合并时丢的.
+6. 逐条核对下节「fork 有意偏离上游之处」: 上游本次改动涉及其中某项时, 在 PR 正文写明处理方式.
+7. PR 正文列出: 上游提交范围、冲突文件与解决方式、为适配上游而修改的 fork 代码、迁移处理.
 
 同步 PR 改动面大, 合入前经用户确认, 不按「测试通过即自动合并」处理.
 
@@ -91,8 +94,12 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 下载改为单连接流式, 删除分块下载配置 | 分块下载 | [decisions.md](decisions.md) |
 | 综合评分按人数加权并做贝叶斯修正 (`Metadata.rating`) | 评分取来源顺序第一个 | [data-model.md](data-model.md) |
 | 测试模式账本 `library/journal.py` 为进程级单例 | 禁止全局变量 | [architecture.md](architecture.md) |
+| 网络盘断开保护: 轮询 observer 换成 `scheduler/watcher_polling.py`, native 删除经 `scheduler/removals.py` 核对, 按「磁盘上没有」删行一律经 `handlers/missing_files.py::judge_missing` | 看不到即删行, 库根读不开时监控停止. 上游新增删 `media_files` 行的路径、改 `PollingEmitter` 用法或 `FileWatcher.watch` 时受影响 | [watcher.md](watcher.md) |
 | 数据三层的独立存储 (`sources.db`、`raw-pages.db`、`lineage.db`) 与 `raw` 快照的保留规则 | 无对应设计; 上游修改刮削写库与 `raw` 合并时受影响 | [database.md](database.md), [lineage.md](lineage.md) |
 | 设置页布局登记表 | 设置页按 section 平铺 | [fork-settings-layout.md](fork-settings-layout.md) |
+| 侧栏按 `components/layout/nav-layout.ts` 归组, `NAV_GROUPS` 原样保留只供取名称与图标; 日志、网络检测、定时任务并进别页的分页, 旧路由文件只剩空壳 (`lib/moved-pages.ts` 跳转) | 侧栏即 `NAV_GROUPS`, 每页一个路由 | [fork-settings-layout.md](fork-settings-layout.md) |
+| 模型设置可填 `claude-<档>-latest` (`utils/claude_models.py`、`llm/latest_model.py`, 接入点在 `llm/model.py`; 前端 `x-widget: ModelPicker` → `model-field.tsx`), 裁决留存在同一档换型号后仍沿用 (`llm/rulings.py::get_same_line`) | 模型设置只填具体型号, 换型号即重新裁决 | [llm.md](llm.md) |
+| 列表页记住上次的选择 (`web/src/lib/last-view.ts`, 登记表 `last-view-pages.ts`; 接入点在 `__root.tsx`、`main.tsx`、`app-shell.tsx` 的侧栏链接、`facet-badge.tsx`、`list-default-actions.tsx`), 不点「设为默认」也沿用; 弹窗小表与评论的排序存本机 | 只有「设为默认」保存的参数, 且只从侧栏点击时带上; 上游给路由新增地址参数时须在登记表归类 | [frontend.md](frontend.md) |
 | 设置里可隐藏上游功能的入口 (`ui.hidden_features`; `web/src/lib/feature-visibility.ts` 读配置, `app-shell.tsx` 过滤导航, `meta.$metadataId.tsx` 控制播放与评论) | 无对应设计; 上游增删导航项或详情页的播放 / 评论区块时受影响, 新入口按 `featureOfPath` 补映射 | [fork-settings-layout.md](fork-settings-layout.md) |
 | 来源 ID `fc2ppvdb` 改由 `crawlers/sites/fc2cmadb.py::FC2CMADBCrawler` 注册, 上游 `FC2PPVDBCrawler` 保留不注册 | `fc2ppvdb.com` 的 HTML 爬虫 (该站已迁到 fc2cmadb.com) | [content-routes.md](content-routes.md) |
 | 变性/伪娘类演员标记 (`performer_flag/`, 独立 sidecar 库 `performer-lists.db` 与两张判定表; 刮削 / 演员刮削成功后追加后继任务) | 无对应设计; 上游修改刮削后继、`cascade_delete_metadata`、列表筛选参数时受影响 | [performer-flag.md](performer-flag.md) |

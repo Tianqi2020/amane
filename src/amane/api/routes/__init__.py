@@ -6,12 +6,14 @@ from .agent import router as agent_router
 from .agent_agui import router as agent_agui_router
 from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
+from .cloud115 import router as cloud115_router  # (fork) 115 网盘整理
 from .comments import router as comments_router
 from .community_cast import router as community_cast_router  # (fork) FC2 社区记载出演者
 from .config import router as config_router
 from .connections import router as connections_router
 from .costars import router as costars_router
 from .data_usage import router as data_usage_router
+from .discard_keys import router as discard_keys_router  # (fork)
 from .downloads import router as downloads_router  # (fork)
 from .duplicate_reviews import router as duplicate_reviews_router
 from .facet_dedup_reviews import router as facet_dedup_reviews_router
@@ -21,6 +23,7 @@ from .files import router as files_router
 from .forum import router as forum_router  # (fork)
 from .genres import router as genres_router
 from .health import router as health_router
+from .holds import router as holds_router  # (fork)
 from .identity_reviews import router as identity_reviews_router
 from .javlibrary_sync import router as javlibrary_sync_router  # (fork)
 from .legacy_cleanup import router as legacy_cleanup_router
@@ -80,7 +83,9 @@ router.include_router(connections_router)
 router.include_router(cleanup_router)
 router.include_router(legacy_cleanup_router)
 router.include_router(data_usage_router)
+router.include_router(discard_keys_router)
 router.include_router(files_router)
+router.include_router(holds_router)  # (fork) 暂停处理
 router.include_router(maintenance_router)
 router.include_router(pinned_urls_router)  # (fork)
 router.include_router(placeholders_router)
@@ -103,6 +108,7 @@ router.include_router(performer_flag_router)  # (fork)
 router.include_router(community_cast_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
+router.include_router(cloud115_router)  # (fork) 115 网盘整理
 router.include_router(downloads_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(unresolved_reviews_router)

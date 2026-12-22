@@ -33,6 +33,7 @@ import { toneColor } from "@/lib/ui-colors";
 const SHOWN_KEYS = 3;
 // (fork) 排序字段即接口的 StaleProvenanceSortField; 服务端分页, 排序交给接口 (改动项由接口算出, 不排).
 type SortField = StaleProvenanceSortField;
+const SORT_FIELDS: readonly SortField[] = ["number", "recorded_at"];
 
 export function useStageLabels(): Record<ProvenanceStage, string> {
   const { t } = useTranslation("settings");
@@ -66,7 +67,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
   const [opened, setOpened] = useState(false);
   const [stage, setStage] = useState<ProvenanceStage | null>(null);
   const [page, setPage] = useState(1);
-  const { sortBy, order, onSort: toggleSort } = useLocalSort<SortField>();
+  const { sortBy, order, onSort: toggleSort } = useLocalSort("affected.films", SORT_FIELDS);
   const onSort = (field: SortField) => {
     toggleSort(field);
     setPage(1);
@@ -299,9 +300,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
                   </Table.Tbody>
                 </Table>
               )}
-              {pageCount > 1 && (
-                <ListPagination totalPages={pageCount} page={page} onChange={setPage} />
-              )}
+              <ListPagination totalPages={pageCount} page={page} onChange={setPage} />
               {pageAllSelected && staleCount > pageIds.length && (
                 <Text size="sm">
                   {allStale

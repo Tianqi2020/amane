@@ -33,6 +33,7 @@ class SemanticIndexHandler(TaskHandler[SemanticIndexPayload, SemanticIndexResult
                 skipped=stats.skipped,
                 missing=stats.missing,
                 failed=stats.failed,
+                held=stats.held,
             ),
         )
 

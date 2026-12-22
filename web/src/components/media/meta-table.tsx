@@ -41,6 +41,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { MetadataListItem, MetadataSortField, SortOrder } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { DeleteDiscardedDataButton } from "@/components/metadata/discarded-data-delete"; // (fork)
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { SelectionBar } from "@/components/common/selection-bar";
@@ -70,6 +71,7 @@ import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
 import { useShownNames, useShownTitle } from "@/lib/localized-names"; // (fork)
 import { useInheritedFrom } from "@/lib/origin";
+import { type PageChange } from "@/hooks/use-page-in-range"; // (fork)
 
 const SORTABLE_COLUMNS = [
   "number",
@@ -238,6 +240,9 @@ const MetaTableRow = memo(function MetaTableRow({
           >
             <IconArrowMerge size={16} />
           </HintedActionIcon>
+          {item.discarded_at && (
+            <DeleteDiscardedDataButton compact metadataId={item.id} number={item.number} />
+          )}
           <HintedActionIcon
             variant="subtle"
             color="red"
@@ -312,7 +317,7 @@ export interface MetaTableProps {
   order: SortOrder | undefined;
   /** 可见集合的标识; 变化时清空多选. 见 useIdSelection. */
   selectionScope: string;
-  onPageChange: (page: number) => void;
+  onPageChange: PageChange;
   onSort: (field: MetadataSortField) => void;
 }
 
@@ -601,9 +606,9 @@ export function MetaTable({
   const effectiveSortBy = sortBy ?? "updated_at";
   const effectiveOrder = order ?? "desc";
 
-  function handlePageChange(p: number) {
+  function handlePageChange(...args: Parameters<PageChange>) {
     clear();
-    onPageChange(p);
+    onPageChange(...args);
   }
 
   return (

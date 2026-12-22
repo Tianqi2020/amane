@@ -63,10 +63,13 @@ class Repository(
     repos.CastRosterRepoMixin,  # (fork)
     repos.RescueFailuresRepoMixin,  # (fork)
     repos.ReviewRejudgeRepoMixin,  # (fork)
+    repos.RuleRerunsRepoMixin,  # (fork)
     repos.ReleaseVersionsRepoMixin,  # (fork)
     repos.LocalizedNamesRepoMixin,  # (fork)
     repos.FacetCoversRepoMixin,  # (fork)
+    repos.Cloud115RepoMixin,  # (fork) 115 网盘整理
     repos.SeriesShelfRepoMixin,  # (fork)
+    repos.SeriesActorHintsRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,
@@ -75,6 +78,7 @@ class Repository(
     repos.TagTranslationsRepoMixin,
     repos.TaskGroupsRepoMixin,
     repos.TasksRepoMixin,
+    repos.ProcessingHoldsRepoMixin,  # (fork) 暂停处理标记; 须在继承它的 TasksRepoMixin 之后
     repos.CostarsRepoMixin,
     repos.ReviewSuggestionsRepoMixin,  # (fork)
     repos.UnmaskRepoMixin,

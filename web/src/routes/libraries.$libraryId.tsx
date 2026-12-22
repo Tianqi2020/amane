@@ -346,7 +346,9 @@ function LibraryDetailPage() {
           page={search.page}
           sortBy={search.sort_by}
           order={search.order}
-          onPageChange={(page) => void routeNavigate({ search: (prev) => ({ ...prev, page }) })}
+          onPageChange={(page, options) =>
+            void routeNavigate({ search: (prev) => ({ ...prev, page }), ...options })
+          }
           onSort={handleSort}
           statusFilter={search.status}
           searchActive={Boolean(search.q)}

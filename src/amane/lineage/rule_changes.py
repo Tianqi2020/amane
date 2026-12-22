@@ -27,14 +27,16 @@ from typing import TYPE_CHECKING, Literal
 
 from ..db.models import TaskType
 from .recompute import RESULTS as RECOMPUTE_RESULTS
+from .rule_changes_facet import FACET_RULES  # (fork) 分类规则登记数据
 from .rule_changes_movie import MOVIE_RULES  # (fork) 影片规则登记数据
+from .rule_reruns import rerun_rule_ids
 from .store import JUDGMENTS
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
     from .store import LineageStore
 
-Subject = Literal["movie", "actor"]
+Subject = Literal["movie", "actor", "facet"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,10 +49,12 @@ class RuleChange:
     commit: str
     """合入提交 (主线上的 merge 提交短哈希); 登记随规则本身一起合入时为空 (按编号找)."""
     subject: Subject
-    """影响的对象: 影片 / 演员."""
+    """影响的对象: 影片 / 演员 / 分类 (系列、片商、厂牌、标签、导演; (fork) 登记在 ``rule_changes_facet.py``)."""
     rerun_task: TaskType
     """要重跑的任务类型."""
     note: str = ""
+    plans: tuple[str, ...] = ()
+    """(fork) 分类登记要重跑的方案 (``rule_changes_facet.PLANS``); 为空 = 已核对不重跑. 影片 / 演员登记不用."""
 
 
 RULE_CHANGES: tuple[RuleChange, ...] = (
@@ -129,6 +133,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         note="PR 354 的影片侧登记在 rule_changes_movie.py; 它也影响演员实体的创建 / 别名拆分, 演员侧补登",
     ),
     RuleChange(
+        id="PR366",
+        title="演员性别依据与 sougouwiki 素人版作品表",
+        effective_at=datetime(2026, 12, 22, 5, 10, 34, tzinfo=UTC),
+        commit="bf806108",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
         id="AUDIT2-actor",
         title=(
             "演员审计修复第二轮 (生日占位统计、现艺名收敛、离线重算不盖章、官方名单冲突判不是同一人、别名清洁与混人、生日反证;"
@@ -136,7 +148,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             "维基页职业不符 / 只靠页面别名 / 同名页作品年代不符 / 作品早于出道多年的页面不采用)"
         ),
         # 合入主线时改成实际合入时刻 (现在填的是预计时刻: 早于合入的重算不算按新规则处理)
-        effective_at=datetime(2026, 12, 22, 4, 30, 0, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 22, 9, 0, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
@@ -151,6 +163,18 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
             rerun_task=TaskType.SCRAPE,
         )
         for rule_id, at, commit, title in MOVIE_RULES
+    ),
+    *(  # (fork) 分类规则登记 (``lineage/rule_changes_facet.py``)
+        RuleChange(
+            id=rule_id,
+            title=title,
+            effective_at=datetime.fromisoformat(at),
+            commit=commit,
+            subject="facet",
+            rerun_task=TaskType.FACET_DEDUP,
+            plans=plans,
+        )
+        for rule_id, at, commit, title, plans in FACET_RULES
     ),
 )
 
@@ -223,11 +247,20 @@ async def rule_change_statuses(
 ) -> list[RuleChangeStatus]:
     """每条规则变更的未重跑对象数 (只读)."""
     movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
-    actor_ids = await repo.all_actor_ids() if any(c.subject == "actor" for c in changes) else []
+    # (fork) 只数有资料站快照的: 没有快照的演员离线重算处理不了, 算进来「还没重跑」永远归不了零
+    actor_ids = sorted(await repo.recomputable_actor_ids()) if any(c.subject == "actor" for c in changes) else []
     movie_times = await _last_processed_times(store) if store is not None and movie_ids else None
     actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
+    recorded = await rerun_rule_ids(store) if store is not None and any(c.subject != "movie" for c in changes) else None
     for change in changes:
+        if change.subject == "facet":  # (fork) 分类登记不按对象时间比: 只看这条登记有没有记过「已重跑」
+            out.append(RuleChangeStatus(change, 1, None if recorded is None else int(change.id not in recorded)))
+            continue
+        if change.subject == "actor" and recorded is not None and change.id in recorded:
+            # (fork) 演员已整批重跑过: 离线重算只给真处理到的演员写处理时刻, 被它跳过的与个别失败的 (列在分组参数里) 不算还没跑完
+            out.append(RuleChangeStatus(change, len(actor_ids), 0))
+            continue
         if change.subject == "movie":
             ids, times = movie_ids, movie_times
         else:

@@ -63,3 +63,44 @@ def test_split_actor_aliases(raw: str, expected_name: str, expected_aliases: lis
 )
 def test_year_marked_base(raw: str, expected: str | None) -> None:
     assert year_marked_base(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "parts"),
+    [
+        ("A、B", ["A", "B"]),
+        ("A（B、C）、D", ["A（B、C）", "D"]),
+        ("A(B、C)、D", ["A(B、C)", "D"]),
+        ("A[B、C]、D", ["A[B、C]", "D"]),
+        ("A（B（C、D）、E）、F", ["A（B（C、D）、E）", "F"]),
+        ("A、B）、C", ["A", "B）", "C"]),  # 多出来的右括号
+        ("A（B、C", ["A（B、C"]),  # 没闭合的左括号: 后面都不切
+        ("", [""]),
+        ("A", ["A"]),
+    ],
+)
+def test_split_outside_brackets(text: str, parts: list[str]) -> None:
+    import re
+
+    from amane.parsing import split_outside_brackets
+
+    assert split_outside_brackets(text, re.compile("、")) == parts
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("晶エリー（新井エリー", True),
+        ("大沢佑香）", True),
+        ("なつめ愛莉(OL", True),
+        ("甲（乙（丙）", True),
+        ("）甲（", True),
+        ("晶エリー（新井エリー、大沢佑香）", False),
+        ("れおな[TS]", False),
+        ("永井マリア", False),
+    ],
+)
+def test_has_unbalanced_brackets(text: str, expected: bool) -> None:
+    from amane.parsing.actor_name import has_unbalanced_brackets
+
+    assert has_unbalanced_brackets(text) is expected

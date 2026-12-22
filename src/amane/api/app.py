@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from ..app.bootstrap import start_app
+from ..db.holds import ProcessingHoldUnavailable
 from ..version import get_version
+from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
 from .middleware import CORSPolicyMiddleware, LoggingMiddleware, TokenAuthMiddleware
 from .routes import router
 from .spa import mount_spa
@@ -31,6 +34,10 @@ def generate_operation_id(route: APIRoute) -> str:
     return route.name
 
 
+async def _hold_unavailable(_request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
 def create_app() -> FastAPI:
     # 文档与 schema 都放在 /api 下, 从而复用同一道 token 校验 (中间件只拦 /api/*):
     # 它们完整暴露接口结构, 不该对匿名开放. 不再提供根级 /openapi.json 与 /redoc.
@@ -49,10 +56,13 @@ def create_app() -> FastAPI:
     app.state.exit_code = 0
     app.state.server = None
     app.include_router(router)
+    app.add_exception_handler(ProcessingHoldUnavailable, _hold_unavailable)  # (fork) 读不到暂停处理标记: 停下, 不放行
     mount_spa(app)  # 必须在 API 路由之后, 以免 catch-all 覆盖 API
     app.add_middleware(TokenAuthMiddleware)
     # token 关闭时不放开跨源, 见 CORSPolicyMiddleware
     app.add_middleware(CORSPolicyMiddleware)
+    # (fork) 允许访问的网段: 紧贴 LoggingMiddleware 之内, 被拒的请求不进入鉴权与路由, 但仍进访问日志
+    app.add_middleware(ClientAccessMiddleware)
     # 最后注册 LoggingMiddleware, 使其位于最外层, 才能记录内层自定义中间件的异常
     app.add_middleware(LoggingMiddleware)
     return app

@@ -33,7 +33,9 @@
     "r18": "r18.dev database",
     "javlibrary_sync": "JavLibrary sync",
     "forum": "Forum download",
+    "cloud115": "115 drive",
     "ui": "Visible features",
+    "access": "Access",
     "reviews": "Review re-judge",
     "release_versions": "Release versions",
     "community_cast": "FC2 community records",
@@ -53,7 +55,6 @@
     "pages": {
       "sources": "Sources & values",
       "sites": "Sites & network",
-      "connections": "Logins & connections",
       "images": "Images & art",
       "actor_scraping": "Actors",
       "names": "Names",
@@ -62,6 +63,7 @@
       "cleanup": "Discard & trash",
       "library_view": "Library display",
       "forum": "Forum download",
+      "cloud115": "115 drive",
       "llm": "LLM services",
       "ruling": "Review & rulings",
       "ui": "General",
@@ -89,7 +91,7 @@
       "sites": "Per-site address, proxy, browser, rate limit and login details. Pick a site to view and edit it.",
       "hostRateLimits": "Per-hostname rate limits; they override the per-site rate limits under Site settings and are rarely needed. The default rate only applies to hosts not configured here or in site settings (e.g. image CDNs).",
       "images": "Which images to download, how posters are cropped from covers, how placeholder images from delisted sources are detected, and how long local trailer copies are kept.",
-      "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
+      "organizeChecks": "When one of these problems is found, the movie is not organized and goes to the To review page.",
       "existingImages": "What to do with images already at the library path when organizing.",
       "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own settings on the LLM services page; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
       "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
@@ -110,14 +112,16 @@
     "library_defaults": "Path templates prefilled when creating a library. \"Save as template\" in the library form writes here too. Empty means the built-in default; existing libraries are unchanged",
     "feature_tags": "Some features (such as favoriting movies and actors) are built on user tags; pick the tag they use here. Renaming only affects future marks — the existing tag and already marked entries stay unchanged",
     "completeness": "The library \"missing required\" filter and the missing-item marks on cards use the items selected here. Scraping and writing are not affected",
-    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand on the Data page (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
+    "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand under Data › Usage & cleanup (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check",
-    "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Forum links page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link",
+    "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Downloads page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link",
+    "cloud115": "Organizes the files on your 115 drive. Sign-in, inventory and runs are on the \"115 drive\" page. The sign-in is stored in the local data folder, not in settings",
     "release_versions": "The movie page shows which release this movie is (DMM digital, DVD, Blu-ray, MGSTAGE bonus edition, DOD, ...), and you can change it. Used inside the app only; never written to NFO. Auto detection first finds the source products whose runtime fits the file, then takes the first version below whose conditions all match; versions that cannot be told apart by runtime are listed as alternatives. A version with all three conditions empty (such as DOD) has the same runtime as the regular release and can only be chosen by hand on the movie page. Choosing a version that has a matching product switches the runtime to that product and locks it",
     "community_cast": "How the actor page's \"FC2 works (community records)\" block behaves. The records come from fan-maintained sites, are for reference only and never go into metadata or NFO",
     "name_zh": "Chinese versions of actor, series, studio and label names (titles optional), for display and NFO only",
+    "access": "Which devices can open this service. This computer always can; phones, tablets and other computers on the local network must be in one of the networks below, otherwise opening a page or calling the API is refused. From another device, open this computer's LAN IP and port (for example http://192.168.1.20:5173). With the API token off (the default in development mode), any device in these networks can open the app and change settings",
     "series_shelf": "In the poster view of the library's Series tab, a row that does not fit flips left and right. Hovering the arrow zones on either side flips right away; the options below are for hovering the leftmost or rightmost movie"
   },
   "config": {
@@ -1700,11 +1704,11 @@
       },
       "series_folder_check": {
         "label": "Check series folder",
-        "description": "Before organizing, check the \"series folder\\number folder\" path: if the folder name matches none of the series, studio or publisher, hold the file and send it to conflict review. Folders starting with \"(自定义)\" are skipped"
+        "description": "Before organizing, check the \"series folder\\number folder\" path: if the folder name matches none of the series, studio or publisher, hold the file and send it to the To review page. Folders starting with \"(自定义)\" are skipped"
       },
       "duplicate_check": {
         "label": "Check duplicates",
-        "description": "Before organizing, check whether any library already holds a video with the same number and version (censored / uncensored / cracked / leaked; split parts are compatible). If so, hold the file and send it to conflict review to replace, keep the old one, or keep both"
+        "description": "Before organizing, check whether any library already holds a video with the same number and version (censored / uncensored / cracked / leaked; split parts are compatible). If so, hold the file and send it to the To review page to replace, keep the old one, or keep both"
       },
       "lockdata": {
         "label": "Lock metadata",
@@ -1774,7 +1778,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used for rulings; used when the ruling method is API, always used for facet dedup"
+        "description": "Model used for adjudication by both request methods, and for facet deduplication. Pick \"Latest Opus\" etc. so new models need no change here"
       },
       "rate_limit": {
         "label": "Requests per second",
@@ -2034,6 +2038,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2058,6 +2063,8 @@
           "javlibrary_sync": "Sync JavLibrary account",
           "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
+          "cloud115_scan": "Inventory 115 drive",
+          "cloud115_apply": "Organize 115 drive",
           "name_localize": "Generate Chinese names"
         },
         "$": {
@@ -2081,6 +2088,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "discard_data_pack": "Backfill .data packs",
             "sources_backfill": "Backfill source store",
             "sources_pages_check": "Verify page originals",
             "lineage_backfill": "Backfill lineage layer",
@@ -2105,6 +2113,8 @@
             "javlibrary_sync": "Sync JavLibrary account",
             "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
+            "cloud115_scan": "Inventory 115 drive",
+            "cloud115_apply": "Organize 115 drive",
             "name_localize": "Generate Chinese names"
           }
         }
@@ -2132,6 +2142,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2153,7 +2164,9 @@
           "nfo_tag_repair": "Clean legacy NFO tags",
           "javlibrary_sync": "Sync JavLibrary account",
           "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
-          "forum_search": "Forum search and download"
+          "forum_search": "Forum search and download",
+          "cloud115_scan": "Inventory 115 drive",
+          "cloud115_apply": "Organize 115 drive"
         }
       },
       "start_interval_exempt_types": {
@@ -2179,6 +2192,7 @@
           "discard": "Discard",
           "discard_restore": "Discard restore",
           "discard_movie_nfo": "Backfill movie.nfo",
+          "discard_data_pack": "Backfill .data packs",
           "sources_backfill": "Backfill source store",
           "sources_pages_check": "Verify page originals",
           "lineage_backfill": "Backfill lineage layer",
@@ -2203,6 +2217,8 @@
           "javlibrary_sync": "Sync JavLibrary account",
           "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
           "forum_search": "Forum search and download",
+          "cloud115_scan": "Inventory 115 drive",
+          "cloud115_apply": "Organize 115 drive",
           "name_localize": "Generate Chinese names"
         },
         "$": {
@@ -2226,6 +2242,7 @@
             "discard": "Discard",
             "discard_restore": "Discard restore",
             "discard_movie_nfo": "Backfill movie.nfo",
+            "discard_data_pack": "Backfill .data packs",
             "sources_backfill": "Backfill source store",
             "sources_pages_check": "Verify page originals",
             "lineage_backfill": "Backfill lineage layer",
@@ -2250,6 +2267,8 @@
             "javlibrary_sync": "Sync JavLibrary account",
             "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
             "forum_search": "Forum search and download",
+            "cloud115_scan": "Inventory 115 drive",
+            "cloud115_apply": "Organize 115 drive",
             "name_localize": "Generate Chinese names"
           }
         }
@@ -2436,7 +2455,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used for translation; must exist on the server (e.g. an Ollama model tag)"
+        "description": "Model used for translation; must exist on the server (for example an Ollama model tag). With the Anthropic API type you can pick \"Latest Opus\" etc."
       },
       "english_model": {
         "label": "Model for English source",
@@ -2545,7 +2564,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used by the agent"
+        "description": "Model used by the agent. With the Anthropic API type you can pick \"Latest Opus\" etc., so new models need no change here"
       },
       "thinking": {
         "label": "Default Thinking Level",
@@ -3068,8 +3087,8 @@
         "description": "Where the rar of a discarded film is placed. Must be an existing absolute directory, outside every library and not containing one; leave empty to disable discarding"
       },
       "password": {
-        "label": "rar password",
-        "description": "Empty means no encryption. When set, both data and file names are encrypted; it never appears in task logs or task records. After a change, the old password is kept automatically to open earlier archives."
+        "label": "Default password",
+        "description": "Used by every pack type without its own password; leave all four empty for no encryption. Old passwords are kept in the key list to open earlier packs"
       },
       "previous_passwords": {
         "label": "Previous rar passwords",
@@ -3082,6 +3101,32 @@
       "preset_reasons": {
         "label": "Preset reasons",
         "description": "Reasons offered in the discard dialog; a new reason you type is added here automatically"
+      },
+      "video_password": {
+        "label": "Video pack password",
+        "description": "Empty: use the default password"
+      },
+      "data_password": {
+        "label": "Data pack password",
+        "description": "Empty: use the default password"
+      },
+      "internal_password": {
+        "label": "Cache pack password",
+        "description": "Empty: use the default password"
+      },
+      "keys": {
+        "label": "Keys",
+        "$": {
+          "id": {
+            "label": "Id"
+          },
+          "password": {
+            "label": "Password"
+          },
+          "added_at": {
+            "label": "Added"
+          }
+        }
       }
     },
     "file_marks": {
@@ -3119,7 +3164,7 @@
       },
       "sync_nfo": {
         "label": "Rewrite NFO after merging",
-        "description": "After a merge or rename, rewrite the names in the affected films' NFO files (studio, publisher, series, actor)"
+        "description": "After a merge or rename you start, rewrite the names in the affected films' NFO files (studio, publisher, series, actor). Automatic duplicate checks never write to the library; they only mark those NFO files as needing a rewrite"
       },
       "actor_name_check": {
         "label": "Check actor names when finding duplicates",
@@ -3189,7 +3234,7 @@
       },
       "batch_confirm_threshold": {
         "label": "Batch-confirm confidence threshold",
-        "description": "In conflict review, pending groups the model gave a suggested name for with at least this confidence (0 to 1) are listed apart and can be merged in one click; lower ones are reviewed one by one"
+        "description": "On the To review page, pending groups the model gave a suggested name for with at least this confidence (0 to 1) are listed apart and can be merged in one click; lower ones are reviewed one by one"
       }
     },
     "performer_flag": {
@@ -3457,7 +3502,7 @@
       },
       "auto_purge": {
         "label": "Automatic cleanup",
-        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand on the Data management page. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
+        "description": "When on, cleanup runs automatically at most once a day (a recovery package is written first); when off (default), it only runs by hand under Data › Usage & cleanup. Uses the scope and retention days above. Note: with the scope set to All, automatic cleanup removes current versions past the retention period every day, without a preview or confirmation"
       }
     },
     "javlibrary_sync": {
@@ -3533,7 +3578,7 @@
       },
       "source_priority": {
         "label": "Link source priority",
-        "description": "Earlier wins. The Forum links page's first source with results option follows this order",
+        "description": "Earlier wins. The Downloads page's first source with results option follows this order",
         "$": {
           "options": {
             "subtitle": "External subtitle",
@@ -3547,7 +3592,7 @@
         }
       },
       "post_order": {
-        "label": "Post order in the link list",
+        "label": "Post order of links on the Downloads page",
         "description": "quality_first: higher quality first (per the quality priority below), subtitles first among equal quality (default); subtitle_first: posts with subtitle files first. \"Show only the first source with results\" always keeps the subtitle files",
         "options": {
           "subtitle_first": "Subtitles first",
@@ -3614,6 +3659,156 @@
       "stop_require_subtitle": {
         "label": "Also require Chinese subtitles to stop",
         "description": "On = quality must be met and Chinese subtitles must be present (a subtitle file on the forum, a title that says so, or a library video with them) before tracking stops; off = quality only"
+      }
+    },
+    "cloud115": {
+      "login_username": {
+        "label": "Account",
+        "description": "Phone number, email or user name on 115. Used to sign in, and to sign in again when the session expires. Shown as set only, never displayed"
+      },
+      "login_password": {
+        "label": "Password",
+        "description": "Same as above, write-only"
+      },
+      "login_app": {
+        "label": "Sign-in slot",
+        "description": "Which 115 slot the sign-in uses. A slot can be online in one place only, a later sign-in replaces the earlier one. The default TV slot is usually free, so 115 Browser and your phone stay signed in. Sign in again after changing it",
+        "options": {
+          "tv": "TV",
+          "wechatmini": "WeChat mini program",
+          "alipaymini": "Alipay mini program"
+        }
+      },
+      "include_paths": {
+        "label": "Folders to organize",
+        "description": "Paths from the root, such as /Videos. They can be picked on the 115 page. Only these folders and the archive folder are handled. No inventory can run while this is empty"
+      },
+      "trusted_paths": {
+        "label": "Trusted folders",
+        "description": "Folders whose content has been verified, including subfolders. Their videos are filed by number. Everything else goes to the unverified folder and keeps its file name"
+      },
+      "exclude_paths": {
+        "label": "Subfolders to skip",
+        "description": "Parts of the folders above to leave alone, as paths from the root, such as /Videos/Games. Their content is not listed, organized or cleaned"
+      },
+      "archive_root": {
+        "label": "Archive folder",
+        "description": "Created in the 115 root. Everything filed goes here: first by the archive groups below, then one folder per movie"
+      },
+      "archive_groups": {
+        "label": "Archive groups",
+        "description": "Matched in order, a movie goes to the first group that fits. Add a row for a new category and put narrower ones first. After a change, filed movies move on the next run",
+        "$": {
+          "folder": {
+            "label": "Folder",
+            "description": "Write \"Uncensored/Series\" for two levels"
+          },
+          "types": {
+            "label": "Content types",
+            "description": "Only these types. Empty = any",
+            "$": {
+              "options": {
+                "censored": "Censored",
+                "uncensored": "Uncensored",
+                "chinese": "Chinese",
+                "western": "Western",
+                "fc2": "FC2",
+                "amateur": "Amateur",
+                "hentai": "Hentai"
+              }
+            }
+          },
+          "formats": {
+            "label": "2D / VR",
+            "description": "Empty = any",
+            "$": {
+              "options": {
+                "2d": "2D",
+                "vr": "VR"
+              }
+            }
+          },
+          "series": {
+            "label": "Series or single",
+            "description": "Single = no series in the library or in the series lists",
+            "options": {
+              "any": "Any",
+              "series": "Only with a series",
+              "single": "Only singles"
+            }
+          },
+          "split_by": {
+            "label": "Subfolders",
+            "description": "Splitting by series name needs \"Only with a series\" above",
+            "options": {
+              "series": "By series name",
+              "prefix": "By number prefix",
+              "none": "None"
+            }
+          }
+        }
+      },
+      "unsorted_folder": {
+        "label": "Unsorted folder",
+        "description": "For movies that fit no group, mostly ones that are not in the library and have no known series"
+      },
+      "unverified_folder": {
+        "label": "Unverified folder",
+        "description": "For movies from untrusted folders, stored as prefix/number/original file name"
+      },
+      "junk_extensions": {
+        "label": "Junk extensions",
+        "description": "Web shortcuts, installers, web pages and so on. Decides what is listed as junk"
+      },
+      "junk_keywords": {
+        "label": "Junk keywords",
+        "description": "A file whose name contains one of these and is within the size below also counts as junk"
+      },
+      "junk_keyword_max_mb": {
+        "label": "Size limit for the keyword rule (MB)",
+        "description": "Larger files are never judged by keyword, so a movie with such a word in its name is not deleted. 0 turns the keyword rule off"
+      },
+      "ops_per_run": {
+        "label": "Steps per run",
+        "description": "Each delete, move, rename and new folder is one step. Run again to continue"
+      },
+      "video_extensions": {
+        "label": "Video extensions",
+        "description": "Videos get a number and are filed"
+      },
+      "subtitle_extensions": {
+        "label": "Subtitle extensions",
+        "description": "Listed in the inventory only, not organized yet"
+      },
+      "list_api": {
+        "label": "Listing API",
+        "description": "The web API returns all fields. Switch to the app API when the web one is restricted",
+        "options": {
+          "web": "Web API",
+          "app": "App API"
+        }
+      },
+      "page_size": {
+        "label": "Items per page",
+        "description": "115 allows at most 1150"
+      },
+      "request_gap_min_s": {
+        "label": "Minimum request gap (s)",
+        "description": "A random wait between two requests to 115, between the minimum and the maximum"
+      },
+      "request_gap_max_s": {
+        "label": "Maximum request gap (s)",
+        "description": "Must not be below the minimum"
+      },
+      "proxy": {
+        "label": "Proxy",
+        "description": "Proxy used for 115. Leave empty to connect directly"
+      }
+    },
+    "access": {
+      "allowed_networks": {
+        "label": "Allowed Networks",
+        "description": "One network per line (such as 192.168.0.0/16 or 10.0.0.0/8); a single address also works. Default 192.168.0.0/16. Empty = only this computer. Takes effect immediately; if you remove the network a device is on, that device can no longer open the app, so change it back from this computer"
       }
     },
     "ui": {
@@ -4232,7 +4427,7 @@
       },
       "feeds": {
         "label": "Subscriptions",
-        "hint": "The feed reader and the subscription sources page that follow new releases."
+        "hint": "The RSS reader and its feed sources that follow new releases."
       },
       "saved_queries": {
         "label": "Saved queries",
@@ -4251,5 +4446,51 @@
         "hint": "The player panel on a title's detail page that streams the video."
       }
     }
+  },
+  "discardDataPack": {
+    "confirmTitle": "Backfill data and cache packs",
+    "confirmBody": "Writes the missing data and cache packs beside the rar of previously discarded movies; local caches are removed only after the pack is verified. Videos and rars are untouched. The task is held until you release it. Continue?",
+    "run": "Backfill data and cache packs",
+    "running": "Submitted; the task is on hold until you release it on the tasks page"
+  },
+  "discardKeys": {
+    "title": "Keys",
+    "note": "Every password used has an id; only ids are shown. Keys in use or still used by a pack cannot be deleted.",
+    "kind": {
+      "video": "Video packs",
+      "data": "Data packs",
+      "internal": "Cache packs",
+      "archive": "Cloud archives"
+    },
+    "delete": "Delete",
+    "deleteTitle": "Delete key",
+    "deleteBody": "Delete key {{id}}. Older packs on 115 encrypted with it can no longer be opened by the app. Continue?",
+    "packs_one": "{{count}} pack",
+    "packs_other": "{{count}} packs",
+    "cancel": "Cancel",
+    "export": "Export keys",
+    "import": "Import keys",
+    "importFile": "Choose export file (.rar)",
+    "imported": "Imported {{keys}} keys, added {{packs}} pack records",
+    "retire": {
+      "title": "Retire packs",
+      "submit": "Retire",
+      "all": "Select all",
+      "warning": "Confirm these packs are already deleted on 115 first. After retiring, the key can be deleted and these packs can no longer be opened.",
+      "restorePending": "The cache in this pack has not been restored yet; retiring it gives that up",
+      "uploaded": "Uploaded: {{path}}",
+      "confirm": "Type the number of packs ({{total}}) to confirm"
+    },
+    "master": {
+      "label": "Master key",
+      "file": "Choose file",
+      "note": "Generate and keep the master key in Vaultwarden; the app does not store it."
+    }
+  },
+  "modelField": {
+    "latest": "Latest {{line}}",
+    "byClaudeCode": "Always uses the newest {{line}}, chosen by the local Claude Code; update Claude Code when a new model comes out",
+    "byApi": "Always uses the newest {{line}}; the Anthropic API is asked every 6 hours which model that is",
+    "unsupported": "The current API type does not understand this name: switch to the Anthropic API or enter an exact model name"
   }
 }

@@ -308,6 +308,13 @@ async def _rows_by_ids(conn: aiosqlite.Connection, table: str, ids: Sequence[int
     return out
 
 
+async def delete_by_ids(conn: aiosqlite.Connection, tables: Iterable[tuple[str, Sequence[int]]]) -> None:
+    """按行 id 分批删 (不提交, 事务归调用方)."""
+    for table, ids in tables:
+        for chunk in _chunks(ids):
+            await conn.execute(f"DELETE FROM {ao._ident(table)} WHERE id IN ({_marks(len(chunk))})", list(chunk))
+
+
 class _Plan:
     def __init__(self) -> None:
         self.snapshot_ids: list[int] = []
@@ -899,14 +906,15 @@ class SourcesPurger:
                         decided_by=decided_by,
                         commit=False,
                     )
-            for table, ids in (
-                (PAGE_FETCHES, plan.page_fetch_ids),
-                (SNAPSHOT_SEEN, plan.seen_ids),
-                (SNAPSHOTS, plan.snapshot_ids),
-                (RESOURCE_FETCHES, plan.resource_fetch_ids),
-            ):
-                for chunk in _chunks(ids):
-                    await conn.execute(f"DELETE FROM {table} WHERE id IN ({_marks(len(chunk))})", list(chunk))
+            await delete_by_ids(
+                conn,
+                (
+                    (PAGE_FETCHES, plan.page_fetch_ids),
+                    (SNAPSHOT_SEEN, plan.seen_ids),
+                    (SNAPSHOTS, plan.snapshot_ids),
+                    (RESOURCE_FETCHES, plan.resource_fetch_ids),
+                ),
+            )
             await conn.commit()
         except BaseException:
             await conn.rollback()

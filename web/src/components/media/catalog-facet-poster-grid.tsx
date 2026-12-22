@@ -63,7 +63,10 @@ const FacetPosterCard = memo(function FacetPosterCard({
           )}
           <Box pos="absolute" bottom={8} right={8}>
             <OverlayChip>
-              <OverlayChipLabel>{t("browse.count", { count: facet.count })}</OverlayChipLabel>
+              <OverlayChipLabel>
+                {t("browse.count", { count: facet.count })}
+                {facet.inactive ? ` · ${t("browse.inactiveSeries")}` : ""}
+              </OverlayChipLabel>
             </OverlayChip>
           </Box>
         </Box>

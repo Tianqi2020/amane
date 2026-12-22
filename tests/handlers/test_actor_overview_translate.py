@@ -679,6 +679,8 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.JAVLIBRARY_SYNC: 1,
         TaskType.JAVLIBRARY_WANT: 1,
         TaskType.FORUM_SEARCH: 1,
+        TaskType.CLOUD115_SCAN: 1,
+        TaskType.CLOUD115_APPLY: 1,
         TaskType.REVIEW_REJUDGE: 1,
         TaskType.RECOMPUTE: 1,
         TaskType.OUTPUTS_STALE_CHECK: 1,

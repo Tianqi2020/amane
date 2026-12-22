@@ -55,7 +55,7 @@ from ..aggregate.unmask import (
 from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..crawlers.priority_lock import fetch_as_actor
-from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft, FacetProfile
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
@@ -83,7 +83,7 @@ from .actor_scrape import ActorCrawlerFactoryLike
 from .actor_stage_name import StageNameUpdater
 from .genre_canon import GenreCanonService, tag_target
 from .models import FacetDedupPayload, FacetDedupResult
-from .nfo_field_sync import nfo_sync_payload
+from .nfo_follow import follow_nfo
 from .protocol import TaskHandler, TaskResult
 from .series_mask_naming import decide_name
 from .tag_translation import follow_tag_translations
@@ -579,12 +579,13 @@ async def load_series_evidence(repo: Repository) -> tuple[SeriesEvidence, dict[s
     """系列的编号 / 片商 / 片名; 第二项是 DMM 编号 → DMM 当前写法 (查重自己用)."""
     series_ids, dmm_names, wildcard_ids = await load_series_ids(repo)
     films = await repo.list_series_title_films()
+    held = await repo.held_numbers([n for rows in films.values() for n, _t, _a in rows])  # (fork) 暂停处理
     return (
         SeriesEvidence(
             series_ids,
             wildcard_ids,
             await repo.list_series_studios(),
-            {name: [title for _n, title, _a in rows] for name, rows in films.items()},
+            {name: [title for n, title, _a in rows if n not in held] for name, rows in films.items()},
         ),
         dmm_names,
     )
@@ -676,6 +677,8 @@ _STATE_REASON = {
     _STATE_LOWCONF: "名字相近, 大模型判不同但把握不足 ({}), 需要人工确认 (模型理由: {})",
     _STATE_SHARED: "名字相近, 大模型判不同, 但两边有相同的 DMM 系列编号 ({}), 需要人工确认 (模型理由: {})",
 }
+MODEL_FAILED_REASON = _STATE_REASON[_STATE_FAILED]
+"""(12-21 审计 P7) 待审理由: 送了大模型但请求失败 / 答复无法解析. ``scheduler/auto_dedup_retry.py`` 据此在模型可用时自动重判."""
 _UNDECIDED_STATES = frozenset({_STATE_SILENT, _STATE_TWICE, _STATE_LOWCONF, _STATE_UNSURE})
 """问过大模型却没有结论的状态: 进审核页 (来源 ``llm_undecided``), 但不挡落盘."""
 
@@ -702,8 +705,17 @@ def _different_last(answer: Sequence[FacetGroup]) -> list[FacetGroup]:
 class _Run:
     """一次查重的累计: 结果计数、待审草稿与要同步 NFO 的改名."""
 
-    def __init__(self, kind: FacetKind, *, auto_only_key: bool = False, deterministic_only: bool = False) -> None:
+    def __init__(
+        self,
+        kind: FacetKind,
+        *,
+        auto_only_key: bool = False,
+        deterministic_only: bool = False,
+        sync_nfo: bool = False,
+    ) -> None:
         self.kind = kind
+        self.sync_nfo = sync_nfo
+        """(fork) 用户发起的才同步媒体库的 NFO (``nfo_follow.py``)."""
         self.auto_only_key = (
             auto_only_key  # (fork) 批量刮削后的自动查重: 只自动合并比对键相同的, 其余一律进待审, 不调大模型
         )
@@ -784,7 +796,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         self._stage_names = StageNameUpdater(repo, hot)
 
     async def handle(self, payload: FacetDedupPayload) -> TaskResult[FacetDedupResult]:
-        run = _Run(payload.kind, auto_only_key=payload.auto_only_key, deterministic_only=payload.deterministic_only)
+        run = _Run(
+            payload.kind,
+            auto_only_key=payload.auto_only_key,
+            deterministic_only=payload.deterministic_only,
+            sync_nfo=payload.sync_nfo,
+        )
         declined = await self._repo.list_facet_dedup_declined(payload.kind)
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
         if payload.kind == FacetKind.SERIES and await self._strip_custom_markers(run, entities, declined):
@@ -875,7 +892,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 continue
             run.result.auto_merged += 1
             changed = True
-            await self._queue_sync(merged.change)
+            await self._follow_nfo(run, merged.change)
         return changed
 
     async def _save_pending(self, run: _Run) -> None:
@@ -993,7 +1010,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 run.result.name_not_found += 1
                 continue
             try:
-                outcome = await self._stage_names.apply(actor_id, meta)
+                outcome = await self._stage_names.apply(actor_id, meta, sync_nfo=run.sync_nfo)
             except ValueError as exc:
                 logger.warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
                 continue
@@ -1736,16 +1753,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         await follow_tag_translations(
             self._repo, run.kind, merged.change, review_id=merged.review.id, mark_manual=False
         )
-        await self._queue_sync(merged.change)
+        await self._follow_nfo(run, merged.change)
         return True
 
-    async def _queue_sync(self, change: FacetChange) -> None:
-        """每合并一组就立刻提交 NFO 同步, 查重中途取消或出错时已完成的合并也不会漏改 NFO."""
-        if not self._config.sync_nfo:
-            return
-        sync = nfo_sync_payload(change.renames, change.metadata_ids)
-        if sync is not None:
-            await self._repo.create_task(TaskType.NFO_FIELD_SYNC, sync, priority=-1)
+    async def _follow_nfo(self, run: _Run, change: FacetChange) -> None:
+        await follow_nfo(self._repo, change, sync_nfo=run.sync_nfo, enabled=self._config.sync_nfo)
 
     async def _merge_masked(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]

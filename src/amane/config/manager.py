@@ -2,12 +2,14 @@ import contextlib
 import importlib
 import os
 import re
+import secrets
 import sys
 import tempfile
 import tomllib
 from collections.abc import Callable, Collection, Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import UnionType
@@ -21,9 +23,16 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from ..cloud115.api import (  # (fork) 115 网盘整理
+    Cloud115GroupSplit,
+    Cloud115ListApi,
+    Cloud115LoginApp,
+    Cloud115SeriesRule,
+)
 from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.editions import EditionKind  # (fork) 版本登记表
+from ..crawlers.series_facets import WorkFormat  # (fork) 115 归档分组
 from ..crawlers.site_roles import (
     ACTOR_IMAGE_SITES,
     ACTOR_PROFILE_SITES,
@@ -61,12 +70,14 @@ from ..enums import (
     WatermarkKind,
     WatermarkTarget,
 )
+from ..library.rar import password_matches_fingerprint
 from ..net.bsk import resolve_bsk_path
 from ..parsing import ContentType
 from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .access import DEFAULT_ALLOWED_NETWORKS, normalize_networks  # (fork) 允许访问的网段
 from .audit import log_settings_change  # (fork) 设置改动审计
 from .clear_guard import check_clears  # (fork) 已保存的凭据与出口不被悄悄清空
 from .proxy_exits import (  # (fork) 代理池
@@ -2047,6 +2058,24 @@ def _default_preset_reasons() -> list[str]:
     return ["不好看", "画质差", "有更好的版本", "不喜欢演员"]
 
 
+class DiscardPackKind(StrEnum):
+    """(fork) 用钥匙表加密的压缩包种类. 弃置产生前三种, 各自可以单独设密码; ``ARCHIVE`` 是网盘上的原档 (不是弃置片), 用默认密码."""
+
+    VIDEO = "video"
+    DATA = "data"
+    INTERNAL = "internal"
+    ARCHIVE = "archive"
+
+
+class DiscardKey(SettingsModel):
+    """(fork) 钥匙表里的一把钥匙. ``id`` 随机生成, 不能由密码推出; 压缩包记录它, 轮换后据此找回密码."""
+
+    id: str
+    password: str = Field(json_schema_extra={"x-secret": True})
+    added_at: str = ""
+    """启用时间 (带时区的 ISO 8601)."""
+
+
 class DiscardConfig(SettingsModel):
     """弃置影片: 视频打成 rar 放进等待上传的文件夹, 再从媒体库移走."""
 
@@ -2071,9 +2100,29 @@ class DiscardConfig(SettingsModel):
         ),
         json_schema_extra={"x-secret": True},
     )
+    video_password: str = Field(
+        default="",
+        description="(fork) 视频 rar 的密码; 留空就用上面的默认密码 (四项都空则不加密).",
+        json_schema_extra={"x-secret": True},
+    )
+    data_password: str = Field(
+        default="",
+        description="(fork) .data 包的密码; 留空就用上面的默认密码 (三项都空则不加密).",
+        json_schema_extra={"x-secret": True},
+    )
+    internal_password: str = Field(
+        default="",
+        description="(fork) .internal 包的密码; 留空就用上面的默认密码 (三项都空则不加密).",
+        json_schema_extra={"x-secret": True},
+    )
     previous_passwords: list[SecretText] = Field(
         default_factory=list,
-        description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 由设置保存时自动维护",
+        description="改过密码之后留下的旧 rar 密码 (撤销弃置时用来解开旧压缩包); 三项密码共用, 由设置保存时自动维护",
+        json_schema_extra={"x-hidden": True, "x-server-managed": True},
+    )
+    keys: list[DiscardKey] = Field(
+        default_factory=list,
+        description="(fork) 钥匙表: 用过的每个密码一把钥匙; 保存设置时自动维护, 经 /api/discard/keys 查看与删除",
         json_schema_extra={"x-hidden": True, "x-server-managed": True},
     )
     recovery_percent: int = Field(
@@ -2083,7 +2132,7 @@ class DiscardConfig(SettingsModel):
         default_factory=_default_preset_reasons, description="弃置对话框里可选的原因; 填写新原因时会自动加入这里"
     )
 
-    @field_validator("rar_path", "archive_root", "password")
+    @field_validator("rar_path", "archive_root", "password", "video_password", "data_password", "internal_password")
     @classmethod
     def _strip(cls, value: str) -> str:
         return value.strip()
@@ -2093,9 +2142,39 @@ class DiscardConfig(SettingsModel):
     def _clean_previous(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
+    def current_passwords(self) -> dict[DiscardPackKind, str]:
+        return {kind: self.password_for(kind) for kind in DiscardPackKind}
+
     def known_passwords(self) -> list[str]:
-        """当前密码在前、历史密码在后, 去重且不含空串."""
-        return list(dict.fromkeys(item for item in (self.password, *self.previous_passwords) if item))
+        """全部已知密码 (当前的在前), 去重且不含空串."""
+        current = (self.password, self.video_password, self.data_password, self.internal_password)
+        stored = [key.password for key in self.keys]
+        return list(dict.fromkeys(item for item in (*current, *stored, *self.previous_passwords) if item))
+
+    def password_for(self, kind: DiscardPackKind) -> str:
+        """这种包打包时用的密码: 单独设了就用单独的, 否则默认密码 ``password``."""
+        own = {
+            DiscardPackKind.VIDEO: self.video_password,
+            DiscardPackKind.DATA: self.data_password,
+            DiscardPackKind.INTERNAL: self.internal_password,
+            DiscardPackKind.ARCHIVE: "",
+        }[kind]
+        return own or self.password
+
+    def key_id_for(self, password: str) -> str | None:
+        return next((key.id for key in self.keys if password and key.password == password), None)
+
+    def find_password(self, key_id: str | None, fingerprint: str | None) -> str | None:
+        """解开一个包用的密码: 先按钥匙编号, 找不到再按指纹在已知密码里找. 两样都没有即没加密 (空串);
+        记录指向一把找不到的钥匙返回 ``None`` (调用方报错停下, 不拿别的钥匙试). 指纹比对是慢哈希, 放线程里调."""
+        if key_id is None and fingerprint is None:
+            return ""
+        by_id = next((key.password for key in self.keys if key_id is not None and key.id == key_id), None)
+        if by_id is not None:
+            return by_id
+        if fingerprint is None:
+            return None
+        return next((word for word in self.known_passwords() if password_matches_fingerprint(word, fingerprint)), None)
 
     @field_validator("rar_path")
     @classmethod
@@ -2176,7 +2255,7 @@ class SourcesPurgeScope(StrEnum):
 class SourcesConfig(SettingsModel):
     """第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.
 
-    清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
+    清理默认只在「数据」页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,
     保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.
     """
 
@@ -2196,7 +2275,7 @@ class SourcesConfig(SettingsModel):
     auto_purge: bool = Field(
         default=False,
         description=(
-            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. "
+            "自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在「数据 › 占用与清理」手动清. "
             '范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认'
         ),
     )
@@ -2369,8 +2448,8 @@ class LLMConfig(SettingsModel):
 
     api_type: ApiType = ApiType.CHAT
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
-    model: str = ""
-    english_model: str = ""
+    model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})  # (fork) 可选「最新型号」
+    english_model: str = Field(default="", json_schema_extra={"x-widget": "ModelPicker"})
     """(fork) 原文是罗马字 (英文等, 没有假名与汉字) 时改用的模型, 与 ``model`` 同一服务地址与密钥; 空 = 都用 ``model``.
     只会日译中的模型 (如 sakura, 模板把一切原文当日文) 遇到英文常原样吐回. 本机服务一次只装得下一个模型时, 换模型要先卸再装 (各数秒)."""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
@@ -2426,7 +2505,7 @@ class AgentConfig(SettingsModel):
     base_url: str = Field(default="https://api.openai.com/v1", json_schema_extra={"x-secret": "url"})
     """可指向自建/第三方代理; anthropic 须填 Anthropic 端点."""
 
-    model: str = "gpt-4o-mini"
+    model: str = Field(default="gpt-4o-mini", json_schema_extra={"x-widget": "ModelPicker"})  # (fork) 可选「最新型号」
     thinking: AgentThinkingMode | None = None
     """新建会话的回退默认; None 表示不传 thinking. 会话可在 meta 覆盖."""
 
@@ -2552,14 +2631,14 @@ class NfoConfig(SettingsModel):
         default=False,
         description=(
             "整理前检查视频所在的「系列文件夹\\番号文件夹」: 文件夹名与系列 (或制作商、发行商) 都不一致时暂不整理, "
-            "转入冲突审核; 「(自定义)」开头的文件夹不检查"
+            "转入待处理; 「(自定义)」开头的文件夹不检查"
         ),
     )
     duplicate_check: bool = Field(
         default=True,
         description=(
             "整理前检查库里 (所有媒体库) 是否已有同番号、同版本 (有码 / 无码 / 破解 / 流出, 分段相容) 的视频: "
-            "有则暂不整理, 转入冲突审核, 由人工决定替换 / 保留旧的 / 两个都留"
+            "有则暂不整理, 转入待处理, 由人工决定替换 / 保留旧的 / 两个都留"
         ),
     )
     gate_disabled_kinds: list[UnresolvedGateKind] = Field(
@@ -2652,7 +2731,8 @@ class NfoImportConfig(SettingsModel):
     api_key: str | None = Field(default=None, json_schema_extra={"x-secret": True, "x-secret-bound-to": "base_url"})
     api_type: ApiType = ApiType.ANTHROPIC
     base_url: str = Field(default="https://api.anthropic.com", json_schema_extra={"x-secret": "url"})
-    model: str = "claude-opus-5-5"
+    model: str = Field(default="claude-opus-latest", json_schema_extra={"x-widget": "ModelPicker"})
+    """``claude-<档>-latest`` 总是用这一档的最新型号 (``utils/claude_models.py``)."""
     rate_limit: float = Field(default=2.0, ge=0.1, le=100)
     """与站点限速隔离."""
     min_confidence: float = Field(default=0.8, ge=0, le=1)
@@ -2831,7 +2911,7 @@ class FacetDedupConfig(SettingsModel):
         ge=0,
         le=1,
         description=(
-            "冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
+            "待处理页「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
             "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看. 实际取它与「自动合并所需把握」(min_confidence) 里较小的一个, 两道门槛之间不留空档"
         ),
     )
@@ -2843,7 +2923,11 @@ class FacetDedupConfig(SettingsModel):
         ),
     )
     sync_nfo: bool = Field(
-        default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"
+        default=True,
+        description=(
+            "用户自己发起的合并或改名后, 同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字); "
+            "自动排的查重与演员重算不写媒体库, 只把这些 NFO 标成「需要重写」"
+        ),
     )
     actor_name_check: bool = Field(
         default=True,
@@ -3642,6 +3726,23 @@ class UiConfig(SettingsModel):
         return list(dict.fromkeys(value))
 
 
+class AccessConfig(SettingsModel):
+    """(fork) 谁能打开本服务: 本机永远可以, 别的设备须在 ``allowed_networks`` 的网段里. 判定见 ``api/client_access.py``."""
+
+    allowed_networks: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_ALLOWED_NETWORKS),
+        json_schema_extra={"x-long": True},
+        description="允许访问的网段 (如 192.168.0.0/16, 也可以写单个地址). 本机永远可以访问; 不在这些网段里的设备打开页面、调用接口都会被拒绝. 留空 = 只有本机能用. 改完立即生效",
+    )
+
+    @field_validator("allowed_networks", mode="before")
+    @classmethod
+    def _normalize_networks(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        return normalize_networks(value)
+
+
 class SeriesShelfConfig(SettingsModel):
     """(fork) 片库「系列」页签海报模式: 每个系列一行, 放不下时左右翻. 只由前端读取."""
 
@@ -3875,12 +3976,12 @@ class ForumConfig(SettingsModel):
             ForumSource.BAIDU_LINK,
             ForumSource.FICHIER,
         ],
-        description="链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取",
+        description="链接来源的优先级 (靠前的优先); 下载页的「只显示第一个有结果的源」按这个顺序取",
         json_schema_extra={"x-ordered": True},
     )
     post_order: ForumPostOrder = Field(
         default=ForumPostOrder.QUALITY_FIRST,
-        description="链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
+        description="下载页里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
     )
     quality_priority: list[ForumQuality] = Field(
         default_factory=lambda: [
@@ -3973,6 +4074,259 @@ class ForumConfig(SettingsModel):
         return [*listed, *(s for s in ForumSource if s not in listed)]
 
 
+_CLOUD115_BAD_NAME_CHARS = frozenset('\\/:*?"<>|')
+"""115 不允许出现在文件夹名里的字符."""
+
+
+def _cloud115_folder_path(value: str) -> str:
+    """规范成 ``/a/b`` (去首尾空白与多余的斜杠); 根目录本身不能填."""
+    parts = [part.strip() for part in value.replace("\\", "/").split("/") if part.strip()]
+    if not parts:
+        raise ValueError("文件夹路径不能为空, 也不能是根目录")
+    return "/" + "/".join(parts)
+
+
+def _cloud115_folder_name(value: str) -> str:
+    text = value.strip()
+    if not text or text in {".", ".."} or any(ch in _CLOUD115_BAD_NAME_CHARS for ch in text):
+        raise ValueError('只写一个文件夹名, 不能含 \\ / : * ? " < > |')
+    return text
+
+
+class Cloud115ArchiveGroup(BaseModel):
+    """(fork) 归档文件夹下的一个分组. 填了的条件都符合的片归它."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(default="", min_length=1, description="文件夹名; 要分两层时写成「无码/系列」")
+    types: list[ContentType] = Field(default_factory=list, description="只收这些内容类型的片 (留空 = 不限)")
+    formats: list[WorkFormat] = Field(default_factory=list, description="只收 2d 或 vr 的片 (留空 = 不限)")
+    series: Cloud115SeriesRule = Field(
+        default=Cloud115SeriesRule.ANY, description="any = 不限; series = 只收有系列的; single = 只收单集片"
+    )
+    split_by: Cloud115GroupSplit = Field(
+        default=Cloud115GroupSplit.PREFIX,
+        description="里面再分一层文件夹: series = 按系列名; prefix = 按番号前缀; none = 不分, 直接放番号文件夹",
+    )
+
+    @field_validator("folder")
+    @classmethod
+    def _valid_folder(cls, value: str) -> str:
+        return "/".join(_cloud115_folder_name(part) for part in value.strip().strip("/").split("/"))
+
+    @model_validator(mode="after")
+    def _series_split_needs_series(self) -> Self:
+        if self.split_by is Cloud115GroupSplit.SERIES and self.series is not Cloud115SeriesRule.SERIES:
+            raise ValueError(f"「{self.folder}」按系列名分文件夹时, 只能收有系列的片")
+        return self
+
+
+def _default_cloud115_groups() -> list[Cloud115ArchiveGroup]:
+    def pair(
+        parent: str, types: list[ContentType] | None = None, formats: list[WorkFormat] | None = None
+    ) -> list[Cloud115ArchiveGroup]:
+        types, formats = types or [], formats or []
+        return [
+            Cloud115ArchiveGroup(
+                folder=f"{parent}系列",
+                types=types,
+                formats=formats,
+                series=Cloud115SeriesRule.SERIES,
+                split_by=Cloud115GroupSplit.SERIES,
+            ),
+            Cloud115ArchiveGroup(
+                folder=f"{parent}单集", types=types, formats=formats, series=Cloud115SeriesRule.SINGLE
+            ),
+        ]
+
+    return [*pair("VR/", formats=[WorkFormat.VR]), *pair("素人/", types=[ContentType.AMATEUR]), *pair("")]
+
+
+class Cloud115Config(SettingsModel):
+    """(fork) 115 网盘整理: 登录、盘点、清理垃圾与完全相同的副本、按番号归档. 登录得到的 cookie 存在数据目录的会话文件里, 不进设置.
+    说明见 ``docs/dev/cloud115.md``."""
+
+    login_username: str | None = Field(
+        default=None,
+        description="115 账号或手机号. 和密码都填了就能用账号密码登录, 登录过期时自动重新登录一次",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "proxy"},
+    )
+    login_password: str | None = Field(
+        default=None,
+        description="115 密码",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": "proxy"},
+    )
+    login_app: Cloud115LoginApp = Field(
+        default=Cloud115LoginApp.TV,
+        description=(
+            "登录占用 115 的哪个登录位 (同一登录位同时只能一处在线, 后登录的把先登录的挤下线): "
+            "tv = 电视端 (默认), wechatmini / alipaymini = 微信 / 支付宝小程序. 网页端与 115浏览器、手机 App 的登录位不提供"
+        ),
+    )
+    list_api: Cloud115ListApi = Field(
+        default=Cloud115ListApi.WEB,
+        description="列目录用的接口: web = 网页接口 (默认, 字段全); app = 手机接口 (网页接口被风控时的备选)",
+    )
+    include_paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "要盘点和整理的 115 文件夹 (从根目录写起的路径, 如 /影片). 只处理这些文件夹和归档文件夹, "
+            "别的文件夹不列出、不删、不移; 留空时不能盘点"
+        ),
+    )
+    exclude_paths: list[str] = Field(
+        default_factory=list,
+        description="上面这些文件夹里要跳过的子文件夹 (从根目录写起的路径, 如 /影片/游戏): 里面的东西不列出、不整理、不清理",
+    )
+    archive_root: str = Field(
+        default="Amane",
+        min_length=1,
+        max_length=80,
+        description=(
+            "Amane 在 115 上的顶层文件夹 (建在根目录下), 整理好的片都放在里面: 先按下面的分组, 再一部片一个文件夹"
+        ),
+    )
+    trusted_paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "内容核实过的 115 文件夹 (连同子文件夹): 里面的片按番号归档到下面的分组. 别处的片只凭文件名认番号, 不保证内容对得上, "
+            "放进「未核实」的文件夹并保留原文件名. 手动填过番号的文件算核实过"
+        ),
+    )
+    archive_groups: list[Cloud115ArchiveGroup] = Field(
+        default_factory=_default_cloud115_groups,
+        description=(
+            "顶层文件夹下的分组, 按顺序匹配, 一部片归第一个符合的. 新增类别就加一行, 条件更窄的排前面. "
+            "改了以后, 已归档的片在下次整理时移到新位置"
+        ),
+    )
+    unsorted_folder: str = Field(
+        default="未分类",
+        min_length=1,
+        max_length=80,
+        description="哪个分组都不符合的片放在这个文件夹里, 多半是片库里没有、也查不到属于哪个系列的",
+    )
+    unverified_folder: str = Field(
+        default="未核实",
+        min_length=1,
+        max_length=80,
+        description="没核实过的片放在这个文件夹里, 按 <番号前缀>/<番号>/<原文件名> 存放",
+    )
+    page_size: int = Field(default=500, ge=32, le=1150, description="列目录时每页取多少项 (115 每页最多 1150)")
+    request_gap_min_s: float = Field(
+        default=2.0, ge=0.5, le=120.0, description="两次请求 115 之间间隔的下限 (秒, 随机取值)"
+    )
+    request_gap_max_s: float = Field(
+        default=5.0, ge=0.5, le=120.0, description="两次请求 115 之间间隔的上限 (秒, 随机取值)"
+    )
+    ops_per_run: int = Field(
+        default=300,
+        ge=1,
+        le=5000,
+        description="执行整理时一次最多做多少步 (删除、移动、改名、新建文件夹各算一步); 没做完的再点一次「执行」接着做",
+    )
+    video_extensions: list[str] = Field(
+        default_factory=lambda: [
+            ".mp4",
+            ".mkv",
+            ".avi",
+            ".wmv",
+            ".flv",
+            ".mov",
+            ".ts",
+            ".m2ts",
+            ".iso",
+            ".rmvb",
+            ".rm",
+            ".mpg",
+            ".mpeg",
+            ".m4v",
+            ".webm",
+            ".vob",
+            ".3gp",
+        ],
+        description="算作视频的扩展名",
+    )
+    subtitle_extensions: list[str] = Field(
+        default_factory=lambda: [".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup"],
+        description="算作字幕的扩展名 (这一版只盘点, 不整理)",
+    )
+    junk_extensions: list[str] = Field(
+        default_factory=lambda: [
+            ".url",
+            ".lnk",
+            ".apk",
+            ".exe",
+            ".mht",
+            ".chm",
+            ".bat",
+            ".cmd",
+            ".scr",
+            ".vbs",
+            ".htm",
+            ".html",
+        ],
+        description="算作垃圾的扩展名 (网址快捷方式、安装包、网页等); 「清理垃圾」把它们删到 115 回收站",
+    )
+    junk_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "最新地址",
+            "防屏蔽",
+            "地址发布",
+            "永久地址",
+            "宣传",
+            "广告",
+            "扫码",
+            "加群",
+            "直播",
+            "福利",
+        ],
+        description="文件名含这些词且不超过下面的大小上限时算作垃圾 (下载站夹带的宣传文件)",
+    )
+    junk_keyword_max_mb: int = Field(
+        default=200,
+        ge=0,
+        le=100_000,
+        description="按关键词判垃圾时的文件大小上限 (MB): 更大的不算, 免得把名字里恰好带这些词的正片删掉; 0 = 关键词规则不生效",
+    )
+    proxy: str | None = Field(
+        default=None,
+        json_schema_extra={"x-secret": "url"},
+        description="访问 115 用的代理; 空 = 直连",
+    )
+
+    @field_validator("include_paths", "exclude_paths", "trusted_paths")
+    @classmethod
+    def _normalize_paths(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(_cloud115_folder_path(item) for item in value if item.strip()))
+
+    @field_validator("archive_root", "unsorted_folder", "unverified_folder")
+    @classmethod
+    def _valid_folder_name(cls, value: str) -> str:
+        return _cloud115_folder_name(value)
+
+    @model_validator(mode="after")
+    def _distinct_groups(self) -> Self:
+        names = [group.folder for group in self.archive_groups] + [self.unsorted_folder, self.unverified_folder]
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError("归档分组、「未分类」与「未核实」的文件夹名不能重复")
+        if any(name.casefold().startswith(f"{self.unverified_folder.casefold()}/") for name in names):
+            raise ValueError(f"归档分组不能放在「{self.unverified_folder}」里面")
+        return self
+
+    @model_validator(mode="after")
+    def _archive_not_excluded(self) -> Self:
+        if f"/{self.archive_root}" in self.exclude_paths:
+            raise ValueError("归档文件夹不能同时设成跳过")
+        return self
+
+    @model_validator(mode="after")
+    def _ordered_gap(self) -> Self:
+        if self.request_gap_max_s < self.request_gap_min_s:
+            raise ValueError("request_gap_max_s 不能小于 request_gap_min_s")
+        return self
+
+
 class HotSettings(SettingsModel):
     """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
@@ -4049,9 +4403,11 @@ class HotSettings(SettingsModel):
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
     community_cast: CommunityCastConfig = Field(default_factory=CommunityCastConfig)  # (fork)
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
+    access: AccessConfig = Field(default_factory=AccessConfig)  # (fork) 允许访问的网段
     series_shelf: SeriesShelfConfig = Field(default_factory=SeriesShelfConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
+    cloud115: Cloud115Config = Field(default_factory=Cloud115Config)  # (fork) 115 网盘整理
     series_catalog: SeriesCatalogConfig = Field(default_factory=SeriesCatalogConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)
@@ -4225,19 +4581,31 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any], model: type[BaseMod
     return result
 
 
-def _remember_replaced_password(current: dict[str, Any], merged: dict[str, Any]) -> None:
-    """``discard.password`` 从非空改成别的值时, 把旧密码并入 ``discard.previous_passwords`` (去重保序).
+def _sync_discard_keys(current: dict[str, Any], merged: dict[str, Any]) -> None:
+    """钥匙表补齐: 改掉的旧密码、当前四项密码与历史 ``previous_passwords`` 里每个值都有一把钥匙 (已有的不重复), 然后清空历史列表.
 
-    旧压缩包记录的是打包时密码的指纹, 撤销弃置时要靠这份历史找回密码.
+    可重复跑: 同一批值第二次什么也不加, 编号与启用时间不变.
     """
-    old = str((current.get("discard") or {}).get("password") or "").strip()
     section = merged.get("discard")
-    if not old or not isinstance(section, dict):
+    if not isinstance(section, dict):
         return
-    if str(section.get("password") or "").strip() == old:
-        return
-    previous = [str(item) for item in section.get("previous_passwords") or []]
-    section["previous_passwords"] = list(dict.fromkeys([*previous, old]))
+    before = current.get("discard") or {}
+    names = ("password", "video_password", "data_password", "internal_password")
+    keys = [dict(item) for item in section.get("keys") or []]
+    seen = {str(item.get("password") or "") for item in keys}
+    words = [
+        *(section.get("previous_passwords") or []),
+        *(before.get(name) for name in names),
+        *(section.get(name) for name in names),
+    ]
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    for word in words:
+        value = str(word or "").strip()
+        if value and value not in seen:
+            keys.append({"id": secrets.token_hex(4), "password": value, "added_at": now})
+            seen.add(value)
+    section["keys"] = keys
+    section["previous_passwords"] = []
 
 
 def _drop_stale_cookie_expires(current: dict[str, Any], merged: dict[str, Any]) -> None:
@@ -4342,6 +4710,18 @@ class ConfigManager:
         if cleared:
             logger.warning("saved settings cleared", paths=cleared)
 
+    def ensure_discard_keys(self) -> bool:
+        """(fork) 启动时把当前与历史密码补进钥匙表 (可重复跑); 有改动才落盘, 返回是否改了."""
+        current = self._hot.model_dump()
+        merged = deepcopy(current)
+        _sync_discard_keys(current, merged)
+        if merged["discard"] == current["discard"]:
+            return False
+        new_hot = HotSettings(**merged)
+        self._persist(new_hot)
+        self._set_hot(new_hot)
+        return True
+
     def snapshot(self) -> ConfigSnapshot:
         """记下当前内存配置与 config.toml 的原始字节, 供 ``restore`` 在后续步骤失败时整体回退."""
         path = self._cold.config_path
@@ -4369,7 +4749,7 @@ class ConfigManager:
             return self._hot.model_copy(deep=True)
         current = self._hot.model_dump()
         merged = _deep_merge(current, patch, HotSettings)
-        _remember_replaced_password(current, merged)
+        _sync_discard_keys(current, merged)
         _drop_stale_cookie_expires(current, merged)
         result = HotSettings(**merged)
         check_clears(HotSettings, current, result.model_dump(), confirm_clear)  # (fork)
