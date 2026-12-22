@@ -188,7 +188,7 @@ class TestFetch:
         assert (meta.provider_ids["tmdb"] if meta else None) == found
         assert requested == list(pages)
 
-    async def test_same_name_with_another_birthday_is_skipped(self) -> None:
+    async def test_closer_birthday_settles_two_people_of_one_name(self) -> None:
         known_person.set(KnownPerson("試験花子", "1998-04-05"))
         others = _person(8, birthday="1990-04-05")
         pages = {_search(HANAKO): {"results": [_hit(8), _hit(7)]}, _detail(8): others, _detail(7): _person()}
@@ -196,12 +196,13 @@ class TestFetch:
         meta = await crawler.fetch("試験花子")
         assert meta is not None and meta.provider_ids == {"tmdb": "7"}
 
-    async def test_known_id_of_someone_else_is_not_used(self) -> None:
-        known_site_ids.set({"tmdb": "8"})
-        known_person.set(KnownPerson("試験花子", "1998-04-05"))
-        pages = {_detail(8): _person(8, birthday="1980-04-05"), _search(HANAKO): {"results": []}}
-        crawler, requested = _crawler(pages)
-        assert await crawler.fetch("試験花子") is None and requested == list(pages)
+    @pytest.mark.parametrize(("birthday", "found"), [("1998-04-05", "7"), ("1998-04-06", None), (None, None)])
+    async def test_generic_alias_needs_the_same_birthday(self, birthday: str | None, found: str | None) -> None:
+        known_person.set(KnownPerson("試験花子", "1998-04-05", frozenset({"Hanako"})))
+        person = _person(name="Hanako", also_known_as=[], birthday=birthday)
+        crawler, _ = _crawler({_search("Hanako"): {"results": [_hit(7, "Hanako")]}, _detail(7): person})
+        meta = await crawler.fetch("Hanako")
+        assert (meta.provider_ids["tmdb"] if meta else None) == found
 
     async def test_generic_alias_without_a_known_birthday_sends_nothing(self) -> None:
         known_person.set(KnownPerson("試験花子", None, frozenset({"Hanako"})))

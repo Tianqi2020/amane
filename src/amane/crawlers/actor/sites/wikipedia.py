@@ -216,12 +216,16 @@ class WikipediaActorCrawler(ActorCrawler):
             return None
         hits = await self._wikidata_search(name)
         spare: tuple[str, dict[str, Any], str | None] | None = None  # (fork) 本人但没有词条的条目
+        distant: tuple[str, dict[str, Any], str | None] | None = None  # (fork) 生日差得多的: 没有别的候选时才用
         # 逐候选校验实体 (描述 / P106 职业), 并要求名字相符.
         for qid, desc in hits.matched.items():
             entity = await self._entity_data(qid)
             if entity is None:
                 continue
             if _is_av_entity(entity) and _name_matches(entity, name) and _may_be_her(entity, name):
+                if _is_distant(entity):  # (fork)
+                    distant = distant or (qid, entity, desc)
+                    continue
                 if has_entry(entity) and (spare is None or _same_person(spare[1], entity)):
                     if (meta := await self._confirmed(name, qid, entity, desc)) is not None:
                         return meta
@@ -231,7 +235,8 @@ class WikipediaActorCrawler(ActorCrawler):
             return found
         if spare is None and not hits.matched and hits.error is not None:  # (fork) 有语言没查成, 不能当作没有这个人
             raise hits.error
-        return await self._confirmed(name, *spare) if spare else None
+        last = spare or distant
+        return await self._confirmed(name, *last) if last else None
 
     async def _confirmed(self, name: str, qid: str, entity: dict[str, Any], desc: str | None) -> ActorMetadata | None:
         """(fork) 生日对不上的不是她 (``actor/known_person.py``); 条目没写生日的以词条信息框为准."""
@@ -255,8 +260,9 @@ class WikipediaActorCrawler(ActorCrawler):
             and _may_be_her(e, name)
             and (spare is None or (has_entry(e) and _same_person(spare, e)))
         ]
+        named.sort(key=lambda item: _is_distant(item[1]))
         sure = [(qid, e) for qid, e in named if _is_av_entity(e)]
-        for qid, entity in sorted(sure, key=lambda item: not has_entry(item[1])):
+        for qid, entity in sorted(sure, key=lambda item: (_is_distant(item[1]), not has_entry(item[1]))):
             if (meta := await self._confirmed(name, qid, entity, hits.others[qid])) is not None:
                 return meta
         unsure = [(qid, e) for qid, e in named if not _is_av_entity(e) and has_entry(e) and may_be_person(e)]
@@ -430,6 +436,10 @@ def _may_be_her(entity: dict[str, Any], name: str) -> bool:
     """(fork) 条目写明的生日排除得了的不取词条; 没写的留给 ``_confirmed``."""
     birthday = _claim_time(entity, "P569")
     return birthday is None or current_person().may_be(name, birthday)
+
+
+def _is_distant(entity: dict[str, Any]) -> bool:
+    return current_person().is_far(_claim_time(entity, "P569"))
 
 
 def _is_av_entity(entity: dict[str, Any]) -> bool:

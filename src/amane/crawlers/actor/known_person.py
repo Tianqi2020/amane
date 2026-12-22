@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from ..parsing import is_same_name
 
 FAR_YEARS = 5
-"""生日普遍不真实, 名字够具体时只有年份差到这么多才算另一个人 (与身份核对的 ``BIRTHDAY_CONTRADICTION_YEARS`` 同值)."""
+"""年份差到这么多的候选排在后面 (与身份核对的 ``BIRTHDAY_CONTRADICTION_YEARS`` 同值)."""
 
 
 @dataclass(frozen=True)
@@ -31,18 +31,16 @@ class KnownPerson:
         return self.birthday is not None or not self._is_generic_alias(name)
 
     def is_far(self, birthday: str | None) -> bool:
-        """生日差到不可能是同一人."""
+        """生日差得多, 有别的候选时先用别的. 生日普遍不真实, 全名相同时不能只凭它排除 (用户 12-22 定)."""
         gap = _years_apart(self.birthday, birthday)
         return gap is not None and gap >= FAR_YEARS
 
     def may_be(self, name: str, birthday: str | None) -> bool:
-        """按 ``name`` 找到的档案, 生日是 ``birthday``, 可不可能是她. 通用别名要生日完全相同; 展示名本身是通用名的要同一年;
-        其余的名字只排除差 ``FAR_YEARS`` 年以上的. 任一方没有生日时后两种放行, 交给身份核对."""
+        """按 ``name`` 找到的档案, 生日是 ``birthday``, 可不可能是她. 通用别名要生日完全相同; 展示名本身是通用名的要同一年
+        (任一方没有生日时放行); 其余的名字不凭生日排除, 交给身份核对."""
         if self._is_generic_alias(name):
             return self.birthday is not None and birthday == self.birthday
-        if name in self.generic_names:
-            return not _years_apart(self.birthday, birthday)
-        return not self.is_far(birthday)
+        return name not in self.generic_names or not _years_apart(self.birthday, birthday)
 
 
 known_person: ContextVar[KnownPerson | None] = ContextVar("actor_known_person", default=None)
