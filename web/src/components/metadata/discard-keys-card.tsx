@@ -1,7 +1,13 @@
 import { Badge, Button, Card, Group, Stack, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  ExportKeysModal,
+  ImportKeysModal,
+  RetirePacksModal,
+} from "@/components/metadata/discard-key-dialogs";
 import {
   deleteDiscardKeyMutation,
   listDiscardKeysOptions,
@@ -31,7 +37,8 @@ export function DiscardKeysCard() {
       }),
   });
   const items = data?.items ?? [];
-  if (items.length === 0) return null;
+  const [retiring, setRetiring] = useState<string | null>(null);
+  const [transfer, setTransfer] = useState<"export" | "import" | null>(null);
 
   async function handleDelete(id: string) {
     const ok = await confirm({
@@ -45,7 +52,22 @@ export function DiscardKeysCard() {
   return (
     <Card withBorder radius="md" p="md">
       <Stack gap="xs">
-        <Title order={5}>{t("discardKeys.title")}</Title>
+        <Group justify="space-between" align="center">
+          <Title order={5}>{t("discardKeys.title")}</Title>
+          <Group gap="xs">
+            <Button
+              size="compact-xs"
+              variant="light"
+              disabled={items.length === 0}
+              onClick={() => setTransfer("export")}
+            >
+              {t("discardKeys.export")}
+            </Button>
+            <Button size="compact-xs" variant="light" onClick={() => setTransfer("import")}>
+              {t("discardKeys.import")}
+            </Button>
+          </Group>
+        </Group>
         <Text size="xs" c="dimmed">
           {t("discardKeys.note")}
         </Text>
@@ -68,6 +90,11 @@ export function DiscardKeysCard() {
               <Text size="xs" style={{ flex: 1 }}>
                 {t("discardKeys.packs", { count: key.packs ?? 0 })}
               </Text>
+              {(key.packs ?? 0) > 0 && (
+                <Button size="compact-xs" variant="subtle" onClick={() => setRetiring(key.id)}>
+                  {t("discardKeys.retire.title")}
+                </Button>
+              )}
               <Button
                 size="compact-xs"
                 variant="subtle"
@@ -81,6 +108,9 @@ export function DiscardKeysCard() {
           );
         })}
       </Stack>
+      {retiring !== null && <RetirePacksModal keyId={retiring} onClose={() => setRetiring(null)} />}
+      {transfer === "export" && <ExportKeysModal onClose={() => setTransfer(null)} />}
+      {transfer === "import" && <ImportKeysModal onClose={() => setTransfer(null)} />}
     </Card>
   );
 }

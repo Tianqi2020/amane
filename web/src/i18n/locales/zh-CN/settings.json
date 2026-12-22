@@ -4268,6 +4268,23 @@
     "deleteTitle": "删除钥匙",
     "deleteBody": "删除钥匙 {{id}}. 如果 115 上还有用它加密的旧包, 删掉后软件解不开. 继续?",
     "packs_other": "{{count}} 个包",
-    "packs": "{{count}} 个包"
+    "packs": "{{count}} 个包",
+    "cancel": "取消",
+    "export": "导出钥匙",
+    "import": "导入钥匙",
+    "importFile": "选择导出文件 (.rar)",
+    "imported": "已导入 {{keys}} 把钥匙, 补了 {{packs}} 条包登记",
+    "retire": {
+      "title": "退役包",
+      "submit": "退役",
+      "all": "全选",
+      "warning": "请先确认 115 上已删除这些包. 退役后这把钥匙可以删掉, 删掉后这些包解不开.",
+      "confirm": "输入要退役的包数 ({{total}}) 确认"
+    },
+    "master": {
+      "label": "主密钥",
+      "file": "选择文件",
+      "note": "主密钥请在 Vaultwarden 生成并保存, 程序不保留."
+    }
   }
 }

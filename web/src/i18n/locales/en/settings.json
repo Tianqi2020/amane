@@ -4297,6 +4297,23 @@
     "deleteTitle": "Delete key",
     "deleteBody": "Delete key {{id}}. Older packs on 115 encrypted with it can no longer be opened by the app. Continue?",
     "packs_one": "{{count}} pack",
-    "packs_other": "{{count}} packs"
+    "packs_other": "{{count}} packs",
+    "cancel": "Cancel",
+    "export": "Export keys",
+    "import": "Import keys",
+    "importFile": "Choose export file (.rar)",
+    "imported": "Imported {{keys}} keys, added {{packs}} pack records",
+    "retire": {
+      "title": "Retire packs",
+      "submit": "Retire",
+      "all": "Select all",
+      "warning": "Confirm these packs are already deleted on 115 first. After retiring, the key can be deleted and these packs can no longer be opened.",
+      "confirm": "Type the number of packs ({{total}}) to confirm"
+    },
+    "master": {
+      "label": "Master key",
+      "file": "Choose file",
+      "note": "Generate and keep the master key in Vaultwarden; the app does not store it."
+    }
   }
 }
