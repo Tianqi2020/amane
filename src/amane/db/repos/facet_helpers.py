@@ -16,7 +16,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_identity_rules import FEMALE_CAST_EVIDENCE  # (fork)
-from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names, live_web_cast_lists
+from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names
+from ...aggregate.given_name import web_credits  # (fork)
 from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language, NameKind
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
@@ -1925,9 +1926,9 @@ async def clean_actor_names(
     )
     resolved: list[tuple[str, str, list[str], Actor | None]] = []
     merged = await merged_actor_names(session, meta.id)  # (fork)
-    # (fork) 同片网上来源 (不含旧 NFO) 名单里别的名字: 泛称署名靠它定人 (``generic_witness``)
+    # (fork) 同片网上来源 (不含旧 NFO) 名单里别的署名: 泛称署名靠它定人 (``generic_witness``)
     heads = {split_actor_aliases(raw)[0] for raw in raw_names}
-    web_names = {split_actor_aliases(n)[0] for names in live_web_cast_lists(meta.raw or {}) for n in names} - heads
+    credited = web_credits(meta.raw or {})
     for raw in raw_names:
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
@@ -1935,8 +1936,11 @@ async def clean_actor_names(
         # (fork) 「（仮）」「（20歳）」之类注记不是写法, 不定人、不进别名
         aliases = [a for a in aliases if not is_note_word(a)]
         # (fork) 这部片里被演员合并并掉的写法先归给合并成的演员 (``actor_merge_memory``); 括号里的别的写法帮共用的别名定人,
-        # 没有括号时共用的写法看同片别的来源写的名字.
-        co_names = aliases or [w for w in [await generic_witness(session, name, web_names, heads - {name})] if w]
+        # 没有括号时先看别的来源给同一个写法加的括号, 再看同片别的来源写的名字.
+        co_names = aliases or [s for credit in credited if credit[0] == name for s in credit[1:] if s not in heads]
+        if not co_names:
+            others = [credit for credit in credited if credit[0] not in heads]
+            co_names = [w for w in [await generic_witness(session, name, others, heads - {name})] if w]
         actor = (
             await resolve_actor_by_name(session, merged[name], create=False) if name in merged else None
         ) or await resolve_actor_by_name(
