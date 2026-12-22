@@ -1949,8 +1949,7 @@ async def clean_actor_names(
         if (
             actor is not None
             and name not in merged
-            and not co_names
-            and await weak_alias_unbacked(session, actor, name, meta.number, str(meta.release or ""))
+            and await weak_alias_unbacked(session, actor, name, meta.number, str(meta.release or ""), co_names)
         ):  # (fork) 太短的别名、她的页面都不支持这部片: 不归她, 以署名本身建实体
             actor = None
             if name not in legacy_only and not dry_run:
