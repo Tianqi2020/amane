@@ -305,12 +305,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await self._recheck_survivor(name)
             return result
         withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
-        for _ in range(MAX_SELF_RECHECKS):  # 重核时也可能合并或改名: 再核, 直到不变
-            now = set(await self._repo.get_actor_film_numbers(payload.actor_id))
-            if after is None or not (after.name != name or withdrawn or now != films):
-                break
+        merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
+        if after.name != name or withdrawn or merged:
             reason = "renamed" if after.name != name else "fields withdrawn" if withdrawn else "films merged"
-            name, films, withdrawn = after.name, now, False
             await self._recheck_offline(payload.actor_id, reason)
             after = await self._repo.get_actor(payload.actor_id)
         if after is None or await self._identity_verdicts(payload.actor_id) == verdicts:
@@ -346,13 +343,21 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         }
 
     async def _recheck_offline(self, actor_id: int, reason: str) -> TaskResult[ActorScrapeResult] | None:
-        current().info("actor rechecked offline", recheck_actor_id=actor_id, reason=reason)
-        again = await self._scrape(ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True))
-        if not again.success:
-            current().warning(
-                "actor offline recheck failed", recheck_actor_id=actor_id, reason=reason, error=again.error
-            )
-            return None
+        """用库里快照重核一位; 重核时又并入了别人 (影片变了) 的再核, 最多 ``MAX_SELF_RECHECKS`` 次."""
+        films = set(await self._repo.get_actor_film_numbers(actor_id))
+        again: TaskResult[ActorScrapeResult] | None = None
+        for _ in range(MAX_SELF_RECHECKS):
+            current().info("actor rechecked offline", recheck_actor_id=actor_id, reason=reason)
+            again = await self._scrape(ActorScrapePayload(actor_id=actor_id, offline=True, no_organize=True))
+            if not again.success:
+                current().warning(
+                    "actor offline recheck failed", recheck_actor_id=actor_id, reason=reason, error=again.error
+                )
+                return None
+            now = set(await self._repo.get_actor_film_numbers(actor_id))
+            if now == films or await self._repo.get_actor(actor_id) is None:
+                break
+            films, reason = now, "films merged"
         return again
 
     async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
