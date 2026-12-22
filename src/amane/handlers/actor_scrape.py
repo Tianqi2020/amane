@@ -652,8 +652,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             # 作品表分页的站 (minnano / javdb) 为覆盖库里最早一部影片的日期多翻页 (最多 ``MAX_EXTRA_FILM_PAGES`` 页, 见 crawlers/actor/base.py)
             own_films = await self._repo.get_actor_film_refs(actor.id or payload.actor_id)
             film_window_start.set(own_films.dates[0] if own_films.dates else None)
-        # (fork) wikidata 按编号查人: 把库里已知的 Q 号 / FANZA 女优编号交给它 (没有编号它不发请求)
-        if SiteName.WIKIDATA in (*sites, *deferred) and actor.id is not None:
+        # (fork) 按编号查人的站 (wikidata、tmdb): 把库里已知的编号交给它们
+        if {SiteName.WIKIDATA, SiteName.TMDB}.intersection((*sites, *deferred)) and actor.id is not None:
             known_site_ids.set(known_ids_for(actor.provider_ids, await self._repo.get_actor_site_ids(actor.id)))
 
         await _fetch_phase(sites)
@@ -1591,7 +1591,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
 
 def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str, Collection[str]]) -> dict[str, str]:
-    """(fork) 这位演员已知的站点编号 (给 wikidata 查人): ``wikidata`` 的 Q 号与 ``fanza`` 女优编号.
+    """(fork) 这位演员已知的站点编号 (给 wikidata 与 tmdb 查人): ``wikidata`` 的 Q 号、``fanza`` 女优编号与 ``tmdb`` 人物编号.
 
     FANZA 编号先取演员档案里记的 (取自 wikipedia 快照的 P9781), 没有再取影片署名里 DMM 给的 (只有一个编号才用: 两个以上是实体里混了同名的人);
     r18dev 的编号对应没逐一核对, 不用."""
@@ -1605,6 +1605,8 @@ def known_ids_for(provider_ids: Mapping[str, str] | None, site_ids: Mapping[str,
         fanza = next(iter(dmm)) if len(dmm) == 1 else None
     if fanza:
         out["fanza"] = fanza
+    if tmdb := normalize_id("tmdb", (provider_ids or {}).get("tmdb")):
+        out["tmdb"] = tmdb
     return out
 
 

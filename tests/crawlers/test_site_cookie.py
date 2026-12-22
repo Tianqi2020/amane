@@ -74,8 +74,8 @@ class _FakeWeb:
 
 def _factory(web: _FakeWeb, names: list[str], tmp_path: Path, **overrides: Any) -> CrawlerFactory:
     configs = {
-        # (fork) api_user: stash-box 来源缺用户名不发请求.
-        name: SiteConfig(cookie=dict(_SENTINEL), api_token="test-token", api_user="test-user", **overrides)
+        # (fork) stash-box 来源缺用户名、tmdb 令牌不是三段式时不发请求.
+        name: SiteConfig(cookie=dict(_SENTINEL), api_token="test.api.token", api_user="test-user", **overrides)
         for name in names
     }
     return CrawlerFactory(HttpClient(web=web), configs, data_dir=tmp_path)  # type: ignore[arg-type]
