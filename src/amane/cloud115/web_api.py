@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -223,6 +225,21 @@ def _cookie_header(cookies: Mapping[str, str]) -> str:
     return "; ".join(f"{name}={value}" for name, value in cookies.items())
 
 
+@dataclass(frozen=True, slots=True)
+class RawReply:
+    status: int
+    content: bytes
+    cookies: dict[str, str]
+    """应答头下发的 cookie."""
+
+    def json(self) -> dict[str, Any]:
+        try:
+            body: object = json.loads(self.content)
+        except ValueError:
+            body = None
+        return check(body, status=self.status)
+
+
 async def request_json(
     http: AsyncSession[Any],
     method: str,
@@ -301,10 +318,8 @@ class WebApi:
         try:
             return await self._send(method, url, params, data)
         except LoginLost:
-            if self._relogin is None:
+            if not await self.relogin():
                 raise
-            relogin, self._relogin = self._relogin, None
-            self._cookie = _cookie_header((await relogin()).cookies)
         await self._pace()
         return await self._send(method, url, params, data)
 
@@ -321,6 +336,46 @@ class WebApi:
         self, method: str, url: str, params: Mapping[str, object] | None, data: Mapping[str, object] | None
     ) -> dict[str, Any]:
         return await request_json(self._http, method, url, params=params, data=data, headers={"cookie": self._cookie})
+
+    async def raw(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, object] | None = None,
+        data: Mapping[str, object] | bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> RawReply:
+        """传输接口用: 与其他请求共用间隔与登录信息, 应答不解析 (部分应答是密文)."""
+        await self._pace()
+        try:
+            response = await self._http.request(
+                "POST" if method == "POST" else "GET",
+                url,
+                params={key: str(value) for key, value in params.items()} if params else None,
+                data=data if data is None or isinstance(data, bytes) else {k: str(v) for k, v in data.items()},
+                headers={**_HEADERS, **(headers or {}), "cookie": self._cookie},
+                timeout=_TIMEOUT,
+            )
+        except RequestException as exc:
+            raise Unreachable(f"连不上 115: {type(exc).__name__}") from None
+        return RawReply(response.status_code, response.content, dict(response.cookies))
+
+    async def relogin(self) -> bool:
+        """登录失效后重新登录一次; 没有保存账号密码或已经试过时返回 ``False``."""
+        if self._relogin is None:
+            return False
+        relogin, self._relogin = self._relogin, None
+        self._cookie = _cookie_header((await relogin()).cookies)
+        return True
+
+    @property
+    def user_id(self) -> str:
+        return self._user_id
+
+    @property
+    def http(self) -> AsyncSession[Any]:
+        return self._http
 
     async def account(self) -> Account:
         nav = await self._get(_MY, params={"ct": "ajax", "ac": "nav"})

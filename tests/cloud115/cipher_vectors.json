@@ -1,0 +1,31 @@
+{
+ "request": [
+  "{\"pickcode\":\"abc0123456789xyz\",\"user_id\":\"100001\"}",
+  "{\"pickcode\":\"abc0123456789xyz\",\"user_id\":\"100001\"}!",
+  "{\"pickcode\":\"abc0123456789xyz\",\"user_id\":\"100001\"}!!",
+  "{\"pickcode\":\"abc0123456789xyz\",\"user_id\":\"100001\"}!!!",
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ ],
+ "request_out": [
+  "FVK3Vd1vOJ4utO0r41SQyNQyHtyawV0bC08IO9Y+TWpMPhRMp4h5bDtjwcAUgjGEDBHkkOaLcHSZPx3N60u/h781ywiST0kqIsqEStAOcNVkItyHcF9Mr9ZyDE3JgM4emEt0MzOiVWFCeIkJVis3freGwZTSpI4OP+GXiHYiqew=",
+  "GzQvy2+T+wmrN+Ty7FkkrGEbD0wg/lpLKSB5gnNRUEdfUSK2Z+ScrHGtB1qUVjfr3Im5PQs7gvcgqDcH4bMVK0rb8ooeRmPUJocJAdhSdkFjO5898UYWfH0bmO0FLSWNWLqWUjLBTF33F7BkNoPN9VotPqAWq2ysNb3vBu2cBxI=",
+  "Ra3aCuoExBNR6UeVxAOW3mGkhymKgU1SBc15CLZBn4ckjOcb1Hd/PE+r8WlHv5a1/9X8XgGC+BV3QB6/yDin14MIpeqdVE6xixCSYkGikFvRaRtFO8VCRIBopz7g/Ct+173RsQ0/vpRKMvCaf1hqdAzsUFHR4XL53sUTLJ+uomA=",
+  "WXJVMj/NyXbUOvu7PlX0muZawkr4ZZBJJQsJbMa1KiEnT34kh0V23lftmjXZUoWOdWvbLEff8MMz4+dG/ZtXSAJm8XkfR5bjRdu4rxND+t8Vr8ka/sAaKeV97xfuhF7kejRfQH8Z0pr0DoZdiYZUEvlEOR7XOeHJudrWgtM//90=",
+  "JcK9vQ7VyeR4sPK4ZWpaG9MbCZ0zbabTSvo43F/1ftrR86tISan2fzN8GXzmx9fdYat5OiGRm+MsKGxS0Vj5b0/Tn8ZM7F/DwpaxTdcFOWa2vrKUFyDagAEgA/Pr6FzXl4cVfMn7JGjA34/+Zm7EZCvqh4F3mYzgaFYqwZGpYCoCCsTtBQPMNtgYAgwqN8AwsiJmXhODghHcE0GivAN5PBWr+WzlD7we3GKTfiV16tPp8WUAcG+ZGDGOlZIMj+l6ZzmAyno8VTtdrHdjvM/qTaPybPxQISC/4GtvdOdstNtMaOkjKiXDcQNcj5SZvv5TabTknMEbklY5cJ+S//riVxapMocclx/PutbSSvBy1MxhRBkymBsHZLVJcR8YYwHyEdS8788seyx3WXezxKvpURwTjmt+LBvQMgt/vqWkKSGyAJhb/S+i7FbuRluWV3yZZacxGcSnscprQROkFYpKELi1/cq7MmcETsFQPlcFgiUjExFs+KZdwFWgFX/QRQkz"
+ ],
+ "form": [
+  "a=1&b=2&filename=%E7%A4%BA%E4%BE%8B",
+  "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ ],
+ "form_out": [
+  "f76841bbcd467488891064149165f7cab2ee88451a6702d7244a66ff9f99059c8b366dc8317c22eac56a6a4eb9e64296",
+  "8bf486c8795f5b8147757c2145be7790ac38ccb80a2164db9af1108db5c94703"
+ ],
+ "k_ec": "HQMOgKF43O7OzaN33hKNAHMAAAAA8VNljtndz1WuYe1G6hIaHPyBAAEAAACWHoRq",
+ "sig": "B4009CFC417560399859B90924355A2CE698DDBF",
+ "token": "21fc49befa15cb3e27ff8ccf529b7833",
+ "token2": "3deb32b7c86a84f51f3d4cebbc6783fe",
+ "resp_zero": "10b0ef7823849e8bb9c4b6124a42406ecb7a99168266abed3c97490c9cd71ab1aa690e1cbdad4e9212d84cb46980d6d7faa167b4bfe8a7b51fc0fb67d854f482",
+ "resp_pkcs": "10b0ef7823849e8bb9c4b6124a42406ecb7a99168266abed3c97490c9cd71ab1aa690e1cbdad4e9212d84cb46980d6d769773016a9bd973e5bf63e8834154229",
+ "body": "{\"status\": 2, \"pickcode\": \"abc\", \"statusmsg\": \"ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok \"}"
+}
