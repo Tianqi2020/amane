@@ -172,8 +172,8 @@ async def test_page_name_that_is_another_actor_goes_to_merge_review(repo: Reposi
     ("page", "others", "proposed"),
     [
         pytest.param(
-            ActorMetadata(name="乙葉ののか", aliases=["えりか"], film_numbers=["ZZZ-001"]),
-            {"えりか": ("X-1", []), "上坂めい": ("X-2", ["えりか"]), "葉山めい": ("X-3", ["えりか"])},
+            ActorMetadata(name="乙葉ののか", aliases=["北川えりか"], film_numbers=["ZZZ-001"]),
+            {"上坂めい": ("X-2", ["北川えりか"]), "葉山めい": ("X-3", ["北川えりか"])},
             set[str](),
             id="只靠只写名的共用别名连到别人: 不提",
         ),
@@ -194,7 +194,7 @@ async def test_page_name_that_is_another_actor_goes_to_merge_review(repo: Reposi
 async def test_cast_name_merge_needs_a_sound_link_and_films(
     repo: Repository, page: ActorMetadata, others: dict[str, tuple[str | None, list[str]]], proposed: set[str]
 ) -> None:
-    """(fork) javstash 别名里的「えりか」挂在十几位演员身上: 和 sougouwiki 艺名合并同一口径, 只靠共用别名 / 短假名连上的不提待审,
+    """(fork) 页面别名里的「北川えりか」挂在好几位演员身上: 和 sougouwiki 艺名合并同一口径, 只靠共用别名 / 短假名连上的不提待审,
     对方没有作品的也不提."""
     cast_name = page.aliases[0] if page.aliases else page.name
     assert cast_name is not None
@@ -219,6 +219,21 @@ async def test_cast_name_merge_needs_a_sound_link_and_films(
         rows = (await session.exec(select(FacetDedupReview))).all()
     got = {n for r in rows if r.source is FacetDedupSource.CAST_NAME for n in r.names} - {"元木小夜"}
     assert got == proposed
+
+
+async def test_short_kana_credit_is_no_evidence_and_proposes_nothing(repo: Repository) -> None:
+    """(用户 12-21 第 2 轮) 名单里只写名的短假名 (えりか) 同名的人多: 不算影片侧佐证, 页面不采用, 也不提合并."""
+    cast = {"javbus": {"actors": [{"name": "えりか", "gender": "female"}]}}
+    actor_id = await _actor(repo, "元木小夜", "HUNT-784", gender=ActorGender.FEMALE, raw=cast)
+    await _actor(repo, "えりか", "X-1", gender=ActorGender.FEMALE)
+    page = ActorMetadata(name="乙葉ののか", aliases=["えりか"], film_numbers=["ZZZ-001"])
+    factory = _Factory({"minnano": _Crawler(page)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    [record] = await repo.list_actor_identity_records(actor_id)
+    assert record.status != "accepted" and "cast_matched_numbers" not in record.detail
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview))).all()
+    assert not [r for r in rows if r.source is FacetDedupSource.CAST_NAME]
 
 
 async def test_no_cast_evidence_still_holds_a_page_with_a_different_name(repo: Repository) -> None:

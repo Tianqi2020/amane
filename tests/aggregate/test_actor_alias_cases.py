@@ -20,6 +20,7 @@ from amane.aggregate.actor_identity import (
     FilmRefs,
     PageClaim,
     SiteStatus,
+    assess_film_overlap,
     build_film_refs,
     identity_key,
     merge_actor_checked,
@@ -284,3 +285,12 @@ class TestSymmetricPageClaims:
             page_claims={"avbase": [PageClaim(2, "乙野みく", True)]},
         )
         assert [(site, claim.actor_id) for site, claim in resolution.same_person_claims] == [("avbase", 2)]
+
+
+def test_generic_credit_is_not_cast_evidence() -> None:
+    """影片署名是只有名的短假名 (ひな), 页面主名也是它: 同名的人多, 不算影片侧佐证; 全名照算."""
+    refs = _refs(["AAA-001"], cast_hits={"ひな": ["AAA-001"], "永井みひな": ["AAA-001"]})
+    generic = assess_film_overlap(ActorMetadata(name="ひな", film_numbers=_others("ZZZ", 5)), refs)
+    assert generic.evidence is not Evidence.CONFIRMED
+    full = assess_film_overlap(ActorMetadata(name="永井みひな", film_numbers=_others("ZZZ", 5)), refs)
+    assert full.evidence is Evidence.CONFIRMED

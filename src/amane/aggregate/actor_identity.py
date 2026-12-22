@@ -332,7 +332,10 @@ def _cast_hit_numbers(meta: ActorMetadata, refs: FilmRefs) -> tuple[str, list[st
     page = {
         key: name
         for name in (meta.name, meta.current_name, *meta.aliases)
-        if name and (key := identity_key(name)) and (name in (meta.name, meta.current_name) or _long_alias(name))
+        if name
+        and (key := identity_key(name))
+        and (name in (meta.name, meta.current_name) or _long_alias(name))
+        and not is_generic_name(name)  # (fork, 用户 12-21 第 2 轮) 署名「ひな」与页面「ひな」同名不证明同一人
     }
     hits = {key: numbers for key, numbers in refs.cast_hits if key in page}
     if not hits:
