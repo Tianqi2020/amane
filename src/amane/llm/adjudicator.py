@@ -396,7 +396,7 @@ class _BaseAdjudicator:
         key = signature.key(system, user)
         if scope is None or not scope.force:
             try:
-                kept = await store.get_current(key)
+                kept = await store.get_current(key) or await store.get_same_line(signature, system, user)
             except Exception:
                 logger.warning("llm ruling lookup failed", number=number, exc_info=True)
                 kept = None
@@ -577,8 +577,8 @@ def call_signature(config: NfoImportConfig) -> CallSignature:
 
     两种方式都没有设温度、种子、思考开关等参数 (用服务端默认), 参数里只记会换掉作答方的接口地址.
     接口地址可能带凭据 (``user:pass@``、``?key=``): 落库的只留去掉这些后的地址, 原值只以摘要进键; 不含 api_key.
-    设置里的模型名若是别名 (如 ``opus``), 别名改指新模型后仍复用旧答复 (``model_resolved`` 记了实际作答的模型);
-    换模型后要重判, 用审核页「重试」或刮削载荷 ``readjudicate``.
+    设置里的模型名是别名 (``opus``、``claude-opus-latest``) 时, 别名改指新型号后仍复用旧答复 (``model_resolved`` 记了实际作答的模型),
+    同一档换型号也一样 (``RulingStore.get_same_line``); 要重判, 用审核页「重试」或刮削载荷 ``readjudicate``.
     """
     if config.provider is NfoLlmProvider.CLAUDE_CLI:
         return CallSignature(model=f"claude_cli/{config.model or 'default'}")
