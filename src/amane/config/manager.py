@@ -142,7 +142,8 @@ LANG_METADATA_FIELD_SET: frozenset[MetadataField] = frozenset(
 )
 
 # json_schema_extra 需要 JsonValue 兼容类型, 使用 list[Any] 避免 pyright invariance 问题
-_SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB, SiteName.JAVSTASH, SiteName.STASHDB]  # (fork) stash-box 来源
+# (fork) stash-box 来源与 TMDB
+_SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB, SiteName.JAVSTASH, SiteName.STASHDB, SiteName.TMDB]
 # (fork) stash-box 站点规则要求 User-Agent 带用户名, 只有这两站显示 api_user.
 _SITES_WITH_API_USER: list[Any] = [SiteName.JAVSTASH, SiteName.STASHDB]
 # 有「登录窗口」(profile.login_form) 的站才显示登录账号密码. x-visible-keys 只能是写死的列表, 新站声明 login_form 时同步加到这里
@@ -152,8 +153,8 @@ _SITES_WITH_LOGIN_FORM: list[Any] = [
     SiteName.JAVDB,
     SiteName.FC2PPVDB,
 ]  # (fork) fc2ppvdb = fc2cmadb.com 登录窗口
-# 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
-_SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
+# 只在消费该字段的站点卡片展示.
+_SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA, SiteName.TMDB]  # (fork) TMDB 按同一顺序取简介
 # (fork) 上游 PR #921 同名常量: 番号分卷有独立剧照的站点.
 _SITES_WITH_VARIANT_STILLS: list[Any] = [SiteName.DMM]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
@@ -973,7 +974,7 @@ class SiteConfig(SettingsModel):
     )
     """座位对全部来源通用 (名称不绑定维基), 当前取值集合来自维基支持的词条版本.
 
-    只决定取哪一版维基词条正文, 不减少 Wikidata 的检索语言; 留空则回退默认优先级; 只有 WikipediaActorCrawler 读取.
+    只决定取哪一版维基词条正文, 不减少 Wikidata 的检索语言; 留空则回退默认优先级; 由 WikipediaActorCrawler 与 (fork) TmdbActorCrawler 读取.
     """
 
     @field_validator("languages")
@@ -1048,6 +1049,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AV_LEAGUE: {"use_proxy": True, "rate_limit": 0.1, "jitter_seconds": 20, "max_concurrency": 1},
     # (fork) wikidata 公开 API 直连可达, 礼貌限速约每秒一次 (主机门也限相邻请求 >= 1 秒); 一位演员最多 2 次请求, 只在已知编号时才发.
     SiteName.WIKIDATA: {"use_proxy": False, "rate_limit": 1.0},
+    # (fork) TMDB 官方接口直连可达, 站方上限约每秒 40 次; 一位演员 1 到 5 次 (按编号 1 次, 按名字搜 1 次加逐个核对).
+    SiteName.TMDB: {"use_proxy": False, "rate_limit": 4.0},
     # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 最小间隔 3 秒), 约每 5 秒一次.
     SiteName.AVWIKI_PERFECT: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) javtrailers 直连可达 (Cloudflare 代理, 无挑战页), 约每 5 秒一次.
@@ -3300,9 +3303,9 @@ class MediaServerConfig(SettingsModel):
 LEGACY_SEEN_PROFILE_SITES: list[str] = [
     str(s)
     for s in default_profile_sites(ACTOR_PROFILE_SITES)
-    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM)
+    if s not in (SiteName.AV_LEAGUE, SiteName.WIKIDATA, SiteName.DMM, SiteName.TMDB)
 ]
-"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
+"""本机制加入前的默认资料来源 (不含 ``av_league`` / ``wikidata`` / ``dmm`` / ``tmdb``); 之后新增默认站只改 ``ACTOR_PROFILE_SITES`` 注册, 不要动这份."""
 
 BirthdayTier = Literal["official", "personal", "agency", "dmm_profile", "high", "low", "wiki"]
 """生日来源档次名, 由高到低 (顺序与说明见 ``aggregate.actor_identity.BIRTHDAY_TIER_NAMES``)."""

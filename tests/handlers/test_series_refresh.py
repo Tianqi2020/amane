@@ -456,9 +456,11 @@ class _FakeImages:
         self.incomplete = incomplete
         self.fail = fail
         self.numbers: list[str] = []
+        self.dvd_covers: dict[str, list[str]] = {}
 
     async def fill(self, work: SeriesWork, *, pause: object = None) -> object:
         self.numbers.append(work.number)
+        self.dvd_covers[work.number] = work.dvd_covers
         if work.number in self.fail:
             raise OSError("disk full")
         status = self.results.get(work.number)
@@ -487,6 +489,32 @@ async def test_refresh_caches_images_and_counts_results(repo: Repository) -> Non
     assert result.success and result.result is not None
     assert images.numbers == ["A-1", "A-2", "A-3", "A-4"]
     assert (result.result.refreshed, result.result.images_cached, result.result.images_not_found) == (1, 1, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_passes_dvd_covers_of_the_origin(repo: Repository) -> None:
+    """下图时带上同编号商品与种类判定记下的原片的 DVD 封套候选; 没有商品编号的作品照常下图."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    title = "制服の彼女と過ごす放課後の長い長い物語"
+    source = _source()
+    source.list_works.return_value = [
+        SeriesWork(number="ABC-010", content_id="1abc00010", title=title, release="2020-01-01"),
+        SeriesWork(number="ABC-010BOD", content_id="1abc010bod", title=f"{title}（BOD）", release="2021-01-01"),
+        SeriesWork(number="A-1", title="別の作品"),
+    ]
+    images = _FakeImages({})
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+
+    result = await SeriesRefreshHandler(repo, factory, images).handle(SeriesRefreshPayload())  # type: ignore[arg-type]
+
+    assert result.success
+    jacket = "https://pics.dmm.co.jp/mono/movie/adult/1abc010/1abc010pl.jpg"
+    assert {number: jacket in urls for number, urls in images.dvd_covers.items()} == {
+        "ABC-010": True,
+        "ABC-010BOD": True,
+        "A-1": False,
+    }
 
 
 @pytest.mark.asyncio(loop_scope="function")

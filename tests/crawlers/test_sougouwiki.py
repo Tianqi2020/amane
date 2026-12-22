@@ -324,13 +324,14 @@ class TestRegistration:
     def test_registered_last_so_it_never_outranks_profile_sites(self) -> None:
         # (fork) javdatabase / avwiki_perfect 按约定追加在所有现有来源之后; sougouwiki 只提供名字、不给档案字段, 排在它们前面不影响字段取值.
         classes = actor_registry.classes()
-        assert classes[-7] is SougouWikiActorCrawler
-        assert [cls.profile().name for cls in classes[-6:]] == [
+        assert classes[-8] is SougouWikiActorCrawler
+        assert [cls.profile().name for cls in classes[-7:]] == [
             SiteName.JAVDATABASE,
             SiteName.AVWIKI_PERFECT,
             SiteName.JAVSTASH,  # (fork) stash-box 来源
             SiteName.STASHDB,
             SiteName.AV_LEAGUE,  # (fork) 第二个生日来源
+            SiteName.TMDB,  # (fork) 主要补简介, 只填空
             SiteName.WIKIDATA,  # (fork) 按编号查人, 低可信只填空
         ]
 

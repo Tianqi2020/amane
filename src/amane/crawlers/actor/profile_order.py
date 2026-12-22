@@ -2,7 +2,7 @@
 
 依据: 各站字段覆盖的定性差异 (不是统计): minnano 与 avbase 的生日、身高、三围、罩杯、出生地覆盖最全且限速只有秒级; javdatabase
 、av_league (生日 / 三围 / 出身, 第二个独立生日来源) 与 wikipedia 次之 (wikipedia 是简介的主要来源); avwiki_perfect 与 sougouwiki 主要补别名与少量字段, 限速更严; theporndb 只管欧美;
-wikidata 只按已知编号查, 生日 / 别名为低可信 (只填空), 放最后; javdb 几乎不提供档案字段 (主要给别名、头像) 且按账号限速最慢, 放最后, 并改为按需请求 (``actor_scraping.javdb_mode``).
+tmdb (主要补简介, 要令牌) 与 wikidata (只按已知编号查) 为低可信、只填空, 放最后; javdb 几乎不提供档案字段 (主要给别名、头像) 且按账号限速最慢, 放最后, 并改为按需请求 (``actor_scraping.javdb_mode``).
 
 ``dmm`` (女优档案: 官方档身高三围, 只按已知编号查、一位演员一次请求) 排最前: 生日以外的字段它的取值在同档同票时先到先得.
 
@@ -22,6 +22,7 @@ PROFILE_ORDER: tuple[SiteName, ...] = (
     SiteName.SOUGOUWIKI,
     SiteName.THEPORNDB,
     SiteName.JAVDB,
+    SiteName.TMDB,
     SiteName.WIKIDATA,
 )
 """实测排序: 资料量多到少, 同量按等待短到长; theporndb 只管欧美, 排在 javdb 之前."""
