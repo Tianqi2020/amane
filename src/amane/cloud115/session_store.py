@@ -1,4 +1,4 @@
-"""扫码得到的 115 登录信息: 存在数据目录的 ``cloud115/session.json`` (权限 0600), 不进设置、日志与任务记录.
+"""115 登录信息: 存在数据目录的 ``cloud115/session.json`` (权限 0600), 不进设置、日志与任务记录.
 
 该文件等同登录凭据, 不要拷贝或分享. 退出登录即删除它.
 """
@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import secrets
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +17,8 @@ from pathlib import Path
 from .api import Cloud115LoginApp, Session
 
 SESSION_FILE = "cloud115/session.json"
+DEVICE_FILE = "cloud115/device-id"
+_DEVICE_ID = re.compile(r"[0-9a-f]{40}")
 
 
 def session_path(data_dir: Path) -> Path:
@@ -87,3 +91,16 @@ def clear_session(data_dir: Path) -> bool:
     except FileNotFoundError:
         return False
     return True
+
+
+def device_id(data_dir: Path) -> str:
+    """账号密码登录时报给 115 的设备编号 (40 位十六进制), 首次使用时生成并保存. 固定不变, 115 才会把本机当成已信任的设备."""
+    path = data_dir / DEVICE_FILE
+    with contextlib.suppress(OSError, ValueError):
+        saved = path.read_text(encoding="ascii").strip()
+        if _DEVICE_ID.fullmatch(saved):
+            return saved
+    created = secrets.token_hex(20)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(created, encoding="ascii")
+    return created
