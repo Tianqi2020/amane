@@ -11,6 +11,7 @@ from amane.db.repos import LedgerEntry
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from fastapi import FastAPI
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -57,10 +58,10 @@ async def test_run_refused_while_disabled(client: AsyncClient, stop_worker: None
     assert (await client.post("javlibrary-sync/run")).status_code == 409
 
 
-async def test_run_enqueues_one_task_and_rejects_a_second(
-    client: AsyncClient, repo: Repository, stop_worker: None
-) -> None:
+async def test_run_enqueues_one_task_and_rejects_a_second(app: FastAPI, client: AsyncClient, repo: Repository) -> None:
     await _enable(client)
+    # 改设置会重建并启动 worker, 所以改完再停: 否则任务可能在断言之前就执行完.
+    await app.state.runtime.stop_workers(closing=False)
 
     first = await client.post("javlibrary-sync/run")
 
