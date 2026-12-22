@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,7 +17,16 @@ import structlog
 from ..utils.threads import in_thread
 from . import fsops
 from .journal import get_journal
-from .recycle import TrashBatchKind, is_reparse, last_ledger_time, read_manifest, remove_batch, store_refusal, tree_size
+from .recycle import (
+    TrashBatchKind,
+    batch_originals,
+    is_reparse,
+    last_ledger_time,
+    read_manifest,
+    remove_batch,
+    store_refusal,
+    tree_size,
+)
 from .rules import TRASH_DIRNAME
 
 logger = structlog.get_logger()
@@ -53,6 +63,7 @@ def purge_expired(
     retention_days: int,
     max_bytes: int,
     now: datetime | None = None,
+    keep: Callable[[list[str]], bool] | None = None,
 ) -> PurgeSummary:
     """清理 ``library_root`` 回收目录里到期或超出容量的删除批次.
 
@@ -77,6 +88,8 @@ def purge_expired(
     for child in children:
         manifest = read_manifest(child)
         if manifest is not None and manifest.kind is TrashBatchKind.DELETE:
+            if keep is not None and keep(batch_originals(child)):  # (fork) 里面有暂停处理的片: 不自动永久删除
+                continue
             batches.append((manifest.started_at, child))
     batches.sort(key=lambda item: (item[0], item[1].name))
 

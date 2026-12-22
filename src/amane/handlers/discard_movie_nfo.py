@@ -144,6 +144,9 @@ class DiscardMovieNfoHandler(TaskHandler[DiscardMovieNfoPayload, DiscardMovieNfo
         total = len(discarded)
         for index, metadata in enumerate(discarded):
             await self.report_progress(index, total, metadata.number)
+            if await self._repo.is_held(metadata.number):  # (fork) 暂停处理
+                result.held += 1
+                continue
             for item in await self._one(metadata, libraries):
                 self._add(result, item)
         await self.report_progress(total, total, "")

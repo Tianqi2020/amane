@@ -18,6 +18,7 @@ from ..cloud115.plan import build_plan
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.session_store import clear_session, load_session
 from ..cloud115.web_api import WebApi
+from ..db.holds import HoldListState
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -84,6 +85,7 @@ def _scan_result(report: ScanReport) -> Cloud115ScanResult:
 def _apply_result(report: ApplyReport, undo_batch: int | None) -> Cloud115ApplyResult:
     return Cloud115ApplyResult(
         batch=report.batch,
+        held=report.held,
         undo_batch=undo_batch,
         total=report.total,
         steps=report.steps,
@@ -196,6 +198,9 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         batch = self._batch_id()
         if batch is None:
             return TaskResult(False, error="整理必须作为任务运行 (批次号取任务 id)")
+        # (fork) 要动网盘上文件的流程: 暂停处理清单没就绪就不执行 (读不出来直接抛, 任务失败)
+        if (await self._ctx.repo.processing_hold_snapshot()).state is not HoldListState.READY:
+            return TaskResult(False, error="暂停处理清单还没初始化: 先导入清单或确认目前没有要暂停的")
         session = load_session(self._ctx.data_dir)
         if session is None:
             result = Cloud115ApplyResult(batch=batch, stopped=StopReason.NOT_LOGGED_IN.value)

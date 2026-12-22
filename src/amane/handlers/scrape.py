@@ -112,6 +112,7 @@ from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
+from ..db.holds import HELD_SKIP_REASON
 from ..db.models import (
     RULE_REASON_PREFIX,
     DuplicateResolution,
@@ -529,7 +530,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             success=True, result=ScrapeResult(field_sources={}, failed_sites=[], skipped="fresh_result_exists")
         )
 
+    async def _held_skip(self, payload: ScrapePayload) -> TaskResult[ScrapeResult] | None:
+        """(fork) 这部片暂停处理时的结果 (跳过, 不算失败); 离线重算的沙盒不在这里判 (重算任务自己过滤)."""
+        if current_sandbox() is not None:
+            return None
+        if not (
+            await self._store_repo.is_held(payload.number)
+            or await self._store_repo.held_media_ids([payload.media_file_id])
+        ):
+            return None
+        current().info("scrape skipped, processing hold", number=payload.number)
+        return TaskResult(
+            success=True, result=ScrapeResult(field_sources={}, failed_sites=[], skipped=HELD_SKIP_REASON, held=1)
+        )
+
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork)
+            return skipped
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
         roster = await self._cast_roster.keys()  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
         with (
@@ -1057,6 +1074,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
 
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork) 排队 / 抓取期间才加的标记
+            return skipped
+
         # 翻译文本字段; 失败不阻断刮削.
         # 翻译步开始前重取设置与翻译器; 来历记这一步实际用的那份.
         translate_hot = self._hot()
@@ -1252,6 +1272,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 },
             )
             return TaskResult(success=True)
+
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork)
+            return skipped
 
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
@@ -1481,6 +1504,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         written_raw = {
             key: snap for key, snap in result.raw.items() if not (snapshot_import is not None and key == NFO_SOURCE)
         }
+        if (skipped := await self._held_skip(payload)) is not None:  # (fork) 写库前紧挨着再查一次
+            return skipped
         async with lineage_write("scrape", manual_record=True):
             meta = await self._repo.upsert_metadata(
                 number=payload.number,

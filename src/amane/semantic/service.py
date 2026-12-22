@@ -195,6 +195,8 @@ class IndexStats:
     skipped: int
     missing: int
     failed: int
+    held: int = 0
+    """(fork) 暂停处理而没有编码的影片数."""
 
 
 @dataclass(frozen=True)
@@ -780,7 +782,7 @@ class SemanticService:
         """
         selected = frozenset(kinds) if kinds is not None else frozenset(EmbeddingKind)
         ref = await self._ensure_model()
-        scanned = indexed = skipped = missing = failed = 0
+        scanned = indexed = skipped = missing = failed = held = 0
         offset = 0
         pending: list[tuple[int, _Image]] = []
         stale: list[tuple[int, str]] = []
@@ -826,12 +828,16 @@ class SemanticService:
                 if not items:
                     break
                 offset += len(items)
+                on_hold = await self.repo.held_metadata_ids([m.id for m in items])  # (fork) 暂停处理: 不编码
                 for metadata in items:
                     if limit is not None and scanned >= limit:
                         break
                     assert metadata.id is not None
                     scanned += 1
                     seen.add(metadata.id)
+                    if metadata.id in on_hold:
+                        held += 1
+                        continue
                     images = [image for image in await self._resolve_images(metadata) if image.kind in selected]
                     if not images:
                         missing += 1
@@ -868,7 +874,7 @@ class SemanticService:
             missing=missing,
             failed=failed,
         )
-        return IndexStats(scanned=scanned, indexed=indexed, skipped=skipped, missing=missing, failed=failed)
+        return IndexStats(scanned=scanned, indexed=indexed, skipped=skipped, missing=missing, failed=failed, held=held)
 
     async def benchmark(self) -> BenchmarkStats:
         """在本机抽样测量编码与查询速度; 不写入向量库, 模型未下载时直接失败.
@@ -949,7 +955,7 @@ class SemanticService:
             if not self.enabled or not self.embeddings.exists:
                 return
             items, _ = await self.repo.list_metadata(ids=[metadata_id], limit=1)
-            if not items:
+            if not items or await self.repo.held_metadata_ids([metadata_id]):  # (fork)
                 return
             ref = await self._ensure_model()
             images = await self._resolve_images(items[0])

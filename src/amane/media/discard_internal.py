@@ -237,6 +237,7 @@ async def pack_internal(
     items = await collect_cached(store, film_resource_refs(film), shared)
     if not items or not record.archives:
         return outcome
+    await repo.ensure_not_held([film.number])  # (fork) 打包与删本机缓存都不做
     if transit_only:  # 补写: 只处理 discarded/ 中转里的, 不拿后来重下到原处的图片去核对已有的包
         items = _transit(store, items)
         if not items:

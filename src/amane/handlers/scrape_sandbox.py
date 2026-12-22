@@ -52,6 +52,8 @@ READ_PREFIXES: tuple[str, ...] = ("get_", "list_", "has_", "count_", "find_", "l
 READ_METHODS: frozenset[str] = frozenset(
     {
         # 不以读前缀开头、但只读的仓库方法 (刮削管线里用到的). 新增的只读方法要先在这里登记, 否则沙盒里调用会被拒绝.
+        "is_held",  # (fork) 暂停处理
+        "held_media_ids",
         "actor_ids_by_name",
         "actor_ids_by_match_key",
         "actor_male_names",

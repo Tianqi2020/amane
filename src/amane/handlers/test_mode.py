@@ -117,7 +117,13 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             suspend_roots = [r for lib in libraries if lib.id in locked for r in lib.roots] if entries_todo else []
             async with get_watch_suspension().suspend(suspend_roots):
                 try:
+                    # (fork) 暂停处理影片的条目不撤回, 原样留在账本里
+                    held_paths = await self._repo.held_paths([p for e in ordered for p in (e.path, e.dest) if p])
+                    held_media = await self._repo.held_media_ids([e.media_file_id for e in ordered])
                     for index, entry in enumerate(ordered, start=1):
+                        if entry.media_file_id in held_media or {entry.path, entry.dest} & held_paths:
+                            result.held += 1
+                            continue
                         lib_id = entry_library(entry, libraries)
                         if lib_id is not None and lib_id not in locked:
                             # 拿锁之后才出现的库: 留在账本里等下一次.

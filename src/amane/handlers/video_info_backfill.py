@@ -38,8 +38,11 @@ class VideoInfoBackfillHandler(TaskHandler[VideoInfoBackfillPayload, VideoInfoBa
         scope = await self._repo.list_duration_scope(payload.library_id)
         result = VideoInfoBackfillResult(total=len(scope))
         todo: deque[tuple[int, str]] = deque()
+        held = await self._repo.held_media_ids([media_id for media_id, *_ in scope])  # (fork) 暂停处理
         for media_id, path, duration, metadata_id in scope:
-            if duration is not None:
+            if media_id in held:
+                result.held += 1
+            elif duration is not None:
                 result.skipped += 1
             elif Path(path).suffix.lower() in POINTER_EXTENSIONS:
                 result.unreadable += 1

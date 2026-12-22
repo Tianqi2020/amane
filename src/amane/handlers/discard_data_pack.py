@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from ..build_info import code_version
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardRecord, PackFile
+from ..db.holds import ProcessingHeld
 from ..db.models import Metadata, MetadataSortField, SortOrder
 from ..library.discard_pack import (
     METADATA_NAME,
@@ -170,6 +171,9 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
         total = len(films)
         for index, film in enumerate(films):
             await self.report_progress(index, total, film.number)
+            if await self._repo.is_held(film.number):  # (fork) 暂停处理
+                result.held += 1
+                continue
             await self._one(film, result)
         await self.report_progress(total, total, "")
         logger.info(
@@ -262,6 +266,9 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
                     self._note(result, film, archive.archive_path, ".data 的位置已被别的文件占着, 没有覆盖")
                     continue
                 [pack] = await pack_files(self._repo, config, [data_job(film, target, material)], register=False)
+            except ProcessingHeld:
+                result.held += 1
+                break
             except (OSError, RarError) as exc:
                 result.failed += 1
                 self._note(result, film, archive.archive_path, f"写入失败: {exc}")
@@ -292,6 +299,9 @@ class DiscardDataPackHandler(TaskHandler[DiscardDataPackPayload, DiscardDataPack
             return
         try:
             outcome = await pack_internal(self._repo, self._store, self._hot.discard, film, record, transit_only=True)
+        except ProcessingHeld:
+            result.held += 1
+            return
         except (OSError, RarError, ValueError, KeyError) as exc:
             result.failed += 1
             self._note(result, film, "", f".internal 打包失败, 本机文件没有删: {exc}")

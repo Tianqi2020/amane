@@ -71,6 +71,9 @@ class NfoTagRepairHandler(TaskHandler[NfoTagRepairPayload, NfoTagRepairResult]):
         prefix_like = {e.name for e in entities if e.name.isascii() and e.name.isalnum() and e.name not in static}
         names = {*static, *splits, *prefix_like}
         films = await self._repo.list_tag_films_by_keys({match_key(name) for name in names})
+        on_hold = await self._repo.held_metadata_ids([film.metadata_id for film in films])  # (fork) 暂停处理
+        result.held = len(on_hold)
+        films = [film for film in films if film.metadata_id not in on_hold]
         resolve = _Resolver(entities)
         rules = await self._tag_rules({resolve(part) for parts in splits.values() for part in parts})
         govern = _Govern(rules)

@@ -579,12 +579,13 @@ async def load_series_evidence(repo: Repository) -> tuple[SeriesEvidence, dict[s
     """系列的编号 / 片商 / 片名; 第二项是 DMM 编号 → DMM 当前写法 (查重自己用)."""
     series_ids, dmm_names, wildcard_ids = await load_series_ids(repo)
     films = await repo.list_series_title_films()
+    held = await repo.held_numbers([n for rows in films.values() for n, _t, _a in rows])  # (fork) 暂停处理
     return (
         SeriesEvidence(
             series_ids,
             wildcard_ids,
             await repo.list_series_studios(),
-            {name: [title for _n, title, _a in rows] for name, rows in films.items()},
+            {name: [title for n, title, _a in rows if n not in held] for name, rows in films.items()},
         ),
         dmm_names,
     )

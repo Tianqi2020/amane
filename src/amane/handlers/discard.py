@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from ..config import DiscardConfig, HotSettings
 from ..config.manager import DiscardPackKind
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord, PackFile
+from ..db.holds import HELD_LABEL, ProcessingHeld
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
@@ -149,6 +150,8 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
     async def handle(self, payload: DiscardPayload) -> TaskResult[DiscardResult]:
         try:
             return await self._discard(payload)
+        except ProcessingHeld:  # (fork) 执行途中才加的标记: 包已撤掉, 原文件未动
+            return TaskResult(True, result=DiscardResult(metadata_id=payload.metadata_id, held=1, notes=[HELD_LABEL]))
         except (files.DiscardError, RarError) as exc:
             logger.warning("discard refused", metadata_id=payload.metadata_id, error=str(exc))
             return TaskResult(False, error=str(exc), error_kind=_error_kind(exc))
@@ -192,7 +195,16 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             )
         return sources
 
+    async def _held_discard(self, metadata_id: int) -> TaskResult[DiscardResult] | None:
+        """(fork) 暂停处理: 不打包、不移走、不删."""
+        if not await self._repo.held_metadata_ids([metadata_id]):
+            return None
+        logger.info("discard skipped, processing hold", metadata_id=metadata_id)
+        return TaskResult(True, result=DiscardResult(metadata_id=metadata_id, held=1, notes=[HELD_LABEL]))
+
     async def _discard(self, payload: DiscardPayload) -> TaskResult[DiscardResult]:
+        if (skipped := await self._held_discard(payload.metadata_id)) is not None:  # (fork)
+            return skipped
         metadata = await self._repo.get_metadata(payload.metadata_id)
         if metadata is None:
             raise files.DiscardTargetMissing(f"影片 {payload.metadata_id} 不存在")
@@ -254,6 +266,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             packed += await self._pack_data(payload, metadata, config, plans, discarded_at)
             for plan in plans:  # 预检之后原文件一直没变过, 才能移走
                 await asyncio.to_thread(verify_unchanged, plan.snapshots)
+            await self._repo.ensure_not_held([metadata.number])  # (fork) 动原文件前紧挨着再查一次
         except BaseException as exc:
             # 走到这里原文件一个都没动: 写出的包全部撤掉
             await withdraw_packs(self._repo, packed)
@@ -460,6 +473,12 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             return TaskResult(False, error=str(exc), error_kind=_error_kind(exc))
 
     async def _restore(self, payload: DiscardRestorePayload) -> TaskResult[DiscardRestoreResult]:
+        if await self._repo.held_metadata_ids([payload.metadata_id]):  # (fork) 暂停处理: 不解包、不放回
+            logger.info("discard restore skipped, processing hold", metadata_id=payload.metadata_id)
+            return TaskResult(
+                True,
+                result=DiscardRestoreResult(metadata_id=payload.metadata_id, held=1, notes=[HELD_LABEL]),
+            )
         metadata = await self._repo.get_metadata(payload.metadata_id)
         if metadata is None:
             raise files.DiscardTargetMissing(f"影片 {payload.metadata_id} 不存在")
