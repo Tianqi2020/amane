@@ -64,8 +64,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
         "cloud115.archive_root",  # (fork) 115 归档根文件夹名, 不是凭据
         "cloud115.repack_folder",
-        "cloud115.repack_line_program",  # (fork) 程序与配置文件的位置, 密钥在文件里
-        "cloud115.repack_line_node",
+        "cloud115.repack_line_city",  # (fork) 城市短名, 不是凭据
+        "network.surfshark.address",  # (fork) 隧道内地址, 各账号相同, 不是凭据
         "cloud115.sources[].name",  # (fork) 来源名, 不是凭据
         "cloud115.sources[].label",  # (fork) 同上
         "cloud115.sources[].words[]",  # (fork) 识别词, 不是凭据

@@ -32,14 +32,16 @@ from amane.cloud115.scope import Scope
 from amane.cloud115.session_store import load_session, save_session
 from amane.cloud115.transfer.slots import Lane, Slots
 from amane.config import HotSettings
-from amane.config.manager import Cloud115Config
+from amane.config.manager import Cloud115Config, NetworkConfig, SurfsharkConfig
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, DiscardKeyExport
 from amane.db.models import DiscardPack, Library
 from amane.db.repos.cloud115_originals import OriginalQuery
 from amane.enums import TaskType
 from amane.llm.service_process import terminate_tree
-from amane.net.mihomo_line import mihomo_line
+from amane.net.mihomo_line import WireGuardNode, mihomo_line
+from amane.net.surfshark import NodeCatalog
 
+from ..fake_mihomo import PRIVATE_KEY, node
 from .bench import CONFIG, KEY, VIDEO, Bench, archive, headers
 
 if TYPE_CHECKING:
@@ -526,7 +528,18 @@ async def test_transfers_go_through_the_dedicated_line(
     async def probe(_url: str, _site: str, _timeout: float) -> str | None:
         return None
 
+    async def city(code: str, account: SurfsharkConfig, _catalog: NodeCatalog) -> WireGuardNode:
+        assert (code, account.private_key) == ("us-bos", PRIVATE_KEY)
+        return node()
+
+    async def program(data_dir: Path, proxy: str | None) -> Path:
+        assert (data_dir, proxy) == (stage.data_dir, "http://proxy.example")
+        return mihomo.program
+
+    monkeypatch.setattr("amane.cloud115.repack.service.surfshark_city", city)
+    monkeypatch.setattr("amane.cloud115.repack.service.ensure_mihomo", program)
     monkeypatch.setattr("amane.cloud115.repack.service.mihomo_line", partial(mihomo_line, probe=probe))
+    stage.hot.network = NetworkConfig(proxy="http://proxy.example", surfshark=SurfsharkConfig(private_key=PRIVATE_KEY))
     gate = asyncio.Event()
     upload = stage.bench.courier.upload
 
@@ -536,7 +549,7 @@ async def test_transfers_go_through_the_dedicated_line(
 
     monkeypatch.setattr(stage.bench.courier, "upload", held)
     home = mihomo.install(stage.data_dir / "cloud115" / "line")
-    stage.change(repack_line_program=mihomo.program, repack_line_node=mihomo.node())
+    stage.change(repack_line_city="us-bos")
     stage.service.start()
     await stage.service.begin()
     await _until(lambda: stage.service.live.phase is Cloud115RepackPhase.WORKING)
@@ -553,9 +566,9 @@ async def test_transfers_go_through_the_dedicated_line(
 
 @pytest.mark.asyncio
 async def test_a_broken_dedicated_line_stops_instead_of_using_the_slow_proxy(stage: Stage) -> None:
-    stage.change(repack_line_program="/nowhere/mihomo", repack_line_node="/nowhere/node.conf")
+    stage.change(repack_line_city="us-bos")
     stage.service.start()
     await stage.service.begin()
     state = await _settled(stage)
     assert (state.stopped, stage.connected) == (Cloud115PauseReason.NO_LINE, 0)
-    assert state.error is not None and "找不到 mihomo" in state.error
+    assert state.error is not None and "密钥" in state.error

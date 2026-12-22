@@ -66,6 +66,7 @@ from ..media.trailer_retention import (
 )
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
+from ..net.surfshark import node_catalog  # (fork)
 from ..observability import get_task_id, setup_logging
 from ..observability.loop_watch import watch_event_loop  # (fork)
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
@@ -452,7 +453,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         web_client=web_client,
     )
     forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
-    cloud115_repack = RepackService(repo, lambda: config.hot, cold.data_dir, alerts=alerts)  # (fork)
+    surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
+    cloud115_repack = RepackService(  # (fork)
+        repo, lambda: config.hot, cold.data_dir, alerts=alerts, catalog=surfshark_nodes
+    )
     handlers = build_handlers(
         repo,
         factory,

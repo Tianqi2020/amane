@@ -8,8 +8,6 @@ import pytest_asyncio
 from .fake_mihomo import Mihomo
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from amane.db.repository import Repository
 
 
@@ -20,5 +18,5 @@ async def holds_ready(repo: Repository) -> None:
 
 
 @pytest.fixture
-def mihomo(tmp_path: Path) -> Mihomo:
-    return Mihomo(tmp_path)
+def mihomo() -> Mihomo:
+    return Mihomo()

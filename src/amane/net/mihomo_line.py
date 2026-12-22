@@ -3,7 +3,7 @@
 常见代理软件的 WireGuard 在程序内部重做一遍 TCP, 用的是 Reno: 往返时间长时, 偶尔丢包就把上传速度压得很低.
 mihomo 可以换成 BBR, 同一个节点快几倍. 因此不接用户已有的代理端口, 也不改它的设置.
 
-节点从用户给的 WireGuard 配置文件 (.conf) 读, 不写进设置、日志与命令行: 交给 mihomo 的配置走标准输入.
+密钥与节点地址不写进日志、命令行与磁盘: 交给 mihomo 的配置走标准输入. 程序本身见 ``mihomo_program``.
 节点域名先问公共 DNS 换成地址: 装了代理软件的电脑, 系统 DNS 常把它解析成假地址. 端口开了不代表线路通了 (节点地址错时照样开),
 所以每个地址都发一个真实请求试过才算就绪.
 """
@@ -11,7 +11,8 @@ mihomo 可以换成 BBR, 同一个节点快几倍. 因此不接用户已有的�
 from __future__ import annotations
 
 import asyncio
-import configparser
+import base64
+import binascii
 import ipaddress
 import json
 import os
@@ -59,49 +60,24 @@ class WireGuardNode:
     public_key: str = field(repr=False)
     host: str = field(repr=False)
     port: int
-    preshared_key: str | None = field(default=None, repr=False)
     mtu: int = _DEFAULT_MTU
 
-
-def parse_wireguard(text: str) -> WireGuardNode:
-    """读 WireGuard 的 ``.conf``. 缺了什么、哪一项不对都抛 ``LineError``, 不带原文."""
-    parser = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
-    try:
-        parser.read_string(text)
-        interface, peer = parser["Interface"], parser["Peer"]
-    except configparser.Error, KeyError:
-        raise LineError("不是 WireGuard 的配置文件: 要有 [Interface] 和 [Peer] 两段") from None
-
-    def need(section: configparser.SectionProxy, key: str) -> str:
-        value = (section.get(key) or "").strip()
-        if not value:
-            raise LineError(f"WireGuard 配置文件里缺少 {section.name} 的 {key}")
-        return value
-
-    host, _, port = need(peer, "Endpoint").rpartition(":")
-    mtu = (interface.get("MTU") or "").strip() or str(_DEFAULT_MTU)
-    if not host or not port.isdecimal() or not 0 < int(port) < 65536:
-        raise LineError("WireGuard 配置文件里的 Endpoint 应为「地址:端口」")
-    if not mtu.isdecimal() or not 576 <= int(mtu) <= 1500:
-        raise LineError("WireGuard 配置文件里的 MTU 应为 576 到 1500 的整数")
-    return WireGuardNode(
-        address=_ipv4(need(interface, "Address")),
-        private_key=need(interface, "PrivateKey"),
-        public_key=need(peer, "PublicKey"),
-        host=host.strip("[]"),
-        port=int(port),
-        preshared_key=(peer.get("PresharedKey") or "").strip() or None,
-        mtu=int(mtu),
-    )
-
-
-def _ipv4(value: str) -> str:
-    for item in value.split(","):
+    def __post_init__(self) -> None:
+        """填错的先说清楚是哪一项; mihomo 遇到错的密钥只说起不来. 说明里不带原文."""
+        for name, key in (("私钥", self.private_key), ("节点公钥", self.public_key)):
+            if not _is_key(key):
+                raise LineError(f"WireGuard 的{name}不对: 应为 44 个字符, 以 = 结尾")
         try:
-            return str(ipaddress.IPv4Interface(item.strip()).ip)
+            ipaddress.IPv4Address(self.address)
         except ValueError:
-            continue
-    raise LineError("WireGuard 配置文件里的 Address 要有一个 IPv4 地址")
+            raise LineError("WireGuard 的隧道地址应为一个 IPv4 地址") from None
+
+
+def _is_key(value: str) -> bool:
+    try:
+        return len(value) == 44 and len(base64.b64decode(value, validate=True)) == 32
+    except binascii.Error, ValueError:
+        return False
 
 
 def mihomo_config(node: WireGuardNode, server: str, port: int) -> str:
@@ -119,8 +95,6 @@ def mihomo_config(node: WireGuardNode, server: str, port: int) -> str:
         "udp": True,
         "ip-stack": {"mode": "mips", "congestion-controller": "bbr3"},
     }
-    if node.preshared_key is not None:
-        proxy["pre-shared-key"] = node.preshared_key
     return json.dumps(
         {
             "mixed-port": port,
@@ -173,16 +147,6 @@ class MihomoLine:
         self._pid_file.unlink(missing_ok=True)
 
 
-def _read_node(program: Path, node_file: Path) -> WireGuardNode:
-    """(同步)"""
-    if not program.is_file():
-        raise LineError(f"找不到 mihomo 程序: {program}")
-    try:
-        return parse_wireguard(node_file.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError) as exc:
-        raise LineError(f"读不出 WireGuard 配置文件: {type(exc).__name__}") from None
-
-
 def free_port() -> int:
     """本机现在空着的一个端口."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -218,7 +182,7 @@ def start_mihomo(program: Path, config: str, home: Path, port: int, secrets: tup
 def _start(program: Path, node: WireGuardNode, server: str, home: Path) -> MihomoLine:
     """(同步)"""
     port = free_port()
-    secrets = (node.private_key, node.public_key, node.preshared_key or "", node.host, server, node.address)
+    secrets = (node.private_key, node.public_key, node.host, server, node.address)
     return start_mihomo(program, mihomo_config(node, server, port), home, port, secrets)
 
 
@@ -297,28 +261,22 @@ async def _ready(
 
 @asynccontextmanager
 async def mihomo_line(
-    program: str,
-    node_file: str,
+    program: Path,
+    node: WireGuardNode,
     home: Path,
     probe_url: str,
     *,
     timeout: float = _READY_S,
     resolve: Callable[[str], Awaitable[list[str]]] = node_addresses,
     probe: Callable[[str, str, float], Awaitable[str | None]] = fetch_through,
-) -> AsyncGenerator[MihomoLine | None]:
+) -> AsyncGenerator[MihomoLine]:
     """``home`` 只放这条线路的文件, 每条线路各用一个. 就绪的标准是经它能访问 ``probe_url``.
 
-    程序与节点都没填时不起, 给空. 起不来抛 ``LineError``: 不退回别的代理, 免得悄悄变慢.
+    起不来抛 ``LineError``: 不退回别的代理, 免得悄悄变慢.
     """
-    if not program and not node_file:
-        yield None
-        return
-    if not program or not node_file:
-        raise LineError("专用线路要同时填 mihomo 程序和 WireGuard 配置文件")
-    node = await asyncio.to_thread(_read_node, Path(program), Path(node_file))
     problem = None
     for server in await resolve(node.host):
-        line = await asyncio.to_thread(_start, Path(program), node, server, home)
+        line = await asyncio.to_thread(_start, program, node, server, home)
         try:
             problem = await _ready(line, probe_url, timeout, probe)
             if problem is None:

@@ -1,19 +1,20 @@
-"""专用线路: 读 WireGuard 配置文件, 起停 mihomo, 确认真的通了才用."""
+"""专用线路: 起停 mihomo, 确认真的通了才用."""
 
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from amane.llm.service_process import pid_alive
-from amane.net.mihomo_line import LineError, drop_leftover, mihomo_line, parse_wireguard
+from amane.net.mihomo_line import LineError, drop_leftover, mihomo_line
 
-from .fake_mihomo import BROKEN, DEAF, GOOD, PRIVATE_KEY, conf
+from .fake_mihomo import BROKEN, DEAF, GOOD, PRIVATE_KEY, node
 
 if TYPE_CHECKING:
     from .fake_mihomo import Mihomo
@@ -30,30 +31,24 @@ def _servers(home: Path) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("text", "says"),
+    ("changes", "says"),
     [
-        pytest.param("", "不是 WireGuard", id="空文件"),
-        pytest.param("server: 1\nport: 2", "不是 WireGuard", id="别的格式"),
-        pytest.param("[Interface]\nPrivateKey = x", "不是 WireGuard", id="没有节点一段"),
-        pytest.param(conf(drop=["PrivateKey"]), "缺少 Interface 的 PrivateKey", id="没有私钥"),
-        pytest.param(conf(PublicKey=" "), "缺少 Peer 的 PublicKey", id="公钥是空的"),
-        pytest.param(conf(Endpoint="node.example.com"), "Endpoint 应为", id="没有端口"),
-        pytest.param(conf(Endpoint="node.example.com:70000"), "Endpoint 应为", id="端口超出范围"),
-        pytest.param(conf(Address="fd00::2/64"), "IPv4", id="只有 IPv6"),
-        pytest.param(conf(MTU="9000"), "MTU", id="MTU 太大"),
+        pytest.param({"private_key": ""}, "私钥不对", id="没填私钥"),
+        pytest.param({"private_key": "C" * 43}, "私钥不对", id="少复制一个字符"),
+        pytest.param({"private_key": "密" * 44}, "私钥不对", id="不是密钥"),
+        pytest.param({"public_key": "x"}, "公钥不对", id="节点公钥不对"),
+        pytest.param({"address": "10.0.0.2/16"}, "隧道地址", id="地址带了掩码"),
+        pytest.param({"address": "fd00::2"}, "隧道地址", id="只有 IPv6"),
     ],
 )
-def test_bad_config_file_is_explained_without_its_contents(text: str, says: str) -> None:
+def test_bad_key_or_address_is_explained_without_its_value(changes: dict[str, str], says: str) -> None:
     with pytest.raises(LineError, match=says) as caught:
-        parse_wireguard(text)
-    assert PRIVATE_KEY not in str(caught.value)
+        replace(node(), **changes)  # type: ignore[arg-type]
+    assert all(not value or value not in str(caught.value) for value in changes.values())
 
 
-def test_config_file_values() -> None:
-    node = parse_wireguard(conf("node.example.com", MTU="1420"))
-    assert (node.host, node.port, node.address, node.mtu) == ("node.example.com", 51820, "10.0.0.2", 1420)
-    assert parse_wireguard(conf()).mtu == 1280
-    assert PRIVATE_KEY not in repr(node)
+def test_node_does_not_show_the_key() -> None:
+    assert PRIVATE_KEY not in repr(node())
 
 
 @pytest.mark.asyncio
@@ -68,9 +63,9 @@ async def test_line_tries_each_address_until_one_really_connects(mihomo: Mihomo,
     async def probe(_url: str, _site: str, _timeout: float) -> str | None:
         return None if _servers(home)[-1] == GOOD else "Timeout"
 
-    node = mihomo.node(conf("node.example.com"))
-    async with mihomo_line(mihomo.program, node, home, SITE, timeout=3, resolve=resolve, probe=probe) as line:
-        assert line is not None and line.alive
+    city = node("node.example.com")
+    async with mihomo_line(mihomo.program, city, home, SITE, timeout=3, resolve=resolve, probe=probe) as line:
+        assert line.alive
         assert line.url == f"http://127.0.0.1:{line.port}"
         pid = int((home / "mihomo.pid").read_text())
 
@@ -98,35 +93,17 @@ async def test_line_that_never_connects_says_why_without_secrets(
         return "Timeout"
 
     with pytest.raises(LineError, match=says) as caught:
-        async with mihomo_line(mihomo.program, mihomo.node(conf(server)), home, SITE, timeout=2, probe=probe):
+        async with mihomo_line(mihomo.program, node(server), home, SITE, timeout=2, probe=probe):
             pytest.fail("不该用上")
     assert PRIVATE_KEY not in str(caught.value) and server not in str(caught.value)
     assert not (home / "mihomo.pid").exists()
 
 
-@pytest.mark.parametrize(
-    ("program", "node", "says"),
-    [
-        pytest.param("x", "", "要同时填", id="只填了程序"),
-        pytest.param("", "x", "要同时填", id="只填了节点"),
-        pytest.param("/nowhere/mihomo", "x", "找不到 mihomo", id="程序不在"),
-        pytest.param(None, "/nowhere/node.conf", "读不出", id="节点文件不在"),
-    ],
-)
 @pytest.mark.asyncio
-async def test_line_settings_that_cannot_work(
-    mihomo: Mihomo, tmp_path: Path, program: str | None, node: str, says: str
-) -> None:
-    with pytest.raises(LineError, match=says):
-        async with mihomo_line(mihomo.program if program is None else program, node, tmp_path / "line", SITE):
+async def test_line_whose_program_cannot_run(tmp_path: Path) -> None:
+    with pytest.raises(LineError, match="无法启动 mihomo"):
+        async with mihomo_line(tmp_path / "mihomo", node(), tmp_path / "line", SITE):
             pytest.fail("不该用上")
-
-
-@pytest.mark.asyncio
-async def test_no_line_unless_set(tmp_path: Path) -> None:
-    async with mihomo_line("", "", tmp_path / "line", SITE) as line:
-        assert line is None
-    assert not (tmp_path / "line").exists()
 
 
 @pytest.mark.parametrize(

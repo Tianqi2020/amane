@@ -6,15 +6,13 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
+from amane.net.mihomo_line import WireGuardNode
 
 GOOD, DEAF, BROKEN = "192.0.2.1", "192.0.2.2", "192.0.2.3"
-PRIVATE_KEY, PUBLIC_KEY = "FAKE-PRIVATE-KEY=", "FAKE-PUBLIC-KEY="
+PRIVATE_KEY, PUBLIC_KEY = "A" * 43 + "=", "B" * 42 + "A="
 
 _MAIN = """
 import json, socket, sys, time
@@ -34,30 +32,15 @@ while True:
 """
 
 
-def conf(host: str = GOOD, *, drop: Sequence[str] = (), **changes: str) -> str:
-    """一份 WireGuard 配置文件. ``drop`` 去掉几项, ``changes`` 改几项的值."""
-    interface = {"PrivateKey": PRIVATE_KEY, "Address": "10.0.0.2/16, fd00::2/64", "DNS": "192.0.2.53"}
-    peer = {"PublicKey": PUBLIC_KEY, "AllowedIPs": "0.0.0.0/0", "Endpoint": f"{host}:51820"}
-
-    def lines(section: dict[str, str]) -> str:
-        return "\n".join(f"{key} = {changes.get(key, value)}" for key, value in section.items() if key not in drop)
-
-    extra = {key: value for key, value in changes.items() if key not in interface and key not in peer}
-    return f"[Interface]\n{lines(interface | extra)}\n\n[Peer]\n{lines(peer)}\n"
+def node(host: str = GOOD) -> WireGuardNode:
+    return WireGuardNode(address="10.0.0.2", private_key=PRIVATE_KEY, public_key=PUBLIC_KEY, host=host, port=51820)
 
 
 @dataclass(slots=True)
 class Mihomo:
-    folder: Path
-    program: str = sys.executable
-    probed: list[str] = field(default_factory=list)
+    program: Path = Path(sys.executable)
 
     def install(self, home: Path) -> Path:
         home.mkdir(parents=True, exist_ok=True)
         (home / "__main__.py").write_text(_MAIN, encoding="utf-8")
         return home
-
-    def node(self, text: str | None = None) -> str:
-        path = self.folder / "node.conf"
-        path.write_text(conf() if text is None else text, encoding="utf-8")
-        return str(path)

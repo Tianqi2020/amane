@@ -156,6 +156,7 @@ export const SETTINGS_LAYOUT = [
             ],
           },
           { section: "network", title: "proxyExits", fields: ["proxy_exits", "default_exits"] }, // (fork) 代理池
+          { section: "network", title: "surfshark", fields: ["surfshark"] }, // (fork) Surfshark 密钥
 
           // (fork) 原「r18.dev 数据库」页
           {
@@ -367,8 +368,7 @@ export const SETTINGS_LAYOUT = [
               "repack_daily_gb",
               "repack_proxy",
               "repack_download_direct",
-              "repack_line_program",
-              "repack_line_node",
+              "repack_line_city",
             ],
             advanced: [
               "unsorted_folder",

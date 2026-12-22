@@ -81,6 +81,7 @@
       "existingImages": "Existing images",
       "ruling": "LLM rulings & dedup",
       "proxyExits": "Proxy pool",
+      "surfshark": "Surfshark",
       "nfoImport": "Legacy NFO import",
       "nameZh": "Chinese names",
       "nameZhNfo": "NFO: original or Chinese names",
@@ -95,6 +96,7 @@
       "existingImages": "What to do with images already at the library path when organizing.",
       "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own settings on the LLM services page; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
       "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
+      "surfshark": "The key of your Surfshark account. Enter it once; every feature that uses Surfshark shares it. The mihomo program used to connect is downloaded automatically on first use. You do not need to install anything, and proxy apps on this computer are not affected.",
       "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below.",
       "nameZh": "Adds a Chinese version for actors, series, studios and labels (titles optional), used only for display and NFO output; scraping, dedup, mapping and series completion keep using the original names. Order: manual > recognized (at least two independent sources agree) > glyph conversion (names without kana) > machine translation, which is marked in the UI.",
       "nameZhNfo": "Choose per field. \"Reliable only\" skips machine translations; the original is written when there is no Chinese version. Folder names and paths are not affected; with a Chinese title, originaltitle keeps the Japanese title; with Chinese actor names, avatar push looks people up by the Chinese name. After a change, written NFOs show up as stale in the NFO stale check.",
@@ -1981,6 +1983,17 @@
             "label": "Exit group",
             "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
           }
+        }
+      },
+      "surfshark": {
+        "label": "Surfshark",
+        "private_key": {
+          "label": "WireGuard private key",
+          "description": "44 characters, the same for every city. Create it on the Surfshark website under Manual setup › WireGuard, or copy the private key you already use in your proxy app. It is stored only on this computer and is not shown again after saving"
+        },
+        "address": {
+          "label": "Tunnel address",
+          "description": "The Address value in a Surfshark config file, without /16. Usually no need to change"
         }
       },
       "default_exits": {
@@ -3904,13 +3917,9 @@
         "label": "Repacking: download without proxy",
         "description": "Only uploads go through the proxy or dedicated line; downloads connect directly. Saves half the traffic when direct downloads are fast enough"
       },
-      "repack_line_program": {
-        "label": "Repacking: mihomo program for the dedicated line",
-        "description": "Fill in together with the next setting. Amane starts it while repacking, only for 115 downloads and uploads, on its own temporary port, and stops it afterwards; your other proxy apps are not affected. The same node is faster than with common proxy apps. Leave both empty to use the proxy above"
-      },
-      "repack_line_node": {
-        "label": "Repacking: node for the dedicated line",
-        "description": "WireGuard config file (.conf) from your VPN provider's website. Do not use the node your proxy app is connected to. The file is only read on this computer"
+      "repack_line_city": {
+        "label": "Repacking: city for the dedicated line",
+        "description": "While repacking, this app connects to this Surfshark city, sends downloads and uploads through it, and disconnects when done. Your proxy app is not affected. This is much faster than uploading through a proxy app. Enter your key first in Settings › Sites & network › Surfshark. Do not pick the city your proxy app is using: one key on the same city twice disconnects both. Leave empty to use the proxy above"
       }
     },
     "access": {
@@ -4526,6 +4535,13 @@
       "exitGlobal": "global proxy",
       "exitDirect": "direct"
     }
+  },
+  "surfshark": {
+    "pickPlaceholder": "Search by country or city",
+    "listLoading": "Loading the node list…",
+    "noMatch": "No matching node",
+    "listFailed": "Could not load the node list",
+    "virtualLocation": "virtual location"
   },
   "ui": {
     "note": "Hide the entry points of features you do not use. Only the navigation items and in-page entries are hidden: nothing is deleted, the API stays available, and the pages still open from their address. Everything is shown by default. Plugins cannot be hidden.",

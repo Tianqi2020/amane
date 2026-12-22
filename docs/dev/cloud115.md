@@ -70,7 +70,7 @@
 - 有问题的原档记下原因后跳过, 不影响其他原档. 只有 `pipeline.py::ACCEPTABLE` 里的问题允许用户「照样做」.
 - 登录失效、风控、缺密码、磁盘满等影响全部原档的问题使服务自己停下, 原因 (`Cloud115PauseReason`) 存库并登记告警 `cloud115_repack_stopped`, 重启后再次登记.
 - 线程数与每日上限途中生效; 别的任务用硬盘时只降低下载的名额 (`courier.py::TransferSlots`), 上传是最慢的一步, 不降.
-- 下载与上传可以走专用线路 (`net/mihomo_line.py::mihomo_line`): 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
+- 下载与上传可以走专用线路 (`service.py::_line`): 本程序用自己下载的 mihomo (`net/mihomo_program.py`, 版本与校验值固定) 连接一个 Surfshark 城市, 密钥取自共用的 `network.surfshark`. 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
 - 其余设置改变时, 正在做的一轮立即结束并按新设置重新开始. 临时文件夹换位置时删除旧位置的中间文件.
 - 钥匙与密码取自弃置设置, 包登记在 `discard_packs` (种类 `archive`), 见 [fork-discard.md](fork-discard.md).
 

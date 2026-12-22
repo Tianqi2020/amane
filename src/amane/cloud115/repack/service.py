@@ -25,6 +25,9 @@ from ...db.models import TaskStatus
 from ...enums import TaskType
 from ...library.rar import RarError, locate_rar
 from ...net.mihomo_line import LineError, MihomoLine, mihomo_line
+from ...net.mihomo_program import ensure_mihomo
+from ...net.surfshark import NodeCatalog
+from ...net.surfshark_city import surfshark_city
 from ...utils.path import path_is_under, resolved_path
 from ..api import Cloud115Error, StopReason, stop_reason
 from ..classify import Classifier
@@ -45,7 +48,6 @@ from .table import FilmFolders, refresh_originals
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
-    from contextlib import AbstractAsyncContextManager
 
     from ...app.alerts import AlertBoard
     from ...config import HotSettings
@@ -127,8 +129,10 @@ _TUNABLE = {"repack_downloads", "repack_uploads", "repack_daily_gb"}
 
 def _fixed(hot: HotSettings) -> tuple[object, ...]:
     video = hot.video_info
+    account = hot.network.surfshark
     return (
         hot.cloud115.model_dump(exclude=_TUNABLE),
+        (account.private_key, account.address),
         video.duration_tolerance_percent,
         video.duration_tolerance_minutes,
     )
@@ -218,31 +222,42 @@ def connect_web(session: Session, cfg: Cloud115Config, data_dir: Path, line: str
 
 
 async def check_web(
-    session: Session, cfg: Cloud115Config, data_dir: Path, workdir: Path, on_step: Callable[[CheckStep], None]
+    session: Session,
+    cfg: Cloud115Config,
+    data_dir: Path,
+    workdir: Path,
+    line: str | None,
+    on_step: Callable[[CheckStep], None],
 ) -> None:
-    """用自己生成的小文件试传、测速 (``transfer.check``), 走重新打包用的线路."""
-    async with _line(cfg, data_dir) as line:
-        web, downloads, uploads = _open(session, cfg, data_dir, line.url if line is not None else None)
-        try:
-            await TransferCheck(
-                web,
-                TransferApi(web),
-                downloads,
-                oss=OssClient(uploads),
-                root=cfg.archive_root,
-                workdir=workdir,
-                speed_size=_SPEED_SIZE,
-                on_step=on_step,
-            ).run()
-        finally:
-            await downloads.close()
-            await uploads.close()
-            await web.close()
+    """用自己生成的小文件试传、测速 (``transfer.check``), 走重新打包用的线路 ``line``."""
+    web, downloads, uploads = _open(session, cfg, data_dir, line)
+    try:
+        await TransferCheck(
+            web,
+            TransferApi(web),
+            downloads,
+            oss=OssClient(uploads),
+            root=cfg.archive_root,
+            workdir=workdir,
+            speed_size=_SPEED_SIZE,
+            on_step=on_step,
+        ).run()
+    finally:
+        await downloads.close()
+        await uploads.close()
+        await web.close()
 
 
-def _line(cfg: Cloud115Config, data_dir: Path) -> AbstractAsyncContextManager[MihomoLine | None]:
-    home = data_dir / "cloud115" / "line"
-    return mihomo_line(cfg.repack_line_program, cfg.repack_line_node, home, _UPLOAD_SITE)
+@asynccontextmanager
+async def _line(hot: HotSettings, data_dir: Path, catalog: NodeCatalog) -> AsyncGenerator[MihomoLine | None]:
+    """设置里选了城市才有; 第一次用时先下载 mihomo."""
+    if not hot.cloud115.repack_line_city:
+        yield None
+        return
+    node = await surfshark_city(hot.cloud115.repack_line_city, hot.network.surfshark, catalog)
+    program = await ensure_mihomo(data_dir, hot.network.proxy)
+    async with mihomo_line(program, node, data_dir / "cloud115" / "line", _UPLOAD_SITE) as line:
+        yield line
 
 
 class RepackService:
@@ -253,6 +268,7 @@ class RepackService:
         data_dir: Path,
         *,
         alerts: AlertBoard | None = None,
+        catalog: NodeCatalog | None = None,
         connect: Connect = connect_web,
         make_repacker: Callable[..., Repacker] = Repacker,
         check: Callable[..., Awaitable[None]] = check_web,
@@ -262,6 +278,7 @@ class RepackService:
         self._hot = hot
         self._data_dir = data_dir
         self._alerts = alerts
+        self._catalog = catalog or NodeCatalog(data_dir / "surfshark" / "servers.json")
         self._connect = connect
         self._make_repacker = make_repacker
         self._check = check
@@ -384,7 +401,10 @@ class RepackService:
     async def _run_check(self, progress: CheckProgress, session: Session, workdir: Path) -> None:
         try:
             async with self.quiet():
-                await self._check(session, self._hot().cloud115, self._data_dir, workdir, progress.steps.append)
+                hot = self._hot()
+                async with _line(hot, self._data_dir, self._catalog) as line:
+                    url = line.url if line is not None else None
+                    await self._check(session, hot.cloud115, self._data_dir, workdir, url, progress.steps.append)
         except (Cloud115Error, LineError) as exc:
             progress.error = str(exc)
         except Exception as exc:
@@ -552,7 +572,7 @@ class RepackService:
         await self._drop_files(keep=work)
         await self._repo.cloud115_set_repack_folder(str(work))
         try:
-            async with _line(hot.cloud115, self._data_dir) as line:
+            async with _line(hot, self._data_dir, self._catalog) as line:
                 return await self._run_on(line, hot, session, work, scan_id, trial)
         except LineError as exc:
             raise NotReady(Cloud115PauseReason.NO_LINE, str(exc)) from None
