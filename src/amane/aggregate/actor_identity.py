@@ -1035,6 +1035,8 @@ class Resolution:
     """(fork, 用户 12-21) 强来源定下的生日年份 (官方档, 或两个以上作品核对通过的独立来源组一致; ``_apply_birthday_contradiction``); 定不了为 ``None``."""
     predebut_names: tuple[str, ...] = ()
     """(fork, 用户 12-22) 混了别人早年作品的页面 (``_mark_predebut_pages``) 独家列的名字: 库里的照撤."""
+    far_birthday_sites: frozenset[str] = frozenset()
+    """(fork, 用户 12-22) 生日与更强来源差很多、但有作品或全名互证而照用的页面: 生日不参与计票."""
     far_birthday_names: frozenset[str] = frozenset()
     """(fork, 用户 12-21) 生日年份与 ``strong_birth_year`` 相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年的已采用页面的主名: 那是另一个人的名字, 不写进别名."""
     verified_names: tuple[str, ...] = ()
@@ -1400,7 +1402,7 @@ def resolve_site_results(
             # 性别认番号证据; 女演员专门站作品核对通过 (含标题加日期) 也算.
             res.female_evidence = site
             res.gender_basis = f"female_only_site:{site}" if site in female_only else f"作品番号核对通过:{site}"
-    _apply_birthday_contradiction(res, present, evidence)
+    _apply_birthday_contradiction(res, present, evidence, display_name)
     _apply_occupation(res, present, display_name)
     _apply_alias_only_contradiction(res, present)
     _apply_namesake_page(res, present, display_name, refs)
@@ -1510,6 +1512,10 @@ def resolve_site_results(
     res.unvouched_sites = frozenset(unvouched | claim_held | mixed_held)
     usable = {site: meta for site, meta in usable.items() if site not in removed_sites}
     voting = {site: meta for site, meta in voting.items() if site not in removed_sites}
+    voting = {
+        site: meta.model_copy(update={"birthday": None}) if site in res.far_birthday_sites else meta
+        for site, meta in voting.items()
+    }
     res.votes = vote_fields(
         voting,
         evidence,
@@ -1575,11 +1581,28 @@ def _year(value: object) -> int | None:
     return int(text[:4]) if len(text) >= 4 and text[:4].isdigit() else None
 
 
+def _page_name_is_hers(
+    site: str, res: Resolution, present: Mapping[str, ActorMetadata], display_name: str | None
+) -> bool:
+    """页面主名 / 现名是全名 (太短的、只有名没有姓的不算), 且就是她的展示名, 或另一个作品核对通过的页面的主名 / 别名 (互相印证)."""
+    meta = present[site]
+    own = {identity_key(n) for n in (meta.name, meta.current_name) if n and not (is_weak_name(n) or is_generic_name(n))}
+    hers = {identity_key(display_name)} if display_name else set()
+    for other, page in present.items():
+        if other != site and other not in res.status and res.assessments[other].evidence is Evidence.CONFIRMED:
+            hers.update(identity_key(n) for n in (page.name, page.current_name, *page.aliases) if n)
+    return bool((own & hers) - {""})
+
+
 def _apply_birthday_contradiction(
-    res: Resolution, present: Mapping[str, ActorMetadata], evidence: Mapping[str, Evidence]
+    res: Resolution,
+    present: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    display_name: str | None = None,
 ) -> None:
     """(fork, 用户 12-21 第 8 项 3) 生日反证: 更强来源 (官方档, 或两个以上作品核对通过的独立来源组年份一致) 定下的年份与某页面生日相差 >= ``BIRTHDAY_CONTRADICTION_YEARS`` 年,
-    这个页面不是她: 按「不是同一人」处置 (``FOREIGN``). 只有弱来源、定不了年份的不做这一步; 官方档来源自己不被反证."""
+    这个页面又没有作品重合、名字也没有互证时, 不是她: 按「不是同一人」处置 (``FOREIGN``). (用户 12-22) 生日普遍不真实, 单凭年份差不否定
+    有作品重合或全名互证的页面: 页面照用, 只是它的生日不参与计票 (``far_birthday_sites``). 只有弱来源、定不了年份的不做这一步; 官方档来源自己不被反证."""
     pages = {site: _year(meta.birthday) for site, meta in present.items() if site not in res.status}
     pages = {site: year for site, year in pages.items() if year is not None}
     official = {year for site, year in pages.items() if tier_rank(None, site) <= OFFICIAL_RANK_MAX}
@@ -1599,8 +1622,13 @@ def _apply_birthday_contradiction(
         return
     res.strong_birth_year = strong
     far: set[str] = set()
+    kept_far: set[str] = set()
     for site, year in pages.items():
         if abs(year - strong) >= BIRTHDAY_CONTRADICTION_YEARS and tier_rank(None, site) > OFFICIAL_RANK_MAX:
+            a = res.assessments[site]
+            if a.evidence is Evidence.CONFIRMED or _page_name_is_hers(site, res, present, display_name):
+                kept_far.add(site)
+                continue
             # (fork, 用户 12-21 第 2 轮) 这个页面的主名 / 现名是另一个人的名字: 别的页面把它列成别名也不写
             far.update(k for n in (present[site].name, present[site].current_name) if n and (k := identity_key(n)))
             res.status[site] = SiteStatus.FOREIGN
@@ -1613,6 +1641,7 @@ def _apply_birthday_contradiction(
                 detail={**res.assessments[site].detail, "birthday_contradiction": strong},
             )
     res.far_birthday_names = frozenset(far)
+    res.far_birthday_sites = frozenset(kept_far)
 
 
 def _mark_foreign(res: Resolution, site: str, reason: str, **detail: object) -> None:

@@ -1326,7 +1326,7 @@ class TestAliasMixing:
         results = {
             "avbase": ActorMetadata(name="つぼみ", birthday="1990-05-05", film_numbers=numbers),
             "javdb": ActorMetadata(name="つぼみ", birthday="1990-05-05", film_numbers=numbers),
-            "minnano": ActorMetadata(name="つぼみ", birthday="1967-01-28", film_numbers=numbers),
+            "minnano": ActorMetadata(name="つぼみ", birthday="1967-01-28"),  # 没有作品重合, 主名又短
         }
         resolution = _resolve(results, LIBRARY)
         assert resolution.status["minnano"] is SiteStatus.FOREIGN
@@ -1433,3 +1433,25 @@ def test_page_with_works_long_before_her_debut_is_mixed(oldest: str, elsewhere: 
     res = _resolve(pages, LIBRARY, name="川野舞")
     assert res.status["javdb"] is status
     assert res.predebut_names == (("田宮美里", "田宮みどり") if status is SiteStatus.HELD else ())
+
+
+@pytest.mark.parametrize(
+    ("page", "status"),
+    [
+        (ActorMetadata(name="川野舞", birthday="1990-06-30"), SiteStatus.ACCEPTED),  # 主名就是她的全名
+        (ActorMetadata(name="川野まい子", birthday="1990-06-30"), SiteStatus.ACCEPTED),  # 核对通过的页面列着这个名字
+        (ActorMetadata(name="別人花子", birthday="1990-06-30", film_numbers=["AAA-003"]), SiteStatus.ACCEPTED),
+        (ActorMetadata(name="別人花子", birthday="1990-06-30", aliases=["川野舞"]), SiteStatus.FOREIGN),
+    ],
+)
+def test_birth_year_gap_alone_does_not_reject_a_corroborated_page(page: ActorMetadata, status: SiteStatus) -> None:
+    """生日普遍不真实: 有作品重合或全名互证的页面不因年份差很多被否定, 只是它的生日不参与计票."""
+    pages = {
+        "minnano": ActorMetadata(name="川野舞", birthday="1999-01-02", film_titles=["作品"], film_numbers=["AAA-001"]),
+        "avbase": ActorMetadata(name="川野舞", birthday="1999-01-02", film_numbers=["AAA-002"], aliases=["川野まい子"]),
+        "javdb": page,
+    }
+    res = _resolve(pages, LIBRARY, name="川野舞")
+    assert res.status["javdb"] is status
+    assert res.votes["birthday"].winner == "1999-01-02"
+    assert set(res.votes["birthday"].candidates) == {"1999-01-02"}
