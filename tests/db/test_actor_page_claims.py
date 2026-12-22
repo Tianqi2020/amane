@@ -55,7 +55,8 @@ async def _record(repo: Repository, actor_id: int, *, status: str, evidence: str
         pytest.param("adopted-id", [PageClaim(2, "桜あやめ", True)], id="provider-ids-and-confirmed-record"),
         pytest.param("record-only", [PageClaim(2, "桜あやめ", False)], id="accepted-record-without-the-merged-id"),
         pytest.param("claim-held", [PageClaim(2, "桜あやめ", False)], id="held-because-of-a-claim-still-counts"),
-        pytest.param("held-other-reason", [], id="held-for-another-reason-is-no-claim"),
+        pytest.param("held-other-reason", [PageClaim(2, "桜あやめ", False)], id="any-status-counts"),
+        pytest.param("snapshot-only", [PageClaim(2, "桜あやめ", False)], id="snapshot-without-any-record"),
         pytest.param("other-id", [], id="different-page"),
         pytest.param("no-films", [], id="actor-without-films-is-ignored"),
     ],
@@ -76,6 +77,9 @@ async def test_find_page_claims(repo: Repository, setup: str, expected: list[Pag
         await _record(repo, other, status="held", evidence="none", **{CLAIM_HELD: True})
     elif setup == "held-other-reason":
         await _record(repo, other, status="held", evidence="none")
+    elif setup == "snapshot-only":
+        actor.raw = {"javdatabase": {"name": "Ayame Sakura", "provider_ids": {"javdatabase": "Sakura-Ayame"}}}
+        await repo.save_actor(actor)
     else:
         actor.provider_ids = {"javdatabase": "yuna-mizuki"}
         await repo.save_actor(actor)

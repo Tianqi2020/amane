@@ -186,7 +186,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     async def handle(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         """刮削一个演员; 结束时 (成功、失败、抛错都算, 取消不算) 记下刮削时间, 并给被「演员资料未刮削」挡住的影片补排整理."""
         try:
-            result = await self._scrape(payload)
+            result = await self._scrape_settled(payload)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -275,6 +275,20 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await recheck_costars_for_actor(self._repo, self._config, actor_id)
         except Exception:
             current().warning("actor costar recheck failed", actor_id=actor_id, exc_info=True)
+
+    async def _scrape_settled(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
+        """(fork, 用户 12-21 第 2 轮) 刮削中按最新艺名改了展示名时, 当场用刚存下的快照离线重核一次: 身份判定是按旧展示名做的,
+        不重核就要等下一遍重算才变."""
+        before = await self._repo.get_actor(payload.actor_id)
+        name = before.name if before is not None else None
+        result = await self._scrape(payload)
+        after = await self._repo.get_actor(payload.actor_id) if result.success else None
+        if name is not None and after is not None and after.name != name:
+            current().info("actor renamed, identity rechecked", actor_id=payload.actor_id, old=name, new=after.name)
+            again = await self._scrape(ActorScrapePayload(actor_id=payload.actor_id, offline=True, no_organize=True))
+            if not again.success:
+                current().warning("actor recheck after rename failed", actor_id=payload.actor_id, error=again.error)
+        return result
 
     async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         with cast_roster_scope(await self._cast_roster.keys()):  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
@@ -1082,9 +1096,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     "actor shared-page merge proposed", actor_id=actor.id, other_id=claim.actor_id, site=site
                 )
 
-    async def _live_claim(self, site: str, claim: PageClaim) -> PageClaim:
+    async def _live_claim(self, site: str, claim: PageClaim) -> PageClaim | None:
         """(fork, 用户 12-21 第 2 轮) 对方对这一页有没有作品证据, 按对方的快照与影片当场核对 (不看对方上次的判定: 那随处理顺序变).
-        对方没有这个站的快照时沿用记录里的判定."""
+        作品比对就判定不是对方的 (``FOREIGN``), 对方不算认领, 返回 ``None``; 对方没有这个站的快照时沿用记录里的判定."""
         other = await self._repo.get_actor(claim.actor_id)
         snapshot = (other.raw or {}).get(site) if other is not None else None
         if not isinstance(snapshot, Mapping):
@@ -1094,8 +1108,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         except ValueError:
             return claim
         other_refs = await self._repo.get_actor_film_refs(claim.actor_id)
-        confirmed = assess_film_overlap(meta, other_refs).evidence is Evidence.CONFIRMED
-        return replace(claim, confirmed=confirmed)
+        evidence = assess_film_overlap(meta, other_refs).evidence
+        return None if evidence is Evidence.FOREIGN else replace(claim, confirmed=evidence is Evidence.CONFIRMED)
 
     async def _resolve_identity(
         self,
@@ -1144,7 +1158,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         claims = await self._repo.find_page_claims(
             actor_id, {site: ids for site, ids in page_ids.items() if site not in trusted}
         )
-        claims = {site: [await self._live_claim(site, claim) for claim in found] for site, found in claims.items()}
+        claims = {
+            site: [live for claim in found if (live := await self._live_claim(site, claim)) is not None]
+            for site, found in claims.items()
+        }
         resolution = resolve_site_results(
             results,
             refs,

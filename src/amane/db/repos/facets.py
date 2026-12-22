@@ -786,9 +786,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
             ).all()
         }
 
-    @staticmethod
     async def _film_cast_hits(
-        session: AsyncSession, actor_id: int, films: Sequence[tuple[int, str]]
+        self, session: AsyncSession, actor_id: int, films: Sequence[tuple[int, str]]
     ) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """影片侧证据 (``FilmRefs.cast_hits``): 库里这位演员的影片, 某个网上来源快照的出演名单里, 去掉这位演员自己的名字 / 别名与这部片挂着的
         别的演员的名字之后, **只剩一个**名字: 名单写的是这位演员的另一个写法. 返回 ``(身份比对键, 影片番号)``.
@@ -815,25 +814,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
         ).all():
             linked.setdefault(int(film_id), set()).add(int(other))
         every_other = sorted(set().union(*linked.values())) if linked else []
-        names: list[tuple[int, str]] = []
-        for chunk in chunks(every_other):
-            names.extend(
-                (int(i), str(n))
-                for i, n in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))).all()
-                if i is not None
-            )
-            names.extend(
-                (int(i), str(n))
-                for i, n in (
-                    await session.exec(
-                        select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
-                    )
-                ).all()
-            )
-        other_keys: dict[int, set[str]] = {}
-        for owner, name in names:
-            if key := identity_key(name):
-                other_keys.setdefault(owner, set()).add(key)
+        other_keys = await self._costar_name_keys(session, every_other)
         hits: dict[str, set[str]] = {}
         for film_id, raw in (
             await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(film_ids)))
@@ -856,9 +837,53 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     hits.setdefault(next(iter(left)), set()).add(by_id[int(film_id)])
         return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
 
+    @staticmethod
+    async def _costar_name_keys(session: AsyncSession, actor_ids: list[int]) -> dict[int, set[str]]:
+        """(fork, 用户 12-21 第 2 轮) 同片别的演员的名字 (身份比对键): 展示名、别名, 加上她们自己站点快照里的名字.
+        只看别名的话, 对方这一遍写进 / 撤掉别名会改变她的判定, 结果随处理顺序变; 快照离线重算不变. 没提到对方展示名的快照 (多半是错人) 不取."""
+        display: dict[int, str] = {}
+        keys: dict[int, set[str]] = {}
+        snapshots = func.json_each(col(Actor.raw)).table_valued("value")
+        for chunk in chunks(actor_ids):
+            for owner, name in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))).all():
+                if owner is not None and (key := identity_key(name)):
+                    display[owner] = key
+                    keys.setdefault(owner, set()).add(key)
+            for owner, name in (
+                await session.exec(
+                    select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
+                )
+            ).all():
+                if key := identity_key(name):
+                    keys.setdefault(owner, set()).add(key)
+            page_names = (
+                select(
+                    func.json_group_array(
+                        func.json_array(
+                            func.json_extract(snapshots.c.value, "$.name"),
+                            func.json_extract(snapshots.c.value, "$.current_name"),
+                            func.json_extract(snapshots.c.value, "$.aliases"),
+                        )
+                    )
+                )
+                .select_from(snapshots)
+                .scalar_subquery()
+            )
+            for owner, pages in (
+                await session.exec(select(Actor.id, page_names).where(col(Actor.id).in_(chunk)))
+            ).all():
+                for name, current_name, aliases in json.loads(pages or "[]"):
+                    listed = json.loads(aliases) if isinstance(aliases, str) else aliases or []
+                    page = {
+                        key for n in (name, current_name, *listed) if isinstance(n, str) and (key := identity_key(n))
+                    }
+                    if owner is not None and display.get(owner) in page:
+                        keys.setdefault(owner, set()).update(page)
+        return keys
+
     async def get_actor_film_casts(self, actor_id: int) -> list[FilmCast]:
         """(fork, 用户 12-21 第 2 轮) 她的多人影片 (还挂着别的非男演员, 性别未定也算) 的出演情况, 供 ``unproven_films`` 判共演巧合.
-        单体片不给 (单体片的重合照算). 同片别的演员的名字取展示名与别名; 出演名单取网上来源快照 (旧 NFO、过期与身份未放行的不算)."""
+        单体片不给 (单体片的重合照算). 同片别的演员的名字见 ``_costar_name_keys``; 出演名单取网上来源快照 (旧 NFO、过期与身份未放行的不算)."""
         async with self._session() as session:
             shared = await self._films_with_other_actresses(session, actor_id)
             if not shared:
@@ -878,18 +903,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     )
                 ).all():
                     linked.setdefault(int(film_id), set()).add(int(other))
-            names: dict[int, set[str]] = {}
-            for chunk in chunks(sorted(set().union(*linked.values())) if linked else []):
-                for owner, name in [
-                    *(await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))).all(),
-                    *(
-                        await session.exec(
-                            select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
-                        )
-                    ).all(),
-                ]:
-                    if owner is not None and (key := identity_key(str(name))):
-                        names.setdefault(int(owner), set()).add(key)
+            names = await self._costar_name_keys(session, sorted(set().union(*linked.values())) if linked else [])
             out: list[FilmCast] = []
             for chunk in chunks(film_ids):
                 for film_id, number, raw in (

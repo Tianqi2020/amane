@@ -85,3 +85,43 @@ async def test_only_other_peoples_names_are_handed_to_withdrawal(repo: Repositor
     )
     assert kept == ["Nagase Satomi"]
     assert blocked == ["別の女優"]
+
+
+async def test_rename_during_a_pass_is_rechecked_in_the_same_pass(repo: Repository) -> None:
+    """这一遍里按最新艺名改了展示名: 当场按新名字重核, 第二遍没有变化."""
+    actor_id = await _actor(repo, "旧名あいり", "RN-201", gender=ActorGender.FEMALE)
+    await repo.upsert_metadata(
+        number="RN-202",
+        actors=["旧名あいり"],
+        release="2021-03-01",
+        raw={"javdb": {"actors": [{"name": "新名みさき"}]}},
+    )
+    page = ActorMetadata(name="新名みさき", current_name="新名みさき", aliases=["旧名あいり"], film_numbers=["RN-201"])
+    minnano = ActorMetadata(name="新名みさき", aliases=["旧名あいり"])
+    hot = _hot(SiteName.SOUGOUWIKI, SiteName.MINNANO)
+    factory = _Factory({"sougouwiki": _Crawler(page), "minnano": _Crawler(minnano)})
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    renamed = await repo.get_actor(actor_id)
+    assert renamed is not None and renamed.name == "新名みさき"
+    once = await _state(repo, [actor_id])
+    await _run(repo, _Factory({}), hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert await _state(repo, [actor_id]) == once
+
+
+async def test_costar_names_come_from_her_own_snapshots(repo: Repository) -> None:
+    """同片另一位的旧名只在她自己的快照里、还没写成别名: 也认得出是她那一格, 不算成这位的署名."""
+    me = await _actor(repo, "甲野花子", "CS-1", gender=ActorGender.FEMALE)
+    other = await _actor(repo, "乙野桃子", "CS-2", gender=ActorGender.FEMALE)
+    await repo.upsert_metadata(
+        number="CS-3",
+        actors=["甲野花子", "乙野桃子"],
+        raw={"javdb": {"actors": [{"name": "甲野花子"}, {"name": "丙野旧名"}]}},
+    )
+    costar = await repo.get_actor(other)
+    assert costar is not None
+    costar.raw = {"minnano": {"name": "乙野桃子", "aliases": ["丙野旧名"]}}
+    await repo.save_actor(costar)
+    assert (await repo.get_actor_film_refs(me)).cast_hits == ()
+    costar.raw = {"minnano": {"name": "別人", "aliases": ["丙野旧名"]}}  # 没提到她展示名的快照不取
+    await repo.save_actor(costar)
+    assert [key for key, _ in (await repo.get_actor_film_refs(me)).cast_hits] == ["丙野旧名"]

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 
 from sqlalchemy import func, or_
 from sqlmodel import col, select
 
 from ...aggregate.actor_dup import normalize_id
-from ...aggregate.actor_identity import CLAIM_HELD, PageClaim
+from ...aggregate.actor_identity import PageClaim
 from ..models import Actor, ActorIdentityRecord, MetadataActor
 from .base import RepositoryMixinBase
 
@@ -52,7 +53,8 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
         """站 -> 库里也采用着这一页的别的演员 (有影片的才算; 没影片的多半是重复建的空壳, 交查重).
 
         「采用着」: 合并后的 ``Actor.provider_ids`` 里有同一个编号 (以前采用时写进去的), 或这个站的身份记录 ``detail.page_ids``
-        有同一个编号且判定是采用、或是因互斥没采用 (``CLAIM_HELD``, 两边都没有证据时互相都不采). ``page_ids`` 的值已归一 (``own_page_ids``)."""
+        有同一个编号. (fork, 用户 12-21 第 2 轮) 不看对方上次的判定状态, 并直接在演员的站点快照里找同一个编号 (旧记录没记 ``page_ids`` 的也找得到):
+        否则结果随谁先处理变. 对方对这一页有没有证据、是不是已判定不是她, 由调用方当场核对. ``page_ids`` 的值已归一 (``own_page_ids``)."""
         wanted = {site: ids for site, ids in page_ids.items() if ids}
         if not wanted:
             return {}
@@ -78,16 +80,28 @@ class ActorPageClaimsRepoMixin(RepositoryMixinBase):
                         col(ActorIdentityRecord.actor_id) != actor_id,
                         col(ActorIdentityRecord.site).in_(sorted(wanted)),
                         func.json_extract(col(ActorIdentityRecord.detail), "$.page_ids").is_not(None),
-                        or_(
-                            col(ActorIdentityRecord.status) == "accepted",
-                            func.json_extract(col(ActorIdentityRecord.detail), f"$.{CLAIM_HELD}") == 1,
-                        ),
                     )
                 )
             ).all()
             for other, site, detail in records:
                 if _shares(wanted[site], (detail or {}).get("page_ids")):
                     found.setdefault(site, {})[int(other)] = ""
+            for site, mine in wanted.items():
+                # 先按编号原文粗筛 (不解析 JSON), 再归一比对; 网址写法的编号由上面的记录覆盖
+                snapshot = func.json_extract(col(Actor.raw), f'$."{site}".provider_ids')
+                for other, ids in (
+                    await session.exec(
+                        select(Actor.id, snapshot).where(
+                            col(Actor.id) != actor_id,
+                            or_(
+                                *(func.instr(func.lower(col(Actor.raw)), value.lower()) > 0 for value in mine.values())
+                            ),
+                            snapshot.is_not(None),
+                        )
+                    )
+                ).all():
+                    if other is not None and _shares(mine, json.loads(ids)):
+                        found.setdefault(site, {}).setdefault(int(other), "")
             others = sorted({pid for by_site in found.values() for pid in by_site})
             if not others:
                 return {}
