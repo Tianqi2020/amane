@@ -380,11 +380,11 @@ class TestNativeRevive:
         watcher.watch(str(root), library_id=1)
         return watcher
 
-    def _assert_detects(self, watcher: FileWatcher, root: Path) -> None:
-        # 线程刚启动、还没开始读事件时写的文件不会上报, 因此反复写.
+    def _assert_detects(self, watcher: FileWatcher, root: Path, index: int = 0) -> None:
+        # 线程刚启动、还没开始读事件时写的文件不会上报, 因此反复写新文件 (只记新建, 重写同一个文件不算).
         def detected() -> bool:
             _touch(root / f"NEW-{time.monotonic_ns()}.mp4")
-            return bool(_created(watcher))
+            return any(Path(path).is_relative_to(root) for path in watcher._handlers[index]._pending)
 
         wait_for(detected)
 
@@ -471,8 +471,7 @@ class TestNativeRevive:
             assert watcher.has_dead_watches() is (fails == 2)
             watcher.revive()
             assert not watcher.has_dead_watches()
-            # 反复写: 线程刚启动、还没开始读事件时写的那次不会上报
-            wait_for(lambda: _touch(other / "NEW-002.mp4") in watcher._handlers[1]._pending)
+            self._assert_detects(watcher, other, index=1)
             self._assert_detects(watcher, root)
         finally:
             watcher.stop()
@@ -486,8 +485,7 @@ class TestNativeRevive:
         watcher.start()
         try:
             assert watcher.has_dead_watches()
-            # 反复写: 线程刚启动、还没开始读事件时写的那次不会上报
-            wait_for(lambda: _touch(other / "NEW-002.mp4") in watcher._handlers[1]._pending)
+            self._assert_detects(watcher, other, index=1)
             (tmp_path / "aside").rename(root)
             watcher.revive()
             assert not watcher.has_dead_watches()
