@@ -25,7 +25,7 @@ _DAY = "1990-01-02"
             (),
             _DAY,
         ),
-        (_DAY, None, (), None),
+        (_DAY, {}, (), None),
         ("1990-00-00", {"birthday": "minnano"}, (), None),
         ("1990", {"birthday": "minnano"}, (), None),
         (None, {"birthday": "minnano"}, (), None),
@@ -44,7 +44,7 @@ _DAY = "1990-01-02"
     ],
 )
 def test_usable_birthday(
-    birthday: str | None, sources: dict[str, str] | None, locked: tuple[str, ...], expected: str | None
+    birthday: str | None, sources: dict[str, str], locked: tuple[str, ...], expected: str | None
 ) -> None:
     actor = Actor(name="山田花子", birthday=birthday, field_sources=sources)
     assert known_person_of(actor, ["山田花子"], locked=locked).birthday == expected
