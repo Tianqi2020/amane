@@ -1,4 +1,4 @@
-"""(fork, 审查第 3 轮) 站点快照里人物编号的内存索引: ``(站, 键, 归一后的编号) -> 演员``.
+"""(fork, 审查第 3 轮) 站点快照与库里外部编号的内存索引: ``(站, 键, 归一后的编号) -> 演员``; 库里合并后的编号记在 ``MERGED`` 这个「站」下.
 
 ``find_page_claims`` 每刮一位都要问「别人的快照里有没有这个编号」, 整表扫 ``Actor.raw`` (每位几十 KB) 一次要几秒. 这里每个引擎建一次索引,
 之后只重读改过的演员: 演员行的 ORM 写入 (全部写入路径都经 ORM) 在**提交后**记进待更新集合, 下次查询前先补上; 回滚的不记. 进程重启后重建, 不落库.
@@ -23,7 +23,10 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Connection, Engine
     from sqlmodel.ext.asyncio.session import AsyncSession
 
-__all__ = ["ActorPageIndex", "actor_page_index"]
+__all__ = ["MERGED", "ActorPageIndex", "actor_page_index"]
+
+MERGED = ""
+"""``Actor.provider_ids`` (合并后写进库里的编号) 在索引里的「站」名."""
 
 _TOUCHED_KEY = "actor_page_index_touched"
 _CHUNK = 500
@@ -51,10 +54,15 @@ class ActorPageIndex:
             return {owner for key, value in ids.items() for owner in self._owners.get((site, key, value), ())}
 
     async def owners_anywhere(self, session: AsyncSession, key: str, value: str) -> set[int]:
-        """任何一站的快照给过 ``key`` 这个编号 (已归一) 的演员."""
+        """任何一站的快照给过 ``key`` 这个编号 (已归一) 的演员 (库里合并后的编号不算)."""
         async with self._lock:
             await self._refresh(session)
-            return {i for (_, k, v), owners in self._owners.items() if k == key and v == value for i in owners}
+            return {
+                i
+                for (site, k, v), owners in self._owners.items()
+                if site != MERGED and k == key and v == value
+                for i in owners
+            }
 
     async def _refresh(self, session: AsyncSession) -> None:
         if self._built and not self._stale:
@@ -89,14 +97,16 @@ class ActorPageIndex:
             .where(snapshots.c.type == "object")
             .scalar_subquery()
         )
-        stmt = select(Actor.id, pages)
+        stmt = select(Actor.id, Actor.provider_ids, pages)
         if actor_ids is not None:
             stmt = stmt.where(col(Actor.id).in_(actor_ids))
-        for actor_id, listed in (await session.exec(stmt)).all():
+        for actor_id, merged, listed in (await session.exec(stmt)).all():
             self.rows_read += 1
             if actor_id is None:
                 continue
             keys: set[PageKey] = set()
+            if isinstance(merged, dict):
+                keys |= {(MERGED, k, norm) for k, value in merged.items() if (norm := normalize_id(k, value))}
             for site, raw_ids in json.loads(listed or "[]"):
                 ids: Any = json.loads(raw_ids) if isinstance(raw_ids, str) and raw_ids.startswith("{") else raw_ids
                 if isinstance(ids, dict):
