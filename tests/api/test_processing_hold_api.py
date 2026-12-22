@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from fastapi import FastAPI
 
 import tests.api.test_file_marks as fm
 from amane.app import bootstrap
-from amane.app.holds_import import HOLDS_FILE
+from amane.app.holds_import import HOLDS_FILE, skip_while_holds_broken
 from amane.config import HotSettings
-from amane.db.models import ImageReviewStatus
+from amane.db.holds import HoldReason
+from amane.db.models import ImageReviewStatus, TaskStatus, TaskType
 from amane.db.repos import HoldEntry
 from amane.db.repository import Repository
 from amane.handlers import FileMarksPayload, ReviewRejudgeHandler, ReviewRejudgePayload
@@ -141,3 +143,50 @@ async def test_add_reports_numbers_not_in_library_and_rejects_blank_rows(
     added = (await client.post("holds", json={"numbers": ["ZZT-950"]})).json()
     assert added == {"added": 1, "unmatched": ["ZZT-950"]}
     assert (await client.get("holds")).json()["items"][0]["matched"] is False
+
+
+@pytest.mark.asyncio
+async def test_release_queues_an_offline_recompute(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    film = await repo.upsert_metadata(number="ZZT-970", title="t")
+    await client.post("holds", json={"numbers": ["ZZT-970"]})
+    hold_id = (await client.get("holds")).json()["items"][0]["id"]
+
+    assert (await client.post(f"holds/{hold_id}/release", json={"basis": "核对过"})).status_code == 200
+
+    tasks = await repo.find_tasks(task_types=[TaskType.RECOMPUTE], statuses=[TaskStatus.QUEUED])
+    assert [t.payload["metadata_ids"] for t in tasks] == [[film.id]]
+
+
+@pytest.mark.asyncio
+async def test_held_film_images_are_not_downloaded(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "https://images.example.invalid/zzt-971.jpg"
+    await repo.upsert_metadata(number="ZZT-971", title="t", poster_urls=[url])
+    await repo.add_processing_holds([HoldEntry("ZZT-971", HoldReason.OTHER)])
+    calls: list[str] = []
+
+    async def acquire(*args, **kwargs):
+        calls.append(args[0])
+
+    monkeypatch.setattr(app.state.runtime.resource_store, "acquire", acquire)
+
+    response = await client.get("resources/proxy", params={"url": url})
+
+    assert response.status_code == 404 and calls == []
+
+
+@pytest.mark.asyncio
+async def test_group_hooks_do_nothing_while_the_list_file_is_broken(repo: Repository) -> None:
+    called: list[list[int]] = []
+
+    async def hook(groups):
+        called.append(list(groups))
+
+    guarded = skip_while_holds_broken(repo, hook)
+    await repo.set_processing_hold_import_error("bad")
+    await guarded([1])
+    assert called == []
+    await repo.initialize_processing_holds()
+    await guarded([2])
+    assert called == [[2]]

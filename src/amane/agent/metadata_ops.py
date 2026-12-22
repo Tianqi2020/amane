@@ -5,8 +5,8 @@ from typing import Any, Literal, cast
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 
-from ..db.holds import HELD_LABEL
 from ..aggregate import compute_merge_updates
+from ..db.holds import HELD_LABEL
 from ..db.models import TaskType
 from ..db.repo_types import MetadataFields, WriteMode, check_user_rating
 from ..enums import MetadataField

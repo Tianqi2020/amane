@@ -7,7 +7,9 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.holds import match_keys, touches
+from ...db.models import TaskGroupKind, TaskType
 from ...db.repos import HoldEntry
+from ...handlers.models import RecomputePayload
 from ..deps import RepoDep
 from ..models.holds import (
     ProcessingHoldAddRequest,
@@ -63,4 +65,8 @@ async def release_processing_hold(hold_id: int, req: ProcessingHoldReleaseReques
     row = await repo.release_processing_hold(hold_id, req.basis)
     if row is None:
         raise HTTPException(status_code=404, detail="没有这条进行中的暂停处理标记")
+    if ids := await repo.released_metadata_ids(row.number):  # 暂停期间错过的规则重跑补一次离线重算
+        group = await repo.create_task_group(TaskGroupKind.RECOMPUTE, "", {"source": "hold_release", "films": len(ids)})
+        payload = RecomputePayload(scope="metadata_ids", metadata_ids=ids, adopt_differs=True)
+        await repo.create_task(TaskType.RECOMPUTE, payload, group_id=group.id)
     return ProcessingHoldItem.model_validate(row, from_attributes=True)

@@ -43,7 +43,8 @@ class ProcessingHoldUnavailable(RuntimeError):
 _DASHES = str.maketrans(dict.fromkeys("‐‑‒–—―−﹘﹣ー・", "-"))
 #: 番号后面的版本 / 分段尾巴 (``-C`` ``-V`` ``-UC`` ``-4K`` ``-CD1`` ``中字``): 去掉后按本体也认.
 _VERSION_TAIL = re.compile(
-    r"^(?P<base>(?=.*[A-Za-z])(?:.*\d)|\d+-\d+)(?:[- ]?(?:CD\d+|PART\d+|4K|8K|[A-Za-z]{1,4}|[^\x00-\x7f]+))+$", re.IGNORECASE
+    r"^(?P<base>(?=.*[A-Za-z])(?:.*\d)|\d+-\d+)(?:[- ]?(?:CD\d+|PART\d+|4K|8K|[A-Za-z]{1,4}|[^\x00-\x7f]+))+$",
+    re.IGNORECASE,
 )
 
 

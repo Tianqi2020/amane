@@ -125,7 +125,9 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
                     for index, entry in enumerate(ordered, start=1):
                         if (current := await self._repo.processing_hold_keys()) != keys:
                             keys = current
-                            held_paths = await self._repo.held_paths([p for e in ordered for p in (e.path, e.dest) if p])
+                            held_paths = await self._repo.held_paths(
+                                [p for e in ordered for p in (e.path, e.dest) if p]
+                            )
                             held_media = await self._repo.held_media_ids([e.media_file_id for e in ordered])
                         if entry.media_file_id in held_media or {entry.path, entry.dest} & held_paths:
                             result.held += 1

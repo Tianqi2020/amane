@@ -138,9 +138,7 @@ async def test_good_file_is_imported_once_and_renamed(repo: Repository, tmp_path
 
 @pytest.mark.asyncio
 async def test_row_with_only_a_dash_rejects_the_whole_file(repo, tmp_path):
-    (tmp_path / "processing-holds.csv").write_text(
-        "number,reason,note\nZZT-960,other,\n-,other,\n", encoding="utf-8"
-    )
+    (tmp_path / "processing-holds.csv").write_text("number,reason,note\nZZT-960,other,\n-,other,\n", encoding="utf-8")
     assert await import_holds_file(repo, tmp_path) is False
     assert await repo.list_processing_holds() == []
     assert (await repo.processing_hold_snapshot()).state is HoldListState.NOT_INITIALIZED

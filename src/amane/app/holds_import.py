@@ -17,6 +17,7 @@ from ..db.holds import HoldReason, match_keys
 from ..db.repos import HoldEntry
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
     from pathlib import Path
 
     from ..db.repository import Repository
@@ -54,6 +55,18 @@ def read_holds_file(path: Path) -> list[HoldEntry]:
     except OSError as exc:
         raise HoldFileError(f"读不出文件: {type(exc).__name__}") from None
     return entries
+
+
+def skip_while_holds_broken(
+    repo: Repository, hook: Callable[[Sequence[int]], Awaitable[None]]
+) -> Callable[[Sequence[int]], Awaitable[None]]:
+    """清单文件坏着时, 分组通知不触发自动重跑 / 查重."""
+
+    async def run(group_ids: Sequence[int]) -> None:
+        if (await repo.processing_hold_status()).import_error is None:
+            await hook(group_ids)
+
+    return run
 
 
 async def import_holds_file(repo: Repository, data_dir: Path) -> bool:

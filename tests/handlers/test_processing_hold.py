@@ -30,10 +30,9 @@ from amane.handlers import (
     DiscardMovieNfoHandler,
     DiscardMovieNfoPayload,
     DiscardRestoreHandler,
-    LibraryTaskLocks,
-    TestModeUndoHandler,
     GenreCanonicalizePayload,
     LegacyCleanupPayload,
+    LibraryTaskLocks,
     NfoFieldSyncHandler,
     NfoFieldSyncPayload,
     NfoTagRepairPayload,
@@ -51,6 +50,7 @@ from amane.handlers import (
     ScrapePayload,
     SeriesRefreshHandler,
     SeriesRefreshPayload,
+    TestModeUndoHandler,
     UpscaleHandler,
     UpscalePayload,
     VideoInfoBackfillHandler,
@@ -676,3 +676,22 @@ async def test_test_mode_undo_checks_before_every_entry(
 
     assert result.result is not None and result.result.held >= 1
     assert not [call for call in calls[1:] if "MIDV-123" in call], "加标记之后不应再动这部片的文件"
+
+
+@pytest.mark.asyncio
+async def test_subtitle_rejudge_skips_held(repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    library = await repo.create_library(name="s", path=str(tmp_path))
+    media = await repo.create_media_file(library.id or 0, path=str(tmp_path / f"{HELD}.mp4"), number=HELD)
+
+    async def outdated(*args, **kwargs):
+        return [media]
+
+    monkeypatch.setattr(repo, "media_with_outdated_subtitles", outdated)
+    judged = AsyncMock()
+    monkeypatch.setattr("amane.handlers.video_info_backfill.judge_external_subtitle", judged)
+    await _hold(repo, HELD)
+
+    result = await VideoInfoBackfillHandler(repo, HotSettings()).handle(VideoInfoBackfillPayload(subtitles_only=True))
+
+    assert result.result is not None and result.result.held == 1
+    judged.assert_not_awaited()

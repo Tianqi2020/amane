@@ -14,18 +14,18 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from .alerts import CODE_PROCESSING_HOLD_TRASH_KEPT
 from ..db.holds import keeps_trash_batch
 from ..db.models import TaskStatus
 from ..library.trash_janitor import PurgeSummary, purge_expired
 from ..observability import log_retention
+from .alerts import CODE_PROCESSING_HOLD_TRASH_KEPT
 
 if TYPE_CHECKING:
-    from .alerts import AlertBoard
     from ..config import ConfigManager
     from ..db.repository import Repository
     from ..handlers import LibraryTaskLocks
     from ..sources.purge import SourcesPurger
+    from .alerts import AlertBoard
 
 logger = structlog.get_logger()
 

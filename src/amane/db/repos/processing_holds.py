@@ -177,11 +177,7 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
                 for number, path, film in (await session.exec(stmt)).all()
                 if touches(number, keys) or touches(film, keys) or _file_touches(path, keys)
             }
-        return {
-            raw
-            for raw in paths
-            if str(Path(raw).parent).casefold() in held_dirs or paths_touch_holds([raw], keys)
-        }
+        return {raw for raw in paths if str(Path(raw).parent).casefold() in held_dirs or paths_touch_holds([raw], keys)}
 
     async def hidden_films(self) -> HiddenFilms | None:
         """智能助手要略去的内容; 没有生效标记时 ``None``. 读不出标记时抛异常 (不放行)."""
@@ -284,6 +280,13 @@ class ProcessingHoldsRepoMixin(RepositoryMixinBase):
             state.import_error = error
             session.add(state)
             await session.commit()
+
+    async def released_metadata_ids(self, number: str) -> list[int]:
+        """番号命中 ``number``、且现在已经没有任何标记挡着的影片条目 (解除后补做错过的重算用)."""
+        released, active = match_keys(number), await self._active_hold_keys()
+        async with _guarded_read(), self._session() as session:
+            rows = await session.exec(select(Metadata.id, Metadata.number))
+            return [i for i, n in rows.all() if i is not None and touches(n, released) and not touches(n, active)]
 
     async def release_processing_hold(self, hold_id: int, basis: str) -> ProcessingHold | None:
         """解除 (不删行). ``basis`` 是核实依据, 不能为空. 不存在或已解除返回 None."""

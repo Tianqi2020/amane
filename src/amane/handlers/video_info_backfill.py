@@ -58,6 +58,9 @@ class VideoInfoBackfillHandler(TaskHandler[VideoInfoBackfillPayload, VideoInfoBa
         rows = await self._repo.media_with_outdated_subtitles(SUBTITLE_RULE_VERSION, library_id=library_id)
         extensions = {lib.id: lib.subtitle_extensions or [] for lib in await self._repo.list_libraries()}
         result = VideoInfoBackfillResult(total=len(rows))
+        held = await self._repo.held_media_ids([media.id for media in rows])  # (fork) 暂停处理
+        result.held = len(held)
+        rows = [media for media in rows if media.id not in held]
         for index, media in enumerate(rows, 1):
             await self.report_progress(index, len(rows), Path(media.path).name)
             assert media.id is not None

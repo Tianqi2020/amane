@@ -60,7 +60,9 @@ def test_number_without_letters_or_digits_has_no_key(blank: str) -> None:
     assert match_keys(blank) == frozenset()
 
 
-@pytest.mark.parametrize("path", ["lib/zzt00901.mp4", "lib/ZZT.901.mp4", "lib/x/ZZT-901-C.mp4", "lib/ZZT–901/poster.jpg"])
+@pytest.mark.parametrize(
+    "path", ["lib/zzt00901.mp4", "lib/ZZT.901.mp4", "lib/x/ZZT-901-C.mp4", "lib/ZZT–901/poster.jpg"]
+)
 def test_paths_are_recognized(path: str) -> None:
     assert paths_touch_holds([path], match_keys("ZZT-901"))
 

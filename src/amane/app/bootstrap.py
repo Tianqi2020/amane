@@ -100,7 +100,7 @@ from .alerts import (
     refresh_dependency_alerts,
     suspension_listener,
 )
-from .holds_import import import_holds_file  # (fork)
+from .holds_import import import_holds_file, skip_while_holds_broken  # (fork)
 from .proxy_failure_cache import ProxyFailureCache
 from .recompute_worker import worker_main  # (fork)
 from .resume import restart_unfinished, snapshot_unfinished, summarize_unfinished
@@ -554,7 +554,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=settled_hooks(
-            facet_rule_rerun.on_groups, post_batch_dedup.on_groups, outputs_stale_auto.on_groups
+            *(
+                skip_while_holds_broken(repo, hook)  # (fork) 暂停处理清单坏着时不排自动重跑
+                for hook in (facet_rule_rerun.on_groups, post_batch_dedup.on_groups, outputs_stale_auto.on_groups)
+            )
         ),  # (fork) 规则重跑往下走 (先于批量查重: 它刚排上的同类查重就不再排)、批量刮削后自动查重、过期检查
         on_groups_closing=post_batch_dedup.defer,  # (fork) 关闭时不再排任务, 只记下待查重的分组
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
@@ -597,9 +600,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     except Exception:
         logger.warning("subtitle rejudge queue failed", exc_info=True)
     worker.start()
-    await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
+    if holds_ok:
+        await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     try:  # (fork) 自动重跑做完、分组通知没到就重启的: 补排那次 NFO 过期检查
-        await outputs_stale_auto.on_groups([])
+        await skip_while_holds_broken(repo, outputs_stale_auto.on_groups)([])
     except Exception:
         logger.warning("outputs stale check resume failed", exc_info=True)
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
