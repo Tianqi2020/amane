@@ -376,8 +376,8 @@ async def test_image_withdrawal_applies_and_reverts(repo: Repository) -> None:
         pytest.param(
             {"imdb": "nm17330617"},
             {"avbase": ActorMetadata(name="展示名")},
-            ["imdb"],
-            id="residual-id-no-adopted-snapshot-supports-it",
+            [],
+            id="no-snapshot-ever-gave-it-stays",
         ),
         pytest.param(
             {"imdb": "nm17330617"},
@@ -467,3 +467,23 @@ def test_blocked_aliases_alone_do_not_withdraw_provider_ids() -> None:
         blocked_aliases=["別人"],
     )
     assert not plan.provider_ids
+
+
+@pytest.mark.parametrize(
+    ("archived", "expected"),
+    [({"imdb": {"nm17330617": "wikipedia"}}, ["imdb"]), ({"imdb": {"nm9": "wikipedia"}}, [])],
+    ids=["an-archived-snapshot-gave-it", "archive-has-another-value"],
+)
+def test_leftover_id_needs_archived_proof(archived: dict[str, dict[str, str]], expected: list[str]) -> None:
+    """(审查第 3 轮) 现存快照都没给过的编号: 归档证明是站点写进来的才清, 手填的不动."""
+    kept = {"avbase": ActorMetadata(name="展示名")}
+    plan = _plan(
+        untrusted={"wikipedia": "held"},
+        display_shared=False,
+        snapshots={"wikipedia": ActorMetadata(name="Rio"), **kept},
+        kept=kept,
+        provider_ids={"imdb": "nm17330617"},
+        field_sources={},
+        archived_ids=archived,
+    )
+    assert [p.key for p in plan.provider_ids] == expected

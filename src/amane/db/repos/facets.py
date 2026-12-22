@@ -853,10 +853,15 @@ class FacetsRepoMixin(RepositoryMixinBase):
 
     @staticmethod
     async def _costar_name_keys(
-        session: AsyncSession, actor_ids: list[int], key_of: Callable[[str], str] = identity_key
+        session: AsyncSession,
+        actor_ids: list[int],
+        key_of: Callable[[str], str] = identity_key,
+        *,
+        aliases: bool = True,
     ) -> dict[int, set[str]]:
         """(fork, 用户 12-21 第 2 轮) 同片别的演员的名字 (身份比对键): 展示名、别名, 加上她们自己站点快照里的名字.
-        只看别名的话, 对方这一遍写进 / 撤掉别名会改变她的判定, 结果随处理顺序变; 快照离线重算不变. 没提到对方展示名的快照 (多半是错人) 不取."""
+        只看别名的话, 对方这一遍写进 / 撤掉别名会改变她的判定, 结果随处理顺序变; 快照离线重算不变. 没提到对方展示名的快照 (多半是错人) 不取.
+        ``aliases=False`` (审查第 3 轮): 库里的别名不算, 只要不随重算变的那些."""
         display: dict[int, str] = {}
         keys: dict[int, set[str]] = {}
         snapshots = func.json_each(col(Actor.raw)).table_valued("value")
@@ -865,11 +870,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 if owner is not None and (key := key_of(name)):
                     display[owner] = key
                     keys.setdefault(owner, set()).add(key)
-            for owner, name in (
-                await session.exec(
-                    select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
-                )
-            ).all():
+            stored = select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
+            for owner, name in (await session.exec(stored)).all() if aliases else ():
                 if key := key_of(name):
                     keys.setdefault(owner, set()).add(key)
             page_names = (
@@ -888,8 +890,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for owner, pages in (
                 await session.exec(select(Actor.id, page_names).where(col(Actor.id).in_(chunk)))
             ).all():
-                for name, current_name, aliases in json.loads(pages or "[]"):
-                    listed = json.loads(aliases) if isinstance(aliases, str) else aliases or []
+                for name, current_name, page_aliases in json.loads(pages or "[]"):
+                    listed = json.loads(page_aliases) if isinstance(page_aliases, str) else page_aliases or []
                     page = {key for n in (name, current_name, *listed) if isinstance(n, str) and (key := key_of(n))}
                     if owner is not None and display.get(owner) in page:
                         keys.setdefault(owner, set()).update(page)

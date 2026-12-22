@@ -94,7 +94,7 @@ class _Repo:
     async def collect_actor_site_birthdays(self) -> dict[int, dict[str, str]]:
         return self.per_actor
 
-    async def replace_birthday_placeholders(self, entries: list[PlaceholderEntry]) -> None:
+    async def replace_birthday_placeholders(self, entries: list[PlaceholderEntry], **_tasks: object) -> None:
         self.saved = list(entries)
         self.stamp = datetime.now(UTC)
 

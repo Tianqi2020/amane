@@ -75,7 +75,13 @@ def lost_fields(detail: Mapping[str, Any], changed: Collection[str]) -> list[str
 
 
 def pending_movie_rules(done: set[str], changes: Sequence[RuleChange] = RULE_CHANGES) -> list[str]:
-    return [c.id for c in changes if c.subject == "movie" and c.id not in done]
+    """现在可以重跑的影片登记; 还要等别的登记做完的 (``RuleChange.after``) 不算."""
+    known = {c.id for c in changes}
+    return [
+        c.id
+        for c in changes
+        if c.subject == "movie" and c.id not in done and all(i in done for i in c.after if i in known)
+    ]
 
 
 async def queue_rule_rerun(

@@ -6,6 +6,9 @@
 **三类登记的先后**: 影片 (``rule_rerun.queue_rule_rerun``, 全库离线重算 + 采用) → 演员 (``subject=actor``: 每位各排一条离线演员刮削, 不联网) → 分类
 (上面的方案). 前一类还在跑不排后一类: 重算采用会改系列 / 片商写法、演员重算会改名合并, 都要等它们做完再查重.
 
+(审查第 3 轮) 用到演员重算结果的影片登记 (``RuleChange.after``) 不进第一遍影片重算, 等演员那一类记完再单独排一遍, 之后才是分类. 演员失败太多没记的,
+它也留到下次启动 (不挡住分类).
+
 **状态全在库里**: 改设置会重建 worker 连同这里的实例, 开发版每次合入都重启, 所以不留「已推迟」「在等谁」之类的内存标志. 启动时 (``queue``, worker 启动前)
 与每次分组通知 (``on_groups``) 走同一个 ``_advance``: 先把已经全部做完、还没记的补记 (任务刚做完、通知还没到就重启也不会重跑), 再排下一类.
 失败 / 被打断的看失败的时刻: 在程序这次启动 (``started_at``) 之前的补排一次, 之后的等下一次启动 (持续失败时不会反复排).
@@ -182,6 +185,11 @@ class FacetRuleRerun:
             step = await self._advance_actors(store, pending)
             if step.blocks:
                 return step.group_id
+            done |= await rerun_rule_ids(store)
+            if pending_movie_rules(done, self._all):  # 等演员做完的影片登记 (``RuleChange.after``): 再重算一遍
+                done |= await self._advance_movies(store, done)
+                if pending_movie_rules(done, self._all):
+                    return None
         return await self._advance_facets(store, done)
 
     async def _mark(self, store: LineageStore, ids: Sequence[str], *, run_id: str, task_id: int | None = None) -> None:

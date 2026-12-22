@@ -13,13 +13,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from ..aggregate.actor_dup import normalize_id
 from ..aggregate.actor_identity import PriorVerdict, Resolution, identity_key
-from ..aggregate.actor_withdraw import POSITIVE_EVIDENCE_STATUSES, UNTRUSTED_STATUSES, WithdrawPlan, plan_withdrawal
+from ..aggregate.actor_withdraw import (
+    POSITIVE_EVIDENCE_STATUSES,
+    UNTRUSTED_STATUSES,
+    WithdrawPlan,
+    plan_withdrawal,
+    unsupported_ids,
+)
 from ..crawlers.actor import ActorMetadata
 from ..db.actor_person import locked_fields_of
 from ..db.models import Actor
 from ..db.repos import ActorCorrectionDraft
 from ..observability import current
+from ..sources import runtime as sources_runtime
 from ..utils.language import has_han
 from .actor_stage_name import alias_is_shared
 
@@ -80,7 +88,17 @@ async def plan_actor_withdrawal(
     untrusted = {site: status for site, status in untrusted.items() if site not in user_trusted}
     if not untrusted and not blocked_aliases:
         return WithdrawPlan()
-    aliases = await repo.get_actor_aliases(actor.id)
+    # (审查第 3 轮) 用户还原过的别名不再撤; 用户认定可信的站列着的, 拦下的也不撤
+    restored = {identity_key(n) for n in await repo.reverted_alias_corrections(actor.id, applied_by=APPLIED_BY)}
+    aliases = [n for n in await repo.get_actor_aliases(actor.id) if identity_key(n) not in restored]
+    vouched = {
+        identity_key(n)
+        for site in user_trusted
+        if (meta := snapshots.get(site)) is not None
+        for n in (meta.name, meta.current_name, *meta.aliases)
+        if n
+    }
+    blocked_aliases = [n for n in blocked_aliases if identity_key(n) not in vouched]
     values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
     values |= {name: getattr(actor, name) for name in ("birthplace", "overview", "tagline", "gender")}
     values["image_urls"] = list(actor.image_urls or [])  # (fork)
@@ -99,7 +117,21 @@ async def plan_actor_withdrawal(
         display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
         provider_ids=dict(actor.provider_ids or {}),
         blocked_aliases=blocked_aliases,
+        archived_ids=await _archived_ids(actor.id, unsupported_ids(actor.provider_ids or {}, snapshots)),
     )
+
+
+async def _archived_ids(actor_id: int, wanted: Mapping[str, str]) -> dict[str, dict[str, str]]:
+    """``wanted`` (键 -> 归一后的值) 里归档的旧快照给过的: 键 -> {值: 给过它的站}."""
+    store = sources_runtime.get_store()
+    if not wanted or store is None:
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for site, ids in await store.actor_snapshot_ids(actor_id):
+        for key, norm in wanted.items():
+            if normalize_id(key, ids.get(key)) == norm:
+                out.setdefault(key, {}).setdefault(norm, site)
+    return out
 
 
 async def withdraw_untrusted(

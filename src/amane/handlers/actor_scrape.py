@@ -16,6 +16,7 @@ from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查�
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
     BIRTHDAY_CONTRADICTION_YEARS,
+    PAGE_MIXED,
     SHARED_PAGE,
     SINGLE_SOURCE_REVIEW_FIELDS,
     VOTE_FIELDS,
@@ -83,6 +84,7 @@ from ..db.actor_person import (
     filter_locked_person_data,
     locked_fields_of,
 )
+from ..db.actor_recheck import actor_recheck_scope
 from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, FacetDedupSource, FacetKind, TaskType
 from ..db.repo_types import FacetGroupDraft
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
@@ -279,60 +281,29 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             current().warning("actor costar recheck failed", actor_id=actor_id, exc_info=True)
 
     async def _scrape_settled(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
-        """(fork, 用户 12-21 第 2 轮) 刮削, 并把只有等下一遍重算才会变的当场重核 (都用库里快照离线做, 次数有上限):
+        """(fork, 用户 12-21 第 2 轮) 刮削, 并把她自己只有等下一遍重算才会变的当场重核 (用库里快照离线做, 次数有上限):
 
         - 这次按最新艺名改了展示名: 身份判定是按旧展示名做的;
         - 这次回撤了字段: 计票时不可信来源的旧值还在库里当「库内值」, 回退的值也没按占位生日降精度;
-        - 刮削中发生了合并: 留下的那位影片变了;
-        - 身份判定变了, 而她与另一位在「可能同一人」待审里: 合并要看两人的判定, 另一位可能早已处理过."""
-        before = await self._repo.get_actor(payload.actor_id)
-        name = before.name if before is not None else None
-        verdicts = await self._identity_verdicts(payload.actor_id)
-        films = set(await self._repo.get_actor_film_numbers(payload.actor_id))
-        result = await self._scrape(payload)
-        if name is None or not result.success:
-            return result
-        after = await self._repo.get_actor(payload.actor_id)
-        if after is None:
-            await self._recheck_survivor(name, sync_nfo=payload.sync_nfo)
-            return result
-        withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
-        merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
-        if after.name != name or withdrawn or merged:
-            reason = "renamed" if after.name != name else "fields withdrawn" if withdrawn else "films merged"
-            await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo)
+        - 刮削中发生了合并: 影片变了.
+
+        (审查第 3 轮) 牵连到的**别人**不在这里刮 (那位可能有自己的任务在跑, 中途被杀也会漏): 并进去的那一位、同在「可能同一人」待审里的、
+        等着让出来的外部编号的, 由写入它的那个事务排成离线重算任务 (``db/actor_recheck.py``)."""
+        with actor_recheck_scope(payload.actor_id, depth=payload.recheck, sync_nfo=payload.sync_nfo):
+            before = await self._repo.get_actor(payload.actor_id)
+            films = set(await self._repo.get_actor_film_numbers(payload.actor_id))
+            result = await self._scrape(payload)
+            if before is None or not result.success:
+                return result
             after = await self._repo.get_actor(payload.actor_id)
-        if after is None or await self._identity_verdicts(payload.actor_id) == verdicts:
+            if after is None:  # 她被并进了另一位: 那一位的重核已随合并排上
+                return result
+            withdrawn = result.result is not None and bool(result.result.withdrawn_fields)
+            merged = set(await self._repo.get_actor_film_numbers(payload.actor_id)) != films
+            if after.name != before.name or withdrawn or merged:
+                reason = "renamed" if after.name != before.name else "fields withdrawn" if withdrawn else "films merged"
+                await self._recheck_offline(payload.actor_id, reason, sync_nfo=payload.sync_nfo)
             return result
-        queue = [i for i in await self._repo.pending_same_person_ids(after.name) if i != payload.actor_id]
-        for _ in range(MAX_PARTNER_RECHECKS):  # 另一位重核后判定也变了的, 再重核与它配对的 (含她自己), 直到都不变
-            if not queue:
-                break
-            partner_id = queue.pop(0)
-            seen = await self._identity_verdicts(partner_id)
-            again = await self._recheck_offline(partner_id, "pending partner settled", sync_nfo=payload.sync_nfo)
-            if again is not None and await self._repo.get_actor(payload.actor_id) is None:
-                await self._recheck_survivor(after.name, sync_nfo=payload.sync_nfo)
-                return replace(result, followups=again.followups)  # 她被并进了另一位: 后继 (推送等) 用另一位的
-            partner = await self._repo.get_actor(partner_id)
-            if partner is None:  # 另一位被并进了她 (或别人)
-                await self._recheck_offline(payload.actor_id, "merged", sync_nfo=payload.sync_nfo)
-            elif await self._identity_verdicts(partner_id) != seen:
-                pairs = await self._repo.pending_same_person_ids(partner.name)
-                queue += [i for i in pairs if i != partner_id and i not in queue]
-        return result
-
-    async def _recheck_survivor(self, name: str, *, sync_nfo: bool = False) -> None:
-        """``name`` 的演员被并进了另一位 (名字成了那一位的别名): 那一位按合并后的影片重核."""
-        for survivor in await self._repo.find_actors_like_name(name):
-            if survivor.id is not None:
-                await self._recheck_offline(survivor.id, "merged", sync_nfo=sync_nfo)
-
-    async def _identity_verdicts(self, actor_id: int) -> set[tuple[str, str, bool]]:
-        """各站的处置与有没有作品重合 (合并的第二条证据只看这两样)."""
-        return {
-            (r.site, str(r.status), r.common_films >= 1) for r in await self._repo.list_actor_identity_records(actor_id)
-        }
 
     async def _recheck_offline(
         self, actor_id: int, reason: str, *, sync_nfo: bool = False
@@ -994,6 +965,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
         withdrawn = WithdrawOutcome(WithdrawPlan())
         final_overview = saved.overview
+        blocked_aliases, likely_same = await self._keep_confirmed_aliases(saved, blocked_aliases, resolution, by_site)
         if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
             withdrawn = await withdraw_untrusted(
                 self._repo,
@@ -1017,6 +989,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
                     after = await self._repo.get_actor(payload.actor_id)
                     final_overview = after.overview if after is not None else None
+        gone = [*(a.name for a in withdrawn.plan.aliases), *(d.alias for d in cleaned_aliases)]
+        if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
+            rec.info("actor pending pairs lost their link", actor_id=payload.actor_id, withdrawn=unlinked)
         await self._propose_same_person(saved, resolution)
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
             payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI), sync_nfo=payload.sync_nfo
@@ -1024,6 +999,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._propose_cast_name_merges(
             actor, resolution, by_site
         )  # 放在改名 / 现名待审之后: 同一对名字已有待审时不再重复提
+        await self._propose_listed_pairs(pushed_actor_id, likely_same)  # 同上: 艺名那一步能直接合并的先合并
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -1476,6 +1452,60 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 expired.add(site)
         return expired
 
+    async def _keep_confirmed_aliases(
+        self,
+        actor: Actor,
+        blocked: Sequence[str],
+        resolution: Resolution,
+        results: Mapping[str, ActorMetadata | None],
+    ) -> tuple[list[str], dict[int, list[str]]]:
+        """(fork, 审查第 3 轮) 拦下的别名 (另一位的展示名) 有作品核对通过的页面列着: 两条实体可能是同一个人, 不撤, 之后记待审 (``_propose_listed_pairs``).
+        返回 ``(仍要撤的, 另一位的 id -> 列着她名字的站)``.
+        混了别人作品的页面 (``PAGE_MIXED``) 不算核对通过; 通用名多人共用, 列着它说明不了是同一人."""
+        left: list[str] = []
+        pairs: dict[int, list[str]] = {}
+        for name in blocked:
+            key = identity_key(name)
+            sites = [
+                site
+                for site, assessment in resolution.assessments.items()
+                if assessment.evidence is Evidence.CONFIRMED
+                and not assessment.detail.get(PAGE_MIXED)
+                and resolution.status.get(site) is SiteStatus.ACCEPTED
+                and (meta := results.get(site)) is not None
+                and key in {identity_key(n) for n in (meta.name, meta.current_name, *meta.aliases) if n}
+            ]
+            others = [
+                other
+                for other in (await self._repo.find_actors_like_name(name, exclude_id=actor.id) if sites else ())
+                if other.id != actor.id and identity_key(other.name) == key and not is_generic_name(other.name)
+            ]
+            if not others:
+                left.append(name)
+                continue
+            for other in others:
+                if other.id is not None:
+                    pairs[other.id] = sorted({*pairs.get(other.id, ()), *sites})
+        return left, pairs
+
+    async def _propose_listed_pairs(self, actor_id: int, pairs: Mapping[int, Sequence[str]]) -> None:
+        """``_keep_confirmed_aliases`` 认出的可能同一人各记一条待审; 已经合并掉的、任何一方在库里没有影片的不提."""
+        for other_id, sites in sorted(pairs.items()):
+            actor, other = await self._repo.get_actor(actor_id), await self._repo.get_actor(other_id)
+            if actor is None or other is None or actor_id == other_id:
+                continue
+            if await self._stage_names.has_no_films([actor.name, other.name]):
+                continue
+            draft = FacetGroupDraft(
+                kind=FacetKind.ACTOR,
+                names=[actor.name, other.name],
+                suggested_canonical=actor.name,
+                reason=f"{' / '.join(sites)} 的页面作品与这位核对通过, 又把另一位的展示名列为她的别名: 疑似同一人, 需要人工确认",
+                source=FacetDedupSource.CAST_NAME,
+            )
+            if await self._repo.add_pending_facet_dedup(draft) is not None:
+                current().info("actor alias pair proposed", actor_id=actor_id, other_id=other_id, sites=list(sites))
+
     async def _propose_cast_name_merges(
         self, actor: Actor, resolution: Resolution, results: Mapping[str, ActorMetadata | None]
     ) -> None:
@@ -1594,9 +1624,6 @@ def _word_key(name: str) -> tuple[str, ...]:  # (fork)
 
 MAX_SELF_RECHECKS = 3
 """(fork) 一次刮削里她自己最多当场重核几次 (``_scrape_settled``)."""
-
-MAX_PARTNER_RECHECKS = 12
-"""(fork) 一次刮削里因「可能同一人」待审配对而当场重核的上限 (``_scrape_settled``)."""
 
 
 def _snapshot_birth_years(actor: Actor) -> set[int]:

@@ -49,8 +49,8 @@ __all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_fi
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
 
-UNBACKED_PAGE = "本演员的影片与这一页的作品表对不上, 页面主名也不是她的展示名 (或是通用名)"
-"""(fork) 本演员自己对 sougouwiki 页没有身份证据时记进待审的冲突说明 (``StageNameUpdater._page_backs``)."""
+UNBACKED_PAGE = "本演员的影片与这一页的作品表对不上 (或页面没列作品、主名又不是她的全名展示名)"
+"""(fork) 本演员自己对 sougouwiki 页没有身份证据时记进待审的冲突说明 (``StageNameUpdater.page_backs``; 重审同口径)."""
 
 
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
@@ -152,7 +152,7 @@ class StageNameUpdater:
         page_ids = await self._page_entity_ids(meta)
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         # (fork) 自动合并还要本演员自己对这一页有身份证据, 否则只提待审 (3130 Alice 经通用名页的别名链并掉 鈴木ありす)
-        unbacked = [] if await self._page_backs(actor, meta) else [UNBACKED_PAGE]
+        unbacked = [] if await self.page_backs(actor, meta) else [UNBACKED_PAGE]
         final = actor.name
         handled: set[int] = set()
 
@@ -325,14 +325,14 @@ class StageNameUpdater:
             trusted_snapshots(actor.raw, {r.site: r.status for r in records}), meta, actor.name, credited
         )
 
-    async def _page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:
-        """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部, 或页面主名就是她的展示名且不是通用名 (``is_generic_name``).
-        没有时这一页带出的合并只提待审 (``UNBACKED_PAGE``)."""
+    async def page_backs(self, actor: Actor, meta: ActorMetadata) -> bool:
+        """(fork) 本演员自己对这一页有身份证据: 页面作品与她的影片至少重合一部; 页面没列作品时, 主名就是她的展示名且不是通用名 (``is_generic_name``) 也算.
+        没有时这一页带出的合并只提待审 (``UNBACKED_PAGE``). (审查第 3 轮) 页面列了作品却与她零重合, 主名是全名也不算: 可能是同名的另一个人."""
         assert actor.id is not None
-        if meta.name and match_key(meta.name) == match_key(actor.name) and not is_generic_name(actor.name):
-            return True
-        films = await self._repo.get_actor_film_numbers(actor.id)
-        return bool(meta.film_numbers) and common_film_count(films, meta.film_numbers) >= 1
+        if meta.film_numbers:
+            films = await self._repo.get_actor_film_numbers(actor.id)
+            return common_film_count(films, meta.film_numbers) >= 1
+        return bool(meta.name) and match_key(meta.name) == match_key(actor.name) and not is_generic_name(actor.name)
 
     def _merged_name(self, final: str, other: str, meta: ActorMetadata) -> str:
         """(fork) 合并后的展示名: 本演员的名字是通用名、而对方的名字是页面标题里的全名时取对方的, 否则取本演员的."""

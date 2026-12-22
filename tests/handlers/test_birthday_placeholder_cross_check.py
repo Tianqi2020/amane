@@ -26,7 +26,7 @@ class _Repo:
     async def list_birthday_placeholders(self) -> tuple[list[object], None]:
         return [], None  # 第一次统计: 没有上一份, 不排重算
 
-    async def replace_birthday_placeholders(self, entries: object) -> None:
+    async def replace_birthday_placeholders(self, entries: object, **_tasks: object) -> None:
         self.saved = [(e.site, e.value) for e in entries]  # type: ignore[attr-defined]
 
 

@@ -295,7 +295,10 @@ async def test_when_most_actors_fail_facets_go_on_and_the_next_start_retries_onl
 ) -> None:
     await _movie(repo)
     ids = [await _actor(repo, f"虚构演员{i}") for i in range(12)]
-    changes = (_actor_change("A1"), _facet("F1", "dedup"))
+    waits = RuleChange(
+        id="M1", title="t", effective_at=_AT, commit="", subject="movie", rerun_task=TaskType.SCRAPE, after=("A1",)
+    )
+    changes = (_actor_change("A1"), waits, _facet("F1", "dedup"))
     rerun = _rerun(repo, lineage, *changes)
     group = await rerun.queue()
     assert group is not None
@@ -304,6 +307,7 @@ async def test_when_most_actors_fail_facets_go_on_and_the_next_start_retries_onl
     assert await rerun_rule_ids(lineage) == set()  # 不是个别失败: 不记
     facets = await repo.find_tasks(task_types=[TaskType.FACET_DEDUP])
     assert len(facets) == 6  # 也不挡住分类
+    assert await repo.count_tasks(task_types=[TaskType.RECOMPUTE]) == 0
     await rerun.on_groups([group])
     assert await repo.count_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == 12  # 同一次运行里不反复重排
     assert facets[0].group_id is not None
@@ -316,6 +320,9 @@ async def test_when_most_actors_fail_facets_go_on_and_the_next_start_retries_onl
     await _run_actors(repo, again, set())
     await _rerun(repo, lineage, *changes).on_groups([again])
     assert await rerun_rule_ids(lineage) == {"A1", "F1"}
+    # (审查第 3 轮) 等演员的影片登记: 演员没记完之前不排 (上面一直没有重算), 记完才排
+    [recompute] = await repo.find_tasks(task_types=[TaskType.RECOMPUTE])
+    assert recompute.payload["rule_change_ids"] == ["M1"]
     assert await repo.count_tasks(task_types=[TaskType.FACET_DEDUP]) == 6
 
 

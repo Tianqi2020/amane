@@ -189,7 +189,7 @@ async def _sougou_pair(repo: Repository, a_name: str, b_name: str, *, a_films: i
 
 
 async def _scrape_page(repo: Repository, actor_id: int, name: str, alias: str) -> None:
-    meta = ActorMetadata(name=name, aliases=[name, alias], film_numbers=["B-0"])
+    meta = ActorMetadata(name=name, aliases=[name, alias], film_numbers=["A-0", "B-0"])  # A-0: 她自己的片, 页面确是她的
     handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
     assert (await handler.handle(ActorScrapePayload(actor_id=actor_id))).success
 
@@ -344,6 +344,20 @@ async def test_scrape_time_auto_merges_with_second_evidence(repo: Repository) ->
     assert await repo.get_actor(b) is None
 
 
+async def test_page_without_her_own_films_is_never_merged_by_rejudge(repo: Repository) -> None:
+    """(审查第 3 轮) 同名另一人的页面 (列了作品却与她零重合) 提的待审, 重审也不自动合并: 对方的作品再多、有第二条证据也一样."""
+    a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=2)
+    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
+    meta = ActorMetadata(name="甲野花子", aliases=["乙川花子"], film_numbers=["B-0", "B-1"])
+    handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
+    [row] = [r for r in (await repo.list_facet_dedup_reviews())[0] if r.source is FacetDedupSource.SOUGOUWIKI]
+    assert row.status is FacetDedupStatus.PENDING and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is RejudgeOutcome.KEEP and "作品表对不上" in p.samples["keep"][0].reason
+    assert await repo.get_actor(b) is not None
+
+
 async def _set_gender(repo: Repository, actor_id: int, gender: ActorGender) -> None:
     actor = await repo.get_actor(actor_id)
     assert actor is not None
@@ -421,7 +435,7 @@ async def test_current_name_held_by_other_actor_uses_second_evidence(repo: Repos
     a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=1)
     await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
     meta = ActorMetadata(
-        name="甲野花子", current_name="乙川花子", aliases=["甲野花子", "乙川花子"], film_numbers=["B-0"]
+        name="甲野花子", current_name="乙川花子", aliases=["甲野花子", "乙川花子"], film_numbers=["A-0", "B-0"]
     )
     handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
     assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
@@ -447,7 +461,7 @@ async def test_scrape_time_current_name_held_with_conflict_goes_to_pending(repo:
     await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
     await _set_film_raw(repo, "A-0", {"dmm": {"actors": [{"name": "甲野花子"}, {"name": "乙川花子"}]}})
     meta = ActorMetadata(
-        name="甲野花子", current_name="乙川花子", aliases=["甲野花子", "乙川花子"], film_numbers=["B-0"]
+        name="甲野花子", current_name="乙川花子", aliases=["甲野花子", "乙川花子"], film_numbers=["A-0", "B-0"]
     )
     handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
     assert (await handler.handle(ActorScrapePayload(actor_id=a))).success

@@ -404,3 +404,33 @@ async def test_weak_alias_credit_needs_support_from_her_pages(
     assert preview["actors"] == [expected]
     await repo.upsert_metadata(number="WEAK-001", actors=["桃々"], raw=raw, release=release)
     assert await _film(repo, "WEAK-001") == ([expected], [expected])
+
+
+@pytest.mark.parametrize(
+    ("display", "alias", "credit", "sites", "locked", "expected"),
+    [
+        pytest.param("ＡＩＫＡ", None, "AIKA", [], False, "ＡＩＫＡ", id="署名与展示名只差全半角"),
+        pytest.param("山田桃香", "桃々", "桃々", [], True, "山田桃香", id="用户锁了别名"),
+        pytest.param("山田桃香", "桃々", "桃々", ["桃々（佐藤うみ）"], False, "桃々", id="别的站写明是另一位"),
+        pytest.param("山田桃香", "桃々", "桃々", ["桃々（山田桃香）"], False, "山田桃香", id="别的站写明就是她"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_weak_alias_rule_only_splits_real_aliases(
+    repo: Repository, display: str, alias: str | None, credit: str, sites: list[str], locked: bool, expected: str
+) -> None:
+    """(审查第 3 轮) 影片比她所有页面早得多、页面也不列时, 哪些署名拆、哪些不拆."""
+    actor_id = await _actor(repo, display, aliases=[alias] if alias else [])
+    async with repo._write_session() as session:
+        actor = await session.get(Actor, actor_id)
+        assert actor is not None
+        actor.raw = {"sougouwiki": {"name": display, "film_numbers": ["ZZZ-001"], "films_oldest": "2021-01-01"}}
+        actor.locked_fields = ["aliases"] if locked else []
+        session.add(actor)
+        await session.commit()
+    raw: dict[str, dict[str, object]] = {"dmm": {"actors": [{"name": credit}]}}
+    raw |= {"javdb": {"actors": [{"name": n} for n in sites]}} if sites else {}
+    preview = await repo.preview_facet_names("WEAK-001", None, {"actors": [credit], "release": "2010-01-01"}, raw=raw)
+    assert preview["actors"] == [expected]
+    await repo.upsert_metadata(number="WEAK-001", actors=[credit], raw=raw, release="2010-01-01")
+    assert await _film(repo, "WEAK-001") == ([expected], [expected])

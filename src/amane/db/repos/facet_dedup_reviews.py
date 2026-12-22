@@ -14,6 +14,8 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_dup import SITE_KEYS, ActorDupInput
+from ...utils.name_key import match_key
+from ..actor_recheck import note_partner_recheck, pending_partner_ids
 from ..models import (
     Actor,
     ActorAlias,
@@ -1067,19 +1069,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
     async def pending_same_person_ids(self, name: str) -> list[int]:
         """(fork, 用户 12-21 第 2 轮) 与展示名 ``name`` 的演员同在「可能同一人」待审里的演员 (含她自己) 的 id."""
         async with self._session() as session:
-            groups = (
-                await session.exec(
-                    select(FacetDedupReview.names).where(
-                        col(FacetDedupReview.kind) == FacetKind.ACTOR,
-                        col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
-                    )
-                )
-            ).all()
-            names = sorted({n for group in groups if name in group for n in group})
-            if not names:
-                return []
-            ids = (await session.exec(select(Actor.id).where(col(Actor.name).in_(names)))).all()
-        return sorted(int(i) for i in ids if i is not None)
+            return await pending_partner_ids(session, name)
 
     async def find_pending_facet_dedup(self, kind: FacetKind, names: Sequence[str]) -> FacetDedupReview | None:
         """同一组名字的待审行 (没有返回 ``None``)."""
@@ -1089,6 +1079,52 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
             )
             return next((row for row in (await session.exec(stmt)).all() if frozenset(row.names) == wanted), None)
+
+    async def withdraw_unlinked_actor_pending(self, actor_id: int, gone: Collection[str]) -> int:
+        """(fork, 审查第 3 轮) 演员 ``actor_id`` 刚撤掉别名 ``gone``: 只靠其中某个名字连到她的 sougouwiki 待审 (另一位的页面标题列着它) 失去依据, 记撤回; 返回条数.
+        两边还有别的名字连着的不动. 不撤的话, 另一位在错别名撤掉之前处理过就多一条待审, 之后处理就没有, 结果随顺序变; 口径与重审同
+        (``reviews/rejudge/facet_dedup.py``: 页面标题已不再命中另一个演员)."""
+
+        def title_keys(actor: Actor) -> set[str]:
+            page = (actor.raw or {}).get(FacetDedupSource.SOUGOUWIKI.value) or {}
+            names = [page.get("name"), page.get("current_name"), *(page.get("aliases") or [])]
+            return {match_key(n) for n in names if isinstance(n, str) and n} - {""}
+
+        lost = {match_key(n) for n in gone} - {""}
+        if not lost:
+            return 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return 0
+
+            async def known(person: Actor) -> set[str]:
+                stored = select(ActorAlias.match_key).where(col(ActorAlias.actor_id) == person.id)
+                return {match_key(person.name), *(await session.exec(stored)).all()} - {""}
+
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == FacetKind.ACTOR,
+                col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
+                col(FacetDedupReview.source) == FacetDedupSource.SOUGOUWIKI,
+            )
+            withdrawn = 0
+            for row in (await session.exec(stmt)).all():
+                if actor.name not in row.names or len(row.names) != 2:
+                    continue
+                other_name = next((n for n in row.names if n != actor.name), "")
+                other = (await session.exec(select(Actor).where(col(Actor.name) == other_name))).first()
+                if other is None or not (listed := title_keys(other)) & lost:
+                    continue
+                if listed & await known(actor) or title_keys(actor) & await known(other):
+                    continue
+                row.status = FacetDedupStatus.WITHDRAWN
+                row.reason = f"连着两人的别名已撤掉, 页面标题不再命中另一个演员 | {row.reason}"
+                row.decided_at = _utcnow()
+                session.add(row)
+                withdrawn += 1
+            await session.commit()
+            return withdrawn
 
     async def withdraw_stale_pending_facet_dedup(self, kind: FacetKind) -> int:
         """(fork) 该分类名字已对不上现存实体的待审行 (各来源) 记撤回, 返回条数. 自动查重只追加待审、不整体替换, 由它清掉过时的."""
@@ -1293,6 +1329,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 actor_archive=actor_archive,
                 series_activated=activated,
             )
+            if kind == FacetKind.ACTOR:
+                note_partner_recheck(session, [target.id])  # (fork) 演员刮削里并进了另一位: 那一位的影片变了, 重核
             now = _utcnow()
             if existing is not None:
                 row = existing

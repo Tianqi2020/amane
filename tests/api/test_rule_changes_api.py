@@ -202,3 +202,16 @@ async def test_rule_changes_endpoint_lists_registered_rules(client: HttpxClient,
     assert items["PR142"]["total"] == 1 and items["PR142"]["pending"] == 1
     assert items["PR125"]["subject"] == "actor" and items["PR125"]["pending"] == 0
     assert items["PR125"]["effective_at"].startswith("2026-12-10T05:04")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_movie_rule_waiting_for_actors_is_pending_until_recorded(client: HttpxClient, app: FastAPI) -> None:
+    """(审查第 3 轮) 要等演员做完的影片登记: 之前那遍重算不算数, 记了已重跑才按时间看."""
+    runtime = app.state.runtime
+    await _movie(app, "WAIT-001", judged_at=_EFFECTIVE + timedelta(hours=1))
+    waits = replace(_MOVIE, id="T-WAIT", after=("T-ACTOR",))
+    (plain, status) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_MOVIE, waits))
+    assert (plain.pending, status.pending) == (0, 1)
+    await mark_rerun(runtime.lineage_store, ["T-WAIT"], run_id="r", task_id=None)
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (waits,))
+    assert status.pending == 0

@@ -20,11 +20,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..aggregate.actor_dup import normalize_provider_ids
 from ..aggregate.actor_identity import fold_number
 from ..aggregate.name_strength import is_weak_name
-from ..enums import ActorGender
+from ..enums import ActorField, ActorGender
 from ..parsing.actor_name import year_marked_base  # (fork)
 from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
+from .actor_person import locked_fields_of
 from .models import Actor, ActorAlias, ActorIdentityRecord, MetadataActor
 
 if TYPE_CHECKING:
@@ -276,11 +277,28 @@ WEAK_ALIAS_MARGIN_DAYS = 365
 """影片早于她各页面最早作品超过这么多天, 只靠弱名别名的署名就不归她 (``weak_alias_unbacked``)."""
 
 
-async def weak_alias_unbacked(session: AsyncSession, actor: Actor, name: str, number: str, release: str | None) -> bool:
+async def weak_alias_unbacked(
+    session: AsyncSession,
+    actor: Actor,
+    name: str,
+    number: str,
+    release: str | None,
+    co_names: Collection[str] = (),
+) -> bool:
     """(fork, 用户 12-22) 署名只靠太短的别名 (``桃々`` ``えみ``, ``is_weak_name``) 归到她名下, 而她的页面都不支持这部片:
-    没有一页列着它, 它又比每一页最早的作品早一年以上. 同名的人多, 这样的别名说明不了是她. 页面没有日期可比时返回 ``False``."""
-    if actor.name == name or not is_weak_name(name) or not release:
+    没有一页列着它, 它又比每一页最早的作品早一年以上. 同名的人多, 这样的别名说明不了是她. 页面没有日期可比时返回 ``False``.
+
+    (审查第 3 轮) 署名与展示名只差写法 (全半角等, 比对键相同) 不算别名; 用户锁了别名的不拆; ``co_names`` (同一个署名括号里、别的站写的别的写法)
+    有一个就是她的名字时有佐证, 不拆 —— 写的是另一位时照样要看页面支不支持."""
+    key_name = compute_match_key(name)
+    if key_name == compute_match_key(actor.name) or not is_weak_name(name) or not release:
         return False
+    if ActorField.ALIASES in locked_fields_of(actor):
+        return False
+    if co_keys := {compute_match_key(n) for n in co_names} - {key_name, ""}:
+        mine = (await session.exec(select(ActorAlias.match_key).where(ActorAlias.actor_id == actor.id))).all()
+        if co_keys & {compute_match_key(actor.name), *mine}:
+            return False
     wrong = {
         site
         for site, status in (
