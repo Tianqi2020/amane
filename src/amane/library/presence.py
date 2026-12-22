@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from stat import S_ISDIR
 
 from ..utils.path import path_forms
 from ..utils.threads import in_thread
@@ -49,15 +50,19 @@ def _means_absent(exc: OSError) -> bool:
 
 
 def probe_path(path: str | Path) -> Presence:
-    """不跟随符号链接. 只说明这一次查询的结果; 映射盘断开时也报「不存在」, 须与 ``probe_root`` 配合."""
+    """``path`` 上有没有文件 (占着同一名字的目录不算), 不跟随符号链接.
+
+    只说明这一次查询的结果; 映射盘断开时也报「不存在」, 须与 ``probe_root`` 配合.
+    """
     for candidate in path_forms(path):
         try:
-            os.lstat(candidate)
+            found = os.lstat(candidate)
         except OSError as exc:
             if not _means_absent(exc):
                 return Presence.UNKNOWN
         else:
-            return Presence.PRESENT
+            if not S_ISDIR(found.st_mode):
+                return Presence.PRESENT
     return Presence.ABSENT
 
 

@@ -31,6 +31,8 @@ logger = structlog.get_logger()
 _ROOT_PROBE_SECONDS = 1.0
 """遍历中有条目读不到时核对库根的最短间隔: 断网后每次查询都可能等到超时, 须尽早放弃这一趟; 大量失效链接又不能逐个核对."""
 _MTIME_TOLERANCE_SECONDS = 2.0
+_DISTINCTIVE_SIZE = 1024 * 1024
+"""不小于这么大的两个不同文件不会恰好一样大; ``.strm`` 之类几十字节的会."""
 
 
 class _WalkStoppedError(Exception):
@@ -144,9 +146,12 @@ def compare(old: TreeSnapshot, new: TreeSnapshot) -> TreeChanges:
     目录整个消失只报最外层, 子孙由消费方按前缀处理. 有文件移到别处的目录 (改名、移走) 不能这样报: 移动逐个生效,
     比前缀删除慢, 还没改好路径的行会被当成删除. 对它只逐个报没有配上移动的内容.
     """
-    vanished = old.entries.keys() - new.entries.keys()
-    appeared = {path for path in new.entries.keys() - old.entries.keys() if not new.is_dir(path)}
-    replaced = {path for path in old.entries.keys() & new.entries.keys() if _replaced(path, old, new)}
+    common = old.entries.keys() & new.entries.keys()
+    # 同一名字由文件变成目录 (或反过来): 原来的没了, 现在的是新出现的.
+    turned = {path for path in common if old.is_dir(path) != new.is_dir(path)}
+    vanished = (old.entries.keys() - new.entries.keys()) | turned
+    appeared = {path for path in (new.entries.keys() - old.entries.keys()) | turned if not new.is_dir(path)}
+    replaced = {path for path in common - turned if _replaced(path, old, new)}
 
     vanished_dirs = {path for path in vanished if old.is_dir(path)}
     arrived = {new.identity(path): path for path in appeared | replaced}
@@ -154,7 +159,7 @@ def compare(old: TreeSnapshot, new: TreeSnapshot) -> TreeChanges:
     for path in [*(vanished - vanished_dirs), *replaced]:
         # 部分网络文件系统不提供文件编号 (恒为 0), 不能据此配对. 一个目标只配一个来源 (同时消失的几个硬链接编号相同).
         dest = arrived.pop(old.identity(path), None) if old.entries[path].st_ino else None
-        if dest is not None and old.entries[path].st_size == new.entries[dest].st_size:
+        if dest is not None and _same_file(old.entries[path], new.entries[dest]):
             moved[path] = dest
     moved = _vacated_first(moved)
 
@@ -195,11 +200,22 @@ def _dirs_above(paths: Iterable[str], dirs: set[str]) -> set[str]:
     return found
 
 
+def _same_file(before: os.stat_result, after: os.stat_result) -> bool:
+    """编号相同的两份是不是同一个文件: 删掉的文件的编号会马上给新文件用. 大文件的大小已足够区分, 不看修改时间 (改名的工具可能顺手改它)."""
+    if before.st_size != after.st_size:
+        return False
+    return before.st_size >= _DISTINCTIVE_SIZE or not _mtime_differs(before, after)
+
+
+def _mtime_differs(before: os.stat_result, after: os.stat_result) -> bool:
+    return abs(before.st_mtime - after.st_mtime) > _MTIME_TOLERANCE_SECONDS
+
+
 def _replaced(path: str, old: TreeSnapshot, new: TreeSnapshot) -> bool:
     before, after = old.entries[path], new.entries[path]
-    if old.identity(path) == new.identity(path) or S_ISDIR(before.st_mode) or S_ISDIR(after.st_mode):
+    if old.identity(path) == new.identity(path) or S_ISDIR(before.st_mode):
         return False
-    return before.st_size != after.st_size or abs(before.st_mtime - after.st_mtime) > _MTIME_TOLERANCE_SECONDS
+    return before.st_size != after.st_size or _mtime_differs(before, after)
 
 
 class GuardedPollingEmitter(PollingEmitter):

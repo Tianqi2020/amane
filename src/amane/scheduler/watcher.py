@@ -2,6 +2,7 @@ import contextlib
 import errno
 import os
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -50,6 +51,8 @@ class _Handler(FileSystemEventHandler):
     ):
         super().__init__()
         self.library_id = library_id
+        # (fork) 事件在 observer 线程里记录, 到期的在事件循环里取走; 判断文件类型要读盘, 不得在锁内做.
+        self.lock = threading.Lock()
         self._root_key = path_key(root)
         self._scan = scan if scan is not None else LibraryScan()
         self._debounce_seconds = debounce_seconds
@@ -79,18 +82,18 @@ class _Handler(FileSystemEventHandler):
             dest_str = str(event.dest_path)
             dest = Path(dest_str)
 
-            # 源路径上的创建/删除待处理一律丢弃
-            self._pending.pop(src_str, None)
-            self._pending_deletes.pop(src_str, None)
-
-            if self._matches(dest):
-                # 目标匹配: 记录为移动. 先移除再写入: 处理按先后顺序进行, 覆盖原键会留在旧位置.
-                self._pending_moves.pop(dest_str, None)
-                self._pending_moves[dest_str] = (src_str, time.time())
-            else:
-                # 目标不匹配: 源若为媒体则记录为删除
-                src = Path(src_str)
-                if self._matches(src):
+            to_media = self._matches(dest)
+            from_media = to_media or self._matches(Path(src_str))
+            with self.lock:
+                # 源路径上的创建/删除待处理一律丢弃
+                self._pending.pop(src_str, None)
+                self._pending_deletes.pop(src_str, None)
+                if to_media:
+                    # 目标匹配: 记录为移动. 先移除再写入: 处理按先后顺序进行, 覆盖原键会留在旧位置.
+                    self._pending_moves.pop(dest_str, None)
+                    self._pending_moves[dest_str] = (src_str, time.time())
+                elif from_media:
+                    # 目标不匹配: 源若为媒体则记录为删除
                     self._pending_deletes[src_str] = time.time()
 
     def _record_prefix_delete(self, dir_str: str) -> None:
@@ -99,23 +102,26 @@ class _Handler(FileSystemEventHandler):
             return
         # 已有更外层路径待删除时不必再记; 同一路径则刷新时间戳.
         key = path_key(dir_str)
-        covered = any(str(parent) in self._dir_delete_keys for parent in PurePath(key).parents)
-        self._drop_pending_under(dir_str)
-        if covered:
-            return
-        self._pending_dir_deletes[dir_str] = time.time()
-        self._dir_delete_keys[key] = dir_str
+        with self.lock:
+            covered = any(str(parent) in self._dir_delete_keys for parent in PurePath(key).parents)
+            self._drop_pending_under(dir_str)
+            if covered:
+                return
+            self._pending_dir_deletes[dir_str] = time.time()
+            self._dir_delete_keys[key] = dir_str
 
     def _drop_pending_under(self, root: str) -> None:
         self._pending = {path: ts for path, ts in self._pending.items() if not path_is_under(path, root)}
         self._pending_deletes = {
             path: ts for path, ts in self._pending_deletes.items() if not path_is_under(path, root)
         }
-        self._pending_moves = {
-            dest: src_ts
-            for dest, src_ts in self._pending_moves.items()
-            if not path_is_under(dest, root) and not path_is_under(src_ts[0], root)
-        }
+        # (fork) 移到别处之后原目录被删: 移动仍要生效. 移进来之后目标被删: 源路径上的文件也没了, 改记为删除.
+        moves, self._pending_moves = self._pending_moves, {}
+        for dest, (src, ts) in moves.items():
+            if not path_is_under(dest, root):
+                self._pending_moves[dest] = (src, ts)
+            elif not path_is_under(src, root):
+                self._pending_deletes[src] = ts
         root_key = path_key(root)
         prefix = root_key.rstrip(os.sep) + os.sep
         for key in [k for k in self._dir_delete_keys if k == root_key or k.startswith(prefix)]:
@@ -124,7 +130,8 @@ class _Handler(FileSystemEventHandler):
     def _handle(self, path_str: str) -> None:
         path = Path(path_str)
         if self._matches(path):
-            self._pending[path_str] = time.time()
+            with self.lock:
+                self._pending[path_str] = time.time()
 
     def _matches(self, path: Path) -> bool:
         return self._scan.classify(path) is LibraryFileKind.MEDIA
@@ -349,8 +356,13 @@ class FileWatcher:
     def unwatch(self, library_id: int) -> None:
         """取消该 library_id 的监控; 未在监控中则为无操作."""
         for spec in self._watches.pop(library_id, []):
-            if self._observer is not None and spec.watch is not None:
-                with contextlib.suppress(KeyError):  # 与另一个库共用的 watch 已摘下
+            if self._observer is None or spec.watch is None:
+                continue
+            with contextlib.suppress(KeyError):  # 已随另一条共用的登记摘下
+                # (fork) 两个库指向同一文件夹时共用一条 watch, 只摘自己的 handler.
+                if any(other.watch == spec.watch for other in self._specs()):
+                    self._observer.remove_handler_for_watch(spec.handler, spec.watch)
+                else:
                     self._observer.unschedule(spec.watch)
         self._handlers = [h for h in self._handlers if h.library_id != library_id]
 
@@ -382,17 +394,22 @@ class FileWatcher:
         """刷新已过防抖窗口的事件并调用对应回调."""
         ready_files = []
         for handler in self._handlers:
+            with handler.lock:
+                dir_deletes = handler.get_ready_dir_deletes() if self._on_dir_deleted else []
+                deletes = handler.get_ready_deletes() if self._on_file_deleted else []
+                moves = handler.get_ready_moves() if self._on_file_moved else []
+                files = handler.get_ready_files()
             # 目录前缀删除须先于创建: 同窗口内重建的文件应在清索引之后重新登记.
             if self._on_dir_deleted:
-                for path in handler.get_ready_dir_deletes():
+                for path in dir_deletes:
                     self._on_dir_deleted(path, handler.library_id)
             if self._on_file_deleted:
-                for path in handler.get_ready_deletes():
+                for path in deletes:
                     self._on_file_deleted(path, handler.library_id)
             if self._on_file_moved:
-                for src, dest in handler.get_ready_moves():
+                for src, dest in moves:
                     self._on_file_moved(src, dest, handler.library_id)
-            for path in handler.get_ready_files():
+            for path in files:
                 self._on_file_found(path, handler.library_id)
                 ready_files.append(path)
         return ready_files

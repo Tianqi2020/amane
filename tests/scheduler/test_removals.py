@@ -10,11 +10,12 @@ import pytest
 import pytest_asyncio
 
 from amane.app.alerts import AlertBoard
-from amane.db.models import TaskType
+from amane.db.models import MediaFileStatus, TaskType
 from amane.db.repository import Repository
 from amane.enums import LibraryAutomation, LibraryIngest
 from amane.events import EventBus
 from amane.handlers import scrape
+from amane.handlers.missing_files import judge_missing
 from amane.library.watch_suspension import get_watch_suspension
 from amane.scheduler import removals
 from amane.scheduler.clouddrive import CloudDriveChange
@@ -96,8 +97,12 @@ async def test_poll_disconnect_keeps_rows_then_real_delete_works(service, repo, 
     await service.start()
     await service.wait_native_ready()
     share.drop_after(20)
-    await asyncio.sleep(1.0)
-    assert share.down
+
+    async def dropped() -> bool:
+        return share.down
+
+    assert await await_for(dropped, timeout=LOAD_TOLERANT_TIMEOUT)
+    await asyncio.sleep(0.5)
     assert len(await _left(repo)) == len(paths)
 
     share.reconnect()
@@ -116,13 +121,16 @@ async def test_delete_events_during_disconnect_wait_for_recovery(service, repo, 
     share.disconnect()
     for path in paths:
         service._on_dir_deleted_sync(path.parent, lib_id)
-    await asyncio.sleep(0.5)
+
+    async def checked() -> bool:  # 核对过一次: 目录换成了其中登记的文件
+        return service._removals.waiting(lib_id) == {str(path) for path in paths}
+
+    assert await await_for(checked, timeout=LOAD_TOLERANT_TIMEOUT)
     assert len(await _left(repo)) == len(paths)
-    assert service._removals.waiting(lib_id) == {str(path) for path in paths}
     assert alerts.items() == []  # 读不到的等恢复即可, 不提醒
 
-    share.reconnect()
     paths[3].unlink()
+    share.reconnect()
     await _until_left(repo, [p for p in paths if p != paths[3]])
     await _until_idle(service._removals, lib_id)
 
@@ -231,8 +239,8 @@ async def test_saving_library_settings_keeps_waiting_removals(service, repo, roo
     service.sync_library(library)
     await service.wait_native_ready()
     assert service._removals.waiting(lib_id)
-    share.reconnect()
     paths[0].unlink()
+    share.reconnect()
     await _until_left(repo, paths[1:])
 
     share.disconnect()
@@ -243,6 +251,41 @@ async def test_saving_library_settings_keeps_waiting_removals(service, repo, roo
     assert not service._removals.waiting(lib_id)
 
 
+async def test_waiting_includes_paths_being_checked(service, repo, root, monkeypatch):
+    lib_id, paths = await _library(repo, root)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await judge_missing(*args, **kwargs)
+
+    monkeypatch.setattr(removals, "judge_missing", slow)
+    service._on_file_deleted_sync(paths[0], lib_id)
+    await asyncio.wait_for(entered.wait(), LOAD_TOLERANT_TIMEOUT)
+    assert service._removals.waiting(lib_id) == {str(paths[0])}
+    release.set()
+    await _until_idle(service._removals, lib_id)
+
+
+async def test_file_moved_in_while_checking_is_kept(service, repo, root, monkeypatch):
+    """核对认定 B 不在之后、删行之前, A 移到了 B: 删的是原来那一行, 不是此刻占着 B 的行."""
+    lib_id, paths = await _library(repo, root)
+
+    async def judge(*args, **kwargs):
+        verdict = await judge_missing(*args, **kwargs)
+        await repo.delete_media_file(verdict.removable[0].id)
+        paths[1].rename(paths[0])
+        await service._on_file_moved(paths[1], paths[0], lib_id)
+        return verdict
+
+    monkeypatch.setattr(removals, "judge_missing", judge)
+    paths[0].unlink()
+    service._on_file_deleted_sync(paths[0], lib_id)
+    await _until_idle(service._removals, lib_id)
+    assert await _left(repo) == {paths[0].name, *(p.name for p in paths[2:])}
+
+
 async def test_debounce_loop_survives_errors(service, repo, root, monkeypatch):
     """循环里一次出错不能让之后的文件事件都没人处理."""
     _, paths = await _library(repo, root)
@@ -250,15 +293,20 @@ async def test_debounce_loop_survives_errors(service, repo, root, monkeypatch):
     await service.wait_native_ready()
     assert service._watcher is not None
     real = service._watcher.has_dead_watches
-    failures = iter([RuntimeError("dictionary changed size during iteration")])
+    failed: list[RuntimeError] = []
 
     def flaky() -> bool:
-        if (exc := next(failures, None)) is not None:
-            raise exc
+        if not failed:
+            failed.append(RuntimeError("dictionary changed size during iteration"))
+            raise failed[0]
         return real()
 
     monkeypatch.setattr(service._watcher, "has_dead_watches", flaky)
-    await asyncio.sleep(0.5)
+
+    async def raised() -> bool:
+        return bool(failed)
+
+    assert await await_for(raised, timeout=LOAD_TOLERANT_TIMEOUT)
     paths[0].unlink()
     await _until_left(repo, paths[1:])
 
@@ -300,21 +348,110 @@ class TestMoves:
         paths[0].parent.rename(root / "new")
         await self._until_ids(repo, {root / "new" / path.name: ids[str(path)] for path in paths})
 
-    async def test_moved_over_tracked_file(self, service, repo, root):
-        """移过去盖掉另一个已登记的文件: 留下移来的行, 被盖掉的行删除."""
+    async def test_replaced_in_place_keeps_scraped_row(self, service, repo, root):
+        """转封装或换版本: 先写临时文件 (已登记), 再改名盖掉原文件. 留下刮削过的原行, 排一次扫描更新大小."""
         _, paths = await _library(repo, root, 6)
-        paths[1].write_bytes(b"y" * 30)
         ids = await self._ids(repo)
+        fresh = paths[1].with_name("ABC-001.new.mp4")
+        fresh.write_bytes(b"y" * 30)
+        await repo.create_media_file(library_id=1, path=str(fresh), size=30)
         await service.start()
         await service.wait_native_ready()
-        paths[0].replace(paths[1])
-        await self._until_ids(repo, {paths[1]: ids[str(paths[0])], **{p: ids[str(p)] for p in paths[2:]}})
+        fresh.replace(paths[1])
+        await self._until_ids(repo, {p: ids[str(p)] for p in paths})
+        await _until_idle(service._removals, 1)
+        assert {task.payload["path"] for task in await repo.list_tasks()} == {str(paths[1].parent)}
+
+    @pytest.mark.parametrize("same_file", [True, False])
+    async def test_target_registered_first_inherits_scrape(self, service, repo, root, same_file: bool):
+        """扫描先登记了移动后的位置 (还没刮削), 移动事件后到: 补上原行的刮削关联. 目标不是这份文件时不补."""
+        lib_id, paths = await _library(repo, root, 6)
+        meta = await repo.upsert_metadata("ABC-000", title="t")
+        source = await repo.get_media_file_by_path(str(paths[0]))
+        target = await repo.get_media_file_by_path(str(paths[1]))
+        assert source is not None and source.id is not None and target is not None and target.id is not None
+        await repo.update_media_file(source.id, metadata_id=meta.id, status=MediaFileStatus.SCRAPED)
+        paths[0].unlink() if same_file else paths[0].replace(paths[1])
+        if not same_file:
+            paths[1].write_bytes(b"y" * 30)
+        await service._on_file_moved(paths[0], paths[1], lib_id)
+        await _until_left(repo, paths[1:])
+        kept = await repo.get_media_file(target.id)
+        assert kept is not None
+        assert kept.metadata_id == (meta.id if same_file else None)
+
+    @pytest.mark.parametrize("moved_on", [False, True])
+    async def test_late_events_after_organize_relay(self, service, repo, root, moved_on: bool):
+        """整理把 A 挪到 B、又把 Z 挪到 A, 路径都已改好, 监控随后才报告: 两行都不动. B 随后又挪走时同样."""
+        lib_id, (z, a, *rest) = await _library(repo, root, 6)
+        a.write_bytes(b"y" * 30)
+        rows = {media.path: media.id for media in await repo.list_media_files(limit=None)}
+        await repo.update_media_file(rows[str(a)], size=30)
+        b, c = a.with_name("B-001.mp4"), a.with_name("C-001.mp4")
+        final = c if moved_on else b
+        a.rename(final)
+        await repo.update_media_file(rows[str(a)], path=str(final))
+        z.rename(a)
+        await repo.update_media_file(rows[str(z)], path=str(a))
+        expected = {str(final): rows[str(a)], str(a): rows[str(z)], **{str(p): rows[str(p)] for p in rest}}
+        await service._on_file_moved(a, b, lib_id)
+        if moved_on:
+            await service._on_file_moved(b, c, lib_id)
+        await service._on_file_moved(z, a, lib_id)
+        await _until_idle(service._removals, lib_id)
+        assert await self._ids(repo) == expected
+
+    async def test_moves_are_applied_in_order(self, service, repo, root, monkeypatch):
+        """同一批里 B→C 写库慢, A→B 不得先改."""
+        lib_id, paths = await _library(repo, root, 6)
+        ids = await self._ids(repo)
+        moved = paths[1].with_name("NEW-001.mp4")
+        paths[1].rename(moved)
+        paths[0].rename(paths[1])
+        real = repo.update_media_file_path
+
+        async def slow(media_id, path, library_id=None):
+            if path == str(moved):
+                await asyncio.sleep(0.2)
+            return await real(media_id, path, library_id)
+
+        monkeypatch.setattr(repo, "update_media_file_path", slow)
+        await asyncio.gather(
+            service._on_file_moved(paths[1], moved, lib_id), service._on_file_moved(paths[0], paths[1], lib_id)
+        )
+        assert await self._ids(repo) == {
+            str(moved): ids[str(paths[1])],
+            str(paths[1]): ids[str(paths[0])],
+            **{str(p): ids[str(p)] for p in paths[2:]},
+        }
+
+    async def test_removal_check_waits_for_earlier_moves(self, service, repo, root, monkeypatch):
+        """文件移走后原目录被删: 移动逐个改路径很慢时, 核对删除要等它们改完."""
+        lib_id, paths = await _library(repo, root, 5)
+        ids = await self._ids(repo)
+        real = repo.update_media_file_path
+
+        async def slow(media_id, path, library_id=None):
+            await asyncio.sleep(0.15)
+            return await real(media_id, path, library_id)
+
+        monkeypatch.setattr(repo, "update_media_file_path", slow)
+        moved = [root / "new" / path.name for path in paths]
+        moved[0].parent.mkdir()
+        for path, dest in zip(paths, moved, strict=True):
+            path.rename(dest)
+            service._on_file_moved_sync(path, dest, lib_id)
+            service._on_dir_deleted_sync(path.parent, lib_id)
+        await self._until_ids(repo, {dest: ids[str(path)] for path, dest in zip(paths, moved, strict=True)})
+        await _until_idle(service._removals, lib_id)
+        assert len(await _left(repo)) == len(paths)
 
     async def test_relayed_rename_keeps_both_rows(self, service, repo, root):
         """B 改成 C、A 又改成 B: 两行各跟各的文件."""
         _, paths = await _library(repo, root, 6)
-        paths[1].write_bytes(b"y" * 30)
         ids = await self._ids(repo)
+        paths[1].write_bytes(b"y" * 30)
+        await repo.update_media_file(ids[str(paths[1])], size=30)
         await service.start()
         await service.wait_native_ready()
         moved = paths[1].with_name("NEW-001.mp4")
@@ -326,7 +463,7 @@ class TestMoves:
         )
 
     async def test_moved_over_file_being_organized(self, service, repo, root):
-        """目标行有未收尾的整理意图: 不删它, 源路径交给核对队列."""
+        """目标行有未收尾的整理意图: 照样留着, 源路径核对后删除."""
         lib_id, paths = await _library(repo, root, 6)
         ids = await self._ids(repo)
         busy = ids[str(paths[1])]
@@ -341,8 +478,9 @@ class TestMoves:
         )
         paths[0].replace(paths[1])
         await service._on_file_moved(paths[0], paths[1], lib_id)
-        assert service._removals.waiting(lib_id) == {str(paths[0])}
-        await _until_left(repo, paths[1:])
+        assert service._removals.waiting(lib_id) == {str(paths[0]), str(paths[1])}
+        await self._until_ids(repo, {p: ids[str(p)] for p in paths[1:]})
+        assert await repo.get_organize_intent(busy) is not None
 
 
 async def test_database_error_is_retried(service, repo, root, monkeypatch):
@@ -379,8 +517,8 @@ class TestCloudDrive:
         await service.ingest_clouddrive(self._delete("/d00", is_dir=True))
         await service.ingest_clouddrive(self._delete("/d01/ABC-001.mp4", is_dir=False))
         assert len(await _left(repo)) == len(paths)
+        paths[0].unlink()
         share.reconnect()
-        shutil.rmtree(paths[0].parent)
         await _until_left(repo, paths[1:])  # d01 里的文件其实还在
         await _until_idle(service._removals, lib_id)
 
@@ -430,6 +568,56 @@ class TestCloudDrive:
         share.disconnect()
         await service.ingest_clouddrive(moved_out(1))
         assert len(await _left(repo)) == len(paths) - 1
-        share.reconnect()
         paths[1].unlink()
+        share.reconnect()
         await _until_left(repo, paths[2:])
+
+    async def test_overwriting_upload_in_two_notifications(self, service, repo, seeded):
+        """覆盖上传: 「删 B」与「A 改名为 B」分两次通知、同时处理. 留下 A 的行."""
+        _, paths = seeded
+        ids = {media.path: media.id for media in await repo.list_media_files(limit=None)}
+        paths[0].replace(paths[1])
+        await asyncio.gather(
+            service.ingest_clouddrive(self._delete("/d01/ABC-001.mp4", is_dir=False)),
+            service.ingest_clouddrive(
+                [
+                    CloudDriveChange(
+                        action="rename",
+                        is_dir=False,
+                        source_file="/115open/lib/d00/ABC-000.mp4",
+                        destination_file="/115open/lib/d01/ABC-001.mp4",
+                    )
+                ]
+            ),
+        )
+        left = {media.path: media.id for media in await repo.list_media_files(limit=None)}
+        assert left == {str(paths[1]): ids[str(paths[0])], **{str(p): ids[str(p)] for p in paths[2:]}}
+
+    async def test_relayed_directory_renames(self, service, repo, root):
+        """d1 改成 d2、d0 又改成 d1, 分两次通知, 目录里有同名文件: 各行跟各的文件."""
+        lib = await repo.create_library(
+            name="lib",
+            path=str(root),
+            automation=LibraryAutomation.WATCH,
+            ingest=LibraryIngest.CLOUDDRIVE,
+            cloud_path="/115open/lib",
+        )
+        assert lib.id is not None
+        ids: dict[str, int | None] = {}
+        for number in range(2):
+            for i in range(4):
+                path = root / f"d{number}" / f"ABC-{i:03}.mp4"
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"x" * (16 + number))
+                media = await repo.create_media_file(library_id=lib.id, path=str(path), size=16 + number)
+                ids[str(root / f"d{number + 1}" / path.name)] = media.id
+        await service.start()
+        (root / "d1").rename(root / "d2")
+        (root / "d0").rename(root / "d1")
+
+        def renamed(number: int) -> list[CloudDriveChange]:
+            source, dest = f"/115open/lib/d{number}", f"/115open/lib/d{number + 1}"
+            return [CloudDriveChange(action="rename", is_dir=True, source_file=source, destination_file=dest)]
+
+        await asyncio.gather(service.ingest_clouddrive(renamed(1)), service.ingest_clouddrive(renamed(0)))
+        assert {media.path: media.id for media in await repo.list_media_files(limit=None)} == ids

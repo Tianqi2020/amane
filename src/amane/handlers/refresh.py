@@ -226,6 +226,9 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 ):
                     # 子目录范围的巡检不代表整库, 因此不覆盖面板用的清单.
                     self._inventory_store.put(inventory)
+                hit_paths = {nfc_path(str(hit.path)) for hit in inventory.media_hits}
+                # (fork) 只改了大小写的路径 (不分大小写的盘): 仍是同一个文件, 改原来的行, 不另建一行.
+                renamed = {path_key(path): media for path, media in existing_by_path.items() if path not in hit_paths}
                 for hit in inventory.media_hits:
                     file_path = hit.path
                     file_key = nfc_path(str(file_path))
@@ -234,6 +237,11 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         seen.add(file_key)
                     if walked % _WALK_LOG_EVERY == 0:
                         logger.info("scan walking", path=payload.path, seen=walked, added=added)
+                    if file_key not in existing_by_path and (old := renamed.pop(path_key(file_path), None)) is not None:
+                        assert old.id is not None
+                        write = await self._repo.update_media_file_path(old.id, str(file_path))
+                        if write.updated is not None:
+                            existing_by_path[file_key] = write.updated
                     if file_key not in existing_by_path:
                         media = await register_media_file(
                             self._repo, payload.library_id, file_path, library=library, scan_hit=hit
@@ -266,8 +274,10 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                     # 文件在、遍历却没命中: 确实被库规则排除的照旧移除, 仍是媒体的保留. 「没有读取失败」不说明遍历完整:
                     # 遍历时露出空挂载点、核对前又挂回, 整库都是这种情形.
                     unseen = 0
+                    seen_keys = {path_key(path) for path in seen}
                     for f in verdict.present:
-                        if await _is_ruled_out(Path(f.path), scan_dir, scan):
+                        # 同一个文件已按现在的大小写登记着另一行, 或被规则排除.
+                        if path_key(f.path) in seen_keys or await _is_ruled_out(Path(f.path), scan_dir, scan):
                             missing.append(f)
                         else:
                             unseen += 1

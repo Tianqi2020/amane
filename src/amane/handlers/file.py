@@ -18,7 +18,7 @@ from PIL import Image
 from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
-from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
+from ..db.repo_types import RemovedMediaFiles
 from ..db.siblings import folder_label
 from ..enums import ActorGender, DownloadableResource, LinkMode, WatermarkTarget
 from ..library import (
@@ -36,7 +36,7 @@ from ..library import (
 )
 from ..library.journal import JournalOp, get_journal
 from ..library.outputs import OutputKind, OutputOwner, output_owner, owned_by
-from ..library.presence import confirm_missing
+from ..library.presence import RootState, confirm_missing, probe_root
 from ..library.rules import WORK_LOG_FILENAME, is_in_reserved_dir
 from ..lineage.basis import basis_for
 from ..localized_names.nfo import NfoView, nfo_view  # (fork) 名称中文版
@@ -94,6 +94,7 @@ from ..utils.threads import existing_disk_path, in_thread, path_is_dir
 from ._common import (
     LibraryTaskLocks,
     effective_format3d,
+    inherit_scrape,
     record_provenance,
     refresh_external_subtitle,
     sync_effective_definition,
@@ -408,6 +409,12 @@ async def _ensure_sidecar_organize(repo: Repository, media: MediaFile) -> bool:
     return True
 
 
+async def _root_empty(path: str | Path, library: Library | None, intent: OrganizeIntent) -> bool:
+    """(fork) ``path`` 所在的库文件夹是空的: 可能是盘还没挂上, 此时的「不在」不可信."""
+    root = library.root_for(path) if library is not None else intent.library_root
+    return await asyncio.to_thread(probe_root, root) is RootState.EMPTY
+
+
 async def _on_disk(path: str | Path, library: Library | None, intent: OrganizeIntent) -> bool | None:
     """(fork) 文件在不在磁盘上; 读不到 (网络盘断开、权限) 为 ``None``, 不能当作不在: 意图一清, 这一行随后会按缺失删掉."""
     root = library.root_for(path) if library is not None else intent.library_root
@@ -434,7 +441,7 @@ async def _reconcile_pending(
     """
     assert media.id is not None
     there = await _on_disk(media.path, source_library, intent)
-    if there is None:
+    if there is None or (not there and await _root_empty(media.path, source_library, intent)):
         logger.warning("organize intent kept, pending file unreadable", media_file_id=media.id, path=media.path)
         return IntentOutcome.KEPT
     if not there:
@@ -550,7 +557,18 @@ async def reconcile_organize_intent(
     dest_library = await repo.get_library(intent.dest_library_id) if intent.dest_library_id is not None else None
     source_there = await _on_disk(source, source_library, intent)
     dest_there = await _on_disk(dest, dest_library or source_library, intent)
-    if source_there is None or dest_there is None:
+    if (
+        source_there is None
+        or dest_there is None
+        or (
+            not source_there
+            and not dest_there
+            and (
+                await _root_empty(source, source_library, intent)
+                or await _root_empty(dest, dest_library or source_library, intent)
+            )
+        )
+    ):
         logger.warning(
             "organize intent kept, source or dest unreadable",
             media_file_id=media_id,
@@ -1179,18 +1197,7 @@ async def commit_organized_media_file(
     occupant = write.occupant
     if occupant is None or occupant.id is None:
         return False
-    occupant_updates: MediaFileUpdates = {}
-    if occupant.metadata_id is None and media.metadata_id is not None:
-        occupant_updates["metadata_id"] = media.metadata_id
-        occupant_updates["status"] = media.status
-    if occupant.oshash is None and media.oshash is not None:
-        occupant_updates["oshash"] = media.oshash
-    if occupant.number is None and media.number is not None:
-        occupant_updates["number"] = media.number
-    if occupant.mosaic is None and media.mosaic is not None:
-        occupant_updates["mosaic"] = media.mosaic
-    if occupant_updates:
-        await repo.update_media_file(occupant.id, **occupant_updates)
+    await inherit_scrape(repo, occupant, media)
     await repo.delete_media_file(media.id)
     if library is not None:
         await refresh_external_subtitle(repo, occupant, library)

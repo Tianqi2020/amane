@@ -3,6 +3,7 @@
 import errno
 import os
 import shutil
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -62,6 +63,8 @@ def test_probe_distinguishes_missing_from_unreadable(root: Path, monkeypatch, ki
     assert probe_path(present) is Presence.PRESENT
     assert probe_path(root / "gone" / "b.mp4") is Presence.ABSENT
     assert probe_path(present / "child.mp4") is Presence.ABSENT  # 上级成了文件
+    (root / "dir.mp4").mkdir()
+    assert probe_path(root / "dir.mp4") is Presence.ABSENT  # 文件成了同名目录
     share = FlakyShare(root, monkeypatch, kind)
     share.disconnect()
     # 映射盘断开时单条查询与「不存在」无法区分, 靠库根核对.
@@ -293,6 +296,28 @@ async def test_refresh_keeps_rows_when_walk_saw_empty_mount_point(repo, root, tm
     assert await _left(repo) == {path.name for path in paths}
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="须在不分大小写的盘上")
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("already_doubled", [False, True])
+async def test_refresh_follows_case_only_rename(repo, root, already_doubled: bool):
+    """只改大小写: 改原来那一行, 不另建; 以前已经建成两行的, 留下现在的大小写."""
+    lib, paths = await _library(repo, root, 3)
+    assert lib.id is not None
+    [first] = [media for media in await repo.list_media_files(limit=None) if media.path == str(paths[0])]
+    renamed = paths[0].parent.with_name("D00") / "abc-000.mp4"
+    paths[0].rename(paths[0].with_name(renamed.name))
+    paths[0].parent.rename(renamed.parent)
+    expected = first.id
+    if already_doubled:
+        expected = (await repo.create_media_file(library_id=lib.id, path=str(renamed), size=16)).id
+    for modes in ((ScanMode.add,), (ScanMode.add, ScanMode.remove), (ScanMode.remove,)):
+        result = await RefreshHandler(repo).handle(_refresh(lib, *modes))
+        assert result.result is not None and result.result.added == 0
+    rows = {media.path: media.id for media in await repo.list_media_files(limit=None)}
+    assert len(rows) == 3
+    assert rows[str(renamed)] == expected
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_refresh_remove_drops_files_in_skipped_directories(repo, root):
     """遍历不进入的系统目录里的行: 文件在也照旧移除."""
@@ -436,6 +461,29 @@ async def test_reconcile_keeps_intent_when_file_unreadable(repo, root, monkeypat
     share.unreadable.add(str(paths[0].parent))
     assert await reconcile_organize_intent(repo, intent, enqueue=False) is IntentOutcome.KEPT
     assert await repo.get_organize_intent(media.id) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("pending", [True, False])
+@pytest.mark.parametrize("mounted", [True, False])
+async def test_reconcile_keeps_intent_on_empty_mount_point(repo, root, pending: bool, mounted: bool):
+    """重启对账时盘还没挂上, 库根是空的挂载点: 源与目标都看不到也保留意图. 库里有别的内容时照旧清掉."""
+    lib, paths = await _library(repo, root, 1)
+    [media] = await repo.list_media_files(limit=None)
+    assert media.id is not None
+    dest = str(paths[0]) if pending else str(root / "new" / "ABC-000.mp4")
+    await repo.begin_organize_intent(
+        media.id, source_path=media.path, dest_path=dest, library_root=lib.path, dest_library_id=None, move_mode="move"
+    )
+    if pending:
+        await repo.mark_organize_intent_pending(media.id)
+    intent = await repo.get_organize_intent(media.id)
+    assert intent is not None
+    shutil.rmtree(paths[0].parent)
+    if mounted:
+        (root / "keep.txt").write_bytes(b"x")
+    outcome = await reconcile_organize_intent(repo, intent, enqueue=False)
+    assert outcome is (IntentOutcome.CLEARED if mounted else IntentOutcome.KEPT)
 
 
 # --- 清单删除 ---

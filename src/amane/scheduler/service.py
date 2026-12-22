@@ -14,11 +14,11 @@ import structlog
 from ..db.models import Library, TaskType
 from ..enums import LibraryAutomation, LibraryIngest
 from ..events import EventBus, EventType
-from ..handlers._common import refresh_external_subtitle, register_media_file, scan_library
+from ..handlers._common import inherit_scrape, refresh_external_subtitle, register_media_file, scan_library
 from ..handlers.duration_review import recheck_after_removal
 from ..handlers.models import RefreshPayload, ScanMode, ScrapePayload
 from ..library import LibraryFileKind, LibraryScan
-from ..library.presence import RootState, probe_root
+from ..library.presence import Presence, RootState, probe_path, probe_root
 from ..library.rules import POINTER_EXTENSIONS, media_file_size
 from ..library.watch_suspension import get_watch_suspension, grace_for_debounce
 from ..parsing import parse_file_info
@@ -134,9 +134,11 @@ class WatcherService:
         self._native_tasks: set[asyncio.Task[None]] = set()
         self._cancel = threading.Event()
         # (fork) native 通道的删除先核对磁盘, 见 removals.py.
-        self._removals = RemovalQueue(repo, self._on_file_deleted, self._sync_replaced)
-        # (fork) 移动按事件先后逐个改路径: B→C 与 A→B 同时进行时, A 会把还没改走的 B 当成被盖掉的文件.
+        self._removals = RemovalQueue(repo, self._delete_row, self._sync_replaced, self._moves_applied)
+        # (fork) 移动按事件先后逐个改路径: B→C 与 A→B 同时进行时, A 会撞上还没改走的 B.
         self._move_lock = asyncio.Lock()
+        # (fork) 覆盖上传会分两次通知「删 B」与「A 改名为 B」, 同时处理时删除会落到刚改过来的行上.
+        self._cloud_lock = asyncio.Lock()
         self._reviving = False
 
     @property
@@ -462,8 +464,9 @@ class WatcherService:
         if not routes:
             return
         dir_creates: list[tuple[int, str]] = []
-        for change in changes:
-            await self._apply_cloud_change(change, routes, dir_creates)
+        async with self._cloud_lock:
+            for change in changes:
+                await self._apply_cloud_change(change, routes, dir_creates)
         await self._scan_collected_dirs(dir_creates)
 
     async def _scan_collected_dirs(self, dir_creates: list[tuple[int, str]]) -> None:
@@ -582,7 +585,8 @@ class WatcherService:
                 await self._on_file_deleted(local_for(src_route, change.source_file))
                 await self._on_file_found(dest, dest_route.library_id)
                 return
-            await self._on_file_moved(local_for(src_route, change.source_file), dest, dest_route.library_id)
+            src = local_for(src_route, change.source_file)
+            await self._on_file_moved(src, dest, dest_route.library_id, lagging=True)
             return
         if src_route is not None:
             await self._apply_cloud_delete(change, src_route)
@@ -600,7 +604,7 @@ class WatcherService:
             if media.id is None:
                 continue
             if path_is_under(media.path, root):
-                await self._on_file_deleted(Path(media.path))
+                await self._delete_row(media)
 
     def _accept_cloud_file(self, route: CloudDriveRoute, path: Path) -> bool:
         return _file_in_scope(path, route) and route.scan.classify(path) is LibraryFileKind.MEDIA
@@ -622,11 +626,11 @@ class WatcherService:
             dest = dest_root / rel
             if src_route.library_id == dest_route.library_id:
                 if self._accept_cloud_file(dest_route, dest):
-                    await self._move_row(Path(media.path), dest, dest_route.library_id)
+                    await self._move_row(Path(media.path), dest, dest_route.library_id, lagging=True)
                 else:
-                    await self._on_file_deleted(Path(media.path))
+                    await self._delete_row(media)
                 continue
-            await self._on_file_deleted(Path(media.path))
+            await self._delete_row(media)
             if self._accept_cloud_file(dest_route, dest):
                 await self._on_file_found(dest, dest_route.library_id)
 
@@ -718,19 +722,15 @@ class WatcherService:
 
     async def _on_file_deleted(self, path: Path) -> bool:
         """删除该路径的行, 返回是否删了. 不核对磁盘: 调用方须已确认文件不在, 或收到了明确的删除事件."""
-        path_str = str(path)
-        if get_watch_suspension().is_suspended(path_str):
-            logger.debug("file event ignored while watch suspended", path=path_str)
-            return False
-        media = await self._repo.get_media_file_by_path(path_str)
-        if media is None:
-            return False
-
-        return await self._delete_row(media)
+        media = await self._repo.get_media_file_by_path(str(path))
+        return media is not None and await self._delete_row(media)
 
     async def _delete_row(self, media: MediaFile) -> bool:
         assert media.id is not None
         path_str = media.path
+        if get_watch_suspension().is_suspended(path_str):
+            logger.debug("file event ignored while watch suspended", path=path_str)
+            return False
         # 带路径 / 无意图条件的删除: 挪出库的文件会被监控看成「删除」, 整理还没提交路径时不能按旧路径删行.
         removed = await self._repo.delete_missing_media_file(media.id, media.path)
         if not removed:
@@ -743,33 +743,65 @@ class WatcherService:
         await self._event_bus.emit(EventType.FILE_REMOVED, {"path": path_str, "media_file_id": media.id})
         return True
 
-    async def _on_file_moved(self, src: Path, dest: Path, library_id: int) -> None:
+    async def _on_file_moved(self, src: Path, dest: Path, library_id: int, *, lagging: bool = False) -> None:
         src_str = str(src)
         dest_str = str(dest)
         if get_watch_suspension().is_suspended(src_str) or get_watch_suspension().is_suspended(dest_str):
             logger.debug("file event ignored while watch suspended", src=src_str, dest=dest_str)
             return
 
-        if not await self._move_row(src, dest, library_id):
+        if not await self._move_row(src, dest, library_id, lagging=lagging):
             await self._on_file_found(dest, library_id)
 
-    async def _move_row(self, src: Path, dest: Path, library_id: int) -> bool:
-        """把 ``src`` 的行改到 ``dest``; 没有这一行时返回假."""
+    async def _moves_applied(self) -> None:
+        async with self._move_lock:  # 先进先出: 拿到锁时, 先到的移动都已改完
+            pass
+
+    @staticmethod
+    async def _still_in_place(media: MediaFile, src: Path, dest: Path, *, lagging: bool) -> bool:
+        """(fork) ``src`` 的行说的就是现在 ``src`` 上的文件, 不是移走的那份.
+
+        整理把 A 挪到 B、又把 Z 挪到 A 并各自改好了路径, 监控随后才报告 A→B: 此时 A 上登记的是 Z.
+        ``lagging``: 本地挂载的目录缓存可能滞后, 看不到 ``dest`` 不说明问题.
+        """
+        if media.size is None or await asyncio.to_thread(probe_path, src) is not Presence.PRESENT:
+            return False
+        if await media_file_size(src) != media.size:
+            return False
+        dest_size = await media_file_size(dest)
+        return not lagging if dest_size is None else dest_size != media.size
+
+    async def _keep_occupant(self, media: MediaFile, occupant: MediaFile, library_id: int) -> None:
+        """(fork) 移动的目标路径已登记着另一行: 不凭移动事件删任何一行.
+
+        那一行可能就是这份文件 (整理或扫描先登记了), 也可能是用新文件原位替换, 它的刮削关联要留着.
+        源路径交给核对队列, 确认不在才删; 确实是这份文件时, 目标行缺少的刮削字段从源行补上.
+        """
+        logger.info("move target already tracked, kept", path=occupant.path, media_file_id=occupant.id, src=media.path)
+        if (
+            media.size is not None
+            and await media_file_size(Path(occupant.path)) == media.size
+            and await asyncio.to_thread(probe_path, media.path) is Presence.ABSENT
+        ):
+            await inherit_scrape(self._repo, occupant, media)
+        # 目标路径一并核对: 文件在, 大小变了就排扫描更新 (见 ``_sync_replaced``).
+        self._removals.submit(library_id, media.path)
+        self._removals.submit(library_id, occupant.path)
+
+    async def _move_row(self, src: Path, dest: Path, library_id: int, *, lagging: bool = False) -> bool:
+        """把 ``src`` 的行改到 ``dest``. 没有可改的行时返回假, 调用方把 ``dest`` 当新文件登记."""
         src_str, dest_str = str(src), str(dest)
         async with self._move_lock:
             media = await self._repo.get_media_file_by_path(src_str)
             if media is None:
                 return False
+            if await self._still_in_place(media, src, dest, lagging=lagging):
+                logger.info("late move ignored, row matches current file", path=src_str, media_file_id=media.id)
+                return await asyncio.to_thread(probe_path, dest) is not Presence.PRESENT
             assert media.id is not None
-            # (fork) 目标路径已登记着另一行: 那份文件被移过来的盖掉了, 它的行随之作废, 否则改路径撞上唯一约束.
             write = await self._repo.update_media_file_path(media.id, dest_str)
-            if write.occupant is not None:
-                logger.info("file overwritten by move", path=dest_str, media_file_id=write.occupant.id, src=src_str)
-                if await self._delete_row(write.occupant):
-                    write = await self._repo.update_media_file_path(media.id, dest_str)
         if write.occupant is not None:
-            # 目标行正在整理, 删不得: 源路径交给核对队列.
-            self._removals.submit(library_id, src_str)
+            await self._keep_occupant(media, write.occupant, library_id)
             return True
         updated = write.updated
         if updated is not None and dest.suffix.lower() in POINTER_EXTENSIONS:

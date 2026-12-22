@@ -1,15 +1,18 @@
 """轮询监控在网络盘断开、部分读不到与恢复时的行为."""
 
+import itertools
 import os
 import shutil
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from watchdog.events import DirDeletedEvent, FileCreatedEvent, FileMovedEvent
 
-from amane.scheduler.watcher import FileWatcher
+from amane.scheduler.watcher import FileWatcher, _Handler
 from amane.scheduler.watcher_polling import TreeSnapshot, _WalkStoppedError, compare
 from tests.flaky_share import DISCONNECT_ERRORS, FlakyShare
 from tests.helpers import wait_for
@@ -21,9 +24,13 @@ _ROUNDS = 0.6
 """观察「没有发生」时等待的秒数: 轮询间隔 0.05 秒, 足够走完多轮."""
 
 
-def _touch(path: Path, size: int = 8) -> str:
+_sizes = itertools.count(100)
+"""每个文件大小不同: 文件系统会把删掉的文件的编号马上给新文件用, 大小与时间都相同时无法与改名区分."""
+
+
+def _touch(path: Path, size: int | None = None) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"x" * size)
+    path.write_bytes(b"x" * (next(_sizes) if size is None else size))
     return str(path)
 
 
@@ -190,16 +197,33 @@ def test_mount_appearing_over_empty_root_only_sets_baseline(tmp_path, watch, roo
         ),
         # 同名换成别的内容.
         (
-            lambda r: ((r / "d0" / "ABC-000.mp4").unlink(), _touch(r / "keep.tmp"), _touch(r / "d0/ABC-000.mp4", 99)),
+            lambda r: ((r / "d0" / "ABC-000.mp4").unlink(), _touch(r / "keep.tmp"), _touch(r / "d0/ABC-000.mp4")),
             {"files_deleted": ["d0/ABC-000.mp4"], "files_created": ["d0/ABC-000.mp4", "keep.tmp"]},
+        ),
+        # 文件变成同名目录: 原文件移了进去, 或没了.
+        (
+            lambda r: (
+                (r / "d0/ABC-000.mp4").rename(r / "t"),
+                (r / "d0/ABC-000.mp4").mkdir(),
+                (r / "t").rename(r / "d0/ABC-000.mp4/M.mp4"),
+            ),
+            {"files_moved": [("d0/ABC-000.mp4", "d0/ABC-000.mp4/M.mp4")]},
+        ),
+        (
+            lambda r: ((r / "d0/ABC-000.mp4").unlink(), (r / "d0/ABC-000.mp4").mkdir()),
+            {"files_deleted": ["d0/ABC-000.mp4"]},
+        ),
+        # 目录变成同名文件.
+        (
+            lambda r: (shutil.rmtree(r / "deep"), _touch(r / "deep")),
+            {"dirs_deleted": ["deep"], "files_created": ["deep"]},
         ),
         (lambda r: None, {}),
     ],
 )
 def test_compare(root: Path, change, expected):
-    # 大小各不相同: 只有编号与大小都对得上才算移动.
-    for i, name in enumerate(("deep/a/b.mp4", "deep/c/d.mp4", "deep/x.mp4", "d1/ABC-001.mp4"), start=20):
-        _touch(root / name, i)
+    for name in ("deep/a/b.mp4", "deep/c/d.mp4", "deep/x.mp4"):
+        _touch(root / name)
     old = TreeSnapshot(str(root), recursive=True)
     change(root)
     changes = compare(old, TreeSnapshot(str(root), recursive=True, previous=old))
@@ -240,6 +264,20 @@ def test_compare_treats_swapped_files_as_replaced(root: Path):
     assert sorted(changes.files_deleted) == sorted(changes.files_created) == sorted([str(a), str(b)])
 
 
+@pytest.mark.parametrize(("size", "moved"), [(40, False), (2 * 1024 * 1024, True)])
+def test_compare_same_id_and_size_with_other_time(root: Path, size: int, moved: bool):
+    """编号相同、大小相同、时间不同: 小文件 (.strm) 是编号被新文件用了, 大文件是改名时顺手改了时间."""
+    source, dest = root / "d0" / "ABC-000.mp4", root / "d1" / "N.mp4"
+    _touch(source, size)
+    old = TreeSnapshot(str(root), recursive=True)
+    source.rename(dest)
+    os.utime(dest, (1_000_000_000, 1_000_000_000))
+    changes = compare(old, TreeSnapshot(str(root), recursive=True, previous=old))
+    assert changes.files_moved == ([(str(source), str(dest))] if moved else [])
+    assert changes.files_deleted == ([] if moved else [str(source)])
+    assert changes.files_created == ([] if moved else [str(dest)])
+
+
 def test_compare_pairs_one_source_per_destination(root: Path):
     """两个硬链接一起消失、留下一个新名字: 只有一个算移动, 另一个报删除."""
     first, second = root / "d0" / "ABC-000.mp4", root / "d1" / "LINK.mp4"
@@ -267,6 +305,61 @@ def test_non_recursive_snapshot(root: Path):
     snapshot = TreeSnapshot(str(root), recursive=False)
     assert str(root / "top.mp4") in snapshot.entries
     assert str(root / "d0" / "ABC-000.mp4") not in snapshot.entries
+
+
+def test_move_survives_removal_of_source_directory():
+    """文件移走后原目录被删: 移动仍要生效."""
+    handler = _Handler(library_id=1, root="/lib")
+    handler.on_moved(FileMovedEvent("/lib/old/a.mp4", "/lib/new/a.mp4"))
+    handler.on_deleted(DirDeletedEvent("/lib/old"))
+    assert [src for src, _ in handler._pending_moves.values()] == ["/lib/old/a.mp4"]
+    assert list(handler._pending_dir_deletes) == ["/lib/old"]
+
+
+def test_move_into_directory_removed_afterwards_reports_source():
+    """移进去的目录随后被删: 源路径上的文件也没了."""
+    handler = _Handler(library_id=1, root="/lib")
+    handler.on_moved(FileMovedEvent("/lib/old/a.mp4", "/lib/new/a.mp4"))
+    handler.on_deleted(DirDeletedEvent("/lib/new"))
+    assert handler._pending_moves == {}
+    assert list(handler._pending_deletes) == ["/lib/old/a.mp4"]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        lambda h: h.on_created(FileCreatedEvent("/lib/a.mp4")),
+        lambda h: h.on_deleted(DirDeletedEvent("/lib/a.mp4")),
+        lambda h: h.on_moved(FileMovedEvent("/lib/b.mp4", "/lib/a.mp4")),
+        lambda h: h.on_moved(FileMovedEvent("/lib/a.mp4", "/lib/b.txt")),
+    ],
+)
+def test_events_are_not_recorded_while_flushing(record):
+    """事件在 observer 线程里记录, 到期的在另一个线程里取走: 取走期间记录的事件会丢, 须等取完."""
+    handler = _Handler(library_id=1, root="/lib")
+
+    def recorded() -> bool:
+        return bool(
+            handler._pending or handler._pending_moves or handler._pending_deletes or handler._pending_dir_deletes
+        )
+
+    with handler.lock:
+        recorder = threading.Thread(target=record, args=(handler,))
+        recorder.start()
+        recorder.join(timeout=0.2)
+        assert recorder.is_alive() and not recorded()
+    recorder.join(timeout=10)
+    assert recorded()
+
+
+def test_flush_holds_handler_lock(monkeypatch):
+    watcher = FileWatcher(on_file_found=lambda _path, _lib: None)
+    handler = _Handler(library_id=1, root="/lib")
+    watcher._handlers = [handler]
+    held: list[bool] = []
+    monkeypatch.setattr(handler, "get_ready_files", lambda: held.append(handler.lock.locked()) or [])
+    watcher.check_debounced()
+    assert held == [True]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="原生观察器在库根不可达时抛错, 只在 Windows 上有这条路径")
@@ -331,11 +424,14 @@ class TestNativeRevive:
                 return all(handler._pending for handler in watcher._handlers)
 
             wait_for(both)
-            # 其中一个库取消监控时共用的 watch 一起没了, 另一个随后恢复.
+            # 重新挂上其中一个库 (保存了它的设置), 另一个照常收到事件.
             watcher.unwatch(1)
-            assert watcher.has_dead_watches()
-            watcher.revive()
+            watcher.watch(str(root), library_id=1)
             assert not watcher.has_dead_watches()
+            for handler in watcher._handlers:
+                handler._pending.clear()
+            wait_for(both)
+            watcher.unwatch(1)
             self._assert_detects(watcher, root)
         finally:
             watcher.stop()

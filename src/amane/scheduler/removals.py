@@ -10,7 +10,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePath
+from pathlib import PurePath
 from typing import TYPE_CHECKING
 
 import structlog
@@ -43,6 +43,8 @@ RECENT_WINDOW_SECONDS = 600.0
 @dataclass(slots=True)
 class _Pending:
     paths: set[str] = field(default_factory=set)
+    checking: set[str] = field(default_factory=set)
+    """正在核对的一批."""
     due: float = 0.0
     recheck: float = RECHECK_MIN_SECONDS
     held: dict[str, int] = field(default_factory=dict)
@@ -53,8 +55,9 @@ class RemovalQueue:
     def __init__(
         self,
         repo: Repository,
-        delete: Callable[[Path], Awaitable[bool]],
+        delete: Callable[[MediaFile], Awaitable[bool]],
         on_present: Callable[[Library, list[MediaFile]], Awaitable[None]],
+        moves_applied: Callable[[], Awaitable[None]],
         *,
         settle_seconds: float = SETTLE_SECONDS,
         recheck_seconds: float = RECHECK_MIN_SECONDS,
@@ -62,6 +65,8 @@ class RemovalQueue:
         self._repo = repo
         self._delete = delete
         self._on_present = on_present
+        # 等已收到的移动改完路径: 逐个改比防抖慢时, 还没改到的行看上去就是「不在了」.
+        self._moves_applied = moves_applied
         self._settle_seconds = settle_seconds
         self._recheck_seconds = recheck_seconds
         self._pending: dict[int, _Pending] = {}
@@ -69,7 +74,7 @@ class RemovalQueue:
         self._worker: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
 
-    def submit(self, library_id: int, path: str | Path) -> None:
+    def submit(self, library_id: int, path: str | PurePath) -> None:
         """登记一条待核对的路径 (文件或目录). 须在事件循环里调用."""
         entry = self._pending.setdefault(library_id, _Pending(recheck=self._recheck_seconds))
         entry.paths.add(str(path))
@@ -87,7 +92,7 @@ class RemovalQueue:
 
     def waiting(self, library_id: int) -> set[str]:
         entry = self._pending.get(library_id)
-        return set(entry.paths) if entry is not None else set()
+        return entry.paths | entry.checking if entry is not None else set()
 
     async def stop(self) -> None:
         worker, self._worker = self._worker, None
@@ -115,11 +120,13 @@ class RemovalQueue:
         if entry is None:
             return
         batch, entry.paths = entry.paths, set()
+        entry.checking = batch
         try:
             kept, held = await self._check(library_id, batch)
         except Exception:
             logger.exception("missing file check failed, will retry", library_id=library_id)
             kept, held = batch, entry.held
+        entry.checking = set()
         if self._pending.get(library_id) is not entry:
             return  # 核对期间库被移除
         entry.paths |= kept
@@ -142,6 +149,7 @@ class RemovalQueue:
         if library is None:
             self._clear_alert(library_id)
             return set(), {}
+        await self._moves_applied()
         rows = await self._repo.list_media_files(library_id=library_id, limit=None)
         targets = await asyncio.to_thread(_covered_rows, rows, batch)
         suspension = get_watch_suspension()
@@ -159,7 +167,8 @@ class RemovalQueue:
         )
         removed = 0
         for media in verdict.removable:
-            removed += await self._delete(Path(media.path))
+            # 按行删, 不按路径再查一次: 核对期间可能有别的文件移到了这个路径.
+            removed += await self._delete(media)
         if removed:
             self._recent.setdefault(library_id, deque()).append((time.monotonic(), removed))
         if verdict.present:
