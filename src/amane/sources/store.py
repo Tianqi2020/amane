@@ -582,6 +582,27 @@ class SourcesStore:
             logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
             return {}
 
+    async def actor_snapshot_ids(self, actor_id: int) -> list[tuple[str, dict[str, str]]]:
+        """(fork, 审查第 3 轮) 这位演员归档过的全部站点快照 (含已被取代的) 给过的外部编号: ``(站点, provider_ids)``; 库不可用 / 出错返回空."""
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                f"SELECT site_key, payload FROM {SNAPSHOTS} WHERE subject_kind = 'actor' AND subject_key = ?",
+                (str(actor_id),),
+            ) as cur:
+                rows = await cur.fetchall()
+            out: list[tuple[str, dict[str, str]]] = []
+            for site, blob in rows:
+                ids = decode_payload(blob).get("provider_ids")
+                if isinstance(ids, dict) and ids:
+                    out.append((str(site), {str(k): str(v) for k, v in ids.items() if v}))
+            return out
+        except DatabaseUnavailable:
+            return []
+        except Exception:
+            logger.error("sources actor ids lookup failed", actor_id=actor_id, exc_info=True)
+            return []
+
     async def last_actor_attempts(self) -> dict[tuple[int, str], tuple[str, datetime]]:
         """(fork) 每位演员每站最近一次没取到资料的尝试: (演员, 站) → (``miss`` / ``error`` / ``http_error``, 时刻); 库不可用 / 出错返回空.
 

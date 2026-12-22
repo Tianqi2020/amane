@@ -16,6 +16,7 @@ from ..aggregate.actor_dup import normalize_id  # (fork) wikidata 按编号查�
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
     BIRTHDAY_CONTRADICTION_YEARS,
+    PAGE_MIXED,
     SHARED_PAGE,
     SINGLE_SOURCE_REVIEW_FIELDS,
     VOTE_FIELDS,
@@ -994,6 +995,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
         withdrawn = WithdrawOutcome(WithdrawPlan())
         final_overview = saved.overview
+        blocked_aliases = await self._keep_confirmed_aliases(saved, blocked_aliases, resolution, by_site)
         if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
             withdrawn = await withdraw_untrusted(
                 self._repo,
@@ -1475,6 +1477,49 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             if moment is None or moment < limit:
                 expired.add(site)
         return expired
+
+    async def _keep_confirmed_aliases(
+        self,
+        actor: Actor,
+        blocked: Sequence[str],
+        resolution: Resolution,
+        results: Mapping[str, ActorMetadata | None],
+    ) -> list[str]:
+        """(fork, 审查第 3 轮) 拦下的别名 (另一位的展示名) 有作品核对通过的页面列着: 两条实体可能是同一个人, 不撤, 记一条待审. 返回仍要撤的.
+        混了别人作品的页面 (``PAGE_MIXED``) 不算核对通过; 通用名多人共用, 列着它说明不了是同一人."""
+        left: list[str] = []
+        for name in blocked:
+            key = identity_key(name)
+            sites = [
+                site
+                for site, assessment in resolution.assessments.items()
+                if assessment.evidence is Evidence.CONFIRMED
+                and not assessment.detail.get(PAGE_MIXED)
+                and resolution.status.get(site) is SiteStatus.ACCEPTED
+                and (meta := results.get(site)) is not None
+                and key in {identity_key(n) for n in (meta.name, meta.current_name, *meta.aliases) if n}
+            ]
+            others = [
+                other
+                for other in (await self._repo.find_actors_like_name(name, exclude_id=actor.id) if sites else ())
+                if other.id != actor.id and identity_key(other.name) == key and not is_generic_name(other.name)
+            ]
+            if not others:
+                left.append(name)
+                continue
+            for other in others:
+                if await self._stage_names.has_no_films([actor.name, other.name]):  # 合并不影响片库, 不值得请人看
+                    continue
+                draft = FacetGroupDraft(
+                    kind=FacetKind.ACTOR,
+                    names=[actor.name, other.name],
+                    suggested_canonical=actor.name,
+                    reason=f"{' / '.join(sorted(sites))} 的页面作品与这位核对通过, 又把另一位的展示名列为她的别名: 疑似同一人, 需要人工确认",
+                    source=FacetDedupSource.CAST_NAME,
+                )
+                if await self._repo.add_pending_facet_dedup(draft) is not None:
+                    current().info("actor alias pair proposed", actor_id=actor.id, other_id=other.id, sites=sites)
+        return left
 
     async def _propose_cast_name_merges(
         self, actor: Actor, resolution: Resolution, results: Mapping[str, ActorMetadata | None]

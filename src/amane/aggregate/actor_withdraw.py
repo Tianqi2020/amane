@@ -38,6 +38,7 @@ __all__ = [
     "ProviderIdWithdrawal",
     "WithdrawPlan",
     "plan_withdrawal",
+    "unsupported_ids",
 ]
 
 UNTRUSTED_STATUSES: frozenset[str] = frozenset(
@@ -170,6 +171,7 @@ def plan_withdrawal(
     display_shared: bool = False,
     provider_ids: Mapping[str, str] | None = None,
     blocked_aliases: Collection[str] = (),
+    archived_ids: Mapping[str, Mapping[str, str]] | None = None,
 ) -> WithdrawPlan:
     """回撤计划.
 
@@ -181,6 +183,7 @@ def plan_withdrawal(
     ``blocked_aliases``: (fork, 用户 12-21 第 2 轮) 本次写入前被拦下的别名 (另一位演员的展示名、生日与强来源差 5 年以上的页面的主名, 见
     ``handlers/actor_scrape._clean_aliases``): 库里有、又是站点列过的照撤 (手工加的不动). 第 1 轮的「只有弱页面列过的别名也撤」已取消.
     ``provider_ids``: 演员当前的外部编号; 给过它的页面全是整条不用的站、被采用的站都没给的撤 (同字段口径, 不受别名收窄).
+    ``archived_ids``: (审查第 3 轮) 编号键 -> {归一后的值: 归档里给过它的站}; 现存快照都没给过的编号, 归档证明是站点写进来的才清, 否则 (手填、来历不明) 不动.
     """
     plan = WithdrawPlan()
     if not untrusted and not blocked_aliases:
@@ -218,8 +221,22 @@ def plan_withdrawal(
             value = old.value if isinstance(old, ActorGender) else ActorGender.UNKNOWN.value
         plan.fields.append(FieldWithdrawal(fname, old, site, value, new_site))
     # 外部编号只在有整条不用的站时才撤 (弱页面只影响别名, 不触发编号回撤: 编号来自站点快照以外的来源很常见)
-    plan.provider_ids = _provider_id_withdrawals(provider_ids or {}, untrusted, snapshots, kept) if untrusted else []
+    plan.provider_ids = (
+        _provider_id_withdrawals(provider_ids or {}, untrusted, snapshots, kept, archived_ids or {})
+        if untrusted
+        else []
+    )
     return plan
+
+
+def unsupported_ids(current: Mapping[str, str], snapshots: Mapping[str, ActorMetadata]) -> dict[str, str]:
+    """现存快照都没给过的外部编号: 键 -> 归一后的值."""
+    return {
+        key: norm
+        for key, value in current.items()
+        if (norm := normalize_id(key, value)) is not None
+        and not any(normalize_id(key, meta.provider_ids.get(key)) == norm for meta in snapshots.values())
+    }
 
 
 def _provider_id_withdrawals(
@@ -227,9 +244,10 @@ def _provider_id_withdrawals(
     untrusted: Mapping[str, str],
     snapshots: Mapping[str, ActorMetadata],
     kept: Mapping[str, ActorMetadata],
+    archived: Mapping[str, Mapping[str, str]],
 ) -> list[ProviderIdWithdrawal]:
     """(fork) 外部编号按归一后的值认出处: 给过它的快照全是整条不用的站, 被采用的站没有一个给同一个值 -> 撤.
-    没有快照给过的 (手填、旧数据) 不动."""
+    现存快照都没给过的: 归档的旧快照给过 (``archived``) 才是站点写进来的残留, 有被采用的来源时清掉; 归档也没有的 (手填、来历不明) 不动."""
     out: list[ProviderIdWithdrawal] = []
     for key, value in current.items():
         norm = normalize_id(key, value)
@@ -239,10 +257,8 @@ def _provider_id_withdrawals(
         if any(normalize_id(key, meta.provider_ids.get(key)) == norm for meta in kept.values()):
             continue
         if not sites:
-            # (fork, 审计 P4) 没有任何快照给过的编号: 有被采用的来源、却没有一个采用站的快照支持它 -> 旧值残留 (错页写进来后页面撤了), 撤.
-            # 没有被采用的来源时没法判 (手填、旧数据), 不动.
-            if kept:
-                out.append(ProviderIdWithdrawal(key, value, ()))
+            if kept and (site := archived.get(key, {}).get(norm)):
+                out.append(ProviderIdWithdrawal(key, value, (site,)))
             continue
         if not sites <= untrusted.keys():
             continue
