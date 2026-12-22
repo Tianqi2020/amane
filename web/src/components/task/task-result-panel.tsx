@@ -36,6 +36,7 @@ import type {
 } from "@/client/types.gen";
 import { formatFileSize } from "@/lib/utils";
 import { getLibraryOptions } from "@/client/@tanstack/react-query.gen";
+import { Cloud115ApplyCounts, Cloud115ScanCounts } from "@/components/cloud115/task-result"; // (fork)
 import { ImageTrashPanel } from "@/components/library/image-trash-panel";
 import {
   DiscardMovieNfoNote,
@@ -248,6 +249,10 @@ function resultBranch(
       return <ReviewRejudgeCounts result={result} taskId={taskId} />;
     case "name_localize": // (fork)
       return <NameLocalizeCounts result={result} />;
+    case "cloud115_scan": // (fork)
+      return <Cloud115ScanCounts result={result} />;
+    case "cloud115_apply": // (fork)
+      return <Cloud115ApplyCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }

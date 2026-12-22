@@ -1,0 +1,77 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+/** 与 `scripts/e2e/seed.py::_manifest` 的输出同形. */
+export interface SeedMovie {
+  id: number;
+  number: string;
+  title: string;
+  release: string;
+  runtime: number;
+  score: number;
+  studio: string;
+  publisher: string;
+  series: string | null;
+  directors: string[];
+  actors: string[];
+  tags: string[];
+  vr: boolean;
+  library_ids: number[];
+  favorite: boolean;
+  discarded: boolean;
+}
+
+export interface SeedActor {
+  name: string;
+  gender: string;
+  favorite: boolean;
+}
+
+export type FacetKind = "studio" | "publisher" | "series" | "tag" | "director" | "actor";
+
+export interface Manifest {
+  movies: SeedMovie[];
+  actors: SeedActor[];
+  favorite_series: string[];
+  facets: Record<FacetKind, Record<string, number>>;
+  libraries: Record<string, number>;
+  series_catalogs: Record<string, number>;
+  /** 待处理分页 → 该页待处理的番号. */
+  reviews: Record<string, string>;
+  /** 分类重名待审的一组写法. */
+  dedup_names: string[];
+  forum: { number: string; tracked: string };
+}
+
+export function loadManifest(dataDir: string): Manifest {
+  const parsed: unknown = JSON.parse(readFileSync(path.join(dataDir, "manifest.json"), "utf8"));
+  if (typeof parsed !== "object" || parsed === null || !("movies" in parsed)) {
+    throw new Error("manifest.json 形状不对, 先重新生成合成数据");
+  }
+  // 文件由同仓库的 seed.py 写出, 形状由上面的接口与 seed.py 共同约定.
+  return parsed as Manifest;
+}
+
+/** 按名字取分类 id; 名字不在合成数据里直接报错, 免得测试静默地拿 undefined 拼地址. */
+export function facetId(manifest: Manifest, kind: FacetKind, name: string): number {
+  const id = manifest.facets[kind][name];
+  if (id === undefined) throw new Error(`合成数据里没有${kind}「${name}」`);
+  return id;
+}
+
+export function libraryId(manifest: Manifest, name: string): number {
+  const id = manifest.libraries[name];
+  if (id === undefined) throw new Error(`合成数据里没有媒体库「${name}」`);
+  return id;
+}
+
+export function movie(manifest: Manifest, number: string): SeedMovie {
+  const found = manifest.movies.find((m) => m.number === number);
+  if (found === undefined) throw new Error(`合成数据里没有番号 ${number}`);
+  return found;
+}
+
+/** 一个系列里的全部番号. */
+export function seriesNumbers(manifest: Manifest, name: string): string[] {
+  return manifest.movies.filter((m) => m.series === name).map((m) => m.number);
+}

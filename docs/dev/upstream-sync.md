@@ -1,6 +1,6 @@
 # 同步上游与 fork 改动规范
 
-> 本仓库 (`example_user/amane`) 是 `sqzw-x/amane` 的 fork. 本文规定两件事: 上游更新如何并入, 以及 fork 内的改动如何写才能让以后的合并保持低冲突. 设置页的专项说明见 [fork-settings-layout.md](fork-settings-layout.md).
+> 本仓库 (`example_user/amane`) 是 `sqzw-x/amane` 的 fork. 本文规定两件事: 上游更新如何并入, 以及 fork 内的改动如何写才能让以后的合并保持低冲突. 导航与设置页的专项说明见 [fork-settings-layout.md](fork-settings-layout.md).
 
 ## 现状量化
 
@@ -62,8 +62,9 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 2. `just generate` 成功.
 3. `just check` (lint、format、ty、pyright、web check、测试). 失败项与 `main` 上同一命令的结果对比, 只有 `main` 上同样失败的才算既有失败.
 4. 有迁移时: 空库升级与开发版库副本升级各执行一次.
-5. 逐条核对下节「fork 有意偏离上游之处」: 上游本次改动涉及其中某项时, 在 PR 正文写明处理方式.
-6. PR 正文列出: 上游提交范围、冲突文件与解决方式、为适配上游而修改的 fork 代码、迁移处理.
+5. `node web/scripts/ui-inventory.mjs --base origin/main`: 上游新加的页面与按钮定下放哪, 补上浏览器测试 ([testing.md](testing.md)「浏览器测试」); 列为「减少」的逐条确认不是合并时丢的.
+6. 逐条核对下节「fork 有意偏离上游之处」: 上游本次改动涉及其中某项时, 在 PR 正文写明处理方式.
+7. PR 正文列出: 上游提交范围、冲突文件与解决方式、为适配上游而修改的 fork 代码、迁移处理.
 
 同步 PR 改动面大, 合入前经用户确认, 不按「测试通过即自动合并」处理.
 
@@ -93,6 +94,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 测试模式账本 `library/journal.py` 为进程级单例 | 禁止全局变量 | [architecture.md](architecture.md) |
 | 数据三层的独立存储 (`sources.db`、`raw-pages.db`、`lineage.db`) 与 `raw` 快照的保留规则 | 无对应设计; 上游修改刮削写库与 `raw` 合并时受影响 | [database.md](database.md), [lineage.md](lineage.md) |
 | 设置页布局登记表 | 设置页按 section 平铺 | [fork-settings-layout.md](fork-settings-layout.md) |
+| 侧栏按 `components/layout/nav-layout.ts` 归组, `NAV_GROUPS` 原样保留只供取名称与图标; 日志、网络检测、定时任务并进别页的分页, 旧路由文件只剩空壳 (`lib/moved-pages.ts` 跳转) | 侧栏即 `NAV_GROUPS`, 每页一个路由 | [fork-settings-layout.md](fork-settings-layout.md) |
 | 设置里可隐藏上游功能的入口 (`ui.hidden_features`; `web/src/lib/feature-visibility.ts` 读配置, `app-shell.tsx` 过滤导航, `meta.$metadataId.tsx` 控制播放与评论) | 无对应设计; 上游增删导航项或详情页的播放 / 评论区块时受影响, 新入口按 `featureOfPath` 补映射 | [fork-settings-layout.md](fork-settings-layout.md) |
 | 来源 ID `fc2ppvdb` 改由 `crawlers/sites/fc2cmadb.py::FC2CMADBCrawler` 注册, 上游 `FC2PPVDBCrawler` 保留不注册 | `fc2ppvdb.com` 的 HTML 爬虫 (该站已迁到 fc2cmadb.com) | [content-routes.md](content-routes.md) |
 | 变性/伪娘类演员标记 (`performer_flag/`, 独立 sidecar 库 `performer-lists.db` 与两张判定表; 刮削 / 演员刮削成功后追加后继任务) | 无对应设计; 上游修改刮削后继、`cascade_delete_metadata`、列表筛选参数时受影响 | [performer-flag.md](performer-flag.md) |

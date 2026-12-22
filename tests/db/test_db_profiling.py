@@ -144,3 +144,30 @@ async def test_invalidated_connection_does_not_leak_write_lock(tmp_path: Path) -
     async with engine.begin() as other:
         await other.exec_driver_sql("INSERT INTO t VALUES (2)")
     await engine.dispose()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_slow_commit_log_splits_sql_time_from_time_outside_statements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """慢提交日志带语句耗时之和、语句之外的时间与最慢一条: 事务开着但不在执行语句 (等锁 / 事件循环) 能与语句本身慢区分开."""
+    import asyncio
+
+    from structlog.testing import capture_logs
+
+    monkeypatch.setattr("amane.db.profiling.SLOW_COMMIT_MS", 50.0)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 's.db'}")
+    install_profiling(engine, DbLogPolicy())
+    async with engine.begin() as conn:
+        await conn.exec_driver_sql("CREATE TABLE t(x)")
+    with capture_logs() as logs:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("INSERT INTO t VALUES (1)")
+            await asyncio.sleep(0.15)  # 事务开着、没有在执行语句
+            await conn.exec_driver_sql("INSERT INTO t VALUES (2)")
+    await engine.dispose()
+    [entry] = [e for e in logs if e["event"] == "slow db commit"]
+    assert entry["outside_sql_ms"] >= 100
+    assert entry["sql_ms"] < entry["duration_ms"]
+    assert entry["slowest_statement"].startswith("INSERT INTO t")
+    assert entry["slowest_statement_ms"] <= entry["sql_ms"]

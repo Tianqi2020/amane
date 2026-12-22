@@ -10,6 +10,10 @@ import type {
   ActorOverviewFilter,
   ActorSortField,
   CacheKind,
+  Cloud115Category,
+  Cloud115OpReason,
+  Cloud115PlanKind,
+  Cloud115PlanView,
   CompletenessItem,
   ContentType,
   DownloadableResource,
@@ -176,6 +180,48 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "actor_overview_translate",
   "review_rejudge",
   "name_localize", // (fork)
+  "cloud115_scan", // (fork)
+  "cloud115_apply", // (fork)
+);
+
+/** (fork) 115 文件的分类; 顺序即盘点报告的行序. */
+export const CLOUD115_CATEGORIES = exhaustiveTuple<Cloud115Category>()(
+  "video",
+  "subtitle",
+  "archive",
+  "image",
+  "attachment",
+  "junk",
+  "other",
+  "dir",
+);
+
+/** (fork) 115 整理的四种; 顺序即执行顺序. */
+export const CLOUD115_PLAN_KINDS = exhaustiveTuple<Cloud115PlanKind>()(
+  "junk",
+  "identical",
+  "organize_library",
+  "organize_other",
+);
+
+/** (fork) 整理清单的几类视图. */
+export const CLOUD115_PLAN_VIEWS = exhaustiveTuple<Cloud115PlanView>()(
+  "junk",
+  "identical",
+  "organize_library",
+  "organize_other",
+  "multi",
+  "blocked",
+);
+
+/** (fork) 操作记录里每一步出自哪类整理. */
+export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
+  "junk",
+  "identical",
+  "organize_library",
+  "organize_other",
+  "organize",
+  "empty_dir",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(

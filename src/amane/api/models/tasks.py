@@ -20,6 +20,8 @@ from ...handlers import (
     CacheKind,
     CleanupPayload,
     CleanupResult,
+    Cloud115ApplyResult,  # (fork)
+    Cloud115ScanResult,  # (fork)
     DeletePayload,
     DeleteResult,
     DiscardDataPackResult,
@@ -147,6 +149,8 @@ TaskResultPayload = Annotated[
     | JavlibrarySyncResult  # (fork)
     | JavlibraryWantResult  # (fork)
     | ForumSearchResult  # (fork)
+    | Cloud115ScanResult  # (fork)
+    | Cloud115ApplyResult  # (fork)
     | NfoFieldSyncResult
     | FileMarksTaskResult  # (fork)
     | NfoTagRepairResult

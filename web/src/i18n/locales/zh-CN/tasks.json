@@ -100,6 +100,8 @@
     "javlibrary_sync": "同步 JavLibrary 账号",
     "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
     "forum_search": "论坛搜索与下载",
+    "cloud115_scan": "盘点 115 网盘",
+    "cloud115_apply": "整理 115 网盘",
     "nfo_field_sync": "同步 NFO 名称",
     "file_marks": "更新文件标记",
     "genre_canonicalize": "按类别表收敛标签",
@@ -635,8 +637,8 @@
     "forumSearch": {
       "skipped": "已跳过: {{value}}",
       "stopped": {
-        "login_required": "已停止: 论坛登录已失效, 请到设置 > 论坛点「登录」",
-        "challenge_required": "已停止: 人机验证没有通过, 请到设置 > 论坛点「登录」过一次验证",
+        "login_required": "已停止: 论坛登录已失效, 请到设置 › 论坛下载点「登录」",
+        "challenge_required": "已停止: 人机验证没有通过, 请到设置 › 论坛下载点「登录」过一次验证",
         "browser_busy": "已跳过: 登录窗口正在使用浏览器",
         "user_active": "已推迟: 你正在用电脑 (手动搜索也要等你离开电脑才会跑), 15 分钟后自动再试",
         "screen_locked": "已推迟: 屏幕已锁定 (手动搜索也要等你离开电脑才会跑), 15 分钟后自动再试",
@@ -708,7 +710,7 @@
       "unreadable": "读不到 {{value}}",
       "unrecorded": "有 {{value}} 次写盘没记进清单",
       "unreachableRoots": "库根读不到: {{roots}}",
-      "truncated": "只列出前面的问题, 其余请到冲突审核页的「成果清单」分页看问题明细",
+      "truncated": "只列出前面的问题, 其余请到待处理页的「成果清单」页签看问题明细",
       "duration": "用时 {{value}} 秒",
       "status": {
         "missing": "丢了",
@@ -730,7 +732,7 @@
       "checked": "检查 {{value}} 份 NFO",
       "duration": "用时 {{value}} 秒",
       "byField": "变了的字段: {{list}}",
-      "truncated": "只列出前面的, 完整明细到数据管理页「成果清单」看「需要重写」"
+      "truncated": "只列出前面的, 完整明细到待处理页「成果清单」看「需要重写」"
     },
     "javlibraryWant": {
       "skipped": "已跳过: {{value}}",
@@ -808,6 +810,8 @@
       "javlibrary_sync": "同步 JavLibrary 账号",
       "javlibrary_want": "把加入下载的片写进 JavLibrary「我想要」",
       "forum_search": "论坛搜索与下载",
+      "cloud115_scan": "盘点 115 网盘",
+      "cloud115_apply": "整理 115 网盘",
       "nfo_field_sync": "同步 NFO 名称",
       "file_marks": "更新文件标记",
       "genre_canonicalize": "按类别表收敛标签",
@@ -1181,6 +1185,10 @@
       "reclassify": {
         "label": "只重新判定作品种类",
         "description": "重新判定每部作品是正片、分割版、合集、重发还是版本, 不联网刷新清单; 清单留空表示全部清单"
+      },
+      "use_llm": {
+        "label": "问大模型",
+        "description": "重新判定时把规则判不出的作品交给大模型; 关掉时这些作品原样不动"
       },
       "prune_links": {
         "label": "只清理系列与清单的关联",

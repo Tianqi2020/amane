@@ -1,4 +1,4 @@
-from .actor_name import normalize_actor_name, split_actor_aliases, strip_uncensored_marker
+from .actor_name import normalize_actor_name, split_actor_aliases, split_outside_brackets, strip_uncensored_marker
 from .duration import (
     CopyFile,
     CopyGroup,
@@ -116,6 +116,7 @@ __all__ = [
     "shows_uncensored",
     "split_actor_aliases",
     "split_number",
+    "split_outside_brackets",
     "strip_uncensored_marker",
     "summarize_file_phases",
 ]

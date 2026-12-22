@@ -1,4 +1,4 @@
-import { Box, Button, Drawer, Group, Text, Title } from "@mantine/core";
+import { Box, Button, Drawer, Group, Text } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconList } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -6,13 +6,11 @@ import { createFileRoute, Link, stripSearchParams } from "@tanstack/react-router
 import { useTranslation } from "react-i18next";
 import { listFeedsOptions } from "@/client/@tanstack/react-query.gen";
 import type { FeedItemReadState, FeedItemState } from "@/client/types.gen";
-import { ListDefaultActions } from "@/components/common/list-default-actions";
 import { FeedReader } from "@/components/feeds/feed-reader";
 import { FeedSidebar } from "@/components/feeds/feed-sidebar";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { feedsSearchSchema } from "@/lib/feeds/browse";
 import { UNGROUPED_GROUP } from "@/lib/feeds/groups";
-import { feedListDefaults } from "@/lib/nav-defaults";
 
 export const Route = createFileRoute("/feeds/")({
   validateSearch: feedsSearchSchema,
@@ -38,8 +36,9 @@ function FeedsPage() {
       page: number;
       nodedupe: true | undefined;
     }>,
+    options?: { replace: boolean },
   ) {
-    void navigate({ search: (prev) => ({ ...prev, ...patch }) });
+    void navigate({ search: (prev) => ({ ...prev, ...patch }), ...options });
   }
 
   const sidebar = (
@@ -69,20 +68,16 @@ function FeedsPage() {
         overflowX: "hidden",
       }}
     >
-      <Group justify="space-between" wrap="wrap" mb="sm">
-        <Group gap="sm">
-          <Button
-            hiddenFrom="md"
-            variant="default"
-            size="sm"
-            leftSection={<IconList size={16} />}
-            onClick={mobileNavHandlers.open}
-          >
-            {t("sidebar.title")}
-          </Button>
-          <Title order={2}>{t("title")}</Title>
-        </Group>
-        <ListDefaultActions update={{ key: "feeds", value: feedListDefaults(search) }} />
+      {/* (fork) 标题与「设为默认」在 routes/feeds.tsx 的页头. */}
+      <Group hiddenFrom="md" mb="sm">
+        <Button
+          variant="default"
+          size="sm"
+          leftSection={<IconList size={16} />}
+          onClick={mobileNavHandlers.open}
+        >
+          {t("sidebar.title")}
+        </Button>
       </Group>
 
       {!isLoading && feeds.length === 0 ? (
@@ -113,7 +108,7 @@ function FeedsPage() {
               onQueryChange={(q) => patchSearch({ q, page: 1 })}
               onStateChange={(state) => patchSearch({ state, page: 1 })}
               onReadChange={(read) => patchSearch({ read, page: 1 })}
-              onPageChange={(page) => patchSearch({ page })}
+              onPageChange={(page, options) => patchSearch({ page }, options)}
               onDedupeChange={(dedupe) => patchSearch({ nodedupe: dedupe ? undefined : true })}
               onOpenFeed={(feed) => patchSearch({ feed: feed.id, group: undefined, page: 1 })}
             />

@@ -38,7 +38,7 @@
 
 ## 接口与界面
 
-`/api/javlibrary-sync/`: `GET status` (含 `write_locked`、`test_mode`、`delete_spike`)、`POST run` (关闭或已有任务返回 409)、`PUT include-deleted`、`POST confirm-deletes`、`GET wanted`. 「JavLibrary 同步」界面在订阅源页 (`routes/feeds.sources.tsx`, 右上角按钮打开右侧抽屉, 网址 `?panel=javlibrary`): 抽屉内容是 `web/src/components/javlibrary-sync/javlibrary-sync-panel.tsx`, 顶部放 `javlibrary-sync-card.tsx` (总开关与「删掉的片」选择在卡片里, 对应字段在通用表单中隐藏), 下面用同一个 `SchemaForm` 渲染设置页登记表 (`settings-layout/layout.ts` 的 `javlibrary_sync` 页) 解析出的字段块, 保存走同一个 `PATCH /api/config`. 登记表里的 `javlibrary_sync` 页仍登记这些字段 (编译期覆盖检查不受影响) 但标 `hidden`: 设置侧栏与分页不显示, 旧链接 `/settings?section=javlibrary_sync` 由 `routes/settings.tsx` 重定向到 `/feeds/sources?panel=javlibrary`.
+`/api/javlibrary-sync/`: `GET status` (含 `write_locked`、`test_mode`、`delete_spike`)、`POST run` (关闭或已有任务返回 409)、`PUT include-deleted`、`POST confirm-deletes`、`GET wanted`. 「JavLibrary 同步」界面是「下载」页 (`routes/forum-links.tsx`) 的一个分页, 切过去才挂载: 内容是 `web/src/components/javlibrary-sync/javlibrary-sync-panel.tsx`, 顶部放 `javlibrary-sync-card.tsx` (总开关与「删掉的片」选择在卡片里, 对应字段在通用表单中隐藏), 下面用同一个 `SchemaForm` 渲染设置页登记表 (`settings-layout/layout.ts` 的 `javlibrary_sync` 页) 解析出的字段块, 保存走同一个 `PATCH /api/config`. 登记表里的 `javlibrary_sync` 页仍登记这些字段 (编译期覆盖检查不受影响) 但标 `hidden`: 设置侧栏与分页不显示.
 
 面板只在任务运行时每 5 秒轮询状态, 否则 60 秒; `site_blocked` / `too_many_failures` / `write_unverified` / `delete_spike` 在面板上用醒目告警显示; 测试模式开着时提示「写入外部账号不进测试模式记账, 无法一键还原」(不拒绝运行).
 

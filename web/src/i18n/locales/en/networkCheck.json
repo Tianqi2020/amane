@@ -65,5 +65,7 @@
       "solver": "Deploy a FlareSolverr-compatible service and set its address in the settings."
     },
     "openSettings": "Browser backend settings"
-  }
+  },
+  "start": "Start check",
+  "intro": "Tries each source once; sites are contacted only after you start the check"
 }

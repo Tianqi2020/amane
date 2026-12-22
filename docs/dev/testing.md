@@ -6,6 +6,8 @@
 
 必须自开文件库时调用 `copy_schema` (`tests/schema_template.py`), 不能在每个测试里 `create_all` / Alembic. **例外**: 测迁移本身必须从空文件起步. GET `/config` 全量相等用 `hot_for_tests()`, 不能与裸 `HotSettings()` 比较 (夹具 poll 不是生产默认). 真文件系统的 watcher 集成把 `observer_timeout` / `check_interval` 收到 0.1 / 0.05; 否定断言用短 `wait_for(duration=…)`, 先后顺序用事件判据 (`tests/helpers.py::LoopProgressProbe`), 条件等待上限用 `tests/helpers.py::LOAD_TOLERANT_TIMEOUT`; 不能用 sleep 长短或真实耗时代替同步原语 — 超售的 CI runner 上单次事件循环轮转可达数百毫秒.
 
+(fork) 前端单元测试 (`web/src/**/*.test.{ts,tsx}` 与 `web/vite-lan-access.test.ts`) 由 `just check-web` 运行, CI 随 `just ci-static` 执行 (只在 Linux), `ci-test` / `ci-windows` 不含.
+
 ## 测试分层
 
 语义在哪一层实现, 就在哪一层测. HTTP 集成必须存在, 但不能用 `client` 覆盖 repo / 纯函数已经覆盖的表.
@@ -34,6 +36,27 @@
 `client` 每次进入都付一次 FastAPI lifespan. 同一资源的 CRUD / 校验 / 空列表放入**同一个**测试函数, 用循环执行表测试, 不能用 `@pytest.mark.parametrize` 乘 `client`. 建库默认会入队 REFRESH, 不测扫描时显式 `scan=False`. 必须独占 worker 的 (claim、复用活跃任务) 才用 `stop_worker`; 解析 / 爬虫 / 纯函数测试不经由 lifespan, 不必为墙钟去合并.
 
 CI 的 Windows job 仍执行全套 Python 测试 — 盘符、原生分隔符、跨盘 `commonpath` 并不都标 `skipif`; 前端与类型检查与 OS 无关, 不在 Windows 安装 pnpm / Node.
+
+## 浏览器测试 (fork)
+
+`web/e2e/` 用 Playwright 点真实界面: 合成数据起的真后端 + 构建好的 `web/dist`, 入口 `just e2e` (仅 Linux), CI 见 [`ui-test.yml`](../../.github/workflows/ui-test.yml). 只测界面语义 (渲染、地址里的状态、交互、出错显示); 后端规则按上表在后端测, 纯函数与组件用 `web/src/**/*.test.ts(x)` (`pnpm test`).
+
+| 文件 | 守什么 | 新增页面或功能时 |
+|---|---|---|
+| `smoke.spec.ts` | 每个页面能打开, 切换视图的控件点遍不报错 | 在 `support/routes.ts::PAGE_URLS` 登记地址, 不登记直接失败 |
+| `empty.spec.ts` | 一部影片都没有时各页能用 | 随 `PAGE_URLS` 自动覆盖 |
+| `combos.spec.ts` | 片库筛选两两组合的结果等于按合成数据算出的集合 | 新筛选条件加一个维度 |
+| `edges.spec.ts` | 乱写的地址参数、超界页码、不存在的条目、接口失败、窄屏溢出 | 新列表页加进超界页码清单 |
+| `uat-*.spec.ts` | 按真实用法走完的流程, 判据是刷新后仍成立 | 新功能加一条 |
+| `bulk.spec.ts` | 上万部影片时的翻页、排序、搜索 | 只在每晚跑 |
+
+- **判据**: `support/fixtures.ts` 的 `page` 夹具在每条测试末尾检查未捕获异常、`console.error`、接口 4xx/5xx 与错误兜底界面; 有意触发的错误用 `issues.allowHttp` / `allowConsole` 声明. 期望值取自 `manifest.json` (合成数据的定义), 不拿接口返回自证.
+- **数据**: `scripts/e2e/seed.py` 在截图数据集上补 fork 的数据, 待处理与论坛在 `seed_reviews.py`. 整轮生成一次模板, 每路测试的后端各拷一份; 会改数据的文件用 `test.use({ dataGroup })` 独占后端.
+- **断网**: 后端启动后会自己探测站点、排重算任务, 所以在没有外网的网络命名空间里跑 (`scripts/e2e/run.py` → `offline.py`), 任务类型在测试配置里全部留队. 任务的执行结果在后端测试里测.
+- **本地反复跑**: `AMANE_E2E_TEMPLATE` 复用已生成的数据目录, `AMANE_E2E_CHROMIUM` 指向已有的 Chromium. 改了 `web/src` 要重新构建 `web/dist` 才生效.
+- **每晚一轮** (`AMANE_E2E_STRENGTH=3`、`AMANE_E2E_BULK=10000`): 三三组合与大片库.
+
+`web/scripts/ui-inventory.mjs --base <提交>` 从源码列出界面控件, 比出减少、新增与搬动; PR 的运行摘要里自动附上, 只供核对, 不设门槛.
 
 ## 玩具测试
 

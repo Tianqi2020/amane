@@ -67,10 +67,13 @@ export function ListToolbar({
         {children}
       </Box>
 
-      {totalPages > 1 && (
+      {totalPages > 1 ? (
         <Group justify="center" style={{ flexShrink: 0 }}>
           <ListPagination totalPages={totalPages} page={page} onChange={onChange} />
         </Group>
+      ) : (
+        // (fork) 单页时不显示, 只负责把超出范围的页码退回末页.
+        <ListPagination totalPages={totalPages} page={page} onChange={onChange} />
       )}
     </Stack>
   );

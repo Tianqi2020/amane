@@ -21,6 +21,8 @@ from amane.handlers.models import (
     ActorPushResult,
     ActorScrapeResult,
     CleanupResult,
+    Cloud115ApplyResult,
+    Cloud115ScanResult,
     DeleteResult,
     DiscardDataPackResult,
     DiscardMovieNfoResult,
@@ -226,6 +228,11 @@ RESULT_CASES = [
     pytest.param(
         ForumSearchResult(numbers_total=3, searched=2, downloaded=1, links=4, found_numbers=["SSIS-001"]),
         id="forum_search",
+    ),
+    pytest.param(Cloud115ScanResult(scan_id=1, finished=True, dirs_listed=3, entries_seen=9), id="cloud115_scan"),
+    pytest.param(
+        Cloud115ApplyResult(batch=7, deleted=2, moved=1, renamed=1, dirs_created=3, problems=["/a.url: 不在了"]),
+        id="cloud115_apply",
     ),
     pytest.param(
         NameLocalizeResult(

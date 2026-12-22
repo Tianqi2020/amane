@@ -764,7 +764,7 @@
       "already_discarded": "Already discarded, skipped",
       "no_files": "No video file, skipped"
     },
-    "selectMode": "Select",
+    "selectMode": "Select films",
     "selectModeExit": "Exit selection",
     "selectAllLoaded": "Select all loaded",
     "clearSelection": "Clear selection",
@@ -793,7 +793,16 @@
     "nothingToRestore_one": "Nothing to undo ({{count}} skipped)",
     "nothingToRestore_other": "Nothing to undo ({{count}} skipped)",
     "clearList": "Numbers that only get the state cleared: {{numbers}}{{more}}",
-    "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued."
+    "chunkFailed": "Batch {{batch}}/{{batches}} failed: {{reason}}. {{done}} film(s) were already submitted before it; retrying skips the ones already queued.",
+    "selectSeriesNamed": "Select series \"{{name}}\"",
+    "seriesFilmsLoading": "Loading the films of these series…",
+    "selectAllSeries": "Select every series on this page",
+    "seriesFilms_one": "{{count}} film in these series",
+    "seriesFilms_other": "{{count}} films in these series",
+    "selectAllFilms_one": "Select {{count}} film",
+    "selectAllFilms_other": "Select all {{count}} films",
+    "selectSeries_one": "Select {{count}} film",
+    "selectSeries_other": "Select all {{count}}"
   },
   "userTagCreate": {
     "open": "New user tag",

@@ -27,6 +27,7 @@ from parsel import Selector
 
 from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError, SourceError
+from ...parsing.actor_name import split_outside_brackets
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..actor.sites.sougouwiki import _ENCODING, SougouWork, page_url, parse_page
@@ -56,6 +57,7 @@ _TITLE_HEADS = ("TITLE", "タイトル")
 _CAST_HEADS = ("ACTRESS", "出演", "女優")
 _DATE_HEADS = ("RELEASE", "発売", "配信")
 _NO_CAST = frozenset({"?", "？", ""})
+_CAST_SEP = re.compile(r"[／/、,]")
 _ORDERED_MARK = "出演順"
 _DIR = "/w/sougouwiki/d/"
 _ADD_PAGE = "/e/add?"
@@ -162,7 +164,7 @@ def _cast_of(cell: Selector) -> tuple[str, ...]:
         return ()
     names = [name for anchor in cell.xpath(".//a") if (name := _anchor_name(anchor))]
     if not names:
-        names = [n.strip() for n in re.split(r"[／/、,]", plain) if n.strip()]
+        names = [n.strip() for n in split_outside_brackets(plain, _CAST_SEP) if n.strip()]
     names = [re.sub(r"^[^：:]{1,6}[：:]", "", n) for n in names]
     names = [clean for n in names for clean in clean_cast_names(n, known=names)]  # (fork) 备注与连写的清洗 (台账 Q213)
     # 「?(杏さん)」「? 計3名」: 以「?」开头 = 真名不明 (括号里是片中化名或人数), 不是名字.

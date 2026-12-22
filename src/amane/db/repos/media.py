@@ -30,6 +30,7 @@ from ..repo_types import (
     _order_clause,
     _utcnow,
 )
+from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
@@ -198,8 +199,13 @@ class MediaRepoMixin(RepositoryMixinBase):
                 if metadata_ids is not None:
                     stmt = stmt.where(col(MediaFile.metadata_id).in_(metadata_ids))
                 if search:
-                    pattern = f"%{search}%"
-                    stmt = stmt.where(or_(col(MediaFile.path).ilike(pattern), col(MediaFile.number).ilike(pattern)))
+                    pattern = contains_pattern(search)
+                    stmt = stmt.where(
+                        or_(
+                            col(MediaFile.path).ilike(pattern, escape=LIKE_ESCAPE),
+                            col(MediaFile.number).ilike(pattern, escape=LIKE_ESCAPE),
+                        )
+                    )
                 return _apply_media_phase_filters(
                     stmt,
                     has_subtitle=has_subtitle,
@@ -245,8 +251,13 @@ class MediaRepoMixin(RepositoryMixinBase):
             if library_id is not None:
                 base = base.where(col(MediaFile.library_id) == library_id)
             if search:
-                pattern = f"%{search}%"
-                base = base.where(or_(col(MediaFile.path).ilike(pattern), col(MediaFile.number).ilike(pattern)))
+                pattern = contains_pattern(search)
+                base = base.where(
+                    or_(
+                        col(MediaFile.path).ilike(pattern, escape=LIKE_ESCAPE),
+                        col(MediaFile.number).ilike(pattern, escape=LIKE_ESCAPE),
+                    )
+                )
             base = _apply_media_phase_filters(
                 base,
                 has_subtitle=has_subtitle,

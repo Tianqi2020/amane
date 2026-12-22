@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from ..app.bootstrap import start_app
 from ..version import get_version
+from .client_access import ClientAccessMiddleware  # (fork) 允许访问的网段
 from .middleware import CORSPolicyMiddleware, LoggingMiddleware, TokenAuthMiddleware
 from .routes import router
 from .spa import mount_spa
@@ -53,6 +54,8 @@ def create_app() -> FastAPI:
     app.add_middleware(TokenAuthMiddleware)
     # token 关闭时不放开跨源, 见 CORSPolicyMiddleware
     app.add_middleware(CORSPolicyMiddleware)
+    # (fork) 允许访问的网段: 紧贴 LoggingMiddleware 之内, 被拒的请求不进入鉴权与路由, 但仍进访问日志
+    app.add_middleware(ClientAccessMiddleware)
     # 最后注册 LoggingMiddleware, 使其位于最外层, 才能记录内层自定义中间件的异常
     app.add_middleware(LoggingMiddleware)
     return app

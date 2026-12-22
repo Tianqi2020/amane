@@ -9,7 +9,7 @@ from PIL import Image
 
 from amane.crawlers.models import SeriesWork
 from amane.db.discard import DiscardRecord
-from amane.db.models import SeriesKindSource, SeriesWorkKind, TaskType
+from amane.db.models import Actor, SeriesKindSource, SeriesWorkKind, TaskType
 from amane.db.repos import WorkKindUpdate
 from amane.media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 
@@ -414,6 +414,27 @@ async def test_by_catalog_works_without_any_local_series(client: AsyncClient, re
     assert body["catalog"]["id"] == catalog.id and body["catalog"]["series"] == []
     assert [w["number"] for w in body["catalog"]["works"]] == ["X-1", "X-2"]
     assert (await client.get("series-catalogs/by-catalog/99999")).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_hints_endpoint(client: AsyncClient, repo: Repository) -> None:
+    """接口只给有推测的作品, 清单详情里的演员仍为空 (推测不写进清单); 不存在的清单 404."""
+    await repo.upsert_metadata("SEED-001", series="种子")
+    [seed] = await repo.list_series_without_catalog()
+    catalog = await repo.link_series_catalog(seed.id, "149", "清单")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number=n) for n in ("ABC-001", "ABC-002")])
+    url = f"series-catalogs/by-catalog/{catalog.id}"
+    assert (await client.get(f"{url}/actor-hints")).json() == {"items": []}
+
+    async with repo._write_session() as session:
+        session.add(Actor(name="甲", raw={"sougouwiki": {"film_numbers": ["abc001"]}}))
+        await session.commit()
+    assert (await client.get(f"{url}/actor-hints")).json() == {
+        "items": [{"number": "ABC-001", "actors": [{"name": "甲", "sites": ["sougouwiki"]}], "agreed": False}]
+    }
+    assert [w["actors"] for w in (await client.get(url)).json()["catalog"]["works"]] == [[], []]
+    assert (await client.get("series-catalogs/by-catalog/99999/actor-hints")).status_code == 404
 
 
 @pytest.mark.asyncio(loop_scope="function")

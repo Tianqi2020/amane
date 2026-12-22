@@ -119,6 +119,8 @@
     "javlibrary_sync": "Sync JavLibrary account",
     "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
     "forum_search": "Forum search and download",
+    "cloud115_scan": "Inventory 115 drive",
+    "cloud115_apply": "Organize 115 drive",
     "nfo_field_sync": "Sync NFO names",
     "file_marks": "Update file marks",
     "genre_canonicalize": "Canonicalize tags to genre table",
@@ -705,8 +707,8 @@
     "forumSearch": {
       "skipped": "Skipped: {{value}}",
       "stopped": {
-        "login_required": "Stopped: the forum login has expired. Click Login under Settings > Forum",
-        "challenge_required": "Stopped: the human check was not passed. Click Login under Settings > Forum to pass it once",
+        "login_required": "Stopped: the forum login has expired. Click Login under Settings › Forum download",
+        "challenge_required": "Stopped: the human check was not passed. Click Login under Settings › Forum download to pass it once",
         "browser_busy": "Skipped: the login window is using the browser",
         "user_active": "Postponed: you are using the computer (a manual search also waits until you are away); will retry in 15 minutes",
         "screen_locked": "Postponed: the screen is locked (a manual search also waits until you are away); will retry in 15 minutes",
@@ -887,6 +889,8 @@
       "javlibrary_sync": "Sync JavLibrary account",
       "javlibrary_want": "Write queued downloads to JavLibrary Wanted",
       "forum_search": "Forum search and download",
+      "cloud115_scan": "Inventory 115 drive",
+      "cloud115_apply": "Organize 115 drive",
       "nfo_field_sync": "Sync NFO names",
       "file_marks": "Update file marks",
       "genre_canonicalize": "Canonicalize tags to genre table",
@@ -1259,6 +1263,10 @@
       "reclassify": {
         "label": "Reclassify works only",
         "description": "Re-judge each work's kind (original / split / compilation / reissue / edition) without refreshing the listing online; leave the catalog empty for all catalogs"
+      },
+      "use_llm": {
+        "label": "Ask the LLM",
+        "description": "When reclassifying, send works the rules cannot decide to the LLM; when off, those works are left as they are"
       },
       "prune_links": {
         "label": "Clean up series-catalog links only",

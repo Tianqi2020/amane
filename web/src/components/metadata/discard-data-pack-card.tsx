@@ -5,7 +5,7 @@ import { useAppMutation } from "@/hooks/use-app-mutation";
 import { confirm } from "@/lib/confirm";
 
 /**
- * (fork) 给存量弃置片补写 .data 包 (只在用户点击时才排任务). 任务排进队列后被搁置 (worker.held_types),
+ * (fork) 给存量弃置片补写 .data 与 .internal 包 (只在用户点击时才排任务), 入口在 数据 › 占用与清理 的维护按钮行. 任务排进队列后被搁置 (worker.held_types),
  * 要在任务页放行才跑, 结果在任务记录里看; 这里只确认、提交并提示.
  */
 export function useDiscardDataPack() {

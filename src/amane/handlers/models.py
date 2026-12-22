@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 from starlette.status import HTTP_403_FORBIDDEN
 
+from ..cloud115.plan import Cloud115PlanKind  # (fork) 115 网盘整理
 from ..db import Library, MediaFileStatus, Repository
 from ..db.embeddings import EmbeddingKind
 from ..db.models import FacetKind, TaskType
@@ -2645,3 +2646,67 @@ class NameLocalizeResult(BaseModel):
     note: str | None = None
     failures: list[str] = Field(default_factory=list)
     """机翻失败明细 (原名: 原因), 有上限."""
+
+
+# --- CLOUD115 (fork) ---
+
+
+class Cloud115ScanPayload(BaseModel):
+    """盘点 115 网盘 (只读). 默认接着最近一次没做完的盘点."""
+
+    restart: bool = False
+    """丢下没做完的那次, 从根目录重新列."""
+
+
+class Cloud115ScanResult(BaseModel):
+    type: Literal[TaskType.CLOUD115_SCAN] = TaskType.CLOUD115_SCAN
+    scan_id: int = 0
+    finished: bool = False
+    """整个网盘都列完了; 中途停下为假, 下次接着列."""
+    dirs_listed: int = 0
+    entries_seen: int = 0
+    """这次盘点累计列到的文件夹数与条目数 (接着做时含之前的部分)."""
+    vanished_dirs: int = 0
+    removed: int = 0
+    """列完后从索引里删掉的旧条目 (115 上已经没有的)."""
+    stopped: str | None = None
+    """中途停下的原因 (``cloud115.api.StopReason``)."""
+
+
+class Cloud115ApplyPayload(BaseModel):
+    """执行整理清单里选中的几类, 或撤销一批 (``undo_batch`` = 那次整理任务的 id)."""
+
+    kinds: list[Cloud115PlanKind] = Field(default_factory=list)
+    undo_batch: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.undo_batch is None and not self.kinds:
+            raise ValueError("没有选要做的整理")
+        if self.undo_batch is not None and self.kinds:
+            raise ValueError("撤销时不能同时执行整理")
+        if len(set(self.kinds)) != len(self.kinds):
+            raise ValueError("整理种类不能重复")
+        return self
+
+
+class Cloud115ApplyResult(BaseModel):
+    type: Literal[TaskType.CLOUD115_APPLY] = TaskType.CLOUD115_APPLY
+    batch: int = 0
+    """这一批的编号 (= 任务 id); 撤销时填它."""
+    undo_batch: int | None = None
+    """撤销的是哪一批; 执行整理时为空."""
+    total: int = 0
+    steps: int = 0
+    deleted: int = 0
+    moved: int = 0
+    renamed: int = 0
+    dirs_created: int = 0
+    dirs_removed: int = 0
+    restored: int = 0
+    skipped: int = 0
+    failed: int = 0
+    remaining: int = 0
+    """没轮到的项 (步数用完或中途停下); 再执行一次接着做."""
+    stopped: str | None = None
+    problems: list[str] = Field(default_factory=list)

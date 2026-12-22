@@ -17,5 +17,5 @@
     "noFallthroughCasesInSwitch": true,
     "strict": true
   },
-  "include": ["vite.config.ts", "vitest.config.ts"]
+  "include": ["vite.config.ts", "vitest.config.ts", "vite-lan-access.ts", "vite-lan-access.test.ts"]
 }

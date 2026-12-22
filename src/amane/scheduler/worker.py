@@ -41,6 +41,8 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.JAVLIBRARY_SYNC: 1,  # (fork)
     TaskType.JAVLIBRARY_WANT: 1,  # (fork) 同账号一次一部
     TaskType.FORUM_SEARCH: 1,  # (fork) 一个浏览器配置目录只能一个任务用
+    TaskType.CLOUD115_SCAN: 1,  # (fork) 115 网盘一个账号一次一个请求序列
+    TaskType.CLOUD115_APPLY: 1,  # (fork)
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
     TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
     TaskType.SOURCES_PAGES_CHECK: 1,  # (fork) 页面原文核对一次一个 (只读)
@@ -98,6 +100,8 @@ MUTUALLY_EXCLUSIVE_TYPES += tuple(
 )
 # (fork) 同步与「加入下载」的想要写入都在 JavLibrary 账号上写: 同一时刻只跑一个 (站点把写入绑在最近打开的那一页上)
 MUTUALLY_EXCLUSIVE_TYPES += (frozenset({TaskType.JAVLIBRARY_SYNC, TaskType.JAVLIBRARY_WANT}),)
+# (fork) 115 网盘: 盘点写索引、整理边改网盘边改索引, 同一时刻只跑一个 (整理清单按盘点完的索引算)
+MUTUALLY_EXCLUSIVE_TYPES += (frozenset({TaskType.CLOUD115_SCAN, TaskType.CLOUD115_APPLY}),)
 
 logger = structlog.get_logger()
 
@@ -121,6 +125,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SOURCES_BACKFILL: "只读主库写 sources.db, 幂等 (重跑不多出行), 回填前另存新备份",
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
     TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
+    TaskType.CLOUD115_SCAN: "(fork) 只读 115, 每列完一个目录写一次索引, 重跑接着列没列完的目录",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.
