@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
@@ -28,6 +29,9 @@ from amane.handlers import (
     DiscardDataPackPayload,
     DiscardMovieNfoHandler,
     DiscardMovieNfoPayload,
+    DiscardRestoreHandler,
+    LibraryTaskLocks,
+    TestModeUndoHandler,
     GenreCanonicalizePayload,
     LegacyCleanupPayload,
     NfoFieldSyncHandler,
@@ -596,3 +600,79 @@ async def test_facet_dedup_evidence_has_no_held_title(repo: Repository) -> None:
     evidence, _ = await load_series_evidence(repo)
 
     assert list(evidence.titles["系列甲"]) == ["普通の片名"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_restore_hold_added_while_waiting_for_the_lock(
+    repo: Repository, tmp_path: Path, fake_rar: str
+) -> None:
+    case = await test_discard._make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success
+    locks = LibraryTaskLocks()
+    handler = DiscardRestoreHandler(repo, case.hot, library_locks=locks)
+    held_locks = [await locks.get(library.id or 0) for library in await repo.list_libraries()]
+    for lock in held_locks:
+        await lock.acquire()
+    task = asyncio.create_task(
+        handler.handle(test_discard.DiscardRestorePayload(metadata_id=case.payload().metadata_id))
+    )
+    await asyncio.sleep(0.5)
+    await _hold(repo, "ABC-123")
+    for lock in held_locks:
+        lock.release()
+
+    result = await task
+
+    assert result.success and result.result is not None and result.result.held == 1
+    assert not case.videos[0].exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_discard_restore_hold_added_during_extraction(
+    repo: Repository, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = await test_discard._make(repo, tmp_path, fake_rar)
+    assert (await case.discard().handle(case.payload())).success
+    handler = case.restore()
+    original = handler._prepare_internal
+
+    async def prepare_then_hold(metadata_id, record):
+        out = await original(metadata_id, record)
+        await _hold(repo, "ABC-123")
+        return out
+
+    monkeypatch.setattr(handler, "_prepare_internal", prepare_then_hold)
+
+    result = await handler.handle(test_discard.DiscardRestorePayload(metadata_id=case.payload().metadata_id))
+
+    assert result.success and result.result is not None and result.result.held == 1
+    assert not case.videos[0].exists()
+    assert (await case.refreshed()).discarded_at is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_test_mode_undo_checks_before_every_entry(
+    repo: Repository,
+    resource_store: ResourceStore,
+    tmp_path: Path,
+    test_mode_journal: ChangeJournal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(repo, resource_store, tmp_path)
+    await world.build()
+    await world.organize()
+    original = TestModeUndoHandler._undo_one
+    calls: list[str] = []
+
+    async def undo_then_hold(self, entry, blocked):
+        outcome = await original(self, entry, blocked)
+        calls.append(f"{entry.path} {entry.dest}")
+        await _hold(repo, "MIDV-123")
+        return outcome
+
+    monkeypatch.setattr(TestModeUndoHandler, "_undo_one", undo_then_hold)
+
+    result = await world.undo()
+
+    assert result.result is not None and result.result.held >= 1
+    assert not [call for call in calls[1:] if "MIDV-123" in call], "加标记之后不应再动这部片的文件"

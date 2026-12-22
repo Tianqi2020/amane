@@ -222,6 +222,9 @@ class DiscardMovieNfoHandler(TaskHandler[DiscardMovieNfoPayload, DiscardMovieNfo
                 )
                 continue
             async with lock:
+                if await self._repo.is_held(metadata.number):  # (fork) 写之前紧挨着再查
+                    result.held += 1
+                    continue
                 mirror = await _ensure_one(
                     video, libraries[archive.library_id], self._hot, source=None, number=metadata.number
                 )

@@ -468,6 +468,11 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
     async def handle(self, payload: DiscardRestorePayload) -> TaskResult[DiscardRestoreResult]:
         try:
             return await self._restore(payload)
+        except ProcessingHeld:  # (fork) 等锁或解包期间才加的标记: 没有放回任何文件
+            return TaskResult(
+                True,
+                result=DiscardRestoreResult(metadata_id=payload.metadata_id, held=1, notes=[HELD_LABEL]),
+            )
         except (files.DiscardError, RarError) as exc:
             logger.warning("discard restore refused", metadata_id=payload.metadata_id, error=str(exc))
             return TaskResult(False, error=str(exc), error_kind=_error_kind(exc))
@@ -490,9 +495,10 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             await _lock_libraries(
                 stack, self._locks, [a.library_id for a in record.archives if a.library_id in libraries]
             )
+            await self._repo.ensure_not_held([metadata.number])  # (fork) 等锁期间可能才加的标记
             if payload.clear_only:
                 return await self._clear_only(payload, record, libraries)
-            return await self._extract_and_place(payload, record, libraries)
+            return await self._extract_and_place(payload, record, libraries, metadata)
 
     async def _has_video(self, metadata_id: int) -> bool:
         """这部片在库里有视频文件 (重新下载到手)."""
@@ -562,7 +568,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
         )
 
     async def _extract_and_place(
-        self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library]
+        self, payload: DiscardRestorePayload, record: DiscardRecord, libraries: dict[int, Library], metadata: Metadata
     ) -> TaskResult[DiscardRestoreResult]:
         if not record.archives:
             raise files.DiscardError("弃置记录里没有压缩包, 只能清除弃置状态")
@@ -616,6 +622,7 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
                 for line in messages:
                     logger.info("discard restore step", archive=str(pack), detail=line)
                 moves.extend((temp / Path(m.path).name, Path(m.path)) for m in archive.members)
+            await self._repo.ensure_not_held([metadata.number])  # (fork) 放回前紧挨着再查一次
             # 放回、登记与清状态不可被取消打断, 否则会停在「文件已放回、状态还是弃置」.
             return await asyncio.shield(
                 self._place_and_finish(payload, record, libraries, moves, prepared, notes, pending)
