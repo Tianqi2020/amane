@@ -27,6 +27,7 @@ class Node:
     is_dir: bool
     size: int = 0
     sha1: str | None = None
+    pick_code: str | None = None
 
 
 @dataclass
@@ -94,7 +95,13 @@ class FakeCloud115:
 
     def _entry(self, node: Node) -> Entry:
         return Entry(
-            id=node.id, parent_id=node.parent_id, name=node.name, is_dir=node.is_dir, size=node.size, sha1=node.sha1
+            id=node.id,
+            parent_id=node.parent_id,
+            name=node.name,
+            is_dir=node.is_dir,
+            size=node.size,
+            sha1=node.sha1,
+            pick_code=node.pick_code,
         )
 
     # --- 接口 ---

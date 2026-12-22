@@ -1,0 +1,263 @@
+"""传输自检: 用自己生成的小文件在当前账号上走一遍上传与下载, 核对每一步的结果.
+
+只在 ``归档文件夹/打包暂存/传输自检`` 里读写, 结束后把这次生成的文件与文件夹删到 115 回收站; 不读取也不改动其他内容.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import random
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from ..api import ROOT_ID, Cloud115Error, Rejected
+from ..scan import list_all
+from .download import ChecksumMismatch, Download
+from .oss import OssClient
+from .slots import Lane, Slots
+from .upload import Upload, Uploaded
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
+    from pathlib import Path
+
+    from curl_cffi.requests import AsyncSession
+
+    from ..api import Cloud115Api, Entry
+    from .api import TransferApi
+
+STAGING = "打包暂存"
+FOLDER = "传输自检"
+_MIB = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class CheckStep:
+    name: str
+    ok: bool
+    detail: str
+
+
+@dataclass(slots=True)
+class CheckReport:
+    steps: list[CheckStep] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.steps) and all(step.ok for step in self.steps)
+
+
+class _Interrupted(Exception):
+    """自检自己制造的中断."""
+
+
+def _write_random(path: Path, size: int) -> str:
+    content = random.randbytes(size)
+    path.write_bytes(content)
+    return hashlib.sha1(content, usedforsecurity=False).hexdigest().upper()
+
+
+def _rate(size: int, seconds: float) -> str:
+    return f"{size / _MIB / max(seconds, 0.001):.1f} MB/s"
+
+
+class TransferCheck:
+    def __init__(
+        self,
+        api: Cloud115Api,
+        transfer: TransferApi,
+        http: AsyncSession[Any],
+        *,
+        root: str,
+        workdir: Path,
+        size: int = 12 * _MIB,
+        speed_size: int = 0,
+        part_size: int = _MIB,
+        oss: OssClient | None = None,
+        settle: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._api = api
+        self._transfer = transfer
+        self._http = http
+        self._oss = oss or OssClient(http)
+        self._root = root
+        self._workdir = workdir
+        self._size = size
+        self._speed_size = speed_size
+        self._part_size = part_size
+        self._settle = settle
+        self._slots = Slots(5)
+        self.report = CheckReport()
+
+    @asynccontextmanager
+    async def _step(self, name: str) -> AsyncIterator[list[str]]:
+        """一步的结果记进报告. 登录失效、风控等 115 的错误同样只记这一步失败, 其余步骤照做."""
+        detail: list[str] = []
+        try:
+            yield detail
+        except (Cloud115Error, AssertionError, OSError) as exc:
+            self.report.steps.append(CheckStep(name, False, "; ".join([*detail, str(exc) or type(exc).__name__])))
+        else:
+            self.report.steps.append(CheckStep(name, True, "; ".join(detail)))
+
+    async def _folder(self, parent: str, name: str) -> tuple[str, bool]:
+        for entry in await list_all(self._api, parent, 1000):
+            if entry.is_dir and entry.name == name:
+                return entry.id, False
+        return await self._api.mkdir(parent, name), True
+
+    def _upload(self, path: Path, folder: str, name: str, sha1: str, on_bytes: Callable[[int], None] | None) -> Upload:
+        return Upload(
+            self._transfer,
+            self._oss,
+            path,
+            folder_id=folder,
+            name=name,
+            sha1=sha1,
+            slots=self._slots,
+            lane=Lane.USER,
+            part_size=self._part_size,
+            on_bytes=on_bytes,
+        )
+
+    def _download(
+        self,
+        entry: Entry,
+        target: Path,
+        *,
+        sha1: str | None = None,
+        on_bytes: Callable[[int], None] | None = None,
+        workers: int = 5,
+    ) -> Download:
+        code = entry.pick_code
+        assert code is not None, "115 没有给出提取码"
+        return Download(
+            self._http,
+            lambda: self._transfer.download_link(code),
+            target,
+            size=entry.size,
+            sha1=sha1 or entry.sha1 or "",
+            slots=self._slots,
+            lane=Lane.USER,
+            workers=workers,
+            segment=self._part_size,
+            on_bytes=on_bytes,
+        )
+
+    async def _find(self, folder: str, name: str) -> Entry:
+        """列目录确认文件在, 115 登记后偶尔要过几秒才列得出来."""
+        for wait in (0.0, 3.0, 8.0):
+            await self._settle(wait)
+            for entry in await list_all(self._api, folder, 1000):
+                if entry.name == name:
+                    return entry
+        raise Rejected(f"上传后在 115 上没有找到 {name}")
+
+    async def run(self) -> CheckReport:
+        await asyncio.to_thread(self._workdir.mkdir, parents=True, exist_ok=True)
+        root, _ = await self._folder(ROOT_ID, self._root)
+        staging, _ = await self._folder(root, STAGING)
+        folder, created = await self._folder(staging, FOLDER)
+        if not created and await list_all(self._api, folder, 1000):
+            self.report.steps.append(CheckStep("准备", False, f"115 上的「{FOLDER}」文件夹里已有内容, 请先移走"))
+            return self.report
+        try:
+            await self._steps(folder)
+        finally:
+            await self._clean(folder)
+        return self.report
+
+    async def _steps(self, folder: str) -> None:
+        local = self._workdir / "自检.bin"
+        sha1 = await asyncio.to_thread(_write_random, local, self._size)
+        stored: Entry | None = None
+        async with self._step("上传中断后接着传") as detail:
+            sent = await self._interrupted_upload(local, folder, sha1)
+            resumed: list[int] = []
+            result = await self._upload(local, folder, "自检.bin", sha1, resumed.append).run()
+            assert not result.reused, "115 说已有相同内容, 没有测到续传"
+            assert resumed and resumed[0] == sent, f"续传没有从已传的 {sent} 字节接着传"
+            detail.append(f"已传 {sent // _MIB} MB 后中断, 从该处接着传完")
+        async with self._step("115 上的大小与 SHA-1 一致"):
+            stored = await self._find(folder, "自检.bin")
+            assert (stored.size, stored.sha1) == (self._size, sha1), "115 登记的大小或 SHA-1 与本机不一致"
+        async with self._step("相同内容不重复传数据") as detail:
+            again: Uploaded = await self._upload(local, folder, "自检 (另一份).bin", sha1, None).run()
+            detail.append("115 直接建好了文件" if again.reused else "115 仍要求传一遍数据")
+        async with self._step("同名文件的处理") as detail:
+            other = self._workdir / "同名.bin"
+            other_sha1 = await asyncio.to_thread(_write_random, other, self._part_size)
+            await self._upload(other, folder, "自检.bin", other_sha1, None).run()
+            await self._settle(3.0)
+            names = sorted(entry.name for entry in await list_all(self._api, folder, 1000))
+            detail.append("文件夹里现在有: " + "、".join(names))
+        if stored is None:
+            return
+        target = self._workdir / "下载.bin"
+        async with self._step("下载中断后接着下") as detail:
+            got = await self._interrupted_download(stored, target)
+            resumed = []
+            await self._download(stored, target, on_bytes=resumed.append).run()
+            assert target.read_bytes() == local.read_bytes(), "下载的内容与上传的不一致"
+            assert resumed[0] >= got > 0, "续传没有用上已下载的部分"
+            detail.append(f"已下 {got // _MIB} MB 后中断, 接着下完, 内容一致")
+        async with self._step("内容不对时能发现"):
+            try:
+                await self._download(stored, self._workdir / "核对.bin", sha1="0" * 40).run()
+            except ChecksumMismatch:
+                pass
+            else:
+                raise AssertionError("SHA-1 不一致却没有报错")
+        if self._speed_size:
+            await self._speed(folder)
+
+    async def _interrupted_upload(self, local: Path, folder: str, sha1: str) -> int:
+        sent = 0
+
+        def stop(count: int) -> None:
+            nonlocal sent
+            sent += count
+            if sent * 2 >= self._size:
+                raise _Interrupted
+
+        try:
+            await self._upload(local, folder, "自检.bin", sha1, stop).run()
+        except _Interrupted:
+            return sent
+        raise AssertionError("115 说已有相同内容, 没有测到续传")
+
+    async def _interrupted_download(self, stored: Entry, target: Path) -> int:
+        """单线程下载到一半时中断, 返回已写完的整段字节数."""
+        received = 0
+
+        def stop(count: int) -> None:
+            nonlocal received
+            received += count
+            if received * 2 >= stored.size:
+                raise _Interrupted
+
+        try:
+            await self._download(stored, target, on_bytes=stop, workers=1).run()
+        except _Interrupted:
+            return max(received - self._part_size, 1)
+        raise AssertionError("下载没有中断")
+
+    async def _speed(self, folder: str) -> None:
+        local = self._workdir / "测速.bin"
+        sha1 = await asyncio.to_thread(_write_random, local, self._speed_size)
+        async with self._step("速度") as detail:
+            started = time.monotonic()
+            await self._upload(local, folder, "测速.bin", sha1, None).run()
+            detail.append(f"上传 {_rate(self._speed_size, time.monotonic() - started)}")
+            stored = await self._find(folder, "测速.bin")
+            started = time.monotonic()
+            await self._download(stored, self._workdir / "测速下载.bin").run()
+            detail.append(f"下载 {_rate(self._speed_size, time.monotonic() - started)}")
+
+    async def _clean(self, folder: str) -> None:
+        async with self._step("清理") as detail:
+            await self._api.delete(folder)
+            detail.append(f"115 上的「{FOLDER}」文件夹已进回收站")

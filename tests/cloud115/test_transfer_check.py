@@ -1,0 +1,145 @@
+"""传输自检: 假网盘 (``fake.py``) 与假传输服务 (``transfer_server.py``) 接在一起跑."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import pytest_asyncio
+from curl_cffi.requests import AsyncSession
+
+from amane.cloud115.api import Cloud115LoginApp, Page, Session, Throttled
+from amane.cloud115.transfer.api import TransferApi
+from amane.cloud115.transfer.check import TransferCheck
+from amane.cloud115.transfer.oss import OssClient
+from amane.cloud115.web_api import WebApi
+
+from .fake import FakeCloud115, Node
+from .transfer_server import USER_ID, Fake115, endpoints, serve
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
+    from pathlib import Path
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+KIB = 1024
+STEPS = [
+    "上传中断后接着传",
+    "115 上的大小与 SHA-1 一致",
+    "相同内容不重复传数据",
+    "同名文件的处理",
+    "下载中断后接着下",
+    "内容不对时能发现",
+    "速度",
+    "清理",
+]
+
+
+@dataclass
+class LinkedCloud115(FakeCloud115):
+    """传完的文件出现在网盘里; 同名时像 115 一样改名为「名字(1)」."""
+
+    server: Fake115 = field(default_factory=Fake115)
+    seen: set[str] = field(default_factory=set)
+
+    async def list_page(self, dir_id: str, offset: int, limit: int) -> Page:
+        for code, (target, name, content) in self.server.stored.items():
+            if code in self.seen:
+                continue
+            self.seen.add(code)
+            folder = target.removeprefix("U_1_")
+            stem, dot, suffix = name.rpartition(".")
+            if any(node.name == name for node in self._children(folder)):
+                name = f"{stem}(1){dot}{suffix}"
+            sha1 = hashlib.sha1(content).hexdigest().upper()
+            self.nodes[code] = Node(code, folder, name, False, len(content), sha1, code)
+            self.server.files[code] = content
+            self.server.known.add(sha1)
+        return await super().list_page(dir_id, offset, limit)
+
+
+@dataclass
+class Rig:
+    cloud: LinkedCloud115
+    make: Callable[[], TransferCheck]
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[Rig]:
+    server = Fake115()
+    server.install_keys(monkeypatch)
+    cloud = LinkedCloud115(server=server)
+    cloud.add("/别的/不要动.mp4", size=5, sha1="1" * 40)
+    session = Session(
+        cookies={"UID": f"{USER_ID}_A1_x"},
+        user_id=USER_ID,
+        user_name=None,
+        app=Cloud115LoginApp.TV,
+        logged_in_at=datetime.now(UTC),
+    )
+
+    async def settle(seconds: float) -> None:
+        pass
+
+    with serve(server) as base:
+        web = WebApi(session, gap=(0.0, 0.0))
+        http: AsyncSession[Any] = AsyncSession()
+
+        def make() -> TransferCheck:
+            return TransferCheck(
+                cloud,
+                TransferApi(web, endpoints=endpoints(base)),
+                http,
+                root="归档",
+                workdir=tmp_path / "自检",
+                size=800 * KIB,
+                speed_size=200 * KIB,
+                part_size=100 * KIB,
+                oss=OssClient(http, endpoint=base, virtual_host=False),
+                settle=settle,
+            )
+
+        yield Rig(cloud, make)
+        await http.close()
+        await web.close()
+
+
+async def test_check_passes_and_leaves_only_recycled_files(rig: Rig) -> None:
+    report = await rig.make().run()
+    assert [(step.name, step.ok) for step in report.steps] == [(name, True) for name in STEPS], report.steps
+    assert report.ok
+    assert "自检(1).bin" in next(step.detail for step in report.steps if step.name == "同名文件的处理")
+    assert list(rig.cloud.tree()) == ["/别的/不要动.mp4"]
+    assert rig.cloud.dirs() == {"/别的", "/归档", "/归档/打包暂存"}
+
+
+async def test_check_reports_corrupt_download(rig: Rig) -> None:
+    rig.cloud.server.corrupt = True
+    report = await rig.make().run()
+    failed = [step for step in report.steps if not step.ok]
+    assert [step.name for step in failed] == ["下载中断后接着下", "速度"] and "不一致" in failed[0].detail
+    assert not report.ok
+
+
+async def test_check_reports_refused_upload(rig: Rig) -> None:
+    rig.cloud.server.status_once["init"] = [405] * 20
+    report = await rig.make().run()
+    assert not report.steps[0].ok and "风控" in report.steps[0].detail
+    assert report.steps[-1].name == "清理" and report.steps[-1].ok
+
+
+async def test_check_refuses_folder_with_existing_content(rig: Rig) -> None:
+    rig.cloud.add("/归档/打包暂存/传输自检/别人的.bin", size=1)
+    report = await rig.make().run()
+    assert [(step.name, step.ok) for step in report.steps] == [("准备", False)]
+    assert "/归档/打包暂存/传输自检/别人的.bin" in rig.cloud.tree()
+
+
+async def test_check_propagates_errors_before_it_starts(rig: Rig) -> None:
+    rig.cloud.fail["list_page"] = Throttled("操作太频繁", code=990009)
+    with pytest.raises(Throttled):
+        await rig.make().run()
