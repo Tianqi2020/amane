@@ -1,6 +1,6 @@
 """115 网盘接口的抽象: 条目、会话、错误类别与接口协议. 实现见 ``web_api.py``, 测试用替代实现.
 
-错误只分四类, 调用方据此决定停下还是只记单项失败: 登录失效 (``LoginLost``, 停下并提示重新扫码)、
+错误只分四类, 调用方据此决定停下还是只记单项失败: 登录失效 (``LoginLost``, 停下并提示重新登录)、
 风控或操作频繁 (``Throttled``, 停下, 下次接着做)、单项被拒 (``Rejected``, 记进操作记录后继续)、
 网络不可达 (``Unreachable``, 停下). 错误文本只含 115 的错误码与提示, 不含 cookie.
 """
@@ -17,7 +17,7 @@ ROOT_ID = "0"
 
 
 class Cloud115LoginApp(StrEnum):
-    """扫码后绑定的登录位 (115 每个登录位同一时间只能一处在线).
+    """登录绑定的登录位 (115 每个登录位同一时间只能一处在线).
 
     网页端与 115浏览器共用 ``web`` 登录位, 安卓 / 苹果手机是 115生活 App 自己的登录位, 都不能用:
     扫进去会把用户正在用的那一处挤下线.
@@ -108,7 +108,7 @@ class Cloud115QrStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Session:
-    """扫码得到的登录信息; 只存在数据目录里的会话文件, 不进设置、日志与任务记录."""
+    """登录 115 得到的登录信息; 只存在数据目录里的会话文件, 不进设置、日志与任务记录."""
 
     cookies: dict[str, str]
     """115 下发的 ``UID`` / ``CID`` / ``SEID`` / ``KID``."""
@@ -127,7 +127,7 @@ class Cloud115Error(Exception):
 
 
 class LoginLost(Cloud115Error):
-    """登录信息失效: 被挤下线、过期或被 115 作废. 只能重新扫码."""
+    """登录信息失效: 被挤下线、过期或被 115 作废. 只能重新登录."""
 
 
 class Throttled(Cloud115Error):
@@ -136,6 +136,14 @@ class Throttled(Cloud115Error):
 
 class Rejected(Cloud115Error):
     """115 拒绝了这一项操作 (文件不存在、名称不合法、同名冲突等); 其余项照常进行."""
+
+
+class TwoStepNeeded(Rejected):
+    """账号密码对了, 但 115 还要短信验证码. ``user_id`` 用来请 115 发短信."""
+
+    def __init__(self, message: str, *, code: int | str | None = None, user_id: str | None = None) -> None:
+        self.user_id = user_id
+        super().__init__(message, code=code)
 
 
 class Unreachable(Cloud115Error):

@@ -1,6 +1,5 @@
-import { Button, Center, Group, Loader, Paper, Stack, Text, Title } from "@mantine/core";
+import { Button, Center, Group, Paper, Stack, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconQrcode } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -22,6 +21,7 @@ import { confirm } from "@/lib/confirm";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 import { formatTime } from "./format";
+import { PasswordLogin } from "./password-login";
 import { useRefreshCloud115 } from "./use-cloud115";
 
 /** 状态接口由 115 挂起约 30 秒; 立刻返回或出错时隔这么久再问, 免得空转. */
@@ -140,7 +140,7 @@ function QrPanel({
   );
 }
 
-function LoggedIn({ login }: { login: Cloud115Login }) {
+function LoggedIn({ login, renewable }: { login: Cloud115Login; renewable: boolean }) {
   const { t } = useTranslation("cloud115");
   const refresh = useRefreshCloud115();
   // 每次都会向 115 发请求, 只在点按钮时查
@@ -163,6 +163,9 @@ function LoggedIn({ login }: { login: Cloud115Login }) {
             time: formatTime(login.logged_in_at),
             app: t(`app.${login.app}`),
           })}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {t(renewable ? "login.renewable" : "login.notRenewable")}
         </Text>
         {data && !account.isError && (
           <Text size="sm">
@@ -215,12 +218,15 @@ function LoggedIn({ login }: { login: Cloud115Login }) {
   );
 }
 
+/** 登录卡: 以账号密码为主, 扫码备用. */
 export function LoginCard({
   login,
   loginApp,
+  passwordSaved,
 }: {
   login: Cloud115Login | null;
   loginApp: Cloud115LoginApp;
+  passwordSaved: boolean;
 }) {
   const { t } = useTranslation("cloud115");
   const refresh = useRefreshCloud115();
@@ -230,16 +236,21 @@ export function LoginCard({
     onSuccess: setToken,
   });
   const start = () => qrcode.mutate({});
+  const onDone = () => {
+    setToken(null);
+    notifications.show({ message: t("login.done"), color: notificationColor("success") });
+    refresh();
+  };
   return (
     <Paper withBorder radius="md" p="md">
       <Stack gap="sm">
         <Title order={4}>{t("login.title")}</Title>
         {login !== null ? (
-          <LoggedIn login={login} />
+          <LoggedIn login={login} renewable={passwordSaved} />
         ) : (
           <>
             <Text size="sm" c="dimmed">
-              {t("login.hint", { app: t(`app.${loginApp}`) })}
+              {t(token !== null ? "login.scanHint" : "login.hint", { app: t(`app.${loginApp}`) })}
             </Text>
             {token !== null ? (
               <QrPanel
@@ -248,28 +259,15 @@ export function LoginCard({
                 refreshing={qrcode.isPending}
                 onRefresh={start}
                 onCancel={() => setToken(null)}
-                onDone={() => {
-                  setToken(null);
-                  notifications.show({
-                    message: t("login.done"),
-                    color: notificationColor("success"),
-                  });
-                  refresh();
-                }}
+                onDone={onDone}
               />
             ) : (
-              <Group>
-                <Button
-                  size="sm"
-                  leftSection={
-                    qrcode.isPending ? <Loader size={14} color="white" /> : <IconQrcode size={16} />
-                  }
-                  disabled={qrcode.isPending}
-                  onClick={start}
-                >
-                  {t("login.scan")}
-                </Button>
-              </Group>
+              <PasswordLogin
+                saved={passwordSaved}
+                onDone={onDone}
+                onScan={start}
+                scanning={qrcode.isPending}
+              />
             )}
           </>
         )}

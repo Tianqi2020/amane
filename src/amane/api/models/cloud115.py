@@ -16,7 +16,7 @@ from ...handlers import Cloud115ApplyResult, Cloud115ScanResult
 class Cloud115Login(BaseModel):
     user_id: str
     user_name: str | None = None
-    app: Cloud115LoginApp = Field(description="扫码时绑定的登录位")
+    app: Cloud115LoginApp = Field(description="登录时绑定的登录位")
     logged_in_at: datetime
 
 
@@ -51,7 +51,8 @@ class Cloud115CategoryTotal(BaseModel):
 
 class Cloud115Status(BaseModel):
     login: Cloud115Login | None = Field(default=None, description="空 = 没登录 (或登录失效后已清掉)")
-    login_app: Cloud115LoginApp = Field(description="设置里的登录位 (下次扫码用)")
+    login_app: Cloud115LoginApp = Field(description="设置里的登录位 (下次登录用)")
+    password_saved: bool = Field(description="设置里填了账号和密码: 可以直接登录, 过期时也会自动重新登录")
     archive_root: str
     scan: Cloud115ScanInfo | None = Field(default=None, description="最近一次盘点")
     last_finished_scan_at: datetime | None = None
@@ -66,6 +67,22 @@ class Cloud115Status(BaseModel):
     videos_unrecognized: int
     videos_in_library: int = Field(description="番号在片库里的视频个数")
     library_films_with_original: int = Field(description="在 115 上有视频的片库番号数")
+
+
+class Cloud115PasswordState(StrEnum):
+    DONE = "done"
+    SMS_SENT = "sms_sent"
+
+
+class Cloud115PasswordLogin(BaseModel):
+    state: Cloud115PasswordState = Field(
+        description="done = 已登录; sms_sent = 115 要短信验证码, 已请它发到账号绑定的手机"
+    )
+    login: Cloud115Login | None = None
+
+
+class Cloud115SmsRequest(BaseModel):
+    code: str = Field(pattern=r"^\d{4,8}$", description="115 发到手机的短信验证码")
 
 
 class Cloud115Account(BaseModel):

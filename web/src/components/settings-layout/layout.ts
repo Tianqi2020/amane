@@ -336,6 +336,8 @@ export const SETTINGS_LAYOUT = [
           {
             section: "cloud115",
             fields: [
+              "login_username",
+              "login_password",
               "login_app",
               "exclude_paths",
               "archive_root",

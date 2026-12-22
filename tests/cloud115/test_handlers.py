@@ -42,7 +42,7 @@ def _drive() -> FakeCloud115:
 
 
 def _handlers(repo: Repository, data_dir: Path, fake: FakeCloud115, batch: int | None = 5) -> tuple[Any, Any]:
-    def factory(session: Session, cfg: Cloud115Config) -> Cloud115Api:
+    def factory(session: Session, cfg: Cloud115Config, _data_dir: Path) -> Cloud115Api:
         assert session.cookies == SESSION.cookies and cfg.archive_root == "原档"
         return fake
 
@@ -59,7 +59,7 @@ async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, t
         (apply, Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK])),
     ):
         result = await handler.handle(payload)
-        assert not result.success and "扫码登录" in (result.error or "")
+        assert not result.success and "页登录" in (result.error or "")
         assert result.result is not None and result.result.stopped == "not_logged_in"
     assert fake.calls == []
 
@@ -69,8 +69,8 @@ async def test_scan_and_apply_need_login_and_a_finished_scan(repo: Repository, t
 
     fake.fail["list_page"] = LoginLost("请重新登录", code=99)
     result = await scan.handle(Cloud115ScanPayload())
-    assert not result.success and "重新扫码" in (result.error or "") and "错误码 99" in (result.error or "")
-    assert load_session(tmp_path) is None, "登录失效后会话文件删掉, 界面提示重新扫码"
+    assert not result.success and "重新登录" in (result.error or "") and "错误码 99" in (result.error or "")
+    assert load_session(tmp_path) is None, "登录失效后会话文件删掉, 界面提示重新登录"
     assert fake.closed
     save_session(tmp_path, SESSION)
     result = await apply.handle(Cloud115ApplyPayload(kinds=[Cloud115PlanKind.JUNK]))

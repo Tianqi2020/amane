@@ -1,6 +1,6 @@
-"""115 网盘整理 (fork): 扫码登录、盘点、文件索引、整理清单预览、执行与撤销、影片详情的「115 原档」.
+"""115 网盘整理 (fork): 账号密码与扫码登录、盘点、文件索引、整理清单预览、执行与撤销、影片详情的「115 原档」.
 
-扫码登录不经任务: 前端轮询 ``/login/status``, 确认后本路由取 cookie 写进数据目录的会话文件. 盘点与整理都是任务 (CLOUD115_SCAN / CLOUD115_APPLY).
+登录不经任务: 账号密码取自设置 (请求与应答都不带它们); 扫码由前端轮询 ``/login/status``. 得到的 cookie 写进数据目录的会话文件. 盘点与整理都是任务 (CLOUD115_SCAN / CLOUD115_APPLY).
 清单预览与执行用同一个 ``cloud115.plan.build_plan``, 预览只是参考, 执行时按当时的索引重算.
 """
 
@@ -11,8 +11,17 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 
-from ...cloud115.api import Cloud115Error, Cloud115QrStatus, LoginLost, QrToken
+from ...cloud115.api import (
+    Cloud115Error,
+    Cloud115QrStatus,
+    LoginLost,
+    QrToken,
+    Rejected,
+    Session,
+    TwoStepNeeded,
+)
 from ...cloud115.classify import Classifier, Cloud115Category, JunkRule, match_key
+from ...cloud115.password_login import has_credentials, password_login, send_sms, sms_login
 from ...cloud115.plan import Cloud115PlanKind, DeleteStep, Plan, build_plan
 from ...cloud115.session_store import clear_session, load_session, save_session
 from ...cloud115.web_api import new_http, qr_image, qr_login, qr_status, qr_token
@@ -38,6 +47,8 @@ from ..models.cloud115 import (
     Cloud115Login,
     Cloud115MovieOriginals,
     Cloud115OpItem,
+    Cloud115PasswordLogin,
+    Cloud115PasswordState,
     Cloud115PlanItem,
     Cloud115PlanPreview,
     Cloud115PlanReason,
@@ -46,6 +57,7 @@ from ..models.cloud115 import (
     Cloud115QrToken,
     Cloud115ScanInfo,
     Cloud115ScanRequest,
+    Cloud115SmsRequest,
     Cloud115Status,
     Cloud115TaskSubmitted,
 )
@@ -110,6 +122,7 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
     return Cloud115Status(
         login=_login(config),
         login_app=cfg.login_app,
+        password_saved=has_credentials(cfg),
         archive_root=cfg.archive_root,
         scan=Cloud115ScanInfo(
             id=latest.id,
@@ -148,6 +161,53 @@ async def cloud115_status(repo: RepoDep, config: ConfigDep) -> Cloud115Status:
         videos_in_library=sum(in_library.values()),
         library_films_with_original=len(in_library),
     )
+
+
+# --- 账号密码登录 ---
+
+
+def _logged_in(config: ConfigDep, session: Session, *, by: str) -> Cloud115Login | None:
+    save_session(config.cold.data_dir, session)
+    logger.info("cloud115 logged in", app=session.app.value, by=by)
+    return _login(config)
+
+
+def _login_failure(exc: Cloud115Error) -> HTTPException:
+    """115 明确拒绝 (密码错、验证码错) 是用户能改的, 其余是上游问题."""
+    return HTTPException(status_code=422 if isinstance(exc, Rejected) else 502, detail=f"登录 115 失败: {exc}")
+
+
+@router.post("/login/password")
+async def cloud115_password_login(config: ConfigDep) -> Cloud115PasswordLogin:
+    """用设置里的账号密码登录. 115 要短信验证码时请它发一条, 随后用 ``/login/sms`` 提交; 重新调用本接口即重发."""
+    cfg = config.hot.cloud115
+    if not has_credentials(cfg):
+        raise HTTPException(status_code=422, detail="还没填 115 的账号和密码")
+    try:
+        session = await password_login(cfg, config.cold.data_dir)
+    except TwoStepNeeded as exc:
+        if exc.user_id is None:
+            raise HTTPException(status_code=502, detail=f"115 要短信验证码, 但没给出发送对象: {exc}") from None
+        try:
+            await send_sms(cfg, exc.user_id)
+        except Cloud115Error as failure:
+            raise HTTPException(status_code=502, detail=f"115 要短信验证码, 但没发出来: {failure}") from None
+        return Cloud115PasswordLogin(state=Cloud115PasswordState.SMS_SENT)
+    except Cloud115Error as exc:
+        raise _login_failure(exc) from None
+    return Cloud115PasswordLogin(state=Cloud115PasswordState.DONE, login=_logged_in(config, session, by="password"))
+
+
+@router.post("/login/sms")
+async def cloud115_sms_login(req: Cloud115SmsRequest, config: ConfigDep) -> Cloud115PasswordLogin:
+    cfg = config.hot.cloud115
+    if not has_credentials(cfg):
+        raise HTTPException(status_code=422, detail="还没填 115 的账号和密码")
+    try:
+        session = await sms_login(cfg, config.cold.data_dir, req.code)
+    except Cloud115Error as exc:
+        raise _login_failure(exc) from None
+    return Cloud115PasswordLogin(state=Cloud115PasswordState.DONE, login=_logged_in(config, session, by="sms"))
 
 
 # --- 扫码登录 ---
@@ -206,14 +266,12 @@ async def cloud115_login_status(
         raise HTTPException(status_code=502, detail=f"查询扫码状态失败: {exc}") from None
     finally:
         await http.close()
-    save_session(config.cold.data_dir, session)
-    logger.info("cloud115 logged in", app=session.app.value)
-    return Cloud115QrState(status=status, login=_login(config))
+    return Cloud115QrState(status=status, login=_logged_in(config, session, by="qrcode"))
 
 
 @router.delete("/login", status_code=204)
 async def cloud115_logout(config: ConfigDep) -> None:
-    """删掉本机保存的登录信息 (115 那边的登录位不受影响, 下次扫码会替换它)."""
+    """删掉本机保存的登录信息 (115 那边的登录位不受影响, 下次登录会替换它; 设置里的账号密码保留)."""
     clear_session(config.cold.data_dir)
     logger.info("cloud115 logged out")
 
@@ -224,12 +282,12 @@ async def cloud115_account(config: ConfigDep) -> Cloud115Account:
     session = load_session(config.cold.data_dir)
     if session is None:
         raise HTTPException(status_code=409, detail="还没登录 115")
-    api = build_web_api(session, config.hot.cloud115)
+    api = build_web_api(session, config.hot.cloud115, config.cold.data_dir)
     try:
         account = await api.account()
     except LoginLost as exc:
         clear_session(config.cold.data_dir)
-        raise HTTPException(status_code=409, detail=f"115 登录已失效, 请重新扫码 ({exc})") from None
+        raise HTTPException(status_code=409, detail=f"115 登录已失效, 请重新登录 ({exc})") from None
     except Cloud115Error as exc:
         raise HTTPException(status_code=502, detail=f"查询 115 账号失败: {exc}") from None
     finally:
@@ -253,7 +311,7 @@ async def _submit(
     if active:
         raise HTTPException(status_code=409, detail="已有盘点或整理任务在排队或运行")
     if load_session(config.cold.data_dir) is None:
-        raise HTTPException(status_code=409, detail="还没登录 115: 先扫码登录")
+        raise HTTPException(status_code=409, detail="还没登录 115: 先登录")
     task = await repo.create_task_if_none_active(
         task_type,
         payload,

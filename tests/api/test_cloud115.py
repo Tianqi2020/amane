@@ -1,4 +1,4 @@
-"""/api/cloud115/*: 扫码登录 (假 115 应答)、状态、文件索引与认领、清单预览、提交任务的前置条件、影片的「115 原档」.
+"""/api/cloud115/*: 账号密码与扫码登录 (假 115 应答)、状态、文件索引与认领、清单预览、提交任务的前置条件、影片的「115 原档」.
 
 盘点 / 整理本身在 ``tests/cloud115`` 测; 这里只测接线与状态码. 不连真实的 115.
 """
@@ -11,7 +11,16 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.api.routes import cloud115 as routes
-from amane.cloud115.api import Cloud115LoginApp, Cloud115QrStatus, QrToken, Session
+from amane.cloud115.api import (
+    Cloud115Error,
+    Cloud115LoginApp,
+    Cloud115QrStatus,
+    QrToken,
+    Rejected,
+    Session,
+    Throttled,
+    TwoStepNeeded,
+)
 from amane.cloud115.classify import Classifier
 from amane.cloud115.scan import Scanner
 from amane.config.manager import Cloud115Config
@@ -82,6 +91,73 @@ async def test_qr_login_status_and_logout(client: AsyncClient, monkeypatch: pyte
     logins_states = _fake_qr(monkeypatch, [Cloud115QrStatus.CONFIRMED])
     again = (await client.get("cloud115/login/status", params=query)).json()
     assert again["login"]["app"] == "wechatmini" and logins_states == ["u1:wechatmini"]
+
+
+async def test_password_login_with_sms(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    done = Session(
+        cookies={"UID": "9_I1_x"},
+        user_id="9",
+        user_name="tester",
+        app=Cloud115LoginApp.TV,
+        logged_in_at=datetime.now(UTC),
+    )
+    outcome: list[Session | Cloud115Error] = []
+    sms: list[str] = []
+
+    async def login(cfg: Cloud115Config, data_dir: object) -> Session:
+        assert (cfg.login_username, cfg.login_password) == ("FAKE-USER", "FAKE-PASS")
+        result = outcome.pop(0)
+        if isinstance(result, Cloud115Error):
+            raise result
+        return result
+
+    async def send(cfg: Cloud115Config, user_id: str) -> None:
+        sms.append(user_id)
+        if user_id == "0":
+            raise Throttled("发送太频繁")
+
+    async def by_sms(cfg: Cloud115Config, data_dir: object, code: str) -> Session:
+        if code != "123456":
+            raise Rejected("验证码错误", code=40103003)
+        return done
+
+    monkeypatch.setattr(routes, "password_login", login)
+    monkeypatch.setattr(routes, "send_sms", send)
+    monkeypatch.setattr(routes, "sms_login", by_sms)
+
+    for path, body in (("password", None), ("sms", {"code": "123456"})):
+        missing = await client.post(f"cloud115/login/{path}", json=body)
+        assert missing.status_code == 422 and "还没填" in missing.json()["detail"]
+    assert (await client.get("cloud115/status")).json()["password_saved"] is False
+    saved = await client.patch(
+        "config", json={"cloud115": {"login_username": "FAKE-USER", "login_password": "FAKE-PASS"}}
+    )
+    assert saved.status_code == 200 and "FAKE-" not in saved.text
+    assert (await client.get("cloud115/status")).json()["password_saved"] is True
+
+    failures: list[tuple[Cloud115Error, int, str]] = [
+        (Rejected("用户名或密码错误", code=40101009), 422, "用户名或密码错误"),
+        (Throttled("IP登录异常"), 502, "IP登录异常"),
+        (TwoStepNeeded("两步验证", user_id=None), 502, "没给出发送对象"),
+        (TwoStepNeeded("两步验证", user_id="0"), 502, "没发出来"),
+    ]
+    for error, status, text in failures:
+        outcome.append(error)
+        failed = await client.post("cloud115/login/password")
+        assert failed.status_code == status and text in failed.json()["detail"]
+    assert (await client.get("cloud115/status")).json()["login"] is None
+
+    outcome.append(TwoStepNeeded("两步验证", user_id="9"))
+    assert (await client.post("cloud115/login/password")).json() == {"state": "sms_sent", "login": None}
+    assert sms == ["0", "9"]
+    for code, status in (("12", 422), ("abcdef", 422), ("654321", 422), ("123456", 200)):
+        assert (await client.post("cloud115/login/sms", json={"code": code})).status_code == status, code
+    assert (await client.get("cloud115/status")).json()["login"]["user_name"] == "tester"
+
+    assert (await client.delete("cloud115/login")).status_code == 204
+    outcome.append(done)
+    again = (await client.post("cloud115/login/password")).json()
+    assert again["state"] == "done" and again["login"]["user_id"] == "9"
 
 
 async def test_submit_requires_login_and_finished_scan(

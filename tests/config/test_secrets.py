@@ -192,6 +192,8 @@ def test_known_secret_fields_are_annotated() -> None:
         "discard.previous_passwords[]",
         "forum.login_username",
         "forum.login_password",
+        "cloud115.login_username",
+        "cloud115.login_password",
     ):
         assert paths.get(path) is True, path
     assert paths["forum.base_url"] == "url" and paths["forum.proxy"] == "url"
