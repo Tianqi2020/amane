@@ -125,6 +125,20 @@ class RuleRerunsRepoMixin(RepositoryMixinBase):
                 if group_id is not None and wanted <= set(map(str, (params or {}).get("rule_change_ids") or []))
             ]
 
+    async def rerun_groups_without_flag(self, kind: TaskGroupKind, sources: Collection[str], flag: str) -> list[int]:
+        """``params.source`` 在 ``sources`` 里、参数里还没有 ``flag`` 标记的分组, 升序."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(TaskGroup.id))
+                .where(
+                    col(TaskGroup.kind) == kind,
+                    _source_in(sources),
+                    func.json_extract(col(TaskGroup.params), f"$.{flag}").is_(None),
+                )
+                .order_by(col(TaskGroup.id))
+            )
+            return [i for i in rows.all() if i is not None]
+
     async def rerun_tasks(self, source: str) -> list[RerunTask]:
         """``source`` 的分组里的任务 (分类重跑一组只有几条)."""
         async with self._session() as session:

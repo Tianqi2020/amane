@@ -6,7 +6,7 @@
 每个分组只排一次 (分组参数里的 ``post_dedup`` 标记). 它们在 worker 里互斥 (``MUTUALLY_EXCLUSIVE_TYPES``), 同一分类的查重任务也一个接一个跑 (``_SERIAL_FIELDS``):
 
 1. 导演查重 (``FACET_DEDUP``, ``auto_only_key``): 只自动合并比对键相同的, 不调大模型, 打码还原与规则候选一律进审核页;
-2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做); 自动合并后会照常排 NFO 同步 (``facet_dedup.sync_nfo``);
+2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做); 自动合并后不同步媒体库的 NFO, 只标「需要重写」 (``handlers/nfo_follow.py``, 这里排的几类都一样);
 3. 演员站点 id 核对 (``ACTOR_DUP_MERGE``, 台账 Q185): 强证据自动合并, 弱证据进审核页. 它原先只能手动提交, 刮削新建的改名演员
    (同一批站点 id 的两条实体) 因此一直留着; 12-15 开发库实测: 重刮后新建 N 个演员, 预演 4 组强证据 (浅田結梨 / 深田結梨等) 与 31 组弱证据没人跑.
 4. 系列、制作商、发行商、标签查重 (``FACET_DEDUP``, ``deterministic_only``): 不靠大模型的自动合并照做 (比对键、DMM 系列编号、期号、
@@ -14,14 +14,14 @@
    原先这四类只能手动查重: 刮削 / 重算采用写出的新写法 (12-21 审计: MUDR-141 离线重刮后系列写成「女子高生」, 同系列另两部是 DMM 写法
    「女子○生」) 在分类页分成两个, 等到有人手动查重才并 (用户 12-17 定同一个 DMM 系列编号下的写法一律自动合并).
 
-(12-21 审计 P3) 零散刮削 / 不足一批的刮削不触发上面的批量查重: ``sweep_idle`` 在分组通知时看五类分类实体的最大 id, 有新建就在空闲时 (没有刮削在跑) 给
+(12-21 审计 P3) 零散刮削 / 不足一批的刮削不触发上面的批量查重: ``sweep_idle`` 在分组通知时看五类分类实体在上次查重之后有没有新建的, 有就在空闲时 (没有刮削在跑) 给
 有新实体的那几类排一次同样的不调模型的查重, 有冷却、同载荷不重复排.
 
 自动合并的口径一律沿用这些任务自己的规则 (含 ``facet_dedup.auto_merge``), 这里不另定标准.
 """
 
-import time
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime, timedelta
 
 import structlog
 
@@ -42,8 +42,8 @@ DETERMINISTIC_KINDS = (FacetKind.SERIES, FacetKind.STUDIO, FacetKind.PUBLISHER, 
 """批量刮削后按「只做确定性合并」查重的分类 (人名分类另走 ``auto_only_key``)."""
 
 
-IDLE_SWEEP_COOLDOWN = 600.0
-"""(12-21 审计 P3) 空闲兜底查重两次之间至少隔这么多秒 (单位: 单调时钟秒)."""
+IDLE_SWEEP_COOLDOWN = timedelta(minutes=10)
+"""(12-21 审计 P3) 同一类空闲兜底查重两次之间至少隔这么久."""
 
 
 class PostBatchDedup:
@@ -52,8 +52,6 @@ class PostBatchDedup:
     def __init__(self, repo: Repository, get_hot: Callable[[], HotSettings]) -> None:
         self._repo = repo
         self._get_hot = get_hot
-        self._watermark: dict[str, int] | None = None
-        self._last_sweep = float("-inf")
 
     def wanted(self) -> list[tuple[TaskType, dict[str, object]]]:
         return [
@@ -81,24 +79,18 @@ class PostBatchDedup:
 
     async def sweep_idle(self) -> list[int]:
         """(12-21 审计 P3) 零散 / 不足一批的刮削没有批量触发: 新建了系列 / 片商 / 厂牌 / 标签 / 导演实体后, 空闲时 (没有刮削、演员刮削在排队或运行)
-        给有新实体的那几类排一次确定性查重 (系列 / 片商 / 厂牌 / 标签 ``deterministic_only``, 导演 ``auto_only_key``). 靠各类实体当前最大 id 的变化发现
-        「新建了实体」(首次只记基线, 不排); 两次之间有冷却 (``IDLE_SWEEP_COOLDOWN``), 同载荷已在队列里的不重复排. 返回新排的任务 id."""
+        给有新实体的那几类排一次确定性查重 (系列 / 片商 / 厂牌 / 标签 ``deterministic_only``, 导演 ``auto_only_key``). 「有新实体」= 有实体建立于这一类
+        上次查重开始之后, 全从库里看, 重启 / 重建 worker 都不丢; 两次之间有冷却 (``IDLE_SWEEP_COOLDOWN``), 同载荷已在队列里的不重复排. 返回新排的任务 id."""
         if not self._get_hot().facet_dedup.auto_after_batch:
             return []
         held = self._get_hot().worker.held_types
         if await self._repo.any_active_task([t for t in BUSY_TYPES if t not in held]):
             return []
-        mark = await self._repo.facet_entity_watermark()
-        if self._watermark is None:
-            self._watermark = mark
-            return []
-        changed = [kind for kind, top in mark.items() if top != self._watermark.get(kind)]
-        if not changed or time.monotonic() - self._last_sweep < IDLE_SWEEP_COOLDOWN:
+        changed = await self._repo.kinds_awaiting_dedup(now=datetime.now(UTC), cooldown=IDLE_SWEEP_COOLDOWN)
+        if not changed:
             return []
         wanted = [(t, p) for t, p in self.wanted() if p.get("kind") in changed]
         created = await self._repo.queue_unique_system_tasks(wanted)
-        self._watermark = mark
-        self._last_sweep = time.monotonic()
         if created:
             logger.info("idle facet dedup queued", kinds=changed, task_ids=[t.id for t in created])
         return [t.id for t in created if t.id is not None]

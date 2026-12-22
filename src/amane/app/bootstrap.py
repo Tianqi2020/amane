@@ -536,6 +536,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         logger.info("durations rechecked", changed=duration_summary.changed)
 
     post_batch_dedup = PostBatchDedup(repo, lambda: config.hot)  # (fork)
+    outputs_stale_auto = OutputsStaleAuto(repo)  # (fork) 自动重跑做完后的 NFO 过期检查
     facet_rule_rerun = FacetRuleRerun(repo, lambda: lineage_store)  # (fork) 分类规则登记的自动重跑
     worker = AsyncWorker(
         repo=repo,
@@ -549,7 +550,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
         on_groups_settled=settled_hooks(
-            post_batch_dedup.on_groups, facet_rule_rerun.on_groups, OutputsStaleAuto(repo).on_groups
+            post_batch_dedup.on_groups, facet_rule_rerun.on_groups, outputs_stale_auto.on_groups
         ),  # (fork) 批量刮削后自动查重、分类重跑收尾 (启动时的 worker 也要挂)
         extra_held_types=translation_gate().held_task_types,  # (fork) 翻译后端在等条件时纯翻译任务留队
         unavailable_sites=lambda: unavailable_sites_of(sessions, stack.browser),  # (fork) 与重建 worker 时同一个构造
@@ -584,13 +585,17 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         await facet_rule_rerun.queue()
     except Exception:
         logger.error("rule rerun queue failed", exc_info=True)
-    worker.start()
     try:  # (fork) 中字判定规则升版: 存量字幕只读重判一次 (平时只有用户扫描媒体库才重判)
         with as_system_origin():
             await queue_subtitle_rejudge(repo)
     except Exception:
         logger.warning("subtitle rejudge queue failed", exc_info=True)
+    worker.start()
     await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
+    try:  # (fork) 自动重跑做完、分组通知没到就重启的: 补排那次 NFO 过期检查
+        await outputs_stale_auto.on_groups([])
+    except Exception:
+        logger.warning("outputs stale check resume failed", exc_info=True)
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
     try:
         await sweep_unscraped_actors(repo, hot)

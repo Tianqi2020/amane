@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db.models import TaskGroupKind, TaskType
+from amane.handlers.facet_rule_rerun import ACTOR_RERUN_SOURCE, FACET_RERUN_SOURCE
 from amane.handlers.models import ScrapePayload
 from amane.library.outputs import OutputsStore, set_outputs
+from amane.scheduler.auto_model_rerun import SOURCE as MODEL_RERUN_SOURCE
 from amane.scheduler.outputs_stale_auto import OutputsStaleAuto
 
 if TYPE_CHECKING:
@@ -84,35 +86,84 @@ async def _stale_tasks(repo: Repository) -> list:
     return await repo.find_tasks(task_types=[TaskType.OUTPUTS_STALE_CHECK])
 
 
+async def _finish_all(repo: Repository) -> None:
+    while (claimed := await repo.claim_next_task()) is not None:
+        assert claimed.id is not None
+        await repo.complete_task(claimed.id, {})
+
+
 @pytest.mark.asyncio
-async def test_queues_one_check_after_the_rule_rerun_group_finishes_when_nfo_records_exist(
+async def test_queues_one_check_after_the_whole_rerun_chain_finishes_when_nfo_records_exist(
     repo: Repository, store: OutputsStore
 ) -> None:
+    """影片重跑做完时演员重跑已接着排上: 等整串做完只查一次, 不是每一步各查一遍全部 NFO."""
     _record_nfo(store)
     auto = OutputsStaleAuto(repo)
-    group = await _rerun_group(repo, finish=True)
-    unfinished = await _rerun_group(repo, finish=False)
-    await auto.on_groups([unfinished])
-    assert await _stale_tasks(repo) == []  # 重算与采用还没做完
-    await auto.on_groups([group])
+    movies = await _rerun_group(repo, finish=True)
+    actors = await _rerun_group(repo, finish=False, source="actor_rule_rerun", kind=TaskGroupKind.SYSTEM)
+    await auto.on_groups([movies])
+    assert await _stale_tasks(repo) == []
+    await _finish_all(repo)
+    await auto.on_groups([actors])
+    (check,) = await _stale_tasks(repo)
+    assert "metadata_ids" not in check.payload and check.priority == -1
+    await _finish_all(repo)
+    await auto.on_groups([movies, actors])
+    assert len(await _stale_tasks(repo)) == 1  # 同一分组只排一次
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ("rule_rerun", TaskGroupKind.RECOMPUTE),
+        (MODEL_RERUN_SOURCE, TaskGroupKind.RECOMPUTE),
+        (ACTOR_RERUN_SOURCE, TaskGroupKind.SYSTEM),
+        (FACET_RERUN_SOURCE, TaskGroupKind.SYSTEM),
+    ],
+)
+@pytest.mark.asyncio
+async def test_every_automatic_rerun_is_followed_by_a_check_even_after_a_restart(
+    repo: Repository, store: OutputsStore, source: str, kind: TaskGroupKind
+) -> None:
+    """(整批审查 建议改 5) 演员、分类、模型补算做完也要查; 通知没到就重启的, 启动时补上 (不看通知里是哪一组)."""
+    _record_nfo(store)
+    await _rerun_group(repo, finish=True, source=source, kind=kind)
+    await OutputsStaleAuto(repo).on_groups([])
     assert len(await _stale_tasks(repo)) == 1
-    for task in await _stale_tasks(repo):
-        assert task.id is not None
-        await repo.delete_task(task.id)
-    await auto.on_groups([group])
-    assert await _stale_tasks(repo) == []  # 同一分组只排一次
+
+
+@pytest.mark.asyncio
+async def test_a_check_already_running_does_not_swallow_the_new_one(repo: Repository, store: OutputsStore) -> None:
+    _record_nfo(store)
+    await repo.queue_outputs_stale_check()
+    assert await repo.claim_next_task() is not None
+    await _rerun_group(repo, finish=False)
+    await repo.claim_next_task()
+    scrape = (await repo.find_tasks(task_types=[TaskType.SCRAPE]))[0]
+    assert scrape.id is not None
+    await repo.complete_task(scrape.id, {})
+    await OutputsStaleAuto(repo).on_groups([])
+    assert len(await _stale_tasks(repo)) == 2
 
 
 @pytest.mark.asyncio
 async def test_no_check_without_nfo_records_or_for_other_groups(repo: Repository, store: OutputsStore) -> None:
     auto = OutputsStaleAuto(repo)
+    await _rerun_group(repo, finish=True, source="recompute")
+    await _rerun_group(repo, finish=True, kind=TaskGroupKind.BATCH_SUBMIT)
+    _record_nfo(store)
+    await auto.on_groups([99999])
+    assert await _stale_tasks(repo) == []
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_before_the_first_nfo_is_checked_once_records_exist(
+    repo: Repository, store: OutputsStore
+) -> None:
+    auto = OutputsStaleAuto(repo)
     group = await _rerun_group(repo, finish=True)
     await auto.on_groups([group])
     assert await _stale_tasks(repo) == []  # 落盘前清单里没有 NFO 记录
     _record_nfo(store)
-    other = await _rerun_group(repo, finish=True, source="recompute")
-    manual = await _rerun_group(repo, finish=True, kind=TaskGroupKind.BATCH_SUBMIT)
-    await auto.on_groups([other, manual, 99999])
-    assert await _stale_tasks(repo) == []
-    await auto.on_groups([group])  # 之后有了整理记录, 同一分组仍可触发 (前一次没写标记)
+    await auto.on_groups([])  # 之后有了整理记录, 同一分组仍可触发 (前一次没写标记)
     assert len(await _stale_tasks(repo)) == 1

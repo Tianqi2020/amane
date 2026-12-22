@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import delete, update
+from sqlmodel import col, select
 
 from amane.config import HotSettings
-from amane.db.models import TaskGroupKind, TaskStatus, TaskType
+from amane.db.models import Series, Task, TaskGroupKind, TaskStatus, TaskType
 from amane.handlers.models import ScrapePayload
 from amane.scheduler.post_batch_dedup import DETERMINISTIC_KINDS, MIN_BATCH_TASKS, PostBatchDedup
 
 if TYPE_CHECKING:
-    from amane.db.models import Task, TaskGroup
+    from amane.db.models import TaskGroup
     from amane.db.repository import Repository
 
 pytestmark = pytest.mark.asyncio
@@ -323,35 +326,82 @@ async def _new_series(repo: Repository, number: str, series: str) -> None:
     await repo.upsert_metadata(number, series=series)
 
 
+async def _ago(repo: Repository, task_id: int, **delta: float) -> None:
+    """把一条查重任务的创建 / 开始时刻往前挪."""
+    at = datetime.now(UTC) - timedelta(**delta)
+    async with repo._write_session() as session:
+        await session.exec(update(Task).where(col(Task.id) == task_id).values(created_at=at, started_at=at))
+        await session.commit()
+
+
+async def _sweep_and_finish(repo: Repository) -> list[Task]:
+    """兜底查重排一次并做完, 返回排的任务."""
+    ids = await _dedup(repo).sweep_idle()
+    tasks = [t for t in await _auto_tasks(repo) if t.id in ids]
+    await _finish(repo, tasks)
+    return tasks
+
+
 @pytest.mark.asyncio
 async def test_idle_sweep_queues_dedup_only_for_kinds_with_new_entities(repo: Repository) -> None:
-    """(12-21 审计 P3) 零散刮削新建了系列实体: 空闲时只排系列的确定性查重, 首次只记基线."""
-    dedup = _dedup(repo)
-    assert await dedup.sweep_idle() == []  # 基线
+    """(12-21 审计 P3) 零散刮削新建了系列实体: 空闲时只排系列的确定性查重; 查过之后没有新实体就不再排."""
+    assert await _dedup(repo).sweep_idle() == []  # 空库
     await _new_series(repo, "AAA-001", "虚構系列甲")
-    queued = await dedup.sweep_idle()
-    assert len(queued) == 1
-    tasks = await _auto_tasks(repo)
-    assert [(t.type, t.payload.get("kind"), t.payload.get("deterministic_only")) for t in tasks] == [
-        (TaskType.FACET_DEDUP, "series", True)
-    ]
-    assert await dedup.sweep_idle() == []  # 没有新实体
+    (task,) = await _sweep_and_finish(repo)
+    assert (task.type, task.payload.get("kind"), task.payload.get("deterministic_only")) == (
+        TaskType.FACET_DEDUP,
+        "series",
+        True,
+    )
+    assert task.id is not None
+    async with repo._write_session() as session:  # 冷却过了, 但系列是查重开始之前建的
+        await session.exec(update(Series).values(created_at=datetime.now(UTC) - timedelta(hours=3)))
+        await session.commit()
+    await _ago(repo, task.id, hours=2)
+    assert await _dedup(repo).sweep_idle() == []
+
+
+@pytest.mark.asyncio
+async def test_idle_sweep_notices_a_new_entity_that_reuses_the_highest_id(repo: Repository) -> None:
+    """(整批审查 建议改 3) 合并删掉了 id 最大的实体, SQLite 会把那个 id 再发给下一个新建的: 看建立时间, 不看最大 id.
+    判断全在库里: 每次都是新的实例 (改设置重建 worker、重启), 不靠内存里的基线."""
+    await _new_series(repo, "AAA-001", "虚構系列甲")
+    (task,) = await _sweep_and_finish(repo)
+    assert task.id is not None
+    await _ago(repo, task.id, hours=2)
+    async with repo._write_session() as session:
+        old = (await session.exec(select(Series))).one()
+        old_id = old.id
+        await session.exec(delete(Series))
+        session.add(Series(id=old_id, name="虚構系列乙"))
+        await session.commit()
+    assert len(await _dedup(repo).sweep_idle()) == 1
 
 
 @pytest.mark.asyncio
 async def test_idle_sweep_waits_for_running_scrapes_has_a_cooldown_and_never_duplicates(repo: Repository) -> None:
-    dedup = _dedup(repo)
-    await dedup.sweep_idle()
     await _new_series(repo, "AAA-001", "虚構系列甲")
     busy = await repo.create_tasks(TaskType.SCRAPE, [ScrapePayload(number="BUSY-1")])
-    assert await dedup.sweep_idle() == []  # 刮削还在跑: 先不查, 标记不动
+    assert await _dedup(repo).sweep_idle() == []  # 刮削还在跑: 先不查
     await _finish(repo, busy)
-    assert len(await dedup.sweep_idle()) == 1
+    (first,) = await _dedup(repo).sweep_idle()
     await _new_series(repo, "AAA-002", "虚構系列乙")
-    assert await dedup.sweep_idle() == []  # 冷却中
-    dedup._last_sweep = float("-inf")
-    assert await dedup.sweep_idle() == []  # 上一条同载荷的查重还在排队: 不重复排
+    assert await _dedup(repo).sweep_idle() == []  # 冷却中 (换了实例也认)
+    await _ago(repo, first, hours=2)
+    assert await _dedup(repo).sweep_idle() == []  # 上一条同载荷的查重还在排队: 不重复排
     assert len(await _auto_tasks(repo)) == 1
+
+
+@pytest.mark.asyncio
+async def test_idle_sweep_runs_again_after_an_interrupted_dedup(repo: Repository) -> None:
+    """查重被重启打断 (标失败): 那次不算查过, 冷却过后再排."""
+    await _new_series(repo, "AAA-001", "虚構系列甲")
+    (first,) = await _dedup(repo).sweep_idle()
+    assert await repo.claim_next_task() is not None
+    await repo.fail_task(first, error="重启")
+    assert await _dedup(repo).sweep_idle() == []
+    await _ago(repo, first, hours=2)
+    assert len(await _dedup(repo).sweep_idle()) == 1
 
 
 @pytest.mark.asyncio

@@ -6,9 +6,10 @@
 """
 
 from collections.abc import Collection, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import func, update
+from sqlalchemy import case, func, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -40,6 +41,11 @@ _SKIP_KINDS = (
     TaskGroupKind.HISTORY,
     TaskGroupKind.RETRANSLATE,
 )
+
+
+def _utc(value: datetime) -> datetime:
+    """库里的时刻按 UTC 存、读出来不带时区."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 class PostBatchOutcome(NamedTuple):
@@ -199,10 +205,22 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
             self._notify_groups([target_group])
         return PostBatchOutcome(created)
 
-    async def facet_entity_watermark(self) -> dict[str, int]:
-        """(fork, 12-21 审计 P3) 五类分类实体各自当前最大的 id: 刮削新建实体 (自增 id) 会让它变大, 用来发现「新建了实体」而不必在每个写库处埋点."""
-        out: dict[str, int] = {}
+    async def kinds_awaiting_dedup(self, *, now: datetime, cooldown: timedelta) -> list[str]:
+        """(fork, 12-21 审计 P3) 五类分类里, 上一次查重开始之后又新建了实体的. ``cooldown`` 内排过查重的先不算.
+
+        比建立时间, 不比最大 id: 合并会删掉实体, SQLite 把删掉的最大 id 再发给下一个新建的. 做完或在跑的查重才算查过, 失败 / 被重启打断的不算."""
+        out: list[str] = []
         async with self._session() as session:
+            kind_of = func.json_extract(col(Task.payload), "$.kind")
+            covered = case(
+                (col(Task.status).in_((TaskStatus.DONE, TaskStatus.RUNNING)), col(Task.started_at)), else_=None
+            )
+            rows = await session.exec(
+                select(kind_of, func.max(col(Task.created_at)), func.max(covered))
+                .where(col(Task.type) == TaskType.FACET_DEDUP)
+                .group_by(kind_of)
+            )
+            runs = {str(kind): (created, started) for kind, created, started in rows.all()}
             for kind, model in (
                 ("director", Director),
                 ("tag", Tag),
@@ -210,7 +228,13 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
                 ("publisher", Publisher),
                 ("series", Series),
             ):
-                out[kind] = int((await session.exec(select(func.max(col(model.id))))).one() or 0)
+                newest = (await session.exec(select(func.max(col(model.created_at))))).one()
+                created, started = runs.get(kind, (None, None))
+                if newest is None or (started is not None and _utc(newest) <= _utc(started)):
+                    continue
+                if created is not None and now - _utc(created) < cooldown:
+                    continue
+                out.append(kind)
         return out
 
     async def any_active_task(self, task_types: Collection[TaskType]) -> bool:
