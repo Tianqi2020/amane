@@ -42,7 +42,14 @@ from ..aggregate.engine import (
     FEMALE_UNKNOWN_NOTE,
     ON_DEMAND_NOT_TRIGGERED,
 )
-from ..aggregate.identity import WitnessDecision, build_views, is_nfo_tainted_mark, released_status
+from ..aggregate.identity import (
+    WitnessDecision,
+    build_views,
+    is_nfo_tainted_mark,
+    is_nfo_witness_mark,
+    released_status,
+    without_nfo_witness,
+)
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.pinned import pinned_urls  # (fork)
@@ -1204,7 +1211,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
                 rejudge_conflict=list(rejudge_conflict),
                 voided_witness_marks=(
-                    self._voided_witness_marks(cache_raw or {}, {*result.raw, *result.identity_raw})
+                    self._voided_witness_marks(
+                        cache_raw or {},
+                        {*result.raw, *result.identity_raw, *self._witness_free_marks(cache_raw or {}, result)},
+                    )
                     if rejudge_on
                     else []
                 ),
@@ -1481,7 +1491,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 source_urls=result.metadata.source_urls,
                 field_sources=result.field_sources,
                 # 被身份核对排除的站不再删快照: 带 ``_identity`` 标记随 raw 一起保留 (``current_sources`` 跳过它, 缓存模式重新请求).
-                raw=self._carry_released({**written_raw, **result.identity_raw}, prior),
+                raw={
+                    **self._carry_released({**written_raw, **result.identity_raw}, prior),
+                    # (fork) 离线采用: 沿用的旧标记里去掉旧 NFO 这个依据
+                    **(
+                        self._witness_free_marks((prior.raw if prior is not None else None) or {}, result)
+                        if rejudge_on
+                        else {}
+                    ),
+                },
                 # raw 一律按站点合并: 本次取得的站整份替换, 没取得的 (失败、查无此片、没查) 保留旧快照;
                 # 失败的站在旧快照里记「最近失败」. 不删任何快照.
                 merge_raw=True,
@@ -2616,15 +2634,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
         """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
         标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
-        # (fork) 以前用旧 NFO 当证人判出来的旧标记 (``is_nfo_tainted_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
-        # 重判后不再被它挡回; 只保留站与站之间核对得出的标记. 作废了哪些站见 ``_voided_witness_marks``.
+        # (fork) 只靠旧 NFO 判出来的旧标记 (``is_nfo_witness_mark``; 用户 12-19 定: 旧 NFO 不参与身份判断): 视为作废, 不计入保险,
+        # 重判后不再被它挡回. 旧 NFO 与网上的站一起判的 (27ID-009 的 javdb) 站与站之间的冲突仍在, 照旧计入. 见 ``_voided_witness_marks``.
         marked = {
             key.split(":", 1)[0]: snap[IDENTITY_MARK]
             for key, snap in old_raw.items()
             if isinstance(snap, Mapping)
             and isinstance(snap.get(IDENTITY_MARK), Mapping)
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
-            and not is_nfo_tainted_mark(snap[IDENTITY_MARK])
+            and not is_nfo_witness_mark(snap[IDENTITY_MARK])
         }
         if not marked:
             return []
@@ -2642,7 +2660,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     @staticmethod
     def _voided_witness_marks(old_raw: Mapping[str, Any], judged: Collection[str] | None = None) -> list[str]:
-        """旧标记里「用旧 NFO 当证人判出来的」(``is_nfo_tainted_mark``, 排除 / 搁置; 含旧 NFO 与别的站一起判的) 的站, 离线重判时视为作废 (见 ``_rejudge_conflict``)."""
+        """旧标记里掺了旧 NFO 当证人的 (``is_nfo_tainted_mark``, 排除 / 搁置; 含旧 NFO 与别的站一起判的) 的站: 采用时标记要改写 (按这次的判定,
+        或只去掉旧 NFO 这个依据, 见 ``_witness_free_marks``). 只靠旧 NFO 判的整条作废, 不挡重判 (``_rejudge_conflict``)."""
         return sorted(
             key
             for key, snap in old_raw.items()
@@ -2652,6 +2671,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
             and is_nfo_tainted_mark(snap[IDENTITY_MARK])
         )
+
+    @staticmethod
+    def _witness_free_marks(old_raw: Mapping[str, Any], result: AggregateResult) -> dict[str, dict[str, Any]]:
+        """(fork) 离线采用时照旧沿用的旧标记 (重判冲突退回旧标记, 这个站没重新判) 里, 旧 NFO 与别的站一起判的那些: 快照原样, 标记去掉旧 NFO 这个依据.
+
+        只看这次没发请求、库里快照整份保留的站 (``frozen_sites``); 别的 (不在路由里的兜底站等) 标记没人改写, 也不列进 ``_voided_witness_marks``."""
+        frozen = set(result.frozen_sites)
+        out: dict[str, dict[str, Any]] = {}
+        for key, snap in old_raw.items():
+            if key in result.raw or key in result.identity_raw or base_site(key) not in frozen:
+                continue
+            mark = snap.get(IDENTITY_MARK) if isinstance(snap, Mapping) else None
+            if (
+                isinstance(mark, Mapping)
+                and mark.get("state") in ("excluded", "held")
+                and is_nfo_tainted_mark(mark)
+                and not is_nfo_witness_mark(mark)
+            ):
+                out[key] = {**snap, IDENTITY_MARK: without_nfo_witness(mark)}
+        return out
 
     @staticmethod
     def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult, *, rejudged: bool = False) -> dict[str, str]:
