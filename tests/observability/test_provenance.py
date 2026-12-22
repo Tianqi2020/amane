@@ -11,6 +11,7 @@ from amane.config import HotSettings
 from amane.observability.provenance import (
     STAGE_RULES,
     ProvenanceStage,
+    StageJudge,
     changed_keys,
     fingerprint_of,
     snapshots,
@@ -75,8 +76,8 @@ CASES: list[tuple[str, dict[tuple[str, ...], Any], set[ProvenanceStage]]] = [
     ("水印开关", {("watermark", "enabled"): True}, {S.IMAGES}),
     ("刮削不再超分, 超分阈值不进指纹", {("sr", "max_dim_threshold"): 800}, set()),
     ("超分并发不进指纹", {("sr", "concurrency"): 4}, set()),
-    ("旧 NFO 把握度", {("nfo_import", "min_confidence"): 0.5}, {S.LEGACY_NFO}),
-    ("旧 NFO 裁决模型", {("nfo_import", "model"): "m2"}, {S.LEGACY_NFO}),
+    ("裁决把握度不进指纹", {("nfo_import", "min_confidence"): 0.5}, set()),
+    ("裁决模型不进指纹", {("nfo_import", "model"): "m2"}, set()),
     ("旧 NFO 限速不进指纹", {("nfo_import", "rate_limit"): 9.0}, set()),
     ("旧 NFO 自动读取不进指纹", {("nfo_import", "auto_on_scrape"): True}, set()),
     ("NFO 分级", {("nfo", "mpaa"): "R18"}, {S.NFO_WRITE}),
@@ -112,10 +113,10 @@ def test_rotating_a_secret_keeps_fingerprints(patch: dict[tuple[str, ...], Any])
 
 
 def test_configuring_a_secret_changes_the_owning_stage() -> None:
-    """密钥从无到有: 翻译 / 旧 NFO 裁决原先不可用, 之后可用, 该步骤的结果会变."""
+    """密钥从无到有: 翻译原先不可用, 之后可用, 该步骤的结果会变; 裁决的密钥不属于任何步骤."""
     base = HotSettings()
     assert _changed_stages(base, _with({("llm", "api_key"): "k"}, base)) == {S.TRANSLATE}
-    assert _changed_stages(base, _with({("nfo_import", "api_key"): "k"}, base)) == {S.LEGACY_NFO}
+    assert _changed_stages(base, _with({("nfo_import", "api_key"): "k"}, base)) == set()
 
 
 def test_fingerprint_is_stable_and_twelve_hex() -> None:
@@ -171,6 +172,67 @@ def test_changed_keys_reports_leaf_paths() -> None:
     assert changed_keys(old, new) == ["llm.model", "scraping.field_language.title"]
     assert changed_keys(old, old) == []
     assert changed_keys({"a": 1}, {"b": 2}) == ["a", "b"]
+
+
+_CUSTOM = _with(
+    {
+        ("llm", "model"): "claude-opus-5-5",
+        ("llm", "field_prompts"): {"title": "直译"},
+        ("scraping", "field_blacklist"): {"title": ["javdb"]},
+        ("unmask", "maker_masks"): False,
+    }
+)
+
+JUDGED: list[tuple[str, ProvenanceStage, dict[str, Any], dict[tuple[str, ...], Any], list[str]]] = [
+    # (说明, 步骤, 记录里要改的键 (None = 当时没有这个键), 之后改的设置, 算「改过」的路径)
+    ("什么都没改", S.TRANSLATE, {}, {}, []),
+    ("同一档型号升级", S.TRANSLATE, {}, {("llm", "model"): "claude-opus-5-6"}, []),
+    ("改成最新型号的写法", S.TRANSLATE, {}, {("llm", "model"): "claude-opus-latest"}, []),
+    ("换了一档", S.TRANSLATE, {}, {("llm", "model"): "claude-sonnet-5-6"}, ["llm.model"]),
+    ("换成别家模型", S.TRANSLATE, {}, {("llm", "model"): "qwen3:14b"}, ["llm.model"]),
+    ("新增的设置仍是默认值", S.TRANSLATE, {"llm.english_model": None}, {}, []),
+    (
+        "新增的设置已改成别的值",
+        S.TRANSLATE,
+        {"llm.english_model": None},
+        {("llm", "english_model"): "m"},
+        ["llm.english_model"],
+    ),
+    ("新增的设置早先就不是默认值", S.AGGREGATE, {"unmask.maker_masks": None}, {}, ["unmask.maker_masks"]),
+    ("程序删掉的设置", S.AGGREGATE, {"unmask.retired_option": True}, {}, []),
+    ("程序删掉的站点", S.AGGREGATE, {"scraping.site_config.retired.base_url": "https://x.test"}, {}, []),
+    ("固定键字典里不再有的键", S.AGGREGATE, {"scraping.content_routes.retired": ["dmm"]}, {}, []),
+    ("离开步骤表的设置", S.LEGACY_NFO, {"nfo_import.model": "m", "nfo_import.order_fields": ["title"]}, {}, []),
+    (
+        "用户删掉自己加的提示词",
+        S.TRANSLATE,
+        {},
+        {("llm", "field_prompts"): {}},
+        ["llm.field_prompts.title"],
+    ),
+    (
+        "用户删掉自己加的排除规则",
+        S.AGGREGATE,
+        {},
+        {("scraping", "field_blacklist"): {"plot": ["dmm"]}},
+        ["scraping.field_blacklist.plot", "scraping.field_blacklist.title"],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("stage", "recorded_patch", "patch", "expected"), [c[1:] for c in JUDGED], ids=[c[0] for c in JUDGED]
+)
+def test_judge_counts_only_changes_that_affect_results(
+    stage: ProvenanceStage, recorded_patch: dict[str, Any], patch: dict[tuple[str, ...], Any], expected: list[str]
+) -> None:
+    recorded = dict(snapshots(_CUSTOM, [stage])[stage].values)
+    for key, value in recorded_patch.items():
+        if value is None:
+            del recorded[key]
+        else:
+            recorded[key] = value
+    assert StageJudge(_with(patch, _CUSTOM)).affecting_keys(stage, recorded) == expected
 
 
 def test_snapshot_subset() -> None:

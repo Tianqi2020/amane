@@ -28,6 +28,7 @@ import {
   SERIES_PAGE_SIZE,
   useSeriesCatalogList,
 } from "@/components/series/use-series-catalog-list";
+import { tabView } from "@/lib/last-view";
 import { useFromHere } from "@/lib/origin";
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
@@ -94,11 +95,13 @@ function SeriesGapsPage() {
       <PageHeader title={t("title")} description={t("description")} />
       <Tabs
         value={tab}
-        onChange={(value) =>
+        onChange={(value) => {
+          const next = value === "subscriptions" || value === "new" ? value : undefined;
+          // 各页签的筛选与排序各记各的, 换过去时带上那边上次的.
           void navigate({
-            search: { tab: value === "subscriptions" || value === "new" ? value : undefined },
-          })
-        }
+            search: { ...tabView("/series-gaps", next ?? "overview"), tab: next },
+          });
+        }}
       >
         <ScrollTabsList>
           <Tabs.Tab value="overview">{t("tabs.overview")}</Tabs.Tab>

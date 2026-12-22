@@ -12,7 +12,7 @@ import {
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { useLocalPref } from "@/lib/ui-prefs";
+import { useVisitText } from "@/lib/ui-prefs";
 import { useTranslation } from "react-i18next";
 import {
   listTagTranslationsOptions,
@@ -30,6 +30,7 @@ import { useLocalSort } from "@/lib/table-sort";
 const PAGE_SIZE = 20;
 // (fork) 排序字段即接口的 TagTranslationSortField; 服务端分页, 排序交给接口.
 type SortField = TagTranslationSortField;
+const SORT_FIELDS: readonly SortField[] = ["source", "translated", "manual"];
 
 function TranslationRow({ item }: { item: TagTranslationItem }) {
   const { t } = useTranslation(["metadata", "common"]);
@@ -272,9 +273,9 @@ export function LeftoverButtons() {
 /** 译名表本体 (标签管理的「译名」页签). 维护动作在「维护」页签. */
 export function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
-  const [search, setSearch] = useLocalPref("tag.translation.search", ""); // (fork) 搜索词刷新后还在
+  const [search, setSearch] = useVisitText("tag.translation.search"); // (fork) 搜索词刷新后还在, 离开后清空
   const [page, setPage] = useState(1);
-  const { sortBy, order, onSort: toggleSort } = useLocalSort<SortField>();
+  const { sortBy, order, onSort: toggleSort } = useLocalSort("tag.translation", SORT_FIELDS);
   const onSort = (field: SortField) => {
     toggleSort(field);
     setPage(1);

@@ -95,6 +95,30 @@ async def test_stale_list_reports_changed_keys(client: AsyncClient, app: FastAPI
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_model_version_upgrade_is_not_a_settings_change(
+    client: AsyncClient, app: FastAPI, repo: Repository
+) -> None:
+    """换型号版本、改裁决用的模型都不算「受影响的片」; 换别家模型仍算, 且「全部重做」只选到它们."""
+    for body in ({"llm": {"model": "claude-opus-5-5"}}, {"nfo_import": {"model": "claude-opus-5-5"}}):
+        assert (await client.patch("config", json=body)).status_code == 200
+    await _seed(app, repo, "ABC-001", list(ProvenanceStage), code=code_version())
+
+    upgraded = {"llm": {"model": "claude-opus-latest"}, "nfo_import": {"model": "claude-sonnet-latest"}}
+    assert (await client.patch("config", json=upgraded)).status_code == 200
+    body = (await client.get("provenance/summary")).json()
+    assert {i["stage"]: i["stale_settings"] for i in body["stages"]} == dict.fromkeys(
+        (stage.value for stage in ProvenanceStage), 0
+    )
+    assert (await client.get("provenance/stale", params={"stage": "translate"})).json()["total"] == 0
+    redo = await client.post("provenance/redo", json={"stage": "translate", "all_stale": True})
+    assert redo.json()["requested"] == 0
+
+    assert (await client.patch("config", json={"llm": {"model": "qwen3:14b"}})).status_code == 200
+    body = (await client.get("provenance/stale", params={"stage": "translate"})).json()
+    assert [item["changed_keys"] for item in body["items"]] == [["llm.model"]]
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     "params",
     [

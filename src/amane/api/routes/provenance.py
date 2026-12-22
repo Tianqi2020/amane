@@ -9,7 +9,7 @@ from starlette.status import HTTP_202_ACCEPTED
 from ...build_info import code_version
 from ...db.models import SortOrder
 from ...db.review_sort import StaleProvenanceSortField
-from ...observability.provenance import ProvenanceStage, changed_keys, snapshots
+from ...observability.provenance import ProvenanceStage, StageJudge
 from ..deps import ConfigDep, RepoDep
 from ..models.provenance import (
     ProvenanceRedoRequest,
@@ -19,16 +19,18 @@ from ..models.provenance import (
     StaleProvenanceItem,
     StaleProvenanceResponse,
 )
-from ..support.provenance_redo import redo_stage
+from ..support.provenance_redo import redo_stage, stale_fingerprints
 
 router = APIRouter(prefix="/provenance", tags=["provenance"])
 
 
 @router.get("/summary")
 async def provenance_summary(repo: RepoDep, config: ConfigDep) -> ProvenanceSummaryResponse:
-    current = snapshots(config.hot)
+    judge = StageJudge(config.hot)
     version = code_version()
-    counts = await repo.provenance_counts({stage.value: snap.fingerprint for stage, snap in current.items()}, version)
+    counts = await repo.provenance_counts(
+        {stage.value: await stale_fingerprints(repo, judge, stage) for stage in judge.current}, version
+    )
     return ProvenanceSummaryResponse(
         code_version=version,
         total=counts.total,
@@ -42,7 +44,7 @@ async def provenance_summary(repo: RepoDep, config: ConfigDep) -> ProvenanceSumm
                 stale_settings=counts.stages[stage.value].stale_settings,
                 stale_code=counts.stages[stage.value].stale_code,
             )
-            for stage, snap in current.items()
+            for stage, snap in judge.current.items()
         ],
     )
 
@@ -57,14 +59,14 @@ async def stale_provenance(
     sort: StaleProvenanceSortField | None = None,  # (fork)
     order: SortOrder | None = None,  # (fork)
 ) -> StaleProvenanceResponse:
-    """该步骤记录的指纹与当前不同的影片, 按影片 id 升序."""
-    current = snapshots(config.hot, [stage])[stage]
+    """该步骤记录的设置与当前不同、且会影响结果的影片, 按影片 id 升序."""
+    judge = StageJudge(config.hot)
     rows, total = await repo.list_stale_provenance(
-        stage.value, current.fingerprint, limit=limit, offset=offset, sort=sort, order=order
+        stage.value, await stale_fingerprints(repo, judge, stage), limit=limit, offset=offset, sort=sort, order=order
     )
     return StaleProvenanceResponse(
         stage=stage,
-        fingerprint=current.fingerprint,
+        fingerprint=judge.current[stage].fingerprint,
         total=total,
         items=[
             StaleProvenanceItem(
@@ -74,7 +76,7 @@ async def stale_provenance(
                 recorded_at=datetime.fromisoformat(row.recorded_at) if row.recorded_at else None,
                 task_id=row.task_id,
                 code_version=row.code_version,
-                changed_keys=changed_keys(row.values, current.values),
+                changed_keys=judge.affecting_keys(stage, row.values),
             )
             for row in rows
         ],
@@ -87,8 +89,8 @@ async def redo_provenance_stage(
 ) -> ProvenanceRedoResponse:
     """只重做一个步骤: 为选中的影片 (或该步骤设置已过期的全部影片) 派发任务; 步骤与任务的对应见 ``api/support/provenance_redo.py``."""
     if body.all_stale:
-        current = snapshots(config.hot, [body.stage])[body.stage]
-        ids = await repo.list_stale_provenance_ids(body.stage.value, current.fingerprint)
+        stale = await stale_fingerprints(repo, StageJudge(config.hot), body.stage)
+        ids = await repo.list_stale_provenance_ids(body.stage.value, stale)
     else:
         ids = body.metadata_ids
     out = await redo_stage(repo, body.stage, ids)

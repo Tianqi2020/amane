@@ -1778,7 +1778,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used for rulings; used when the ruling method is API, always used for facet dedup"
+        "description": "Model used for adjudication by both request methods, and for facet deduplication. Pick \"Latest Opus\" etc. so new models need no change here"
       },
       "rate_limit": {
         "label": "Requests per second",
@@ -2450,7 +2450,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used for translation; must exist on the server (e.g. an Ollama model tag)"
+        "description": "Model used for translation; must exist on the server (for example an Ollama model tag). With the Anthropic API type you can pick \"Latest Opus\" etc."
       },
       "english_model": {
         "label": "Model for English source",
@@ -2559,7 +2559,7 @@
       },
       "model": {
         "label": "Model",
-        "description": "Model used by the agent"
+        "description": "Model used by the agent. With the Anthropic API type you can pick \"Latest Opus\" etc., so new models need no change here"
       },
       "thinking": {
         "label": "Default Thinking Level",
@@ -4342,5 +4342,11 @@
         "hint": "The player panel on a title's detail page that streams the video."
       }
     }
+  },
+  "modelField": {
+    "latest": "Latest {{line}}",
+    "byClaudeCode": "Always uses the newest {{line}}, chosen by the local Claude Code; update Claude Code when a new model comes out",
+    "byApi": "Always uses the newest {{line}}; the Anthropic API is asked every 6 hours which model that is",
+    "unsupported": "The current API type does not understand this name: switch to the Anthropic API or enter an exact model name"
   }
 }

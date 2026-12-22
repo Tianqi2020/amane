@@ -54,6 +54,7 @@ export function DownloadBadge({
               void navigate({
                 to: "/forum-links",
                 search: { tab: "links", number },
+                state: { lastView: "arrive" },
               })
           : undefined
       }

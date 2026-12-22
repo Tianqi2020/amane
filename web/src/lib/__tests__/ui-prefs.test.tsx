@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { useLocalEnumPref, useLocalPref } from "@/lib/ui-prefs";
+import { useLocalSort } from "@/lib/table-sort";
+import { useLocalEnumPref, useLocalPref, useVisitText } from "@/lib/ui-prefs";
 
 function Probe() {
   const [on, setOn] = useLocalPref("test.flag", false);
@@ -22,7 +23,10 @@ function EnumProbe() {
   );
 }
 
-beforeEach(() => window.localStorage.clear());
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
 afterEach(cleanup);
 
 describe("ui-prefs: 个人偏好重新挂载后仍在", () => {
@@ -55,5 +59,66 @@ describe("ui-prefs: 个人偏好重新挂载后仍在", () => {
     window.localStorage.setItem("amane.pref.test.scope", JSON.stringify("gone"));
     render(<EnumProbe />);
     expect(screen.getByTestId("scope").textContent).toBe("all");
+  });
+});
+
+function VisitProbe() {
+  const [text, setText] = useVisitText("test.search");
+  return (
+    <button onClick={() => setText("abc")} data-testid="text">
+      {text}
+    </button>
+  );
+}
+
+describe("useVisitText: 刷新后还在, 离开后清空", () => {
+  it("卸载 (离开这块界面) 后再进来是空的", async () => {
+    const first = render(<VisitProbe />);
+    await act(async () => screen.getByTestId("text").click());
+    expect(screen.getByTestId("text").textContent).toBe("abc");
+    first.unmount();
+    render(<VisitProbe />);
+    expect(screen.getByTestId("text").textContent).toBe("");
+  });
+
+  it("刷新 (没有卸载, 存储里还有) 后还在", async () => {
+    render(<VisitProbe />);
+    await act(async () => screen.getByTestId("text").click());
+    const kept = window.sessionStorage.getItem("amane.pref.test.search");
+    cleanup();
+    window.sessionStorage.setItem("amane.pref.test.search", kept ?? "");
+    render(<VisitProbe />);
+    expect(screen.getByTestId("text").textContent).toBe("abc");
+  });
+});
+
+const SORTABLE = ["name", "size"] as const;
+
+function SortProbe() {
+  const { sortBy, order, onSort } = useLocalSort("test.table", SORTABLE);
+  return (
+    <button onClick={() => onSort("size")} data-testid="sort">
+      {`${sortBy ?? "-"} ${order ?? "-"}`}
+    </button>
+  );
+}
+
+describe("useLocalSort: 小表的排序下次打开沿用", () => {
+  it("升序 → 降序 → 取消, 每一步重新挂载后都还在", async () => {
+    for (const want of ["size asc", "size desc", "- -"]) {
+      const { unmount } = render(<SortProbe />);
+      await act(async () => screen.getByTestId("sort").click());
+      expect(screen.getByTestId("sort").textContent).toBe(want);
+      unmount();
+      const again = render(<SortProbe />);
+      expect(screen.getByTestId("sort").textContent).toBe(want);
+      again.unmount();
+    }
+  });
+
+  it.each(["gone:asc", ":", "size", "{"])("存的值不认得 (%s) → 列不在就不排", (raw) => {
+    window.localStorage.setItem("amane.pref.sort.test.table", JSON.stringify(raw));
+    render(<SortProbe />);
+    expect(screen.getByTestId("sort").textContent).toBe(raw === "size" ? "size asc" : "- -");
   });
 });

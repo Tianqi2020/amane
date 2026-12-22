@@ -14,6 +14,7 @@ import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { SettingsLink } from "@/components/common/settings-link";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { CLOUD115_CATEGORIES, CLOUD115_PLAN_VIEWS } from "@/lib/exhaustive-maps";
+import { tabView } from "@/lib/last-view";
 import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
 const TABS = ["overview", "plan", "files", "batches"] as const;
@@ -70,6 +71,7 @@ function Cloud115Page() {
             q: undefined,
             category: undefined,
             state: undefined,
+            ...tabView("/cloud115", next), // 那个页签自己上次的筛选
           });
         }}
       >

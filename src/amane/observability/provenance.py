@@ -16,6 +16,11 @@
 - ``scraping.keep_existing_images`` 与 ``nfo.series_folder_check|duplicate_check|gate_disabled_kinds|backup_existing``: 只决定整理是否执行,
   不决定写出什么.
 - ``nfo_import.auto_on_scrape``: 决定本次是否进入旧 NFO 导入, 步骤一旦记录, 它必然已生效.
+- 裁决用的大模型 (``nfo_import.*`` 其余各项): 旧 NFO 只在网上没有值时兜底, 不问大模型; 别处的裁决答复有留存
+  (``llm/rulings.py``), 换型号不改变已有结果, 要重判走审核页「重试」.
+
+「设置已更改」只回答用户改没改过会影响结果的设置, 以下差别不算 (``affecting_keys``): 程序升级新增的设置仍是默认值,
+程序删掉的设置, 离开了 ``STAGE_RULES`` 的设置, 同一档 Claude 型号之间的版本升级.
 """
 
 from __future__ import annotations
@@ -26,6 +31,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel
+
+from ..utils.claude_models import model_line
 from .redact import redact_hot
 
 if TYPE_CHECKING:
@@ -95,15 +103,8 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "scraping.jpeg_quality",
         "watermark",
     ),
-    ProvenanceStage.LEGACY_NFO: (
-        "nfo_import.llm_enabled",
-        "nfo_import.provider",
-        "nfo_import.api_key",
-        "nfo_import.api_type",
-        "nfo_import.base_url",
-        "nfo_import.model",
-        "nfo_import.min_confidence",
-    ),
+    # 旧 NFO 兜底没有可调的设置, 只记代码版本.
+    ProvenanceStage.LEGACY_NFO: (),
     ProvenanceStage.NFO_WRITE: (
         "nfo.tags",
         "nfo.write_set",
@@ -112,6 +113,9 @@ STAGE_RULES: dict[ProvenanceStage, tuple[str, ...]] = {
         "nfo.mpaa",
     ),
 }
+
+_MODEL_PATHS = frozenset({"llm.model", "llm.english_model"})
+"""值是模型名的路径: 比较时同一档 Claude 型号视为相同."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +172,75 @@ def snapshots(
 def changed_keys(recorded: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
     """两份设置值中取值不同 (含一侧缺失) 的叶子路径, 升序."""
     return sorted(key for key in recorded.keys() | current.keys() if recorded.get(key) != current.get(key))
+
+
+def _covered(path: str, rules: Iterable[str]) -> bool:
+    """叶子路径 ``path`` 落在某条规则 (写法同 ``STAGE_RULES``) 之下."""
+    parts = path.split(".")
+    for rule in rules:
+        segments = rule.split(".")
+        if len(segments) <= len(parts) and all(
+            segment == "*" or part in segment.split("|") for segment, part in zip(segments, parts, strict=False)
+        ):
+            return True
+    return False
+
+
+def _keys_are_fixed(extra: object) -> bool:
+    """字段的 schema 扩展是否声明了固定键 (``x-frozen-keys``); 扩展可以是字典或改写 schema 的函数."""
+    if callable(extra):
+        probe: dict[str, Any] = {}
+        extra(probe)
+        extra = probe
+    return isinstance(extra, dict) and extra.get("x-frozen-keys") is True
+
+
+def _still_a_setting(hot: HotSettings, path: str) -> bool:
+    """当前设置里取不到的 ``path`` 是用户自己删的 (可增减键的字典) 还是程序删的 (模型字段、固定键的字典); 前者为真."""
+    node: object = hot
+    fixed = False
+    for part in path.split("."):
+        if isinstance(node, BaseModel):
+            info = type(node).model_fields.get(part)
+            if info is None:
+                return False
+            fixed = _keys_are_fixed(info.json_schema_extra)
+            node = dict(node)[part]
+        elif isinstance(node, dict):
+            if part not in node:
+                return not fixed
+            node = node[part]
+            fixed = False
+        else:
+            break
+    return True
+
+
+class StageJudge:
+    """拿当前设置判断记录里的设置值算不算「改过」. 口径见模块说明; 比较只看值, 不看指纹 (指纹相同则值必相同)."""
+
+    def __init__(self, hot: HotSettings) -> None:
+        self._hot = hot
+        self._defaults = snapshots(type(hot)())
+        self.current = snapshots(hot)
+
+    def affecting_keys(self, stage: ProvenanceStage, recorded: Mapping[str, Any]) -> list[str]:
+        """记录时与当前取值不同、且会影响结果的叶子路径, 升序."""
+        current = self.current[stage].values
+        defaults = self._defaults[stage].values
+        out: list[str] = []
+        for key in changed_keys(recorded, current):
+            if key not in recorded:
+                changed = key not in defaults or current[key] != defaults[key]
+            elif key not in current:
+                changed = _covered(key, STAGE_RULES[stage]) and _still_a_setting(self._hot, key)
+            elif key in _MODEL_PATHS:
+                changed = model_line(str(recorded[key] or "")) != model_line(str(current[key] or ""))
+            else:
+                changed = True
+            if changed:
+                out.append(key)
+        return out
 
 
 def changed_paths(old: HotSettings, new: HotSettings, scopes: Iterable[str]) -> list[str]:

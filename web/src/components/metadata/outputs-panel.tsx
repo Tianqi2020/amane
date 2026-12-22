@@ -53,7 +53,7 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
     }),
     retry: false,
   });
-  const { sortBy, order, onSort } = useLocalSort<SortField>();
+  const { sortBy, order, onSort } = useLocalSort("outputs", SORT_FIELDS);
   const rawItems = data?.items ?? [];
   const items = useSortedRows(rawItems, SORT_ACCESSORS, sortBy, order);
   if (items.length === 0) return null;

@@ -1,7 +1,7 @@
 /**
  * 侧栏列表按钮的默认参数.
  *
- * 默认只在从侧栏进入时注入 URL: 侧栏条目按各自的 search schema 构造 search. URL 仍是列表态的唯一
+ * 默认只在进入页面时补进 URL (侧栏条目自己带上; (fork) 其它入口与新标签页由 `lib/last-view.ts` 补). URL 仍是列表态的唯一
  * 事实来源, 页面内修改或清除筛选不会被默认重新写入, 因此默认不需要表示「本次已清空」的哨兵值.
  *
  * 白名单排除当次浏览的临时态: 搜索词、页码、agent 深链, 以及订阅阅读器的去重开关; 订阅的寻址参数
@@ -117,7 +117,7 @@ export function withoutListDefault(
  * 侧栏条目的普通左键跳转.
  *
  * 列表条目要带上该页的默认参数, 而 Mantine 的多态 props 把 `component={Link}` 的 `search` 收窄成
- * `never`, 参数只能经路由跳转送入. 中键与修饰键直接返回, 由浏览器按链接地址打开 —— 该地址不带默认参数.
+ * `never`, 参数只能经路由跳转送入. 中键与修饰键直接返回, 由浏览器按链接地址打开; (fork) 新标签页载入时由 `lib/last-view.ts` 补上默认.
  */
 export function navItemClick(
   event: MouseEvent<HTMLElement>,

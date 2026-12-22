@@ -58,7 +58,6 @@ export function Cloud115FilesTab() {
   const rawCategory = useRawSearchValue("category");
   const category = CLOUD115_CATEGORIES.find((item) => item === rawCategory);
   const [search] = useDebouncedValue(text.trim(), 300);
-  const [filterOpen, setFilterOpen] = useState(false);
   const [claiming, setClaiming] = useState<Cloud115FileItem | null>(null);
 
   const query = useQuery({
@@ -76,6 +75,7 @@ export function Cloud115FilesTab() {
   });
   const data = query.data;
   const filtered = category !== undefined || text !== "" || state !== "all";
+  const [filterOpen, setFilterOpen] = useState(filtered); // 带着上次的筛选进来时直接展开, 看得见才清得掉
   const clear = () =>
     patch({ category: undefined, q: undefined, state: undefined, page: undefined });
 
