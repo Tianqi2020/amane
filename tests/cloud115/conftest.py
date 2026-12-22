@@ -1,0 +1,14 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest_asyncio
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+@pytest_asyncio.fixture
+async def holds_ready(repo: Repository) -> None:
+    """「暂停处理」清单已导入, 没有要暂停的: 否则整理清单算不出, 也不执行."""
+    await repo.initialize_processing_holds()

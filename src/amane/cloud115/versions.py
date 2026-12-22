@@ -1,0 +1,205 @@
+"""版本文件夹 (纯函数): 番号文件夹里按来源、破解模型、是否转码再分一层, 如 ``DMM-原版`` / ``DMM-NAS版`` / ``AI破解-L2DX版``.
+
+来源与破解模型登记在设置 (``cloud115.sources`` / ``crack_models``). 一个文件属于哪个版本, 取第一个能定的:
+
+1. 用户给这个文件选的;
+2. 文件名里的破解 / 流出标记;
+3. 从最近的文件夹往上逐级看: 用户给文件夹定的 (``cloud115.folder_rules``) → 名字就是版本文件夹 → 名字里有识别词.
+   同一级命中几个不同的来源时不猜, 按定不了处理. 凭识别词认出来源时, 同级或再往上有破解 / 流出的识别词就以那个为准.
+
+看的是文件**原来**的路径 (归档前的, 见 ``Cloud115Mark.origin``): 归档后原文件夹名已不在路径里. 设置改了以后按原路径重算, 已归档的随之换位置.
+转码后的文件 (文件夹规则标明) 不看识别词: 它所在的文件夹说的是媒体库分类, 不是来源.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
+
+from ..parsing import Mosaic
+from ..parsing.file_info import parse_file_info
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from ..config.manager import Cloud115Config
+
+SEPARATOR = "-"
+"""文件夹名与重新打包后的文件名各部分之间的分隔符. 115 搜索要求写法与名字一致 (「_」或连写搜不到「-」连的), 因此全部用同一个, 与番号里的相同."""
+TRANSCODED_LABEL = "NAS版"
+"""由原档转码来的 (本机 / NAS 上播放用的那份)."""
+CRACKED = "破解"
+"""破解, 不知道用的哪个模型."""
+AI_CRACKED = "AI破解"
+LEAKED = "无码流出"
+SUBTITLE = "字幕"
+"""单独存放的字幕. 与 ``CRACKED`` / ``LEAKED`` 一样按登记表里的名字对上, 登记表里删掉就不再认."""
+UNKNOWN_SELLER = "未知卖家"
+
+_FC2_FOLDER = re.compile(r"FC2", re.IGNORECASE)
+_FC2_NUMBER = re.compile(r"\d{5,}")
+
+
+@lru_cache(maxsize=65536)
+def _mosaic(stem: str) -> Mosaic | None:
+    return parse_file_info(text=stem).mosaic
+
+
+def _word_pattern(word: str) -> re.Pattern[str]:
+    """识别词的匹配: 不分大小写; 词的两端是字母数字时不匹配更长的英文词, 后面紧跟「-数字」(番号, 如 LADA-012) 时也不算."""
+    text = re.escape(word.casefold())
+    left = r"(?<![a-z0-9])" if word[:1].isascii() and word[:1].isalnum() else ""
+    right = r"(?![a-z0-9])(?![-_]?\d{2,5}(?![a-z0-9]))" if word[-1:].isascii() and word[-1:].isalpha() else ""
+    if not right and word[-1:].isascii() and word[-1:].isalnum():
+        right = r"(?![a-z0-9])"
+    return re.compile(f"{left}{text}{right}")
+
+
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    name: str
+    """手动选择与文件夹规则里存的就是它."""
+    original: str
+    transcoded: str
+    rank: int
+    patterns: tuple[tuple[int, re.Pattern[str]], ...]
+    """(词长, 匹配)."""
+
+    def hit(self, text: str) -> int:
+        """命中的最长识别词的长度; 0 = 没命中."""
+        return max((length for length, pattern in self.patterns if pattern.search(text)), default=0)
+
+
+@dataclass(frozen=True, slots=True)
+class Version:
+    name: str
+    folder: str
+    transcoded: bool
+    rank: int
+    """登记表里的次序: 内容完全相同的几份, 留次序靠前的."""
+
+
+def _patterns(words: Iterable[str]) -> tuple[tuple[int, re.Pattern[str]], ...]:
+    return tuple((len(word), _word_pattern(word)) for word in words)
+
+
+def _entries(cfg: Cloud115Config) -> list[_Entry]:
+    entries: list[_Entry] = []
+
+    def add(name: str, original: str, transcoded: str, words: Iterable[str]) -> None:
+        entries.append(_Entry(name, original, transcoded, len(entries), _patterns(words)))
+
+    for source in cfg.sources:
+        original = SEPARATOR.join(part for part in (source.name, source.label) if part)
+        add(source.name, original, f"{source.name}{SEPARATOR}{TRANSCODED_LABEL}", source.words)
+    for model in cfg.crack_models:
+        base = f"{AI_CRACKED}{SEPARATOR}{model.name}"
+        add(base, f"{base}版", f"{base}{SEPARATOR}{TRANSCODED_LABEL}", (model.name, *model.words))
+    add(CRACKED, f"{CRACKED}版", f"{CRACKED}{SEPARATOR}{TRANSCODED_LABEL}", (CRACKED,))
+    return entries
+
+
+class Versions:
+    def __init__(self, entries: Iterable[_Entry], rules: dict[str, tuple[str, bool]]) -> None:
+        self._entries = {entry.name: entry for entry in entries}
+        self._cracks = [e for e in self._entries.values() if e.name.startswith(f"{AI_CRACKED}{SEPARATOR}")]
+        self._contents = [*self._cracks, *(e for name in (CRACKED, LEAKED) if (e := self._entries.get(name)))]
+        self._folders = {e.original.casefold(): (e, False) for e in self._entries.values()} | {
+            e.transcoded.casefold(): (e, True) for e in self._entries.values()
+        }
+        self._rules = rules
+
+    @classmethod
+    def from_config(cls, cfg: Cloud115Config) -> Versions:
+        return cls(_entries(cfg), {rule.path: (rule.version, rule.transcoded) for rule in cfg.folder_rules})
+
+    @property
+    def names(self) -> list[str]:
+        """能手动选的版本, 按登记次序."""
+        return list(self._entries)
+
+    def _version(self, entry: _Entry, transcoded: bool) -> Version:
+        folder = entry.transcoded if transcoded else entry.original
+        return Version(name=entry.name, folder=folder, transcoded=transcoded, rank=entry.rank)
+
+    def named(self, name: str) -> Version | None:
+        entry = self._entries.get(name)
+        return self._version(entry, False) if entry is not None else None
+
+    def _by_words(self, text: str, entries: Iterable[_Entry]) -> tuple[_Entry | None, bool]:
+        """命中识别词的登记项, 词长的优先, 单说「破解」的让位给别的; 第二项为真 = 几个不同的项一样长, 定不了."""
+        folded = text.casefold()
+        hits = [(length, entry) for entry in entries if (length := entry.hit(folded))]
+        hits = [hit for hit in hits if hit[1].name != CRACKED] or hits
+        if not hits:
+            return None, False
+        longest = max(length for length, _ in hits)
+        best = [entry for length, entry in hits if length == longest]
+        return (best[0], False) if len(best) == 1 else (None, True)
+
+    def _by_file_name(self, name: str) -> _Entry | None:
+        stem = PurePosixPath(name).stem
+        mosaic = _mosaic(stem)
+        model, ambiguous = self._by_words(stem, self._cracks)
+        if model is not None:
+            return model
+        if mosaic is Mosaic.CRACKED or ambiguous:
+            return self._entries.get(CRACKED)
+        return self._entries.get(LEAKED) if mosaic is Mosaic.LEAKED else None
+
+    def crack_model(self, parts: Iterable[str]) -> str | None:
+        """路径各级名字 (文件名去掉扩展名, 由近到远) 里写着哪个破解模型; 没有或分不清为空."""
+        for part in parts:
+            entry, ambiguous = self._by_words(part, self._cracks)
+            if entry is not None:
+                return entry.name.removeprefix(f"{AI_CRACKED}{SEPARATOR}")
+            if ambiguous:
+                return None
+        return None
+
+    def is_transcoded(self, path: str) -> bool:
+        """在标明「转码后」的文件夹里, 或在转码后的版本文件夹里."""
+        folders = path.split("/")[1:-1]
+        if any(self._rules.get("/" + "/".join(folders[: i + 1]), ("", False))[1] for i in range(len(folders))):
+            return True
+        return bool(folders) and self._folders.get(folders[-1].casefold(), (None, False))[1]
+
+    def resolve(self, path: str, picked: str | None = None) -> Version | None:
+        """``path`` (归档前的完整路径) 上的文件属于哪个版本; 定不了为空."""
+        transcoded = self.is_transcoded(path)
+        if picked is not None and (entry := self._entries.get(picked)) is not None:
+            return self._version(entry, transcoded)
+        *folders, name = path.split("/")[1:]
+        entry = self._by_file_name(name) or self._by_folders(tuple(folders), transcoded)
+        return self._version(entry, transcoded) if entry is not None else None
+
+    def _by_folders(self, folders: tuple[str, ...], transcoded: bool) -> _Entry | None:
+        for depth in range(len(folders), 0, -1):
+            rule = self._entries.get(self._rules.get("/" + "/".join(folders[:depth]), ("", False))[0])
+            if rule is not None:
+                return rule
+            known = self._folders.get(folders[depth - 1].casefold())
+            if known is not None:
+                return known[0]
+            if transcoded:
+                continue
+            entry, ambiguous = self._by_words(folders[depth - 1], self._entries.values())
+            if entry is not None or ambiguous:
+                contents = (self._by_words(folder, self._contents)[0] for folder in reversed(folders[:depth]))
+                return next((content for content in contents if content is not None), entry)
+        return None
+
+    def seller(self, path: str) -> str | None:
+        """FC2 卖家: 名字带 FC2 的文件夹 (不是一部片的) 的下一级, 且它不是来源文件夹、不是番号文件夹."""
+        folders = path.split("/")[1:-1]
+        parents = [i for i, name in enumerate(folders) if _FC2_FOLDER.search(name) and not _FC2_NUMBER.search(name)]
+        if not parents or parents[0] + 1 >= len(folders):
+            return None
+        name = folders[parents[0] + 1]
+        if name == UNKNOWN_SELLER or name.casefold() in self._folders or _FC2_NUMBER.search(name):
+            return None
+        entry, ambiguous = self._by_words(name, self._entries.values())
+        return None if entry is not None or ambiguous else name

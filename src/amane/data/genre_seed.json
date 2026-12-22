@@ -2864,6 +2864,14 @@
   "reason": "版次标签: 合集 / 总集编 (标题有合集关键词且 4 小时以上, 程序自己写入, 不是来源站的分类)"
  },
  {
+  "alias": "AI破解",
+  "action": "keep",
+  "code": null,
+  "keep_name": "AI破解",
+  "confidence": 1.0,
+  "reason": "文件版本标签: 文件由登记过的 AI 模型破解 (程序自己写入, 不是来源站的分类)"
+ },
+ {
   "alias": "特典版",
   "action": "keep",
   "code": null,

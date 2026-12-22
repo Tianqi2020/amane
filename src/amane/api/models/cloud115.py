@@ -2,12 +2,14 @@
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ...cloud115.api import Cloud115LoginApp, Cloud115QrStatus
 from ...cloud115.classify import Cloud115Category
 from ...cloud115.plan import Cloud115PlanKind
+from ...config.manager import Cloud115FolderRule
 from ...db import TaskStatus
 from ...db.cloud115_models import Cloud115OpKind, Cloud115OpReason, Cloud115OpStatus
 from ...handlers import Cloud115ApplyResult, Cloud115ScanResult
@@ -120,6 +122,14 @@ class Cloud115QrState(BaseModel):
 
 class Cloud115ScanRequest(BaseModel):
     restart: bool = Field(default=False, description="丢下没做完的那次盘点 (在跑的先停下), 从根目录重新列")
+    only_new: bool = Field(default=False, description="只列还没列过的文件夹 (新加进范围的), 其余沿用上次的结果")
+    path: str | None = Field(default=None, max_length=1000, description="只重新列这个文件夹, 其余沿用上次的结果")
+
+    @model_validator(mode="after")
+    def _one_way(self) -> Self:
+        if sum((self.restart, self.only_new, self.path is not None)) > 1:
+            raise ValueError("从头盘点、只列新加的、只列一个文件夹只能选一种")
+        return self
 
 
 class Cloud115ScanStopRequest(BaseModel):
@@ -128,6 +138,7 @@ class Cloud115ScanStopRequest(BaseModel):
 
 class Cloud115ApplyRequest(BaseModel):
     kinds: list[Cloud115PlanKind] = Field(min_length=1)
+    until_done: bool = Field(default=False, description="一直做到清单做完, 不在每次的步数上限停下")
 
 
 class Cloud115TaskSubmitted(BaseModel):
@@ -154,6 +165,9 @@ class Cloud115FileItem(BaseModel):
     cd: int | None = None
     hold: bool
     verified: bool = Field(description="内容核实过: 在设置里标为核实过的文件夹或归档分组里, 或手动填过番号")
+    version: str | None = Field(default=None, description="版本文件夹名, 如「DMM-原版」; 空 = 定不了来源或不是影片")
+    picked_version: str | None = Field(default=None, description="用户给这个文件选的来源或破解模型")
+    origin: str | None = Field(default=None, description="归档前的路径; 没归档过为空")
     metadata_ids: list[int] = Field(default_factory=list, description="片库里同番号的条目")
     folder_url: str = Field(description="在 115 网页里打开所在文件夹")
 
@@ -169,6 +183,11 @@ class Cloud115FileAnnotation(BaseModel):
     )
     clear_manual: bool = Field(default=False, description="撤销手动认领, 回到程序认出的番号")
     hold: bool | None = Field(default=None, description="「不整理」标记; 不传不改")
+    version: str | None = Field(
+        default=None,
+        max_length=100,
+        description="来源或破解模型 (``/sources`` 的 ``choices``); 空串 = 不再手动选. 不传不改",
+    )
 
 
 class Cloud115PlanView(StrEnum):
@@ -177,7 +196,7 @@ class Cloud115PlanView(StrEnum):
     ORGANIZE_LIBRARY = "organize_library"
     ORGANIZE_OTHER = "organize_other"
     ORGANIZE_UNVERIFIED = "organize_unverified"
-    MULTI = "multi"
+    UNDECIDED = "undecided"
     BLOCKED = "blocked"
 
 
@@ -186,8 +205,8 @@ class Cloud115PlanReason(StrEnum):
     JUNK_KEYWORD = "junk_keyword"
     IDENTICAL = "identical"
     ORGANIZE = "organize"
-    MULTI = "multi"
-    """同一番号有几个不同的视频, 这一版不动 (留到片源取舍)."""
+    UNDECIDED = "undecided"
+    """核实过, 但定不了来源, 不动."""
     OCCUPIED = "occupied"
     """归档位置已有同名的别的文件."""
 
@@ -198,16 +217,42 @@ class Cloud115PlanItem(BaseModel):
     rule_value: str | None = Field(default=None, description="垃圾: 命中的扩展名或关键词")
     target_path: str | None = Field(default=None, description="归档后的路径 (归档 / 归档位置被占)")
     keeper_path: str | None = Field(default=None, description="完全相同的副本: 留下的那一份")
-    group: str | None = Field(default=None, description="多片源: 番号")
 
 
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
-    counts: dict[str, int] = Field(description="各类的项数: 五种整理 + multi (多片源番号数) + blocked + in_place")
+    unavailable: str | None = Field(default=None, description="现在算不出清单、也不能执行的原因")
+    counts: dict[str, int] = Field(
+        description="各类的项数: 五种整理 + undecided + blocked + in_place + paused (暂停处理的影片)"
+    )
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
     items: list[Cloud115PlanItem]
     total: int = Field(description="当前这一类的项数 (分页用)")
+
+
+class Cloud115VersionChoice(BaseModel):
+    name: str = Field(description="来源名, 或「AI破解-<模型名>」「破解」")
+    folder: str = Field(description="归档后的文件夹名")
+
+
+class Cloud115SourceFolder(BaseModel):
+    path: str
+    name: str
+    files: int = Field(description="里面 (含子文件夹) 的视频与压缩包数")
+    versions: dict[str, int] = Field(description="认出的版本文件夹名 → 文件数")
+    undecided: int = Field(description="来源可信、但定不了来源的文件数 (整理时不动)")
+    expandable: bool
+    rule: Cloud115FolderRule | None = Field(default=None, description="给这个文件夹定过的来源")
+
+
+class Cloud115Sources(BaseModel):
+    ready: bool = Field(description="盘点过")
+    choices: list[Cloud115VersionChoice]
+    folders: list[Cloud115SourceFolder]
+    total: int
+    undecided: int = Field(description="整个范围里定不了来源的文件数")
+    rules: list[Cloud115FolderRule] = Field(description="定过来源的全部文件夹 (改的时候整张表一起保存)")
 
 
 class Cloud115OpItem(BaseModel):

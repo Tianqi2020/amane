@@ -1,4 +1,4 @@
-"""影片在 115 归档文件夹里的位置 (纯函数): ``/<归档文件夹>/<分组>/<系列名或番号前缀>/<番号>``.
+"""影片在 115 归档文件夹里的位置 (纯函数): ``/<归档文件夹>/<分组>/<系列名、番号前缀或卖家>/<番号>``. 番号文件夹里再按版本分, 见 ``versions``.
 
 分组登记在设置 ``cloud115.archive_groups``, 按顺序取第一个符合的; 都不符合的 (多半是片库里没有、也查不到属于哪个系列的) 放 ``unsorted_folder``.
 位置只由条目的内容类型、2D / VR 与系列决定, 不看本机文件放在哪个媒体库. 没核实过的片 (``scope.Scope.verified``) 另放 ``unverified_folder``.
@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from ..crawlers.series_facets import WorkFormat
@@ -14,6 +15,7 @@ from ..organize.template import field_as_folder
 from ..parsing import ContentType, infer_content_type
 from .api import Cloud115GroupSplit, Cloud115SeriesRule
 from .classify import number_prefix
+from .versions import UNKNOWN_SELLER
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -33,6 +35,8 @@ class FilmFacts:
     """系列名; 空串 = 单集片, ``None`` = 不知道."""
     form: WorkFormat | None = None
     """2D 还是 VR; ``None`` = 不知道 (番号看不出来, 见 ``parsing.is_vr``)."""
+    seller: str | None = None
+    """FC2 卖家."""
 
 
 UNKNOWN_FILM = FilmFacts()
@@ -50,13 +54,20 @@ def film_facts(
         types = {film.content_type for film in members}
         series = {film.series for film in members}
         forms = {WorkFormat.VR if film.metadata_id in vr_films else WorkFormat.FLAT for film in members}
+        sellers = {film.studio for film in members if film.content_type is ContentType.FC2 and film.studio}
         facts[key] = FilmFacts(
             in_library=True,
             content_type=types.pop() if len(types) == 1 else None,
             series=series.pop() if len(series) == 1 else None,
             form=forms.pop() if len(forms) == 1 else None,
+            seller=sellers.pop() if len(sellers) == 1 else None,
         )
     return facts
+
+
+@lru_cache(maxsize=65536)
+def _content_type(number: str) -> ContentType:
+    return infer_content_type(number)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,12 +98,12 @@ class ArchiveLayout:
             ),
         )
 
-    def folders(self, number: str, facts: FilmFacts) -> tuple[str, ...]:
-        """这部片的文件夹, 从归档文件夹到番号逐级列出."""
+    def folders(self, number: str, facts: FilmFacts, seller: str | None = None) -> tuple[str, ...]:
+        """这部片的文件夹, 从归档文件夹到番号逐级列出. ``seller`` 是原来的文件夹名写的 FC2 卖家, 没有时用片库里的."""
         # 系列名里只有不能作文件夹名的字符时, 按不知道系列处理.
         series = field_as_folder(facts.series) or None if facts.series else facts.series
         film = number.upper()
-        content_type = facts.content_type or infer_content_type(number)
+        content_type = facts.content_type or _content_type(number)
         for group in self.groups:
             if group.types and content_type not in group.types:
                 continue
@@ -107,11 +118,20 @@ class ArchiveLayout:
                     middle = (series,) if series else ()
                 case Cloud115GroupSplit.PREFIX:
                     middle = (number_prefix(number),)
+                case Cloud115GroupSplit.SELLER:
+                    middle = (_seller_folder(seller, facts),)
                 case Cloud115GroupSplit.NONE:
                     middle = ()
             return (self.root, *group.folders, *middle, film)
         return (self.root, self.unsorted, number_prefix(number), film)
 
-    def unverified_folders(self, number: str) -> tuple[str, ...]:
+    def unverified_folders(self, number: str, facts: FilmFacts, seller: str | None = None) -> tuple[str, ...]:
         """没核实过的片: 不按系列分, 免得和核实过的混在一起."""
-        return (self.root, self.unverified, number_prefix(number), number.upper())
+        middle = (number_prefix(number),)
+        if (facts.content_type or _content_type(number)) is ContentType.FC2:
+            middle = (*middle, _seller_folder(seller, facts))
+        return (self.root, self.unverified, *middle, number.upper())
+
+
+def _seller_folder(seller: str | None, facts: FilmFacts) -> str:
+    return field_as_folder(seller or facts.seller or "") or UNKNOWN_SELLER

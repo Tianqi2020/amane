@@ -1,6 +1,12 @@
 // (fork) 选 115 上要整理的文件夹, 并标出内容核实过的. 存在设置 cloud115.include_paths / trusted_paths.
 import { Badge, Button, Checkbox, Group, Loader, Paper, Stack, Text, Title } from "@mantine/core";
-import { IconChevronDown, IconChevronRight, IconFolder, IconFolderCog } from "@tabler/icons-react";
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconFolder,
+  IconFolderCog,
+  IconRefresh,
+} from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,7 +32,7 @@ import {
   setIncluded,
   setTrusted,
 } from "./scope-selection";
-import { useRefreshCloud115 } from "./use-cloud115";
+import { useCloud115Tasks, useRefreshCloud115 } from "./use-cloud115";
 
 /** 文件夹列表现列自 115, 短时间内重复展开不再问. */
 const FOLDERS_STALE_MS = 5 * 60_000;
@@ -40,6 +46,10 @@ export function ScopeCard({ status }: { status: Cloud115Status }) {
     trusted: status.trusted_paths,
   };
   const busy = status.scanning || status.applying;
+  const { scan } = useCloud115Tasks();
+  // 只重新列一个文件夹: 其余沿用上次的结果, 所以要先有一次做完的盘点
+  const canRescan =
+    status.login != null && status.scan?.finished_at != null && !busy && !scan.isPending;
   return (
     <Paper withBorder radius="md" p="md">
       <Stack gap="sm">
@@ -67,7 +77,14 @@ export function ScopeCard({ status }: { status: Cloud115Status }) {
         ) : (
           <Stack gap={6} data-testid="cloud115-scope">
             {saved.include.map((path) => (
-              <ScopeRow key={path} path={path} saved={saved} unlisted={status.unlisted_paths} />
+              <ScopeRow
+                key={path}
+                path={path}
+                saved={saved}
+                unlisted={status.unlisted_paths}
+                canRescan={canRescan}
+                onRescan={() => scan.mutate({ body: { path } })}
+              />
             ))}
           </Stack>
         )}
@@ -86,10 +103,14 @@ function ScopeRow({
   path,
   saved,
   unlisted,
+  canRescan,
+  onRescan,
 }: {
   path: string;
   saved: ScopeSelection;
   unlisted: readonly string[];
+  canRescan: boolean;
+  onRescan: () => void;
 }) {
   const { t } = useTranslation("cloud115");
   const trusted = isCovered(saved.trusted, path);
@@ -118,6 +139,15 @@ function ScopeRow({
           {t("scope.unlisted")}
         </Badge>
       )}
+      <HintedActionIcon
+        size="sm"
+        variant="subtle"
+        label={t("scope.rescan", { name: path })}
+        disabled={!canRescan}
+        onClick={onRescan}
+      >
+        <IconRefresh size={14} />
+      </HintedActionIcon>
     </Group>
   );
 }

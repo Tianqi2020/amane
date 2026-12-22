@@ -46,6 +46,8 @@ class Cloud115GroupSplit(StrEnum):
 
     SERIES = "series"
     PREFIX = "prefix"
+    SELLER = "seller"
+    """按 FC2 卖家."""
     NONE = "none"
 
 

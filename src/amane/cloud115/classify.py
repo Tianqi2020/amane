@@ -10,6 +10,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
     from ..config.manager import Cloud115Config
+    from ..db.repos.cloud115 import FileRow
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"})
 ATTACHMENT_EXTENSIONS = frozenset({".torrent", ".txt", ".nfo", ".md5", ".sfv"})
@@ -27,6 +29,12 @@ ATTACHMENT_EXTENSIONS = frozenset({".torrent", ".txt", ".nfo", ".md5", ".sfv"})
 ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z", ".tar", ".gz", ".tgz"})
 _ARCHIVE_VOLUME = re.compile(r"\.(?:r\d{2,3}|\d{3}|z\d{2})$", re.IGNORECASE)
 """分卷压缩包的后续卷: ``.r00`` / ``.001`` / ``.z01``."""
+_SIDE_PACK = re.compile(r"\.(?:data|internal)(?:\.part\d+)?\.rar$", re.IGNORECASE)
+_RULES_VERSION = "2"
+"""改了 ``Classifier.classify`` 里写死的规则就加一, 已存的分类才会重算."""
+
+MAX_NAME_BYTES = 255
+"""115 文件名的上限 (UTF-8 字节数)."""
 
 _COPY_SUFFIX = re.compile(r"\s*[(（]\s*\d{1,3}\s*[)）]$")
 """115 给同名文件自动加的编号: 「名字(1)」「名字（2）」, 前面可能有空格."""
@@ -68,6 +76,7 @@ class Classifier:
         """规则的指纹: 规则变了, 已存的分类要重算."""
         text = "|".join(
             [
+                _RULES_VERSION,
                 ",".join(sorted(self.video_extensions)),
                 ",".join(sorted(self.subtitle_extensions)),
                 ",".join(sorted(self.junk_extensions)),
@@ -116,9 +125,16 @@ class Classifier:
             return Cloud115Category.IMAGE
         if ext in ATTACHMENT_EXTENSIONS:
             return Cloud115Category.ATTACHMENT
+        if is_side_pack(name):
+            return Cloud115Category.OTHER
         if ext in ARCHIVE_EXTENSIONS or _ARCHIVE_VOLUME.search(name):
             return Cloud115Category.ARCHIVE
         return Cloud115Category.OTHER
+
+
+def is_side_pack(name: str) -> bool:
+    """弃置时打的包 (元数据与附加内容), 不是影片."""
+    return _SIDE_PACK.search(name) is not None
 
 
 def normalize_extensions(values: Collection[str]) -> frozenset[str]:
@@ -162,6 +178,7 @@ match_key = library_key
 """番号的比对键 (与 ``javlibrary_sync.codes.fold_key``、``crawlers.parsing.fold_number`` 同口径)."""
 
 
+@lru_cache(maxsize=65536)
 def number_prefix(number: str) -> str:
     prefix = parse_file_info(text=number).prefix
     return (prefix or number.split("-", 1)[0]).upper()
@@ -178,7 +195,11 @@ def looks_truncated(name: str) -> bool:
     return stem.endswith("..") or name.endswith("..")
 
 
-def target_name(number: str, cd: int | None, original: str) -> str:
-    """归档后的文件名: ``<番号>[-CD<n>].<扩展名>``; 扩展名小写, 保留原扩展名."""
-    ext = PurePosixPath(original).suffix.lower()
-    return f"{number.upper()}{f'-CD{cd}' if cd else ''}{ext}"
+def archived_name(row: FileRow, number: str) -> str:
+    """归档后的文件名: 照旧; 名字里认不出番号 (或认出的不是它) 时在前面补上. 补上会超过 115 的上限就照旧."""
+    if row.number_from == "name" and row.number is not None and match_key(row.number) == match_key(number):
+        return row.name
+    if match_key(number) in match_key(row.name):
+        return row.name
+    name = f"{number.upper()} {row.name}"
+    return name if len(name.encode()) <= MAX_NAME_BYTES else row.name

@@ -7,13 +7,16 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.cloud115.classify import Classifier, match_key
+from amane.cloud115.holds import HoldsUnavailable
 from amane.cloud115.layout import ArchiveLayout, FilmFacts, film_facts
 from amane.cloud115.plan import Cloud115PlanKind
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.config.manager import Cloud115Config
 from amane.crawlers.series_facets import WorkFormat
+from amane.db.holds import ProcessingHoldUnavailable
 from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink, SeriesCatalogWork
+from amane.db.repos import HoldEntry
 from amane.db.repos.cloud115 import LibraryFilm, ListedWork
 from amane.handlers.cloud115 import current_plan
 from amane.parsing import ContentType
@@ -21,6 +24,7 @@ from amane.parsing import ContentType
 from .fake import FakeCloud115
 
 if TYPE_CHECKING:
+    from amane.db.holds import ProcessingHoldSnapshot
     from amane.db.repository import Repository
 
 LIBRARY = FilmFacts(in_library=True, content_type=ContentType.CENSORED, series="")
@@ -51,7 +55,8 @@ GROUPS: dict[str, Any] = {
             "Amane/素人/单集/300MAAN/300MAAN-1",
         ),
         ({}, "DSVR-001", FilmFacts(), "Amane/未分类/DSVR/DSVR-001"),
-        ({}, "FC2-1234567", FilmFacts(), "Amane/未分类/FC2/FC2-1234567"),
+        ({}, "FC2-1234567", FilmFacts(), "Amane/FC2/未知卖家/FC2-1234567"),
+        ({}, "FC2-1234567", FilmFacts(True, ContentType.FC2, "", seller="卖/家"), "Amane/FC2/卖 家/FC2-1234567"),
         # 系列名里的非法字符与末尾的点按本机整理的写法处理; 剩不下字符时按不知道系列.
         ({}, "SSIS-001", FilmFacts(True, None, ' A/B: "C"?.. '), "Amane/系列/A B  C/SSIS-001"),
         ({}, "SSIS-001", FilmFacts(True, None, "??"), "Amane/未分类/SSIS/SSIS-001"),
@@ -68,6 +73,21 @@ def test_folders_follow_the_groups_in_settings(
     assert "/".join(layout.folders(number, facts)) == expected
 
 
+@pytest.mark.parametrize(
+    ("number", "facts", "seller", "expected"),
+    [
+        ("SSIS-001", LIBRARY, None, "Amane/未核实/SSIS/SSIS-001"),
+        ("FC2-1234567", FilmFacts(), "甲", "Amane/未核实/FC2/甲/FC2-1234567"),
+        ("FC2-1234567", FilmFacts(seller="乙"), "甲", "Amane/未核实/FC2/甲/FC2-1234567"),
+        ("FC2-1234567", FilmFacts(seller="乙"), None, "Amane/未核实/FC2/乙/FC2-1234567"),
+        ("FC2-1234567", FilmFacts(), "??", "Amane/未核实/FC2/未知卖家/FC2-1234567"),
+    ],
+)
+def test_unverified_folders(number: str, facts: FilmFacts, seller: str | None, expected: str) -> None:
+    layout = ArchiveLayout.from_config(Cloud115Config())
+    assert "/".join(layout.unverified_folders(number, facts, seller)) == expected
+
+
 def test_long_series_name_fits_the_115_limit() -> None:
     layout = ArchiveLayout.from_config(Cloud115Config())
     name = layout.folders("SSIS-001", FilmFacts(True, None, "長" * 120))[2]
@@ -76,13 +96,14 @@ def test_long_series_name_fits_the_115_limit() -> None:
 
 def test_film_facts_prefer_library_and_drop_conflicts() -> None:
     def film(metadata_id: int, series: str, content_type: ContentType = ContentType.CENSORED) -> LibraryFilm:
-        return LibraryFilm(metadata_id, "x", False, content_type, series)
+        return LibraryFilm(metadata_id, "x", False, content_type, series, "某片商")
 
     facts = film_facts(
         {
             "a1": [film(1, "甲")],
             "a2": [film(2, "甲"), film(3, "")],
             "a3": [film(4, "", ContentType.FC2), film(5, "")],
+            "a4": [film(6, "", ContentType.FC2)],
         },
         {1, 4},
         {"a1": ListedWork("清单里的名字", WorkFormat.FLAT), "b1": ListedWork("乙", WorkFormat.VR)},
@@ -90,7 +111,8 @@ def test_film_facts_prefer_library_and_drop_conflicts() -> None:
     assert facts == {
         "a1": FilmFacts(True, ContentType.CENSORED, "甲", WorkFormat.VR),
         "a2": FilmFacts(True, ContentType.CENSORED, None, WorkFormat.FLAT),
-        "a3": FilmFacts(True, None, "", None),
+        "a3": FilmFacts(True, None, "", None, "某片商"),
+        "a4": FilmFacts(True, ContentType.FC2, "", WorkFormat.FLAT, "某片商"),
         "b1": FilmFacts(False, None, "乙", WorkFormat.VR),
     }
 
@@ -130,13 +152,19 @@ async def test_series_of_films_missing_from_the_library_comes_from_catalogs(repo
     assert await repo.cloud115_vr_films() == {tagged.id, titled.id}
 
 
+@pytest.mark.usefixtures("holds_ready")
 @pytest.mark.asyncio(loop_scope="function")
-async def test_packed_originals_go_into_the_film_folder_unrenamed(repo: Repository) -> None:
+async def test_packed_originals_go_into_their_source_folder_unrenamed(repo: Repository) -> None:
     fake = FakeCloud115()
-    fake.add("/好/来源甲/SSIS-001_8K.rar", size=9, sha1="A" * 40)
-    fake.add("/好/来源甲/SSIS-001.rar", size=8, sha1="B" * 40)
-    fake.add("/好/来源乙/ABP-001.part1.rar", size=7, sha1="C" * 40)
-    fake.add("/好/来源乙/ABP-001.part2.rar", size=6, sha1="D" * 40)
+    fake.add("/好/原版 - DMM/SSIS-001_8K.rar", size=9, sha1="A" * 40)
+    fake.add("/好/原版 - R18/SSIS-001.rar", size=8, sha1="B" * 40)
+    fake.add("/好/原版 - IKOA/ABP-001.part1.rar", size=7, sha1="C" * 40)
+    fake.add("/好/原版 - IKOA/ABP-001.part2.rar", size=6, sha1="D" * 40)
+    fake.add("/好/没写来源/ABP-002.rar", size=3, sha1="1" * 40)
+    fake.add("/好/外挂字幕/SSIS-001.srt", size=1)
+    fake.add("/好/外挂字幕/SSIS-001/简体.ass", size=1)
+    fake.add("/好/外挂字幕/ABP-009.rar", size=1, sha1="2" * 40)
+    fake.add("/网上/SSIS-001.srt", size=1)
     fake.add("/网上/SSIS-001.zip", size=5, sha1="E" * 40)
     fake.add("/网上/DATA-001.zip", size=4, sha1="F" * 40)
     await repo.upsert_metadata("SSIS-001", series="某系列")
@@ -145,51 +173,104 @@ async def test_packed_originals_go_into_the_film_folder_unrenamed(repo: Reposito
     plan = await current_plan(repo, cfg, await repo.cloud115_library_films())
     # 番号查不到的压缩包 (DATA-001) 又没核实过: 多半不是影片, 不动.
     assert {(step.kind, step.target_path) for step in plan.moves} == {
-        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/SSIS-001_8K.rar"),
-        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/SSIS-001.rar"),
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/ABP-001.part1.rar"),
-        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/ABP-001.part2.rar"),
+        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/DMM-原版/SSIS-001_8K.rar"),
+        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/R18-原版/SSIS-001.rar"),
+        # 单独存放的字幕: 不论打没打包都放「字幕」; 没核实过的文件夹里的不动 (旁边有影片时跟着影片).
+        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/字幕/SSIS-001.srt"),
+        (Cloud115PlanKind.ORGANIZE_LIBRARY, "/Amane/系列/某系列/SSIS-001/字幕/SSIS-001 简体.ass"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-009/字幕/ABP-009.rar"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/IKOA-原版/ABP-001.part1.rar"),
+        (Cloud115PlanKind.ORGANIZE_OTHER, "/Amane/未分类/ABP/ABP-001/IKOA-原版/ABP-001.part2.rar"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001.zip"),
+        (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001.srt"),
     }
-    assert plan.multi == [] and plan.blocked == []
+    assert [row.name for row in plan.undecided] == ["ABP-002.rar"] and plan.blocked == []
 
 
+@pytest.mark.usefixtures("holds_ready")
 @pytest.mark.asyncio(loop_scope="function")
 async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> None:
     fake = FakeCloud115()
     old = "/Amane/未分类/SSIS/SSIS-001"
-    fake.add(f"{old}/SSIS-001.mp4", size=900, sha1="A" * 40)
-    fake.add(f"{old}/SSIS-001.zh.srt", size=1)
-    fake.add(f"{old}/SSIS-001.data.rar", size=9, sha1="B" * 40)
-    fake.add("/Amane/未分类/SSIS/SSIS-002/SSIS-002.mp4", size=900, sha1="C" * 40)
-    fake.add("/Amane/未分类/SSIS/SSIS-002/SSIS-002.srt", size=1)
-    fake.add("/下载/杂/SSIS-003.mp4", size=900, sha1="D" * 40)
-    fake.add("/下载/杂/别的.srt", size=1)
-    # 文件夹里还有视频留在原处 (多片源): 字幕不带走.
-    fake.add("/Amane/未分类/ABP/ABP-009/ABP-009.mp4", size=900, sha1="E" * 40)
-    fake.add("/Amane/未分类/ABP/ABP-009/ABP-010.mp4", size=900, sha1="F" * 40)
-    fake.add("/Amane/未分类/ABP/ABP-009/ABP-010 4K.mp4", size=901, sha1="9" * 40)
-    fake.add("/Amane/未分类/ABP/ABP-009/ABP-009.srt", size=1)
+    names = [
+        "DMM-原版/SSIS-001.mp4",
+        "DMM-原版/SSIS-001.zh.srt",
+        "DMM-原版/预览/1.jpg",
+        "DMM-NAS版/SSIS-001.mkv",
+        "DMM-NAS版/poster.jpg",
+        "字幕/SSIS-001.ass",
+        "SSIS-001.nfo",
+        "SSIS-001.data.rar",
+        "SSIS-001.internal.part1.rar",
+    ]
+    for index, name in enumerate(names):
+        fake.add(f"{old}/{name}", size=900 + index, sha1=f"{index}" * 40)
+    fake.add("/Amane/未分类/SSIS/SSIS-002/DMM-原版/SSIS-002.mp4", size=800, sha1="C" * 40)
+    fake.add("/Amane/未分类/SSIS/SSIS-002/DMM-原版/SSIS-002.srt", size=1)
+    fake.add("/Amane/未分类/SSIS/SSIS-002/SSIS-002.data.rar", size=1, sha1="8" * 40)
+    fake.add("/下载/DMM/SSIS-003.mp4", size=800, sha1="D" * 40)
+    fake.add("/下载/DMM/别的.srt", size=1)
+    fake.add("/下载/DMM/SSIS-003.data.rar", size=7, sha1="9" * 40)
+    # 有一个来源定不了、留在原处: 番号文件夹里的包不带走, 各来源旁边的照跟.
+    fake.add("/Amane/未分类/ABP/ABP-009/DMM-原版/ABP-009.mp4", size=800, sha1="E" * 40)
+    fake.add("/Amane/未分类/ABP/ABP-009/DMM-原版/ABP-009.srt", size=1)
+    fake.add("/Amane/未分类/ABP/ABP-009/旧/ABP-009 4K.mp4", size=801, sha1="F" * 40)
+    fake.add("/Amane/未分类/ABP/ABP-009/旧/ABP-009.srt", size=1)
+    fake.add("/Amane/未分类/ABP/ABP-009/ABP-009.data.rar", size=1, sha1="7" * 40)
     await repo.upsert_metadata("SSIS-001", series="某系列")
     await repo.upsert_metadata("ABP-009", series="某系列")
     cfg = Cloud115Config(include_paths=["/下载"], trusted_paths=["/下载"], junk_keyword_max_mb=0)
     await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
 
     plan = await current_plan(repo, cfg, await repo.cloud115_library_films())
-    new = "/Amane/系列/某系列/SSIS-001"
-    assert {(step.file.path, step.target_path, step.kind) for step in plan.moves} == {
-        (f"{old}/{name}", f"{new}/{name}", Cloud115PlanKind.ORGANIZE_LIBRARY)
-        for name in ("SSIS-001.mp4", "SSIS-001.zh.srt", "SSIS-001.data.rar")
-    } | {
-        (
-            "/Amane/未分类/ABP/ABP-009/ABP-009.mp4",
-            "/Amane/系列/某系列/ABP-009/ABP-009.mp4",
-            Cloud115PlanKind.ORGANIZE_LIBRARY,
-        ),
-        (
-            "/下载/杂/SSIS-003.mp4",
-            "/Amane/未分类/SSIS/SSIS-003/SSIS-003.mp4",
-            Cloud115PlanKind.ORGANIZE_OTHER,
-        ),
-    }
-    assert plan.in_place == 1
+    library, other = Cloud115PlanKind.ORGANIZE_LIBRARY, Cloud115PlanKind.ORGANIZE_OTHER
+    moves = {(step.file.path, step.target_path, step.kind) for step in plan.moves}
+    assert moves == {(f"{old}/{name}", f"/Amane/系列/某系列/SSIS-001/{name}", library) for name in names} | {
+        (f"/Amane/未分类/ABP/ABP-009/{name}", f"/Amane/系列/某系列/ABP-009/{name}", library)
+        for name in ("DMM-原版/ABP-009.mp4", "DMM-原版/ABP-009.srt")
+    } | {("/下载/DMM/SSIS-003.mp4", "/Amane/未分类/SSIS/SSIS-003/DMM-原版/SSIS-003.mp4", other)}
+    assert plan.in_place == 1 and [row.name for row in plan.undecided] == ["ABP-009 4K.mp4"]
+
+
+@pytest.mark.asyncio
+async def test_paused_films_are_left_alone_with_everything_beside_them(repo: Repository) -> None:
+    fake = FakeCloud115()
+    for path, sha1 in {
+        "/下载/DMM/SSIS-001/SSIS-001.mp4": "A",
+        "/下载/DMM/SSIS-001/SSIS-001.srt": "1",
+        "/下载/DMM/SSIS-001/广告.url": "2",
+        "/下载/DMM/手动认领的.mp4": "B",
+        "/下载/DMM/认错的 ABP-777.mp4": "C",
+        # 文件名认成别的番号, 只有文件夹名对得上.
+        "/下载/DMM/ABP-777 合集/IPX-555.mp4": "E",
+        # 与暂停的那部内容相同、番号不同的几份: 不知道哪份对, 都不删.
+        "/下载/R18/IPX-100.mp4": "A",
+        "/下载/R18/IPX-100(1).mp4": "A",
+        "/下载/DMM/SSIS-002/SSIS-002.mp4": "D",
+        "/下载/DMM/SSIS-002/广告.url": "3",
+    }.items():
+        fake.add(path, size=900, sha1=sha1 * 40)
+    cfg = Cloud115Config(include_paths=["/下载"], trusted_paths=["/下载"], junk_keyword_max_mb=0)
+    await Scanner(fake, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100).run()
+    ids = {row.name: row.id for row in await repo.cloud115_files()}
+    await repo.cloud115_annotate(ids["手动认领的.mp4"], manual_number="SSIS-001")
+    await repo.cloud115_annotate(ids["认错的 ABP-777.mp4"], manual_number="ABP-778")
+
+    with pytest.raises(HoldsUnavailable, match="还没导入"):
+        await current_plan(repo, cfg, {})
+    await repo.add_processing_holds([HoldEntry("ssis001"), HoldEntry("ABP-777")], initialize=True)
+    plan = await current_plan(repo, cfg, {})
+    assert plan.paused == 4
+    assert {step.file.path for step in plan.deletes} == {"/下载/DMM/SSIS-002/广告.url"}
+    assert {step.number for step in plan.moves} == {"SSIS-002", "IPX-100"}
+    assert all("SSIS-001" not in step.target_path and "ABP" not in step.target_path for step in plan.moves)
+
+
+@pytest.mark.asyncio
+async def test_unreadable_marks_are_not_taken_for_no_marks(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail() -> ProcessingHoldSnapshot:
+        raise ProcessingHoldUnavailable("database is locked")
+
+    monkeypatch.setattr(repo, "processing_hold_snapshot", fail)
+    with pytest.raises(HoldsUnavailable, match=r"读不出.*先不执行"):
+        await current_plan(repo, Cloud115Config(include_paths=["/下载"]), {})

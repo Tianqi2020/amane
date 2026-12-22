@@ -63,6 +63,13 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
         "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
         "cloud115.archive_root",  # (fork) 115 归档根文件夹名, 不是凭据
+        "cloud115.sources[].name",  # (fork) 来源名, 不是凭据
+        "cloud115.sources[].label",  # (fork) 同上
+        "cloud115.sources[].words[]",  # (fork) 识别词, 不是凭据
+        "cloud115.crack_models[].name",  # (fork) 破解模型名, 不是凭据
+        "cloud115.crack_models[].words[]",  # (fork) 识别词, 不是凭据
+        "cloud115.folder_rules[].path",  # (fork) 115 上的文件夹路径, 不是凭据
+        "cloud115.folder_rules[].version",  # (fork) 来源名, 不是凭据
         "cloud115.archive_groups[].folder",  # (fork) 归档分组的文件夹名, 不是凭据
         "cloud115.unverified_folder",  # (fork) 同上
         "cloud115.trusted_paths[]",  # (fork) 115 上的文件夹路径, 不是凭据

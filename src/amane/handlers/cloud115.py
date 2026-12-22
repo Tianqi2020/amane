@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 import structlog
@@ -13,14 +14,15 @@ import structlog
 from ..cloud115.api import StopReason
 from ..cloud115.apply import Applier, ApplyReport
 from ..cloud115.classify import Classifier, derive
+from ..cloud115.holds import HoldsUnavailable, film_holds
 from ..cloud115.layout import ArchiveLayout, film_facts
 from ..cloud115.password_login import has_credentials, relogin
-from ..cloud115.plan import Plan, build_plan
+from ..cloud115.plan import FILM_CATEGORIES, LocatedFile, Plan, build_plan, locate
 from ..cloud115.scan import Scanner, ScanReport
 from ..cloud115.scope import Scope
 from ..cloud115.session_store import clear_session, load_session
+from ..cloud115.versions import Versions
 from ..cloud115.web_api import RETRY_WAITS, WebApi
-from ..db.holds import HoldListState
 from ..observability import get_task_id
 from .models import Cloud115ApplyPayload, Cloud115ApplyResult, Cloud115ScanPayload, Cloud115ScanResult
 from .protocol import TaskHandler, TaskResult
@@ -207,9 +209,11 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         batch = self._batch_id()
         if batch is None:
             return TaskResult(False, error="整理必须作为任务运行 (批次号取任务 id)")
-        # (fork) 要动网盘上文件的流程: 暂停处理清单没就绪就不执行 (读不出来直接抛, 任务失败)
-        if (await self._ctx.repo.processing_hold_snapshot()).state is not HoldListState.READY:
-            return TaskResult(False, error="暂停处理清单还没初始化: 先导入清单或确认目前没有要暂停的")
+        # (fork) 撤销同样会动文件: 不知道哪些影片暂停处理时都不执行.
+        try:
+            await film_holds(self._ctx.repo)
+        except HoldsUnavailable as exc:
+            return TaskResult(False, error=str(exc))
         session = load_session(self._ctx.data_dir)
         if session is None:
             result = Cloud115ApplyResult(batch=batch, stopped=StopReason.NOT_LOGGED_IN.value)
@@ -231,7 +235,7 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 batch=batch,
                 scan_id=latest.id,
                 scope=scope,
-                step_limit=cfg.ops_per_run,
+                step_limit=None if payload.until_done else cfg.ops_per_run,
                 page_size=cfg.page_size,
                 progress=self.report_progress,
             )
@@ -242,7 +246,9 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
                 await ensure_rules(self._ctx.repo, classifier, latest.rules_fp)
                 plan = await current_plan(self._ctx.repo, cfg, await self._ctx.repo.cloud115_library_films())
                 deletes, moves = plan.selected(set(payload.kinds))
-                report = await applier.run(deletes, moves)
+                report = await applier.run(deletes, moves, paused=plan.paused)
+        except HoldsUnavailable as exc:
+            return TaskResult(False, error=str(exc))
         finally:
             await api.close()
         self._ctx.forget_login(report.stopped)
@@ -255,14 +261,33 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
 
 
 async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str, Sequence[LibraryFilm]]) -> Plan:
-    """按当时的索引、设置与片库算整理清单 (预览与执行共用)."""
-    return build_plan(
+    """按当时的索引、设置与片库算整理清单 (预览与执行共用; 文件多时要算几秒, 放到线程里). 不知道哪些影片暂停处理时抛 ``HoldsUnavailable``."""
+    return await asyncio.to_thread(
+        build_plan,
         await repo.cloud115_files(),
         Classifier.from_config(cfg),
         scope=Scope.from_config(cfg),
         layout=ArchiveLayout.from_config(cfg),
+        versions=Versions.from_config(cfg),
+        marks=await repo.cloud115_marks(),
+        holds=await film_holds(repo),
         films=film_facts(films, await repo.cloud115_vr_films(), await repo.cloud115_listed_works()),
     )
+
+
+async def located_films(repo: Repository, cfg: Cloud115Config) -> list[LocatedFile]:
+    """范围里的视频与压缩包, 连同归档前的位置与认出的版本."""
+    scope, versions, marks = Scope.from_config(cfg), Versions.from_config(cfg), await repo.cloud115_marks()
+    rows = await repo.cloud115_files()
+
+    def located() -> list[LocatedFile]:
+        return [
+            locate(row, marks.get(row.id), scope, versions)
+            for row in rows
+            if row.category in FILM_CATEGORIES and scope.covers(row.path)
+        ]
+
+    return await asyncio.to_thread(located)
 
 
 async def ensure_rules(repo: Repository, classifier: Classifier, stored_fp: str | None) -> int:

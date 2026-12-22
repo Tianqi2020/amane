@@ -346,6 +346,9 @@ export const SETTINGS_LAYOUT = [
               "archive_groups",
               "unsorted_folder",
               "unverified_folder",
+              "sources",
+              "crack_models",
+              "folder_rules",
               "junk_extensions",
               "junk_keywords",
               "junk_keyword_max_mb",
@@ -361,6 +364,7 @@ export const SETTINGS_LAYOUT = [
             advanced: [
               "unsorted_folder",
               "unverified_folder",
+              "folder_rules",
               "video_extensions",
               "subtitle_extensions",
               "list_api",
