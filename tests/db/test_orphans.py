@@ -555,6 +555,7 @@ async def test_auto_generated_rule_names_do_not_protect_empty_entities(repo: Rep
     assert got["protected"] == ["facet_rule"]
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_replacing_costar_records_releases_actors_only_held_by_the_old_pending_rows(repo: Repository) -> None:
     """(fork) 影片名单换掉旧名字时, 待审共演行还挡着它们 (括号被拆坏的写法); 整组替换掉待审行后, 没有别的依据的空条目随之清掉, 其余不动."""
     meta = await repo.upsert_metadata("REAL-001", actors=["主演"])
