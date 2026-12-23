@@ -193,6 +193,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
 )
 from .pinned import fetch_pinned, pinned_cache_plan, pinned_url, protect_pinned  # (fork)
 from .reconcile import NFO_NEVER_FIELDS, NFO_ONLINE_EMPTY_FIELDS
+from .reference_cast import unbacked_reference_names  # (fork)
 from .release_dates import DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
@@ -4737,6 +4738,30 @@ def _stored_costar_gap(
     return any(key in keys for extra in extras for key in extra.sources)
 
 
+def _hold_unbacked_references(state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]]) -> list[str]:
+    """(fork) 名单上只有参考站列了、完整演员表都没有的人 (``reference_cast``) 从名单上拿掉、转待审 ``reference_only``, 返回这些名字 (不再当补入候选).
+    名单只靠参考站一个站点组时第三段总会触发 (``_costar_gap``), 所以只在共演补充里查."""
+    names = unbacked_reference_names(
+        state.result.actors,
+        sources,
+        state.actor_identity,
+        approved=state.approved_costars,
+        stated=_stated_headcount(state),
+    )
+    if not names:
+        return []
+    matcher = costar_matcher(state.actor_identity, _costar_lists(state, sources))
+    gone = [item for item in state.result.actors if item.name in names]
+    _drop_listed(state, names)
+    state.costars.extend(
+        costar_entry(_listed_extra(item, sources, matcher.same), CostarStatus.PENDING, CostarReason.REFERENCE_ONLY)
+        for item in gone
+        if not any(matcher.same(item.name, name) for name in state.suppressed_costars)  # 用户撤回过的不再进待审
+    )
+    current().info("costar held: listed only by a reference site", number=state.number, names=names)
+    return names
+
+
 def _costar_lists(
     state: ExecutionState, sources: Sequence[tuple[SourceKey, Sequence[FilmActor]]]
 ) -> list[Sequence[FilmActor]]:
@@ -4933,12 +4958,13 @@ async def _supplement_costars(
                 state.actor_sources.setdefault(name, []).extend(sorted(support[name]))
         state.replaced_costars.extend(_replaced_costar_entry(item) for item in replaced)
         state.primary_actors = [n for n in state.primary_actors if n not in before - {a.name for a in swapped}]
-    # (fork) 主合并后已按官方名单转了待审的人 (``state.official_held``) 不再当候选: 待审行已记, 补不补已由官方名单定了
+    references = _hold_unbacked_references(state, sources)
+    # (fork) 主合并后已按官方名单转了待审的人 (``state.official_held``) 与刚转待审的人不再当候选: 待审行已记, 补不补已由官方名单 / 完整演员表定了
     extras = find_extra_costars(
         state.result.actors,
         sources,
         state.actor_identity,
-        [*state.suppressed_costars, *state.official_held],
+        [*state.suppressed_costars, *state.official_held, *references],
         include_renamed=True,  # (fork) 配成改名的人兜底来源列了时转待审, 不无声丢掉
     )
     # 「是不是用户采纳过的那个人」「在不在名单里」与找候选用同一套口径 (繁简、括号别名、演员库实体).

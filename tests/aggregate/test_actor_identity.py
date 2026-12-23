@@ -10,6 +10,7 @@ import pytest
 
 from amane.aggregate.actor_identity import (
     CLAIM_HELD,
+    DEFAULT_BIRTHDAY_TIERS,
     THIN_ZERO_OVERLAP,
     TIEBREAK_FIELDS,
     Evidence,
@@ -1316,6 +1317,10 @@ class TestAliasMixing:
         assert sorted(merged.aliases) == sorted(["つぼみ", "蕾", "混进来的人", "另一个人"])
         assert merged.birthday is None and merged.provider_ids == {}
 
+    def test_page_name_with_an_editor_mark_is_written_clean(self):
+        results = {"minnano": ActorMetadata(name="つぼみ【登録重複】", aliases=["つぼみ", "蕾花、花蕾"])}
+        assert _merge(results, _resolve(results, LIBRARY)).aliases == ["つぼみ", "蕾花", "花蕾"]
+
     def test_sole_name_rule_page_is_still_adopted(self):
         results = {"minnano": ActorMetadata(name="つぼみ", aliases=["蕾"], birthday="1987-12-25")}
         merged = _merge(results, _resolve(results, LIBRARY))
@@ -1333,6 +1338,40 @@ class TestAliasMixing:
         assert resolution.assessments["minnano"].detail["birthday_contradiction"] == 1990
         near = {**results, "minnano": results["minnano"].model_copy(update={"birthday": "1988-01-28"})}
         assert _resolve(near, LIBRARY).status.get("minnano") is not SiteStatus.FOREIGN
+
+    @pytest.mark.parametrize(
+        ("weak_birthday", "expected", "site"),
+        [
+            pytest.param("1992-12-21", "1992-12-21", "minnano", id="差一天: 同一个人, 弱页面计票, 按档次取原站的"),
+            pytest.param("1992-12-20", "1992-12-20", "minnano", id="同一天: 两边都算票"),
+            pytest.param("1992-12-22", "1992-12-20", "javdatabase", id="差两天: 弱页面照旧不计票"),
+            pytest.param("1992", "1992-12-20", "javdatabase", id="只有年份: 看不出是不是同一天"),
+            pytest.param(None, "1992-12-20", "javdatabase", id="弱页面没有生日"),
+        ],
+    )
+    def test_weak_birthday_counts_when_it_matches_a_confirmed_page(
+        self, weak_birthday: str | None, expected: str, site: str
+    ) -> None:
+        """作品核对通过的只有抄录站 javdatabase; minnano (它抄的原站) 与 javstash 只凭名字采用."""
+        weak = ActorMetadata(name="つぼみ", birthday=weak_birthday, provider_ids={"imdb": "nm1"})
+        results = {
+            "javdatabase": ActorMetadata(
+                name="つぼみ", birthday="1992-12-20", film_numbers=["AAA-001", "AAA-002"], height=160
+            ),
+            "minnano": weak,
+            "javstash": weak.model_copy(),
+        }
+        resolution = resolve_site_results(
+            results,
+            LIBRARY,
+            display_name="つぼみ",
+            order=["minnano", "javstash", "javdatabase"],
+            tiers=DEFAULT_BIRTHDAY_TIERS,
+        )
+        assert resolution.assessments["minnano"].evidence is Evidence.NONE
+        vote = resolution.votes["birthday"]
+        assert (vote.winner, vote.winner_site) == (expected, site)
+        assert _merge(results, resolution).provider_ids == {}
 
     def test_weak_page_alias_kept_without_a_second_group(self):
         results = {

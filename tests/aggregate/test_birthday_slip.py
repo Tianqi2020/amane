@@ -1,0 +1,206 @@
+"""各站生日只错开一天: 弱页面计票、占位日期的前后一天、按来源组数定是哪一天."""
+
+import pytest
+
+from amane.aggregate.actor_identity import (
+    DEFAULT_BIRTHDAY_TIERS,
+    FilmRefs,
+    LibraryValue,
+    resolve_site_results,
+    source_group,
+)
+from amane.aggregate.birthday_precision import PlaceholderTable
+from amane.aggregate.birthday_slip import (
+    agreeing_sites,
+    better_day,
+    days_apart,
+    slipped_placeholders,
+    widest_backed,
+)
+from amane.crawlers.actor import ActorMetadata
+
+ORDER = ["minnano", "javstash", "stashdb", "avbase", "javdatabase", "sougouwiki"]
+PLACEHOLDERS = PlaceholderTable({"minnano": frozenset({"11-30"}), "javdatabase": frozenset({"11-30"})})
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ("1992-12-31", "1993-01-01", 1),
+        ("1992-12-20", "1992-12-20", 0),
+        ("1992-00-00", "1992-12-20", None),
+        ("1992", "1992-12-20", None),
+        (None, "1992-12-20", None),
+        ("", "", None),
+    ],
+)
+def test_days_apart(a: str | None, b: str | None, expected: int | None) -> None:
+    assert days_apart(a, b) == expected
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "expected"),
+    [
+        pytest.param({"a": "1992-12-20", "b": "1992-12-21"}, {"b"}, id="差一天"),
+        pytest.param({"a": "1992-12-20", "b": "1992-12-22"}, set(), id="差两天"),
+        pytest.param({"a": "1992-12-20", "b": "1995-12-20", "c": "1995-12-21"}, {"b"}, id="只差年份"),
+        pytest.param({"a": "1992-11-30", "b": "1995-11-30", "c": "1992-11-30"}, {"c"}, id="占位的月日不同年份不算"),
+        pytest.param({"a": None, "b": "1992-12-22", "c": "1992-12-22"}, set(), id="弱页面之间一致不算"),
+        pytest.param({"a": "1992-00-00", "b": "1992-00-00", "c": "1995-00-00"}, set(), id="只有年份看不出是哪一天"),
+    ],
+)
+def test_agreeing_sites(birthdays: dict[str, str | None], expected: set[str]) -> None:
+    assert agreeing_sites({"b", "c"}, birthdays, lambda _site, day: day.endswith("11-30")) == expected
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "expected"),
+    [
+        pytest.param({"javstash": "1990-11-29"}, {"javstash": ("1990-11-29", "1990-00-00")}, id="占位日期的前一天"),
+        pytest.param({"av_league": "1990-11-30"}, {}, id="同一天但这个站不拿它当占位"),
+        pytest.param({"javstash": "1990-12-01"}, {}, id="占位日期的后一天: 只会早不会晚"),
+        pytest.param({"javstash": "1990-11-29", "avbase": "1990-11-29"}, {}, id="写前一天的来源组更多"),
+        pytest.param({"javstash": "1991-11-29"}, {}, id="另一年"),
+        pytest.param({"javstash": "1990-11-28"}, {}, id="差两天"),
+        pytest.param({"javstash": None}, {}, id="没有生日"),
+    ],
+)
+def test_slipped_placeholders(birthdays: dict[str, str | None], expected: dict[str, tuple[str, str]]) -> None:
+    demoted = {"minnano": ("1990-11-30", "1990-00-00"), "sougouwiki": ("1990-11-30", "1990-00-00")}
+    given = {"minnano": "1990-11-30", "sougouwiki": "1990-11-30", **birthdays}
+    assert slipped_placeholders(given, demoted, source_group) == expected
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        pytest.param({"1990-01-18": ["javstash"], "1990-01-19": ["minnano", "avbase"]}, "1990-01-19", id="来源组更多"),
+        pytest.param(
+            {"1990-01-18": ["javstash"], "1990-01-19": ["minnano", "sougouwiki"]}, "1990-01-19", id="组数相同看站数"
+        ),
+        pytest.param({"1990-01-18": ["javstash"], "1990-01-19": ["avbase"]}, "1990-01-19", id="站数相同看作品核对通过"),
+        pytest.param({"1990-01-18": ["javstash"], "1990-01-19": ["stashdb"]}, "1990-01-18", id="都相同保留原来的"),
+        pytest.param({"1990-01-18": ["javstash"], "1990-01-20": ["minnano", "avbase"]}, "1990-01-18", id="差两天不比"),
+        pytest.param({"1990-01-18": ["javstash"], "1990-01-17": ["minnano", "avbase"]}, "1990-01-18", id="前一天不比"),
+        pytest.param(
+            {"1990-01-18": ["minnano", "javstash"], "1990-01-19": ["avbase", "javdatabase", "sougouwiki"]},
+            "1990-01-18",
+            id="同组以原站写的为准: 抄录站多也不算票",
+        ),
+        pytest.param({}, "1990-01-18", id="没有站给出"),
+        pytest.param({"1990-00-00": ["minnano", "avbase"]}, "1990-01-18", id="不完整的日期不算"),
+    ],
+)
+def test_better_day(given: dict[str, list[str]], expected: str) -> None:
+    assert better_day("1990-01-18", given, source_group, {"avbase"}) == expected
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        pytest.param(
+            {"1990-01-18": ["minnano"], "1995-05-05": ["javstash", "stashdb"]}, {"1995-05-05"}, id="来源组更多"
+        ),
+        pytest.param(
+            {"1990-01-18": ["minnano"], "1995-05-05": ["javstash"]}, {"1990-01-18", "1995-05-05"}, id="一样多"
+        ),
+        pytest.param(
+            {"1990-01-18": ["minnano"], "1995-05-05": ["javstash"], "1995-05-06": ["avbase"]},
+            {"1995-05-05"},
+            id="只差一天的算在一起",
+        ),
+        pytest.param(
+            {"1990-00-00": ["minnano"], "1995-00-00": ["javstash", "avbase"], "1995-05-05": []},
+            {"1995-00-00"},
+            id="只有年份的按相同算",
+        ),
+    ],
+)
+def test_widest_backed(given: dict[str, list[str]], expected: set[str]) -> None:
+    values = [value for value, sites in given.items() if {"minnano", "javstash"} & set(sites)]
+    assert widest_backed(values, given, source_group) == expected
+
+
+@pytest.mark.parametrize(
+    ("birthdays", "library", "expected"),
+    [
+        pytest.param(
+            {"javstash": "1990-01-18", "avbase": "1990-01-19", "sougouwiki": "1990-01-19"},
+            None,
+            ("1990-01-19", "avbase", 2, ""),
+            id="档次高的站自己错开一天: 按来源组数",
+        ),
+        pytest.param(
+            {"javstash": "1990-03-18", "avbase": "1990-01-19", "sougouwiki": "1990-01-19"},
+            None,
+            ("1990-03-18", "javstash", 1, ""),
+            id="不是错开一天: 照旧先比档次",
+        ),
+        pytest.param(
+            {"prestige": "1990-01-18", "avbase": "1990-01-19", "sougouwiki": "1990-01-19"},
+            None,
+            ("1990-01-18", "prestige", 1, ""),
+            id="官方档给的日期不改",
+        ),
+        pytest.param(
+            {"javstash": "1990-11-29", "minnano": "1990-11-30", "javdatabase": "1990-11-30"},
+            None,
+            ("1990-00-00", "minnano", 2, ""),
+            id="占位日期的前一天也只算年份",
+        ),
+        pytest.param(
+            {"minnano": "1990-12-01", "avbase": "1990-12-01", "javdatabase": "1990-11-30"},
+            None,
+            ("1990-12-01", "minnano", 1, ""),
+            id="占位日期的后一天是确切日期",
+        ),
+        pytest.param(
+            {"avbase": "1990-01-19", "sougouwiki": "1990-01-19"},
+            LibraryValue("1990-01-18", "javstash"),
+            ("1990-01-19", "avbase", 2, ""),
+            id="库内值差一天: 来源组数多的照旧胜出",
+        ),
+        pytest.param(
+            {"minnano": "1990-01-19", "javstash": "1993-05-05", "stashdb": "1993-05-05"},
+            None,
+            ("1990-01-19", "minnano", 1, "priority"),
+            id="同档打平: 按资料来源顺序",
+        ),
+    ],
+)
+def test_vote_settles_on_the_day_most_groups_give(
+    birthdays: dict[str, str], library: LibraryValue | None, expected: tuple[str, str, int, str]
+) -> None:
+    """各站页面都按作品核对通过 (番号重合)."""
+    films = ["AAA-001", "AAA-002"]
+    results = {site: ActorMetadata(name="つぼみ", birthday=day, film_numbers=films) for site, day in birthdays.items()}
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001", "aaa002"})),
+        display_name="つぼみ",
+        order=["prestige", *ORDER],
+        library={"birthday": library} if library else None,
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+        placeholders=PLACEHOLDERS,
+    ).votes["birthday"]
+    assert (vote.winner, vote.winner_site, vote.groups, vote.tiebreak) == expected
+
+
+def test_tie_between_weak_pages_follows_the_confirmed_pages() -> None:
+    """minnano 与 javstash 只凭名字采用, 生日各与一个核对通过的页面相同: 打平时不按来源顺序取 minnano, 取核对通过的来源组更多的."""
+    films = ["AAA-001", "AAA-002"]
+    confirmed = {"avwiki_perfect": "1994-12-05", "javdatabase": "1994-08-04", "avbase": "1994-08-04"}
+    results = {
+        **{site: ActorMetadata(name="つぼみ", birthday=day, film_numbers=films) for site, day in confirmed.items()},
+        "minnano": ActorMetadata(name="つぼみ", birthday="1994-12-05"),
+        "javstash": ActorMetadata(name="つぼみ", birthday="1994-08-04"),
+    }
+    vote = resolve_site_results(
+        results,
+        FilmRefs(numbers=frozenset({"aaa001", "aaa002"})),
+        display_name="つぼみ",
+        order=[*ORDER, "avwiki_perfect"],
+        tiers=DEFAULT_BIRTHDAY_TIERS,
+    ).votes["birthday"]
+    assert (vote.winner, vote.tiebreak) == ("1994-08-04", "backing")
+    assert "作品核对通过的来源支持更多" in vote.tie_reason

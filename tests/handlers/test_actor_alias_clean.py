@@ -23,7 +23,7 @@ from amane.handlers.actor_alias_clean import (
 )
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload, CacheKind
-from amane.parsing.alias_clean import RULE_FOOTNOTE, RULE_TITLE, RULE_TITLE_MARKS, explain_actor_alias
+from amane.parsing.alias_clean import RULE_FOOTNOTE, RULE_JOINED, RULE_TITLE, RULE_TITLE_MARKS, explain_actor_alias
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -83,6 +83,13 @@ def test_unlisted_rows_are_only_rewritten(alias: str, kept: str) -> None:
     plan = plan_alias_cleaning([alias], raw={"minnano": {"name": "X", "aliases": ["別の名"]}})
     assert plan.kept == [kept]
     assert [(d.alias, d.cleaned, d.sites) for d in plan.drops] == ([] if kept == alias else [(alias, (kept,), ())])
+
+
+@pytest.mark.parametrize("raw", [{}, {"minnano": {"name": "花野ひかり、星野ひかり"}}], ids=["没有站列", "有站列"])
+def test_joined_row_becomes_one_row_per_name(raw: dict[str, object]) -> None:
+    plan = plan_alias_cleaning(["花野ひかり、星野ひかり", "月野"], raw=raw)
+    assert plan.kept == ["花野ひかり", "星野ひかり", "月野"]
+    assert [(d.alias, d.rule) for d in plan.drops] == [("花野ひかり、星野ひかり", RULE_JOINED)]
 
 
 def test_plan_keeps_what_the_user_reverted() -> None:

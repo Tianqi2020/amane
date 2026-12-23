@@ -6,11 +6,12 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlmodel import select
 
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.db.actor_overview import overview_source
-from amane.db.models import FacetKind
-from amane.enums import ActorGender, SiteName
+from amane.db.models import ActorCorrection, FacetKind
+from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers import actor_minnano_overview
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload, CacheKind
@@ -28,6 +29,7 @@ _PAGE = (
     f'<div class="act-profile"><table><tr><td><h2>{_NAME}</h2></td></tr></table></div>'
     f'<div id="profile-data"><h4>来歴・略歴\n<span>編集</span></h4>\n<p class="wiki">{_STORY}</p></div>'
 )
+_COMMENT = "とても綺麗です"
 _MINNANO: dict[str, Any] = {"name": _NAME, "birthday": "1990-01-02", "source_url": _URL}
 _WIKI: dict[str, Any] = {
     "name": _NAME,
@@ -92,3 +94,51 @@ async def test_overview_of_a_cached_actor(
     assert saved is not None
     source = overview_source(saved)
     assert (None if source is None else (source.text, source.site, source.url)) == expected
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("site", "locked", "page", "cleared"),
+    [
+        ("minnano", [], _PAGE.replace(_STORY, _COMMENT), True),
+        ("minnano", [ActorField.OVERVIEW], _PAGE.replace(_STORY, _COMMENT), False),
+        ("wikipedia", [], _PAGE.replace(_STORY, _COMMENT), False),
+        ("minnano", [], None, False),
+    ],
+    ids=["页面不再算有经历", "锁定的不动", "取自别的站的不动", "没有留存页时按快照"],
+)
+async def test_stored_overview_the_page_no_longer_gives(
+    repo: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    site: str,
+    locked: list[ActorField],
+    page: str | None,
+    cleared: bool,
+) -> None:
+    """库里的简介取自 minnano, 同一页现在不算经历: 离线重算后清空, 原值留在纠正记录里可还原."""
+    await repo.upsert_metadata(number="MO-2", actors=[_NAME])
+    [actor] = await repo.get_actors_by_names([_NAME])
+    assert actor.id is not None
+    actor.gender = ActorGender.FEMALE
+    actor.raw = {"minnano": {**_MINNANO, "overview": _COMMENT}}
+    actor.overview = _COMMENT
+    actor.field_sources = {"overview": site}
+    await repo.save_actor(actor, aliases=[])
+    await repo.set_actor_locks(actor.id, locked)
+    monkeypatch.setattr(actor_minnano_overview, "stored_minnano_page", AsyncMock(return_value=page))
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(profile_sites=[SiteName.MINNANO], image_sites=[], download_images=False)
+    )
+    handler = ActorScrapeHandler(repo, _Factory(), AsyncMock(), hot, web_client=None)
+
+    result = await handler.handle(ActorScrapePayload(actor_id=actor.id, offline=True))
+
+    assert result.success
+    saved = await repo.get_actor(actor.id)
+    assert saved is not None
+    assert (saved.overview is None) is cleared
+    assert ("overview" in (saved.field_sources or {})) is not cleared
+    async with repo._session() as session:
+        rows = (await session.exec(select(ActorCorrection))).all()
+    old = {"value": _COMMENT, "source": "minnano"}
+    assert [(row.target, row.old_value) for row in rows] == ([("overview", old)] if cleared else [])

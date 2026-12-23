@@ -12,6 +12,7 @@ wikipedia 只知道年份时写 ``YYYY-01-01``. 抄这些站的站 (avbase / jav
    站点样本少于 ``min_sample`` 的不判. 设置里可手工补充 (``manual``). 不写死任何日期.
 2. **命中占位的值降精度** (``PlaceholderTable.demote``): 整个月日是占位 -> ``YYYY``; 只有日是占位 -> ``YYYY-MM``.
    降精度的值只参与年份 (年月) 的表决, 不参与完整日期的表决 (``actor_identity._vote_birthday_partial``).
+   库里留着的旧值同样降 (``demote_kept``).
 3. **最终取值**: 只有某个来源给出的、不是占位的确切日期, 且年份与表决出的年份一致才写完整日期; 否则只存年份 (或年月), 不编月日.
 
 精度编码在字符串里: ``YYYY-MM-DD`` (day) / ``YYYY-MM-00`` (month) / ``YYYY-00-00`` (year), 00 表示不知道, 见 ``utils.dates.date_precision``.
@@ -33,6 +34,7 @@ __all__ = [
     "PlaceholderConfig",
     "PlaceholderEntry",
     "PlaceholderTable",
+    "demote_kept",
     "demote_value",
     "detect_placeholders",
     "table_from_entries",
@@ -102,6 +104,15 @@ def demote_value(table: PlaceholderTable, site: str, value: str | None) -> str |
     if value is None or precision in (None, "day") or date_precision(value) != "day":
         return value
     return f"{value[:4]}-00-00" if precision == "year" else f"{value[:7]}-00"
+
+
+def demote_kept(table: PlaceholderTable, value: str, given: Mapping[str, str | None], origin_site: str) -> str:
+    """库里留着的完整生日降精度: 给出同一日期的每个站 (``given``: 站点 -> 生日) 都把它当占位写时才降, 有一个站不是占位就原样返回.
+
+    计票冲突、没有票或只剩年份时库内值会留下, 不降的话占位日期就一直当成确切日期. 没有站再给出它时按当初的来源 ``origin_site`` 判."""
+    sites = [site for site, birthday in given.items() if birthday == value] or [origin_site]
+    reduced = {demote_value(table, site, value) or value for site in sites}
+    return value if value in reduced else min(reduced)
 
 
 def _expected_md_share(month_day: str) -> float:

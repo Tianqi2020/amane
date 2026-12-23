@@ -109,10 +109,11 @@ from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minn
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
-from .actor_first_fetch import note_first_fetches  # (fork)
+from .actor_first_fetch import note_first_fetches, refund_unsent  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
+from .actor_kept_birthday import kept_birthday_of, with_kept_birthday  # (fork)
 from .actor_known_person import known_person_of  # (fork)
-from .actor_minnano_overview import add_stored_minnano_overview  # (fork)
+from .actor_minnano_overview import add_stored_minnano_overview, withdraw_emptied_overview  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -743,6 +744,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await self._record_sources(actor, observations, attempts)
             await self._mark_avbase_credit(payload, observations, attempts)  # (fork) 取到的 avbase 页与库里相同也算补过
             await note_first_fetches(self._repo, payload.actor_id, actor.raw, current().site_outcomes())  # (fork)
+            await refund_unsent(self._repo, payload.actor_id, payload.only_sites, current().site_outcomes())  # (fork)
             rec.info("actor scrape unchanged", unchanged_sites=sorted(cache_hits), failed_sites=failed_sites)
             return TaskResult(
                 success=True,
@@ -778,6 +780,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for row in records
             if (row.detail or {}).get("adopted") and _adoption_still_valid(row.detail, by_site.get(row.site), row.site)
         }  # 人工确认过是同一人的站 (页面内容变了的失效, 回到待审)
+        placeholders = await load_placeholder_table(self._repo, self._config.actor_scraping)
+        kept_birthday = kept_birthday_of(actor, by_site, placeholders)  # (fork) 库里留着的占位生日先降精度
         resolution = await self._resolve_identity(
             actor.id or payload.actor_id,
             actor.name,
@@ -785,15 +789,21 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             profile_sites,
             known_names=known_name_origins(await self._repo.get_actor_aliases(payload.actor_id), stored),
             blind_sites={str(site) for site in released_blind},
-            library=library_values(
-                {name: getattr(actor, name, None) for name in VOTE_FIELDS},
-                actor.field_sources or {},
-                locked=locked_fields_of(actor),
+            library=with_kept_birthday(
+                library_values(
+                    {name: getattr(actor, name, None) for name in VOTE_FIELDS},
+                    actor.field_sources or {},
+                    locked=locked_fields_of(actor),
+                ),
+                kept_birthday,
             ),
-            stored=stored_values(
-                {name: getattr(actor, name, None) for name in SINGLE_SOURCE_REVIEW_FIELDS},
-                actor.field_sources or {},
-                locked=locked_fields_of(actor),
+            stored=with_kept_birthday(
+                stored_values(
+                    {name: getattr(actor, name, None) for name in SINGLE_SOURCE_REVIEW_FIELDS},
+                    actor.field_sources or {},
+                    locked=locked_fields_of(actor),
+                ),
+                kept_birthday,
             ),
             prior_anchors=prior_anchor_sites(
                 stored,
@@ -801,7 +811,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 verdicts,
                 await self._prior_film_refs(actor.id or payload.actor_id, actor.name, stored, by_site, verdicts),
             ),
-            placeholders=await load_placeholder_table(self._repo, self._config.actor_scraping),
+            placeholders=placeholders,
             rules=rules,
             external_female=external_female,
             adopted_sites=adopted_sites,
@@ -828,7 +838,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if resolution.unchecked_sites or resolution.held:
             rec.update_summary(identity_unchecked_sites=sorted({*resolution.unchecked_sites, *resolution.held}))
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
-        current_agg = actor_to_aggregated(actor)
+        current_agg = actor_to_aggregated(actor).model_copy(update={"birthday": kept_birthday})
         site_agg = apply_fill_only(  # (fork) 只填空来源不覆盖库内已有值
             site_agg,
             current_agg,
@@ -957,6 +967,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # (fork) avbase 署名补齐: 这次真请求了 avbase 并得到确定的结果才记该演员已补; 请求不到的下次启动再排
         await self._mark_avbase_credit(payload, observations, attempts)
         await note_first_fetches(self._repo, payload.actor_id, saved.raw, current().site_outcomes())  # (fork)
+        await refund_unsent(self._repo, payload.actor_id, payload.only_sites, current().site_outcomes())  # (fork)
         # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
         exhausted = (
             not failed_sites
@@ -998,6 +1009,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
                     after = await self._repo.get_actor(payload.actor_id)
                     final_overview = after.overview if after is not None else None
+        if await withdraw_emptied_overview(self._repo, saved, by_site.get(SiteName.MINNANO.value)):  # (fork)
+            final_overview = None
         gone = [*(a.name for a in withdrawn.plan.aliases), *(d.alias for d in cleaned_aliases)]
         if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
             rec.info("actor pending pairs lost their link", actor_id=payload.actor_id, withdrawn=unlinked)
@@ -1316,7 +1329,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(vote.winner),
-                reason=f"独立来源票数相同, 按资料来源顺序采用 {vote.winner_site} 的值",
+                reason=vote.tie_reason,
                 resolution=AUTO_PRIORITY,
             )
             for vote in resolution.tiebreaks
