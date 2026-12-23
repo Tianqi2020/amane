@@ -2,6 +2,8 @@
 
 ``merge_raw_keep_stale`` 只能在已有快照上标 ``_stale``; 演员第一次请求某站就失败时没有快照可标, 失败只留在来源库的尝试记录里, 重试调度看不见.
 这里把这样的 (演员, 站) 记进 ``actor_site_retries`` (0 次), 确定查无此人时再销掉. 「没有快照」本身不说明问题: 查无此人同样不留快照, 必须看尝试的结果.
+
+重试次数在排任务时就加 1, 而出口全在冷却时一个请求也没发出: 这样的一次退回 (``refund_unsent``), 否则站点不通的几天里 3 次就用完, 以后不再重试.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from ..net.anon_wall import SKIP_DETAILS_ALL
 from ..net.errors import FailureReason
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
@@ -19,6 +22,8 @@ if TYPE_CHECKING:
 
 NOT_REQUEST_PROBLEMS: frozenset[str] = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
 """页面本身没有这个人 / 没有可用资料: 重试没有意义."""
+UNSENT_DETAILS: frozenset[str] = SKIP_DETAILS_ALL | {"cooldown", "exits_cooling", "exits_down", "queue_timeout"}
+"""``SiteOutcomeRecord.detail``: 出口全在冷却 / 不可达、排队超时或被闸门拦下, 没有真正发出请求."""
 
 
 async def note_first_fetches(
@@ -38,6 +43,22 @@ async def note_first_fetches(
     if missed:
         noted = await repo.actor_site_retry_state()
         await repo.clear_actor_site_retries(sorted(missed & noted.keys()))
+
+
+async def refund_unsent(
+    repo: Repository, actor_id: int, only_sites: Iterable[object], outcomes: Sequence[SiteOutcomeRecord]
+) -> None:
+    """失败重试任务 (点名 ``only_sites``) 里没发出请求的站: 退回排任务时加的那一次; 上次排的时刻不动, 退避照旧."""
+    named = {str(site) for site in only_sites}
+    unsent = {
+        (actor_id, site)
+        for row in outcomes
+        if (site := row.site.split(":", 1)[0]) in named
+        and row.outcome is SiteOutcomeKind.FAILED
+        and row.detail in UNSENT_DETAILS
+    }
+    if unsent:
+        await repo.refund_actor_site_retries(sorted(unsent))
 
 
 async def note_past_first_fetch_failures(

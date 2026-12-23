@@ -36,9 +36,9 @@ if TYPE_CHECKING:
     from ..config.manager import ActorScrapingConfig
     from ..db.repository import Repository
 
-PLACEHOLDER_RULES_SINCE = datetime(2026, 12, 21, 17, 0, tzinfo=UTC)
+PLACEHOLDER_RULES_SINCE = datetime(2026, 12, 23, 13, 0, tzinfo=UTC)
 """(fork, 审计 P1) 占位统计规则的版本: 缓存的统计早于它就是按旧规则算的, 不管过没过期天数都重新统计一次 (规则改了要再改它).
-当前规则: 样本小的站沿用别的站判出的占位写法; 交叉检验只数独立来源, 候选远超均匀期望时要官方档来源一致才判真生日."""
+当前规则: 自己判不出来的站沿用别的站判出的占位写法; 交叉检验只数独立来源, 候选远超均匀期望时要官方档来源一致才判真生日."""
 
 
 PlaceholderKey = tuple[str, str, str]

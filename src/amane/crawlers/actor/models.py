@@ -2,7 +2,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
-from ...parsing.alias_clean import clean_actor_alias
+from ...parsing.alias_clean import clean_actor_aliases, strip_editor_marks
 from ...utils.dates import normalize_partial_date
 from .film_numbers import expand_listed_numbers  # (fork)
 
@@ -58,7 +58,10 @@ class ActorMetadata(BaseModel):
     @field_validator("name")
     @classmethod
     def _clean_name(cls, value: str | None) -> str | None:
-        return None if value is None else normalize_actor_name(value)
+        if value is None:
+            return None
+        name = normalize_actor_name(value)
+        return strip_editor_marks(name) or name  # (fork) 带【登録重複】的页面主名也要认得出是展示名
 
     @field_validator("aliases")
     @classmethod
@@ -67,10 +70,7 @@ class ActorMetadata(BaseModel):
         # (``parsing/alias_clean.py``). 库里存着的旧快照重新校验时同样经过这里.
         out: list[str] = []
         for alias in value:
-            name = normalize_actor_name(alias)
-            cleaned = clean_actor_alias(name) if name else None
-            if cleaned and cleaned not in out:
-                out.append(cleaned)
+            out.extend(name for name in clean_actor_aliases(normalize_actor_name(alias)) if name not in out)
         return out
 
     @field_validator("film_numbers")

@@ -78,6 +78,7 @@ KEY_USERS: dict[str, str] = {
     "aggregate/unmask_tags.py": "排除: 打码标签不把旧 NFO 当证据",
     "aggregate/actor_basis.py": "排除: 演员资料依据不含旧 NFO",
     "handlers/actor_known_person.py": "排除: 按名字查人时, 旧 NFO 的生日不用来核对",
+    "handlers/actor_kept_birthday.py": "排除: 旧 NFO 写了同一个占位生日不算有站给出",
     "aggregate/actor_dup.py": "排除: 演员合并共演证据不含旧 NFO",
     "aggregate/actor_identity.py": "排除: 演员身份比对不含旧 NFO",
     "aggregate/actor_second_evidence.py": "排除: 第二证据不含旧 NFO",

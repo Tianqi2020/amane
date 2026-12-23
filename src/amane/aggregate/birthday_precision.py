@@ -12,6 +12,7 @@ wikipedia 只知道年份时写 ``YYYY-01-01``. 抄这些站的站 (avbase / jav
    站点样本少于 ``min_sample`` 的不判. 设置里可手工补充 (``manual``). 不写死任何日期.
 2. **命中占位的值降精度** (``PlaceholderTable.demote``): 整个月日是占位 -> ``YYYY``; 只有日是占位 -> ``YYYY-MM``.
    降精度的值只参与年份 (年月) 的表决, 不参与完整日期的表决 (``actor_identity._vote_birthday_partial``).
+   库里留着的旧值同样降 (``demote_kept``).
 3. **最终取值**: 只有某个来源给出的、不是占位的确切日期, 且年份与表决出的年份一致才写完整日期; 否则只存年份 (或年月), 不编月日.
 
 精度编码在字符串里: ``YYYY-MM-DD`` (day) / ``YYYY-MM-00`` (month) / ``YYYY-00-00`` (year), 00 表示不知道, 见 ``utils.dates.date_precision``.
@@ -33,6 +34,7 @@ __all__ = [
     "PlaceholderConfig",
     "PlaceholderEntry",
     "PlaceholderTable",
+    "demote_kept",
     "demote_value",
     "detect_placeholders",
     "table_from_entries",
@@ -53,7 +55,7 @@ class PlaceholderConfig:
     min_sample: int = 200
     min_count: int = 8
     inherit_min_sample: int = 50
-    """(fork, 审计 P1) 样本不足 ``min_sample`` 但至少这么多的站 (wikidata / javstash / stashdb / av_league ...) 不单独判, 沿用别的站已判出的占位写法 (见 ``detect_placeholders``)."""
+    """(fork, 审计 P1) 样本至少这么多的站 (av_league ...) 自己判不出来时, 沿用别的站已判出的占位写法 (见 ``_inherited_entries``)."""
     inherit_min_count: int = 3
     """沿用时, 该站自己写这个日期的人数至少这么多 (且达到该站期望的 ``md_factor`` / ``day_factor`` 倍)."""
 
@@ -104,6 +106,15 @@ def demote_value(table: PlaceholderTable, site: str, value: str | None) -> str |
     return f"{value[:4]}-00-00" if precision == "year" else f"{value[:7]}-00"
 
 
+def demote_kept(table: PlaceholderTable, value: str, given: Mapping[str, str | None], origin_site: str) -> str:
+    """库里留着的完整生日降精度: 给出同一日期的每个站 (``given``: 站点 -> 生日) 都把它当占位写时才降, 有一个站不是占位就原样返回.
+
+    计票冲突、没有票或只剩年份时库内值会留下, 不降的话占位日期就一直当成确切日期. 没有站再给出它时按当初的来源 ``origin_site`` 判."""
+    sites = [site for site, birthday in given.items() if birthday == value] or [origin_site]
+    reduced = {demote_value(table, site, value) or value for site in sites}
+    return value if value in reduced else min(reduced)
+
+
 def _expected_md_share(month_day: str) -> float:
     return (0.25 if month_day == "02-29" else 1.0) / _YEAR_DAYS
 
@@ -124,7 +135,7 @@ def detect_placeholders(
        -> 只知道年月的占位 (各月都写同一个日号, 不是某一天扎堆).
     2. 「月-日」: 出现次数 >= 期望的 ``md_factor`` 倍且不少于 ``min_count`` 次 -> 只知道年份的占位.
        期望是均匀分布; 所在日号已判为占位时, 期望取「同日号其它月-日的平均」(那一天的高是日号占位带出来的, 不再另判).
-    站点完整生日少于 ``min_sample`` 的不判.
+    站点完整生日少于 ``min_sample`` 的不单独判, 见 ``_inherited_entries``.
     """
     cfg = config or PlaceholderConfig()
     out: list[PlaceholderEntry] = []
@@ -161,9 +172,9 @@ def detect_placeholders(
 def _inherited_entries(
     samples: Mapping[str, Iterable[str]], judged: list[PlaceholderEntry], cfg: PlaceholderConfig
 ) -> list[PlaceholderEntry]:
-    """(fork, 审计 P1) 样本不足的站沿用别的站已判出的占位写法.
+    """(fork, 审计 P1) 自己判不出来的站沿用别的站已判出的占位写法.
 
-    抄录站 (minnano 的 11-30 被 wikipedia / wikidata / avbase / javstash ... 原样抄走) 里, 样本小的站 (wikidata 只有几十个完整生日) 单独统计判不出来,
+    抄录站 (minnano 的 11-30 被 wikipedia / wikidata / avbase / javstash ... 原样抄走) 里, 样本小的站 (av_league 有不到 300 个完整生日, 期望不到 1 次) 凑不够 ``min_count`` 次, 单独统计判不出来,
     但它们写的 11-30 同样是占位; 漏掉它们, 占位日期就会被当成「别的来源也这么写」的佐证, 交叉检验把真占位判成真生日.
     只沿用别的站已判出的值, 且该站自己写这个值的人数要足够多、远超均匀期望 (不凭一两个人推断)."""
     flagged_md = {e.value for e in judged if e.kind == KIND_MONTH_DAY}
@@ -173,7 +184,7 @@ def _inherited_entries(
     for site, values in samples.items():
         full = [v for v in values if date_precision(v) == "day"]
         total = len(full)
-        if not cfg.inherit_min_sample <= total < cfg.min_sample:
+        if total < cfg.inherit_min_sample:
             continue
         by_md = Counter(v[5:10] for v in full)
         by_day: Counter[str] = Counter()

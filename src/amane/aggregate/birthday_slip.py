@@ -1,0 +1,150 @@
+"""(fork) 同一个生日在各站的不同写法 (纯函数, 无 I/O): 错开一天, 或只差年份.
+
+javdatabase、javstash、stashdb 的生日常比原站早一天 (日本时间的零点换成世界时就成了前一天, 所以只会早, 不会晚); 同一个月日配不同年份的, 是本人公布过不同年份.
+两种都不是两个人:
+
+1. **弱页面照常计票** (``agreeing_sites``): 弱页面 (只凭名字采用, 见 ``actor_identity.weak_sites``) 的生日不计票是怕写的是另一个人; 日期与某个作品核对通过的
+   页面相同、只差一天或只差年份, 就不是另一个人. 否则核对通过的只有抄录站一家时, 它写错的日期会盖过别的站一致的日期.
+2. **弱页面打平时看作品核对通过的页面** (``widest_backed``): 最高档里打平的几方都只有弱页面时, 先比各方有多少核对通过的来源组, 再看页面主名与资料来源顺序.
+   先不看年份, 只比月日 (同样容许错开一天), 一样多再只看同一年的 (取哪一年).
+3. **早一天的让给后一天** (``better_day``): 计票选出的日期, 后一天有更多来源组写时取后一天. 档次高的站也会早一天, 这里不比档次.
+4. **占位日期的前一天仍是占位** (``slipped_placeholders``): 别的站写着占位日期 (11-30), 这个站写它的前一天 (11-29), 按第 3 条该取占位那天的, 同样不能当确切日期.
+
+``given`` 都是 取值 -> 给出它的站点 (``FieldVote.candidates`` 的格式). 一个来源组一票, 写了几种就平分.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Mapping
+from datetime import date, timedelta
+from fractions import Fraction
+
+__all__ = ["SLIP_DAYS", "agreeing_sites", "better_day", "days_apart", "slipped_placeholders", "widest_backed"]
+
+SLIP_DAYS = 1
+"""两个生日相差不超过这么多天, 按同一个日期错开处理."""
+
+
+def days_apart(a: object, b: object) -> int | None:
+    """两个生日相差的天数; 任一不是完整日期 (只有年份 ``1990`` 等) 读不出返回 ``None``."""
+    try:
+        return abs((date.fromisoformat(str(a)[:10]) - date.fromisoformat(str(b)[:10])).days)
+    except ValueError:
+        return None
+
+
+def _slips(a: object, b: object) -> bool:
+    gap = days_apart(a, b)
+    return gap is not None and gap <= SLIP_DAYS
+
+
+def _same_month_day(a: str, b: str) -> bool:
+    return days_apart(a, b) is not None and a[5:10] == b[5:10]
+
+
+def _near_month_day(a: str, b: str) -> bool:
+    return days_apart(a, b) is not None and _slips(f"2000{a[4:]}", f"2000{b[4:]}")
+
+
+def agreeing_sites(
+    weak: Collection[str],
+    birthdays: Mapping[str, str | None],
+    is_placeholder: Callable[[str, str], bool],
+    group_of: Callable[[str], str],
+) -> set[str]:
+    """``weak`` 里生日与某个不在 ``weak`` 里的站是同一个日期的站. ``birthdays``: 站点 -> 页面上的生日; ``is_placeholder(站点, 生日)``: 月日是不是占位.
+
+    占位的月日谁都一样, 对得上只说明年份相同: 只差年份时不算; 核对通过的页面有两个来源组写同一个确切日期时, 同一天也不算."""
+    checked = [(site, value) for site, value in birthdays.items() if site not in weak and value]
+    exact: dict[str, set[str]] = defaultdict(set)
+    for site, value in checked:
+        if days_apart(value, value) is not None and not is_placeholder(site, value):
+            exact[value].add(group_of(site))
+    settled = any(len(groups) > 1 for groups in exact.values())
+    out: set[str] = set()
+    for site in weak:
+        value = birthdays.get(site)
+        if not value:
+            continue
+        for other_site, other in checked:
+            placeholder = is_placeholder(site, value) or is_placeholder(other_site, other)
+            if (_slips(value, other) and not (placeholder and settled)) or (
+                _same_month_day(value, other) and not placeholder
+            ):
+                out.add(site)
+                break
+    return out
+
+
+def _ballots(given: Mapping[str, Collection[str]], group_of: Callable[[str], str]) -> dict[str, Counter[str]]:
+    """每个来源组写的各取值: 来源组 -> 取值 -> 站数. 组里的原站 (与组同名) 也写了的只留原站的: 别的站是抄它抄错的."""
+    out: dict[str, Counter[str]] = defaultdict(Counter)
+    for value, sites in given.items():
+        for site in sites:
+            out[group_of(site)][value] += 1
+    for value, sites in given.items():
+        out.update({site: Counter({value: 1}) for site in sites if group_of(site) == site})
+    return out
+
+
+def widest_backed(
+    values: Collection[str], given: Mapping[str, Collection[str]], group_of: Callable[[str], str]
+) -> set[str]:
+    """``values`` (打平的几个取值) 里 ``given`` 的来源组支持最多的: 先不看年份只比月日, 再比同一年的; 只差一天的算同一个取值. 都没有支持时全部返回."""
+    ballots = _ballots(given, group_of).values()
+
+    def support(value: str, backs: Callable[[str, str], bool]) -> Fraction:
+        shares = (Fraction(sum(n for v, n in b.items() if v == value or backs(v, value)), b.total()) for b in ballots)
+        return sum(shares, Fraction(0))
+
+    ranked = {
+        value: (support(value, lambda a, b: _slips(a, b) or _near_month_day(a, b)), support(value, _slips))
+        for value in values
+    }
+    best = max(ranked.values())
+    return {value for value in values if ranked[value] == best}
+
+
+def better_day(
+    winner: str,
+    given: Mapping[str, Collection[str]],
+    group_of: Callable[[str], str],
+    confirmed: Collection[str] = (),
+) -> str:
+    """``winner`` 的后一天写的来源组更多时返回后一天, 否则返回 ``winner``. 组数相同依次看站数、作品核对通过的站 (``confirmed``) 数."""
+    if days_apart(winner, winner) is None:
+        return winner
+    later = (date.fromisoformat(winner) + timedelta(days=SLIP_DAYS)).isoformat()
+    if not given.get(later):
+        return winner
+    ballots = _ballots({day: given.get(day, ()) for day in (winner, later)}, group_of).values()
+
+    def support(day: str) -> tuple[Fraction, int, int]:
+        sites = given.get(day, ())
+        share = sum((Fraction(b[day], b.total()) for b in ballots), Fraction(0))
+        return share, len(sites), sum(site in confirmed for site in sites)
+
+    return later if support(later) > support(winner) else winner
+
+
+def slipped_placeholders(
+    birthdays: Mapping[str, str | None],
+    demoted: Mapping[str, tuple[str, str]],
+    group_of: Callable[[str], str],
+    confirmed: Collection[str] = (),
+) -> dict[str, tuple[str, str]]:
+    """写着别的站占位日期前一天的生日: 站点 -> (原值, 降精度后的值). ``demoted`` 是已按占位降过精度的站, 格式相同."""
+    given: dict[str, list[str]] = defaultdict(list)
+    for site, value in birthdays.items():
+        if value:
+            given[value].append(site)
+    lowered = dict(demoted.values())
+    out: dict[str, tuple[str, str]] = {}
+    for site, value in birthdays.items():
+        if not value or site in demoted:
+            continue
+        day = better_day(value, given, group_of, confirmed)
+        if day != value and day in lowered:
+            out[site] = (value, lowered[day])
+    return out
