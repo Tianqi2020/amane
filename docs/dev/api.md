@@ -40,6 +40,7 @@ HTTP 宿主与 DI 在 `app.py` / `deps.py` / `middleware.py` / `spa.py`; `routes
 | `outputs` | `/outputs` | 第三层成果清单: `GET /outputs` 列清单行 (`metadata_id` / `media_file_id` / `library_id` / `kind` / `check_status` 过滤, `include_history` 含被取代的历史行, `present_only` 只列应有东西的当前行, 分页; 不含原文, `has_content` 标明有没有存), `GET /outputs/summary` (总条数、按动作 / 种类 / 库分布、`unrecorded` 没记进清单的累计次数与 `unrecorded_since_check` 上次核对以来的次数、核对状态计数、最近一次核对结果; 库文件不存在或清单未启用时给空 / 0, 不建文件), `POST /outputs/check` (202) 提交 `OUTPUTS_CHECK` (只读核对, 限速; 已有同类任务时 409; 清单未启用 503). 规则见 [outputs.md](outputs.md) |
 | `data-usage` | `/data-usage` | 数据目录 / 日志目录 / 库内回收目录的占用与分级 (`app/data_usage/`); 清除按条目 key, 含受保护项整批 422, 有任务执行时含资源类 / 工具 / 模型整批 409; 资源经 `ResourceStore`, 库内回收目录经 `library/delete.py`, 译文与向量经各自 `clear()`, 其余只删 `data_dir` / `log_dir` 内的条目 |
 | `config` | `/config` | HotSettings + schema |
+| `dependencies` (fork) | `/dependencies` | 外部程序的状态、检查新版、更新与启停 (202, 进度见列表的 `operation`; 正在使用时 409)、日志; 见 [dependencies.md](dependencies.md) |
 | `plugins` | `/plugins` | 插件目录、安装 / 卸载 / 热扫描、配置 schema 与启用状态 |
 | `network` | `/network` | 刮削来源连通性探测 / 浏览器后端可用性 |
 | `playback` | `/playback` | 播放源列表与码流 |

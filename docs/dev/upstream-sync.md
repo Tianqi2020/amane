@@ -151,6 +151,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | `web/openapi.json` 与 `web/src/client/` 不入库 (`.gitignore`), `Justfile` 删除 `_check-openapi`、`check-web` 依赖 `generate`, `Dockerfile` 增加 `openapi` 阶段 | 生成物入库, CI 比对漂移 | [frontend.md](frontend.md) |
 | 选路径弹窗: `GET /files/roots` 列盘符 (含映射网络盘的目标)、放行文件夹; 前端「此电脑」、后退 / 前进 / 向上、未放行的盘灰显 (`api/routes/files.py`, `web/src/components/path-picker/`) | 只能在安全目录里浏览 | [api.md](api.md) |
 | 破解影片的「AI破解」与模型名两个标签 (`handlers/crack_tags.py`, 模型表 `cloud115.crack_models`; 接入点在 `handlers/scrape.py` 类别收敛之后, `data/genre_seed.json` 一条) | 破解来源标识并入识别关键词, 不写标签 (#583) | [cloud115.md](cloud115.md) |
+| 外部程序统一登记、检查新版与更新 (`src/amane/dependencies/`, `api/routes/dependencies.py`, `web/src/components/dependencies/`, 设置 section `dependencies`; 接入点 `sr/binary.py::_install_dir`、`llm/local_service.py::_program`、`app/bootstrap.py`) | 超分程序版本固定, 其余由用户自己更新; 本机服务、CLI、浏览器、psql 的设置分散在各页 | [dependencies.md](dependencies.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

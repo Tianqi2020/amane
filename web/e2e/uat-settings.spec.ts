@@ -111,6 +111,30 @@ test("保存失败时保留改动并说明原因", async ({ page, issues }) => {
   await expect(saveBar(page)).toBeVisible();
 });
 
+test("依赖项: 三个页签都能用, 自动更新与间隔保存后仍在", async ({ page }) => {
+  await open(page, "dependencies");
+  const tab = (name: string) => page.getByRole("tab", { name });
+  await expect(tab("状态")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("WinRAR", { exact: true })).toBeVisible();
+
+  await tab("设置").click();
+  await field(page, "dependencies.check_every_days").fill("3");
+  const ollama = page.getByRole("checkbox", { name: "Ollama", exact: true });
+  await ollama.click();
+  await save(page);
+  await open(page, "dependencies&tab=settings");
+  await expect(field(page, "dependencies.check_every_days")).toHaveValue("3");
+  await expect(ollama).toBeChecked();
+
+  await field(page, "dependencies.check_every_days").fill("5");
+  await tab("日志").click(); // 换页签会卸载表单: 没保存先问
+  await page
+    .getByRole("dialog", { name: "有未保存的更改" })
+    .getByRole("button", { name: "离开, 不保存" })
+    .click();
+  await expect(page.getByText("操作记录", { exact: true })).toBeVisible();
+});
+
 test.describe("没保存就离开", () => {
   const dialog = (page: Page) => page.getByRole("dialog", { name: "有未保存的更改" });
 

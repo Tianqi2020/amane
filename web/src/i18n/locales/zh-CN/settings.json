@@ -41,7 +41,8 @@
     "community_cast": "FC2 社区记载",
     "name_zh": "名称中文版",
     "series_catalog": "系列补全下图",
-    "series_shelf": "片库系列行"
+    "series_shelf": "片库系列行",
+    "dependencies": "检查与更新"
   },
   "layout": {
     "groups": {
@@ -68,6 +69,7 @@
       "ruling": "审核与裁决",
       "ui": "常规",
       "tasks": "任务、文件监控与核对",
+      "dependencies": "依赖项",
       "data": "来源库与日志",
       "other": "其它（未分组）",
       "javlibrary_sync": "JavLibrary 同步"
@@ -85,7 +87,12 @@
       "nfoImport": "旧 NFO 导入",
       "nameZh": "名称中文版",
       "nameZhNfo": "NFO 写原名还是中文版",
-      "nameZhDisplay": "名称显示"
+      "nameZhDisplay": "名称显示",
+      "localService": "本机翻译服务 (Ollama)",
+      "rar": "WinRAR",
+      "claudeCli": "Claude 命令行",
+      "browserPrograms": "浏览器后端",
+      "psql": "psql"
     },
     "blockNotes": {
       "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
@@ -100,7 +107,9 @@
       "nfoImport": "刮削时读取视频旁的旧 NFO 并与网上数据比对; 冲突是否交给大模型裁决, 用下面「大模型裁决与查重」块里的设置.",
       "nameZh": "演员、系列、片商、厂牌 (可选片名) 多一个中文版, 只用于界面显示和写 NFO; 刮削、查重、映射、系列补全等按名字查找的地方仍用原名. 中文版按 手动 > 公认 (至少两个独立来源一致) > 字形转换 (不含假名的名字) > 机翻 的顺序取; 机翻的在界面上标「机翻」.",
       "nameZhNfo": "每个字段单独选. 「只用可靠的」不用机翻; 没有中文版时写原名. 文件夹名与路径不受影响; 片名写中文时 originaltitle 写日文原名; 演员写中文时推送头像也按中文名找人. 改了以后已写出的 NFO 会被「NFO 过期检查」列为需要重写.",
-      "nameZhDisplay": "片库、演员页与分类页里名字怎么显示. 搜索框用中文或原名都能搜到."
+      "nameZhDisplay": "片库、演员页与分类页里名字怎么显示. 搜索框用中文或原名都能搜到.",
+      "browserPrograms": "需要用浏览器打开网页时, 按什么顺序用哪些后端, 以及各自的位置与参数.",
+      "claudeCli": "在「审核与裁决」页把裁决方式选成本机 Claude 后才用到."
     },
     "advanced": "高级",
     "otherNote": "这些设置还没有分到具体页面 (通常是新版本新加的), 先放在这里, 照常可以修改和保存."
@@ -4261,6 +4270,28 @@
       "edge_hover_seconds": {
         "label": "自动翻的等待时间 (秒)",
         "description": "要停这么久才开始自动翻"
+      }
+    },
+    "dependencies": {
+      "check_updates": {
+        "label": "定期检查新版",
+        "description": "按下面的间隔查各程序的官方最新版. 关闭后只在点「检查更新」时检查, 也不自动更新"
+      },
+      "check_every_days": {
+        "label": "每隔几天检查一次",
+        "description": "1 到 90 天"
+      },
+      "auto_update": {
+        "label": "自动更新这些",
+        "description": "检查到新版后自动更新选中的程序, 没选的只提醒. 正在用的时候等空闲再更新; 新版下载后先核对官方校验值并试运行, 不通过就继续用原来的版本",
+        "$": {
+          "options": {
+            "mihomo": "mihomo",
+            "ollama": "Ollama",
+            "waifu2x": "海报超分程序",
+            "claude": "Claude 命令行"
+          }
+        }
       }
     }
   },

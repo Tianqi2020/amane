@@ -270,7 +270,6 @@
       "unreachable": "停下了: 等了一个小时还是连不上 115",
       "too_many_rejected": "停下了: 连续几份都被 115 拒绝",
       "no_password": "停下了: 没有设置压缩包的密码",
-      "key_not_exported": "停下了: 现在用的钥匙还没导出过",
       "no_rar": "停下了: 找不到 rar 程序",
       "no_line": "停下了: 专用线路连不通",
       "bad_folder": "停下了: 临时文件夹不能用",
@@ -321,8 +320,7 @@
       "too_big": "太大, 临时文件夹放不下或超过 115 单个文件上限",
       "pack_failed": "打包出错",
       "bad_upload": "上传后核对不一致",
-      "changed": "115 上的旧文件和盘点时不一样了",
-      "key_not_exported": "用的钥匙还没导出过"
+      "changed": "115 上的旧文件和盘点时不一样了"
     },
     "search": "番号或路径",
     "empty": "还没有原档: 盘点完成后, 来源可信的文件夹里没打过包的压缩包与视频列在这里",
@@ -471,7 +469,7 @@
       "busy": "这部片还有别的任务没做完",
       "not_discarded": "已经不是弃置状态",
       "no_folder": "本机文件夹没设置或不能用",
-      "key_not_exported": "用的钥匙还没导出过",
+      "no_password": "没有设置压缩包的密码",
       "pack_missing": "找不到包",
       "pack_changed": "包和登记的不一样",
       "bad_archive": "解不开或内容核对不上",

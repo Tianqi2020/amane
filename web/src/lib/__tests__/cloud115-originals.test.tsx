@@ -118,7 +118,7 @@ describe("「原版核实」页", () => {
     await click(await button(/repack\.trial/));
     expect(posts()).toEqual([{ method: "POST", path: "/start", body: { trial: 3 } }]);
 
-    status = { ...IDLE, blocker: { reason: "key_not_exported", text: "钥匙没导出过" } };
+    status = { ...IDLE, blocker: { reason: "no_password", text: "没有设置密码" } };
     await open();
     await screen.findByText(/repack\.blocked/);
     for (const name of [/repack\.trial/, /repack\.resume/]) {
