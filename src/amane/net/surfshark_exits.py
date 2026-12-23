@@ -167,6 +167,12 @@ class NodeExitRouter(ExitRouter):
             return found.base
         return replace(found.base, exits=(*found.base.exits, *nodes))
 
+    def lanes(self, host: str) -> int:
+        """正在使用的 IP 数 (原线路加节点); 节点没有连接时与不使用节点一样."""
+        found = self.node_hosts.get(host)
+        plan = self.plan_for(host)
+        return super().lanes(host) if found is None or plan is None or plan is found.base else len(plan.exits)
+
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
         if after is None:
             return await super().begin(host)

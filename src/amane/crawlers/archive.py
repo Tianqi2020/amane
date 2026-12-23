@@ -110,7 +110,7 @@ class ArchiveGate:
         self.actor_first = False  # (fork) 演员刮削的请求在本门排队时先于影片刮削 (``host_gate.gate_for`` 按设置给)
         self._last = 0.0
         self._next_slot = 0.0  # (fork) 发出时刻间隔模式下下一次最早的发出时刻
-        self._in_flight: PrioritySemaphore | None = None  # (fork) 发出时刻间隔模式的同时在途上限
+        self._in_flight: tuple[int, PrioritySemaphore] | None = None  # (fork) 发出时刻间隔模式的同时在途 (上限, 名额)
         self._cooldown_until = 0.0
 
     def cool_down(self, seconds: float) -> None:
@@ -171,15 +171,17 @@ class ArchiveGate:
     ) -> T:
         """(fork) 发出时刻间隔模式: 先占一个在途名额 (最多 ``max_in_flight`` 个同时在途), 再在锁里领下一个发出时刻
         (与上一个发出时刻至少隔 ``interval`` 秒), 锁外等到那个时刻才发; 响应回来不影响后面的发出时刻. 等名额、等发出时刻都记进排队."""
-        if self._in_flight is None:
-            self._in_flight = PrioritySemaphore(max_in_flight)
+        if self._in_flight is None or self._in_flight[0] != max_in_flight:
+            # 上限变了: 新来的请求用新名额, 之前的用完旧名额为止
+            self._in_flight = (max_in_flight, PrioritySemaphore(max_in_flight))
+        seats = self._in_flight[1]
         clock = current_queue_clock()
         if clock is not None:
             clock.begin()
         try:
             with net_waiting():  # (fork) 任务层让位: 等在途名额也是排队
                 async with asyncio.timeout(queue_limit):
-                    await self._in_flight.acquire(high=self._high())
+                    await seats.acquire(high=self._high())
         except TimeoutError:
             if clock is not None:
                 clock.abort = "queue_timeout"
@@ -205,7 +207,7 @@ class ArchiveGate:
                 clock.abort = None
             return result
         finally:
-            self._in_flight.release()
+            seats.release()
 
     async def _acquire(self, limit: float | None) -> None:
         clock = current_queue_clock()

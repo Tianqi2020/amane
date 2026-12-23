@@ -2015,7 +2015,7 @@
         },
         "total_multiple": {
           "label": "Site total limit (times)",
-          "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate. AV-LEAGUE requests are at least 3 seconds apart, so a very high multiple is no faster"
+          "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate"
         },
         "nodes": {
           "label": "Preferred nodes",
