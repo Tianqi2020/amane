@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
+from amane.aggregate.film_name_credits import NameCredit
 from amane.aggregate.latest_stage_name import SOUGOUWIKI_BASIS, CurrentName, decide_current_name
 from amane.crawlers.actor import ActorMetadata
 
@@ -132,3 +135,62 @@ def test_current_name_is_stable_when_recomputed_from_its_own_result() -> None:
     again = decide_current_name(snapshots, jump, "高宮菜々子", credited)
     assert again is not None
     assert again.name == "高宮菜々子"
+
+
+OLD_JUMP = ActorMetadata(name="旧名", current_name="旧名", aliases=["新名"])  # sougouwiki 页面名停在旧名
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "credits", "expected"),
+    [
+        pytest.param(
+            {"avbase": _avbase("旧名", None, UNDECIDED), "minnano": ActorMetadata(name="新名")},
+            [NameCredit("OLD-001", date(2022, 8, 16), "旧名"), NameCredit("NEW-001", date(2023, 7, 4), "新名")],
+            "新名",
+            id="库里影片最近署的是新名, minnano 主名也是它",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("旧名", None, UNDECIDED),
+                "minnano": ActorMetadata(name="新名"),
+                "javdb": ActorMetadata(name="新名", aliases=["旧名"]),
+            },
+            [],
+            "新名",
+            id="minnano 与另一个来源组的站主名一致",
+        ),
+        pytest.param(
+            {"minnano": ActorMetadata(name="新名"), "sougouwiki_like": ActorMetadata(name="別名")},
+            [],
+            "旧名",
+            id="只有 minnano 一站: 照 sougouwiki",
+        ),
+        pytest.param(
+            {"minnano": ActorMetadata(name="新名"), "avwiki_perfect": ActorMetadata(name="新名", aliases=["旧名"])},
+            [],
+            "旧名",
+            id="抄 minnano 的站不算另一个来源",
+        ),
+        pytest.param(
+            {
+                "avbase": _avbase("新名"),
+                "minnano": ActorMetadata(name="新名"),
+                "javdb": ActorMetadata(name="新名", aliases=["旧名"]),
+            },
+            [],
+            "旧名",
+            id="avbase 快照没看过作品: 主名一致不算, 等补齐",
+        ),
+    ],
+)
+def test_older_page_name_is_not_taken_as_the_latest(
+    snapshots: dict[str, ActorMetadata], credits: list[NameCredit], expected: str
+) -> None:
+    """sougouwiki 页面名是旧艺名时不改回去; 展示名是新是旧结果都一样 (不来回翻)."""
+    for start in ("旧名", "新名"):
+        decided = decide_current_name(snapshots, OLD_JUMP, start, [], credits)
+        assert decided is not None
+        assert decided.name == expected, start
+        if expected == "新名":  # 已经改错的, 没有 sougouwiki 结果时也改得回来
+            alone = decide_current_name(snapshots, None, start, [], credits)
+            assert alone is not None and alone.name == expected

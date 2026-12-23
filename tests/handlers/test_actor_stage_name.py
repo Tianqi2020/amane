@@ -960,3 +960,27 @@ async def test_sougouwiki_rename_needs_the_actors_own_evidence(
 
     assert outcome.renamed == int(renamed)
     assert await _name(repo, actor_id) == ("新名字" if renamed else display)
+
+
+@pytest.mark.asyncio
+async def test_film_credits_undo_a_rename_to_an_older_name(repo: Repository) -> None:
+    """(fork) 展示名曾被改成 sougouwiki 停在旧名的页面名: 库里影片最近署的是新名, 刮削时改回来, 再算一遍不变."""
+    for number, release, credited in (
+        ("OLD-001", "2020-01-01", "花野旧"),
+        ("NEW-001", "2024-01-01", "花野新"),
+        ("NEW-002", "2025-01-01", "花野新"),
+    ):
+        await repo.upsert_metadata(
+            number, actors=["花野旧"], release=release, title="作品", raw={"dmm": {"actors": [{"name": credited}]}}
+        )
+    actor_id = await _female(repo, "花野旧")
+    assert await repo.add_actor_alias(actor_id, "花野新")
+    page = _meta(names=["花野旧", "花野新"], current="花野旧", films=["OLD-001"])
+
+    for _ in range(2):
+        await StageNameUpdater(repo, _hot()).apply(actor_id, page)
+        assert await _name(repo, actor_id) == "花野新"
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.reason for r in rows] == [
+        "影片最近署名「花野新」NEW-002 (2025-01-01), 晚于 「花野旧」OLD-001 (2020-01-01)"
+    ]

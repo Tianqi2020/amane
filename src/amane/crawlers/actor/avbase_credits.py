@@ -22,6 +22,7 @@ __all__ = [
     "MAX_ORIGINAL_CAST",
     "MIN_NAME_CREDITS",
     "LatestCredit",
+    "is_compilation_title",
     "is_original_work",
     "latest_original_credit",
 ]
@@ -66,7 +67,12 @@ def is_original_work(work: Mapping[str, object]) -> bool:
     if not isinstance(actors, list) or not 0 < len(actors) <= MAX_ORIGINAL_CAST:
         return False
     title = work.get("title")
-    return not (isinstance(title, str) and _COMPILATION_TITLE.search(title))
+    return not is_compilation_title(title if isinstance(title, str) else None)
+
+
+def is_compilation_title(title: str | None) -> bool:
+    """片名带合集 / 再版字样."""
+    return title is not None and _COMPILATION_TITLE.search(title) is not None
 
 
 def latest_original_credit(works: object, talent_id: object) -> LatestCredit | None:
