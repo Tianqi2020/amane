@@ -11,12 +11,17 @@ from sqlmodel import col, select
 from amane.aggregate.models import FetchAttempt
 from amane.aggregate.stale import DEFAULT_COOLDOWN
 from amane.config import HotSettings
+from amane.crawlers.actor import ActorMetadata
 from amane.db.models import Task, TaskType
-from amane.handlers.actor_first_fetch import note_first_fetches, note_past_first_fetch_failures
+from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_first_fetch import note_first_fetches, note_past_first_fetch_failures, refund_unsent
 from amane.handlers.actor_retry import MAX_RETRIES, limit_probes, probe_only_sites, schedule_actor_retries
-from amane.net.errors import FailureReason
+from amane.handlers.models import ActorScrapePayload
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure
 from amane.observability.models import SiteOutcomeKind, SiteOutcomeRecord
+from amane.observability.recorder import Recorder, _recorder_ctx
 from amane.sources.store import SourcesStore
+from tests.handlers.test_actor_identity_recheck import _Crawler, _Factory, _hot, _run
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -85,6 +90,76 @@ async def test_first_fetch_failure_is_retried_until_the_limit(repo: Repository) 
         await note_first_fetches(repo, actor_id, {}, [_outcome(FailureReason.RATE_LIMITED)])  # 又失败: 不把次数清回 0
         stamp += timedelta(hours=30)
     assert await schedule_actor_retries(repo, HotSettings(), now=stamp) == 0
+
+
+@pytest.mark.parametrize(
+    ("site", "outcome", "detail", "left"),
+    [
+        (SITE, SiteOutcomeKind.FAILED, "exits_cooling", 1),
+        (SITE, SiteOutcomeKind.FAILED, "exits_down", 1),
+        (SITE, SiteOutcomeKind.FAILED, "cooldown", 1),
+        (SITE, SiteOutcomeKind.FAILED, "circuit_open", 1),
+        (SITE, SiteOutcomeKind.FAILED, "challenge_page", 2),  # 真的请求了
+        (SITE, SiteOutcomeKind.FAILED, None, 2),
+        (SITE, SiteOutcomeKind.OK, "exits_cooling", 2),
+        ("minnano", SiteOutcomeKind.FAILED, "exits_cooling", 2),  # 不是这次点名重试的站
+    ],
+)
+async def test_only_retries_that_sent_a_request_count(
+    repo: Repository, site: str, outcome: SiteOutcomeKind, detail: str | None, left: int
+) -> None:
+    actor_id = await _actor(repo, "甲")
+    for name in (SITE, "minnano"):
+        for _ in range(2):
+            await repo.mark_actor_sites_retried([(actor_id, name)], now=NOW)
+    record = SiteOutcomeRecord(site=site, outcome=outcome, reason=FailureReason.RATE_LIMITED, detail=detail)
+    await refund_unsent(repo, actor_id, [SITE], [record])
+    state = await repo.actor_site_retry_state()
+    assert state[(actor_id, SITE)][0] == left
+    assert state[(actor_id, "minnano")][0] == 2
+    assert state[(actor_id, SITE)][1].replace(tzinfo=UTC) == NOW  # 上次排的时刻不动, 退避照旧
+
+
+class _Blocked(_Crawler):
+    """站点取不到: ``WebClient`` 抛出的失败原样冒上来."""
+
+    def __init__(self, failure: RequestFailure) -> None:
+        super().__init__(None)
+        self._failure = failure
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        raise RequestError("https://example.com/", self._failure)
+
+
+@pytest.mark.parametrize(("message", "left"), [("exits_cooling", 0), ("HTTP 429", 1)])
+async def test_scrape_refunds_a_retry_the_cooling_exits_stopped(
+    repo: Repository, tmp_path: Path, message: str, left: int
+) -> None:
+    """出口全在冷却与站点真的答了 429, 状态码和原因都一样, 只有前者退回次数."""
+    actor_id = await _actor(repo, "甲")
+    await repo.update_actor(actor_id, gender=ActorGender.FEMALE)
+    await repo.mark_actor_sites_retried([(actor_id, SITE)], now=NOW)
+    failure = RequestFailure(
+        kind=FailureKind.HTTP_STATUS, status=429, message=message, reason=FailureReason.RATE_LIMITED
+    )
+    token = _recorder_ctx.set(Recorder(tmp_path, 1))
+    try:
+        payload = ActorScrapePayload(actor_id=actor_id, only_sites=[SITE], no_organize=True)
+        await _run(repo, _Factory({SITE: _Blocked(failure)}), _hot(SiteName.AV_LEAGUE), payload)
+    finally:
+        _recorder_ctx.reset(token)
+    assert (await repo.actor_site_retry_counts())[(actor_id, SITE)] == left
+
+
+async def test_refund_never_goes_below_zero_or_adds_a_row(repo: Repository) -> None:
+    noted, unknown = await _actor(repo, "甲"), await _actor(repo, "乙")
+    await repo.note_actor_sites_never_fetched({(noted, SITE): NOW})
+    record = SiteOutcomeRecord(
+        site=SITE, outcome=SiteOutcomeKind.FAILED, reason=FailureReason.RATE_LIMITED, detail="exits_cooling"
+    )
+    for actor_id in (noted, unknown):
+        await refund_unsent(repo, actor_id, [SITE], [record])
+    assert await repo.actor_site_retry_counts() == {(noted, SITE): 0}
 
 
 async def test_definite_miss_or_snapshot_ends_the_retries(repo: Repository) -> None:

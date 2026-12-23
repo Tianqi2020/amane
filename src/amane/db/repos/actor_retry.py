@@ -7,6 +7,7 @@ from datetime import datetime
 
 from sqlalchemy import String, cast, func
 from sqlalchemy import delete as sql_delete
+from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
@@ -97,6 +98,22 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
                         index_elements=["actor_id", "site"],
                         set_={"retries": ActorSiteRetry.retries + 1, "last_retry_at": now},
                     )
+                )
+            await session.commit()
+
+    async def refund_actor_site_retries(self, pairs: list[tuple[int, str]]) -> None:
+        """每个 (演员, 站) 的重排次数减 1 (最少 0): 那一次没发出请求. 上次排的时刻不动; 没有行的不管."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for actor_id, site in pairs:
+                await session.exec(  # type: ignore[call-overload]
+                    sql_update(ActorSiteRetry)
+                    .where(
+                        col(ActorSiteRetry.actor_id) == actor_id,
+                        col(ActorSiteRetry.site) == site,
+                        col(ActorSiteRetry.retries) > 0,
+                    )
+                    .values(retries=ActorSiteRetry.retries - 1)
                 )
             await session.commit()
 
