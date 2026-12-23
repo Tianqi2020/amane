@@ -366,7 +366,7 @@ class JobService:
         )
         assert job.id is not None
         try:
-            await self._workers[job.kind](job, ctx)
+            await self._work(job, ctx)
         except JobWaits as exc:
             await self._repo.cloud115_change_job(
                 job.id,
@@ -391,6 +391,14 @@ class JobService:
         else:
             await self._repo.cloud115_change_job(job.id, status=Cloud115JobStatus.DONE, finished_at=datetime.now(UTC))
             logger.info("cloud115 transfer done", job=job.id, kind=job.kind)
+
+    async def _work(self, job: Cloud115Job, ctx: JobContext) -> None:
+        """有了结果先删临时文件, 再由调用方记下: 反过来的话, 两步之间程序退出, 文件会一直占着硬盘."""
+        try:
+            await self._workers[job.kind](job, ctx)
+        except JobWaits, JobTrouble, JobDropped:
+            await asyncio.to_thread(shutil.rmtree, ctx.work, ignore_errors=True)
+            raise
         await asyncio.to_thread(shutil.rmtree, ctx.work, ignore_errors=True)
 
     async def _drop_files(self, job_id: int) -> None:

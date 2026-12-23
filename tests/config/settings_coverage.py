@@ -531,6 +531,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "cloud115.repack_download_direct": (
         "tests/cloud115/repack/test_service.py::test_each_connection_uses_the_set_proxy",
     ),
+    "cloud115.upload_discards": (
+        "tests/cloud115/jobs/test_service.py::test_discards_are_queued_once_when_the_setting_is_on",
+    ),
+    "cloud115.fetch_folder": ("tests/cloud115/jobs/test_relocate.py::test_fetched_films_follow_the_folder",),
     "cloud115.repack_line_city": (
         "tests/cloud115/repack/test_service.py::test_transfers_go_through_the_dedicated_line",
         "tests/net/test_surfshark_city.py::test_city_that_cannot_be_used",
