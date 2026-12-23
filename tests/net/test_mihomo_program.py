@@ -79,9 +79,9 @@ async def test_goes_direct_when_the_proxy_does_not_work(tmp_path: Path) -> None:
     [
         pytest.param(gzip.compress(PROGRAM), b"other", (), "校验值不一致", id="内容被改过"),
         pytest.param(b"", b"", (None,), "下载 mihomo .* 失败 .*github.com", id="连不上"),
-        pytest.param(b"<html>", b"<html>", (), "放不进", id="不是压缩包"),
-        pytest.param(_zip("a.exe", "b.exe"), _zip("a.exe", "b.exe"), (), "放不进", id="包里不止一个程序"),
-        pytest.param(gzip.compress(PROGRAM)[:-9], gzip.compress(PROGRAM)[:-9], (), "放不进", id="压缩包不完整"),
+        pytest.param(b"<html>", b"<html>", (), "压缩包打不开", id="不是压缩包"),
+        pytest.param(_zip("a.exe", "b.exe"), _zip("a.exe", "b.exe"), (), "压缩包打不开", id="包里不止一个程序"),
+        pytest.param(gzip.compress(PROGRAM)[:-9], gzip.compress(PROGRAM)[:-9], (), "压缩包打不开", id="压缩包不完整"),
     ],
 )
 @pytest.mark.asyncio
@@ -93,6 +93,14 @@ async def test_nothing_is_left_behind_when_it_cannot_be_used(
         await ensure_mihomo(tmp_path, package=_package(checked), fetch=site.fetch)
     folder = program_path(tmp_path).parent
     assert not folder.exists() or list(folder.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_folder_that_cannot_be_written(tmp_path: Path) -> None:
+    content = gzip.compress(PROGRAM)
+    (tmp_path / "tools").write_text("占着位置的文件")
+    with pytest.raises(LineError, match="放不进数据文件夹"):
+        await ensure_mihomo(tmp_path, package=_package(content), fetch=Site(content).fetch)
 
 
 @pytest.mark.asyncio

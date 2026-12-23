@@ -126,17 +126,20 @@ async def _download(url: str, proxy: str | None, fetch: Callable[[str, str | Non
 
 def _install(content: bytes, path: Path) -> None:
     """(同步) 先写临时文件再改名, 中断时不留下半个程序."""
-    partial = path.with_suffix(".tmp")
     try:
         program = _unpack(content)
+    except OSError, EOFError, zlib.error, zipfile.BadZipFile:
+        raise LineError("mihomo 的压缩包打不开: 不完整或格式不对") from None
+    partial = path.with_suffix(".tmp")
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
         partial.write_bytes(program)
         partial.chmod(0o755)
         partial.replace(path)
-    except (OSError, EOFError, zlib.error, zipfile.BadZipFile) as exc:
+    except OSError as exc:
         with suppress(OSError):
             partial.unlink(missing_ok=True)
-        raise LineError(f"mihomo 下载好了但放不进数据文件夹: {type(exc).__name__}") from None
+        raise LineError(f"mihomo 下载好了但放不进数据文件夹: {exc.strerror or type(exc).__name__}") from None
 
 
 def _unpack(content: bytes) -> bytes:

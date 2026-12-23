@@ -1,6 +1,6 @@
 """mihomo 的替身. 线路用 ``<程序> -d <文件夹> -f -`` 起它: 程序换成 Python 时, 后半截就是「运行这个文件夹里的 ``__main__.py``」.
 
-行为看节点地址的末位: ``.1`` 正常, ``.2`` 端口开着但连不通 (由注入的 ``probe`` 判断), ``.3`` 一启动就退出.
+行为看节点地址的末位: ``.1`` 正常, ``.2`` 端口开着但连不通 (由注入的 ``probe`` 判断), ``.3`` 一启动就退出, ``.4`` 连不通且报了错.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from amane.net.mihomo_line import WireGuardNode
 
-GOOD, DEAF, BROKEN = "192.0.2.1", "192.0.2.2", "192.0.2.3"
+GOOD, DEAF, BROKEN, COMPLAINING = "192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"
 PRIVATE_KEY, PUBLIC_KEY = "A" * 43 + "=", "B" * 42 + "A="
 
 _MAIN = """
@@ -26,6 +26,9 @@ with (home / "started.jsonl").open("a") as log:
 if node["server"].endswith(".3"):
     print("fatal: bad key", node["private-key"], "for", node["server"], flush=True)
     raise SystemExit(1)
+if node["server"].endswith(".4"):
+    print('level=error msg="handshake failed"', node["private-key"], node["server"], flush=True)
+print('level=info msg="Initial configuration complete"', flush=True)
 listener = socket.create_server(("127.0.0.1", config["mixed-port"]))
 while True:
     listener.accept()[0].close()
