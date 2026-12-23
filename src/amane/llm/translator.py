@@ -34,6 +34,7 @@ from ..utils.language import (
 from ..utils.text import decode_entities, has_entity
 from . import offline
 from .adjudicator import is_refusal
+from .ask_style import AskRequest, is_sakura, next_request, sakura_requests
 from .availability import Pause, TranslationGate, translation_gate
 from .cache import (
     BASELINE_MODEL,
@@ -270,6 +271,8 @@ class _Translated:
     model_basis: str
     translated_at: datetime | None
     retry_strategy: str | None = None
+    system_prompt: str | None = None
+    """(fork) 本次请求实际发出的 system 提示词; 没有请求模型 (缓存 / 第二层) 时为 ``None``."""
 
 
 def _sha256(text: str) -> str:
@@ -383,7 +386,7 @@ class LLMTranslator:
                     field=field,
                     target=target,
                     input_sha256=_sha256(text),
-                    prompt_sha256=_sha256(system),
+                    prompt_sha256=_sha256(system if done.system_prompt is None else done.system_prompt),
                     model=self.model_name_for(text),  # (fork)
                     model_basis=done.model_basis,
                     output=done.text,
@@ -656,8 +659,9 @@ class LLMTranslator:
             return _Translated(prior.output, True, BASIS_INFERRED, at)
         model = self._model_for(text)  # (fork) 按原文的文字选模型
         model_name = str(model.model_name)
+        request = await self._ask_request(text, target, field, system_prompt, model_name, notes)  # (fork)
         try:
-            result = await self._ask(model, system_prompt=system_prompt, user_prompt=text, field=field)
+            result = await self._ask(model, system_prompt=request.system, user_prompt=request.user, field=field)
         except offline.ModelCallSkipped:
             return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
         if not result:
@@ -667,7 +671,7 @@ class LLMTranslator:
         if has_entity(result) and not has_entity(text):
             result = decode_entities(result)
             entity_left = has_entity(result)
-        invalid = invalid_translation_reason(result, text, system_prompt, target)
+        invalid = invalid_translation_reason(result, text, request.echo_source, target)
         if invalid is None and entity_left:
             invalid = "html_entity"
         if invalid is None and is_garbled(result):
@@ -679,7 +683,7 @@ class LLMTranslator:
             # (fork) 译文无效 (提示词回显、长度悬殊、说明性前后缀): 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
             # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
             # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
-            retry_system, retry_user = build_retry_prompts(target, text, notes, sakura="sakura" in model_name.lower())
+            retry_system, retry_user = build_retry_prompts(target, text, notes, sakura=is_sakura(model_name))
             logger.warning(
                 "translation looks invalid, retrying once", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
             )
@@ -701,7 +705,7 @@ class LLMTranslator:
             # 回显判定覆盖重问的 system 与 user 指令, 也覆盖首次的提示词.
             invalid = invalid_translation_reason(
                 result, text, f"{retry_system} {retry_user}", target
-            ) or invalid_translation_reason(result, text, system_prompt, target)
+            ) or invalid_translation_reason(result, text, request.echo_source, target)
             if invalid is None and has_entity(result) and not has_entity(text):
                 invalid = "html_entity"
             if invalid is not None:
@@ -725,9 +729,34 @@ class LLMTranslator:
         translated_at = datetime.now(UTC)
         if self._cache is not None:
             translated_at = await self._cache.put(
-                text, target, field, system_prompt, result, model_name, retry_strategy=retry_tag
+                text, target, field, request.system, result, model_name, retry_strategy=retry_tag
             )
-        return _Translated(result, False, BASIS_OBSERVED, translated_at, retry_tag)
+        return _Translated(result, False, BASIS_OBSERVED, translated_at, retry_tag, request.system)
+
+    async def _ask_request(
+        self,
+        text: str,
+        target: Language,
+        field: MetadataField,
+        system_prompt: str,
+        model_name: str,
+        notes: Sequence[str],
+    ) -> AskRequest:
+        """(fork) 这次请求发什么: 默认是 ``system_prompt`` 加原文; sakura 系模型译日文简介时换问法, 见 ``ask_style``."""
+        customized = (self._system_prompt or "").strip() or self._field_prompts.get(field, "").strip()
+        if (
+            customized
+            or field is not MetadataField.PLOT
+            or target is not Language.ZH_CN
+            or not is_sakura(model_name)
+            or not _KANA.search(text)
+        ):
+            return AskRequest(system_prompt, text, system_prompt)
+        requests = sakura_requests(text, build_retry_prompts(target, text, notes, sakura=True))
+        if self._cache is None:
+            return requests[0]
+        asked = await self._cache.asked_at(text, target, field, model_name, [r.system for r in requests])
+        return next_request(requests, asked)
 
     def _model_turn(self, model: Model) -> AbstractAsyncContextManager[None]:
         """(fork) 轮到这个模型才放行 (日文的主模型优先, 英译模型等日文译完); 没设英译模型时不等."""
@@ -758,9 +787,8 @@ class LLMTranslator:
             # (fork) 没有看守时的兜底 (英译模型总走这里): 刚确认过这个模型不存在 (404), 冷却期内不再发请求, 直接记同一个固定失败
             record_failure(field, TranslationFailureKind.MODEL_NOT_FOUND, MODEL_NOT_FOUND_STATUS, retry=retry)
             return None
-        messages: list[ModelMessage] = [
-            ModelRequest(parts=[SystemPromptPart(content=system_prompt), UserPromptPart(content=user_prompt)])
-        ]
+        system_parts = [SystemPromptPart(content=system_prompt)] if system_prompt else []  # (fork) 空的不发
+        messages: list[ModelMessage] = [ModelRequest(parts=[*system_parts, UserPromptPart(content=user_prompt)])]
         # 请求失败 (含超时) 自动重试一次; 重试同样先拿并发名额, 不在占着名额时等待.
         response = None
         for attempt in (1, 2):

@@ -17,7 +17,7 @@
 import asyncio
 import hashlib
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -230,6 +230,18 @@ class TranslationCache:
             (self._hash(text), target, field),
         ) as cur:
             return [CachedTranslation(r[0], r[1], r[2], r[3]) async for r in cur]
+
+    async def asked_at(
+        self, text: str, target: Language, field: MetadataField, model: str, system_prompts: Sequence[str]
+    ) -> list[str | None]:
+        """(fork) 各 ``system_prompts`` 上次用这个模型译这份原文得到译文的时间, 没译过的为 ``None``."""
+        conn = await self._ensure()
+        async with conn.execute(
+            "SELECT prompt_hash, translated_at FROM translations WHERE text_hash=? AND target=? AND field=? AND model=?",
+            (self._hash(text), target, field, model),
+        ) as cur:
+            seen = {str(row[0]): str(row[1] or "") async for row in cur}
+        return [seen.get(self._hash(prompt)) for prompt in system_prompts]
 
     async def put(
         self,

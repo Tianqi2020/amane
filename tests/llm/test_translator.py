@@ -934,9 +934,8 @@ class TestPromptEchoAndMismatch:
     @pytest.mark.asyncio
     async def test_retry_echoing_user_instruction_is_invalid(self) -> None:
         """重问的输出回显了 user 里的那句指令, 也判无效."""
-        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
         _, retry_user = translator_module.build_retry_prompts(Language.ZH_CN, self.PLOT_SRC, sakura=True)
-        answers = iter([system, "将下面的日文文本翻译成中文"])
+        answers = iter([self.PLOT_SRC, "将下面的日文文本翻译成中文"])
 
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             return ModelResponse(parts=[TextPart(next(answers))])
@@ -951,9 +950,8 @@ class TestPromptEchoAndMismatch:
 
     @pytest.mark.asyncio
     async def test_retry_echoing_sakura_system_prompt_is_invalid(self) -> None:
-        system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
         sakura = translator_module.build_retry_prompts(Language.ZH_CN, self.PLOT_SRC, sakura=True)[0]
-        answers = iter([system, sakura])
+        answers = iter([self.PLOT_SRC, sakura])
 
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             return ModelResponse(parts=[TextPart(next(answers))])
@@ -1067,8 +1065,9 @@ class TestRetryEndToEnd:
     )
     @pytest.mark.asyncio
     async def test_prompt_branch_selection(self, name: str, text: str, sakura_user: bool) -> None:
-        first_system = build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
-        model, seen = self._scripted([first_system, self.GOOD], name=name)
+        # 首次原样吐回原文 / 提示词都算无效 (sakura 首次不发 system, 只会吐回原文)
+        first = text if sakura_user else build_system_prompt(Language.ZH_CN, MetadataField.PLOT)
+        model, seen = self._scripted([first, self.GOOD], name=name)
         await _translator(model).translate(text, Language.ZH_CN, MetadataField.PLOT)
         system, user, temp = seen[1]
         assert temp == translator_module.RETRY_TEMPERATURE
