@@ -47,9 +47,11 @@ def test_joined_names_are_split_before_cleaning(value: str, expected: list[str])
     assert clean_actor_aliases(value) == expected
 
 
-@pytest.mark.parametrize("value", ["アイドル", "元アイドル", "ｱｲﾄﾞﾙ", "黒ギャル", "イメージビデオ", "女教師", "フェラ"])
+@pytest.mark.parametrize(
+    "value", ["アイドル", "元アイドル", "ｱｲﾄﾞﾙ", "黒ギャル", "ホテヘル", "ソープ", "イメージビデオ", "女教師", "フェラ"]
+)
 def test_words_that_are_not_names_are_dropped(value: str) -> None:
-    """整条是职业说明或影片类别名: 不是名字."""
+    """整条是职业说明、店铺业种或影片类别名: 不是名字."""
     assert explain_actor_alias(value) == (None, RULE_COMMON_WORD)
 
 
