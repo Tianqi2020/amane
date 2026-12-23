@@ -31,6 +31,8 @@ class FakeCloud:
     seeded: set[str] = field(default_factory=set)
     """有人做种的 ``info_hash``: 每查一次列表涨一截, 到 100 为止."""
     step: float = 50.0
+    single: bool = False
+    """下好的是单个文件: 这时 ``file_id`` 是所在文件夹, 只有 ``delete_file_id`` 是那个文件."""
     fail: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)
     """动作 → (HTTP 状态, 应答), 一直这样返回."""
     actions: list[str] = field(default_factory=list)
@@ -63,7 +65,8 @@ class FakeCloud:
                     task["percentDone"] = min(task["percentDone"] + self.step, 100)
                     if task["percentDone"] == 100:
                         task["status"] = 2
-                        task["file_id"] = self.drive(task["name"], task["wp_path_id"])
+                        task["delete_file_id"] = self.drive(task["name"], task["wp_path_id"])
+                        task["file_id"] = task["wp_path_id"] if self.single else task["delete_file_id"]
         start = (number - 1) * self.page_size
         pages = max((len(self.tasks) + self.page_size - 1) // self.page_size, 1)
         return {"state": True, "page_count": pages, "tasks": self.tasks[start : start + self.page_size]}

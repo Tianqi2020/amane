@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
+from curl_cffi.requests.exceptions import Timeout
 
 from amane.cloud115.api import ROOT_ID, Cloud115LoginApp, LoginLost, Rejected, Session, Throttled, Unreachable
 from amane.cloud115.cloud_download.api import AddOutcome, CloudTaskStatus, WebCloudDownload, find_tasks, parse_added
@@ -127,10 +128,13 @@ async def test_whole_batch_refused(bench: Bench, reply: tuple[int, dict[str, Any
         await bench.api.add([A], "9")
 
 
-async def test_check_passes_and_leaves_nothing_behind(bench: Bench) -> None:
+@pytest.mark.parametrize("single", [False, True])
+async def test_check_passes_and_leaves_nothing_behind(bench: Bench, single: bool) -> None:
+    bench.cloud.single = single
     await bench.api.add([A], "9")
     report = await bench.check().run()
     assert report.ok, [step for step in report.steps if not step.ok]
+    assert "任务给的文件编号对得上" in next(step.detail for step in report.steps if step.name == "等它下完")
     assert [step.name for step in report.steps] == [
         "准备",
         "云下载配额",
@@ -211,6 +215,20 @@ async def test_unknown_quota_reply(bench: Bench, body: dict[str, Any]) -> None:
     bench.cloud.fail["quota"] = (200, body)
     with pytest.raises(Unreachable, match="配额认不出"):
         await bench.api.quota()
+
+
+async def test_offline_tells_host_and_stage(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def stall(*_args: Any, **_kwargs: Any) -> None:
+        raise Timeout(f"Failed to perform, curl: (28) {text}")
+
+    monkeypatch.setattr(bench.web.http, "request", stall)
+    for text, stage in (
+        ("Connection timed out after 30001 milliseconds", "还没连上"),
+        ("Operation timed out after 30001 milliseconds with 0 bytes received", "连上以后"),
+    ):
+        with pytest.raises(Unreachable) as caught:
+            await bench.api.quota()
+        assert str(caught.value) == f"连不上 115: Timeout (127.0.0.1, {stage})"
 
 
 async def test_only_reading_is_sent_again(bench: Bench) -> None:

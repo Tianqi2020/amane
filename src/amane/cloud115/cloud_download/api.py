@@ -21,7 +21,8 @@ if TYPE_CHECKING:
 
 _APP_VERSION = "36.2.28"
 _USER_AGENT = f"Mozilla/5.0 115disk/{_APP_VERSION} 115Browser/{_APP_VERSION} 115wangpan_android/{_APP_VERSION}"
-_PAGE_SIZE = 30
+_PAGE_SIZE = 1000
+"""列表常有几千个任务, 一页 30 个时要翻几十次. 实测 1000 个约 3 秒."""
 _MAX_PAGES = 200
 
 
@@ -165,7 +166,8 @@ def parse_task(item: Mapping[str, Any]) -> CloudTask | None:
         percent=float(percent) if isinstance(percent, int | float) else 0.0,
         size=_int(item.get("size")) or 0,
         url=_text(item.get("url")) or "",
-        entry_id=_text(item.get("file_id")),
+        entry_id=_text(item.get("delete_file_id"))
+        or _text(item.get("file_id")),  # 单个文件的任务, file_id 是所在文件夹
         folder_id=_text(item.get("wp_path_id")),
         added_at=_when(item.get("add_time")),
         updated_at=_when(item.get("last_update")),
