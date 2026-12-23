@@ -1,6 +1,7 @@
 """系列补全清单的读写: 关联、合并刷新、按番号现算状态、已看标记."""
 
 from typing import TYPE_CHECKING
+from zlib import crc32
 
 import pytest
 
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
 
 async def _series_id(repo: Repository, name: str) -> int:
     """建一部属于该系列的影片, 返回系列实体 id (系列实体随影片写入自动建立)."""
-    await repo.upsert_metadata(f"SEED-{abs(hash(name)) % 1000:03d}", series=name)
+    await repo.upsert_metadata(f"SEED-{crc32(name.encode()):010d}", series=name)
     refs = await repo.list_series_without_catalog()
     return next(ref.id for ref in refs if ref.name == name)
 
@@ -178,7 +179,7 @@ async def test_unresolved_listing_and_orphan_cleanup(repo: Repository) -> None:
     await repo.mark_series_unresolved(series_id, "没有线索")
     emptied = await _series_id(repo, "已空")
     await repo.mark_series_unresolved(emptied, "没有线索")
-    await repo.upsert_metadata(f"SEED-{abs(hash('已空')) % 1000:03d}", series="别的系列")  # 名下的片改了系列
+    await repo.upsert_metadata(f"SEED-{crc32('已空'.encode()):010d}", series="别的系列")  # 名下的片改了系列
     unresolved = await repo.list_unresolved_series()
     assert [(row.series.name, row.error) for row in unresolved] == [("未找到", "没有线索")]
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from zlib import crc32
 
 import pytest
 
@@ -15,7 +16,8 @@ if TYPE_CHECKING:
 
 
 async def _actor(repo: Repository, name: str, aliases: list[str] | None = None) -> int:
-    await repo.upsert_metadata(f"Y-{abs(hash(name)) % 1000:03d}", actors=[name])
+    # 番号由名字定且每次相同: 内置 hash 每个进程不同, 两位演员偶尔落在同一个番号上, 前一位会随改写的名单被清掉
+    await repo.upsert_metadata(f"Y-{crc32(name.encode()):010d}", actors=[name])
     actor = (await repo.lookup_actors_by_name(name))[0]
     await repo.save_actor(actor, aliases=aliases or [])
     assert actor.id is not None
