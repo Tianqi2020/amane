@@ -10,6 +10,7 @@
 或内部地址 ``/api/resources/...``) 才算有; 下不到的候选地址按设计留在表里等来源恢复后重试, 不能当成有图.
 「来源没有」: 条目有至少一份网上来源的原始快照 (``Metadata.raw``, 旧 NFO 的 ``local_nfo`` 不算来源), 且所有这些快照里该项都没有取值;
 演员只算非男演员的真名 (与条目「缺」同口径: 只有男演员 / 占位名的名单等于没有).
+(fork) 还有站没答复过这部片 (``online_checks`` 未核完, 见 ``handlers/online_check.py``) 的缺项不算「来源没有」.
 没有任何网上快照 (手工建的条目、只读过旧 NFO 的条目) 无从判断, 不算「来源没有」.
 """
 
@@ -26,6 +27,7 @@ from ..aggregate.stale import current_sources
 from ..enums import ActorGender, CompletenessItem, DownloadableResource
 from ..parsing.placeholder import PLACEHOLDER_WORDS, is_placeholder
 from .models import Metadata, Resource
+from .online_check_models import OnlineCheck
 
 
 class CompletenessState(StrEnum):
@@ -33,7 +35,7 @@ class CompletenessState(StrEnum):
     MISSING = "missing"
     """条目缺, 而某个来源给过值或没有快照可查 (没刮到 / 被清掉)."""
     SOURCE_NONE = "source_none"
-    """条目缺, 且所有来源快照都没给这一项."""
+    """条目缺, 所有来源快照都没给这一项, 且没有等着联网补查 (``online_checks``)."""
 
 
 class ActorsUnknown(StrEnum):
@@ -284,8 +286,23 @@ def _raw_value_present(snapshot: ColumnElement[Any], kind: _Kind, key: str) -> C
             return func.coalesce(func.json_array_length(snapshot, path), 0) > 0
 
 
+def _unchecked_sql(item: CompletenessItem) -> ColumnElement[bool]:
+    """(fork) 这一项还有站没答复过 (``online_checks`` 里没核完的行)."""
+    entries = func.json_each(col(OnlineCheck.items)).table_valued("value")
+    return exists(
+        select(1)
+        .select_from(OnlineCheck)
+        .join(entries, literal(True))
+        .where(
+            col(OnlineCheck.metadata_id) == col(Metadata.id),
+            col(OnlineCheck.checked_at).is_(None),
+            entries.c.value == str(item),
+        )
+    )
+
+
 def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
-    """有网上快照, 且每份网上快照里这一项都没有取值 (不含「条目本身是否缺」)."""
+    """有网上快照, 每份网上快照里这一项都没有取值, 且没有等着联网补查 (不含「条目本身是否缺」)."""
     spec = _SPECS[item]
     snapshots = func.json_each(col(Metadata.raw)).table_valued("key", "value")
     if item is CompletenessItem.ACTORS:
@@ -302,7 +319,11 @@ def source_none_predicate(item: CompletenessItem) -> ColumnElement[bool]:
         ),
     )
     has_snapshot = exists(select(1).select_from(snapshots).where(live))
-    return and_(has_snapshot, not_(exists(select(1).select_from(snapshots).where(live, any_key))))
+    return and_(
+        has_snapshot,
+        not_(exists(select(1).select_from(snapshots).where(live, any_key))),
+        not_(_unchecked_sql(item)),  # (fork)
+    )
 
 
 def missing_condition(
@@ -316,6 +337,18 @@ def missing_condition(
         and_(missing_predicate(item, downloaded), not_(source_none_predicate(item)))
         if unscraped_only
         else missing_predicate(item, downloaded)
+        for item in CompletenessItem
+        if item in items
+    ]
+    return or_(*clauses) if clauses else None
+
+
+def source_none_condition(
+    items: Collection[CompletenessItem], *, downloaded: Collection[CompletenessItem] = ()
+) -> ColumnElement[bool] | None:
+    """(fork) 任一指定项「来源没有」即命中. 空集返回 ``None``."""
+    clauses = [
+        and_(missing_predicate(item, downloaded), source_none_predicate(item))
         for item in CompletenessItem
         if item in items
     ]
@@ -433,18 +466,22 @@ def actors_unknown(meta: Metadata) -> ActorsUnknown | None:
 
 
 def evaluate(
-    meta: Metadata, *, downloaded: Collection[CompletenessItem] = (), usable: Collection[str] = ()
+    meta: Metadata,
+    *,
+    downloaded: Collection[CompletenessItem] = (),
+    usable: Collection[str] = (),
+    unchecked: Collection[CompletenessItem] = (),
 ) -> dict[CompletenessItem, CompletenessState]:
     """逐项给出这条影片的状态; 全部检查项都在返回里.
 
     ``downloaded`` (``downloaded_items``) 里的图片项看有没有真下到: ``usable`` 是 ``Repository.usable_resource_keys`` 对
-    ``resource_keys`` 的查询结果."""
+    ``resource_keys`` 的查询结果. (fork) ``unchecked`` 是 ``Repository.unchecked_items`` 给的还有站没答复过的项."""
     raw = meta.raw or {}
     states: dict[CompletenessItem, CompletenessState] = {}
     for item in CompletenessItem:
         if not _entry_missing(meta, item, downloaded, usable):
             states[item] = CompletenessState.PRESENT
-        elif _source_none(raw, item):
+        elif item not in unchecked and _source_none(raw, item):
             states[item] = CompletenessState.SOURCE_NONE
         else:
             states[item] = CompletenessState.MISSING
@@ -464,6 +501,7 @@ __all__ = [
     "missing_condition",
     "missing_predicate",
     "resource_keys",
+    "source_none_condition",
     "source_none_predicate",
     "stats_columns",
 ]

@@ -3,7 +3,6 @@
 两处端点暴露同一组 query 参数: 列表使用这些参数分页, 语义检索使用它们将候选集限制在筛选结果内.
 """
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -40,21 +39,16 @@ class MetadataFilters:
     saved_query_id: int | None = None
     #: 缺其中任一项即命中.
     missing: list[CompletenessItem] | None = None
-    #: 缺任意必需项 (必需项取自设置, 由路由展开成 ``missing``).
+    #: 缺任意必需项 (必需项取自设置, 由路由展开), 不含来源没有的.
     missing_required: bool = False
-    #: 只看「没刮到」: 排除来源本来就没有的缺项.
+    #: (fork) 任意必需项是来源没有的.
+    required_source_none: bool = False
+    #: ``missing`` 只看「没刮到」: 排除来源本来就没有的缺项.
     missing_unscraped: bool = False
     performer_flag: PerformerFlagFilter | None = None  # (fork)
     plot_translation: PlotTranslationFilter | None = None  # (fork)
     #: (fork) 只看收藏; 路由把它换成 id 子查询, 不进 repository 的筛选参数.
     favorite: bool = False
-
-    def missing_items(self, required: Sequence[CompletenessItem]) -> list[CompletenessItem]:
-        """要检查「缺」的项: 显式指定的, 加上 ``missing_required`` 展开的必需项."""
-        wanted = set(self.missing or ())
-        if self.missing_required:
-            wanted.update(required)
-        return [item for item in CompletenessItem if item in wanted]
 
     def effective_discarded(self, *search_terms: str | None) -> bool | None:
         """(fork) 没指定 ``discarded`` 时: 有搜索词就连弃置片一起找 (可搜索), 否则默认不含."""
@@ -86,6 +80,7 @@ class MetadataFilters:
                 self.saved_query_id is not None,
                 self.missing,
                 self.missing_required,
+                self.required_source_none,  # (fork)
                 self.performer_flag is not None,
                 self.plot_translation is not None,  # (fork)
                 self.favorite,  # (fork)
@@ -157,11 +152,15 @@ async def parse_metadata_filters(
         list[CompletenessItem] | None, Query(description="Filter entries missing any of these information items")
     ] = None,
     missing_required: Annotated[
-        bool, Query(description="Filter entries missing any required information item (see completeness.required)")
+        bool,
+        Query(
+            description="Filter entries missing any required information item (see completeness.required); items no source provides do not count"
+        ),
     ] = False,
-    missing_unscraped: Annotated[
-        bool, Query(description="With missing / missing_required: ignore items no source provides")
+    required_source_none: Annotated[
+        bool, Query(description="(fork) Filter entries where no source provides some required information item")
     ] = False,
+    missing_unscraped: Annotated[bool, Query(description="With missing: ignore items no source provides")] = False,
     performer_flag: Annotated[
         FlagFilterLevel | None,
         Query(description="Filter by performer flag level (confirmed / suspected / name_only / any prompted)"),
@@ -203,6 +202,7 @@ async def parse_metadata_filters(
         saved_query_id=saved_query_id,
         missing=missing,
         missing_required=missing_required,
+        required_source_none=required_source_none,  # (fork)
         missing_unscraped=missing_unscraped,
         performer_flag=PerformerFlagFilter(performer_flag, tuple(performer_category or ()))
         if performer_flag is not None or performer_category
