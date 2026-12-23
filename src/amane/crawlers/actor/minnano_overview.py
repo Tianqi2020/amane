@@ -5,9 +5,10 @@
 - 「プロフィールは…（1）生年月日…（2）サイズ…としていた。」: 旧艺名时期自报的生日与三围, 与现在的资料对不上.
 - 艺名与事务所的箭头链 (「A」[…]→(…)→「B」[…]) 与没有句号的罗列.
 - 写着生日或三围数值的句子: 资料栏另有, 多半也是旧值.
-- 写本名的句子 (不公开的个人信息)、「…は不明。」、小标题 (「所属事務所変遷。」).
+- 写本名的句子与在风俗店的在籍信息 (不公开的个人信息)、「…は不明。」、小标题 (「所属事務所変遷。」).
+- 「…と重複しています」的重复条目提示; 「…は同姓同名の別人」和它后面的内容 (写的是那位同名的人).
 
-只剩「所属事務所は「…」。」这样的句子时算没有简介.
+一个区块里没有一句讲经历 (写了年份, 或写了出道、改名、移籍、引退等) 时整块不取: 那是访客的评论或零碎备注, 标签与经历没有区别.
 """
 
 from __future__ import annotations
@@ -29,14 +30,18 @@ _NOTE = r"(?:[^\S\n]*[（(][^（()）。\n]{1,40}[）)])*"
 # 句号后面紧跟的括号注记 (「…へ移籍。（2015年3月）」) 属于前一句.
 _SENTENCE = re.compile(rf"[^。]*(?:。[）)」』]*{_NOTE}|$)")
 _NO_CONTENT = re.compile(
-    r"本名|^[^、。]{1,16}は(?:不明|非公開|未公表)(?:である)?。$|^[^、。「『\d]*(?:変遷|履歴|一覧)。?$"
+    r"本名|(?:風俗|デリヘル|ソープ|ヘルス)[^。]*在籍|と重複して(?:いる|います)|^[^、。]{1,16}は(?:不明|非公開|未公表)(?:である)?。$|^[^、。「『\d]*(?:変遷|履歴|一覧)。?$"
 )
 _STATS = re.compile(
     r"(?:生年月日|誕生日)[^。]*?\d{1,2}\s*月\s*\d{1,2}\s*日|スリーサイズ[^。]*?\d{2}|[BＢ]\s*\d{2,3}[^。]{0,16}?[WＷ]\s*\d{2}"
 )
 _URL = re.compile(r"\s*https?://[!-~]+")
 _ITEM_NUMBER = re.compile(rf"^{_NUMBER}\s*")
-_AFFILIATION = re.compile(r"^所属(?:事務所)?は[^。]*。$")
+_NAMESAKE = re.compile(r"(?:同姓同名|同名)[^。\n]*別人")
+_CAREER = re.compile(
+    r"\d{4}\s*年|デビュー|改名|改称|移籍|引退|復帰|復活|卒業|受賞|加入|契約|活動(?:を)?(?:開始|休止|再開|終了)"
+)
+"""讲经历的句子. 「所属事務所は「…」。」只说现状, 不算."""
 _ENDING = re.compile(rf"(?:[。！？!?…][）)」』]*|(?:た|いる|ある|なる|する|です|ます|である|だった|ない)){_NOTE}$")
 """一行算不算成句: 以句末标点结尾, 或没写句号但以谓语结尾; 名词结尾的是罗列与小标题."""
 _CONTINUES = ("、", "，", ",")
@@ -49,11 +54,10 @@ def parse_minnano_overview(page: Selector) -> str | None:
         if "".join(heading.xpath("./text()").getall()).strip() not in SECTIONS:
             continue
         nodes = heading.xpath('./following-sibling::*[1][self::p][contains(@class,"wiki")]//text()').getall()
-        if lines := narrative_lines("".join(nodes)):
+        lines = narrative_lines("".join(nodes))
+        if any(_CAREER.search(line) for line in lines):
             sections.append(lines)
-    if all(_AFFILIATION.match(line) for lines in sections for line in lines):
-        return None
-    return "\n\n".join("\n".join(lines) for lines in sections)
+    return "\n\n".join("\n".join(lines) for lines in sections) or None
 
 
 def narrative_lines(text: str) -> list[str]:
@@ -65,6 +69,8 @@ def narrative_lines(text: str) -> list[str]:
     for row in text.split("\n"):
         line = pending + row
         pending = ""
+        if _NAMESAKE.search(line):
+            break
         if not line or _OLD_ITEM.match(line) or _CHAIN.search(line):
             continue
         if line.endswith(_CONTINUES):

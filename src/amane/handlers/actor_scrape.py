@@ -113,7 +113,7 @@ from .actor_first_fetch import note_first_fetches, refund_unsent  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_kept_birthday import kept_birthday_of, with_kept_birthday  # (fork)
 from .actor_known_person import known_person_of  # (fork)
-from .actor_minnano_overview import add_stored_minnano_overview  # (fork)
+from .actor_minnano_overview import add_stored_minnano_overview, withdraw_emptied_overview  # (fork)
 from .actor_official_name import drop_year_marker, unify_official_name  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -1009,6 +1009,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
                     after = await self._repo.get_actor(payload.actor_id)
                     final_overview = after.overview if after is not None else None
+        if await withdraw_emptied_overview(self._repo, saved, by_site.get(SiteName.MINNANO.value)):  # (fork)
+            final_overview = None
         gone = [*(a.name for a in withdrawn.plan.aliases), *(d.alias for d in cleaned_aliases)]
         if unlinked := await self._repo.withdraw_unlinked_actor_pending(payload.actor_id, gone):
             rec.info("actor pending pairs lost their link", actor_id=payload.actor_id, withdrawn=unlinked)

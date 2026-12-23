@@ -1,18 +1,28 @@
 """(fork) 旧的 minnano 快照没有简介 (那时还不取演员页的经历区块): 按第一层留存的演员页原文补上, 不发请求.
 
-没有留存页的演员要等下一次真取到演员页才有.
+没有留存页的演员要等下一次真取到演员页才有. 聚合时没有站给值的字段保留库里现值, 所以页面不再算有经历时, 库里取自它的简介在这里撤回.
 """
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping, MutableMapping
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from parsel import Selector
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.actor.minnano_overview import parse_minnano_overview
-from ..enums import SiteName
+from ..db.actor_person import locked_fields_of
+from ..db.repos import ActorCorrectionDraft
+from ..enums import ActorField, SiteName
 from .actor_alias_clean import stored_minnano_page
+from .actor_withdraw import APPLIED_BY
+
+if TYPE_CHECKING:
+    from ..db.models import Actor
+    from ..db.repository import Repository
 
 
 async def add_stored_minnano_overview(
@@ -23,3 +33,31 @@ async def add_stored_minnano_overview(
     if meta is None or (page := await stored_minnano_page(actor_id, raw)) is None:
         return
     results[SiteName.MINNANO] = meta.model_copy(update={"overview": parse_minnano_overview(Selector(text=page))})
+
+
+async def withdraw_emptied_overview(repo: Repository, actor: Actor, meta: ActorMetadata | None) -> bool:
+    """库里的简介取自 minnano 而它的页面 (``meta``) 现在给不出简介: 清空, 原值记在 ``actor_corrections``; 返回是否清空.
+
+    锁定的、用户还原过的不动. 别的站有简介时聚合已换成那个站的, 轮不到这里."""
+    if (
+        actor.id is None
+        or meta is None
+        or meta.overview
+        or not actor.overview
+        or (actor.field_sources or {}).get("overview") != SiteName.MINNANO.value
+        or ActorField.OVERVIEW in locked_fields_of(actor)
+        or (await repo.restored_actor_values(actor.id)).holds_field("overview", actor.overview)
+    ):
+        return False
+    draft = ActorCorrectionDraft(
+        kind="field",
+        actor_id=actor.id,
+        target="overview",
+        new_value=None,
+        reason="minnano 页面上没有经历, 简介撤回",
+        evidence={"source": SiteName.MINNANO.value, "fallback": None},
+        new_source=None,
+        sync_source=True,
+    )
+    batch = f"withdraw-{actor.id}-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"
+    return (await repo.apply_actor_corrections(batch, [draft], applied_by=APPLIED_BY)).done > 0
