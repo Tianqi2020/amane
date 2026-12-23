@@ -11,17 +11,19 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ..api import LoginLost, Unreachable
+from ..api import LoginLost, Rejected, Unreachable
 from ..transfer import cipher
+from ..web_api import RawReply
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from ..web_api import WebApi
 
 _APP_VERSION = "36.2.28"
 _USER_AGENT = f"Mozilla/5.0 115disk/{_APP_VERSION} 115Browser/{_APP_VERSION} 115wangpan_android/{_APP_VERSION}"
-_PAGE_SIZE = 30
+_PAGE_SIZE = 1000
+"""列表常有几千个任务, 一页 30 个时要翻几十次. 实测 1000 个约 3 秒."""
 _MAX_PAGES = 200
 
 
@@ -35,6 +37,8 @@ class AddOutcome(StrEnum):
 
 
 _OUTCOMES = {10008: AddOutcome.EXISTS, 10004: AddOutcome.BAD_LINK, 10010: AddOutcome.NO_QUOTA}
+VERIFY_CODE = 911
+"""要用户先在 115 网页上验证账号, 才能再交链接."""
 
 
 class CloudTaskStatus(StrEnum):
@@ -87,11 +91,7 @@ class CloudTaskPage:
 @dataclass(frozen=True, slots=True)
 class CloudQuota:
     total: int
-    used: int
-
-    @property
-    def left(self) -> int:
-        return max(self.total - self.used, 0)
+    left: int
 
 
 class CloudDownloadApi(Protocol):
@@ -135,11 +135,13 @@ def _failed(body: Mapping[str, Any]) -> bool:
 
 
 def parse_added(body: Mapping[str, Any], urls: Sequence[str]) -> list[AddedLink]:
-    """每条链接的结果, 次序与 ``urls`` 一致. 只交一条时 115 可能把结果直接放在最外层."""
+    """每条链接的结果, 次序与 ``urls`` 一致. 只交一条而没收下时, 115 把原因写在最外层, 没有逐条的结果."""
     items = body.get("result")
     rows = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
     if not rows and len(urls) == 1:
         rows = [dict(body)]
+    elif not rows and _failed(body):
+        rows = [{**body, "info_hash": None}] * len(urls)
     if len(rows) != len(urls):
         raise Unreachable(f"交了 {len(urls)} 条链接, 115 只回了 {len(rows)} 条结果")
     added: list[AddedLink] = []
@@ -153,6 +155,16 @@ def parse_added(body: Mapping[str, Any], urls: Sequence[str]) -> list[AddedLink]
         message = _text(row.get("error_msg")) or _text(row.get("error")) or ""
         added.append(AddedLink(url, outcome, info_hash, message if outcome is not AddOutcome.ADDED else "", code))
     return added
+
+
+def _read_added(reply: RawReply) -> dict[str, Any]:
+    """链接没收下 (重复、不对、配额用完、要验证账号) 不算请求出错, 留给 ``parse_added`` 认."""
+    try:
+        return reply.json()
+    except (Rejected, LoginLost) as exc:
+        if isinstance(exc, LoginLost) and exc.code != VERIFY_CODE:
+            raise
+        return {**json.loads(reply.content), "errcode": exc.code}
 
 
 def parse_task(item: Mapping[str, Any]) -> CloudTask | None:
@@ -169,7 +181,8 @@ def parse_task(item: Mapping[str, Any]) -> CloudTask | None:
         percent=float(percent) if isinstance(percent, int | float) else 0.0,
         size=_int(item.get("size")) or 0,
         url=_text(item.get("url")) or "",
-        entry_id=_text(item.get("file_id")),
+        entry_id=_text(item.get("delete_file_id"))
+        or _text(item.get("file_id")),  # 单个文件的任务, file_id 是所在文件夹
         folder_id=_text(item.get("wp_path_id")),
         added_at=_when(item.get("add_time")),
         updated_at=_when(item.get("last_update")),
@@ -195,29 +208,29 @@ class WebCloudDownload:
         params: Mapping[str, object] | None,
         data: Mapping[str, object] | None,
         headers: Mapping[str, str] | None = None,
+        read: Callable[[RawReply], dict[str, Any]] = RawReply.json,
     ) -> dict[str, Any]:
         """登录失效时重新登录一次再发; 失效的请求没有被执行, 重发安全."""
         used = self._web.logins
         try:
-            return (await self._web.raw(method, url, params=params, data=data, headers=headers)).json()
+            return read(await self._web.raw(method, url, params=params, data=data, headers=headers))
         except LoginLost:
             if not await self._web.relogin(used):
                 raise
-        return (await self._web.raw(method, url, params=params, data=data, headers=headers)).json()
+        return read(await self._web.raw(method, url, params=params, data=data, headers=headers))
 
     async def raw_quota(self) -> dict[str, Any]:
-        return await self._json("GET", {"ac": "get_quota_info"})
+        return await self._web.again(lambda: self._json("GET", {"ac": "get_quota_info"}))
 
     async def quota(self) -> CloudQuota:
         body = await self.raw_quota()
-        total, left = _int(body.get("quota")), _int(body.get("surplus"))
-        used = _int(body.get("used"))
-        if total is None or (left is None and used is None):
+        total, left = _int(body.get("total")), _int(body.get("quota"))  # quota 是剩余, 不是总数
+        if total is None or left is None:
             raise Unreachable("115 返回的云下载配额认不出")
-        return CloudQuota(total, used if used is not None else total - (left or 0))
+        return CloudQuota(total, left)
 
     async def raw_add(self, urls: Sequence[str], folder_id: str) -> dict[str, Any]:
-        """交链接的应答 (已解密), 整批被拒时抛 ``Rejected``."""
+        """交链接的应答 (已解密). 没收下时也照样返回, 不抛 ``Rejected``."""
         fields = {
             "ac": "add_task_urls",
             "app_ver": _APP_VERSION,
@@ -231,6 +244,7 @@ class WebCloudDownload:
             None,
             {"data": cipher.encrypt_request(payload)},
             {"user-agent": _USER_AGENT},
+            _read_added,
         )
         secret = body.get("data")
         if not isinstance(secret, str) or not secret:
@@ -238,6 +252,8 @@ class WebCloudDownload:
         try:
             plain: object = json.loads(cipher.decrypt_response(secret))
         except ValueError:
+            if _failed(body):
+                return body
             raise Unreachable("115 返回的云下载结果认不出") from None
         return {**body, **plain, "data": None} if isinstance(plain, dict) else {**body, "result": plain, "data": None}
 
@@ -245,7 +261,8 @@ class WebCloudDownload:
         return parse_added(await self.raw_add(urls, folder_id), urls)
 
     async def raw_page(self, number: int) -> dict[str, Any]:
-        return await self._json("GET", {"ac": "task_lists", "page": number, "page_size": _PAGE_SIZE})
+        params = {"ac": "task_lists", "page": number, "page_size": _PAGE_SIZE}
+        return await self._web.again(lambda: self._json("GET", params))
 
     async def page(self, number: int) -> CloudTaskPage:
         body = await self.raw_page(number)
