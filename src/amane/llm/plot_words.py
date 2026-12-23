@@ -47,6 +47,7 @@ _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("老害"), "迷惑な老人"),
     _Word(re.compile("拘束椅子"), "拘束用の椅子"),
     _Word(re.compile("(?<![ァ-ヺー])レイヤー界"), "コスプレ界"),
+    _Word(re.compile("(?<![ァ-ヺー])プレステージ(?![ァ-ヺー])"), "Prestige"),  # 片商名, 会译成「舞台」或音译
     _Word(re.compile("(?<![の々一-鿿])嫁・"), "息子の嫁・", _WITH_HER_IN_LAWS),  # 后接人名时会译成「岳母」
     _Word(re.compile("(?<!夫の)義父"), "夫の父", _HUSBANDS_SIDE),
     _Word(re.compile("(?<!夫の)義母"), "夫の母", _HUSBANDS_SIDE),
