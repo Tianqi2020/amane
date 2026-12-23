@@ -3,9 +3,10 @@
 在 ``ExitRouter`` 之上只改这些网站 (``network.surfshark.sites``) 的行为:
 
 - 请求在原线路和节点之间分配, 每个 IP 各按站点设置限速, 合计另受 ``total_multiple`` 限制;
-- 原线路收到 429 或连续收到 403、已试用通过的节点收到 429 或 403: 整站暂停, 不换线路;
+- 原线路收到 429 或连续收到 403: 只冷却这个出口, 节点照常使用; 原线路的出口都遇到人机验证时整站暂停;
+- 已试用通过的节点收到 429 或 403: 整站暂停, 不换线路;
 - 节点收到 429 或 403、遇到人机验证: 该节点一天内不再用于这个网站, 由 ``NodeLine`` 换一个; 没有整站暂停时, 当次请求回到原线路;
-- 一个请求离开节点之后只走原线路, 不再换到别的节点.
+- 一个请求重发时只走原线路 (换出口、换指纹、出错重试都算), 不换到节点.
 """
 
 from __future__ import annotations
@@ -21,8 +22,10 @@ from ..config.proxy_exits import NODE_SITE_SOURCES, NodeSite
 from .http import _make_limiter
 from .original_route import note_node_use, original_only, original_route
 from .proxy_pool import (
+    BLOCK_LADDER,
     EXIT_DIRECT,
     EXIT_GLOBAL,
+    REJECT_LADDER,
     REJECT_THRESHOLD,
     ExitHealth,
     ExitLease,
@@ -92,12 +95,18 @@ class NodeLease(ExitLease):
         return self.spec.node is not None and self._line.bar(self._node_host.site, self.spec.node, reason)
 
     def _refused(self) -> None:
-        """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦, 整站暂停, 不改用节点."""
+        """原线路收到 403 且没有别的原线路可换: 连续 ``REJECT_THRESHOLD`` 次说明站点在拦这个出口, 只冷却它."""
         health = self.router.health
         if len(self.plan.exits) == 1 or self.plan.sticky:  # 其余情况 ``ExitLease.failed`` 已经记过
             health.reject(self.spec, self.host, ())
-        if health.rejects(self.spec, self.host) >= REJECT_THRESHOLD:
-            self._pause(self.host, None)
+        if health.rejects(self.spec, self.host) >= REJECT_THRESHOLD and self._ready(self.spec):
+            seconds = health.cool(
+                self.spec, self.host, None, ladder=REJECT_LADDER, cap=REJECT_LADDER[-1], note="rejected"
+            )
+            logger.info("proxy exit rejected", exit=self.name, host=self.host, pause_s=seconds)
+
+    def _ready(self, spec: ExitSpec) -> bool:
+        return self.router.health.ready_in(spec.group, self.host) <= 0
 
     def failed(
         self,
@@ -110,7 +119,7 @@ class NodeLease(ExitLease):
         fingerprint_trial: bool = False,
     ) -> bool:
         node = self.spec.node
-        if status == 429:
+        if status == 429 and (node is not None or self.pinned):
             if node is not None and not self.bar("http_429"):
                 return not self.pinned  # 试用期内: 节点的 IP 有很多人共用, 次数多半是别人用完的, 只停用它
             if self.pinned or not owns_429:
@@ -125,7 +134,12 @@ class NodeLease(ExitLease):
                 challenged=challenged,
                 fingerprint_trial=fingerprint_trial,
             )
-            if status in _BLOCKED_STATUSES and not (switched or self.pinned or challenged or fingerprint_trial):
+            if self.pinned or fingerprint_trial:
+                return switched
+            if challenged:  # 站点要求人机验证时不改用节点
+                if not any(self._ready(spec) for spec in self.plan.exits):
+                    self._pause(self.host, BLOCK_LADDER[0])
+            elif status in _BLOCKED_STATUSES and not switched:
                 self._refused()
             return switched
         if error is not None:
@@ -168,10 +182,12 @@ class NodeExitRouter(ExitRouter):
         return replace(found.base, exits=(*found.base.exits, *nodes))
 
     def lanes(self, host: str) -> int:
-        """正在使用的 IP 数 (原线路加节点); 节点没有连接时与不使用节点一样."""
+        """正在使用的 IP 数 (节点加没有冷却的原线路); 节点没有连接时与不使用节点一样."""
         found = self.node_hosts.get(host)
         plan = self.plan_for(host)
-        return super().lanes(host) if found is None or plan is None or plan is found.base else len(plan.exits)
+        if found is None or plan is None or plan is found.base:
+            return super().lanes(host)
+        return sum(spec.node is not None or self.health.available_in(spec, host) <= 0 for spec in plan.exits)
 
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
         if after is None:
@@ -180,13 +196,13 @@ class NodeExitRouter(ExitRouter):
             return await super().begin(host)
 
     def _choose(self, plan: SitePlan, host: str) -> tuple[ExitSpec | None, float, bool]:
-        """原线路先按自己的规则选出一个, 再与各节点比较谁更空闲. 原线路在冷却时节点也不请求: 站点拦的不只是那个 IP."""
+        """原线路先按自己的规则选出一个, 再与各节点比较谁更空闲; 原线路都在冷却时只用节点."""
         found = self.node_hosts.get(host)
         if found is None:
             return super()._choose(plan, host)
         spec, wait, down = super()._choose(found.base, host)
         nodes = [s for s in plan.exits if s.node is not None]
-        if not nodes or (spec is None and not down) or self.health.paused_in(host) > 0:
+        if not nodes or self.health.paused_in(host) > 0:
             return spec, wait, down
         return min([*([spec] if spec is not None else []), *nodes], key=self._load), 0.0, False
 

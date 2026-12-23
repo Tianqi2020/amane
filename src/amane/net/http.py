@@ -883,7 +883,7 @@ class WebClient:
         challenged = False
         challenge_rotated = 0  # (fork) 因质询换指纹的次数
         failovers = 0  # (fork) 代理池: 换出口重发的次数, 不占重试预算
-        left: ExitLease | None = None  # (fork) 本次请求最近一次换下的出口
+        left: ExitLease | None = None  # (fork) 本次请求上一次尝试用的出口
         exit_name: str | None = None  # (fork)
         while True:
             sent += 1
@@ -1054,12 +1054,12 @@ class WebClient:
                         activity.exit_send()
                 if lease is not None:  # (fork)
                     lease.release()
+                    left = lease
 
             if (
                 failover and lease is not None and failovers < lease.plan.max_failovers
             ):  # (fork) 换出口重发, 不占重试预算
                 failovers += 1
-                left = lease
                 logger.info("proxy exit failover", exit=lease.name, host=host, failovers=failovers)
                 need_permit = True
                 await self._close(resp)
