@@ -1,9 +1,10 @@
 import { MantineProvider } from "@mantine/core";
 import { useForm } from "@tanstack/react-form";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { client } from "@/client/client.gen";
+import { cityName } from "@/components/proxy-exits/surfshark-city-names";
 import { countryName, nodeOptions } from "@/components/proxy-exits/surfshark-node-label";
 import { SurfsharkNodePicker } from "@/components/proxy-exits/surfshark-node-picker";
 import i18n from "@/i18n";
@@ -50,6 +51,7 @@ function Picker({ saved }: { saved: string[] | string }) {
 
 beforeAll(async () => {
   vi.stubGlobal("ResizeObserver", NoopResizeObserver);
+  Element.prototype.scrollIntoView = () => {};
   await i18n.changeLanguage("zh-CN");
 });
 
@@ -81,9 +83,19 @@ describe("Surfshark 节点的选项", () => {
       "us-nyc",
     ]);
     expect(options.find((o) => o.value === "in-vir")?.label).toBe(
-      "印度 · Delhi (in-vir) · 虚拟位置",
+      "印度 · 德里 Delhi (in-vir) · 虚拟位置",
     );
     expect(options).toHaveLength(NODES.length + 1);
+  });
+
+  it.each([
+    ["Montreal", "zh-CN", "蒙特利尔 Montreal"],
+    ["Montreal", "en", "Montreal"],
+    ["Somewhere New", "zh-CN", "Somewhere New"],
+    ["", "zh-CN", ""],
+    ["constructor", "zh-CN", "constructor"],
+  ])("城市 %j (%s) 显示为 %j", (city, language, name) => {
+    expect(cityName(city, language)).toBe(name);
   });
 });
 
@@ -96,7 +108,25 @@ describe("节点选择框", () => {
     render(<Picker saved={saved} />);
     expect(reply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("combobox"));
-    fireEvent.click(await screen.findByText("瑞士 · Zurich (ch-zur)"));
+    fireEvent.click(await screen.findByText("瑞士 · 苏黎世 Zurich (ch-zur)"));
+    expect(screen.getByRole("status").textContent).toBe(chosen);
+  });
+
+  it.each([
+    ["多选", [], "苏黎世", '["ch-zur"]'],
+    ["多选", [], "Zurich", '["ch-zur"]'],
+    ["多选", [], "没有这个城市", "[]"],
+    ["单选", "", "瑞士", '"ch-zur"'],
+  ])("%s (已选 %j): 输入 %j 后按回车", async (_, saved, typed, chosen) => {
+    reply.mockImplementation(() => Response.json({ nodes: NODES }));
+    render(<Picker saved={saved} />);
+    const input = screen.getByRole("combobox");
+    act(() => input.focus());
+    await screen.findByText("瑞士 · 苏黎世 Zurich (ch-zur)");
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(screen.getByRole("status").textContent).toBe(chosen);
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     expect(screen.getByRole("status").textContent).toBe(chosen);
   });
 
@@ -115,7 +145,7 @@ describe("节点选择框", () => {
   it("单选清空后存成空字符串", async () => {
     reply.mockImplementation(() => Response.json({ nodes: NODES }));
     const { container } = render(<Picker saved="us-nyc" />);
-    await screen.findByDisplayValue("美国 · New York (us-nyc)");
+    await screen.findByDisplayValue("美国 · 纽约 New York (us-nyc)");
     const clear = container.querySelector<HTMLElement>(".mantine-InputClearButton-root");
     if (clear === null) throw new Error("没有清除按钮");
     fireEvent.click(clear);
