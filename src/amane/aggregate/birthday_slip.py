@@ -48,22 +48,29 @@ def _near_month_day(a: str, b: str) -> bool:
 
 
 def agreeing_sites(
-    weak: Collection[str], birthdays: Mapping[str, str | None], is_placeholder: Callable[[str, str], bool]
+    weak: Collection[str],
+    birthdays: Mapping[str, str | None],
+    is_placeholder: Callable[[str, str], bool],
+    group_of: Callable[[str], str],
 ) -> set[str]:
-    """``weak`` 里生日与某个不在 ``weak`` 里的站是同一个日期的站. ``birthdays``: 站点 -> 页面上的生日.
+    """``weak`` 里生日与某个不在 ``weak`` 里的站是同一个日期的站. ``birthdays``: 站点 -> 页面上的生日; ``is_placeholder(站点, 生日)``: 月日是不是占位.
 
-    只差年份时月日不能是占位 (``is_placeholder(站点, 生日)``): 占位的月日谁都一样, 对得上不说明是同一个人."""
+    占位的月日谁都一样, 对得上只说明年份相同: 只差年份时不算; 核对通过的页面有两个来源组写同一个确切日期时, 同一天也不算."""
     checked = [(site, value) for site, value in birthdays.items() if site not in weak and value]
+    exact: dict[str, set[str]] = defaultdict(set)
+    for site, value in checked:
+        if days_apart(value, value) is not None and not is_placeholder(site, value):
+            exact[value].add(group_of(site))
+    settled = any(len(groups) > 1 for groups in exact.values())
     out: set[str] = set()
     for site in weak:
         value = birthdays.get(site)
         if not value:
             continue
         for other_site, other in checked:
-            if _slips(value, other) or (
-                _same_month_day(value, other)
-                and not is_placeholder(site, value)
-                and not is_placeholder(other_site, other)
+            placeholder = is_placeholder(site, value) or is_placeholder(other_site, other)
+            if (_slips(value, other) and not (placeholder and settled)) or (
+                _same_month_day(value, other) and not placeholder
             ):
                 out.add(site)
                 break

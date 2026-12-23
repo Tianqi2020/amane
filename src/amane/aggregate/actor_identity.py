@@ -1457,6 +1457,7 @@ def resolve_site_results(
         weak,
         {site: meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES},
         lambda site, day: placeholders is not None and placeholders.demote(site, day) != day,
+        source_group,
     )
     if "birthday" in {**(library or {}), **(stored or {})} or any(
         meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES

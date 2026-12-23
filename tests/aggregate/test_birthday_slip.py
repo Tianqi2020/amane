@@ -45,12 +45,18 @@ def test_days_apart(a: str | None, b: str | None, expected: int | None) -> None:
         pytest.param({"a": "1992-12-20", "b": "1992-12-22"}, set(), id="差两天"),
         pytest.param({"a": "1992-12-20", "b": "1995-12-20", "c": "1995-12-21"}, {"b"}, id="只差年份"),
         pytest.param({"a": "1992-11-30", "b": "1995-11-30", "c": "1992-11-30"}, {"c"}, id="占位的月日不同年份不算"),
+        pytest.param({"a": "1992-11-30", "d": "1991-02-07", "c": "1992-11-30"}, {"c"}, id="只有一个来源组写了确切日期"),
+        pytest.param(
+            {"a": "1992-11-30", "d": "1991-02-07", "e": "1991-02-07", "c": "1992-11-30", "b": "1991-02-07"},
+            {"b"},
+            id="两个来源组写同一个确切日期时占位的不算",
+        ),
         pytest.param({"a": None, "b": "1992-12-22", "c": "1992-12-22"}, set(), id="弱页面之间一致不算"),
         pytest.param({"a": "1992-00-00", "b": "1992-00-00", "c": "1995-00-00"}, set(), id="只有年份看不出是哪一天"),
     ],
 )
 def test_agreeing_sites(birthdays: dict[str, str | None], expected: set[str]) -> None:
-    assert agreeing_sites({"b", "c"}, birthdays, lambda _site, day: day.endswith("11-30")) == expected
+    assert agreeing_sites({"b", "c"}, birthdays, lambda _site, day: day.endswith("11-30"), source_group) == expected
 
 
 @pytest.mark.parametrize(
