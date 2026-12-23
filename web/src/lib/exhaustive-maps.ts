@@ -256,7 +256,6 @@ export const CLOUD115_ORIGINAL_PROBLEMS = exhaustiveTuple<Cloud115OriginalProble
   "pack_failed",
   "bad_upload",
   "changed",
-  "key_not_exported",
 );
 
 /** (fork) 操作记录里每一步出自哪类整理. */
