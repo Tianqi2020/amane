@@ -63,6 +63,7 @@ WRITERS = {
     "queue_performer_flag_recompute",
     "record_provenance_by_stage",
     "record_rescue_report",
+    "note_online_scrape",  # (fork) 缺必需项的片记下答复过的站
     "update_identity",
     "attach_scope_metadata",
     "materialize_images",
