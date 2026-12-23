@@ -225,6 +225,8 @@ class FacetItem(BaseModel):
     is_favorite: bool = False
     #: (fork, 12-21 系列门槛) 仅系列: 系列还没激活 (本库没弃置的影片只有 1 部, 「1 部, 未成系列」); 别的分类恒为假.
     inactive: bool = False
+    #: (fork) 仅演员搜索: 展示名对不上搜索词时, 是靠哪个别名或中文名找到的.
+    matched_name: str | None = None
 
 
 class FacetRename(BaseModel):

@@ -7,7 +7,7 @@ from functools import partial
 from typing import Any
 
 import structlog
-from sqlalchemy import and_, bindparam, distinct, exists, literal, or_, tuple_, update
+from sqlalchemy import and_, bindparam, distinct, exists, literal, tuple_, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import Mapped, aliased
 from sqlalchemy.sql.functions import count
@@ -19,7 +19,7 @@ from ...aggregate.actor_identity_rules import FEMALE_CAST_EVIDENCE  # (fork)
 from ...aggregate.actor_merge import costar_pieces, is_note_word, legacy_only_names
 from ...aggregate.given_name import web_credits  # (fork)
 from ...aggregate.maker_composite import parse_composite  # (fork)
-from ...enums import ActorField, ActorGender, Language, NameKind
+from ...enums import ActorField, ActorGender, Language
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
@@ -99,7 +99,6 @@ from ..repo_types import (
     _facet_primary_order,
     _utcnow,
 )
-from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from ..series_state import carry_activation, note_series  # (fork)
 from .actor_merge_memory import merged_actor_names  # (fork)
 from .actor_overview import move_overview_records
@@ -107,9 +106,10 @@ from .actor_protections import move_actor_protections  # (fork)
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
-from .localized_names import FACET_NAME_KINDS, localized_match  # (fork)
+from .localized_names import FACET_NAME_KINDS  # (fork)
 from .manual_rules import KEY_MATCH_KINDS, add_manual_key_rules  # (fork)
 from .media import sync_definition
+from .name_search import actor_match, matched_other_names, name_match  # (fork)
 from .series_catalog_links import carry_links_on_merge  # (fork)
 
 logger = structlog.get_logger()
@@ -2582,12 +2582,6 @@ def _favorite_entity(
     return FAVORITE_FACET_ENTITIES.get(kind)
 
 
-def _scalar_match(name: Any, zh_kind: NameKind | None, pattern: str) -> Any:
-    """(fork) 分类名命中, 或它的中文版命中."""
-    match = col(name).ilike(pattern, escape=LIKE_ESCAPE)
-    return match if zh_kind is None else or_(match, localized_match(zh_kind, name, pattern))
-
-
 def _favorite_column(kind: FacetKind) -> Any | None:
     """收藏列表达式; 不支持收藏的分类返回 None."""
     entity = _favorite_entity(kind)
@@ -2648,24 +2642,16 @@ async def _list_link_facets(
     favorite_expr: Any = literal(False) if favorite_column is None else favorite_column
     favorite_condition = None if favorite is None else _favorite_condition(spec.kind, favorite)
 
-    def _match(pattern: str) -> Any:
-        """展示名命中; Actor 额外以 EXISTS 命中别名行, 不产生重复行."""
-        match = col(entity.name).ilike(pattern, escape=LIKE_ESCAPE)
-        if (zh_kind := FACET_NAME_KINDS.get(spec.kind)) is not None:  # (fork) 中文版也能搜到
-            match = or_(match, localized_match(zh_kind, entity.name, pattern))
+    def _match(text: str) -> Any:
+        """(fork) 展示名命中 (含中文版与比对键); 演员另命中别名, 不产生重复行."""
         if spec.alias_model is not None:
-            alias = spec.alias_model
-            match = or_(
-                match,
-                select(alias.id)
-                .where(col(alias.actor_id) == col(entity.id), col(alias.name).ilike(pattern, escape=LIKE_ESCAPE))
-                .exists(),
-            )
-        return match
+            return actor_match(text)
+        key_column = None if issubclass(entity, UserTag) else entity.match_key
+        return name_match(entity.name, key_column, FACET_NAME_KINDS.get(spec.kind), text)
 
     base = select(entity)
     if search:
-        base = base.where(_match(contains_pattern(search)))
+        base = base.where(_match(search))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
@@ -2687,7 +2673,7 @@ async def _list_link_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(_match(contains_pattern(search)))
+        stmt = stmt.where(_match(search))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()
@@ -2712,7 +2698,7 @@ async def _list_scalar_facets(
     base = select(entity)
     zh_kind = FACET_NAME_KINDS.get(spec.kind)  # (fork) 中文版也能搜到
     if search:
-        base = base.where(_scalar_match(entity.name, zh_kind, contains_pattern(search)))
+        base = base.where(name_match(entity.name, entity.match_key, zh_kind, search))
     if favorite_condition is not None:
         base = base.where(favorite_condition)
     total = (await session.exec(select(count()).select_from(base.subquery()))).one() or 0
@@ -2732,7 +2718,7 @@ async def _list_scalar_facets(
         .limit(limit)
     )
     if search:
-        stmt = stmt.where(_scalar_match(entity.name, zh_kind, contains_pattern(search)))
+        stmt = stmt.where(name_match(entity.name, entity.match_key, zh_kind, search))
     if favorite_condition is not None:
         stmt = stmt.where(favorite_condition)
     rows = (await session.exec(stmt)).all()
@@ -2756,6 +2742,9 @@ async def list_facets(
     if kind is FacetKind.SERIES and items:
         inactive = await _inactive_series_ids(session, [i.id for i in items])
         items = [i.model_copy(update={"inactive": True}) if i.id in inactive else i for i in items]
+    if kind is FacetKind.ACTOR and search and items:
+        others = await matched_other_names(session, {i.id: i.name for i in items}, search)
+        items = [i.model_copy(update={"matched_name": others[i.id]}) if i.id in others else i for i in items]
     return items, total
 
 

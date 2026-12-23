@@ -8,11 +8,10 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...enums import ActorGender, NameKind
+from ...enums import ActorGender
 from ...utils.collections import unique_ids
 from ..models import (
     Actor,
-    ActorAlias,
     ActorOverviewFilter,
     ActorOverviewTranslation,
     ActorSortField,
@@ -26,7 +25,7 @@ from ..models import (
 from ..repo_types import ActorBrowseItem, ActorBrowseParams
 from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from .facet_helpers import select_facet_link_ids
-from .localized_names import localized_match  # (fork)
+from .name_search import actor_match  # (fork)
 
 
 def _has_image_expr():
@@ -123,18 +122,7 @@ def _build_browse_filters(
     if id_subquery_sql is not None:
         filters.append(col(Actor.id).in_(text(id_subquery_sql)))
     if params.search:
-        pattern = contains_pattern(params.search)
-        filters.append(
-            or_(
-                col(Actor.name).ilike(pattern, escape=LIKE_ESCAPE),
-                localized_match(NameKind.ACTOR, Actor.name, pattern),  # (fork) 演员中文版
-                select(ActorAlias.id)
-                .where(
-                    col(ActorAlias.actor_id) == col(Actor.id), col(ActorAlias.name).ilike(pattern, escape=LIKE_ESCAPE)
-                )
-                .exists(),
-            )
-        )
+        filters.append(actor_match(params.search))  # (fork) 展示名、中文版与别名, 空格与简繁不同也算
     filmless = params.filmless_mode
     if filmless != "include":
         # (fork) 隐藏零作品演员. 演员是一等实体, 零作品的不删除, 只在 include_filmless=false 时不列出 (计数与分页随之一致, 因为总数与分页共用这组条件).

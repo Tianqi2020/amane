@@ -7,7 +7,7 @@ from typing import Any, NamedTuple, Unpack, cast
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, func, or_, text, update
+from sqlalchemy import ColumnElement, func, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.functions import count
@@ -26,7 +26,7 @@ from ...aggregate.stale import (
     stale_sites,
 )
 from ...config.manager import RatingConfig, RatingMode
-from ...enums import ActorGender, CompletenessItem, Language, MetadataField, NameKind
+from ...enums import ActorGender, CompletenessItem, Language, MetadataField
 from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
@@ -87,7 +87,6 @@ from ..repo_types import (
     user_evidence_fields,
 )
 from ..review_rejudge_models import RejudgeSettleHook  # (fork)
-from ..search_pattern import LIKE_ESCAPE, contains_pattern  # (fork)
 from ..series_census import load_series_census  # (fork)
 from ..series_state import BackfillResult, backfill_activation, note_series
 from ..series_state import is_active as series_is_active
@@ -103,8 +102,8 @@ from .facet_helpers import (
     select_facet_link_ids,
     sync_metadata_facets,
 )
-from .localized_names import localized_match  # (fork)
 from .media import sync_definition
+from .name_search import film_match  # (fork)
 from .orphans import film_facet_names, prune_dropped_facets
 
 logger = structlog.get_logger()
@@ -498,14 +497,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if id_subquery_sql is not None:
             conditions.append(col(Metadata.id).in_(text(id_subquery_sql)))
         if keyword:
-            search_pattern = contains_pattern(keyword)
-            conditions.append(
-                or_(
-                    col(Metadata.number).ilike(search_pattern, escape=LIKE_ESCAPE),
-                    col(Metadata.title).ilike(search_pattern, escape=LIKE_ESCAPE),
-                    localized_match(NameKind.TITLE, Metadata.title, search_pattern),  # (fork) 片名中文版
-                )
-            )
+            conditions.append(film_match(keyword))  # (fork) 番号、片名 (含中文版) 与演员名
         for group, link_metadata_id, facet_column, facet_ids in (
             (MetadataMatchGroup.ACTOR, col(MetadataActor.metadata_id), col(MetadataActor.actor_id), actor_ids),
             (
