@@ -1,7 +1,7 @@
 """系列补全清单: 清单与作品的读写, 以及按番号现算的「有视频 / 只有资料 / 没有」状态."""
 
 import heapq
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -366,6 +366,20 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         """(fork) 已有关联与影片快照给出的 DMM 系列 ID, 供 ``handlers/series_link_check.py`` 核对 (只读)."""
         async with self._session() as session:
             return await link_evidence(session, catalog_ids)
+
+    async def list_series_work_numbers(self) -> dict[str, set[str]]:
+        """(fork) 本地系列名 → 关联清单里来源仍列着的番号."""
+        stmt = (
+            select(col(Series.name), col(SeriesCatalogWork.number))
+            .join(SeriesCatalogLink, col(SeriesCatalogLink.series_id) == col(Series.id))
+            .join(SeriesCatalogWork, col(SeriesCatalogWork.catalog_id) == col(SeriesCatalogLink.catalog_id))
+            .where(col(SeriesCatalogWork.in_source).is_(True))
+        )
+        found: dict[str, set[str]] = defaultdict(set)
+        async with self._session() as session:
+            for name, number in (await session.exec(stmt)).all():
+                found[name].add(number)
+        return dict(found)
 
     async def set_series_link_doubt(self, series_id: int, error: str | None) -> None:
         """(fork) 保留关联, 只记 (或清掉) 它与影片不符的原因."""

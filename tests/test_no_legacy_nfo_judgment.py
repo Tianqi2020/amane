@@ -89,6 +89,7 @@ KEY_USERS: dict[str, str] = {
     "db/repos/facet_helpers.py": "排除: 来源标签里旧 NFO 不算核实",
     "db/repos/identity_reviews.py": "排除: 身份待审不看旧 NFO 快照",
     "db/series_census.py": "排除: 系列统计跳过旧 NFO 快照, 只数网上来源",
+    "handlers/series_official_names.py": "排除: 写明系列名来自哪些网站时跳过旧 NFO 快照",
     "handlers/pinned_urls.py": "排除: 钉住地址不适用旧 NFO",
     "performer_flag/library.py": "排除: 演员标记不看旧 NFO",
     "release_version/detect.py": "排除: 版本识别不看旧 NFO",

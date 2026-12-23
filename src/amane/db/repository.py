@@ -73,6 +73,7 @@ class Repository(
     repos.Cloud115OriginalsRepoMixin,  # (fork) 115 原档重新打包
     repos.SeriesShelfRepoMixin,  # (fork)
     repos.SeriesActorHintsRepoMixin,  # (fork)
+    repos.SeriesOfficialNamesRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

@@ -22,6 +22,7 @@ from ..models import (
     metadata_number_matches,
 )
 from ..repo_types import _utcnow
+from .series_namesakes import is_named
 
 _SAMPLES: Final = 30
 FOREIGN_LINK_ERROR: Final = "疑为联动作品"
@@ -160,7 +161,8 @@ class SeriesLinkEvidence:
     dmm_series_id: str
     subscribed: bool
     error: str | None
-    named_ids: frozenset[tuple[str, str]]
+    named_ids: frozenset[tuple[int, bool, str, str]]
+    """(影片 id, 是否 DMM 页面给的, 系列名, DMM 系列 ID); 其余是 r18 镜像给的."""
 
 
 # 只取快照的系列名、系列 ID 与两个标记, 不把整列 raw 读进内存. 系列 ID 只有 DMM 与 r18dev (按语言分开存) 的快照带.
@@ -168,7 +170,8 @@ _EVIDENCE_SQL = f"""
     SELECT DISTINCT l.series_id, s.name, c.id, c.dmm_series_id, c.subscribed_at IS NOT NULL, l.error,
            json_extract(j.value, '$.series'), json_extract(j.value, '$.series_id'),
            json_type(j.value, '$.{STALE_MARK}'),
-           json_type(j.value, '$.{IDENTITY_MARK}'), json_extract(j.value, '$.{IDENTITY_MARK}.state')
+           json_type(j.value, '$.{IDENTITY_MARK}'), json_extract(j.value, '$.{IDENTITY_MARK}.state'),
+           m.id, j.key = :dmm, m.studio
     FROM series_catalog_links AS l
     JOIN series AS s ON s.id = l.series_id
     JOIN series_catalogs AS c ON c.id = l.catalog_id
@@ -192,8 +195,8 @@ async def link_evidence(session: AsyncSession, catalog_ids: Collection[int] | No
         stmt = text(f"{_EVIDENCE_SQL} AND c.id IN :catalogs").bindparams(bindparam("catalogs", expanding=True))
         params["catalogs"] = list(catalog_ids)
     links: dict[int, tuple[Any, ...]] = {}
-    named: dict[int, set[tuple[str, str]]] = defaultdict(set)
-    for *link, name, dmm_id, stale_type, identity_type, state in (
+    named: dict[int, set[tuple[int, bool, str, str]]] = defaultdict(set)
+    for *link, name, dmm_id, stale_type, identity_type, state, film_id, from_dmm, studio in (
         await (await session.connection()).execute(stmt, params)
     ).all():
         links[link[0]] = tuple(link)
@@ -203,7 +206,8 @@ async def link_evidence(session: AsyncSession, catalog_ids: Collection[int] | No
         if identity_type is not None:
             snapshot[IDENTITY_MARK] = {"state": state}
         if isinstance(name, str) and isinstance(dmm_id, str) and dmm_id and current_sources({"_": snapshot}):
-            named[link[0]].add((name, dmm_id))
+            known_as = link[1] if is_named(link[1], name, studio) else name  # 按片商分开存的同名系列
+            named[link[0]].add((film_id, bool(from_dmm), known_as, dmm_id))
     return [
         SeriesLinkEvidence(sid, series_name, catalog_id, dmm_series_id, bool(subscribed), error, frozenset(named[sid]))
         for sid, series_name, catalog_id, dmm_series_id, subscribed, error in links.values()
