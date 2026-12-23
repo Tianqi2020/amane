@@ -1,0 +1,129 @@
+{
+  "tabs": {
+    "status": "Status",
+    "settings": "Settings",
+    "log": "Logs"
+  },
+  "updates": "{{count}} updates available",
+  "loadError": "Could not load the dependencies",
+  "checked": "Last checked {{time}}",
+  "neverChecked": "Never checked for new versions",
+  "next": "next {{time}}",
+  "nextSoon": "will check shortly",
+  "checkOff": "periodic checks are off",
+  "check": "Check for updates",
+  "checkDone_one": "Done, {{count}} update available",
+  "checkDone_other": "Done, {{count}} updates available",
+  "checkNone": "Done, everything is up to date",
+  "unused": "Not used by the current settings ({{total}})",
+  "packages": "Python packages updated with Amane ({{total}})",
+  "packagesNote": "Amane {{app}} · Python {{python}}. These are not updated separately; they change when Amane is updated.",
+  "packageMissing": "not installed",
+  "state": {
+    "ready": "Ready",
+    "running": "Running",
+    "stopped": "Not running",
+    "missing": "Not installed",
+    "broken": "Problem"
+  },
+  "missingManaged": "Not downloaded",
+  "newVersion": "New version {{version}}",
+  "version": "Version {{value}}",
+  "size": "{{value}} on disk",
+  "checkProblem": "Update check failed: {{problem}}",
+  "autoUpdate": "Auto update",
+  "remindOnly": "Reminder only, install it yourself",
+  "bundled": "Updated with Amane",
+  "openPage": "Download page",
+  "releaseNotes": "Release notes",
+  "openLog": "Log",
+  "progress": "{{message}} · {{done}} / {{total}}",
+  "action": {
+    "update": "Update to {{version}}",
+    "rollback": "Roll back to {{version}}",
+    "install": "Download now",
+    "start": "Start",
+    "stop": "Stop",
+    "restart": "Restart"
+  },
+  "actionName": {
+    "update": "Update",
+    "rollback": "Rollback",
+    "install": "Download",
+    "start": "Start",
+    "stop": "Stop",
+    "restart": "Restart"
+  },
+  "running": "{{action}} in progress",
+  "failed": "{{action}} failed ({{time}}): {{message}}",
+  "succeeded": "{{action}} finished ({{time}}): {{message}}",
+  "confirm": {
+    "stopTitle": "Stop {{name}}?",
+    "stopBody": "Translation waits while it is stopped, and tasks being translated may have to start over. They continue once it is started again.",
+    "restartTitle": "Restart {{name}}?",
+    "restartBody": "Translation waits during the restart, and tasks being translated may have to start over.",
+    "rollbackTitle": "Roll back to {{version}}?",
+    "rollbackBody": "Goes back to the version used before the update. The current version is not installed automatically again; a newer one will be."
+  },
+  "log": {
+    "item": "Program",
+    "records": "Actions",
+    "output": "Program output",
+    "empty": "Nothing yet. Checks, updates, starts and stops are recorded here.",
+    "outputEmpty": "The log is empty",
+    "outputMissing": "No log file yet",
+    "noOutput": "This program has no log file of its own.",
+    "truncated": "showing the end only",
+    "autoRefresh": "Auto refresh"
+  },
+  "items": {
+    "mihomo": {
+      "name": "mihomo",
+      "note": "Proxy program for the 115 line and Surfshark nodes; does not touch other proxy software"
+    },
+    "ollama": {
+      "name": "Ollama",
+      "note": "Runs the translation model on this machine"
+    },
+    "winrar": {
+      "name": "WinRAR",
+      "note": "Packs discards, repacks and unpacks files for 115"
+    },
+    "claude": {
+      "name": "Claude CLI",
+      "note": "Decides old NFO conflicts and duplicate names"
+    },
+    "waifu2x": {
+      "name": "Poster upscaler",
+      "note": "Enlarges low-resolution posters"
+    },
+    "solver": {
+      "name": "Solver service",
+      "note": "Passes Cloudflare checks (FlareSolverr compatible)"
+    },
+    "patchright": {
+      "name": "patchright",
+      "note": "Browser engine for pages behind a check"
+    },
+    "camoufox": {
+      "name": "camoufox",
+      "note": "Browser engine, also used by the sign-in and check windows"
+    },
+    "bsk": {
+      "name": "BrowserSkill",
+      "note": "Opens pages in your own browser"
+    },
+    "semantic": {
+      "name": "Semantic search model",
+      "note": "Finds images by what they show"
+    },
+    "psql": {
+      "name": "psql",
+      "note": "Imports the r18.dev database"
+    }
+  },
+  "unused_one": "unused",
+  "unused_other": "unused",
+  "packages_one": "packages",
+  "packages_other": "packages"
+}

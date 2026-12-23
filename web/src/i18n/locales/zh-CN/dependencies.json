@@ -1,0 +1,125 @@
+{
+  "tabs": {
+    "status": "状态",
+    "settings": "设置",
+    "log": "日志"
+  },
+  "updates": "{{count}} 项有新版",
+  "loadError": "读取依赖项失败",
+  "checked": "上次检查 {{time}}",
+  "neverChecked": "还没有检查过新版",
+  "next": "下次 {{time}}",
+  "nextSoon": "稍后自动检查",
+  "checkOff": "没有开启定期检查",
+  "check": "检查更新",
+  "checkDone_other": "查完了, {{count}} 项有新版",
+  "checkNone": "查完了, 都是最新版",
+  "unused": "现在的设置用不到的 ({{total}})",
+  "packages": "随本程序一起更新的 Python 包 ({{total}})",
+  "packagesNote": "Amane {{app}} · Python {{python}}. 这些包不单独更新, 更新本程序时一起换.",
+  "packageMissing": "没有安装",
+  "state": {
+    "ready": "可以用",
+    "running": "运行中",
+    "stopped": "没有运行",
+    "missing": "没有安装",
+    "broken": "有问题"
+  },
+  "missingManaged": "还没下载",
+  "newVersion": "有新版 {{version}}",
+  "version": "版本 {{value}}",
+  "size": "占用 {{value}}",
+  "checkProblem": "检查新版没有成功: {{problem}}",
+  "autoUpdate": "自动更新",
+  "remindOnly": "只提醒, 需自己安装",
+  "bundled": "随本程序更新",
+  "openPage": "去官网下载",
+  "releaseNotes": "新版说明",
+  "openLog": "日志",
+  "progress": "{{message}} · {{done}} / {{total}}",
+  "action": {
+    "update": "更新到 {{version}}",
+    "rollback": "退回 {{version}}",
+    "install": "现在下载",
+    "start": "启动",
+    "stop": "停止",
+    "restart": "重启"
+  },
+  "actionName": {
+    "update": "更新",
+    "rollback": "退回上一版",
+    "install": "下载",
+    "start": "启动",
+    "stop": "停止",
+    "restart": "重启"
+  },
+  "running": "正在{{action}}",
+  "failed": "{{action}}没有成功 ({{time}}): {{message}}",
+  "succeeded": "{{action}}成功 ({{time}}): {{message}}",
+  "confirm": {
+    "stopTitle": "停止 {{name}}?",
+    "stopBody": "停止后翻译会停下来等它, 正在翻译的任务可能要重做. 重新启动后自动接着做.",
+    "restartTitle": "重启 {{name}}?",
+    "restartBody": "重启期间翻译会停下来等它, 正在翻译的任务可能要重做.",
+    "rollbackTitle": "退回 {{version}}?",
+    "rollbackBody": "改用更新之前的版本. 之后不会再自动更新到现在这个版本, 出了更新的版本才会."
+  },
+  "log": {
+    "item": "程序",
+    "records": "操作记录",
+    "output": "程序输出",
+    "empty": "还没有记录. 检查、更新、启停都会记在这里.",
+    "outputEmpty": "日志是空的",
+    "outputMissing": "还没有日志文件",
+    "noOutput": "这个程序没有自己的日志文件.",
+    "truncated": "只显示最后一部分",
+    "autoRefresh": "自动刷新"
+  },
+  "items": {
+    "mihomo": {
+      "name": "mihomo",
+      "note": "115 专用线路和 Surfshark 节点用的代理程序, 不影响电脑上已有的代理软件"
+    },
+    "ollama": {
+      "name": "Ollama",
+      "note": "在本机运行翻译模型"
+    },
+    "winrar": {
+      "name": "WinRAR",
+      "note": "弃置打包、115 重新打包与解压"
+    },
+    "claude": {
+      "name": "Claude 命令行",
+      "note": "旧 NFO 冲突与重名查重的裁决"
+    },
+    "waifu2x": {
+      "name": "海报超分程序",
+      "note": "把低清海报放大"
+    },
+    "solver": {
+      "name": "solver 服务",
+      "note": "过 Cloudflare 验证的网页服务 (FlareSolverr 兼容)"
+    },
+    "patchright": {
+      "name": "patchright",
+      "note": "浏览器引擎, 打开需要验证的网页"
+    },
+    "camoufox": {
+      "name": "camoufox",
+      "note": "浏览器引擎, 登录窗口和验证小窗也用它"
+    },
+    "bsk": {
+      "name": "BrowserSkill",
+      "note": "借用你自己的浏览器打开网页"
+    },
+    "semantic": {
+      "name": "语义检索模型",
+      "note": "按画面内容找图"
+    },
+    "psql": {
+      "name": "psql",
+      "note": "导入 r18.dev 数据库"
+    }
+  },
+  "checkDone": "checkDone"
+}

@@ -354,6 +354,7 @@
     "discardMovieNfoAt": "去 数据 › 占用与清理 补写已弃置影片的 movie.nfo",
     "dataPage": "去看占用与清理",
     "toConnections": "看连接状态",
+    "toDependencies": "外部程序的位置与更新",
     "toLogs": "去看日志",
     "toTrash": "去回收站",
     "toDownloads": "去下载页",
