@@ -16,6 +16,7 @@ from amane.net.nodes_in_use import nodes_in_use
 from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import (
     BARRED_S,
+    DRAIN_S,
     LOST_AFTER,
     MAX_BARRED,
     RETRY_S,
@@ -302,6 +303,55 @@ async def test_a_site_that_blocks_every_node_stops_the_swapping(
     await asyncio.sleep(0.05)
     assert [len(batch) for batch in mihomo.opened] == [4] * (MAX_BARRED // 4)
     assert len({code for batch in mihomo.opened for code in batch}) == MAX_BARRED
+
+
+async def test_swapping_waits_for_requests_in_progress(make: Make, settings: LineSettings, clock: Clock) -> None:
+    """换节点时能用的节点也会断开: 先停止分配, 等正在进行的请求结束; 一直不结束的到时间也断开."""
+    mihomo = FakeMihomo()
+    line = make(mihomo)
+    line.configure(replace(settings, idle_s=SWAP_S * 9))
+    await _settled(line)
+    assert not line.changing
+    line.take("bb-two")
+    line.bar(SITE, "aa-one", "challenge")
+    clock.now += SWAP_S + 1
+    line.exits(SITE)
+    async with asyncio.timeout(5):
+        while line.exits(SITE):
+            await asyncio.sleep(0.001)
+    await asyncio.sleep(0.02)
+    assert line.changing and len(mihomo.opened) == 1 and mihomo.running == 1
+    waiting = asyncio.create_task(line.settled())
+    line.give_back("bb-two")
+    await asyncio.wait_for(waiting, 5)
+    assert mihomo.opened[1] == ["bb-two", "cc-tri"] and _codes(line) == ["bb-two", "cc-tri"]
+    line.take("cc-tri")
+    line.bar(SITE, "bb-two", "challenge")
+    clock.now += SWAP_S + 1
+    line.exits(SITE)
+    async with asyncio.timeout(5):
+        while line.exits(SITE):
+            await asyncio.sleep(0.001)
+    clock.now += DRAIN_S + 1
+    await _wait(line, mihomo, 3)
+    assert mihomo.opened[2] == ["cc-tri", "dd-for"]
+
+
+async def test_node_record_survives_a_restart(make: Make, settings: LineSettings, tmp_path: Path) -> None:
+    first = make(FakeMihomo())
+    first.configure(replace(settings, prefer=("aa-one", "ff-six")))
+    assert await _settled(first) == ["aa-one", "ff-six"]
+    first.bar(SITE, "aa-one", "challenge")
+    await first.aclose()
+    mihomo = FakeMihomo()
+    second = make(mihomo)
+    second.configure(settings)
+    assert await _settled(second) == ["ff-six", "bb-two"]  # 沿用能用的, 不再试用被拦的
+    await second.aclose()
+    (tmp_path / "nodes.json").write_text("{", encoding="utf-8")
+    third = make(FakeMihomo())
+    third.configure(settings)
+    assert await _settled(third) == ["aa-one", "bb-two"]  # 记录损坏时重新挑选
 
 
 async def test_nodes_used_by_other_programs_are_left_to_them(make: Make, settings: LineSettings) -> None:

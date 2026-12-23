@@ -19,6 +19,7 @@ import httpx2 as httpx
 import structlog
 
 from ..config.proxy_exits import NODE_SITE_SOURCES, NodeSite
+from ..crawlers.queue_clock import queue_wait
 from .http import _make_limiter
 from .original_route import note_node_use, original_only, original_route
 from .proxy_pool import (
@@ -33,6 +34,7 @@ from .proxy_pool import (
     ExitSpec,
     SitePlan,
     exit_key,
+    pinned_exit,
 )
 from .surfshark_line import LineSettings, NodeLine, node_line
 
@@ -74,7 +76,9 @@ class NodeLease(ExitLease):
         super().__init__(router, plan, spec, host, pinned=pinned)
         self._node_host = node_host
         self._line = line
-        self._pause = router.pause_site
+        self._router = router
+        if spec.node is not None:
+            line.take(spec.node)
 
     @property
     def rotates_fingerprint(self) -> bool:
@@ -89,6 +93,14 @@ class NodeLease(ExitLease):
             super().ok()
         else:
             self._line.answered(self._node_host.site, self.spec.node)
+
+    def release(self) -> None:
+        if not self._released and self.spec.node is not None:
+            self._line.give_back(self.spec.node)
+        super().release()
+
+    def _pause(self, retry_after: float | None, reason: str) -> None:
+        self._router.pause_site(self.host, retry_after, exit_name=self.name, reason=reason)
 
     def bar(self, reason: str) -> bool:
         """停用这个节点, 返回此前是否已试用通过."""
@@ -123,7 +135,7 @@ class NodeLease(ExitLease):
             if node is not None and not self.bar("http_429"):
                 return not self.pinned  # 试用期内: 节点的 IP 有很多人共用, 次数多半是别人用完的, 只停用它
             if self.pinned or not owns_429:
-                self._pause(self.host, retry_after)
+                self._pause(retry_after, "http_429")
                 return not self.pinned
         if node is None:
             switched = super().failed(
@@ -138,7 +150,7 @@ class NodeLease(ExitLease):
                 return switched
             if challenged:  # 站点要求人机验证时不改用节点
                 if not any(self._ready(spec) for spec in self.plan.exits):
-                    self._pause(self.host, BLOCK_LADDER[0])
+                    self._pause(BLOCK_LADDER[0], "challenge")
             elif status in _BLOCKED_STATUSES and not switched:
                 self._refused()
             return switched
@@ -152,7 +164,7 @@ class NodeLease(ExitLease):
             return True
         if status in _BLOCKED_STATUSES:
             if self.bar(f"http_{status}"):
-                self._pause(self.host, None)
+                self._pause(None, f"http_{status}")
             return True
         return False
 
@@ -189,11 +201,27 @@ class NodeExitRouter(ExitRouter):
             return super().lanes(host)
         return sum(spec.node is not None or self.health.available_in(spec, host) <= 0 for spec in plan.exits)
 
+    def nodes_ready(self, host: str) -> bool:
+        found = self.node_hosts.get(host)
+        if found is None or self.health.paused_in(host) > 0:
+            return False
+        return bool(self._line.exits(found.site)) or self._line.changing
+
     async def begin(self, host: str | None, *, after: ExitLease | None = None) -> ExitLease | None:
         if after is None:
+            await self._wait_for_nodes(host)
             return await super().begin(host)
         with original_route():
             return await super().begin(host)
+
+    async def _wait_for_nodes(self, host: str | None) -> None:
+        """原线路都不能使用、节点正在连接或更换时, 等节点可用, 否则排队的请求会全部失败."""
+        found = self.node_hosts.get(host) if host is not None else None
+        if found is None or host is None or original_only() or pinned_exit() is not None:
+            return
+        if self.nodes_ready(host) and self._line.changing and super()._choose(found.base, host)[0] is None:
+            with queue_wait():
+                await self._line.settled()
 
     def _choose(self, plan: SitePlan, host: str) -> tuple[ExitSpec | None, float, bool]:
         """原线路先按自己的规则选出一个, 再与各节点比较谁更空闲; 原线路都在冷却时只用节点."""
@@ -216,11 +244,18 @@ class NodeExitRouter(ExitRouter):
         note_node_use(lease if spec.node is not None else None)
         return lease
 
-    def pause_site(self, host: str, retry_after: float | None) -> None:
+    def pause_site(self, host: str, retry_after: float | None, *, exit_name: str, reason: str) -> None:
         found = self.node_hosts[host]
         for name in found.hosts:
-            seconds = self.health.pause_host(name, retry_after)
-        logger.warning("site paused", site=found.site, hosts=list(found.hosts), pause_s=round(seconds))
+            seconds = self.health.pause_host(name, retry_after, NODE_SITE_SOURCES[found.site])
+        logger.warning(
+            "site paused",
+            site=found.site,
+            hosts=list(found.hosts),
+            pause_s=round(seconds),
+            exit=exit_name,
+            reason=reason,
+        )
 
 
 def line_settings(hot: HotSettings) -> tuple[LineSettings | None, str | None]:

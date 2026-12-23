@@ -12,6 +12,7 @@ import pytest
 from curl_cffi import CurlError
 from pydantic import ValidationError
 
+from amane.app.runtime import unavailable_sites_of
 from amane.config import HotSettings
 from amane.crawlers import archive, host_gate
 from amane.crawlers.actor.sites import av_league
@@ -51,6 +52,9 @@ class Page(_StubResponse):
     def __init__(self, text: str = "<html></html>") -> None:
         super().__init__(content=text.encode())
         self.text = text
+
+
+ACTOR_PAGE = Page('<html><div id="contents"></div></html>')
 
 
 class ByProxy(_StubSession):
@@ -236,7 +240,8 @@ class TestRouting:
         await rig.client(ByProxy())
         router = rig.router(rig.hot())
         assert isinstance(router, NodeExitRouter)
-        router.pause_site(HOST, 900)
+        router.pause_site(HOST, 900, exit_name="x", reason="http_429")
+        assert rig.health.paused_sites() == {"av_league"} == unavailable_sites_of(None, None, rig.health)
         again = rig.router(rig.hot())
         assert again is not None and rig.mihomo.running == 1
         with pytest.raises(ExitsUnavailable):
@@ -358,6 +363,76 @@ class TestBlocked:
         with pytest.raises(RequestError) as err:
             await client.request("GET", URL)
         assert err.value.http_status == 429 and session.proxies == [GLOBAL]
+
+    @pytest.mark.parametrize("connected", [True, False], ids=["节点已连接", "节点正在连接"])
+    async def test_queued_actors_go_on_through_nodes_when_the_original_route_is_limited(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch, connected: bool
+    ) -> None:
+        """原线路被限速只使那一位演员失败: 主机门不冷却, 节点还在连接时等它连接好."""
+        monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+        limited = _StubResponse(status=429, headers={"Retry-After": "900"})
+        session = ByProxy({GLOBAL: [limited], AA: [ACTOR_PAGE] * 9, BB: [ACTOR_PAGE] * 9})
+        client = await rig.client(session) if connected else rig.unconnected(session)
+        crawler = AvLeagueActorCrawler(HttpClient(web=client))
+
+        async def look_up() -> str:
+            async with crawler.visit():
+                try:
+                    await crawler.fetch("葵つかさ")
+                except SourceError as exc:
+                    return str(exc.reason)
+            return "ok"
+
+        assert Counter(await asyncio.gather(*[look_up() for _ in range(6)])) == {"ok": 5, "rate_limited": 1}
+        assert session.proxies.count(GLOBAL) == 1 and rig.health.paused_hosts() == {} and _barred(rig) == {}
+
+    async def test_without_nodes_the_gate_rests_after_a_limit(self, rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+        session = ByProxy({GLOBAL: [_StubResponse(status=429, headers={"Retry-After": "900"})]})
+        client = rig.unconnected(session, rig.hot(surfshark={"enabled": False}))
+        crawler = AvLeagueActorCrawler(HttpClient(web=client))
+        for _ in range(3):
+            with pytest.raises(SourceError):
+                await crawler.fetch("葵つかさ")
+        assert len(session.calls) == 1
+
+    async def test_actors_are_looked_up_one_after_another_per_ip(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """节点连接之前一位一位来; 连接之后同时查询的演员数等于 IP 数, 排队的随即补上."""
+        monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+        rig.mihomo.dead = set(CODES)
+        client = rig.unconnected(ByProxy())
+        crawler = AvLeagueActorCrawler(HttpClient(web=client))
+        inside = 0
+        seen: list[int] = []
+        leave = asyncio.Semaphore(0)
+
+        async def look_up() -> None:
+            nonlocal inside
+            async with crawler.visit():
+                inside += 1
+                seen.append(inside)
+                await leave.acquire()
+                inside -= 1
+
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(8):
+                tasks.create_task(look_up())
+            await asyncio.sleep(0.02)
+            assert inside == 1
+            rig.mihomo.dead = set()
+            rig.clock.now += 3600
+            rig.line.exits("av_league")
+            async with asyncio.timeout(5):
+                while rig.line.status().state != "running":
+                    await asyncio.sleep(0.001)
+            leave.release()
+            await asyncio.sleep(0.02)
+            assert inside == 3
+            for _ in range(7):
+                leave.release()
+        assert max(seen) == 3 and len(seen) == 8
 
     async def test_site_pauses_when_every_original_exit_needs_verification(self, rig: Rig) -> None:
         jp = ["http://jp1.test:1", "http://jp2.test:1"]

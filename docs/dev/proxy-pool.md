@@ -28,12 +28,12 @@
 `network.surfshark` 让不登录的网站 (`sites`, 可选范围是 `config/proxy_exits.py::NodeSite`) 在原线路之外再使用几个 Surfshark 节点. 节点由 `net/surfshark_exits.py::NodeExitRouter` 追加在站点原有的出口之后, 不进 `network.proxy_exits`, `@pool` 与出口选择器里都没有它.
 
 - **分工**: `net/surfshark.py` 取服务器列表并挑选节点 (非官方文档的接口, 无需登录; 缓存一天, 取不到时沿用旧缓存), 不依赖代理池, 115 的专用线路用同一份 (`node_catalog`); `net/mihomo_exits.py` 用一个 mihomo 进程给每个节点开一个本机端口, 逐个确认能连接、公网 IP 互不相同; `net/surfshark_line.py::NodeLine` 管连接的起停与节点的好坏; `net/surfshark_exits.py` 把节点接到路由上. 启停 mihomo 的 `net/mihomo_line.py` 与 115 共用.
-- **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路; `idle_minutes` 内没有请求就断开. 只连接 `node_count` 个. 连接失败 10 分钟后再试, 期间告警 `surfshark_unavailable`.
+- **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路 (原线路都在冷却时等节点连接完成); `idle_minutes` 内没有请求就断开. 只连接 `node_count` 个. 连接失败 10 分钟后再试, 期间告警 `surfshark_unavailable`.
 - **密钥与程序**: 私钥 `private_key` 按机密项存储, 与 115 专用线路共用; mihomo 由 `net/mihomo_program.py` 下载; 设置里只存节点短名, 节点地址与公钥使用时从列表取. 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点: 115 专用线路的节点自动排除, 别的程序在用的节点必须填进 `skip_nodes`, 或填写它的查询地址 (`in_use_urls`), 由 `net/nodes_in_use.py` 读出: 挑选节点时与使用期间都会读取, 使用中的节点被别的程序选中时立刻换掉; 读不到时视为没有使用.
-- **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 来源自己的主机门 (`crawlers/host_gate.py`) 改为按 `ExitRouter.lanes` 个 IP (不含冷却中的原线路) 放行, 否则各个 IP 只能轮流请求. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点.
+- **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 来源自己的主机门 (`crawlers/host_gate.py`) 改为按 `ExitRouter.lanes` 个 IP (不含冷却中的原线路) 放行, 否则各个 IP 只能轮流请求; 被限速后只要还有节点可用, 主机门就不冷却 (`cool_host`). 同时查询的演员数等于 IP 数 (`host_gate.py::one_visit`), 一位查完再开始下一位: 请求分散到所有排队的演员时, 中途暂停会使整批作废. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点; 整站暂停期间不排 (`ExitHealth.paused_sites`).
 - **被拦时**: 原线路 429 或连续 403 只冷却那个出口, 节点继续使用; 已通过试用 (前 3 次) 的节点 429 或 403 时整站暂停 (`ExitHealth.pause_host`: `Retry-After` 优先, 否则 10 / 30 / 60 分钟), 原线路的出口都遇到人机验证时整站暂停 1 小时. 节点在试用期内的 429 / 403 与任何时候的人机验证不暂停, 也不换指纹. 以上情况出在节点上时, 该节点 24 小时内不再用于这个网站. 同一个请求重发时只使用原线路. 钉住出口的存档请求收到 429 时整站暂停 (试用期内的节点除外), 收到 403 不处理: 那是网页自己的限制. 质询页要到解析时才认得出的站点 (AV-LEAGUE) 由来源调用 `net/original_route.py::challenged_on_node` 处理; 经节点取到的页面只要认不出就按质询处理, 不得当成「站内没有」.
 - **网络错误**: 同一节点连续 3 次即视为断线, 6 小时内不再选它.
-- **换节点**: 正在访问的网站可用的节点不足 `node_count` 时, `NodeLine` 隔 `SWAP_S` 重连一次, 留下能用的, 其余换成没试过的. 一个网站 24 小时内拦下 `MAX_BARRED` 个节点后不再为它换. 换节点不改变整站合计限速.
+- **换节点**: 正在访问的网站可用的节点不足 `node_count` 时, `NodeLine` 隔 `SWAP_S` 重连一次, 留下能用的, 其余换成没试过的. 重连会断开全部节点, 因此先停止分配并等正在进行的请求结束. 被拦的节点与上次使用的节点保存在 `<data_dir>/surfshark/nodes.json`, 重启后不重新试用. 一个网站 24 小时内拦下 `MAX_BARRED` 个节点后不再为它换. 换节点不改变整站合计限速.
 - `net/original_route.py` 独立成模块是为了避免循环导入: 来源代码不能导入 `surfshark_exits` (经 `mihomo_line` 会绕回配置).
 - 登录网站、需要日本 IP 的网站、按密钥限次的接口与设有人机验证的网站不得加入 `NodeSite`.
 

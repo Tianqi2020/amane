@@ -84,6 +84,11 @@ class PrioritySemaphore:
         self._value += 1
         self._wake()
 
+    def add_seats(self, change: int) -> None:
+        """名额增加或减少 ``change`` 个. 减少时不打断已经占用的, 归还之后才生效."""
+        self._value += change
+        self._wake()
+
     async def __aenter__(self) -> None:
         await self.acquire()
 
