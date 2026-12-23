@@ -689,6 +689,23 @@ def _top_clusters(
     return [i for i in score if key(i) == best]
 
 
+def _backed_clusters(
+    top: list[int],
+    confirmed: Mapping[int, Fraction],
+    reps: Sequence[object],
+    sites_of: Mapping[int, Sequence[str]],
+    evidence: Mapping[str, Evidence],
+) -> list[int]:
+    """(fork) 生日打平的各方 (``top``) 都只有弱页面时, 只留作品核对通过的来源组 (不分档次) 支持最多的 (``birthday_slip.widest_backed``); 有库内值的不动."""
+    if len(top) < 2 or any(confirmed[i] or LIBRARY_SITE in sites_of[i] for i in top):
+        return top
+    checked = {
+        str(reps[i]): [s for s in sites if evidence.get(s) is Evidence.CONFIRMED] for i, sites in sites_of.items()
+    }
+    backed = widest_backed([str(reps[i]) for i in top], checked, source_group)
+    return [i for i in top if str(reps[i]) in backed]
+
+
 def vote_fields(
     results: Mapping[str, ActorMetadata],
     evidence: Mapping[str, Evidence],
@@ -799,6 +816,12 @@ def vote_fields(
                     named[idx] += share
         candidates = {str(reps[i]): tuple(sites_of[i]) for i in range(len(reps))}
         top = _top_clusters(score, confirmed, named)
+        level = _top_clusters(score, confirmed, None)
+        backed = _backed_clusters(level, confirmed, reps, sites_of, evidence) if name == "birthday" else level
+        backing = len(backed) < len(level)
+        if backing:  # (fork)
+            most = max(named[i] for i in backed)
+            top, counted = [i for i in backed if named[i] == most], by_group
         if library_value is not None and len(top) < len(_top_clusters(score, confirmed, None)):
             # 库内值也在平票顶上时, 页面主名不当平票依据 (它不是作品佐证, 不该让单一新来源盖过库内值)
             library_top = _top_clusters(score, confirmed, None)
@@ -809,6 +832,9 @@ def vote_fields(
             # 库内值在胜出的一簇里: 保留库内值, 沿用它原来的来源 (调用方不写)
             first = LIBRARY_SITE if LIBRARY_SITE in sites_of[win] else sites_of[win][0]
             votes[name] = FieldVote(name, reps[win], False, candidates, first)
+            if backing:  # (fork)
+                tied = tuple(str(reps[i]) for i in level)
+                votes[name] = dataclasses.replace(votes[name], tied=tied, tiebreak="backing")
         elif name in tiebreak_fields and (
             name == "birthday" or _tie_gap(name, [reps[i] for i in top]) <= _tie_limit(name, height_gap)
         ):
@@ -832,19 +858,10 @@ def vote_fields(
             if not pool:
                 votes[name] = FieldVote(name, None, True, candidates)
                 continue
-            settled = "priority"
-            if name == "birthday" and not any(confirmed[i] for i in pool):  # (fork) 打平的各方都只有弱页面
-                checked = {
-                    v: [s for s in sites if evidence.get(s) is Evidence.CONFIRMED] for v, sites in candidates.items()
-                }
-                backed = widest_backed([str(reps[i]) for i in pool], checked, source_group)
-                if len(backed) < len(pool):
-                    pool = [i for i in pool if str(reps[i]) in backed]
-                    settled, counted = "backing", by_group
             pick = min(pool, key=lambda i: min(rank[s] for s in sites_of[i]))
             first = min(sites_of[pick], key=lambda s: rank[s])
             votes[name] = FieldVote(
-                name, reps[pick], False, candidates, first, tied=tuple(str(reps[i]) for i in top), tiebreak=settled
+                name, reps[pick], False, candidates, first, tied=tuple(str(reps[i]) for i in top), tiebreak="priority"
             )
         else:
             votes[name] = FieldVote(name, None, True, candidates)
