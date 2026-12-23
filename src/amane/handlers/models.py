@@ -1919,7 +1919,7 @@ class SeriesRefreshResult(BaseModel):
     type: Literal[TaskType.SERIES_REFRESH] = TaskType.SERIES_REFRESH
     held: HeldCount = 0
     resolved: int
-    """本次新解析出 DMM 系列 ID 并建立清单的本地系列数."""
+    """本次新解析出 DMM 系列 ID 并建立清单的本地系列数, 含改了关联的."""
     unresolved: int
     """本次解析不出 DMM 系列 ID 的本地系列数."""
     refreshed: int

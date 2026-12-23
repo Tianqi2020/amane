@@ -25,6 +25,7 @@ from ..aggregate.series_gate import (
     parse_day,
 )
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
+from ..crawlers.editions import ProductKey, parse_cid
 from ..enums import Language, SiteName
 from ..parsing.genre_canon import (
     GenreCanonicalizer,
@@ -56,14 +57,15 @@ _ROWS_SQL = text(
       AND j.type = 'object'
     """
 )
-# (12-21 补认第一部) 库里没弃置的片的片商 / 厂牌 / 导演 / 发行日, 与官方系列清单里的作品 (清单名 + 关联的本地系列名都算同名)
+# (12-21 补认第一部) 库里没弃置的片的片商 / 厂牌 / 导演 / 发行日, 与官方系列清单里的作品 (清单名 + 关联的本地系列名都算同名);
+# 商品编号只取来源现在仍列出的作品
 _FACTS_SQL = text("SELECT number, studio, publisher, directors, release FROM metadata WHERE discarded_at IS NULL")
 _CATALOG_SQL = text(
     """
-    SELECT c.name, w.number, w.release FROM series_catalog_works AS w
+    SELECT c.name, w.number, w.release, CASE WHEN w.in_source THEN w.content_id END FROM series_catalog_works AS w
     JOIN series_catalogs AS c ON c.id = w.catalog_id WHERE w.kind = 'ORIGINAL'
     UNION
-    SELECT s.name, w.number, w.release FROM series_catalog_links AS l
+    SELECT s.name, w.number, w.release, CASE WHEN w.in_source THEN w.content_id END FROM series_catalog_links AS l
     JOIN series AS s ON s.id = l.series_id
     JOIN series_catalog_works AS w ON w.catalog_id = l.catalog_id WHERE w.kind = 'ORIGINAL'
     """
@@ -128,7 +130,7 @@ def census_from_rows(
     film_rows: Sequence[Sequence[Any]] = (),
     catalog_rows: Sequence[Sequence[Any]] = (),
 ) -> SeriesCensus:
-    """``film_rows``: (番号, 片商, 厂牌, 导演列表, 发行日), 库里没弃置的片 (补认第一部比相似点用); ``catalog_rows``: (系列名, 番号, 发行日), 官方系列清单的作品."""
+    """``film_rows``: (番号, 片商, 厂牌, 导演列表, 发行日), 库里没弃置的片 (补认第一部比相似点用); ``catalog_rows``: (系列名, 番号, 发行日, 商品编号), 官方系列清单的作品."""
     films: dict[str, dict[str, tuple[str, ...]]] = {}
     titles: dict[str, set[str]] = {}
     spellings: dict[str, Counter[tuple[bool, str]]] = {}
@@ -160,9 +162,12 @@ def census_from_rows(
     }
     film_facts = [_film_facts(*row) for row in film_rows]
     catalog: dict[str, list[FilmFacts]] = {}
-    for name, number, release in catalog_rows:
+    listed: dict[ProductKey, set[str]] = {}
+    for name, number, release, content_id in catalog_rows:
         if isinstance(name, str) and isinstance(number, str) and (key := match_key(name)):
             catalog.setdefault(key, []).append(FilmFacts(number, release=parse_day(release)))
+            if isinstance(content_id, str) and (parts := parse_cid(content_id)) is not None:
+                listed.setdefault(parts.product, set()).add(key)
     return SeriesCensus(
         films,
         {k: frozenset(v) for k, v in titles.items()},
@@ -172,6 +177,7 @@ def census_from_rows(
         {f.number.upper(): f for f in film_facts},
         {k: tuple(v) for k, v in catalog.items()},
         _prefix_runs(film_facts),
+        {k: frozenset(v) for k, v in listed.items()},
     )
 
 
