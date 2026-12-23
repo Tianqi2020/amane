@@ -160,8 +160,9 @@ def test_mihomo_packages_point_at_the_pinned_version() -> None:
 
 class _Page(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        found = self.path == "/file"
-        self.send_response(200 if found else 404)
+        """与 GitHub API 一样, 不带 User-Agent 的请求回 403."""
+        found = bool(self.headers["User-Agent"]) and self.path == "/file"
+        self.send_response(200 if found else 404 if self.headers["User-Agent"] else 403)
         self.send_header("Content-Length", str(len(PROGRAM) if found else 0))
         self.end_headers()
         if found:

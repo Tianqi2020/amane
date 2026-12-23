@@ -617,10 +617,6 @@ def _delete_item(step: DeleteStep, lookup: _Lookup) -> Cloud115PlanItem:
 
 
 def _plan_items(plan: Plan, view: Cloud115PlanView, lookup: _Lookup) -> list[Cloud115PlanItem]:
-    if view is Cloud115PlanView.UNDECIDED:
-        return [
-            Cloud115PlanItem(file=_item(row, lookup), reason=Cloud115PlanReason.UNDECIDED) for row in plan.undecided
-        ]
     if view is Cloud115PlanView.BLOCKED:
         return [
             Cloud115PlanItem(
@@ -665,7 +661,7 @@ async def cloud115_plan(
     sizes = {kind.value: 0 for kind in Cloud115PlanKind}
     for step in [*plan.deletes, *plan.moves]:
         sizes[step.kind.value] += step.file.size
-    counts.update(undecided=len(plan.undecided), blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused)
+    counts.update(blocked=len(plan.blocked), in_place=plan.in_place, paused=plan.paused)
     items = _plan_items(plan, view, lookup)
     return Cloud115PlanPreview(
         ready=True, counts=counts, sizes=sizes, view=view, items=items[offset : offset + limit], total=len(items)

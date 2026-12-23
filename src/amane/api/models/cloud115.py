@@ -197,7 +197,8 @@ class Cloud115PlanView(StrEnum):
     ORGANIZE_LIBRARY = "organize_library"
     ORGANIZE_OTHER = "organize_other"
     ORGANIZE_UNVERIFIED = "organize_unverified"
-    UNDECIDED = "undecided"
+    REVIEW = "review"
+    APPROVED = "approved"
     BLOCKED = "blocked"
 
 
@@ -208,8 +209,6 @@ class Cloud115PlanReason(StrEnum):
     IN_PACK = "in_pack"
     """同一个文件已经在重新打包的新包里."""
     ORGANIZE = "organize"
-    UNDECIDED = "undecided"
-    """核实过, 但定不了来源, 不动."""
     OCCUPIED = "occupied"
     """归档位置已有同名的别的文件."""
 
@@ -225,9 +224,7 @@ class Cloud115PlanItem(BaseModel):
 class Cloud115PlanPreview(BaseModel):
     ready: bool = Field(description="有做完的盘点 (清单按它算)")
     unavailable: str | None = Field(default=None, description="现在算不出清单、也不能执行的原因")
-    counts: dict[str, int] = Field(
-        description="各类的项数: 五种整理 + undecided + blocked + in_place + paused (暂停处理的影片)"
-    )
+    counts: dict[str, int] = Field(description="各类的项数: 七种整理 + blocked + in_place + paused (暂停处理的影片)")
     sizes: dict[str, int] = Field(description="各类涉及的文件总大小 (字节)")
     view: Cloud115PlanView
     items: list[Cloud115PlanItem]
@@ -244,7 +241,7 @@ class Cloud115SourceFolder(BaseModel):
     name: str
     files: int = Field(description="里面 (含子文件夹) 的视频与压缩包数")
     versions: dict[str, int] = Field(description="认出的版本文件夹名 → 文件数")
-    undecided: int = Field(description="来源可信、但定不了来源的文件数 (整理时不动)")
+    undecided: int = Field(description="来源可信、但定不了来源的文件数 (归档前先放「待审核」)")
     expandable: bool
     rule: Cloud115FolderRule | None = Field(default=None, description="给这个文件夹定过的来源")
 

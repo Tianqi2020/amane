@@ -206,6 +206,8 @@ export const CLOUD115_PLAN_KINDS = exhaustiveTuple<Cloud115PlanKind>()(
   "organize_library",
   "organize_other",
   "organize_unverified",
+  "review",
+  "approved",
 );
 
 /** (fork) 整理清单的几类视图. */
@@ -215,7 +217,8 @@ export const CLOUD115_PLAN_VIEWS = exhaustiveTuple<Cloud115PlanView>()(
   "organize_library",
   "organize_other",
   "organize_unverified",
-  "undecided",
+  "review",
+  "approved",
   "blocked",
 );
 
@@ -265,6 +268,8 @@ export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
   "organize_library",
   "organize_other",
   "organize_unverified",
+  "review",
+  "approved",
   "organize",
   "empty_dir",
   "repack",

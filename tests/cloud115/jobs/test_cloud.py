@@ -310,6 +310,15 @@ async def test_nothing_is_submitted_without_quota_or_room(
     assert not bench.links.added
 
 
+async def test_number_without_the_series_code_is_taken(bench: JobBench) -> None:
+    await bench.post("300ABCD-123", "300ABCD-123", (M, bench.links.seed(magnet("a"), {"合集/ABCD-123.mp4": VIDEO})))
+    await bench.scan()
+
+    job = await bench.download("300ABCD-123")
+
+    assert (job.status, job.problem) == (Cloud115JobStatus.DONE, None)
+
+
 OTHER: Mapping[str, bytes] = {"合集/XYZ-789.mp4": VIDEO}
 BOTH: Mapping[str, bytes] = {"合集/ABC-123.mp4": VIDEO, "合集/XYZ-789.mp4": VIDEO + b"2"}
 
