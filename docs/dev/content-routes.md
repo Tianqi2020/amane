@@ -23,7 +23,7 @@
 | uncensored | 无碼专站在前, 有独立无碼区的索引在后 | — |
 | fc2 | 官方电子市场 → 专用索引 → javdb 分类 → BT 与在线看索引 | fc2club (跳转镜像不稳定) |
 | chinese | 有國產区的中文站第一, 综合 / BT 兜底 | javdb 当第一源 |
-| amateur | MGS 第一; FANZA 有素人频道; javbus 首页能见到 `300MIUM-*`; 链尾是 JAVStash | — |
+| amateur | MGS 第一; FANZA 有素人频道; 数字开头的 DVD 番号 (`24ID-017`) 也归这一类, 靠 r18dev 认; javbus 首页能见到 `300MIUM-*`; 链尾是 JAVStash | — |
 | western | TPDB 第一 (需 token 才真正请求); 有歐美分类的索引排在链尾, 其后是 StashDB (需 key 与用户名) | javbus 欧美域 (目录空); 不实现该域爬虫 |
 | hentai | getchu 对路径关键词分类的里番第一; DMM 动画 / 同人; javdb 兜底 | getchu 商品是数字 id 不是 JAV 番号, 仅因路径分类而纳入此链 |
 

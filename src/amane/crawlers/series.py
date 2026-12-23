@@ -16,6 +16,7 @@ from .series_kinds import RELEVANT_CATEGORY_IDS
 from .series_numbers import fill_gaps as _fill_gaps
 from .series_numbers import listed_number, normalize_works
 from .series_numbers import one_per_work as _one_per_work
+from .series_twins import twin_works
 from .sites.dmm import DmmCrawler
 from .sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
 from .sites.mgstage import MGStageCrawler
@@ -84,7 +85,7 @@ class SeriesCatalogSource:
         """系列全部作品. DMM 失败抛 ``SourceError``; r18 只补充, 失败不影响结果. 同番号以 DMM 的行为准.
 
         (fork) 配信柜台一部都没有时改取通販柜台的系列一览 (只在通販挂了系列的作品). 通販系列页已被 DMM 删除 (404) 时以 r18 镜像的作品为准,
-        镜像也没有才抛错; 403、超时、空白页是没取到, 不等于系列已删除, 照常抛错.
+        镜像也没有才抛错; 403、超时、空白页是没取到, 不等于系列已删除, 照常抛错. DMM 给同一系列开了两个 ID 的, 另一个的作品也并进来 (``series_twins``).
         """
         rows = await self._dmm.series_works(series_id)
         removed: SourceError | None = None
@@ -126,6 +127,11 @@ class SeriesCatalogSource:
         except Exception:
             logger.warning("r18 series works failed", series_id=series_id, exc_info=True)
             return []
+        try:  # (fork) 分开查: 同名系列查不到时不连累本系列的作品
+            async with self._r18_db.session() as session:
+                rows = [*rows, *await twin_works(R18Repository(session), int(series_id))]
+        except Exception:
+            logger.warning("r18 twin series lookup failed", series_id=series_id, exc_info=True)
         return list(_merge([_r18_work(row) for row in rows]).values())
 
 

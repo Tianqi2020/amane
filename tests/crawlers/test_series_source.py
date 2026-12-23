@@ -65,6 +65,9 @@ def _fake_repo(
                 raise works
             return works or []
 
+        async def main_maker(self, series_id: int) -> int | None:
+            return None  # 不找同名系列 (见 test_series_twins.py)
+
     monkeypatch.setattr(series_module, "R18Repository", _Repo)
 
 

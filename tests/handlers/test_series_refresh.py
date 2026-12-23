@@ -692,6 +692,18 @@ _IDENTITY = {"_identity": {"state": "excluded"}}
             None,
             id="linked-id-still-given",
         ),
+        # 同一部片上镜像给的是别家的同名系列: DMM 页面给了就只认它.
+        pytest.param(
+            [
+                {
+                    "dmm": {"series_id": "111", "series": "系列甲"},
+                    "r18dev:jp": {"series_id": "900", "series": "系列甲"},
+                }
+            ],
+            "111",
+            None,
+            id="moved-dmm-page-over-mirror",
+        ),
         # 定不下改到哪个: 保留并写明原因.
         pytest.param(
             [{"dmm": {"series_id": "111", "series": "系列甲"}}, {"dmm": {"series_id": "222", "series": "系列甲"}}],

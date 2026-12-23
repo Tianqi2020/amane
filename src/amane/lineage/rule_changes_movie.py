@@ -24,9 +24,10 @@ MOVIE_RULE_PATHS: tuple[str, ...] = (
     "src/amane/parsing/",
     "src/amane/reviews/rejudge/",
     "src/amane/db/series_census.py",
+    "src/amane/db/repos/series_namesakes.py",
 )
 """影响影片取值的规则所在 (前缀匹配). (12-21 审计) 逐文件列漏了不少 (封面 / 剧照 / 部件、沙盒、共演名单、系列与标签相关、``media/``、模型裁决等),
-改成目录级覆盖 + 下面的显式排除: 新文件默认算规则文件, 确实与影片取值无关的才进排除表. ``db/series_census.py`` 决定系列闸拿什么佐证, 系列取不取看它."""
+改成目录级覆盖 + 下面的显式排除: 新文件默认算规则文件, 确实与影片取值无关的才进排除表. ``db/series_census.py`` 决定系列闸拿什么佐证, 系列取不取看它; ``series_namesakes.py`` 决定同名系列写成什么."""
 
 MOVIE_RULE_DIRS: tuple[str, ...] = (
     "src/amane/aggregate/",
@@ -42,7 +43,7 @@ MOVIE_RULE_DIRS: tuple[str, ...] = (
 _HANDLERS_OTHER = (
     r"__init__|_common|models|protocol|actor_\w+|facet_\w+|series_folder|"
     r"discard\w*|delete|duplicates|scan_duplicates|scan_invalid|duration_review|file|file_marks\w*|forum_search|javlibrary_\w+|legacy_cleanup|"
-    r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|series_official_names|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|poster_upscale|upscale|semantic|test_mode|"
+    r"name_localize|nfo_field_sync|nfo_follow|series_classify|series_mask_naming|series_official_names|series_overlap|nfo_rating|nfo_tag_repair|outputs_\w+|performer_flag_sync|poster_upscale|upscale|semantic|test_mode|"
     r"unresolved|untouched_context|video_info_backfill|sources_backfill|sources_pages_check|rule_rerun|recompute_pool|review_\w+|"
     r"cooldown_retry|budget_retry|rescue_\w+|lineage_backfill|archive_gap|birthday_placeholders"
 )
@@ -120,6 +121,7 @@ MOVIE_RULES: tuple[tuple[str, str, str, str], ...] = (
     ("PR373", "2026-12-23T05:27:00Z", "", "剧照先取有大图的来源, 整组只有小样图的排后; 别的版次的剧照留作最后备用, 不再丢掉; 译简介时, 助词与词尾后面的 3 字平假名演员名也保护"),
     ("PR375", "2026-12-23T11:14:00Z", "", "译简介: 本片演员 3 字以上的平假名名一律保护 (前后连着别的假名也认), 不再把一个名从中间切开保护, 署名是旧艺名时按别名找演员, 留着占位符残片的译文不采用, 只作括号注释的演员名可省略"),
     ("PR376-movie", "2026-12-23T14:23:00Z", "", "演员名单: 只有 JavLibrary 列了、两个独立站的完整演员表都没有的人转待审, 不写入名单"),
+    ("PR386", "2026-12-23T22:20:00Z", "", "系列: 配信行没挂系列的取通販行的, 数字开头的 DVD 番号也查 r18 镜像, 不同片商的同名系列分开存 (少数的一方带片商名)"),
 )
 # fmt: on
 

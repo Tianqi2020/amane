@@ -19,12 +19,13 @@ from ..crawlers.models import SeriesRef as SourceSeries
 from ..crawlers.series_dvd_covers import dvd_cover_candidates
 from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import LinkPruneReport, SeriesRef
+from ..db.repos.series_namesakes import is_named, same_series_name
 from ..enums import SiteName
 from ..net.errors import SourceError
 from .models import SeriesRefreshPayload, SeriesRefreshResult
 from .protocol import TaskHandler, TaskResult
 from .series_classify import ClassifyReport, SeriesKindClassifier
-from .series_link_check import recheck_links, same_series_name
+from .series_link_check import recheck_links
 from .series_mgstage import MgstageRun, sync_mgstage
 from .series_official_names import named_like, unresolved_reason
 
@@ -88,10 +89,10 @@ class _Run:
         return self.image_failures >= _MAX_CONSECUTIVE_IMAGE_FAILURES
 
 
-def _same_series(snapshot: dict[str, Any], series: str | None) -> bool:
-    """(fork) 快照给的系列名就是库里这个系列 (``same_series_name``)."""
+def _same_series(snapshot: dict[str, Any], film: Metadata) -> bool:
+    """(fork) 快照给的系列名就是库里这个系列 (``same_series_name``, 或按片商分开存的同名系列)."""
     name = snapshot.get("series")
-    return isinstance(name, str) and same_series_name(name, series)
+    return isinstance(name, str) and (same_series_name(name, film.series) or is_named(film.series, name, film.studio))
 
 
 def _raw_series_id(film: Metadata) -> str | None:
@@ -107,7 +108,7 @@ def _raw_series_id(film: Metadata) -> str | None:
         # (fork) 多语言来源的快照按语言分开存 (``r18dev:jp``)
         for snapshot in (snap for key, snap in sources.items() if key.split(":", 1)[0] == site):
             value = snapshot.get("series_id")
-            if isinstance(value, str) and value and _same_series(snapshot, film.series):
+            if isinstance(value, str) and value and _same_series(snapshot, film):
                 return value
     return None
 
@@ -128,7 +129,7 @@ def _dmm_mono_cids(film: Metadata) -> list[str]:
     图片目录常比商品页多一个后缀 (商品页 ``htms114`` 的图在 ``htms114so/`` 下), 带后缀的再试去掉后缀的.
     """
     snapshot: dict[str, Any] = current_sources(film.raw).get(SiteName.DMM, {})
-    if not _same_series(snapshot, film.series) or snapshot.get("series_id"):
+    if not _same_series(snapshot, film) or snapshot.get("series_id"):
         return []
     found: list[str] = []
     url = film.source_urls.get(SiteName.DMM, "")

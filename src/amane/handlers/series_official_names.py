@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Final
 
 from ..aggregate.actor_merge import OFFICIAL_ACTOR_SITES
 from ..aggregate.stale import current_sources
-from ..aggregate.unmask import MASK_CHARS, wildcard_equal
 from ..crawlers.series_link import names_related
+from ..crawlers.series_twins import named_same
+from ..db.repos.series_namesakes import same_series_name
 from ..enums import SiteName
 from ..utils.name_key import match_key
-from .series_link_check import same_series_name
 
 if TYPE_CHECKING:
     from ..crawlers.models import SeriesRef
@@ -41,8 +41,6 @@ MIN_FILMS_UNRELATED: Final = 3
 SHARE_UNRELATED: Final = 0.8
 LEAD_FACTOR: Final = 2
 _SHOWN: Final = 5
-_PLACEHOLDERS: Final = frozenset("○〇◯")
-"""泛指占位: 能换成很多个具体名字, 只看名字认不出是不是同一个系列."""
 _DMM_SITES: Final = frozenset({str(SiteName.DMM), str(SiteName.R18DEV)})
 _SITE_TEXT: Final = {
     str(SiteName.MGSTAGE): "MGStage",
@@ -132,18 +130,9 @@ def official_name_matches(films: Sequence[FilmSeriesNames], identified: Collecti
     return found
 
 
-def _named_same(listed: str, series: str) -> bool:
-    """DMM 的系列名 ``listed`` 与本地系列名写法相同, 或只是被打了码 (露出的字不少于一半, 不含泛指占位)."""
-    left, right = match_key(listed), match_key(series)
-    if not left or left == right:
-        return bool(left)
-    masked = sum(ch in MASK_CHARS for ch in left)
-    return not _PLACEHOLDERS & set(left) and 2 * masked <= len(left) and wildcard_equal(left, right)
-
-
 def named_like(series: str, listed: Sequence[SeriesRef]) -> SeriesRef | None:
     """同一家片商的系列 ``listed`` 里与本地系列同名的那个; 没有或不止一个时为 ``None``."""
-    found = {ref.id: ref for ref in listed if ref.name and _named_same(ref.name, series)}
+    found = {ref.id: ref for ref in listed if ref.name and named_same(ref.name, series)}
     return next(iter(found.values())) if len(found) == 1 else None
 
 

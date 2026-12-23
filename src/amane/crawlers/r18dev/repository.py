@@ -326,15 +326,34 @@ class R18Repository:
         rows = await self.session.execute(stmt, {"number": number, "cids": content_id_candidates(number)})
         return [R18Named.model_validate(dict(row)) for row in rows.mappings().all()]
 
-    async def list_series_works(self, series_id: int, limit: int = 2000) -> list[R18SeriesWork]:
-        """系列下的全部行 (配信与通販); 同一部片的多行由调用方按番号合并."""
+    async def main_maker(self, series_id: int) -> int | None:
+        """(fork) 系列里过半作品所属的片商; 没有哪家过半时为空."""
+        stmt = text("SELECT maker_id, count(*) FROM derived_video WHERE series_id = :series_id GROUP BY maker_id")
+        counts = {row[0]: int(row[1]) for row in (await self.session.execute(stmt, {"series_id": series_id})).all()}
+        return next((m for m, n in counts.items() if m is not None and 2 * n > sum(counts.values())), None)
+
+    async def list_series_with_maker(self, maker_id: int) -> list[R18Named]:
+        """(fork) 收有这家片商作品的全部系列 (含别家的系列里只有它几部的)."""
+        stmt = text(
+            "SELECT id, name_en, name_ja FROM derived_series "
+            "WHERE id IN (SELECT series_id FROM derived_video WHERE maker_id = :maker_id AND series_id IS NOT NULL) ORDER BY id"
+        )
+        rows = await self.session.execute(stmt, {"maker_id": maker_id})
+        return [R18Named.model_validate(dict(row)) for row in rows.mappings().all()]
+
+    async def list_series_works(
+        self, series_id: int, limit: int = 2000, *, maker_id: int | None = None
+    ) -> list[R18SeriesWork]:
+        """系列下的全部行 (配信与通販); 同一部片的多行由调用方按番号合并. (fork) ``maker_id`` 只取这家片商的."""
+        only = "" if maker_id is None else "AND maker_id = :maker_id "
         stmt = text(
             "SELECT content_id, service_code, dvd_id, title_ja, title_en, release_date, jacket_thumb_url, jacket_full_url, "
             "gallery_full_first, gallery_full_last, gallery_thumb_first, gallery_thumb_last "
-            "FROM derived_video WHERE series_id = :series_id "
+            f"FROM derived_video WHERE series_id = :series_id {only}"
             "ORDER BY release_date ASC NULLS LAST, content_id LIMIT :limit"
         )
-        rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
+        params = {"series_id": series_id, "limit": limit} | ({} if maker_id is None else {"maker_id": maker_id})
+        rows = (await self.session.execute(stmt, params)).mappings().all()
         cast = await self._series_actresses([str(row["content_id"]) for row in rows])  # (fork)
         return [R18SeriesWork.model_validate({**row, "actresses": cast.get(row["content_id"], [])}) for row in rows]
 
@@ -498,7 +517,8 @@ class R18Repository:
 
         maker = await self._get_named("derived_maker", row.get("maker_id"))
         label = await self._get_named("derived_label", row.get("label_id"))
-        series = await self._get_named("derived_series", row.get("series_id"))
+        # (fork) 配信行没挂系列而通販行挂了的, 取通販行的 (``mono_row`` 已核对是同一部片)
+        series = await self._get_named("derived_series", row.get("series_id") or (mono_row or {}).get("series_id"))
         actresses = await self._actresses(cid)
         actors = await self._actors(cid)
         directors = await self._directors(cid)
