@@ -1,7 +1,7 @@
 """(fork) minnano 演员页「人物 / 来歴・略歴 / エピソード」三个区块 → 简介 (``actor/sites/minnano.py`` 调用).
 
 区块是站点用户编写的自由文本, 换行写成转义过的 ``<br />``. 除经历外还有访客的评论与零碎备注, 标签与经历没有区别, 所以只取讲经历的句子:
-写了年份, 或写了出道、改名、移籍、所属、引退等. 一个区块里只有「所属事務所は「…」。」这样的现状时整块不取.
+写了年份, 或写了出道、改名、移籍、所属、引退等; 开头的「…は、日本のAV女優。」也算. 一个区块里只有「所属事務所は「…」。」这样的现状时整块不取.
 
 讲经历的句子里, 以下几类也删除:
 
@@ -10,6 +10,7 @@
 - 写着生日或三围数值的句子, 与说自报年龄前后不一的句子: 资料栏另有, 多半也是旧值.
 - 不公开的个人信息: 本名、在风俗店工作、婚恋、涉案. 访客填写, 没有出处.
 - 对身体与性行为的描述; 引号里的 (作品名) 不算.
+- 访客的猜测 (「…と思われる。」「…か？」).
 - 「…は不明。」、小标题 (「所属事務所変遷。」)、前半句已删的残句、请人核对资料的留言.
 - 「…と重複しています」的重复条目提示; 「…は同姓同名の別人」和它后面的内容 (写的是那位同名的人).
 """
@@ -45,16 +46,21 @@ _STATS = re.compile(
 )
 _QUOTED = re.compile(r"「[^」]*」|『[^』]*』")
 _BODY_TALK = re.compile(
-    r"生姦|中出し|[まマ]ンコ|ペニス|フェラ|アナル|顔射|汁男優|初体験|結合部|名器|豊胸|巨乳化|巨尻化"
+    r"生姦|中出し|[まマ]ンコ|ペニス|フェラ|アナル|顔射|汁男優|初体験|結合部|名器|豊胸|巨乳化|巨尻化|タトゥー|刺青"
 )
+_GUESS = re.compile(
+    r"思われ|推測|推定|推察|可能性|かも(?:しれ|[。？?]|$)|(?:だ|る|た)らしい|だろう|でしょう|[？?][）)]*$"
+)
+_BIRTH_NOTE = re.compile(r"[^\S\n]*[（(][^（()）\n]*生まれ[^（()）\n]*[）)]")
+"""开头介绍句里名字后面的生日括号: 资料栏另有, 只去掉括号."""
 _URL = re.compile(r"\s*https?://[!-~]+")
 _ITEM_NUMBER = re.compile(rf"^{_NUMBER}\s*")
 _NAMESAKE = re.compile(r"(?:同姓同名|同名)[^。\n]*別人")
 _CAREER = re.compile(
     r"\d{4}\s*年|\d{4}\s*[./]\s*\d{1,2}|デビュー|改名|改称|移籍|引退|復帰|復活|卒業|受賞|加入|契約|結成|メンバー"
-    r"|活動(?:を)?(?:開始|休止|再開|終了)|所属事務所(?:を|の)?変更"
+    r"|活動(?:を)?(?:開始|休止|再開|終了)|所属事務所(?:を|の)?変更|作品に出演|は、?\s*日本の[^。]*(?:女優|モデル|タレント|アイドル|歌手)"
 )
-_RELATED = re.compile(r"所属|名義|リリース|発売|出演|専属|監督")
+_RELATED = re.compile(r"所属|名義|女優名|リリース|発売|出演|専属|監督|出身")
 """不单独算经历, 所在区块另有经历时照取."""
 _ENDING = re.compile(rf"(?:[。！？!?…][）)」』]*|(?:た|いる|ある|なる|する|です|ます|である|だった|ない)){_NOTE}$")
 """一行算不算成句: 以句末标点结尾, 或没写句号但以谓语结尾; 名词结尾的是罗列与小标题."""
@@ -77,7 +83,7 @@ def parse_minnano_overview(page: Selector) -> str | None:
 def narrative_lines(text: str) -> list[str]:
     """一个区块的原文 → 成句的行."""
     rows = (_URL.sub("", row).strip() for row in _BREAK.sub("\n", text).split("\n"))
-    text = _OLD_PROFILE.sub("", "\n".join(row for row in rows if row))
+    text = _BIRTH_NOTE.sub("", _OLD_PROFILE.sub("", "\n".join(row for row in rows if row)))
     out: list[str] = []
     pending = ""  # 句子中途换行 (行尾是顿号) 的前半句
     for row in text.split("\n"):
@@ -98,10 +104,12 @@ def narrative_lines(text: str) -> list[str]:
 
 
 def _dropped(sentence: str) -> bool:
+    unquoted = _QUOTED.sub("", sentence)
     return bool(
         not (_CAREER.search(sentence) or _RELATED.search(sentence))
         or _NO_CONTENT.search(sentence.strip())
         or _PRIVATE.search(sentence)
         or _STATS.search(sentence)
-        or _BODY_TALK.search(_QUOTED.sub("", sentence))
+        or _BODY_TALK.search(unquoted)
+        or _GUESS.search(unquoted.strip())
     )
