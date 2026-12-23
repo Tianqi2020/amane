@@ -4586,6 +4586,7 @@
     "pickPlaceholder": "Search by country or city",
     "listLoading": "Loading the node list…",
     "noMatch": "No matching node",
+    "notPicked": "Nothing was selected: \"{{text}}\" matches no node, or more than one. Pick one from the list",
     "listFailed": "Could not load the node list",
     "virtualLocation": "virtual location",
     "status": {
