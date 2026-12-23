@@ -147,6 +147,27 @@ async def test_tick_does_nothing_when_paused_or_queue_is_busy(
     assert await _queued(repo) == []
 
 
+async def test_unavailable_site_is_neither_queued_nor_counted(repo: Repository) -> None:
+    """整站暂停时排了也发不出请求, 只会消耗次数; 同一演员的其它站照常排."""
+    await _actor(repo, "甲", {"av_league": _stale("rate_limited", 48), "minnano": _stale("timeout", 48)})
+    await _actor(repo, "乙", {"av_league": _stale("rate_limited", 48)})
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW, unavailable={"av_league"}) == 1
+    assert [task.payload["only_sites"] for task in await _queued(repo)] == [["minnano"]]
+    assert {site for _, site in await repo.actor_site_retry_counts()} == {"minnano"}
+    held = ActorRetryScheduler(repo, HotSettings, unavailable_sites=lambda: {"av_league"})
+    assert await held.tick() == 0
+
+
+async def test_running_scrapes_count_as_unfinished(repo: Repository) -> None:
+    """等待限速的任务也在运行中: 只计算排队的会一轮一轮越积越多."""
+    for index in range(BATCH + 1):
+        await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 1000 + index})
+    while await repo.claim_next_task() is not None:
+        pass
+    await _actor(repo, "甲", {"javdb": _stale("timeout", 48)})
+    assert await ActorRetryScheduler(repo, HotSettings).tick() == 0
+
+
 @pytest.mark.parametrize(
     ("surfshark", "waiting", "expected"),
     [

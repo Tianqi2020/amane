@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from contextlib import AbstractAsyncContextManager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, ClassVar, Protocol
 from urllib.parse import urljoin
@@ -142,6 +143,10 @@ class ActorCrawler(ABC):
     def request_key(self, name: str) -> str:
         """这个查找名实际会发出的请求的去重键 (缺省: 名字本身); 不同名字落到同一请求时调用方只试一次."""
         return name.strip()
+
+    def visit(self) -> AbstractAsyncContextManager[None]:
+        """(fork) 查询一位演员 (逐个查找名) 期间持有; 限制同时查询的演员数的来源覆盖它."""
+        return nullcontext()
 
     async def fetch(self, name: str) -> ActorMetadata | None:
         return await self._guarded(lambda: self._fetch(name))

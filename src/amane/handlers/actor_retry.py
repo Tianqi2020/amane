@@ -4,11 +4,12 @@
 缓存模式下旧快照在 ``aggregate/stale.py`` 的冷却期 (``RETRY_COOLDOWN``, 如 24 小时) 内照常复用, 冷却一过 ``retry_decision`` 给 ``retry``,
 但没有任务去触发. 这里挂在定时检查上补这个洞:
 
-- 每 ``POLL_SECONDS`` (10 分钟) 一轮; 任务队列暂停、或排队的演员刮削多于 ``BUSY_QUEUED`` (20) 个时这一轮不排; 每轮最多 ``BATCH`` (20) 个 (两个数都按 ``round_scale`` 放大);
+- 每 ``POLL_SECONDS`` (10 分钟) 一轮; 任务队列暂停、或没有完成的演员刮削多于 ``BUSY_QUEUED`` (20) 个时这一轮不排; 每轮最多 ``BATCH`` (20) 个 (两个数都按 ``round_scale`` 放大);
 - 对象: 快照带失败类 ``_stale`` 标记、冷却已过 (``retry_decision == "retry"``) 的 (演员, 站); 「查无此人 / 没有可用资料」(``not_found`` /
   ``no_usable_metadata``) 不是请求问题, 不排 (它们走每月更新);
 - 从没取到过的站失败时没有快照可标: ``actor_first_fetch.py`` 在 ``actor_site_retries`` 记 0 次, 这里一并重排;
 - 整站不通时只探路: 某站上一轮排的没有一位取到, 这一轮只排一位 (``probe_only_sites``), 恢复后再成批排. 否则一次封锁就把全部演员的次数用完;
+- 现在发不出请求的站 (``unavailable_sites``) 不排, 也不计次数;
 - 每位演员每站最多 ``MAX_RETRIES`` (3) 次, 次数落库 (``actor_site_retries``); 站点后来取到了 (标记消失) 清零;
 - 退避 (B4): 距上次排的时刻满 ``BACKOFF`` (1 / 6 / 24 小时) 才再排; 同一演员已有排队 / 在跑的演员刮削时不排、不计次数 (只数真正新建的);
   同一演员多个站到期时合成一条 ``only_sites=[...]``;
@@ -96,6 +97,7 @@ async def schedule_actor_retries(
     now: datetime | None = None,
     limit: int = BATCH,
     last_round: dict[str, set[int]] | None = None,
+    unavailable: Collection[str] = (),
 ) -> int:
     """为到期的失败站点排只请求这些站的演员刮削; 返回排了几个任务.
 
@@ -118,7 +120,8 @@ async def schedule_actor_retries(
             failing.add((actor_id, site))
             retries, last = state.get((actor_id, site), (0, None))
             if (
-                retries >= MAX_RETRIES
+                site in unavailable
+                or retries >= MAX_RETRIES
                 or retry_decision(snapshot, stamp) != "retry"
                 or not retry_due(retries, last, stamp)
             ):
@@ -129,7 +132,7 @@ async def schedule_actor_retries(
         failing.add((actor_id, site))
         retries, last = state[(actor_id, site)]
         rested = stamp >= _aware(last) + DEFAULT_COOLDOWN if retries <= 0 else retry_due(retries, last, stamp)
-        if site in enabled and retries < MAX_RETRIES and rested:
+        if site in enabled and site not in unavailable and retries < MAX_RETRIES and rested:
             due.setdefault(actor_id, []).append(site)
     # 站点后来取到了 (有快照且不再带失败标记): 次数清零
     await repo.clear_actor_site_retries([pair for pair in state if pair not in failing])
@@ -166,9 +169,11 @@ class ActorRetryScheduler:
         *,
         poll_seconds: float = POLL_SECONDS,
         get_crawlers: Callable[[], CrawlerSource | None] = lambda: None,
+        unavailable_sites: Callable[[], Collection[str]] = tuple,
     ) -> None:
         """``get_crawlers`` 每轮取当前的抓取器工厂: 保存设置会重建工厂, 持有旧的就看不到新填的密钥."""
         self._get_crawlers = get_crawlers
+        self._unavailable_sites = unavailable_sites
         self._repo = repo
         self._get_hot = get_hot
         self._worker_paused = worker_paused
@@ -206,7 +211,9 @@ class ActorRetryScheduler:
         if self._worker_paused():
             return 0
         scale = round_scale(self._get_hot())
-        if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.ACTOR_SCRAPE]) > BUSY_QUEUED * scale:
+        # 等待限速的任务也是 RUNNING (已让出工作位), 只计算 QUEUED 会一轮一轮越积越多
+        unfinished = await self._repo.count_tasks([TaskStatus.QUEUED, TaskStatus.RUNNING], [TaskType.ACTOR_SCRAPE])
+        if unfinished > BUSY_QUEUED * scale:
             return 0
         try:
             with as_system_origin():  # (fork) 新启用资料站的存量补抓是系统自己排的, 不进手动的零散任务组
@@ -214,7 +221,11 @@ class ActorRetryScheduler:
         except Exception:
             logger.warning("actor site backfill failed", exc_info=True)
         queued = await schedule_actor_retries(
-            self._repo, self._get_hot(), limit=round(BATCH * scale), last_round=self._last_round
+            self._repo,
+            self._get_hot(),
+            limit=round(BATCH * scale),
+            last_round=self._last_round,
+            unavailable=self._unavailable_sites(),
         )
         if queued:
             logger.info("actor site retries queued", count=queued)
