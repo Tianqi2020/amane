@@ -223,7 +223,9 @@ _LIBRARY_SAYS_B = [
             "甲",
             id="最近一部又署回展示名: 官方括号与 minnano 都没跟上",
         ),
-        pytest.param(("乙", "甲"), "乙", [], "甲", "乙", id="最近一部署新名, minnano 主名也是它"),
+        pytest.param(
+            ("乙", "甲"), "乙", [], "甲", "甲", id="最近一部署新名, 只有 minnano 主名也是它: 可能是一次性的名字"
+        ),
         pytest.param(("乙", "甲"), None, [_bracket("乙", "甲")], "甲", "乙", id="最近一部署新名, 官方括号也认它"),
         pytest.param(("乙", "甲", "丙"), "丙", [], "甲", "甲", id="最近一部与 minnano 主名不同: 不改"),
         pytest.param(
@@ -256,3 +258,20 @@ def test_parallel_names_are_settled_among_themselves(
 def test_full_name_is_not_replaced_by_a_generic_name(display: str, expected: str | None) -> None:
     decided = decide_current_name({}, None, display, [], [_bracket("Alice", display)])
     assert (decided.name if decided is not None else None) == expected
+
+
+@pytest.mark.parametrize(
+    ("official", "expected"),
+    [
+        pytest.param([], "乙", id="minnano 与另一个来源组的站主名都是最近一部署的名字"),
+        pytest.param(["甲"], "甲", id="官方出演者栏还署着展示名: 不改"),
+    ],
+)
+def test_newest_parallel_name_is_taken_when_two_pages_agree(official: list[str], expected: str) -> None:
+    snapshots = {
+        "avbase": _avbase("甲", None, _parallel("乙", "甲")),
+        "minnano": ActorMetadata(name="乙", aliases=["甲"]),
+        "javstash": ActorMetadata(name="乙"),
+    }
+    decided = decide_current_name(snapshots, None, "甲", official)
+    assert decided is not None and decided.name == expected

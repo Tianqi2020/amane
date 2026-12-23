@@ -14,7 +14,7 @@
    展示名本身就是这个一致的主名时不用护栏 (结果就是不改): 护栏不能把「已经是现艺名」判成不通过再退到第 3 条改回旧名,
    否则每重算一遍来回翻 (审计 P2: 结果不能以当前展示名为输入翻转).
 3. avbase 说两个名字并用 (``avbase_credits.parallel_names``) 时只在这几个名字里定 (``_among_parallel``), 后面几条不再看: 库里的影片只是她作品的一小部分,
-   资料站主名与 sougouwiki 页面名也常停在其中一个. 展示名就在其中的不改, 除非最近一部署的是另一个名字, 且 minnano 主名或官方括号也认它.
+   资料站主名与 sougouwiki 页面名也常停在其中一个. 展示名就在其中的不改, 除非最近一部署的是另一个名字, 且官方括号或第 5 条也认它 (最近一部可能只是一次性的名字).
 4. 库里影片的署名 (``film_name_credits.newest_credit``): 官方把旧名写在新名后面的括号里, 或最近的署名明显晚于别的名字的最近一次署名.
    要能证明它比当前展示名与 sougouwiki 页面名都新; 那个名字没在库里影片上署过的 (可能更晚才改) 不走这条.
    不把全名展示名换成通用名 (``is_generic_name``): 多人共用, 认不出是谁.
@@ -80,23 +80,25 @@ def decide_current_name(
             and _main_name_is_safe(display, official_names, minnano, avbase)
         ):
             return CurrentName(avbase.name, f"minnano 与 avbase 的主名一致 ({reason})")
-        if (among := _among_parallel(avbase, minnano, display, credits)) is not None:
+        if (among := _among_parallel(avbase, snapshots, display, official_names, credits)) is not None:
             return among
     current = (sougouwiki.current_name or "").strip() if sougouwiki is not None else ""
     newest = newest_credit(credits, [display, current], [m.name or "" for m in snapshots.values()])
     if newest is not None and (is_generic_name(display) or not is_generic_name(newest.name)):
         return CurrentName(newest.name, newest.basis)
-    if (
-        (avbase is None or avbase.current_name_basis)
-        and (pair := _agreeing_pages(snapshots)) is not None
-        and _main_name_is_safe(display, official_names, pair[0], pair[2])
-    ):
-        return CurrentName(pair[0].name or "", f"minnano 与 {pair[1]} 的主名一致")
+    if (avbase is None or avbase.current_name_basis) and (
+        agreed := _agreed_name(snapshots, display, official_names)
+    ) is not None:
+        return agreed
     return CurrentName(current, SOUGOUWIKI_BASIS) if current else None
 
 
 def _among_parallel(
-    avbase: ActorMetadata, minnano: ActorMetadata | None, display: str, credits: Sequence[NameCredit]
+    avbase: ActorMetadata,
+    snapshots: Mapping[str, ActorMetadata],
+    display: str,
+    official_names: Sequence[str],
+    credits: Sequence[NameCredit],
 ) -> CurrentName | None:
     """第 3 条: avbase 说几个名字并用时取哪一个; 没说并用, 或展示名不在其中、别的来源也没认哪一个时 ``None``."""
     names = {match_key(n): n for n in parallel_names(avbase.current_name_basis)}
@@ -106,22 +108,35 @@ def _among_parallel(
     if shown not in names and shown not in {match_key(n) for n in (avbase.name, *avbase.aliases) if n}:
         return None  # 证明不了展示名与这一页是同一个人
     reason = avbase.current_name_basis or ""
-    backed = {
-        key: f"minnano 主名也是「{n}」" for key, n in names.items() if minnano and match_key(minnano.name or "") == key
-    }
+    backed: dict[str, str] = {}
     for film in credits:
         for new, old in film.replaced:
             if match_key(new) in names and match_key(old) in {shown, *names}:
                 backed.setdefault(match_key(new), f"官方在 {film.number} 把旧名写在「{new}」后面的括号里")
     if shown in names:
+        if (agreed := _agreed_name(snapshots, display, official_names)) is not None:
+            backed.setdefault(match_key(agreed.name), agreed.basis)
         newest = next(iter(names))
-        backed = {key: why for key, why in backed.items() if key == newest != shown}
-        if not backed:
+        if newest == shown or newest not in backed:
             return CurrentName(display, f"{reason}, 展示名是其中之一, 不改")
+        return CurrentName(names[newest], f"{reason}, {backed[newest]}")
+    minnano = snapshots.get(str(SiteName.MINNANO))
+    if minnano is not None and (main := match_key(minnano.name or "")) in names:
+        backed.setdefault(main, f"minnano 主名也是「{names[main]}」")
     if len(backed) != 1:
         return None
     ((key, why),) = backed.items()
     return CurrentName(names[key], f"{reason}, {why}")
+
+
+def _agreed_name(
+    snapshots: Mapping[str, ActorMetadata], display: str, official_names: Sequence[str]
+) -> CurrentName | None:
+    """第 5 条: minnano 与另一个来源组的站主名一致, 且过了护栏."""
+    pair = _agreeing_pages(snapshots)
+    if pair is None or not _main_name_is_safe(display, official_names, pair[0], pair[2]):
+        return None
+    return CurrentName(pair[0].name or "", f"minnano 与 {pair[1]} 的主名一致")
 
 
 def _agreeing_pages(snapshots: Mapping[str, ActorMetadata]) -> tuple[ActorMetadata, str, ActorMetadata] | None:
