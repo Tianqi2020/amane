@@ -1,12 +1,17 @@
 """系列取值的闸 (用户 12-19 核实报告 #5): 官方来源有系列名只认官方; 明显不是系列名的值 (单字符 / 类型标签 / 整句片名) 不取."""
 
 from collections import defaultdict
+from dataclasses import replace
 
 import pytest
 
 from amane.aggregate import aggregate
+from amane.aggregate.identity import FileWitness
 from amane.aggregate.series_gate import build_series_gate, not_a_series_reason
+from amane.crawlers.editions import parse_cid
 from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.db.series_census import census_from_rows
+from tests.aggregate.moon_data import file_duration
 from tests.aggregate.test_engine import MockCrawler
 
 TITLES = ["夏休みに古い灯台を訪ねた一週間の記録"]
@@ -262,7 +267,6 @@ def test_unofficial_single_character_is_rejected_even_with_census() -> None:
 
 
 def test_census_ignores_nfo_stale_and_unreleased_snapshots() -> None:
-    from amane.db.series_census import census_from_rows
     from amane.utils.name_key import match_key
 
     rows = [
@@ -415,16 +419,12 @@ def _cut_rows():
 
 
 def test_truncated_series_completed_from_same_label_films() -> None:
-    from amane.db.series_census import census_from_rows
-
     census = census_from_rows(_cut_rows(), None)
     assert census.full_writing(_CUT, "MEYD-115") == _FULL
     assert census.full_writing(_FULL, "MEYD-115") is None  # 不是截断写法
 
 
 def test_truncated_series_not_completed_across_labels_or_when_ambiguous() -> None:
-    from amane.db.series_census import census_from_rows
-
     census = census_from_rows(_cut_rows(), None)
     assert census.full_writing(_CUT, "ABC-001") is None  # 别的厂牌番号: 不借
     rows = [
@@ -439,8 +439,6 @@ def test_truncated_series_not_completed_across_labels_or_when_ambiguous() -> Non
 
 @pytest.mark.asyncio
 async def test_engine_completes_truncated_series_from_census() -> None:
-    from amane.db.series_census import census_from_rows
-
     census = census_from_rows(_cut_rows(), None)
     meta = MediaMetadata.model_validate({"number": "MEYD-115", "title": "片名", "series": _CUT})
     result = await aggregate(
@@ -584,8 +582,6 @@ def test_without_census_series_gate_keeps_the_old_lenient_behaviour() -> None:
 
 
 def test_census_records_which_numbers_have_the_series_from_an_official_source() -> None:
-    from amane.db.series_census import census_from_rows
-
     rows = [
         ("AAA-001", {"dmm": {"series": "系列甲", "title": "一"}, "javdb": {"series": "系列乙", "title": "一"}}),
         ("AAA-002", {"javdb": {"series": "系列甲", "title": "二"}}),
@@ -599,8 +595,6 @@ def test_census_records_which_numbers_have_the_series_from_an_official_source() 
 @pytest.mark.asyncio
 async def test_engine_notes_the_gate_rejection_when_a_single_unofficial_site_series_is_refused() -> None:
     """(12-21) 闸门明确拒绝的系列写进字段笔记 ``gate_rejected:<来源>:<理由>``, 离线重算据此把「变空」当成规则的结果自动采用."""
-    from amane.db.series_census import census_from_rows
-
     meta = MediaMetadata.model_validate({"number": "SSIS-001", "title": "片名", "series": "只有一个站说的系列"})
     result = await aggregate(
         SearchQuery("SSIS-001"),
@@ -635,7 +629,11 @@ async def test_repository_census_carries_peer_facts_catalog_and_prefix_runs(repo
         session.add(catalog)
         await session.flush()
         assert catalog.id is not None
-        session.add(SeriesCatalogWork(catalog_id=catalog.id, number="XYZ-010", release="2019-01-01"))
+        session.add(
+            SeriesCatalogWork(catalog_id=catalog.id, number="XYZ-010", release="2019-01-01", content_id="1xyz00010")
+        )
+        session.add(SeriesCatalogWork(catalog_id=catalog.id, number="XYZ-011", content_id="1xyz00011", in_source=False))
+        session.add(SeriesCatalogWork(catalog_id=catalog.id, number="XYZ-012", content_id="不是编号"))
         await session.commit()
 
     census = await repo.series_census(fresh=True)
@@ -644,7 +642,9 @@ async def test_repository_census_carries_peer_facts_catalog_and_prefix_runs(repo
     assert peers["ABC-999"].studios == {match_key("片商甲")} and peers["ABC-999"].directors == {match_key("監督丙")}
     assert peers["ABC-999"].release == date(2018, 6, 1)
     assert census.runs[(match_key("厂牌乙"), "ABC")] == PrefixRun(999, date(2018, 5, 1), date(2018, 6, 1))
-    assert [w.number for w in census.official_peers("清单系列", "SSIS-001")] == ["XYZ-010"]
+    assert {w.number for w in census.official_peers("清单系列", "SSIS-001")} == {"XYZ-010", "XYZ-011", "XYZ-012"}
+    # 来源不再列出的作品、拆不出商品编号的作品不作「清单列有本片」的依据
+    assert census.listed == {("1", "xyz", "10"): frozenset({match_key("清单系列")})}
     assert number_serial("ABC-999") == 999
 
 
@@ -696,6 +696,97 @@ async def test_engine_adopts_a_two_likeness_candidate() -> None:
     )
     assert result.metadata.series == "第一部系列"
     assert not [r for r in result.rule_reviews if r["field"] == "series"]
+
+
+_OWN, _NAMESAKE = "5527id00009", "5534id00009"  # 同一番号的两部片: 商品编号的店铺前缀不同
+
+
+def _listing_census(rows: list[tuple[str, str, str | None]]):
+    """官方系列清单的作品: (系列名, 番号, 商品编号); 库里没有任何片给过这些系列."""
+    return census_from_rows([], None, catalog_rows=[(name, number, None, cid) for name, number, cid in rows])
+
+
+def _product_facts(*cids: str):
+    return replace(_facts("ID-009"), products=frozenset(p.product for cid in cids if (p := parse_cid(cid)) is not None))
+
+
+@pytest.mark.parametrize(
+    ("listed", "cids", "expected"),
+    [
+        pytest.param([("清单系列", "ID-009", _OWN)], [_OWN], {"javbus"}, id="listed"),
+        pytest.param([("清单系列", "ID-009", "5527id009")], ["5527id00009so"], {"javbus"}, id="padding-and-suffix"),
+        pytest.param([("清单●列", "ID-009", _OWN)], [_OWN], {"javbus"}, id="masked-catalog-name"),
+        # 只有番号相同: 清单里是同番号的另一部片, 照旧比相似点 (番号前缀 1 项, 转人工审).
+        pytest.param([("清单系列", "ID-009", _NAMESAKE), ("清单系列", "ID-010", None)], [_OWN], set(), id="namesake"),
+        pytest.param([("清单系列", "ID-009", _OWN), ("清单系列", "ID-010", None)], [], set(), id="film-without-cid"),
+        pytest.param(
+            [("清单系列", "ID-009", None), ("清单系列", "ID-010", None)], [_OWN], set(), id="work-without-cid"
+        ),
+        pytest.param([("别的系列", "ID-009", _OWN), ("清单系列", "ID-010", None)], [_OWN], set(), id="other-series"),
+    ],
+)
+def test_official_catalog_listing_this_very_film_settles_the_series(
+    listed: list[tuple[str, str, str | None]], cids: list[str], expected: set[str]
+) -> None:
+    """官方系列清单按商品编号列有本片, 且系列名与第三方给的同名: 直接取, 不比相似点."""
+    gate = _third_party("清单系列", _listing_census(listed), _product_facts(*cids), number="ID-009", key="javbus")
+    assert gate.allowed == expected
+    assert set(gate.pending) == ({"javbus"} - expected)
+
+
+def test_catalog_listing_beats_other_spellings_but_not_official_sources_or_doubted_sites() -> None:
+    census = _listing_census([("清单系列", "ID-009", _OWN)])
+
+    def gate(candidates: list[tuple[str, str]], untrusted: tuple[str, ...] = ()):
+        facts = _product_facts(_OWN)
+        return build_series_gate(
+            candidates, titles=["片名"], tags=[], census=census, number="ID-009", untrusted=untrusted, facts=facts
+        )
+
+    both = gate([("javdb", "别的写法"), ("javbus", "清单系列")])
+    assert both.allowed == {"javbus"} and "清单" in both.rejected["javdb"]
+    assert gate([("dmm", "官方系列"), ("javbus", "清单系列")]).allowed == {"dmm"}
+    assert gate([("javbus", "清单系列")], untrusted=("javbus",)).allowed == set()
+    # 清单列有本片不等于系列名成立: 单个来源都没给时不凭空补.
+    assert gate([]).allowed == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("still_cid", "expected"),
+    [pytest.param(_OWN, "清单系列", id="own-cid"), pytest.param(_NAMESAKE, None, id="namesake-cid")],
+)
+async def test_engine_adopts_a_series_whose_catalog_lists_the_film(still_cid: str, expected: str | None) -> None:
+    """文件片长排除了 DMM (同番号的另一部), 只剩第三方站: 它的剧照带着本片的商品编号, 清单列有这个编号才取它的系列名."""
+
+    def still(cid: str) -> str:
+        return f"https://pics.dmm.co.jp/digital/video/{cid}/{cid}-1.jpg"
+
+    base = {"number": "ID-009", "title": "本片的片名"}
+    javbus = {**base, "series": "清单系列", "runtime": 144, "release": "2019-02-22", "extrafanart": [still(still_cid)]}
+    dmm = {
+        "number": "ID-009",
+        "title": "同番号的另一部",
+        "runtime": 247,
+        "release": "2026-03-27",
+        "source_url": f"https://video.dmm.co.jp/av/content/?id={_NAMESAKE}",
+    }
+    nfo = MediaMetadata.model_validate({**base, "series": "旧资料系列", "extrafanart": [still(_OWN)]})
+    minutes = file_duration(143.6)
+    result = await aggregate(
+        SearchQuery("ID-009", file_duration=minutes),
+        {
+            "dmm": MockCrawler(MediaMetadata.model_validate(dmm)),
+            "javbus": MockCrawler(MediaMetadata.model_validate(javbus)),
+            "local_nfo": MockCrawler(nfo),
+        },
+        defaultdict(lambda: ["dmm", "javbus", "local_nfo"]),
+        witness=FileWitness(view=None, file_duration=minutes),
+        series_census=_listing_census([("清单系列", "ID-009", _OWN), ("清单系列", "ID-010", None)]),
+    )
+    assert "dmm" in {item["site"] for item in result.excluded_sources}
+    assert result.metadata.series == expected
+    assert [r["field"] for r in result.rule_reviews if r["field"] == "series"] == ([] if expected else ["series"])
 
 
 def test_film_facts_follow_the_facet_rules_so_names_match_the_stored_spelling() -> None:

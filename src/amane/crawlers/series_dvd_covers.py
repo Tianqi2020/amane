@@ -31,11 +31,6 @@ _MIN_BLOCK = 16
 _BLOCK_RATIO = 0.6
 
 
-def _product(parts: CidParts) -> tuple[str, str, str]:
-    """同一商品编号的键: 店铺前缀、字母前缀、数字 (不看后缀)."""
-    return parts.store, parts.prefix, parts.digits
-
-
 def _product_covers(parts: CidParts) -> list[str]:
     stem = f"{parts.store}{parts.prefix}"
     short, long = f"{stem}{parts.digits.zfill(3)}", f"{stem}{parts.digits.zfill(5)}"
@@ -63,7 +58,7 @@ class _Listing:
         self.by_digits: dict[str, list[tuple[CidParts, SeriesWork]]] = defaultdict(list)
         for work in works:
             if (parts := parse_cid(work.content_id or "")) is not None:
-                self.by_product[_product(parts)].append(work)
+                self.by_product[parts.product].append(work)
                 self.by_digits[parts.digits].append((parts, work))
 
     def covers(self, work: SeriesWork) -> list[str]:
@@ -71,7 +66,7 @@ class _Listing:
         parts = parse_cid(work.content_id or "")
         if parts is None:
             return work.covers()
-        return [*_product_covers(parts), *(url for item in self.by_product[_product(parts)] for url in item.covers())]
+        return [*_product_covers(parts), *(url for item in self.by_product[parts.product] for url in item.covers())]
 
     def derived_origin(self, work: SeriesWork) -> SeriesWork | None:
         """从商品编号推出的原片; 清单里没有、标题对不上或不止一个商品编号时返回 None."""
@@ -81,11 +76,11 @@ class _Listing:
             found = [(parts, item) for parts, item in listed if parts.prefix.startswith(variant["label"])]
         elif (split := _SPLIT_DIGITS.match(cid)) is not None:
             key = (split["store"] or "", split["label"], split["digits"].lstrip("0") or "0")
-            found = [(parts, item) for parts, item in self.by_digits.get(key[2], []) if key == _product(parts)]
+            found = [(parts, item) for parts, item in self.by_digits.get(key[2], []) if key == parts.product]
         else:
             return None
         title = normalize_title(work.title)
-        matched = {_product(parts): item for parts, item in found if _same_title(title, normalize_title(item.title))}
+        matched = {parts.product: item for parts, item in found if _same_title(title, normalize_title(item.title))}
         return next(iter(matched.values())) if len(matched) == 1 else None
 
 

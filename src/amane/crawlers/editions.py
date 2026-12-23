@@ -34,6 +34,7 @@ __all__ = [
     "EditionPick",
     "EditionProduct",
     "EditionRef",
+    "ProductKey",
     "cid_edition_kind",
     "cid_format_kind",
     "cid_suffix",
@@ -259,6 +260,9 @@ def _parse_number(number: str) -> tuple[str, str] | None:
 _CID = re.compile(r"^(?P<store>\d+|[a-z]_\d+)?(?P<body>[a-z]+?)0*(?P<digits>\d+)(?P<suffix>[a-z]*)$")
 
 
+type ProductKey = tuple[str, str, str]
+
+
 @dataclass(frozen=True)
 class CidParts:
     """商品编号的拆解 (全仓库唯一的 cid 解析): ``1sdde00733v`` → 店铺前缀 ``1``、字母前缀 ``sdde``、数字 ``733`` (去补零)、后缀 ``v``."""
@@ -267,6 +271,11 @@ class CidParts:
     prefix: str
     digits: str
     suffix: str
+
+    @property
+    def product(self) -> ProductKey:
+        """同一商品编号的键: 店铺前缀、字母前缀、数字 (不看补零与后缀). 番号相同而店铺前缀不同的是不同的片."""
+        return self.store, self.prefix, self.digits
 
 
 def parse_cid(content_id: str) -> CidParts | None:

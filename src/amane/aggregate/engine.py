@@ -30,10 +30,14 @@ from ..crawlers.cast_names import clean_cast_names  # (fork)
 from ..crawlers.editions import (  # (fork)
     FORMAT_KINDS,
     EditionKind,
+    ProductKey,
+    image_cid,
     is_edition_label_series,
     is_remaster_series,
+    parse_cid,
     source_edition,
     strip_edition_markers,
+    url_cid,
 )
 from ..crawlers.hint import hint_conflict, year_conflict_corroborated
 from ..crawlers.http import CapturedPage, collect_details
@@ -2067,6 +2071,11 @@ def _series_gate_for(
     tags = [tag for data in web for tag in data.tags]
     keys = [node.cache_key for node in chain if node.site != SiteName.LOCAL_NFO]
     distrust = [k for k in keys if k.split(":", 1)[0] in untrusted_sites]
+    settled = [
+        data
+        for key, data in fetched.items()
+        if data is not None and (site := key.split(":", 1)[0]) != SiteName.LOCAL_NFO and site not in untrusted_sites
+    ]
     gate = build_series_gate(
         series_candidates(keys, values),
         titles=titles,
@@ -2074,7 +2083,7 @@ def _series_gate_for(
         census=census,
         number=number,
         untrusted=distrust,
-        facts=_film_facts(number, web, rules),
+        facts=dataclasses.replace(_film_facts(number, web, rules), products=_film_products(settled)),
     )
     if gate.note:
         current().info(
@@ -2083,6 +2092,20 @@ def _series_gate_for(
             sources=sorted(k for k in values if k in gate.allowed or k in gate.rejected),
         )
     return gate
+
+
+def _film_products(settled: Sequence[MediaMetadata]) -> frozenset[ProductKey]:
+    """(fork) 身份已定的网上来源带的 DMM 商品编号: DMM 详情页地址与 DMM 图床上的封面、剧照地址. 旧 NFO 的不算."""
+    cids = [
+        cid
+        for data in settled
+        for cid in (
+            url_cid(data.source_url) if data.source_url and "dmm.co.jp" in data.source_url else None,
+            *(image_cid(url) for url in (*data.thumb_urls, *data.poster_urls, *data.extrafanart)),
+        )
+        if cid is not None
+    ]
+    return frozenset(parts.product for cid in dict.fromkeys(cids) if (parts := parse_cid(cid)) is not None)
 
 
 def _film_facts(number: str, web: Sequence[MediaMetadata], rules: RulesByKind | None = None) -> FilmFacts:
