@@ -5,7 +5,8 @@ javdatabase、javstash、stashdb 的生日常比原站早一天 (日本时间的
 
 1. **弱页面照常计票** (``agreeing_sites``): 弱页面 (只凭名字采用, 见 ``actor_identity.weak_sites``) 的生日不计票是怕写的是另一个人; 日期与某个作品核对通过的
    页面相同、只差一天或只差年份, 就不是另一个人. 否则核对通过的只有抄录站一家时, 它写错的日期会盖过别的站一致的日期.
-2. **弱页面打平时看作品核对通过的页面** (``widest_backed``): 最高档里打平的几方都只有弱页面时, 不直接按资料来源顺序取, 先比各方有多少核对通过的来源组.
+2. **弱页面打平时看作品核对通过的页面** (``widest_backed``): 最高档里打平的几方都只有弱页面时, 先比各方有多少核对通过的来源组, 再看页面主名与资料来源顺序.
+   先把只差年份的也算支持 (月日对不对得上), 一样多再只看同一年的 (取哪一年).
 3. **早一天的让给后一天** (``better_day``): 计票选出的日期, 后一天有更多来源组写时取后一天. 档次高的站也会早一天, 这里不比档次.
 4. **占位日期的前一天仍是占位** (``slipped_placeholders``): 别的站写着占位日期 (11-30), 这个站写它的前一天 (11-29), 按第 3 条该取占位那天的, 同样不能当确切日期.
 
@@ -38,6 +39,10 @@ def _slips(a: object, b: object) -> bool:
     return gap is not None and gap <= SLIP_DAYS
 
 
+def _same_month_day(a: str, b: str) -> bool:
+    return days_apart(a, b) is not None and a[5:10] == b[5:10]
+
+
 def agreeing_sites(
     weak: Collection[str], birthdays: Mapping[str, str | None], is_placeholder: Callable[[str, str], bool]
 ) -> set[str]:
@@ -51,9 +56,10 @@ def agreeing_sites(
         if not value:
             continue
         for other_site, other in checked:
-            same_day = days_apart(value, other) is not None and value[5:10] == other[5:10]
             if _slips(value, other) or (
-                same_day and not is_placeholder(site, value) and not is_placeholder(other_site, other)
+                _same_month_day(value, other)
+                and not is_placeholder(site, value)
+                and not is_placeholder(other_site, other)
             ):
                 out.add(site)
                 break
@@ -74,17 +80,19 @@ def _ballots(given: Mapping[str, Collection[str]], group_of: Callable[[str], str
 def widest_backed(
     values: Collection[str], given: Mapping[str, Collection[str]], group_of: Callable[[str], str]
 ) -> set[str]:
-    """``values`` (打平的几个取值) 里 ``given`` 的来源组支持最多的; 只差一天的算同一个取值. 都没有支持时全部返回."""
+    """``values`` (打平的几个取值) 里 ``given`` 的来源组支持最多的: 先比月日 (只差年份的也算支持), 再比同一年的; 只差一天的算同一个取值. 都没有支持时全部返回."""
     ballots = _ballots(given, group_of).values()
-    support = {
-        value: sum(
-            (Fraction(sum(n for v, n in b.items() if v == value or _slips(v, value)), b.total()) for b in ballots),
-            Fraction(0),
-        )
+
+    def support(value: str, backs: Callable[[str, str], bool]) -> Fraction:
+        shares = (Fraction(sum(n for v, n in b.items() if v == value or backs(v, value)), b.total()) for b in ballots)
+        return sum(shares, Fraction(0))
+
+    ranked = {
+        value: (support(value, lambda a, b: _slips(a, b) or _same_month_day(a, b)), support(value, _slips))
         for value in values
     }
-    best = max(support.values())
-    return {value for value in values if support[value] == best}
+    best = max(ranked.values())
+    return {value for value in values if ranked[value] == best}
 
 
 def better_day(

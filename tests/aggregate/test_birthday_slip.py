@@ -114,6 +114,16 @@ def test_better_day(given: dict[str, list[str]], expected: str) -> None:
             {"1995-00-00"},
             id="只有年份的按相同算",
         ),
+        pytest.param(
+            {"1975-03-03": ["minnano"], "1978-03-03": ["avbase"], "1977-05-30": ["javstash"]},
+            {"1975-03-03"},
+            id="只差年份的也算支持",
+        ),
+        pytest.param(
+            {"1991-10-10": ["minnano", "avbase"], "1994-10-10": ["javstash"]},
+            {"1991-10-10"},
+            id="月日一样时看同一年的",
+        ),
     ],
 )
 def test_widest_backed(given: dict[str, list[str]], expected: set[str]) -> None:
@@ -186,13 +196,32 @@ def test_vote_settles_on_the_day_most_groups_give(
     assert (vote.winner, vote.winner_site, vote.groups, vote.tiebreak) == expected
 
 
-def test_tie_between_weak_pages_follows_the_confirmed_pages() -> None:
-    """minnano 与 javstash 只凭名字采用, 生日各与一个核对通过的页面相同: 打平时不按来源顺序取 minnano, 取核对通过的来源组更多的."""
+@pytest.mark.parametrize(
+    ("confirmed", "expected"),
+    [
+        pytest.param(
+            {"avwiki_perfect": "1994-12-05", "javdatabase": "1994-08-04", "avbase": "1994-08-04"},
+            ("1994-08-04", "backing"),
+            id="不按来源顺序取 minnano",
+        ),
+        pytest.param(
+            {"avwiki_perfect": "1994-12-05", "javdatabase": "1994-08-04", "avbase": "1994-12-05"},
+            ("1994-12-05", "backing"),
+            id="页面主名对得上的一方支持少, 不取",
+        ),
+    ],
+)
+def test_tie_between_weak_pages_follows_the_confirmed_pages(
+    confirmed: dict[str, str], expected: tuple[str, str]
+) -> None:
+    """minnano 与 javstash 只凭名字采用, 生日各与一个核对通过的页面相同; 只有 javstash 的页面主名是展示名. 打平时取核对通过的来源组更多的."""
     films = ["AAA-001", "AAA-002"]
-    confirmed = {"avwiki_perfect": "1994-12-05", "javdatabase": "1994-08-04", "avbase": "1994-08-04"}
     results = {
-        **{site: ActorMetadata(name="つぼみ", birthday=day, film_numbers=films) for site, day in confirmed.items()},
-        "minnano": ActorMetadata(name="つぼみ", birthday="1994-12-05"),
+        **{
+            site: ActorMetadata(name="つぼみ", aliases=["花野みお"], birthday=day, film_numbers=films)
+            for site, day in confirmed.items()
+        },
+        "minnano": ActorMetadata(name="花野みお", aliases=["つぼみ"], birthday="1994-12-05"),
         "javstash": ActorMetadata(name="つぼみ", birthday="1994-08-04"),
     }
     vote = resolve_site_results(
@@ -202,5 +231,5 @@ def test_tie_between_weak_pages_follows_the_confirmed_pages() -> None:
         order=[*ORDER, "avwiki_perfect"],
         tiers=DEFAULT_BIRTHDAY_TIERS,
     ).votes["birthday"]
-    assert (vote.winner, vote.tiebreak) == ("1994-08-04", "backing")
+    assert (vote.winner, vote.tiebreak) == expected
     assert "作品核对通过的来源支持更多" in vote.tie_reason

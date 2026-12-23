@@ -7,6 +7,7 @@ import pytest
 from amane.handlers.translate_terms import known_names_in
 from amane.llm.term_guard import (
     PLACEHOLDER_NOTE,
+    GuardedText,
     glossary_note,
     has_placeholders,
     lost_glossary,
@@ -82,12 +83,12 @@ def test_katakana_and_latin_names_need_word_boundaries() -> None:
     assert protect("「ニック」と", ["ニック"]).terms == ("ニック",)
 
 
-def test_short_hiragana_names_need_a_non_hiragana_left_neighbour() -> None:
+def test_two_letter_hiragana_names_need_a_non_hiragana_left_neighbour() -> None:
     assert (
         protect("うっかりさんは、りさは笑った。「りさ」と", ["りさ"]).text == "うっかりさんは、⟦T1⟧は笑った。「⟦T1⟧」と"
     )
     assert protect("ひまりと話した", ["ひまり"]).terms == ("ひまり",)
-    assert protect("さくらひまり", ["ひまり"]).terms == ()  # 前面紧挨平假名: 当作词的一部分, 不保护
+    assert protect("つかない", ["かな"]).terms == ()  # 前面紧挨平假名: 当作词的一部分, 不保护
 
 
 def test_text_with_placeholder_brackets_is_not_substituted_but_still_checked() -> None:
@@ -132,12 +133,32 @@ def test_short_hiragana_name_after_particle_still_a_name() -> None:
         ("田舎で暮らすもなか", "もなか", True),
         ("舌でかんなの", "かんな", True),
         ("優しいひまり先生", "ひまり", True),
-        ("さくらひまり", "ひまり", False),  # 前一个字不是词尾
+        ("そしてあすかは", "あすか", True),
+        ("そんなひかると", "ひかる", True),
         ("取返しのつかない", "かな", False),  # 2 个字的不放宽
         ("一部なのではないか", "はな", False),
+        ("腕にしがみつき、絡みつき", "みつき", False),  # 落在普通词里
+        ("腕を掴むみつき", "みつき", True),
+        ("たださやかには", "さやか", True),
+        ("ささやかな幸せ", "さやか", False),
+        ("妻でありながら", "ありな", False),
+        ("今日のありなが", "ありな", True),
+        ("ただはるかには敵わない", "はるか", True),  # 两可的按名字
+        ("それよりはるかに良い", "はるか", False),
+        ("嫌がるみなみに", "みなみ", True),
+        ("嫌がるみなみに", "るみな", False),
+        ("ともかくんと", "ともか", True),
+        ("ともかく行く", "ともか", False),
+        ("見たことのない", "ことの", False),  # 与虚词同形的仍要词界
+        ("「ことの」と", "ことの", True),
+        ("あんなに笑う", "あんな", False),
+        ("至れり尽くせり の奉仕", "せりの", False),
+        ("たまらないかんなちゃん", "かんな", True),
+        ("わかんなくなる", "かんな", False),
+        ("太ももに触れる", "もも", False),
     ],
 )
-def test_three_letter_name_after_a_word_ending(text: str, name: str, found: bool) -> None:
+def test_three_letter_hiragana_name_is_found_after_any_letter(text: str, name: str, found: bool) -> None:
     assert (protect(text, [name]).terms == (name,)) is found
 
 
@@ -188,3 +209,55 @@ def test_missing_ignores_space_differences_in_names() -> None:
     assert guarded.missing("涼森れむ出演") == []
     assert guarded.missing("涼森　れむ出演") == []
     assert guarded.missing("别人出演") == ["涼森 れむ"]
+
+
+@pytest.mark.parametrize(
+    ("translated", "lost"),
+    [
+        ("⟧T2⟧兴奋不已, ⟦T1⟧也是。", []),  # 括号写反也认得出是哪一个
+        ("⟦T1⟧和⟦T2⟦走了。", []),
+        ("⟦T1⟧和⟦T2⟧, 还有⟦T1形⟧。", ["⟦", "T1", "⟧"]),
+        ("⟦T1⟧和⟦T2⟧, T2笑了。", ["T2"]),
+        ("⟦T1⟧和⟦T2⟧、⟧、⟧。", ["⟧", "⟧"]),
+        ("⟦T1⟧和⟦T2⟧穿着T3恤, 用T10。", []),  # 不是本次的编号
+    ],
+)
+def test_leftover_placeholder_fragments_are_not_accepted(translated: str, lost: list[str]) -> None:
+    guarded = protect("水谷あおいと木下ひまり。", ["水谷あおい", "木下ひまり"])
+    restored = guarded.restore(translated)
+    assert restored is not None and guarded.missing(restored) == lost
+
+
+def test_marks_written_in_the_original_are_not_fragments() -> None:
+    guarded = protect("水谷あおいがT1サイズを着る。", ["水谷あおい"])
+    assert guarded.missing("水谷あおい穿T1号。") == []
+    assert GuardedText("名前なし").missing("T1⟧") == []  # 没换过占位符
+
+
+@pytest.mark.parametrize(
+    ("text", "required"),
+    [
+        ("人妻の真紀(水谷あおい)は、夫と暮らす。", False),
+        ("人妻の真紀（水谷あおい）は、夫と暮らす。", False),
+        ("人妻の真紀(水谷あおい)は、夫と暮らす。水谷あおいの代表作。", True),  # 正文里也写到
+        ("(水谷あおい)は、夫と暮らす。", True),  # 前面没有别的名字
+        ("主演。(水谷あおい)は、夫と暮らす。", True),
+        ("真紀(水谷あおい", True),  # 括号没有配对
+    ],
+)
+@pytest.mark.parametrize("substitute", [True, False])
+def test_name_only_annotating_a_role_may_be_dropped(text: str, required: bool, substitute: bool) -> None:
+    guarded = protect(text, ["水谷あおい"], substitute=substitute)
+    assert bool(guarded.missing("人妻真纪和丈夫一起生活。")) is required
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("それよりではるかに良い。", []),
+        ("共演のはるかと話す。", ["はるか"]),
+        ("はるかは女優。", ["はるか"]),
+    ],
+)
+def test_library_wide_three_letter_names_still_need_a_word_start(text: str, found: list[str]) -> None:
+    assert known_names_in(text, ["はるか"]) == found

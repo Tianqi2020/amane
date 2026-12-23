@@ -56,6 +56,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "is_held",  # (fork) 暂停处理
         "held_media_ids",
         "actor_ids_by_name",
+        "lookup_actors_by_name",
         "actor_ids_by_match_key",
         "actor_male_names",
         "costar_male_names",
