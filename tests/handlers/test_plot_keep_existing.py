@@ -193,6 +193,11 @@ def test_own_given_names(names: list[str], text: str, expected: list[str]) -> No
     assert own_given_names(names, text) == expected
 
 
+def test_film_terms_leaves_out_a_maker_listed_as_director() -> None:
+    """来源把片商名填进导演栏: 不当人名保护, 照片商名换写; 真导演照旧."""
+    assert film_terms(["香坂紗梨"], ["溜池ゴロー", "山田一郎"], [], [], PLOT)[0] == ["香坂紗梨", "山田一郎"]
+
+
 def test_film_terms_marks_the_given_name_required() -> None:
     required, optional, _ = film_terms(["香坂紗梨"], [], ["こうさかさり"], [], PLOT)
     assert required == ["さり", "香坂紗梨"]
