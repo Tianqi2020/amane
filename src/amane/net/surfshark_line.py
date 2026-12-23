@@ -184,6 +184,7 @@ class NodeLine:
         self._passes: dict[tuple[str, str], int] = {}
         self._memory_path = home.with_name("nodes.json")
         self._saved: NodeMemory | None = None
+        self._saving: asyncio.Task[None] | None = None
         self._draining = False
         self._settled = asyncio.Event()  # 正在连接或换节点时没有设置
         self._settled.set()
@@ -304,7 +305,9 @@ class NodeLine:
         self._last_used = self._last_used or tuple(self._saved.last_used)
 
     async def _remember(self) -> None:
-        """记录有变化时保存. 保存失败只影响重启之后, 不影响使用."""
+        """记录有变化时保存. 保存单独作为一个任务: 本协程被取消时线程仍在写文件, 下一次保存与断开都要等它写完."""
+        if self._saving is not None:
+            await asyncio.wait({self._saving})
         if self._saved is None:
             return
         now, wall = self._clock(), datetime.now(UTC).replace(microsecond=0)
@@ -321,6 +324,11 @@ class NodeLine:
         if memory == self._saved:
             return
         self._saved = memory
+        self._saving = asyncio.create_task(self._save(memory), name="surfshark-node-record")
+        await asyncio.wait({self._saving})
+
+    async def _save(self, memory: NodeMemory) -> None:
+        """保存失败只影响重启之后, 不影响使用."""
         try:
             await asyncio.to_thread(write_memory, self._memory_path, memory)
         except OSError as exc:

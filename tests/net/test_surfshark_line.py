@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +26,9 @@ from amane.net.surfshark_line import (
     InUse,
     LineSettings,
     NodeLine,
+    NodeMemory,
+    read_memory,
+    write_memory,
 )
 from tests.net.surfshark_fakes import CODES, PRIVATE_KEY, Clock, FakeMihomo, server_list
 
@@ -337,7 +341,17 @@ async def test_swapping_waits_for_requests_in_progress(make: Make, settings: Lin
     assert mihomo.opened[2] == ["cc-tri", "dd-for"]
 
 
-async def test_node_record_survives_a_restart(make: Make, settings: LineSettings, tmp_path: Path) -> None:
+@pytest.mark.parametrize("write_s", [0.0, 0.05])
+async def test_node_record_survives_a_restart(
+    make: Make, settings: LineSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_s: float
+) -> None:
+    """保存到一半时断开, 也要等写完才算断开: 否则旧内容会在断开之后才落盘."""
+
+    def write(path: Path, memory: NodeMemory) -> None:
+        time.sleep(write_s)
+        write_memory(path, memory)
+
+    monkeypatch.setattr(surfshark_line, "write_memory", write)
     first = make(FakeMihomo())
     first.configure(replace(settings, prefer=("aa-one", "ff-six")))
     assert await _settled(first) == ["aa-one", "ff-six"]
@@ -348,7 +362,9 @@ async def test_node_record_survives_a_restart(make: Make, settings: LineSettings
     second.configure(settings)
     assert await _settled(second) == ["ff-six", "bb-two"]  # 沿用能用的, 不再试用被拦的
     await second.aclose()
-    (tmp_path / "nodes.json").write_text("{", encoding="utf-8")
+    record = tmp_path / "nodes.json"
+    assert read_memory(record).last_used == ["ff-six", "bb-two"]
+    record.write_text("{", encoding="utf-8")
     third = make(FakeMihomo())
     third.configure(settings)
     assert await _settled(third) == ["aa-one", "bb-two"]  # 记录损坏时重新挑选
