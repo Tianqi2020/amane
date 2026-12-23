@@ -65,7 +65,7 @@ from .review_suggestions import ReviewSuggestionsRepoMixin, SuggestionDraft  # (
 from .rule_reruns import RuleRerunsRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
 from .series_actor_hints import SeriesActorHintsRepoMixin  # (fork)
-from .series_catalog_links import FilmCatalogMatch, LinkPruneReport
+from .series_catalog_links import FilmCatalogMatch, LinkPruneReport, SeriesLinkEvidence
 from .series_catalogs import (
     LibraryCover,
     SeriesAlert,
@@ -184,6 +184,7 @@ __all__ = [
     "SeriesCatalogsRepoMixin",
     "SeriesFolderReviewRow",
     "SeriesFolderReviewsRepoMixin",
+    "SeriesLinkEvidence",  # (fork)
     "SeriesRef",
     "SeriesShelfRepoMixin",  # (fork)
     "SeriesShelfRow",  # (fork)

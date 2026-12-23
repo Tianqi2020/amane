@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ..aggregate.stale import current_sources
-from ..aggregate.unmask import wildcard_either
 from ..config.manager import SeriesCatalogConfig, SeriesImageDownload, SeriesImageInterval
 from ..crawlers.editions import image_cid, parse_cid
 from ..crawlers.models import SeriesRef as SourceSeries
@@ -22,10 +21,10 @@ from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import LinkPruneReport, SeriesRef
 from ..enums import SiteName
 from ..net.errors import SourceError
-from ..utils.name_key import match_key
 from .models import SeriesRefreshPayload, SeriesRefreshResult
 from .protocol import TaskHandler, TaskResult
 from .series_classify import ClassifyReport, SeriesKindClassifier
+from .series_link_check import recheck_links, same_series_name
 from .series_mgstage import MgstageRun, sync_mgstage
 
 if TYPE_CHECKING:
@@ -88,18 +87,10 @@ class _Run:
         return self.image_failures >= _MAX_CONSECUTIVE_IMAGE_FAILURES
 
 
-def _snapshot_series_name(snapshot: dict[str, Any]) -> str | None:
-    value = snapshot.get("series")
-    return value if isinstance(value, str) and value else None
-
-
 def _same_series(snapshot: dict[str, Any], series: str | None) -> bool:
-    """(fork) 快照给的系列名就是库里这个系列: 写法相同, 或一方是另一方的打码写法 (DMM 系列名被和谐, 库里存的是还原后的)."""
-    name = _snapshot_series_name(snapshot)
-    if name is None or not series:
-        return False
-    left, right = match_key(name), match_key(series)
-    return left == right or wildcard_either(left, right)
+    """(fork) 快照给的系列名就是库里这个系列 (``same_series_name``)."""
+    name = snapshot.get("series")
+    return isinstance(name, str) and same_series_name(name, series)
 
 
 def _raw_series_id(film: Metadata) -> str | None:
@@ -112,10 +103,11 @@ def _raw_series_id(film: Metadata) -> str | None:
     chosen = (film.field_sources or {}).get("series")
     order = [chosen.split(":", 1)[0]] if chosen else []
     for site in (*order, *_RAW_SERIES_SITES):
-        snapshot: dict[str, Any] = sources.get(site, {})
-        value = snapshot.get("series_id")
-        if isinstance(value, str) and value and _same_series(snapshot, film.series):
-            return value
+        # (fork) 多语言来源的快照按语言分开存 (``r18dev:jp``)
+        for snapshot in (snap for key, snap in sources.items() if key.split(":", 1)[0] == site):
+            value = snapshot.get("series_id")
+            if isinstance(value, str) and value and _same_series(snapshot, film.series):
+                return value
     return None
 
 
@@ -224,6 +216,12 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             run.pruned = await self._repo.prune_series_catalog_links()
             pending = await self._repo.list_series_without_catalog()
             catalog_ids = await self._repo.list_series_catalog_ids(in_use_only=True)
+
+        # (fork) 已有关联与影片的 DMM 系列 ID 不符的改关联, 改到的清单一并刷新
+        moved = await recheck_links(self._repo, None if refresh_all else catalog_ids, series_id=payload.series_id)
+        run.resolved += len(moved)
+        # 指定系列时只管它现在的清单 (原清单不再属于它, 不刷新也不订阅)
+        catalog_ids = moved if payload.series_id and moved else list(dict.fromkeys([*catalog_ids, *moved]))
 
         total = len(pending) + len(catalog_ids)
         done = 0

@@ -56,6 +56,15 @@ async def _series_id(repo: Repository, name: str) -> int:
         pytest.param(
             {"raw": {"r18dev": {"series_id": "222", "series": "系列甲"}}}, None, "222", False, 0, id="raw-r18dev"
         ),
+        # r18dev 的快照按语言分开存; 番号在镜像里查到的可能是同番号的另一部片.
+        pytest.param(
+            {"raw": {"dmm": {"series": "系列甲"}, "r18dev:jp": {"series_id": "222", "series": "系列甲"}}},
+            SeriesRef(id="999"),
+            "222",
+            False,
+            0,
+            id="raw-r18dev-by-language",
+        ),
         pytest.param({"raw": {"dmm": {"series_id": ""}}}, SeriesRef(id="333", name="r18 名"), "333", True, 0, id="r18"),
         pytest.param({"source_urls": {"dmm": DIGITAL_URL}}, None, "444", True, 1, id="dmm-digital-url"),
         # 快照给的系列名与库里的不是同一个: 它的 ID 是别的系列的, 不取.
@@ -628,6 +637,113 @@ async def test_collab_series_is_not_linked_to_the_other_series_catalog(repo: Rep
     assert (result.result.resolved, result.result.unresolved) == (0, 1)
     assert await repo.get_series_catalog_id(refs["マジックミラー便／MM便"]) is None
     assert "联动作品" in (await repo.get_series_link_error(refs["マジックミラー便／MM便"]) or "")
+
+
+_IDENTITY = {"_identity": {"state": "excluded"}}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("snapshots", "expected", "doubt"),
+    [
+        pytest.param([{"dmm": {"series_id": "111", "series": "系列甲"}}], "111", None, id="moved"),
+        pytest.param([{"r18dev:jp": {"series_id": "111", "series": "系列甲"}}], "111", None, id="moved-by-r18dev"),
+        pytest.param([{"dmm": {"series_id": "111", "series": "系●甲"}}], "111", None, id="moved-masked-name"),
+        # 关联的 ID 仍有快照给出: 同名系列在 DMM 有两个编号, 不动.
+        pytest.param(
+            [
+                {"dmm": {"series_id": "111", "series": "系列甲"}},
+                {"r18dev:jp": {"series_id": "900", "series": "系列甲"}},
+            ],
+            "900",
+            None,
+            id="linked-id-still-given",
+        ),
+        # 定不下改到哪个: 保留并写明原因.
+        pytest.param(
+            [{"dmm": {"series_id": "111", "series": "系列甲"}}, {"dmm": {"series_id": "222", "series": "系列甲"}}],
+            "900",
+            "111, 222",
+            id="ambiguous",
+        ),
+        # 不算依据的快照: 别的系列、旧数据、另一部片、旧 NFO、没有 ID.
+        pytest.param([{"dmm": {"series_id": "111", "series": "系列丁"}}], "900", None, id="other-series"),
+        pytest.param([{"dmm": {"series_id": "111", "series": "系列甲", "_stale": {}}}], "900", None, id="stale"),
+        pytest.param([{"dmm": {"series_id": "111", "series": "系列甲", **_IDENTITY}}], "900", None, id="excluded"),
+        pytest.param([{"local_nfo": {"series_id": "111", "series": "系列甲"}}], "900", None, id="legacy-nfo"),
+        pytest.param([{"dmm": {"series_id": "", "series": "系列甲"}}, {}], "900", None, id="no-id"),
+    ],
+)
+async def test_wrong_link_is_moved_to_the_series_id_given_by_the_films(
+    repo: Repository, snapshots: list[dict[str, dict[str, object]]], expected: str, doubt: str | None
+) -> None:
+    for index, raw in enumerate(snapshots):
+        await repo.upsert_metadata(f"AAA-00{index}", series="系列甲", raw=raw)
+    series_id = await _series_id(repo, "系列甲")
+    wrong = await repo.link_series_catalog(series_id, "900", "系列乙")
+    assert wrong.id is not None
+    await repo.set_series_catalogs_subscribed([wrong.id], True)
+    source = _source()
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    catalog_id = await repo.get_series_catalog_id(series_id)
+    catalog = await repo.get_series_catalog(catalog_id) if catalog_id is not None else None
+    assert catalog is not None and catalog.dmm_series_id == expected
+    assert result.result.resolved == (1 if expected != "900" else 0)
+    # 改到的清单当次就刷新, 并沿用订阅.
+    assert expected in {call.args[0] for call in source.list_works.await_args_list}
+    assert catalog.id in await repo.list_series_catalog_ids(subscribed_only=True)
+    listed = {row.series.name: row.error for row in await repo.list_unresolved_series()}
+    if doubt is None:
+        assert listed == {}
+    else:
+        assert doubt in listed["系列甲"] and "900" in listed["系列甲"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_wrong_link_stays_when_the_right_one_is_a_collab_then_clears(repo: Repository) -> None:
+    """改过去会成为联动作品错挂的保留原关联; 影片的 ID 与关联一致后, 记下的原因清掉. 只刷新一个系列时也核对."""
+    owner, collab = "一般男女モニタリングAV", "マジックミラー便／MM便"
+    await repo.upsert_metadata("AAA-001", series=owner)
+    await repo.upsert_metadata("AAA-002", series=collab, raw={"dmm": {"series_id": "718", "series": collab}})
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    await repo.link_series_catalog(refs[owner], "718", owner)
+    await repo.link_series_catalog(refs[collab], "900", collab)
+    handler = _handler(repo, _source())
+
+    await handler.handle(SeriesRefreshPayload(series_id=refs[collab]))
+    (row,) = await repo.list_unresolved_series()
+    assert row.series.name == collab and "联动作品" in row.error and "718" in row.error
+    assert await repo.get_series_catalog_id(refs[collab]) is not None
+
+    await repo.upsert_metadata("AAA-003", series=collab, raw={"dmm": {"series_id": "900", "series": collab}})
+    await handler.handle(SeriesRefreshPayload(series_id=refs[collab]))
+    assert await repo.list_unresolved_series() == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_single_catalog_refresh_rechecks_only_its_own_links(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-001", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    await repo.upsert_metadata("BBB-001", series="系列乙", raw={"dmm": {"series_id": "222", "series": "系列乙"}})
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    first = await repo.link_series_catalog(refs["系列甲"], "900", "系列丙")
+    second = await repo.link_series_catalog(refs["系列乙"], "901", "系列丁")
+    source = _source()
+
+    await _handler(repo, source).handle(SeriesRefreshPayload(catalog_id=first.id))
+
+    assert [call.args[0] for call in source.list_works.await_args_list] == ["900", "111"]
+    assert await repo.get_series_catalog_id(refs["系列乙"]) == second.id
+
+    # 按系列刷新: 只刷新、只订阅它现在的清单, 不动原来那张.
+    source.list_works.reset_mock()
+    await _handler(repo, source).handle(SeriesRefreshPayload(series_id=refs["系列乙"], subscribe=True))
+    assert [call.args[0] for call in source.list_works.await_args_list] == ["222"]
+    assert await repo.list_series_catalog_ids(subscribed_only=True) == [
+        await repo.get_series_catalog_id(refs["系列乙"])
+    ]
 
 
 @pytest.mark.asyncio(loop_scope="function")
