@@ -164,6 +164,14 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
         rerun_task=TaskType.ACTOR_SCRAPE,
         note="重跑补 minnano 的简介; 维基漏查的要联网重抓 (refresh_sites)",
     ),
+    RuleChange(
+        id="PR373",
+        title="演员库里留着的占位生日也降精度",
+        effective_at=datetime(2026, 12, 23, 2, 25, 0, tzinfo=UTC),
+        commit="",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
     *(  # (fork) 影片规则登记 (``lineage/rule_changes_movie.py``)
         RuleChange(
             id=rule_id,
