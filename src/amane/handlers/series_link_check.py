@@ -1,7 +1,8 @@
 """(fork) 已有系列-清单关联的核对: 关联的 DMM 系列 ID 要出现在影片来源快照给出的 ID 里.
 
 r18 镜像按番号查系列, 同一番号有两部片时会取到另一部的系列, 名字又未必能看出来 (``crawlers/series_link.py`` 只在清单另有本地系列时判联动作品).
-影片自己的快照 (DMM / r18dev, 身份已核对) 与库里的系列同名时, 它给的系列 ID 才是这个系列的:
+影片自己的快照 (DMM / r18dev, 身份已核对) 与库里的系列同名时, 它给的系列 ID 才是这个系列的. 每部片只认一个: DMM 页面给了就不看 r18 镜像的
+(两家片商有同名系列时, 镜像会把片挂到另一家的那个上):
 
 - 快照没有同名系列的 ID, 或关联的 ID 在其中: 关联成立;
 - 不在其中, 快照给的 ID 只有一个, 且不是联动作品错挂: 改关联到它;
@@ -14,8 +15,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from ..aggregate.unmask import wildcard_either
-from ..utils.name_key import match_key
+from ..db.repos.series_namesakes import same_series_name
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -23,22 +23,20 @@ if TYPE_CHECKING:
     from ..db.repos import SeriesLinkEvidence
     from ..db.repository import Repository
 
-__all__ = ["recheck_links", "same_series_name"]
+__all__ = ["recheck_links"]
 
 logger = structlog.get_logger()
 
 
-def same_series_name(name: str | None, series: str | None) -> bool:
-    """来源给的系列名就是库里这个系列: 写法相同, 或一方是另一方的打码写法 (DMM 系列名被和谐, 库里存的是还原后的)."""
-    if not name or not series:
-        return False
-    left, right = match_key(name), match_key(series)
-    return left == right or wildcard_either(left, right)
-
-
 def film_series_ids(link: SeriesLinkEvidence) -> list[str]:
-    """影片快照里与这个本地系列同名的 DMM 系列 ID (去重, 排好序)."""
-    return sorted({series_id for name, series_id in link.named_ids if same_series_name(name, link.series_name)})
+    """影片快照里与这个本地系列同名的 DMM 系列 ID (去重, 排好序); 同一部片 DMM 页面给了的不看镜像给的."""
+    named = [
+        (film, from_dmm, series_id)
+        for film, from_dmm, name, series_id in link.named_ids
+        if same_series_name(name, link.series_name)
+    ]
+    on_dmm = {film for film, from_dmm, _ in named if from_dmm}
+    return sorted({series_id for film, from_dmm, series_id in named if from_dmm or film not in on_dmm})
 
 
 async def recheck_links(
