@@ -836,6 +836,8 @@ def test_actor_terms_tiers() -> None:
     required, optional, glossary = actor_terms("水谷あおい", ["あおい"], text, known)
     assert required == ["水谷あおい", "三上悠亜"]
     assert optional == ["田中", "あおい"]  # 2 个汉字的其他演员名可省略
+    renamed = ("水谷あおい", ["伊藤菜桜", "菜桜子"], "伊藤 菜桜（いとう なお）は女優。菜桜子とも。", known)
+    assert actor_terms(*renamed)[:2] == (["伊藤菜桜"], ["菜桜子"])  # 开头写的旧名是主语, 不可省略
     assert glossary == [
         "マドンナ",
         "無垢",

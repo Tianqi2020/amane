@@ -40,7 +40,7 @@ _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("緊縛解禁"), "初めての緊縛"),
     _Word(re.compile("駅弁(?!当)"), "抱え上げ体位"),
     _Word(re.compile("(?<![晩日年夜夢途最間])中イキ"), "膣イキ"),
-    _Word(re.compile("完全着衣"), "服を着たまま"),
+    _Word(re.compile("完全着衣"), "着衣のまま"),
     _Word(re.compile("メンズエステ嬢"), "メンズエステの女性スタッフ"),
     _Word(re.compile("ノドイキ"), "喉での絶頂"),
     _Word(re.compile("円女交際"), "援助交際"),

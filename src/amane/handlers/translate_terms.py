@@ -58,6 +58,13 @@ def known_names_in(text: str, names: Iterable[str]) -> list[str]:
     return [n for n in found if not _SHORT_HIRAGANA_NAME.fullmatch(n) or starts_a_word(n, text)]
 
 
+def _opens(name: str, text: str) -> bool:
+    """简介是不是以这个名字开头 (「伊藤菜桜（いとう なお）は…」)."""
+    text = text.lstrip()
+    match = compiled_term(name).match(text)
+    return match is not None and text[match.end() :].lstrip().startswith(("（", "(", "は", "、"))
+
+
 def split_parenthetical(name: str) -> tuple[str, str | None]:
     """``本名（别名）`` 拆成 ``(本名, 别名)``; 没有括号时别名为 ``None``."""
     match = _PAREN.match(name.strip())
@@ -74,16 +81,18 @@ def actor_terms(
 ) -> tuple[list[str], list[str], list[str]]:
     """演员简介的术语表 ``(必需, 可省略, 片商系列参考表)``; ``known`` = ``Repository.list_protected_names()`` 的三组.
 
-    必需 = 本人展示名, 加简介里出现的库内其他演员名; 可省略 = 本人别名、其他演员别名、2 个汉字的其他演员名
+    必需 = 本人展示名 (简介开头写的是别名时, 那个别名也算, 免得主语被译丢), 加简介里出现的库内其他演员名; 可省略 = 本人别名、其他演员别名、2 个汉字的其他演员名
     (太短可能只是普通词; 译文可以省略, 保留则必须原样); 参考表 = 简介里出现的片商 / 系列 / 厂牌名
     (不做占位符, 只在提示词里要求不要音译成汉字).
     """
     people, orgs, known_aliases = known
+    own_aliases = [n.strip() for n in own_aliases if usable_term(n)]
     required = [name.strip()] if usable_term(name, own=True) and _in_text(name.strip(), text) else []
+    required += [n for n in own_aliases if _opens(n, text)]
     optional: list[str] = []
     for n in known_names_in(text, people):
         (optional if len(n) <= 2 else required).append(n)
-    optional += [n.strip() for n in own_aliases if usable_term(n) and _in_text(n.strip(), text)]
+    optional += [n for n in own_aliases if _in_text(n, text)]
     optional += known_names_in(text, known_aliases)
     required = [*dict.fromkeys(required)]
     return (
