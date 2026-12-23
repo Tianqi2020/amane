@@ -197,9 +197,7 @@ async def test_discards_are_queued_once_when_the_setting_is_on(film: Film) -> No
 async def test_a_canceled_discard_is_not_queued_again_until_discarded_anew(film: Film) -> None:
     bench = film.bench
     await film.discard()
-    metadata = await bench.repo.get_metadata(film.id)
-    assert metadata is not None
-    job = await bench.service.add_upload(metadata)
+    job = await bench.queue_upload(film.id)
     assert job.id is not None and await bench.service.cancel(job.id)
     bench.change(upload_discards=True)
 

@@ -27,6 +27,8 @@ from .base import RepositoryMixinBase, chunks
 if TYPE_CHECKING:
     from collections.abc import Collection
 
+    from sqlalchemy import ColumnElement
+
     from ..discard import DiscardedArchive
 
 _LIVE = (
@@ -43,6 +45,25 @@ ON_THIS_MACHINE = ("active", "restore_pending")
 class PackKey:
     key_id: str | None
     password_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class UnsentFilm:
+    metadata_id: int
+    number: str
+    variant: str
+    discarded_at: datetime
+    size: int
+    """没传的包共多大."""
+
+
+def _registered() -> tuple[ColumnElement[bool], ...]:
+    """弃置时打的三种包里正式登记、没有退役的."""
+    return (
+        col(DiscardPack.kind).in_(("video", "data", "internal")),
+        col(DiscardPack.state).in_(ON_THIS_MACHINE),
+        col(DiscardPack.retired_at).is_(None),
+    )
 
 
 class JobChanges(TypedDict, total=False):
@@ -142,6 +163,26 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
             rows = (await (await session.connection()).execute(stmt)).all()
         return {Cloud115JobStatus(status): int(count) for status, count in rows}
 
+    async def cloud115_jobs_of(self, kind: Cloud115JobKind) -> list[Cloud115Job]:
+        """这一种做完的, 先做完的在前."""
+        async with self._session() as session:
+            stmt = select(Cloud115Job).where(
+                col(Cloud115Job.kind) == kind, col(Cloud115Job.status) == Cloud115JobStatus.DONE
+            )
+            return list((await session.exec(stmt.order_by(col(Cloud115Job.id)))).all())
+
+    async def cloud115_live_jobs(self, match_keys: Collection[str]) -> dict[str, list[Cloud115Job]]:
+        """这些番号没做完的 (等着的、有问题的也算), 按比对键归组."""
+        found: dict[str, list[Cloud115Job]] = {}
+        async with self._session() as session:
+            for chunk in chunks(sorted(match_keys)):
+                stmt = select(Cloud115Job).where(
+                    col(Cloud115Job.match_key).in_(chunk), col(Cloud115Job.status).in_(_LIVE)
+                )
+                for row in (await session.exec(stmt.order_by(col(Cloud115Job.id)))).all():
+                    found.setdefault(row.match_key, []).append(row)
+        return found
+
     async def cloud115_done_jobs(self, match_key: str, kind: Cloud115JobKind) -> list[Cloud115Job]:
         """这个番号做完的, 新的在前."""
         async with self._session() as session:
@@ -236,33 +277,30 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
             stmt = select(DiscardPack).where(
                 func.lower(col(DiscardPack.number)) == number.lower(),
                 col(DiscardPack.variant) == variant,
-                col(DiscardPack.kind).in_(("video", "data", "internal")),
-                col(DiscardPack.state).in_(ON_THIS_MACHINE),
-                col(DiscardPack.retired_at).is_(None),
+                *_registered(),
             )
             return list((await session.exec(stmt.order_by(col(DiscardPack.path)))).all())
 
-    async def films_with_packs_to_upload(self) -> list[Metadata]:
-        """弃置状态、还有包没传到 115 的影片."""
+    async def unsent_discards(self) -> list[UnsentFilm]:
+        """弃置状态、还有包没传到 115 的影片, 先弃置的在前."""
         async with self._session() as session:
-            stmt = (
-                select(Metadata)
-                .where(
-                    col(Metadata.discarded_at).is_not(None),
-                    select(DiscardPack.id)
-                    .where(
-                        func.lower(col(DiscardPack.number)) == func.lower(col(Metadata.number)),
-                        col(DiscardPack.variant) == col(Metadata.variant),
-                        col(DiscardPack.kind).in_(("video", "data", "internal")),
-                        col(DiscardPack.state).in_(ON_THIS_MACHINE),
-                        col(DiscardPack.retired_at).is_(None),
-                        col(DiscardPack.remote_id).is_(None),
-                    )
-                    .exists(),
-                )
-                .order_by(col(Metadata.discarded_at))
-            )
-            return list((await session.exec(stmt)).all())
+            connection = await session.connection()
+            waiting = sa_select(
+                func.lower(col(DiscardPack.number)), col(DiscardPack.variant), func.sum(col(DiscardPack.size))
+            ).where(*_registered(), col(DiscardPack.remote_id).is_(None))
+            grouped = waiting.group_by(func.lower(col(DiscardPack.number)), col(DiscardPack.variant))
+            sizes = {(number, variant): int(size or 0) for number, variant, size in await connection.execute(grouped)}
+            if not sizes:
+                return []
+            films = sa_select(
+                col(Metadata.id), col(Metadata.number), col(Metadata.variant), col(Metadata.discarded_at)
+            ).where(col(Metadata.discarded_at).is_not(None))
+            rows = (await connection.execute(films.order_by(col(Metadata.discarded_at)))).all()
+        return [
+            UnsentFilm(metadata_id, number, variant, discarded_at, sizes[number.lower(), variant])
+            for metadata_id, number, variant, discarded_at in rows
+            if metadata_id is not None and discarded_at is not None and (number.lower(), variant) in sizes
+        ]
 
     async def switch_discard_pack(self, metadata_id: int, old_path: str, archive: DiscardedArchive) -> bool:
         """弃置记录里装着 ``old_path`` 这个包的一项改成 ``archive`` (包重新打过, 已登记), 旧包的登记标成已替换.

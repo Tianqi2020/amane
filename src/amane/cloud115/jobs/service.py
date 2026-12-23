@@ -14,6 +14,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,6 +35,7 @@ from ..transfer.slots import Lane
 from .fetch import fetch_copies
 from .pack_upload import upload_packs
 from .records import JobContext, JobDropped, JobTrouble, JobWaits
+from .relocate import relocate
 from .undiscard import fetch_packs
 
 if TYPE_CHECKING:
@@ -41,7 +43,7 @@ if TYPE_CHECKING:
 
     from ...app.alerts import AlertBoard
     from ...config import HotSettings
-    from ...db.models import Metadata
+    from ...db.repos.cloud115_jobs import UnsentFilm
     from ...db.repository import Repository
     from ..connection import ConnectionHub, Lease
     from ..rar_headers import HeaderReader
@@ -56,7 +58,7 @@ _OFFLINE_WAIT_S = 600.0
 _GB = 1024**3
 _PARALLEL = 5
 """同时做几件. 真正同时传几个文件由传输名额管."""
-_ORDER = (Cloud115JobKind.UNDISCARD, Cloud115JobKind.FETCH, Cloud115JobKind.UPLOAD)
+_ORDER = (Cloud115JobKind.UNDISCARD, Cloud115JobKind.FETCH, Cloud115JobKind.RELOCATE, Cloud115JobKind.UPLOAD)
 _LANES = {Cloud115JobKind.UPLOAD: Lane.PACKS}
 """没列出的是用户点的, 最先."""
 _ALERT = "cloud115_transfer_stopped"
@@ -65,8 +67,23 @@ _ALERT = "cloud115_transfer_stopped"
 WORKERS: Mapping[Cloud115JobKind, JobWorker] = {
     Cloud115JobKind.UNDISCARD: fetch_packs,
     Cloud115JobKind.FETCH: fetch_copies,
+    Cloud115JobKind.RELOCATE: relocate,
     Cloud115JobKind.UPLOAD: upload_packs,
 }
+
+
+class Cloud115JobsPhase(StrEnum):
+    """传输现在在做什么."""
+
+    PAUSED = "paused"
+    BUSY = "busy"
+    """正在盘点、整理或撤销, 等它做完."""
+    NEEDS_SCAN = "needs_scan"
+    """盘点还没做完."""
+    OFFLINE = "offline"
+    """连不上 115, 过一会自己再试."""
+    WORKING = "working"
+    IDLE = "idle"
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +157,21 @@ class JobService:
         """连不上 115, 在等."""
         return time.monotonic() < self._offline_until
 
+    async def phase(self) -> Cloud115JobsPhase:
+        if (await self._repo.cloud115_job_state()).paused:
+            return Cloud115JobsPhase.PAUSED
+        if self._hub.quieted:
+            return Cloud115JobsPhase.BUSY
+        if not await self._scanned():
+            return Cloud115JobsPhase.NEEDS_SCAN
+        if self.offline:
+            return Cloud115JobsPhase.OFFLINE
+        return Cloud115JobsPhase.WORKING if self._running else Cloud115JobsPhase.IDLE
+
+    async def _scanned(self) -> bool:
+        latest = await self._repo.cloud115_latest_scan()
+        return latest is not None and latest.completed
+
     # --- 用户的操作 ---
 
     async def add(self, job: Cloud115Job) -> Cloud115Job:
@@ -147,7 +179,7 @@ class JobService:
         self.wake()
         return row
 
-    async def add_upload(self, film: Metadata) -> Cloud115Job:
+    async def add_upload(self, film: UnsentFilm) -> Cloud115Job:
         """一部弃置片的包排队上传."""
         return await self.add(
             Cloud115Job(
@@ -155,7 +187,7 @@ class JobService:
                 number=film.number,
                 variant=film.variant,
                 match_key=match_key(film.number),
-                metadata_id=film.id,
+                metadata_id=film.metadata_id,
             )
         )
 
@@ -228,9 +260,9 @@ class JobService:
         if not self._hot().cloud115.upload_discards:
             return
         asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.UPLOAD)
-        for film in await self._repo.films_with_packs_to_upload():
+        for film in await self._repo.unsent_discards():
             last = asked.get((match_key(film.number), film.variant))
-            if film.discarded_at is not None and (last is None or last < film.discarded_at):
+            if last is None or last < film.discarded_at:
                 await self.add_upload(film)
 
     async def _next(self) -> Cloud115Job | None:

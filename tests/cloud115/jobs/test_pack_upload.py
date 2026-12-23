@@ -200,9 +200,7 @@ async def test_key_must_have_been_exported(film: Film) -> None:
 async def test_offline_keeps_the_place(film: Film) -> None:
     await film.discard()
     film.bench.courier.fail["upload"] = [Unreachable("断了")]
-    metadata = await film.bench.repo.get_metadata(film.id)
-    assert metadata is not None
-    job = await film.bench.service.add_upload(metadata)
+    job = await film.bench.queue_upload(film.id)
     film.bench.service.start()
     await until(lambda: film.bench.service.offline)
     row = await film.bench.repo.cloud115_job(job.id or 0)

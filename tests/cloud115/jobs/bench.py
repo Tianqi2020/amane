@@ -82,10 +82,11 @@ class JobBench:
 
     async def upload(self, metadata_id: int) -> Cloud115Job:
         """排上这部片的包, 等它做完或停下."""
-        film = await self.repo.get_metadata(metadata_id)
-        assert film is not None
-        job = await self.service.add_upload(film)
-        return await self.settled(job)
+        return await self.settled(await self.queue_upload(metadata_id))
+
+    async def queue_upload(self, metadata_id: int) -> Cloud115Job:
+        [film] = [film for film in await self.repo.unsent_discards() if film.metadata_id == metadata_id]
+        return await self.service.add_upload(film)
 
     async def fetch(self, number: str, *ids: str) -> Cloud115Job:
         """取回 115 上的这几份, 等它做完或停下."""

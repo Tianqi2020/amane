@@ -12,6 +12,7 @@ import httpx2 as httpx
 import structlog
 
 from ..aggregate.reconcile import FieldValue
+from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
@@ -536,6 +537,8 @@ class AppRuntime:
     """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
     cloud115_repack: RepackService | None = None
     """(fork) 115 后台重新打包 (``cloud115/repack/service.py``); 进程级, 热重载不重建."""
+    cloud115_jobs: JobService | None = None
+    """(fork) 与 115 传输: 弃置包上传与取回 (``cloud115/jobs/service.py``); 进程级, 热重载不重建."""
     recompute_worker: WorkerEntry | None = None
     """(fork) 离线重算子进程入口 (``app/recompute_worker.py::worker_main``), 由 bootstrap 注入, 热重载重建处理器时传回."""
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -1074,6 +1077,8 @@ class AppRuntime:
                 self._closing = True
             if self.cloud115_repack is not None:  # (fork) 先停: 它自己连着 115, 做了一半的留着进度
                 await self.cloud115_repack.aclose()
+            if self.cloud115_jobs is not None:  # (fork)
+                await self.cloud115_jobs.aclose()
             workers = [self.worker, *(entry.worker for entry in self._retiring)]
             self._retire_worker(self.worker, self.r18_handle, self.browser)
             for worker in workers:
