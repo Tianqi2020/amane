@@ -7,7 +7,7 @@
 片商 / 系列 / 厂牌名不在这里处理: 简介要求全是中文, 它们应写成官方拉丁字母写法, 由提示词里的参考表约束 (``glossary_note``).
 
 匹配口径: 名字字间允许一个空格 (维基写成「水谷 あおい」); 片假名开头 / 结尾的名字前后不能紧挨片假名或「ー」,
-字母 / 数字开头 / 结尾的名字前后不能紧挨字母数字, 避免「ニック」命中「テクニック」; 2 个字的纯平假名名字前面不能紧挨平假名; 多个名字重叠时长名优先.
+字母 / 数字开头 / 结尾的名字前后不能紧挨字母数字, 避免「ニック」命中「テクニック」; 2 个字的纯平假名名字前面不能紧挨平假名, 3 字以上的只排除落在普通词里的 (``kana_words``); 多个名字重叠时长名优先.
 原文本身带 ``⟦`` ``⟧`` 时不做替换 (无法区分), 只做译后核对.
 
 纯函数, 不依赖数据库; 术语表由调用方收集 (``handlers/translate_terms.py``).
@@ -20,6 +20,8 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+
+from .kana_words import FUNCTION_WORDS, ordinary_word_guard
 
 __all__ = [
     "PLACEHOLDER_NOTE",
@@ -41,7 +43,7 @@ _KATA = "ァ-ヺーｦ-ﾟ"
 _ALNUM = "A-Za-z0-9"
 _HIRA = "ぁ-ゟ"
 _SHORT_HIRAGANA = 2
-"""这么短的纯平假名名字常是普通词的一截 (「つ|かな|い」「で|はな|く」), 前面要有词界; 3 个字的全库实测没有误伤."""
+"""这么短的纯平假名名字常是普通词的一截 (「つ|かな|い」「で|はな|く」), 前面要有词界; 更长的按 ``kana_words`` 排除普通词."""
 _PARTICLE_BEFORE = "のとたるにく"
 """前面紧挨这些平假名时, 短平假名名字仍认作名字 (「…と」「…の」是助词或动词词尾, 「うっか|りさん」「嫌が|りな」不在其内)."""
 _CANONICAL = re.compile(rf"{_OPEN}\s*T(\d+)\s*{_CLOSE}")
@@ -111,9 +113,10 @@ def term_pattern(term: str) -> str:
     """名字的匹配式 (不带命名组): 字间允许一个空格, 两端按文字种类加词边界."""
     body = "[ 　]?".join(re.escape(ch) for ch in term)
     head, tail = _guard(term[0]), _guard(term[-1])
-    if head is None and len(term) <= _SHORT_HIRAGANA and re.fullmatch(f"[{_HIRA}]+", term):
-        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外.
-        prefix = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}]))"
+    if head is None and re.fullmatch(f"[{_HIRA}ー]+", term):
+        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外; 长的只排除落在普通词里的.
+        short = len(term) <= _SHORT_HIRAGANA or term in FUNCTION_WORDS
+        prefix = (f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}]))" if short else "") + ordinary_word_guard(term)
     else:
         prefix = f"(?<![{head}])" if head else ""
     return prefix + body + (f"(?![{tail}])" if tail else "")

@@ -11,7 +11,15 @@ from collections.abc import Iterable, Sequence
 from ..llm.term_guard import compiled_term, is_katakana_name, squash, starts_a_word
 from ..utils.language import has_han
 
-__all__ = ["actor_terms", "film_terms", "given_name_tokens", "known_names_in", "split_parenthetical", "usable_term"]
+__all__ = [
+    "actor_terms",
+    "film_terms",
+    "given_name_tokens",
+    "known_names_in",
+    "own_given_names",
+    "split_parenthetical",
+    "usable_term",
+]
 
 _MIN_GLOBAL_LEN = 3
 _MAX_SHORT_KATAKANA = 3
@@ -179,16 +187,41 @@ _LEADING_PARTICLES = frozenset("のはがをにともへでや")
 
 
 def _tail_score(pool: Sequence[str], token: str, kind: str) -> int:
-    """``token`` 是不是某个演员写法的结尾 (比整名短): 2 = 在那个写法里前面是汉字 / 另一种文字 (名的完整写法); 1 = 只是全假名写法的尾巴; 0 = 不是."""
+    """``token`` 是不是某个演员写法的结尾 (比整名短): 2 = 在那个写法里前面是汉字 / 另一种文字 (名的完整写法); 1 = 只是全假名写法的尾巴;
+    0 = 不是, 或把一个名从中间切开了 (「武田エレナ」「エレナ」的「レナ」: 前面还剩汉字, 或只剩一个字)."""
     score = 0
     for name in pool:
         if name == token or not name.endswith(token):
             continue
-        prev = name[-len(token) - 1]
-        if _script(prev) not in (kind, "-"):
+        rest = name[: -len(token)]
+        if _script(rest[-1]) not in (kind, "-"):
             return 2
-        score = 1
+        if len(rest) > 1 and all(_script(ch) in (kind, "-") for ch in rest):
+            score = 1
     return score
+
+
+_KANA_GIVEN_NAME = re.compile(r"(?<=[^ぁ-ゟー 　])[ 　]?([ぁ-ゟ][ぁ-ゟー]{2,}?)(?:ちゃん|さん|くん)?$")
+_HONORIFIC = re.compile(r"(?<=[ぁ-ゟー]{2})(?:ちゃん|さん|くん)")
+
+
+def own_given_names(names: Iterable[str], text: str) -> list[str]:
+    """(fork) 本片演员 3 字以上的平假名名, 前后连着别的平假名也认 (「優しいひまりからは」「系のまいこちゃん」; ``given_name_tokens`` 只看整串, 这些会漏).
+
+    两种依据: 某个写法里汉字或片假名后面的整段平假名 (「木下ひまり」); 或后面跟着称呼, 且是某个写法的结尾 (「あかねまいこ」; 这样的 2 个字的名只认前者那种写法).
+    撞上普通词的一截 (「しがみつき」) 由 ``term_guard.term_pattern`` 排除. 只跟着姓出现的不算: 整名自己会保护."""
+    pool = [n.strip() for n in names if n and n.strip()]
+    given = [m[1] for n in pool if (m := _KANA_GIVEN_NAME.search(n)) and m[1] not in _PARTICLES]
+    for full in sorted({n for n in pool if n not in given}, key=len, reverse=True):
+        text = compiled_term(full).sub("\n", text)
+    found = [n for n in given if _in_text(n, text)]
+    for match in _HONORIFIC.finditer(text):
+        for size in range(min(_MAX_TOKEN, match.start()), _MIN_TOKEN - 1, -1):
+            token = text[match.start() - size : match.start()]
+            if all(_script(ch) in ("h", "-") for ch in token) and _tail_score(pool, token, "h") > (size == _MIN_TOKEN):
+                found.append(token)
+                break
+    return [*dict.fromkeys(found)]
 
 
 def film_terms(
@@ -206,7 +239,7 @@ def film_terms(
     optional: list[str] = []
     # 本片演员的名 (不带姓) 单独出现在简介里时当必需名字: 展示名与别名都当来源, 别名只在这里按「本片演员的」口径用, 不进全库匹配.
     own_names = [split_parenthetical(a)[0] for a in actors] + aliases
-    required += given_name_tokens(own_names, text)
+    required += [*given_name_tokens(own_names, text), *own_given_names(own_names, text)]
     for raw in (*actors, *directors):
         base, inner = split_parenthetical(raw)
         if usable_term(base, own=True):

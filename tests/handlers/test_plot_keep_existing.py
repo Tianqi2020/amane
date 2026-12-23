@@ -14,7 +14,7 @@ from amane.config import HotSettings
 from amane.crawlers.models import FilmActor
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
-from amane.handlers.translate_terms import film_terms, given_name_tokens
+from amane.handlers.translate_terms import film_terms, given_name_tokens, own_given_names
 from amane.llm import LLMTranslator, TranslationCache, offline
 from amane.llm.cache import BASIS_INFERRED, BASIS_OBSERVED, basis_rank
 from amane.llm.term_guard import protect
@@ -149,6 +149,41 @@ def test_honorific_at_the_end_of_an_alias_is_not_a_given_name(alias: str, text: 
     assert given_name_tokens([alias], text) == expected
     # 名本身以「の」开头: 「のぞみ」在「希崎のぞみ」里前面是汉字, 胜过去掉「の」的「ぞみ」
     assert given_name_tokens(["希崎のぞみ", "きさきのぞみ"], "モデルのぞみは笑う。") == ["のぞみ"]
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("武田エレナ", "配属されたレナは笑う。", []),  # 从「エレナ」中间切开的不是名
+        ("エレナ", "配属されたレナは笑う。", []),
+        ("武田エレナ", "配属されたエレナは笑う。", ["エレナ"]),
+        ("たけだれな", "「れな」と呼ぶ。", ["れな"]),
+    ],
+)
+def test_given_name_token_does_not_cut_a_name_in_half(name: str, text: str, expected: list[str]) -> None:
+    assert given_name_tokens([name], text) == expected
+
+
+@pytest.mark.parametrize(
+    ("names", "text", "expected"),
+    [
+        (["木下ひまり"], "久々に会ったひまりは笑う。", ["ひまり"]),
+        (["木下 ひまり"], "優しいひまりからは返事がない。", ["ひまり"]),
+        (["月野ゆりーな"], "妻ゆりーなは笑う。", ["ゆりーな"]),
+        (["茜麻衣子", "あかねまいこ"], "恥じらいのまいこちゃん。", ["まいこ"]),
+        (["茜麻衣子", "あかねまいこ"], "恥じらいのまいこは笑う。", []),  # 只有读音可依, 又没跟着称呼
+        (["森ゆず"], "お嬢様系のゆずちゃん。", ["ゆず"]),
+        (["もりゆず"], "お嬢様系のゆずちゃん。", []),
+        (["星ともかちゃん"], "嫁のともかと暮らす。", ["ともか"]),
+        (["桃ちゃん"], "隣のみれいちゃんは笑う。", []),
+        (["木下ひまり"], "木下ひまりは笑う。", []),  # 只跟着姓出现: 整名自己会保护
+        (["橋みつき"], "腕にしがみつき、ささやかに笑う。", []),
+        ([], "優しいひまり。", []),
+        (["木下ひまり"], "", []),
+    ],
+)
+def test_own_given_names(names: list[str], text: str, expected: list[str]) -> None:
+    assert own_given_names(names, text) == expected
 
 
 def test_film_terms_marks_the_given_name_required() -> None:

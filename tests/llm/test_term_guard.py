@@ -137,6 +137,21 @@ def test_short_hiragana_name_after_particle_still_a_name() -> None:
         ("そんなひかると", "ひかる", True),
         ("取返しのつかない", "かな", False),  # 2 个字的不放宽
         ("一部なのではないか", "はな", False),
+        ("腕にしがみつき、絡みつき", "みつき", False),  # 落在普通词里
+        ("腕を掴むみつき", "みつき", True),
+        ("たださやかには", "さやか", True),
+        ("ささやかな幸せ", "さやか", False),
+        ("妻でありながら", "ありな", False),
+        ("今日のありなが", "ありな", True),
+        ("ただはるかには敵わない", "はるか", True),  # 两可的按名字
+        ("それよりはるかに良い", "はるか", False),
+        ("嫌がるみなみに", "みなみ", True),
+        ("嫌がるみなみに", "るみな", False),
+        ("ともかくんと", "ともか", True),
+        ("ともかく行く", "ともか", False),
+        ("見たことのない", "ことの", False),  # 与虚词同形的仍要词界
+        ("「ことの」と", "ことの", True),
+        ("あんなに笑う", "あんな", False),
     ],
 )
 def test_three_letter_hiragana_name_is_found_after_any_letter(text: str, name: str, found: bool) -> None:

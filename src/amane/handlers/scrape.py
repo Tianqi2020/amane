@@ -3705,8 +3705,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         try:
             names = [split_parenthetical(a.name)[0] for a in metadata.actors]
             actors = await self._repo.get_actors_by_names(names)
-            for name in dict.fromkeys(n for n in names if n and n not in {a.name for a in actors}):
-                # (fork) 站点署名是旧艺名: 按别名找到唯一一位时用她的. 共用艺名认不出是谁, 不用
+            skip = {a.name for a in actors} | {
+                split_parenthetical(a.name)[0] for a in metadata.actors if a.gender == ActorGender.MALE
+            }
+            for name in dict.fromkeys(n for n in names if n and n not in skip):
+                # (fork) 站点署名是旧艺名: 按别名找到唯一一位时用她的. 共用艺名认不出是谁, 不用; 男演员只会撞上女演员的别名, 不查
                 found = await self._repo.lookup_actors_by_name(name)
                 if len(found) == 1:
                     actors.append(found[0])
