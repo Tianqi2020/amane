@@ -1787,6 +1787,7 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
         roots_only: bool = False,
         translation_failed: bool = False,
         rescue_failed: bool = False,  # (fork)
+        min_priority: int | None = None,  # (fork) 只计算优先级不低于它的; 不与 roots_only 同用
     ) -> int:
         async with self._session() as session:
             if roots_only and (statuses or task_types or translation_failed or rescue_failed):
@@ -1804,6 +1805,8 @@ class TasksRepoMixin(ProcessingHoldsRepoMixin):
                 )
                 if roots_only:
                     base = base.where(_IS_CHAIN_ROOT)
+                if min_priority is not None:  # (fork)
+                    base = base.where(col(Task.priority) >= min_priority)
                 stmt = select(count()).select_from(base.subquery())
             result = await session.exec(stmt)
             return result.one() or 0

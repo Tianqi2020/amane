@@ -13,7 +13,9 @@ from amane.config.manager import ACTOR_PROFILE_SITES
 from amane.crawlers.actor.base import ActorCrawler
 from amane.crawlers.actor.registry import actor_registry
 from amane.db.models import Actor, Task, TaskType
+from amane.handlers.actor_retry import PRIORITY
 from amane.handlers.actor_site_backfill import (
+    BACKFILL_PRIORITY,
     BASELINE_SITES,
     KEYED_SITES,
     queue_site_backfill,
@@ -65,7 +67,7 @@ async def test_queue_only_actors_without_the_site_snapshot(repo: Repository) -> 
     assert result == {"av_league": 1}
     [task] = await _queued(repo)
     assert task.payload["actor_id"] == missing and task.payload["only_sites"] == ["av_league"]
-    assert task.payload["no_organize"] is True and task.priority == -2
+    assert task.payload["no_organize"] is True and task.priority == BACKFILL_PRIORITY < PRIORITY
 
 
 async def test_actors_without_works_are_skipped_by_default(repo: Repository) -> None:

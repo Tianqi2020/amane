@@ -7,7 +7,7 @@
 - ``sync_new_profile_sites``: 对「已启用 (``actor_scraping.profile_sites``)、已配置好、又没记录过」的站自动触发一次并记录 (``actor_site_backfills``),
   之后不再自动重排. 本机制之前就有的老站 (``BASELINE_SITES``) 只记基线、不补 (存量早刮过); 以后新增的资料站什么都不用做, 第一次启用就会补一遍.
 
-任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级与失败重试同级 (低于演员刮削后继).
+任务不带 ``no_organize`` 以外的后继 (补抓只为填资料, 不排整理); 优先级低于失败重试.
 """
 
 from __future__ import annotations
@@ -45,8 +45,9 @@ KEYED_SITES: frozenset[str] = frozenset({SiteName.THEPORNDB, SiteName.JAVSTASH, 
 BASELINE_SITES: frozenset[str] = frozenset(LEGACY_SEEN_PROFILE_SITES) - KEYED_SITES
 """本机制之前就有的资料站: 存量演员早已对它们刮过, 只记基线、不补. 要密钥的站不算: 列在默认来源里不等于请求过, 填好密钥那天起才有数据."""
 
-BACKFILL_PRIORITY = -2
-"""与失败重试 (``actor_retry.PRIORITY``) 同级, 低于演员刮削后继."""
+BACKFILL_PRIORITY = -3
+"""低于失败重试 (``actor_retry.PRIORITY``): 一次补抓有几千个, 优先级相同时别的站的重试要等它全部做完.
+重试等待限速时让出工作位, 补抓同时进行."""
 
 
 SITE_ID_ONLY: dict[str, str] = {"dmm": "dmm"}

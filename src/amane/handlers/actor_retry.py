@@ -4,7 +4,7 @@
 缓存模式下旧快照在 ``aggregate/stale.py`` 的冷却期 (``RETRY_COOLDOWN``, 如 24 小时) 内照常复用, 冷却一过 ``retry_decision`` 给 ``retry``,
 但没有任务去触发. 这里挂在定时检查上补这个洞:
 
-- 每 ``POLL_SECONDS`` (10 分钟) 一轮; 任务队列暂停、或没有完成的演员刮削多于 ``BUSY_QUEUED`` (20) 个时这一轮不排; 每轮最多 ``BATCH`` (20) 个 (两个数都按 ``round_scale`` 放大);
+- 每 ``POLL_SECONDS`` (10 分钟) 一轮; 任务队列暂停、或没有完成的演员刮削多于 ``BUSY_QUEUED`` (20) 个时这一轮不排 (存量补抓排在重试之后, 不计入); 每轮最多 ``BATCH`` (20) 个 (两个数都按 ``round_scale`` 放大);
 - 对象: 快照带失败类 ``_stale`` 标记、冷却已过 (``retry_decision == "retry"``) 的 (演员, 站); 「查无此人 / 没有可用资料」(``not_found`` /
   ``no_usable_metadata``) 不是请求问题, 不排 (它们走每月更新);
 - 从没取到过的站失败时没有快照可标: ``actor_first_fetch.py`` 在 ``actor_site_retries`` 记 0 次, 这里一并重排;
@@ -211,7 +211,10 @@ class ActorRetryScheduler:
             return 0
         scale = round_scale(self._get_hot())
         # 等待限速的任务也是 RUNNING (已让出工作位), 只计算 QUEUED 会一轮一轮越积越多
-        unfinished = await self._repo.count_tasks([TaskStatus.QUEUED, TaskStatus.RUNNING], [TaskType.ACTOR_SCRAPE])
+        # 存量补抓一次有几千个, 计算在内时别的站要等它全部做完
+        unfinished = await self._repo.count_tasks(
+            [TaskStatus.QUEUED, TaskStatus.RUNNING], [TaskType.ACTOR_SCRAPE], min_priority=PRIORITY
+        )
         if unfinished > BUSY_QUEUED * scale:
             return 0
         try:
