@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorGender, SiteName
+from ..parsing.alias_clean import clean_actor_aliases  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -87,7 +88,9 @@ def merge_actor_metadata(
                 setattr(out, field, value)
                 out.field_sources[field] = site
         if meta.name or meta.aliases:
-            out.aliases = _dedupe_preserve([*out.aliases, *([meta.name] if meta.name else []), *meta.aliases])
+            out.aliases = _dedupe_preserve(
+                [*out.aliases, *clean_actor_aliases(meta.name or ""), *meta.aliases]
+            )  # (fork)
         if meta.provider_ids:
             for k, v in meta.provider_ids.items():
                 out.provider_ids.setdefault(k, v)

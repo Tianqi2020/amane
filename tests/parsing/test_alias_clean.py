@@ -2,7 +2,7 @@
 
 import pytest
 
-from amane.parsing.alias_clean import clean_actor_alias
+from amane.parsing.alias_clean import clean_actor_alias, clean_actor_aliases
 
 
 @pytest.mark.parametrize("alias", ["橋本ありな(2013)", "橋本ありな（2013）", "高瀬りな2020"])
@@ -22,3 +22,23 @@ def test_name_reading_slash_romaji_is_kept(value: str) -> None:
 
 def test_slash_inside_brackets_is_still_one_fragment() -> None:
     assert clean_actor_alias("星野(果奈(舞ワイフ)/Hoshino Kana)") is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("花野ひかり、星野ひかり", ["花野ひかり", "星野ひかり"]),
+        ("【重複】花野あゆみ＝星野綾", ["花野あゆみ", "星野綾"]),
+        ("花野りむ【登録重複】", ["花野りむ"]),
+        ("花野麗（星野麗）-", ["花野麗（星野麗）"]),
+        ("花野エリー（星野エリー、月野香）", ["花野エリー（星野エリー、月野香）"]),  # 括号里的「、」不是两个名字之间的
+        ("ジュリア・ロバーツ＝スミス", ["ジュリア・ロバーツ＝スミス"]),  # 外国人名里的「＝」是连字符
+        ("KAHO＝夏帆", ["KAHO＝夏帆"]),
+        ("花野、AAA-001", ["花野、AAA-001"]),  # 有一段不像名字: 不拆
+        ("花野、花野", ["花野"]),
+        ("花野あい、", ["花野あい"]),
+        ("", []),
+    ],
+)
+def test_joined_names_are_split_before_cleaning(value: str, expected: list[str]) -> None:
+    assert clean_actor_aliases(value) == expected

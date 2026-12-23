@@ -166,7 +166,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     ),
     RuleChange(
         id="PR375",
-        title="演员库里留着的占位生日也降精度; minnano 简介只取讲经历的区块",
+        title="占位生日降精度; minnano 简介只取讲经历的区块; 弱页面生日对得上时计票; 别名去标记、拆连写",
         effective_at=datetime(2026, 12, 23, 2, 25, 0, tzinfo=UTC),
         commit="",
         subject="actor",

@@ -26,6 +26,9 @@
    留下名字后重新清洗; 末尾悬着的「-」「、」等去掉; 括号里是「旧名」「デビュー時の名称」「仮」这类说明的去掉; 开头的【】标记 (``【重複】松下紗世``) 去掉. 读音不是别名: 别处单写读音的署名由读音所在页面另列, 与 sougouwiki 标题去读音同一口径.
    假名名字后的假名 (``ゆり（ゆりあ）``)、拉丁字母后的拉丁字母不当读音, 那多半是另一个写法.
 
+8. (fork) 一条里连写了几个名字 (``split_joined_alias``): 括号外的「、」两边都像名字时拆开 (``滝冬ひかり、巴ひかり``); 「＝」只在两边都有汉字时拆
+   (``若菜あゆみ＝椎名綾``), 片假名外国人名里的「＝」是连字符, 不拆. 先拆后清, 见 ``clean_actor_aliases``.
+
 保留: 单字艺名、``@LISA`` 这类带符号的名字、``あかね麗（二階堂麗）`` 这类括号里是另一个艺名的写法 (由 ``split_actor_aliases`` 拆)、
 ``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
 数字在第 5 条只认紧挨「vol / file / # / TV / 発禁」之类系列词的, 第 6 条再认「三个字以上的名字之后紧跟编号」.
@@ -34,7 +37,7 @@
 import re
 import unicodedata
 
-from .actor_name import _EAST_ASIAN_NAME_CHAR
+from .actor_name import _EAST_ASIAN_NAME_CHAR, split_outside_brackets
 from .placeholder import is_placeholder
 
 _FOOTNOTE = re.compile(r"\s*[*＊]\s*[0-9０-９]+\s*$")
@@ -77,6 +80,10 @@ _NOTE_GROUP = re.compile(
     r"(?:\s*仮名?\s*|[^（）()\[\]［］]*(?:名称|名義|旧名|別名|本名|芸名|表記))[）)\]］]$"
 )
 _LEADING_EDITOR = re.compile(r"^【[^【】]*】\s*(?P<rest>.+)$")
+# (fork) 第 8 条
+_EDITOR_MARK = re.compile(r"【[^【】]*】")
+_LIST_SEPARATOR = re.compile("、")
+_EQUALS = re.compile("[＝=]")
 
 
 def _balance(text: str) -> str:
@@ -116,14 +123,45 @@ RULE_TITLE = "5 作品标题"
 RULE_ANNOTATION = "6 注记"
 RULE_TITLE_MARKS = "6 作品名 / 伏字 / 留言"
 RULE_BRACKET_NOTE = "7 读音 / 说明 / 编辑标记"
+RULE_JOINED = "8 几个名字连写"
 #: (fork) 只改写、不丢名字的规则: 哪个站都没列过的别名行也按它们改写 (``handlers/actor_alias_clean.py::plan_alias_cleaning``).
-REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE})
+REWRITE_RULES = frozenset({RULE_FOOTNOTE, RULE_BRACKETS, RULE_BRACKET_NOTE, RULE_JOINED})
 #: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
 
 
 def clean_actor_alias(value: str) -> str | None:
     """一条别名 → 清洗后的别名; 判为垃圾时 ``None``. 幂等."""
     return _clean(value, [])
+
+
+def split_joined_alias(value: str) -> list[str]:
+    """(fork) 第 8 条: 连写的几个名字拆开; 不是连写时原样一条. 开头结尾的【】标记不影响判断, 留给清洗去掉."""
+    parts = [part.strip() for part in split_outside_brackets(value, _LIST_SEPARATOR)]
+    if len(parts) < 2 or not all(_looks_like_name(part) for part in parts):
+        parts = [value]
+    out: list[str] = []
+    for part in parts:
+        halves = [half.strip() for half in split_outside_brackets(part, _EQUALS)]
+        joined = len(halves) > 1 and all(_looks_like_name(half) and _HAN.search(half) for half in halves)
+        out.extend(halves if joined else [part])
+    return out
+
+
+def strip_editor_marks(name: str) -> str:
+    """(fork) 去掉名字里的【】编辑标记 (``平沢すず【登録重複】``); 整条只有标记时返回空串."""
+    return _EDITOR_MARK.sub("", name).strip()
+
+
+def _looks_like_name(part: str) -> bool:
+    """拆出来的一段能不能独立当名字: 去掉【】标记后两个字以上、含汉字或假名、没有数字."""
+    text = strip_editor_marks(part)
+    return len(text) >= 2 and _EAST_ASIAN_NAME_CHAR.search(text) is not None and not any(ch.isdigit() for ch in text)
+
+
+def clean_actor_aliases(value: str) -> list[str]:
+    """(fork) 页面给的一个名字 -> 可以写进别名的写法: 连写的先拆, 每段按 ``clean_actor_alias`` 清洗, 判为垃圾的不要."""
+    cleaned = (clean_actor_alias(part) for part in split_joined_alias(value))
+    return list(dict.fromkeys(name for name in cleaned if name))
 
 
 def explain_actor_alias(value: str) -> tuple[str | None, str | None]:

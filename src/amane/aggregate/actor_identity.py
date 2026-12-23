@@ -49,6 +49,7 @@ from ..crawlers import site_roles
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..enums import LIBRARY_SITE, SiteName
+from ..parsing.alias_clean import clean_actor_aliases  # (fork)
 from ..parsing.placeholder import is_placeholder
 from ..utils.dates import date_precision
 from ..utils.name_key import has_han_or_kana, match_key
@@ -1394,6 +1395,7 @@ def resolve_site_results(
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     weak = weak_sites(res, usable)
+    weak -= _birthday_agrees(weak, usable)  # (fork) 只管生日计票; 别名与外部编号仍按弱页面处理
     if "birthday" in {**(library or {}), **(stored or {})} or any(
         meta.birthday for site, meta in usable.items() if site not in PASSIVE_SITES
     ):
@@ -1536,6 +1538,25 @@ def weak_sites(res: Resolution, usable: Mapping[str, object]) -> set[str]:
     if not any(a.evidence is Evidence.CONFIRMED and site in usable for site, a in res.assessments.items()):
         return set()
     return {site for site in usable if res.assessments[site].evidence is Evidence.NONE} if usable else set()
+
+
+BIRTHDAY_SLIP_DAYS = 1
+"""(fork) 两站的生日相差不超过这么多天, 是同一个日期抄错或换时区错了一天, 不是两个人 (``_birthday_agrees``)."""
+
+
+def _birthday_agrees(weak: Collection[str], usable: Mapping[str, ActorMetadata]) -> set[str]:
+    """(fork) 弱页面里生日与某个作品核对通过的页面相同或只差 ``BIRTHDAY_SLIP_DAYS`` 天的站: 弱页面的生日不计票是怕写的是另一个人, 日期对得上就不是另一个人,
+    照常计票. 否则作品核对通过的只有抄录站 (javdatabase) 一家时, 它错开一天的日期会盖过原站与别的站一致的日期."""
+    checked = [meta.birthday for site, meta in usable.items() if site not in weak and site not in PASSIVE_SITES]
+    return {
+        site
+        for site in weak
+        if site not in PASSIVE_SITES
+        and any(
+            (gap := _birthday_gap_days(usable[site].birthday, other)) is not None and gap <= BIRTHDAY_SLIP_DAYS
+            for other in checked
+        )
+    }
 
 
 def _year(value: object) -> int | None:
@@ -2029,7 +2050,7 @@ def merge_actor_checked(
     # 生日与强来源差 5 年以上的页面的主名是另一个人的名字, 别的页面列着也不写 (她已证实名字的写法除外)
     for site in sites_profile:
         meta = kept[site]
-        for alias in ([meta.name] if meta.name else []) + list(meta.aliases):
+        for alias in [*clean_actor_aliases(meta.name or ""), *meta.aliases]:
             if alias in aliases or far_birthday_name(alias, resolution):
                 continue
             aliases.append(alias)
