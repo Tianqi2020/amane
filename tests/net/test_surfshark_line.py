@@ -96,9 +96,9 @@ async def test_connects_on_first_use_and_disconnects_when_idle(
     assert line.status().state == "idle" and mihomo.opened == []
     assert line.exits(SITE) == ()  # 第一次请求只触发连接, 不等待
     assert await _settled(line) == ["aa-one", "bb-two"]
-    assert mihomo.opened == [["aa-one", "bb-two", "cc-tri", "dd-for"]]  # 多连接两个备用
+    assert mihomo.opened == [["aa-one", "bb-two"]]
     assert mihomo.programs == [Path("mihomo")] and mihomo.keys == {(PRIVATE_KEY, "10.0.0.2")}
-    assert [n.state for n in line.status().nodes] == ["ready", "ready", "spare", "spare"]
+    assert [n.state for n in line.status().nodes] == ["ready", "ready"]
     clock.now += settings.idle_s + 1
     await _until(line, "idle")
     assert mihomo.running == 0
@@ -126,9 +126,9 @@ async def test_same_settings_keep_the_connection_and_changes_reconnect(make: Mak
 @pytest.mark.parametrize(
     ("mihomo", "ready"),
     [
-        pytest.param(FakeMihomo(dead=["aa-one"]), ["bb-two", "cc-tri"], id="不通的换成备用"),
+        pytest.param(FakeMihomo(dead=["aa-one"]), ["bb-two", "cc-tri"], id="不通的不用"),
         pytest.param(FakeMihomo(addresses={"aa-one": "same", "bb-two": "same"}), ["aa-one", "cc-tri"], id="同一个IP"),
-        pytest.param(FakeMihomo(dead=["aa-one", "bb-two", "cc-tri"]), ["dd-for"], id="只剩一个也用"),
+        pytest.param(FakeMihomo(dead=["aa-one", "bb-two"]), ["cc-tri"], id="只剩一个也用"),
         pytest.param(FakeMihomo(addresses={"aa-one": ""}), ["bb-two", "cc-tri"], id="没有返回IP"),
     ],
 )
@@ -136,7 +136,7 @@ async def test_only_working_nodes_with_distinct_addresses(
     make: Make, settings: LineSettings, mihomo: FakeMihomo, ready: list[str]
 ) -> None:
     line = make(mihomo)
-    line.configure(settings)
+    line.configure(replace(settings, count=3))
     assert await _settled(line) == ready
 
 
@@ -147,12 +147,12 @@ async def test_failure_is_reported_and_retried_later(make: Make, settings: LineS
     line.configure(settings)
     assert await _settled(line) == []
     status = line.status()
-    assert status.state == "failed" and status.problem == "4 个节点都连接不上" and status.retry_in_s == RETRY_S
+    assert status.state == "failed" and status.problem == "2 个节点都连接不上" and status.retry_in_s == RETRY_S
     assert _codes(line) == [] and len(mihomo.opened) == 1  # 等待期内有请求也不重连
     clock.now += RETRY_S + 1
     mihomo.dead.clear()
-    assert await _settled(line) == ["ee-fiv", "ff-six"]  # 刚才不通的先不再挑选
-    assert problems == ["4 个节点都连接不上", None]
+    assert await _settled(line) == ["cc-tri", "dd-for"]  # 刚才不通的先不再挑选
+    assert problems == ["2 个节点都连接不上", None]
 
 
 async def test_program_that_cannot_be_installed_is_reported(make: Make, settings: LineSettings) -> None:
@@ -176,7 +176,9 @@ async def test_program_that_quits_is_reported(make: Make, settings: LineSettings
     assert line.status().problem == "mihomo 意外退出" and line.exits(SITE) == ()
 
 
-async def test_silent_node_is_replaced_by_a_spare(make: Make, settings: LineSettings) -> None:
+async def test_silent_node_is_dropped_and_replaced_only_after_reconnecting(
+    make: Make, settings: LineSettings, clock: Clock
+) -> None:
     line = make(FakeMihomo())
     line.configure(settings)
     await _settled(line)
@@ -187,14 +189,15 @@ async def test_silent_node_is_replaced_by_a_spare(make: Make, settings: LineSett
     assert _codes(line) == ["aa-one", "bb-two"]
     for _ in range(LOST_AFTER - 1):
         line.silent("aa-one")
-    assert _codes(line) == ["bb-two", "cc-tri"]
-    assert [n.state for n in line.status().nodes] == ["lost", "ready", "ready", "spare"]
-    for code in ("bb-two", "cc-tri", "dd-for"):
-        for _ in range(LOST_AFTER):
-            line.silent(code)
+    assert _codes(line) == ["bb-two"]
+    assert [n.state for n in line.status().nodes] == ["lost", "ready"]
+    for _ in range(LOST_AFTER):
+        line.silent("bb-two")
     await _until(line, "failed")
     assert line.status().problem == "节点全部断线"
     line.silent("aa-one")  # 断开之后才失败的请求: 不报错
+    clock.now += RETRY_S + 1
+    assert await _settled(line) == ["cc-tri", "dd-for"]
 
 
 async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: LineSettings, clock: Clock) -> None:
@@ -207,7 +210,7 @@ async def test_barred_node_is_only_barred_on_that_site(make: Make, settings: Lin
     for _ in range(TRIAL_PASSES):
         line.answered(SITE, "bb-two")
     assert line.bar(SITE, "bb-two", "http_403") is True
-    assert _codes(line) == ["cc-tri", "dd-for"]
+    assert _codes(line) == []  # 不当场换别的节点
     assert _codes(line, "archive") == ["aa-one", "bb-two"]
     assert line.status().nodes[0].barred_sites == [SITE]
     line.configure(replace(settings, idle_s=2 * BARRED_S))  # 断开重连后仍然有效

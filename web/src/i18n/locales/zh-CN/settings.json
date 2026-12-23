@@ -4556,7 +4556,6 @@
       "failed": "连接不上",
       "retry": "{{minutes}} 分钟后重试",
       "nodeReady": "使用中",
-      "nodeSpare": "备用",
       "nodeLost": "已断线",
       "barred": "{{site}} 不用此节点",
       "paused": "{{host}} 整站暂停, 约 {{minutes}} 分钟后恢复"

@@ -4585,7 +4585,6 @@
       "failed": "Cannot connect",
       "retry": "Retries in {{minutes}} min",
       "nodeReady": "In use",
-      "nodeSpare": "Spare",
       "nodeLost": "Lost",
       "barred": "Not used for {{site}}",
       "paused": "{{host}} is paused, resumes in about {{minutes}} min"

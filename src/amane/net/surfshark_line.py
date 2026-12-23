@@ -3,6 +3,7 @@
 - 会话级对象 (挂在 ``ExitHealth`` 上), 热重载时保留; 设置有变才断开重连;
 - ``exits`` 由路由在每次请求时调用: 没有连接就在后台开始连接并先返回空, 请求照走原线路, 不等待;
 - ``idle_s`` 内没有请求就断开; 连接失败、mihomo 退出或节点全部断线时, ``RETRY_S`` 后有请求才再连;
+- 只连接 ``count`` 个. 断线或被拦的节点不当场换新的, 下次连接时才另选;
 - 哪个节点在哪个网站被拦也记在这里, 断开重连后仍然有效, 只在内存里.
 """
 
@@ -29,8 +30,6 @@ logger = structlog.get_logger()
 
 TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 """返回访问者的公网 IP: 既确认节点接通, 又用于核对各节点的 IP 互不相同."""
-SPARE = 2
-"""多连接几个备用: 有节点不通、断线或被某个网站拦截时顶上."""
 STAGGER_S = 1.0
 RETRY_S = 600.0
 CHECK_S = 5.0
@@ -44,7 +43,7 @@ TRIAL_PASSES = 3
 """一个节点在一个网站上成功这么多次才算试用通过."""
 
 type LineState = Literal["off", "idle", "connecting", "running", "failed"]
-type NodeState = Literal["ready", "spare", "lost"]
+type NodeState = Literal["ready", "lost"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +155,7 @@ class NodeLine:
             await asyncio.gather(task, return_exceptions=True)
 
     def exits(self, site: str) -> tuple[ExitSpec, ...]:
-        """``site`` 现在可以使用的节点, 最多 ``count`` 个. 没有连接时在后台开始连接, 这次先返回空."""
+        """``site`` 现在可以使用的节点. 没有连接时在后台开始连接, 这次先返回空."""
         settings = self._settings
         if settings is None:
             return ()
@@ -166,8 +165,7 @@ class NodeLine:
             if now >= self._retry_at:
                 self._task = asyncio.create_task(self._run(settings), name="surfshark-nodes")
             return ()
-        usable = [n.spec for n in self._nodes.values() if n.failures < LOST_AFTER and not self._is_barred(site, n)]
-        return tuple(usable[: settings.count])
+        return tuple(n.spec for n in self._nodes.values() if n.failures < LOST_AFTER and not self._is_barred(site, n))
 
     async def _run(self, settings: LineSettings) -> None:
         try:
@@ -214,7 +212,7 @@ class NodeLine:
         skip = settings.skip | self._dead.keys() | {code for _, code in self._barred}
         nodes = choose_nodes(
             await self._catalog.nodes(),
-            settings.count + SPARE,
+            settings.count,
             skip=skip,
             prefer=(*settings.prefer, *self._last_used),
         )
@@ -301,13 +299,9 @@ class NodeLine:
         elif self._problem is not None:
             state = "failed"
         rows: list[NodeStatus] = []
-        active = 0
+        now = self._clock()
         for code, node in self._nodes.items():
-            node_state: NodeState = "lost"
-            if node.failures < LOST_AFTER:
-                node_state = "ready" if active < settings.count else "spare"
-                active += 1
-            now = self._clock()
+            node_state: NodeState = "ready" if node.failures < LOST_AFTER else "lost"
             barred = sorted(site for (site, c), until in self._barred.items() if c == code and until > now)
             rows.append(NodeStatus(code, node.info.country_code, node.info.city, node_state, barred))
         return LineStatus(state, self._problem, retry_in, self._catalog.problem, rows)

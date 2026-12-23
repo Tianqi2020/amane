@@ -18,7 +18,6 @@ const LINE_STATE = {
 
 const NODE_STATE = {
   ready: { tone: "success", label: "surfshark.status.nodeReady" },
-  spare: { tone: "neutral", label: "surfshark.status.nodeSpare" },
   lost: { tone: "danger", label: "surfshark.status.nodeLost" },
 } as const satisfies Record<NodeItem["state"], { tone: StatusTone; label: string }>;
 

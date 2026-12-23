@@ -59,10 +59,15 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
+def _is_real_page(text: str) -> bool:
+    """有搜索结果页或演员页的标记; 没有结果的搜索页也有."""
+    return any(marker in text for marker in _REAL_PAGE_MARKERS)
+
+
 def is_challenge_page(text: str) -> bool:
     """站点 (或前置防护) 的「One moment, please...」质询页: 200 应答、没有搜索结果 / 演员页的任何标记. 部分出口会被质询 (直连与另一些出口正常),
     它不是「站内没有」, 当成没有会把存量演员永远记成没资料."""
-    return bool(_CHALLENGE.search(text)) and not any(marker in text for marker in _REAL_PAGE_MARKERS)
+    return bool(_CHALLENGE.search(text)) and not _is_real_page(text)
 
 
 def search_cards(text: str) -> list[tuple[str, str]]:
@@ -177,9 +182,9 @@ class AvLeagueActorCrawler(ActorCrawler):
         )
 
     async def _get(self, url: str) -> str | None:
-        """取页; 404 / 410 是「站内没有」(``None``), 其它失败冒泡. Surfshark 节点遇到质询页时回到原线路重取一次."""
+        """取页; 404 / 410 是「站内没有」(``None``), 其它失败冒泡. (fork) Surfshark 节点取到的不是正常页面 (质询页或认不出的页面) 时回到原线路重取一次."""
         text = await self._get_once(url)
-        if text is not None and is_challenge_page(text) and challenged_on_node(HOST):
+        if text is not None and not _is_real_page(text) and challenged_on_node(HOST):
             with original_route():
                 text = await self._get_once(url)
         if text is not None and is_challenge_page(text):

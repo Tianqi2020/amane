@@ -69,8 +69,8 @@ class NodeItem(BaseModel):
     """节点短名, 如 ``us-bos``."""
     country_code: str
     city: str
-    state: Literal["ready", "spare", "lost"]
-    """使用中 / 备用 / 已断线."""
+    state: Literal["ready", "lost"]
+    """使用中 / 已断线."""
     barred_sites: list[NodeSite]
     """一天内不再用这个节点访问的网站 (被拦过)."""
 
@@ -91,10 +91,10 @@ class ExitStatusResponse(BaseModel):
     buckets: list[BucketStatusItem]
     rate_headers: list[RateHeaderItem] = []
     """各站点最近的响应头限速数值 (只列带了这些头的桶), 最近见到的在前."""
+    """排队多的在前; 24 小时内没发过、现在也没人排队的桶不列."""
     surfshark: NodeLineItem = NodeLineItem(state="off")
     paused: dict[str, float] = {}
-    """正在整站暂停的主机 -> 剩余秒数."""
-    """排队多的在前; 24 小时内没发过、现在也没人排队的桶不列."""
+    """(fork) 正在整站暂停的主机 -> 剩余秒数."""
 
 
 @router.get("")

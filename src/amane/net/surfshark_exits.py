@@ -4,7 +4,7 @@
 
 - 请求在原线路和节点之间分配, 每个 IP 各按站点设置限速, 合计另受 ``total_multiple`` 限制;
 - 任何线路收到 429、已试用通过的节点收到 403、原线路连续收到 403: 整站暂停, 不换线路;
-- 节点遇到人机验证、试用期内收到 403: 该节点一天内不再用于这个网站, 请求回到原线路;
+- 节点收到 429 或 403、遇到人机验证: 该节点一天内不再用于这个网站; 没有整站暂停时, 当次请求回到原线路;
 - 一个请求离开节点之后只走原线路, 不再换到别的节点.
 """
 
@@ -108,9 +108,11 @@ class NodeLease(ExitLease):
         challenged: bool = False,
         fingerprint_trial: bool = False,
     ) -> bool:
-        if status == 429 and not self.pinned and not owns_429:
-            self.router.pause_site(self.host, retry_after)
-            return True
+        if status == 429:  # 节点的 IP 有很多人共用, 次数可能已被别人用完: 暂停结束后也不再用它, 否则会反复整站暂停
+            self.bar("http_429")
+            if not self.pinned and not owns_429:
+                self.router.pause_site(self.host, retry_after)
+                return True
         node = self.spec.node
         if node is None:
             switched = super().failed(

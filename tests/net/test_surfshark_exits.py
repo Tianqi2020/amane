@@ -14,7 +14,7 @@ from amane.config import HotSettings
 from amane.crawlers import archive
 from amane.crawlers.actor.sites import av_league
 from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler
-from amane.crawlers.archive import find_snapshot
+from amane.crawlers.archive import find_snapshot, find_snapshots_cdx
 from amane.crawlers.http import HttpClient
 from amane.net.errors import RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
@@ -227,6 +227,7 @@ class TestBlocked:
     @pytest.mark.parametrize(
         ("blocked", "reply", "pause"),
         [
+            # 节点被拦时除了整站暂停, 该节点之后也不再使用
             pytest.param(GLOBAL, _StubResponse(status=429), PAUSE_LADDER[0], id="原线路429"),
             pytest.param(AA, _StubResponse(status=429), PAUSE_LADDER[0], id="节点429"),
             pytest.param(AA, _StubResponse(status=429, headers={"Retry-After": "90"}), 90, id="按站点给的时间"),
@@ -249,6 +250,7 @@ class TestBlocked:
         assert err.value.http_status == 429 and err.value.failure is not None
         assert err.value.failure.retry_after == pytest.approx(pause, abs=3)
         assert len(session.calls) == sent
+        assert _barred(rig) == ({"aa-one": ["av_league"]} if blocked == AA else {})
         rig.clock.now += pause + 1
         assert (await client.request("GET", URL)).status_code == 200
 
@@ -266,7 +268,7 @@ class TestBlocked:
                 rig.clock.now += 1
         assert rig.health.paused_hosts()
 
-    async def test_unreachable_node_falls_back_and_is_replaced_by_a_spare(self, rig: Rig) -> None:
+    async def test_unreachable_node_falls_back_and_is_dropped(self, rig: Rig) -> None:
         broken: list[_StubResponse | Exception] = [CurlError("CONNECT tunnel failed, response 502", 56)] * LOST_AFTER
         session = ByProxy({AA: broken})
         client = await rig.client(session)
@@ -274,16 +276,16 @@ class TestBlocked:
             assert (await client.request("GET", URL)).status_code == 200
             rig.clock.now += 1
         assert session.proxies.count(AA) == LOST_AFTER
-        assert FakeMihomo.url("cc-tri") in session.proxies
         for index, proxy in enumerate(session.proxies):
             if proxy == AA:
                 assert session.proxies[index + 1] == GLOBAL
 
-    async def test_challenge_page_with_status_200_is_retried_on_the_original_route(
-        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("text", ["<title>One moment, please...</title>", "<title>Checking</title>"])
+    async def test_unusable_page_with_status_200_is_retried_on_the_original_route(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch, text: str
     ) -> None:
         monkeypatch.setattr(av_league, "MIN_INTERVAL", 0)
-        page = Page("<title>One moment, please...</title>")
+        page = Page(text)
         session = ByProxy({AA: [page]})
         client = await rig.client(session)
         crawler = AvLeagueActorCrawler(HttpClient(web=client))
@@ -291,7 +293,7 @@ class TestBlocked:
         rig.clock.now += 1
         assert await crawler.fetch("葵つかさ") is None
         assert session.proxies == [GLOBAL, AA, GLOBAL] and _barred(rig) == {"aa-one": ["av_league"]}
-        session.replies[GLOBAL] = [page]
+        session.replies[GLOBAL] = [Page("<title>One moment, please...</title>")]
         session.replies[BB] = [page]
         rig.clock.now += 1
         with pytest.raises(SourceError):  # 原线路也要验证: 按原来的办法处理, 不再换节点
@@ -314,6 +316,23 @@ async def test_archive_429_pauses_both_archive_hosts_without_switching(
     with pytest.raises(SourceError):
         await find_snapshot(http, "https://www.example.com/b")
     assert len(session.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_archive_429_on_a_node_also_drops_the_node(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(archive, "ARCHIVE_MIN_INTERVAL", 0.0)
+    session = ByProxy({AA: [_StubResponse(status=429)]})
+    client = await rig.client(session, rig.hot(surfshark={"sites": ["archive"]}), site="archive")
+    router = client.exit_router
+    assert router is not None
+    with pytest.raises(RequestError) as err:
+        for _ in range(len(CODES)):
+            await find_snapshots_cdx(HttpClient(web=client), "https://www.example.com/a")
+    assert err.value.http_status == 429 and session.proxies[-1] == AA
+    assert _barred(rig) == {"aa-one": ["archive"]} and "web.archive.org" in rig.health.paused_hosts()
+    rig.clock.now += PAUSE_LADDER[0] + 1
+    plan = router.plan_for("web.archive.org")
+    assert plan is not None and AA not in [e.proxy for e in plan.exits]
 
 
 @pytest.mark.parametrize(
