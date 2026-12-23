@@ -1,0 +1,172 @@
+"""取回: 把用户挑的那一份从 115 下载到本机, 解开, 放进设置里的文件夹 (``cloud115.fetch_folder``).
+
+- 先下到临时文件夹, 全部解开、核对过才一次放过去, 片库不会看到半截文件.
+- 我们自己打的包用登记的钥匙开, 按包里的 ``SHA1SUMS`` 核对; 别人打的压缩包逐个试设置里用过的密码.
+- 115 上的那一份不动. 取回的文件的 SHA-1 与来源记进 ``plan``, 以后弃置上传时靠它认出来源 (``source.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ...db.cloud115_models import Cloud115JobProblem, Cloud115OriginalProblem, Cloud115OriginalStatus
+from ...library.rar import RarError
+from ...media.packs import in_thread, unpack
+from ..budget import space_needed
+from ..repack.fetching import download_parts, open_parts
+from ..repack.inspect import OriginalTrouble, check_numbers
+from ..repack.originals import Cloud115Packing
+from .copies import chosen_copies
+from .local import all_there, check_room, film_files, film_folder, place, targets_of
+from .records import JobFile, JobTrouble, JobWaits, ensure_free, plan_of
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ...db.cloud115_models import Cloud115Job
+    from .copies import CloudCopy
+    from .local import Placed
+    from .records import JobContext
+
+_GB = 1024**3
+_REPACKING_AGAIN_MIN = 10
+_PROBLEMS = {
+    Cloud115OriginalProblem.BAD_DOWNLOAD: Cloud115JobProblem.GONE,
+    Cloud115OriginalProblem.WRONG_PASSWORD: Cloud115JobProblem.WRONG_PASSWORD,
+    Cloud115OriginalProblem.NUMBER_MISMATCH: Cloud115JobProblem.NUMBER_MISMATCH,
+}
+"""没列出的都是压缩包本身的问题."""
+
+
+def job_trouble(trouble: OriginalTrouble) -> JobTrouble:
+    return JobTrouble(_PROBLEMS.get(trouble.problem, Cloud115JobProblem.BAD_ARCHIVE), trouble.detail)
+
+
+async def fetch_copies(job: Cloud115Job, ctx: JobContext) -> None:
+    try:
+        await _fetch(job, ctx)
+    except OriginalTrouble as trouble:
+        raise job_trouble(trouble) from None
+
+
+async def fetch_root(ctx: JobContext) -> Path:
+    """设置里放取回影片的文件夹."""
+    chosen = ctx.hot.cloud115.fetch_folder
+    if not chosen:
+        raise JobTrouble(
+            Cloud115JobProblem.NO_FOLDER, "还没设置取回的影片放在哪: 先在「设置 → 115 网盘」里选一个文件夹"
+        )
+    root = Path(chosen)
+    if not root.is_absolute() or not await asyncio.to_thread(root.is_dir):
+        raise JobTrouble(Cloud115JobProblem.NO_FOLDER, f"放取回影片的文件夹不存在: {chosen}")
+    return root
+
+
+async def _fetch(job: Cloud115Job, ctx: JobContext) -> None:
+    assert job.id is not None
+    await ensure_free(ctx.repo, job.number)
+    root = await fetch_root(ctx)
+    if placed := plan_of(job).files:
+        if await asyncio.to_thread(all_there, placed):  # 上次放完了, 没来得及记完成
+            return
+        await asyncio.to_thread(shutil.rmtree, ctx.work, ignore_errors=True)  # 只放了一部分: 剩下的不全, 重新下
+    copies = await _choose(job, ctx)
+    size = sum(copy.size for copy in copies)
+    await ctx.repo.cloud115_change_job(job.id, size=size)
+    need = space_needed(size, unpacked=all(copy.packing is Cloud115Packing.BARE for copy in copies))
+    if need > ctx.space.limit:
+        raise JobTrouble(
+            Cloud115JobProblem.NO_SPACE,
+            f"要占 {need / _GB:.0f} GB 临时空间, 最多能用 {ctx.space.limit / _GB:.0f} GB: 可以在设置里换临时文件夹或调大上限",
+        )
+    await asyncio.to_thread(check_room, root, ctx.work, size)
+    async with ctx.space.reserve(need, first=True):
+        files: list[Placed] = []
+        for index, copy in enumerate(copies, start=1):
+            files += await _get(job, ctx, copy, ctx.work / str(index))
+        targets = targets_of(files, film_folder(root, job.number, job.variant))
+        await _note(job, ctx, copies, files, targets)  # 放完再记的话, 中间断了就不知道放过哪些
+        await ensure_free(ctx.repo, job.number)
+        cancel = threading.Event()
+        async with ctx.disk:
+            await in_thread(cancel, place, files, targets, cancel=cancel)
+
+
+async def _note(
+    job: Cloud115Job, ctx: JobContext, copies: Sequence[CloudCopy], files: Sequence[Placed], targets: Sequence[Path]
+) -> None:
+    assert job.id is not None
+    first = copies[0]
+    plan = plan_of(job).model_copy(
+        update={
+            "files": [
+                JobFile(name=target.name, size=item.size, sha1=item.sha1, local_path=str(target))
+                for item, target in zip(files, targets, strict=True)
+            ],
+            "version": first.version.name if first.version is not None else None,
+            "transcoded": first.transcoded,
+            "verified": all(copy.verified for copy in copies),
+        }
+    )
+    await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
+
+
+async def _choose(job: Cloud115Job, ctx: JobContext) -> list[CloudCopy]:
+    wanted = plan_of(job).copies
+    copies = await chosen_copies(ctx.repo, ctx.hot.cloud115, job.match_key, wanted)
+    if len(copies) < len(wanted) or not copies:
+        raise JobTrouble(Cloud115JobProblem.GONE, "115 的索引里找不到这一份了: 重新盘点后再挑")
+    for copy in copies:
+        if copy.missing:
+            raise JobTrouble(
+                Cloud115JobProblem.BAD_ARCHIVE, f"分卷不全: 第 {'、'.join(map(str, copy.missing))} 卷缺失或重复"
+            )
+        if copy.original is not None and copy.original.status == Cloud115OriginalStatus.WORKING:
+            raise JobWaits(Cloud115JobProblem.BUSY, "后台正在重新打包这一份", minutes=_REPACKING_AGAIN_MIN)
+    return copies
+
+
+async def _get(job: Cloud115Job, ctx: JobContext, copy: CloudCopy, folder: Path) -> list[Placed]:
+    """下载、解开一份, 返回要放的文件. 上次已经解开的直接用."""
+    files = folder / "files"
+    if not await asyncio.to_thread(files.is_dir):
+        await _unpack(ctx, copy, folder, files)
+    cancel = threading.Event()
+    async with ctx.disk:
+        found = await in_thread(cancel, film_files, files, job.number, copy.cd, ctx.classifier, cancel=cancel)
+    names = [str(path.relative_to(files)) for path in (item.source for item in found)]
+    await ensure_free(ctx.repo, job.number, names)
+    if not copy.files[0].manual_number:  # 用户亲手填过番号的听用户的
+        check_numbers(names, job.number, ctx.classifier.video_extensions)
+    return found
+
+
+async def _unpack(ctx: JobContext, copy: CloudCopy, folder: Path, files: Path) -> None:
+    old, part = folder / "old", folder / "files.part"
+    downloaded = await download_parts(ctx.courier, copy.files, copy.packing, old, sleep=ctx.sleep)
+    if copy.packing is Cloud115Packing.BARE:
+        await asyncio.to_thread(old.replace, files)
+        return
+    await asyncio.to_thread(shutil.rmtree, part, ignore_errors=True)
+    async with ctx.disk:
+        await asyncio.to_thread(part.mkdir)
+        if copy.key is None:
+            await open_parts(copy.packing, downloaded[0], part, config=ctx.hot.discard, read_headers=ctx.read_headers)
+        else:
+            try:
+                await unpack(
+                    ctx.hot.discard,
+                    downloaded[0],
+                    part,
+                    key_id=copy.key.key_id,
+                    password_id=copy.key.password_id,
+                    require_sums=True,
+                )
+            except RarError as exc:
+                raise JobTrouble(Cloud115JobProblem.BAD_ARCHIVE, f"{copy.files[0].name}: {exc}") from exc
+        await asyncio.to_thread(part.replace, files)
+    await asyncio.to_thread(shutil.rmtree, old, ignore_errors=True)

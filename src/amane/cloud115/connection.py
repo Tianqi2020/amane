@@ -20,6 +20,7 @@ from ..net.mihomo_program import ensure_mihomo
 from ..net.surfshark import NodeCatalog
 from ..net.surfshark_city import surfshark_city
 from .api import LoginLost
+from .budget import SpaceBudget
 from .password_login import has_credentials, relogin
 from .session_store import load_session
 from .transfer.api import TransferApi
@@ -62,6 +63,8 @@ class Connection:
     closers: list[AsyncSession[Any]] = field(default_factory=list)
     remote: asyncio.Lock = field(default_factory=asyncio.Lock)
     """列目录、建文件夹、移动、删除一次一个: 同时建同名文件夹会撞."""
+    space: SpaceBudget = field(default_factory=lambda: SpaceBudget(0))
+    """本机临时文件夹的名额, 各种传输合用. 上限由每一轮开始时按硬盘剩余填 (``stops.local_limit``)."""
 
     async def close(self) -> None:
         for http in self.closers:

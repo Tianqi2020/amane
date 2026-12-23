@@ -25,13 +25,16 @@ from ..api import Cloud115Error, LoginLost, Unreachable, stop_reason
 from ..classify import Classifier, match_key
 from ..connection import NotLoggedIn, connection_settings
 from ..holds import HoldsUnavailable
+from ..rar_headers import read_rar
 from ..repack.table import FilmFolders
 from ..scope import Scope
 from ..session_store import clear_session
-from ..stops import Cloud115PauseReason, NotReady, check_rar, work_folder
+from ..stops import TRANSFER_FOLDER, Cloud115PauseReason, NotReady, check_rar, local_limit, work_folder
 from ..transfer.slots import Lane
+from .fetch import fetch_copies
 from .pack_upload import upload_packs
 from .records import JobContext, JobDropped, JobTrouble, JobWaits
+from .undiscard import fetch_packs
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
     from ...db.models import Metadata
     from ...db.repository import Repository
     from ..connection import ConnectionHub, Lease
+    from ..rar_headers import HeaderReader
     from ..transfer.courier import Courier
     from .records import JobWorker
 
@@ -49,16 +53,20 @@ logger = structlog.get_logger()
 _POLL_S = 60.0
 _LOOK_EVERY_S = 5.0
 _OFFLINE_WAIT_S = 600.0
+_GB = 1024**3
 _PARALLEL = 5
 """同时做几件. 真正同时传几个文件由传输名额管."""
 _ORDER = (Cloud115JobKind.UNDISCARD, Cloud115JobKind.FETCH, Cloud115JobKind.UPLOAD)
 _LANES = {Cloud115JobKind.UPLOAD: Lane.PACKS}
 """没列出的是用户点的, 最先."""
-WORK_FOLDER = "amane-transfer"
 _ALERT = "cloud115_transfer_stopped"
 """告警的类别与键, 参数同 ``cloud115_repack_stopped``."""
 
-WORKERS: Mapping[Cloud115JobKind, JobWorker] = {Cloud115JobKind.UPLOAD: upload_packs}
+WORKERS: Mapping[Cloud115JobKind, JobWorker] = {
+    Cloud115JobKind.UNDISCARD: fetch_packs,
+    Cloud115JobKind.FETCH: fetch_copies,
+    Cloud115JobKind.UPLOAD: upload_packs,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +89,7 @@ class JobService:
         *,
         alerts: AlertBoard | None = None,
         workers: Mapping[Cloud115JobKind, JobWorker] = WORKERS,
+        read_headers: HeaderReader = read_rar,
         poll: float = _POLL_S,
         look_every: float = _LOOK_EVERY_S,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -91,6 +100,7 @@ class JobService:
         self._hub = hub
         self._alerts = alerts
         self._workers = workers
+        self._read_headers = read_headers
         self._poll = poll
         self._look_every = look_every
         self._sleep = sleep
@@ -235,7 +245,7 @@ class JobService:
         if latest is None or latest.id is None or not latest.completed or await self._next() is None:
             return
         check_rar(self._hot())
-        work = await work_folder(self._repo, self._hot(), self._data_dir, WORK_FOLDER)
+        work = await work_folder(self._repo, self._hot(), self._data_dir, TRANSFER_FOLDER)
         if self._hub.quieted:
             return
         self._round = asyncio.create_task(self._run_round(latest.id, work))
@@ -273,6 +283,8 @@ class JobService:
         hot = self._hot()
         fixed = (hot.cloud115, connection_settings(hot))
         folders = FilmFolders(self._repo, hot.cloud115)
+        space, disk = lease.connection.space, asyncio.Lock()
+        space.limit = await asyncio.to_thread(local_limit, work, hot.cloud115.repack_max_gb * _GB)
         try:
             while True:
                 now = self._hot()
@@ -293,6 +305,9 @@ class JobService:
                         folders=folders,
                         scan_id=scan_id,
                         work=work / str(job.id),
+                        space=space,
+                        disk=disk,
+                        read_headers=self._read_headers,
                         sleep=self._sleep,
                     )
                     self._running[job.id] = (asyncio.create_task(self._run_job(job, ctx)), courier)
@@ -348,7 +363,7 @@ class JobService:
 
     async def _drop_files(self, job_id: int) -> None:
         with suppress(NotReady):  # 临时文件夹已经不在
-            work = await work_folder(self._repo, self._hot(), self._data_dir, WORK_FOLDER)
+            work = await work_folder(self._repo, self._hot(), self._data_dir, TRANSFER_FOLDER)
             await asyncio.to_thread(shutil.rmtree, work / str(job_id), ignore_errors=True)
 
     # --- 停下 ---

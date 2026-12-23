@@ -2,7 +2,7 @@
 
 本机的多半是由原档转码来的. 按下面的次序定, 定不了就是「来源待定」, 由用户在「来源」页选:
 
-1. 从 115 取回来的: 来源沿用取回的那一份; SHA-1 没变的是原版, 变了的是转码后的.
+1. 从 115 取回来的: 来源沿用取回的那一份; SHA-1 没变的照取回时那样, 变了的是转码后的.
 2. 115 上这个番号的原档只有一种来源, 且时长不矛盾: 由它转码来的.
 """
 
@@ -54,7 +54,7 @@ async def provenance(
         present = set(await sums())
         same = next((plan for plan in fetched if present & {item.sha1 for item in plan.files if item.sha1}), None)
         plan = same or fetched[0]
-        return settled(plan.version, transcoded=same is None, verified=plan.verified)
+        return settled(plan.version, transcoded=same is None or plan.transcoded, verified=plan.verified)
     originals = [row for row in await repo.cloud115_film_originals(match_key) if row.version != SUBTITLE]
     names = {row.version for row in originals}
     if len(names) != 1:

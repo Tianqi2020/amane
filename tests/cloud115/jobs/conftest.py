@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest_asyncio
 
+from amane.config import HotSettings
 from amane.config.manager import DiscardConfig, DiscardKey
 
 from ...handlers.test_discard_internal import _discard, _film
@@ -54,6 +55,20 @@ class Film:
     def local(self) -> set[str]:
         root = self.case.root
         return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+
+@pytest_asyncio.fixture
+async def bench(repo: Repository, tmp_path: Path, fake_rar: str, holds_ready: None) -> AsyncGenerator[JobBench]:
+    """空片库, 设好了钥匙与取回文件夹 ``tmp_path/取回``."""
+    data_dir, home = tmp_path / "bench", tmp_path / "取回"
+    data_dir.mkdir()
+    home.mkdir()
+    discard = DiscardConfig(rar_path=fake_rar, password=KEY.password, keys=[KEY], recovery_percent=0)
+    made = JobBench(repo, HotSettings(discard=discard), data_dir)
+    made.change(fetch_folder=str(home))
+    made.cloud.add("/片/")
+    yield made
+    await made.service.aclose()
 
 
 @pytest_asyncio.fixture

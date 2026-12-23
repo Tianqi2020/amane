@@ -10,24 +10,25 @@ from amane.app.alerts import AlertBoard
 from amane.cloud115.api import Cloud115LoginApp, Session
 from amane.cloud115.classify import Classifier, match_key
 from amane.cloud115.connection import Connection, ConnectionHub
-from amane.cloud115.jobs.service import JobService
+from amane.cloud115.jobs.records import JobPlan
+from amane.cloud115.jobs.service import WORKERS, JobService
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
 from amane.cloud115.session_store import save_session
 from amane.cloud115.transfer.courier import TransferSlots
-from amane.db.cloud115_models import Cloud115JobStatus
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.discard import DiscardRecord
 
 from ..fake import FakeCloud115
-from ..repack.bench import CONFIG, DiskCourier
+from ..repack.bench import CONFIG, DiskCourier, headers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
+    from amane.cloud115.jobs.records import JobWorker
     from amane.config import HotSettings
     from amane.config.manager import Cloud115Config
-    from amane.db.cloud115_models import Cloud115Job
     from amane.db.models import DiscardPack
     from amane.db.repository import Repository
 
@@ -46,7 +47,7 @@ class JobBench:
         self.hub = ConnectionHub(lambda: self.hot, data_dir, connect=self._connect)
         self.service = self.make()
 
-    def make(self) -> JobService:
+    def make(self, workers: Mapping[Cloud115JobKind, JobWorker] = WORKERS) -> JobService:
         async def sleep(_seconds: float) -> None:
             await asyncio.sleep(0)
 
@@ -56,6 +57,8 @@ class JobBench:
             self.data_dir,
             self.hub,
             alerts=self.alerts,
+            workers=workers,
+            read_headers=headers,
             poll=0.01,
             look_every=0.01,
             sleep=sleep,
@@ -83,6 +86,15 @@ class JobBench:
         assert film is not None
         job = await self.service.add_upload(film)
         return await self.settled(job)
+
+    async def fetch(self, number: str, *ids: str) -> Cloud115Job:
+        """取回 115 上的这几份, 等它做完或停下."""
+        return await self.settled(await self.queue_fetch(number, *ids))
+
+    async def queue_fetch(self, number: str, *ids: str) -> Cloud115Job:
+        plan = JobPlan(copies=list(ids)).model_dump(mode="json")
+        job = Cloud115Job(kind=Cloud115JobKind.FETCH, number=number, match_key=match_key(number), plan=plan)
+        return await self.service.add(job)
 
     async def settled(self, job: Cloud115Job) -> Cloud115Job:
         assert job.id is not None

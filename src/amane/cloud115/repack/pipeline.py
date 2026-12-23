@@ -28,19 +28,18 @@ from ...db.cloud115_models import (
 from ...db.holds import ProcessingHeld, paths_touch_holds
 from ...db.repos.cloud115 import FileRow
 from ...library.pack_io import MEDIA_NAME
-from ...library.rar import RarError, locate_rar
+from ...library.rar import RarError
 from ...media.packs import PackJob, in_thread, pack_files
 from ...parsing import frame_rate_label
-from ..api import Cloud115Error, LoginLost, Throttled, Unreachable
 from ..apply import Applier, StepRefused
+from ..budget import space_needed
 from ..classify import match_key
 from ..holds import film_holds
 from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
-from ..rar_headers import RarHeaderError, RarListing, read_rar
+from ..rar_headers import RarHeaderError, read_rar
 from ..staging import Staging
-from ..transfer.download import run_together
-from .budget import space_needed
+from .fetching import blamed, download_parts, has_size, open_parts
 from .inspect import (
     MANIFEST_NAME,
     MD5_NAME,
@@ -57,9 +56,8 @@ from .inspect import (
     media_listing,
     read_file,
 )
-from .originals import Cloud115Packing, local_name, pack_name, resolution_label
+from .originals import Cloud115Packing, pack_name, resolution_label
 from .records import contents_of, sources_of
-from .unpack import unpack_rar, unpack_zip
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Generator, Sequence
@@ -68,10 +66,11 @@ if TYPE_CHECKING:
     from ...db.cloud115_models import Cloud115Original
     from ...db.repository import Repository
     from ..api import Cloud115Api
+    from ..budget import Share, SpaceBudget
     from ..classify import Classifier
+    from ..rar_headers import HeaderReader
     from ..scope import Scope
     from ..transfer.courier import Courier
-    from .budget import Share, SpaceBudget
     from .inspect import DurationRule
     from .records import PackedFile, SourceFile
 
@@ -79,9 +78,6 @@ logger = structlog.get_logger()
 
 MAX_PACK_BYTES = 115 * 1024**3
 """115 收的单个文件的上限."""
-_TRIES = 3
-_VOLUMES = 3
-"""一份的分卷同时下几个: 115 限制每个文件的连接数, 只下一个占不满下载名额."""
 
 ACCEPTABLE = (
     Cloud115OriginalProblem.NO_VIDEO,
@@ -97,9 +93,6 @@ def batch_of(original_id: int) -> int:
     return -original_id
 
 
-type HeaderReader = Callable[[Callable[[int, int], Awaitable[bytes]], int], Awaitable[RarListing]]
-
-
 @dataclass(frozen=True, slots=True)
 class RepackSetup:
     """一次运行里不变的设置."""
@@ -112,17 +105,6 @@ class RepackSetup:
     scan_id: int
     work: Path
     """本机临时文件夹."""
-
-
-@contextmanager
-def _blamed(problem: Cloud115OriginalProblem) -> Generator[None]:
-    """115 拒绝了这一份的某一步 (不是登录、风控、断网): 记成这一份的问题."""
-    try:
-        yield
-    except LoginLost, Throttled, Unreachable:
-        raise
-    except Cloud115Error as exc:
-        raise OriginalTrouble(problem, str(exc)) from None
 
 
 @contextmanager
@@ -234,7 +216,7 @@ class Repacker:
         with _tolerating(row):
             await self._check_not_packed(row, packing)
         pack = self._folder(row.id) / "new" / row.pack_name if row.pack_name else None
-        ready = pack is not None and row.step == Cloud115OriginalStep.PACKED and await _has_size(pack, row.pack_size)
+        ready = pack is not None and row.step == Cloud115OriginalStep.PACKED and await has_size(pack, row.pack_size)
         if row.status != Cloud115OriginalStatus.WORKING:
             row = await self._repo.cloud115_change_original(row.id, status=Cloud115OriginalStatus.WORKING)
         if ready:
@@ -278,7 +260,7 @@ class Repacker:
                 return await self._courier.read(source, start, length)
 
             try:
-                with _blamed(Cloud115OriginalProblem.BAD_DOWNLOAD):
+                with blamed(Cloud115OriginalProblem.BAD_DOWNLOAD):
                     listing = await self._read_headers(read, source.size)
             except RarHeaderError as exc:
                 raise OriginalTrouble(Cloud115OriginalProblem.BAD_ARCHIVE, f"{source.name}: {exc}") from None
@@ -330,17 +312,7 @@ class Repacker:
         part = folder / "files.part"
         await asyncio.to_thread(shutil.rmtree, part, ignore_errors=True)
         old = folder / "old"
-        sources = sources_of(row)
-        targets = [
-            old / (source.name if packing is Cloud115Packing.BARE else local_name(source.name)) for source in sources
-        ]
-        together = asyncio.Semaphore(_VOLUMES)
-
-        async def fetch(source: SourceFile, target: Path) -> None:
-            async with together:
-                await self._download(source, target)
-
-        await run_together(fetch(source, target) for source, target in zip(sources, targets, strict=True))
+        targets = await download_parts(self._courier, sources_of(row), packing, old, sleep=self._sleep)
         await self._repo.cloud115_change_original(row.id, step=Cloud115OriginalStep.DOWNLOADED)
         if packing is Cloud115Packing.BARE:
             await asyncio.to_thread(check_written_names, old)
@@ -348,46 +320,9 @@ class Repacker:
             return
         async with self._disk:
             await asyncio.to_thread(part.mkdir)
-            stop = threading.Event()
-            if packing is Cloud115Packing.ZIP:
-                await in_thread(stop, unpack_zip, targets[0], part, cancel=stop)
-            else:
-                config = self._discard()
-                await in_thread(
-                    stop,
-                    unpack_rar,
-                    targets[0],
-                    part,
-                    exe=_rar_program(config),
-                    passwords=config.known_passwords(),
-                    encrypted=await self._encrypted(targets[0]),
-                    cancel=stop,
-                )
+            await open_parts(packing, targets[0], part, config=self._discard(), read_headers=self._read_headers)
             await asyncio.to_thread(check_written_names, part)
             await asyncio.to_thread(part.replace, folder / "files")
-
-    async def _encrypted(self, first: Path) -> bool:
-        async def read(start: int, length: int) -> bytes:
-            return await asyncio.to_thread(_read_at, first, start, length)
-
-        try:
-            return (await self._read_headers(read, first.stat().st_size)).encrypted
-        except RarHeaderError as exc:
-            raise OriginalTrouble(Cloud115OriginalProblem.BAD_ARCHIVE, str(exc)) from None
-
-    async def _download(self, source: SourceFile, target: Path) -> None:
-        if await _has_size(target, source.size):  # 核对过 SHA-1 才会改成这个名字
-            return
-        for left in reversed(range(_TRIES)):
-            try:
-                with _blamed(Cloud115OriginalProblem.BAD_DOWNLOAD):
-                    await self._courier.download(source, target)
-            except OriginalTrouble:
-                if not left:
-                    raise
-                await self._sleep(5.0)
-            else:
-                return
 
     async def _check_duration(self, row: Cloud115Original, found: Findings) -> bool:
         assert row.number is not None
@@ -482,7 +417,7 @@ class Repacker:
         """传到暂存文件夹并核对大小与 SHA-1. 上次已经传完的不再传."""
         assert row.id is not None and row.pack_sha1 is not None and row.pack_size is not None
         await self._ensure_free(row)
-        with _blamed(Cloud115OriginalProblem.BAD_UPLOAD):
+        with blamed(Cloud115OriginalProblem.BAD_UPLOAD):
             entry = await self._staging.put(pack, pack.name, size=row.pack_size, sha1=row.pack_sha1)
         now = datetime.now(UTC)
         await self._note_upload(pack, entry.id, f"{self._setup.scope.staging}/{pack.name}", row, now)
@@ -530,7 +465,7 @@ class Repacker:
                 page_size=self._setup.page_size,
             )
             try:
-                with _blamed(Cloud115OriginalProblem.CHANGED):
+                with blamed(Cloud115OriginalProblem.CHANGED):
                     if row.step == Cloud115OriginalStep.UPLOADED:
                         folders = await self._film_folders(row)
                         fresh = staged_row(
@@ -585,23 +520,3 @@ class Repacker:
 
 def _gb(size: int) -> str:
     return f"{size / 1024**3:.1f} GB"
-
-
-async def _has_size(path: Path, size: int | None) -> bool:
-    def check() -> bool:
-        return path.is_file() and path.stat().st_size == size
-
-    return await asyncio.to_thread(check)
-
-
-def _read_at(path: Path, start: int, length: int) -> bytes:
-    with path.open("rb") as handle:
-        handle.seek(start)
-        return handle.read(length)
-
-
-def _rar_program(config: DiscardConfig) -> str:
-    try:
-        return locate_rar(config.rar_path)
-    except RarError as exc:
-        raise OriginalTrouble(Cloud115OriginalProblem.PACK_FAILED, str(exc)) from exc

@@ -21,6 +21,12 @@ KEEP_FREE = 5 * _GB
 """本机硬盘至少留这么多."""
 
 
+REPACK_FOLDER = "amane-repack"
+TRANSFER_FOLDER = "amane-transfer"
+WORK_FOLDERS = (REPACK_FOLDER, TRANSFER_FOLDER)
+"""临时文件夹里各种用途各自的子文件夹."""
+
+
 class Cloud115PauseReason(StrEnum):
     TRIAL_DONE = "trial_done"
     """试做的几份做完了, 等用户看过."""
@@ -91,9 +97,10 @@ async def work_folder(repo: Repository, hot: HotSettings, data_dir: Path, name: 
 
 
 def local_limit(work: Path, limit: int) -> int:
-    """(同步) 临时文件夹最多能占多少: 设置里的上限, 且给硬盘留出一些."""
+    """(同步) 临时文件夹最多能占多少: 设置里的上限, 且给硬盘留出一些. ``work`` 是其中一种用途的 (``WORK_FOLDERS``)."""
     work.mkdir(parents=True, exist_ok=True)
-    used = sum(path.stat().st_size for path in work.rglob("*") if path.is_file())
+    folders = [work.parent / name for name in WORK_FOLDERS]
+    used = sum(path.stat().st_size for folder in folders for path in folder.rglob("*") if path.is_file())
     room = shutil.disk_usage(work).free + used - KEEP_FREE
     if room <= 0:
         raise NotReady(

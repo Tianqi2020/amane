@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
@@ -21,7 +22,7 @@ from ..cloud115_models import (
 )
 from ..discard import DiscardRecord
 from ..models import DiscardPack, Metadata
-from .base import RepositoryMixinBase
+from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -36,6 +37,12 @@ _LIVE = (
 )
 ON_THIS_MACHINE = ("active", "restore_pending")
 """正式登记的包 (``DiscardPack.state``)."""
+
+
+@dataclass(frozen=True, slots=True)
+class PackKey:
+    key_id: str | None
+    password_id: str | None
 
 
 class JobChanges(TypedDict, total=False):
@@ -196,6 +203,30 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             stmt = select(Cloud115Original).where(col(Cloud115Original.match_key) == match_key)
             return list((await session.exec(stmt.order_by(col(Cloud115Original.path)))).all())
+
+    async def cloud115_pack_keys(self, file_ids: Collection[str]) -> dict[str, PackKey]:
+        """``file_ids`` 里我们自己打的包 (重新打包的、弃置时打的) 各用哪把钥匙."""
+        found: dict[str, PackKey] = {}
+        async with self._session() as session:
+            for chunk in chunks(sorted(file_ids)):
+                repacked = select(Cloud115Original).where(col(Cloud115Original.remote_id).in_(chunk))
+                for row in (await session.exec(repacked)).all():
+                    found[row.remote_id or ""] = PackKey(row.key_id, None)
+                discarded = select(DiscardPack).where(col(DiscardPack.remote_id).in_(chunk))
+                for pack in (await session.exec(discarded)).all():
+                    found[pack.remote_id or ""] = PackKey(pack.key_id, pack.password_id)
+        return found
+
+    async def cloud115_originals_of(self, file_ids: Collection[str]) -> list[Cloud115Original]:
+        """``file_ids`` 是第一卷或新包的那些原档."""
+        rows: list[Cloud115Original] = []
+        async with self._session() as session:
+            for chunk in chunks(sorted(file_ids)):
+                stmt = select(Cloud115Original).where(
+                    or_(col(Cloud115Original.source_id).in_(chunk), col(Cloud115Original.remote_id).in_(chunk))
+                )
+                rows.extend((await session.exec(stmt)).all())
+        return rows
 
     # --- 弃置的包 ---
 

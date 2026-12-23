@@ -27,12 +27,11 @@ from ..connection import ConnectionHub, NotLoggedIn, connection_settings, open_c
 from ..holds import HoldsUnavailable, film_holds
 from ..scope import Scope
 from ..session_store import clear_session, load_session
-from ..stops import Cloud115PauseReason, NotReady, check_key, check_rar, local_limit, work_folder
+from ..stops import REPACK_FOLDER, Cloud115PauseReason, NotReady, check_key, check_rar, local_limit, work_folder
 from ..transfer.api import TransferApi
 from ..transfer.check import CheckStep, TransferCheck
 from ..transfer.oss import OssClient
 from ..transfer.slots import Lane
-from .budget import SpaceBudget
 from .inspect import DurationRule
 from .pipeline import Repacker, RepackSetup
 from .runner import EXTRA_IN_FLIGHT, RepackReport, RepackRunner, RunnerLimits
@@ -58,7 +57,6 @@ _REMOTE_FREE = 50 * _GB
 """115 剩余空间少于这个就停: 旧文件要等新包传完才删, 回收站里的也占空间."""
 _SPEED_SIZE = 50 * 1024**2
 _CHECK_FOLDER = "check"
-WORK_FOLDER = "amane-repack"
 _ALERT = "cloud115_repack_stopped"
 """告警的类别与键: ``params = {"reason": Cloud115PauseReason, "detail": 说明}``."""
 
@@ -297,7 +295,7 @@ class RepackService:
         await self._work_folder()
 
     async def _work_folder(self) -> Path:
-        return await work_folder(self._repo, self._hot(), self._data_dir, WORK_FOLDER)
+        return await work_folder(self._repo, self._hot(), self._data_dir, REPACK_FOLDER)
 
     async def _drop_files(self, keep: Path | None = None) -> None:
         """删掉中间文件; 打好没传的包不再占着钥匙. ``keep``: 设置里现在的位置, 还放在那里就不删."""
@@ -422,7 +420,7 @@ class RepackService:
     ) -> RepackReport:
         cfg, fixed, connection = hot.cloud115, _fixed(hot), lease.connection
         courier = connection.courier(Lane.BACKGROUND)
-        budget = SpaceBudget(await asyncio.to_thread(local_limit, work, cfg.repack_max_gb * _GB))
+        connection.space.limit = await asyncio.to_thread(local_limit, work, cfg.repack_max_gb * _GB)
         if trouble := await self._cloud_trouble(connection.api):
             return trouble
         repacker = self._make_repacker(
@@ -440,7 +438,7 @@ class RepackService:
                 scan_id=scan_id,
                 work=work,
             ),
-            budget=budget,
+            budget=connection.space,
             remote=connection.remote,
             discard=lambda: self._hot().discard,
             film_folders=FilmFolders(self._repo, cfg),

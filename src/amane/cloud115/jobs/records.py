@@ -13,14 +13,17 @@ from ...db.holds import HELD_LABEL, paths_touch_holds
 from ..holds import film_holds
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import Awaitable, Callable, Iterable
     from pathlib import Path
 
     from ...config import HotSettings
     from ...db.cloud115_models import Cloud115Job
     from ...db.repository import Repository
+    from ..budget import SpaceBudget
     from ..classify import Classifier
     from ..connection import Connection
+    from ..rar_headers import HeaderReader
     from ..repack.table import FilmFolders
     from ..scope import Scope
     from ..transfer.courier import Courier
@@ -76,10 +79,11 @@ class JobFile(BaseModel, frozen=True):
 class JobPlan(BaseModel):
     files: list[JobFile] = Field(default_factory=list)
     """已经传完的."""
-    original_id: int | None = None
-    """取回哪一份原档 (``cloud115_originals.id``)."""
+    copies: list[str] = Field(default_factory=list)
+    """取回哪几份 (分集各是一份): 每份第一个文件在 115 上的 id."""
     version: str | None = None
-    """这一份的来源 (``cloud115.versions.Version.name``)."""
+    """取回的这一份的来源 (``cloud115.versions.Version.name``)."""
+    transcoded: bool = False
     verified: bool = True
     """内容核实过; 假的弃置后上传到「未核实」."""
 
@@ -110,6 +114,11 @@ class JobContext:
     scan_id: int
     work: Path
     """这件事自己的本机临时文件夹, 做完或做不下去都清掉."""
+    space: SpaceBudget
+    """本机临时文件夹的名额."""
+    disk: asyncio.Lock
+    """解压、搬大文件一次一件, 免得几件一起抢硬盘."""
+    read_headers: HeaderReader
     sleep: Callable[[float], Awaitable[None]]
 
 

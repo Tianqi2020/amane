@@ -125,7 +125,7 @@ def local_name(name: str) -> str:
     return f"old{PurePosixPath(name).suffix.lower()}"
 
 
-def _grouped(rows: Iterable[FileRow]) -> list[tuple[Cloud115Packing, list[FileRow], tuple[int, ...]]]:
+def grouped(rows: Iterable[FileRow]) -> list[tuple[Cloud115Packing, list[FileRow], tuple[int, ...]]]:
     """同一文件夹里同一份的分卷放在一起: (格式, 按次序排好的文件, 缺的卷)."""
     singles: list[tuple[Cloud115Packing, list[FileRow], tuple[int, ...]]] = []
     volumes: dict[tuple[str, str, bool], list[tuple[_Volume, FileRow]]] = defaultdict(list)
@@ -169,7 +169,7 @@ def select_originals(
         and scope.covers(row.path)
     ]
     paused = paused_files(rows, holds)
-    for packing, members, missing in _grouped(rows):
+    for packing, members, missing in grouped(rows):
         first = members[0]
         mark = marks.get(first.id)
         origin = mark.origin if mark is not None and mark.origin else first.path

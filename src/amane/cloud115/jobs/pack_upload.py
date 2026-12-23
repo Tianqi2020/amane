@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from ...db.cloud115_models import Cloud115Job
     from ...db.discard import DiscardedArchive
     from ...db.models import DiscardPack
+    from ...db.repository import Repository
     from ..api import Entry
     from .records import JobContext
 
@@ -81,6 +82,21 @@ class _Parcel:
     def cd(self) -> int | None:
         found = _DISC.search(Path(recorded_name(self.archive.archive_path)).stem)
         return int(found[1]) if found else None
+
+
+async def ensure_discarded(repo: Repository, job: Cloud115Job) -> DiscardRecord:
+    """影片还是弃置状态, 返回弃置记录; 不是了抛 ``JobDropped``."""
+    film = await repo.get_metadata(job.metadata_id) if job.metadata_id is not None else None
+    if film is None or film.discarded_at is None:
+        raise JobDropped(Cloud115JobProblem.NOT_DISCARDED, "已经不是弃置状态")
+    return DiscardRecord.model_validate(film.discard or {})
+
+
+async def ensure_idle(repo: Repository, job: Cloud115Job) -> None:
+    """没有别的任务在动这部片的包; 有就先等着."""
+    tasks = await repo.find_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=_DISCARD_TASKS)
+    if any(task.payload.get("metadata_id") in (None, job.metadata_id) for task in tasks):
+        raise JobWaits(Cloud115JobProblem.BUSY, "弃置或撤销还在进行", minutes=_BUSY_AGAIN_MIN)
 
 
 async def upload_packs(job: Cloud115Job, ctx: JobContext) -> None:
@@ -130,23 +146,13 @@ class _Upload:
 
     async def _ready(self) -> None:
         """每一步之前都看一遍: 影片还是弃置状态、没有暂停处理、没有别的任务在动它的包."""
-        job = self._job
-        await ensure_free(self._repo, job.number)
-        film = await self._repo.get_metadata(job.metadata_id) if job.metadata_id is not None else None
-        if film is None or film.discarded_at is None:
-            raise JobDropped(Cloud115JobProblem.NOT_DISCARDED, "已经不是弃置状态, 不用上传")
-        tasks = await self._repo.find_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=_DISCARD_TASKS)
-        if any(task.payload.get("metadata_id") in (None, job.metadata_id) for task in tasks):
-            raise JobWaits(Cloud115JobProblem.BUSY, "弃置或撤销还在进行", minutes=_BUSY_AGAIN_MIN)
-
-    async def _record(self) -> DiscardRecord:
-        assert self._job.metadata_id is not None
-        film = await self._repo.get_metadata(self._job.metadata_id)
-        return DiscardRecord.model_validate((film.discard if film is not None else None) or {})
+        await ensure_free(self._repo, self._job.number)
+        await ensure_discarded(self._repo, self._job)
+        await ensure_idle(self._repo, self._job)
 
     async def _parcels(self) -> list[_Parcel]:
         """还没传的包, 小的在前. 本机找不到的算有问题."""
-        archives = (await self._record()).archives
+        archives = (await ensure_discarded(self._repo, self._job)).archives
         found: list[_Parcel] = []
         for pack in await self._repo.discard_packs_of(self._job.number, self._job.variant):
             if pack.remote_id is not None:
@@ -180,7 +186,7 @@ class _Upload:
             raise JobTrouble(
                 Cloud115JobProblem.KEY_NOT_EXPORTED, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码"
             )
-        target = _aside(parcel.path, self._root, REDONE_FOLDER)
+        target = aside(parcel.path, self._root, REDONE_FOLDER)
         files = self._ctx.work / "files"
         await asyncio.to_thread(_empty, files)
         try:
@@ -219,7 +225,7 @@ class _Upload:
         assert written is not None and self._job.metadata_id is not None
         archive = _pointed(archive, kind, target, written)
         if not await self._repo.switch_discard_pack(self._job.metadata_id, parcel.pack.path, archive):
-            raise JobDropped(Cloud115JobProblem.NOT_DISCARDED, "已经不是弃置状态, 不用上传")
+            raise JobDropped(Cloud115JobProblem.NOT_DISCARDED, "已经不是弃置状态")
         await asyncio.to_thread(_move_aside, parcel.path, self._root, REPLACED_FOLDER)
         logger.info("discard pack redone", number=self._job.number, kind=kind.value)
         return _Parcel(written, target, archive)
@@ -402,7 +408,7 @@ def _sizes(folder: Path, names: Sequence[str]) -> set[tuple[str, int]]:
     return {(name, (folder / name).stat().st_size) for name in names}
 
 
-def _aside(path: Path, root: Path, folder: str) -> Path:
+def aside(path: Path, root: Path, folder: str) -> Path:
     """``path`` 在等待上传文件夹的 ``folder`` 子文件夹里的位置, 下面的层级照旧."""
     inside = path.relative_to(root) if path.is_relative_to(root) else Path(path.name)
     if inside.parts[0] in (UPLOADED_FOLDER, REPLACED_FOLDER, REDONE_FOLDER):
@@ -411,10 +417,10 @@ def _aside(path: Path, root: Path, folder: str) -> Path:
 
 
 def _move_aside(path: Path, root: Path, folder: str) -> Path | None:
-    """等待上传文件夹里的 ``path`` 移到 ``_aside``, 腾空的文件夹删掉, 返回新位置. 没移返回 ``None``, 从不覆盖."""
+    """等待上传文件夹里的 ``path`` 移到 ``aside``, 腾空的文件夹删掉, 返回新位置. 没移返回 ``None``, 从不覆盖."""
     if not path.is_relative_to(root) or not path.is_file():
         return None
-    target = _aside(path, root, folder)
+    target = aside(path, root, folder)
     if target == path:
         return path
     try:

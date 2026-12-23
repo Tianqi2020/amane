@@ -57,11 +57,12 @@ class SpaceBudget:
             future.set_result(None)
 
     @asynccontextmanager
-    async def reserve(self, size: int) -> AsyncGenerator[Share]:
+    async def reserve(self, size: int, *, first: bool = False) -> AsyncGenerator[Share]:
+        """``first``: 用户点的, 排到别的前面."""
         if size > self.limit:
             raise ValueError("超过全部名额")
         future = asyncio.get_running_loop().create_future()
-        self._waiting.append((size, future))
+        self._waiting.insert(0 if first else len(self._waiting), (size, future))
         self._wake()
         try:
             await future

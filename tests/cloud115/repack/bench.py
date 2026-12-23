@@ -9,9 +9,9 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from amane.cloud115.budget import SpaceBudget
 from amane.cloud115.classify import Classifier
 from amane.cloud115.rar_headers import RarHeaderError, RarItem, RarListing, read_rar
-from amane.cloud115.repack.budget import SpaceBudget
 from amane.cloud115.repack.inspect import DurationRule
 from amane.cloud115.repack.pipeline import Repacker, RepackSetup
 from amane.cloud115.repack.table import FilmFolders, refresh_originals
@@ -25,7 +25,7 @@ from amane.db.cloud115_models import Cloud115OriginalProblem
 from ..fake import FakeCloud115
 
 if TYPE_CHECKING:
-    from amane.cloud115.repack.pipeline import HeaderReader
+    from amane.cloud115.rar_headers import HeaderReader
     from amane.cloud115.transfer.courier import RemoteFile
     from amane.db.cloud115_models import Cloud115Original
     from amane.db.repository import Repository

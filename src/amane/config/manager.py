@@ -4444,8 +4444,15 @@ class Cloud115Config(SettingsModel):
     repack_folder: str = Field(
         default="",
         description=(
-            "后台重新打包的本机临时文件夹, 下载、解压、打包都在里面 (自动建一个 amane-repack 子文件夹). "
+            "后台重新打包、上传和取回用的本机临时文件夹, 下载、解压、打包都在里面 (自动建 amane-repack 与 amane-transfer 子文件夹). "
             "必须是已存在的文件夹, 不能在媒体库里; 留空放在程序的数据文件夹里"
+        ),
+        json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
+    )
+    fetch_folder: str = Field(
+        default="",
+        description=(
+            "从 115 取回的影片放在本机哪个文件夹, 每部片一个番号文件夹. 放在开着监控的媒体库里就会自动入库. 没填时不能取回"
         ),
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
@@ -4482,9 +4489,9 @@ class Cloud115Config(SettingsModel):
     def _valid_folder_name(cls, value: str) -> str:
         return _cloud115_folder_name(value)
 
-    @field_validator("repack_folder")
+    @field_validator("repack_folder", "fetch_folder")
     @classmethod
-    def _strip_repack_folder(cls, value: str) -> str:
+    def _strip_folder(cls, value: str) -> str:
         return value.strip()
 
     @field_validator("repack_line_city")
