@@ -262,6 +262,8 @@ class _CloudDownload:
         return rows
 
     async def _result(self, task: CloudTask) -> Entry:
+        """按编号找; 115 没给编号或对不上时, 按任务名在这部片的文件夹里找."""
+        by_name: Entry | None = None
         for wait in _SETTLE_WAITS:
             await self._ctx.sleep(wait)
             try:
@@ -272,6 +274,12 @@ class _CloudDownload:
                 break
             if (entry := next((entry for entry in entries if entry.id == task.entry_id), None)) is not None:
                 return entry
+            if (named := next((entry for entry in entries if entry.name == task.name), None)) is not None:
+                by_name = named
+                if task.entry_id in (None, folder_id):  # 单个文件的任务给的可能是所在文件夹
+                    break
+        if by_name is not None:
+            return by_name
         raise _NoFilm("115 说下好了, 文件却不在")
 
     async def _files(self, entry: Entry, folder: str) -> list[FileRow]:

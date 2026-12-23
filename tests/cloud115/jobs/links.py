@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from amane.cloud115.api import Rejected
 from amane.cloud115.cloud_download.api import (
@@ -42,6 +42,8 @@ class FakeLinks:
     """进度停在 40% 的."""
     outcomes: dict[str, AddedLink] = field(default_factory=dict)
     """``content_key`` → 交链接时固定这样回."""
+    result: Literal["own", "none", "folder", "unknown"] = "own"
+    """下完后任务给的文件编号: 那一项自己、没有、所在文件夹、对不上."""
     tasks: dict[str, CloudTask] = field(default_factory=dict)
     left: int = 100
     canceled: list[str] = field(default_factory=list)
@@ -80,20 +82,23 @@ class FakeLinks:
             if key in self.dead:
                 self.tasks[key] = replace(task, status=CloudTaskStatus.FAILED)
             elif key in self.seeds:
-                self.tasks[key] = replace(task, status=CloudTaskStatus.DONE, percent=100, entry_id=self._drop(task))
+                name, entry_id = self._drop(task)
+                given = {"own": entry_id, "none": None, "folder": task.folder_id, "unknown": "0"}[self.result]
+                done = replace(task, status=CloudTaskStatus.DONE, percent=100)
+                self.tasks[key] = replace(done, name=name, entry_id=given)
             elif key in self.slow:
                 self.tasks[key] = replace(task, percent=40)
         return CloudTaskPage(list(self.tasks.values()), 1)
 
-    def _drop(self, task: CloudTask) -> str:
-        """一个文件直接放, 几个文件放在各自的文件夹里; 返回那一项的 id."""
+    def _drop(self, task: CloudTask) -> tuple[str, str]:
+        """一个文件直接放, 几个文件放在各自的文件夹里; 返回那一项的名称与 id."""
         assert task.folder_id is not None
         folder = self.courier.cloud.path_of(task.folder_id)
         ids = {name: self.courier.put(f"{folder}/{name}", data) for name, data in self.seeds[task.info_hash].items()}
         [top] = {name.split("/")[0] for name in ids}
         if top in ids:
-            return ids[top]
-        return next(
+            return top, ids[top]
+        return top, next(
             node.id
             for node in self.courier.cloud.nodes.values()
             if self.courier.cloud.path_of(node.id) == f"{folder}/{top}"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
@@ -224,6 +224,21 @@ async def test_a_task_already_on_115_is_used_but_never_canceled(bench: JobBench)
     assert moved is not None and (await bench.settled(moved)).status == Cloud115JobStatus.DONE
     assert bench.links.canceled == [] and content_key(mine) in bench.links.tasks
     assert [url for (url,) in bench.links.added] == [mine, good]
+
+
+@pytest.mark.parametrize("result", ["none", "folder", "unknown"])
+@pytest.mark.parametrize("files", [FILM, {"ABC-123.mp4": VIDEO}])
+async def test_the_result_is_found_by_name_when_115_gives_no_usable_id(
+    bench: JobBench, result: Literal["none", "folder", "unknown"], files: Mapping[str, bytes]
+) -> None:
+    bench.links.result = result
+    await bench.post("ABC-123", "ABC-123", (M, bench.links.seed(magnet("a"), files)))
+    await bench.scan()
+
+    job = await bench.download("ABC-123")
+
+    assert (job.status, job.detail) == (Cloud115JobStatus.DONE, None)
+    assert [row.name for row in plan_of(job).cloud_files or []] == ["ABC-123.mp4"]
 
 
 async def test_asking_again_keeps_the_progress(bench: JobBench) -> None:
