@@ -26,6 +26,7 @@ def _source() -> AsyncMock:
     source.r18_series.return_value = None
     source.dmm_series.return_value = None
     source.dmm_mono_series.return_value = None
+    source.r18_maker_series.return_value = []
     source.work_traits.return_value = None  # 没配 r18 镜像: 分类只按标题规则
     source.list_works.return_value = [SeriesWork(number="A-1"), SeriesWork(number="A-2")]
     return source
@@ -247,12 +248,44 @@ async def test_unresolved_keeps_reason_and_is_retried_next_time(repo: Repository
     assert (result.result.resolved, result.result.unresolved, result.result.refreshed) == (0, 1, 0)
     series_id = await _series_id(repo, "系列甲")
     reason = await repo.get_series_link_error(series_id)
-    assert reason is not None and "没有找到" in reason
+    assert reason is not None and "AAA-001" in reason
 
     source.r18_series.return_value = SeriesRef(id="5", name="系列甲")
     result = await handler.handle(SeriesRefreshPayload())
     assert result.result is not None and result.result.resolved == 1
     assert await repo.get_series_link_error(series_id) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [
+        pytest.param([("7", "系列強制")], "7", id="same-name"),
+        # DMM 的系列名被打码 (和谐)
+        pytest.param([("7", "系列●制"), ("8", "別の系列")], "7", id="masked-name"),
+        pytest.param([("7", "系列強制"), ("7", "系列●制")], "7", id="same-series-twice"),
+        pytest.param([("7", "系列●制"), ("8", "系列強●")], None, id="two-series-fit"),
+        pytest.param([("7", "系列強制スペシャル"), ("8", "")], None, id="different-names"),
+        # 泛指占位与大半被遮住的名字说明不了是同一个
+        pytest.param([("7", "○○強制")], None, id="placeholder"),
+        pytest.param([("7", "系●●●")], None, id="mostly-masked"),
+        pytest.param([], None, id="maker-has-none"),
+    ],
+)
+async def test_same_named_series_of_the_maker_is_found(
+    repo: Repository, listed: list[tuple[str, str]], expected: str | None
+) -> None:
+    """影片自己没挂系列, 按名字在同一家片商的系列里认; 对上几个或对不上的仍是未解析."""
+    await repo.upsert_metadata("AAA-001", series="系列強制")
+    source = _source()
+    source.r18_maker_series.return_value = [SeriesRef(id=i, name=n) for i, n in listed]
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.result is not None and result.result.resolved == (expected is not None)
+    source.r18_maker_series.assert_awaited_once_with("AAA-001")
+    catalogs = [await repo.get_series_catalog(i) for i in await repo.list_series_catalog_ids()]
+    assert [c.dmm_series_id for c in catalogs if c is not None] == ([expected] if expected else [])
 
 
 @pytest.mark.asyncio(loop_scope="function")

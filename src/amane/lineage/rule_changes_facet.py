@@ -24,6 +24,8 @@ FACET_RULE_PATHS: tuple[str, ...] = (
     "src/amane/handlers/facet_names_sync.py",
     "src/amane/handlers/series_classify.py",
     "src/amane/handlers/series_mask_naming.py",
+    "src/amane/handlers/series_official_names.py",
+    "src/amane/db/repos/series_official_names.py",
     "src/amane/crawlers/series_kinds.py",
     "src/amane/db/facet_names.py",
     "src/amane/db/facet_rules.py",
@@ -54,5 +56,6 @@ FACET_RULES: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
     ("F1221-series-kind-v4", "2026-12-21T00:00:00Z", "", "系列作品种类规则版本升到 4", ()),
     ("PR350", "2026-12-21T09:00:00Z", "", "批量刮削后自动排系列 / 片商 / 厂牌 / 标签的确定性查重", ("dedup",)),
     ("PR367-facet", "2026-12-22T12:00:00Z", "", "第二轮审计修复: 系列只认官方, 重算采用后同样自动查重", ("dedup",)),
+    ("F1223-official-names", "2026-12-23T22:00:00Z", "", "只有片商官网叫法的系列, 按库里别的片两边都有的对照并进 DMM 叫法的系列", ("dedup",)),
 )
 # fmt: on

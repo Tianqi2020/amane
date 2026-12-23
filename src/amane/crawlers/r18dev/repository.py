@@ -309,6 +309,23 @@ class R18Repository:
             return None
         return await self._get_named("derived_series", row[0]) or R18Named(id=row[0])
 
+    async def list_maker_series(self, number: str) -> list[R18Named]:
+        """(fork) 番号所属片商名下的全部系列 (这部片自己没挂系列时按名字去认); 片商为空或镜像没有这个番号时为空.
+
+        只在同一家片商里找: 不同片商常有同名系列. 系列里过半作品是这家片商的才算它的 (联动作品会让别家的系列也出现一两部).
+        """
+        stmt = text(
+            "WITH mine AS (SELECT DISTINCT maker_id FROM derived_video "
+            "WHERE (upper(dvd_id) = upper(:number) OR content_id = ANY(:cids)) AND maker_id IS NOT NULL), "
+            "found AS (SELECT DISTINCT series_id FROM derived_video "
+            "WHERE maker_id IN (SELECT maker_id FROM mine) AND series_id IS NOT NULL) "
+            "SELECT s.id, s.name_en, s.name_ja FROM derived_series s JOIN derived_video v ON v.series_id = s.id "
+            "WHERE s.id IN (SELECT series_id FROM found) GROUP BY s.id, s.name_en, s.name_ja "
+            "HAVING 2 * count(*) FILTER (WHERE v.maker_id IN (SELECT maker_id FROM mine)) > count(*) ORDER BY s.id"
+        )
+        rows = await self.session.execute(stmt, {"number": number, "cids": content_id_candidates(number)})
+        return [R18Named.model_validate(dict(row)) for row in rows.mappings().all()]
+
     async def list_series_works(self, series_id: int, limit: int = 2000) -> list[R18SeriesWork]:
         """系列下的全部行 (配信与通販); 同一部片的多行由调用方按番号合并."""
         stmt = text(

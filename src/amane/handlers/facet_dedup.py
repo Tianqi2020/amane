@@ -86,6 +86,7 @@ from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_follow import follow_nfo
 from .protocol import TaskHandler, TaskResult
 from .series_mask_naming import decide_name
+from .series_official_names import official_name_matches  # (fork)
 from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
@@ -814,6 +815,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.evidence = (await load_series_evidence(self._repo))[0]
             await self._merge_dmm_series(run, await self._live(run), declined)
             await self._merge_series_id(run, await self._live(run), declined)
+            await self._merge_official_names(run, await self._live(run), declined)  # (fork)
         if payload.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER):
             await self._merge_composite_makers(run, await self._live(run), declined)
         if payload.kind in _YEAR_KINDS:
@@ -1331,6 +1333,27 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 source=FacetDedupSource.KEY,
                 auto=not masked and not by_wildcard,
                 prefer=current[0] if current else None,
+            )
+
+    async def _merge_official_names(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 只有片商官网叫法的系列并进 DMM 叫法的那个: 依据是库里别的片两边都有 (``series_official_names``); 依据够的自动合并, 不够的进待审."""
+        by_name = {entity.name: entity for entity in entities}
+        films = await self._repo.list_film_series_names()
+        for match in official_name_matches(films, {name for name, ids in run.series_ids.items() if ids}):
+            members = [by_name[name] for name in (match.target, match.name) if name in by_name]
+            if len(members) < 2:
+                continue
+            conflict = self._studio_conflict(run, [e.name for e in members])
+            auto = match.sure and not conflict
+            reason = (
+                match.reason
+                if auto
+                else f"{match.reason}; {'片商不同' if conflict else '对照的影片太少'}, 需要人工确认"
+            )
+            await self._record_group(
+                run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=auto, prefer=match.target
             )
 
     async def _merge_year_suffix(

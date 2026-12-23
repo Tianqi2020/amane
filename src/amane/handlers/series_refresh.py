@@ -26,6 +26,7 @@ from .protocol import TaskHandler, TaskResult
 from .series_classify import ClassifyReport, SeriesKindClassifier
 from .series_link_check import recheck_links, same_series_name
 from .series_mgstage import MgstageRun, sync_mgstage
+from .series_official_names import named_like, unresolved_reason
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -323,7 +324,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 )
         if found is None:
             run.unresolved += 1
-            await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有找到这个系列的 DMM 系列 ID")
+            films = await self._repo.list_series_films(ref.name, _PROBE_FILMS)
+            await self._repo.mark_series_unresolved(ref.id, unresolved_reason(ref.name, films))  # (fork)
             return None
         conflict = await self._repo.series_link_conflict(ref.name, found.id, found.name)
         if conflict is not None:
@@ -336,7 +338,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         return catalog.id
 
     async def _find_series(self, source: SeriesCatalogSource, ref: SeriesRef) -> SourceSeries | None:
-        """先看影片来源快照里记的系列 ID, 再查 r18 镜像 (不联网), 最后才联网问 DMM (配信柜台, 再通販柜台)."""
+        """先看影片来源快照里记的系列 ID, 再查 r18 镜像 (不联网), 然后联网问 DMM (配信柜台, 再通販柜台), 最后按名字在镜像里认."""
         films = await self._repo.list_series_films(ref.name, _PROBE_FILMS)
         for film in films:
             series_id = _raw_series_id(film)
@@ -361,6 +363,11 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         mono_cids = [cid for film in films for cid in _dmm_mono_cids(film)]
         for mono_cid in list(dict.fromkeys(mono_cids))[:_DMM_MONO_LOOKUPS]:
             found = await source.dmm_mono_series(mono_cid)
+            if found is not None:
+                return found
+        # (fork) 影片自己没挂系列, 但 DMM 有这家片商的同名系列 (多是打码写法): 按名字认, 对上几个的不取.
+        for film in films:
+            found = named_like(ref.name, await source.r18_maker_series(film.number))
             if found is not None:
                 return found
         return None

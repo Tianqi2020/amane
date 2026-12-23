@@ -60,6 +60,18 @@ class SeriesCatalogSource:
             return None
         return SeriesRef(id=str(named.id), name=named.name_ja or named.name_en or "")
 
+    async def r18_maker_series(self, number: str) -> list[SeriesRef]:
+        """(fork) 番号所属片商在 r18 镜像里的全部系列 (日文名); 镜像未配置或查询失败时为空, 不抛错."""
+        if self._r18_db is None:
+            return []
+        try:
+            async with self._r18_db.session() as session:
+                found = await R18Repository(session).list_maker_series(number)
+        except Exception:
+            logger.warning("r18 maker series lookup failed", number=number, exc_info=True)
+            return []
+        return [SeriesRef(id=str(s.id), name=s.name_ja) for s in found if s.id is not None and s.name_ja]
+
     async def dmm_series(self, content_id: str) -> SeriesRef | None:
         """配信 cid 所属系列, 联网 1 个请求. 请求失败抛 ``SourceError``."""
         return await self._dmm.series_of_content(content_id)

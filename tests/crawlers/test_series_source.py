@@ -34,6 +34,7 @@ def _fake_repo(
     monkeypatch: pytest.MonkeyPatch,
     *,
     series: R18Named | Exception | None = None,
+    maker_series: list[R18Named] | Exception | None = None,
     works: list[R18SeriesWork] | Exception | None = None,
     asked: list[tuple[list[str], list[int]]] | None = None,
 ) -> None:
@@ -47,6 +48,11 @@ def _fake_repo(
             if isinstance(series, Exception):
                 raise series
             return series
+
+        async def list_maker_series(self, number: str) -> list[R18Named]:
+            if isinstance(maker_series, Exception):
+                raise maker_series
+            return maker_series or []
 
         async def work_traits(self, content_ids: list[str], category_ids: list[int]) -> dict[str, R18WorkTraits]:
             if isinstance(works, Exception):
@@ -538,3 +544,25 @@ async def test_list_works_standard_product_wins_and_padded_cids_and_english_titl
     assert (works["NHDTB-720"].content_id, works["NHDTB-720"].title) == ("1nhdtb000720", "豪華版")
     assert works["T38-003"].content_id == "55t038003"
     assert (works["AB-007"].title, works["AB-008"].title) == ("English only", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("found", "with_r18", "expected"),
+    [
+        # 只有英文名的认不了日文系列名, 不给
+        (
+            [R18Named(id=7, name_ja="甲"), R18Named(id=8, name_en="B"), R18Named(name_ja="丙")],
+            True,
+            [SeriesRef(id="7", name="甲")],
+        ),
+        ([], True, []),
+        (RuntimeError("down"), True, []),
+        ([R18Named(id=7, name_ja="甲")], False, []),
+    ],
+)
+async def test_r18_maker_series(
+    monkeypatch: pytest.MonkeyPatch, found: list[R18Named] | Exception, with_r18: bool, expected: list[SeriesRef]
+) -> None:
+    _fake_repo(monkeypatch, maker_series=found)
+    assert await _source([], with_r18=with_r18).r18_maker_series("YMDD-454") == expected
