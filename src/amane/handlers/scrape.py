@@ -146,14 +146,13 @@ from ..llm.adjudicator import (
 )
 from ..llm.cache import BASIS_RANK, BASIS_UNKNOWN, basis_rank
 from ..llm.failures import (
-    OUTPUT_KINDS,
     UNAVAILABLE_KINDS,
     FailureEvent,
     TranslationFailureKind,
     collect_failures,
     record_failure,
+    record_plot_kept,
     record_plot_residue,
-    recorded_failures,
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
@@ -3418,18 +3417,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
                 metadata.plot = cleaned
                 return failed
-            failures_before = len(recorded_failures())  # (fork)
             translated, names_altered = await self._translate_plot(
                 translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
             )
-            # (fork) 模型答了但译文不合格 (把外文原样吐回等, 重试仍不合格) 与改了人名同样处理; 服务不可用不算, 照旧保留原文由重刮重试
-            output_failed = any(
-                event.field is MetadataField.PLOT and event.kind in OUTPUT_KINDS
-                for event in recorded_failures()[failures_before:]
-            )
+            # (fork) 该翻译却没拿到译文 (模型答的不能用、服务没给出译文) 与改了人名同样处理: 留着库里的中文, 由队尾重译 (``translation_retry``)
+            # 再试. 离线闸门拦下的不算: 那是「需要模型」, 不是失败
+            untranslated = target is not None and needs_llm_translation(metadata.plot.strip(), target)
             if (
                 translated is None
-                and (names_altered or output_failed)
+                and (names_altered or (untranslated and not offline.blocking()))
                 and existing_plot
                 and plot_source
                 != NFO_SOURCE  # (fork, 2026-12-19) 来自旧 NFO 的库内译文不顶替网上原文 (旧 NFO 不是可信来源)
@@ -3444,12 +3440,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     )
                 )
             ):
-                # 译文改了人名或不合格且重试仍不合格: 库里已有目标语言的简介就留着, 不用外语原文去覆盖它 (简介要全是中文).
+                # 译文改了人名、不合格且重试仍不合格, 或服务没给出译文: 库里已有目标语言的简介就留着, 不用外语原文去覆盖它 (简介要全是中文).
                 # 仍记进翻译失败字段, 不静默保留 (旧简介是这次翻译之前留下的, 没通过这次的校验).
                 current().warning(
                     "plot translation failed, kept existing plot", number=metadata.number, names_altered=names_altered
                 )
                 metadata.plot = existing_plot
+                record_plot_kept()  # (fork)
                 failed.append(str(MetadataField.PLOT))
                 return failed
             if translated and _unmask_blocked() and has_word_mask(metadata.plot) and has_word_mask(translated):

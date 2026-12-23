@@ -241,11 +241,10 @@ class ActorOverviewTranslateHandler(TaskHandler[ActorOverviewTranslatePayload, A
             )
         if (
             record.status is OverviewTranslationStatus.FAILED
-            and record.error_kind == str(TranslationFailureKind.NAMES_ALTERED)
             and current_row is not None
             and current_row.status is OverviewTranslationStatus.OK
         ):
-            # 强制重译改了人名: 保留原有的 OK 译文 (旧译文可能是好的), 只在原记录上记一次失败尝试.
+            # 重译改了人名、答的不是译文或服务没给出译文: 保留原有的 OK 译文 (旧译文可能是好的), 只在原记录上记一次失败尝试.
             # 旧的坏译文要强制重译成功才会更新.
             noted = await self._repo.note_overview_translation_failure(
                 actor_id, source_hash=record.source_hash, error_kind=str(record.error_kind)

@@ -41,6 +41,8 @@ from urllib.parse import urlsplit
 
 import structlog
 
+from ..utils.dmm_images import host_matches, is_dmm_sample
+
 if TYPE_CHECKING:
     from collections.abc import Collection
 
@@ -133,12 +135,6 @@ def _host_of(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
-def host_matches(host: str, domain: str) -> bool:
-    """主机等于该域名或是其子域 (点边界: ``notdmm.com`` 不算 ``dmm.com``)."""
-    host = host.lower()
-    return host == domain or host.endswith(f".{domain}")
-
-
 def rules_for_host(host: str) -> list[HostRule]:
     return [r for r in HOST_RULES if any(host_matches(host, h) for h in r.hosts)]
 
@@ -172,18 +168,11 @@ def placeholder_sizes(url: str) -> frozenset[int]:
     return frozenset(size for rule in rules_for_host(_host_of(url)) for size in rule.sha256.values())
 
 
-_DMM_SAMPLE_RE = re.compile(r"(?<!jp)-\d+\.\w+$", re.IGNORECASE)
-
-
 def extrafanart_kind(url: str) -> ImageKind:
     """剧照 URL 的类别. DMM 的 ``jp-N.jpg`` 是真剧照 (``fanart``); 同一批里 ``xxx-N.jpg`` (无 ``jp``) 是小样图 (``other``),
     正常就只有 3~6 KB (开发库 12-12: 106 张, 全部是这一类), 与占位图一样小, 不能按大小判.
     其他站没有这种小样图, 一律按剧照."""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if (host_matches(host, "dmm.co.jp") or host_matches(host, "dmm.com")) and _DMM_SAMPLE_RE.search(
-        parts.path.rsplit("/", 1)[-1]
-    ):
+    if is_dmm_sample(url):
         return "other"
     return "fanart"
 

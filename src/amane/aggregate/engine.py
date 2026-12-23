@@ -259,6 +259,7 @@ from .stale import (
     needs_refetch_mark,
     retry_decision,
 )
+from .stills_order import order_stills  # (fork)
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 # 按候选名取治理规则; 返回 None 表示没有可用的规则来源, 此时分类字段不折叠.
@@ -3221,7 +3222,11 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         data = fetched.get(ck)
         if data is not None and data.extrafanart and ck not in state.image_barred:
             extrafanart[ck] = data.extrafanart
-    state.result.extrafanart_urls = _without_demoted(extrafanart, state)
+    state.result.extrafanart_urls = order_stills(  # (fork)
+        extrafanart,
+        other_product=set(state.demoted),
+        other_edition=state.edition.demoted if state.edition is not None else (),
+    )
 
     scores: list[SourcedScore] = []
     for node in graph.field_chains[MetadataField.SCORE]:

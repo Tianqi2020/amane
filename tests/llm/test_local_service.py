@@ -24,6 +24,7 @@ from amane.config import ColdSettings, ConfigManager, HotSettings, LLMConfig
 from amane.config.manager import LocalServiceConfig
 from amane.db.models import TaskType
 from amane.db.repository import Repository
+from amane.llm import service_process
 from amane.llm.local_service import (
     ErrorCode,
     LocalServiceError,
@@ -43,6 +44,7 @@ from amane.llm.service_process import (
     spawn_detached,
     terminate_tree,
 )
+from tests.helpers import LOAD_TOLERANT_TIMEOUT
 
 FAKE = Path(__file__).resolve().parents[1] / "fake_ollama.py"
 # 虚拟环境里的 python.exe 只是启动器, 真正监听的是它背后的基础解释器: 配置里要写后者, 中止时才按完整路径核对得上.
@@ -112,6 +114,12 @@ def cleanup_port(port: int) -> Iterator[None]:
 @pytest_asyncio.fixture
 async def manager(tmp_path: Path, port: int, cleanup_port: None) -> AsyncIterator[LocalServiceManager]:
     yield make_manager(make_config(tmp_path, port))
+
+
+@pytest.fixture(autouse=True)
+def _patient_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """满载的 Windows CI 上 PowerShell 首次启动能超过 30 秒, 这里不考它的快慢."""
+    monkeypatch.setattr(service_process, "_SPAWN_TIMEOUT_SECONDS", 4 * LOAD_TOLERANT_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------- 配置与纯函数

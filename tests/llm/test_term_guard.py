@@ -2,6 +2,8 @@
 
 import time
 
+import pytest
+
 from amane.handlers.translate_terms import known_names_in
 from amane.llm.term_guard import (
     PLACEHOLDER_NOTE,
@@ -85,7 +87,7 @@ def test_short_hiragana_names_need_a_non_hiragana_left_neighbour() -> None:
         protect("うっかりさんは、りさは笑った。「りさ」と", ["りさ"]).text == "うっかりさんは、⟦T1⟧は笑った。「⟦T1⟧」と"
     )
     assert protect("ひまりと話した", ["ひまり"]).terms == ("ひまり",)
-    assert protect("あおいひまり", ["ひまり"]).terms == ()  # 前面紧挨平假名: 当作词的一部分, 不保护
+    assert protect("さくらひまり", ["ひまり"]).terms == ()  # 前面紧挨平假名: 当作词的一部分, 不保护
 
 
 def test_text_with_placeholder_brackets_is_not_substituted_but_still_checked() -> None:
@@ -122,6 +124,21 @@ def test_short_hiragana_name_after_particle_still_a_name() -> None:
     for text, name in [("うっかりさん", "りさ"), ("嫌がりな", "りな"), ("揉ませるか", "るか"), ("とりえな", "えな")]:
         assert protect(text, [name]).terms == (), text
     assert protect("は友人のひまりと", ["ひまり"]).terms == ("ひまり",)
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "found"),
+    [
+        ("田舎で暮らすもなか", "もなか", True),
+        ("舌でかんなの", "かんな", True),
+        ("優しいひまり先生", "ひまり", True),
+        ("さくらひまり", "ひまり", False),  # 前一个字不是词尾
+        ("取返しのつかない", "かな", False),  # 2 个字的不放宽
+        ("一部なのではないか", "はな", False),
+    ],
+)
+def test_three_letter_name_after_a_word_ending(text: str, name: str, found: bool) -> None:
+    assert (protect(text, [name]).terms == (name,)) is found
 
 
 def test_known_names_in_prefilter_matches_regex_and_is_fast() -> None:

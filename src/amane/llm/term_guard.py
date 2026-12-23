@@ -42,6 +42,9 @@ _HIRA = "ぁ-ゟ"
 _SHORT_HIRAGANA = 3
 _PARTICLE_BEFORE = "のとたるにく"
 """前面紧挨这些平假名时, 短平假名名字仍认作名字 (「…と」「…の」是助词或动词词尾, 「うっか|りさん」「嫌が|りな」不在其内)."""
+_WORD_END_BEFORE = _PARTICLE_BEFORE + "でがはをもへやいうすつむぶぐぬ"
+"""正好 3 个字的名字另认这些 (其余助词、动词与形容词的词尾: 「暮らす|もなか」「優しい|ひまり」). 全库实测 156 处没有误伤;
+2 个字的会命中「つ|かな|い」「で|はな|く」这类词, 不放宽."""
 _CANONICAL = re.compile(rf"{_OPEN}\s*T(\d+)\s*{_CLOSE}")
 # 模型常见的写法偏差: 方括号 / 黑括号、全角字母与数字. 只在编号落在本次范围内时才认.
 _VARIANT = re.compile(r"([⟦\[［【])\s*[TＴ]\s*([0-9０-９]+)\s*([⟧\]］】])")
@@ -109,7 +112,8 @@ def term_pattern(term: str) -> str:
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and len(term) <= _SHORT_HIRAGANA and re.fullmatch(f"[{_HIRA}]+", term):
         # 3 字以内的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外.
-        prefix = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}]))"
+        before = _WORD_END_BEFORE if len(term) == _SHORT_HIRAGANA else _PARTICLE_BEFORE
+        prefix = f"(?:(?<![{_HIRA}])|(?<=[{before}]))"
     else:
         prefix = f"(?<![{head}])" if head else ""
     return prefix + body + (f"(?![{tail}])" if tail else "")

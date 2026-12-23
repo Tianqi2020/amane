@@ -12,7 +12,6 @@ from typing import Any, Protocol
 
 import structlog
 from aiolimiter import AsyncLimiter
-from httpx2 import AsyncClient, Timeout
 from pydantic import BaseModel, Field, ValidationError
 from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
@@ -23,6 +22,7 @@ from ..db.models import FacetKind
 from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
 from .model import build_model
+from .transport import llm_http_client
 
 logger = structlog.get_logger()
 
@@ -235,7 +235,7 @@ def build_facet_grouper(
         return ClaudeCliFacetGrouper(cli_client or build_cli_client(config))
     if not config.api_key:
         return None
-    http_client = AsyncClient(proxy=proxy, timeout=Timeout(_TIMEOUT), follow_redirects=True)
+    http_client = llm_http_client(config.base_url, proxy=proxy, timeout=_TIMEOUT)  # (fork) 本机模型不走代理
     model = build_model(
         config.api_type, base_url=config.base_url, api_key=config.api_key, model=config.model, http_client=http_client
     )

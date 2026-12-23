@@ -873,6 +873,29 @@ async def test_force_retranslate_names_altered_keeps_previous_ok_translation(rep
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [TranslationFailureKind.HTTP_ERROR, TranslationFailureKind.INVALID_OUTPUT])
+async def test_failed_retranslation_keeps_the_previous_translation(
+    repo: Repository, kind: TranslationFailureKind
+) -> None:
+    """服务没给出译文或答的不是译文: 原有译文照旧显示, 不换成日文原文."""
+
+    class Down(FakeTranslator):
+        async def translate_overview(self, *a: object, **k: object) -> None:
+            record_failure(MetadataField.PLOT, kind)
+
+    actor_id = await _actor(repo, "Kept", JA)
+    await _run(repo, FakeTranslator(), ActorOverviewTranslatePayload(actor_ids=[actor_id]))
+    assert await _shown(repo, actor_id) == ZH
+
+    res = await _run(repo, Down(), ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True))
+
+    assert res.result is not None and res.result.failed == 1
+    assert await _shown(repo, actor_id) == ZH
+    row = await _row(repo, actor_id)
+    assert row is not None and row.status is OverviewTranslationStatus.OK and row.error_kind == str(kind)
+
+
+@pytest.mark.asyncio
 async def test_short_katakana_names_do_not_match_inside_words(repo: Repository) -> None:
     """全库匹配: 3 字内纯片假名名字不参与; 长一点的片假名名字要有词边界."""
     text = "ニックネームはテクニックが好きなレッドドラゴン推し。千葉県出身の女優。"
