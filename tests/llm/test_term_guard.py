@@ -152,6 +152,10 @@ def test_short_hiragana_name_after_particle_still_a_name() -> None:
         ("見たことのない", "ことの", False),  # 与虚词同形的仍要词界
         ("「ことの」と", "ことの", True),
         ("あんなに笑う", "あんな", False),
+        ("至れり尽くせり の奉仕", "せりの", False),
+        ("たまらないかんなちゃん", "かんな", True),
+        ("わかんなくなる", "かんな", False),
+        ("太ももに触れる", "もも", False),
     ],
 )
 def test_three_letter_hiragana_name_is_found_after_any_letter(text: str, name: str, found: bool) -> None:
