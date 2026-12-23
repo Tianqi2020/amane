@@ -1,11 +1,11 @@
 """系列清单作品的 DVD 封套候选 (纯函数, 不联网). (fork)
 
 配信柜台给重制版 (cid 带 ``ai``)、按需刻录蓝光、分割版与只配信作品的封面常是竖版单面图; 同一部片出过 DVD 时, 横版封套在图床的通販商品图里.
-这里只拼候选地址: 图床没有的回占位图, 由图片缓存 (``media/series_catalog_cache.py``) 下载后按横竖取舍, 竖版封面才会用到这些候选.
+这里只拼候选地址: 图床没有的回占位图, 由图片缓存 (``media/series_catalog_cache.py``) 下载后按横竖取舍, 封面是竖图或没有封面时才会用到这些候选.
 
 候选依次来自:
 
-- 同一商品编号 (店铺前缀、字母前缀、数字都相同) 的 DVD、按需刻录 DVD (``dod``) 与配信原版;
+- 同一商品编号 (店铺前缀、字母前缀、数字都相同) 的 DVD、按需刻录 DVD (``dod``) 与配信原版; 编号带后缀的 (租赁版 ``r`` 等) 另有它自己的通販图, 来源可能没给;
 - 清单里同一商品编号的其它条目自己的封面;
 - 原片的上述候选. 原片取种类判定给的 ``kind_of``; 没有或不在清单里时, 从商品编号推 (``tkdvdm938`` 对 ``dvdms938``, ``1nhdtc01901`` 对 ``1nhdtc019``),
   推出的原片必须在同一清单里且标题有一大段相同, 否则不用.
@@ -31,13 +31,16 @@ _MIN_BLOCK = 16
 _BLOCK_RATIO = 0.6
 
 
+def _mono_cover(cid: str) -> str:
+    return f"{PICS_CDN}/mono/movie/adult/{cid}/{cid}pl.jpg"
+
+
 def _product_covers(parts: CidParts) -> list[str]:
     stem = f"{parts.store}{parts.prefix}"
     short, long = f"{stem}{parts.digits.zfill(3)}", f"{stem}{parts.digits.zfill(5)}"
     mono = [short, f"{long}dod", f"{short}dod"]
     # 通販图只取标准图床: 实测这些老商品在高清图床的 mono 目录下都是占位图.
-    covers = [f"{PICS_CDN}/mono/movie/adult/{cid}/{cid}pl.jpg" for cid in mono]
-    return [*covers, *cid_image_candidates("digital", long)[0]]
+    return [*(_mono_cover(cid) for cid in mono), *cid_image_candidates("digital", long)[0]]
 
 
 def _same_title(first: str, second: str) -> bool:
@@ -66,7 +69,9 @@ class _Listing:
         parts = parse_cid(work.content_id or "")
         if parts is None:
             return work.covers()
-        return [*_product_covers(parts), *(url for item in self.by_product[parts.product] for url in item.covers())]
+        own = [_mono_cover((work.content_id or "").lower())] if parts.suffix else []
+        listed = (url for item in self.by_product[parts.product] for url in item.covers())
+        return [*_product_covers(parts), *own, *listed]
 
     def derived_origin(self, work: SeriesWork) -> SeriesWork | None:
         """从商品编号推出的原片; 清单里没有、标题对不上或不止一个商品编号时返回 None."""

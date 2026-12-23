@@ -81,6 +81,7 @@ from ..handlers.duration_review import check_durations
 from ..handlers.facet_rule_rerun import FacetRuleRerun  # (fork)
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..handlers.recompute_pool import WorkerEntry  # (fork)
+from ..handlers.series_cover_rescue import SeriesCoverRescue  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.store import LineageStore
@@ -1307,6 +1308,7 @@ def build_handlers(
                 resource_store.data_dir / SERIES_CATALOG_DIRNAME,
                 web_client,
                 confirmed_placeholder=resource_store.ledger.confirmed_placeholder,
+                more_covers=SeriesCoverRescue(factory, hot_source.hot if hot_source is not None else lambda: hot),
             ),
             SeriesKindClassifier(
                 repo,
