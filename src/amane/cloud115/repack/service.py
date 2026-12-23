@@ -1,6 +1,6 @@
 """后台重新打包的常驻服务: 开关存在库里, 重启后照旧; 有新的原档就接着做.
 
-盘点、整理与撤销也改 115 和文件索引, 不能同时进行: 它们经 ``quiet`` 请后台先停下, 做完后台自己接着来.
+盘点、整理与撤销也改 115 和文件索引, 不能同时进行: 它们经 ``ConnectionHub.quiet`` 请后台先停下, 做完后台自己接着来.
 """
 
 from __future__ import annotations
@@ -9,58 +9,49 @@ import asyncio
 import errno
 import shutil
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import structlog
-from curl_cffi.requests import AsyncSession
 
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
-from ...db.models import TaskStatus
-from ...enums import TaskType
 from ...library.rar import RarError, locate_rar
-from ...net.mihomo_line import LineError, MihomoLine, mihomo_line
-from ...net.mihomo_program import ensure_mihomo
-from ...net.surfshark import NodeCatalog
-from ...net.surfshark_city import surfshark_city
+from ...net.mihomo_line import LineError
 from ...utils.path import path_is_under, resolved_path
 from ..api import Cloud115Error, StopReason, stop_reason
 from ..classify import Classifier
+from ..connection import ConnectionHub, NotLoggedIn, connection_settings, open_clients
 from ..holds import HoldsUnavailable, film_holds
-from ..password_login import has_credentials, relogin
 from ..scope import Scope
 from ..session_store import clear_session, load_session
 from ..transfer.api import TransferApi
 from ..transfer.check import CheckStep, TransferCheck
 from ..transfer.oss import OssClient
-from ..web_api import RETRY_WAITS, WebApi
+from ..transfer.slots import Lane
 from .budget import SpaceBudget
-from .courier import TransferSlots, WebCourier
 from .inspect import DurationRule
 from .pipeline import Repacker, RepackSetup
 from .runner import EXTRA_IN_FLIGHT, RepackReport, RepackRunner, RunnerLimits
 from .table import FilmFolders, refresh_originals
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import Awaitable, Callable
 
     from ...app.alerts import AlertBoard
     from ...config import HotSettings
     from ...config.manager import Cloud115Config
     from ...db.repository import Repository
     from ..api import Cloud115Api, Session
-    from .courier import Courier
+    from ..connection import Lease
 
 logger = structlog.get_logger()
 
 _POLL_S = 60.0
-_UPLOAD_SITE = "https://oss-cn-shenzhen.aliyuncs.com/"
-"""115 的上传服务器所在的存储服务, 用来判断专用线路通不通."""
 _LOOK_AGAIN_S = 1800.0
 """没有新动静时多久重新挑一遍 (片库、标注的改动不通知这里); 一份都没做成时也隔这么久再试."""
 _GB = 1024**3
@@ -73,16 +64,6 @@ _CHECK_FOLDER = "check"
 WORK_FOLDER = "amane-repack"
 _ALERT = "cloud115_repack_stopped"
 """告警的类别与键: ``params = {"reason": Cloud115PauseReason, "detail": 说明}``."""
-
-BUSY_TASKS = (
-    TaskType.DISCARD,
-    TaskType.DISCARD_RESTORE,
-    TaskType.DISCARD_DATA_PACK,
-    TaskType.ORGANIZE,
-    TaskType.UPSCALE,
-    TaskType.POSTER_UPSCALE,
-)
-"""这些任务在跑时给它们让硬盘与网络."""
 
 
 class Cloud115PauseReason(StrEnum):
@@ -129,10 +110,9 @@ _TUNABLE = {"repack_downloads", "repack_uploads", "repack_daily_gb"}
 
 def _fixed(hot: HotSettings) -> tuple[object, ...]:
     video = hot.video_info
-    account = hot.network.surfshark
     return (
         hot.cloud115.model_dump(exclude=_TUNABLE),
-        (account.private_key, account.address),
+        connection_settings(hot),
         video.duration_tolerance_percent,
         video.duration_tolerance_minutes,
     )
@@ -161,27 +141,6 @@ class Live:
 
 
 @dataclass(slots=True)
-class Connection:
-    """一次运行用的连接."""
-
-    api: Cloud115Api
-    courier: Courier
-    slots: TransferSlots
-    rates: Callable[[], tuple[float, float]]
-    """(下载, 上传) 字节每秒."""
-    closers: list[AsyncSession[Any]] = field(default_factory=list)
-
-    async def close(self) -> None:
-        for http in self.closers:
-            await http.close()
-        await self.api.close()
-
-
-type Connect = Callable[[Session, Cloud115Config, Path, str | None], Connection]
-"""最后一个是专用线路的代理地址, 没有为空."""
-
-
-@dataclass(slots=True)
 class CheckProgress:
     """用户点的试传, 界面边做边看."""
 
@@ -189,36 +148,6 @@ class CheckProgress:
     running: bool = True
     steps: list[CheckStep] = field(default_factory=list)
     error: str | None = None
-
-
-def _open(
-    session: Session, cfg: Cloud115Config, data_dir: Path, line: str | None
-) -> tuple[WebApi, AsyncSession[Any], AsyncSession[Any]]:
-    """(接口, 下载, 上传)."""
-    proxy = cfg.repack_proxy or cfg.proxy or None
-
-    async def again() -> Session:
-        return await relogin(cfg, data_dir, session)
-
-    web = WebApi(
-        session,
-        list_api=cfg.list_api,
-        gap=(cfg.request_gap_min_s, cfg.request_gap_max_s),
-        proxy=proxy,
-        relogin=again if has_credentials(cfg) else None,
-        retry_waits=RETRY_WAITS,
-    )
-    transfer = line or proxy
-    return web, AsyncSession(proxy=None if cfg.repack_download_direct else transfer), AsyncSession(proxy=transfer)
-
-
-def connect_web(session: Session, cfg: Cloud115Config, data_dir: Path, line: str | None = None) -> Connection:
-    web, downloads, uploads = _open(session, cfg, data_dir, line)
-    slots = TransferSlots(cfg.repack_downloads, cfg.repack_uploads)
-    courier = WebCourier(TransferApi(web), downloads, uploads, slots, workers=cfg.repack_downloads)
-    return Connection(
-        web, courier, slots, lambda: (courier.downloaded.rate, courier.uploaded.rate), [downloads, uploads]
-    )
 
 
 async def check_web(
@@ -230,34 +159,20 @@ async def check_web(
     on_step: Callable[[CheckStep], None],
 ) -> None:
     """用自己生成的小文件试传、测速 (``transfer.check``), 走重新打包用的线路 ``line``."""
-    web, downloads, uploads = _open(session, cfg, data_dir, line)
+    clients = open_clients(session, cfg, data_dir, line)
     try:
         await TransferCheck(
-            web,
-            TransferApi(web),
-            downloads,
-            oss=OssClient(uploads),
+            clients.web,
+            TransferApi(clients.web),
+            clients.downloads,
+            oss=OssClient(clients.uploads),
             root=cfg.archive_root,
             workdir=workdir,
             speed_size=_SPEED_SIZE,
             on_step=on_step,
         ).run()
     finally:
-        await downloads.close()
-        await uploads.close()
-        await web.close()
-
-
-@asynccontextmanager
-async def _line(hot: HotSettings, data_dir: Path, catalog: NodeCatalog) -> AsyncGenerator[MihomoLine | None]:
-    """设置里选了城市才有; 第一次用时先下载 mihomo."""
-    if not hot.cloud115.repack_line_city:
-        yield None
-        return
-    node = await surfshark_city(hot.cloud115.repack_line_city, hot.network.surfshark, catalog)
-    program = await ensure_mihomo(data_dir, hot.network.proxy)
-    async with mihomo_line(program, node, data_dir / "cloud115" / "line", _UPLOAD_SITE) as line:
-        yield line
+        await clients.close()
 
 
 class RepackService:
@@ -268,8 +183,7 @@ class RepackService:
         data_dir: Path,
         *,
         alerts: AlertBoard | None = None,
-        catalog: NodeCatalog | None = None,
-        connect: Connect = connect_web,
+        hub: ConnectionHub | None = None,
         make_repacker: Callable[..., Repacker] = Repacker,
         check: Callable[..., Awaitable[None]] = check_web,
         poll: float = _POLL_S,
@@ -278,8 +192,8 @@ class RepackService:
         self._hot = hot
         self._data_dir = data_dir
         self._alerts = alerts
-        self._catalog = catalog or NodeCatalog(data_dir / "surfshark" / "servers.json")
-        self._connect = connect
+        self.hub = hub or ConnectionHub(hot, data_dir)
+        self.hub.join(self._halt, self.touch)
         self._make_repacker = make_repacker
         self._check = check
         self._check_task: asyncio.Task[None] | None = None
@@ -289,7 +203,6 @@ class RepackService:
         self._loop_task: asyncio.Task[None] | None = None
         self._run: asyncio.Task[RepackReport] | None = None
         self._wake = asyncio.Event()
-        self._quiet = 0
         self._refresh_at = 0.0
         """什么时候重新挑一遍 (``time.monotonic``)."""
         self._chosen_by: tuple[object, ...] = ()
@@ -333,17 +246,6 @@ class RepackService:
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), self._poll)
             self._wake.clear()
-
-    @asynccontextmanager
-    async def quiet(self) -> AsyncGenerator[None]:
-        """盘点、整理、撤销期间后台停下; 做了一半的留着进度."""
-        self._quiet += 1
-        try:
-            await self._halt()
-            yield
-        finally:
-            self._quiet -= 1
-            self.touch()
 
     def touch(self) -> None:
         """文件索引或标注变了: 重新挑一遍. 设置的改变自己会发现."""
@@ -400,9 +302,9 @@ class RepackService:
 
     async def _run_check(self, progress: CheckProgress, session: Session, workdir: Path) -> None:
         try:
-            async with self.quiet():
+            async with self.hub.quiet():
                 hot = self._hot()
-                async with _line(hot, self._data_dir, self._catalog) as line:
+                async with self.hub.line() as line:
                     url = line.url if line is not None else None
                     await self._check(session, hot.cloud115, self._data_dir, workdir, url, progress.steps.append)
         except (Cloud115Error, LineError) as exc:
@@ -489,7 +391,7 @@ class RepackService:
         current = self._round
         state = await self._repo.cloud115_repack_state()
         latest = await self._repo.cloud115_latest_scan()
-        if self._quiet or latest is None or latest.id is None or not latest.completed:
+        if self.hub.quieted or latest is None or latest.id is None or not latest.completed:
             self.live = Live(Cloud115RepackPhase.WAITING if state.running else Cloud115RepackPhase.OFF)
             return
         try:
@@ -505,7 +407,7 @@ class RepackService:
             self.live = Live(Cloud115RepackPhase.IDLE)
             return
         await self.check_ready()
-        if self._quiet or self._round != current:
+        if self.hub.quieted or self._round != current:
             self._wake.set()
             return
         self._counted = 0
@@ -517,7 +419,7 @@ class RepackService:
             raise
         finally:
             run, self._run = self._run, None
-            self.live = Live(Cloud115RepackPhase.WAITING if self._quiet else Cloud115RepackPhase.OFF)
+            self.live = Live(Cloud115RepackPhase.WAITING if self.hub.quieted else Cloud115RepackPhase.OFF)
         if not run.cancelled():
             await self._finish(run.result())
 
@@ -565,70 +467,69 @@ class RepackService:
 
     async def _run_once(self, scan_id: int, trial: int | None) -> RepackReport:
         hot = self._hot()
-        session = load_session(self._data_dir)
         work = await self._work_folder()
-        if session is None:
-            raise NotReady(Cloud115PauseReason.NOT_LOGGED_IN, "还没登录 115")
         await self._drop_files(keep=work)
         await self._repo.cloud115_set_repack_folder(str(work))
         try:
-            async with _line(hot, self._data_dir, self._catalog) as line:
-                return await self._run_on(line, hot, session, work, scan_id, trial)
+            async with self.hub.lease() as lease:
+                return await self._run_on(lease, hot, work, scan_id, trial)
         except LineError as exc:
             raise NotReady(Cloud115PauseReason.NO_LINE, str(exc)) from None
+        except NotLoggedIn as exc:
+            raise NotReady(Cloud115PauseReason.NOT_LOGGED_IN, str(exc)) from None
 
     async def _run_on(
-        self, line: MihomoLine | None, hot: HotSettings, session: Session, work: Path, scan_id: int, trial: int | None
+        self, lease: Lease, hot: HotSettings, work: Path, scan_id: int, trial: int | None
     ) -> RepackReport:
-        cfg, fixed = hot.cloud115, _fixed(hot)
+        cfg, fixed, connection = hot.cloud115, _fixed(hot), lease.connection
+        courier = connection.courier(Lane.BACKGROUND)
         budget = SpaceBudget(await asyncio.to_thread(_local_limit, work, cfg.repack_max_gb * _GB))
-        connection = self._connect(session, cfg, self._data_dir, line.url if line is not None else None)
-        try:
-            if trouble := await self._cloud_trouble(connection.api):
-                return trouble
-            repacker = self._make_repacker(
-                self._repo,
-                connection.api,
-                connection.courier,
-                RepackSetup(
-                    scope=Scope.from_config(cfg),
-                    classifier=Classifier.from_config(cfg),
-                    video_extensions=frozenset(item.lower() for item in cfg.video_extensions),
-                    duration=DurationRule(
-                        hot.video_info.duration_tolerance_percent, hot.video_info.duration_tolerance_minutes
-                    ),
-                    page_size=cfg.page_size,
-                    scan_id=scan_id,
-                    work=work,
+        if trouble := await self._cloud_trouble(connection.api):
+            return trouble
+        repacker = self._make_repacker(
+            self._repo,
+            connection.api,
+            courier,
+            RepackSetup(
+                scope=Scope.from_config(cfg),
+                classifier=Classifier.from_config(cfg),
+                video_extensions=frozenset(item.lower() for item in cfg.video_extensions),
+                duration=DurationRule(
+                    hot.video_info.duration_tolerance_percent, hot.video_info.duration_tolerance_minutes
                 ),
-                budget=budget,
-                discard=lambda: self._hot().discard,
-                film_folders=FilmFolders(self._repo, cfg),
-            )
+                page_size=cfg.page_size,
+                scan_id=scan_id,
+                work=work,
+            ),
+            budget=budget,
+            discard=lambda: self._hot().discard,
+            film_folders=FilmFolders(self._repo, cfg),
+        )
 
-            limits = RunnerLimits(parallel=1, count=trial)
-            yielding = False
+        limits = RunnerLimits(parallel=1, count=trial)
+        yielding = False
 
-            async def tune() -> None:
-                nonlocal yielding
-                if _fixed(self._hot()) != fixed or (line is not None and not line.alive):
-                    raise _StartOver
-                await self._look()
-                yielding = await self._tune(connection, limits)
+        async def tune() -> None:
+            nonlocal yielding
+            if _fixed(self._hot()) != fixed or lease.outdated():
+                raise _StartOver
+            await self._look()
+            cfg = self._hot().cloud115
+            limits.parallel = cfg.repack_uploads + EXTRA_IN_FLIGHT
+            limits.daily_bytes = cfg.repack_daily_gb * _GB
+            yielding = await self.hub.adjust_slots(connection, self._repo)
 
-            async def progress(report: RepackReport, busy: int) -> None:
-                await self._count(report)
-                self.live = Live(_phase(runner, busy, yielding=yielding), *connection.rates())
+        async def progress(report: RepackReport, busy: int) -> None:
+            await self._count(report)
+            self.live = Live(_phase(runner, busy, yielding=yielding), *courier.rates)
 
-            runner = RepackRunner(self._repo, repacker, limits, tune=tune, progress=progress)
-            try:
-                return await runner.run()
-            except _StartOver:
-                logger.info("cloud115 repack settings changed or line died")
-                self.touch()
-                return runner.report
-        finally:
-            await connection.close()
+        runner = RepackRunner(self._repo, repacker, limits, tune=tune, progress=progress)
+        try:
+            return await runner.run()
+        except _StartOver:
+            logger.info("cloud115 repack settings changed or line died")
+            self.touch()
+            return runner.report
 
     async def _cloud_trouble(self, api: Cloud115Api) -> RepackReport | None:
         """开始之前先看登录好不好、115 还有没有空间."""
@@ -641,15 +542,6 @@ class RepackService:
             if free < _REMOTE_FREE:
                 raise NotReady(Cloud115PauseReason.CLOUD_FULL, f"115 只剩 {free / _GB:.0f} GB, 先清理回收站或扩容")
         return None
-
-    async def _tune(self, connection: Connection, limits: RunnerLimits) -> bool:
-        """按现在的设置与别的任务忙不忙调名额; 返回要不要让路."""
-        cfg = self._hot().cloud115
-        limits.parallel = cfg.repack_uploads + EXTRA_IN_FLIGHT
-        limits.daily_bytes = cfg.repack_daily_gb * _GB
-        busy = await self._repo.find_tasks(statuses=[TaskStatus.RUNNING], task_types=BUSY_TASKS)
-        connection.slots.resize(cfg.repack_downloads, cfg.repack_uploads, yielding=bool(busy))
-        return bool(busy)
 
     async def uploaded_today(self) -> int:
         return await self._repo.cloud115_uploaded_since(datetime.now(UTC) - timedelta(days=1))

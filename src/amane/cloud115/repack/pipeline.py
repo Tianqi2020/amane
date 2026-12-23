@@ -71,8 +71,8 @@ if TYPE_CHECKING:
     from ..api import Cloud115Api, Entry
     from ..classify import Classifier
     from ..scope import Scope
+    from ..transfer.courier import Courier
     from .budget import Share, SpaceBudget
-    from .courier import Courier
     from .inspect import DurationRule
     from .records import PackedFile, SourceFile
 

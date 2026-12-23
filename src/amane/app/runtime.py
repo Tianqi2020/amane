@@ -1336,14 +1336,14 @@ def build_handlers(
             hot,
             data_dir=state_dir if state_dir is not None else Path("./data"),
             hot_source=hot_source,
-            quiet=cloud115_repack.quiet if cloud115_repack is not None else nullcontext,
+            quiet=cloud115_repack.hub.quiet if cloud115_repack is not None else nullcontext,
         ),
         TaskType.CLOUD115_APPLY: Cloud115ApplyHandler(  # (fork) 115 网盘整理
             repo,
             hot,
             data_dir=state_dir if state_dir is not None else Path("./data"),
             hot_source=hot_source,
-            quiet=cloud115_repack.quiet if cloud115_repack is not None else nullcontext,
+            quiet=cloud115_repack.hub.quiet if cloud115_repack is not None else nullcontext,
         ),
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,

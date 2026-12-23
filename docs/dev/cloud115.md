@@ -47,8 +47,10 @@
 
 ## 传输
 
+- 登录、名额与专用线路由 `connection.py::ConnectionHub` 统一持有, 各服务用 `lease` 借用, 禁止另开连接. 设置变了或线路断了时借用方须尽快归还, 全部归还后才重新连接.
+- 会改 115 或文件索引的操作 (`CLOUD115_SCAN`、`CLOUD115_APPLY`、撤销、试传) 经 `ConnectionHub.quiet` 请各服务先停下, 任何新的这类操作都须这样做. 传输本身不得套 `quiet`, 否则其他传输全部停下. 新的传输服务须 `join`.
 - `transfer/api.py` 与 `WebApi` 共用请求间隔和登录信息, 只交换地址与凭证; 文件内容由 `download.py` / `upload.py` 传输, 不受该间隔限制. 两者各负责一个文件, 传哪些文件、目标文件夹有没有同名文件由调用方决定.
-- 同时传输的名额 (`slots.py`) 由全部传输共用. 下载可以多段并行, 但 115 限制同一个下载地址同时打开几次 (写在地址里), 超过的收到 403, 与地址失效、风控的应答相同, 因此一个文件通常占不满名额, 要靠同时下载多个文件; 上传的分块必须依次发送, 否则 115 登记不到 SHA-1, 因此多个名额只在同时上传多个文件时用得上.
+- 同时传输的名额 (`slots.py`) 由全部传输共用, 按 `Lane` 排先后. 下载可以多段并行, 但 115 限制同一个下载地址同时打开几次 (写在地址里), 超过的收到 403, 与地址失效、风控的应答相同, 因此一个文件通常占不满名额, 要靠同时下载多个文件; 上传的分块必须依次发送, 否则 115 登记不到 SHA-1, 因此多个名额只在同时上传多个文件时用得上.
 - 下载地址与取地址时的 User-Agent、115 随地址下发的 cookie 绑定, 三者必须一起使用; 登录 cookie 不得发给下载服务器与存储服务.
 - 下载完成的依据是整个文件的 SHA-1. 上传结果 `confirmed=False` 时文件多半已经传完, 调用方必须列目录确认, 不得直接重传.
 - 加解密 (`cipher.py`) 的固定密钥与算法取自 p115cipher (GPL-3.0), 对照值见 `tests/cloud115/cipher_vectors.json`.
@@ -59,7 +61,7 @@
 
 `cloud115_originals` 每行是一份原档 (分卷算一份), 由 `repack/table.py::refresh_originals` 按文件索引更新; 流程见 `repack/pipeline.py`, 多份并行见 `repack/runner.py`, 开关与重启见 `repack/service.py`.
 
-- 不是任务, 是随程序启动的常驻服务, 开关存 `cloud115_repack_state`: 重启后照旧. `CLOUD115_SCAN`、`CLOUD115_APPLY`、撤销与试传经 `RepackService.quiet` 请它先停下, 任何新的会改 115 或文件索引的操作都须这样做.
+- 不是任务, 是随程序启动的常驻服务, 开关存 `cloud115_repack_state`: 重启后照旧.
 - 只处理可信文件夹里版本已定、没加密的压缩包与没打包的视频. 改了文件索引或标注的地方须调用 `RepackService.touch`, 否则过半小时才更新; 设置的改变由服务自己发现.
 - 新包的文件名 (`originals.py::pack_name`) 含分辨率与帧率, 同一番号、来源的不同版本靠它区分; 包里附各视频的 MediaInfo 报告.
 - 新包保留原来的文件夹结构 (`library/pack_io.py::PackDraft.tree`), 弃置的包只平铺; `extract_pack` 还不会解带文件夹的包.
@@ -69,8 +71,8 @@
 - 没打包的视频排在压缩包之后做, 同一个文件已经在核实过的新包里时 (`cloud115_originals.py::cloud115_packed_copies`) 不再下载打包; 它列进清单的「完全相同的副本」, 只由用户执行清单时删除.
 - 有问题的原档记下原因后跳过, 不影响其他原档. 只有 `pipeline.py::ACCEPTABLE` 里的问题允许用户「照样做」.
 - 登录失效、风控、缺密码、磁盘满等影响全部原档的问题使服务自己停下, 原因 (`Cloud115PauseReason`) 存库并登记告警 `cloud115_repack_stopped`, 重启后再次登记.
-- 线程数与每日上限途中生效; 别的任务用硬盘时只降低下载的名额 (`courier.py::TransferSlots`), 上传是最慢的一步, 不降.
-- 下载与上传可以走专用线路 (`service.py::_line`): 本程序用自己下载的 mihomo (`net/mihomo_program.py`, 版本与校验值固定) 连接一个 Surfshark 城市, 密钥取自共用的 `network.surfshark`. 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
+- 线程数与每日上限途中生效; 别的任务用硬盘时只降低下载的名额 (`transfer/courier.py::TransferSlots`), 上传是最慢的一步, 不降.
+- 下载与上传可以走专用线路 (`connection.py::dedicated_line`): 本程序用自己下载的 mihomo (`net/mihomo_program.py`, 版本与校验值固定) 连接一个 Surfshark 城市, 密钥取自共用的 `network.surfshark`. 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
 - 其余设置改变时, 正在做的一轮立即结束并按新设置重新开始. 临时文件夹换位置时删除旧位置的中间文件.
 - 钥匙与密码取自弃置设置, 包登记在 `discard_packs` (种类 `archive`), 见 [fork-discard.md](fork-discard.md).
 

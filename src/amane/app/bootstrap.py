@@ -13,6 +13,7 @@ import structlog
 
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
+from ..cloud115.connection import ConnectionHub  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
@@ -454,9 +455,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
     forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
     surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
-    cloud115_repack = RepackService(  # (fork)
-        repo, lambda: config.hot, cold.data_dir, alerts=alerts, catalog=surfshark_nodes
-    )
+    cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, catalog=surfshark_nodes)  # (fork)
+    cloud115_repack = RepackService(repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub)  # (fork)
     handlers = build_handlers(
         repo,
         factory,
