@@ -1,4 +1,5 @@
 import type { NodeOption } from "@/client/types.gen";
+import { cityName } from "./surfshark-city-names";
 
 /** (fork) 国家或地区代码 → 界面语言的名称; 代码不合规范时原样返回. */
 export function countryName(code: string, language: string): string {
@@ -23,7 +24,7 @@ export function nodeOptions(
     )
     .map((node) => ({
       value: node.code,
-      label: `${node.country} · ${node.city} (${node.code})${node.virtual ? ` · ${virtualNote}` : ""}`,
+      label: `${node.country} · ${cityName(node.city, language)} (${node.code})${node.virtual ? ` · ${virtualNote}` : ""}`,
     }));
   const known = new Set(listed.map((option) => option.value));
   return [

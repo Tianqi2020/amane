@@ -8,13 +8,22 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
-from ..llm.term_guard import compiled_term, is_katakana_name, squash
+from ..llm.term_guard import compiled_term, is_katakana_name, squash, starts_a_word
 from ..utils.language import has_han
 
-__all__ = ["actor_terms", "film_terms", "given_name_tokens", "known_names_in", "split_parenthetical", "usable_term"]
+__all__ = [
+    "actor_terms",
+    "film_terms",
+    "given_name_tokens",
+    "known_names_in",
+    "own_given_names",
+    "split_parenthetical",
+    "usable_term",
+]
 
 _MIN_GLOBAL_LEN = 3
 _MAX_SHORT_KATAKANA = 3
+_SHORT_HIRAGANA_NAME = re.compile("[ぁ-ゟ]{3}")
 _PAREN = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<inner>[^()（）]+)[)）]$")
 
 
@@ -44,7 +53,8 @@ def _in_text(name: str, text: str, squashed: str | None = None) -> bool:
 def known_names_in(text: str, names: Iterable[str]) -> list[str]:
     """``names`` 中按词边界出现在 ``text`` 里、且够长可全库匹配的名字."""
     squashed = squash(text)
-    return [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text, squashed)]
+    found = [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text, squashed)]
+    return [n for n in found if not _SHORT_HIRAGANA_NAME.fullmatch(n) or starts_a_word(n, text)]
 
 
 def split_parenthetical(name: str) -> tuple[str, str | None]:
@@ -177,16 +187,58 @@ _LEADING_PARTICLES = frozenset("のはがをにともへでや")
 
 
 def _tail_score(pool: Sequence[str], token: str, kind: str) -> int:
-    """``token`` 是不是某个演员写法的结尾 (比整名短): 2 = 在那个写法里前面是汉字 / 另一种文字 (名的完整写法); 1 = 只是全假名写法的尾巴; 0 = 不是."""
+    """``token`` 是不是某个演员写法的结尾 (比整名短): 2 = 在那个写法里前面是汉字 / 另一种文字 (名的完整写法); 1 = 只是全假名写法的尾巴;
+    0 = 不是, 或把一个名从中间切开了 (「武田エレナ」「エレナ」的「レナ」: 前面还剩汉字, 或只剩一个字)."""
     score = 0
     for name in pool:
         if name == token or not name.endswith(token):
             continue
-        prev = name[-len(token) - 1]
-        if _script(prev) not in (kind, "-"):
+        rest = name[: -len(token)]
+        if _script(rest[-1]) not in (kind, "-"):
             return 2
-        score = 1
+        if len(rest) > 1 and all(_script(ch) in (kind, "-") for ch in rest):
+            score = 1
     return score
+
+
+_KANA_GIVEN_NAME = re.compile(r"(?<=[^ぁ-ゟー 　])[ 　]?([ぁ-ゟ][ぁ-ゟー]{2,}?)(?:ちゃん|さん|くん)?$")
+_HONORIFIC = re.compile(r"(?<=[ぁ-ゟー]{2})(?:ちゃん|チャン|たん|さん|くん|先生)")
+_ALL_HIRAGANA = re.compile(r"[ぁ-ゟー 　]+")
+_NOT_A_HEAD = frozenset("ぁぃぅぇぉっゃゅょゎー")
+"""名不会以小写假名或长音开头."""
+
+
+def own_given_names(names: Iterable[str], text: str) -> list[str]:
+    """(fork) 本片演员 3 字以上的平假名名, 前后连着别的平假名也认 (「優しいひまりからは」「系のまいこちゃん」; ``given_name_tokens`` 只看整串, 这些会漏).
+
+    两种依据: 某个写法里汉字或片假名后面的整段平假名 (「木下ひまり」); 或后面跟着称呼, 且是某个写法的结尾 (``_called_name``).
+    撞上普通词的一截 (「しがみつき」) 由 ``term_guard.term_pattern`` 排除. 只跟着姓出现的不算: 整名自己会保护."""
+    pool = [n.strip() for n in names if n and n.strip()]
+    called = [_called_name(pool, text, m.start()) for m in _HONORIFIC.finditer(text)]
+    given = [m[1] for n in pool if (m := _KANA_GIVEN_NAME.search(n)) and m[1] not in _PARTICLES]
+    for full in sorted({n for n in pool if not _ALL_HIRAGANA.fullmatch(n)}, key=len, reverse=True):
+        text = compiled_term(full).sub("\n", text)
+    return [*dict.fromkeys(n for n in (*(n for n in given if _in_text(n, text)), *called) if n)]
+
+
+def _called_name(pool: Sequence[str], text: str, end: int) -> str:
+    """称呼 (从 ``end`` 开始) 前面的名; 认不出为空串. 依据最足的优先; 只有全平假名读音可依时名从哪里开始并不确定,
+    取 3 字以上里最短的 (「そんなきらりちゃん」对「あいなきらり」是「きらり」), 汉字后面的「い」「の」当作送假名与助词; 称呼前面写的就是整个读音时不取它的尾巴."""
+    best, level = "", 0
+    for size in range(_MIN_TOKEN, min(_MAX_TOKEN, end) + 1):
+        token = text[end - size : end]
+        if any(_script(ch) not in ("h", "-") for ch in token):
+            break
+        if token[0] in _NOT_A_HEAD:
+            continue
+        score = _tail_score(pool, token, "h")
+        if score == 1 and (size == _MIN_TOKEN or (token[0] in "いの" and has_han(text[end - size - 1 : end - size]))):
+            continue
+        if score > level:
+            best, level = token, score
+    if level == 1 and any(len(n) > len(best) and _ALL_HIRAGANA.fullmatch(n) and text.endswith(n, 0, end) for n in pool):
+        return ""
+    return best
 
 
 def film_terms(
@@ -204,7 +256,7 @@ def film_terms(
     optional: list[str] = []
     # 本片演员的名 (不带姓) 单独出现在简介里时当必需名字: 展示名与别名都当来源, 别名只在这里按「本片演员的」口径用, 不进全库匹配.
     own_names = [split_parenthetical(a)[0] for a in actors] + aliases
-    required += given_name_tokens(own_names, text)
+    required += [*given_name_tokens(own_names, text), *own_given_names(own_names, text)]
     for raw in (*actors, *directors):
         base, inner = split_parenthetical(raw)
         if usable_term(base, own=True):

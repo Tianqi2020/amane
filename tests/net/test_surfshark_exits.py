@@ -11,7 +11,7 @@ import pytest
 from curl_cffi import CurlError
 
 from amane.config import HotSettings
-from amane.crawlers import archive
+from amane.crawlers import archive, host_gate
 from amane.crawlers.actor.sites import av_league
 from amane.crawlers.actor.sites.av_league import AvLeagueActorCrawler
 from amane.crawlers.archive import find_snapshot, find_snapshots_cdx
@@ -181,6 +181,45 @@ class TestRouting:
         assert isinstance(router, NodeExitRouter)
         plan = router.plan_for(HOST)
         assert plan is not None and [e.proxy for e in plan.exits] == [original]
+
+    async def test_host_gate_lets_every_ip_request_at_the_same_time(
+        self, rig: Rig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """节点连上之前整站一个一个来, 间隔 6 秒; 连上后三个 IP 同时请求, 间隔按每个 IP 算."""
+        waits: list[float] = []
+
+        async def no_sleep(seconds: float) -> None:
+            waits.append(round(seconds, 1))
+
+        monkeypatch.setattr(archive, "_sleep", no_sleep)
+        monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 1.0)
+        active = peak = 0
+
+        async def call() -> None:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+
+        async def batch(client: WebClient) -> tuple[int, list[float]]:
+            nonlocal peak
+            waits.clear()
+            peak = 0
+            await asyncio.gather(*[host_gate.paced(HttpClient(web=client), HOST, 6.0, call) for _ in range(4)])
+            return peak, waits.copy()
+
+        client = rig.unconnected(ByProxy())
+        rig.mihomo.dead = set(CODES)
+        assert await batch(client) == (1, [6.0, 6.0, 6.0])
+        rig.mihomo.dead = set()
+        rig.clock.now += 3600  # 连接失败后隔一段时间才再试
+        client = await rig.client(ByProxy())
+        assert await batch(client) == (3, [2.0, 4.0, 6.0])
+        other = await asyncio.gather(
+            *[host_gate.paced(HttpClient(web=client), "elsewhere.example.test", 6.0, call) for _ in range(2)]
+        )
+        assert other == [None, None] and waits[-1] == 6.0
 
     async def test_a_single_reload_keeps_connection_and_pause(self, rig: Rig) -> None:
         await rig.client(ByProxy())

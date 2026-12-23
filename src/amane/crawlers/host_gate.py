@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from ..net.errors import RequestError
+from ..net.proxy_pool import ExitRouter
 from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate
 
 if TYPE_CHECKING:
@@ -50,11 +51,20 @@ def gate_for(client: HttpClient, host: str) -> ArchiveGate:
     return gate
 
 
+def _lanes(client: HttpClient, host: str) -> int:
+    """(fork) ``host`` 正在用几个 IP 请求 (见 ``ExitRouter.lanes``)."""
+    router = client.web_client.exit_router
+    return router.lanes(host) if isinstance(router, ExitRouter) else 1
+
+
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
     """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒."""
     slot_interval = SLOT_PACED_HOSTS.get(host)
     gate = gate_for(client, host)
     if slot_interval is None:
+        lanes = _lanes(client, host)
+        if lanes > 1:  # (fork) 正在使用 Surfshark 节点: 间隔按每个 IP 计算, 各个 IP 的请求可以同时进行
+            return await gate.run(interval * INTERVAL_SCALE / lanes, call, slot_paced=True, max_in_flight=lanes)
         return await gate.run(interval * INTERVAL_SCALE, call)
 
     async def guarded() -> T:
