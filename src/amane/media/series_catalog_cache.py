@@ -40,6 +40,7 @@ from uuid import uuid4
 import structlog
 
 from ..net.egress import EgressPolicy
+from ..net.errors import SourceError
 from ..net.http import FAILURE_PERMANENT, FAILURE_SIZE_CAP
 from ..utils.dates import normalize_calendar_date
 from .file_type import detect_media_type, is_image_mime
@@ -125,10 +126,11 @@ class CachedWork:
 
 @dataclass(frozen=True)
 class ExtraCovers:
-    """一个兜底站给的封面候选; ``transient`` 是该站这次没答复."""
+    """一个兜底站给的封面候选; ``transient`` 是该站这次没答复, ``client`` 是下这些图要用的通道 (缺省用缓存自己的)."""
 
     urls: tuple[str, ...] = ()
     transient: bool = False
+    client: WebClient | None = None
 
 
 type MoreCovers = Callable[[SeriesWork], AsyncIterator[ExtraCovers]]
@@ -397,6 +399,7 @@ class SeriesCatalogImageCache:
         budget: int,
         pause: Callable[[], Awaitable[None]] | None,
         tried: list[str],
+        client: WebClient | None = None,
     ) -> _Fetch:
         """依次试 ``urls`` 里没试过的, 返回第一张真图; 都没有时 ``transient`` 表示其中有临时失败的."""
         transient = False
@@ -404,7 +407,7 @@ class SeriesCatalogImageCache:
             if url in tried:
                 continue
             tried.append(url)
-            got = await self._download(url, target, "cover", "cover", budget, pause)
+            got = await self._download(url, target, "cover", "cover", budget, pause, client)
             if got.name is not None:
                 return replace(got, source=url)
             transient = transient or got.transient
@@ -425,7 +428,7 @@ class SeriesCatalogImageCache:
             return got, False
         unanswered = False
         async for extra in self._more_covers(work):
-            got = await self._first_cover(extra.urls, target, budget, pause, tried)
+            got = await self._first_cover(extra.urls, target, budget, pause, tried, extra.client)
             if got.name is not None:
                 logger.info("series work cover rescued", number=work.number, url=got.source)
                 return got, False
@@ -500,10 +503,12 @@ class SeriesCatalogImageCache:
         kind: str,
         budget: int,
         pause: Callable[[], Awaitable[None]] | None = None,
+        client: WebClient | None = None,
     ) -> _Fetch:
         """下一张图, 是真图就改名成 ``{stem}.{ext}`` 并返回文件名与字节数; 否则 ``name`` 为 None, ``transient`` 区分
         临时失败 (连接 / 超时 / 5xx / 429 / 写盘出错, 过一阵再试有希望) 与确定没有 (占位图、非图片、4xx、超预算)."""
-        assert self._client is not None
+        client = client or self._client
+        assert client is not None
         if budget <= 0:
             return _Fetch()
         if pause is not None:
@@ -520,7 +525,7 @@ class SeriesCatalogImageCache:
             return False
 
         try:
-            ok = await self._client.download(
+            ok = await client.download(
                 url,
                 tmp,
                 egress=_EGRESS,
@@ -539,11 +544,15 @@ class SeriesCatalogImageCache:
             data = tmp.read_bytes()
             if is_placeholder_sha256(hashlib.sha256(data).hexdigest(), self._confirmed()):
                 return _Fetch()
-            if _SIZES.suspect_reason(kind, len(data), None, check_floor=size_calibrated(url)) is not None:
+            original = url.split("id_/", 1)[-1]  # 网页存档的副本按原址的主机判大小
+            if _SIZES.suspect_reason(kind, len(data), None, check_floor=size_calibrated(original)) is not None:
                 return _Fetch()
             name = f"{stem}.{_EXT.get(mime or '', 'jpg')}"
             tmp.replace(target / name)
             return _Fetch(name=name, size=len(data))
+        except SourceError as exc:  # 存档站的下载通道限速后抛出
+            logger.warning("series work image source unavailable", url=url, error=str(exc))
+            return _Fetch(transient=True)
         except OSError:
             logger.warning("series work image write failed", url=url, exc_info=True)
             return _Fetch(transient=True)

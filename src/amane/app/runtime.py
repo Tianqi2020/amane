@@ -1308,7 +1308,9 @@ def build_handlers(
                 resource_store.data_dir / SERIES_CATALOG_DIRNAME,
                 web_client,
                 confirmed_placeholder=resource_store.ledger.confirmed_placeholder,
-                more_covers=SeriesCoverRescue(factory, hot_source.hot if hot_source is not None else lambda: hot),
+                more_covers=SeriesCoverRescue(
+                    factory, hot_source.hot if hot_source is not None else lambda: hot, web_client
+                ),
             ),
             SeriesKindClassifier(
                 repo,

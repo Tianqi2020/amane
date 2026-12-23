@@ -50,6 +50,7 @@ DISK_READERS: dict[str, str] = {
 
 # 二、用 local_nfo 这个来源键 / 常量
 KEY_USERS: dict[str, str] = {
+    "handlers/online_check.py": "被排除: 列能给某一项的站时不含旧 NFO",
     "handlers/legacy_nfo.py": "兜底: 网上没有值时取旧 NFO 的值 (fill_missing)",
     "handlers/scrape.py": "兜底 + 导入记录: 兜底入口与 local_nfo 快照的存取",
     "handlers/sources_backfill.py": "导入记录: 补存量的 local_nfo 快照",
