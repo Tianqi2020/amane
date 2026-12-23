@@ -204,6 +204,8 @@ def _tail_score(pool: Sequence[str], token: str, kind: str) -> int:
 _KANA_GIVEN_NAME = re.compile(r"(?<=[^ぁ-ゟー 　])[ 　]?([ぁ-ゟ][ぁ-ゟー]{2,}?)(?:ちゃん|さん|くん)?$")
 _HONORIFIC = re.compile(r"(?<=[ぁ-ゟー]{2})(?:ちゃん|チャン|たん|さん|くん|先生)")
 _ALL_HIRAGANA = re.compile(r"[ぁ-ゟー 　]+")
+_NOT_A_HEAD = frozenset("ぁぃぅぇぉっゃゅょゎー")
+"""名不会以小写假名或长音开头."""
 
 
 def own_given_names(names: Iterable[str], text: str) -> list[str]:
@@ -221,17 +223,21 @@ def own_given_names(names: Iterable[str], text: str) -> list[str]:
 
 def _called_name(pool: Sequence[str], text: str, end: int) -> str:
     """称呼 (从 ``end`` 开始) 前面的名; 认不出为空串. 依据最足的优先; 只有全平假名读音可依时名从哪里开始并不确定,
-    取 3 字以上里最短的 (「そんなきらりちゃん」对「あいなきらり」是「きらり」), 汉字后面的「い」「の」当作送假名与助词."""
+    取 3 字以上里最短的 (「そんなきらりちゃん」对「あいなきらり」是「きらり」), 汉字后面的「い」「の」当作送假名与助词; 称呼前面写的就是整个读音时不取它的尾巴."""
     best, level = "", 0
     for size in range(_MIN_TOKEN, min(_MAX_TOKEN, end) + 1):
         token = text[end - size : end]
         if any(_script(ch) not in ("h", "-") for ch in token):
             break
+        if token[0] in _NOT_A_HEAD:
+            continue
         score = _tail_score(pool, token, "h")
         if score == 1 and (size == _MIN_TOKEN or (token[0] in "いの" and has_han(text[end - size - 1 : end - size]))):
             continue
         if score > level:
             best, level = token, score
+    if level == 1 and any(len(n) > len(best) and _ALL_HIRAGANA.fullmatch(n) and text.endswith(n, 0, end) for n in pool):
+        return ""
     return best
 
 
