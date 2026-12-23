@@ -48,7 +48,7 @@ def test_joined_names_are_split_before_cleaning(value: str, expected: list[str])
 
 
 @pytest.mark.parametrize(
-    "value", ["アイドル", "元アイドル", "ｱｲﾄﾞﾙ", "黒ギャル", "ホテヘル", "ソープ", "イメージビデオ", "女教師", "フェラ"]
+    "value", ["アイドル", "元アイドル", "ｱｲﾄﾞﾙ", "黒ギャル", "ホテヘル", "ソープ", "イメージビデオ", "女教師", "熟女"]
 )
 def test_words_that_are_not_names_are_dropped(value: str) -> None:
     """整条是职业说明、店铺业种或影片类别名: 不是名字."""
@@ -56,8 +56,8 @@ def test_words_that_are_not_names_are_dropped(value: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "value", ["アイドルあやか", "モデル花野", "花野メイド", "さやか", "ギャル花野", "人妻", "KAHO"]
+    "value", ["アイドルあやか", "モデル花野", "花野メイド", "さやか", "ギャル花野", "妹", "熟女花野", "KAHO"]
 )
 def test_names_containing_common_words_are_kept(value: str) -> None:
-    """只比整条; 两个字的类别名可能就是艺名, 不比."""
+    """只比整条; 一个字的类别名可能就是艺名, 不比."""
     assert explain_actor_alias(value) == (value, None)
