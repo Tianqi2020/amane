@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,16 @@ from amane.crawlers.http import HttpClient
 from amane.net.errors import RequestError, SourceError
 from amane.net.exit_errors import ExitsUnavailable
 from amane.net.http import RateLimiters, SpacedLimiter, WebClient, site_proxy_overrides
-from amane.net.proxy_pool import PAUSE_FORGET_S, PAUSE_LADDER, ExitHealth, ExitRouter
+from amane.net.proxy_pool import (
+    BLOCK_LADDER,
+    COOL_LADDER,
+    PAUSE_FORGET_S,
+    PAUSE_LADDER,
+    REJECT_LADDER,
+    REJECT_THRESHOLD,
+    ExitHealth,
+    ExitRouter,
+)
 from amane.net.surfshark import NodeCatalog
 from amane.net.surfshark_exits import NodeExitRouter, build_exit_router, line_settings
 from amane.net.surfshark_line import LOST_AFTER, TRIAL_PASSES, NodeLine, attach_node_line
@@ -266,17 +276,18 @@ class TestBlocked:
         assert _barred(rig) == {"aa-one": ["av_league"]} and rig.health.paused_hosts() == {}
 
     @pytest.mark.parametrize(
-        ("blocked", "reply", "pause"),
+        ("reply", "pause"),
         [
-            # 节点被拦时除了整站暂停, 该节点之后也不再使用
-            pytest.param(GLOBAL, _StubResponse(status=429), PAUSE_LADDER[0], id="原线路429"),
-            pytest.param(AA, _StubResponse(status=429), PAUSE_LADDER[0], id="节点429"),
-            pytest.param(AA, _StubResponse(status=429, headers={"Retry-After": "90"}), 90, id="按站点给的时间"),
-            pytest.param(AA, _StubResponse(status=403), PAUSE_LADDER[0], id="试用通过后403"),
+            pytest.param(_StubResponse(status=429), PAUSE_LADDER[0], id="节点429"),
+            pytest.param(_StubResponse(status=429, headers={"Retry-After": "90"}), 90, id="按站点给的时间"),
+            pytest.param(_StubResponse(status=403), PAUSE_LADDER[0], id="试用通过后403"),
         ],
     )
-    async def test_site_pauses_as_a_whole(self, rig: Rig, blocked: str, reply: _StubResponse, pause: float) -> None:
-        session = ByProxy({blocked: [reply]})
+    async def test_site_pauses_when_a_proven_node_is_refused(
+        self, rig: Rig, reply: _StubResponse, pause: float
+    ) -> None:
+        """除了整站暂停, 该节点之后也不再使用."""
+        session = ByProxy({AA: [reply]})
         client = await rig.client(session)
         for _ in range(TRIAL_PASSES):
             rig.line.answered("av_league", "aa-one")
@@ -284,30 +295,85 @@ class TestBlocked:
             for _ in range(3):
                 await client.request("GET", URL)
                 rig.clock.now += 1
-        assert session.proxies[-1] == blocked
+        assert session.proxies[-1] == AA
         sent = len(session.calls)
         with pytest.raises(ExitsUnavailable) as err:
             await client.request("GET", URL)
         assert err.value.http_status == 429 and err.value.failure is not None
         assert err.value.failure.retry_after == pytest.approx(pause, abs=3)
         assert len(session.calls) == sent
-        assert _barred(rig) == ({"aa-one": ["av_league"]} if blocked == AA else {})
+        assert _barred(rig) == {"aa-one": ["av_league"]}
         rig.clock.now += pause + 1
         assert (await client.request("GET", URL)).status_code == 200
 
-    async def test_repeated_403_on_the_original_route_pauses_instead_of_moving_to_nodes(self, rig: Rig) -> None:
-        session = ByProxy({GLOBAL: [_StubResponse(status=403)] * 20})
+    @pytest.mark.parametrize("pooled", [False, True], ids=["一个原线路", "两个原线路"])
+    @pytest.mark.parametrize(
+        ("reply", "refusals", "cooled"),
+        [
+            pytest.param(_StubResponse(status=429), 1, COOL_LADDER[0], id="429"),
+            pytest.param(_StubResponse(status=429, headers={"Retry-After": "900"}), 1, 900, id="按站点给的时间"),
+            pytest.param(_StubResponse(status=403), REJECT_THRESHOLD, REJECT_LADDER[0], id="连续403"),
+        ],
+    )
+    async def test_refused_original_route_rests_while_nodes_keep_working(
+        self, rig: Rig, pooled: bool, reply: _StubResponse, refusals: int, cooled: float
+    ) -> None:
+        """原线路的每个出口各自冷却, 冷却期间只用节点, 主机门也只按节点数放行; 到时间后恢复使用."""
+        originals = ["http://jp1.test:1", "http://jp2.test:1"] if pooled else [GLOBAL]
+        exits = {f"jp{i}": {"url": url} for i, url in enumerate(originals, 1)}
+        hot = rig.hot(
+            network={"proxy_exits": exits} if pooled else {},
+            site={"proxy_exits": ["@pool"], "sticky_exit": False, "rate_limit_scope": "exit"} if pooled else {},
+        )
+        session = ByProxy({url: [reply] * 50 for url in originals})
+        client = await rig.client(session, hot)
+        router = client.exit_router
+        assert router is not None and router.lanes(HOST) == len(originals) + 2
+        for _ in range(30):
+            with contextlib.suppress(RequestError):
+                await client.request("GET", URL)
+            rig.clock.now += 0.1
+            if router.lanes(HOST) == 2:
+                break
+        assert [session.proxies.count(url) for url in originals] == [refusals] * len(originals)
+        for url in originals:
+            session.replies[url] = []
+        sent = len(session.calls)
+        for _ in range(6):
+            assert (await client.request("GET", URL)).status_code == 200
+            rig.clock.now += 0.1
+        assert Counter(session.proxies[sent:]) == {AA: 3, BB: 3}
+        assert rig.health.paused_hosts() == {} and _barred(rig) == {}
+        rig.clock.now += cooled
+        assert router.lanes(HOST) == len(originals) + 2
+        for _ in range(len(originals) + 2):
+            await client.request("GET", URL)
+            rig.clock.now += 0.1
+        assert set(originals) <= set(session.proxies[sent + 6 :])
+
+    async def test_refused_request_is_not_sent_again_through_a_node(self, rig: Rig) -> None:
+        session = ByProxy({GLOBAL: [_StubResponse(status=429, headers={"Retry-After": "900"})]})
         client = await rig.client(session)
+        with pytest.raises(RequestError) as err:
+            await client.request("GET", URL)
+        assert err.value.http_status == 429 and session.proxies == [GLOBAL]
+
+    async def test_site_pauses_when_every_original_exit_needs_verification(self, rig: Rig) -> None:
+        jp = ["http://jp1.test:1", "http://jp2.test:1"]
+        hot = rig.hot(
+            network={"proxy_exits": {f"jp{i}": {"url": url} for i, url in enumerate(jp, 1)}},
+            site={"proxy_exits": ["@pool"], "sticky_exit": False, "rate_limit_scope": "exit"},
+        )
+        session = ByProxy({url: [_StubResponse(status=403, headers=CHALLENGE)] * 20 for url in jp})
+        client = await rig.client(session, hot)
+        with pytest.raises(RequestError):
+            await client.request("GET", URL)
+        assert set(session.proxies) == set(jp)
+        assert rig.health.paused_hosts() == {HOST: BLOCK_LADDER[0]}
+        sent = len(session.calls)
         with pytest.raises(ExitsUnavailable):
-            for _ in range(20):
-                try:
-                    await client.request("GET", URL)
-                except ExitsUnavailable:
-                    raise
-                except RequestError:
-                    pass
-                rig.clock.now += 1
-        assert rig.health.paused_hosts()
+            await client.request("GET", URL)
+        assert len(session.calls) == sent
 
     async def test_unreachable_node_falls_back_and_is_dropped(self, rig: Rig) -> None:
         broken: list[_StubResponse | Exception] = [CurlError("CONNECT tunnel failed, response 502", 56)] * LOST_AFTER
