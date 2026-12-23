@@ -127,6 +127,12 @@ export function OriginalDetails({
   );
 }
 
+/** 时长没有核对的原因. */
+export function notCompared(item: Pick<Cloud115OriginalItem, "duration_s" | "cd">) {
+  if (item.duration_s == null) return "unreadable";
+  return item.cd == null ? "noLength" : "parts";
+}
+
 /** 「2:01:33 · 1920x1080 · 60fps · h264」; 没有的部分略去. */
 export function videoFacts(file: {
   duration_s?: number | null;

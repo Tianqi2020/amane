@@ -315,7 +315,7 @@
       "bad_archive": "解压出错",
       "bad_download": "下载不成功",
       "no_video": "没有视频或视频打不开",
-      "duration_mismatch": "时长和片库对不上",
+      "duration_mismatch": "时长和标称片长对不上",
       "same_name": "番号、分集、来源、清晰度、帧率都相同的另一份已经在了",
       "already_packed": "同一个视频已经在新包里, 可以到整理清单的「完全相同的副本」里删掉",
       "too_big": "太大, 临时文件夹放不下或超过 115 单个文件上限",
@@ -338,7 +338,11 @@
     "content": "包里的文件",
     "checksums": "校验值",
     "notOpened": "还没解开过, 不知道里面有什么",
-    "durationUnknown": "时长没法核对",
+    "durationUnknown": {
+      "unreadable": "读不出时长, 没有核对",
+      "parts": "分集没齐或查不到标称片长, 时长没有核对",
+      "noLength": "片库和本机 r18.dev 数据里没有这部片的片长, 时长没有核对"
+    },
     "selectPage": "选中这一页",
     "select": "选中 {{name}}",
     "more": "更多操作",

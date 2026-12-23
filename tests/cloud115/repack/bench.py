@@ -14,6 +14,7 @@ from amane.cloud115.classify import Classifier
 from amane.cloud115.rar_headers import RarHeaderError, RarItem, RarListing, read_rar
 from amane.cloud115.repack.inspect import DurationRule
 from amane.cloud115.repack.pipeline import Repacker, RepackSetup
+from amane.cloud115.repack.runtimes import FilmRuntimes
 from amane.cloud115.repack.table import FilmFolders, refresh_originals
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
@@ -27,6 +28,7 @@ from ..fake import FakeCloud115
 if TYPE_CHECKING:
     from amane.cloud115.rar_headers import HeaderReader
     from amane.cloud115.transfer.courier import RemoteFile
+    from amane.crawlers.r18dev import R18Database
     from amane.db.cloud115_models import Cloud115Original
     from amane.db.repository import Repository
 
@@ -127,6 +129,7 @@ class Bench:
         self.read_headers: HeaderReader | None = headers
         """``None``: 按真的 rar 格式读."""
         self.waited: list[float] = []
+        self.mirror: R18Database | None = None
 
     async def scan(self) -> None:
         scope, classifier = Scope.from_config(CONFIG), Classifier.from_config(CONFIG)
@@ -162,6 +165,7 @@ class Bench:
             budget=SpaceBudget(self.limit),
             discard=lambda: self.discard,
             film_folders=FilmFolders(self.repo, CONFIG),
+            runtimes=FilmRuntimes(self.repo, lambda: self.mirror),
             read_headers=self.read_headers or read_rar,
             sleep=sleep,
         )

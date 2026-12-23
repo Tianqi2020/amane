@@ -216,6 +216,18 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
+    async def cloud115_uncompared_originals(self) -> list[Cloud115Original]:
+        """已经换好、读得出时长却没有片长可比的. 分集要凑齐才能比, 不在内."""
+        async with self._session() as session:
+            stmt = select(Cloud115Original).where(
+                col(Cloud115Original.status).in_((Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStatus.PACKED)),
+                col(Cloud115Original.duration_checked).is_(False),
+                col(Cloud115Original.duration_s).is_not(None),
+                col(Cloud115Original.number).is_not(None),
+                col(Cloud115Original.cd).is_(None),
+            )
+            return list((await session.exec(stmt)).all())
+
     async def cloud115_change_original(self, original_id: int, **changes: Unpack[OriginalChanges]) -> Cloud115Original:
         async with self._write_session() as session:
             row = await session.get(Cloud115Original, original_id)
@@ -399,19 +411,15 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
-    async def cloud115_runtimes(self, keys: Collection[str]) -> dict[str, list[int]]:
-        """番号比对键 → 片库里同番号各部片的标称片长 (分钟)."""
-        found: dict[str, list[int]] = defaultdict(list)
+    async def cloud115_runtimes(self, tail: str) -> list[tuple[str, int]]:
+        """片库里比对键以 ``tail`` 结尾的各部片: 番号与标称片长 (分钟). 没有片长的不列."""
         numbers = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+        # 先只凭番号的索引找到条目: 直接扫表要把每一行体积很大的 ``raw`` 都读一遍.
+        ids = select(Metadata.id).where(numbers.endswith(tail, autoescape=True))
         async with self._session() as session:
-            for chunk in chunks(sorted(keys)):
-                stmt = sa_select(numbers, col(Metadata.runtime)).where(
-                    numbers.in_(chunk), col(Metadata.runtime).is_not(None)
-                )
-                for key, runtime in (await (await session.connection()).execute(stmt)).all():
-                    if runtime:
-                        found[key].append(runtime)
-        return dict(found)
+            stmt = select(Metadata.number, Metadata.runtime).where(col(Metadata.id).in_(ids))
+            found = (await session.exec(stmt)).all()
+        return [(number, runtime) for number, runtime in found if number and runtime]
 
     async def cloud115_claim_pack_name(self, original_id: int, name: str) -> Cloud115Original | None:
         """把新包的名字记给这一份. 已被另一份占着时不改, 返回那一份."""
