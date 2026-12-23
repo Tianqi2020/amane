@@ -63,7 +63,7 @@ export function TranslationServiceBanner() {
             size="xs"
             variant="outline"
             color="white"
-            onClick={() => void navigate({ to: "/settings", search: { section: "llm" } })}
+            onClick={() => void navigate({ to: "/settings", search: { section: "dependencies" } })}
           >
             {t("translationService.details")}
           </Button>

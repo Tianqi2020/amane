@@ -7,7 +7,7 @@
 - ``cloud115_ops``: 整理时对 115 做的每一步 (新建目录、移动、改名、删到回收站), 按批次 (任务 id) 撤销.
 - ``cloud115_originals``: 后台重新打包的原档, 一份一行 (分卷合成一份): 做到哪一步、核实没有、什么问题.
 - ``cloud115_jobs``: 要与 115 传输的事 (弃置包上传、取回本机等), 一部片的一件事一行.
-- ``discard_key_exports``: 哪些打包钥匙导出过; 没导出过的钥匙打的包不拿去换掉 115 上的旧文件.
+- ``discard_key_exports``: 打包钥匙的导出时间, 只作记录, 不作任何操作的前提.
 """
 
 from datetime import UTC, datetime
@@ -104,7 +104,6 @@ class Cloud115OriginalProblem(StrEnum):
     BAD_UPLOAD = "bad_upload"
     CHANGED = "changed"
     """115 上的旧文件和盘点时不一样了."""
-    KEY_NOT_EXPORTED = "key_not_exported"
 
 
 class Cloud115File(SQLModel, table=True):
@@ -316,7 +315,8 @@ class Cloud115JobProblem(StrEnum):
     """影片已经不是弃置状态."""
     NO_FOLDER = "no_folder"
     """没有设置放到本机哪个文件夹, 或那个文件夹不可用."""
-    KEY_NOT_EXPORTED = "key_not_exported"
+    NO_PASSWORD = "no_password"
+    """没有设置压缩包的密码."""
     PACK_MISSING = "pack_missing"
     """本机和 115 上都找不到包."""
     PACK_CHANGED = "pack_changed"

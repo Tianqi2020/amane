@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ...config.manager import DiscardPackKind
-from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
+from ...db.cloud115_models import Cloud115OriginalStatus
 from ...net.mihomo_line import LineError
 from ..api import Cloud115Error, StopReason, stop_reason
 from ..classify import Classifier
@@ -231,7 +231,6 @@ class RepackService:
         """开始或继续; ``trial`` 只做这么多份. 不具备条件时抛 ``NotReady``."""
         await self.check_ready()
         await self._repo.cloud115_set_repack_state(running=True, trial_left=trial)
-        await self._repo.cloud115_retry_originals(problem=Cloud115OriginalProblem.KEY_NOT_EXPORTED)
         self._clear_alert()
         self._round += 1
         self.touch()
@@ -287,7 +286,7 @@ class RepackService:
         if load_session(self._data_dir) is None:
             raise NotReady(Cloud115PauseReason.NOT_LOGGED_IN, "还没登录 115")
         check_rar(hot)
-        await check_key(self._repo, hot, DiscardPackKind.ARCHIVE)
+        check_key(hot, DiscardPackKind.ARCHIVE)
         try:
             await film_holds(self._repo)
         except HoldsUnavailable as exc:

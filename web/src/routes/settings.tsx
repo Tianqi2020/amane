@@ -79,6 +79,9 @@ const settingsSearchSchema = z.object({
   section: z.string().optional(),
   // (fork) 页内要滚到的块 (块锚点, 见 settings-layout/resolve.ts); 旧页 id 的链接会自动带上.
   block: z.string().optional(),
+  // (fork) 「依赖项」页的页签与日志里选中的程序
+  tab: z.enum(["status", "settings", "log"]).optional().catch(undefined),
+  item: z.string().optional(),
 });
 
 export const Route = createFileRoute("/settings")({

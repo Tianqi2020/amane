@@ -476,10 +476,6 @@ class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
                 await session.merge(DiscardKeyExport(key_id=key_id))
             await session.commit()
 
-    async def exported_keys(self) -> set[str]:
-        async with self._session() as session:
-            return set((await session.exec(select(DiscardKeyExport.key_id))).all())
-
     async def cloud115_swap_original(
         self, original_id: int, entry: Cloud115File, *, status: Cloud115OriginalStatus
     ) -> Cloud115Original:
