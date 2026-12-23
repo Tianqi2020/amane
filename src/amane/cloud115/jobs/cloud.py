@@ -17,7 +17,7 @@ from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProbl
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..apply import Applier, StepRefused
 from ..classify import Cloud115Category
-from ..cloud_download.api import AddOutcome, CloudTaskStatus
+from ..cloud_download.api import VERIFY_CODE, AddOutcome, CloudTaskStatus
 from ..cloud_download.links import content_key, film_link_sets
 from ..scan import child_path, ensure_folder, list_all
 from .copies import cloud_row
@@ -44,8 +44,6 @@ _APPEARS = timedelta(minutes=10)
 """刚交的任务可以这么久还不在列表里."""
 _SETTLE_WAITS = (0.0, 3.0, 10.0, 30.0)
 """115 说下好了, 文件夹里还没有时, 再列之前等的秒数."""
-_VERIFY_CODES = frozenset({911})
-"""115 要用户先在网页上过一次验证: 换链接没有用."""
 _GB = 1024**3
 KEPT = frozenset({Cloud115Category.VIDEO, Cloud115Category.ARCHIVE, Cloud115Category.SUBTITLE})
 """要取回的. 图片、文本留在 115 上."""
@@ -142,25 +140,21 @@ class _CloudDownload:
         async with self._ctx.connection.remote:
             await ensure_free(self._repo, self._job.number)
             folder_id = await cloud_folder(self._ctx, self._folder)
-        try:
-            added = await self._cloud.add(links.urls, folder_id)
-        except Rejected:
-            await self._save(current=None)
-            raise
+        added = await self._cloud.add(links.urls, folder_id)
         self._ctx.board.forget()
-        if any(link.code in _VERIFY_CODES for link in added):
+        if any(link.code == VERIFY_CODE for link in added):
             await self._save(current=None)
-            raise Throttled("115 要先验证账号: 到 115 网页上手动加一次云下载, 按提示验证", code=911)
-        earlier = await self._earlier()
-        ours = [
-            link.info_hash
-            for link in added
-            if link.outcome is AddOutcome.ADDED or repeated or link.info_hash in earlier
-        ]
+            raise Throttled("115 要先验证账号: 到 115 网页上手动加一次云下载, 按提示验证", code=VERIFY_CODE)
         hashes = [link.info_hash for link in added]
         if any(value is None for value in hashes):
             known = await self._by_content(links)
             hashes = [value or known.get(content_key(link.url)) for value, link in zip(hashes, added, strict=True)]
+        earlier = await self._earlier()
+        ours = [
+            value
+            for value, link in zip(hashes, added, strict=True)
+            if link.outcome is AddOutcome.ADDED or repeated or value in earlier
+        ]
         accepted = (AddOutcome.ADDED, AddOutcome.EXISTS)
         await self._save(
             hashes=[value for value in hashes if value],
@@ -186,7 +180,8 @@ class _CloudDownload:
         """115 说已有同一个任务却没给编号时, 按链接在列表里找."""
         tasks = await self._ctx.board.every(self._cloud)
         wanted = {content_key(url) for url in links.urls}
-        return {key: task.info_hash for task in tasks if (key := content_key(task.url)) in wanted}
+        by_url = {key: task.info_hash for task in tasks if (key := content_key(task.url)) in wanted}
+        return {task.info_hash: task.info_hash for task in tasks if task.info_hash in wanted} | by_url
 
     async def _check_limits(self, links: LinkSet) -> None:
         quota = await self._cloud.quota()

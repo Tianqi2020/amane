@@ -1,7 +1,8 @@
 """云下载自检: 用一条公开的小磁力在当前账号上走一遍交任务、看进度、重复提交与取消, 核对每一步的结果.
 
 只在 ``归档文件夹/打包暂存/云下载自检`` 里读写, 结束后把这个文件夹删到 115 回收站. 会用掉两个云下载配额.
-账号里别的云下载任务只数个数, 不输出名称. 遇到风控或登录失效立刻停下, 不再向 115 发任何请求 (包括清理).
+账号里别的云下载任务只数个数, 不输出名称, 也不动它们. 遇到风控或登录失效立刻停下, 不再向 115 发任何请求 (包括清理);
+连不上时只重试, 重试完仍不行就取消自己交的任务、删掉文件夹再结束.
 """
 
 from __future__ import annotations
@@ -18,17 +19,20 @@ from ..scan import ensure_folder, list_all
 from ..scope import STAGING
 from ..transfer.check import CheckReport, CheckStep
 from .api import AddOutcome, CloudTaskStatus, find_tasks, parse_added
+from .links import content_key
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 
     from ..api import Cloud115Api, Entry
-    from .api import CloudTask, WebCloudDownload
+    from .api import CloudQuota, CloudTask, WebCloudDownload
 
 FOLDER = "云下载自检"
 SAMPLE = "magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel"
 """Blender 基金会的开源短片 (CC BY), 约 129 MB, 一个种子里有视频、字幕和图片."""
 _POLL_SECONDS = 15.0
+_ADD_AGAIN_AFTER = (10.0, 30.0)
+"""交任务时连不上, 再交之前等的秒数. 前一次其实交到了的话, 115 会说已有同一个任务, 不多用配额."""
 _LISTED_AFTER = (0.0, 3.0, 8.0, 15.0)
 """115 登记任务与文件后偶尔要过几秒才列得出来."""
 
@@ -69,6 +73,8 @@ class CloudDownloadCheck:
         self._now = now
         self._on_step = on_step
         self.report = CheckReport()
+        self._ours: list[str] = []
+        """自己交了、还没确认取消掉的任务."""
 
     @asynccontextmanager
     async def _step(self, name: str) -> AsyncGenerator[list[str]]:
@@ -103,16 +109,24 @@ class CloudDownloadCheck:
             if halt.silent:
                 return self.report
         if self.report.steps[0].ok:
-            with suppress(_Halt):
-                async with self._step("清理"):
-                    await self._api.delete(folder)
+            await self._clean_up(folder)
         return self.report
 
+    async def _clean_up(self, folder: str) -> None:
+        if self._ours:
+            with suppress(_Halt):
+                async with self._step("取消留下的任务"):
+                    await self._cloud.cancel(self._ours)
+        with suppress(_Halt):
+            async with self._step("清理"):
+                await self._api.delete(folder)
+
     async def _steps(self, folder: str) -> None:
+        before: CloudQuota | None = None
         async with self._step("云下载配额") as detail:
             detail.append("应答的字段: " + _fields(await self._cloud.raw_quota()))
-            quota = await self._cloud.quota()
-            detail.append(f"共 {quota.total} 个, 用了 {quota.used} 个")
+            before = await self._cloud.quota()
+            detail.append(f"共 {before.total} 个, 还剩 {before.left} 个")
         async with self._step("任务列表") as detail:
             body = await self._cloud.raw_page(1)
             detail.append("应答的字段: " + _fields(body))
@@ -122,16 +136,15 @@ class CloudDownloadCheck:
             page = await self._cloud.page(1)
             counts = Counter(task.status.value for task in page.tasks)
             detail.append(f"{page.pages} 页, 第一页 {len(page.tasks)} 个: {dict(counts)}")
+            mine = await find_tasks(self._cloud, [content_key(self._magnet)])
+            assert not mine, "列表里本来就有要试的这一条, 不去动它: 用 --magnet 换一条再试"
+        if before is None or not self.report.ok:  # 应答认不出, 或会动到用户的任务: 一个配额也不用
+            return
         await self._cancel_unfinished(folder)
         info_hash: str | None = None
         async with self._step("交一条磁力") as detail:
-            body = await self._cloud.raw_add([self._magnet], folder)
-            detail.append("应答的字段: " + _fields(body))
-            added = parse_added(body, [self._magnet])[0]
-            detail.append(f"结果 {added.outcome} {added.code or ''} {added.message}".rstrip())
-            assert added.outcome is not AddOutcome.EXISTS, "列表里本来就有这一条, 不去动它: 用 --magnet 换一条再试"
-            assert added.outcome is AddOutcome.ADDED and added.info_hash is not None, "115 没有接收"
-            info_hash = added.info_hash
+            info_hash = await self._hand_over(self._magnet, folder, detail)
+            assert info_hash is not None, "115 没有接收"
         if info_hash is None:
             return
         async with self._step("再交一次同一条") as detail:
@@ -151,20 +164,45 @@ class CloudDownloadCheck:
         async with self._step("取消这个任务, 文件还在"):
             await self._cloud.cancel([info_hash])  # 没下完的也取消, 不留在用户的列表里
             assert await self._gone(info_hash), "取消后任务还在列表里"
+            self._ours.remove(info_hash)
             assert {e.id for e in await list_all(self._api, folder, 1000)} == {e.id for e in files}, "文件跟着变了"
+        async with self._step("用掉的配额") as detail:
+            detail.append(f"{before.left - (await self._cloud.quota()).left} 个")
+
+    async def _hand_over(self, url: str, folder: str, detail: list[str]) -> str | None:
+        """交一条列表里没有的链接, 返回任务编号; 115 不收时返回空. 连不上时重交, 那时「已有同一个任务」也是自己交的."""
+        key, again = content_key(url), False
+        self._ours.append(key)
+        for wait in (*_ADD_AGAIN_AFTER, None):
+            try:
+                body = await self._cloud.raw_add([url], folder)
+                added = parse_added(body, [url])[0]
+                break
+            except Unreachable as exc:
+                if wait is None:
+                    raise
+                detail.append(f"{exc}, 再交一次")
+                again = True
+                await self._settle(wait)
+        detail.append("应答的字段: " + _fields(body))
+        detail.append(f"结果 {added.outcome} {added.code or ''} {added.message}".rstrip())
+        self._ours.remove(key)
+        if added.outcome is AddOutcome.ADDED or (again and added.outcome is AddOutcome.EXISTS):
+            self._ours.append(added.info_hash or key)
+            return self._ours[-1]
+        return None
 
     async def _cancel_unfinished(self, folder: str) -> None:
         """没人做种的磁力: 看 115 怎么报告, 再取消."""
         async with self._step("没人做种的磁力") as detail:
             dead = f"magnet:?xt=urn:btih:{secrets.token_hex(20)}"
-            added = (await self._cloud.add([dead], folder))[0]
-            detail.append(f"结果 {added.outcome} {added.code or ''} {added.message}".rstrip())
-            if added.info_hash is None:
+            if (info_hash := await self._hand_over(dead, folder, detail)) is None:
                 return
-            task = await self._find(added.info_hash)
+            task = await self._find(info_hash)
             detail.append(f"状态 {task.status}, {task.percent:.0f}%" if task is not None else "列表里没有")
-            await self._cloud.cancel([added.info_hash])
-            assert await self._gone(added.info_hash), "取消后任务还在列表里"
+            await self._cloud.cancel([info_hash])
+            assert await self._gone(info_hash), "取消后任务还在列表里"
+            self._ours.remove(info_hash)
 
     async def _find(self, info_hash: str) -> CloudTask | None:
         for wait in _LISTED_AFTER:

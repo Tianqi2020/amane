@@ -4586,6 +4586,9 @@
     "pickPlaceholder": "Search by country or city",
     "listLoading": "Loading the node list…",
     "noMatch": "No matching node",
+    "openList": "Choose nodes",
+    "closeList": "Close the list",
+    "nonePicked": "No node chosen",
     "listFailed": "Could not load the node list",
     "virtualLocation": "virtual location",
     "status": {

@@ -1,4 +1,4 @@
-"""本机上的假 115 云下载服务: 交任务、任务列表、配额与取消. 应答的结构按 p115client 的说明写, 请求与应答的加密按真接口核对."""
+"""本机上的假 115 云下载服务: 交任务、任务列表、配额与取消. 按真接口核对过; 配额用完与链接不对的应答按 p115client 的说明写."""
 
 from __future__ import annotations
 
@@ -31,6 +31,8 @@ class FakeCloud:
     seeded: set[str] = field(default_factory=set)
     """有人做种的 ``info_hash``: 每查一次列表涨一截, 到 100 为止."""
     step: float = 50.0
+    single: bool = False
+    """下好的是单个文件: 这时 ``file_id`` 是所在文件夹, 只有 ``delete_file_id`` 是那个文件."""
     fail: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict)
     """动作 → (HTTP 状态, 应答), 一直这样返回."""
     actions: list[str] = field(default_factory=list)
@@ -39,7 +41,13 @@ class FakeCloud:
     def add(self, fields: dict[str, str]) -> dict[str, Any]:
         urls = [fields[key] for key in sorted(fields) if key.startswith("url[")]
         results = [self._add_one(url, fields["wp_path_id"]) for url in urls]
+        if len(results) == 1 and not results[0]["state"]:
+            return {key: value for key, value in results[0].items() if key not in ("info_hash", "url")}
         return {"state": True, "errno": 0, "errcode": 0, "result": results}
+
+    def seal(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """只交一条而没收下时, 原因写在最外层, 不加密."""
+        return {"state": True, "data": self.crypto.seal_response(reply)} if reply["state"] else reply
 
     def _add_one(self, url: str, folder: str) -> dict[str, Any]:
         found = re.search(r"btih:([0-9a-f]{40})", url)
@@ -63,7 +71,8 @@ class FakeCloud:
                     task["percentDone"] = min(task["percentDone"] + self.step, 100)
                     if task["percentDone"] == 100:
                         task["status"] = 2
-                        task["file_id"] = self.drive(task["name"], task["wp_path_id"])
+                        task["delete_file_id"] = self.drive(task["name"], task["wp_path_id"])
+                        task["file_id"] = task["wp_path_id"] if self.single else task["delete_file_id"]
         start = (number - 1) * self.page_size
         pages = max((len(self.tasks) + self.page_size - 1) // self.page_size, 1)
         return {"state": True, "page_count": pages, "tasks": self.tasks[start : start + self.page_size]}
@@ -102,7 +111,7 @@ def _handler(fake: FakeCloud) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             query = {key: values[0] for key, values in parse_qs(urlsplit(self.path).query).items()}
             if query["ac"] == "get_quota_info":
-                body = {"state": True, "quota": fake.quota, "surplus": fake.quota - fake.used, "used": fake.used}
+                body = {"state": True, "quota": fake.quota - fake.used, "total": fake.quota}
                 self._answer("quota", lambda: body)
             else:
                 assert query["ac"] == "task_lists"
@@ -114,7 +123,7 @@ def _handler(fake: FakeCloud) -> type[BaseHTTPRequestHandler]:
                 assert "115wangpan_android" in self.headers["User-Agent"]
                 fields = fake.crypto.open_request(self._form()["data"])
                 assert fields["ac"] == "add_task_urls"
-                self._answer("add", lambda: {"state": True, "data": fake.crypto.seal_response(fake.add(fields))})
+                self._answer("add", lambda: fake.seal(fake.add(fields)))
             else:
                 assert parse_qs(url.query)["ac"] == ["task_del"]
                 form = self._form()
