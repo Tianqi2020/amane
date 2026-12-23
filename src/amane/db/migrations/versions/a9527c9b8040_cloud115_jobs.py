@@ -1,7 +1,7 @@
 """cloud115_jobs: 与 115 传输的事 (弃置包上传、取回本机) 与开关
 
 Revision ID: a9527c9b8040
-Revises: 2af7dbe95511
+Revises: bc86ae35b9d2
 Create Date: 2026-12-23 01:27:33.527292
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a9527c9b8040"
-down_revision: str | None = "2af7dbe95511"
+down_revision: str | None = "bc86ae35b9d2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
