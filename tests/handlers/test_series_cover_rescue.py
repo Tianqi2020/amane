@@ -118,7 +118,7 @@ STAMP = "20151029000000"
 
 
 def test_archived_originals_are_standard_host_covers() -> None:
-    many = [f"https://pics.dmm.co.jp/mono/movie/adult/x{i}/x{i}pl.jpg" for i in range(9)]
+    many = [f"https://pics.dmm.co.jp/mono/movie/adult/x{i}/x{i}pl.jpg" for i in range(ARCHIVE_COVERS + 5)]
     work = WORK.model_copy(
         update={
             "cover_url": "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/a/apl.jpg",

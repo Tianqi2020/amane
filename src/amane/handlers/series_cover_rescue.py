@@ -42,8 +42,8 @@ logger = structlog.get_logger(__name__)
 ARCHIVE: str = SiteName.WAYBACK_DMM
 COVER_HOSTS: frozenset[str] = frozenset({ARCHIVE, SiteName.JAVDATABASE, SiteName.JPTT})
 """DMM 下架后仍可能有封面的兜底站: 网页存档, 与封面存在自己图床的站."""
-ARCHIVE_COVERS = 4
-"""一部作品最多到存档查几个封面地址: 每个至少一次请求, 存档请求之间要隔几秒."""
+ARCHIVE_COVERS = 12
+"""一部作品最多到存档查几个封面地址 (每个至少一次请求, 存档请求之间要隔几秒). 候选依次是自己的封面、自己的 DVD 封套、原片的 DVD 封套, 通常不超过 11 个."""
 ARCHIVE_RECHECK_HOURS = 24.0 * 90
 """存档答复没有的地址隔多久再查: 已下架的地址不会再有新的正常副本."""
 _ABSENT = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USABLE_METADATA})
