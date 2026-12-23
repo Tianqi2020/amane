@@ -3703,11 +3703,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         别名取这部片演员在库里的别名; 查库失败时只用片内取值."""
         aliases: list[str] = []
         try:
-            actors = await self._repo.get_actors_by_names([split_parenthetical(a.name)[0] for a in metadata.actors])
+            names = [split_parenthetical(a.name)[0] for a in metadata.actors]
+            actors = await self._repo.get_actors_by_names(names)
+            for name in dict.fromkeys(n for n in names if n and n not in {a.name for a in actors}):
+                # (fork) 站点署名是旧艺名: 按别名找到唯一一位时用她的. 共用艺名认不出是谁, 不用
+                found = await self._repo.lookup_actors_by_name(name)
+                if len(found) == 1:
+                    actors.append(found[0])
+                    aliases.append(found[0].name)
             ids = [a.id for a in actors if a.id is not None]
             if ids:
-                for names in (await self._repo.get_actor_aliases_map(ids)).values():
-                    aliases += names
+                for known in (await self._repo.get_actor_aliases_map(ids)).values():
+                    aliases += known
         except Exception as e:
             current().warning("actor aliases lookup for plot translation failed", error=str(e))
         return film_terms(

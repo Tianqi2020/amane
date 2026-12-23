@@ -8,13 +8,14 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
-from ..llm.term_guard import compiled_term, is_katakana_name, squash
+from ..llm.term_guard import compiled_term, is_katakana_name, squash, starts_a_word
 from ..utils.language import has_han
 
 __all__ = ["actor_terms", "film_terms", "given_name_tokens", "known_names_in", "split_parenthetical", "usable_term"]
 
 _MIN_GLOBAL_LEN = 3
 _MAX_SHORT_KATAKANA = 3
+_SHORT_HIRAGANA_NAME = re.compile("[ぁ-ゟ]{3}")
 _PAREN = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<inner>[^()（）]+)[)）]$")
 
 
@@ -44,7 +45,8 @@ def _in_text(name: str, text: str, squashed: str | None = None) -> bool:
 def known_names_in(text: str, names: Iterable[str]) -> list[str]:
     """``names`` 中按词边界出现在 ``text`` 里、且够长可全库匹配的名字."""
     squashed = squash(text)
-    return [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text, squashed)]
+    found = [n.strip() for n in names if usable_term(n) and _in_text(n.strip(), text, squashed)]
+    return [n for n in found if not _SHORT_HIRAGANA_NAME.fullmatch(n) or starts_a_word(n, text)]
 
 
 def split_parenthetical(name: str) -> tuple[str, str | None]:

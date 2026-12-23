@@ -13,6 +13,7 @@ import pytest
 from amane.aggregate import AggregatedMetadata
 from amane.config import HotSettings
 from amane.crawlers.models import FilmActor
+from amane.db.models import Actor
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler
 from amane.handlers.scrape import _kana_residue
@@ -226,6 +227,33 @@ async def test_plot_terms_split_parenthetical_actor_names(repo: Repository, reso
     )
     required, optional, glossary = await _handler(repo, resource_store)._plot_terms(meta)
     assert required == ["木下ひまり"] and optional == ["花沢ひまり"] and glossary == ["マドンナ"]
+
+
+@pytest.mark.parametrize(
+    ("owners", "expected"),
+    [
+        (["佐藤愛瑠"], ["ここな", "中森心々奈"]),
+        (["佐藤愛瑠", "別人の花子"], ["中森心々奈"]),  # 共用艺名认不出是谁
+        ([], ["中森心々奈"]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_plot_terms_find_the_actor_by_a_former_name(
+    repo: Repository, resource_store: ResourceStore, owners: list[str], expected: list[str]
+) -> None:
+    """站点署名是旧艺名: 按别名找到库里的演员, 她的读音别名才认得出简介里单独写的名."""
+    for owner in owners:
+        async with repo._write_session() as session:
+            actor = Actor(name=owner)
+            session.add(actor)
+            await session.commit()
+            await session.refresh(actor)
+        assert actor.id is not None
+        for alias in ("中森心々奈", "中森ここな"):
+            await repo.add_actor_alias(actor.id, alias)
+    meta = AggregatedMetadata(number="X-3", plot="「ここな」は駅で待つ。", actors=[FilmActor(name="中森心々奈")])
+    required, _, _ = await _handler(repo, resource_store)._plot_terms(meta)
+    assert required == expected
 
 
 @pytest.mark.asyncio

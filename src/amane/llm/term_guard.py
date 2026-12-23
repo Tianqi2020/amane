@@ -7,7 +7,7 @@
 片商 / 系列 / 厂牌名不在这里处理: 简介要求全是中文, 它们应写成官方拉丁字母写法, 由提示词里的参考表约束 (``glossary_note``).
 
 匹配口径: 名字字间允许一个空格 (维基写成「水谷 あおい」); 片假名开头 / 结尾的名字前后不能紧挨片假名或「ー」,
-字母 / 数字开头 / 结尾的名字前后不能紧挨字母数字, 避免「ニック」命中「テクニック」; 3 字以内的纯平假名名字前面不能紧挨平假名; 多个名字重叠时长名优先.
+字母 / 数字开头 / 结尾的名字前后不能紧挨字母数字, 避免「ニック」命中「テクニック」; 2 个字的纯平假名名字前面不能紧挨平假名; 多个名字重叠时长名优先.
 原文本身带 ``⟦`` ``⟧`` 时不做替换 (无法区分), 只做译后核对.
 
 纯函数, 不依赖数据库; 术语表由调用方收集 (``handlers/translate_terms.py``).
@@ -30,6 +30,7 @@ __all__ = [
     "lost_glossary",
     "protect",
     "squash",
+    "starts_a_word",
     "term_pattern",
     "unromanized_glossary",
 ]
@@ -39,15 +40,15 @@ _CLOSE = "⟧"
 _KATA = "ァ-ヺーｦ-ﾟ"
 _ALNUM = "A-Za-z0-9"
 _HIRA = "ぁ-ゟ"
-_SHORT_HIRAGANA = 3
+_SHORT_HIRAGANA = 2
+"""这么短的纯平假名名字常是普通词的一截 (「つ|かな|い」「で|はな|く」), 前面要有词界; 3 个字的全库实测没有误伤."""
 _PARTICLE_BEFORE = "のとたるにく"
 """前面紧挨这些平假名时, 短平假名名字仍认作名字 (「…と」「…の」是助词或动词词尾, 「うっか|りさん」「嫌が|りな」不在其内)."""
-_WORD_END_BEFORE = _PARTICLE_BEFORE + "でがはをもへやいうすつむぶぐぬ"
-"""正好 3 个字的名字另认这些 (其余助词、动词与形容词的词尾: 「暮らす|もなか」「優しい|ひまり」). 全库实测 156 处没有误伤;
-2 个字的会命中「つ|かな|い」「で|はな|く」这类词, 不放宽."""
 _CANONICAL = re.compile(rf"{_OPEN}\s*T(\d+)\s*{_CLOSE}")
 # 模型常见的写法偏差: 方括号 / 黑括号、全角字母与数字. 只在编号落在本次范围内时才认.
-_VARIANT = re.compile(r"([⟦\[［【])\s*[TＴ]\s*([0-9０-９]+)\s*([⟧\]］】])")
+_VARIANT = re.compile(r"([⟦⟧\[［【])\s*[TＴ]\s*([0-9０-９]+)\s*([⟧⟦\]］】])")
+_FRAGMENT = re.compile(r"[⟦⟧]|(?<![A-Za-z0-9])[TＴ]([0-9０-９]{1,2})(?![A-Za-z0-9])")
+"""占位符的残片: 单独的括号, 或没有完整括号的编号 (「⟦T1形⟧」「T2,」)."""
 
 PLACEHOLDER_NOTE = (
     f"文中形如 {_OPEN}T1{_CLOSE} 的标记是人名的占位符, 必须在译文中原样保留 "
@@ -111,9 +112,8 @@ def term_pattern(term: str) -> str:
     body = "[ 　]?".join(re.escape(ch) for ch in term)
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and len(term) <= _SHORT_HIRAGANA and re.fullmatch(f"[{_HIRA}]+", term):
-        # 3 字以内的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外.
-        before = _WORD_END_BEFORE if len(term) == _SHORT_HIRAGANA else _PARTICLE_BEFORE
-        prefix = f"(?:(?<![{_HIRA}])|(?<=[{before}]))"
+        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外.
+        prefix = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}]))"
     else:
         prefix = f"(?<![{head}])" if head else ""
     return prefix + body + (f"(?![{tail}])" if tail else "")
@@ -123,6 +123,11 @@ def term_pattern(term: str) -> str:
 def compiled_term(term: str) -> re.Pattern[str]:
     """``term_pattern`` 编译后的正则 (缓存; 全库几千个名字不能每次现编)."""
     return re.compile(term_pattern(term))
+
+
+def starts_a_word(term: str, text: str) -> bool:
+    """(fork) 名字在 ``text`` 里有没有一处前面是词界或助词. 不限本片演员的全库匹配用: 那里「はるか」多半是「はるかに」."""
+    return re.search(rf"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}])){re.escape(term)}", text) is not None
 
 
 def squash(text: str) -> str:
@@ -137,16 +142,30 @@ class GuardedText:
     text: str
     terms: tuple[str, ...] = ()
     optional: frozenset[int] = frozenset()
-    """``terms`` 里允许译文省略的下标 (别名: 模型常把括号里的读音别名并掉, 不算改名)."""
+    """``terms`` 里允许译文省略的下标: 别名 (模型常把括号里的读音别名并掉, 不算改名), 与原文里只作为括号注释出现的名字 (``_annotates``)."""
     checks: tuple[str, ...] = ()
     """没有做替换时, 译后仍要原样出现的必需名字 (原文写法)."""
 
     def missing(self, translated: str) -> list[str]:
-        """必需名字 (原文写法) 里没有原样出现在译文中的. 占位符丢了但模型直接写出了原名, 算通过."""
+        """必需名字 (原文写法) 里没有原样出现在译文中的. 占位符丢了但模型直接写出了原名, 算通过.
+        (fork) 译文里没还原的占位符残片 (「T1形」、单独的「⟧」) 也列在内: 名字别处出现过也不算保住."""
         required = [t for i, t in enumerate(self.terms) if i not in self.optional]
         # (fork) 比对忽略空格差异 (全角 / 半角 / 有无): 模型常把「涼森 れむ」写成「涼森れむ」, 名字本身没丢.
         squashed = squash(translated)
-        return [t for t in (*required, *self.checks) if t not in translated and squash(t) not in squashed]
+        lost = [t for t in (*required, *self.checks) if t not in translated and squash(t) not in squashed]
+        return [*lost, *self._fragments(translated)]
+
+    def _fragments(self, translated: str) -> list[str]:
+        """译文里的占位符残片. 没换过占位符时没有; 原文自己写着的「T1」与超出本次编号的不算."""
+        if not self.terms:
+            return []
+        source = _CANONICAL.sub("", self.text)
+        return [
+            m.group(0)
+            for m in _FRAGMENT.finditer(translated)
+            if m.group(1) is None
+            or (1 <= int(unicodedata.normalize("NFKC", m.group(1))) <= len(self.terms) and m.group(0) not in source)
+        ]
 
     def placeholderize(self, text: str) -> str:
         """``restore`` 的逆操作: 把已还原人名的译文里的名字换回占位符 (长名优先, 同一写法同号), 供按送翻译的写法存译文.
@@ -177,6 +196,16 @@ class GuardedText:
         return None if bad else restored
 
 
+def _annotates(text: str, start: int, end: int) -> bool:
+    """(fork) 原文这一处名字是不是紧跟在别的名字后面的括号注释 (「角色名(演员名)」). 模型译这种写法几乎总把括号整个省掉, 剧情没有少."""
+    return (
+        start >= 2
+        and text[start - 1] in "(（"
+        and text[end : end + 1] in (")", "）")
+        and not re.match(r"[\s\W]", text[start - 2])
+    )
+
+
 def protect(
     text: str,
     terms: Iterable[str],
@@ -186,8 +215,8 @@ def protect(
 ) -> GuardedText:
     """把 ``terms`` (必需保留) 与 ``optional`` (别名, 可被译文省略) 里出现在 ``text`` 的名字换成占位符.
 
-    同一写法同号; 必需名字被包在更长的可省略名字里时, 那个长名按必需处理. ``substitute=False`` 或原文自带 ``⟦⟧``
-    时不替换, 只把原文里出现的必需名字写进 ``checks`` 供译后核对.
+    同一写法同号; 必需名字被包在更长的可省略名字里时, 那个长名按必需处理; 每一处都只是括号注释的名字按可省略处理.
+    ``substitute=False`` 或原文自带 ``⟦⟧`` 时不替换, 只把原文里出现的必需名字写进 ``checks`` 供译后核对.
     """
     required_set = {t.strip() for t in terms if t and t.strip()}
     optional_set = {t.strip() for t in optional if t and t.strip()} - required_set
@@ -196,16 +225,23 @@ def protect(
         return GuardedText(text)
     pattern = re.compile("|".join(f"(?P<g{i}>{term_pattern(t)})" for i, t in enumerate(names)))
     if not substitute or _OPEN in text or _CLOSE in text:
-        found = {m.group(0) for m in pattern.finditer(text) if names[int(str(m.lastgroup)[1:])] in required_set}
+        found = {
+            m.group(0)
+            for m in pattern.finditer(text)
+            if names[int(str(m.lastgroup)[1:])] in required_set and not _annotates(text, m.start(), m.end())
+        }
         return GuardedText(text, checks=tuple(sorted(found, key=text.index)))
     order: dict[str, int] = {}
     is_optional: dict[str, bool] = {}
+    in_story: set[str] = set()
 
     def repl(match: re.Match[str]) -> str:
         surface = match.group(0)
         base = names[int(str(match.lastgroup)[1:])]
         index = order.setdefault(surface, len(order) + 1)
         is_optional[surface] = base not in required_set
+        if not _annotates(text, match.start(), match.end()):
+            in_story.add(surface)
         return f"{_OPEN}T{index}{_CLOSE}"
 
     guarded = pattern.sub(repl, text)
@@ -217,4 +253,6 @@ def protect(
         # 必需名字落在更长的可省略名字里 (被它吞掉): 长名一并按必需处理, 两条路径的判法一致.
         if is_optional[surface] and any(r and r in squash(surface) for r in squashed):
             is_optional[surface] = False
+        if surface not in in_story:
+            is_optional[surface] = True
     return GuardedText(guarded, surfaces, frozenset(i for i, n in enumerate(surfaces) if is_optional[n]))

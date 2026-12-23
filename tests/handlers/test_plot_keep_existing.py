@@ -45,6 +45,7 @@ def _meta(plot: str = PLOT) -> AggregatedMetadata:
 
 class _Actor:
     id = 1
+    name = "香坂紗梨"
 
 
 def _handler(repo: Repository, resource_store: ResourceStore) -> ScrapeHandler:
