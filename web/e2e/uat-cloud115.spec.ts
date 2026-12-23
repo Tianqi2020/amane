@@ -30,7 +30,7 @@ test("有问题的: 按状态筛出, 标为不再管, 再放回去做", async ({
   await open(page);
   await expect(row(page, pending)).toHaveCount(1);
   await page.getByText(/^有问题 \d+$/).click();
-  await expect(row(page, problem)).toContainText("时长和片库对不上");
+  await expect(row(page, problem)).toContainText("时长和标称片长对不上");
   await expect(row(page, pending)).toHaveCount(0);
 
   await choose(page, problem, "不再管");
