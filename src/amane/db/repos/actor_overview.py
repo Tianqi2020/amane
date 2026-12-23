@@ -180,7 +180,7 @@ class ActorOverviewRepoMixin(RepositoryMixinBase):
         """在已有的译文记录上记一次失败尝试 (次数加一、记失败原因), 状态、译文与 ``translated_at`` 不动
         (``translated_at`` 仍是现有译文的生成时间); 记录不存在返回 False.
 
-        强制重译被校验挡下时用: 旧译文保留显示, 失败原因留在 ``error_kind`` 里 (状态仍是 ok).
+        重译失败时用: 旧译文保留显示, 失败原因留在 ``error_kind`` 里 (状态仍是 ok).
         """
         async with self._write_session() as session:
             existing = await session.get(ActorOverviewTranslation, (actor_id, source_hash))

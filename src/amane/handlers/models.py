@@ -336,6 +336,8 @@ class PlotOutcome(StrEnum):  # (fork)
     """模型答的不是译文."""
     RESIDUE = "residue"
     """译文采用了, 但还夹着漏译的日文."""
+    UNAVAILABLE = "unavailable"
+    """翻译服务没给出译文 (连不上 / 超时 / 出错), 库里已有的中文简介留着没动."""
 
 
 class ScrapeResult(BaseModel):
@@ -394,7 +396,7 @@ class ScrapeResult(BaseModel):
     warnings: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """聚合期的数据质量提示 (如「演员可能不全」: javlibrary 每部最多只列 10 人); 没有时不出现在载荷里."""
     plot_outcome: PlotOutcome | None = Field(default=None, exclude_if=lambda v: v is None)
-    """(fork) 这次问模型得到的简介译文合不合格; 没问过模型 (含服务不可用) 时不出现在载荷里."""
+    """(fork) 这次问模型得到的简介译文合不合格; 没问过模型、或服务不可用而简介仍是原文时不出现在载荷里."""
     duration_check_failed: bool = Field(default=False, exclude_if=lambda v: not v)
     """片长核对出错, 这次没排自动整理 (片长不符的文件不能在审核记录建出来之前被整理走); 无此情况时不出现在载荷里. 重刮或下次核对会补上."""
     excluded_sources: list[ExcludedSource] = Field(default_factory=list, exclude_if=lambda v: not v)

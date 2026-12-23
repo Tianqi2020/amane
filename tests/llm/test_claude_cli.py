@@ -426,7 +426,7 @@ def test_build_facet_grouper_provider_switch(monkeypatch: pytest.MonkeyPatch) ->
         raise AssertionError("claude_cli 方式不应构造 HTTP 模型")
 
     monkeypatch.setattr(facet_dedup_llm, "build_model", no_http)
-    monkeypatch.setattr(facet_dedup_llm, "AsyncClient", no_http)
+    monkeypatch.setattr(facet_dedup_llm, "llm_http_client", no_http)
     # 配了 api_key 也不走 API.
     cli = NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI, api_key="k")
     assert isinstance(build_facet_grouper(cli), ClaudeCliFacetGrouper)

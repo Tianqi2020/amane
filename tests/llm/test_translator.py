@@ -18,7 +18,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.enums import ApiType, Language, MetadataField
-from amane.llm import LLMTranslator, TranslationCache, build_system_prompt, build_translator, term_guard
+from amane.llm import LLMTranslator, TranslationCache, build_system_prompt, build_translator, term_guard, transport
 from amane.llm import translator as translator_module
 from amane.llm.cache import CachedTranslation
 from amane.llm.failures import TranslationFailureKind, collect_failures
@@ -181,12 +181,16 @@ async def test_request_failure_returns_none(monkeypatch):
         return httpx2.Response(500, json={"error": {"message": "blocked"}}, headers={"retry-after": "0.01"})
 
     def mock_client(
-        *, proxy: str | None = None, timeout: httpx2.Timeout | None = None, follow_redirects: bool = False
+        *,
+        proxy: str | None = None,
+        timeout: httpx2.Timeout | None = None,
+        follow_redirects: bool = False,
+        trust_env: bool = True,
     ) -> httpx2.AsyncClient:
         """顶替翻译自建的传输客户端: 请求由 MockTransport 承载, 不触网."""
         return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
 
-    monkeypatch.setattr(translator_module, "AsyncClient", mock_client)
+    monkeypatch.setattr(transport, "AsyncClient", mock_client)
     t = build_translator(
         enabled=True,
         api_type=ApiType.CHAT,
@@ -201,11 +205,15 @@ async def test_request_failure_returns_none(monkeypatch):
 
 def _translator_over(handler, monkeypatch):
     def mock_client(
-        *, proxy: str | None = None, timeout: httpx2.Timeout | None = None, follow_redirects: bool = False
+        *,
+        proxy: str | None = None,
+        timeout: httpx2.Timeout | None = None,
+        follow_redirects: bool = False,
+        trust_env: bool = True,
     ) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
 
-    monkeypatch.setattr(translator_module, "AsyncClient", mock_client)
+    monkeypatch.setattr(transport, "AsyncClient", mock_client)
     t = build_translator(
         enabled=True,
         api_type=ApiType.CHAT,
@@ -332,9 +340,13 @@ async def test_build_translator_builds_proxy_client(monkeypatch):
     real_client = httpx2.AsyncClient
 
     def recording_client(
-        *, proxy: str | None = None, timeout: httpx2.Timeout | None = None, follow_redirects: bool = False
+        *,
+        proxy: str | None = None,
+        timeout: httpx2.Timeout | None = None,
+        follow_redirects: bool = False,
+        trust_env: bool = True,
     ) -> httpx2.AsyncClient:
-        client = real_client(proxy=proxy, timeout=timeout, follow_redirects=follow_redirects)
+        client = real_client(proxy=proxy, timeout=timeout, follow_redirects=follow_redirects, trust_env=trust_env)
         captured.update(proxy=proxy, client=client)
         return client
 
@@ -349,7 +361,7 @@ async def test_build_translator_builds_proxy_client(monkeypatch):
         captured.update(api_type=api_type, http_client=http_client)
         return _recording_model()[0]
 
-    monkeypatch.setattr(translator_module, "AsyncClient", recording_client)
+    monkeypatch.setattr(transport, "AsyncClient", recording_client)
     monkeypatch.setattr(translator_module, "build_model", fake_build_model)
     t = build_translator(
         enabled=True,
@@ -635,7 +647,7 @@ async def test_build_translator_uses_configured_timeout_and_concurrency(monkeypa
         captured.update(kwargs)
         return httpx2.AsyncClient()
 
-    monkeypatch.setattr(translator_module, "AsyncClient", recording_client)
+    monkeypatch.setattr(transport, "AsyncClient", recording_client)
     t = build_translator(
         enabled=True,
         api_type=ApiType.CHAT,

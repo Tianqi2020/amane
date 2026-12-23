@@ -132,20 +132,15 @@ async def test_plot_altered_names_keeps_existing_chinese_plot(repo: Repository, 
 
 
 @pytest.mark.parametrize(
-    ("kind", "keeps_existing"),
-    [
-        (None, False),
-        (TranslationFailureKind.TIMEOUT, False),
-        (TranslationFailureKind.UNREACHABLE, False),
-        (TranslationFailureKind.INVALID_OUTPUT, True),
-    ],
-    ids=["没记原因", "超时", "连不上", "(fork) 译文不合格"],
+    "kind",
+    [None, TranslationFailureKind.TIMEOUT, TranslationFailureKind.UNREACHABLE, TranslationFailureKind.INVALID_OUTPUT],
+    ids=["没记原因", "超时", "连不上", "译文不合格"],
 )
 @pytest.mark.asyncio
-async def test_plot_failure_keeps_existing_plot_only_when_the_output_was_unusable(
-    repo: Repository, resource_store: ResourceStore, kind: TranslationFailureKind | None, keeps_existing: bool
+async def test_plot_failure_keeps_the_existing_chinese_plot(
+    repo: Repository, resource_store: ResourceStore, kind: TranslationFailureKind | None
 ) -> None:
-    """改名失败与模型答了但译文不合格 (如把外文原样吐回) 才留库里已有的中文简介; 服务失败等照旧保留原文 (由重刮重试). 都记翻译失败."""
+    """(fork) 不管因为什么没拿到译文 (请求与别的任务合并时没有失败记录), 都不用日文原文换掉库里的中文简介; 仍记翻译失败."""
 
     class Down:
         async def translate(self, *a: object, **k: object) -> None:
@@ -155,11 +150,11 @@ async def test_plot_failure_keeps_existing_plot_only_when_the_output_was_unusabl
 
     hot = _hot()
     meta = _meta()
-    with collect_failures():
+    with collect_failures() as recorder:
         failed = await _handler(repo, resource_store)._translate_metadata(
             meta, hot.scraping.field_language, True, translator=Down(), hot=hot, existing_plot="库里已有的中文简介。"
         )
-    assert meta.plot == ("库里已有的中文简介。" if keeps_existing else PLOT)
+    assert meta.plot == "库里已有的中文简介。" and recorder.plot_kept
     assert failed == [str(MetadataField.PLOT)]
 
 

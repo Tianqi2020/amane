@@ -1,4 +1,4 @@
-"""(fork) 简介译文不合格 (人名没保住 / 漏译日文 / 不是译文) 时, 把这部片的重译排到刮削队列的队尾 (用户 2026-12-23 定).
+"""(fork) 简介译文不合格 (人名没保住 / 漏译日文 / 不是译文 / 服务没给出译文而留着库里的中文) 时, 把这部片的重译排到刮削队列的队尾 (用户 2026-12-23 定).
 
 - **何时排**: 问过模型而译文不合格时. 写库的刮削自己排; 放行调模型且自动采用的离线重算 (``RecomputeHandler``) 替它算出的片排.
   离线采用与只读缓存的重算没问过模型, 不排;
@@ -6,7 +6,8 @@
   上次那份不合格, 所以跳过缓存再问一次模型; 期间已经译好的 (同一原文在别处译成了) 直接用, 不再问;
 - **重译不换问法**: 重译发的请求与首次相同. 在本机 sakura 模型上对比过换提示词、加术语表与调高温度, 合格的比原样再问的少;
 - **几次**: 仍不合格就再排一次队尾, 最多 ``MAX_RETRIES`` 次, 之后留给人工 (影片照旧标「翻译失败」);
-- **不算在内**: 翻译服务不可用 (连不上 / 超时 / 模型不存在), 由 ``scheduler/auto_retranslate.py`` 在服务恢复后重译.
+- **不算在内**: 翻译服务不可用 (连不上 / 超时 / 模型不存在) 且简介仍是原文的, 由 ``scheduler/auto_retranslate.py`` 在服务恢复后重译;
+  它只找简介里还有假名的影片, 所以留着中文的归这里排.
 
 连续多次不合格时重译任务暂缓出队, 见 ``scheduler/translation_hold.py``.
 """
@@ -38,12 +39,14 @@ RETRY_PRIORITY = -2
 
 
 def plot_outcome(recorder: TranslationRecorder, failed: Collection[str]) -> PlotOutcome | None:
-    """``recorder`` 是翻译阶段的收集器, ``failed`` 是翻译失败的字段. 没问过模型、或失败原因是服务不可用时为 ``None``."""
+    """``recorder`` 是翻译阶段的收集器, ``failed`` 是翻译失败的字段. 没问过模型、或服务不可用而简介仍是原文时为 ``None``."""
     if str(MetadataField.PLOT) in failed:
         kinds = {event.kind for event in recorder.failures if event.field is MetadataField.PLOT}
         if TranslationFailureKind.NAMES_ALTERED in kinds:
             return PlotOutcome.NAMES_ALTERED
-        return PlotOutcome.INVALID_OUTPUT if TranslationFailureKind.INVALID_OUTPUT in kinds else None
+        if TranslationFailureKind.INVALID_OUTPUT in kinds:
+            return PlotOutcome.INVALID_OUTPUT
+        return PlotOutcome.UNAVAILABLE if recorder.plot_kept else None
     if recorder.plot_residue:
         return PlotOutcome.RESIDUE
     return PlotOutcome.OK if MetadataField.PLOT in recorder.answered else None

@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 
 import structlog
 from aiolimiter import AsyncLimiter
-from httpx2 import AsyncClient, Timeout
 from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
@@ -59,6 +58,7 @@ from .model import build_model
 from .model_switch import ModelSwitch
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
+from .transport import llm_http_client
 
 logger = structlog.get_logger()
 
@@ -831,7 +831,7 @@ def build_translator(
     if not enabled or not api_key:
         return None
     # 翻译路径自建传输客户端 (proxy + 超时) 并交给 provider; 助理不传, 由 pydantic-ai 构造默认客户端.
-    http_client = AsyncClient(proxy=proxy, timeout=Timeout(timeout), follow_redirects=True)
+    http_client = llm_http_client(base_url, proxy=proxy, timeout=timeout)  # (fork) 本机模型不走代理
     return LLMTranslator(
         build_model(api_type, base_url=base_url, api_key=api_key, model=model, http_client=http_client),
         cache,
