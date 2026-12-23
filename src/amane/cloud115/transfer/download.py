@@ -203,6 +203,8 @@ class Download:
         """这个文件能同时开几条连接, 拿到地址后才知道."""
         self._open: set[_Cursor] = set()
         """开着的连接, 被拒绝的不算."""
+        self._throttled: Throttled | None = None
+        """已被风控: 其余分段要稍后才被取消, 这期间让出来的名额不能再拿去连接."""
         self._segment = segment
         self._on_bytes = on_bytes
         self._sleep = sleep
@@ -280,9 +282,14 @@ class Download:
             await asyncio.to_thread(handle.close)
 
     async def _connect(self, handle: BinaryIO, cursor: _Cursor) -> str | None:
+        if self._throttled is not None:
+            raise self._throttled
         self._open.add(cursor)
         try:
             return await self._stream(handle, cursor)
+        except Throttled as exc:
+            self._throttled = exc
+            raise
         finally:
             self._open.discard(cursor)
 

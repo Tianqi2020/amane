@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import random
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -199,9 +201,17 @@ async def test_download_waiting_for_its_own_link_leaves_slots_to_others(bench: B
     assert bench.fake.most_active == 3 and bench.fake.refused == 0
 
 
+class SlowToClose(io.BufferedRandom):
+    def close(self) -> None:
+        time.sleep(0.2)
+        super().close()
+
+
 async def test_download_refused_on_every_connection_stops(bench: Bench, tmp_path: Path) -> None:
+    """被拒绝的那一段关文件时, 别的分段还没被取消, 也不能再去连."""
     bench.fake.link_query, bench.fake.open_limit = "?c=5", 0
     download = bench.download(tmp_path / "a.rar")
+    download._open_part = lambda: SlowToClose(io.FileIO(download._part, "r+b"))  # type: ignore[method-assign]
     refused, seen = download._refused, []
 
     async def count(*args: Any) -> None:
