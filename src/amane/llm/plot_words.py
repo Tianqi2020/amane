@@ -19,7 +19,10 @@ class _Word:
     """全文要出现它才换 (同一个词在别的上下文里本来就译得对)."""
 
 
-_IN_LAW = re.compile("夫の[実義]?[父母]|息子|嫁|旦那の[父母]|姑|舅")
+_HUSBANDS_SIDE = re.compile(
+    "夫の[実義]?[父母親]|夫の実家|旦那の[父母実]|(?:息子|倅)の(?:嫁|留守|出世|立場)|嫁いで|息子[がは]?[居い]ない|姑|舅|美嫁|嫁・"
+)
+"""写明是丈夫的父母. 单说「嫁」「息子」不算: 「嫁」也指自己的妻子, 那时是妻子的父母."""
 _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("円光"), "援助交際"),
     _Word(re.compile("ヤリマン"), "尻軽女"),
@@ -33,9 +36,9 @@ _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("(?<![ァ-ヺー])リフレ(?![ァ-ヺー])"), "マッサージ店"),
     _Word(re.compile("緊縛解禁"), "初めての緊縛"),
     _Word(re.compile("駅弁(?!当)"), "抱え上げ体位"),
-    _Word(re.compile("中イキ"), "膣イキ"),
-    _Word(re.compile("義父"), "舅", _IN_LAW),
-    _Word(re.compile("義母"), "姑", _IN_LAW),
+    _Word(re.compile("(?<![晩日年夜夢途最間])中イキ"), "膣イキ"),
+    _Word(re.compile("(?<!夫の)義父"), "夫の父", _HUSBANDS_SIDE),
+    _Word(re.compile("(?<!夫の)義母"), "夫の母", _HUSBANDS_SIDE),
 )
 
 

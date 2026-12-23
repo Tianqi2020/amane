@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterable, Sequence
 
 from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
+from ..llm.term_keep import is_common_katakana
 from ..utils.language import has_han
 
 __all__ = [
@@ -29,7 +30,7 @@ _PAREN = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<inner>[^()（）]+)[)
 
 def usable_term(name: str, *, own: bool = False) -> bool:
     """名字能不能当术语: 本人 (展示名) 只要不是单字; 全库口径的名字 (其他演员、别名) 至少 3 字或恰为 2 个汉字,
-    且 3 字以内的纯片假名名字不要 (「ニック」会嵌在テクニック里).
+    且 3 字以内的纯片假名名字不要 (「ニック」会嵌在テクニック里), 常见外来语不要 (资料站会把「アイドル」列成别名).
 
     过短的假名名字 (如「ひな」「りさ」) 会误伤普通词句里的同形片段, 故不作全库匹配.
     """
@@ -38,7 +39,7 @@ def usable_term(name: str, *, own: bool = False) -> bool:
         return False
     if own:
         return True
-    if len(name) <= _MAX_SHORT_KATAKANA and is_katakana_name(name):
+    if (len(name) <= _MAX_SHORT_KATAKANA and is_katakana_name(name)) or is_common_katakana(name):
         return False
     return len(name) >= _MIN_GLOBAL_LEN or all(has_han(ch) for ch in name)
 

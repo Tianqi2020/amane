@@ -842,6 +842,8 @@ def test_actor_terms_tiers() -> None:
     ]  # 片商 / 系列只进参考表  # 纯汉字片商 / 系列与别名可省略; 过短的假名名「ひな」不全库匹配
     assert (
         usable_term("田中")
+        and not usable_term("アイドル")
+        and usable_term("アイドル", own=True)
         and not usable_term("ひな")
         and usable_term("ひな", own=True)
         and not usable_term("愛", own=True)

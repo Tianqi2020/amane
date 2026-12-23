@@ -37,6 +37,7 @@ __all__ = [
     "KEPT_NOTE_PREFIX",
     "MODEL_NOTE_PREFIX",
     "ResidueJudgement",
+    "is_common_katakana",
     "is_proper_noun",
     "judge_residue",
     "kana_residue",
@@ -133,6 +134,11 @@ def _common_roots() -> tuple[str, ...]:
     """常见片假名词根 (长的在前), 用来认出常见外来语的复合词."""
     roots: list[str] = json.loads(files("amane.data").joinpath("katakana_roots.json").read_bytes())
     return tuple(sorted(roots, key=len, reverse=True))
+
+
+def is_common_katakana(word: str) -> bool:
+    """(fork) 整个词就是常见外来语 (「アイドル」)."""
+    return word in _common_roots()
 
 
 def _has_common_root(run: str) -> bool:
