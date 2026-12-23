@@ -87,6 +87,8 @@ def test_film_without_sources_has_no_evidence() -> None:
 class FakeWeb:
     """只当 ``HttpClient.web_client`` 的门键用."""
 
+    exit_router = None
+
 
 class FakeResponse:
     def __init__(self, value: Any) -> None:
