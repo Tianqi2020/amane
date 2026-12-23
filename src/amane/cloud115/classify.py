@@ -29,7 +29,7 @@ ATTACHMENT_EXTENSIONS = frozenset({".torrent", ".txt", ".nfo", ".md5", ".sfv"})
 ARCHIVE_EXTENSIONS = frozenset({".rar", ".zip", ".7z", ".tar", ".gz", ".tgz"})
 _ARCHIVE_VOLUME = re.compile(r"\.(?:r\d{2,3}|\d{3}|z\d{2})$", re.IGNORECASE)
 """分卷压缩包的后续卷: ``.r00`` / ``.001`` / ``.z01``."""
-_SIDE_PACK = re.compile(r"\.(?:data|internal)(?:\.part\d+)?\.rar$", re.IGNORECASE)
+_SIDE_PACK = re.compile(r"\.(?:data|internal)(?:(?:\.part\d+)?\.rar)?$", re.IGNORECASE)
 _RULES_VERSION = "2"
 """改了 ``Classifier.classify`` 里写死的规则就加一, 已存的分类才会重算."""
 

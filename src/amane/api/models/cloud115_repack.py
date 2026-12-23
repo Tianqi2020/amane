@@ -7,7 +7,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from ...cloud115.repack.originals import Cloud115Packing
 from ...cloud115.repack.records import PackedFile
-from ...cloud115.repack.service import Cloud115PauseReason, Cloud115RepackPhase
+from ...cloud115.repack.service import Cloud115RepackPhase
+from ...cloud115.stops import Cloud115PauseReason
 from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
 
 

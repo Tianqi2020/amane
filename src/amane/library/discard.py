@@ -26,7 +26,7 @@ import structlog
 from ..utils.path import nfc_path, path_is_under, resolved_path
 from . import fsops, pack_locate
 from .discard_pack import data_path_for, internal_path_for
-from .pack_io import FileSnapshot, content_entries, extract_checked, rar_timeout, snapshot_of
+from .pack_io import MEDIA_NAME, FileSnapshot, content_entries, extract_checked, rar_timeout, snapshot_of
 from .rar import RarCancelled, RarError, RarTool, nfc
 from .rules import is_in_reserved_dir
 
@@ -401,11 +401,12 @@ def locate_archive(
     def holds(candidate: Path) -> bool:
         for tool in tools:
             try:
-                entries = content_entries(tool, candidate, cancel=cancel)
+                listed = content_entries(tool, candidate, cancel=cancel)
             except RarCancelled:
                 raise
             except RarError:
                 continue
+            entries = [entry for entry in listed if entry.name != MEDIA_NAME]
             return len(entries) == len(expected) and {entry.name: entry.size for entry in entries} == expected
         return False
 
@@ -444,6 +445,7 @@ def extract_for_restore(
         log("rar t 校验通过")
         extract_checked(archive, temp, tool, require_sums=require_sums, cancel=cancel)
         log("已解压到临时目录, 内容与包里的 SHA1SUMS 一致 (早先的包没有这份清单)")
+        (temp / MEDIA_NAME).unlink(missing_ok=True)  # 随包附的说明, 不放回媒体库
         verify_extracted(temp, members)
     except (RarError, DiscardError, OSError) as exc:
         remove_restore_dir(temp)

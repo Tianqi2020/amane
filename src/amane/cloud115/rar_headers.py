@@ -97,6 +97,10 @@ class _Cursor:
                 raise RarHeaderError("rar 的头部损坏")
 
 
+type HeaderReader = Callable[[Callable[[int, int], Awaitable[bytes]], int], Awaitable[RarListing]]
+"""``read_rar`` 的形状; 测试用假的压缩包时换掉."""
+
+
 async def read_rar(read: Callable[[int, int], Awaitable[bytes]], size: int) -> RarListing:
     """``read(位置, 长度)`` 返回压缩包里的一段."""
     reader = _Reader(read, size)

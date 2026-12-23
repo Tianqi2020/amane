@@ -11,7 +11,8 @@
     "plan": "整理清单",
     "originals": "原版核实",
     "files": "文件",
-    "batches": "操作记录"
+    "batches": "操作记录",
+    "transfers": "传输"
   },
   "app": {
     "tv": "电视端",
@@ -378,7 +379,9 @@
       "organize_unverified": "归档 (未核实)",
       "organize": "新建归档文件夹",
       "empty_dir": "变空的文件夹",
-      "repack": "重新打包后换包"
+      "repack": "重新打包后换包",
+      "upload": "弃置的包归档",
+      "cloud_move": "云下载换位置"
     },
     "kind": {
       "mkdir": "新建文件夹",
@@ -430,5 +433,130 @@
     "failed": "失败 {{count}} 个",
     "remaining": "还剩 {{count}} 个没轮到",
     "moreProblems": "另有 {{count}} 条说明"
+  },
+  "transfers": {
+    "title": "传输",
+    "hint": "弃置影片的压缩包传到 115, 需要时再取回本机. 都排在后台重新打包前面",
+    "upload": "上传弃置的包",
+    "uploadConfirm": "{{count}} 部弃置影片的包还没传到 115, 共 {{size}}. 传完核对无误后, 本机的包移到等待上传文件夹的「已上传」里, 不删除",
+    "auto": "弃置影片后自动上传它的包",
+    "phase": {
+      "paused": "已暂停",
+      "busy": "等盘点或整理结束",
+      "needs_scan": "要先做完一次盘点",
+      "offline": "连不上 115, 过几分钟再试",
+      "working": "正在传",
+      "idle": "没有要传的"
+    },
+    "todo": "还有 {{count}} 件",
+    "unsent": "{{count}} 部弃置影片的包没传到 115, {{size}}",
+    "status": {
+      "pending": "排队中",
+      "working": "正在做",
+      "waiting": "等待中",
+      "problem": "有问题",
+      "done": "完成",
+      "canceled": "已取消"
+    },
+    "kind": {
+      "upload": "上传弃置的包",
+      "undiscard": "取回后撤销弃置",
+      "fetch": "取回本机",
+      "relocate": "搬到新文件夹",
+      "cloud": "115 云下载",
+      "cloud_move": "在 115 上搬到新文件夹"
+    },
+    "problem": {
+      "held": "影片暂停处理",
+      "busy": "这部片还有别的任务没做完",
+      "not_discarded": "已经不是弃置状态",
+      "no_folder": "本机文件夹没设置或不能用",
+      "key_not_exported": "用的钥匙还没导出过",
+      "pack_missing": "找不到包",
+      "pack_changed": "包和登记的不一样",
+      "bad_archive": "解不开或内容核对不上",
+      "wrong_password": "密码打不开",
+      "number_mismatch": "里面的视频是另一个番号",
+      "target_taken": "要放的位置已有同名文件",
+      "gone": "115 上的文件不在了",
+      "rejected": "115 拒绝了请求",
+      "no_space": "空间不够",
+      "cloud_running": "115 上的云下载还没停",
+      "no_links": "论坛还没找到磁力或 ed2k 链接",
+      "links_failed": "找到的链接 115 都没下成",
+      "no_quota": "这个月的云下载配额用完了"
+    },
+    "what": "内容",
+    "place": "放在哪",
+    "moved": "{{moved}} / {{size}}",
+    "waitUntil": "{{time}} 再试",
+    "cancel": "取消",
+    "canceled": "{{count}} 件已取消",
+    "queued": "{{count}} 件已排队",
+    "empty": "还没有传输过: 弃置影片的包在这里上传, 影片页的「取回本机」也排在这里"
+  },
+  "fetch": {
+    "action": "取回本机",
+    "title": "从 115 取回 {{number}}",
+    "pick": "选一份",
+    "noVersion": "来源未定",
+    "discs": "{{count}} 个分集",
+    "packing": {
+      "rar": "rar 压缩包",
+      "zip": "zip 压缩包",
+      "bare": "没打包",
+      "unsupported": "解不开的格式"
+    },
+    "trust": {
+      "checked": "已核实",
+      "trusted": "来源可信",
+      "untrusted": "未核实"
+    },
+    "held": "这部片暂停处理, 现在不能取回",
+    "already": "这部片已经在取回, 进度在「传输」页",
+    "onCloud": "115 上有"
+  },
+  "fetchFolder": {
+    "title": "取回的影片放在哪",
+    "label": "本机文件夹",
+    "hint": "每部片一个番号文件夹. 放在开着监控的媒体库里会自动入库",
+    "unset": "还没设置取回的影片放在哪",
+    "now": "取回到 {{folder}}",
+    "choose": "选文件夹",
+    "change": "换位置",
+    "together": "把原来取回的 {{count}} 部 ({{size}}) 一起移过去",
+    "from": "现在在 {{places}}. 已经入库的不移",
+    "staying": "还有 {{count}} 部取回的影片 ({{size}}) 留在 {{places}}",
+    "move": "移过去"
+  },
+  "cloudFolder": {
+    "title": "云下载存到 115 的哪个文件夹",
+    "label": "115 文件夹",
+    "hint": "从根目录写起, 没有就自动建. 每部片一个番号文件夹, 盘点和整理不动里面的文件",
+    "now": "云下载存到 115 的 {{folder}}",
+    "together": "把已经下好的 {{count}} 部 ({{size}}) 在 115 上一起移过去",
+    "from": "现在在 {{places}}. 不经过本机, 有同名文件时停下来问",
+    "staying": "还有 {{count}} 部云下载的影片 ({{size}}) 留在 115 的 {{places}}"
+  },
+  "cloudDownload": {
+    "action": "交给 115",
+    "all": "交给 115 云下载 ({{count}})",
+    "confirm": "把 {{count}} 部片在论坛找到的磁力或 ed2k 链接交给 115 云下载. 每部先用清晰度最好的帖子, 下不成自动换下一个, 会用掉云下载配额",
+    "skipped": "{{count}} 件已排队. 没交的: {{noLinks}} 部没有磁力或 ed2k 链接, {{held}} 部暂停处理",
+    "details": "看进度",
+    "anotherPost": "换一个帖子",
+    "accept": "番号没错, 照样要",
+    "stage": {
+      "running": "115 云下载中",
+      "stored": "已在 115",
+      "fetching": "取回中",
+      "fetched": "已取回",
+      "problem": "有问题"
+    }
+  },
+  "discard": {
+    "upload": "传到 115",
+    "fetch": "从 115 取回并撤销弃置",
+    "fetchConfirm": "先把压缩包从 115 下载回来, 再自动解压放回原位置. 115 上的那份留着"
   }
 }

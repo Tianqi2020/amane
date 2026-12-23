@@ -1,10 +1,10 @@
 # 115 网盘整理
 
-(fork) 盘点用户在 115 上选定的文件夹, 建立本地文件索引, 按番号与片库对应, 再按清单清理垃圾与完全相同的副本、把影片按番号与版本归档到顶层文件夹 (`cloud115.archive_root`). 同一番号的不同版本全部保留, 取舍不在当前范围. 可信文件夹里没加密的原档由后台下载、核对、加密重新打包后换掉.
+(fork) 盘点用户在 115 上选定的文件夹, 建立本地文件索引, 按番号与片库对应, 再按清单清理垃圾与完全相同的副本、把影片按番号与版本归档到顶层文件夹 (`cloud115.archive_root`). 同一番号的不同版本全部保留, 取舍不在当前范围. 可信文件夹里没加密的原档由后台下载、核对、加密重新打包后换掉. 弃置影片的包可以传到 115, 115 上的原档可以取回本机, 论坛找到的链接可以交给 115 云下载.
 
 ## 模块与边界
 
-- 逻辑在 `cloud115/`, 任务处理器 `handlers/cloud115.py`, 接口 `api/routes/cloud115.py` (前缀 `/cloud115`), 表见 `db/cloud115_models.py`. 后台重新打包在 `cloud115/repack/`, 接口另在 `api/routes/cloud115_repack.py`.
+- 逻辑在 `cloud115/`, 任务处理器 `handlers/cloud115.py`, 接口 `api/routes/cloud115.py` (前缀 `/cloud115`), 表见 `db/cloud115_models.py`. 后台重新打包在 `cloud115/repack/`, 接口另在 `api/routes/cloud115_repack.py`; 弃置包上传、云下载与取回在 `cloud115/jobs/`, 接口另在 `api/routes/cloud115_jobs.py`.
 - 盘点 (`scan.py`)、清单 (`plan.py`)、执行与撤销 (`apply.py`) 只依赖 `api.py::Cloud115Api` 协议; 网页接口实现在 `web_api.py`. 测试使用内存网盘 (`tests/cloud115/fake.py`), 不访问 115.
 - 不依赖第三方 115 客户端: `web_api.py` 只实现上述步骤用到的接口, 全部请求经同一个间隔 (`request_gap_*`).
 - 索引不对 `metadata` 建外键, 按比对键 (`match_key`) 在查询时对应: 片库里没有的番号同样保留.
@@ -29,14 +29,14 @@
 
 - 番号文件夹之下按版本分子文件夹, 版本 = 来源或破解模型 + 原版/转码后 (`versions.py`). 名称的分隔符只由 `versions.py::SEPARATOR` 决定.
 - 版本只由**归档之前的路径**、设置 (`sources`, `crack_models`, `folder_rules`) 与用户对单个文件的选择推出, 优先级见 `versions.py` 的模块说明. 归档会丢掉原文件夹名, 因此归档前的路径写入 `cloud115_marks`, 从头盘点不得清除此表. 设置改变后已归档的文件按原路径重新推出版本并在下次整理时移动.
-- 片名与番号里也可能出现来源词, 因此只匹配完整的词; 只凭「AI」「H265」等字样不判定破解或转码后.
+- 片名与番号里也可能出现来源词, 因此只匹配完整的词; 只凭「AI」「H265」等字样不判定破解或转码后. 来源未定的转码后文件放 `versions.py::TRANSCODED_LABEL` 子文件夹, 它记着「转码后」.
 - 可信文件夹里推不出版本的影片是「来源待定」(`Plan.undecided`), 不移动, 由用户在「来源」页或文件页确定; 不可信文件夹里的归到「未核实」, 不要求确定.
 - 字幕、图片等附属文件跟随同文件夹的影片; 所在文件夹分属多个版本时放在番号文件夹. 单独存放的字幕同名时, 内容相同的留一份, 不同的加序号.
 - 「AI破解」与模型名两个标签由 `handlers/crack_tags.py` 在刮削时写入, 模型表与版本共用 `crack_models`. 破解与无码流出是两种版本, 不互相推出.
 
 ## 暂停处理的影片
 
-清单 (`holds.py::paused_files`) 与执行 (`apply.py::Applier._held`, 每一步动文件前重查) 都跳过 [暂停处理](processing-hold.md) 的番号, 路径里任一级名字对上也算; 与它们内容相同的副本也不动. 标记读不出或尚未导入时, 清单不可用且不执行, 禁止按「没有标记」继续. 重新打包在挑选、下载前、解开后 (按包里的文件名) 与换包前各查一次 (`repack/pipeline.py::Repacker._ensure_free`). 新增的上传、下载须经同一判断.
+清单 (`holds.py::paused_files`) 与执行 (`apply.py::Applier._held`, 每一步动文件前重查) 都跳过 [暂停处理](processing-hold.md) 的番号, 路径里任一级名字对上也算; 与它们内容相同的副本也不动. 标记读不出或尚未导入时, 清单不可用且不执行, 禁止按「没有标记」继续. 重新打包在挑选、下载前、解开后 (按包里的文件名) 与换包前各查一次 (`repack/pipeline.py::Repacker._ensure_free`), 上传弃置包与取回在同样的位置查 (`jobs/records.py`). 新增的上传、下载须经同一判断.
 
 ## 115 的行为与由此产生的约束
 
@@ -47,32 +47,53 @@
 
 ## 传输
 
+- 登录、名额与专用线路由 `connection.py::ConnectionHub` 统一持有, 各服务用 `lease` 借用, 禁止另开连接. 设置变了或线路断了时借用方须尽快归还, 全部归还后才重新连接.
+- 会改 115 或文件索引的操作 (`CLOUD115_SCAN`、`CLOUD115_APPLY`、撤销、试传) 经 `ConnectionHub.quiet` 请各服务先停下, 任何新的这类操作都须这样做. 传输本身不得套 `quiet`, 否则其他传输全部停下. 新的传输服务须 `join`.
 - `transfer/api.py` 与 `WebApi` 共用请求间隔和登录信息, 只交换地址与凭证; 文件内容由 `download.py` / `upload.py` 传输, 不受该间隔限制. 两者各负责一个文件, 传哪些文件、目标文件夹有没有同名文件由调用方决定.
-- 同时传输的名额 (`slots.py`) 由全部传输共用. 下载可以多段并行, 但 115 限制同一个下载地址同时打开几次 (写在地址里), 超过的收到 403, 与地址失效、风控的应答相同, 因此一个文件通常占不满名额, 要靠同时下载多个文件; 上传的分块必须依次发送, 否则 115 登记不到 SHA-1, 因此多个名额只在同时上传多个文件时用得上.
+- 同时传输的名额 (`slots.py`) 由全部传输共用, 按 `Lane` 排先后. 下载可以多段并行, 但 115 限制同一个下载地址同时打开几次 (写在地址里), 超过的收到 403, 与地址失效、风控的应答相同, 因此一个文件通常占不满名额, 要靠同时下载多个文件; 上传的分块必须依次发送, 否则 115 登记不到 SHA-1, 因此多个名额只在同时上传多个文件时用得上.
 - 下载地址与取地址时的 User-Agent、115 随地址下发的 cookie 绑定, 三者必须一起使用; 登录 cookie 不得发给下载服务器与存储服务.
 - 下载完成的依据是整个文件的 SHA-1. 上传结果 `confirmed=False` 时文件多半已经传完, 调用方必须列目录确认, 不得直接重传.
 - 加解密 (`cipher.py`) 的固定密钥与算法取自 p115cipher (GPL-3.0), 对照值见 `tests/cloud115/cipher_vectors.json`.
 - `check.py` 用自建小文件在真实账号上核对整套传输, 只在归档文件夹的「打包暂存/传输自检」里读写. 修改传输层之后除模拟服务的测试外还须用 `scripts/cloud115_transfer_check.py` 跑一次.
+- 云下载 (把磁力与 ed2k 交给 115 下载) 的接口在 `cloud_download/api.py`, 应答的结构没有官方说明, 用 `scripts/cloud115_cloud_download_check.py` 在真实账号上核对.
 - `rar_headers.py` 只读各块头部列出 rar 内容, 用于下载之前判断加密与分卷; 解压由 rar 程序完成.
 
 ## 重新打包
 
 `cloud115_originals` 每行是一份原档 (分卷算一份), 由 `repack/table.py::refresh_originals` 按文件索引更新; 流程见 `repack/pipeline.py`, 多份并行见 `repack/runner.py`, 开关与重启见 `repack/service.py`.
 
-- 不是任务, 是随程序启动的常驻服务, 开关存 `cloud115_repack_state`: 重启后照旧. `CLOUD115_SCAN`、`CLOUD115_APPLY`、撤销与试传经 `RepackService.quiet` 请它先停下, 任何新的会改 115 或文件索引的操作都须这样做.
+- 不是任务, 是随程序启动的常驻服务, 开关存 `cloud115_repack_state`: 重启后照旧.
 - 只处理可信文件夹里版本已定、没加密的压缩包与没打包的视频. 改了文件索引或标注的地方须调用 `RepackService.touch`, 否则过半小时才更新; 设置的改变由服务自己发现.
-- 新包的文件名 (`originals.py::pack_name`) 含分辨率与帧率, 同一番号、来源的不同版本靠它区分; 包里附各视频的 MediaInfo 报告.
-- 新包保留原来的文件夹结构 (`library/pack_io.py::PackDraft.tree`), 弃置的包只平铺; `extract_pack` 还不会解带文件夹的包.
+- 新包的文件名 (`originals.py::pack_name`) 含分辨率与帧率, 同一番号、来源的不同版本靠它区分; 包里附各视频的 MediaInfo 报告 (弃置的视频包也附).
+- 新包保留原来的文件夹结构 (`library/pack_io.py::PackDraft.tree`), 弃置的包只平铺.
 - 一份原档的步骤 (`Cloud115OriginalStep`) 每步写库. 重启后先核对本机文件或 115 上的新包是否还在, 不在的从头做.
 - 新包先传到归档文件夹的「打包暂存」, 盘点与清单都不看这个文件夹. 换包按「移入新包 → 旧文件进回收站」的顺序, 之前必须: 新包按密码测过且与清单一致, 115 上的大小与 SHA-1 与本机一致, 所用钥匙导出过 (`discard_key_exports`), 旧文件的名字、大小与 SHA-1 没变.
 - 换包经 `apply.py::Applier` 写 `cloud115_ops`, 批次号为原档 id 的负数 (`pipeline.py::batch_of`), 与任务 id 分开; 撤销走同一个 `CLOUD115_APPLY`. 撤销过的原档标为「不再管」, 用户点「重试」才再做.
 - 没打包的视频排在压缩包之后做, 同一个文件已经在核实过的新包里时 (`cloud115_originals.py::cloud115_packed_copies`) 不再下载打包; 它列进清单的「完全相同的副本」, 只由用户执行清单时删除.
 - 有问题的原档记下原因后跳过, 不影响其他原档. 只有 `pipeline.py::ACCEPTABLE` 里的问题允许用户「照样做」.
 - 登录失效、风控、缺密码、磁盘满等影响全部原档的问题使服务自己停下, 原因 (`Cloud115PauseReason`) 存库并登记告警 `cloud115_repack_stopped`, 重启后再次登记.
-- 线程数与每日上限途中生效; 别的任务用硬盘时只降低下载的名额 (`courier.py::TransferSlots`), 上传是最慢的一步, 不降.
-- 下载与上传可以走专用线路 (`service.py::_line`): 本程序用自己下载的 mihomo (`net/mihomo_program.py`, 版本与校验值固定) 连接一个 Surfshark 城市, 密钥取自共用的 `network.surfshark`. 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
+- 线程数与每日上限途中生效; 别的任务用硬盘时只降低下载的名额 (`transfer/courier.py::TransferSlots`), 上传是最慢的一步, 不降.
+- 下载与上传可以走专用线路 (`connection.py::dedicated_line`): 本程序用自己下载的 mihomo (`net/mihomo_program.py`, 版本与校验值固定) 连接一个 Surfshark 城市, 密钥取自共用的 `network.surfshark`. 起不来就停下提醒, 不改走别的代理; 途中断了重新开始一轮. 接口仍按代理设置, 下载可以另设为直连.
 - 其余设置改变时, 正在做的一轮立即结束并按新设置重新开始. 临时文件夹换位置时删除旧位置的中间文件.
 - 钥匙与密码取自弃置设置, 包登记在 `discard_packs` (种类 `archive`), 见 [fork-discard.md](fork-discard.md).
+
+## 上传弃置包、云下载与取回
+
+`cloud115_jobs` 每行是一部片的一件事 (`Cloud115JobKind`), 由 `jobs/service.py::JobService` 排队执行, 每种一个模块. 只和 115 交换几个请求的 (`service.py::_QUICK`) 有自己的位置, 不排在大文件后面. 与重新打包一样是常驻服务, 开关存 `cloud115_job_state`, 影响全部的问题使它自己停下并登记告警 `cloud115_transfer_stopped`.
+
+- 名额的先后 (`slots.py::Lane`): 用户点的取回、弃置包上传、后台重新打包.
+- 每一步先把结果写进 `plan` (`jobs/records.py::JobPlan`) 再往下做, 重启后按它接着做. 同一部片、同一种事只能有一件没做完的 (`cloud115_add_job`).
+- 上传的顺序: 全部传到「打包暂存」并核对 → 经 `apply.py::Applier` 移到番号文件夹 → `record_discard_pack_upload` → 本机的包移到等待上传文件夹的「已上传」, 不删除. 批次号见 `jobs/records.py::batch_of`, 不与任务 id、重新打包的批次重叠.
+- 115 上已有大小与 SHA-1 都相同的包时不重传, 只登记.
+- 弃置的视频多由原档转码, 它的版本由 `jobs/source.py` 推出, 推不出时留给用户在「来源」页选. 视频包放版本文件夹, 数据包与缓存包放番号文件夹.
+- 取回只读 115. 整部片先下载到临时文件夹, 核对并解开后才放进 `cloud115.fetch_folder/<番号>`, 字幕在前、视频在后, 不覆盖已有文件. 该文件夹没有默认值, 未设置时拒绝取回.
+- 取回时记下每个视频的 SHA-1 与版本: 之后弃置这部片时, 用它判断来源与是否核实过.
+- 换取回位置时只搬还没入库的影片 (`jobs/relocate.py`); 已入库的由整理移动.
+- 云下载 (`jobs/cloud.py`): 一次交一组链接 (`cloud_download/links.py`, 次序同论坛的链接清单), 没下成换下一组. 等 115 下载时停在 `WAITING` + `CLOUD_RUNNING`, 到点再看, 几部片合用一份任务列表 (`cloud_download/board.py`). 只取消我们自己交的任务; 换链接或取消都不删已经下到的文件.
+- 取消云下载分两步: 先标 `CANCELED` + `CLOUD_RUNNING`, 下一轮由 `drop_canceled` 到 115 上取消任务后清掉原因. 暂停时取消的等继续后处理.
+- 云下载的文件夹 (`cloud115.cloud_folder`) 不盘点、不整理 (`scope.py::Scope.covers`), 里面有什么只记在 `JobPlan.cloud_files`: 取回时用它代替索引, 换位置时用它找要搬的 (`jobs/cloud_move.py`).
+- 论坛的影片内容没有核实过, 取回后记 `verified=False`: 之后弃置时归到「未核实」.
+- 撤销弃置而包只在 115 上时, 由 `jobs/undiscard.py` 取回后提交 `DISCARD_RESTORE`. 包在不在本机由 `GET /metadata/{id}/discard/archives` 判断, 只在 115 上的不算丢失, 撤销接口对它返回 409.
 
 ## 盘点、清单与执行
 
@@ -91,4 +112,4 @@
 
 ## 前端
 
-`routes/cloud115.tsx` 的分页各对应一个组件, 在 `components/cloud115/`; 影片详情的「115 原档」是 `movie-panel.tsx`, 没有做完过的盘点时不显示. 加入下载之前由 `use-confirm-originals.tsx` 查询索引, 115 上已有同番号的视频或压缩包时先请用户确认; 查询失败不阻止下载. 设置页登记在 `settings-layout/layout.ts` 的 `cloud115`.
+`routes/cloud115.tsx` 的分页各对应一个组件, 在 `components/cloud115/`; 影片详情的「115 原档」是 `movie-panel.tsx`, 没有做完过的盘点时不显示. 加入下载之前由 `use-confirm-originals.tsx` 查询索引, 115 上已有同番号的视频或压缩包时先请用户确认, 并可改为取回; 查询失败不阻止下载. 设置页登记在 `settings-layout/layout.ts` 的 `cloud115`.

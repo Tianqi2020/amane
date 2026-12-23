@@ -12,7 +12,7 @@ import structlog
 from pymediainfo import MediaInfo
 
 from ...db.cloud115_models import Cloud115OriginalProblem
-from ...library.pack_io import SUMS_NAME
+from ...library.pack_io import MEDIA_NAME, SUMS_NAME
 from ...media.video_probe import UNTRUSTED_DURATION_SUFFIXES, media_report, probe_video_size
 from ...parsing import parse_file_info
 from ...parsing.duration import judge_duration_group
@@ -27,7 +27,6 @@ logger = structlog.get_logger()
 
 MANIFEST_NAME = "amane-original.json"
 MD5_NAME = "MD5SUMS"
-MEDIA_NAME = "amane-mediainfo.txt"
 _CHUNK = 4 * 1024 * 1024
 _DISC_IMAGES = frozenset({".iso", ".img", ".mdf", ".nrg"})
 """整张光盘的镜像: 读不出时长与画面, 不算问题."""

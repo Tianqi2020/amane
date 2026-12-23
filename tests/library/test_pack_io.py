@@ -109,6 +109,12 @@ def test_tree_keeps_folders_and_is_left_as_it_was(world: _World) -> None:
     assert packed == {"ABC-123.mp4": VIDEO, "图/note.txt": b"jpg", "note.txt": b"hi"}
     assert {path.name for path in world.src.iterdir()} == {"ABC-123.mp4", "图"}
 
+    out = world.tmp / "out"
+    out.mkdir()
+    extract_pack(draft.path, out, world.tool, require_sums=True)
+    assert (out / "图" / "note.txt").read_bytes() == b"jpg"
+    assert {path.name for path in out.iterdir()} == {"ABC-123.mp4", "图", "note.txt"}
+
 
 @pytest.mark.parametrize(
     "name", ["../a.mp4", "/a.mp4", "sub//a.mp4", "sub/./a.mp4", "sub\\a.mp4", "sub/a\nb", "SHA1SUMS"]
@@ -275,8 +281,8 @@ def _tampered(world: _World, change: dict[str, bytes | None]) -> Path:
         ({"note.txt": None}, "不符"),
         ({"extra.bin": b"x"}, "不符"),
         ({SUMS_NAME: b"garbage"}, "看不懂"),
-        ({"note.txt": None, "note.txt/inner.bin": b"hi"}, "子文件夹"),
-        ({"dir/inner.bin": b"x"}, "子文件夹"),
+        ({"note.txt": None, "note.txt/inner.bin": b"hi"}, "不符"),
+        ({"dir/inner.bin": b"x"}, "不符"),
     ],
 )
 def test_extracting_checks_against_the_sums_file(

@@ -39,6 +39,8 @@ export interface FormModalProps {
    * 此时 `onSubmit` 只用来决定是否渲染保存按钮, 不会被调用.
    */
   externalFormId?: string;
+  /** 从确认框 (`lib/confirm`) 里打开时传比它高的层级; 不传为弹窗默认层级. */
+  zIndex?: number;
   children: ReactNode;
 }
 
@@ -62,6 +64,7 @@ export function FormModal({
   stickyFooter = true,
   footerStart,
   externalFormId,
+  zIndex,
   children,
 }: FormModalProps) {
   const { t } = useTranslation("common");
@@ -91,6 +94,7 @@ export function FormModal({
       closeOnClickOutside={!submitting}
       closeOnEscape={!submitting}
       closeButtonProps={{ disabled: submitting }}
+      zIndex={zIndex}
     >
       <Wrapper onSubmit={handleSubmit} external={externalFormId != null}>
         <Stack gap="md">

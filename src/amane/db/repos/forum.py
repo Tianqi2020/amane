@@ -463,6 +463,12 @@ class ForumRepoMixin(RepositoryMixinBase):
         ordered = sorted(rows, key=lambda r: (order[r.number], r.id or 0))
         return [_link(row) for row in ordered], int(total)
 
+    async def forum_links_of(self, number: str) -> list[LinkRow]:
+        """这个番号的全部链接, 按入库次序."""
+        async with self._session() as session:
+            stmt = select(ForumLink).where(col(ForumLink.number) == number_key(number)).order_by(col(ForumLink.id))
+            return [_link(row) for row in (await session.exec(stmt)).all()]
+
     async def forum_link_facts(self, numbers: Iterable[str]) -> dict[str, list[LinkFact]]:
         """这些番号 (规范化) 的全部链接及所属帖子标题 (只读)."""
         keys = sorted({number_key(n) for n in numbers})

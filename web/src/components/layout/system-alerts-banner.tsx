@@ -157,6 +157,7 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
         : "systemAlerts.repackStopped.title",
     );
   }
+  if (alert.code === "cloud115_transfer_stopped") return t("systemAlerts.transferStopped.title");
   return t("systemAlerts.missingDependency.title", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -209,6 +210,9 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
       ? t("systemAlerts.repackStopped.trialDoneBody")
       : t("systemAlerts.repackStopped.body", { detail: alert.params.detail ?? "" });
   }
+  if (alert.code === "cloud115_transfer_stopped") {
+    return t("systemAlerts.transferStopped.body", { detail: alert.params.detail ?? "" });
+  }
   return t("systemAlerts.missingDependency.body", {
     package: alert.params.package ?? "",
     fix: alert.params.fix ?? "",
@@ -231,13 +235,14 @@ function AlertActions({
   onSettings: () => void;
 }) {
   const { t } = useTranslation("common");
-  if (alert.code === "cloud115_repack_stopped") {
+  if (alert.code === "cloud115_repack_stopped" || alert.code === "cloud115_transfer_stopped") {
+    const tab = alert.code === "cloud115_repack_stopped" ? "originals" : "transfers";
     return (
       <Button
         size="xs"
         variant="outline"
         color="white"
-        renderRoot={(props) => <Link to="/cloud115" search={{ tab: "originals" }} {...props} />}
+        renderRoot={(props) => <Link to="/cloud115" search={{ tab }} {...props} />}
       >
         {t("systemAlerts.repackStopped.open")}
       </Button>

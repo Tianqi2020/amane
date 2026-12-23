@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.cloud115.api import Cloud115Error, LoginLost, StopReason, Throttled, Unreachable
+from amane.cloud115.budget import SpaceBudget
 from amane.cloud115.repack import runner as module
-from amane.cloud115.repack.budget import SpaceBudget
 from amane.cloud115.repack.runner import RepackReport, RepackRunner, RunnerLimits
 from amane.db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
 from amane.db.holds import ProcessingHeld

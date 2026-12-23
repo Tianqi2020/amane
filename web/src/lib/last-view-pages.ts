@@ -180,6 +180,7 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       folder: "once",
       status: "filter",
       problem: "filter",
+      job: "filter",
       q: "once",
       page: "once",
     },

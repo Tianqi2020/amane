@@ -728,13 +728,15 @@
       "encrypted": "Encrypted, key {{key}}",
       "plain": "Not encrypted",
       "notFound": "File missing",
-      "foundAt": "Now at {{path}}"
+      "foundAt": "Now at {{path}}",
+      "onCloud": "On 115"
     },
     "restoreInternal": {
       "note": "Cached images and trailers were not restored from the cache pack.",
       "action": "Restore from cache pack",
       "done": "Restored"
-    }
+    },
+    "confirmClearAway": "The packs are on 115, not on this computer. Clearing the state does not bring the video back; the packs on 115 stay. Continue?"
   },
   "retranslate": {
     "selected": "Re-translate synopsis",
@@ -792,7 +794,7 @@
     "discardFailed_other": "Bulk discard finished, {{failed}} failed; see the Tasks page",
     "restoreFailed_one": "Bulk undo finished, {{failed}} failed; see the Tasks page",
     "restoreFailed_other": "Bulk undo finished, {{failed}} failed; see the Tasks page",
-    "confirmRestorePlan": "{{restore}} film(s) will be put back (extracted from the archive to the original location; the archive is kept); {{clear}} more whose archive is no longer there will only have the discard state cleared (the video is not restored). {{skipped}} skipped (not discarded, only some archives missing, archive location unreachable, task already queued, ...). {{list}}",
+    "confirmRestorePlan": "{{restore}} film(s) will be put back (extracted from the archive to the original location; the archive is kept); {{clear}} more whose archive is no longer there will only have the discard state cleared (the video is not restored). {{away}}{{skipped}} skipped (not discarded, only some archives missing, archive location unreachable, task already queued, ...). {{list}}",
     "nothingToRestore_one": "Nothing to undo ({{count}} skipped)",
     "nothingToRestore_other": "Nothing to undo ({{count}} skipped)",
     "clearList": "Numbers that only get the state cleared: {{numbers}}{{more}}",
@@ -805,7 +807,11 @@
     "selectAllFilms_one": "Select {{count}} film",
     "selectAllFilms_other": "Select all {{count}} films",
     "selectSeries_one": "Select {{count}} film",
-    "selectSeries_other": "Select all {{count}}"
+    "selectSeries_other": "Select all {{count}}",
+    "awayList_one": "{{count}} has its packs on 115: they are fetched first, then restored. ",
+    "awayList_other": "{{count}} have their packs on 115: they are fetched first, then restored. ",
+    "awaySubmitted_one": "{{count}} queued to be fetched from 115, see 115 › Transfers",
+    "awaySubmitted_other": "{{count}} queued to be fetched from 115, see 115 › Transfers"
   },
   "userTagCreate": {
     "open": "New user tag",

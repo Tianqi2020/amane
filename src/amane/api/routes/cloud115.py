@@ -94,6 +94,11 @@ _STOP_POLL_S = 0.1
 _FOLDER_URL = "https://115.com/?cid={cid}&offset=0&mode=wangpan"
 
 
+def folder_url(folder_id: str) -> str:
+    """在 115 网页上打开这个文件夹."""
+    return _FOLDER_URL.format(cid=folder_id)
+
+
 def _login(config: ConfigDep) -> Cloud115Login | None:
     session = load_session(config.cold.data_dir)
     if session is None:
@@ -156,7 +161,7 @@ def _item(row: FileRow, lookup: _Lookup) -> Cloud115FileItem:
         picked_version=mark.version if mark is not None else None,
         origin=located.origin if located.origin != row.path else None,
         metadata_ids=[film.metadata_id for film in lookup.films.get(row.match_key or "", [])],
-        folder_url=_FOLDER_URL.format(cid=row.parent_id),
+        folder_url=folder_url(row.parent_id),
     )
 
 

@@ -27,6 +27,7 @@ import {
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { DownloadItem } from "@/client/types.gen";
+import { canHandOver, DownloadCloud, HandOverButton } from "@/components/cloud115/download-cloud";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
@@ -168,6 +169,7 @@ export function ForumDownloadsTab() {
   const listed = (data?.items ?? []).filter(
     (item) => item.status === "active" && item.phase === "listed",
   );
+  const ready = (data?.items ?? []).filter(canHandOver).map((item) => item.number);
   return (
     <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
       <TabToolbar
@@ -188,36 +190,41 @@ export function ForumDownloadsTab() {
         }
         end={
           view === "active" &&
-          listed.length > 0 && (
+          (listed.length > 0 || ready.length > 0) && (
             <>
-              <Button
-                size="xs"
-                variant="light"
-                leftSection={<IconPlayerPlay size={14} />}
-                loading={downloads.start.isPending}
-                onClick={() =>
-                  startNumbers(
-                    listed.map((i) => i.number),
-                    "now",
-                  )
-                }
-              >
-                {t("forum:download.list.startAll", { count: listed.length })}
-              </Button>
-              <Button
-                size="xs"
-                variant="default"
-                leftSection={<IconCalendarPlus size={14} />}
-                loading={downloads.start.isPending}
-                onClick={() =>
-                  startNumbers(
-                    listed.map((i) => i.number),
-                    "schedule",
-                  )
-                }
-              >
-                {t("forum:download.list.scheduleAll", { count: listed.length })}
-              </Button>
+              {ready.length > 0 && <HandOverButton numbers={ready} />}
+              {listed.length > 0 && (
+                <>
+                  <Button
+                    size="xs"
+                    variant="light"
+                    leftSection={<IconPlayerPlay size={14} />}
+                    loading={downloads.start.isPending}
+                    onClick={() =>
+                      startNumbers(
+                        listed.map((i) => i.number),
+                        "now",
+                      )
+                    }
+                  >
+                    {t("forum:download.list.startAll", { count: listed.length })}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconCalendarPlus size={14} />}
+                    loading={downloads.start.isPending}
+                    onClick={() =>
+                      startNumbers(
+                        listed.map((i) => i.number),
+                        "schedule",
+                      )
+                    }
+                  >
+                    {t("forum:download.list.scheduleAll", { count: listed.length })}
+                  </Button>
+                </>
+              )}
             </>
           )
         }
@@ -276,7 +283,10 @@ export function ForumDownloadsTab() {
                     )}
                   </Table.Td>
                   <Table.Td>
-                    <StateBadge item={item} />
+                    <Stack gap={4} align="flex-start">
+                      <StateBadge item={item} />
+                      <DownloadCloud item={item} />
+                    </Stack>
                   </Table.Td>
                   <Table.Td visibleFrom="md">
                     <Text size="xs">{t(`forum:download.list.jlState.${item.jl_state}`)}</Text>

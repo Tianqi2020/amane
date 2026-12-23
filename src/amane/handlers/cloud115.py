@@ -52,7 +52,7 @@ __all__ = [
 ]
 
 type Quiet = Callable[[], AbstractAsyncContextManager[None]]
-"""请后台重新打包先停下, 出来再接着做 (``cloud115.repack.service.RepackService.quiet``)."""
+"""请所有 115 传输先停下, 出来再接着做 (``cloud115.connection.ConnectionHub.quiet``)."""
 type ApiFactory = Callable[[Session, Cloud115Config, Path], Cloud115Api]
 
 STOP_TEXT: dict[StopReason, str] = {

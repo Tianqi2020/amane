@@ -18,15 +18,19 @@ from ..db.discard import PackFile
 from ..db.models import DiscardPack
 from ..library.discard_pack import open_tool, pack_tool
 from ..library.pack_io import (
+    SUMS_NAME,
     PackDraft,
     PackMember,
+    RarSum,
     content_entries,
     draft_pack,
     drop_drafts,
     extract_pack,
     measure_pack,
+    parse_sums,
     place_drafts,
     rar_timeout,
+    read_member,
     write_draft,
 )
 from ..library.rar import RarEntry, RarTool, password_fingerprint
@@ -182,8 +186,7 @@ async def unpack(
     """测包、解到空目录 ``dest``、按包里的 ``SHA1SUMS`` 逐个核对大小与 SHA-1, 返回解出的文件 (不含清单, 它已删掉).
 
     ``require_sums``: 登记行有 ``sha1`` 的是带清单的新包, 传真, 清单不见了就报错; 没有登记或登记里没有 ``sha1`` 的旧包传假, 没有清单
-    时只有 ``rar t``, 返回 ``dest`` 下第一层的文件与文件夹 (旧包可能带子文件夹). 找密码同 ``check_pack``; 核对不符 (含解出了子文件夹)
-    也抛 ``RarError``. ``dest`` 由调用方建、出错时由调用方清.
+    时只有 ``rar t``, 返回 ``dest`` 下第一层的文件与文件夹 (原档与旧包可能带子文件夹). 找密码同 ``check_pack``; 核对不符也抛 ``RarError``. ``dest`` 由调用方建、出错时由调用方清.
     """
     stop = cancel or threading.Event()
 
@@ -193,6 +196,17 @@ async def unpack(
         return sorted(dest.iterdir())
 
     return await in_thread(stop, extract)
+
+
+async def pack_sums(
+    config: DiscardConfig, path: Path, *, key_id: str | None, password_id: str | None
+) -> dict[str, RarSum]:
+    """包里的 ``SHA1SUMS``: 包内路径 → 大小与 SHA-1. 只解出这一个文件; 没有或打不开抛 ``RarError``."""
+
+    def read() -> dict[str, RarSum]:
+        return parse_sums(read_member(path, SUMS_NAME, open_tool(config, key_id, password_id, path.name)))
+
+    return await asyncio.to_thread(read)
 
 
 @dataclass(frozen=True, slots=True)

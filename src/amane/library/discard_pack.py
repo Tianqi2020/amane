@@ -49,6 +49,10 @@ class PackImage:
     source: Path
 
 
+def safe_name(text: str) -> str:
+    return _UNSAFE_IN_NAME.sub("_", text)
+
+
 def pack_stems(number: str, variant: str, cds: Sequence[int | None], taken: Collection[str] = ()) -> list[str]:
     """一部片每个视频的包名 (不含扩展名), 与 ``cds`` (各视频文件名里的分集号) 一一对应.
 
@@ -56,9 +60,9 @@ def pack_stems(number: str, variant: str, cds: Sequence[int | None], taken: Coll
     (115 上放到已有同名文件的文件夹会直接覆盖). 分集号齐全且不重复时用原来的; 几个视频没有分集号 (几份副本) 时依次编号; 只有一个
     视频又没有分集号时不加后缀. ``taken``: 这部片已经传到 115 的包名, 避开不用.
     """
-    base = _UNSAFE_IN_NAME.sub("_", number).strip(" .")
+    base = safe_name(number).strip(" .")
     if variant:
-        base = f"{base} [{_UNSAFE_IN_NAME.sub('_', variant)}]"
+        base = f"{base} [{safe_name(variant)}]"
     used = {nfc(name).casefold() for name in taken}
 
     def is_free(stem: str) -> bool:

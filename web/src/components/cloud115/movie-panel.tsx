@@ -1,4 +1,4 @@
-// (fork) 影片详情的「115 原档」: 115 上同番号的文件. 没盘点过时整块不显示.
+// (fork) 影片详情的「115 原档」: 115 上同番号的文件, 可以取回本机. 没盘点过时整块不显示.
 import { Badge, Card, Group, Stack, Text, Title } from "@mantine/core";
 import { IconExternalLink } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -7,27 +7,40 @@ import { cloud115MovieOptions } from "@/client/@tanstack/react-query.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
+import { FilmJobs } from "./discard-cloud";
+import { FetchButton } from "./fetch-modal";
 import { useVideoInfo } from "./format";
+import { useFilmTransfers } from "./use-transfers";
 
-export function Cloud115MoviePanel({ metadataId }: { metadataId: number }) {
+export function Cloud115MoviePanel({ metadataId, number }: { metadataId: number; number: string }) {
   const { t } = useTranslation("cloud115");
   const videoInfo = useVideoInfo();
   const { data } = useQuery({
     ...cloud115MovieOptions({ path: { metadata_id: metadataId } }),
     retry: false,
   });
+  const jobs = useFilmTransfers(metadataId).filter(
+    (job) => job.kind === "fetch" || job.kind === "relocate",
+  );
   if (data === undefined || !data.scanned) return null;
+  const fetchable = data.files.some(
+    (file) => file.category === "video" || file.category === "archive",
+  );
   return (
     <Card withBorder padding="md" data-testid="cloud115-movie-panel">
       <Stack gap="sm">
         <Group justify="space-between">
-          <Title order={4}>{t("movie.title")}</Title>
-          {data.files.length > 0 && (
-            <Badge variant="light" color={toneColor("success")}>
-              {t("movie.count", { count: data.files.length })}
-            </Badge>
-          )}
+          <Group gap="xs">
+            <Title order={4}>{t("movie.title")}</Title>
+            {data.files.length > 0 && (
+              <Badge variant="light" color={toneColor("success")}>
+                {t("movie.count", { count: data.files.length })}
+              </Badge>
+            )}
+          </Group>
+          {fetchable && <FetchButton number={number} />}
         </Group>
+        <FilmJobs jobs={jobs} />
         {data.files.length === 0 && (
           <Text size="sm" c="dimmed">
             {t("movie.none")}

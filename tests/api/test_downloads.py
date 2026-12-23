@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane.cloud115.classify import Classifier, match_key
+from amane.cloud115.scan import Scanner
+from amane.cloud115.scope import Scope
+from amane.config.manager import Cloud115Config
+from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.discard import DiscardRecord
 from amane.db.models import TaskType
+
+from ..cloud115.fake import FakeCloud115
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -68,6 +76,40 @@ async def test_film_with_a_video_is_refused_and_discarded_film_becomes_redownloa
     assert {r["number"]: r["result"] for r in body["results"]} == {"ABC-001": "in_library", "DEF-002": "added"}
     redl = (await client.get("downloads/by-number/DEF-002")).json()
     assert redl["discarded"] is True and redl["download"]["kind"] == "redownload"
+
+
+async def test_list_says_what_115_has(client: AsyncClient, repo: Repository, app: Any) -> None:
+    await app.state.runtime.cloud115_jobs.aclose()
+    cloud = FakeCloud115()
+    cloud.add("/片/ABC-001.rar", size=10, sha1="A1")
+    cloud.add("/片/DEF-002.jpg", size=10, sha1="A2")
+    cfg = Cloud115Config(include_paths=["/片"])
+    scanner = Scanner(cloud, repo, Classifier.from_config(cfg), scope=Scope.from_config(cfg), page_size=100)
+    assert (await scanner.run()).finished
+    await client.post("downloads", json={"numbers": ["ABC-001", "DEF-002"]})
+
+    async def listed() -> dict[str, tuple[bool, str | None]]:
+        items = (await client.get("downloads")).json()["items"]
+        return {i["number"]: (i["on_cloud115"], i["transfer"] and i["transfer"]["status"]) for i in items}
+
+    assert await listed() == {"ABC-001": (True, None), "DEF-002": (False, None)}
+    for kind in (Cloud115JobKind.UPLOAD, Cloud115JobKind.FETCH):
+        await repo.cloud115_add_job(Cloud115Job(kind=kind, number="ABC-001", match_key=match_key("ABC-001")))
+    assert await listed() == {"ABC-001": (True, "pending"), "DEF-002": (False, None)}
+    before = datetime.now(UTC) - timedelta(days=1)
+    for number, at, status in (
+        ("ABC-001", datetime.now(UTC), Cloud115JobStatus.CANCELED),
+        ("DEF-002", before, Cloud115JobStatus.DONE),  # 上次下载时的
+    ):
+        job = Cloud115Job(kind=Cloud115JobKind.CLOUD, number=number, match_key=match_key(number), created_at=at)
+        row = await repo.cloud115_add_job(job)
+        assert row.id is not None
+        await repo.cloud115_change_job(row.id, status=status)
+    assert await listed() == {"ABC-001": (True, "pending"), "DEF-002": (False, None)}
+    await repo.cloud115_add_job(
+        Cloud115Job(kind=Cloud115JobKind.CLOUD, number="DEF-002", match_key=match_key("DEF-002"))
+    )
+    assert await listed() == {"ABC-001": (True, "pending"), "DEF-002": (False, "pending")}
 
 
 async def test_start_requires_the_forum_switch_then_schedules_or_searches_now(

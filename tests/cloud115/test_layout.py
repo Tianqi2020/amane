@@ -227,7 +227,7 @@ async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> No
         "DMM-NAS版/poster.jpg",
         "字幕/SSIS-001.ass",
         "SSIS-001.nfo",
-        "SSIS-001.data.rar",
+        "SSIS-001.data",
         "SSIS-001.internal.part1.rar",
     ]
     for index, name in enumerate(names):
@@ -237,7 +237,7 @@ async def test_archived_film_moves_with_its_whole_folder(repo: Repository) -> No
     fake.add("/Amane/未分类/SSIS/SSIS-002/SSIS-002.data.rar", size=1, sha1="8" * 40)
     fake.add("/下载/DMM/SSIS-003.mp4", size=800, sha1="D" * 40)
     fake.add("/下载/DMM/别的.srt", size=1)
-    fake.add("/下载/DMM/SSIS-003.data.rar", size=7, sha1="9" * 40)
+    fake.add("/下载/DMM/SSIS-003.internal", size=7, sha1="9" * 40)
     # 有一个来源定不了、留在原处: 番号文件夹里的包不带走, 各来源旁边的照跟.
     fake.add("/Amane/未分类/ABP/ABP-009/DMM-原版/ABP-009.mp4", size=800, sha1="E" * 40)
     fake.add("/Amane/未分类/ABP/ABP-009/DMM-原版/ABP-009.srt", size=1)

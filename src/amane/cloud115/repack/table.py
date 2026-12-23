@@ -89,12 +89,18 @@ class FilmFolders:
         self._until = 0.0
 
     async def __call__(self, row: Cloud115Original) -> tuple[str, ...]:
+        assert row.number is not None
+        film = await self.film(row.number, row.match_key or "", seller=self._versions.seller(row.origin))
+        return (*film, row.version_folder)
+
+    async def film(self, number: str, key: str, *, seller: str | None = None, verified: bool = True) -> tuple[str, ...]:
+        """番号文件夹, 从归档文件夹逐级列出."""
         if time.monotonic() >= self._until:
             repo = self._repo
             self._facts = film_facts(
                 await repo.cloud115_library_films(), await repo.cloud115_vr_films(), await repo.cloud115_listed_works()
             )
             self._until = time.monotonic() + _FACTS_LIFE
-        assert row.number is not None
-        facts = self._facts.get(row.match_key or "", UNKNOWN_FILM)
-        return (*self._layout.folders(row.number, facts, self._versions.seller(row.origin)), row.version_folder)
+        facts = self._facts.get(key, UNKNOWN_FILM)
+        folders = self._layout.folders if verified else self._layout.unverified_folders
+        return folders(number, facts, seller)

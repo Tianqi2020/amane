@@ -32,6 +32,8 @@ class Scope:
     """内容核实过的文件夹."""
     unverified: str = ""
     """归档文件夹里放没核实过的片的文件夹路径."""
+    cloud: str = ""
+    """云下载存到的文件夹: 不盘点、不整理."""
 
     @classmethod
     def from_config(cls, cfg: Cloud115Config) -> Scope:
@@ -42,6 +44,7 @@ class Scope:
             archive=archive,
             trusted=tuple(cfg.trusted_paths),
             unverified=f"{archive}/{cfg.unverified_folder}",
+            cloud=cfg.cloud_folder,
         )
 
     @property
@@ -54,7 +57,7 @@ class Scope:
 
     def covers(self, path: str) -> bool:
         """``path`` 是否在范围内 (排除的文件夹优先)."""
-        if _within(path, self.staging):
+        if _within(path, self.staging) or (self.cloud and _within(path, self.cloud)):
             return False
         if any(_within(path, folder) for folder in self.exclude):
             return False

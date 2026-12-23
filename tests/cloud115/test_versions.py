@@ -68,6 +68,8 @@ VERSIONS = Versions.from_config(CONFIG)
         # 已归档的按版本文件夹名认.
         ("/Amane/系列/某系列/ABC-001/MGSTAGE-月额-原版/ABC-001.rar", "MGSTAGE-月额-原版"),
         ("/Amane/系列/ISO 之夜/ABC-001/DMM-NAS版/ABC-001.mkv", "DMM-NAS版"),
+        # 来源待定的转码后文件: 不当原版, 也不猜来源.
+        ("/Amane/系列/DMM 之夜/ABC-001/NAS版/ABC-001.rar", None),
         ("/ABC-001.mp4", None),
     ],
 )
@@ -83,6 +85,11 @@ def test_version_of_a_path(path: str, folder: str | None) -> None:
 def test_picked_version_wins_while_it_is_registered(picked: str | None, folder: str) -> None:
     version = VERSIONS.resolve("/片/DMM/ABC-001.mp4", picked)
     assert version is not None and version.folder == folder
+
+
+def test_picking_a_source_keeps_a_waiting_transcoded_file_transcoded() -> None:
+    version = VERSIONS.resolve("/Amane/未分类/ABC/ABC-001/NAS版/ABC-001.rar", "DMM")
+    assert version is not None and version.folder == "DMM-NAS版"
 
 
 @pytest.mark.parametrize(

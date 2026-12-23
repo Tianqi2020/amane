@@ -418,6 +418,8 @@ class DiscardSkipReason(StrEnum):
     ARCHIVE_PARTIAL = "archive_partial"
     ARCHIVE_UNREACHABLE = "archive_unreachable"
     ARCHIVE_RELOCATED = "archive_relocated"
+    ARCHIVE_ON_CLOUD = "archive_on_cloud"
+    """(fork) 本机没有, 115 上有: 从 115 取回再撤销 (``/cloud115/jobs/undiscard``)."""
     PLAN_CHANGED = "plan_changed"
     RECORD_CORRUPT = "record_corrupt"
 
@@ -530,6 +532,7 @@ class DiscardPackStatus(BaseModel):
     state: ArchiveState = Field(description="同视频包的 state: present / missing / unreachable / relocated")
     encrypted: bool
     key_id: str | None = None
+    remote_path: str | None = Field(default=None, description="传到 115 以后的位置; 没传过为空")
 
 
 class DiscardArchiveStatus(BaseModel):

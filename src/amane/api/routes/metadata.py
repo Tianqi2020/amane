@@ -1003,6 +1003,10 @@ async def _plan_restore(
         if check.state is ArchiveState.RELOCATED:
             raise _Refusal(DiscardSkipReason.ARCHIVE_RELOCATED, 409, check.describe(archive.archive_path, archive_root))
     present = [check.state is ArchiveState.PRESENT for check in checks]
+    if mode is not DiscardRestoreMode.CLEAR_ONLY:  # (fork) 先于缺失判断: AUTO 会把缺失的只清状态
+        await _require_none_on_cloud(
+            repo, [a.archive_path for a, here in zip(record.archives, present, strict=True) if not here]
+        )
     if mode is DiscardRestoreMode.RESTORE:
         for archive, found in zip(record.archives, present, strict=True):
             if not found:
@@ -1023,6 +1027,14 @@ async def _plan_restore(
             DiscardSkipReason.ARCHIVE_PARTIAL, 409, "只有部分压缩包还在原位置, 为不丢失它们的记录已跳过, 请单部处理"
         )
     return False
+
+
+async def _require_none_on_cloud(repo: RepoDep, missing: Sequence[str]) -> None:
+    """(fork) 本机没有的压缩包 115 上都有: 要先取回, 不能当成丢了."""
+    known = await repo.discard_pack_files(missing)
+    remote = [known[path].remote_path if path in known else None for path in missing]
+    if missing and all(remote):
+        raise _Refusal(DiscardSkipReason.ARCHIVE_ON_CLOUD, 409, f"压缩包在 115 上, 要先取回本机: {remote[0]}")
 
 
 async def _submit_group(
@@ -1171,6 +1183,7 @@ async def _pack_status(
         found_path=check.path if check.path != path else None,
         encrypted=fingerprint is not None or key_id is not None,
         key_id=key_id,
+        remote_path=known.get(path, PackFile()).remote_path,
     )
 
 

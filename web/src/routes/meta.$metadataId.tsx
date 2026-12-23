@@ -1165,7 +1165,7 @@ function TitleDetailPage() {
       </SimpleGrid>
 
       {/* (fork) 115 原档 */}
-      <Cloud115MoviePanel metadataId={id} />
+      <Cloud115MoviePanel metadataId={id} number={item.number} />
       <LineagePanel metadataId={id} />
       <PinnedUrlsPanel metadataId={id} />
       <OutputsPanel metadataId={id} />

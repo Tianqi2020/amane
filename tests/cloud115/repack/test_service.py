@@ -17,19 +17,18 @@ from amane.app.alerts import AlertBoard
 from amane.cloud115.api import Cloud115LoginApp, LoginLost, Session
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
-from amane.cloud115.repack.courier import TransferSlots
+from amane.cloud115.connection import Connection, ConnectionHub, connect_web
 from amane.cloud115.repack.pipeline import Repacker, batch_of
 from amane.cloud115.repack.service import (
-    WORK_FOLDER,
     Cloud115PauseReason,
     Cloud115RepackPhase,
-    Connection,
     NotReady,
     RepackService,
-    connect_web,
 )
 from amane.cloud115.scope import Scope
 from amane.cloud115.session_store import load_session, save_session
+from amane.cloud115.stops import REPACK_FOLDER
+from amane.cloud115.transfer.courier import TransferSlots
 from amane.cloud115.transfer.slots import Lane, Slots
 from amane.config import HotSettings
 from amane.config.manager import Cloud115Config, NetworkConfig, SurfsharkConfig
@@ -42,12 +41,13 @@ from amane.net.mihomo_line import WireGuardNode, mihomo_line
 from amane.net.surfshark import NodeCatalog
 
 from ..fake_mihomo import PRIVATE_KEY, node
+from ..jobs.links import FakeLinks
 from .bench import CONFIG, KEY, VIDEO, Bench, archive, headers
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
 
-    from amane.cloud115.repack.courier import Courier
+    from amane.cloud115.transfer.courier import Courier
     from amane.db.cloud115_models import Cloud115RepackState
     from amane.db.repository import Repository
 
@@ -76,7 +76,9 @@ class Stage:
         def connect(_session: Session, _cfg: Cloud115Config, _data_dir: Path, line: str | None) -> Connection:
             self.connected += 1
             self.lines.append(line)
-            return Connection(self.bench.cloud, self._courier(), self.slots, lambda: (10.0, 20.0))
+            return Connection(
+                self.bench.cloud, self.slots, lambda _lane: self._courier(), FakeLinks(self.bench.courier)
+            )
 
         async def sleep(_seconds: float) -> None:
             await asyncio.sleep(0)
@@ -87,7 +89,7 @@ class Stage:
             lambda: self.hot,
             self.data_dir,
             alerts=self.alerts,
-            connect=connect,
+            hub=ConnectionHub(lambda: self.hot, self.data_dir, connect=connect),
             make_repacker=make_repacker,
             poll=0.01,
         )
@@ -151,7 +153,7 @@ async def test_trial_stops_then_continues_to_the_end(stage: Stage) -> None:
     await _until(lambda: stage.service.live.phase is Cloud115RepackPhase.IDLE)
     assert await stage.counts() == {Cloud115OriginalStatus.VERIFIED: 4}
     assert (await stage.state()).running  # 有新的原档还会接着做
-    assert not any((stage.data_dir / WORK_FOLDER).iterdir())
+    assert not any((stage.data_dir / REPACK_FOLDER).iterdir())
 
 
 @pytest.mark.asyncio
@@ -159,7 +161,7 @@ async def test_new_original_is_picked_up(stage: Stage) -> None:
     stage.service.start()
     await stage.service.begin()
     await _until(lambda: stage.service.live.phase is Cloud115RepackPhase.IDLE)
-    async with stage.service.quiet():
+    async with stage.service.hub.quiet():
         stage.bench.courier.put("/片/ABC-009.mp4", VIDEO)
         await stage.bench.scan()
     async with asyncio.timeout(20):
@@ -183,7 +185,7 @@ async def test_quiet_and_pause_keep_progress(stage: Stage, monkeypatch: pytest.M
     async with asyncio.timeout(20):
         while (await stage.counts()).get(Cloud115OriginalStatus.WORKING) != 2:
             await asyncio.sleep(0.01)
-    async with stage.service.quiet():
+    async with stage.service.hub.quiet():
         connected = stage.connected
         await asyncio.sleep(0.05)
         assert stage.connected == connected and stage.service.live.phase is Cloud115RepackPhase.WAITING
@@ -222,7 +224,7 @@ async def test_abort_clears_local_files(stage: Stage, monkeypatch: pytest.Monkey
     monkeypatch.setattr(stage.bench.courier, "upload", stuck)
     stage.service.start()
     await stage.service.begin()
-    work = stage.data_dir / WORK_FOLDER
+    work = stage.data_dir / REPACK_FOLDER
     await _until(lambda: list(work.glob(_PACKED)))
     await stage.service.abort()
     assert not work.exists() and await stage.counts() == {Cloud115OriginalStatus.PENDING: 4}
@@ -351,7 +353,7 @@ async def _stuck(*_args: object, **_kwargs: object) -> None:
 @pytest.mark.asyncio
 async def test_moved_work_folder_leaves_nothing_behind(stage: Stage, monkeypatch: pytest.MonkeyPatch) -> None:
     """做的途中换临时文件夹: 马上换过去, 旧文件夹里的中间文件删掉, 打好没传的包不再占着钥匙."""
-    old, new = stage.data_dir / WORK_FOLDER, stage.data_dir / "别处"
+    old, new = stage.data_dir / REPACK_FOLDER, stage.data_dir / "别处"
     new.mkdir()
     with monkeypatch.context() as patch:
         patch.setattr(stage.bench.courier, "upload", _stuck)
@@ -360,7 +362,7 @@ async def test_moved_work_folder_leaves_nothing_behind(stage: Stage, monkeypatch
         await stage.service.begin()
         await _until(lambda: list(old.glob(_PACKED)))
         stage.change(repack_folder=str(new))
-        await _until(lambda: len(list(new.glob(f"{WORK_FOLDER}/{_PACKED}"))) == 4)
+        await _until(lambda: len(list(new.glob(f"{REPACK_FOLDER}/{_PACKED}"))) == 4)
         assert not old.exists() and stage.connected == 2
         await asyncio.sleep(0.2)  # 写完文件才转正登记
         async with stage.bench.repo._session() as session:
@@ -480,7 +482,7 @@ async def test_each_connection_uses_the_set_proxy(
             return None
 
     monkeypatch.setattr("amane.cloud115.web_api.AsyncSession", RecordingSession)
-    monkeypatch.setattr("amane.cloud115.repack.service.AsyncSession", RecordingSession)
+    monkeypatch.setattr("amane.cloud115.connection.AsyncSession", RecordingSession)
     session = Session({"UID": "1"}, "1", None, Cloud115LoginApp.TV, datetime.now(UTC))
     await connect_web(session, Cloud115Config.model_validate(changes), tmp_path, line).close()
     assert proxies == expected
@@ -497,7 +499,7 @@ async def test_undone_swap_is_left_alone(stage: Stage) -> None:
         OriginalQuery(status=Cloud115OriginalStatus.VERIFIED), offset=0, limit=9
     )
     assert row.id is not None
-    async with stage.service.quiet():
+    async with stage.service.hub.quiet():
         scope, classifier = Scope.from_config(CONFIG), Classifier.from_config(CONFIG)
         applier = Applier(
             stage.bench.cloud, repo, classifier, batch=99, scan_id=1, scope=scope, step_limit=None, page_size=100
@@ -536,9 +538,9 @@ async def test_transfers_go_through_the_dedicated_line(
         assert (data_dir, proxy) == (stage.data_dir, "http://proxy.example")
         return mihomo.program
 
-    monkeypatch.setattr("amane.cloud115.repack.service.surfshark_city", city)
-    monkeypatch.setattr("amane.cloud115.repack.service.ensure_mihomo", program)
-    monkeypatch.setattr("amane.cloud115.repack.service.mihomo_line", partial(mihomo_line, probe=probe))
+    monkeypatch.setattr("amane.cloud115.connection.surfshark_city", city)
+    monkeypatch.setattr("amane.cloud115.connection.ensure_mihomo", program)
+    monkeypatch.setattr("amane.cloud115.connection.mihomo_line", partial(mihomo_line, probe=probe))
     stage.hot.network = NetworkConfig(proxy="http://proxy.example", surfshark=SurfsharkConfig(private_key=PRIVATE_KEY))
     gate = asyncio.Event()
     upload = stage.bench.courier.upload

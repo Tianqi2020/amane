@@ -200,7 +200,7 @@ async def test_real_rar_keeps_japanese_names_with_wide_spaces(repo: Repository, 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unpacking_a_foreign_pack_with_folders(repo: Repository, tmp_path: Path, fake_rar: str) -> None:
-    """别人打的旧包可以带子文件夹 (没有清单, 照旧解); 清单列的名字解出来是文件夹时报 ``RarError``."""
+    """别人打的旧包可以带子文件夹 (没有清单, 照旧解); 清单写的与解出来的路径不一致时报 ``RarError``."""
     old = tmp_path / "old.rar"
     files = {"sub/a.mp4": b"a".hex()}
     old.write_text(json.dumps({"password": None, "files": files}), encoding="utf-8")
@@ -213,5 +213,5 @@ async def test_unpacking_a_foreign_pack_with_folders(repo: Repository, tmp_path:
     sums = f"{'A' * 40} 1 sub\n".encode().hex()
     old.write_text(json.dumps({"password": None, "files": {**files, SUMS_NAME: sums}}), encoding="utf-8")
     (tmp_path / "out2").mkdir()
-    with pytest.raises(RarError, match="子文件夹"):
+    with pytest.raises(RarError, match=r"sub/a\.mp4"):
         await unpack(config, old, tmp_path / "out2", key_id=None, password_id=None, require_sums=True)

@@ -684,13 +684,15 @@
       "encrypted": "已加密, 钥匙 {{key}}",
       "plain": "未加密",
       "notFound": "文件不在",
-      "foundAt": "现在在 {{path}}"
+      "foundAt": "现在在 {{path}}",
+      "onCloud": "115 上有"
     },
     "restoreInternal": {
       "note": "撤销弃置时, 缓存包里的图片与预告片没有还原成.",
       "action": "从缓存包还原",
       "done": "已还原"
-    }
+    },
+    "confirmClearAway": "压缩包在 115 上, 本机没有. 只清除弃置状态不会恢复视频文件, 115 上的包留着. 继续?"
   },
   "retranslate": {
     "selected": "补译简介",
@@ -730,7 +732,7 @@
     "discardFailed": "批量弃置结束, {{failed}} 部失败, 详情见任务页",
     "restoreDone": "批量撤销弃置完成, 共 {{count}} 部",
     "restoreFailed": "批量撤销弃置结束, {{failed}} 部失败, 详情见任务页",
-    "confirmRestorePlan": "将放回 {{restore}} 部 (从压缩包解压并放回原位置, 压缩包本身保留); 另有 {{clear}} 部压缩包已不在原位置, 只清除弃置状态 (不会恢复视频文件). 跳过 {{skipped}} 部 (未弃置、压缩包只缺一部分、无法访问压缩包位置、已有任务等). {{list}}",
+    "confirmRestorePlan": "将放回 {{restore}} 部 (从压缩包解压并放回原位置, 压缩包本身保留); 另有 {{clear}} 部压缩包已不在原位置, 只清除弃置状态 (不会恢复视频文件). {{away}}跳过 {{skipped}} 部 (未弃置、压缩包只缺一部分、无法访问压缩包位置、已有任务等). {{list}}",
     "nothingToRestore": "没有可撤销的影片 (跳过 {{count}} 部)",
     "clearList": "只清状态的番号: {{numbers}}{{more}}",
     "chunkFailed": "第 {{batch}}/{{batches}} 批失败: {{reason}}. 前面已提交 {{done}} 部, 重试时已入队的会自动跳过.",
@@ -744,7 +746,9 @@
     "selectSeriesNamed": "选择系列「{{name}}」",
     "seriesFilms": "这些系列共 {{count}} 部影片",
     "seriesFilmsLoading": "正在读取这些系列的影片…",
-    "selectAllSeries": "全选本页系列"
+    "selectAllSeries": "全选本页系列",
+    "awayList": "{{count}} 部的压缩包在 115 上, 先取回本机再自动撤销. ",
+    "awaySubmitted": "{{count}} 部已排队从 115 取回, 进度在「115 网盘 › 传输」"
   },
   "userTagCreate": {
     "open": "新建用户标签",

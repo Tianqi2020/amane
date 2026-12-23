@@ -1,4 +1,4 @@
-"""同时传输的名额. 用户发起的传输先得到名额, 后台传输只使用剩下的."""
+"""同时传输的名额. 用户发起的传输先得到名额, 弃置的包其次, 后台重新打包只使用剩下的."""
 
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ class Lane(IntEnum):
     """值小的先得到名额."""
 
     USER = 0
-    BACKGROUND = 1
+    PACKS = 1
+    """弃置的包上传."""
+    BACKGROUND = 2
 
 
 class Slots:
@@ -48,7 +50,7 @@ class Slots:
     def _free(self, lane: Lane) -> bool:
         if self.used >= self._limit:
             return False
-        return lane is Lane.USER or self._used[lane] < self._background_limit
+        return lane is not Lane.BACKGROUND or self._used[lane] < self._background_limit
 
     def _wake(self) -> None:
         kept: list[tuple[int, int, asyncio.Future[None]]] = []

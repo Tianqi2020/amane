@@ -125,9 +125,9 @@ class Versions:
         folder = entry.transcoded if transcoded else entry.original
         return Version(name=entry.name, folder=folder, transcoded=transcoded, rank=entry.rank)
 
-    def named(self, name: str) -> Version | None:
+    def named(self, name: str, *, transcoded: bool = False) -> Version | None:
         entry = self._entries.get(name)
-        return self._version(entry, False) if entry is not None else None
+        return self._version(entry, transcoded) if entry is not None else None
 
     def _by_words(self, text: str, entries: Iterable[_Entry]) -> tuple[_Entry | None, bool]:
         """命中识别词的登记项, 词长的优先, 单说「破解」的让位给别的; 第二项为真 = 几个不同的项一样长, 定不了."""
@@ -161,11 +161,14 @@ class Versions:
         return None
 
     def is_transcoded(self, path: str) -> bool:
-        """在标明「转码后」的文件夹里, 或在转码后的版本文件夹里."""
+        """在标明「转码后」的文件夹里, 或在转码后的版本文件夹里 (来源待定的只叫 ``TRANSCODED_LABEL``)."""
         folders = path.split("/")[1:-1]
         if any(self._rules.get("/" + "/".join(folders[: i + 1]), ("", False))[1] for i in range(len(folders))):
             return True
-        return bool(folders) and self._folders.get(folders[-1].casefold(), (None, False))[1]
+        if not folders:
+            return False
+        last = folders[-1].casefold()
+        return last == TRANSCODED_LABEL.casefold() or self._folders.get(last, (None, False))[1]
 
     def resolve(self, path: str, picked: str | None = None) -> Version | None:
         """``path`` (归档前的完整路径) 上的文件属于哪个版本; 定不了为空."""

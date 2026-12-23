@@ -9,9 +9,9 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from amane.cloud115.budget import SpaceBudget
 from amane.cloud115.classify import Classifier
 from amane.cloud115.rar_headers import RarHeaderError, RarItem, RarListing, read_rar
-from amane.cloud115.repack.budget import SpaceBudget
 from amane.cloud115.repack.inspect import DurationRule
 from amane.cloud115.repack.pipeline import Repacker, RepackSetup
 from amane.cloud115.repack.table import FilmFolders, refresh_originals
@@ -25,8 +25,8 @@ from amane.db.cloud115_models import Cloud115OriginalProblem
 from ..fake import FakeCloud115
 
 if TYPE_CHECKING:
-    from amane.cloud115.repack.pipeline import HeaderReader
-    from amane.cloud115.repack.records import SourceFile
+    from amane.cloud115.rar_headers import HeaderReader
+    from amane.cloud115.transfer.courier import RemoteFile
     from amane.db.cloud115_models import Cloud115Original
     from amane.db.repository import Repository
 
@@ -74,6 +74,14 @@ class DiskCourier:
         self.active = 0
         self.most_active = 0
 
+    @property
+    def rates(self) -> tuple[float, float]:
+        return 10.0, 20.0
+
+    @property
+    def moved(self) -> tuple[int, int]:
+        return 0, sum(map(len, self.content.values()))
+
     def put(self, path: str, content: bytes) -> str:
         file_id = self.cloud.add(path, size=len(content), sha1=sha1_of(content))
         self.content[file_id] = content
@@ -83,11 +91,11 @@ class DiskCourier:
         if self.fail[what]:
             raise self.fail[what].pop(0)
 
-    async def read(self, source: SourceFile, start: int, length: int) -> bytes:
+    async def read(self, source: RemoteFile, start: int, length: int) -> bytes:
         self._maybe_fail("read")
         return self.content[source.id][start : start + length]
 
-    async def download(self, source: SourceFile, target: Path) -> None:
+    async def download(self, source: RemoteFile, target: Path) -> None:
         self._maybe_fail("download")
         self.downloads += 1
         self.active += 1

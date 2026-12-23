@@ -36,6 +36,11 @@ const DATA_QUERIES = [
   "cloud115RepackStatus",
   "cloud115RepackOriginals",
   "cloud115RepackOriginal",
+  "cloud115Jobs",
+  "cloud115JobsStatus",
+  "cloud115JobsCopies",
+  "cloud115JobsLeftBehind",
+  "listDownloads",
 ] as const;
 
 /** 索引、清单或操作记录变了: 115 页与影片详情的查询 (不管参数) 全部重取. */

@@ -13,6 +13,8 @@ import structlog
 
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
+from ..cloud115.connection import ConnectionHub  # (fork)
+from ..cloud115.jobs.service import JobService  # (fork)
 from ..cloud115.repack.service import RepackService  # (fork)
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
@@ -467,9 +469,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
     forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
     surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
-    cloud115_repack = RepackService(  # (fork)
-        repo, lambda: config.hot, cold.data_dir, alerts=alerts, catalog=surfshark_nodes
-    )
+    cloud115_hub = ConnectionHub(lambda: config.hot, cold.data_dir, catalog=surfshark_nodes)  # (fork)
+    cloud115_jobs = JobService(repo, lambda: config.hot, cold.data_dir, cloud115_hub, alerts=alerts)  # (fork)
+    cloud115_repack = RepackService(repo, lambda: config.hot, cold.data_dir, alerts=alerts, hub=cloud115_hub)  # (fork)
     handlers = build_handlers(
         repo,
         factory,
@@ -738,6 +740,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         forum=forum_hub,
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
         cloud115_repack=cloud115_repack,  # (fork)
+        cloud115_jobs=cloud115_jobs,  # (fork)
         started_at=facet_rule_rerun.started_at,  # (fork)
         llm_service=LocalServiceManager(config, repo),
     )
@@ -753,6 +756,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     if holds_ok:  # (fork) 暂停处理清单有问题时, 下面的自动重跑一个都不启动
         runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
+        cloud115_jobs.start()  # 与 115 传输: 接着做没做完的
         cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
         runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削

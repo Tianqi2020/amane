@@ -1,0 +1,386 @@
+"""云下载: 把论坛找到的链接交给 115, 下好后清掉广告、核对番号, 再排队取回.
+
+- 一组链接没下成 (115 报失败、一天没有进度、里面没有影片) 就换下一组; 都不行才停下.
+- 等 115 下载时这件事停在 ``CLOUD_RUNNING``, 到点再看, 不占位置.
+- 已经下到 115 上的文件从不因为换链接或取消而删; 只有认定是垃圾的进回收站, 可以撤销.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115OpReason
+from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
+from ..apply import Applier, StepRefused
+from ..classify import Cloud115Category
+from ..cloud_download.api import AddOutcome, CloudTaskStatus
+from ..cloud_download.links import content_key, film_link_sets
+from ..scan import child_path, ensure_folder, list_all
+from .copies import cloud_row
+from .local import film_folder
+from .records import CloudFile, CloudProgress, JobPlan, JobTrouble, JobWaits, batch_of, ensure_free, plan_of
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ...db.repos.cloud115 import FileRow
+    from ...db.repository import Repository
+    from ..api import Entry
+    from ..cloud_download.api import CloudDownloadApi, CloudTask
+    from ..cloud_download.board import CloudTaskBoard
+    from ..cloud_download.links import LinkSet
+    from ..connection import Connection
+    from .records import JobContext
+
+logger = structlog.get_logger()
+
+_STALLED = timedelta(hours=24)
+"""这么久没有进度就换一组链接."""
+_APPEARS = timedelta(minutes=10)
+"""刚交的任务可以这么久还不在列表里."""
+_SETTLE_WAITS = (0.0, 3.0, 10.0, 30.0)
+"""115 说下好了, 文件夹里还没有时, 再列之前等的秒数."""
+_VERIFY_CODES = frozenset({911})
+"""115 要用户先在网页上过一次验证: 换链接没有用."""
+_GB = 1024**3
+KEPT = frozenset({Cloud115Category.VIDEO, Cloud115Category.ARCHIVE, Cloud115Category.SUBTITLE})
+"""要取回的. 图片、文本留在 115 上."""
+
+
+def _look_again(idle: timedelta) -> int:
+    """多久没有进度 → 过几分钟再看."""
+    if idle < timedelta(minutes=10):
+        return 1
+    return 3 if idle < timedelta(hours=1) else 10
+
+
+def film_path(root: str, job: Cloud115Job) -> str:
+    """云下载文件夹 ``root`` 里这部片的文件夹."""
+    return f"{root}/{film_folder(Path(), job.number, job.variant)}"
+
+
+async def cloud_folder(ctx: JobContext, path: str) -> str:
+    """115 上这个路径的文件夹 id, 没有就建."""
+    folder_id = ROOT_ID
+    for name in PurePosixPath(path).parts[1:]:
+        folder_id, _ = await ensure_folder(ctx.connection.api, folder_id, name, ctx.hot.cloud115.page_size)
+    return folder_id
+
+
+async def cloud_download(job: Cloud115Job, ctx: JobContext) -> None:
+    await _CloudDownload(job, ctx).run()
+
+
+class _NoFilm(Exception):
+    """这一组链接没下成, 换下一组."""
+
+
+class _CloudDownload:
+    def __init__(self, job: Cloud115Job, ctx: JobContext) -> None:
+        assert job.id is not None
+        self._job = job
+        self._job_id = job.id
+        self._ctx = ctx
+        self._repo = ctx.repo
+        self._api = ctx.connection.api
+        self._cloud = ctx.connection.cloud
+        self._plan = plan_of(job)
+        self._state = self._plan.cloud or CloudProgress()
+        self._folder = self._state.folder or film_path(ctx.hot.cloud115.cloud_folder, job)
+        """换过位置的话, 已经交了的仍在原处."""
+
+    async def run(self) -> None:
+        await ensure_free(self._repo, self._job.number)
+        if self._plan.cloud_files:  # 上次做完了, 没来得及记完成
+            await self._queue_fetch()
+            return
+        if self._state.skip:
+            await self._give_up("你要换一个帖子")
+        while not self._plan.cloud_files:
+            try:
+                if not self._state.hashes:
+                    await self._submit()
+                await self._finish(await self._clean(await self._collect(await self._wait())))
+            except _NoFilm as exc:
+                await self._give_up(str(exc))
+
+    async def _save(self, **changes: object) -> None:
+        self._state = self._state.model_copy(update=changes)
+        self._plan = self._plan.model_copy(update={"cloud": self._state})
+        await self._repo.cloud115_change_job(self._job_id, plan=self._plan.model_dump(mode="json"))
+
+    # --- 交链接 ---
+
+    async def _next(self) -> LinkSet:
+        sets = await film_link_sets(self._repo, self._ctx.hot.forum, self._job.number)
+        if not sets:
+            raise JobTrouble(Cloud115JobProblem.NO_LINKS, "论坛还没找到磁力或 ed2k 链接")
+        fresh = next((item for item in sets if item.key not in self._state.tried), None)
+        if fresh is None:
+            failures = "; ".join(self._state.failures[-5:])
+            await self._save(tried=[], failures=[])  # 用户点重试时从头再试一遍
+            raise JobTrouble(Cloud115JobProblem.LINKS_FAILED, f"{len(sets)} 组链接都没下成: {failures}")
+        return fresh
+
+    async def _submit(self) -> None:
+        """交下一组. 上次交完没来得及记下的, 115 会说已有同一个任务, 接着用, 也算我们交的."""
+        links = await self._next()
+        await self._check_limits(links)
+        repeated = self._state.current == links.key
+        self._folder = film_path(self._ctx.hot.cloud115.cloud_folder, self._job)
+        await self._save(
+            current=links.key,
+            resource_id=links.resource_id,
+            title=links.title,
+            source=links.source,
+            folder=self._folder,
+        )
+        async with self._ctx.connection.remote:
+            await ensure_free(self._repo, self._job.number)
+            folder_id = await cloud_folder(self._ctx, self._folder)
+        try:
+            added = await self._cloud.add(links.urls, folder_id)
+        except Rejected:
+            await self._save(current=None)
+            raise
+        self._ctx.board.forget()
+        if any(link.code in _VERIFY_CODES for link in added):
+            await self._save(current=None)
+            raise Throttled("115 要先验证账号: 到 115 网页上手动加一次云下载, 按提示验证", code=911)
+        earlier = await self._earlier()
+        ours = [
+            link.info_hash
+            for link in added
+            if link.outcome is AddOutcome.ADDED or repeated or link.info_hash in earlier
+        ]
+        hashes = [link.info_hash for link in added]
+        if any(value is None for value in hashes):
+            known = await self._by_content(links)
+            hashes = [value or known.get(content_key(link.url)) for value, link in zip(hashes, added, strict=True)]
+        accepted = (AddOutcome.ADDED, AddOutcome.EXISTS)
+        await self._save(
+            hashes=[value for value in hashes if value],
+            ours=[value for value in ours if value],
+            percent=0.0,
+            changed_at=datetime.now(UTC),
+        )
+        if any(link.outcome is AddOutcome.NO_QUOTA for link in added):
+            await self._drop_tasks()
+            await self._save(current=None)
+            raise JobTrouble(Cloud115JobProblem.NO_QUOTA, "这个月的云下载配额用完了")
+        refused = next((link for link in added if link.outcome not in accepted), None)
+        if refused is not None or None in hashes:
+            raise _NoFilm((refused.message if refused is not None else "") or "115 不收这个链接")
+        logger.info("cloud115 cloud download submitted", job=self._job_id, links=len(links.urls))
+
+    async def _earlier(self) -> set[str]:
+        """这部片以前云下载时我们交过的任务."""
+        done = await self._repo.cloud115_done_jobs(self._job.match_key, Cloud115JobKind.CLOUD)
+        return {value for job in done if (cloud := plan_of(job).cloud) is not None for value in cloud.ours}
+
+    async def _by_content(self, links: LinkSet) -> dict[str, str]:
+        """115 说已有同一个任务却没给编号时, 按链接在列表里找."""
+        tasks = await self._ctx.board.every(self._cloud)
+        wanted = {content_key(url) for url in links.urls}
+        return {key: task.info_hash for task in tasks if (key := content_key(task.url)) in wanted}
+
+    async def _check_limits(self, links: LinkSet) -> None:
+        quota = await self._cloud.quota()
+        if quota.left < len(links.urls):
+            raise JobTrouble(
+                Cloud115JobProblem.NO_QUOTA, f"这个月的云下载配额还剩 {quota.left} 个, 要用 {len(links.urls)} 个"
+            )
+        if links.size is None:
+            return
+        account = await self._api.account()
+        if account.space_total is None or account.space_used is None:
+            return
+        left = account.space_total - account.space_used
+        if left < links.size:
+            raise JobTrouble(
+                Cloud115JobProblem.NO_SPACE, f"115 还剩 {left / _GB:.0f} GB, 要用 {links.size / _GB:.0f} GB"
+            )
+
+    async def _drop_tasks(self) -> None:
+        await _cancel(self._cloud, self._state.ours, self._ctx.board)
+        await self._save(hashes=[], ours=[])
+
+    async def _give_up(self, reason: str) -> None:
+        """这一组不要了: 取消任务, 已经下到的文件留着."""
+        state = self._state
+        await self._drop_tasks()
+        await self._save(
+            tried=[*state.tried, state.current] if state.current is not None else state.tried,
+            failures=[*state.failures, f"{state.title or '帖子'}: {reason}"],
+            current=None,
+            percent=0.0,
+            skip=False,
+            accepted=False,
+        )
+        logger.info("cloud115 cloud download gave up on links", job=self._job_id, reason=reason)
+
+    # --- 等下完 ---
+
+    async def _wait(self) -> list[CloudTask]:
+        """都下完了才返回; 没下完抛 ``JobWaits``, 没指望了抛 ``_NoFilm``."""
+        state, now = self._state, datetime.now(UTC)
+        found = await self._ctx.board.find(self._cloud, state.hashes)
+        since = now - (state.changed_at or now)
+        if len(found) < len(state.hashes):
+            if since < _APPEARS:
+                raise JobWaits(Cloud115JobProblem.CLOUD_RUNNING, "等 115 开始", minutes=1)
+            raise _NoFilm("任务在 115 上被删掉了")
+        tasks = [found[key] for key in state.hashes]
+        if any(task.status is CloudTaskStatus.FAILED for task in tasks):
+            raise _NoFilm("115 下载失败")
+        if all(task.status is CloudTaskStatus.DONE for task in tasks):
+            return tasks
+        size = sum(task.size for task in tasks)
+        weights = [task.size or 1 for task in tasks]
+        percent = sum(task.percent * weight for task, weight in zip(tasks, weights, strict=True)) / sum(weights)
+        if percent != state.percent:
+            await self._save(percent=percent, changed_at=now)
+            since = timedelta(0)
+        elif since >= _STALLED:
+            raise _NoFilm("24 小时没有进度")
+        await self._repo.cloud115_change_job(self._job_id, size=size)
+        raise JobWaits(Cloud115JobProblem.CLOUD_RUNNING, f"{percent:.0f}%", minutes=_look_again(since))
+
+    # --- 下好以后 ---
+
+    async def _collect(self, tasks: Sequence[CloudTask]) -> list[FileRow]:
+        """各任务下到的全部文件."""
+        rows: list[FileRow] = []
+        for task in tasks:
+            entry = await self._result(task)
+            async with self._ctx.connection.remote:
+                rows += await self._files(entry, self._folder)
+        return rows
+
+    async def _result(self, task: CloudTask) -> Entry:
+        """按编号找; 115 没给编号或对不上时, 按任务名在这部片的文件夹里找."""
+        by_name: Entry | None = None
+        for wait in _SETTLE_WAITS:
+            await self._ctx.sleep(wait)
+            try:
+                async with self._ctx.connection.remote:
+                    folder_id = task.folder_id or await cloud_folder(self._ctx, self._folder)
+                    entries = await list_all(self._api, folder_id, self._ctx.hot.cloud115.page_size)
+            except Rejected:  # 存到的文件夹已经删了
+                break
+            if (entry := next((entry for entry in entries if entry.id == task.entry_id), None)) is not None:
+                return entry
+            if (named := next((entry for entry in entries if entry.name == task.name), None)) is not None:
+                by_name = named
+                if task.entry_id in (None, folder_id):  # 单个文件的任务给的可能是所在文件夹
+                    break
+        if by_name is not None:
+            return by_name
+        raise _NoFilm("115 说下好了, 文件却不在")
+
+    async def _files(self, entry: Entry, folder: str) -> list[FileRow]:
+        path = child_path(folder, entry.name)
+        if not entry.is_dir:
+            return [cloud_row(self._ctx.classifier, _cloud_file(entry, path))]
+        rows: list[FileRow] = []
+        for child in await list_all(self._api, entry.id, self._ctx.hot.cloud115.page_size):
+            rows += await self._files(child, path)
+        return rows
+
+    async def _clean(self, rows: Sequence[FileRow]) -> list[FileRow]:
+        """广告进回收站, 番号对不上时停下. 返回要取回的文件."""
+        films = [row for row in rows if row.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE)]
+        await ensure_free(self._repo, self._job.number, [row.path for row in rows])
+        others = sorted({row.number or "" for row in films if row.match_key not in (None, self._job.match_key)})
+        if others and not self._state.accepted:
+            raise JobTrouble(Cloud115JobProblem.NUMBER_MISMATCH, f"下好的影片是 {', '.join(others[:5])}")
+        await self._remove_junk([row for row in rows if row.category == Cloud115Category.JUNK])
+        kept = [row for row in rows if row.category in KEPT]
+        if any(row.match_key == self._job.match_key for row in films):  # 一个磁力里有几部时只要这一部的
+            kept = [row for row in kept if row.match_key in (None, self._job.match_key)]
+        if not any(row.category != Cloud115Category.SUBTITLE for row in kept):
+            raise _NoFilm("下好的里面没有影片")
+        return kept
+
+    async def _remove_junk(self, junk: Sequence[FileRow]) -> None:
+        if not junk:
+            return
+        ctx = self._ctx
+        applier = Applier(
+            self._api,
+            self._repo,
+            ctx.classifier,
+            batch=batch_of(self._job_id),
+            scan_id=ctx.scan_id,
+            scope=ctx.scope,
+            step_limit=None,
+            page_size=ctx.hot.cloud115.page_size,
+        )
+        try:
+            async with ctx.connection.remote:
+                await applier.retire(junk, Cloud115OpReason.JUNK)
+        except LoginLost, Throttled, Unreachable:
+            raise
+        except (StepRefused, Cloud115Error) as exc:  # 清不掉不耽误取回
+            logger.warning("cloud115 cloud download junk stays", job=self._job_id, error=str(exc))
+
+    async def _finish(self, rows: Sequence[FileRow]) -> None:
+        self._plan = self._plan.model_copy(update={"cloud_files": [_cloud_file(row, row.path) for row in rows]})
+        await self._save(percent=100.0)
+        await self._repo.cloud115_change_job(self._job_id, size=sum(row.size for row in rows))
+        await self._queue_fetch()
+
+    async def _queue_fetch(self) -> None:
+        """没设取回的文件夹时就留在 115 上."""
+        if self._ctx.hot.cloud115.fetch_folder:
+            await self._repo.cloud115_add_job(fetch_job(self._job, self._plan))
+
+
+async def _cancel(cloud: CloudDownloadApi, info_hashes: Sequence[str], board: CloudTaskBoard) -> None:
+    if not info_hashes:
+        return
+    try:
+        await cloud.cancel(info_hashes)
+    except Rejected as exc:  # 多半是用户已经在 115 上删了
+        logger.warning("cloud115 cloud download cancel refused", error=str(exc))
+    board.forget()
+
+
+async def drop_canceled(repo: Repository, connection: Connection, board: CloudTaskBoard) -> None:
+    """用户取消了的, 把我们交给 115 的任务也取消. 已经下到的文件留着."""
+    for job in await repo.cloud115_unfinished_cancels():
+        assert job.id is not None
+        plan = plan_of(job)
+        if plan.cloud is not None:
+            await _cancel(connection.cloud, plan.cloud.ours, board)
+            plan.cloud = plan.cloud.model_copy(update={"hashes": [], "ours": []})
+        await repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"), problem=None, detail=None)
+
+
+def fetch_job(job: Cloud115Job, plan: JobPlan) -> Cloud115Job:
+    """把云下载好的取回本机."""
+    fetched = JobPlan(cloud=plan.cloud, cloud_files=plan.cloud_files, verified=False)
+    return Cloud115Job(
+        kind=Cloud115JobKind.FETCH,
+        number=job.number,
+        variant=job.variant,
+        match_key=job.match_key,
+        metadata_id=job.metadata_id,
+        plan=fetched.model_dump(mode="json"),
+    )
+
+
+def _cloud_file(source: Entry | FileRow, path: str) -> CloudFile:
+    return CloudFile(
+        id=source.id,
+        parent_id=source.parent_id,
+        name=source.name,
+        path=path,
+        size=source.size,
+        sha1=source.sha1,
+        pick_code=source.pick_code,
+    )

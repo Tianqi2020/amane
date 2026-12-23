@@ -27,7 +27,7 @@ from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
 from ..library.discard_pack import pack_stems, pack_tool
 from ..library.outputs import output_owner
-from ..library.pack_io import verify_unchanged
+from ..library.pack_io import MEDIA_NAME, verify_unchanged
 from ..library.pack_locate import recorded_name
 from ..library.rar import RarError, RarTool, locate_rar
 from ..media.discard_data import discard_film_resources, restore_film_resources
@@ -36,6 +36,7 @@ from ..media.movie_nfo import MirrorOutcome
 from ..media.nfo import hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..media.packs import Packed, PackJob, in_thread, pack_files, withdraw_packs
+from ..media.video_probe import media_report, probe_video_size
 from ..organize.subtitles import discover_subtitles
 from ..parsing.file_info import parse_file_info
 from ..utils.threads import existing_disk_path
@@ -47,10 +48,11 @@ from .models import DiscardPayload, DiscardRestorePayload, DiscardRestoreResult,
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from ..db.repository import Repository
     from ..media.resource_store import ResourceStore
+    from ..parsing.file_info import VideoSize
 
 logger = structlog.get_logger()
 
@@ -260,6 +262,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
     ) -> TaskResult[DiscardResult]:
         discarded_at = datetime.now(UTC)
         packed: list[Packed] = []
+        pictures = {plan.archive: await probe_video_size(plan.source.video) for plan in plans}  # (fork)
         try:
             packed = await self._pack_videos(metadata, config, archive_root, plans)
             logger.info("discard archives ready", archives=[str(plan.archive) for plan in plans])
@@ -274,7 +277,9 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
                 raise files.DiscardError(f"打包失败, 已撤掉写出的包, 原文件未动: {exc}") from exc
             raise
         # 从这里起动原文件: 整段不可被取消打断, 否则会停在「原文件已改名、数据库未记」的中间态.
-        return await asyncio.shield(self._commit(payload, media_files, libraries, plans, discarded_at, packed))
+        return await asyncio.shield(
+            self._commit(payload, media_files, libraries, plans, discarded_at, packed, pictures)
+        )
 
     async def _pack_videos(
         self, metadata: Metadata, config: DiscardConfig, archive_root: Path, plans: Sequence[files.PackPlan]
@@ -284,16 +289,20 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             await self.report_progress(index, len(plans), video.name)
             logger.info("discard packing", video=str(video), archive=str(job.path))
 
+        reports = [await asyncio.to_thread(media_report, plan.source.video, plan.source.video.name) for plan in plans]
         jobs = [
             PackJob(
                 kind=DiscardPackKind.VIDEO,
                 path=plan.archive,
-                members=tuple((member.name, member) for member in plan.source.members),
+                members=(
+                    *((member.name, member) for member in plan.source.members),
+                    *([(MEDIA_NAME, f"{report}\n".encode())] if report is not None else []),
+                ),
                 number=metadata.number,
                 variant=metadata.variant,
                 root=archive_root,
             )
-            for plan in plans
+            for plan, report in zip(plans, reports, strict=True)
         ]
         return await pack_files(
             self._repo,
@@ -312,6 +321,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         plans: list[files.PackPlan],
         discarded_at: datetime,
         packed: Sequence[Packed],
+        pictures: Mapping[Path, VideoSize | None],
     ) -> TaskResult[DiscardResult]:
         total = len(plans)
         staged: list[tuple[Path, Path]] = []
@@ -323,7 +333,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             record = DiscardRecord(
                 reasons=payload.reasons,
                 comment=payload.comment,
-                archives=[self._archive_record(plan, by_path) for plan in plans],
+                archives=[self._archive_record(plan, by_path, pictures[plan.archive]) for plan in plans],
             )
             media_ids = [m.id for m in media_files if m.id is not None]
             updated = await self._repo.apply_metadata_discard(
@@ -424,7 +434,9 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
         return packed
 
     @staticmethod
-    def _archive_record(plan: files.PackPlan, packed: dict[Path, Packed]) -> DiscardedArchive:
+    def _archive_record(
+        plan: files.PackPlan, packed: dict[Path, Packed], picture: VideoSize | None
+    ) -> DiscardedArchive:
         video, data = packed[plan.archive], packed[plan.data_path]
         source = plan.source
         return DiscardedArchive(
@@ -437,6 +449,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             key_id=video.key_id,
             data_password_id=data.password_id,
             data_key_id=data.key_id,
+            picture=picture,
         )
 
     async def _rollback(
