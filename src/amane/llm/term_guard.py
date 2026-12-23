@@ -24,6 +24,7 @@ from functools import lru_cache
 from .kana_words import FUNCTION_WORDS, ordinary_word_guard
 
 __all__ = [
+    "HONORIFICS",
     "PLACEHOLDER_NOTE",
     "GuardedText",
     "glossary_note",
@@ -46,6 +47,8 @@ _SHORT_HIRAGANA = 2
 """这么短的纯平假名名字常是普通词的一截 (「つ|かな|い」「で|はな|く」), 前面要有词界; 更长的按 ``kana_words`` 排除普通词."""
 _PARTICLE_BEFORE = "のとたるにく"
 """前面紧挨这些平假名时, 短平假名名字仍认作名字 (「…と」「…の」是助词或动词词尾, 「うっか|りさん」「嫌が|りな」不在其内)."""
+HONORIFICS = "ちゃん|チャン|たん|さん|くん|先生"
+"""紧跟在名后面的称呼."""
 _CANONICAL = re.compile(rf"{_OPEN}\s*T(\d+)\s*{_CLOSE}")
 # 模型常见的写法偏差: 方括号 / 黑括号、全角字母与数字. 只在编号落在本次范围内时才认.
 _VARIANT = re.compile(r"([⟦⟧\[［【])\s*[TＴ]\s*([0-9０-９]+)\s*([⟧⟦\]］】])")
@@ -114,9 +117,10 @@ def term_pattern(term: str) -> str:
     body = "[ 　]?".join(re.escape(ch) for ch in term)
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and re.fullmatch(f"[{_HIRA}ー]+", term):
-        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外; 长的只排除落在普通词里的.
+        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字、或后面就是称呼的除外 (「小さい|つな|ちゃん」); 长的只排除落在普通词里的.
         short = len(term) <= _SHORT_HIRAGANA or term in FUNCTION_WORDS
-        prefix = (f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}]))" if short else "") + ordinary_word_guard(term)
+        starts = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}])|(?={body}(?:{HONORIFICS})))"
+        prefix = (starts if short else "") + ordinary_word_guard(term)
     else:
         prefix = f"(?<![{head}])" if head else ""
     return prefix + body + (f"(?![{tail}])" if tail else "")

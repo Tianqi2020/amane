@@ -156,6 +156,9 @@ def test_short_hiragana_name_after_particle_still_a_name() -> None:
         ("たまらないかんなちゃん", "かんな", True),
         ("わかんなくなる", "かんな", False),
         ("太ももに触れる", "もも", False),
+        ("小さいつなちゃん", "つな", True),  # 2 个字的后面跟着称呼就认
+        ("小さいつなに", "つな", False),
+        ("優しいみなさん", "みな", False),
     ],
 )
 def test_three_letter_hiragana_name_is_found_after_any_letter(text: str, name: str, found: bool) -> None:

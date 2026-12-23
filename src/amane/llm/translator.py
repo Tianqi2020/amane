@@ -57,6 +57,8 @@ from .failures import (
 )
 from .model import build_model
 from .model_switch import ModelSwitch
+from .plot_words import plain_words
+from .stand_in import current_roles, dress
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
 from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
 from .transport import llm_http_client
@@ -273,6 +275,12 @@ class _Translated:
     retry_strategy: str | None = None
     system_prompt: str | None = None
     """(fork) 本次请求实际发出的 system 提示词; 没有请求模型 (缓存 / 第二层) 时为 ``None``."""
+
+
+def _notes_for(text: str, source: str, notes: Sequence[str]) -> list[str]:
+    """(fork) ``text`` 的占位符在发出的原文 ``source`` 里都换了替身时, 不带占位符说明."""
+    dressed = has_placeholders(text) and not has_placeholders(source)
+    return [n for n in notes if n != PLACEHOLDER_NOTE or not dressed]
 
 
 def _sha256(text: str) -> str:
@@ -671,6 +679,7 @@ class LLMTranslator:
             return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
         if not result:
             return None
+        result = request.settle(result)  # (fork) 替身换回占位符
         # (fork) 原文没有实体而译文有 (模型把 ' 写成 &#39; 之类): 先解码; 解码后仍有实体残留就当无效, 走重问.
         entity_left = False
         if has_entity(result) and not has_entity(text):
@@ -688,7 +697,9 @@ class LLMTranslator:
             # (fork) 译文无效 (提示词回显、长度悬殊、说明性前后缀): 重问一次; 仍不是译文就当失败, 不写缓存, 调用方保留原文.
             # 重问必须换请求: 同样的提示词与参数会得到同样的输出 (本机模型对长提示词陷入回显时尤其如此),
             # 所以换极简提示词并调高温度. 译文按重问的提示词校验: 回显的是哪份提示词就按哪份判.
-            retry_system, retry_user = build_retry_prompts(target, text, notes, sakura=is_sakura(model_name))
+            retry_system, retry_user = build_retry_prompts(
+                target, request.source, _notes_for(text, request.source, notes), sakura=is_sakura(model_name)
+            )
             logger.warning(
                 "translation looks invalid, retrying once", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
             )
@@ -705,6 +716,7 @@ class LLMTranslator:
                 return None
             if not result:
                 return None
+            result = request.settle(result)
             if has_entity(result) and not has_entity(text):
                 result = decode_entities(result)
             # 回显判定覆盖重问的 system 与 user 指令, 也覆盖首次的提示词.
@@ -762,8 +774,12 @@ class LLMTranslator:
             or not _KANA.search(text)
         ):
             return general
+        dressed = dress(text if overview else plain_words(text), current_roles())
         requests = sakura_requests(
-            text, build_retry_prompts(target, text, notes, sakura=True), general if overview else None
+            dressed.text,
+            build_retry_prompts(target, dressed.text, _notes_for(text, dressed.text, notes), sakura=True),
+            general if overview else None,
+            dressed.undress,
         )
         if self._cache is None:
             return requests[0]

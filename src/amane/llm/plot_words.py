@@ -1,0 +1,47 @@
+"""(fork) 本机翻译模型固定译错的词: 送翻译之前换成意思相同、它译得对的日文写法.
+
+只改发给模型的文字, 原文、缓存与译文记录不变. 收录标准: 全库同一个词反复译成同一个明显不对的意思; 逐词在受影响的影片上试过换写后译对.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+__all__ = ["plain_words"]
+
+
+@dataclass(frozen=True, slots=True)
+class _Word:
+    pattern: re.Pattern[str]
+    plain: str
+    context: re.Pattern[str] | None = None
+    """全文要出现它才换 (同一个词在别的上下文里本来就译得对)."""
+
+
+_IN_LAW = re.compile("夫の[実義]?[父母]|息子|嫁|旦那の[父母]|姑|舅")
+_WORDS: tuple[_Word, ...] = (
+    _Word(re.compile("円光"), "援助交際"),
+    _Word(re.compile("ヤリマン"), "尻軽女"),
+    _Word(re.compile("デリヘル嬢"), "出張風俗嬢"),
+    _Word(re.compile("デリヘル"), "出張風俗"),
+    _Word(re.compile("ノースキン"), "コンドームなし"),
+    _Word(re.compile("手マン"), "指責め"),
+    _Word(re.compile("ごっくん"), "精飲"),
+    _Word(re.compile("クスコ"), "膣鏡"),
+    _Word(re.compile("メイドリフレ"), "メイドマッサージ店"),
+    _Word(re.compile("(?<![ァ-ヺー])リフレ(?![ァ-ヺー])"), "マッサージ店"),
+    _Word(re.compile("緊縛解禁"), "初めての緊縛"),
+    _Word(re.compile("駅弁(?!当)"), "抱え上げ体位"),
+    _Word(re.compile("中イキ"), "膣イキ"),
+    _Word(re.compile("義父"), "舅", _IN_LAW),
+    _Word(re.compile("義母"), "姑", _IN_LAW),
+)
+
+
+def plain_words(text: str) -> str:
+    """把 ``text`` 里固定译错的词换成译得对的写法."""
+    for word in _WORDS:
+        if word.context is None or word.context.search(text):
+            text = word.pattern.sub(word.plain, text)
+    return text

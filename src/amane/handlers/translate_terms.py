@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
-from ..llm.term_guard import compiled_term, is_katakana_name, squash, starts_a_word
+from ..llm.term_guard import HONORIFICS, compiled_term, is_katakana_name, squash, starts_a_word
 from ..utils.language import has_han
 
 __all__ = [
@@ -202,7 +202,7 @@ def _tail_score(pool: Sequence[str], token: str, kind: str) -> int:
 
 
 _KANA_GIVEN_NAME = re.compile(r"(?<=[^ぁ-ゟー 　])[ 　]?([ぁ-ゟ][ぁ-ゟー]{2,}?)(?:ちゃん|さん|くん)?$")
-_HONORIFIC = re.compile(r"(?<=[ぁ-ゟー]{2})(?:ちゃん|チャン|たん|さん|くん|先生)")
+_HONORIFIC = re.compile(f"(?<=[ぁ-ゟー]{{2}})(?:{HONORIFICS})")
 _ALL_HIRAGANA = re.compile(r"[ぁ-ゟー 　]+")
 _NOT_A_HEAD = frozenset("ぁぃぅぇぉっゃゅょゎー")
 """名不会以小写假名或长音开头."""

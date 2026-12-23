@@ -1,0 +1,107 @@
+"""(fork) 送 sakura 的人名替身: 换上去、换回来、同一个人的整名与单独写的名, 以及固定译错的词."""
+
+from collections.abc import Sequence
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from amane.enums import Language, MetadataField
+from amane.llm.plot_words import plain_words
+from amane.llm.stand_in import Role, assign_roles, dress, playing
+from amane.llm.term_guard import PLACEHOLDER_NOTE, protect
+from amane.llm.translator import LLMTranslator
+from amane.utils import zhconv
+
+TEXT = "経営している⟦T1⟧。⟦T2⟧の動画を目にした⟦T3⟧。"
+ROLES = (Role(0, False), Role(0, True), Role(2, True))
+
+
+def test_a_person_keeps_one_name_and_goes_back_to_the_placeholder() -> None:
+    dressed = dress(TEXT, ROLES)
+    full, given, other = "白石奈津子", "奈津子", "佐知子"
+    assert dressed.text == f"経営している{full}。{given}の動画を目にした{other}。"
+    assert dressed.undress(f"{full}。{other}看到了{given}的视频。") == "⟦T1⟧。⟦T3⟧看到了⟦T2⟧的视频。"
+    assert dressed.undress("白石小姐") == "⟦T1⟧小姐"  # 整名只剩姓
+    assert dress("⟦T1⟧。", ROLES).undress("奈津子。") == "⟦T1⟧。"  # 整名只剩名
+
+
+@pytest.mark.parametrize(
+    ("text", "roles", "expected"),
+    [
+        ("奈津子と⟦T1⟧。", (Role(0, True),), "奈津子と佐知子。"),  # 不与原文撞字
+        ("⟦T1⟧監督。", (Role(0, False, man=True),), "白石健太監督。"),
+        ("⟦T1⟧たんと⟦T1⟧チャン。", (Role(0, True),), "奈津子ちゃんと奈津子ちゃん。"),
+        ("⟦T1⟧と⟦T9⟧。", (Role(0, True),), "奈津子と⟦T9⟧。"),  # 不是本次的编号
+        ("⟦T1⟧。", (), "⟦T1⟧。"),
+        ("名前なし。", ROLES, "名前なし。"),
+    ],
+)
+def test_dress(text: str, roles: Sequence[Role], expected: str) -> None:
+    assert dress(text, roles).text == expected
+
+
+def test_names_left_over_when_the_pool_runs_out_stay_as_placeholders() -> None:
+    text = "、".join(f"⟦T{i}⟧" for i in range(1, 60))
+    dressed = dress(text, [Role(i, True) for i in range(59)])
+    assert "⟦T59⟧" in dressed.text and "⟦T1⟧" not in dressed.text
+    assert dressed.undress(dressed.text) == text
+
+
+def test_stand_ins_are_written_the_same_in_every_variant() -> None:
+    text = "、".join(f"⟦T{i}⟧" for i in range(1, 60))
+    for man in (False, True):
+        names = dress(text, [Role(i, False, man=man) for i in range(59)]).owners
+        assert names and all(zhconv.convert(n, locale) == n for n in names for locale in zhconv.LOCALES)
+
+
+@pytest.mark.parametrize(
+    ("terms", "known", "men", "expected"),
+    [
+        (("夢実かなえ", "かなえ"), ("夢実かなえ", "かなえ"), (), (Role(0, False), Role(0, True))),
+        (("かなえ", "夢実 かなえ"), ("夢実かなえ",), (), (Role(1, True), Role(1, False))),
+        (("さり",), ("香坂紗梨", "こうさかさり"), (), (Role(0, True),)),
+        (("ももか",), ("ももか",), (), (Role(0, True),)),  # 只有名的艺名
+        (("監督太郎",), ("監督太郎",), ("監督太郎",), (Role(0, False, man=True),)),
+        ((), (), (), ()),
+    ],
+)
+def test_assign_roles(
+    terms: Sequence[str], known: Sequence[str], men: Sequence[str], expected: tuple[Role, ...]
+) -> None:
+    assert assign_roles(terms, known, men) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("息子の嫁は義父と暮らす。", "息子の嫁は舅と暮らす。"),
+        ("妻は義父と暮らす。", "妻は義父と暮らす。"),  # 是谁的父亲看不出来: 不换
+        ("駅弁当を買い、リフレッシュする。", "駅弁当を買い、リフレッシュする。"),
+        ("緊縛解禁!", "初めての緊縛!"),
+        ("", ""),
+    ],
+)
+def test_plain_words(text: str, expected: str) -> None:
+    assert plain_words(text) == expected
+
+
+@pytest.mark.parametrize(("name", "dressed"), [("sakura-14b-v2", True), ("qwen3-14b", False)])
+@pytest.mark.asyncio
+async def test_only_sakura_gets_stand_ins_and_the_answer_comes_back_in_placeholders(name: str, dressed: bool) -> None:
+    sent: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        user = next(str(p.content) for p in request.parts if isinstance(p, UserPromptPart))
+        sent.append(" ".join([*(p.content for p in request.parts if isinstance(p, SystemPromptPart)), user]))
+        who = "奈津子" if "奈津子" in user else "⟦T1⟧"
+        return ModelResponse(parts=[TextPart(f"为和丈夫的关系冷淡而烦恼的{who}在温泉旅馆度过一夜。")])
+
+    guarded = protect("夫とのすれ違いに悩むあいなは、温泉旅館で一夜を過ごす。", ["あいな"])
+    translator = LLMTranslator(FunctionModel(respond, model_name=name), rate_limit=1000.0)
+    with playing(assign_roles(guarded.terms, ["あいな"])):
+        got = await translator.translate(guarded.text, Language.ZH_CN, MetadataField.PLOT)
+    assert got == "为和丈夫的关系冷淡而烦恼的⟦T1⟧在温泉旅馆度过一夜。"
+    assert ("奈津子" in sent[0]) is dressed and (PLACEHOLDER_NOTE in sent[0]) is not dressed
