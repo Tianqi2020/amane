@@ -114,7 +114,8 @@
       "cloud115Cleanup": "Junk files & extensions",
       "cloud115Repack": "Repacking",
       "cloud115Fetch": "Fetch back & cloud download",
-      "cloud115Pace": "Request pace"
+      "cloud115Pace": "Request pace",
+      "trailerPlayback": "Trailer playback"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -165,7 +166,8 @@
       "javlibrary_sync": "JavLibrary sync | owned | wanted",
       "surfshark": "node | WireGuard | private key | VPN",
       "forumAccount": "forum login x1080x",
-      "discardPasswords": "key | encryption | discard password"
+      "discardPasswords": "key | encryption | discard password",
+      "trailerPlayback": "mute | sound | volume | speaker | video"
     },
     "unsaved": "Unsaved changes"
   },
@@ -4052,6 +4054,10 @@
             "playback": "Online playback"
           }
         }
+      },
+      "trailer_muted": {
+        "label": "Mute trailers by default",
+        "description": "Trailers start without sound; use the speaker button on the player to turn it on at any time. When off, trailers start at the last volume used"
       }
     },
     "reviews": {

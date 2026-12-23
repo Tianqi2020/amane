@@ -240,7 +240,7 @@ function BlockForm({
       <SettingsActionLinks blockAnchor={block.anchor} />
       {card?.()}
       {/* (fork) 「显示的功能」整块是开关卡片, 切换即保存, 不走通用表单 */}
-      {block.section === "ui" ? (
+      {block.section === "ui" && block.primary ? (
         <FeatureVisibilityCard />
       ) : (
         <SchemaForm

@@ -114,7 +114,8 @@
       "cloud115Cleanup": "垃圾文件与扩展名",
       "cloud115Repack": "重新打包",
       "cloud115Fetch": "取回与云下载",
-      "cloud115Pace": "请求节奏"
+      "cloud115Pace": "请求节奏",
+      "trailerPlayback": "预告片播放"
     },
     "blockNotes": {
       "sourceOrder": "每类影片查哪些站、各字段先用哪个站的值.",
@@ -165,7 +166,8 @@
       "javlibrary_sync": "JavLibrary 同步 | 已拥有 | 想要",
       "surfshark": "节点 | WireGuard | 私钥 | VPN",
       "forumAccount": "论坛 登录 x1080x",
-      "discardPasswords": "钥匙 | 加密 | 弃置密码"
+      "discardPasswords": "钥匙 | 加密 | 弃置密码",
+      "trailerPlayback": "静音 | 声音 | 音量 | 喇叭 | 视频"
     },
     "unsaved": "有没保存的改动"
   },
@@ -4052,6 +4054,10 @@
             "playback": "在线播放"
           }
         }
+      },
+      "trailer_muted": {
+        "label": "预告片默认静音",
+        "description": "点开预告片时先不出声, 播放中点播放器上的喇叭随时可以打开声音. 关闭后按上次的音量播放"
       }
     },
     "reviews": {
@@ -4754,13 +4760,13 @@
     "placeholder": "搜设置",
     "label": "搜设置: 名称或关键词",
     "clear": "清空搜索",
-    "found_other": "找到 {{count}} 项",
     "none": "没有找到「{{query}}」",
     "noneHint": "换个说法试试, 例如「密钥」「代理」「水印」.",
-    "more_other": "还有 {{count}} 项",
     "go": "去改",
     "everySite": "每个站点",
     "siteAll": "这个站的全部设置",
-    "wholePage": "这一页的全部设置"
+    "wholePage": "这一页的全部设置",
+    "found": "找到 {{count}} 项",
+    "more": "还有 {{count}} 项"
   }
 }

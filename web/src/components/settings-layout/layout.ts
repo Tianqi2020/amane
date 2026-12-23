@@ -583,7 +583,8 @@ export const SETTINGS_LAYOUT = [
       {
         id: "ui",
         blocks: [
-          { section: "ui" },
+          { section: "ui", fields: ["hidden_features"] },
+          { section: "ui", title: "trailerPlayback", fields: ["trailer_muted"] },
           { section: "completeness" },
           { section: "feature_tags" },
           { section: "release_versions" },
