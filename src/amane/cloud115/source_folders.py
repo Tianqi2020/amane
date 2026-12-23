@@ -20,7 +20,7 @@ class SourceFolder:
     versions: Counter[str] = field(default_factory=Counter)
     """版本文件夹名 → 文件数."""
     undecided: int = 0
-    """定不了来源、整理时不动的文件数."""
+    """定不了来源、归档前先放「待审核」的文件数."""
     expandable: bool = False
     """下面还有放着影片的子文件夹."""
 

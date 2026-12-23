@@ -185,6 +185,17 @@ async def test_problem_keeps_old_file(
     assert ("/片/ABC-001.rar" in bench.files()) is not acceptable
 
 
+@pytest.mark.parametrize(
+    ("archived", "inside"), [("104ABCDE-818", "ABCDE-818"), ("ABCDE-818", "104ABCDE-818")], ids=["外面写了", "里面写了"]
+)
+@pytest.mark.asyncio
+async def test_series_code_in_front_is_the_same_film(bench: Bench, archived: str, inside: str) -> None:
+    bench.courier.put(f"/片/{archived}.rar", archive({f"{inside}.mp4": VIDEO}))
+    await bench.scan()
+    row = await bench.process(await bench.only())
+    assert (row.status, row.number) == (Cloud115OriginalStatus.VERIFIED, archived)
+
+
 @pytest.mark.asyncio
 async def test_duration_compared_with_library(bench: Bench) -> None:
     await _library(bench, 120)

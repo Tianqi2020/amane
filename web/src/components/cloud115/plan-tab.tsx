@@ -99,7 +99,7 @@ export function Cloud115PlanTab() {
         }
         end={
           <>
-            {view === "undecided" && (
+            {view === "review" && (
               <Button
                 size="sm"
                 variant="default"

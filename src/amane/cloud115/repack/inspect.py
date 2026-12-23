@@ -16,7 +16,7 @@ from ...library.pack_io import MEDIA_NAME, SUMS_NAME
 from ...media.video_probe import UNTRUSTED_DURATION_SUFFIXES, media_report, probe_video_size
 from ...parsing import parse_file_info
 from ...parsing.duration import judge_duration_group
-from ..classify import match_key
+from ..classify import same_film
 from .records import PackedFile, SourceFile
 
 if TYPE_CHECKING:
@@ -153,7 +153,7 @@ def check_numbers(names: Iterable[str], number: str, video_extensions: Collectio
     """视频文件名认出的番号里有这一部. ``names`` 是包内路径; 一个番号都认不出的不算不符."""
     videos = [PurePosixPath(name) for name in names if is_video(name, video_extensions)]
     inside = {inner for path in videos if (inner := parse_file_info(text=path.stem).number)}
-    if inside and match_key(number) not in {match_key(value) for value in inside}:
+    if inside and not any(same_film(number, value) for value in inside):
         raise OriginalTrouble(Cloud115OriginalProblem.NUMBER_MISMATCH, f"里面的视频是 {', '.join(sorted(inside)[:5])}")
 
 

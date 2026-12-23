@@ -3849,6 +3849,10 @@
           "words": {
             "label": "Keywords",
             "description": "A folder name with one of them counts as this source, case ignored. Empty = only set by hand"
+          },
+          "review": {
+            "label": "Review first",
+            "description": "Films from this source first move to the \"待审核\" (review) folder in the archive, and are filed after you have checked them on 115"
           }
         }
       },

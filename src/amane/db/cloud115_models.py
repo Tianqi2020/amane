@@ -30,13 +30,15 @@ class Cloud115OpKind(StrEnum):
 
 
 class Cloud115OpReason(StrEnum):
-    """一步操作出自哪类整理; 前五个与 ``cloud115.plan.Cloud115PlanKind`` 同值."""
+    """一步操作出自哪类整理; 前七个与 ``cloud115.plan.Cloud115PlanKind`` 同值."""
 
     JUNK = "junk"
     IDENTICAL = "identical"
     ORGANIZE_LIBRARY = "organize_library"
     ORGANIZE_OTHER = "organize_other"
     ORGANIZE_UNVERIFIED = "organize_unverified"
+    REVIEW = "review"
+    APPROVED = "approved"
     ORGANIZE = "organize"
     """为归档新建的文件夹."""
     EMPTY_DIR = "empty_dir"

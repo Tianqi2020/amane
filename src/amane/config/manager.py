@@ -4222,6 +4222,9 @@ class Cloud115Source(BaseModel):
     words: list[str] = Field(
         default_factory=list, description="识别词: 文件夹名里有其中一个就算这个来源 (不分大小写); 留空 = 只能手动选"
     )
+    review: bool = Field(
+        default=False, description="先放「待审核」: 这个来源的片先移到归档文件夹里的「待审核」, 你在 115 上看过再归档"
+    )
 
     @field_validator("name")
     @classmethod
@@ -4367,7 +4370,7 @@ class Cloud115Config(SettingsModel):
         default_factory=_default_cloud115_sources,
         description=(
             "来源登记表: 番号文件夹里每个来源一个子文件夹, 如「DMM-原版」, 转码后的放「DMM-NAS版」. 按识别词看原来的文件夹名, "
-            "认不出的在「115 网盘」页的「来源」里定. 内容完全相同的几份留排在前面的来源"
+            "认不出的先放「待审核」, 也可以在「115 网盘」页的「来源」里定. 内容完全相同的几份留排在前面的来源"
         ),
     )
     crack_models: list[Cloud115CrackModel] = Field(

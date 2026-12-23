@@ -8,10 +8,12 @@ import pytest
 
 from amane.cloud115.api import LoginLost, Rejected, StopReason, Throttled, Unreachable
 from amane.cloud115.apply import MAX_CONSECUTIVE_REJECTED, Applier
-from amane.cloud115.classify import Classifier
+from amane.cloud115.classify import Classifier, match_key
 from amane.cloud115.plan import Cloud115PlanKind, Plan
+from amane.cloud115.repack.originals import select_originals
 from amane.cloud115.scan import Scanner
 from amane.cloud115.scope import Scope
+from amane.cloud115.versions import Versions
 from amane.config.manager import Cloud115Config
 from amane.handlers.cloud115 import current_plan, ensure_rules
 from amane.parsing import ContentType
@@ -189,7 +191,7 @@ async def test_plan_lists_junk_copies_and_moves(repo: Repository) -> None:
         (other, "/杂/MIDE-500-cd2.mp4", "/原档/未分类/MIDE/MIDE-500/DMM-原版/MIDE-500-cd2.mp4"),
         (other, "/杂/abp-123/1.mp4", "/原档/未分类/ABP/ABP-123/DMM-原版/ABP-123 1.mp4"),
     ]
-    assert (plan.in_place, plan.blocked, plan.undecided) == (1, [], [])
+    assert (plan.in_place, plan.blocked) == (1, [])
 
 
 async def test_identical_keeper_prefers_clear_source_then_archive_then_plain_name(repo: Repository) -> None:
@@ -246,7 +248,7 @@ async def test_apply_then_undo_restores_the_drive(repo: Repository) -> None:
     assert "/原档/未分类/ABP/ABP-123/DMM-原版/ABP-123 1.mp4" in paths and "/杂/abp-123/1.mp4" not in paths
     # 再算一次清单: 没有要做的.
     again = await _plan(repo)
-    assert (again.deletes, again.moves, again.undecided, again.blocked) == ([], [], [], [])
+    assert (again.deletes, again.moves, again.blocked) == ([], [], [])
     batches = await repo.cloud115_batches()
     assert [b.batch for b in batches] == [7] and batches[0].done == report.steps
 
@@ -495,9 +497,75 @@ async def test_unverified_films_are_kept_apart(repo: Repository) -> None:
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/[某站]SSIS-001.mp4"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/ISO-原版/[某站]SSIS-001.mp4"),
         (Cloud115PlanKind.ORGANIZE_UNVERIFIED, "/Amane/未核实/SSIS/SSIS-001/SSIS-001 4K.mp4"),
+        # 手动填过番号的算核实过, 但看不出来源.
+        (Cloud115PlanKind.REVIEW, "/Amane/待审核/未核实/IPX/IPX-009/认领.mp4"),
     }
-    # 手动填过番号的算核实过, 但来源要另外定.
-    assert [row.name for row in plan.undecided] == ["认领.mp4"] and plan.blocked == []
+    assert plan.blocked == []
+
+
+async def test_unknown_sources_wait_in_the_review_folder_until_approved(repo: Repository) -> None:
+    """看不出来源的、来源标明要审核的先放「待审核」, 用户说通过才归档; 在那之前不删、不重新打包."""
+    fake = FakeCloud115()
+    fake.add("/片/某系列/原版 - 分段/SSIS-001_1.mp4", size=9, sha1=A)
+    fake.add("/片/某系列/原版 - 分段/SSIS-001_1.srt", size=1)
+    fake.add("/片/某系列/原版 - WMV/SSIS-001_1.mp4", size=8, sha1=B)  # 同名, 靠原来的文件夹名分开
+    fake.add("/片/某系列/原版 - 某论坛/SSIS-002.mp4", size=7, sha1=C)
+    fake.add("/片/某系列/原版 - DMM/SSIS-003.mp4", size=6, sha1=D)
+    fake.add("/片/某系列/ABP-009/第一段.mp4", size=5, sha1=E, node_id="held")
+    cfg = _cfg(
+        include_paths=["/片"],
+        trusted_paths=["/片"],
+        folder_rules=[],
+        sources=[{"name": "DMM", "words": ["DMM"]}, {"name": "某论坛", "words": ["某论坛"], "review": True}],
+    )
+    await _scan(fake, repo, cfg)
+    before, folders = fake.tree(), fake.dirs()
+
+    first = await _apply(fake, repo, {Cloud115PlanKind.REVIEW}, batch=1, cfg=cfg)
+    assert first.report.deleted == 0
+    waiting = {
+        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.mp4",
+        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - 分段/SSIS-001_1.srt",
+        "/原档/待审核/未核实/SSIS/SSIS-001/原版 - WMV/SSIS-001_1.mp4",
+        "/原档/待审核/未分类/SSIS/SSIS-002/某论坛-原版/SSIS-002.mp4",
+        "/原档/待审核/未核实/ABP/ABP-009/第一段.mp4",
+    }
+    assert set(fake.tree()) == {*waiting, "/片/某系列/原版 - DMM/SSIS-003.mp4"}
+    assert folders <= fake.dirs()  # 腾空的文件夹也留着
+
+    # 等审核时: 又来一份内容相同的, 两边都不删; 标了「不整理」的通过时不动; 重新打包只挑不用审核的.
+    fake.add("/片/某系列/原版 - DMM/另一份/SSIS-002.mp4", size=7, sha1=C)
+    await _scan(fake, repo, cfg)
+    await repo.cloud115_annotate("held", hold=True)
+    plan = await _plan(repo, cfg)
+    assert plan.deletes == []
+    assert {(step.kind, step.target_path) for step in plan.moves if step.file.path in waiting} == {
+        (Cloud115PlanKind.APPROVED, path.replace("/待审核", "")) for path in waiting if "ABP-009" not in path
+    }
+    selection = select_originals(
+        await repo.cloud115_files(),
+        scope=Scope.from_config(cfg),
+        versions=Versions.from_config(cfg),
+        marks=await repo.cloud115_marks(),
+        holds=await repo.processing_hold_snapshot(),
+        packed=(),
+    )
+    assert {item.first.path.rsplit("/", 1)[0] for item in selection.originals} == {
+        "/片/某系列/原版 - DMM",
+        "/片/某系列/原版 - DMM/另一份",
+    }
+
+    await _apply(fake, repo, {Cloud115PlanKind.APPROVED}, batch=2, cfg=cfg)
+    assert {path for path in fake.tree() if path.startswith("/原档/")} == {
+        path if "ABP-009" in path else path.replace("/待审核", "") for path in waiting
+    }
+    settled = await _plan(repo, cfg)
+    assert not [step for step in settled.moves if step.file.path.startswith("/原档/")]
+    assert [step.file.name for step in settled.deletes] == ["SSIS-002.mp4"]  # 归档之后照常查副本
+
+    for batch in (2, 1):
+        await _undo(fake, repo, batch)
+    assert {path: file for path, file in fake.tree().items() if "/另一份/" not in path} == before
 
 
 async def test_trusting_a_folder_later_moves_its_films_out_of_unverified(repo: Repository) -> None:
@@ -522,8 +590,9 @@ async def test_trusting_a_folder_later_moves_its_films_out_of_unverified(repo: R
     assert await repo.cloud115_abandon_scan() is False
     await _scan(fake, repo, trusted)
     plan = await _plan(repo, trusted)
-    assert [row.name for row in plan.undecided] == ["FC2-7654321_SP.mp4"]
-    await repo.cloud115_annotate(plan.undecided[0].id, version="MGSTAGE-月额")
+    assert plan.in_place == 1
+    [unknown] = await repo.cloud115_for_keys([match_key("FC2-7654321")])
+    await repo.cloud115_annotate(unknown.id, version="MGSTAGE-月额")
     await _apply(fake, repo, ALL_KINDS, batch=8, cfg=trusted)
     assert set(fake.tree()) == {
         "/原档/FC2/某卖家/FC2-1234567/DMM-原版/FC2-1234567.mp4",
@@ -533,7 +602,7 @@ async def test_trusting_a_folder_later_moves_its_films_out_of_unverified(repo: R
     assert fake.overwritten == []
     # 之后又不再标可信: 已归档的不搬回去.
     settled = await _plan(repo, _cfg(**paths))
-    assert (settled.moves, settled.undecided) == ([], [])
+    assert settled.moves == []
     for batch in (8, 7):
         await _undo(fake, repo, batch)
     assert fake.tree() == before
