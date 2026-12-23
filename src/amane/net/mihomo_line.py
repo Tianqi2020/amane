@@ -45,6 +45,9 @@ _DNS_A = 1
 _CREATE_NO_WINDOW = 0x08000000
 _DEFAULT_MTU = 1280
 _PID_FILE = "mihomo.pid"
+OUTPUT_LOG = "mihomo.log"
+"""线路文件夹里的程序输出, 每次启动重新写, 密钥与节点地址已去掉."""
+_LOG_BYTES = 1024 * 1024
 _NODE = "node"
 
 
@@ -118,6 +121,7 @@ class MihomoLine:
         self._pid_file = pid_file
         self._secrets = secrets
         self._output: deque[str] = deque(maxlen=20)
+        self._log = pid_file.with_name(OUTPUT_LOG)
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
         self.port = port
@@ -129,8 +133,18 @@ class MihomoLine:
 
     def _read(self) -> None:
         assert self._process.stdout is not None
+        try:
+            log = self._log.open("w", encoding="utf-8")
+        except OSError:
+            log = None
         for raw in self._process.stdout:
-            self._output.append(raw.decode("utf-8", errors="replace").strip())
+            line = raw.decode("utf-8", errors="replace").strip()
+            self._output.append(line)
+            if log is not None and log.tell() < _LOG_BYTES:
+                log.write(f"{self._hide(line)}\n")
+                log.flush()
+        if log is not None:
+            log.close()
 
     def said(self) -> str:
         """最后一行输出, 去掉密钥与节点地址."""
