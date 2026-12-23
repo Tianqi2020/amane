@@ -17,6 +17,8 @@ from amane.config import HotSettings
 from amane.config.manager import Cloud115Config
 
 from .fake import FakeCloud115
+from .jobs.links import FakeLinks
+from .repack.bench import DiskCourier
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,7 +44,7 @@ class _Site:
             raise AssertionError("这里不传文件")
 
         self.clouds.append(_Cloud())
-        return Connection(self.clouds[-1], TransferSlots(5, 5), courier)
+        return Connection(self.clouds[-1], TransferSlots(5, 5), courier, FakeLinks(DiskCourier(self.clouds[-1])))
 
     def change(self, **cloud115: object) -> None:
         self.hot = self.hot.model_copy(update={"cloud115": self.hot.cloud115.model_copy(update=cloud115)})

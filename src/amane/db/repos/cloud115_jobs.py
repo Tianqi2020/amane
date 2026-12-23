@@ -173,6 +173,32 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt.order_by(col(Cloud115Job.id)))).all())
 
+    async def cloud115_unfinished_cancels(self) -> list[Cloud115Job]:
+        """用户取消了、115 上的云下载任务还没取消的."""
+        async with self._session() as session:
+            stmt = select(Cloud115Job).where(
+                col(Cloud115Job.kind) == Cloud115JobKind.CLOUD,
+                col(Cloud115Job.status) == Cloud115JobStatus.CANCELED,
+                col(Cloud115Job.problem) == Cloud115JobProblem.CLOUD_RUNNING,
+            )
+            return list((await session.exec(stmt.order_by(col(Cloud115Job.id)))).all())
+
+    async def cloud115_last_jobs(
+        self, match_keys: Collection[str], kinds: Collection[Cloud115JobKind]
+    ) -> dict[str, Cloud115Job]:
+        """这些番号最近一件没取消的, 只看 ``kinds``."""
+        found: dict[str, Cloud115Job] = {}
+        async with self._session() as session:
+            for chunk in chunks(sorted(match_keys)):
+                stmt = select(Cloud115Job).where(
+                    col(Cloud115Job.match_key).in_(chunk),
+                    col(Cloud115Job.kind).in_(list(kinds)),
+                    col(Cloud115Job.status) != Cloud115JobStatus.CANCELED,
+                )
+                rows = (await session.exec(stmt.order_by(col(Cloud115Job.id)))).all()
+                found |= {row.match_key: row for row in rows}
+        return found
+
     async def cloud115_live_jobs(self, match_keys: Collection[str]) -> dict[str, list[Cloud115Job]]:
         """这些番号没做完的 (等着的、有问题的也算), 按比对键归组."""
         found: dict[str, list[Cloud115Job]] = {}

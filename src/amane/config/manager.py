@@ -4490,6 +4490,12 @@ class Cloud115Config(SettingsModel):
         ),
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
+    cloud_folder: str = Field(
+        default="/云下载/Amane",
+        description=(
+            "论坛的链接交给 115 云下载时存到网盘的哪个文件夹 (从根目录写起), 每部片一个番号文件夹. 不盘点也不整理里面的文件"
+        ),
+    )
     upload_discards: bool = Field(
         default=False,
         description="弃置影片后, 把打好的包自动排队传到 115; 关着时在影片页或「115 网盘 → 传输」里手动传",
@@ -4517,6 +4523,11 @@ class Cloud115Config(SettingsModel):
     @classmethod
     def _normalize_paths(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(_cloud115_folder_path(item) for item in value if item.strip()))
+
+    @field_validator("cloud_folder")
+    @classmethod
+    def _valid_cloud_folder(cls, value: str) -> str:
+        return "/" + "/".join(_cloud115_folder_name(part) for part in _cloud115_folder_path(value)[1:].split("/"))
 
     @field_validator("archive_root", "unsorted_folder", "unverified_folder")
     @classmethod
@@ -4563,6 +4574,8 @@ class Cloud115Config(SettingsModel):
     def _archive_not_excluded(self) -> Self:
         if f"/{self.archive_root}" in self.exclude_paths:
             raise ValueError("归档文件夹不能同时设成跳过")
+        if self.cloud_folder.casefold() == f"/{self.archive_root}".casefold():
+            raise ValueError("云下载不能直接存在归档文件夹里, 要换一个文件夹或在里面再建一层")
         return self
 
     @model_validator(mode="after")

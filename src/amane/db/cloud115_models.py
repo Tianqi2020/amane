@@ -45,6 +45,8 @@ class Cloud115OpReason(StrEnum):
     """重新打包后换掉旧文件."""
     UPLOAD = "upload"
     """弃置的包传上来归位."""
+    CLOUD_MOVE = "cloud_move"
+    """云下载的文件夹换了位置, 里面的跟着搬."""
 
 
 class Cloud115OpStatus(StrEnum):
@@ -287,6 +289,10 @@ class Cloud115JobKind(StrEnum):
     """115 上的一份原档取回本机."""
     RELOCATE = "relocate"
     """取回的影片搬到新设的文件夹, 不经过 115."""
+    CLOUD = "cloud"
+    """论坛找到的链接交给 115 云下载, 下好后接着取回."""
+    CLOUD_MOVE = "cloud_move"
+    """云下载的文件夹换了位置, 在 115 上把里面的搬过去."""
 
 
 class Cloud115JobStatus(StrEnum):
@@ -328,6 +334,14 @@ class Cloud115JobProblem(StrEnum):
     REJECTED = "rejected"
     """115 拒绝了某一步."""
     NO_SPACE = "no_space"
+    CLOUD_RUNNING = "cloud_running"
+    """115 正在下载, 过一会再看进度. 不算出了问题."""
+    NO_LINKS = "no_links"
+    """论坛找到的链接里没有能交给 115 的."""
+    LINKS_FAILED = "links_failed"
+    """能交的链接都试过了, 115 都没下成."""
+    NO_QUOTA = "no_quota"
+    """这个月的云下载配额用完了."""
 
 
 class Cloud115Job(SQLModel, table=True):

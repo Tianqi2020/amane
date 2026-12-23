@@ -18,9 +18,11 @@ from amane.cloud115.session_store import save_session
 from amane.cloud115.transfer.courier import TransferSlots
 from amane.db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
 from amane.db.discard import DiscardRecord
+from amane.db.repos.forum import LinkRow, ResourceRow
 
 from ..fake import FakeCloud115
 from ..repack.bench import CONFIG, DiskCourier, headers
+from .links import FakeLinks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
     from amane.config.manager import Cloud115Config
     from amane.db.models import DiscardPack
     from amane.db.repository import Repository
+    from amane.enums import ForumSource
 
 _LIVE = (Cloud115JobStatus.PENDING, Cloud115JobStatus.WORKING)
 
@@ -42,6 +45,7 @@ class JobBench:
         self.data_dir = data_dir
         self.cloud = FakeCloud115()
         self.courier = DiskCourier(self.cloud)
+        self.links = FakeLinks(self.courier)
         self.alerts = AlertBoard()
         self.login()
         self.hub = ConnectionHub(lambda: self.hot, data_dir, connect=self._connect)
@@ -65,7 +69,7 @@ class JobBench:
         )
 
     def _connect(self, _session: Session, _cfg: Cloud115Config, _data_dir: Path, _line: str | None) -> Connection:
-        return Connection(self.cloud, TransferSlots(5, 5), lambda _lane: self.courier)
+        return Connection(self.cloud, TransferSlots(5, 5), lambda _lane: self.courier, self.links)
 
     def login(self) -> None:
         save_session(self.data_dir, Session({"UID": "1"}, "1", None, Cloud115LoginApp.TV, datetime.now(UTC)))
@@ -96,6 +100,22 @@ class JobBench:
         plan = JobPlan(copies=list(ids)).model_dump(mode="json")
         job = Cloud115Job(kind=Cloud115JobKind.FETCH, number=number, match_key=match_key(number), plan=plan)
         return await self.service.add(job)
+
+    async def post(self, number: str, title: str, *links: tuple[ForumSource, str], password: str | None = None) -> None:
+        """论坛上找到的一个帖子."""
+        await self.repo.forum_resource_save(ResourceRow(resource_id=title, number=number, title=title))
+        await self.repo.forum_links_add(
+            [LinkRow(number, title, source.value, url, unzip_password=password) for source, url in links]
+        )
+
+    async def download(self, number: str) -> Cloud115Job:
+        """交给 115 云下载, 等到做完或停下."""
+        return await self.settled(await self.queue_download(number))
+
+    async def queue_download(self, number: str) -> Cloud115Job:
+        return await self.service.add(
+            Cloud115Job(kind=Cloud115JobKind.CLOUD, number=number, match_key=match_key(number))
+        )
 
     async def settled(self, job: Cloud115Job) -> Cloud115Job:
         assert job.id is not None

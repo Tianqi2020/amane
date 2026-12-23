@@ -90,9 +90,15 @@ async def download_parts(
 
 
 async def open_parts(
-    packing: Cloud115Packing, first: Path, dest: Path, *, config: DiscardConfig, read_headers: HeaderReader
+    packing: Cloud115Packing,
+    first: Path,
+    dest: Path,
+    *,
+    config: DiscardConfig,
+    read_headers: HeaderReader,
+    passwords: Sequence[str] = (),
 ) -> None:
-    """解开别人打的压缩包. ``first`` 是第一卷, ``dest`` 是空文件夹."""
+    """解开别人打的压缩包. ``first`` 是第一卷, ``dest`` 是空文件夹. ``passwords`` 比设置里的先试."""
     stop = threading.Event()
     if packing is Cloud115Packing.ZIP:
         await in_thread(stop, unpack_zip, first, dest, cancel=stop)
@@ -105,7 +111,7 @@ async def open_parts(
         first,
         dest,
         exe=_rar_program(config),
-        passwords=config.known_passwords(),
+        passwords=[*passwords, *config.known_passwords()],
         encrypted=await _encrypted(first, read_headers),
         cancel=stop,
     )

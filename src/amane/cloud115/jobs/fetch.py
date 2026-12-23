@@ -17,10 +17,11 @@ from ...db.cloud115_models import Cloud115JobProblem, Cloud115OriginalProblem, C
 from ...library.rar import RarError
 from ...media.packs import in_thread, unpack
 from ..budget import space_needed
+from ..cloud_download.links import post_passwords
 from ..repack.fetching import download_parts, open_parts
 from ..repack.inspect import OriginalTrouble, check_numbers
 from ..repack.originals import Cloud115Packing
-from .copies import chosen_copies
+from .copies import chosen_copies, cloud_copies
 from .local import all_there, check_room, film_files, film_folder, place, targets_of
 from .records import JobFile, JobTrouble, JobWaits, ensure_free, plan_of
 
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     from ...db.cloud115_models import Cloud115Job
     from .copies import CloudCopy
     from .local import Placed
-    from .records import JobContext
+    from .records import CloudFile, JobContext
 
 _GB = 1024**3
 _REPACKING_AGAIN_MIN = 10
@@ -116,17 +117,34 @@ async def _note(
 
 
 async def _choose(job: Cloud115Job, ctx: JobContext) -> list[CloudCopy]:
+    if cloud_files := plan_of(job).cloud_files:
+        return _complete(cloud_copies(ctx.classifier, _apart(cloud_files)))
     wanted = plan_of(job).copies
     copies = await chosen_copies(ctx.repo, ctx.hot.cloud115, job.match_key, wanted)
     if len(copies) < len(wanted) or not copies:
         raise JobTrouble(Cloud115JobProblem.GONE, "115 的索引里找不到这一份了: 重新盘点后再挑")
+    for copy in _complete(copies):
+        if copy.original is not None and copy.original.status == Cloud115OriginalStatus.WORKING:
+            raise JobWaits(Cloud115JobProblem.BUSY, "后台正在重新打包这一份", minutes=_REPACKING_AGAIN_MIN)
+    return copies
+
+
+def _apart(files: Sequence[CloudFile]) -> list[CloudFile]:
+    """要下载到同一个文件夹: 内容相同的重名文件只要一份, 内容不同的重名分不清要哪个."""
+    names: dict[str, CloudFile] = {}
+    for item in files:
+        same = names.setdefault(item.name.casefold(), item)
+        if same is not item and (same.sha1, same.size) != (item.sha1, item.size):
+            raise JobTrouble(Cloud115JobProblem.TARGET_TAKEN, f"云下载的文件夹里有几个不同的「{item.name}」")
+    return list(names.values())
+
+
+def _complete(copies: list[CloudCopy]) -> list[CloudCopy]:
     for copy in copies:
         if copy.missing:
             raise JobTrouble(
                 Cloud115JobProblem.BAD_ARCHIVE, f"分卷不全: 第 {'、'.join(map(str, copy.missing))} 卷缺失或重复"
             )
-        if copy.original is not None and copy.original.status == Cloud115OriginalStatus.WORKING:
-            raise JobWaits(Cloud115JobProblem.BUSY, "后台正在重新打包这一份", minutes=_REPACKING_AGAIN_MIN)
     return copies
 
 
@@ -134,18 +152,19 @@ async def _get(job: Cloud115Job, ctx: JobContext, copy: CloudCopy, folder: Path)
     """下载、解开一份, 返回要放的文件. 上次已经解开的直接用."""
     files = folder / "files"
     if not await asyncio.to_thread(files.is_dir):
-        await _unpack(ctx, copy, folder, files)
+        await _unpack(job, ctx, copy, folder, files)
     cancel = threading.Event()
     async with ctx.disk:
         found = await in_thread(cancel, film_files, files, job.number, copy.cd, ctx.classifier, cancel=cancel)
     names = [str(path.relative_to(files)) for path in (item.source for item in found)]
     await ensure_free(ctx.repo, job.number, names)
-    if not copy.files[0].manual_number:  # 用户亲手填过番号的听用户的
+    cloud = plan_of(job).cloud
+    if not (copy.files[0].manual_number or (cloud is not None and cloud.accepted)):  # 用户定过番号的听用户的
         check_numbers(names, job.number, ctx.classifier.video_extensions)
     return found
 
 
-async def _unpack(ctx: JobContext, copy: CloudCopy, folder: Path, files: Path) -> None:
+async def _unpack(job: Cloud115Job, ctx: JobContext, copy: CloudCopy, folder: Path, files: Path) -> None:
     old, part = folder / "old", folder / "files.part"
     downloaded = await download_parts(ctx.courier, copy.files, copy.packing, old, sleep=ctx.sleep)
     if copy.packing is Cloud115Packing.BARE:
@@ -155,7 +174,17 @@ async def _unpack(ctx: JobContext, copy: CloudCopy, folder: Path, files: Path) -
     async with ctx.disk:
         await asyncio.to_thread(part.mkdir)
         if copy.key is None:
-            await open_parts(copy.packing, downloaded[0], part, config=ctx.hot.discard, read_headers=ctx.read_headers)
+            cloud = plan_of(job).cloud
+            await open_parts(
+                copy.packing,
+                downloaded[0],
+                part,
+                config=ctx.hot.discard,
+                read_headers=ctx.read_headers,
+                passwords=await post_passwords(ctx.repo, job.number, cloud.resource_id)
+                if cloud is not None and cloud.resource_id is not None
+                else (),
+            )
         else:
             try:
                 await unpack(

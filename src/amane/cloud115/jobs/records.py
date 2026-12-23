@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from ...db.cloud115_models import Cloud115JobProblem
 from ...db.holds import HELD_LABEL, paths_touch_holds
+from ...enums import ForumSource
 from ..holds import film_holds
 
 if TYPE_CHECKING:
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from ...db.repository import Repository
     from ..budget import SpaceBudget
     from ..classify import Classifier
+    from ..cloud_download.board import CloudTaskBoard
     from ..connection import Connection
     from ..rar_headers import HeaderReader
     from ..repack.table import FilmFolders
@@ -76,6 +78,46 @@ class JobFile(BaseModel, frozen=True):
     local_path: str | None = None
 
 
+class CloudFile(BaseModel, frozen=True):
+    """云下载好的一个文件. 云下载的文件夹不盘点, 索引里没有, 取回时靠这里."""
+
+    id: str
+    parent_id: str
+    name: str
+    path: str
+    size: int
+    sha1: str | None = None
+    pick_code: str | None = None
+
+
+class CloudProgress(BaseModel):
+    """云下载进行到哪一步."""
+
+    tried: list[str] = Field(default_factory=list)
+    """没下成的链接 (``cloud_download.links.LinkSet.key``)."""
+    failures: list[str] = Field(default_factory=list)
+    """各是为什么没下成, 给用户看."""
+    current: str | None = None
+    """正在用的那一组链接的 ``key``."""
+    folder: str = ""
+    """115 上存到哪个番号文件夹 (完整路径)."""
+    resource_id: str | None = None
+    title: str = ""
+    """帖子的标题."""
+    source: ForumSource | None = None
+    hashes: list[str] = Field(default_factory=list)
+    """115 的任务."""
+    ours: list[str] = Field(default_factory=list)
+    """其中我们交的; 之前就有的不去取消."""
+    percent: float = 0.0
+    changed_at: datetime | None = None
+    """进度上次变化的时间."""
+    skip: bool = False
+    """用户要换一个帖子."""
+    accepted: bool = False
+    """番号对不上, 用户看过说照样要."""
+
+
 class JobPlan(BaseModel):
     files: list[JobFile] = Field(default_factory=list)
     """已经传完的."""
@@ -88,6 +130,9 @@ class JobPlan(BaseModel):
     """内容核实过; 假的弃置后上传到「未核实」."""
     task_id: int | None = None
     """包取回来以后提交的撤销任务."""
+    cloud: CloudProgress | None = None
+    cloud_files: list[CloudFile] = Field(default_factory=list)
+    """云下载好的影片文件; 取回的那一件也带着它, 没有 ``copies``."""
 
 
 def plan_of(job: Cloud115Job) -> JobPlan:
@@ -118,6 +163,7 @@ class JobContext:
     """这件事自己的本机临时文件夹, 做完或做不下去都清掉."""
     space: SpaceBudget
     """本机临时文件夹的名额."""
+    board: CloudTaskBoard
     disk: asyncio.Lock
     """解压、搬大文件一次一件, 免得几件一起抢硬盘."""
     read_headers: HeaderReader

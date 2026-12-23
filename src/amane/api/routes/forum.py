@@ -3,7 +3,6 @@
 账号密码只存设置里 (``forum.login_username`` / ``login_password``, 只写不回显); 登录态留在浏览器配置目录里, 这里的响应与日志都不含用户名、密码与 cookie 值.
 """
 
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -18,16 +17,17 @@ from ...db import TaskStatus
 from ...db.models import SortOrder, TaskType
 from ...db.repos import LinkRow, TrackingRow
 from ...db.review_sort import ForumTrackingSortField
-from ...enums import ForumPostOrder, ForumQuality, ForumSource
+from ...enums import ForumQuality, ForumSource
 from ...forum.auto import next_run_at
 from ...forum.codes import content_disposition, number_key, subtitle_download_name
 from ...forum.extract import SUBTITLE_SUFFIXES
 from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
-from ...forum.plan import ORIGIN_DOWNLOAD, ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
+from ...forum.plan import ORIGIN_DOWNLOAD, ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule
 from ...forum.qr_decode import DECODE_OK
 from ...forum.qr_links import decode_pending
 from ...forum.quality import parse_quality
+from ...forum.ranking import order_links
 from ...handlers import ForumSearchPayload, ForumSearchResult
 from ...net.cookie_import import site_hosts
 from ...net.login_window import LoginCookie, LoginWindowStatus
@@ -282,55 +282,6 @@ async def delete_forum_tracking(number: str, repo: RepoDep) -> dict[str, int]:
 # -- 链接清单 ------------------------------------------------------------------
 
 
-def _order_group(
-    items: list[LinkRow],
-    with_subtitle: set[str],
-    priority: list[ForumSource],
-    *,
-    first_only: bool,
-    post_order: ForumPostOrder = ForumPostOrder.QUALITY_FIRST,
-    quality_rank: Mapping[str, int] | None = None,
-) -> list[LinkRow]:
-    """一个番号的链接排序: 先排帖子, 帖子内再按 ``source_priority``.
-
-    - 帖子顺序 (``forum.post_order``): ``subtitle_first`` = (有外挂字幕, 清晰度名次) (用户 12-16: 有外挂字幕的版本优先); ``quality_first`` = (清晰度名次, 有外挂字幕).
-      ``quality_rank`` 是帖子 id -> 清晰度名次 (越小越靠前, 缺省按同名次); 两项都相同时, 帖子里非字幕链接的来源名次高的在前 (``source_priority``), 再相同按入库顺序 (稳定排序).
-    - ``first_only``: 字幕文件一律保留 (它是文件, 不是备选的「源」), 按帖子顺序排在前面; 其余来源只取排在最前、且有非字幕链接的那个帖子里
-      按优先级第一个有结果的源 (排第一的帖子没有别的来源就顺延下一个帖子).
-    """
-    ranks = quality_rank or {}
-    subtitle = ForumSource.SUBTITLE.value
-    ranked = [ForumSource.SUBTITLE, *(source for source in priority if source is not ForumSource.SUBTITLE)]
-    posts: dict[str, list[LinkRow]] = {}
-    for link in items:
-        posts.setdefault(link.resource_id, []).append(link)
-
-    source_rank = {source.value: index for index, source in enumerate(ranked)}
-
-    def best_source(resource_id: str) -> int:
-        """帖子里非字幕链接的最高来源名次 (越小越靠前); 没有非字幕链接排在最后."""
-        return min(
-            (source_rank.get(link.source, len(ranked)) for link in posts[resource_id] if link.source != subtitle),
-            default=len(ranked),
-        )
-
-    def key(resource_id: str) -> tuple[int, int, int]:
-        no_subtitle = resource_id not in with_subtitle
-        rank = ranks.get(resource_id, len(ForumQuality))
-        first, second = (no_subtitle, rank) if post_order is ForumPostOrder.SUBTITLE_FIRST else (rank, no_subtitle)
-        return first, second, best_source(resource_id)  # 同分时来源好的帖子在前, 再按入库顺序 (稳定排序)
-
-    ordered_posts = [posts[resource_id] for resource_id in sorted(posts, key=key)]
-    if not first_only:
-        return [link for post in ordered_posts for link in select_links(post, lambda link: link.source, ranked)]
-    files = [link for post in ordered_posts for link in post if link.source == subtitle]
-    for post in ordered_posts:
-        pool = [link for link in post if link.source != subtitle]
-        if pool:
-            return [*files, *select_links(pool, lambda link: link.source, ranked, first_only=True)]
-    return files
-
-
 @router.get("/links")
 async def list_forum_links(
     repo: RepoDep,
@@ -377,7 +328,7 @@ async def list_forum_links(
                         title=post.title if post else None,
                     )
                 )
-        chosen = _order_group(
+        chosen = order_links(
             list(merged.values()),
             with_subtitle,
             priority,

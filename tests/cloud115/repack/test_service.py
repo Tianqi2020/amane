@@ -41,6 +41,7 @@ from amane.net.mihomo_line import WireGuardNode, mihomo_line
 from amane.net.surfshark import NodeCatalog
 
 from ..fake_mihomo import PRIVATE_KEY, node
+from ..jobs.links import FakeLinks
 from .bench import CONFIG, KEY, VIDEO, Bench, archive, headers
 
 if TYPE_CHECKING:
@@ -75,7 +76,9 @@ class Stage:
         def connect(_session: Session, _cfg: Cloud115Config, _data_dir: Path, line: str | None) -> Connection:
             self.connected += 1
             self.lines.append(line)
-            return Connection(self.bench.cloud, self.slots, lambda _lane: self._courier())
+            return Connection(
+                self.bench.cloud, self.slots, lambda _lane: self._courier(), FakeLinks(self.bench.courier)
+            )
 
         async def sleep(_seconds: float) -> None:
             await asyncio.sleep(0)

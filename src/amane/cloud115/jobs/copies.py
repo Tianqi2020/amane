@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ...db.repos.cloud115 import FileRow
+from ..classify import derive, match_key
 from ..plan import FILM_CATEGORIES
-from ..repack.originals import grouped
+from ..repack.originals import Cloud115Packing, grouped
 from ..scope import Scope
 from ..versions import SUBTITLE, Versions
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
     from ...config.manager import Cloud115Config
     from ...db.cloud115_models import Cloud115Original
-    from ...db.repos.cloud115 import FileRow
     from ...db.repos.cloud115_jobs import PackKey
     from ...db.repository import Repository
-    from ..repack.originals import Cloud115Packing
+    from ..classify import Classifier
     from ..versions import Version
+    from .records import CloudFile
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +99,54 @@ async def chosen_copies(repo: Repository, cfg: Cloud115Config, match_key: str, i
     copies = {copy.id: copy for copy in await copies_of(repo, cfg, match_key)}
     found = [copies.get(file_id) or copies.get(moved.get(file_id, "")) for file_id in ids]
     return sorted((copy for copy in found if copy is not None), key=lambda copy: (copy.cd or 0, copy.files[0].path))
+
+
+def cloud_row(classifier: Classifier, file: CloudFile) -> FileRow:
+    """云下载好的一个文件, 写成索引里一行的样子 (云下载的文件夹不盘点, 索引里没有)."""
+    found = derive(classifier, file.name, file.size, is_dir=False, folders=PurePosixPath(file.path).parts[1:-1])
+    return FileRow(
+        id=file.id,
+        parent_id=file.parent_id,
+        is_dir=False,
+        name=file.name,
+        path=file.path,
+        size=file.size,
+        sha1=file.sha1,
+        pick_code=file.pick_code,
+        duration_s=None,
+        definition=None,
+        uploaded_at=None,
+        category=found.category,
+        number=found.number,
+        number_from=found.number_from,
+        cd=found.cd,
+        manual_number=None,
+        match_key=match_key(found.number) if found.number else None,
+        hold=False,
+        excluded=False,
+    )
+
+
+def cloud_copies(classifier: Classifier, files: Iterable[CloudFile]) -> list[CloudCopy]:
+    """云下载好的一部片: 没打包的文件合成一份 (字幕要跟着视频), 每组分卷一份."""
+    parts = grouped(cloud_row(classifier, file) for file in files)
+    bare = tuple(row for packing, rows, _ in parts if packing is Cloud115Packing.BARE for row in rows)
+    packed = [
+        (packing, tuple(rows), missing) for packing, rows, missing in parts if packing is not Cloud115Packing.BARE
+    ]
+    return [
+        CloudCopy(
+            files=rows,
+            packing=packing,
+            missing=missing,
+            version=None,
+            transcoded=False,
+            verified=False,
+            key=None,
+            original=None,
+        )
+        for packing, rows, missing in [*([(Cloud115Packing.BARE, bare, ())] if bare else []), *packed]
+    ]
 
 
 def together(copies: Sequence[CloudCopy]) -> list[list[CloudCopy]]:

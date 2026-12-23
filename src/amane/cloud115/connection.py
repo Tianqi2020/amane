@@ -21,6 +21,7 @@ from ..net.surfshark import NodeCatalog
 from ..net.surfshark_city import surfshark_city
 from .api import LoginLost
 from .budget import SpaceBudget
+from .cloud_download.api import WebCloudDownload
 from .password_login import has_credentials, relogin
 from .session_store import load_session
 from .transfer.api import TransferApi
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     from ..config.manager import Cloud115Config
     from ..db.repository import Repository
     from .api import Cloud115Api, Session
+    from .cloud_download.api import CloudDownloadApi
     from .transfer.courier import Courier
     from .transfer.slots import Lane
 
@@ -60,6 +62,7 @@ class Connection:
     api: Cloud115Api
     slots: TransferSlots
     courier: Callable[[Lane], Courier]
+    cloud: CloudDownloadApi
     closers: list[AsyncSession[Any]] = field(default_factory=list)
     remote: asyncio.Lock = field(default_factory=asyncio.Lock)
     """列目录、建文件夹、移动、删除一次一个: 同时建同名文件夹会撞."""
@@ -118,7 +121,7 @@ def connect_web(session: Session, cfg: Cloud115Config, data_dir: Path, line: str
     def courier(lane: Lane) -> Courier:
         return WebCourier(transfer, clients.downloads, clients.uploads, slots, workers=cfg.repack_downloads, lane=lane)
 
-    return Connection(clients.web, slots, courier, [clients.downloads, clients.uploads])
+    return Connection(clients.web, slots, courier, WebCloudDownload(clients.web), [clients.downloads, clients.uploads])
 
 
 @asynccontextmanager
