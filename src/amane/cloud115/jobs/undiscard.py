@@ -60,11 +60,13 @@ async def fetch_packs(job: Cloud115Job, ctx: JobContext) -> None:
         )
         await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
     await _ready(job, ctx)
-    await ctx.repo.create_task(
+    task = await ctx.repo.create_task(
         TaskType.DISCARD_RESTORE,
         DiscardRestorePayload(metadata_id=job.metadata_id),
         priority=interactive_priority(ctx.hot, TaskType.DISCARD_RESTORE),
     )
+    plan.task_id = task.id
+    await ctx.repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"))
 
 
 async def _ready(job: Cloud115Job, ctx: JobContext) -> None:

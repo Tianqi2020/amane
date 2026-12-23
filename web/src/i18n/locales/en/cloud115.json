@@ -11,7 +11,8 @@
     "plan": "To organize",
     "originals": "Originals",
     "files": "Files",
-    "batches": "History"
+    "batches": "History",
+    "transfers": "Transfers"
   },
   "app": {
     "tv": "TV",
@@ -396,7 +397,8 @@
       "organize_unverified": "Filed (unverified)",
       "organize": "New target folders",
       "empty_dir": "Emptied folders",
-      "repack": "Replaced by repacked archive"
+      "repack": "Replaced by repacked archive",
+      "upload": "Discarded packs filed"
     },
     "kind": {
       "mkdir": "New folder",
@@ -453,5 +455,107 @@
     "remaining": "{{count}} not reached yet",
     "moreProblems_one": "{{count}} more note",
     "moreProblems_other": "{{count}} more notes"
+  },
+  "transfers": {
+    "title": "Transfers",
+    "hint": "Send the packs of discarded movies to 115 and fetch movies back when needed. These run before background repacking",
+    "upload": "Upload discarded packs",
+    "uploadConfirm_one": "The packs of {{count}} discarded movie are not on 115 yet, {{size}} in total. Once checked on 115, local packs move to 已上传 inside the upload folder; nothing is deleted",
+    "uploadConfirm_other": "The packs of {{count}} discarded movies are not on 115 yet, {{size}} in total. Once checked on 115, local packs move to 已上传 inside the upload folder; nothing is deleted",
+    "auto": "Upload packs automatically after discarding",
+    "phase": {
+      "paused": "Paused",
+      "busy": "Waiting for the scan or organizing to finish",
+      "needs_scan": "A finished scan is needed first",
+      "offline": "115 is unreachable, retrying in a few minutes",
+      "working": "Transferring",
+      "idle": "Nothing to transfer"
+    },
+    "todo_one": "{{count}} to go",
+    "todo_other": "{{count}} to go",
+    "unsent_one": "packs of {{count}} discarded movie not on 115, {{size}}",
+    "unsent_other": "packs of {{count}} discarded movies not on 115, {{size}}",
+    "status": {
+      "pending": "Queued",
+      "working": "Running",
+      "waiting": "Waiting",
+      "problem": "Problem",
+      "done": "Done",
+      "canceled": "Canceled"
+    },
+    "kind": {
+      "upload": "Upload discarded packs",
+      "undiscard": "Fetch, then restore",
+      "fetch": "Fetch back",
+      "relocate": "Move to the new folder"
+    },
+    "problem": {
+      "held": "The movie is on hold",
+      "busy": "Another task of this movie is still running",
+      "not_discarded": "No longer discarded",
+      "no_folder": "The local folder is not set or not usable",
+      "key_not_exported": "The key was never exported",
+      "pack_missing": "Pack not found",
+      "pack_changed": "The pack differs from the record",
+      "bad_archive": "Cannot be unpacked, or the content does not match",
+      "wrong_password": "No password opens it",
+      "number_mismatch": "The video inside is another number",
+      "target_taken": "A file with the same name is already there",
+      "gone": "The file on 115 is gone",
+      "rejected": "115 refused the request",
+      "no_space": "Not enough space"
+    },
+    "what": "What",
+    "place": "Location",
+    "moved": "{{moved}} / {{size}}",
+    "waitUntil": "retry at {{time}}",
+    "cancel": "Cancel",
+    "canceled_one": "{{count}} canceled",
+    "canceled_other": "{{count}} canceled",
+    "queued_one": "{{count}} queued",
+    "queued_other": "{{count}} queued",
+    "empty": "No transfers yet: packs of discarded movies are uploaded here, and \"Fetch back\" on a movie page is queued here"
+  },
+  "fetch": {
+    "action": "Fetch back",
+    "title": "Fetch {{number}} from 115",
+    "pick": "Pick a copy",
+    "noVersion": "Source undecided",
+    "discs_one": "{{count}} disc",
+    "discs_other": "{{count}} discs",
+    "packing": {
+      "rar": "rar archive",
+      "zip": "zip archive",
+      "bare": "not packed",
+      "unsupported": "unsupported format"
+    },
+    "trust": {
+      "checked": "Checked",
+      "trusted": "Trusted source",
+      "untrusted": "Unverified"
+    },
+    "held": "This movie is on hold and cannot be fetched now",
+    "already": "This movie is already being fetched, see the Transfers tab",
+    "onCloud": "On 115"
+  },
+  "fetchFolder": {
+    "title": "Where fetched movies go",
+    "label": "Local folder",
+    "hint": "One folder per number. Inside a watched library they are imported automatically",
+    "unset": "No folder set for fetched movies yet",
+    "now": "Fetching to {{folder}}",
+    "choose": "Pick a folder",
+    "change": "Change",
+    "together_one": "Also move the {{count}} movie fetched before ({{size}})",
+    "together_other": "Also move the {{count}} movies fetched before ({{size}})",
+    "from": "Now in {{places}}. Imported ones stay",
+    "staying_one": "{{count}} fetched movie ({{size}}) is still in {{places}}",
+    "staying_other": "{{count}} fetched movies ({{size}}) are still in {{places}}",
+    "move": "Move"
+  },
+  "discard": {
+    "upload": "Upload to 115",
+    "fetch": "Fetch from 115 and restore",
+    "fetchConfirm": "Downloads the packs from 115 first, then unpacks them back to their original place. The copy on 115 stays"
   }
 }

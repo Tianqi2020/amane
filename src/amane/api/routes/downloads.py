@@ -10,6 +10,9 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...cloud115.classify import Cloud115Category, match_key
+from ...cloud115.versions import Versions
+from ...db.cloud115_models import Cloud115JobKind
 from ...db.models import TaskStatus, TaskType
 from ...db.repos.downloads import STATUS_ACTIVE
 from ...downloads.briefs import build_briefs, forum_task_running
@@ -30,6 +33,7 @@ from ..models.downloads import (
     DownloadNumbersRequest,
     DownloadStartRequest,
 )
+from .cloud115_jobs import job_item
 
 logger = structlog.get_logger()
 
@@ -62,8 +66,18 @@ async def list_downloads(
     cfg = config.hot.forum
     briefs, library = await build_briefs(repo, (r.number for r in rows), cfg)
     titles = await repo.download_titles(r.number for r in rows)
+    keys = {row.number: match_key(row.number) for row in rows}
+    stored = {
+        found.match_key
+        for found in await repo.cloud115_for_keys(set(keys.values()))
+        if found.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE)
+    }
+    jobs = await repo.cloud115_live_jobs(set(keys.values()))
+    live = runtime.cloud115_jobs.live if runtime.cloud115_jobs is not None else {}
+    versions = Versions.from_config(config.hot.cloud115)
     items = []
     for row in rows:
+        fetching = next((job for job in jobs.get(keys[row.number], []) if job.kind == Cloud115JobKind.FETCH), None)
         brief = briefs[row.number]
         info = library.get(row.number)
         items.append(
@@ -76,6 +90,8 @@ async def list_downloads(
                 search_mode="scheduled" if row.search_mode == MODE_SCHEDULED else "listed",
                 discarded=bool(info and info.discarded),
                 in_library=bool(info and info.has_video),
+                on_cloud115=keys[row.number] in stored,
+                fetching=job_item(fetching, live.get(fetching.id or 0), versions) if fetching is not None else None,
                 created_at=row.created_at,
                 done_at=row.done_at,
                 canceled_at=row.canceled_at,

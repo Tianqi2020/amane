@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ...enums import ForumQuality
+from .cloud115_jobs import Cloud115JobItem
 
 DownloadStatus = Literal["active", "canceled", "done"]
 DownloadKind = Literal["download", "redownload"]
@@ -56,6 +57,8 @@ class DownloadItem(DownloadBrief):
     search_mode: Literal["listed", "scheduled"]
     discarded: bool = Field(default=False, description="片库里这部片已弃置")
     in_library: bool = Field(default=False, description="片库里有这部片的视频")
+    on_cloud115: bool = Field(default=False, description="115 上已有这部片的视频或压缩包 (只看盘点的结果)")
+    fetching: Cloud115JobItem | None = Field(default=None, description="正在从 115 取回的那一件")
     created_at: datetime | None = None
     done_at: datetime | None = None
     canceled_at: datetime | None = None

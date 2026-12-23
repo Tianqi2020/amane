@@ -3920,6 +3920,14 @@
       "repack_line_city": {
         "label": "Repacking: city for the dedicated line",
         "description": "While repacking, this app connects to this Surfshark city, sends downloads and uploads through it, and disconnects when done. Your proxy app is not affected. This is much faster than uploading through a proxy app. Enter your key first in Settings › Sites & network › Surfshark. Do not pick the city your proxy app is using: one key on the same city twice disconnects both. Leave empty to use the proxy above"
+      },
+      "fetch_folder": {
+        "label": "Folder for fetched movies",
+        "description": "Movies fetched from 115 go into this local folder, one folder per number. Inside a watched library they are imported automatically; nothing can be fetched while it is empty"
+      },
+      "upload_discards": {
+        "label": "Upload packs after discarding",
+        "description": "Queue the packs of a discarded movie for upload to 115; when off, upload from the movie page or 115 › Transfers"
       }
     },
     "access": {

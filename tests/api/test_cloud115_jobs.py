@@ -149,6 +149,7 @@ async def test_uploads_only_what_is_discarded_and_unsent(desk: Desk) -> None:
 
     assert (await desk.client.post(f"{URL}/upload", json={})).json() == {"changed": 2}
     assert {job["metadata_id"] for job in await desk.jobs()} == {waiting, other}  # 排着的不重复排
+    assert [job["number"] for job in await desk.jobs(metadata_id=str(other))] == ["ABC-002"]
 
 
 async def test_cancel_and_retry(desk: Desk) -> None:
@@ -234,7 +235,9 @@ async def test_left_behind_and_relocate(desk: Desk) -> None:
         video = old / number / f"{number}.mp4"
         video.parent.mkdir(parents=True)
         video.write_bytes(b"12345")
-        plan = JobPlan(files=[JobFile(name=video.name, size=5, sha1="A", local_path=str(video))])
+        plan = JobPlan(
+            files=[JobFile(name=video.name, size=5, sha1="A", local_path=str(video))], version="DMM", transcoded=False
+        )
         job = Cloud115Job(
             kind=Cloud115JobKind.FETCH,
             status=Cloud115JobStatus.DONE,
@@ -246,12 +249,15 @@ async def test_left_behind_and_relocate(desk: Desk) -> None:
 
     left = (await desk.client.get(f"{URL}/left-behind")).json()
     assert left == {"folder": str(desk.home / "取回"), "films": 2, "size": 10, "places": [str(old)]}
+    stay = (await desk.client.get(f"{URL}/left-behind", params={"folder": str(old)})).json()
+    assert (stay["folder"], stay["films"], stay["places"]) == (str(old), 0, [])
     assert (await desk.client.post(f"{URL}/relocate")).json() == {"changed": 2}
     assert {(job["kind"], job["number"]) for job in await desk.jobs(status="pending")} == {
         ("relocate", "ABC-001"),
         ("relocate", "ABC-002"),
     }
-    assert all(job["places"] for job in await desk.jobs(status="done"))
+    done = await desk.jobs(status="done")
+    assert all(job["places"] and job["version"] == "DMM-原版" for job in done) and len(done) == 2
 
 
 async def test_problems_are_listed_with_their_reason(desk: Desk) -> None:

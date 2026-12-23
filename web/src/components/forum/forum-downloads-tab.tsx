@@ -27,6 +27,7 @@ import {
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { DownloadItem } from "@/client/types.gen";
+import { OnCloud115 } from "@/components/cloud115/fetch-modal";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FormModal } from "@/components/common/form-modal";
@@ -276,7 +277,10 @@ export function ForumDownloadsTab() {
                     )}
                   </Table.Td>
                   <Table.Td>
-                    <StateBadge item={item} />
+                    <Stack gap={4} align="flex-start">
+                      <StateBadge item={item} />
+                      <OnCloud115 item={item} />
+                    </Stack>
                   </Table.Td>
                   <Table.Td visibleFrom="md">
                     <Text size="xs">{t(`forum:download.list.jlState.${item.jl_state}`)}</Text>

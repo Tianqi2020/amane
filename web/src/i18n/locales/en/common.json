@@ -326,6 +326,10 @@
       "trialDone": "115 repacking: the trial is done",
       "trialDoneBody": "Check the result under 115 › Originals, then press Resume",
       "open": "Open"
+    },
+    "transferStopped": {
+      "title": "115 transfers stopped",
+      "body": "{{detail}}"
     }
   },
   "dictField": {

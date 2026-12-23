@@ -315,6 +315,10 @@
       "trialDone": "115 重新打包: 试做的几份做完了",
       "trialDoneBody": "到「115 网盘 › 原版核实」看一下结果, 没问题再点「继续」",
       "open": "去看看"
+    },
+    "transferStopped": {
+      "title": "115 传输停下了",
+      "body": "{{detail}}"
     }
   },
   "dictField": {

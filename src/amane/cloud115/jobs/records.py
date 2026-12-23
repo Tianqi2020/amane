@@ -86,6 +86,8 @@ class JobPlan(BaseModel):
     transcoded: bool = False
     verified: bool = True
     """内容核实过; 假的弃置后上传到「未核实」."""
+    task_id: int | None = None
+    """包取回来以后提交的撤销任务."""
 
 
 def plan_of(job: Cloud115Job) -> JobPlan:

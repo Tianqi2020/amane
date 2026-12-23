@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
@@ -138,10 +138,12 @@ class Cloud115JobsRepoMixin(RepositoryMixinBase):
             return row
 
     async def cloud115_query_jobs(
-        self, statuses: Collection[Cloud115JobStatus], *, offset: int, limit: int
+        self, statuses: Collection[Cloud115JobStatus], *, metadata_id: int | None = None, offset: int, limit: int
     ) -> tuple[list[Cloud115Job], int]:
-        """正在做的在前, 其余新的在前."""
+        """正在做的在前, 其余新的在前. ``metadata_id``: 只要这部片的."""
         chosen = col(Cloud115Job.status).in_(list(statuses))
+        if metadata_id is not None:
+            chosen = and_(chosen, col(Cloud115Job.metadata_id) == metadata_id)
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(Cloud115Job).where(chosen))).one()
             stmt = (

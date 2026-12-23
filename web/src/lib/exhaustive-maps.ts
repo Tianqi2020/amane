@@ -11,6 +11,7 @@ import type {
   ActorSortField,
   CacheKind,
   Cloud115Category,
+  Cloud115JobStatus,
   Cloud115OpReason,
   Cloud115OriginalProblem,
   Cloud115OriginalStatus,
@@ -228,6 +229,16 @@ export const CLOUD115_ORIGINAL_STATUSES = exhaustiveTuple<Cloud115OriginalStatus
   "ignored",
 );
 
+/** (fork) 传输的几种状态. */
+export const CLOUD115_JOB_STATUSES = exhaustiveTuple<Cloud115JobStatus>()(
+  "pending",
+  "working",
+  "waiting",
+  "problem",
+  "done",
+  "canceled",
+);
+
 /** (fork) 原档停下来等用户处理的原因. */
 export const CLOUD115_ORIGINAL_PROBLEMS = exhaustiveTuple<Cloud115OriginalProblem>()(
   "no_number",
@@ -258,6 +269,7 @@ export const CLOUD115_OP_REASONS = exhaustiveTuple<Cloud115OpReason>()(
   "organize",
   "empty_dir",
   "repack",
+  "upload",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(

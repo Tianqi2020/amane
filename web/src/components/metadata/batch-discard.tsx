@@ -19,7 +19,12 @@ import type { TFunction } from "i18next";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getConfigOptions, listMetadataQueryKey } from "@/client/@tanstack/react-query.gen";
-import { discardMetadataBatch, getTaskGroup, restoreDiscardBatch } from "@/client/sdk.gen";
+import {
+  cloud115JobsUndiscard,
+  discardMetadataBatch,
+  getTaskGroup,
+  restoreDiscardBatch,
+} from "@/client/sdk.gen";
 import type { MetadataDiscardBatchItem } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -184,7 +189,8 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
     if (dry === null) return;
     if (dry.failure !== null) return failed(dry.failure.error);
     const plan = mergeBatchResponses(dry.responses);
-    if (plan.restoreCount + plan.clearOnlyCount === 0) {
+    const away = plan.onCloudIds;
+    if (plan.restoreCount + plan.clearOnlyCount + away.length === 0) {
       notifications.show({
         message: t("batchDiscard.nothingToRestore", { count: plan.skipped }),
         color: "yellow",
@@ -200,7 +206,8 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
       message: t("batchDiscard.confirmRestorePlan", {
         restore: plan.restoreCount,
         clear: plan.clearOnlyCount,
-        skipped: plan.skipped,
+        skipped: plan.skipped - away.length,
+        away: away.length === 0 ? "" : t("batchDiscard.awayList", { count: away.length }),
         list:
           clearNumbers.length === 0
             ? ""
@@ -213,6 +220,23 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
       danger: false,
     });
     if (!ok) return;
+    if (away.length > 0) {
+      const sent = await runChunks(away, async (part) => {
+        const { data } = await cloud115JobsUndiscard({
+          body: { metadata_ids: part },
+          throwOnError: true,
+        });
+        return data.changed;
+      });
+      if (sent.failure !== null) return failed(sent.failure.error);
+      notifications.show({
+        message: t("batchDiscard.awaySubmitted", {
+          count: sent.responses.reduce((sum, changed) => sum + changed, 0),
+        }),
+        color: "blue",
+      });
+      if (plan.restoreCount + plan.clearOnlyCount === 0) return onSubmitted?.();
+    }
     const real = await restore
       // 只提交试算得出的这些: 试算时被跳过的不再发 (免得在确认之后又多处理了没确认过的).
       .mutateAsync({

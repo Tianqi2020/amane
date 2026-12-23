@@ -70,6 +70,8 @@ export interface MergedBatchResult {
   clearOnlyCount: number;
   restoreIds: number[];
   clearOnlyIds: number[];
+  /** 压缩包只在 115 上, 要先取回的 (也算在 skipped 里). */
+  onCloudIds: number[];
 }
 
 export interface ChunkFailure {
@@ -103,7 +105,7 @@ export async function runChunks<T, R>(
 export function mergeBatchResponses(
   responses: readonly {
     submitted: number;
-    skipped: readonly unknown[];
+    skipped: readonly { metadata_id: number; reason: string }[];
     group_id?: number | null;
     restore_count?: number;
     clear_only_count?: number;
@@ -119,5 +121,8 @@ export function mergeBatchResponses(
     clearOnlyCount: responses.reduce((sum, r) => sum + (r.clear_only_count ?? 0), 0),
     restoreIds: responses.flatMap((r) => r.restore_ids ?? []),
     clearOnlyIds: responses.flatMap((r) => r.clear_only_ids ?? []),
+    onCloudIds: responses.flatMap((r) =>
+      r.skipped.filter((s) => s.reason === "archive_on_cloud").map((s) => s.metadata_id),
+    ),
   };
 }

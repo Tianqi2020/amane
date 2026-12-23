@@ -14,6 +14,7 @@ from ...cloud115.jobs.records import JobPlan, plan_of
 from ...cloud115.jobs.relocate import left_behind
 from ...cloud115.jobs.service import JobService
 from ...cloud115.stops import Cloud115PauseReason
+from ...cloud115.versions import Versions
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus, Cloud115OriginalStatus
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.cloud115_jobs import (
@@ -58,16 +59,17 @@ def _places(job: Cloud115Job, plan: JobPlan) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
-def job_item(job: Cloud115Job, live: LiveJob | None) -> Cloud115JobItem:
+def job_item(job: Cloud115Job, live: LiveJob | None, versions: Versions) -> Cloud115JobItem:
     assert job.id is not None
     plan = plan_of(job)
+    version = versions.named(plan.version, transcoded=plan.transcoded) if plan.version is not None else None
     return Cloud115JobItem(
         id=job.id,
         kind=job.kind,
         status=job.status,
         number=job.number,
         metadata_id=job.metadata_id,
-        version=plan.version,
+        version=version.folder if version is not None else plan.version,
         problem=job.problem,
         detail=job.detail,
         size=job.size,
@@ -75,6 +77,7 @@ def job_item(job: Cloud115Job, live: LiveJob | None) -> Cloud115JobItem:
         download_rate=live.download_rate if live is not None else 0,
         upload_rate=live.upload_rate if live is not None else 0,
         places=_places(job, plan),
+        task_id=plan.task_id,
         wait_until=job.wait_until,
         created_at=job.created_at,
         updated_at=job.updated_at,
@@ -104,14 +107,18 @@ async def cloud115_jobs_status(repo: RepoDep, config: ConfigDep, service: Servic
 @router.get("")
 async def cloud115_jobs(
     repo: RepoDep,
+    config: ConfigDep,
     service: ServiceDep,
     status: Annotated[list[Cloud115JobStatus] | None, Query(description="只要这些状态; 不传 = 全部")] = None,
+    metadata_id: Annotated[int | None, Query(description="只要这部影片的")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Cloud115JobPage:
-    rows, total = await repo.cloud115_query_jobs(status or list(Cloud115JobStatus), offset=offset, limit=limit)
-    live = service.live
-    return Cloud115JobPage(items=[job_item(row, live.get(row.id or 0)) for row in rows], total=total)
+    rows, total = await repo.cloud115_query_jobs(
+        status or list(Cloud115JobStatus), metadata_id=metadata_id, offset=offset, limit=limit
+    )
+    live, versions = service.live, Versions.from_config(config.hot.cloud115)
+    return Cloud115JobPage(items=[job_item(row, live.get(row.id or 0), versions) for row in rows], total=total)
 
 
 @router.post("/pause", status_code=204)
@@ -215,7 +222,11 @@ async def cloud115_jobs_copies(
         number=number,
         options=[_copy(option) for option in together(await copies_of(repo, config.hot.cloud115, key))],
         held=await _held(repo, number),
-        fetching=job_item(fetching, service.live.get(fetching.id or 0)) if fetching is not None else None,
+        fetching=(
+            job_item(fetching, service.live.get(fetching.id or 0), Versions.from_config(config.hot.cloud115))
+            if fetching is not None
+            else None
+        ),
     )
 
 
@@ -242,13 +253,17 @@ async def cloud115_jobs_fetch(
             plan=JobPlan(copies=req.ids).model_dump(mode="json"),
         )
     )
-    return job_item(job, None)
+    return job_item(job, None, Versions.from_config(config.hot.cloud115))
 
 
 @router.get("/left-behind")
-async def cloud115_jobs_left_behind(repo: RepoDep, config: ConfigDep) -> Cloud115LeftBehind:
-    """换了取回文件夹以后还留在原处的: 问用户要不要搬过去."""
-    folder = config.hot.cloud115.fetch_folder
+async def cloud115_jobs_left_behind(
+    repo: RepoDep,
+    config: ConfigDep,
+    folder: Annotated[str | None, Query(description="假如换到这个文件夹; 不传 = 现在设置的")] = None,
+) -> Cloud115LeftBehind:
+    """不在这个文件夹里的取回影片: 换文件夹时问用户要不要搬过去."""
+    folder = config.hot.cloud115.fetch_folder if folder is None else folder.strip()
     found = await left_behind(repo, folder)
     places = [str(Path(item.local_path).parent.parent) for left in found for item in left.files if item.local_path]
     return Cloud115LeftBehind(

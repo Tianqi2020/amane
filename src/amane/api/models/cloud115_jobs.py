@@ -20,7 +20,7 @@ class Cloud115JobItem(BaseModel):
     status: Cloud115JobStatus
     number: str
     metadata_id: int | None = None
-    version: str | None = Field(default=None, description="取回的是哪种来源")
+    version: str | None = Field(default=None, description="取回的这一份的版本文件夹名, 如「DMM-原版」")
     problem: Cloud115JobProblem | None = None
     detail: str | None = None
     size: int = Field(description="要传的总字节数; 0 = 还不知道")
@@ -28,6 +28,7 @@ class Cloud115JobItem(BaseModel):
     download_rate: float = 0
     upload_rate: float = 0
     places: list[str] = Field(description="做完的文件放在哪: 上传的是 115 上的位置, 其余是本机位置")
+    task_id: int | None = Field(default=None, description="包取回来以后提交的撤销弃置任务")
     wait_until: datetime | None = Field(default=None, description="等着的, 什么时候再看")
     created_at: datetime
     updated_at: datetime
@@ -108,9 +109,9 @@ class Cloud115FetchRequest(BaseModel):
 
 
 class Cloud115LeftBehind(BaseModel):
-    """换了文件夹以后, 还留在原处、没入库的取回影片."""
+    """不在这个文件夹里、还没入库的取回影片."""
 
-    folder: str = Field(description="现在的文件夹")
+    folder: str
     films: int
     size: int
     places: list[str] = Field(description="原来在哪几个文件夹里")

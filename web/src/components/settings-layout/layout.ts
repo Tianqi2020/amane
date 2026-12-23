@@ -369,6 +369,8 @@ export const SETTINGS_LAYOUT = [
               "repack_proxy",
               "repack_download_direct",
               "repack_line_city",
+              "fetch_folder",
+              "upload_discards",
             ],
             advanced: [
               "unsorted_folder",

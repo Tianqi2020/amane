@@ -10,6 +10,7 @@ import {
   Text,
   Textarea,
   Title,
+  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconArchive, IconArrowBackUp } from "@tabler/icons-react";
@@ -28,6 +29,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { getTask } from "@/client/sdk.gen";
 import type { MetadataResponse, DiscardPackStatus } from "@/client/types.gen";
+import { DiscardCloudActions } from "@/components/cloud115/discard-cloud";
 import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -224,7 +226,14 @@ function PackLine({ label, pack }: { label: string; pack?: DiscardPackStatus | n
           {t("discard.pack.foundAt", { path: pack.found_path })}
         </Text>
       )}
-      {pack.state === "missing" && (
+      {pack.remote_path != null && (
+        <Tooltip label={pack.remote_path}>
+          <Badge size="xs" color="teal" variant="light">
+            {t("discard.pack.onCloud")}
+          </Badge>
+        </Tooltip>
+      )}
+      {pack.state === "missing" && pack.remote_path == null && (
         <Badge size="xs" color="red" variant="light">
           {t("discard.pack.notFound")}
         </Badge>
@@ -253,9 +262,20 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
   const missingList = list.filter((archive) => archive.state === "missing");
   // 全缺才能只清状态 (记录里没有压缩包时同样); 只缺一部分时清掉记录会让完好的压缩包没人指向, 要先找回再放回.
   const missing = list.every((archive) => archive.state === "missing");
-  const partial = missingList.length > 0 && !missing;
+  // 缺的包 115 上都有: 不是丢了, 先取回再撤销.
+  const away =
+    missingList.length > 0 &&
+    missingList.every((archive) => archive.video_pack?.remote_path != null);
+  const partial = missingList.length > 0 && !missing && !away;
+  const unsent = list
+    .flatMap((archive) => [archive.video_pack, archive.data_pack, archive.internal_pack])
+    .some((pack) => pack?.state === "present" && pack.remote_path == null);
   const blocked =
-    archives === undefined || unreachable.length > 0 || relocated.length > 0 || partial;
+    archives === undefined ||
+    unreachable.length > 0 ||
+    relocated.length > 0 ||
+    partial ||
+    (away && !missing);
 
   const task = useWatchedTask((error) => {
     refresh();
@@ -288,7 +308,11 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
     const clearOnly = missing;
     const ok = await confirm({
       title: t("discard.restore"),
-      message: clearOnly ? t("discard.confirmClearOnly") : t("discard.confirmRestore"),
+      message: !clearOnly
+        ? t("discard.confirmRestore")
+        : away
+          ? t("discard.confirmClearAway")
+          : t("discard.confirmClearOnly"),
       confirmLabel: clearOnly ? t("discard.clearOnly") : t("discard.restore"),
     });
     if (!ok) return;
@@ -350,6 +374,12 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
             {t("discard.archivesRelocated")}
           </Alert>
         )}
+        <DiscardCloudActions
+          metadataId={item.id}
+          unsent={unsent}
+          away={away}
+          onRestoring={task.watch}
+        />
         {partial && (
           <Alert color="yellow" variant="light">
             <Stack gap={4}>
@@ -368,7 +398,7 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
               <Text size="xs" ff="monospace" truncate="end" style={{ flex: 1, minWidth: 0 }}>
                 {archive.archive_path}
               </Text>
-              {archive.state === "missing" && (
+              {archive.state === "missing" && archive.video_pack?.remote_path == null && (
                 <Badge size="xs" color="red" variant="light">
                   {t("discard.archiveMissing")}
                 </Badge>
