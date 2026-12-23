@@ -201,6 +201,19 @@ async def test_mono_series_works_pages(
 
 
 @pytest.mark.asyncio
+async def test_mono_series_works_keeps_the_pages_before_a_missing_one() -> None:
+    """只有第一页的 404 表示系列页不存在; 后面的页 404 是翻过了最后一页."""
+    missing = SourceError(FailureReason.NOT_FOUND, http_status=404)
+    crawler, _ = _html_crawler(_mono_page(1, MONO_SERIES_PAGE_SIZE, None), missing)
+    assert len(await crawler.mono_series_works("4600001")) == MONO_SERIES_PAGE_SIZE
+
+    crawler, _ = _html_crawler(missing)
+    with pytest.raises(SourceError) as exc:
+        await crawler.mono_series_works("4600001")
+    assert exc.value.reason is FailureReason.NOT_FOUND
+
+
+@pytest.mark.asyncio
 async def test_mono_series_works_request_failure_raises() -> None:
     """请求失败要抛错, 不能当成「系列没有作品」."""
     crawler, _ = _html_crawler(SourceError(FailureReason.NETWORK, detail="连不上"))
