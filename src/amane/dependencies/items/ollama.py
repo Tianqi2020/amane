@@ -20,7 +20,7 @@ from ..replacements import OLLAMA
 from .managed import ManagedProgram, folder_size
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Mapping
     from pathlib import Path
 
     from ...llm.local_service import LocalServiceManager
@@ -37,6 +37,17 @@ class _Version(BaseModel):
 
 class _Said(BaseModel):
     response: str
+
+
+def _serve(path: Path, env: Mapping[str, str]) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [str(path), "serve"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
 
 
 class Ollama(ManagedProgram):
@@ -117,15 +128,7 @@ class Ollama(ManagedProgram):
         # NOPRUNE: 两个版本共用模型文件夹, 试运行的这个不许清理里面的文件.
         env = os.environ | self._manager.start_env(settings) | {"OLLAMA_HOST": origin, "OLLAMA_NOPRUNE": "1"}
         try:
-            process = await asyncio.to_thread(
-                subprocess.Popen,
-                [str(path), "serve"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            )
+            process = await asyncio.to_thread(_serve, path, env)
         except OSError as exc:
             raise TrialError(f"新版起不来: {exc.strerror or type(exc).__name__}") from None
         try:

@@ -102,8 +102,11 @@ class Psql(Dependency):
     def wanted(self) -> bool:
         return self.hot.r18.enabled and bool(self.hot.r18.download_url)
 
+    def _find(self) -> str | None:
+        return shutil.which(self.hot.r18.psql_path)
+
     async def probe(self) -> Probe:
-        path = await asyncio.to_thread(shutil.which, self.hot.r18.psql_path)
+        path = await asyncio.to_thread(self._find)
         if path is None:
             return Probe(state=DependencyState.MISSING, detail=f"找不到 {self.hot.r18.psql_path}")
         try:
