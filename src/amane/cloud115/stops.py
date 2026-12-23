@@ -65,7 +65,9 @@ def check_rar(hot: HotSettings) -> None:
 def check_key(hot: HotSettings, kind: DiscardPackKind) -> None:
     """这种包设了密码."""
     if hot.discard.key_id_for(hot.discard.password_for(kind)) is None:
-        raise NotReady(Cloud115PauseReason.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码")
+        raise NotReady(
+            Cloud115PauseReason.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置与回收站」里填好默认密码"
+        )
 
 
 async def work_folder(repo: Repository, hot: HotSettings, data_dir: Path, name: str) -> Path:

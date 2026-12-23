@@ -74,7 +74,7 @@ LEGACY_FILES_DIRNAME = "legacy_files"
 PREVIEW_TTL_SECONDS = 3600
 PREVIEW_KEEP = 4
 
-DISABLED_MESSAGE = "「清除旧文件」没有打开: 请先到 设置 → 清除旧文件 里打开「允许清除旧文件」"
+DISABLED_MESSAGE = "「清除旧文件」没有打开: 请先到 「设置 → 弃置与回收站 → 清除旧文件」里打开「允许清除旧文件」"
 
 
 def retain_dir_for(data_dir: Path | None) -> Path | None:

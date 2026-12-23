@@ -3,7 +3,7 @@
 ``merge_raw_keep_stale`` 只能在已有快照上标 ``_stale``; 演员第一次请求某站就失败时没有快照可标, 失败只留在来源库的尝试记录里, 重试调度看不见.
 这里把这样的 (演员, 站) 记进 ``actor_site_retries`` (0 次), 确定查无此人时再销掉. 「没有快照」本身不说明问题: 查无此人同样不留快照, 必须看尝试的结果.
 
-重试次数在排任务时就加 1, 而出口全在冷却时一个请求也没发出: 这样的一次退回 (``refund_unsent``), 否则站点不通的几天里 3 次就用完, 以后不再重试.
+重试次数在排任务时就加 1, 而出口全在冷却、本机代理没开着时一个请求也没发出: 这样的一次退回 (``refund_unsent``), 否则站点不通的几天里 3 次就用完, 以后不再重试.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from ..net.anon_wall import SKIP_DETAILS_ALL
 from ..net.errors import FailureReason
+from ..net.exit_errors import proxy_was_down
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ async def refund_unsent(
         for row in outcomes
         if (site := row.site.split(":", 1)[0]) in named
         and row.outcome is SiteOutcomeKind.FAILED
-        and row.detail in UNSENT_DETAILS
+        and (row.detail in UNSENT_DETAILS or proxy_was_down(row.detail))
     }
     if unsent:
         await repo.refund_actor_site_retries(sorted(unsent))

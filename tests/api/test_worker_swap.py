@@ -509,3 +509,20 @@ async def test_genre_handler_is_wired_with_the_data_dir(
     handler = runtime.worker.handler(TaskType.GENRE_CANONICALIZE)
     assert handler is not None
     assert handler._state_dir == tmp_path / "data"  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_token_saved_at_runtime_starts_the_actor_backfill(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
+) -> None:
+    """(fork) 保存设置会重建抓取器工厂: 定时检查要用新的那个, 刚填好令牌的资料站不必重启就开始补抓."""
+    client, _, runtime = swap_client
+    assert runtime.actor_retry is not None
+    await runtime.actor_retry.tick()
+    assert "tmdb" not in await runtime.repo.site_backfill_origins()
+
+    patch = {"scraping": {"site_config": {"tmdb": {"api_token": "aaa.bbb.ccc"}}}}
+    resp = await client.patch("config", json=patch)
+    assert resp.status_code == 200, resp.text
+    await runtime.actor_retry.tick()
+    assert "tmdb" in await runtime.repo.site_backfill_origins()

@@ -6,8 +6,9 @@ import re
 from typing import TYPE_CHECKING
 
 from ..aggregate.actor_basis import LEGACY_NFO_SOURCE, is_verified
-from ..aggregate.name_strength import is_generic_name
+from ..aggregate.name_strength import is_generic_name, is_weak_name
 from ..crawlers.actor.known_person import KnownPerson
+from ..crawlers.parsing import is_same_name
 from ..enums import SiteName
 
 if TYPE_CHECKING:
@@ -24,8 +25,13 @@ def known_person_of(actor: Actor, names: Iterable[str], *, locked: Collection[st
     return KnownPerson(
         display_name=actor.name,
         birthday=_trusted_birthday(actor, locked),
-        generic_names=frozenset(n for n in names if is_generic_name(n)),
+        generic_names=frozenset(n for n in names if _is_shared_name(n, actor.name)),
     )
+
+
+def _is_shared_name(name: str, display_name: str) -> bool:
+    """同名的人多的查找名. 别名按更严的 ``is_weak_name`` 算: 两个汉字的别名 (``可憐``) 多是单写的艺名; 展示名不这样算."""
+    return is_generic_name(name) or (is_weak_name(name) and not is_same_name(name, display_name))
 
 
 def _trusted_birthday(actor: Actor, locked: Collection[str]) -> str | None:

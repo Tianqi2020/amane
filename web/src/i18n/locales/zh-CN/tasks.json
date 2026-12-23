@@ -633,7 +633,7 @@
       "listed": "账号现状: 已拥有 {{owned}}, 看过了 {{watched}}, 想要 {{wanted}}",
       "planned": "计划: 要加 {{add}}, 要撤 {{remove}}",
       "done": "完成: 加 {{added}}, 撤 {{removed}}, 失败 {{failed}}",
-      "deletedPending": "有 {{count}} 部删掉的片待你决定 (设置 > JavLibrary 同步)",
+      "deletedPending": "有 {{count}} 部删掉的片待你决定 (下载 → JavLibrary 同步)",
       "wanted": "想要清单: 新增 {{added}}, 移除 {{removed}}",
       "failures": "失败: {{value}}"
     },

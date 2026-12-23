@@ -14,6 +14,7 @@ from sqlmodel import col, select
 from ...aggregate.actor_identity import identity_key
 from ...aggregate.actor_identity_rules import GenderSignals, IdentityRules, is_virtual_work
 from ...aggregate.actor_merge import NON_ACTOR_VOTER_SITES, OFFICIAL_ACTOR_SITES
+from ...aggregate.film_name_credits import NameCredit, film_credit
 from ...aggregate.name_strength import is_generic_name, is_weak_name
 from ...aggregate.official_cast import FilmOfficialView
 from ...aggregate.official_conflict import credit_parts, judge_film
@@ -263,6 +264,62 @@ class ActorIdentityEvidenceRepoMixin(FacetDedupReviewsRepoMixin):
                 )
             )
         return actor.name, aliases, views
+
+    async def get_actor_name_credits(self, actor_id: int) -> list[NameCredit]:
+        """(fork) 库里影片对这位演员的署名 (``aggregate/film_name_credits``), 最近 ``_FILMS`` 部."""
+        async with self._session() as session:
+            films = (
+                await session.exec(
+                    select(Metadata.id, Metadata.number, Metadata.release, Metadata.title)
+                    .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                    .where(col(MetadataActor.actor_id) == actor_id)
+                    .order_by(col(Metadata.release).desc())
+                    .limit(_FILMS)
+                )
+            ).all()
+            cast: dict[int, set[int]] = {}
+            raws: dict[int, Mapping[str, Any]] = {}
+            for part in chunks([int(f[0]) for f in films if f[0] is not None]):
+                raws.update(
+                    (int(film_id), raw)
+                    for film_id, raw in (
+                        await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(part)))
+                    ).all()
+                    if film_id is not None
+                )
+                for film_id, other in (
+                    await session.exec(
+                        select(MetadataActor.metadata_id, MetadataActor.actor_id).where(
+                            col(MetadataActor.metadata_id).in_(part)
+                        )
+                    )
+                ).all():
+                    cast.setdefault(int(film_id), set()).add(int(other))
+            keys: dict[int, set[str]] = {}
+            for part in chunks(sorted({actor_id, *(a for members in cast.values() for a in members)})):
+                for owner, name in (
+                    *(await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(part)))).all(),
+                    *(
+                        await session.exec(
+                            select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(part))
+                        )
+                    ).all(),
+                ):
+                    if owner is not None:
+                        keys.setdefault(int(owner), set()).add(match_key(str(name)))
+        found = (
+            film_credit(
+                str(number),
+                release,
+                title,
+                raws.get(int(film_id)),
+                keys.get(actor_id, set()),
+                {k for a in cast.get(int(film_id), ()) if a != actor_id for k in keys.get(a, ())},
+            )
+            for film_id, number, release, title in films
+            if film_id is not None
+        )
+        return [credit for credit in found if credit is not None]
 
     async def page_official_conflicts(
         self,

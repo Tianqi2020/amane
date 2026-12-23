@@ -705,7 +705,7 @@ class AppRuntime:
                 self.repo,
                 lambda: self.config.hot,
                 lambda: self.worker.is_paused,
-                crawlers=self.factory,
+                get_crawlers=lambda: self.factory,
                 unavailable_sites=self._unavailable_sites,
             )
         self.actor_retry.start()

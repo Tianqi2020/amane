@@ -99,6 +99,8 @@ async def test_first_fetch_failure_is_retried_until_the_limit(repo: Repository) 
         (SITE, SiteOutcomeKind.FAILED, "exits_down", 1),
         (SITE, SiteOutcomeKind.FAILED, "cooldown", 1),
         (SITE, SiteOutcomeKind.FAILED, "circuit_open", 1),
+        (SITE, SiteOutcomeKind.FAILED, "proxy_down: curl: (7) Failed to connect", 1),
+        (SITE, SiteOutcomeKind.FAILED, "curl error: curl: (7) Failed to connect", 2),
         (SITE, SiteOutcomeKind.FAILED, "challenge_page", 2),  # 真的请求了
         (SITE, SiteOutcomeKind.FAILED, None, 2),
         (SITE, SiteOutcomeKind.OK, "exits_cooling", 2),
