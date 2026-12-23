@@ -135,6 +135,17 @@ def test_given_name_token_drops_a_leading_particle() -> None:
     """GVH-435 型: 「元モデルのひかるの」整串是平假名, 演员读音别名「こんのひかる」以「のひかる」结尾; 名是「ひかる」(「紺野ひかる」里前面是汉字)."""
     names = ["紺野ひかる", "こんのひかる"]
     assert given_name_tokens(names, "元モデルのひかるの美脚。") == ["ひかる"]
+
+
+@pytest.mark.parametrize(
+    ("alias", "text", "expected"),
+    [
+        ("めるちゃん", "このビデオはちゃんと約束を守って撮影した。", []),  # 「ちゃんと」这个词, 不是别名的结尾
+        ("ちーちゃん", "大好きなちゃんねる。", []),
+    ],
+)
+def test_honorific_at_the_end_of_an_alias_is_not_a_given_name(alias: str, text: str, expected: list[str]) -> None:
+    assert given_name_tokens([alias], text) == expected
     # 名本身以「の」开头: 「のぞみ」在「希崎のぞみ」里前面是汉字, 胜过去掉「の」的「ぞみ」
     assert given_name_tokens(["希崎のぞみ", "きさきのぞみ"], "モデルのぞみは笑う。") == ["のぞみ"]
 
