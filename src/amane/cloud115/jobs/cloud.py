@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from ...db.repos.cloud115 import FileRow
     from ...db.repository import Repository
     from ..api import Entry
-    from ..cloud_download.api import CloudTask
+    from ..cloud_download.api import CloudDownloadApi, CloudTask
     from ..cloud_download.board import CloudTaskBoard
     from ..cloud_download.links import LinkSet
     from ..connection import Connection
@@ -127,7 +127,7 @@ class _CloudDownload:
         return fresh
 
     async def _submit(self) -> None:
-        """交下一组. 交到一半断了再来一次时, 115 会说已有同一个任务, 接着用."""
+        """交下一组. 上次交完没来得及记下的, 115 会说已有同一个任务, 接着用, 也算我们交的."""
         links = await self._next()
         await self._check_limits(links)
         repeated = self._state.current == links.key
@@ -144,12 +144,19 @@ class _CloudDownload:
             folder_id = await cloud_folder(self._ctx, self._folder)
         try:
             added = await self._cloud.add(links.urls, folder_id)
-        except Rejected as exc:
-            raise JobTrouble(Cloud115JobProblem.REJECTED, str(exc)) from None
+        except Rejected:
+            await self._save(current=None)
+            raise
         self._ctx.board.forget()
         if any(link.code in _VERIFY_CODES for link in added):
+            await self._save(current=None)
             raise Throttled("115 要先验证账号: 到 115 网页上手动加一次云下载, 按提示验证", code=911)
-        ours = [link.info_hash for link in added if link.outcome is AddOutcome.ADDED or repeated]
+        earlier = await self._earlier()
+        ours = [
+            link.info_hash
+            for link in added
+            if link.outcome is AddOutcome.ADDED or repeated or link.info_hash in earlier
+        ]
         hashes = [link.info_hash for link in added]
         if any(value is None for value in hashes):
             known = await self._by_content(links)
@@ -163,11 +170,17 @@ class _CloudDownload:
         )
         if any(link.outcome is AddOutcome.NO_QUOTA for link in added):
             await self._drop_tasks()
+            await self._save(current=None)
             raise JobTrouble(Cloud115JobProblem.NO_QUOTA, "这个月的云下载配额用完了")
         refused = next((link for link in added if link.outcome not in accepted), None)
         if refused is not None or None in hashes:
             raise _NoFilm((refused.message if refused is not None else "") or "115 不收这个链接")
         logger.info("cloud115 cloud download submitted", job=self._job_id, links=len(links.urls))
+
+    async def _earlier(self) -> set[str]:
+        """这部片以前云下载时我们交过的任务."""
+        done = await self._repo.cloud115_done_jobs(self._job.match_key, Cloud115JobKind.CLOUD)
+        return {value for job in done if (cloud := plan_of(job).cloud) is not None for value in cloud.ours}
 
     async def _by_content(self, links: LinkSet) -> dict[str, str]:
         """115 说已有同一个任务却没给编号时, 按链接在列表里找."""
@@ -193,9 +206,7 @@ class _CloudDownload:
             )
 
     async def _drop_tasks(self) -> None:
-        if self._state.ours:
-            await self._cloud.cancel(self._state.ours)
-            self._ctx.board.forget()
+        await _cancel(self._cloud, self._state.ours, self._ctx.board)
         await self._save(hashes=[], ours=[])
 
     async def _give_up(self, reason: str) -> None:
@@ -321,14 +332,23 @@ class _CloudDownload:
             await self._repo.cloud115_add_job(fetch_job(self._job, self._plan))
 
 
+async def _cancel(cloud: CloudDownloadApi, info_hashes: Sequence[str], board: CloudTaskBoard) -> None:
+    if not info_hashes:
+        return
+    try:
+        await cloud.cancel(info_hashes)
+    except Rejected as exc:  # 多半是用户已经在 115 上删了
+        logger.warning("cloud115 cloud download cancel refused", error=str(exc))
+    board.forget()
+
+
 async def drop_canceled(repo: Repository, connection: Connection, board: CloudTaskBoard) -> None:
     """用户取消了的, 把我们交给 115 的任务也取消. 已经下到的文件留着."""
     for job in await repo.cloud115_unfinished_cancels():
         assert job.id is not None
         plan = plan_of(job)
-        if plan.cloud is not None and plan.cloud.ours:
-            await connection.cloud.cancel(plan.cloud.ours)
-            board.forget()
+        if plan.cloud is not None:
+            await _cancel(connection.cloud, plan.cloud.ours, board)
             plan.cloud = plan.cloud.model_copy(update={"hashes": [], "ours": []})
         await repo.cloud115_change_job(job.id, plan=plan.model_dump(mode="json"), problem=None, detail=None)
 

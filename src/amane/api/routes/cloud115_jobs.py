@@ -341,14 +341,7 @@ async def cloud115_jobs_cloud(
             skipped.append(Cloud115CloudSkipped(number=number, reason=Cloud115CloudSkip.NO_LINKS))
         else:
             film = await repo.get_metadata_by_number(number)
-            await service.add(
-                Cloud115Job(
-                    kind=Cloud115JobKind.CLOUD,
-                    number=number,
-                    match_key=match_key(number),
-                    metadata_id=film.id if film is not None else None,
-                )
-            )
+            await service.add_download(number, film.id if film is not None else None)
             queued += 1
     return Cloud115CloudQueued(queued=queued, skipped=skipped)
 

@@ -214,6 +214,19 @@ class JobService:
             )
         )
 
+    async def add_download(self, number: str, metadata_id: int | None) -> Cloud115Job:
+        """论坛找到的链接交给 115. 已经在做的不动它的进度, 有问题停着的再试."""
+        key = match_key(number)
+        live = (await self._repo.cloud115_live_jobs([key])).get(key, [])
+        running = next((job for job in live if job.kind == Cloud115JobKind.CLOUD), None)
+        if running is None or running.id is None:
+            return await self.add(
+                Cloud115Job(kind=Cloud115JobKind.CLOUD, number=number, match_key=key, metadata_id=metadata_id)
+            )
+        if running.status == Cloud115JobStatus.PROBLEM:
+            await self.retry(running.id)
+        return running
+
     async def pause(self) -> None:
         await self._repo.cloud115_set_job_state(paused=True)
         self._clear_alert()

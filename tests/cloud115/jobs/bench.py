@@ -113,9 +113,7 @@ class JobBench:
         return await self.settled(await self.queue_download(number))
 
     async def queue_download(self, number: str) -> Cloud115Job:
-        return await self.service.add(
-            Cloud115Job(kind=Cloud115JobKind.CLOUD, number=number, match_key=match_key(number))
-        )
+        return await self.service.add_download(number, None)
 
     async def settled(self, job: Cloud115Job) -> Cloud115Job:
         assert job.id is not None

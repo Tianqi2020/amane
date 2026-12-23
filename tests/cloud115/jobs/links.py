@@ -6,6 +6,7 @@ import hashlib
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from amane.cloud115.api import Rejected
 from amane.cloud115.cloud_download.api import (
     AddedLink,
     AddOutcome,
@@ -100,4 +101,6 @@ class FakeLinks:
 
     async def cancel(self, info_hashes: Sequence[str]) -> None:
         self.canceled += info_hashes
+        if not self.tasks.keys() & set(info_hashes):
+            raise Rejected("没有这个任务")
         self.tasks = {key: task for key, task in self.tasks.items() if key not in info_hashes}

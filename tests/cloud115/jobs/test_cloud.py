@@ -226,6 +226,54 @@ async def test_a_task_already_on_115_is_used_but_never_canceled(bench: JobBench)
     assert [url for (url,) in bench.links.added] == [mine, good]
 
 
+async def test_asking_again_keeps_the_progress(bench: JobBench) -> None:
+    slow = magnet("slow")
+    bench.links.slow.add(content_key(slow))
+    await bench.post("ABC-123", "ABC-123", (M, slow))
+    await bench.scan()
+    job = await bench.download("ABC-123")
+
+    again = await bench.download("ABC-123")
+
+    assert (again.id, again.status, len(bench.links.added)) == (job.id, Cloud115JobStatus.WAITING, 1)
+
+
+async def test_a_film_deleted_from_115_can_be_downloaded_again(bench: JobBench) -> None:
+    url = bench.links.seed(magnet("a"), FILM)
+    await bench.post("ABC-123", "ABC-123", (M, url))
+    await bench.scan()
+    await bench.download("ABC-123")
+    await _fetched(bench)
+    await bench.cloud.delete(next(node.id for node in bench.cloud.nodes.values() if node.name == "ABC-123"))
+
+    failed = await bench.download("ABC-123")
+    assert failed.problem == Cloud115JobProblem.LINKS_FAILED
+    assert bench.links.canceled == [content_key(url)]  # 上次是我们交的, 能取消
+
+    assert (await bench.download("ABC-123")).status == Cloud115JobStatus.DONE
+    assert f"{FOLDER}/ABC-123/ABC-123.mp4" in bench.on_cloud()
+
+
+@pytest.mark.parametrize(("code", "problem"), [(10010, Cloud115JobProblem.NO_QUOTA), (911, None)])
+async def test_what_the_next_link_cannot_fix_stops(
+    bench: JobBench, code: int, problem: Cloud115JobProblem | None
+) -> None:
+    """配额用完、要先验证账号: 换一个帖子也没用."""
+    url = magnet("a")
+    outcome = AddOutcome.NO_QUOTA if code == 10010 else AddOutcome.REFUSED
+    bench.links.outcomes[content_key(url)] = AddedLink(url, outcome, None, "不行", code)
+    await bench.post("ABC-123", "ABC-123 4K", (M, url))
+    await bench.post("ABC-123", "ABC-123 720p", (M, magnet("b")))
+    await bench.scan()
+
+    job = await bench.download("ABC-123")
+
+    assert job.problem == problem and bench.links.added == [(url,)]
+    assert (await bench.repo.cloud115_job_state()).paused == (problem is None)
+    cloud = plan_of(job).cloud
+    assert cloud is not None and (cloud.current, cloud.tried) == (None, [])
+
+
 @pytest.mark.parametrize(
     ("left", "space", "problem"),
     [
