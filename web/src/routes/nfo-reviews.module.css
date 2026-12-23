@@ -40,6 +40,12 @@
 .side .groupTabs {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+}
+
+/* 名称靠左, 数字靠右: 竖排时居中的名称参差不齐. */
+.side [role="tab"] > span:not([data-position]) {
+  text-align: start;
 }
 
 .content {

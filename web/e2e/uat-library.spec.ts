@@ -8,7 +8,7 @@ import { toSearch } from "./support/search";
 /** UAT · 片库: 找片、收藏、批量弃置、默认视图. 会改数据, 用自己的后端. */
 test.use({ dataGroup: "uat-library" });
 
-const searchBox = (page: Page) => page.locator("main").getByPlaceholder("搜索番号、标题…");
+const searchBox = (page: Page) => page.locator("main").getByPlaceholder("搜索番号、标题、演员…");
 /** 海报卡片上的番号. */
 const cardNumbers = (page: Page) =>
   page

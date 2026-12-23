@@ -10,27 +10,25 @@
 |----|------|---------|-------------|
 | **Browse** | `/` | `routes/index.tsx` | `components/agent/` (`agent-home.tsx` 为对话主体), `lib/agent/` |
 | **Browse** | `/meta` | `routes/meta.tsx` + `meta.index.tsx` | `components/media/` (`poster-grid` / `meta-table` / `facet-filter-controls`), `lib/media/browse.ts` |
-| **Browse** | `/meta/$metadataId` | `routes/meta.$metadataId.tsx` | `components/media/playback-panel.tsx` → `playback-player.tsx`, `comment-section.tsx` → `comment-body.tsx`, `components/markdown/`, `lib/media/comment-markdown.ts`, `lib/media/metadata-fields.ts`, `components/media/field-lock.tsx` |
+| **Browse** | `/meta/$metadataId` | `routes/meta.$metadataId.tsx` | `components/media/playback-panel.tsx` → `playback-player.tsx`, `comment-section.tsx` → `comment-body.tsx`, `components/markdown/`, `lib/media/comment-markdown.ts`, `lib/media/metadata-fields.ts`, `components/media/field-lock.tsx`; (fork) 下半部的三个页签 `components/metadata/detail-tabs.tsx`, 页头「更多」`film-more-menu.tsx` |
 | **Browse** | `/actors` | `routes/actors.tsx` + `actors.index.tsx` | `components/media/actor-grid.tsx` / `actor-table.tsx`, `lib/actors/browse.ts` |
 | **Browse** | `/actors/$actorId` | `routes/actors.$actorId.tsx` | `components/media/actor-card.tsx` / `actor-edit-dialog.tsx` / `field-lock.tsx`, `lib/actors/fields.ts`, `hooks/use-facet-identity-actions.tsx` |
 | **Browse** | `/catalog/...` | `routes/catalog.tsx` + `catalog.index.tsx` + `catalog.$kind.tsx` + `catalog.$kind_.$facetId.tsx` | `components/media/catalog-facet-table.tsx`, `facet-rules-panel.tsx`; 「查找重复」`components/metadata/facet-dedup-button.tsx` (分类页与演员页共用) |
 | **Browse** | `/saved-queries` | `routes/saved-queries.index.tsx` | `components/saved-query/`, `lib/saved-query/` |
 | **Browse** | `/saved-queries/$queryId` | `routes/saved-queries.$queryId.tsx` | `components/saved-query/`, `lib/saved-query/` |
-| **Process** | `/libraries` | `routes/libraries.tsx` + `libraries.index.tsx` | `components/library/library-form.tsx` |
-| **Process** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
-| **Process** | `/cloud115` | `routes/cloud115.tsx` | (fork) `components/cloud115/` (见 [cloud115.md](cloud115.md)) |
-| **System** | `/plugins` | `routes/plugins.tsx` | `components/plugins/`, `components/path-picker/` |
+| **Files** | `/libraries` | `routes/libraries.tsx` + `libraries.index.tsx` | `components/library/library-form.tsx` |
+| **Files** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
+| **Files** | `/cloud115` | `routes/cloud115.tsx` | (fork) `components/cloud115/` (见 [cloud115.md](cloud115.md)) |
 | **Fetch** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
 | **Fetch** | `/feeds` | `routes/feeds.tsx` (页头与「阅读 / 订阅源」切换) + `feeds.index.tsx` | `components/feeds/feed-reader.tsx` / `feed-sidebar.tsx`, `lib/feeds/` |
 | **Fetch** | `/forum-links` | `routes/forum-links.tsx` | 分页 (`?tab=`): 链接、追踪列表、下载列表 (`components/forum/`, 见 [forum-download.md](forum-download.md)), JavLibrary 同步 (`components/javlibrary-sync/`) |
-| **Process** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`) |
-| **Fetch** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览 / 订阅 (共用 `series-filter-bar.tsx` 与 `lib/series-list-filter.ts`: 搜索、种类多选、缺口 / 订阅 / 新片 / 出错筛选都存进地址, 查询、排序、分页在 `GET /series-catalogs` 接口层, 详情页靠 `from` 返回原状态); 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
-| **Process** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 「待处理」: 分页 (`?tab=`) 按要定的是什么分组 (`TAB_GROUPS`; `components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
-| **System** | `/system` | `routes/system.tsx` | 分页: 连接与网络 (`components/connections/` 各站、密钥、本机服务能不能用; `components/network-check/`, `hooks/use-network-check.ts` 各来源连不连得上)、日志 (`components/log/logs-page.tsx`, `stores/logs.ts`; 等级按钮是「显示哪些等级」, 默认信息及以上, `lib/log-levels.ts` / `lib/log-filter.ts`) |
-| **System** | `/data` | `routes/data.tsx` | 分页: 占用与清理 (`components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求)、回收站 (`components/data-usage/trash-panel.tsx`: 按库看旧图片与整理后的旧文件)、来源追溯 (`components/lineage/lineage-panel.tsx`, 查询条件也在地址里, 参数定义由该组件导出、数据页并入自己的 search, 切换分页只留 `tab`)、离线重算 (`components/lineage/recompute-panel.tsx`) |
-| **System** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
+| **Progress** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`) |
+| **Browse** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览 / 订阅 (共用 `series-filter-bar.tsx` 与 `lib/series-list-filter.ts`: 搜索、种类多选、缺口 / 订阅 / 新片 / 出错筛选都存进地址, 查询、排序、分页在 `GET /series-catalogs` 接口层, 详情页靠 `from` 返回原状态); 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
+| **Progress** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 「待处理」: 分页 (`?tab=`) 按要定的是什么分组 (`TAB_GROUPS`; `components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
+| **Program** | `/data` | `routes/data.tsx` | 分页: 占用与清理 (`components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求)、回收站 (`components/data-usage/trash-panel.tsx`: 按库看旧图片与整理后的旧文件)、来源追溯 (`components/lineage/lineage-panel.tsx`, 查询条件也在地址里, 参数定义由该组件导出、数据页并入自己的 search, 切换分页只留 `tab`)、离线重算 (`components/lineage/recompute-panel.tsx`)、日志 (`components/log/logs-page.tsx`, `stores/logs.ts`; 等级按钮是「显示哪些等级」, 默认信息及以上, `lib/log-levels.ts` / `lib/log-filter.ts`) |
+| **Program** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts`; 账号与密钥页 (`components/connections/` 各站、密钥、本机服务能不能用)、代理与网络页的网络检测 (`components/network-check/`, `hooks/use-network-check.ts`)、插件页 (`components/plugins/`, `components/path-picker/`) |
 
-弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选 (选项名「都显示 / 只显示弃置 / 不显示弃置」, 对应不传 / `true` / `false`, 存在 URL 搜索参数里, 默认都显示).
+弃置 (`components/metadata/discard.tsx`): 详情页「更多」里的「弃置」与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选 (选项名「都显示 / 只显示弃置 / 不显示弃置」, 对应不传 / `true` / `false`, 存在 URL 搜索参数里, 默认都显示).
 
 测试模式卡片 (`components/test-mode/test-mode-card.tsx`) 由 `routes/settings.tsx` 插在 `test_mode` 一节表单之上, 顶栏标记在 `app-shell.tsx` (读配置查询, 不轮询状态接口; 状态接口会扫描存放处, 只由卡片使用 `hooks/use-test-mode.ts`); 撤回结果在任务面板里列出跳过 / 失败项.
 

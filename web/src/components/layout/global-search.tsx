@@ -70,7 +70,8 @@ export function GlobalSearch({ pages }: { pages: readonly PageEntry[] }) {
           pos="absolute"
           inset={0}
           h={APP_SHELL_HEADER_HEIGHT}
-          style={{ zIndex: 1 }}
+          // 顶栏铃铛的数字角标自带 app 层级, 要盖住它
+          style={{ zIndex: "calc(var(--mantine-z-index-app) + 1)" }}
           data-testid="mobile-search"
         >
           <Box style={{ flex: 1, minWidth: 0 }}>

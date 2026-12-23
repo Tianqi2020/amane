@@ -516,7 +516,7 @@ function MetaIndexPage() {
       actions={<ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />}
       viewSwitch={
         // (fork) 视图切换右边是收藏按钮
-        <Group gap="sm" wrap="nowrap">
+        <Group gap={narrowViewport ? "xs" : "sm"} wrap={narrowViewport ? "wrap" : "nowrap"}>
           <EnumToggle
             options={VIEW_OPTIONS}
             value={search.view}

@@ -380,6 +380,7 @@ function NfoReviewsPage() {
       {/* (fork) 宽屏时分页按组竖排在左侧, 11 个一眼看全; 放不下时收成一行横向滚动. */}
       <Tabs
         orientation={narrow ? "horizontal" : "vertical"}
+        variant={narrow ? "default" : "pills"}
         value={tab}
         onChange={(v) => {
           const next = TABS.find((x) => x === v);

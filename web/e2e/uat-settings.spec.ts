@@ -115,7 +115,9 @@ test("依赖项: 三个页签都能用, 自动更新与间隔保存后仍在", a
   await open(page, "dependencies");
   const tab = (name: string) => page.getByRole("tab", { name });
   await expect(tab("状态")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByText("WinRAR", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("tabpanel", { name: "状态" }).getByText("WinRAR", { exact: true }),
+  ).toBeVisible();
 
   await tab("设置").click();
   await field(page, "dependencies.check_every_days").fill("3");
@@ -127,12 +129,10 @@ test("依赖项: 三个页签都能用, 自动更新与间隔保存后仍在", a
   await expect(ollama).toBeChecked();
 
   await field(page, "dependencies.check_every_days").fill("5");
-  await tab("日志").click(); // 换页签会卸载表单: 没保存先问
-  await page
-    .getByRole("dialog", { name: "有未保存的更改" })
-    .getByRole("button", { name: "离开, 不保存" })
-    .click();
+  await tab("日志").click();
   await expect(page.getByText("操作记录", { exact: true })).toBeVisible();
+  await tab("设置").click();
+  await expect(field(page, "dependencies.check_every_days"), "换页签不丢没保存的值").toHaveValue("5");
 });
 
 test.describe("没保存就离开", () => {
