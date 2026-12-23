@@ -14,7 +14,7 @@ from amane.cloud115.api import Rejected, Throttled, Unreachable
 from amane.cloud115.apply import Applier
 from amane.cloud115.classify import Classifier
 from amane.cloud115.plan import Cloud115PlanKind
-from amane.cloud115.repack.inspect import MANIFEST_NAME, MD5_NAME, MEDIA_NAME
+from amane.cloud115.repack.inspect import MANIFEST_NAME, MD5_NAME
 from amane.cloud115.repack.records import contents_of
 from amane.cloud115.repack.table import refresh_originals
 from amane.cloud115.scope import Scope
@@ -25,7 +25,7 @@ from amane.db.holds import ProcessingHeld
 from amane.db.models import Metadata
 from amane.db.repos.processing_holds import HoldEntry
 from amane.handlers.cloud115 import current_plan
-from amane.library.pack_io import SUMS_NAME
+from amane.library.pack_io import MEDIA_NAME, SUMS_NAME
 
 from .bench import CONFIG, KEY, TARGET, VIDEO, Bench, archive
 

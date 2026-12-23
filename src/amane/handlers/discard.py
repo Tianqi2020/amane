@@ -27,7 +27,7 @@ from ..javlibrary_sync.codes import number_key
 from ..library import discard as files
 from ..library.discard_pack import pack_stems, pack_tool
 from ..library.outputs import output_owner
-from ..library.pack_io import verify_unchanged
+from ..library.pack_io import MEDIA_NAME, verify_unchanged
 from ..library.pack_locate import recorded_name
 from ..library.rar import RarError, RarTool, locate_rar
 from ..media.discard_data import discard_film_resources, restore_film_resources
@@ -36,6 +36,7 @@ from ..media.movie_nfo import MirrorOutcome
 from ..media.nfo import hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..media.packs import Packed, PackJob, in_thread, pack_files, withdraw_packs
+from ..media.video_probe import media_report
 from ..organize.subtitles import discover_subtitles
 from ..parsing.file_info import parse_file_info
 from ..utils.threads import existing_disk_path
@@ -284,16 +285,20 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             await self.report_progress(index, len(plans), video.name)
             logger.info("discard packing", video=str(video), archive=str(job.path))
 
+        reports = [await asyncio.to_thread(media_report, plan.source.video, plan.source.video.name) for plan in plans]
         jobs = [
             PackJob(
                 kind=DiscardPackKind.VIDEO,
                 path=plan.archive,
-                members=tuple((member.name, member) for member in plan.source.members),
+                members=(
+                    *((member.name, member) for member in plan.source.members),
+                    *([(MEDIA_NAME, f"{report}\n".encode())] if report is not None else []),
+                ),
                 number=metadata.number,
                 variant=metadata.variant,
                 root=archive_root,
             )
-            for plan in plans
+            for plan, report in zip(plans, reports, strict=True)
         ]
         return await pack_files(
             self._repo,

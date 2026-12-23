@@ -3,7 +3,7 @@
 写: ``draft_pack`` -> ``write_draft`` (打到同目录临时名并核对) -> ``place_drafts`` (一起改成正式名, 绝不覆盖); 任何时候都能
 ``drop_drafts`` 撤掉. 源文件始终不动. 每个包里都带一份 ``SHA1SUMS``, 每行 ``<SHA-1 大写> <字节数> <包内文件名>`` (UTF-8, LF);
 解的时候 (``extract_pack``) 按它逐个核对内容再删掉它; 早于这份清单的旧包照旧只靠 ``rar t``, 是不是旧包由调用方按登记说
-(``require_sums``). 弃置的包只平铺文件; 给了 ``PackDraft.tree`` 的 (网盘原档) 带子文件夹, ``extract_pack`` 还不会解. 出错抛 ``RarError`` (取消时是 ``RarCancelled``) 或 ``OSError``, 信息里没有密码.
+(``require_sums``). 弃置的包只平铺文件; 给了 ``PackDraft.tree`` 的 (网盘原档) 带子文件夹, 解的时候照原样恢复. 出错抛 ``RarError`` (取消时是 ``RarCancelled``) 或 ``OSError``, 信息里没有密码.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 SUMS_NAME = "SHA1SUMS"
+MEDIA_NAME = "amane-mediainfo.txt"
+"""各个视频的媒体信息: 不解开整个视频就能知道编码、码率、帧率与音轨."""
 type PackMember = tuple[str, bytes | Path]
 """``(包内文件名, 内容或来源文件)``."""
 
@@ -350,7 +352,7 @@ def extract_pack(
 
 
 def extract_checked(archive: Path, dest: Path, tool: RarTool, *, require_sums: bool, cancel: threading.Event) -> None:
-    """解到空目录 ``dest`` 并核对: 解出来的恰好是 ``SHA1SUMS`` 列的文件, 大小与 SHA-1 都对得上, 然后删掉这份清单 (不会被放回
+    """解到空目录 ``dest`` 并核对: 解出来的恰好是 ``SHA1SUMS`` 列的文件 (带文件夹的按包内路径比), 大小与 SHA-1 都对得上, 然后删掉这份清单 (不会被放回
     媒体库). 对不上抛 ``RarError``, ``dest`` 由调用方清.
 
     ``require_sums``: 这个包该有清单 (登记里有 SHA-1 的, ``PackFile.has_sums``), 没有就报错; 为假时没有清单的旧包不核对.
@@ -362,12 +364,13 @@ def extract_checked(archive: Path, dest: Path, tool: RarTool, *, require_sums: b
             raise RarError(f"包里没有 {SUMS_NAME}, 这个包应该带着它 (登记过 SHA-1 的包都有), 内容可能被换过")
         return
     expected = parse_sums(listing.read_bytes())
-    children = [child for child in dest.iterdir() if child.name != SUMS_NAME]
-    if odd := sorted(child.name for child in children if child.is_symlink() or not child.is_file()):
-        raise RarError(f"解出了子文件夹或链接, 与 {SUMS_NAME} 不符: {odd}")
-    found = {nfc(child.name): child for child in children}
-    if len(children) != len(expected) or found.keys() != expected.keys():
-        names = sorted(child.name for child in children)
+    children = [child for child in dest.rglob("*") if child != listing]
+    if odd := sorted(str(child.relative_to(dest)) for child in children if not _plain(child)):
+        raise RarError(f"解出了链接或空文件夹, 与 {SUMS_NAME} 不符: {odd}")
+    extracted = [(child.relative_to(dest).as_posix(), child) for child in children if child.is_file()]
+    found = {nfc(name): child for name, child in extracted}
+    if len(extracted) != len(expected) or found.keys() != expected.keys():
+        names = sorted(name for name, _ in extracted)
         raise RarError(f"解压内容与 {SUMS_NAME} 不符: 应有 {sorted(expected)}, 实有 {names}")
     for name, entry in expected.items():
         actual = _digest(found[name], cancel)
@@ -375,6 +378,10 @@ def extract_checked(archive: Path, dest: Path, tool: RarTool, *, require_sums: b
             what = f"字节数 {actual.size} 不是 {entry.size}" if actual.size != entry.size else "SHA-1 对不上"
             raise RarError(f"解出的 {name} 与 {SUMS_NAME} 不符: {what}")
     listing.unlink()
+
+
+def _plain(path: Path) -> bool:
+    return not path.is_symlink() and (path.is_file() or (path.is_dir() and any(path.iterdir())))
 
 
 def read_member(archive: Path, name: str, tool: RarTool) -> bytes:

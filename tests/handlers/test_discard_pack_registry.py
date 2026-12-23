@@ -23,6 +23,7 @@ from amane.handlers import (
     DiscardRestoreHandler,
     DiscardRestorePayload,
 )
+from amane.library.pack_io import MEDIA_NAME
 from amane.media.discard_data import discard_film_resources
 from amane.media.discard_internal import restore_pending_internal
 from tests.handlers.test_discard import VIDEO, _make
@@ -239,6 +240,28 @@ async def test_packs_fetched_from_115_restore_from_any_subfolder_of_the_new_root
     assert case.videos[0].read_bytes() == VIDEO
     assert all(paths[url].read_bytes() == data for url, data in FILES.items())
     assert {p.state for p in await repo.list_discard_packs()} == {"active"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_media_info_goes_along_in_the_video_pack_only(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, fake_rar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("amane.handlers.discard.media_report", lambda _path, shown: f"{shown}\nHEVC 1920x1080")
+    case, _, _ = await _film(repo, resource_store, tmp_path, fake_rar, password="pw-1")
+    before = {path.name for path in case.folder.iterdir()}
+    assert (await _discard(case, resource_store).handle(case.payload())).success is True
+
+    record = DiscardRecord.model_validate((await case.refreshed()).discard)
+    archive = record.archives[0]
+    assert MEDIA_NAME not in [Path(member.path).name for member in archive.members]
+    packed = json.loads(Path(archive.archive_path).read_text(encoding="utf-8"))["files"]
+    assert bytes.fromhex(packed[MEDIA_NAME]).decode() == "ABC-123.mp4\nHEVC 1920x1080\n"
+    _bring_back(case, tmp_path, "Amane")
+    back = await _restore(case, resource_store)
+
+    assert back.success is True, back.error
+    assert case.videos[0].read_bytes() == VIDEO
+    assert before <= {path.name for path in case.folder.iterdir()} and not (case.folder / MEDIA_NAME).exists()
 
 
 def _other_film(pack: Path) -> None:

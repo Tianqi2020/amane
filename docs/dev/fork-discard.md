@@ -8,7 +8,7 @@
 
 **补写** (`handlers/discard_data_pack.py`) 只补没有记录过的包. 弃置记录里写着、本机却没有的 `.data` / `.internal` 多半传走了: 跳过并写进任务结果, 登记不动, 本机剩下的缓存文件留着 (本机往往只剩零星几个文件, 同名再写一个残包, 上传时会盖掉 115 上完整的那个). `.internal` 各份内容相同, 有一份不在本机就整部跳过.
 
-**`SHA1SUMS`**: 每个包里都有一份, 每行 `<SHA-1 大写> <字节数> <包内文件名>` (UTF-8, LF). 打包前每个源文件读一遍算出 (rar 打包时自己还要读一遍). 解包时按它核对每个文件的大小与 SHA-1, 不符就报错, 核对完删掉, 不放回媒体库. 登记里有 `sha1` 的都是带清单的新包, 清单不见了就报错; 登记里没有 `sha1` 的旧包可以没有清单, 那时只有 `rar t`.
+**`SHA1SUMS`**: 每个包里都有一份, 每行 `<SHA-1 大写> <字节数> <包内路径>` (UTF-8, LF). 视频包另附媒体信息 (`library/pack_io.py::MEDIA_NAME`, 读不出时没有), 不进弃置记录, 找包与还原时忽略. 打包前每个源文件读一遍算出 (rar 打包时自己还要读一遍). 解包时按它核对每个文件的大小与 SHA-1, 不符就报错, 核对完删掉, 不放回媒体库. 登记里有 `sha1` 的都是带清单的新包, 清单不见了就报错; 登记里没有 `sha1` 的旧包可以没有清单, 那时只有 `rar t`.
 
 ## 钥匙与包登记
 
@@ -72,7 +72,7 @@ files = await unpack(
 
 - `pack_files` 选钥匙、占住登记、打包加密 (带 `SHA1SUMS`)、核对、算包的 SHA-1、转成正式登记; 一批全成或全撤. 返回 `Packed` (路径、钥匙编号、指纹、大小与 SHA-1). 抛 `RarError`、`OSError` (位置被占是 `FileExistsError`)、`asyncio.CancelledError`; 抛出时写出的包、新建的目录和占住的登记都已撤掉. 源文件不动、不删.
 - `register=False` 时登记停在 `writing`, 由调用方在自己的事务里转正; 之后的步骤失败时调 `withdraw_packs`.
-- `check_pack` 只测包并列出文件; `unpack` 测包、解到空目录并核对. 两者按 `key_id`、再按 `password_id` 找密码, 都为 `None` 即没加密的旧包; 失败抛 `RarError`. `unpack` 的 `require_sums` 必填: 登记行有 `sha1` 传真 (没有 `SHA1SUMS` 就报错), 没有登记或 `sha1` 为空的旧包传假. 有清单而解出了子文件夹也是 `RarError`; `check_pack` 不解开, 不核对清单.
+- `check_pack` 只测包并列出文件; `unpack` 测包、解到空目录并核对. 两者按 `key_id`、再按 `password_id` 找密码, 都为 `None` 即没加密的旧包; 失败抛 `RarError`. `unpack` 的 `require_sums` 必填: 登记行有 `sha1` 传真 (没有 `SHA1SUMS` 就报错), 没有登记或 `sha1` 为空的旧包传假. `check_pack` 不解开, 不核对清单.
 - 用它打包的新任务类型要加进 `DELETE /discard/keys/{id}` 检查的在跑任务里 (`api/routes/discard_keys.py`), 免得选好钥匙到占住登记之间钥匙被删.
 
 ## 退役、导出与导入

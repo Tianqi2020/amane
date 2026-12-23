@@ -161,11 +161,14 @@ class Versions:
         return None
 
     def is_transcoded(self, path: str) -> bool:
-        """在标明「转码后」的文件夹里, 或在转码后的版本文件夹里."""
+        """在标明「转码后」的文件夹里, 或在转码后的版本文件夹里 (来源待定的只叫 ``TRANSCODED_LABEL``)."""
         folders = path.split("/")[1:-1]
         if any(self._rules.get("/" + "/".join(folders[: i + 1]), ("", False))[1] for i in range(len(folders))):
             return True
-        return bool(folders) and self._folders.get(folders[-1].casefold(), (None, False))[1]
+        if not folders:
+            return False
+        last = folders[-1].casefold()
+        return last == TRANSCODED_LABEL.casefold() or self._folders.get(last, (None, False))[1]
 
     def resolve(self, path: str, picked: str | None = None) -> Version | None:
         """``path`` (归档前的完整路径) 上的文件属于哪个版本; 定不了为空."""

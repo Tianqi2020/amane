@@ -28,6 +28,7 @@ from ...db.cloud115_models import (
 )
 from ...db.holds import ProcessingHeld, paths_touch_holds
 from ...db.repos.cloud115 import FileRow
+from ...library.pack_io import MEDIA_NAME
 from ...library.rar import RarError, locate_rar
 from ...media.packs import PackJob, in_thread, pack_files
 from ...parsing import frame_rate_label
@@ -44,7 +45,6 @@ from .budget import space_needed
 from .inspect import (
     MANIFEST_NAME,
     MD5_NAME,
-    MEDIA_NAME,
     Findings,
     OriginalTrouble,
     check_duration,
