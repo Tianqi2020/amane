@@ -116,9 +116,15 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
               ? t("fetchFolder.unset")
               : t("fetchFolder.now", { folder: status.fetch_folder })}
           </Text>
-          <Button size="compact-xs" variant="light" onClick={() => setChoosing("fetch")}>
-            {t(status.fetch_folder === "" ? "fetchFolder.choose" : "fetchFolder.change")}
-          </Button>
+          {status.fetch_folder === "" ? (
+            <Button size="xs" onClick={() => setChoosing("fetch")}>
+              {t("fetchFolder.choose")}
+            </Button>
+          ) : (
+            <Button size="compact-xs" variant="light" onClick={() => setChoosing("fetch")}>
+              {t("fetchFolder.change")}
+            </Button>
+          )}
         </Group>
         <Staying
           left={left.data}

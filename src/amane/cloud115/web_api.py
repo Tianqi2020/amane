@@ -13,10 +13,11 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import structlog
 from curl_cffi.requests import AsyncSession
-from curl_cffi.requests.exceptions import RequestException
+from curl_cffi.requests.exceptions import RequestException, Timeout
 
 from .api import (
     ROOT_ID,
@@ -240,6 +241,13 @@ class RawReply:
         return check(body, status=self.status)
 
 
+def offline(exc: RequestException, url: str) -> Unreachable:
+    """写明哪个主机、断在连接时还是等应答时: 分辨是线路不通还是 115 不应答. 地址里的参数不写."""
+    stage = "还没连上" if "connection time" in str(exc).lower() else "连上以后"
+    where = f", {stage}" if isinstance(exc, Timeout) else ""
+    return Unreachable(f"连不上 115: {type(exc).__name__} ({urlsplit(url).hostname}{where})")
+
+
 async def request_json(
     http: AsyncSession[Any],
     method: str,
@@ -260,7 +268,7 @@ async def request_json(
             timeout=timeout,
         )
     except RequestException as exc:
-        raise Unreachable(f"连不上 115: {type(exc).__name__}") from None
+        raise offline(exc, url) from None
     try:
         body: object = response.json()
     except ValueError:
@@ -330,13 +338,17 @@ class WebApi:
         return await self._send(method, url, params, data)
 
     async def _get(self, url: str, *, params: Mapping[str, object] | None = None) -> dict[str, Any]:
+        return await self.again(lambda: self._call("GET", url, params=params))
+
+    async def again[T](self, read: Callable[[], Awaitable[T]]) -> T:
+        """只读请求连不上时按 ``retry_waits`` 重发."""
         for wait in self._retry_waits:
             try:
-                return await self._call("GET", url, params=params)
+                return await read()
             except Unreachable as exc:
                 logger.warning("cloud115 request failed, retrying", error=str(exc), wait_s=wait)
                 await self._sleep(wait)
-        return await self._call("GET", url, params=params)
+        return await read()
 
     async def _send(
         self, method: str, url: str, params: Mapping[str, object] | None, data: Mapping[str, object] | None
@@ -364,7 +376,7 @@ class WebApi:
                 timeout=_TIMEOUT,
             )
         except RequestException as exc:
-            raise Unreachable(f"连不上 115: {type(exc).__name__}") from None
+            raise offline(exc, url) from None
         return RawReply(response.status_code, response.content, dict(response.cookies))
 
     @property
@@ -503,7 +515,7 @@ async def qr_image(http: AsyncSession[Any], uid: str) -> bytes:
             f"{QR_API}/api/1.0/web/1.0/qrcode", params={"uid": uid}, headers=_HEADERS, timeout=_TIMEOUT
         )
     except RequestException as exc:
-        raise Unreachable(f"连不上 115: {type(exc).__name__}") from None
+        raise offline(exc, QR_API) from None
     if response.status_code != 200 or not response.content:
         raise Unreachable("115 没有返回二维码图片", code=response.status_code)
     return response.content
