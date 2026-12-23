@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
 import { useForm } from "@tanstack/react-form";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { client } from "@/client/client.gen";
 import { cityName } from "@/components/proxy-exits/surfshark-city-names";
@@ -51,7 +51,6 @@ function Picker({ saved }: { saved: string[] | string }) {
 
 beforeAll(async () => {
   vi.stubGlobal("ResizeObserver", NoopResizeObserver);
-  Element.prototype.scrollIntoView = () => {};
   await i18n.changeLanguage("zh-CN");
 });
 
@@ -99,35 +98,70 @@ describe("Surfshark 节点的选项", () => {
   });
 });
 
+const chosen = () => screen.getByRole("status").textContent;
+const listed = () => screen.queryAllByRole("checkbox").length;
+
 describe("节点选择框", () => {
+  const ZURICH = "瑞士 · 苏黎世 Zurich (ch-zur)";
+  const openList = async (role: "checkbox" | "radio") => {
+    fireEvent.click(screen.getByRole("button", { name: "选择节点" }));
+    await screen.findByRole(role, { name: ZURICH });
+  };
+
   it.each([
-    ["多选", [], '["ch-zur"]'],
-    ["单选", "", '"ch-zur"'],
-  ])("%s: 没有选过节点时, 展开后才取列表", async (_, saved, chosen) => {
+    ["多选", [], "checkbox", '["ch-zur"]', "[]"],
+    ["多选", ["us-nyc"], "checkbox", '["us-nyc","ch-zur"]', '["us-nyc"]'],
+    ["单选", "", "radio", '"ch-zur"', '""'],
+    ["单选", "us-nyc", "radio", '"ch-zur"', '""'],
+  ] as const)(
+    "%s (已选 %j): 打勾后显示标签, 去掉标签后恢复",
+    async (_, saved, role, after, removed) => {
+      reply.mockImplementation(() => Response.json({ nodes: NODES }));
+      const { container } = render(
+        <Picker saved={typeof saved === "string" ? saved : [...saved]} />,
+      );
+      await openList(role);
+      fireEvent.click(screen.getByRole(role, { name: ZURICH }));
+      expect(chosen()).toBe(after);
+      const tag = [...container.querySelectorAll(".mantine-Pill-root")].at(-1);
+      expect(tag?.textContent).toBe(ZURICH);
+      const remove = tag?.querySelector("button");
+      if (!remove) throw new Error("标签上没有去掉的按钮");
+      fireEvent.click(remove);
+      expect(chosen()).toBe(removed);
+    },
+  );
+
+  it("没有选过节点时, 展开后才取列表", async () => {
     reply.mockImplementation(() => Response.json({ nodes: NODES }));
-    render(<Picker saved={saved} />);
+    render(<Picker saved={[]} />);
+    expect(screen.getByText("没有选节点")).toBeTruthy();
     expect(reply).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("combobox"));
-    fireEvent.click(await screen.findByText("瑞士 · 苏黎世 Zurich (ch-zur)"));
-    expect(screen.getByRole("status").textContent).toBe(chosen);
+    await openList("checkbox");
+    expect(reply).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "收起列表" }));
+    expect(listed()).toBe(0);
   });
 
   it.each([
-    ["多选", [], "苏黎世", '["ch-zur"]'],
-    ["多选", [], "Zurich", '["ch-zur"]'],
-    ["多选", [], "没有这个城市", "[]"],
-    ["单选", "", "瑞士", '"ch-zur"'],
-  ])("%s (已选 %j): 输入 %j 后按回车", async (_, saved, typed, chosen) => {
+    [" “苏黎世”\n", 1, '["ch-zur"]'],
+    ["zurich", 1, '["ch-zur"]'],
+    ["美国", 2, "[]"],
+    ["没有这个城市", 0, "[]"],
+    ["“”", 4, "[]"],
+  ])("输入 %j 列出 %i 个; 只剩一个时按回车选中, 再按不取消", async (typed, count, after) => {
     reply.mockImplementation(() => Response.json({ nodes: NODES }));
-    render(<Picker saved={saved} />);
-    const input = screen.getByRole("combobox");
-    act(() => input.focus());
-    await screen.findByText("瑞士 · 苏黎世 Zurich (ch-zur)");
+    render(<Picker saved={[]} />);
+    await openList("checkbox");
+    const input = screen.getByRole("textbox");
     fireEvent.change(input, { target: { value: typed } });
-    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-    expect(screen.getByRole("status").textContent).toBe(chosen);
-    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-    expect(screen.getByRole("status").textContent).toBe(chosen);
+    fireEvent.blur(input);
+    expect(listed()).toBe(count);
+    expect(screen.queryAllByText("没有匹配的节点")).toHaveLength(count === 0 ? 1 : 0);
+    for (let press = 0; press < 2; press += 1) {
+      expect(fireEvent.keyDown(input, { key: "Enter", code: "Enter" })).toBe(false); // 没有提交表单
+      expect(chosen()).toBe(after);
+    }
   });
 
   it.each([
@@ -139,16 +173,7 @@ describe("节点选择框", () => {
     );
     render(<Picker saved={saved} />);
     await screen.findByText("取不到 Surfshark 服务器列表: HTTP 403");
-    expect(screen.getByRole("status").textContent).toBe(kept);
-  });
-
-  it("单选清空后存成空字符串", async () => {
-    reply.mockImplementation(() => Response.json({ nodes: NODES }));
-    const { container } = render(<Picker saved="us-nyc" />);
-    await screen.findByDisplayValue("美国 · 纽约 New York (us-nyc)");
-    const clear = container.querySelector<HTMLElement>(".mantine-InputClearButton-root");
-    if (clear === null) throw new Error("没有清除按钮");
-    fireEvent.click(clear);
-    expect(screen.getByRole("status").textContent).toBe('""');
+    expect(screen.getByText("us-bos")).toBeTruthy();
+    expect(chosen()).toBe(kept);
   });
 });
