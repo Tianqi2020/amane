@@ -59,10 +59,10 @@ test("设置 › 站点 里能去账号与密钥", async ({ page }) => {
   await page
     .locator("main")
     .getByRole("button", { name: /账号与密钥/ })
+    .first()
     .click();
   await expect(page).toHaveURL(/section=accounts/);
   await expect(page.locator("main").getByText("TMDB").first()).toBeVisible();
-
 });
 
 test("并成页签的页面之间能来回: 片库与系列补全、助理与查询预设", async ({ page }) => {

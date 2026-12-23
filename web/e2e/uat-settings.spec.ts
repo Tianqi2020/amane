@@ -132,7 +132,9 @@ test("依赖项: 三个页签都能用, 自动更新与间隔保存后仍在", a
   await tab("日志").click();
   await expect(page.getByText("操作记录", { exact: true })).toBeVisible();
   await tab("设置").click();
-  await expect(field(page, "dependencies.check_every_days"), "换页签不丢没保存的值").toHaveValue("5");
+  await expect(field(page, "dependencies.check_every_days"), "换页签不丢没保存的值").toHaveValue(
+    "5",
+  );
 });
 
 test.describe("没保存就离开", () => {

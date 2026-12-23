@@ -49,7 +49,13 @@ export const PAGE_URLS: Record<string, string[]> = {
   "/cloud115": ["", "?tab=plan", "?tab=originals", "?tab=transfers", "?tab=files"].map(
     (search) => `/cloud115${search}`,
   ),
-  "/data": ["/data", "/data?tab=trash", "/data?tab=lineage", "/data?tab=recompute", "/data?tab=logs"],
+  "/data": [
+    "/data",
+    "/data?tab=trash",
+    "/data?tab=lineage",
+    "/data?tab=recompute",
+    "/data?tab=logs",
+  ],
   "/feeds": ["/feeds"],
   "/feeds/sources": ["/feeds/sources"],
   "/forum-links": ["/forum-links", "/forum-links?tab=javlibrary"],
