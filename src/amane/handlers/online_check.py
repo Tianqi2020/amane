@@ -8,7 +8,7 @@
 - 补查 (``queue_online_checks``, 挂在 ``handlers/rescue_backoff.py`` 的定时检查上): 没有记录、出现记录里没有的缺项、或路由里多了没答复过的站时, 排一次
   联网刮削 (复用库里快照, 不整理, 低优先级). 上次问过仍有站没答复的, 按 ``RETRY_AFTER`` 间隔再排, 并点名这些按需站; 满 ``MAX_ATTEMPTS`` 次算核完.
 
-开关沿用 ``scraping.rescue_auto_retry``. 弃置的片、必需项全部锁定的片不补查.
+开关沿用 ``scraping.rescue_auto_retry``. 弃置的片、暂停处理的片、必需项全部锁定的片不补查.
 """
 
 from __future__ import annotations
@@ -209,6 +209,7 @@ async def queue_online_checks(
     stamp = now or datetime.now(UTC)
     required = [item for item in hot.completeness.required if item in ITEM_FIELDS]
     ids = await repo.list_metadata_ids(missing_items=required, discarded=False) if required else []
+    on_hold = await repo.held_metadata_ids(ids)  # 暂停处理的只记「没核完」, 不查也不计次数
     checks = await repo.online_checks()
     await repo.delete_online_checks(set(checks) - set(ids))
     running = await repo.find_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING], task_types=[TaskType.SCRAPE])
@@ -227,7 +228,7 @@ async def queue_online_checks(
             check.sites, check.checked_at = sorted(sites), stamp
             changed.append(check)
             continue
-        if len(payloads) < limit and _due(check, stamp) and meta.number.upper() not in busy:
+        if len(payloads) < limit and _due(check, stamp) and meta.id not in on_hold and meta.number.upper() not in busy:
             payloads.append(
                 ScrapePayload(
                     number=meta.number,

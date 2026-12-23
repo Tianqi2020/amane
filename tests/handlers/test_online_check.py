@@ -14,6 +14,7 @@ from amane.db.completeness import CompletenessState, evaluate
 from amane.db.discard import DiscardRecord
 from amane.db.models import TaskStatus
 from amane.db.online_check_models import OnlineCheck
+from amane.db.repos.processing_holds import HoldEntry
 from amane.enums import CompletenessItem, MetadataField, TaskType
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.online_check import (
@@ -221,6 +222,16 @@ async def test_filled_locked_discarded_and_switched_off_films_are_left_alone(rep
     assert await queue_online_checks(repo, _hot(required=[]), now=_T0) == 0
     assert await queue_online_checks(repo, _hot(required=[CompletenessItem.RATING]), now=_T0) == 0
     assert await queue_online_checks(repo, hot, now=_T0) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_held_film_is_not_asked_nor_counted(repo: Repository) -> None:
+    held = await _film(repo)
+    await repo.add_processing_holds([HoldEntry(held.number)], initialize=True)
+    for week in range(MAX_ATTEMPTS + 1):
+        assert await queue_online_checks(repo, _hot(), now=_T0 + timedelta(days=7 * week)) == 0
+    assert [(c.attempts, c.checked_at) for c in (await repo.online_checks()).values()] == [(0, None)]
+    assert await _state(repo, held) is CompletenessState.MISSING
 
 
 @pytest.mark.asyncio(loop_scope="function")
