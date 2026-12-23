@@ -430,16 +430,24 @@ class JobService:
         folders = FilmFolders(self._repo, hot.cloud115)
         space, disk = lease.connection.space, asyncio.Lock()
         space.limit = await asyncio.to_thread(local_limit, work, hot.cloud115.repack_max_gb * _GB)
+
+        def changed() -> bool:
+            now = self._hot()
+            return (now.cloud115, connection_settings(now)) != fixed or lease.outdated()
+
         try:
             while True:
-                now = self._hot()
-                if (now.cloud115, connection_settings(now)) != fixed or lease.outdated():
+                if changed():
                     self.wake()
                     return
                 await self._hub.adjust_slots(lease.connection, self._repo)
                 await drop_canceled(self._repo, lease.connection, self._board)
                 while (job := await self._next_in_turn()) is not None:
                     assert job.id is not None
+                    if changed():  # 挑的时候变的: 这一件要按新设置做
+                        self.wake()
+                        return
+                    now = self._hot()
                     courier = lease.connection.courier(_LANES.get(job.kind, Lane.USER))
                     ctx = JobContext(
                         repo=self._repo,

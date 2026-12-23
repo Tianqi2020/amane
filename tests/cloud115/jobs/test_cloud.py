@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -345,6 +346,31 @@ async def test_without_a_folder_at_home_the_film_stays_on_115_until_asked(bench:
     fetching = await bench.service.fetch_cloud(job.id)
     assert fetching is not None and (await bench.settled(fetching)).status == Cloud115JobStatus.DONE
     assert _home(bench) == {"ABC-123/ABC-123.mp4"}
+
+
+async def test_a_folder_set_just_before_asking_is_used(bench: JobBench) -> None:
+    """正在挑下一件时用户填好文件夹、点了取回: 不能还按没填时的设置做."""
+    home, service = bench.hot.cloud115.fetch_folder, bench.service
+    bench.change(fetch_folder="")
+    await bench.post("ABC-123", "ABC-123", (M, bench.links.seed(magnet("a"), FILM)))
+    await bench.scan()
+    pick, key = service._next_in_turn, match_key("ABC-123")
+
+    async def ask_first() -> Cloud115Job | None:
+        done = (await bench.repo.cloud115_last_jobs([key], [Cloud115JobKind.CLOUD]))[key]
+        if done.status == Cloud115JobStatus.DONE and done.id is not None and not bench.hot.cloud115.fetch_folder:
+            bench.change(fetch_folder=home)
+            await service.fetch_cloud(done.id)
+        return await pick()
+
+    service._next_in_turn = ask_first  # type: ignore[method-assign]
+    await bench.download("ABC-123")
+    async with asyncio.timeout(20):
+        while key not in await bench.repo.cloud115_last_jobs([key], [Cloud115JobKind.FETCH]):
+            await asyncio.sleep(0.01)
+
+    fetched = await _fetched(bench)
+    assert (fetched.status, fetched.detail) == (Cloud115JobStatus.DONE, None)
 
 
 async def test_a_wrong_password_can_be_answered_with_another_post(bench: JobBench) -> None:
