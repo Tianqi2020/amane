@@ -157,6 +157,6 @@ def test_next_request_rejects_mismatched_lengths() -> None:
 
 def test_echo_source_excludes_the_original_text() -> None:
     assert sakura_requests("原文", ("系统", "指令：原文")) == (
-        AskRequest("系统", "指令：原文", "系统 指令："),
-        AskRequest("", "原文", ""),
+        AskRequest("系统", "指令：原文", "系统 指令：", "原文"),
+        AskRequest("", "原文", "", "原文"),
     )
