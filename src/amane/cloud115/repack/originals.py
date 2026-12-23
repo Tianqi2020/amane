@@ -46,6 +46,8 @@ class Skipped(StrEnum):
     UNVERIFIED = "unverified"
     UNDECIDED = "undecided"
     """来源还没定."""
+    REVIEW = "review"
+    """还没经用户审核."""
     TRANSCODED = "transcoded"
     SUBTITLE = "subtitle"
     """只装着字幕的压缩包."""
@@ -195,6 +197,8 @@ def _skip_reason(
         return Skipped.UNVERIFIED
     if version is None:
         return Skipped.UNDECIDED
+    if scope.reviewing(first.path) or (version.review and not scope.archived(first.path)):
+        return Skipped.REVIEW
     if version.name == SUBTITLE:
         return Skipped.SUBTITLE
     return Skipped.TRANSCODED if version.transcoded else None

@@ -67,6 +67,7 @@ class _Entry:
     rank: int
     patterns: tuple[tuple[int, re.Pattern[str]], ...]
     """(词长, 匹配)."""
+    review: bool = False
 
     def hit(self, text: str) -> int:
         """命中的最长识别词的长度; 0 = 没命中."""
@@ -80,6 +81,8 @@ class Version:
     transcoded: bool
     rank: int
     """登记表里的次序: 内容完全相同的几份, 留次序靠前的."""
+    review: bool = False
+    """登记表里标明先放「待审核」."""
 
 
 def _patterns(words: Iterable[str]) -> tuple[tuple[int, re.Pattern[str]], ...]:
@@ -89,12 +92,12 @@ def _patterns(words: Iterable[str]) -> tuple[tuple[int, re.Pattern[str]], ...]:
 def _entries(cfg: Cloud115Config) -> list[_Entry]:
     entries: list[_Entry] = []
 
-    def add(name: str, original: str, transcoded: str, words: Iterable[str]) -> None:
-        entries.append(_Entry(name, original, transcoded, len(entries), _patterns(words)))
+    def add(name: str, original: str, transcoded: str, words: Iterable[str], *, review: bool = False) -> None:
+        entries.append(_Entry(name, original, transcoded, len(entries), _patterns(words), review))
 
     for source in cfg.sources:
         original = SEPARATOR.join(part for part in (source.name, source.label) if part)
-        add(source.name, original, f"{source.name}{SEPARATOR}{TRANSCODED_LABEL}", source.words)
+        add(source.name, original, f"{source.name}{SEPARATOR}{TRANSCODED_LABEL}", source.words, review=source.review)
     for model in cfg.crack_models:
         base = f"{AI_CRACKED}{SEPARATOR}{model.name}"
         add(base, f"{base}版", f"{base}{SEPARATOR}{TRANSCODED_LABEL}", (model.name, *model.words))
@@ -123,7 +126,7 @@ class Versions:
 
     def _version(self, entry: _Entry, transcoded: bool) -> Version:
         folder = entry.transcoded if transcoded else entry.original
-        return Version(name=entry.name, folder=folder, transcoded=transcoded, rank=entry.rank)
+        return Version(name=entry.name, folder=folder, transcoded=transcoded, rank=entry.rank, review=entry.review)
 
     def named(self, name: str, *, transcoded: bool = False) -> Version | None:
         entry = self._entries.get(name)

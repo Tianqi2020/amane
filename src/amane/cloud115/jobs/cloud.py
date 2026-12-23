@@ -16,7 +16,7 @@ import structlog
 from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobProblem, Cloud115OpReason
 from ..api import ROOT_ID, Cloud115Error, LoginLost, Rejected, Throttled, Unreachable
 from ..apply import Applier, StepRefused
-from ..classify import Cloud115Category
+from ..classify import Cloud115Category, same_film
 from ..cloud_download.api import VERIFY_CODE, AddOutcome, CloudTaskStatus
 from ..cloud_download.links import content_key, film_link_sets
 from ..scan import child_path, ensure_folder, list_all
@@ -290,16 +290,19 @@ class _CloudDownload:
         """广告进回收站, 番号对不上时停下. 返回要取回的文件."""
         films = [row for row in rows if row.category in (Cloud115Category.VIDEO, Cloud115Category.ARCHIVE)]
         await ensure_free(self._repo, self._job.number, [row.path for row in rows])
-        others = sorted({row.number or "" for row in films if row.match_key not in (None, self._job.match_key)})
+        others = sorted({row.number for row in films if row.number and not self._own(row)})
         if others and not self._state.accepted:
             raise JobTrouble(Cloud115JobProblem.NUMBER_MISMATCH, f"下好的影片是 {', '.join(others[:5])}")
         await self._remove_junk([row for row in rows if row.category == Cloud115Category.JUNK])
         kept = [row for row in rows if row.category in KEPT]
-        if any(row.match_key == self._job.match_key for row in films):  # 一个磁力里有几部时只要这一部的
-            kept = [row for row in kept if row.match_key in (None, self._job.match_key)]
+        if any(self._own(row) for row in films):  # 一个磁力里有几部时只要这一部的
+            kept = [row for row in kept if not row.number or self._own(row)]
         if not any(row.category != Cloud115Category.SUBTITLE for row in kept):
             raise _NoFilm("下好的里面没有影片")
         return kept
+
+    def _own(self, row: FileRow) -> bool:
+        return row.number is not None and same_film(row.number, self._job.number)
 
     async def _remove_junk(self, junk: Sequence[FileRow]) -> None:
         if not junk:

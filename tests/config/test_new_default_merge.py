@@ -5,6 +5,8 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from amane.config import manager as config_manager
 from amane.config.manager import ColdSettings, ConfigManager, HotSettings
 from amane.enums import SiteName
@@ -23,14 +25,19 @@ def test_old_saved_profile_sites_get_new_default_sites_once() -> None:
     assert [str(s) for s in again.actor_scraping.profile_sites] == ["minnano", "javdb"]
 
 
-def test_old_saved_content_routes_get_sod_select_but_removal_sticks() -> None:
-    hot = HotSettings.load_lenient({"scraping": {"content_routes": {"censored": ["dmm", "javdb"]}}})
-    assert [str(s) for s in hot.scraping.content_routes[ContentType.CENSORED]] == ["dmm", "javdb", "sod_select"]
+@pytest.mark.parametrize(
+    ("content_type", "merged"),
+    [(ContentType.CENSORED, ["dmm", "javdb", "sod_select"]), (ContentType.AMATEUR, ["dmm", "r18dev", "javdb"])],
+)
+def test_old_saved_content_routes_get_new_sites_but_removal_sticks(
+    content_type: ContentType, merged: list[str]
+) -> None:
+    saved = {str(content_type): ["dmm", "javdb"]}
+    hot = HotSettings.load_lenient({"scraping": {"content_routes": saved}})
+    assert [str(s) for s in hot.scraping.content_routes[content_type]] == merged
     seen = hot.scraping.content_routes_seen
-    again = HotSettings.load_lenient(
-        {"scraping": {"content_routes": {"censored": ["dmm", "javdb"]}, "content_routes_seen": seen}}
-    )
-    assert [str(s) for s in again.scraping.content_routes[ContentType.CENSORED]] == ["dmm", "javdb"]
+    again = HotSettings.load_lenient({"scraping": {"content_routes": saved, "content_routes_seen": seen}})
+    assert [str(s) for s in again.scraping.content_routes[content_type]] == ["dmm", "javdb"]
 
 
 def test_old_saved_llm_auto_merge_kinds_get_director_and_series_once() -> None:

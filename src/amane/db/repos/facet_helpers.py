@@ -111,6 +111,7 @@ from .manual_rules import KEY_MATCH_KINDS, add_manual_key_rules  # (fork)
 from .media import sync_definition
 from .name_search import actor_match, matched_other_names, name_match  # (fork)
 from .series_catalog_links import carry_links_on_merge  # (fork)
+from .series_namesakes import namesake_series  # (fork)
 
 logger = structlog.get_logger()
 
@@ -1161,6 +1162,10 @@ async def align_facets_to_existing(
             aligned = await _name_by_auto_rule_key(
                 session, kind, spec.entity, value[0], rules_by_kind.get(kind, {}), skip_keys=skip_keys
             )
+        if kind == FacetKind.SERIES:  # (fork) 同名但是别家片商的系列分开存
+            separate = await namesake_series(session, meta, aligned)
+            if separate != aligned:
+                aligned = resolve_name(separate, rules_by_kind.get(kind, {})) or aligned
         if aligned != value[0]:
             write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
     await align_directors_to_existing(session, meta, rules_by_kind.get(FacetKind.DIRECTOR, {}))  # (fork)

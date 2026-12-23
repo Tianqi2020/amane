@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ..crawlers.parsing import NumberMatch, number_match
 from ..db.repos.cloud115 import Derived, library_key
 from ..parsing.file_info import parse_file_info
 
@@ -176,6 +177,19 @@ def recognize(name: str, folders: Sequence[str]) -> Recognized:
 
 match_key = library_key
 """番号的比对键 (与 ``javlibrary_sync.codes.fold_key``、``crawlers.parsing.fold_number`` 同口径)."""
+
+
+def same_film(left: str, right: str) -> bool:
+    """两个番号是否同一部片: 比对键相同, 或只有一边写了系列代码 (``300MIUM-123`` 与 ``MIUM-123``).
+
+    一位数字开头的是番号自己的写法 (``3DSVR`` 与 ``DSVR`` 不是一个系列), 不当系列代码.
+    """
+    if match_key(left) == match_key(right):
+        return True
+    found = number_match(left, right)
+    if found is NumberMatch.WITHOUT_LEADING_DIGITS:
+        return any(number[:2].isdigit() for number in (left, right))
+    return found is NumberMatch.EXACT
 
 
 @lru_cache(maxsize=65536)

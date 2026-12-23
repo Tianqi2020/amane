@@ -315,6 +315,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_SURFSHARK}::test_settings_reach_the_line",
         f"{_SURFSHARK_LINE}::test_same_settings_keep_the_connection_and_changes_reconnect",
     ),
+    "network.surfshark.in_use_urls": (
+        f"{_SURFSHARK}::test_settings_reach_the_line",
+        f"{_SURFSHARK_LINE}::test_nodes_used_by_other_programs_are_left_to_them",
+    ),
     "network.surfshark.idle_minutes": (
         f"{_SURFSHARK}::test_settings_reach_the_line",
         f"{_SURFSHARK_LINE}::test_connects_on_first_use_and_disconnects_when_idle",

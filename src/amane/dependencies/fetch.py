@@ -19,6 +19,8 @@ logger = structlog.get_logger()
 _TEXT_S = 20.0
 _STALL_S = 60.0
 """下载文件不限总时间, 只限连接和多久没有新数据."""
+_HEADERS = {"User-Agent": "amane"}
+"""curl_cffi 默认不带 User-Agent, GitHub API 对这样的请求一律回 403."""
 
 type Progress = Callable[[int, int | None], None]
 """(已下载的字节数, 总字节数); 总数未知时为空."""
@@ -75,7 +77,7 @@ class WebFetch:
         problem = ""
         for proxy in dict.fromkeys((self._proxy() or None, None)):
             try:
-                async with AsyncSession(proxy=proxy) as http:
+                async with AsyncSession(proxy=proxy, headers=_HEADERS) as http:
                     return await action(http)
             except RequestException as exc:
                 problem = _reason(exc)

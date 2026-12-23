@@ -369,6 +369,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.AMATEUR: [
         SiteName.MGSTAGE,
         SiteName.DMM,
+        SiteName.R18DEV,  # (fork) 「24ID-017」这类数字开头的 DVD 番号也按素人类型走, 只有镜像按番号认得准
         SiteName.JAVDB,
         SiteName.JAVBUS,
         SiteName.JAVSTASH,  # (fork) stash-box 来源
@@ -386,9 +387,13 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ],
 }
 
-#: 本机制加入前的默认 (= 当时的 ``_DEFAULT_CONTENT_ROUTES``): 有码默认路由里此后才新增的 ``sod_select`` 不在其内. 之后新增默认站只改 ``_DEFAULT_CONTENT_ROUTES``, 不要动这份.
+#: 本机制加入后才新增的默认站 (用户没见过, 已落盘的路由要补上): 新增默认站时在这里也加一项.
+_ADDED_CONTENT_ROUTES: frozenset[tuple[ContentType, SiteName]] = frozenset(
+    {(ContentType.CENSORED, SiteName.SOD_SELECT), (ContentType.AMATEUR, SiteName.R18DEV)}
+)
+#: 本机制加入前的默认 (= 当时的 ``_DEFAULT_CONTENT_ROUTES``).
 _LEGACY_SEEN_CONTENT_ROUTES: dict[ContentType, list[str]] = {
-    ct: [str(site) for site in sites if not (ct == ContentType.CENSORED and site == SiteName.SOD_SELECT)]
+    ct: [str(site) for site in sites if (ct, site) not in _ADDED_CONTENT_ROUTES]
     for ct, sites in _DEFAULT_CONTENT_ROUTES.items()
 }
 
@@ -1832,6 +1837,13 @@ class SurfsharkConfig(SettingsModel):
         json_schema_extra={"x-widget": "SurfsharkNodePicker"},
         description="不使用的节点. 其他程序 (如 v2rayN) 正在用的节点必须填在这里, 否则两边会互相断线",
     )
+    in_use_urls: list[str] = Field(
+        default_factory=list,
+        description=(
+            "代理软件 (Clash / mihomo 内核) 的查询地址, 如 http://127.0.0.1:9090/proxies/名称. "
+            "这里读到的正在使用的节点自动避开; 软件没有运行时不影响使用"
+        ),
+    )
     idle_minutes: int = Field(default=10, ge=1, le=240, description="多少分钟没有访问上面的网站就断开节点")
 
     @field_validator("private_key", "address")
@@ -1843,6 +1855,15 @@ class SurfsharkConfig(SettingsModel):
     @classmethod
     def _tidy_nodes(cls, value: list[str]) -> list[str]:
         return [code for code in dict.fromkeys(item.strip().lower() for item in value) if code]
+
+    @field_validator("in_use_urls")
+    @classmethod
+    def _check_urls(cls, value: list[str]) -> list[str]:
+        urls = [url for url in dict.fromkeys(item.strip() for item in value) if url]
+        for url in urls:
+            if not url.startswith(("http://", "https://")):
+                raise ValueError(f"查询地址要以 http:// 或 https:// 开头: {url}")
+        return urls
 
 
 class NetworkConfig(SettingsModel):
@@ -4221,6 +4242,9 @@ class Cloud115Source(BaseModel):
     words: list[str] = Field(
         default_factory=list, description="识别词: 文件夹名里有其中一个就算这个来源 (不分大小写); 留空 = 只能手动选"
     )
+    review: bool = Field(
+        default=False, description="先放「待审核」: 这个来源的片先移到归档文件夹里的「待审核」, 你在 115 上看过再归档"
+    )
 
     @field_validator("name")
     @classmethod
@@ -4366,7 +4390,7 @@ class Cloud115Config(SettingsModel):
         default_factory=_default_cloud115_sources,
         description=(
             "来源登记表: 番号文件夹里每个来源一个子文件夹, 如「DMM-原版」, 转码后的放「DMM-NAS版」. 按识别词看原来的文件夹名, "
-            "认不出的在「115 网盘」页的「来源」里定. 内容完全相同的几份留排在前面的来源"
+            "认不出的先放「待审核」, 也可以在「115 网盘」页的「来源」里定. 内容完全相同的几份留排在前面的来源"
         ),
     )
     crack_models: list[Cloud115CrackModel] = Field(

@@ -3,6 +3,7 @@ import re
 import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace  # (fork)
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
@@ -1796,9 +1797,10 @@ async def _fetch_site(
 
     async def _by_lookup_name() -> ActorMetadata | None:
         try:
-            if queue is not None:  # (fork)
-                return await fetch_with_queue_cap(_lookup_names, queue.clock, queue.cap)
-            return await _lookup_names()
+            async with crawler.visit() if isinstance(crawler, ActorCrawler) else nullcontext():  # (fork)
+                if queue is not None:  # (fork)
+                    return await fetch_with_queue_cap(_lookup_names, queue.clock, queue.cap)
+                return await _lookup_names()
         except SourceError as exc:
             if exc.detail == QUEUE_CAP_DETAIL and queue is not None:  # (fork) 排队太久先放一边 = 没发完请求, 不记尝试
                 queue.deferred.add(str(site))

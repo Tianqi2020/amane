@@ -5,8 +5,11 @@
   或上级文件夹只放着一部片. 别处的 (软件、游戏的 ``.exe`` / ``.html`` 等) 不算. 范围的起点本身不算影片文件夹.
 - 完全相同的副本: 视频与压缩包里 SHA-1 与大小都相同的文件, 每组留一个 (优先留核实过的、认得出来源的, 见 ``_keeper_rank``), 其余删.
 - 归档: 核实过的 (``Scope.verified``) 移到 ``<番号文件夹>/<版本文件夹>`` (``layout.ArchiveLayout`` 与 ``versions.Versions``). 同一番号的几个来源、几个清晰度都留.
-  定不了来源的不动, 列在「来源待定」. 没核实过的移到「未核实」, 定不了来源也移; 其中压缩包的番号在片库与系列补全清单里都查不到时不动.
-- 文件名不改 (分卷不能单独改名, 名字里常带清晰度、分段与修正标记); 只有名字里认不出番号的在前面补上番号, 离开原文件夹后才认得出.
+  没核实过的移到「未核实」, 其中压缩包的番号在片库与系列补全清单里都查不到时不动.
+- 待审核: 核实过、但定不了来源的, 与登记表里标明要审核的来源, 先移到归档文件夹里的「待审核」 (``scope.REVIEW``), 里面按归档后的结构分.
+  用户在 115 上看过以后, 再执行「审核通过」移到归档位置. 在「待审核」里的不删, 也不拿来和别的文件比对副本. 定不了来源的归在「未核实」里,
+  番号文件夹下留着原来那一级文件夹的名字.
+- 文件名不改 (分卷不能单独改名, 名字里常带清晰度、分段与修正标记); 只有名字里认不出番号的在前面补上番号, 离开原文件夹后才认得出 (定不了来源的不补).
 - 跟着走的文件: 与影片同一文件夹、番号相同的字幕、图片、说明等, 影片全部去同一处时一起移. 弃置时打的 data / internal 包跟着番号文件夹走, 不当成原档.
   单独存放的字幕移到番号文件夹的「字幕」里; 几份同名时, 内容相同的留一份, 不同的都留, 后面的加序号.
 
@@ -26,6 +29,7 @@ from typing import TYPE_CHECKING
 from .classify import Cloud115Category, archived_name, has_copy_suffix, is_side_pack, looks_truncated, match_key
 from .holds import paused_files
 from .layout import UNKNOWN_FILM
+from .scope import REVIEW
 from .versions import SUBTITLE
 
 if TYPE_CHECKING:
@@ -55,6 +59,10 @@ class Cloud115PlanKind(StrEnum):
     """归档片库里没有的番号."""
     ORGANIZE_UNVERIFIED = "organize_unverified"
     """没核实过的视频与压缩包移到「未核实」的文件夹."""
+    REVIEW = "review"
+    """定不了来源的、要审核的来源的, 先移到「待审核」."""
+    APPROVED = "approved"
+    """用户看过以后, 从「待审核」移到归档位置."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,8 +104,6 @@ class Blocked:
 class Plan:
     deletes: list[DeleteStep] = field(default_factory=list)
     moves: list[MoveStep] = field(default_factory=list)
-    undecided: list[FileRow] = field(default_factory=list)
-    """核实过、但定不了来源的视频与压缩包, 不动."""
     blocked: list[Blocked] = field(default_factory=list)
     in_place: int = 0
     """已经在归档位置的视频与压缩包数."""
@@ -121,12 +127,20 @@ class LocatedFile:
     origin: str
     version: Version | None
     verified: bool
+    reviewing: bool = False
+    """在「待审核」里."""
 
     @property
     def undecided(self) -> bool:
         """要归档, 但定不了来源."""
         row = self.row
         return self.verified and self.version is None and not row.hold and row.effective_number is not None
+
+    def needs_review(self, scope: Scope) -> bool:
+        """归档之前要先放「待审核」. 已经在归档里的不再审."""
+        if not self.verified or scope.archived(self.row.path):
+            return False
+        return self.version is None or self.version.review
 
 
 def locate(row: FileRow, mark: FileMark | None, scope: Scope, versions: Versions) -> LocatedFile:
@@ -137,6 +151,7 @@ def locate(row: FileRow, mark: FileMark | None, scope: Scope, versions: Versions
         origin=origin,
         version=versions.resolve(origin, mark.version if mark is not None else None),
         verified=scope.verified(row.path, row.manual_number, origin),
+        reviewing=scope.reviewing(row.path),
     )
 
 
@@ -211,6 +226,15 @@ class _Target:
     folders: tuple[str, ...]
 
 
+def _kept_folder(file: LocatedFile, key: str, scope: Scope) -> tuple[str, ...]:
+    """定不了来源的片留着原来最里一级文件夹的名字: 它常写着是哪一版, 也免得几版的同名文件撞在一起. 那一级是番号文件夹或范围的起点时没有."""
+    parent = _parent(file.origin)
+    name = parent.rsplit("/", 1)[-1]
+    if not file.undecided or not name or parent in scope.roots or key in match_key(name):
+        return ()
+    return (name,)
+
+
 class _Followers:
     """同一文件夹里同一部片的其它文件跟着去哪: ``None`` = 影片有留在原处的, 或去了几个地方."""
 
@@ -274,13 +298,15 @@ def build_plan(
     in_film_folder = _in_film_folder(rows, classifier, scope)
 
     for row in rows:
+        if scope.reviewing(row.path):
+            continue
         if row.category == Cloud115Category.JUNK.value and not row.hold and in_film_folder(row):
             plan.deletes.append(DeleteStep(Cloud115PlanKind.JUNK, row, junk=classifier.junk_hit(row.name, row.size)))
 
     originals = [locate(row, marks.get(row.id), scope, versions) for row in rows if row.category in FILM_CATEGORIES]
     copy_ids: set[str] = set()
     by_id = {row.id: row for row in rows}
-    free = [file for file in originals if _content_key(file.row) not in untouchable]
+    free = [file for file in originals if not file.reviewing and _content_key(file.row) not in untouchable]
     for file in free:
         pack = by_id.get(packed.get(file.row.id, ""))
         if pack is not None and not file.row.hold:
@@ -340,17 +366,25 @@ def build_plan(
             if file.verified:
                 kind, film_folder = _organize_kind(facts), layout.folders(number, facts, seller)
                 film_targets.setdefault(key, _Target(kind, number, film_folder))
-            else:
+            if not file.verified or file.version is None:
                 kind = Cloud115PlanKind.ORGANIZE_UNVERIFIED
                 film_folder = layout.unverified_folders(number, facts, seller)
+            if file.reviewing:
+                kind = Cloud115PlanKind.APPROVED
+            elif file.needs_review(scope):
+                kind, film_folder = Cloud115PlanKind.REVIEW, (film_folder[0], REVIEW, *film_folder[1:])
             target = None
             if row.hold or (known is None and not file.verified and row.category == Cloud115Category.ARCHIVE.value):
                 pass
-            elif file.undecided:
-                plan.undecided.append(row)
+            elif file.undecided and not file.reviewing and scope.archived(row.path):
+                plan.in_place += 1  # 审核过的, 或用户直接放进归档的: 不知道来源也不再动
             else:
-                folders = (*film_folder, file.version.folder) if file.version is not None else film_folder
-                step = MoveStep(kind, row, number, folders, archived_name(row, number))
+                if file.version is not None:
+                    folders = (*film_folder, file.version.folder)
+                else:
+                    folders = (*film_folder, *_kept_folder(file, key, scope))
+                name = row.name if file.undecided else archived_name(row, number)
+                step = MoveStep(kind, row, number, folders, name)
                 if place(step):
                     target = _Target(kind, number, folders)
                     plan.in_place += row.path == step.target_path

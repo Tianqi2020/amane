@@ -2091,6 +2091,10 @@
           "label": "Nodes not to use",
           "description": "Nodes that other programs (such as v2rayN) are using must be selected here, otherwise the two connections cut each other off. The node of the dedicated 115 line is left out automatically"
         },
+        "in_use_urls": {
+          "label": "Avoid nodes in use by other programs",
+          "description": "Query addresses of proxy programs (Clash / mihomo core), such as http://127.0.0.1:9090/proxies/NAME. When you change the city there, that node is given up here and another takes its place; nothing changes while the program is not running"
+        },
         "idle_minutes": {
           "label": "Disconnect after idle (minutes)",
           "description": "All nodes disconnect after this long without a visit to the sites above"
@@ -3906,6 +3910,10 @@
           "words": {
             "label": "Keywords",
             "description": "A folder name with one of them counts as this source, case ignored. Empty = only set by hand"
+          },
+          "review": {
+            "label": "Review first",
+            "description": "Films from this source first move to the \"待审核\" (review) folder in the archive, and are filed after you have checked them on 115"
           }
         }
       },

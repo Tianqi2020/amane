@@ -470,12 +470,16 @@ class RetiringWorker:
     browser: BrowserPool | None
 
 
-def unavailable_sites_of(sessions: SessionStore | None, browser: BrowserPool | None) -> set[str]:
-    """现在发不出请求的站 (账号停用 / 登录熔断 / 请求预算用完 / 浏览器通道失败暂停 / 匿名登录墙冷却中): 只补抓这些站的刮削任务留在队列里等它们恢复.
+def unavailable_sites_of(
+    sessions: SessionStore | None, browser: BrowserPool | None, exit_health: ExitHealth | None = None
+) -> set[str]:
+    """现在发不出请求的站 (账号停用 / 登录熔断 / 请求预算用完 / 浏览器通道失败暂停 / 匿名登录墙冷却中 / 使用 Surfshark 节点时整站暂停): 只补抓这些站的刮削任务留在队列里等它们恢复.
 
     启动时建的 worker 与设置变更后重建的 worker 共用这一个构造, 免得重启后到改设置前总闸不生效.
     """
     held = set(anon_walls().blocking_sites())
+    if exit_health is not None:
+        held |= exit_health.paused_sites()
     if sessions is None:
         return held
     wall = sessions.wall_clock()
@@ -674,7 +678,7 @@ class AppRuntime:
         self.rescue_backoff.start()
 
     def _unavailable_sites(self) -> set[str]:
-        return unavailable_sites_of(self.sessions, self.browser)
+        return unavailable_sites_of(self.sessions, self.browser, self.exit_health)
 
     def start_budget_retry(self) -> None:
         """挂上并启动「预算用完被跳过的站」的自动补抓 (幂等)."""
@@ -697,7 +701,11 @@ class AppRuntime:
             from ..handlers.actor_retry import ActorRetryScheduler
 
             self.actor_retry = ActorRetryScheduler(
-                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused, crawlers=self.factory
+                self.repo,
+                lambda: self.config.hot,
+                lambda: self.worker.is_paused,
+                crawlers=self.factory,
+                unavailable_sites=self._unavailable_sites,
             )
         self.actor_retry.start()
 
