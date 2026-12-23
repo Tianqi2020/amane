@@ -167,7 +167,7 @@ RULE_CHANGES: tuple[RuleChange, ...] = (
     RuleChange(
         id="PR376",
         title="占位生日降精度; minnano 简介只取讲经历的区块; 生日错开一天或只差年份的一起计票; 别名去标记、拆连写",
-        effective_at=datetime(2026, 12, 23, 12, 40, 0, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 23, 14, 23, 0, tzinfo=UTC),
         commit="",
         subject="actor",
         rerun_task=TaskType.ACTOR_SCRAPE,
