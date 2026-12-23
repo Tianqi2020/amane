@@ -96,7 +96,7 @@
       "existingImages": "What to do with images already at the library path when organizing.",
       "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own settings on the LLM services page; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
       "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
-      "surfshark": "The key of your Surfshark account. Enter it once; every feature that uses Surfshark shares it. The mihomo program used to connect is downloaded automatically on first use. You do not need to install anything, and proxy apps on this computer are not affected.",
+      "surfshark": "Every feature that uses Surfshark shares the key below. The mihomo program used to connect is downloaded automatically on first use, and proxy apps on this computer are not affected. When enabled, the app connects several Surfshark nodes while tasks visit the sites selected below and takes turns between them and the usual route; it disconnects when no task needs them. Only for sites that need no login. When a node cannot open a site (rate limited, refused or asked for human verification), it is not used for that site for 24 hours, that request goes through the usual route, and another node takes its place. When a site limits or refuses requests that had been working, the whole site pauses first.",
       "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below.",
       "nameZh": "Adds a Chinese version for actors, series, studios and labels (titles optional), used only for display and NFO output; scraping, dedup, mapping and series completion keep using the original names. Order: manual > recognized (at least two independent sources agree) > glyph conversion (names without kana) > machine translation, which is marked in the UI.",
       "nameZhNfo": "Choose per field. \"Reliable only\" skips machine translations; the original is written when there is no Chinese version. Folder names and paths are not affected; with a Chinese title, originaltitle keeps the Japanese title; with Chinese actor names, avatar push looks people up by the Chinese name. After a change, written NFOs show up as stale in the NFO stale check.",
@@ -1994,6 +1994,40 @@
         "address": {
           "label": "Tunnel address",
           "description": "The Address value in a Surfshark config file, without /16. Usually no need to change"
+        },
+        "enabled": {
+          "label": "Enabled",
+          "description": "Connects the nodes while tasks visit the sites below, and disconnects when none do. Fill in the private key above first"
+        },
+        "sites": {
+          "label": "Sites that use the nodes",
+          "description": "Each node is tried 3 times first and kept only if all succeed; otherwise another node replaces it",
+          "$": {
+            "options": {
+              "av_league": "AV-LEAGUE",
+              "archive": "Web archive (archive.org)"
+            }
+          }
+        },
+        "node_count": {
+          "label": "Nodes in use",
+          "description": "Nodes with the lowest load come first. More nodes mean fewer requests per node; the site total stays within the limit below"
+        },
+        "total_multiple": {
+          "label": "Site total limit (times)",
+          "description": "The highest total request rate for one site, as a multiple of a single IP's rate, with the usual route included; each IP keeps its own rate. AV-LEAGUE requests are at least 3 seconds apart, so a very high multiple is no faster"
+        },
+        "nodes": {
+          "label": "Preferred nodes",
+          "description": "Selected nodes are used first, except those in Japan. When empty or not enough, the lowest load is picked automatically, leaving out virtual locations"
+        },
+        "skip_nodes": {
+          "label": "Nodes not to use",
+          "description": "Nodes that other programs (such as v2rayN) are using must be selected here, otherwise the two connections cut each other off. The node of the dedicated 115 line is left out automatically"
+        },
+        "idle_minutes": {
+          "label": "Disconnect after idle (minutes)",
+          "description": "All nodes disconnect after this long without a visit to the sites above"
         }
       },
       "default_exits": {
@@ -4549,7 +4583,20 @@
     "listLoading": "Loading the node list…",
     "noMatch": "No matching node",
     "listFailed": "Could not load the node list",
-    "virtualLocation": "virtual location"
+    "virtualLocation": "virtual location",
+    "status": {
+      "title": "Node status",
+      "off": "Disabled",
+      "idle": "Not connected; connects when a task needs it",
+      "connecting": "Connecting",
+      "running": "In use",
+      "failed": "Cannot connect",
+      "retry": "Retries in {{minutes}} min",
+      "nodeReady": "In use",
+      "nodeLost": "Lost",
+      "barred": "Not used for {{site}}",
+      "paused": "{{host}} is paused, resumes in about {{minutes}} min"
+    }
   },
   "ui": {
     "note": "Hide the entry points of features you do not use. Only the navigation items and in-page entries are hidden: nothing is deleted, the API stays available, and the pages still open from their address. Everything is shown by default. Plugins cannot be hidden.",

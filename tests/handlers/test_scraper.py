@@ -1088,7 +1088,7 @@ class TestScrapeTranslation:
 
             async def translate(self, text, target, field, *, use_cache=True, glossary=()):
                 if self.up:
-                    record_success()
+                    record_success(field)
                     return "译文"
                 record_failure(field, TranslationFailureKind.HTTP_ERROR, 502)
                 return None

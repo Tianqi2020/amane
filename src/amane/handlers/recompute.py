@@ -37,6 +37,7 @@ from .protocol import FollowupTask, TaskHandler, TaskResult
 from .recompute_pool import PoolUnavailable, RecomputePool, WorkerEntry, WorkerJob, auto_processes
 from .rule_rerun import adopt_followups
 from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandbox
+from .translation_retry import retry_followups  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -170,6 +171,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         await save("running", last_id)
         await self.report_progress(int(counts["done"]), total, "recompute")
         state = "done"
+        retries: list[FollowupTask] = []  # (fork)
         pool: RecomputePool | None = None
         try:
             # 调模型时同时重算的部数不超过翻译器的并发名额, 免得排队的请求在服务端撞上超时
@@ -206,6 +208,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                         pending[f"model:{name}"] += 1
                     pending["legacy_reviews"] += int(row.pop("_legacy_reviews", 0))
                     pending["source_changed"] += int(row.pop("_source_changed", 0))
+                    retries.extend(FollowupTask.model_validate(f) for f in row.pop("_translation_retry", ()))
                     for name in _loads(row["changed_fields"]):
                         pending[f"field:{name}"] += 1
                     for name in _loads(row["blocked_side_effects"]):
@@ -252,6 +255,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         if payload.adopt_differs:  # (fork) 规则登记的自动重跑: 有差异的排离线采用
             followups, result.auto_held = await adopt_followups(self._repo, lineage, run_id)
             result.auto_adopted = len(followups)
+            result.translation_retries = len(retries)
+            followups += retries  # 简介译文不合格的: 采用之后在队尾重译 (``translation_retry``)
         # 离线重算跑完的汇总 (逐片的结果在结果表里, 日志里只留这一条: 范围、各状态数、改动最多的字段、耗时)
         logger.info(
             "recompute finished",
@@ -483,6 +488,16 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             if cmp.status == "differs":
                 row["_legacy_reviews"] = int(bool(cmp.legacy_reviews))
                 row["_source_changed"] = int(bool(cmp.source_changes))
+            row["_translation_retry"] = [  # (fork)
+                f.model_dump(mode="json")
+                for f in retry_followups(
+                    sb.outcome.plot_outcome if payload.adopt_differs else None,
+                    metadata_id=metadata_id,
+                    number=number,
+                    content_type=meta.content_type,
+                    variant=variant,
+                )
+            ]
             return row
         except asyncio.CancelledError:
             raise

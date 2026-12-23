@@ -41,6 +41,10 @@ CODE_PROCESSING_HOLD_TRASH_KEPT = "processing_hold_trash_kept"
 """(fork) 暂停处理中, 回收目录有批次没自动清: ``params = {"library": 库名, "count": 批次数, "detail": 批次名}``."""
 
 
+CODE_SURFSHARK_UNAVAILABLE = "surfshark_unavailable"
+"""(fork) 启用了 Surfshark 节点但连接不上: ``params = {"reason": 原因}``; 期间请求照走原线路."""
+
+
 @dataclass(frozen=True, slots=True)
 class SystemAlert:
     key: str
@@ -142,6 +146,18 @@ def corner_pending_listener(board: AlertBoard) -> Callable[[str, bool], None]:
             board.raise_alert(key, CODE_CORNER_WINDOW_REQUIRED, "warning", site=site)
         else:
             board.clear(key)
+
+    return listen
+
+
+def node_problem_listener(board: AlertBoard) -> Callable[[str | None], None]:
+    """(fork) ``NodeLine`` 的 ``on_problem``: 节点连接不上时登记告警, 恢复或停用时清掉."""
+
+    def listen(problem: str | None) -> None:
+        if problem is None:
+            board.clear(CODE_SURFSHARK_UNAVAILABLE)
+        else:
+            board.raise_alert(CODE_SURFSHARK_UNAVAILABLE, CODE_SURFSHARK_UNAVAILABLE, "warning", reason=problem)
 
     return listen
 

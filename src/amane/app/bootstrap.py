@@ -66,9 +66,11 @@ from ..media.trailer_retention import (
     schedule_trailer_sweep,
     sweep_test_mode_state,
 )
+from ..net.mihomo_program import ensure_mihomo  # (fork)
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
 from ..net.surfshark import node_catalog  # (fork)
+from ..net.surfshark_line import NodeLine, attach_node_line, close_node_line  # (fork) Surfshark 节点
 from ..observability import get_task_id, setup_logging
 from ..observability.loop_watch import watch_event_loop  # (fork)
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
@@ -102,6 +104,7 @@ from .alerts import (
     broadcast_changes,
     corner_pending_listener,
     login_state_listener,
+    node_problem_listener,  # (fork)
     refresh_dependency_alerts,
     suspension_listener,
 )
@@ -261,6 +264,7 @@ class AppSession:
             await self.runtime.playback_factory.aclose()
         if self.runtime.browser is not None:
             await self.runtime.browser.close()
+        await close_node_line(self.runtime.exit_health)  # (fork)
         await self.runtime.web_client.close()
         if self.runtime.translation_cache is not None:
             await self.runtime.translation_cache.close()
@@ -362,6 +366,15 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         state_path=cold.data_dir / STATE_FILE,
     )
     exit_health = ExitHealth()  # (fork) 代理池出口的冷却记录: 会话级, AppRuntime 持有并在热重载时传回
+    attach_node_line(  # (fork) Surfshark 节点: 会话级, 用到时才连接
+        exit_health,
+        NodeLine(
+            cold.data_dir / "surfshark" / "run",
+            node_catalog(exit_health, cold.data_dir),
+            lambda: ensure_mihomo(cold.data_dir, config.hot.network.proxy),
+            on_problem=node_problem_listener(alerts),
+        ),
+    )
     set_alert_sink(alerts)  # 刮削处理器的告警 (按需站退回主路由) 也进告警栏
     # 设置里用到的浏览器引擎包没装 (如开发环境被不带参数的 uv sync 删掉 browser extra): 只告警, 不拦启动.
     refresh_dependency_alerts(hot, alerts)

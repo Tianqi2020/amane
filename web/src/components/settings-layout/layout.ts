@@ -156,7 +156,7 @@ export const SETTINGS_LAYOUT = [
             ],
           },
           { section: "network", title: "proxyExits", fields: ["proxy_exits", "default_exits"] }, // (fork) 代理池
-          { section: "network", title: "surfshark", fields: ["surfshark"] }, // (fork) Surfshark 密钥
+          { section: "network", title: "surfshark", fields: ["surfshark"] }, // (fork) Surfshark 密钥与节点
 
           // (fork) 原「r18.dev 数据库」页
           {

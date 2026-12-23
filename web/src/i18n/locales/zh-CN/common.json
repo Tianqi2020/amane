@@ -297,6 +297,10 @@
       "failed": "{{site}} 这次没过验证（{{code}}）, 可以再点一次",
       "unavailable": "这台电脑开不了验证窗口（只在 Windows 上、装了 camoufox 时可用）"
     },
+    "surfsharkUnavailable": {
+      "title": "Surfshark 节点连接不上",
+      "body": "{{reason}}。任务照常用原线路继续, 每 10 分钟自动重试一次。"
+    },
     "forumChallengeRequired": {
       "title": "论坛需要重新做人机验证",
       "body": "论坛下载被人机验证挡住, 已停止 (不重试)。请到设置 › 论坛下载点「登录」, 在弹出的窗口里过一次验证。"

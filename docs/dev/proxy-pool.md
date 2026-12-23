@@ -1,6 +1,6 @@
 # 代理池 (fork)
 
-多个代理出口组成一个池, 站点按名字挑选出口; 被限速 (429) 或连不上的出口自动冷却并换下一个. **不配置 `network.proxy_exits` 时行为与旧版完全一致.** 代码在 `src/amane/net/proxy_pool.py` (路由与冷却)、`src/amane/crawlers/archive_pool.py` (存档门的多出口版)、`src/amane/api/routes/proxy_exits.py` (状态接口), 上游文件只留 `(fork)` 接入点.
+多个代理出口组成一个池, 站点按名字挑选出口; 被限速 (429) 或连不上的出口自动冷却并换下一个. **不配置 `network.proxy_exits` 时行为与旧版完全一致.** 代码在 `src/amane/net/proxy_pool.py` (路由与冷却)、`src/amane/crawlers/archive_pool.py` (存档门的多出口版)、`src/amane/api/routes/proxy_exits.py` (状态接口)、`src/amane/net/surfshark*.py` (Surfshark 节点), 上游文件只留 `(fork)` 接入点.
 
 ## 配置
 
@@ -25,9 +25,17 @@
 
 ## Surfshark 节点
 
-- 密钥 (`network.surfshark`)、节点列表 (`net/surfshark.py::node_catalog`)、mihomo 程序 (`net/mihomo_program.py`) 与启停 (`net/mihomo_line.py`) 由各处共用; 设置里只存节点短名, 节点地址与公钥使用时从列表取.
-- 节点列表的接口无需登录, 不在官方文档里; 缓存一天, 取不到时沿用旧缓存.
-- 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点.
+`network.surfshark` 让不登录的网站 (`sites`, 可选范围是 `config/proxy_exits.py::NodeSite`) 在原线路之外再使用几个 Surfshark 节点. 节点由 `net/surfshark_exits.py::NodeExitRouter` 追加在站点原有的出口之后, 不进 `network.proxy_exits`, `@pool` 与出口选择器里都没有它.
+
+- **分工**: `net/surfshark.py` 取服务器列表并挑选节点 (非官方文档的接口, 无需登录; 缓存一天, 取不到时沿用旧缓存), 不依赖代理池, 115 的专用线路用同一份 (`node_catalog`); `net/mihomo_exits.py` 用一个 mihomo 进程给每个节点开一个本机端口, 逐个确认能连接、公网 IP 互不相同; `net/surfshark_line.py::NodeLine` 管连接的起停与节点的好坏; `net/surfshark_exits.py` 把节点接到路由上. 启停 mihomo 的 `net/mihomo_line.py` 与 115 共用.
+- **起停**: `NodeLine` 是会话级的, 挂在 `ExitHealth.extra("surfshark", ...)`, 只由主进程在 `app/bootstrap.py` 登记; 重算子进程没有登记, 因而始终使用原线路. 首个请求只触发后台连接, 本身仍使用原线路; `idle_minutes` 内没有请求就断开. 只连接 `node_count` 个. 连接失败 10 分钟后再试, 期间告警 `surfshark_unavailable`.
+- **密钥与程序**: 私钥 `private_key` 按机密项存储, 与 115 专用线路共用; mihomo 由 `net/mihomo_program.py` 下载; 设置里只存节点短名, 节点地址与公钥使用时从列表取. 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点: 115 专用线路的节点自动排除, 别的程序在用的节点必须填进 `skip_nodes`.
+- **访问频率**: 每个 IP 沿用站点自己的限速; 整站另有一个合计限速, 是单个 IP 的 `total_multiple` 倍 (原有出口数更多时取原有出口数). 每小时、每天的次数上限按整站计算. 来源自己的主机门 (AV-LEAGUE 为上次请求结束后 3 秒) 仍然有效, 倍数过高时由它决定速度. 演员重试每轮的数量随倍数放大 (`handlers/actor_retry.py::round_scale`), 否则排队的请求不足以用满节点.
+- **被拦时**: 原线路 429 或连续 403、已通过试用 (前 3 次) 的节点 429 或 403 时, 整站暂停 (`ExitHealth.pause_host`: `Retry-After` 优先, 否则 10 / 30 / 60 分钟). 试用期内的 429 / 403 与人机验证不暂停, 当次请求退回原线路, 不换别的节点, 也不换指纹. 以上情况出在节点上时, 该节点 24 小时内不再用于这个网站. 钉住出口的存档请求遇到 403 不处理: 那是网页自己的限制. 质询页要到解析时才认得出的站点 (AV-LEAGUE) 由来源调用 `net/original_route.py::challenged_on_node` 处理; 经节点取到的页面只要认不出就按质询处理, 不得当成「站内没有」.
+- **网络错误**: 当次请求退回原线路; 同一节点连续 3 次即视为断线, 6 小时内不再选它.
+- **换节点**: 正在访问的网站可用的节点不足 `node_count` 时, `NodeLine` 隔 `SWAP_S` 重连一次, 留下能用的, 其余换成没试过的. 一个网站 24 小时内拦下 `MAX_BARRED` 个节点后不再为它换. 换节点不改变整站合计限速.
+- `net/original_route.py` 独立成模块是为了避免循环导入: 来源代码不能导入 `surfshark_exits` (经 `mihomo_line` 会绕回配置).
+- 登录网站、需要日本 IP 的网站、按密钥限次的接口与设有人机验证的网站不得加入 `NodeSite`.
 
 ## 限速桶
 
@@ -50,5 +58,5 @@
 ## 观测与界面
 
 - http exchange 的 `exit` 字段: 池内记出口名, 池外记 `direct` / `site` / `global`. 日志只写出口名, 不写地址; `ExitSpec.proxy` 不进 `repr`; 池出口地址里的 `?token=` 之类 query 凭据由 `secret_scrub` 登记脱敏.
-- `GET /api/network/exits` 返回当前路由在用的出口的不可达秒数 (取各 host 的最大值) 与各主机冷却秒数 (进程内状态, 重启清空), 以及 `buckets`: 各限速桶 (主机 × 出口标签) 现在的排队数与近 1 小时 / 24 小时发出数 (排队多的在前; 24 小时内没发过、也没人排队的不列); 网络设置页「代理池」块顶部的「出口状态」卡片每 15 秒刷新, 限速桶最多列 20 行.
+- `GET /api/network/exits` 返回当前路由在用的出口的不可达秒数 (取各 host 的最大值) 与各主机冷却秒数 (进程内状态, 重启清空), 以及 `buckets`: 各限速桶 (主机 × 出口标签) 现在的排队数与近 1 小时 / 24 小时发出数 (排队多的在前; 24 小时内没发过、也没人排队的不列); 网络设置页「代理池」块顶部的「出口状态」卡片每 15 秒刷新, 限速桶最多列 20 行. 同一接口的 `surfshark` 与 `paused` (整站暂停的主机) 由「Surfshark 节点」块顶部的卡片显示; 节点选择框 (`x-widget: SurfsharkNodePicker`, 列表字段多选, 字符串字段单选) 的选项取自 `GET /api/network/surfshark/nodes`, 没有选过节点时展开才取.
 - 站点设置的出口选择器 (`ProxyExitPicker`, 也用于 `network.default_exits`) 与「浏览器后端」同形态: 可拖动排序的芯片, 未选项是虚线「+ 名字」芯片. 选项取自**已保存**的 `network.proxy_exits`; 名字不在池里时黄色提示, 条目照留.
