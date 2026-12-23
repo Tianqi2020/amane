@@ -555,3 +555,78 @@ def test_min_common_works_and_small_entry_and_short_name_are_configurable() -> N
     name = [entry("a", "演员田二")], [], [actor(3, "演员田二")], [film(8, "ZZZ-009", web=("演员田二",))]
     assert not judge(*name, rules=FlagRules(short_name_max_len=4)).actors[3].prompted
     assert judge(*name, rules=FlagRules(short_name_max_len=2)).actors[3].prompted
+
+
+# ---- 只同名的提示: 同名别人与没署过名的别名 ----
+
+
+def _r18_many(aid: int, numbers: tuple[str, ...], *, total: int, flagged: int) -> R18Works:
+    keys = {key_of_number(n) or "" for n in numbers} | {f"fill{aid}:{i}" for i in range(total - len(numbers))}
+    return R18Works(aid, frozenset(keys), len(keys), flagged)
+
+
+@pytest.mark.parametrize(
+    ("common", "flagged", "level", "prompted"),
+    [
+        # 作品上百部、几乎不带类目, 与名单只在两部合集里重合: 是同名的另一个人 (DMM 另有编号 200 才是名单那位)
+        (2, 2, FlagLevel.NAME_ONLY, False),
+        (0, 0, FlagLevel.NAME_ONLY, False),
+        (2, 10, FlagLevel.NAME_ONLY, False),  # 比例正好 10%
+        # 带类目的比例不低: 两部重合仍当成名单那位, 分不出人, 照旧提示
+        (2, 11, FlagLevel.NAME_ONLY, True),
+        # 重合占名单所列的三成以上: 够确认, 不当别人
+        (6, 0, FlagLevel.CONFIRMED, True),
+    ],
+)
+def test_full_name_shared_by_two_people_is_prompted_only_when_they_cannot_be_told_apart(
+    common: int, flagged: int, level: FlagLevel, prompted: bool
+) -> None:
+    listed = [f"NHX-{i:03d}" for i in range(1, 21)]
+    mine = _r18_many(100, ("ABC-001", *listed[:common]), total=100, flagged=flagged)
+    listed_one = _r18_many(200, tuple(listed[6:]), total=20, flagged=18)
+    result = judge(
+        [entry("k", "演员田二", cats=(C.NEWHALF,))],
+        _works("k", listed),
+        [actor(1, "演员田二")],
+        [film(10, "ABC-001", web=("演员田二",))],
+        {match_key("演员田二"): [mine, listed_one]},
+    )
+    assert (result.actors[1].level, result.actors[1].prompted) == (level, prompted)
+    assert result.films[10].prompted is prompted
+
+
+def test_film_outside_r18dev_is_still_prompted_when_the_other_film_is_by_the_other_person() -> None:
+    # 只有 r18dev 收着的片分得出是谁; 没收的那部仍提示, 演员也跟着提示
+    result = judge(
+        [entry("k", "演员田二")],
+        _works("k", ["NHX-001", "NHX-002"]),
+        [actor(1, "演员田二")],
+        [film(10, "ABC-001", web=("演员田二",)), film(11, "ZZZ-009", web=("演员田二",))],
+        {match_key("演员田二"): [_r18_many(100, ("ABC-001",), total=50, flagged=0)]},
+    )
+    assert not result.films[10].prompted
+    assert result.films[11].prompted
+    assert result.actors[1].prompted
+
+
+@pytest.mark.parametrize(
+    ("library_actor", "credits", "prompted"),
+    [
+        (actor(1, "演员田一", "星野あめり"), ("演员田一",), False),  # 别名撞上名单, 库里没有一部片这样署名
+        (actor(1, "演员田一", "星野あめり"), ("星野あめり",), True),  # 有片用这个别名署名
+        (actor(1, "星野あめり", "演员田一"), ("演员田一",), True),  # 撞上的是主名, 只是片里署旧名
+        (actor(1, "演员田一", "りょうこ"), ("演员田一",), False),  # 四个假名的昵称
+        (actor(1, "星野あめり"), (), True),  # 片里没有网上署名, 主名仍提示
+    ],
+)
+def test_name_only_prompt_needs_the_primary_name_or_a_credit(
+    library_actor: LibraryActor, credits: tuple[str, ...], prompted: bool
+) -> None:
+    result = judge(
+        [entry("a", "星野あめり"), entry("b", "りょうこ")],
+        [work("a", "AAA-001"), work("b", "BBB-001")],
+        [library_actor],
+        [film(10, "ZZZ-009", web=credits)],
+    )
+    assert result.actors[1].level is FlagLevel.NAME_ONLY
+    assert result.actors[1].prompted is prompted
