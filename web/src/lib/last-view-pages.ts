@@ -49,6 +49,7 @@ export const REMEMBERED_PAGES: Readonly<Record<string, PageRule>> = {
       content_type: "filter",
       missing: "filter",
       missing_required: "filter",
+      required_source_none: "filter",
       missing_unscraped: "filter",
       performer_flag: "filter",
       performer_category: "filter",

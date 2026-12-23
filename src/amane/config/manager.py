@@ -1320,7 +1320,7 @@ class ScrapingConfig(SettingsModel):
         description=(
             "兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, "
             "自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, "
-            "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 关闭后只能在来源追溯的站点缺口里手动补抓"
+            "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 缺必需项而还有来源没答复过的片也按它自动联网补查. 关闭后只能手动补抓或重刮"
         ),
     )
     avwiki_alt_slug: bool = Field(  # (fork)
@@ -3733,7 +3733,7 @@ class FeatureTagsConfig(SettingsModel):
 
 
 class CompletenessConfig(SettingsModel):
-    """影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」筛选与卡片上的缺项标记按它算."""
+    """影片信息完整度: 哪些项算「必需」. 片库的「缺必需项」「来源没有」筛选、卡片标记与自动联网补查按它算."""
 
     required: list[CompletenessItem] = Field(
         default_factory=lambda: [

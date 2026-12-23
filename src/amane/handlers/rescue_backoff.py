@@ -13,12 +13,15 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
 - 不挤占正常队列: 任务优先级 ``-2`` (低于普通刮削与维护任务的 ``-1``), 队列里排队的刮削已多于 ``BUSY_QUEUED`` 时这一轮不排,
   每轮最多 ``BATCH`` 部; 任务队列暂停时不排;
 - 只补抓这个站 (``only_sites``) 且一律不整理 (``no_organize``).
+
+同一个定时检查每 ``CHECK_SECONDS`` 另跑一次缺必需项影片的联网补查 (``handlers/online_check.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -32,6 +35,7 @@ from ..enums import TaskType
 from ..parsing import ContentType
 from ..rescue_permanent import is_permanent_row
 from .models import ScrapePayload
+from .online_check import queue_online_checks
 from .rescue_failures import empty_wanted_fields
 
 if TYPE_CHECKING:
@@ -44,6 +48,7 @@ logger = structlog.get_logger(__name__)
 BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
 """第 n 次自动补抓 (n 从 0 起) 要等多久: 距上次补抓, 没补抓过则距上次失败. 超过档数的次数沿用最后一档."""
 POLL_SECONDS = 600.0
+CHECK_SECONDS = 3600.0
 BATCH = 20
 """每轮最多排多少部 (一部一个站一个任务)."""
 BUSY_QUEUED = 20
@@ -139,11 +144,14 @@ class RescueBackoffScheduler:
         worker_paused: Callable[[], bool] = lambda: False,
         *,
         poll_seconds: float = POLL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._repo = repo
         self._get_hot = get_hot
         self._worker_paused = worker_paused
         self._poll = poll_seconds
+        self._clock = clock
+        self._next_check = clock()
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
@@ -177,4 +185,7 @@ class RescueBackoffScheduler:
         queued = await schedule_backoff_retries(self._repo, self._get_hot())
         if queued:
             logger.info("rescue backoff retries queued", count=queued)
+        if self._clock() >= self._next_check:
+            self._next_check = self._clock() + CHECK_SECONDS
+            queued += await queue_online_checks(self._repo, self._get_hot())
         return queued

@@ -87,3 +87,17 @@ def test_ambiguous_origin_is_not_guessed() -> None:
     ]
     got = dvd_cover_candidates(works, {})["TKABC-938"]
     assert got and not [url for url in got if "abcs" in url or "abcx" in url]
+
+
+@pytest.mark.parametrize(
+    ("cid", "expected"),
+    [
+        pytest.param("h_123abc214r", _mono("h_123abc214r"), id="租赁版"),
+        pytest.param("h_123abc00214", None, id="配信编号没有同名通販目录"),
+    ],
+)
+def test_own_goods_cover_when_the_source_gives_none(cid: str, expected: str | None) -> None:
+    """来源没给封面的条目: 编号带后缀的试它自己的通販图, 排在同编号的普通版之后."""
+    urls = dvd_cover_candidates([_work("ABC-214", cid)], {})["ABC-214"]
+    assert urls[0] == _mono("h_123abc214")
+    assert (expected in urls) if expected is not None else (_mono(cid) not in urls)

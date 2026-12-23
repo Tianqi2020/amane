@@ -12,13 +12,17 @@ const STATE_STYLE = {
 /** 详情页的完整度清单: 逐项显示有 / 没刮到 / 来源没有, 必需项加粗. */
 export function CompletenessDetail({ entries }: { entries: CompletenessEntry[] }) {
   const { t } = useTranslation("metadata");
-  const missingRequired = entries.filter((entry) => entry.required && entry.state !== "present");
+  const countRequired = (state: CompletenessEntry["state"]) =>
+    entries.filter((entry) => entry.required && entry.state === state).length;
+  const missing = countRequired("missing");
+  const sourceNone = countRequired("source_none");
   return (
     <Stack gap={4}>
-      <Text size="sm" c={missingRequired.length > 0 ? "yellow.7" : "dimmed"}>
-        {missingRequired.length > 0
-          ? t("completeness.detailSummary", { count: missingRequired.length })
-          : t("completeness.detailComplete")}
+      <Text size="sm" c={missing > 0 ? "yellow.7" : "dimmed"}>
+        {missing === 0 && sourceNone === 0 && t("completeness.detailComplete")}
+        {missing > 0 && t("completeness.detailSummary", { count: missing })}
+        {missing > 0 && sourceNone > 0 && " / "}
+        {sourceNone > 0 && t("completeness.detailSourceNone", { count: sourceNone })}
       </Text>
       <Group gap={6}>
         {entries.map((entry) => {

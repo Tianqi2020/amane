@@ -33,7 +33,7 @@ from ...performer_flag.filters import PerformerFlagFilter  # (fork)
 from ...utils.collections import unique_ids
 from ...utils.text import decode_entities, normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
-from ..completeness import missing_condition, stats_columns
+from ..completeness import missing_condition, source_none_condition, stats_columns
 from ..discard import DeletedFilm, DiscardedCountMismatch, DiscardRecord, PackFile
 from ..facet_rules import RulesByKind
 from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
@@ -484,6 +484,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
         missing_downloaded: Collection[CompletenessItem] = (),  # (fork) 开着下载的图片项要真下到才算有
+        missing_required: Collection[CompletenessItem] = (),  # (fork) 缺其中任一项, 且不是来源没有
+        source_none_items: Collection[CompletenessItem] = (),  # (fork) 其中任一项是来源没有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[ColumnElement[bool]] | None:
@@ -562,8 +564,9 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if updated_before is not None:
             conditions.append(col(Metadata.updated_at) < updated_before)
         missing = missing_condition(missing_items, unscraped_only=missing_unscraped, downloaded=missing_downloaded)
-        if missing is not None:
-            conditions.append(missing)
+        required = missing_condition(missing_required, unscraped_only=True, downloaded=missing_downloaded)  # (fork)
+        source_none = source_none_condition(source_none_items, downloaded=missing_downloaded)  # (fork)
+        conditions.extend(clause for clause in (missing, required, source_none) if clause is not None)
         if performer_flag is not None and performer_flag.active:  # (fork)
             conditions.append(performer_flag.condition())
         if plot_translation is not None:  # (fork)
@@ -601,6 +604,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
         missing_downloaded: Collection[CompletenessItem] = (),  # (fork) 开着下载的图片项要真下到才算有
+        missing_required: Collection[CompletenessItem] = (),  # (fork) 缺其中任一项, 且不是来源没有
+        source_none_items: Collection[CompletenessItem] = (),  # (fork) 其中任一项是来源没有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> tuple[list[Metadata], int]:
@@ -635,6 +640,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
                 missing_downloaded=missing_downloaded,  # (fork)
+                missing_required=missing_required,  # (fork)
+                source_none_items=source_none_items,  # (fork)
                 performer_flag=performer_flag,
                 plot_translation=plot_translation,  # (fork)
             )
@@ -684,6 +691,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
         missing_downloaded: Collection[CompletenessItem] = (),  # (fork) 开着下载的图片项要真下到才算有
+        missing_required: Collection[CompletenessItem] = (),  # (fork) 缺其中任一项, 且不是来源没有
+        source_none_items: Collection[CompletenessItem] = (),  # (fork) 其中任一项是来源没有
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
         plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[int]:
@@ -715,6 +724,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
                 missing_downloaded=missing_downloaded,  # (fork)
+                missing_required=missing_required,  # (fork)
+                source_none_items=source_none_items,  # (fork)
                 performer_flag=performer_flag,
                 plot_translation=plot_translation,  # (fork)
             )

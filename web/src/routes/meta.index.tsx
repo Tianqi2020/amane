@@ -151,7 +151,9 @@ function MetaIndexPage() {
       ? "items"
       : search.missing_required != null
         ? "required"
-        : "any";
+        : search.required_source_none != null
+          ? "sourceNone"
+          : "any";
   const completeness: CompletenessFilter = {
     mode: completenessMode,
     items: search.missing ?? [],
@@ -165,6 +167,7 @@ function MetaIndexPage() {
   const plotTranslation = search.plot_translation ?? null;
   const completenessActive =
     completenessMode === "required" ||
+    completenessMode === "sourceNone" ||
     (completenessMode === "items" && completeness.items.length > 0);
   const phaseActive =
     filePhase.has_subtitle !== null ||
@@ -206,7 +209,11 @@ function MetaIndexPage() {
     content_type: filePhase.content_type ?? undefined,
     missing: completenessMode === "items" ? search.missing : undefined,
     missing_required: completenessMode === "required" ? true : undefined,
-    missing_unscraped: completenessActive && completeness.unscrapedOnly ? true : undefined,
+    required_source_none: completenessMode === "sourceNone" ? true : undefined,
+    missing_unscraped:
+      completenessMode === "items" && completenessActive && completeness.unscrapedOnly
+        ? true
+        : undefined,
     performer_flag: performerFlag.level ?? undefined,
     performer_category: performerFlag.category ? [performerFlag.category] : undefined,
     plot_translation: plotTranslation ?? undefined,
@@ -472,7 +479,8 @@ function MetaIndexPage() {
         ...prev,
         missing: value.mode === "items" && value.items.length > 0 ? value.items : undefined,
         missing_required: value.mode === "required" ? "true" : undefined,
-        missing_unscraped: value.mode !== "any" && value.unscrapedOnly ? "true" : undefined,
+        required_source_none: value.mode === "sourceNone" ? "true" : undefined,
+        missing_unscraped: value.mode === "items" && value.unscrapedOnly ? "true" : undefined,
         page: 1,
       }),
     });
@@ -892,10 +900,10 @@ function MetaIndexPage() {
             <BrowseFilterChip
               color="yellow"
               label={`${t("completeness.section")}: ${
-                completenessMode === "required"
-                  ? t("completeness.modes.required")
+                completenessMode !== "items"
+                  ? t(`completeness.modes.${completenessMode}`)
                   : completeness.items.map((item) => t(`completeness.items.${item}`)).join(" / ")
-              }${completeness.unscrapedOnly ? ` (${t("completeness.unscrapedOnly")})` : ""}`}
+              }${completenessMode === "items" && completeness.unscrapedOnly ? ` (${t("completeness.unscrapedOnly")})` : ""}`}
               onRemove={() => setCompletenessFilter({ ...completeness, mode: "any" })}
             />
           )}

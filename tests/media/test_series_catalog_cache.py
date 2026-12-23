@@ -3,7 +3,7 @@
 import hashlib
 import io
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,8 +16,11 @@ from amane.media.series_catalog_cache import (
     FAILED_RETRY_AFTER,
     INFO_NAME,
     JACKET_RETRY_AFTER,
+    NEW_RELEASE_RETRY_AFTER,
+    NEW_RELEASE_WINDOW,
     NOT_FOUND_RULE,
     RETRY_AFTER,
+    ExtraCovers,
     SeriesCatalogImageCache,
     retry_delay,
     work_dir_name,
@@ -727,3 +730,85 @@ async def test_failed_jacket_lookup_keeps_old_images_and_retries(tmp_path: Path)
     kept = cache.read("ABC-001")
     assert kept is not None and kept.cover == "cover.jpg" and kept.landscape is None and kept.stills
     assert cache.due("ABC-001")
+
+
+# --- 来源的封面候选都没有: DVD 封套候选与兜底站 ---
+
+RESCUED = "https://img.example.com/rescued.jpg"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payloads", "answers", "status", "source", "asked", "failures"),
+    [
+        pytest.param({DIGITAL: _Fail(503)}, [ExtraCovers((RESCUED,))], "failed", None, 0, 1, id="网络不通时不问"),
+        pytest.param({MONO: LANDSCAPE}, [ExtraCovers((RESCUED,))], "cached", MONO, 0, 0, id="封套候选先试"),
+        pytest.param(
+            {RESCUED: LANDSCAPE},
+            [ExtraCovers((RESCUED,)), ExtraCovers()],
+            "cached",
+            RESCUED,
+            1,
+            0,
+            id="下到就不问下一站",
+        ),
+        pytest.param(
+            {RESCUED: LANDSCAPE},
+            [ExtraCovers(transient=True), ExtraCovers((DIGITAL, RESCUED))],
+            "cached",
+            RESCUED,
+            2,
+            0,
+            id="前一站没答复不影响后一站",
+        ),
+        pytest.param({}, [ExtraCovers((RESCUED,))], "not_found", None, 1, 0, id="兜底站的图也没有"),
+        pytest.param({}, [ExtraCovers(transient=True), ExtraCovers()], "not_found", None, 2, 1, id="有站没答复"),
+        pytest.param({RESCUED: _Fail()}, [ExtraCovers((RESCUED,))], "not_found", None, 1, 1, id="兜底站的图临时下不到"),
+    ],
+)
+async def test_missing_cover_is_looked_up_elsewhere(
+    tmp_path: Path,
+    payloads: dict[str, bytes | _Redirect | _Fail],
+    answers: list[ExtraCovers],
+    status: str,
+    source: str | None,
+    asked: int,
+    failures: int,
+) -> None:
+    given: list[ExtraCovers] = []
+
+    async def more(work: SeriesWork) -> AsyncIterator[ExtraCovers]:
+        assert work.number == "ABC-001"
+        for answer in answers:
+            given.append(answer)
+            yield answer
+
+    client = _Client(payloads)
+    cache = _cache(tmp_path, client, more_covers=more)
+    got = await cache.fill(SeriesWork(number="ABC-001", cover_url=DIGITAL, dvd_covers=[MONO]))
+    assert got is not None and (got.status, got.cover_source, got.failures) == (status, source, failures)
+    assert len(given) == asked
+    assert len(client.calls) == len(set(client.calls))  # 试过的地址不再试
+    if status == "not_found":
+        assert got.fetched_at is not None
+        # 有站没答复的不等满 7 天
+        assert cache.due("ABC-001", now=got.fetched_at + FAILED_RETRY_AFTER) is (failures > 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("days", "soon"),
+    [
+        pytest.param(10, True, id="还没发售"),
+        pytest.param(-NEW_RELEASE_WINDOW.days + 1, True, id="刚发售"),
+        pytest.param(-NEW_RELEASE_WINDOW.days - 1, False, id="发售已久"),
+        pytest.param(None, False, id="没有发售日"),
+    ],
+)
+async def test_not_found_around_the_release_is_retried_sooner(tmp_path: Path, days: int | None, soon: bool) -> None:
+    release = (datetime.now(UTC).date() + timedelta(days=days)).isoformat() if days is not None else "未定"
+    cache = _cache(tmp_path, _Client({}))
+    got = await cache.fill(SeriesWork(number="ABC-001", cover_url=DIGITAL, release=release))
+    assert got is not None and got.status == "not_found" and got.fetched_at is not None
+    assert not cache.due("ABC-001", now=got.fetched_at + NEW_RELEASE_RETRY_AFTER - timedelta(minutes=1))
+    assert cache.due("ABC-001", now=got.fetched_at + NEW_RELEASE_RETRY_AFTER) is soon

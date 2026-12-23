@@ -118,7 +118,7 @@ def archive_refs(urls: Iterable[str]) -> list[str]:
     return [archive_key(o) for u in urls if (o := archive_original_url(u)) is not None]
 
 
-class _SnapshotDownloader:
+class SnapshotDownloader:
     """给 ``ResourceStore.acquire`` 用的下载通道: 把资源键换成快照的原始地址, 经存档门串行下载.
 
     只实现 ``acquire`` 用到的 ``download``. 下载以 ``fail_fast_statuses={429}`` 关掉 ``WebClient`` 的通用 429 重试, 第一次 429 就带着
@@ -135,9 +135,7 @@ class _SnapshotDownloader:
         """只实现 ``download``: 别的 ``WebClient`` 方法被调到 (例如对合成键做 HEAD 核对) 明确报错, 不是含糊的 ``AttributeError``."""
         if name.startswith("_"):  # 协议探测 (copy / pickle / getattr 默认值) 仍按属性不存在处理
             raise AttributeError(name)
-        raise NotImplementedError(
-            f"_SnapshotDownloader 只支持 download, 不支持 {name} (资源键是合成地址, 不能直接请求)"
-        )
+        raise NotImplementedError(f"SnapshotDownloader 只支持 download, 不支持 {name} (资源键是合成地址, 不能直接请求)")
 
     async def download(self, url: str, dest: Path, *, status_out: list[int] | None = None, **kwargs: Any) -> bool:
         seen: list[int] = []
@@ -314,7 +312,7 @@ async def acquire_archived_stills(
                             paths.append(cached)
                             misses = 0
                             continue
-                        if await _known_missing(key, recheck_hours):
+                        if await known_missing(key, recheck_hours):
                             snapshot = None  # (负缓存) 核对间隔内存档确认过没有快照: 不再查
                         else:
                             await admit()
@@ -403,7 +401,7 @@ async def find_snapshot_200(http: HttpClient, original: str) -> Snapshot | None:
     return Snapshot(original_url=original, timestamp=timestamp)
 
 
-async def _known_missing(key: str, recheck_hours: float | None) -> bool:
+async def known_missing(key: str, recheck_hours: float | None) -> bool:
     """负缓存: 这个资源键当前的第一层观测是 ``archive_missing``, 且还在核对间隔内."""
     from .resource_store import PLACEHOLDER_RETRY_HOURS, ResourceStore
 
@@ -423,7 +421,7 @@ async def _fetch_snapshot(
     recheck_hours: float | None,
     size_policy: SizePolicy | None,
 ) -> Path | None:
-    downloader = cast("WebClient", _SnapshotDownloader(client, http, snapshot.raw_url))
+    downloader = cast("WebClient", SnapshotDownloader(client, http, snapshot.raw_url))
     path = await store.acquire(key, downloader, recheck_hours=recheck_hours, kind="fanart", size_policy=size_policy)
     if path is None:
         return None

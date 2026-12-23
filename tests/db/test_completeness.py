@@ -1,5 +1,6 @@
 """信息完整度: SQL 判定与 Python 判定对拍, 以及列表筛选 / 统计 / 接口接线."""
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,6 +15,7 @@ from amane.db.completeness import (
     resource_keys,
 )
 from amane.db.models import Resource
+from amane.db.online_check_models import OnlineCheck
 from amane.db.repo_types import WriteMode
 from amane.enums import CompletenessItem
 from amane.media.archive_still import archive_key, archive_original_url
@@ -239,6 +241,40 @@ class TestSourceNoneSources:
         assert evaluate(meta)[CompletenessItem.SERIES] is CompletenessState.SOURCE_NONE
         unscraped, _ = await repo.list_metadata(missing_items=[CompletenessItem.SERIES], missing_unscraped=True)
         assert unscraped == []
+
+
+class TestUncheckedItems:
+    """(fork) 还有站没答复过的缺项 (``online_checks`` 没核完) 不算「来源没有」; 只影响记录里列的项. SQL 与 Python 同一口径."""
+
+    @pytest.mark.parametrize(
+        ("items", "checked", "expected"),
+        [
+            (["directors"], False, {"series", "publisher"}),
+            (["directors", "series"], False, {"publisher"}),
+            (["directors"], True, {"directors", "series", "publisher"}),
+            (["title", "已删掉的旧项"], False, {"directors", "series", "publisher"}),
+            ([], False, {"directors", "series", "publisher"}),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_unchecked_items_are_not_source_none(
+        self, repo: Repository, items: list[str], checked: bool, expected: set[str]
+    ) -> None:
+        metadata_id = (await _seed(repo))["no_director"]
+        at = datetime(2026, 12, 20, tzinfo=UTC) if checked else None
+        await repo.save_online_checks([OnlineCheck(metadata_id=metadata_id, items=items, checked_at=at)])
+        meta = await repo.get_metadata(metadata_id)
+        assert meta is not None
+        unchecked = (await repo.unchecked_items([metadata_id])).get(metadata_id, frozenset())
+        states = evaluate(meta, unchecked=unchecked)
+        gaps = [item for item in CompletenessItem if states[item] is not CompletenessState.PRESENT]
+        assert {str(i) for i in gaps if states[i] is CompletenessState.SOURCE_NONE} == expected
+        for item in gaps:
+            none = await repo.list_metadata_ids(source_none_items=[item], ids=[metadata_id])
+            missing = await repo.list_metadata_ids(missing_required=[item], ids=[metadata_id])
+            assert (none, missing) == (
+                ([metadata_id], []) if states[item] is CompletenessState.SOURCE_NONE else ([], [metadata_id])
+            ), item
 
 
 class TestListFilter:

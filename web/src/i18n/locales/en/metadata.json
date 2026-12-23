@@ -1010,6 +1010,7 @@
     "modes": {
       "any": "Any",
       "required": "Missing required",
+      "sourceNone": "Not in source",
       "items": "Missing selected"
     },
     "items": {
@@ -1029,7 +1030,12 @@
       "extrafanart": "Stills",
       "trailer": "Trailer"
     },
-    "requiredHint": "Entries missing each required item: {{items}}. Required items can be changed in Settings",
+    "hints": {
+      "required": "Entries that may still be filled: {{items}}. Items no source provides are not counted; required items can be changed in Settings",
+      "sourceNone": "Entries where no source provides a required item: {{items}}",
+      "any": "",
+      "items": ""
+    },
     "unscrapedOnly": "Only not scraped",
     "unscrapedOnlyHint": "Ignore items no source provides (e.g. amateur titles have no director)",
     "statsScope": "Counts cover all {{total}} entries (discarded excluded) and do not change with the filters above",
@@ -1046,6 +1052,8 @@
     "detailTitle": "Information completeness",
     "detailSummary_one": "Missing {{count}} required item",
     "detailSummary_other": "Missing {{count}} required items",
+    "detailSourceNone_one": "{{count}} not in source",
+    "detailSourceNone_other": "{{count}} not in source",
     "detailComplete": "All required items present",
     "state": {
       "present": "Present",
@@ -1053,7 +1061,7 @@
       "source_none": "Not in source"
     },
     "required": "Required",
-    "detailHint": "\"Not scraped\" means some source has it (or no source record exists to check); re-scraping may fill it. \"Not in source\" means no source provides it."
+    "detailHint": "\"Not scraped\" means some source gave it or has not answered yet; it is checked online automatically, or rescrape it yourself. \"Not in source\" means no source provides it."
   },
   "pinnedUrls": {
     "title": "Pinned detail pages",
