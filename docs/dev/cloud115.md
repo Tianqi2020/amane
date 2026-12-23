@@ -55,6 +55,7 @@
 - 下载完成的依据是整个文件的 SHA-1. 上传结果 `confirmed=False` 时文件多半已经传完, 调用方必须列目录确认, 不得直接重传.
 - 加解密 (`cipher.py`) 的固定密钥与算法取自 p115cipher (GPL-3.0), 对照值见 `tests/cloud115/cipher_vectors.json`.
 - `check.py` 用自建小文件在真实账号上核对整套传输, 只在归档文件夹的「打包暂存/传输自检」里读写. 修改传输层之后除模拟服务的测试外还须用 `scripts/cloud115_transfer_check.py` 跑一次.
+- 云下载 (把磁力与 ed2k 交给 115 下载) 的接口在 `cloud_download/api.py`, 应答的结构没有官方说明, 用 `scripts/cloud115_cloud_download_check.py` 在真实账号上核对.
 - `rar_headers.py` 只读各块头部列出 rar 内容, 用于下载之前判断加密与分卷; 解压由 rar 程序完成.
 
 ## 重新打包

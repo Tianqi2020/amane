@@ -1,0 +1,175 @@
+"""云下载的接口与自检: 假网盘 (``fake.py``) 与假云下载服务 (``cloud_server.py``) 接在一起跑."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import pytest_asyncio
+
+from amane.cloud115.api import ROOT_ID, Cloud115LoginApp, LoginLost, Rejected, Session, Throttled, Unreachable
+from amane.cloud115.cloud_download.api import AddOutcome, CloudTaskStatus, WebCloudDownload, find_tasks, parse_added
+from amane.cloud115.cloud_download.check import SAMPLE, CloudDownloadCheck
+from amane.cloud115.web_api import WebApi
+
+from .cloud_server import FakeCloud, serve_cloud
+from .fake import FakeCloud115, Node
+from .transfer_server import USER_ID
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+A, B, C = (f"magnet:?xt=urn:btih:{letter * 40}" for letter in "abc")
+SAMPLE_HASH = SAMPLE.split("btih:")[1][:40]
+FOLDER = "/Amane/打包暂存/云下载自检"
+
+
+async def _no_wait(_seconds: float) -> None:
+    return None
+
+
+@dataclass
+class Bench:
+    drive: FakeCloud115
+    cloud: FakeCloud
+    api: WebCloudDownload
+
+    def check(self, **kwargs: Any) -> CloudDownloadCheck:
+        return CloudDownloadCheck(self.drive, self.api, root="Amane", settle=_no_wait, **kwargs)
+
+
+@pytest_asyncio.fixture
+async def bench(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Bench]:
+    drive = FakeCloud115()
+
+    def deliver(name: str, folder: str) -> str:
+        new_id = f"done-{name}"
+        drive.nodes[new_id] = Node(new_id, folder, name, True)
+        return new_id
+
+    cloud = FakeCloud(deliver, seeded={SAMPLE_HASH})
+    cloud.crypto.install_keys(monkeypatch)
+    session = Session(
+        cookies={"UID": "1", "CID": "2", "SEID": "3"},
+        user_id=USER_ID,
+        user_name=None,
+        app=Cloud115LoginApp.TV,
+        logged_in_at=datetime.now(UTC),
+    )
+    with serve_cloud(cloud) as base:
+        web = WebApi(session, gap=(0.0, 0.0))
+        yield Bench(drive, cloud, WebCloudDownload(web, base=base))
+        await web.close()
+
+
+async def test_add_reports_each_link(bench: Bench) -> None:
+    bench.cloud.quota = 2
+    assert [link.outcome for link in await bench.api.add([A], "9")] == [AddOutcome.ADDED]
+    links = await bench.api.add([A, "ftp://坏链接", B, C], "9")
+    assert [(link.url, link.outcome, link.info_hash) for link in links] == [
+        (A, AddOutcome.EXISTS, "a" * 40),
+        ("ftp://坏链接", AddOutcome.BAD_LINK, None),
+        (B, AddOutcome.ADDED, "b" * 40),
+        (C, AddOutcome.NO_QUOTA, None),
+    ]
+    assert links[0].message == "任务已存在"
+    quota = await bench.api.quota()
+    assert (quota.total, quota.used, quota.left) == (2, 2, 0)
+
+
+async def test_tasks_are_found_on_later_pages_and_canceled_without_deleting_files(bench: Bench) -> None:
+    await bench.api.add([A, B, C], "9")
+    found = await find_tasks(bench.api, ["a" * 40, "f" * 40])
+    assert {key: (task.status, task.folder_id) for key, task in found.items()} == {
+        "a" * 40: (CloudTaskStatus.RUNNING, "9")
+    }
+    await bench.api.cancel(["a" * 40, "c" * 40])
+    assert [task["info_hash"] for task in bench.cloud.tasks] == ["b" * 40]
+    assert bench.cloud.delete_flags == ["0"]
+
+
+@pytest.mark.parametrize(
+    ("body", "urls", "outcome"),
+    [
+        ({"state": True, "info_hash": "x"}, [A], AddOutcome.ADDED),
+        ({"state": False, "errcode": "10008", "info_hash": "x"}, [A], AddOutcome.EXISTS),
+        ({"state": True}, [A], AddOutcome.REFUSED),
+        ({"state": False, "errno": 12345}, [A], AddOutcome.REFUSED),
+        ({"state": True, "result": [{"state": True, "info_hash": "x"}]}, [A, B], None),
+        ({"state": True, "result": "?"}, [A, B], None),
+    ],
+)
+async def test_odd_replies_to_add(body: dict[str, Any], urls: list[str], outcome: AddOutcome | None) -> None:
+    if outcome is None:
+        with pytest.raises(Unreachable, match="交了 2 条链接"):
+            parse_added(body, urls)
+        return
+    assert [link.outcome for link in parse_added(body, urls)] == [outcome]
+
+
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        ((200, {"state": False, "errno": 990001, "error": "登录超时"}), LoginLost),
+        ((405, {}), Throttled),
+        ((200, {"state": False, "errno": 1, "error": "不行"}), Rejected),
+        ((200, {"state": True, "data": "不是密文"}), Unreachable),
+    ],
+)
+async def test_whole_batch_refused(bench: Bench, reply: tuple[int, dict[str, Any]], error: type[Exception]) -> None:
+    bench.cloud.fail["add"] = reply
+    with pytest.raises(error):
+        await bench.api.add([A], "9")
+
+
+async def test_check_passes_and_leaves_nothing_behind(bench: Bench) -> None:
+    await bench.api.add([A], "9")
+    report = await bench.check().run()
+    assert report.ok, [step for step in report.steps if not step.ok]
+    assert [step.name for step in report.steps] == [
+        "准备",
+        "云下载配额",
+        "任务列表",
+        "没人做种的磁力",
+        "交一条磁力",
+        "再交一次同一条",
+        "等它下完",
+        "取消已下完的任务, 文件还在",
+        "清理",
+    ]
+    assert [task["info_hash"] for task in bench.cloud.tasks] == ["a" * 40], "原有的任务不动"
+    assert not any("任务aaaa" in step.detail for step in report.steps), "不输出别的任务的名称"
+    assert FOLDER not in {bench.drive.path_of(node_id) for node_id in bench.drive.nodes}
+
+
+async def test_check_stops_waiting_and_reports(bench: Bench) -> None:
+    bench.cloud.seeded.clear()
+    clock = iter(range(0, 10_000, 100))
+    report = await bench.check(wait=300.0, now=lambda: float(next(clock))).run()
+    failed = {step.name: step.detail for step in report.steps if not step.ok}
+    assert failed.keys() == {"等它下完"}
+    assert "没有下完: running, 0%" in failed["等它下完"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "cleaned"),
+    [((405, {}), False), ((502, {}), True)],
+    ids=["风控后不再请求", "断网后仍清理"],
+)
+async def test_check_halts(bench: Bench, reply: tuple[int, dict[str, Any]], cleaned: bool) -> None:
+    bench.cloud.fail["list"] = reply
+    report = await bench.check().run()
+    assert not report.ok and bench.cloud.actions == ["quota", "quota", "list"]
+    assert (report.steps[-1].name == "清理") is cleaned
+
+
+async def test_check_does_not_start_in_a_used_folder(bench: Bench) -> None:
+    bench.drive.add(f"{FOLDER}/别的.mp4", size=1, sha1="A")
+    report = await bench.check().run()
+    assert [(step.name, step.ok) for step in report.steps] == [("准备", False)]
+    assert not bench.cloud.actions and ROOT_ID not in bench.drive.nodes
+    assert any(node.name == "别的.mp4" for node in bench.drive.nodes.values())
