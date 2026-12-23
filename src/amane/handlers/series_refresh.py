@@ -19,13 +19,15 @@ from ..crawlers.models import SeriesRef as SourceSeries
 from ..crawlers.series_dvd_covers import dvd_cover_candidates
 from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import LinkPruneReport, SeriesRef
+from ..db.repos.series_namesakes import is_named, same_series_name
 from ..enums import SiteName
 from ..net.errors import SourceError
 from .models import SeriesRefreshPayload, SeriesRefreshResult
 from .protocol import TaskHandler, TaskResult
 from .series_classify import ClassifyReport, SeriesKindClassifier
-from .series_link_check import recheck_links, same_series_name
+from .series_link_check import recheck_links
 from .series_mgstage import MgstageRun, sync_mgstage
+from .series_official_names import named_like, unresolved_reason
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -87,10 +89,10 @@ class _Run:
         return self.image_failures >= _MAX_CONSECUTIVE_IMAGE_FAILURES
 
 
-def _same_series(snapshot: dict[str, Any], series: str | None) -> bool:
-    """(fork) 快照给的系列名就是库里这个系列 (``same_series_name``)."""
+def _same_series(snapshot: dict[str, Any], film: Metadata) -> bool:
+    """(fork) 快照给的系列名就是库里这个系列 (``same_series_name``, 或按片商分开存的同名系列)."""
     name = snapshot.get("series")
-    return isinstance(name, str) and same_series_name(name, series)
+    return isinstance(name, str) and (same_series_name(name, film.series) or is_named(film.series, name, film.studio))
 
 
 def _raw_series_id(film: Metadata) -> str | None:
@@ -106,7 +108,7 @@ def _raw_series_id(film: Metadata) -> str | None:
         # (fork) 多语言来源的快照按语言分开存 (``r18dev:jp``)
         for snapshot in (snap for key, snap in sources.items() if key.split(":", 1)[0] == site):
             value = snapshot.get("series_id")
-            if isinstance(value, str) and value and _same_series(snapshot, film.series):
+            if isinstance(value, str) and value and _same_series(snapshot, film):
                 return value
     return None
 
@@ -127,7 +129,7 @@ def _dmm_mono_cids(film: Metadata) -> list[str]:
     图片目录常比商品页多一个后缀 (商品页 ``htms114`` 的图在 ``htms114so/`` 下), 带后缀的再试去掉后缀的.
     """
     snapshot: dict[str, Any] = current_sources(film.raw).get(SiteName.DMM, {})
-    if not _same_series(snapshot, film.series) or snapshot.get("series_id"):
+    if not _same_series(snapshot, film) or snapshot.get("series_id"):
         return []
     found: list[str] = []
     url = film.source_urls.get(SiteName.DMM, "")
@@ -323,7 +325,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 )
         if found is None:
             run.unresolved += 1
-            await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有找到这个系列的 DMM 系列 ID")
+            films = await self._repo.list_series_films(ref.name, _PROBE_FILMS)
+            await self._repo.mark_series_unresolved(ref.id, unresolved_reason(ref.name, films))  # (fork)
             return None
         conflict = await self._repo.series_link_conflict(ref.name, found.id, found.name)
         if conflict is not None:
@@ -336,7 +339,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         return catalog.id
 
     async def _find_series(self, source: SeriesCatalogSource, ref: SeriesRef) -> SourceSeries | None:
-        """先看影片来源快照里记的系列 ID, 再查 r18 镜像 (不联网), 最后才联网问 DMM (配信柜台, 再通販柜台)."""
+        """先看影片来源快照里记的系列 ID, 再查 r18 镜像 (不联网), 然后联网问 DMM (配信柜台, 再通販柜台), 最后按名字在镜像里认."""
         films = await self._repo.list_series_films(ref.name, _PROBE_FILMS)
         for film in films:
             series_id = _raw_series_id(film)
@@ -361,6 +364,11 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         mono_cids = [cid for film in films for cid in _dmm_mono_cids(film)]
         for mono_cid in list(dict.fromkeys(mono_cids))[:_DMM_MONO_LOOKUPS]:
             found = await source.dmm_mono_series(mono_cid)
+            if found is not None:
+                return found
+        # (fork) 影片自己没挂系列, 但 DMM 有这家片商的同名系列 (多是打码写法): 按名字认, 对上几个的不取.
+        for film in films:
+            found = named_like(ref.name, await source.r18_maker_series(film.number))
             if found is not None:
                 return found
         return None

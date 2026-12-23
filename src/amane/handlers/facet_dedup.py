@@ -33,6 +33,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
+from itertools import combinations
 
 import structlog
 
@@ -86,6 +87,8 @@ from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_follow import follow_nfo
 from .protocol import TaskHandler, TaskResult
 from .series_mask_naming import decide_name
+from .series_official_names import official_name_matches  # (fork)
+from .series_overlap import overlapping_series  # (fork)
 from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
@@ -814,6 +817,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.evidence = (await load_series_evidence(self._repo))[0]
             await self._merge_dmm_series(run, await self._live(run), declined)
             await self._merge_series_id(run, await self._live(run), declined)
+            await self._merge_official_names(run, await self._live(run), declined)  # (fork)
+            await self._propose_overlaps(run, await self._live(run), declined)  # (fork)
         if payload.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER):
             await self._merge_composite_makers(run, await self._live(run), declined)
         if payload.kind in _YEAR_KINDS:
@@ -1146,6 +1151,16 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         known = [run.series_ids[name] for name in names if run.series_ids.get(name)]
         return any(not (first & second) for index, first in enumerate(known) for second in known[index + 1 :])
 
+    @classmethod
+    def _two_makers(cls, run: _Run, names: Collection[str]) -> bool:
+        """(fork) 两两之间 DMM 系列编号不同、片商也不同: 是不同片商的同名系列 (``db/repos/series_namesakes.py``), 不用问人."""
+        return all(cls._id_conflict(run, pair) and cls._studio_conflict(run, pair) for pair in combinations(names, 2))
+
+    @classmethod
+    def _paren_pairs(cls, run: _Run, entities: Sequence[FacetDedupEntity]) -> list[frozenset[str]]:
+        """``paren_note_pairs`` 去掉按片商分开存的同名系列."""
+        return [pair for pair in paren_note_pairs(entities) if not cls._two_makers(run, pair)]
+
     async def _record_group(
         self,
         run: _Run,
@@ -1333,6 +1348,41 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 prefer=current[0] if current else None,
             )
 
+    async def _merge_official_names(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 只有片商官网叫法的系列并进 DMM 叫法的那个: 依据是库里别的片两边都有 (``series_official_names``); 依据够的自动合并, 不够的进待审."""
+        by_name = {entity.name: entity for entity in entities}
+        films = await self._repo.list_film_series_names()
+        for match in official_name_matches(films, {name for name, ids in run.series_ids.items() if ids}):
+            members = [by_name[name] for name in (match.target, match.name) if name in by_name]
+            if len(members) < 2:
+                continue
+            conflict = self._studio_conflict(run, [e.name for e in members])
+            auto = match.sure and not conflict
+            reason = (
+                match.reason
+                if auto
+                else f"{match.reason}; {'片商不同' if conflict else '对照的影片太少'}, 需要人工确认"
+            )
+            await self._record_group(
+                run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=auto, prefer=match.target
+            )
+
+    async def _propose_overlaps(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 作品清单大半相同的两个系列进待审 (``series_overlap``); 已在待审组里的不重复提."""
+        by_name = {entity.name: entity for entity in entities}
+        works = await self._repo.list_series_work_numbers()
+        for overlap in overlapping_series({name: numbers for name, numbers in works.items() if name in by_name}):
+            if any(set(overlap.names) <= set(draft.names) for draft, _counts in run.pending):
+                continue
+            members = [by_name[name] for name in overlap.names]
+            await self._record_group(
+                run, members, declined, reason=overlap.reason, source=FacetDedupSource.RULE, auto=False
+            )
+
     async def _merge_year_suffix(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
     ) -> None:
@@ -1478,6 +1528,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             if len({e.match_key for e in members}) < 2:
                 loose[loose_key(members[0].name)].extend(members)
                 continue
+            if run.kind == FacetKind.SERIES and self._two_makers(run, [e.name for e in members]):
+                continue  # (fork)
             reason = "日文新字体与旧字体、繁简字形或撇号写法不同, 是同一个名字"
             if run.kind == FacetKind.SERIES and any(strip_custom_marker(e.name) != e.name for e in members):
                 reason = "系列名带「(自定义)」标记, 去掉标记后与另一个写法相同"
@@ -1576,21 +1628,20 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             problem = series_name_problem(entity.name, series_films, is_known_series=known)
             if problem is None:
                 continue
-            if len(series_films) == 1:
-                # 只有 1 部片: 官方来源 (按各站快照里逐字给出这个系列名判) 给了它就是真系列, 不提「片名当系列 / 过短」.
-                sites = await self._repo.facet_name_sites(FacetKind.SERIES, entity.name)
-                official = any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in sites)
-                if (
-                    official
-                    and series_name_problem(entity.name, series_films, is_known_series=known, is_official=True) is None
-                ):
+            # 官方来源 (按各站快照里逐字给出这个系列名判) 给了它就是真系列, 不提「片名当系列 / 过短」.
+            sites = await self._repo.facet_name_sites(FacetKind.SERIES, entity.name)
+            official = any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in sites)
+            if (
+                official
+                and series_name_problem(entity.name, series_films, is_known_series=known, is_official=True) is None
+            ):
+                continue
+            if len(series_films) == 1 and not official:
+                verdict = await self._official_supplement(run, entity.name)
+                if verdict is True:
                     continue
-                if not official:
-                    verdict = await self._official_supplement(run, entity.name)
-                    if verdict is True:
-                        continue
-                    if isinstance(verdict, str):
-                        problem = f"{verdict}; {problem}"
+                if isinstance(verdict, str):
+                    problem = f"{verdict}; {problem}"
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[entity.name],
@@ -1908,7 +1959,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         # 括号注记写法 (A（B）与 A) 是确定性的强候选: 大模型看过没分组、或只吃掉了其中一个名字也要进审核, 不能悄悄丢掉
         # (已被自动合并掉的名字除外, 已有一条待审组完整包含这一对的不重复提).
         if run.kind != FacetKind.TAG:
-            for pair in paren_note_pairs(entities):
+            for pair in self._paren_pairs(run, entities):
                 live = pair - run.merged  # 不减 consumed: 大模型分走其中一个名字也要提; 已有待审组完整包含时下面去重
                 if (
                     len(live) >= 2
@@ -2024,8 +2075,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     def _distinct_by_dmm_id(cls, run: _Run, names: Sequence[str]) -> str | None:
         """组里每个名字都有 DMM 写法与系列名逐字一致的系列编号, 且任意两个名字的编号都不相交 (没有命中护栏): 返回依据 (两边的编号与片商), 否则 ``None``.
 
-        只认逐字一致得来的编号 (``run.wildcard_ids`` 里的通配编号是循环证据, 不算)."""
-        exact = {n: run.series_ids.get(n, set()) - run.wildcard_ids.get(n, set()) for n in names}
+        通配得来的编号 (``run.wildcard_ids``) 是循环证据, 不算; (fork) DMM 给组里各个编号的写法互相都不是打码写法时才算: 那是 DMM 自己分开的几个系列."""
+        apart = cls._dmm_names_apart(run, names)
+        exact = {n: run.series_ids.get(n, set()) - (set() if apart else run.wildcard_ids.get(n, set())) for n in names}
         if not all(exact.values()):
             return None
         if any(a & b for i, a in enumerate(exact.values()) for b in list(exact.values())[i + 1 :]):
@@ -2037,6 +2089,15 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             studios = "、".join(sorted(run.series_studios.get(name, set()))) or "无片商"
             parts.append(f"「{name}」DMM 系列编号 {'、'.join(sorted(exact[name]))} (片商 {studios})")
         return "DMM 系列编号互不相同 (DMM 写法与系列名逐字一致): " + "; ".join(parts)
+
+    @staticmethod
+    def _dmm_names_apart(run: _Run, names: Sequence[str]) -> bool:
+        """(fork) 组里不同编号的 DMM 写法都已知, 且任意两个编号的写法既不相同、也不是另一个的打码写法."""
+        ids = {series_id for name in names for series_id in run.series_ids.get(name, set())}
+        keys = [{match_key(n) for n in run.dmm_names.get(series_id, set())} for series_id in sorted(ids)]
+        return all(keys) and not any(
+            wildcard_either(a, b) for first, second in combinations(keys, 2) for a in first for b in second
+        )
 
     @staticmethod
     def _ids_disjoint_or_missing(run: _Run, names: Iterable[str]) -> bool:
@@ -2051,7 +2112,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         不进待审, 记一条程序判定「不同」的记录 (``source=auto_distinct``, 可追溯, 不算用户驳回). 命中护栏 (``_id_guard``) 的不凭编号判, 交大模型.
         每轮先核旧记录的依据 (名字还在、编号不相交; 大模型判的还要不是变体 / 括号注记), 成立的才用来过滤候选, 不成立的当轮就撤回、这一组重新判.
         写法变体 / 括号注记写法 (这类 DMM 有时重新登记编号) 不在这里判. 返回剩下的候选."""
-        run.paren_pairs = set(paren_note_pairs(entities))
+        run.paren_pairs = set(self._paren_pairs(run, entities))
         live = {e.name for e in entities}
         records: dict[frozenset[str], str] = {}
         kept: list[frozenset[str]] = []

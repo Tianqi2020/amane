@@ -78,6 +78,7 @@ from .facet_helpers import (
     revert_rule_changes,
     swap_actor_display_name,
 )
+from .series_namesakes import is_named  # (fork)
 
 
 def _json_list(value: object) -> list[object] | None:
@@ -507,14 +508,20 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             # 列数随站点数变化, select 的重载推不出行类型, 这里按 Any 取.
             rows: list[Any] = list(
                 (
-                    await session.exec(select(col(Metadata.series), *columns).where(col(Metadata.series).is_not(None)))
+                    await session.exec(
+                        select(col(Metadata.series), col(Metadata.studio), *columns).where(
+                            col(Metadata.series).is_not(None)
+                        )
+                    )
                 ).all()
             )
         found: list[tuple[str, str, str, str]] = []
         for row in rows:
-            series, values = row[0], list(row[1:])
+            series, studio, values = row[0], row[1], list(row[2:])
             for position, site in enumerate(sites):
                 site_name, site_id = values[position * 2], values[position * 2 + 1]
+                if series and site_name and is_named(series, str(site_name), studio):
+                    site_name = series  # (fork) 按片商分开存的同名系列
                 if series and site_name and site_id is not None and str(site_id).strip():
                     found.append((str(series), site, str(site_name), str(site_id).strip()))
         return found

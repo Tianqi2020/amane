@@ -81,6 +81,7 @@ from .series_catalogs import (
     WorkTraitsUpdate,
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
+from .series_official_names import FilmSeriesNames, SeriesOfficialNamesRepoMixin  # (fork)
 from .series_shelf import SeriesShelfRepoMixin, SeriesShelfRow, SeriesShelfSort  # (fork)
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
@@ -127,6 +128,7 @@ __all__ = [
     "FacetsRepoMixin",
     "FeedsRepoMixin",
     "FilmCatalogMatch",
+    "FilmSeriesNames",  # (fork)
     "ForumRepoMixin",
     "GenresRepoMixin",
     "HoldEntry",
@@ -187,6 +189,7 @@ __all__ = [
     "SeriesFolderReviewRow",
     "SeriesFolderReviewsRepoMixin",
     "SeriesLinkEvidence",  # (fork)
+    "SeriesOfficialNamesRepoMixin",  # (fork)
     "SeriesRef",
     "SeriesShelfRepoMixin",  # (fork)
     "SeriesShelfRow",  # (fork)
