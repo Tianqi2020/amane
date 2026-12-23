@@ -58,6 +58,11 @@ class Courier(Protocol):
         """现在的 (下载, 上传) 速度, 字节每秒."""
         ...
 
+    @property
+    def moved(self) -> tuple[int, int]:
+        """到现在 (下载, 上传) 了多少字节."""
+        ...
+
     async def read(self, source: RemoteFile, start: int, length: int) -> bytes:
         """文件里的一段."""
         ...
@@ -75,9 +80,11 @@ class Meter:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._samples: deque[tuple[float, int]] = deque()
+        self.total = 0
 
     def add(self, count: int) -> None:
         self._trim()
+        self.total += count
         self._samples.append((self._clock(), count))
 
     def _trim(self) -> None:
@@ -138,6 +145,10 @@ class WebCourier:
     @property
     def rates(self) -> tuple[float, float]:
         return self._downloaded.rate, self._uploaded.rate
+
+    @property
+    def moved(self) -> tuple[int, int]:
+        return self._downloaded.total, self._uploaded.total
 
     async def _link(self, source: RemoteFile) -> DownloadLink:
         kept = self._links.pop(source.id, None)

@@ -60,6 +60,8 @@ class Connection:
     slots: TransferSlots
     courier: Callable[[Lane], Courier]
     closers: list[AsyncSession[Any]] = field(default_factory=list)
+    remote: asyncio.Lock = field(default_factory=asyncio.Lock)
+    """列目录、建文件夹、移动、删除一次一个: 同时建同名文件夹会撞."""
 
     async def close(self) -> None:
         for http in self.closers:

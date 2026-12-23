@@ -12,6 +12,7 @@ from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from ...library.discard_pack import safe_name
 from ..classify import MAX_NAME_BYTES, Cloud115Category
 from ..holds import paused_files
 from ..plan import FILM_CATEGORIES
@@ -199,10 +200,14 @@ def _skip_reason(
     return Skipped.TRANSCODED if version.transcoded else None
 
 
-def pack_name(number: str, cd: int | None, version: str, picture: Sequence[str | None], *, suffix: str = "rar") -> str:
-    """新包的文件名: ``ABC-123-CD1-DMM-原版-4K-60fps.rar``. ``version`` 是版本文件夹名, ``picture`` 是分辨率与帧率, 读不出的略去."""
-    parts = [number.upper(), f"CD{cd}" if cd else None, version, *picture]
-    name = f"{SEPARATOR.join(part for part in parts if part)}.{suffix}"
+def pack_name(number: str, cd: int | None, version: str, picture: Sequence[str | None], *, variant: str = "") -> str:
+    """新包的文件名: ``ABC-123-CD1-DMM-原版-4K-60fps.rar``. ``version`` 是版本文件夹名, ``picture`` 是分辨率与帧率, 不知道的略去.
+
+    ``variant``: 同番号几部片的区分值, 写在番号后面的方括号里 (同 ``library.discard_pack.pack_stems``).
+    """
+    film = f"{number.upper()} [{safe_name(variant)}]" if variant else number.upper()
+    parts = [film, f"CD{cd}" if cd else None, version, *picture]
+    name = f"{SEPARATOR.join(part for part in parts if part)}.rar"
     if len(name.encode()) > MAX_NAME_BYTES:
         raise ValueError(f"文件名超过 115 的上限 ({MAX_NAME_BYTES} 字节): {name}")
     return name

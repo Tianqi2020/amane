@@ -1,0 +1,256 @@
+"""(fork) 与 115 传输的事 (``cloud115_jobs``) 的数据访问. 业务见 ``amane.cloud115.jobs``."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, TypedDict, Unpack
+
+from sqlalchemy import case, func, or_
+from sqlalchemy import select as sa_select
+from sqlmodel import col, select
+
+from ..cloud115_models import (
+    Cloud115File,
+    Cloud115Job,
+    Cloud115JobKind,
+    Cloud115JobProblem,
+    Cloud115JobState,
+    Cloud115JobStatus,
+    Cloud115Mark,
+    Cloud115Original,
+)
+from ..discard import DiscardRecord
+from ..models import DiscardPack, Metadata
+from .base import RepositoryMixinBase
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
+    from ..discard import DiscardedArchive
+
+_LIVE = (
+    Cloud115JobStatus.PENDING,
+    Cloud115JobStatus.WORKING,
+    Cloud115JobStatus.WAITING,
+    Cloud115JobStatus.PROBLEM,
+)
+ON_THIS_MACHINE = ("active", "restore_pending")
+"""正式登记的包 (``DiscardPack.state``)."""
+
+
+class JobChanges(TypedDict, total=False):
+    status: Cloud115JobStatus
+    plan: dict[str, object]
+    problem: Cloud115JobProblem | None
+    detail: str | None
+    size: int
+    wait_until: datetime | None
+    finished_at: datetime | None
+
+
+class Cloud115JobsRepoMixin(RepositoryMixinBase):
+    async def cloud115_add_job(self, job: Cloud115Job) -> Cloud115Job:
+        """排上一件事. 同一部片同一种的还没做完时不重复排: 返回那一件, 停着的 (等待、有问题) 改成马上再做."""
+        async with self._write_session() as session:
+            stmt = select(Cloud115Job).where(
+                col(Cloud115Job.kind) == job.kind,
+                col(Cloud115Job.match_key) == job.match_key,
+                col(Cloud115Job.variant) == job.variant,
+                col(Cloud115Job.status).in_(_LIVE),
+            )
+            row = (await session.exec(stmt)).first()
+            if row is None:
+                row = job
+            elif row.status in (Cloud115JobStatus.WAITING, Cloud115JobStatus.PROBLEM):
+                row.sqlmodel_update({"status": Cloud115JobStatus.PENDING, "problem": None, "detail": None})
+                row.plan, row.wait_until, row.updated_at = job.plan, None, datetime.now(UTC)
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def cloud115_job(self, job_id: int) -> Cloud115Job | None:
+        async with self._session() as session:
+            return await session.get(Cloud115Job, job_id)
+
+    async def cloud115_next_job(
+        self, now: datetime, *, order: Collection[Cloud115JobKind], skip: Collection[int]
+    ) -> Cloud115Job | None:
+        """接下来做哪一件: ``order`` 靠前的种类先做, 同一种里做了一半的先做, 再按先来后到."""
+        rank = case({kind: index for index, kind in enumerate(order)}, value=col(Cloud115Job.kind), else_=len(order))
+        async with self._session() as session:
+            stmt = (
+                select(Cloud115Job)
+                .where(
+                    or_(
+                        col(Cloud115Job.status).in_((Cloud115JobStatus.PENDING, Cloud115JobStatus.WORKING)),
+                        (col(Cloud115Job.status) == Cloud115JobStatus.WAITING) & (col(Cloud115Job.wait_until) <= now),
+                    ),
+                    col(Cloud115Job.kind).in_(list(order)),
+                    col(Cloud115Job.id).not_in(list(skip)),
+                )
+                .order_by(
+                    rank,
+                    case((col(Cloud115Job.status) == Cloud115JobStatus.WORKING, 0), else_=1),
+                    col(Cloud115Job.id),
+                )
+                .limit(1)
+            )
+            return (await session.exec(stmt)).first()
+
+    async def cloud115_change_job(self, job_id: int, **changes: Unpack[JobChanges]) -> Cloud115Job:
+        async with self._write_session() as session:
+            row = await session.get(Cloud115Job, job_id)
+            if row is None:
+                raise LookupError(f"没有这件传输 {job_id}")
+            row.sqlmodel_update({**changes, "updated_at": datetime.now(UTC)})
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def cloud115_query_jobs(
+        self, statuses: Collection[Cloud115JobStatus], *, offset: int, limit: int
+    ) -> tuple[list[Cloud115Job], int]:
+        """正在做的在前, 其余新的在前."""
+        chosen = col(Cloud115Job.status).in_(list(statuses))
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(Cloud115Job).where(chosen))).one()
+            stmt = (
+                select(Cloud115Job)
+                .where(chosen)
+                .order_by(
+                    case((col(Cloud115Job.status) == Cloud115JobStatus.WORKING, 0), else_=1),
+                    col(Cloud115Job.updated_at).desc(),
+                    col(Cloud115Job.id).desc(),
+                )
+                .offset(offset)
+                .limit(limit)
+            )
+            return list((await session.exec(stmt)).all()), int(total)
+
+    async def cloud115_job_counts(self) -> dict[Cloud115JobStatus, int]:
+        async with self._session() as session:
+            stmt = sa_select(col(Cloud115Job.status), func.count()).group_by(col(Cloud115Job.status))
+            rows = (await (await session.connection()).execute(stmt)).all()
+        return {Cloud115JobStatus(status): int(count) for status, count in rows}
+
+    async def cloud115_done_jobs(self, match_key: str, kind: Cloud115JobKind) -> list[Cloud115Job]:
+        """这个番号做完的, 新的在前."""
+        async with self._session() as session:
+            stmt = (
+                select(Cloud115Job)
+                .where(
+                    col(Cloud115Job.match_key) == match_key,
+                    col(Cloud115Job.kind) == kind,
+                    col(Cloud115Job.status) == Cloud115JobStatus.DONE,
+                )
+                .order_by(col(Cloud115Job.id).desc())
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def cloud115_jobs_asked(self, kind: Cloud115JobKind) -> dict[tuple[str, str], datetime]:
+        """(番号比对键, 同号区分值) → 最近一次排这种事的时间."""
+        async with self._session() as session:
+            stmt = (
+                sa_select(col(Cloud115Job.match_key), col(Cloud115Job.variant), func.max(col(Cloud115Job.created_at)))
+                .where(col(Cloud115Job.kind) == kind)
+                .group_by(col(Cloud115Job.match_key), col(Cloud115Job.variant))
+            )
+            rows = (await (await session.connection()).execute(stmt)).all()
+        return {(key, variant): at for key, variant, at in rows}
+
+    async def cloud115_job_state(self) -> Cloud115JobState:
+        async with self._session() as session:
+            return await session.get(Cloud115JobState, 1) or Cloud115JobState()
+
+    async def cloud115_set_job_state(
+        self, *, paused: bool, stopped: str | None = None, error: str | None = None
+    ) -> None:
+        async with self._write_session() as session:
+            row = await session.get(Cloud115JobState, 1) or Cloud115JobState()
+            row.paused, row.stopped, row.error, row.updated_at = paused, stopped, error, datetime.now(UTC)
+            session.add(row)
+            await session.commit()
+
+    # --- 文件索引 ---
+
+    async def cloud115_index_file(self, entry: Cloud115File, *, version: str | None) -> None:
+        """刚传上去归了位的文件写进索引; ``version``: 它的来源, 不知道为空."""
+        async with self._write_session() as session:
+            await session.merge(entry)
+            if version is not None or entry.manual_number is not None:
+                mark = await session.get(Cloud115Mark, entry.id) or Cloud115Mark(file_id=entry.id)
+                mark.version, mark.manual_number, mark.updated_at = version, entry.manual_number, datetime.now(UTC)
+                session.add(mark)
+            await session.commit()
+
+    async def cloud115_same_content(self, sha1: str, size: int) -> list[Cloud115File]:
+        """索引里内容相同的文件."""
+        async with self._session() as session:
+            stmt = select(Cloud115File).where(col(Cloud115File.sha1) == sha1, col(Cloud115File.size) == size)
+            return list((await session.exec(stmt.order_by(col(Cloud115File.path)))).all())
+
+    async def cloud115_film_originals(self, match_key: str) -> list[Cloud115Original]:
+        """这部片在 115 上的全部原档."""
+        async with self._session() as session:
+            stmt = select(Cloud115Original).where(col(Cloud115Original.match_key) == match_key)
+            return list((await session.exec(stmt.order_by(col(Cloud115Original.path)))).all())
+
+    # --- 弃置的包 ---
+
+    async def discard_packs_of(self, number: str, variant: str) -> list[DiscardPack]:
+        """一部片正式登记、没有退役的弃置包."""
+        async with self._session() as session:
+            stmt = select(DiscardPack).where(
+                func.lower(col(DiscardPack.number)) == number.lower(),
+                col(DiscardPack.variant) == variant,
+                col(DiscardPack.kind).in_(("video", "data", "internal")),
+                col(DiscardPack.state).in_(ON_THIS_MACHINE),
+                col(DiscardPack.retired_at).is_(None),
+            )
+            return list((await session.exec(stmt.order_by(col(DiscardPack.path)))).all())
+
+    async def films_with_packs_to_upload(self) -> list[Metadata]:
+        """弃置状态、还有包没传到 115 的影片."""
+        async with self._session() as session:
+            stmt = (
+                select(Metadata)
+                .where(
+                    col(Metadata.discarded_at).is_not(None),
+                    select(DiscardPack.id)
+                    .where(
+                        func.lower(col(DiscardPack.number)) == func.lower(col(Metadata.number)),
+                        col(DiscardPack.variant) == col(Metadata.variant),
+                        col(DiscardPack.kind).in_(("video", "data", "internal")),
+                        col(DiscardPack.state).in_(ON_THIS_MACHINE),
+                        col(DiscardPack.retired_at).is_(None),
+                        col(DiscardPack.remote_id).is_(None),
+                    )
+                    .exists(),
+                )
+                .order_by(col(Metadata.discarded_at))
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def switch_discard_pack(self, metadata_id: int, old_path: str, archive: DiscardedArchive) -> bool:
+        """弃置记录里装着 ``old_path`` 这个包的一项改成 ``archive`` (包重新打过, 已登记), 旧包的登记标成已替换.
+
+        影片已不是弃置状态、或记录里没有这个包时返回假, 什么都不写.
+        """
+        async with self._write_session() as session:
+            film = await session.get(Metadata, metadata_id)
+            if film is None or film.discarded_at is None:
+                return False
+            record = DiscardRecord.model_validate(film.discard or {})
+            places = [old_path in (item.archive_path, item.data_path, item.internal_path) for item in record.archives]
+            if not any(places):
+                return False
+            record.archives = [archive if found else item for item, found in zip(record.archives, places, strict=True)]
+            film.discard = record.model_dump(mode="json")
+            session.add(film)
+            for row in (await session.exec(select(DiscardPack).where(col(DiscardPack.path) == old_path))).all():
+                row.state = "replaced"
+                session.add(row)
+            await session.commit()
+            return True

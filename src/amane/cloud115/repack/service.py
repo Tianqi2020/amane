@@ -20,15 +20,14 @@ import structlog
 
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus
-from ...library.rar import RarError, locate_rar
 from ...net.mihomo_line import LineError
-from ...utils.path import path_is_under, resolved_path
 from ..api import Cloud115Error, StopReason, stop_reason
 from ..classify import Classifier
 from ..connection import ConnectionHub, NotLoggedIn, connection_settings, open_clients
 from ..holds import HoldsUnavailable, film_holds
 from ..scope import Scope
 from ..session_store import clear_session, load_session
+from ..stops import Cloud115PauseReason, NotReady, check_key, check_rar, local_limit, work_folder
 from ..transfer.api import TransferApi
 from ..transfer.check import CheckStep, TransferCheck
 from ..transfer.oss import OssClient
@@ -55,8 +54,6 @@ _POLL_S = 60.0
 _LOOK_AGAIN_S = 1800.0
 """没有新动静时多久重新挑一遍 (片库、标注的改动不通知这里); 一份都没做成时也隔这么久再试."""
 _GB = 1024**3
-_KEEP_FREE = 5 * _GB
-"""本机硬盘至少留这么多."""
 _REMOTE_FREE = 50 * _GB
 """115 剩余空间少于这个就停: 旧文件要等新包传完才删, 回收站里的也占空间."""
 _SPEED_SIZE = 50 * 1024**2
@@ -64,29 +61,6 @@ _CHECK_FOLDER = "check"
 WORK_FOLDER = "amane-repack"
 _ALERT = "cloud115_repack_stopped"
 """告警的类别与键: ``params = {"reason": Cloud115PauseReason, "detail": 说明}``."""
-
-
-class Cloud115PauseReason(StrEnum):
-    """后台自己停下的原因."""
-
-    TRIAL_DONE = "trial_done"
-    """试做的几份做完了, 等用户看过."""
-    NOT_LOGGED_IN = "not_logged_in"
-    LOGIN_LOST = "login_lost"
-    THROTTLED = "throttled"
-    UNREACHABLE = "unreachable"
-    TOO_MANY_REJECTED = "too_many_rejected"
-    NO_PASSWORD = "no_password"
-    KEY_NOT_EXPORTED = "key_not_exported"
-    NO_RAR = "no_rar"
-    NO_LINE = "no_line"
-    """专用线路起不来."""
-    BAD_FOLDER = "bad_folder"
-    HOLDS_UNKNOWN = "holds_unknown"
-    CLOUD_FULL = "cloud_full"
-    DISK_FULL = "disk_full"
-    FAILED = "failed"
-    """程序出错, 详见日志."""
 
 
 class Cloud115RepackPhase(StrEnum):
@@ -120,14 +94,6 @@ def _fixed(hot: HotSettings) -> tuple[object, ...]:
 
 class _StartOver(Exception):
     """这一轮用的设置过时了, 或专用线路断了: 重新开始一轮."""
-
-
-class NotReady(Exception):
-    """现在不能开始."""
-
-    def __init__(self, reason: Cloud115PauseReason, text: str) -> None:
-        self.reason = reason
-        super().__init__(text)
 
 
 @dataclass(slots=True)
@@ -322,18 +288,8 @@ class RepackService:
         hot = self._hot()
         if load_session(self._data_dir) is None:
             raise NotReady(Cloud115PauseReason.NOT_LOGGED_IN, "还没登录 115")
-        try:
-            locate_rar(hot.discard.rar_path)
-        except RarError as exc:
-            raise NotReady(Cloud115PauseReason.NO_RAR, str(exc)) from None
-        password = hot.discard.password_for(DiscardPackKind.ARCHIVE)
-        key_id = hot.discard.key_id_for(password)
-        if key_id is None:
-            raise NotReady(Cloud115PauseReason.NO_PASSWORD, "还没设置压缩包的密码: 先在「设置 → 弃置」里填好默认密码")
-        if key_id not in await self._repo.exported_keys():
-            raise NotReady(
-                Cloud115PauseReason.KEY_NOT_EXPORTED, "现在用的钥匙还没导出过: 先在「设置 → 弃置」里导出一份钥匙表收好"
-            )
+        check_rar(hot)
+        await check_key(self._repo, hot, DiscardPackKind.ARCHIVE)
         try:
             await film_holds(self._repo)
         except HoldsUnavailable as exc:
@@ -341,24 +297,7 @@ class RepackService:
         await self._work_folder()
 
     async def _work_folder(self) -> Path:
-        chosen = self._hot().cloud115.repack_folder
-        root = Path(chosen) if chosen else self._data_dir
-        roots = [Path(item) for library in await self._repo.list_libraries() for item in library.roots]
-
-        def problem() -> str | None:
-            if chosen and not root.is_absolute():
-                return f"临时文件夹必须写完整路径: {chosen}"
-            if chosen and not root.is_dir():
-                return f"临时文件夹不存在: {chosen}"
-            work = resolved_path(root / WORK_FOLDER)
-            if inside := next((item for item in roots if path_is_under(work, resolved_path(item))), None):
-                return f"临时文件夹不能在媒体库里: {inside}"
-            return None
-
-        text = await asyncio.to_thread(problem)
-        if text is not None:
-            raise NotReady(Cloud115PauseReason.BAD_FOLDER, text)
-        return root / WORK_FOLDER
+        return await work_folder(self._repo, self._hot(), self._data_dir, WORK_FOLDER)
 
     async def _drop_files(self, keep: Path | None = None) -> None:
         """删掉中间文件; 打好没传的包不再占着钥匙. ``keep``: 设置里现在的位置, 还放在那里就不删."""
@@ -483,7 +422,7 @@ class RepackService:
     ) -> RepackReport:
         cfg, fixed, connection = hot.cloud115, _fixed(hot), lease.connection
         courier = connection.courier(Lane.BACKGROUND)
-        budget = SpaceBudget(await asyncio.to_thread(_local_limit, work, cfg.repack_max_gb * _GB))
+        budget = SpaceBudget(await asyncio.to_thread(local_limit, work, cfg.repack_max_gb * _GB))
         if trouble := await self._cloud_trouble(connection.api):
             return trouble
         repacker = self._make_repacker(
@@ -502,6 +441,7 @@ class RepackService:
                 work=work,
             ),
             budget=budget,
+            remote=connection.remote,
             discard=lambda: self._hot().discard,
             film_folders=FilmFolders(self._repo, cfg),
         )
@@ -553,15 +493,3 @@ def _phase(runner: RepackRunner, busy: int, *, yielding: bool) -> Cloud115Repack
     if not busy and runner.capped:
         return Cloud115RepackPhase.CAPPED
     return Cloud115RepackPhase.YIELDING if yielding else Cloud115RepackPhase.WORKING
-
-
-def _local_limit(work: Path, limit: int) -> int:
-    """(同步) 临时文件夹最多能占多少: 设置里的上限, 且给硬盘留出一些."""
-    work.mkdir(parents=True, exist_ok=True)
-    used = sum(path.stat().st_size for path in work.rglob("*") if path.is_file())
-    room = shutil.disk_usage(work).free + used - _KEEP_FREE
-    if room <= 0:
-        raise NotReady(
-            Cloud115PauseReason.DISK_FULL, f"放临时文件的硬盘快满了, 至少要空出 {_KEEP_FREE // _GB} GB: {work}"
-        )
-    return min(limit, room)

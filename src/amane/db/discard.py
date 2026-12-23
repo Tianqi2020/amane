@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
 
+from ..parsing.file_info import VideoSize
+
 
 class DiscardedMember(BaseModel):
     """压缩包里的一个文件: 原路径 (弃置前在媒体库里的位置) 与字节数."""
@@ -34,6 +36,8 @@ class DiscardedArchive(BaseModel):
     """(fork) ``.internal`` 包 (本机缓存文件) 的路径; 还没打包 (115 不可用、存量) 为 ``None``."""
     internal_password_id: str | None = None
     internal_key_id: str | None = None
+    picture: VideoSize | None = None
+    """(fork) 视频的分辨率、帧率与时长, 上传到 115 时写进文件名; 旧记录与读不出的为 ``None``."""
 
     @property
     def members(self) -> list[DiscardedMember]:

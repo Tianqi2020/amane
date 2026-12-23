@@ -15,7 +15,8 @@ from ...cloud115.holds import HoldsUnavailable
 from ...cloud115.repack.originals import Cloud115Packing
 from ...cloud115.repack.pipeline import ACCEPTABLE, batch_of
 from ...cloud115.repack.records import contents_of, sources_of
-from ...cloud115.repack.service import Cloud115PauseReason, NotReady, RepackService
+from ...cloud115.repack.service import RepackService
+from ...cloud115.stops import Cloud115PauseReason, NotReady
 from ...db.cloud115_models import Cloud115OriginalProblem, Cloud115OriginalStatus, Cloud115OriginalStep
 from ...db.models import TaskType
 from ...db.repos.cloud115_originals import OriginalQuery

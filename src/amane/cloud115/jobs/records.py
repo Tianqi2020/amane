@@ -1,0 +1,119 @@
+"""一件事的公共部分: ``cloud115_jobs.plan`` 的结构, 做的途中能用的东西, 与做不下去时抛的异常."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Protocol
+
+from pydantic import BaseModel, Field
+
+from ...db.cloud115_models import Cloud115JobProblem
+from ...db.holds import HELD_LABEL, paths_touch_holds
+from ..holds import film_holds
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable
+    from pathlib import Path
+
+    from ...config import HotSettings
+    from ...db.cloud115_models import Cloud115Job
+    from ...db.repository import Repository
+    from ..classify import Classifier
+    from ..connection import Connection
+    from ..repack.table import FilmFolders
+    from ..scope import Scope
+    from ..transfer.courier import Courier
+
+_BATCH_BASE = 1_000_000_000
+_HELD_AGAIN_MIN = 60
+
+
+def batch_of(job_id: int) -> int:
+    """归位时操作记录的批次号: 负数, 且和重新打包的 (``repack.pipeline.batch_of``) 分开."""
+    return -(_BATCH_BASE + job_id)
+
+
+class JobTrouble(Exception):
+    """做不下去, 要用户处理."""
+
+    def __init__(self, problem: Cloud115JobProblem, detail: str) -> None:
+        self.problem = problem
+        self.detail = detail
+        super().__init__(detail)
+
+
+class JobWaits(Exception):
+    """现在做不了, 过 ``minutes`` 分钟再看."""
+
+    def __init__(self, problem: Cloud115JobProblem, detail: str, *, minutes: int) -> None:
+        self.problem = problem
+        self.detail = detail
+        self.until = datetime.now(UTC) + timedelta(minutes=minutes)
+        super().__init__(detail)
+
+
+class JobDropped(Exception):
+    """不用做了."""
+
+    def __init__(self, problem: Cloud115JobProblem, detail: str) -> None:
+        self.problem = problem
+        self.detail = detail
+        super().__init__(detail)
+
+
+class JobFile(BaseModel, frozen=True):
+    """传完的一个文件, 给界面看, 也用来认出弃置的视频是不是取回来的那一份."""
+
+    name: str
+    size: int
+    sha1: str | None = None
+    cloud_path: str | None = None
+    """115 上的完整路径."""
+    local_path: str | None = None
+
+
+class JobPlan(BaseModel):
+    files: list[JobFile] = Field(default_factory=list)
+    """已经传完的."""
+    original_id: int | None = None
+    """取回哪一份原档 (``cloud115_originals.id``)."""
+    version: str | None = None
+    """这一份的来源 (``cloud115.versions.Version.name``)."""
+    verified: bool = True
+    """内容核实过; 假的弃置后上传到「未核实」."""
+
+
+def plan_of(job: Cloud115Job) -> JobPlan:
+    return JobPlan.model_validate(job.plan)
+
+
+async def ensure_free(repo: Repository, number: str, names: Iterable[str] = ()) -> None:
+    """番号或文件名对上暂停处理的影片时抛 ``JobWaits``. 每次动文件之前都要调. 清单读不出抛 ``HoldsUnavailable``."""
+    holds = await film_holds(repo)
+    if holds.holds(number) or paths_touch_holds(names, holds.keys):
+        raise JobWaits(Cloud115JobProblem.HELD, HELD_LABEL, minutes=_HELD_AGAIN_MIN)
+
+
+@dataclass(frozen=True, slots=True)
+class JobContext:
+    """做一件事用的东西, 每件一份."""
+
+    repo: Repository
+    connection: Connection
+    courier: Courier
+    """已按这件事的先后排好名额."""
+    hot: HotSettings
+    scope: Scope
+    classifier: Classifier
+    folders: FilmFolders
+    scan_id: int
+    work: Path
+    """这件事自己的本机临时文件夹, 做完或做不下去都清掉."""
+    sleep: Callable[[float], Awaitable[None]]
+
+
+class JobWorker(Protocol):
+    async def __call__(self, job: Cloud115Job, ctx: JobContext) -> None:
+        """做完一件. 中断后再来一次要能接着做; 做不下去抛 ``JobTrouble`` / ``JobWaits`` / ``JobDropped``."""
+        ...

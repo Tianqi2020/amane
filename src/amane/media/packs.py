@@ -18,15 +18,19 @@ from ..db.discard import PackFile
 from ..db.models import DiscardPack
 from ..library.discard_pack import open_tool, pack_tool
 from ..library.pack_io import (
+    SUMS_NAME,
     PackDraft,
     PackMember,
+    RarSum,
     content_entries,
     draft_pack,
     drop_drafts,
     extract_pack,
     measure_pack,
+    parse_sums,
     place_drafts,
     rar_timeout,
+    read_member,
     write_draft,
 )
 from ..library.rar import RarEntry, RarTool, password_fingerprint
@@ -192,6 +196,17 @@ async def unpack(
         return sorted(dest.iterdir())
 
     return await in_thread(stop, extract)
+
+
+async def pack_sums(
+    config: DiscardConfig, path: Path, *, key_id: str | None, password_id: str | None
+) -> dict[str, RarSum]:
+    """包里的 ``SHA1SUMS``: 包内路径 → 大小与 SHA-1. 只解出这一个文件; 没有或打不开抛 ``RarError``."""
+
+    def read() -> dict[str, RarSum]:
+        return parse_sums(read_member(path, SUMS_NAME, open_tool(config, key_id, password_id, path.name)))
+
+    return await asyncio.to_thread(read)
 
 
 @dataclass(frozen=True, slots=True)

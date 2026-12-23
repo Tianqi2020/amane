@@ -1,0 +1,368 @@
+"""排队与执行: 用户点的取回在前, 弃置包上传在后, 都比后台重新打包先用传输名额.
+
+- 一直开着, 有事就做; 用户可以暂停, 开关存库, 重启后照旧. 做了一半的接着做.
+- 盘点、整理与撤销期间经 ``ConnectionHub.quiet`` 停下.
+- 登录失效、被 115 风控、硬盘满等自己停下并在告警栏提醒, 用户点继续才再来. 连不上时过一会自己再试.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import shutil
+import time
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ...db.cloud115_models import Cloud115Job, Cloud115JobKind, Cloud115JobStatus
+from ...net.mihomo_line import LineError
+from ..api import Cloud115Error, LoginLost, Unreachable, stop_reason
+from ..classify import Classifier, match_key
+from ..connection import NotLoggedIn, connection_settings
+from ..holds import HoldsUnavailable
+from ..repack.table import FilmFolders
+from ..scope import Scope
+from ..session_store import clear_session
+from ..stops import Cloud115PauseReason, NotReady, check_rar, work_folder
+from ..transfer.slots import Lane
+from .pack_upload import upload_packs
+from .records import JobContext, JobDropped, JobTrouble, JobWaits
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping
+
+    from ...app.alerts import AlertBoard
+    from ...config import HotSettings
+    from ...db.models import Metadata
+    from ...db.repository import Repository
+    from ..connection import ConnectionHub, Lease
+    from ..transfer.courier import Courier
+    from .records import JobWorker
+
+logger = structlog.get_logger()
+
+_POLL_S = 60.0
+_LOOK_EVERY_S = 5.0
+_OFFLINE_WAIT_S = 600.0
+_PARALLEL = 5
+"""同时做几件. 真正同时传几个文件由传输名额管."""
+_ORDER = (Cloud115JobKind.UNDISCARD, Cloud115JobKind.FETCH, Cloud115JobKind.UPLOAD)
+_LANES = {Cloud115JobKind.UPLOAD: Lane.PACKS}
+"""没列出的是用户点的, 最先."""
+WORK_FOLDER = "amane-transfer"
+_ALERT = "cloud115_transfer_stopped"
+"""告警的类别与键, 参数同 ``cloud115_repack_stopped``."""
+
+WORKERS: Mapping[Cloud115JobKind, JobWorker] = {Cloud115JobKind.UPLOAD: upload_packs}
+
+
+@dataclass(frozen=True, slots=True)
+class LiveJob:
+    """正在做的一件."""
+
+    moved: int
+    """这一次已经传了多少字节."""
+    download_rate: float
+    upload_rate: float
+
+
+class JobService:
+    def __init__(
+        self,
+        repo: Repository,
+        hot: Callable[[], HotSettings],
+        data_dir: Path,
+        hub: ConnectionHub,
+        *,
+        alerts: AlertBoard | None = None,
+        workers: Mapping[Cloud115JobKind, JobWorker] = WORKERS,
+        poll: float = _POLL_S,
+        look_every: float = _LOOK_EVERY_S,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._repo = repo
+        self._hot = hot
+        self._data_dir = data_dir
+        self._hub = hub
+        self._alerts = alerts
+        self._workers = workers
+        self._poll = poll
+        self._look_every = look_every
+        self._sleep = sleep
+        hub.join(self._halt, self.wake)
+        self._loop_task: asyncio.Task[None] | None = None
+        self._round: asyncio.Task[None] | None = None
+        self._running: dict[int, tuple[asyncio.Task[None], Courier]] = {}
+        self._wake = asyncio.Event()
+        self._offline_until = 0.0
+
+    # --- 生命周期 ---
+
+    def start(self) -> None:
+        if self._loop_task is None:
+            self._loop_task = asyncio.create_task(self._loop())
+
+    async def aclose(self) -> None:
+        task, self._loop_task = self._loop_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.wait({task})
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    async def _halt(self) -> None:
+        if self._round is not None:
+            self._round.cancel()
+            await asyncio.wait({self._round})
+
+    @property
+    def live(self) -> dict[int, LiveJob]:
+        return {job_id: LiveJob(sum(courier.moved), *courier.rates) for job_id, (_, courier) in self._running.items()}
+
+    @property
+    def offline(self) -> bool:
+        """连不上 115, 在等."""
+        return time.monotonic() < self._offline_until
+
+    # --- 用户的操作 ---
+
+    async def add(self, job: Cloud115Job) -> Cloud115Job:
+        row = await self._repo.cloud115_add_job(job)
+        self.wake()
+        return row
+
+    async def add_upload(self, film: Metadata) -> Cloud115Job:
+        """一部弃置片的包排队上传."""
+        return await self.add(
+            Cloud115Job(
+                kind=Cloud115JobKind.UPLOAD,
+                number=film.number,
+                variant=film.variant,
+                match_key=match_key(film.number),
+                metadata_id=film.id,
+            )
+        )
+
+    async def pause(self) -> None:
+        await self._repo.cloud115_set_job_state(paused=True)
+        self._clear_alert()
+        await self._halt()
+        logger.info("cloud115 transfers paused")
+
+    async def resume(self) -> None:
+        await self._repo.cloud115_set_job_state(paused=False)
+        self._clear_alert()
+        self._offline_until = 0.0
+        self.wake()
+        logger.info("cloud115 transfers resumed")
+
+    async def cancel(self, job_id: int) -> bool:
+        """不做了. 已经传完的文件留着. 已经结束的返回假."""
+        row = await self._repo.cloud115_job(job_id)
+        if row is None or row.status in (Cloud115JobStatus.DONE, Cloud115JobStatus.CANCELED):
+            return False
+        await self._repo.cloud115_change_job(
+            job_id, status=Cloud115JobStatus.CANCELED, problem=None, detail=None, finished_at=datetime.now(UTC)
+        )
+        if (running := self._running.get(job_id)) is not None:
+            running[0].cancel()
+            await asyncio.wait({running[0]})
+        await self._drop_files(job_id)
+        return True
+
+    async def retry(self, job_id: int) -> bool:
+        """停着的、不做了的重新做. 正在做的与做完的返回假."""
+        row = await self._repo.cloud115_job(job_id)
+        if row is None or row.status not in (
+            Cloud115JobStatus.PROBLEM,
+            Cloud115JobStatus.WAITING,
+            Cloud115JobStatus.CANCELED,
+        ):
+            return False
+        await self._repo.cloud115_change_job(
+            job_id, status=Cloud115JobStatus.PENDING, problem=None, detail=None, wait_until=None, finished_at=None
+        )
+        self.wake()
+        return True
+
+    # --- 运行 ---
+
+    async def _loop(self) -> None:
+        state = await self._repo.cloud115_job_state()
+        if state.stopped is not None:  # 重启前自己停下的, 告警栏还要接着提醒
+            self._raise_alert(Cloud115PauseReason(state.stopped), state.error)
+        while True:
+            try:
+                await self._step()
+            except NotReady as exc:
+                await self._stop(exc.reason, str(exc))
+            except Exception as exc:
+                logger.exception("cloud115 transfers failed")
+                full = isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+                await self._stop(
+                    Cloud115PauseReason.DISK_FULL if full else Cloud115PauseReason.FAILED,
+                    f"{type(exc).__name__}: {exc}",
+                )
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), self._poll)
+            self._wake.clear()
+
+    async def _queue_discards(self) -> None:
+        """设置里开着时, 弃置以后打好的包自动排队. 同一次弃置只排一次: 用户取消了、有问题停着的不再自己排."""
+        if not self._hot().cloud115.upload_discards:
+            return
+        asked = await self._repo.cloud115_jobs_asked(Cloud115JobKind.UPLOAD)
+        for film in await self._repo.films_with_packs_to_upload():
+            last = asked.get((match_key(film.number), film.variant))
+            if film.discarded_at is not None and (last is None or last < film.discarded_at):
+                await self.add_upload(film)
+
+    async def _next(self) -> Cloud115Job | None:
+        kinds = [kind for kind in _ORDER if kind in self._workers]
+        return await self._repo.cloud115_next_job(datetime.now(UTC), order=kinds, skip=self._running)
+
+    async def _step(self) -> None:
+        if self._hub.quieted or self.offline or (await self._repo.cloud115_job_state()).paused:
+            return
+        await self._queue_discards()
+        latest = await self._repo.cloud115_latest_scan()
+        if latest is None or latest.id is None or not latest.completed or await self._next() is None:
+            return
+        check_rar(self._hot())
+        work = await work_folder(self._repo, self._hot(), self._data_dir, WORK_FOLDER)
+        if self._hub.quieted:
+            return
+        self._round = asyncio.create_task(self._run_round(latest.id, work))
+        try:
+            await asyncio.wait({self._round})
+        except asyncio.CancelledError:
+            await self._halt()
+            raise
+        finally:
+            done, self._round = self._round, None
+        if not done.cancelled():
+            done.result()
+
+    async def _run_round(self, scan_id: int, work: Path) -> None:
+        try:
+            async with self._hub.lease() as lease:
+                await self._run_on(lease, scan_id, work)
+        except LineError as exc:
+            raise NotReady(Cloud115PauseReason.NO_LINE, str(exc)) from None
+        except NotLoggedIn as exc:
+            raise NotReady(Cloud115PauseReason.NOT_LOGGED_IN, str(exc)) from None
+        except HoldsUnavailable as exc:
+            raise NotReady(Cloud115PauseReason.HOLDS_UNKNOWN, str(exc)) from None
+        except Unreachable as exc:
+            self._offline_until = time.monotonic() + _OFFLINE_WAIT_S
+            logger.warning("cloud115 transfers offline, waiting", error=str(exc))
+        except LoginLost as exc:
+            clear_session(self._data_dir)
+            raise NotReady(Cloud115PauseReason.LOGIN_LOST, str(exc)) from None
+        except Cloud115Error as exc:
+            raise NotReady(Cloud115PauseReason(stop_reason(exc).value), str(exc)) from None
+
+    async def _run_on(self, lease: Lease, scan_id: int, work: Path) -> None:
+        """一直做到没有可做的. 设置变了、线路断了就先还掉连接, 马上重新开始."""
+        hot = self._hot()
+        fixed = (hot.cloud115, connection_settings(hot))
+        folders = FilmFolders(self._repo, hot.cloud115)
+        try:
+            while True:
+                now = self._hot()
+                if (now.cloud115, connection_settings(now)) != fixed or lease.outdated():
+                    self.wake()
+                    return
+                await self._hub.adjust_slots(lease.connection, self._repo)
+                while len(self._running) < _PARALLEL and (job := await self._next()) is not None:
+                    assert job.id is not None
+                    courier = lease.connection.courier(_LANES.get(job.kind, Lane.USER))
+                    ctx = JobContext(
+                        repo=self._repo,
+                        connection=lease.connection,
+                        courier=courier,
+                        hot=now,
+                        scope=Scope.from_config(now.cloud115),
+                        classifier=Classifier.from_config(now.cloud115),
+                        folders=folders,
+                        scan_id=scan_id,
+                        work=work / str(job.id),
+                        sleep=self._sleep,
+                    )
+                    self._running[job.id] = (asyncio.create_task(self._run_job(job, ctx)), courier)
+                if not self._running:
+                    return
+                tasks = {task: job_id for job_id, (task, _) in self._running.items()}
+                finished, _ = await asyncio.wait(tasks, timeout=self._look_every, return_when=asyncio.FIRST_COMPLETED)
+                for task in finished:
+                    del self._running[tasks[task]]
+                    if not task.cancelled():  # 用户点了取消的
+                        task.result()
+        finally:
+            left = [task for task, _ in self._running.values()]
+            self._running.clear()
+            for task in left:
+                task.cancel()
+            await asyncio.gather(*left, return_exceptions=True)
+
+    async def _run_job(self, job: Cloud115Job, ctx: JobContext) -> None:
+        """做一件并记下结果. 登录、风控、断网与程序错误原样抛出, 全部停下; 这一件下次接着做."""
+        assert job.id is not None
+        job = await self._repo.cloud115_change_job(
+            job.id, status=Cloud115JobStatus.WORKING, problem=None, detail=None, wait_until=None
+        )
+        assert job.id is not None
+        try:
+            await self._workers[job.kind](job, ctx)
+        except JobWaits as exc:
+            await self._repo.cloud115_change_job(
+                job.id,
+                status=Cloud115JobStatus.WAITING,
+                problem=exc.problem,
+                detail=exc.detail,
+                wait_until=exc.until,
+            )
+        except JobTrouble as exc:
+            await self._repo.cloud115_change_job(
+                job.id, status=Cloud115JobStatus.PROBLEM, problem=exc.problem, detail=exc.detail
+            )
+            logger.info("cloud115 transfer has a problem", job=job.id, problem=exc.problem.value)
+        except JobDropped as exc:
+            await self._repo.cloud115_change_job(
+                job.id,
+                status=Cloud115JobStatus.CANCELED,
+                problem=exc.problem,
+                detail=exc.detail,
+                finished_at=datetime.now(UTC),
+            )
+        else:
+            await self._repo.cloud115_change_job(job.id, status=Cloud115JobStatus.DONE, finished_at=datetime.now(UTC))
+            logger.info("cloud115 transfer done", job=job.id, kind=job.kind)
+        await asyncio.to_thread(shutil.rmtree, ctx.work, ignore_errors=True)
+
+    async def _drop_files(self, job_id: int) -> None:
+        with suppress(NotReady):  # 临时文件夹已经不在
+            work = await work_folder(self._repo, self._hot(), self._data_dir, WORK_FOLDER)
+            await asyncio.to_thread(shutil.rmtree, work / str(job_id), ignore_errors=True)
+
+    # --- 停下 ---
+
+    async def _stop(self, reason: Cloud115PauseReason, detail: str | None) -> None:
+        if (await self._repo.cloud115_job_state()).paused:  # 用户已经停下了
+            return
+        await self._repo.cloud115_set_job_state(paused=True, stopped=reason.value, error=detail)
+        self._raise_alert(reason, detail)
+
+    def _raise_alert(self, reason: Cloud115PauseReason, detail: str | None) -> None:
+        if self._alerts is not None:
+            self._alerts.raise_alert(_ALERT, _ALERT, "warning", reason=reason.value, detail=detail or "")
+
+    def _clear_alert(self) -> None:
+        if self._alerts is not None:
+            self._alerts.clear(_ALERT)

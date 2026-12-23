@@ -20,7 +20,6 @@ import structlog
 
 from ...config.manager import DiscardPackKind
 from ...db.cloud115_models import (
-    Cloud115File,
     Cloud115OpReason,
     Cloud115OriginalProblem,
     Cloud115OriginalStatus,
@@ -32,14 +31,14 @@ from ...library.pack_io import MEDIA_NAME
 from ...library.rar import RarError, locate_rar
 from ...media.packs import PackJob, in_thread, pack_files
 from ...parsing import frame_rate_label
-from ..api import ROOT_ID, Cloud115Error, LoginLost, Throttled, Unreachable
+from ..api import Cloud115Error, LoginLost, Throttled, Unreachable
 from ..apply import Applier, StepRefused
-from ..classify import Cloud115Category, derive, match_key
+from ..classify import match_key
 from ..holds import film_holds
+from ..placing import PackOnCloud, index_row, staged_row
 from ..plan import MoveStep
 from ..rar_headers import RarHeaderError, RarListing, read_rar
-from ..scan import ensure_folder, list_all
-from ..scope import STAGING
+from ..staging import Staging
 from ..transfer.download import run_together
 from .budget import space_needed
 from .inspect import (
@@ -68,7 +67,7 @@ if TYPE_CHECKING:
     from ...config import DiscardConfig
     from ...db.cloud115_models import Cloud115Original
     from ...db.repository import Repository
-    from ..api import Cloud115Api, Entry
+    from ..api import Cloud115Api
     from ..classify import Classifier
     from ..scope import Scope
     from ..transfer.courier import Courier
@@ -83,9 +82,6 @@ MAX_PACK_BYTES = 115 * 1024**3
 _TRIES = 3
 _VOLUMES = 3
 """一份的分卷同时下几个: 115 限制每个文件的连接数, 只下一个占不满下载名额."""
-_SETTLE_WAITS = (3.0, 10.0, 30.0)
-"""传完以后 115 的列表里还没有这个文件时, 再列之前等的秒数."""
-
 
 ACCEPTABLE = (
     Cloud115OriginalProblem.NO_VIDEO,
@@ -151,6 +147,7 @@ class Repacker:
         budget: SpaceBudget,
         discard: Callable[[], DiscardConfig],
         film_folders: Callable[[Cloud115Original], Awaitable[tuple[str, ...]]],
+        remote: asyncio.Lock | None = None,
         read_headers: HeaderReader = read_rar,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -166,9 +163,9 @@ class Repacker:
         self._sleep = sleep
         self._disk = asyncio.Semaphore(1)
         """解压、算校验值、打包一次只做一份: 同一块硬盘上并着做更慢."""
-        self._remote = asyncio.Lock()
+        self._remote = remote or asyncio.Lock()
         """列目录、建文件夹、移动、删除一次一份: 两份同时建同名文件夹会撞."""
-        self._staging_id: str | None = None
+        self._staging = Staging(api, courier, setup.scope, setup.page_size, remote=self._remote, sleep=sleep)
 
     async def process(self, original_id: int) -> Cloud115Original:
         """做完一份, 返回做完后的那一行 (换好了, 或记下了问题). 暂停处理的放回待处理并抛 ``ProcessingHeld``."""
@@ -476,48 +473,17 @@ class Repacker:
 
     # --- 115 ---
 
-    async def _staging(self) -> str:
-        if self._staging_id is None:
-            root, _ = await ensure_folder(
-                self._api, ROOT_ID, self._setup.scope.archive.strip("/"), self._setup.page_size
-            )
-            self._staging_id, _ = await ensure_folder(self._api, root, STAGING, self._setup.page_size)
-        return self._staging_id
-
-    async def _staged(self, name: str) -> Entry | None:
-        async with self._remote:
-            entries = await list_all(self._api, await self._staging(), self._setup.page_size)
-        return next((entry for entry in entries if entry.name == name), None)
-
     async def _still_staged(self, row: Cloud115Original) -> bool:
         """上次传好的新包还在不在: 暂存文件夹里的可能被用户清掉过."""
-        entry = await self._staged(row.pack_name or "")
+        entry = await self._staging.find(row.pack_name or "")
         return entry is not None and (entry.id, entry.size, entry.sha1) == (row.remote_id, row.pack_size, row.pack_sha1)
 
     async def _upload(self, row: Cloud115Original, pack: Path) -> Cloud115Original:
         """传到暂存文件夹并核对大小与 SHA-1. 上次已经传完的不再传."""
         assert row.id is not None and row.pack_sha1 is not None and row.pack_size is not None
         await self._ensure_free(row)
-        wanted = (row.pack_size, row.pack_sha1)
         with _blamed(Cloud115OriginalProblem.BAD_UPLOAD):
-            entry = await self._staged(pack.name)
-            for _ in range(_TRIES):
-                if entry is not None and (entry.size, entry.sha1) == wanted:
-                    break
-                if entry is not None:  # 上次没传对的
-                    async with self._remote:
-                        await self._api.delete(entry.id)
-                async with self._remote:
-                    staging = await self._staging()
-                await self._courier.upload(pack, folder_id=staging, name=pack.name, sha1=row.pack_sha1)
-                entry = await self._staged(pack.name)
-                for wait in _SETTLE_WAITS:
-                    if entry is not None and entry.sha1:
-                        break
-                    await self._sleep(wait)
-                    entry = await self._staged(pack.name)
-        if entry is None or (entry.size, entry.sha1) != wanted:
-            raise OriginalTrouble(Cloud115OriginalProblem.BAD_UPLOAD, "115 上的大小或 SHA-1 和本机的新包不一致")
+            entry = await self._staging.put(pack, pack.name, size=row.pack_size, sha1=row.pack_sha1)
         now = datetime.now(UTC)
         await self._note_upload(pack, entry.id, f"{self._setup.scope.staging}/{pack.name}", row, now)
         return await self._repo.cloud115_change_original(
@@ -567,7 +533,9 @@ class Repacker:
                 with _blamed(Cloud115OriginalProblem.CHANGED):
                     if row.step == Cloud115OriginalStep.UPLOADED:
                         folders = await self._film_folders(row)
-                        fresh = self._new_file(row, await self._staging())
+                        fresh = staged_row(
+                            self._on_cloud(row), await self._staging.folder_id(), self._setup.scope.staging
+                        )
                         step = MoveStep(Cloud115OpReason.REPACK, fresh, row.number, folders, row.pack_name)
                         parent_id = await applier.place(step, old)
                         row = await self._repo.cloud115_change_original(
@@ -583,7 +551,7 @@ class Repacker:
         await self._note_upload(pack, row.remote_id, row.path, row, row.uploaded_at or datetime.now(UTC))
         return await self._repo.cloud115_swap_original(
             original_id,
-            self._index_row(row, parent_id),
+            index_row(self._setup.classifier, self._on_cloud(row), row.path, parent_id, self._setup.scan_id),
             status=Cloud115OriginalStatus.VERIFIED if self._playable(row) else Cloud115OriginalStatus.PACKED,
         )
 
@@ -608,52 +576,10 @@ class Repacker:
                 raise OriginalTrouble(Cloud115OriginalProblem.CHANGED, f"{source.name} 已经不在 115 上")
         return found
 
-    def _new_file(self, row: Cloud115Original, staging_id: str) -> FileRow:
-        assert row.remote_id is not None and row.pack_name is not None
-        return FileRow(
-            id=row.remote_id,
-            parent_id=staging_id,
-            is_dir=False,
-            name=row.pack_name,
-            path=f"{self._setup.scope.staging}/{row.pack_name}",
-            size=row.pack_size or 0,
-            sha1=row.pack_sha1,
-            pick_code=None,
-            duration_s=None,
-            definition=None,
-            uploaded_at=row.uploaded_at,
-            category=Cloud115Category.ARCHIVE.value,
-            number=row.number,
-            number_from=None,
-            cd=row.cd,
-            manual_number=None,
-            match_key=row.match_key,
-            hold=False,
-            excluded=False,
-        )
-
-    def _index_row(self, row: Cloud115Original, parent_id: str) -> Cloud115File:
-        """新包在文件索引里的行. 新名字认不回原来的番号时, 按手动填的番号记."""
+    def _on_cloud(self, row: Cloud115Original) -> PackOnCloud:
         assert row.remote_id is not None and row.pack_name is not None and row.number is not None
-        folders = list(PurePosixPath(row.path).parts[1:-1])
-        derived = derive(self._setup.classifier, row.pack_name, row.pack_size or 0, is_dir=False, folders=folders)
-        known = derived.number is not None and match_key(derived.number) == match_key(row.number)
-        return Cloud115File(
-            id=row.remote_id,
-            parent_id=parent_id,
-            is_dir=False,
-            name=row.pack_name,
-            path=row.path,
-            size=row.pack_size or 0,
-            sha1=row.pack_sha1,
-            uploaded_at=row.uploaded_at,
-            category=derived.category,
-            number=derived.number,
-            number_from=derived.number_from,
-            cd=derived.cd,
-            manual_number=None if known else row.number,
-            match_key=match_key(row.number),
-            seen_scan=self._setup.scan_id,
+        return PackOnCloud(
+            row.remote_id, row.pack_name, row.pack_size or 0, row.pack_sha1, row.uploaded_at, row.number, row.cd
         )
 
 

@@ -78,6 +78,10 @@ class DiskCourier:
     def rates(self) -> tuple[float, float]:
         return 10.0, 20.0
 
+    @property
+    def moved(self) -> tuple[int, int]:
+        return 0, sum(map(len, self.content.values()))
+
     def put(self, path: str, content: bytes) -> str:
         file_id = self.cloud.add(path, size=len(content), sha1=sha1_of(content))
         self.content[file_id] = content

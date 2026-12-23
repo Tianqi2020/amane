@@ -6,6 +6,7 @@
 - ``cloud115_scans``: 每次盘点一行; 没做完的盘点下次接着列.
 - ``cloud115_ops``: 整理时对 115 做的每一步 (新建目录、移动、改名、删到回收站), 按批次 (任务 id) 撤销.
 - ``cloud115_originals``: 后台重新打包的原档, 一份一行 (分卷合成一份): 做到哪一步、核实没有、什么问题.
+- ``cloud115_jobs``: 要与 115 传输的事 (弃置包上传、取回本机、云下载), 一部片的一件事一行.
 - ``discard_key_exports``: 哪些打包钥匙导出过; 没导出过的钥匙打的包不拿去换掉 115 上的旧文件.
 """
 
@@ -42,6 +43,8 @@ class Cloud115OpReason(StrEnum):
     """整理后变空的文件夹."""
     REPACK = "repack"
     """重新打包后换掉旧文件."""
+    UPLOAD = "upload"
+    """弃置的包传上来归位."""
 
 
 class Cloud115OpStatus(StrEnum):
@@ -272,6 +275,89 @@ class Cloud115RepackState(SQLModel, table=True):
     error: str | None = None
     folder: str | None = None
     """中间文件现在放在哪; 设置里换了位置时据此清掉旧的."""
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class Cloud115JobKind(StrEnum):
+    UPLOAD = "upload"
+    """一部弃置片的几个包传到 115."""
+    UNDISCARD = "undiscard"
+    """本机没有的弃置包从 115 取回来, 再撤销弃置."""
+    FETCH = "fetch"
+    """115 上的一份原档取回本机."""
+
+
+class Cloud115JobStatus(StrEnum):
+    PENDING = "pending"
+    WORKING = "working"
+    """做了一部分, 中断后接着做."""
+    WAITING = "waiting"
+    """现在做不了, 到 ``wait_until`` 再看; 原因在 ``problem``."""
+    PROBLEM = "problem"
+    """做不下去, 等用户处理."""
+    DONE = "done"
+    CANCELED = "canceled"
+
+
+class Cloud115JobProblem(StrEnum):
+    HELD = "held"
+    """影片暂停处理."""
+    BUSY = "busy"
+    """这部片的弃置、撤销等任务还没做完."""
+    NOT_DISCARDED = "not_discarded"
+    """影片已经不是弃置状态."""
+    NO_FOLDER = "no_folder"
+    """没有设置放到本机哪个文件夹, 或那个文件夹不可用."""
+    KEY_NOT_EXPORTED = "key_not_exported"
+    PACK_MISSING = "pack_missing"
+    """本机和 115 上都找不到包."""
+    PACK_CHANGED = "pack_changed"
+    """包和登记的不一样."""
+    BAD_ARCHIVE = "bad_archive"
+    """解不开, 或内容核对不上."""
+    TARGET_TAKEN = "target_taken"
+    """要放的位置已有别的同名文件."""
+    GONE = "gone"
+    """115 上的文件不在了或变了."""
+    REJECTED = "rejected"
+    """115 拒绝了某一步."""
+    NO_SPACE = "no_space"
+
+
+class Cloud115Job(SQLModel, table=True):
+    """要与 115 传输的一件事. ``plan`` 随 ``kind`` 不同, 结构见 ``cloud115.jobs.records``."""
+
+    __tablename__ = "cloud115_jobs"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: Cloud115JobKind = Field(sa_type=sa.String)
+    status: Cloud115JobStatus = Field(default=Cloud115JobStatus.PENDING, sa_type=sa.String, index=True)
+    number: str
+    variant: str = ""
+    match_key: str = Field(index=True)
+    metadata_id: int | None = None
+    """片库条目; 条目删了也留着这一行, 不建外键."""
+    plan: dict[str, object] = Field(default_factory=dict, sa_column=sa.Column(sa.JSON, nullable=False))
+    problem: Cloud115JobProblem | None = Field(default=None, sa_type=sa.String)
+    detail: str | None = None
+    size: int = Field(default=0, sa_type=sa.BigInteger)
+    """要传的总字节数; 0 = 还不知道."""
+    wait_until: datetime | None = None
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+    finished_at: datetime | None = None
+
+
+class Cloud115JobState(SQLModel, table=True):
+    """传输的开关, 只有一行; 没有行 = 照常进行."""
+
+    __tablename__ = "cloud115_job_state"  # type: ignore[assignment]
+
+    id: int = Field(default=1, primary_key=True)
+    paused: bool = False
+    stopped: str | None = None
+    """自己停下的原因 (``cloud115.stops.Cloud115PauseReason``); 用户停的为空."""
+    error: str | None = None
     updated_at: datetime = Field(default_factory=_utcnow)
 
 

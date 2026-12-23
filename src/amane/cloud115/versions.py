@@ -125,9 +125,9 @@ class Versions:
         folder = entry.transcoded if transcoded else entry.original
         return Version(name=entry.name, folder=folder, transcoded=transcoded, rank=entry.rank)
 
-    def named(self, name: str) -> Version | None:
+    def named(self, name: str, *, transcoded: bool = False) -> Version | None:
         entry = self._entries.get(name)
-        return self._version(entry, False) if entry is not None else None
+        return self._version(entry, transcoded) if entry is not None else None
 
     def _by_words(self, text: str, entries: Iterable[_Entry]) -> tuple[_Entry | None, bool]:
         """命中识别词的登记项, 词长的优先, 单说「破解」的让位给别的; 第二项为真 = 几个不同的项一样长, 定不了."""

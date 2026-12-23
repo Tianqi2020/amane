@@ -4449,6 +4449,10 @@ class Cloud115Config(SettingsModel):
         ),
         json_schema_extra={"x-widget": "PathPicker", "x-path-type": "directory"},
     )
+    upload_discards: bool = Field(
+        default=False,
+        description="弃置影片后, 把打好的包自动排队传到 115; 关着时在影片页或「115 网盘 → 传输」里手动传",
+    )
     repack_max_gb: int = Field(default=200, ge=1, le=100_000, description="临时文件夹最多占多少 GB")
     repack_proxy: str | None = Field(
         default=None,
