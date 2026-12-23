@@ -13,6 +13,7 @@ import structlog
 
 from ..agent import AgentService, ResultCache
 from ..build_info import code_version
+from ..cloud115.repack.service import RepackService  # (fork)
 from ..config import SAFE_DIRS_ALLOW_ALL, ColdSettings, ConfigManager
 from ..config.access import log_access_policy  # (fork) 允许访问的网段
 from ..config.token import API_TOKEN_FILE, IMAGE_TOKEN_FILE, resolve_api_token, resolve_image_token
@@ -65,6 +66,7 @@ from ..media.trailer_retention import (
 )
 from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
+from ..net.surfshark import node_catalog  # (fork)
 from ..observability import get_task_id, setup_logging
 from ..observability.loop_watch import watch_event_loop  # (fork)
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
@@ -451,6 +453,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         web_client=web_client,
     )
     forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
+    surfshark_nodes = node_catalog(exit_health, cold.data_dir)  # (fork)
+    cloud115_repack = RepackService(  # (fork)
+        repo, lambda: config.hot, cold.data_dir, alerts=alerts, catalog=surfshark_nodes
+    )
     handlers = build_handlers(
         repo,
         factory,
@@ -472,6 +478,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         raw_page_store=raw_page_store,
         forum=forum_hub,
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
+        cloud115_repack=cloud115_repack,  # (fork)
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -717,6 +724,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         alerts=alerts,
         forum=forum_hub,
         recompute_worker=worker_main,  # (fork) 离线重算的多进程分片
+        cloud115_repack=cloud115_repack,  # (fork)
         started_at=facet_rule_rerun.started_at,  # (fork)
         llm_service=LocalServiceManager(config, repo),
     )
@@ -732,6 +740,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     if holds_ok:  # (fork) 暂停处理清单有问题时, 下面的自动重跑一个都不启动
         runtime.start_budget_retry()  # 预算用完被跳过的站, 预算恢复后自动补抓 (低优先级、不整理)
+        cloud115_repack.start()  # 115 后台重新打包: 关着时只按盘点结果更新待做的清单
         runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
     runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_translation_guard()  # 翻译连不上 / 模型不存在: 等条件满足再重试, 服务没起由软件起

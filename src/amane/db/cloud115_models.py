@@ -1,10 +1,12 @@
-"""115 网盘整理的四张表 (fork 自有; 业务见 ``amane.cloud115``).
+"""115 网盘整理的几张表 (fork 自有; 业务见 ``amane.cloud115``).
 
 - ``cloud115_files``: 115 文件索引, 每个文件或目录一行 (根目录 id 为 ``"0"``), 由盘点写入. 不对 ``metadata`` 建外键:
   文件与影片按番号的比对键 (``match_key``) 在查询时对上, 片库里还没有的番号同样要留着.
 - ``cloud115_marks``: 每个文件要一直留着的事 (归档前的位置、用户的标注). 索引行会随重新盘点、改名、改范围删掉重建, 这里不会.
 - ``cloud115_scans``: 每次盘点一行; 没做完的盘点下次接着列.
 - ``cloud115_ops``: 整理时对 115 做的每一步 (新建目录、移动、改名、删到回收站), 按批次 (任务 id) 撤销.
+- ``cloud115_originals``: 后台重新打包的原档, 一份一行 (分卷合成一份): 做到哪一步、核实没有、什么问题.
+- ``discard_key_exports``: 哪些打包钥匙导出过; 没导出过的钥匙打的包不拿去换掉 115 上的旧文件.
 """
 
 from datetime import UTC, datetime
@@ -38,12 +40,66 @@ class Cloud115OpReason(StrEnum):
     """为归档新建的文件夹."""
     EMPTY_DIR = "empty_dir"
     """整理后变空的文件夹."""
+    REPACK = "repack"
+    """重新打包后换掉旧文件."""
 
 
 class Cloud115OpStatus(StrEnum):
     DONE = "done"
     UNDONE = "undone"
     UNDO_FAILED = "undo_failed"
+
+
+class Cloud115OriginalStatus(StrEnum):
+    PENDING = "pending"
+    WORKING = "working"
+    """做了一部分. 中断后接着 ``step`` 往下做."""
+    VERIFIED = "verified"
+    PACKED = "packed"
+    """打包换好了, 但用户让跳过的检查没过, 不算核实."""
+    PROBLEM = "problem"
+    """有问题, 旧文件没动, 等用户处理."""
+    IGNORED = "ignored"
+    """用户说不再管."""
+
+
+class Cloud115OriginalStep(StrEnum):
+    """已经做完的最后一步."""
+
+    NEW = "new"
+    DOWNLOADED = "downloaded"
+    UNPACKED = "unpacked"
+    PACKED = "packed"
+    UPLOADED = "uploaded"
+    """新包在 115 的暂存文件夹里, 核对过大小与 SHA-1."""
+    PLACED = "placed"
+    """新包已经在影片文件夹里, 旧文件还没删完."""
+    SWAPPED = "swapped"
+
+
+class Cloud115OriginalProblem(StrEnum):
+    NO_NUMBER = "no_number"
+    NUMBER_MISMATCH = "number_mismatch"
+    """里面的视频认出的是另一个番号."""
+    MISSING_VOLUME = "missing_volume"
+    UNSUPPORTED = "unsupported"
+    """解不开的格式."""
+    WRONG_PASSWORD = "wrong_password"
+    BAD_ARCHIVE = "bad_archive"
+    BAD_DOWNLOAD = "bad_download"
+    NO_VIDEO = "no_video"
+    """没有视频, 或视频读不出来."""
+    DURATION_MISMATCH = "duration_mismatch"
+    SAME_NAME = "same_name"
+    """番号、分集、版本、清晰度都相同的另一份已经在了."""
+    ALREADY_PACKED = "already_packed"
+    """没打包的视频, 同一个文件已经在核实过的新包里."""
+    TOO_BIG = "too_big"
+    PACK_FAILED = "pack_failed"
+    BAD_UPLOAD = "bad_upload"
+    CHANGED = "changed"
+    """115 上的旧文件和盘点时不一样了."""
+    KEY_NOT_EXPORTED = "key_not_exported"
 
 
 class Cloud115File(SQLModel, table=True):
@@ -149,3 +205,79 @@ class Cloud115Op(SQLModel, table=True):
     """撤销失败的原因 (115 的错误码与提示)."""
     created_at: datetime = Field(default_factory=_utcnow)
     undone_at: datetime | None = None
+
+
+class Cloud115Original(SQLModel, table=True):
+    """一份原档. 旧文件与包内文件的明细存 JSON, 结构见 ``cloud115.repack.records``."""
+
+    __tablename__ = "cloud115_originals"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    source_id: str = Field(unique=True, index=True)
+    """第一卷在 115 上的文件 id, 用来认出同一份."""
+    number: str | None = None
+    number_picked: bool = False
+    """番号是用户填的."""
+    match_key: str | None = Field(default=None, index=True)
+    cd: int | None = None
+    version: str
+    """登记表里的来源名 (``Version.name``)."""
+    version_folder: str
+    origin: str
+    """旧文件归档之前的位置."""
+    path: str
+    """第一卷现在的位置; 换完以后是新包的位置."""
+    size: int = Field(default=0, sa_type=sa.BigInteger)
+    """旧文件的总字节数."""
+    packing: str
+    """旧文件现在的样子 (``cloud115.repack.originals.Cloud115Packing``)."""
+    sources: list[dict[str, object]] = Field(default_factory=list, sa_column=sa.Column(sa.JSON, nullable=False))
+    status: Cloud115OriginalStatus = Field(default=Cloud115OriginalStatus.PENDING, sa_type=sa.String, index=True)
+    step: Cloud115OriginalStep = Field(default=Cloud115OriginalStep.NEW, sa_type=sa.String)
+    problem: Cloud115OriginalProblem | None = Field(default=None, sa_type=sa.String)
+    detail: str | None = None
+    accepted: list[str] = Field(default_factory=list, sa_column=sa.Column(sa.JSON, nullable=False))
+    """用户看过、让照样往下做的问题 (``Cloud115OriginalProblem``)."""
+    contents: list[dict[str, object]] = Field(default_factory=list, sa_column=sa.Column(sa.JSON, nullable=False))
+    duration_s: int | None = None
+    """里面视频的总时长."""
+    duration_checked: bool | None = None
+    """时长和片库对过; 假 = 没有可比的."""
+    width: int | None = None
+    height: int | None = None
+    frame_rate: float | None = None
+    codec: str | None = None
+    pack_name: str | None = None
+    pack_size: int | None = Field(default=None, sa_type=sa.BigInteger)
+    pack_sha1: str | None = None
+    key_id: str | None = None
+    remote_id: str | None = Field(default=None, index=True)
+    """新包在 115 上的文件 id."""
+    uploaded_at: datetime | None = None
+    created_at: datetime = Field(default_factory=_utcnow)
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class Cloud115RepackState(SQLModel, table=True):
+    """后台重新打包的开关, 只有一行; 没有行 = 还没开始过. 重启后照这里的接着做或接着停着."""
+
+    __tablename__ = "cloud115_repack_state"  # type: ignore[assignment]
+
+    id: int = Field(default=1, primary_key=True)
+    running: bool = False
+    trial_left: int | None = None
+    """试做还剩几份; 做完就停. 空 = 一直做."""
+    stopped: str | None = None
+    """自己停下的原因 (``cloud115.repack.service.Cloud115PauseReason``); 用户停的为空."""
+    error: str | None = None
+    folder: str | None = None
+    """中间文件现在放在哪; 设置里换了位置时据此清掉旧的."""
+    updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class DiscardKeyExport(SQLModel, table=True):
+    __tablename__ = "discard_key_exports"  # type: ignore[assignment]
+
+    key_id: str = Field(primary_key=True)
+    exported_at: datetime = Field(default_factory=_utcnow)
+    """最近一次导出的时间."""

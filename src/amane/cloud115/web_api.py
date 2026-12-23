@@ -298,13 +298,18 @@ class WebApi:
         self._sleep = sleep
         self._rng = rng or random.Random()
         self._last: float | None = None
+        self._turn = asyncio.Lock()
+        self._logins = 0
+        self._logging_in = asyncio.Lock()
 
     async def _pace(self) -> None:
-        if self._last is not None:
-            wait = self._rng.uniform(*self._gap) - (time.monotonic() - self._last)
-            if wait > 0:
-                await self._sleep(wait)
-        self._last = time.monotonic()
+        """几处同时调用时排队, 间隔照样成立."""
+        async with self._turn:
+            if self._last is not None:
+                wait = self._rng.uniform(*self._gap) - (time.monotonic() - self._last)
+                if wait > 0:
+                    await self._sleep(wait)
+            self._last = time.monotonic()
 
     async def _call(
         self,
@@ -315,10 +320,11 @@ class WebApi:
         data: Mapping[str, object] | None = None,
     ) -> dict[str, Any]:
         await self._pace()
+        used = self._logins
         try:
             return await self._send(method, url, params, data)
         except LoginLost:
-            if not await self.relogin():
+            if not await self.relogin(used):
                 raise
         await self._pace()
         return await self._send(method, url, params, data)
@@ -361,13 +367,25 @@ class WebApi:
             raise Unreachable(f"连不上 115: {type(exc).__name__}") from None
         return RawReply(response.status_code, response.content, dict(response.cookies))
 
-    async def relogin(self) -> bool:
-        """登录失效后重新登录一次; 没有保存账号密码或已经试过时返回 ``False``."""
-        if self._relogin is None:
-            return False
-        relogin, self._relogin = self._relogin, None
-        self._cookie = _cookie_header((await relogin()).cookies)
-        return True
+    @property
+    def logins(self) -> int:
+        """第几次登录; 发请求之前取一下, 登录失效时交给 ``relogin``."""
+        return self._logins
+
+    async def relogin(self, used: int) -> bool:
+        """登录失效后重新登录一次; 没有保存账号密码或已经试过时返回 ``False``. ``used``: 失效的那个请求用的是第几次登录.
+
+        几个请求同时发现失效时只登录一次, 其余的直接用新的登录信息重发.
+        """
+        async with self._logging_in:
+            if used != self._logins:
+                return True
+            if self._relogin is None:
+                return False
+            relogin, self._relogin = self._relogin, None
+            self._cookie = _cookie_header((await relogin()).cookies)
+            self._logins += 1
+            return True
 
     @property
     def user_id(self) -> str:

@@ -820,11 +820,12 @@ class Cloud115RepoMixin(RepositoryMixinBase):
                 await session.commit()
 
     async def cloud115_batches(self, limit: int = 50) -> list[BatchSummary]:
-        """最近的整理批次 (新的在前) 与各批的操作统计."""
+        """最近的整理批次 (新的在前) 与各批的操作统计. 重新打包的换包 (负的批次号, 一份一批) 不列."""
         async with self._session() as session:
             batch_ids = (
                 await session.exec(
                     select(col(Cloud115Op.batch))
+                    .where(col(Cloud115Op.batch) > 0)
                     .group_by(col(Cloud115Op.batch))
                     .order_by(col(Cloud115Op.batch).desc())
                     .limit(limit)

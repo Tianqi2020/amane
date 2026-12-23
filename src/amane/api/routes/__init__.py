@@ -7,6 +7,7 @@ from .agent_agui import router as agent_agui_router
 from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .cloud115 import router as cloud115_router  # (fork) 115 网盘整理
+from .cloud115_repack import router as cloud115_repack_router  # (fork) 115 后台重新打包
 from .comments import router as comments_router
 from .community_cast import router as community_cast_router  # (fork) FC2 社区记载出演者
 from .config import router as config_router
@@ -60,6 +61,7 @@ from .site_cookies import router as site_cookies_router
 from .site_pauses import router as site_pauses_router
 from .sources import router as sources_router
 from .sr import router as sr_router
+from .surfshark import router as surfshark_router  # (fork)
 from .system import router as system_router
 from .tag_translations import router as tag_translations_router
 from .task_groups import router as task_groups_router
@@ -109,12 +111,14 @@ router.include_router(community_cast_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
 router.include_router(cloud115_router)  # (fork) 115 网盘整理
+router.include_router(cloud115_repack_router)  # (fork) 115 后台重新打包
 router.include_router(downloads_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(unresolved_reviews_router)
 router.include_router(review_rejudge_router)  # (fork)
 router.include_router(network_router)
 router.include_router(proxy_exits_router)  # (fork)
+router.include_router(surfshark_router)  # (fork) Surfshark 节点列表
 router.include_router(release_versions_router)  # (fork)
 router.include_router(localized_names_router)  # (fork)
 router.include_router(playback_router)

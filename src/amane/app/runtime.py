@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +12,7 @@ import httpx2 as httpx
 import structlog
 
 from ..aggregate.reconcile import FieldValue
+from ..cloud115.repack.service import RepackService  # (fork)
 from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
@@ -533,6 +534,8 @@ class AppRuntime:
     """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
     forum: ForumHub | None = None
     """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
+    cloud115_repack: RepackService | None = None
+    """(fork) 115 后台重新打包 (``cloud115/repack/service.py``); 进程级, 热重载不重建."""
     recompute_worker: WorkerEntry | None = None
     """(fork) 离线重算子进程入口 (``app/recompute_worker.py::worker_main``), 由 bootstrap 注入, 热重载重建处理器时传回."""
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -823,6 +826,7 @@ class AppRuntime:
                 raw_page_store=self.raw_page_store,
                 forum=self.forum,
                 recompute_worker=self.recompute_worker,  # (fork)
+                cloud115_repack=self.cloud115_repack,  # (fork)
                 rehold_data_pack=lambda: _hold_task_type(self.config, TaskType.DISCARD_DATA_PACK),  # (fork)
             ),
             concurrency=hot.worker.concurrency,
@@ -1068,6 +1072,8 @@ class AppRuntime:
                 return
             if closing:
                 self._closing = True
+            if self.cloud115_repack is not None:  # (fork) 先停: 它自己连着 115, 做了一半的留着进度
+                await self.cloud115_repack.aclose()
             workers = [self.worker, *(entry.worker for entry in self._retiring)]
             self._retire_worker(self.worker, self.r18_handle, self.browser)
             for worker in workers:
@@ -1168,6 +1174,7 @@ def build_handlers(
     raw_page_store: RawPageStore | None = None,
     forum: ForumHub | None = None,
     recompute_worker: WorkerEntry | None = None,  # (fork) 离线重算的子进程入口; 不给时只在本进程算
+    cloud115_repack: RepackService | None = None,  # (fork)
     rehold_data_pack: Callable[[], None] | None = None,  # (fork) 补写弃置包任务开跑时重新挡上自己的类型
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
@@ -1325,10 +1332,18 @@ def build_handlers(
         ),
         TaskType.JAVLIBRARY_WANT: JavlibraryWantHandler(repo, hot, factory, hot_source=hot_source),  # (fork)
         TaskType.CLOUD115_SCAN: Cloud115ScanHandler(  # (fork) 115 网盘整理
-            repo, hot, data_dir=state_dir if state_dir is not None else Path("./data"), hot_source=hot_source
+            repo,
+            hot,
+            data_dir=state_dir if state_dir is not None else Path("./data"),
+            hot_source=hot_source,
+            quiet=cloud115_repack.quiet if cloud115_repack is not None else nullcontext,
         ),
         TaskType.CLOUD115_APPLY: Cloud115ApplyHandler(  # (fork) 115 网盘整理
-            repo, hot, data_dir=state_dir if state_dir is not None else Path("./data"), hot_source=hot_source
+            repo,
+            hot,
+            data_dir=state_dir if state_dir is not None else Path("./data"),
+            hot_source=hot_source,
+            quiet=cloud115_repack.quiet if cloud115_repack is not None else nullcontext,
         ),
         TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
             repo,

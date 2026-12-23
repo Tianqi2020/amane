@@ -63,6 +63,9 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
         "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
         "cloud115.archive_root",  # (fork) 115 归档根文件夹名, 不是凭据
+        "cloud115.repack_folder",
+        "cloud115.repack_line_city",  # (fork) 城市短名, 不是凭据
+        "network.surfshark.address",  # (fork) 隧道内地址, 各账号相同, 不是凭据
         "cloud115.sources[].name",  # (fork) 来源名, 不是凭据
         "cloud115.sources[].label",  # (fork) 同上
         "cloud115.sources[].words[]",  # (fork) 识别词, 不是凭据

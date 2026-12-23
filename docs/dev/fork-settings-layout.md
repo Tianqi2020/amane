@@ -32,7 +32,7 @@
 | 大类 | 页 id | 页名 (zh) | 块 (锚点) |
 |---|---|---|---|
 | 刮削 | `sources` | 来源与取值 | sourceOrder, rating |
-| | `sites` | 网站与网络 | sites, hostRateLimits, network, proxyExits, r18 |
+| | `sites` | 网站与网络 | sites, hostRateLimits, network, proxyExits, surfshark, r18 |
 | | `images` | 图片与水印 | images, existingImages, watermark, sr |
 | | `actor_scraping` | 演员 | actor_scraping, performer_flag |
 | | `names` | 名称 | unmask, facet_names, facet_dedup |

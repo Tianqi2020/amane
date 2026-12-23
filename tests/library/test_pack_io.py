@@ -96,6 +96,38 @@ def test_pack_has_a_sums_file_and_sources_are_read_once(world: _World, monkeypat
     assert sorted(entry.name for entry in listed) == ["ABC-123.mp4", "cover.jpg", "note.txt"]
 
 
+def test_tree_keeps_folders_and_is_left_as_it_was(world: _World) -> None:
+    cover = world.src / "图" / "note.txt"
+    cover.parent.mkdir()
+    cover.write_bytes(b"jpg")
+    members: tuple[PackMember, ...] = (("ABC-123.mp4", world.video), ("图/note.txt", cover), ("note.txt", b"hi"))
+    draft = draft_pack(world.root / "a.rar", members, root=world.root, tree=world.src)
+    world.write(draft)
+    place_drafts([draft])
+    packed = _content(draft.path)
+    assert packed.pop(SUMS_NAME).decode().splitlines()[1].endswith(" 3 图/note.txt")
+    assert packed == {"ABC-123.mp4": VIDEO, "图/note.txt": b"jpg", "note.txt": b"hi"}
+    assert {path.name for path in world.src.iterdir()} == {"ABC-123.mp4", "图"}
+
+
+@pytest.mark.parametrize(
+    "name", ["../a.mp4", "/a.mp4", "sub//a.mp4", "sub/./a.mp4", "sub\\a.mp4", "sub/a\nb", "SHA1SUMS"]
+)
+def test_tree_refuses_names_outside_it(world: _World, name: str) -> None:
+    with pytest.raises(RarError):
+        draft_pack(world.root / "a.rar", ((name, b"x"),), tree=world.src)
+
+
+def test_tree_wants_sources_in_place_and_never_overwrites(world: _World) -> None:
+    with pytest.raises(RarError, match="不在包内路径"):
+        draft_pack(world.root / "a.rar", (("图/ABC-123.mp4", world.video),), tree=world.src)
+    (world.src / SUMS_NAME).write_bytes(b"mine")
+    draft = draft_pack(world.root / "a.rar", (("ABC-123.mp4", world.video),), tree=world.src)
+    with pytest.raises(RarError, match="已有"):
+        world.write(draft)
+    assert (world.src / SUMS_NAME).read_bytes() == b"mine" and world.leftovers() == []
+
+
 @pytest.mark.parametrize(
     "name",
     [

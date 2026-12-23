@@ -165,6 +165,7 @@ class Cloud115FileItem(BaseModel):
     cd: int | None = None
     hold: bool
     verified: bool = Field(description="内容核实过: 在设置里标为核实过的文件夹或归档分组里, 或手动填过番号")
+    checked: bool = Field(default=False, description="已核实: 重新打包时解开检查过内容的新包")
     version: str | None = Field(default=None, description="版本文件夹名, 如「DMM-原版」; 空 = 定不了来源或不是影片")
     picked_version: str | None = Field(default=None, description="用户给这个文件选的来源或破解模型")
     origin: str | None = Field(default=None, description="归档前的路径; 没归档过为空")
@@ -204,6 +205,8 @@ class Cloud115PlanReason(StrEnum):
     JUNK_EXTENSION = "junk_extension"
     JUNK_KEYWORD = "junk_keyword"
     IDENTICAL = "identical"
+    IN_PACK = "in_pack"
+    """同一个文件已经在重新打包的新包里."""
     ORGANIZE = "organize"
     UNDECIDED = "undecided"
     """核实过, 但定不了来源, 不动."""
@@ -216,7 +219,7 @@ class Cloud115PlanItem(BaseModel):
     reason: Cloud115PlanReason
     rule_value: str | None = Field(default=None, description="垃圾: 命中的扩展名或关键词")
     target_path: str | None = Field(default=None, description="归档后的路径 (归档 / 归档位置被占)")
-    keeper_path: str | None = Field(default=None, description="完全相同的副本: 留下的那一份")
+    keeper_path: str | None = Field(default=None, description="完全相同的副本: 留下的那一份, 或装着它的新包")
 
 
 class Cloud115PlanPreview(BaseModel):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from collections.abc import Buffer
 from pathlib import Path
 from typing import BinaryIO
@@ -141,3 +142,29 @@ def probe_video_size(path: Path) -> VideoSize | None:
         return None
     duration = _container_duration(general[0] if general else None, tracks[0])
     return VideoSize(width=width, height=height, frame_rate=_frame_rate(tracks[0].frame_rate), duration=duration)
+
+
+_REPORT_PATH = re.compile(r"^(Complete name\s*: ).*$", re.MULTILINE)
+_WHOLE_FILE_FACTS = re.compile(r"^(?:File size|Duration|Overall bit rate|Stream size)\b.*\n", re.MULTILINE)
+
+
+def media_report(path: Path, shown: str) -> str | None:
+    """(fork) (同步) MediaInfo 的文字报告 (编码、码率、帧率、音轨、字幕等), 用于随文件保存. ``shown`` 代替报告里的本机路径.
+
+    没有容器头的格式只读开头一段, 报告里不含整个文件才算得出的几项. 读不出返回 ``None``.
+    """
+    head_only = path.suffix.lower() in UNTRUSTED_DURATION_SUFFIXES
+    try:
+        with path.open("rb") as raw:
+            source = _HeadReader(raw, _TRANSPORT_STREAM_READ_CAP) if head_only else str(path)
+            text = MediaInfo.parse(source, output="", full=False)
+    except OSError, RuntimeError, ValueError:
+        logger.warning("media report failed", path=str(path), exc_info=True)
+        return None
+    text = "\n".join(line.rstrip() for line in text.splitlines()).strip()
+    if not text:
+        return None
+    if head_only:
+        text = _WHOLE_FILE_FACTS.sub("", f"{text}\n").strip()
+    text, named = _REPORT_PATH.subn(lambda found: f"{found[1]}{shown}", text)
+    return text if named else f"{shown}\n{text}"

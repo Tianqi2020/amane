@@ -79,9 +79,11 @@ class Upload:
         slots: Slots,
         lane: Lane,
         part_size: int = PART_BYTES,
+        on_ready: Callable[[], Awaitable[object]] | None = None,
         on_bytes: Callable[[int], None] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        """``on_ready``: 向 115 登记完、传第一块之前等它."""
         self._api = api
         self._oss = oss
         self._path = path
@@ -92,6 +94,7 @@ class Upload:
         self._slots = slots
         self._lane = lane
         self._smallest = part_size
+        self._on_ready = on_ready
         self._on_bytes = on_bytes
         self._sleep = sleep
 
@@ -175,6 +178,8 @@ class Upload:
     async def _send(self, ticket: UploadTicket, state: _State, parts: list[Part]) -> Uploaded:
         if self._on_bytes is not None and parts:
             self._on_bytes(sum(part.size for part in parts))
+        if self._on_ready is not None:
+            await self._on_ready()
         for index in range(len(parts), max(1, -(-state.size // state.part_size))):
             data = await asyncio.to_thread(_read, self._path, index * state.part_size, self._length(state, index))
             if len(data) != self._length(state, index):

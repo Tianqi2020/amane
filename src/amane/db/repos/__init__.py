@@ -20,6 +20,7 @@ from .birthday_placeholders import BirthdayPlaceholdersRepoMixin  # (fork)
 from .budget_retry import BudgetRetryRepoMixin  # (fork)
 from .cast_roster import CastRosterRepoMixin  # (fork)
 from .cloud115 import Cloud115RepoMixin  # (fork) 115 网盘整理
+from .cloud115_originals import Cloud115OriginalsRepoMixin  # (fork) 115 原档重新打包
 from .costars import CostarsRepoMixin
 from .downloads import DownloadRow, DownloadsRepoMixin, LibraryInfo  # (fork)
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
@@ -110,6 +111,7 @@ __all__ = [
     "BirthdayPlaceholdersRepoMixin",  # (fork)
     "BudgetRetryRepoMixin",  # (fork)
     "CastRosterRepoMixin",  # (fork)
+    "Cloud115OriginalsRepoMixin",  # (fork)
     "Cloud115RepoMixin",  # (fork)
     "CostarsRepoMixin",
     "DownloadRow",

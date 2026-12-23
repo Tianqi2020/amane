@@ -1,0 +1,503 @@
+"""(fork) 「原版核实」表 (``cloud115_originals``) 的数据访问. 业务见 ``amane.cloud115.repack``."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, TypedDict, Unpack
+
+from sqlalchemy import case, delete, func, or_, true, update
+from sqlalchemy import select as sa_select
+from sqlalchemy.orm import aliased
+from sqlmodel import col, select
+
+from ..cloud115_models import (
+    Cloud115File,
+    Cloud115Mark,
+    Cloud115Original,
+    Cloud115OriginalProblem,
+    Cloud115OriginalStatus,
+    Cloud115OriginalStep,
+    Cloud115RepackState,
+    DiscardKeyExport,
+)
+from ..models import DiscardPack, Metadata
+from .base import RepositoryMixinBase, chunks
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Sequence
+
+    from sqlalchemy import ColumnElement
+
+_REPLACEABLE = (Cloud115OriginalStatus.PENDING, Cloud115OriginalStatus.PROBLEM)
+"""还没动过 115 的行: 盘点后跟着索引更新, 旧文件不在了就删掉."""
+_BARE = "bare"
+"""``cloud115.repack.originals.Cloud115Packing.BARE``."""
+_FINISHED = (Cloud115OriginalStatus.VERIFIED, Cloud115OriginalStatus.PACKED)
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalSeed:
+    """按索引挑出来的一份原档."""
+
+    source_id: str
+    number: str | None
+    match_key: str | None
+    cd: int | None
+    version: str
+    version_folder: str
+    origin: str
+    path: str
+    size: int
+    packing: str
+    sources: list[dict[str, object]]
+    number_picked: bool = False
+    problem: Cloud115OriginalProblem | None = None
+    """不用下载就看得出的问题."""
+    detail: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalQuery:
+    status: Cloud115OriginalStatus | None = None
+    problem: Cloud115OriginalProblem | None = None
+    text: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalTotals:
+    counts: dict[Cloud115OriginalStatus, int]
+    sizes: dict[Cloud115OriginalStatus, int]
+    """旧文件的总字节数."""
+
+
+class OriginalChanges(TypedDict, total=False):
+    status: Cloud115OriginalStatus
+    step: Cloud115OriginalStep
+    problem: Cloud115OriginalProblem | None
+    detail: str | None
+    path: str
+    contents: list[dict[str, object]]
+    duration_s: int | None
+    duration_checked: bool | None
+    width: int | None
+    height: int | None
+    frame_rate: float | None
+    codec: str | None
+    pack_name: str | None
+    pack_size: int | None
+    pack_sha1: str | None
+    key_id: str | None
+    remote_id: str | None
+    uploaded_at: datetime | None
+
+
+_BLANK = OriginalChanges(
+    status=Cloud115OriginalStatus.PENDING,
+    step=Cloud115OriginalStep.NEW,
+    problem=None,
+    detail=None,
+    contents=[],
+    duration_s=None,
+    duration_checked=None,
+    width=None,
+    height=None,
+    frame_rate=None,
+    codec=None,
+    pack_name=None,
+    pack_size=None,
+    pack_sha1=None,
+    key_id=None,
+    remote_id=None,
+)
+
+
+def _contents(sources: Sequence[dict[str, object]]) -> list[tuple[object, object, object]]:
+    """是不是同一批内容: 只移动或改名的不算变."""
+    return [(item["id"], item["size"], item["sha1"]) for item in sources]
+
+
+def _resumed(row: Cloud115Original) -> OriginalChanges:
+    """再做一次从哪里做起: 新包已经在 115 上的接着换包, 其余从头."""
+    if row.step in (Cloud115OriginalStep.UPLOADED, Cloud115OriginalStep.PLACED):
+        return OriginalChanges(status=Cloud115OriginalStatus.WORKING, problem=None, detail=None)
+    return _BLANK
+
+
+def _values(seed: OriginalSeed) -> dict[str, object]:
+    return {
+        "number": seed.number,
+        "number_picked": seed.number_picked,
+        "match_key": seed.match_key,
+        "cd": seed.cd,
+        "version": seed.version,
+        "version_folder": seed.version_folder,
+        "origin": seed.origin,
+        "path": seed.path,
+        "size": seed.size,
+        "packing": seed.packing,
+        "sources": seed.sources,
+    }
+
+
+def _flag(row: Cloud115Original, seed: OriginalSeed) -> None:
+    """待处理的一份一看就有问题时直接标出来; 用户说过照样做的不标."""
+    if row.status == Cloud115OriginalStatus.PENDING and seed.problem is not None and seed.problem not in row.accepted:
+        row.status, row.problem, row.detail = Cloud115OriginalStatus.PROBLEM, seed.problem, seed.detail
+
+
+class Cloud115OriginalsRepoMixin(RepositoryMixinBase):
+    async def cloud115_packed_ids(self) -> set[str]:
+        """115 上已经是我们打的包的文件 id: 重新打包传回的与弃置时上传的."""
+        async with self._session() as session:
+            repacked = await session.exec(
+                select(Cloud115Original.remote_id).where(col(Cloud115Original.remote_id).is_not(None))
+            )
+            discarded = await session.exec(select(DiscardPack.remote_id).where(col(DiscardPack.remote_id).is_not(None)))
+            return {file_id for file_id in (*repacked.all(), *discarded.all()) if file_id}
+
+    async def cloud115_sync_originals(self, seeds: Sequence[OriginalSeed]) -> None:
+        """按索引更新: 新挑出的加进来, 没动过的跟着索引改 (番号改了就重新来), 不再挑中的删掉. 做了一半与做完的不动."""
+        by_id = {seed.source_id: seed for seed in seeds}
+        now = datetime.now(UTC)
+        async with self._write_session() as session:
+            rows = (await session.exec(select(Cloud115Original))).all()
+            for row in rows:
+                seed = by_id.pop(row.source_id, None)
+                if seed is not None and row.status in _FINISHED:  # 换包撤销过, 旧文件又回来了: 不自己再换一遍
+                    row.status, row.step, row.detail = (
+                        Cloud115OriginalStatus.IGNORED,
+                        Cloud115OriginalStep.UPLOADED,
+                        "换包撤销过",
+                    )
+                    row.sqlmodel_update({**_values(seed), "updated_at": now})
+                    session.add(row)
+                    continue
+                if row.status not in _REPLACEABLE or row.step == Cloud115OriginalStep.PLACED:  # 旧文件删到一半的要做完
+                    continue
+                if seed is None:
+                    await session.delete(row)
+                    continue
+                if row.match_key != seed.match_key or _contents(row.sources) != _contents(seed.sources):
+                    row.sqlmodel_update({**_BLANK})
+                values = _values(seed)
+                if row.model_dump(include=set(values)) != values:
+                    row.sqlmodel_update({**values, "updated_at": now})
+                _flag(row, seed)
+                session.add(row)
+            for seed in by_id.values():
+                row = Cloud115Original.model_validate({"source_id": seed.source_id, **_values(seed)})
+                _flag(row, seed)
+                session.add(row)
+            await session.commit()
+
+    async def cloud115_original(self, original_id: int) -> Cloud115Original | None:
+        async with self._session() as session:
+            return await session.get(Cloud115Original, original_id)
+
+    async def cloud115_next_originals(self, limit: int, *, skip: Collection[int] = ()) -> list[Cloud115Original]:
+        """接下来要做的: 做了一半的在前; 没打包的视频在最后, 已经在哪个新包里的到时候才认得出; 其余按番号."""
+        async with self._session() as session:
+            stmt = (
+                select(Cloud115Original)
+                .where(
+                    col(Cloud115Original.status).in_((Cloud115OriginalStatus.WORKING, Cloud115OriginalStatus.PENDING)),
+                    col(Cloud115Original.id).not_in(list(skip)),
+                )
+                .order_by(
+                    case((col(Cloud115Original.status) == Cloud115OriginalStatus.WORKING, 0), else_=1),
+                    case((col(Cloud115Original.packing) == _BARE, 1), else_=0),
+                    col(Cloud115Original.match_key),
+                    col(Cloud115Original.cd),
+                    col(Cloud115Original.id),
+                )
+                .limit(limit)
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def cloud115_change_original(self, original_id: int, **changes: Unpack[OriginalChanges]) -> Cloud115Original:
+        async with self._write_session() as session:
+            row = await session.get(Cloud115Original, original_id)
+            if row is None:
+                raise LookupError(f"原版核实表里没有 {original_id}")
+            row.sqlmodel_update({**changes, "updated_at": datetime.now(UTC)})
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def cloud115_reset_originals(
+        self,
+        ids: Collection[int] | None = None,
+        *,
+        accept: Cloud115OriginalProblem | None = None,
+        only: Collection[Cloud115OriginalStatus] = (Cloud115OriginalStatus.PROBLEM, Cloud115OriginalStatus.IGNORED),
+    ) -> int:
+        """放回待处理, 从头再做. ``accept``: 用户看过这个问题, 让照样往下做. 不传 ``ids`` 时 ``only`` 里的全部放回."""
+        changed = 0
+        async with self._write_session() as session:
+            for chunk in chunks(sorted(ids)) if ids is not None else [None]:
+                stmt = select(Cloud115Original).where(col(Cloud115Original.status).in_(list(only)))
+                if chunk is not None:
+                    stmt = stmt.where(col(Cloud115Original.id).in_(chunk))
+                for row in (await session.exec(stmt)).all():
+                    if accept is not None and accept not in row.accepted:
+                        row.accepted = [*row.accepted, accept.value]
+                    row.sqlmodel_update({**_resumed(row), "updated_at": datetime.now(UTC)})
+                    session.add(row)
+                    changed += 1
+            await session.commit()
+        return changed
+
+    async def cloud115_retry_originals(
+        self,
+        ids: Collection[int] | None = None,
+        *,
+        problem: Cloud115OriginalProblem | None = None,
+        acceptable: Collection[Cloud115OriginalProblem] = (),
+    ) -> int:
+        """有问题的、不再管的放回去再做. 不传 ``ids`` 时是有 ``problem`` 的全部. ``acceptable``: 只做这几种, 并记下用户让照样做."""
+        chosen: dict[Cloud115OriginalProblem | None, list[int]] = defaultdict(list)
+        async with self._session() as session:
+            for chunk in chunks(sorted(ids)) if ids is not None else [None]:
+                stmt = sa_select(col(Cloud115Original.id), col(Cloud115Original.problem)).where(
+                    col(Cloud115Original.status).in_((Cloud115OriginalStatus.PROBLEM, Cloud115OriginalStatus.IGNORED))
+                )
+                stmt = stmt.where(
+                    col(Cloud115Original.id).in_(chunk)
+                    if chunk is not None
+                    else (col(Cloud115Original.problem) == problem)
+                    & (col(Cloud115Original.status) == Cloud115OriginalStatus.PROBLEM)
+                )
+                for original_id, why in (await (await session.connection()).execute(stmt)).all():
+                    found = Cloud115OriginalProblem(why) if why is not None else None
+                    if original_id is not None and (not acceptable or found in acceptable):
+                        chosen[found if acceptable else None].append(original_id)
+        return sum([await self.cloud115_reset_originals(rows, accept=accept) for accept, rows in chosen.items()])
+
+    async def cloud115_ignore_originals(self, ids: Collection[int]) -> int:
+        """不再管: 旧文件留着原样, 以后也不挑. 正在做与做完的不改."""
+        changed = 0
+        async with self._write_session() as session:
+            for chunk in chunks(sorted(ids)):
+                result = await session.exec(
+                    update(Cloud115Original)
+                    .where(col(Cloud115Original.id).in_(chunk), col(Cloud115Original.status).in_(_REPLACEABLE))
+                    .values(status=Cloud115OriginalStatus.IGNORED, updated_at=datetime.now(UTC))
+                )  # type: ignore[call-overload]
+                changed += result.rowcount or 0
+            await session.commit()
+        return changed
+
+    async def cloud115_query_originals(
+        self, query: OriginalQuery, *, offset: int, limit: int
+    ) -> tuple[list[Cloud115Original], int]:
+        conditions: list[ColumnElement[bool]] = []
+        if query.status is not None:
+            conditions.append(col(Cloud115Original.status) == query.status)
+        if query.problem is not None:
+            conditions.append(col(Cloud115Original.problem) == query.problem)
+        if text := query.text.strip().casefold():
+            conditions.append(
+                or_(
+                    func.instr(func.lower(col(Cloud115Original.number)), text) > 0,
+                    func.instr(func.lower(col(Cloud115Original.path)), text) > 0,
+                )
+            )
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(Cloud115Original).where(*conditions))).one()
+            stmt = (
+                select(Cloud115Original)
+                .where(*conditions)
+                .order_by(col(Cloud115Original.match_key), col(Cloud115Original.cd), col(Cloud115Original.id))
+                .offset(offset)
+                .limit(limit)
+            )
+            return list((await session.exec(stmt)).all()), int(total)
+
+    async def cloud115_original_totals(self) -> OriginalTotals:
+        async with self._session() as session:
+            stmt = sa_select(col(Cloud115Original.status), func.count(), func.sum(Cloud115Original.size)).group_by(
+                col(Cloud115Original.status)
+            )
+            rows = (await (await session.connection()).execute(stmt)).all()
+        return OriginalTotals(
+            {Cloud115OriginalStatus(status): int(count) for status, count, _ in rows},
+            {Cloud115OriginalStatus(status): int(size or 0) for status, _, size in rows},
+        )
+
+    async def cloud115_original_problems(self) -> dict[Cloud115OriginalProblem, int]:
+        async with self._session() as session:
+            stmt = (
+                sa_select(col(Cloud115Original.problem), func.count())
+                .where(col(Cloud115Original.status) == Cloud115OriginalStatus.PROBLEM)
+                .group_by(col(Cloud115Original.problem))
+            )
+            rows = (await (await session.connection()).execute(stmt)).all()
+        return {Cloud115OriginalProblem(problem): int(count) for problem, count in rows if problem is not None}
+
+    async def cloud115_checked_packs(self, file_ids: Collection[str]) -> set[str]:
+        """其中哪些是核实过内容的新包."""
+        found: set[str] = set()
+        async with self._session() as session:
+            for chunk in chunks(sorted(file_ids)):
+                stmt = select(Cloud115Original.remote_id).where(
+                    col(Cloud115Original.remote_id).in_(chunk),
+                    col(Cloud115Original.status) == Cloud115OriginalStatus.VERIFIED,
+                )
+                found.update(file_id for file_id in (await session.exec(stmt)).all() if file_id)
+        return found
+
+    async def cloud115_packed_copies(self, file_ids: Collection[str] | None = None) -> dict[str, str]:
+        """索引里的哪些文件原样装在核实过的新包里: 文件 id → 新包的文件 id. 不传 ``file_ids`` 时查全部.
+
+        按 SHA-1 与大小认, 番号也要相同: 番号不同时有一个认错了, 不能当作多余的.
+        """
+        packed = func.json_each(Cloud115Original.contents).table_valued("value")
+        pack = aliased(Cloud115File)
+        stmt = (
+            sa_select(col(Cloud115File.id), col(pack.id))
+            .select_from(Cloud115Original)
+            .join(pack, col(pack.id) == col(Cloud115Original.remote_id))
+            .join(packed, true())
+            .join(
+                Cloud115File,
+                (col(Cloud115File.sha1) == func.json_extract(packed.c.value, "$.sha1"))
+                & (col(Cloud115File.size) == func.json_extract(packed.c.value, "$.size"))
+                & (col(Cloud115File.match_key) == col(pack.match_key)),
+            )
+            .where(
+                col(Cloud115Original.status) == Cloud115OriginalStatus.VERIFIED,
+                col(Cloud115File.size) > 0,
+                col(Cloud115File.is_dir).is_(False),
+            )
+            .order_by(col(pack.id).desc())
+        )
+        found: dict[str, str] = {}
+        async with self._session() as session:
+            connection = await session.connection()
+            for chunk in chunks(sorted(file_ids)) if file_ids is not None else [None]:
+                chosen = stmt if chunk is None else stmt.where(col(Cloud115File.id).in_(chunk))
+                found.update((file_id, pack_id) for file_id, pack_id in (await connection.execute(chosen)).all())
+        return found
+
+    async def cloud115_uploaded_since(self, since: datetime) -> int:
+        """这个时间之后传完的新包的总字节数."""
+        async with self._session() as session:
+            stmt = select(func.sum(Cloud115Original.pack_size)).where(col(Cloud115Original.uploaded_at) >= since)
+            return int((await session.exec(stmt)).one() or 0)
+
+    async def cloud115_original_siblings(self, row: Cloud115Original) -> list[Cloud115Original]:
+        """同一部片、同一版本的其他分集."""
+        async with self._session() as session:
+            stmt = select(Cloud115Original).where(
+                col(Cloud115Original.match_key) == row.match_key,
+                col(Cloud115Original.version) == row.version,
+                col(Cloud115Original.id) != row.id,
+                col(Cloud115Original.cd).is_not(None),
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def cloud115_runtimes(self, keys: Collection[str]) -> dict[str, list[int]]:
+        """番号比对键 → 片库里同番号各部片的标称片长 (分钟)."""
+        found: dict[str, list[int]] = defaultdict(list)
+        numbers = func.replace(func.replace(func.lower(col(Metadata.number)), "-", ""), " ", "")
+        async with self._session() as session:
+            for chunk in chunks(sorted(keys)):
+                stmt = sa_select(numbers, col(Metadata.runtime)).where(
+                    numbers.in_(chunk), col(Metadata.runtime).is_not(None)
+                )
+                for key, runtime in (await (await session.connection()).execute(stmt)).all():
+                    if runtime:
+                        found[key].append(runtime)
+        return dict(found)
+
+    async def cloud115_claim_pack_name(self, original_id: int, name: str) -> Cloud115Original | None:
+        """把新包的名字记给这一份. 已被另一份占着时不改, 返回那一份."""
+        async with self._write_session() as session:
+            taken = (
+                await session.exec(
+                    select(Cloud115Original).where(
+                        func.lower(col(Cloud115Original.pack_name)) == name.casefold(),
+                        col(Cloud115Original.id) != original_id,
+                    )
+                )
+            ).first()
+            if taken is not None:
+                return taken
+            row = await session.get(Cloud115Original, original_id)
+            if row is None:
+                raise LookupError(f"原版核实表里没有 {original_id}")
+            row.pack_name, row.updated_at = name, datetime.now(UTC)
+            session.add(row)
+            await session.commit()
+            return None
+
+    async def cloud115_registered_pack(self, path: str) -> DiscardPack | None:
+        """按打包时的本机位置找包登记."""
+        async with self._session() as session:
+            stmt = select(DiscardPack).where(col(DiscardPack.path) == path, col(DiscardPack.state) == "active")
+            return (await session.exec(stmt.order_by(col(DiscardPack.id).desc()).limit(1))).first()
+
+    async def cloud115_repack_state(self) -> Cloud115RepackState:
+        async with self._session() as session:
+            return await session.get(Cloud115RepackState, 1) or Cloud115RepackState()
+
+    async def cloud115_set_repack_state(
+        self, *, running: bool, trial_left: int | None = None, stopped: str | None = None, error: str | None = None
+    ) -> None:
+        async with self._write_session() as session:
+            row = await session.get(Cloud115RepackState, 1) or Cloud115RepackState()
+            row.running, row.trial_left, row.stopped, row.error = running, trial_left, stopped, error
+            row.updated_at = datetime.now(UTC)
+            session.add(row)
+            await session.commit()
+
+    async def cloud115_set_repack_folder(self, folder: str | None) -> None:
+        async with self._write_session() as session:
+            row = await session.get(Cloud115RepackState, 1) or Cloud115RepackState()
+            row.folder = folder
+            session.add(row)
+            await session.commit()
+
+    async def cloud115_count_trial(self, finished: int) -> None:
+        """试做又做完了几份."""
+        async with self._write_session() as session:
+            row = await session.get(Cloud115RepackState, 1)
+            if row is not None and row.trial_left is not None:
+                row.trial_left = max(0, row.trial_left - finished)
+                session.add(row)
+                await session.commit()
+
+    async def note_keys_exported(self, key_ids: Collection[str]) -> None:
+        async with self._write_session() as session:
+            for key_id in key_ids:
+                await session.merge(DiscardKeyExport(key_id=key_id))
+            await session.commit()
+
+    async def exported_keys(self) -> set[str]:
+        async with self._session() as session:
+            return set((await session.exec(select(DiscardKeyExport.key_id))).all())
+
+    async def cloud115_swap_original(
+        self, original_id: int, entry: Cloud115File, *, status: Cloud115OriginalStatus
+    ) -> Cloud115Original:
+        """换完以后一次写好: 索引里旧文件的行换成新包的行, 新包沿用这一份的来源与归档前的位置."""
+        async with self._write_session() as session:
+            row = await session.get(Cloud115Original, original_id)
+            if row is None:
+                raise LookupError(f"原版核实表里没有 {original_id}")
+            old = [str(item["id"]) for item in row.sources]
+            await session.exec(delete(Cloud115File).where(col(Cloud115File.id).in_(old)))  # type: ignore[call-overload]
+            await session.merge(entry)
+            mark = await session.get(Cloud115Mark, entry.id) or Cloud115Mark(file_id=entry.id)
+            mark.version, mark.origin, mark.manual_number = row.version, row.origin, entry.manual_number
+            mark.updated_at = datetime.now(UTC)
+            session.add(mark)
+            row.status, row.step, row.problem, row.detail = status, Cloud115OriginalStep.SWAPPED, None, None
+            row.path, row.remote_id, row.updated_at = entry.path, entry.id, datetime.now(UTC)
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row

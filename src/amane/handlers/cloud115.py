@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 import structlog
@@ -29,6 +30,7 @@ from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+    from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
     from ..cloud115.api import Cloud115Api, Session
@@ -49,6 +51,8 @@ __all__ = [
     "Cloud115ScanResult",
 ]
 
+type Quiet = Callable[[], AbstractAsyncContextManager[None]]
+"""请后台重新打包先停下, 出来再接着做 (``cloud115.repack.service.RepackService.quiet``)."""
 type ApiFactory = Callable[[Session, Cloud115Config, Path], Cloud115Api]
 
 STOP_TEXT: dict[StopReason, str] = {
@@ -149,12 +153,18 @@ class Cloud115ScanHandler(TaskHandler[Cloud115ScanPayload, Cloud115ScanResult]):
         data_dir: Path,
         hot_source: HotSource | None = None,
         api_factory: ApiFactory = build_web_api,
+        quiet: Quiet = nullcontext,
     ) -> None:
         super().__init__(payload_t=Cloud115ScanPayload, result_t=Cloud115ScanResult)
+        self._quiet = quiet
         self._ctx = _Context(repo, hot, data_dir, hot_source, api_factory)
         self._report: ScanReport | None = None
 
     async def handle(self, payload: Cloud115ScanPayload) -> TaskResult[Cloud115ScanResult]:
+        async with self._quiet():
+            return await self._scan()
+
+    async def _scan(self) -> TaskResult[Cloud115ScanResult]:
         self._report = None
         session = load_session(self._ctx.data_dir)
         if session is None:
@@ -196,14 +206,20 @@ class Cloud115ApplyHandler(TaskHandler[Cloud115ApplyPayload, Cloud115ApplyResult
         hot_source: HotSource | None = None,
         api_factory: ApiFactory = build_web_api,
         batch_id: Callable[[], int | None] = get_task_id,
+        quiet: Quiet = nullcontext,
     ) -> None:
         super().__init__(payload_t=Cloud115ApplyPayload, result_t=Cloud115ApplyResult)
+        self._quiet = quiet
         self._ctx = _Context(repo, hot, data_dir, hot_source, api_factory)
         self._batch_id = batch_id
         self._report: ApplyReport | None = None
         self._undo_batch: int | None = None
 
     async def handle(self, payload: Cloud115ApplyPayload) -> TaskResult[Cloud115ApplyResult]:
+        async with self._quiet():
+            return await self._apply(payload)
+
+    async def _apply(self, payload: Cloud115ApplyPayload) -> TaskResult[Cloud115ApplyResult]:
         self._report = None
         self._undo_batch = payload.undo_batch
         batch = self._batch_id()
@@ -271,6 +287,7 @@ async def current_plan(repo: Repository, cfg: Cloud115Config, films: Mapping[str
         versions=Versions.from_config(cfg),
         marks=await repo.cloud115_marks(),
         holds=await film_holds(repo),
+        packed=await repo.cloud115_packed_copies(),
         films=film_facts(films, await repo.cloud115_vr_films(), await repo.cloud115_listed_works()),
     )
 

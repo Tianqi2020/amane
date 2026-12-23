@@ -23,6 +23,12 @@
 - **站点拒绝熔断** (`ExitHealth.reject`): 非粘性、未钉住、计划里不止一个出口时, 某出口组在 host 上连续被拒 (403 / 406, 没有质询特征; 换指纹试探中的质询不算) 达到 `REJECT_THRESHOLD` (3) 次, 且别的出口组在这个 host 上成功过、现在也可用, 就按 `REJECT_LADDER` (10 / 30 / 60 分钟, 再被拒升档) 暂停该出口组 × host 并换出口重发, 记 INFO `proxy exit rejected` (站、出口名、连续次数、暂停秒数、恢复时刻); 成功一次清零连续计数. 状态只在内存, 重启清空. 别的出口没成功过 / 都在冷却时维持原状 (照常记失败, 不暂停). 冷却记录与 429、质询共用, 状态说明写 `rejected @ host`.
 - 限速器按 `rate_limit_scope=exit` 以 (主机, 出口组) 为键; `rate_limit_scope=site` 仍以主机为键.
 
+## Surfshark 节点
+
+- 密钥 (`network.surfshark`)、节点列表 (`net/surfshark.py::node_catalog`)、mihomo 程序 (`net/mihomo_program.py`) 与启停 (`net/mihomo_line.py`) 由各处共用; 设置里只存节点短名, 节点地址与公钥使用时从列表取.
+- 节点列表的接口无需登录, 不在官方文档里; 缓存一天, 取不到时沿用旧缓存.
+- 同一把密钥可以同时连接不同节点, 不能同时连接同一个节点.
+
 ## 限速桶
 
 限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享: 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天 2400); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).

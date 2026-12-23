@@ -16,6 +16,7 @@ import {
   isObject,
   isPath,
   isProxyExitPicker,
+  isSurfsharkNodePicker, // (fork)
   isText,
 } from "../schema";
 import { ApplyTimingContext } from "./apply-note";
@@ -33,6 +34,7 @@ import { PathField } from "./path-field";
 import { SimpleArrayField } from "./simple-array-field";
 import { TextField } from "./text-field";
 import { ProxyExitPicker } from "@/components/proxy-exits/proxy-exit-picker"; // (fork)
+import { SurfsharkNodePicker } from "@/components/proxy-exits/surfshark-node-picker"; // (fork)
 
 const TAG = "FieldRouter";
 
@@ -126,6 +128,12 @@ function FieldRouterBody({
     // (fork) 模型名: 可选「最新 Opus」等
     devLog.info(TAG, `→ ModelField: ${name}`);
     return <ModelField schema={schema} {...basic} />;
+  }
+
+  if (isSurfsharkNodePicker(schema)) {
+    // (fork) Surfshark 节点
+    devLog.info(TAG, `→ SurfsharkNodePicker: ${name}`);
+    return <SurfsharkNodePicker schema={schema} {...basic} />;
   }
 
   if (isText(schema)) {

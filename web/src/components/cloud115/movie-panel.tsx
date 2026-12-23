@@ -48,9 +48,17 @@ export function Cloud115MoviePanel({ metadataId }: { metadataId: number }) {
                 <Badge
                   size="sm"
                   variant="light"
-                  color={toneColor(file.verified ? "success" : "warning")}
+                  color={toneColor(
+                    file.checked === true ? "success" : file.verified ? "progress" : "warning",
+                  )}
                 >
-                  {t(file.verified ? "scope.trusted" : "scope.untrusted")}
+                  {t(
+                    file.checked === true
+                      ? "movie.checked"
+                      : file.verified
+                        ? "scope.trusted"
+                        : "scope.untrusted",
+                  )}
                 </Badge>
               </Group>
               <Text size="xs" c="dimmed">
