@@ -369,6 +369,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.AMATEUR: [
         SiteName.MGSTAGE,
         SiteName.DMM,
+        SiteName.R18DEV,  # (fork) 「24ID-017」这类数字开头的 DVD 番号也按素人类型走, 只有镜像按番号认得准
         SiteName.JAVDB,
         SiteName.JAVBUS,
         SiteName.JAVSTASH,  # (fork) stash-box 来源
@@ -386,9 +387,13 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
     ],
 }
 
-#: 本机制加入前的默认 (= 当时的 ``_DEFAULT_CONTENT_ROUTES``): 有码默认路由里此后才新增的 ``sod_select`` 不在其内. 之后新增默认站只改 ``_DEFAULT_CONTENT_ROUTES``, 不要动这份.
+#: 本机制加入后才新增的默认站 (用户没见过, 已落盘的路由要补上): 新增默认站时在这里也加一项.
+_ADDED_CONTENT_ROUTES: frozenset[tuple[ContentType, SiteName]] = frozenset(
+    {(ContentType.CENSORED, SiteName.SOD_SELECT), (ContentType.AMATEUR, SiteName.R18DEV)}
+)
+#: 本机制加入前的默认 (= 当时的 ``_DEFAULT_CONTENT_ROUTES``).
 _LEGACY_SEEN_CONTENT_ROUTES: dict[ContentType, list[str]] = {
-    ct: [str(site) for site in sites if not (ct == ContentType.CENSORED and site == SiteName.SOD_SELECT)]
+    ct: [str(site) for site in sites if (ct, site) not in _ADDED_CONTENT_ROUTES]
     for ct, sites in _DEFAULT_CONTENT_ROUTES.items()
 }
 

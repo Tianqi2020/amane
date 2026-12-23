@@ -477,6 +477,7 @@ class TestScrapingPriorityMigration:
         assert routes[ContentType.AMATEUR] == [
             SiteName.MGSTAGE,
             SiteName.DMM,
+            SiteName.R18DEV,
             SiteName.JAVDB,
             SiteName.JAVBUS,
             SiteName.JAVSTASH,
