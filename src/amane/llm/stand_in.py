@@ -114,19 +114,32 @@ class Dressed:
 
     text: str
     owners: dict[str, int]
+    spellings: tuple[tuple[int, ...], ...] = ()
+    """整名有几种写法的人: 原文里依次用的占位符编号."""
 
     def undress(self, translated: str) -> str:
-        """译文里的替身换回占位符. 整名只剩姓或只剩名时也认得出是谁."""
+        """译文里的替身换回占位符. 整名只剩姓或只剩名时也认得出是谁.
+
+        模型常把姓名间的空格去掉, 同一个人的几种写法就分不开: 出现次数与原文一样时依次还原, 不一样时按 ``owners``.
+        """
         if not self.owners:
             return translated
         pattern = re.compile("|".join(re.escape(s) for s in sorted(self.owners, key=lambda s: (-len(s), s))))
-        return pattern.sub(lambda m: f"⟦T{self.owners[m.group(0)]}⟧", translated)
+        found = [self.owners[m[0]] for m in pattern.finditer(translated)]
+        for order in self.spellings:
+            places = [at for at, owner in enumerate(found) if owner in order]
+            if len(places) == len(order):
+                for at, owner in zip(places, order, strict=True):
+                    found[at] = owner
+        owners = iter(found)
+        return pattern.sub(lambda _: f"⟦T{next(owners)}⟧", translated)
 
 
 def dress(text: str, roles: Sequence[Role]) -> Dressed:
     """``text`` 里的占位符换成替身. 同样的原文与名单永远得到同样的替身; 替身用完时其余的留着占位符."""
     text = _NICKNAME.sub(r"\1ちゃん", text)
-    used = Counter(i for m in _MARK.finditer(text) if (i := int(m[1]) - 1) in range(len(roles)))
+    marks = [i for m in _MARK.finditer(text) if (i := int(m[1]) - 1) in range(len(roles))]
+    used = Counter(marks)
     women, men, surnames = (_free(pool, text) for pool in (_WOMEN, _MEN, _SURNAMES))
     given_of: dict[int, str] = {}
     surname_of: dict[int, str] = {}
@@ -153,7 +166,15 @@ def dress(text: str, roles: Sequence[Role]) -> Dressed:
         loose += [(form, i + 1) for form in (surname + given, f"{surname} {given}", given, surname)]
     for form, owner in loose:
         owners.setdefault(form, owner)
-    return Dressed(_MARK.sub(lambda m: shown.get(int(m[1]) - 1, m[0]), text), owners)
+    spellings = [
+        tuple(i + 1 for i in marks if i in shown and roles[i].person == person and not roles[i].given_only)
+        for person in surname_of
+    ]
+    return Dressed(
+        _MARK.sub(lambda m: shown.get(int(m[1]) - 1, m[0]), text),
+        owners,
+        tuple(order for order in spellings if len(set(order)) > 1),
+    )
 
 
 def _free(pool: Sequence[str], text: str) -> Iterator[str]:

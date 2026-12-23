@@ -23,6 +23,9 @@ _HUSBANDS_SIDE = re.compile(
     "夫の[実義]?[父母親]|夫の実家|旦那の[父母実]|(?:息子|倅)の(?:嫁|留守|出世|立場)|嫁いで|息子[がは]?[居い]ない|姑|舅|美嫁|嫁・"
 )
 """写明是丈夫的父母. 单说「嫁」「息子」不算: 「嫁」也指自己的妻子, 那时是妻子的父母."""
+
+_WITH_HER_IN_LAWS = re.compile("夫の[実義]?[父母親]|夫の実家|義[父母]|姑|舅")
+
 _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("円光"), "援助交際"),
     _Word(re.compile("ヤリマン"), "尻軽女"),
@@ -37,6 +40,14 @@ _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("緊縛解禁"), "初めての緊縛"),
     _Word(re.compile("駅弁(?!当)"), "抱え上げ体位"),
     _Word(re.compile("(?<![晩日年夜夢途最間])中イキ"), "膣イキ"),
+    _Word(re.compile("完全着衣"), "服を着たまま"),
+    _Word(re.compile("メンズエステ嬢"), "メンズエステの女性スタッフ"),
+    _Word(re.compile("ノドイキ"), "喉での絶頂"),
+    _Word(re.compile("円女交際"), "援助交際"),
+    _Word(re.compile("老害"), "迷惑な老人"),
+    _Word(re.compile("拘束椅子"), "拘束用の椅子"),
+    _Word(re.compile("(?<![ァ-ヺー])レイヤー界"), "コスプレ界"),
+    _Word(re.compile("(?<![の々一-鿿])嫁・"), "息子の嫁・", _WITH_HER_IN_LAWS),  # 后接人名时会译成「岳母」
     _Word(re.compile("(?<!夫の)義父"), "夫の父", _HUSBANDS_SIDE),
     _Word(re.compile("(?<!夫の)義母"), "夫の母", _HUSBANDS_SIDE),
 )
