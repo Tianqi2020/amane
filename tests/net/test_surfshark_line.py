@@ -17,9 +17,9 @@ from amane.net.nodes_in_use import nodes_in_use
 from amane.net.surfshark import NodeCatalog, ServerListError
 from amane.net.surfshark_line import (
     BARRED_S,
+    BARRED_TIMES,
     DRAIN_S,
     LOST_AFTER,
-    MAX_BARRED,
     RETRY_S,
     SWAP_S,
     TRIAL_PASSES,
@@ -278,7 +278,7 @@ async def test_nodes_are_not_swapped_in_vain(
     if reason == "没有别的节点":
         settings = replace(settings, skip=frozenset(CODES[2:]))
     if reason == "网站在普遍拦节点":
-        monkeypatch.setattr(surfshark_line, "MAX_BARRED", 1)
+        monkeypatch.setattr(surfshark_line, "BARRED_TIMES", 0.5)
     line.configure(settings)
     await _settled(line)
     line.bar("archive" if reason == "只在别的网站被拦" else SITE, "aa-one", "challenge")
@@ -287,26 +287,27 @@ async def test_nodes_are_not_swapped_in_vain(
     assert len(mihomo.opened) == 1 and line.status().state == "running"
 
 
+@pytest.mark.parametrize("count", [4, 10])
 async def test_a_site_that_blocks_every_node_stops_the_swapping(
-    make: Make, settings: LineSettings, clock: Clock
+    make: Make, settings: LineSettings, clock: Clock, count: int
 ) -> None:
-    codes = [f"n{i:02}-city" for i in range(3 * MAX_BARRED)]
+    codes = [f"n{i:02}-city" for i in range(2 * BARRED_TIMES * count)]
 
     async def download() -> bytes:
         return server_list(codes)
 
     mihomo = FakeMihomo()
     line = make(mihomo, download=download)
-    line.configure(replace(settings, count=4, idle_s=10 * SWAP_S))
+    line.configure(replace(settings, count=count, idle_s=10 * SWAP_S))
     await _settled(line)
-    for opened in range(1, MAX_BARRED // 4 + 1):
+    for opened in range(1, BARRED_TIMES + 1):
         await _wait(line, mihomo, opened)
         for code in _codes(line):
             line.bar(SITE, code, "challenge")
         clock.now += SWAP_S + 1
     await asyncio.sleep(0.05)
-    assert [len(batch) for batch in mihomo.opened] == [4] * (MAX_BARRED // 4)
-    assert len({code for batch in mihomo.opened for code in batch}) == MAX_BARRED
+    assert [len(batch) for batch in mihomo.opened] == [count] * BARRED_TIMES
+    assert len({code for batch in mihomo.opened for code in batch}) == BARRED_TIMES * count
 
 
 async def test_swapping_waits_for_requests_in_progress(make: Make, settings: LineSettings, clock: Clock) -> None:
