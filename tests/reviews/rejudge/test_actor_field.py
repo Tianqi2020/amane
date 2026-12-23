@@ -9,6 +9,7 @@ import pytest
 
 from amane.aggregate.actor_basis import KIND_MULTI, encode_basis
 from amane.aggregate.actor_identity import TIEBREAK_FIELDS
+from amane.aggregate.birthday_precision import PlaceholderTable
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
 from amane.enums import ActorField
@@ -40,6 +41,16 @@ def test_vote_copying_group_ties_with_a_single_site() -> None:
         "birthday", {"1990-01-01": ["minnano"], "1991-01-01": ["avbase", "wikipedia"]}, order=ORDER
     )
     assert vote is not None and not vote.conflict and vote.tiebreak == "priority"  # 生日平票按来源顺序
+
+
+def test_vote_treats_the_day_before_a_placeholder_as_a_placeholder() -> None:
+    vote = vote_for_candidates(
+        "birthday",
+        {"1990-11-30": ["minnano"], "1990-11-29": ["javdb"]},
+        order=ORDER,
+        placeholders=PlaceholderTable({"minnano": frozenset({"11-30"})}),
+    )
+    assert vote is not None and vote.winner == "1990-00-00"
 
 
 def test_vote_body_data_tie_uses_source_order() -> None:

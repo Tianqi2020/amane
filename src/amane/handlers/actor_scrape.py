@@ -1329,7 +1329,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(vote.winner),
-                reason=f"独立来源票数相同, 按资料来源顺序采用 {vote.winner_site} 的值",
+                reason=vote.tie_reason,
                 resolution=AUTO_PRIORITY,
             )
             for vote in resolution.tiebreaks

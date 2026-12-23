@@ -33,6 +33,7 @@ from ...aggregate.actor_identity import (
 )
 from ...aggregate.actor_vote import STORED_SITE
 from ...aggregate.birthday_precision import PlaceholderTable
+from ...aggregate.birthday_slip import slipped_placeholders
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
@@ -76,6 +77,7 @@ def vote_for_candidates(
         return None
     results: dict[str, ActorMetadata] = {}
     demoted: dict[str, str] = {}
+    lowered: dict[str, tuple[str, str]] = {}
     for value, sites in candidates.items():
         try:
             parsed: str | int = int(value) if field in _NUMERIC_FIELDS else value
@@ -89,9 +91,13 @@ def vote_for_candidates(
                 site_value = placeholders.demote(site, parsed) or parsed
                 if site_value != parsed:
                     demoted[parsed] = site_value
+                    lowered[site] = (parsed, site_value)
             results[site] = ActorMetadata.model_validate({"name": "", field: site_value})
     if not results:
         return None
+    for site, (raw, reduced) in slipped_placeholders({s: m.birthday for s, m in results.items()}, lowered).items():
+        results[site] = ActorMetadata(name="", birthday=reduced)
+        demoted.setdefault(raw, reduced)
     full_order = [*order, *(site for site in results if site not in order)]
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
     if library is not None and str(library.value) in demoted:
@@ -216,7 +222,7 @@ class ActorFieldRejudger(RowRejudger):
         resolution = AUTO_PRIORITY if vote.tiebreak else AUTO_MAJORITY
         kept_library = vote.winner_site == LIBRARY_SITE
         how = (
-            f"独立来源票数相同, 按资料来源顺序取 {vote.winner_site} 的值"
+            vote.tie_reason
             if vote.tiebreak
             else (
                 "库内值一方票数严格多, 保留库内值"
