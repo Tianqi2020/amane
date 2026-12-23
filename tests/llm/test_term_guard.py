@@ -194,6 +194,8 @@ def test_lost_glossary_flags_title_like_names_that_were_paraphrased() -> None:
     assert lost_glossary(f"{series}第2弹", [series]) == []
     assert lost_glossary("素人ホイホイ えろきゅん第2弹", [series]) == []
     assert lost_glossary("玛当劳出品", ["マドンナ", "AB", "", "  "]) == []  # 片假名 / 太短 / 空
+    assert lost_glossary("Tameike Goro出品", ["溜池ゴロー"]) == []  # 换过写法再送的片商名
+    assert lost_glossary("溜池五郎出品", ["溜池ゴロー"]) == ["溜池ゴロー"]
     assert lost_glossary("没有", ["SODクリエイト", "SODクリエイト"]) == ["SODクリエイト"]  # 去重
 
 

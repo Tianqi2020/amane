@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-__all__ = ["plain_words"]
+__all__ = ["maker_names", "plain_words"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,16 +47,41 @@ _WORDS: tuple[_Word, ...] = (
     _Word(re.compile("老害"), "迷惑な老人"),
     _Word(re.compile("拘束椅子"), "拘束用の椅子"),
     _Word(re.compile("(?<![ァ-ヺー])レイヤー界"), "コスプレ界"),
-    _Word(re.compile("(?<![ァ-ヺー])プレステージ(?![ァ-ヺー])"), "Prestige"),  # 片商名, 会译成「舞台」或音译
     _Word(re.compile("(?<![の々一-鿿])嫁・"), "息子の嫁・", _WITH_HER_IN_LAWS),  # 后接人名时会译成「岳母」
     _Word(re.compile("(?<!夫の)義父"), "夫の父", _HUSBANDS_SIDE),
     _Word(re.compile("(?<!夫の)義母"), "夫の母", _HUSBANDS_SIDE),
 )
 
 
+_MAKERS: tuple[_Word, ...] = (
+    _Word(re.compile("(?<![ァ-ヺー])プレステージ(?![ァ-ヺー])"), "Prestige"),
+    _Word(re.compile("(?<![ァ-ヺー])ムーディーズ(?![ァ-ヺー])"), "MOODYZ"),
+    _Word(re.compile("(?<![ァ-ヺー])ディープス(?![ァ-ヺー])"), "Deep's"),
+    _Word(re.compile("(?<![ァ-ヺー])ダスッ[！!]"), "Das"),
+    _Word(re.compile("溜池ゴロー"), "Tameike Goro"),
+    # 也是普通词 (「会社のマドンナ」): 只认当公司名用的写法
+    _Word(
+        re.compile(
+            "(?<![ァ-ヺー])マドンナ(?=[のへ]?専属|から|より|史上|が贈る|[へに]?移籍|[）)×])|(?<=[×（(])マドンナ(?![ァ-ヺー])"
+        ),
+        "MADONNA",
+    ),
+)
+"""片商名: 片假名写法会被音译或当成普通词, 换成片库里的展示名."""
+
+
+def maker_names(text: str) -> str:
+    """把 ``text`` 里的片商名换成片库里的拉丁字母写法; 影片简介与演员简介都用."""
+    return _apply(_MAKERS, text)
+
+
 def plain_words(text: str) -> str:
-    """把 ``text`` 里固定译错的词换成译得对的写法."""
-    for word in _WORDS:
+    """把 ``text`` 里固定译错的词 (含片商名) 换成译得对的写法."""
+    return _apply(_WORDS, maker_names(text))
+
+
+def _apply(words: tuple[_Word, ...], text: str) -> str:
+    for word in words:
         if word.context is None or word.context.search(text):
             text = word.pattern.sub(word.plain, text)
     return text

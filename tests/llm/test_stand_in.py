@@ -7,7 +7,7 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Syst
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.enums import Language, MetadataField
-from amane.llm.plot_words import plain_words
+from amane.llm.plot_words import maker_names, plain_words
 from amane.llm.stand_in import Role, assign_roles, dress, playing
 from amane.llm.term_guard import PLACEHOLDER_NOTE, protect
 from amane.llm.translator import LLMTranslator
@@ -104,6 +104,21 @@ def test_assign_roles(
 )
 def test_plain_words(text: str, expected: str) -> None:
     assert plain_words(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("マドンナ専属。マドンナの専属。（マドンナ）", "MADONNA専属。MADONNAの専属。（MADONNA）"),
+        ("会社のマドンナ「ミナ」と町のマドンナ。", "会社のマドンナ「ミナ」と町のマドンナ。"),  # 普通词
+        ("ムーディーズ、溜池ゴロー、ダスッ！、ディープスから。", "MOODYZ、Tameike Goro、Das、Deep'sから。"),
+        ("ディープスロートとプレステージプレミアム。", "ディープスロートとプレステージプレミアム。"),  # 更长的词
+        ("義父と円光。", "義父と円光。"),  # 只管片商名
+        ("", ""),
+    ],
+)
+def test_maker_names(text: str, expected: str) -> None:
+    assert maker_names(text) == expected
 
 
 @pytest.mark.parametrize(("name", "dressed"), [("sakura-14b-v2", True), ("qwen3-14b", False)])
