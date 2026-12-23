@@ -11,7 +11,7 @@ sakura 不照通用的 system 提示词 (指令、字段说明、占位符说明
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 __all__ = ["AskRequest", "configured_request", "is_sakura", "next_request", "sakura_requests"]
@@ -24,6 +24,10 @@ class AskRequest:
     system: str
     user: str
     echo_source: str
+    source: str
+    """实际发出的原文: 可能换过人名替身 (``stand_in``) 与固定译错的词 (``plot_words``)."""
+    settle: Callable[[str], str] = str
+    """模型的答复怎么换回送翻译的写法 (替身换回占位符); 缺省不变."""
 
 
 def is_sakura(model_name: str) -> bool:
@@ -32,13 +36,16 @@ def is_sakura(model_name: str) -> bool:
 
 def configured_request(text: str, system_prompt: str) -> AskRequest:
     """通用问法: 组装好的 system 提示词加原文."""
-    return AskRequest(system_prompt, text, system_prompt)
+    return AskRequest(system_prompt, text, system_prompt, text)
 
 
-def sakura_requests(text: str, official: tuple[str, str], other: AskRequest | None = None) -> tuple[AskRequest, ...]:
+def sakura_requests(
+    text: str, official: tuple[str, str], other: AskRequest | None = None, settle: Callable[[str], str] = str
+) -> tuple[AskRequest, ...]:
     """sakura 系模型的两种问法, 排前面的先用: 官方格式 ``official`` (system, user); ``other``, 缺省为只发原文."""
     system, user = official
-    return AskRequest(system, user, f"{system} {user.removesuffix(text)}"), other or AskRequest("", text, "")
+    first = AskRequest(system, user, f"{system} {user.removesuffix(text)}", text, settle)
+    return first, other or AskRequest("", text, "", text, settle)
 
 
 def next_request(requests: Sequence[AskRequest], asked_at: Sequence[str | None]) -> AskRequest:

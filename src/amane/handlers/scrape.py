@@ -156,6 +156,7 @@ from ..llm.failures import (
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
+from ..llm.stand_in import assign_roles, playing
 from ..llm.term_guard import compiled_term, lost_glossary, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
@@ -3850,15 +3851,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return raw, False
         fallback: str | None = None  # 首译 (已还原人名), 重译不可用时回退到它
         fallback_raw = ""  # 首译的模型原样输出 (含占位符), 回退时写回缓存
+        roles = assign_roles(guarded.terms, (*required, *aliases), metadata.directors)
         for attempt in (1, 2):
-            raw = await self._translate_field(
-                translator,
-                guarded.text,
-                field_language,
-                MetadataField.PLOT,
-                use_cache and attempt == 1,
-                glossary=glossary,
-            )
+            with playing(roles):  # (fork) 人名换成替身再送模型, 见 ``llm/stand_in.py``
+                raw = await self._translate_field(
+                    translator,
+                    guarded.text,
+                    field_language,
+                    MetadataField.PLOT,
+                    use_cache and attempt == 1,
+                    glossary=glossary,
+                )
             if raw is None:
                 if fallback is None:
                     return None, False

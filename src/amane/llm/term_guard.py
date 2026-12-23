@@ -22,8 +22,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from .kana_words import FUNCTION_WORDS, ordinary_word_guard
+from .plot_words import maker_names
 
 __all__ = [
+    "HONORIFICS",
     "PLACEHOLDER_NOTE",
     "GuardedText",
     "glossary_note",
@@ -46,6 +48,8 @@ _SHORT_HIRAGANA = 2
 """这么短的纯平假名名字常是普通词的一截 (「つ|かな|い」「で|はな|く」), 前面要有词界; 更长的按 ``kana_words`` 排除普通词."""
 _PARTICLE_BEFORE = "のとたるにく"
 """前面紧挨这些平假名时, 短平假名名字仍认作名字 (「…と」「…の」是助词或动词词尾, 「うっか|りさん」「嫌が|りな」不在其内)."""
+HONORIFICS = "ちゃん|チャン|たん|さん|くん|先生"
+"""紧跟在名后面的称呼."""
 _CANONICAL = re.compile(rf"{_OPEN}\s*T(\d+)\s*{_CLOSE}")
 # 模型常见的写法偏差: 方括号 / 黑括号、全角字母与数字. 只在编号落在本次范围内时才认.
 _VARIANT = re.compile(r"([⟦⟧\[［【])\s*[TＴ]\s*([0-9０-９]+)\s*([⟧⟦\]］】])")
@@ -81,11 +85,13 @@ def unromanized_glossary(translated: str, glossary: Sequence[str]) -> list[str]:
 def lost_glossary(translated: str, glossary: Sequence[str]) -> list[str]:
     """(fork) 参考表 (原文里出现的片商 / 系列 / 厂牌名) 里译文没有原样保留的名字: 用户规则「专名翻不好留日文」, 片名式的系列名
     (「素人ホイホイえろきゅん」被意译成别的) 必须原样留在译文里. 全片假名的名字 (マドンナ) 允许写成拉丁字母 / 通行写法 (``unromanized_glossary`` 只记警告),
-    不在这里判; 只含 1~2 个字的名字太短, 容易与普通词撞上, 也不判."""
+    不在这里判; 片商名换过写法再送的 (``plot_words.maker_names``), 译文写成那个写法也算保留; 只含 1~2 个字的名字太短, 容易与普通词撞上, 也不判."""
     return [
         name
         for name in dict.fromkeys(n.strip() for n in glossary)
-        if len(name) >= 3 and not is_katakana_name(name) and re.search(term_pattern(name), translated) is None
+        if len(name) >= 3
+        and not is_katakana_name(name)
+        and not any(re.search(term_pattern(n), translated) for n in (name, maker_names(name)))
     ]
 
 
@@ -114,9 +120,10 @@ def term_pattern(term: str) -> str:
     body = "[ 　]?".join(re.escape(ch) for ch in term)
     head, tail = _guard(term[0]), _guard(term[-1])
     if head is None and re.fullmatch(f"[{_HIRA}ー]+", term):
-        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字除外; 长的只排除落在普通词里的.
+        # 短的纯平假名名字前面不能紧挨平假名 (うっか「りさ」ん), 紧挨助词类的字、或后面就是称呼的除外 (「小さい|つな|ちゃん」); 长的只排除落在普通词里的.
         short = len(term) <= _SHORT_HIRAGANA or term in FUNCTION_WORDS
-        prefix = (f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}]))" if short else "") + ordinary_word_guard(term)
+        starts = f"(?:(?<![{_HIRA}])|(?<=[{_PARTICLE_BEFORE}])|(?={body}(?:{HONORIFICS})))"
+        prefix = (starts if short else "") + ordinary_word_guard(term)
     else:
         prefix = f"(?<![{head}])" if head else ""
     return prefix + body + (f"(?![{tail}])" if tail else "")
