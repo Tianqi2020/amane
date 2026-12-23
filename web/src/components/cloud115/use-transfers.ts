@@ -2,7 +2,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  cloud115JobsAcceptMutation,
+  cloud115JobsAnotherPostMutation,
   cloud115JobsCancelMutation,
+  cloud115JobsCloudMoveMutation,
+  cloud115JobsCloudMutation,
+  cloud115JobsFetchCloudMutation,
   cloud115JobsFetchMutation,
   cloud115JobsOptions,
   cloud115JobsPauseMutation,
@@ -13,24 +18,29 @@ import {
   cloud115JobsUndiscardMutation,
   cloud115JobsUploadMutation,
   getSystemAlertsQueryKey,
+  listDownloadsQueryKey,
 } from "@/client/@tanstack/react-query.gen";
 import type { Cloud115JobItem, Cloud115JobsStatus } from "@/client/types.gen";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { useRefreshCloud115 } from "./use-cloud115";
 
-export const TRANSFER_POLL_MS = 3_000;
+const TRANSFER_POLL_MS = 3_000;
+const WAITING_POLL_MS = 15_000;
 
 /** 还没做完的几种状态. */
 export const LIVE_JOB_STATUSES = ["pending", "working", "waiting", "problem"] as const;
 
-const moving = (counts: Cloud115JobsStatus["counts"]) =>
-  (counts.pending ?? 0) + (counts.working ?? 0) > 0;
+/** 等着的 (115 正在云下载等) 隔一会就会自己往下走, 看得慢一些. */
+export function transferPoll(counts: Cloud115JobsStatus["counts"]): number | false {
+  if ((counts.pending ?? 0) + (counts.working ?? 0) > 0) return TRANSFER_POLL_MS;
+  return (counts.waiting ?? 0) > 0 ? WAITING_POLL_MS : false;
+}
 
 export function useTransferStatus() {
   return useQuery({
     ...cloud115JobsStatusOptions(),
     refetchInterval: (query) =>
-      query.state.data !== undefined && moving(query.state.data.counts) ? TRANSFER_POLL_MS : false,
+      query.state.data !== undefined && transferPoll(query.state.data.counts),
   });
 }
 
@@ -51,6 +61,7 @@ export function useTransferActions() {
   const { t } = useTranslation("cloud115");
   const onSuccess = useRefreshCloud115();
   const invalidates = [getSystemAlertsQueryKey()];
+  const downloads = [listDownloadsQueryKey()];
   const queued = ({ changed }: { changed: number }) => t("transfers.queued", { count: changed });
   return {
     pause: useAppMutation({ mutationOptions: cloud115JobsPauseMutation(), invalidates, onSuccess }),
@@ -81,6 +92,40 @@ export function useTransferActions() {
     }),
     relocate: useAppMutation({
       mutationOptions: cloud115JobsRelocateMutation(),
+      successToast: queued,
+      onSuccess,
+    }),
+    download: useAppMutation({
+      mutationOptions: cloud115JobsCloudMutation(),
+      invalidates: downloads,
+      successToast: ({ queued: count, skipped }) =>
+        skipped.length === 0
+          ? t("transfers.queued", { count })
+          : t("cloudDownload.skipped", {
+              count,
+              held: skipped.filter((item) => item.reason === "held").length,
+              noLinks: skipped.filter((item) => item.reason === "no_links").length,
+            }),
+      onSuccess,
+    }),
+    anotherPost: useAppMutation({
+      mutationOptions: cloud115JobsAnotherPostMutation(),
+      successToast: queued,
+      onSuccess,
+    }),
+    accept: useAppMutation({
+      mutationOptions: cloud115JobsAcceptMutation(),
+      successToast: queued,
+      onSuccess,
+    }),
+    fetchCloud: useAppMutation({
+      mutationOptions: cloud115JobsFetchCloudMutation(),
+      invalidates: downloads,
+      successToast: queued,
+      onSuccess,
+    }),
+    moveCloud: useAppMutation({
+      mutationOptions: cloud115JobsCloudMoveMutation(),
       successToast: queued,
       onSuccess,
     }),

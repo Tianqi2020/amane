@@ -398,7 +398,8 @@
       "organize": "New target folders",
       "empty_dir": "Emptied folders",
       "repack": "Replaced by repacked archive",
-      "upload": "Discarded packs filed"
+      "upload": "Discarded packs filed",
+      "cloud_move": "Cloud download folder changed"
     },
     "kind": {
       "mkdir": "New folder",
@@ -487,7 +488,9 @@
       "upload": "Upload discarded packs",
       "undiscard": "Fetch, then restore",
       "fetch": "Fetch back",
-      "relocate": "Move to the new folder"
+      "relocate": "Move to the new folder",
+      "cloud": "115 cloud download",
+      "cloud_move": "Move to the new folder on 115"
     },
     "problem": {
       "held": "The movie is on hold",
@@ -503,7 +506,11 @@
       "target_taken": "A file with the same name is already there",
       "gone": "The file on 115 is gone",
       "rejected": "115 refused the request",
-      "no_space": "Not enough space"
+      "no_space": "Not enough space",
+      "cloud_running": "The cloud download on 115 has not stopped yet",
+      "no_links": "No magnet or ed2k link found on the forum yet",
+      "links_failed": "115 could not download any of the links",
+      "no_quota": "This month's cloud download quota is used up"
     },
     "what": "What",
     "place": "Location",
@@ -552,6 +559,36 @@
     "staying_one": "{{count}} fetched movie ({{size}}) is still in {{places}}",
     "staying_other": "{{count}} fetched movies ({{size}}) are still in {{places}}",
     "move": "Move"
+  },
+  "cloudFolder": {
+    "title": "Where cloud downloads go on 115",
+    "label": "115 folder",
+    "hint": "Full path from the root; created if missing. One folder per number, never scanned or organized",
+    "now": "Cloud downloads go to {{folder}} on 115",
+    "together_one": "Also move the {{count}} downloaded film ({{size}}) on 115",
+    "together_other": "Also move the {{count}} downloaded films ({{size}}) on 115",
+    "from": "Now in {{places}}. Nothing passes through this computer; files with the same name stop the move",
+    "staying_one": "{{count}} cloud download ({{size}}) is still in {{places}} on 115",
+    "staying_other": "{{count}} cloud downloads ({{size}}) are still in {{places}} on 115"
+  },
+  "cloudDownload": {
+    "action": "Send to 115",
+    "confirm_one": "Send the magnet or ed2k links found on the forum for {{count}} film to 115 cloud download. The best quality post goes first, the next one is used if it fails. This uses cloud download quota",
+    "confirm_other": "Send the magnet or ed2k links found on the forum for {{count}} films to 115 cloud download. The best quality post goes first, the next one is used if it fails. This uses cloud download quota",
+    "details": "Progress",
+    "anotherPost": "Try another post",
+    "accept": "The film is right, keep it",
+    "stage": {
+      "running": "115 is downloading",
+      "stored": "On 115",
+      "fetching": "Retrieving",
+      "fetched": "Retrieved",
+      "problem": "Problem"
+    },
+    "all_one": "Cloud download on 115 ({{count}})",
+    "all_other": "Cloud download on 115 ({{count}})",
+    "skipped_one": "{{count}} queued. Not sent: {{noLinks}} without magnet or ed2k links, {{held}} on hold",
+    "skipped_other": "{{count}} queued. Not sent: {{noLinks}} without magnet or ed2k links, {{held}} on hold"
   },
   "discard": {
     "upload": "Upload to 115",

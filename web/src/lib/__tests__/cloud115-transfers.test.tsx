@@ -9,8 +9,10 @@ import type {
   Cloud115JobItem,
   Cloud115JobsStatus,
   Cloud115LeftBehind,
+  DownloadItem,
 } from "@/client/types.gen";
 import { DiscardCloudActions } from "@/components/cloud115/discard-cloud";
+import { canHandOver, DownloadCloud, HandOverButton } from "@/components/cloud115/download-cloud";
 import { FetchButton } from "@/components/cloud115/fetch-modal";
 import { Cloud115TransfersTab } from "@/components/cloud115/transfers-tab";
 import { ConfirmHost } from "@/lib/confirm";
@@ -32,6 +34,7 @@ const IDLE: Cloud115JobsStatus = {
   unsent_size: 0,
   upload_discards: false,
   fetch_folder: "/取回",
+  cloud_folder: "/云下载/Amane",
 };
 
 const job = (id: number, changes: Partial<Cloud115JobItem>): Cloud115JobItem => ({
@@ -45,6 +48,9 @@ const job = (id: number, changes: Partial<Cloud115JobItem>): Cloud115JobItem => 
   updated_at: "2026-12-22T00:00:00Z",
   can_retry: false,
   can_cancel: false,
+  can_change_post: false,
+  can_accept: false,
+  can_fetch: false,
   ...changes,
 });
 
@@ -69,6 +75,7 @@ let status: Cloud115JobsStatus;
 let jobs: Cloud115JobItem[];
 let copies: Cloud115Copies;
 let left: Cloud115LeftBehind;
+let cloudLeft: Cloud115LeftBehind;
 
 beforeEach(() => {
   sent.length = 0;
@@ -76,6 +83,7 @@ beforeEach(() => {
   jobs = [];
   copies = { number: "ABC-001", options: [], held: false };
   left = { folder: "", films: 0, size: 0, places: [] };
+  cloudLeft = left;
   apiClient.setConfig({
     baseUrl: "http://localhost",
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -89,6 +97,8 @@ beforeEach(() => {
         "": { items: jobs, total: jobs.length },
         "/copies": copies,
         "/left-behind": left,
+        "/cloud-left-behind": cloudLeft,
+        "/cloud": { queued: 1, skipped: [{ number: "ABC-002", reason: "no_links" }] },
         "/fetch": job(9, { kind: "fetch", status: "pending" }),
       };
       return new Response(JSON.stringify(bodies[path] ?? { changed: 1 }), {
@@ -214,6 +224,108 @@ describe("「取回本机」", () => {
     await click(await button(/fetch\.action/));
     await screen.findByText(said);
     expect(await dialogButton(/fetch\.action/)).toHaveProperty("disabled", true);
+  });
+});
+
+describe("云下载", () => {
+  const cloud = (changes: Partial<Cloud115JobItem>) =>
+    job(1, { kind: "cloud", post: "ABC-001 4K", ...changes });
+  const film = (changes: Partial<DownloadItem>): DownloadItem => ({
+    number: "ABC-001",
+    status: "active",
+    kind: "download",
+    state: "has_links",
+    jl_state: "none",
+    source: "list",
+    search_mode: "listed",
+    ...changes,
+  });
+
+  it.each<[string, Partial<Cloud115JobItem>, RegExp, string]>([
+    ["番号对不上可以照样要", { can_accept: true }, /cloudDownload\.accept/, "/1/accept"],
+    ["可以换一个帖子", { can_change_post: true }, /anotherPost/, "/1/another-post"],
+    ["下好的可以取回", { can_fetch: true }, /fetch\.action/, "/1/fetch"],
+  ])("传输页: %s", async (_name, changes, label, path) => {
+    jobs = [cloud(changes)];
+    await open(<Cloud115TransfersTab />);
+    await screen.findByText("ABC-001 4K");
+    expect(
+      screen.queryAllByRole("button", { name: /accept|anotherPost|fetch\.action/ }),
+    ).toHaveLength(1);
+    await click(await button(label));
+    await waitFor(() => expect(posts()).toMatchObject([{ path }]));
+  });
+
+  it("传输页: 115 正在下的不当成出了问题", async () => {
+    jobs = [cloud({ status: "waiting", problem: "cloud_running", detail: "40%" })];
+    await open(<Cloud115TransfersTab />);
+    await screen.findByText(/cloudDownload\.stage\.running/);
+    expect(screen.getByText("40%")).toBeTruthy();
+    expect(screen.queryByText(/transfers\.problem|transfers\.status\.waiting \(/)).toBeNull();
+  });
+
+  it.each<[string, Partial<DownloadItem>, RegExp | null]>([
+    ["没交过的能交", {}, /cloudDownload\.action/],
+    ["还没有链接的不能交", { state: "pending" }, null],
+    ["已取消的请求不能交", { status: "canceled", state: null }, null],
+    ["115 上已有的直接取回", { on_cloud115: true }, /fetch\.action/],
+    ["在下的显示进度", { transfer: cloud({ status: "waiting", percent: 40.7 }) }, null],
+    ["下好的可以取回", { transfer: cloud({ can_fetch: true }) }, /fetch\.action/],
+  ])("下载列表: %s", async (_name, changes, label) => {
+    const item = film(changes);
+    await open(<DownloadCloud item={item} />);
+    expect(canHandOver(item)).toBe(Object.keys(changes).length === 0);
+    if (label === null) expect(screen.queryByRole("button")).toBeNull();
+    else await button(label);
+    if (item.transfer?.percent != null) await screen.findByText(/stage\.running.* 40%/);
+  });
+
+  it.each<[Partial<Cloud115JobItem>, RegExp]>([
+    [{ status: "pending" }, /stage\.running/],
+    [{ status: "problem", problem: "links_failed" }, /stage\.problem/],
+    [{ status: "done" }, /stage\.stored/],
+    [{ status: "working", kind: "fetch" }, /stage\.fetching/],
+    [{ status: "problem", kind: "fetch" }, /stage\.problem/],
+    [{ status: "done", kind: "fetch" }, /stage\.fetched/],
+  ])("下载列表的状态: %o", async (changes, said) => {
+    await open(<DownloadCloud item={film({ transfer: cloud(changes) })} />);
+    await screen.findByText(said);
+  });
+
+  it("成批交之前先问; 没交成的说明原因", async () => {
+    await open(<HandOverButton numbers={["ABC-001", "ABC-002"]} />);
+    await click(await button(/cloudDownload\.all/));
+    expect(posts()).toHaveLength(0);
+    await click(await dialogButton(/cloudDownload\.action/));
+    await waitFor(() =>
+      expect(posts()).toMatchObject([
+        { path: "/cloud", body: { numbers: ["ABC-001", "ABC-002"] } },
+      ]),
+    );
+  });
+
+  it.each([true, false])("换位置时问要不要一起搬 (%s)", async (together) => {
+    cloudLeft = { folder: "/新的", films: 2, size: 10, places: ["/云下载/Amane"] };
+    await open(<Cloud115TransfersTab />);
+    const change = await screen.findAllByRole("button", { name: /fetchFolder\.change/ });
+    await click(change[1]);
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByRole("textbox"), { target: { value: "/新的" } });
+    const box = await dialog.findByRole("checkbox");
+    if (!together) await click(box);
+    await waitFor(() =>
+      expect(dialog.getByRole("button", { name: /save|submit|confirm/i })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await click(dialog.getByRole("button", { name: /save|submit|confirm/i }));
+    await waitFor(() =>
+      expect(posts().map((call) => call.path)).toEqual(
+        together ? ["/api/config", "/cloud-move"] : ["/api/config"],
+      ),
+    );
+    expect(posts()[0].body).toEqual({ cloud115: { cloud_folder: "/新的" } });
   });
 });
 

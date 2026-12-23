@@ -11,7 +11,13 @@ import {
   Table,
   Text,
 } from "@mantine/core";
-import { IconBan, IconRefresh } from "@tabler/icons-react";
+import {
+  IconArrowsExchange,
+  IconBan,
+  IconCheck,
+  IconCloudDownload,
+  IconRefresh,
+} from "@tabler/icons-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -32,7 +38,7 @@ import { formatFileSize } from "@/lib/utils";
 import { formatTime } from "./format";
 import { QueryError } from "./query-error";
 import { TransfersCard } from "./transfers-card";
-import { TRANSFER_POLL_MS, useTransferActions, useTransferStatus } from "./use-transfers";
+import { transferPoll, useTransferActions, useTransferStatus } from "./use-transfers";
 
 const PAGE_SIZE = 50;
 const NOTHING: ReadonlySet<number> = new Set();
@@ -72,7 +78,7 @@ export function Cloud115TransfersTab() {
       },
     }),
     placeholderData: keepPreviousData,
-    refetchInterval: (counts.pending ?? 0) + (counts.working ?? 0) > 0 ? TRANSFER_POLL_MS : false,
+    refetchInterval: transferPoll(counts),
   });
 
   if (status.error)
@@ -218,6 +224,8 @@ function JobRow({
   onCancel: () => void;
 }) {
   const { t } = useTranslation("cloud115");
+  const { anotherPost, accept, fetchCloud } = useTransferActions();
+  const target = { path: { job_id: job.id } };
   return (
     <Table.Tr>
       <Table.Td>
@@ -251,6 +259,11 @@ function JobRow({
         <Text size="xs" c="dimmed">
           {job.version}
         </Text>
+        {job.post != null && (
+          <Text size="xs" c="dimmed" lineClamp={2} maw={320} title={job.post}>
+            {job.post}
+          </Text>
+        )}
       </Table.Td>
       <Table.Td>
         <JobState job={job} />
@@ -270,6 +283,33 @@ function JobRow({
       </Table.Td>
       <Table.Td>
         <Group gap={4} wrap="nowrap" justify="flex-end">
+          {job.can_accept && (
+            <HintedActionIcon
+              variant="subtle"
+              label={t("cloudDownload.accept")}
+              onClick={() => accept.mutate(target)}
+            >
+              <IconCheck size={16} />
+            </HintedActionIcon>
+          )}
+          {job.can_change_post && (
+            <HintedActionIcon
+              variant="subtle"
+              label={t("cloudDownload.anotherPost")}
+              onClick={() => anotherPost.mutate(target)}
+            >
+              <IconArrowsExchange size={16} />
+            </HintedActionIcon>
+          )}
+          {job.can_fetch && (
+            <HintedActionIcon
+              variant="subtle"
+              label={t("fetch.action")}
+              onClick={() => fetchCloud.mutate(target)}
+            >
+              <IconCloudDownload size={16} />
+            </HintedActionIcon>
+          )}
           {job.can_retry && (
             <HintedActionIcon variant="subtle" label={t("repack.retry")} onClick={onRetry}>
               <IconRefresh size={16} />
@@ -290,6 +330,7 @@ function JobRow({
 export function JobState({ job }: { job: Cloud115JobItem }) {
   const { t } = useTranslation("cloud115");
   const facts: string[] = [];
+  const downloading = job.status === "waiting" && job.problem === "cloud_running";
   if (job.moved != null && job.size > 0)
     facts.push(
       t("transfers.moved", {
@@ -299,15 +340,21 @@ export function JobState({ job }: { job: Cloud115JobItem }) {
     );
   const rate = Math.max(job.download_rate ?? 0, job.upload_rate ?? 0);
   if (rate > 0) facts.push(t("repack.rate", { size: formatFileSize(rate) }));
-  if (job.status === "waiting" && job.wait_until != null)
+  if (job.status === "waiting" && !downloading && job.wait_until != null)
     facts.push(t("transfers.waitUntil", { time: formatTime(job.wait_until) }));
   return (
     <Stack gap={2}>
-      <Badge size="sm" variant="light" color={toneColor(TONE[job.status])}>
-        {t(`transfers.status.${job.status}`)}
+      <Badge
+        size="sm"
+        variant="light"
+        color={toneColor(downloading ? "progress" : TONE[job.status])}
+      >
+        {t(downloading ? "cloudDownload.stage.running" : `transfers.status.${job.status}`)}
       </Badge>
       {facts.length > 0 && <Text size="xs">{facts.join(" · ")}</Text>}
-      {job.problem != null && <Text size="xs">{t(`transfers.problem.${job.problem}`)}</Text>}
+      {job.problem != null && !downloading && (
+        <Text size="xs">{t(`transfers.problem.${job.problem}`)}</Text>
+      )}
       {job.detail != null && (
         <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
           {job.detail}

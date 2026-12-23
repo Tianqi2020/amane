@@ -380,7 +380,8 @@
       "organize": "新建归档文件夹",
       "empty_dir": "变空的文件夹",
       "repack": "重新打包后换包",
-      "upload": "弃置的包归档"
+      "upload": "弃置的包归档",
+      "cloud_move": "云下载换位置"
     },
     "kind": {
       "mkdir": "新建文件夹",
@@ -461,7 +462,9 @@
       "upload": "上传弃置的包",
       "undiscard": "取回后撤销弃置",
       "fetch": "取回本机",
-      "relocate": "搬到新文件夹"
+      "relocate": "搬到新文件夹",
+      "cloud": "115 云下载",
+      "cloud_move": "在 115 上搬到新文件夹"
     },
     "problem": {
       "held": "影片暂停处理",
@@ -477,7 +480,11 @@
       "target_taken": "要放的位置已有同名文件",
       "gone": "115 上的文件不在了",
       "rejected": "115 拒绝了请求",
-      "no_space": "空间不够"
+      "no_space": "空间不够",
+      "cloud_running": "115 上的云下载还没停",
+      "no_links": "论坛还没找到磁力或 ed2k 链接",
+      "links_failed": "找到的链接 115 都没下成",
+      "no_quota": "这个月的云下载配额用完了"
     },
     "what": "内容",
     "place": "放在哪",
@@ -521,6 +528,31 @@
     "from": "现在在 {{places}}. 已经入库的不移",
     "staying": "还有 {{count}} 部取回的影片 ({{size}}) 留在 {{places}}",
     "move": "移过去"
+  },
+  "cloudFolder": {
+    "title": "云下载存到 115 的哪个文件夹",
+    "label": "115 文件夹",
+    "hint": "从根目录写起, 没有就自动建. 每部片一个番号文件夹, 盘点和整理不动里面的文件",
+    "now": "云下载存到 115 的 {{folder}}",
+    "together": "把已经下好的 {{count}} 部 ({{size}}) 在 115 上一起移过去",
+    "from": "现在在 {{places}}. 不经过本机, 有同名文件时停下来问",
+    "staying": "还有 {{count}} 部云下载的影片 ({{size}}) 留在 115 的 {{places}}"
+  },
+  "cloudDownload": {
+    "action": "交给 115",
+    "all": "交给 115 云下载 ({{count}})",
+    "confirm": "把 {{count}} 部片在论坛找到的磁力或 ed2k 链接交给 115 云下载. 每部先用清晰度最好的帖子, 下不成自动换下一个, 会用掉云下载配额",
+    "skipped": "{{count}} 件已排队. 没交的: {{noLinks}} 部没有磁力或 ed2k 链接, {{held}} 部暂停处理",
+    "details": "看进度",
+    "anotherPost": "换一个帖子",
+    "accept": "番号没错, 照样要",
+    "stage": {
+      "running": "115 云下载中",
+      "stored": "已在 115",
+      "fetching": "取回中",
+      "fetched": "已取回",
+      "problem": "有问题"
+    }
   },
   "discard": {
     "upload": "传到 115",

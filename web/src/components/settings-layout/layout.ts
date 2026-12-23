@@ -370,6 +370,7 @@ export const SETTINGS_LAYOUT = [
               "repack_download_direct",
               "repack_line_city",
               "fetch_folder",
+              "cloud_folder",
               "upload_discards",
             ],
             advanced: [

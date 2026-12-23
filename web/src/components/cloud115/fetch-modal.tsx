@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cloud115JobsCopiesOptions } from "@/client/@tanstack/react-query.gen";
-import type { Cloud115Copy, DownloadItem } from "@/client/types.gen";
+import type { Cloud115Copy } from "@/client/types.gen";
 import { FormModal } from "@/components/common/form-modal";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
@@ -40,26 +40,6 @@ export function FetchButton({
       </Button>
       {open && <FetchModal number={number} zIndex={zIndex} onClose={() => setOpen(false)} />}
     </>
-  );
-}
-
-/** 下载列表里的一部片: 115 上已有的可以直接取回, 不用再等论坛. */
-export function OnCloud115({ item }: { item: DownloadItem }) {
-  const { t } = useTranslation("cloud115");
-  if (item.fetching != null)
-    return (
-      <Badge variant="light" color={toneColor("progress")}>
-        {`${t("transfers.kind.fetch")}: ${t(`transfers.status.${item.fetching.status}`)}`}
-      </Badge>
-    );
-  if (item.on_cloud115 !== true || item.status !== "active") return null;
-  return (
-    <Group gap={6} wrap="nowrap">
-      <Badge variant="light" color={toneColor("success")}>
-        {t("fetch.onCloud")}
-      </Badge>
-      <FetchButton number={item.number} compact />
-    </Group>
   );
 }
 

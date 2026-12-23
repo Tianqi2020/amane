@@ -5,15 +5,17 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  cloud115JobsCloudLeftBehindOptions,
   cloud115JobsLeftBehindOptions,
   getConfigQueryKey,
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { Cloud115JobsStatus } from "@/client/types.gen";
+import type { Cloud115JobsStatus, Cloud115LeftBehind } from "@/client/types.gen";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { confirm } from "@/lib/confirm";
 import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
+import { CloudFolderModal } from "./cloud-folder-modal";
 import { FetchFolderModal } from "./fetch-folder-modal";
 import { useRefreshCloud115 } from "./use-cloud115";
 import { useTransferActions } from "./use-transfers";
@@ -21,12 +23,13 @@ import { useTransferActions } from "./use-transfers";
 export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
   const { t } = useTranslation("cloud115");
   const refresh = useRefreshCloud115();
-  const { pause, resume, upload, relocate } = useTransferActions();
-  const [choosingFolder, setChoosingFolder] = useState(false);
+  const { pause, resume, upload, relocate, moveCloud } = useTransferActions();
+  const [choosing, setChoosing] = useState<"fetch" | "cloud" | null>(null);
   const left = useQuery({
     ...cloud115JobsLeftBehindOptions(),
     enabled: status.fetch_folder !== "",
   });
+  const cloudLeft = useQuery(cloud115JobsCloudLeftBehindOptions());
   const auto = useAppMutation({
     mutationOptions: updateConfigMutation(),
     invalidates: [getConfigQueryKey()],
@@ -46,7 +49,6 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
       if (ok) upload.mutate({ body: {} });
     });
   };
-  const staying = left.data;
   return (
     <Paper withBorder radius="md" p="md" style={{ flexShrink: 0 }}>
       <Stack gap="sm">
@@ -114,34 +116,68 @@ export function TransfersCard({ status }: { status: Cloud115JobsStatus }) {
               ? t("fetchFolder.unset")
               : t("fetchFolder.now", { folder: status.fetch_folder })}
           </Text>
-          <Button size="compact-xs" variant="light" onClick={() => setChoosingFolder(true)}>
+          <Button size="compact-xs" variant="light" onClick={() => setChoosing("fetch")}>
             {t(status.fetch_folder === "" ? "fetchFolder.choose" : "fetchFolder.change")}
           </Button>
         </Group>
-        {staying !== undefined && staying.films > 0 && (
-          <Group gap="xs">
-            <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-              {t("fetchFolder.staying", {
-                count: staying.films,
-                size: formatFileSize(staying.size),
-                places: staying.places.join(", "),
-              })}
-            </Text>
-            <Button
-              size="compact-xs"
-              variant="light"
-              loading={relocate.isPending}
-              onClick={() => relocate.mutate({})}
-            >
-              {t("fetchFolder.move")}
-            </Button>
-          </Group>
-        )}
+        <Staying
+          left={left.data}
+          message="fetchFolder.staying"
+          moving={relocate.isPending}
+          onMove={() => relocate.mutate({})}
+        />
+        <Group gap="xs">
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+            {t("cloudFolder.now", { folder: status.cloud_folder })}
+          </Text>
+          <Button size="compact-xs" variant="light" onClick={() => setChoosing("cloud")}>
+            {t("fetchFolder.change")}
+          </Button>
+        </Group>
+        <Staying
+          left={cloudLeft.data}
+          message="cloudFolder.staying"
+          moving={moveCloud.isPending}
+          onMove={() => moveCloud.mutate({})}
+        />
       </Stack>
-      {choosingFolder && (
-        <FetchFolderModal folder={status.fetch_folder} onClose={() => setChoosingFolder(false)} />
+      {choosing === "fetch" && (
+        <FetchFolderModal folder={status.fetch_folder} onClose={() => setChoosing(null)} />
+      )}
+      {choosing === "cloud" && (
+        <CloudFolderModal folder={status.cloud_folder} onClose={() => setChoosing(null)} />
       )}
     </Paper>
+  );
+}
+
+/** 换过文件夹, 有影片留在原处. */
+function Staying({
+  left,
+  message,
+  moving,
+  onMove,
+}: {
+  left: Cloud115LeftBehind | undefined;
+  message: "fetchFolder.staying" | "cloudFolder.staying";
+  moving: boolean;
+  onMove: () => void;
+}) {
+  const { t } = useTranslation("cloud115");
+  if (left === undefined || left.films === 0) return null;
+  return (
+    <Group gap="xs">
+      <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+        {t(message, {
+          count: left.films,
+          size: formatFileSize(left.size),
+          places: left.places.join(", "),
+        })}
+      </Text>
+      <Button size="compact-xs" variant="light" loading={moving} onClick={onMove}>
+        {t("fetchFolder.move")}
+      </Button>
+    </Group>
   );
 }
 
