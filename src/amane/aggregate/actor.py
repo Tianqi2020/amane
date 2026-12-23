@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from ..crawlers.actor import ActorMetadata
 from ..enums import ActorGender, SiteName
 from ..parsing.alias_clean import clean_actor_aliases  # (fork)
+from .actor_basis import BASIS_SUFFIX, parse_basis  # (fork)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -153,8 +154,17 @@ def merge_actor_rows_fill_empty(target: AggregatedActor, source: AggregatedActor
     for site, payload in source.raw.items():
         target.raw.setdefault(site, payload)
     for field, site in source.field_sources.items():
-        target.field_sources.setdefault(field, site)
+        if not _outdated_basis(target, field, site):  # (fork)
+            target.field_sources.setdefault(field, site)
     return target
+
+
+def _outdated_basis(target: AggregatedActor, key: str, text: str) -> bool:
+    """(fork) 库里留着的采用依据 (``<字段>#basis``) 记的取值与合并后的值不一样: 值已换过, 依据不再带回来."""
+    if not key.endswith(BASIS_SUFFIX):
+        return False
+    basis = parse_basis(text)
+    return basis is None or basis[2] != str(getattr(target, key.removesuffix(BASIS_SUFFIX), None))
 
 
 def merge_actor_scrape_result(fetched: AggregatedActor, current: AggregatedActor) -> AggregatedActor:

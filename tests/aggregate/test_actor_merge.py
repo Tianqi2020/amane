@@ -276,3 +276,21 @@ def test_fill_actor_genders_ignores_width_and_spacing() -> None:
     }
     _fill_actor_genders(result, fetched)  # type: ignore[arg-type]
     assert [a.gender for a in result.actors] == [ActorGender.MALE, ActorGender.UNKNOWN, ActorGender.FEMALE]
+
+
+@pytest.mark.parametrize(
+    ("basis", "kept"),
+    [
+        pytest.param("multi:2|minnano|1992-12-21", False, id="值已换掉"),
+        pytest.param("multi:2|minnano|1992-12-20", True, id="值没变"),
+        pytest.param("写坏了", False, id="格式不对"),
+    ],
+)
+def test_library_basis_is_not_brought_back_for_a_replaced_value(basis: str, kept: bool) -> None:
+    current = AggregatedActor(
+        birthday=basis.rpartition("|")[2], field_sources={"birthday": "minnano", "birthday#basis": basis}
+    )
+    fetched = AggregatedActor(birthday="1992-12-20", field_sources={"birthday": "javdatabase"})
+    merged = merge_actor_scrape_result(fetched, current)
+    assert merged.field_sources["birthday"] == "javdatabase"
+    assert ("birthday#basis" in merged.field_sources) is kept
